@@ -10832,6 +10832,16 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "false"
+      },
+      "estrategia_busqueda_json": {
+        "ordinal_position": 20,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "ingredientes_ajustes": {

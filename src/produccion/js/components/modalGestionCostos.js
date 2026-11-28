@@ -631,11 +631,17 @@ async function guardarEstrategiaEnBD() {
         });
 
         const resData = await response.json();
-        if (!resData.success) throw new Error(resData.message || 'Error al guardar estrategia');
+        const filasGuardadas = Number(resData.filas_actualizadas ?? resData.data?.filas_actualizadas ?? 0);
+        if (!response.ok || !resData.success || filasGuardadas <= 0) {
+            throw new Error(resData.message || 'No se pudo persistir la ruta en PostgreSQL (0 filas actualizadas).');
+        }
 
         await abrirModuloConciliacionIA(articuloIdActualConciliacion, null, {
+            ...opcionesConciliacionActual,
             criterio_orden: criterioOrdenMemoria,
-            excluir_cero: excluirCeroMemoria
+            excluir_cero: excluirCeroMemoria,
+            conservar_tab: true,
+            tab_inicial: 'OPERADOR'
         });
 
         Swal.fire('¡Ruta Consolidada!', resData.message, 'success');
@@ -668,10 +674,20 @@ async function eliminarEstrategiaDeBD() {
         });
 
         const resData = await response.json();
-        if (!resData.success) throw new Error(resData.message || 'Error al eliminar estrategia');
+        const filasElim = Number(resData.filas_actualizadas ?? 0);
+        if (!response.ok || !resData.success || filasElim <= 0) {
+            throw new Error(resData.message || 'No se pudo eliminar la estrategia en PostgreSQL (0 filas actualizadas).');
+        }
+
+        await abrirModuloConciliacionIA(articuloIdActualConciliacion, null, {
+            ...opcionesConciliacionActual,
+            criterio_orden: criterioOrdenMemoria,
+            excluir_cero: excluirCeroMemoria,
+            conservar_tab: true,
+            tab_inicial: 'OPERADOR'
+        });
 
         Swal.fire('Ruta Eliminada', resData.message, 'info');
-        abrirModuloConciliacionIA(articuloIdActualConciliacion, null);
 
     } catch (err) {
         console.error('❌ Error al eliminar estrategia:', err);

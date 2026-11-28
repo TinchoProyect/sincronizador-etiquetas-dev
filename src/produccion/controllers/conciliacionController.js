@@ -39,32 +39,45 @@ class ConciliacionController {
 
     /**
      * POST /api/produccion/conciliacion/articulos/guardar-estrategia
-     * Guarda la ruta de búsqueda consolidada en PostgreSQL bunker_articulos.estrategia_busqueda_json
+     * Guarda la ruta de búsqueda consolidada en PostgreSQL (bunker_articulos o ingredientes.estrategia_busqueda_json)
      */
     async guardarEstrategia(req, res) {
         try {
             const { articulo_id, tags_consolidados, historial_capas, usuario_id } = req.body;
 
             if (!articulo_id) {
-                return res.status(400).json({ success: false, message: 'El parámetro articulo_id es obligatorio.' });
+                return res.status(400).json({ success: false, filas_actualizadas: 0, message: 'El parámetro articulo_id es obligatorio.' });
             }
 
             const estrategiaGuardada = await conciliacionArticulosService.guardarEstrategiaConsolidada(
-                articulo_id, 
-                tags_consolidados || [], 
-                historial_capas || [], 
+                articulo_id,
+                tags_consolidados || [],
+                historial_capas || [],
                 usuario_id || null
             );
 
+            const filas = Number(estrategiaGuardada?.filas_actualizadas || 0);
+            if (filas <= 0) {
+                return res.status(404).json({
+                    success: false,
+                    filas_actualizadas: 0,
+                    message: `No se pudo persistir la ruta para '${articulo_id}' (0 filas actualizadas en BD).`
+                });
+            }
+
             return res.json({
                 success: true,
+                filas_actualizadas: filas,
+                filas_bunker_sincronizadas: Number(estrategiaGuardada?.filas_bunker_sincronizadas || 0),
+                destino_persistencia: estrategiaGuardada?.destino_persistencia || null,
                 message: `Ruta de búsqueda consolidada guardada con éxito en la BD (ID: ${estrategiaGuardada.estrategia_id}).`,
                 data: estrategiaGuardada
             });
         } catch (err) {
             console.error('❌ Error al guardar estrategia:', err);
-            return res.status(500).json({
+            return res.status(err.statusCode || 500).json({
                 success: false,
+                filas_actualizadas: Number(err.filas_actualizadas || 0),
                 message: err.message || 'Error al guardar la estrategia de búsqueda.'
             });
         }
@@ -72,26 +85,38 @@ class ConciliacionController {
 
     /**
      * DELETE /api/produccion/conciliacion/articulos/eliminar-estrategia
-     * Resetea la estrategia consolidada en PostgreSQL
+     * Resetea la estrategia consolidada en PostgreSQL (bunker_articulos o ingredientes)
      */
     async eliminarEstrategia(req, res) {
         try {
             const { articulo_id } = req.body;
 
             if (!articulo_id) {
-                return res.status(400).json({ success: false, message: 'El parámetro articulo_id es obligatorio.' });
+                return res.status(400).json({ success: false, filas_actualizadas: 0, message: 'El parámetro articulo_id es obligatorio.' });
             }
 
-            await conciliacionArticulosService.eliminarEstrategiaConsolidada(articulo_id);
+            const resElim = await conciliacionArticulosService.eliminarEstrategiaConsolidada(articulo_id);
+            const filas = Number(resElim?.filas_actualizadas || 0);
+            if (filas <= 0) {
+                return res.status(404).json({
+                    success: false,
+                    filas_actualizadas: 0,
+                    message: `No se encontró el artículo ni ingrediente '${articulo_id}' para eliminar ruta (0 filas actualizadas).`
+                });
+            }
 
             return res.json({
                 success: true,
-                message: `Ruta consolidada eliminada de la BD para el artículo ${articulo_id}.`
+                filas_actualizadas: filas,
+                filas_bunker_sincronizadas: Number(resElim?.filas_bunker_sincronizadas || 0),
+                destino_persistencia: resElim?.destino_persistencia || null,
+                message: `Ruta consolidada eliminada de la BD para ${articulo_id}.`
             });
         } catch (err) {
             console.error('❌ Error al eliminar estrategia:', err);
-            return res.status(500).json({
+            return res.status(err.statusCode || 500).json({
                 success: false,
+                filas_actualizadas: Number(err.filas_actualizadas || 0),
                 message: err.message || 'Error al eliminar la estrategia de búsqueda.'
             });
         }

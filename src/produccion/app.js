@@ -1796,6 +1796,16 @@ httpServer.listen(PORT, () => {
             console.warn('⚠️ [STARTUP-STOCK-DOMICILIARIO] Advertencia al verificar esquema domiciliario:', errDom.message);
         });
 
+    // Columna estrategia_busqueda_json en public.ingredientes (fast-path read-only)
+    const { asegurarEstrategiaIngredientes } = require('./migrations/asegurarEstrategiaIngredientes');
+    asegurarEstrategiaIngredientes(db)
+        .then(resEst => {
+            console.log('✅ [STARTUP-ESTRATEGIA-INGREDIENTES] Esquema verificado:', JSON.stringify(resEst));
+        })
+        .catch(errEst => {
+            console.warn('⚠️ [STARTUP-ESTRATEGIA-INGREDIENTES] Advertencia al verificar columna estrategia_busqueda_json:', errEst.message);
+        });
+
     // Ampliación idempotente del CHECK constraint de Mantenimiento para tipo_movimiento 'DESCARTE'
     // + Tabla de motivos de descarte, columnas de costo snapshot y backfill valorizado
     const { asegurarCheckDescarteMantenimiento } = require('./migrations/asegurarCheckDescarteMantenimiento');

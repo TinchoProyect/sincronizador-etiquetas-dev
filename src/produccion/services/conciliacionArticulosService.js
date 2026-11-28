@@ -1241,39 +1241,72 @@ class ConciliacionArticulosService {
     }
 
     /**
+     * Normalización fonética/ortográfica hispana general para rescate ante typos comunes
+     * (tildes, s/z/c ante e/i, b/v, ll/y, j/g ante e/i, letras dobles accidentales)
+     * preservando tokens cortos (< 4 chars) sin alterar su identidad.
+     */
+    normalizarFoneticoHispano(texto) {
+        const base = String(texto || '')
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '');
+        return base.replace(/[a-z0-9]+/g, (tok) => {
+            if (tok.length < 4) return tok;
+            return tok
+                .replace(/z/g, 's')
+                .replace(/c(?=[ei])/g, 's')
+                .replace(/v/g, 'b')
+                .replace(/ll/g, 'y')
+                .replace(/j(?=[ei])/g, 'g')
+                .replace(/([a-z])\1+/g, (m, ch) => (ch === 'r' ? m : ch));
+        });
+    }
+
+    /**
      * Detecta con fronteras de palabra (\b) la entidad botánica/comercial canónica evitando falsos positivos (ej. 'yamani' != 'mani').
+     * Incluye fallback fonético/ortográfico hispano general ante variaciones de escritura (ej. 'Damazco' -> 'damasco').
      */
     detectarEntidadBotanica(textoNorm, artPrincipalNorm = '') {
+        const textoClean = String(textoNorm || '')
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '');
+        const artPrincClean = String(artPrincipalNorm || '')
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .trim();
+
         const catalogoEntidades = [
-            { canon: 'fruta nevada', regex: /\bfruta\s+nevada\b/i },
-            { canon: 'escurrida', regex: /\b(escurrid[oa]s?|errda|abrillantad[oa]s?)\b/i },
+            { canon: 'fruta nevada', regex: /\bfruta\s+nevada\b/i, formas: ['fruta nevada'] },
+            { canon: 'escurrida', regex: /\b(escurrid[oa]s?|errda|abrillantad[oa]s?)\b/i, formas: ['escurrida', 'escurrido', 'abrillantada', 'abrillantado'] },
             { canon: 'zapallo', regex: /\bzapallos?\b/i },
-            { canon: 'nuez', regex: /\b(nuez|nueces)\b/i },
+            { canon: 'nuez', regex: /\b(nuez|nueces)\b/i, formas: ['nuez', 'nueces'] },
             { canon: 'almendra', regex: /\balmendras?\b/i },
             { canon: 'ciruela', regex: /\bciruelas?\b/i },
-            { canon: 'castana', regex: /\b(castanas?|caju)\b/i },
+            { canon: 'castana', regex: /\b(castanas?|caju)\b/i, formas: ['castana', 'caju'] },
             { canon: 'chia', regex: /\bchia\b/i },
             { canon: 'girasol', regex: /\bgirasol(?:es)?\b/i },
             { canon: 'lino', regex: /\blino\b/i },
             { canon: 'sesamo', regex: /\bsesamo\b/i },
             { canon: 'arroz', regex: /\barroz\b/i },
-            { canon: 'mani', regex: /\b(mani|manies)\b/i },
+            { canon: 'mani', regex: /\b(mani|manies)\b/i, formas: ['mani', 'manies'] },
             { canon: 'datil', regex: /\bdatil(?:es)?\b/i },
             { canon: 'coco', regex: /\bcoco\b/i },
             { canon: 'arandano', regex: /\barandanos?\b/i },
             { canon: 'banana', regex: /\bbananas?\b/i },
             { canon: 'avena', regex: /\bavenas?\b/i },
-            { canon: 'quinoa', regex: /\b(quinoa|quinua)\b/i },
+            { canon: 'quinoa', regex: /\b(quinoa|quinua)\b/i, formas: ['quinoa', 'quinua'] },
             { canon: 'higo', regex: /\bhigos?\b/i },
             { canon: 'damasco', regex: /\bdamascos?\b/i },
             { canon: 'tomate', regex: /\btomates?\b/i },
-            { canon: 'lenteja', regex: /\b(lentejas?|lentejon(?:es)?)\b/i },
+            { canon: 'lenteja', regex: /\b(lentejas?|lentejon(?:es)?)\b/i, formas: ['lenteja', 'lentejon'] },
             { canon: 'garbanzo', regex: /\bgarbanzos?\b/i },
             { canon: 'poroto', regex: /\bporotos?\b/i },
             { canon: 'arveja', regex: /\barvejas?\b/i },
             { canon: 'pistacho', regex: /\bpistachos?\b/i },
             { canon: 'avellana', regex: /\bavellanas?\b/i },
-            { canon: 'pasa', regex: /\b(pasas?|sultanina)\b/i },
+            { canon: 'pasa', regex: /\b(pasas?|sultanina)\b/i, formas: ['pasa', 'sultanina'] },
             { canon: 'amaranto', regex: /\bamaranto\b/i },
             { canon: 'amapola', regex: /\bamapolas?\b/i },
             { canon: 'alpiste', regex: /\balpiste\b/i },
@@ -1283,7 +1316,7 @@ class ConciliacionArticulosService {
             { canon: 'cacao', regex: /\bcacao\b/i },
             { canon: 'kiwi', regex: /\bkiwis?\b/i },
             { canon: 'naranja', regex: /\bnaranjas?\b/i },
-            { canon: 'anana', regex: /\b(ananas?|pina)\b/i },
+            { canon: 'anana', regex: /\b(ananas?|pina)\b/i, formas: ['anana', 'pina'] },
             { canon: 'mango', regex: /\bmangos?\b/i },
             { canon: 'papaya', regex: /\bpapayas?\b/i },
             { canon: 'durazno', regex: /\bduraznos?\b/i },
@@ -1298,7 +1331,7 @@ class ConciliacionArticulosService {
             { canon: 'almidon', regex: /\balmidon(?:es)?\b/i },
             { canon: 'bicarbonato', regex: /\bbicarbonato\b/i },
             { canon: 'soja', regex: /\bsoja\b/i },
-            { canon: 'maiz', regex: /\b(maiz|maices|pisingallo)\b/i },
+            { canon: 'maiz', regex: /\b(maiz|maices|pisingallo)\b/i, formas: ['maiz', 'maices', 'pisingallo'] },
             { canon: 'trigo', regex: /\btrigo\b/i },
             { canon: 'cebada', regex: /\bcebada\b/i },
             { canon: 'centeno', regex: /\bcenteno\b/i },
@@ -1316,34 +1349,81 @@ class ConciliacionArticulosService {
         ];
 
         // Caso especial: "Arándanos Pasas" / "Pasas de Arándano" es siempre arándano deshidratado, no pasa de uva
-        if (/\barandanos?\b/i.test(textoNorm) || /\barandanos?\b/i.test(artPrincipalNorm)) {
+        if (/\barandanos?\b/i.test(textoClean) || /\barandanos?\b/i.test(artPrincClean)) {
             return 'arandano';
         }
 
-        // Priorizar siempre el artículo principal canónico del Búnker si coincide (salvo el genérico 'pasas' cuando el texto especifica otra fruta)
-        if (artPrincipalNorm && !/^pasas?$/i.test(artPrincipalNorm)) {
+        // Paso 1: Match literal estricto (prioriza artículo principal)
+        if (artPrincClean && !/^pasas?$/i.test(artPrincClean)) {
             for (const item of catalogoEntidades) {
-                if (item.regex.test(artPrincipalNorm)) {
+                if (item.regex.test(artPrincClean)) {
                     return item.canon;
                 }
             }
         }
         for (const item of catalogoEntidades) {
-            if (item.regex.test(textoNorm)) {
+            if (item.regex.test(textoClean)) {
                 return item.canon;
             }
         }
-        if (artPrincipalNorm) {
-            return artPrincipalNorm.trim();
+
+        // Paso 2: Fallback fonético/ortográfico hispano general (sin falso positivo en tokens cortos)
+        const textoFon = this.normalizarFoneticoHispano(textoClean);
+        const artPrincFon = artPrincClean ? this.normalizarFoneticoHispano(artPrincClean) : '';
+        const coincideFoneticoItem = (item, hay) => {
+            if (!hay) return false;
+            const formasBase = Array.isArray(item.formas) && item.formas.length > 0 ? item.formas : [item.canon];
+            for (const f of formasBase) {
+                const fon = this.normalizarFoneticoHispano(f).trim();
+                if (!fon || fon.length < 4) continue;
+                const escFon = fon.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+                const rxFon = new RegExp(`\\b${escFon}(?:s|es)?\\b`, 'i');
+                if (rxFon.test(hay)) return true;
+            }
+            return false;
+        };
+
+        if (artPrincFon && !/^pasas?$/i.test(artPrincClean)) {
+            for (const item of catalogoEntidades) {
+                if (coincideFoneticoItem(item, artPrincFon)) {
+                    return item.canon;
+                }
+            }
+        }
+        for (const item of catalogoEntidades) {
+            if (coincideFoneticoItem(item, textoFon)) {
+                return item.canon;
+            }
+        }
+
+        if (artPrincClean) {
+            return artPrincClean;
         }
         return '';
     }
 
     /**
-     * Verifica si una oferta de proveedor coincide con la entidad botánica objetivo (soportando plurales e irregulares como nuez/nueces, castaña/caju).
+     * Verifica si una oferta de proveedor coincide con la entidad botánica objetivo (soportando plurales, irregulares y fallback fonético hispano).
      */
     coincideEntidadEnOferta(entidadNorm, subEntidadTarget, textoOfertaNorm) {
         if (!entidadNorm) return false;
+        const ofertaClean = String(textoOfertaNorm || '')
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '');
+        const mapaFormas = {
+            'nuez': ['nuez', 'nueces'],
+            'nueces': ['nuez', 'nueces'],
+            'castana': ['castana', 'caju'],
+            'mani': ['mani', 'manies'],
+            'maiz': ['maiz', 'maices', 'pisingallo'],
+            'pasa': ['pasa', 'sultanina', 'moscatel'],
+            'pasas': ['pasa', 'sultanina', 'moscatel'],
+            'escurrida': ['escurrida', 'escurrido', 'abrillantada', 'abrillantado'],
+            'lenteja': ['lenteja', 'lentejon'],
+            'quinoa': ['quinoa', 'quinua'],
+            'anana': ['anana', 'pina']
+        };
         const mapaRegex = {
             'nuez': /\b(nuez|nueces)\b/i,
             'nueces': /\b(nuez|nueces)\b/i,
@@ -1375,13 +1455,30 @@ class ConciliacionArticulosService {
         };
         const rx = mapaRegex[entidadNorm];
         if (rx) {
-            if (!rx.test(textoOfertaNorm)) return false;
-            if (entidadNorm === 'castana' && /\bcajun\b/i.test(textoOfertaNorm)) return false;
-            return true;
+            if (rx.test(ofertaClean)) {
+                if (entidadNorm === 'castana' && /\bcajun\b/i.test(ofertaClean)) return false;
+                return true;
+            }
+        } else {
+            const escaped = entidadNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const genericRx = new RegExp(`\\b${escaped}(?:s|es)?\\b`, 'i');
+            if (genericRx.test(ofertaClean)) return true;
         }
-        const escaped = entidadNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const genericRx = new RegExp(`\\b${escaped}(?:s|es)?\\b`, 'i');
-        return genericRx.test(textoOfertaNorm);
+
+        // Fallback fonético hispano si literal no coincidió (respetando exclusiones)
+        if (entidadNorm.length >= 4 && subEntidadTarget !== 'CASTANA_PARA') {
+            if (entidadNorm === 'castana' && /\bcajun\b/i.test(ofertaClean)) return false;
+            const ofertaFon = this.normalizarFoneticoHispano(ofertaClean);
+            const formasTarget = mapaFormas[entidadNorm] || [entidadNorm];
+            for (const f of formasTarget) {
+                const fon = this.normalizarFoneticoHispano(f).trim();
+                if (!fon || fon.length < 4) continue;
+                const escFon = fon.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+                const rxFon = new RegExp(`\\b${escFon}(?:s|es)?\\b`, 'i');
+                if (rxFon.test(ofertaFon)) return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1673,7 +1770,16 @@ class ConciliacionArticulosService {
      * - Prioridad 4 (Ofertas Vencidas / Antiguas > 45 días: Rezagadas al fondo sin ocultarlas)
      */
     buscarAlternativasMercadoIA(ofertasRaw, fichaSemantica, contextoHabitual = null) {
-        if (!fichaSemantica.entidad || !Array.isArray(ofertasRaw)) return [];
+        if (!Array.isArray(ofertasRaw)) return [];
+
+        const universoRespaldoOperador = (typeof contextoHabitual === 'object' && contextoHabitual && Array.isArray(contextoHabitual.universoRespaldoOperador))
+            ? contextoHabitual.universoRespaldoOperador.filter(o => Number(o.costo_kilo_calculado || 0) > 0)
+            : [];
+        const estrategiaOperadorId = (typeof contextoHabitual === 'object' && contextoHabitual)
+            ? (contextoHabitual.estrategiaOperadorId || null)
+            : null;
+
+        if (!fichaSemantica.entidad && universoRespaldoOperador.length === 0) return [];
 
         const provHabitualNombre = typeof contextoHabitual === 'string'
             ? contextoHabitual
@@ -1687,7 +1793,7 @@ class ConciliacionArticulosService {
 
         const provHabitualNorm = provHabitualNombre.toLowerCase().trim();
         const codHabitualNorm = String(provHabitualCodigo || '').toLowerCase().trim();
-        const entidadNorm = fichaSemantica.entidad.toLowerCase().trim();
+        const entidadNorm = String(fichaSemantica.entidad || '').toLowerCase().trim();
         const subEntidadTarget = fichaSemantica.sub_entidad || '';
         const esGradoA = fichaSemantica.grado === 'A';
         const esGradoAA = fichaSemantica.grado === 'AA';
@@ -1702,7 +1808,7 @@ class ConciliacionArticulosService {
         const refNormTarget = String(fichaSemantica.nombre_referencia || '').toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
         const kilosTarget = parseFloat(fichaSemantica.kilos_unidad) || 1;
 
-        const candidatas = ofertasRaw.filter(o => {
+        let candidatas = !entidadNorm ? [] : ofertasRaw.filter(o => {
             if (o.costo_kilo_calculado <= 0) return false;
 
             const desc = (o.descripcion_proveedor || '').toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
@@ -1809,6 +1915,14 @@ class ConciliacionArticulosService {
             // identificándolo con insignia de Proveedor Habitual y su cotejo contra el último lote.
             return true;
         });
+
+        // Respaldo Soberano: si el match automático quedó en 0 pero el operador consolidó una ruta soberana en BD con resultados en Capa 3,
+        // usar ese universo validado para que Capa 4 rankee costos y vigencia con trazabilidad explícita.
+        let usandoRespaldoOperador = false;
+        if (candidatas.length === 0 && universoRespaldoOperador.length > 0) {
+            candidatas = universoRespaldoOperador;
+            usandoRespaldoOperador = true;
+        }
 
         // Evaluar cada oferta con los 4 Agentes de Razonamiento del Chofer IA
         const familiasExigenVariedadExplicita = ['poroto', 'arroz', 'azucar', 'arveja', 'lenteja'];
@@ -2043,10 +2157,17 @@ class ConciliacionArticulosService {
                 justif = `🤖 Alternativa de Mercado (${marcaClean || empaqueClean}): ${precioFmt}.`;
             }
 
+            if (usandoRespaldoOperador) {
+                const prefijoSoberano = `🛠️ Universo Ruta Soberana Operador${estrategiaOperadorId ? ` [${estrategiaOperadorId}]` : ''}`;
+                badge = `${prefijoSoberano} • ${badge}`;
+                justif = `${prefijoSoberano} (respaldo ante 0 coincidencias automáticas) • ${justif}`;
+            }
+
             const especificidadScore = aciertosEspecificos.length;
 
             return {
                 ...alt,
+                origen_universo_ia: usandoRespaldoOperador ? 'RUTA_CONSOLIDADA_OPERADOR' : 'BUSQUEDA_SEMANTICA_IA',
                 es_proveedor_habitual: esProvHabitual,
                 es_mismo_sku_lote: esMismoSkuLote,
                 variacion_vs_lote: variacionVsLote,
@@ -2154,7 +2275,7 @@ class ConciliacionArticulosService {
             const cleanIngId = parseInt(cleanArtId.replace(/^ING-?/i, ''), 10);
             if (!isNaN(cleanIngId) && cleanIngId > 0) {
                 const resIng = await pool.query(
-                    `SELECT id, nombre, unidad_medida, costo_patron, stock_actual, categoria_id
+                    `SELECT id, nombre, unidad_medida, costo_patron, stock_actual, categoria_id, estrategia_busqueda_json
                      FROM public.ingredientes
                      WHERE id = $1 LIMIT 1`,
                     [cleanIngId]
@@ -2166,6 +2287,11 @@ class ConciliacionArticulosService {
                     let pdHeredado = { articulo_principal: ingredienteObj.nombre };
                     let artsVincTexto = '';
                     let estrategiaHeredada = null;
+                    const estrategiaPropiaIng = (ingredienteObj.estrategia_busqueda_json
+                        && Array.isArray(ingredienteObj.estrategia_busqueda_json.tags_consolidados)
+                        && ingredienteObj.estrategia_busqueda_json.tags_consolidados.length > 0)
+                        ? ingredienteObj.estrategia_busqueda_json
+                        : null;
                     try {
                         const resArtsVinc = await pool.query(
                             `SELECT DISTINCT ba.articulo_id, ba.descripcion, ba.descripcion_generada, ba.kilos_unidad, ba.propiedades_dinamicas, ba.estrategia_busqueda_json
@@ -2208,7 +2334,7 @@ class ConciliacionArticulosService {
                         familia_nombre: 'Insumos y Stock de Fábrica',
                         propiedades_dinamicas: pdHeredado,
                         articulos_vinculados_texto: artsVincTexto,
-                        estrategia_busqueda_json: estrategiaHeredada
+                        estrategia_busqueda_json: estrategiaPropiaIng || estrategiaHeredada
                     };
                 }
             }
@@ -2638,7 +2764,9 @@ class ConciliacionArticulosService {
         const capaChoferIA = this.buscarAlternativasMercadoIA(ofertasRaw, fichaSemantica, {
             proveedorNombre: proveedorHabitualNombre,
             productoCodigo: proveedorHabitualCodigo,
-            loteReciente
+            loteReciente,
+            universoRespaldoOperador: esRutaConsolidadaBD ? paso1Capturados : null,
+            estrategiaOperadorId: esRutaConsolidadaBD ? (estrategiaGuardada?.estrategia_id || null) : null
         });
         const recomendacionTopIA = capaChoferIA.find(c => c.prioridad_ia === 1) || capaChoferIA[0] || null;
 
@@ -2720,14 +2848,15 @@ class ConciliacionArticulosService {
     }
 
     /**
-     * Guarda la estrategia de búsqueda consolidada en PostgreSQL bunker_articulos.estrategia_busqueda_json
+     * Guarda la estrategia de búsqueda consolidada en PostgreSQL (public.ingredientes para ING-xxx y/o public.bunker_articulos).
+     * Prohibido responder éxito si 0 filas reales fueron actualizadas.
      */
     async guardarEstrategiaConsolidada(articuloId, tagsConsolidados, historialCapas = [], usuarioId = null) {
         if (!articuloId) throw new Error('ID de artículo requerido.');
 
         const cleanArtId = String(articuloId).trim();
         const estrategiaId = `EST-${cleanArtId.replace(/[^a-zA-Z0-9]/g, '')}-${Date.now().toString().slice(-4)}`;
-        
+
         const payloadEstrategia = {
             estrategia_id: estrategiaId,
             fecha_consolidacion: new Date(),
@@ -2737,65 +2866,180 @@ class ConciliacionArticulosService {
         };
 
         const jsonStr = JSON.stringify(payloadEstrategia);
+        const ingMatch = /^ING-?(\d+)$/i.exec(cleanArtId);
+        let filasActualizadas = 0;
+        let filasBunkerSincronizadas = 0;
+        let destinoPersistencia = null;
 
-        const resUpdate = await pool.query(
-            `UPDATE public.bunker_articulos
-             SET estrategia_busqueda_json = $1
-             WHERE TRIM(articulo_id) = $2`,
-            [jsonStr, cleanArtId]
-        );
+        if (ingMatch) {
+            const cleanIngId = parseInt(ingMatch[1], 10);
+            const resIng = await pool.query(
+                `UPDATE public.ingredientes
+                 SET estrategia_busqueda_json = $1::jsonb
+                 WHERE id = $2`,
+                [jsonStr, cleanIngId]
+            );
+            filasActualizadas = Number(resIng.rowCount || 0);
+            if (filasActualizadas <= 0) {
+                const err = new Error(`No se encontró el ingrediente '${cleanArtId}' en PostgreSQL (0 filas actualizadas).`);
+                err.statusCode = 404;
+                err.filas_actualizadas = 0;
+                throw err;
+            }
+            destinoPersistencia = 'INGREDIENTE';
 
-        // Si se consolidó desde un Insumo de Fábrica (ING-xxx), persistir en sus artículos Búnker vinculados
-        if (resUpdate.rowCount === 0 && /^ING-?/i.test(cleanArtId)) {
-            const cleanIngId = parseInt(cleanArtId.replace(/^ING-?/i, ''), 10);
-            if (!isNaN(cleanIngId) && cleanIngId > 0) {
-                await pool.query(
-                    `UPDATE public.bunker_articulos ba
-                     SET estrategia_busqueda_json = $1
-                     WHERE TRIM(ba.articulo_id) IN (
-                         SELECT TRIM(iba.bunker_articulo_id) FROM public.ingrediente_bunker_articulos iba WHERE iba.ingrediente_id = $2 AND iba.bunker_articulo_id IS NOT NULL
-                         UNION
-                         SELECT TRIM(i.articulo_vinculado_numero) FROM public.ingredientes i WHERE i.id = $2 AND i.articulo_vinculado_numero IS NOT NULL
-                     )`,
+            // Propagación secundaria a artículos Búnker vinculados (solo si existen)
+            const resVinc = await pool.query(
+                `UPDATE public.bunker_articulos ba
+                 SET estrategia_busqueda_json = $1::jsonb
+                 WHERE TRIM(ba.articulo_id) IN (
+                     SELECT TRIM(iba.bunker_articulo_id) FROM public.ingrediente_bunker_articulos iba WHERE iba.ingrediente_id = $2 AND iba.bunker_articulo_id IS NOT NULL
+                     UNION
+                     SELECT TRIM(i.articulo_vinculado_numero) FROM public.ingredientes i WHERE i.id = $2 AND i.articulo_vinculado_numero IS NOT NULL
+                 )`,
+                [jsonStr, cleanIngId]
+            );
+            filasBunkerSincronizadas = Number(resVinc.rowCount || 0);
+        } else {
+            const resUpdate = await pool.query(
+                `UPDATE public.bunker_articulos
+                 SET estrategia_busqueda_json = $1::jsonb
+                 WHERE TRIM(articulo_id) = $2`,
+                [jsonStr, cleanArtId]
+            );
+            filasActualizadas = Number(resUpdate.rowCount || 0);
+            if (filasActualizadas > 0) {
+                destinoPersistencia = 'BUNKER_ARTICULO';
+            } else if (/^\d+$/.test(cleanArtId)) {
+                const cleanIngId = parseInt(cleanArtId, 10);
+                const resIng = await pool.query(
+                    `UPDATE public.ingredientes
+                     SET estrategia_busqueda_json = $1::jsonb
+                     WHERE id = $2`,
                     [jsonStr, cleanIngId]
                 );
+                filasActualizadas = Number(resIng.rowCount || 0);
+                if (filasActualizadas > 0) {
+                    destinoPersistencia = 'INGREDIENTE';
+                    const resVinc = await pool.query(
+                        `UPDATE public.bunker_articulos ba
+                         SET estrategia_busqueda_json = $1::jsonb
+                         WHERE TRIM(ba.articulo_id) IN (
+                             SELECT TRIM(iba.bunker_articulo_id) FROM public.ingrediente_bunker_articulos iba WHERE iba.ingrediente_id = $2 AND iba.bunker_articulo_id IS NOT NULL
+                             UNION
+                             SELECT TRIM(i.articulo_vinculado_numero) FROM public.ingredientes i WHERE i.id = $2 AND i.articulo_vinculado_numero IS NOT NULL
+                         )`,
+                        [jsonStr, cleanIngId]
+                    );
+                    filasBunkerSincronizadas = Number(resVinc.rowCount || 0);
+                }
+            }
+
+            if (filasActualizadas <= 0) {
+                const err = new Error(`No se encontró el artículo ni ingrediente '${cleanArtId}' en PostgreSQL (0 filas actualizadas).`);
+                err.statusCode = 404;
+                err.filas_actualizadas = 0;
+                throw err;
             }
         }
 
-        return payloadEstrategia;
+        return {
+            ...payloadEstrategia,
+            filas_actualizadas: filasActualizadas,
+            filas_bunker_sincronizadas: filasBunkerSincronizadas,
+            destino_persistencia: destinoPersistencia
+        };
     }
 
     /**
-     * Resetea / Elimina la estrategia de búsqueda consolidada en PostgreSQL
+     * Resetea / Elimina la estrategia de búsqueda consolidada en PostgreSQL (ingredientes y/o bunker_articulos).
      */
     async eliminarEstrategiaConsolidada(articuloId) {
         if (!articuloId) throw new Error('ID de artículo requerido.');
 
         const cleanArtId = String(articuloId).trim();
-        const resUpdate = await pool.query(
-            `UPDATE public.bunker_articulos
-             SET estrategia_busqueda_json = NULL
-             WHERE TRIM(articulo_id) = $1`,
-            [cleanArtId]
-        );
+        const ingMatch = /^ING-?(\d+)$/i.exec(cleanArtId);
+        let filasActualizadas = 0;
+        let filasBunkerSincronizadas = 0;
+        let destinoPersistencia = null;
 
-        if (resUpdate.rowCount === 0 && /^ING-?/i.test(cleanArtId)) {
-            const cleanIngId = parseInt(cleanArtId.replace(/^ING-?/i, ''), 10);
-            if (!isNaN(cleanIngId) && cleanIngId > 0) {
-                await pool.query(
-                    `UPDATE public.bunker_articulos ba
+        if (ingMatch) {
+            const cleanIngId = parseInt(ingMatch[1], 10);
+            const resIng = await pool.query(
+                `UPDATE public.ingredientes
+                 SET estrategia_busqueda_json = NULL
+                 WHERE id = $1`,
+                [cleanIngId]
+            );
+            filasActualizadas = Number(resIng.rowCount || 0);
+            if (filasActualizadas <= 0) {
+                const err = new Error(`No se encontró el ingrediente '${cleanArtId}' en PostgreSQL (0 filas eliminadas).`);
+                err.statusCode = 404;
+                err.filas_actualizadas = 0;
+                throw err;
+            }
+            destinoPersistencia = 'INGREDIENTE';
+
+            const resVinc = await pool.query(
+                `UPDATE public.bunker_articulos ba
+                 SET estrategia_busqueda_json = NULL
+                 WHERE TRIM(ba.articulo_id) IN (
+                     SELECT TRIM(iba.bunker_articulo_id) FROM public.ingrediente_bunker_articulos iba WHERE iba.ingrediente_id = $1 AND iba.bunker_articulo_id IS NOT NULL
+                     UNION
+                     SELECT TRIM(i.articulo_vinculado_numero) FROM public.ingredientes i WHERE i.id = $1 AND i.articulo_vinculado_numero IS NOT NULL
+                 )`,
+                [cleanIngId]
+            );
+            filasBunkerSincronizadas = Number(resVinc.rowCount || 0);
+        } else {
+            const resUpdate = await pool.query(
+                `UPDATE public.bunker_articulos
+                 SET estrategia_busqueda_json = NULL
+                 WHERE TRIM(articulo_id) = $1`,
+                [cleanArtId]
+            );
+            filasActualizadas = Number(resUpdate.rowCount || 0);
+            if (filasActualizadas > 0) {
+                destinoPersistencia = 'BUNKER_ARTICULO';
+            } else if (/^\d+$/.test(cleanArtId)) {
+                const cleanIngId = parseInt(cleanArtId, 10);
+                const resIng = await pool.query(
+                    `UPDATE public.ingredientes
                      SET estrategia_busqueda_json = NULL
-                     WHERE TRIM(ba.articulo_id) IN (
-                         SELECT TRIM(iba.bunker_articulo_id) FROM public.ingrediente_bunker_articulos iba WHERE iba.ingrediente_id = $1 AND iba.bunker_articulo_id IS NOT NULL
-                         UNION
-                         SELECT TRIM(i.articulo_vinculado_numero) FROM public.ingredientes i WHERE i.id = $1 AND i.articulo_vinculado_numero IS NOT NULL
-                     )`,
+                     WHERE id = $1`,
                     [cleanIngId]
                 );
+                filasActualizadas = Number(resIng.rowCount || 0);
+                if (filasActualizadas > 0) {
+                    destinoPersistencia = 'INGREDIENTE';
+                    const resVinc = await pool.query(
+                        `UPDATE public.bunker_articulos ba
+                         SET estrategia_busqueda_json = NULL
+                         WHERE TRIM(ba.articulo_id) IN (
+                             SELECT TRIM(iba.bunker_articulo_id) FROM public.ingrediente_bunker_articulos iba WHERE iba.ingrediente_id = $1 AND iba.bunker_articulo_id IS NOT NULL
+                             UNION
+                             SELECT TRIM(i.articulo_vinculado_numero) FROM public.ingredientes i WHERE i.id = $1 AND i.articulo_vinculado_numero IS NOT NULL
+                         )`,
+                        [cleanIngId]
+                    );
+                    filasBunkerSincronizadas = Number(resVinc.rowCount || 0);
+                }
+            }
+
+            if (filasActualizadas <= 0) {
+                const err = new Error(`No se encontró el artículo ni ingrediente '${cleanArtId}' en PostgreSQL (0 filas eliminadas).`);
+                err.statusCode = 404;
+                err.filas_actualizadas = 0;
+                throw err;
             }
         }
 
-        return true;
+        return {
+            eliminado: true,
+            filas_actualizadas: filasActualizadas,
+            filas_bunker_sincronizadas: filasBunkerSincronizadas,
+            destino_persistencia: destinoPersistencia
+        };
     }
 
     /**
