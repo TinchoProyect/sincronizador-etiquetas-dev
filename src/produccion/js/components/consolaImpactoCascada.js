@@ -1,10 +1,22 @@
 (function () {
     'use strict';
 
+    const LS_PISO_GANANCIA_KEY = 'lamda_piso_ganancia_real';
+
+    function leerPisoGananciaInicial() {
+        try {
+            const raw = localStorage.getItem(LS_PISO_GANANCIA_KEY);
+            const num = raw !== null && raw !== '' ? Number(raw) : NaN;
+            if (Number.isFinite(num) && num >= 0) return num;
+        } catch (_) {}
+        return 500;
+    }
+
     const STATE = {
         radarData: null,
         simulacionActual: null,
-        tabActiva: 'listas_b2b',
+        tabActiva: 'listas_activas', // 'listas_activas' | 'ofertas_nodos' | 'catalogo_nodos' | 'rentabilidad_coherencia' | 'secundario'
+        subTabSecundaria: 'apagadas_b2b', // 'apagadas_b2b' | 'bunker_sin_exp' | 'ingredientes' | 'manuales'
         modo: 'RADAR', // 'RADAR' | 'DISPARADOR'
         tipoDisparador: 'INGREDIENTE', // 'INGREDIENTE' | 'ARTICULO_BUNKER'
         itemSeleccionado: null,
@@ -14,6 +26,8 @@
         listasSeleccionadas: new Set(), // Solo Listas Mayoristas B2B (canal_comercial !== 'NODOS')
         listasInicializadas: false,
         incluirCanalNodos: true,
+        incluirApagadasAlAplicar: false,
+        pisoGananciaReal: leerPisoGananciaInicial(),
         filtroListaB2BId: '',
         filtroBusquedaArticulo: '',
         mostrarMicroDiferencias: false,
@@ -65,30 +79,94 @@
         return String(s || '').trim().toUpperCase();
     }
 
+    function resolveLamdaUrl(localUrl) {
+        if (typeof window.LAMDA_RESOLVE_URL === 'function') {
+            return window.LAMDA_RESOLVE_URL(localUrl);
+        }
+        return localUrl;
+    }
+
+    function buildUrlFinanzasBunker(sku, listaId = null) {
+        const q = `sku=${encodeURIComponent(String(sku || '').trim())}&abrir=precios`
+            + (listaId ? `&lista_id=${encodeURIComponent(String(listaId))}` : '');
+        return resolveLamdaUrl(`http://localhost:3005/pages/listado-bunker.html?${q}`);
+    }
+
+    function buildUrlFichaBunker(sku) {
+        return resolveLamdaUrl(`http://localhost:3005/pages/bunker.html?edit=${encodeURIComponent(String(sku || '').trim())}`);
+    }
+
+    function buildUrlIngrediente(ingId, nombre = '') {
+        const q = `ingrediente_id=${encodeURIComponent(String(ingId))}`
+            + (nombre ? `&buscar=${encodeURIComponent(String(nombre).trim())}` : '');
+        return resolveLamdaUrl(`http://localhost:3002/pages/ingredientes.html?${q}`);
+    }
+
+    function renderAccesosDirectos({ sku = '', listaId = null, tieneReceta = false, ingredienteId = null, ingredienteNombre = '', compacto = false } = {}) {
+        const skuClean = String(sku || '').trim();
+        const esMixVirtual = /^MIX-\d+$/i.test(skuClean);
+        const ingNum = Number(ingredienteId || 0);
+        const pad = compacto ? 'padding:2px 6px;font-size:0.69rem;' : 'padding:3px 8px;font-size:0.72rem;';
+        const baseCss = `${pad}display:inline-flex;align-items:center;gap:4px;border-radius:6px;text-decoration:none;font-weight:700;white-space:nowrap;`;
+        const links = [];
+
+        if (skuClean && !esMixVirtual) {
+            links.push(
+                `<a href="${esc(buildUrlFinanzasBunker(skuClean, listaId))}" target="_blank" rel="noopener" title="Abrir Finanzas Búnker filtrado en ${esc(skuClean)}" style="${baseCss}background:rgba(16,185,129,0.16);border:1px solid rgba(16,185,129,0.45);color:#6ee7b7;">💰 Finanzas Búnker</a>`
+            );
+            links.push(
+                `<a href="${esc(buildUrlFichaBunker(skuClean))}" target="_blank" rel="noopener" title="${tieneReceta ? 'Ver Receta y Ficha en Búnker' : 'Ver Ficha del artículo en Búnker'}" style="${baseCss}background:rgba(56,189,248,0.14);border:1px solid rgba(56,189,248,0.4);color:#bae6fd;">${tieneReceta ? '🧪 Ver Receta / Ficha' : '📋 Ver Ficha'}</a>`
+            );
+        }
+        if (ingNum > 0) {
+            links.push(
+                `<a href="${esc(buildUrlIngrediente(ingNum, ingredienteNombre))}" target="_blank" rel="noopener" title="Ir al Ingrediente #${ingNum}" style="${baseCss}background:rgba(245,158,11,0.16);border:1px solid rgba(245,158,11,0.45);color:#fde68a;">🌾 Ingrediente (#${ingNum})</a>`
+            );
+        }
+        if (links.length === 0) return '';
+        return `<div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">${links.join('')}</div>`;
+    }
+
     function obtenerListasMayoristas() {
         const all = STATE.radarData?.selectores?.listas || [];
         return all.filter(l => String(l.canal_comercial || 'MAYORISTA').toUpperCase() !== 'NODOS');
     }
 
-    function renderCeldaArticulo(descripcion, sku, ldn) {
+    function sincronizarSimulacionDesdeRadar(radar) {
+        if (!radar) return null;
+        return {
+            ok: true,
+            piso_ganancia_real: radar.piso_ganancia_real ?? STATE.pisoGananciaReal,
+            cambios: radar.divergencias || {},
+            resumen: radar.resumen || {},
+            resumen_ejecutivo: radar.resumen_ejecutivo || null,
+            alertas_costo_cero: radar.alertas_costo_cero || [],
+            alertas_ganancia_baja: radar.alertas_ganancia_baja || [],
+            inconsistencias_estructurales: radar.inconsistencias_estructurales || []
+        };
+    }
+
+    function renderCeldaArticulo(descripcion, sku, ldn, extraBadgesHtml = '') {
         const nom = String(descripcion || '').trim() || String(sku || '-');
         const cod = String(sku || '').trim();
         const ldnTxt = LDN_BADGE_MAP[ldn] || (ldn ? String(ldn).replace('_', ' ') : '');
         return `
-          <div style="display:flex;flex-direction:column;gap:2px;">
+          <div style="display:flex;flex-direction:column;gap:3px;">
             <strong style="color:#f8fafc;font-size:0.82rem;line-height:1.25;">${esc(nom)}</strong>
             <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
               ${cod ? `<span style="font-family:monospace;font-size:0.69rem;padding:1px 6px;border-radius:4px;background:#1e293b;border:1px solid #334155;color:#cbd5e1;">${esc(cod)}</span>` : ''}
               ${ldnTxt ? `<span style="font-size:0.67rem;padding:1px 6px;border-radius:4px;background:rgba(56,189,248,0.14);border:1px solid rgba(56,189,248,0.3);color:#bae6fd;font-weight:700;">${esc(ldnTxt)}</span>` : ''}
+              ${extraBadgesHtml || ''}
             </div>
           </div>
         `;
     }
 
-    function calcularResumenMayoristaVisible(sim) {
-        const todas = (sim?.cambios?.listas_b2b || []).filter(
-            r => String(r.canal_comercial || 'MAYORISTA').toUpperCase() !== 'NODOS'
-        );
+    function calcularResumenMayorista(sim, soloDisponibles = true) {
+        const todas = (sim?.cambios?.listas_b2b || []).filter(r => {
+            if (String(r.canal_comercial || 'MAYORISTA').toUpperCase() === 'NODOS') return false;
+            return soloDisponibles ? r.disponible === true : r.disponible !== true;
+        });
         const microOcultas = todas.filter(r => Math.abs(Number(r.diff_precio || 0)) <= 1.0).length;
         const visibles = STATE.mostrarMicroDiferencias
             ? todas
@@ -107,26 +185,39 @@
                     sku: r.articulo_numero,
                     descripcion_generada: r.descripcion_generada || r.articulo_numero,
                     ldn: r.ldn || '',
+                    tiene_receta: Boolean(r.tiene_receta),
+                    origen_ingrediente_id: r.origen_ingrediente_id || null,
+                    origen_ingrediente_nombre: r.origen_ingrediente_nombre || null,
                     items: []
                 });
             }
-            mapa.get(skuKey).items.push(r);
+            const g = mapa.get(skuKey);
+            if (!g.origen_ingrediente_id && r.origen_ingrediente_id) {
+                g.origen_ingrediente_id = r.origen_ingrediente_id;
+                g.origen_ingrediente_nombre = r.origen_ingrediente_nombre || null;
+            }
+            if (r.tiene_receta) g.tiene_receta = true;
+            g.items.push(r);
         }
         return Array.from(mapa.values());
     }
 
-    function pasaFiltroTextoGrupo(textoBase, sku, ldn) {
+    function pasaFiltroTextoGrupo(textoBase, sku, ldn, extra = '') {
         const tokens = String(STATE.filtroBusquedaArticulo || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
         if (tokens.length === 0) return true;
-        const bolsa = `${textoBase || ''} ${sku || ''} ${ldn || ''}`.toLowerCase();
+        const bolsa = `${textoBase || ''} ${sku || ''} ${ldn || ''} ${extra || ''}`.toLowerCase();
         return tokens.every(t => bolsa.includes(t));
     }
 
     function obtenerSkusUnicosVisibles(sim) {
         const c = sim?.cambios || {};
         const set = new Set();
-        const { visibles } = calcularResumenMayoristaVisible(sim);
-        visibles.forEach(r => set.add(normSkuJs(r.articulo_numero)));
+        const { visibles: actVis } = calcularResumenMayorista(sim, true);
+        actVis.forEach(r => set.add(normSkuJs(r.articulo_numero)));
+        if (STATE.tabActiva === 'secundario') {
+            const { visibles: apaVis } = calcularResumenMayorista(sim, false);
+            apaVis.forEach(r => set.add(normSkuJs(r.articulo_numero)));
+        }
         (c.catalogo_nodos || []).forEach(r => set.add(normSkuJs(r.sku_nodo)));
         (c.ofertas_nodos || []).forEach(r => set.add(normSkuJs(r.sku_nodo)));
         (c.articulos || []).forEach(r => set.add(normSkuJs(r.articulo_id)));
@@ -138,26 +229,43 @@
         const badge = document.getElementById('radar-costos-badge');
         if (!btn || !badge) return;
 
-        const desfases = Number(radar?.total_desfases || 0);
-        const ceros = Number(radar?.alertas_costo_cero?.length || 0);
-        if (desfases > 0) {
-            badge.textContent = String(desfases);
-            badge.style.background = ceros > 0 ? '#ef4444' : '#f59e0b';
+        const desfasesActivos = Number(radar?.total_desfases_activos ?? radar?.total_desfases ?? 0);
+        const secundarios = Number(radar?.total_desfases_secundarios || 0);
+        const rej = radar?.resumen_ejecutivo || {};
+        const cerosActivos = Number(rej.alertas_costo_cero_activas ?? radar?.alertas_costo_cero?.length ?? 0);
+        const cerosTotales = Number(radar?.alertas_costo_cero?.length || 0);
+        const ganBajaActivas = Number(rej.alertas_ganancia_baja_activas || 0);
+        const inconsActivas = Number(rej.inconsistencias_activas || 0);
+        const alertasActivas = cerosActivos + ganBajaActivas + inconsActivas;
+
+        if (desfasesActivos > 0) {
+            badge.textContent = String(desfasesActivos);
+            const urgente = cerosActivos > 0 || ganBajaActivas > 0;
+            badge.style.background = urgente ? '#ef4444' : '#f59e0b';
             badge.style.color = '#0f172a';
-            btn.style.borderColor = ceros > 0 ? 'rgba(239,68,68,0.6)' : 'rgba(245,158,11,0.6)';
-            btn.title = `Radar de Costos: ${desfases} desfase(s) detectado(s) sin publicar (${ceros} rama(s) con costo $0)`;
+            btn.style.borderColor = urgente ? 'rgba(239,68,68,0.65)' : 'rgba(245,158,11,0.6)';
+            btn.title = `Radar Activo: ${desfasesActivos} artículo(s) en listas activas con desfase >= $1 · ${secundarios} secundario(s) en listas apagadas · ${cerosTotales} bloqueo(s) $0 · ${ganBajaActivas} Gan. Real baja activa`;
+        } else if (alertasActivas > 0) {
+            badge.textContent = `⚠️ ${alertasActivas}`;
+            badge.style.background = '#ef4444';
+            badge.style.color = '#ffffff';
+            btn.style.borderColor = 'rgba(239,68,68,0.65)';
+            btn.title = `Radar Activo sin desfases >= $1, pero con ${cerosActivos} bloqueo(s) $0, ${ganBajaActivas} alerta(s) Gan. Real baja y ${inconsActivas} incoherencia(s) activa(s) (${secundarios} secundario(s))`;
         } else {
             badge.textContent = 'OK';
             badge.style.background = '#10b981';
             badge.style.color = '#062e22';
             btn.style.borderColor = 'rgba(16,185,129,0.5)';
-            btn.title = 'Radar de Costos al día (0 desfases detectados)';
+            btn.title = secundarios > 0
+                ? `Listas activas al día (0 desfases activos; ${secundarios} en listas apagadas/secundario)`
+                : 'Radar de Costos al día (0 desfases detectados)';
         }
     }
 
     async function cargarRadarEnSegundoPlano() {
         try {
-            const resp = await fetch('/api/produccion/costos-grafo/radar');
+            const url = `/api/produccion/costos-grafo/radar?piso_ganancia_real=${encodeURIComponent(STATE.pisoGananciaReal)}`;
+            const resp = await fetch(url);
             if (!resp.ok) return null;
             const data = await resp.json();
             STATE.radarData = data;
@@ -186,14 +294,14 @@
             'padding:18px', 'overflow-y:auto', 'font-family:inherit'
         ].join(';');
         modal.innerHTML = `
-          <div style="max-width:1240px;margin:0 auto;background:#0f172a;border:1px solid #334155;border-radius:14px;color:#f8fafc;box-shadow:0 24px 60px rgba(0,0,0,0.55);overflow:hidden;">
+          <div style="max-width:1280px;margin:0 auto;background:#0f172a;border:1px solid #334155;border-radius:14px;color:#f8fafc;box-shadow:0 24px 60px rgba(0,0,0,0.55);overflow:hidden;">
             <div style="display:flex;justify-content:space-between;align-items:center;padding:15px 20px;background:#1e293b;border-bottom:1px solid #334155;gap:12px;flex-wrap:wrap;">
               <div>
                 <h2 style="margin:0;font-size:1.12rem;display:flex;align-items:center;gap:8px;">
                   <span>🕸️ Radar de Costos y Actualización de Precios</span>
                 </h2>
                 <div style="font-size:0.78rem;color:#94a3b8;margin-top:3px;">
-                  Mayorista B2B + Canal Nodos (Precio Base LAMDA y Tiendas) · Protección automática de Precios Manuales
+                  Vista principal enfocada en Listas Activas (disponible = true) + Canal Nodos · Protección Anti-$0 y Piso Ganancia Real
                 </div>
               </div>
               <button type="button" onclick="window.cerrarConsolaImpactoCascada()" style="background:#334155;color:#f8fafc;border:none;border-radius:8px;padding:7px 14px;cursor:pointer;font-weight:700;">✕ Cerrar</button>
@@ -226,6 +334,265 @@
         return filtrados.slice(0, 40);
     }
 
+    function renderTablaB2BAgrupada(sim, soloDisponibles) {
+        const { visibles, microOcultas } = calcularResumenMayorista(sim, soloDisponibles);
+        let filasFiltradas = visibles;
+        if (STATE.filtroListaB2BId) {
+            const lidTarget = Number(STATE.filtroListaB2BId);
+            filasFiltradas = filasFiltradas.filter(r => Number(r.lista_id) === lidTarget);
+        }
+        const grupos = agruparListasPorArticulo(filasFiltradas).filter(g =>
+            pasaFiltroTextoGrupo(g.descripcion_generada, g.sku, g.ldn)
+        );
+
+        const infoMicroEl = document.getElementById('radar-b2b-micro-info');
+        if (infoMicroEl) {
+            infoMicroEl.textContent = microOcultas > 0
+                ? `(${microOcultas} ajustes menores a $1 ocultos)`
+                : '(sin ajustes menores a $1)';
+        }
+
+        const incPorSku = new Map();
+        for (const inc of (sim?.inconsistencias_estructurales || [])) {
+            const k = normSkuJs(inc.articulo_numero);
+            if (!incPorSku.has(k)) incPorSku.set(k, []);
+            incPorSku.get(k).push(inc);
+        }
+
+        if (grupos.length === 0) {
+            return soloDisponibles
+                ? `<div style="padding:20px;text-align:center;color:#94a3b8;">✅ Sin diferencias pendientes en Listas Mayoristas Activas para los filtros seleccionados.</div>`
+                : `<div style="padding:20px;text-align:center;color:#94a3b8;">Sin diferencias en Listas Mayoristas Apagadas (disponible = false) para los filtros seleccionados.</div>`;
+        }
+
+        const piso = Number(sim?.piso_ganancia_real ?? STATE.pisoGananciaReal);
+        return `
+          <table style="width:100%;border-collapse:collapse;font-size:0.80rem;">
+            <thead><tr style="background:#1e293b;color:#cbd5e1;text-align:left;position:sticky;top:0;z-index:2;">
+              <th style="padding:8px;width:34px;">Sel.</th>
+              <th style="padding:8px;min-width:255px;">Artículo y Accesos</th>
+              <th style="padding:8px;">Listas afectadas (Actual → Nuevo)</th>
+              <th style="padding:8px;width:125px;text-align:right;">Detalle</th>
+            </tr></thead>
+            <tbody>
+              ${grupos.slice(0, 150).map(g => {
+                  const incluido = !STATE.skusExcluidos.has(g.sku_key);
+                  const expandido = STATE.skusExpandidos.has(g.sku_key);
+                  const incsSku = incPorSku.get(g.sku_key) || [];
+                  const primeraListaId = g.items[0]?.lista_id || null;
+
+                  const badgeIncons = incsSku.length > 0
+                      ? `<span title="${esc(incsSku.map(x => x.mensaje).join(' | '))}" style="font-size:0.67rem;padding:1px 6px;border-radius:4px;background:rgba(245,158,11,0.18);border:1px solid rgba(245,158,11,0.5);color:#fde68a;font-weight:700;">🧩 ${incsSku.length} incoh.</span>`
+                      : '';
+
+                  const chipsHtml = g.items.map(it => {
+                      const sube = Number(it.diff_precio) >= 0;
+                      const colorDiff = sube ? '#fca5a5' : '#6ee7b7';
+                      const ganBajaHtml = it.alerta_ganancia_baja
+                          ? `<span title="Ganancia Real proyectada ${fmtMoney(it.ganancia_real_nueva)} por debajo del piso ${fmtMoney(piso)}" style="padding:1px 5px;border-radius:4px;background:${it.disponible ? 'rgba(239,68,68,0.22)' : 'rgba(245,158,11,0.2)'};color:${it.disponible ? '#fecaca' : '#fde68a'};font-size:0.68rem;font-weight:800;">⚠️ Gan ${fmtMoney(it.ganancia_real_nueva)}</span>`
+                          : '';
+                      return `
+                        <span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:#1e293b;border:1px solid ${it.alerta_ganancia_baja ? (it.disponible ? 'rgba(239,68,68,0.5)' : 'rgba(245,158,11,0.45)') : '#334155'};font-size:0.74rem;line-height:1.25;">
+                          <strong style="color:#e2e8f0;">${esc(it.lista_nombre || `Lista ${it.lista_id}`)}:</strong>
+                          <span style="color:#94a3b8;">${fmtMoney(it.precio_actual)}</span>
+                          <span style="color:#64748b;">→</span>
+                          <strong style="color:#6ee7b7;">${fmtMoney(it.precio_nuevo)}</strong>
+                          <span style="color:${colorDiff};font-weight:700;">(${fmtDiff(it.diff_precio)})</span>
+                          ${ganBajaHtml}
+                        </span>
+                      `;
+                  }).join('');
+
+                  const detalleRow = expandido ? `
+                    <tr style="background:#0f172a;">
+                      <td></td>
+                      <td colspan="3" style="padding:6px 10px 10px 10px;">
+                        <table style="width:100%;border-collapse:collapse;font-size:0.76rem;border:1px solid #334155;border-radius:6px;overflow:hidden;">
+                          <thead><tr style="background:#1e293b;color:#94a3b8;text-align:left;">
+                            <th style="padding:5px 8px;">Lista</th>
+                            <th style="padding:5px 8px;">Actual</th>
+                            <th style="padding:5px 8px;">Nuevo</th>
+                            <th style="padding:5px 8px;">Dif.</th>
+                            <th style="padding:5px 8px;">Ganancia Real (Act → Nva)</th>
+                            <th style="padding:5px 8px;text-align:right;">Abrir</th>
+                          </tr></thead>
+                          <tbody>
+                            ${g.items.map(it => {
+                                const ganAct = it.ganancia_real_actual !== null && it.ganancia_real_actual !== undefined ? fmtMoney(it.ganancia_real_actual) : '-';
+                                const ganNva = it.ganancia_real_nueva !== null && it.ganancia_real_nueva !== undefined ? fmtMoney(it.ganancia_real_nueva) : '-';
+                                const colorGan = it.alerta_ganancia_baja ? (it.disponible ? '#fca5a5' : '#fde68a') : '#6ee7b7';
+                                return `
+                                  <tr style="border-top:1px solid #1e293b;">
+                                    <td style="padding:5px 8px;color:#e2e8f0;font-weight:600;">${esc(it.lista_nombre || `Lista ${it.lista_id}`)}</td>
+                                    <td style="padding:5px 8px;color:#94a3b8;">${fmtMoney(it.precio_actual)}</td>
+                                    <td style="padding:5px 8px;color:#6ee7b7;font-weight:700;">${fmtMoney(it.precio_nuevo)}</td>
+                                    <td style="padding:5px 8px;color:${it.diff_precio >= 0 ? '#fca5a5' : '#6ee7b7'};font-weight:700;">${fmtDiff(it.diff_precio)}</td>
+                                    <td style="padding:5px 8px;color:${colorGan};font-weight:700;">${ganAct} → ${ganNva}</td>
+                                    <td style="padding:5px 8px;text-align:right;">
+                                      <a href="${esc(buildUrlFinanzasBunker(g.sku, it.lista_id))}" target="_blank" rel="noopener" style="color:#6ee7b7;font-weight:700;text-decoration:none;">💰 Abrir lista</a>
+                                    </td>
+                                  </tr>
+                                `;
+                            }).join('')}
+                          </tbody>
+                        </table>
+                      </td>
+                    </tr>
+                  ` : '';
+
+                  return `
+                    <tr style="border-top:1px solid #334155;opacity:${incluido ? '1' : '0.45'};">
+                      <td style="padding:8px;vertical-align:top;">
+                        <input type="checkbox" ${incluido ? 'checked' : ''} onchange="window._consolaCascadaToggleSku('${esc(g.sku_key)}', this.checked)" title="Incluir o excluir este artículo al impactar precios" />
+                      </td>
+                      <td style="padding:8px;vertical-align:top;">
+                        ${renderCeldaArticulo(g.descripcion_generada, g.sku, g.ldn, badgeIncons)}
+                        <div style="margin-top:5px;">
+                          ${renderAccesosDirectos({
+                              sku: g.sku,
+                              listaId: primeraListaId,
+                              tieneReceta: g.tiene_receta,
+                              ingredienteId: g.origen_ingrediente_id,
+                              ingredienteNombre: g.origen_ingrediente_nombre,
+                              compacto: true
+                          })}
+                        </div>
+                      </td>
+                      <td style="padding:8px;vertical-align:top;">
+                        <div style="display:flex;flex-wrap:wrap;gap:5px;">${chipsHtml}</div>
+                      </td>
+                      <td style="padding:8px;vertical-align:top;text-align:right;">
+                        <button type="button" onclick="window._consolaCascadaToggleExpandSku('${esc(g.sku_key)}')" style="padding:4px 8px;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#cbd5e1;cursor:pointer;font-size:0.72rem;white-space:nowrap;">
+                          ${expandido ? '▾ Ocultar' : `▸ Detalle (${g.items.length})`}
+                        </button>
+                      </td>
+                    </tr>
+                    ${detalleRow}
+                  `;
+              }).join('')}
+            </tbody>
+          </table>
+        `;
+    }
+
+    function renderTablaRentabilidadYCoherencia(sim) {
+        const alertasGan = (sim?.alertas_ganancia_baja || []).filter(r =>
+            pasaFiltroTextoGrupo(r.descripcion_generada, r.articulo_numero, r.ldn, r.lista_nombre)
+        );
+        const incons = (sim?.inconsistencias_estructurales || []).filter(r =>
+            pasaFiltroTextoGrupo(r.descripcion_generada, r.articulo_numero, r.ldn, `${r.mensaje || ''} ${r.lista_nombre || ''}`)
+        );
+        const piso = Number(sim?.piso_ganancia_real ?? STATE.pisoGananciaReal);
+        const primarias = alertasGan.filter(r => r.disponible);
+        const secundarias = alertasGan.filter(r => !r.disponible);
+
+        const renderBloqueGanancia = (rows, titulo, esPrimaria) => {
+            if (rows.length === 0) return '';
+            const bgHead = esPrimaria ? 'rgba(239,68,68,0.16)' : 'rgba(245,158,11,0.12)';
+            const borderCol = esPrimaria ? 'rgba(239,68,68,0.45)' : 'rgba(245,158,11,0.4)';
+            const textCol = esPrimaria ? '#fecaca' : '#fde68a';
+            return `
+              <div style="margin-bottom:12px;border:1px solid ${borderCol};border-radius:8px;overflow:hidden;">
+                <div style="padding:8px 12px;background:${bgHead};color:${textCol};font-weight:800;font-size:0.80rem;">
+                  ${titulo} (${rows.length})
+                </div>
+                <table style="width:100%;border-collapse:collapse;font-size:0.78rem;">
+                  <thead><tr style="background:#1e293b;color:#cbd5e1;text-align:left;">
+                    <th style="padding:7px;">Artículo</th>
+                    <th style="padding:7px;">Lista / Modo</th>
+                    <th style="padding:7px;">Precio (Act → Proy)</th>
+                    <th style="padding:7px;">Ganancia Real (Act → Proy)</th>
+                    <th style="padding:7px;">Accesos Directos</th>
+                  </tr></thead>
+                  <tbody>
+                    ${rows.slice(0, 120).map(r => `
+                      <tr style="border-top:1px solid #334155;">
+                        <td style="padding:7px;">${renderCeldaArticulo(r.descripcion_generada, r.articulo_numero, r.ldn)}</td>
+                        <td style="padding:7px;">
+                          <strong style="color:#e2e8f0;">${esc(r.lista_nombre)}</strong>
+                          <div style="font-size:0.70rem;color:#94a3b8;">${esc(r.modo_calculo)} · Margen ${Number(r.margen_ganancia || 0).toFixed(1)}%</div>
+                        </td>
+                        <td style="padding:7px;">${fmtMoney(r.precio_actual)} → <strong>${fmtMoney(r.precio_nuevo)}</strong></td>
+                        <td style="padding:7px;">
+                          <strong style="color:${esPrimaria ? '#fca5a5' : '#fde68a'};">${fmtMoney(r.ganancia_real_actual)} → ${fmtMoney(r.ganancia_real_nueva)}</strong>
+                          <div style="font-size:0.70rem;color:#94a3b8;">Faltan ${fmtMoney(r.faltante_piso)} vs piso ${fmtMoney(piso)}</div>
+                        </td>
+                        <td style="padding:7px;">
+                          ${renderAccesosDirectos({
+                              sku: r.articulo_numero,
+                              listaId: r.lista_id,
+                              tieneReceta: r.tiene_receta,
+                              ingredienteId: r.origen_ingrediente_id,
+                              ingredienteNombre: r.origen_ingrediente_nombre,
+                              compacto: true
+                          })}
+                        </td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            `;
+        };
+
+        const inconsHtml = incons.length > 0 ? `
+          <div style="margin-bottom:8px;border:1px solid rgba(56,189,248,0.4);border-radius:8px;overflow:hidden;">
+            <div style="padding:8px 12px;background:rgba(56,189,248,0.14);color:#bae6fd;font-weight:800;font-size:0.80rem;">
+              🧩 Incoherencias Estructurales Detectadas por Datos (${incons.length})
+            </div>
+            <table style="width:100%;border-collapse:collapse;font-size:0.78rem;">
+              <thead><tr style="background:#1e293b;color:#cbd5e1;text-align:left;">
+                <th style="padding:7px;">Severidad</th>
+                <th style="padding:7px;">Artículo</th>
+                <th style="padding:7px;">Diagnóstico Estructural</th>
+                <th style="padding:7px;">Accesos Directos</th>
+              </tr></thead>
+              <tbody>
+                ${incons.slice(0, 120).map(inc => {
+                    const esAct = inc.severidad === 'PRIMARIA_ACTIVA';
+                    return `
+                      <tr style="border-top:1px solid #334155;">
+                        <td style="padding:7px;">
+                          <span style="padding:2px 7px;border-radius:999px;font-size:0.70rem;font-weight:800;background:${esAct ? 'rgba(239,68,68,0.22)' : 'rgba(245,158,11,0.18)'};color:${esAct ? '#fecaca' : '#fde68a'};">
+                            ${esAct ? '🔴 Activa' : '🟡 Secundaria'}
+                          </span>
+                        </td>
+                        <td style="padding:7px;">${renderCeldaArticulo(inc.descripcion_generada, inc.articulo_numero, inc.ldn)}</td>
+                        <td style="padding:7px;color:#e2e8f0;">
+                          <div style="font-size:0.70rem;color:#93c5fd;font-weight:700;">${esc(inc.tipo)}</div>
+                          <div>${esc(inc.mensaje)}</div>
+                        </td>
+                        <td style="padding:7px;">
+                          ${renderAccesosDirectos({
+                              sku: inc.articulo_numero,
+                              listaId: inc.lista_id || null,
+                              tieneReceta: inc.tiene_receta,
+                              ingredienteId: inc.origen_ingrediente_id,
+                              ingredienteNombre: inc.origen_ingrediente_nombre,
+                              compacto: true
+                          })}
+                        </td>
+                      </tr>
+                    `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        ` : '';
+
+        if (!primarias.length && !secundarias.length && !incons.length) {
+            return `<div style="padding:22px;text-align:center;color:#6ee7b7;">✅ Ninguna fila por debajo del piso de Ganancia Real (${fmtMoney(piso)}) ni incoherencias estructurales detectadas.</div>`;
+        }
+
+        return `
+          <div style="padding:10px;">
+            ${renderBloqueGanancia(primarias, `🔴 Alertas Primarias (Listas Activas) con Ganancia Real < ${fmtMoney(piso)}`, true)}
+            ${inconsHtml}
+            ${renderBloqueGanancia(secundarias, `🟡 Alertas Secundarias (Listas Apagadas disponible = false) con Ganancia Real < ${fmtMoney(piso)}`, false)}
+          </div>
+        `;
+    }
+
     function renderizarSoloTablaActiva() {
         const sim = STATE.simulacionActual;
         const container = document.getElementById('consola-cascada-tabla-scroll');
@@ -235,103 +602,12 @@
         const manuales = c.listas_manuales_omitidas || [];
         let tablaHtml = '';
 
-        if (STATE.tabActiva === 'listas_b2b') {
-            const { visibles, microOcultas } = calcularResumenMayoristaVisible(sim);
-            let filasFiltradas = visibles;
-            if (STATE.filtroListaB2BId) {
-                const lidTarget = Number(STATE.filtroListaB2BId);
-                filasFiltradas = filasFiltradas.filter(r => Number(r.lista_id) === lidTarget);
-            }
-            const grupos = agruparListasPorArticulo(filasFiltradas).filter(g =>
-                pasaFiltroTextoGrupo(g.descripcion_generada, g.sku, g.ldn)
-            );
-
-            const infoMicroEl = document.getElementById('radar-b2b-micro-info');
-            if (infoMicroEl) {
-                infoMicroEl.textContent = microOcultas > 0
-                    ? `(${microOcultas} ajustes menores a $1 ocultos)`
-                    : '(sin ajustes menores a $1)';
-            }
-
-            if (grupos.length === 0) {
-                tablaHtml = `<div style="padding:20px;text-align:center;color:#94a3b8;">Sin diferencias en Listas Mayoristas B2B para los filtros seleccionados.</div>`;
-            } else {
-                tablaHtml = `
-                  <table style="width:100%;border-collapse:collapse;font-size:0.80rem;">
-                    <thead><tr style="background:#1e293b;color:#cbd5e1;text-align:left;position:sticky;top:0;z-index:2;">
-                      <th style="padding:8px;width:34px;">Sel.</th>
-                      <th style="padding:8px;min-width:250px;">Artículo</th>
-                      <th style="padding:8px;">Listas afectadas (Actual → Nuevo)</th>
-                      <th style="padding:8px;width:125px;text-align:right;">Detalle</th>
-                    </tr></thead>
-                    <tbody>
-                      ${grupos.slice(0, 150).map(g => {
-                          const incluido = !STATE.skusExcluidos.has(g.sku_key);
-                          const expandido = STATE.skusExpandidos.has(g.sku_key);
-                          const chipsHtml = g.items.map(it => {
-                              const sube = Number(it.diff_precio) >= 0;
-                              const colorDiff = sube ? '#fca5a5' : '#6ee7b7';
-                              return `
-                                <span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:#1e293b;border:1px solid #334155;font-size:0.74rem;line-height:1.25;">
-                                  <strong style="color:#e2e8f0;">${esc(it.lista_nombre || `Lista ${it.lista_id}`)}:</strong>
-                                  <span style="color:#94a3b8;">${fmtMoney(it.precio_actual)}</span>
-                                  <span style="color:#64748b;">→</span>
-                                  <strong style="color:#6ee7b7;">${fmtMoney(it.precio_nuevo)}</strong>
-                                  <span style="color:${colorDiff};font-weight:700;">(${fmtDiff(it.diff_precio)})</span>
-                                </span>
-                              `;
-                          }).join('');
-
-                          const detalleRow = expandido ? `
-                            <tr style="background:#0f172a;">
-                              <td></td>
-                              <td colspan="3" style="padding:6px 10px 10px 10px;">
-                                <table style="width:100%;border-collapse:collapse;font-size:0.76rem;border:1px solid #334155;border-radius:6px;overflow:hidden;">
-                                  <thead><tr style="background:#1e293b;color:#94a3b8;text-align:left;">
-                                    <th style="padding:5px 8px;">Lista Mayorista</th>
-                                    <th style="padding:5px 8px;">Precio Actual</th>
-                                    <th style="padding:5px 8px;">Precio Nuevo</th>
-                                    <th style="padding:5px 8px;">Diferencia</th>
-                                  </tr></thead>
-                                  <tbody>
-                                    ${g.items.map(it => `
-                                      <tr style="border-top:1px solid #1e293b;">
-                                        <td style="padding:5px 8px;color:#e2e8f0;font-weight:600;">${esc(it.lista_nombre || `Lista ${it.lista_id}`)}</td>
-                                        <td style="padding:5px 8px;color:#94a3b8;">${fmtMoney(it.precio_actual)}</td>
-                                        <td style="padding:5px 8px;color:#6ee7b7;font-weight:700;">${fmtMoney(it.precio_nuevo)}</td>
-                                        <td style="padding:5px 8px;color:${it.diff_precio >= 0 ? '#fca5a5' : '#6ee7b7'};font-weight:700;">${fmtDiff(it.diff_precio)}</td>
-                                      </tr>
-                                    `).join('')}
-                                  </tbody>
-                                </table>
-                              </td>
-                            </tr>
-                          ` : '';
-
-                          return `
-                            <tr style="border-top:1px solid #334155;opacity:${incluido ? '1' : '0.45'};">
-                              <td style="padding:8px;vertical-align:top;">
-                                <input type="checkbox" ${incluido ? 'checked' : ''} onchange="window._consolaCascadaToggleSku('${esc(g.sku_key)}', this.checked)" title="Incluir o excluir este artículo al impactar precios" />
-                              </td>
-                              <td style="padding:8px;vertical-align:top;">${renderCeldaArticulo(g.descripcion_generada, g.sku, g.ldn)}</td>
-                              <td style="padding:8px;vertical-align:top;">
-                                <div style="display:flex;flex-wrap:wrap;gap:5px;">${chipsHtml}</div>
-                              </td>
-                              <td style="padding:8px;vertical-align:top;text-align:right;">
-                                <button type="button" onclick="window._consolaCascadaToggleExpandSku('${esc(g.sku_key)}')" style="padding:4px 8px;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#cbd5e1;cursor:pointer;font-size:0.72rem;white-space:nowrap;">
-                                  ${expandido ? '▾ Ocultar' : `▸ Detalle (${g.items.length})`}
-                                </button>
-                              </td>
-                            </tr>
-                            ${detalleRow}
-                          `;
-                      }).join('')}
-                    </tbody>
-                  </table>
-                `;
-            }
+        if (STATE.tabActiva === 'listas_activas') {
+            tablaHtml = renderTablaB2BAgrupada(sim, true);
         } else if (STATE.tabActiva === 'ofertas_nodos') {
-            const listData = c.ofertas_nodos || [];
+            const listData = (c.ofertas_nodos || []).filter(r =>
+                pasaFiltroTextoGrupo(r.descripcion_generada, r.sku_nodo, r.ldn, r.nodo_nombre)
+            );
             if (listData.length === 0) {
                 tablaHtml = `<div style="padding:18px;text-align:center;color:#94a3b8;">Sin cambios pendientes en Ofertas en Tiendas de Nodos.</div>`;
             } else {
@@ -340,7 +616,7 @@
                     <thead><tr style="background:#1e293b;color:#cbd5e1;text-align:left;position:sticky;top:0;">
                       <th style="padding:7px;width:34px;">Sel.</th>
                       <th style="padding:7px;">Nodo</th>
-                      <th style="padding:7px;">Artículo</th>
+                      <th style="padding:7px;">Artículo y Accesos</th>
                       <th style="padding:7px;">Base LAMDA → Nodo</th>
                       <th style="padding:7px;">Margen Nodo</th>
                       <th style="padding:7px;">Precio Vecino (Act → Nvo)</th>
@@ -354,7 +630,10 @@
                             <tr style="border-top:1px solid #334155;opacity:${incluido ? '1' : '0.45'};">
                               <td style="padding:7px;"><input type="checkbox" ${incluido ? 'checked' : ''} onchange="window._consolaCascadaToggleSku('${esc(skuKey)}', this.checked)" /></td>
                               <td style="padding:7px;font-weight:700;color:#e2e8f0;">${esc(r.nodo_nombre)}</td>
-                              <td style="padding:7px;">${renderCeldaArticulo(r.descripcion_generada, r.sku_nodo, r.ldn)}</td>
+                              <td style="padding:7px;">
+                                ${renderCeldaArticulo(r.descripcion_generada, r.sku_nodo, r.ldn)}
+                                <div style="margin-top:4px;">${renderAccesosDirectos({ sku: r.sku_nodo, listaId: r.lista_precio_bunker_id, tieneReceta: r.tiene_receta, ingredienteId: r.origen_ingrediente_id, ingredienteNombre: r.origen_ingrediente_nombre, compacto: true })}</div>
+                              </td>
                               <td style="padding:7px;">${fmtMoney(r.precio_base_nodo_snapshot_actual)} → <strong style="color:#e2e8f0;">${fmtMoney(r.precio_base_nodo_snapshot_nuevo)}</strong></td>
                               <td style="padding:7px;">${Number(r.margen_gestor_pct_preservado || 0).toFixed(1)}%</td>
                               <td style="padding:7px;font-weight:700;color:#93c5fd;">${fmtMoney(r.precio_venta_vecino_actual)} → ${fmtMoney(r.precio_venta_vecino_nuevo)}</td>
@@ -367,7 +646,9 @@
                 `;
             }
         } else if (STATE.tabActiva === 'catalogo_nodos') {
-            const listData = c.catalogo_nodos || [];
+            const listData = (c.catalogo_nodos || []).filter(r =>
+                pasaFiltroTextoGrupo(r.descripcion_generada, r.sku_nodo, r.ldn)
+            );
             if (listData.length === 0) {
                 tablaHtml = `<div style="padding:18px;text-align:center;color:#94a3b8;">Sin cambios pendientes en Precio Base LAMDA → Nodo.</div>`;
             } else {
@@ -375,7 +656,7 @@
                   <table style="width:100%;border-collapse:collapse;font-size:0.80rem;">
                     <thead><tr style="background:#1e293b;color:#cbd5e1;text-align:left;position:sticky;top:0;">
                       <th style="padding:7px;width:34px;">Sel.</th>
-                      <th style="padding:7px;">Artículo</th>
+                      <th style="padding:7px;">Artículo y Accesos</th>
                       <th style="padding:7px;">Costo Puro (Act → Nvo)</th>
                       <th style="padding:7px;">Precio Base LAMDA → Nodo (Act → Nvo)</th>
                     </tr></thead>
@@ -386,7 +667,10 @@
                           return `
                             <tr style="border-top:1px solid #334155;opacity:${incluido ? '1' : '0.45'};">
                               <td style="padding:7px;"><input type="checkbox" ${incluido ? 'checked' : ''} onchange="window._consolaCascadaToggleSku('${esc(skuKey)}', this.checked)" /></td>
-                              <td style="padding:7px;">${renderCeldaArticulo(r.descripcion_generada, r.sku_nodo, r.ldn)}</td>
+                              <td style="padding:7px;">
+                                ${renderCeldaArticulo(r.descripcion_generada, r.sku_nodo, r.ldn)}
+                                <div style="margin-top:4px;">${renderAccesosDirectos({ sku: r.sku_nodo, tieneReceta: r.tiene_receta, ingredienteId: r.origen_ingrediente_id, ingredienteNombre: r.origen_ingrediente_nombre, compacto: true })}</div>
+                              </td>
                               <td style="padding:7px;">${fmtMoney(r.costo_puro_total_actual)} → ${fmtMoney(r.costo_puro_total_nuevo)}</td>
                               <td style="padding:7px;font-weight:700;color:#6ee7b7;">${fmtMoney(r.precio_base_nodo_final_actual)} → ${fmtMoney(r.precio_base_nodo_final_nuevo)}</td>
                             </tr>
@@ -396,93 +680,123 @@
                   </table>
                 `;
             }
-        } else if (STATE.tabActiva === 'articulos') {
-            const listData = c.articulos || [];
-            if (listData.length === 0) {
-                tablaHtml = `<div style="padding:18px;text-align:center;color:#94a3b8;">Sin cambios pendientes en Artículos Búnker.</div>`;
-            } else {
-                tablaHtml = `
-                  <table style="width:100%;border-collapse:collapse;font-size:0.80rem;">
-                    <thead><tr style="background:#1e293b;color:#cbd5e1;text-align:left;position:sticky;top:0;">
-                      <th style="padding:7px;width:34px;">Sel.</th>
-                      <th style="padding:7px;">Artículo</th>
-                      <th style="padding:7px;">Costo Base Actual</th>
-                      <th style="padding:7px;">Costo Base Nuevo</th>
-                      <th style="padding:7px;">Diferencia</th>
-                    </tr></thead>
-                    <tbody>
-                      ${listData.slice(0, 150).map(r => {
-                          const skuKey = normSkuJs(r.articulo_id);
-                          const incluido = !STATE.skusExcluidos.has(skuKey);
-                          return `
-                            <tr style="border-top:1px solid #334155;opacity:${incluido ? '1' : '0.45'};">
-                              <td style="padding:7px;"><input type="checkbox" ${incluido ? 'checked' : ''} onchange="window._consolaCascadaToggleSku('${esc(skuKey)}', this.checked)" /></td>
-                              <td style="padding:7px;">${renderCeldaArticulo(r.descripcion_generada, r.articulo_id, r.ldn)}</td>
-                              <td style="padding:7px;">${fmtMoney(r.costo_base_actual)}</td>
-                              <td style="padding:7px;font-weight:700;color:#6ee7b7;">${fmtMoney(r.costo_base_nuevo)}</td>
-                              <td style="padding:7px;color:${r.diff >= 0 ? '#fca5a5' : '#6ee7b7'};font-weight:700;">${fmtDiff(r.diff)}</td>
+        } else if (STATE.tabActiva === 'rentabilidad_coherencia') {
+            tablaHtml = renderTablaRentabilidadYCoherencia(sim);
+        } else if (STATE.tabActiva === 'secundario') {
+            if (STATE.subTabSecundaria === 'apagadas_b2b') {
+                tablaHtml = renderTablaB2BAgrupada(sim, false);
+            } else if (STATE.subTabSecundaria === 'bunker_sin_exp') {
+                const artsTodos = (c.articulos || []).filter(r =>
+                    pasaFiltroTextoGrupo(r.descripcion_generada, r.articulo_id, r.ldn)
+                );
+                const sinImpacto = artsTodos.filter(a => !a.impacta_lista_activa);
+                const listaMostrar = sinImpacto.length > 0 ? sinImpacto : artsTodos;
+                if (listaMostrar.length === 0) {
+                    tablaHtml = `<div style="padding:18px;text-align:center;color:#94a3b8;">Sin desfases en Artículos Búnker sin exposición activa.</div>`;
+                } else {
+                    tablaHtml = `
+                      <table style="width:100%;border-collapse:collapse;font-size:0.80rem;">
+                        <thead><tr style="background:#1e293b;color:#cbd5e1;text-align:left;position:sticky;top:0;">
+                          <th style="padding:7px;width:34px;">Sel.</th>
+                          <th style="padding:7px;">Artículo y Accesos</th>
+                          <th style="padding:7px;">Exposición</th>
+                          <th style="padding:7px;">Costo Base Actual</th>
+                          <th style="padding:7px;">Costo Base Nuevo</th>
+                          <th style="padding:7px;">Diferencia</th>
+                        </tr></thead>
+                        <tbody>
+                          ${listaMostrar.slice(0, 150).map(r => {
+                              const skuKey = normSkuJs(r.articulo_id);
+                              const incluido = !STATE.skusExcluidos.has(skuKey);
+                              return `
+                                <tr style="border-top:1px solid #334155;opacity:${incluido ? '1' : '0.45'};">
+                                  <td style="padding:7px;"><input type="checkbox" ${incluido ? 'checked' : ''} onchange="window._consolaCascadaToggleSku('${esc(skuKey)}', this.checked)" /></td>
+                                  <td style="padding:7px;">
+                                    ${renderCeldaArticulo(r.descripcion_generada, r.articulo_id, r.ldn)}
+                                    <div style="margin-top:4px;">${renderAccesosDirectos({ sku: r.articulo_id, tieneReceta: r.tiene_receta, ingredienteId: r.origen_ingrediente_id, ingredienteNombre: r.origen_ingrediente_nombre, compacto: true })}</div>
+                                  </td>
+                                  <td style="padding:7px;font-size:0.72rem;color:#94a3b8;">
+                                    ${r.en_lista_activa ? `${r.listas_activas_count} lista(s) activa(s) s/impacto >= $1` : 'Sin listas activas'}
+                                  </td>
+                                  <td style="padding:7px;">${fmtMoney(r.costo_base_actual)}</td>
+                                  <td style="padding:7px;font-weight:700;color:#6ee7b7;">${fmtMoney(r.costo_base_nuevo)}</td>
+                                  <td style="padding:7px;color:${r.diff >= 0 ? '#fca5a5' : '#6ee7b7'};font-weight:700;">${fmtDiff(r.diff)}</td>
+                                </tr>
+                              `;
+                          }).join('')}
+                        </tbody>
+                      </table>
+                    `;
+                }
+            } else if (STATE.subTabSecundaria === 'ingredientes') {
+                const listData = (c.ingredientes || []).filter(r =>
+                    pasaFiltroTextoGrupo(r.nombre, r.codigo, r.rol_ingrediente)
+                );
+                if (listData.length === 0) {
+                    tablaHtml = `<div style="padding:18px;text-align:center;color:#94a3b8;">Sin cambios pendientes en Ingredientes / Puentes.</div>`;
+                } else {
+                    tablaHtml = `
+                      <table style="width:100%;border-collapse:collapse;font-size:0.80rem;">
+                        <thead><tr style="background:#1e293b;color:#cbd5e1;text-align:left;position:sticky;top:0;">
+                          <th style="padding:7px;">Ingrediente</th>
+                          <th style="padding:7px;">Rol</th>
+                          <th style="padding:7px;">Actual</th>
+                          <th style="padding:7px;">Nuevo</th>
+                          <th style="padding:7px;">Acceso</th>
+                        </tr></thead>
+                        <tbody>
+                          ${listData.slice(0, 150).map(r => `
+                            <tr style="border-top:1px solid #334155;">
+                              <td style="padding:7px;">
+                                <strong style="color:#f8fafc;">${esc(r.nombre)}</strong>
+                                <div style="font-size:0.70rem;color:#94a3b8;">#${r.ingrediente_id}${r.codigo ? ` · Cód. ${esc(r.codigo)}` : ''}</div>
+                              </td>
+                              <td style="padding:7px;">${esc(r.rol_ingrediente)}</td>
+                              <td style="padding:7px;">${fmtMoney(r.costo_actual)}</td>
+                              <td style="padding:7px;font-weight:700;color:#6ee7b7;">${fmtMoney(r.costo_nuevo)}</td>
+                              <td style="padding:7px;">${renderAccesosDirectos({ ingredienteId: r.ingrediente_id, ingredienteNombre: r.nombre, compacto: true })}</td>
                             </tr>
-                          `;
-                      }).join('')}
-                    </tbody>
-                  </table>
-                `;
-            }
-        } else if (STATE.tabActiva === 'ingredientes') {
-            const listData = c.ingredientes || [];
-            if (listData.length === 0) {
-                tablaHtml = `<div style="padding:18px;text-align:center;color:#94a3b8;">Sin cambios pendientes en Ingredientes / Puentes.</div>`;
-            } else {
-                tablaHtml = `
-                  <table style="width:100%;border-collapse:collapse;font-size:0.80rem;">
-                    <thead><tr style="background:#1e293b;color:#cbd5e1;text-align:left;position:sticky;top:0;">
-                      <th style="padding:7px;">Ingrediente</th>
-                      <th style="padding:7px;">Rol</th>
-                      <th style="padding:7px;">Actual</th>
-                      <th style="padding:7px;">Nuevo</th>
-                    </tr></thead>
-                    <tbody>
-                      ${listData.slice(0, 150).map(r => `
-                        <tr style="border-top:1px solid #334155;">
-                          <td style="padding:7px;">
-                            <strong style="color:#f8fafc;">${esc(r.nombre)}</strong>
-                            <div style="font-size:0.70rem;color:#94a3b8;">#${r.ingrediente_id}${r.codigo ? ` · Cód. ${esc(r.codigo)}` : ''}</div>
-                          </td>
-                          <td style="padding:7px;">${esc(r.rol_ingrediente)}</td>
-                          <td style="padding:7px;">${fmtMoney(r.costo_actual)}</td>
-                          <td style="padding:7px;font-weight:700;color:#6ee7b7;">${fmtMoney(r.costo_nuevo)}</td>
-                        </tr>
-                      `).join('')}
-                    </tbody>
-                  </table>
-                `;
-            }
-        } else if (STATE.tabActiva === 'manuales') {
-            if (manuales.length === 0) {
-                tablaHtml = `<div style="padding:18px;text-align:center;color:#94a3b8;">No hay precios manuales protegidos alcanzados por esta consulta.</div>`;
-            } else {
-                tablaHtml = `
-                  <table style="width:100%;border-collapse:collapse;font-size:0.80rem;">
-                    <thead><tr style="background:#1e293b;color:#cbd5e1;text-align:left;position:sticky;top:0;">
-                      <th style="padding:7px;">Actualizar</th>
-                      <th style="padding:7px;">Lista</th>
-                      <th style="padding:7px;">Artículo</th>
-                      <th style="padding:7px;">Precio Manual Protegido</th>
-                      <th style="padding:7px;">Sugerido por Fórmula</th>
-                    </tr></thead>
-                    <tbody>
-                      ${manuales.slice(0, 150).map(r => `
-                        <tr style="border-top:1px solid #334155;">
-                          <td style="padding:7px;"><input type="checkbox" ${STATE.incluirManualesIds.has(Number(r.lista_articulo_id)) ? 'checked' : ''} onchange="window._consolaCascadaToggleManual(${r.lista_articulo_id}, this.checked)" /></td>
-                          <td style="padding:7px;">${esc(r.lista_nombre)}</td>
-                          <td style="padding:7px;">${renderCeldaArticulo(r.descripcion_generada, r.articulo_numero, r.ldn)}</td>
-                          <td style="padding:7px;color:#fcd34d;font-weight:700;">${fmtMoney(r.precio_actual)}</td>
-                          <td style="padding:7px;">${fmtMoney(r.precio_sugerido_formula)} (${fmtDiff(r.diff_teorica)})</td>
-                        </tr>
-                      `).join('')}
-                    </tbody>
-                  </table>
-                `;
+                          `).join('')}
+                        </tbody>
+                      </table>
+                    `;
+                }
+            } else if (STATE.subTabSecundaria === 'manuales') {
+                const listData = manuales.filter(r =>
+                    pasaFiltroTextoGrupo(r.descripcion_generada, r.articulo_numero, r.ldn, r.lista_nombre)
+                );
+                if (listData.length === 0) {
+                    tablaHtml = `<div style="padding:18px;text-align:center;color:#94a3b8;">No hay precios manuales protegidos alcanzados por esta consulta.</div>`;
+                } else {
+                    tablaHtml = `
+                      <table style="width:100%;border-collapse:collapse;font-size:0.80rem;">
+                        <thead><tr style="background:#1e293b;color:#cbd5e1;text-align:left;position:sticky;top:0;">
+                          <th style="padding:7px;">Actualizar</th>
+                          <th style="padding:7px;">Lista / Estado</th>
+                          <th style="padding:7px;">Artículo y Accesos</th>
+                          <th style="padding:7px;">Precio Manual Protegido</th>
+                          <th style="padding:7px;">Sugerido por Fórmula</th>
+                        </tr></thead>
+                        <tbody>
+                          ${listData.slice(0, 150).map(r => `
+                            <tr style="border-top:1px solid #334155;">
+                              <td style="padding:7px;"><input type="checkbox" ${STATE.incluirManualesIds.has(Number(r.lista_articulo_id)) ? 'checked' : ''} onchange="window._consolaCascadaToggleManual(${r.lista_articulo_id}, this.checked)" /></td>
+                              <td style="padding:7px;">
+                                <strong>${esc(r.lista_nombre)}</strong>
+                                <div style="font-size:0.69rem;color:${r.disponible ? '#6ee7b7' : '#94a3b8'};">${r.disponible ? '🟢 Activa' : '⚪ Apagada'}</div>
+                              </td>
+                              <td style="padding:7px;">
+                                ${renderCeldaArticulo(r.descripcion_generada, r.articulo_numero, r.ldn)}
+                                <div style="margin-top:4px;">${renderAccesosDirectos({ sku: r.articulo_numero, listaId: r.lista_id, tieneReceta: r.tiene_receta, ingredienteId: r.origen_ingrediente_id, ingredienteNombre: r.origen_ingrediente_nombre, compacto: true })}</div>
+                              </td>
+                              <td style="padding:7px;color:#fcd34d;font-weight:700;">${fmtMoney(r.precio_actual)}</td>
+                              <td style="padding:7px;">${fmtMoney(r.precio_sugerido_formula)} (${fmtDiff(r.diff_teorica)})</td>
+                            </tr>
+                          `).join('')}
+                        </tbody>
+                      </table>
+                    `;
+                }
             }
         }
 
@@ -515,68 +829,133 @@
 
         const c = sim.cambios || {};
         const alertasZero = sim.alertas_costo_cero || [];
+        const alertasGan = sim.alertas_ganancia_baja || [];
+        const incons = sim.inconsistencias_estructurales || [];
         const manuales = c.listas_manuales_omitidas || [];
         const res = sim.resumen || {};
-        const { visibles: filasMayVisibles, microOcultas } = calcularResumenMayoristaVisible(sim);
-        const gruposMayoristasCount = agruparListasPorArticulo(filasMayVisibles).length;
+
+        const { visibles: filasActivasVis, microOcultas: microAct } = calcularResumenMayorista(sim, true);
+        const { visibles: filasApagadasVis, microOcultas: microApa } = calcularResumenMayorista(sim, false);
+        const gruposActivos = agruparListasPorArticulo(filasActivasVis);
+        const gruposApagados = agruparListasPorArticulo(filasApagadasVis);
+
+        const bunkerSinImpacto = (c.articulos || []).filter(a => !a.impacta_lista_activa);
+        const skusSecundariosUnicos = new Set([
+            ...gruposApagados.map(g => g.sku_key),
+            ...bunkerSinImpacto.map(a => normSkuJs(a.articulo_id))
+        ]);
+
+        const piso = Number(sim?.piso_ganancia_real ?? STATE.pisoGananciaReal);
+        const ganActivasCount = alertasGan.filter(a => a.disponible).length;
+        const ganApagadasCount = alertasGan.filter(a => !a.disponible).length;
+        const incActivasCount = incons.filter(i => i.severidad === 'PRIMARIA_ACTIVA').length;
+        const incApagadasCount = incons.filter(i => i.severidad !== 'PRIMARIA_ACTIVA').length;
 
         let banners = '';
         if (alertasZero.length > 0) {
             banners += `
-              <div style="padding:10px 14px;border-radius:8px;border:1px solid rgba(239,68,68,0.5);background:rgba(239,68,68,0.12);color:#fecaca;font-size:0.81rem;margin-bottom:10px;">
-                <div style="font-weight:800;margin-bottom:4px;">🛑 Alertas Costo $0,00 (${alertasZero.length} ramas bloqueadas por seguridad):</div>
-                <div style="display:flex;flex-wrap:wrap;gap:6px;">
-                  ${alertasZero.slice(0, 8).map(a => `
-                    <span style="padding:3px 8px;border-radius:6px;background:rgba(127,29,29,0.55);border:1px solid rgba(248,113,113,0.4);">
-                      <strong>${esc(a.articulo_nombre || a.sku)}</strong>
-                      <span style="font-family:monospace;font-size:0.72rem;color:#fecaca;">[${esc(a.sku)}]</span>
-                      · falta costo de <strong>${esc(a.nombre)}</strong> (#${a.ingrediente_id})
-                    </span>
-                  `).join('')}
+              <div style="padding:10px 14px;border-radius:8px;border:1px solid rgba(239,68,68,0.55);background:rgba(239,68,68,0.12);color:#fecaca;font-size:0.80rem;margin-bottom:10px;">
+                <div style="font-weight:800;margin-bottom:6px;">🛑 Alertas Costo $0,00 (${alertasZero.length} bloqueada(s) por seguridad anti-baja a $0):</div>
+                <div style="display:flex;flex-direction:column;gap:6px;max-height:145px;overflow-y:auto;">
+                  ${alertasZero.slice(0, 20).map(a => {
+                      const motivo = a.motivo_humano
+                          ? esc(a.motivo_humano)
+                          : `falta costo de <strong>${esc(a.nombre)}</strong> (#${a.ingrediente_id})`;
+                      return `
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:5px 9px;border-radius:6px;background:rgba(127,29,29,0.5);border:1px solid rgba(248,113,113,0.4);">
+                          <div>
+                            <strong>${esc(a.articulo_nombre || a.sku)}</strong>
+                            <span style="font-family:monospace;font-size:0.72rem;color:#fecaca;">[${esc(a.sku)}]</span>
+                            ${a.tiene_lista_activa ? '<span style="font-size:0.68rem;padding:1px 5px;border-radius:4px;background:#ef4444;color:#fff;font-weight:800;margin-left:4px;">ACTIVA</span>' : '<span style="font-size:0.68rem;padding:1px 5px;border-radius:4px;background:#475569;color:#e2e8f0;margin-left:4px;">SECUNDARIA</span>'}
+                            · ${motivo}
+                          </div>
+                          ${renderAccesosDirectos({
+                              sku: a.sku,
+                              listaId: a.lista_id || null,
+                              tieneReceta: a.tiene_receta,
+                              ingredienteId: a.ingrediente_id > 0 ? a.ingrediente_id : null,
+                              ingredienteNombre: a.nombre,
+                              compacto: true
+                          })}
+                        </div>
+                      `;
+                  }).join('')}
                 </div>
               </div>
             `;
         }
+
         if (manuales.length > 0) {
             banners += `
-              <div style="padding:9px 14px;border-radius:8px;border:1px solid rgba(245,158,11,0.5);background:rgba(245,158,11,0.10);color:#fde68a;font-size:0.81rem;margin-bottom:10px;">
-                <strong>🔒 Precios Manuales Protegidos (${manuales.length}):</strong> No se modificarán automáticamente salvo que tildes filas específicas en la pestaña "🔒 Precios Manuales".
+              <div style="padding:8px 14px;border-radius:8px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.09);color:#fde68a;font-size:0.79rem;margin-bottom:10px;">
+                <strong>🔒 Precios Manuales Protegidos (${manuales.length}):</strong> No se modificarán automáticamente (visibles dentro de Secundario → 🔒 Precios Manuales).
               </div>
             `;
         }
 
+        const primAlertasTotal = ganActivasCount + incActivasCount;
+        const secAlertasTotal = ganApagadasCount + incApagadasCount;
+
         const tabs = [
-            { id: 'listas_b2b', label: `Listas Mayoristas B2B (${gruposMayoristasCount} art. / ${filasMayVisibles.length} precios)` },
-            { id: 'ofertas_nodos', label: `Ofertas en Tiendas de Nodos (${(c.ofertas_nodos || []).length})` },
-            { id: 'catalogo_nodos', label: `Precio Base LAMDA → Nodo (${(c.catalogo_nodos || []).length})` },
-            { id: 'articulos', label: `Artículos Búnker (${(c.articulos || []).length})` },
-            { id: 'ingredientes', label: `Ingredientes / Puentes (${(c.ingredientes || []).length})` },
-            { id: 'manuales', label: `🔒 Precios Manuales (${manuales.length})` }
+            { id: 'listas_activas', label: `🟢 Listas Activas B2B (${gruposActivos.length} art. / ${filasActivasVis.length} precios)` },
+            { id: 'ofertas_nodos', label: `🏘️ Ofertas Nodos (${(c.ofertas_nodos || []).length})` },
+            { id: 'catalogo_nodos', label: `🏷️ Base LAMDA → Nodo (${(c.catalogo_nodos || []).length})` },
+            { id: 'rentabilidad_coherencia', label: `⚠️ Gan. Real < $${piso} & Coherencia (${primAlertasTotal} prim. · ${secAlertasTotal} sec.)` },
+            { id: 'secundario', label: `📁 Secundario · Listas Apagadas / Sin exposición (${skusSecundariosUnicos.size})` }
         ];
 
+        const filasParaDropdown = STATE.tabActiva === 'secundario' ? filasApagadasVis : filasActivasVis;
         const listasConCambiosMap = new Map();
-        for (const r of filasMayVisibles) {
+        for (const r of filasParaDropdown) {
             if (!listasConCambiosMap.has(Number(r.lista_id))) {
                 listasConCambiosMap.set(Number(r.lista_id), r.lista_nombre || `Lista ${r.lista_id}`);
             }
         }
         const listasDropdown = Array.from(listasConCambiosMap.entries());
+        const microOcultasActual = STATE.tabActiva === 'secundario' ? microApa : microAct;
 
-        const toolbarMayoristaHtml = STATE.tabActiva === 'listas_b2b' ? `
+        const mostrarToolbarLista = STATE.tabActiva === 'listas_activas'
+            || (STATE.tabActiva === 'secundario' && STATE.subTabSecundaria === 'apagadas_b2b');
+
+        const toolbarBuscadorHtml = `
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;padding:8px 10px;background:#1e293b;border-radius:9px;border:1px solid #334155;">
-            <select id="radar-b2b-lista-filter" onchange="window._consolaCascadaSetFiltroListaB2B(this.value)" style="background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:7px;padding:6px 9px;font-size:0.78rem;">
-              <option value="">Todas las listas mayoristas (${listasDropdown.length})</option>
-              ${listasDropdown.map(([lid, nom]) => `<option value="${lid}" ${String(STATE.filtroListaB2BId) === String(lid) ? 'selected' : ''}>${esc(nom)}</option>`).join('')}
-            </select>
+            ${mostrarToolbarLista ? `
+              <select id="radar-b2b-lista-filter" onchange="window._consolaCascadaSetFiltroListaB2B(this.value)" style="background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:7px;padding:6px 9px;font-size:0.78rem;">
+                <option value="">Todas las listas (${listasDropdown.length})</option>
+                ${listasDropdown.map(([lid, nom]) => `<option value="${lid}" ${String(STATE.filtroListaB2BId) === String(lid) ? 'selected' : ''}>${esc(nom)}</option>`).join('')}
+              </select>
+            ` : ''}
             <input id="radar-b2b-search-input" type="text" value="${esc(STATE.filtroBusquedaArticulo)}" oninput="window._consolaCascadaSetBusquedaArt(this.value)" placeholder="Buscar por nombre o código (palabras separadas)..." style="flex:1;min-width:210px;background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:7px;padding:6px 10px;font-size:0.78rem;" />
-            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-size:0.76rem;color:#cbd5e1;">
-              <input type="checkbox" ${STATE.mostrarMicroDiferencias ? 'checked' : ''} onchange="window._consolaCascadaToggleMicroDiff(this.checked)" />
-              <span>Ver diferencias menores a $1</span>
-              <span id="radar-b2b-micro-info" style="color:#94a3b8;font-size:0.72rem;">${microOcultas > 0 ? `(${microOcultas} ocultos)` : ''}</span>
-            </label>
+            ${mostrarToolbarLista ? `
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-size:0.76rem;color:#cbd5e1;">
+                <input type="checkbox" ${STATE.mostrarMicroDiferencias ? 'checked' : ''} onchange="window._consolaCascadaToggleMicroDiff(this.checked)" />
+                <span>Ver diferencias menores a $1</span>
+                <span id="radar-b2b-micro-info" style="color:#94a3b8;font-size:0.72rem;">${microOcultasActual > 0 ? `(${microOcultasActual} ocultos)` : ''}</span>
+              </label>
+            ` : ''}
             <div style="display:flex;gap:4px;">
               <button type="button" onclick="window._consolaCascadaSelTodosSkus(true)" style="padding:4px 8px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#6ee7b7;font-size:0.72rem;cursor:pointer;font-weight:700;">✓ Todos</button>
               <button type="button" onclick="window._consolaCascadaSelTodosSkus(false)" style="padding:4px 8px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#fda4af;font-size:0.72rem;cursor:pointer;font-weight:700;">✕ Ninguno</button>
+            </div>
+          </div>
+        `;
+
+        const subTabsSecundariaHtml = STATE.tabActiva === 'secundario' ? `
+          <div style="margin-bottom:8px;padding:9px 12px;background:#1e293b;border:1px solid #475569;border-radius:9px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+              <span style="font-size:0.77rem;color:#cbd5e1;">
+                📁 <strong>Secundario · Listas Apagadas / Sin exposición a venta:</strong> elementos ocultos en tiendas/listas (<code>disponible = false</code>) o internos sin impacto activo. No suman al badge principal del Radar.
+              </span>
+              <label style="display:inline-flex;align-items:center;gap:5px;font-size:0.75rem;color:${STATE.incluirApagadasAlAplicar ? '#fde68a' : '#94a3b8'};cursor:pointer;font-weight:700;">
+                <input type="checkbox" ${STATE.incluirApagadasAlAplicar ? 'checked' : ''} onchange="window._consolaCascadaToggleIncluirApagadas(this.checked)" />
+                <span>Incluir listas apagadas al impactar cambios</span>
+              </label>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" onclick="window._consolaCascadaSetSubTabSec('apagadas_b2b')" style="padding:5px 10px;border-radius:7px;border:1px solid ${STATE.subTabSecundaria === 'apagadas_b2b' ? '#f59e0b' : '#334155'};background:${STATE.subTabSecundaria === 'apagadas_b2b' ? 'rgba(245,158,11,0.18)' : '#0f172a'};color:#f8fafc;cursor:pointer;font-size:0.74rem;font-weight:700;">Listas Apagadas (${gruposApagados.length} art. / ${filasApagadasVis.length} filas)</button>
+              <button type="button" onclick="window._consolaCascadaSetSubTabSec('bunker_sin_exp')" style="padding:5px 10px;border-radius:7px;border:1px solid ${STATE.subTabSecundaria === 'bunker_sin_exp' ? '#f59e0b' : '#334155'};background:${STATE.subTabSecundaria === 'bunker_sin_exp' ? 'rgba(245,158,11,0.18)' : '#0f172a'};color:#f8fafc;cursor:pointer;font-size:0.74rem;font-weight:700;">Artículos Búnker sin exposición (${bunkerSinImpacto.length})</button>
+              <button type="button" onclick="window._consolaCascadaSetSubTabSec('ingredientes')" style="padding:5px 10px;border-radius:7px;border:1px solid ${STATE.subTabSecundaria === 'ingredientes' ? '#f59e0b' : '#334155'};background:${STATE.subTabSecundaria === 'ingredientes' ? 'rgba(245,158,11,0.18)' : '#0f172a'};color:#f8fafc;cursor:pointer;font-size:0.74rem;font-weight:700;">Ingredientes / Puentes (${(c.ingredientes || []).length})</button>
+              <button type="button" onclick="window._consolaCascadaSetSubTabSec('manuales')" style="padding:5px 10px;border-radius:7px;border:1px solid ${STATE.subTabSecundaria === 'manuales' ? '#f59e0b' : '#334155'};background:${STATE.subTabSecundaria === 'manuales' ? 'rgba(245,158,11,0.18)' : '#0f172a'};color:#f8fafc;cursor:pointer;font-size:0.74rem;font-weight:700;">🔒 Precios Manuales (${manuales.length})</button>
             </div>
           </div>
         ` : '';
@@ -584,19 +963,20 @@
         return `
           ${banners}
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;font-size:0.77rem;">
-            <span style="padding:4px 10px;background:#1e293b;border-radius:999px;">Ingredientes: <strong>${res.ingredientes_modificados || 0}</strong></span>
-            <span style="padding:4px 10px;background:#1e293b;border-radius:999px;">Artículos Búnker: <strong>${res.articulos_modificados || 0}</strong></span>
-            <span style="padding:4px 10px;background:#1e293b;border-radius:999px;">Mayorista B2B: <strong>${gruposMayoristasCount} art. (${filasMayVisibles.length} filas)</strong></span>
-            <span style="padding:4px 10px;background:#1e293b;border-radius:999px;">Base LAMDA → Nodo: <strong>${res.catalogo_nodos_modificados || 0}</strong></span>
-            <span style="padding:4px 10px;background:#1e293b;border-radius:999px;">Ofertas en Tiendas: <strong>${res.ofertas_nodos_modificadas || 0}</strong></span>
+            <span style="padding:4px 10px;background:rgba(16,185,129,0.15);border:1px solid rgba(16,185,129,0.35);color:#a7f3d0;border-radius:999px;">🟢 Activos B2B (&gt; $1): <strong>${gruposActivos.length} art. (${filasActivasVis.length} filas)</strong></span>
+            <span style="padding:4px 10px;background:#1e293b;border-radius:999px;">Canal Nodos: <strong>${res.catalogo_nodos_modificados || 0} Base / ${res.ofertas_nodos_modificadas || 0} Ofertas</strong></span>
+            <span style="padding:4px 10px;background:${ganActivasCount > 0 ? 'rgba(239,68,68,0.18)' : '#1e293b'};border-radius:999px;">Gan. Real &lt; ${fmtMoney(piso)}: <strong>${ganActivasCount} act. / ${ganApagadasCount} sec.</strong></span>
+            <span style="padding:4px 10px;background:#1e293b;border-radius:999px;">Incoherencias: <strong>${incons.length}</strong></span>
+            <span style="padding:4px 10px;background:#1e293b;color:#94a3b8;border-radius:999px;">📁 Secundario apagado: <strong>${skusSecundariosUnicos.size} art. (${filasApagadasVis.length} filas)</strong></span>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
             ${tabs.map(t => `
               <button type="button" onclick="window._consolaCascadaSetTab('${t.id}')" style="padding:6px 11px;border-radius:8px;border:1px solid ${STATE.tabActiva === t.id ? '#38bdf8' : '#334155'};background:${STATE.tabActiva === t.id ? 'rgba(56,189,248,0.18)' : '#1e293b'};color:#f8fafc;cursor:pointer;font-size:0.77rem;font-weight:600;">${esc(t.label)}</button>
             `).join('')}
           </div>
-          ${toolbarMayoristaHtml}
-          <div id="consola-cascada-tabla-scroll" style="max-height:360px;overflow:auto;border:1px solid #334155;border-radius:10px;background:#0b1120;"></div>
+          ${subTabsSecundariaHtml}
+          ${toolbarBuscadorHtml}
+          <div id="consola-cascada-tabla-scroll" style="max-height:370px;overflow:auto;border:1px solid #334155;border-radius:10px;background:#0b1120;"></div>
         `;
     }
 
@@ -609,9 +989,15 @@
         const candidatos = filtrarItemsBusqueda(searchTerm);
 
         body.innerHTML = `
-          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
-            <button type="button" onclick="window._consolaCascadaSetModo('RADAR')" style="padding:8px 14px;border-radius:8px;border:1px solid ${STATE.modo === 'RADAR' ? '#f59e0b' : '#334155'};background:${STATE.modo === 'RADAR' ? 'rgba(245,158,11,0.18)' : '#1e293b'};color:#f8fafc;font-weight:700;cursor:pointer;">📡 Radar Global (Desfases Pendientes)</button>
-            <button type="button" onclick="window._consolaCascadaSetModo('DISPARADOR')" style="padding:8px 14px;border-radius:8px;border:1px solid ${STATE.modo === 'DISPARADOR' ? '#10b981' : '#334155'};background:${STATE.modo === 'DISPARADOR' ? 'rgba(16,185,129,0.18)' : '#1e293b'};color:#f8fafc;font-weight:700;cursor:pointer;">⚡ Simular Cambio de Costo Puntual</button>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+              <button type="button" onclick="window._consolaCascadaSetModo('RADAR')" style="padding:8px 14px;border-radius:8px;border:1px solid ${STATE.modo === 'RADAR' ? '#f59e0b' : '#334155'};background:${STATE.modo === 'RADAR' ? 'rgba(245,158,11,0.18)' : '#1e293b'};color:#f8fafc;font-weight:700;cursor:pointer;">📡 Radar Global (Desfases Pendientes)</button>
+              <button type="button" onclick="window._consolaCascadaSetModo('DISPARADOR')" style="padding:8px 14px;border-radius:8px;border:1px solid ${STATE.modo === 'DISPARADOR' ? '#10b981' : '#334155'};background:${STATE.modo === 'DISPARADOR' ? 'rgba(16,185,129,0.18)' : '#1e293b'};color:#f8fafc;font-weight:700;cursor:pointer;">⚡ Simular Cambio de Costo Puntual</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:#1e293b;border:1px solid #334155;border-radius:8px;font-size:0.78rem;">
+              <label for="cascada-piso-ganancia-input" style="color:#cbd5e1;font-weight:700;">Piso Ganancia Real ($):</label>
+              <input id="cascada-piso-ganancia-input" type="number" min="0" step="50" value="${esc(STATE.pisoGananciaReal)}" onchange="window._consolaCascadaSetPisoGanancia(this.value)" style="width:82px;background:#0f172a;color:#6ee7b7;border:1px solid #475569;border-radius:6px;padding:4px 8px;text-align:right;font-weight:800;font-family:monospace;" />
+            </div>
           </div>
 
           ${STATE.modo === 'DISPARADOR' ? `
@@ -671,7 +1057,7 @@
           <div id="consola-cascada-preview">${renderizarTablaSimulacion()}</div>
 
           <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;gap:10px;flex-wrap:wrap;">
-            <div id="consola-cascada-status" style="font-size:0.82rem;color:#94a3b8;">${STATE.cargando ? '⏳ Calculando impacto de costos...' : 'Modo seguro: revisá la vista previa y elegí qué artículos actualizar.'}</div>
+            <div id="consola-cascada-status" style="font-size:0.82rem;color:#94a3b8;">${STATE.cargando ? '⏳ Calculando impacto de costos...' : 'Modo seguro: al impactar solo se actualizan listas ACTIVAS (disponible = true), salvo opt-in explícito en Secundario.'}</div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
               <button type="button" onclick="window._consolaCascadaSimular()" ${STATE.cargando ? 'disabled' : ''} style="padding:9px 16px;border-radius:8px;border:1px solid #38bdf8;background:#0284c7;color:#fff;font-weight:700;cursor:pointer;">🔍 Previsualizar Impacto (Sin Guardar)</button>
               <button type="button" onclick="window._consolaCascadaAplicar()" ${STATE.cargando ? 'disabled' : ''} style="padding:9px 16px;border-radius:8px;border:none;background:#10b981;color:#062e22;font-weight:800;cursor:pointer;">✅ Impactar Precios Seleccionados</button>
@@ -716,6 +1102,8 @@
                 listas_seleccionadas: listasIds,
                 ninguna_lista_b2b: listasIds.length === 0,
                 incluir_canal_nodos: STATE.incluirCanalNodos,
+                solo_listas_activas: !STATE.incluirApagadasAlAplicar,
+                piso_ganancia_real: STATE.pisoGananciaReal,
                 incluir_manuales_ids: Array.from(STATE.incluirManualesIds),
                 articulos_excluidos: incluirExclusiones ? Array.from(STATE.skusExcluidos) : [],
                 min_diff_precio: (STATE.modo === 'RADAR' && !STATE.mostrarMicroDiferencias) ? 1 : 0
@@ -753,6 +1141,7 @@
         const artMap = new Map();
         const listasNombres = new Set();
         let filasMayoristas = 0;
+        let filasGanBajaActivas = 0;
 
         for (const r of (c.listas_b2b || [])) {
             const skuKey = normSkuJs(r.articulo_numero);
@@ -761,6 +1150,7 @@
             if (String(r.canal_comercial || 'MAYORISTA').toUpperCase() !== 'NODOS') {
                 filasMayoristas += 1;
                 if (r.lista_nombre) listasNombres.add(r.lista_nombre);
+                if (r.disponible && r.alerta_ganancia_baja) filasGanBajaActivas += 1;
             }
         }
         const catNodos = (c.catalogo_nodos || []).filter(r => !STATE.skusExcluidos.has(normSkuJs(r.sku_nodo)));
@@ -784,6 +1174,7 @@
             articulosCount: artMap.size,
             muestraNombres: Array.from(artMap.values()).slice(0, 5),
             filasMayoristas,
+            filasGanBajaActivas,
             listasNombres: Array.from(listasNombres),
             catNodosCount: catNodos.length,
             ofeNodosCount: ofeNodos.length,
@@ -801,16 +1192,18 @@
                 ? `<div style="margin-top:8px;font-size:0.79rem;color:#94a3b8;">Incluye: ${resumen.muestraNombres.map(n => `<strong style="color:#e2e8f0;">${esc(n)}</strong>`).join(', ')}${resumen.articulosCount > 5 ? ` y ${resumen.articulosCount - 5} más` : ''}</div>`
                 : '';
             const resSwal = await window.Swal.fire({
-                icon: 'question',
+                icon: resumen.filasGanBajaActivas > 0 ? 'warning' : 'question',
                 title: '¿Confirmás impactar estos precios?',
                 html: `
                   <div style="text-align:left;font-size:0.86rem;line-height:1.5;color:#e2e8f0;">
                     <div>• <strong>${resumen.articulosCount}</strong> artículo(s) distinto(s) seleccionado(s).</div>
                     <div>• <strong>${resumen.filasMayoristas}</strong> precio(s) en Listas Mayoristas B2B${resumen.listasNombres.length > 0 ? ` (${esc(resumen.listasNombres.join(', '))})` : ''}.</div>
+                    <div>• Alcance de listas: <strong>${STATE.incluirApagadasAlAplicar ? 'Activas + Apagadas (opt-in explícito)' : 'Solo Listas ACTIVAS (apagadas intactas)'}</strong>.</div>
                     ${STATE.incluirCanalNodos
-                        ? `<div>• <strong>Canal Nodos:</strong> <strong>${resumen.catNodosCount}</strong> Precio(s) Base LAMDA → Nodo (incluye Lista Nodos) y <strong>${resumen.ofeNodosCount}</strong> oferta(s) en <strong>${resumen.nodosCount}</strong> tienda(s) preservando márgenes.</div>`
+                        ? `<div>• <strong>Canal Nodos:</strong> <strong>${resumen.catNodosCount}</strong> Precio(s) Base LAMDA → Nodo y <strong>${resumen.ofeNodosCount}</strong> oferta(s) en <strong>${resumen.nodosCount}</strong> tienda(s).</div>`
                         : `<div style="color:#94a3b8;">• Canal Nodos desmarcado (no se modificará Lista Base Nodos ni tiendas).</div>`}
                     ${resumen.artsBunkerCount > 0 ? `<div>• <strong>${resumen.artsBunkerCount}</strong> costo(s) base en Artículos Búnker${resumen.ingsCount > 0 ? ` y <strong>${resumen.ingsCount}</strong> ingrediente(s)` : ''}.</div>` : ''}
+                    ${resumen.filasGanBajaActivas > 0 ? `<div style="color:#fca5a5;margin-top:4px;">• ⚠️ <strong>${resumen.filasGanBajaActivas}</strong> fila(s) activa(s) quedarían con Ganancia Real &lt; ${fmtMoney(STATE.pisoGananciaReal)}.</div>` : ''}
                     ${resumen.manualesProtegidasCount > 0 ? `<div style="color:#fde68a;">• 🔒 <strong>${resumen.manualesProtegidasCount}</strong> precio(s) manual(es) permanecerán intactos.</div>` : ''}
                     ${resumen.manualesOptInCount > 0 ? `<div style="color:#93c5fd;">• ✏️ <strong>${resumen.manualesOptInCount}</strong> precio(s) manual(es) marcado(s) manualmente serán actualizados.</div>` : ''}
                     ${listaEjemplos}
@@ -827,9 +1220,7 @@
             return Boolean(resSwal && resSwal.isConfirmed);
         }
         return window.confirm(
-            `Se actualizarán ${resumen.articulosCount} artículo(s): ${resumen.filasMayoristas} precios en Listas Mayoristas` +
-            (STATE.incluirCanalNodos ? `, ${resumen.catNodosCount} Precios Base Nodos y ${resumen.ofeNodosCount} ofertas en ${resumen.nodosCount} tienda(s)` : '') +
-            '. ¿Confirmás continuar?'
+            `Se actualizarán ${resumen.articulosCount} artículo(s): ${resumen.filasMayoristas} precios en Listas Mayoristas. ¿Confirmás continuar?`
         );
     }
 
@@ -880,12 +1271,7 @@
             if (typeof window.recargarModuloNodosBarriales === 'function') {
                 window.recargarModuloNodosBarriales().catch(() => {});
             }
-            STATE.simulacionActual = STATE.radarData ? {
-                ok: true,
-                cambios: STATE.radarData.divergencias,
-                resumen: STATE.radarData.resumen,
-                alertas_costo_cero: STATE.radarData.alertas_costo_cero
-            } : null;
+            STATE.simulacionActual = sincronizarSimulacionDesdeRadar(STATE.radarData);
             renderizarModal();
             const st = document.getElementById('consola-cascada-status');
             if (st) {
@@ -910,12 +1296,7 @@
         const radar = await cargarRadarEnSegundoPlano();
         STATE.cargando = false;
         if (radar && STATE.modo === 'RADAR') {
-            STATE.simulacionActual = {
-                ok: true,
-                cambios: radar.divergencias,
-                resumen: radar.resumen,
-                alertas_costo_cero: radar.alertas_costo_cero
-            };
+            STATE.simulacionActual = sincronizarSimulacionDesdeRadar(radar);
         }
         renderizarModal();
     };
@@ -929,9 +1310,27 @@
         STATE.modo = m;
         STATE.skusExcluidos.clear();
         STATE.simulacionActual = (m === 'RADAR' && STATE.radarData)
-            ? { ok: true, cambios: STATE.radarData.divergencias, resumen: STATE.radarData.resumen, alertas_costo_cero: STATE.radarData.alertas_costo_cero }
+            ? sincronizarSimulacionDesdeRadar(STATE.radarData)
             : null;
         renderizarModal();
+    };
+    window._consolaCascadaSetPisoGanancia = async function (val) {
+        const n = Number(val);
+        const nuevoPiso = Number.isFinite(n) && n >= 0 ? n : 500;
+        STATE.pisoGananciaReal = nuevoPiso;
+        try {
+            localStorage.setItem(LS_PISO_GANANCIA_KEY, String(nuevoPiso));
+        } catch (_) {}
+        if (STATE.modo === 'RADAR') {
+            STATE.cargando = true;
+            renderizarModal();
+            const radar = await cargarRadarEnSegundoPlano();
+            STATE.cargando = false;
+            if (radar) STATE.simulacionActual = sincronizarSimulacionDesdeRadar(radar);
+            renderizarModal();
+        } else if (STATE.simulacionActual) {
+            await simularActual();
+        }
     };
     window._consolaCascadaSetTipo = function (t) {
         STATE.tipoDisparador = t;
@@ -966,6 +1365,24 @@
     };
     window._consolaCascadaSetTab = function (tabId) {
         STATE.tabActiva = tabId;
+        STATE.filtroListaB2BId = '';
+        const pv = document.getElementById('consola-cascada-preview');
+        if (pv) {
+            pv.innerHTML = renderizarTablaSimulacion();
+            renderizarSoloTablaActiva();
+        }
+    };
+    window._consolaCascadaSetSubTabSec = function (subId) {
+        STATE.subTabSecundaria = subId;
+        STATE.filtroListaB2BId = '';
+        const pv = document.getElementById('consola-cascada-preview');
+        if (pv) {
+            pv.innerHTML = renderizarTablaSimulacion();
+            renderizarSoloTablaActiva();
+        }
+    };
+    window._consolaCascadaToggleIncluirApagadas = function (checked) {
+        STATE.incluirApagadasAlAplicar = Boolean(checked);
         const pv = document.getElementById('consola-cascada-preview');
         if (pv) {
             pv.innerHTML = renderizarTablaSimulacion();

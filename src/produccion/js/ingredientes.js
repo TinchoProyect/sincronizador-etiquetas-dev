@@ -1739,7 +1739,24 @@ document.addEventListener('DOMContentLoaded', async () => {
     sectoresDisponibles = getSectoresDisponibles();
 
     // Cargar ingredientes al iniciar
-    cargarIngredientes();
+    await cargarIngredientes();
+
+    // Deep-link desde Radar de Costos (?ingrediente_id=...&buscar=...)
+    try {
+        const paramsUrl = new URLSearchParams(window.location.search);
+        const buscarParam = (paramsUrl.get('buscar') || '').trim();
+        const ingIdParam = Number(paramsUrl.get('ingrediente_id') || 0);
+        const filtroEl = document.getElementById('filtro-nombre');
+        if (buscarParam && filtroEl) {
+            filtroEl.value = buscarParam;
+            actualizarTablaFiltrada();
+        }
+        if (ingIdParam > 0 && typeof editarIngrediente === 'function') {
+            await editarIngrediente(ingIdParam);
+        }
+    } catch (errDeepLink) {
+        console.warn('⚠️ [DeepLink Ingredientes] Error al procesar URL:', errDeepLink);
+    }
 
     // Botón para abrir modal de nuevo ingrediente
     document.getElementById('btn-nuevo-ingrediente').addEventListener('click', () => {

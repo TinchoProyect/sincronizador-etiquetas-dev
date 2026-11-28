@@ -36,6 +36,10 @@ function normalizarPayloadCascada(body = {}) {
         incluir_canal_nodos: filtrosSrc.incluir_canal_nodos !== undefined ? Boolean(filtrosSrc.incluir_canal_nodos) : true,
         incluir_manuales_ids: Array.isArray(filtrosSrc.incluir_manuales_ids) ? filtrosSrc.incluir_manuales_ids : undefined,
         sobrescribir_manuales: Boolean(filtrosSrc.sobrescribir_manuales),
+        solo_listas_activas: Boolean(filtrosSrc.solo_listas_activas),
+        piso_ganancia_real: filtrosSrc.piso_ganancia_real !== undefined && filtrosSrc.piso_ganancia_real !== null && filtrosSrc.piso_ganancia_real !== ''
+            ? Number(filtrosSrc.piso_ganancia_real)
+            : undefined,
         usuario: src.usuario ? String(src.usuario).trim().slice(0, 80) : 'OPERADOR_PIZARRA',
         origen_cambio: src.origen_cambio ? String(src.origen_cambio).trim().slice(0, 60) : 'CASCADA_COSTOS'
     };
@@ -47,9 +51,14 @@ function normalizarPayloadCascada(body = {}) {
  * GET /api/produccion/costos-grafo/radar
  * Auditoría 100% solo lectura de desfases aguas arriba vs. precios publicados en LDN 1..8, Listas B2B y Canal Nodos.
  */
-router.get('/radar', async (_req, res) => {
+router.get('/radar', async (req, res) => {
     try {
-        const data = await costosGrafoService.obtenerRadarCostos(db, { incluirCatalogoSelectores: true });
+        const pisoRaw = req.query?.piso_ganancia_real;
+        const pisoNum = pisoRaw !== undefined && pisoRaw !== '' ? Number(pisoRaw) : undefined;
+        const data = await costosGrafoService.obtenerRadarCostos(db, {
+            incluirCatalogoSelectores: true,
+            piso_ganancia_real: Number.isFinite(pisoNum) && pisoNum >= 0 ? pisoNum : undefined
+        });
         return res.json(data);
     } catch (err) {
         console.error('❌ [CostosGrafoRoutes] Error en GET /radar:', err);

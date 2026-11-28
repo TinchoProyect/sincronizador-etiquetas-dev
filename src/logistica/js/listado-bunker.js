@@ -345,6 +345,41 @@ document.addEventListener('DOMContentLoaded', async () => {
     initScannerExpressListener();
     initTableResizableColumns('tabla-bunker');
     await cargarColaboradoresAsistente();
+
+    // Deep-link desde Radar de Costos (?sku=...&abrir=precios&lista_id=...)
+    try {
+        const paramsUrl = new URLSearchParams(window.location.search);
+        const skuParam = (paramsUrl.get('sku') || paramsUrl.get('buscar') || '').trim();
+        const abrirParam = (paramsUrl.get('abrir') || '').trim().toLowerCase();
+        const listaIdParam = Number(paramsUrl.get('lista_id') || 0);
+        if (skuParam && inputEl) {
+            inputEl.value = skuParam;
+            if (typeof window.filtrarBunkerEnVivo === 'function') {
+                window.filtrarBunkerEnVivo();
+            }
+        }
+        if (skuParam && (abrirParam === 'precios' || abrirParam === 'finanzas') && Array.isArray(articulosBunkerGlobal)) {
+            const skuNorm = skuParam.toUpperCase();
+            const artMatch = articulosBunkerGlobal.find(
+                a => String(a.articulo_id || '').trim().toUpperCase() === skuNorm
+            );
+            if (artMatch && typeof window.abrirGestorPrecios === 'function') {
+                await window.abrirGestorPrecios(
+                    artMatch.articulo_id,
+                    artMatch.descripcion_generada || artMatch.descripcion || artMatch.articulo_id,
+                    artMatch.porcentaje_iva || 21
+                );
+                if (listaIdParam > 0 && Array.isArray(gp_listasFinancieras)) {
+                    const tabIdx = gp_listasFinancieras.findIndex(l => Number(l.lista_id) === listaIdParam);
+                    if (tabIdx >= 0 && typeof selectTab === 'function') {
+                        selectTab(tabIdx);
+                    }
+                }
+            }
+        }
+    } catch (errDeepLink) {
+        console.warn('⚠️ [DeepLink Búnker] Error al procesar parámetros de URL:', errDeepLink);
+    }
 });
 
 window.clienteAutoseleccionadoActual = null;
@@ -4100,6 +4135,162 @@ window.recalcularTodasLasListasFinancieras = function() {
     }
 };
 
+const LS_PISO_GANANCIA_KEY = 'lamda_piso_ganancia_real';
+
+window.obtenerPisoGananciaReal = function() {
+    try {
+        const raw = localStorage.getItem(LS_PISO_GANANCIA_KEY);
+        const val = raw !== null && raw !== '' ? parseFloat(raw) : NaN;
+        if (!isNaN(val) && isFinite(val) && val >= 0) return val;
+    } catch (_) {}
+    return 500;
+};
+
+window.actualizarPisoGananciaReal = function(valor) {
+    const parsed = parseFloat(String(valor ?? '').replace(',', '.'));
+    const piso = (!isNaN(parsed) && isFinite(parsed) && parsed >= 0) ? parsed : 0;
+    try {
+        localStorage.setItem(LS_PISO_GANANCIA_KEY, String(piso));
+    } catch (_) {}
+    if (typeof window.recalcularPreciosGestor === 'function') {
+        window.recalcularPreciosGestor();
+    }
+};
+
+function calcularGananciaRealListaModal(list, simDescuentoVal = 0) {
+    if (!list) return null;
+    const cBase = (list.costo_base_sobrescrito !== null && list.costo_base_sobrescrito !== undefined)
+        ? (parseFloat(list.costo_base_sobrescrito) || 0)
+        : (parseFloat(gp_liveIngredienteCost) || 0);
+    let cInsumos = 0;
+    if (Array.isArray(list.insumos)) {
+        list.insumos.forEach(ins => {
+            if (ins.incluido === true || ins.incluido === 'true') {
+                cInsumos += (parseFloat(ins.cantidad) || 1) * (parseFloat(ins.costo_unitario_capturado) || 0);
+            }
+        });
+    }
+    const cTiempo = list.mano_obra_activa === true ? (parseFloat(list.costo_tiempo) || 0) : 0;
+    const cBulto = (cBase * gp_factorPresentacion) + cInsumos;
+    const modoIva = String(list.modo_iva || 'COMPLETO').toUpperCase();
+    const ivaBase = (list.iva !== undefined && list.iva !== null) ? (parseFloat(list.iva) || 0) : 0;
+    const ivaVal = modoIva === 'MEDIO' ? (ivaBase / 2) : (modoIva === 'SIN' ? 0 : ivaBase);
+    const ivaCoeff = 1 + (ivaVal / 100);
+    const precioFinalBase = parseFloat(list.precio_final) || 0;
+    const desc = Math.min(95, Math.max(0, parseFloat(simDescuentoVal) || 0));
+    const precioFinalDescontado = precioFinalBase * (1 - desc / 100);
+    const precioS_ivaDescontado = ivaCoeff > 0 ? (precioFinalDescontado / ivaCoeff) : precioFinalDescontado;
+    const iibb = precioFinalDescontado * 0.04;
+    const gananciaNeta = precioS_ivaDescontado - cTiempo - cBulto;
+    const gananciaSinIIBB = gananciaNeta - iibb;
+    const ivaVenta = precioS_ivaDescontado * (ivaVal / 100);
+    const ivaCompra = cBulto * ((parseFloat(gp_ivaGlobal) || 0) / 100);
+    const diferenciaARendir = Math.max(0, ivaVenta - ivaCompra);
+    const gananciaReal = gananciaSinIIBB - diferenciaARendir;
+    return { cBase, cBulto, cTiempo, ivaVal, precioFinalBase, gananciaReal };
+}
+
+function actualizarAlertaGananciaMinimaUI(gananciaReal, list, cBulto, cTiempo, ivaVal, simDescuentoVal) {
+    const piso = window.obtenerPisoGananciaReal();
+    const pisoInput = document.getElementById('gp-piso-ganancia-minima');
+    if (pisoInput && document.activeElement !== pisoInput) {
+        pisoInput.value = String(piso);
+    }
+
+    const alertaBox = document.getElementById('gp-alerta-ganancia-minima');
+    const badgeEl = document.getElementById('gp-alerta-ganancia-badge');
+    const textoEl = document.getElementById('gp-alerta-ganancia-texto');
+    const btnAjustar = document.getElementById('gp-btn-ajustar-piso-ganancia');
+    const gRealEl = document.getElementById('gp-ganancia-real');
+    const formatter = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' });
+
+    const esActiva = list && list.disponible !== false;
+    if (gananciaReal < piso) {
+        if (gRealEl) {
+            gRealEl.style.color = esActiva ? '#dc2626' : '#d97706';
+        }
+        if (alertaBox && badgeEl && textoEl && btnAjustar) {
+            alertaBox.style.display = 'flex';
+            if (esActiva) {
+                alertaBox.style.backgroundColor = '#fef2f2';
+                alertaBox.style.border = '1px solid #ef4444';
+                alertaBox.style.color = '#991b1b';
+                badgeEl.innerText = '🔴 ALERTA ACTIVA · DISPONIBLE EN CATÁLOGO';
+                badgeEl.style.backgroundColor = '#dc2626';
+                badgeEl.style.color = '#ffffff';
+                btnAjustar.style.backgroundColor = '#dc2626';
+            } else {
+                alertaBox.style.backgroundColor = '#fffbeb';
+                alertaBox.style.border = '1px solid #f59e0b';
+                alertaBox.style.color = '#92400e';
+                badgeEl.innerText = '🟡 ALERTA SECUNDARIA · LISTA APAGADA';
+                badgeEl.style.backgroundColor = '#d97706';
+                badgeEl.style.color = '#ffffff';
+                btnAjustar.style.backgroundColor = '#d97706';
+            }
+            const faltante = Math.max(0, piso - gananciaReal);
+            textoEl.innerHTML = `Ganancia Real actual <strong>${formatter.format(gananciaReal)}</strong> por debajo del piso configurado (<strong>${formatter.format(piso)}</strong> · faltan ${formatter.format(faltante)}).`;
+            btnAjustar.innerText = `🎯 Ajustar margen para Ganancia Real ${formatter.format(piso)}`;
+            btnAjustar.disabled = (list.modo_calculo === 'AUTOMATIC' && cBulto <= 0);
+        }
+    } else if (alertaBox) {
+        alertaBox.style.display = 'none';
+    }
+}
+
+window.ajustarMargenParaGananciaRealMinima = function() {
+    const list = gp_listasFinancieras[gp_activeTabIdx];
+    if (!list) return;
+    const simDesc = parseFloat(document.getElementById('gp-sim-descuento')?.value) || 0;
+    const calc = calcularGananciaRealListaModal(list, simDesc);
+    if (!calc) return;
+    const piso = window.obtenerPisoGananciaReal();
+    const { cBulto, cTiempo, ivaVal } = calc;
+
+    if (list.modo_calculo === 'AUTOMATIC' && cBulto <= 0) {
+        if (typeof Swal !== 'undefined') {
+            Swal.fire('Costo base en $0,00', 'Cargá primero el costo base del bulto o Costo Lista antes de calcular el margen para el piso mínimo.', 'warning');
+        }
+        return;
+    }
+
+    const r = Math.max(0, ivaVal / 100);
+    const rc = Math.max(0, (parseFloat(gp_ivaGlobal) || 0) / 100);
+    const b = 0.04;
+    const d = Math.min(0.95, Math.max(0, simDesc / 100));
+    const denom2 = 1 - (b * (1 + r));
+    const denom1 = 1 - (b * (1 + r)) - r;
+    if (denom1 <= 0.01 || denom2 <= 0.01) {
+        if (typeof Swal !== 'undefined') {
+            Swal.fire('Alícuota incompatible', 'No se puede despejar el piso de ganancia con la alícuota de IVA actual.', 'warning');
+        }
+        return;
+    }
+
+    const ps2 = (piso + cTiempo + cBulto) / denom2;
+    const ps1 = (piso + cTiempo + (cBulto * (1 - rc))) / denom1;
+    const psObj = Math.max(0, (r * ps2 < rc * cBulto) ? ps2 : ps1);
+    const psBase = psObj / (1 - d);
+
+    if (list.modo_calculo === 'AUTOMATIC') {
+        const margenObj = Math.ceil((((psBase - cTiempo) / cBulto) - 1) * 10000) / 100;
+        list.margen_ganancia = margenObj;
+        list.margen_porcentaje = margenObj;
+        list.has_manual_override = true;
+        const margenInput = document.getElementById('gp-margen');
+        if (margenInput) margenInput.value = margenObj.toFixed(2);
+    } else {
+        const precioObj = Math.ceil((psBase * (1 + r)) * 100) / 100;
+        list.precio_final = precioObj;
+        const precioInput = document.getElementById('gp-precio-final');
+        if (precioInput) precioInput.value = precioObj.toFixed(2);
+    }
+
+    if (typeof window.recalcularPreciosGestor === 'function') {
+        window.recalcularPreciosGestor();
+    }
+};
+
 // Lógica de cálculo bidireccional y alertas
 window.recalcularPreciosGestor = function() {
     const list = gp_listasFinancieras[gp_activeTabIdx];
@@ -4318,6 +4509,7 @@ window.recalcularPreciosGestor = function() {
             gRealEl.innerText = formatter.format(gananciaReal);
             gRealEl.style.color = gananciaReal >= 0 ? '#15803d' : '#ef4444'; // Destacado verde si es positivo
         }
+        actualizarAlertaGananciaMinimaUI(gananciaReal, list, cBulto, cTiempo, ivaVal, simDescuentoVal);
     } else {
         // Modo MANUAL
         const precioFinalBase = parseFloat(list.precio_final) || 0;
@@ -4379,6 +4571,7 @@ window.recalcularPreciosGestor = function() {
             gRealEl.innerText = formatter.format(gananciaReal);
             gRealEl.style.color = gananciaReal >= 0 ? '#15803d' : '#ef4444'; // Destacado verde si es positivo
         }
+        actualizarAlertaGananciaMinimaUI(gananciaReal, list, cBulto, cTiempo, ivaVal, simDescuentoVal);
     }
     
     // 3. Evaluar alerta de desactualización (costos en vivo vs costo calibrado)
@@ -4615,6 +4808,37 @@ window.guardarEstructuraFinanciera = async function() {
     // Asegurar recálculo consistente de todas las listas antes del commit
     if (typeof window.recalcularTodasLasListasFinancieras === 'function') {
         window.recalcularTodasLasListasFinancieras();
+    }
+
+    // Alerta explícita de confirmación si alguna lista ACTIVA queda con Ganancia Real < piso configurado
+    try {
+        const piso = window.obtenerPisoGananciaReal();
+        const formatter = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' });
+        const listasDebajoPiso = (gp_listasFinancieras || []).filter(l => l.disponible !== false).map(l => {
+            const calc = calcularGananciaRealListaModal(l, 0);
+            return calc && calc.gananciaReal < piso
+                ? { nombre: l.nombre_lista || `Lista ${l.lista_id}`, precio: calc.precioFinalBase, gananciaReal: calc.gananciaReal }
+                : null;
+        }).filter(Boolean);
+
+        if (listasDebajoPiso.length > 0 && typeof Swal !== 'undefined') {
+            const detalleHtml = listasDebajoPiso.map(x =>
+                `<li><strong>${x.nombre}:</strong> Precio ${formatter.format(x.precio)} → Ganancia Real <strong style="color:#dc2626;">${formatter.format(x.gananciaReal)}</strong> (piso ${formatter.format(piso)})</li>`
+            ).join('');
+            const conf = await Swal.fire({
+                icon: 'warning',
+                title: `Listas activas con Ganancia Real < ${formatter.format(piso)}`,
+                html: `<div style="text-align:left;font-size:0.9em;">Las siguientes listas activas (<em>Disponible en Catálogo</em>) quedan por debajo del piso mínimo:<ul style="margin:8px 0 4px 18px;">${detalleHtml}</ul>¿Confirmás guardar igual esta estructura de precios?</div>`,
+                showCancelButton: true,
+                confirmButtonColor: '#dc2626',
+                cancelButtonColor: '#475569',
+                confirmButtonText: 'Sí, guardar igual',
+                cancelButtonText: 'Cancelar y revisar'
+            });
+            if (!conf.isConfirmed) return;
+        }
+    } catch (errPiso) {
+        console.warn('⚠️ [GuardarFinanzas] Error validando piso Ganancia Real:', errPiso);
     }
 
     // Obtener campos del asistente de forma resiliente
@@ -8350,6 +8574,9 @@ window.actualizarDisponibilidadListaModal = function(checked) {
     const list = gp_listasFinancieras[gp_activeTabIdx];
     if (list) {
         list.disponible = checked;
+        if (typeof window.recalcularPreciosGestor === 'function') {
+            window.recalcularPreciosGestor();
+        }
     }
 };
 

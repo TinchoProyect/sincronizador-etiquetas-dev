@@ -1439,6 +1439,25 @@
                                 <span>Ganancia Real:</span>
                                 <strong id="gp-ganancia-real" style="color: #15803d; font-size: 1.35em; font-family: monospace; text-shadow: 0 1px 2px rgba(22, 101, 52, 0.05);">$ 0,00</strong>
                             </div>
+                            <div style="display: flex; justify-content: space-between; align-items: center; color: #64748b; font-size: 0.85em; padding-top: 4px;">
+                                <label for="gp-piso-ganancia-minima" style="font-weight: 600;">Piso Ganancia Real:</label>
+                                <div style="display: flex; align-items: center; gap: 4px;">
+                                    <span style="font-weight: bold;">$</span>
+                                    <input type="number" id="gp-piso-ganancia-minima" min="0" step="50" value="500" oninput="window.actualizarPisoGananciaReal(this.value)" onchange="window.actualizarPisoGananciaReal(this.value)" style="width: 78px; padding: 2px 6px; border: 1px solid #cbd5e1; border-radius: 4px; text-align: right; font-family: monospace; font-weight: bold; color: #1e293b; background: white;" title="Umbral mínimo configurable de Ganancia Real por bulto">
+                                </div>
+                            </div>
+                            <div id="gp-alerta-ganancia-minima" style="display: none; border-radius: 6px; padding: 8px 10px; font-size: 0.8em; font-weight: 500; flex-direction: column; gap: 6px; margin-top: 4px;">
+                                <div style="display: flex; align-items: flex-start; gap: 6px;">
+                                    <span id="gp-alerta-ganancia-icono" style="font-size: 1.1em; line-height: 1.1;">⚠️</span>
+                                    <div style="flex: 1;">
+                                        <span id="gp-alerta-ganancia-badge" style="display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 0.78em; font-weight: 800; margin-bottom: 2px;">ALERTA</span>
+                                        <div id="gp-alerta-ganancia-texto" style="line-height: 1.35;"></div>
+                                    </div>
+                                </div>
+                                <button type="button" id="gp-btn-ajustar-piso-ganancia" onclick="window.ajustarMargenParaGananciaRealMinima()" style="align-self: flex-end; padding: 5px 10px; border: none; border-radius: 4px; font-weight: bold; cursor: pointer; font-size: 0.88em; color: white; background: #dc2626;">
+                                    🎯 Ajustar margen para Ganancia Real $500
+                                </button>
+                            </div>
                         </div>
 
                         <!-- Botón de Exportación PDF & Alerta de Desactualización -->
@@ -2158,6 +2177,6 @@
     </div>
 
     <script src="/api/produccion/ui/editor-up-receta-directo.js?v=1"></script>
-    <script src="../js/listado-bunker.js?v=554_linea4_make_buy"></script>
+    <script src="../js/listado-bunker.js?v=555_piso_ganancia_deeplink"></script>
 </body>
 </html>
