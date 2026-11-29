@@ -211,7 +211,9 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
         liRes,
         catRes,
         ofeRes,
-        combRes
+        combRes,
+        metricasMoRes,
+        colabTarifasRes
     ] = await Promise.all([
         q.query(`
             SELECT id, codigo, nombre, articulo_vinculado_numero,
@@ -370,7 +372,37 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
             SELECT combo_articulo_id, componente_articulo_id, COALESCE(cantidad, 1)::numeric(12,4) AS cantidad, orden
             FROM public.bunker_combos_componentes
             ORDER BY combo_articulo_id ASC, orden ASC, id ASC
-        `)
+        `),
+        q.query(`
+            SELECT UPPER(BTRIM(articulo_numero)) AS articulo_key,
+                   MIN(articulo_numero) AS articulo_numero,
+                   COUNT(*)::int AS mediciones_count,
+                   COALESCE(SUM(unidades_producidas), 0)::numeric(12,2) AS unidades_totales,
+                   ROUND(
+                       COALESCE(
+                           SUM(minutos_unitarios_total * COALESCE(NULLIF(unidades_producidas, 0), 1))
+                           / NULLIF(SUM(COALESCE(NULLIF(unidades_producidas, 0), 1)), 0),
+                           AVG(minutos_unitarios_total)
+                       )::numeric,
+                       2
+                   ) AS minutos_ponderados,
+                   MAX(fecha_medicion) AS ultima_medicion
+            FROM public.produccion_metricas_articulos
+            WHERE minutos_unitarios_total > 0
+            GROUP BY UPPER(BTRIM(articulo_numero))
+        `).catch(() => ({ rows: [] })),
+        q.query(`
+            SELECT u.id AS usuario_id,
+                   COALESCE(NULLIF(BTRIM(u.nombre_completo), ''), u.usuario) AS nombre,
+                   u.usuario,
+                   ct.id AS tarifa_id,
+                   COALESCE(ct.valor_hora, 0)::numeric(12,2) AS valor_hora
+            FROM public.usuarios u
+            LEFT JOIN public.colaboradores_tarifas ct ON ct.usuario_id = u.id AND ct.activo = true
+            WHERE COALESCE(u.activo, true) = true
+            ORDER BY (CASE WHEN COALESCE(ct.valor_hora, 0) > 0 THEN 0 ELSE 1 END) ASC,
+                     COALESCE(NULLIF(BTRIM(u.nombre_completo), ''), u.usuario) ASC
+        `).catch(() => ({ rows: [] }))
     ]);
 
     const ingById = new Map();
@@ -394,8 +426,44 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
     }
 
     const tarifaHoraById = new Map();
+    const tarifaHoraByUsuarioId = new Map();
+    const tarifaIdByUsuarioId = new Map();
     for (const t of tarifasRes.rows) {
         tarifaHoraById.set(Number(t.id), Number(t.valor_hora || 7000));
+    }
+    let tarifaDefaultHora = 7000;
+    let foundDefaultTarifa = false;
+    for (const ct of (colabTarifasRes?.rows || [])) {
+        const uid = Number(ct.usuario_id);
+        const vh = Number(ct.valor_hora || 0);
+        if (uid && vh > 0) {
+            tarifaHoraByUsuarioId.set(uid, vh);
+            if (ct.tarifa_id) tarifaIdByUsuarioId.set(uid, Number(ct.tarifa_id));
+            if (!foundDefaultTarifa) {
+                tarifaDefaultHora = vh;
+                foundDefaultTarifa = true;
+            }
+        }
+    }
+    if (!foundDefaultTarifa && tarifaHoraById.size > 0) {
+        for (const v of tarifaHoraById.values()) {
+            if (v > 0) {
+                tarifaDefaultHora = v;
+                break;
+            }
+        }
+    }
+    const metricasMoBySku = new Map();
+    for (const m of (metricasMoRes?.rows || [])) {
+        const keyM = normSku(m.articulo_key || m.articulo_numero);
+        if (!keyM) continue;
+        metricasMoBySku.set(keyM, {
+            articulo_numero: m.articulo_numero,
+            mediciones_count: Number(m.mediciones_count || 0),
+            unidades_totales: Number(m.unidades_totales || 0),
+            minutos_ponderados: Number(m.minutos_ponderados || 0),
+            ultima_medicion: m.ultima_medicion || null
+        });
     }
 
     const artBySku = new Map();
@@ -642,6 +710,10 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
         upByEspejoId,
         artBySku,
         tarifaHoraById,
+        tarifaHoraByUsuarioId,
+        tarifaIdByUsuarioId,
+        tarifaDefaultHora,
+        metricasMoBySku,
         recetaBySku,
         recetasHuerfanas,
         listaById,
@@ -2009,6 +2081,88 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         ? alertasCostoCero.filter(a => skuPermitidoPorWhitelist(a.sku))
         : alertasCostoCero;
 
+    const alertasManoObra = [];
+    for (const art of snapshot.artBySku.values()) {
+        const skuKey = art.sku_key;
+        if (!skuPasaFiltroLdn(skuKey)) continue;
+        if (articulosExcluidosSet.has(skuKey)) continue;
+        if (!skuPermitidoPorWhitelist(skuKey)) continue;
+        if (art.no_producido_por_lambda === true || art.propiedades_dinamicas?.obsoleto === true) continue;
+        if (Number(art.familia_id || art.propiedades_dinamicas?.familia_id || 0) === 42) continue;
+
+        const ldnSkuMo = clasificarArticuloLdn(snapshot.indiceLdn, skuKey).codigo;
+        if (ldnSkuMo === 'LDN_1') continue;
+
+        const recArt = snapshot.recetaBySku.get(skuKey);
+        const recHijo = art.pack_hijo_codigo ? snapshot.recetaBySku.get(normSku(art.pack_hijo_codigo)) : null;
+        if (!recArt && !recHijo) continue;
+
+        const laRowsArt = snapshot.listaArticulosBySku.get(skuKey) || [];
+        const listasActivasMo = laRowsArt.filter(r => r.disponible === true);
+        if (listasActivasMo.length === 0) continue;
+
+        const metrica = snapshot.metricasMoBySku?.get(skuKey) || null;
+        const minMedidos = metrica ? Number(metrica.minutos_ponderados || 0) : 0;
+        const asistenteMin = Number(art.propiedades_dinamicas?.asistente_minutos ?? art.minutos_mano_obra ?? 0);
+        const minRef = minMedidos > 0 ? minMedidos : (asistenteMin > 0 ? asistenteMin : 0);
+
+        const colabId = Number(art.propiedades_dinamicas?.asistente_colaborador_id || 0);
+        const tarifaHora = (colabId && snapshot.tarifaHoraByUsuarioId?.get(colabId))
+            || (art.tarifa_colaborador_id && snapshot.tarifaHoraById?.get(art.tarifa_colaborador_id))
+            || snapshot.tarifaDefaultHora
+            || 7000;
+        const moSugerida = minRef > 0 ? round2((tarifaHora * minRef) / 60) : 0;
+
+        const moVals = listasActivasMo.map(r => (r.mano_obra_activa === false ? 0 : Number(r.costo_tiempo || 0)));
+        const algunaConMo = moVals.some(v => v > 0);
+        const algunaApagada = listasActivasMo.some(r => r.mano_obra_activa === false || Number(r.costo_tiempo || 0) <= 0);
+        const moProm = moVals.length > 0 ? round2(moVals.reduce((s, v) => s + v, 0) / moVals.length) : 0;
+
+        let tipoAlertaMo = null;
+        let mensajeMo = '';
+        if (minRef > 0 && algunaApagada) {
+            tipoAlertaMo = 'MO_APAGADA_CON_MEDICION';
+            mensajeMo = `M.O. apagada en lista activa existiendo ${minRef} min ${minMedidos > 0 ? `medidos (${metrica.mediciones_count} carro/s)` : 'configurados'} ($${moSugerida.toFixed(2)})`;
+        } else if (!algunaConMo && minRef <= 0) {
+            tipoAlertaMo = 'MO_SIN_TIEMPO_CONFIGURADO';
+            mensajeMo = 'Artículo con receta activa sin M.O. ($0) ni tiempos medidos/configurados';
+        } else if (minMedidos > 0 && algunaConMo) {
+            const diffMoAbs = Math.abs(moProm - moSugerida);
+            const pctDiffMo = moSugerida > 0 ? (diffMoAbs / moSugerida) : 0;
+            if (diffMoAbs >= 5 && pctDiffMo >= 0.15) {
+                tipoAlertaMo = 'MO_DESFASADA';
+                mensajeMo = `M.O. cargada $${moProm.toFixed(2)} difiere vs medición real (${minMedidos} min ≈ $${moSugerida.toFixed(2)})`;
+            }
+        }
+
+        if (tipoAlertaMo) {
+            const origenMo = obtenerOrigenIngSku(skuKey);
+            alertasManoObra.push({
+                tipo: tipoAlertaMo,
+                articulo_numero: art.articulo_id,
+                descripcion_generada: obtenerNombreOficialArt(art.articulo_id),
+                ldn: ldnSkuMo,
+                listas_activas_count: listasActivasMo.length,
+                minutos_medidos: minMedidos > 0 ? round2(minMedidos) : null,
+                mediciones_count: metrica ? metrica.mediciones_count : 0,
+                minutos_asistente: asistenteMin > 0 ? round2(asistenteMin) : null,
+                tarifa_hora_canonica: round2(tarifaHora),
+                mo_actual_promedio: moProm,
+                mo_sugerida: moSugerida,
+                mensaje: mensajeMo,
+                tiene_receta: Boolean(recArt),
+                origen_ingrediente_id: origenMo.ingrediente_id,
+                origen_ingrediente_nombre: origenMo.ingrediente_nombre
+            });
+        }
+    }
+    alertasManoObra.sort((a, b) => {
+        const prio = { MO_APAGADA_CON_MEDICION: 0, MO_DESFASADA: 1, MO_SIN_TIEMPO_CONFIGURADO: 2 };
+        const pDiff = (prio[a.tipo] ?? 9) - (prio[b.tipo] ?? 9);
+        if (pDiff !== 0) return pDiff;
+        return String(a.articulo_numero || '').localeCompare(String(b.articulo_numero || ''));
+    });
+
     const resultadoSim = {
         ok: true,
         requiere_seleccion_calidad: false,
@@ -2028,6 +2182,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         recetas_huerfanas_omitidas: snapshot.recetasHuerfanas.length,
         alertas_costo_cero: alertasCostoCeroFinal,
         alertas_ganancia_baja: alertasGananciaBaja,
+        alertas_mano_obra: alertasManoObra,
         inconsistencias_estructurales: inconsistenciasEstructurales,
         cambios: {
             ingredientes: cambiosIngredientes,
@@ -2046,6 +2201,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             ofertas_nodos_modificadas: ofeNodosFinal.length,
             alertas_costo_cero: alertasCostoCeroFinal.length,
             alertas_ganancia_baja: alertasGananciaBaja.length,
+            alertas_mano_obra: alertasManoObra.length,
             inconsistencias_estructurales: inconsistenciasEstructurales.length
         }
     };
@@ -2354,6 +2510,7 @@ async function auditarParidadPadron(runner = defaultPool, opciones = {}) {
         recetas_huerfanas_omitidas: sim.recetas_huerfanas_omitidas,
         alertas_costo_cero: sim.alertas_costo_cero,
         alertas_ganancia_baja: sim.alertas_ganancia_baja || [],
+        alertas_mano_obra: sim.alertas_mano_obra || [],
         inconsistencias_estructurales: sim.inconsistencias_estructurales || [],
         divergencias: sim.cambios,
         resumen: sim.resumen,
@@ -2425,6 +2582,7 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
 
     const alertasCero = auditoria.alertas_costo_cero || [];
     const alertasGananciaBaja = auditoria.alertas_ganancia_baja || [];
+    const alertasManoObra = auditoria.alertas_mano_obra || [];
     const inconsistencias = auditoria.inconsistencias_estructurales || [];
 
     const resumenEjecutivo = {
@@ -2442,6 +2600,7 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
         alertas_costo_cero_totales: alertasCero.length,
         alertas_ganancia_baja_activas: alertasGananciaBaja.filter(a => a.disponible).length,
         alertas_ganancia_baja_apagadas: alertasGananciaBaja.filter(a => !a.disponible).length,
+        alertas_mano_obra_activas: alertasManoObra.length,
         inconsistencias_activas: inconsistencias.filter(i => i.severidad === 'PRIMARIA_ACTIVA').length,
         inconsistencias_apagadas: inconsistencias.filter(i => i.severidad !== 'PRIMARIA_ACTIVA').length
     };
@@ -2501,6 +2660,7 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
         resumen_por_ldn: conteoPorLdn,
         alertas_costo_cero: alertasCero,
         alertas_ganancia_baja: alertasGananciaBaja,
+        alertas_mano_obra: alertasManoObra,
         inconsistencias_estructurales: inconsistencias,
         recetas_huerfanas_omitidas: auditoria.recetas_huerfanas_omitidas,
         divergencias: div,

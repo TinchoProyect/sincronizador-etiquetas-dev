@@ -1811,9 +1811,9 @@
       }
     }
   </style>
-  <script src="/shared/busqueda-articulo-helper.js?v=20261129_radar_busqueda_quirurgica"></script>
-  <script src="/js/components/accordion-ldn1.js?v=20261129_foco_ingrediente_up_l6"></script>
-  <script src="/js/components/modalGestionCostos.js?v=20261128_busqueda_ingredientes_pizarra"></script>
+  <script src="/shared/busqueda-articulo-helper.js?v=20261129_paquete1_operativo_pizarra"></script>
+  <script src="/js/components/accordion-ldn1.js?v=20261129_paquete1_operativo_pizarra"></script>
+  <script src="/js/components/modalGestionCostos.js?v=20261129_paquete1_operativo_pizarra"></script>
 </head>
 
 <body>
@@ -2138,6 +2138,9 @@
           <div class="contrast-art-header" id="contrast-art-header">
             <!-- Cargado por JS -->
           </div>
+
+          <!-- Panel de Mano de Obra Directa (Paquete 1.3) -->
+          <div id="panel-mo-directa-pizarra" style="display: none; margin: 10px 0 12px 0;"></div>
 
           <!-- Alerta de receta ausente -->
           <div class="no-recipe-alert" id="no-recipe-alert" style="display: none;">
@@ -2614,6 +2617,139 @@
     });
 
     // Cargar datos en memoria
+    function refrescarRadarSilenciosoPizarra() {
+      if (typeof window.refrescarRadarCostos === 'function') {
+        Promise.resolve(window.refrescarRadarCostos()).catch(() => {});
+      }
+    }
+    window.refrescarRadarSilenciosoPizarra = refrescarRadarSilenciosoPizarra;
+
+    function resolverTarifaHorariaCanonicaPizarra(colaboradorId = null, tarifaColabId = null) {
+      const data = window.pizarraSimulacionMaster || {};
+      const colabs = Array.isArray(data.colaboradoresTarifasHora) ? data.colaboradoresTarifasHora : [];
+      if (colaboradorId !== null && colaboradorId !== undefined && colaboradorId !== '') {
+        const matchColab = colabs.find(c => Number(c.usuario_id) === Number(colaboradorId));
+        if (matchColab && parseFloat(matchColab.valor_hora) > 0) {
+          return {
+            usuario_id: Number(matchColab.usuario_id),
+            tarifa_id: matchColab.tarifa_id ? Number(matchColab.tarifa_id) : null,
+            nombre: matchColab.nombre || matchColab.usuario || `Colab #${matchColab.usuario_id}`,
+            valor_hora: parseFloat(matchColab.valor_hora)
+          };
+        }
+      }
+      if (tarifaColabId !== null && tarifaColabId !== undefined && tarifaColabId !== '') {
+        const matchTarifa = colabs.find(c => c.tarifa_id && Number(c.tarifa_id) === Number(tarifaColabId) && parseFloat(c.valor_hora) > 0);
+        if (matchTarifa) {
+          return {
+            usuario_id: Number(matchTarifa.usuario_id),
+            tarifa_id: Number(matchTarifa.tarifa_id),
+            nombre: matchTarifa.nombre || matchTarifa.usuario || `Colab #${matchTarifa.usuario_id}`,
+            valor_hora: parseFloat(matchTarifa.valor_hora)
+          };
+        }
+      }
+      const conTarifa = colabs.filter(c => parseFloat(c.valor_hora) > 0);
+      if (conTarifa.length > 0) {
+        const first = conTarifa[0];
+        return {
+          usuario_id: Number(first.usuario_id),
+          tarifa_id: first.tarifa_id ? Number(first.tarifa_id) : null,
+          nombre: first.nombre || first.usuario || `Colab #${first.usuario_id}`,
+          valor_hora: parseFloat(first.valor_hora)
+        };
+      }
+      return { usuario_id: null, tarifa_id: null, nombre: 'Tarifa Base Taller', valor_hora: 7000 };
+    }
+    window.resolverTarifaHorariaCanonicaPizarra = resolverTarifaHorariaCanonicaPizarra;
+
+    function calcularCostoTiempoCanonicoPizarra(minutos, tarifaHora) {
+      const m = parseFloat(minutos);
+      const t = parseFloat(tarifaHora);
+      if (!isFinite(m) || m <= 0 || !isFinite(t) || t <= 0) return 0;
+      return Number(((t * m) / 60).toFixed(2));
+    }
+    window.calcularCostoTiempoCanonicoPizarra = calcularCostoTiempoCanonicoPizarra;
+
+    function auditarManoObraArticuloPizarra(articuloId) {
+      const data = window.pizarraSimulacionMaster || {};
+      const skuUpper = String(articuloId || '').trim().toUpperCase();
+      const skuLower = skuUpper.toLowerCase();
+      if (!skuUpper) return null;
+
+      const art = (data.articulosBunker || []).find(a => String(a.articulo_id || '').trim().toUpperCase() === skuUpper);
+      if (!art) return null;
+
+      const tieneRecetaPropia = (data.recetas || []).some(r => String(r.articulo_numero || '').trim().toLowerCase() === skuLower) || art.tiene_receta === true;
+      const esPack = Boolean((art.es_pack === true || (art.pack_unidades && parseInt(art.pack_unidades, 10) > 1)) && art.pack_hijo_codigo);
+      if (!tieneRecetaPropia && !esPack) return null;
+
+      const ldnCod = art.ldn_canonica?.codigo || '';
+      if (ldnCod === 'LDN_1') return null;
+
+      const metricas = Array.isArray(data.metricasTiemposArticulos) ? data.metricasTiemposArticulos : [];
+      const metrica = metricas.find(m => String(m.articulo_key || m.articulo_numero || '').trim().toUpperCase() === skuUpper) || null;
+      const minMedidos = metrica ? parseFloat(metrica.minutos_ponderados || 0) : 0;
+
+      const props = (art.propiedades_dinamicas && typeof art.propiedades_dinamicas === 'object') ? art.propiedades_dinamicas : {};
+      const minAsistente = parseFloat(props.asistente_minutos ?? art.minutos_mano_obra ?? 0) || 0;
+      const colabAsistenteId = props.asistente_colaborador_id || null;
+      const tarifaCan = resolverTarifaHorariaCanonicaPizarra(colabAsistenteId, art.tarifa_colaborador_id);
+
+      const laArts = (data.articulosListas || []).filter(c => String(c.articulo_numero || '').trim().toLowerCase() === skuLower);
+      const laActivas = laArts.filter(c => c.disponible !== false);
+
+      const minRef = minMedidos > 0 ? minMedidos : (minAsistente > 0 ? minAsistente : 0);
+      const moSugerida = minRef > 0 ? calcularCostoTiempoCanonicoPizarra(minRef, tarifaCan.valor_hora) : 0;
+
+      const moValsActivas = laActivas.map(c => (c.mano_obra_activa === false ? 0 : (parseFloat(c.costo_tiempo) || 0)));
+      const algunaConMo = moValsActivas.some(v => v > 0);
+      const algunaApagada = laActivas.some(c => c.mano_obra_activa === false || (parseFloat(c.costo_tiempo) || 0) <= 0);
+      const moPromActual = moValsActivas.length > 0 ? Number((moValsActivas.reduce((s, v) => s + v, 0) / moValsActivas.length).toFixed(2)) : 0;
+
+      let alertaTipo = null;
+      let alertaTexto = '';
+      if (laActivas.length > 0) {
+        if (minRef > 0 && algunaApagada) {
+          alertaTipo = 'MO_APAGADA_CON_MEDICION';
+          alertaTexto = minMedidos > 0
+            ? `Sin MO (medido ${minMedidos.toFixed(1)} min = $${moSugerida.toFixed(0)})`
+            : `MO apagada (${minAsistente.toFixed(1)} min = $${moSugerida.toFixed(0)})`;
+        } else if (!algunaConMo && minRef <= 0) {
+          alertaTipo = 'MO_SIN_TIEMPO_CONFIGURADO';
+          alertaTexto = 'Receta activa sin MO ($0)';
+        } else if (minMedidos > 0 && algunaConMo) {
+          const diffAbs = Math.abs(moPromActual - moSugerida);
+          const pct = moSugerida > 0 ? (diffAbs / moSugerida) : 0;
+          if (diffAbs >= 5 && pct >= 0.15) {
+            alertaTipo = 'MO_DESFASADA';
+            alertaTexto = `MO $${moPromActual.toFixed(0)} vs $${moSugerida.toFixed(0)} (${minMedidos.toFixed(1)}m)`;
+          }
+        }
+      }
+
+      return {
+        sku: art.articulo_id,
+        tiene_receta: tieneRecetaPropia,
+        es_pack: esPack,
+        listas_activas_count: laActivas.length,
+        minutos_medidos: minMedidos > 0 ? minMedidos : null,
+        mediciones_count: metrica ? Number(metrica.mediciones_count || 0) : 0,
+        unidades_medidas_total: metrica ? Number(metrica.unidades_totales || 0) : 0,
+        minutos_asistente: minAsistente > 0 ? minAsistente : null,
+        minutos_sugeridos: minRef > 0 ? minRef : (moPromActual > 0 && tarifaCan.valor_hora > 0 ? Number(((moPromActual * 60) / tarifaCan.valor_hora).toFixed(2)) : 0),
+        tarifa_hora_canonica: tarifaCan.valor_hora,
+        colaborador_id: tarifaCan.usuario_id,
+        tarifa_colaborador_id: tarifaCan.tarifa_id,
+        colaborador_nombre: tarifaCan.nombre,
+        mo_actual_promedio: moPromActual,
+        mo_sugerida: moSugerida,
+        alerta_tipo: alertaTipo,
+        alerta_texto: alertaTexto
+      };
+    }
+    window.auditarManoObraArticuloPizarra = auditarManoObraArticuloPizarra;
+
     async function inicializarPizarra(silencioso = false) {
       window.inicializarPizarra = inicializarPizarra;
       try {
@@ -2649,6 +2785,7 @@
         });
 
         cargarResumenLotesPendientesHeader();
+        if (silencioso) refrescarRadarSilenciosoPizarra();
         
         if (!silencioso) {
           Swal.close();
@@ -2878,7 +3015,9 @@
         laSim.costo_base_sin_insumos_simulado = costoBaseSinInsumosSim;
         laSim.costo_base_simulado = costoBaseBultoSim;
 
-        const costoTiempo = (la.mano_obra_activa !== false) ? (parseFloat(la.costo_tiempo) || 0) : 0;
+        const moActivaSim = (laSim.mano_obra_activa !== undefined) ? (laSim.mano_obra_activa !== false) : (la.mano_obra_activa !== false);
+        const moCostoSim = (laSim.costo_tiempo_simulado !== undefined) ? (parseFloat(laSim.costo_tiempo_simulado) || 0) : (parseFloat(la.costo_tiempo) || 0);
+        const costoTiempo = moActivaSim ? moCostoSim : 0;
 
         if (laSim.modo_calculo === 'AUTOMATIC') {
           laSim.precio_simulado = calcularPrecioFinal(
@@ -2957,12 +3096,18 @@
       // 5. Inicializar datos de artículos por lista en la simulación
       data.articulosListas.forEach(la => {
         const key = `${la.lista_id}_${la.articulo_numero}`;
+        const moInicial = parseFloat(la.costo_tiempo) || 0;
+        const moActivaIni = la.mano_obra_activa !== false;
         listasArticulosSim[key] = {
           ...la,
           margen_simulado: parseFloat(la.margen_ganancia) || 0,
           precio_simulado: parseFloat(la.precio_final) || 0,
           descuento_simulado: 0, // Iniciar volátil en cero
-          disponible: la.disponible !== false
+          disponible: la.disponible !== false,
+          mano_obra_activa: moActivaIni,
+          mano_obra_activa_inicial: moActivaIni,
+          costo_tiempo_simulado: moInicial,
+          costo_tiempo_inicial: moInicial
         };
       });
 
@@ -3488,10 +3633,20 @@
           c.lista_id === l.id && String(c.articulo_numero || '').trim().toLowerCase() === skuLower
         );
         const esNodos = String(l?.canal_comercial || '').toUpperCase() === 'NODOS' || Number(l?.id) === 8;
-        if (esNodos && (!laActual || laActual.disponible === false)) return;
 
         const keySim = `${l.id}_${art.articulo_id}`;
         const laSim = (typeof listasArticulosSim !== 'undefined') ? listasArticulosSim[keySim] : null;
+        const dispCambio = Boolean(laSim && laSim.disponible !== undefined && laActual && Boolean(laSim.disponible) !== Boolean(laActual.disponible !== false));
+        const editManualSesion = Boolean(
+          dispCambio ||
+          (laSim && (
+            Math.abs((parseFloat(laSim.margen_simulado) || 0) - (parseFloat(laSim.margen_inicial_simulado) || 0)) > 0.01 ||
+            Math.abs((parseFloat(laSim.precio_simulado) || 0) - (parseFloat(laSim.precio_inicial_simulado) || 0)) > TOLERANCIA_REDONDEO_LDN4
+          ))
+        );
+        if (esNodos && (!laActual || (laActual.disponible === false && !dispCambio))) return;
+        if (!esNodos && laActual && laActual.disponible === false && !editManualSesion) return;
+
         const cascadaL = calcularCascadaArticuloLista(art.articulo_id, l.id);
         if (!cascadaL) return;
 
@@ -3525,7 +3680,6 @@
           : costoBaseBunkerBD;
         const diffCostoListaSigned = Number((costoSinInsSimLista - costoSobrescritoBultoBD).toFixed(2));
         const diffCostoLista = Math.abs(diffCostoListaSigned);
-        const dispCambio = laSim && laSim.disponible !== undefined && Boolean(laSim.disponible) !== Boolean(laActual.disponible !== false);
 
         if (Math.abs(diffP) > tolPrecio || diffCostoLista > tolCosto || dispCambio) {
           if (esNodos) {
@@ -10238,6 +10392,8 @@
     // ==========================================
     // SECCIÓN CONTRASTE Y CONTROL MULTILISTA
     // ==========================================
+    window._asistenteMoSimBySku = window._asistenteMoSimBySku || {};
+
     function actualizarBotonMultilistaHeader(sku) {
       const targetSku = (sku || articuloSeleccionadoId || '').trim();
       const containerBtn = document.getElementById('container-btn-aplicar-multilista');
@@ -10256,10 +10412,20 @@
         const baseActualPrecio = laActual ? parseFloat(laActual.precio_final) : 0;
         const margenOriginal = laActual ? parseFloat(laActual.margen_ganancia) : 0;
         if (laSim) {
-          const modPrecio = Math.abs(laSim.precio_simulado - baseActualPrecio) > 0.01;
+          const dispOriginal = laActual ? (laActual.disponible !== false) : true;
+          const modDisp = (laSim.disponible !== false) !== dispOriginal;
+          const moActOrig = laActual ? (laActual.mano_obra_activa !== false) : true;
+          const modMoAct = (laSim.mano_obra_activa !== false) !== moActOrig;
+          const moCostOrig = laActual ? (parseFloat(laActual.costo_tiempo) || 0) : 0;
+          const modMoCost = Math.abs((parseFloat(laSim.costo_tiempo_simulado ?? laSim.costo_tiempo) || 0) - moCostOrig) > 0.01;
           const modMargen = Math.abs(laSim.margen_simulado - margenOriginal) > 0.01;
-          const modDisp = laSim.disponible !== (laActual ? laActual.disponible : true);
-          if (modPrecio || modMargen || modDisp) {
+          const modPrecio = Math.abs(laSim.precio_simulado - baseActualPrecio) > 0.01;
+
+          // Step 1.2: Lista apagada sin edición manual de sesión no dispara alerta de variación pendiente
+          if (laActual && laActual.disponible === false && !modDisp && !modMargen && !modMoAct && !modMoCost) {
+            return;
+          }
+          if (modPrecio || modMargen || modDisp || modMoAct || modMoCost) {
             tieneCambios = true;
           }
         }
@@ -10405,6 +10571,7 @@
         alertNoRecipe.style.display = (!hasRecipe && !art.pack_hijo_codigo) ? 'flex' : 'none';
       }
 
+      renderizarPanelMoDirectaPizarra(art.articulo_id);
       renderizarGrillaMultilista();
       actualizarBotonMultilistaHeader(art.articulo_id);
       if (contextoLDN === 3) {
@@ -10449,8 +10616,226 @@
       document.getElementById('contrast-section').classList.remove('selected');
       document.getElementById('container-multilist-grid').innerHTML = '';
       document.getElementById('contrast-art-header').innerHTML = '';
+      const panelMo = document.getElementById('panel-mo-directa-pizarra');
+      if (panelMo) {
+        panelMo.style.display = 'none';
+        panelMo.innerHTML = '';
+      }
       document.getElementById('no-recipe-alert').style.display = 'none';
     }
+
+    function renderizarPanelMoDirectaPizarra(articuloId) {
+      const panel = document.getElementById('panel-mo-directa-pizarra');
+      if (!panel) return;
+      const data = window.pizarraSimulacionMaster || {};
+      const audit = auditarManoObraArticuloPizarra(articuloId);
+      if (!audit) {
+        panel.style.display = 'none';
+        panel.innerHTML = '';
+        return;
+      }
+      const skuEsc = String(articuloId || '').replace(/'/g, "\\'");
+      const colabs = Array.isArray(data.colaboradoresTarifasHora) ? data.colaboradoresTarifasHora : [];
+      const colabSim = window._asistenteMoSimBySku?.[articuloId]?.asistente_colaborador_id || audit.colaborador_id || '';
+      const minSimPrev = window._asistenteMoSimBySku?.[articuloId]?.asistente_minutos;
+      const minsVal = (minSimPrev !== undefined && isFinite(parseFloat(minSimPrev)))
+        ? parseFloat(minSimPrev)
+        : (audit.minutos_asistente || audit.minutos_medidos || audit.minutos_sugeridos || 0);
+      const tarifaCan = resolverTarifaHorariaCanonicaPizarra(colabSim || null, audit.tarifa_colaborador_id);
+      const costoCalc = calcularCostoTiempoCanonicoPizarra(minsVal, tarifaCan.valor_hora);
+
+      const estadoBadgeHtml = audit.alerta_tipo === 'MO_APAGADA_CON_MEDICION'
+        ? `<span style="padding:2px 8px; border-radius:4px; font-size:0.70rem; font-weight:800; background:rgba(239,68,68,0.18); color:#fca5a5; border:1px solid rgba(239,68,68,0.4);">🔴 ${audit.alerta_texto}</span>`
+        : (audit.alerta_tipo === 'MO_DESFASADA'
+          ? `<span style="padding:2px 8px; border-radius:4px; font-size:0.70rem; font-weight:800; background:rgba(245,158,11,0.18); color:#fde68a; border:1px solid rgba(245,158,11,0.4);">🟡 ${audit.alerta_texto}</span>`
+          : (audit.alerta_tipo === 'MO_SIN_TIEMPO_CONFIGURADO'
+            ? `<span style="padding:2px 8px; border-radius:4px; font-size:0.70rem; font-weight:700; background:rgba(148,163,184,0.16); color:#cbd5e1; border:1px solid rgba(148,163,184,0.35);">⚪ ${audit.alerta_texto}</span>`
+            : `<span style="padding:2px 8px; border-radius:4px; font-size:0.70rem; font-weight:700; background:rgba(16,185,129,0.15); color:#6ee7b7; border:1px solid rgba(16,185,129,0.35);">🟢 M.O. alineada ($${audit.mo_actual_promedio.toFixed(2)})</span>`));
+
+      const medicionInfo = audit.minutos_medidos
+        ? `⏱️ Medición real ponderada: <strong>${audit.minutos_medidos.toFixed(2)} min</strong> (${audit.mediciones_count} carro/s · ${audit.unidades_medidas_total} unid.)`
+        : `ℹ️ Sin mediciones registradas en carros aún`;
+
+      const optionsHtml = colabs.length > 0
+        ? colabs.map(c => {
+            const vh = parseFloat(c.valor_hora) || 0;
+            const sel = Number(c.usuario_id) === Number(tarifaCan.usuario_id) ? 'selected' : '';
+            return `<option value="${c.usuario_id}" data-tarifa="${vh}" data-tarifa-id="${c.tarifa_id || ''}" ${sel}>${c.nombre || c.usuario} ($${vh.toLocaleString('es-AR')}/h)</option>`;
+          }).join('')
+        : `<option value="" data-tarifa="${tarifaCan.valor_hora}" selected>${tarifaCan.nombre} ($${tarifaCan.valor_hora.toLocaleString('es-AR')}/h)</option>`;
+
+      panel.style.display = 'block';
+      panel.innerHTML = `
+        <div style="padding:10px 12px; border-radius:8px; background:rgba(251,191,36,0.06); border:1px solid rgba(251,191,36,0.28); display:flex; flex-direction:column; gap:8px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <strong style="font-size:0.78rem; color:#fde68a;">⏱️ Mano de Obra Directa (Paridad Búnker)</strong>
+              ${estadoBadgeHtml}
+            </div>
+            <span style="font-size:0.71rem; color:#cbd5e1;">${medicionInfo}</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+            <label style="font-size:0.72rem; color:#cbd5e1; display:flex; align-items:center; gap:5px;">
+              <span>Colaborador:</span>
+              <select id="pizarra-mo-colab-select" onchange="actualizarPreviewMoPanelPizarra('${skuEsc}')" style="background:#0f172a; color:#f8fafc; border:1px solid #475569; border-radius:5px; padding:4px 8px; font-size:0.74rem;">
+                ${optionsHtml}
+              </select>
+            </label>
+            <label style="font-size:0.72rem; color:#cbd5e1; display:flex; align-items:center; gap:5px;">
+              <span>Minutos:</span>
+              <input id="pizarra-mo-minutos-input" type="number" step="0.1" min="0" value="${Number(minsVal).toFixed(2)}" oninput="actualizarPreviewMoPanelPizarra('${skuEsc}')" style="width:82px; background:#0f172a; color:#f8fafc; border:1px solid #475569; border-radius:5px; padding:4px 7px; font-size:0.75rem; font-weight:700;">
+            </label>
+            <div style="font-size:0.76rem; color:#fde68a; background:rgba(15,23,42,0.75); border:1px solid rgba(251,191,36,0.35); padding:4px 10px; border-radius:5px;">
+              = <strong id="pizarra-mo-costo-preview">${formatearPesos(costoCalc)}</strong>
+            </div>
+            ${audit.minutos_medidos ? `<button type="button" onclick="const inp=document.getElementById('pizarra-mo-minutos-input'); if(inp){inp.value='${audit.minutos_medidos.toFixed(2)}'; actualizarPreviewMoPanelPizarra('${skuEsc}');}" style="background:rgba(56,189,248,0.14); color:#7dd3fc; border:1px solid rgba(56,189,248,0.38); border-radius:5px; padding:4px 9px; font-size:0.71rem; font-weight:700; cursor:pointer;" title="Cargar el promedio ponderado medido en carros">📏 Usar ${audit.minutos_medidos.toFixed(2)}m</button>` : ''}
+            <button type="button" onclick="aplicarMoPanelAListasPizarra('${skuEsc}')" style="background:rgba(245,158,11,0.2); color:#fbbf24; border:1px solid rgba(245,158,11,0.45); border-radius:5px; padding:4px 10px; font-size:0.72rem; font-weight:700; cursor:pointer;" title="Aplicar este tiempo y activar M.O. en la simulación de todas las listas">⚡ Aplicar a Simulación</button>
+            <button type="button" onclick="guardarMoDirectaBDPizarra('${skuEsc}')" style="background:linear-gradient(135deg, rgba(16,185,129,0.28), rgba(5,150,105,0.35)); color:#6ee7b7; border:1px solid rgba(16,185,129,0.55); border-radius:5px; padding:4px 11px; font-size:0.72rem; font-weight:800; cursor:pointer;" title="Guardar minutos, tarifa y M.O. en listas directamente en PostgreSQL">💾 Guardar MO en BD</button>
+          </div>
+        </div>
+      `;
+    }
+    window.renderizarPanelMoDirectaPizarra = renderizarPanelMoDirectaPizarra;
+
+    function leerEstadoMoPanelDOM(articuloId) {
+      const sel = document.getElementById('pizarra-mo-colab-select');
+      const inp = document.getElementById('pizarra-mo-minutos-input');
+      const opt = sel && sel.selectedOptions ? sel.selectedOptions[0] : null;
+      const colabId = opt && opt.value ? Number(opt.value) : null;
+      const tarifaId = opt && opt.getAttribute('data-tarifa-id') ? Number(opt.getAttribute('data-tarifa-id')) : null;
+      const tarifaAttr = opt ? parseFloat(opt.getAttribute('data-tarifa')) : NaN;
+      const tarifaCan = resolverTarifaHorariaCanonicaPizarra(colabId, tarifaId);
+      const tarifaHora = (isFinite(tarifaAttr) && tarifaAttr > 0) ? tarifaAttr : tarifaCan.valor_hora;
+      const minutos = inp ? Math.max(0, parseFloat(inp.value) || 0) : 0;
+      const costoMo = calcularCostoTiempoCanonicoPizarra(minutos, tarifaHora);
+      return {
+        articulo_numero: articuloId,
+        asistente_minutos: Number(minutos.toFixed(2)),
+        asistente_colaborador_id: colabId || tarifaCan.usuario_id,
+        tarifa_colaborador_id: tarifaId || tarifaCan.tarifa_id,
+        asistente_tarifa_hora: tarifaHora,
+        costo_tiempo: costoMo
+      };
+    }
+
+    function actualizarPreviewMoPanelPizarra(articuloId) {
+      const est = leerEstadoMoPanelDOM(articuloId);
+      const prevEl = document.getElementById('pizarra-mo-costo-preview');
+      if (prevEl) prevEl.innerText = formatearPesos(est.costo_tiempo);
+    }
+    window.actualizarPreviewMoPanelPizarra = actualizarPreviewMoPanelPizarra;
+
+    function aplicarMoPanelAListasPizarra(articuloId) {
+      const data = window.pizarraSimulacionMaster;
+      if (!data) return;
+      const est = leerEstadoMoPanelDOM(articuloId);
+      window._asistenteMoSimBySku[articuloId] = est;
+      (data.listasPrecios || []).forEach(l => {
+        const key = `${l.id}_${articuloId}`;
+        const laSim = listasArticulosSim[key];
+        if (!laSim) return;
+        laSim.costo_tiempo_simulado = est.costo_tiempo;
+        laSim.costo_tiempo = est.costo_tiempo;
+        laSim.mano_obra_activa = true;
+      });
+      recalcularCascada();
+      renderizarGrillaMultilista();
+      actualizarBannerCambios();
+      if (typeof window.renderizarArticulosBunkerLDN1 === 'function') window.renderizarArticulosBunkerLDN1();
+    }
+    window.aplicarMoPanelAListasPizarra = aplicarMoPanelAListasPizarra;
+
+    async function guardarMoDirectaBDPizarra(articuloId) {
+      const data = window.pizarraSimulacionMaster;
+      if (!data) return;
+      const est = leerEstadoMoPanelDOM(articuloId);
+      window._asistenteMoSimBySku[articuloId] = est;
+      (data.listasPrecios || []).forEach(l => {
+        const key = `${l.id}_${articuloId}`;
+        const laSim = listasArticulosSim[key];
+        if (!laSim) return;
+        laSim.costo_tiempo_simulado = est.costo_tiempo;
+        laSim.costo_tiempo = est.costo_tiempo;
+        laSim.mano_obra_activa = true;
+      });
+      recalcularCascada();
+
+      const art = (data.articulosBunker || []).find(a => (a.articulo_id || '').trim().toLowerCase() === articuloId.trim().toLowerCase());
+      const factor = art && parseFloat(art.kilos_unidad) > 0 ? parseFloat(art.kilos_unidad) : 1;
+      const actualizaciones = [];
+      (data.listasPrecios || []).forEach(l => {
+        const key = `${l.id}_${articuloId}`;
+        const laSim = listasArticulosSim[key];
+        const laActual = (data.articulosListas || []).find(c => c.lista_id === l.id && (c.articulo_numero || '').trim().toLowerCase() === articuloId.trim().toLowerCase());
+        if (!laSim || !laActual) return;
+        const esNodosL = String(l?.canal_comercial || '').toUpperCase() === 'NODOS' || Number(l?.id) === 8;
+        if (esNodosL && laActual.disponible === false) return;
+        const baseSinIns = laSim.costo_base_sin_insumos_simulado !== undefined ? laSim.costo_base_sin_insumos_simulado : laSim.costo_base_simulado;
+        const costoKiloSim = baseSinIns / factor;
+        const precioFinalTarget = esNodosL ? Math.round(laSim.precio_simulado) : parseFloat(laSim.precio_simulado.toFixed(2));
+        actualizaciones.push({
+          lista_id: l.id,
+          articulo_numero: articuloId,
+          margen_ganancia: parseFloat(laSim.margen_simulado.toFixed(4)),
+          costo_base_sobrescrito: parseFloat(costoKiloSim.toFixed(4)),
+          costo_tiempo: est.costo_tiempo,
+          mano_obra_activa: true,
+          iva: parseFloat(laSim.iva || 21),
+          precio_final: precioFinalTarget,
+          disponible: laActual.disponible !== false,
+          modo_calculo: null,
+          modo_iva: null
+        });
+      });
+
+      try {
+        Swal.fire({ title: 'Guardando M.O. en PostgreSQL...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+        const res = await fetch('/api/produccion/simulacion/aplicar-precios', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            actualizaciones,
+            asistente_mo: est,
+            sincronizar_nodos: false
+          })
+        });
+        const resData = await res.json();
+        if (!res.ok) throw new Error(resData.detalle || resData.error || 'Error guardando Mano de Obra');
+        delete window._asistenteMoSimBySku[articuloId];
+        await inicializarPizarra(true);
+        seleccionarArticulo(articuloId);
+        Swal.fire({
+          icon: 'success',
+          title: 'Mano de Obra Guardada',
+          text: `[${articuloId}] ${est.asistente_minutos} min → ${formatearPesos(est.costo_tiempo)} aplicados en ${actualizaciones.length} lista(s).`,
+          timer: 2000,
+          showConfirmButton: false,
+          background: '#151e2e',
+          color: '#f3f4f6'
+        });
+      } catch (err) {
+        Swal.fire({ icon: 'error', title: 'Error al guardar M.O.', text: err.message, background: '#151e2e', color: '#f3f4f6' });
+      }
+    }
+    window.guardarMoDirectaBDPizarra = guardarMoDirectaBDPizarra;
+
+    function cambiarManoObraListaSimulado(key, activa) {
+      const laSim = listasArticulosSim[key];
+      if (!laSim) return;
+      laSim.mano_obra_activa = Boolean(activa);
+      if (laSim.mano_obra_activa && (!laSim.costo_tiempo_simulado || parseFloat(laSim.costo_tiempo_simulado) <= 0)) {
+        const audit = auditarManoObraArticuloPizarra(laSim.articulo_numero);
+        if (audit && audit.mo_sugerida > 0) {
+          laSim.costo_tiempo_simulado = audit.mo_sugerida;
+          laSim.costo_tiempo = audit.mo_sugerida;
+        }
+      }
+      recalcularCascada();
+      renderizarGrillaMultilista();
+      actualizarBannerCambios();
+      if (typeof window.renderizarArticulosBunkerLDN1 === 'function') window.renderizarArticulosBunkerLDN1();
+    }
+    window.cambiarManoObraListaSimulado = cambiarManoObraListaSimulado;
 
     // =========================================================================
     // CÁLCULO DETERMINISTA DE CASCADA INTEGRAL (LDN 3 / Mezclas / Fracciones)
@@ -10469,7 +10854,13 @@
       const esPackPadre = Boolean(art && (art.es_pack === true || (art.pack_unidades && parseInt(art.pack_unidades) > 1)) && Boolean(art.pack_hijo_codigo) && !rec);
 
       const laFracc = data.articulosListas.find(la => (la.articulo_numero || '').trim().toLowerCase() === (articuloId || '').trim().toLowerCase() && la.lista_id === listaId);
-      const moFracc = (laFracc && laFracc.mano_obra_activa !== false) ? (parseFloat(laFracc.costo_tiempo) || 0) : 0;
+      const keySimArtMo = `${listaId}_${articuloId}`;
+      const laSimArtMo = (typeof listasArticulosSim !== 'undefined') ? listasArticulosSim[keySimArtMo] : null;
+      const moActivaFracc = laSimArtMo ? (laSimArtMo.mano_obra_activa !== false) : (laFracc && laFracc.mano_obra_activa !== false);
+      const moCostoFracc = laSimArtMo && laSimArtMo.costo_tiempo_simulado !== undefined
+        ? (parseFloat(laSimArtMo.costo_tiempo_simulado) || 0)
+        : (laFracc ? (parseFloat(laFracc.costo_tiempo) || 0) : 0);
+      const moFracc = moActivaFracc ? moCostoFracc : 0;
       const insumos = laFracc ? (insumosListasMap.get(laFracc.id) || []) : [];
       const tieneEmpaqueEnReceta = Boolean(rec && !esPackPadre && articuloTieneEmpaqueEnRecetaPizarra(data, rec.receta_id || rec.id));
       const costoInsumosPackaging = tieneEmpaqueEnReceta
@@ -10742,7 +11133,8 @@
 
         laSim.costo_base_sin_insumos_simulado = costoBaseSinInsSim;
         laSim.costo_base_simulado = costoBaseBultoSim;
-        const costoTiempo = (laActual && laActual.mano_obra_activa !== false) ? (parseFloat(laActual.costo_tiempo) || 0) : 0;
+        const moActivaSim = laSim.mano_obra_activa !== false;
+        const costoTiempo = moActivaSim ? (parseFloat(laSim.costo_tiempo_simulado ?? laSim.costo_tiempo) || 0) : 0;
 
         const artObj = data.articulosBunker.find(a => (a.articulo_id || '').trim().toLowerCase() === (keyArt || '').trim().toLowerCase());
         const kilosArt = (artObj && parseFloat(artObj.kilos_unidad) > 0) ? parseFloat(artObj.kilos_unidad) : 1;
@@ -10767,9 +11159,14 @@
         const margenSimulado = laSim.margen_simulado;
         const variacionMargen = margenSimulado - margenOriginal;
         const esCaidaCritica = variacionMargen < -5;
+        const moActOrigList = laActual ? (laActual.mano_obra_activa !== false) : true;
+        const moCostOrigList = laActual ? (parseFloat(laActual.costo_tiempo) || 0) : 0;
+        const moCostSimList = parseFloat(laSim.costo_tiempo_simulado ?? laSim.costo_tiempo) || 0;
+        const isMoModificado = (moActivaSim !== moActOrigList) || Math.abs(moCostSimList - moCostOrigList) > 0.01;
         const isModified = Math.abs(laSim.precio_simulado - baseActualPrecio) > 0.01 
           || Math.abs(laSim.margen_simulado - margenOriginal) > 0.01
-          || (laSim.disponible !== (laActual ? laActual.disponible : true));
+          || (laSim.disponible !== (laActual ? laActual.disponible : true))
+          || isMoModificado;
 
         const descuentoSim = laSim.descuento_simulado || 0;
         const precioOfertaSim = laSim.precio_simulado * (1 - descuentoSim / 100);
@@ -10829,6 +11226,14 @@
             </div>
 
             <div class="list-row-actions-area">
+              <!-- Mano de Obra Switch -->
+              <div style="display:flex; align-items:center; gap:5px;" title="${moActivaSim ? `Mano de obra activa ($${costoTiempo.toFixed(2)})` : 'Mano de obra desactivada para esta lista'}">
+                <span class="metric-label" style="margin:0; font-size:0.72rem; text-transform:none; font-weight:600; color:${moActivaSim ? '#fde68a' : 'var(--text-muted)'};">⏱️ M.O.:</span>
+                <label class="switch" style="transform: scale(0.8); transform-origin: center;">
+                  <input type="checkbox" ${moActivaSim ? 'checked' : ''} onchange="cambiarManoObraListaSimulado('${key}', this.checked)">
+                  <span class="slider round"></span>
+                </label>
+              </div>
               <!-- Disponible Switch -->
               <div style="display:flex; align-items:center; gap:7px;">
                 <span class="metric-label" style="margin:0; font-size:0.75rem; text-transform:none; font-weight:600;">Disponible:</span>
@@ -11043,10 +11448,12 @@
       if (!laSim) return;
 
       laSim.precio_simulado = valNum;
+      const moActP = laSim.mano_obra_activa !== false;
+      const moValP = moActP ? (parseFloat(laSim.costo_tiempo_simulado ?? laSim.costo_tiempo) || 0) : 0;
       laSim.margen_simulado = calcularMargenGanancia(
         laSim.costo_base_simulado,
         valNum,
-        parseFloat(laSim.costo_tiempo) || 0,
+        moValP,
         parseFloat(laSim.iva) || 0,
         laSim.modo_iva
       );
@@ -11097,8 +11504,11 @@
         const precioCambio = Math.abs(laSim.precio_simulado - (laSim.precio_inicial_simulado || 0)) > 0.01;
         const margenCambio = Math.abs(laSim.margen_simulado - (laSim.margen_inicial_simulado || 0)) > 0.01;
         const dispCambio = laSim.disponible !== laSim.disponible_inicial;
+        const moActCambio = (laSim.mano_obra_activa !== false) !== (laSim.mano_obra_activa_inicial !== false);
+        const moCostActualSim = parseFloat(laSim.costo_tiempo_simulado ?? laSim.costo_tiempo) || 0;
+        const moCostCambio = Math.abs(moCostActualSim - (parseFloat(laSim.costo_tiempo_inicial) || 0)) > 0.01;
 
-        if (precioCambio || margenCambio || dispCambio) {
+        if (precioCambio || margenCambio || dispCambio || moActCambio || moCostCambio) {
           // Obtener el factor de kilos del artículo
           const art = data.articulosBunker.find(a => a.articulo_id === la.articulo_numero);
           const factor = art && parseFloat(art.kilos_unidad) > 0 ? parseFloat(art.kilos_unidad) : 1;
@@ -11114,7 +11524,8 @@
             articulo_numero: la.articulo_numero,
             margen_ganancia: parseFloat(laSim.margen_simulado.toFixed(4)),
             costo_base_sobrescrito: parseFloat(costoKiloSim.toFixed(4)),
-            costo_tiempo: parseFloat(la.costo_tiempo),
+            costo_tiempo: Number(moCostActualSim.toFixed(2)),
+            mano_obra_activa: laSim.mano_obra_activa !== false,
             iva: parseFloat(la.iva),
             precio_final: parseFloat(laSim.precio_simulado.toFixed(2)),
             disponible: laSim.disponible,
@@ -11639,12 +12050,16 @@
         : laSim.costo_base_simulado;
       const costoKiloSim = baseSinIns / factor;
 
+      const moCostSimInd = parseFloat(laSim.costo_tiempo_simulado ?? laSim.costo_tiempo) || 0;
+      const moActInd = laSim.mano_obra_activa !== false;
+      const asistenteMoInd = window._asistenteMoSimBySku?.[laSim.articulo_numero] || null;
       const cambio = {
         lista_id: laSim.lista_id,
         articulo_numero: laSim.articulo_numero,
         margen_ganancia: parseFloat(laSim.margen_simulado.toFixed(4)),
         costo_base_sobrescrito: parseFloat(costoKiloSim.toFixed(4)),
-        costo_tiempo: parseFloat(laSim.costo_tiempo || 0),
+        costo_tiempo: Number(moCostSimInd.toFixed(2)),
+        mano_obra_activa: moActInd,
         iva: parseFloat(laSim.iva || 21),
         precio_final: parseFloat(laSim.precio_simulado.toFixed(2)),
         disponible: laSim.disponible,
@@ -11663,7 +12078,10 @@
         const res = await fetch('/api/produccion/simulacion/aplicar-precios', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ actualizaciones: [cambio] })
+          body: JSON.stringify({
+            actualizaciones: [cambio],
+            ...(asistenteMoInd ? { asistente_mo: asistenteMoInd } : {})
+          })
         });
 
         if (!res.ok) {
@@ -11675,6 +12093,10 @@
         laSim.precio_inicial_simulado = laSim.precio_simulado;
         laSim.margen_inicial_simulado = laSim.margen_simulado;
         laSim.disponible_inicial = laSim.disponible;
+        laSim.mano_obra_activa_inicial = moActInd;
+        laSim.costo_tiempo_inicial = moCostSimInd;
+        laSim.costo_tiempo = moCostSimInd;
+        laSim.costo_tiempo_simulado = moCostSimInd;
 
         // 2. Actualizar el objeto maestro en memoria para que `isModified` sea false
         if (data && data.articulosListas) {
@@ -11684,8 +12106,11 @@
             laActual.margen_ganancia = laSim.margen_simulado;
             laActual.disponible = laSim.disponible;
             laActual.costo_base_sobrescrito = costoKiloSim;
+            laActual.mano_obra_activa = moActInd;
+            laActual.costo_tiempo = moCostSimInd;
           }
         }
+        delete window._asistenteMoSimBySku?.[laSim.articulo_numero];
         if (art) {
           art.costo_base = Number((parseFloat(costoKiloSim.toFixed(4)) * factor).toFixed(2));
         }
@@ -11696,6 +12121,7 @@
           renderizarArticulosBunker();
         }
         renderizarGrillaMultilista();
+        refrescarRadarSilenciosoPizarra();
 
         // 3. Restablecer exactamente la posición de scroll
         requestAnimationFrame(() => {
@@ -11762,7 +12188,13 @@
         const diffM = laSim.margen_simulado - margenOriginal;
         const tolP = esNodosL ? 1.00 : 0.01;
 
-        if (Math.abs(diffP) > tolP || Math.abs(diffM) > 0.01 || (laSim.disponible !== (laActual ? laActual.disponible : true))) {
+        const moActSingle = laSim.mano_obra_activa !== false;
+        const moCostSingle = parseFloat(laSim.costo_tiempo_simulado ?? laSim.costo_tiempo) || 0;
+        const moActOrigSingle = laActual ? (laActual.mano_obra_activa !== false) : true;
+        const moCostOrigSingle = laActual ? (parseFloat(laActual.costo_tiempo) || 0) : 0;
+        const modMoSingle = (moActSingle !== moActOrigSingle) || Math.abs(moCostSingle - moCostOrigSingle) > 0.01;
+
+        if (Math.abs(diffP) > tolP || Math.abs(diffM) > 0.01 || (laSim.disponible !== (laActual ? laActual.disponible : true)) || modMoSingle) {
           if (esNodosL) tieneCambiosNodos = true;
           else tieneCambiosB2B = true;
         }
@@ -11789,14 +12221,15 @@
           articulo_numero: articuloId,
           margen_ganancia: parseFloat(laSim.margen_simulado.toFixed(4)),
           costo_base_sobrescrito: parseFloat(costoKiloSim.toFixed(4)),
-          costo_tiempo: parseFloat(laSim.costo_tiempo || 0),
+          costo_tiempo: Number(moCostSingle.toFixed(2)),
+          mano_obra_activa: moActSingle,
           iva: parseFloat(laSim.iva || 21),
           precio_final: precioFinalTarget,
           disponible: laSim.disponible,
           modo_calculo: null,
           modo_iva: null
         };
-        const itemClave = { key, laSim, costoKiloSim, baseSinIns, precioFinalTarget };
+        const itemClave = { key, laSim, costoKiloSim, baseSinIns, precioFinalTarget, moActSingle, moCostSingle };
         if (esNodosL) {
           actualizacionesNodos.push(itemUpd);
           clavesNodos.push(itemClave);
@@ -11944,10 +12377,15 @@
           didOpen: () => Swal.showLoading()
         });
 
+        const asistenteMoSingle = window._asistenteMoSimBySku?.[articuloId] || null;
         const res = await fetch('/api/produccion/simulacion/aplicar-precios', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ actualizaciones: payloadActualizaciones, sincronizar_nodos: sincronizarNodosSingle })
+          body: JSON.stringify({
+            actualizaciones: payloadActualizaciones,
+            sincronizar_nodos: sincronizarNodosSingle,
+            ...(asistenteMoSingle ? { asistente_mo: asistenteMoSingle } : {})
+          })
         });
 
         if (!res.ok) {
@@ -11956,11 +12394,20 @@
         }
 
         // Actualizar estados en memoria
-        clavesAplicadas.forEach(({ laSim, costoKiloSim, precioFinalTarget }) => {
+        clavesAplicadas.forEach(({ laSim, costoKiloSim, precioFinalTarget, moActSingle, moCostSingle }) => {
           laSim.precio_simulado = precioFinalTarget;
           laSim.precio_inicial_simulado = precioFinalTarget;
           laSim.margen_inicial_simulado = laSim.margen_simulado;
           laSim.disponible_inicial = laSim.disponible;
+          if (moActSingle !== undefined) {
+            laSim.mano_obra_activa = moActSingle;
+            laSim.mano_obra_activa_inicial = moActSingle;
+          }
+          if (moCostSingle !== undefined) {
+            laSim.costo_tiempo = moCostSingle;
+            laSim.costo_tiempo_simulado = moCostSingle;
+            laSim.costo_tiempo_inicial = moCostSingle;
+          }
 
           if (data.articulosListas) {
             const laActual = data.articulosListas.find(c =>
@@ -11972,9 +12419,12 @@
               laActual.margen_ganancia = laSim.margen_simulado;
               laActual.disponible = laSim.disponible;
               laActual.costo_base_sobrescrito = parseFloat(costoKiloSim.toFixed(4));
+              if (moActSingle !== undefined) laActual.mano_obra_activa = moActSingle;
+              if (moCostSingle !== undefined) laActual.costo_tiempo = moCostSingle;
             }
           }
         });
+        delete window._asistenteMoSimBySku?.[articuloId];
 
         if (art && clavesAplicadas.length > 0) {
           const claveLista1 = clavesAplicadas.find(c => Number(c.laSim?.lista_id) === 1) || clavesAplicadas[0];
@@ -11993,6 +12443,7 @@
         }
         renderizarArticulosBunker();
         renderizarGrillaMultilista();
+        refrescarRadarSilenciosoPizarra();
 
         requestAnimationFrame(() => {
           if (container) container.scrollTop = savedScrollTop;
@@ -12313,6 +12764,7 @@
         if (articuloSeleccionadoId) {
           renderizarGrillaMultilista();
         }
+        refrescarRadarSilenciosoPizarra();
 
         requestAnimationFrame(() => {
           if (container) container.scrollTop = savedScrollTop;
@@ -12638,6 +13090,7 @@
         renderizarIngredientesSimples();
         renderizarArticulosBunker();
         if (window.articuloSeleccionadoId) renderizarGrillaMultilista();
+        refrescarRadarSilenciosoPizarra();
 
         Swal.fire({
           icon: 'success',
@@ -12734,6 +13187,7 @@
         renderizarIngredientesSimples();
         renderizarArticulosBunker();
         if (window.articuloSeleccionadoId) renderizarGrillaMultilista();
+        refrescarRadarSilenciosoPizarra();
 
         Swal.fire({
           icon: 'success',
@@ -13803,6 +14257,7 @@
         if (articuloSeleccionadoId) {
           renderizarGrillaMultilista();
         }
+        refrescarRadarSilenciosoPizarra();
 
         requestAnimationFrame(() => {
           if (container) container.scrollTop = savedScrollTop;
@@ -14237,6 +14692,7 @@
         if (articuloSeleccionadoId) {
           renderizarGrillaMultilista();
         }
+        refrescarRadarSilenciosoPizarra();
 
         requestAnimationFrame(() => {
           if (container) container.scrollTop = savedScrollTop;
@@ -14657,6 +15113,7 @@
         if (articuloSeleccionadoId) {
           renderizarGrillaMultilista();
         }
+        refrescarRadarSilenciosoPizarra();
 
         requestAnimationFrame(() => {
           if (container) container.scrollTop = savedScrollTop;
@@ -14697,12 +15154,25 @@
           didOpen: () => Swal.showLoading()
         });
 
+        const asistentesMoBatch = [];
+        const skusSeenAsis = new Set();
+        cambios.forEach(c => {
+          const skuC = String(c.articulo_numero || '').trim();
+          if (skuC && !skusSeenAsis.has(skuC) && window._asistenteMoSimBySku?.[skuC]) {
+            asistentesMoBatch.push(window._asistenteMoSimBySku[skuC]);
+            skusSeenAsis.add(skuC);
+          }
+        });
+
         const res = await fetch('/api/produccion/simulacion/aplicar-precios', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json'
           },
-          body: JSON.stringify({ actualizaciones: cambios })
+          body: JSON.stringify({
+            actualizaciones: cambios,
+            ...(asistentesMoBatch.length > 0 ? { asistentes_mo: asistentesMoBatch } : {})
+          })
         });
 
         if (!res.ok) {
@@ -14720,6 +15190,15 @@
             laSim.precio_inicial_simulado = laSim.precio_simulado;
             laSim.margen_inicial_simulado = laSim.margen_simulado;
             laSim.disponible_inicial = laSim.disponible;
+            if (cambio.mano_obra_activa !== undefined) {
+              laSim.mano_obra_activa = cambio.mano_obra_activa;
+              laSim.mano_obra_activa_inicial = cambio.mano_obra_activa;
+            }
+            if (cambio.costo_tiempo !== undefined) {
+              laSim.costo_tiempo = cambio.costo_tiempo;
+              laSim.costo_tiempo_simulado = cambio.costo_tiempo;
+              laSim.costo_tiempo_inicial = cambio.costo_tiempo;
+            }
           }
           if (data && data.articulosListas) {
             const laActual = data.articulosListas.find(c => c.lista_id === cambio.lista_id && (c.articulo_numero || '').trim().toLowerCase() === (cambio.articulo_numero || '').trim().toLowerCase());
@@ -14729,8 +15208,10 @@
               laActual.disponible = cambio.disponible;
               laActual.costo_base_sobrescrito = cambio.costo_base_sobrescrito;
               if (cambio.costo_tiempo !== undefined) laActual.costo_tiempo = cambio.costo_tiempo;
+              if (cambio.mano_obra_activa !== undefined) laActual.mano_obra_activa = cambio.mano_obra_activa;
             }
           }
+          delete window._asistenteMoSimBySku?.[cambio.articulo_numero];
           if (data && data.articulosBunker && laSim) {
             const artKeyLower = (cambio.articulo_numero || '').trim().toLowerCase();
             const art = data.articulosBunker.find(a => (a.articulo_id || '').trim().toLowerCase() === artKeyLower);
@@ -14745,6 +15226,7 @@
         actualizarBannerCambios();
         renderizarArticulosBunker();
         renderizarGrillaMultilista();
+        refrescarRadarSilenciosoPizarra();
 
         requestAnimationFrame(() => {
           if (container) container.scrollTop = savedScrollTop;
@@ -14847,9 +15329,9 @@
   <script src="/api/produccion/ui/editor-up-receta-directo.js?v=1"></script>
   <script src="/api/produccion/nodos/comunicaciones-modal.js?v=1.2.0_etapa4"></script>
   <script src="/js/components/combosCotizadorPizarra.js?v=1.1.0_etapa4"></script>
-  <script src="/js/components/nodosCotizadorPizarra.js?v=20261128_busqueda_ingredientes_pizarra"></script>
-  <script src="/js/components/consolaImpactoCascada.js?v=20261129_radar_busqueda_quirurgica"></script>
-  <script src="/js/components/modalSustitucionIngrediente.js?v=20261129_foco_ingrediente_up_l6"></script>
+  <script src="/js/components/nodosCotizadorPizarra.js?v=20261129_paquete1_operativo_pizarra"></script>
+  <script src="/js/components/consolaImpactoCascada.js?v=20261129_paquete1_operativo_pizarra"></script>
+  <script src="/js/components/modalSustitucionIngrediente.js?v=20261129_paquete1_operativo_pizarra"></script>
 </body>
 
 </html>

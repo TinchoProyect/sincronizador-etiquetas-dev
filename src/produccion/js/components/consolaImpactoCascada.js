@@ -173,6 +173,7 @@
             resumen_ejecutivo: radar.resumen_ejecutivo || null,
             alertas_costo_cero: radar.alertas_costo_cero || [],
             alertas_ganancia_baja: radar.alertas_ganancia_baja || [],
+            alertas_mano_obra: radar.alertas_mano_obra || [],
             inconsistencias_estructurales: radar.inconsistencias_estructurales || []
         };
     }
@@ -530,6 +531,9 @@
         const alertasGan = (sim?.alertas_ganancia_baja || []).filter(r =>
             pasaFiltroTextoGrupo(r.descripcion_generada, r.articulo_numero, r.ldn, r.lista_nombre)
         );
+        const alertasMo = (sim?.alertas_mano_obra || []).filter(r =>
+            pasaFiltroTextoGrupo(r.descripcion_generada, r.articulo_numero, r.ldn, r.mensaje || '')
+        );
         const incons = (sim?.inconsistencias_estructurales || []).filter(r =>
             pasaFiltroTextoGrupo(r.descripcion_generada, r.articulo_numero, r.ldn, `${r.mensaje || ''} ${r.lista_nombre || ''}`)
         );
@@ -631,12 +635,66 @@
           </div>
         ` : '';
 
-        if (!primarias.length && !secundarias.length && !incons.length) {
-            return `<div style="padding:22px;text-align:center;color:#6ee7b7;">✅ Ninguna fila por debajo del piso de Ganancia Real (${fmtMoney(piso)}) ni incoherencias estructurales detectadas.</div>`;
+        const alertasMoHtml = alertasMo.length > 0 ? `
+          <div style="margin-bottom:12px;border:1px solid rgba(251,191,36,0.42);border-radius:8px;overflow:hidden;">
+            <div style="padding:8px 12px;background:rgba(251,191,36,0.14);color:#fde68a;font-weight:800;font-size:0.80rem;">
+              ⏱️ Auditoría Determinista de Mano de Obra (${alertasMo.length})
+            </div>
+            <table style="width:100%;border-collapse:collapse;font-size:0.78rem;">
+              <thead><tr style="background:#1e293b;color:#cbd5e1;text-align:left;">
+                <th style="padding:7px;">Estado MO</th>
+                <th style="padding:7px;">Artículo</th>
+                <th style="padding:7px;">Diagnóstico / Medición Real</th>
+                <th style="padding:7px;">MO Actual → Sugerida</th>
+                <th style="padding:7px;">Accesos Directos</th>
+              </tr></thead>
+              <tbody>
+                ${alertasMo.slice(0, 120).map(mo => {
+                    const esApagadaMed = mo.tipo === 'MO_APAGADA_CON_MEDICION';
+                    const esDesfasada = mo.tipo === 'MO_DESFASADA';
+                    const badgeBg = esApagadaMed ? 'rgba(239,68,68,0.22)' : (esDesfasada ? 'rgba(245,158,11,0.2)' : 'rgba(148,163,184,0.18)');
+                    const badgeCol = esApagadaMed ? '#fecaca' : (esDesfasada ? '#fde68a' : '#cbd5e1');
+                    const badgeLbl = esApagadaMed ? '🔴 MO apagada c/medición' : (esDesfasada ? '🟡 MO desfasada' : '⚪ Sin medición/MO');
+                    return `
+                      <tr style="border-top:1px solid #334155;">
+                        <td style="padding:7px;">
+                          <span style="padding:2px 7px;border-radius:999px;font-size:0.70rem;font-weight:800;background:${badgeBg};color:${badgeCol};">${badgeLbl}</span>
+                        </td>
+                        <td style="padding:7px;">${renderCeldaArticulo(mo.descripcion_generada, mo.articulo_numero, mo.ldn)}</td>
+                        <td style="padding:7px;color:#e2e8f0;">
+                          <div>${esc(mo.mensaje)}</div>
+                          <div style="font-size:0.70rem;color:#94a3b8;">Tarifa ref.: ${fmtMoney(mo.tarifa_hora_canonica)}/h · ${mo.listas_activas_count} lista(s) activa(s)</div>
+                        </td>
+                        <td style="padding:7px;">
+                          <span>${fmtMoney(mo.mo_actual_promedio)}</span> → <strong style="color:#fde68a;">${fmtMoney(mo.mo_sugerida)}</strong>
+                        </td>
+                        <td style="padding:7px;">
+                          <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
+                            <button type="button" onclick="window._consolaCascadaAbrirEnPizarra('${esc(mo.articulo_numero)}')" style="padding:2px 7px;font-size:0.69rem;border-radius:6px;border:1px solid rgba(251,191,36,0.45);background:rgba(251,191,36,0.16);color:#fde68a;font-weight:700;cursor:pointer;">⏱️ Editar MO aquí</button>
+                            ${renderAccesosDirectos({
+                                sku: mo.articulo_numero,
+                                tieneReceta: mo.tiene_receta,
+                                ingredienteId: mo.origen_ingrediente_id,
+                                ingredienteNombre: mo.origen_ingrediente_nombre,
+                                compacto: true
+                            })}
+                          </div>
+                        </td>
+                      </tr>
+                    `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        ` : '';
+
+        if (!primarias.length && !secundarias.length && !incons.length && !alertasMo.length) {
+            return `<div style="padding:22px;text-align:center;color:#6ee7b7;">✅ Ninguna fila por debajo del piso de Ganancia Real (${fmtMoney(piso)}), ni alertas de Mano de Obra ni incoherencias estructurales detectadas.</div>`;
         }
 
         return `
           <div style="padding:10px;">
+            ${alertasMoHtml}
             ${renderBloqueGanancia(primarias, `🔴 Alertas Primarias (Listas Activas) con Ganancia Real < ${fmtMoney(piso)}`, true)}
             ${inconsHtml}
             ${renderBloqueGanancia(secundarias, `🟡 Alertas Secundarias (Listas Apagadas disponible = false) con Ganancia Real < ${fmtMoney(piso)}`, false)}
@@ -887,6 +945,7 @@
         const c = sim.cambios || {};
         const alertasZero = (sim.alertas_costo_cero || []).filter(a => pasaFiltroFocoSku(a.sku));
         const alertasGan = (sim.alertas_ganancia_baja || []).filter(a => pasaFiltroFocoSku(a.articulo_numero));
+        const alertasMoVis = (sim.alertas_mano_obra || []).filter(a => pasaFiltroFocoSku(a.articulo_numero));
         const incons = (sim.inconsistencias_estructurales || []).filter(i => pasaFiltroFocoSku(i.articulo_numero));
         const manuales = (c.listas_manuales_omitidas || []).filter(r => pasaFiltroFocoSku(r.articulo_numero));
         const catNodosVis = (c.catalogo_nodos || []).filter(r => pasaFiltroFocoSku(r.sku_nodo));
@@ -952,14 +1011,14 @@
             `;
         }
 
-        const primAlertasTotal = ganActivasCount + incActivasCount;
+        const primAlertasTotal = ganActivasCount + incActivasCount + alertasMoVis.length;
         const secAlertasTotal = ganApagadasCount + incApagadasCount;
 
         const tabs = [
             { id: 'listas_activas', label: `🟢 Listas Activas B2B (${gruposActivos.length} art. / ${filasActivasVis.length} precios)` },
             { id: 'ofertas_nodos', label: `🏘️ Ofertas Nodos (${ofertasNodosVis.length})` },
             { id: 'catalogo_nodos', label: `🏷️ Base LAMDA → Nodo (${catNodosVis.length})` },
-            { id: 'rentabilidad_coherencia', label: `⚠️ Gan. Real < $${piso} & Coherencia (${primAlertasTotal} prim. · ${secAlertasTotal} sec.)` },
+            { id: 'rentabilidad_coherencia', label: `⚠️ Gan. Real < $${piso}, MO & Coherencia (${primAlertasTotal} prim. · ${secAlertasTotal} sec.)` },
             { id: 'secundario', label: `📁 Secundario · Listas Apagadas / Sin exposición (${skusSecundariosUnicos.size})` }
         ];
 
@@ -1033,6 +1092,7 @@
             <span style="padding:4px 10px;background:rgba(16,185,129,0.15);border:1px solid rgba(16,185,129,0.35);color:#a7f3d0;border-radius:999px;">🟢 Activos B2B (&gt; $1): <strong>${gruposActivos.length} art. (${filasActivasVis.length} filas)</strong></span>
             <span style="padding:4px 10px;background:#1e293b;border-radius:999px;">Canal Nodos: <strong>${catNodosVis.length} Base / ${ofertasNodosVis.length} Ofertas</strong></span>
             <span style="padding:4px 10px;background:${ganActivasCount > 0 ? 'rgba(239,68,68,0.18)' : '#1e293b'};border-radius:999px;">Gan. Real &lt; ${fmtMoney(piso)}: <strong>${ganActivasCount} act. / ${ganApagadasCount} sec.</strong></span>
+            <span style="padding:4px 10px;background:${alertasMoVis.length > 0 ? 'rgba(251,191,36,0.18)' : '#1e293b'};border:1px solid ${alertasMoVis.length > 0 ? 'rgba(251,191,36,0.4)' : 'transparent'};color:${alertasMoVis.length > 0 ? '#fde68a' : '#cbd5e1'};border-radius:999px;">⏱️ MO a revisar: <strong>${alertasMoVis.length}</strong></span>
             <span style="padding:4px 10px;background:#1e293b;border-radius:999px;">Incoherencias: <strong>${incons.length}</strong></span>
             <span style="padding:4px 10px;background:#1e293b;color:#94a3b8;border-radius:999px;">📁 Secundario apagado: <strong>${skusSecundariosUnicos.size} art. (${filasApagadasVis.length} filas)</strong></span>
           </div>
@@ -1564,6 +1624,37 @@
     };
     window._consolaCascadaSimular = simularActual;
     window._consolaCascadaAplicar = aplicarActual;
+    window._consolaCascadaAbrirEnPizarra = function (sku) {
+        const cleanSku = String(sku || '').trim();
+        if (!cleanSku) return;
+        if (typeof window._consolaCascadaCerrar === 'function') window._consolaCascadaCerrar();
+        else {
+            const modal = document.getElementById('modal-consola-cascada');
+            if (modal) modal.style.display = 'none';
+        }
+        const art = (window.pizarraSimulacionMaster?.articulosBunker || []).find(
+            a => String(a.articulo_id || '').trim().toUpperCase() === cleanSku.toUpperCase()
+        );
+        const ldnArt = Number(art?.ldn_canonica?.ldn || 0);
+        if (ldnArt >= 1 && ldnArt <= 6 && typeof window.cambiarContextoLDN === 'function') {
+            window.cambiarContextoLDN(ldnArt);
+        } else if (typeof window.cambiarContextoLDN === 'function') {
+            window.cambiarContextoLDN(2);
+        }
+        const sec = document.getElementById('contrast-section');
+        if (sec && !sec.classList.contains('open') && typeof window.toggleAccordion === 'function') {
+            window.toggleAccordion('contrast-section');
+        }
+        if (typeof window.seleccionarArticulo === 'function') {
+            window.seleccionarArticulo(art ? art.articulo_id : cleanSku);
+        }
+        setTimeout(() => {
+            const panelMo = document.getElementById('panel-mo-directa-pizarra') || document.getElementById('contrast-art-header');
+            if (panelMo && typeof panelMo.scrollIntoView === 'function') {
+                panelMo.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+        }, 120);
+    };
 
     document.addEventListener('DOMContentLoaded', () => {
         cargarRadarEnSegundoPlano();

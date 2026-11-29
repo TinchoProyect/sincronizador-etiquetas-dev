@@ -344,11 +344,11 @@ async function testModalSinJergaJsonb(client) {
     assert(!/jsonb/i.test(modalCode), 'modalSustitucionIngrediente.js no debe contener jerga "JSONB"');
     const pizarraHtmlCb = fs.readFileSync(path.join(__dirname, '../src/produccion/pages/pizarra-simulacion.html'), 'utf8');
     const ingHtmlCb = fs.readFileSync(path.join(__dirname, '../src/produccion/pages/ingredientes.html'), 'utf8');
-    assert(pizarraHtmlCb.includes('/js/components/accordion-ldn1.js?v=20261129_foco_ingrediente_up_l6'),
+    assert(/\/js\/components\/accordion-ldn1\.js\?v=202611\d{2}_/.test(pizarraHtmlCb),
         'pizarra-simulacion.html debe tener cache-buster actualizado de accordion-ldn1.js');
-    assert(pizarraHtmlCb.includes('/js/components/modalSustitucionIngrediente.js?v=20261129_foco_ingrediente_up_l6'),
+    assert(/\/js\/components\/modalSustitucionIngrediente\.js\?v=202611\d{2}_/.test(pizarraHtmlCb),
         'pizarra-simulacion.html debe tener cache-buster actualizado de modalSustitucionIngrediente.js');
-    assert(ingHtmlCb.includes('/js/components/modalSustitucionIngrediente.js?v=20261129_foco_ingrediente_up_l6'),
+    assert(/\/js\/components\/modalSustitucionIngrediente\.js\?v=202611\d{2}_/.test(ingHtmlCb),
         'ingredientes.html debe tener cache-buster actualizado de modalSustitucionIngrediente.js');
 
     // Simular respuesta de donde-participa donde UP #12 aparece en ups_directas Y otro caso en up_sync

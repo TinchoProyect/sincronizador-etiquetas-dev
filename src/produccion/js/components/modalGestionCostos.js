@@ -2010,6 +2010,74 @@ async function confirmarCostoReposicionDesdeIA(
            </div>`
         : '';
 
+    const masterModal = window.pizarraSimulacionMaster || {};
+    const artSkuUpper = String(articuloId || '').trim().toUpperCase();
+    const linksPrimariosMap = new Map();
+    (masterModal.ingredienteBunkerLinks || []).forEach(lk => {
+        if (String(lk.bunker_articulo_id || '').trim().toUpperCase() === artSkuUpper) {
+            linksPrimariosMap.set(Number(lk.ingrediente_id), Boolean(lk.es_vinculo_costo_primario));
+        }
+    });
+    const vinculadosArt = !esIngrediente
+        ? (masterModal.ingredientes || []).filter(ing => {
+            if (String(ing.articulo_vinculado_numero || '').trim().toUpperCase() === artSkuUpper) return true;
+            if (linksPrimariosMap.has(Number(ing.id))) return true;
+            return Array.isArray(ing.bunker_articulos) && ing.bunker_articulos.some(b => String(b.codigo || b.articulo_id || '').trim().toUpperCase() === artSkuUpper);
+        }).map(ing => {
+            const ibaEntry = Array.isArray(ing.bunker_articulos)
+                ? ing.bunker_articulos.find(b => String(b.codigo || b.articulo_id || '').trim().toUpperCase() === artSkuUpper)
+                : null;
+            const esPrimario = linksPrimariosMap.has(Number(ing.id))
+                ? Boolean(linksPrimariosMap.get(Number(ing.id)))
+                : Boolean(ibaEntry && ibaEntry.es_vinculo_costo_primario);
+            const participaciones = (typeof window.contarParticipacionesActivasIngredientePizarra === 'function')
+                ? window.contarParticipacionesActivasIngredientePizarra(ing.id)
+                : ((masterModal.recetaIngredientes || []).some(ri => ri.ingrediente_id === ing.id) || (masterModal.composicionMix || []).some(cm => cm.ingrediente_id === ing.id) ? 1 : 0);
+            return { ing, esPrimario, participaciones };
+        })
+        : [];
+    const hayMultiIngModal = vinculadosArt.length >= 2;
+    const hayAlgunPrimarioModal = vinculadosArt.some(v => v.esPrimario);
+    if (hayMultiIngModal) {
+        vinculadosArt.sort((a, b) => {
+            if (a.esPrimario !== b.esPrimario) return a.esPrimario ? -1 : 1;
+            if ((a.participaciones > 0) !== (b.participaciones > 0)) return a.participaciones > 0 ? -1 : 1;
+            return Number(a.ing.id) - Number(b.ing.id);
+        });
+    }
+
+    const bloqueSyncIngHtml = !esIngrediente
+        ? (hayMultiIngModal
+            ? `<div style="margin-top: 14px; padding: 10px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 6px;">
+                 <div style="color: #fde047; font-size: 0.82rem; font-weight: 700; margin-bottom: 6px;">🌱 Este bulto nutre ${vinculadosArt.length} ingredientes (solo el primario se tilda por defecto):</div>
+                 <div style="display:flex; flex-direction:column; gap:5px;">
+                   ${vinculadosArt.map(v => {
+                       const checkedDef = !esFraccionConRecetaPropia && (hayAlgunPrimarioModal ? v.esPrimario : (v.participaciones > 0 || v === vinculadosArt[0]));
+                       const badgeEstado = v.esPrimario
+                           ? '<span style="padding:1px 6px;border-radius:4px;font-size:0.68rem;background:rgba(16,185,129,0.2);color:#6ee7b7;border:1px solid rgba(16,185,129,0.4);">⭐ Primario</span>'
+                           : (v.participaciones === 0
+                               ? '<span style="padding:1px 6px;border-radius:4px;font-size:0.68rem;background:rgba(148,163,184,0.16);color:#cbd5e1;border:1px solid rgba(148,163,184,0.3);">⏸️ En reserva (0 recetas)</span>'
+                               : '<span style="padding:1px 6px;border-radius:4px;font-size:0.68rem;background:rgba(56,189,248,0.15);color:#7dd3fc;border:1px solid rgba(56,189,248,0.35);">Secundario</span>');
+                       return `
+                         <label style="display:flex; align-items:center; justify-content:space-between; gap:8px; cursor:pointer; font-size:0.80rem; color:#e2e8f0; background:rgba(15,23,42,0.55); padding:5px 8px; border-radius:5px;">
+                           <span style="display:flex; align-items:center; gap:7px;">
+                             <input type="checkbox" class="chk-sincronizar-ing-multi" value="${v.ing.id}" ${checkedDef ? 'checked' : ''} style="width:15px; height:15px; accent-color:#f59e0b; cursor:pointer;">
+                             <span>[#${v.ing.id}] ${v.ing.nombre} <span style="color:#94a3b8;font-size:0.72rem;">($${parseFloat(v.ing.costo_patron || 0).toFixed(2)}/kg)</span></span>
+                           </span>
+                           ${badgeEstado}
+                         </label>
+                       `;
+                   }).join('')}
+                 </div>
+               </div>`
+            : `<div style="margin-top: 14px; padding: 10px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 6px;">
+                 <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; color: #fde047; font-size: 0.82rem; font-weight: 600; margin: 0;">
+                     <input type="checkbox" id="chk-sincronizar-ingrediente-modal" ${esFraccionConRecetaPropia ? '' : 'checked'} style="width: 16px; height: 16px; accent-color: #f59e0b; cursor: pointer;">
+                     <span>🌱 Sincronizar automáticamente en el ingrediente vinculado de fábrica (costo_patron: $${costoKiloCalculado.toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg)</span>
+                 </label>
+               </div>`)
+        : '';
+
     const result = await Swal.fire({
         title: esIngrediente ? '¿Confirmar Costo de Reposición del Insumo?' : '¿Confirmar Costo de Reposición e IVA?',
         html: `
@@ -2022,13 +2090,8 @@ async function confirmarCostoReposicionDesdeIA(
                     <li><strong>IVA Aplicable:</strong> ${porcentajeIvaFinal}%</li>
                 </ul>
                 ${avisoFraccionPropiaHtml}
+                ${bloqueSyncIngHtml}
                 ${!esIngrediente ? `
-                <div style="margin-top: 14px; padding: 10px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 6px;">
-                    <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; color: #fde047; font-size: 0.82rem; font-weight: 600; margin: 0;">
-                        <input type="checkbox" id="chk-sincronizar-ingrediente-modal" ${esFraccionConRecetaPropia ? '' : 'checked'} style="width: 16px; height: 16px; accent-color: #f59e0b; cursor: pointer;">
-                        <span>🌱 Sincronizar automáticamente en el ingrediente vinculado de fábrica (costo_patron: $${costoKiloCalculado.toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg)</span>
-                    </label>
-                </div>
                 <p style="color: #38bdf8; font-size: 0.82rem; font-weight: 700; margin-top: 10px;">Esta acción recalculará automáticamente los precios de venta de las listas asociadas y actualizará la Pizarra Inteligente en vivo.</p>
                 ` : `
                 <p style="color: #38bdf8; font-size: 0.82rem; font-weight: 700; margin-top: 10px;">Esta acción actualizará el costo patrón de la materia prima en las recetas de producción y actualizará la Pizarra Inteligente en vivo.</p>
@@ -2040,13 +2103,23 @@ async function confirmarCostoReposicionDesdeIA(
         confirmButtonColor: '#0284c7',
         cancelButtonColor: '#64748b',
         confirmButtonText: 'Sí, Impactar Costo',
-        cancelButtonText: 'Cancelar'
+        cancelButtonText: 'Cancelar',
+        preConfirm: () => {
+            if (hayMultiIngModal) {
+                const ids = Array.from(document.querySelectorAll('.chk-sincronizar-ing-multi:checked'))
+                    .map(el => parseInt(el.value, 10))
+                    .filter(n => Number.isFinite(n) && n > 0);
+                return { sincronizarIngrediente: ids.length > 0, ingredientesTargetIds: ids };
+            }
+            const chkSync = document.getElementById('chk-sincronizar-ingrediente-modal');
+            return { sincronizarIngrediente: chkSync ? chkSync.checked : true, ingredientesTargetIds: null };
+        }
     });
 
     if (!result.isConfirmed) return;
 
-    const chkSync = document.getElementById('chk-sincronizar-ingrediente-modal');
-    const sincronizarIngrediente = chkSync ? chkSync.checked : true;
+    const sincronizarIngrediente = Boolean(result.value?.sincronizarIngrediente);
+    const ingredientesTargetIds = Array.isArray(result.value?.ingredientesTargetIds) ? result.value.ingredientesTargetIds : null;
 
     try {
         Swal.fire({
@@ -2075,7 +2148,8 @@ async function confirmarCostoReposicionDesdeIA(
                 antiguedad_dias: antiguedadDias,
                 nivel_coincidencia: nivelCoincidencia,
                 justificacion_determinista: justificacion,
-                sincronizar_ingrediente: sincronizarIngrediente
+                sincronizar_ingrediente: sincronizarIngrediente,
+                ...(ingredientesTargetIds !== null ? { ingredientes_target_ids: ingredientesTargetIds } : {})
             })
         });
 
@@ -2095,11 +2169,19 @@ async function confirmarCostoReposicionDesdeIA(
             window.articuloSeleccionadoId = null;
             window.articulosSeleccionadosIds = [];
         } else if (sincronizarIngrediente && window.pizarraSimulacionMaster && Array.isArray(window.pizarraSimulacionMaster.ingredientes)) {
-            const ingLinked = window.pizarraSimulacionMaster.ingredientes.find(i => 
-                (i.articulo_vinculado_numero || '').trim().toLowerCase() === String(articuloId).trim().toLowerCase()
-            );
-            if (ingLinked) {
-                ingLinked.costo_patron = costoKiloCalculado;
+            if (Array.isArray(ingredientesTargetIds)) {
+                window.pizarraSimulacionMaster.ingredientes.forEach(i => {
+                    if (ingredientesTargetIds.includes(Number(i.id))) {
+                        i.costo_patron = costoKiloCalculado;
+                    }
+                });
+            } else {
+                const ingLinked = window.pizarraSimulacionMaster.ingredientes.find(i => 
+                    (i.articulo_vinculado_numero || '').trim().toLowerCase() === String(articuloId).trim().toLowerCase()
+                );
+                if (ingLinked) {
+                    ingLinked.costo_patron = costoKiloCalculado;
+                }
             }
             window.articuloSeleccionadoId = articuloId;
             window.articulosSeleccionadosIds = [articuloId];

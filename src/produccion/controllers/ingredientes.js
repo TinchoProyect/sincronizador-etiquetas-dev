@@ -257,8 +257,9 @@ async function obtenerIngredientes() {
                                 'codigo', iba.bunker_articulo_id,
                                 'descripcion', ba.descripcion,
                                 'descripcion_generada', COALESCE(ba.descripcion_generada, ba.descripcion),
-                                'costo_base', ${costoNetoKiloSQL}
-                            ) ORDER BY ba.descripcion ASC
+                                'costo_base', ${costoNetoKiloSQL},
+                                'es_vinculo_costo_primario', COALESCE(iba.es_vinculo_costo_primario, false)
+                            ) ORDER BY COALESCE(iba.es_vinculo_costo_primario, false) DESC, ba.descripcion ASC
                         )
                         FROM public.ingrediente_bunker_articulos iba
                         JOIN public.bunker_articulos ba ON iba.bunker_articulo_id = ba.articulo_id
@@ -454,8 +455,9 @@ async function obtenerIngrediente(id) {
                                 'codigo', iba.bunker_articulo_id,
                                 'descripcion', ba.descripcion,
                                 'descripcion_generada', COALESCE(ba.descripcion_generada, ba.descripcion),
-                                'costo_base', ${costoNetoKiloSQL}
-                            ) ORDER BY ba.descripcion ASC
+                                'costo_base', ${costoNetoKiloSQL},
+                                'es_vinculo_costo_primario', COALESCE(iba.es_vinculo_costo_primario, false)
+                            ) ORDER BY COALESCE(iba.es_vinculo_costo_primario, false) DESC, ba.descripcion ASC
                         )
                         FROM public.ingrediente_bunker_articulos iba
                         JOIN public.bunker_articulos ba ON iba.bunker_articulo_id = ba.articulo_id

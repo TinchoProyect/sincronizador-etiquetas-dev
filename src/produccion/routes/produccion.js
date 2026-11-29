@@ -1422,6 +1422,209 @@ router.delete('/ingredientes/:id/bunker-articulos/:articulo_id', async (req, res
     }
 });
 
+// ✅ FIJAR VÍNCULO DE COSTO PRIMARIO (Paquete 1.4 — Multi-ingredientes compartiendo bulto)
+router.patch('/ingredientes/:id/vinculo-primario', async (req, res) => {
+    const ingredienteId = parseInt(req.params.id, 10);
+    if (!Number.isFinite(ingredienteId) || ingredienteId <= 0) {
+        return res.status(400).json({ error: 'ID de ingrediente inválido' });
+    }
+
+    const db = req.db || pool;
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+
+        const ingRes = await client.query(
+            `SELECT id, nombre, articulo_vinculado_numero FROM public.ingredientes WHERE id = $1`,
+            [ingredienteId]
+        );
+        if (ingRes.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ error: `Ingrediente #${ingredienteId} no encontrado` });
+        }
+
+        let bultoSku = String(req.body?.bunker_articulo_id || '').trim();
+        if (!bultoSku) {
+            const existingLinkRes = await client.query(
+                `SELECT bunker_articulo_id FROM public.ingrediente_bunker_articulos WHERE ingrediente_id = $1 ORDER BY es_vinculo_costo_primario DESC, bunker_articulo_id ASC LIMIT 1`,
+                [ingredienteId]
+            );
+            bultoSku = String(existingLinkRes.rows[0]?.bunker_articulo_id || ingRes.rows[0].articulo_vinculado_numero || '').trim();
+        }
+        if (!bultoSku) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ error: 'El ingrediente no posee bulto vinculado para fijar vínculo primario' });
+        }
+
+        await client.query(
+            `INSERT INTO public.ingrediente_bunker_articulos (ingrediente_id, bunker_articulo_id, es_vinculo_costo_primario)
+             VALUES ($1, $2, false)
+             ON CONFLICT (ingrediente_id, bunker_articulo_id) DO NOTHING`,
+            [ingredienteId, bultoSku]
+        );
+
+        await client.query(
+            `UPDATE public.ingrediente_bunker_articulos
+             SET es_vinculo_costo_primario = false
+             WHERE LOWER(BTRIM(bunker_articulo_id)) = LOWER(BTRIM($1))`,
+            [bultoSku]
+        );
+
+        await client.query(
+            `UPDATE public.ingrediente_bunker_articulos
+             SET es_vinculo_costo_primario = true
+             WHERE ingrediente_id = $1
+               AND LOWER(BTRIM(bunker_articulo_id)) = LOWER(BTRIM($2))`,
+            [ingredienteId, bultoSku]
+        );
+
+        await client.query('COMMIT');
+        res.json({
+            success: true,
+            ingrediente_id: ingredienteId,
+            bunker_articulo_id: bultoSku,
+            es_vinculo_costo_primario: true
+        });
+    } catch (error) {
+        await client.query('ROLLBACK');
+        console.error('❌ Error en PATCH /ingredientes/:id/vinculo-primario:', error);
+        res.status(500).json({ error: 'Error al fijar vínculo de costo primario', detalle: error.message });
+    } finally {
+        client.release();
+    }
+});
+
+// ✅ REGULARIZAR SALDO RESIDUAL DE INGREDIENTE EN RESERVA (Paquete 1.4)
+router.post('/ingredientes/:id/regularizar-saldo', async (req, res) => {
+    const ingredienteId = parseInt(req.params.id, 10);
+    const modo = String(req.body?.modo || '').trim().toUpperCase();
+    const destinoId = req.body?.destino_ingrediente_id ? parseInt(req.body.destino_ingrediente_id, 10) : null;
+    const motivo = String(req.body?.motivo || '').trim();
+
+    if (!Number.isFinite(ingredienteId) || ingredienteId <= 0) {
+        return res.status(400).json({ error: 'ID de ingrediente inválido' });
+    }
+    if (!['AJUSTE_CERO', 'TRASPASAR_A_DESTINO'].includes(modo)) {
+        return res.status(400).json({ error: 'Modo inválido. Use AJUSTE_CERO o TRASPASAR_A_DESTINO' });
+    }
+    if (modo === 'TRASPASAR_A_DESTINO' && (!Number.isFinite(destinoId) || destinoId <= 0 || destinoId === ingredienteId)) {
+        return res.status(400).json({ error: 'Debe indicar un ingrediente destino válido y distinto al origen' });
+    }
+
+    const db = req.db || pool;
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+
+        const origRes = await client.query(
+            `SELECT id, nombre, COALESCE(stock_actual, 0)::numeric(14,4) AS stock_actual
+             FROM public.ingredientes
+             WHERE id = $1
+             FOR UPDATE`,
+            [ingredienteId]
+        );
+        if (origRes.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ error: `Ingrediente #${ingredienteId} no encontrado` });
+        }
+
+        const orig = origRes.rows[0];
+        const stockOrigen = Number(orig.stock_actual || 0);
+        if (Math.abs(stockOrigen) < 0.0001) {
+            await client.query('COMMIT');
+            return res.json({
+                success: true,
+                sin_cambios: true,
+                ingrediente_id: ingredienteId,
+                stock_origen_antes: 0,
+                stock_origen_despues: 0,
+                movimientos: []
+            });
+        }
+
+        const movimientos = [];
+        if (modo === 'AJUSTE_CERO') {
+            const obs = motivo || `Regularización de saldo a 0 desde Pizarra (#${orig.id} ${orig.nombre})`;
+            const movRes = await client.query(
+                `INSERT INTO public.ingredientes_movimientos (ingrediente_id, tipo, kilos, fecha, observaciones, stock_anterior)
+                 VALUES ($1, 'ajuste', $2, NOW(), $3, $4)
+                 RETURNING id, ingrediente_id, tipo, kilos, stock_anterior, fecha`,
+                [ingredienteId, Number((-stockOrigen).toFixed(4)), obs, Number(stockOrigen.toFixed(4))]
+            );
+            movimientos.push(movRes.rows[0]);
+
+            await client.query(
+                `UPDATE public.ingredientes SET stock_actual = 0 WHERE id = $1`,
+                [ingredienteId]
+            );
+
+            await client.query('COMMIT');
+            return res.json({
+                success: true,
+                modo,
+                ingrediente_id: ingredienteId,
+                stock_origen_antes: Number(stockOrigen.toFixed(4)),
+                stock_origen_despues: 0,
+                movimientos
+            });
+        }
+
+        const destRes = await client.query(
+            `SELECT id, nombre, COALESCE(stock_actual, 0)::numeric(14,4) AS stock_actual
+             FROM public.ingredientes
+             WHERE id = $1
+             FOR UPDATE`,
+            [destinoId]
+        );
+        if (destRes.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ error: `Ingrediente destino #${destinoId} no encontrado` });
+        }
+        const dest = destRes.rows[0];
+        const stockDestAntes = Number(dest.stock_actual || 0);
+        const stockDestDespues = Number((stockDestAntes + stockOrigen).toFixed(4));
+
+        const obsSal = motivo || `Traspaso (egreso) por regularización hacia #${dest.id} ${dest.nombre}`;
+        const obsEnt = motivo || `Traspaso (ingreso) por regularización desde #${orig.id} ${orig.nombre}`;
+
+        const movSal = await client.query(
+            `INSERT INTO public.ingredientes_movimientos (ingrediente_id, tipo, kilos, fecha, observaciones, stock_anterior)
+             VALUES ($1, 'egreso', $2, NOW(), $3, $4)
+             RETURNING id, ingrediente_id, tipo, kilos, stock_anterior, fecha`,
+            [ingredienteId, Number((-stockOrigen).toFixed(4)), obsSal, Number(stockOrigen.toFixed(4))]
+        );
+        const movEnt = await client.query(
+            `INSERT INTO public.ingredientes_movimientos (ingrediente_id, tipo, kilos, fecha, observaciones, stock_anterior)
+             VALUES ($1, 'ingreso', $2, NOW(), $3, $4)
+             RETURNING id, ingrediente_id, tipo, kilos, stock_anterior, fecha`,
+            [destinoId, Number(stockOrigen.toFixed(4)), obsEnt, Number(stockDestAntes.toFixed(4))]
+        );
+        movimientos.push(movSal.rows[0], movEnt.rows[0]);
+
+        await client.query(`UPDATE public.ingredientes SET stock_actual = 0 WHERE id = $1`, [ingredienteId]);
+        await client.query(`UPDATE public.ingredientes SET stock_actual = $2 WHERE id = $1`, [destinoId, stockDestDespues]);
+
+        await client.query('COMMIT');
+        res.json({
+            success: true,
+            modo,
+            ingrediente_id: ingredienteId,
+            destino_ingrediente_id: destinoId,
+            stock_origen_antes: Number(stockOrigen.toFixed(4)),
+            stock_origen_despues: 0,
+            stock_destino_antes: Number(stockDestAntes.toFixed(4)),
+            stock_destino_despues: stockDestDespues,
+            movimientos
+        });
+    } catch (error) {
+        await client.query('ROLLBACK');
+        console.error('❌ Error en POST /ingredientes/:id/regularizar-saldo:', error);
+        res.status(500).json({ error: 'Error al regularizar saldo de ingrediente', detalle: error.message });
+    } finally {
+        client.release();
+    }
+});
+
 
 router.post('/ingredientes', async (req, res) => {
     try {
@@ -5978,7 +6181,9 @@ router.get('/simulacion/inicializar', async (req, res) => {
             conciliacionesRecientes,
             combosComponentes,
             upRelacionesLdn,
-            ingBunkerLinks
+            ingBunkerLinks,
+            colaboradoresTarifasHora,
+            metricasTiemposArticulos
         ] = await Promise.all([
             obtenerIngredientes(),
             db.query(`SELECT mix_id, ingrediente_id, cantidad FROM public.ingrediente_composicion`),
@@ -6005,6 +6210,8 @@ router.get('/simulacion/inicializar', async (req, res) => {
                     COALESCE(src.solo_produccion_externa, false) AS solo_produccion_externa,
                     ba.familia_id,
                     ba.propiedades_dinamicas,
+                    ba.minutos_mano_obra,
+                    ba.tarifa_colaborador_id,
                     ba.rubro,
                     ba.sub_rubro,
                     f.nombre AS familia_nombre,
@@ -6240,9 +6447,40 @@ router.get('/simulacion/inicializar', async (req, res) => {
                 FROM public.articulos_produccion_externa_relacion
             `),
             db.query(`
-                SELECT ingrediente_id, bunker_articulo_id
+                SELECT ingrediente_id, bunker_articulo_id, COALESCE(es_vinculo_costo_primario, false) AS es_vinculo_costo_primario
                 FROM public.ingrediente_bunker_articulos
-            `)
+                ORDER BY ingrediente_id ASC, bunker_articulo_id ASC
+            `),
+            db.query(`
+                SELECT u.id AS usuario_id,
+                       COALESCE(NULLIF(BTRIM(u.nombre_completo), ''), u.usuario) AS nombre,
+                       u.usuario,
+                       ct.id AS tarifa_id,
+                       COALESCE(ct.valor_hora, 0)::numeric(12,2) AS valor_hora
+                FROM public.usuarios u
+                LEFT JOIN public.colaboradores_tarifas ct ON ct.usuario_id = u.id AND ct.activo = true
+                WHERE COALESCE(u.activo, true) = true
+                ORDER BY (CASE WHEN COALESCE(ct.valor_hora, 0) > 0 THEN 0 ELSE 1 END) ASC,
+                         COALESCE(NULLIF(BTRIM(u.nombre_completo), ''), u.usuario) ASC
+            `).catch(() => ({ rows: [] })),
+            db.query(`
+                SELECT UPPER(BTRIM(articulo_numero)) AS articulo_key,
+                       MIN(articulo_numero) AS articulo_numero,
+                       COUNT(*)::int AS mediciones_count,
+                       COALESCE(SUM(unidades_producidas), 0)::numeric(12,2) AS unidades_totales,
+                       ROUND(
+                           COALESCE(
+                               SUM(minutos_unitarios_total * COALESCE(NULLIF(unidades_producidas, 0), 1))
+                               / NULLIF(SUM(COALESCE(NULLIF(unidades_producidas, 0), 1)), 0),
+                               AVG(minutos_unitarios_total)
+                           )::numeric,
+                           2
+                       ) AS minutos_ponderados,
+                       MAX(fecha_medicion) AS ultima_medicion
+                FROM public.produccion_metricas_articulos
+                WHERE minutos_unitarios_total > 0
+                GROUP BY UPPER(BTRIM(articulo_numero))
+            `).catch(() => ({ rows: [] }))
         ]);
 
         const indiceLdn = construirIndiceClasificacionLdn({
@@ -6277,7 +6515,10 @@ router.get('/simulacion/inicializar', async (req, res) => {
             tarifasRendimiento: tarifasRendimiento.rows,
             mermasHistorial: mermasHistorial.rows,
             conciliacionesRecientes: conciliacionesRecientes.rows,
-            combosComponentes: combosComponentes.rows
+            combosComponentes: combosComponentes.rows,
+            ingredienteBunkerLinks: ingBunkerLinks.rows,
+            colaboradoresTarifasHora: colaboradoresTarifasHora.rows,
+            metricasTiemposArticulos: metricasTiemposArticulos.rows
         });
     } catch (error) {
         console.error('❌ Error en GET /simulacion/inicializar:', error);
@@ -6384,7 +6625,10 @@ router.post('/ldn4/fuente-abastecimiento/:apCodigo', async (req, res) => {
  * Procesa transaccionalmente un array de actualizaciones de precios de artículos de listas de búnker.
  */
 router.post('/simulacion/aplicar-precios', async (req, res) => {
-    const actualizaciones = Array.isArray(req.body) ? req.body : (req.body && req.body.actualizaciones);
+    const actualizaciones = Array.isArray(req.body) ? req.body : (req.body && Array.isArray(req.body.actualizaciones) ? req.body.actualizaciones : []);
+    const asistentesMoInput = (!Array.isArray(req.body) && req.body)
+        ? (Array.isArray(req.body.asistentes_mo) ? req.body.asistentes_mo : (req.body.asistente_mo ? [req.body.asistente_mo] : []))
+        : [];
     const sincronizarNodos = (!Array.isArray(req.body) && req.body && req.body.sincronizar_nodos !== undefined)
         ? Boolean(req.body.sincronizar_nodos)
         : true;
@@ -6393,7 +6637,7 @@ router.post('/simulacion/aplicar-precios', async (req, res) => {
         return res.status(400).json({ error: 'Se requiere un array de actualizaciones de precios en el cuerpo de la petición (bajo "actualizaciones" o directo).' });
     }
 
-    if (actualizaciones.length === 0) {
+    if (actualizaciones.length === 0 && asistentesMoInput.length === 0) {
         return res.json({ success: true, count: 0, nodos_sincronizados: [], nodos_omitidos: [] });
     }
 
@@ -6404,8 +6648,8 @@ router.post('/simulacion/aplicar-precios', async (req, res) => {
         const query = `
             INSERT INTO public.bunker_lista_articulos (
                 lista_id, articulo_numero, margen_ganancia, costo_base_sobrescrito,
-                costo_tiempo, iva, precio_final, modo_calculo, modo_iva, disponible, updated_at
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CURRENT_TIMESTAMP)
+                costo_tiempo, iva, precio_final, modo_calculo, modo_iva, disponible, mano_obra_activa, updated_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CURRENT_TIMESTAMP)
             ON CONFLICT (lista_id, articulo_numero) DO UPDATE SET
                 margen_ganancia = EXCLUDED.margen_ganancia,
                 costo_base_sobrescrito = EXCLUDED.costo_base_sobrescrito,
@@ -6415,6 +6659,7 @@ router.post('/simulacion/aplicar-precios', async (req, res) => {
                 modo_calculo = EXCLUDED.modo_calculo,
                 modo_iva = EXCLUDED.modo_iva,
                 disponible = EXCLUDED.disponible,
+                mano_obra_activa = COALESCE(EXCLUDED.mano_obra_activa, bunker_lista_articulos.mano_obra_activa),
                 updated_at = CURRENT_TIMESTAMP;
         `;
 
@@ -6437,7 +6682,8 @@ router.post('/simulacion/aplicar-precios', async (req, res) => {
                 costo_tiempo,
                 iva,
                 precio_final,
-                disponible
+                disponible,
+                mano_obra_activa
             } = item;
 
             // Validación mínima de campos indispensables
@@ -6447,7 +6693,7 @@ router.post('/simulacion/aplicar-precios', async (req, res) => {
 
             // Consultar si ya existe el registro en la lista para recuperar sus configuraciones operativas
             const resExist = await client.query(
-                `SELECT modo_calculo, modo_iva, disponible, precio_final, costo_base_sobrescrito FROM public.bunker_lista_articulos WHERE lista_id = $1 AND articulo_numero = $2`,
+                `SELECT modo_calculo, modo_iva, disponible, precio_final, costo_base_sobrescrito, COALESCE(mano_obra_activa, true) AS mano_obra_activa FROM public.bunker_lista_articulos WHERE lista_id = $1 AND articulo_numero = $2`,
                 [lista_id, articulo_numero]
             );
 
@@ -6468,6 +6714,9 @@ router.post('/simulacion/aplicar-precios', async (req, res) => {
             let modoCalculoFinal = item.modo_calculo || 'AUTOMATIC';
             let modoIvaFinal = item.modo_iva || 'COMPLETO';
             let disponibleFinal = (disponible !== undefined && disponible !== null) ? Boolean(disponible) : true;
+            let manoObraActivaFinal = (mano_obra_activa !== undefined && mano_obra_activa !== null)
+                ? Boolean(mano_obra_activa)
+                : (resExist.rows.length > 0 ? (resExist.rows[0].mano_obra_activa !== false) : true);
 
             if (resExist.rows.length > 0) {
                 modoCalculoFinal = resExist.rows[0].modo_calculo || modoCalculoFinal;
@@ -6502,7 +6751,8 @@ router.post('/simulacion/aplicar-precios', async (req, res) => {
                 precio_final !== undefined && precio_final !== null ? precio_final : null,
                 modoCalculoFinal,
                 modoIvaFinal,
-                disponibleFinal
+                disponibleFinal,
+                manoObraActivaFinal
             ];
 
             await client.query(query, values);
@@ -6525,6 +6775,47 @@ router.post('/simulacion/aplicar-precios', async (req, res) => {
                     }
                 }
             }
+        }
+
+        // Persistir parámetros de Mano de Obra en bunker_articulos si vienen en asistente_mo / asistentes_mo
+        for (const asis of asistentesMoInput) {
+            if (!asis || !asis.articulo_numero) continue;
+            const artSkuAsis = String(asis.articulo_numero).trim();
+            const minsAsis = Number(asis.asistente_minutos ?? asis.minutos_mano_obra);
+            if (!Number.isFinite(minsAsis) || minsAsis < 0) continue;
+            const colabAsisId = asis.asistente_colaborador_id !== undefined && asis.asistente_colaborador_id !== null && asis.asistente_colaborador_id !== ''
+                ? Number(asis.asistente_colaborador_id)
+                : null;
+            let tarifaColabIdFinal = asis.tarifa_colaborador_id !== undefined && asis.tarifa_colaborador_id !== null && asis.tarifa_colaborador_id !== ''
+                ? Number(asis.tarifa_colaborador_id)
+                : null;
+            if (!tarifaColabIdFinal && colabAsisId) {
+                const ctRes = await client.query(
+                    `SELECT id FROM public.colaboradores_tarifas WHERE usuario_id = $1 AND activo = true ORDER BY id DESC LIMIT 1`,
+                    [colabAsisId]
+                );
+                if (ctRes.rows.length > 0) {
+                    tarifaColabIdFinal = Number(ctRes.rows[0].id);
+                }
+            }
+            const tarifaHoraAsis = asis.asistente_tarifa_hora !== undefined && asis.asistente_tarifa_hora !== null
+                ? Number(asis.asistente_tarifa_hora)
+                : null;
+            const propPatch = {
+                asistente_minutos: Number(minsAsis.toFixed(2)),
+                ...(colabAsisId ? { asistente_colaborador_id: colabAsisId } : {}),
+                ...(Number.isFinite(tarifaHoraAsis) ? { asistente_tarifa_hora: Number(tarifaHoraAsis.toFixed(2)) } : {}),
+                asistente_actualizado_en: new Date().toISOString()
+            };
+            await client.query(
+                `UPDATE public.bunker_articulos
+                 SET minutos_mano_obra = $1,
+                     tarifa_colaborador_id = COALESCE($2, tarifa_colaborador_id),
+                     propiedades_dinamicas = COALESCE(propiedades_dinamicas, '{}'::jsonb) || $3::jsonb,
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE LOWER(BTRIM(articulo_id)) = LOWER(BTRIM($4))`,
+                [Number(minsAsis.toFixed(2)), tarifaColabIdFinal, JSON.stringify(propPatch), artSkuAsis]
+            );
         }
 
         // Registrar auditoría de variaciones en la base de datos

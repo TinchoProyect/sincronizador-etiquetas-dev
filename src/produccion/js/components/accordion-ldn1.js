@@ -960,8 +960,24 @@ function renderizarArticulosBunkerLDN1() {
                 gridIngredientes.appendChild(emptyCard);
             }
         } else {
-            ingredientesAsociados.forEach(ing => {
+            const skuCtxPrimario = (articuloSeleccionadoObj && articuloSeleccionadoObj.articulo_id) || '';
+            const hayMultiIngAsociados = ingredientesAsociados.length >= 2;
+            const ingredientesAsociadosOrdenados = [...ingredientesAsociados].sort((a, b) => {
+                const aPrim = skuCtxPrimario ? window.esVinculoPrimarioBultoIngrediente(skuCtxPrimario, a.id) : false;
+                const bPrim = skuCtxPrimario ? window.esVinculoPrimarioBultoIngrediente(skuCtxPrimario, b.id) : false;
+                if (aPrim !== bPrim) return aPrim ? -1 : 1;
+                const aParts = window.contarParticipacionesActivasIngredientePizarra(a.id);
+                const bParts = window.contarParticipacionesActivasIngredientePizarra(b.id);
+                const aRes = !a.es_insumo && aParts === 0;
+                const bRes = !b.es_insumo && bParts === 0;
+                if (aRes !== bRes) return aRes ? 1 : -1;
+                return bParts - aParts;
+            });
+
+            ingredientesAsociadosOrdenados.forEach(ing => {
                 countIng++;
+                const participacionesActivas = window.contarParticipacionesActivasIngredientePizarra(ing.id);
+                const enReserva = !ing.es_insumo && participacionesActivas === 0;
                 const stockActualKg = parseFloat(ing.stock_actual !== undefined && ing.stock_actual !== null ? ing.stock_actual : (ing.stock_potencial || 0));
                 const stockBultosCerrados = parseInt(ing.stock_bultos || 0);
                 const costoPatron = parseFloat(ing.costo_patron || 0);
@@ -992,14 +1008,36 @@ function renderizarArticulosBunkerLDN1() {
                 const artPrincipalObj = articuloSeleccionadoObj || (skuPrincipalIng ? particion.artBySkuLower.get(String(skuPrincipalIng).trim().toLowerCase()) : null);
                 const cleanDesc = (artPrincipalObj?.descripcion_generada || artPrincipalObj?.descripcion || ing.nombre || '').replace(/'/g, "\\'");
 
+                const skuCtxCheck = skuPrincipalIng || skuCtxPrimario;
+                const esPrimarioBulto = skuCtxCheck ? window.esVinculoPrimarioBultoIngrediente(skuCtxCheck, ing.id) : false;
                 const esIngSeleccionado = Number(window.ingredienteSeleccionadoId) === Number(ing.id);
                 const ingCard = document.createElement('div');
-                ingCard.className = `articulo-card ingredient-card${esIngSeleccionado ? ' selected active' : ''}`;
-                ingCard.style.borderColor = esIngSeleccionado ? '#38bdf8' : 'rgba(6, 182, 212, 0.4)';
-                ingCard.style.background = 'linear-gradient(135deg, rgba(6, 182, 212, 0.05), rgba(15, 23, 42, 0.8))';
+                ingCard.className = `articulo-card ingredient-card${esIngSeleccionado ? ' selected active' : ''}${enReserva ? ' ingrediente-en-reserva' : ''}`;
+                ingCard.style.borderColor = esIngSeleccionado ? '#38bdf8' : (enReserva ? 'rgba(148, 163, 184, 0.25)' : 'rgba(6, 182, 212, 0.4)');
+                ingCard.style.background = enReserva
+                    ? 'linear-gradient(135deg, rgba(15, 23, 42, 0.72), rgba(30, 41, 59, 0.65))'
+                    : 'linear-gradient(135deg, rgba(6, 182, 212, 0.05), rgba(15, 23, 42, 0.8))';
+                if (enReserva && !esIngSeleccionado) {
+                    ingCard.style.opacity = '0.7';
+                }
                 if (esIngSeleccionado) {
                     ingCard.style.boxShadow = '0 0 10px rgba(56, 189, 248, 0.35)';
                 }
+
+                const badgePrimarioReservaHtml = `
+                    <div style="display:flex; flex-wrap:wrap; gap:4px; align-items:center; margin-top:4px;">
+                        ${(hayMultiIngAsociados || esPrimarioBulto) ? (esPrimarioBulto
+                            ? `<span style="padding:1px 6px; border-radius:4px; font-size:0.67rem; font-weight:800; background:rgba(16,185,129,0.18); color:#6ee7b7; border:1px solid rgba(16,185,129,0.42);">⭐ Primario</span>`
+                            : `<button type="button" onclick="event.stopPropagation(); window.fijarVinculoPrimarioIngrediente(${ing.id}, '${skuPrincipalEscaped}')" style="padding:1px 6px; border-radius:4px; font-size:0.67rem; font-weight:700; background:rgba(56,189,248,0.12); color:#7dd3fc; border:1px solid rgba(56,189,248,0.35); cursor:pointer;" title="Marcar este ingrediente como receptor primario de costo del bulto">☆ Fijar primario</button>`)
+                        : ''}
+                        ${enReserva
+                            ? `<span style="padding:1px 6px; border-radius:4px; font-size:0.67rem; font-weight:700; background:rgba(148,163,184,0.16); color:#cbd5e1; border:1px solid rgba(148,163,184,0.35);">⏸️ En reserva (0 recetas)</span>`
+                            : ''}
+                    </div>
+                `;
+                const btnRegularizarSaldoHtml = Math.abs(stockActualKg) > 0.001
+                    ? `<button type="button" onclick="event.stopPropagation(); window.abrirModalRegularizarSaldoIngrediente(${ing.id}, '${skuPrincipalEscaped}')" style="width: 100%; background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.42); color: #fde68a; padding: 4px 8px; font-size: 0.70rem; font-weight: 700; border-radius: 4px; cursor: pointer;" title="Ajustar saldo a 0 o traspasar ${stockActualKg.toFixed(2)} kg al ingrediente activo/primario">⚖️ Regularizar saldo (${stockActualKg.toFixed(2)} kg)</button>`
+                    : '';
 
                 ingCard.onclick = () => {
                     window.seleccionarIngredientePuntual(ing.id, {
@@ -1081,6 +1119,7 @@ function renderizarArticulosBunkerLDN1() {
                     <div>
                         <div class="art-code" style="color: #06b6d4;">[ING #${ing.id}] <span style="color: #38bdf8;">${vinculosLabel}</span></div>
                         <div class="art-name-compact" title="${ing.nombre}" style="font-weight: 600; color: #f3f4f6;">${ing.nombre}</div>
+                        ${badgePrimarioReservaHtml}
                     </div>
                     <div style="margin-top: 6px; padding: 6px; background: rgba(0, 0, 0, 0.25); border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.05);">
                         <div style="display: flex; justify-content: space-between; font-size: 0.72rem; margin-bottom: 2px;">
@@ -1100,6 +1139,7 @@ function renderizarArticulosBunkerLDN1() {
                     <div style="margin-top: 8px; padding-top: 6px; border-top: 1px dashed rgba(255, 255, 255, 0.08); display: flex; flex-direction: column; gap: 4px;" onclick="event.stopPropagation();">
                         ${btnMonoPropagarHtml}
                         ${btnMixesVincHtml}
+                        ${btnRegularizarSaldoHtml}
                         <button onclick="event.stopPropagation(); window.abrirModalSustitucionIngrediente && window.abrirModalSustitucionIngrediente(${ing.id})" style="width: 100%; background: rgba(168, 85, 247, 0.16); border: 1px solid rgba(168, 85, 247, 0.42); color: #e9d5ff; padding: 4px 8px; font-size: 0.71rem; font-weight: 700; border-radius: 4px; cursor: pointer;" title="Ver en qué mixes/recetas participa y reemplazar por otro ingrediente">⇄ Dónde participa / Sustituir</button>
                         <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px;">
                             <button onclick="abrirModalVinculacionEstructural('${skuPrincipalEscaped}', '${cleanDesc}')" style="background: rgba(59, 130, 246, 0.15); border: 1px solid rgba(59, 130, 246, 0.3); color: #60a5fa; padding: 2px 6px; font-size: 0.68rem; border-radius: 4px; cursor: pointer;" title="Agregar otro artículo a la relación N->1">➕ Vincular Otro</button>
@@ -1134,6 +1174,8 @@ function renderizarArticulosBunkerLDN1() {
         const construirTarjetaInsumoFabrica = (ing, esPuenteAP, vinculoPuente) => {
             const cleanDesc = (ing.nombre || '').replace(/'/g, "\\'");
             const stockKg = parseFloat(ing.stock_actual || 0);
+            const participacionesAct = window.contarParticipacionesActivasIngredientePizarra(ing.id);
+            const enReservaFab = !esPuenteAP && !ing.es_insumo && participacionesAct === 0;
             const ctxCosto = window.obtenerContextoCostoIngrediente(ing.id);
             const costoPatron = ctxCosto.costoPatronBD;
             const costoVivoSim = ctxCosto.costoVivoSim;
@@ -1230,14 +1272,17 @@ function renderizarArticulosBunkerLDN1() {
 
             const esSeleccionado = window.ingredienteSeleccionadoId === ing.id;
             const accentHex = esPuenteAP ? '#0ea5e9' : '#f59e0b';
-            const accentRgbaBorder = esPuenteAP ? 'rgba(14, 165, 233, 0.35)' : 'rgba(245, 158, 11, 0.3)';
+            const accentRgbaBorder = esPuenteAP ? 'rgba(14, 165, 233, 0.35)' : (enReservaFab ? 'rgba(148, 163, 184, 0.22)' : 'rgba(245, 158, 11, 0.3)');
             const accentRgbaBgSel = esPuenteAP ? 'rgba(14, 165, 233, 0.16)' : 'rgba(245, 158, 11, 0.15)';
-            const accentRgbaBg = esPuenteAP ? 'rgba(14, 165, 233, 0.05)' : 'rgba(245, 158, 11, 0.04)';
+            const accentRgbaBg = esPuenteAP ? 'rgba(14, 165, 233, 0.05)' : (enReservaFab ? 'rgba(15, 23, 42, 0.55)' : 'rgba(245, 158, 11, 0.04)');
 
             const ingCard = document.createElement('div');
-            ingCard.className = `articulo-card ${esSeleccionado ? 'selected active' : ''}`;
+            ingCard.className = `articulo-card ${esSeleccionado ? 'selected active' : ''}${enReservaFab ? ' ingrediente-en-reserva' : ''}`;
             ingCard.style.borderColor = esSeleccionado ? accentHex : accentRgbaBorder;
             ingCard.style.background = esSeleccionado ? accentRgbaBgSel : accentRgbaBg;
+            if (enReservaFab && !esSeleccionado) {
+                ingCard.style.opacity = '0.68';
+            }
             if (esSeleccionado) {
                 ingCard.style.boxShadow = esPuenteAP ? '0 0 12px rgba(14, 165, 233, 0.38)' : '0 0 12px rgba(245, 158, 11, 0.4)';
             }
@@ -1246,13 +1291,20 @@ function renderizarArticulosBunkerLDN1() {
                 'data-tooltip',
                 esPuenteAP
                     ? `[ING #${ing.id}] ${ing.nombre} | Abastecido por Artículo Puente [${vinculoPuente.apCodigo}] (${vinculoPuente.labelOrigen})`
-                    : `[ING #${ing.id}] ${ing.nombre} | Insumo Huérfano Sin Vínculo Estructural`
+                    : (enReservaFab
+                        ? `[ING #${ing.id}] ${ing.nombre} | En reserva (0 recetas activas)`
+                        : `[ING #${ing.id}] ${ing.nombre} | Insumo Huérfano Sin Vínculo Estructural`)
             );
             ingCard.onclick = () => window.seleccionarIngredienteHuerfano(ing.id);
 
             const badgeVinculoHtml = esPuenteAP
                 ? `<span class="art-badge-tipo" style="background: rgba(14, 165, 233, 0.18); color: #38bdf8; border: 1px solid rgba(14, 165, 233, 0.42); font-weight: 700;" title="${vinculoPuente.labelOrigen} · Artículo Puente [${vinculoPuente.apCodigo}]">🌉 Puente AP: ${vinculoPuente.apCodigo}</span>`
-                : `<span class="art-badge-tipo warning">Sin Vínculo</span>`;
+                : (enReservaFab
+                    ? `<span class="art-badge-tipo" style="background: rgba(148, 163, 184, 0.16); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.35); font-weight: 700;">⏸️ En reserva (0 recetas)</span>`
+                    : `<span class="art-badge-tipo warning">Sin Vínculo</span>`);
+            const btnRegularizarFabHtml = (!esPuenteAP && Math.abs(stockKg) > 0.001)
+                ? `<button type="button" onclick="event.stopPropagation(); window.abrirModalRegularizarSaldoIngrediente(${ing.id}, '')" style="width: 100%; background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.42); color: #fde68a; padding: 4px 6px; font-size: 0.70rem; font-weight: 700; border-radius: 4px; cursor: pointer;" title="Ajustar saldo a 0 o traspasar ${stockKg.toFixed(2)} kg al ingrediente activo/primario">⚖️ Regularizar saldo (${stockKg.toFixed(2)} kg)</button>`
+                : '';
 
             const costoComparativoHtml = hayDesfaseIng
                 ? `
@@ -1314,6 +1366,7 @@ function renderizarArticulosBunkerLDN1() {
                     ${btnMixesHtml}
                     ${btnBarritasHtml}
                     ${btnGranolaHtml}
+                    ${btnRegularizarFabHtml}
                     <button onclick="event.stopPropagation(); window.abrirModalSustitucionIngrediente && window.abrirModalSustitucionIngrediente(${ing.id})" style="width: 100%; background: rgba(168, 85, 247, 0.16); border: 1px solid rgba(168, 85, 247, 0.42); color: #e9d5ff; padding: 4px 6px; font-size: 0.71rem; font-weight: 700; border-radius: 4px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px;" title="Ver en qué mixes y recetas participa y sustituir por otro ingrediente">⇄ Dónde participa / Sustituir</button>
                     ${accionesInferioresHtml}
                 </div>
@@ -1330,7 +1383,15 @@ function renderizarArticulosBunkerLDN1() {
             });
         }
         if (gridHuerfanos) {
-            huerfanosVisibles.forEach(ing => {
+            const huerfanosOrdenados = [...huerfanosVisibles].sort((a, b) => {
+                const aParts = window.contarParticipacionesActivasIngredientePizarra(a.id);
+                const bParts = window.contarParticipacionesActivasIngredientePizarra(b.id);
+                const aRes = !a.es_insumo && aParts === 0;
+                const bRes = !b.es_insumo && bParts === 0;
+                if (aRes !== bRes) return aRes ? 1 : -1;
+                return bParts - aParts;
+            });
+            huerfanosOrdenados.forEach(ing => {
                 const meta = particion.metaPorIngId.get(ing.id);
                 const vinculoPuente = meta ? meta.vinculoPuente : { esPuenteAP: false, apCodigo: null, circuitoLDN: null, labelOrigen: '' };
                 countHuerfanos++;
@@ -2764,16 +2825,31 @@ window.diagnosticarAnomaliasArticuloLDN2 = function(art, opts = {}) {
         });
     }
 
-    // 6. M.O. inactiva con costo_tiempo > 0
-    const listasMoOff = laArts.filter(l => l.mano_obra_activa === false && (parseFloat(l.costo_tiempo) || 0) > 0);
-    if (listasMoOff.length > 0) {
+    // 6. Auditoría determinista de Mano de Obra (cruce medición carro + tarifa canónica + listas activas)
+    const auditMo = (typeof window !== 'undefined' && typeof window.auditarManoObraArticuloPizarra === 'function')
+        ? window.auditarManoObraArticuloPizarra(art.articulo_id)
+        : null;
+    if (auditMo && auditMo.alerta_tipo) {
+        const esUrgenteMo = auditMo.alerta_tipo === 'MO_APAGADA_CON_MEDICION';
+        const esDesfaseMo = auditMo.alerta_tipo === 'MO_DESFASADA';
         diags.push({
-            tipo: 'MO_INACTIVA',
-            icono: 'ℹ️',
-            texto: 'M.O. desactivada',
-            severidad: 'muted',
-            detalle: `${listasMoOff.length} lista(s) tienen mano_obra_activa=false pese a tener costo_tiempo cargado.`
+            tipo: auditMo.alerta_tipo,
+            icono: '⏱️',
+            texto: auditMo.alerta_texto,
+            severidad: esUrgenteMo ? 'danger' : (esDesfaseMo ? 'warn' : 'muted'),
+            detalle: `Medición real: ${auditMo.minutos_medidos ? `${auditMo.minutos_medidos} min (${auditMo.mediciones_count} carro/s)` : 'sin mediciones'} · Tarifa canónica: $${(auditMo.tarifa_hora_canonica || 0).toLocaleString('es-AR')}/h · MO actual prom.: $${(auditMo.mo_actual_promedio || 0).toFixed(2)} vs sugerida $${(auditMo.mo_sugerida || 0).toFixed(2)}.`
         });
+    } else {
+        const listasMoOff = laArts.filter(l => l.disponible !== false && l.mano_obra_activa === false && (parseFloat(l.costo_tiempo) || 0) > 0);
+        if (listasMoOff.length > 0) {
+            diags.push({
+                tipo: 'MO_INACTIVA',
+                icono: 'ℹ️',
+                texto: 'M.O. desactivada',
+                severidad: 'muted',
+                detalle: `${listasMoOff.length} lista(s) activa(s) tienen mano_obra_activa=false pese a tener costo_tiempo cargado.`
+            });
+        }
     }
 
     return diags;
@@ -2843,7 +2919,19 @@ window.auditarEstadoListasArticuloPizarra = function(art, costoBaseTotalSim, ins
             c.lista_id === l.id && String(c.articulo_numero || '').trim().toLowerCase() === skuLower
         );
         const esNodos = String(l?.canal_comercial || '').toUpperCase() === 'NODOS' || Number(l?.id) === 8;
-        if (esNodos && (!laActual || laActual.disponible === false)) return;
+        const keySim = `${l.id}_${art.articulo_id}`;
+        const listasSimMap = (typeof window !== 'undefined' && window.listasArticulosSim) ? window.listasArticulosSim : null;
+        const laSim = listasSimMap ? listasSimMap[keySim] : null;
+        const dispCambio = Boolean(laSim && laSim.disponible !== undefined && laActual && Boolean(laSim.disponible) !== Boolean(laActual.disponible !== false));
+        const editManualSesion = Boolean(
+            dispCambio ||
+            (laSim && (
+                Math.abs((parseFloat(laSim.margen_simulado) || 0) - (parseFloat(laSim.margen_inicial_simulado) || 0)) > 0.01 ||
+                Math.abs((parseFloat(laSim.precio_simulado) || 0) - (parseFloat(laSim.precio_inicial_simulado) || 0)) > 0.5
+            ))
+        );
+        if (esNodos && (!laActual || (laActual.disponible === false && !dispCambio))) return;
+        if (!esNodos && laActual && laActual.disponible === false && !editManualSesion) return;
 
         if (laActual && laActual.disponible !== false) {
             const nombreLower = String(l.nombre || '').toLowerCase();
@@ -4263,4 +4351,187 @@ window.abrirRadiografiaCostosArticulo = function(sku) {
 };
 
 window.sincronizarIngredienteDesdeArticulo = sincronizarIngredienteDesdeArticulo;
+
+// =========================================================================
+// PAQUETE 1.4: VÍNCULO PRIMARIO + "EN RESERVA" + REGULARIZACIÓN DE SALDO
+// =========================================================================
+window.contarParticipacionesActivasIngredientePizarra = function(ingredienteId) {
+    const master = window.pizarraSimulacionMaster || {};
+    const ingNum = Number(ingredienteId);
+    if (!ingNum) return 0;
+
+    const recetasSet = new Set();
+    (master.recetaIngredientes || []).forEach(ri => {
+        if (Number(ri.ingrediente_id) === ingNum) recetasSet.add(`R_${ri.receta_id}`);
+    });
+    const mixesSet = new Set();
+    (master.composicionMix || []).forEach(cm => {
+        if (Number(cm.ingrediente_id) === ingNum) mixesSet.add(`M_${cm.mix_id}`);
+    });
+    const upSet = new Set();
+    (master.articulosProduccionExternaRelacion || []).forEach(u => {
+        if (Number(u.ingrediente_espejo_id) === ingNum) upSet.add(`U_${u.id}`);
+    });
+    return recetasSet.size + mixesSet.size + upSet.size;
+};
+
+window.esVinculoPrimarioBultoIngrediente = function(bultoSku, ingredienteId) {
+    const master = window.pizarraSimulacionMaster || {};
+    const skuNorm = String(bultoSku || '').trim().toUpperCase();
+    const ingNum = Number(ingredienteId);
+    if (!skuNorm || !ingNum) return false;
+
+    const links = Array.isArray(master.ingredienteBunkerLinks) ? master.ingredienteBunkerLinks : [];
+    const hitLink = links.find(l => Number(l.ingrediente_id) === ingNum && String(l.bunker_articulo_id || '').trim().toUpperCase() === skuNorm);
+    if (hitLink) return Boolean(hitLink.es_vinculo_costo_primario);
+
+    const ing = (master.ingredientes || []).find(i => Number(i.id) === ingNum);
+    if (ing && Array.isArray(ing.bunker_articulos)) {
+        const hitBa = ing.bunker_articulos.find(b => String(b.codigo || b.articulo_id || '').trim().toUpperCase() === skuNorm);
+        if (hitBa) return Boolean(hitBa.es_vinculo_costo_primario);
+    }
+    return false;
+};
+
+window.fijarVinculoPrimarioIngrediente = async function(ingredienteId, bultoSku) {
+    try {
+        Swal.fire({ title: 'Fijando vínculo primario...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+        const res = await fetch(`/api/produccion/ingredientes/${Number(ingredienteId)}/vinculo-primario`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ bunker_articulo_id: bultoSku || null })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || data.detalle || 'No se pudo fijar el vínculo primario.');
+
+        if (typeof window.inicializarPizarra === 'function') {
+            await window.inicializarPizarra(true);
+        }
+        Swal.fire({
+            icon: 'success',
+            title: '⭐ Vínculo Primario Fijado',
+            text: `Ingrediente #${ingredienteId} quedó como vínculo primario de [${data.bunker_articulo_id}].`,
+            timer: 1800,
+            showConfirmButton: false,
+            background: '#151e2e',
+            color: '#f3f4f6'
+        });
+    } catch (err) {
+        Swal.fire({ icon: 'error', title: 'Error', text: err.message, background: '#151e2e', color: '#f3f4f6' });
+    }
+};
+
+window.abrirModalRegularizarSaldoIngrediente = async function(ingredienteId, bultoSkuPref = '') {
+    const master = window.pizarraSimulacionMaster || {};
+    const ing = (master.ingredientes || []).find(i => Number(i.id) === Number(ingredienteId));
+    if (!ing) return;
+
+    const stockActual = parseFloat(ing.stock_actual || 0);
+    if (Math.abs(stockActual) < 0.0001) {
+        Swal.fire({ icon: 'info', title: 'Saldo ya en 0', text: `[#${ing.id}] ${ing.nombre} ya tiene saldo 0 kg.`, background: '#151e2e', color: '#f3f4f6' });
+        return;
+    }
+
+    const skuRef = String(bultoSkuPref || ing.articulo_vinculado_numero || '').trim().toUpperCase();
+    const candidatos = (master.ingredientes || [])
+        .filter(other => Number(other.id) !== Number(ing.id) && !other.es_insumo && other.rol_ingrediente !== 'PUENTE_ELABORADO')
+        .map(other => {
+            const primSameBulto = skuRef ? window.esVinculoPrimarioBultoIngrediente(skuRef, other.id) : false;
+            const mismoBulto = skuRef && (
+                String(other.articulo_vinculado_numero || '').trim().toUpperCase() === skuRef ||
+                (Array.isArray(other.bunker_articulos) && other.bunker_articulos.some(b => String(b.codigo || '').trim().toUpperCase() === skuRef))
+            );
+            const parts = window.contarParticipacionesActivasIngredientePizarra(other.id);
+            return { other, primSameBulto, mismoBulto, parts };
+        })
+        .sort((a, b) => {
+            if (a.primSameBulto !== b.primSameBulto) return a.primSameBulto ? -1 : 1;
+            if (a.mismoBulto !== b.mismoBulto) return a.mismoBulto ? -1 : 1;
+            if ((a.parts > 0) !== (b.parts > 0)) return a.parts > 0 ? -1 : 1;
+            return String(a.other.nombre || '').localeCompare(String(b.other.nombre || ''));
+        });
+
+    const optsDestino = candidatos.map(({ other, primSameBulto, mismoBulto, parts }, idx) => {
+        const tag = primSameBulto ? '⭐ Primario del bulto' : (mismoBulto ? '🔗 Mismo bulto' : `${parts} rec.`);
+        return `<option value="${other.id}" ${idx === 0 && (primSameBulto || mismoBulto) ? 'selected' : ''}>[#${other.id}] ${other.nombre} (${tag} · ${parseFloat(other.stock_actual || 0).toFixed(2)} kg)</option>`;
+    }).join('');
+
+    const puedeTraspasar = stockActual > 0 && candidatos.length > 0;
+    const defaultModo = (stockActual > 0 && candidatos.some(c => c.primSameBulto || c.mismoBulto)) ? 'TRASPASAR_A_DESTINO' : 'AJUSTE_CERO';
+
+    const { value: formVals } = await Swal.fire({
+        title: `⚖️ Regularizar Saldo — #${ing.id} ${ing.nombre}`,
+        width: '560px',
+        background: '#151e2e',
+        color: '#f3f4f6',
+        html: `
+            <div style="text-align:left; font-size:0.84rem; display:flex; flex-direction:column; gap:10px;">
+                <div style="padding:8px 10px; border-radius:6px; background:rgba(15,23,42,0.75); border:1px solid #334155;">
+                    Saldo actual en fábrica: <strong style="color:${stockActual > 0 ? '#34d399' : '#fca5a5'};">${stockActual.toFixed(2)} kg</strong>
+                </div>
+                <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; padding:8px; border-radius:6px; border:1px solid #334155; background:rgba(30,41,59,0.5);">
+                    <input type="radio" name="reg-saldo-modo" value="AJUSTE_CERO" ${defaultModo === 'AJUSTE_CERO' ? 'checked' : ''} style="margin-top:3px;">
+                    <div>
+                        <strong>Ajustar saldo a 0,00 kg (Ajuste de inventario)</strong>
+                        <div style="font-size:0.75rem; color:#94a3b8;">Registra movimiento formal <code>ajuste</code> por ${(-stockActual).toFixed(2)} kg y deja el ingrediente en 0.</div>
+                    </div>
+                </label>
+                <label style="display:flex; align-items:flex-start; gap:8px; cursor:${puedeTraspasar ? 'pointer' : 'not-allowed'}; opacity:${puedeTraspasar ? '1' : '0.45'}; padding:8px; border-radius:6px; border:1px solid #334155; background:rgba(30,41,59,0.5);">
+                    <input type="radio" name="reg-saldo-modo" value="TRASPASAR_A_DESTINO" ${defaultModo === 'TRASPASAR_A_DESTINO' ? 'checked' : ''} ${puedeTraspasar ? '' : 'disabled'} style="margin-top:3px;">
+                    <div style="width:100%;">
+                        <strong>Traspasar ${stockActual.toFixed(2)} kg a ingrediente activo/primario</strong>
+                        <div style="font-size:0.75rem; color:#94a3b8; margin-bottom:6px;">Registra egreso formal en #${ing.id} e ingreso en el ingrediente destino.</div>
+                        <select id="reg-saldo-destino-select" ${puedeTraspasar ? '' : 'disabled'} style="width:100%; background:#0f172a; color:#f8fafc; border:1px solid #475569; border-radius:5px; padding:5px 8px; font-size:0.78rem;">
+                            ${optsDestino}
+                        </select>
+                    </div>
+                </label>
+                <input id="reg-saldo-motivo-input" type="text" placeholder="Observación opcional (ej: unificación por calidad reemplazada)" style="width:100%; background:#0f172a; color:#f8fafc; border:1px solid #475569; border-radius:5px; padding:6px 9px; font-size:0.79rem;">
+            </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: '⚖️ Confirmar Regularización',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#0284c7',
+        preConfirm: () => {
+            const modoSel = document.querySelector('input[name="reg-saldo-modo"]:checked')?.value || 'AJUSTE_CERO';
+            const destSel = document.getElementById('reg-saldo-destino-select')?.value;
+            const motSel = document.getElementById('reg-saldo-motivo-input')?.value || '';
+            return {
+                modo: modoSel,
+                destino_ingrediente_id: modoSel === 'TRASPASAR_A_DESTINO' && destSel ? Number(destSel) : null,
+                motivo: motSel.trim()
+            };
+        }
+    });
+
+    if (!formVals) return;
+
+    try {
+        Swal.fire({ title: 'Registrando movimiento...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+        const res = await fetch(`/api/produccion/ingredientes/${Number(ing.id)}/regularizar-saldo`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(formVals)
+        });
+        const resp = await res.json();
+        if (!res.ok || !resp.success) throw new Error(resp.error || resp.detalle || 'No se pudo regularizar el saldo.');
+        if (typeof window.inicializarPizarra === 'function') {
+            await window.inicializarPizarra(true);
+        }
+        Swal.fire({
+            icon: 'success',
+            title: 'Saldo Regularizado',
+            text: formVals.modo === 'TRASPASAR_A_DESTINO'
+                ? `Se traspasaron ${stockActual.toFixed(2)} kg hacia el ingrediente #${formVals.destino_ingrediente_id} y [#${ing.id}] quedó en 0,00 kg.`
+                : `[#${ing.id}] ${ing.nombre} quedó en 0,00 kg con movimiento formal registrado.`,
+            timer: 2200,
+            showConfirmButton: false,
+            background: '#151e2e',
+            color: '#f3f4f6'
+        });
+    } catch (err) {
+        Swal.fire({ icon: 'error', title: 'Error al Regularizar Saldo', text: err.message, background: '#151e2e', color: '#f3f4f6' });
+    }
+};
 

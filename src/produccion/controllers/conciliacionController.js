@@ -326,14 +326,16 @@ class ConciliacionController {
                 await client.query(
                     `UPDATE public.bunker_articulos
                      SET costo_base = $1,
-                         porcentaje_iva = $2
+                         porcentaje_iva = $2,
+                         updated_at = NOW()
                      WHERE TRIM(articulo_id) = $3`,
                     [costoBaseVal, porcentajeIvaVal, String(articulo_id).trim()]
                 );
             } else {
                 await client.query(
                     `UPDATE public.bunker_articulos
-                     SET costo_base = $1
+                     SET costo_base = $1,
+                         updated_at = NOW()
                      WHERE TRIM(articulo_id) = $2`,
                     [costoBaseVal, String(articulo_id).trim()]
                 );
@@ -407,17 +409,58 @@ class ConciliacionController {
 
             // 2.2. Actualizar el costo_patron del ingrediente vinculado en public.ingredientes SOLAMENTE si se solicita explícitamente
             if (req.body.sincronizar_ingrediente === true) {
-                await client.query(
-                    `UPDATE public.ingredientes
-                     SET costo_patron = $1
-                     WHERE LOWER(TRIM(articulo_vinculado_numero)) = LOWER(TRIM($2))
-                        OR id IN (
-                            SELECT ingrediente_id 
-                            FROM public.ingrediente_bunker_articulos 
-                            WHERE LOWER(TRIM(bunker_articulo_id)) = LOWER(TRIM($2))
-                        )`,
-                    [costoKiloVal, String(articulo_id).trim()]
-                );
+                const targetIdsRaw = Array.isArray(req.body.ingredientes_target_ids)
+                    ? req.body.ingredientes_target_ids.map(x => parseInt(x, 10)).filter(n => Number.isFinite(n) && n > 0)
+                    : null;
+
+                if (targetIdsRaw !== null) {
+                    if (targetIdsRaw.length > 0) {
+                        await client.query(
+                            `UPDATE public.ingredientes
+                             SET costo_patron = $1
+                             WHERE id = ANY($2::int[])
+                               AND (
+                                   LOWER(TRIM(articulo_vinculado_numero)) = LOWER(TRIM($3))
+                                   OR id IN (
+                                       SELECT ingrediente_id
+                                       FROM public.ingrediente_bunker_articulos
+                                       WHERE LOWER(TRIM(bunker_articulo_id)) = LOWER(TRIM($3))
+                                   )
+                               )`,
+                            [costoKiloVal, targetIdsRaw, String(articulo_id).trim()]
+                        );
+                    }
+                } else {
+                    const vincRes = await client.query(
+                        `SELECT DISTINCT i.id,
+                                COALESCE(iba.es_vinculo_costo_primario, false) AS es_primario,
+                                (
+                                    EXISTS (SELECT 1 FROM public.receta_ingredientes ri WHERE ri.ingrediente_id = i.id)
+                                    OR EXISTS (SELECT 1 FROM public.ingrediente_composicion ic WHERE ic.ingrediente_id = i.id)
+                                    OR EXISTS (SELECT 1 FROM public.articulos_produccion_externa_relacion u WHERE u.ingrediente_espejo_id = i.id)
+                                ) AS tiene_recetas
+                         FROM public.ingredientes i
+                         LEFT JOIN public.ingrediente_bunker_articulos iba
+                                ON iba.ingrediente_id = i.id
+                               AND LOWER(TRIM(iba.bunker_articulo_id)) = LOWER(TRIM($1))
+                         WHERE LOWER(TRIM(i.articulo_vinculado_numero)) = LOWER(TRIM($1))
+                            OR iba.ingrediente_id IS NOT NULL`,
+                        [String(articulo_id).trim()]
+                    );
+                    const candidatos = vincRes.rows || [];
+                    if (candidatos.length > 0) {
+                        const primarios = candidatos.filter(c => c.es_primario === true);
+                        const conRecetas = candidatos.filter(c => c.tiene_recetas === true);
+                        const elegidos = primarios.length > 0
+                            ? primarios
+                            : (candidatos.length === 1 ? candidatos : (conRecetas.length > 0 ? conRecetas : candidatos));
+                        const idsActualizar = elegidos.map(c => Number(c.id));
+                        await client.query(
+                            `UPDATE public.ingredientes SET costo_patron = $1 WHERE id = ANY($2::int[])`,
+                            [costoKiloVal, idsActualizar]
+                        );
+                    }
+                }
             }
 
             // NOTA ARQUITECTÓNICA: No se sobrescribe bunker_lotes_destinos.costo_kilo_al_momento
