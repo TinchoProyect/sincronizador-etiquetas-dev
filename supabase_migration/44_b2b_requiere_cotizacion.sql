@@ -11,5 +11,5 @@ COMMENT ON COLUMN public.clientes_b2b_catalogo_precios.requiere_cotizacion IS
   'TRUE cuando la fila activa en LAMDA está En Suspenso (precio $0, margen <= 0% o pérdida neta); el portal B2B oculta el precio, muestra Solicitar cotización y bloquea el carrito a $0.';
 
 CREATE INDEX IF NOT EXISTS idx_b2b_catalogo_requiere_cotizacion
-  ON public.clientes_b2b_catalogo_precios (lista_id, articulo_numero)
+  ON public.clientes_b2b_catalogo_precios (lista_id, producto_codigo)
   WHERE requiere_cotizacion = true;
