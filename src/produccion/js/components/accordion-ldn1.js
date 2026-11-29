@@ -1029,10 +1029,15 @@ function renderizarArticulosBunkerLDN1() {
 
                 const estadoMono = (typeof window.auditarEstadoFraccionesMono === 'function') 
                     ? window.auditarEstadoFraccionesMono(ing.id) 
-                    : { total: 0, todosAlDia: false, pendientes: 0 };
+                    : { total: 0, todosAlDia: false, soloNodosPendiente: false, pendientes: 0, pendientesSoloNodos: 0, diffRef: 0 };
 
                 let btnMonoPropagarHtml = '';
                 if (estadoMono.total > 0) {
+                    const semM = resolverEstiloSemaforoLDN2({
+                        estaAlDia: estadoMono.todosAlDia,
+                        soloNodosPendiente: estadoMono.soloNodosPendiente,
+                        diffRef: estadoMono.diffRef
+                    });
                     if (estadoMono.todosAlDia) {
                         btnMonoPropagarHtml = `
                             <button onclick="propagarIngredienteAFraccionesMono(${ing.id})" 
@@ -1042,12 +1047,20 @@ function renderizarArticulosBunkerLDN1() {
                                 🟢 Fracciones [LDN 2] al Día (Ver Auditoría)
                             </button>
                         `;
+                    } else if (estadoMono.soloNodosPendiente) {
+                        btnMonoPropagarHtml = `
+                            <button onclick="propagarIngredienteAFraccionesMono(${ing.id}, { premarcarNodos: true })" 
+                                style="width: 100%; background: ${semM.btnBg}; color: ${semM.btnColor}; border: 1px solid ${semM.btnBorder}; padding: 4px 8px; border-radius: 4px; font-size: 0.72rem; font-weight: 800; cursor: pointer;"
+                                title="B2B Mayorista al día. Solo difiere Canal Nodos (Lista 8) en ${estadoMono.pendientesSoloNodos} fracción(es).">
+                                🏠 Revisar Nodos [LDN 2] (${estadoMono.pendientesSoloNodos} solo Nodos)
+                            </button>
+                        `;
                     } else {
                         btnMonoPropagarHtml = `
                             <button onclick="propagarIngredienteAFraccionesMono(${ing.id})" 
-                                style="width: 100%; background: linear-gradient(135deg, #f59e0b, #d97706); color: white; border: none; padding: 4px 8px; border-radius: 4px; font-size: 0.72rem; font-weight: 800; cursor: pointer; box-shadow: 0 0 10px rgba(245, 158, 11, 0.4);"
-                                title="Detectada variación: hay ${estadoMono.pendientes} fracción(es) directas en [LDN 2] pendientes de propagar en BD. Hacé clic para impactar.">
-                                ⚡ Propagar a Fracciones [LDN 2] (${estadoMono.pendientes} pendientes)
+                                style="width: 100%; background: ${semM.btnBg}; color: ${semM.btnColor}; border: 1px solid ${semM.btnBorder}; padding: 4px 8px; border-radius: 4px; font-size: 0.72rem; font-weight: 800; cursor: pointer;"
+                                title="Detectada variación (${semM.etiqueta}): hay ${estadoMono.pendientes} fracción(es) directas en [LDN 2] pendientes de propagar en BD. Hacé clic para impactar.">
+                                ${semM.icono} ${semM.flecha} Propagar B2B [LDN 2] (${estadoMono.pendientes} pendientes)
                             </button>
                         `;
                     }
@@ -1140,10 +1153,15 @@ function renderizarArticulosBunkerLDN1() {
 
             const estadoMono = (typeof window.auditarEstadoFraccionesMono === 'function')
                 ? window.auditarEstadoFraccionesMono(ing.id)
-                : { total: 0, todosAlDia: false, pendientes: 0 };
+                : { total: 0, todosAlDia: false, soloNodosPendiente: false, pendientes: 0, pendientesSoloNodos: 0, diffRef: 0 };
 
             let btnMonoPropagarHtml = '';
             if (estadoMono.total > 0) {
+                const semM2 = resolverEstiloSemaforoLDN2({
+                    estaAlDia: estadoMono.todosAlDia && !hayDesfaseIng,
+                    soloNodosPendiente: estadoMono.soloNodosPendiente && !hayDesfaseIng,
+                    diffRef: estadoMono.diffRef
+                });
                 if (estadoMono.todosAlDia && !hayDesfaseIng) {
                     btnMonoPropagarHtml = `
                         <button onclick="propagarIngredienteAFraccionesMono(${ing.id})" 
@@ -1153,13 +1171,21 @@ function renderizarArticulosBunkerLDN1() {
                             🟢 Fracciones al Día (${estadoMono.total}) · Ver Auditoría
                         </button>
                     `;
+                } else if (estadoMono.soloNodosPendiente && !hayDesfaseIng) {
+                    btnMonoPropagarHtml = `
+                        <button onclick="propagarIngredienteAFraccionesMono(${ing.id}, { premarcarNodos: true })" 
+                            style="width: 100%; background: ${semM2.btnBg}; color: ${semM2.btnColor}; border: 1px solid ${semM2.btnBorder}; padding: 4px 8px; border-radius: 4px; font-size: 0.72rem; font-weight: 800; cursor: pointer;"
+                            title="B2B Mayorista al día. Solo difiere Canal Nodos (Lista 8) en ${estadoMono.pendientesSoloNodos} presentación(es).">
+                            🏠 Revisar Nodos (${estadoMono.pendientesSoloNodos} solo Nodos)
+                        </button>
+                    `;
                 } else {
                     const cantPend = estadoMono.pendientes > 0 ? estadoMono.pendientes : estadoMono.total;
                     btnMonoPropagarHtml = `
                         <button onclick="propagarIngredienteAFraccionesMono(${ing.id})" 
-                            style="width: 100%; background: linear-gradient(135deg, #f59e0b, #d97706); color: white; border: none; padding: 4px 8px; border-radius: 4px; font-size: 0.72rem; font-weight: 800; cursor: pointer; box-shadow: 0 0 10px rgba(245, 158, 11, 0.4);"
-                            title="Propagar costo a ${cantPend} presentación(es) derivada(s) y packs con vista Antes/Después.">
-                            ⚡ Propagar a Fracciones (${cantPend} pendientes)
+                            style="width: 100%; background: ${semM2.btnBg}; color: ${semM2.btnColor}; border: 1px solid ${semM2.btnBorder}; padding: 4px 8px; border-radius: 4px; font-size: 0.72rem; font-weight: 800; cursor: pointer;"
+                            title="Propagar costo (${semM2.etiqueta}) a ${cantPend} presentación(es) derivada(s) y packs con vista Antes/Después.">
+                            ${semM2.icono} ${semM2.flecha} Propagar B2B (${cantPend} pendientes)
                         </button>
                     `;
                 }
@@ -1835,15 +1861,25 @@ function renderizarArticulosBunkerLDN1() {
                    </div>`
                 : `<div style="margin-top: 3px; font-size: 0.64rem; color: #64748b;">Sin ofrecer al público actualmente</div>`;
 
+            const semCardL2 = resolverEstiloSemaforoLDN2({
+                estaAlDia: auditListas.alDiaEnTodasListas,
+                soloNodosPendiente: auditListas.soloNodosPendiente,
+                diffRef: auditListas.diffRef
+            });
             const semaforoHtml = estaSincronizado 
                 ? `<div style="margin-top: 5px; padding: 3px 6px; border-radius: 4px; background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.3); display: flex; align-items: center; justify-content: space-between; font-size: 0.67rem; color: #34d399;" title="Costo Base y todas las listas activas coinciden con PostgreSQL: $${costoOficialBD.toLocaleString('es-AR', {minimumFractionDigits: 2})}">
                      <span>🟢 Al día en BD y Listas</span>
                      <span style="font-weight: 700;">$${costoOficialBD.toLocaleString('es-AR', {minimumFractionDigits: 2})}${costoTiempoVal > 0 ? ` <span style="color:#a7f3d0; font-weight:600;">(c/MO: $${(costoOficialBD + costoTiempoVal).toLocaleString('es-AR', {minimumFractionDigits: 2})})</span>` : ''}</span>
                    </div>`
-                : `<div style="margin-top: 5px; padding: 3px 6px; border-radius: 4px; background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.3); display: flex; align-items: center; justify-content: space-between; font-size: 0.67rem; color: #fbbf24;" title="Variación pendiente en costo o en ${auditListas.listasPendientesCount} lista(s) activa(s)">
-                     <span>🟡 Pendiente (${auditListas.listasPendientesCount > 0 ? `${auditListas.listasPendientesCount} list.` : 'Costo'})</span>
-                     <span style="font-weight: 700;">Sim: $${costoBaseTotalBulto.toLocaleString('es-AR', {minimumFractionDigits: 2})}${costoTiempoVal > 0 ? ` (c/MO: $${costoTotalConMoBulto.toLocaleString('es-AR', {minimumFractionDigits: 2})})` : ''}</span>
-                   </div>`;
+                : (auditListas.soloNodosPendiente
+                    ? `<div style="margin-top: 5px; padding: 3px 6px; border-radius: 4px; background: ${semCardL2.bg}; border: 1px solid ${semCardL2.border}; display: flex; align-items: center; justify-content: space-between; font-size: 0.67rem; color: ${semCardL2.color};" title="Listas Mayoristas B2B al día. Solo difiere Lista Base Nodos (L8) en ${auditListas.maxDiffNodos >= 0 ? '+' : ''}$${(auditListas.maxDiffNodos || 0).toFixed(2)}">
+                         <span>🏠 B2B al día · Nodos ${semCardL2.flecha}</span>
+                         <span style="font-weight: 700;">L8 ${auditListas.maxDiffNodos >= 0 ? '+' : ''}$${(auditListas.maxDiffNodos || 0).toFixed(2)}</span>
+                       </div>`
+                    : `<div style="margin-top: 5px; padding: 3px 6px; border-radius: 4px; background: ${semCardL2.bg}; border: 1px solid ${semCardL2.border}; display: flex; align-items: center; justify-content: space-between; font-size: 0.67rem; color: ${semCardL2.color};" title="Variación pendiente (${semCardL2.etiqueta}) en costo o en ${auditListas.listasMayoristasPendientesCount} lista(s) B2B">
+                         <span>${semCardL2.icono} ${semCardL2.flecha} ${semCardL2.etiqueta} (${auditListas.listasMayoristasPendientesCount > 0 ? `${auditListas.listasMayoristasPendientesCount} list.` : 'Costo'})</span>
+                         <span style="font-weight: 700;">Sim: $${costoBaseTotalBulto.toLocaleString('es-AR', {minimumFractionDigits: 2})}${costoTiempoVal > 0 ? ` (c/MO: $${costoTotalConMoBulto.toLocaleString('es-AR', {minimumFractionDigits: 2})})` : ''}</span>
+                       </div>`);
 
             // Botón de acción quirúrgica individual + Inspector de Costos / Finanzas + Conciliación 5 Solapas (Fraccionar vs Comprar Envasado)
             const btnRadiografiaHtml = `
@@ -1866,14 +1902,23 @@ function renderizarArticulosBunkerLDN1() {
                     </button>
                 </div>
                 `
-                : `
-                <div style="margin-top: 6px; display: flex; justify-content: space-between; align-items: center; gap: 4px;">
-                    ${btnRadiografiaHtml}
-                    <button class="btn-impactar-quirurgico" onclick="event.stopPropagation(); window.impactarFraccionQuirurgica('${art.articulo_id}', ${targetIngIdQuirurgico})" style="background: rgba(245, 158, 11, 0.25); border: 1px solid #f59e0b; color: #fbbf24; padding: 2px 8px; border-radius: 4px; font-size: 0.70rem; font-weight: 800; cursor: pointer; box-shadow: 0 0 6px rgba(245, 158, 11, 0.3); display: inline-flex; align-items: center; gap: 4px;" title="Detectada variación de costo vs BD. Hacé clic para guardar en BD">
-                        ⚡ Impactar en BD
-                    </button>
-                </div>
-                `;
+                : (auditListas.soloNodosPendiente
+                    ? `
+                    <div style="margin-top: 6px; display: flex; justify-content: space-between; align-items: center; gap: 4px;">
+                        ${btnRadiografiaHtml}
+                        <button class="btn-impactar-quirurgico" onclick="event.stopPropagation(); if (typeof window.guardarPresentacionCompletaSimulada === 'function') window.guardarPresentacionCompletaSimulada('${art.articulo_id}', { soloNodos: true }); else window.propagarIngredienteAFraccionesMono(${targetIngIdQuirurgico}, { premarcarNodos: true });" style="background: ${semCardL2.btnBg}; border: 1px solid ${semCardL2.btnBorder}; color: ${semCardL2.btnColor}; padding: 2px 8px; border-radius: 4px; font-size: 0.70rem; font-weight: 800; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;" title="B2B al día. Revisar y actualizar Lista Base Nodos (L8)">
+                            🏠 Revisar Nodos
+                        </button>
+                    </div>
+                    `
+                    : `
+                    <div style="margin-top: 6px; display: flex; justify-content: space-between; align-items: center; gap: 4px;">
+                        ${btnRadiografiaHtml}
+                        <button class="btn-impactar-quirurgico" onclick="event.stopPropagation(); window.impactarFraccionQuirurgica('${art.articulo_id}', ${targetIngIdQuirurgico})" style="background: ${semCardL2.btnBg}; border: 1px solid ${semCardL2.btnBorder}; color: ${semCardL2.btnColor}; padding: 2px 8px; border-radius: 4px; font-size: 0.70rem; font-weight: 800; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;" title="Detectada variación B2B vs BD. Hacé clic para guardar en BD">
+                            ⚡ Impactar en BD
+                        </button>
+                    </div>
+                    `);
 
             const infoTiempoHtml = costoTiempoVal > 0 
                 ? `<div style="font-size: 0.68rem; color: #38bdf8; margin-top: 2px; display: flex; justify-content: space-between; align-items: center;" title="Mano de Obra / Tiempo de fraccionamiento (se suma íntegro al precio sin recargarle margen encima)">
@@ -1982,11 +2027,18 @@ function renderizarArticulosBunkerLDN1() {
             if (ingPrincipalId) {
                 const estadoMono = (typeof window.auditarEstadoFraccionesMono === 'function') 
                     ? window.auditarEstadoFraccionesMono(ingPrincipalId) 
-                    : { total: 0, todosAlDia: false, pendientes: 0 };
+                    : { total: 0, todosAlDia: false, soloNodosPendiente: false, pendientes: 0, pendientesSoloNodos: 0, diffRef: 0 };
                 if (estadoMono.total > 0) {
+                    const semMasterM = resolverEstiloSemaforoLDN2({
+                        estaAlDia: estadoMono.todosAlDia,
+                        soloNodosPendiente: estadoMono.soloNodosPendiente,
+                        diffRef: estadoMono.diffRef
+                    });
                     btnMasterMonoHtml = estadoMono.todosAlDia
                         ? `<button onclick="propagarIngredienteAFraccionesMono(${ingPrincipalId})" style="margin-left: 10px; background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); padding: 3px 10px; border-radius: 4px; font-size: 0.72rem; font-weight: 700; cursor: pointer;" title="Fracciones al día en BD. Ver auditoría">🟢 Fracciones al Día (${estadoMono.total})</button>`
-                        : `<button onclick="propagarIngredienteAFraccionesMono(${ingPrincipalId})" style="margin-left: 10px; background: linear-gradient(135deg, #f59e0b, #d97706); color: white; border: none; padding: 3px 10px; border-radius: 4px; font-size: 0.72rem; font-weight: 800; cursor: pointer; box-shadow: 0 0 8px rgba(245, 158, 11, 0.4);" title="Impactar todas las fracciones mono en BD">⚡ Impactar Fracciones (${estadoMono.pendientes} pendientes)</button>`;
+                        : (estadoMono.soloNodosPendiente
+                            ? `<button onclick="propagarIngredienteAFraccionesMono(${ingPrincipalId}, { premarcarNodos: true })" style="margin-left: 10px; background: ${semMasterM.btnBg}; color: ${semMasterM.btnColor}; border: 1px solid ${semMasterM.btnBorder}; padding: 3px 10px; border-radius: 4px; font-size: 0.72rem; font-weight: 800; cursor: pointer;" title="B2B al día. Revisar Canal Nodos (Lista 8)">🏠 Revisar Nodos (${estadoMono.pendientesSoloNodos})</button>`
+                            : `<button onclick="propagarIngredienteAFraccionesMono(${ingPrincipalId})" style="margin-left: 10px; background: ${semMasterM.btnBg}; color: ${semMasterM.btnColor}; border: 1px solid ${semMasterM.btnBorder}; padding: 3px 10px; border-radius: 4px; font-size: 0.72rem; font-weight: 800; cursor: pointer;" title="Impactar todas las fracciones mono en BD">⚡ Impactar B2B (${estadoMono.pendientes} pendientes)</button>`);
                 }
             }
 
@@ -2739,6 +2791,23 @@ window.renderBadgesDiagnosticoLDN2 = function(diags, compacto = false) {
     return `<div style="display: flex; flex-wrap: wrap; gap: 3px; margin-top: ${compacto ? '3px' : '4px'};">${pills}</div>`;
 };
 
+function resolverEstiloSemaforoLDN2({ estaAlDia = false, soloNodosPendiente = false, diffRef = 0, direccion = null } = {}) {
+    if (typeof window !== 'undefined' && typeof window.obtenerEstiloSemaforoPizarra === 'function') {
+        return window.obtenerEstiloSemaforoPizarra({ estaAlDia, soloNodosPendiente, diffRef, direccion });
+    }
+    if (estaAlDia) {
+        return { estado: 'AL_DIA', icono: '🟢', flecha: '', etiqueta: 'Al día', color: '#34d399', bg: 'rgba(16, 185, 129, 0.16)', border: 'rgba(16, 185, 129, 0.38)', btnBg: 'rgba(16, 185, 129, 0.14)', btnColor: '#34d399', btnBorder: 'rgba(16, 185, 129, 0.38)' };
+    }
+    const esBaja = direccion ? direccion === 'BAJA' : (Number(diffRef) < -0.02);
+    if (soloNodosPendiente) {
+        return { estado: 'SOLO_NODOS', icono: '🏠', flecha: esBaja ? '▼' : (Number(diffRef) > 0.02 ? '▲' : ''), etiqueta: 'Solo Nodos', color: '#a78bfa', bg: 'rgba(167, 139, 250, 0.16)', border: 'rgba(167, 139, 250, 0.45)', btnBg: 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)', btnColor: '#ffffff', btnBorder: '#8b5cf6' };
+    }
+    if (esBaja) {
+        return { estado: 'BAJA', icono: '🔵', flecha: '▼', etiqueta: 'Bajó costo', color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.16)', border: 'rgba(56, 189, 248, 0.42)', btnBg: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)', btnColor: '#ffffff', btnBorder: '#0284c7' };
+    }
+    return { estado: 'SUBA', icono: '🟠', flecha: '▲', etiqueta: 'Subió costo', color: '#fb923c', bg: 'rgba(245, 158, 11, 0.20)', border: 'rgba(245, 158, 11, 0.48)', btnBg: 'linear-gradient(135deg, #f59e0b 0%, #ea580c 100%)', btnColor: '#ffffff', btnBorder: '#f59e0b' };
+}
+
 // Auditoría Unificada de Costo + Listas Activas (Evita contradicción entre tarjetas LDN 2 y botón Propagar)
 window.auditarEstadoListasArticuloPizarra = function(art, costoBaseTotalSim, insListaAplicado, costoOficialBD, ingContexto = null) {
     const master = window.pizarraSimulacionMaster || {};
@@ -2746,10 +2815,15 @@ window.auditarEstadoListasArticuloPizarra = function(art, costoBaseTotalSim, ins
     const kilos = parseFloat(art.kilos_unidad) > 0 ? parseFloat(art.kilos_unidad) : 1;
     const skuLower = String(art.articulo_id || '').trim().toLowerCase();
     const costoSinInsSim = Number((costoBaseTotalSim - (insListaAplicado || 0)).toFixed(2));
-    const costoDesactualizado = Math.abs(costoBaseTotalSim - costoOficialBD) >= 0.05 || costoOficialBD <= 0;
+    const diffCosto = Number((costoBaseTotalSim - costoOficialBD).toFixed(2));
+    const costoDesactualizado = Math.abs(diffCosto) >= 0.05 || costoOficialBD <= 0;
     const hayDesfaseIng = Boolean(ingContexto && ingContexto.hayDesfaseIngrediente);
+    const diffIng = ingContexto ? Number(((parseFloat(ingContexto.costoVivoSim) || 0) - (parseFloat(ingContexto.costoPatronBD) || 0)).toFixed(2)) : 0;
 
-    let listasPendientesCount = 0;
+    let listasMayoristasPendientesCount = 0;
+    let listasNodosPendientesCount = 0;
+    let maxDiffMayorista = 0;
+    let maxDiffNodos = 0;
     let precioLista1BD = 0;
     let precioLista1Nuevo = 0;
     let precioLista6BD = 0;
@@ -2764,7 +2838,7 @@ window.auditarEstadoListasArticuloPizarra = function(art, costoBaseTotalSim, ins
         const laActual = (master.articulosListas || []).find(c =>
             c.lista_id === l.id && String(c.articulo_numero || '').trim().toLowerCase() === skuLower
         );
-        const esNodos = String(l?.canal_comercial || '').toUpperCase() === 'NODOS';
+        const esNodos = String(l?.canal_comercial || '').toUpperCase() === 'NODOS' || Number(l?.id) === 8;
         if (esNodos && (!laActual || laActual.disponible === false)) return;
 
         if (laActual && laActual.disponible !== false) {
@@ -2792,25 +2866,32 @@ window.auditarEstadoListasArticuloPizarra = function(art, costoBaseTotalSim, ins
                 precioObj = Number(casc.precioFinalCalculado.toFixed(2));
             }
         }
+        const precioObjEff = esNodos ? Math.round(precioObj) : precioObj;
 
         const precioBD = parseFloat(laActual?.precio_final || 0);
         if (idx === 0 || Number(l.id) === 1) {
             precioLista1BD = precioBD;
-            precioLista1Nuevo = precioObj;
+            precioLista1Nuevo = precioObjEff;
         }
         if (Number(l.id) === 6 || String(l.nombre || '').toLowerCase().includes('consumidor')) {
             precioLista6BD = precioBD;
-            precioLista6Nuevo = precioObj;
+            precioLista6Nuevo = precioObjEff;
             dispLista6 = Boolean(laActual && laActual.disponible !== false);
         }
         if (esNodos || Number(l.id) === 8) {
             precioLista8BD = precioBD;
-            precioLista8Nuevo = precioObj;
+            precioLista8Nuevo = precioObjEff;
             dispLista8 = Boolean(laActual && laActual.disponible !== false);
         }
 
         if (!laActual) {
-            listasPendientesCount++;
+            if (esNodos) {
+                listasNodosPendientesCount++;
+                if (Math.abs(precioObjEff) > Math.abs(maxDiffNodos)) maxDiffNodos = precioObjEff;
+            } else {
+                listasMayoristasPendientesCount++;
+                if (Math.abs(precioObjEff) > Math.abs(maxDiffMayorista)) maxDiffMayorista = precioObjEff;
+            }
             return;
         }
         const costoSinInsSimLista = (casc && isFinite(casc.costoBaseSinInsumosLista))
@@ -2819,18 +2900,46 @@ window.auditarEstadoListasArticuloPizarra = function(art, costoBaseTotalSim, ins
         const costoSobrescritoBultoBD = (laActual.costo_base_sobrescrito !== null && parseFloat(laActual.costo_base_sobrescrito) > 0)
             ? Number((parseFloat(laActual.costo_base_sobrescrito) * kilos).toFixed(2))
             : costoOficialBD;
-        const diffCostoLista = Number(Math.abs(costoSinInsSimLista - costoSobrescritoBultoBD).toFixed(2));
-        const diffPrecio = Number(Math.abs(precioObj - precioBD).toFixed(2));
-        if ((precioBD > 0 && diffPrecio >= 0.5) || diffCostoLista >= 0.05) {
-            listasPendientesCount++;
+        const diffCostoListaSigned = Number((costoSinInsSimLista - costoSobrescritoBultoBD).toFixed(2));
+        const diffCostoLista = Math.abs(diffCostoListaSigned);
+        const diffPrecioSigned = Number((precioObjEff - precioBD).toFixed(2));
+        const diffPrecio = Math.abs(diffPrecioSigned);
+        const tolPrecio = esNodos ? 1.00 : 0.5;
+        if ((precioBD > 0 && diffPrecio >= tolPrecio) || diffCostoLista >= 0.05) {
+            if (esNodos) {
+                listasNodosPendientesCount++;
+                const candNodos = (precioBD > 0 && diffPrecio >= tolPrecio) ? diffPrecioSigned : diffCostoListaSigned;
+                if (Math.abs(candNodos) > Math.abs(maxDiffNodos)) maxDiffNodos = candNodos;
+            } else {
+                listasMayoristasPendientesCount++;
+                const candMay = (precioBD > 0 && diffPrecio >= tolPrecio) ? diffPrecioSigned : diffCostoListaSigned;
+                if (Math.abs(candMay) > Math.abs(maxDiffMayorista)) maxDiffMayorista = candMay;
+            }
         }
     });
 
-    const alDiaEnTodasListas = !costoDesactualizado && !hayDesfaseIng && listasPendientesCount === 0;
+    const listasPendientesCount = listasMayoristasPendientesCount + listasNodosPendientesCount;
+    const alDiaMayorista = !costoDesactualizado && !hayDesfaseIng && listasMayoristasPendientesCount === 0;
+    const soloNodosPendiente = alDiaMayorista && listasNodosPendientesCount > 0;
+    const alDiaEnTodasListas = alDiaMayorista && listasNodosPendientesCount === 0;
+    const diffRef = Math.abs(diffCosto) >= 0.05
+        ? diffCosto
+        : (Math.abs(diffIng) >= 0.02 ? diffIng : (alDiaMayorista ? maxDiffNodos : maxDiffMayorista));
+    const estadoSemaforo = alDiaEnTodasListas ? 'AL_DIA' : (soloNodosPendiente ? 'SOLO_NODOS' : (diffRef < -0.02 ? 'BAJA' : 'SUBA'));
+
     return {
         alDiaEnTodasListas,
+        alDiaMayorista,
+        soloNodosPendiente,
         costoDesactualizado,
         listasPendientesCount,
+        listasMayoristasPendientesCount,
+        listasNodosPendientesCount,
+        maxDiffMayorista,
+        maxDiffNodos,
+        diffCosto,
+        diffRef,
+        estadoSemaforo,
         listasOfrecidas,
         precioLista1BD,
         precioLista1Nuevo,
@@ -3057,6 +3166,8 @@ window.auditarEstadoFraccionesMono = function(ingredienteId) {
         const varCostoPct = costoOficialBD > 0 ? ((costoBaseTotal - costoOficialBD) / costoOficialBD) * 100 : null;
         const varL1Pct = precioLista1BD > 0 ? ((precioLista1Nuevo - precioLista1BD) / precioLista1BD) * 100 : null;
         const estaSincronizado = auditListas.alDiaEnTodasListas;
+        const estaSincronizadoMayorista = auditListas.alDiaMayorista;
+        const soloNodosPendiente = auditListas.soloNodosPendiente;
         const diagnosticos = window.diagnosticarAnomaliasArticuloLDN2(art, {
             esPack,
             tieneRecetaPropia,
@@ -3092,19 +3203,36 @@ window.auditarEstadoFraccionesMono = function(ingredienteId) {
             ivaReal: art.porcentaje_iva !== null && art.porcentaje_iva !== undefined ? parseFloat(art.porcentaje_iva) : 21,
             diagnosticos,
             diff,
-            estaSincronizado
+            diffRef: auditListas.diffRef,
+            maxDiffNodos: auditListas.maxDiffNodos,
+            estadoSemaforo: auditListas.estadoSemaforo,
+            estaSincronizado,
+            estaSincronizadoMayorista,
+            soloNodosPendiente
         };
     });
 
-    const pendientes = rowsData.filter(r => !r.estaSincronizado).length;
+    const pendientes = rowsData.filter(r => !r.estaSincronizadoMayorista).length;
+    const pendientesSoloNodos = rowsData.filter(r => r.soloNodosPendiente).length;
     const alDia = rowsData.filter(r => r.estaSincronizado).length;
-    const todosAlDia = rowsData.length > 0 && pendientes === 0 && !ctxIng.hayDesfaseIngrediente;
+    const todosAlDiaMayorista = rowsData.length > 0 && pendientes === 0 && !ctxIng.hayDesfaseIngrediente;
+    const soloNodosPendiente = todosAlDiaMayorista && pendientesSoloNodos > 0;
+    const todosAlDia = todosAlDiaMayorista && pendientesSoloNodos === 0;
+    const diffIng = Number(((parseFloat(ctxIng.costoVivoSim) || 0) - (parseFloat(ctxIng.costoPatronBD) || 0)).toFixed(2));
+    const maxRowDiff = rowsData.reduce((best, r) => (Math.abs(r.diffRef || 0) > Math.abs(best) ? (r.diffRef || 0) : best), 0);
+    const diffRef = Math.abs(diffIng) >= 0.02 ? diffIng : maxRowDiff;
+    const estadoSemaforo = todosAlDia ? 'AL_DIA' : (soloNodosPendiente ? 'SOLO_NODOS' : (diffRef < -0.02 ? 'BAJA' : 'SUBA'));
 
     return {
         total: rowsData.length,
         pendientes,
+        pendientesSoloNodos,
         alDia,
         todosAlDia,
+        todosAlDiaMayorista,
+        soloNodosPendiente,
+        diffRef,
+        estadoSemaforo,
         rowsData,
         ctxIng
     };
@@ -3380,7 +3508,8 @@ window.impactarArticuloCompuestoQuirurgico = async function(sku, nuevoCostoKiloP
 };
 
 // Módulo de Propagación desde Ingrediente a Fracciones Mono-Ingredientes (100% Puros) con Radiografía Pre-Impacto Antes/Después
-window.propagarIngredienteAFraccionesMono = async function(ingredienteId) {
+window.propagarIngredienteAFraccionesMono = async function(ingredienteId, opciones = {}) {
+    const premarcarNodos = Boolean(opciones && opciones.premarcarNodos);
     const master = window.pizarraSimulacionMaster;
     if (!master || !master.ingredientes) return;
 
@@ -3479,10 +3608,17 @@ window.propagarIngredienteAFraccionesMono = async function(ingredienteId) {
                 ${l8Html}
             </td>
             <td style="padding: 6px 4px; text-align: center; white-space:nowrap;">
-                ${row.estaSincronizado
-                    ? `<span style="background: rgba(16,185,129,0.2); color:#34d399; padding: 2px 5px; border-radius: 3px; font-size: 0.65rem; font-weight: 700;">🟢 Al día</span>`
-                    : `<span style="background: rgba(245,158,11,0.2); color:#fbbf24; padding: 2px 5px; border-radius: 3px; font-size: 0.65rem; font-weight: 700;" title="Grabado en BD: $${row.costoOficialBD.toFixed(2)}">🟡 Pendiente</span>`
-                }
+                ${(() => {
+                    const semR = resolverEstiloSemaforoLDN2({
+                        estaAlDia: row.estaSincronizado,
+                        soloNodosPendiente: row.soloNodosPendiente,
+                        diffRef: row.diffRef
+                    });
+                    const lblR = row.estaSincronizado
+                        ? '🟢 Al día'
+                        : (row.soloNodosPendiente ? '🏠 Solo Nodos' : `${semR.icono} ${semR.flecha} ${semR.etiqueta}`);
+                    return `<span style="background: ${semR.bg}; color: ${semR.color}; border: 1px solid ${semR.border}; padding: 2px 5px; border-radius: 3px; font-size: 0.65rem; font-weight: 700;" title="Grabado en BD: $${row.costoOficialBD.toFixed(2)}">${lblR}</span>`;
+                })()}
             </td>
         </tr>
         `;
@@ -3561,9 +3697,10 @@ window.propagarIngredienteAFraccionesMono = async function(ingredienteId) {
     const nodosInfoMono = (typeof window.consultarResumenCanalNodosPizarra === 'function')
         ? await window.consultarResumenCanalNodosPizarra(rowsData.map(r => r.sku))
         : { tieneNodos: false, skusNodos: [], catalogo: [], ofertas: [], ofertasCount: 0 };
-    window._pizarraOptInNodosMono = false;
+    const activarNodosDefault = Boolean(premarcarNodos || estadoMono.soloNodosPendiente);
+    window._pizarraOptInNodosMono = activarNodosDefault;
     const bloqueNodosHtml = (nodosInfoMono.tieneNodos && typeof window.renderBloqueOptInNodosPizarra === 'function')
-        ? window.renderBloqueOptInNodosPizarra(nodosInfoMono, 'chk-nodos-mono-prop').replace('<input type="checkbox"', '<input type="checkbox" onchange="window._pizarraOptInNodosMono = this.checked"')
+        ? window.renderBloqueOptInNodosPizarra(nodosInfoMono, 'chk-nodos-mono-prop', { checkedByDefault: activarNodosDefault }).replace('<input type="checkbox"', '<input type="checkbox" onchange="window._pizarraOptInNodosMono = this.checked"')
         : '';
 
     const modalHtmlFinal = `
@@ -3571,16 +3708,25 @@ window.propagarIngredienteAFraccionesMono = async function(ingredienteId) {
         ${bloqueNodosHtml}
     `;
 
+    const semModalMono = resolverEstiloSemaforoLDN2({
+        estaAlDia: todosAlDia,
+        soloNodosPendiente: estadoMono.soloNodosPendiente,
+        diffRef: estadoMono.diffRef
+    });
     const confirmResult = await Swal.fire({
-        title: todosAlDia ? `Auditoría: Fracciones al Día` : `⚡ Auditoría y Propagación (${pendientes > 0 ? pendientes : rowsData.length} a sincronizar)`,
+        title: todosAlDia
+            ? `Auditoría: Fracciones al Día`
+            : (estadoMono.soloNodosPendiente
+                ? `🏠 Revisar Canal Nodos (${estadoMono.pendientesSoloNodos} SKU(s) en Lista 8)`
+                : `${semModalMono.icono} ${semModalMono.flecha} Auditoría y Propagación (${pendientes > 0 ? pendientes : rowsData.length} a sincronizar)`),
         html: modalHtmlFinal,
         width: '960px',
         background: '#151e2e',
         color: '#f3f4f6',
         showCancelButton: true,
-        confirmButtonColor: todosAlDia ? '#10b981' : '#f59e0b',
+        confirmButtonColor: todosAlDia ? '#10b981' : (estadoMono.soloNodosPendiente ? '#7c3aed' : (semModalMono.estado === 'BAJA' ? '#0284c7' : '#f59e0b')),
         cancelButtonColor: todosAlDia ? '#475569' : '#64748b',
-        confirmButtonText: todosAlDia ? '✓ Cerrar (Ya al Día)' : '⚡ Confirmar Impacto en Base de Datos',
+        confirmButtonText: todosAlDia ? '✓ Cerrar (Ya al Día)' : (estadoMono.soloNodosPendiente ? '🏠 Actualizar Canal Nodos' : '⚡ Confirmar Impacto en Base de Datos'),
         cancelButtonText: todosAlDia ? '⚡ Forzar Re-Impacto en BD' : 'Cancelar'
     });
 
