@@ -1819,6 +1819,16 @@ httpServer.listen(PORT, () => {
             console.warn('⚠️ [STARTUP-SUSTITUCION-INGREDIENTES] Advertencia al verificar tabla ingredientes_sustituciones_log:', errSust.message);
         });
 
+    // Columnas Paquete 2 (En Suspenso / Exención consciente en bunker_lista_articulos, fast-path read-only)
+    const { asegurarEsquemaEstadoSuspenso } = require('../shared/estadoComercialHelper');
+    asegurarEsquemaEstadoSuspenso(db)
+        .then(resSusp => {
+            console.log('✅ [STARTUP-ESTADO-SUSPENSO] Esquema verificado:', JSON.stringify(resSusp));
+        })
+        .catch(errSusp => {
+            console.warn('⚠️ [STARTUP-ESTADO-SUSPENSO] Advertencia al verificar columnas En Suspenso:', errSusp.message);
+        });
+
     // Ampliación idempotente del CHECK constraint de Mantenimiento para tipo_movimiento 'DESCARTE'
     // + Tabla de motivos de descarte, columnas de costo snapshot y backfill valorizado
     const { asegurarCheckDescarteMantenimiento } = require('./migrations/asegurarCheckDescarteMantenimiento');

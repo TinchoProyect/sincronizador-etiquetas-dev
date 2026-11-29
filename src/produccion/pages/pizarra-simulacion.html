@@ -1811,9 +1811,9 @@
       }
     }
   </style>
-  <script src="/shared/busqueda-articulo-helper.js?v=20261129_paquete1_operativo_pizarra"></script>
-  <script src="/js/components/accordion-ldn1.js?v=20261129_paquete1_operativo_pizarra"></script>
-  <script src="/js/components/modalGestionCostos.js?v=20261129_paquete1_operativo_pizarra"></script>
+  <script src="/shared/busqueda-articulo-helper.js?v=20261129_paquete2_estado_suspenso"></script>
+  <script src="/js/components/accordion-ldn1.js?v=20261129_paquete2_estado_suspenso"></script>
+  <script src="/js/components/modalGestionCostos.js?v=20261129_paquete2_estado_suspenso"></script>
 </head>
 
 <body>
@@ -11197,6 +11197,13 @@
         const gananciaRealAct = gananciaSinIibbAct - diferenciaARendirAct;
 
         const esDisponible = laSim.disponible !== false;
+        const dbEnSuspenso = laActual?.en_suspenso === true;
+        const dbExencionActiva = laActual?.exencion_margen_activa === true;
+        const dbRefCosto = parseFloat(laActual?.exencion_margen_costo_base_ref) || 0;
+        const dbExencionVigente = dbExencionActiva && !(dbRefCosto > 0 && costoBaseBultoSim > dbRefCosto * 1.02);
+        const simDisparaSuspenso = esDisponible && (laSim.precio_simulado <= 0 || precioOfertaSim <= 0 || margenSimulado <= 0 || gananciaRealSim <= 0);
+        const enSuspensoPiz = !isModified ? dbEnSuspenso : (simDisparaSuspenso && !dbExencionVigente);
+        const puedeEximirPiz = Boolean(enSuspensoPiz && (laSim.precio_simulado > 0 || baseActualPrecio > 0) && laActual?.motivo_suspenso !== 'PRECIO_CERO');
         const row = document.createElement('div');
         row.className = `list-price-row` + (esCaidaCritica ? ' danger-highlight' : '') + (!esDisponible ? ' row-no-disponible' : '');
         
@@ -11214,7 +11221,7 @@
           <div class="list-row-header">
             <div class="list-row-title-area">
               <h4>
-                <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${isModified ? '#f59e0b' : '#38bdf8'};"></span>
+                <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${enSuspensoPiz ? '#ef4444' : (isModified ? '#f59e0b' : '#38bdf8')};"></span>
                 ${list.nombre}
               </h4>
               <span style="font-size:0.68rem; font-weight:600; padding:2px 7px; border-radius:4px; background:rgba(255,255,255,0.05); color:var(--text-secondary); border:1px solid rgba(255,255,255,0.08);">
@@ -11223,6 +11230,21 @@
               <span style="font-size:0.66rem; color:var(--text-muted);">
                 IVA: ${parseFloat(laSim.iva || laActual?.iva || 21)}% (${laActual ? laActual.modo_iva : 'CON'})
               </span>
+              ${enSuspensoPiz ? `
+                <span style="font-size:0.68rem; font-weight:800; padding:2px 7px; border-radius:4px; background:rgba(239,68,68,0.22); color:#fca5a5; border:1px solid rgba(239,68,68,0.55);" title="Motivo: ${laActual?.motivo_suspenso || 'Revisar rentabilidad / costo / margen'} — Externamente muestra Solicitar cotización.">
+                  ⚠️ En Suspenso
+                </span>
+              ` : (dbExencionVigente ? `
+                <span style="font-size:0.68rem; font-weight:700; padding:2px 7px; border-radius:4px; background:rgba(56,189,248,0.16); color:#7dd3fc; border:1px solid rgba(56,189,248,0.45);" title="Motivo: ${laActual?.exencion_margen_motivo || 'Sin detalle'} | Ref costo: $${dbRefCosto.toFixed(2)} (+2% tolerancia)">
+                  🛡️ Exención vigente
+                </span>
+              ` : '')}
+              ${(puedeEximirPiz || dbExencionActiva) ? `
+                <button type="button" data-sku="${keyArt}" onclick="window.gestionarExencionMargenPizarra(${Number(list.id)}, this.dataset.sku, ${dbExencionVigente ? 'false' : 'true'})"
+                  style="font-size:0.68rem; font-weight:700; padding:2px 7px; border-radius:4px; cursor:pointer; background:${dbExencionVigente ? 'rgba(71,85,105,0.45)' : 'rgba(14,165,233,0.22)'}; color:${dbExencionVigente ? '#e2e8f0' : '#bae6fd'}; border:1px solid ${dbExencionVigente ? '#64748b' : 'rgba(56,189,248,0.55)'};">
+                  ${dbExencionVigente ? 'Quitar exención' : '🛡️ Eximir'}
+                </button>
+              ` : ''}
             </div>
 
             <div class="list-row-actions-area">
@@ -11399,6 +11421,62 @@
       });
       actualizarBotonMultilistaHeader(keyArt);
     }
+
+    window.gestionarExencionMargenPizarra = async function(listaId, sku, activar) {
+      try {
+        let motivo = 'Exención consciente autorizada desde Pizarra';
+        if (activar) {
+          const { value, isConfirmed } = await Swal.fire({
+            icon: 'question',
+            title: 'Aprobar Exención Consciente',
+            html: `<div style="font-size:0.88rem;text-align:left;color:#cbd5e1;">Se levantará el bloqueo <strong>En Suspenso</strong> para <strong>[${sku}]</strong> en esta lista. Caducará automáticamente si el costo vivo supera <strong>+2%</strong> del costo actual de referencia.</div>`,
+            input: 'text',
+            inputLabel: 'Motivo operativo / comercial',
+            inputValue: 'Precio estratégico aprobado',
+            showCancelButton: true,
+            confirmButtonText: '🛡️ Aprobar Exención',
+            cancelButtonText: 'Cancelar',
+            confirmButtonColor: '#0284c7',
+            background: '#151e2e',
+            color: '#f3f4f6',
+            inputValidator: (v) => (!v || !String(v).trim()) ? 'Ingresá un motivo breve.' : null
+          });
+          if (!isConfirmed) return;
+          motivo = String(value).trim();
+        }
+        const resp = await fetch(`/api/produccion/listas/${Number(listaId)}/articulos/${encodeURIComponent(sku)}/exencion-margen`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ activar: Boolean(activar), motivo })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.error) {
+          throw new Error(data.error || `HTTP ${resp.status}`);
+        }
+        if (typeof refrescarRadarSilenciosoPizarra === 'function') {
+          refrescarRadarSilenciosoPizarra();
+        }
+        await inicializarPizarra(true);
+        Swal.fire({
+          toast: true,
+          position: 'top-end',
+          icon: 'success',
+          title: activar ? 'Exención aprobada (+2% tolerancia)' : 'Exención quitada',
+          showConfirmButton: false,
+          timer: 2200,
+          background: '#151e2e',
+          color: '#f3f4f6'
+        });
+      } catch (err) {
+        Swal.fire({
+          icon: 'error',
+          title: 'Error gestionando exención',
+          text: err.message,
+          background: '#151e2e',
+          color: '#f3f4f6'
+        });
+      }
+    };
 
     function cambiarDisponibilidadSimulado(key, disponible) {
       const laSim = listasArticulosSim[key];
@@ -15329,9 +15407,9 @@
   <script src="/api/produccion/ui/editor-up-receta-directo.js?v=1"></script>
   <script src="/api/produccion/nodos/comunicaciones-modal.js?v=1.2.0_etapa4"></script>
   <script src="/js/components/combosCotizadorPizarra.js?v=1.1.0_etapa4"></script>
-  <script src="/js/components/nodosCotizadorPizarra.js?v=20261129_paquete1_operativo_pizarra"></script>
-  <script src="/js/components/consolaImpactoCascada.js?v=20261129_paquete1_operativo_pizarra"></script>
-  <script src="/js/components/modalSustitucionIngrediente.js?v=20261129_paquete1_operativo_pizarra"></script>
+  <script src="/js/components/nodosCotizadorPizarra.js?v=20261129_paquete2_estado_suspenso"></script>
+  <script src="/js/components/consolaImpactoCascada.js?v=20261129_paquete2_estado_suspenso"></script>
+  <script src="/js/components/modalSustitucionIngrediente.js?v=20261129_paquete2_estado_suspenso"></script>
 </body>
 
 </html>

@@ -317,6 +317,9 @@ export default function App() {
   };
 
   const addToCart = (product, quantity) => {
+    if (quantity > 0 && (product?.requiere_cotizacion === true || !(parseFloat(product?.precio_final || 0) > 0))) {
+      return;
+    }
     const cleanCode = (product.producto_codigo || '').trim();
     const desc = (product.producto_descripcion || cleanCode).trim();
     if (quantity > 0) {

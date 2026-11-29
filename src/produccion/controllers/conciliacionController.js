@@ -678,6 +678,14 @@ class ConciliacionController {
 
             await client.query('COMMIT');
 
+            // 2b. Reevaluar En Suspenso y caducidad >2% de exenciones consciente antes de propagar a Nodos
+            try {
+                const { recalcularYPersistirSuspensoBunker } = require('../../shared/estadoComercialHelper');
+                await recalcularYPersistirSuspensoBunker(pool, ingActualizado ? {} : { skus: [skuOficial] });
+            } catch (suspErr) {
+                console.warn('[LDN1->SUSPENSO] Aviso recalculando En Suspenso:', suspErr.message);
+            }
+
             // 3. Sincronización aguas abajo: Nodos (Lista 8) y Combos (LDN 8)
             if (articulosNodosActualizados.size > 0) {
                 try {
@@ -1291,6 +1299,13 @@ class ConciliacionController {
             }
 
             await client.query('COMMIT');
+
+            try {
+                const { recalcularYPersistirSuspensoBunker } = require('../../shared/estadoComercialHelper');
+                await recalcularYPersistirSuspensoBunker(pool, {});
+            } catch (suspErr) {
+                console.warn('[CONCILIACION->SUSPENSO] Aviso recalculando En Suspenso:', suspErr.message);
+            }
 
             if (articulosNodosActualizados.size > 0) {
                 const nodosBarrialesService = require('../services/nodosBarrialesService');

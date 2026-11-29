@@ -736,6 +736,9 @@ const server = app.listen(PORT, '0.0.0.0', () => {
                 VALUES (31, 'Escurrida', 'marca', NOW(), '{}'::jsonb, '{}'::jsonb)
                 ON CONFLICT (familia_id, articulo_principal) DO NOTHING;
             `);
+            const { asegurarEsquemaEstadoSuspenso } = require('../shared/estadoComercialHelper');
+            const resSusp = await asegurarEsquemaEstadoSuspenso(logisticaDbPool);
+            console.log('[LOGISTICA] ✅ Columnas En Suspenso verificadas:', JSON.stringify(resSusp));
         } catch (err) {
             console.warn('[LOGISTICA] ⚠️ Aviso asegurando tablas/jerarquía inicial Búnker:', err.message);
         }

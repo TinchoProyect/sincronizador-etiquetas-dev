@@ -170,11 +170,14 @@ router.get('/crm/catalogo-dinamico', async (req, res) => {
                 ORDER BY COALESCE(ba.descripcion_generada, ba.descripcion) ASC, ba.kilos_unidad ASC
             `),
             pool.query(`
-                SELECT LOWER(TRIM(articulo_numero)) AS art_key, lista_id, ROUND(precio_final) AS precio_final
+                SELECT LOWER(TRIM(articulo_numero)) AS art_key,
+                       lista_id,
+                       COALESCE(en_suspenso, false) AS en_suspenso,
+                       motivo_suspenso,
+                       CASE WHEN COALESCE(en_suspenso, false) = true THEN 0 ELSE ROUND(precio_final) END AS precio_final
                 FROM public.bunker_lista_articulos
                 WHERE COALESCE(disponible, false) = true
-                  AND precio_final IS NOT NULL
-                  AND precio_final > 0
+                  AND ((precio_final IS NOT NULL AND precio_final > 0) OR COALESCE(en_suspenso, false) = true)
             `),
             pool.query(`
                 SELECT id, nombre, descripcion, activa
@@ -215,7 +218,15 @@ router.get('/crm/catalogo-dinamico', async (req, res) => {
         }
 
         const mapaPrecios = new Map();
+        const mapaSuspenso = new Map();
         for (const p of resPrecios.rows) {
+            if (p.en_suspenso === true) {
+                if (!mapaSuspenso.has(p.art_key)) {
+                    mapaSuspenso.set(p.art_key, {});
+                }
+                mapaSuspenso.get(p.art_key)[p.lista_id] = p.motivo_suspenso || 'EN_SUSPENSO';
+                continue;
+            }
             if (!mapaPrecios.has(p.art_key)) {
                 mapaPrecios.set(p.art_key, {});
             }
@@ -298,7 +309,8 @@ router.get('/crm/catalogo-dinamico', async (req, res) => {
                 composicion: mapaMixComp.get(key) || '',
                 propiedades_dinamicas: r.propiedades_dinamicas,
                 stock_real: Math.max(0, parseFloat(Number(r.stock_real || 0).toFixed(2))),
-                precios: mapaPrecios.get(key) || {}
+                precios: mapaPrecios.get(key) || {},
+                precios_suspenso: mapaSuspenso.get(key) || {}
             };
         });
 

@@ -36,6 +36,12 @@ const {
     construirIndiceClasificacionLdn,
     clasificarArticuloLdn
 } = require('../../shared/clasificadorLdnService');
+const {
+    COLUMNAS_ESTADO_SUSPENSO,
+    evaluarEstadoComercialFila,
+    resolverCostoBaseKiloVivoParaFila,
+    recalcularYPersistirSuspensoBunker
+} = require('../../shared/estadoComercialHelper');
 
 const normSku = (s) => String(s || '').trim().toUpperCase();
 const round2 = (n) => {
@@ -197,6 +203,36 @@ function calcularEscalon2OfertaGestor(precioBaseNodoFinal, margenGestorPct, ivaP
  */
 async function cargarSnapshotGrafo(runner = defaultPool) {
     const q = runner || defaultPool;
+    const colSuspChk = await q.query(
+        `SELECT column_name
+         FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'bunker_lista_articulos'
+           AND column_name = ANY($1::text[])`,
+        [COLUMNAS_ESTADO_SUSPENSO]
+    );
+    const colsSuspSet = new Set(colSuspChk.rows.map(r => r.column_name));
+    const tieneColsSusp = COLUMNAS_ESTADO_SUSPENSO.every(c => colsSuspSet.has(c));
+    const colsSuspSelectSql = tieneColsSusp
+        ? `COALESCE(en_suspenso, false) AS en_suspenso,
+                   motivo_suspenso,
+                   suspenso_desde,
+                   COALESCE(exencion_margen_activa, false) AS exencion_margen_activa,
+                   exencion_margen_motivo,
+                   exencion_margen_usuario,
+                   exencion_margen_fecha,
+                   exencion_margen_costo_base_ref,
+                   updated_at`
+        : `false AS en_suspenso,
+                   NULL::varchar AS motivo_suspenso,
+                   NULL::timestamptz AS suspenso_desde,
+                   false AS exencion_margen_activa,
+                   NULL::text AS exencion_margen_motivo,
+                   NULL::varchar AS exencion_margen_usuario,
+                   NULL::timestamptz AS exencion_margen_fecha,
+                   NULL::numeric AS exencion_margen_costo_base_ref,
+                   updated_at`;
+
     const [
         ingRes,
         ibaRes,
@@ -265,7 +301,8 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
                    d_princ.abreviatura AS articulo_principal_abreviatura,
                    ba.minutos_mano_obra,
                    ba.tarifa_colaborador_id,
-                   ba.propiedades_dinamicas
+                   ba.propiedades_dinamicas,
+                   ba.updated_at
             FROM public.bunker_articulos ba
             LEFT JOIN public.bunker_familias bf ON bf.id = ba.familia_id
             LEFT JOIN (
@@ -312,7 +349,8 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
                    COALESCE(modo_iva, 'COMPLETO') AS modo_iva,
                    COALESCE(es_patron, false) AS es_patron,
                    COALESCE(disponible, false) AS disponible,
-                   COALESCE(mano_obra_activa, true) AS mano_obra_activa
+                   COALESCE(mano_obra_activa, true) AS mano_obra_activa,
+                   ${colsSuspSelectSql}
             FROM public.bunker_lista_articulos
             ORDER BY id ASC
         `),
@@ -589,7 +627,17 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
             costo_base_sobrescrito: la.costo_base_sobrescrito !== null && la.costo_base_sobrescrito !== undefined ? Number(la.costo_base_sobrescrito) : null,
             costo_tiempo: Number(la.costo_tiempo || 0),
             iva: Number(la.iva ?? 21),
-            precio_final: Number(la.precio_final || 0)
+            precio_final: Number(la.precio_final || 0),
+            en_suspenso: Boolean(la.en_suspenso),
+            motivo_suspenso: la.motivo_suspenso || null,
+            suspenso_desde: la.suspenso_desde || null,
+            exencion_margen_activa: Boolean(la.exencion_margen_activa),
+            exencion_margen_motivo: la.exencion_margen_motivo || null,
+            exencion_margen_usuario: la.exencion_margen_usuario || null,
+            exencion_margen_fecha: la.exencion_margen_fecha || null,
+            exencion_margen_costo_base_ref: la.exencion_margen_costo_base_ref !== null && la.exencion_margen_costo_base_ref !== undefined
+                ? Number(la.exencion_margen_costo_base_ref)
+                : null
         };
         listaArticulosById.set(row.id, row);
         if (!listaArticulosBySku.has(skuK)) listaArticulosBySku.set(skuK, []);
@@ -1031,180 +1079,18 @@ function normalizarSetListasFilter(listasSeleccionadas) {
 }
 
 /**
- * Simula la cascada completa en modo sombra (100% solo lectura, 0 escrituras en DB).
- * Soporta filtros selectivos por LDN, Listas B2B, protección de filas MANUAL y opt-in explícito.
+ * Propaga costos en memoria por todas las líneas (LDN 4 -> LDN 3 -> LDN 5/6 -> LDN 2/Packs -> LDN 8 Combos).
+ * Reutilizado tanto por simularCascada como por calcularCostosVivosCatalogo.
  */
-async function simularCascada(runner = defaultPool, disparador = {}, opciones = {}) {
-    const q = runner || defaultPool;
-    const opts = (opciones && typeof opciones === 'object') ? opciones : {};
-    const snapshot = opts.snapshotOverride || await cargarSnapshotGrafo(q);
-    const subgrafo = resolverSubgrafoImpactado(snapshot, disparador);
-
-    if (subgrafo.requiere_seleccion_calidad) {
-        const prim = subgrafo.calidades_candidatas.find(c => c.es_vinculo_costo_primario) || null;
-        return {
-            ok: false,
-            requiere_seleccion_calidad: true,
-            codigo: 'SELECCION_CALIDAD_REQUERIDA',
-            articulo_id: subgrafo.articulo_id,
-            vinculo_costo_primario_id: prim ? prim.ingrediente_id : null,
-            calidades_candidatas: subgrafo.calidades_candidatas,
-            mensaje: `El bulto "${subgrafo.articulo_id}" nutre múltiples ingredientes de distinta calidad. Seleccioná explícitamente qué ingrediente recibe la variación para no igualar calidades.`,
-            alertas_costo_cero: [],
-            cambios: {
-                ingredientes: [],
-                articulos: [],
-                listas_b2b: [],
-                listas_manuales_omitidas: [],
-                catalogo_nodos: [],
-                ofertas_nodos: []
-            },
-            resumen: { total_cambios: 0, listas_manuales_omitidas: 0 }
-        };
-    }
-
-    const filtroLdns = normalizarSetLdnsFilter(opts.ldns_seleccionadas ?? disparador.ldns_seleccionadas);
-    const filtroListas = normalizarSetListasFilter(opts.listas_seleccionadas ?? disparador.listas_seleccionadas);
-    const ningunaListaB2B = Boolean(opts.ninguna_lista_b2b || disparador.ninguna_lista_b2b);
-    const incluirCanalNodos = opts.incluir_canal_nodos !== undefined
-        ? Boolean(opts.incluir_canal_nodos)
-        : (disparador.incluir_canal_nodos !== undefined ? Boolean(disparador.incluir_canal_nodos) : true);
-    const sobrescribirManuales = Boolean(opts.sobrescribir_manuales || disparador.sobrescribir_manuales);
-    const soloListasActivas = Boolean(opts.solo_listas_activas || disparador.solo_listas_activas);
-    const pisoRaw = opts.piso_ganancia_real !== undefined && opts.piso_ganancia_real !== null && opts.piso_ganancia_real !== ''
-        ? Number(opts.piso_ganancia_real)
-        : (disparador.piso_ganancia_real !== undefined && disparador.piso_ganancia_real !== null && disparador.piso_ganancia_real !== ''
-            ? Number(disparador.piso_ganancia_real)
-            : NaN);
-    const pisoGananciaReal = Number.isFinite(pisoRaw) && pisoRaw >= 0 ? round2(pisoRaw) : GANANCIA_REAL_MINIMA_DEFAULT;
-    const articulosExcluidosSet = new Set(
-        (Array.isArray(opts.articulos_excluidos) ? opts.articulos_excluidos : (Array.isArray(disparador.articulos_excluidos) ? disparador.articulos_excluidos : []))
-            .map(normSku)
-            .filter(Boolean)
-    );
-    const articulosIncluidosRaw = Array.isArray(opts.articulos_incluidos)
-        ? opts.articulos_incluidos
-        : (Array.isArray(disparador.articulos_incluidos) ? disparador.articulos_incluidos : null);
-    const articulosIncluidosSet = articulosIncluidosRaw !== null
-        ? new Set(articulosIncluidosRaw.map(normSku).filter(Boolean))
-        : null;
-    const skuPermitidoPorWhitelist = (skuK) => !articulosIncluidosSet || articulosIncluidosSet.has(normSku(skuK));
-    const minDiffPrecio = Number.isFinite(Number(opts.min_diff_precio ?? disparador.min_diff_precio))
-        && Number(opts.min_diff_precio ?? disparador.min_diff_precio) > 0
-        ? Number(opts.min_diff_precio ?? disparador.min_diff_precio)
-        : 0;
-    const incluirManualesSet = new Set(
-        (Array.isArray(opts.incluir_manuales_ids) ? opts.incluir_manuales_ids : (Array.isArray(disparador.incluir_manuales_ids) ? disparador.incluir_manuales_ids : []))
-            .map(Number)
-            .filter(n => n > 0)
-    );
-
-    const obtenerNombreOficialArt = (skuRaw, fallback = '') => {
-        const k = normSku(skuRaw);
-        const art = snapshot.artBySku.get(k);
-        const dg = art && String(art.descripcion_generada || '').trim();
-        const d = art && String(art.descripcion || '').trim();
-        return dg || d || String(fallback || skuRaw || '').trim();
-    };
-
-    const origenIngPorSku = new Map();
-    const obtenerOrigenIngSku = (skuRaw) => {
-        const k = normSku(skuRaw);
-        if (!origenIngPorSku.has(k)) {
-            origenIngPorSku.set(k, resolverOrigenIngredienteSku(snapshot, k));
-        }
-        return origenIngPorSku.get(k);
-    };
-
-    const skuPasaFiltroLdn = (skuK) => {
-        if (!filtroLdns) return true;
-        return filtroLdns.has(clasificarLdnArticulo(snapshot, skuK));
-    };
-
-    const ingCost = new Map();
-    for (const [id, ing] of snapshot.ingById.entries()) {
-        ingCost.set(id, ing.costo_patron);
-    }
-    const ingUnrounded = new Map(ingCost);
-
-    const artCost = new Map();
-    const artUnrounded = new Map();
-    for (const [skuK, art] of snapshot.artBySku.entries()) {
-        artCost.set(skuK, art.costo_base);
-        artUnrounded.set(skuK, art.costo_base);
-    }
-
-    const bloqueadosCostoCero = new Set();
-    const alertasCostoCero = [];
-    const alertasMapSeen = new Set();
-    const registrarCostoCero = (sku, ingId, nombre, contexto, extras = {}) => {
-        const skuStr = String(sku || '');
-        const skuK = normSku(skuStr);
-        const k = `${skuK}#${ingId}#${contexto || ''}`;
-        bloqueadosCostoCero.add(skuK);
-        if (!alertasMapSeen.has(k)) {
-            alertasMapSeen.add(k);
-            let artNombre = obtenerNombreOficialArt(skuStr, '');
-            if (!artNombre || artNombre === skuStr) {
-                const mixMatch = /^MIX-(\d+)$/i.exec(skuStr);
-                if (mixMatch) {
-                    const mixIng = snapshot.ingById.get(Number(mixMatch[1]));
-                    if (mixIng && mixIng.nombre) artNombre = `Mix Interno: ${mixIng.nombre}`;
-                }
-            }
-            const laRowsSku = snapshot.listaArticulosBySku.get(skuK) || [];
-            const tieneListaActiva = laRowsSku.some(r => r.disponible === true);
-            const origenIng = snapshot.artBySku.has(skuK) ? obtenerOrigenIngSku(skuK) : { tiene_receta: false };
-            alertasCostoCero.push({
-                sku: skuStr,
-                articulo_nombre: artNombre || skuStr,
-                ldn: snapshot.artBySku.has(skuK) ? clasificarLdnArticulo(snapshot, skuK) : null,
-                ingrediente_id: Number(ingId),
-                nombre: String(nombre || `#${ingId}`),
-                contexto,
-                motivo_humano: extras.motivo_humano || null,
-                tiene_lista_activa: tieneListaActiva,
-                tiene_receta: Boolean(origenIng.tiene_receta),
-                usa_costo_lista_individual: Boolean(extras.usa_costo_lista_individual),
-                lista_id: extras.lista_id ? Number(extras.lista_id) : null,
-                alerta_costo_cero: true
-            });
-        }
-    };
-
-    // Aplicar disparador inicial
-    const tipoDisp = String(disparador.tipo || 'FULL_GRAPH').trim().toUpperCase();
-    const upOverrides = new Map();
-    if (tipoDisp === 'INGREDIENTE') {
-        const id = Number(disparador.ingrediente_id || 0);
-        const val = round2(disparador.nuevo_costo_patron);
-        if (snapshot.ingById.has(id) && val >= 0) {
-            ingCost.set(id, val);
-            ingUnrounded.set(id, Number(disparador.nuevo_costo_patron));
-        }
-    } else if (tipoDisp === 'ARTICULO_BUNKER') {
-        const skuK = normSku(disparador.articulo_id);
-        const art = snapshot.artBySku.get(skuK);
-        if (art) {
-            const nuevoBase = round2(disparador.nuevo_costo_base);
-            artCost.set(skuK, nuevoBase);
-            const kg = Math.max(0.001, art.kilos_unidad || 1);
-            const costoKgNuevo = round2(nuevoBase / kg);
-            for (const ingId of subgrafo.ingImpactados) {
-                const ing = snapshot.ingById.get(ingId);
-                if (ing && ing.rol_ingrediente === 'MATERIA_PRIMA' && snapshot.mpToBultos.get(ingId)?.has(skuK)) {
-                    ingCost.set(ingId, costoKgNuevo);
-                    ingUnrounded.set(ingId, nuevoBase / kg);
-                }
-            }
-        }
-    } else if (tipoDisp === 'PARAMETROS_UP') {
-        const relId = Number(disparador.relacion_id || 0);
-        const espId = Number(disparador.ingrediente_espejo_id || 0);
-        const u = snapshot.upList.find(x => (relId > 0 && x.id === relId) || (espId > 0 && x.ingrediente_espejo_id === espId));
-        if (u) upOverrides.set(u.id, disparador);
-    }
-
+function propagarCostosEnMemoria(snapshot, subgrafo, {
+    ingCost,
+    ingUnrounded,
+    artCost,
+    artUnrounded,
+    bloqueadosCostoCero = new Set(),
+    upOverrides = new Map(),
+    registrarCostoCero = () => {}
+} = {}) {
     // 1. LDN 4 (Tostaderos / UP Simple)
     for (const u of snapshot.upList) {
         if (u.linea_negocio !== 4 || !subgrafo.upImpactadas.has(u.id)) continue;
@@ -1485,10 +1371,267 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         }
     }
 
+    return { puentesOUpKeys };
+}
+
+/**
+ * Calcula únicamente los costos vivos del catálogo completo en memoria (100% solo lectura),
+ * identificando artículos derivados (recetas, packs, combos, UPs) para evitar falsos positivos
+ * contra costos base fósiles en bunker_articulos.
+ */
+async function calcularCostosVivosCatalogo(runner = defaultPool, snapshotOverride = null) {
+    const q = runner || defaultPool;
+    const snapshot = snapshotOverride || await cargarSnapshotGrafo(q);
+
+    const ingCost = new Map();
+    for (const [id, ing] of snapshot.ingById.entries()) {
+        ingCost.set(id, ing.costo_patron);
+    }
+    const ingUnrounded = new Map(ingCost);
+
+    const artCost = new Map();
+    const artUnrounded = new Map();
+    for (const [skuK, art] of snapshot.artBySku.entries()) {
+        artCost.set(skuK, art.costo_base);
+        artUnrounded.set(skuK, art.costo_base);
+    }
+
+    const fullSubgrafo = {
+        full: true,
+        ingImpactados: new Set(snapshot.ingById.keys()),
+        mixImpactados: new Set(snapshot.mixesById.keys()),
+        upImpactadas: new Set(snapshot.upList.map(u => u.id)),
+        artImpactados: new Set(snapshot.artBySku.keys())
+    };
+    const bloqueadosCostoCero = new Set();
+    propagarCostosEnMemoria(snapshot, fullSubgrafo, {
+        ingCost,
+        ingUnrounded,
+        artCost,
+        artUnrounded,
+        bloqueadosCostoCero
+    });
+
+    const esDerivadoSet = new Set();
+    for (const [skuKey, art] of snapshot.artBySku.entries()) {
+        const ldnSku = clasificarLdnArticulo(snapshot, skuKey);
+        if (
+            ldnSku !== 'LDN_1'
+            || snapshot.recetaBySku.has(skuKey)
+            || Boolean(art.es_pack && art.pack_hijo_codigo)
+            || Boolean(art.es_combo || snapshot.comboCompsPorSku.has(skuKey))
+            || snapshot.upByApSku.has(skuKey)
+            || snapshot.upByPreSku.has(skuKey)
+        ) {
+            esDerivadoSet.add(skuKey);
+        }
+    }
+
+    return {
+        snapshot,
+        ingCost,
+        ingUnrounded,
+        artCost,
+        artUnrounded,
+        bloqueadosCostoCero,
+        esDerivadoSet,
+        resolverInsumosLista
+    };
+}
+
+/**
+ * Simula la cascada completa en modo sombra (100% solo lectura, 0 escrituras en DB).
+ * Soporta filtros selectivos por LDN, Listas B2B, protección de filas MANUAL y opt-in explícito.
+ */
+async function simularCascada(runner = defaultPool, disparador = {}, opciones = {}) {
+    const q = runner || defaultPool;
+    const opts = (opciones && typeof opciones === 'object') ? opciones : {};
+    const snapshot = opts.snapshotOverride || await cargarSnapshotGrafo(q);
+    const subgrafo = resolverSubgrafoImpactado(snapshot, disparador);
+
+    if (subgrafo.requiere_seleccion_calidad) {
+        const prim = subgrafo.calidades_candidatas.find(c => c.es_vinculo_costo_primario) || null;
+        return {
+            ok: false,
+            requiere_seleccion_calidad: true,
+            codigo: 'SELECCION_CALIDAD_REQUERIDA',
+            articulo_id: subgrafo.articulo_id,
+            vinculo_costo_primario_id: prim ? prim.ingrediente_id : null,
+            calidades_candidatas: subgrafo.calidades_candidatas,
+            mensaje: `El bulto "${subgrafo.articulo_id}" nutre múltiples ingredientes de distinta calidad. Seleccioná explícitamente qué ingrediente recibe la variación para no igualar calidades.`,
+            alertas_costo_cero: [],
+            cambios: {
+                ingredientes: [],
+                articulos: [],
+                listas_b2b: [],
+                listas_manuales_omitidas: [],
+                catalogo_nodos: [],
+                ofertas_nodos: []
+            },
+            resumen: { total_cambios: 0, listas_manuales_omitidas: 0 }
+        };
+    }
+
+    const filtroLdns = normalizarSetLdnsFilter(opts.ldns_seleccionadas ?? disparador.ldns_seleccionadas);
+    const filtroListas = normalizarSetListasFilter(opts.listas_seleccionadas ?? disparador.listas_seleccionadas);
+    const ningunaListaB2B = Boolean(opts.ninguna_lista_b2b || disparador.ninguna_lista_b2b);
+    const incluirCanalNodos = opts.incluir_canal_nodos !== undefined
+        ? Boolean(opts.incluir_canal_nodos)
+        : (disparador.incluir_canal_nodos !== undefined ? Boolean(disparador.incluir_canal_nodos) : true);
+    const sobrescribirManuales = Boolean(opts.sobrescribir_manuales || disparador.sobrescribir_manuales);
+    const soloListasActivas = Boolean(opts.solo_listas_activas || disparador.solo_listas_activas);
+    const pisoRaw = opts.piso_ganancia_real !== undefined && opts.piso_ganancia_real !== null && opts.piso_ganancia_real !== ''
+        ? Number(opts.piso_ganancia_real)
+        : (disparador.piso_ganancia_real !== undefined && disparador.piso_ganancia_real !== null && disparador.piso_ganancia_real !== ''
+            ? Number(disparador.piso_ganancia_real)
+            : NaN);
+    const pisoGananciaReal = Number.isFinite(pisoRaw) && pisoRaw >= 0 ? round2(pisoRaw) : GANANCIA_REAL_MINIMA_DEFAULT;
+    const articulosExcluidosSet = new Set(
+        (Array.isArray(opts.articulos_excluidos) ? opts.articulos_excluidos : (Array.isArray(disparador.articulos_excluidos) ? disparador.articulos_excluidos : []))
+            .map(normSku)
+            .filter(Boolean)
+    );
+    const articulosIncluidosRaw = Array.isArray(opts.articulos_incluidos)
+        ? opts.articulos_incluidos
+        : (Array.isArray(disparador.articulos_incluidos) ? disparador.articulos_incluidos : null);
+    const articulosIncluidosSet = articulosIncluidosRaw !== null
+        ? new Set(articulosIncluidosRaw.map(normSku).filter(Boolean))
+        : null;
+    const skuPermitidoPorWhitelist = (skuK) => !articulosIncluidosSet || articulosIncluidosSet.has(normSku(skuK));
+    const minDiffPrecio = Number.isFinite(Number(opts.min_diff_precio ?? disparador.min_diff_precio))
+        && Number(opts.min_diff_precio ?? disparador.min_diff_precio) > 0
+        ? Number(opts.min_diff_precio ?? disparador.min_diff_precio)
+        : 0;
+    const incluirManualesSet = new Set(
+        (Array.isArray(opts.incluir_manuales_ids) ? opts.incluir_manuales_ids : (Array.isArray(disparador.incluir_manuales_ids) ? disparador.incluir_manuales_ids : []))
+            .map(Number)
+            .filter(n => n > 0)
+    );
+
+    const obtenerNombreOficialArt = (skuRaw, fallback = '') => {
+        const k = normSku(skuRaw);
+        const art = snapshot.artBySku.get(k);
+        const dg = art && String(art.descripcion_generada || '').trim();
+        const d = art && String(art.descripcion || '').trim();
+        return dg || d || String(fallback || skuRaw || '').trim();
+    };
+
+    const origenIngPorSku = new Map();
+    const obtenerOrigenIngSku = (skuRaw) => {
+        const k = normSku(skuRaw);
+        if (!origenIngPorSku.has(k)) {
+            origenIngPorSku.set(k, resolverOrigenIngredienteSku(snapshot, k));
+        }
+        return origenIngPorSku.get(k);
+    };
+
+    const skuPasaFiltroLdn = (skuK) => {
+        if (!filtroLdns) return true;
+        return filtroLdns.has(clasificarLdnArticulo(snapshot, skuK));
+    };
+
+    const ingCost = new Map();
+    for (const [id, ing] of snapshot.ingById.entries()) {
+        ingCost.set(id, ing.costo_patron);
+    }
+    const ingUnrounded = new Map(ingCost);
+
+    const artCost = new Map();
+    const artUnrounded = new Map();
+    for (const [skuK, art] of snapshot.artBySku.entries()) {
+        artCost.set(skuK, art.costo_base);
+        artUnrounded.set(skuK, art.costo_base);
+    }
+
+    const bloqueadosCostoCero = new Set();
+    const alertasCostoCero = [];
+    const alertasMapSeen = new Set();
+    const registrarCostoCero = (sku, ingId, nombre, contexto, extras = {}) => {
+        const skuStr = String(sku || '');
+        const skuK = normSku(skuStr);
+        const k = `${skuK}#${ingId}#${contexto || ''}`;
+        bloqueadosCostoCero.add(skuK);
+        if (!alertasMapSeen.has(k)) {
+            alertasMapSeen.add(k);
+            let artNombre = obtenerNombreOficialArt(skuStr, '');
+            if (!artNombre || artNombre === skuStr) {
+                const mixMatch = /^MIX-(\d+)$/i.exec(skuStr);
+                if (mixMatch) {
+                    const mixIng = snapshot.ingById.get(Number(mixMatch[1]));
+                    if (mixIng && mixIng.nombre) artNombre = `Mix Interno: ${mixIng.nombre}`;
+                }
+            }
+            const laRowsSku = snapshot.listaArticulosBySku.get(skuK) || [];
+            const tieneListaActiva = laRowsSku.some(r => r.disponible === true);
+            const origenIng = snapshot.artBySku.has(skuK) ? obtenerOrigenIngSku(skuK) : { tiene_receta: false };
+            alertasCostoCero.push({
+                sku: skuStr,
+                articulo_nombre: artNombre || skuStr,
+                ldn: snapshot.artBySku.has(skuK) ? clasificarLdnArticulo(snapshot, skuK) : null,
+                ingrediente_id: Number(ingId),
+                nombre: String(nombre || `#${ingId}`),
+                contexto,
+                motivo_humano: extras.motivo_humano || null,
+                tiene_lista_activa: tieneListaActiva,
+                tiene_receta: Boolean(origenIng.tiene_receta),
+                usa_costo_lista_individual: Boolean(extras.usa_costo_lista_individual),
+                lista_id: extras.lista_id ? Number(extras.lista_id) : null,
+                alerta_costo_cero: true
+            });
+        }
+    };
+
+    // Aplicar disparador inicial
+    const tipoDisp = String(disparador.tipo || 'FULL_GRAPH').trim().toUpperCase();
+    const upOverrides = new Map();
+    if (tipoDisp === 'INGREDIENTE') {
+        const id = Number(disparador.ingrediente_id || 0);
+        const val = round2(disparador.nuevo_costo_patron);
+        if (snapshot.ingById.has(id) && val >= 0) {
+            ingCost.set(id, val);
+            ingUnrounded.set(id, Number(disparador.nuevo_costo_patron));
+        }
+    } else if (tipoDisp === 'ARTICULO_BUNKER') {
+        const skuK = normSku(disparador.articulo_id);
+        const art = snapshot.artBySku.get(skuK);
+        if (art) {
+            const nuevoBase = round2(disparador.nuevo_costo_base);
+            artCost.set(skuK, nuevoBase);
+            const kg = Math.max(0.001, art.kilos_unidad || 1);
+            const costoKgNuevo = round2(nuevoBase / kg);
+            for (const ingId of subgrafo.ingImpactados) {
+                const ing = snapshot.ingById.get(ingId);
+                if (ing && ing.rol_ingrediente === 'MATERIA_PRIMA' && snapshot.mpToBultos.get(ingId)?.has(skuK)) {
+                    ingCost.set(ingId, costoKgNuevo);
+                    ingUnrounded.set(ingId, nuevoBase / kg);
+                }
+            }
+        }
+    } else if (tipoDisp === 'PARAMETROS_UP') {
+        const relId = Number(disparador.relacion_id || 0);
+        const espId = Number(disparador.ingrediente_espejo_id || 0);
+        const u = snapshot.upList.find(x => (relId > 0 && x.id === relId) || (espId > 0 && x.ingrediente_espejo_id === espId));
+        if (u) upOverrides.set(u.id, disparador);
+    }
+
+    // 1..5 Propagación compartida en memoria (LDN 4 -> LDN 3 -> LDN 5/6 -> LDN 2/Packs -> LDN 8)
+    const { puentesOUpKeys } = propagarCostosEnMemoria(snapshot, subgrafo, {
+        ingCost,
+        ingUnrounded,
+        artCost,
+        artUnrounded,
+        bloqueadosCostoCero,
+        upOverrides,
+        registrarCostoCero
+    });
+
     // 6. Listas B2B (public.bunker_lista_articulos) — protección explícita de filas MANUAL y costo $0
     const cambiosListas = [];
     const listasManualesOmitidas = [];
     const alertasGananciaBaja = [];
+    const alertasEnSuspenso = [];
+    const alertasNodosEnSuspenso = [];
+    const filasNodosSuspensoKeys = new Set();
     const inconsistenciasEstructurales = [];
     const precioNuevoPorListaYSku = new Map();
 
@@ -1539,7 +1682,9 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             const esDerivadoRecetaOPack = ldnSku !== 'LDN_1' && (
                 snapshot.recetaBySku.has(skuKey)
                 || Boolean(art.es_pack && art.pack_hijo_codigo)
-                || Boolean(art.es_combo)
+                || Boolean(art.es_combo || snapshot.comboCompsPorSku.has(skuKey))
+                || snapshot.upByApSku.has(skuKey)
+                || snapshot.upByPreSku.has(skuKey)
             );
             let overrideBaseKg = null;
             if ((!subgrafo.full || esDerivadoRecetaOPack) && cambioBaseArt && la.costo_base_sobrescrito !== null) {
@@ -1552,9 +1697,12 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
                 canalComercial: canalLista
             });
             const nuevoSob = overrideBaseKg !== null ? baseKiloSobNew : la.costo_base_sobrescrito;
-            const cBaseKgActual = (la.costo_base_sobrescrito !== null && la.costo_base_sobrescrito !== undefined && Number(la.costo_base_sobrescrito) > 0)
-                ? Number(la.costo_base_sobrescrito)
-                : (viejoCostoBulto / kilos);
+            const cBaseKgActual = resolverCostoBaseKiloVivoParaFila({
+                art,
+                la,
+                costoGrafoUnrounded: (tipoDisp === 'FULL_GRAPH' && esDerivadoRecetaOPack) ? nuevoCostoUnrounded : null,
+                esDerivado: tipoDisp === 'FULL_GRAPH' && esDerivadoRecetaOPack
+            });
             const cBaseKgNuevo = Number(resFormula.cBaseKg || 0);
 
             const estaBloqueadoUniversal = filaBloqueada
@@ -1587,35 +1735,90 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
                 if (filtroListas && !filtroListas.has(la.lista_id)) continue;
             }
 
-            // Auditoría global de Ganancia Real < pisoGananciaReal en listas B2B (no NODOS)
-            const ganActual = cBaseKgActual > 0 ? calcularGananciaRealB2B({
+            const evalActual = evaluarEstadoComercialFila({
+                disponible: la.disponible === true,
                 precioFinal: precioBdCmp,
-                cBaseKg: cBaseKgActual,
+                margenGanancia: la.margen_ganancia,
+                cBaseKgVivo: cBaseKgActual,
                 kilos,
                 insumosTotal: insTotal,
                 costoTiempo: la.costo_tiempo,
-                manoObraActiva: la.mano_obra_activa,
-                ivaPct: resFormula.ivaPct,
-                porcentajeIvaArticulo: art.porcentaje_iva
-            }) : null;
+                manoObraActiva: la.mano_obra_activa !== false,
+                ivaLista: la.iva,
+                modoIva: la.modo_iva,
+                porcentajeIvaArticulo: art.porcentaje_iva,
+                iibbPct: 4,
+                pisoGananciaReal,
+                exencionActiva: la.exencion_margen_activa === true,
+                exencionCostoRef: la.exencion_margen_costo_base_ref
+            });
             const cBaseKgProyectado = estaBloqueadoUniversal ? cBaseKgActual : cBaseKgNuevo;
-            const ganNueva = cBaseKgProyectado > 0 ? calcularGananciaRealB2B({
+            const evalNueva = evaluarEstadoComercialFila({
+                disponible: la.disponible === true,
                 precioFinal: precioProyectado,
-                cBaseKg: cBaseKgProyectado,
+                margenGanancia: la.margen_ganancia,
+                cBaseKgVivo: cBaseKgProyectado,
                 kilos,
                 insumosTotal: insTotal,
                 costoTiempo: la.costo_tiempo,
-                manoObraActiva: la.mano_obra_activa,
-                ivaPct: resFormula.ivaPct,
-                porcentajeIvaArticulo: art.porcentaje_iva
-            }) : null;
+                manoObraActiva: la.mano_obra_activa !== false,
+                ivaLista: la.iva,
+                modoIva: la.modo_iva,
+                porcentajeIvaArticulo: art.porcentaje_iva,
+                iibbPct: 4,
+                pisoGananciaReal,
+                exencionActiva: la.exencion_margen_activa === true,
+                exencionCostoRef: la.exencion_margen_costo_base_ref
+            });
+
+            if (la.disponible === true && evalActual.en_suspenso) {
+                const itemSusp = {
+                    lista_articulo_id: la.id,
+                    lista_id: la.lista_id,
+                    lista_nombre: listaMeta?.nombre || `Lista ${la.lista_id}`,
+                    canal_comercial: String(canalLista || 'MAYORISTA').toUpperCase(),
+                    es_nodos: esListaCanalNodos,
+                    disponible: true,
+                    articulo_numero: la.articulo_numero,
+                    descripcion_generada: descOficialArt,
+                    ldn: ldnSku,
+                    kilos_unidad: art.kilos_unidad,
+                    modo_calculo: String(la.modo_calculo || 'AUTOMATIC').toUpperCase(),
+                    margen_ganancia: round2(la.margen_ganancia),
+                    precio_actual: precioBdCmp,
+                    precio_nuevo: precioProyectado,
+                    costo_bulto_vivo: evalActual.costo_bulto_vivo,
+                    costo_tiempo: evalActual.c_tiempo,
+                    iva_venta_pct: evalActual.iva_venta_pct,
+                    ganancia_real_actual: evalActual.ganancia_real,
+                    ganancia_real_nueva: evalNueva.ganancia_real,
+                    motivo_suspenso: evalActual.motivo_suspenso,
+                    motivo_etiqueta: evalActual.motivo_etiqueta,
+                    exencion_caducada: Boolean(evalActual.exencion_caducada),
+                    tiene_receta: Boolean(origenIng.tiene_receta),
+                    origen_ingrediente_id: origenIng.ingrediente_id,
+                    origen_ingrediente_nombre: origenIng.ingrediente_nombre
+                };
+                alertasEnSuspenso.push(itemSusp);
+                if (esListaCanalNodos) {
+                    alertasNodosEnSuspenso.push(itemSusp);
+                }
+            }
+            if (esListaCanalNodos && la.disponible === true && (evalActual.en_suspenso || evalNueva.en_suspenso)) {
+                filasNodosSuspensoKeys.add(`${la.lista_id}::${skuKey}`);
+            }
+
+            // Auditoría global de Ganancia Real < pisoGananciaReal en listas B2B (no NODOS)
+            const ganActual = cBaseKgActual > 0 ? { ganancia_real: evalActual.ganancia_real } : null;
+            const ganNueva = cBaseKgProyectado > 0 ? { ganancia_real: evalNueva.ganancia_real } : null;
 
             if (!esListaCanalNodos && (precioBdCmp > 0 || precioProyectado > 0) && cBaseKgProyectado > 0) {
                 const ganMinRow = Math.min(
-                    ganActual ? ganActual.ganancia_real : Infinity,
-                    ganNueva ? ganNueva.ganancia_real : Infinity
+                    ganActual && ganActual.ganancia_real !== null ? ganActual.ganancia_real : Infinity,
+                    ganNueva && ganNueva.ganancia_real !== null ? ganNueva.ganancia_real : Infinity
                 );
-                if (ganMinRow < pisoGananciaReal) {
+                const ocultoPorSuspensoOExencion = (la.disponible === true && evalActual.en_suspenso) || evalActual.exencion_vigente;
+                if (ganMinRow < pisoGananciaReal && !ocultoPorSuspensoOExencion) {
                     alertasGananciaBaja.push({
                         lista_articulo_id: la.id,
                         lista_id: la.lista_id,
@@ -1763,6 +1966,11 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             const nuevoBaseNeto = round2(materiaYEnvase + gananciaLamda + cat.costo_mano_obra_aplicado);
             const nuevoBaseFinal = Math.round(nuevoBaseNeto * (1 + (cat.iva_pct / 100)));
 
+            const usaCatalogoPrincipalSuspenso = filasNodosSuspensoKeys.has(`${defaultNodosListId}::${skuKey}`);
+            if (usaCatalogoPrincipalSuspenso) {
+                continue;
+            }
+
             const cambioCat = Math.abs(nuevoBaseFinal - cat.precio_base_nodo_final) > 0.009
                 || Math.abs(nuevoCostoPuro - cat.costo_puro_total) > 0.009;
 
@@ -1791,6 +1999,10 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
 
             const ofertas = snapshot.ofertasPorCatalogoId.get(cat.id) || [];
             for (const ofe of ofertas) {
+                const listaEfectivaOfe = ofe.lista_precio_bunker_id ? Number(ofe.lista_precio_bunker_id) : Number(defaultNodosListId);
+                if (filasNodosSuspensoKeys.has(`${listaEfectivaOfe}::${skuKey}`)) {
+                    continue;
+                }
                 const usaListaDiferenciadaNodo = Boolean(
                     ofe.lista_precio_bunker_id && Number(ofe.lista_precio_bunker_id) !== Number(defaultNodosListId)
                 );
@@ -2163,6 +2375,11 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         return String(a.articulo_numero || '').localeCompare(String(b.articulo_numero || ''));
     });
 
+    alertasEnSuspenso.sort((a, b) => {
+        if (a.es_nodos !== b.es_nodos) return a.es_nodos ? -1 : 1;
+        return String(a.articulo_numero || '').localeCompare(String(b.articulo_numero || ''));
+    });
+
     const resultadoSim = {
         ok: true,
         requiere_seleccion_calidad: false,
@@ -2182,6 +2399,8 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         recetas_huerfanas_omitidas: snapshot.recetasHuerfanas.length,
         alertas_costo_cero: alertasCostoCeroFinal,
         alertas_ganancia_baja: alertasGananciaBaja,
+        alertas_en_suspenso: alertasEnSuspenso,
+        alertas_nodos_en_suspenso: alertasNodosEnSuspenso,
         alertas_mano_obra: alertasManoObra,
         inconsistencias_estructurales: inconsistenciasEstructurales,
         cambios: {
@@ -2201,6 +2420,8 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             ofertas_nodos_modificadas: ofeNodosFinal.length,
             alertas_costo_cero: alertasCostoCeroFinal.length,
             alertas_ganancia_baja: alertasGananciaBaja.length,
+            alertas_en_suspenso: alertasEnSuspenso.length,
+            alertas_nodos_en_suspenso: alertasNodosEnSuspenso.length,
             alertas_mano_obra: alertasManoObra.length,
             inconsistencias_estructurales: inconsistenciasEstructurales.length
         }
@@ -2208,7 +2429,10 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
     if (opts._incluirMetaSnapshot === true) {
         resultadoSim._metaSnapshot = {
             indiceLdn: snapshot.indiceLdn,
-            indiceBusquedaSku: snapshot.indiceBusquedaSku
+            indiceBusquedaSku: snapshot.indiceBusquedaSku,
+            exencionesMargenActivasCount: Array.from(snapshot.listaArticulosById.values()).filter(
+                r => r.disponible === true && r.exencion_margen_activa === true
+            ).length
         };
     }
     return resultadoSim;
@@ -2461,6 +2685,17 @@ async function aplicarCascada(runner, disparadorOSimulacion = {}, opciones = {})
             );
         }
 
+        // Reevaluar En Suspenso y caducidad automática de exenciones conscientes sobre las filas impactadas
+        const skusTocadosSuspenso = Array.from(new Set([
+            ...artCambios.map(x => String(x.articulo_id || '').trim()),
+            ...laCambios.map(x => String(x.articulo_numero || '').trim())
+        ].filter(Boolean)));
+        if (ingCambios.length > 0 || artCambios.length > 0 || laCambios.length > 0) {
+            await recalcularYPersistirSuspensoBunker(client, {
+                skus: ingCambios.length > 0 ? null : skusTocadosSuspenso
+            });
+        }
+
         if (ownClient) await client.query('COMMIT');
     } catch (err) {
         if (ownClient) await client.query('ROLLBACK').catch(() => {});
@@ -2510,6 +2745,8 @@ async function auditarParidadPadron(runner = defaultPool, opciones = {}) {
         recetas_huerfanas_omitidas: sim.recetas_huerfanas_omitidas,
         alertas_costo_cero: sim.alertas_costo_cero,
         alertas_ganancia_baja: sim.alertas_ganancia_baja || [],
+        alertas_en_suspenso: sim.alertas_en_suspenso || [],
+        alertas_nodos_en_suspenso: sim.alertas_nodos_en_suspenso || [],
         alertas_mano_obra: sim.alertas_mano_obra || [],
         inconsistencias_estructurales: sim.inconsistencias_estructurales || [],
         divergencias: sim.cambios,
@@ -2582,6 +2819,8 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
 
     const alertasCero = auditoria.alertas_costo_cero || [];
     const alertasGananciaBaja = auditoria.alertas_ganancia_baja || [];
+    const alertasEnSuspenso = auditoria.alertas_en_suspenso || [];
+    const alertasNodosEnSuspenso = auditoria.alertas_nodos_en_suspenso || [];
     const alertasManoObra = auditoria.alertas_mano_obra || [];
     const inconsistencias = auditoria.inconsistencias_estructurales || [];
 
@@ -2600,6 +2839,9 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
         alertas_costo_cero_totales: alertasCero.length,
         alertas_ganancia_baja_activas: alertasGananciaBaja.filter(a => a.disponible).length,
         alertas_ganancia_baja_apagadas: alertasGananciaBaja.filter(a => !a.disponible).length,
+        en_suspenso_activas: alertasEnSuspenso.length,
+        en_suspenso_nodos_activas: alertasNodosEnSuspenso.length,
+        exenciones_margen_activas: Number(metaSnap.exencionesMargenActivasCount || 0),
         alertas_mano_obra_activas: alertasManoObra.length,
         inconsistencias_activas: inconsistencias.filter(i => i.severidad === 'PRIMARIA_ACTIVA').length,
         inconsistencias_apagadas: inconsistencias.filter(i => i.severidad !== 'PRIMARIA_ACTIVA').length
@@ -2660,6 +2902,8 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
         resumen_por_ldn: conteoPorLdn,
         alertas_costo_cero: alertasCero,
         alertas_ganancia_baja: alertasGananciaBaja,
+        alertas_en_suspenso: alertasEnSuspenso,
+        alertas_nodos_en_suspenso: alertasNodosEnSuspenso,
         alertas_mano_obra: alertasManoObra,
         inconsistencias_estructurales: inconsistencias,
         recetas_huerfanas_omitidas: auditoria.recetas_huerfanas_omitidas,
@@ -2672,6 +2916,7 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
 module.exports = {
     GANANCIA_REAL_MINIMA_DEFAULT,
     cargarSnapshotGrafo,
+    calcularCostosVivosCatalogo,
     clasificarLdnArticulo,
     resolverSubgrafoImpactado,
     simularCascada,

@@ -742,8 +742,10 @@ exports.exportarPDFListado = async (req, res) => {
                 articulo_numero: art.articulo_id,
                 descripcion: art.descripcion_generada || art.descripcion,
                 kilos_unidad: art.kilos_unidad,
-                precio_final: mFocused.precio_final,
+                precio_final: mFocused.en_suspenso === true ? 0 : mFocused.precio_final,
                 iva: mFocused.iva,
+                en_suspenso: mFocused.en_suspenso === true,
+                motivo_suspenso: mFocused.motivo_suspenso || null,
                 propiedades_dinamicas: art.propiedades_dinamicas,
                 rubro: art.rubro,
                 sub_rubro: art.sub_rubro
@@ -1073,13 +1075,14 @@ exports.exportarPDFListado = async (req, res) => {
                     }
 
                     const pFinal = parseFloat(art.precio_final || 0);
+                    const esSuspensoArt = art.en_suspenso === true || !(pFinal > 0);
                     const ivaVal = parseFloat(art.iva || 21.00);
                     const factorKilos = parseFloat(art.kilos_unidad || 0);
                     
-                    const precioBultoNeto = pFinal / (1 + (ivaVal / 100));
-                    const precioKiloNeto = factorKilos > 0 ? (precioBultoNeto / factorKilos) : precioBultoNeto;
-                    const precioBultoFinal = pFinal;
-                    const precioKiloFinal = factorKilos > 0 ? (pFinal / factorKilos) : pFinal;
+                    const precioBultoNeto = esSuspensoArt ? 0 : (pFinal / (1 + (ivaVal / 100)));
+                    const precioKiloNeto = esSuspensoArt ? 0 : (factorKilos > 0 ? (precioBultoNeto / factorKilos) : precioBultoNeto);
+                    const precioBultoFinal = esSuspensoArt ? 0 : pFinal;
+                    const precioKiloFinal = esSuspensoArt ? 0 : (factorKilos > 0 ? (pFinal / factorKilos) : pFinal);
 
                     let presentacionText = '';
                     if (art.propiedades_dinamicas && art.propiedades_dinamicas.presentacion) {
@@ -1090,15 +1093,16 @@ exports.exportarPDFListado = async (req, res) => {
                         presentacionText = `Bulto x ${factorKilos.toFixed(2)} kg`;
                     }
 
+                    const textoCotiz = 'Solicitar cotización';
                     const rowData = [];
                     activeKeys.forEach(key => {
                         if (key === 'codigo') rowData.push(art.articulo_numero);
                         else if (key === 'descripcion') rowData.push(art.descripcion);
                         else if (key === 'presentacion') rowData.push(presentacionText);
-                        else if (key === 'kilo') rowData.push(formatter.format(precioKiloNeto));
-                        else if (key === 'bulto') rowData.push(formatter.format(precioBultoNeto));
-                        else if (key === 'final_kilo') rowData.push(formatter.format(precioKiloFinal));
-                        else if (key === 'final_bulto') rowData.push(formatter.format(precioBultoFinal));
+                        else if (key === 'kilo') rowData.push(esSuspensoArt ? textoCotiz : formatter.format(precioKiloNeto));
+                        else if (key === 'bulto') rowData.push(esSuspensoArt ? textoCotiz : formatter.format(precioBultoNeto));
+                        else if (key === 'final_kilo') rowData.push(esSuspensoArt ? textoCotiz : formatter.format(precioKiloFinal));
+                        else if (key === 'final_bulto') rowData.push(esSuspensoArt ? textoCotiz : formatter.format(precioBultoFinal));
                     });
 
                     let maxHeight = 0;
@@ -1882,26 +1886,35 @@ exports.generarPDFCotizacionBuffer = async (params = {}, db = null) => {
                 .trim();
         };
 
-        // Garantía determinista de precios por artículo: ningún artículo puede salir en $ 0,00 si existe en la lista asignada
+        // Garantía determinista de precios por artículo: ningún artículo válido puede salir en $ 0,00 si existe en la lista asignada,
+        // PERO los artículos En Suspenso / requiere_cotizacion JAMÁS deben rellenarse con precios rotos ni mostrar ofertas.
         const targetListaIdFallback = parseInt(lista_id || listaId || 1, 10) || 1;
         const requiereLookupDb = articulos.some(a => {
+            if (a.en_suspenso === true || a.requiere_cotizacion === true) return false;
             const pB = parseFloat(a.precio_bulto_final || a.precio_nuevo_vigente || a.precio_nuevo_bulto || (a.precios && (a.precios[targetListaIdFallback] || a.precios[String(targetListaIdFallback)])) || 0);
             return !(pB > 0);
-        });
+        }) || (Boolean(db) && articulos.length > 0);
 
         let mapaPreciosDbFallback = new Map();
+        const setSuspensoDb = new Set();
         if (requiereLookupDb && db) {
             try {
                 const todosLosArticulosDb = await BunkerService.obtenerTodosLosArticulos(db, {});
                 for (const artDb of (todosLosArticulosDb || [])) {
                     const mFocused = (artDb.margenes || []).find(m => Number(m.lista_id) === Number(targetListaIdFallback) && m.disponible !== false);
-                    const pFinalDb = mFocused ? parseFloat(mFocused.precio_final || 0) : 0;
+                    if (mFocused && mFocused.en_suspenso === true) {
+                        if (artDb.articulo_id) setSuspensoDb.add(String(artDb.articulo_id).trim().toLowerCase());
+                        if (artDb.id) setSuspensoDb.add(String(artDb.id).trim().toLowerCase());
+                        continue;
+                    }
+                    const pFinalDb = (mFocused && mFocused.en_suspenso !== true) ? parseFloat(mFocused.precio_final || 0) : 0;
                     if (pFinalDb > 0) {
                         const infoDb = {
                             precio_final: pFinalDb,
                             iva: parseFloat((mFocused && mFocused.iva) || 21),
                             kilos_unidad: parseFloat(artDb.kilos_unidad || 1) || 1,
-                            nombre: artDb.descripcion_generada || artDb.descripcion || ''
+                            nombre: artDb.descripcion_generada || artDb.descripcion || '',
+                            en_suspenso: false
                         };
                         if (artDb.articulo_id) {
                             mapaPreciosDbFallback.set(String(artDb.articulo_id).trim().toLowerCase(), infoDb);
@@ -1918,10 +1931,13 @@ exports.generarPDFCotizacionBuffer = async (params = {}, db = null) => {
 
         articulos = articulos.map(a => {
             const skuKey = String(a.codigo || a.articulo_id || a.codigo_unico || a.articulo_numero || a.id || '').trim().toLowerCase();
-            const dbInfo = skuKey ? mapaPreciosDbFallback.get(skuKey) : null;
+            const esSuspensoItem = a.en_suspenso === true
+                || a.requiere_cotizacion === true
+                || (skuKey && setSuspensoDb.has(skuKey));
+            const dbInfo = (!esSuspensoItem && skuKey) ? mapaPreciosDbFallback.get(skuKey) : null;
             const factorKg = parseFloat(a.kilos_unidad || a.peso_bulto || (dbInfo && dbInfo.kilos_unidad) || 1) || 1;
 
-            let pBulto = parseFloat(
+            let pBulto = esSuspensoItem ? 0 : parseFloat(
                 a.precio_bulto_final
                 || a.precio_nuevo_vigente
                 || a.precio_nuevo_bulto
@@ -1929,25 +1945,29 @@ exports.generarPDFCotizacionBuffer = async (params = {}, db = null) => {
                 || (dbInfo ? dbInfo.precio_final : 0)
                 || 0
             );
-            let pKilo = parseFloat(
+            let pKilo = esSuspensoItem ? 0 : parseFloat(
                 a.precio_kilo_final
                 || a.precio_nuevo_kilo
                 || (factorKg > 0 && pBulto > 0 ? (pBulto / factorKg) : pBulto)
                 || 0
             );
-            if (!(pBulto > 0) && pKilo > 0) {
+            if (!esSuspensoItem && !(pBulto > 0) && pKilo > 0) {
                 pBulto = pKilo * factorKg;
             }
+            const flagSuspFinal = esSuspensoItem || (!(pBulto > 0) && !(pKilo > 0) && (a.en_suspenso === true || a.requiere_cotizacion === true));
             return {
                 ...a,
                 articulo_id: a.codigo || a.articulo_id || a.codigo_unico || a.articulo_numero || a.id,
                 nomenclatura: limpiarTextoWinAnsi(a.nomenclatura || a.nombre_visible || a.descripcion_generada || a.nombre || a.descripcion || (dbInfo && dbInfo.nombre) || ''),
                 kilos_unidad: factorKg,
                 iva: parseFloat(a.iva || (dbInfo ? dbInfo.iva : 21) || 21),
-                precio_bulto_final: pBulto,
-                precio_kilo_final: pKilo
+                en_suspenso: flagSuspFinal,
+                requiere_cotizacion: flagSuspFinal,
+                oferta_activa: flagSuspFinal ? null : a.oferta_activa,
+                precio_bulto_final: flagSuspFinal ? 0 : pBulto,
+                precio_kilo_final: flagSuspFinal ? 0 : pKilo
             };
-        }).filter(a => a.precio_bulto_final > 0 || a.precio_kilo_final > 0);
+        }).filter(a => a.en_suspenso === true || a.requiere_cotizacion === true || a.precio_bulto_final > 0 || a.precio_kilo_final > 0);
 
         if (articulos.length === 0) {
             const err = new Error('Ninguno de los artículos seleccionados posee un precio mayor a $0 en la lista asignada.');
@@ -2091,16 +2111,17 @@ exports.generarPDFCotizacionBuffer = async (params = {}, db = null) => {
         };
 
         const dibujarFilaArticulo = (art, index) => {
+            const esCotizar = art.en_suspenso === true || art.requiere_cotizacion === true || (!(parseFloat(art.precio_bulto_final || 0) > 0) && !(parseFloat(art.precio_kilo_final || 0) > 0));
             const tieneComposicion = (mostrar_composicion_mixes === true || mostrar_composicion_mixes === 'true') && art.composicion && String(art.composicion).trim() !== '' && !art.es_hijo;
-            const tieneOferta = (destacar_ofertas !== false && destacar_ofertas !== 'false') && art.oferta_activa;
+            const tieneOferta = !esCotizar && (destacar_ofertas !== false && destacar_ofertas !== 'false') && art.oferta_activa;
 
             const factorKg = parseFloat(art.kilos_unidad || 1);
             const ivaPct = parseFloat(art.iva || 21);
             const ivaCoeff = 1 + (ivaPct / 100);
 
             // Calcular según modo_iva
-            let pBultoVal = parseFloat(art.precio_bulto_final || 0);
-            let pKiloVal = parseFloat(art.precio_kilo_final || 0);
+            let pBultoVal = esCotizar ? 0 : parseFloat(art.precio_bulto_final || 0);
+            let pKiloVal = esCotizar ? 0 : parseFloat(art.precio_kilo_final || 0);
 
             if (tieneOferta) {
                 const promoPct = parseFloat(art.oferta_activa.descuento_porcentaje || 5);
@@ -2188,11 +2209,21 @@ exports.generarPDFCotizacionBuffer = async (params = {}, db = null) => {
                         cellText = `${ivaFormatted}%`;
                         doc.fontSize(8.5).font('Helvetica').fillColor('#64748b');
                     } else if (col.key === 'precio_kilo') {
-                        cellText = art.es_hijo ? '—' : formatMoney(pKiloVal);
-                        doc.fontSize(8.5).font(art.es_hijo ? 'Helvetica' : 'Helvetica-Bold').fillColor(art.es_hijo ? '#94a3b8' : (tieneOferta ? '#dc2626' : '#1e293b'));
+                        if (esCotizar) {
+                            cellText = art.es_hijo ? '—' : 'Solicitar cotización';
+                            doc.fontSize(7.8).font('Helvetica-Oblique').fillColor('#b45309');
+                        } else {
+                            cellText = art.es_hijo ? '—' : formatMoney(pKiloVal);
+                            doc.fontSize(8.5).font(art.es_hijo ? 'Helvetica' : 'Helvetica-Bold').fillColor(art.es_hijo ? '#94a3b8' : (tieneOferta ? '#dc2626' : '#1e293b'));
+                        }
                     } else if (col.key === 'precio_bulto') {
-                        cellText = (art.es_hijo ? '(P. Ud.) ' : '') + formatMoney(pBultoVal);
-                        doc.fontSize(8.5).font('Helvetica-Bold').fillColor(art.es_hijo ? '#7e22ce' : (tieneOferta ? '#dc2626' : '#15803d'));
+                        if (esCotizar) {
+                            cellText = 'Solicitar cotización';
+                            doc.fontSize(7.8).font('Helvetica-Oblique').fillColor('#b45309');
+                        } else {
+                            cellText = (art.es_hijo ? '(P. Ud.) ' : '') + formatMoney(pBultoVal);
+                            doc.fontSize(8.5).font('Helvetica-Bold').fillColor(art.es_hijo ? '#7e22ce' : (tieneOferta ? '#dc2626' : '#15803d'));
+                        }
                     }
 
                     doc.text(cellText, xAcc + 4, cellY, { width: col.width - 8, align: col.align, ellipsis: true });
@@ -2686,6 +2717,30 @@ exports.guardarPreferenciasUI = async (req, res) => {
     } catch (error) {
         console.error('❌ [BUNKER] Error guardando preferencias UI:', error);
         res.status(500).json({ success: false, error: error.message });
+    }
+};
+
+exports.aplicarExencionMargen = async (req, res) => {
+    try {
+        const db = req.db || require('../config/database').pool;
+        const { aplicarExencionMargenFila } = require('../../shared/estadoComercialHelper');
+        const { listaId, sku } = req.params;
+        const { activa = true, motivo = '', usuario } = req.body || {};
+        const usuarioFinal = usuario || (req.user ? (req.user.username || req.user.nombre) : 'OPERADOR');
+        const resultado = await aplicarExencionMargenFila(db, {
+            listaId,
+            articuloNumero: decodeURIComponent(String(sku || '')),
+            activa: activa === true || activa === 'true',
+            motivo,
+            usuario: usuarioFinal
+        });
+        try {
+            triggerB2BSync('precios', `bunker:exencion-margen:${listaId}:${sku}`);
+        } catch (_) {}
+        return res.json(resultado);
+    } catch (error) {
+        console.error('❌ [BUNKER] Error en aplicarExencionMargen:', error);
+        return res.status(error.statusCode || 500).json({ success: false, ok: false, error: error.message });
     }
 };
 

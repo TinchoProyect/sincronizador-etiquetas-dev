@@ -1398,16 +1398,18 @@ function mostrarSugerenciasArticulo(input, articulos) {
            data-stock="${sd}"
            data-stock-fisico="${sf}"
            data-stock-reservado="${sr}"
-           data-precio-venta="${articulo.precio_venta != null ? articulo.precio_venta : ''}"
-           data-precio-final="${articulo.precio_final != null ? articulo.precio_final : ''}"
+           data-precio-venta="${articulo.en_suspenso === true ? 0 : (articulo.precio_venta != null ? articulo.precio_venta : '')}"
+           data-precio-final="${articulo.en_suspenso === true ? 0 : (articulo.precio_final != null ? articulo.precio_final : '')}"
            data-iva="${articulo.iva != null ? articulo.iva : ''}"
-           ${dataOfertaAttr}
+           data-en-suspenso="${articulo.en_suspenso === true ? 'true' : 'false'}"
+           data-motivo-suspenso="${articulo.motivo_suspenso || ''}"
+           ${articulo.en_suspenso === true ? '' : dataOfertaAttr}
            onclick="seleccionarArticuloPorClick(this, event)">
-        <div class="articulo-description">${label} ${badgePromo}</div>
+        <div class="articulo-description">${label} ${articulo.en_suspenso === true ? '<span class="badge-suspenso-sugerencia" style="background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;padding:2px 7px;border-radius:8px;font-weight:700;font-size:0.72rem;margin-left:6px;">⚠️ En Suspenso — Regularizar margen o cargar precio manual</span>' : badgePromo}</div>
         <div class="articulo-details">
           <span class="articulo-numero">[${articulo.articulo_numero || ''}]</span>
           <span class="articulo-stock ${stockClass}" title="Físico: ${sf} | Reservado en pedidos: ${sr} | Disponible: ${sd}">${stockLabel}</span>
-          ${infoPrecioPromo}
+          ${articulo.en_suspenso === true ? '' : infoPrecioPromo}
           ${etiquetas}
         </div>
       </div>
@@ -1574,6 +1576,33 @@ function seleccionarArticulo(input, element) {
   }
 
   if (detalleId != null) calcularPrecio(detalleId);
+
+  if (element.dataset.enSuspenso === 'true') {
+    if (valor1Input) {
+      setNumeric(valor1Input, 0, 2, 0);
+      setTimeout(() => { valor1Input.focus(); valor1Input.select?.(); }, 40);
+    }
+    if (row) {
+      row.dataset.enSuspenso = 'true';
+      row.dataset.motivoSuspenso = element.dataset.motivoSuspenso || '';
+    }
+    if (detalleId != null) calcularPrecio(detalleId);
+    if (window.Swal && typeof window.Swal.fire === 'function') {
+      window.Swal.fire({
+        toast: true,
+        position: 'top-end',
+        icon: 'warning',
+        title: 'Artículo En Suspenso: cargá un precio manual o regularizá su margen en Búnker/Pizarra.',
+        showConfirmButton: false,
+        timer: 4200
+      });
+    }
+    return;
+  }
+  if (row) {
+    delete row.dataset.enSuspenso;
+    delete row.dataset.motivoSuspenso;
+  }
 
   // --- pedir precios ---
   const clienteId = getClienteIdActivo() || '0';

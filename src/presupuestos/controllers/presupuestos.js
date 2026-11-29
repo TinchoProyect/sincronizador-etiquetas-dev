@@ -1388,7 +1388,7 @@ const obtenerSugerenciasArticulos = async (req, res) => {
             params.push(listaBunkerId);
             const pListaBunkerId = p;
 
-            whereClause += (whereClause ? ' AND ' : 'WHERE ') + `bla.lista_id = $${pListaBunkerId} AND COALESCE(bla.disponible, false) = true AND COALESCE(bla.precio_final, 0) > 0`;
+            whereClause += (whereClause ? ' AND ' : 'WHERE ') + `bla.lista_id = $${pListaBunkerId} AND COALESCE(bla.disponible, false) = true AND (COALESCE(bla.precio_final, 0) > 0 OR COALESCE(bla.en_suspenso, false) = true)`;
 
             sql = `
       ${cteReservas},
@@ -1405,8 +1405,10 @@ const obtenerSugerenciasArticulos = async (req, res) => {
           COALESCE(src1.es_pack, src2.es_pack, ba.es_pack, false) AS es_pack,
           COALESCE(src1.pack_unidades, src2.pack_unidades, ba.pack_unidades, 1) AS pack_unidades,
           COALESCE(src1.pack_hijo_codigo, src2.pack_hijo_codigo, ba.pack_hijo_codigo) AS pack_hijo_codigo,
-          COALESCE(bla.precio_final / (1 + COALESCE(bla.iva, ba.porcentaje_iva, 21) / 100.0), 0) AS precio_venta,
-          COALESCE(bla.precio_final, 0) AS precio_final,
+          COALESCE(bla.en_suspenso, false) AS en_suspenso,
+          bla.motivo_suspenso AS motivo_suspenso,
+          CASE WHEN COALESCE(bla.en_suspenso, false) = true THEN 0 ELSE COALESCE(bla.precio_final / (1 + COALESCE(bla.iva, ba.porcentaje_iva, 21) / 100.0), 0) END AS precio_venta,
+          CASE WHEN COALESCE(bla.en_suspenso, false) = true THEN 0 ELSE COALESCE(bla.precio_final, 0) END AS precio_final,
           COALESCE(bla.iva, ba.porcentaje_iva, 21) AS iva,
           COALESCE(ba.kilos_unidad, src1.kilos_unidad, src2.kilos_unidad, 1.0) AS kilos_unidad,
           ba.familia_id,
@@ -1450,6 +1452,7 @@ const obtenerSugerenciasArticulos = async (req, res) => {
           ELSE
             GREATEST(0, raw_stock_base - (raw_res_art + raw_res_padres))
           END AS stock_disponible,
+          en_suspenso, motivo_suspenso,
           precio_venta, precio_final, iva, kilos_unidad,
           es_pack, pack_unidades, pack_hijo_codigo,
           familia_id, rubro, sub_rubro, familia_nombre, familia_abreviatura, articulo_principal_abreviatura, propiedades_dinamicas, descripcion_legacy
@@ -1672,15 +1675,16 @@ const obtenerSugerenciasArticulos = async (req, res) => {
                 }
             }
 
+            const esEnSuspenso = a.en_suspenso === true || a.en_suspenso === 't' || a.en_suspenso === 'true';
             const ivaPct = parseFloat(a.iva || 21);
             const kilos = parseFloat(a.kilos_unidad || 1.0) || 1.0;
-            const precioVentaNeto = parseFloat(a.precio_venta || 0);
-            const precioBrutoFinal = a.precio_final ? parseFloat(a.precio_final) : (precioVentaNeto * (1 + ivaPct / 100));
-            const precioKiloBruto = kilos > 0 ? (precioBrutoFinal / kilos) : precioBrutoFinal;
-            const precioKiloNeto = kilos > 0 ? (precioVentaNeto / kilos) : precioVentaNeto;
+            const precioVentaNeto = esEnSuspenso ? 0 : parseFloat(a.precio_venta || 0);
+            const precioBrutoFinal = esEnSuspenso ? 0 : (a.precio_final ? parseFloat(a.precio_final) : (precioVentaNeto * (1 + ivaPct / 100)));
+            const precioKiloBruto = esEnSuspenso ? 0 : (kilos > 0 ? (precioBrutoFinal / kilos) : precioBrutoFinal);
+            const precioKiloNeto = esEnSuspenso ? 0 : (kilos > 0 ? (precioVentaNeto / kilos) : precioVentaNeto);
 
             const artNum = String(a.articulo_numero || '').trim();
-            const ofertaActiva = mapaOfertas[artNum] || null;
+            const ofertaActiva = (!esEnSuspenso && mapaOfertas[artNum]) ? mapaOfertas[artNum] : null;
             let precioOfertaNeto = null;
             let precioOfertaFinal = null;
             let precioKiloOfertaFinal = null;
@@ -1712,6 +1716,9 @@ const obtenerSugerenciasArticulos = async (req, res) => {
                 numero: a.codigo_barras,
                 descripcion: a.descripcion,
                 producto_descripcion: a.descripcion,
+                en_suspenso: esEnSuspenso,
+                motivo_suspenso: esEnSuspenso ? (a.motivo_suspenso || 'EN_SUSPENSO') : null,
+                requiere_cotizacion: esEnSuspenso,
                 precio_venta: precioVentaNeto,
                 precio_neto: precioVentaNeto,
                 precio_final: precioBrutoFinal,
@@ -1869,11 +1876,12 @@ const obtenerPrecioArticuloCliente = async (req, res) => {
         const gananciaReal = listaFinanciera ? Number(listaFinanciera.ganancia_real) || 0 : 0;
 
         if (usarPreciosBunker && listaFinanciera) {
+            const enSuspenso = listaFinanciera.en_suspenso === true;
             const ivaRate = Number(listaFinanciera.iva) || 21;
-            const finalPrice = Number(listaFinanciera.precio_final) || 0;
-            const netPrice = finalPrice / (1 + ivaRate / 100);
+            const finalPrice = enSuspenso ? 0 : (Number(listaFinanciera.precio_final) || 0);
+            const netPrice = enSuspenso ? 0 : (finalPrice / (1 + ivaRate / 100));
 
-            console.log(`✅ [PRESUPUESTOS] Precio Búnker real: Final ${finalPrice}, IVA ${ivaRate}, Neto ${netPrice}, CostoOp ${costoOp}, Ganancia ${gananciaReal}`);
+            console.log(`✅ [PRESUPUESTOS] Precio Búnker real: Final ${finalPrice}, IVA ${ivaRate}, Neto ${netPrice}, CostoOp ${costoOp}, Ganancia ${gananciaReal}${enSuspenso ? ' [EN SUSPENSO]' : ''}`);
             return res.json({
                 success: true,
                 data: {
@@ -1884,7 +1892,10 @@ const obtenerPrecioArticuloCliente = async (req, res) => {
                     costo_bulto: costoBulto,
                     costo_tiempo: costoTiempo,
                     lista_precios: 'Búnker',
-                    descripcion_resuelta: descResueltaBunker || descripcion
+                    descripcion_resuelta: descResueltaBunker || descripcion,
+                    en_suspenso: enSuspenso,
+                    requiere_cotizacion: enSuspenso,
+                    motivo_suspenso: listaFinanciera.motivo_suspenso || null
                 },
                 timestamp: new Date().toISOString()
             });

@@ -997,6 +997,36 @@
         const usarPreciosBunker = document.getElementById('usar_precios_bunker')?.checked || false;
         const clienteId = (typeof getClienteIdActivo === 'function' ? getClienteIdActivo() : (window.__clienteBunkerMeta?.id_cliente || document.getElementById('id_cliente')?.value || '0')) || '0';
 
+        if (element.dataset.enSuspenso === 'true') {
+            if (valor1Input) {
+                setNumeric(valor1Input, 0, 2, 0);
+                setTimeout(() => { valor1Input.focus(); valor1Input.select?.(); }, 40);
+            }
+            if (row) {
+                row.dataset.enSuspenso = 'true';
+                row.dataset.motivoSuspenso = element.dataset.motivoSuspenso || '';
+            }
+            if (detalleId != null && window.Detalles && window.Detalles.calcularPrecio) {
+                window.Detalles.calcularPrecio(detalleId);
+            }
+            if (typeof recalcTotales === 'function') recalcTotales();
+            if (window.Swal && typeof window.Swal.fire === 'function') {
+                window.Swal.fire({
+                    toast: true,
+                    position: 'top-end',
+                    icon: 'warning',
+                    title: 'Artículo En Suspenso: cargá un precio manual o regularizá su margen en Búnker/Pizarra.',
+                    showConfirmButton: false,
+                    timer: 4200
+                });
+            }
+            return;
+        }
+        if (row) {
+            delete row.dataset.enSuspenso;
+            delete row.dataset.motivoSuspenso;
+        }
+
         const fetchPrecios = async (params) => {
             const url = `/api/presupuestos/precios?${params.toString()}`;
             console.log('[PRESUPUESTOS-EDIT] GET precios ->', url);
@@ -1166,6 +1196,34 @@
 
         console.log('Ã¢ÂœÂ… [PRESUPUESTOS-EDIT] ArtÄ‚Â­culo seleccionado y datos actualizados (legacy)');
 
+        if (articulo.en_suspenso === true) {
+            if (valorInput) {
+                setNumeric(valorInput, 0, 2, 0);
+                setTimeout(() => { valorInput.focus(); valorInput.select?.(); }, 40);
+            }
+            row.dataset.enSuspenso = 'true';
+            row.dataset.motivoSuspenso = articulo.motivo_suspenso || '';
+            if (window.Detalles && window.Detalles.calcularPrecio) {
+                window.Detalles.calcularPrecio(detalleIndex);
+            }
+            if (window.Detalles && window.Detalles.recalcTotales) {
+                window.Detalles.recalcTotales();
+            }
+            if (window.Swal && typeof window.Swal.fire === 'function') {
+                window.Swal.fire({
+                    toast: true,
+                    position: 'top-end',
+                    icon: 'warning',
+                    title: 'Artículo En Suspenso: cargá un precio manual o regularizá su margen en Búnker/Pizarra.',
+                    showConfirmButton: false,
+                    timer: 4200
+                });
+            }
+            return;
+        }
+        delete row.dataset.enSuspenso;
+        delete row.dataset.motivoSuspenso;
+
         // Recalcular precio para esta fila
         if (window.Detalles && window.Detalles.calcularPrecio) {
             window.Detalles.calcularPrecio(detalleIndex);
@@ -1332,10 +1390,12 @@
 
         const articulo = {
             descripcion: articuloData.descripcion || '',
-            precio: parseFloat(articuloData.precio) || 0,
+            precio: articuloData.enSuspenso === 'true' ? 0 : (parseFloat(articuloData.precio) || 0),
             iva: parseFloat(articuloData.iva) || 0,
             codigo_barras: articuloData.codigo_barras || '',
-            articulo_numero: articuloData.articulo_numero || ''
+            articulo_numero: articuloData.articulo_numero || '',
+            en_suspenso: articuloData.enSuspenso === 'true',
+            motivo_suspenso: articuloData.motivoSuspenso || ''
         };
 
         // Obtener el ID de detalle desde el botÄ‚Å‚n mÄ‚Ä„s cercano

@@ -1691,7 +1691,13 @@ function renderizarGrid(articulos) {
                 precioKiloHtml = `<span style="font-weight: 700; color: #0284c7; font-size: 1.0em;">${formatter.format(precioPorKilo)}</span><span style="font-size: 0.78em; color: #64748b;"> /kg</span>`;
             }
 
-            precioFinalDinamicoHtml = `<span style="font-weight:bold; color: #15803d; font-size: 1.1em;">${formatter.format(precioC_iva)}</span>`;
+            precioFinalDinamicoHtml = `<span style="font-weight:bold; color: ${mFocused?.en_suspenso ? '#b91c1c' : '#15803d'}; font-size: 1.1em;">${formatter.format(precioC_iva)}</span>`;
+            if (mFocused?.en_suspenso === true) {
+                const motivoSusp = mFocused.motivo_suspenso || 'Revisar rentabilidad';
+                precioFinalDinamicoHtml += ` <span style="display:inline-block; margin-left:4px; padding:1px 6px; border-radius:4px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.72rem; font-weight:800; cursor:help;" title="En Suspenso (${motivoSusp}): en PDFs externos y Portal B2B muestra Solicitar cotización.">⚠️ En Suspenso</span>`;
+            } else if (mFocused?.exencion_margen_activa === true) {
+                precioFinalDinamicoHtml += ` <span style="display:inline-block; margin-left:4px; padding:1px 6px; border-radius:4px; background:#eff6ff; border:1px solid #bfdbfe; color:#1d4ed8; font-size:0.72rem; font-weight:800; cursor:help;" title="Exención de margen vigente${mFocused.exencion_margen_motivo ? `: ${mFocused.exencion_margen_motivo}` : ''}">🛡️ Exención</span>`;
+            }
             if (isOutdated) {
                 precioFinalDinamicoHtml += ` <span style="cursor:help; font-size:1.15em; color:#d97706;" title="Alerta: Costo base o receta cambió. Margen implícito disminuido en esta lista. Click en Finanzas para recalibrar.">⚠️</span>`;
             }
@@ -1718,10 +1724,17 @@ function renderizarGrid(articulos) {
             
             art.margenes.forEach(m => {
                 const isSel = m.lista_id === listaSeleccionadaGlobal;
-                const rowStyle = isSel ? 'background-color: #fef08a;' : '';
+                const rowStyle = m.en_suspenso ? 'background-color: #fef2f2;' : (isSel ? 'background-color: #fef08a;' : '');
                 const fwStyle = isSel ? 'font-weight:bold;' : '';
                 const lBase = m.costo_base_sobrescrito !== null ? parseFloat(m.costo_base_sobrescrito) : parseFloat(m.costo_ingrediente_en_vivo || costo);
                 const lInsumos = parseFloat(m.costo_insumos_en_vivo || 0);
+                const badgeEstado = m.en_suspenso
+                    ? '<span style="color:#b91c1c; font-weight:bold;">⚠️ En Suspenso</span>'
+                    : (m.exencion_margen_activa
+                        ? '<span style="color:#1d4ed8; font-weight:bold;">🛡️ Exención</span>'
+                        : (m.costo_desactualizado
+                            ? '<span style="color:#d97706; font-weight:bold;">⚠️ Outdated</span>'
+                            : '<span style="color:#16a34a;">🟢 OK</span>'));
                 
                 expandedGridHtml += `
                     <tr style="${rowStyle}">
@@ -1730,8 +1743,8 @@ function renderizarGrid(articulos) {
                         <td style="${fwStyle}">${parseFloat(m.margen_porcentaje).toFixed(2)} %</td>
                         <td style="${fwStyle}">${formatter.format(lBase + lInsumos)}</td>
                         <td style="${fwStyle}">${formatter.format(parseFloat(m.costo_tiempo || 0))}</td>
-                        <td style="font-weight:bold; color: #15803d;">${formatter.format(parseFloat(m.precio_final))}</td>
-                        <td style="${fwStyle}">${m.costo_desactualizado ? '<span style="color:#d97706; font-weight:bold;">⚠️ Outdated</span>' : '<span style="color:#16a34a;">🟢 OK</span>'}</td>
+                        <td style="font-weight:bold; color: ${m.en_suspenso ? '#b91c1c' : '#15803d'};">${formatter.format(parseFloat(m.precio_final))}</td>
+                        <td style="${fwStyle}">${badgeEstado}</td>
                     </tr>
                 `;
             });
@@ -3618,6 +3631,9 @@ function selectTab(idx) {
 
     // Configurar estado del botón de Artículo Patrón
     actualizarUiBotonPatron();
+    if (typeof window.actualizarUiEstadoSuspensoModal === 'function') {
+        window.actualizarUiEstadoSuspensoModal();
+    }
     
     // Sincronizar visual de pines 📌
     window.actualizarUiPines();
@@ -3635,6 +3651,120 @@ function selectTab(idx) {
     // Recalcular & renderizar precios
     recalcularPreciosGestor();
 }
+
+window.actualizarUiEstadoSuspensoModal = function() {
+    const list = gp_listasFinancieras[gp_activeTabIdx];
+    const exCheckbox = document.getElementById('gp-exencion-operativa');
+    const anchorWrapper = exCheckbox ? exCheckbox.closest('div') : null;
+    if (!anchorWrapper) return;
+
+    let box = document.getElementById('gp-estado-suspenso-box');
+    if (!box) {
+        box = document.createElement('div');
+        box.id = 'gp-estado-suspenso-box';
+        box.style.marginTop = '8px';
+        anchorWrapper.insertAdjacentElement('afterend', box);
+    }
+
+    if (!list || (!list.en_suspenso && !list.exencion_margen_activa)) {
+        box.style.display = 'none';
+        box.innerHTML = '';
+        return;
+    }
+
+    box.style.display = 'flex';
+    box.style.justifyContent = 'space-between';
+    box.style.alignItems = 'center';
+    box.style.gap = '10px';
+    box.style.padding = '8px 12px';
+    box.style.borderRadius = '8px';
+    box.style.fontSize = '0.84em';
+
+    if (list.en_suspenso === true) {
+        box.style.background = '#fef2f2';
+        box.style.border = '1px solid #fecaca';
+        box.style.color = '#991b1b';
+        const motivo = list.motivo_suspenso || 'Revisar rentabilidad';
+        const puedeEximir = motivo !== 'PRECIO_CERO';
+        box.innerHTML = `
+            <div>
+                <div style="font-weight: 800;">⚠️ En Suspenso (${motivo})</div>
+                <div style="font-size: 0.88em; color: #b91c1c;">En PDFs externos y Portal B2B muestra "Solicitar cotización".</div>
+            </div>
+            ${puedeEximir
+                ? `<button type="button" onclick="window.gestionarExencionMargenModal(true)" style="background:#0284c7;color:#fff;border:none;border-radius:6px;padding:6px 10px;font-weight:700;cursor:pointer;white-space:nowrap;">🛡️ Eximir margen</button>`
+                : `<span style="font-size:0.85em;font-weight:700;color:#991b1b;">$0 no eximible</span>`}
+        `;
+    } else {
+        box.style.background = '#eff6ff';
+        box.style.border = '1px solid #bfdbfe';
+        box.style.color = '#1e3a8a';
+        const refVal = Number(list.exencion_margen_costo_base_ref || 0);
+        const motivoTxt = list.exencion_margen_motivo || 'Sin detalle';
+        box.innerHTML = `
+            <div>
+                <div style="font-weight: 800;">🛡️ Exención de margen vigente</div>
+                <div style="font-size: 0.88em; color: #1d4ed8;">Motivo: ${motivoTxt} · Ref: ${formatter.format(refVal)} (+2% tolerancia auto-caducidad)</div>
+            </div>
+            <button type="button" onclick="window.gestionarExencionMargenModal(false)" style="background:#475569;color:#fff;border:none;border-radius:6px;padding:6px 10px;font-weight:700;cursor:pointer;white-space:nowrap;">Quitar exención</button>
+        `;
+    }
+};
+
+window.gestionarExencionMargenModal = async function(activar) {
+    const list = gp_listasFinancieras[gp_activeTabIdx];
+    const sku = document.getElementById('gp-articulo-id')?.value;
+    if (!list || !sku) return;
+
+    let motivo = 'Exención consciente autorizada desde Búnker';
+    if (activar) {
+        const resPrompt = await Swal.fire({
+            icon: 'question',
+            title: 'Aprobar Exención Consciente',
+            html: `<div style="font-size:0.9em;text-align:left;">Se levantará el bloqueo <strong>En Suspenso</strong> en <strong>${list.nombre_lista || `Lista ${list.lista_id}`}</strong>. Caducará automáticamente si el costo vivo supera +2%.</div>`,
+            input: 'text',
+            inputLabel: 'Motivo',
+            inputValue: 'Precio estratégico autorizado',
+            showCancelButton: true,
+            confirmButtonText: '🛡️ Aprobar Exención',
+            cancelButtonText: 'Cancelar',
+            inputValidator: (v) => (!v || !String(v).trim()) ? 'Ingresá un motivo breve.' : null
+        });
+        if (!resPrompt.isConfirmed) return;
+        motivo = String(resPrompt.value).trim();
+    }
+
+    try {
+        const resp = await fetch(`/api/bunker/listas/${Number(list.lista_id)}/articulos/${encodeURIComponent(sku)}/exencion-margen`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ activar: Boolean(activar), motivo })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.error) {
+            throw new Error(data.error || `HTTP ${resp.status}`);
+        }
+        const filaAct = data.fila || {};
+        list.en_suspenso = Boolean(filaAct.en_suspenso);
+        list.motivo_suspenso = filaAct.motivo_suspenso || null;
+        list.exencion_margen_activa = Boolean(filaAct.exencion_margen_activa);
+        list.exencion_margen_motivo = filaAct.exencion_margen_motivo || null;
+        list.exencion_margen_costo_base_ref = filaAct.exencion_margen_costo_base_ref ?? null;
+
+        window.actualizarUiEstadoSuspensoModal();
+        if (typeof cargarArticulos === 'function') cargarArticulos();
+        Swal.fire({
+            toast: true,
+            position: 'top-end',
+            icon: 'success',
+            title: activar ? 'Exención aprobada (+2% tolerancia)' : 'Exención quitada',
+            showConfirmButton: false,
+            timer: 2200
+        });
+    } catch (err) {
+        Swal.fire('Error', err.message, 'error');
+    }
+};
 
 window.toggleHeredarCosto = function(checked) {
     const manualInput = document.getElementById('gp-costo-manual');

@@ -5662,9 +5662,9 @@
             const pNeto = Number(it.p_unit || 0);
             const ivaPct = Number(it.iva_pct || 21);
             const pFinalFacturado = +(pNeto * (1 + ivaPct / 100)).toFixed(2);
-            const pBunkerNeto = it.precio_bunker_neto !== null && it.precio_bunker_neto !== undefined ? Number(it.precio_bunker_neto) : pNeto;
+            const pBunkerNeto = (!it.en_suspenso && it.precio_bunker_neto !== null && it.precio_bunker_neto !== undefined) ? Number(it.precio_bunker_neto) : pNeto;
             const pBunkerFinal = +(pBunkerNeto * (1 + ivaPct / 100)).toFixed(2);
-            const preCheck = (it.coincide_alguna_lista === false && Math.abs(pBunkerNeto - pNeto) > 5) || items.length === 1;
+            const preCheck = (!it.en_suspenso && it.coincide_alguna_lista === false && Math.abs(pBunkerNeto - pNeto) > 5) || items.length === 1;
             const qtyOrig = Number(it.qty || 1);
 
             return `
@@ -5675,7 +5675,7 @@
                             <div style="font-weight:800; color:#0f172a;">${escaparHtml(it.descripcion || it.articulo_id)} <span style="color:#64748b; font-weight:600;">(${escaparHtml(it.articulo_id)})</span></div>
                             <div style="font-size:0.76rem; color:#475569; margin-top:2px;">
                                 Facturado: <strong>$${fmt(pNeto)} + IVA</strong> ($${fmt(pFinalFacturado)} final)
-                                ${Math.abs(pBunkerNeto - pNeto) > 1 ? ` · <span style="color:#0369a1; font-weight:700;">Lista actual: $${fmt(pBunkerNeto)} + IVA ($${fmt(pBunkerFinal)} final)</span>` : ''}
+                                ${it.en_suspenso ? ` · <span style="color:#b91c1c; font-weight:700;">⚠️ En Suspenso (Solicitar cotización)</span>` : (Math.abs(pBunkerNeto - pNeto) > 1 ? ` · <span style="color:#0369a1; font-weight:700;">Lista actual: $${fmt(pBunkerNeto)} + IVA ($${fmt(pBunkerFinal)} final)</span>` : '')}
                             </div>
                         </div>
                     </div>

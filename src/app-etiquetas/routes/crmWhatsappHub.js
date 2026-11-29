@@ -2171,17 +2171,24 @@ router.get('/crm/whatsapp/chats/:id/detalle', async (req, res) => {
                                             SELECT 1 FROM public.bunker_lista_articulos bla_m
                                             WHERE LOWER(TRIM(bla_m.articulo_numero)) = LOWER(TRIM(fi.articulo_id))
                                               AND COALESCE(bla_m.disponible, false) = true
+                                              AND COALESCE(bla_m.en_suspenso, false) = false
                                               AND ABS(ROUND(bla_m.precio_final / (1 + (COALESCE(ba.porcentaje_iva, 21) / 100.0)), 2) - fi.p_unit) <= 5
                                         ),
-                                        'precio_bunker_neto', CASE WHEN bla.precio_final IS NOT NULL THEN ROUND(bla.precio_final / (1 + (COALESCE(ba.porcentaje_iva, 21) / 100.0)), 2) ELSE NULL END,
-                                        'precio_bunker_final', CASE WHEN bla.precio_final IS NOT NULL THEN ROUND(ROUND(bla.precio_final / (1 + (COALESCE(ba.porcentaje_iva, 21) / 100.0)), 2) * (1 + (COALESCE(ba.porcentaje_iva, 21) / 100.0)), 2) ELSE NULL END,
+                                        'en_suspenso', COALESCE(bla.en_suspenso, false),
+                                        'requiere_cotizacion', COALESCE(bla.en_suspenso, false),
+                                        'motivo_suspenso', bla.motivo_suspenso,
+                                        'precio_bunker_neto', CASE WHEN COALESCE(bla.en_suspenso, false) = false AND bla.precio_final IS NOT NULL THEN ROUND(bla.precio_final / (1 + (COALESCE(ba.porcentaje_iva, 21) / 100.0)), 2) ELSE NULL END,
+                                        'precio_bunker_final', CASE WHEN COALESCE(bla.en_suspenso, false) = false AND bla.precio_final IS NOT NULL THEN ROUND(ROUND(bla.precio_final / (1 + (COALESCE(ba.porcentaje_iva, 21) / 100.0)), 2) * (1 + (COALESCE(ba.porcentaje_iva, 21) / 100.0)), 2) ELSE NULL END,
                                         'listas_bunker', COALESCE((
                                             SELECT json_agg(json_build_object(
                                                 'lista_id', bla_l.lista_id,
                                                 'lista_nombre', COALESCE(blp_l.nombre, 'Lista ' || bla_l.lista_id),
                                                 'es_lista_cliente', (bla_l.lista_id = $2::integer),
-                                                'precio_neto', ROUND(bla_l.precio_final / (1 + (COALESCE(ba.porcentaje_iva, 21) / 100.0)), 2),
-                                                'precio_final', ROUND(ROUND(bla_l.precio_final / (1 + (COALESCE(ba.porcentaje_iva, 21) / 100.0)), 2) * (1 + (COALESCE(ba.porcentaje_iva, 21) / 100.0)), 2)
+                                                'en_suspenso', COALESCE(bla_l.en_suspenso, false),
+                                                'requiere_cotizacion', COALESCE(bla_l.en_suspenso, false),
+                                                'motivo_suspenso', bla_l.motivo_suspenso,
+                                                'precio_neto', CASE WHEN COALESCE(bla_l.en_suspenso, false) = true THEN 0 ELSE ROUND(bla_l.precio_final / (1 + (COALESCE(ba.porcentaje_iva, 21) / 100.0)), 2) END,
+                                                'precio_final', CASE WHEN COALESCE(bla_l.en_suspenso, false) = true THEN 0 ELSE ROUND(ROUND(bla_l.precio_final / (1 + (COALESCE(ba.porcentaje_iva, 21) / 100.0)), 2) * (1 + (COALESCE(ba.porcentaje_iva, 21) / 100.0)), 2) END
                                             ) ORDER BY (CASE WHEN bla_l.lista_id = $2::integer THEN 0 ELSE 1 END), bla_l.lista_id ASC)
                                             FROM public.bunker_lista_articulos bla_l
                                             LEFT JOIN public.bunker_listas_precios blp_l ON blp_l.id = bla_l.lista_id
@@ -4405,13 +4412,14 @@ router.get('/crm/whatsapp/clientes/:clienteId/sintesis-hibrida', async (req, res
             }
         }
 
-        // Filtrar habituales estrictamente contra la lista de precios asignada del cliente (solo artículos con disponible = true y precio_final > 0)
+        // Filtrar habituales estrictamente contra la lista de precios asignada del cliente (solo artículos con disponible = true, precio_final > 0 y no En Suspenso)
         const listaClienteSintesisId = parseInt(cli.lista_asignada_id, 10) || 1;
         const activosListaRes = await pool.query(`
             SELECT LOWER(TRIM(articulo_numero)) AS art_key
             FROM public.bunker_lista_articulos
             WHERE lista_id = $1
               AND COALESCE(disponible, false) = true
+              AND COALESCE(en_suspenso, false) = false
               AND COALESCE(precio_final, 0) > 0
         `, [listaClienteSintesisId]);
         const setActivosEnLista = new Set(activosListaRes.rows.map(r => r.art_key));

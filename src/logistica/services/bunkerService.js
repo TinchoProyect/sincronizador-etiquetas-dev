@@ -1462,6 +1462,14 @@ class BunkerService {
             }
 
             await client.query('COMMIT');
+
+            try {
+                const { recalcularYPersistirSuspensoBunker } = require('../../shared/estadoComercialHelper');
+                await recalcularYPersistirSuspensoBunker(db, { skus: [articulo_id] });
+            } catch (suspErr) {
+                console.warn('[BUNKER-ART->SUSPENSO] Aviso recalculando En Suspenso:', suspErr.message);
+            }
+
             return true;
         } catch (error) {
             await client.query('ROLLBACK');
@@ -2514,7 +2522,15 @@ class BunkerService {
                 COALESCE(la.disponible, true) as disponible,
                 COALESCE(la.exencion_operativa, false) as exencion_operativa,
                 COALESCE(la.rendimiento_activo, true) as rendimiento_activo,
-                COALESCE(la.mano_obra_activa, true) as mano_obra_activa
+                COALESCE(la.mano_obra_activa, true) as mano_obra_activa,
+                COALESCE(la.en_suspenso, false) as en_suspenso,
+                la.motivo_suspenso,
+                la.suspenso_desde,
+                COALESCE(la.exencion_margen_activa, false) as exencion_margen_activa,
+                la.exencion_margen_motivo,
+                la.exencion_margen_usuario,
+                la.exencion_margen_fecha,
+                la.exencion_margen_costo_base_ref
             FROM public.bunker_lista_articulos la
         `;
         const resLA = await db.query(queryLA);
@@ -2639,7 +2655,15 @@ class BunkerService {
                         disponible: la.disponible,
                         exencion_operativa: la.exencion_operativa === true || la.exencion_operativa === 'true',
                         rendimiento_activo: la.rendimiento_activo !== false,
-                        mano_obra_activa: la.mano_obra_activa !== false
+                        mano_obra_activa: la.mano_obra_activa !== false,
+                        en_suspenso: la.en_suspenso === true,
+                        motivo_suspenso: la.motivo_suspenso || null,
+                        suspenso_desde: la.suspenso_desde || null,
+                        exencion_margen_activa: la.exencion_margen_activa === true,
+                        exencion_margen_motivo: la.exencion_margen_motivo || null,
+                        exencion_margen_usuario: la.exencion_margen_usuario || null,
+                        exencion_margen_fecha: la.exencion_margen_fecha || null,
+                        exencion_margen_costo_base_ref: la.exencion_margen_costo_base_ref !== null && la.exencion_margen_costo_base_ref !== undefined ? parseFloat(la.exencion_margen_costo_base_ref) : null
                     };
                 } else if (canalLista === 'NODOS') {
                     // Aislamiento estricto: los artículos mayoristas sin fila explícita en la lista de Nodos no se activan por herencia
@@ -3092,7 +3116,15 @@ class BunkerService {
                 COALESCE(la.disponible, CASE WHEN COALESCE(lp.canal_comercial, 'MAYORISTA') = 'NODOS' THEN false ELSE true END) as disponible,
                 COALESCE(la.exencion_operativa, false) as exencion_operativa,
                 COALESCE(la.rendimiento_activo, false) as rendimiento_activo,
-                COALESCE(la.mano_obra_activa, false) as mano_obra_activa
+                COALESCE(la.mano_obra_activa, false) as mano_obra_activa,
+                COALESCE(la.en_suspenso, false) as en_suspenso,
+                la.motivo_suspenso,
+                la.suspenso_desde,
+                COALESCE(la.exencion_margen_activa, false) as exencion_margen_activa,
+                la.exencion_margen_motivo,
+                la.exencion_margen_usuario,
+                la.exencion_margen_fecha,
+                la.exencion_margen_costo_base_ref
             FROM public.bunker_listas_precios lp
             LEFT JOIN public.bunker_lista_articulos la ON la.lista_id = lp.id AND la.articulo_numero = $1
             WHERE lp.activa = true
@@ -4067,6 +4099,14 @@ class BunkerService {
             }
 
             await client.query('COMMIT');
+
+            try {
+                const { recalcularYPersistirSuspensoBunker } = require('../../shared/estadoComercialHelper');
+                await recalcularYPersistirSuspensoBunker(db, { skus: [articulo_id] });
+            } catch (suspErr) {
+                console.warn('[BUNKER-FINANZAS->SUSPENSO] Aviso recalculando En Suspenso:', suspErr.message);
+            }
+
             return true;
         } catch (error) {
             await client.query('ROLLBACK');
@@ -4149,6 +4189,12 @@ class BunkerService {
                     );
                 }
             }
+            try {
+                const { recalcularYPersistirSuspensoBunker } = require('../../shared/estadoComercialHelper');
+                await recalcularYPersistirSuspensoBunker(db, { skus: [articuloId], listaIds: [listaId] });
+            } catch (suspErr) {
+                console.warn('[BUNKER-DISP->SUSPENSO] Aviso recalculando En Suspenso:', suspErr.message);
+            }
             return newLA;
         } else {
             // Ya existe, solo actualizar disponible
@@ -4159,6 +4205,12 @@ class BunkerService {
                 RETURNING *
             `;
             const result = await db.query(queryUpdate, [listaId, articuloId, disponible]);
+            try {
+                const { recalcularYPersistirSuspensoBunker } = require('../../shared/estadoComercialHelper');
+                await recalcularYPersistirSuspensoBunker(db, { skus: [articuloId], listaIds: [listaId] });
+            } catch (suspErr) {
+                console.warn('[BUNKER-DISP->SUSPENSO] Aviso recalculando En Suspenso:', suspErr.message);
+            }
             return result.rows[0];
         }
     }
@@ -4340,6 +4392,14 @@ class BunkerService {
             }
 
             await client.query('COMMIT');
+
+            try {
+                const { recalcularYPersistirSuspensoBunker } = require('../../shared/estadoComercialHelper');
+                await recalcularYPersistirSuspensoBunker(db, { skus: articuloIds, listaIds: [listaId] });
+            } catch (suspErr) {
+                console.warn('[BUNKER-MASA->SUSPENSO] Aviso recalculando En Suspenso:', suspErr.message);
+            }
+
             return true;
         } catch (error) {
             await client.query('ROLLBACK');
@@ -4370,6 +4430,14 @@ class BunkerService {
             await client.query(query, [listaId, disponible, articuloIds]);
 
             await client.query('COMMIT');
+
+            try {
+                const { recalcularYPersistirSuspensoBunker } = require('../../shared/estadoComercialHelper');
+                await recalcularYPersistirSuspensoBunker(db, { skus: articuloIds, listaIds: [listaId] });
+            } catch (suspErr) {
+                console.warn('[BUNKER-MASA->SUSPENSO] Aviso recalculando En Suspenso:', suspErr.message);
+            }
+
             return true;
         } catch (error) {
             await client.query('ROLLBACK');

@@ -207,15 +207,17 @@ export default function Articulos({
       // 2. Obtener precios del catálogo filtrados estrictamente por las listas asignadas
       let { data, error: fetchError } = await supabase
         .from('clientes_b2b_catalogo_precios')
-        .select('producto_codigo, producto_descripcion, precio_final, kilos_unidad, precio_kilo, iva_porcentaje, precio_neto, precio_kilo_neto, lista_id, rubro, sub_rubro, familia, articulo_principal, sub_categoria, sub_sub_categoria, sub_sub_sub_categoria, stock_disponible, stock_estado, busqueda_metadata')
+        .select('producto_codigo, producto_descripcion, precio_final, kilos_unidad, precio_kilo, iva_porcentaje, precio_neto, precio_kilo_neto, lista_id, rubro, sub_rubro, familia, articulo_principal, sub_categoria, sub_sub_categoria, sub_sub_sub_categoria, stock_disponible, stock_estado, requiere_cotizacion, busqueda_metadata')
         .in('lista_id', listIds)
         .order('producto_descripcion', { ascending: true });
 
-      // Fallback si la columna stock_estado aún no está en Supabase
-      if (fetchError && fetchError.message && fetchError.message.includes('stock_estado')) {
+      // Fallback si la columna requiere_cotizacion o stock_estado aún no está en Supabase
+      if (fetchError && fetchError.message && (fetchError.message.includes('stock_estado') || fetchError.message.includes('requiere_cotizacion'))) {
+        const incluirStockEstado = !fetchError.message.includes('stock_estado');
+        const colsFallback = `producto_codigo, producto_descripcion, precio_final, kilos_unidad, precio_kilo, iva_porcentaje, precio_neto, precio_kilo_neto, lista_id, rubro, sub_rubro, familia, articulo_principal, sub_categoria, sub_sub_categoria, sub_sub_sub_categoria, stock_disponible${incluirStockEstado ? ', stock_estado' : ''}, busqueda_metadata`;
         const fallbackRes = await supabase
           .from('clientes_b2b_catalogo_precios')
-          .select('producto_codigo, producto_descripcion, precio_final, kilos_unidad, precio_kilo, iva_porcentaje, precio_neto, precio_kilo_neto, lista_id, rubro, sub_rubro, familia, articulo_principal, sub_categoria, sub_sub_categoria, sub_sub_sub_categoria, stock_disponible, busqueda_metadata')
+          .select(colsFallback)
           .in('lista_id', listIds)
           .order('producto_descripcion', { ascending: true });
         data = fallbackRes.data;
@@ -227,19 +229,24 @@ export default function Articulos({
       const prodMap = new Map();
       for (const item of data || []) {
         const existing = prodMap.get(item.producto_codigo);
-        const itemPrice = parseFloat(item.precio_final);
+        const itemPrice = parseFloat(item.precio_final || 0);
+        const itemReqCot = item.requiere_cotizacion === true || !(itemPrice > 0);
         
         if (!existing) {
-          prodMap.set(item.producto_codigo, { ...item });
+          prodMap.set(item.producto_codigo, {
+            ...item,
+            requiere_cotizacion: itemReqCot
+          });
         } else {
-          const existingPrice = parseFloat(existing.precio_final);
+          const existingPrice = parseFloat(existing.precio_final || 0);
+          const existingReqCot = existing.requiere_cotizacion === true || !(existingPrice > 0);
           const existingPriority = listPriorityMap.get(existing.lista_id) || 0;
           const itemPriority = listPriorityMap.get(item.lista_id) || 0;
 
           let shouldUpdatePrice = false;
-          if (existingPrice <= 0 && itemPrice > 0) {
+          if (existingReqCot && !itemReqCot) {
             shouldUpdatePrice = true;
-          } else if (itemPrice > 0) {
+          } else if (!itemReqCot) {
             if (itemPriority > existingPriority) {
               shouldUpdatePrice = true;
             } else if (itemPriority === existingPriority) {
@@ -257,6 +264,7 @@ export default function Articulos({
             existing.iva_porcentaje = item.iva_porcentaje;
             existing.kilos_unidad = item.kilos_unidad;
             existing.lista_id = item.lista_id;
+            existing.requiere_cotizacion = itemReqCot;
           }
 
           // Consolidación de stock inteligente multi-lista
@@ -641,9 +649,12 @@ export default function Articulos({
     const habInfo = articulosHabituales.get(cleanProdCod);
     const esFavorito = !!habInfo;
 
-    // Evaluación de Oferta Dinámica Activa
+    // Evaluación de Estado Comercial ("Solicitar cotización" si precio $0 o requiere_cotizacion)
+    const requiereCotizacion = product.requiere_cotizacion === true || !(precioBultoConIva > 0);
+
+    // Evaluación de Oferta Dinámica Activa (bloqueada si requiere cotización)
     const codExacto = (product.producto_codigo || '').trim();
-    const ofertaActiva = ofertasActivas[codExacto] || null;
+    const ofertaActiva = !requiereCotizacion ? (ofertasActivas[codExacto] || null) : null;
     const descOfertaPct = ofertaActiva ? (parseFloat(ofertaActiva.descuento_porcentaje) || 5) : 0;
 
     let displayPrecioBultoOferta = displayPrecioBulto;
@@ -867,10 +878,38 @@ export default function Articulos({
           </div>
         )}
 
-        {/* Segunda línea: Botón (+) + Botón discreto Ver partida a la IZQUIERDA | Precio Bulto + Precio Kilo Destacado a la DERECHA */}
+        {/* Segunda línea: Botón (+) o Solicitar Cotización a la IZQUIERDA | Precio Bulto + Precio Kilo o Badge Cotización a la DERECHA */}
         <div className="product-meta" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', gap: '0.5rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-            {currentQty > 0 ? (
+            {requiereCotizacion ? (
+              <a
+                href={`https://wa.me/5492216615746?text=${encodeURIComponent(`Hola LAMDA! Quisiera solicitar cotización vigente de: ${product.producto_descripcion || ''} [${product.producto_codigo || ''}]`)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  registrarAccesoTelemetria(`💬 Solicitó cotización: ${product.producto_descripcion} (${product.producto_codigo})`, profile, { dedupeMs: 1200 });
+                }}
+                title="Solicitar cotización actualizada por WhatsApp"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  backgroundColor: 'rgba(217, 119, 6, 0.14)',
+                  color: '#d97706',
+                  border: '1px solid rgba(217, 119, 6, 0.45)',
+                  borderRadius: '8px',
+                  padding: '5px 10px',
+                  fontSize: '0.76rem',
+                  fontWeight: '700',
+                  textDecoration: 'none',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                💬 Solicitar cotización
+              </a>
+            ) : currentQty > 0 ? (
               <div className="quantity-controls">
                 <button 
                   className="qty-btn"
@@ -946,16 +985,32 @@ export default function Articulos({
                   setModalIngredientesCtx({
                     product,
                     infoIngredientes,
-                    productPayloadToAdd
+                    productPayloadToAdd: requiereCotizacion ? null : productPayloadToAdd
                   });
                 }}
               />
             )}
           </div>
 
-          {/* Precios: Bulto entre paréntesis más chico + Kilo destacado */}
+          {/* Precios: Bulto entre paréntesis más chico + Kilo destacado (o Solicitar cotización) */}
           <div className="product-price-container" style={{ textAlign: 'right' }}>
-            {ofertaActiva ? (
+            {requiereCotizacion ? (
+              <span
+                style={{
+                  display: 'inline-block',
+                  padding: '4px 9px',
+                  borderRadius: '8px',
+                  backgroundColor: 'rgba(217, 119, 6, 0.14)',
+                  color: '#f59e0b',
+                  border: '1px solid rgba(217, 119, 6, 0.4)',
+                  fontSize: '0.78rem',
+                  fontWeight: '700',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                Solicitar cotización
+              </span>
+            ) : ofertaActiva ? (
               <>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px' }}>
                   <span style={{ textDecoration: 'line-through', opacity: 0.5, fontSize: '0.76rem', color: 'var(--text-muted)' }}>
@@ -2085,15 +2140,19 @@ export default function Articulos({
             ? (cart.find(item => (item.producto_codigo || '').trim() === (modalPartidaCtx.product.producto_codigo || '').trim())?.cantidad || 0)
             : 0
         }
-        onChangeQty={(newQty) => {
-          if (modalPartidaCtx?.productPayloadToAdd) {
-            addToCart(modalPartidaCtx.productPayloadToAdd, Math.max(0, newQty));
-          }
-        }}
+        onChangeQty={
+          modalPartidaCtx?.product && !(modalPartidaCtx.product.requiere_cotizacion === true || !(parseFloat(modalPartidaCtx.product.precio_final || 0) > 0))
+            ? (newQty) => {
+                if (modalPartidaCtx?.productPayloadToAdd) {
+                  addToCart(modalPartidaCtx.productPayloadToAdd, Math.max(0, newQty));
+                }
+              }
+            : null
+        }
         displayPrecioBulto={modalPartidaCtx?.displayPrecioBulto}
         displayPrecioKilo={modalPartidaCtx?.displayPrecioKilo}
         esModoNeto={modalPartidaCtx?.esModoNeto}
-        mostrarPrecios={true}
+        mostrarPrecios={!(modalPartidaCtx?.product?.requiere_cotizacion === true || !(parseFloat(modalPartidaCtx?.product?.precio_final || 0) > 0))}
         ofertaActiva={modalPartidaCtx?.ofertaActiva}
         descOfertaPct={modalPartidaCtx?.descOfertaPct}
         formatCurrency={formatCurrency}

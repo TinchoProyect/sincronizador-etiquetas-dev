@@ -10047,6 +10047,19 @@ async function sincronizarCatalogoNodoDesdeBunker(articuloId, runnerOpt = null) 
             return { sincronizado: true, desactivado: true, sku_nodo: row.sku_nodo };
         }
 
+        // Protección Paquete 2: si la fila activa de Nodos entró En Suspenso, resguardar las tiendas
+        // (NO apagar ofertas vecinales ni propagar precios rotos hasta regularizar margen en LAMDA).
+        if (laNodos.en_suspenso === true || Number(laNodos.precio_final || 0) <= 0) {
+            console.warn(`⚠️ [NODOS-SYNC] [${skuExacto}] En Suspenso (${laNodos.motivo_suspenso || 'PRECIO_INVALIDO'}): se resguardan tiendas activas sin pisar ofertas ni precios.`);
+            if (ownClient) await q.query('COMMIT');
+            return {
+                sincronizado: false,
+                en_suspenso: true,
+                motivo: laNodos.motivo_suspenso || 'EN_SUSPENSO_NODOS',
+                sku_nodo: skuExacto
+            };
+        }
+
         // Caso B: Habilitado (disponible = true) en Lista Base Nodos Barriales -> insertar o actualizar en nodos_articulos_catalogo
         if (ba.es_combo) {
             if (row && row.activo === false) {

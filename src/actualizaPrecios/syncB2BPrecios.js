@@ -350,6 +350,7 @@ async function sincronizarB2BPrecios() {
           la.articulo_numero as producto_codigo,
           COALESCE(ba.descripcion_generada, ba.descripcion, sc.descripcion, la.articulo_numero) as producto_descripcion,
           la.precio_final,
+          COALESCE(la.en_suspenso, false) as en_suspenso,
           la.iva as lista_iva_porcentaje,
           ba.porcentaje_iva as real_iva_porcentaje,
           COALESCE(sc.stock_consolidado, 0) as stock_disponible,
@@ -363,7 +364,8 @@ async function sincronizarB2BPrecios() {
       LEFT JOIN public.bunker_articulos ba ON ba.articulo_id = la.articulo_numero
       LEFT JOIN public.bunker_familias bf ON bf.id = ba.familia_id
       LEFT JOIN public.stock_real_consolidado sc ON sc.articulo_numero = la.articulo_numero
-      WHERE la.disponible = true AND la.precio_final > 0;
+      WHERE la.disponible = true
+        AND (la.precio_final > 0 OR COALESCE(la.en_suspenso, false) = true);
     `;
     
     const resLocal = await localClient.query(localQuery);
@@ -566,28 +568,13 @@ async function sincronizarB2BPrecios() {
 
       const busqueda_metadata = parts.join(' ').replace(/\s+/g, ' ').trim();
 
-      const listaIva = parseFloat(row.lista_iva_porcentaje || 0);
-      const realIva = row.real_iva_porcentaje !== null && row.real_iva_porcentaje !== undefined 
-        ? parseFloat(row.real_iva_porcentaje) 
-        : 21.0;
-      
-      const precioBrutoOriginal = parseFloat(row.precio_final || 0);
-      let precioFinalRecalculado = precioBrutoOriginal;
-
-      if (listaIva > 0 && Math.abs(listaIva - realIva) > 0.01) {
-        const precioNeto = precioBrutoOriginal / (1 + (listaIva / 100));
-        precioFinalRecalculado = precioNeto * (1 + (realIva / 100));
-        // Redondear a 2 decimales para consistencia
-        precioFinalRecalculado = Math.round(precioFinalRecalculado * 100) / 100;
-      }
-
-      const kilosUnidad = parseFloat(row.kilos_unidad) > 0 ? parseFloat(row.kilos_unidad) : 1.0;
-      const precioKilo = Math.round((precioFinalRecalculado / kilosUnidad) * 100) / 100;
-
-      const ivaPorcentaje = realIva > 0 ? realIva : 21.0;
-      const precioNeto = Math.round((precioFinalRecalculado / (1 + (ivaPorcentaje / 100))) * 100) / 100;
-      const precioKiloNeto = Math.round((precioKilo / (1 + (ivaPorcentaje / 100))) * 100) / 100;
-
+      const masked = enmascararPreciosPayloadB2B({
+        enSuspenso: row.en_suspenso === true,
+        precioBrutoOriginal: row.precio_final,
+        listaIva: row.lista_iva_porcentaje,
+        realIva: row.real_iva_porcentaje,
+        kilosUnidad: row.kilos_unidad
+      });
       const evalStock = evaluarStockArticulo(String(row.producto_codigo).trim());
 
       let stockParaSupabase = 0;
@@ -607,14 +594,15 @@ async function sincronizarB2BPrecios() {
         lista_id: parseInt(row.lista_id),
         producto_codigo: String(row.producto_codigo).trim(),
         producto_descripcion: String(row.producto_descripcion).trim(),
-        precio_final: precioFinalRecalculado,
-        kilos_unidad: kilosUnidad,
-        precio_kilo: precioKilo,
-        iva_porcentaje: ivaPorcentaje,
-        precio_neto: precioNeto,
-        precio_kilo_neto: precioKiloNeto,
+        precio_final: masked.precio_final,
+        kilos_unidad: masked.kilos_unidad,
+        precio_kilo: masked.precio_kilo,
+        iva_porcentaje: masked.iva_porcentaje,
+        precio_neto: masked.precio_neto,
+        precio_kilo_neto: masked.precio_kilo_neto,
         stock_disponible: stockParaSupabase,
         stock_estado: evalStock.stock_estado,
+        requiere_cotizacion: masked.requiere_cotizacion,
         familia: familia,
         articulo_principal: articuloPrincipal,
         sub_categoria: subCategoria,
@@ -657,15 +645,20 @@ async function sincronizarB2BPrecios() {
           console.warn('[Supabase Pooler Fallback] API key PostgREST rotada; ejecutando upsert directo via PostgreSQL Pooler (aws-1-sa-east-1.pooler.supabase.com:6543)...');
           usarPoolerDirecto = true;
           break;
-        } else if (errPost.message && errPost.message.includes('stock_estado')) {
-          console.warn('Supabase aun no tiene la columna stock_estado (ejecutar migracion 36). Reintentando sin stock_estado...');
-          const strippedBatch = batch.map(b => {
-            const copy = { ...b };
-            delete copy.stock_estado;
-            return copy;
-          });
-          options.body = JSON.stringify(strippedBatch);
-          await fetchWithRetry(url, options);
+        } else if (errPost.message && (errPost.message.includes('stock_estado') || errPost.message.includes('requiere_cotizacion'))) {
+          const faltaReqCot = errPost.message.includes('requiere_cotizacion');
+          const faltaStockEst = errPost.message.includes('stock_estado');
+          if (faltaReqCot) {
+            console.warn('⚠️ Supabase aún no tiene requiere_cotizacion (ejecutar supabase_migration/44_b2b_requiere_cotizacion.sql). Se excluyen artículos En Suspenso para no subir $0,00 desnudos.');
+          }
+          if (faltaStockEst) {
+            console.warn('Supabase aun no tiene la columna stock_estado (ejecutar migracion 36). Reintentando sin stock_estado...');
+          }
+          const strippedBatch = filtrarBatchPorFallbackColumnasB2B(batch, errPost.message);
+          if (strippedBatch.length > 0) {
+            options.body = JSON.stringify(strippedBatch);
+            await fetchWithRetry(url, options);
+          }
         } else {
           throw errPost;
         }
@@ -745,6 +738,7 @@ async function sincronizarCatalogoViaPoolerDirecto(payloads, syncStart) {
   await supaPg.connect();
   try {
     await supaPg.query(`ALTER TABLE public.clientes_b2b_catalogo_precios ADD COLUMN IF NOT EXISTS stock_estado TEXT DEFAULT 'disponible';`);
+    await supaPg.query(`ALTER TABLE public.clientes_b2b_catalogo_precios ADD COLUMN IF NOT EXISTS requiere_cotizacion BOOLEAN NOT NULL DEFAULT false;`);
     const batchSize = 1000;
     let upsertados = 0;
     for (let i = 0; i < payloads.length; i += batchSize) {
@@ -753,14 +747,14 @@ async function sincronizarCatalogoViaPoolerDirecto(payloads, syncStart) {
         INSERT INTO public.clientes_b2b_catalogo_precios (
           lista_id, producto_codigo, producto_descripcion, precio_final,
           kilos_unidad, precio_kilo, iva_porcentaje, precio_neto, precio_kilo_neto,
-          stock_disponible, stock_estado, familia, articulo_principal,
+          stock_disponible, stock_estado, requiere_cotizacion, familia, articulo_principal,
           sub_categoria, sub_sub_categoria, sub_sub_sub_categoria,
           rubro, sub_rubro, busqueda_metadata, updated_at
         )
         SELECT
           x.lista_id, x.producto_codigo, x.producto_descripcion, x.precio_final,
           x.kilos_unidad, x.precio_kilo, x.iva_porcentaje, x.precio_neto, x.precio_kilo_neto,
-          x.stock_disponible, x.stock_estado, x.familia, x.articulo_principal,
+          x.stock_disponible, x.stock_estado, COALESCE(x.requiere_cotizacion, false), x.familia, x.articulo_principal,
           x.sub_categoria, x.sub_sub_categoria, x.sub_sub_sub_categoria,
           x.rubro, x.sub_rubro, x.busqueda_metadata, x.updated_at::timestamptz
         FROM jsonb_to_recordset($1::jsonb) AS x(
@@ -775,6 +769,7 @@ async function sincronizarCatalogoViaPoolerDirecto(payloads, syncStart) {
           precio_kilo_neto numeric,
           stock_disponible numeric,
           stock_estado text,
+          requiere_cotizacion boolean,
           familia text,
           articulo_principal text,
           sub_categoria text,
@@ -795,6 +790,7 @@ async function sincronizarCatalogoViaPoolerDirecto(payloads, syncStart) {
           precio_kilo_neto = EXCLUDED.precio_kilo_neto,
           stock_disponible = EXCLUDED.stock_disponible,
           stock_estado = EXCLUDED.stock_estado,
+          requiere_cotizacion = EXCLUDED.requiere_cotizacion,
           familia = EXCLUDED.familia,
           articulo_principal = EXCLUDED.articulo_principal,
           sub_categoria = EXCLUDED.sub_categoria,
@@ -892,8 +888,73 @@ async function sincronizarKitsB2B(db, usarPoolerDirecto = false) {
   }
 }
 
-sincronizarB2BPrecios()
-  .catch(error => {
-    console.error('💥 Error fatal en sincronización de precios B2B:', error);
-    process.exitCode = 1;
-  });
+function enmascararPreciosPayloadB2B({
+  enSuspenso = false,
+  precioBrutoOriginal = 0,
+  listaIva = 0,
+  realIva = 21.0,
+  kilosUnidad = 1.0
+} = {}) {
+  const esSuspenso = Boolean(enSuspenso) || !(Number(precioBrutoOriginal) > 0);
+  const k = Number(kilosUnidad) > 0 ? Number(kilosUnidad) : 1.0;
+  const ivaPorcentaje = Number(realIva) > 0 ? Number(realIva) : 21.0;
+  if (esSuspenso) {
+    return {
+      requiere_cotizacion: true,
+      precio_final: 0,
+      precio_kilo: 0,
+      precio_neto: 0,
+      precio_kilo_neto: 0,
+      iva_porcentaje: ivaPorcentaje,
+      kilos_unidad: k
+    };
+  }
+  let precioFinalRecalculado = Number(precioBrutoOriginal);
+  if (Number(listaIva) > 0 && Math.abs(Number(listaIva) - Number(realIva)) > 0.01) {
+    const pNetoTmp = precioFinalRecalculado / (1 + (Number(listaIva) / 100));
+    precioFinalRecalculado = Math.round((pNetoTmp * (1 + (Number(realIva) / 100))) * 100) / 100;
+  }
+  const precioKilo = Math.round((precioFinalRecalculado / k) * 100) / 100;
+  const precioNeto = Math.round((precioFinalRecalculado / (1 + (ivaPorcentaje / 100))) * 100) / 100;
+  const precioKiloNeto = Math.round((precioKilo / (1 + (ivaPorcentaje / 100))) * 100) / 100;
+  return {
+    requiere_cotizacion: false,
+    precio_final: precioFinalRecalculado,
+    precio_kilo: precioKilo,
+    precio_neto: precioNeto,
+    precio_kilo_neto: precioKiloNeto,
+    iva_porcentaje: ivaPorcentaje,
+    kilos_unidad: k
+  };
+}
+
+function filtrarBatchPorFallbackColumnasB2B(batch = [], errMessage = '') {
+  const msg = String(errMessage || '');
+  const faltaReqCot = msg.includes('requiere_cotizacion');
+  const faltaStockEst = msg.includes('stock_estado');
+  const rows = [];
+  for (const item of (Array.isArray(batch) ? batch : [])) {
+    if (faltaReqCot && (item.requiere_cotizacion === true || !(parseFloat(item.precio_final || 0) > 0))) {
+      continue;
+    }
+    const copy = { ...item };
+    if (faltaReqCot) delete copy.requiere_cotizacion;
+    if (faltaStockEst) delete copy.stock_estado;
+    rows.push(copy);
+  }
+  return rows;
+}
+
+if (require.main === module) {
+  sincronizarB2BPrecios()
+    .catch(error => {
+      console.error('💥 Error fatal en sincronización de precios B2B:', error);
+      process.exitCode = 1;
+    });
+}
+
+module.exports = {
+  sincronizarB2BPrecios,
+  enmascararPreciosPayloadB2B,
+  filtrarBatchPorFallbackColumnasB2B
+};

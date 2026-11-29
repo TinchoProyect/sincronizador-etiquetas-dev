@@ -6299,7 +6299,7 @@ router.get('/simulacion/inicializar', async (req, res) => {
                 ) res_padres ON true
             `),
             db.query(`SELECT id, nombre, COALESCE(canal_comercial, 'MAYORISTA') AS canal_comercial FROM public.bunker_listas_precios WHERE activa = true ORDER BY id ASC`),
-            db.query(`SELECT id, lista_id, articulo_numero, margen_ganancia, costo_base_sobrescrito, costo_tiempo, iva, precio_final, modo_calculo, modo_iva, es_patron, disponible, exencion_operativa, COALESCE(mano_obra_activa, true) as mano_obra_activa FROM public.bunker_lista_articulos`),
+            db.query(`SELECT id, lista_id, articulo_numero, margen_ganancia, costo_base_sobrescrito, costo_tiempo, iva, precio_final, modo_calculo, modo_iva, es_patron, disponible, exencion_operativa, COALESCE(mano_obra_activa, true) as mano_obra_activa, COALESCE(en_suspenso, false) as en_suspenso, motivo_suspenso, suspenso_desde, COALESCE(exencion_margen_activa, false) as exencion_margen_activa, exencion_margen_motivo, exencion_margen_usuario, exencion_margen_fecha, exencion_margen_costo_base_ref FROM public.bunker_lista_articulos`),
             db.query(`
                 SELECT li.id, li.lista_articulo_id, li.insumo_articulo_numero, li.cantidad, 
                        COALESCE(ing.costo_patron, ba.costo_base, p.costo, li.costo_unitario_capturado, 0) as costo_unitario_capturado,
@@ -6830,6 +6830,15 @@ router.post('/simulacion/aplicar-precios', async (req, res) => {
 
         await client.query('COMMIT');
 
+        const skusToc = Array.from(new Set(actualizaciones.map(u => String(u.articulo_numero || '').trim()).filter(Boolean)));
+        let resumenSuspenso = null;
+        try {
+            const { recalcularYPersistirSuspensoBunker } = require('../../shared/estadoComercialHelper');
+            resumenSuspenso = await recalcularYPersistirSuspensoBunker(pool, { skus: skusToc });
+        } catch (suspErr) {
+            console.warn('[PIZARRA->SUSPENSO] Aviso recalculando En Suspenso:', suspErr.message);
+        }
+
         // Sincronizar en cascada con nodos_articulos_catalogo y nodos_ofertas_gestor los artículos habilitados en Nodos
         if (articulosNodosActualizados.size > 0) {
             const nodosBarrialesService = require('../services/nodosBarrialesService');
@@ -6839,7 +6848,6 @@ router.post('/simulacion/aplicar-precios', async (req, res) => {
         }
         try {
             const combosCompuestosService = require('../services/combosCompuestosService');
-            const skusToc = Array.from(new Set(actualizaciones.map(u => String(u.articulo_numero || '').trim()).filter(Boolean)));
             if (skusToc.length > 0) {
                 await combosCompuestosService.recalcularCombosAfectadosPorCambio(pool, { skusModificados: skusToc });
             }
@@ -6851,7 +6859,8 @@ router.post('/simulacion/aplicar-precios', async (req, res) => {
             success: true,
             count: cambiosHistorial.length,
             nodos_sincronizados: Array.from(articulosNodosActualizados),
-            nodos_omitidos: Array.from(articulosNodosOmitidos)
+            nodos_omitidos: Array.from(articulosNodosOmitidos),
+            resumen_suspenso: resumenSuspenso
         });
     } catch (error) {
         await client.query('ROLLBACK');
@@ -7842,6 +7851,56 @@ router.get('/up-receta-directa/:codigo', obtenerConfiguracionUpRecetaDirecta);
 router.put('/up-receta-directa/:codigo', guardarConfiguracionUpRecetaDirecta);
 router.get('/articulos-puente/:sku/fracciones-deterministas', obtenerFraccionesDeterministasPorAp);
 router.post('/articulos-puente/:sku/crear-carro-fraccionado', crearCarroInternoFraccionadoDesdeAp);
+
+// =========================================================================
+// PAQUETE 2 — ESTADO COMERCIAL ("En Suspenso" y Exención Consciente +2%)
+// =========================================================================
+router.post('/listas/recalcular-suspenso', async (req, res) => {
+    try {
+        const db = req.db || pool;
+        const { skus, lista_ids, solo_simular } = req.body || {};
+        const { recalcularYPersistirSuspensoBunker } = require('../../shared/estadoComercialHelper');
+        const resultado = await recalcularYPersistirSuspensoBunker(db, {
+            skus: Array.isArray(skus) ? skus : null,
+            listaIds: Array.isArray(lista_ids) ? lista_ids : null,
+            soloSimular: Boolean(solo_simular)
+        });
+        if (!Boolean(solo_simular) && resultado.actualizadas > 0) {
+            try {
+                const { triggerB2BSync } = require('../../actualizaPrecios/b2bAutoSyncTrigger');
+                triggerB2BSync('RECALCULO_SUSPENSO', `Recálculo En Suspenso (${resultado.actualizadas} filas actualizadas)`);
+            } catch (_) {}
+        }
+        return res.json(resultado);
+    } catch (err) {
+        console.error('❌ Error en POST /listas/recalcular-suspenso:', err);
+        return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
+    }
+});
+
+router.patch('/listas/:listaId/articulos/:sku/exencion-margen', async (req, res) => {
+    try {
+        const db = req.db || pool;
+        const { aplicarExencionMargenFila } = require('../../shared/estadoComercialHelper');
+        const { activa = true, motivo = '', usuario } = req.body || {};
+        const usuarioFinal = usuario || (req.user ? (req.user.username || req.user.nombre) : 'OPERADOR');
+        const resultado = await aplicarExencionMargenFila(db, {
+            listaId: req.params.listaId,
+            articuloNumero: decodeURIComponent(String(req.params.sku || '')),
+            activa: activa === true || activa === 'true',
+            motivo,
+            usuario: usuarioFinal
+        });
+        try {
+            const { triggerB2BSync } = require('../../actualizaPrecios/b2bAutoSyncTrigger');
+            triggerB2BSync('EXENCION_MARGEN', `Exención consciente [${req.params.sku}] Lista ${req.params.listaId}`);
+        } catch (_) {}
+        return res.json(resultado);
+    } catch (err) {
+        console.error('❌ Error en PATCH /listas/:listaId/articulos/:sku/exencion-margen:', err);
+        return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
+    }
+});
 
 module.exports = router;
 

@@ -100,6 +100,7 @@ router.post('/ingredientes/*/imprimir', bunkerController.imprimirEtiquetaDobleIn
 router.get('/finanzas/:id', bunkerController.obtenerRadiografiaFinanciera);
 router.post('/finanzas/:id', bunkerController.actualizarEstructuraFinanciera);
 router.post('/articulo/lista-disponibilidad', bunkerController.actualizarDisponibilidadArticulo);
+router.patch('/listas/:listaId/articulos/:sku/exencion-margen', bunkerController.aplicarExencionMargen);
 
 // --- MAPEOS DE REPOSICION (FASE 4) ---
 router.get('/reposicion/resolver-articulo', bunkerController.resolverArticuloParaMapeo);

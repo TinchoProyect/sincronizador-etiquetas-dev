@@ -173,6 +173,8 @@
             resumen_ejecutivo: radar.resumen_ejecutivo || null,
             alertas_costo_cero: radar.alertas_costo_cero || [],
             alertas_ganancia_baja: radar.alertas_ganancia_baja || [],
+            alertas_en_suspenso: radar.alertas_en_suspenso || [],
+            alertas_nodos_en_suspenso: radar.alertas_nodos_en_suspenso || [],
             alertas_mano_obra: radar.alertas_mano_obra || [],
             inconsistencias_estructurales: radar.inconsistencias_estructurales || []
         };
@@ -281,21 +283,23 @@
         const cerosTotales = Number(radar?.alertas_costo_cero?.length || 0);
         const ganBajaActivas = Number(rej.alertas_ganancia_baja_activas || 0);
         const inconsActivas = Number(rej.inconsistencias_activas || 0);
-        const alertasActivas = cerosActivos + ganBajaActivas + inconsActivas;
+        const enSuspensoActivas = Number(rej.en_suspenso_activas ?? radar?.alertas_en_suspenso?.length ?? 0);
+        const enSuspensoNodos = Number(rej.en_suspenso_nodos_activas ?? radar?.alertas_nodos_en_suspenso?.length ?? 0);
+        const alertasActivas = cerosActivos + ganBajaActivas + inconsActivas + enSuspensoActivas;
 
         if (desfasesActivos > 0) {
             badge.textContent = String(desfasesActivos);
-            const urgente = cerosActivos > 0 || ganBajaActivas > 0;
+            const urgente = cerosActivos > 0 || ganBajaActivas > 0 || enSuspensoActivas > 0;
             badge.style.background = urgente ? '#ef4444' : '#f59e0b';
             badge.style.color = '#0f172a';
             btn.style.borderColor = urgente ? 'rgba(239,68,68,0.65)' : 'rgba(245,158,11,0.6)';
-            btn.title = `Radar Activo: ${desfasesActivos} artículo(s) en listas activas con desfase >= $1 · ${secundarios} secundario(s) en listas apagadas · ${cerosTotales} bloqueo(s) $0 · ${ganBajaActivas} Gan. Real baja activa`;
+            btn.title = `Radar Activo: ${desfasesActivos} artículo(s) en listas activas con desfase >= $1 · ${secundarios} secundario(s) en listas apagadas · ${enSuspensoActivas} En Suspenso${enSuspensoNodos > 0 ? ` (${enSuspensoNodos} Canal Nodos)` : ''} · ${cerosTotales} bloqueo(s) $0 · ${ganBajaActivas} Gan. Real baja activa`;
         } else if (alertasActivas > 0) {
             badge.textContent = `⚠️ ${alertasActivas}`;
             badge.style.background = '#ef4444';
             badge.style.color = '#ffffff';
             btn.style.borderColor = 'rgba(239,68,68,0.65)';
-            btn.title = `Radar Activo sin desfases >= $1, pero con ${cerosActivos} bloqueo(s) $0, ${ganBajaActivas} alerta(s) Gan. Real baja y ${inconsActivas} incoherencia(s) activa(s) (${secundarios} secundario(s))`;
+            btn.title = `Radar Activo sin desfases >= $1, pero con ${enSuspensoActivas} En Suspenso${enSuspensoNodos > 0 ? ` (${enSuspensoNodos} Canal Nodos)` : ''}, ${cerosActivos} bloqueo(s) $0, ${ganBajaActivas} alerta(s) Gan. Real baja y ${inconsActivas} incoherencia(s) activa(s) (${secundarios} secundario(s))`;
         } else {
             badge.textContent = 'OK';
             badge.style.background = '#10b981';
@@ -791,6 +795,8 @@
             }
         } else if (STATE.tabActiva === 'rentabilidad_coherencia') {
             tablaHtml = renderTablaRentabilidadYCoherencia(sim);
+        } else if (STATE.tabActiva === 'en_suspenso') {
+            tablaHtml = renderTablaEnSuspenso(sim);
         } else if (STATE.tabActiva === 'secundario') {
             if (STATE.subTabSecundaria === 'apagadas_b2b') {
                 tablaHtml = renderTablaB2BAgrupada(sim, false);
@@ -918,6 +924,86 @@
         container.innerHTML = tablaHtml;
     }
 
+    function renderTablaEnSuspenso(sim) {
+        const listRaw = (sim?.alertas_en_suspenso || []).filter(a => {
+            const sku = a.articulo_numero || a.sku || '';
+            return pasaFiltroFocoSku(sku) && pasaFiltroTextoGrupo(a.descripcion_generada, sku, a.ldn, a.lista_nombre);
+        });
+        if (listRaw.length === 0) {
+            return `<div style="padding:18px;text-align:center;color:#6ee7b7;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.25);border-radius:8px;">✅ No hay artículos activos En Suspenso bajo los filtros actuales.</div>`;
+        }
+        return `
+          <div style="margin-bottom:10px;padding:9px 12px;border-radius:8px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.1);color:#fecaca;font-size:0.79rem;">
+            <strong>🚫 Artículos En Suspenso (${listRaw.length}):</strong> En catálogos externos y Portal B2B muestran <strong>"Solicitar cotización"</strong> (sin precio roto) hasta regularizar margen, costo o aprobar una Exención Consciente (+2% de tolerancia en costo).
+          </div>
+          <table style="width:100%;border-collapse:collapse;font-size:0.80rem;">
+            <thead><tr style="background:#1e293b;color:#cbd5e1;text-align:left;position:sticky;top:0;">
+              <th style="padding:7px;">Canal / Lista</th>
+              <th style="padding:7px;">Artículo</th>
+              <th style="padding:7px;">Motivo</th>
+              <th style="padding:7px;">Precio / Margen</th>
+              <th style="padding:7px;">Gan. Real</th>
+              <th style="padding:7px;">Acciones</th>
+            </tr></thead>
+            <tbody>
+              ${listRaw.slice(0, 180).map(a => {
+                  const sku = a.articulo_numero || a.sku || '';
+                  const esNodos = String(a.canal_comercial || '').toUpperCase() === 'NODOS' || Number(a.lista_id) === 8;
+                  const motivo = a.motivo_suspenso || a.motivo_nuevo || a.motivo_actual || 'PERDIDA_NETA';
+                  const puedeEximir = motivo !== 'PRECIO_CERO';
+                  const precioVal = a.precio_actual ?? a.precio_nuevo ?? 0;
+                  const margenVal = a.margen_ganancia ?? a.margen_nuevo ?? a.margen_actual ?? 0;
+                  const ganVal = a.ganancia_real_actual ?? a.ganancia_real_nueva ?? 0;
+                  const listaNombreEsc = esc(a.lista_nombre || `Lista ${a.lista_id}`);
+                  const skuEsc = esc(sku);
+                  const nombreEsc = esc(a.descripcion_generada || sku);
+                  return `
+                    <tr style="border-top:1px solid #334155;background:${esNodos ? 'rgba(245,158,11,0.08)' : 'transparent'};">
+                      <td style="padding:7px;">
+                        <span style="display:inline-block;padding:2px 6px;border-radius:4px;font-size:0.69rem;font-weight:800;background:${esNodos ? '#b45309' : '#7f1d1d'};color:#fff;">
+                          ${esNodos ? '🏘️ NODOS' : 'B2B'} · ${listaNombreEsc}
+                        </span>
+                      </td>
+                      <td style="padding:7px;">
+                        ${renderCeldaArticulo(a.descripcion_generada || sku, sku, a.ldn)}
+                      </td>
+                      <td style="padding:7px;">
+                        <span style="color:#fca5a5;font-weight:700;">${esc(motivo)}</span>
+                        ${a.motivo_etiqueta ? `<div style="font-size:0.70rem;color:#cbd5e1;">${esc(a.motivo_etiqueta)}</div>` : ''}
+                        ${a.exencion_caducada ? `<div style="margin-top:2px;"><span style="display:inline-block;padding:1px 5px;border-radius:4px;background:rgba(245,158,11,0.22);border:1px solid rgba(245,158,11,0.55);color:#fcd34d;font-size:0.68rem;font-weight:700;">⏰ Exención caducada (&gt;2%)</span></div>` : ''}
+                        ${esNodos ? `<div style="font-size:0.69rem;color:#fcd34d;">🛡️ Tienda vecinal preservada intacta</div>` : ''}
+                      </td>
+                      <td style="padding:7px;">
+                        <div>${fmtMoney(precioVal)}</div>
+                        <div style="font-size:0.70rem;color:#94a3b8;">Margen ${Number(margenVal).toFixed(2)}%</div>
+                      </td>
+                      <td style="padding:7px;font-weight:700;color:#fca5a5;">${fmtMoney(ganVal)}</td>
+                      <td style="padding:7px;">
+                        <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
+                          ${puedeEximir ? `
+                            <button type="button" data-sku="${skuEsc}" data-nombre="${nombreEsc}"
+                              onclick="window._consolaCascadaEximirSuspenso(${Number(a.lista_id)}, this.dataset.sku, this.dataset.nombre)"
+                              style="padding:3px 8px;border-radius:6px;border:1px solid #38bdf8;background:#0c4a6e;color:#e0f2fe;font-size:0.71rem;font-weight:700;cursor:pointer;">
+                              🛡️ Eximir margen
+                            </button>` : `<span style="font-size:0.69rem;color:#94a3b8;">$0 no eximible</span>`}
+                          ${renderAccesosDirectos({
+                              sku,
+                              listaId: a.lista_id,
+                              tieneReceta: a.tiene_receta,
+                              ingredienteId: a.origen_ingrediente_id,
+                              ingredienteNombre: a.origen_ingrediente_nombre,
+                              compacto: true
+                          })}
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+              }).join('')}
+            </tbody>
+          </table>
+        `;
+    }
+
     function renderizarTablaSimulacion() {
         const sim = STATE.simulacionActual;
         if (!sim) {
@@ -945,6 +1031,8 @@
         const c = sim.cambios || {};
         const alertasZero = (sim.alertas_costo_cero || []).filter(a => pasaFiltroFocoSku(a.sku));
         const alertasGan = (sim.alertas_ganancia_baja || []).filter(a => pasaFiltroFocoSku(a.articulo_numero));
+        const alertasSusp = (sim.alertas_en_suspenso || []).filter(a => pasaFiltroFocoSku(a.articulo_numero || a.sku));
+        const alertasNodosSusp = (sim.alertas_nodos_en_suspenso || []).filter(a => pasaFiltroFocoSku(a.articulo_numero || a.sku));
         const alertasMoVis = (sim.alertas_mano_obra || []).filter(a => pasaFiltroFocoSku(a.articulo_numero));
         const incons = (sim.inconsistencias_estructurales || []).filter(i => pasaFiltroFocoSku(i.articulo_numero));
         const manuales = (c.listas_manuales_omitidas || []).filter(r => pasaFiltroFocoSku(r.articulo_numero));
@@ -970,6 +1058,14 @@
         const incApagadasCount = incons.filter(i => i.severidad !== 'PRIMARIA_ACTIVA').length;
 
         let banners = '';
+        if (alertasNodosSusp.length > 0) {
+            banners += `
+              <div style="padding:10px 14px;border-radius:8px;border:1px solid rgba(245,158,11,0.65);background:rgba(180,83,9,0.22);color:#fef3c7;font-size:0.80rem;margin-bottom:10px;">
+                <div style="font-weight:800;margin-bottom:4px;">⚠️ En Suspenso (Canal Nodos · ${alertasNodosSusp.length} artículo(s) prioritario(s)):</div>
+                <div style="color:#fde68a;">Sus tiendas vecinales y catálogo nodo permanecen protegidos (sin desactivar ofertas ni sobrescribir precios rotos) hasta regularizar margen, costo o aprobar Exención Consciente.</div>
+              </div>
+            `;
+        }
         if (alertasZero.length > 0) {
             banners += `
               <div style="padding:10px 14px;border-radius:8px;border:1px solid rgba(239,68,68,0.55);background:rgba(239,68,68,0.12);color:#fecaca;font-size:0.80rem;margin-bottom:10px;">
@@ -1019,6 +1115,7 @@
             { id: 'ofertas_nodos', label: `🏘️ Ofertas Nodos (${ofertasNodosVis.length})` },
             { id: 'catalogo_nodos', label: `🏷️ Base LAMDA → Nodo (${catNodosVis.length})` },
             { id: 'rentabilidad_coherencia', label: `⚠️ Gan. Real < $${piso}, MO & Coherencia (${primAlertasTotal} prim. · ${secAlertasTotal} sec.)` },
+            { id: 'en_suspenso', label: `🚫 En Suspenso (${alertasSusp.length})` },
             { id: 'secundario', label: `📁 Secundario · Listas Apagadas / Sin exposición (${skusSecundariosUnicos.size})` }
         ];
 
@@ -1624,6 +1721,78 @@
     };
     window._consolaCascadaSimular = simularActual;
     window._consolaCascadaAplicar = aplicarActual;
+    window._consolaCascadaEximirSuspenso = async function (listaId, sku, nombre, activar = true) {
+        try {
+            let motivo = 'Exención consciente autorizada desde Radar/Consola';
+            if (activar && window.Swal && typeof window.Swal.fire === 'function') {
+                const { value, isConfirmed } = await window.Swal.fire({
+                    icon: 'question',
+                    title: 'Eximir margen (Exención Consciente)',
+                    html: `<div style="font-size:0.84rem;color:#cbd5e1;text-align:left;margin-bottom:8px;">
+                        Vas a levantar temporalmente el estado <strong>En Suspenso</strong> de <strong>${esc(nombre || sku)}</strong> en esta lista.<br>
+                        La exención caducará automáticamente si el costo vivo supera <strong>+2%</strong> del costo actual de referencia.
+                    </div>`,
+                    input: 'text',
+                    inputLabel: 'Motivo operativo / comercial',
+                    inputValue: 'Precio estratégico aprobado',
+                    inputPlaceholder: 'Ej: Liquidación / acuerdo comercial',
+                    showCancelButton: true,
+                    confirmButtonText: '🛡️ Aprobar Exención',
+                    cancelButtonText: 'Cancelar',
+                    confirmButtonColor: '#0284c7',
+                    background: '#0f172a',
+                    color: '#f8fafc',
+                    inputValidator: (v) => (!v || !String(v).trim()) ? 'Ingresá un motivo breve.' : null
+                });
+                if (!isConfirmed) return;
+                motivo = String(value).trim();
+            }
+            const resp = await fetch(`/api/produccion/listas/${Number(listaId)}/articulos/${encodeURIComponent(sku)}/exencion-margen`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ activar: Boolean(activar), motivo })
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || data.error) {
+                throw new Error(data.error || `HTTP ${resp.status}`);
+            }
+            if (window.Swal && typeof window.Swal.fire === 'function') {
+                window.Swal.fire({
+                    toast: true,
+                    position: 'top-end',
+                    icon: 'success',
+                    title: activar ? 'Exención aprobada (+2% tolerancia)' : 'Exención quitada',
+                    showConfirmButton: false,
+                    timer: 2400,
+                    background: '#0f172a',
+                    color: '#f8fafc'
+                });
+            }
+            const radarAct = await cargarRadarEnSegundoPlano();
+            const modoRadar = STATE.modo === 'radar' || STATE.simulacionActual?.modo === 'RADAR';
+            if (modoRadar && radarAct) {
+                sincronizarSimulacionDesdeRadar(radarAct);
+                renderizarModal();
+            } else if (STATE.simulacionActual) {
+                await simularActual();
+            }
+            if (typeof window.inicializarPizarra === 'function') {
+                window.inicializarPizarra(true).catch(() => {});
+            }
+        } catch (err) {
+            if (window.Swal && typeof window.Swal.fire === 'function') {
+                window.Swal.fire({
+                    icon: 'error',
+                    title: 'No se pudo actualizar la exención',
+                    text: err.message,
+                    background: '#0f172a',
+                    color: '#f8fafc'
+                });
+            } else {
+                alert('Error: ' + err.message);
+            }
+        }
+    };
     window._consolaCascadaAbrirEnPizarra = function (sku) {
         const cleanSku = String(sku || '').trim();
         if (!cleanSku) return;
