@@ -1811,9 +1811,9 @@
       }
     }
   </style>
-  <script src="/shared/busqueda-articulo-helper.js?v=20261128_motor_lexico_ldn_canonica"></script>
-  <script src="/js/components/accordion-ldn1.js?v=20261128_motor_lexico_ldn_canonica"></script>
-  <script src="/js/components/modalGestionCostos.js?v=20261128_filtros_soberanos_ing"></script>
+  <script src="/shared/busqueda-articulo-helper.js?v=20261128_sustitucion_ing"></script>
+  <script src="/js/components/accordion-ldn1.js?v=20261128_sustitucion_ing"></script>
+  <script src="/js/components/modalGestionCostos.js?v=20261128_sustitucion_ing"></script>
 </head>
 
 <body>
@@ -3018,6 +3018,13 @@
         inputSearch.value = savedFiltro;
         filtrarArticulos();
       }
+
+      try {
+        const sustIngId = Number(new URLSearchParams(window.location.search).get('sustituir_ingrediente_id') || 0);
+        if (sustIngId > 0 && typeof window.abrirModalSustitucionIngrediente === 'function') {
+          setTimeout(() => window.abrirModalSustitucionIngrediente(sustIngId), 150);
+        }
+      } catch (_) {}
     }
 
     // =========================================================================
@@ -8227,12 +8234,27 @@
         const aud = auditarEstadoSincronizacionMixLDN3(ing.id);
         auditoriasPorMix.set(ing.id, aud);
 
+        const compTokens = componentes.map(comp => {
+          const compInfo = ingredientesSim[comp.ingrediente_id] || ingredientes.find(x => x.id === comp.ingrediente_id);
+          return (window.LamdaBusqueda && typeof window.LamdaBusqueda.construirTextoBusquedaIngrediente === 'function')
+            ? window.LamdaBusqueda.construirTextoBusquedaIngrediente(compInfo || { id: comp.ingrediente_id })
+            : `${compInfo?.nombre || ''} ${compInfo?.codigo || ''} ${comp.ingrediente_id}`;
+        });
+        const busquedaMixCorpus = [
+          ing.nombre || '',
+          ing.codigo || '',
+          String(ing.id || ''),
+          '#' + ing.id,
+          ...compTokens
+        ].join(' ');
+
         listaMixes.push({
           ingrediente: ing,
           componentes,
           totalKilosBatch,
           contieneInsumo,
           participacionInsumo,
+          busquedaMixCorpus,
           aud
         });
       });
@@ -8373,10 +8395,13 @@
             ? 'background:rgba(168,85,247,0.18); border-left:3px solid #a855f7; padding:3px 6px; border-radius:4px; font-weight:600;'
             : 'padding:2px 0;';
           return `
-            <div class="mix-ingredient-row" style="${rowStyle}">
-              <span>${isCompSel ? '🎯 ' : ''}${compInfo?.nombre || 'Ingrediente #' + comp.ingrediente_id}</span>
-              <span style="font-weight:600; color:${isCompSel ? '#d8b4fe' : 'inherit'};">
-                ${participacionPercent}% ($${(compInfo?.costo_sim || 0).toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg)
+            <div class="mix-ingredient-row" style="${rowStyle}; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+              <span>${isCompSel ? '🎯 ' : ''}${compInfo?.nombre || 'Ingrediente #' + comp.ingrediente_id} <small style="color:#94a3b8;">(#${comp.ingrediente_id} · ${cantComp.toFixed(2)} kg)</small></span>
+              <span style="display:inline-flex; align-items:center; gap:6px; flex-shrink:0;">
+                <span style="font-weight:600; color:${isCompSel ? '#d8b4fe' : 'inherit'};">
+                  ${participacionPercent}% ($${(compInfo?.costo_sim || 0).toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg)
+                </span>
+                <button type="button" onclick="event.stopPropagation(); window.abrirModalSustitucionIngrediente && window.abrirModalSustitucionIngrediente(${comp.ingrediente_id}, { mixIdPreseleccionado: ${ing.id} })" title="Ver dónde participa y sustituir ${compInfo?.nombre || '#' + comp.ingrediente_id}" style="background:rgba(168,85,247,0.2); border:1px solid rgba(168,85,247,0.45); color:#e9d5ff; padding:1px 6px; border-radius:4px; font-size:0.68rem; font-weight:700; cursor:pointer;">⇄</button>
               </span>
             </div>
           `;
@@ -8441,18 +8466,24 @@
       };
 
       // Filtrar mixes comerciales según píldora activa y búsqueda de texto
+      // Si el usuario escribe una búsqueda explícita en #search-mixes, buscar sobre todos los mixes activos
+      // e incluir en el corpus a todos sus ingredientes componentes.
+      const cumpleMixQuery = (m) => {
+        if (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaIngredienteLamda === 'function') {
+          return window.LamdaBusqueda.cumpleBusquedaIngredienteLamda(m.busquedaMixCorpus, query);
+        }
+        return String(m.busquedaMixCorpus || m.ingrediente.nombre || '').toLowerCase().includes(query);
+      };
+
       let comercialesFiltrados = mixesComerciales.slice();
-      if (window.filtroMixesLDN3 === 'pendientes') {
-        comercialesFiltrados = comercialesFiltrados.filter(m => !m.aud.estaAlDia);
-      } else if (window.filtroMixesLDN3 === 'insumo') {
-        comercialesFiltrados = comercialesFiltrados.filter(m => m.contieneInsumo);
-      }
-      if (query) {
-        comercialesFiltrados = comercialesFiltrados.filter(m =>
-          (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaLamda === 'function')
-            ? window.LamdaBusqueda.cumpleBusquedaLamda(`${m.ingrediente.nombre || ''} ${m.ingrediente.codigo || ''} ${m.ingrediente.id || ''}`, query)
-            : m.ingrediente.nombre.toLowerCase().includes(query)
-        );
+      if (!query.trim()) {
+        if (window.filtroMixesLDN3 === 'pendientes') {
+          comercialesFiltrados = comercialesFiltrados.filter(m => !m.aud.estaAlDia);
+        } else if (window.filtroMixesLDN3 === 'insumo') {
+          comercialesFiltrados = comercialesFiltrados.filter(m => m.contieneInsumo);
+        }
+      } else {
+        comercialesFiltrados = comercialesFiltrados.filter(cumpleMixQuery);
       }
 
       // Ordenar: pendientes primero, luego mayor incidencia del insumo, luego alfabético
@@ -8484,12 +8515,8 @@
       }
 
       // SECCIÓN PLEGABLE: Pre-Mezclas para otras líneas (LDN 5 Barritas / LDN 6 Granolas)
-      const preMezclasFiltradas = query
-        ? mixesPreMezclas.filter(m =>
-            (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaLamda === 'function')
-              ? window.LamdaBusqueda.cumpleBusquedaLamda(`${m.ingrediente.nombre || ''} ${m.ingrediente.codigo || ''} ${m.ingrediente.id || ''}`, query)
-              : m.ingrediente.nombre.toLowerCase().includes(query)
-          )
+      const preMezclasFiltradas = query.trim()
+        ? mixesPreMezclas.filter(cumpleMixQuery)
         : mixesPreMezclas;
       if (preMezclasFiltradas.length > 0) {
         const detPre = document.createElement('details');
@@ -8511,12 +8538,8 @@
       }
 
       // SECCIÓN PLEGABLE: Mixes en Pausa / Sin oferta comercial activa
-      const pausaFiltrados = query
-        ? mixesEnPausa.filter(m =>
-            (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaLamda === 'function')
-              ? window.LamdaBusqueda.cumpleBusquedaLamda(`${m.ingrediente.nombre || ''} ${m.ingrediente.codigo || ''} ${m.ingrediente.id || ''}`, query)
-              : m.ingrediente.nombre.toLowerCase().includes(query)
-          )
+      const pausaFiltrados = query.trim()
+        ? mixesEnPausa.filter(cumpleMixQuery)
         : mixesEnPausa;
       if (pausaFiltrados.length > 0) {
         const detPausa = document.createElement('details');
@@ -14015,8 +14038,9 @@
   <script src="/api/produccion/ui/editor-up-receta-directo.js?v=1"></script>
   <script src="/api/produccion/nodos/comunicaciones-modal.js?v=1.2.0_etapa4"></script>
   <script src="/js/components/combosCotizadorPizarra.js?v=1.1.0_etapa4"></script>
-  <script src="/js/components/nodosCotizadorPizarra.js?v=20261128_motor_lexico_ldn_canonica"></script>
-  <script src="/js/components/consolaImpactoCascada.js?v=20261128_motor_lexico_ldn_canonica"></script>
+  <script src="/js/components/nodosCotizadorPizarra.js?v=20261128_sustitucion_ing"></script>
+  <script src="/js/components/consolaImpactoCascada.js?v=20261128_sustitucion_ing"></script>
+  <script src="/js/components/modalSustitucionIngrediente.js?v=20261128_sustitucion_ing"></script>
 </body>
 
 </html>

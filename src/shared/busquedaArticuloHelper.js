@@ -66,6 +66,21 @@
     }
 
     /**
+     * Normalización fonética hispana liviana (para tolerar variantes frecuentes como Damasco/Damazco).
+     */
+    function normalizarFoneticaHispana(text) {
+        const base = normalizarTextoLamda(text);
+        if (!base) return '';
+        return base
+            .replace(/qu([ei])/g, 'k$1')
+            .replace(/c([ei])/g, 's$1')
+            .replace(/z/g, 's')
+            .replace(/v/g, 'b')
+            .replace(/ll/g, 'y')
+            .replace(/\bh(?=[aeiou])/g, '');
+    }
+
+    /**
      * Agrega flexiones de género o/a y forma colapsada para un valor descriptivo.
      */
     function expandirValorAtributo(valor, tokens) {
@@ -310,6 +325,89 @@
     }
 
     /**
+     * Construye corpus léxico completo para un ingrediente de fábrica.
+     * Indexa id, #id, código, nombre, categoría, descripción, rol, unidad, artículo vinculado
+     * y los vínculos N->1 de bunker_articulos, añadiendo normalización sin tildes y fonética hispana.
+     */
+    function construirTextoBusquedaIngrediente(ing, extraTokens) {
+        if (!ing) return '';
+        const extras = Array.isArray(extraTokens) ? extraTokens : [];
+        if (extras.length === 0 && typeof ing._searchTextIng === 'string' && ing._searchTextIng.length > 0) {
+            return ing._searchTextIng;
+        }
+
+        const tokens = [];
+        if (ing.id !== undefined && ing.id !== null) {
+            tokens.push(String(ing.id), `#${ing.id}`);
+        }
+        if (ing.ingrediente_id !== undefined && ing.ingrediente_id !== null && ing.ingrediente_id !== ing.id) {
+            tokens.push(String(ing.ingrediente_id), `#${ing.ingrediente_id}`);
+        }
+        if (ing.codigo !== undefined && ing.codigo !== null && String(ing.codigo).trim() !== '') {
+            tokens.push(String(ing.codigo));
+        }
+        if (ing.nombre) tokens.push(ing.nombre);
+        if (ing.nombre_ingrediente && ing.nombre_ingrediente !== ing.nombre) tokens.push(ing.nombre_ingrediente);
+        if (ing.categoria_nombre || ing.categoria) tokens.push(ing.categoria_nombre || ing.categoria);
+        if (ing.descripcion) tokens.push(ing.descripcion);
+        if (ing.rol_ingrediente) tokens.push(ing.rol_ingrediente);
+        if (ing.unidad_medida) tokens.push(ing.unidad_medida);
+        if (ing.articulo_vinculado_numero) tokens.push(ing.articulo_vinculado_numero);
+
+        const pushListaArt = (arr) => {
+            if (!Array.isArray(arr)) return;
+            for (let i = 0; i < arr.length; i++) {
+                const v = arr[i];
+                if (!v || typeof v !== 'object') continue;
+                if (v.codigo) tokens.push(v.codigo);
+                if (v.articulo_id) tokens.push(v.articulo_id);
+                if (v.bunker_articulo_id) tokens.push(v.bunker_articulo_id);
+                if (v.descripcion_generada) tokens.push(v.descripcion_generada);
+                if (v.descripcion) tokens.push(v.descripcion);
+            }
+        };
+        pushListaArt(ing.bunker_articulos);
+        pushListaArt(ing.articulos_vinculados);
+
+        for (let i = 0; i < extras.length; i++) {
+            if (extras[i]) tokens.push(extras[i]);
+        }
+
+        const baseNorm = normalizarTextoLamda(tokens.filter(Boolean).join(' '));
+        if (extras.length === 0) {
+            ing._searchTextIng = baseNorm;
+        }
+        return baseNorm;
+    }
+
+    /**
+     * Evalúa una consulta multi-token contra un ingrediente o corpus libre
+     * admitiendo coincidencias exactas sin tildes O equivalencias fonéticas hispanas.
+     */
+    function cumpleBusquedaIngredienteLamda(ingOrText, queryRaw, extraTokens) {
+        const terms = parsearTerminosLamda(queryRaw);
+        if (terms.length === 0) return true;
+
+        const baseHaystack = typeof ingOrText === 'string'
+            ? normalizarTextoLamda(ingOrText)
+            : construirTextoBusquedaIngrediente(ingOrText, extraTokens);
+        const phoneticHaystack = normalizarFoneticaHispana(baseHaystack);
+
+        for (let i = 0; i < terms.length; i++) {
+            const term = terms[i];
+            if (typeof term === 'object' && term.type === 'isolated_num') {
+                if (!term.regex.test(baseHaystack)) return false;
+            } else {
+                const termPhon = normalizarFoneticaHispana(term);
+                if (!baseHaystack.includes(term) && (!termPhon || !phoneticHaystack.includes(termPhon))) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
      * Utilidad SQL (Backend Node): genera un LEFT JOIN hash (no correlacionado) a bunker_diccionario
      * + LEFT JOIN LATERAL que extrae el corpus léxico limpio de posiciones (visibles + silencioso: true,
      * sin nombres de claves JSON) evitando SubPlans por fila (< 5 ms).
@@ -367,11 +465,14 @@
 
     return {
         normalizarTextoLamda,
+        normalizarFoneticaHispana,
         extraerTokensPropiedadesDinamicas,
         construirTextoBusquedaArticulo,
+        construirTextoBusquedaIngrediente,
         parsearTerminosLamda,
         cumpleTerminosLamda,
         cumpleBusquedaLamda,
+        cumpleBusquedaIngredienteLamda,
         construirSqlLateralLexicoBunker,
         sqlSinTildes,
         normalizarTokenSql

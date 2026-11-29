@@ -28,7 +28,10 @@
 const defaultPool = require('../config/database');
 const historialPreciosService = require('./historialPreciosService');
 const { triggerB2BSync } = require('../../actualizaPrecios/b2bAutoSyncTrigger');
-const { construirTextoBusquedaArticulo } = require('../../shared/busquedaArticuloHelper');
+const {
+    construirTextoBusquedaArticulo,
+    construirTextoBusquedaIngrediente
+} = require('../../shared/busquedaArticuloHelper');
 const {
     construirIndiceClasificacionLdn,
     clasificarArticuloLdn
@@ -786,6 +789,26 @@ function resolverSubgrafoImpactado(snapshot, disparador = {}) {
         const espejoId = Number(disparador.ingrediente_espejo_id || 0);
         const upRow = snapshot.upList.find(u => (relId > 0 && u.id === relId) || (espejoId > 0 && u.ingrediente_espejo_id === espejoId));
         if (upRow) upImpactadas.add(upRow.id);
+    } else if (tipo === 'SUSTITUCION_RECETAS') {
+        for (const mId of (disparador.mix_ids || [])) {
+            const idNum = Number(mId);
+            if (idNum > 0) {
+                mixImpactados.add(idNum);
+                ingImpactados.add(idNum);
+            }
+        }
+        for (const skuRaw of (disparador.skus_receta || [])) {
+            const skuK = normSku(skuRaw);
+            if (skuK && snapshot.artBySku.has(skuK)) artImpactados.add(skuK);
+        }
+        for (const upId of (disparador.up_ids || [])) {
+            const idNum = Number(upId);
+            if (idNum > 0) upImpactadas.add(idNum);
+        }
+        for (const ingId of (disparador.ing_ids_semilla || [])) {
+            const idNum = Number(ingId);
+            if (idNum > 0 && snapshot.ingById.has(idNum)) ingImpactados.add(idNum);
+        }
     }
 
     // Clausura transitiva hacia abajo en el DAG
@@ -942,7 +965,7 @@ function normalizarSetListasFilter(listasSeleccionadas) {
 async function simularCascada(runner = defaultPool, disparador = {}, opciones = {}) {
     const q = runner || defaultPool;
     const opts = (opciones && typeof opciones === 'object') ? opciones : {};
-    const snapshot = await cargarSnapshotGrafo(q);
+    const snapshot = opts.snapshotOverride || await cargarSnapshotGrafo(q);
     const subgrafo = resolverSubgrafoImpactado(snapshot, disparador);
 
     if (subgrafo.requiere_seleccion_calidad) {
@@ -2390,7 +2413,7 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
         selectores = {
             ingredientes: ingRes.rows.map(ing => ({
                 ...ing,
-                texto_busqueda: construirTextoBusquedaArticulo(ing)
+                texto_busqueda: construirTextoBusquedaIngrediente(ing)
             })),
             articulos_bunker: bultosRes.rows.map(b => {
                 const k = normSku(b.articulo_id);

@@ -23,6 +23,7 @@ const {
     sincronizarManifestIngredientesB2B
 } = require('../services/desgloseIngredientesComercialService');
 const produccionPropiaCostosService = require('../services/produccionPropiaCostosService');
+const sustitucionRecetaIngredienteService = require('../services/sustitucionRecetaIngredienteService');
 const { construirCteReservasUnificadas } = require('../utils/reservasStockSqlHelper');
 const {
     construirIndiceClasificacionLdn,
@@ -1235,6 +1236,47 @@ router.get('/ingredientes/:id/trazabilidad', async (req, res) => {
     } catch (error) {
         console.error('Error en ruta GET /ingredientes/:id/trazabilidad:', error);
         res.status(500).json({ error: error.message });
+    }
+});
+
+router.get('/ingredientes/sustituciones/historial', async (req, res) => {
+    try {
+        const historial = await sustitucionRecetaIngredienteService.listarHistorialSustituciones(req.db, req.query.limit);
+        res.json({ ok: true, historial });
+    } catch (error) {
+        console.error('Error en GET /ingredientes/sustituciones/historial:', error);
+        res.status(error.statusCode || 500).json({ ok: false, error: error.message });
+    }
+});
+
+router.get('/ingredientes/:id/donde-participa', async (req, res) => {
+    try {
+        const data = await sustitucionRecetaIngredienteService.obtenerDondeParticipa(req.db, req.params.id);
+        res.json(data);
+    } catch (error) {
+        console.error('Error en GET /ingredientes/:id/donde-participa:', error);
+        res.status(error.statusCode || 500).json({ ok: false, code: error.code, error: error.message });
+    }
+});
+
+router.post('/ingredientes/sustituir/previsualizar', async (req, res) => {
+    try {
+        const data = await sustitucionRecetaIngredienteService.previsualizarSustitucion(req.db, req.body || {});
+        res.json(data);
+    } catch (error) {
+        console.error('Error en POST /ingredientes/sustituir/previsualizar:', error);
+        res.status(error.statusCode || 500).json({ ok: false, code: error.code, error: error.message, colisiones: error.colisiones });
+    }
+});
+
+router.post('/ingredientes/sustituir/aplicar', async (req, res) => {
+    try {
+        const operador = req.lamdaUser?.usuario || req.body?.operador || 'Operador LAMDA';
+        const data = await sustitucionRecetaIngredienteService.aplicarSustitucion(req.db, req.body || {}, { operador });
+        res.json(data);
+    } catch (error) {
+        console.error('Error en POST /ingredientes/sustituir/aplicar:', error);
+        res.status(error.statusCode || 500).json({ ok: false, code: error.code, error: error.message, colisiones: error.colisiones });
     }
 });
 

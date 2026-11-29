@@ -12816,10 +12816,12 @@ window.buscarIngredienteModalInput = function(val) {
         return;
     }
     const cleanVal = val.toLowerCase().trim();
-    const matches = (window.gp_ingredientes_disponibles || []).filter(i => 
-        i.nombre.toLowerCase().includes(cleanVal) || 
-        String(i.id).includes(cleanVal)
-    ).slice(0, 15); // Límite de 15 coincidencias para optimizar UI
+    const matches = (window.gp_ingredientes_disponibles || []).filter(i => {
+        if (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaIngredienteLamda === 'function') {
+            return window.LamdaBusqueda.cumpleBusquedaIngredienteLamda(i, val);
+        }
+        return i.nombre.toLowerCase().includes(cleanVal) || String(i.id).includes(cleanVal);
+    }).slice(0, 15); // Límite de 15 coincidencias para optimizar UI
 
     if (matches.length === 0) {
         listEl.innerHTML = '<li style="padding: 8px; color: #94a3b8; font-style: italic; font-size: 0.9em;">Sin resultados</li>';
@@ -12911,6 +12913,112 @@ window.eliminarIngredienteModal = function(index) {
     }
 };
 
+window.cambiarIngredienteFilaRecetaModal = async function(index) {
+    const fila = window.gp_receta_modal_state?.[index];
+    if (!fila) return;
+    const disponibles = (window.gp_ingredientes_disponibles || []).filter(i =>
+        Number(i.id) !== Number(fila.ingrediente_id)
+    );
+    const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    let destIdSel = null;
+    let modoColision = 'SUMAR';
+
+    const { isConfirmed } = await Swal.fire({
+        title: '⇄ Cambiar ingrediente en la receta',
+        width: 580,
+        html: `
+            <div style="text-align:left;font-size:0.86rem;">
+                <div style="padding:8px 10px;border-radius:6px;background:#f5f3ff;border:1px solid #c4b5fd;color:#3b0764;margin-bottom:8px;">
+                    <strong>Actual:</strong> ${esc(fila.nombre_ingrediente)} · Cantidad preservada: <strong>${Number(fila.cantidad)} ${esc(fila.unidad_medida)}</strong>
+                </div>
+                <input type="text" id="swal-gp-rec-reemp" class="swal2-input" placeholder="Buscar ingrediente reemplazo..." style="margin:0 0 8px 0;width:100%;box-sizing:border-box;">
+                <div id="swal-gp-rec-list" style="max-height:200px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:6px;"></div>
+                <div id="swal-gp-rec-col" style="display:none;margin-top:8px;padding:8px;border-radius:6px;background:#fffbeb;border:1px solid #fcd34d;color:#78350f;font-size:0.82rem;"></div>
+            </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: '⇄ Reemplazar en la receta',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#6d28d9',
+        didOpen: () => {
+            const inp = document.getElementById('swal-gp-rec-reemp');
+            const listEl = document.getElementById('swal-gp-rec-list');
+            const colEl = document.getElementById('swal-gp-rec-col');
+
+            const renderCands = () => {
+                const q = (inp.value || '').trim();
+                const hits = disponibles.filter(i => {
+                    if (!q) return true;
+                    if (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaIngredienteLamda === 'function') {
+                        return window.LamdaBusqueda.cumpleBusquedaIngredienteLamda(i, q);
+                    }
+                    return String(i.nombre || '').toLowerCase().includes(q.toLowerCase()) || String(i.id).includes(q);
+                }).slice(0, 35);
+
+                listEl.innerHTML = hits.length === 0
+                    ? '<div style="padding:10px;text-align:center;color:#94a3b8;">Sin coincidencias</div>'
+                    : hits.map(c => {
+                        const sel = Number(destIdSel) === Number(c.id);
+                        const yaEsta = window.gp_receta_modal_state.some((x, idx) => idx !== index && Number(x.ingrediente_id) === Number(c.id));
+                        return `<div class="gp-rec-reemp-opt" data-id="${c.id}" style="padding:7px 10px;border-bottom:1px solid #f1f5f9;cursor:pointer;display:flex;justify-content:space-between;background:${sel ? '#ede9fe' : '#fff'};">
+                            <span><strong>[#${c.id}] ${esc(c.nombre)}</strong>${yaEsta ? ' <span style="font-size:0.72rem;background:#fef3c7;color:#92400e;padding:1px 5px;border-radius:4px;">Ya en receta</span>' : ''}</span>
+                            <span style="font-size:0.78rem;color:#64748b;font-family:monospace;">${esc(c.unidad_medida)}</span>
+                        </div>`;
+                    }).join('');
+
+                listEl.querySelectorAll('.gp-rec-reemp-opt').forEach(row => {
+                    row.onclick = () => {
+                        destIdSel = Number(row.getAttribute('data-id'));
+                        const colItem = window.gp_receta_modal_state.find((x, idx) => idx !== index && Number(x.ingrediente_id) === destIdSel);
+                        if (colItem) {
+                            colEl.style.display = 'block';
+                            colEl.innerHTML = `
+                                <div style="font-weight:700;margin-bottom:4px;">⚠️ "${esc(colItem.nombre_ingrediente)}" ya figura con ${Number(colItem.cantidad)} ${esc(colItem.unidad_medida)}:</div>
+                                <label style="display:block;margin-bottom:3px;cursor:pointer;"><input type="radio" name="gp_col_mode" value="SUMAR" ${modoColision === 'SUMAR' ? 'checked' : ''}> Sumar cantidades (${Number(colItem.cantidad)} + ${Number(fila.cantidad)} = ${(Number(colItem.cantidad) + Number(fila.cantidad)).toFixed(4)})</label>
+                                <label style="display:block;cursor:pointer;"><input type="radio" name="gp_col_mode" value="CONSERVAR_DESTINO" ${modoColision === 'CONSERVAR_DESTINO' ? 'checked' : ''}> Conservar cantidad existente del destino y quitar origen</label>
+                            `;
+                            colEl.querySelectorAll('input[name="gp_col_mode"]').forEach(r => { r.onchange = () => { modoColision = r.value; }; });
+                        } else {
+                            colEl.style.display = 'none';
+                            colEl.innerHTML = '';
+                        }
+                        renderCands();
+                    };
+                });
+            };
+            inp.addEventListener('input', renderCands);
+            renderCands();
+        },
+        preConfirm: () => {
+            if (!destIdSel) {
+                Swal.showValidationMessage('Seleccioná un ingrediente reemplazo.');
+                return false;
+            }
+            return true;
+        }
+    });
+
+    if (!isConfirmed || !destIdSel) return;
+    const destObj = disponibles.find(i => Number(i.id) === Number(destIdSel));
+    if (!destObj) return;
+
+    const colIdx = window.gp_receta_modal_state.findIndex((x, idx) => idx !== index && Number(x.ingrediente_id) === Number(destIdSel));
+    if (colIdx !== -1) {
+        if (modoColision === 'SUMAR') {
+            window.gp_receta_modal_state[colIdx].cantidad = Number((Number(window.gp_receta_modal_state[colIdx].cantidad || 0) + Number(fila.cantidad || 0)).toFixed(4));
+        }
+        window.gp_receta_modal_state.splice(index, 1);
+    } else {
+        window.gp_receta_modal_state[index] = {
+            ...fila,
+            ingrediente_id: Number(destObj.id),
+            nombre_ingrediente: destObj.nombre,
+            unidad_medida: destObj.unidad_medida || fila.unidad_medida
+        };
+    }
+    window.renderRecetaModalTable();
+};
+
 window.renderRecetaModalTable = function() {
     const tbody = document.getElementById('gp-receta-modal-tbody');
     if (!tbody) return;
@@ -12927,7 +13035,8 @@ window.renderRecetaModalTable = function() {
                 <input type="number" step="0.0001" min="0.0001" value="${ing.cantidad}" oninput="window.actualizarCantidadIngrediente(${index}, this.value)" style="width: 90px; text-align: center; padding: 4px; border: 1px solid #cbd5e1; border-radius: 4px; font-family: monospace;">
             </td>
             <td style="padding: 8px 10px; text-align: center; color: #64748b; font-size: 0.9em; font-weight: bold;">${ing.unidad_medida}</td>
-            <td style="padding: 8px 10px; text-align: center;">
+            <td style="padding: 8px 10px; text-align: center; white-space: nowrap;">
+                <button type="button" onclick="window.cambiarIngredienteFilaRecetaModal(${index})" title="Cambiar ingrediente conservando cantidad" style="background: #ede9fe; border: 1px solid #c4b5fd; color: #5b21b6; font-size: 0.78em; font-weight: 700; cursor: pointer; padding: 3px 7px; border-radius: 5px; margin-right: 4px;">⇄</button>
                 <button type="button" onclick="window.eliminarIngredienteModal(${index})" style="background: transparent; border: none; color: #ef4444; font-size: 1.1em; cursor: pointer; padding: 4px 8px; border-radius: 4px; transition: background 0.2s;" onmouseover="this.style.background='#fef2f2'" onmouseout="this.style.background='transparent'">🗑️</button>
             </td>
         </tr>

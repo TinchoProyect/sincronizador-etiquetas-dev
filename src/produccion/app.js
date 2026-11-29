@@ -1809,6 +1809,16 @@ httpServer.listen(PORT, () => {
             console.warn('⚠️ [STARTUP-ESTRATEGIA-INGREDIENTES] Advertencia al verificar columna estrategia_busqueda_json:', errEst.message);
         });
 
+    // Tabla ingredientes_sustituciones_log (auditoría/reversión de reemplazos de ingredientes, fast-path read-only)
+    const { asegurarLogSustitucionesIngredientes } = require('./migrations/asegurarLogSustitucionesIngredientes');
+    asegurarLogSustitucionesIngredientes(db)
+        .then(resSust => {
+            console.log('✅ [STARTUP-SUSTITUCION-INGREDIENTES] Esquema verificado:', JSON.stringify(resSust));
+        })
+        .catch(errSust => {
+            console.warn('⚠️ [STARTUP-SUSTITUCION-INGREDIENTES] Advertencia al verificar tabla ingredientes_sustituciones_log:', errSust.message);
+        });
+
     // Ampliación idempotente del CHECK constraint de Mantenimiento para tipo_movimiento 'DESCARTE'
     // + Tabla de motivos de descarte, columnas de costo snapshot y backfill valorizado
     const { asegurarCheckDescarteMantenimiento } = require('./migrations/asegurarCheckDescarteMantenimiento');

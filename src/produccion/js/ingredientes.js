@@ -429,18 +429,22 @@ async function actualizarTablaFiltrada() {
 
     // Aplicar filtros combinados (AND lógico entre tipos de filtros, OR dentro de cada tipo)
     const ingredientesFiltrados = sourceList.filter(ing => {
-        // ✅ FILTRO POR NOMBRE
+        // ✅ FILTRO POR NOMBRE / LÉXICO UNIFICADO LAMDA (incluye id, código, categoría, artículo vinculado y fonética)
         let pasaNombre = true;
         if (nombreFiltro) {
-            const terminos = nombreFiltro
-                .split(/\s+/)
-                .filter(t => t.length > 0)
-                .map(t => normalizarTexto(t));
+            if (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaIngredienteLamda === 'function') {
+                pasaNombre = window.LamdaBusqueda.cumpleBusquedaIngredienteLamda(ing, nombreFiltro);
+            } else {
+                const terminos = nombreFiltro
+                    .split(/\s+/)
+                    .filter(t => t.length > 0)
+                    .map(t => normalizarTexto(t));
 
-            if (terminos.length > 0) {
-                const nombreItem = ing.nombre_ingrediente || ing.nombre || '';
-                const nombreNormalizado = normalizarTexto(nombreItem);
-                pasaNombre = terminos.every(termino => nombreNormalizado.includes(termino));
+                if (terminos.length > 0) {
+                    const nombreItem = `${ing.nombre_ingrediente || ing.nombre || ''} ${ing.codigo || ''} ${ing.id || ''} ${ing.categoria || ''} ${ing.articulo_vinculado_numero || ''}`;
+                    const nombreNormalizado = normalizarTexto(nombreItem);
+                    pasaNombre = terminos.every(termino => nombreNormalizado.includes(termino));
+                }
             }
         }
 
@@ -1319,6 +1323,7 @@ async function actualizarTablaIngredientes(ingredientes, esVistaUsuario = false)
                     <button class="btn-tarjeta-sector" onclick="if(window.abrirModalSector) abrirModalSector(${ingredienteIdReal}, ${ingrediente.sector_id || 'null'})" title="Cambiar Sector">📍</button>
                     <button class="btn-tarjeta action" onclick="if(window.abrirModalImpresionGeneral) abrirModalImpresionGeneral(${ingredienteIdReal}, '${(ingrediente.nombre_ingrediente || ingrediente.nombre).replace(/'/g, "\\'")}')">🖨️ Etiquetas</button>
                     <button class="btn-tarjeta action" style="background: #0284c7; color: white;" onclick="window.abrirModalDesglose(${ingredienteIdReal})" title="Auditar Stock y Lotes">🔎 Desglose</button>
+                    <button class="btn-tarjeta action" style="background: #6d28d9; color: white;" onclick="window.abrirModalSustitucionIngrediente && window.abrirModalSustitucionIngrediente(${ingredienteIdReal})" title="Ver en qué mixes/recetas participa y reemplazar por otro">⇄ Uso</button>
                     <button class="btn-tarjeta adjust" onclick="if(window.editarIngrediente) editarIngrediente(${ingredienteIdReal})" title="Editar Detalles y Stock Restante">✏️ Editar</button>
                 </div>`;
                 groupContent.appendChild(card);

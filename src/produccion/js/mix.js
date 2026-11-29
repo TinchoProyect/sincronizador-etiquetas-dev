@@ -64,18 +64,20 @@ function manejarBusquedaMix() {
     const listaResultados = document.getElementById('lista-resultados-mix');
     const query = input.value.trim();
 
-    if (query.length < 2) {
+    if (query.length < 1) {
         listaResultados.innerHTML = '';
         listaResultados.style.display = 'none';
         return;
     }
 
-    const tokens = normalizar(query).split(' ').filter(t => t.length > 0);
-
     const resultados = ingredientesLista.filter(ing => {
-        if (ing.categoria === 'Mix' || ing.id === mixActual) return false; // Excluir mixes y el propio mix
-        const nombreNormalizado = normalizar(ing.nombre);
-        return tokens.every(token => nombreNormalizado.includes(token));
+        if (Boolean(ing.es_mix || ing.esMix) || Number(ing.id) === Number(mixActual)) return false;
+        if (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaIngredienteLamda === 'function') {
+            return window.LamdaBusqueda.cumpleBusquedaIngredienteLamda(ing, query);
+        }
+        const tokens = normalizar(query).split(/\s+/).filter(Boolean);
+        const corpus = normalizar(`${ing.nombre || ''} ${ing.codigo || ''} ${ing.id || ''} ${ing.articulo_vinculado_numero || ''}`);
+        return tokens.every(token => corpus.includes(token));
     });
 
     listaResultados.innerHTML = '';
@@ -195,7 +197,13 @@ function renderizarTablaMix(mixId) {
                     <td style="padding: 12px;">${item.cantidad} ${item.unidad_medida || ''}</td>
                     <td style="padding: 12px; text-align: right; font-family: monospace;">${currencyFormatter.format(costoUnitario)}${unitLabel}</td>
                     <td style="padding: 12px; text-align: right; font-family: monospace; font-weight: bold; color: #166534;">${currencyFormatter.format(subtotal)}</td>
-                    <td style="text-align: right; padding: 12px;">
+                    <td style="text-align: right; padding: 12px; white-space: nowrap;">
+                        <button
+                            type="button"
+                            onclick="window.cambiarIngredienteInPlaceMix(${mixId}, ${item.ingrediente_id}, ${cantidad})"
+                            title="Cambiar este ingrediente conservando intactos los ${cantidad} ${item.unidad_medida || 'Kilo'}"
+                            style="background: #ede9fe; border: 1px solid #c4b5fd; color: #5b21b6; font-size: 0.78rem; font-weight: 700; cursor: pointer; padding: 4px 8px; border-radius: 6px; margin-right: 6px;"
+                        >⇄ Cambiar</button>
                         <button 
                             onclick="window.eliminarIngredienteDeMix(${mixId}, ${item.ingrediente_id})" 
                             class="btn-eliminar-ingrediente"
@@ -212,7 +220,13 @@ function renderizarTablaMix(mixId) {
                 <tr>
                     <td style="padding: 12px; font-weight: 500;">${item.nombre_ingrediente}</td>
                     <td style="padding: 12px;">${item.cantidad} ${item.unidad_medida || ''}</td>
-                    <td style="text-align: right; padding: 12px;">
+                    <td style="text-align: right; padding: 12px; white-space: nowrap;">
+                        <button
+                            type="button"
+                            onclick="window.cambiarIngredienteInPlaceMix(${mixId}, ${item.ingrediente_id}, ${cantidad})"
+                            title="Cambiar este ingrediente conservando intactos los ${cantidad} ${item.unidad_medida || 'Kilo'}"
+                            style="background: #ede9fe; border: 1px solid #c4b5fd; color: #5b21b6; font-size: 0.78rem; font-weight: 700; cursor: pointer; padding: 4px 8px; border-radius: 6px; margin-right: 6px;"
+                        >⇄ Cambiar</button>
                         <button 
                             onclick="window.eliminarIngredienteDeMix(${mixId}, ${item.ingrediente_id})" 
                             class="btn-eliminar-ingrediente"
@@ -507,6 +521,178 @@ async function procesarGuardadoFinal(mixId) {
         btnGuardarMix.textContent = 'Guardar Receta';
     }
 }
+
+window.cambiarIngredienteInPlaceMix = async function (mixId, origenIngredienteId, cantidadActual) {
+    if (pendientesApi.length > 0) {
+        alert('Guardá o descartá primero los cambios pendientes del modal antes de ejecutar un reemplazo in-place.');
+        return;
+    }
+    const origenObj = composicionVisual.find(c => Number(c.ingrediente_id) === Number(origenIngredienteId))
+        || ingredientesLista.find(i => Number(i.id) === Number(origenIngredienteId));
+    const origenNombre = origenObj?.nombre_ingrediente || origenObj?.nombre || `#${origenIngredienteId}`;
+    const unidad = origenObj?.unidad_medida || 'Kilo';
+    const cantFmt = Number(cantidadActual || 0).toFixed(2);
+
+    const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const candidatos = (ingredientesLista || []).filter(i =>
+        Number(i.id) !== Number(origenIngredienteId) &&
+        Number(i.id) !== Number(mixId) &&
+        !Boolean(i.es_mix || i.esMix)
+    );
+
+    if (typeof Swal === 'undefined') {
+        alert('SweetAlert2 no disponible');
+        return;
+    }
+
+    let destinoSelId = null;
+    let modoColisionSel = 'SUMAR';
+
+    const { isConfirmed } = await Swal.fire({
+        title: `⇄ Cambiar ingrediente en este Mix`,
+        width: 620,
+        html: `
+            <div style="text-align:left;font-size:0.86rem;">
+                <div style="padding:10px 12px;border-radius:8px;background:#f5f3ff;border:1px solid #c4b5fd;color:#3b0764;margin-bottom:10px;">
+                    <div><strong>Origen:</strong> [#${origenIngredienteId}] ${esc(origenNombre)}</div>
+                    <div style="margin-top:3px;"><strong>Cantidad preservada:</strong> <strong>${cantFmt} ${esc(unidad)}</strong></div>
+                </div>
+                <input type="text" id="swal-mix-reemp-buscar" class="swal2-input" placeholder="Buscar reemplazo (ej: pasa rubia, damasco, #35)..." style="margin:0 0 8px 0;width:100%;box-sizing:border-box;">
+                <div id="swal-mix-reemp-lista" style="max-height:210px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:8px;"></div>
+                <div id="swal-mix-reemp-colision" style="display:none;margin-top:10px;padding:10px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;color:#78350f;font-size:0.82rem;"></div>
+            </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: '⇄ Confirmar cambio y recalcular Mix',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#6d28d9',
+        didOpen: () => {
+            const inp = document.getElementById('swal-mix-reemp-buscar');
+            const listEl = document.getElementById('swal-mix-reemp-lista');
+            const colEl = document.getElementById('swal-mix-reemp-colision');
+
+            const renderCands = () => {
+                const q = (inp.value || '').trim();
+                const matches = candidatos.filter(i => {
+                    if (!q) return true;
+                    if (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaIngredienteLamda === 'function') {
+                        return window.LamdaBusqueda.cumpleBusquedaIngredienteLamda(i, q);
+                    }
+                    const hay = normalizar(`${i.nombre || ''} ${i.codigo || ''} ${i.id || ''}`);
+                    return normalizar(q).split(/\s+/).filter(Boolean).every(t => hay.includes(t));
+                }).slice(0, 40);
+
+                if (matches.length === 0) {
+                    listEl.innerHTML = `<div style="padding:12px;text-align:center;color:#94a3b8;">Sin coincidencias</div>`;
+                    return;
+                }
+                listEl.innerHTML = matches.map(c => {
+                    const sel = Number(destinoSelId) === Number(c.id);
+                    const enMix = composicionVisual.find(x => Number(x.ingrediente_id) === Number(c.id));
+                    return `
+                        <div class="swal-mix-cand" data-id="${c.id}" style="padding:8px 10px;border-bottom:1px solid #f1f5f9;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;background:${sel ? '#ede9fe' : '#fff'};">
+                            <div>
+                                <strong style="color:#1e293b;">[#${c.id}] ${esc(c.nombre)}</strong>
+                                ${enMix ? `<span style="margin-left:6px;font-size:0.72rem;background:#fef3c7;color:#92400e;padding:1px 6px;border-radius:4px;font-weight:700;">Ya está (${Number(enMix.cantidad).toFixed(2)} ${esc(unidad)})</span>` : ''}
+                            </div>
+                            <span style="font-size:0.78rem;color:#475569;font-family:monospace;white-space:nowrap;">Stock: ${Number(c.stock_actual || 0).toFixed(2)} · $${Number(c.costo_patron || 0).toLocaleString('es-AR', { minimumFractionDigits: 2 })}</span>
+                        </div>
+                    `;
+                }).join('');
+
+                listEl.querySelectorAll('.swal-mix-cand').forEach(row => {
+                    row.onclick = () => {
+                        destinoSelId = Number(row.getAttribute('data-id'));
+                        const colItem = composicionVisual.find(x => Number(x.ingrediente_id) === destinoSelId);
+                        if (colItem) {
+                            const suma = (Number(colItem.cantidad || 0) + Number(cantidadActual || 0)).toFixed(2);
+                            colEl.style.display = 'block';
+                            colEl.innerHTML = `
+                                <div style="font-weight:700;margin-bottom:6px;">⚠️ Colisión detectada: [${esc(colItem.nombre_ingrediente)}] ya está en este Mix con ${Number(colItem.cantidad).toFixed(2)} ${esc(unidad)}.</div>
+                                <label style="display:block;margin-bottom:4px;cursor:pointer;">
+                                    <input type="radio" name="swal_mix_col_mode" value="SUMAR" ${modoColisionSel === 'SUMAR' ? 'checked' : ''}> Sumar cantidades (${Number(colItem.cantidad).toFixed(2)} + ${cantFmt} = <strong>${suma} ${esc(unidad)}</strong>)
+                                </label>
+                                <label style="display:block;cursor:pointer;">
+                                    <input type="radio" name="swal_mix_col_mode" value="CONSERVAR_DESTINO" ${modoColisionSel === 'CONSERVAR_DESTINO' ? 'checked' : ''}> Conservar cantidad actual del destino (${Number(colItem.cantidad).toFixed(2)} ${esc(unidad)}) y quitar origen
+                                </label>
+                            `;
+                            colEl.querySelectorAll('input[name="swal_mix_col_mode"]').forEach(r => {
+                                r.onchange = () => { modoColisionSel = r.value; };
+                            });
+                        } else {
+                            colEl.style.display = 'none';
+                            colEl.innerHTML = '';
+                        }
+                        renderCands();
+                    };
+                });
+            };
+            inp.addEventListener('input', renderCands);
+            renderCands();
+        },
+        preConfirm: () => {
+            if (!destinoSelId) {
+                Swal.showValidationMessage('Seleccioná un ingrediente de reemplazo.');
+                return false;
+            }
+            return true;
+        }
+    });
+
+    if (!isConfirmed || !destinoSelId) return;
+
+    Swal.fire({ title: 'Aplicando reemplazo...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+    try {
+        const resp = await fetch('/api/produccion/ingredientes/sustituir/aplicar', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                origen_ingrediente_id: Number(origenIngredienteId),
+                destino_ingrediente_id: Number(destinoSelId),
+                selecciones: {
+                    mix_ids: [Number(mixId)],
+                    receta_ingredientes_ids: [],
+                    sincronizar_up_custom: true
+                },
+                modo_colision: modoColisionSel,
+                motivo: `Reemplazo in-place desde Composición Mix #${mixId}`
+            })
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.error || data.message || `HTTP ${resp.status}`);
+
+        // Refrescar composición del modal y grilla principal
+        const compResponse = await fetch(`/api/produccion/ingredientes/${mixId}/composicion`);
+        if (compResponse.ok) {
+            const cData = await compResponse.json();
+            composicionVisual = Array.isArray(cData.composicion) ? cData.composicion : [];
+            renderizarTablaMix(mixId);
+        }
+        if (window.actualizarResumenIngredientes) await window.actualizarResumenIngredientes();
+        else if (window.cargarIngredientes) await window.cargarIngredientes();
+
+        const skusCount = (data.skus_comerciales_afectados || []).length;
+        const mixDelta = (data.costos_actualizados?.mixes || []).find(m => Number(m.ingrediente_id) === Number(mixId));
+        const resSw = await Swal.fire({
+            icon: 'success',
+            title: 'Ingrediente reemplazado',
+            html: `<div style="font-size:0.9rem;">
+                <p>Fórmula actualizada conservando kilajes.</p>
+                ${mixDelta ? `<p style="margin-top:6px;">Nuevo costo Mix: <strong>$${Number(mixDelta.costo_actual).toLocaleString('es-AR', { minimumFractionDigits: 2 })} → $${Number(mixDelta.costo_nuevo).toLocaleString('es-AR', { minimumFractionDigits: 2 })}/kg</strong></p>` : ''}
+                ${skusCount > 0 ? `<p style="margin-top:6px;color:#475569;font-size:0.82rem;">Impacta en <strong>${skusCount}</strong> artículo(s) Búnker (precios de venta no modificados).</p>` : ''}
+            </div>`,
+            showCancelButton: skusCount > 0,
+            confirmButtonText: 'Aceptar',
+            cancelButtonText: '🕸️ Revisar en Pizarra / Radar'
+        });
+        if (resSw.dismiss === Swal.DismissReason.cancel && skusCount > 0) {
+            const urlPizarra = `/pages/pizarra-simulacion.html?sustituir_ingrediente_id=${Number(destinoSelId)}`;
+            window.open(urlPizarra, '_blank');
+        }
+    } catch (err) {
+        Swal.fire('Error al reemplazar', err.message, 'error');
+    }
+};
 
 window.abrirEdicionMix = abrirEdicionMix;
 window.actualizarEstadoMix = actualizarEstadoMix;

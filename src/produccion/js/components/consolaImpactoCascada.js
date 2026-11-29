@@ -30,6 +30,8 @@
         pisoGananciaReal: leerPisoGananciaInicial(),
         filtroListaB2BId: '',
         filtroBusquedaArticulo: '',
+        skusFiltroExplicito: null,
+        etiquetaFiltroExplicito: '',
         mostrarMicroDiferencias: false,
         skusExcluidos: new Set(),
         skusExpandidos: new Set(),
@@ -203,6 +205,9 @@
     }
 
     function pasaFiltroTextoGrupo(textoBase, sku, ldn, extra = '') {
+        if (STATE.skusFiltroExplicito instanceof Set && STATE.skusFiltroExplicito.size > 0) {
+            if (!STATE.skusFiltroExplicito.has(normSkuJs(sku))) return false;
+        }
         const queryRaw = String(STATE.filtroBusquedaArticulo || '').trim();
         if (!queryRaw) return true;
         const idxSku = STATE.radarData?.indice_busqueda_sku;
@@ -933,7 +938,15 @@
         const mostrarToolbarLista = STATE.tabActiva === 'listas_activas'
             || (STATE.tabActiva === 'secundario' && STATE.subTabSecundaria === 'apagadas_b2b');
 
+        const bannerFiltroExplicitoHtml = (STATE.skusFiltroExplicito instanceof Set && STATE.skusFiltroExplicito.size > 0) ? `
+          <div style="margin-bottom:8px;padding:8px 12px;background:rgba(147,51,234,0.16);border:1px solid rgba(168,85,247,0.5);border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:0.78rem;color:#f3e8ff;">
+            <span>🎯 <strong>Radar prefiltrado (${STATE.skusFiltroExplicito.size} SKUs):</strong> ${esc(STATE.etiquetaFiltroExplicito || 'Artículos afectados')}</span>
+            <button type="button" onclick="window._consolaCascadaLimpiarFiltroSkus()" style="padding:4px 10px;border-radius:6px;border:1px solid rgba(168,85,247,0.55);background:#1e1b4b;color:#e9d5ff;font-size:0.74rem;font-weight:700;cursor:pointer;">✕ Ver Radar Completo</button>
+          </div>
+        ` : '';
+
         const toolbarBuscadorHtml = `
+          ${bannerFiltroExplicitoHtml}
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;padding:8px 10px;background:#1e293b;border-radius:9px;border:1px solid #334155;">
             ${mostrarToolbarLista ? `
               <select id="radar-b2b-lista-filter" onchange="window._consolaCascadaSetFiltroListaB2B(this.value)" style="background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:7px;padding:6px 9px;font-size:0.78rem;">
@@ -1304,9 +1317,18 @@
 
     window.refrescarRadarCostos = cargarRadarEnSegundoPlano;
 
-    window.abrirConsolaImpactoCascada = async function () {
+    window.abrirConsolaImpactoCascada = async function (opts = {}) {
         const modal = asegurarModalDom();
         modal.style.display = 'block';
+        if (opts && Array.isArray(opts.skusEnfocados) && opts.skusEnfocados.length > 0) {
+            STATE.skusFiltroExplicito = new Set(opts.skusEnfocados.map(normSkuJs).filter(Boolean));
+            STATE.etiquetaFiltroExplicito = String(opts.etiquetaFiltro || '');
+            STATE.modo = 'RADAR';
+            STATE.tabActiva = 'listas_activas';
+        } else {
+            STATE.skusFiltroExplicito = null;
+            STATE.etiquetaFiltroExplicito = '';
+        }
         STATE.cargando = true;
         renderizarModal();
         const radar = await cargarRadarEnSegundoPlano();
@@ -1314,6 +1336,12 @@
         if (radar && STATE.modo === 'RADAR') {
             STATE.simulacionActual = sincronizarSimulacionDesdeRadar(radar);
         }
+        renderizarModal();
+    };
+
+    window._consolaCascadaLimpiarFiltroSkus = function () {
+        STATE.skusFiltroExplicito = null;
+        STATE.etiquetaFiltroExplicito = '';
         renderizarModal();
     };
 
