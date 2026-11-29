@@ -1912,70 +1912,17 @@ window.__catalogoArticulosCtx = window.__catalogoArticulosCtx || { key: null, it
 
 function indexarArticuloBusqueda(a) {
     if (!a || typeof a !== 'object') return '';
+    if (window.LamdaBusqueda && typeof window.LamdaBusqueda.construirTextoBusquedaArticulo === 'function') {
+        return window.LamdaBusqueda.construirTextoBusquedaArticulo(a);
+    }
     if (typeof a._searchText === 'string' && a._searchText.length > 0) return a._searchText;
 
-    const tokens = [];
-
-    // 1. Descripciones y nomenclador
-    if (a.descripcion_generada) tokens.push(a.descripcion_generada);
-    if (a.descripcion && a.descripcion !== a.descripcion_generada) tokens.push(a.descripcion);
-    if (a.description && a.description !== a.descripcion_generada) tokens.push(a.description);
-    if (a.descripcion_legacy) tokens.push(a.descripcion_legacy);
-
-    // 2. Identificadores clave
-    if (a.articulo_numero) tokens.push(a.articulo_numero);
-    if (a.codigo_barras) tokens.push(a.codigo_barras);
-    if (a.articulo_id) tokens.push(a.articulo_id);
-
-    // 3. Taxonomía de familia y rubros
-    const famNombre = a.familia_nombre || a.familia || a.nombre_familia || a.propiedades_dinamicas?.familia_nombre;
-    if (famNombre) tokens.push(famNombre);
-    if (a.rubro) tokens.push(a.rubro);
-    if (a.sub_rubro) tokens.push(a.sub_rubro);
-
-    // 4. Atributos descriptivos completos (incluyendo silenciosos y abreviaturas)
-    let pd = a.propiedades_dinamicas;
-    if (typeof pd === 'string') {
-        try { pd = JSON.parse(pd); } catch (e) { pd = null; }
-    }
-
-    if (pd && typeof pd === 'object') {
-        if (pd.articulo_principal) tokens.push(pd.articulo_principal);
-        if (pd.familia_nombre) tokens.push(pd.familia_nombre);
-
-        const posObj = pd.posiciones || pd;
-        if (posObj && typeof posObj === 'object') {
-            Object.keys(posObj).forEach(key => {
-                if (key.startsWith('asistente_') || key.startsWith('rendimiento_') || key.startsWith('tostadero_') || key.startsWith('_meta')) return;
-                const item = posObj[key];
-                if (item && typeof item === 'object') {
-                    if (item.valor) {
-                        tokens.push(item.valor);
-                        if (/\s+/.test(item.valor)) {
-                            tokens.push(item.valor.replace(/\s+/g, ''));
-                        }
-                        const words = String(item.valor).split(/\s+/);
-                        words.forEach(w => {
-                            if (w.length > 4) {
-                                if (w.endsWith('o') || w.endsWith('os')) {
-                                    tokens.push(w.slice(0, -1) + 'a');
-                                    tokens.push(w.slice(0, -1) + 'as');
-                                } else if (w.endsWith('a') || w.endsWith('as')) {
-                                    tokens.push(w.slice(0, -1) + 'o');
-                                    tokens.push(w.slice(0, -1) + 'os');
-                                }
-                            }
-                        });
-                    }
-                    if (item.abreviatura) tokens.push(item.abreviatura);
-                    if (item.eje) tokens.push(item.eje);
-                } else if (typeof item === 'string' && key !== 'articulo_principal' && key !== 'familia_nombre') {
-                    tokens.push(item);
-                }
-            });
-        }
-    }
-
+    const tokens = [
+        a.descripcion_generada, a.descripcion, a.description, a.descripcion_legacy,
+        a.articulo_numero, a.codigo_barras, a.articulo_id,
+        a.familia_nombre || a.familia || a.nombre_familia, a.familia_abreviatura,
+        a.rubro, a.sub_rubro, a.articulo_principal, a.articulo_principal_abreviatura
+    ];
     const indexed = tokens
         .filter(Boolean)
         .join(' ')
@@ -2046,40 +1993,10 @@ const _articuloSortCollator = typeof Intl !== 'undefined' && Intl.Collator ? new
  * Filtrar artículos localmente con lógica de TOKENS ESTRICTOS (O(N) sobre _searchText pre-indexado)
  */
 function filtrarArticulosLocal(query, items) {
-    const rawTokens = normalizarTexto(query).split(/\s+/).filter(Boolean);
-    if (rawTokens.length === 0) return [];
-
-    // Parsear tokens distinguiendo números aislados marcados con almohadilla (#)
-    const terms = [];
-    for (let i = 0; i < rawTokens.length; i++) {
-        const t = rawTokens[i];
-        if (t === '#' && terms.length > 0) {
-            const prev = terms[terms.length - 1];
-            if (typeof prev === 'string' && /^\d+([.,]\d+)?$/.test(prev)) {
-                const num = terms.pop();
-                terms.push({ type: 'isolated_num', value: num, regex: new RegExp(`(?<!\\d)${num.replace('.', '\\.')}(?!\\d)`, 'i') });
-                continue;
-            }
-        }
-        if (t === '#' && i + 1 < rawTokens.length && /^\d+([.,]\d+)?$/.test(rawTokens[i + 1])) {
-            const num = rawTokens[i + 1];
-            i++;
-            terms.push({ type: 'isolated_num', value: num, regex: new RegExp(`(?<!\\d)${num.replace('.', '\\.')}(?!\\d)`, 'i') });
-            continue;
-        }
-        const m1 = t.match(/^(\d+([.,]\d+)?)#$/);
-        const m2 = t.match(/^#(\d+([.,]\d+)?)$/);
-        if (m1) {
-            const num = m1[1];
-            terms.push({ type: 'isolated_num', value: num, regex: new RegExp(`(?<!\\d)${num.replace('.', '\\.')}(?!\\d)`, 'i') });
-        } else if (m2) {
-            const num = m2[1];
-            terms.push({ type: 'isolated_num', value: num, regex: new RegExp(`(?<!\\d)${num.replace('.', '\\.')}(?!\\d)`, 'i') });
-        } else {
-            const cleanT = t.replace(/#/g, '').trim();
-            if (cleanT) terms.push(cleanT);
-        }
-    }
+    const terms = (window.LamdaBusqueda && typeof window.LamdaBusqueda.parsearTerminosLamda === 'function')
+        ? window.LamdaBusqueda.parsearTerminosLamda(query)
+        : normalizarTexto(query).split(/\s+/).filter(Boolean);
+    if (terms.length === 0) return [];
 
     const out = (items || []).filter(a => {
         if (typeof modoBusqueda !== 'undefined' && modoBusqueda === 'codigo') {
@@ -2087,12 +2004,10 @@ function filtrarArticulosLocal(query, items) {
             return codigoBarras.includes(query.toLowerCase());
         }
         const searchableText = a._searchText || indexarArticuloBusqueda(a);
-        return terms.every(term => {
-            if (typeof term === 'object' && term.type === 'isolated_num') {
-                return term.regex.test(searchableText);
-            }
-            return searchableText.includes(term);
-        });
+        if (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleTerminosLamda === 'function') {
+            return window.LamdaBusqueda.cumpleTerminosLamda(searchableText, terms);
+        }
+        return terms.every(term => searchableText.includes(term));
     });
 
     // Orden: stock>0 primero, luego descripción

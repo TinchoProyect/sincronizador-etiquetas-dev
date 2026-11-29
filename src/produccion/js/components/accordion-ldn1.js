@@ -200,78 +200,38 @@ function toggleAccordion(id) {
 window.obtenerTextoBusquedaArticulo = function(art) {
     if (!art) return '';
 
-    const tokens = [];
+    const extraTokens = [];
+    const master = window.pizarraSimulacionMaster;
+    const skuUpper = (art.articulo_id || '').trim().toUpperCase();
+    const cacheSig = master
+        ? `${(master.ingredientes || []).length}_${(master.recetas || []).length}_${(master.composicionMix || []).length}`
+        : '0';
 
-    // 1. Nomenclador Generado Visible en Pantalla
-    if (art.descripcion_generada) tokens.push(art.descripcion_generada);
-    if (art.descripcion && art.descripcion !== art.descripcion_generada) {
-        tokens.push(art.descripcion);
+    if (typeof art._searchTextPizarra === 'string' && art._searchTextPizarraSig === cacheSig) {
+        return art._searchTextPizarra;
     }
 
-    // 2. Nombre de la Familia
-    const famNombre = art.familia_nombre || art.familia || art.nombre_familia || art.propiedades_dinamicas?.familia_nombre;
-    if (famNombre) tokens.push(famNombre);
-
-    // 3. Rubro y Sub-Rubro
-    if (art.rubro) tokens.push(art.rubro);
-    if (art.sub_rubro) tokens.push(art.sub_rubro);
-
-    // 4. Kilos por Unidad
-    if (art.kilos_unidad) {
-        const k = parseFloat(art.kilos_unidad);
-        if (!isNaN(k)) {
-            tokens.push(`${k}kg`);
-            tokens.push(`${k} kg`);
-        }
-    }
-
-    // 5. Atributos descriptivos completos (palabras completas 'valor', omitiendo abreviaturas)
-    if (art.propiedades_dinamicas && typeof art.propiedades_dinamicas === 'object') {
-        const pd = art.propiedades_dinamicas;
-
-        if (pd.articulo_principal) tokens.push(pd.articulo_principal);
-
-        const posObj = pd.posiciones || pd;
-        if (posObj && typeof posObj === 'object') {
-            Object.keys(posObj).forEach(key => {
-                if (key.startsWith('asistente_') || key.startsWith('rendimiento_') || key.startsWith('tostadero_') || key.startsWith('_meta')) {
-                    return;
-                }
-                const item = posObj[key];
-                if (item && typeof item === 'object' && item.valor) {
-                    tokens.push(item.valor);
-                } else if (typeof item === 'string' && key !== 'articulo_principal' && key !== 'familia_nombre') {
-                    tokens.push(item);
-                }
-            });
-        }
-    }
-
-    // 6. Ingredientes de Recetas asociadas y fórmulas
-    if (window.pizarraSimulacionMaster) {
-        const master = window.pizarraSimulacionMaster;
-        const skuUpper = (art.articulo_id || '').trim().toUpperCase();
-
+    if (master) {
         const indexarIng = (ingId, nombreDefault) => {
-            if (nombreDefault) tokens.push(nombreDefault);
+            if (nombreDefault) extraTokens.push(nombreDefault);
             const ing = (master.ingredientes || []).find(i => i.id === ingId);
             if (ing) {
-                if (ing.nombre) tokens.push(ing.nombre);
-                if (ing.articulo_vinculado_numero) tokens.push(ing.articulo_vinculado_numero);
+                if (ing.nombre) extraTokens.push(ing.nombre);
+                if (ing.articulo_vinculado_numero) extraTokens.push(ing.articulo_vinculado_numero);
                 (ing.bunker_articulos || []).forEach(b => {
-                    if (b.codigo) tokens.push(b.codigo);
-                    if (b.descripcion) tokens.push(b.descripcion);
+                    if (b.codigo) extraTokens.push(b.codigo);
+                    if (b.descripcion) extraTokens.push(b.descripcion);
                     const bArt = (master.articulosBunker || []).find(a => (a.articulo_id || '').trim().toUpperCase() === String(b.codigo || '').trim().toUpperCase());
                     if (bArt) {
-                        if (bArt.descripcion_generada) tokens.push(bArt.descripcion_generada);
-                        if (bArt.kilos_unidad) tokens.push(`${bArt.kilos_unidad}kg`, `${bArt.kilos_unidad} kg`, String(bArt.kilos_unidad));
+                        if (bArt.descripcion_generada) extraTokens.push(bArt.descripcion_generada);
+                        if (bArt.kilos_unidad) extraTokens.push(`${bArt.kilos_unidad}kg`, `${bArt.kilos_unidad} kg`, String(bArt.kilos_unidad));
                     }
                 });
                 if (ing.articulo_vinculado_numero) {
                     const bArtVinc = (master.articulosBunker || []).find(a => (a.articulo_id || '').trim().toUpperCase() === String(ing.articulo_vinculado_numero || '').trim().toUpperCase());
                     if (bArtVinc) {
-                        if (bArtVinc.descripcion_generada) tokens.push(bArtVinc.descripcion_generada);
-                        if (bArtVinc.kilos_unidad) tokens.push(`${bArtVinc.kilos_unidad}kg`, `${bArtVinc.kilos_unidad} kg`, String(bArtVinc.kilos_unidad));
+                        if (bArtVinc.descripcion_generada) extraTokens.push(bArtVinc.descripcion_generada);
+                        if (bArtVinc.kilos_unidad) extraTokens.push(`${bArtVinc.kilos_unidad}kg`, `${bArtVinc.kilos_unidad} kg`, String(bArtVinc.kilos_unidad));
                     }
                 }
             }
@@ -284,28 +244,31 @@ window.obtenerTextoBusquedaArticulo = function(art) {
         });
 
         if (skuUpper === 'BF24X50' && master.composicionMix) {
-            tokens.push('barrita', 'barritas', 'barra flor', 'bfxp', 'bfx50g');
+            extraTokens.push('barrita', 'barritas', 'barra flor', 'bfxp', 'bfx50g');
             master.composicionMix.filter(c => c.mix_id === 109).forEach(c => indexarIng(c.ingrediente_id));
         }
         if (skuUpper.startsWith('GDF') && master.composicionMix) {
-            tokens.push('grana flor', 'granola flor');
+            extraTokens.push('grana flor', 'granola flor');
             master.composicionMix.filter(c => c.mix_id === 134).forEach(c => indexarIng(c.ingrediente_id));
         }
-        const esGranolaSol = skuUpper.startsWith('GS') && !skuUpper.startsWith('GSC') && 
+        const esGranolaSol = skuUpper.startsWith('GS') && !skuUpper.startsWith('GSC') &&
             (skuUpper.startsWith('GSGN') || skuUpper.startsWith('GSX') || /^GS\d/.test(skuUpper) || (art.descripcion_generada || art.descripcion || '').toLowerCase().includes('grana sol'));
         if (esGranolaSol && master.composicionMix) {
-            tokens.push('grana sol', 'granola sol');
+            extraTokens.push('grana sol', 'granola sol');
             master.composicionMix.filter(c => c.mix_id === 132).forEach(c => indexarIng(c.ingrediente_id));
         }
     }
 
-    // Normalización: minúsculas y sin acentos
-    let text = tokens
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase()
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "");
+    let text = '';
+    if (window.LamdaBusqueda && typeof window.LamdaBusqueda.construirTextoBusquedaArticulo === 'function') {
+        text = window.LamdaBusqueda.construirTextoBusquedaArticulo(art, extraTokens);
+    } else {
+        const fallback = [
+            art.articulo_id, art.descripcion_generada, art.descripcion,
+            art.familia_nombre, art.rubro, art.sub_rubro, ...extraTokens
+        ];
+        text = fallback.filter(Boolean).join(' ').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    }
 
     // Expansión inteligente de abreviaturas/sinónimos búnker
     if (text.includes('vgna')) text += ' virginia';
@@ -314,6 +277,8 @@ window.obtenerTextoBusquedaArticulo = function(art) {
     if (text.includes('repelado')) text += ' reldo';
     if (text.includes('sem ')) text += ' semilla ';
 
+    art._searchTextPizarra = text;
+    art._searchTextPizarraSig = cacheSig;
     return text;
 };
 
@@ -321,8 +286,9 @@ window.obtenerTextoBusquedaArticulo = function(art) {
 function renderizarArticulosBunkerLDN1() {
     const searchInput = document.getElementById('search-articulos');
     const queryRaw = searchInput ? searchInput.value : '';
-    const queryNorm = queryRaw.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-    const searchTerms = queryNorm.split(/\s+/).filter(Boolean);
+    const searchTerms = (window.LamdaBusqueda && typeof window.LamdaBusqueda.parsearTerminosLamda === 'function')
+        ? window.LamdaBusqueda.parsearTerminosLamda(queryRaw)
+        : queryRaw.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().split(/\s+/).filter(Boolean);
     
     const gridSinReceta = document.getElementById('grid-sin-receta');
     const gridConRecetaMono = document.getElementById('grid-con-receta-mono');
@@ -431,8 +397,9 @@ function renderizarArticulosBunkerLDN1() {
         let matchQuery = true;
         if (searchTerms.length > 0) {
             const searchableText = window.obtenerTextoBusquedaArticulo(art);
-            const codeNorm = (art.articulo_id || '').toLowerCase();
-            matchQuery = searchTerms.every(term => searchableText.includes(term) || codeNorm.includes(term));
+            matchQuery = (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleTerminosLamda === 'function')
+                ? window.LamdaBusqueda.cumpleTerminosLamda(searchableText, searchTerms)
+                : searchTerms.every(term => searchableText.includes(term));
         }
 
         if (!matchQuery) return;
@@ -1198,7 +1165,9 @@ function renderizarArticulosBunkerLDN1() {
                     .toLowerCase()
                     .normalize("NFD")
                     .replace(/[\u0300-\u036f]/g, "");
-                matchQuery = searchTerms.every(term => searchableText.includes(term));
+                matchQuery = (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleTerminosLamda === 'function')
+                    ? window.LamdaBusqueda.cumpleTerminosLamda(searchableText, searchTerms)
+                    : searchTerms.every(term => (typeof term === 'object' && term.type === 'isolated_num' ? term.regex.test(searchableText) : searchableText.includes(term)));
             }
             if (!matchQuery) return;
 
@@ -1269,7 +1238,9 @@ function renderizarArticulosBunkerLDN1() {
             const searchableText = window.obtenerTextoBusquedaArticulo(art);
             const codeNorm = (art.articulo_id || '').toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
             const fullIndex = `${searchableText} ${codeNorm}`;
-            matchQuery = searchTerms.every(term => fullIndex.includes(term));
+            matchQuery = (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleTerminosLamda === 'function')
+                ? window.LamdaBusqueda.cumpleTerminosLamda(fullIndex, searchTerms)
+                : searchTerms.every(term => (typeof term === 'object' && term.type === 'isolated_num' ? term.regex.test(fullIndex) : fullIndex.includes(term)));
         }
 
         if (!matchQuery) return;

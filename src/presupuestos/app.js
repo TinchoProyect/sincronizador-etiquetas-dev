@@ -79,6 +79,9 @@ app.use(dbMiddleware);
 
 // Configurar archivos estáticos
 const staticPath = path.join(__dirname);
+app.get('/shared/busqueda-articulo-helper.js', (_req, res) => {
+    res.sendFile(path.join(__dirname, '../shared/busquedaArticuloHelper.js'));
+});
 app.use(express.static(staticPath));
 app.use('/pages', express.static(path.join(staticPath, 'pages')));
 app.use('/js', express.static(path.join(staticPath, 'js')));

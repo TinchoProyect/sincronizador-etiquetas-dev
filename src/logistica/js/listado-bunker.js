@@ -22,6 +22,9 @@ window.filtrarBunkerEnVivo = function() {
 };
 
 window.normalizarTextoBunker = function(text) {
+    if (window.LamdaBusqueda && typeof window.LamdaBusqueda.normalizarTextoLamda === 'function') {
+        return window.LamdaBusqueda.normalizarTextoLamda(text);
+    }
     if (!text) return '';
     return String(text)
         .toLowerCase()
@@ -31,135 +34,28 @@ window.normalizarTextoBunker = function(text) {
 
 window.obtenerTextoBusquedaArticulo = function(art) {
     if (!art) return '';
-
-    const tokens = [];
-
-    // 1. Descripciones y nomenclador
-    if (art.descripcion_generada) tokens.push(art.descripcion_generada);
-    if (art.descripcion && art.descripcion !== art.descripcion_generada) {
-        tokens.push(art.descripcion);
+    if (window.LamdaBusqueda && typeof window.LamdaBusqueda.construirTextoBusquedaArticulo === 'function') {
+        return window.LamdaBusqueda.construirTextoBusquedaArticulo(art);
     }
-    if (art.description && art.description !== art.descripcion_generada) {
-        tokens.push(art.description);
-    }
-    if (art.descripcion_legacy) {
-        tokens.push(art.descripcion_legacy);
-    }
-
-    // 2. Identificadores clave
-    if (art.articulo_id) tokens.push(art.articulo_id);
-    if (art.articulo_numero) tokens.push(art.articulo_numero);
-    if (art.codigo_barras) tokens.push(art.codigo_barras);
-
-    // 3. Taxonomía de Familia y Rubros
-    const famNombre = art.familia_nombre || art.familia || art.nombre_familia || art.propiedades_dinamicas?.familia_nombre;
-    if (famNombre) tokens.push(famNombre);
-    if (art.rubro) tokens.push(art.rubro);
-    if (art.sub_rubro) tokens.push(art.sub_rubro);
-    if (art.articulo_principal_nombre) tokens.push(art.articulo_principal_nombre);
-
-    // 4. Atributos descriptivos completos (incluyendo silenciosos, abreviaturas, sinónimos colapsados y variantes de género)
-    let pd = art.propiedades_dinamicas;
-    if (typeof pd === 'string') {
-        try { pd = JSON.parse(pd); } catch (e) {}
-    }
-
-    if (pd && typeof pd === 'object') {
-        if (pd.articulo_principal) tokens.push(pd.articulo_principal);
-        if (pd.familia_nombre) tokens.push(pd.familia_nombre);
-
-        const posObj = pd.posiciones || pd;
-        if (posObj && typeof posObj === 'object') {
-            Object.keys(posObj).forEach(key => {
-                if (key.startsWith('asistente_') || key.startsWith('rendimiento_') || key.startsWith('tostadero_') || key.startsWith('_meta')) {
-                    return;
-                }
-                const item = posObj[key];
-                if (item && typeof item === 'object') {
-                    if (item.valor) {
-                        tokens.push(item.valor);
-                        // Términos compuestos colapsados (ej: "Non Pareil" -> "NonPareil" para que "nonpareil" coincida)
-                        if (/\s+/.test(item.valor)) {
-                            tokens.push(item.valor.replace(/\s+/g, ''));
-                        }
-                        // Tolerancia a flexiones de género en atributos (ej: tostado <-> tostada, pelado <-> pelada)
-                        const words = String(item.valor).split(/\s+/);
-                        words.forEach(w => {
-                            if (w.length > 4) {
-                                if (w.endsWith('o') || w.endsWith('os')) {
-                                    tokens.push(w.slice(0, -1) + 'a');
-                                    tokens.push(w.slice(0, -1) + 'as');
-                                } else if (w.endsWith('a') || w.endsWith('as')) {
-                                    tokens.push(w.slice(0, -1) + 'o');
-                                    tokens.push(w.slice(0, -1) + 'os');
-                                }
-                            }
-                        });
-                    }
-                    if (item.abreviatura) tokens.push(item.abreviatura);
-                    if (item.eje) tokens.push(item.eje);
-                } else if (typeof item === 'string' && key !== 'articulo_principal' && key !== 'familia_nombre') {
-                    tokens.push(item);
-                }
-            });
-        }
-    }
-
-    // Normalización: minúsculas y sin acentos
-    return tokens
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase()
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "");
+    return [art.descripcion_generada, art.descripcion, art.articulo_id, art.codigo_barras].filter(Boolean).join(' ').toLowerCase();
 };
 
 // Parser de términos de búsqueda con soporte de almohadilla (#) para aislar números
 window.parsearTerminosBusquedaBunker = function(queryRaw) {
-    if (!queryRaw) return [];
-    const normalized = window.normalizarTextoBunker(queryRaw);
-    const rawTokens = normalized.split(/\s+/).filter(Boolean);
-
-    const terms = [];
-    for (let i = 0; i < rawTokens.length; i++) {
-        const t = rawTokens[i];
-        // Caso 1: token "#" aislado y el anterior era un número: "1 #"
-        if (t === '#' && terms.length > 0) {
-            const prev = terms[terms.length - 1];
-            if (typeof prev === 'string' && /^\d+([.,]\d+)?$/.test(prev)) {
-                const num = terms.pop();
-                terms.push({ type: 'isolated_num', value: num, regex: new RegExp(`(?<!\\d)${num.replace('.', '\\.')}(?!\\d)`, 'i') });
-                continue;
-            }
-        }
-        // Caso 2: token "#" aislado y el siguiente es un número: "# 1"
-        if (t === '#' && i + 1 < rawTokens.length && /^\d+([.,]\d+)?$/.test(rawTokens[i + 1])) {
-            const num = rawTokens[i + 1];
-            i++;
-            terms.push({ type: 'isolated_num', value: num, regex: new RegExp(`(?<!\\d)${num.replace('.', '\\.')}(?!\\d)`, 'i') });
-            continue;
-        }
-        // Caso 3: número pegado con almohadilla: "1#" o "#1"
-        const m1 = t.match(/^(\d+([.,]\d+)?)#$/);
-        const m2 = t.match(/^#(\d+([.,]\d+)?)$/);
-        if (m1) {
-            const num = m1[1];
-            terms.push({ type: 'isolated_num', value: num, regex: new RegExp(`(?<!\\d)${num.replace('.', '\\.')}(?!\\d)`, 'i') });
-        } else if (m2) {
-            const num = m2[1];
-            terms.push({ type: 'isolated_num', value: num, regex: new RegExp(`(?<!\\d)${num.replace('.', '\\.')}(?!\\d)`, 'i') });
-        } else {
-            const cleanT = t.replace(/#/g, '').trim();
-            if (cleanT) terms.push(cleanT);
-        }
+    if (window.LamdaBusqueda && typeof window.LamdaBusqueda.parsearTerminosLamda === 'function') {
+        return window.LamdaBusqueda.parsearTerminosLamda(queryRaw);
     }
-    return terms;
+    if (!queryRaw) return [];
+    return window.normalizarTextoBunker(queryRaw).split(/\s+/).filter(Boolean);
 };
 
 // Validador de si un artículo cumple con todos los términos de búsqueda (AND acumulativo)
 window.articuloCumpleTerminosBunker = function(art, searchTerms) {
     if (!searchTerms || searchTerms.length === 0) return true;
     const textToSearch = window.obtenerTextoBusquedaArticulo(art);
+    if (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleTerminosLamda === 'function') {
+        return window.LamdaBusqueda.cumpleTerminosLamda(textToSearch, searchTerms);
+    }
     return searchTerms.every(term => {
         if (typeof term === 'object' && term.type === 'isolated_num') {
             return term.regex.test(textToSearch);
@@ -1203,50 +1099,40 @@ function obtenerFamiliaId(art) {
 }
 
 // =========================================================================
-// CLASIFICACIÓN UNIVERSAL DE LÍNEAS DE NEGOCIO (LDN 1 A 6) - TALLER LAMDA
+// CLASIFICACIÓN CANÓNICA DE LÍNEAS DE NEGOCIO (LDN 1 A 8) - 100% RELACIONAL
 // =========================================================================
 window.determinarLineaDeNegocio = function(art) {
     if (!art) {
         return { id: 1, tag: 'LDN 1', nombre: 'LDN 1: Bulto Cerrado (Directo)', color: '#334155', bgColor: '#f1f5f9', borderColor: '#cbd5e1', esComercial: false };
     }
-    const code = String(art.articulo_id || art.sku_proveedor || '').trim().toLowerCase();
-    const desc = String(art.descripcion_generada || art.descripcion || '').trim().toLowerCase();
-    const props = (typeof art.propiedades_dinamicas === 'object' && art.propiedades_dinamicas !== null) ? art.propiedades_dinamicas : {};
-    const tieneReceta = !!(art.receta_id || (art.total_recetas && parseInt(art.total_recetas) > 0) || (Array.isArray(art.receta_ingredientes) && art.receta_ingredientes.length > 0));
-    const tienePackHijo = !!(art.pack_hijo_codigo && String(art.pack_hijo_codigo).trim() !== '');
-    const noProducido = art.no_producido_por_lambda === true || art.no_producido_por_lambda === 'true';
-    const kilosUnidad = parseFloat(art.kilos_unidad || 0);
-
-    // Identificar artículos internos de transición (Artículos Puente AP/UP) o envases vacíos (0 kg)
-    const esWipPuente = code.startsWith('prod ap') || code.startsWith('prod up') || desc.startsWith('articulo puente') || desc.startsWith('prod ap') || desc.startsWith('prod up') || !!props.presentacion_variable_wip;
-    const esInsumoEnvase = !esWipPuente && kilosUnidad <= 0 && (/^(bolsa|caja|envase|etiqueta|film)\b/i.test(desc) || /^b\d+x\d+/i.test(code) || code.startsWith('bpku'));
     const esBaja = art._estado_delta === 'BAJA' || art.estado === 'BAJA';
-    const esComercial = !esWipPuente && !esInsumoEnvase && !esBaja;
 
-    // LDN 5: Barritas UP Externa
-    if (code.startsWith('bf') || code.includes('bfx') || desc.includes('barrita') || desc.includes('barr.')) {
-        return { id: 5, tag: 'LDN 5', nombre: 'LDN 5: Barritas (Bi-fásica UP)', color: '#9f1239', bgColor: '#fff1f2', borderColor: '#fecdd3', esComercial };
+    if (art.ldn_canonica && art.ldn_canonica.id) {
+        return {
+            ...art.ldn_canonica,
+            esComercial: esBaja ? false : (art.ldn_canonica.esComercial !== false)
+        };
     }
-    // LDN 6: Granolas Doble Mezcla
-    if (code.startsWith('gr') || desc.includes('granola') || desc.includes('grana')) {
-        return { id: 6, tag: 'LDN 6', nombre: 'LDN 6: Granolas (Doble Mezcla)', color: '#0369a1', bgColor: '#f0f9ff', borderColor: '#bae6fd', esComercial };
+
+    // Fallback estructural puro (sin heurísticas de texto/prefijo)
+    const props = (typeof art.propiedades_dinamicas === 'object' && art.propiedades_dinamicas !== null) ? art.propiedades_dinamicas : {};
+    const famId = Number(art.familia_id || props.familia_id || 0);
+    const tieneReceta = !!(art.receta_id || (art.total_recetas && parseInt(art.total_recetas, 10) > 0) || (Array.isArray(art.receta_ingredientes) && art.receta_ingredientes.length > 0));
+    const tienePackHijo = !!(art.pack_hijo_codigo && String(art.pack_hijo_codigo).trim() !== '');
+
+    if (art.es_combo === true || famId === 47) {
+        return { id: 8, tag: 'LDN 8', nombre: 'LDN 8: Combos y Packs Especiales', color: '#6d28d9', bgColor: '#f5f3ff', borderColor: '#c4b5fd', esComercial: !esBaja };
     }
-    // LDN 4: UP Tostadero Simple (requiere ser artículo puente UP o producto elaborado con receta/pack hijo; las cajas cerradas compradas ya tostadas sin receta son LDN 1)
-    if (code.startsWith('prod up') || props.presentacion_variable_wip || ((tieneReceta || tienePackHijo) && (code.includes('tostad') || desc.includes('tostad')))) {
-        return { id: 4, tag: 'LDN 4', nombre: 'LDN 4: UP Tostadero', color: '#92400e', bgColor: '#fffbeb', borderColor: '#fde68a', esComercial };
+    if (famId === 42 || props.presentacion_variable_wip === true) {
+        return { id: 4, tag: 'LDN 4', nombre: 'LDN 4: UP Tostadero', color: '#92400e', bgColor: '#fffbeb', borderColor: '#fde68a', esComercial: false };
     }
-    // LDN 3: Mixes / Carros Granel (evitando falso positivo de code.startsWith('m') con Maíz, Maní o Miel en bulto cerrado)
-    const esCodigoMix = /^m(fs|sx|ct)/i.test(code) || desc.includes('mix') || code.startsWith('prod ap');
-    const tieneMultiplesIngredientes = Array.isArray(art.receta_ingredientes) && art.receta_ingredientes.filter(i => !/bolsa|caja|pack/i.test(i.nombre_ingrediente || '')).length > 1;
-    if (esCodigoMix || tieneMultiplesIngredientes) {
-        return { id: 3, tag: 'LDN 3', nombre: 'LDN 3: Mixes (Carro Granel)', color: '#5b21b6', bgColor: '#f5f3ff', borderColor: '#c4b5fd', esComercial };
+    if (famId === 46) {
+        return { id: 1, tag: 'LDN 1', nombre: 'LDN 1: Bulto Cerrado (Directo)', color: '#334155', bgColor: '#f1f5f9', borderColor: '#cbd5e1', esComercial: false };
     }
-    // LDN 2: Fraccionado Mono-Ingrediente 100% Puro
-    if ((tieneReceta || tienePackHijo) && !noProducido) {
-        return { id: 2, tag: 'LDN 2', nombre: 'LDN 2: Fraccionado Mono-Ingrediente', color: '#15803d', bgColor: '#f0fdf4', borderColor: '#86efac', esComercial };
+    if (tieneReceta || tienePackHijo) {
+        return { id: 2, tag: 'LDN 2', nombre: 'LDN 2: Fraccionado Mono-Ingrediente', color: '#15803d', bgColor: '#f0fdf4', borderColor: '#86efac', esComercial: !esBaja };
     }
-    // LDN 1: Bulto Cerrado Directo (Default)
-    return { id: 1, tag: 'LDN 1', nombre: 'LDN 1: Bulto Cerrado (Directo)', color: '#334155', bgColor: '#f1f5f9', borderColor: '#cbd5e1', esComercial };
+    return { id: 1, tag: 'LDN 1', nombre: 'LDN 1: Bulto Cerrado (Directo)', color: '#334155', bgColor: '#f1f5f9', borderColor: '#cbd5e1', esComercial: !esBaja };
 };
 
 function obtenerFamiliaNombre(art) {
@@ -2159,6 +2045,8 @@ function renderOfertasReposicion(ofertas) {
 
 window.abrirGestorPrecios = async function(articulo_id, descripcion, iva, opcionesPreserve = null) {
     document.getElementById('gp-producto').innerText = descripcion;
+    const gpLdnBadgeEl = document.getElementById('gp-ldn-badge');
+    if (gpLdnBadgeEl) gpLdnBadgeEl.style.display = 'none';
     document.getElementById('gp-articulo-id').value = articulo_id;
     gp_ivaGlobal = parseFloat(iva) || 21;
     gp_activeTabIdx = 0;
@@ -2479,6 +2367,18 @@ window.abrirGestorPrecios = async function(articulo_id, descripcion, iva, opcion
                 window.actualizarTarjetaPackHijo();
             }
 
+            // Renderizar badge LDN Canónica junto al título del Gestor de Precios
+            const ldnModal = data.ldn_canonica || window.determinarLineaDeNegocio(data);
+            const gpLdnBadge = document.getElementById('gp-ldn-badge');
+            if (gpLdnBadge && ldnModal) {
+                gpLdnBadge.innerText = ldnModal.tag;
+                gpLdnBadge.title = ldnModal.nombre || ldnModal.tag;
+                gpLdnBadge.style.background = ldnModal.bgColor || '#f1f5f9';
+                gpLdnBadge.style.color = ldnModal.color || '#334155';
+                gpLdnBadge.style.borderColor = ldnModal.borderColor || '#cbd5e1';
+                gpLdnBadge.style.display = 'inline-block';
+            }
+
             // Renderizar la Receta Activa de Origen
             const recetaInfoBadge = document.getElementById('gp-receta-info-badge');
             const recetaIngredientes = document.getElementById('gp-receta-ingredientes');
@@ -2551,15 +2451,26 @@ window.abrirGestorPrecios = async function(articulo_id, descripcion, iva, opcion
                     recetaIngredientes.innerHTML = html || '<div style="grid-column: 1/-1; text-align: center; color: #64748b; font-style: italic; padding: 10px;">La receta no posee ingredientes configurados.</div>';
                 } else {
                     if (btnEliminarReceta) btnEliminarReceta.style.display = 'none';
-                    recetaInfoBadge.innerText = 'Sin Receta';
-                    recetaInfoBadge.style.background = '#fef3c7';
-                    recetaInfoBadge.style.color = '#d97706';
                     recetaIngredientes.style.display = 'block'; // Quitar grid
-                    recetaIngredientes.innerHTML = `
-                        <div style="grid-column: 1/-1; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 10px; background: #fffbeb; border: 1px dashed #fcd34d; border-radius: 6px; color: #b45309; font-weight: 500; font-size: 0.9em;">
-                            ⚠️ Este artículo no posee una receta de producción activa.
-                        </div>
-                    `;
+                    if (ldnModal && Number(ldnModal.id) === 1 && ldnModal.esComercial !== false) {
+                        recetaInfoBadge.innerText = 'LDN 1 · Bulto Directo';
+                        recetaInfoBadge.style.background = '#f1f5f9';
+                        recetaInfoBadge.style.color = '#334155';
+                        recetaIngredientes.innerHTML = `
+                            <div style="grid-column: 1/-1; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 10px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; color: #334155; font-weight: 600; font-size: 0.9em;">
+                                📦 Bulto Cerrado Directo (LDN 1) — Comercialización directa sin receta de transformación
+                            </div>
+                        `;
+                    } else {
+                        recetaInfoBadge.innerText = 'Sin Receta';
+                        recetaInfoBadge.style.background = '#fef3c7';
+                        recetaInfoBadge.style.color = '#d97706';
+                        recetaIngredientes.innerHTML = `
+                            <div style="grid-column: 1/-1; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 10px; background: #fffbeb; border: 1px dashed #fcd34d; border-radius: 6px; color: #b45309; font-weight: 500; font-size: 0.9em;">
+                                ⚠️ Este artículo no posee una receta de producción activa.
+                            </div>
+                        `;
+                    }
                 }
             }
             

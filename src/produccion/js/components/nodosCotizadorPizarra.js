@@ -160,9 +160,13 @@
     }
 
     function cumpleBusquedaUniversalLamda(bolsaTexto, query) {
-        const q = String(query || '').trim().toLowerCase();
+        if (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaLamda === 'function') {
+            return window.LamdaBusqueda.cumpleBusquedaLamda(String(bolsaTexto || ''), query);
+        }
+        const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const q = norm(query).trim();
         if (!q) return true;
-        const haystack = String(bolsaTexto || '').toLowerCase();
+        const haystack = norm(bolsaTexto);
         return q.split(/\s+/).filter(Boolean).every(t => haystack.includes(t));
     }
 
@@ -1241,7 +1245,7 @@
         const ea = ESTADO_NODOS.entradaA;
         const lista = (ESTADO_NODOS.presentaciones_planta_disponibles || []).filter(p => {
             if (ea.filtroPesoPlanta === 'SUB_1KG' && Number(p.kilos_unidad || 0) >= 1.05 && !p.es_pack) return false;
-            return cumpleBusquedaUniversalLamda(`${p.articulo_id} ${p.descripcion_generada} ${p.ingrediente_nombre} ${p.categoria_lamda}`, ea.busquedaPlanta);
+            return cumpleBusquedaUniversalLamda(`${p.texto_busqueda || ''} ${p.articulo_id} ${p.descripcion_generada} ${p.ingrediente_nombre} ${p.categoria_lamda}`, ea.busquedaPlanta);
         }).slice(0, 30);
 
         return `
@@ -1273,9 +1277,9 @@
         const df = ea.formDraft;
         const flujo = Number(ea.flujoSeleccionadoMesa || 2);
         const origenesHtml = flujo === 1
-            ? (ESTADO_NODOS.fuentes.articulos_bulto_flujo1 || []).filter(a => cumpleBusquedaUniversalLamda(`${a.articulo_id} ${a.nombre} ${a.rubro}`, ea.busquedaFuentes))
+            ? (ESTADO_NODOS.fuentes.articulos_bulto_flujo1 || []).filter(a => cumpleBusquedaUniversalLamda(`${a.texto_busqueda || ''} ${a.articulo_id} ${a.nombre} ${a.rubro}`, ea.busquedaFuentes))
                 .map(a => `<option value="ART:${escaparHtml(a.articulo_id)}" data-costo="${a.costo_kg}" data-categoria="${escaparHtml(a.rubro || 'Bultos Cerrados')}" data-nombre="${escaparHtml(a.nombre)}" ${df.origenVal === 'ART:' + a.articulo_id ? 'selected' : ''}>[${escaparHtml(a.articulo_id)}] ${escaparHtml(a.nombre)} (${fmtMoneda(a.costo_kg)}/kg)</option>`).join('')
-            : (ESTADO_NODOS.fuentes.ingredientes_por_flujo || []).filter(i => Number(i.flujo) === flujo && cumpleBusquedaUniversalLamda(`${i.codigo} ${i.nombre} ${i.familia_bunker_nombre}`, ea.busquedaFuentes))
+            : (ESTADO_NODOS.fuentes.ingredientes_por_flujo || []).filter(i => Number(i.flujo) === flujo && cumpleBusquedaUniversalLamda(`${i.texto_busqueda || ''} ${i.codigo} ${i.nombre} ${i.familia_bunker_nombre}`, ea.busquedaFuentes))
                 .map(i => `<option value="${i.id}" data-costo="${i.costo_kg}" data-categoria="${escaparHtml(i.familia_bunker_nombre || i.categoria_lamda || 'Frutos Secos')}" data-nombre="${escaparHtml(i.nombre)}" ${String(df.origenVal) === String(i.id) ? 'selected' : ''}>${escaparHtml(i.label_oficial)} (${fmtMoneda(i.costo_kg)}/kg)</option>`).join('');
 
         return `

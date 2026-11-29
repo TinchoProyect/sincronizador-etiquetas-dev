@@ -4012,41 +4012,40 @@ window.catalogoIngredientesMP = [];
 window.ultimoReferenteClonadoId = null;
 
 // =========================================================================
-// CLASIFICACIÓN UNIVERSAL DE LÍNEAS DE NEGOCIO (LDN 1 A 6) - TALLER LAMDA
+// CLASIFICACIÓN CANÓNICA DE LÍNEAS DE NEGOCIO (LDN 1 A 8) - 100% RELACIONAL
 // =========================================================================
 window.determinarLineaDeNegocio = function(art) {
     if (!art) {
-        return { id: 1, tag: 'LDN 1', nombre: 'LDN 1: Bulto Cerrado (Directo)', color: '#334155', bgColor: '#f1f5f9', borderColor: '#cbd5e1' };
+        return { id: 1, tag: 'LDN 1', nombre: 'LDN 1: Bulto Cerrado (Directo)', color: '#334155', bgColor: '#f1f5f9', borderColor: '#cbd5e1', esComercial: false };
     }
-    const code = String(art.articulo_id || art.sku_proveedor || '').toLowerCase();
-    const desc = String(art.descripcion_generada || art.descripcion || '').toLowerCase();
-    const props = (typeof art.propiedades_dinamicas === 'object' && art.propiedades_dinamicas !== null) ? art.propiedades_dinamicas : {};
-    const tieneReceta = !!(art.receta_id || (art.total_recetas && parseInt(art.total_recetas) > 0) || (Array.isArray(art.receta_ingredientes) && art.receta_ingredientes.length > 0));
-    const tienePackHijo = !!(art.pack_hijo_codigo && String(art.pack_hijo_codigo).trim() !== '');
-    const noProducido = art.no_producido_por_lambda === true || art.no_producido_por_lambda === 'true';
+    const esBaja = art._estado_delta === 'BAJA' || art.estado === 'BAJA';
 
-    // LDN 5: Barritas UP Externa
-    if (code.startsWith('bf') || code.includes('bfx') || desc.includes('barrita') || desc.includes('barr.')) {
-        return { id: 5, tag: 'LDN 5', nombre: 'LDN 5: Barritas (Bi-fásica UP)', color: '#9f1239', bgColor: '#fff1f2', borderColor: '#fecdd3' };
+    if (art.ldn_canonica && art.ldn_canonica.id) {
+        return {
+            ...art.ldn_canonica,
+            esComercial: esBaja ? false : (art.ldn_canonica.esComercial !== false)
+        };
     }
-    // LDN 6: Granolas Doble Mezcla
-    if (code.startsWith('gr') || desc.includes('granola') || desc.includes('grana')) {
-        return { id: 6, tag: 'LDN 6', nombre: 'LDN 6: Granolas (Doble Mezcla)', color: '#0369a1', bgColor: '#f0f9ff', borderColor: '#bae6fd' };
+
+    // Fallback estructural puro (sin heurísticas de texto/prefijo)
+    const props = (typeof art.propiedades_dinamicas === 'object' && art.propiedades_dinamicas !== null) ? art.propiedades_dinamicas : {};
+    const famId = Number(art.familia_id || props.familia_id || 0);
+    const tieneReceta = !!(art.receta_id || (art.total_recetas && parseInt(art.total_recetas, 10) > 0) || (Array.isArray(art.receta_ingredientes) && art.receta_ingredientes.length > 0));
+    const tienePackHijo = !!(art.pack_hijo_codigo && String(art.pack_hijo_codigo).trim() !== '');
+
+    if (art.es_combo === true || famId === 47) {
+        return { id: 8, tag: 'LDN 8', nombre: 'LDN 8: Combos y Packs Especiales', color: '#6d28d9', bgColor: '#f5f3ff', borderColor: '#c4b5fd', esComercial: !esBaja };
     }
-    // LDN 4: UP Tostadero Simple
-    if (code.startsWith('prod up') || code.includes('tostad') || desc.includes('tostad') || props.presentacion_variable_wip) {
-        return { id: 4, tag: 'LDN 4', nombre: 'LDN 4: UP Tostadero', color: '#92400e', bgColor: '#fffbeb', borderColor: '#fde68a' };
+    if (famId === 42 || props.presentacion_variable_wip === true) {
+        return { id: 4, tag: 'LDN 4', nombre: 'LDN 4: UP Tostadero', color: '#92400e', bgColor: '#fffbeb', borderColor: '#fde68a', esComercial: false };
     }
-    // LDN 3: Mixes / Carros Granel
-    if (code.startsWith('m') || desc.includes('mix') || (Array.isArray(art.receta_ingredientes) && art.receta_ingredientes.filter(i => !/bolsa|caja|pack/i.test(i.nombre_ingrediente || '')).length > 1)) {
-        return { id: 3, tag: 'LDN 3', nombre: 'LDN 3: Mixes (Carro Granel)', color: '#5b21b6', bgColor: '#f5f3ff', borderColor: '#c4b5fd' };
+    if (famId === 46) {
+        return { id: 1, tag: 'LDN 1', nombre: 'LDN 1: Bulto Cerrado (Directo)', color: '#334155', bgColor: '#f1f5f9', borderColor: '#cbd5e1', esComercial: false };
     }
-    // LDN 2: Fraccionado Mono-Ingrediente 100% Puro
-    if ((tieneReceta || tienePackHijo) && !noProducido) {
-        return { id: 2, tag: 'LDN 2', nombre: 'LDN 2: Fraccionado Mono-Ingrediente', color: '#15803d', bgColor: '#f0fdf4', borderColor: '#86efac' };
+    if (tieneReceta || tienePackHijo) {
+        return { id: 2, tag: 'LDN 2', nombre: 'LDN 2: Fraccionado Mono-Ingrediente', color: '#15803d', bgColor: '#f0fdf4', borderColor: '#86efac', esComercial: !esBaja };
     }
-    // LDN 1: Bulto Cerrado Directo (Default)
-    return { id: 1, tag: 'LDN 1', nombre: 'LDN 1: Bulto Cerrado (Directo)', color: '#334155', bgColor: '#f1f5f9', borderColor: '#cbd5e1' };
+    return { id: 1, tag: 'LDN 1', nombre: 'LDN 1: Bulto Cerrado (Directo)', color: '#334155', bgColor: '#f1f5f9', borderColor: '#cbd5e1', esComercial: !esBaja };
 };
 
 window.cargarCatalogoIngredientesMP = async function(q = '') {

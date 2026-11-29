@@ -1811,7 +1811,8 @@
       }
     }
   </style>
-  <script src="/js/components/accordion-ldn1.js?v=2.0.16"></script>
+  <script src="/shared/busqueda-articulo-helper.js?v=20261128_motor_lexico_ldn_canonica"></script>
+  <script src="/js/components/accordion-ldn1.js?v=20261128_motor_lexico_ldn_canonica"></script>
   <script src="/js/components/modalGestionCostos.js?v=20261128_filtros_soberanos_ing"></script>
 </head>
 
@@ -2344,110 +2345,9 @@
     })();
 
     // =========================================================================
-    // POLÍTICA UNIVERSAL DE BÚSQUEDA LAMDA (FASE 49 + EXTENSIÓN RELACIONAL)
+    // POLÍTICA UNIVERSAL DE BÚSQUEDA LAMDA (DELEGADA AL MOTOR ÚNICO)
     // =========================================================================
-    window.obtenerTextoBusquedaArticulo = function(art) {
-      if (!art) return '';
-      let partes = [
-        art.articulo_id,
-        art.descripcion,
-        art.descripcion_generada,
-        art.numero,
-        art.codigo,
-        art.codigo_barras,
-        art.familia,
-        art.categoria,
-        art.marca,
-        art.origen,
-        art.rubro,
-        art.sub_rubro,
-        art.pack_hijo_codigo
-      ].filter(Boolean);
-
-      if (art.propiedades_dinamicas && typeof art.propiedades_dinamicas === 'object') {
-        Object.values(art.propiedades_dinamicas).forEach(val => {
-          if (val && typeof val === 'string') partes.push(val);
-        });
-      }
-
-      // Indexación de recetas e ingredientes para búsqueda relacional combinada
-      const data = window.pizarraSimulacionMaster;
-      if (data) {
-        const skuUpper = String(art.articulo_id || '').trim().toUpperCase();
-
-        const indexarIngrediente = (ingId, nombreDefault) => {
-          if (nombreDefault) partes.push(nombreDefault);
-          const ing = (data.ingredientes || []).find(i => i.id === ingId);
-          if (ing) {
-            if (ing.nombre) partes.push(ing.nombre);
-            if (ing.articulo_vinculado_numero) partes.push(ing.articulo_vinculado_numero);
-            (ing.bunker_articulos || []).forEach(b => {
-              if (b.codigo) partes.push(b.codigo);
-              if (b.descripcion) partes.push(b.descripcion);
-              const bArt = (data.articulosBunker || []).find(a => (a.articulo_id || '').trim().toUpperCase() === String(b.codigo || '').trim().toUpperCase());
-              if (bArt) {
-                if (bArt.descripcion_generada) partes.push(bArt.descripcion_generada);
-                if (bArt.kilos_unidad) partes.push(`${bArt.kilos_unidad}kg`, `${bArt.kilos_unidad} kg`, String(bArt.kilos_unidad));
-              }
-            });
-            if (ing.articulo_vinculado_numero) {
-              const bArtVinc = (data.articulosBunker || []).find(a => (a.articulo_id || '').trim().toUpperCase() === String(ing.articulo_vinculado_numero || '').trim().toUpperCase());
-              if (bArtVinc) {
-                if (bArtVinc.descripcion_generada) partes.push(bArtVinc.descripcion_generada);
-                if (bArtVinc.kilos_unidad) partes.push(`${bArtVinc.kilos_unidad}kg`, `${bArtVinc.kilos_unidad} kg`, String(bArtVinc.kilos_unidad));
-              }
-            }
-          }
-        };
-        
-        // 1. Si tiene receta directa
-        if (data.recetas && data.recetaIngredientes) {
-          const rec = data.recetas.find(r => String(r.articulo_numero || '').trim().toUpperCase() === skuUpper);
-          if (rec) {
-            const riList = data.recetaIngredientes.filter(ri => ri.receta_id === rec.id);
-            riList.forEach(ri => indexarIngrediente(ri.ingrediente_id, ri.nombre_ingrediente));
-          }
-        }
-        
-        // 2. Barritas: BF24X50 indexa masa Mix #109
-        if (skuUpper === 'BF24X50' && data.composicionMix) {
-          partes.push('barrita', 'barritas', 'barra flor', 'bfxp', 'bfx50g');
-          data.composicionMix.filter(c => c.mix_id === 109).forEach(c => {
-            indexarIngrediente(c.ingrediente_id);
-          });
-        }
-        
-        // 3. Granolas: Grana Flor indexa Mix #134, Grana Sol indexa Mix #132
-        if (skuUpper.startsWith('GDF') && data.composicionMix) {
-          partes.push('grana flor', 'granola flor');
-          data.composicionMix.filter(c => c.mix_id === 134).forEach(c => {
-            indexarIngrediente(c.ingrediente_id);
-          });
-        }
-        const esGranolaSol = skuUpper.startsWith('GS') && !skuUpper.startsWith('GSC') && 
-            (skuUpper.startsWith('GSGN') || skuUpper.startsWith('GSX') || /^GS\d/.test(skuUpper) || (art.descripcion_generada || art.descripcion || '').toLowerCase().includes('grana sol'));
-        if (esGranolaSol && data.composicionMix) {
-          partes.push('grana sol', 'granola sol');
-          data.composicionMix.filter(c => c.mix_id === 132).forEach(c => {
-            indexarIngrediente(c.ingrediente_id);
-          });
-        }
-
-        // 4. Mixes: componentes y fórmulas de mezclas
-        if (data.composicionMix && (skuUpper.startsWith('M') || art.tiene_receta)) {
-          (data.recetas || []).filter(r => (r.articulo_numero || '').trim().toUpperCase() === skuUpper).forEach(r => {
-            (data.recetaIngredientes || []).filter(ri => ri.receta_id === r.id).forEach(ri => {
-              indexarIngrediente(ri.ingrediente_id, ri.nombre_ingrediente);
-              data.composicionMix.filter(cm => cm.mix_id === ri.ingrediente_id).forEach(cm => {
-                indexarIngrediente(cm.ingrediente_id);
-              });
-            });
-          });
-        }
-      }
-
-      return partes.join(' ').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    };
+    // Implementación canónica en window.LamdaBusqueda + accordion-ldn1.js (window.obtenerTextoBusquedaArticulo).
 
     // =========================================================================
     // CONTROL DE VENTANAS Y PANELES PLEGABLES/EXPANDIBLES
@@ -4804,11 +4704,10 @@
       let count = 0;
       allConfigs.forEach(t => {
         if (query) {
-          const match = t.up_codigo.toLowerCase().includes(query) ||
-                        t.ap_codigo.toLowerCase().includes(query) ||
-                        t.titulo.toLowerCase().includes(query) ||
-                        t.crudo_sku.toLowerCase().includes(query) ||
-                        t.crudo_nombre.toLowerCase().includes(query);
+          const bolsaTost = `${t.up_codigo || ''} ${t.ap_codigo || ''} ${t.titulo || ''} ${t.crudo_sku || ''} ${t.crudo_nombre || ''}`;
+          const match = (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaLamda === 'function')
+            ? window.LamdaBusqueda.cumpleBusquedaLamda(bolsaTost, query)
+            : bolsaTost.toLowerCase().includes(query);
           if (!match) return;
         }
         count++;
@@ -8100,9 +7999,10 @@
         const isSelected = item.isSelected;
         const apVinculado = item.apVinculado;
 
-        const matchQuery = ing.nombre.toLowerCase().includes(query) || 
-                           String(ing.id).includes(query) || 
-                           (ing.articulo_vinculado_numero && ing.articulo_vinculado_numero.toLowerCase().includes(query));
+        const bolsaSimple = `${ing.nombre || ''} ${ing.id || ''} ${ing.codigo || ''} ${ing.articulo_vinculado_numero || ''}`;
+        const matchQuery = (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaLamda === 'function')
+          ? window.LamdaBusqueda.cumpleBusquedaLamda(bolsaSimple, query)
+          : (ing.nombre.toLowerCase().includes(query) || String(ing.id).includes(query) || (ing.articulo_vinculado_numero && ing.articulo_vinculado_numero.toLowerCase().includes(query)));
         if (!matchQuery) return;
 
         count++;
@@ -8548,7 +8448,11 @@
         comercialesFiltrados = comercialesFiltrados.filter(m => m.contieneInsumo);
       }
       if (query) {
-        comercialesFiltrados = comercialesFiltrados.filter(m => m.ingrediente.nombre.toLowerCase().includes(query));
+        comercialesFiltrados = comercialesFiltrados.filter(m =>
+          (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaLamda === 'function')
+            ? window.LamdaBusqueda.cumpleBusquedaLamda(`${m.ingrediente.nombre || ''} ${m.ingrediente.codigo || ''} ${m.ingrediente.id || ''}`, query)
+            : m.ingrediente.nombre.toLowerCase().includes(query)
+        );
       }
 
       // Ordenar: pendientes primero, luego mayor incidencia del insumo, luego alfabético
@@ -8581,7 +8485,11 @@
 
       // SECCIÓN PLEGABLE: Pre-Mezclas para otras líneas (LDN 5 Barritas / LDN 6 Granolas)
       const preMezclasFiltradas = query
-        ? mixesPreMezclas.filter(m => m.ingrediente.nombre.toLowerCase().includes(query))
+        ? mixesPreMezclas.filter(m =>
+            (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaLamda === 'function')
+              ? window.LamdaBusqueda.cumpleBusquedaLamda(`${m.ingrediente.nombre || ''} ${m.ingrediente.codigo || ''} ${m.ingrediente.id || ''}`, query)
+              : m.ingrediente.nombre.toLowerCase().includes(query)
+          )
         : mixesPreMezclas;
       if (preMezclasFiltradas.length > 0) {
         const detPre = document.createElement('details');
@@ -8604,7 +8512,11 @@
 
       // SECCIÓN PLEGABLE: Mixes en Pausa / Sin oferta comercial activa
       const pausaFiltrados = query
-        ? mixesEnPausa.filter(m => m.ingrediente.nombre.toLowerCase().includes(query))
+        ? mixesEnPausa.filter(m =>
+            (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaLamda === 'function')
+              ? window.LamdaBusqueda.cumpleBusquedaLamda(`${m.ingrediente.nombre || ''} ${m.ingrediente.codigo || ''} ${m.ingrediente.id || ''}`, query)
+              : m.ingrediente.nombre.toLowerCase().includes(query)
+          )
         : mixesEnPausa;
       if (pausaFiltrados.length > 0) {
         const detPausa = document.createElement('details');
@@ -8847,10 +8759,10 @@
         : listaAPs;
 
       apsAExhibir.forEach(ap => {
-        const matchQuery = ap.articulo_id.toLowerCase().includes(query) || 
-                           ap.descripcion_bunker.toLowerCase().includes(query) || 
-                           ap.descripcion_legacy.toLowerCase().includes(query) ||
-                           ap.mix_nombre.toLowerCase().includes(query);
+        const bolsaAp = `${ap.articulo_id || ''} ${ap.descripcion_bunker || ''} ${ap.descripcion_legacy || ''} ${ap.mix_nombre || ''}`;
+        const matchQuery = (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaLamda === 'function')
+          ? window.LamdaBusqueda.cumpleBusquedaLamda(bolsaAp, query)
+          : (ap.articulo_id.toLowerCase().includes(query) || ap.descripcion_bunker.toLowerCase().includes(query) || ap.descripcion_legacy.toLowerCase().includes(query) || ap.mix_nombre.toLowerCase().includes(query));
         if (!matchQuery) return;
         count++;
 
@@ -9400,7 +9312,11 @@
       // el catálogo derecho se filtra estructuralmente por recetas, insumos vinculados o variedad activa (ej: Grana Sol vs Flor),
       // evitando que el texto residual de LDN 1 oculte falsamente las presentaciones comerciales.
       const aplicarFiltroTexto = (contextoLDN === 1);
-      const searchTerms = (aplicarFiltroTexto && query) ? query.trim().split(/\s+/).filter(t => t.length > 0) : [];
+      const searchTerms = (aplicarFiltroTexto && query)
+        ? ((window.LamdaBusqueda && typeof window.LamdaBusqueda.parsearTerminosLamda === 'function')
+            ? window.LamdaBusqueda.parsearTerminosLamda(query)
+            : query.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/\s+/).filter(Boolean))
+        : [];
 
       // En LDN 3: si el filtro activo es 'pendientes' y no hay mix específico ni verTodos, enfocar en mixes pendientes
       let ldn3MixGroupOrder = null;
@@ -9455,8 +9371,10 @@
           const searchableText = typeof window.obtenerTextoBusquedaArticulo === 'function'
             ? window.obtenerTextoBusquedaArticulo(art)
             : `${art.articulo_id || ''} ${art.descripcion_generada || ''} ${art.descripcion || ''} ${art.rubro || ''} ${art.sub_rubro || ''}`.toLowerCase();
-          
-          matchQuery = searchTerms.every(term => searchableText.includes(term) || (art.articulo_id || '').toLowerCase().includes(term));
+
+          matchQuery = (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleTerminosLamda === 'function')
+            ? window.LamdaBusqueda.cumpleTerminosLamda(searchableText, searchTerms)
+            : searchTerms.every(term => searchableText.includes(term) || (art.articulo_id || '').toLowerCase().includes(term));
         }
         if (!matchQuery) return;
 
@@ -10928,18 +10846,21 @@
             });
           }
 
-          // Filtro de búsqueda rápida en vivo
+          // Filtro de búsqueda rápida en vivo (Motor Único Multi-Token Sin Tildes)
           const filterInput = popup.querySelector('#modal-audit-filter-input');
           if (filterInput) {
             filterInput.addEventListener('input', (e) => {
-              const q = e.target.value.toLowerCase().trim();
+              const q = e.target.value || '';
+              const cumpleModal = (txt) => (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaLamda === 'function')
+                ? window.LamdaBusqueda.cumpleBusquedaLamda(txt, q)
+                : (!q.trim() || String(txt || '').toLowerCase().includes(q.toLowerCase().trim()));
               popup.querySelectorAll('.audit-art-card').forEach(card => {
                 const cardSearch = card.getAttribute('data-search') || '';
                 let cardHasMatch = false;
 
                 card.querySelectorAll('.audit-row-item').forEach(row => {
                   const rowSearch = row.getAttribute('data-search') || '';
-                  if (!q || rowSearch.includes(q)) {
+                  if (cumpleModal(`${cardSearch} ${rowSearch}`)) {
                     row.style.display = '';
                     cardHasMatch = true;
                   } else {
@@ -10947,7 +10868,7 @@
                   }
                 });
 
-                if (!q || cardHasMatch || cardSearch.includes(q)) {
+                if (cardHasMatch || cumpleModal(cardSearch)) {
                   card.style.display = '';
                 } else {
                   card.style.display = 'none';
@@ -14094,8 +14015,8 @@
   <script src="/api/produccion/ui/editor-up-receta-directo.js?v=1"></script>
   <script src="/api/produccion/nodos/comunicaciones-modal.js?v=1.2.0_etapa4"></script>
   <script src="/js/components/combosCotizadorPizarra.js?v=1.1.0_etapa4"></script>
-  <script src="/js/components/nodosCotizadorPizarra.js?v=5.1.0_ux_radar_refresh"></script>
-  <script src="/js/components/consolaImpactoCascada.js?v=3.0.0_activas_piso500_links"></script>
+  <script src="/js/components/nodosCotizadorPizarra.js?v=20261128_motor_lexico_ldn_canonica"></script>
+  <script src="/js/components/consolaImpactoCascada.js?v=20261128_motor_lexico_ldn_canonica"></script>
 </body>
 
 </html>

@@ -17,6 +17,12 @@ const db = require('../config/database');
 const combosCompuestosService = require('./combosCompuestosService');
 const jerarquiaBunkerHelper = require('../../shared/jerarquiaBunkerHelper');
 const lamdaImagenesBaseService = require('./lamdaImagenesBaseService');
+const {
+    construirTextoBusquedaArticulo,
+    construirSqlLateralLexicoBunker,
+    sqlSinTildes,
+    normalizarTokenSql
+} = require('../../shared/busquedaArticuloHelper');
 
 function obtenerHelpersFiscalesNodos() {
     const {
@@ -269,20 +275,24 @@ async function obtenerCatalogoNodosEscalable(filtros = {}, runner = null) {
     }
 
     for (const tok of tokensBusqueda) {
-        params.push(`%${tok}%`);
+        const tokNorm = normalizarTokenSql(tok);
+        if (!tokNorm) continue;
+        params.push(`%${tokNorm}%`);
         const pIdx = `$${params.length}`;
-        whereClauses.push(`(
+        const exprCat = sqlSinTildes(`(
             COALESCE(nac.sku_nodo, '') || ' ' ||
             COALESCE(ba.descripcion_generada, '') || ' ' ||
             COALESCE(nac.nomenclatura_bunker, '') || ' ' ||
             COALESCE(nac.nombre_publico, '') || ' ' ||
             COALESCE(bf.nombre, '') || ' ' ||
+            COALESCE(bf.abreviatura, '') || ' ' ||
             COALESCE(ba.rubro, '') || ' ' ||
             COALESCE(ba.sub_rubro, '') || ' ' ||
-            COALESCE(ba.propiedades_dinamicas::text, '') || ' ' ||
+            COALESCE(lex_pos.texto_diccionario, '') || ' ' ||
             COALESCE(ing.codigo::text, '') || ' ' ||
             COALESCE(ing.nombre, '')
-        ) ILIKE ${pIdx}`);
+        )`);
+        whereClauses.push(`${exprCat} LIKE ${pIdx}`);
     }
 
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
@@ -333,6 +343,8 @@ async function obtenerCatalogoNodosEscalable(filtros = {}, runner = null) {
             COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, nac.nombre_publico) AS nombre_oficial_lamda,
             COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, nac.nombre_publico) AS bunker_descripcion_generada,
             COALESCE(bf.nombre, nac.familia_bunker_nombre, 'Frutos Secos') AS bunker_familia_nombre,
+            bf.abreviatura AS bunker_familia_abreviatura,
+            lex_pos.articulo_principal_abreviatura AS bunker_articulo_principal_abreviatura,
             ba.familia_id AS bunker_familia_id,
             ba.propiedades_dinamicas AS bunker_propiedades_dinamicas,
             ba.descripcion AS bunker_descripcion,
@@ -351,6 +363,7 @@ async function obtenerCatalogoNodosEscalable(filtros = {}, runner = null) {
         FROM public.nodos_articulos_catalogo nac
         LEFT JOIN public.bunker_articulos ba ON UPPER(ba.articulo_id) = UPPER(nac.sku_nodo)
         LEFT JOIN public.bunker_familias bf ON bf.id = COALESCE(ba.familia_id, nac.familia_bunker_id)
+        ${construirSqlLateralLexicoBunker('ba', 'lex_pos')}
         LEFT JOIN public.ingredientes ing ON ing.id = nac.ingrediente_origen_id
         LEFT JOIN public.ingredientes env ON env.id = nac.insumo_envase_id
         LEFT JOIN public.stock_real_consolidado src ON src.articulo_numero = nac.sku_nodo
@@ -508,7 +521,12 @@ async function obtenerCatalogoNodosEscalable(filtros = {}, runner = null) {
             nombre_base_oficial,
             presentacion_corta,
             imagen_base_lamda: imagenBaseLamda,
-            cobertura: cobCat
+            cobertura: cobCat,
+            texto_busqueda: construirTextoBusquedaArticulo(c, [
+                c.ingrediente_origen_codigo,
+                c.ingrediente_origen_nombre,
+                c.ingrediente_origen_puente
+            ])
         };
     });
 
@@ -809,14 +827,20 @@ async function obtenerPresentacionesPlantaNodosEscalable(runner = null) {
             ORDER BY ing_s.id, COALESCE(ri.cantidad, 0) DESC, ing_p.id ASC
         `),
         q.query(`
-            SELECT articulo_id, descripcion_generada, descripcion, rubro, sub_rubro,
-                   COALESCE(costo_base, 0)::numeric(14,2) AS costo_base,
-                   COALESCE(kilos_unidad, 1)::numeric(10,4) AS kilos_unidad
-            FROM public.bunker_articulos
-            WHERE COALESCE(costo_base, 0) > 0
-              AND COALESCE(es_pack, false) = false
-            ORDER BY descripcion_generada ASC NULLS LAST
-            LIMIT 150
+            SELECT ba.articulo_id, ba.descripcion_generada, ba.descripcion, ba.rubro, ba.sub_rubro,
+                   ba.propiedades_dinamicas,
+                   bf.nombre AS familia_nombre,
+                   bf.abreviatura AS familia_abreviatura,
+                   lex_pos.articulo_principal_abreviatura,
+                   COALESCE(ba.costo_base, 0)::numeric(14,2) AS costo_base,
+                   COALESCE(ba.kilos_unidad, 1)::numeric(10,4) AS kilos_unidad
+            FROM public.bunker_articulos ba
+            LEFT JOIN public.bunker_familias bf ON bf.id = ba.familia_id
+            ${construirSqlLateralLexicoBunker('ba', 'lex_pos')}
+            WHERE COALESCE(ba.costo_base, 0) > 0
+              AND COALESCE(ba.es_pack, false) = false
+            ORDER BY ba.descripcion_generada ASC NULLS LAST
+            LIMIT 250
         `),
         q.query(`
             SELECT id, codigo, nombre, COALESCE(costo_patron, 0)::numeric(14,2) AS costo_unitario
@@ -897,7 +921,19 @@ async function obtenerPresentacionesPlantaNodosEscalable(runner = null) {
                 origen_tipo: ident.origen_tipo,
                 hermano_sku_base: tax ? tax.bunker_sku_referencia : null,
                 hermano_descripcion_generada: tax ? tax.bunker_descripcion_generada : null,
-                hermano_familia_id: tax ? tax.familia_bunker_id : null
+                hermano_familia_id: tax ? tax.familia_bunker_id : null,
+                texto_busqueda: construirTextoBusquedaArticulo(
+                    {
+                        codigo: ing.codigo,
+                        nombre: ing.nombre,
+                        familia_nombre: tax ? tax.familia_bunker_nombre : null,
+                        rubro: tax ? tax.bunker_rubro : null,
+                        sub_rubro: tax ? tax.bunker_sub_rubro : null,
+                        articulo_principal_bunker: tax ? tax.articulo_principal_bunker : null,
+                        descripcion_generada: tax ? tax.bunker_descripcion_generada : null
+                    },
+                    [ing.articulo_vinculado_numero, tax ? tax.bunker_sku_referencia : null]
+                )
             };
         });
 
@@ -910,12 +946,18 @@ async function obtenerPresentacionesPlantaNodosEscalable(runner = null) {
             nombre: descOf,
             label_oficial: `[${art.articulo_id}] ${descOf}`,
             rubro: art.rubro,
+            sub_rubro: art.sub_rubro,
+            familia_nombre: art.familia_nombre,
+            familia_abreviatura: art.familia_abreviatura,
+            articulo_principal_abreviatura: art.articulo_principal_abreviatura,
+            propiedades_dinamicas: art.propiedades_dinamicas,
             kilos_bulto: kilos,
             costo_bulto: costoBase,
             costo_kg: Number((costoBase / kilos).toFixed(2)),
             flujo: 1,
             flujo_nombre: '[LDN 1] Directo (Sin Receta)',
-            origen_tipo: 'ARTICULO_BUNKER'
+            origen_tipo: 'ARTICULO_BUNKER',
+            texto_busqueda: construirTextoBusquedaArticulo(art)
         };
     });
 

@@ -24,6 +24,11 @@ const {
 } = require('../services/desgloseIngredientesComercialService');
 const produccionPropiaCostosService = require('../services/produccionPropiaCostosService');
 const { construirCteReservasUnificadas } = require('../utils/reservasStockSqlHelper');
+const {
+    construirIndiceClasificacionLdn,
+    clasificarArticuloLdn,
+    formatearLdnParaFrontend
+} = require('../../shared/clasificadorLdnService');
 
 // 🥣 Catálogo comercial dinámico de ingredientes resueltos recursivamente (sin pesos, porcentajes ni costos)
 router.get('/catalogo/ingredientes-comerciales', async (req, res) => {
@@ -5929,7 +5934,9 @@ router.get('/simulacion/inicializar', async (req, res) => {
             tarifasRendimiento,
             mermasHistorial,
             conciliacionesRecientes,
-            combosComponentes
+            combosComponentes,
+            upRelacionesLdn,
+            ingBunkerLinks
         ] = await Promise.all([
             obtenerIngredientes(),
             db.query(`SELECT mix_id, ingrediente_id, cantidad FROM public.ingrediente_composicion`),
@@ -5959,6 +5966,8 @@ router.get('/simulacion/inicializar', async (req, res) => {
                     ba.rubro,
                     ba.sub_rubro,
                     f.nombre AS familia_nombre,
+                    f.abreviatura AS familia_abreviatura,
+                    d_princ.abreviatura AS articulo_principal_abreviatura,
                     art.nombre as nombre_lomasoft,
                     -- Stock Físico (Consolidado)
                     CASE
@@ -6015,6 +6024,15 @@ router.get('/simulacion/inicializar', async (req, res) => {
                     ) AS tiene_receta
                 FROM public.bunker_articulos ba
                 LEFT JOIN public.bunker_familias f ON ba.familia_id = f.id
+                LEFT JOIN (
+                    SELECT DISTINCT ON (LOWER(BTRIM(d.termino)))
+                           LOWER(BTRIM(d.termino)) AS termino_norm,
+                           d.abreviatura
+                    FROM public.bunker_diccionario d
+                    WHERE d.categoria = 'articulo_principal'
+                      AND COALESCE(BTRIM(d.abreviatura), '') <> ''
+                    ORDER BY LOWER(BTRIM(d.termino)), d.id ASC
+                ) d_princ ON d_princ.termino_norm = LOWER(BTRIM(COALESCE(ba.propiedades_dinamicas->>'articulo_principal', ba.descripcion, '')))
                 LEFT JOIN public.articulos art ON ba.articulo_id = art.numero
                 LEFT JOIN public.stock_real_consolidado src ON (src.articulo_numero = ba.articulo_id OR src.codigo_barras = ba.articulo_id)
                 LEFT JOIN public.stock_real_consolidado src_hijo ON (
@@ -6173,8 +6191,33 @@ router.get('/simulacion/inicializar', async (req, res) => {
                 SELECT combo_articulo_id, componente_articulo_id, cantidad, orden
                 FROM public.bunker_combos_componentes
                 ORDER BY combo_articulo_id ASC, orden ASC, id ASC
-            `).catch(() => ({ rows: [] }))
+            `).catch(() => ({ rows: [] })),
+            db.query(`
+                SELECT id, articulo_produccion_codigo, articulo_kilo_codigo,
+                       articulo_premezcla_codigo, ingrediente_espejo_id, linea_negocio
+                FROM public.articulos_produccion_externa_relacion
+            `),
+            db.query(`
+                SELECT ingrediente_id, bunker_articulo_id
+                FROM public.ingrediente_bunker_articulos
+            `)
         ]);
+
+        const indiceLdn = construirIndiceClasificacionLdn({
+            articulos: articulosBunker.rows,
+            recetas: recetas.rows,
+            recetaIngredientes: recetaIngredientes.rows,
+            ingredientes,
+            composicionMix: composicionMix.rows,
+            upRelaciones: upRelacionesLdn.rows,
+            ingBunkerLinks: ingBunkerLinks.rows,
+            comboSkus: combosComponentes.rows
+        });
+
+        const articulosBunkerConLdn = articulosBunker.rows.map(art => ({
+            ...art,
+            ldn_canonica: formatearLdnParaFrontend(clasificarArticuloLdn(indiceLdn, art.articulo_id))
+        }));
 
         res.json({
             ingredientes: ingredientes,
@@ -6182,7 +6225,7 @@ router.get('/simulacion/inicializar', async (req, res) => {
             recetas: recetas.rows,
             recetaIngredientes: recetaIngredientes.rows,
             recetaArticulos: recetaArticulos.rows,
-            articulosBunker: articulosBunker.rows,
+            articulosBunker: articulosBunkerConLdn,
             listasPrecios: listasPrecios.rows,
             articulosListas: articulosListas.rows,
             insumosListas: insumosListas.rows,

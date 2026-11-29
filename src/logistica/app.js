@@ -227,6 +227,7 @@ app.use((req, res, next) => {
         reqPath.startsWith('/img/nodos') ||
         reqPath.startsWith('/media/nodos') ||
         reqPath === '/lamda-cloud-runtime.js' ||
+        reqPath.startsWith('/shared/') ||
         reqPath === '/lamda-manifest.json' ||
         reqPath === '/lamda-prueba-manifest.json' ||
         reqPath === '/lamda-prueba-sw.js' ||
@@ -298,6 +299,9 @@ app.use((req, res, next) => {
             }
         }
     }));
+});
+app.get('/shared/busqueda-articulo-helper.js', (_req, res) => {
+    res.sendFile(path.join(__dirname, '../shared/busquedaArticuloHelper.js'));
 });
 app.use(express.static(staticPath));
 app.use('/pages', express.static(path.join(staticPath, 'pages')));

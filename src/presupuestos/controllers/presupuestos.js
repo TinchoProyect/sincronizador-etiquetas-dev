@@ -1,6 +1,11 @@
 console.log('🔍 [PRESUPUESTOS] Cargando controlador de presupuestos...');
 const { normalizarStockComercial, esSkuPremezclaInterna } = require('../../shared/stockComercialHelper');
 const { construirCteReservasUnificadas } = require('../../produccion/utils/reservasStockSqlHelper');
+const {
+    construirSqlLateralLexicoBunker,
+    sqlSinTildes,
+    normalizarTokenSql
+} = require('../../shared/busquedaArticuloHelper');
 
 let _jerarquiaB2BCache = { map: null, expiresAt: 0 };
 
@@ -1301,10 +1306,8 @@ const obtenerSugerenciasArticulos = async (req, res) => {
             lista === 4 ? 'pa.consumidor_final' :
             lista === 5 ? 'pa.lista_5' : 'pa.precio_neg';
 
-        // Tokenización (múltiples palabras)
-        const tokens = (!isAllRequested && qRaw) ? qRaw
-            .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-            .toLowerCase()
+        // Tokenización (múltiples palabras normalizadas sin tildes)
+        const tokens = (!isAllRequested && qRaw) ? normalizarTokenSql(qRaw)
             .split(/\s+/)
             .map(t => t.replace(/#/g, '').trim())
             .filter(Boolean) : [];
@@ -1312,26 +1315,31 @@ const obtenerSugerenciasArticulos = async (req, res) => {
         // Si parece código de barras (solo dígitos 8–14), lo priorizamos como igualdad exacta
         const isBarcode = /^\d{8,14}$/.test(qRaw);
 
-        // Armado dinámico del WHERE con placeholders (incluye atributos completos, silenciosos y taxonomía)
-        const fields = usarBunker
-            ? [
-                'COALESCE(ba.descripcion_generada, ba.descripcion, src1.descripcion, src2.descripcion)',
-                'bla.articulo_numero',
-                'COALESCE(src1.codigo_barras, src2.codigo_barras, ba.articulo_id, bla.articulo_numero)',
-                'CAST(ba.propiedades_dinamicas AS TEXT)',
-                'COALESCE(bf.nombre, \'\')',
-                'COALESCE(ba.rubro, \'\')',
-                'COALESCE(ba.sub_rubro, \'\')',
-                'COALESCE(src1.descripcion, src2.descripcion, \'\')'
-              ]
-            : [
-                'src.descripcion', 
-                'src.articulo_numero', 
-                'src.codigo_barras',
-                'CAST(ba.propiedades_dinamicas AS TEXT)',
-                'COALESCE(ba.rubro, \'\')',
-                'COALESCE(ba.sub_rubro, \'\')'
-              ];
+        // Armado dinámico del WHERE con placeholders sobre corpus limpio del Diccionario
+        // (incluye atributos completos + silenciosos: true + abreviaturas + familia, sin claves JSON ni tildes)
+        const expresionCorpusUnificada = usarBunker
+            ? sqlSinTildes(`(
+                COALESCE(ba.descripcion_generada, '') || ' ' ||
+                COALESCE(ba.descripcion, '') || ' ' ||
+                COALESCE(src1.descripcion, src2.descripcion, '') || ' ' ||
+                COALESCE(bla.articulo_numero, '') || ' ' ||
+                COALESCE(src1.codigo_barras, src2.codigo_barras, ba.articulo_id, bla.articulo_numero) || ' ' ||
+                COALESCE(bf.nombre, '') || ' ' ||
+                COALESCE(bf.abreviatura, '') || ' ' ||
+                COALESCE(ba.rubro, '') || ' ' ||
+                COALESCE(ba.sub_rubro, '') || ' ' ||
+                COALESCE(lex_pos.texto_diccionario, '')
+              )`)
+            : sqlSinTildes(`(
+                COALESCE(src.descripcion, '') || ' ' ||
+                COALESCE(src.articulo_numero, '') || ' ' ||
+                COALESCE(src.codigo_barras, '') || ' ' ||
+                COALESCE(bf.nombre, '') || ' ' ||
+                COALESCE(bf.abreviatura, '') || ' ' ||
+                COALESCE(ba.rubro, '') || ' ' ||
+                COALESCE(ba.sub_rubro, '') || ' ' ||
+                COALESCE(lex_pos.texto_diccionario, '')
+              )`);
 
         const whereParts = [];
         const params = [];
@@ -1351,7 +1359,7 @@ const obtenerSugerenciasArticulos = async (req, res) => {
                 p += 1;
                 const ph = `$${p}`;
                 params.push(`%${t}%`);
-                return `(${fields.map(f => `${f} ILIKE ${ph}`).join(' OR ')})`;
+                return `${expresionCorpusUnificada} LIKE ${ph}`;
             });
             if (isBarcode) {
                 whereParts.push(`(${andGroup.join(' AND ')})`);
@@ -1405,11 +1413,14 @@ const obtenerSugerenciasArticulos = async (req, res) => {
           ba.rubro,
           ba.sub_rubro,
           bf.nombre AS familia_nombre,
+          bf.abreviatura AS familia_abreviatura,
+          lex_pos.articulo_principal_abreviatura,
           ba.propiedades_dinamicas AS propiedades_dinamicas,
           COALESCE(src1.descripcion, src2.descripcion) AS descripcion_legacy
         FROM public.bunker_lista_articulos bla
         LEFT JOIN public.bunker_articulos ba ON ba.articulo_id = bla.articulo_numero
         LEFT JOIN public.bunker_familias bf ON bf.id = ba.familia_id
+        ${construirSqlLateralLexicoBunker('ba', 'lex_pos')}
         LEFT JOIN public.stock_real_consolidado src1 ON src1.articulo_numero = bla.articulo_numero
         LEFT JOIN stock_por_barras src2 ON src2.codigo_barras = bla.articulo_numero AND src1.articulo_numero IS NULL
         LEFT JOIN public.stock_real_consolidado src_h1 ON src_h1.articulo_numero = COALESCE(src1.pack_hijo_codigo, src2.pack_hijo_codigo, ba.pack_hijo_codigo)
@@ -1441,7 +1452,7 @@ const obtenerSugerenciasArticulos = async (req, res) => {
           END AS stock_disponible,
           precio_venta, precio_final, iva, kilos_unidad,
           es_pack, pack_unidades, pack_hijo_codigo,
-          familia_id, rubro, sub_rubro, familia_nombre, propiedades_dinamicas, descripcion_legacy
+          familia_id, rubro, sub_rubro, familia_nombre, familia_abreviatura, articulo_principal_abreviatura, propiedades_dinamicas, descripcion_legacy
         FROM calc_bunker
       )
       SELECT
@@ -1475,11 +1486,16 @@ const obtenerSugerenciasArticulos = async (req, res) => {
           ba.familia_id,
           ba.rubro,
           ba.sub_rubro,
+          bf.nombre AS familia_nombre,
+          bf.abreviatura AS familia_abreviatura,
+          lex_pos.articulo_principal_abreviatura,
           ba.propiedades_dinamicas AS propiedades_dinamicas,
           src.descripcion AS descripcion_legacy
         FROM public.stock_real_consolidado src
         LEFT JOIN public.precios_articulos pa ON LOWER(pa.descripcion) = LOWER(src.descripcion)
         LEFT JOIN public.bunker_articulos ba ON ba.articulo_id = src.articulo_numero
+        LEFT JOIN public.bunker_familias bf ON bf.id = ba.familia_id
+        ${construirSqlLateralLexicoBunker('ba', 'lex_pos')}
         LEFT JOIN public.stock_real_consolidado src_h1 ON src_h1.articulo_numero = COALESCE(src.pack_hijo_codigo, ba.pack_hijo_codigo)
         LEFT JOIN stock_por_barras src_h2 ON src_h2.codigo_barras = COALESCE(src.pack_hijo_codigo, ba.pack_hijo_codigo) AND src_h1.articulo_numero IS NULL
         LEFT JOIN reservas_crudas res_art ON res_art.articulo_numero = COALESCE(ba.articulo_id, src.articulo_numero)
@@ -1509,7 +1525,7 @@ const obtenerSugerenciasArticulos = async (req, res) => {
           END AS stock_disponible,
           precio_venta, iva, kilos_unidad,
           es_pack, pack_unidades, pack_hijo_codigo,
-          familia_id, rubro, sub_rubro, propiedades_dinamicas, descripcion_legacy
+          familia_id, rubro, sub_rubro, familia_nombre, familia_abreviatura, articulo_principal_abreviatura, propiedades_dinamicas, descripcion_legacy
         FROM calc_legacy
       )
       SELECT
@@ -1718,7 +1734,10 @@ const obtenerSugerenciasArticulos = async (req, res) => {
                 iva_porcentaje: ivaPct,
                 alicuota_iva: ivaPct,
                 familia: familia,
+                familia_nombre: a.familia_nombre || null,
+                familia_abreviatura: a.familia_abreviatura || null,
                 articulo_principal: articuloPrincipal,
+                articulo_principal_abreviatura: a.articulo_principal_abreviatura || null,
                 sub_categoria: subCategoria,
                 sub_sub_categoria: subSubCategoria,
                 sub_sub_sub_categoria: subSubSubCategoria,

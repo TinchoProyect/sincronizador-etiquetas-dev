@@ -1265,8 +1265,9 @@
     <div id="modal-gestor-precios" class="modal-trazabilidad" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 1000; align-items: center; justify-content: center;">
         <div class="trazabilidad-content" id="gp-modal-content" style="background: white; border-radius: 12px; width: 95%; max-width: 1150px; max-height: 90vh; overflow-y: auto; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2); padding: 20px; transition: all 0.25s ease-out;">
             <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #e2e8f0; padding-bottom: 10px; margin-bottom: 15px;">
-                <h3 style="margin: 0; color: #1e293b; display: flex; align-items: center; gap: 10px;">
+                <h3 style="margin: 0; color: #1e293b; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                     💰 Gestor de Precios Bunker - <span id="gp-producto" style="color: #8e4785; font-weight: bold;">Producto</span>
+                    <span id="gp-ldn-badge" style="display: none; font-size: 0.72em; font-weight: 800; padding: 3px 9px; border-radius: 6px; border: 1px solid #cbd5e1; vertical-align: middle;"></span>
                 </h3>
                 <div style="display: flex; align-items: center; gap: 12px;">
                     <button type="button" onclick="window.toggleMaximizarGestorPrecios()" id="gp-btn-maximizar" style="background: transparent; border: none; font-size: 1.25em; cursor: pointer; color: #64748b; padding: 4px; display: flex; align-items: center; justify-content: center; transition: all 0.2s ease;" title="Maximizar / Restaurar">🗖</button>
@@ -2176,7 +2177,8 @@
         </div>
     </div>
 
+    <script src="/shared/busqueda-articulo-helper.js?v=20261128_motor_lexico_ldn_canonica"></script>
     <script src="/api/produccion/ui/editor-up-receta-directo.js?v=1"></script>
-    <script src="../js/listado-bunker.js?v=555_piso_ganancia_deeplink"></script>
+    <script src="../js/listado-bunker.js?v=20261128_motor_lexico_ldn_canonica"></script>
 </body>
 </html>

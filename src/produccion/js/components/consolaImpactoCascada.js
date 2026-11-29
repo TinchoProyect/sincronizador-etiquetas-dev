@@ -203,10 +203,19 @@
     }
 
     function pasaFiltroTextoGrupo(textoBase, sku, ldn, extra = '') {
-        const tokens = String(STATE.filtroBusquedaArticulo || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const queryRaw = String(STATE.filtroBusquedaArticulo || '').trim();
+        if (!queryRaw) return true;
+        const idxSku = STATE.radarData?.indice_busqueda_sku;
+        const corpusSku = (idxSku && sku) ? (idxSku[normSkuJs(sku)] || '') : '';
+        const bolsa = `${corpusSku} ${textoBase || ''} ${sku || ''} ${ldn || ''} ${extra || ''}`;
+        if (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaLamda === 'function') {
+            return window.LamdaBusqueda.cumpleBusquedaLamda(bolsa, queryRaw);
+        }
+        const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const tokens = norm(queryRaw).split(/\s+/).filter(Boolean);
         if (tokens.length === 0) return true;
-        const bolsa = `${textoBase || ''} ${sku || ''} ${ldn || ''} ${extra || ''}`.toLowerCase();
-        return tokens.every(t => bolsa.includes(t));
+        const bolsaNorm = norm(bolsa);
+        return tokens.every(t => bolsaNorm.includes(t));
     }
 
     function obtenerSkusUnicosVisibles(sim) {
@@ -319,16 +328,23 @@
 
     function filtrarItemsBusqueda(termRaw) {
         const selectores = obtenerSelectores();
-        const tokens = String(termRaw || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const queryRaw = String(termRaw || '').trim();
+        const idxSku = STATE.radarData?.indice_busqueda_sku;
         const lista = STATE.tipoDisparador === 'INGREDIENTE'
             ? (selectores.ingredientes || [])
             : (selectores.articulos_bunker || []);
-        const filtrados = tokens.length === 0
+        const filtrados = !queryRaw
             ? lista
             : lista.filter(it => {
-                const hay = STATE.tipoDisparador === 'INGREDIENTE'
-                    ? `[${it.id}] ${it.codigo || ''} ${it.nombre} ${it.rol_ingrediente || ''}`.toLowerCase()
-                    : `${it.nombre || ''} ${it.articulo_id}`.toLowerCase();
+                const corpus = STATE.tipoDisparador === 'INGREDIENTE'
+                    ? `[${it.id}] ${it.codigo || ''} ${it.nombre} ${it.rol_ingrediente || ''} ${it.texto_busqueda || ''}`
+                    : `${it.texto_busqueda || (idxSku && idxSku[normSkuJs(it.articulo_id)]) || ''} ${it.nombre || ''} ${it.articulo_id || ''}`;
+                if (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaLamda === 'function') {
+                    return window.LamdaBusqueda.cumpleBusquedaLamda(corpus, queryRaw);
+                }
+                const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                const tokens = norm(queryRaw).split(/\s+/).filter(Boolean);
+                const hay = norm(corpus);
                 return tokens.every(t => hay.includes(t));
             });
         return filtrados.slice(0, 40);

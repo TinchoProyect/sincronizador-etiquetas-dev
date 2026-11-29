@@ -33,6 +33,10 @@ const {
     asegurarEsquemaAnaliticaNodos,
     vincularVisitanteConVecino
 } = require('./nodosAnaliticaService');
+const {
+    construirTextoBusquedaArticulo,
+    construirSqlLateralLexicoBunker
+} = require('../../shared/busquedaArticuloHelper');
 const { obtenerMapaStockDisponibleNetoPorSku } = require('../utils/reservasStockSqlHelper');
 const BunkerService = require('../../logistica/services/bunkerService');
 const pagosBancariosService = require('./nodosPagosBancariosService');
@@ -7152,14 +7156,20 @@ async function obtenerFuentesCostoSeisFlujos() {
             ORDER BY ing_s.id, COALESCE(ri.cantidad, 0) DESC, ing_p.id ASC
         `),
         db.query(`
-            SELECT articulo_id, descripcion_generada, descripcion, rubro, sub_rubro,
-                   COALESCE(costo_base, 0)::numeric(14,2) AS costo_base,
-                   COALESCE(kilos_unidad, 1)::numeric(10,4) AS kilos_unidad
-            FROM public.bunker_articulos
-            WHERE COALESCE(costo_base, 0) > 0
-              AND COALESCE(es_pack, false) = false
-            ORDER BY descripcion_generada ASC NULLS LAST
-            LIMIT 120
+            SELECT ba.articulo_id, ba.descripcion_generada, ba.descripcion, ba.rubro, ba.sub_rubro,
+                   ba.propiedades_dinamicas,
+                   bf.nombre AS familia_nombre,
+                   bf.abreviatura AS familia_abreviatura,
+                   lex_pos.articulo_principal_abreviatura,
+                   COALESCE(ba.costo_base, 0)::numeric(14,2) AS costo_base,
+                   COALESCE(ba.kilos_unidad, 1)::numeric(10,4) AS kilos_unidad
+            FROM public.bunker_articulos ba
+            LEFT JOIN public.bunker_familias bf ON bf.id = ba.familia_id
+            ${construirSqlLateralLexicoBunker('ba', 'lex_pos')}
+            WHERE COALESCE(ba.costo_base, 0) > 0
+              AND COALESCE(ba.es_pack, false) = false
+            ORDER BY ba.descripcion_generada ASC NULLS LAST
+            LIMIT 250
         `),
         db.query(`
             SELECT id, codigo, nombre, COALESCE(costo_patron, 0)::numeric(14,2) AS costo_unitario
@@ -7289,7 +7299,19 @@ async function obtenerFuentesCostoSeisFlujos() {
                 origen_tipo: ident.origen_tipo,
                 hermano_sku_base: tax ? tax.bunker_sku_referencia : null,
                 hermano_descripcion_generada: tax ? tax.bunker_descripcion_generada : null,
-                hermano_familia_id: tax ? tax.familia_bunker_id : null
+                hermano_familia_id: tax ? tax.familia_bunker_id : null,
+                texto_busqueda: construirTextoBusquedaArticulo(
+                    {
+                        codigo: ing.codigo,
+                        nombre: ing.nombre,
+                        familia_nombre: tax ? tax.familia_bunker_nombre : null,
+                        rubro: tax ? tax.bunker_rubro : null,
+                        sub_rubro: tax ? tax.bunker_sub_rubro : null,
+                        articulo_principal_bunker: tax ? tax.articulo_principal_bunker : null,
+                        descripcion_generada: tax ? tax.bunker_descripcion_generada : null
+                    },
+                    [ing.articulo_vinculado_numero, tax ? tax.bunker_sku_referencia : null]
+                )
             };
         });
 
@@ -7303,12 +7325,18 @@ async function obtenerFuentesCostoSeisFlujos() {
             nombre: descOf,
             label_oficial: formatearEtiquetaTecnicaArticulo(art.articulo_id, descOf),
             rubro: art.rubro,
+            sub_rubro: art.sub_rubro,
+            familia_nombre: art.familia_nombre,
+            familia_abreviatura: art.familia_abreviatura,
+            articulo_principal_abreviatura: art.articulo_principal_abreviatura,
+            propiedades_dinamicas: art.propiedades_dinamicas,
             kilos_bulto: kilos,
             costo_bulto: costoBase,
             costo_kg: costoKg,
             flujo: 1,
             flujo_nombre: '[LDN 1] Directo (Sin Receta)',
-            origen_tipo: 'ARTICULO_BUNKER'
+            origen_tipo: 'ARTICULO_BUNKER',
+            texto_busqueda: construirTextoBusquedaArticulo(art)
         };
     });
 
@@ -7362,13 +7390,19 @@ async function obtenerPresentacionesPlantaLamda(runner = null) {
         q.query(`
             SELECT
                 ba.articulo_id,
+                ba.descripcion,
                 ba.descripcion_generada,
+                ba.rubro,
+                ba.sub_rubro,
+                ba.propiedades_dinamicas,
                 ba.kilos_unidad,
                 COALESCE(ba.es_pack, false) AS es_pack,
                 COALESCE(ba.pack_unidades, 1) AS pack_unidades,
                 COALESCE(ba.costo_base, 0)::numeric(14,2) AS bunker_costo_base,
                 ba.familia_id,
                 bf.nombre AS familia_nombre,
+                bf.abreviatura AS familia_abreviatura,
+                lex_pos.articulo_principal_abreviatura,
                 ri.ingrediente_id,
                 i.codigo AS ingrediente_codigo,
                 i.nombre AS ingrediente_nombre,
@@ -7399,6 +7433,7 @@ async function obtenerPresentacionesPlantaLamda(runner = null) {
                 )::numeric(14,2) AS precio_ref_mayorista
             FROM public.bunker_articulos ba
             LEFT JOIN public.bunker_familias bf ON bf.id = ba.familia_id
+            ${construirSqlLateralLexicoBunker('ba', 'lex_pos')}
             JOIN public.recetas r ON UPPER(r.articulo_numero) = UPPER(ba.articulo_id)
             JOIN public.receta_ingredientes ri ON ri.receta_id = r.id
             JOIN public.ingredientes i ON i.id = ri.ingrediente_id AND COALESCE(i.es_insumo, false) = false AND COALESCE(i.activo, true) = true
@@ -7530,7 +7565,12 @@ async function obtenerPresentacionesPlantaLamda(runner = null) {
                 flujo: ident.flujo,
                 costo_insumo_kg: Number(row.costo_insumo_kg || 0),
                 bunker_costo_base: Number(row.bunker_costo_base || 0),
-                precio_ref_mayorista: row.precio_ref_mayorista ? Number(row.precio_ref_mayorista) : null
+                precio_ref_mayorista: row.precio_ref_mayorista ? Number(row.precio_ref_mayorista) : null,
+                texto_busqueda: construirTextoBusquedaArticulo(row, [
+                    row.ingrediente_codigo,
+                    row.ingrediente_nombre,
+                    ident.categoria_lamda
+                ])
             });
         }
     }

@@ -28,6 +28,11 @@
 const defaultPool = require('../config/database');
 const historialPreciosService = require('./historialPreciosService');
 const { triggerB2BSync } = require('../../actualizaPrecios/b2bAutoSyncTrigger');
+const { construirTextoBusquedaArticulo } = require('../../shared/busquedaArticuloHelper');
+const {
+    construirIndiceClasificacionLdn,
+    clasificarArticuloLdn
+} = require('../../shared/clasificadorLdnService');
 
 const normSku = (s) => String(s || '').trim().toUpperCase();
 const round2 = (n) => {
@@ -238,21 +243,36 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
             ORDER BY id ASC
         `),
         q.query(`
-            SELECT articulo_id, descripcion, descripcion_generada,
-                   COALESCE(NULLIF(kilos_unidad, 0), 1)::numeric(12,4) AS kilos_unidad,
-                   COALESCE(costo_base, 0)::numeric(14,2) AS costo_base,
-                   COALESCE(porcentaje_iva, 21)::numeric(6,2) AS porcentaje_iva,
-                   COALESCE(es_pack, false) AS es_pack,
-                   COALESCE(pack_unidades, 1) AS pack_unidades,
-                   pack_hijo_codigo,
-                   COALESCE(es_combo, false) AS es_combo,
-                   firma_combo,
-                   familia_id,
-                   minutos_mano_obra,
-                   tarifa_colaborador_id,
-                   propiedades_dinamicas
-            FROM public.bunker_articulos
-            ORDER BY articulo_id ASC
+            SELECT ba.articulo_id, ba.descripcion, ba.descripcion_generada,
+                   COALESCE(NULLIF(ba.kilos_unidad, 0), 1)::numeric(12,4) AS kilos_unidad,
+                   COALESCE(ba.costo_base, 0)::numeric(14,2) AS costo_base,
+                   COALESCE(ba.porcentaje_iva, 21)::numeric(6,2) AS porcentaje_iva,
+                   COALESCE(ba.es_pack, false) AS es_pack,
+                   COALESCE(ba.pack_unidades, 1) AS pack_unidades,
+                   ba.pack_hijo_codigo,
+                   COALESCE(ba.es_combo, false) AS es_combo,
+                   ba.firma_combo,
+                   ba.familia_id,
+                   ba.rubro,
+                   ba.sub_rubro,
+                   bf.nombre AS familia_nombre,
+                   bf.abreviatura AS familia_abreviatura,
+                   d_princ.abreviatura AS articulo_principal_abreviatura,
+                   ba.minutos_mano_obra,
+                   ba.tarifa_colaborador_id,
+                   ba.propiedades_dinamicas
+            FROM public.bunker_articulos ba
+            LEFT JOIN public.bunker_familias bf ON bf.id = ba.familia_id
+            LEFT JOIN (
+                SELECT DISTINCT ON (LOWER(BTRIM(d.termino)))
+                       LOWER(BTRIM(d.termino)) AS termino_norm,
+                       d.abreviatura
+                FROM public.bunker_diccionario d
+                WHERE d.categoria = 'articulo_principal'
+                  AND COALESCE(BTRIM(d.abreviatura), '') <> ''
+                ORDER BY LOWER(BTRIM(d.termino)), d.id ASC
+            ) d_princ ON d_princ.termino_norm = LOWER(BTRIM(COALESCE(ba.propiedades_dinamicas->>'articulo_principal', ba.descripcion, '')))
+            ORDER BY ba.articulo_id ASC
         `),
         q.query(`
             SELECT id, usuario_id, COALESCE(valor_hora, 7000)::numeric(12,2) AS valor_hora
@@ -591,6 +611,22 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
         }
     }
 
+    const indiceLdn = construirIndiceClasificacionLdn({
+        articulos: artRes.rows,
+        recetas: recRes.rows,
+        recetaIngredientes: riRes.rows,
+        ingredientes: ingRes.rows,
+        composicionMix: compRes.rows,
+        upRelaciones: upRes.rows,
+        ingBunkerLinks: ibaRes.rows,
+        comboSkus: combRes.rows
+    });
+
+    const indiceBusquedaSku = {};
+    for (const art of artBySku.values()) {
+        indiceBusquedaSku[art.sku_key] = construirTextoBusquedaArticulo(art);
+    }
+
     return {
         ingById,
         bultoToMps,
@@ -612,7 +648,9 @@ async function cargarSnapshotGrafo(runner = defaultPool) {
         catalogoBySku,
         catalogoById,
         ofertasPorCatalogoId,
-        comboCompsPorSku
+        comboCompsPorSku,
+        indiceLdn,
+        indiceBusquedaSku
     };
 }
 
@@ -861,30 +899,19 @@ function resolverSubgrafoImpactado(snapshot, disparador = {}) {
 }
 
 function clasificarLdnArticulo(snapshot, skuKey) {
-    const k = normSku(skuKey);
-    const art = snapshot.artBySku.get(k);
-    if (!art) return 'LDN_1';
-    if (art.es_combo || snapshot.comboCompsPorSku.has(k)) return 'LDN_8';
-    const upAp = snapshot.upByApSku.get(k);
-    const upPre = snapshot.upByPreSku.get(k);
-    const upRef = upAp || upPre;
-    if (upRef) {
-        if (Number(upRef.linea_negocio) === 5) return 'LDN_5';
-        if (Number(upRef.linea_negocio) === 6) return 'LDN_6';
-        return 'LDN_4';
+    if (!snapshot) return 'LDN_1';
+    if (snapshot.indiceLdn) {
+        return clasificarArticuloLdn(snapshot.indiceLdn, skuKey).codigo;
     }
-    const rec = snapshot.recetaBySku.get(k);
-    if (rec && Array.isArray(rec.items) && rec.items.length > 0) {
-        const usaMix = rec.items.some(it => snapshot.mixesById.has(Number(it.ingrediente_id)));
-        const ingPuente = rec.items.some(it => {
-            const meta = snapshot.ingById.get(Number(it.ingrediente_id));
-            return meta && meta.rol_ingrediente === 'PUENTE_ELABORADO';
-        });
-        if (usaMix && !ingPuente) return 'LDN_3';
-        return 'LDN_2';
-    }
-    if (art.es_pack && art.pack_hijo_codigo) return 'LDN_2';
-    return 'LDN_1';
+    const indiceFallback = construirIndiceClasificacionLdn({
+        articulos: Array.from(snapshot.artBySku?.values() || []),
+        recetas: Array.from(snapshot.recetaBySku?.values() || []),
+        ingredientes: Array.from(snapshot.ingById?.values() || []),
+        composicionMix: Array.from(snapshot.mixesById?.keys() || []).map(mid => ({ mix_id: mid })),
+        upRelaciones: snapshot.upList || [],
+        comboSkus: Array.from(snapshot.comboCompsPorSku?.keys() || [])
+    });
+    return clasificarArticuloLdn(indiceFallback, skuKey).codigo;
 }
 
 function normalizarSetLdnsFilter(ldnsSeleccionadas) {
@@ -1909,7 +1936,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         return String(a.articulo_numero || '').localeCompare(String(b.articulo_numero || ''));
     });
 
-    return {
+    const resultadoSim = {
         ok: true,
         requiere_seleccion_calidad: false,
         calidades_candidatas: [],
@@ -1948,6 +1975,13 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             inconsistencias_estructurales: inconsistenciasEstructurales.length
         }
     };
+    if (opts._incluirMetaSnapshot === true) {
+        resultadoSim._metaSnapshot = {
+            indiceLdn: snapshot.indiceLdn,
+            indiceBusquedaSku: snapshot.indiceBusquedaSku
+        };
+    }
+    return resultadoSim;
 }
 
 /**
@@ -2226,7 +2260,8 @@ async function auditarParidadPadron(runner = defaultPool, opciones = {}) {
     const pisoRaw = opciones?.piso_ganancia_real;
     const pisoParam = Number.isFinite(Number(pisoRaw)) && Number(pisoRaw) >= 0 ? Number(pisoRaw) : undefined;
     const sim = await simularCascada(q, { tipo: 'FULL_GRAPH' }, {
-        piso_ganancia_real: pisoParam
+        piso_ganancia_real: pisoParam,
+        _incluirMetaSnapshot: Boolean(opciones?._incluirMetaSnapshot)
     });
     return {
         ok: true,
@@ -2237,7 +2272,8 @@ async function auditarParidadPadron(runner = defaultPool, opciones = {}) {
         alertas_ganancia_baja: sim.alertas_ganancia_baja || [],
         inconsistencias_estructurales: sim.inconsistencias_estructurales || [],
         divergencias: sim.cambios,
-        resumen: sim.resumen
+        resumen: sim.resumen,
+        ...(sim._metaSnapshot ? { _metaSnapshot: sim._metaSnapshot } : {})
     };
 }
 
@@ -2248,7 +2284,9 @@ async function auditarParidadPadron(runner = defaultPool, opciones = {}) {
  */
 async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
     const q = runner || defaultPool;
-    const auditoria = await auditarParidadPadron(q, opciones);
+    const auditoria = await auditarParidadPadron(q, { ...(opciones || {}), _incluirMetaSnapshot: true });
+    const metaSnap = auditoria._metaSnapshot || {};
+    delete auditoria._metaSnapshot;
     const div = auditoria.divergencias || {};
 
     const listasMay = (div.listas_b2b || []).filter(
@@ -2350,8 +2388,18 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
             `)
         ]);
         selectores = {
-            ingredientes: ingRes.rows,
-            articulos_bunker: bultosRes.rows,
+            ingredientes: ingRes.rows.map(ing => ({
+                ...ing,
+                texto_busqueda: construirTextoBusquedaArticulo(ing)
+            })),
+            articulos_bunker: bultosRes.rows.map(b => {
+                const k = normSku(b.articulo_id);
+                return {
+                    ...b,
+                    ldn: metaSnap.indiceLdn ? clasificarArticuloLdn(metaSnap.indiceLdn, k).codigo : 'LDN_1',
+                    texto_busqueda: (metaSnap.indiceBusquedaSku && metaSnap.indiceBusquedaSku[k]) || construirTextoBusquedaArticulo(b)
+                };
+            }),
             listas: listasRes.rows
         };
     }
@@ -2372,6 +2420,7 @@ async function obtenerRadarCostos(runner = defaultPool, opciones = {}) {
         inconsistencias_estructurales: inconsistencias,
         recetas_huerfanas_omitidas: auditoria.recetas_huerfanas_omitidas,
         divergencias: div,
+        indice_busqueda_sku: metaSnap.indiceBusquedaSku || {},
         selectores
     };
 }

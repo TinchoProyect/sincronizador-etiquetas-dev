@@ -1,4 +1,14 @@
 const { supabaseFetch } = require('../../produccion/utils/supabaseHelper');
+const {
+    construirSqlLateralLexicoBunker,
+    sqlSinTildes,
+    normalizarTokenSql
+} = require('../../shared/busquedaArticuloHelper');
+const {
+    cargarIndiceClasificacionLdn,
+    clasificarArticuloLdn,
+    formatearLdnParaFrontend
+} = require('../../shared/clasificadorLdnService');
 
 /**
  * Servicio de Búnker (Core Financiero)
@@ -2266,6 +2276,7 @@ class BunkerService {
                 b.propiedades_dinamicas,
                 b.familia_id,
                 COALESCE(f.nombre, b.rubro, 'Sin Familia') AS familia_nombre,
+                f.abreviatura AS familia_abreviatura,
                 COALESCE(
                     (b.propiedades_dinamicas->>'articulo_principal_id')::integer,
                     r_princ.articulo_principal_id,
@@ -2279,6 +2290,7 @@ class BunkerService {
                     b.sub_rubro,
                     'Sin Atributo Principal'
                 ) AS articulo_principal_nombre,
+                COALESCE(NULLIF(BTRIM(d_direct.abreviatura), ''), lex_pos.articulo_principal_abreviatura) AS articulo_principal_abreviatura,
                 b.rubro,
                 b.sub_rubro,
                 b.pack_hijo_codigo,
@@ -2381,6 +2393,7 @@ class BunkerService {
                AND r_princ.categoria = 'articulo_principal'
             LEFT JOIN public.bunker_diccionario d_direct
                 ON d_direct.id = COALESCE((b.propiedades_dinamicas->>'articulo_principal_id')::integer, r_princ.articulo_principal_id)
+            ${construirSqlLateralLexicoBunker('b', 'lex_pos')}
             LEFT JOIN public.stock_real_consolidado src_stock ON (src_stock.articulo_numero = b.articulo_id OR src_stock.codigo_barras = b.articulo_id)
             LEFT JOIN public.stock_real_consolidado src_hijo ON (
                 src_hijo.articulo_numero = b.pack_hijo_codigo
@@ -2442,11 +2455,22 @@ class BunkerService {
                 params.push(searchTerm);
                 pIndex++;
             } else {
-                // Búsqueda multipalabra aditiva (AND por cada término separado por espacio)
-                const words = searchTerm.split(/\s+/).filter(Boolean);
+                // Búsqueda multipalabra aditiva sobre corpus completo del Diccionario (sin tildes ni claves JSON)
+                const words = normalizarTokenSql(searchTerm).split(/\s+/).filter(Boolean);
                 if (words.length > 0) {
+                    const exprBusqueda = sqlSinTildes(`(
+                        COALESCE(b.descripcion_generada, '') || ' ' ||
+                        COALESCE(b.descripcion, '') || ' ' ||
+                        COALESCE(b.articulo_id, '') || ' ' ||
+                        COALESCE(a.codigo_barras, '') || ' ' ||
+                        COALESCE(f.nombre, '') || ' ' ||
+                        COALESCE(f.abreviatura, '') || ' ' ||
+                        COALESCE(b.rubro, '') || ' ' ||
+                        COALESCE(b.sub_rubro, '') || ' ' ||
+                        COALESCE(lex_pos.texto_diccionario, '')
+                    )`);
                     words.forEach(word => {
-                        query += ` AND (b.descripcion_generada ILIKE $${pIndex} OR b.descripcion ILIKE $${pIndex} OR b.articulo_id ILIKE $${pIndex} OR jsonb_path_query_array(b.propiedades_dinamicas, '$.*.valor')::text ILIKE $${pIndex})`;
+                        query += ` AND ${exprBusqueda} LIKE $${pIndex}`;
                         params.push(`%${word}%`);
                         pIndex++;
                     });
@@ -2455,7 +2479,10 @@ class BunkerService {
         }
         
         query += ` ORDER BY b.descripcion_generada ASC LIMIT 1000`;
-        const result = await db.query(query, params);
+        const [result, indiceLdn] = await Promise.all([
+            db.query(query, params),
+            cargarIndiceClasificacionLdn(db)
+        ]);
         const articles = result.rows;
 
         if (articles.length === 0) return [];
@@ -2544,6 +2571,7 @@ class BunkerService {
 
         // Enrich articles
         for (const art of articles) {
+            art.ldn_canonica = formatearLdnParaFrontend(clasificarArticuloLdn(indiceLdn, art.articulo_id));
             const artConfigs = configsPorArt.get(art.articulo_id) || [];
             const factor = parseFloat(art.kilos_unidad) > 0 ? parseFloat(art.kilos_unidad) : 1;
             
@@ -3761,9 +3789,13 @@ class BunkerService {
             : (costoKiloIngrediente || (parseFloat(articulo.costo_base || 0) / factor));
         const fuente_costo_aplicada = jerarquiaRes.fuente;
 
+        const indiceLdn = await cargarIndiceClasificacionLdn(db);
+        const ldnCanonica = formatearLdnParaFrontend(clasificarArticuloLdn(indiceLdn, articulo.articulo_id || articulo_id));
+
         return {
             articulo_id,
             familia_id: articulo.familia_id || (props && props.familia_id) || null,
+            ldn_canonica: ldnCanonica,
             descripcion: articulo.descripcion || null,
             descripcion_generada: articulo.descripcion_generada || null,
             codigo_barras: articulo.codigo_barras || null,
