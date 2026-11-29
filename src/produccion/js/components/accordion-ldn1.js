@@ -282,6 +282,144 @@ window.obtenerTextoBusquedaArticulo = function(art) {
     return text;
 };
 
+/**
+ * Particiona el 100% de master.ingredientes en 3 universos mutuamente excluyentes:
+ *  1) materiasPrimasVinculadas -> Acordeón 3 (vínculo a SKU en skusComercializacionDirecta)
+ *  2) insumosPuenteAP          -> Acordeón 4-A (!vinculoDirecto && vinculoPuente.esPuenteAP)
+ *  3) ingredientesHuerfanos    -> Acordeón 4-B (!vinculoDirecto && !vinculoPuente.esPuenteAP)
+ */
+window.particionarIngredientesPizarra = function(masterData) {
+    const master = masterData || window.pizarraSimulacionMaster || {};
+    const todos = master.articulosBunker || [];
+    const ingredientesList = master.ingredientes || [];
+    const skusPuenteSet = window.construirSetSkusPuenteProduccion(master);
+
+    const artBySkuLower = new Map();
+    const skusComercializacionDirecta = new Set();
+
+    todos.forEach(a => {
+        const skuLower = String(a.articulo_id || '').trim().toLowerCase();
+        if (!skuLower) return;
+        artBySkuLower.set(skuLower, a);
+
+        const esPack = a.pack_hijo_codigo && String(a.pack_hijo_codigo).trim() !== '';
+        const famId = Number(a.familia_id || 0);
+        const famNombre = String(a.familia_nombre || a.familia || '').toLowerCase().trim();
+        const descLower = String(a.descripcion || '').toLowerCase().trim();
+        const esProduccionInterna = famId === 42 ||
+            famNombre === 'produccion' ||
+            descLower === 'articulo puente' ||
+            descLower === 'unidad productiva' ||
+            skuLower.startsWith('prod');
+
+        if (!esPack && !a.es_pack && a.tiene_receta !== true && !esProduccionInterna) {
+            skusComercializacionDirecta.add(skuLower);
+        }
+    });
+
+    const materiasPrimasVinculadas = [];
+    const insumosPuenteAP = [];
+    const ingredientesHuerfanos = [];
+    const metaPorIngId = new Map();
+
+    ingredientesList.forEach(ing => {
+        const vincNum = String(ing.articulo_vinculado_numero || '').toLowerCase().trim();
+        const codigosBunker = Array.isArray(ing.bunker_articulos)
+            ? ing.bunker_articulos.map(b => String(b.codigo || b.articulo_id || '').trim()).filter(Boolean)
+            : [];
+        const codigosBunkerLower = codigosBunker.map(c => c.toLowerCase());
+
+        const tieneVinculoDirectoTablaMaestra = vincNum !== '' && skusComercializacionDirecta.has(vincNum);
+        const tieneVinculoDirectoJunction = codigosBunkerLower.some(code => skusComercializacionDirecta.has(code));
+        const tieneVinculoComercialDirecto = tieneVinculoDirectoTablaMaestra || tieneVinculoDirectoJunction;
+
+        const vinculoPuente = tieneVinculoComercialDirecto
+            ? { esPuenteAP: false, apCodigo: null, circuitoLDN: null, labelOrigen: '' }
+            : window.obtenerVinculoPuenteAPIngrediente(ing, skusPuenteSet);
+
+        const extraSet = new Set();
+        const pushExtra = (val) => {
+            if (val === null || val === undefined) return;
+            const s = String(val).trim();
+            if (s) extraSet.add(s);
+        };
+        if (ing.articulo_vinculado_numero) pushExtra(ing.articulo_vinculado_numero);
+        codigosBunker.forEach(pushExtra);
+        if (vinculoPuente.apCodigo) pushExtra(vinculoPuente.apCodigo);
+        if (vinculoPuente.upCodigo) pushExtra(vinculoPuente.upCodigo);
+
+        const skusParaDescribir = [];
+        if (vincNum) skusParaDescribir.push(vincNum);
+        codigosBunkerLower.forEach(c => skusParaDescribir.push(c));
+        if (vinculoPuente.apCodigo) skusParaDescribir.push(String(vinculoPuente.apCodigo).trim().toLowerCase());
+        if (vinculoPuente.upCodigo) skusParaDescribir.push(String(vinculoPuente.upCodigo).trim().toLowerCase());
+
+        skusParaDescribir.forEach(skuKey => {
+            const artObj = artBySkuLower.get(skuKey);
+            if (artObj) {
+                if (artObj.descripcion_generada) pushExtra(artObj.descripcion_generada);
+                if (artObj.descripcion) pushExtra(artObj.descripcion);
+            }
+        });
+
+        let universo = 'HUERFANO';
+        if (tieneVinculoComercialDirecto) {
+            universo = 'VINCULADO_DIRECTO';
+            materiasPrimasVinculadas.push(ing);
+        } else if (vinculoPuente.esPuenteAP) {
+            universo = 'PUENTE_AP';
+            insumosPuenteAP.push(ing);
+        } else {
+            ingredientesHuerfanos.push(ing);
+        }
+
+        metaPorIngId.set(ing.id, {
+            universo,
+            tieneVinculoComercialDirecto,
+            vinculoPuente,
+            extraTokens: Array.from(extraSet)
+        });
+    });
+
+    return {
+        skusComercializacionDirecta,
+        skusPuenteSet,
+        artBySkuLower,
+        materiasPrimasVinculadas,
+        insumosPuenteAP,
+        ingredientesHuerfanos,
+        metaPorIngId
+    };
+};
+
+window.coincideBusquedaIngredientePizarra = function(ing, queryRaw, searchTerms, extraTokens) {
+    if (!searchTerms || searchTerms.length === 0) return true;
+    if (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaIngredienteLamda === 'function') {
+        return window.LamdaBusqueda.cumpleBusquedaIngredienteLamda(ing, queryRaw, extraTokens);
+    }
+    const extras = Array.isArray(extraTokens) ? extraTokens.join(' ') : '';
+    const searchableText = `${ing.id || ''} #${ing.id || ''} ${ing.codigo || ''} ${ing.nombre || ''} ${ing.articulo_vinculado_numero || ''} ${extras}`
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+    return searchTerms.every(term => (typeof term === 'object' && term.type === 'isolated_num'
+        ? term.regex.test(searchableText)
+        : searchableText.includes(term)));
+};
+
+function setEstadoAcordeon(accEl, abrir) {
+    if (!accEl) return;
+    if (abrir) {
+        accEl.classList.add('open');
+    } else {
+        accEl.classList.remove('open');
+    }
+    const icon = accEl.querySelector('.accordion-icon');
+    if (icon) {
+        icon.innerText = abrir ? '🔽' : '▶️';
+    }
+}
+
 // Renderizado dual en LDN 1 según flag relacional PostgreSQL `tiene_receta`
 function renderizarArticulosBunkerLDN1() {
     const searchInput = document.getElementById('search-articulos');
@@ -685,20 +823,30 @@ function renderizarArticulosBunkerLDN1() {
     const articuloSeleccionadoObj = seleccionadosVisibles[0] || null;
 
     // -------------------------------------------------------------------------
-    // PASO 3: Encontrar los Ingredientes Relacionados (Acumulativo Multiselección)
+    // PASO 3: Partición Única y Exhaustiva del 100% de Ingredientes + Búsqueda Soberana
     // -------------------------------------------------------------------------
+    const particion = window.particionarIngredientesPizarra(master);
+    const hayBusquedaActiva = searchTerms.length > 0 && queryRaw.trim().length > 0;
+
     const ingMap = new Map();
-    if (seleccionadosVisibles.length > 0) {
+    if (hayBusquedaActiva) {
+        particion.materiasPrimasVinculadas.forEach(i => {
+            const meta = particion.metaPorIngId.get(i.id);
+            if (window.coincideBusquedaIngredientePizarra(i, queryRaw, searchTerms, meta ? meta.extraTokens : [])) {
+                ingMap.set(i.id, i);
+            }
+        });
+    } else if (seleccionadosVisibles.length > 0) {
         const selIdsLower = seleccionadosVisibles.map(a => a.articulo_id.toLowerCase());
         const selArtIds = seleccionadosVisibles.map(a => a.articulo_id);
-        
+
         // 1. Por vínculo directo en tabla ingredientes (articulo_vinculado_numero o array N->1 bunker_articulos)
         const ingsDirectos = ingredientesList.filter(i => {
             const vincNum = (i.articulo_vinculado_numero || '').toLowerCase();
             const vincArray = Array.isArray(i.bunker_articulos)
                 ? i.bunker_articulos.map(b => (b.codigo || b.articulo_id || '').toLowerCase())
                 : [];
-            
+
             return selIdsLower.includes(vincNum) ||
                 vincArray.some(code => selIdsLower.includes(code)) ||
                 selIdsLower.includes(i.id.toString()) ||
@@ -718,86 +866,97 @@ function renderizarArticulosBunkerLDN1() {
         if (ingSel) {
             ingMap.set(ingSel.id, ingSel);
         }
-    } else if (searchTerms.length > 0 && queryRaw.trim().length > 0) {
-        // Si el operador busca por nombre de ingrediente en #search-articulos sin haber seleccionado una tarjeta,
-        // mostrar en Acordeón 3 también los ingredientes vinculados (ej. #35 Pasa Rubia) que coincidan con la búsqueda.
-        const cumFn = window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaIngredienteLamda === 'function'
-            ? window.LamdaBusqueda.cumpleBusquedaIngredienteLamda
-            : null;
-        ingredientesList.forEach(i => {
-            const tieneVinculoDirecto = Boolean(i.articulo_vinculado_numero && String(i.articulo_vinculado_numero).trim() !== '')
-                || (Array.isArray(i.bunker_articulos) && i.bunker_articulos.length > 0);
-            if (!tieneVinculoDirecto) return;
-            const matchIng = cumFn
-                ? cumFn(i, queryRaw)
-                : searchTerms.every(t => typeof t === 'string' && `${i.nombre || ''} ${i.codigo || ''} ${i.id} ${i.articulo_vinculado_numero || ''}`.toLowerCase().includes(t));
-            if (matchIng) ingMap.set(i.id, i);
-        });
+    } else {
+        // Estado neutral sin búsqueda ni selección: mostrar catálogo completo de Materias Primas Vinculadas
+        particion.materiasPrimasVinculadas.forEach(i => ingMap.set(i.id, i));
     }
-    let ingredientesAsociados = Array.from(ingMap.values());
 
-    const idsIngredientesAsociados = ingredientesAsociados.map(i => i.id);
+    const ingredientesAsociados = Array.from(ingMap.values());
+    const puenteAPVisibles = hayBusquedaActiva
+        ? particion.insumosPuenteAP.filter(ing => {
+            const meta = particion.metaPorIngId.get(ing.id);
+            return window.coincideBusquedaIngredientePizarra(ing, queryRaw, searchTerms, meta ? meta.extraTokens : []);
+        })
+        : particion.insumosPuenteAP.slice();
+    const huerfanosVisibles = hayBusquedaActiva
+        ? particion.ingredientesHuerfanos.filter(ing => {
+            const meta = particion.metaPorIngId.get(ing.id);
+            return window.coincideBusquedaIngredientePizarra(ing, queryRaw, searchTerms, meta ? meta.extraTokens : []);
+        })
+        : particion.ingredientesHuerfanos.slice();
+
+    const esModoFocoSinVinculo = (!hayBusquedaActiva && seleccionadosVisibles.length > 0 && ingredientesAsociados.length === 0);
+    const idsIngredientesAsociados = hayBusquedaActiva
+        ? Array.from(new Set([
+            ...ingredientesAsociados.map(i => i.id),
+            ...puenteAPVisibles.map(i => i.id),
+            ...huerfanosVisibles.map(i => i.id)
+        ]))
+        : ((seleccionadosVisibles.length > 0 || window.ingredienteSeleccionadoId)
+            ? ingredientesAsociados.map(i => i.id)
+            : []);
 
     // -------------------------------------------------------------------------
-    // PASO 4: Renderizar Acordeón 3 (Insumos y Stock de Fábrica)
+    // PASO 4: Renderizar Acordeón 3 (Materias Primas Vinculadas / Relacionado)
     // -------------------------------------------------------------------------
+    const accIngredientesEl = document.getElementById('accordion-ingredientes-relacionados') || (gridIngredientes ? gridIngredientes.closest('.accordion-item') : null);
     if (gridIngredientes) {
         if (ingredientesAsociados.length === 0) {
-            const emptyCard = document.createElement('div');
-            emptyCard.className = 'articulo-card empty-link-card';
-            emptyCard.style.gridColumn = '1 / -1';
-            emptyCard.style.border = '1px dashed #f59e0b';
-            emptyCard.style.background = 'rgba(245, 158, 11, 0.06)';
-            emptyCard.style.padding = '14px';
-            emptyCard.style.borderRadius = '10px';
-            emptyCard.style.display = 'flex';
-            emptyCard.style.flexDirection = 'column';
-            emptyCard.style.alignItems = 'center';
-            emptyCard.style.gap = '8px';
-            emptyCard.style.textAlign = 'center';
-
-            if (seleccionadosVisibles.length === 1 && articuloSeleccionadoObj) {
-                const cleanArtDesc = (articuloSeleccionadoObj.descripcion_generada || articuloSeleccionadoObj.descripcion || '').replace(/'/g, "\\'");
-                emptyCard.innerHTML = `
-                    <div style="font-size: 0.88rem; font-weight: 700; color: #fbbf24; display: flex; align-items: center; gap: 6px;">
-                        <span>⚠️ Sin Ingrediente de Fábrica Vinculado Estructuralmente</span>
-                    </div>
-                    <div style="font-size: 0.76rem; color: #cbd5e1; max-width: 520px; line-height: 1.4;">
-                        El artículo seleccionado <strong style="color: #38bdf8;">[${articuloSeleccionadoObj.articulo_id}] ${articuloSeleccionadoObj.descripcion_generada || articuloSeleccionadoObj.descripcion}</strong> no posee un puntero registrado en la tabla de ingredientes de PostgreSQL.
-                    </div>
-                    <button class="btn btn-primary" onclick="abrirModalVinculacionEstructural('${articuloSeleccionadoObj.articulo_id}', '${cleanArtDesc}')" style="margin-top: 4px; padding: 6px 14px; font-size: 0.78rem; background: #0284c7; border: 1px solid #0369a1; border-radius: 6px; cursor: pointer; color: white; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;">
-                        🔗 Vincular Ingrediente de Fábrica (BD Estructural)
-                    </button>
-                `;
-
-                // Auto-expandir el Acordeón 3 (Insumos) solo en selección única
-                const accIngItem = gridIngredientes.closest('.accordion-item');
-                if (accIngItem && !accIngItem.classList.contains('open')) {
-                    accIngItem.classList.add('open');
-                    const icon = accIngItem.querySelector('.accordion-icon');
-                    if (icon) icon.innerText = '🔽';
-                }
-            } else if (seleccionadosVisibles.length > 1) {
-                emptyCard.innerHTML = `
-                    <div style="font-size: 0.88rem; font-weight: 700; color: #f59e0b; display: flex; align-items: center; gap: 6px;">
-                        <span>⚠️ Multiselección Activa (${seleccionadosVisibles.length} Artículos Seleccionados)</span>
-                    </div>
-                    <div style="font-size: 0.76rem; color: #cbd5e1; max-width: 520px; line-height: 1.4;">
-                        Ninguno de los artículos seleccionados posee un ingrediente de fábrica vinculado. La herramienta de vinculación requiere seleccionar <strong>exactamente 1 solo artículo</strong>.
-                    </div>
-                    <button class="btn btn-secondary" disabled style="margin-top: 4px; padding: 6px 14px; font-size: 0.78rem; background: #334155; border: 1px solid #475569; border-radius: 6px; cursor: not-allowed; color: #94a3b8; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; opacity: 0.65;" title="Deshabilitado: Selecciona 1 solo artículo para vincular">
-                        🔒 Vincular Ingrediente (Requiere 1 solo artículo seleccionado)
-                    </button>
-                `;
+            if (hayBusquedaActiva) {
+                gridIngredientes.innerHTML = '<div class="empty-state" style="grid-column: 1/-1;">No se encontraron materias primas vinculadas con ese filtro.</div>';
+                setEstadoAcordeon(accIngredientesEl, false);
             } else {
-                emptyCard.innerHTML = `
-                    <div style="font-size: 0.80rem; color: #94a3b8;">
-                        Selecciona 1 artículo para consultar o gestionar sus vínculos con ingredientes de fábrica.
-                    </div>
-                `;
-            }
+                const emptyCard = document.createElement('div');
+                emptyCard.className = 'articulo-card empty-link-card';
+                emptyCard.style.gridColumn = '1 / -1';
+                emptyCard.style.border = '1px dashed #f59e0b';
+                emptyCard.style.background = 'rgba(245, 158, 11, 0.06)';
+                emptyCard.style.padding = '14px';
+                emptyCard.style.borderRadius = '10px';
+                emptyCard.style.display = 'flex';
+                emptyCard.style.flexDirection = 'column';
+                emptyCard.style.alignItems = 'center';
+                emptyCard.style.gap = '8px';
+                emptyCard.style.textAlign = 'center';
 
-            gridIngredientes.appendChild(emptyCard);
+                if (seleccionadosVisibles.length === 1 && articuloSeleccionadoObj) {
+                    const cleanArtDesc = (articuloSeleccionadoObj.descripcion_generada || articuloSeleccionadoObj.descripcion || '').replace(/'/g, "\\'");
+                    emptyCard.innerHTML = `
+                        <div style="font-size: 0.88rem; font-weight: 700; color: #fbbf24; display: flex; align-items: center; gap: 6px;">
+                            <span>⚠️ Sin Ingrediente de Fábrica Vinculado Estructuralmente</span>
+                        </div>
+                        <div style="font-size: 0.76rem; color: #cbd5e1; max-width: 520px; line-height: 1.4;">
+                            El artículo seleccionado <strong style="color: #38bdf8;">[${articuloSeleccionadoObj.articulo_id}] ${articuloSeleccionadoObj.descripcion_generada || articuloSeleccionadoObj.descripcion}</strong> no posee un puntero registrado en la tabla de ingredientes de PostgreSQL.
+                        </div>
+                        <button class="btn btn-primary" onclick="abrirModalVinculacionEstructural('${articuloSeleccionadoObj.articulo_id}', '${cleanArtDesc}')" style="margin-top: 4px; padding: 6px 14px; font-size: 0.78rem; background: #0284c7; border: 1px solid #0369a1; border-radius: 6px; cursor: pointer; color: white; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;">
+                            🔗 Vincular Ingrediente de Fábrica (BD Estructural)
+                        </button>
+                    `;
+
+                    // Auto-expandir el Acordeón 3 (Insumos) solo en selección única sin vínculo
+                    setEstadoAcordeon(accIngredientesEl, true);
+                } else if (seleccionadosVisibles.length > 1) {
+                    emptyCard.innerHTML = `
+                        <div style="font-size: 0.88rem; font-weight: 700; color: #f59e0b; display: flex; align-items: center; gap: 6px;">
+                            <span>⚠️ Multiselección Activa (${seleccionadosVisibles.length} Artículos Seleccionados)</span>
+                        </div>
+                        <div style="font-size: 0.76rem; color: #cbd5e1; max-width: 520px; line-height: 1.4;">
+                            Ninguno de los artículos seleccionados posee un ingrediente de fábrica vinculado. La herramienta de vinculación requiere seleccionar <strong>exactamente 1 solo artículo</strong>.
+                        </div>
+                        <button class="btn btn-secondary" disabled style="margin-top: 4px; padding: 6px 14px; font-size: 0.78rem; background: #334155; border: 1px solid #475569; border-radius: 6px; cursor: not-allowed; color: #94a3b8; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; opacity: 0.65;" title="Deshabilitado: Selecciona 1 solo artículo para vincular">
+                            🔒 Vincular Ingrediente (Requiere 1 solo artículo seleccionado)
+                        </button>
+                    `;
+                } else {
+                    emptyCard.innerHTML = `
+                        <div style="font-size: 0.80rem; color: #94a3b8;">
+                            No hay materias primas vinculadas registradas en fábrica.
+                        </div>
+                    `;
+                }
+
+                gridIngredientes.appendChild(emptyCard);
+            }
         } else {
             ingredientesAsociados.forEach(ing => {
                 countIng++;
@@ -817,6 +976,20 @@ function renderizarArticulosBunkerLDN1() {
                     );
                 }
 
+                // Consolidar todos los artículos vinculados en la relación N->1 antes de armar handlers
+                let vinculosCodigos = [];
+                if (Array.isArray(ing.bunker_articulos) && ing.bunker_articulos.length > 0) {
+                    vinculosCodigos = ing.bunker_articulos.map(b => b.codigo || b.articulo_id).filter(Boolean);
+                }
+                if (ing.articulo_vinculado_numero && !vinculosCodigos.includes(ing.articulo_vinculado_numero)) {
+                    vinculosCodigos.unshift(ing.articulo_vinculado_numero);
+                }
+                const vinculosLabel = vinculosCodigos.length > 0 ? `(${vinculosCodigos.join(', ')})` : '';
+                const skuPrincipalIng = (articuloSeleccionadoObj && articuloSeleccionadoObj.articulo_id) || vinculosCodigos[0] || '';
+                const skuPrincipalEscaped = String(skuPrincipalIng || '').replace(/'/g, "\\'");
+                const artPrincipalObj = articuloSeleccionadoObj || (skuPrincipalIng ? particion.artBySkuLower.get(String(skuPrincipalIng).trim().toLowerCase()) : null);
+                const cleanDesc = (artPrincipalObj?.descripcion_generada || artPrincipalObj?.descripcion || ing.nombre || '').replace(/'/g, "\\'");
+
                 const ingCard = document.createElement('div');
                 ingCard.className = `articulo-card ingredient-card`;
                 ingCard.style.borderColor = 'rgba(6, 182, 212, 0.4)';
@@ -834,7 +1007,7 @@ function renderizarArticulosBunkerLDN1() {
 
                     window.ultimoIngredienteSeleccionadoId = ing.id;
                     if (typeof window.auditarIncidenciaLineasNegocio === 'function') {
-                        window.auditarIncidenciaLineasNegocio(window.articuloSeleccionadoId, ing.id);
+                        window.auditarIncidenciaLineasNegocio(skuPrincipalIng || window.articuloSeleccionadoId || null, ing.id);
                     }
 
                     if (window.VigíaPizarra) {
@@ -853,18 +1026,6 @@ function renderizarArticulosBunkerLDN1() {
                          🏷️ Lote: <strong>${loteAsignado.proveedor_nombre ? loteAsignado.proveedor_nombre + ' • ' : ''}${(loteAsignado.lote_codigo_corto || loteAsignado.lote_id_supabase || '').substring(0, 10)}</strong> | FOB: $${parseFloat(loteAsignado.costo_kilo_al_momento || 0).toLocaleString('es-AR')}/kg
                        </div>`
                     : `<div style="margin-top: 4px; font-size: 0.70rem; color: var(--text-secondary);">🏷️ Sin lote asignado activo</div>`;
-
-                const cleanDesc = (articuloSeleccionadoObj?.descripcion_generada || articuloSeleccionadoObj?.descripcion || '').replace(/'/g, "\\'");
-
-                // Consolidar todos los artículos vinculados en la relación N->1
-                let vinculosCodigos = [];
-                if (Array.isArray(ing.bunker_articulos) && ing.bunker_articulos.length > 0) {
-                    vinculosCodigos = ing.bunker_articulos.map(b => b.codigo || b.articulo_id).filter(Boolean);
-                }
-                if (ing.articulo_vinculado_numero && !vinculosCodigos.includes(ing.articulo_vinculado_numero)) {
-                    vinculosCodigos.unshift(ing.articulo_vinculado_numero);
-                }
-                const vinculosLabel = vinculosCodigos.length > 0 ? `(${vinculosCodigos.join(', ')})` : '';
 
                 const estadoMono = (typeof window.auditarEstadoFraccionesMono === 'function') 
                     ? window.auditarEstadoFraccionesMono(ing.id) 
@@ -939,20 +1100,15 @@ function renderizarArticulosBunkerLDN1() {
                         ${btnMixesVincHtml}
                         <button onclick="event.stopPropagation(); window.abrirModalSustitucionIngrediente && window.abrirModalSustitucionIngrediente(${ing.id})" style="width: 100%; background: rgba(168, 85, 247, 0.16); border: 1px solid rgba(168, 85, 247, 0.42); color: #e9d5ff; padding: 4px 8px; font-size: 0.71rem; font-weight: 700; border-radius: 4px; cursor: pointer;" title="Ver en qué mixes/recetas participa y reemplazar por otro ingrediente">⇄ Dónde participa / Sustituir</button>
                         <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px;">
-                            <button onclick="abrirModalVinculacionEstructural('${articuloSeleccionadoObj ? articuloSeleccionadoObj.articulo_id : ''}', '${cleanDesc}')" style="background: rgba(59, 130, 246, 0.15); border: 1px solid rgba(59, 130, 246, 0.3); color: #60a5fa; padding: 2px 6px; font-size: 0.68rem; border-radius: 4px; cursor: pointer;" title="Agregar otro artículo a la relación N->1">➕ Vincular Otro</button>
-                            <button onclick="revocarVinculoEstructural(${ing.id}, '${articuloSeleccionadoObj ? articuloSeleccionadoObj.articulo_id : ''}')" style="background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.3); color: #f87171; padding: 2px 6px; font-size: 0.68rem; border-radius: 4px; cursor: pointer;" title="Revocar vínculo relacional en PostgreSQL">🗑️ Revocar Vínculo</button>
+                            <button onclick="abrirModalVinculacionEstructural('${skuPrincipalEscaped}', '${cleanDesc}')" style="background: rgba(59, 130, 246, 0.15); border: 1px solid rgba(59, 130, 246, 0.3); color: #60a5fa; padding: 2px 6px; font-size: 0.68rem; border-radius: 4px; cursor: pointer;" title="Agregar otro artículo a la relación N->1">➕ Vincular Otro</button>
+                            <button onclick="revocarVinculoEstructural(${ing.id}, '${skuPrincipalEscaped}')" style="background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.3); color: #f87171; padding: 2px 6px; font-size: 0.68rem; border-radius: 4px; cursor: pointer;" title="Revocar vínculo relacional en PostgreSQL">🗑️ Revocar Vínculo</button>
                         </div>
                     </div>
                 `;
                 gridIngredientes.appendChild(ingCard);
             });
-            if (searchTerms.length > 0 && countIng > 0) {
-                const accIngItem = gridIngredientes.closest('.accordion-item');
-                if (accIngItem && !accIngItem.classList.contains('open')) {
-                    accIngItem.classList.add('open');
-                    const icon = accIngItem.querySelector('.accordion-icon');
-                    if (icon) icon.innerText = '🔽';
-                }
+            if (hayBusquedaActiva) {
+                setEstadoAcordeon(accIngredientesEl, countIng > 0);
             }
         }
     }
@@ -972,37 +1128,6 @@ function renderizarArticulosBunkerLDN1() {
     if (gridPuenteAP || gridHuerfanos) {
         if (gridPuenteAP) gridPuenteAP.innerHTML = '';
         if (gridHuerfanos) gridHuerfanos.innerHTML = '';
-
-        const skusPuenteSet = window.construirSetSkusPuenteProduccion(master);
-        const skusComercializacionDirecta = new Set(
-            todos
-                .filter(a => {
-                    const esPack = a.pack_hijo_codigo && a.pack_hijo_codigo.trim() !== '';
-                    const famId = Number(a.familia_id || 0);
-                    const famNombre = String(a.familia_nombre || a.familia || '').toLowerCase().trim();
-                    const descLower = String(a.descripcion || '').toLowerCase().trim();
-                    const esProduccionInterna = famId === 42 ||
-                                                famNombre === 'produccion' ||
-                                                descLower === 'articulo puente' ||
-                                                descLower === 'unidad productiva' ||
-                                                String(a.articulo_id || '').toUpperCase().startsWith('PROD');
-                    return !esPack && !a.es_pack && a.tiene_receta !== true && !esProduccionInterna;
-                })
-                .map(a => (a.articulo_id || '').toLowerCase().trim())
-                .filter(Boolean)
-        );
-
-        const sinVinculoDirecto = ingredientesList.filter(ing => {
-            const vincNum = (ing.articulo_vinculado_numero || '').toLowerCase().trim();
-            const vinculacionesDirectas = Array.isArray(ing.bunker_articulos)
-                ? ing.bunker_articulos.map(b => (b.codigo || b.articulo_id || '').toLowerCase().trim()).filter(Boolean)
-                : [];
-
-            const tieneVinculoDirectoTablaMaestra = vincNum !== '' && skusComercializacionDirecta.has(vincNum);
-            const tieneVinculoDirectoJunction = vinculacionesDirectas.some(code => skusComercializacionDirecta.has(code));
-
-            return !tieneVinculoDirectoTablaMaestra && !tieneVinculoDirectoJunction;
-        });
 
         const construirTarjetaInsumoFabrica = (ing, esPuenteAP, vinculoPuente) => {
             const cleanDesc = (ing.nombre || '').replace(/'/g, "\\'");
@@ -1181,32 +1306,22 @@ function renderizarArticulosBunkerLDN1() {
             return ingCard;
         };
 
-        sinVinculoDirecto.forEach(ing => {
-            const vinculoPuente = window.obtenerVinculoPuenteAPIngrediente(ing, skusPuenteSet);
-            let matchQuery = true;
-            if (searchTerms.length > 0) {
-                if (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaIngredienteLamda === 'function') {
-                    matchQuery = window.LamdaBusqueda.cumpleBusquedaIngredienteLamda(ing, queryRaw, [vinculoPuente.apCodigo]);
-                } else {
-                    const searchableText = `${ing.nombre || ''} ${ing.articulo_vinculado_numero || ''} ${vinculoPuente.apCodigo || ''} ${ing.codigo || ''} ${ing.id || ''}`
-                        .toLowerCase()
-                        .normalize("NFD")
-                        .replace(/[\u0300-\u036f]/g, "");
-                    matchQuery = searchTerms.every(term => (typeof term === 'object' && term.type === 'isolated_num' ? term.regex.test(searchableText) : searchableText.includes(term)));
-                }
-            }
-            if (!matchQuery) return;
-
-            if (vinculoPuente.esPuenteAP) {
-                if (gridPuenteAP) {
-                    countPuenteAP++;
-                    gridPuenteAP.appendChild(construirTarjetaInsumoFabrica(ing, true, vinculoPuente));
-                }
-            } else if (gridHuerfanos) {
+        if (gridPuenteAP) {
+            puenteAPVisibles.forEach(ing => {
+                const meta = particion.metaPorIngId.get(ing.id);
+                const vinculoPuente = meta ? meta.vinculoPuente : window.obtenerVinculoPuenteAPIngrediente(ing, particion.skusPuenteSet);
+                countPuenteAP++;
+                gridPuenteAP.appendChild(construirTarjetaInsumoFabrica(ing, true, vinculoPuente));
+            });
+        }
+        if (gridHuerfanos) {
+            huerfanosVisibles.forEach(ing => {
+                const meta = particion.metaPorIngId.get(ing.id);
+                const vinculoPuente = meta ? meta.vinculoPuente : { esPuenteAP: false, apCodigo: null, circuitoLDN: null, labelOrigen: '' };
                 countHuerfanos++;
                 gridHuerfanos.appendChild(construirTarjetaInsumoFabrica(ing, false, vinculoPuente));
-            }
-        });
+            });
+        }
 
         if (badgePuenteAP) {
             badgePuenteAP.innerText = `${countPuenteAP} insumo${countPuenteAP !== 1 ? 's' : ''}`;
@@ -1214,10 +1329,8 @@ function renderizarArticulosBunkerLDN1() {
         if (gridPuenteAP && countPuenteAP === 0) {
             gridPuenteAP.innerHTML = '<div class="empty-state" style="grid-column: 1/-1;">No se encontraron insumos vinculados a Artículos Puente con ese filtro.</div>';
         }
-        if (accPuenteAP && searchTerms.length > 0 && countPuenteAP > 0) {
-            accPuenteAP.classList.add('open');
-            const ic = accPuenteAP.querySelector('.accordion-icon');
-            if (ic) ic.innerText = '🔽';
+        if (accPuenteAP && hayBusquedaActiva) {
+            setEstadoAcordeon(accPuenteAP, countPuenteAP > 0);
         }
 
         if (badgeHuerfanos) {
@@ -1226,10 +1339,8 @@ function renderizarArticulosBunkerLDN1() {
         if (gridHuerfanos && countHuerfanos === 0) {
             gridHuerfanos.innerHTML = '<div class="empty-state" style="grid-column: 1/-1;">No se encontraron insumos huérfanos sin vínculo relacional.</div>';
         }
-        if (accHuerfanos && searchTerms.length > 0 && countHuerfanos > 0) {
-            accHuerfanos.classList.add('open');
-            const icH = accHuerfanos.querySelector('.accordion-icon');
-            if (icH) icH.innerText = '🔽';
+        if (accHuerfanos && hayBusquedaActiva) {
+            setEstadoAcordeon(accHuerfanos, countHuerfanos > 0);
         }
     }
 
@@ -1831,7 +1942,9 @@ function renderizarArticulosBunkerLDN1() {
     if (badgeConCompuestas) badgeConCompuestas.innerText = `${countConCompuestas} artículo${countConCompuestas !== 1 ? 's' : ''}`;
     if (badgeConUP) badgeConUP.innerText = `${countConUP} artículo${countConUP !== 1 ? 's' : ''}`;
     if (badgeIng) {
-        badgeIng.innerText = countIng > 0 ? `${countIng} insumo${countIng !== 1 ? 's' : ''}` : '⚠️ Sin vínculo';
+        badgeIng.innerText = esModoFocoSinVinculo
+            ? '⚠️ Sin vínculo'
+            : `${countIng} insumo${countIng !== 1 ? 's' : ''}`;
     }
 
     // Despliegue de estados vacíos si corresponde
@@ -1862,7 +1975,9 @@ function renderizarArticulosBunkerLDN1() {
     if (articulosTitle) {
         if (contextoActual === 2) {
             // Resolver si hay un ingrediente principal asociado para auditoría/propagación
-            const ingPrincipalId = window.ingredienteSeleccionadoId || (ingredientesAsociados.length > 0 ? ingredientesAsociados[0].id : null);
+            const ingPrincipalId = window.ingredienteSeleccionadoId
+                || (seleccionadosVisibles.length > 0 && ingredientesAsociados.length > 0 ? ingredientesAsociados[0].id : null)
+                || (hayBusquedaActiva && idsIngredientesAsociados.length === 1 ? idsIngredientesAsociados[0] : null);
             let btnMasterMonoHtml = '';
             if (ingPrincipalId) {
                 const estadoMono = (typeof window.auditarEstadoFraccionesMono === 'function') 

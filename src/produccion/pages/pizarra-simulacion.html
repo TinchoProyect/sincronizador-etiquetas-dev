@@ -1811,9 +1811,9 @@
       }
     }
   </style>
-  <script src="/shared/busqueda-articulo-helper.js?v=20261128_sustitucion_ing"></script>
-  <script src="/js/components/accordion-ldn1.js?v=20261128_sustitucion_ing"></script>
-  <script src="/js/components/modalGestionCostos.js?v=20261128_sustitucion_ing"></script>
+  <script src="/shared/busqueda-articulo-helper.js?v=20261128_busqueda_ingredientes_pizarra"></script>
+  <script src="/js/components/accordion-ldn1.js?v=20261128_busqueda_ingredientes_pizarra"></script>
+  <script src="/js/components/modalGestionCostos.js?v=20261128_busqueda_ingredientes_pizarra"></script>
 </head>
 
 <body>
@@ -2070,12 +2070,12 @@
               </div>
             </div>
 
-            <!-- ACORDEÓN TERCERO: INSUMO / INGREDIENTE VINCULADO DE FÁBRICA -->
+            <!-- ACORDEÓN TERCERO: INSUMO / MATERIAS PRIMAS VINCULADAS DE FÁBRICA -->
             <div class="accordion-item" id="accordion-ingredientes-relacionados">
               <div class="accordion-header accordion-header-tertiary" style="border-left: 3px solid #06b6d4;" onclick="toggleAccordion('accordion-ingredientes-relacionados')">
                 <div class="accordion-title">
                   <span class="accordion-icon">▶️</span>
-                  <span>🧪 Insumos y Stock de Fábrica (Ingrediente Relacionado)</span>
+                  <span>🧪 Insumos y Stock de Fábrica — Materias Primas Vinculadas</span>
                 </div>
                 <span class="accordion-count-badge badge-info" id="count-ingredientes-relacionados" style="background: rgba(6, 182, 212, 0.15); color: #06b6d4; border: 1px solid rgba(6, 182, 212, 0.3);">0 insumos</span>
               </div>
@@ -3011,12 +3011,12 @@
       }
       cambiarContextoLDN(ctxDestino);
 
-      // Restaurar término de búsqueda persistente si existe
+      // Restaurar término de búsqueda persistente si existe (no pisa foco activo si está vacío)
       const savedFiltro = localStorage.getItem('pizarra_filtro_articulos');
       const inputSearch = document.getElementById('search-articulos');
-      if (savedFiltro !== null && inputSearch) {
+      if (savedFiltro !== null && savedFiltro.trim().length > 0 && inputSearch) {
         inputSearch.value = savedFiltro;
-        filtrarArticulos();
+        filtrarArticulos(true);
       }
 
       try {
@@ -13996,9 +13996,23 @@
       renderizarMixes();
     }
 
-    function filtrarArticulos() {
+    function resetearSeleccionesParaBusquedaSoberana() {
+      window.ingredienteSeleccionadoId = null;
+      window.ultimoIngredienteSeleccionadoId = null;
+      window.ingredienteRaizTrazadoId = null;
+      window.articuloRaizTrazadoId = null;
+      articuloSeleccionadoId = null;
+      window.articuloSeleccionadoId = null;
+      window.articulosSeleccionadosIds = [];
+      window.deseleccionManual = false;
+    }
+
+    function filtrarArticulos(esRestauracionSilenciosa = false) {
       const input = document.getElementById('search-articulos');
       const btnClear = document.getElementById('btn-clear-search');
+      if (!esRestauracionSilenciosa) {
+        resetearSeleccionesParaBusquedaSoberana();
+      }
       if (input) {
         localStorage.setItem('pizarra_filtro_articulos', input.value);
         if (btnClear) {
@@ -14018,8 +14032,18 @@
       if (btnClear) {
         btnClear.style.display = 'none';
       }
+      resetearSeleccionesParaBusquedaSoberana();
+      ['accordion-ingredientes-relacionados', 'accordion-ingredientes-puente-ap', 'accordion-ingredientes-huerfanos'].forEach(accId => {
+        const accEl = document.getElementById(accId);
+        if (accEl) {
+          accEl.classList.remove('open');
+          const ic = accEl.querySelector('.accordion-icon');
+          if (ic) ic.innerText = '▶️';
+        }
+      });
       renderizarArticulosBunker();
     }
+    window.filtrarArticulos = filtrarArticulos;
     window.limpiarBuscadorArticulos = limpiarBuscadorArticulos;
 
     // Restaurar filtro al cargar
@@ -14038,9 +14062,9 @@
   <script src="/api/produccion/ui/editor-up-receta-directo.js?v=1"></script>
   <script src="/api/produccion/nodos/comunicaciones-modal.js?v=1.2.0_etapa4"></script>
   <script src="/js/components/combosCotizadorPizarra.js?v=1.1.0_etapa4"></script>
-  <script src="/js/components/nodosCotizadorPizarra.js?v=20261128_sustitucion_ing"></script>
-  <script src="/js/components/consolaImpactoCascada.js?v=20261128_sustitucion_ing"></script>
-  <script src="/js/components/modalSustitucionIngrediente.js?v=20261128_sustitucion_ing"></script>
+  <script src="/js/components/nodosCotizadorPizarra.js?v=20261128_busqueda_ingredientes_pizarra"></script>
+  <script src="/js/components/consolaImpactoCascada.js?v=20261128_busqueda_ingredientes_pizarra"></script>
+  <script src="/js/components/modalSustitucionIngrediente.js?v=20261128_busqueda_ingredientes_pizarra"></script>
 </body>
 
 </html>
