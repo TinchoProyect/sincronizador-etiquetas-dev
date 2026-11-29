@@ -156,32 +156,84 @@
         return tokens;
     }
 
-    /**
-     * Construye (y memoiza en art._searchText cuando no hay extraTokens efímeros)
-     * el corpus léxico completo del Diccionario para un artículo.
-     */
-    function construirTextoBusquedaArticulo(art, extraTokens) {
-        if (!art) return '';
+    function esCodigoNumericoLargo(val) {
+        if (val === null || val === undefined) return false;
+        const compact = String(val).replace(/[\s-]+/g, '');
+        return /^\d{5,}$/.test(compact);
+    }
+
+    function compactarCodigoLargo(val) {
+        if (val === null || val === undefined) return '';
+        return String(val).trim().replace(/[\s-]+/g, '');
+    }
+
+    function construirRegexNumeroEntero(numStr) {
+        const numPat = String(numStr || '').replace(/[.,]/g, '[.,]');
+        return new RegExp(`(?<![\\d.,])${numPat}(?!\\d)`, 'i');
+    }
+
+    function evaluarCorpusLamda(baseHaystack, longCodesHaystack, terms, usarFonetica = false) {
+        if (!terms || terms.length === 0) return true;
+        const base = String(baseHaystack || '');
+        const longCodes = String(longCodesHaystack || '');
+        const basePhon = usarFonetica ? normalizarFoneticaHispana(base) : '';
+
+        for (let i = 0; i < terms.length; i++) {
+            const term = terms[i];
+            if (typeof term === 'object' && term.type === 'isolated_num') {
+                // Tokens numéricos de 1-2 dígitos o explícitos con '#' jamás matchean códigos largos ni decimales (.68)
+                if (!term.regex.test(base)) return false;
+            } else {
+                const strTerm = String(term || '');
+                const enBase = base.includes(strTerm);
+                if (enBase) continue;
+                if (usarFonetica) {
+                    const termPhon = normalizarFoneticaHispana(strTerm);
+                    if (termPhon && basePhon.includes(termPhon)) continue;
+                }
+                // Códigos largos (codigo, codigo_barras) solo matchean con tokens >= 3 caracteres
+                if (strTerm.length >= 3 && longCodes && longCodes.includes(strTerm)) continue;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    function construirPartesBusquedaArticulo(art, extraTokens) {
+        if (!art) return { base: '', longCodes: '', full: '' };
         const extras = Array.isArray(extraTokens) ? extraTokens : [];
-        if (extras.length === 0 && typeof art._searchText === 'string' && art._searchText.length > 0) {
-            return art._searchText;
+        if (
+            extras.length === 0
+            && typeof art._searchBaseText === 'string'
+            && typeof art._searchLongCodes === 'string'
+            && typeof art._searchText === 'string'
+        ) {
+            return { base: art._searchBaseText, longCodes: art._searchLongCodes, full: art._searchText };
         }
 
         if (extras.length === 0 && typeof art.texto_busqueda === 'string' && art.texto_busqueda.length > 0) {
             const yaNorm = normalizarTextoLamda(art.texto_busqueda);
+            art._searchBaseText = yaNorm;
+            art._searchLongCodes = '';
             art._searchText = yaNorm;
-            return yaNorm;
+            return { base: yaNorm, longCodes: '', full: yaNorm };
         }
 
         const tokens = [];
+        const longTokens = [];
+        const pushIdOrCode = (v) => {
+            if (!v) return;
+            if (esCodigoNumericoLargo(v)) longTokens.push(compactarCodigoLargo(v));
+            else tokens.push(v);
+        };
 
-        // 1. Identificadores clave
-        if (art.articulo_id) tokens.push(art.articulo_id);
-        if (art.articulo_numero && art.articulo_numero !== art.articulo_id) tokens.push(art.articulo_numero);
-        if (art.sku && art.sku !== art.articulo_id) tokens.push(art.sku);
-        if (art.sku_nodo && art.sku_nodo !== art.articulo_id) tokens.push(art.sku_nodo);
-        if (art.codigo_barras) tokens.push(art.codigo_barras);
-        if (art.codigo) tokens.push(art.codigo);
+        // 1. Identificadores clave (códigos numéricos largos quedan segregados a longTokens >= 3 chars)
+        if (art.articulo_id) pushIdOrCode(art.articulo_id);
+        if (art.articulo_numero && art.articulo_numero !== art.articulo_id) pushIdOrCode(art.articulo_numero);
+        if (art.sku && art.sku !== art.articulo_id) pushIdOrCode(art.sku);
+        if (art.sku_nodo && art.sku_nodo !== art.articulo_id) pushIdOrCode(art.sku_nodo);
+        if (art.codigo_barras) pushIdOrCode(art.codigo_barras);
+        if (art.codigo) pushIdOrCode(art.codigo);
 
         // 2. Descripciones y nomenclador oficial
         if (art.descripcion_generada) tokens.push(art.descripcion_generada);
@@ -231,15 +283,30 @@
             if (extras[i]) tokens.push(extras[i]);
         }
 
-        const indexed = normalizarTextoLamda(tokens.filter(Boolean).join(' '));
+        const base = normalizarTextoLamda(tokens.filter(Boolean).join(' '));
+        const longCodes = normalizarTextoLamda(longTokens.filter(Boolean).join(' '));
+        const full = longCodes ? `${base} ${longCodes}`.trim() : base;
         if (extras.length === 0) {
-            art._searchText = indexed;
+            art._searchBaseText = base;
+            art._searchLongCodes = longCodes;
+            art._searchText = full;
         }
-        return indexed;
+        return { base, longCodes, full };
     }
 
     /**
-     * Parsea una consulta del usuario en tokens AND normalizados (con soporte de '#' para número aislado).
+     * Construye (y memoiza en art._searchText cuando no hay extraTokens efímeros)
+     * el corpus léxico completo del Diccionario para un artículo.
+     */
+    function construirTextoBusquedaArticulo(art, extraTokens) {
+        return construirPartesBusquedaArticulo(art, extraTokens).full;
+    }
+
+    /**
+     * Parsea una consulta del usuario en tokens AND normalizados:
+     * - Soporte de '#' para número aislado explícito (ej: '1#', '#59').
+     * - Tokens numéricos puros cortos (1-2 dígitos sin '#') exigen límite de entero/unidad real
+     *   (evita falsos positivos dentro de códigos largos 67808223 o decimales como .68 de 22.68).
      */
     function parsearTerminosLamda(queryRaw) {
         if (!queryRaw) return [];
@@ -256,7 +323,9 @@
                     terms.push({
                         type: 'isolated_num',
                         value: num,
-                        regex: new RegExp(`(?<!\\d)${num.replace('.', '\\.')}(?!\\d)`, 'i')
+                        explicitHash: true,
+                        isShortNum: /^\d{1,2}$/.test(num),
+                        regex: construirRegexNumeroEntero(num)
                     });
                     continue;
                 }
@@ -267,7 +336,9 @@
                 terms.push({
                     type: 'isolated_num',
                     value: num,
-                    regex: new RegExp(`(?<!\\d)${num.replace('.', '\\.')}(?!\\d)`, 'i')
+                    explicitHash: true,
+                    isShortNum: /^\d{1,2}$/.test(num),
+                    regex: construirRegexNumeroEntero(num)
                 });
                 continue;
             }
@@ -278,18 +349,33 @@
                 terms.push({
                     type: 'isolated_num',
                     value: num,
-                    regex: new RegExp(`(?<!\\d)${num.replace('.', '\\.')}(?!\\d)`, 'i')
+                    explicitHash: true,
+                    isShortNum: /^\d{1,2}$/.test(num),
+                    regex: construirRegexNumeroEntero(num)
                 });
             } else if (m2) {
                 const num = m2[1];
                 terms.push({
                     type: 'isolated_num',
                     value: num,
-                    regex: new RegExp(`(?<!\\d)${num.replace('.', '\\.')}(?!\\d)`, 'i')
+                    explicitHash: true,
+                    isShortNum: /^\d{1,2}$/.test(num),
+                    regex: construirRegexNumeroEntero(num)
                 });
             } else {
                 const cleanT = t.replace(/#/g, '').trim();
-                if (cleanT) terms.push(cleanT);
+                if (!cleanT) continue;
+                if (/^\d{1,2}$/.test(cleanT)) {
+                    terms.push({
+                        type: 'isolated_num',
+                        value: cleanT,
+                        explicitHash: false,
+                        isShortNum: true,
+                        regex: construirRegexNumeroEntero(cleanT)
+                    });
+                } else {
+                    terms.push(cleanT);
+                }
             }
         }
         return terms;
@@ -299,17 +385,7 @@
      * Evalúa términos pre-parseados contra un texto normalizado.
      */
     function cumpleTerminosLamda(textoNormalizado, terms) {
-        if (!terms || terms.length === 0) return true;
-        const txt = String(textoNormalizado || '');
-        for (let i = 0; i < terms.length; i++) {
-            const term = terms[i];
-            if (typeof term === 'object' && term.type === 'isolated_num') {
-                if (!term.regex.test(txt)) return false;
-            } else if (!txt.includes(term)) {
-                return false;
-            }
-        }
-        return true;
+        return evaluarCorpusLamda(textoNormalizado, '', terms, false);
     }
 
     /**
@@ -318,25 +394,27 @@
     function cumpleBusquedaLamda(artOrText, queryRaw, extraTokens) {
         const terms = parsearTerminosLamda(queryRaw);
         if (terms.length === 0) return true;
-        const haystack = typeof artOrText === 'string'
-            ? normalizarTextoLamda(artOrText)
-            : construirTextoBusquedaArticulo(artOrText, extraTokens);
-        return cumpleTerminosLamda(haystack, terms);
+        if (typeof artOrText === 'string') {
+            return evaluarCorpusLamda(normalizarTextoLamda(artOrText), '', terms, false);
+        }
+        const partes = construirPartesBusquedaArticulo(artOrText, extraTokens);
+        return evaluarCorpusLamda(partes.base, partes.longCodes, terms, false);
     }
 
-    /**
-     * Construye corpus léxico completo para un ingrediente de fábrica.
-     * Indexa id, #id, código, nombre, categoría, descripción, rol, unidad, artículo vinculado
-     * y los vínculos N->1 de bunker_articulos, añadiendo normalización sin tildes y fonética hispana.
-     */
-    function construirTextoBusquedaIngrediente(ing, extraTokens) {
-        if (!ing) return '';
+    function construirPartesBusquedaIngrediente(ing, extraTokens) {
+        if (!ing) return { base: '', longCodes: '', full: '' };
         const extras = Array.isArray(extraTokens) ? extraTokens : [];
-        if (extras.length === 0 && typeof ing._searchTextIng === 'string' && ing._searchTextIng.length > 0) {
-            return ing._searchTextIng;
+        if (
+            extras.length === 0
+            && typeof ing._searchBaseTextIng === 'string'
+            && typeof ing._searchLongCodesIng === 'string'
+            && typeof ing._searchTextIng === 'string'
+        ) {
+            return { base: ing._searchBaseTextIng, longCodes: ing._searchLongCodesIng, full: ing._searchTextIng };
         }
 
         const tokens = [];
+        const longTokens = [];
         if (ing.id !== undefined && ing.id !== null) {
             tokens.push(String(ing.id), `#${ing.id}`);
         }
@@ -344,12 +422,13 @@
             tokens.push(String(ing.ingrediente_id), `#${ing.ingrediente_id}`);
         }
         if (ing.codigo !== undefined && ing.codigo !== null && String(ing.codigo).trim() !== '') {
-            tokens.push(String(ing.codigo));
+            if (esCodigoNumericoLargo(ing.codigo)) longTokens.push(compactarCodigoLargo(ing.codigo));
+            else tokens.push(String(ing.codigo));
         }
         if (ing.nombre) tokens.push(ing.nombre);
         if (ing.nombre_ingrediente && ing.nombre_ingrediente !== ing.nombre) tokens.push(ing.nombre_ingrediente);
         if (ing.categoria_nombre || ing.categoria) tokens.push(ing.categoria_nombre || ing.categoria);
-        if (ing.descripcion) tokens.push(ing.descripcion);
+        // NOTA: no indexar ing.descripcion (texto libre ej. "para mix sin pasas") para evitar falsos positivos
         if (ing.rol_ingrediente) tokens.push(ing.rol_ingrediente);
         if (ing.unidad_medida) tokens.push(ing.unidad_medida);
         if (ing.articulo_vinculado_numero) tokens.push(ing.articulo_vinculado_numero);
@@ -373,38 +452,40 @@
             if (extras[i]) tokens.push(extras[i]);
         }
 
-        const baseNorm = normalizarTextoLamda(tokens.filter(Boolean).join(' '));
+        const base = normalizarTextoLamda(tokens.filter(Boolean).join(' '));
+        const longCodes = normalizarTextoLamda(longTokens.filter(Boolean).join(' '));
+        const full = longCodes ? `${base} ${longCodes}`.trim() : base;
         if (extras.length === 0) {
-            ing._searchTextIng = baseNorm;
+            ing._searchBaseTextIng = base;
+            ing._searchLongCodesIng = longCodes;
+            ing._searchTextIng = full;
         }
-        return baseNorm;
+        return { base, longCodes, full };
+    }
+
+    /**
+     * Construye corpus léxico completo para un ingrediente de fábrica.
+     * Indexa id, #id, código (segregado si es largo >=5 cifras), nombre, categoría, rol,
+     * unidad, artículo vinculado y vínculos N->1 de bunker_articulos (sin ing.descripcion libre).
+     */
+    function construirTextoBusquedaIngrediente(ing, extraTokens) {
+        return construirPartesBusquedaIngrediente(ing, extraTokens).full;
     }
 
     /**
      * Evalúa una consulta multi-token contra un ingrediente o corpus libre
-     * admitiendo coincidencias exactas sin tildes O equivalencias fonéticas hispanas.
+     * admitiendo coincidencias exactas sin tildes O equivalencias fonéticas hispanas,
+     * y aplicando límite entero real para tokens numéricos cortos (1-2 dígitos).
      */
     function cumpleBusquedaIngredienteLamda(ingOrText, queryRaw, extraTokens) {
         const terms = parsearTerminosLamda(queryRaw);
         if (terms.length === 0) return true;
 
-        const baseHaystack = typeof ingOrText === 'string'
-            ? normalizarTextoLamda(ingOrText)
-            : construirTextoBusquedaIngrediente(ingOrText, extraTokens);
-        const phoneticHaystack = normalizarFoneticaHispana(baseHaystack);
-
-        for (let i = 0; i < terms.length; i++) {
-            const term = terms[i];
-            if (typeof term === 'object' && term.type === 'isolated_num') {
-                if (!term.regex.test(baseHaystack)) return false;
-            } else {
-                const termPhon = normalizarFoneticaHispana(term);
-                if (!baseHaystack.includes(term) && (!termPhon || !phoneticHaystack.includes(termPhon))) {
-                    return false;
-                }
-            }
+        if (typeof ingOrText === 'string') {
+            return evaluarCorpusLamda(normalizarTextoLamda(ingOrText), '', terms, true);
         }
-        return true;
+        const partes = construirPartesBusquedaIngrediente(ingOrText, extraTokens);
+        return evaluarCorpusLamda(partes.base, partes.longCodes, terms, true);
     }
 
     /**
@@ -463,6 +544,38 @@
         return normalizarTextoLamda(tok).trim();
     }
 
+    /**
+     * Genera cláusulas SQL parametrizadas equivalentes al motor LamdaBusqueda:
+     *   - Tokens numéricos cortos (1-2 dígitos) o explícitos '#' exigen frontera entera real via '~'
+     *     exclusivamente sobre exprTexto (sin consultar exprCodigosLargos).
+     *   - Tokens de texto de >= 3 caracteres admiten LIKE sobre exprTexto o exprCodigosLargos.
+     */
+    function construirClausulasSqlBusquedaLamda({ queryRaw, exprTexto, exprCodigosLargos = null, params, startIndex = 0 }) {
+        const terms = parsearTerminosLamda(queryRaw);
+        const clauses = [];
+        let idx = Number(startIndex || 0);
+        for (let i = 0; i < terms.length; i++) {
+            const term = terms[i];
+            if (typeof term === 'object' && term.type === 'isolated_num') {
+                const numPat = String(term.value || '').replace(/[.,]/g, '[.,]');
+                idx += 1;
+                params.push(`(^|[^0-9.,])${numPat}([^0-9]|$)`);
+                clauses.push(`${exprTexto} ~ $${idx}`);
+            } else {
+                const t = String(term || '');
+                if (!t) continue;
+                idx += 1;
+                params.push(`%${t}%`);
+                if (exprCodigosLargos && t.length >= 3) {
+                    clauses.push(`(${exprTexto} LIKE $${idx} OR ${exprCodigosLargos} LIKE $${idx})`);
+                } else {
+                    clauses.push(`${exprTexto} LIKE $${idx}`);
+                }
+            }
+        }
+        return { clauses, nextIndex: idx };
+    }
+
     return {
         normalizarTextoLamda,
         normalizarFoneticaHispana,
@@ -474,6 +587,7 @@
         cumpleBusquedaLamda,
         cumpleBusquedaIngredienteLamda,
         construirSqlLateralLexicoBunker,
+        construirClausulasSqlBusquedaLamda,
         sqlSinTildes,
         normalizarTokenSql
     };

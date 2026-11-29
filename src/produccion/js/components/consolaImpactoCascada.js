@@ -81,6 +81,35 @@
         return String(s || '').trim().toUpperCase();
     }
 
+    function esModoFoco() {
+        return STATE.skusFiltroExplicito instanceof Set && STATE.skusFiltroExplicito.size > 0;
+    }
+
+    function pasaFiltroFocoSku(sku) {
+        if (!esModoFoco()) return true;
+        return STATE.skusFiltroExplicito.has(normSkuJs(sku));
+    }
+
+    function obtenerIngredientesVisiblesFoco(sim) {
+        const c = sim?.cambios || {};
+        const todos = c.ingredientes || [];
+        if (!esModoFoco()) return todos;
+        const ingIdsFoco = new Set();
+        for (const r of (c.listas_b2b || [])) {
+            if (pasaFiltroFocoSku(r.articulo_numero) && Number(r.origen_ingrediente_id) > 0) ingIdsFoco.add(Number(r.origen_ingrediente_id));
+        }
+        for (const a of (c.articulos || [])) {
+            if (pasaFiltroFocoSku(a.articulo_id) && Number(a.origen_ingrediente_id) > 0) ingIdsFoco.add(Number(a.origen_ingrediente_id));
+        }
+        for (const cat of (c.catalogo_nodos || [])) {
+            if (pasaFiltroFocoSku(cat.sku_nodo) && Number(cat.origen_ingrediente_id) > 0) ingIdsFoco.add(Number(cat.origen_ingrediente_id));
+        }
+        for (const ofe of (c.ofertas_nodos || [])) {
+            if (pasaFiltroFocoSku(ofe.sku_nodo) && Number(ofe.origen_ingrediente_id) > 0) ingIdsFoco.add(Number(ofe.origen_ingrediente_id));
+        }
+        return todos.filter(i => ingIdsFoco.has(Number(i.ingrediente_id)));
+    }
+
     function resolveLamdaUrl(localUrl) {
         if (typeof window.LAMDA_RESOLVE_URL === 'function') {
             return window.LAMDA_RESOLVE_URL(localUrl);
@@ -166,6 +195,7 @@
 
     function calcularResumenMayorista(sim, soloDisponibles = true) {
         const todas = (sim?.cambios?.listas_b2b || []).filter(r => {
+            if (!pasaFiltroFocoSku(r.articulo_numero)) return false;
             if (String(r.canal_comercial || 'MAYORISTA').toUpperCase() === 'NODOS') return false;
             return soloDisponibles ? r.disponible === true : r.disponible !== true;
         });
@@ -232,9 +262,9 @@
             const { visibles: apaVis } = calcularResumenMayorista(sim, false);
             apaVis.forEach(r => set.add(normSkuJs(r.articulo_numero)));
         }
-        (c.catalogo_nodos || []).forEach(r => set.add(normSkuJs(r.sku_nodo)));
-        (c.ofertas_nodos || []).forEach(r => set.add(normSkuJs(r.sku_nodo)));
-        (c.articulos || []).forEach(r => set.add(normSkuJs(r.articulo_id)));
+        (c.catalogo_nodos || []).forEach(r => { if (pasaFiltroFocoSku(r.sku_nodo)) set.add(normSkuJs(r.sku_nodo)); });
+        (c.ofertas_nodos || []).forEach(r => { if (pasaFiltroFocoSku(r.sku_nodo)) set.add(normSkuJs(r.sku_nodo)); });
+        (c.articulos || []).forEach(r => { if (pasaFiltroFocoSku(r.articulo_id)) set.add(normSkuJs(r.articulo_id)); });
         return set;
     }
 
@@ -750,9 +780,15 @@
                     `;
                 }
             } else if (STATE.subTabSecundaria === 'ingredientes') {
-                const listData = (c.ingredientes || []).filter(r =>
-                    pasaFiltroTextoGrupo(r.nombre, r.codigo, r.rol_ingrediente)
-                );
+                const qIng = String(STATE.filtroBusquedaArticulo || '').trim();
+                const listData = obtenerIngredientesVisiblesFoco(sim).filter(r => {
+                    if (!qIng) return true;
+                    if (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaIngredienteLamda === 'function') {
+                        return window.LamdaBusqueda.cumpleBusquedaIngredienteLamda(r, qIng);
+                    }
+                    const txt = `${r.nombre || ''} ${r.codigo || ''} ${r.rol_ingrediente || ''}`.toLowerCase();
+                    return qIng.toLowerCase().split(/\s+/).filter(Boolean).every(t => txt.includes(t));
+                });
                 if (listData.length === 0) {
                     tablaHtml = `<div style="padding:18px;text-align:center;color:#94a3b8;">Sin cambios pendientes en Ingredientes / Puentes.</div>`;
                 } else {
@@ -849,18 +885,20 @@
         }
 
         const c = sim.cambios || {};
-        const alertasZero = sim.alertas_costo_cero || [];
-        const alertasGan = sim.alertas_ganancia_baja || [];
-        const incons = sim.inconsistencias_estructurales || [];
-        const manuales = c.listas_manuales_omitidas || [];
-        const res = sim.resumen || {};
+        const alertasZero = (sim.alertas_costo_cero || []).filter(a => pasaFiltroFocoSku(a.sku));
+        const alertasGan = (sim.alertas_ganancia_baja || []).filter(a => pasaFiltroFocoSku(a.articulo_numero));
+        const incons = (sim.inconsistencias_estructurales || []).filter(i => pasaFiltroFocoSku(i.articulo_numero));
+        const manuales = (c.listas_manuales_omitidas || []).filter(r => pasaFiltroFocoSku(r.articulo_numero));
+        const catNodosVis = (c.catalogo_nodos || []).filter(r => pasaFiltroFocoSku(r.sku_nodo));
+        const ofertasNodosVis = (c.ofertas_nodos || []).filter(r => pasaFiltroFocoSku(r.sku_nodo));
+        const ingsVis = obtenerIngredientesVisiblesFoco(sim);
 
         const { visibles: filasActivasVis, microOcultas: microAct } = calcularResumenMayorista(sim, true);
         const { visibles: filasApagadasVis, microOcultas: microApa } = calcularResumenMayorista(sim, false);
         const gruposActivos = agruparListasPorArticulo(filasActivasVis);
         const gruposApagados = agruparListasPorArticulo(filasApagadasVis);
 
-        const bunkerSinImpacto = (c.articulos || []).filter(a => !a.impacta_lista_activa);
+        const bunkerSinImpacto = (c.articulos || []).filter(a => !a.impacta_lista_activa && pasaFiltroFocoSku(a.articulo_id));
         const skusSecundariosUnicos = new Set([
             ...gruposApagados.map(g => g.sku_key),
             ...bunkerSinImpacto.map(a => normSkuJs(a.articulo_id))
@@ -919,8 +957,8 @@
 
         const tabs = [
             { id: 'listas_activas', label: `🟢 Listas Activas B2B (${gruposActivos.length} art. / ${filasActivasVis.length} precios)` },
-            { id: 'ofertas_nodos', label: `🏘️ Ofertas Nodos (${(c.ofertas_nodos || []).length})` },
-            { id: 'catalogo_nodos', label: `🏷️ Base LAMDA → Nodo (${(c.catalogo_nodos || []).length})` },
+            { id: 'ofertas_nodos', label: `🏘️ Ofertas Nodos (${ofertasNodosVis.length})` },
+            { id: 'catalogo_nodos', label: `🏷️ Base LAMDA → Nodo (${catNodosVis.length})` },
             { id: 'rentabilidad_coherencia', label: `⚠️ Gan. Real < $${piso} & Coherencia (${primAlertasTotal} prim. · ${secAlertasTotal} sec.)` },
             { id: 'secundario', label: `📁 Secundario · Listas Apagadas / Sin exposición (${skusSecundariosUnicos.size})` }
         ];
@@ -983,7 +1021,7 @@
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button type="button" onclick="window._consolaCascadaSetSubTabSec('apagadas_b2b')" style="padding:5px 10px;border-radius:7px;border:1px solid ${STATE.subTabSecundaria === 'apagadas_b2b' ? '#f59e0b' : '#334155'};background:${STATE.subTabSecundaria === 'apagadas_b2b' ? 'rgba(245,158,11,0.18)' : '#0f172a'};color:#f8fafc;cursor:pointer;font-size:0.74rem;font-weight:700;">Listas Apagadas (${gruposApagados.length} art. / ${filasApagadasVis.length} filas)</button>
               <button type="button" onclick="window._consolaCascadaSetSubTabSec('bunker_sin_exp')" style="padding:5px 10px;border-radius:7px;border:1px solid ${STATE.subTabSecundaria === 'bunker_sin_exp' ? '#f59e0b' : '#334155'};background:${STATE.subTabSecundaria === 'bunker_sin_exp' ? 'rgba(245,158,11,0.18)' : '#0f172a'};color:#f8fafc;cursor:pointer;font-size:0.74rem;font-weight:700;">Artículos Búnker sin exposición (${bunkerSinImpacto.length})</button>
-              <button type="button" onclick="window._consolaCascadaSetSubTabSec('ingredientes')" style="padding:5px 10px;border-radius:7px;border:1px solid ${STATE.subTabSecundaria === 'ingredientes' ? '#f59e0b' : '#334155'};background:${STATE.subTabSecundaria === 'ingredientes' ? 'rgba(245,158,11,0.18)' : '#0f172a'};color:#f8fafc;cursor:pointer;font-size:0.74rem;font-weight:700;">Ingredientes / Puentes (${(c.ingredientes || []).length})</button>
+              <button type="button" onclick="window._consolaCascadaSetSubTabSec('ingredientes')" style="padding:5px 10px;border-radius:7px;border:1px solid ${STATE.subTabSecundaria === 'ingredientes' ? '#f59e0b' : '#334155'};background:${STATE.subTabSecundaria === 'ingredientes' ? 'rgba(245,158,11,0.18)' : '#0f172a'};color:#f8fafc;cursor:pointer;font-size:0.74rem;font-weight:700;">Ingredientes / Puentes (${ingsVis.length})</button>
               <button type="button" onclick="window._consolaCascadaSetSubTabSec('manuales')" style="padding:5px 10px;border-radius:7px;border:1px solid ${STATE.subTabSecundaria === 'manuales' ? '#f59e0b' : '#334155'};background:${STATE.subTabSecundaria === 'manuales' ? 'rgba(245,158,11,0.18)' : '#0f172a'};color:#f8fafc;cursor:pointer;font-size:0.74rem;font-weight:700;">🔒 Precios Manuales (${manuales.length})</button>
             </div>
           </div>
@@ -993,7 +1031,7 @@
           ${banners}
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;font-size:0.77rem;">
             <span style="padding:4px 10px;background:rgba(16,185,129,0.15);border:1px solid rgba(16,185,129,0.35);color:#a7f3d0;border-radius:999px;">🟢 Activos B2B (&gt; $1): <strong>${gruposActivos.length} art. (${filasActivasVis.length} filas)</strong></span>
-            <span style="padding:4px 10px;background:#1e293b;border-radius:999px;">Canal Nodos: <strong>${res.catalogo_nodos_modificados || 0} Base / ${res.ofertas_nodos_modificadas || 0} Ofertas</strong></span>
+            <span style="padding:4px 10px;background:#1e293b;border-radius:999px;">Canal Nodos: <strong>${catNodosVis.length} Base / ${ofertasNodosVis.length} Ofertas</strong></span>
             <span style="padding:4px 10px;background:${ganActivasCount > 0 ? 'rgba(239,68,68,0.18)' : '#1e293b'};border-radius:999px;">Gan. Real &lt; ${fmtMoney(piso)}: <strong>${ganActivasCount} act. / ${ganApagadasCount} sec.</strong></span>
             <span style="padding:4px 10px;background:#1e293b;border-radius:999px;">Incoherencias: <strong>${incons.length}</strong></span>
             <span style="padding:4px 10px;background:#1e293b;color:#94a3b8;border-radius:999px;">📁 Secundario apagado: <strong>${skusSecundariosUnicos.size} art. (${filasApagadasVis.length} filas)</strong></span>
@@ -1017,11 +1055,49 @@
         const newCostVal = document.getElementById('cascada-nuevo-costo-input')?.value || '';
         const candidatos = filtrarItemsBusqueda(searchTerm);
 
+        const enFoco = esModoFoco();
+        const selectorB2bNodosHtml = `
+            <div style="padding:10px 12px;background:#1e293b;border-radius:10px;border:1px solid #334155;">
+              <div style="font-size:0.78rem;font-weight:700;color:#cbd5e1;margin-bottom:6px;">Listas Mayoristas B2B y Canal Nodos a actualizar:</div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;font-size:0.76rem;align-items:center;">
+                ${listasMayoristas.map(lp => `
+                  <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+                    <input type="checkbox" ${STATE.listasSeleccionadas.has(Number(lp.id)) ? 'checked' : ''} onchange="window._consolaCascadaToggleLista(${lp.id}, this.checked)" />
+                    <span>${esc(lp.nombre)}</span>
+                  </label>
+                `).join('')}
+              </div>
+              <div style="margin-top:8px;padding-top:7px;border-top:1px dashed #334155;">
+                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:#6ee7b7;font-weight:800;font-size:0.78rem;">
+                  <input type="checkbox" ${STATE.incluirCanalNodos ? 'checked' : ''} onchange="window._consolaCascadaToggleCanalNodos(this.checked)" />
+                  <span>🏘️ Canal Nodos (Precio Base Lista Nodos + Tiendas)</span>
+                </label>
+              </div>
+            </div>
+        `;
+        const selectorLdnChecksHtml = `
+              <div style="display:flex;flex-wrap:wrap;gap:8px;font-size:0.76rem;">
+                ${LDN_LABELS.map(l => `
+                  <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+                    <input type="checkbox" ${STATE.ldnsSeleccionadas.has(l.key) ? 'checked' : ''} onchange="window._consolaCascadaToggleLdn('${l.key}', this.checked)" />
+                    <span>${esc(l.label)}</span>
+                  </label>
+                `).join('')}
+              </div>
+        `;
+
         body.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
-            <div style="display:flex;gap:10px;flex-wrap:wrap;">
-              <button type="button" onclick="window._consolaCascadaSetModo('RADAR')" style="padding:8px 14px;border-radius:8px;border:1px solid ${STATE.modo === 'RADAR' ? '#f59e0b' : '#334155'};background:${STATE.modo === 'RADAR' ? 'rgba(245,158,11,0.18)' : '#1e293b'};color:#f8fafc;font-weight:700;cursor:pointer;">📡 Radar Global (Desfases Pendientes)</button>
-              <button type="button" onclick="window._consolaCascadaSetModo('DISPARADOR')" style="padding:8px 14px;border-radius:8px;border:1px solid ${STATE.modo === 'DISPARADOR' ? '#10b981' : '#334155'};background:${STATE.modo === 'DISPARADOR' ? 'rgba(16,185,129,0.18)' : '#1e293b'};color:#f8fafc;font-weight:700;cursor:pointer;">⚡ Simular Cambio de Costo Puntual</button>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+              ${enFoco ? `
+                <span style="padding:8px 14px;border-radius:8px;border:1px solid rgba(168,85,247,0.55);background:rgba(147,51,234,0.2);color:#f3e8ff;font-weight:800;font-size:0.84rem;">
+                  🎯 Radar Enfocado (${STATE.skusFiltroExplicito.size} SKUs)
+                </span>
+                <button type="button" onclick="window._consolaCascadaLimpiarFiltroSkus()" style="padding:7px 12px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-weight:700;font-size:0.78rem;cursor:pointer;">✕ Ver Radar Completo</button>
+              ` : `
+                <button type="button" onclick="window._consolaCascadaSetModo('RADAR')" style="padding:8px 14px;border-radius:8px;border:1px solid ${STATE.modo === 'RADAR' ? '#f59e0b' : '#334155'};background:${STATE.modo === 'RADAR' ? 'rgba(245,158,11,0.18)' : '#1e293b'};color:#f8fafc;font-weight:700;cursor:pointer;">📡 Radar Global (Desfases Pendientes)</button>
+                <button type="button" onclick="window._consolaCascadaSetModo('DISPARADOR')" style="padding:8px 14px;border-radius:8px;border:1px solid ${STATE.modo === 'DISPARADOR' ? '#10b981' : '#334155'};background:${STATE.modo === 'DISPARADOR' ? 'rgba(16,185,129,0.18)' : '#1e293b'};color:#f8fafc;font-weight:700;cursor:pointer;">⚡ Simular Cambio de Costo Puntual</button>
+              `}
             </div>
             <div style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:#1e293b;border:1px solid #334155;border-radius:8px;font-size:0.78rem;">
               <label for="cascada-piso-ganancia-input" style="color:#cbd5e1;font-weight:700;">Piso Ganancia Real ($):</label>
@@ -1029,7 +1105,7 @@
             </div>
           </div>
 
-          ${STATE.modo === 'DISPARADOR' ? `
+          ${!enFoco && STATE.modo === 'DISPARADOR' ? `
             <div style="padding:14px;background:#1e293b;border:1px solid #334155;border-radius:10px;margin-bottom:14px;">
               <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
                 <select id="cascada-tipo-disparador" onchange="window._consolaCascadaSetTipo(this.value)" style="background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:8px;padding:7px 10px;">
@@ -1052,36 +1128,23 @@
             </div>
           ` : ''}
 
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px;">
-            <div style="padding:10px 12px;background:#1e293b;border-radius:10px;border:1px solid #334155;">
-              <div style="font-size:0.78rem;font-weight:700;color:#cbd5e1;margin-bottom:6px;">Líneas de Negocio (LDN) a incluir:</div>
-              <div style="display:flex;flex-wrap:wrap;gap:8px;font-size:0.76rem;">
-                ${LDN_LABELS.map(l => `
-                  <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
-                    <input type="checkbox" ${STATE.ldnsSeleccionadas.has(l.key) ? 'checked' : ''} onchange="window._consolaCascadaToggleLdn('${l.key}', this.checked)" />
-                    <span>${esc(l.label)}</span>
-                  </label>
-                `).join('')}
-              </div>
+          ${enFoco ? `
+            <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:14px;">
+              ${selectorB2bNodosHtml}
+              <details id="radar-foco-ldn-details" style="padding:8px 12px;background:#1e293b;border-radius:10px;border:1px solid #334155;">
+                <summary style="cursor:pointer;font-size:0.78rem;font-weight:700;color:#cbd5e1;">Filtros avanzados por LDN (${STATE.ldnsSeleccionadas.size}/${LDN_LABELS.length} incluidas en foco)</summary>
+                <div style="margin-top:8px;">${selectorLdnChecksHtml}</div>
+              </details>
             </div>
-            <div style="padding:10px 12px;background:#1e293b;border-radius:10px;border:1px solid #334155;">
-              <div style="font-size:0.78rem;font-weight:700;color:#cbd5e1;margin-bottom:6px;">Listas Mayoristas B2B y Canal Nodos a actualizar:</div>
-              <div style="display:flex;flex-wrap:wrap;gap:8px;font-size:0.76rem;align-items:center;">
-                ${listasMayoristas.map(lp => `
-                  <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
-                    <input type="checkbox" ${STATE.listasSeleccionadas.has(Number(lp.id)) ? 'checked' : ''} onchange="window._consolaCascadaToggleLista(${lp.id}, this.checked)" />
-                    <span>${esc(lp.nombre)}</span>
-                  </label>
-                `).join('')}
+          ` : `
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px;">
+              <div style="padding:10px 12px;background:#1e293b;border-radius:10px;border:1px solid #334155;">
+                <div style="font-size:0.78rem;font-weight:700;color:#cbd5e1;margin-bottom:6px;">Líneas de Negocio (LDN) a incluir:</div>
+                ${selectorLdnChecksHtml}
               </div>
-              <div style="margin-top:8px;padding-top:7px;border-top:1px dashed #334155;">
-                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:#6ee7b7;font-weight:800;font-size:0.78rem;">
-                  <input type="checkbox" ${STATE.incluirCanalNodos ? 'checked' : ''} onchange="window._consolaCascadaToggleCanalNodos(this.checked)" />
-                  <span>🏘️ Canal Nodos (Precio Base Lista Nodos + Tiendas)</span>
-                </label>
-              </div>
+              ${selectorB2bNodosHtml}
             </div>
-          </div>
+          `}
 
           <div id="consola-cascada-preview">${renderizarTablaSimulacion()}</div>
 
@@ -1135,6 +1198,7 @@
                 piso_ganancia_real: STATE.pisoGananciaReal,
                 incluir_manuales_ids: Array.from(STATE.incluirManualesIds),
                 articulos_excluidos: incluirExclusiones ? Array.from(STATE.skusExcluidos) : [],
+                articulos_incluidos: esModoFoco() ? Array.from(STATE.skusFiltroExplicito) : undefined,
                 min_diff_precio: (STATE.modo === 'RADAR' && !STATE.mostrarMicroDiferencias) ? 1 : 0
             }
         };
@@ -1320,14 +1384,16 @@
     window.abrirConsolaImpactoCascada = async function (opts = {}) {
         const modal = asegurarModalDom();
         modal.style.display = 'block';
+        STATE.skusExcluidos.clear();
         if (opts && Array.isArray(opts.skusEnfocados) && opts.skusEnfocados.length > 0) {
             STATE.skusFiltroExplicito = new Set(opts.skusEnfocados.map(normSkuJs).filter(Boolean));
             STATE.etiquetaFiltroExplicito = String(opts.etiquetaFiltro || '');
             STATE.modo = 'RADAR';
-            STATE.tabActiva = 'listas_activas';
+            STATE.tabActiva = opts.tabInicial || 'listas_activas';
         } else {
             STATE.skusFiltroExplicito = null;
             STATE.etiquetaFiltroExplicito = '';
+            if (opts && opts.tabInicial) STATE.tabActiva = opts.tabInicial;
         }
         STATE.cargando = true;
         renderizarModal();
@@ -1335,6 +1401,15 @@
         STATE.cargando = false;
         if (radar && STATE.modo === 'RADAR') {
             STATE.simulacionActual = sincronizarSimulacionDesdeRadar(radar);
+            if (esModoFoco() && !opts?.tabInicial) {
+                const { visibles: actVis } = calcularResumenMayorista(STATE.simulacionActual, true);
+                const catVis = (STATE.simulacionActual.cambios?.catalogo_nodos || []).filter(r => pasaFiltroFocoSku(r.sku_nodo));
+                const ofeVis = (STATE.simulacionActual.cambios?.ofertas_nodos || []).filter(r => pasaFiltroFocoSku(r.sku_nodo));
+                if (actVis.length > 0) STATE.tabActiva = 'listas_activas';
+                else if (ofeVis.length > 0) STATE.tabActiva = 'ofertas_nodos';
+                else if (catVis.length > 0) STATE.tabActiva = 'catalogo_nodos';
+                else STATE.tabActiva = 'secundario';
+            }
         }
         renderizarModal();
     };

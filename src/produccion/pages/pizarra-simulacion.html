@@ -1811,8 +1811,8 @@
       }
     }
   </style>
-  <script src="/shared/busqueda-articulo-helper.js?v=20261128_busqueda_ingredientes_pizarra"></script>
-  <script src="/js/components/accordion-ldn1.js?v=20261128_busqueda_ingredientes_pizarra"></script>
+  <script src="/shared/busqueda-articulo-helper.js?v=20261129_radar_busqueda_quirurgica"></script>
+  <script src="/js/components/accordion-ldn1.js?v=20261129_radar_busqueda_quirurgica"></script>
   <script src="/js/components/modalGestionCostos.js?v=20261128_busqueda_ingredientes_pizarra"></script>
 </head>
 
@@ -4369,13 +4369,25 @@
       if (typeof window.cambiarContextoLDN === 'function') {
         window.cambiarContextoLDN(3);
       }
+      window.filtroMixesLDN3 = 'todos';
       mixSeleccionadoId = Number(mixId);
       abiertoMixId = Number(mixId);
       ingredienteSimpleSeleccionadoId = null;
       window.verTodosArticulosLDN3 = false;
       window.soloMixesCoincidentes = false;
+      if (typeof actualizarBadgesTimonLDN3 === 'function') {
+        actualizarBadgesTimonLDN3();
+      }
       renderizarMixes();
+      if (typeof renderizarArticulosPuente === 'function') renderizarArticulosPuente();
+      if (typeof renderizarIngredientesSimples === 'function') renderizarIngredientesSimples();
       renderizarArticulosBunker();
+      setTimeout(() => {
+        const card = document.getElementById(`mix-card-${Number(mixId)}`);
+        if (card && typeof card.scrollIntoView === 'function') {
+          card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }, 60);
     };
 
     function toggleTostaderoCollapse(upCodigo) {
@@ -7390,6 +7402,25 @@
       return null;
     }
 
+    function esArticuloInternoNoComercialPizarra(art, apCodesLowerSet = null) {
+      if (!art) return true;
+      if (art.solo_produccion_externa === true || art.propiedades_dinamicas?.obsoleto === true) return true;
+      if (Number(art.familia_id || art.propiedades_dinamicas?.familia_id || 0) === 42) return true;
+      if (art.ldn_canonica && art.ldn_canonica.esComercial === false) return true;
+      const skuLower = String(art.articulo_id || '').trim().toLowerCase();
+      if (apCodesLowerSet && apCodesLowerSet.has(skuLower)) return true;
+      const data = window.pizarraSimulacionMaster;
+      if (data && Array.isArray(data.recetas) && Array.isArray(data.recetaIngredientes)) {
+        const recIds = data.recetas
+          .filter(r => String(r.articulo_numero || '').trim().toLowerCase() === skuLower)
+          .map(r => r.id);
+        if (recIds.length > 0 && data.recetaIngredientes.some(ri => recIds.includes(ri.receta_id) && [109, 132, 134].includes(Number(ri.ingrediente_id)))) {
+          return true;
+        }
+      }
+      return false;
+    }
+
     function auditarEstadoSincronizacionMixLDN3(mixId) {
       const data = window.pizarraSimulacionMaster;
       const mId = Number(mixId);
@@ -7507,10 +7538,8 @@
         }
       });
       const fraccs = (data.articulosBunker || []).filter(a => {
-        if (a.solo_produccion_externa === true || a.propiedades_dinamicas?.obsoleto === true) return false;
-        if (Number(a.familia_id || a.propiedades_dinamicas?.familia_id || 0) === 42) return false;
+        if (esArticuloInternoNoComercialPizarra(a, apCodigosLower)) return false;
         const sku = String(a.articulo_id || '').trim().toLowerCase();
-        if (apCodigosLower.has(sku) || sku.startsWith('prod ap') || sku === 'mpb' || sku.startsWith('mpgdf') || sku.startsWith('mpgds')) return false;
         if (recArtIds.has(sku)) return true;
         if (a.pack_hijo_codigo && recArtIds.has(String(a.pack_hijo_codigo).trim().toLowerCase())) return true;
         return false;
@@ -7688,6 +7717,119 @@
     }
     window.auditarEstadoSincronizacionMixLDN3 = auditarEstadoSincronizacionMixLDN3;
 
+    async function consultarResumenCanalNodosPizarra(skusRaw = []) {
+      const skusUnicos = Array.from(new Set((skusRaw || []).map(s => String(s || '').trim()).filter(Boolean)));
+      const data = window.pizarraSimulacionMaster || {};
+      if (skusUnicos.length === 0) {
+        return { tieneNodos: false, skusNodos: [], catalogo: [], ofertas: [], ofertasCount: 0 };
+      }
+
+      const skusUpper = new Set(skusUnicos.map(s => s.toUpperCase()));
+      const listasNodosIds = new Set(
+        (data.listasPrecios || [])
+          .filter(l => String(l?.canal_comercial || '').toUpperCase() === 'NODOS' || Number(l.id) === 8)
+          .map(l => Number(l.id))
+      );
+      const skusLista8Local = new Set(
+        (data.articulosListas || [])
+          .filter(la => listasNodosIds.has(Number(la.lista_id)) && la.disponible !== false && skusUpper.has(String(la.articulo_numero || '').trim().toUpperCase()))
+          .map(la => String(la.articulo_numero || '').trim())
+      );
+
+      let catalogo = [];
+      let ofertas = [];
+      try {
+        const resp = await fetch('/api/produccion/costos-grafo/simular', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            disparador: { tipo: 'FULL_GRAPH' },
+            filtros: {
+              articulos_incluidos: skusUnicos,
+              incluir_canal_nodos: true,
+              ninguna_lista_b2b: true
+            }
+          })
+        });
+        if (resp.ok) {
+          const json = await resp.json();
+          catalogo = Array.isArray(json?.cambios?.catalogo_nodos) ? json.cambios.catalogo_nodos : [];
+          ofertas = Array.isArray(json?.cambios?.ofertas_nodos) ? json.cambios.ofertas_nodos : [];
+        }
+      } catch (e) {
+        console.warn('Aviso consultando impacto Canal Nodos:', e.message);
+      }
+
+      const skusNodosSet = new Set([
+        ...skusLista8Local,
+        ...catalogo.map(c => String(c.sku_nodo || '').trim()),
+        ...ofertas.map(o => String(o.sku_nodo || '').trim())
+      ].filter(Boolean));
+      const skusNodos = Array.from(skusNodosSet);
+
+      return {
+        tieneNodos: skusNodos.length > 0,
+        skusNodos,
+        catalogo,
+        ofertas,
+        ofertasCount: ofertas.length
+      };
+    }
+    window.consultarResumenCanalNodosPizarra = consultarResumenCanalNodosPizarra;
+
+    function renderBloqueOptInNodosPizarra(nodosInfo, checkboxId = 'chk-sincronizar-canal-nodos') {
+      if (!nodosInfo || !nodosInfo.tieneNodos) return '';
+      const catResumen = (nodosInfo.catalogo || []).map(c =>
+        `<span style="display:inline-block;margin-right:8px;"><strong>[${c.sku_nodo}]</strong> Base $${Number(c.precio_base_nodo_final_actual || 0).toLocaleString('es-AR')} ➔ <strong>$${Number(c.precio_base_nodo_final_nuevo || 0).toLocaleString('es-AR')}</strong></span>`
+      ).join('');
+      return `
+        <div style="margin-top:10px;padding:10px 12px;border-radius:8px;background:rgba(14,165,233,0.12);border:1px solid rgba(56,189,248,0.45);text-align:left;">
+          <div style="font-size:0.78rem;font-weight:800;color:#7dd3fc;margin-bottom:4px;">
+            🏘️ Canal Nodos alcanzado (${nodosInfo.skusNodos.length} SKU(s) · ${nodosInfo.ofertasCount || 0} oferta(s) en tiendas)
+          </div>
+          <div style="font-size:0.73rem;color:#cbd5e1;margin-bottom:6px;">
+            SKUs en Canal Nodos: <strong>${nodosInfo.skusNodos.join(', ')}</strong>
+            ${catResumen ? `<div style="margin-top:3px;">${catResumen}</div>` : ''}
+          </div>
+          <label style="display:flex;align-items:flex-start;gap:7px;cursor:pointer;font-size:0.76rem;color:#e0f2fe;font-weight:700;">
+            <input type="checkbox" id="${checkboxId}" style="margin-top:2px;accent-color:#0ea5e9;cursor:pointer;" />
+            <span>Sincronizar también Canal Nodos (Lista Base Nodos + catálogo y ofertas preservando margen del gestor y activando alerta de cambio de costo)</span>
+          </label>
+          <div style="font-size:0.70rem;color:#94a3b8;margin-top:4px;">
+            Si lo dejás destildado, solo se impactan las listas mayoristas B2B y Canal Nodos queda pendiente para revisión explícita.
+          </div>
+        </div>
+      `;
+    }
+    window.renderBloqueOptInNodosPizarra = renderBloqueOptInNodosPizarra;
+
+    function renderAvisoPostNodosPizarra(sincronizoNodos, nodosInfo, etiquetaFiltro = 'Canal Nodos pendiente') {
+      if (!nodosInfo || !nodosInfo.tieneNodos) return '';
+      if (sincronizoNodos) {
+        return `
+          <div style="margin-top:8px;padding:7px 10px;border-radius:6px;background:rgba(16,185,129,0.14);border:1px solid rgba(16,185,129,0.4);color:#6ee7b7;font-size:0.76rem;font-weight:700;">
+            🏘️ Canal Nodos sincronizado (${nodosInfo.skusNodos.join(', ')}): margen del gestor preservado y alerta de cambio de costo activada.
+          </div>
+        `;
+      }
+      const skusJson = JSON.stringify(nodosInfo.skusNodos || []).replace(/"/g, '&quot;');
+      const etiqSafe = String(etiquetaFiltro || 'Canal Nodos pendiente').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+      return `
+        <div style="margin-top:8px;padding:8px 10px;border-radius:6px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);color:#fde68a;font-size:0.76rem;">
+          <div style="font-weight:700;margin-bottom:5px;">
+            🏘️ Canal Nodos quedó pendiente (tiendas intactas): ${nodosInfo.skusNodos.join(', ')} (${nodosInfo.ofertasCount || 0} oferta(s) activas).
+          </div>
+          ${typeof window.abrirConsolaImpactoCascada === 'function' ? `
+            <button type="button" onclick="if(window.Swal)Swal.close(); window.abrirConsolaImpactoCascada({ skusEnfocados: ${skusJson}, etiquetaFiltro: '${etiqSafe}', tabInicial: 'catalogo_nodos' });"
+              style="padding:4px 10px;border-radius:6px;border:1px solid rgba(56,189,248,0.5);background:#0c4a6e;color:#e0f2fe;font-size:0.73rem;font-weight:700;cursor:pointer;">
+              🏘️ Revisar Nodos en Radar Enfocado
+            </button>
+          ` : ''}
+        </div>
+      `;
+    }
+    window.renderAvisoPostNodosPizarra = renderAvisoPostNodosPizarra;
+
     async function sincronizarTodosLosMixesDesactualizadosLDN3() {
       const data = window.pizarraSimulacionMaster;
       if (!data) return;
@@ -7713,6 +7855,8 @@
       }
 
       const totalPresentaciones = mixesDesactualizados.reduce((acc, item) => acc + item.aud.fraccsCount, 0);
+      const todosSkusMixes = mixesDesactualizados.flatMap(item => (item.aud.fraccsDetalle || []).map(f => f.sku));
+      const nodosInfoBatch = await consultarResumenCanalNodosPizarra(todosSkusMixes);
       const filasResumenHtml = mixesDesactualizados.map(({ ing, aud }) => `
         <tr>
           <td style="font-weight:700; color:#e9d5ff;">🧪 [#${ing.id}] ${ing.nombre}</td>
@@ -7730,7 +7874,7 @@
         title: `⚡ Impactar ${mixesDesactualizados.length} Circuito(s) de Mixes`,
         html: `
           <div style="text-align:left; font-size:0.80rem; color:#e2e8f0;">
-            <p style="margin:0 0 8px 0; color:#cbd5e1;">Se impactará atómicamente <strong>Mix ➔ AP ➔ Simple ➔ ${totalPresentaciones} Presentaciones/Packs ➔ Listas 1..8 y Nodos</strong> preservando márgenes y alícuotas de IVA reales:</p>
+            <p style="margin:0 0 8px 0; color:#cbd5e1;">Se impactará atómicamente <strong>Mix ➔ AP ➔ Simple ➔ ${totalPresentaciones} Presentaciones/Packs ➔ Listas Mayoristas B2B</strong> preservando márgenes y alícuotas de IVA reales:</p>
             <div style="max-height:280px; overflow-y:auto;">
               <table class="ldn3-audit-table">
                 <thead>
@@ -7744,6 +7888,7 @@
                 <tbody>${filasResumenHtml}</tbody>
               </table>
             </div>
+            ${renderBloqueOptInNodosPizarra(nodosInfoBatch, 'chk-nodos-mix-lote')}
           </div>
         `,
         width: '740px',
@@ -7753,10 +7898,14 @@
         confirmButtonColor: '#7c3aed',
         cancelButtonColor: '#4b5563',
         background: '#151e2e',
-        color: '#f3f4f6'
+        color: '#f3f4f6',
+        preConfirm: () => ({
+          sincronizarNodos: Boolean(document.getElementById('chk-nodos-mix-lote')?.checked)
+        })
       });
 
       if (!confirmGlobal.isConfirmed) return;
+      const sincronizarNodosBatch = Boolean(confirmGlobal.value?.sincronizarNodos);
 
       try {
         Swal.fire({
@@ -7767,11 +7916,15 @@
         });
 
         for (const item of mixesDesactualizados) {
-          await sincronizarCascadaCompletaMixLDN3(item.ing.id, { silencioso: true });
+          await sincronizarCascadaCompletaMixLDN3(item.ing.id, { silencioso: true, sincronizarNodos: sincronizarNodosBatch });
         }
 
         // Recargar estado fresco desde PostgreSQL para verificación real post-impacto
         await inicializarPizarra(true);
+        if (typeof window.refrescarRadarCostos === 'function') window.refrescarRadarCostos();
+        if (sincronizarNodosBatch && nodosInfoBatch.tieneNodos && typeof window.recargarModuloNodosBarriales === 'function') {
+          window.recargarModuloNodosBarriales().catch(() => {});
+        }
 
         let pendientesPostBD = 0;
         const freshData = window.pizarraSimulacionMaster;
@@ -7782,23 +7935,27 @@
             pendientesPostBD++;
           }
         });
+        const cierreLoteOk = pendientesPostBD === 0 || (!sincronizarNodosBatch && nodosInfoBatch.tieneNodos);
 
         Swal.fire({
-          icon: pendientesPostBD === 0 ? 'success' : 'warning',
-          title: pendientesPostBD === 0 ? '🎉 ¡Todos los Mixes Comerciales Cerrados!' : 'Impacto Completado con Pendientes Residuales',
+          icon: cierreLoteOk ? 'success' : 'warning',
+          title: cierreLoteOk ? '🎉 ¡Circuitos de Mixes Actualizados!' : 'Impacto Completado con Pendientes Residuales',
           html: `
             <div style="text-align:left; font-size:0.84rem;">
               <div style="margin-bottom:6px;">Se impactaron <strong>${mixesDesactualizados.length} circuito(s) completos de Mixes</strong> en PostgreSQL.</div>
               <div style="padding:8px 10px; border-radius:6px; background:${pendientesPostBD === 0 ? 'rgba(16,185,129,0.14)' : 'rgba(245,158,11,0.16)'}; border:1px solid ${pendientesPostBD === 0 ? 'rgba(16,185,129,0.4)' : 'rgba(245,158,11,0.45)'}; color:${pendientesPostBD === 0 ? '#6ee7b7' : '#fbbf24'}; font-weight:700;">
                 ${pendientesPostBD === 0
                   ? '✅ Verificación real contra PostgreSQL: 0 mixes ni presentaciones pendientes.'
-                  : `⚠️ Tras recargar desde PostgreSQL quedaron ${pendientesPostBD} mix(es) con diferencias pendientes.`
+                  : (!sincronizarNodosBatch && nodosInfoBatch.tieneNodos
+                    ? `✅ Listas mayoristas B2B actualizadas; ${pendientesPostBD} circuito(s) conservan Canal Nodos pendiente por decisión explícita.`
+                    : `⚠️ Tras recargar desde PostgreSQL quedaron ${pendientesPostBD} mix(es) con diferencias pendientes.`)
                 }
               </div>
+              ${renderAvisoPostNodosPizarra(sincronizarNodosBatch, nodosInfoBatch, 'Actualización en lote de Mixes LDN 3')}
             </div>
           `,
           showConfirmButton: true,
-          confirmButtonColor: pendientesPostBD === 0 ? '#10b981' : '#f59e0b',
+          confirmButtonColor: cierreLoteOk ? '#10b981' : '#f59e0b',
           background: '#151e2e',
           color: '#f3f4f6'
         });
@@ -9009,9 +9166,8 @@
           });
 
           articulosAMostrar = articulosBunker.filter(a => {
-            if (a.solo_produccion_externa === true) return false;
+            if (esArticuloInternoNoComercialPizarra(a, targetAPCodes)) return false;
             const skuLower = String(a.articulo_id || '').trim().toLowerCase();
-            if (targetAPCodes.has(skuLower) || skuLower.startsWith('prod ap') || skuLower === 'mpb' || skuLower.startsWith('mpgdf') || skuLower.startsWith('mpgds')) return false;
             if (targetRecArtIds.has(skuLower)) return true;
             if (a.pack_hijo_codigo && targetRecArtIds.has(String(a.pack_hijo_codigo).trim().toLowerCase())) return true;
             return false;
@@ -9078,9 +9234,8 @@
             });
 
             articulosAMostrar = articulosBunker.filter(a => {
-              if (a.solo_produccion_externa === true) return false;
+              if (esArticuloInternoNoComercialPizarra(a, targetAPCodes)) return false;
               const skuLower = String(a.articulo_id || '').trim().toLowerCase();
-              if (targetAPCodes.has(skuLower) || skuLower.startsWith('prod ap') || skuLower === 'mpb' || skuLower.startsWith('mpgdf') || skuLower.startsWith('mpgds')) return false;
               if (targetRecArtIds.has(skuLower)) return true;
               if (a.pack_hijo_codigo && targetRecArtIds.has(String(a.pack_hijo_codigo).trim().toLowerCase())) return true;
               return false;
@@ -9138,9 +9293,8 @@
               }
             });
             articulosAMostrar = articulosBunker.filter(a => {
-              if (a.solo_produccion_externa === true) return false;
+              if (esArticuloInternoNoComercialPizarra(a, allAPCodes)) return false;
               const skuLower = String(a.articulo_id || '').trim().toLowerCase();
-              if (allAPCodes.has(skuLower) || skuLower.startsWith('prod ap') || skuLower === 'mpb' || skuLower.startsWith('mpgdf') || skuLower.startsWith('mpgds')) return false;
               if (allMixRecSkus.has(skuLower)) return true;
               if (a.pack_hijo_codigo && allMixRecSkus.has(String(a.pack_hijo_codigo).trim().toLowerCase())) return true;
               return false;
@@ -9188,9 +9342,8 @@
             }
           });
           articulosAMostrar = articulosBunker.filter(a => {
-            if (a.solo_produccion_externa === true) return false;
+            if (esArticuloInternoNoComercialPizarra(a, allAPCodes)) return false;
             const skuLower = String(a.articulo_id || '').trim().toLowerCase();
-            if (allAPCodes.has(skuLower) || skuLower.startsWith('prod ap') || skuLower === 'mpb' || skuLower.startsWith('mpgdf') || skuLower.startsWith('mpgds')) return false;
             if (allMixRecSkus.has(skuLower)) return true;
             if (a.pack_hijo_codigo && allMixRecSkus.has(String(a.pack_hijo_codigo).trim().toLowerCase())) return true;
             return false;
@@ -10523,32 +10676,48 @@
       const data = window.pizarraSimulacionMaster;
       if (!data) return;
 
-      // Función de categorización relacional determinista
+      // Función de categorización relacional determinista (prioriza ldn_canonica del backend)
       function clasificarCambioArticulo(articuloNumero) {
         const art = data.articulosBunker.find(a => (a.articulo_id || '').trim().toLowerCase() === (articuloNumero || '').trim().toLowerCase());
         if (!art) return { linea: 2, key: 'linea2', label: 'LDN 2: Fracciones Directas', color: '#38bdf8', artNombre: articuloNumero, artKilos: 1 };
 
-        const code = (art.articulo_id || '').toLowerCase();
-        const desc = (art.descripcion_generada || art.descripcion || '').toLowerCase();
         const tieneReceta = art.tiene_receta !== undefined ? art.tiene_receta : comprobarSiTieneReceta(art.articulo_id);
         const esPackReal = (art.es_pack === true || (art.pack_unidades && parseInt(art.pack_unidades) > 1)) && art.pack_hijo_codigo && !tieneReceta;
         const skuEval = esPackReal ? art.pack_hijo_codigo.trim() : art.articulo_id.trim();
 
-        // 1. Unidad Productiva (LDN 4)
-        if (code.startsWith('prod up') || code.includes(' up ') || desc.includes('unidad productiva') || desc.includes('prod up')) {
+        const ldnCanon = Number(art.ldn_canonica?.ldn || 0);
+        if (ldnCanon === 1) {
+          return { linea: 1, key: 'linea1', label: 'LDN 1: Comercialización Directa (Bulto Cerrado)', color: '#10b981', art, artNombre: art.descripcion_generada || art.descripcion, artKilos: parseFloat(art.kilos_unidad) || 1, esPackReal };
+        }
+        if (ldnCanon === 3) {
+          return { linea: 3, key: 'linea3', label: 'LDN 3: Mixes y Fracciones de Mezcla', color: '#c084fc', art, artNombre: art.descripcion_generada || art.descripcion, artKilos: parseFloat(art.kilos_unidad) || 1, esPackReal };
+        }
+        if (ldnCanon >= 4 && ldnCanon <= 6) {
+          return { linea: 4, key: 'linea4', label: `LDN ${ldnCanon}: Unidades Productivas (UP)`, color: '#f59e0b', art, artNombre: art.descripcion_generada || art.descripcion, artKilos: parseFloat(art.kilos_unidad) || 1, esPackReal };
+        }
+        if (ldnCanon === 2) {
+          return { linea: 2, key: 'linea2', label: 'LDN 2: Fracciones Directas Mono-Ingrediente', color: '#38bdf8', art, artNombre: art.descripcion_generada || art.descripcion, artKilos: parseFloat(art.kilos_unidad) || 1, esPackReal };
+        }
+
+        // Fallback 100% relacional si un artículo aún no trae ldn_canonica
+        const skuEvalLower = skuEval.toLowerCase();
+        const upsRel = data.articulosProduccionExternaRelacion || [];
+        const esUpRel = Boolean(art.solo_produccion_externa) || upsRel.some(u =>
+          String(u.articulo_produccion_codigo || '').trim().toLowerCase() === skuEvalLower ||
+          String(u.articulo_kilo_codigo || '').trim().toLowerCase() === skuEvalLower
+        );
+        if (esUpRel) {
           return { linea: 4, key: 'linea4', label: 'LDN 4: Unidades Productivas (UP)', color: '#f59e0b', art, artNombre: art.descripcion_generada || art.descripcion, artKilos: parseFloat(art.kilos_unidad) || 1, esPackReal };
         }
 
-        // 2. Directo / Bulto Cerrado (LDN 1)
         if (!tieneReceta && !esPackReal) {
           return { linea: 1, key: 'linea1', label: 'LDN 1: Comercialización Directa (Bulto Cerrado)', color: '#10b981', art, artNombre: art.descripcion_generada || art.descripcion, artKilos: parseFloat(art.kilos_unidad) || 1, esPackReal };
         }
 
-        // 3. Evaluar recetas para distinguir Mix (LDN 3) vs Mono (LDN 2)
-        const recs = (data.recetas || []).filter(r => (r.articulo_numero || '').trim().toLowerCase() === skuEval.toLowerCase());
+        const recs = (data.recetas || []).filter(r => (r.articulo_numero || '').trim().toLowerCase() === skuEvalLower);
         if (Array.isArray(data.recetaArticulos)) {
           data.recetaArticulos.forEach(ra => {
-            if ((ra.articulo_numero || '').trim().toLowerCase() === skuEval.toLowerCase()) {
+            if ((ra.articulo_numero || '').trim().toLowerCase() === skuEvalLower) {
               const rObj = (data.recetas || []).find(r => r.id === ra.receta_id);
               if (rObj && !recs.some(r => r.id === rObj.id)) recs.push(rObj);
             }
@@ -10562,9 +10731,10 @@
           return ing && !ing.es_insumo && ing.unidad_medida !== 'Unidades';
         });
 
-        const tieneMix = ringsAlim.some(ri => composicionMixMap.has(ri.ingrediente_id));
+        const tieneMix = ringsAlim.some(ri => composicionMixMap.has(ri.ingrediente_id))
+          || ringsAlim.some(ri => typeof resolverMixPadreDeSimpleLDN3 === 'function' && Boolean(resolverMixPadreDeSimpleLDN3(ri.ingrediente_id)));
 
-        if (desc.includes('mix') || code.includes('mix') || code.startsWith('prod ap') || desc.includes('puente') || ringsAlim.length > 1 || tieneMix) {
+        if (ringsAlim.length > 1 || tieneMix || Number(art.familia_id || 0) === 42) {
           return { linea: 3, key: 'linea3', label: 'LDN 3: Mixes y Fracciones de Mezcla', color: '#c084fc', art, artNombre: art.descripcion_generada || art.descripcion, artKilos: parseFloat(art.kilos_unidad) || 1, esPackReal };
         }
 
@@ -12137,24 +12307,28 @@
       }
 
       const fraccs = esPreMezcla ? [] : (data.articulosBunker || []).filter(a => {
-        if (a.solo_produccion_externa === true || a.propiedades_dinamicas?.obsoleto === true) return false;
-        if (Number(a.familia_id || a.propiedades_dinamicas?.familia_id || 0) === 42) return false;
+        if (esArticuloInternoNoComercialPizarra(a, apCodigosLower)) return false;
         const sku = String(a.articulo_id || '').trim().toLowerCase();
-        if (apCodigosLower.has(sku) || sku.startsWith('prod ap') || sku === 'mpb' || sku.startsWith('mpgdf') || sku.startsWith('mpgds')) return false;
         if (recArtIds.has(sku)) return true;
         if (a.pack_hijo_codigo && recArtIds.has(String(a.pack_hijo_codigo).trim().toLowerCase())) return true;
         return false;
       });
 
+      let sincronizarNodos = Boolean(opciones && opciones.sincronizarNodos);
+      let nodosInfoMix = { tieneNodos: false, skusNodos: [], catalogo: [], ofertas: [], ofertasCount: 0 };
+
       if (!esSilencioso) {
         const auditActual = auditarEstadoSincronizacionMixLDN3(mixId);
+        nodosInfoMix = !esPreMezcla
+          ? await consultarResumenCanalNodosPizarra(fraccs.map(f => f.articulo_id))
+          : nodosInfoMix;
         const modalHtml = `
           <div style="text-align: left; font-size: 0.80rem; color: #e2e8f0;">
             <div style="padding: 8px 12px; background: rgba(168, 85, 247, 0.12); border: 1px solid rgba(168, 85, 247, 0.3); border-radius: 6px; margin-bottom: 10px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
               <div>
                 <span style="color: #c084fc; font-weight: 800;">⚡ ${esPreMezcla ? 'Sincronización Atómica de Pre-Mezcla' : 'Auditoría e Impacto Atómico [LDN 3]'}</span>
                 <div style="font-size: 0.72rem; color: #cbd5e1; margin-top: 2px;">
-                  <strong>[#${mixObj.id}] ${mixObj.nombre}</strong> · ${esPreMezcla ? 'Fórmula ➔ Bulto Depósito' : 'Mix ➔ AP ➔ Simple ➔ Presentaciones y Packs ➔ Listas 1..8 y Nodos'}
+                  <strong>[#${mixObj.id}] ${mixObj.nombre}</strong> · ${esPreMezcla ? 'Fórmula ➔ Bulto Depósito' : 'Mix ➔ AP ➔ Simple ➔ Presentaciones y Packs ➔ Listas Mayoristas B2B'}
                 </div>
               </div>
               <span style="background:${auditActual.estaAlDia ? 'rgba(16,185,129,0.2)' : 'rgba(245,158,11,0.22)'}; color:${auditActual.estaAlDia ? '#34d399' : '#fbbf24'}; border:1px solid ${auditActual.estaAlDia ? 'rgba(16,185,129,0.4)' : 'rgba(245,158,11,0.45)'}; padding:2px 8px; border-radius:12px; font-size:0.71rem; font-weight:700;">
@@ -12172,6 +12346,7 @@
                 </div>
                 ${renderTablaAuditoriaFraccionesLDN3(auditActual.fraccsDetalle, { compacto: false })}
               </div>
+              ${renderBloqueOptInNodosPizarra(nodosInfoMix, 'chk-nodos-mix-individual')}
             ` : ''}
           </div>
         `;
@@ -12186,10 +12361,14 @@
           confirmButtonColor: '#7c3aed',
           cancelButtonColor: '#4b5563',
           background: '#151e2e',
-          color: '#f3f4f6'
+          color: '#f3f4f6',
+          preConfirm: () => ({
+            sincronizarNodos: Boolean(document.getElementById('chk-nodos-mix-individual')?.checked)
+          })
         });
 
         if (!confirmRes.isConfirmed) return;
+        sincronizarNodos = Boolean(confirmRes.value?.sincronizarNodos);
       }
 
       try {
@@ -12297,7 +12476,9 @@
             const key = `${l.id}_${f.articulo_id}`;
             const laSim = listasArticulosSim[key];
             const laActual = (data.articulosListas || []).find(c => c.lista_id === l.id && String(c.articulo_numero || '').trim().toLowerCase() === String(f.articulo_id || '').trim().toLowerCase());
-            if (String(l?.canal_comercial || '').toUpperCase() === 'NODOS' && (!laActual || laActual.disponible === false)) return;
+            const esListaNodosF = String(l?.canal_comercial || '').toUpperCase() === 'NODOS';
+            if (esListaNodosF && (!laActual || laActual.disponible === false)) return;
+            if (esListaNodosF && !sincronizarNodos) return;
 
             const cascada = calcularCascadaArticuloLista(f.articulo_id, l.id);
             if (!cascada) return;
@@ -12349,7 +12530,7 @@
           const resFracc = await fetch('/api/produccion/simulacion/aplicar-precios', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ actualizaciones: updatesFraccs })
+            body: JSON.stringify({ actualizaciones: updatesFraccs, sincronizar_nodos: sincronizarNodos })
           });
           if (!resFracc.ok) {
             const err = await resFracc.json().catch(() => ({}));
@@ -12360,13 +12541,22 @@
         if (!esSilencioso) {
           // Verificación real post-impacto recargando el estado fresco desde PostgreSQL
           await inicializarPizarra(true);
+          if (typeof window.refrescarRadarCostos === 'function') window.refrescarRadarCostos();
+          if (sincronizarNodos && nodosInfoMix.tieneNodos && typeof window.recargarModuloNodosBarriales === 'function') {
+            window.recargarModuloNodosBarriales().catch(() => {});
+          }
           const postAudit = auditarEstadoSincronizacionMixLDN3(mixId);
-          const cierreOk = postAudit.estaAlDia;
+          const cierreSoloB2B = !sincronizarNodos && nodosInfoMix.tieneNodos
+            && !postAudit.mixPendiente
+            && !(postAudit.aps || []).some(a => a.apPendiente)
+            && !(postAudit.simples || []).some(s => s.simplePendiente)
+            && (postAudit.fraccsDetalle || []).every(f => Math.abs(f.diffCosto) <= TOLERANCIA_REDONDEO_LDN4 && Math.abs(f.diffL1) <= TOLERANCIA_REDONDEO_LDN4);
+          const cierreOk = postAudit.estaAlDia || cierreSoloB2B;
 
           Swal.fire({
             icon: cierreOk ? 'success' : 'warning',
             title: cierreOk
-              ? (esPreMezcla ? '✅ Pre-Mezcla Cerrada en BD' : '🎉 ¡Circuito Completo Cerrado en BD!')
+              ? (esPreMezcla ? '✅ Pre-Mezcla Cerrada en BD' : (postAudit.estaAlDia ? '🎉 ¡Circuito Completo Cerrado en BD!' : '✅ Circuito B2B Cerrado en BD'))
               : 'Impacto Guardado con Diferencias Residuales',
             html: `
               <div style="font-size: 0.82rem; text-align: left; color: #e2e8f0;">
@@ -12375,11 +12565,14 @@
                 ${!esPreMezcla ? `<div style="margin-bottom:4px;">✅ <strong>${simples.length} Ingrediente(s) Simple(s):</strong> fijados con costo neto</div>` : ''}
                 ${!esPreMezcla ? `<div style="margin-bottom:8px;">✅ <strong>${fraccs.length} Presentaciones y Packs:</strong> actualizados en ${updatesFraccs.length} registros de listas</div>` : ''}
                 <div style="padding:8px 10px; border-radius:6px; background:${cierreOk ? 'rgba(16,185,129,0.14)' : 'rgba(245,158,11,0.16)'}; border:1px solid ${cierreOk ? 'rgba(16,185,129,0.4)' : 'rgba(245,158,11,0.45)'}; color:${cierreOk ? '#6ee7b7' : '#fbbf24'}; font-weight:700;">
-                  ${cierreOk
+                  ${postAudit.estaAlDia
                     ? `✅ Verificado contra PostgreSQL: 0 diferencias pendientes (${postAudit.fraccsCount} presentaciones al día).`
-                    : `⚠️ Verificación post-BD detectó ${postAudit.totalCambios} pendiente(s): ${postAudit.resumenDetalle}.`
+                    : (cierreSoloB2B
+                      ? `✅ Verificado contra PostgreSQL: B2B al día (Canal Nodos pendiente por decisión explícita).`
+                      : `⚠️ Verificación post-BD detectó ${postAudit.totalCambios} pendiente(s): ${postAudit.resumenDetalle}.`)
                   }
                 </div>
+                ${renderAvisoPostNodosPizarra(sincronizarNodos, nodosInfoMix, `Circuito Mix #${mixId} — ${mixObj.nombre}`)}
               </div>
             `,
             confirmButtonText: 'Continuar',
@@ -12463,9 +12656,8 @@
         });
 
         return articulosBunker.filter(a => {
-          if (a.solo_produccion_externa === true) return false;
+          if (esArticuloInternoNoComercialPizarra(a, targetAPCodes)) return false;
           const skuLower = String(a.articulo_id || '').trim().toLowerCase();
-          if (targetAPCodes.has(skuLower) || skuLower.startsWith('prod ap') || skuLower === 'mpb' || skuLower.startsWith('mpgdf') || skuLower.startsWith('mpgds')) return false;
           if (targetRecArtIds.has(skuLower)) return true;
           if (a.pack_hijo_codigo && targetRecArtIds.has(String(a.pack_hijo_codigo).trim().toLowerCase())) return true;
           return false;
@@ -12510,9 +12702,8 @@
           });
 
           return articulosBunker.filter(a => {
-            if (a.solo_produccion_externa === true) return false;
+            if (esArticuloInternoNoComercialPizarra(a, targetAPCodes)) return false;
             const skuLower = String(a.articulo_id || '').trim().toLowerCase();
-            if (targetAPCodes.has(skuLower) || skuLower.startsWith('prod ap') || skuLower === 'mpb' || skuLower.startsWith('mpgdf') || skuLower.startsWith('mpgds')) return false;
             if (targetRecArtIds.has(skuLower)) return true;
             if (a.pack_hijo_codigo && targetRecArtIds.has(String(a.pack_hijo_codigo).trim().toLowerCase())) return true;
             return false;
@@ -14063,8 +14254,8 @@
   <script src="/api/produccion/nodos/comunicaciones-modal.js?v=1.2.0_etapa4"></script>
   <script src="/js/components/combosCotizadorPizarra.js?v=1.1.0_etapa4"></script>
   <script src="/js/components/nodosCotizadorPizarra.js?v=20261128_busqueda_ingredientes_pizarra"></script>
-  <script src="/js/components/consolaImpactoCascada.js?v=20261128_busqueda_ingredientes_pizarra"></script>
-  <script src="/js/components/modalSustitucionIngrediente.js?v=20261128_busqueda_ingredientes_pizarra"></script>
+  <script src="/js/components/consolaImpactoCascada.js?v=20261129_radar_busqueda_quirurgica"></script>
+  <script src="/js/components/modalSustitucionIngrediente.js?v=20261129_radar_busqueda_quirurgica"></script>
 </body>
 
 </html>

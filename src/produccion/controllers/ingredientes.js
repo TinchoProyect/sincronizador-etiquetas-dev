@@ -248,6 +248,7 @@ async function obtenerIngredientes() {
                     ) AND i.padre_id IS NULL THEN true ELSE false END
                 ) as es_mix,
                 i.es_insumo,
+                i.rol_ingrediente,
                 -- ✅ ARTÍCULOS VINCULADOS EN EL BÚNKER (Métrica neta de adquisición por kg)
                 COALESCE(
                     (
@@ -408,6 +409,7 @@ async function obtenerIngrediente(id) {
                 s.nombre as sector_nombre,
                 s.descripcion as sector_descripcion,
                 i.es_insumo,
+                i.rol_ingrediente,
                 i.articulo_vinculado_numero,
                 (
                     SELECT ${costoNetoKiloSQL}

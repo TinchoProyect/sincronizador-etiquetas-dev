@@ -6385,13 +6385,16 @@ router.post('/ldn4/fuente-abastecimiento/:apCodigo', async (req, res) => {
  */
 router.post('/simulacion/aplicar-precios', async (req, res) => {
     const actualizaciones = Array.isArray(req.body) ? req.body : (req.body && req.body.actualizaciones);
+    const sincronizarNodos = (!Array.isArray(req.body) && req.body && req.body.sincronizar_nodos !== undefined)
+        ? Boolean(req.body.sincronizar_nodos)
+        : true;
 
     if (!actualizaciones || !Array.isArray(actualizaciones)) {
         return res.status(400).json({ error: 'Se requiere un array de actualizaciones de precios en el cuerpo de la petición (bajo "actualizaciones" o directo).' });
     }
 
     if (actualizaciones.length === 0) {
-        return res.json({ success: true, count: 0 });
+        return res.json({ success: true, count: 0, nodos_sincronizados: [], nodos_omitidos: [] });
     }
 
     const client = await pool.connect();
@@ -6420,6 +6423,7 @@ router.post('/simulacion/aplicar-precios', async (req, res) => {
         );
         const listasNodosSet = new Set(listasNodosRes.rows.map(r => Number(r.id)));
         const articulosNodosActualizados = new Set();
+        const articulosNodosOmitidos = new Set();
         const articulosCostoBaseFijadoLista1 = new Set();
 
         const cambiosHistorial = [];
@@ -6449,9 +6453,13 @@ router.post('/simulacion/aplicar-precios', async (req, res) => {
 
             const esListaNodos = listasNodosSet.has(Number(lista_id));
             // Regla Variante 2: En listas con canal_comercial = 'NODOS', actualizar solo si el artículo ya existe con disponible = true;
-            // omitir/bloquear cualquier artículo mayorista que no esté habilitado en el canal Nodos.
+            // y si sincronizar_nodos === false, omitir expresamente para no pisar tiendas en silencio.
             if (esListaNodos) {
                 if (resExist.rows.length === 0 || resExist.rows[0].disponible === false) {
+                    continue;
+                }
+                if (!sincronizarNodos) {
+                    articulosNodosOmitidos.add(String(articulo_numero));
                     continue;
                 }
                 articulosNodosActualizados.add(String(articulo_numero));
@@ -6548,7 +6556,12 @@ router.post('/simulacion/aplicar-precios', async (req, res) => {
             console.warn('[PIZARRA->COMBOS] Aviso recalculando combos en cascada:', comboSyncErr.message);
         }
 
-        res.json({ success: true, count: cambiosHistorial.length });
+        res.json({
+            success: true,
+            count: cambiosHistorial.length,
+            nodos_sincronizados: Array.from(articulosNodosActualizados),
+            nodos_omitidos: Array.from(articulosNodosOmitidos)
+        });
     } catch (error) {
         await client.query('ROLLBACK');
         console.error('❌ Error en transacción POST /simulacion/aplicar-precios:', error);

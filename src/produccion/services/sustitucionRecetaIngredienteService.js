@@ -1024,6 +1024,30 @@ async function aplicarSustitucion(db = defaultPool, payload = {}, opts = {}) {
                 .map(a => a.articulo_id)
         )];
 
+        const ldnsSet = new Set();
+        for (const m of detalleLog.mixes) {
+            ldnsSet.add(3);
+        }
+        for (const r of detalleLog.recetas_bunker) {
+            const cls = clasificarArticuloLdn(snapDespues.indiceLdn, r.articulo_numero);
+            if (cls && Number(cls.ldn) > 0) ldnsSet.add(Number(cls.ldn));
+        }
+        for (const u of detalleLog.ups_jsonb) {
+            const upMeta = (snapDespues.upList || []).find(x => Number(x.id) === Number(u.up_relacion_id));
+            if (upMeta && Number(upMeta.linea_negocio) > 0) ldnsSet.add(Number(upMeta.linea_negocio));
+        }
+        if (detalleLog.nodos_catalogo.length > 0 || detalleLog.nodos_propuestas.length > 0) {
+            ldnsSet.add(7);
+        }
+        const prioridadLdn = [3, 4, 5, 6, 2, 7];
+        const ldnPrincipal = prioridadLdn.find(n => ldnsSet.has(n)) || null;
+        const catNodosImpact = simPost.cambios?.catalogo_nodos || [];
+        const ofeNodosImpact = simPost.cambios?.ofertas_nodos || [];
+        const skusNodosImpact = [...new Set([
+            ...catNodosImpact.map(c => c.sku_nodo),
+            ...ofeNodosImpact.map(o => o.sku_nodo)
+        ].filter(Boolean))];
+
         return {
             ok: true,
             log_id: logId,
@@ -1037,6 +1061,17 @@ async function aplicarSustitucion(db = defaultPool, payload = {}, opts = {}) {
                 aps_internos: apsInternosActualizados
             },
             skus_comerciales_afectados: skusComercialesAfectados,
+            circuitos_pizarra: {
+                ldn_principal: ldnPrincipal,
+                ldns_afectadas: Array.from(ldnsSet).sort((a, b) => a - b),
+                mix_ids: detalleLog.mixes.map(m => Number(m.mix_id)),
+                mixes: detalleLog.mixes.map(m => ({ mix_id: Number(m.mix_id), mix_nombre: m.mix_nombre })),
+                nodos_impactados: {
+                    base_count: catNodosImpact.length,
+                    ofertas_count: ofeNodosImpact.length,
+                    skus: skusNodosImpact
+                }
+            },
             resumen_cascada: simPost.resumen
         };
     } catch (err) {

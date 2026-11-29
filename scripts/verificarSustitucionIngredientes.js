@@ -49,6 +49,9 @@ async function main() {
 
     const hitsPasaRu2 = ings.filter(i => cumpleBusquedaIngredienteLamda(i, 'pasa ru 2')).map(i => Number(i.id));
     assert(hitsPasaRu2.includes(59), `'pasa ru 2' debe encontrar #59 Pasa Rubia 2 (obtuvo: ${hitsPasaRu2.join(', ')})`);
+    for (const noMatchId of [35, 51, 30, 149]) {
+        assert(!hitsPasaRu2.includes(noMatchId), `'pasa ru 2' NO debe incluir #${noMatchId} (obtuvo: ${hitsPasaRu2.join(', ')})`);
+    }
 
     const hitsPasaRubia = ings.filter(i => cumpleBusquedaIngredienteLamda(i, 'pasa rubia')).map(i => Number(i.id));
     assert(hitsPasaRubia.includes(35) && hitsPasaRubia.includes(59), `'pasa rubia' debe encontrar #35 y #59`);

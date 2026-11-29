@@ -328,7 +328,7 @@ async function main() {
     for (const relPath of htmlChecks) {
         const html = fs.readFileSync(path.join(rootDir, relPath), 'utf8');
         assert(html.includes('/shared/busqueda-articulo-helper.js'), `${relPath} debe cargar /shared/busqueda-articulo-helper.js`);
-        assert(/\?v=20261128_[a-z0-9_]+/i.test(html), `${relPath} debe usar el cache-buster ?v=20261128_*`);
+        assert(/\?v=2026\d{4}_[a-z0-9_]+/i.test(html), `${relPath} debe usar el cache-buster ?v=2026YYYY_*`);
         if (relPath.endsWith('pizarra-simulacion.html')) {
             assert(!/window\.obtenerTextoBusquedaArticulo\s*=[^=]/.test(html),
                 'pizarra-simulacion.html no debe redefinir window.obtenerTextoBusquedaArticulo');

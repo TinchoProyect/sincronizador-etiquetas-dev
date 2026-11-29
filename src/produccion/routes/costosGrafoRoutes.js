@@ -30,6 +30,7 @@ function normalizarPayloadCascada(body = {}) {
         listas_seleccionadas: Array.isArray(filtrosSrc.listas_seleccionadas) ? filtrosSrc.listas_seleccionadas : undefined,
         ninguna_lista_b2b: Boolean(filtrosSrc.ninguna_lista_b2b),
         articulos_excluidos: Array.isArray(filtrosSrc.articulos_excluidos) ? filtrosSrc.articulos_excluidos : undefined,
+        articulos_incluidos: Array.isArray(filtrosSrc.articulos_incluidos) ? filtrosSrc.articulos_incluidos : undefined,
         min_diff_precio: filtrosSrc.min_diff_precio !== undefined && filtrosSrc.min_diff_precio !== null
             ? Number(filtrosSrc.min_diff_precio)
             : undefined,

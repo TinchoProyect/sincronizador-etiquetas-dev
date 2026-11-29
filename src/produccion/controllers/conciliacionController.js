@@ -696,8 +696,10 @@ class ConciliacionController {
                 articulos_target_ids,
                 nuevo_costo_patron,
                 ap_codigo,
-                nuevo_costo_base_ap
+                nuevo_costo_base_ap,
+                sincronizar_nodos
             } = req.body;
+            const sincronizarNodos = sincronizar_nodos !== undefined ? Boolean(sincronizar_nodos) : true;
 
             if (!ingrediente_id) {
                 return res.status(400).json({ success: false, message: 'Parámetro ingrediente_id requerido.' });
@@ -723,6 +725,7 @@ class ConciliacionController {
             let costoKiloIngrediente = parseFloat(ing.costo_patron) || 0;
             let huboCambioIngredienteOAp = false;
             const articulosActualizados = [];
+            const articulosNodosOmitidos = new Set();
             const listasActualizadas = [];
             const omitidos = [];
             const advertencias = [];
@@ -1136,6 +1139,10 @@ class ConciliacionController {
                         continue;
                     }
                     if (esCanalNodos) {
+                        if (!sincronizarNodos) {
+                            articulosNodosOmitidos.add(String(sku));
+                            continue;
+                        }
                         articulosNodosActualizados.add(String(sku));
                     }
 
@@ -1271,6 +1278,8 @@ class ConciliacionController {
                 articulosAfectadosCount: totalActualizados,
                 articulosActualizados,
                 listasActualizadas,
+                nodos_sincronizados: Array.from(articulosNodosActualizados),
+                nodos_omitidos: Array.from(articulosNodosOmitidos),
                 omitidos,
                 advertencias
             });

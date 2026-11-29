@@ -3558,9 +3558,22 @@ window.propagarIngredienteAFraccionesMono = async function(ingredienteId) {
         </div>
     `;
 
+    const nodosInfoMono = (typeof window.consultarResumenCanalNodosPizarra === 'function')
+        ? await window.consultarResumenCanalNodosPizarra(rowsData.map(r => r.sku))
+        : { tieneNodos: false, skusNodos: [], catalogo: [], ofertas: [], ofertasCount: 0 };
+    window._pizarraOptInNodosMono = false;
+    const bloqueNodosHtml = (nodosInfoMono.tieneNodos && typeof window.renderBloqueOptInNodosPizarra === 'function')
+        ? window.renderBloqueOptInNodosPizarra(nodosInfoMono, 'chk-nodos-mono-prop').replace('<input type="checkbox"', '<input type="checkbox" onchange="window._pizarraOptInNodosMono = this.checked"')
+        : '';
+
+    const modalHtmlFinal = `
+        ${modalHtml}
+        ${bloqueNodosHtml}
+    `;
+
     const confirmResult = await Swal.fire({
         title: todosAlDia ? `Auditoría: Fracciones al Día` : `⚡ Auditoría y Propagación (${pendientes > 0 ? pendientes : rowsData.length} a sincronizar)`,
-        html: modalHtml,
+        html: modalHtmlFinal,
         width: '960px',
         background: '#151e2e',
         color: '#f3f4f6',
@@ -3581,6 +3594,7 @@ window.propagarIngredienteAFraccionesMono = async function(ingredienteId) {
     } else {
         if (!confirmResult.isConfirmed) return;
     }
+    const sincronizarNodosMono = Boolean(window._pizarraOptInNodosMono);
 
     const checkedInputs = document.querySelectorAll('.audit-check-sku:checked');
     const selectedSkus = Array.from(checkedInputs).map(i => i.getAttribute('data-sku'));
@@ -3639,7 +3653,8 @@ window.propagarIngredienteAFraccionesMono = async function(ingredienteId) {
                 articulos_target_ids: selectedSkus,
                 nuevo_costo_patron: costoAPropagar,
                 ap_codigo: ctxIng.esTostaderoLDN4 ? ctxIng.apCodigo : undefined,
-                nuevo_costo_base_ap: ctxIng.esTostaderoLDN4 ? ctxIng.costoBaseApSim : undefined
+                nuevo_costo_base_ap: ctxIng.esTostaderoLDN4 ? ctxIng.costoBaseApSim : undefined,
+                sincronizar_nodos: sincronizarNodosMono
             })
         });
 
@@ -3675,15 +3690,23 @@ window.propagarIngredienteAFraccionesMono = async function(ingredienteId) {
                 window.renderizarArticulosBunkerLDN1();
             }
         }
+        if (typeof window.refrescarRadarCostos === 'function') window.refrescarRadarCostos();
+        if (sincronizarNodosMono && nodosInfoMono.tieneNodos && typeof window.recargarModuloNodosBarriales === 'function') {
+            window.recargarModuloNodosBarriales().catch(() => {});
+        }
 
         const estadoPost = window.auditarEstadoFraccionesMono(ingredienteId);
         const omitidosList = Array.isArray(resData.omitidos) ? resData.omitidos : [];
         const advList = Array.isArray(resData.advertencias) ? resData.advertencias : [];
-        const hayObs = omitidosList.length > 0 || advList.length > 0 || estadoPost.pendientes > 0;
+        const hayObs = omitidosList.length > 0 || advList.length > 0 || estadoPost.pendientes > 0 || (nodosInfoMono.tieneNodos && !sincronizarNodosMono);
 
         const verifHtml = estadoPost.pendientes === 0
             ? `<div style="margin-top:8px; padding:6px 10px; background:rgba(16,185,129,0.14); border:1px solid rgba(16,185,129,0.4); border-radius:5px; font-size:0.76rem; color:#6ee7b7;">✅ <strong>Verificado contra PostgreSQL:</strong> 0 pendientes (${estadoPost.total}/${estadoPost.total} fracciones al día).</div>`
             : `<div style="margin-top:8px; padding:6px 10px; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.4); border-radius:5px; font-size:0.76rem; color:#fcd34d;">🟡 <strong>Quedan ${estadoPost.pendientes} pendiente(s)</strong> (ej. artículos destildados o con revisión requerida).</div>`;
+
+        const nodosPostHtml = (nodosInfoMono.tieneNodos && typeof window.renderAvisoPostNodosPizarra === 'function')
+            ? window.renderAvisoPostNodosPizarra(sincronizarNodosMono, nodosInfoMono, `Propagación [#${ing.id}] ${ing.nombre}`)
+            : '';
 
         const omitidosHtml = omitidosList.length > 0
             ? `<div style="margin-top:8px; padding:6px 10px; background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.4); border-radius:5px; font-size:0.74rem; color:#fca5a5; text-align:left;"><strong>⚠️ SKUs omitidos por el motor (${omitidosList.length}):</strong><br>${omitidosList.map(o => `• <strong>[${o.sku}]</strong> ${o.motivo}`).join('<br>')}</div>`
@@ -3698,7 +3721,7 @@ window.propagarIngredienteAFraccionesMono = async function(ingredienteId) {
         Swal.fire({
             icon: omitidosList.length > 0 ? 'warning' : 'success',
             title: omitidosList.length > 0 ? 'Propagación con SKUs Omitidos' : 'Propagación Completada',
-            html: `<div style="font-size:0.82rem; color:#e2e8f0; text-align:left;"><div>${resData.message}</div>${verifHtml}${omitidosHtml}${advHtml}</div>`,
+            html: `<div style="font-size:0.82rem; color:#e2e8f0; text-align:left;"><div>${resData.message}</div>${verifHtml}${nodosPostHtml}${omitidosHtml}${advHtml}</div>`,
             timer: hayObs ? undefined : 2600,
             showConfirmButton: hayObs,
             confirmButtonColor: '#10b981',

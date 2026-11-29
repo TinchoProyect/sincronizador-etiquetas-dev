@@ -1,8 +1,8 @@
 const { supabaseFetch } = require('../../produccion/utils/supabaseHelper');
 const {
     construirSqlLateralLexicoBunker,
-    sqlSinTildes,
-    normalizarTokenSql
+    construirClausulasSqlBusquedaLamda,
+    sqlSinTildes
 } = require('../../shared/busquedaArticuloHelper');
 const {
     cargarIndiceClasificacionLdn,
@@ -2455,25 +2455,28 @@ class BunkerService {
                 params.push(searchTerm);
                 pIndex++;
             } else {
-                // Búsqueda multipalabra aditiva sobre corpus completo del Diccionario (sin tildes ni claves JSON)
-                const words = normalizarTokenSql(searchTerm).split(/\s+/).filter(Boolean);
-                if (words.length > 0) {
-                    const exprBusqueda = sqlSinTildes(`(
-                        COALESCE(b.descripcion_generada, '') || ' ' ||
-                        COALESCE(b.descripcion, '') || ' ' ||
-                        COALESCE(b.articulo_id, '') || ' ' ||
-                        COALESCE(a.codigo_barras, '') || ' ' ||
-                        COALESCE(f.nombre, '') || ' ' ||
-                        COALESCE(f.abreviatura, '') || ' ' ||
-                        COALESCE(b.rubro, '') || ' ' ||
-                        COALESCE(b.sub_rubro, '') || ' ' ||
-                        COALESCE(lex_pos.texto_diccionario, '')
-                    )`);
-                    words.forEach(word => {
-                        query += ` AND ${exprBusqueda} LIKE $${pIndex}`;
-                        params.push(`%${word}%`);
-                        pIndex++;
-                    });
+                // Búsqueda multipalabra aditiva sobre corpus completo del Diccionario (códigos de barras segregados >= 3 chars)
+                const exprBusqueda = sqlSinTildes(`(
+                    COALESCE(b.descripcion_generada, '') || ' ' ||
+                    COALESCE(b.descripcion, '') || ' ' ||
+                    COALESCE(b.articulo_id, '') || ' ' ||
+                    COALESCE(f.nombre, '') || ' ' ||
+                    COALESCE(f.abreviatura, '') || ' ' ||
+                    COALESCE(b.rubro, '') || ' ' ||
+                    COALESCE(b.sub_rubro, '') || ' ' ||
+                    COALESCE(lex_pos.texto_diccionario, '')
+                )`);
+                const exprCodigoBarras = sqlSinTildes(`COALESCE(a.codigo_barras, '')`);
+                const sqlBusq = construirClausulasSqlBusquedaLamda({
+                    queryRaw: searchTerm,
+                    exprTexto: exprBusqueda,
+                    exprCodigosLargos: exprCodigoBarras,
+                    params,
+                    startIndex: pIndex - 1
+                });
+                pIndex = sqlBusq.nextIndex + 1;
+                for (const cl of sqlBusq.clauses) {
+                    query += ` AND ${cl}`;
                 }
             }
         }

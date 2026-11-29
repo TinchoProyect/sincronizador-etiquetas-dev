@@ -3,8 +3,8 @@ const { normalizarStockComercial, esSkuPremezclaInterna } = require('../../share
 const { construirCteReservasUnificadas } = require('../../produccion/utils/reservasStockSqlHelper');
 const {
     construirSqlLateralLexicoBunker,
-    sqlSinTildes,
-    normalizarTokenSql
+    construirClausulasSqlBusquedaLamda,
+    sqlSinTildes
 } = require('../../shared/busquedaArticuloHelper');
 
 let _jerarquiaB2BCache = { map: null, expiresAt: 0 };
@@ -1306,24 +1306,18 @@ const obtenerSugerenciasArticulos = async (req, res) => {
             lista === 4 ? 'pa.consumidor_final' :
             lista === 5 ? 'pa.lista_5' : 'pa.precio_neg';
 
-        // Tokenización (múltiples palabras normalizadas sin tildes)
-        const tokens = (!isAllRequested && qRaw) ? normalizarTokenSql(qRaw)
-            .split(/\s+/)
-            .map(t => t.replace(/#/g, '').trim())
-            .filter(Boolean) : [];
-
         // Si parece código de barras (solo dígitos 8–14), lo priorizamos como igualdad exacta
         const isBarcode = /^\d{8,14}$/.test(qRaw);
 
         // Armado dinámico del WHERE con placeholders sobre corpus limpio del Diccionario
-        // (incluye atributos completos + silenciosos: true + abreviaturas + familia, sin claves JSON ni tildes)
+        // (separa códigos de barras largos para exigir >=3 chars en coincidencias por código)
         const expresionCorpusUnificada = usarBunker
             ? sqlSinTildes(`(
                 COALESCE(ba.descripcion_generada, '') || ' ' ||
                 COALESCE(ba.descripcion, '') || ' ' ||
                 COALESCE(src1.descripcion, src2.descripcion, '') || ' ' ||
                 COALESCE(bla.articulo_numero, '') || ' ' ||
-                COALESCE(src1.codigo_barras, src2.codigo_barras, ba.articulo_id, bla.articulo_numero) || ' ' ||
+                COALESCE(ba.articulo_id, '') || ' ' ||
                 COALESCE(bf.nombre, '') || ' ' ||
                 COALESCE(bf.abreviatura, '') || ' ' ||
                 COALESCE(ba.rubro, '') || ' ' ||
@@ -1333,13 +1327,15 @@ const obtenerSugerenciasArticulos = async (req, res) => {
             : sqlSinTildes(`(
                 COALESCE(src.descripcion, '') || ' ' ||
                 COALESCE(src.articulo_numero, '') || ' ' ||
-                COALESCE(src.codigo_barras, '') || ' ' ||
                 COALESCE(bf.nombre, '') || ' ' ||
                 COALESCE(bf.abreviatura, '') || ' ' ||
                 COALESCE(ba.rubro, '') || ' ' ||
                 COALESCE(ba.sub_rubro, '') || ' ' ||
                 COALESCE(lex_pos.texto_diccionario, '')
               )`);
+        const exprCodigoBarras = usarBunker
+            ? sqlSinTildes(`COALESCE(src1.codigo_barras, src2.codigo_barras, '')`)
+            : sqlSinTildes(`COALESCE(src.codigo_barras, '')`);
 
         const whereParts = [];
         const params = [];
@@ -1354,17 +1350,21 @@ const obtenerSugerenciasArticulos = async (req, res) => {
             params.push(qRaw);
         }
 
-        if (tokens.length) {
-            const andGroup = tokens.map(t => {
-                p += 1;
-                const ph = `$${p}`;
-                params.push(`%${t}%`);
-                return `${expresionCorpusUnificada} LIKE ${ph}`;
+        if (!isAllRequested && qRaw) {
+            const sqlBusq = construirClausulasSqlBusquedaLamda({
+                queryRaw: qRaw,
+                exprTexto: expresionCorpusUnificada,
+                exprCodigosLargos: exprCodigoBarras,
+                params,
+                startIndex: p
             });
-            if (isBarcode) {
-                whereParts.push(`(${andGroup.join(' AND ')})`);
-            } else {
-                whereParts.push(...andGroup);
+            p = sqlBusq.nextIndex;
+            if (sqlBusq.clauses.length > 0) {
+                if (isBarcode) {
+                    whereParts.push(`(${sqlBusq.clauses.join(' AND ')})`);
+                } else {
+                    whereParts.push(...sqlBusq.clauses);
+                }
             }
         }
 

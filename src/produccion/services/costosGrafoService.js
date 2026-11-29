@@ -1010,6 +1010,13 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             .map(normSku)
             .filter(Boolean)
     );
+    const articulosIncluidosRaw = Array.isArray(opts.articulos_incluidos)
+        ? opts.articulos_incluidos
+        : (Array.isArray(disparador.articulos_incluidos) ? disparador.articulos_incluidos : null);
+    const articulosIncluidosSet = articulosIncluidosRaw !== null
+        ? new Set(articulosIncluidosRaw.map(normSku).filter(Boolean))
+        : null;
+    const skuPermitidoPorWhitelist = (skuK) => !articulosIncluidosSet || articulosIncluidosSet.has(normSku(skuK));
     const minDiffPrecio = Number.isFinite(Number(opts.min_diff_precio ?? disparador.min_diff_precio))
         && Number(opts.min_diff_precio ?? disparador.min_diff_precio) > 0
         ? Number(opts.min_diff_precio ?? disparador.min_diff_precio)
@@ -1457,8 +1464,13 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             const descOficialArt = obtenerNombreOficialArt(la.articulo_numero);
 
             const filaBloqueada = bloqueadosCostoCero.has(skuKey);
+            const esDerivadoRecetaOPack = ldnSku !== 'LDN_1' && (
+                snapshot.recetaBySku.has(skuKey)
+                || Boolean(art.es_pack && art.pack_hijo_codigo)
+                || Boolean(art.es_combo)
+            );
             let overrideBaseKg = null;
-            if (!subgrafo.full && cambioBaseArt && la.costo_base_sobrescrito !== null) {
+            if ((!subgrafo.full || esDerivadoRecetaOPack) && cambioBaseArt && la.costo_base_sobrescrito !== null) {
                 overrideBaseKg = baseKiloSobNew;
             }
 
@@ -1495,6 +1507,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
 
             if (!ldnPermitida) continue;
             if (articulosExcluidosSet.has(skuKey)) continue;
+            if (!skuPermitidoPorWhitelist(skuKey)) continue;
             if (esListaCanalNodos) {
                 if (!incluirCanalNodos) continue;
             } else {
@@ -1647,6 +1660,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             }
             if (!skuPasaFiltroLdn(skuKey)) continue;
             if (articulosExcluidosSet.has(skuKey)) continue;
+            if (!skuPermitidoPorWhitelist(skuKey)) continue;
             if (bloqueadosCostoCero.has(skuKey)) continue;
 
             const descOficialCat = obtenerNombreOficialArt(cat.sku_nodo, cat.nombre_publico);
@@ -1777,8 +1791,37 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         ...ofeNodosFinal.map(o => normSku(o.sku_nodo))
     ]);
 
+    let ingIdsPermitidosPorWhitelist = null;
+    if (articulosIncluidosSet !== null) {
+        ingIdsPermitidosPorWhitelist = new Set();
+        if (tipoDisp === 'INGREDIENTE' && Number(disparador.ingrediente_id || 0) > 0) {
+            ingIdsPermitidosPorWhitelist.add(Number(disparador.ingrediente_id));
+        }
+        for (const skuInc of articulosIncluidosSet) {
+            if (articulosExcluidosSet.has(skuInc)) continue;
+            const artInc = snapshot.artBySku.get(skuInc);
+            const skuRecRef = (artInc && artInc.es_pack && artInc.pack_hijo_codigo)
+                ? normSku(artInc.pack_hijo_codigo)
+                : skuInc;
+            const recInc = snapshot.recetaBySku.get(skuRecRef);
+            if (recInc && Array.isArray(recInc.items)) {
+                for (const it of recInc.items) {
+                    if (Number(it.ingrediente_id) > 0) ingIdsPermitidosPorWhitelist.add(Number(it.ingrediente_id));
+                }
+            }
+            const catInc = snapshot.catalogoBySku.get(skuInc);
+            if (catInc && Number(catInc.ingrediente_origen_id) > 0) {
+                ingIdsPermitidosPorWhitelist.add(Number(catInc.ingrediente_origen_id));
+            }
+            if (catInc && Number(catInc.insumo_envase_id) > 0) {
+                ingIdsPermitidosPorWhitelist.add(Number(catInc.insumo_envase_id));
+            }
+        }
+    }
+
     const cambiosIngredientes = [];
     for (const [id, nuevoVal] of ingCost.entries()) {
+        if (ingIdsPermitidosPorWhitelist !== null && !ingIdsPermitidosPorWhitelist.has(Number(id))) continue;
         const orig = snapshot.ingById.get(id)?.costo_patron ?? 0;
         if (Math.abs(nuevoVal - orig) > 0.009) {
             cambiosIngredientes.push({
@@ -1798,6 +1841,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         const origArt = snapshot.artBySku.get(skuK);
         if (!origArt) continue;
         if (articulosExcluidosSet.has(skuK)) continue;
+        if (!skuPermitidoPorWhitelist(skuK)) continue;
         const ldnArt = clasificarLdnArticulo(snapshot, skuK);
         if (filtroLdns && !filtroLdns.has(ldnArt)) continue;
         if (Math.abs(nuevoBase - origArt.costo_base) > 0.009) {
@@ -1837,6 +1881,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         if (!subgrafo.artImpactados.has(skuKey) && !subgrafo.full) continue;
         if (!skuPasaFiltroLdn(skuKey)) continue;
         if (articulosExcluidosSet.has(skuKey)) continue;
+        if (!skuPermitidoPorWhitelist(skuKey)) continue;
         const art = snapshot.artBySku.get(skuKey);
         if (!art || art.es_combo || (art.es_pack && art.pack_hijo_codigo)) continue;
 
@@ -1883,6 +1928,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         if (!art || art.kilos_unidad <= 1.05) continue;
         if (!skuPasaFiltroLdn(skuKey)) continue;
         if (articulosExcluidosSet.has(skuKey)) continue;
+        if (!skuPermitidoPorWhitelist(skuKey)) continue;
         const laRows = (snapshot.listaArticulosBySku.get(skuKey) || []).filter(r => {
             const canal = String(snapshot.listaById.get(r.lista_id)?.canal_comercial || 'MAYORISTA').toUpperCase();
             return canal !== 'NODOS' && r.costo_base_sobrescrito !== null && Number(r.costo_base_sobrescrito) > 0;
@@ -1959,6 +2005,10 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         return String(a.articulo_numero || '').localeCompare(String(b.articulo_numero || ''));
     });
 
+    const alertasCostoCeroFinal = articulosIncluidosSet !== null
+        ? alertasCostoCero.filter(a => skuPermitidoPorWhitelist(a.sku))
+        : alertasCostoCero;
+
     const resultadoSim = {
         ok: true,
         requiere_seleccion_calidad: false,
@@ -1967,6 +2017,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         filtros_aplicados: {
             ldns_seleccionadas: filtroLdns ? Array.from(filtroLdns) : null,
             listas_seleccionadas: filtroListas ? Array.from(filtroListas) : null,
+            articulos_incluidos: articulosIncluidosSet ? Array.from(articulosIncluidosSet) : null,
             incluir_canal_nodos: incluirCanalNodos,
             sobrescribir_manuales: sobrescribirManuales,
             solo_listas_activas: soloListasActivas,
@@ -1975,7 +2026,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
         piso_ganancia_real: pisoGananciaReal,
         solo_lectura: true,
         recetas_huerfanas_omitidas: snapshot.recetasHuerfanas.length,
-        alertas_costo_cero: alertasCostoCero,
+        alertas_costo_cero: alertasCostoCeroFinal,
         alertas_ganancia_baja: alertasGananciaBaja,
         inconsistencias_estructurales: inconsistenciasEstructurales,
         cambios: {
@@ -1993,7 +2044,7 @@ async function simularCascada(runner = defaultPool, disparador = {}, opciones = 
             listas_manuales_omitidas: listasManualesOmitidas.length,
             catalogo_nodos_modificados: catNodosFinal.length,
             ofertas_nodos_modificadas: ofeNodosFinal.length,
-            alertas_costo_cero: alertasCostoCero.length,
+            alertas_costo_cero: alertasCostoCeroFinal.length,
             alertas_ganancia_baja: alertasGananciaBaja.length,
             inconsistencias_estructurales: inconsistenciasEstructurales.length
         }
@@ -2040,7 +2091,17 @@ async function aplicarCascada(runner, disparadorOSimulacion = {}, opciones = {})
             throw err;
         }
 
-        const ingCambios = sim.cambios.ingredientes || [];
+        const whitelistTxRaw = Array.isArray(opts.articulos_incluidos)
+            ? opts.articulos_incluidos
+            : (Array.isArray(sim.filtros_aplicados?.articulos_incluidos) ? sim.filtros_aplicados.articulos_incluidos : null);
+        const whitelistTxSet = whitelistTxRaw !== null
+            ? new Set(whitelistTxRaw.map(normSku).filter(Boolean))
+            : null;
+        const pasaWhitelistTx = (sku) => !whitelistTxSet || whitelistTxSet.has(normSku(sku));
+
+        const ingCambios = (whitelistTxSet && whitelistTxSet.size === 0)
+            ? []
+            : (sim.cambios.ingredientes || []);
         if (ingCambios.length > 0) {
             await client.query(
                 `UPDATE public.ingredientes AS i
@@ -2054,7 +2115,7 @@ async function aplicarCascada(runner, disparadorOSimulacion = {}, opciones = {})
             );
         }
 
-        const artCambios = sim.cambios.articulos || [];
+        const artCambios = (sim.cambios.articulos || []).filter(x => pasaWhitelistTx(x.articulo_id));
         if (artCambios.length > 0) {
             await client.query(
                 `UPDATE public.bunker_articulos AS ba
@@ -2076,7 +2137,7 @@ async function aplicarCascada(runner, disparadorOSimulacion = {}, opciones = {})
 
         const listasMayoristasParaHistorial = [];
         const laCambios = (sim.cambios.listas_b2b || []).filter(
-            x => !(Number(x.precio_nuevo || 0) <= 0 && Number(x.precio_actual || 0) > 0)
+            x => pasaWhitelistTx(x.articulo_numero) && !(Number(x.precio_nuevo || 0) <= 0 && Number(x.precio_actual || 0) > 0)
         );
         if (laCambios.length > 0) {
             const updLaRes = await client.query(
@@ -2192,7 +2253,7 @@ async function aplicarCascada(runner, disparadorOSimulacion = {}, opciones = {})
             }
         }
 
-        const catCambios = sim.cambios.catalogo_nodos || [];
+        const catCambios = (sim.cambios.catalogo_nodos || []).filter(x => pasaWhitelistTx(x.sku_nodo));
         if (catCambios.length > 0) {
             await client.query(
                 `UPDATE public.nodos_articulos_catalogo AS nac
@@ -2218,7 +2279,7 @@ async function aplicarCascada(runner, disparadorOSimulacion = {}, opciones = {})
             );
         }
 
-        const ofeCambios = sim.cambios.ofertas_nodos || [];
+        const ofeCambios = (sim.cambios.ofertas_nodos || []).filter(x => pasaWhitelistTx(x.sku_nodo));
         if (ofeCambios.length > 0) {
             await client.query(
                 `UPDATE public.nodos_ofertas_gestor AS og

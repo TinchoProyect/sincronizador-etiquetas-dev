@@ -10393,7 +10393,7 @@ async function sincronizarCatalogoNodoDesdeBunker(articuloId, runnerOpt = null) 
                 const ganancia = calcDefBunker.ganancia_neta_nodo;
 
                 const exOfHab = await q.query(
-                    `SELECT id, precio_base_nodo_snapshot, margen_gestor_pct
+                    `SELECT id, precio_base_nodo_snapshot, margen_gestor_pct, precio_venta_vecino
                      FROM public.nodos_ofertas_gestor
                      WHERE nodo_id = $1 AND articulo_catalogo_id = $2
                      LIMIT 1`,
@@ -10412,15 +10412,17 @@ async function sincronizarCatalogoNodoDesdeBunker(articuloId, runnerOpt = null) 
                     const nPVec = calcExBunker.precio_tienda;
                     const nGan = calcExBunker.ganancia_neta_nodo;
                     const chgCosto = Number(prevOf.precio_base_nodo_snapshot || 0) !== Number(precioBaseNodoFinal || 0);
+                    const chgPrecioVecino = Math.abs(Number(prevOf.precio_venta_vecino || 0) - Number(nPVec || 0)) > 0.009;
                     await q.query(
                         `UPDATE public.nodos_ofertas_gestor SET
-                            alerta_cambio_costo = $2,
+                            alerta_cambio_costo = CASE WHEN $2 THEN true ELSE alerta_cambio_costo END,
+                            precio_venta_vecino_anterior = CASE WHEN $6 THEN precio_venta_vecino ELSE precio_venta_vecino_anterior END,
                             precio_base_nodo_snapshot = $3,
                             precio_venta_vecino = $4,
                             ganancia_unitaria_gestor = $5,
                             updated_at = NOW()
                          WHERE id = $1`,
-                        [prevOf.id, chgCosto, precioBaseNodoFinal, nPVec, nGan]
+                        [prevOf.id, chgCosto, precioBaseNodoFinal, nPVec, nGan, chgPrecioVecino]
                     );
                 } else {
                     await q.query(

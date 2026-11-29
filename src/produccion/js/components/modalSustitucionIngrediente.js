@@ -284,22 +284,49 @@
         } else if (STATE.resultadoAplicado) {
             const r = STATE.resultadoAplicado;
             const skus = r.skus_comerciales_afectados || [];
+            const circ = r.circuitos_pizarra || {};
+            const mixesCirc = Array.isArray(circ.mixes) ? circ.mixes : [];
+            const ldnP = Number(circ.ldn_principal || 0);
+            const nodosImp = circ.nodos_impactados || {};
+            const hayPizarra = typeof window.abrirMixEspecificoEnLdn3 === 'function' || typeof window.cambiarContextoLDN === 'function';
+
+            let labelBtnPizarra = '⚡ Ir al Circuito en Pizarra';
+            if (mixesCirc.length === 1) {
+                labelBtnPizarra = `⚡ Ir a [LDN 3] Mix #${mixesCirc[0].mix_id} — ${mixesCirc[0].mix_nombre}`;
+            } else if (mixesCirc.length > 1) {
+                labelBtnPizarra = `⚡ Ir a [LDN 3] Mixes Pendientes (${mixesCirc.length} mixes)`;
+            } else if (ldnP > 0) {
+                labelBtnPizarra = `⚡ Ir a [LDN ${ldnP}] Circuito Afectado`;
+            }
+
+            const notaNodosHtml = Number(nodosImp.base_count || 0) > 0 ? `
+                <div style="margin-top:8px;padding:7px 10px;border-radius:6px;background:rgba(14,165,233,0.12);border:1px solid rgba(56,189,248,0.35);color:#bae6fd;font-size:0.78rem;">
+                  🏘️ <strong>Canal Nodos alcanzado:</strong> ${nodosImp.base_count} Base(s) Nodos (${(nodosImp.skus || []).map(s => esc(s)).join(', ')}) · ${nodosImp.ofertas_count || 0} oferta(s) en tiendas. La sincronización de Nodos requerirá confirmación explícita.
+                </div>
+            ` : '';
+
             contenido = `
               <div style="padding:14px;border-radius:10px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.45);color:#d1fae5;">
                 <div style="font-weight:800;font-size:0.95rem;margin-bottom:6px;">✅ Reemplazo aplicado en PostgreSQL (Log #${r.log_id || '-'})</div>
                 <div style="font-size:0.82rem;line-height:1.45;">
                   Se actualizaron <strong>${r.formulas_modificadas_count}</strong> fórmula(s) de <strong>[${r.origen.id}] ${esc(r.origen.nombre)}</strong> ➔ <strong>[${r.destino.id}] ${esc(r.destino.nombre)}</strong>.<br>
-                  Los precios de venta B2B y Nodos <strong>NO fueron modificados</strong>.
+                  Los precios de venta B2B y Nodos <strong>NO fueron modificados</strong>. Podés actualizar las presentaciones directamente desde su circuito en Pizarra.
                 </div>
-                <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px;">
-                  ${skus.length > 0 && typeof window.abrirConsolaImpactoCascada === 'function' ? `
-                    <button type="button" onclick="window._sustIngAbrirRadarAfectados()" style="padding:8px 14px;border-radius:8px;border:none;background:linear-gradient(135deg,#0284c7,#2563eb);color:#fff;font-weight:800;font-size:0.82rem;cursor:pointer;">
-                      🕸️ Revisar Impacto en Radar / Cascada (${skus.length} SKUs)
+                ${notaNodosHtml}
+                <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px;">
+                  ${hayPizarra && (mixesCirc.length > 0 || ldnP > 0) ? `
+                    <button type="button" onclick="window._sustIngIrACircuitoPizarra()" style="padding:9px 15px;border-radius:8px;border:none;background:linear-gradient(135deg,#f59e0b,#d97706);color:#0f172a;font-weight:800;font-size:0.83rem;cursor:pointer;box-shadow:0 4px 12px rgba(245,158,11,0.35);">
+                      ${esc(labelBtnPizarra)}
                     </button>
                   ` : ''}
                   <button type="button" onclick="window.cerrarModalSustitucionIngrediente()" style="padding:8px 14px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#f8fafc;font-weight:700;font-size:0.82rem;cursor:pointer;">
                     Cerrar
                   </button>
+                  ${skus.length > 0 && typeof window.abrirConsolaImpactoCascada === 'function' ? `
+                    <button type="button" onclick="window._sustIngAbrirRadarAfectados()" style="margin-left:auto;padding:5px 10px;border-radius:6px;border:1px solid rgba(148,163,184,0.35);background:transparent;color:#94a3b8;font-weight:600;font-size:0.74rem;cursor:pointer;text-decoration:underline;">
+                      Ver en Radar enfocado (${skus.length} SKUs)
+                    </button>
+                  ` : ''}
                 </div>
               </div>
             `;
@@ -589,7 +616,9 @@
             if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
             STATE.resultadoAplicado = data;
 
-            if (typeof window.inicializarSimulacion === 'function') {
+            if (typeof window.inicializarPizarra === 'function') {
+                await window.inicializarPizarra(true);
+            } else if (typeof window.inicializarSimulacion === 'function') {
                 await window.inicializarSimulacion();
             } else if (typeof window.cargarIngredientes === 'function') {
                 await window.cargarIngredientes();
@@ -602,6 +631,20 @@
         } finally {
             STATE.aplicando = false;
             renderModal();
+        }
+    };
+
+    window._sustIngIrACircuitoPizarra = function () {
+        const r = STATE.resultadoAplicado;
+        if (!r) return;
+        const circ = r.circuitos_pizarra || {};
+        const mixes = Array.isArray(circ.mixes) ? circ.mixes : [];
+        const ldnPrincipal = Number(circ.ldn_principal || 0);
+        window.cerrarModalSustitucionIngrediente();
+        if (mixes.length > 0 && typeof window.abrirMixEspecificoEnLdn3 === 'function') {
+            window.abrirMixEspecificoEnLdn3(mixes[0].mix_id);
+        } else if (ldnPrincipal > 0 && typeof window.cambiarContextoLDN === 'function') {
+            window.cambiarContextoLDN(ldnPrincipal);
         }
     };
 

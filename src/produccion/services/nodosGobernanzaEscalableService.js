@@ -20,8 +20,8 @@ const lamdaImagenesBaseService = require('./lamdaImagenesBaseService');
 const {
     construirTextoBusquedaArticulo,
     construirSqlLateralLexicoBunker,
-    sqlSinTildes,
-    normalizarTokenSql
+    construirClausulasSqlBusquedaLamda,
+    sqlSinTildes
 } = require('../../shared/busquedaArticuloHelper');
 
 function obtenerHelpersFiscalesNodos() {
@@ -238,12 +238,7 @@ async function obtenerCatalogoNodosEscalable(filtros = {}, runner = null) {
     const perfilFiltro = normalizarPerfilCanonico(filtros.perfil || '');
     const soloHabilitadosFiltro = String(filtros.solo_habilitados || '').toLowerCase() === 'true';
     const incluirNodosArchivados = String(filtros.incluir_archivados || '').toLowerCase() === 'true';
-    const tokensBusqueda = String(filtros.q || '')
-        .trim()
-        .toLowerCase()
-        .split(/\s+/)
-        .filter(Boolean)
-        .slice(0, 8);
+    const qBusquedaRaw = String(filtros.q || '').trim();
 
     const whereClauses = [];
     const params = [];
@@ -274,11 +269,7 @@ async function obtenerCatalogoNodosEscalable(filtros = {}, runner = null) {
         )`);
     }
 
-    for (const tok of tokensBusqueda) {
-        const tokNorm = normalizarTokenSql(tok);
-        if (!tokNorm) continue;
-        params.push(`%${tokNorm}%`);
-        const pIdx = `$${params.length}`;
+    if (qBusquedaRaw) {
         const exprCat = sqlSinTildes(`(
             COALESCE(nac.sku_nodo, '') || ' ' ||
             COALESCE(ba.descripcion_generada, '') || ' ' ||
@@ -289,10 +280,19 @@ async function obtenerCatalogoNodosEscalable(filtros = {}, runner = null) {
             COALESCE(ba.rubro, '') || ' ' ||
             COALESCE(ba.sub_rubro, '') || ' ' ||
             COALESCE(lex_pos.texto_diccionario, '') || ' ' ||
-            COALESCE(ing.codigo::text, '') || ' ' ||
             COALESCE(ing.nombre, '')
         )`);
-        whereClauses.push(`${exprCat} LIKE ${pIdx}`);
+        const exprCodigosLargosCat = sqlSinTildes(`COALESCE(ing.codigo::text, '')`);
+        const sqlBusq = construirClausulasSqlBusquedaLamda({
+            queryRaw: qBusquedaRaw,
+            exprTexto: exprCat,
+            exprCodigosLargos: exprCodigosLargosCat,
+            params,
+            startIndex: params.length
+        });
+        for (const cl of sqlBusq.clauses) {
+            whereClauses.push(cl);
+        }
     }
 
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
