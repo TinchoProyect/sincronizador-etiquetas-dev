@@ -6114,7 +6114,7 @@ router.get('/simulacion/inicializar', async (req, res) => {
                 ORDER BY v.fecha_vinculacion DESC
             `),
             db.query(`SELECT id, nombre FROM public.bunker_familias`),
-            db.query(`SELECT id, articulo_produccion_codigo, articulo_kilo_codigo, multiplicador_ingredientes, ingredientes_custom FROM public.articulos_produccion_externa_relacion WHERE UPPER(BTRIM(articulo_produccion_codigo)) <> UPPER(BTRIM(articulo_kilo_codigo))`),
+            db.query(`SELECT id, articulo_produccion_codigo, articulo_kilo_codigo, multiplicador_ingredientes, ingredientes_custom, articulo_premezcla_codigo, ingrediente_espejo_id, linea_negocio, insumos_fase_externa_json FROM public.articulos_produccion_externa_relacion WHERE UPPER(BTRIM(articulo_produccion_codigo)) <> UPPER(BTRIM(articulo_kilo_codigo))`),
             db.query(`SELECT id, usuario_id, articulo_numero, valor_por_unidad, unidad_medida FROM public.colaboradores_tarifas_rendimiento WHERE activo = true`),
             db.query(`
                 WITH base_mermas AS (

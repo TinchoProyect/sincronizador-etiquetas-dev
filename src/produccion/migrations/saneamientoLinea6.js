@@ -9,7 +9,7 @@ const { recalcularStockConsolidado } = require('../utils/recalcularStock');
  * el servicio de Producción en Nube / Standby (etiquetas).
  */
 async function ejecutarSaneamientoLinea6(poolOrClient) {
-    const usaPool = typeof poolOrClient.connect === 'function';
+    const usaPool = typeof poolOrClient.connect === 'function' && typeof poolOrClient.release !== 'function';
     const client = usaPool ? await poolOrClient.connect() : poolOrClient;
 
     const resumen = {
@@ -25,98 +25,100 @@ async function ejecutarSaneamientoLinea6(poolOrClient) {
     };
 
     try {
-        await client.query('BEGIN');
-
-        // 1. Determinismo por ID en agregados secos post-horno dentro de articulos_produccion_externa_relacion
-        //    - GFGN -> GFGNFX1: #26 Arandanos Pasas (0.125 kg/kg, interna) + #55 Coco en Escamas (0.125 kg/kg, interna)
-        //    - GSGN -> GSGNFX1: #55 Coco en Escamas (0.125 kg/kg, interna) + #59 Pasa Rubia 2 (0.125 kg/kg, interna)
-        const nombresIngRes = await client.query(`
-            SELECT id, nombre
-            FROM public.ingredientes
-            WHERE id IN (26, 55, 59)
-        `);
-        const mapaNombres = new Map();
-        for (const r of nombresIngRes.rows) {
-            mapaNombres.set(Number(r.id), r.nombre);
+        if (usaPool) {
+            await client.query('BEGIN');
+        } else {
+            await client.query('SAVEPOINT sp_saneamiento_l6');
         }
 
-        const customGfgn = [
-            {
-                ingrediente_id: 26,
-                nombre_ingrediente: mapaNombres.get(26) || 'Arandanos Pasas',
-                cantidad: 0.125,
-                unidad_medida: 'Kilo',
-                fase_produccion: 'interna'
-            },
-            {
-                ingrediente_id: 55,
-                nombre_ingrediente: mapaNombres.get(55) || 'Coco en Escamas',
-                cantidad: 0.125,
-                unidad_medida: 'Kilo',
-                fase_produccion: 'interna'
-            }
+        // 1. Inicialización NO destructiva de ingredientes_custom en articulos_produccion_externa_relacion:
+        //    JAMÁS sobreescribe arrays ya poblados (preserva sustituciones de ingredientes vivas).
+        //    Solo actúa si ingredientes_custom es NULL o vacío, derivando desde receta_ingredientes real del AP.
+        const paresGranolaL6 = [
+            { up: 'GFGN', ap: 'GFGNFX1' },
+            { up: 'GSGN', ap: 'GSGNFX1' }
         ];
+        for (const par of paresGranolaL6) {
+            const vaciasRes = await client.query(`
+                SELECT id
+                FROM public.articulos_produccion_externa_relacion
+                WHERE UPPER(BTRIM(articulo_produccion_codigo)) = $1
+                  AND UPPER(BTRIM(articulo_kilo_codigo)) = $2
+                  AND (
+                      ingredientes_custom IS NULL
+                      OR jsonb_typeof(ingredientes_custom) <> 'array'
+                      OR jsonb_array_length(ingredientes_custom) = 0
+                  )
+            `, [par.up, par.ap]);
+            if (vaciasRes.rowCount === 0) continue;
 
-        const customGsgn = [
-            {
-                ingrediente_id: 55,
-                nombre_ingrediente: mapaNombres.get(55) || 'Coco en Escamas',
-                cantidad: 0.125,
-                unidad_medida: 'Kilo',
-                fase_produccion: 'interna'
-            },
-            {
-                ingrediente_id: 59,
-                nombre_ingrediente: mapaNombres.get(59) || 'Pasa Rubia 2',
-                cantidad: 0.125,
-                unidad_medida: 'Kilo',
-                fase_produccion: 'interna'
-            }
-        ];
+            const recApRes = await client.query(`
+                SELECT ri.ingrediente_id,
+                       i.nombre AS nombre_ingrediente,
+                       ri.cantidad::numeric(14,6) AS cantidad,
+                       COALESCE(NULLIF(BTRIM(i.unidad_medida), ''), 'Kilo') AS unidad_medida,
+                       COALESCE(NULLIF(BTRIM(ri.fase_produccion), ''), 'interna') AS fase_produccion
+                FROM public.recetas r
+                JOIN public.receta_ingredientes ri ON ri.receta_id = r.id
+                JOIN public.ingredientes i ON i.id = ri.ingrediente_id
+                WHERE UPPER(BTRIM(r.articulo_numero)) = $1
+                  AND COALESCE(i.es_insumo, false) = false
+                  AND COALESCE(NULLIF(BTRIM(ri.fase_produccion), ''), 'interna') = 'interna'
+                ORDER BY ri.id ASC
+            `, [par.ap]);
 
-        const updGfgnRel = await client.query(`
-            UPDATE public.articulos_produccion_externa_relacion
-            SET ingredientes_custom = $1::jsonb
-            WHERE UPPER(BTRIM(articulo_produccion_codigo)) = 'GFGN'
-              AND UPPER(BTRIM(articulo_kilo_codigo)) = 'GFGNFX1'
-              AND COALESCE(ingredientes_custom, '[]'::jsonb) IS DISTINCT FROM $1::jsonb
-            RETURNING id
-        `, [JSON.stringify(customGfgn)]);
-        resumen.relaciones_custom_actualizadas += (updGfgnRel.rowCount || 0);
+            if (recApRes.rowCount === 0) continue;
 
-        const updGsgnRel = await client.query(`
-            UPDATE public.articulos_produccion_externa_relacion
-            SET ingredientes_custom = $1::jsonb
-            WHERE UPPER(BTRIM(articulo_produccion_codigo)) = 'GSGN'
-              AND UPPER(BTRIM(articulo_kilo_codigo)) = 'GSGNFX1'
-              AND COALESCE(ingredientes_custom, '[]'::jsonb) IS DISTINCT FROM $1::jsonb
-            RETURNING id
-        `, [JSON.stringify(customGsgn)]);
-        resumen.relaciones_custom_actualizadas += (updGsgnRel.rowCount || 0);
+            const customSeed = recApRes.rows.map(r => ({
+                ingrediente_id: Number(r.ingrediente_id),
+                nombre_ingrediente: r.nombre_ingrediente,
+                cantidad: Number(r.cantidad),
+                unidad_medida: r.unidad_medida,
+                fase_produccion: r.fase_produccion
+            }));
 
-        // 2. En receta_ingredientes de los APs GFGNFX1 y GSGNFX1: marcar fase_produccion = 'interna'
-        //    para #26, #55 y #59 (depósito post-horno), conservando 'externa' en Miel #136 y Aceite #135 de GFGN/GSGN.
+            const relIds = vaciasRes.rows.map(r => Number(r.id));
+            const updRel = await client.query(`
+                UPDATE public.articulos_produccion_externa_relacion
+                SET ingredientes_custom = $1::jsonb
+                WHERE id = ANY($2::int[])
+                  AND (
+                      ingredientes_custom IS NULL
+                      OR jsonb_typeof(ingredientes_custom) <> 'array'
+                      OR jsonb_array_length(ingredientes_custom) = 0
+                  )
+                RETURNING id
+            `, [JSON.stringify(customSeed), relIds]);
+            resumen.relaciones_custom_actualizadas += (updRel.rowCount || 0);
+        }
+
+        // 2. En receta_ingredientes de los APs GFGNFX1 y GSGNFX1: completar fase_produccion = 'interna'
+        //    únicamente si está vacía/NULL (sin hardcodear IDs de ingredientes ni sobreescribir).
         const updFasesAp = await client.query(`
             UPDATE public.receta_ingredientes ri
             SET fase_produccion = 'interna'
-            FROM public.recetas r
+            FROM public.recetas r,
+                 public.ingredientes i
             WHERE ri.receta_id = r.id
+              AND i.id = ri.ingrediente_id
               AND UPPER(BTRIM(r.articulo_numero)) IN ('GFGNFX1', 'GSGNFX1')
-              AND ri.ingrediente_id IN (26, 55, 59)
-              AND COALESCE(ri.fase_produccion, '') <> 'interna'
+              AND COALESCE(i.es_insumo, false) = false
+              AND NULLIF(BTRIM(COALESCE(ri.fase_produccion, '')), '') IS NULL
             RETURNING r.articulo_numero, ri.ingrediente_id
         `);
         resumen.fases_ap_actualizadas = updFasesAp.rowCount || 0;
 
-        // Asegurar que Miel (#136) y Aceite de Coco (#135) en las UPs GFGN y GSGN mantengan fase_produccion = 'externa'
+        // Completar fase_produccion = 'externa' en GFGN y GSGN únicamente si está vacía/NULL (sin IDs fijos)
         await client.query(`
             UPDATE public.receta_ingredientes ri
             SET fase_produccion = 'externa'
-            FROM public.recetas r
+            FROM public.recetas r,
+                 public.ingredientes i
             WHERE ri.receta_id = r.id
+              AND i.id = ri.ingrediente_id
               AND UPPER(BTRIM(r.articulo_numero)) IN ('GFGN', 'GSGN')
-              AND ri.ingrediente_id IN (135, 136)
-              AND COALESCE(ri.fase_produccion, '') <> 'externa'
+              AND COALESCE(i.es_insumo, false) = false
+              AND NULLIF(BTRIM(COALESCE(ri.fase_produccion, '')), '') IS NULL
         `);
 
         // 3. Normalizar Fracciones Unitarias de Granolas: limpiar pack_hijo_codigo = NULL donde es_pack = false
@@ -308,10 +310,18 @@ async function ejecutarSaneamientoLinea6(poolOrClient) {
             }
         }
 
-        await client.query('COMMIT');
+        if (usaPool) {
+            await client.query('COMMIT');
+        } else {
+            await client.query('RELEASE SAVEPOINT sp_saneamiento_l6');
+        }
         return resumen;
     } catch (error) {
-        await client.query('ROLLBACK');
+        if (usaPool) {
+            await client.query('ROLLBACK');
+        } else {
+            await client.query('ROLLBACK TO SAVEPOINT sp_saneamiento_l6').catch(() => {});
+        }
         throw error;
     } finally {
         if (usaPool) client.release();

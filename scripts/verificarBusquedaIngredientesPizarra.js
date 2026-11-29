@@ -422,12 +422,16 @@ async function main() {
     assert(ids4a.includes('77') && ids4a.includes('30'), 'Acordeón 4-A debe mostrar Mix sin pasas y Mix frutos secos con pasas');
     assert(ids3.every(id => !ids4a.includes(id)), 'No debe haber duplicados entre Acordeón 3 y Acordeón 4-A');
 
-    // Clic en tarjeta #59 en Acordeón 3 durante búsqueda activa NO oculta resultados y audita incidencia con PRx10
+    // Clic en tarjeta #59 en Acordeón 3 durante búsqueda activa NO oculta resultados y audita en modo foco puntual (#59 sin PRx10)
     auditarLlamadas.length = 0;
     grid3.children[idxCard59].onclick();
-    assert.strictEqual(grid3.children[idxCard59].classList.contains('active'), true, 'La tarjeta #59 debe quedar resaltada con clase active');
+    const card59Despues = grid3.children.find(c => c.innerHTML.includes('[ING #59]'));
+    assert(card59Despues && card59Despues.classList.contains('active'), 'La tarjeta #59 debe quedar resaltada con clase active');
     assert.strictEqual(grid3.children.length, 3, 'Hacer clic en una tarjeta no debe borrar las demás tarjetas filtradas');
-    assert.deepStrictEqual({ sku: auditarLlamadas[0]?.sku, ingId: auditarLlamadas[0]?.ingId }, { sku: 'PRx10', ingId: 59 }, 'Debe invocar auditarIncidenciaLineasNegocio con skuPrincipalIng PRx10 y #59');
+    assert.strictEqual(context.ingredienteSeleccionadoId, 59, 'Clic en tarjeta #59 debe activar foco estricto ingredienteSeleccionadoId = 59');
+    assert.strictEqual(context.articuloSeleccionadoId, null, 'Clic en tarjeta #59 debe limpiar articuloSeleccionadoId');
+    assert.strictEqual(context.articuloRaizTrazadoId, null, 'Clic en tarjeta #59 debe limpiar articuloRaizTrazadoId');
+    assert.deepStrictEqual({ sku: auditarLlamadas[0]?.sku, ingId: auditarLlamadas[0]?.ingId }, { sku: null, ingId: 59 }, 'Debe invocar auditarIncidenciaLineasNegocio con foco estricto (null, 59) sin contaminar con PRx10');
 
     // 2B) Buscar "pasa ru 2"
     searchInput.value = 'pasa ru 2';

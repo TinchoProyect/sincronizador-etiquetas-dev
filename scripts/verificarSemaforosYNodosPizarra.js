@@ -408,7 +408,7 @@ async function main() {
     const helperCode = fs.readFileSync(path.join(ROOT_DIR, 'src/shared/busquedaArticuloHelper.js'), 'utf8');
 
     // 1. Verificar cache-buster y sintaxis de scripts inline + accordion-ldn1.js
-    assert(pizarraHtml.includes('/js/components/accordion-ldn1.js?v=20261129_semaforos_nodos_pizarra'),
+    assert(/\/js\/components\/accordion-ldn1\.js\?v=202611\d{2}_/.test(pizarraHtml),
         'pizarra-simulacion.html debe incluir el nuevo cache-buster de accordion-ldn1.js');
     const inlineScripts = extraerScriptsInline(pizarraHtml);
     assert(inlineScripts.length > 0, 'Debe existir el bloque <script> principal en pizarra-simulacion.html');

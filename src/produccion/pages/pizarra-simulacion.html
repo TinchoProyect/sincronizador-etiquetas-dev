@@ -1812,7 +1812,7 @@
     }
   </style>
   <script src="/shared/busqueda-articulo-helper.js?v=20261129_radar_busqueda_quirurgica"></script>
-  <script src="/js/components/accordion-ldn1.js?v=20261129_semaforos_nodos_pizarra"></script>
+  <script src="/js/components/accordion-ldn1.js?v=20261129_foco_ingrediente_up_l6"></script>
   <script src="/js/components/modalGestionCostos.js?v=20261128_busqueda_ingredientes_pizarra"></script>
 </head>
 
@@ -6516,6 +6516,19 @@
     // =========================================================================
     // REACTIVIDAD INTELIGENTE DE LÍNEAS DE NEGOCIO (LDN 1 A 6)
     // =========================================================================
+    function parsearListaJsonItemsPizarra(val) {
+      if (Array.isArray(val)) return val;
+      if (typeof val === 'string' && val.trim()) {
+        try {
+          const parsed = JSON.parse(val);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch (_) {
+          return [];
+        }
+      }
+      return [];
+    }
+
     function auditarIncidenciaLineasNegocio(articuloId, ingredienteIdOverride = null) {
       const master = window.pizarraSimulacionMaster;
       if (!master) return;
@@ -6523,18 +6536,33 @@
       const btnIds = [1, 2, 3, 4, 5, 6];
       const statusPill = document.getElementById('ldn-incidence-status');
       const statusText = document.getElementById('ldn-incidence-status-text');
+      const ctxActual = (typeof contextoLDN !== 'undefined' && contextoLDN) ? Number(contextoLDN) : Number(window.contextoLDN || 1);
 
-      if (ingredienteIdOverride) {
+      let esFocoIngredientePuntual = false;
+      if (ingredienteIdOverride && !articuloId) {
+        window.articuloRaizTrazadoId = null;
         window.ultimoIngredienteSeleccionadoId = Number(ingredienteIdOverride);
         window.ingredienteRaizTrazadoId = Number(ingredienteIdOverride);
+        esFocoIngredientePuntual = true;
+      } else if (ctxActual === 1 && articuloId && !ingredienteIdOverride) {
+        // Clic explícito en Bulto / Artículo en LDN 1: define raíz por artículo y limpia foco de ingrediente puntual
+        window.articuloRaizTrazadoId = articuloId;
+        window.ultimoIngredienteSeleccionadoId = null;
+        window.ingredienteRaizTrazadoId = null;
+        esFocoIngredientePuntual = false;
+      } else if (!articuloId && !window.articuloRaizTrazadoId && (window.ingredienteSeleccionadoId || window.ingredienteRaizTrazadoId || ingredienteIdOverride)) {
+        const ingIdFoco = Number(ingredienteIdOverride || window.ingredienteSeleccionadoId || window.ingredienteRaizTrazadoId);
+        window.ultimoIngredienteSeleccionadoId = ingIdFoco;
+        window.ingredienteRaizTrazadoId = ingIdFoco;
+        esFocoIngredientePuntual = true;
+      } else if (ctxActual !== 1 && !window.articuloRaizTrazadoId && (window.ingredienteSeleccionadoId || window.ingredienteRaizTrazadoId)) {
+        // Al cambiar de solapa LDN (ej. LDN 5/6 autoseleccionan BF24X50/GSX1), preservar trazabilidad estricta del ingrediente raíz
+        esFocoIngredientePuntual = true;
+      } else if (ctxActual === 1 && articuloId) {
+        window.articuloRaizTrazadoId = articuloId;
       } else if (!articuloId && !window.articuloRaizTrazadoId && !window.ingredienteSeleccionadoId) {
         window.ultimoIngredienteSeleccionadoId = null;
         window.ingredienteRaizTrazadoId = null;
-      }
-
-      // Si estamos en LDN 1, cualquier selección define el Insumo Raíz de Trazabilidad
-      if (contextoLDN === 1 && articuloId) {
-        window.articuloRaizTrazadoId = articuloId;
       }
 
       // Si no hay artículo ni ingrediente seleccionado ni raíz previa, restaurar estado neutral
@@ -6569,75 +6597,160 @@
         return;
       }
 
-      // 1. Recopilar Artículos Seleccionados para auditar la Red de Incidencias
-      // Se utiliza el Insumo Raíz trazado para asegurar la continuidad del árbol al navegar entre fases
-      const artRaizParaIncidencias = window.articuloRaizTrazadoId || articuloId;
-      const targetArtIds = new Set();
-      if (artRaizParaIncidencias) {
-        targetArtIds.add(String(artRaizParaIncidencias).trim().toLowerCase());
-      }
-      if (Array.isArray(window.articulosSeleccionadosIds) && window.articulosSeleccionadosIds.length > 0 && contextoLDN === 1) {
-        window.articulosSeleccionadosIds.forEach(id => {
-          if (id) targetArtIds.add(String(id).trim().toLowerCase());
-        });
-      }
-
       const articulosBunker = master.articulosBunker || [];
-      const articulosSeleccionadosObjs = [];
-      targetArtIds.forEach(artCode => {
-        const artObj = articulosBunker.find(a => (a.articulo_id || '').trim().toLowerCase() === artCode);
-        if (artObj) {
-          articulosSeleccionadosObjs.push(artObj);
-          if (artObj.pack_hijo_codigo) {
-            targetArtIds.add(String(artObj.pack_hijo_codigo).trim().toLowerCase());
-          }
-        }
-      });
-
-      // 2. Recopilar Ingredientes Vinculados
-      const targetIngIds = new Set();
-      if (ingredienteIdOverride) {
-        targetIngIds.add(Number(ingredienteIdOverride));
-      } else if (window.ingredienteSeleccionadoId) {
-        targetIngIds.add(Number(window.ingredienteSeleccionadoId));
-      } else if (window.ingredienteRaizTrazadoId) {
-        targetIngIds.add(Number(window.ingredienteRaizTrazadoId));
-      }
-
       const ingredientes = master.ingredientes || [];
       const recetas = master.recetas || [];
       const recetaIngredientes = master.recetaIngredientes || [];
       const recetaArticulos = master.recetaArticulos || [];
       const composicionMix = master.composicionMix || [];
+      const relacionesUp = master.articulosProduccionExternaRelacion || [];
 
-      ingredientes.forEach(i => {
-        const vincNum = String(i.articulo_vinculado_numero || '').trim().toLowerCase();
-        if (vincNum && targetArtIds.has(vincNum)) targetIngIds.add(i.id);
+      const targetArtIds = new Set();
+      const articulosSeleccionadosObjs = [];
+      const targetIngIds = new Set();
 
-        const vincList = Array.isArray(i.bunker_articulos) 
-          ? i.bunker_articulos 
-          : (Array.isArray(i.articulos_vinculados) ? i.articulos_vinculados : []);
-        vincList.forEach(v => {
-          const vCode = String(v.codigo || v.articulo_id || v.bunker_articulo_id || '').trim().toLowerCase();
-          if (vCode && targetArtIds.has(vCode)) targetIngIds.add(i.id);
+      if (esFocoIngredientePuntual) {
+        // MODO FOCO INGREDIENTE PUNTUAL: NO expandir targetArtIds ni arrastrar hermanos por compartir SKU vinculado (ej. PRx10)
+        const ingFocoId = Number(ingredienteIdOverride || window.ingredienteSeleccionadoId || window.ingredienteRaizTrazadoId || window.ultimoIngredienteSeleccionadoId);
+        if (Number.isInteger(ingFocoId) && ingFocoId > 0) {
+          targetIngIds.add(ingFocoId);
+        }
+      } else {
+        // MODO FOCO BULTO / ARTÍCULO: trazar artículo raíz, packs hijos y todos los ingredientes vinculados/recetas
+        const artRaizParaIncidencias = window.articuloRaizTrazadoId || articuloId;
+        if (artRaizParaIncidencias) {
+          targetArtIds.add(String(artRaizParaIncidencias).trim().toLowerCase());
+        }
+        if (Array.isArray(window.articulosSeleccionadosIds) && window.articulosSeleccionadosIds.length > 0 && ctxActual === 1) {
+          window.articulosSeleccionadosIds.forEach(id => {
+            if (id) targetArtIds.add(String(id).trim().toLowerCase());
+          });
+        }
+
+        targetArtIds.forEach(artCode => {
+          const artObj = articulosBunker.find(a => (a.articulo_id || '').trim().toLowerCase() === artCode);
+          if (artObj) {
+            articulosSeleccionadosObjs.push(artObj);
+            if (artObj.pack_hijo_codigo) {
+              targetArtIds.add(String(artObj.pack_hijo_codigo).trim().toLowerCase());
+            }
+          }
         });
 
-        if (targetArtIds.has(String(i.id))) targetIngIds.add(i.id);
-        if (i.codigo && targetArtIds.has(String(i.codigo).toLowerCase())) targetIngIds.add(i.id);
-      });
+        if (ingredienteIdOverride) {
+          targetIngIds.add(Number(ingredienteIdOverride));
+        } else if (window.ingredienteSeleccionadoId) {
+          targetIngIds.add(Number(window.ingredienteSeleccionadoId));
+        } else if (window.ingredienteRaizTrazadoId) {
+          targetIngIds.add(Number(window.ingredienteRaizTrazadoId));
+        }
 
-      // Recetas directas del artículo seleccionado
-      const recIds = recetas.filter(r => targetArtIds.has(String(r.articulo_numero || '').trim().toLowerCase())).map(r => r.id);
-      recetaIngredientes.filter(ri => recIds.includes(ri.receta_id)).forEach(ri => targetIngIds.add(ri.ingrediente_id));
+        ingredientes.forEach(i => {
+          const vincNum = String(i.articulo_vinculado_numero || '').trim().toLowerCase();
+          if (vincNum && targetArtIds.has(vincNum)) targetIngIds.add(i.id);
 
-      // Receta artículos
-      recetaArticulos.filter(ra => targetArtIds.has(String(ra.articulo_numero || '').trim().toLowerCase())).forEach(ra => {
-        recetaIngredientes.filter(ri => ri.receta_id === ra.receta_id).forEach(ri => targetIngIds.add(ri.ingrediente_id));
-      });
+          const vincList = Array.isArray(i.bunker_articulos)
+            ? i.bunker_articulos
+            : (Array.isArray(i.articulos_vinculados) ? i.articulos_vinculados : []);
+          vincList.forEach(v => {
+            const vCode = String(v.codigo || v.articulo_id || v.bunker_articulo_id || '').trim().toLowerCase();
+            if (vCode && targetArtIds.has(vCode)) targetIngIds.add(i.id);
+          });
+
+          if (targetArtIds.has(String(i.id))) targetIngIds.add(i.id);
+          if (i.codigo && targetArtIds.has(String(i.codigo).toLowerCase())) targetIngIds.add(i.id);
+        });
+
+        // Recetas directas del artículo seleccionado
+        const recIds = recetas.filter(r => targetArtIds.has(String(r.articulo_numero || '').trim().toLowerCase())).map(r => r.id);
+        recetaIngredientes.filter(ri => recIds.includes(ri.receta_id)).forEach(ri => targetIngIds.add(ri.ingrediente_id));
+
+        // Receta artículos
+        recetaArticulos.filter(ra => targetArtIds.has(String(ra.articulo_numero || '').trim().toLowerCase())).forEach(ra => {
+          recetaIngredientes.filter(ri => ri.receta_id === ra.receta_id).forEach(ri => targetIngIds.add(ri.ingrediente_id));
+        });
+      }
 
       const targetIngIdsArray = Array.from(targetIngIds);
       window.targetIngIdsActivos = targetIngIdsArray;
-      const ingredientesObjetos = targetIngIdsArray.map(id => ingredientes.find(i => i.id === id)).filter(Boolean);
+      const ingredientesObjetos = targetIngIdsArray.map(id => ingredientes.find(i => Number(i.id) === Number(id))).filter(Boolean);
+
+      const evaluarCircuitosUpPorLinea = (lineaNum) => {
+        const rels = relacionesUp.filter(r => Number(r.linea_negocio) === Number(lineaNum));
+        const coincidencias = [];
+
+        for (const rel of rels) {
+          const upSku = String(rel.articulo_produccion_codigo || '').trim().toLowerCase();
+          const apSku = String(rel.articulo_kilo_codigo || '').trim().toLowerCase();
+          const preSku = String(rel.articulo_premezcla_codigo || '').trim().toLowerCase();
+          const espejoId = rel.ingrediente_espejo_id ? Number(rel.ingrediente_espejo_id) : null;
+
+          const skusCircuito = new Set([upSku, apSku, preSku].filter(Boolean));
+          const ingsCircuito = new Set();
+          if (espejoId) ingsCircuito.add(espejoId);
+
+          // Recetas sugeridas o consumidoras del AP / espejo + sus packs derivados
+          recetas.forEach(r => {
+            const skuRec = String(r.articulo_numero || '').trim().toLowerCase();
+            const skuSug = String(r.articulo_sugerido_numero || '').trim().toLowerCase();
+            const usaEspejo = espejoId && recetaIngredientes.some(ri => ri.receta_id === r.id && Number(ri.ingrediente_id) === espejoId);
+            if ((apSku && skuSug === apSku) || usaEspejo) {
+              if (skuRec) skusCircuito.add(skuRec);
+            }
+          });
+          articulosBunker.forEach(a => {
+            const hijo = String(a.pack_hijo_codigo || '').trim().toLowerCase();
+            const artSku = String(a.articulo_id || '').trim().toLowerCase();
+            if (hijo && skusCircuito.has(hijo) && artSku) {
+              skusCircuito.add(artSku);
+            }
+          });
+
+          // Ingredientes reales declarados en recetas de UP, AP y Pre-mezcla (+ composición de mixes involucrados)
+          const skusFormulaBase = new Set([upSku, apSku, preSku].filter(Boolean));
+          recetas.forEach(r => {
+            const skuRec = String(r.articulo_numero || '').trim().toLowerCase();
+            if (!skuRec || !skusFormulaBase.has(skuRec)) return;
+            recetaIngredientes.filter(ri => ri.receta_id === r.id).forEach(ri => {
+              const ingIdRec = Number(ri.ingrediente_id);
+              if (!Number.isInteger(ingIdRec) || ingIdRec <= 0) return;
+              ingsCircuito.add(ingIdRec);
+              composicionMix.filter(cm => Number(cm.mix_id) === ingIdRec).forEach(cm => {
+                const subId = Number(cm.ingrediente_id);
+                if (Number.isInteger(subId) && subId > 0) ingsCircuito.add(subId);
+              });
+            });
+          });
+
+          // Ingredientes en agregados internos y fase externa de la fila UP
+          parsearListaJsonItemsPizarra(rel.ingredientes_custom).forEach(it => {
+            const idNum = Number(it?.ingrediente_id);
+            if (Number.isInteger(idNum) && idNum > 0) ingsCircuito.add(idNum);
+          });
+          parsearListaJsonItemsPizarra(rel.insumos_fase_externa_json).forEach(it => {
+            const idNum = Number(it?.ingrediente_id);
+            if (Number.isInteger(idNum) && idNum > 0) ingsCircuito.add(idNum);
+          });
+
+          const hitArt = Array.from(targetArtIds).some(sku => skusCircuito.has(sku));
+          const hitIng = targetIngIdsArray.some(id => ingsCircuito.has(Number(id)));
+          if (hitArt || hitIng) {
+            const espejoObj = espejoId ? ingredientes.find(i => Number(i.id) === espejoId) : null;
+            const apArtObj = apSku ? articulosBunker.find(a => String(a.articulo_id || '').trim().toLowerCase() === apSku) : null;
+            const tituloCircuito = (espejoObj && espejoObj.nombre)
+              || (apArtObj && (apArtObj.descripcion_generada || apArtObj.descripcion))
+              || rel.articulo_kilo_codigo
+              || rel.articulo_produccion_codigo;
+            coincidencias.push({
+              up_relacion_id: Number(rel.id),
+              up_codigo: rel.articulo_produccion_codigo,
+              ap_codigo: rel.articulo_kilo_codigo,
+              titulo: tituloCircuito
+            });
+          }
+        }
+        return coincidencias;
+      };
 
       // -------------------------------------------------------------
       // AUDITORÍA DETERMINISTA DE LAS 6 LÍNEAS DE NEGOCIO (LDN 1 A 6)
@@ -6652,7 +6765,7 @@
         const skuLower = (a.articulo_id || '').trim().toLowerCase();
         const esSeleccionado = targetArtIds.has(skuLower);
         const estaVinculadoAIng = targetIngIdsArray.some(ingId => {
-          const ingObj = ingredientes.find(i => i.id === ingId);
+          const ingObj = ingredientes.find(i => Number(i.id) === Number(ingId));
           if (!ingObj) return false;
           if (String(ingObj.articulo_vinculado_numero || '').trim().toLowerCase() === skuLower) return true;
           const bArts = Array.isArray(ingObj.bunker_articulos) ? ingObj.bunker_articulos : [];
@@ -6678,8 +6791,8 @@
         const recIdsArt = recsDelArt.map(r => r.id);
         const ingsRec = recetaIngredientes.filter(ri => recIdsArt.includes(ri.receta_id));
 
-        return ingsRec.some(ri => targetIngIds.has(ri.ingrediente_id)) ||
-               composicionMix.some(cm => targetIngIds.has(cm.ingrediente_id) && ingsRec.some(ri => ri.ingrediente_id === cm.mix_id));
+        return ingsRec.some(ri => targetIngIds.has(Number(ri.ingrediente_id))) ||
+               composicionMix.some(cm => targetIngIds.has(Number(cm.ingrediente_id)) && ingsRec.some(ri => Number(ri.ingrediente_id) === Number(cm.mix_id)));
       });
       incidencias[2] = {
         count: transformadosLDN2.length,
@@ -6692,18 +6805,18 @@
       // --- LDN 3: Mixes (Mezclas Internas y Carros Granel) ---
       const mixesConsumidores = new Set();
       composicionMix.forEach(cm => {
-        if (targetIngIds.has(cm.ingrediente_id)) {
-          mixesConsumidores.add(cm.mix_id);
+        if (targetIngIds.has(Number(cm.ingrediente_id))) {
+          mixesConsumidores.add(Number(cm.mix_id));
         }
       });
       targetIngIds.forEach(id => {
-        if (composicionMix.some(cm => cm.mix_id === id)) {
-          mixesConsumidores.add(id);
+        if (composicionMix.some(cm => Number(cm.mix_id) === Number(id))) {
+          mixesConsumidores.add(Number(id));
         }
       });
 
       const mixesNombres = Array.from(mixesConsumidores).map(mixId => {
-        const ingObj = ingredientes.find(i => i.id === mixId);
+        const ingObj = ingredientes.find(i => Number(i.id) === Number(mixId));
         return ingObj ? ingObj.nombre : `Mix #${mixId}`;
       });
 
@@ -6718,11 +6831,16 @@
       // --- LDN 4: Tostaderos (UP Externa Simple) ---
       const tostaderosList = window.tostaderosConfigsLDN4 || [];
       const tostaderosCoincidentes = tostaderosList.filter(t => {
-        const crudoMatch = t.crudo_sku && targetArtIds.has(t.crudo_sku.toLowerCase());
-        const ingMatch = targetIngIds.has(t.ing_id);
-        const upMatch = t.up_codigo && targetArtIds.has(t.up_codigo.toLowerCase());
-        const apMatch = t.ap_codigo && targetArtIds.has(t.ap_codigo.toLowerCase());
-        return crudoMatch || ingMatch || upMatch || apMatch;
+        const crudoMatch = t.crudo_sku && targetArtIds.has(String(t.crudo_sku).trim().toLowerCase());
+        const ingMatch = t.ing_id && targetIngIds.has(Number(t.ing_id));
+        const upMatch = t.up_codigo && targetArtIds.has(String(t.up_codigo).trim().toLowerCase());
+        const apMatch = t.ap_codigo && targetArtIds.has(String(t.ap_codigo).trim().toLowerCase());
+        const skusTost = [t.up_codigo, t.ap_codigo].filter(Boolean).map(s => String(s).trim().toLowerCase());
+        const recMatch = recetas.some(r =>
+          skusTost.includes(String(r.articulo_numero || '').trim().toLowerCase()) &&
+          recetaIngredientes.some(ri => ri.receta_id === r.id && targetIngIds.has(Number(ri.ingrediente_id)))
+        );
+        return crudoMatch || ingMatch || upMatch || apMatch || recMatch;
       });
 
       incidencias[4] = {
@@ -6733,57 +6851,23 @@
           : 'No participa en circuitos de tostadero'
       };
 
-      // --- LDN 5: Barritas (Mezcla Interna + UP Externa) ---
-      let barritasParticipa = false;
-      let barritasDetalle = 'No participa en el circuito de barritas';
-
-      const comp109 = composicionMix.filter(c => c.mix_id === 109);
-      const estaEnMix109 = comp109.some(c => targetIngIds.has(c.ingrediente_id));
-      const esInsumoBarritas = targetIngIds.has(141) || targetIngIds.has(136) || targetIngIds.has(135);
-      const esArticuloBarritas = ['bf24x50', 'bfxp', 'bfx50g', 'mpb'].some(sku => targetArtIds.has(sku));
-
-      if (estaEnMix109 || esInsumoBarritas || esArticuloBarritas) {
-        barritasParticipa = true;
-        if (estaEnMix109) {
-          barritasDetalle = 'Ingrediente componente de la fórmula base Mix #109 (Barritas)';
-        } else if (esArticuloBarritas) {
-          barritasDetalle = 'Artículo perteneciente al circuito de barritas';
-        } else {
-          barritasDetalle = 'Insumo auxiliar utilizado en el proceso de barritas';
-        }
-      }
-
+      // --- LDN 5: Barritas (100% vivo desde articulosProduccionExternaRelacion + recetas + composicionMix) ---
+      const barritasCoincidentes = evaluarCircuitosUpPorLinea(5);
       incidencias[5] = {
-        count: barritasParticipa ? 1 : 0,
+        count: barritasCoincidentes.length,
         titulo: 'Barritas',
-        detalle: barritasDetalle
+        detalle: barritasCoincidentes.length > 0
+          ? `Participa en ${barritasCoincidentes.length} circuito(s) de barritas: ${barritasCoincidentes.map(c => c.titulo).join(', ')}`
+          : 'No participa en el circuito de barritas'
       };
 
-      // --- LDN 6: Granolas (Doble Mezcla Compleja Flor y Sol) ---
-      const variedadesCoincidentes = [];
-      const compFlor = composicionMix.filter(c => c.mix_id === 134);
-      const estaEnMixFlor = compFlor.some(c => targetIngIds.has(c.ingrediente_id));
-      const esArtFlor = ['gfgn', 'gfgnfx1', 'mpgdfx6,9', 'gdfx1', 'gdf5x1'].some(sku => targetArtIds.has(sku));
-      const esSecoFlor = targetIngIds.has(26) || targetIngIds.has(55) || targetIngIds.has(122);
-
-      if (estaEnMixFlor || esArtFlor || esSecoFlor) {
-        variedadesCoincidentes.push('Grana Flor');
-      }
-
-      const compSol = composicionMix.filter(c => c.mix_id === 132);
-      const estaEnMixSol = compSol.some(c => targetIngIds.has(c.ingrediente_id));
-      const esArtSol = ['gsgn', 'gsgnfx1', 'mpgdsx7', 'gsx1', 'gs5x1'].some(sku => targetArtIds.has(sku));
-      const esSecoSol = targetIngIds.has(59) || targetIngIds.has(35) || targetIngIds.has(55) || targetIngIds.has(131);
-
-      if (estaEnMixSol || esArtSol || esSecoSol) {
-        variedadesCoincidentes.push('Grana Sol');
-      }
-
+      // --- LDN 6: Granolas (100% vivo desde articulosProduccionExternaRelacion + recetas + composicionMix) ---
+      const granolasCoincidentes = evaluarCircuitosUpPorLinea(6);
       incidencias[6] = {
-        count: variedadesCoincidentes.length,
+        count: granolasCoincidentes.length,
         titulo: 'Granolas',
-        detalle: variedadesCoincidentes.length > 0
-          ? `Participa en ${variedadesCoincidentes.length} variedad(es) de doble mezcla: ${variedadesCoincidentes.join(', ')}`
+        detalle: granolasCoincidentes.length > 0
+          ? `Participa en ${granolasCoincidentes.length} variedad(es) de doble mezcla: ${granolasCoincidentes.map(c => c.titulo).join(', ')}`
           : 'No participa en fórmulas ni secos de granolas'
       };
 
@@ -6826,31 +6910,45 @@
       // Actualizar Pill de Enfoque Reactivo en Barra Superior
       if (statusPill && statusText) {
         statusPill.style.display = 'inline-flex';
-        const artActualObj = (master.articulosBunker || []).find(a => (a.articulo_id || '').trim().toLowerCase() === String(articuloId || '').trim().toLowerCase()) || articulosSeleccionadosObjs[0];
-        const artNombre = artActualObj ? (artActualObj.descripcion_generada || artActualObj.descripcion) : (articuloId || '');
-        const ingNombre = ingredientesObjetos[0] ? ` | Insumo: ${ingredientesObjetos[0].nombre}` : '';
-        
-        if (window.articuloRaizTrazadoId && articuloId && String(window.articuloRaizTrazadoId).trim().toLowerCase() !== String(articuloId).trim().toLowerCase()) {
-          const raizObj = (master.articulosBunker || []).find(a => (a.articulo_id || '').trim().toLowerCase() === String(window.articuloRaizTrazadoId).trim().toLowerCase());
-          const raizNombre = raizObj ? (raizObj.descripcion_generada || raizObj.descripcion) : window.articuloRaizTrazadoId;
-          statusText.innerHTML = `🎯 <strong>[${articuloId}]</strong> ${artNombre} | 🌳 <span style="color:#6ee7b7;" title="Insumo raíz de trazabilidad que conecta todas las líneas de negocio">Raíz: [${window.articuloRaizTrazadoId}] ${raizNombre}</span>`;
-        } else if (!articuloId && (ingredienteIdOverride || window.ultimoIngredienteSeleccionadoId || window.ingredienteSeleccionadoId)) {
-          const ingId = ingredienteIdOverride || window.ultimoIngredienteSeleccionadoId || window.ingredienteSeleccionadoId;
-          const ingObj = (master.ingredientes || []).find(i => i.id === Number(ingId));
+        if (esFocoIngredientePuntual) {
+          const ingId = Number(targetIngIdsArray[0] || ingredienteIdOverride || window.ingredienteSeleccionadoId || window.ingredienteRaizTrazadoId || window.ultimoIngredienteSeleccionadoId);
+          const ingObj = ingredientes.find(i => Number(i.id) === ingId);
           const ingNom = ingObj ? ingObj.nombre : `Insumo #${ingId}`;
-          statusText.innerHTML = `🎯 <strong>[ING #${ingId}]</strong> ${ingNom} | <span style="color:#fbbf24;">🏭 Insumo Puro de Fábrica</span>`;
+          const vincCodigos = [];
+          if (ingObj?.articulo_vinculado_numero) vincCodigos.push(ingObj.articulo_vinculado_numero);
+          const bArts = Array.isArray(ingObj?.bunker_articulos) ? ingObj.bunker_articulos : (Array.isArray(ingObj?.articulos_vinculados) ? ingObj.articulos_vinculados : []);
+          bArts.forEach(b => {
+            const c = String(b?.codigo || b?.articulo_id || b?.bunker_articulo_id || '').trim();
+            if (c && !vincCodigos.includes(c)) vincCodigos.push(c);
+          });
+          if (vincCodigos.length > 0) {
+            statusText.innerHTML = `🎯 <strong>[ING #${ingId}]</strong> ${ingNom} · <span style="color:#38bdf8;font-weight:700;">Vínculo: [${vincCodigos.join(', ')}]</span>`;
+          } else {
+            statusText.innerHTML = `🎯 <strong>[ING #${ingId}]</strong> ${ingNom} | <span style="color:#fbbf24;">🏭 Insumo Puro de Fábrica</span>`;
+          }
         } else {
-          statusText.innerHTML = `🎯 <strong>[${articuloId || 'Item'}]</strong> ${artNombre}${ingNombre}`;
+          const artActualObj = articulosBunker.find(a => (a.articulo_id || '').trim().toLowerCase() === String(articuloId || '').trim().toLowerCase()) || articulosSeleccionadosObjs[0];
+          const artNombre = artActualObj ? (artActualObj.descripcion_generada || artActualObj.descripcion) : (articuloId || '');
+          const ingNombre = ingredientesObjetos[0] ? ` | Insumo: ${ingredientesObjetos[0].nombre}` : '';
+
+          if (window.articuloRaizTrazadoId && articuloId && String(window.articuloRaizTrazadoId).trim().toLowerCase() !== String(articuloId).trim().toLowerCase()) {
+            const raizObj = articulosBunker.find(a => (a.articulo_id || '').trim().toLowerCase() === String(window.articuloRaizTrazadoId).trim().toLowerCase());
+            const raizNombre = raizObj ? (raizObj.descripcion_generada || raizObj.descripcion) : window.articuloRaizTrazadoId;
+            statusText.innerHTML = `🎯 <strong>[${articuloId}]</strong> ${artNombre} | 🌳 <span style="color:#6ee7b7;" title="Insumo raíz de trazabilidad que conecta todas las líneas de negocio">Raíz: [${window.articuloRaizTrazadoId}] ${raizNombre}</span>`;
+          } else {
+            statusText.innerHTML = `🎯 <strong>[${articuloId || 'Item'}]</strong> ${artNombre}${ingNombre}`;
+          }
         }
       }
 
       if (window.VigíaPizarra) {
-        window.VigíaPizarra.logEvent('REACTIVIDAD_LDN', `Incidencias auditadas para ${articuloId || `Ing #${ingredienteIdOverride}`}:`, incidencias);
+        window.VigíaPizarra.logEvent('REACTIVIDAD_LDN', `Incidencias auditadas para ${esFocoIngredientePuntual ? `Ing #${targetIngIdsArray[0]}` : (articuloId || `Ing #${ingredienteIdOverride}`)}:`, incidencias);
       }
 
-      if (contextoLDN === 3 && typeof actualizarBadgesTimonLDN3 === 'function') {
+      if (ctxActual === 3 && typeof actualizarBadgesTimonLDN3 === 'function') {
         actualizarBadgesTimonLDN3();
       }
+      return incidencias;
     }
     window.auditarIncidenciaLineasNegocio = auditarIncidenciaLineasNegocio;
     window.actualizarReactividadIncidenciasLDN = auditarIncidenciaLineasNegocio;
@@ -7057,7 +7155,10 @@
       
       actualizarBannerCambios();
       if (typeof auditarIncidenciaLineasNegocio === 'function') {
-        auditarIncidenciaLineasNegocio(window.articuloSeleccionadoId);
+        auditarIncidenciaLineasNegocio(
+          window.articuloSeleccionadoId || null,
+          window.articuloSeleccionadoId ? null : (window.ingredienteSeleccionadoId || null)
+        );
       }
     }
 
@@ -8644,6 +8745,11 @@
     function obtenerIdsInsumosDeArticuloSeleccionado() {
       const data = window.pizarraSimulacionMaster;
       if (!data) return [];
+
+      if (window.ingredienteSeleccionadoId && !window.articuloSeleccionadoId) {
+        return [Number(window.ingredienteSeleccionadoId)];
+      }
+
       const ids = new Set();
 
       if (window.ultimoIngredienteSeleccionadoId) {
@@ -10187,7 +10293,11 @@
       articuloSeleccionadoId = articuloId;
       window.articuloSeleccionadoId = articuloId;
       window.articulosSeleccionadosIds = [articuloId];
-      window.ingredienteSeleccionadoId = null;
+      if (Number(contextoLDN || 1) === 1) {
+        window.ingredienteSeleccionadoId = null;
+        window.ingredienteRaizTrazadoId = null;
+        window.ultimoIngredienteSeleccionadoId = null;
+      }
       
       document.querySelectorAll('.articulo-card').forEach(card => card.classList.remove('active'));
       const activeCard = Array.from(document.querySelectorAll('.articulo-card')).find(c => c.querySelector('.art-code')?.innerText === articuloId);
@@ -14739,7 +14849,7 @@
   <script src="/js/components/combosCotizadorPizarra.js?v=1.1.0_etapa4"></script>
   <script src="/js/components/nodosCotizadorPizarra.js?v=20261128_busqueda_ingredientes_pizarra"></script>
   <script src="/js/components/consolaImpactoCascada.js?v=20261129_radar_busqueda_quirurgica"></script>
-  <script src="/js/components/modalSustitucionIngrediente.js?v=20261129_radar_busqueda_quirurgica"></script>
+  <script src="/js/components/modalSustitucionIngrediente.js?v=20261129_foco_ingrediente_up_l6"></script>
 </body>
 
 </html>

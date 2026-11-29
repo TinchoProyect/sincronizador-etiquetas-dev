@@ -886,15 +886,17 @@ function renderizarArticulosBunkerLDN1() {
         : particion.ingredientesHuerfanos.slice();
 
     const esModoFocoSinVinculo = (!hayBusquedaActiva && seleccionadosVisibles.length > 0 && ingredientesAsociados.length === 0);
-    const idsIngredientesAsociados = hayBusquedaActiva
-        ? Array.from(new Set([
-            ...ingredientesAsociados.map(i => i.id),
-            ...puenteAPVisibles.map(i => i.id),
-            ...huerfanosVisibles.map(i => i.id)
-        ]))
-        : ((seleccionadosVisibles.length > 0 || window.ingredienteSeleccionadoId)
-            ? ingredientesAsociados.map(i => i.id)
-            : []);
+    const idsIngredientesAsociados = window.ingredienteSeleccionadoId
+        ? [Number(window.ingredienteSeleccionadoId)]
+        : (hayBusquedaActiva
+            ? Array.from(new Set([
+                ...ingredientesAsociados.map(i => i.id),
+                ...puenteAPVisibles.map(i => i.id),
+                ...huerfanosVisibles.map(i => i.id)
+            ]))
+            : (seleccionadosVisibles.length > 0
+                ? ingredientesAsociados.map(i => i.id)
+                : []));
 
     // -------------------------------------------------------------------------
     // PASO 4: Renderizar Acordeón 3 (Materias Primas Vinculadas / Relacionado)
@@ -990,35 +992,22 @@ function renderizarArticulosBunkerLDN1() {
                 const artPrincipalObj = articuloSeleccionadoObj || (skuPrincipalIng ? particion.artBySkuLower.get(String(skuPrincipalIng).trim().toLowerCase()) : null);
                 const cleanDesc = (artPrincipalObj?.descripcion_generada || artPrincipalObj?.descripcion || ing.nombre || '').replace(/'/g, "\\'");
 
+                const esIngSeleccionado = Number(window.ingredienteSeleccionadoId) === Number(ing.id);
                 const ingCard = document.createElement('div');
-                ingCard.className = `articulo-card ingredient-card`;
-                ingCard.style.borderColor = 'rgba(6, 182, 212, 0.4)';
+                ingCard.className = `articulo-card ingredient-card${esIngSeleccionado ? ' selected active' : ''}`;
+                ingCard.style.borderColor = esIngSeleccionado ? '#38bdf8' : 'rgba(6, 182, 212, 0.4)';
                 ingCard.style.background = 'linear-gradient(135deg, rgba(6, 182, 212, 0.05), rgba(15, 23, 42, 0.8))';
+                if (esIngSeleccionado) {
+                    ingCard.style.boxShadow = '0 0 10px rgba(56, 189, 248, 0.35)';
+                }
 
                 ingCard.onclick = () => {
-                    document.querySelectorAll('#grid-ingredientes-relacionados .ingredient-card').forEach(c => {
-                        c.classList.remove('active');
-                        c.style.borderColor = 'rgba(6, 182, 212, 0.4)';
-                        c.style.boxShadow = 'none';
+                    window.seleccionarIngredientePuntual(ing.id, {
+                        stockKilos: stockActualKg,
+                        stockBultosCerrados: stockBultosCerrados,
+                        costoPatron: costoPatron,
+                        lote: loteAsignado ? loteAsignado.lote_id_supabase : 'Sin Lote'
                     });
-                    ingCard.classList.add('active');
-                    ingCard.style.borderColor = '#38bdf8';
-                    ingCard.style.boxShadow = '0 0 10px rgba(56, 189, 248, 0.35)';
-
-                    window.ultimoIngredienteSeleccionadoId = ing.id;
-                    if (typeof window.auditarIncidenciaLineasNegocio === 'function') {
-                        window.auditarIncidenciaLineasNegocio(skuPrincipalIng || window.articuloSeleccionadoId || null, ing.id);
-                    }
-
-                    if (window.VigíaPizarra) {
-                        window.VigíaPizarra.logEvent('ARTICULO', `Ficha de Ingrediente seleccionada: [Ingrediente #${ing.id}] ${ing.nombre}`, {
-                            ingredienteId: ing.id,
-                            stockKilos: stockActualKg,
-                            stockBultosCerrados: stockBultosCerrados,
-                            costoPatron: costoPatron,
-                            lote: loteAsignado ? loteAsignado.lote_id_supabase : 'Sin Lote'
-                        });
-                    }
                 };
 
                 const loteHtml = loteAsignado 
@@ -2092,7 +2081,10 @@ function renderizarArticulosBunkerLDN1() {
     }
 
     if (typeof window.auditarIncidenciaLineasNegocio === 'function') {
-        window.auditarIncidenciaLineasNegocio(window.articuloSeleccionadoId);
+        window.auditarIncidenciaLineasNegocio(
+            window.articuloSeleccionadoId || null,
+            window.articuloSeleccionadoId ? null : (window.ingredienteSeleccionadoId || null)
+        );
     }
 }
 
@@ -2336,6 +2328,8 @@ window.seleccionarArticuloMulti = function(articuloId, event) {
 
     window.articuloSeleccionadoId = window.articulosSeleccionadosIds[0];
     window.ingredienteSeleccionadoId = null;
+    window.ingredienteRaizTrazadoId = null;
+    window.ultimoIngredienteSeleccionadoId = null;
     window.deseleccionManual = false;
 
     if (window.VigíaPizarra) {
@@ -2354,10 +2348,12 @@ window.seleccionarArticuloMulti = function(articuloId, event) {
 };
 
 // -------------------------------------------------------------------------
-// SELECCIÓN Y EDICIÓN DE INGREDIENTES HUÉRFANOS DE FÁBRICA
+// SELECCIÓN DE INGREDIENTE PUNTUAL Y HUÉRFANOS DE FÁBRICA
 // -------------------------------------------------------------------------
-window.seleccionarIngredienteHuerfano = function(ingId) {
+window.seleccionarIngredientePuntual = function(ingId, metaVigia = null) {
     const ingIdNum = Number(ingId);
+    if (!Number.isInteger(ingIdNum) || ingIdNum <= 0) return;
+
     window.deseleccionManual = false;
     window._ldn4VerTodosManual = false;
     window.ingredienteSeleccionadoId = ingIdNum;
@@ -2368,8 +2364,12 @@ window.seleccionarIngredienteHuerfano = function(ingId) {
     window.ultimoIngredienteSeleccionadoId = ingIdNum;
 
     if (window.VigíaPizarra) {
-        window.VigíaPizarra.logEvent('INSUMO_HUERFANO', `Insumo puro de fábrica seleccionado: [ING #${ingIdNum}]`, {
-            ingredienteId: ingIdNum
+        const master = window.pizarraSimulacionMaster;
+        const ingObj = (master?.ingredientes || []).find(i => Number(i.id) === ingIdNum);
+        const ingLabel = ingObj ? ingObj.nombre : `#${ingIdNum}`;
+        window.VigíaPizarra.logEvent('ARTICULO', `Ficha de Ingrediente seleccionada: [Ingrediente #${ingIdNum}] ${ingLabel}`, {
+            ingredienteId: ingIdNum,
+            ...(metaVigia && typeof metaVigia === 'object' ? metaVigia : {})
         });
     }
 
@@ -2380,6 +2380,10 @@ window.seleccionarIngredienteHuerfano = function(ingId) {
     if (typeof window.renderizarArticulosBunkerLDN1 === 'function') {
         window.renderizarArticulosBunkerLDN1();
     }
+};
+
+window.seleccionarIngredienteHuerfano = function(ingId) {
+    return window.seleccionarIngredientePuntual(ingId);
 };
 
 window.abrirEdicionManualCostoIngrediente = async function(ingId) {

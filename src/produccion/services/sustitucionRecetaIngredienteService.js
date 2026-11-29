@@ -170,11 +170,25 @@ async function obtenerDondeParticipa(db = defaultPool, ingredienteIdRaw) {
             ORDER BY r.articulo_numero ASC, ri.id ASC
         `, [ingId]),
         q.query(`
-            SELECT id, articulo_produccion_codigo, articulo_kilo_codigo,
-                   articulo_premezcla_codigo, ingrediente_espejo_id, linea_negocio,
-                   ingredientes_custom, insumos_fase_externa_json
-            FROM public.articulos_produccion_externa_relacion
-            ORDER BY id ASC
+            SELECT aper.id,
+                   aper.articulo_produccion_codigo,
+                   aper.articulo_kilo_codigo,
+                   aper.articulo_premezcla_codigo,
+                   aper.ingrediente_espejo_id,
+                   aper.linea_negocio,
+                   aper.ingredientes_custom,
+                   aper.insumos_fase_externa_json,
+                   COALESCE(ba_k.descripcion_generada, ba_k.descripcion) AS descripcion_articulo_kilo,
+                   COALESCE(ba_up.descripcion_generada, ba_up.descripcion) AS descripcion_articulo_up,
+                   ing_esp.nombre AS ingrediente_espejo_nombre
+            FROM public.articulos_produccion_externa_relacion aper
+            LEFT JOIN public.bunker_articulos ba_k
+              ON UPPER(BTRIM(ba_k.articulo_id)) = UPPER(BTRIM(aper.articulo_kilo_codigo))
+            LEFT JOIN public.bunker_articulos ba_up
+              ON UPPER(BTRIM(ba_up.articulo_id)) = UPPER(BTRIM(aper.articulo_produccion_codigo))
+            LEFT JOIN public.ingredientes ing_esp
+              ON ing_esp.id = aper.ingrediente_espejo_id
+            ORDER BY aper.id ASC
         `),
         q.query(`
             SELECT nac.id, nac.sku_nodo, nac.ingrediente_origen_id, nac.insumo_envase_id,
@@ -228,7 +242,11 @@ async function obtenerDondeParticipa(db = defaultPool, ingredienteIdRaw) {
                 linea_negocio: Number(u.linea_negocio),
                 articulo_produccion_codigo: u.articulo_produccion_codigo,
                 articulo_kilo_codigo: u.articulo_kilo_codigo,
+                descripcion_generada: u.descripcion_articulo_kilo || u.descripcion_articulo_up || u.articulo_kilo_codigo || u.articulo_produccion_codigo,
+                descripcion_articulo_up: u.descripcion_articulo_up || u.articulo_produccion_codigo,
                 ingrediente_espejo_id: u.ingrediente_espejo_id ? Number(u.ingrediente_espejo_id) : null,
+                ingrediente_espejo_nombre: u.ingrediente_espejo_nombre || null,
+                nombre_legible: u.ingrediente_espejo_nombre || u.descripcion_articulo_kilo || u.articulo_kilo_codigo || u.articulo_produccion_codigo,
                 en_ingredientes_custom: hitsCustom.map(x => ({
                     cantidad: Number(x.cantidad || 0),
                     unidad_medida: x.unidad_medida || 'Kilo',
@@ -978,9 +996,14 @@ async function aplicarSustitucion(db = defaultPool, payload = {}, opts = {}) {
             }
         }
 
+        const skusRecetasContadas = new Set(detalleLog.recetas_bunker.map(rb => normSku(rb.articulo_numero)));
+        const upsDirectasCount = detalleLog.ups_jsonb.filter(
+            u => !u.articulo_kilo_codigo || !skusRecetasContadas.has(normSku(u.articulo_kilo_codigo))
+        ).length;
         const formulasCount =
             detalleLog.mixes.length +
             detalleLog.recetas_bunker.length +
+            upsDirectasCount +
             detalleLog.nodos_catalogo.length +
             detalleLog.nodos_propuestas.length;
 

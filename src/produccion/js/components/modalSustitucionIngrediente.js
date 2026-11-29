@@ -125,7 +125,7 @@
         const recetasHtml = (p.recetas_bunker || []).map(r => {
             const chk = STATE.selRecetaIngIds.has(Number(r.receta_ingrediente_id)) ? 'checked' : '';
             const badgeUp = r.up_sync
-                ? `<span style="background:rgba(14,165,233,0.2);color:#7dd3fc;border:1px solid rgba(14,165,233,0.45);padding:1px 6px;border-radius:4px;font-size:0.68rem;font-weight:700;">🔗 Sync JSONB UP #${r.up_sync.up_relacion_id} (${esc(r.up_sync.articulo_produccion_codigo)})</span>`
+                ? `<span style="background:rgba(14,165,233,0.2);color:#7dd3fc;border:1px solid rgba(14,165,233,0.45);padding:1px 6px;border-radius:4px;font-size:0.68rem;font-weight:700;">🔗 Vinculada a UP #${r.up_sync.up_relacion_id} (${esc(r.up_sync.ingrediente_espejo_nombre || r.up_sync.articulo_produccion_codigo)} · ${esc(r.up_sync.articulo_produccion_codigo)})</span>`
                 : '';
             return `
               <label style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px solid #334155;cursor:pointer;font-size:0.80rem;">
@@ -142,13 +142,22 @@
 
         const upsDirHtml = (p.ups_directas || []).map(u => {
             const chk = STATE.selUpDirectasIds.has(Number(u.up_relacion_id)) ? 'checked' : '';
+            const nombreUp = u.ingrediente_espejo_nombre || u.nombre_legible || u.articulo_kilo_codigo || u.articulo_produccion_codigo;
+            const codigoAp = u.articulo_kilo_codigo || u.articulo_produccion_codigo;
+            const descAp = u.descripcion_generada || u.descripcion_articulo_up || nombreUp;
+            const itemsCant = [
+                ...(u.en_ingredientes_custom || []).map(x => `${Number(x.cantidad || 0).toFixed(3)} ${esc(x.unidad_medida || 'kg')} (${esc(x.fase_produccion || 'interna')})`),
+                ...(u.en_insumos_fase_externa || []).map(x => `${Number(x.cantidad || 0).toFixed(3)} ${esc(x.unidad_medida || 'kg')} (${esc(x.fase_produccion || 'externa')})`)
+            ];
             return `
               <label style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px solid #334155;cursor:pointer;font-size:0.80rem;">
-                <span style="display:flex;align-items:center;gap:8px;">
+                <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <input type="checkbox" ${chk} onchange="window._sustIngToggle('up', ${u.up_relacion_id}, this.checked)" style="width:15px;height:15px;accent-color:#f59e0b;cursor:pointer;" />
-                  <strong>UP #${u.up_relacion_id} [${esc(u.articulo_produccion_codigo)} / ${esc(u.articulo_kilo_codigo)}]</strong>
+                  <span style="background:#451a03;color:#fde68a;border:1px solid #d97706;padding:1px 6px;border-radius:4px;font-size:0.68rem;font-weight:800;">LDN ${u.linea_negocio} · ${esc(nombreUp)}</span>
+                  <strong>[${esc(codigoAp)}] ${esc(descAp)}</strong>
+                  <span style="color:#94a3b8;font-size:0.72rem;">(UP #${u.up_relacion_id} · ${esc(u.articulo_produccion_codigo)})</span>
                 </span>
-                <span style="font-size:0.75rem;color:#fde68a;">LDN ${u.linea_negocio} (JSONB UP)</span>
+                <span style="font-family:monospace;font-size:0.75rem;color:#fde68a;font-weight:700;white-space:nowrap;">${itemsCant.join(' · ') || `LDN ${u.linea_negocio}`}</span>
               </label>
             `;
         }).join('');
@@ -209,7 +218,7 @@
               <div style="max-height:220px;overflow-y:auto;border:1px solid #334155;border-radius:8px;background:#0f172a;">
                 ${mixesHtml ? `<div style="padding:5px 10px;background:#1e1b4b;color:#ddd6fe;font-size:0.72rem;font-weight:800;">🧪 Mixes [LDN 3] (${p.mixes.length})</div>${mixesHtml}` : ''}
                 ${recetasHtml ? `<div style="padding:5px 10px;background:#0c4a6e;color:#bae6fd;font-size:0.72rem;font-weight:800;">⚙️ Recetas Búnker / AP / UP (${p.recetas_bunker.length})</div>${recetasHtml}` : ''}
-                ${upsDirHtml ? `<div style="padding:5px 10px;background:#451a03;color:#fde68a;font-size:0.72rem;font-weight:800;">🏭 UPs JSONB (${p.ups_directas.length})</div>${upsDirHtml}` : ''}
+                ${upsDirHtml ? `<div style="padding:5px 10px;background:#451a03;color:#fde68a;font-size:0.72rem;font-weight:800;">🏭 Unidades Productivas Externas (${p.ups_directas.length})</div>${upsDirHtml}` : ''}
                 ${nodosHtml ? `<div style="padding:5px 10px;background:#064e3b;color:#a7f3d0;font-size:0.72rem;font-weight:800;">🏘️ Nodos Directos</div>${nodosHtml}` : ''}
               </div>
             `}
