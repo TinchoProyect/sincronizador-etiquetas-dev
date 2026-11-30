@@ -1829,6 +1829,16 @@ httpServer.listen(PORT, () => {
             console.warn('⚠️ [STARTUP-ESTADO-SUSPENSO] Advertencia al verificar columnas En Suspenso:', errSusp.message);
         });
 
+    // Columna Doble Juego modo_abastecimiento en bunker_articulos (fast-path read-only)
+    const { asegurarEsquemaModoAbastecimiento } = require('../shared/clasificadorLdnService');
+    asegurarEsquemaModoAbastecimiento(db)
+        .then(resModo => {
+            console.log('✅ [STARTUP-MODO-ABASTECIMIENTO] Esquema verificado:', JSON.stringify(resModo));
+        })
+        .catch(errModo => {
+            console.warn('⚠️ [STARTUP-MODO-ABASTECIMIENTO] Advertencia al verificar modo_abastecimiento:', errModo.message);
+        });
+
     // Ampliación idempotente del CHECK constraint de Mantenimiento para tipo_movimiento 'DESCARTE'
     // + Tabla de motivos de descarte, columnas de costo snapshot y backfill valorizado
     const { asegurarCheckDescarteMantenimiento } = require('./migrations/asegurarCheckDescarteMantenimiento');

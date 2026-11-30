@@ -340,6 +340,7 @@ async function recalcularYPersistirSuspensoBunker(runner, opciones = {}) {
                 esDerivado
             });
 
+            const esCompraDirectaDormida = art.receta_dormida === true;
             const ev = evaluarEstadoComercialFila({
                 disponible: la.disponible === true,
                 precioFinal: la.precio_final,
@@ -347,8 +348,8 @@ async function recalcularYPersistirSuspensoBunker(runner, opciones = {}) {
                 cBaseKgVivo,
                 kilos: art.kilos_unidad,
                 insumosTotal: insTotal,
-                costoTiempo: la.costo_tiempo,
-                manoObraActiva: la.mano_obra_activa !== false,
+                costoTiempo: esCompraDirectaDormida ? 0 : la.costo_tiempo,
+                manoObraActiva: esCompraDirectaDormida ? false : (la.mano_obra_activa !== false),
                 ivaLista: la.iva,
                 modoIva: la.modo_iva,
                 porcentajeIvaArticulo: art.porcentaje_iva,

@@ -1811,9 +1811,9 @@
       }
     }
   </style>
-  <script src="/shared/busqueda-articulo-helper.js?v=20261129_ap_externo_up_y_pausa_ldn2"></script>
-  <script src="/js/components/accordion-ldn1.js?v=20261129_ap_externo_up_y_pausa_ldn2"></script>
-  <script src="/js/components/modalGestionCostos.js?v=20261129_ap_externo_up_y_pausa_ldn2"></script>
+  <script src="/shared/busqueda-articulo-helper.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
+  <script src="/js/components/accordion-ldn1.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
+  <script src="/js/components/modalGestionCostos.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
 </head>
 
 <body>
@@ -2035,10 +2035,10 @@
                 <span class="accordion-count-badge badge-warning" id="count-con-receta">0 artículos</span>
               </div>
               <div class="accordion-content" style="padding: 10px;">
-                <!-- SUB-SECCIÓN A: MONO-INGREDIENTES (100% PUROS) -->
+                <!-- SUB-SECCIÓN A: FRACCIONADOS COMERCIALES Y PACKS (100% RELACIONAL) -->
                 <div style="margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px dashed rgba(255, 255, 255, 0.1);">
                   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                    <span style="font-size: 0.78rem; font-weight: 700; color: #10b981;">📦 Mono-Ingredientes (100% Puros / Fraccionados Directos)</span>
+                    <span style="font-size: 0.78rem; font-weight: 700; color: #10b981;">📦 Fraccionados Comerciales y Packs (LDN 2 / LDN 3)</span>
                     <span class="accordion-count-badge" id="count-con-receta-mono" style="font-size: 0.70rem; background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.3);">0 artículos</span>
                   </div>
                   <div class="articulos-grid" id="grid-con-receta-mono">
@@ -2046,10 +2046,10 @@
                   </div>
                 </div>
 
-                <!-- SUB-SECCIÓN B: MEZCLAS Y ARTÍCULOS PUENTE (PARTICIPACIÓN PARCIAL) -->
+                <!-- SUB-SECCIÓN B: ARTÍCULOS PUENTE, CARROS Y PRE-MEZCLAS INTERNAS (AP / WIP) -->
                 <div style="margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px dashed rgba(255, 255, 255, 0.1);">
                   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                    <span style="font-size: 0.78rem; font-weight: 700; color: #f59e0b;">🧩 Mezclas y Artículos Puente / Carros (AP)</span>
+                    <span style="font-size: 0.78rem; font-weight: 700; color: #f59e0b;">🧩 Artículos Puente / Carros / Pre-Mezclas (AP / WIP)</span>
                     <span class="accordion-count-badge" id="count-con-receta-compuestas" style="font-size: 0.70rem; background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3);">0 artículos</span>
                   </div>
                   <div class="articulos-grid" id="grid-con-receta-compuestas">
@@ -2679,8 +2679,9 @@
 
       const art = (data.articulosBunker || []).find(a => String(a.articulo_id || '').trim().toUpperCase() === skuUpper);
       if (!art) return null;
+      if (art.receta_dormida === true) return null;
 
-      const tieneRecetaPropia = (data.recetas || []).some(r => String(r.articulo_numero || '').trim().toLowerCase() === skuLower) || art.tiene_receta === true;
+      const tieneRecetaPropia = ((data.recetas || []).some(r => String(r.articulo_numero || '').trim().toLowerCase() === skuLower) || art.tiene_receta === true) && art.receta_dormida !== true;
       const esPack = Boolean((art.es_pack === true || (art.pack_unidades && parseInt(art.pack_unidades, 10) > 1)) && art.pack_hijo_codigo);
       if (!tieneRecetaPropia && !esPack) return null;
 
@@ -2973,7 +2974,9 @@
         let costoInsumos = insumos.reduce((sum, ins) => sum + (ins.incluido ? (parseFloat(ins.cantidad) * parseFloat(ins.costo_unitario_capturado)) : 0), 0);
 
         let costoBaseSinInsumosSim = 0;
-        const tieneRecetaPropia = art.tiene_receta !== undefined ? art.tiene_receta : comprobarSiTieneReceta(art.articulo_id);
+        const tieneRecetaPropia = art.receta_dormida === true
+          ? false
+          : (art.tiene_receta !== undefined ? art.tiene_receta : comprobarSiTieneReceta(art.articulo_id));
 
         if (tieneRecetaPropia) {
           const costoArtKilo = articulosSim[art.articulo_id] || 0;
@@ -3001,7 +3004,9 @@
           const costoInsumosHijo = hijoTieneEmpaqueEnReceta
             ? 0
             : insumosHijo.reduce((sum, ins) => sum + (ins.incluido ? (parseFloat(ins.cantidad) * parseFloat(ins.costo_unitario_capturado)) : 0), 0);
-          const costoTiempoHijo = (laHijo && laHijo.mano_obra_activa !== false) ? (parseFloat(laHijo.costo_tiempo) || 0) : 0;
+          const costoTiempoHijo = (hijo?.receta_dormida !== true && laHijo && laHijo.mano_obra_activa !== false)
+            ? (parseFloat(laHijo.costo_tiempo) || 0)
+            : 0;
           
           const costoHijoBultoSim = (costoHijoKilo * hijoKilos) + costoInsumosHijo + costoTiempoHijo;
           costoBaseSinInsumosSim = (costoHijoBultoSim * pack_unidades);
@@ -3015,7 +3020,9 @@
         laSim.costo_base_sin_insumos_simulado = costoBaseSinInsumosSim;
         laSim.costo_base_simulado = costoBaseBultoSim;
 
-        const moActivaSim = (laSim.mano_obra_activa !== undefined) ? (laSim.mano_obra_activa !== false) : (la.mano_obra_activa !== false);
+        const moActivaSim = art.receta_dormida === true
+          ? false
+          : ((laSim.mano_obra_activa !== undefined) ? (laSim.mano_obra_activa !== false) : (la.mano_obra_activa !== false));
         const moCostoSim = (laSim.costo_tiempo_simulado !== undefined) ? (parseFloat(laSim.costo_tiempo_simulado) || 0) : (parseFloat(la.costo_tiempo) || 0);
         const costoTiempo = moActivaSim ? moCostoSim : 0;
 
@@ -7320,28 +7327,27 @@
     // FUNCIONES JS DE AISLAMIENTO DIRECTO (LDN 1)
     // ==========================================
 
-    // Filtra el catálogo omitiendo packs, producción externa o que tengan recetas (con excepciones para bultos importación crudos)
+    // Filtra el catálogo omitiendo packs, producción externa, WIP/Fam42 o con receta activa (incluye artículos en COMPRA_DIRECTA con receta dormida)
     function filtrarArticulosDirectos() {
       const data = window.pizarraSimulacionMaster;
       return data.articulosBunker.filter(art => {
         const esPack = art.pack_hijo_codigo && art.pack_hijo_codigo.trim() !== '';
         const esPackFlag = art.es_pack === true;
         const esExternaFlag = art.solo_produccion_externa === true;
-        
-        const descLower = (art.descripcion_generada || art.descripcion || '').toLowerCase();
-        const subRubroLower = (art.sub_rubro || '').toLowerCase();
-        const rubroLower = (art.rubro || '').toLowerCase();
+        const tipoEstLdn = art.ldn_canonica?.tipoEstructura || '';
+        const esInternoWip = Number(art.familia_id) === 42 ||
+          tipoEstLdn === 'WIP_AP' ||
+          tipoEstLdn === 'WIP_UP' ||
+          tipoEstLdn === 'WIP_PREMEZCLA';
+        if (esInternoWip) return false;
 
-        // 1. Falsos Positivos: Excluir mixes de forma estricta por rubro/subrubro o descripción (LDN 3)
-        const esMix = subRubroLower === 'mix' || rubroLower === 'mix' || descLower.includes('mix');
-        if (esMix) return false;
-
-        // 2. Excluir packs comerciales
+        // Excluir packs comerciales y producción externa
         if (esPack || esPackFlag || esExternaFlag) return false;
 
-        // 3. Evaluar recetas determinista por flag SQL tiene_receta
-        const tieneReceta = art.tiene_receta !== undefined 
-          ? art.tiene_receta 
+        // Evaluar recetas determinista respetando receta_dormida (modo Compra Directa => LDN 1)
+        if (art.receta_dormida === true) return true;
+        const tieneReceta = art.tiene_receta !== undefined
+          ? art.tiene_receta
           : (data.recetas.some(r => r.articulo_numero === art.articulo_id) || data.recetaArticulos.some(ra => ra.articulo_numero === art.articulo_id));
 
         return !tieneReceta;
@@ -7755,12 +7761,14 @@
         }
       }
 
-      // 1. Prioridad Absoluta: Receta propia de salida del artículo (r.articulo_numero en public.recetas)
+      // 1. Prioridad Absoluta: Receta propia de salida del artículo (si NO está dormida por COMPRA_DIRECTA)
       // Nota: receta_articulos contiene bultos de ENTRADA consumidos por UPs, nunca artículos de salida.
       const artCodLower = (art.articulo_id || '').trim().toLowerCase();
       let recetaId = null;
-      const recetaDirecta = data.recetas.find(r => (r.articulo_numero || '').trim().toLowerCase() === artCodLower);
-      if (recetaDirecta) recetaId = recetaDirecta.id;
+      if (art.receta_dormida !== true) {
+        const recetaDirecta = data.recetas.find(r => (r.articulo_numero || '').trim().toLowerCase() === artCodLower);
+        if (recetaDirecta) recetaId = recetaDirecta.id;
+      }
 
       if (recetaId) {
         const factorArt = (parseFloat(art.kilos_unidad) > 0) ? parseFloat(art.kilos_unidad) : 1;
@@ -11293,13 +11301,18 @@
 
       const art = data.articulosBunker.find(a => (a.articulo_id || '').trim().toLowerCase() === (articuloId || '').trim().toLowerCase());
       const kilos = (art && parseFloat(art.kilos_unidad) > 0) ? parseFloat(art.kilos_unidad) : 1;
-      const rec = data.recetas.find(r => (r.articulo_numero || '').trim().toLowerCase() === (articuloId || '').trim().toLowerCase());
-      const esPackPadre = Boolean(art && (art.es_pack === true || (art.pack_unidades && parseInt(art.pack_unidades) > 1)) && Boolean(art.pack_hijo_codigo) && !rec);
+      const esCompraDirectaDormida = art?.receta_dormida === true;
+      const rec = esCompraDirectaDormida
+        ? null
+        : data.recetas.find(r => (r.articulo_numero || '').trim().toLowerCase() === (articuloId || '').trim().toLowerCase());
+      const esPackPadre = Boolean(art && (art.es_pack === true || (art.pack_unidades && parseInt(art.pack_unidades) > 1)) && Boolean(art.pack_hijo_codigo) && !rec && !esCompraDirectaDormida);
 
       const laFracc = data.articulosListas.find(la => (la.articulo_numero || '').trim().toLowerCase() === (articuloId || '').trim().toLowerCase() && la.lista_id === listaId);
       const keySimArtMo = `${listaId}_${articuloId}`;
       const laSimArtMo = (typeof listasArticulosSim !== 'undefined') ? listasArticulosSim[keySimArtMo] : null;
-      const moActivaFracc = laSimArtMo ? (laSimArtMo.mano_obra_activa !== false) : (laFracc && laFracc.mano_obra_activa !== false);
+      const moActivaFracc = esCompraDirectaDormida
+        ? false
+        : (laSimArtMo ? (laSimArtMo.mano_obra_activa !== false) : (laFracc && laFracc.mano_obra_activa !== false));
       const moCostoFracc = laSimArtMo && laSimArtMo.costo_tiempo_simulado !== undefined
         ? (parseFloat(laSimArtMo.costo_tiempo_simulado) || 0)
         : (laFracc ? (parseFloat(laFracc.costo_tiempo) || 0) : 0);
@@ -15850,9 +15863,9 @@
   <script src="/api/produccion/ui/editor-up-receta-directo.js?v=1"></script>
   <script src="/api/produccion/nodos/comunicaciones-modal.js?v=1.2.0_etapa4"></script>
   <script src="/js/components/combosCotizadorPizarra.js?v=1.1.0_etapa4"></script>
-  <script src="/js/components/nodosCotizadorPizarra.js?v=20261129_ap_externo_up_y_pausa_ldn2"></script>
-  <script src="/js/components/consolaImpactoCascada.js?v=20261129_ap_externo_up_y_pausa_ldn2"></script>
-  <script src="/js/components/modalSustitucionIngrediente.js?v=20261129_ap_externo_up_y_pausa_ldn2"></script>
+  <script src="/js/components/nodosCotizadorPizarra.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
+  <script src="/js/components/consolaImpactoCascada.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
+  <script src="/js/components/modalSustitucionIngrediente.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
 </body>
 
 </html>

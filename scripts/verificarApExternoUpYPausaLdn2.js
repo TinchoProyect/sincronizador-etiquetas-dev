@@ -206,8 +206,8 @@ async function main() {
     const helperCode = fs.readFileSync(helperPath, 'utf8');
 
     // 1. Checks estáticos y sintaxis
-    assert(pizarraHtml.includes('?v=20261129_ap_externo_up_y_pausa_ldn2'),
-        'pizarra-simulacion.html debe tener cache-buster ?v=20261129_ap_externo_up_y_pausa_ldn2');
+    assert(pizarraHtml.includes('?v=20261129_doble_juego_y_ldn2_relacional'),
+        'pizarra-simulacion.html debe tener cache-buster ?v=20261129_doble_juego_y_ldn2_relacional');
     assert(!/\b(wa\.me\/|api\.whatsapp\.com|mailto:)/i.test(pizarraHtml) && !/\b(wa\.me\/|api\.whatsapp\.com|mailto:)/i.test(accordionCode),
         'No debe existir wa.me / api.whatsapp.com / mailto: en archivos administrativos de Pizarra');
 

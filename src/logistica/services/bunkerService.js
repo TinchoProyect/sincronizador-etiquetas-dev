@@ -7,7 +7,9 @@ const {
 const {
     cargarIndiceClasificacionLdn,
     clasificarArticuloLdn,
-    formatearLdnParaFrontend
+    formatearLdnParaFrontend,
+    resolverModoAbastecimientoEfectivo,
+    normalizarModoAbastecimiento
 } = require('../../shared/clasificadorLdnService');
 
 /**
@@ -2307,6 +2309,7 @@ class BunkerService {
                 b.kilos_unidad,
                 b.expresado_en_unidades,
                 COALESCE(b.no_producido_por_lambda, false) AS no_producido_por_lambda,
+                COALESCE(b.modo_abastecimiento, 'AUTO') AS modo_abastecimiento,
                 CASE 
                     WHEN b.kilos_unidad > 0 THEN 
                         COALESCE(
@@ -2590,7 +2593,14 @@ class BunkerService {
 
         // Enrich articles
         for (const art of articles) {
-            art.ldn_canonica = formatearLdnParaFrontend(clasificarArticuloLdn(indiceLdn, art.articulo_id));
+            const ldnRes = clasificarArticuloLdn(indiceLdn, art.articulo_id);
+            art.ldn_canonica = formatearLdnParaFrontend(ldnRes);
+            const tieneRecetaFisica = Number(art.total_recetas || 0) > 0;
+            const modoEf = resolverModoAbastecimientoEfectivo(art, tieneRecetaFisica);
+            art.modo_abastecimiento = normalizarModoAbastecimiento(art.modo_abastecimiento);
+            art.modo_abastecimiento_efectivo = modoEf;
+            art.tiene_receta_fisica = tieneRecetaFisica;
+            art.receta_dormida = Boolean(tieneRecetaFisica && modoEf === 'COMPRA_DIRECTA');
             const artConfigs = configsPorArt.get(art.articulo_id) || [];
             const factor = parseFloat(art.kilos_unidad) > 0 ? parseFloat(art.kilos_unidad) : 1;
             
@@ -2865,6 +2875,10 @@ class BunkerService {
         const kUnidad = parseFloat(art.kilos_unidad) || 1.0;
         const props = typeof art.propiedades_dinamicas === 'string' ? (JSON.parse(art.propiedades_dinamicas || '{}')) : (art.propiedades_dinamicas || {});
         const isWIP = props.presentacion_variable_wip === true;
+        const modoConfigJer = normalizarModoAbastecimiento(art.modo_abastecimiento);
+
+        // Si el SKU está explícitamente en COMPRA_DIRECTA, saltear receta dormida e ir directo a proveedor/costo_base
+        if (modoConfigJer !== 'COMPRA_DIRECTA') {
 
         // NIVEL 1: Cotizaciones activas de proveedores externos en Supabase u ofertas mapeadas
         try {
@@ -2923,6 +2937,7 @@ class BunkerService {
                 }
             }
         } catch(eN2) {}
+        }
 
         // NIVEL 3: Fallback a costo_base estático registrado en bunker_articulos
         const costoBaseVal = parseFloat(art.costo_base) || 0;
@@ -3825,12 +3840,20 @@ class BunkerService {
         const fuente_costo_aplicada = jerarquiaRes.fuente;
 
         const indiceLdn = await cargarIndiceClasificacionLdn(db);
-        const ldnCanonica = formatearLdnParaFrontend(clasificarArticuloLdn(indiceLdn, articulo.articulo_id || articulo_id));
+        const ldnResGp = clasificarArticuloLdn(indiceLdn, articulo.articulo_id || articulo_id);
+        const ldnCanonica = formatearLdnParaFrontend(ldnResGp);
+        const tieneRecetaFisicaGp = Boolean(receta_id) || Boolean(ldnCanonica.tieneRecetaFisica);
+        const modoEfectivoGp = resolverModoAbastecimientoEfectivo(articulo, tieneRecetaFisicaGp);
 
         return {
             articulo_id,
             familia_id: articulo.familia_id || (props && props.familia_id) || null,
             ldn_canonica: ldnCanonica,
+            modo_abastecimiento: normalizarModoAbastecimiento(articulo.modo_abastecimiento),
+            modo_abastecimiento_efectivo: modoEfectivoGp,
+            tiene_receta_fisica: tieneRecetaFisicaGp,
+            receta_dormida: Boolean(tieneRecetaFisicaGp && modoEfectivoGp === 'COMPRA_DIRECTA'),
+            no_producido_por_lambda: Boolean(articulo.no_producido_por_lambda),
             descripcion: articulo.descripcion || null,
             descripcion_generada: articulo.descripcion_generada || null,
             codigo_barras: articulo.codigo_barras || null,

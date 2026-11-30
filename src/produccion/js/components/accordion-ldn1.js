@@ -292,6 +292,8 @@ window.particionarIngredientesPizarra = function(masterData) {
     const master = masterData || window.pizarraSimulacionMaster || {};
     const todos = master.articulosBunker || [];
     const ingredientesList = master.ingredientes || [];
+    const recetasList = master.recetas || [];
+    const recetaIngredientesList = master.recetaIngredientes || [];
     const skusPuenteSet = window.construirSetSkusPuenteProduccion(master);
 
     const artBySkuLower = new Map();
@@ -306,7 +308,11 @@ window.particionarIngredientesPizarra = function(masterData) {
         const famId = Number(a.familia_id || 0);
         const famNombre = String(a.familia_nombre || a.familia || '').toLowerCase().trim();
         const descLower = String(a.descripcion || '').toLowerCase().trim();
+        const tipoEst = a.ldn_canonica?.tipoEstructura || '';
         const esProduccionInterna = famId === 42 ||
+            tipoEst === 'WIP_AP' ||
+            tipoEst === 'WIP_UP' ||
+            tipoEst === 'WIP_PREMEZCLA' ||
             famNombre === 'produccion' ||
             descLower === 'articulo puente' ||
             descLower === 'unidad productiva' ||
@@ -337,6 +343,29 @@ window.particionarIngredientesPizarra = function(masterData) {
             ? { esPuenteAP: false, apCodigo: null, circuitoLDN: null, labelOrigen: '' }
             : window.obtenerVinculoPuenteAPIngrediente(ing, skusPuenteSet);
 
+        // Detectar vínculo dual en standby: el ingrediente apunta a un SKU con doble juego
+        // que actualmente opera en Producción Propia y cuya receta consume a este mismo ingrediente.
+        let vinculoDualStandby = null;
+        if (!tieneVinculoComercialDirecto && !vinculoPuente.esPuenteAP) {
+            const skusCandLower = [];
+            if (vincNum) skusCandLower.push(vincNum);
+            codigosBunkerLower.forEach(c => { if (!skusCandLower.includes(c)) skusCandLower.push(c); });
+            for (const skuCandLower of skusCandLower) {
+                const artCand = artBySkuLower.get(skuCandLower);
+                if (!artCand || artCand.tiene_receta !== true || artCand.receta_dormida === true) continue;
+                const recCandIds = recetasList
+                    .filter(r => String(r.articulo_numero || '').trim().toLowerCase() === skuCandLower)
+                    .map(r => r.id);
+                const consumeASiMismo = recetaIngredientesList.some(ri =>
+                    recCandIds.includes(ri.receta_id) && Number(ri.ingrediente_id) === Number(ing.id)
+                );
+                if (consumeASiMismo) {
+                    vinculoDualStandby = { sku: artCand.articulo_id, ingId: ing.id };
+                    break;
+                }
+            }
+        }
+
         const extraSet = new Set();
         const pushExtra = (val) => {
             if (val === null || val === undefined) return;
@@ -347,6 +376,7 @@ window.particionarIngredientesPizarra = function(masterData) {
         codigosBunker.forEach(pushExtra);
         if (vinculoPuente.apCodigo) pushExtra(vinculoPuente.apCodigo);
         if (vinculoPuente.upCodigo) pushExtra(vinculoPuente.upCodigo);
+        if (vinculoDualStandby?.sku) pushExtra(vinculoDualStandby.sku);
 
         const skusParaDescribir = [];
         if (vincNum) skusParaDescribir.push(vincNum);
@@ -377,6 +407,7 @@ window.particionarIngredientesPizarra = function(masterData) {
             universo,
             tieneVinculoComercialDirecto,
             vinculoPuente,
+            vinculoDualStandby,
             extraTokens: Array.from(extraSet)
         });
     });
@@ -499,7 +530,7 @@ function renderizarArticulosBunkerLDN1() {
         if (costoBulto > 0 && listasDelArt.length > 0) {
             listasDelArt.forEach(la => {
                 const m = parseFloat(la.margen_ganancia || 0);
-                const mo = la.mano_obra_activa !== false ? parseFloat(la.costo_tiempo || 0) : 0;
+                const mo = (art.receta_dormida !== true && la.mano_obra_activa !== false) ? parseFloat(la.costo_tiempo || 0) : 0;
                 const ivaLa = parseFloat(la.iva !== null && la.iva !== undefined ? la.iva : porcentajeIva);
                 const pEsp = (costoBulto * (1 + (m / 100)) + mo) * (1 + (ivaLa / 100));
                 const pGrab = parseFloat(la.precio_final || 0);
@@ -624,6 +655,12 @@ function renderizarArticulosBunkerLDN1() {
         };
 
         const badgeIva = `<span class="art-badge-tipo warning" title="IVA Implícito en Búnker">IVA ${porcentajeIva}%</span>`;
+        const badgeCompraDirectaHtml = art.receta_dormida === true
+            ? `<div style="margin-top: 4px; display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 3px 6px; border-radius: 4px; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.35);">
+                 <span style="font-size: 0.67rem; font-weight: 700; color: #fcd34d;" title="Artículo con receta física pausada: se abastece como Compra Directa en LDN 1 (M.O. efectiva $0)">🛒 Compra Directa (Receta pausada)</span>
+                 <button type="button" onclick="event.stopPropagation(); window.conmutarModoAbastecimientoArticulo('${art.articulo_id}', 'PRODUCCION_PROPIA')" style="background: rgba(16, 185, 129, 0.18); border: 1px solid rgba(16, 185, 129, 0.45); color: #6ee7b7; padding: 2px 6px; border-radius: 4px; font-size: 0.65rem; font-weight: 800; cursor: pointer; white-space: nowrap;" title="Reactivar receta en LAMDA (volver a LDN 2 Producción Propia sin alterar precios B2B)">⇄ Producción Propia</button>
+               </div>`
+            : '';
 
         card.innerHTML = `
             <div>
@@ -652,6 +689,7 @@ function renderizarArticulosBunkerLDN1() {
                     ✏️ ($${costoKilo.toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg)
                 </button>
             </div>
+            ${badgeCompraDirectaHtml}
             ${finanzas.listasDesfasadasCount > 0 ? `<div style="margin-top: 4px; padding: 3px 6px; border-radius: 4px; background: rgba(239, 68, 68, 0.18); border: 1px solid rgba(239, 68, 68, 0.45); display: flex; justify-content: space-between; align-items: center; font-size: 0.68rem; color: #fca5a5;" title="Hay ${finanzas.listasDesfasadasCount} lista(s) de venta cuyo precio final grabado en BD no refleja este costo de ${costoBaseBulto.toLocaleString('es-AR', {minimumFractionDigits: 2})}/bulto"><span>⚠️ ${finanzas.listasDesfasadasCount} lista(s) s/recalcular</span><button onclick="event.stopPropagation(); abrirEdicionManualCostoIva('${art.articulo_id}')" style="background: #ef4444; color: white; border: none; border-radius: 3px; padding: 1px 6px; font-size: 0.66rem; font-weight: 700; cursor: pointer;">⚡ Impactar</button></div>` : ''}
             <div class="art-footer" style="margin-top: 6px;">
                 <span>${kilosUnidad.toFixed(2)} kg/bulto</span>
@@ -1035,7 +1073,7 @@ function renderizarArticulosBunkerLDN1() {
                             : ''}
                     </div>
                 `;
-                const btnRegularizarSaldoHtml = Math.abs(stockActualKg) > 0.001
+                const btnRegularizarSaldoHtml = (enReserva && Math.abs(stockActualKg) > 0.001)
                     ? `<button type="button" onclick="event.stopPropagation(); window.abrirModalRegularizarSaldoIngrediente(${ing.id}, '${skuPrincipalEscaped}')" style="width: 100%; background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.42); color: #fde68a; padding: 4px 8px; font-size: 0.70rem; font-weight: 700; border-radius: 4px; cursor: pointer;" title="Ajustar saldo a 0 o traspasar ${stockActualKg.toFixed(2)} kg al ingrediente activo/primario">⚖️ Regularizar saldo (${stockActualKg.toFixed(2)} kg)</button>`
                     : '';
 
@@ -1297,12 +1335,18 @@ function renderizarArticulosBunkerLDN1() {
             );
             ingCard.onclick = () => window.seleccionarIngredienteHuerfano(ing.id);
 
+            const metaIngFab = (particion.metaPorIngId && typeof particion.metaPorIngId.get === 'function')
+                ? particion.metaPorIngId.get(ing.id)
+                : null;
+            const vinculoDualStandby = metaIngFab?.vinculoDualStandby || null;
             const badgeVinculoHtml = esPuenteAP
                 ? `<span class="art-badge-tipo" style="background: rgba(14, 165, 233, 0.18); color: #38bdf8; border: 1px solid rgba(14, 165, 233, 0.42); font-weight: 700;" title="${vinculoPuente.labelOrigen} · Artículo Puente [${vinculoPuente.apCodigo}]">🌉 Puente AP: ${vinculoPuente.apCodigo}</span>`
-                : (enReservaFab
-                    ? `<span class="art-badge-tipo" style="background: rgba(148, 163, 184, 0.16); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.35); font-weight: 700;">⏸️ En reserva (0 recetas)</span>`
-                    : `<span class="art-badge-tipo warning">Sin Vínculo</span>`);
-            const btnRegularizarFabHtml = (!esPuenteAP && Math.abs(stockKg) > 0.001)
+                : (vinculoDualStandby
+                    ? `<span class="art-badge-tipo" style="background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.42); font-weight: 700;" title="Vínculo directo al bulto [${vinculoDualStandby.sku}] pausado para evitar ciclo mientras opere en Producción Propia">🔄 Vínculo dual en standby (${vinculoDualStandby.sku} · Producción)</span>`
+                    : (enReservaFab
+                        ? `<span class="art-badge-tipo" style="background: rgba(148, 163, 184, 0.16); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.35); font-weight: 700;">⏸️ En reserva (0 recetas)</span>`
+                        : `<span class="art-badge-tipo warning">Sin Vínculo</span>`));
+            const btnRegularizarFabHtml = (!esPuenteAP && enReservaFab && Math.abs(stockKg) > 0.001)
                 ? `<button type="button" onclick="event.stopPropagation(); window.abrirModalRegularizarSaldoIngrediente(${ing.id}, '')" style="width: 100%; background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.42); color: #fde68a; padding: 4px 6px; font-size: 0.70rem; font-weight: 700; border-radius: 4px; cursor: pointer;" title="Ajustar saldo a 0 o traspasar ${stockKg.toFixed(2)} kg al ingrediente activo/primario">⚖️ Regularizar saldo (${stockKg.toFixed(2)} kg)</button>`
                 : '';
 
@@ -1484,12 +1528,32 @@ function renderizarArticulosBunkerLDN1() {
             return ingObj && (ingObj.es_mix || composicionMixList.some(cm => cm.mix_id === ingObj.id));
         });
 
-        // Categorización determinista en 3 Sub-Secciones: UP (Fábrica), AP/Mix (Carro/Mezcla), Mono (100%)
+        // Categorización 100% relacional en 3 Sub-Secciones: UP (Fábrica WIP_UP), AP/Pre-Mezcla (WIP_AP/WIP_PREMEZCLA/Fam42), y Fraccionados Comerciales/Packs
         const ctxApUp = (typeof window.resolverCircuitoApExternoUP === 'function')
             ? window.resolverCircuitoApExternoUP(art.articulo_id)
             : null;
-        const esUnidadProductiva = codeStr.startsWith('prod up') || codeStr.includes(' up ') || codeStr.endsWith(' up') || descStr.includes('unidad productiva') || descStr.includes('prod up');
-        const esMixOPuente = !esUnidadProductiva && (Boolean(ctxApUp) || descStr.includes('mix') || codeStr.includes('mix') || codeStr.startsWith('prod ap') || descStr.includes('puente') || rIngsAlimentos.length > 1 || tieneIngredienteMix);
+        const skuUpperArt = String(art.articulo_id || '').trim().toUpperCase();
+        const tipoEstLdn = art.ldn_canonica?.tipoEstructura || '';
+        const relsUpAll = Array.isArray(window.pizarraSimulacionMaster?.articulosProduccionExternaRelacion)
+            ? window.pizarraSimulacionMaster.articulosProduccionExternaRelacion
+            : [];
+        const esUnidadProductiva = tipoEstLdn === 'WIP_UP' ||
+            relsUpAll.some(r => String(r.articulo_produccion_codigo || '').trim().toUpperCase() === skuUpperArt);
+        const esApOPreMezclaUp = relsUpAll.some(r =>
+            String(r.articulo_kilo_codigo || '').trim().toUpperCase() === skuUpperArt ||
+            String(r.articulo_premezcla_codigo || '').trim().toUpperCase() === skuUpperArt
+        );
+        const tieneListasB2B = (window.pizarraSimulacionMaster?.articulosListas || []).some(l =>
+            String(l.articulo_numero || '').trim().toUpperCase() === skuUpperArt
+        );
+        const esMixOPuente = !esUnidadProductiva && (
+            Number(art.familia_id) === 42 ||
+            tipoEstLdn === 'WIP_AP' ||
+            tipoEstLdn === 'WIP_PREMEZCLA' ||
+            Boolean(ctxApUp && ctxApUp.esApExternoUP) ||
+            esApOPreMezclaUp ||
+            (!tieneListasB2B && (tieneIngredienteMix || rIngsAlimentos.length > 1))
+        );
 
         if (esUnidadProductiva) {
             const packPadreContenedor = todos.find(p => p.pack_hijo_codigo && p.pack_hijo_codigo.trim().toLowerCase() === art.articulo_id.trim().toLowerCase());
@@ -2014,15 +2078,23 @@ function renderizarArticulosBunkerLDN1() {
                          <span style="font-weight: 700;">Sim: $${costoBaseTotalBulto.toLocaleString('es-AR', {minimumFractionDigits: 2})}${costoTiempoVal > 0 ? ` (c/MO: $${costoTotalConMoBulto.toLocaleString('es-AR', {minimumFractionDigits: 2})})` : ''}</span>
                        </div>`);
 
-            // Botón de acción quirúrgica individual + Inspector de Costos / Finanzas + Conciliación 5 Solapas (Fraccionar vs Comprar Envasado)
+            // Botón de acción quirúrgica individual + Inspector de Costos / Finanzas + Conciliación 5 Solapas + Switcher Compra Directa
+            const puedeConmutarCompraDirecta = (art.tiene_receta_fisica === true || tieneRecetaPropia) &&
+                !esPack &&
+                Number(art.familia_id) !== 42 &&
+                !esApOPreMezclaUp;
+            const btnCompraDirectaHtml = puedeConmutarCompraDirecta
+                ? `<button type="button" onclick="event.stopPropagation(); window.conmutarModoAbastecimientoArticulo('${art.articulo_id}', 'COMPRA_DIRECTA')" style="background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.40); color: #fcd34d; padding: 2px 6px; border-radius: 4px; font-size: 0.65rem; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 2px;" title="Pasar a Compra Directa en LDN 1 (pausa receta y pone M.O. en $0 sin tocar precios B2B)">⇄ Compra Directa</button>`
+                : '';
             const btnRadiografiaHtml = `
-                <div style="display: inline-flex; gap: 4px; align-items: center;">
+                <div style="display: inline-flex; gap: 4px; align-items: center; flex-wrap: wrap;">
                     <button type="button" onclick="event.stopPropagation(); window.abrirRadiografiaCostosArticulo('${art.articulo_id}')" style="background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.4); color: #38bdf8; padding: 2px 7px; border-radius: 4px; font-size: 0.68rem; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;" title="Ver radiografía financiera paso a paso de cómo se compone el costo y las listas de precios">
                         📊 Costos
                     </button>
                     <button type="button" onclick="event.stopPropagation(); window.abrirModuloConciliacionIA('${art.articulo_id}')" style="background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.42); color: #6ee7b7; padding: 2px 7px; border-radius: 4px; font-size: 0.67rem; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;" title="Comparar ofertas de proveedores vs Costo de Fraccionado Propio LAMDA (Solapa 5)">
                         🤖 Conciliar
                     </button>
+                    ${btnCompraDirectaHtml}
                 </div>
             `;
             const targetIngIdQuirurgico = ingAlimObj ? ingAlimObj.id : (window.ingredienteSeleccionadoId || insumosEmpaqueReceta[0]?.ingrediente_id || ingredientesAsociados[0]?.id || null);
@@ -2073,11 +2145,17 @@ function renderizarArticulosBunkerLDN1() {
             `;
 
             const packPadreContenedor = todos.find(p => p.pack_hijo_codigo && p.pack_hijo_codigo.trim().toLowerCase() === art.articulo_id.trim().toLowerCase());
+            const ldnArt = art.ldn_canonica || null;
+            let badgeCanonicalHtml = `<span class="art-badge-tipo success">📦 Fracc. Directo (LDN 2)</span>`;
+            if (ldnArt && ldnArt.codigo && ldnArt.codigo !== 'LDN_2') {
+                const lblLdn = ldnArt.codigo === 'LDN_3' ? '🧪 Fracc. Mix (LDN 3)' : `🏭 ${ldnArt.tag || ldnArt.codigo}`;
+                badgeCanonicalHtml = `<span class="art-badge-tipo" style="background: ${ldnArt.bgColor || 'rgba(139, 92, 246, 0.18)'}; color: ${ldnArt.color || '#c4b5fd'}; border: 1px solid ${ldnArt.borderColor || 'rgba(139, 92, 246, 0.4)'};">${lblLdn}</span>`;
+            }
             const badgeTipo = esPack
                 ? `<span class="art-badge-tipo" style="background: rgba(168, 85, 247, 0.2); color: #e9d5ff; border: 1px solid rgba(168, 85, 247, 0.4);">📦 Pack Padre (${art.pack_unidades || 10}x)</span>`
                 : (packPadreContenedor
                     ? `<span class="art-badge-tipo pack-hijo" style="background: rgba(236, 72, 153, 0.2); color: #f472b6; border: 1px solid rgba(236, 72, 153, 0.4);" title="Forma parte del pack padre ${packPadreContenedor.articulo_id}">👶 Hijo de Pack (${packPadreContenedor.articulo_id})</span>`
-                    : `<span class="art-badge-tipo success">📦 Mono (100%)</span>`);
+                    : badgeCanonicalHtml);
 
             card.innerHTML = `
                 <div>
@@ -2130,7 +2208,7 @@ function renderizarArticulosBunkerLDN1() {
         gridSinReceta.innerHTML = '<div class="empty-state" style="grid-column: 1/-1;">No se encontraron artículos directos (sin receta).</div>';
     }
     if (gridConRecetaMono && countConMono === 0) {
-        gridConRecetaMono.innerHTML = '<div class="empty-state" style="grid-column: 1/-1;">No se encontraron mono-ingredientes 100% puros.</div>';
+        gridConRecetaMono.innerHTML = '<div class="empty-state" style="grid-column: 1/-1;">No se encontraron fraccionados comerciales ni packs con este filtro.</div>';
     }
     if (gridConRecetaCompuestas && countConCompuestas === 0) {
         gridConRecetaCompuestas.innerHTML = '<div class="empty-state" style="grid-column: 1/-1;">No se encontraron mezclas o artículos puente.</div>';
@@ -3138,15 +3216,30 @@ window.obtenerArticulosMonoIngredientesDeIngrediente = function(ingredienteId) {
     const recetaIngredientesList = master.recetaIngredientes || [];
     const ingredientesList = master.ingredientes || [];
 
-    // 1. Fracciones con receta directa (nota: si art.tiene_receta === true, ya es una presentación transformada en LDN 2, nunca un bulto cerrado sin receta de LDN 1)
+    const composicionMixList = master.composicionMix || [];
+    const relsUpAll = Array.isArray(master.articulosProduccionExternaRelacion)
+        ? master.articulosProduccionExternaRelacion
+        : [];
+    const skusWipUpRelSet = new Set();
+    relsUpAll.forEach(r => {
+        if (r.articulo_produccion_codigo) skusWipUpRelSet.add(String(r.articulo_produccion_codigo).trim().toUpperCase());
+        if (r.articulo_kilo_codigo) skusWipUpRelSet.add(String(r.articulo_kilo_codigo).trim().toUpperCase());
+        if (r.articulo_premezcla_codigo) skusWipUpRelSet.add(String(r.articulo_premezcla_codigo).trim().toUpperCase());
+    });
+
+    // 1. Fracciones comerciales con receta directa activa (100% relacional: cero heurísticas léxicas)
     const fraccionesDirectas = todos.filter(art => {
-        if (art.tiene_receta !== true) return false;
+        if (art.tiene_receta !== true || art.receta_dormida === true) return false;
         if (Number(art.familia_id) === 42) return false;
         if (art.solo_produccion_externa === true || art.propiedades_dinamicas?.obsoleto === true) return false;
 
-        const descStr = (art.descripcion_generada || art.descripcion || '').toLowerCase();
-        const codeStr = (art.articulo_id || '').trim().toLowerCase();
+        const tipoEstLdn = art.ldn_canonica?.tipoEstructura || '';
+        if (tipoEstLdn === 'WIP_UP' || tipoEstLdn === 'WIP_AP' || tipoEstLdn === 'WIP_PREMEZCLA') return false;
 
+        const codeUpper = String(art.articulo_id || '').trim().toUpperCase();
+        if (skusWipUpRelSet.has(codeUpper)) return false;
+
+        const codeStr = codeUpper.toLowerCase();
         const recetasDelArt = recetasList.filter(r => (r.articulo_numero || '').trim().toLowerCase() === codeStr);
         const recetaIds = recetasDelArt.map(r => r.id);
         const ingredientesDeReceta = recetaIngredientesList.filter(ri => recetaIds.includes(ri.receta_id));
@@ -3158,11 +3251,13 @@ window.obtenerArticulosMonoIngredientesDeIngrediente = function(ingredienteId) {
             const ingItem = ingredientesList.find(i => i.id === ri.ingrediente_id);
             return ingItem && !ingItem.es_insumo && ingItem.unidad_medida !== 'Unidades';
         });
+        const tieneIngredienteMix = rIngsAlimentos.some(ri => {
+            const ingItem = ingredientesList.find(i => i.id === ri.ingrediente_id);
+            return ingItem && (ingItem.es_mix || composicionMixList.some(cm => cm.mix_id === ingItem.id));
+        });
 
-        const esUnidadProductiva = codeStr.startsWith('prod up') || codeStr.includes(' up ') || codeStr.endsWith(' up') || descStr.includes('unidad productiva') || descStr.includes('prod up');
-        const esMixOPuente = !esUnidadProductiva && (descStr.includes('mix') || codeStr.includes('mix') || codeStr.startsWith('prod ap') || descStr.includes('puente') || rIngsAlimentos.length > 1);
-
-        return !esUnidadProductiva && !esMixOPuente;
+        // Excluir fórmulas multi-ingrediente no simples o APs consumidores directos de Mix
+        return rIngsAlimentos.length === 1 && !tieneIngredienteMix;
     });
 
     const skusHijosSet = new Set(fraccionesDirectas.map(f => (f.articulo_id || '').trim().toLowerCase()));
@@ -4741,6 +4836,89 @@ window.abrirModalRegularizarSaldoIngrediente = async function(ingredienteId, bul
         });
     } catch (err) {
         Swal.fire({ icon: 'error', title: 'Error al Regularizar Saldo', text: err.message, background: '#151e2e', color: '#f3f4f6' });
+    }
+};
+
+window.conmutarModoAbastecimientoArticulo = async function(sku, modoDestino) {
+    const skuNorm = String(sku || '').trim();
+    const modoNorm = String(modoDestino || '').trim().toUpperCase();
+    if (!skuNorm || !['COMPRA_DIRECTA', 'PRODUCCION_PROPIA', 'AUTO'].includes(modoNorm)) return;
+
+    const esCompraDirecta = modoNorm === 'COMPRA_DIRECTA';
+    const titulo = esCompraDirecta
+        ? `¿Pasar [${skuNorm}] a Compra Directa?`
+        : `¿Reactivar Producción Propia para [${skuNorm}]?`;
+    const detalleHtml = esCompraDirecta
+        ? `<div style="text-align:left; font-size:0.88rem; line-height:1.45; color:#e2e8f0;">
+             <p style="margin-bottom:8px;">Se conmutará <strong>${skuNorm}</strong> al circuito <strong>[LDN 1] Directo</strong>:</p>
+             <ul style="margin:0 0 8px 18px; padding:0;">
+               <li>Su receta física permanece <strong>pausada (sin borrarse)</strong> y conserva los minutos de M.O. configurados.</li>
+               <li>La Mano de Obra efectiva pasa a <strong>$0</strong> y se sincroniza <code>no_producido_por_lambda = true</code> en Depósito.</li>
+               <li>Pasa a alimentar el ingrediente vinculado (para propagar solo a fracciones activas) sin modificar <strong>precios B2B vigentes</strong>.</li>
+             </ul>
+           </div>`
+        : `<div style="text-align:left; font-size:0.88rem; line-height:1.45; color:#e2e8f0;">
+             <p style="margin-bottom:8px;">Se reactivará <strong>${skuNorm}</strong> en <strong>[LDN 2] Transformados</strong>:</p>
+             <ul style="margin:0 0 8px 18px; padding:0;">
+               <li>Vuelve a costear desde su receta vigente + empaque y reactiva su Mano de Obra configurada.</li>
+               <li>Sincroniza <code>no_producido_por_lambda = false</code> en Búnker y Depósito, dejando en standby cualquier auto-vínculo cíclico.</li>
+               <li>Mantiene intactos los <strong>precios B2B vigentes</strong> hasta que decidas impactar cambios.</li>
+             </ul>
+           </div>`;
+
+    const confirmRes = await Swal.fire({
+        icon: 'question',
+        title: titulo,
+        html: detalleHtml,
+        showCancelButton: true,
+        confirmButtonText: esCompraDirecta ? '⇄ Pasar a Compra Directa' : '⇄ Activar Producción Propia',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: esCompraDirecta ? '#d97706' : '#059669',
+        background: '#151e2e',
+        color: '#f3f4f6'
+    });
+    if (!confirmRes.isConfirmed) return;
+
+    try {
+        Swal.fire({
+            title: 'Actualizando modo de abastecimiento...',
+            allowOutsideClick: false,
+            background: '#151e2e',
+            color: '#f3f4f6',
+            didOpen: () => Swal.showLoading()
+        });
+        const res = await fetch(`/api/produccion/articulos/${encodeURIComponent(skuNorm)}/modo-abastecimiento`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ modo_abastecimiento: modoNorm })
+        });
+        const resp = await res.json();
+        if (!res.ok || !resp.ok) {
+            throw new Error(resp.error || `HTTP ${res.status}`);
+        }
+        if (typeof window.inicializarPizarra === 'function') {
+            await window.inicializarPizarra(true);
+        }
+        if (typeof window.refrescarRadarSilenciosoPizarra === 'function') {
+            window.refrescarRadarSilenciosoPizarra();
+        }
+        Swal.fire({
+            icon: 'success',
+            title: esCompraDirecta ? 'Compra Directa activa' : 'Producción Propia activa',
+            text: `${resp.articulo_id} opera ahora en ${resp.ldn_canonica?.tag || resp.modo_abastecimiento_efectivo}. Los precios B2B vigentes permanecen sin cambios.`,
+            timer: 2400,
+            showConfirmButton: false,
+            background: '#151e2e',
+            color: '#f3f4f6'
+        });
+    } catch (err) {
+        Swal.fire({
+            icon: 'error',
+            title: 'No se pudo cambiar el modo',
+            text: err.message,
+            background: '#151e2e',
+            color: '#f3f4f6'
+        });
     }
 };
 

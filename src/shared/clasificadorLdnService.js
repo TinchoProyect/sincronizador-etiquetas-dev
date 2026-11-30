@@ -79,8 +79,48 @@ const METADATA_LDN = Object.freeze({
     }
 });
 
+const MODOS_ABASTECIMIENTO = Object.freeze(['AUTO', 'COMPRA_DIRECTA', 'PRODUCCION_PROPIA']);
+
 function normSku(sku) {
     return String(sku || '').trim().toUpperCase();
+}
+
+function normalizarModoAbastecimiento(raw) {
+    const val = String(raw || 'AUTO').trim().toUpperCase();
+    return MODOS_ABASTECIMIENTO.includes(val) ? val : 'AUTO';
+}
+
+function resolverModoAbastecimientoEfectivo(art, tieneRecetaFisica) {
+    const modo = normalizarModoAbastecimiento(art && art.modo_abastecimiento);
+    if (modo === 'COMPRA_DIRECTA') return 'COMPRA_DIRECTA';
+    if (modo === 'PRODUCCION_PROPIA') return tieneRecetaFisica ? 'PRODUCCION_PROPIA' : 'COMPRA_DIRECTA';
+    return tieneRecetaFisica ? 'PRODUCCION_PROPIA' : 'COMPRA_DIRECTA';
+}
+
+/**
+ * Migración aditiva idempotente con fast-path 100% solo lectura para
+ * `public.bunker_articulos.modo_abastecimiento` (`AUTO` | `COMPRA_DIRECTA` | `PRODUCCION_PROPIA`).
+ */
+async function asegurarEsquemaModoAbastecimiento(runner) {
+    if (!runner || typeof runner.query !== 'function') {
+        return { ok: false, fast_path: false, ddl_emitidos: 0, error: 'Runner DB inválido' };
+    }
+    const colRes = await runner.query(
+        `SELECT 1
+         FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'bunker_articulos'
+           AND column_name = 'modo_abastecimiento'
+         LIMIT 1`
+    );
+    if (colRes.rowCount > 0) {
+        return { ok: true, fast_path: true, ddl_emitidos: 0 };
+    }
+    await runner.query(`
+        ALTER TABLE public.bunker_articulos
+          ADD COLUMN IF NOT EXISTS modo_abastecimiento VARCHAR(24) NOT NULL DEFAULT 'AUTO';
+    `);
+    return { ok: true, fast_path: false, ddl_emitidos: 1 };
 }
 
 function parseProps(raw) {
@@ -107,6 +147,7 @@ function construirIndiceClasificacionLdn(datos = {}) {
             es_pack: Boolean(a.es_pack),
             es_combo: Boolean(a.es_combo),
             pack_hijo_codigo: a.pack_hijo_codigo ? String(a.pack_hijo_codigo).trim() : null,
+            modo_abastecimiento: normalizarModoAbastecimiento(a.modo_abastecimiento),
             propiedades_dinamicas: parseProps(a.propiedades_dinamicas)
         });
     }
@@ -201,6 +242,7 @@ function construirIndiceClasificacionLdn(datos = {}) {
  * Carga el índice canónico LDN desde PostgreSQL en un único Promise.all (< 10 ms).
  */
 async function cargarIndiceClasificacionLdn(db) {
+    await asegurarEsquemaModoAbastecimiento(db).catch(() => null);
     const [
         artsRes,
         recRes,
@@ -216,6 +258,7 @@ async function cargarIndiceClasificacionLdn(db) {
                    COALESCE(es_pack, false) AS es_pack,
                    pack_hijo_codigo,
                    COALESCE(es_combo, false) AS es_combo,
+                   COALESCE(modo_abastecimiento, 'AUTO') AS modo_abastecimiento,
                    propiedades_dinamicas
             FROM public.bunker_articulos
         `),
@@ -254,14 +297,18 @@ async function cargarIndiceClasificacionLdn(db) {
     });
 }
 
-function enriquecerResultado(ldnNum, tipoEstructura, motivo) {
+function enriquecerResultado(ldnNum, tipoEstructura, motivo, extra = {}) {
     const meta = METADATA_LDN[ldnNum] || METADATA_LDN[1];
     return {
         ...meta,
         ldn: meta.id,
         tipo_estructura: tipoEstructura,
         es_comercial: tipoEstructura === 'COMERCIAL',
-        motivo
+        motivo,
+        modo_abastecimiento: extra.modo_abastecimiento || 'AUTO',
+        modo_abastecimiento_efectivo: extra.modo_abastecimiento_efectivo || null,
+        tiene_receta_fisica: Boolean(extra.tiene_receta_fisica),
+        receta_dormida: Boolean(extra.receta_dormida)
     };
 }
 
@@ -280,31 +327,44 @@ function clasificarArticuloLdn(indice, skuRaw, visited = new Set()) {
         return enriquecerResultado(1, 'COMERCIAL', 'sin_bunker');
     }
 
+    const modoConfig = normalizarModoAbastecimiento(art.modo_abastecimiento);
+
     // 1. LDN 8: Combos y Packs Especiales
     if (art.es_combo === true || indice.comboSkus.has(k) || Number(art.familia_id) === 47) {
-        return enriquecerResultado(8, 'COMERCIAL', 'combo');
+        return enriquecerResultado(8, 'COMERCIAL', 'combo', { modo_abastecimiento: modoConfig });
     }
 
     // 2. Vínculo directo en articulos_produccion_externa_relacion (LDN 4, 5, 6)
     const upDirecto = indice.upByUpSku.get(k);
     if (upDirecto) {
-        return enriquecerResultado(upDirecto.ldn, 'WIP_UP', `up_prod_ldn${upDirecto.ldn}`);
+        return enriquecerResultado(upDirecto.ldn, 'WIP_UP', `up_prod_ldn${upDirecto.ldn}`, { modo_abastecimiento: modoConfig });
     }
     const upAp = indice.upByApSku.get(k);
     if (upAp) {
-        return enriquecerResultado(upAp.ldn, 'WIP_AP', `up_ap_ldn${upAp.ldn}`);
+        return enriquecerResultado(upAp.ldn, 'WIP_AP', `up_ap_ldn${upAp.ldn}`, { modo_abastecimiento: modoConfig });
     }
     const upPre = indice.upByPreSku.get(k);
     if (upPre) {
-        return enriquecerResultado(upPre.ldn, 'WIP_PREMEZCLA', `up_pre_ldn${upPre.ldn}`);
+        return enriquecerResultado(upPre.ldn, 'WIP_PREMEZCLA', `up_pre_ldn${upPre.ldn}`, { modo_abastecimiento: modoConfig });
     }
 
     // 3. Linaje estructural por receta propia (public.recetas + public.receta_ingredientes)
     const rec = indice.recBySku.get(k);
     const props = art.propiedades_dinamicas || {};
     const esWipFlag = Number(art.familia_id) === 42 || Boolean(props.presentacion_variable_wip === true);
+    const tieneRecetaFisica = Boolean(rec && Array.isArray(rec.items) && rec.items.length > 0);
+    const modoEfectivo = resolverModoAbastecimientoEfectivo(art, tieneRecetaFisica);
 
-    if (rec && Array.isArray(rec.items) && rec.items.length > 0) {
+    if (tieneRecetaFisica && modoEfectivo === 'COMPRA_DIRECTA' && !esWipFlag) {
+        return enriquecerResultado(1, 'COMERCIAL', 'doble_juego_compra_directa', {
+            modo_abastecimiento: modoConfig,
+            modo_abastecimiento_efectivo: 'COMPRA_DIRECTA',
+            tiene_receta_fisica: true,
+            receta_dormida: true
+        });
+    }
+
+    if (tieneRecetaFisica) {
         let maxLdnExterno = 0; // Precedencia: 6 > 5 > 4
         let tieneMixElaborado = false;
 
@@ -354,34 +414,43 @@ function clasificarArticuloLdn(indice, skuRaw, visited = new Set()) {
         }
 
         const tipoSalida = esWipFlag ? 'WIP_AP' : 'COMERCIAL';
+        const extraMeta = {
+            modo_abastecimiento: modoConfig,
+            modo_abastecimiento_efectivo: 'PRODUCCION_PROPIA',
+            tiene_receta_fisica: true,
+            receta_dormida: false
+        };
         if (maxLdnExterno >= 4) {
-            return enriquecerResultado(maxLdnExterno, tipoSalida, `receta_up_ldn${maxLdnExterno}`);
+            return enriquecerResultado(maxLdnExterno, tipoSalida, `receta_up_ldn${maxLdnExterno}`, extraMeta);
         }
         if (tieneMixElaborado) {
-            return enriquecerResultado(3, tipoSalida, 'receta_mix_puente');
+            return enriquecerResultado(3, tipoSalida, 'receta_mix_puente', extraMeta);
         }
-        return enriquecerResultado(2, tipoSalida, 'receta_mp_pura');
+        return enriquecerResultado(2, tipoSalida, 'receta_mp_pura', extraMeta);
     }
 
     // 4. Pack comercial: hereda la línea de su artículo hijo (mínimo LDN 2)
     if (art.pack_hijo_codigo) {
         const sub = clasificarArticuloLdn(indice, art.pack_hijo_codigo, new Set(visited));
         const ldnPack = sub.ldn >= 2 ? sub.ldn : 2;
-        return enriquecerResultado(ldnPack, 'COMERCIAL', `pack_de_${normSku(art.pack_hijo_codigo)}_ldn${ldnPack}`);
+        return enriquecerResultado(ldnPack, 'COMERCIAL', `pack_de_${normSku(art.pack_hijo_codigo)}_ldn${ldnPack}`, { modo_abastecimiento: modoConfig });
     }
 
     // 5. Insumo / Envase puro (Familia 46)
     if (Number(art.familia_id) === 46) {
-        return enriquecerResultado(1, 'INSUMO', 'familia_insumos');
+        return enriquecerResultado(1, 'INSUMO', 'familia_insumos', { modo_abastecimiento: modoConfig });
     }
 
     // 6. Artículo puente WIP sin receta ni UP declarada
     if (esWipFlag) {
-        return enriquecerResultado(4, 'WIP_AP', 'wip_sin_receta_ni_up');
+        return enriquecerResultado(4, 'WIP_AP', 'wip_sin_receta_ni_up', { modo_abastecimiento: modoConfig });
     }
 
     // 7. Default: Bulto Cerrado Directo (sin receta)
-    return enriquecerResultado(1, 'COMERCIAL', 'bulto_directo');
+    return enriquecerResultado(1, 'COMERCIAL', 'bulto_directo', {
+        modo_abastecimiento: modoConfig,
+        modo_abastecimiento_efectivo: 'COMPRA_DIRECTA'
+    });
 }
 
 /**
@@ -400,12 +469,143 @@ function formatearLdnParaFrontend(res) {
         borderColor: r.borderColor,
         esComercial: Boolean(r.es_comercial),
         tipoEstructura: r.tipo_estructura,
-        motivo: r.motivo
+        motivo: r.motivo,
+        modoAbastecimiento: r.modo_abastecimiento || 'AUTO',
+        modoAbastecimientoEfectivo: r.modo_abastecimiento_efectivo || null,
+        tieneRecetaFisica: Boolean(r.tiene_receta_fisica),
+        recetaDormida: Boolean(r.receta_dormida)
     };
+}
+
+/**
+ * Transacción canónica de conmutación de `modo_abastecimiento` (`AUTO` | `COMPRA_DIRECTA` | `PRODUCCION_PROPIA`):
+ *  - No elimina recetas ni borra `minutos_mano_obra` / `costo_tiempo` (preservados para vuelta a producción).
+ *  - Sincroniza `no_producido_por_lambda` en `bunker_articulos` y `stock_real_consolidado`.
+ *  - No modifica precios B2B silenciosamente (`bunker_lista_articulos.precio_final` permanece intacto).
+ */
+async function aplicarModoAbastecimientoArticulo(runner, skuRaw, modoSolicitado, { enTransaccion = false } = {}) {
+    if (!runner || typeof runner.query !== 'function') {
+        const err = new Error('Runner DB inválido para cambiar modo_abastecimiento.');
+        err.statusCode = 500;
+        throw err;
+    }
+    const skuInput = String(skuRaw || '').trim();
+    const modoNorm = String(modoSolicitado || '').trim().toUpperCase();
+    if (!skuInput || !MODOS_ABASTECIMIENTO.includes(modoNorm)) {
+        const err = new Error(`modo_abastecimiento inválido. Valores permitidos: ${MODOS_ABASTECIMIENTO.join(', ')}`);
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const tienePoolConnect = !enTransaccion && typeof runner.connect === 'function';
+    const client = tienePoolConnect ? await runner.connect() : runner;
+    const manejaTxPropia = !enTransaccion;
+
+    try {
+        if (manejaTxPropia) await client.query('BEGIN');
+        await asegurarEsquemaModoAbastecimiento(client);
+
+        const artRes = await client.query(
+            `SELECT articulo_id, familia_id, COALESCE(modo_abastecimiento, 'AUTO') AS modo_abastecimiento,
+                    COALESCE(no_producido_por_lambda, false) AS no_producido_por_lambda
+             FROM public.bunker_articulos
+             WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1))
+             LIMIT 1`,
+            [skuInput]
+        );
+        if (artRes.rowCount === 0) {
+            const err = new Error(`Artículo "${skuInput}" no encontrado en bunker_articulos.`);
+            err.statusCode = 404;
+            throw err;
+        }
+        const art = artRes.rows[0];
+        const skuExacto = art.articulo_id;
+
+        const upChk = await client.query(
+            `SELECT 1
+             FROM public.articulos_produccion_externa_relacion
+             WHERE UPPER(BTRIM(articulo_produccion_codigo)) = UPPER(BTRIM($1))
+                OR UPPER(BTRIM(articulo_kilo_codigo)) = UPPER(BTRIM($1))
+                OR UPPER(BTRIM(COALESCE(articulo_premezcla_codigo, ''))) = UPPER(BTRIM($1))
+             LIMIT 1`,
+            [skuExacto]
+        );
+        if (Number(art.familia_id) === 42 || upChk.rowCount > 0) {
+            const err = new Error(`El nodo interno WIP/AP/UP "${skuExacto}" no admite cambio manual de modo_abastecimiento.`);
+            err.statusCode = 400;
+            throw err;
+        }
+
+        const recRes = await client.query(
+            `SELECT COUNT(*)::int AS cnt
+             FROM public.recetas r
+             JOIN public.receta_ingredientes ri ON ri.receta_id = r.id
+             WHERE UPPER(BTRIM(r.articulo_numero)) = UPPER(BTRIM($1))`,
+            [skuExacto]
+        );
+        const tieneRecetaFisica = Number(recRes.rows[0]?.cnt || 0) > 0;
+        const modoEfectivo = resolverModoAbastecimientoEfectivo({ modo_abastecimiento: modoNorm }, tieneRecetaFisica);
+        const noProducidoNuevo = modoEfectivo === 'COMPRA_DIRECTA';
+
+        await client.query(
+            `UPDATE public.bunker_articulos
+             SET modo_abastecimiento = $1,
+                 no_producido_por_lambda = $2,
+                 updated_at = NOW()
+             WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($3))`,
+            [modoNorm, noProducidoNuevo, skuExacto]
+        );
+
+        await client.query(
+            `UPDATE public.stock_real_consolidado
+             SET no_producido_por_lambda = $1
+             WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))`,
+            [noProducidoNuevo, skuExacto]
+        );
+
+        const laCntRes = await client.query(
+            `SELECT COUNT(*)::int AS cnt
+             FROM public.bunker_lista_articulos
+             WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))
+               AND disponible = true`,
+            [skuExacto]
+        );
+
+        const indiceLdn = await cargarIndiceClasificacionLdn(client);
+        const ldnCanonica = formatearLdnParaFrontend(clasificarArticuloLdn(indiceLdn, skuExacto));
+
+        if (manejaTxPropia) await client.query('COMMIT');
+
+        return {
+            ok: true,
+            articulo_id: skuExacto,
+            modo_abastecimiento: modoNorm,
+            modo_abastecimiento_efectivo: modoEfectivo,
+            tiene_receta_fisica: tieneRecetaFisica,
+            receta_dormida: Boolean(tieneRecetaFisica && modoEfectivo === 'COMPRA_DIRECTA'),
+            no_producido_por_lambda: noProducidoNuevo,
+            ldn_canonica: ldnCanonica,
+            listas_activas_afectadas: Number(laCntRes.rows[0]?.cnt || 0)
+        };
+    } catch (err) {
+        if (manejaTxPropia) {
+            try { await client.query('ROLLBACK'); } catch (_) {}
+        }
+        throw err;
+    } finally {
+        if (tienePoolConnect && client && typeof client.release === 'function') {
+            client.release();
+        }
+    }
 }
 
 module.exports = {
     METADATA_LDN,
+    MODOS_ABASTECIMIENTO,
+    normalizarModoAbastecimiento,
+    resolverModoAbastecimientoEfectivo,
+    asegurarEsquemaModoAbastecimiento,
+    aplicarModoAbastecimientoArticulo,
     construirIndiceClasificacionLdn,
     cargarIndiceClasificacionLdn,
     clasificarArticuloLdn,

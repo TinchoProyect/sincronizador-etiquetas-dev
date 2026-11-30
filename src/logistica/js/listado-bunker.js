@@ -2060,6 +2060,8 @@ window.abrirGestorPrecios = async function(articulo_id, descripcion, iva, opcion
     document.getElementById('gp-producto').innerText = descripcion;
     const gpLdnBadgeEl = document.getElementById('gp-ldn-badge');
     if (gpLdnBadgeEl) gpLdnBadgeEl.style.display = 'none';
+    const gpBtnModoEl = document.getElementById('gp-btn-modo-abastecimiento');
+    if (gpBtnModoEl) { gpBtnModoEl.style.display = 'none'; gpBtnModoEl.onclick = null; }
     document.getElementById('gp-articulo-id').value = articulo_id;
     gp_ivaGlobal = parseFloat(iva) || 21;
     gp_activeTabIdx = 0;
@@ -2392,6 +2394,35 @@ window.abrirGestorPrecios = async function(articulo_id, descripcion, iva, opcion
                 gpLdnBadge.style.display = 'inline-block';
             }
 
+            // Switcher canónico Compra Directa <-> Producción Propia (solo SKUs comerciales con receta física, nunca WIP/AP/UP)
+            const gpBtnModo = document.getElementById('gp-btn-modo-abastecimiento');
+            if (gpBtnModo) {
+                const esInternoWip = Number(data.familia_id) === 42 ||
+                    ['WIP_AP', 'WIP_UP', 'WIP_PREMEZCLA'].includes(ldnModal?.tipoEstructura || '');
+                const tieneRecetaFisica = Boolean(data.tiene_receta_fisica || data.receta_id);
+                if (tieneRecetaFisica && !esInternoWip && data.articulo_id) {
+                    const esCompraDirecta = data.receta_dormida === true || data.modo_abastecimiento_efectivo === 'COMPRA_DIRECTA';
+                    const modoDestino = esCompraDirecta ? 'PRODUCCION_PROPIA' : 'COMPRA_DIRECTA';
+                    gpBtnModo.style.display = 'inline-flex';
+                    gpBtnModo.style.alignItems = 'center';
+                    gpBtnModo.style.gap = '4px';
+                    gpBtnModo.innerText = esCompraDirecta ? '⇄ Pasar a Producción Propia' : '⇄ Pasar a Compra Directa';
+                    gpBtnModo.title = esCompraDirecta
+                        ? 'Reactivar receta de elaboración en LAMDA (vuelve a LDN 2 y reactiva Mano de Obra / vínculo Depósito sin tocar precios B2B)'
+                        : 'Conmutar temporalmente a Compra Directa en LDN 1 (conserva la receta pausada y minutos de M.O., pone M.O. efectiva en $0 sin tocar precios B2B)';
+                    gpBtnModo.style.background = esCompraDirecta ? '#ecfdf5' : '#fffbeb';
+                    gpBtnModo.style.color = esCompraDirecta ? '#065f46' : '#92400e';
+                    gpBtnModo.style.border = `1px solid ${esCompraDirecta ? '#6ee7b7' : '#fcd34d'}`;
+                    gpBtnModo.onclick = (ev) => {
+                        ev.preventDefault();
+                        window.conmutarModoAbastecimientoBunker(data.articulo_id, modoDestino);
+                    };
+                } else {
+                    gpBtnModo.style.display = 'none';
+                    gpBtnModo.onclick = null;
+                }
+            }
+
             // Renderizar la Receta Activa de Origen
             const recetaInfoBadge = document.getElementById('gp-receta-info-badge');
             const recetaIngredientes = document.getElementById('gp-receta-ingredientes');
@@ -2400,9 +2431,15 @@ window.abrirGestorPrecios = async function(articulo_id, descripcion, iva, opcion
             if (recetaInfoBadge && recetaIngredientes) {
                 if (data.receta_id) {
                     if (btnEliminarReceta) btnEliminarReceta.style.display = 'inline-flex';
-                    recetaInfoBadge.innerText = `RECETA ID: ${data.receta_id}`;
-                    recetaInfoBadge.style.background = '#dbeafe';
-                    recetaInfoBadge.style.color = '#1e40af';
+                    if (data.receta_dormida === true) {
+                        recetaInfoBadge.innerText = `RECETA ID: ${data.receta_id} (PAUSADA · Compra Directa)`;
+                        recetaInfoBadge.style.background = '#fef3c7';
+                        recetaInfoBadge.style.color = '#92400e';
+                    } else {
+                        recetaInfoBadge.innerText = `RECETA ID: ${data.receta_id}`;
+                        recetaInfoBadge.style.background = '#dbeafe';
+                        recetaInfoBadge.style.color = '#1e40af';
+                    }
                     
                     let html = '';
                     if (data.receta_ingredientes && data.receta_ingredientes.length > 0) {
@@ -15008,5 +15045,87 @@ window.abrirModalTelemetriaCloudflare = async function() {
         });
     } catch(err) {
         Swal.fire('Error', err.message, 'error');
+    }
+};
+
+window.conmutarModoAbastecimientoBunker = async function(sku, modoDestino) {
+    const skuNorm = String(sku || '').trim();
+    const modoNorm = String(modoDestino || '').trim().toUpperCase();
+    if (!skuNorm || !['COMPRA_DIRECTA', 'PRODUCCION_PROPIA', 'AUTO'].includes(modoNorm)) return;
+
+    const esCompraDirecta = modoNorm === 'COMPRA_DIRECTA';
+    const titulo = esCompraDirecta
+        ? `¿Pasar [${skuNorm}] a Compra Directa?`
+        : `¿Reactivar Producción Propia para [${skuNorm}]?`;
+    const detalleHtml = esCompraDirecta
+        ? `<div style="text-align:left; font-size:0.9rem; line-height:1.45;">
+             <p style="margin-bottom:8px;">Se conmutará <strong>${skuNorm}</strong> al circuito <strong>LDN 1 · Compra Directa</strong>:</p>
+             <ul style="margin:0 0 8px 18px; padding:0;">
+               <li>Su receta física queda <strong>pausada (no se borra)</strong> y sus minutos de M.O. se conservan intactos.</li>
+               <li>La Mano de Obra efectiva pasa a <strong>$0</strong> en cálculos y se sincroniza <code>no_producido_por_lambda = true</code> en Depósito.</li>
+               <li><strong>0 cambios automáticos</strong> en precios B2B vigentes.</li>
+             </ul>
+           </div>`
+        : `<div style="text-align:left; font-size:0.9rem; line-height:1.45;">
+             <p style="margin-bottom:8px;">Se reactivará <strong>${skuNorm}</strong> en <strong>LDN 2 · Producción Propia</strong>:</p>
+             <ul style="margin:0 0 8px 18px; padding:0;">
+               <li>Vuelve a calcular costo base desde su receta vigente + empaque y reactiva su Mano de Obra configurada.</li>
+               <li>Sincroniza <code>no_producido_por_lambda = false</code> en Búnker y Depósito (sin ciclo con su ingrediente origen).</li>
+               <li><strong>0 cambios automáticos</strong> en precios B2B vigentes.</li>
+             </ul>
+           </div>`;
+
+    let confirmado = false;
+    if (typeof Swal !== 'undefined') {
+        const res = await Swal.fire({
+            icon: 'question',
+            title: titulo,
+            html: detalleHtml,
+            showCancelButton: true,
+            confirmButtonText: esCompraDirecta ? '⇄ Pasar a Compra Directa' : '⇄ Activar Producción Propia',
+            cancelButtonText: 'Cancelar',
+            confirmButtonColor: esCompraDirecta ? '#d97706' : '#059669'
+        });
+        confirmado = Boolean(res.isConfirmed);
+    } else {
+        confirmado = window.confirm(`${titulo}\nNo modifica precios B2B ni elimina la receta.`);
+    }
+    if (!confirmado) return;
+
+    try {
+        if (typeof Swal !== 'undefined') {
+            Swal.fire({ title: 'Actualizando modo...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+        }
+        const resp = await fetch(`/api/produccion/articulos/${encodeURIComponent(skuNorm)}/modo-abastecimiento`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ modo_abastecimiento: modoNorm })
+        });
+        const json = await resp.json();
+        if (!resp.ok || !json.ok) {
+            throw new Error(json.error || `HTTP ${resp.status}`);
+        }
+        if (typeof cargarArticulos === 'function') {
+            cargarArticulos();
+        }
+        if (typeof window.abrirGestorPrecios === 'function') {
+            const descCur = document.getElementById('gp-producto')?.innerText || skuNorm;
+            await window.abrirGestorPrecios(json.articulo_id || skuNorm, descCur, typeof gp_ivaGlobal !== 'undefined' ? gp_ivaGlobal : 21);
+        }
+        if (typeof Swal !== 'undefined') {
+            Swal.fire({
+                icon: 'success',
+                title: esCompraDirecta ? 'Compra Directa activa' : 'Producción Propia activa',
+                text: `${json.articulo_id} ahora opera en ${json.ldn_canonica?.tag || json.modo_abastecimiento_efectivo}. Los precios B2B vigentes permanecen intactos.`,
+                timer: 2400,
+                showConfirmButton: false
+            });
+        }
+    } catch (err) {
+        if (typeof Swal !== 'undefined') {
+            Swal.fire('Error', err.message || 'No se pudo cambiar el modo de abastecimiento', 'error');
+        } else {
+            alert(err.message || 'Error al cambiar modo de abastecimiento');
+        }
     }
 };

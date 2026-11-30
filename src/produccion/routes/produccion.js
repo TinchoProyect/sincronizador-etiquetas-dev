@@ -28,7 +28,10 @@ const { construirCteReservasUnificadas } = require('../utils/reservasStockSqlHel
 const {
     construirIndiceClasificacionLdn,
     clasificarArticuloLdn,
-    formatearLdnParaFrontend
+    formatearLdnParaFrontend,
+    asegurarEsquemaModoAbastecimiento,
+    resolverModoAbastecimientoEfectivo,
+    aplicarModoAbastecimientoArticulo
 } = require('../../shared/clasificadorLdnService');
 
 // 🥣 Catálogo comercial dinámico de ingredientes resueltos recursivamente (sin pesos, porcentajes ni costos)
@@ -6163,6 +6166,7 @@ router.delete('/categorias/:id', async (req, res) => {
 router.get('/simulacion/inicializar', async (req, res) => {
     try {
         const db = req.db || pool;
+        await asegurarEsquemaModoAbastecimiento(db).catch(() => null);
         const [
             ingredientes,
             composicionMix,
@@ -6208,6 +6212,7 @@ router.get('/simulacion/inicializar', async (req, res) => {
                     COALESCE(ba.no_producido_por_lambda, false) AS no_producido_por_lambda,
                     COALESCE(src.no_producido_por_lambda, false) AS src_no_producido_por_lambda,
                     COALESCE(src.solo_produccion_externa, false) AS solo_produccion_externa,
+                    COALESCE(ba.modo_abastecimiento, 'AUTO') AS modo_abastecimiento,
                     ba.familia_id,
                     ba.propiedades_dinamicas,
                     ba.minutos_mano_obra,
@@ -6268,6 +6273,9 @@ router.get('/simulacion/inicializar', async (req, res) => {
                       ELSE
                         GREATEST(0, COALESCE(src.stock_consolidado, 0) - (COALESCE(res_art.cantidad_reservada, 0) + COALESCE(res_padres.reservado_en_packs, 0)))
                     END AS stock_consolidado,
+                    EXISTS (
+                        SELECT 1 FROM public.recetas r WHERE r.articulo_numero = ba.articulo_id
+                    ) AS tiene_receta_fisica,
                     EXISTS (
                         SELECT 1 FROM public.recetas r WHERE r.articulo_numero = ba.articulo_id
                     ) AS tiene_receta
@@ -6494,10 +6502,20 @@ router.get('/simulacion/inicializar', async (req, res) => {
             comboSkus: combosComponentes.rows
         });
 
-        const articulosBunkerConLdn = articulosBunker.rows.map(art => ({
-            ...art,
-            ldn_canonica: formatearLdnParaFrontend(clasificarArticuloLdn(indiceLdn, art.articulo_id))
-        }));
+        const articulosBunkerConLdn = articulosBunker.rows.map(art => {
+            const tieneRecetaFisica = Boolean(art.tiene_receta_fisica);
+            const modoEfectivo = resolverModoAbastecimientoEfectivo(art, tieneRecetaFisica);
+            const recetaDormida = Boolean(tieneRecetaFisica && modoEfectivo === 'COMPRA_DIRECTA');
+            return {
+                ...art,
+                tiene_receta_fisica: tieneRecetaFisica,
+                modo_abastecimiento: art.modo_abastecimiento || 'AUTO',
+                modo_abastecimiento_efectivo: modoEfectivo,
+                receta_dormida: recetaDormida,
+                tiene_receta: Boolean(tieneRecetaFisica && !recetaDormida),
+                ldn_canonica: formatearLdnParaFrontend(clasificarArticuloLdn(indiceLdn, art.articulo_id))
+            };
+        });
 
         res.json({
             ingredientes: ingredientes,
@@ -6523,6 +6541,25 @@ router.get('/simulacion/inicializar', async (req, res) => {
     } catch (error) {
         console.error('❌ Error en GET /simulacion/inicializar:', error);
         res.status(500).json({ error: 'Error al inicializar los datos de simulación', detalle: error.message });
+    }
+});
+
+/**
+ * PATCH /api/produccion/articulos/:sku/modo-abastecimiento
+ * Conmuta el modo de abastecimiento de un SKU comercial ('AUTO' | 'COMPRA_DIRECTA' | 'PRODUCCION_PROPIA')
+ * sin borrar recetas ni modificar precios B2B silenciosamente.
+ */
+router.patch('/articulos/:sku/modo-abastecimiento', async (req, res) => {
+    try {
+        const db = req.db || pool;
+        const sku = String(req.params?.sku || '').trim();
+        const modoSolicitado = req.body?.modo_abastecimiento;
+        const resultado = await aplicarModoAbastecimientoArticulo(db, sku, modoSolicitado);
+        return res.json(resultado);
+    } catch (error) {
+        const status = Number(error?.statusCode) || 500;
+        console.error('❌ Error en PATCH /articulos/:sku/modo-abastecimiento:', error.message);
+        return res.status(status).json({ ok: false, error: error.message });
     }
 });
 

@@ -397,8 +397,8 @@ async function run() {
         });
 
         const htmlChecks = [
-            { rel: 'src/produccion/pages/pizarra-simulacion.html', re: /\?v=20261129_ap_externo_up_y_pausa_ldn2/ },
-            { rel: 'src/logistica/pages/listado-bunker.html', re: /\?v=20261129_paquete2_estado_suspenso/ },
+            { rel: 'src/produccion/pages/pizarra-simulacion.html', re: /\?v=20261129_doble_juego_y_ldn2_relacional/ },
+            { rel: 'src/logistica/pages/listado-bunker.html', re: /\?v=20261129_doble_juego_y_ldn2_relacional/ },
             { rel: 'src/presupuestos/pages/crear-presupuesto.html', re: /\?v=20261129_paquete2_estado_suspenso/ },
             { rel: 'src/presupuestos/pages/editar-presupuesto.html', re: /\?v=20261129_paquete2_estado_suspenso/ }
         ];
