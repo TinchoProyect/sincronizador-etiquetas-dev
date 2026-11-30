@@ -1848,7 +1848,7 @@
     <!-- LADO DERECHO: ACCIONES COMPACTAS (ICONOS) -->
     <div class="header-actions" style="display: flex; gap: 8px; align-items: center; flex-shrink: 0;">
       <button class="btn btn-secondary" id="btn-radar-costos-header" onclick="window.abrirConsolaImpactoCascada && window.abrirConsolaImpactoCascada()" style="padding: 5px 10px; font-size: 0.76rem; height: 34px; border-radius: 6px; font-weight: 700; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px;" title="Consola Única de Impacto en Cascada y Radar de Costos (LDN 1–8 + Nodos)">
-        🕸️ Radar <span id="radar-costos-badge" style="background: #475569; color: #f8fafc; padding: 1px 6px; border-radius: 10px; font-weight: 800; font-size: 0.70rem;">...</span>
+        <span id="radar-costos-icono">🕸️</span> Radar <span id="radar-costos-badge" style="background: #475569; color: #f8fafc; padding: 1px 6px; border-radius: 10px; font-weight: 800; font-size: 0.70rem;">...</span><span id="radar-suspenso-pill" onclick="event.stopPropagation(); window.abrirConsolaImpactoCascada && window.abrirConsolaImpactoCascada({ tabInicial: 'en_suspenso' })" style="display: none; background: rgba(245, 158, 11, 0.14); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.42); padding: 1px 6px; border-radius: 10px; font-weight: 700; font-size: 0.69rem; cursor: pointer;"></span>
       </button>
       <button class="btn btn-secondary" id="btn-lotes-pendientes-header" style="display: none; padding: 5px 11px; font-size: 0.76rem; height: 34px; border-radius: 6px; font-weight: 700; white-space: nowrap; align-items: center; gap: 6px;" title="Lotes recibidos en depósito pendientes de vincular">
       </button>
@@ -15864,7 +15864,7 @@
   <script src="/api/produccion/nodos/comunicaciones-modal.js?v=1.2.0_etapa4"></script>
   <script src="/js/components/combosCotizadorPizarra.js?v=1.1.0_etapa4"></script>
   <script src="/js/components/nodosCotizadorPizarra.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
-  <script src="/js/components/consolaImpactoCascada.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
+  <script src="/js/components/consolaImpactoCascada.js?v=20261130_radar_semaforo_y_tab_inteligente"></script>
   <script src="/js/components/modalSustitucionIngrediente.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
 </body>
 

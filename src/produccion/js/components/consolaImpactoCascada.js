@@ -274,40 +274,55 @@
     function actualizarBadgeHeader(radar) {
         const btn = document.getElementById('btn-radar-costos-header');
         const badge = document.getElementById('radar-costos-badge');
+        const icono = document.getElementById('radar-costos-icono');
+        const suspPill = document.getElementById('radar-suspenso-pill');
         if (!btn || !badge) return;
 
+        const rej = radar?.resumen_ejecutivo || {};
         const desfasesActivos = Number(radar?.total_desfases_activos ?? radar?.total_desfases ?? 0);
         const secundarios = Number(radar?.total_desfases_secundarios || 0);
-        const rej = radar?.resumen_ejecutivo || {};
-        const cerosActivos = Number(rej.alertas_costo_cero_activas ?? radar?.alertas_costo_cero?.length ?? 0);
-        const cerosTotales = Number(radar?.alertas_costo_cero?.length || 0);
         const ganBajaActivas = Number(rej.alertas_ganancia_baja_activas || 0);
+        const moActivas = Number(rej.alertas_mano_obra_activas ?? radar?.alertas_mano_obra?.length ?? 0);
         const inconsActivas = Number(rej.inconsistencias_activas || 0);
         const enSuspensoActivas = Number(rej.en_suspenso_activas ?? radar?.alertas_en_suspenso?.length ?? 0);
         const enSuspensoNodos = Number(rej.en_suspenso_nodos_activas ?? radar?.alertas_nodos_en_suspenso?.length ?? 0);
-        const alertasActivas = cerosActivos + ganBajaActivas + inconsActivas + enSuspensoActivas;
 
         if (desfasesActivos > 0) {
+            if (icono) icono.textContent = '🕸️';
             badge.textContent = String(desfasesActivos);
-            const urgente = cerosActivos > 0 || ganBajaActivas > 0 || enSuspensoActivas > 0;
-            badge.style.background = urgente ? '#ef4444' : '#f59e0b';
-            badge.style.color = '#0f172a';
-            btn.style.borderColor = urgente ? 'rgba(239,68,68,0.65)' : 'rgba(245,158,11,0.6)';
-            btn.title = `Radar Activo: ${desfasesActivos} artículo(s) en listas activas con desfase >= $1 · ${secundarios} secundario(s) en listas apagadas · ${enSuspensoActivas} En Suspenso${enSuspensoNodos > 0 ? ` (${enSuspensoNodos} Canal Nodos)` : ''} · ${cerosTotales} bloqueo(s) $0 · ${ganBajaActivas} Gan. Real baja activa`;
-        } else if (alertasActivas > 0) {
-            badge.textContent = `⚠️ ${alertasActivas}`;
             badge.style.background = '#ef4444';
             badge.style.color = '#ffffff';
             btn.style.borderColor = 'rgba(239,68,68,0.65)';
-            btn.title = `Radar Activo sin desfases >= $1, pero con ${enSuspensoActivas} En Suspenso${enSuspensoNodos > 0 ? ` (${enSuspensoNodos} Canal Nodos)` : ''}, ${cerosActivos} bloqueo(s) $0, ${ganBajaActivas} alerta(s) Gan. Real baja y ${inconsActivas} incoherencia(s) activa(s) (${secundarios} secundario(s))`;
+            btn.title = `Radar Activo: ${desfasesActivos} desfase(s) de precios B2B y Nodos pendiente(s) de impactar`
+                + (enSuspensoActivas > 0 ? ` · ${enSuspensoActivas} En Suspenso${enSuspensoNodos > 0 ? ` (${enSuspensoNodos} Canal Nodos)` : ''}` : '')
+                + ` · ${secundarios} secundario(s) · Auditoría: ${ganBajaActivas} Gan. Real baja / ${moActivas} MO / ${inconsActivas} Incoherencias`;
         } else {
-            badge.textContent = 'OK';
+            if (icono) icono.textContent = '🟢';
+            badge.textContent = '0';
             badge.style.background = '#10b981';
             badge.style.color = '#062e22';
-            btn.style.borderColor = 'rgba(16,185,129,0.5)';
-            btn.title = secundarios > 0
-                ? `Listas activas al día (0 desfases activos; ${secundarios} en listas apagadas/secundario)`
+            btn.style.borderColor = 'rgba(16,185,129,0.55)';
+            const notasConsultivas = [];
+            if (enSuspensoActivas > 0) notasConsultivas.push(`${enSuspensoActivas} En Suspenso${enSuspensoNodos > 0 ? ` (${enSuspensoNodos} Nodos)` : ''}`);
+            if (ganBajaActivas > 0 || moActivas > 0 || inconsActivas > 0) {
+                notasConsultivas.push(`${ganBajaActivas + moActivas + inconsActivas} obs. de auditoría interna`);
+            }
+            if (secundarios > 0) notasConsultivas.push(`${secundarios} en listas apagadas`);
+            btn.title = notasConsultivas.length > 0
+                ? `Precios activos B2B y Nodos al día (0 desfases) · Consultivo en modal: ${notasConsultivas.join(' · ')}`
                 : 'Radar de Costos al día (0 desfases detectados)';
+        }
+
+        if (suspPill) {
+            if (enSuspensoActivas > 0) {
+                suspPill.style.display = 'inline-flex';
+                suspPill.textContent = `🚫 ${enSuspensoActivas}`;
+                suspPill.title = `${enSuspensoActivas} oferta(s) activas En Suspenso${enSuspensoNodos > 0 ? ` (${enSuspensoNodos} Canal Nodos)` : ''}. Hacé clic para revisar En Suspenso.`;
+            } else {
+                suspPill.style.display = 'none';
+                suspPill.textContent = '';
+                suspPill.title = '';
+            }
         }
     }
 
@@ -1536,7 +1551,36 @@
         }
     }
 
+    function seleccionarTabInicialInteligente(sim) {
+        if (!sim) return 'listas_activas';
+        const { visibles: actVis } = calcularResumenMayorista(sim, true);
+        if (actVis.length > 0) return 'listas_activas';
+
+        const c = sim.cambios || {};
+        const ofeVis = (c.ofertas_nodos || []).filter(r => pasaFiltroFocoSku(r.sku_nodo));
+        if (ofeVis.length > 0) return 'ofertas_nodos';
+
+        const catVis = (c.catalogo_nodos || []).filter(r => pasaFiltroFocoSku(r.sku_nodo));
+        if (catVis.length > 0) return 'catalogo_nodos';
+
+        const suspVis = (sim.alertas_en_suspenso || []).filter(a => pasaFiltroFocoSku(a.articulo_numero || a.sku));
+        if (suspVis.length > 0) return 'en_suspenso';
+
+        const ganVis = (sim.alertas_ganancia_baja || []).filter(a => pasaFiltroFocoSku(a.articulo_numero));
+        const moVis = (sim.alertas_mano_obra || []).filter(a => pasaFiltroFocoSku(a.articulo_numero));
+        const incVis = (sim.inconsistencias_estructurales || []).filter(i => pasaFiltroFocoSku(i.articulo_numero));
+        if ((ganVis.length + moVis.length + incVis.length) > 0) return 'rentabilidad_coherencia';
+
+        if (esModoFoco()) {
+            const { visibles: apaVis } = calcularResumenMayorista(sim, false);
+            const bunkerSec = (c.articulos || []).filter(a => !a.impacta_lista_activa && pasaFiltroFocoSku(a.articulo_id));
+            if (apaVis.length > 0 || bunkerSec.length > 0) return 'secundario';
+        }
+        return 'listas_activas';
+    }
+
     window.refrescarRadarCostos = cargarRadarEnSegundoPlano;
+    window._consolaCascadaGetTabActiva = () => STATE.tabActiva;
 
     window.abrirConsolaImpactoCascada = async function (opts = {}) {
         const modal = asegurarModalDom();
@@ -1550,7 +1594,8 @@
         } else {
             STATE.skusFiltroExplicito = null;
             STATE.etiquetaFiltroExplicito = '';
-            if (opts && opts.tabInicial) STATE.tabActiva = opts.tabInicial;
+            STATE.modo = 'RADAR';
+            STATE.tabActiva = (opts && opts.tabInicial) ? opts.tabInicial : 'listas_activas';
         }
         STATE.cargando = true;
         renderizarModal();
@@ -1558,14 +1603,8 @@
         STATE.cargando = false;
         if (radar && STATE.modo === 'RADAR') {
             STATE.simulacionActual = sincronizarSimulacionDesdeRadar(radar);
-            if (esModoFoco() && !opts?.tabInicial) {
-                const { visibles: actVis } = calcularResumenMayorista(STATE.simulacionActual, true);
-                const catVis = (STATE.simulacionActual.cambios?.catalogo_nodos || []).filter(r => pasaFiltroFocoSku(r.sku_nodo));
-                const ofeVis = (STATE.simulacionActual.cambios?.ofertas_nodos || []).filter(r => pasaFiltroFocoSku(r.sku_nodo));
-                if (actVis.length > 0) STATE.tabActiva = 'listas_activas';
-                else if (ofeVis.length > 0) STATE.tabActiva = 'ofertas_nodos';
-                else if (catVis.length > 0) STATE.tabActiva = 'catalogo_nodos';
-                else STATE.tabActiva = 'secundario';
+            if (!opts?.tabInicial) {
+                STATE.tabActiva = seleccionarTabInicialInteligente(STATE.simulacionActual);
             }
         }
         renderizarModal();

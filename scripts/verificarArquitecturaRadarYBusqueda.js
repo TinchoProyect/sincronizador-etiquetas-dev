@@ -522,6 +522,141 @@ async function main() {
         'consolaImpactoCascada en foco debe enviar filtros.articulos_incluidos al backend');
     assert.deepStrictEqual(capturedPayloads[0].body.filtros.articulos_incluidos.sort(), ['MFSX1', 'MFSX300G']);
 
+    // Verificar cache-buster y semántica limpia del botón superior Radar + apertura inteligente de solapa
+    assert(pizarraHtml.includes('id="radar-costos-icono"') && pizarraHtml.includes('id="radar-suspenso-pill"'),
+        'pizarra-simulacion.html debe incluir radar-costos-icono y radar-suspenso-pill');
+    assert(pizarraHtml.includes('/js/components/consolaImpactoCascada.js?v=20261130_radar_semaforo_y_tab_inteligente'),
+        'pizarra-simulacion.html debe servir consolaImpactoCascada.js con ?v=20261130_radar_semaforo_y_tab_inteligente');
+
+    const radarBtnMock = { style: {}, title: '' };
+    const radarBadgeMock = { textContent: '', style: {} };
+    const radarIconMock = { textContent: '' };
+    const radarSuspPillMock = { textContent: '', style: {}, title: '' };
+    let radarScenario = null;
+    const domRadarHeader = {
+        ...domRadar,
+        'btn-radar-costos-header': radarBtnMock,
+        'radar-costos-badge': radarBadgeMock,
+        'radar-costos-icono': radarIconMock,
+        'radar-suspenso-pill': radarSuspPillMock
+    };
+    const ctxRadarHeader = {
+        window: {},
+        document: {
+            getElementById: (id) => domRadarHeader[id] || null,
+            createElement: () => ({ id: '', style: {}, innerHTML: '' }),
+            body: { appendChild() {} },
+            addEventListener() {}
+        },
+        localStorage: { getItem: () => null, setItem() {} },
+        fetch: async (url) => {
+            if (url.includes('/radar')) return { ok: true, json: async () => radarScenario };
+            return { ok: true, json: async () => ({}) };
+        },
+        setTimeout, console
+    };
+    ctxRadarHeader.window = ctxRadarHeader;
+    vm.createContext(ctxRadarHeader);
+    vm.runInContext(fs.readFileSync(path.join(rootDir, 'src/produccion/js/components/consolaImpactoCascada.js'), 'utf8'), ctxRadarHeader);
+
+    const buildScenario = (ov = {}) => ({
+        ok: true,
+        total_desfases_activos: 0,
+        total_desfases_secundarios: 0,
+        alertas_costo_cero: [],
+        alertas_ganancia_baja: [],
+        alertas_en_suspenso: [],
+        alertas_nodos_en_suspenso: [],
+        alertas_mano_obra: [],
+        inconsistencias_estructurales: [],
+        resumen_ejecutivo: {
+            alertas_ganancia_baja_activas: 0,
+            alertas_mano_obra_activas: 0,
+            inconsistencias_activas: 0,
+            en_suspenso_activas: 0,
+            en_suspenso_nodos_activas: 0
+        },
+        selectores: { listas: [{ id: 1, nombre: 'Lista Nico', canal_comercial: 'MAYORISTA' }], ingredientes: [], articulos_bunker: [] },
+        divergencias: { listas_b2b: [], catalogo_nodos: [], ofertas_nodos: [], articulos: [], ingredientes: [], listas_manuales_omitidas: [] },
+        ...ov
+    });
+
+    // Escenario A: desfases activos > 0 + En Suspenso > 0 -> rojo con total desfases reales + pill 🚫
+    radarScenario = buildScenario({
+        total_desfases_activos: 4,
+        alertas_en_suspenso: [{ articulo_numero: 'PRX2' }],
+        resumen_ejecutivo: { en_suspenso_activas: 1, alertas_ganancia_baja_activas: 50, alertas_mano_obra_activas: 10, inconsistencias_activas: 10 },
+        divergencias: { listas_b2b: [{ lista_articulo_id: 1, lista_id: 1, lista_nombre: 'Lista Nico', canal_comercial: 'MAYORISTA', disponible: true, articulo_numero: 'MFSx1', diff_precio: 200 }], catalogo_nodos: [], ofertas_nodos: [], articulos: [], ingredientes: [], listas_manuales_omitidas: [] }
+    });
+    await ctxRadarHeader.window.abrirConsolaImpactoCascada();
+    assert.strictEqual(radarBadgeMock.textContent, '4');
+    assert.strictEqual(radarBadgeMock.style.background, '#ef4444');
+    assert.strictEqual(radarIconMock.textContent, '🕸️');
+    assert.strictEqual(radarSuspPillMock.style.display, 'inline-flex');
+    assert.strictEqual(radarSuspPillMock.textContent, '🚫 1');
+    assert.strictEqual(ctxRadarHeader.window._consolaCascadaGetTabActiva(), 'listas_activas');
+
+    // Escenario B (reporte real): desfases activos = 0, En Suspenso = 41, observaciones consultivas = 114 + 15 sec -> verde 0 + pill calmo 🚫 41 + abre en en_suspenso
+    const susp41 = Array.from({ length: 41 }, (_, i) => ({ articulo_numero: `SUSP${i}` }));
+    radarScenario = buildScenario({
+        total_desfases_activos: 0,
+        total_desfases_secundarios: 15,
+        alertas_en_suspenso: susp41,
+        alertas_ganancia_baja: [{ articulo_numero: 'GB1', disponible: true }],
+        alertas_mano_obra: [{ articulo_numero: 'MO1' }],
+        inconsistencias_estructurales: [{ articulo_numero: 'INC1', severidad: 'PRIMARIA_ACTIVA' }],
+        resumen_ejecutivo: { en_suspenso_activas: 41, alertas_ganancia_baja_activas: 70, alertas_mano_obra_activas: 20, inconsistencias_activas: 24 }
+    });
+    await ctxRadarHeader.window.abrirConsolaImpactoCascada();
+    assert.strictEqual(radarIconMock.textContent, '🟢');
+    assert.strictEqual(radarBadgeMock.textContent, '0', 'Cero alertas consultivas sumadas en badge superior');
+    assert.strictEqual(radarBadgeMock.style.background, '#10b981');
+    assert.strictEqual(radarSuspPillMock.style.display, 'inline-flex');
+    assert.strictEqual(radarSuspPillMock.textContent, '🚫 41');
+    assert.strictEqual(ctxRadarHeader.window._consolaCascadaGetTabActiva(), 'en_suspenso');
+
+    // Escenario C: B2B = 0 pero Ofertas Nodos > 0 -> abre en ofertas_nodos; luego solo Base Nodos > 0 -> catalogo_nodos
+    radarScenario = buildScenario({
+        total_desfases_activos: 2,
+        divergencias: {
+            listas_b2b: [],
+            catalogo_nodos: [{ catalogo_id: 1, sku_nodo: 'MFSx1', precio_base_nodo_final_actual: 1000, precio_base_nodo_final_nuevo: 1100 }],
+            ofertas_nodos: [{ oferta_id: 2, nodo_id: 1, nodo_nombre: 'MANSO', sku_nodo: 'MFSx1', precio_venta_vecino_actual: 1200, precio_venta_vecino_nuevo: 1300 }],
+            articulos: [], ingredientes: [], listas_manuales_omitidas: []
+        }
+    });
+    await ctxRadarHeader.window.abrirConsolaImpactoCascada();
+    assert.strictEqual(ctxRadarHeader.window._consolaCascadaGetTabActiva(), 'ofertas_nodos');
+
+    radarScenario = buildScenario({
+        total_desfases_activos: 1,
+        divergencias: {
+            listas_b2b: [],
+            catalogo_nodos: [{ catalogo_id: 1, sku_nodo: 'MFSx1', precio_base_nodo_final_actual: 1000, precio_base_nodo_final_nuevo: 1100 }],
+            ofertas_nodos: [], articulos: [], ingredientes: [], listas_manuales_omitidas: []
+        }
+    });
+    await ctxRadarHeader.window.abrirConsolaImpactoCascada();
+    assert.strictEqual(ctxRadarHeader.window._consolaCascadaGetTabActiva(), 'catalogo_nodos');
+
+    // Escenario D: B2B/Nodos = 0, En Suspenso = 0, observaciones en Gan. Real / MO / Coherencia -> verde 0, sin pill suspenso, abre en rentabilidad_coherencia
+    radarScenario = buildScenario({
+        alertas_mano_obra: [{ articulo_numero: 'MO1' }],
+        resumen_ejecutivo: { en_suspenso_activas: 0, alertas_ganancia_baja_activas: 0, alertas_mano_obra_activas: 1, inconsistencias_activas: 0 }
+    });
+    await ctxRadarHeader.window.abrirConsolaImpactoCascada();
+    assert.strictEqual(radarIconMock.textContent, '🟢');
+    assert.strictEqual(radarBadgeMock.textContent, '0');
+    assert.strictEqual(radarSuspPillMock.style.display, 'none');
+    assert.strictEqual(ctxRadarHeader.window._consolaCascadaGetTabActiva(), 'rentabilidad_coherencia');
+
+    // Escenario E: Todo en 0 -> verde 0, sin pill suspenso, abre en listas_activas (check verde)
+    radarScenario = buildScenario();
+    await ctxRadarHeader.window.abrirConsolaImpactoCascada();
+    assert.strictEqual(radarBadgeMock.textContent, '0');
+    assert.strictEqual(radarSuspPillMock.style.display, 'none');
+    assert.strictEqual(ctxRadarHeader.window._consolaCascadaGetTabActiva(), 'listas_activas');
+
     // VM test modalSustitucionIngrediente.js (CTA principal a Mix #30 y botón secundario discreto)
     const sustBody = { innerHTML: '' };
     const domSust = { 'modal-sustitucion-receta-ing': { style: {} }, 'sust-rec-body': sustBody, 'sust-rec-subtitle': { innerText: '' } };
