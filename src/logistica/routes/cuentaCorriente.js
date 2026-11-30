@@ -66,6 +66,11 @@ router.get('/:id/simular-imputacion-pago', (req, res, next) => getCtrl().simular
 // Previsualizar lote de envío de reportes de saldo (solo lectura)
 router.post('/previsualizar-lote-saldos', (req, res, next) => getCtrl().previsualizarLoteSaldos(req, res, next));
 
+// Cola persistente de envío masivo de saldos (202 + polling + cancelación de pendientes)
+router.post('/lotes-envio', (req, res, next) => getCtrl().crearLoteEnvioSaldos(req, res, next));
+router.get('/lotes-envio/:loteId', (req, res, next) => getCtrl().obtenerEstadoLoteEnvioSaldos(req, res, next));
+router.post('/lotes-envio/:loteId/cancelar', (req, res, next) => getCtrl().cancelarLoteEnvioSaldos(req, res, next));
+
 // Enviar múltiples comprobantes por WhatsApp / Email
 router.post('/movimientos/whatsapp-multi', (req, res, next) => getCtrl().enviarComprobantesWhatsappMulti(req, res, next));
 router.post('/movimientos/email-multi', (req, res, next) => getCtrl().enviarComprobantesEmailMulti(req, res, next));

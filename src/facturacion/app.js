@@ -77,6 +77,9 @@ app.use(dbMiddleware);
 
 // Configurar archivos estáticos (si se necesitan en el futuro)
 const staticPath = path.join(__dirname);
+app.get('/shared/api-safe-parser.js', (_req, res) => {
+    res.sendFile(path.join(__dirname, '../shared/apiSafeParser.js'));
+});
 app.use(express.static(staticPath));
 app.use('/pages', express.static(path.join(__dirname, 'pages')));
 
@@ -125,15 +128,27 @@ app.post('/api/logistica/bunker/cuentas-corrientes/movimientos/:id/whatsapp', as
         const { id } = req.params;
         console.log(`📱 [FACTURACION-PROXY] Despachando WhatsApp de comprobante movimiento CC ID ${id} vía Logística...`);
         const targetUrl = `http://localhost:3005/api/logistica/bunker/cuentas-corrientes/movimientos/${id}/whatsapp`;
-        const response = await axios.post(targetUrl, req.body, { timeout: 45000 });
+        const response = await axios.post(targetUrl, req.body, { timeout: 95000 });
         res.status(response.status).json(response.data);
     } catch (error) {
         console.error('❌ [FACTURACION-PROXY] Error al despachar WhatsApp vía Logística:', error.message);
         if (error.response) {
-            res.status(error.response.status).json(error.response.data);
-        } else {
-            res.status(500).json({ success: false, error: error.message || 'Servidor de logística no disponible' });
+            const st = [502, 503, 504].includes(error.response.status) ? (error.response.status === 504 ? 408 : 500) : error.response.status;
+            const payload = (error.response.data && typeof error.response.data === 'object')
+                ? error.response.data
+                : { success: false, error: 'Error en proxy de WhatsApp', message: String(error.response.data || error.message) };
+            return res.status(st).json(payload);
         }
+        const esTimeout = error.code === 'ECONNABORTED' || /timeout/i.test(error.message || '');
+        res.status(esTimeout ? 408 : 500).json({
+            success: false,
+            code: esTimeout ? 'WHATSAPP_TIMEOUT' : 'LOGISTICA_NO_DISPONIBLE',
+            estado_entrega: esTimeout ? 'INCIERTO_TIMEOUT' : 'ERROR',
+            error: esTimeout ? 'Tiempo de espera agotado' : (error.message || 'Servidor de logística no disponible'),
+            message: esTimeout
+                ? 'Entrega incierta (tiempo de espera agotado) — verificar en CRM WhatsApp antes de reenviar.'
+                : (error.message || 'Servidor de logística no disponible')
+        });
     }
 });
 
@@ -148,10 +163,20 @@ app.post('/api/logistica/bunker/cuentas-corrientes/movimientos/:id/email', async
     } catch (error) {
         console.error('❌ [FACTURACION-PROXY] Error al despachar Email vía Logística:', error.message);
         if (error.response) {
-            res.status(error.response.status).json(error.response.data);
-        } else {
-            res.status(500).json({ success: false, error: error.message || 'Servidor de logística no disponible' });
+            const st = [502, 503, 504].includes(error.response.status) ? (error.response.status === 504 ? 408 : 500) : error.response.status;
+            const payload = (error.response.data && typeof error.response.data === 'object')
+                ? error.response.data
+                : { success: false, error: 'Error en proxy de Email', message: String(error.response.data || error.message) };
+            return res.status(st).json(payload);
         }
+        const esTimeout = error.code === 'ECONNABORTED' || /timeout/i.test(error.message || '');
+        res.status(esTimeout ? 408 : 500).json({
+            success: false,
+            code: esTimeout ? 'EMAIL_TIMEOUT' : 'LOGISTICA_NO_DISPONIBLE',
+            estado_entrega: esTimeout ? 'INCIERTO_TIMEOUT' : 'ERROR',
+            error: error.message || 'Servidor de logística no disponible',
+            message: error.message || 'Servidor de logística no disponible'
+        });
     }
 });
 

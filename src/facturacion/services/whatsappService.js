@@ -105,6 +105,75 @@ let _reciclandoMotorPromise = null;
 let _fallosContextoConsecutivos = 0;
 let _reintentosArranqueConsecutivos = 0;
 let _timerReintentoArranque = null;
+let _timerSyncInicialCrm = null;
+
+/**
+ * Guardia anti-tormenta para eventos `authenticated` y `ready` repetidos de whatsapp-web.js
+ * (WAWebSocketModel.Socket `change:hasSynced` vuelve a emitir ambos tras conectar).
+ */
+function crearGuardiaCicloReady({ cooldownMs = 5 * 60 * 1000 } = {}) {
+    let sesionInicializada = false;
+    let ultimoSyncCrmAutoAt = 0;
+
+    return {
+        debeIgnorarAuthenticated(statusActual) {
+            return statusActual === 'CONECTADO' || sesionInicializada === true;
+        },
+        registrarReady(ahoraMs = Date.now()) {
+            if (sesionInicializada === true) {
+                return { primeraVez: false, ejecutarSyncAuto: false };
+            }
+            sesionInicializada = true;
+            const ejecutarSyncAuto = (ultimoSyncCrmAutoAt === 0) || ((ahoraMs - ultimoSyncCrmAutoAt) >= cooldownMs);
+            return { primeraVez: true, ejecutarSyncAuto };
+        },
+        marcarSyncAutoEjecutado(ahoraMs = Date.now()) {
+            ultimoSyncCrmAutoAt = ahoraMs;
+        },
+        resetearSesion() {
+            sesionInicializada = false;
+        },
+        obtenerEstadoGuardia() {
+            return { sesionInicializada, ultimoSyncCrmAutoAt, cooldownMs };
+        }
+    };
+}
+
+/**
+ * Cola FIFO estrictamente serial (concurrencia = 1) para todos los envíos salientes por Chromium/Puppeteer.
+ */
+function crearColaEnviosFifo() {
+    let chain = Promise.resolve();
+    let activos = 0;
+    let enEspera = 0;
+
+    return {
+        encolar(etiqueta, taskFn) {
+            enEspera += 1;
+            const run = async () => {
+                enEspera = Math.max(0, enEspera - 1);
+                activos += 1;
+                try {
+                    return await taskFn();
+                } finally {
+                    activos = Math.max(0, activos - 1);
+                }
+            };
+            const next = chain.then(run, run);
+            chain = next.catch(() => {});
+            return next;
+        },
+        tieneEnviosActivos() {
+            return activos > 0 || enEspera > 0;
+        },
+        obtenerMetricas() {
+            return { activos, enEspera };
+        }
+    };
+}
+
+const guardiaReady = crearGuardiaCicloReady({ cooldownMs: 5 * 60 * 1000 });
+const colaEnviosWa = crearColaEnviosFifo();
 
 /**
  * Detecta errores fatales de contexto/frame desprendido en Puppeteer/Chromium
@@ -308,6 +377,11 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
         clearTimeout(_timerReintentoArranque);
         _timerReintentoArranque = null;
     }
+    if (_timerSyncInicialCrm) {
+        clearTimeout(_timerSyncInicialCrm);
+        _timerSyncInicialCrm = null;
+    }
+    guardiaReady.resetearSesion();
     if (!isFallback) {
         _reintentosArranqueConsecutivos = 0;
     }
@@ -424,7 +498,6 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
         });
 
         client.on('ready', () => {
-            console.log('✅ [WHATSAPP-SERVICE] Cliente de WhatsApp Web listo y conectado.');
             clearInitTimeout();
             _reintentosArranqueConsecutivos = 0;
             connectionStatus = 'CONECTADO';
@@ -432,19 +505,38 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
             connectionStepText = '¡Listo! Dispositivo conectado.';
             qrCodeDataUrl = null;
 
+            const { primeraVez, ejecutarSyncAuto } = guardiaReady.registrarReady();
+            if (!primeraVez) {
+                return;
+            }
+
+            console.log('✅ [WHATSAPP-SERVICE] Cliente de WhatsApp Web listo y conectado.');
+
             if (esModoEspejoWa() || esModoLaboratorioWa() || esModoPruebaNubeWa()) {
                 console.log("🔒 [WHATSAPP-GUARD] Modo Espejo/Laboratorio activo: se omite sincronización CRM en segundo plano para evitar colisiones.");
                 return;
             }
-            // Sincronizar en segundo plano los chats recientes con clientes Búnker al conectar
-            setTimeout(() => {
-                sincronizarChatsRecientes({ maxChats: 45, mensajesPorChat: 30 }).catch(err => {
-                    console.warn('⚠️ [WHATSAPP-SERVICE] Error en sincronización inicial CRM:', err.message);
-                });
-            }, 4000);
+
+            // Sincronizar en segundo plano los chats recientes con clientes Búnker al conectar (respetando cooldown 5 min)
+            if (ejecutarSyncAuto) {
+                if (_timerSyncInicialCrm) clearTimeout(_timerSyncInicialCrm);
+                _timerSyncInicialCrm = setTimeout(() => {
+                    _timerSyncInicialCrm = null;
+                    if (colaEnviosWa.tieneEnviosActivos()) {
+                        console.log('⏳ [WHATSAPP-SERVICE] Sync inicial CRM diferido por envío saliente en curso.');
+                        return;
+                    }
+                    guardiaReady.marcarSyncAutoEjecutado();
+                    sincronizarChatsRecientes({ maxChats: 45, mensajesPorChat: 30 }).catch(err => {
+                        console.warn('⚠️ [WHATSAPP-SERVICE] Error en sincronización inicial CRM:', err.message);
+                    });
+                }, 4000);
+            }
 
             // Sincronización periódica ligera de estado "No Leído / Visto" (unreadCount) desde el teléfono
-            iniciarMonitorNoLeidos();
+            if (!monitorNoLeidosInterval) {
+                iniciarMonitorNoLeidos();
+            }
         });
 
         // 💬 Escucha bidireccional en tiempo real (Mensajes entrantes de clientes + salientes desde tu celular o sistema)
@@ -549,6 +641,9 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
         });
 
         client.on('authenticated', () => {
+            if (guardiaReady.debeIgnorarAuthenticated(connectionStatus)) {
+                return;
+            }
             console.log('🔒 [WHATSAPP-SERVICE] Cliente autenticado.');
             clearInitTimeout();
             connectionStatus = 'CONECTANDO';
@@ -560,6 +655,7 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
         client.on('auth_failure', async (msg) => {
             console.error('❌ [WHATSAPP-SERVICE] Fallo de autenticación:', msg);
             clearInitTimeout();
+            guardiaReady.resetearSesion();
             connectionStatus = 'DESCONECTADO';
             connectionStep = 0;
             connectionStepText = `Fallo de autenticación: ${msg}`;
@@ -571,6 +667,7 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
         client.on('disconnected', async (reason) => {
             console.log('❌ [WHATSAPP-SERVICE] El dispositivo se desconectó:', reason);
             clearInitTimeout();
+            guardiaReady.resetearSesion();
             connectionStatus = 'DESCONECTADO';
             connectionStep = 0;
             connectionStepText = 'Dispositivo desconectado.';
@@ -794,7 +891,6 @@ async function enviarMensajeSeguroWWebJS(targetChatId, canonicalChatId, content,
 const enviarFacturaPdf = async (facturaId, pdfBuffer, numeros, nroComprobante = '', mensajeTextoCustom = null) => {
     const simRes = interceptarEnvioEnModoSeguro(numeros, "FACTURA_PDF", `Factura #${nroComprobante || facturaId}`);
     if (simRes) return simRes;
-    await asegurarMotorConectadoParaEnvio();
 
     if (!numeros || !numeros.trim()) {
         throw new Error('No se especificaron números telefónicos de destino.');
@@ -808,75 +904,80 @@ const enviarFacturaPdf = async (facturaId, pdfBuffer, numeros, nroComprobante = 
         throw new Error('Ninguno de los números telefónicos provistos es válido.');
     }
 
-    console.log(`📱 [WHATSAPP-SERVICE] Enviando PDF de Factura ID ${facturaId} a ${listaNumeros.length} destinatarios.`);
+    return colaEnviosWa.encolar(`FACTURA_PDF:${facturaId}`, async () => {
+        await asegurarMotorConectadoParaEnvio();
 
-    // Obtener datos de la factura para personalizar mensaje
-    let pto_vta = 32;
-    let tipo_cbte = 6;
-    try {
-        const { pool } = require('../config/database');
-        const resFactura = await pool.query('SELECT pto_vta, tipo_cbte FROM factura_facturas WHERE id = $1', [facturaId]);
-        if (resFactura.rows.length > 0) {
-            pto_vta = resFactura.rows[0].pto_vta;
-            tipo_cbte = resFactura.rows[0].tipo_cbte;
-        }
-    } catch (err) {
-        console.warn('⚠️ [WHATSAPP-SERVICE] No se pudo obtener datos de factura:', err.message);
-    }
+        console.log(`📱 [WHATSAPP-SERVICE] Enviando PDF de Factura ID ${facturaId} a ${listaNumeros.length} destinatarios.`);
 
-    const isNC = [3, 8, 13].includes(parseInt(tipo_cbte));
-    const label = pto_vta === 90 ? (isNC ? 'nota_credito_entrega' : 'presupuesto_aprobado') : (isNC ? 'nota_credito' : 'factura');
-    const filename = `${label}-${nroComprobante || facturaId}.pdf`;
-    const media = new MessageMedia('application/pdf', pdfBuffer.toString('base64'), filename);
-
-    const transferInfo = '\n\n*Datos para transferencia:*\n*Banco:* Banco Galicia\n*Cuenta (CTA):* 4007844-1 373-4\n*CBU:* 0070373230004007844141\n*Alias:* lamda.ser.martin';
-    let mensajeTexto = mensajeTextoCustom;
-    if (!mensajeTexto) {
-        if (isNC) {
-            mensajeTexto = 'Te enviamos la nota de crédito emitida por Lamda. Saludos, muchas gracias.';
-        } else if (pto_vta === 90) {
-            mensajeTexto = 'Te enviamos el presupuesto aprobado interno.' + transferInfo;
-        } else {
-            mensajeTexto = 'Te enviamos la factura emitida por Lamda. Saludos, muchas gracias.' + transferInfo;
-        }
-    }
-
-    const redirFactura = aplicarRedireccionSeguraWhatsApp(listaNumeros, mensajeTexto, `FACTURA PDF (${filename})`);
-    const listaEnvioFactura = redirFactura.listaFinal;
-    mensajeTexto = redirFactura.textoFinal;
-
-    const resultados = [];
-
-    for (let numero of listaEnvioFactura) {
+        // Obtener datos de la factura para personalizar mensaje
+        let pto_vta = 32;
+        let tipo_cbte = 6;
         try {
-            const { sanitizado, targetChatId, canonicalChatId } = await resolverChatId(numero);
-            console.log(`📱 [WHATSAPP-SERVICE] Enviando mensaje con adjunto a: ${targetChatId}`);
-
-            // Enviar mensaje con adjunto y texto como caption
-            const sentMsg = await enviarMensajeSeguroWWebJS(targetChatId, canonicalChatId, media, { caption: mensajeTexto, sendMediaAsDocument: true });
-            
-            await crmWhatsappDb.registrarMensajeWhatsapp({
-                msgId: sentMsg?.id?.id || sentMsg?.id?._serialized || null,
-                chatId: canonicalChatId || `${sanitizado}@c.us`,
-                telefono: sanitizado,
-                fromMe: true,
-                cuerpo: `📄 [${filename}] ${mensajeTexto || ''}`.trim(),
-                tipoMensaje: 'document',
-                mediaFilename: filename,
-                mediaMimetype: 'application/pdf',
-                ack: 1,
-                origenEnvio: 'lamda_factura'
-            }).catch(() => {});
-
-            console.log(`✅ [WHATSAPP-SERVICE] Enviado con éxito a: ${sanitizado}`);
-            resultados.push({ numero: sanitizado, success: true });
+            const { pool } = require('../config/database');
+            const resFactura = await pool.query('SELECT pto_vta, tipo_cbte FROM factura_facturas WHERE id = $1', [facturaId]);
+            if (resFactura.rows.length > 0) {
+                pto_vta = resFactura.rows[0].pto_vta;
+                tipo_cbte = resFactura.rows[0].tipo_cbte;
+            }
         } catch (err) {
-            console.error(`❌ [WHATSAPP-SERVICE] Error enviando a ${numero}:`, err.message);
-            resultados.push({ numero, success: false, error: err.message });
+            console.warn('⚠️ [WHATSAPP-SERVICE] No se pudo obtener datos de factura:', err.message);
         }
-    }
 
-    return resultados;
+        const isNC = [3, 8, 13].includes(parseInt(tipo_cbte));
+        const label = pto_vta === 90 ? (isNC ? 'nota_credito_entrega' : 'presupuesto_aprobado') : (isNC ? 'nota_credito' : 'factura');
+        const filename = `${label}-${nroComprobante || facturaId}.pdf`;
+        const media = new MessageMedia('application/pdf', pdfBuffer.toString('base64'), filename);
+
+        const transferInfo = '\n\n*Datos para transferencia:*\n*Banco:* Banco Galicia\n*Cuenta (CTA):* 4007844-1 373-4\n*CBU:* 0070373230004007844141\n*Alias:* lamda.ser.martin';
+        let mensajeTexto = mensajeTextoCustom;
+        if (!mensajeTexto) {
+            if (isNC) {
+                mensajeTexto = 'Te enviamos la nota de crédito emitida por Lamda. Saludos, muchas gracias.';
+            } else if (pto_vta === 90) {
+                mensajeTexto = 'Te enviamos el presupuesto aprobado interno.' + transferInfo;
+            } else {
+                mensajeTexto = 'Te enviamos la factura emitida por Lamda. Saludos, muchas gracias.' + transferInfo;
+            }
+        }
+
+        const redirFactura = aplicarRedireccionSeguraWhatsApp(listaNumeros, mensajeTexto, `FACTURA PDF (${filename})`);
+        const listaEnvioFactura = redirFactura.listaFinal;
+        mensajeTexto = redirFactura.textoFinal;
+
+        const resultados = [];
+
+        for (let numero of listaEnvioFactura) {
+            try {
+                const { sanitizado, targetChatId, canonicalChatId } = await resolverChatId(numero);
+                console.log(`📱 [WHATSAPP-SERVICE] Enviando mensaje con adjunto a: ${targetChatId}`);
+
+                // Enviar mensaje con adjunto y texto como caption
+                const sentMsg = await enviarMensajeSeguroWWebJS(targetChatId, canonicalChatId, media, { caption: mensajeTexto, sendMediaAsDocument: true });
+                const msgId = sentMsg?.id?.id || sentMsg?.id?._serialized || null;
+                
+                await crmWhatsappDb.registrarMensajeWhatsapp({
+                    msgId,
+                    chatId: canonicalChatId || `${sanitizado}@c.us`,
+                    telefono: sanitizado,
+                    fromMe: true,
+                    cuerpo: `📄 [${filename}] ${mensajeTexto || ''}`.trim(),
+                    tipoMensaje: 'document',
+                    mediaFilename: filename,
+                    mediaMimetype: 'application/pdf',
+                    ack: 1,
+                    origenEnvio: 'lamda_factura'
+                }).catch(() => {});
+
+                console.log(`✅ [WHATSAPP-SERVICE] Enviado con éxito a: ${sanitizado}`);
+                resultados.push({ numero: sanitizado, success: true, msgId });
+            } catch (err) {
+                console.error(`❌ [WHATSAPP-SERVICE] Error enviando a ${numero}:`, err.message);
+                resultados.push({ numero, success: false, error: err.message });
+            }
+        }
+
+        return resultados;
+    });
 };
 
 /**
@@ -955,46 +1056,50 @@ const enviarDocumentoPdf = async (pdfBuffer, numeros, filename, mensajeTexto = '
 
     const simRes = interceptarEnvioEnModoSeguro(numeros, "DOCUMENTO_PDF", filename);
     if (simRes) return simRes;
-    await asegurarMotorConectadoParaEnvio();
 
-    console.log(`📱 [WHATSAPP-SERVICE] Enviando PDF genérico "${filename}" a ${listaNumeros.length} destinatarios.`);
+    return colaEnviosWa.encolar(`DOCUMENTO_PDF:${filename}`, async () => {
+        await asegurarMotorConectadoParaEnvio();
 
-    const media = new MessageMedia('application/pdf', pdfBuffer.toString('base64'), filename);
-    const redirDoc = aplicarRedireccionSeguraWhatsApp(listaNumeros, mensajeTexto, `DOCUMENTO PDF (${filename})`);
-    const listaEnvioDoc = redirDoc.listaFinal;
-    mensajeTexto = redirDoc.textoFinal;
+        console.log(`📱 [WHATSAPP-SERVICE] Enviando PDF genérico "${filename}" a ${listaNumeros.length} destinatarios.`);
 
-    const resultados = [];
+        const media = new MessageMedia('application/pdf', pdfBuffer.toString('base64'), filename);
+        const redirDoc = aplicarRedireccionSeguraWhatsApp(listaNumeros, mensajeTexto, `DOCUMENTO PDF (${filename})`);
+        const listaEnvioDoc = redirDoc.listaFinal;
+        const captionDoc = redirDoc.textoFinal;
 
-    for (let numero of listaEnvioDoc) {
-        try {
-            const { sanitizado, targetChatId, canonicalChatId } = await resolverChatId(numero);
-            console.log(`📱 [WHATSAPP-SERVICE] Enviando documento con adjunto a: ${targetChatId}`);
+        const resultados = [];
 
-            const sentMsg = await enviarMensajeSeguroWWebJS(targetChatId, canonicalChatId, media, { caption: mensajeTexto, sendMediaAsDocument: true });
-            
-            await crmWhatsappDb.registrarMensajeWhatsapp({
-                msgId: sentMsg?.id?.id || sentMsg?.id?._serialized || null,
-                chatId: canonicalChatId || `${sanitizado}@c.us`,
-                telefono: sanitizado,
-                fromMe: true,
-                cuerpo: `📄 [${filename}] ${mensajeTexto || ''}`.trim(),
-                tipoMensaje: 'document',
-                mediaFilename: filename,
-                mediaMimetype: 'application/pdf',
-                ack: 1,
-                origenEnvio: 'lamda_documento'
-            }).catch(() => {});
+        for (let numero of listaEnvioDoc) {
+            try {
+                const { sanitizado, targetChatId, canonicalChatId } = await resolverChatId(numero);
+                console.log(`📱 [WHATSAPP-SERVICE] Enviando documento con adjunto a: ${targetChatId}`);
 
-            console.log(`✅ [WHATSAPP-SERVICE] Enviado con éxito a: ${sanitizado}`);
-            resultados.push({ numero: sanitizado, success: true });
-        } catch (err) {
-            console.error(`❌ [WHATSAPP-SERVICE] Error enviando a ${numero}:`, err.message);
-            resultados.push({ numero, success: false, error: err.message });
+                const sentMsg = await enviarMensajeSeguroWWebJS(targetChatId, canonicalChatId, media, { caption: captionDoc, sendMediaAsDocument: true });
+                const msgId = sentMsg?.id?.id || sentMsg?.id?._serialized || null;
+                
+                await crmWhatsappDb.registrarMensajeWhatsapp({
+                    msgId,
+                    chatId: canonicalChatId || `${sanitizado}@c.us`,
+                    telefono: sanitizado,
+                    fromMe: true,
+                    cuerpo: `📄 [${filename}] ${captionDoc || ''}`.trim(),
+                    tipoMensaje: 'document',
+                    mediaFilename: filename,
+                    mediaMimetype: 'application/pdf',
+                    ack: 1,
+                    origenEnvio: 'lamda_documento'
+                }).catch(() => {});
+
+                console.log(`✅ [WHATSAPP-SERVICE] Enviado con éxito a: ${sanitizado}`);
+                resultados.push({ numero: sanitizado, success: true, msgId });
+            } catch (err) {
+                console.error(`❌ [WHATSAPP-SERVICE] Error enviando a ${numero}:`, err.message);
+                resultados.push({ numero, success: false, error: err.message });
+            }
         }
-    }
 
-    return resultados;
+        return resultados;
+    });
 };
 
 /**
@@ -1076,43 +1181,47 @@ const enviarMensajeTexto = async (numeros, mensajeTexto) => {
 
     const simRes = interceptarEnvioEnModoSeguro(numeros, "MENSAJE_TEXTO", String(mensajeTexto || "").slice(0, 60));
     if (simRes) return simRes;
-    await asegurarMotorConectadoParaEnvio();
 
-    const redirTxt = aplicarRedireccionSeguraWhatsApp(listaNumeros, mensajeTexto, 'MENSAJE DE TEXTO / AVISO RUTA');
-    const listaEnvioTxt = redirTxt.listaFinal;
-    mensajeTexto = redirTxt.textoFinal;
+    return colaEnviosWa.encolar('MENSAJE_TEXTO', async () => {
+        await asegurarMotorConectadoParaEnvio();
 
-    console.log(`📱 [WHATSAPP-SERVICE] Enviando mensaje de texto plano a ${listaEnvioTxt.length} destinatario(s).`);
+        const redirTxt = aplicarRedireccionSeguraWhatsApp(listaNumeros, mensajeTexto, 'MENSAJE DE TEXTO / AVISO RUTA');
+        const listaEnvioTxt = redirTxt.listaFinal;
+        const textoFinal = redirTxt.textoFinal;
 
-    const resultados = [];
+        console.log(`📱 [WHATSAPP-SERVICE] Enviando mensaje de texto plano a ${listaEnvioTxt.length} destinatario(s).`);
 
-    for (let numero of listaEnvioTxt) {
-        try {
-            const { sanitizado, targetChatId, canonicalChatId } = await resolverChatId(numero);
-            console.log(`📱 [WHATSAPP-SERVICE] Enviando mensaje de texto a: ${targetChatId}`);
+        const resultados = [];
 
-            const sentMsg = await enviarMensajeSeguroWWebJS(targetChatId, canonicalChatId, mensajeTexto);
-            
-            await crmWhatsappDb.registrarMensajeWhatsapp({
-                msgId: sentMsg?.id?.id || sentMsg?.id?._serialized || null,
-                chatId: canonicalChatId || `${sanitizado}@c.us`,
-                telefono: sanitizado,
-                fromMe: true,
-                cuerpo: mensajeTexto,
-                tipoMensaje: 'chat',
-                ack: 1,
-                origenEnvio: 'lamda_crm'
-            }).catch(() => {});
+        for (let numero of listaEnvioTxt) {
+            try {
+                const { sanitizado, targetChatId, canonicalChatId } = await resolverChatId(numero);
+                console.log(`📱 [WHATSAPP-SERVICE] Enviando mensaje de texto a: ${targetChatId}`);
 
-            console.log(`✅ [WHATSAPP-SERVICE] Enviado con éxito a: ${sanitizado}`);
-            resultados.push({ numero: sanitizado, success: true });
-        } catch (err) {
-            console.error(`❌ [WHATSAPP-SERVICE] Error enviando a ${numero}:`, err.message);
-            resultados.push({ numero, success: false, error: err.message });
+                const sentMsg = await enviarMensajeSeguroWWebJS(targetChatId, canonicalChatId, textoFinal);
+                const msgId = sentMsg?.id?.id || sentMsg?.id?._serialized || null;
+                
+                await crmWhatsappDb.registrarMensajeWhatsapp({
+                    msgId,
+                    chatId: canonicalChatId || `${sanitizado}@c.us`,
+                    telefono: sanitizado,
+                    fromMe: true,
+                    cuerpo: textoFinal,
+                    tipoMensaje: 'chat',
+                    ack: 1,
+                    origenEnvio: 'lamda_crm'
+                }).catch(() => {});
+
+                console.log(`✅ [WHATSAPP-SERVICE] Enviado con éxito a: ${sanitizado}`);
+                resultados.push({ numero: sanitizado, success: true, msgId });
+            } catch (err) {
+                console.error(`❌ [WHATSAPP-SERVICE] Error enviando a ${numero}:`, err.message);
+                resultados.push({ numero, success: false, error: err.message });
+            }
         }
-    }
 
-    return resultados;
+        return resultados;
+    });
 };
 
 /**
@@ -1128,7 +1237,6 @@ const enviarMensajeTexto = async (numeros, mensajeTexto) => {
 const enviarImagenBase64 = async (numeros, base64Data, mimeType, filename, mensajeTexto = '') => {
     const simRes = interceptarEnvioEnModoSeguro(numeros, "IMAGEN_BASE64", filename);
     if (simRes) return simRes;
-    await asegurarMotorConectadoParaEnvio();
 
     if (!numeros || !numeros.trim()) {
         throw new Error('No se especificaron números telefónicos de destino.');
@@ -1146,43 +1254,48 @@ const enviarImagenBase64 = async (numeros, base64Data, mimeType, filename, mensa
         throw new Error('Ninguno de los números telefónicos provistos es válido.');
     }
 
-    console.log(`📱 [WHATSAPP-SERVICE] Enviando imagen "${filename}" a ${listaNumeros.length} destinatarios.`);
+    return colaEnviosWa.encolar(`IMAGEN_BASE64:${filename}`, async () => {
+        await asegurarMotorConectadoParaEnvio();
 
-    const media = new MessageMedia(mimeType, base64Data, filename);
-    const redirImg = aplicarRedireccionSeguraWhatsApp(listaNumeros, mensajeTexto, `IMAGEN (${filename})`);
-    const listaEnvioImg = redirImg.listaFinal;
-    mensajeTexto = redirImg.textoFinal;
-    const resultados = [];
+        console.log(`📱 [WHATSAPP-SERVICE] Enviando imagen "${filename}" a ${listaNumeros.length} destinatarios.`);
 
-    for (let numero of listaEnvioImg) {
-        try {
-            const { sanitizado, targetChatId, canonicalChatId } = await resolverChatId(numero);
-            console.log(`📱 [WHATSAPP-SERVICE] Enviando imagen a: ${targetChatId}`);
+        const media = new MessageMedia(mimeType, base64Data, filename);
+        const redirImg = aplicarRedireccionSeguraWhatsApp(listaNumeros, mensajeTexto, `IMAGEN (${filename})`);
+        const listaEnvioImg = redirImg.listaFinal;
+        const captionImg = redirImg.textoFinal;
+        const resultados = [];
 
-            const sentMsg = await enviarMensajeSeguroWWebJS(targetChatId, canonicalChatId, media, { caption: mensajeTexto });
-            
-            await crmWhatsappDb.registrarMensajeWhatsapp({
-                msgId: sentMsg?.id?.id || sentMsg?.id?._serialized || null,
-                chatId: canonicalChatId || `${sanitizado}@c.us`,
-                telefono: sanitizado,
-                fromMe: true,
-                cuerpo: `📷 [${filename}] ${mensajeTexto || ''}`.trim(),
-                tipoMensaje: 'image',
-                mediaFilename: filename,
-                mediaMimetype: mimeType,
-                ack: 1,
-                origenEnvio: 'lamda_imagen'
-            }).catch(() => {});
+        for (let numero of listaEnvioImg) {
+            try {
+                const { sanitizado, targetChatId, canonicalChatId } = await resolverChatId(numero);
+                console.log(`📱 [WHATSAPP-SERVICE] Enviando imagen a: ${targetChatId}`);
 
-            console.log(`✅ [WHATSAPP-SERVICE] Imagen enviada con éxito a: ${sanitizado}`);
-            resultados.push({ numero: sanitizado, success: true });
-        } catch (err) {
-            console.error(`❌ [WHATSAPP-SERVICE] Error enviando imagen a ${numero}:`, err.message);
-            resultados.push({ numero, success: false, error: err.message });
+                const sentMsg = await enviarMensajeSeguroWWebJS(targetChatId, canonicalChatId, media, { caption: captionImg });
+                const msgId = sentMsg?.id?.id || sentMsg?.id?._serialized || null;
+                
+                await crmWhatsappDb.registrarMensajeWhatsapp({
+                    msgId,
+                    chatId: canonicalChatId || `${sanitizado}@c.us`,
+                    telefono: sanitizado,
+                    fromMe: true,
+                    cuerpo: `📷 [${filename}] ${captionImg || ''}`.trim(),
+                    tipoMensaje: 'image',
+                    mediaFilename: filename,
+                    mediaMimetype: mimeType,
+                    ack: 1,
+                    origenEnvio: 'lamda_imagen'
+                }).catch(() => {});
+
+                console.log(`✅ [WHATSAPP-SERVICE] Imagen enviada con éxito a: ${sanitizado}`);
+                resultados.push({ numero: sanitizado, success: true, msgId });
+            } catch (err) {
+                console.error(`❌ [WHATSAPP-SERVICE] Error enviando imagen a ${numero}:`, err.message);
+                resultados.push({ numero, success: false, error: err.message });
+            }
         }
-    }
 
-    return resultados;
+        return resultados;
+    });
 };
 
 /**
@@ -1195,7 +1308,6 @@ const enviarImagenBase64 = async (numeros, base64Data, mimeType, filename, mensa
 const enviarVideoArchivo = async (numeros, filePath, filename = 'video.mp4', mensajeTexto = '') => {
     const simRes = interceptarEnvioEnModoSeguro(numeros, "VIDEO_MP4", filename);
     if (simRes) return simRes;
-    await asegurarMotorConectadoParaEnvio();
 
     if (!numeros || !numeros.trim()) {
         throw new Error('No se especificaron números telefónicos de destino.');
@@ -1212,45 +1324,50 @@ const enviarVideoArchivo = async (numeros, filePath, filename = 'video.mp4', men
         throw new Error('Ninguno de los números telefónicos provistos es válido.');
     }
 
-    console.log(`🎬 [WHATSAPP-SERVICE] Enviando video "${filename}" a ${listaNumeros.length} destinatarios.`);
-    const media = MessageMedia.fromFilePath(filePath);
-    media.mimetype = 'video/mp4';
-    media.filename = filename || path.basename(filePath);
+    return colaEnviosWa.encolar(`VIDEO_MP4:${filename}`, async () => {
+        await asegurarMotorConectadoParaEnvio();
 
-    const redirVid = aplicarRedireccionSeguraWhatsApp(listaNumeros, mensajeTexto, `VIDEO (${media.filename})`);
-    const listaEnvioVid = redirVid.listaFinal;
-    const captionFinal = redirVid.textoFinal;
-    const resultados = [];
+        console.log(`🎬 [WHATSAPP-SERVICE] Enviando video "${filename}" a ${listaNumeros.length} destinatarios.`);
+        const media = MessageMedia.fromFilePath(filePath);
+        media.mimetype = 'video/mp4';
+        media.filename = filename || path.basename(filePath);
 
-    for (let numero of listaEnvioVid) {
-        try {
-            const { sanitizado, targetChatId, canonicalChatId } = await resolverChatId(numero);
-            console.log(`🎬 [WHATSAPP-SERVICE] Enviando video MP4 a: ${targetChatId}`);
+        const redirVid = aplicarRedireccionSeguraWhatsApp(listaNumeros, mensajeTexto, `VIDEO (${media.filename})`);
+        const listaEnvioVid = redirVid.listaFinal;
+        const captionFinal = redirVid.textoFinal;
+        const resultados = [];
 
-            const sentMsg = await enviarMensajeSeguroWWebJS(targetChatId, canonicalChatId, media, { caption: captionFinal });
+        for (let numero of listaEnvioVid) {
+            try {
+                const { sanitizado, targetChatId, canonicalChatId } = await resolverChatId(numero);
+                console.log(`🎬 [WHATSAPP-SERVICE] Enviando video MP4 a: ${targetChatId}`);
 
-            await crmWhatsappDb.registrarMensajeWhatsapp({
-                msgId: sentMsg?.id?.id || sentMsg?.id?._serialized || null,
-                chatId: canonicalChatId || `${sanitizado}@c.us`,
-                telefono: sanitizado,
-                fromMe: true,
-                cuerpo: `🎬 [${media.filename}] ${captionFinal || ''}`.trim(),
-                tipoMensaje: 'video',
-                mediaFilename: media.filename,
-                mediaMimetype: 'video/mp4',
-                ack: 1,
-                origenEnvio: 'lamda_video'
-            }).catch(() => {});
+                const sentMsg = await enviarMensajeSeguroWWebJS(targetChatId, canonicalChatId, media, { caption: captionFinal });
+                const msgId = sentMsg?.id?.id || sentMsg?.id?._serialized || null;
 
-            console.log(`✅ [WHATSAPP-SERVICE] Video enviado con éxito a: ${sanitizado}`);
-            resultados.push({ numero: sanitizado, success: true });
-        } catch (err) {
-            console.error(`❌ [WHATSAPP-SERVICE] Error enviando video a ${numero}:`, err.message);
-            resultados.push({ numero, success: false, error: err.message });
+                await crmWhatsappDb.registrarMensajeWhatsapp({
+                    msgId,
+                    chatId: canonicalChatId || `${sanitizado}@c.us`,
+                    telefono: sanitizado,
+                    fromMe: true,
+                    cuerpo: `🎬 [${media.filename}] ${captionFinal || ''}`.trim(),
+                    tipoMensaje: 'video',
+                    mediaFilename: media.filename,
+                    mediaMimetype: 'video/mp4',
+                    ack: 1,
+                    origenEnvio: 'lamda_video'
+                }).catch(() => {});
+
+                console.log(`✅ [WHATSAPP-SERVICE] Video enviado con éxito a: ${sanitizado}`);
+                resultados.push({ numero: sanitizado, success: true, msgId });
+            } catch (err) {
+                console.error(`❌ [WHATSAPP-SERVICE] Error enviando video a ${numero}:`, err.message);
+                resultados.push({ numero, success: false, error: err.message });
+            }
         }
-    }
 
-    return resultados;
+        return resultados;
+    });
 };
 
 /**
@@ -1262,6 +1379,7 @@ let sincronizandoNoLeidos = false;
 
 const sincronizarNoLeidosRapido = async () => {
     if (esModoPruebaNubeWa() || esModoEspejoWa()) return;
+    if (colaEnviosWa.tieneEnviosActivos()) return;
     if (sincronizandoNoLeidos || connectionStatus !== 'CONECTADO' || !client || !client.pupPage) {
         return;
     }
@@ -1393,6 +1511,13 @@ let sincronizandoChatsRecientesEnCurso = false;
 const sincronizarChatsRecientes = async ({ maxChats = 45, mensajesPorChat = 30, marcarVistoChatId = null } = {}) => {
     if (esModoPruebaNubeWa() || esModoEspejoWa()) {
         return { success: true, skippedByCloudTestGuard: true, message: 'Sincronización entrante de clientes silenciada en Modo Prueba Nube para no competir con PcAlmacen.' };
+    }
+    if (!marcarVistoChatId && colaEnviosWa.tieneEnviosActivos()) {
+        return {
+            success: true,
+            pausadoPorEnvioActivo: true,
+            message: 'Sincronización CRM diferida por envío saliente de WhatsApp en curso.'
+        };
     }
     if (connectionStatus !== 'CONECTADO' || !client || !client.pupPage) {
         return {
@@ -1854,6 +1979,11 @@ async function reiniciarMotorSuave() {
  */
 async function shutdown() {
     console.log('🔌 [WHATSAPP-SERVICE] Apagando cliente de WhatsApp...');
+    guardiaReady.resetearSesion();
+    if (_timerSyncInicialCrm) {
+        clearTimeout(_timerSyncInicialCrm);
+        _timerSyncInicialCrm = null;
+    }
     if (monitorNoLeidosInterval) {
         clearInterval(monitorNoLeidosInterval);
         monitorNoLeidosInterval = null;
@@ -1882,5 +2012,11 @@ module.exports = {
     enviarVideoArchivo,
     sincronizarChatsRecientes,
     transcribirAudiosDeChat,
-    shutdown
+    shutdown,
+    crearGuardiaCicloReady,
+    crearColaEnviosFifo,
+    obtenerMetricasOperativas: () => ({
+        cola: colaEnviosWa.obtenerMetricas(),
+        ready: guardiaReady.obtenerEstadoGuardia()
+    })
 };

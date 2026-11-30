@@ -34,6 +34,207 @@ const {
     construirMensajeWhatsappSaldo,
     construirBloquePortalEmailHtml
 } = require('../services/portalB2BAccesoService');
+const {
+    asegurarEsquemaLotesEnvioCC,
+    verificarDuplicadoEnvioSaldoReciente,
+    crearLoteEnvio,
+    obtenerEstadoLote,
+    cancelarLote,
+    procesarLoteEnvioEnSegundoPlano
+} = require('../services/lotesEnvioSaldoService');
+
+const TIMEOUT_EMAIL_MS = 30000;
+
+function calcularTimeoutWhatsappMs(cantTelefonos = 1) {
+    const n = Math.max(1, Number(cantTelefonos) || 1);
+    return Math.min(90000, Math.max(45000, n * 25000));
+}
+
+function normalizarStatusSeguroCloudflare(status) {
+    const code = Number(status || 0);
+    if (code === 504) return 408;
+    if (code === 502 || code === 503 || code <= 0) return 500;
+    return code;
+}
+
+async function parsearJsonRespuestaInterna(response) {
+    const rawText = await response.text();
+    const trimmed = String(rawText || '').trim();
+    if (!trimmed) {
+        return { parsed: null, rawText: '', esHtml: false };
+    }
+    const esHtml = /^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed);
+    if (esHtml) {
+        return { parsed: null, rawText: trimmed, esHtml: true };
+    }
+    try {
+        return { parsed: JSON.parse(trimmed), rawText: trimmed, esHtml: false };
+    } catch (_err) {
+        return { parsed: null, rawText: trimmed, esHtml: false };
+    }
+}
+
+async function invocarEnvioDocumentoWhatsappInterno({
+    destinatarios,
+    pdfBase64,
+    filename,
+    mensajeTexto,
+    timeoutMs,
+    fetchImpl = fetch
+}) {
+    const cantDest = String(destinatarios || '').split(',').map(s => s.trim()).filter(Boolean).length || 1;
+    const ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : calcularTimeoutWhatsappMs(cantDest);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), ms);
+
+    try {
+        const response = await fetchImpl('http://127.0.0.1:3004/facturacion/whatsapp/enviar-documento', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                destinatarios,
+                pdfBase64,
+                filename,
+                mensajeTexto
+            }),
+            signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+
+        const { parsed, rawText, esHtml } = await parsearJsonRespuestaInterna(response);
+        if (!parsed) {
+            return {
+                ok: false,
+                httpStatus: normalizarStatusSeguroCloudflare(response.status || 500),
+                code: esHtml ? 'MICROSERVICIO_HTML_NO_JSON' : 'MICROSERVICIO_RESPUESTA_INVALIDA',
+                estado_entrega: 'INCIERTO_RESPUESTA_INTERNA',
+                error: 'Respuesta no JSON del microservicio de WhatsApp',
+                message: `Entrega incierta (HTTP ${response.status || 500}) — verificar en CRM WhatsApp antes de reenviar.`,
+                rawPreview: rawText.slice(0, 200),
+                data: null
+            };
+        }
+
+        if (!response.ok || !parsed.success) {
+            return {
+                ok: false,
+                httpStatus: normalizarStatusSeguroCloudflare(response.status || 500),
+                code: parsed.code || 'WHATSAPP_MICROSERVICIO_ERROR',
+                estado_entrega: parsed.estado_entrega || 'ERROR',
+                error: parsed.error || 'Falla del microservicio',
+                message: parsed.message || 'No se pudo enviar el documento por WhatsApp.',
+                data: parsed.data || null
+            };
+        }
+
+        const resultados = parsed.data?.resultados || parsed.data || [];
+        const primerOk = Array.isArray(resultados) ? resultados.find(r => r && r.success) : null;
+        const msgIds = Array.isArray(resultados) ? resultados.map(r => r?.msgId).filter(Boolean) : [];
+        return {
+            ok: true,
+            httpStatus: 200,
+            code: 'OK',
+            estado_entrega: 'ENVIADO',
+            data: parsed.data,
+            msgId: primerOk?.msgId || msgIds[0] || null,
+            msgIds,
+            simulated: Boolean(Array.isArray(resultados) ? resultados.some(r => r && r.simulated) : parsed.data?.simulated),
+            message: parsed.message || 'Enviado por WhatsApp con éxito.'
+        };
+    } catch (fetchError) {
+        clearTimeout(timeoutId);
+        if (fetchError && fetchError.name === 'AbortError') {
+            return {
+                ok: false,
+                httpStatus: 408,
+                code: 'WHATSAPP_TIMEOUT',
+                estado_entrega: 'INCIERTO_TIMEOUT',
+                error: 'Tiempo de espera agotado',
+                message: `Entrega incierta: excedió ${Math.round(ms / 1000)}s esperando a WhatsApp. Verificá en CRM WhatsApp antes de reenviar.`
+            };
+        }
+        return {
+            ok: false,
+            httpStatus: 500,
+            code: 'WHATSAPP_NO_DISPONIBLE',
+            estado_entrega: 'NO_ENVIADO',
+            error: 'Servicio de mensajería no disponible',
+            message: 'El servicio de mensajería de WhatsApp no respondió. Verificá que el módulo de Facturación (:3004) esté activo.'
+        };
+    }
+}
+
+async function invocarEnvioReporteEmailInterno({
+    payload,
+    timeoutMs = TIMEOUT_EMAIL_MS,
+    fetchImpl = fetch
+}) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+        const response = await fetchImpl('http://127.0.0.1:3004/facturacion/email/cuentas-corrientes/enviar', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+
+        const { parsed, rawText, esHtml } = await parsearJsonRespuestaInterna(response);
+        if (!parsed) {
+            return {
+                ok: false,
+                httpStatus: normalizarStatusSeguroCloudflare(response.status || 500),
+                code: esHtml ? 'EMAIL_HTML_NO_JSON' : 'EMAIL_RESPUESTA_INVALIDA',
+                estado_entrega: 'INCIERTO_RESPUESTA_INTERNA',
+                error: 'Respuesta no JSON del microservicio de correo',
+                message: `Respuesta inválida del servicio de correo (HTTP ${response.status || 500}).`,
+                rawPreview: rawText.slice(0, 200)
+            };
+        }
+
+        if (!response.ok || !parsed.success) {
+            return {
+                ok: false,
+                httpStatus: normalizarStatusSeguroCloudflare(response.status || 500),
+                code: parsed.code || 'EMAIL_MICROSERVICIO_ERROR',
+                estado_entrega: 'ERROR',
+                error: parsed.error || 'Falla del microservicio de correo',
+                message: parsed.message || 'No se pudo enviar el reporte por Correo Electrónico.'
+            };
+        }
+
+        return {
+            ok: true,
+            httpStatus: 200,
+            code: 'OK',
+            estado_entrega: 'ENVIADO',
+            data: parsed.data,
+            message: parsed.message || 'Correo enviado con éxito.'
+        };
+    } catch (fetchError) {
+        clearTimeout(timeoutId);
+        if (fetchError && fetchError.name === 'AbortError') {
+            return {
+                ok: false,
+                httpStatus: 408,
+                code: 'EMAIL_TIMEOUT',
+                estado_entrega: 'INCIERTO_TIMEOUT',
+                error: 'Tiempo de espera agotado',
+                message: `La petición de envío de correo excedió ${Math.round(timeoutMs / 1000)}s de espera.`
+            };
+        }
+        return {
+            ok: false,
+            httpStatus: 500,
+            code: 'EMAIL_NO_DISPONIBLE',
+            estado_entrega: 'NO_ENVIADO',
+            error: 'Servicio de correo no disponible',
+            message: 'El servicio de correo electrónico no se encuentra disponible. Verificá que el módulo de Facturación (:3004) esté corriendo.'
+        };
+    }
+}
 
 function parseBoolExplicito(val) {
     if (val === true || val === 'true' || val === '1' || val === 1) return true;
@@ -421,70 +622,146 @@ exports.generarReportePdf = async (req, res) => {
 };
 
 /**
+ * Prepara en memoria el contexto completo (PDF, saldo consolidado, portal B2B y mensajes)
+ * para despachar un resumen de Cuenta Corriente por WhatsApp o Email.
+ */
+async function prepararContextoEnvioReporteSaldo(cuentaCorrienteId, opciones = {}, dbRunner = pool) {
+    const ccId = parseInt(cuentaCorrienteId, 10);
+    const ccRes = await dbRunner.query(
+        'SELECT * FROM public.factura_cuentas_corrientes WHERE id = $1',
+        [ccId]
+    );
+    if (ccRes.rows.length === 0) {
+        const err = new Error('Cuenta corriente no encontrada.');
+        err.httpStatus = 404;
+        throw err;
+    }
+    const cuentaObj = ccRes.rows[0];
+    const reqSim = { body: opciones || {}, query: {} };
+    const {
+        detallado,
+        desde_ultimo_cero,
+        modo_corte,
+        detallar_balance,
+        desde_movimiento_id
+    } = resolverParametrosReporteConConfig(reqSim, cuentaObj);
+
+    const movimientos = await CuentaCorrienteService.obtenerMovimientos(ccId);
+    let movimientosOrdenados = [...movimientos].sort((a, b) => {
+        const dateDiff = new Date(b.fecha_movimiento) - new Date(a.fecha_movimiento);
+        if (dateDiff !== 0) return dateDiff;
+        return b.id - a.id;
+    });
+
+    movimientosOrdenados = filtrarMovimientosPorRango(movimientosOrdenados, {
+        modo_corte,
+        desde_movimiento_id,
+        desde_ultimo_cero
+    });
+
+    if (detallado) {
+        await cargarDetallesMovimientos(movimientosOrdenados);
+    }
+
+    const clienteObj = await ClientesBunkerModel.obtenerPorCodigoBunker(cuentaObj.codigo_bunker_cliente);
+    if (!clienteObj) {
+        const err = new Error('Cliente no encontrado.');
+        err.httpStatus = 404;
+        throw err;
+    }
+
+    let composicionInfo = null;
+    let salvavidasInfo = null;
+    if (detallar_balance || parseFloat(cuentaObj.saldo) > 0.005) {
+        try {
+            composicionInfo = await composicionSaldoService.calcularComposicionSaldo(cuentaObj.id, dbRunner);
+            salvavidasInfo = await salvavidasService.calcularSimulacionCuenta(cuentaObj.id, { persistir_sombra: false }, dbRunner);
+        } catch (compErr) {
+            console.warn('⚠️ [CC-CONTROLLER] Error al calcular composicion/salvavidas:', compErr.message);
+        }
+    }
+
+    const saldoInfo = calcularResumenSaldoConsolidado(cuentaObj, salvavidasInfo, detallar_balance);
+    const avisoSaldoExcedidoHtml = construirAvisoSaldoExcedidoHtml(composicionInfo, parseFloat(cuentaObj.saldo), salvavidasInfo);
+    const pdfBuffer = await generarPdfBuffer(cuentaObj, movimientosOrdenados, clienteObj, detallado, composicionInfo, detallar_balance, salvavidasInfo);
+    const pdfBase64 = pdfBuffer.toString('base64');
+
+    const ultimoMov = movimientosOrdenados[0];
+    const esChequeReciente = Boolean(ultimoMov && (
+        ultimoMov.tipo_comprobante === 'COBRO_CHEQUE' ||
+        obtenerMedioPago(ultimoMov) === 'Cheque'
+    ));
+
+    const filename = esChequeReciente
+        ? `comprobante_cheque_${clienteObj.codigo_bunker_cliente}.pdf`
+        : `cuenta_corriente_${clienteObj.codigo_bunker_cliente}.pdf`;
+
+    const portalInfo = await resolverAccesoPortalCliente(
+        clienteObj,
+        { asegurarInvitacion: true, horasVigencia: 168, horasMinReutilizar: 48 },
+        dbRunner
+    );
+
+    const mensajeTexto = (opciones && opciones.mensajeTexto && String(opciones.mensajeTexto).trim())
+        ? String(opciones.mensajeTexto)
+        : construirMensajeWhatsappSaldo({ saldoInfo, portalInfo, esChequeReciente });
+
+    const portalAccesoHtml = construirBloquePortalEmailHtml(portalInfo);
+
+    return {
+        cuentaObj,
+        clienteObj,
+        movimientosOrdenados,
+        composicionInfo,
+        salvavidasInfo,
+        saldoInfo,
+        avisoSaldoExcedidoHtml,
+        pdfBuffer,
+        pdfBase64,
+        filename,
+        esChequeReciente,
+        portalInfo,
+        mensajeTexto,
+        portalAccesoHtml,
+        parametrosReporte: { detallado, modo_corte, desde_ultimo_cero, detallar_balance, desde_movimiento_id }
+    };
+}
+
+/**
  * Enviar reporte de cuenta corriente por WhatsApp usando el microservicio
  */
 exports.enviarReporteWhatsapp = async (req, res) => {
     try {
         const { id } = req.params;
+        const forzarReenvio = parseBoolExplicito(req.body?.forzar_reenvio ?? req.query?.forzar_reenvio) === true;
 
-        // 1. Obtener datos de la cuenta corriente
-        const ccRes = await pool.query(
-            'SELECT * FROM public.factura_cuentas_corrientes WHERE id = $1',
-            [parseInt(id)]
-        );
-        if (ccRes.rows.length === 0) {
-            return res.status(404).json({ success: false, error: 'Cuenta corriente no encontrada.' });
+        let ctx;
+        try {
+            ctx = await prepararContextoEnvioReporteSaldo(id, {
+                ...(req.query || {}),
+                ...(req.body || {})
+            }, pool);
+        } catch (ctxErr) {
+            return res.status(ctxErr.httpStatus || 500).json({
+                success: false,
+                error: ctxErr.message
+            });
         }
-        const cuentaObj = ccRes.rows[0];
 
         const {
-            detallado,
-            desde_ultimo_cero,
-            modo_corte,
-            detallar_balance,
-            desde_movimiento_id
-        } = resolverParametrosReporteConConfig(req, cuentaObj);
-        
-        console.log(`📱 [CC-CONTROLLER] Petición de envío de WhatsApp para CC ID: ${id} (Detallado: ${detallado}, Modo corte: ${modo_corte}, Desde mov ID: ${desde_movimiento_id}, Detallar Balance: ${detallar_balance})`);
-        
-        // 2. Obtener movimientos
-        const movimientos = await CuentaCorrienteService.obtenerMovimientos(parseInt(id));
-        let movimientosOrdenados = [...movimientos].sort((a, b) => {
-            const dateDiff = new Date(b.fecha_movimiento) - new Date(a.fecha_movimiento);
-            if (dateDiff !== 0) return dateDiff;
-            return b.id - a.id;
-        });
+            clienteObj,
+            movimientosOrdenados,
+            saldoInfo,
+            pdfBase64,
+            filename,
+            portalInfo,
+            mensajeTexto,
+            parametrosReporte
+        } = ctx;
 
-        movimientosOrdenados = filtrarMovimientosPorRango(movimientosOrdenados, {
-            modo_corte,
-            desde_movimiento_id,
-            desde_ultimo_cero
-        });
+        console.log(`📱 [CC-CONTROLLER] Petición de envío de WhatsApp para CC ID: ${id} (Detallado: ${parametrosReporte.detallado}, Modo corte: ${parametrosReporte.modo_corte})`);
 
-        if (detallado) {
-            await cargarDetallesMovimientos(movimientosOrdenados);
-        }
-        
-        // 3. Obtener cliente
-        const clienteObj = await ClientesBunkerModel.obtenerPorCodigoBunker(cuentaObj.codigo_bunker_cliente);
-        if (!clienteObj) {
-            return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
-        }
-
-        // 4. Calcular composición determinista y simulación Salvavidas si aplica
-        let composicionInfo = null;
-        let salvavidasInfo = null;
-        if (detallar_balance || parseFloat(cuentaObj.saldo) > 0.005) {
-            try {
-                composicionInfo = await composicionSaldoService.calcularComposicionSaldo(cuentaObj.id, pool);
-                salvavidasInfo = await salvavidasService.calcularSimulacionCuenta(cuentaObj.id, { persistir_sombra: false }, pool);
-            } catch (compErr) {
-                console.warn('⚠️ [CC-CONTROLLER] Error al calcular composicion/salvavidas para WhatsApp:', compErr.message);
-            }
-        }
-        const saldoInfo = calcularResumenSaldoConsolidado(cuentaObj, salvavidasInfo, detallar_balance);
-
-        // 5. Resolver números telefónicos de WhatsApp (normalizados)
+        // Resolver números telefónicos de WhatsApp (normalizados)
         let whatsappLista = [];
         let tieneDestinatariosBody = false;
         if (req.body && req.body.destinatarios !== undefined) {
@@ -497,9 +774,8 @@ exports.enviarReporteWhatsapp = async (req, res) => {
             const resDest = resolverDestinatariosSaldoCliente(clienteObj);
             whatsappLista = resDest.whatsapp;
         }
-        const whatsappDestinos = whatsappLista.join(', ');
 
-        if (!whatsappDestinos || !whatsappDestinos.trim()) {
+        if (whatsappLista.length === 0) {
             if (tieneDestinatariosBody) {
                 return res.json({
                     success: true,
@@ -514,108 +790,102 @@ exports.enviarReporteWhatsapp = async (req, res) => {
             });
         }
 
-        // 6. Generar PDF en Buffer
-        console.log(`📄 [CC-CONTROLLER] Generando PDF de cuenta corriente en memoria para ${clienteObj.codigo_bunker_cliente}...`);
-        const pdfBuffer = await generarPdfBuffer(cuentaObj, movimientosOrdenados, clienteObj, detallado, composicionInfo, detallar_balance, salvavidasInfo);
-        const pdfBase64 = pdfBuffer.toString('base64');
-
-        // 7. Resolver acceso/invitación del Portal B2B y armar cuerpo WhatsApp con Saldo Consolidado
-        const ultimoMov = movimientosOrdenados[0];
-        const esChequeReciente = ultimoMov && (
-            ultimoMov.tipo_comprobante === 'COBRO_CHEQUE' ||
-            obtenerMedioPago(ultimoMov) === 'Cheque'
-        );
-
-        let filename = `cuenta_corriente_${clienteObj.codigo_bunker_cliente}.pdf`;
-        if (esChequeReciente) {
-            filename = `comprobante_cheque_${clienteObj.codigo_bunker_cliente}.pdf`;
-        }
-
-        let portalInfo = null;
-        let mensajeTexto = req.body.mensajeTexto;
-        if (!mensajeTexto || !mensajeTexto.trim()) {
-            portalInfo = await resolverAccesoPortalCliente(
-                clienteObj,
-                { asegurarInvitacion: true, horasVigencia: 168, horasMinReutilizar: 48 },
-                pool
-            );
-            mensajeTexto = construirMensajeWhatsappSaldo({
-                saldoInfo,
-                portalInfo,
-                esChequeReciente
-            });
-        }
-
-        // 8. Enviar al microservicio en Facturación con timeout controlado de 8 segundos
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => {
-            controller.abort();
-        }, 8000);
-
-        try {
-            console.log(`📱 [CC-CONTROLLER] Invocando microservicio de WhatsApp para enviar reporte a: ${whatsappDestinos}`);
-
-            const response = await fetch('http://127.0.0.1:3004/facturacion/whatsapp/enviar-documento', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    destinatarios: whatsappDestinos,
-                    pdfBase64: pdfBase64,
+        // Pieza D: Resguardo idempotente corto (20 min) salvo forzar_reenvio explícito
+        const telefonosAEnviar = [];
+        const duplicadosOmitidos = [];
+        if (!forzarReenvio) {
+            for (const tel of whatsappLista) {
+                const dup = await verificarDuplicadoEnvioSaldoReciente(pool, {
+                    cuentaCorrienteId: Number(id),
+                    canal: 'WHATSAPP',
+                    destino: tel,
                     filename,
-                    mensajeTexto
-                }),
-                signal: controller.signal
-            });
-
-            clearTimeout(timeoutId);
-
-            const data = await response.json();
-            
-            if (!response.ok || !data.success) {
-                return res.status(response.status || 502).json({
-                    success: false,
-                    error: data.error || 'Falla del microservicio',
-                    message: data.message || 'No se pudo enviar el reporte por WhatsApp.'
+                    saldoConsolidado: saldoInfo.saldoConsolidado,
+                    saldoFmt: saldoInfo.saldoConsolidadoFmt,
+                    modoCorte: parametrosReporte.modo_corte,
+                    detallado: parametrosReporte.detallado
                 });
+                if (dup.duplicado) {
+                    duplicadosOmitidos.push({ destino: tel, ...dup });
+                } else {
+                    telefonosAEnviar.push(tel);
+                }
             }
+        } else {
+            telefonosAEnviar.push(...whatsappLista);
+        }
 
-            res.json({
+        if (telefonosAEnviar.length === 0 && duplicadosOmitidos.length > 0) {
+            const primero = duplicadosOmitidos[0];
+            return res.json({
                 success: true,
-                message: 'El reporte de cuenta corriente ha sido enviado por WhatsApp con éxito.',
-                data: data.data,
+                omitido_duplicado: true,
+                estado_entrega: 'OMITIDO_DUPLICADO',
+                message: primero.mensaje,
+                data: {
+                    omitido_duplicado: true,
+                    duplicados: duplicadosOmitidos,
+                    enviado_at: primero.enviado_at,
+                    msg_id_previo: primero.msg_id_previo,
+                    minutos_desde_envio: primero.minutos_desde_envio
+                },
                 meta: {
-                    destinatarios: whatsappDestinos,
+                    destinatarios: whatsappLista.join(', '),
                     saldoResumen: saldoInfo,
                     portalAcceso: portalInfo,
-                    mensajeTexto,
-                    parametrosReporte: { detallado, modo_corte, desde_ultimo_cero, detallar_balance },
+                    parametrosReporte,
                     movimientosIncluidos: movimientosOrdenados.length
                 }
             });
+        }
 
-        } catch (fetchError) {
-            clearTimeout(timeoutId);
-            console.error('❌ [CC-CONTROLLER] Error en llamada interna de WhatsApp:', fetchError.message);
-            
-            if (fetchError.name === 'AbortError') {
-                return res.status(504).json({
-                    success: false,
-                    error: 'Servicio de mensajería no disponible',
-                    message: 'La petición de envío de WhatsApp excedió el tiempo límite de espera (timeout de 8s).'
-                });
-            }
+        const whatsappDestinos = telefonosAEnviar.join(', ');
+        const timeoutDinamicoMs = calcularTimeoutWhatsappMs(telefonosAEnviar.length);
+        console.log(`📱 [CC-CONTROLLER] Invocando microservicio de WhatsApp (${whatsappDestinos}) con timeout ${timeoutDinamicoMs}ms...`);
 
-            res.status(503).json({
+        const envioRes = await invocarEnvioDocumentoWhatsappInterno({
+            destinatarios: whatsappDestinos,
+            pdfBase64,
+            filename,
+            mensajeTexto,
+            timeoutMs: timeoutDinamicoMs
+        });
+
+        if (!envioRes.ok) {
+            console.error('❌ [CC-CONTROLLER] Error en llamada interna de WhatsApp:', envioRes.message);
+            return res.status(normalizarStatusSeguroCloudflare(envioRes.httpStatus)).json({
                 success: false,
-                error: 'Servicio de mensajería no disponible',
-                message: 'El servicio de mensajería de WhatsApp no se encuentra disponible. Verifique que el módulo de Facturación esté corriendo.'
+                code: envioRes.code,
+                estado_entrega: envioRes.estado_entrega,
+                error: envioRes.error,
+                message: envioRes.message,
+                duplicados_omitidos: duplicadosOmitidos
             });
         }
+
+        res.json({
+            success: true,
+            estado_entrega: 'ENVIADO',
+            message: duplicadosOmitidos.length > 0
+                ? `Enviado a ${whatsappDestinos}. (${duplicadosOmitidos.length} teléfono(s) omitido(s) por envío reciente)`
+                : 'El reporte de cuenta corriente ha sido enviado por WhatsApp con éxito.',
+            data: envioRes.data,
+            duplicados_omitidos: duplicadosOmitidos,
+            meta: {
+                destinatarios: whatsappDestinos,
+                saldoResumen: saldoInfo,
+                portalAcceso: portalInfo,
+                mensajeTexto,
+                parametrosReporte,
+                movimientosIncluidos: movimientosOrdenados.length
+            }
+        });
 
     } catch (error) {
         console.error('❌ [CC-CONTROLLER] Error general en enviarReporteWhatsapp:', error);
         res.status(500).json({
             success: false,
+            estado_entrega: 'ERROR',
             error: 'Error interno del servidor',
             message: error.message
         });
@@ -1172,82 +1442,54 @@ exports.enviarReporteEmail = async (req, res) => {
         );
         const portalAccesoHtml = construirBloquePortalEmailHtml(portalInfo);
 
-        // 6. Enviar al microservicio en Facturación con timeout controlado de 10 segundos
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => {
-            controller.abort();
-        }, 10000);
+        // 6. Enviar al microservicio en Facturación con timeout controlado de 30 segundos y sin 502/503/504
+        console.log(`📧 [CC-CONTROLLER] Invocando microservicio de Correo para enviar reporte a: ${emailDestinos}`);
+        const fechaCorte = new Date().toLocaleDateString('es-AR');
+        const saldoActual = saldoInfo.saldoConsolidado;
 
-        try {
-            console.log(`📧 [CC-CONTROLLER] Invocando microservicio de Correo para enviar reporte a: ${emailDestinos}`);
-            
-            const fechaCorte = new Date().toLocaleDateString('es-AR');
-            const saldoActual = saldoInfo.saldoConsolidado;
+        const envioEmail = await invocarEnvioReporteEmailInterno({
+            payload: {
+                cliente: {
+                    cliente_nombre: clienteObj.cliente_nombre,
+                    razon_social: clienteObj.razon_social,
+                    codigo_bunker_cliente: clienteObj.codigo_bunker_cliente
+                },
+                destinatarios: emailDestinos,
+                pdfBase64,
+                fechaCorte,
+                saldoActual,
+                saldoResumen: saldoInfo,
+                avisoSaldoExcedidoHtml,
+                portalAccesoHtml,
+                portalAcceso: portalInfo
+            },
+            timeoutMs: TIMEOUT_EMAIL_MS
+        });
 
-            const response = await fetch('http://127.0.0.1:3004/facturacion/email/cuentas-corrientes/enviar', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    cliente: {
-                        cliente_nombre: clienteObj.cliente_nombre,
-                        razon_social: clienteObj.razon_social,
-                        codigo_bunker_cliente: clienteObj.codigo_bunker_cliente
-                    },
-                    destinatarios: emailDestinos,
-                    pdfBase64: pdfBase64,
-                    fechaCorte,
-                    saldoActual,
-                    saldoResumen: saldoInfo,
-                    avisoSaldoExcedidoHtml,
-                    portalAccesoHtml,
-                    portalAcceso: portalInfo
-                }),
-                signal: controller.signal
-            });
-
-            clearTimeout(timeoutId);
-
-            const data = await response.json();
-            
-            if (!response.ok || !data.success) {
-                return res.status(response.status || 502).json({
-                    success: false,
-                    error: data.error || 'Falla del microservicio de correo',
-                    message: data.message || 'No se pudo enviar el reporte por Correo Electrónico.'
-                });
-            }
-
-            res.json({
-                success: true,
-                message: 'El reporte de cuenta corriente ha sido enviado por Correo Electrónico con éxito.',
-                data: data.data,
-                meta: {
-                    destinatarios: emailDestinos,
-                    saldoResumen: saldoInfo,
-                    portalAcceso: portalInfo,
-                    parametrosReporte: { detallado, modo_corte, desde_ultimo_cero, detallar_balance },
-                    movimientosIncluidos: movimientosOrdenados.length
-                }
-            });
-
-        } catch (fetchError) {
-            clearTimeout(timeoutId);
-            console.error('❌ [CC-CONTROLLER] Error en llamada interna de Correo:', fetchError.message);
-            
-            if (fetchError.name === 'AbortError') {
-                return res.status(504).json({
-                    success: false,
-                    error: 'Servicio de correo no disponible',
-                    message: 'La petición de envío de correo excedió el tiempo límite de espera (timeout de 10s).'
-                });
-            }
-
-            res.status(503).json({
+        if (!envioEmail.ok) {
+            console.error('❌ [CC-CONTROLLER] Error en llamada interna de Correo:', envioEmail.message);
+            return res.status(normalizarStatusSeguroCloudflare(envioEmail.httpStatus)).json({
                 success: false,
-                error: 'Servicio de correo no disponible',
-                message: 'El servicio de correo electrónico no se encuentra disponible. Verifique que el módulo de Facturación esté corriendo.'
+                code: envioEmail.code,
+                estado_entrega: envioEmail.estado_entrega,
+                error: envioEmail.error,
+                message: envioEmail.message
             });
         }
+
+        res.json({
+            success: true,
+            estado_entrega: 'ENVIADO',
+            message: 'El reporte de cuenta corriente ha sido enviado por Correo Electrónico con éxito.',
+            data: envioEmail.data,
+            meta: {
+                destinatarios: emailDestinos,
+                saldoResumen: saldoInfo,
+                portalAcceso: portalInfo,
+                parametrosReporte: { detallado, modo_corte, desde_ultimo_cero, detallar_balance },
+                movimientosIncluidos: movimientosOrdenados.length
+            }
+        });
 
     } catch (error) {
         console.error('❌ [CC-CONTROLLER] Error general en enviarReporteEmail:', error);
@@ -4716,48 +4958,40 @@ exports.enviarComprobanteWhatsapp = async (req, res) => {
 
         console.log(`🛡️ [VIGÍA DEPURADOR - CC BACKEND WHATSAPP] Movimiento ID: ${mov.id} | Cliente: ${mov.codigo_bunker_cliente} | Docs: ${colaDocumentos.map(d => d.tipo).join(', ')} | Destinatarios: ${destinatarios}`);
 
-        timeoutId = setTimeout(() => {
-            console.error('⚠️ [CC-CONTROLLER] Tiempo de espera agotado al llamar al microservicio de WhatsApp.');
-            controller.abort();
-        }, 65000);
+        const cantDestWp = String(destinatarios || '').split(',').map(s => s.trim()).filter(Boolean).length || 1;
+        const timeoutWpCompMs = Math.max(65000, calcularTimeoutWhatsappMs(cantDestWp));
 
         let lastData = null;
         for (let i = 0; i < colaDocumentos.length; i++) {
             const docItem = colaDocumentos[i];
             const textoEnvio = (i === 0) ? mensajeTexto : docItem.caption;
 
-            const response = await fetch('http://127.0.0.1:3004/facturacion/whatsapp/enviar-documento', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    destinatarios: destinatarios,
-                    pdfBase64: docItem.buffer.toString('base64'),
-                    filename: docItem.filename,
-                    mensajeTexto: textoEnvio
-                }),
-                signal: controller.signal
+            const envioDocRes = await invocarEnvioDocumentoWhatsappInterno({
+                destinatarios,
+                pdfBase64: docItem.buffer.toString('base64'),
+                filename: docItem.filename,
+                mensajeTexto: textoEnvio,
+                timeoutMs: timeoutWpCompMs
             });
+            lastData = envioDocRes.data;
+            console.log(`🛡️ [VIGÍA DEPURADOR - CC BACKEND WHATSAPP] Doc (${i + 1}/${colaDocumentos.length}) ${docItem.filename} -> Status: ${envioDocRes.httpStatus}`);
 
-            const data = await response.json();
-            lastData = data;
-            console.log(`🛡️ [VIGÍA DEPURADOR - CC BACKEND WHATSAPP] Doc (${i + 1}/${colaDocumentos.length}) ${docItem.filename} -> Status: ${response.status}`);
-
-            if (!response.ok || !data.success) {
-                clearTimeout(timeoutId);
-                return res.status(response.status || 502).json({
+            if (!envioDocRes.ok) {
+                return res.status(normalizarStatusSeguroCloudflare(envioDocRes.httpStatus)).json({
                     success: false,
-                    error: data.error || 'Falla del microservicio',
-                    message: data.message || `No se pudo enviar el documento ${docItem.filename} por WhatsApp.`
+                    code: envioDocRes.code,
+                    estado_entrega: envioDocRes.estado_entrega,
+                    error: envioDocRes.error || 'Falla del microservicio',
+                    message: envioDocRes.message || `No se pudo enviar el documento ${docItem.filename} por WhatsApp.`
                 });
             }
         }
 
-        clearTimeout(timeoutId);
-
         res.json({
             success: true,
+            estado_entrega: 'ENVIADO',
             message: `${colaDocumentos.length} documento(s) PDF enviado(s) por WhatsApp con éxito.`,
-            data: lastData ? lastData.data : null
+            data: lastData
         });
 
     } catch (error) {
@@ -4765,6 +4999,7 @@ exports.enviarComprobanteWhatsapp = async (req, res) => {
         console.error('[CC-CONTROLLER] Error al enviar comprobante por WhatsApp:', error);
         res.status(500).json({
             success: false,
+            estado_entrega: 'ERROR',
             error: error.message || 'Error interno',
             message: 'No se pudo procesar el envio del comprobante por WhatsApp.'
         });
@@ -4846,11 +5081,11 @@ exports.enviarComprobanteEmail = async (req, res) => {
             return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
         }
 
-        // 5. Invocar microservicio de Correo en el puerto 3004 con timeout
+        // 5. Invocar microservicio de Correo en el puerto 3004 con timeout de 30s
         timeoutId = setTimeout(() => {
             console.error('\u26a0\ufe0f [CC-CONTROLLER] Tiempo de espera agotado al llamar al microservicio de correo.');
             controller.abort();
-        }, 20000);
+        }, TIMEOUT_EMAIL_MS);
 
         let finalMensaje = mensajeTexto || '';
         const isCustomMessage = typeof mensajeTexto === 'string' && mensajeTexto.trim().length > 0;
@@ -4864,7 +5099,7 @@ exports.enviarComprobanteEmail = async (req, res) => {
             }
         }
 
-        const response = await fetch('http://localhost:3004/facturacion/email/comprobantes/enviar', {
+        const response = await fetch('http://127.0.0.1:3004/facturacion/email/comprobantes/enviar', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -4883,18 +5118,20 @@ exports.enviarComprobanteEmail = async (req, res) => {
 
         clearTimeout(timeoutId);
 
-        const data = await response.json();
-        
-        if (!response.ok || !data.success) {
-            return res.status(response.status || 502).json({
+        const { parsed: data, esHtml } = await parsearJsonRespuestaInterna(response);
+        if (!data || !response.ok || !data.success) {
+            return res.status(normalizarStatusSeguroCloudflare(response.status || 500)).json({
                 success: false,
-                error: data.error || 'Falla del microservicio',
-                message: data.message || 'No se pudo enviar el comprobante por Correo Electronico.'
+                code: esHtml ? 'EMAIL_HTML_NO_JSON' : (data?.code || 'EMAIL_MICROSERVICIO_ERROR'),
+                estado_entrega: esHtml ? 'INCIERTO_RESPUESTA_INTERNA' : 'ERROR',
+                error: data?.error || 'Falla del microservicio',
+                message: data?.message || 'No se pudo enviar el comprobante por Correo Electronico.'
             });
         }
 
         res.json({
             success: true,
+            estado_entrega: 'ENVIADO',
             message: 'El comprobante y sus anexos han sido enviados por Correo Electronico con exito.',
             data: data.data
         });
@@ -4902,10 +5139,15 @@ exports.enviarComprobanteEmail = async (req, res) => {
     } catch (error) {
         if (timeoutId) clearTimeout(timeoutId);
         console.error('[CC-CONTROLLER] Error al enviar comprobante por Correo Electronico:', error);
-        res.status(500).json({
+        const esTimeout = error && error.name === 'AbortError';
+        res.status(esTimeout ? 408 : 500).json({
             success: false,
+            code: esTimeout ? 'EMAIL_TIMEOUT' : 'EMAIL_ERROR',
+            estado_entrega: esTimeout ? 'INCIERTO_TIMEOUT' : 'ERROR',
             error: error.message || 'Error interno',
-            message: 'No se pudo procesar el envio del comprobante por Correo Electronico.'
+            message: esTimeout
+                ? 'Tiempo de espera agotado (30s) al enviar el comprobante por Correo Electrónico.'
+                : 'No se pudo procesar el envio del comprobante por Correo Electronico.'
         });
     }
 };
@@ -5010,45 +5252,38 @@ exports.enviarComprobantesWhatsappMulti = async (req, res) => {
 
         const pdfBase64 = pdfBuffer.toString('base64');
 
-        // 3. Invocar microservicio de WhatsApp UNA SOLA VEZ
-        timeoutId = setTimeout(() => {
-            console.error('⚠️ [CC-CONTROLLER] Tiempo de espera agotado al enviar comprobantes agrupados por WhatsApp.');
-            controller.abort();
-        }, 35000);
-
-        const response = await fetch('http://localhost:3004/facturacion/whatsapp/enviar-documento', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                destinatarios: strDestinatarios,
-                pdfBase64: pdfBase64,
-                filename: filename,
-                mensajeTexto: mensajeTexto || fallbackMsg
-            }),
-            signal: controller.signal
+        // 3. Invocar microservicio de WhatsApp UNA SOLA VEZ con timeout dinámico
+        const cantDestMulti = strDestinatarios.split(',').map(s => s.trim()).filter(Boolean).length || 1;
+        const envioMulti = await invocarEnvioDocumentoWhatsappInterno({
+            destinatarios: strDestinatarios,
+            pdfBase64,
+            filename,
+            mensajeTexto: mensajeTexto || fallbackMsg,
+            timeoutMs: calcularTimeoutWhatsappMs(cantDestMulti)
         });
 
-        clearTimeout(timeoutId);
-
-        const data = await response.json();
-        if (!response.ok || !data.success) {
-            return res.status(response.status || 502).json({
+        if (!envioMulti.ok) {
+            return res.status(normalizarStatusSeguroCloudflare(envioMulti.httpStatus)).json({
                 success: false,
-                error: data.error || 'Falla del microservicio',
-                message: data.message || 'No se pudo enviar el documento unificado por WhatsApp.'
+                code: envioMulti.code,
+                estado_entrega: envioMulti.estado_entrega,
+                error: envioMulti.error || 'Falla del microservicio',
+                message: envioMulti.message || 'No se pudo enviar el documento unificado por WhatsApp.'
             });
         }
 
         res.json({
             success: true,
+            estado_entrega: 'ENVIADO',
             message: `Documento unificado con ${movimientos.length} comprobante(s) enviado con éxito por WhatsApp.`,
-            data: data.data
+            data: envioMulti.data
         });
     } catch (error) {
         if (timeoutId) clearTimeout(timeoutId);
         console.error('❌ [CC-CONTROLLER] Error al enviar comprobantes agrupados por WhatsApp:', error);
         res.status(500).json({
             success: false,
+            estado_entrega: 'ERROR',
             error: error.message || 'Error interno al enviar comprobantes por WhatsApp.'
         });
     }
@@ -5101,7 +5336,7 @@ exports.enviarComprobantesEmailMulti = async (req, res) => {
         timeoutId = setTimeout(() => {
             console.error('⚠️ [CC-CONTROLLER] Tiempo de espera agotado al enviar comprobantes agrupados por Email.');
             controller.abort();
-        }, 25000);
+        }, TIMEOUT_EMAIL_MS);
 
         const pdfBase64 = pdfBuffer.toString('base64');
         
@@ -5123,7 +5358,7 @@ exports.enviarComprobantesEmailMulti = async (req, res) => {
             fallbackEmailMsg = 'Hola! Adjuntamos los comprobantes de pago de su cuenta corriente. Saludos!';
         }
 
-        const response = await fetch('http://localhost:3004/facturacion/email/comprobantes/enviar', {
+        const response = await fetch('http://127.0.0.1:3004/facturacion/email/comprobantes/enviar', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -5142,16 +5377,29 @@ exports.enviarComprobantesEmailMulti = async (req, res) => {
 
         clearTimeout(timeoutId);
 
-        const data = await response.json();
+        const { parsed: data, esHtml } = await parsearJsonRespuestaInterna(response);
+        if (!data || !response.ok || !data.success) {
+            return res.status(normalizarStatusSeguroCloudflare(response.status || 500)).json({
+                success: false,
+                code: esHtml ? 'EMAIL_HTML_NO_JSON' : (data?.code || 'EMAIL_MICROSERVICIO_ERROR'),
+                estado_entrega: esHtml ? 'INCIERTO_RESPUESTA_INTERNA' : 'ERROR',
+                error: data?.error || 'Falla del microservicio de correo',
+                message: data?.message || 'No se pudo enviar los comprobantes agrupados por Email.'
+            });
+        }
         res.json({
             success: true,
+            estado_entrega: 'ENVIADO',
             message: `Documento unificado con ${movimientos.length} comprobantes enviado con éxito por Email.`
         });
     } catch (error) {
         if (timeoutId) clearTimeout(timeoutId);
         console.error('❌ [CC-CONTROLLER] Error al enviar comprobantes agrupados por Email:', error);
-        res.status(500).json({
+        const esTimeout = error && error.name === 'AbortError';
+        res.status(esTimeout ? 408 : 500).json({
             success: false,
+            code: esTimeout ? 'EMAIL_TIMEOUT' : 'EMAIL_ERROR',
+            estado_entrega: esTimeout ? 'INCIERTO_TIMEOUT' : 'ERROR',
             error: error.message || 'Error interno al enviar comprobantes por Email.'
         });
     }
@@ -5290,4 +5538,195 @@ exports.previsualizarLoteSaldos = async (req, res) => {
         console.error('❌ [CC-CONTROLLER] Error en previsualizarLoteSaldos:', error);
         res.status(500).json({ success: false, error: 'Error al previsualizar el lote de envíos de saldo.' });
     }
+};
+
+async function despacharItemLoteSaldo({ item, contexto }) {
+    const {
+        clienteObj,
+        saldoInfo,
+        avisoSaldoExcedidoHtml,
+        pdfBase64,
+        filename,
+        portalInfo,
+        mensajeTexto,
+        portalAccesoHtml
+    } = contexto;
+
+    if (item.canal === 'WHATSAPP') {
+        const resWp = await invocarEnvioDocumentoWhatsappInterno({
+            destinatarios: item.destino,
+            pdfBase64,
+            filename,
+            mensajeTexto,
+            timeoutMs: calcularTimeoutWhatsappMs(1)
+        });
+        return {
+            ok: resWp.ok,
+            msgId: resWp.msgId || null,
+            simulated: Boolean(resWp.simulated),
+            code: resWp.code,
+            estado_entrega: resWp.estado_entrega,
+            message: resWp.message,
+            detalle: resWp.ok
+                ? (resWp.simulated ? 'Simulado Lab' : 'Enviado correctamente por WhatsApp')
+                : resWp.message
+        };
+    }
+
+    const fechaCorte = new Date().toLocaleDateString('es-AR');
+    const resEm = await invocarEnvioReporteEmailInterno({
+        payload: {
+            cliente: {
+                cliente_nombre: clienteObj.cliente_nombre,
+                razon_social: clienteObj.razon_social,
+                codigo_bunker_cliente: clienteObj.codigo_bunker_cliente
+            },
+            destinatarios: item.destino,
+            pdfBase64,
+            fechaCorte,
+            saldoActual: saldoInfo.saldoConsolidado,
+            saldoResumen: saldoInfo,
+            avisoSaldoExcedidoHtml,
+            portalAccesoHtml,
+            portalAcceso: portalInfo
+        },
+        timeoutMs: TIMEOUT_EMAIL_MS
+    });
+    return {
+        ok: resEm.ok,
+        msgId: null,
+        simulated: false,
+        code: resEm.code,
+        estado_entrega: resEm.estado_entrega,
+        message: resEm.message,
+        detalle: resEm.ok ? 'Enviado correctamente por Correo' : resEm.message
+    };
+}
+
+/**
+ * Crear y encolar un lote de envíos de saldos (Pieza B — 202 Accepted inmediato + procesamiento serial).
+ * POST /api/logistica/bunker/cuentas-corrientes/lotes-envio
+ */
+exports.crearLoteEnvioSaldos = async (req, res) => {
+    try {
+        await asegurarEsquemaLotesEnvioCC(pool);
+
+        const items = Array.isArray(req.body?.items) ? req.body.items : [];
+        if (items.length === 0) {
+            return res.status(400).json({
+                success: false,
+                error: 'Lote vacío',
+                message: 'Debe enviar al menos un cliente listo para despachar.'
+            });
+        }
+
+        const detalladoForzado = parseBoolExplicito(req.body?.detallado_forzado ?? req.body?.detallado) === true;
+        const forzarReenvio = parseBoolExplicito(req.body?.forzar_reenvio) === true;
+        const omitidosSinDefinir = Array.isArray(req.body?.omitidos_sin_definir) ? req.body.omitidos_sin_definir : [];
+        const creadoPor = req.user?.usuario || req.body?.creado_por || 'operador';
+
+        const { lote } = await crearLoteEnvio(pool, {
+            items,
+            detalladoForzado,
+            forzarReenvio,
+            creadoPor,
+            omitidosSinDefinir
+        });
+
+        const estadoInicial = await obtenerEstadoLote(pool, lote.id);
+
+        if (lote.total_items > 0) {
+            setImmediate(() => {
+                procesarLoteEnvioEnSegundoPlano(lote.id, {
+                    runner: pool,
+                    prepararContextoClienteFn: prepararContextoEnvioReporteSaldo,
+                    despacharItemFn: despacharItemLoteSaldo,
+                    pausaEntreItemsMs: 350
+                }).catch(errWorker => {
+                    console.error(`❌ [LOTES-CC] Error en worker de lote #${lote.id}:`, errWorker.message);
+                });
+            });
+        }
+
+        return res.status(202).json({
+            success: true,
+            lote_id: Number(lote.id),
+            ...estadoInicial
+        });
+    } catch (error) {
+        console.error('❌ [CC-CONTROLLER] Error en crearLoteEnvioSaldos:', error);
+        return res.status(500).json({
+            success: false,
+            error: 'Error al crear el lote de envío',
+            message: error.message
+        });
+    }
+};
+
+/**
+ * Consultar progreso en vivo de un lote de envíos de saldo.
+ * GET /api/logistica/bunker/cuentas-corrientes/lotes-envio/:loteId
+ */
+exports.obtenerEstadoLoteEnvioSaldos = async (req, res) => {
+    try {
+        await asegurarEsquemaLotesEnvioCC(pool);
+        const estado = await obtenerEstadoLote(pool, req.params.loteId);
+        if (!estado) {
+            return res.status(404).json({
+                success: false,
+                error: 'Lote no encontrado'
+            });
+        }
+        return res.json({
+            success: true,
+            lote_id: Number(estado.lote.id),
+            ...estado
+        });
+    } catch (error) {
+        console.error('❌ [CC-CONTROLLER] Error en obtenerEstadoLoteEnvioSaldos:', error);
+        return res.status(500).json({
+            success: false,
+            error: 'Error al consultar el estado del lote',
+            message: error.message
+        });
+    }
+};
+
+/**
+ * Cancelar ítems todavía EN_COLA de un lote sin interrumpir el ítem que está ENVIANDO.
+ * POST /api/logistica/bunker/cuentas-corrientes/lotes-envio/:loteId/cancelar
+ */
+exports.cancelarLoteEnvioSaldos = async (req, res) => {
+    try {
+        await asegurarEsquemaLotesEnvioCC(pool);
+        const estado = await cancelarLote(pool, req.params.loteId);
+        if (!estado) {
+            return res.status(404).json({
+                success: false,
+                error: 'Lote no encontrado'
+            });
+        }
+        return res.json({
+            success: true,
+            lote_id: Number(estado.lote.id),
+            ...estado
+        });
+    } catch (error) {
+        console.error('❌ [CC-CONTROLLER] Error en cancelarLoteEnvioSaldos:', error);
+        return res.status(500).json({
+            success: false,
+            error: 'Error al cancelar pendientes del lote',
+            message: error.message
+        });
+    }
+};
+
+exports._testHelpers = {
+    calcularTimeoutWhatsappMs,
+    normalizarStatusSeguroCloudflare,
+    parsearJsonRespuestaInterna,
+    invocarEnvioDocumentoWhatsappInterno,
+    invocarEnvioReporteEmailInterno,
+    prepararContextoEnvioReporteSaldo,
+    despacharItemLoteSaldo
 };

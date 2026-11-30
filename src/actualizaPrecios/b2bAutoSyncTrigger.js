@@ -187,6 +187,12 @@ function ejecutarSyncEnBackground(tipo, motivo) {
   }
 }
 
+const REGEX_RUTAS_IGNORADAS_B2B_SYNC = /imprimir|exportar-pdf|\/pdf|\/sync-b2b|lotes_vinculos\/(estados|sugerencias)|\/api\/system\/(orphan-audit|cloud-reachability)|\/login|\/auth|\/telemetria|\/whatsapp|\/email|generar-vinculo|previsualizar-lote-saldos|\/lotes-envio/i;
+
+function esRutaIgnoradaB2BAutoSync(url) {
+  return REGEX_RUTAS_IGNORADAS_B2B_SYNC.test(String(url || '').toLowerCase());
+}
+
 /**
  * Middleware Express no bloqueante que detecta operaciones locales de escritura (HTTP 2xx)
  * y dispara automáticamente la sincronización correspondiente del Portal B2B en segundo plano.
@@ -203,7 +209,7 @@ function createB2BAutoSyncMiddleware(moduleName = 'app') {
           const url = String(req.originalUrl || req.url || '').toLowerCase();
 
           // Ignorar endpoints de solo lectura/impresión/reportes que usan POST
-          if (/imprimir|exportar-pdf|\/pdf|\/sync-b2b|lotes_vinculos\/(estados|sugerencias)|\/api\/system\/(orphan-audit|cloud-reachability)|\/login|\/auth|\/telemetria|\/whatsapp|\/email|generar-vinculo/i.test(url)) {
+          if (esRutaIgnoradaB2BAutoSync(url)) {
             return;
           }
 
@@ -242,4 +248,9 @@ function createB2BAutoSyncMiddleware(moduleName = 'app') {
   };
 }
 
-module.exports = { triggerB2BSync, createB2BAutoSyncMiddleware, esModoLaboratorioOSinCredencialesB2B };
+module.exports = {
+  triggerB2BSync,
+  createB2BAutoSyncMiddleware,
+  esModoLaboratorioOSinCredencialesB2B,
+  esRutaIgnoradaB2BAutoSync
+};

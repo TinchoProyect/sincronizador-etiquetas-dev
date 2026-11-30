@@ -16,6 +16,30 @@ window.irARecepcionEfectivo = function() {
 };
 
 document.addEventListener('DOMContentLoaded', () => {
+    const parseSafeCC = async (resp) => {
+        if (typeof window.parsearRespuestaApiSegura === 'function') {
+            return window.parsearRespuestaApiSegura(resp);
+        }
+        const raw = await resp.text().catch(() => '');
+        const t = String(raw || '').trim();
+        if (t && !/^<!doctype|^<html/i.test(t)) {
+            try {
+                const parsed = JSON.parse(t);
+                const ok = resp.ok && Boolean(parsed && (parsed.success === true || parsed.ok === true));
+                return { ok, status: resp.status, isJson: true, incierto: resp.status === 408, data: parsed, message: parsed?.message || parsed?.error || `HTTP ${resp.status}` };
+            } catch (_) {}
+        }
+        return {
+            ok: false,
+            status: resp.status,
+            isJson: false,
+            incierto: true,
+            estado_entrega: 'INCIERTO_PROXY_HTML',
+            data: null,
+            message: `Entrega incierta (HTTP ${resp.status || 0}) — verificar en CRM WhatsApp antes de reenviar.`
+        };
+    };
+
     // 1. Obtener parámetros de la URL
     const urlParams = new URLSearchParams(window.location.search);
     let codigoBunkerCliente = urlParams.get('cliente');
@@ -2762,101 +2786,143 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        // Mostrar cargando
-        Swal.fire({
-            title: 'Procesando Envío...',
-            text: 'Por favor, espere mientras se despacha el reporte.',
-            allowOutsideClick: false,
-            allowEscapeKey: false,
-            showConfirmButton: false,
-            didOpen: () => {
-                Swal.showLoading();
+        const ejecutarDespachoCanalesCC = async (forzarReenvio = false) => {
+            Swal.fire({
+                title: 'Procesando Envío...',
+                text: 'Por favor, espere mientras se despacha el reporte.',
+                allowOutsideClick: false,
+                allowEscapeKey: false,
+                showConfirmButton: false,
+                didOpen: () => {
+                    Swal.showLoading();
+                }
+            });
+
+            const attempts = [];
+            const paramsDispatch = new URLSearchParams();
+            if (detallado) paramsDispatch.set('detallado', 'true');
+            if (modoCorte === 'ultimo_cero' || modoCorte === true) paramsDispatch.set('desde_ultimo_cero', 'true');
+            paramsDispatch.set('modo_corte', (modoCorte === true) ? 'ultimo_cero' : (modoCorte || 'todo'));
+            if (desdeMovId) paramsDispatch.set('desde_movimiento_id', String(desdeMovId));
+            if (!detallarBalance) paramsDispatch.set('detallar_balance', 'false');
+            const qDispatch = paramsDispatch.toString() ? `?${paramsDispatch.toString()}` : '';
+
+            if (sendWp) {
+                const url = `/api/logistica/bunker/cuentas-corrientes/${cuentaSeleccionada.id}/whatsapp${qDispatch}`;
+                attempts.push(fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        destinatarios: modalResult.whatsapp.join(', '),
+                        mensajeTexto: modalResult.mensajeTexto,
+                        desde_ultimo_cero: (modoCorte === 'ultimo_cero' || modoCorte === true),
+                        modo_corte: (modoCorte === true) ? 'ultimo_cero' : (modoCorte || 'todo'),
+                        desde_movimiento_id: desdeMovId || null,
+                        detallar_balance: detallarBalance,
+                        forzar_reenvio: forzarReenvio
+                    })
+                }).then(async r => {
+                    const parsed = await parseSafeCC(r);
+                    if (!parsed.ok || !parsed.data?.success) {
+                        const err = new Error(parsed.message || 'WhatsApp');
+                        err.incierto = parsed.incierto;
+                        throw err;
+                    }
+                    return {
+                        canal: 'WhatsApp',
+                        omitido_duplicado: Boolean(parsed.data?.omitido_duplicado),
+                        message: parsed.data?.message || ''
+                    };
+                }));
             }
-        });
+            if (sendEmail) {
+                const url = `/api/logistica/bunker/cuentas-corrientes/${cuentaSeleccionada.id}/email${qDispatch}`;
+                attempts.push(fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        destinatarios: modalResult.email.join(', '),
+                        desde_ultimo_cero: (modoCorte === 'ultimo_cero' || modoCorte === true),
+                        modo_corte: (modoCorte === true) ? 'ultimo_cero' : (modoCorte || 'todo'),
+                        desde_movimiento_id: desdeMovId || null,
+                        detallar_balance: detallarBalance
+                    })
+                }).then(async r => {
+                    const parsed = await parseSafeCC(r);
+                    if (!parsed.ok || !parsed.data?.success) {
+                        const err = new Error(parsed.message || 'Correo');
+                        err.incierto = parsed.incierto;
+                        throw err;
+                    }
+                    return { canal: 'Correo', omitido_duplicado: false, message: parsed.data?.message || '' };
+                }));
+            }
 
-        const attempts = [];
-        const paramsDispatch = new URLSearchParams();
-        if (detallado) paramsDispatch.set('detallado', 'true');
-        if (modoCorte === 'ultimo_cero' || modoCorte === true) paramsDispatch.set('desde_ultimo_cero', 'true');
-        paramsDispatch.set('modo_corte', (modoCorte === true) ? 'ultimo_cero' : (modoCorte || 'todo'));
-        if (desdeMovId) paramsDispatch.set('desde_movimiento_id', String(desdeMovId));
-        if (!detallarBalance) paramsDispatch.set('detallar_balance', 'false');
-        const qDispatch = paramsDispatch.toString() ? `?${paramsDispatch.toString()}` : '';
-
-        if (sendWp) {
-            const url = `/api/logistica/bunker/cuentas-corrientes/${cuentaSeleccionada.id}/whatsapp${qDispatch}`;
-            attempts.push(fetch(url, { 
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ 
-                    destinatarios: modalResult.whatsapp.join(', '),
-                    mensajeTexto: modalResult.mensajeTexto,
-                    desde_ultimo_cero: (modoCorte === 'ultimo_cero' || modoCorte === true),
-                    modo_corte: (modoCorte === true) ? 'ultimo_cero' : (modoCorte || 'todo'),
-                    desde_movimiento_id: desdeMovId || null,
-                    detallar_balance: detallarBalance
-                })
-            }).then(async r => {
-                const data = await r.json();
-                if (!r.ok || !data.success) throw new Error(data.message || data.error || 'WhatsApp');
-                return 'WhatsApp';
-            }));
-        }
-        if (sendEmail) {
-            const url = `/api/logistica/bunker/cuentas-corrientes/${cuentaSeleccionada.id}/email${qDispatch}`;
-            attempts.push(fetch(url, { 
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ 
-                    destinatarios: modalResult.email.join(', '),
-                    desde_ultimo_cero: (modoCorte === 'ultimo_cero' || modoCorte === true),
-                    modo_corte: (modoCorte === true) ? 'ultimo_cero' : (modoCorte || 'todo'),
-                    desde_movimiento_id: desdeMovId || null,
-                    detallar_balance: detallarBalance
-                })
-            }).then(async r => {
-                const data = await r.json();
-                if (!r.ok || !data.success) throw new Error(data.message || data.error || 'Correo');
-                return 'Correo';
-            }));
-        }
-
-        const settled = await Promise.allSettled(attempts);
-        const canalesOk = [];
-        const canalesErr = [];
-        settled.forEach(s => {
-            if (s.status === 'fulfilled') canalesOk.push(s.value);
-            else canalesErr.push(s.reason?.message || 'Error de envío');
-        });
-
-        if (canalesOk.length > 0 && canalesErr.length === 0) {
-            Swal.fire({
-                icon: 'success',
-                title: 'Envío Exitoso',
-                text: `El reporte se ha enviado correctamente a través de: ${canalesOk.join(' y ')}.`,
-                confirmButtonColor: '#6b21a8'
-            }).then(() => {
-                abrirPrevisualizador(detallado, modoCorte, detallarBalance, desdeMovId);
+            const settled = await Promise.allSettled(attempts);
+            const canalesOk = [];
+            const canalesDuplicados = [];
+            const canalesErr = [];
+            let huboIncierto = false;
+            settled.forEach(s => {
+                if (s.status === 'fulfilled') {
+                    if (s.value.omitido_duplicado) canalesDuplicados.push(s.value);
+                    else canalesOk.push(s.value.canal);
+                } else {
+                    if (s.reason?.incierto) huboIncierto = true;
+                    canalesErr.push(s.reason?.message || 'Error de envío');
+                }
             });
-        } else if (canalesOk.length > 0 && canalesErr.length > 0) {
-            Swal.fire({
-                icon: 'warning',
-                title: 'Envío Parcial por Canal',
-                html: `<div style="text-align:left; font-size:13px;"><div style="color:#15803d; margin-bottom:6px;">✅ <strong>Enviado con éxito:</strong> ${canalesOk.join(', ')}</div><div style="color:#dc2626;">❌ <strong>Error en otro canal:</strong> ${canalesErr.join(' | ')}</div></div>`,
-                confirmButtonColor: '#6b21a8'
-            }).then(() => {
-                abrirPrevisualizador(detallado, modoCorte, detallarBalance, desdeMovId);
-            });
-        } else {
-            Swal.fire({
-                icon: 'error',
-                title: 'Falla al Enviar',
-                text: canalesErr.join(' | ') || 'No se pudo enviar el reporte en este momento.',
-                confirmButtonColor: '#6b21a8'
-            }).then(() => {
-                abrirPrevisualizador(detallado, modoCorte, detallarBalance, desdeMovId);
-            });
-        }
+
+            if (canalesDuplicados.length > 0 && canalesOk.length === 0 && canalesErr.length === 0) {
+                const resDup = await Swal.fire({
+                    icon: 'info',
+                    title: 'Duplicado Evitado',
+                    text: canalesDuplicados[0].message || 'Ya se envió este resumen recientemente.',
+                    showDenyButton: true,
+                    confirmButtonText: 'Entendido',
+                    denyButtonText: 'Reenviar igual',
+                    confirmButtonColor: '#6b21a8',
+                    denyButtonColor: '#d97706'
+                });
+                if (resDup.isDenied) {
+                    return ejecutarDespachoCanalesCC(true);
+                }
+                return abrirPrevisualizador(detallado, modoCorte, detallarBalance, desdeMovId);
+            }
+
+            if (canalesOk.length > 0 && canalesErr.length === 0) {
+                const extraDup = canalesDuplicados.length > 0 ? ` (${canalesDuplicados[0].message})` : '';
+                Swal.fire({
+                    icon: 'success',
+                    title: 'Envío Exitoso',
+                    text: `El reporte se ha enviado correctamente a través de: ${canalesOk.join(' y ')}.${extraDup}`,
+                    confirmButtonColor: '#6b21a8'
+                }).then(() => {
+                    abrirPrevisualizador(detallado, modoCorte, detallarBalance, desdeMovId);
+                });
+            } else if ((canalesOk.length > 0 || canalesDuplicados.length > 0) && canalesErr.length > 0) {
+                const okLabels = [...canalesOk, ...canalesDuplicados.map(d => `WhatsApp (${d.message})`)];
+                Swal.fire({
+                    icon: 'warning',
+                    title: 'Envío Parcial por Canal',
+                    html: `<div style="text-align:left; font-size:13px;"><div style="color:#15803d; margin-bottom:6px;">✅ <strong>Procesado:</strong> ${okLabels.join(', ')}</div><div style="color:#dc2626;">❌ <strong>Error en otro canal:</strong> ${canalesErr.join(' | ')}</div></div>`,
+                    confirmButtonColor: '#6b21a8'
+                }).then(() => {
+                    abrirPrevisualizador(detallado, modoCorte, detallarBalance, desdeMovId);
+                });
+            } else {
+                Swal.fire({
+                    icon: huboIncierto ? 'warning' : 'error',
+                    title: huboIncierto ? 'Entrega Incierta — Verificar antes de reenviar' : 'Falla al Enviar',
+                    text: canalesErr.join(' | ') || 'No se pudo enviar el reporte en este momento.',
+                    confirmButtonColor: '#6b21a8'
+                }).then(() => {
+                    abrirPrevisualizador(detallado, modoCorte, detallarBalance, desdeMovId);
+                });
+            }
+        };
+
+        await ejecutarDespachoCanalesCC(false);
     }
 
     function descargarReportePdf(detallado = false, modoCorte = 'todo', detallarBalance = true, desdeMovId = null) {
@@ -3598,17 +3664,17 @@ document.addEventListener('DOMContentLoaded', () => {
             })
         });
 
-        const data = await response.json();
+        const parsed = await parseSafeCC(response);
 
         console.group('🛡️ [VIGÍA DEPURADOR - RESPUESTA SERVIDOR WHATSAPP]');
         console.log('HTTP Status:', response.status);
-        console.log('Payload Respuesta:', data);
+        console.log('Payload Respuesta:', parsed.data || parsed);
         console.groupEnd();
 
-        if (!response.ok || !data.success) {
-            throw new Error(data.message || data.error || 'Error al enviar por WhatsApp.');
+        if (!parsed.ok || !parsed.data?.success) {
+            throw new Error(parsed.message || 'Error al enviar por WhatsApp.');
         }
-        return data;
+        return parsed.data;
     }
 
     async function ejecutarEnvioComprobanteEmail(mov, mails, mensajeTexto, adjuntarPoliticas = false) {
@@ -3631,11 +3697,11 @@ document.addEventListener('DOMContentLoaded', () => {
             })
         });
 
-        const data = await response.json();
-        if (!response.ok || !data.success) {
-            throw new Error(data.message || data.error || 'Error al enviar por Correo Electrónico.');
+        const parsed = await parseSafeCC(response);
+        if (!parsed.ok || !parsed.data?.success) {
+            throw new Error(parsed.message || 'Error al enviar por Correo Electrónico.');
         }
-        return data;
+        return parsed.data;
     }
 
     // --- LÓGICA DE SELECCIÓN MÚLTIPLE Y ENVÍO AGRUPADO POR WHATSAPP ---
@@ -3940,9 +4006,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     })
                 });
 
-                const data = await response.json();
-                if (!response.ok || !data.success) {
-                    throw new Error(data.message || data.error || 'Falla al enviar comprobantes agrupados.');
+                const parsed = await parseSafeCC(response);
+                if (!parsed.ok || !parsed.data?.success) {
+                    throw new Error(parsed.message || 'Falla al enviar comprobantes agrupados.');
                 }
 
                 Swal.fire({
@@ -4499,11 +4565,12 @@ document.addEventListener('DOMContentLoaded', () => {
                     desde_movimiento_id: desdeMovId || null,
                     detallar_balance: Boolean(detallarBalance) ? 'true' : 'false',
                     detallarBalance: Boolean(detallarBalance),
+                    forzar_reenvio: true,
                     mensajeTexto: `🧪 [PRUEBA INTERNA LAMDA — Cliente: ${cliente?.cliente_nombre || ''}]\n\n` + (txtArea ? txtArea.value : '')
                 })
             });
-            const data = await resp.json();
-            if (!resp.ok || (!data.success && !data.ok)) throw new Error(data.message || data.error || 'Error enviando prueba.');
+            const parsed = await parseSafeCC(resp);
+            if (!parsed.ok || (!parsed.data?.success && !parsed.data?.ok)) throw new Error(parsed.message || 'Error enviando prueba.');
             if (feedback) {
                 feedback.style.display = 'block';
                 feedback.style.background = '#ecfdf5';
@@ -4648,11 +4715,22 @@ document.addEventListener('DOMContentLoaded', () => {
                         body: JSON.stringify({
                             destinatarios: telDestino,
                             incluirDetalle: true,
+                            forzar_reenvio: esPrueba,
                             mensajeTexto: textoFinal
                         })
                     });
-                    const dPdf = await rPdf.json();
-                    if (!rPdf.ok || (!dPdf.success && !dPdf.ok)) throw new Error(dPdf.message || dPdf.error || 'No se pudo enviar el PDF y mensaje.');
+                    const pPdf = await parseSafeCC(rPdf);
+                    if (!pPdf.ok || (!pPdf.data?.success && !pPdf.data?.ok)) throw new Error(pPdf.message || 'No se pudo enviar el PDF y mensaje.');
+
+                    if (pPdf.data?.omitido_duplicado) {
+                        if (feedback) {
+                            feedback.style.display = 'block';
+                            feedback.style.background = '#eff6ff';
+                            feedback.style.color = '#1e40af';
+                            feedback.innerHTML = `⏭️ ${pPdf.data.message || 'Ya enviado recientemente — evitado duplicado'}`;
+                        }
+                        return;
+                    }
                 } else {
                     const rTxt = await fetch('http://localhost:3000/api/crm/seguimientos/enviar-prueba-directa', {
                         method: 'POST',

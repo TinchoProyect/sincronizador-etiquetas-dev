@@ -4360,6 +4360,30 @@ document.addEventListener('DOMContentLoaded', () => {
             didOpen: () => Swal.showLoading()
         });
 
+        const parseSafe = async (resp) => {
+            if (typeof window.parsearRespuestaApiSegura === 'function') {
+                return window.parsearRespuestaApiSegura(resp);
+            }
+            const raw = await resp.text().catch(() => '');
+            const t = String(raw || '').trim();
+            if (t && !/^<!doctype|^<html/i.test(t)) {
+                try {
+                    const parsed = JSON.parse(t);
+                    const ok = resp.ok && Boolean(parsed && (parsed.success === true || parsed.ok === true));
+                    return { ok, status: resp.status, isJson: true, incierto: resp.status === 408, data: parsed, message: parsed?.message || parsed?.error || `HTTP ${resp.status}` };
+                } catch (_) {}
+            }
+            return {
+                ok: false,
+                status: resp.status,
+                isJson: false,
+                incierto: true,
+                estado_entrega: 'INCIERTO_PROXY_HTML',
+                data: null,
+                message: `Entrega incierta (HTTP ${resp.status || 0}) — verificar en CRM WhatsApp antes de reenviar.`
+            };
+        };
+
         let previewData = null;
         try {
             const resp = await fetch('/api/logistica/bunker/cuentas-corrientes/previsualizar-lote-saldos', {
@@ -4370,11 +4394,11 @@ document.addEventListener('DOMContentLoaded', () => {
                     detallado: detalladoForzado
                 })
             });
-            const data = await resp.json();
-            if (!resp.ok || !data.success) {
-                throw new Error(data.error || data.message || `HTTP ${resp.status}`);
+            const resParsed = await parseSafe(resp);
+            if (!resParsed.ok || !resParsed.data?.success) {
+                throw new Error(resParsed.message || `HTTP ${resp.status}`);
             }
-            previewData = data;
+            previewData = resParsed.data;
         } catch (err) {
             console.error('Error previsualizando lote de saldos:', err);
             Swal.fire({
@@ -4503,10 +4527,15 @@ document.addEventListener('DOMContentLoaded', () => {
                         <tbody>${filasHtml}</tbody>
                     </table>
                 </div>
+                <label style="display:flex; align-items:center; gap:8px; margin-top:10px; padding:7px 10px; border-radius:6px; background:#f8fafc; border:1px solid #e2e8f0; font-size:11.5px; color:#334155; cursor:pointer; user-select:none;">
+                    <input type="checkbox" id="chk-lote-forzar-reenvio" style="width:15px; height:15px; accent-color:#6b21a8;">
+                    <span><strong>Forzar reenvío</strong> (ignorar resguardo anti-duplicados de 20 minutos si necesitás volver a enviarlo ahora)</span>
+                </label>
             </div>
         `;
 
         let reabrirPreviewPorCliente = null;
+        let forzarReenvioSeleccionado = false;
         const confirmBtnLabel = itemsListos.length === 0
             ? 'Configurá destinatarios primero'
             : (itemsPendientes.length > 0
@@ -4533,6 +4562,11 @@ document.addEventListener('DOMContentLoaded', () => {
                         Swal.close();
                     });
                 });
+            },
+            preConfirm: () => {
+                const chkForce = document.getElementById('chk-lote-forzar-reenvio');
+                forzarReenvioSeleccionado = Boolean(chkForce && chkForce.checked);
+                return true;
             }
         });
 
@@ -4544,128 +4578,225 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (!confirmacion.isConfirmed || itemsListos.length === 0) return;
 
-        let cancelBulkSend = false;
+        // Pieza B: Desacople por Cola Persistente (POST /lotes-envio -> 202 Accepted + Polling en vivo)
         Swal.fire({
-            title: 'Enviando Reportes...',
-            html: `Enviando reporte <strong>1</strong> de <strong>${itemsListos.length}</strong>...`,
+            title: 'Encolando envío masivo...',
+            html: `Registrando cola segura para <strong>${itemsListos.length}</strong> cliente(s)...`,
             allowOutsideClick: false,
             allowEscapeKey: false,
-            showCancelButton: true,
-            cancelButtonText: 'Cancelar Envío',
+            showConfirmButton: false,
+            didOpen: () => Swal.showLoading()
+        });
+
+        const payloadLote = {
+            detallado_forzado: detalladoForzado,
+            forzar_reenvio: forzarReenvioSeleccionado,
+            omitidos_sin_definir: itemsPendientes.map(x => ({
+                cliente_id: x.cliente_id,
+                cliente_nombre: x.cliente_nombre,
+                codigo_bunker_cliente: x.codigo_bunker_cliente
+            })),
+            items: itemsListos.map(it => ({
+                cliente_id: it.cliente_id,
+                cuenta_corriente_id: it.cuenta_corriente_id,
+                codigo_bunker_cliente: it.codigo_bunker_cliente,
+                cliente_nombre: it.cliente_nombre,
+                saldo_consolidado: it.saldoResumen?.saldoConsolidado ?? null,
+                saldo_fmt: it.saldoResumen?.saldoConsolidadoFmt || '',
+                portal_modo: it.portalAcceso?.modo || '',
+                modo_corte: it.configuracion_reporte?.modo_corte || 'todo',
+                detallado: Boolean(it.configuracion_reporte?.detallado),
+                whatsapp: it.destinatarios?.whatsapp || [],
+                whatsapp_detalle: it.destinatarios?.whatsapp_detalle || [],
+                email: it.destinatarios?.email || [],
+                email_detalle: it.destinatarios?.email_detalle || []
+            }))
+        };
+
+        let estadoLote = null;
+        try {
+            const createResp = await fetch('/api/logistica/bunker/cuentas-corrientes/lotes-envio', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payloadLote)
+            });
+            const createParsed = await parseSafe(createResp);
+            if (!createParsed.ok || !createParsed.data?.success) {
+                throw new Error(createParsed.message || `HTTP ${createResp.status}`);
+            }
+            estadoLote = createParsed.data;
+        } catch (errCreate) {
+            console.error('Error iniciando lote de envío de saldos:', errCreate);
+            Swal.fire({
+                icon: 'error',
+                title: 'No se pudo iniciar el lote',
+                text: errCreate.message || 'Error de conexión con el servidor.',
+                confirmButtonColor: '#ef4444'
+            });
+            return;
+        }
+
+        const loteId = Number(estadoLote.lote_id || estadoLote.lote?.id);
+        let cancelacionSolicitada = false;
+        let warningRedPoll = '';
+
+        const renderizarBadgeItemLote = (it) => {
+            const canalIcon = it.canal === 'WHATSAPP' ? '📱 WhatsApp' : '📧 Correo';
+            const destTxt = it.canal === 'WHATSAPP' ? formatearTelefonoDisplayAR(it.destino) : it.destino;
+            const lbl = it.destino_etiqueta ? ` (${it.destino_etiqueta})` : '';
+            if (it.estado === 'ENVIADO') {
+                const simTxt = it.simulated ? ' · Simulado Lab' : '';
+                return `<div style="color:#15803d; font-size:11.5px;">✅ <strong>${canalIcon}:</strong> ${escHtmlNodo(destTxt)}${escHtmlNodo(lbl)}${simTxt}</div>`;
+            }
+            if (it.estado === 'OMITIDO_DUPLICADO') {
+                return `<div style="color:#0369a1; font-size:11.5px;">⏭️ <strong>${canalIcon}:</strong> ${escHtmlNodo(destTxt)} — ${escHtmlNodo(it.detalle || 'Ya enviado recientemente — evitado duplicado')}</div>`;
+            }
+            if (it.estado === 'ENVIANDO') {
+                return `<div style="color:#6d28d9; font-size:11.5px; font-weight:700;">⏳ <strong>${canalIcon}:</strong> ${escHtmlNodo(destTxt)} — Enviando ahora...</div>`;
+            }
+            if (it.estado === 'EN_COLA') {
+                return `<div style="color:#64748b; font-size:11.5px;">🕒 <strong>${canalIcon}:</strong> ${escHtmlNodo(destTxt)} — En cola</div>`;
+            }
+            if (it.estado === 'CANCELADO') {
+                return `<div style="color:#92400e; font-size:11.5px;">🚫 <strong>${canalIcon}:</strong> ${escHtmlNodo(destTxt)} — Cancelado</div>`;
+            }
+            const esIncierto = it.error_codigo && /INCIERTO/i.test(it.error_codigo);
+            const msgErr = esIncierto
+                ? (it.detalle || 'Entrega incierta — verificar en CRM WhatsApp antes de reenviar')
+                : (it.detalle || 'Error de envío');
+            return `<div style="color:${esIncierto ? '#b45309' : '#dc2626'}; font-size:11.5px;">${esIncierto ? '⚠️' : '❌'} <strong>${canalIcon}:</strong> ${escHtmlNodo(destTxt)} — ${escHtmlNodo(msgErr)}</div>`;
+        };
+
+        const renderizarHtmlEstadoLote = (est, enCurso = true) => {
+            const res = est?.resumen || {};
+            const clientes = Array.isArray(est?.clientes) ? est.clientes : [];
+            const soloPdf = Array.isArray(est?.lote?.metadatos?.omitidos_solo_pdf) ? est.lote.metadatos.omitidos_solo_pdf : [];
+            const porcentaje = Number(res.porcentaje || 0);
+
+            const filasClientes = clientes.map(cli => {
+                const badgePortal = cli.portal_modo === 'INVITACION_INICIAL' ? '🔑 Invitación 7d' : '🌐 Directo';
+                const itemsHtml = (cli.items || []).map(renderizarBadgeItemLote).join('');
+                return `
+                    <li style="margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid #f1f5f9;">
+                        <div style="font-weight: 700; color: #0f172a; font-size: 12.5px;">
+                            ${escHtmlNodo(cli.cliente_nombre)} <span style="color:#64748b; font-weight:500;">(${escHtmlNodo(cli.codigo_bunker_cliente)})</span> · <span style="color:#6b21a8;">${escHtmlNodo(cli.saldo_fmt || '')}</span> · <span style="font-size:11px; color:#475569;">${badgePortal}</span>
+                        </div>
+                        ${itemsHtml}
+                    </li>
+                `;
+            }).join('');
+
+            const filasSoloPdf = soloPdf.map(sp => `
+                <li style="margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid #f1f5f9;">
+                    <div style="font-weight: 700; color: #0f172a; font-size: 12.5px;">
+                        ${escHtmlNodo(sp.cliente_nombre)} <span style="color:#64748b; font-weight:500;">(${escHtmlNodo(sp.codigo_bunker_cliente)})</span> · <span style="color:#6b21a8;">${escHtmlNodo(sp.saldo_fmt || '')}</span>
+                    </div>
+                    <div style="color:#475569; font-size:11.5px;">📄 <strong>PDF:</strong> Sin envío digital configurado (omitido)</div>
+                </li>
+            `).join('');
+
+            const omitidosHtml = itemsPendientes.length > 0
+                ? `<div style="margin-top: 10px; padding: 8px 10px; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; font-size: 12px; color: #92400e;">
+                       <strong>Omitidos sin definir (${itemsPendientes.length}):</strong> ${itemsPendientes.map(x => escHtmlNodo(x.cliente_nombre)).join(', ')}
+                   </div>`
+                : '';
+
+            const warnHtml = warningRedPoll
+                ? `<div style="margin-bottom:8px; padding:6px 10px; background:#fffbeb; border:1px solid #f59e0b; border-radius:6px; font-size:11.5px; color:#92400e;">${escHtmlNodo(warningRedPoll)}</div>`
+                : '';
+
+            return `
+                <div style="text-align: left; font-family: 'Inter', sans-serif;">
+                    ${warnHtml}
+                    <div style="margin-bottom:10px;">
+                        <div style="display:flex; justify-content:space-between; font-size:12px; font-weight:700; color:#334155; margin-bottom:4px;">
+                            <span>Lote #${loteId} · ${enCurso ? 'Procesamiento serial en segundo plano' : 'Finalizado'}</span>
+                            <span>${res.procesados || 0} / ${res.total_items || 0} destinos (${porcentaje}%)</span>
+                        </div>
+                        <div style="width:100%; height:8px; background:#e2e8f0; border-radius:999px; overflow:hidden;">
+                            <div style="width:${porcentaje}%; height:100%; background:linear-gradient(90deg, #6b21a8, #7c3aed); transition:width 0.3s ease;"></div>
+                        </div>
+                    </div>
+                    <div style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; font-size:12px;">
+                        <span style="background:#dcfce7; color:#166534; padding:3px 9px; border-radius:6px; font-weight:700;">✅ Enviados: ${res.enviados || 0}</span>
+                        ${(res.omitidos_duplicado || 0) > 0 ? `<span style="background:#e0f2fe; color:#0369a1; padding:3px 9px; border-radius:6px; font-weight:700;">⏭️ Duplicados evitados: ${res.omitidos_duplicado}</span>` : ''}
+                        ${enCurso ? `<span style="background:#f3e8ff; color:#6b21a8; padding:3px 9px; border-radius:6px; font-weight:700;">⏳ En cola/curso: ${(res.en_cola || 0) + (res.enviando || 0)}</span>` : ''}
+                        ${(res.cancelados || 0) > 0 ? `<span style="background:#fef3c7; color:#92400e; padding:3px 9px; border-radius:6px; font-weight:700;">🚫 Cancelados: ${res.cancelados}</span>` : ''}
+                        <span style="background:${(res.errores || 0) > 0 ? '#fee2e2' : '#f1f5f9'}; color:${(res.errores || 0) > 0 ? '#b91c1c' : '#64748b'}; padding:3px 9px; border-radius:6px; font-weight:700;">❌ Errores: ${res.errores || 0}</span>
+                    </div>
+                    <ul style="max-height: 270px; overflow-y: auto; list-style: none; padding: 0; margin: 0; border-top: 1px solid #e2e8f0; padding-top: 8px;">
+                        ${filasClientes}${filasSoloPdf}
+                    </ul>
+                    ${omitidosHtml}
+                </div>
+            `;
+        };
+
+        // Modal de progreso en vivo con botón para cancelar únicamente los ítems aún EN_COLA
+        Swal.fire({
+            title: `Despachando Lote #${loteId}...`,
+            html: renderizarHtmlEstadoLote(estadoLote, true),
+            width: '720px',
+            allowOutsideClick: false,
+            allowEscapeKey: false,
+            showConfirmButton: false,
+            showCancelButton: !estadoLote.finalizado,
+            cancelButtonText: '🛑 Cancelar pendientes',
             cancelButtonColor: '#dc2626',
             didOpen: () => {
-                Swal.showLoading();
                 const cancelBtn = Swal.getCancelButton();
                 if (cancelBtn) {
-                    cancelBtn.addEventListener('click', () => {
-                        cancelBulkSend = true;
+                    cancelBtn.addEventListener('click', async (ev) => {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        if (cancelacionSolicitada) return;
+                        cancelacionSolicitada = true;
+                        cancelBtn.disabled = true;
+                        cancelBtn.textContent = 'Cancelando pendientes...';
+                        try {
+                            const cancResp = await fetch(`/api/logistica/bunker/cuentas-corrientes/lotes-envio/${loteId}/cancelar`, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' }
+                            });
+                            const cancParsed = await parseSafe(cancResp);
+                            if (cancParsed.ok && cancParsed.data) {
+                                estadoLote = cancParsed.data;
+                            }
+                        } catch (_) {}
                     });
                 }
             }
         });
 
-        const resultadosClientes = [];
-        let totalCanalesOk = 0;
-        let totalCanalesError = 0;
-
-        for (let i = 0; i < itemsListos.length; i++) {
-            if (cancelBulkSend) break;
-
-            const item = itemsListos[i];
-            const wps = item.destinatarios?.whatsapp || [];
-            const emails = item.destinatarios?.email || [];
-            const sendWp = wps.length > 0;
-            const sendEmail = emails.length > 0;
-
-            Swal.getHtmlContainer().innerHTML = `Enviando reporte <strong>${i + 1}</strong> de <strong>${itemsListos.length}</strong>...<br><small style="color: #64748b;">Cliente: ${escHtmlNodo(item.cliente_nombre)} (${escHtmlNodo(item.saldoResumen?.saldoConsolidadoFmt || '')})</small>`;
-
-            if (!sendWp && !sendEmail) {
-                resultadosClientes.push({
-                    nombre: item.cliente_nombre,
-                    codigo: item.codigo_bunker_cliente,
-                    saldoFmt: item.saldoResumen?.saldoConsolidadoFmt || '',
-                    portalModo: item.portalAcceso?.modo || '',
-                    canales: [{ canal: 'PDF', ok: true, detalle: 'Sin envío digital configurado (omitido)' }]
-                });
-                continue;
-            }
-
-            const bodyBase = {
-                respetar_configuracion_reporte: true,
-                ...(detalladoForzado ? { detallado: true } : {})
-            };
-
-            const tareas = [];
-            if (sendWp) {
-                const urlWp = `/api/logistica/bunker/cuentas-corrientes/${item.cuenta_corriente_id}/whatsapp`;
-                tareas.push({
-                    canal: 'WhatsApp',
-                    destinos: wps.join(', '),
-                    promise: fetch(urlWp, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ ...bodyBase, destinatarios: wps.join(', ') })
-                    }).then(async r => {
-                        const data = await r.json();
-                        if (!r.ok || !data.success) throw new Error(data.message || data.error || `HTTP ${r.status}`);
-                        return data;
-                    })
-                });
-            }
-            if (sendEmail) {
-                const urlEm = `/api/logistica/bunker/cuentas-corrientes/${item.cuenta_corriente_id}/email`;
-                tareas.push({
-                    canal: 'Correo',
-                    destinos: emails.join(', '),
-                    promise: fetch(urlEm, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ ...bodyBase, destinatarios: emails.join(', ') })
-                    }).then(async r => {
-                        const data = await r.json();
-                        if (!r.ok || !data.success) throw new Error(data.message || data.error || `HTTP ${r.status}`);
-                        return data;
-                    })
-                });
-            }
-
-            // Resiliencia independiente por canal: si falla Email, WhatsApp ya enviado sigue figurando como exitoso
-            const settled = await Promise.allSettled(tareas.map(t => t.promise));
-            const canalesRes = settled.map((s, idx) => {
-                const metaTarea = tareas[idx];
-                if (s.status === 'fulfilled') {
-                    totalCanalesOk++;
-                    const simFlag = s.value?.data?.simulated ? ' (Simulado Lab)' : '';
-                    return {
-                        canal: metaTarea.canal,
-                        ok: true,
-                        detalle: `${metaTarea.destinos}${simFlag}`
-                    };
+        let erroresRedSeguidos = 0;
+        while (!estadoLote.finalizado) {
+            await new Promise(resolve => setTimeout(resolve, 1200));
+            try {
+                const pollResp = await fetch(`/api/logistica/bunker/cuentas-corrientes/lotes-envio/${loteId}`);
+                const pollParsed = await parseSafe(pollResp);
+                if (pollParsed.ok && pollParsed.data?.success) {
+                    estadoLote = pollParsed.data;
+                    erroresRedSeguidos = 0;
+                    warningRedPoll = '';
                 } else {
-                    totalCanalesError++;
-                    return {
-                        canal: metaTarea.canal,
-                        ok: false,
-                        detalle: `${metaTarea.destinos} — ${s.reason?.message || 'Error de envío'}`
-                    };
+                    erroresRedSeguidos += 1;
+                    warningRedPoll = `Reconectando consulta de estado (${erroresRedSeguidos}/6): ${pollParsed.message}`;
                 }
-            });
+            } catch (_netErr) {
+                erroresRedSeguidos += 1;
+                warningRedPoll = `Reconectando consulta de estado (${erroresRedSeguidos}/6)...`;
+            }
 
-            resultadosClientes.push({
-                nombre: item.cliente_nombre,
-                codigo: item.codigo_bunker_cliente,
-                saldoFmt: item.saldoResumen?.saldoConsolidadoFmt || '',
-                portalModo: item.portalAcceso?.modo || '',
-                canales: canalesRes
-            });
+            const htmlContainer = Swal.getHtmlContainer();
+            if (htmlContainer) {
+                htmlContainer.innerHTML = renderizarHtmlEstadoLote(estadoLote, !estadoLote.finalizado);
+            }
+
+            if (erroresRedSeguidos >= 6) {
+                warningRedPoll = 'Se perdió la conexión temporalmente al consultar el progreso. Verificá el lote o el CRM WhatsApp antes de reenviar.';
+                break;
+            }
         }
-
-        // Registrar también los omitidos por falta de definición
-        const omitidosHtml = itemsPendientes.length > 0
-            ? `<div style="margin-top: 12px; padding: 8px 10px; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; font-size: 12px; color: #92400e;">
-                   <strong>Omitidos sin definir (${itemsPendientes.length}):</strong> ${itemsPendientes.map(x => escHtmlNodo(x.cliente_nombre)).join(', ')}
-               </div>`
-            : '';
 
         // Limpiar selección al finalizar
         clientesSeleccionadosIds.clear();
@@ -4676,41 +4807,18 @@ document.addEventListener('DOMContentLoaded', () => {
         if (chkBulkDetallado) chkBulkDetallado.checked = false;
         actualizarBarraAccionesLote();
 
-        const filasResultado = resultadosClientes.map(rc => {
-            const canalesBadges = rc.canales.map(c =>
-                c.ok
-                    ? `<div style="color:#15803d; font-size:11.5px;">✅ <strong>${c.canal}:</strong> ${escHtmlNodo(c.detalle)}</div>`
-                    : `<div style="color:#dc2626; font-size:11.5px;">❌ <strong>${c.canal}:</strong> ${escHtmlNodo(c.detalle)}</div>`
-            ).join('');
-            const badgePortal = rc.portalModo === 'INVITACION_INICIAL' ? '🔑 Invitación 7d' : '🌐 Directo';
-            return `
-                <li style="margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid #f1f5f9;">
-                    <div style="font-weight: 700; color: #0f172a; font-size: 12.5px;">
-                        ${escHtmlNodo(rc.nombre)} <span style="color:#64748b; font-weight:500;">(${escHtmlNodo(rc.codigo)})</span> · <span style="color:#6b21a8;">${escHtmlNodo(rc.saldoFmt)}</span> · <span style="font-size:11px; color:#475569;">${badgePortal}</span>
-                    </div>
-                    ${canalesBadges}
-                </li>
-            `;
-        }).join('');
-
-        const summaryHtml = `
-            <div style="text-align: left; font-family: 'Inter', sans-serif;">
-                <div style="display:flex; gap:10px; margin-bottom:12px; font-size:13px;">
-                    <span style="background:#dcfce7; color:#166534; padding:4px 10px; border-radius:6px; font-weight:700;">✅ Canales OK: ${totalCanalesOk}</span>
-                    <span style="background:${totalCanalesError > 0 ? '#fee2e2' : '#f1f5f9'}; color:${totalCanalesError > 0 ? '#b91c1c' : '#64748b'}; padding:4px 10px; border-radius:6px; font-weight:700;">❌ Canales Fallidos: ${totalCanalesError}</span>
-                </div>
-                <ul style="max-height: 260px; overflow-y: auto; list-style: none; padding: 0; margin: 0;">
-                    ${filasResultado}
-                </ul>
-                ${omitidosHtml}
-            </div>
-        `;
+        const resFinal = estadoLote?.resumen || {};
+        const tuvoCancel = estadoLote?.lote?.estado === 'CANCELADO' || (resFinal.cancelados || 0) > 0;
+        const tuvoErr = (resFinal.errores || 0) > 0 || erroresRedSeguidos >= 6;
+        const tituloFinal = tuvoCancel
+            ? 'Envío Masivo Cancelado Parcialmente'
+            : (tuvoErr ? 'Resumen de Envío Masivo (con avisos)' : 'Resumen de Envío Masivo por Canal');
 
         Swal.fire({
-            title: cancelBulkSend ? 'Envío Interrumpido' : 'Resumen de Envío Masivo por Canal',
-            html: summaryHtml,
-            width: '680px',
-            icon: totalCanalesError > 0 ? 'warning' : 'success',
+            title: tituloFinal,
+            html: renderizarHtmlEstadoLote(estadoLote, false),
+            width: '720px',
+            icon: (tuvoErr || tuvoCancel) ? 'warning' : 'success',
             confirmButtonText: 'Entendido',
             confirmButtonColor: 'var(--purple-primary)'
         });

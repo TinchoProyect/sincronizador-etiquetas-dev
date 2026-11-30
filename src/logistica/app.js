@@ -303,6 +303,9 @@ app.use((req, res, next) => {
 app.get('/shared/busqueda-articulo-helper.js', (_req, res) => {
     res.sendFile(path.join(__dirname, '../shared/busquedaArticuloHelper.js'));
 });
+app.get('/shared/api-safe-parser.js', (_req, res) => {
+    res.sendFile(path.join(__dirname, '../shared/apiSafeParser.js'));
+});
 app.use(express.static(staticPath));
 app.use('/pages', express.static(path.join(staticPath, 'pages')));
 app.use('/js', express.static(path.join(staticPath, 'js')));
@@ -739,6 +742,9 @@ const server = app.listen(PORT, '0.0.0.0', () => {
             const { asegurarEsquemaEstadoSuspenso } = require('../shared/estadoComercialHelper');
             const resSusp = await asegurarEsquemaEstadoSuspenso(logisticaDbPool);
             console.log('[LOGISTICA] ✅ Columnas En Suspenso verificadas:', JSON.stringify(resSusp));
+            const { asegurarEsquemaLotesEnvioCC } = require('./services/lotesEnvioSaldoService');
+            const resLotes = await asegurarEsquemaLotesEnvioCC(logisticaDbPool);
+            console.log('[LOGISTICA] ✅ Esquema Lotes Envío CC verificado:', JSON.stringify(resLotes));
         } catch (err) {
             console.warn('[LOGISTICA] ⚠️ Aviso asegurando tablas/jerarquía inicial Búnker:', err.message);
         }

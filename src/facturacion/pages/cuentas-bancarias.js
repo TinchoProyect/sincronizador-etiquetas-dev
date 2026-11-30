@@ -2276,6 +2276,27 @@ async function abrirModalEnvioComprobanteBancario({ movCC, cliente, saldoActual,
         const documentosAdjuntos = adjuntarPoliticas ? ['recibo', 'politicas_financiacion'] : ['recibo'];
         const promises = [];
 
+        const parseSafeBancario = async (resp) => {
+            if (typeof window.parsearRespuestaApiSegura === 'function') {
+                return window.parsearRespuestaApiSegura(resp);
+            }
+            const raw = await resp.text().catch(() => '');
+            const t = String(raw || '').trim();
+            if (t && !/^<!doctype|^<html/i.test(t)) {
+                try {
+                    const parsed = JSON.parse(t);
+                    const ok = resp.ok && Boolean(parsed && (parsed.success === true || parsed.ok === true));
+                    return { ok, data: parsed, message: parsed?.message || parsed?.error || `HTTP ${resp.status}` };
+                } catch (_) {}
+            }
+            return {
+                ok: false,
+                incierto: true,
+                data: null,
+                message: `Entrega incierta (HTTP ${resp.status || 0}) — verificar en CRM WhatsApp antes de reenviar.`
+            };
+        };
+
         if (wps.length > 0) {
             promises.push(
                 fetch(`${LOGISTICA_API_BASE}/api/logistica/bunker/cuentas-corrientes/movimientos/${movCC.id}/whatsapp`, {
@@ -2288,11 +2309,11 @@ async function abrirModalEnvioComprobanteBancario({ movCC, cliente, saldoActual,
                         adjuntarPoliticasPdf: adjuntarPoliticas
                     })
                 }).then(async r => {
-                    const data = await r.json();
-                    if (!r.ok || !data.success) {
-                        throw new Error(data.message || data.error || 'Error al enviar por WhatsApp');
+                    const parsed = await parseSafeBancario(r);
+                    if (!parsed.ok || !parsed.data?.success) {
+                        throw new Error(parsed.message || 'Error al enviar por WhatsApp');
                     }
-                    return data;
+                    return parsed.data;
                 })
             );
         }
@@ -2309,11 +2330,11 @@ async function abrirModalEnvioComprobanteBancario({ movCC, cliente, saldoActual,
                         adjuntarPoliticasPdf: adjuntarPoliticas
                     })
                 }).then(async r => {
-                    const data = await r.json();
-                    if (!r.ok || !data.success) {
-                        throw new Error(data.message || data.error || 'Error al enviar por Email');
+                    const parsed = await parseSafeBancario(r);
+                    if (!parsed.ok || !parsed.data?.success) {
+                        throw new Error(parsed.message || 'Error al enviar por Email');
                     }
-                    return data;
+                    return parsed.data;
                 })
             );
         }
