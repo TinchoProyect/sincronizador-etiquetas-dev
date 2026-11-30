@@ -397,14 +397,14 @@ async function run() {
         });
 
         const htmlChecks = [
-            'src/produccion/pages/pizarra-simulacion.html',
-            'src/logistica/pages/listado-bunker.html',
-            'src/presupuestos/pages/crear-presupuesto.html',
-            'src/presupuestos/pages/editar-presupuesto.html'
+            { rel: 'src/produccion/pages/pizarra-simulacion.html', re: /\?v=20261129_ap_externo_up_y_pausa_ldn2/ },
+            { rel: 'src/logistica/pages/listado-bunker.html', re: /\?v=20261129_paquete2_estado_suspenso/ },
+            { rel: 'src/presupuestos/pages/crear-presupuesto.html', re: /\?v=20261129_paquete2_estado_suspenso/ },
+            { rel: 'src/presupuestos/pages/editar-presupuesto.html', re: /\?v=20261129_paquete2_estado_suspenso/ }
         ];
-        for (const rel of htmlChecks) {
+        for (const { rel, re } of htmlChecks) {
             const txt = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
-            assert(txt.includes('?v=20261129_paquete2_estado_suspenso'), `${rel} debe tener cache-buster v=20261129_paquete2_estado_suspenso`);
+            assert(re.test(txt), `${rel} debe tener cache-buster actualizado (${re})`);
         }
 
         // Política permanente cero wa.me / mailto: en pantallas administrativas modificadas

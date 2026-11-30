@@ -1485,8 +1485,11 @@ function renderizarArticulosBunkerLDN1() {
         });
 
         // Categorización determinista en 3 Sub-Secciones: UP (Fábrica), AP/Mix (Carro/Mezcla), Mono (100%)
+        const ctxApUp = (typeof window.resolverCircuitoApExternoUP === 'function')
+            ? window.resolverCircuitoApExternoUP(art.articulo_id)
+            : null;
         const esUnidadProductiva = codeStr.startsWith('prod up') || codeStr.includes(' up ') || codeStr.endsWith(' up') || descStr.includes('unidad productiva') || descStr.includes('prod up');
-        const esMixOPuente = !esUnidadProductiva && (descStr.includes('mix') || codeStr.includes('mix') || codeStr.startsWith('prod ap') || descStr.includes('puente') || rIngsAlimentos.length > 1 || tieneIngredienteMix);
+        const esMixOPuente = !esUnidadProductiva && (Boolean(ctxApUp) || descStr.includes('mix') || codeStr.includes('mix') || codeStr.startsWith('prod ap') || descStr.includes('puente') || rIngsAlimentos.length > 1 || tieneIngredienteMix);
 
         if (esUnidadProductiva) {
             const packPadreContenedor = todos.find(p => p.pack_hijo_codigo && p.pack_hijo_codigo.trim().toLowerCase() === art.articulo_id.trim().toLowerCase());
@@ -1513,51 +1516,66 @@ function renderizarArticulosBunkerLDN1() {
             const packPadreContenedor = todos.find(p => p.pack_hijo_codigo && p.pack_hijo_codigo.trim().toLowerCase() === art.articulo_id.trim().toLowerCase());
             const badgeTipo = packPadreContenedor
                 ? `<span class="art-badge-tipo pack-hijo" style="background: rgba(236, 72, 153, 0.2); color: #f472b6; border: 1px solid rgba(236, 72, 153, 0.4);" title="Forma parte del pack padre ${packPadreContenedor.articulo_id}">👶 Hijo de Pack (${packPadreContenedor.articulo_id})</span>`
-                : `<span class="art-badge-tipo warning">🧩 Mix / AP</span>`;
+                : (ctxApUp && ctxApUp.esApExternoUP
+                    ? `<span class="art-badge-tipo" style="background: rgba(244, 114, 182, 0.16); color: ${ctxApUp.ldnColor}; border: 1px solid ${ctxApUp.ldnColor};">🏭 AP Externo UP</span>`
+                    : `<span class="art-badge-tipo warning">🧩 Mix / AP</span>`);
 
-            // Desglose determinista de costos para Mix / AP (Unificado con calcularCostoBaseKiloArticulo y Radiografía)
+            // Desglose determinista de costos para Mix / AP (Unificado con calcularCostoBaseKiloArticulo y circuito UP si aplica)
             const master = window.pizarraSimulacionMaster || {};
             const laArts = (master.articulosListas || []).filter(l => (l.articulo_numero || '').trim().toLowerCase() === art.articulo_id.trim().toLowerCase());
             const laArt = laArts.find(l => l.es_patron) || laArts.find(l => l.lista_id === 1) || laArts[0];
-            const costoTiempoVal = (laArt && laArt.mano_obra_activa !== false) ? parseFloat(laArt?.costo_tiempo || 0) : 0;
+            let costoTiempoVal = (laArt && laArt.mano_obra_activa !== false) ? parseFloat(laArt?.costo_tiempo || 0) : 0;
 
-            // Costo de ingredientes de la receta (Materia Prima + Bolsa de empaque de receta, SIN mano de obra)
             let costoIngredientesTotal = 0;
             const nombresIngredientesComp = [];
             let mixRelacionadoObj = null;
             let costoMixFormulaSim = 0;
 
-            ingredientesDeReceta.forEach(ri => {
-                const ingObj = ingredientesList.find(i => i.id === ri.ingrediente_id);
-                if (!ingObj) return;
-                const cant = parseFloat(ri.cantidad || 0);
-                
-                // Si este ingrediente es un Mix, calcular costo a partir de su composición
-                const compMix = composicionMixList.filter(cm => cm.mix_id === ingObj.id);
-                let costoKiloIng = 0;
-                if (compMix.length > 0) {
-                    const totalKg = compMix.reduce((s, cm) => s + parseFloat(cm.cantidad || 0), 0);
-                    const total$ = compMix.reduce((s, cm) => {
-                        const cIng = ingredientesList.find(i => i.id === cm.ingrediente_id);
-                        const cKg = parseFloat(cIng?.costo_patron || 0);
-                        return s + (parseFloat(cm.cantidad || 0) * cKg);
-                    }, 0);
-                    costoKiloIng = totalKg > 0 ? (total$ / totalKg) : parseFloat(ingObj.costo_patron || 0);
-                    mixRelacionadoObj = ingObj;
-                    costoMixFormulaSim = costoKiloIng;
-                } else {
-                    costoKiloIng = parseFloat(ingObj.costo_patron || 0);
+            if (ctxApUp && ctxApUp.esApExternoUP) {
+                costoIngredientesTotal = Number((ctxApUp.costoBaseApKiloSim * (kilosUnidad || 1)).toFixed(2));
+                if (Number.isFinite(ctxApUp.costoTiempoApKilo)) {
+                    costoTiempoVal = Number((ctxApUp.costoTiempoApKilo * (kilosUnidad || 1)).toFixed(2));
                 }
+            } else {
+                // Costo de ingredientes de la receta (Materia Prima + Bolsa de empaque de receta, SIN mano de obra)
+                ingredientesDeReceta.forEach(ri => {
+                    const ingObj = ingredientesList.find(i => i.id === ri.ingrediente_id);
+                    if (!ingObj) return;
+                    const cant = parseFloat(ri.cantidad || 0);
 
-                costoIngredientesTotal += (cant * costoKiloIng);
-                nombresIngredientesComp.push(`${ingObj.nombre} (${cant.toFixed(2)} kg)`);
-            });
+                    // Si este ingrediente es un Mix, calcular costo a partir de su composición
+                    const compMix = composicionMixList.filter(cm => cm.mix_id === ingObj.id);
+                    let costoKiloIng = 0;
+                    if (compMix.length > 0) {
+                        const totalKg = compMix.reduce((s, cm) => s + parseFloat(cm.cantidad || 0), 0);
+                        const total$ = compMix.reduce((s, cm) => {
+                            const cIng = ingredientesList.find(i => i.id === cm.ingrediente_id);
+                            const cKg = parseFloat(cIng?.costo_patron || 0);
+                            return s + (parseFloat(cm.cantidad || 0) * cKg);
+                        }, 0);
+                        costoKiloIng = totalKg > 0 ? (total$ / totalKg) : parseFloat(ingObj.costo_patron || 0);
+                        mixRelacionadoObj = ingObj;
+                        costoMixFormulaSim = costoKiloIng;
+                    } else {
+                        costoKiloIng = parseFloat(ingObj.costo_patron || 0);
+                    }
 
-            // UNIFICACIÓN MATEMÁTICA: costo_base_sobrescrito almacena estrictamente el costo de receta por kg (SIN M.O., pues M.O. vive en costo_tiempo)
-            const costoBaseTotalBultoMix = costoIngredientesTotal;
-            const costoKiloBaseSobrescritoMix = kilosUnidad > 0 ? (costoBaseTotalBultoMix / kilosUnidad) : costoBaseTotalBultoMix;
-            const costoNetoOperativoBultoMix = costoBaseTotalBultoMix + costoTiempoVal;
-            const costoNetoOperativoKiloMix = kilosUnidad > 0 ? (costoNetoOperativoBultoMix / kilosUnidad) : costoNetoOperativoBultoMix;
+                    costoIngredientesTotal += (cant * costoKiloIng);
+                    nombresIngredientesComp.push(`${ingObj.nombre} (${cant.toFixed(2)} kg)`);
+                });
+            }
+
+            // UNIFICACIÓN MATEMÁTICA: costo_base_sobrescrito almacena estrictamente el costo base por kg (SIN M.O., pues M.O. vive en costo_tiempo)
+            const costoBaseTotalBultoMix = (ctxApUp && ctxApUp.esApExternoUP)
+                ? Number((ctxApUp.costoBaseApKiloSim * (kilosUnidad || 1)).toFixed(2))
+                : costoIngredientesTotal;
+            const costoKiloBaseSobrescritoMix = (ctxApUp && ctxApUp.esApExternoUP)
+                ? ctxApUp.costoBaseApKiloSim
+                : (kilosUnidad > 0 ? (costoBaseTotalBultoMix / kilosUnidad) : costoBaseTotalBultoMix);
+            const costoNetoOperativoBultoMix = Number((costoBaseTotalBultoMix + costoTiempoVal).toFixed(2));
+            const costoNetoOperativoKiloMix = (ctxApUp && ctxApUp.esApExternoUP && ctxApUp.costoTotalApKiloSim > 0)
+                ? ctxApUp.costoTotalApKiloSim
+                : (kilosUnidad > 0 ? (costoNetoOperativoBultoMix / kilosUnidad) : costoNetoOperativoBultoMix);
 
             // Semáforo de certeza visual BD vs Simulación (Verifica AP + Fórmula Mix + Ingrediente Simple vinculado)
             let costoOficialBDMix = parseFloat(art.costo_base) || 0;
@@ -1566,44 +1584,87 @@ function renderizarArticulosBunkerLDN1() {
                 costoOficialBDMix = cKiloBD * (kilosUnidad || 1);
             }
             const diffCostoMix = Math.abs(costoBaseTotalBultoMix - costoOficialBDMix);
-            const mixPatronSincronizado = !mixRelacionadoObj || Math.abs(costoMixFormulaSim - parseFloat(mixRelacionadoObj.costo_patron || 0)) < 0.05;
+            const mixPatronSincronizado = (ctxApUp && ctxApUp.esApExternoUP)
+                ? true
+                : (!mixRelacionadoObj || Math.abs(costoMixFormulaSim - parseFloat(mixRelacionadoObj.costo_patron || 0)) < 0.05);
 
             const skuCleanLower = art.articulo_id.trim().toLowerCase();
-            const simpleVincObj = ingredientesList.find(i => {
-                const esMix = composicionMixList.some(cm => cm.mix_id === i.id);
-                if (esMix) return false;
-                if (String(i.articulo_vinculado_numero || '').trim().toLowerCase() === skuCleanLower) return true;
-                if (Array.isArray(i.articulos_vinculados) && i.articulos_vinculados.some(av => String(av.codigo || av.bunker_articulo_id || '').trim().toLowerCase() === skuCleanLower)) return true;
-                return false;
-            });
+            const simpleVincObj = (ctxApUp && ctxApUp.ingEspejoId)
+                ? (ingredientesList.find(i => Number(i.id) === Number(ctxApUp.ingEspejoId)) || null)
+                : ingredientesList.find(i => {
+                    const esMix = composicionMixList.some(cm => cm.mix_id === i.id);
+                    if (esMix) return false;
+                    if (String(i.articulo_vinculado_numero || '').trim().toLowerCase() === skuCleanLower) return true;
+                    if (Array.isArray(i.articulos_vinculados) && i.articulos_vinculados.some(av => String(av.codigo || av.bunker_articulo_id || '').trim().toLowerCase() === skuCleanLower)) return true;
+                    return false;
+                });
             const simplePatronSincronizado = !simpleVincObj || Math.abs(costoNetoOperativoKiloMix - parseFloat(simpleVincObj.costo_patron || 0)) < 0.05;
 
             const estaSincronizadoMix = diffCostoMix < 0.05 && costoOficialBDMix > 0 && mixPatronSincronizado && simplePatronSincronizado;
 
-            // Identificar Línea de Negocio Destino para guiar al operador con claridad total
+            // Identificar Línea de Negocio Destino de forma 100% estructural desde articulos_produccion_externa_relacion
             const skuUpperAP = art.articulo_id.trim().toUpperCase();
             let destinoLdnNum = 3;
             let destinoLdnLabel = '🧪 Flujo [LDN 3] Mixes';
             let destinoLdnColor = '#c084fc';
-            if (skuUpperAP === 'MPB' || skuUpperAP.startsWith('BF')) {
-                destinoLdnNum = 5;
-                destinoLdnLabel = '🍫 Pre-Mezcla ➔ [LDN 5] Barritas';
-                destinoLdnColor = '#fb923c';
-            } else if (skuUpperAP.startsWith('MPGDF') || skuUpperAP.startsWith('MPGDS') || skuUpperAP.startsWith('GDF') || skuUpperAP.startsWith('GS')) {
-                destinoLdnNum = 6;
-                destinoLdnLabel = '🥣 Pre-Mezcla ➔ [LDN 6] Granolas';
-                destinoLdnColor = '#f472b6';
+            if (ctxApUp && ctxApUp.esApExternoUP) {
+                destinoLdnNum = ctxApUp.lineaNegocio;
+                destinoLdnLabel = ctxApUp.ldnLabel;
+                destinoLdnColor = ctxApUp.ldnColor;
+            } else {
+                const relPreMezcla = (master.articulosProduccionExternaRelacion || []).find(r =>
+                    String(r.articulo_premezcla_codigo || '').trim().toUpperCase() === skuUpperAP
+                );
+                if (relPreMezcla) {
+                    const lnPM = Number(relPreMezcla.linea_negocio);
+                    if (lnPM === 5) {
+                        destinoLdnNum = 5;
+                        destinoLdnLabel = '🍫 Pre-Mezcla ➔ [LDN 5] Barritas';
+                        destinoLdnColor = '#fb923c';
+                    } else if (lnPM === 6) {
+                        destinoLdnNum = 6;
+                        destinoLdnLabel = '🥣 Pre-Mezcla ➔ [LDN 6] Granolas';
+                        destinoLdnColor = '#f472b6';
+                    } else if (Number.isFinite(lnPM) && lnPM > 0) {
+                        destinoLdnNum = lnPM;
+                        destinoLdnLabel = `🏭 Pre-Mezcla ➔ [LDN ${lnPM}]`;
+                        destinoLdnColor = '#c084fc';
+                    }
+                }
+            }
+
+            // Evaluar si el circuito aguas abajo tiene al menos 1 lista comercial activa (disponible === true)
+            const ofertaAguasAbajo = (!ctxApUp && typeof window.evaluarOfertaActivaAguasAbajoMixOAp === 'function')
+                ? window.evaluarOfertaActivaAguasAbajoMixOAp({ articuloId: art.articulo_id, mixId: mixRelacionadoObj?.id || null })
+                : { tieneOfertaActiva: true };
+            const sinOfertaActivaMix = !ctxApUp && !ofertaAguasAbajo.tieneOfertaActiva;
+
+            if (sinOfertaActivaMix) {
+                card.dataset.sinOfertaActiva = 'true';
+                if (!estaSincronizadoMix) {
+                    card.style.opacity = '0.78';
+                    card.style.border = '1px dashed rgba(148, 163, 184, 0.38)';
+                }
             }
 
             const semaforoMixHtml = estaSincronizadoMix
-                ? `<div style="margin-top: 5px; padding: 3px 6px; border-radius: 4px; background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.3); display: flex; align-items: center; justify-content: space-between; font-size: 0.68rem; color: #34d399;" title="Costo de Receta, Artículo Puente e Ingrediente Simple 100% sincronizados en PostgreSQL">
-                     <span>🟢 Grabado en BD</span>
+                ? `<div style="margin-top: 5px; padding: 3px 6px; border-radius: 4px; background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.3); display: flex; align-items: center; justify-content: space-between; font-size: 0.68rem; color: #34d399;" title="Costo de Receta / Circuito UP, Artículo Puente e Ingrediente Simple 100% sincronizados en PostgreSQL">
+                     <span>🟢 Grabado en BD${sinOfertaActivaMix ? ' · ⏸️ Sin oferta' : ''}</span>
                      <span style="font-weight: 700;">$${costoOficialBDMix.toLocaleString('es-AR', {minimumFractionDigits: 2})}</span>
                    </div>`
-                : `<div style="margin-top: 5px; padding: 3px 6px; border-radius: 4px; background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.3); display: flex; align-items: center; justify-content: space-between; font-size: 0.68rem; color: #fbbf24;" title="Costo simulado en memoria pendiente de impactar en BD">
-                     <span>🟡 Simulado</span>
-                     <span style="font-weight: 700;">Sim: $${costoBaseTotalBultoMix.toLocaleString('es-AR', {minimumFractionDigits: 2})}</span>
-                   </div>`;
+                : (sinOfertaActivaMix
+                    ? `<div style="margin-top: 5px; padding: 3px 6px; border-radius: 4px; background: rgba(100, 116, 139, 0.16); border: 1px solid rgba(148, 163, 184, 0.32); display: flex; align-items: center; justify-content: space-between; font-size: 0.67rem; color: #cbd5e1;" title="Circuito sin presentaciones comerciales activas (disponible = true) aguas abajo. No afecta precios de venta actuales.">
+                         <span>⏸️ Sin oferta activa</span>
+                         <span style="font-weight: 600;">Sim: $${costoBaseTotalBultoMix.toLocaleString('es-AR', {minimumFractionDigits: 2})} <small style="color:#94a3b8;">(BD: $${costoOficialBDMix.toLocaleString('es-AR', {minimumFractionDigits: 2})})</small></span>
+                       </div>`
+                    : `<div style="margin-top: 5px; padding: 3px 6px; border-radius: 4px; background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.3); display: flex; align-items: center; justify-content: space-between; font-size: 0.68rem; color: #fbbf24;" title="Costo simulado en memoria pendiente de impactar en BD">
+                         <span>🟡 Simulado</span>
+                         <span style="font-weight: 700;">Sim: $${costoBaseTotalBultoMix.toLocaleString('es-AR', {minimumFractionDigits: 2})}</span>
+                       </div>`);
+
+            const accionNavegarLdn = (ctxApUp && ctxApUp.esApExternoUP)
+                ? `window.navegarACircuitoApExternoUP('${art.articulo_id}')`
+                : `if (typeof window.cambiarContextoLDN === 'function') window.cambiarContextoLDN(${destinoLdnNum});`;
 
             // Botón de acción quirúrgica individual para el Mix / AP + Inspector de Costos + Conciliación 5 Solapas + Salto directo a su LDN
             const btnRadiografiaMixHtml = `
@@ -1614,7 +1675,7 @@ function renderizarArticulosBunkerLDN1() {
                     <button type="button" onclick="event.stopPropagation(); window.abrirModuloConciliacionIA('${art.articulo_id}')" style="background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.42); color: #6ee7b7; padding: 2px 6px; border-radius: 4px; font-size: 0.65rem; font-weight: 700; cursor: pointer;" title="Abrir Mesa Integrada (Proveedores vs Producción Propia LAMDA)">
                         🤖 Conciliar
                     </button>
-                    <button type="button" onclick="event.stopPropagation(); if (typeof window.cambiarContextoLDN === 'function') window.cambiarContextoLDN(${destinoLdnNum});" style="background: rgba(168, 85, 247, 0.15); border: 1px solid ${destinoLdnColor}; color: ${destinoLdnColor}; padding: 2px 6px; border-radius: 4px; font-size: 0.65rem; font-weight: 700; cursor: pointer;" title="Ir a ${destinoLdnLabel} para ver y actualizar sus presentaciones comerciales finales">
+                    <button type="button" onclick="event.stopPropagation(); ${accionNavegarLdn}" style="background: rgba(168, 85, 247, 0.15); border: 1px solid ${destinoLdnColor}; color: ${destinoLdnColor}; padding: 2px 6px; border-radius: 4px; font-size: 0.65rem; font-weight: 700; cursor: pointer;" title="Ir a ${destinoLdnLabel} para ver y actualizar sus presentaciones comerciales finales">
                         ➔ LDN ${destinoLdnNum}
                     </button>
                 </div>
@@ -1628,32 +1689,54 @@ function renderizarArticulosBunkerLDN1() {
                     </button>
                 </div>
                 `
-                : `
-                <div style="margin-top: 6px; display: flex; justify-content: space-between; align-items: center; gap: 4px;">
-                    ${btnRadiografiaMixHtml}
-                    <button class="btn-impactar-quirurgico" onclick="event.stopPropagation(); window.impactarArticuloCompuestoQuirurgico('${art.articulo_id}', ${costoKiloBaseSobrescritoMix})" style="background: rgba(245, 158, 11, 0.25); border: 1px solid #f59e0b; color: #fbbf24; padding: 2px 8px; border-radius: 4px; font-size: 0.70rem; font-weight: 800; cursor: pointer; box-shadow: 0 0 6px rgba(245, 158, 11, 0.3); display: inline-flex; align-items: center; gap: 4px;" title="Guardar nuevo costo simulado ($${costoKiloBaseSobrescritoMix.toFixed(2)}/kg) en BD">
-                        ⚡ Impactar en BD
-                    </button>
-                </div>
-                `;
+                : (ctxApUp && ctxApUp.esApExternoUP
+                    ? `
+                    <div style="margin-top: 6px; display: flex; justify-content: space-between; align-items: center; gap: 4px;">
+                        ${btnRadiografiaMixHtml}
+                        <button type="button" class="btn-impactar-quirurgico" onclick="event.stopPropagation(); window.navegarACircuitoApExternoUP('${art.articulo_id}')" style="background: rgba(244, 114, 182, 0.18); border: 1px solid ${destinoLdnColor}; color: ${destinoLdnColor}; padding: 2px 8px; border-radius: 4px; font-size: 0.70rem; font-weight: 800; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;" title="Este AP pertenece a un circuito completo de Producción Externa (UP → AP → Ingrediente espejo). Abrilo en LDN ${destinoLdnNum} para impactarlo sin truncar la masa ni la maquila.">
+                            🏭 Ir a LDN ${destinoLdnNum}
+                        </button>
+                    </div>
+                    `
+                    : (sinOfertaActivaMix
+                        ? `
+                        <div style="margin-top: 6px; display: flex; justify-content: space-between; align-items: center; gap: 4px;">
+                            ${btnRadiografiaMixHtml}
+                            <button type="button" class="btn-impactar-quirurgico" onclick="event.stopPropagation(); window.impactarArticuloCompuestoQuirurgico('${art.articulo_id}', ${costoKiloBaseSobrescritoMix})" style="background: rgba(100, 116, 139, 0.18); border: 1px solid rgba(148, 163, 184, 0.42); color: #cbd5e1; padding: 2px 8px; border-radius: 4px; font-size: 0.68rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;" title="Opcional: alinear costo interno en BD ($${costoKiloBaseSobrescritoMix.toFixed(2)}/kg) aunque no tenga ofertas activas a la venta">
+                                🔄 Actualizar costo interno
+                            </button>
+                        </div>
+                        `
+                        : `
+                        <div style="margin-top: 6px; display: flex; justify-content: space-between; align-items: center; gap: 4px;">
+                            ${btnRadiografiaMixHtml}
+                            <button type="button" class="btn-impactar-quirurgico" onclick="event.stopPropagation(); window.impactarArticuloCompuestoQuirurgico('${art.articulo_id}', ${costoKiloBaseSobrescritoMix})" style="background: rgba(245, 158, 11, 0.25); border: 1px solid #f59e0b; color: #fbbf24; padding: 2px 8px; border-radius: 4px; font-size: 0.70rem; font-weight: 800; cursor: pointer; box-shadow: 0 0 6px rgba(245, 158, 11, 0.3); display: inline-flex; align-items: center; gap: 4px;" title="Guardar nuevo costo simulado ($${costoKiloBaseSobrescritoMix.toFixed(2)}/kg) en BD">
+                                ⚡ Impactar en BD
+                            </button>
+                        </div>
+                        `));
 
             const infoTiempoMixHtml = costoTiempoVal > 0 
                 ? `<div style="font-size: 0.68rem; color: #38bdf8; margin-top: 2px; display: flex; justify-content: space-between; align-items: center;" title="Mano de Obra / Tiempo de elaboración por bulto">
                      <span>⏱️ + M.O. (Tiempo):</span>
                      <strong>+$${costoTiempoVal.toLocaleString('es-AR', {minimumFractionDigits: 2})}</strong>
                    </div>
-                   <div style="font-size: 0.70rem; color: #fcd34d; margin-top: 2px; padding-top: 2px; border-top: 1px dotted rgba(255, 255, 255, 0.12); display: flex; justify-content: space-between; align-items: center;" title="Costo Total Operativo del bulto (Costo Base Receta + Mano de Obra)">
+                   <div style="font-size: 0.70rem; color: #fcd34d; margin-top: 2px; padding-top: 2px; border-top: 1px dotted rgba(255, 255, 255, 0.12); display: flex; justify-content: space-between; align-items: center;" title="Costo Total Operativo del bulto (Costo Base + Mano de Obra)">
                      <span>💰 = Costo Total c/M.O.:</span>
                      <strong>$${costoNetoOperativoBultoMix.toLocaleString('es-AR', {minimumFractionDigits: 2})}</strong>
                    </div>` 
                 : '';
 
+            const labelCostoBaseMix = (ctxApUp && ctxApUp.esApExternoUP)
+                ? '🏭 Costo Base (Circuito UP):'
+                : '📦 Costo Base (Receta):';
+
             const infoCostoBaseMixHtml = `
                 <div style="font-size: 0.65rem; color: ${destinoLdnColor}; margin-top: 3px; font-weight: 700;">
                     ${destinoLdnLabel}
                 </div>
-                <div style="font-size: 0.70rem; color: #34d399; margin-top: 3px; padding-top: 3px; border-top: 1px dashed rgba(255, 255, 255, 0.1); display: flex; justify-content: space-between; align-items: center;" title="Costo Base de receta del bulto/carro comercial (${kilosUnidad.toFixed(2)} kg) sin M.O.">
-                    <span>📦 Costo Base (Receta):</span>
+                <div style="font-size: 0.70rem; color: #34d399; margin-top: 3px; padding-top: 3px; border-top: 1px dashed rgba(255, 255, 255, 0.1); display: flex; justify-content: space-between; align-items: center;" title="Costo Base completo del bulto/carro comercial (${kilosUnidad.toFixed(2)} kg) sin M.O.">
+                    <span>${labelCostoBaseMix}</span>
                     <strong>$${costoBaseTotalBultoMix.toLocaleString('es-AR', {minimumFractionDigits: 2})}</strong>
                 </div>
                 ${infoTiempoMixHtml}
@@ -3425,6 +3508,47 @@ window.impactarArticuloCompuestoQuirurgico = async function(sku, nuevoCostoKiloP
     if (!sku) return;
     const master = window.pizarraSimulacionMaster;
     const skuLower = sku.trim().toLowerCase();
+    const skuUpper = sku.trim().toUpperCase();
+
+    // Barrera defensiva estructural: bloquear impacto parcial de cualquier AP vinculado a Producción Externa (LDN 4/5/6)
+    const ctxApUp = (typeof window.resolverCircuitoApExternoUP === 'function')
+        ? window.resolverCircuitoApExternoUP(sku)
+        : null;
+    const relApDirecta = !ctxApUp && Array.isArray(master?.articulosProduccionExternaRelacion)
+        ? master.articulosProduccionExternaRelacion.find(r =>
+            String(r.articulo_kilo_codigo || '').trim().toUpperCase() === skuUpper
+        )
+        : null;
+
+    if ((ctxApUp && ctxApUp.esApExternoUP) || relApDirecta) {
+        const lineaDestino = Number(ctxApUp?.lineaNegocio || relApDirecta?.linea_negocio) || 4;
+        const upCodigo = ctxApUp?.upCodigo || relApDirecta?.articulo_produccion_codigo || '';
+        const resSwal = await Swal.fire({
+            icon: 'info',
+            title: `Circuito UP Externo [${sku}]`,
+            html: `
+                <div style="text-align:left; font-size:0.84rem; color:#e2e8f0; line-height:1.45;">
+                    <p style="margin-bottom:8px;">
+                        <strong>[${sku}]</strong> es el Artículo Puente resultante de una Unidad Productiva Externa${upCodigo ? ` (<strong>UP ${upCodigo}</strong>)` : ''}.
+                    </p>
+                    <p style="margin-bottom:0; color:#cbd5e1;">
+                        Por integridad contable (masa horneada + merma + tarifa maquila + agregados), no puede impactarse con una receta parcial desde <strong>[LDN 2]</strong>. Impactalo de forma atómica desde su circuito canónico en <strong>[LDN ${lineaDestino}]</strong>.
+                    </p>
+                </div>
+            `,
+            background: '#151e2e',
+            color: '#f3f4f6',
+            showCancelButton: true,
+            confirmButtonText: `🏭 Ir a LDN ${lineaDestino}`,
+            cancelButtonText: 'Cerrar',
+            confirmButtonColor: '#ec4899',
+            cancelButtonColor: '#64748b'
+        });
+        if (resSwal && resSwal.isConfirmed && typeof window.navegarACircuitoApExternoUP === 'function') {
+            window.navegarACircuitoApExternoUP(sku);
+        }
+        return { bloqueado: true, motivo: 'AP_EXTERNO_UP', lineaNegocio: lineaDestino };
+    }
     const art = (master?.articulosBunker || []).find(a => (a.articulo_id || '').trim().toLowerCase() === skuLower);
     const artName = art?.descripcion_generada || art?.descripcion || sku;
     const kilosUnidad = parseFloat(art?.kilos_unidad || 1);
@@ -4026,7 +4150,92 @@ window.abrirRadiografiaCostosArticulo = function(sku) {
     let pasoAPasoHtml = '';
     let costoBaseSimuladoBulto = 0;
 
-    if (esPack && art.pack_hijo_codigo) {
+    const ctxApUp = (typeof window.resolverCircuitoApExternoUP === 'function')
+        ? window.resolverCircuitoApExternoUP(art.articulo_id)
+        : null;
+
+    if (ctxApUp && ctxApUp.esApExternoUP) {
+        costoBaseSimuladoBulto = Number((ctxApUp.costoBaseApKiloSim * kilosUnidad).toFixed(2));
+        const costoTotalOperativoConMo = Number((costoBaseSimuladoBulto + moPropiaVal).toFixed(2));
+        const det = ctxApUp.detalleOrigen || {};
+        let desgloseUpHtml = '';
+        if (det.tipo === 'LDN6') {
+            const filasSecos = (det.secos || []).map(s => `
+                <div style="display:flex; justify-content:space-between; font-size:0.74rem; color:#fde68a; padding:2px 0;">
+                    <span>• ${s.nombre} (${(s.kg_tanda || 0).toFixed(3)} kg × $${(s.costo_unit || 0).toLocaleString('es-AR', {minimumFractionDigits:2})}/kg)</span>
+                    <strong>$${(s.subtotal_tanda || 0).toLocaleString('es-AR', {minimumFractionDigits:2})}</strong>
+                </div>
+            `).join('');
+            desgloseUpHtml = `
+                <div style="display:flex; justify-content:space-between; font-size:0.75rem; color:#cbd5e1; padding:2px 0;">
+                    <span>• Pre-Mezcla [${det.crudoSku}] (${det.crudoKilos} kg):</span>
+                    <strong>$${(det.costoBultoCrudo || 0).toLocaleString('es-AR', {minimumFractionDigits:2})}</strong>
+                </div>
+                <div style="display:flex; justify-content:space-between; font-size:0.75rem; color:#cbd5e1; padding:2px 0;">
+                    <span>• Insumos UP (Miel 2,30 kg + Aceite Coco 0,48 kg):</span>
+                    <strong>$${(det.costoInsumosUP || 0).toLocaleString('es-AR', {minimumFractionDigits:2})}</strong>
+                </div>
+                <div style="display:flex; justify-content:space-between; font-size:0.75rem; color:#cbd5e1; padding:2px 0;">
+                    <span>• Merma ${det.mermaPorc}% ➔ Masa Horno ${det.masaSalidaHorno} kg + Maquila ($${(det.tarifaMaquila || 0).toLocaleString('es-AR', {minimumFractionDigits:2})}/kg):</span>
+                    <strong>+$${(det.moMaquilaTanda || 0).toLocaleString('es-AR', {minimumFractionDigits:2})}</strong>
+                </div>
+                ${filasSecos}
+                <div style="border-top: 1px dashed rgba(255,255,255,0.15); margin-top:4px; padding-top:4px; display:flex; justify-content:space-between; font-size:0.74rem; color:#f8fafc;">
+                    <span>Total Tanda (${det.masaFinalKilos} kg finales):</span>
+                    <strong>$${(det.costoTotalTanda || 0).toLocaleString('es-AR', {minimumFractionDigits:2})} ($${ctxApUp.costoBaseApKiloSim.toLocaleString('es-AR', {minimumFractionDigits:2})}/kg)</strong>
+                </div>
+            `;
+        } else if (det.tipo === 'LDN5') {
+            desgloseUpHtml = `
+                <div style="display:flex; justify-content:space-between; font-size:0.75rem; color:#cbd5e1; padding:2px 0;">
+                    <span>• Masa Pre-Mezcla + Miel + Aceite Coco [${det.crudoSku || 'MPB'}]:</span>
+                    <strong>$${(det.costoMasaEntrada || 0).toLocaleString('es-AR', {minimumFractionDigits:2})}</strong>
+                </div>
+                <div style="display:flex; justify-content:space-between; font-size:0.75rem; color:#cbd5e1; padding:2px 0;">
+                    <span>• Maquila UP (${det.unidadesTanda} u. × $${(det.tarifaUnitaria || 0).toLocaleString('es-AR', {minimumFractionDigits:2})}/u.):</span>
+                    <strong>+$${(det.moMaquilaTanda || 0).toLocaleString('es-AR', {minimumFractionDigits:2})}</strong>
+                </div>
+                <div style="border-top: 1px dashed rgba(255,255,255,0.15); margin-top:4px; padding-top:4px; display:flex; justify-content:space-between; font-size:0.74rem; color:#f8fafc;">
+                    <span>Total Tanda UP (${det.unidadesTanda} u. · $${(det.costoSalidaPorBarrita || 0).toFixed(2)} c/u):</span>
+                    <strong>$${(det.costoTotalTanda || 0).toLocaleString('es-AR', {minimumFractionDigits:2})} ($${ctxApUp.costoBaseApKiloSim.toLocaleString('es-AR', {minimumFractionDigits:2})}/kg)</strong>
+                </div>
+            `;
+        } else if (det.tipo === 'LDN4') {
+            desgloseUpHtml = `
+                <div style="display:flex; justify-content:space-between; font-size:0.75rem; color:#cbd5e1; padding:2px 0;">
+                    <span>• Modo Rector (${det.modoRector}): Insumo [${det.crudoSku || 'UP'}] ($${(det.costoCrudo || 0).toLocaleString('es-AR', {minimumFractionDigits:2})}/kg) · Merma ${det.mermaPorc}% · Maquila $${(det.tarifaMaquila || 0).toLocaleString('es-AR', {minimumFractionDigits:2})}/kg</span>
+                    <strong>$${ctxApUp.costoBaseApKiloSim.toLocaleString('es-AR', {minimumFractionDigits:2})}/kg</strong>
+                </div>
+            `;
+        }
+        pasoAPasoHtml = `
+            <div style="background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(244, 114, 182, 0.35); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
+                    <span style="font-size: 0.78rem; font-weight: 800; color: ${ctxApUp.ldnColor};">
+                        ${ctxApUp.ldnLabel} · UP [${ctxApUp.upCodigo}]
+                    </span>
+                    <button type="button" onclick="Swal.close(); window.navegarACircuitoApExternoUP('${art.articulo_id}')" style="background:rgba(244,114,182,0.18); border:1px solid ${ctxApUp.ldnColor}; color:${ctxApUp.ldnColor}; border-radius:4px; padding:2px 8px; font-size:0.69rem; font-weight:700; cursor:pointer;">
+                        🏭 Ir a LDN ${ctxApUp.lineaNegocio}
+                    </button>
+                </div>
+                <div style="background: rgba(0,0,0,0.25); border-radius: 6px; padding: 8px 10px;">
+                    ${desgloseUpHtml}
+                    <div style="border-top: 1px solid rgba(16,185,129,0.35); margin-top: 6px; padding-top: 6px; display:flex; justify-content:space-between; font-size:0.80rem; color:#a7f3d0;">
+                        <span><strong>= COSTO BASE CIRCUITO UP (${kilosUnidad.toFixed(2)} kg, s/M.O.):</strong></span>
+                        <strong>$${costoBaseSimuladoBulto.toLocaleString('es-AR', {minimumFractionDigits:2})}</strong>
+                    </div>
+                    <div style="font-size: 0.73rem; font-weight: 700; color: #38bdf8; margin-top: 6px; margin-bottom: 2px; display:flex; justify-content:space-between;">
+                        <span>+ Mano de Obra Taller AP:</span>
+                        <strong>+$${moPropiaVal.toLocaleString('es-AR', {minimumFractionDigits:2})}</strong>
+                    </div>
+                    <div style="border-top: 1px solid rgba(251,191,36,0.45); margin-top: 5px; padding-top: 6px; display:flex; justify-content:space-between; font-size:0.84rem; color:#fde68a;">
+                        <span><strong>💰 = COSTO TOTAL OPERATIVO (Circuito UP + M.O.):</strong></span>
+                        <strong>$${costoTotalOperativoConMo.toLocaleString('es-AR', {minimumFractionDigits:2})}</strong>
+                    </div>
+                </div>
+            </div>
+        `;
+    } else if (esPack && art.pack_hijo_codigo) {
         const hijoObj = todos.find(a => (a.articulo_id || '').trim().toLowerCase() === skuHijoClean);
         const kilosHijo = parseFloat(hijoObj?.kilos_unidad) || 1;
         const packUnidades = parseInt(art.pack_unidades) || 10;

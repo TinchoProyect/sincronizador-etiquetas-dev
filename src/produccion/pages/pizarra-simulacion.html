@@ -1811,9 +1811,9 @@
       }
     }
   </style>
-  <script src="/shared/busqueda-articulo-helper.js?v=20261129_paquete2_estado_suspenso"></script>
-  <script src="/js/components/accordion-ldn1.js?v=20261129_paquete2_estado_suspenso"></script>
-  <script src="/js/components/modalGestionCostos.js?v=20261129_paquete2_estado_suspenso"></script>
+  <script src="/shared/busqueda-articulo-helper.js?v=20261129_ap_externo_up_y_pausa_ldn2"></script>
+  <script src="/js/components/accordion-ldn1.js?v=20261129_ap_externo_up_y_pausa_ldn2"></script>
+  <script src="/js/components/modalGestionCostos.js?v=20261129_ap_externo_up_y_pausa_ldn2"></script>
 </head>
 
 <body>
@@ -7348,11 +7348,412 @@
       });
     }
 
-    // Resuelve el costo base por KILO (sigue la precedencia: receta -> lote de compra -> costo base catálogo)
+    // Determina si un Mix pertenece a Pre-Mezclas de producción externa usando exclusivamente articulosProduccionExternaRelacion
+    function obtenerRelacionesPreMezclaMix(mixId, dataOverride = null) {
+      const data = dataOverride || window.pizarraSimulacionMaster;
+      const mId = Number(mixId);
+      if (!data || !Number.isFinite(mId) || mId <= 0) return [];
+      const relaciones = Array.isArray(data.articulosProduccionExternaRelacion)
+        ? data.articulosProduccionExternaRelacion
+        : [];
+      if (relaciones.length === 0) return [];
+
+      const recetasMixIds = new Set();
+      (data.recetaIngredientes || []).forEach(ri => {
+        if (Number(ri.ingrediente_id) === mId) recetasMixIds.add(ri.receta_id);
+      });
+      if (recetasMixIds.size === 0) return [];
+
+      const apPreMezclaCodigos = new Set();
+      (data.recetas || []).forEach(r => {
+        if (recetasMixIds.has(r.id) && r.articulo_numero) {
+          apPreMezclaCodigos.add(String(r.articulo_numero).trim().toUpperCase());
+        }
+      });
+      if (apPreMezclaCodigos.size === 0) return [];
+
+      return relaciones.filter(rel => {
+        const pmCod = String(rel.articulo_premezcla_codigo || '').trim().toUpperCase();
+        return Boolean(pmCod && apPreMezclaCodigos.has(pmCod));
+      });
+    }
+    window.obtenerRelacionesPreMezclaMix = obtenerRelacionesPreMezclaMix;
+
+    // Resuelve el costo completo y metadatos canónicos para cualquier Artículo Puente (AP) vinculado a UP externa
+    // Cero SKUs hardcodeados: despacha dinámicamente por public.articulos_produccion_externa_relacion (LDN 4 / 5 / 6)
+    window.resolverCircuitoApExternoUP = function(sku) {
+      const data = window.pizarraSimulacionMaster;
+      const skuUpper = String(sku || '').trim().toUpperCase();
+      if (!data || !skuUpper) return null;
+
+      const relaciones = Array.isArray(data.articulosProduccionExternaRelacion)
+        ? data.articulosProduccionExternaRelacion
+        : [];
+      const rel = relaciones.find(r =>
+        String(r.articulo_kilo_codigo || '').trim().toUpperCase() === skuUpper
+      );
+      if (!rel) return null;
+
+      const lineaNegocio = Number(rel.linea_negocio);
+      const upUpper = String(rel.articulo_produccion_codigo || '').trim().toUpperCase();
+      const artAP = (data.articulosBunker || []).find(a =>
+        String(a.articulo_id || '').trim().toUpperCase() === skuUpper
+      );
+      const kilosAP = (artAP && parseFloat(artAP.kilos_unidad) > 0) ? parseFloat(artAP.kilos_unidad) : 1;
+
+      if (lineaNegocio === 6) {
+        if ((!granolasConfigLDN6 || Object.keys(granolasConfigLDN6).length === 0) && typeof inicializarGranolasDeterministasLDN6 === 'function') {
+          inicializarGranolasDeterministasLDN6();
+        }
+        const entries = granolasConfigLDN6 ? Object.entries(granolasConfigLDN6) : [];
+        const match = entries.find(([, cfg]) =>
+          String(cfg.ap_codigo || '').trim().toUpperCase() === skuUpper ||
+          (upUpper && String(cfg.up_codigo || '').trim().toUpperCase() === upUpper)
+        );
+        if (match) {
+          const [varKey, g] = match;
+          // Sincronizar insumos UP si el operador simuló explícitamente Miel (#136), Coco (#135) o Bolsa (#182) en LDN 1
+          const ingMiel = ingredientesSim[136];
+          if (ingMiel && Math.abs((parseFloat(ingMiel.costo_sim) || 0) - (parseFloat(ingMiel.costo_patron) || 0)) > 0.005) {
+            g.costo_miel_simulado = parseFloat(ingMiel.costo_sim) || g.costo_miel_simulado;
+          }
+          const ingCoco = ingredientesSim[135];
+          if (ingCoco && Math.abs((parseFloat(ingCoco.costo_sim) || 0) - (parseFloat(ingCoco.costo_patron) || 0)) > 0.005) {
+            g.costo_coco_simulado = parseFloat(ingCoco.costo_sim) || g.costo_coco_simulado;
+          }
+          const ingBolsa = ingredientesSim[182];
+          if (ingBolsa && Math.abs((parseFloat(ingBolsa.costo_sim) || 0) - (parseFloat(ingBolsa.costo_patron) || 0)) > 0.005) {
+            g.costo_bolsa_crudo = parseFloat(ingBolsa.costo_sim) || g.costo_bolsa_crudo;
+          }
+
+          if (typeof calcularCostoGranolasLDN6 === 'function') {
+            calcularCostoGranolasLDN6(varKey);
+          }
+          const costoBaseApKiloSim = Number((parseFloat(g.costo_base_ap_simulado) || 0).toFixed(2));
+          const costoTotalApKiloSim = Number((parseFloat(g.costo_ap_simulado) || costoBaseApKiloSim).toFixed(2));
+          const costoTiempoApKilo = g.mano_obra_ap_activa !== false
+            ? Number((parseFloat(g.mo_ap_taller) || 0).toFixed(2))
+            : 0;
+
+          return {
+            esApExternoUP: true,
+            rel,
+            lineaNegocio: 6,
+            ldnLabel: '🥣 Circuito UP ➔ [LDN 6] Granolas',
+            ldnColor: '#f472b6',
+            variedadGranola: varKey,
+            upCodigo: rel.articulo_produccion_codigo,
+            apCodigo: rel.articulo_kilo_codigo,
+            ingEspejoId: Number(rel.ingrediente_espejo_id || g.ing_ap_id || 0),
+            costoBaseApKiloSim,
+            costoTiempoApKilo,
+            costoTotalApKiloSim,
+            detalleOrigen: {
+              tipo: 'LDN6',
+              titulo: g.titulo || g.ap_codigo,
+              upCodigo: g.up_codigo,
+              crudoSku: g.crudo_sku,
+              crudoKilos: g.crudo_kilos,
+              costoBultoCrudo: g.costo_bulto_crudo,
+              costoInsumosUP: Number(((2.30 * (parseFloat(g.costo_miel_simulado) || 0)) + (0.48 * (parseFloat(g.costo_coco_simulado) || 0))).toFixed(2)),
+              masaEntradaKilos: g.masa_entrada_kilos,
+              mermaPorc: g.merma_porc_simulada,
+              masaSalidaHorno: g.masa_salida_horno,
+              secos: Array.isArray(g.secos) ? g.secos.map(s => ({ ...s })) : [],
+              costoSecosTanda: g.costo_secos_tanda,
+              tarifaMaquila: g.tarifa_maquila_simulada,
+              moMaquilaTanda: g.mo_maquila_tanda,
+              masaFinalKilos: g.masa_final_kilos,
+              costoTotalTanda: g.costo_total_tanda
+            }
+          };
+        }
+      }
+
+      if (lineaNegocio === 5) {
+        if (!barritasConfigLDN5 && typeof inicializarBarritasDeterministasLDN5 === 'function') {
+          inicializarBarritasDeterministasLDN5();
+        }
+        const b = barritasConfigLDN5;
+        if (b && (
+          String(b.ap_codigo || '').trim().toUpperCase() === skuUpper ||
+          (upUpper && String(b.up_codigo || '').trim().toUpperCase() === upUpper)
+        )) {
+          const ingMiel = ingredientesSim[136];
+          if (ingMiel && Math.abs((parseFloat(ingMiel.costo_sim) || 0) - (parseFloat(ingMiel.costo_patron) || 0)) > 0.005) {
+            b.costo_miel_simulado = parseFloat(ingMiel.costo_sim) || b.costo_miel_simulado;
+          }
+          const ingCoco = ingredientesSim[135];
+          if (ingCoco && Math.abs((parseFloat(ingCoco.costo_sim) || 0) - (parseFloat(ingCoco.costo_patron) || 0)) > 0.005) {
+            b.costo_coco_simulado = parseFloat(ingCoco.costo_sim) || b.costo_coco_simulado;
+          }
+
+          if (typeof calcularCostoApBarritasLDN5 === 'function') {
+            calcularCostoApBarritasLDN5();
+          }
+          const costoBaseApKiloSim = Number((parseFloat(b.costo_base_ap_simulado) || 0).toFixed(2));
+          const costoTotalApKiloSim = Number((parseFloat(b.costo_ap_simulado) || costoBaseApKiloSim).toFixed(2));
+          const costoTiempoApKilo = b.mano_obra_ap_activa !== false
+            ? Number((parseFloat(b.mo_ap_taller) || 0).toFixed(2))
+            : 0;
+
+          return {
+            esApExternoUP: true,
+            rel,
+            lineaNegocio: 5,
+            ldnLabel: '🍫 Circuito UP ➔ [LDN 5] Barritas',
+            ldnColor: '#fb923c',
+            upCodigo: rel.articulo_produccion_codigo,
+            apCodigo: rel.articulo_kilo_codigo,
+            ingEspejoId: Number(rel.ingrediente_espejo_id || b.ing_id || 0),
+            costoBaseApKiloSim,
+            costoTiempoApKilo,
+            costoTotalApKiloSim,
+            detalleOrigen: {
+              tipo: 'LDN5',
+              titulo: b.titulo || b.ap_codigo,
+              upCodigo: b.up_codigo,
+              crudoSku: rel.articulo_premezcla_codigo,
+              costoMasaEntrada: b.costo_masa_entrada,
+              unidadesTanda: b.unidades_tanda_simulada,
+              tarifaUnitaria: b.tarifa_unitaria_simulada,
+              moMaquilaTanda: b.mo_maquila_tanda,
+              costoTotalTanda: b.costo_total_tanda_up,
+              costoSalidaPorBarrita: b.costo_salida_up_individual
+            }
+          };
+        }
+      }
+
+      if (lineaNegocio === 4) {
+        if ((!tostaderosConfigsLDN4 || tostaderosConfigsLDN4.length === 0) && typeof inicializarTostaderosDeterministasLDN4 === 'function') {
+          inicializarTostaderosDeterministasLDN4();
+        }
+        const t = (tostaderosConfigsLDN4 || []).find(cfg =>
+          String(cfg.ap_codigo || '').trim().toUpperCase() === skuUpper ||
+          (upUpper && String(cfg.up_codigo || '').trim().toUpperCase() === upUpper)
+        );
+        if (t) {
+          const crudoUpper = String(t.crudo_sku || '').trim().toUpperCase();
+          if (crudoUpper) {
+            const ingCrudo = (data.ingredientes || []).find(i =>
+              String(i.articulo_vinculado_numero || '').trim().toUpperCase() === crudoUpper
+            );
+            const simCrudo = ingCrudo ? ingredientesSim[ingCrudo.id] : null;
+            if (simCrudo && Math.abs((parseFloat(simCrudo.costo_sim) || 0) - (parseFloat(simCrudo.costo_patron) || 0)) > 0.005) {
+              t.costo_crudo_simulado = parseFloat(simCrudo.costo_sim) || t.costo_crudo_simulado;
+            }
+          }
+          if (typeof calcularCostosDualTostaderoLDN4 === 'function') {
+            calcularCostosDualTostaderoLDN4(t);
+          }
+          const costoBaseApKiloSim = Number((parseFloat(t.costo_base_ap_simulado) || 0).toFixed(2));
+          const costoTotalApKiloSim = Number((parseFloat(t.costo_ingrediente_simulado) || costoBaseApKiloSim).toFixed(2));
+          const costoTiempoApKilo = Number(Math.max(0, costoTotalApKiloSim - costoBaseApKiloSim).toFixed(2));
+
+          return {
+            esApExternoUP: true,
+            rel,
+            lineaNegocio: 4,
+            ldnLabel: '🥜 Circuito UP ➔ [LDN 4] Tostaderos',
+            ldnColor: '#f59e0b',
+            upCodigo: t.up_codigo,
+            apCodigo: t.ap_codigo || rel.articulo_kilo_codigo,
+            ingEspejoId: Number(rel.ingrediente_espejo_id || t.ing_id || 0),
+            costoBaseApKiloSim,
+            costoTiempoApKilo,
+            costoTotalApKiloSim,
+            detalleOrigen: {
+              tipo: 'LDN4',
+              titulo: t.titulo,
+              upCodigo: t.up_codigo,
+              modoRector: t.modo_rector || 'PRODUCCION_UP',
+              crudoSku: t.crudo_sku,
+              costoCrudo: t.costo_crudo_simulado,
+              mermaPorc: t.merma_porc_simulada,
+              tarifaMaquila: t.tarifa_maquila_simulada,
+              compraCostoKg: t.compra_costo_kg
+            }
+          };
+        }
+      }
+
+      // Fallback genérico para cualquier futura relación UP externa: nunca truncar con receta parcial
+      const laPat = (data.articulosListas || []).find(l =>
+        String(l.articulo_numero || '').trim().toUpperCase() === skuUpper && (l.es_patron || l.lista_id === 1)
+      );
+      const costoBdBaseKilo = (artAP && parseFloat(artAP.costo_base) > 0)
+        ? Number(((parseFloat(artAP.costo_base) || 0) / kilosAP).toFixed(2))
+        : (laPat && parseFloat(laPat.costo_base_sobrescrito) > 0 ? Number(parseFloat(laPat.costo_base_sobrescrito).toFixed(2)) : 0);
+      const moKiloFallback = (laPat && laPat.mano_obra_activa !== false)
+        ? Number(((parseFloat(laPat.costo_tiempo) || 0) / kilosAP).toFixed(2))
+        : 0;
+      return {
+        esApExternoUP: true,
+        rel,
+        lineaNegocio: Number.isFinite(lineaNegocio) && lineaNegocio > 0 ? lineaNegocio : 4,
+        ldnLabel: `🏭 Circuito UP ➔ [LDN ${Number.isFinite(lineaNegocio) && lineaNegocio > 0 ? lineaNegocio : 4}]`,
+        ldnColor: '#c084fc',
+        upCodigo: rel.articulo_produccion_codigo,
+        apCodigo: rel.articulo_kilo_codigo,
+        ingEspejoId: Number(rel.ingrediente_espejo_id || 0),
+        costoBaseApKiloSim: costoBdBaseKilo,
+        costoTiempoApKilo: moKiloFallback,
+        costoTotalApKiloSim: Number((costoBdBaseKilo + moKiloFallback).toFixed(2)),
+        detalleOrigen: { tipo: 'GENERICO_UP', upCodigo: rel.articulo_produccion_codigo }
+      };
+    };
+
+    window.navegarACircuitoApExternoUP = function(sku) {
+      const ctx = (typeof window.resolverCircuitoApExternoUP === 'function')
+        ? window.resolverCircuitoApExternoUP(sku)
+        : null;
+      const targetLdn = ctx?.lineaNegocio || 4;
+      if (targetLdn === 6 && ctx?.variedadGranola) {
+        granolaSeleccionadaLDN6 = ctx.variedadGranola;
+      } else if (targetLdn === 4 && ctx?.upCodigo) {
+        tostaderoSeleccionadoCodigo = ctx.upCodigo;
+      }
+      if (typeof window.cambiarContextoLDN === 'function') {
+        window.cambiarContextoLDN(targetLdn);
+      }
+      return ctx;
+    };
+
+    // Evalúa estructuralmente si un Mix o AP posee al menos una lista comercial activa (disponible === true) aguas abajo
+    window.evaluarOfertaActivaAguasAbajoMixOAp = function({ articuloId = null, mixId = null } = {}) {
+      const data = window.pizarraSimulacionMaster;
+      if (!data) {
+        return { tieneOfertaActiva: true, listasActivasCount: 0, presentacionesComercialesCount: 0, esPreMezcla: false };
+      }
+
+      const skuUpper = String(articuloId || '').trim().toUpperCase();
+      const relaciones = Array.isArray(data.articulosProduccionExternaRelacion)
+        ? data.articulosProduccionExternaRelacion
+        : [];
+      const ingredientesList = data.ingredientes || [];
+      const recetasList = data.recetas || [];
+      const recetaIngsList = data.recetaIngredientes || [];
+      const articulosList = data.articulosBunker || [];
+
+      let resolvedMixId = (mixId !== null && mixId !== undefined && Number.isFinite(Number(mixId)))
+        ? Number(mixId)
+        : null;
+      if (!resolvedMixId && skuUpper) {
+        const recPropia = recetasList.find(r => String(r.articulo_numero || '').trim().toUpperCase() === skuUpper);
+        if (recPropia) {
+          const riMix = recetaIngsList.find(ri => ri.receta_id === recPropia.id && composicionMixMap.has(ri.ingrediente_id));
+          if (riMix) resolvedMixId = Number(riMix.ingrediente_id);
+        }
+      }
+
+      const apCodigosUpper = new Set();
+      if (skuUpper) apCodigosUpper.add(skuUpper);
+
+      const relAp = skuUpper
+        ? relaciones.find(r => String(r.articulo_kilo_codigo || '').trim().toUpperCase() === skuUpper)
+        : null;
+
+      if (resolvedMixId) {
+        const recIdsDelMix = new Set();
+        recetaIngsList.forEach(ri => {
+          if (Number(ri.ingrediente_id) === resolvedMixId) recIdsDelMix.add(ri.receta_id);
+        });
+        recetasList.forEach(r => {
+          if (recIdsDelMix.has(r.id) && r.articulo_numero) {
+            apCodigosUpper.add(String(r.articulo_numero).trim().toUpperCase());
+          }
+        });
+      }
+
+      const relsPreMezcla = relaciones.filter(r => {
+        const pmUpper = String(r.articulo_premezcla_codigo || '').trim().toUpperCase();
+        return Boolean(pmUpper && apCodigosUpper.has(pmUpper));
+      });
+
+      const targetIngIds = new Set();
+      if (resolvedMixId) targetIngIds.add(resolvedMixId);
+      if (relAp && Number(relAp.ingrediente_espejo_id) > 0) targetIngIds.add(Number(relAp.ingrediente_espejo_id));
+      relsPreMezcla.forEach(r => {
+        if (Number(r.ingrediente_espejo_id) > 0) targetIngIds.add(Number(r.ingrediente_espejo_id));
+        const upApUpper = String(r.articulo_kilo_codigo || '').trim().toUpperCase();
+        if (upApUpper) apCodigosUpper.add(upApUpper);
+      });
+
+      ingredientesList.forEach(ing => {
+        if (composicionMixMap.has(ing.id)) return;
+        const v1 = String(ing.articulo_vinculado_numero || '').trim().toUpperCase();
+        const vArr = Array.isArray(ing.articulos_vinculados)
+          ? ing.articulos_vinculados.map(av => String(av.codigo || av.bunker_articulo_id || '').trim().toUpperCase())
+          : [];
+        if ((v1 && apCodigosUpper.has(v1)) || vArr.some(c => c && apCodigosUpper.has(c))) {
+          targetIngIds.add(Number(ing.id));
+        }
+      });
+
+      const directCommercialUpper = new Set();
+      recetasList.forEach(r => {
+        const rSkuUpper = String(r.articulo_numero || '').trim().toUpperCase();
+        if (!rSkuUpper || apCodigosUpper.has(rSkuUpper)) return;
+        if (recetaIngsList.some(ri => ri.receta_id === r.id && targetIngIds.has(Number(ri.ingrediente_id)))) {
+          directCommercialUpper.add(rSkuUpper);
+        }
+      });
+
+      const apCodesLowerSet = new Set(Array.from(apCodigosUpper).map(s => s.toLowerCase()));
+      const commercialSkusUpper = new Set();
+
+      articulosList.forEach(a => {
+        const aSkuUpper = String(a.articulo_id || '').trim().toUpperCase();
+        if (!aSkuUpper) return;
+        if (typeof esArticuloInternoNoComercialPizarra === 'function' && esArticuloInternoNoComercialPizarra(a, apCodesLowerSet)) {
+          return;
+        }
+        const hijoUpper = String(a.pack_hijo_codigo || '').trim().toUpperCase();
+        if (directCommercialUpper.has(aSkuUpper) || (hijoUpper && directCommercialUpper.has(hijoUpper))) {
+          commercialSkusUpper.add(aSkuUpper);
+        }
+      });
+
+      // Si el propio artículo tiene oferta comercial propia directa sin ser interno de fábrica (familia != 42 ni pre-mezcla)
+      if (skuUpper) {
+        const artSelf = articulosList.find(a => String(a.articulo_id || '').trim().toUpperCase() === skuUpper);
+        if (artSelf && (typeof esArticuloInternoNoComercialPizarra !== 'function' || !esArticuloInternoNoComercialPizarra(artSelf, null))) {
+          const esPM = relsPreMezcla.some(r => String(r.articulo_premezcla_codigo || '').trim().toUpperCase() === skuUpper);
+          if (!esPM) commercialSkusUpper.add(skuUpper);
+        }
+      }
+
+      let listasActivasCount = 0;
+      (data.articulosListas || []).forEach(la => {
+        if (la.disponible !== true) return;
+        const laSkuUpper = String(la.articulo_numero || '').trim().toUpperCase();
+        if (commercialSkusUpper.has(laSkuUpper)) {
+          listasActivasCount++;
+        }
+      });
+
+      return {
+        tieneOfertaActiva: listasActivasCount > 0,
+        listasActivasCount,
+        presentacionesComercialesCount: commercialSkusUpper.size,
+        esPreMezcla: relsPreMezcla.length > 0
+      };
+    };
+
+    // Resuelve el costo base por KILO (sigue la precedencia: AP externo UP -> receta -> lote de compra -> costo base catálogo)
     function calcularCostoBaseKiloArticulo(articuloId) {
       const data = window.pizarraSimulacionMaster;
       const art = data.articulosBunker.find(a => (a.articulo_id || '').trim().toLowerCase() === (articuloId || '').trim().toLowerCase());
       if (!art) return 0;
+
+      // 0. Prioridad Canónica Absoluta: AP de Producción Externa (LDN 4/5/6 en articulos_produccion_externa_relacion)
+      if (typeof window.resolverCircuitoApExternoUP === 'function') {
+        const ctxApUp = window.resolverCircuitoApExternoUP(art.articulo_id);
+        if (ctxApUp && ctxApUp.esApExternoUP && ctxApUp.costoBaseApKiloSim > 0) {
+          return ctxApUp.costoBaseApKiloSim;
+        }
+      }
 
       // 1. Prioridad Absoluta: Receta propia de salida del artículo (r.articulo_numero en public.recetas)
       // Nota: receta_articulos contiene bultos de ENTRADA consumidos por UPs, nunca artículos de salida.
@@ -7881,15 +8282,16 @@
       if (Number(art.familia_id || art.propiedades_dinamicas?.familia_id || 0) === 42) return true;
       if (art.ldn_canonica && art.ldn_canonica.esComercial === false) return true;
       const skuLower = String(art.articulo_id || '').trim().toLowerCase();
+      const skuUpper = skuLower.toUpperCase();
       if (apCodesLowerSet && apCodesLowerSet.has(skuLower)) return true;
       const data = window.pizarraSimulacionMaster;
-      if (data && Array.isArray(data.recetas) && Array.isArray(data.recetaIngredientes)) {
-        const recIds = data.recetas
-          .filter(r => String(r.articulo_numero || '').trim().toLowerCase() === skuLower)
-          .map(r => r.id);
-        if (recIds.length > 0 && data.recetaIngredientes.some(ri => recIds.includes(ri.receta_id) && [109, 132, 134].includes(Number(ri.ingrediente_id)))) {
-          return true;
-        }
+      if (data && Array.isArray(data.articulosProduccionExternaRelacion)) {
+        const esCodigoExterno = data.articulosProduccionExternaRelacion.some(r =>
+          String(r.articulo_premezcla_codigo || '').trim().toUpperCase() === skuUpper ||
+          String(r.articulo_kilo_codigo || '').trim().toUpperCase() === skuUpper ||
+          String(r.articulo_produccion_codigo || '').trim().toUpperCase() === skuUpper
+        );
+        if (esCodigoExterno) return true;
       }
       return false;
     }
@@ -7901,7 +8303,7 @@
       if (!data || !mixObj) {
         return {
           mixId: mId, mixNombre: '', totalKilosBatch: 0,
-          estaAlDia: true, estaAlDiaMayorista: true, soloNodosPendiente: false, enPausa: false, esPreMezcla: false,
+          estaAlDia: true, estaAlDiaMayorista: true, soloNodosPendiente: false, enPausa: false, sinOfertaActiva: false, costoInternoDesactualizado: false, esPreMezcla: false, lineaPreMezcla: null,
           totalCambios: 0, totalCambiosMayorista: 0, fraccionesSoloNodosPendientes: 0, skusSoloNodos: [],
           diffRef: 0, estadoSemaforo: 'AL_DIA', motivos: [], resumenDetalle: '', detallesAntesDespues: [],
           aguasAbajoPendiente: false, aguasAbajoPendienteMayorista: false, aguasAbajoSoloNodos: false, aguasAbajoLabel: '', aguasAbajoSemaforo: 'AL_DIA',
@@ -7928,7 +8330,11 @@
       const varMixPct = calcVarPctLDN3(costoMixSim, costoMixBd);
       const mixPendiente = Math.abs(diffMix) > TOLERANCIA_REDONDEO_LDN4;
 
-      const esPreMezcla = (mId === 109 || mId === 132 || mId === 134);
+      const relsPreMezcla = (typeof obtenerRelacionesPreMezclaMix === 'function')
+        ? obtenerRelacionesPreMezclaMix(mId, data)
+        : [];
+      const esPreMezcla = relsPreMezcla.length > 0;
+      const lineaPreMezcla = esPreMezcla ? Number(relsPreMezcla[0].linea_negocio) : null;
 
       // Nivel 2: Artículos Puente / Bultos Pre-Mezcla que consumen este Mix
       const aps = [];
@@ -7946,7 +8352,7 @@
         (data.recetaIngredientes || []).filter(ri => ri.receta_id === r.id).forEach(ri => {
           const cantRi = parseFloat(ri.cantidad) || 0;
           if (Number(ri.ingrediente_id) === mId) {
-            costoRecetaAPBulto += cantRi * (esPreMezcla && mId !== 109 ? costoMixRaw : costoMixSim);
+            costoRecetaAPBulto += cantRi * (esPreMezcla && lineaPreMezcla === 6 ? costoMixRaw : costoMixSim);
           } else {
             const oSim = ingredientesSim[ri.ingrediente_id];
             const oObj = (data.ingredientes || []).find(i => i.id === ri.ingrediente_id);
@@ -8025,8 +8431,18 @@
         return (parseFloat(a.kilos_unidad) || 0) - (parseFloat(b.kilos_unidad) || 0);
       });
 
-      // Si no es Pre-Mezcla y no tiene ninguna oferta comercial activa en Búnker (#77 Mix BK, #107 Mix Almafrut) -> Estructura en pausa
-      if (!esPreMezcla && fraccs.length === 0) {
+      const tieneOfertaActivaFracciones = fraccs.some(f => {
+        const fSkuLower = String(f.articulo_id || '').trim().toLowerCase();
+        return (data.articulosListas || []).some(la =>
+          String(la.articulo_numero || '').trim().toLowerCase() === fSkuLower && la.disponible === true
+        );
+      });
+      const costoInternoDesactualizado = Boolean(
+        mixPendiente || aps.some(a => a.apPendiente) || simples.some(s => s.simplePendiente)
+      );
+
+      // Si no es Pre-Mezcla y no tiene ninguna presentación con lista comercial activa -> Estructura en pausa / silencio operativo
+      if (!esPreMezcla && (fraccs.length === 0 || !tieneOfertaActivaFracciones)) {
         return {
           mixId: mId,
           mixNombre: mixObj.nombre,
@@ -8035,7 +8451,10 @@
           estaAlDiaMayorista: true,
           soloNodosPendiente: false,
           enPausa: true,
+          sinOfertaActiva: true,
+          costoInternoDesactualizado,
           esPreMezcla: false,
+          lineaPreMezcla: null,
           totalCambios: 0,
           totalCambiosMayorista: 0,
           fraccionesSoloNodosPendientes: 0,
@@ -8058,7 +8477,7 @@
           aps,
           simples,
           fraccsDetalle: [],
-          fraccsCount: 0,
+          fraccsCount: fraccs.length,
           fraccsPendientesCount: 0,
           fraccsMayoristasPendientesCount: 0
         };
@@ -8196,13 +8615,13 @@
                 : (estaAlDiaMayorista ? maxDiffFraccNodos : maxDiffFraccMay)));
       const estadoSemaforo = estaAlDia ? 'AL_DIA' : (soloNodosPendiente ? 'SOLO_NODOS' : (diffRef < -TOLERANCIA_REDONDEO_LDN4 ? 'BAJA' : 'SUBA'));
 
-      // Verificar aguas abajo para las 3 Pre-Mezclas (#109 -> LDN 5, #134 -> LDN 6 FLOR, #132 -> LDN 6 SOL)
+      // Verificar aguas abajo para cualquier Pre-Mezcla (vía relaciones UP externas LDN 5 / LDN 6)
       let aguasAbajoPendiente = false;
       let aguasAbajoPendienteMayorista = false;
       let aguasAbajoSoloNodos = false;
       let aguasAbajoLabel = '';
       let aguasAbajoSemaforo = 'AL_DIA';
-      if (mId === 109 && typeof auditarEstadoSincronizacionBarritasLDN5 === 'function') {
+      if (lineaPreMezcla === 5 && typeof auditarEstadoSincronizacionBarritasLDN5 === 'function') {
         const aud5 = auditarEstadoSincronizacionBarritasLDN5();
         if (!aud5.estaAlDia) {
           aguasAbajoPendiente = true;
@@ -8214,19 +8633,27 @@
             ? `🏠 [LDN 5] Barritas: B2B al día · pendiente solo Canal Nodos (${aud5.fraccionesSoloNodos})`
             : `${sem5.icono} [LDN 5] Barritas ${sem5.flecha} ${sem5.etiqueta}: ${aud5.totalCambiosMayorista} cambio(s) pendiente(s) en BD`;
         }
-      } else if ((mId === 134 || mId === 132) && typeof auditarEstadoSincronizacionGranolaLDN6 === 'function') {
-        const varGran = mId === 134 ? 'FLOR' : 'SOL';
-        const aud6 = auditarEstadoSincronizacionGranolaLDN6(varGran);
-        if (!aud6.estaAlDia) {
-          aguasAbajoPendiente = true;
-          aguasAbajoPendienteMayorista = !aud6.estaAlDiaMayorista;
-          aguasAbajoSoloNodos = Boolean(aud6.soloNodosPendiente);
-          aguasAbajoSemaforo = aud6.estadoSemaforo;
-          const sem6 = obtenerEstiloSemaforoPizarra({ estaAlDia: aud6.estaAlDia, soloNodosPendiente: aud6.soloNodosPendiente, diffRef: aud6.diffRef });
-          const nom6 = mId === 134 ? 'Grana Flor' : 'Grana Sol';
-          aguasAbajoLabel = aud6.soloNodosPendiente
-            ? `🏠 [LDN 6] ${nom6}: B2B al día · pendiente solo Canal Nodos (${aud6.fraccionesSoloNodos})`
-            : `${sem6.icono} [LDN 6] ${nom6} ${sem6.flecha} ${sem6.etiqueta}: ${aud6.totalCambiosMayorista} cambio(s) pendiente(s) en BD`;
+      } else if (lineaPreMezcla === 6 && typeof auditarEstadoSincronizacionGranolaLDN6 === 'function') {
+        if ((!granolasConfigLDN6 || Object.keys(granolasConfigLDN6).length === 0) && typeof inicializarGranolasDeterministasLDN6 === 'function') {
+          inicializarGranolasDeterministasLDN6();
+        }
+        const matchGran = granolasConfigLDN6
+          ? Object.entries(granolasConfigLDN6).find(([, cfg]) => Number(cfg.mix_id) === mId)
+          : null;
+        if (matchGran) {
+          const [varGran, cfgGran] = matchGran;
+          const aud6 = auditarEstadoSincronizacionGranolaLDN6(varGran);
+          if (!aud6.estaAlDia) {
+            aguasAbajoPendiente = true;
+            aguasAbajoPendienteMayorista = !aud6.estaAlDiaMayorista;
+            aguasAbajoSoloNodos = Boolean(aud6.soloNodosPendiente);
+            aguasAbajoSemaforo = aud6.estadoSemaforo;
+            const sem6 = obtenerEstiloSemaforoPizarra({ estaAlDia: aud6.estaAlDia, soloNodosPendiente: aud6.soloNodosPendiente, diffRef: aud6.diffRef });
+            const nom6 = String(cfgGran.titulo || varGran).replace(/\s*\(.*?\)\s*/g, '').trim() || varGran;
+            aguasAbajoLabel = aud6.soloNodosPendiente
+              ? `🏠 [LDN 6] ${nom6}: B2B al día · pendiente solo Canal Nodos (${aud6.fraccionesSoloNodos})`
+              : `${sem6.icono} [LDN 6] ${nom6} ${sem6.flecha} ${sem6.etiqueta}: ${aud6.totalCambiosMayorista} cambio(s) pendiente(s) en BD`;
+          }
         }
       }
 
@@ -8238,7 +8665,10 @@
         estaAlDiaMayorista,
         soloNodosPendiente,
         enPausa: false,
+        sinOfertaActiva: false,
+        costoInternoDesactualizado,
         esPreMezcla,
+        lineaPreMezcla,
         totalCambios,
         totalCambiosMayorista,
         fraccionesSoloNodosPendientes,
@@ -9147,11 +9577,14 @@
 
         let badgeRutaLdnHtml = '';
         let btnRutaLdnHtml = '';
-        if (ing.id === 109) {
+        if (auditMix.lineaPreMezcla === 5) {
           badgeRutaLdnHtml = `<span style="font-size:0.64rem; background:rgba(251,146,60,0.2); color:#fb923c; border:1px solid rgba(251,146,60,0.45); padding:1px 6px; border-radius:3px; font-weight:700;">🍫 Pre-Mezcla LDN 5</span>`;
           btnRutaLdnHtml = `<button type="button" class="btn" style="padding:4px 8px; font-size:0.71rem; font-weight:700; background:rgba(251,146,60,0.2); color:#fb923c; border:1px solid #fb923c; border-radius:4px; cursor:pointer;" onclick="event.stopPropagation(); cambiarContextoLDN(5);">🍫 Ir a LDN 5</button>`;
-        } else if (ing.id === 132 || ing.id === 134) {
-          const varGranola = ing.id === 134 ? 'FLOR' : 'SOL';
+        } else if (auditMix.lineaPreMezcla === 6) {
+          const matchGran = granolasConfigLDN6
+            ? Object.entries(granolasConfigLDN6).find(([, cfg]) => Number(cfg.mix_id) === Number(ing.id))
+            : null;
+          const varGranola = matchGran ? matchGran[0] : 'SOL';
           badgeRutaLdnHtml = `<span style="font-size:0.64rem; background:rgba(244,114,182,0.2); color:#f472b6; border:1px solid rgba(244,114,182,0.45); padding:1px 6px; border-radius:3px; font-weight:700;">🥣 Pre-Mezcla LDN 6</span>`;
           btnRutaLdnHtml = `<button type="button" class="btn" style="padding:4px 8px; font-size:0.71rem; font-weight:700; background:rgba(244,114,182,0.2); color:#f472b6; border:1px solid #f472b6; border-radius:4px; cursor:pointer;" onclick="event.stopPropagation(); granolaSeleccionadaLDN6 = '${varGranola}'; cambiarContextoLDN(6);">🥣 Ir a LDN 6</button>`;
         }
@@ -9162,7 +9595,7 @@
 
         const statusDot = auditMix.enPausa ? '⏸' : semMix.icono;
         const badgeEstadoCompacto = auditMix.enPausa
-          ? `<span style="font-size:0.64rem; color:#94a3b8;">En pausa</span>`
+          ? `<span style="font-size:0.64rem; background:rgba(100,116,139,0.18); color:#cbd5e1; border:1px solid rgba(148,163,184,0.32); padding:1px 6px; border-radius:4px; font-weight:600;">⏸️ Sin oferta activa${auditMix.costoInternoDesactualizado ? ' · desfase interno' : ''}</span>`
           : (auditMix.soloNodosPendiente
               ? `<span style="font-size:0.64rem; background:${semMix.bg}; color:${semMix.color}; border:1px solid ${semMix.border}; padding:1px 6px; border-radius:4px; font-weight:700;">B2B al día · Pendiente solo Nodos (${auditMix.fraccionesSoloNodosPendientes})</span>`
               : (isModified
@@ -9170,7 +9603,9 @@
                   : `<span style="font-size:0.64rem; color:#34d399; font-weight:700;">Al día (${auditMix.fraccsCount} SKUs)</span>`));
 
         const btnAccionHeader = auditMix.enPausa
-          ? ''
+          ? (auditMix.costoInternoDesactualizado
+              ? `<button type="button" class="btn" style="padding:3px 8px; font-size:0.68rem; font-weight:600; background:rgba(100,116,139,0.2); color:#cbd5e1; border:1px solid rgba(148,163,184,0.38); border-radius:4px; cursor:pointer; white-space:nowrap;" onclick="event.stopPropagation(); sincronizarCascadaCompletaMixLDN3(${ing.id})" title="Opcional: alinear costo interno en BD sin impacto comercial activo">🔄 Actualizar costo interno</button>`
+              : `<span style="font-size:0.65rem; color:#94a3b8; font-weight:600;">Al día interno</span>`)
           : (auditMix.soloNodosPendiente
               ? `<button type="button" class="btn" style="padding:3px 8px; font-size:0.69rem; font-weight:800; background:${semMix.btnBg}; color:${semMix.btnColor}; border:1px solid ${semMix.btnBorder}; border-radius:4px; cursor:pointer; white-space:nowrap;" onclick="event.stopPropagation(); sincronizarCascadaCompletaMixLDN3(${ing.id}, { premarcarNodos: true })">🏠 Revisar Nodos</button>`
               : (isModified
@@ -9255,7 +9690,11 @@
                 <button type="button" class="btn" style="padding:4px 10px; font-size:0.72rem; font-weight:800; background:${semMix.btnBg}; color:${semMix.btnColor}; border:1px solid ${semMix.btnBorder}; border-radius:4px; cursor:pointer;" onclick="event.stopPropagation(); sincronizarCascadaCompletaMixLDN3(${ing.id}, { premarcarNodos: ${auditMix.soloNodosPendiente ? 'true' : 'false'} })">
                   ${auditMix.soloNodosPendiente ? '🏠 Revisar Canal Nodos (L8)' : '⚡ Revisar e Impactar en BD'}
                 </button>
-              ` : ''}
+              ` : (auditMix.enPausa && auditMix.costoInternoDesactualizado ? `
+                <button type="button" class="btn" style="padding:4px 10px; font-size:0.71rem; font-weight:600; background:rgba(100,116,139,0.2); color:#cbd5e1; border:1px solid rgba(148,163,184,0.38); border-radius:4px; cursor:pointer;" onclick="event.stopPropagation(); sincronizarCascadaCompletaMixLDN3(${ing.id})" title="Actualizar costo interno en BD (sin listas comerciales activas)">
+                  🔄 Actualizar costo interno
+                </button>
+              ` : '')}
             </div>
           </div>
         `;
@@ -9673,7 +10112,11 @@
                 🔍 Pizarra
               </button>
               ${enPausaAp
-                ? ''
+                ? (auditCircuitoAp && auditCircuitoAp.costoInternoDesactualizado
+                    ? `<button class="btn" style="padding: 4px 10px; font-size: 0.71rem; font-weight: 600; background: rgba(100,116,139,0.2); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.38); border-radius: 4px; cursor: pointer;" onclick="event.stopPropagation(); sincronizarCascadaCompletaMixLDN3(${ap.mix_id})" title="Actualizar costo interno de ${ap.mix_nombre} (sin oferta activa aguas abajo)">
+                         🔄 Actualizar costo interno
+                       </button>`
+                    : '')
                 : (!isCircuitoAlDia
                     ? `<button class="btn" style="padding: 4px 10px; font-size: 0.72rem; font-weight: 800; background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); color: #fff; border: none; border-radius: 4px; cursor: pointer;" onclick="event.stopPropagation(); sincronizarCascadaCompletaMixLDN3(${ap.mix_id})" title="Actualizar circuito completo de ${ap.mix_nombre}">
                          ⚡ ${auditCircuitoAp.esPreMezcla ? 'Actualizar Pre-Mezcla' : 'Actualizar Circuito Completo'}
@@ -15407,9 +15850,9 @@
   <script src="/api/produccion/ui/editor-up-receta-directo.js?v=1"></script>
   <script src="/api/produccion/nodos/comunicaciones-modal.js?v=1.2.0_etapa4"></script>
   <script src="/js/components/combosCotizadorPizarra.js?v=1.1.0_etapa4"></script>
-  <script src="/js/components/nodosCotizadorPizarra.js?v=20261129_paquete2_estado_suspenso"></script>
-  <script src="/js/components/consolaImpactoCascada.js?v=20261129_paquete2_estado_suspenso"></script>
-  <script src="/js/components/modalSustitucionIngrediente.js?v=20261129_paquete2_estado_suspenso"></script>
+  <script src="/js/components/nodosCotizadorPizarra.js?v=20261129_ap_externo_up_y_pausa_ldn2"></script>
+  <script src="/js/components/consolaImpactoCascada.js?v=20261129_ap_externo_up_y_pausa_ldn2"></script>
+  <script src="/js/components/modalSustitucionIngrediente.js?v=20261129_ap_externo_up_y_pausa_ldn2"></script>
 </body>
 
 </html>
