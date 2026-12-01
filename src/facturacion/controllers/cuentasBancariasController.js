@@ -355,9 +355,9 @@ async function vincularCliente(req, res, next) {
         const movimientoId = parseInt(req.params.id, 10);
         const { clienteId: clienteIdBody, aplicarAjuste, montoAjuste, modoFinanciacion } = req.body;
         let clienteId = clienteIdBody;
-        const modoFinNorm = String(modoFinanciacion || 'BONIFICAR').toUpperCase();
+        const modoFinExplicito = modoFinanciacion ? String(modoFinanciacion).trim().toUpperCase() : null;
         
-        console.log(`🔗 [BANCARIO-CONTROLLER] Iniciando transacción de vinculación para movimiento ID ${movimientoId} (modoFinanciacion: ${modoFinNorm})...`);
+        console.log(`🔗 [BANCARIO-CONTROLLER] Iniciando transacción de vinculación para movimiento ID ${movimientoId} (modoFinanciacion: ${modoFinExplicito || 'AUTO_DEFAULT'})...`);
         
         await dbClient.query('BEGIN');
 
@@ -522,6 +522,8 @@ async function vincularCliente(req, res, next) {
                         console.warn('⚠️ [BANCARIO-CONTROLLER] Aviso simulando imputación de pago bancario:', errSim.message);
                     }
                 }
+
+                const modoFinNorm = modoFinExplicito || simImputacion?.politica_imputacion_default?.modo_banco || 'BONIFICAR';
 
                 const cobrarFinanciacion = !esDebito &&
                     modoFinNorm !== 'BONIFICAR' &&
@@ -925,6 +927,8 @@ async function listarClientesBunker(req, res, next) {
                 c.cuit_cuil AS cuit, 
                 c.codigo_bunker_cliente AS codigo_bunker, 
                 c.lomas_soft_id,
+                c.salvavidas_modo,
+                c.preferencia_facturacion,
                 cc.id AS cuenta_corriente_id,
                 COALESCE(cc.saldo, 0.00) AS saldo_cuenta_corriente
             FROM public.bunker_clientes c

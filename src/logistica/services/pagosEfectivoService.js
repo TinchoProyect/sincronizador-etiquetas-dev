@@ -387,11 +387,10 @@ class PagosEfectivoService {
             let desgloseLimpio = desgloseAuditado && typeof desgloseAuditado === 'object'
                 ? { ...desgloseAuditado }
                 : (sobre.desglose_billetes || {});
-            let modoInteres = modoFacturacionInteres || desgloseLimpio.__modo_facturacion_interes || 'APROBACION_INTERNA';
+            const modoInteresExplicito = modoFacturacionInteres || desgloseLimpio.__modo_facturacion_interes || null;
             if (desgloseLimpio && Object.prototype.hasOwnProperty.call(desgloseLimpio, '__modo_facturacion_interes')) {
                 delete desgloseLimpio.__modo_facturacion_interes;
             }
-            modoInteres = String(modoInteres).toUpperCase();
 
             // 2. Obtener o auto-crear la Cuenta Corriente del cliente (redirigiendo a Cuenta Madre si es subcuenta de Nodo unificado)
             const destCuentaSobre = await resolverDestinoContableClienteBunker(client, {
@@ -417,6 +416,11 @@ class PagosEfectivoService {
             delete require.cache[require.resolve('./composicionSaldoService')];
             const composicionSaldoService = require('./composicionSaldoService');
             const simImputacion = await composicionSaldoService.simularImputacionPago(ccId, montoFinal, client);
+            const modoInteres = String(
+                modoInteresExplicito ||
+                simImputacion?.politica_imputacion_default?.modo_efectivo ||
+                'BONIFICAR'
+            ).toUpperCase();
 
             const fmtMoneda = (val) => {
                 const parts = (parseFloat(val) || 0).toFixed(2).split('.');

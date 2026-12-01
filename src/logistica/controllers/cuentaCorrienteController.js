@@ -7,6 +7,16 @@ const path = require('path');
 const fs = require('fs');
 const PDFDocument = require('pdfkit');
 const { PDFDocument: PDFLibDoc } = require('pdf-lib');
+
+/**
+ * Formatea una fecha a YYYYMMDD en huso horario de Argentina (`America/Argentina/Buenos_Aires`),
+ * evitando que asientos cargados cerca de medianoche ART (ej. 23:59) salgan con la fecha UTC del día siguiente.
+ */
+function formatearFechaArchivoArgentina(fechaInput) {
+    const d = fechaInput instanceof Date ? fechaInput : new Date(fechaInput || Date.now());
+    const base = isNaN(d.getTime()) ? new Date() : d;
+    return base.toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).replace(/-/g, '');
+}
 const { pool } = require('../config/database');
 const CuentaCorrienteService = require('../services/cuentaCorrienteService');
 const ClientesBunkerModel = require('../models/clientesBunkerModel');
@@ -3155,7 +3165,7 @@ function dibujarReciboPDF(doc, mov) {
         }
     }
     doc.fontSize(9).font('Helvetica-Bold').fillColor('#1e293b').text(`Nro: ${nroComprobanteStr}`, (pageWidth / 2) + 35, rightY + 14);
-    doc.fontSize(8).font('Helvetica').fillColor('#475569').text(`Fecha de Emisi\u00f3n: ${new Date(mov.fecha_movimiento).toLocaleDateString('es-AR')}`, (pageWidth / 2) + 35, rightY + 26);
+    doc.fontSize(8).font('Helvetica').fillColor('#475569').text(`Fecha de Emisi\u00f3n: ${new Date(mov.fecha_movimiento).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}`, (pageWidth / 2) + 35, rightY + 26);
     doc.text(`C\u00f3digo Cliente: ${mov.codigo_bunker_cliente || 'N/D'}`, (pageWidth / 2) + 35, rightY + 35);
     
     if (mov.cuit) {
@@ -3358,13 +3368,16 @@ function dibujarReciboPDF(doc, mov) {
     // Cuadro de Totales y Saldo Consolidado (integrando Salvavidas de Financiación + IVA si aplica)
     let totalsY = tableTop + tableHeight + 12;
     const saldoCapital = parseFloat((mov.saldo_actual !== undefined && mov.saldo_actual !== null) ? mov.saldo_actual : mov.saldo_resultante) || 0;
+    const esSaldoAFavor = saldoCapital < -0.005;
     const tieneSalvavidasHabilitado = Boolean(salvInfo && salvInfo.reglas_aplicadas && salvInfo.reglas_aplicadas.habilitado);
     const tieneInteresActivo = Boolean(tieneSalvavidasHabilitado && salvInfo.financiacion_total_con_iva > 0);
     const saldoTotalConIva = tieneInteresActivo ? parseFloat(salvInfo.saldo_total_proyectado_con_iva) : saldoCapital;
 
     const balBoxW = 235;
     const balBoxX = pageWidth - leftColumn - balBoxW;
-    const balBoxH = tieneInteresActivo ? 88 : 54;
+    const balBoxH = tieneInteresActivo
+        ? 88
+        : ((esSaldoAFavor && impMovRecibo && impMovRecibo.tiene_financiacion_bonificada) ? 60 : 54);
 
     doc.save();
     doc.roundedRect(balBoxX, totalsY, balBoxW, balBoxH, 4).fillColor(tieneInteresActivo ? '#fff1f2' : '#f8fafc').fill();
@@ -3405,7 +3418,7 @@ function dibujarReciboPDF(doc, mov) {
         doc.fontSize(6.8).font('Helvetica-Bold').fillColor('#881337').text('Total Real a Pagar Hoy (c/IVA):', balBoxX + 10, yBreak + 29);
         doc.fontSize(7).font('Helvetica-Bold').fillColor('#b91c1c').text(formatCurrencyLocal(saldoTotalConIva), balBoxX + 135, yBreak + 29, { width: balBoxW - 145, align: 'right' });
     } else {
-        doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#475569').text('SALDO DE CUENTA RESULTANTE', balBoxX + 10, totalsY + 8);
+        doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#475569').text(esSaldoAFavor ? 'SALDO A FAVOR RESULTANTE' : 'SALDO DE CUENTA RESULTANTE', balBoxX + 10, totalsY + 8);
         doc.fontSize(13).font('Helvetica-Bold').fillColor(saldoCapital <= 0.005 ? '#047857' : '#1e293b').text(formatCurrencyLocal(saldoCapital), balBoxX + 10, totalsY + 21, { width: balBoxW - 20, align: 'left' });
         if (tieneSalvavidasHabilitado && saldoCapital > 0.005) {
             const disp = salvInfo.reglas_aplicadas?.cortesias_disponibles_anio ?? 3;
@@ -3414,6 +3427,17 @@ function dibujarReciboPDF(doc, mov) {
                 `0% Financiación Bonificada · Comodines: ${disp}/${cupo} disp.`,
                 balBoxX + 10,
                 totalsY + 38
+            );
+        } else if (esSaldoAFavor) {
+            const absFavorFmt = formatCurrencyLocal(Math.abs(saldoCapital));
+            const txtFavor = (impMovRecibo && impMovRecibo.tiene_financiacion_bonificada)
+                ? `Saldo a favor del cliente (${absFavorFmt}) · Financiación (${formatCurrencyLocal(impMovRecibo.financiacion_bonificada_con_iva)}) 100% Bonificada`
+                : `Saldo a favor del cliente (${absFavorFmt})`;
+            doc.fontSize(6.1).font('Helvetica-Bold').fillColor('#047857').text(
+                txtFavor,
+                balBoxX + 10,
+                totalsY + 38,
+                { width: balBoxW - 18 }
             );
         } else if (saldoCapital <= 0.005) {
             const txtCero = (impMovRecibo && impMovRecibo.tiene_financiacion_bonificada)
@@ -4824,7 +4848,7 @@ exports.generarComprobantePdf = async (req, res) => {
 
         const isFactura = ['FACTURA', 'FACTURA_A', 'NOTA_CREDITO', 'NOTA_DEBITO'].includes(mov.tipo_comprobante);
         const esPago = ['PAGO_A_CLIENTE', 'DEBITO_BANCARIO'].includes(mov.tipo_comprobante);
-        const fechaArchivo = new Date(mov.fecha_movimiento).toISOString().split('T')[0].replace(/-/g, '');
+        const fechaArchivo = formatearFechaArchivoArgentina(mov.fecha_movimiento);
         let filename = `recibo-${mov.id}-${fechaArchivo}.pdf`;
         if (isFactura) {
             filename = `comprobante_${mov.numero_comprobante || mov.id}.pdf`;
@@ -4897,7 +4921,7 @@ exports.enviarComprobanteWhatsapp = async (req, res) => {
             }
         }
 
-        const fechaArchivo = new Date(mov.fecha_movimiento).toISOString().split('T')[0].replace(/-/g, '');
+        const fechaArchivo = formatearFechaArchivoArgentina(mov.fecha_movimiento);
         const esPago = ['PAGO_A_CLIENTE', 'DEBITO_BANCARIO'].includes(mov.tipo_comprobante);
         const reciboFilename = isFactura
             ? `comprobante_${mov.numero_comprobante || mov.id}.pdf`
@@ -5230,7 +5254,7 @@ exports.enviarComprobantesWhatsappMulti = async (req, res) => {
             if (['FACTURA', 'FACTURA_A', 'FACTURA_B', 'FACTURA_C', 'FACTURA_M', 'NOTA_CREDITO', 'NOTA_DEBITO'].includes(mov.tipo_comprobante)) {
                 filename = `comprobante_${mov.numero_comprobante || mov.id}.pdf`;
             } else {
-                const fechaArchivo = new Date(mov.fecha_movimiento).toISOString().split('T')[0].replace(/-/g, '');
+                const fechaArchivo = formatearFechaArchivoArgentina(mov.fecha_movimiento);
                 filename = `recibo-${mov.id}-${fechaArchivo}.pdf`;
             }
         } else {
@@ -5730,5 +5754,7 @@ exports._testHelpers = {
     invocarEnvioDocumentoWhatsappInterno,
     invocarEnvioReporteEmailInterno,
     prepararContextoEnvioReporteSaldo,
-    despacharItemLoteSaldo
+    despacharItemLoteSaldo,
+    formatearFechaArchivoArgentina,
+    dibujarReciboPDF
 };

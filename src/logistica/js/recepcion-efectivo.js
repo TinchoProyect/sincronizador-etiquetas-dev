@@ -704,7 +704,23 @@ async function abrirModalAuditoria(codigoSobre) {
                 const boxImputacion = document.getElementById('swal-desglose-imputacion-cc');
                 if (boxImputacion && salvavidasSimCliente) {
                     const prevSelect = document.getElementById('swal-modo-facturacion-interes');
-                    const modoElegidoPrevio = prevSelect ? prevSelect.value : 'APROBACION_INTERNA';
+                    let polFinSobre = salvavidasSimCliente.politica_imputacion_default || null;
+                    if (!polFinSobre) {
+                        const sModo = String(salvavidasSimCliente.reglas_aplicadas?.salvavidas_modo || 'HEREDAR_LISTA').trim().toUpperCase();
+                        const sActivo = (sModo === 'ACTIVO' || sModo === 'HABILITADO');
+                        const sFin = Number(salvavidasSimCliente.financiacion_total_con_iva || 0);
+                        if (!sActivo || sFin <= 0.005) {
+                            polFinSobre = { debe_cobrar_financiacion: false, destino_fiscal: null, modo_efectivo: 'BONIFICAR' };
+                        } else {
+                            const sCapas = Array.isArray(salvavidasSimCliente.capas_simuladas) ? salvavidasSimCliente.capas_simuladas : [];
+                            const sFlags = sCapas.map(c => c.es_fiscal_arca === true || /\b(CAE:|Factura\s+[ABC]\s+0032|0032-\d)/i.test(String(c.descripcion || '')));
+                            const sDest = sFlags.some(Boolean) ? 'ARCA' : 'INTERNA';
+                            polFinSobre = { debe_cobrar_financiacion: true, destino_fiscal: sDest, modo_efectivo: sDest === 'ARCA' ? 'APROBACION_ARCA' : 'APROBACION_INTERNA' };
+                        }
+                    }
+                    window.__lastPoliticaSobreDefault = polFinSobre;
+                    const defaultModoSobre = polFinSobre?.modo_efectivo || 'BONIFICAR';
+                    const modoElegidoPrevio = prevSelect ? prevSelect.value : defaultModoSobre;
 
                     const montoSim = (inputMontoAuditado ? parseFloat(inputMontoAuditado.value) : sumaContada) || 0;
                     const reglas = salvavidasSimCliente.reglas_aplicadas || {};
@@ -799,6 +815,10 @@ async function abrirModalAuditoria(codigoSobre) {
                                     </div>
                                 </div>
                                 <div style="background: #f5f3ff; border: 1px solid #ddd6fe; border-radius: 6px; padding: 8px 10px;">
+                                    ${polFinSobre?.debe_cobrar_financiacion ? `
+                                    <div style="margin-bottom: 6px; padding: 4px 8px; background: #e0f2fe; border: 1px solid #38bdf8; border-radius: 5px; font-size: 0.74rem; font-weight: 800; color: #0369a1;">
+                                        ⚡ Salvavidas ACTIVO: se cobrará financiación (${polFinSobre.destino_fiscal === 'ARCA' ? 'ARCA Pto. Vta. 32' : 'Interna Pto. Vta. 90'})
+                                    </div>` : ''}
                                     <label style="display: block; font-size: 0.77rem; font-weight: 800; color: #4c1d95; margin-bottom: 5px;">
                                         🧾 ¿Cómo aplicar / facturar el Interés de Financiación (${formatCurrency(totalInteresCancelado)})?
                                     </label>
@@ -918,7 +938,8 @@ async function abrirModalAuditoria(codigoSobre) {
             });
 
             const selectModoInteres = document.getElementById('swal-modo-facturacion-interes');
-            const modo_facturacion_interes = selectModoInteres ? selectModoInteres.value : 'APROBACION_INTERNA';
+            const defaultSobre = window.__lastPoliticaSobreDefault?.modo_efectivo || 'BONIFICAR';
+            const modo_facturacion_interes = selectModoInteres ? selectModoInteres.value : defaultSobre;
             desglose_auditado.__modo_facturacion_interes = modo_facturacion_interes;
 
             return {

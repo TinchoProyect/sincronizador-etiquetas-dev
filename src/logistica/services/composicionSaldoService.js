@@ -12,6 +12,137 @@
 const { pool } = require('../config/database');
 
 /**
+ * Clasifica de forma determinista si un comprobante de deuda pertenece al circuito
+ * fiscal ARCA (pto_vta 32 / CAE / requiere_afip) o al circuito interno X0090.
+ *
+ * @param {Object|null} facturaRow - Fila de public.factura_facturas si existe
+ * @param {string} [descripcion=''] - Descripción del movimiento como fallback
+ * @returns {{ es_fiscal_arca: boolean|null, pto_vta: number|null, tipo_cbte: number|null, tiene_cae: boolean }}
+ */
+function clasificarOrigenFiscalCapa(facturaRow, descripcion = '') {
+  if (facturaRow) {
+    const ptoVta = facturaRow.pto_vta !== null && facturaRow.pto_vta !== undefined
+      ? parseInt(facturaRow.pto_vta, 10)
+      : null;
+    const tipoCbte = facturaRow.tipo_cbte !== null && facturaRow.tipo_cbte !== undefined
+      ? parseInt(facturaRow.tipo_cbte, 10)
+      : null;
+    const serieInt = String(facturaRow.serie_interna || '').trim().toUpperCase();
+    const tieneCae = Boolean(facturaRow.cae && String(facturaRow.cae).trim());
+
+    if (ptoVta === 90 || serieInt === 'X' || facturaRow.requiere_afip === false) {
+      return {
+        es_fiscal_arca: false,
+        pto_vta: Number.isFinite(ptoVta) ? ptoVta : null,
+        tipo_cbte: Number.isFinite(tipoCbte) ? tipoCbte : null,
+        tiene_cae: tieneCae
+      };
+    }
+
+    if (
+      tieneCae ||
+      facturaRow.requiere_afip === true ||
+      (Number.isFinite(ptoVta) && ptoVta !== 90 && [1, 2, 3, 6, 7, 8, 11, 12, 13].includes(tipoCbte))
+    ) {
+      return {
+        es_fiscal_arca: true,
+        pto_vta: Number.isFinite(ptoVta) ? ptoVta : null,
+        tipo_cbte: Number.isFinite(tipoCbte) ? tipoCbte : null,
+        tiene_cae: tieneCae
+      };
+    }
+
+    return {
+      es_fiscal_arca: null,
+      pto_vta: Number.isFinite(ptoVta) ? ptoVta : null,
+      tipo_cbte: Number.isFinite(tipoCbte) ? tipoCbte : null,
+      tiene_cae: tieneCae
+    };
+  }
+
+  const desc = String(descripcion || '');
+  if (/\b(CAE:|Factura\s+[ABC]\s+0032|0032-\d)/i.test(desc)) {
+    return { es_fiscal_arca: true, pto_vta: 32, tipo_cbte: null, tiene_cae: true };
+  }
+  if (/\b(X0090|Fac\s+X|Rem\s+X|Interna)/i.test(desc)) {
+    return { es_fiscal_arca: false, pto_vta: 90, tipo_cbte: null, tiene_cae: false };
+  }
+  return { es_fiscal_arca: null, pto_vta: null, tipo_cbte: null, tiene_cae: false };
+}
+
+/**
+ * Determina el modo de imputación por defecto al registrar un cobro según
+ * `salvavidas_modo`, financiación exigible y origen fiscal de las capas abiertas.
+ *
+ * @param {Object} params
+ * @returns {Object} Política determinista por canal (banco, cc, efectivo)
+ */
+function resolverModoFinanciacionDefault({
+  salvavidasModo = 'HEREDAR_LISTA',
+  financiacionConIva = 0,
+  capasAbiertas = [],
+  preferenciaFacturacion = 'PREGUNTAR'
+} = {}) {
+  const modoNorm = String(salvavidasModo || 'HEREDAR_LISTA').trim().toUpperCase();
+  const esActivo = (modoNorm === 'ACTIVO' || modoNorm === 'HABILITADO');
+  const finNum = Number(financiacionConIva || 0);
+
+  if (!esActivo || finNum <= 0.005) {
+    return {
+      salvavidas_modo: modoNorm,
+      debe_cobrar_financiacion: false,
+      destino_fiscal: null,
+      modo_banco: 'BONIFICAR',
+      modo_cc: 'BONIFICAR',
+      modo_efectivo: 'BONIFICAR',
+      motivo: !esActivo ? 'SALVAVIDAS_NO_ACTIVO' : 'SIN_FINANCIACION_EXIGIBLE',
+      tiene_capas_arca: false,
+      todas_capas_internas: false
+    };
+  }
+
+  const capasConSaldo = (Array.isArray(capasAbiertas) ? capasAbiertas : [])
+    .filter(c => Number(c?.monto_pendiente ?? c?.capital_pendiente ?? 0) > 0.005);
+
+  const flags = capasConSaldo.map(c => {
+    if (c.es_fiscal_arca === true || c.es_fiscal_arca === false) return c.es_fiscal_arca;
+    const desc = String(c.descripcion || c.comprobante_descripcion || '');
+    if (/\b(CAE:|Factura\s+[ABC]\s+0032|0032-\d)/i.test(desc)) return true;
+    if (/\b(X0090|Fac\s+X|Rem\s+X|Interna)/i.test(desc)) return false;
+    return null;
+  });
+
+  const tieneCapasArca = flags.some(v => v === true);
+  const todasCapasInternas = flags.length > 0 && flags.every(v => v === false);
+  const prefNorm = String(preferenciaFacturacion || 'PREGUNTAR').trim().toUpperCase();
+
+  let destinoFiscal = 'INTERNA';
+  let motivo = 'PREFERENCIA_CLIENTE_O_INTERNA';
+  if (tieneCapasArca) {
+    destinoFiscal = 'ARCA';
+    motivo = 'DEUDA_CON_COMPROBANTES_ARCA';
+  } else if (todasCapasInternas) {
+    destinoFiscal = 'INTERNA';
+    motivo = 'DEUDA_100_INTERNA';
+  } else if (prefNorm === 'ARCA') {
+    destinoFiscal = 'ARCA';
+    motivo = 'PREFERENCIA_FACTURACION_ARCA';
+  }
+
+  return {
+    salvavidas_modo: modoNorm,
+    debe_cobrar_financiacion: true,
+    destino_fiscal: destinoFiscal,
+    modo_banco: destinoFiscal === 'ARCA' ? 'DESGLOSAR_ARCA' : 'DESGLOSAR_INTERNA',
+    modo_cc: destinoFiscal === 'ARCA' ? 'ARCA' : 'INTERNA',
+    modo_efectivo: destinoFiscal === 'ARCA' ? 'APROBACION_ARCA' : 'APROBACION_INTERNA',
+    motivo,
+    tiene_capas_arca: tieneCapasArca,
+    todas_capas_internas: todasCapasInternas
+  };
+}
+
+/**
  * Resuelve el "Punto Cero" (marca de tiempo inicial real) para un movimiento de débito.
  * Jerarquía determinista:
  *  1. Confirmación de entrega por chofer / QR (entregas_eventos.fecha_entrega)
@@ -27,12 +158,14 @@ const { pool } = require('../config/database');
 async function resolverPuntoCero(m, db = pool) {
   // Ajustes de apertura o movimientos sin comprobante formal
   if (!m.comprobante_id && !m.presupuesto_id) {
+    const origenFiscal = clasificarOrigenFiscalCapa(null, m.descripcion);
     return {
       punto_cero: new Date(m.fecha_movimiento),
       tipo_punto_cero: m.es_apertura ? 'APERTURA' : 'FECHA_MOVIMIENTO',
       canal_logistico: 'Administrativo',
       icono: '🔑',
-      detalles: m.es_apertura ? 'Saldo Inicial de Cuenta' : 'Ajuste Interno'
+      detalles: m.es_apertura ? 'Saldo Inicial de Cuenta' : 'Ajuste Interno',
+      ...origenFiscal
     };
   }
 
@@ -40,13 +173,15 @@ async function resolverPuntoCero(m, db = pool) {
   let f = null;
   if (m.comprobante_id) {
     const fRes = await db.query(
-      `SELECT id, pto_vta, cbte_nro, tipo_cbte, fecha_emision, emitida_en, presupuesto_id, factura_asociada_id 
+      `SELECT id, pto_vta, cbte_nro, tipo_cbte, fecha_emision, emitida_en, presupuesto_id, factura_asociada_id,
+              cae, estado, requiere_afip, serie_interna
        FROM public.factura_facturas 
        WHERE id = $1`,
       [m.comprobante_id]
     );
     if (fRes.rows.length > 0) f = fRes.rows[0];
   }
+  const origenFiscal = clasificarOrigenFiscalCapa(f, m.descripcion);
 
   const presupuestoId = m.presupuesto_id || (f ? f.presupuesto_id : null);
   let p = null;
@@ -99,7 +234,8 @@ async function resolverPuntoCero(m, db = pool) {
       tipo_punto_cero: 'REPARTO_CONFIRMADO',
       canal_logistico: 'Reparto a Domicilio',
       icono: '🚚',
-      detalles: `Entregado en destino (${receptor})`
+      detalles: `Entregado en destino (${receptor})`,
+      ...origenFiscal
     };
   }
 
@@ -110,7 +246,8 @@ async function resolverPuntoCero(m, db = pool) {
       tipo_punto_cero: esDeposito ? 'RETIRO_DEPOSITO' : 'REPARTO_REAL',
       canal_logistico: esDeposito ? 'Retiro por Depósito' : 'Reparto Logístico',
       icono: esDeposito ? '🏬' : '🚚',
-      detalles: esDeposito ? 'Retirado por Depósito Central' : `Entregado (${p.punto_entrega || 'S/D'})`
+      detalles: esDeposito ? 'Retirado por Depósito Central' : `Entregado (${p.punto_entrega || 'S/D'})`,
+      ...origenFiscal
     };
   }
 
@@ -120,7 +257,8 @@ async function resolverPuntoCero(m, db = pool) {
       tipo_punto_cero: 'RETIRO_DEPOSITO',
       canal_logistico: 'Retiro por Depósito',
       icono: '🏬',
-      detalles: 'Retirado por Depósito Central'
+      detalles: 'Retirado por Depósito Central',
+      ...origenFiscal
     };
   }
 
@@ -130,7 +268,8 @@ async function resolverPuntoCero(m, db = pool) {
       tipo_punto_cero: 'EMISION_ELECTRONICA',
       canal_logistico: 'Facturación ARCA',
       icono: '🧾',
-      detalles: 'Autorización electrónica de comprobante'
+      detalles: 'Autorización electrónica de comprobante',
+      ...origenFiscal
     };
   }
 
@@ -139,7 +278,8 @@ async function resolverPuntoCero(m, db = pool) {
     tipo_punto_cero: 'FECHA_COMPROBANTE',
     canal_logistico: 'Comprobante Administrativo',
     icono: '📅',
-    detalles: 'Fecha administrativa del comprobante'
+    detalles: 'Fecha administrativa del comprobante',
+    ...origenFiscal
   };
 }
 
@@ -172,7 +312,7 @@ async function obtenerReglasFinanciacionFIFO(codigoBunkerCliente, db = pool) {
     }
 
     const resCli = await db.query(
-      `SELECT c.salvavidas_modo, c.salvavidas_tasa_tem, c.salvavidas_dias_estandar,
+      `SELECT c.salvavidas_modo, c.preferencia_facturacion, c.salvavidas_tasa_tem, c.salvavidas_dias_estandar,
               c.salvavidas_dias_cortesia, c.salvavidas_dias_gracia,
               COALESCE(c.salvavidas_cupo_cortesias_anual, $2) as cupo_cortesias_anual,
               lp.salvavidas_habilitado as lista_salvavidas_habilitado,
@@ -189,9 +329,13 @@ async function obtenerReglasFinanciacionFIFO(codigoBunkerCliente, db = pool) {
 
     if (resCli.rows.length > 0) {
       const c = resCli.rows[0];
+      const salvavidasModo = c.salvavidas_modo || 'HEREDAR_LISTA';
+      const preferenciaFacturacion = c.preferencia_facturacion || 'PREGUNTAR';
       if (c.salvavidas_modo === 'EXCLUIDO' || (c.salvavidas_modo === 'HEREDAR_LISTA' && c.lista_salvavidas_habilitado === false)) {
         return {
           habilitado: false,
+          salvavidas_modo: salvavidasModo,
+          preferencia_facturacion: preferenciaFacturacion,
           dias_ventana_estandar: cfg.dias_ventana_estandar,
           dias_gracia_natural: cfg.dias_gracia_natural,
           dias_tope_sin_comodin: cfg.dias_ventana_estandar + cfg.dias_gracia_natural,
@@ -223,6 +367,8 @@ async function obtenerReglasFinanciacionFIFO(codigoBunkerCliente, db = pool) {
 
       return {
         habilitado: true,
+        salvavidas_modo: salvavidasModo,
+        preferencia_facturacion: preferenciaFacturacion,
         dias_ventana_estandar: vEst,
         dias_gracia_natural: vGracia,
         dias_tope_sin_comodin: vEst + vGracia,
@@ -238,6 +384,8 @@ async function obtenerReglasFinanciacionFIFO(codigoBunkerCliente, db = pool) {
   }
   return {
     habilitado: true,
+    salvavidas_modo: 'HEREDAR_LISTA',
+    preferencia_facturacion: 'PREGUNTAR',
     dias_ventana_estandar: cfg.dias_ventana_estandar,
     dias_gracia_natural: cfg.dias_gracia_natural,
     dias_tope_sin_comodin: cfg.dias_ventana_estandar + cfg.dias_gracia_natural,
@@ -406,6 +554,10 @@ async function calcularComposicionSaldo(cuentaId, db = pool) {
         canal_logistico: puntoCeroInfo.canal_logistico,
         icono: puntoCeroInfo.icono,
         detalles_punto_cero: puntoCeroInfo.detalles,
+        es_fiscal_arca: puntoCeroInfo.es_fiscal_arca ?? null,
+        pto_vta: puntoCeroInfo.pto_vta ?? null,
+        tipo_cbte: puntoCeroInfo.tipo_cbte ?? null,
+        tiene_cae: Boolean(puntoCeroInfo.tiene_cae),
         comprobante_id: m.comprobante_id,
         fecha_cancelacion: fechaCancelacion
       });
@@ -861,6 +1013,10 @@ async function calcularComposicionSaldo(cuentaId, db = pool) {
         canal_logistico: d.canal_logistico,
         icono: d.icono,
         detalles_punto_cero: d.detalles_punto_cero,
+        es_fiscal_arca: d.es_fiscal_arca ?? null,
+        pto_vta: d.pto_vta ?? null,
+        tipo_cbte: d.tipo_cbte ?? null,
+        tiene_cae: Boolean(d.tiene_cae),
         antiguedad_dias: dias,
         antiguedad_horas: horas,
         antiguedad_texto: antiguedadTexto,
@@ -894,6 +1050,14 @@ async function calcularComposicionSaldo(cuentaId, db = pool) {
       cuenta_id: cc.id,
       codigo: cc.codigo_bunker_cliente,
       cliente: cc.cliente_nombre,
+      salvavidas_modo: reglasFin.salvavidas_modo || 'HEREDAR_LISTA',
+      preferencia_facturacion: reglasFin.preferencia_facturacion || 'PREGUNTAR',
+      politica_imputacion_default: resolverModoFinanciacionDefault({
+        salvavidasModo: reglasFin.salvavidas_modo,
+        financiacionConIva: 0,
+        capasAbiertas: [],
+        preferenciaFacturacion: reglasFin.preferencia_facturacion
+      }),
       saldo_actual: saldoFinal,
       saldo_contable_tabla: saldoContableTabla,
       financiacion_cobrada_pendiente_facturar: financiacionCobradaPendienteFacturar,
@@ -963,10 +1127,29 @@ async function calcularComposicionSaldo(cuentaId, db = pool) {
     }
   }
 
+  let finActivaProyectadaConIva = 0;
+  for (const cp of capasPendientes) {
+    const esFact = ['FACTURA', 'FACTURA_A', 'FACTURA_B', 'FACTURA_C', 'PENDIENTE_FACTURACION'].includes(cp.tipo_comprobante);
+    const sup = reglasFin.habilitado && esFact && (cp.antiguedad_dias > diasTopeComodin || (cp.antiguedad_dias > diasTopeSinComodin && (reglasFin.cupo_cortesias_anual - (comodinesUsadosPorAnio[new Date().getFullYear()] || 0)) <= 0));
+    if (sup) {
+      const iNeto = Math.round(cp.monto_pendiente * reglasFin.tasa_diaria * Math.max(1, cp.antiguedad_dias) * 100) / 100;
+      const iIva = Math.round(iNeto * 0.21 * 100) / 100;
+      finActivaProyectadaConIva = Math.round((finActivaProyectadaConIva + iNeto + iIva) * 100) / 100;
+    }
+  }
+
   return {
     cuenta_id: cc.id,
     codigo: cc.codigo_bunker_cliente,
     cliente: cc.cliente_nombre,
+    salvavidas_modo: reglasFin.salvavidas_modo || 'HEREDAR_LISTA',
+    preferencia_facturacion: reglasFin.preferencia_facturacion || 'PREGUNTAR',
+    politica_imputacion_default: resolverModoFinanciacionDefault({
+      salvavidasModo: reglasFin.salvavidas_modo,
+      financiacionConIva: finActivaProyectadaConIva,
+      capasAbiertas: capasPendientes,
+      preferenciaFacturacion: reglasFin.preferencia_facturacion
+    }),
     saldo_actual: saldoFinal,
     saldo_contable_tabla: saldoContableTabla,
     suma_capas_pendientes: sumaPendiente,
@@ -1126,11 +1309,20 @@ async function simularImputacionPago(cuentaId, montoPago, db = pool) {
 
   const saldoCapitalActual = Math.round((parseFloat(comp.saldo_actual) || 0) * 100) / 100;
   const montoNum = Math.round((parseFloat(montoPago) || 0) * 100) / 100;
+  const politicaImputacionDefault = resolverModoFinanciacionDefault({
+    salvavidasModo: reglasFin.salvavidas_modo,
+    financiacionConIva: financiacionActivaTotalConIva,
+    capasAbiertas: comp.capas || [],
+    preferenciaFacturacion: reglasFin.preferencia_facturacion
+  });
 
   return {
     cuenta_id: comp.cuenta_id,
     codigo_cliente: comp.codigo,
     cliente: comp.cliente,
+    salvavidas_modo: reglasFin.salvavidas_modo || 'HEREDAR_LISTA',
+    preferencia_facturacion: reglasFin.preferencia_facturacion || 'PREGUNTAR',
+    politica_imputacion_default: politicaImputacionDefault,
     saldo_capital_actual: saldoCapitalActual,
     financiacion_activa_neta: financiacionActivaTotalNeta,
     financiacion_activa_iva: financiacionActivaTotalIva,
@@ -1151,5 +1343,7 @@ async function simularImputacionPago(cuentaId, montoPago, db = pool) {
 module.exports = {
   calcularComposicionSaldo,
   simularImputacionPago,
-  resolverPuntoCero
+  resolverPuntoCero,
+  clasificarOrigenFiscalCapa,
+  resolverModoFinanciacionDefault
 };

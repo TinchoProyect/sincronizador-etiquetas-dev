@@ -980,6 +980,72 @@ async function consultarSimulacionFinanciacionBancaria(codigoBunker, cuentaIdHin
 }
 
 /**
+ * Resuelve de forma determinista la opción preseleccionada de financiación en modales bancarios:
+ * - Si `salvavidas_modo === 'ACTIVO'` y hay financiación exigible > 0: prohibido `BONIFICAR` por defecto;
+ *   elige `DESGLOSAR_ARCA` si hay comprobantes fiscales ARCA (o preferencia ARCA), si no `DESGLOSAR_INTERNA`.
+ * - En cualquier otro modo (`HEREDAR_LISTA`, `SOMBRA`, `EXCLUIDO`), mantiene `BONIFICAR`.
+ */
+function resolverPoliticaFinanciacionModalBanco(infoFin, clientObj, finActivaConIva) {
+    const polBackend = infoFin?.sim?.politica_imputacion_default
+        || infoFin?.comp?.politica_imputacion_default
+        || infoFin?.salv?.politica_imputacion_default
+        || null;
+    if (polBackend && polBackend.modo_banco) {
+        return polBackend;
+    }
+
+    const salvModo = String(
+        infoFin?.salv?.reglas_aplicadas?.salvavidas_modo
+        || infoFin?.comp?.salvavidas_modo
+        || clientObj?.salvavidas_modo
+        || 'HEREDAR_LISTA'
+    ).trim().toUpperCase();
+    const esActivo = (salvModo === 'ACTIVO' || salvModo === 'HABILITADO');
+    const finNum = Number(finActivaConIva || 0);
+
+    if (!esActivo || finNum <= 0.005) {
+        return {
+            salvavidas_modo: salvModo,
+            debe_cobrar_financiacion: false,
+            destino_fiscal: null,
+            modo_banco: 'BONIFICAR',
+            motivo: !esActivo ? 'SALVAVIDAS_NO_ACTIVO' : 'SIN_FINANCIACION_EXIGIBLE'
+        };
+    }
+
+    const capas = Array.isArray(infoFin?.comp?.capas)
+        ? infoFin.comp.capas
+        : (Array.isArray(infoFin?.salv?.capas_simuladas) ? infoFin.salv.capas_simuladas : []);
+    const flags = capas.map(c => {
+        if (c.es_fiscal_arca === true || c.es_fiscal_arca === false) return c.es_fiscal_arca;
+        const desc = String(c.descripcion || c.comprobante_descripcion || '');
+        if (/\b(CAE:|Factura\s+[ABC]\s+0032|0032-\d)/i.test(desc)) return true;
+        if (/\b(X0090|Fac\s+X|Rem\s+X|Interna)/i.test(desc)) return false;
+        return null;
+    });
+    const tieneArca = flags.some(v => v === true);
+    const todasInternas = flags.length > 0 && flags.every(v => v === false);
+    const pref = String(
+        infoFin?.comp?.preferencia_facturacion
+        || clientObj?.preferencia_facturacion
+        || 'PREGUNTAR'
+    ).trim().toUpperCase();
+
+    let destino = 'INTERNA';
+    if (tieneArca) destino = 'ARCA';
+    else if (todasInternas) destino = 'INTERNA';
+    else if (pref === 'ARCA') destino = 'ARCA';
+
+    return {
+        salvavidas_modo: salvModo,
+        debe_cobrar_financiacion: true,
+        destino_fiscal: destino,
+        modo_banco: destino === 'ARCA' ? 'DESGLOSAR_ARCA' : 'DESGLOSAR_INTERNA',
+        motivo: tieneArca ? 'DEUDA_CON_COMPROBANTES_ARCA' : (todasInternas ? 'DEUDA_100_INTERNA' : 'PREFERENCIA_CLIENTE_O_INTERNA')
+    };
+}
+
+/**
  * Muestra el diálogo modal para confirmar la vinculación sugerida.
  * Si el cliente posee un CUIT compartido con otros perfiles, le permite al usuario
  * seleccionar manualmente a cuál de las cuentas corrientes asociar el movimiento.
@@ -1158,6 +1224,8 @@ async function vincularClienteConfirmado(movimientoId, clienteId, razonSocial) {
             : '';
 
         // Bloque interactivo cuando el cliente tiene Servicio de Financiación activo (> 14 días)
+        const polFinModal1 = resolverPoliticaFinanciacionModalBanco(infoFin, clientObj, finActivaConIva);
+        const defaultModoFinModal1 = polFinModal1.modo_banco || 'BONIFICAR';
         let bloqueFinanciacionHtml = '';
         if (!esDebito && finActivaConIva > 0 && sim) {
             const capSplit = currencyFormatter.format(sim.capital_cancelado_total || 0);
@@ -1165,6 +1233,12 @@ async function vincularClienteConfirmado(movimientoId, clienteId, razonSocial) {
             const remSplit = currencyFormatter.format(Math.max(0, saldo - (sim.capital_cancelado_total || 0)));
             const urlPreviewPol = infoFin?.ccId
                 ? `${LOGISTICA_API_BASE}/api/logistica/bunker/cuentas-corrientes/${infoFin.ccId}/reporte-pdf?tipo_doc=politicas_financiacion&inline=1`
+                : '';
+            const esCobroOblig = Boolean(polFinModal1.debe_cobrar_financiacion);
+            const badgePoliticaHtml = esCobroOblig
+                ? `<div style="margin-bottom: 8px; padding: 5px 9px; background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.55); border-radius: 6px; font-size: 11px; font-weight: 800; color: #38bdf8;">
+                        ⚡ Salvavidas ACTIVO: se cobrará financiación (${polFinModal1.destino_fiscal === 'ARCA' ? 'ARCA Pto. Vta. 32' : 'Interna Pto. Vta. 90'})
+                   </div>`
                 : '';
 
             bloqueFinanciacionHtml = `
@@ -1175,27 +1249,28 @@ async function vincularClienteConfirmado(movimientoId, clienteId, razonSocial) {
                         </div>
                         ${urlPreviewPol ? `<a href="${urlPreviewPol}" target="_blank" style="font-size: 10.5px; background: #1e293b; color: #38bdf8; border: 1px solid #0284c7; padding: 3px 8px; border-radius: 5px; text-decoration: none; font-weight: 700;">👁️ Ver PDF Políticas</a>` : ''}
                     </div>
+                    ${badgePoliticaHtml}
                     <div style="font-size: 11px; color: #e2e8f0; margin-bottom: 8px; line-height: 1.35;">
                         Capital comprobante: <strong>${saldoFmt}</strong> + Financiación (${currencyFormatter.format(finActivaNeta)} neto + ${currencyFormatter.format(finActivaIva)} IVA): <strong>${currencyFormatter.format(finActivaConIva)}</strong> = Total exigible: <strong style="color:#fbbf24;">${saldoTotalConFinFmt}</strong>.
                         ${finHistBonif > 0 ? `<br><span style="color:#94a3b8;">📊 Historial previo >14d absorbido por LAMDA: <strong>${currencyFormatter.format(finHistBonif)}</strong> (Total acumulado: <strong>${currencyFormatter.format(finHistBonif + finActivaConIva)}</strong>).</span>` : ''}
                     </div>
                     <div style="font-size: 11px; font-weight: 700; color: #cbd5e1; margin-bottom: 6px;">¿Cómo desea imputar esta transferencia de ${currencyFormatter.format(montoMov)}?</div>
-                    <label style="display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; background: rgba(34, 197, 94, 0.15); border: 1px solid rgba(34, 197, 94, 0.4); border-radius: 6px; cursor: pointer; margin-bottom: 6px;">
-                        <input type="radio" name="swal-modo-fin-banco" value="BONIFICAR" checked style="margin-top: 3px; accent-color: #22c55e;">
+                    <label style="display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; background: ${defaultModoFinModal1 === 'BONIFICAR' ? 'rgba(34, 197, 94, 0.15)' : 'rgba(15, 23, 42, 0.75)'}; border: 1px solid ${defaultModoFinModal1 === 'BONIFICAR' ? 'rgba(34, 197, 94, 0.4)' : '#475569'}; border-radius: 6px; cursor: pointer; margin-bottom: 6px;">
+                        <input type="radio" name="swal-modo-fin-banco" value="BONIFICAR" ${defaultModoFinModal1 === 'BONIFICAR' ? 'checked' : ''} style="margin-top: 3px; accent-color: #22c55e;">
                         <div style="font-size: 11.2px; color: #f8fafc; line-height: 1.3;">
                             <strong style="color: #4ade80;">🎁 Bonificar 100% la Financiación (${currencyFormatter.format(finActivaConIva)}) en este pago → Dejar Cuenta en ${saldoEstLabel}</strong><br>
-                            <span style="color: #cbd5e1; font-size: 10.5px;">Imputa el 100% al capital y en el próximo paso adjunta el PDF de Políticas y Beneficio de Financiación con el caso práctico de su cuenta para las próximas órdenes.</span>
+                            <span style="color: #cbd5e1; font-size: 10.5px;">${esCobroOblig ? 'Elección manual excepcional: ' : ''}Imputa el 100% al capital y en el próximo paso adjunta el PDF de Políticas y Beneficio de Financiación con el caso práctico de su cuenta para las próximas órdenes.</span>
                         </div>
                     </label>
-                    <label style="display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; background: rgba(15, 23, 42, 0.75); border: 1px solid #475569; border-radius: 6px; cursor: pointer; margin-bottom: 4px;">
-                        <input type="radio" name="swal-modo-fin-banco" value="DESGLOSAR_INTERNA" style="margin-top: 3px; accent-color: #f59e0b;">
+                    <label style="display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; background: ${defaultModoFinModal1 === 'DESGLOSAR_INTERNA' ? 'rgba(245, 158, 11, 0.2)' : 'rgba(15, 23, 42, 0.75)'}; border: ${defaultModoFinModal1 === 'DESGLOSAR_INTERNA' ? '2px solid #f59e0b' : '1px solid #475569'}; border-radius: 6px; cursor: pointer; margin-bottom: 4px;">
+                        <input type="radio" name="swal-modo-fin-banco" value="DESGLOSAR_INTERNA" ${defaultModoFinModal1 === 'DESGLOSAR_INTERNA' ? 'checked' : ''} style="margin-top: 3px; accent-color: #f59e0b;">
                         <div style="font-size: 11.2px; color: #f8fafc; line-height: 1.3;">
                             <strong style="color: #fbbf24;">📋 Cobrar Financiación y Enviar a Aprobación Interna (Pto. Vta. 0090 — Sin ARCA)</strong><br>
                             <span style="color: #cbd5e1; font-size: 10.5px;">Cancela ${capSplit} de capital + ${intSplit} de interés (queda saldo de capital pendiente de ${remSplit}).</span>
                         </div>
                     </label>
-                    <label style="display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; background: rgba(15, 23, 42, 0.75); border: 1px solid #475569; border-radius: 6px; cursor: pointer;">
-                        <input type="radio" name="swal-modo-fin-banco" value="DESGLOSAR_ARCA" style="margin-top: 3px; accent-color: #38bdf8;">
+                    <label style="display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; background: ${defaultModoFinModal1 === 'DESGLOSAR_ARCA' ? 'rgba(56, 189, 248, 0.2)' : 'rgba(15, 23, 42, 0.75)'}; border: ${defaultModoFinModal1 === 'DESGLOSAR_ARCA' ? '2px solid #38bdf8' : '1px solid #475569'}; border-radius: 6px; cursor: pointer;">
+                        <input type="radio" name="swal-modo-fin-banco" value="DESGLOSAR_ARCA" ${defaultModoFinModal1 === 'DESGLOSAR_ARCA' ? 'checked' : ''} style="margin-top: 3px; accent-color: #38bdf8;">
                         <div style="font-size: 11.2px; color: #f8fafc; line-height: 1.3;">
                             <strong style="color: #38bdf8;">🏛️ Cobrar Financiación y Emitir Factura Oficial ARCA / AFIP (Pto. Vta. 0032 con CAE)</strong><br>
                             <span style="color: #cbd5e1; font-size: 10.5px;">Cancela ${capSplit} de capital + ${intSplit} de interés emitiendo Factura Electrónica ARCA.</span>
@@ -1297,7 +1372,7 @@ async function vincularClienteConfirmado(movimientoId, clienteId, razonSocial) {
             preConfirm: () => {
                 const chk = document.getElementById('swal-chk-ajuste-auto');
                 const radioFin = document.querySelector('input[name="swal-modo-fin-banco"]:checked');
-                const modoFin = radioFin ? radioFin.value : 'BONIFICAR';
+                const modoFin = radioFin ? radioFin.value : defaultModoFinModal1;
                 return {
                     aplicarAjuste: chk ? chk.checked : false,
                     montoAjuste: diferenciaAbs,
@@ -1527,6 +1602,14 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
                             const interesPorEstePago = Number(simFin?.financiacion_con_iva_cancelada || finActivaConIva);
                             const capitalConInteres = Number(simFin?.capital_cancelado_total || Math.max(0, montoP - interesPorEstePago));
                             const saldoRestanteSiCobraFin = Math.max(0, saldo - capitalConInteres);
+                            const polFinU = resolverPoliticaFinanciacionModalBanco(infoFin, client, finActivaConIva);
+                            const defaultModoU = polFinU.modo_banco || 'BONIFICAR';
+                            const esCobroObligU = Boolean(polFinU.debe_cobrar_financiacion);
+                            const badgePolU = esCobroObligU
+                                ? `<div style="margin-bottom: 6px; padding: 4px 8px; background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.55); border-radius: 5px; font-size: 10.8px; font-weight: 800; color: #38bdf8;">
+                                        ⚡ Salvavidas ACTIVO: se cobrará financiación (${polFinU.destino_fiscal === 'ARCA' ? 'ARCA Pto. Vta. 32' : 'Interna Pto. Vta. 90'})
+                                   </div>`
+                                : '';
                             currentSlot.innerHTML = `
                                 <div style="margin-top: 10px; padding: 12px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.45); border-radius: 8px; text-align: left;">
                                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
@@ -1538,28 +1621,29 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
                                            👁️ Ver PDF Políticas
                                         </a>
                                     </div>
+                                    ${badgePolU}
                                     <div style="font-size: 11px; color: #e2e8f0; margin-bottom: 8px;">
                                         Financiación devengada s/saldo actual (c/IVA): <strong style="color:#fbbf24;">${currencyFormatter.format(finActivaConIva)}</strong>
                                         ${finHistBonif > 0 ? ` · Histórica bonificada: <strong style="color:#cbd5e1;">${currencyFormatter.format(finHistBonif)}</strong>` : ''}
                                     </div>
                                     ${finActivaConIva > 0 ? `
                                     <div style="display: flex; flex-direction: column; gap: 6px;">
-                                        <label style="display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.45); border-radius: 6px; cursor: pointer; margin: 0;">
-                                            <input type="radio" name="swal-modo-fin-banco-univ" value="BONIFICAR" checked style="margin-top: 2px; accent-color: #10b981;">
+                                        <label style="display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; background: ${defaultModoU === 'BONIFICAR' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(30, 41, 59, 0.85)'}; border: 1px solid ${defaultModoU === 'BONIFICAR' ? 'rgba(16, 185, 129, 0.45)' : '#475569'}; border-radius: 6px; cursor: pointer; margin: 0;">
+                                            <input type="radio" name="swal-modo-fin-banco-univ" value="BONIFICAR" ${defaultModoU === 'BONIFICAR' ? 'checked' : ''} style="margin-top: 2px; accent-color: #10b981;">
                                             <div style="font-size: 11px; color: #ecfdf5;">
                                                 <strong style="color: #34d399;">🎁 Bonificar 100% la financiación hoy (${currencyFormatter.format(finActivaConIva)}) e imputar todo a Capital</strong><br>
-                                                <span style="color: #a7f3d0;">Cuenta en ${saldoEst <= 0.01 ? '$0,00' : currencyFormatter.format(saldoEst)} y adjunta PDF de Políticas de Financiación.</span>
+                                                <span style="color: #a7f3d0;">${esCobroObligU ? 'Elección manual excepcional: ' : ''}Cuenta en ${saldoEst <= 0.01 ? '$0,00' : currencyFormatter.format(saldoEst)} y adjunta PDF de Políticas de Financiación.</span>
                                             </div>
                                         </label>
-                                        <label style="display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; background: rgba(30, 41, 59, 0.85); border: 1px solid #475569; border-radius: 6px; cursor: pointer; margin: 0;">
-                                            <input type="radio" name="swal-modo-fin-banco-univ" value="DESGLOSAR_INTERNA" style="margin-top: 2px; accent-color: #f59e0b;">
+                                        <label style="display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; background: ${defaultModoU === 'DESGLOSAR_INTERNA' ? 'rgba(245, 158, 11, 0.2)' : 'rgba(30, 41, 59, 0.85)'}; border: ${defaultModoU === 'DESGLOSAR_INTERNA' ? '2px solid #f59e0b' : '1px solid #475569'}; border-radius: 6px; cursor: pointer; margin: 0;">
+                                            <input type="radio" name="swal-modo-fin-banco-univ" value="DESGLOSAR_INTERNA" ${defaultModoU === 'DESGLOSAR_INTERNA' ? 'checked' : ''} style="margin-top: 2px; accent-color: #f59e0b;">
                                             <div style="font-size: 11px; color: #f8fafc;">
                                                 <strong style="color: #fbbf24;">📋 Cobrar Financiación (${currencyFormatter.format(interesPorEstePago)}) → Aprobación Interna (Pto. Vta. 90)</strong><br>
                                                 <span style="color: #cbd5e1;">Cancela capital (${currencyFormatter.format(capitalConInteres)}) y queda saldo de ${currencyFormatter.format(saldoRestanteSiCobraFin)}.</span>
                                             </div>
                                         </label>
-                                        <label style="display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; background: rgba(30, 41, 59, 0.85); border: 1px solid #475569; border-radius: 6px; cursor: pointer; margin: 0;">
-                                            <input type="radio" name="swal-modo-fin-banco-univ" value="DESGLOSAR_ARCA" style="margin-top: 2px; accent-color: #38bdf8;">
+                                        <label style="display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; background: ${defaultModoU === 'DESGLOSAR_ARCA' ? 'rgba(56, 189, 248, 0.2)' : 'rgba(30, 41, 59, 0.85)'}; border: ${defaultModoU === 'DESGLOSAR_ARCA' ? '2px solid #38bdf8' : '1px solid #475569'}; border-radius: 6px; cursor: pointer; margin: 0;">
+                                            <input type="radio" name="swal-modo-fin-banco-univ" value="DESGLOSAR_ARCA" ${defaultModoU === 'DESGLOSAR_ARCA' ? 'checked' : ''} style="margin-top: 2px; accent-color: #38bdf8;">
                                             <div style="font-size: 11px; color: #f8fafc;">
                                                 <strong style="color: #38bdf8;">🏛️ Cobrar Financiación (${currencyFormatter.format(interesPorEstePago)}) → Facturación ARCA (Pto. Vta. 32)</strong>
                                             </div>
@@ -1651,12 +1735,13 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
             const difAbs = parseFloat(Math.abs(saldoEst).toFixed(2));
             const chk = document.getElementById('swal-chk-ajuste-auto-univ');
             const radioFin = document.querySelector('input[name="swal-modo-fin-banco-univ"]:checked');
-            const modoFin = radioFin ? radioFin.value : 'BONIFICAR';
             const infoFin = window.__lastUnivInfoFin || null;
             const compU = infoFin?.comp || null;
             const simFin = infoFin?.sim || null;
             const salvU = infoFin?.salv || null;
             const finActivaConIva = Number(simFin?.financiacion_activa_con_iva ?? compU?.financiacion_activa_con_iva ?? compU?.totales?.financiacion_activa_con_iva ?? salvU?.financiacion_total_con_iva ?? 0);
+            const polFinU = resolverPoliticaFinanciacionModalBanco(infoFin, client, finActivaConIva);
+            const modoFin = radioFin ? radioFin.value : (polFinU.modo_banco || 'BONIFICAR');
             const finHistBonif = Number(simFin?.financiacion_historica_bonificada_total ?? compU?.financiacion_historica_bonificada_total ?? compU?.totales?.financiacion_historica_bonificada_total ?? 0);
             const listaCompU = Array.isArray(compU?.comprobantes) ? compU.comprobantes : (compU?.movimientos || []);
             const diasMaxMora = Math.max(

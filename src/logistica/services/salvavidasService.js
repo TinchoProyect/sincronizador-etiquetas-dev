@@ -322,6 +322,12 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
             comprobantes_cortesia: 0,
             comprobantes_asistencia_formalizada: 0,
             reglas_aplicadas: { ...reglas, estado: 'AL_DIA' },
+            politica_imputacion_default: composicionSaldoService.resolverModoFinanciacionDefault({
+                salvavidasModo: reglas.salvavidas_modo,
+                financiacionConIva: 0,
+                capasAbiertas: [],
+                preferenciaFacturacion: comp.preferencia_facturacion
+            }),
             capas_simuladas: [],
             comprobantes_cancelados: comprobantesCancelados,
             comodines_historial: comodinesHistorial,
@@ -505,6 +511,10 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
             comprobante_id: c.comprobante_id,
             descripcion: c.descripcion,
             tipo_comprobante: c.tipo_comprobante,
+            es_fiscal_arca: c.es_fiscal_arca ?? null,
+            pto_vta: c.pto_vta ?? null,
+            tipo_cbte: c.tipo_cbte ?? null,
+            tiene_cae: Boolean(c.tiene_cae),
             punto_cero: c.punto_cero,
             fecha_vto_compromiso: c.fecha_vto_compromiso,
             fecha_vto_gracia_natural: c.fecha_vto_gracia_natural,
@@ -611,6 +621,13 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
         estadoGeneral = 'GRACIA_NATURAL';
     }
 
+    const politicaImputacionDefault = composicionSaldoService.resolverModoFinanciacionDefault({
+        salvavidasModo: reglas.salvavidas_modo,
+        financiacionConIva: financiacionTotalConIva,
+        capasAbiertas: capasSimuladas,
+        preferenciaFacturacion: comp.preferencia_facturacion
+    });
+
     return {
         cuenta_id: comp.cuenta_id,
         codigo_cliente: comp.codigo,
@@ -621,6 +638,7 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
         pagos_con_financiacion: comp.pagos_con_financiacion || [],
         imputaciones_por_movimiento: comp.imputaciones_por_movimiento || {},
         estado_general: estadoGeneral,
+        politica_imputacion_default: politicaImputacionDefault,
         financiacion_total: financiacionTotalDevengada,
         financiacion_neta_total: financiacionTotalDevengada,
         financiacion_iva: financiacionIvaTotal,
