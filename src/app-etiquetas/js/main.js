@@ -92,17 +92,34 @@ document.addEventListener('DOMContentLoaded', () => {
   actualizarPizarraDateTime();
   setInterval(actualizarPizarraDateTime, 1000);
 
-  // Inicializar y actualizar alertas dinámicas de la pizarra
+  // Inicializar y actualizar alertas dinámicas de la pizarra (15s + pausa en segundo plano para cuidar pg-pool)
   actualizarAlertasPizarra();
-  setInterval(actualizarAlertasPizarra, 5000);
+  setInterval(() => {
+    if (document.hidden) return;
+    actualizarAlertasPizarra();
+  }, 15000);
 
   // Inicializar y actualizar widget de colaboradores en depósito
   actualizarWidgetColaboradoresPizarra();
-  setInterval(actualizarWidgetColaboradoresPizarra, 5000);
+  setInterval(() => {
+    if (document.hidden) return;
+    actualizarWidgetColaboradoresPizarra();
+  }, 15000);
   setInterval(actualizarCronometrosColaboradoresLocal, 1000);
 
-  // Polling activo cada 5 segundos para refrescar estado en tiempo real
-  setInterval(cargarIndicadorWhatsApp, 5000);
+  // Polling activo cada 15 segundos para refrescar estado en tiempo real
+  setInterval(() => {
+    if (document.hidden) return;
+    cargarIndicadorWhatsApp();
+  }, 15000);
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      actualizarAlertasPizarra();
+      actualizarWidgetColaboradoresPizarra();
+      cargarIndicadorWhatsApp();
+    }
+  });
 });
 
 /**

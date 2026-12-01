@@ -231,7 +231,7 @@ exports.enviarEmailDerivacion = async (req, res) => {
                         </p>
                     </div>
                     <div class="footer">
-                        LAMDA Logística & Distribución | Av. 19 Nº 406 | Tel: 221-6615746<br>
+                        LAMDA Logística & Distribución | Tel: 221-6615746<br>
                         Este es un correo automático generado a solicitud del titular de la cuenta.
                     </div>
                 </div>
@@ -570,5 +570,19 @@ exports.completarSobrePublico = async (req, res) => {
     } catch (error) {
         console.error('❌ [PAGOS-EFECTIVO-CTRL] Error en completarSobrePublico:', error.message);
         return res.status(500).json({ ok: false, error: error.message });
+    }
+};
+
+exports.obtenerInstructivoPdf = async (req, res) => {
+    try {
+        const cuentaCorrienteController = require('./cuentaCorrienteController');
+        const resPdf = await cuentaCorrienteController.obtenerRecomendacionesEnsobradoPdfBuffer();
+        const buffer = Buffer.isBuffer(resPdf) ? resPdf : resPdf.buffer;
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', 'inline; filename="Recomendaciones_Ensobrado_LAMDA.pdf"');
+        return res.send(buffer);
+    } catch (error) {
+        console.error('❌ [PAGOS-EFECTIVO-CTRL] Error en obtenerInstructivoPdf:', error.message);
+        return res.status(500).json({ success: false, error: error.message });
     }
 };

@@ -23,7 +23,8 @@ const { calcularEstimacionArticulos } = require('../../produccion/controllers/ti
 
 let cachedPlanData = null;
 let cachedPlanTimestamp = 0;
-const CACHE_TTL_MS = 15 * 1000;
+let inFlightPlanPromise = null;
+const CACHE_TTL_MS = 20 * 1000;
 
 function formatearFechaLocalYYYYMMDD(dateObj) {
   const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
@@ -351,15 +352,10 @@ function calcularPlanVaciadoCajaLdn2(presentacionesAll, abiertoKg, bultoKg, tota
 function invalidarCachePlanDeposito() {
   cachedPlanData = null;
   cachedPlanTimestamp = 0;
+  inFlightPlanPromise = null;
 }
 
-async function obtenerPlanTrabajoDeposito(pool, options = {}) {
-  const ahora = Date.now();
-  if (!options.forceRefresh && cachedPlanData && (ahora - cachedPlanTimestamp) < CACHE_TTL_MS) {
-    cachedPlanData.informes_hoy = verificarVigenciaInformesHoy();
-    return cachedPlanData;
-  }
-
+async function calcularPlanTrabajoDeposito(pool) {
   const [
     plan7,
     plan15,
@@ -1521,6 +1517,26 @@ async function obtenerPlanTrabajoDeposito(pool, options = {}) {
   cachedPlanData = resultado;
   cachedPlanTimestamp = Date.now();
   return resultado;
+}
+
+async function obtenerPlanTrabajoDeposito(pool, options = {}) {
+  const ahora = Date.now();
+  if (!options.forceRefresh && cachedPlanData && (ahora - cachedPlanTimestamp) < CACHE_TTL_MS) {
+    cachedPlanData.informes_hoy = verificarVigenciaInformesHoy();
+    return cachedPlanData;
+  }
+  if (!options.forceRefresh && inFlightPlanPromise) {
+    return inFlightPlanPromise;
+  }
+  const promesa = calcularPlanTrabajoDeposito(pool).finally(() => {
+    if (inFlightPlanPromise === promesa) {
+      inFlightPlanPromise = null;
+    }
+  });
+  if (!options.forceRefresh) {
+    inFlightPlanPromise = promesa;
+  }
+  return promesa;
 }
 
 module.exports = {

@@ -31,22 +31,51 @@ let _ultimoUsageGemini = null;
 const _cacheRazonamientoHibrido = new Map();
 
 const CARRILES_AGENTES_WA = {
-    ENTRANTE: ['VENTAS_COTIZADOR', 'COBRANZA_COMPROBANTES', 'LOGISTICA_ENTREGAS', 'RECLAMO_DEVOLUCION', 'NODOS_RESPUESTA'],
-    SALIENTE: ['CUENTA_CORRIENTE', 'REACTIVACION_PORTAL', 'POST_ENTREGA', 'SALUDO_PUNTUAL', 'NODOS_SEGUIMIENTO']
+    ENTRANTE: [
+        'VENTAS_COTIZADOR',
+        'COBRANZA_COMPROBANTES',
+        'LOGISTICA_ENTREGAS',
+        'RECLAMO_DEVOLUCION',
+        'NODOS_RESPUESTA',
+        'PROVEEDOR_COMPRAS',
+        'LIBRE_NO_COMERCIAL'
+    ],
+    SALIENTE: [
+        'CUENTA_CORRIENTE',
+        'REACTIVACION_PORTAL',
+        'POST_ENTREGA',
+        'SALUDO_PUNTUAL',
+        'NODOS_SEGUIMIENTO'
+    ]
 };
 
 const AGENTES_NODOS_SET = new Set(['NODOS_RESPUESTA', 'NODOS_SEGUIMIENTO']);
+const AGENTES_EXTERNOS_LIBRES_SET = new Set(['PROVEEDOR_COMPRAS', 'LIBRE_NO_COMERCIAL']);
 
 function esAgenteEspecialistaNodos(agente) {
     return AGENTES_NODOS_SET.has(String(agente || '').trim().toUpperCase());
+}
+
+function esAgenteExternoNoB2B(agente) {
+    return AGENTES_EXTERNOS_LIBRES_SET.has(String(agente || '').trim().toUpperCase());
 }
 
 const DATOS_BANCARIOS_LAMDA = {
     banco: 'Banco Galicia',
     cuenta: '4007844-1 373-4',
     cbu: '0070373230004007844141',
-    alias: 'lamda.ser.martin'
+    alias: 'lamda.ser.martin',
+    deposito_cajero_24hs: 'Banco Galicia · CTA CTE 4007844-1 373-4 (deposito por cajero automatico / terminal)',
+    echeq_regla: 'Disponible SOLO si el cliente tiene Cuenta Corriente habilitada (echeq_habilitado === true)'
 };
+
+const VERDADES_OPERATIVAS_LAMDA = [
+    'VERDADES OPERATIVAS DURAS DE LAMDA (CUMPLIMIENTO OBLIGATORIO):',
+    '1) DEPOSITO CERRADO / CERO MOSTRADOR / CERO DIRECCIONES INVENTADAS: LAMDA opera desde un deposito cerrado con horarios rotativos/variables y SIN atencion abierta al publico ni mostrador para ir a ver o ir a comprar. ESTA TERMINANTEMENTE PROHIBIDO inventar, adivinar o dar direcciones fisicas/domicilios en mensajes.',
+    '2) MODALIDAD DE ENTREGA / RETIRO (ORDEN PRIMERO): Siempre primero se confirma y prepara la orden. La via principal es entrega coordinada en el punto de entrega que el cliente carga mediante link. El retiro por deposito NO es atencion abierta: solo existe si se acuerda puntualmente una ventana de retiro sobre un pedido ya cerrado y preparado.',
+    '3) POLITICA ESTRICTA DE EFECTIVO = 100% ENSOBRADO (CERO EFECTIVO SUELTO): LAMDA NO recibe efectivo suelto en mano en ninguna instancia (ni en reparto ni si retira coordinado por deposito). Si elige abonar en efectivo, SIEMPRE debe gestionar previamente su Ensobrado (desde el Portal B2B o por link directo) preparando el sobre cerrado segun las pautas del instructivo. La entrega o retiro es intercambio directo de pedido contra sobre cerrado listo (sin conteo de billetes en puerta), enviandose el recibo tras validacion. Respetar el instructivo es condicion para sostener habilitado el ensobrado en la cuenta.',
+    '4) MEDIOS DE PAGO BANCARIOS: Transferencia bancaria (Banco Galicia · Alias lamda.ser.martin · CBU 0070373230004007844141), Deposito por cajero 24 hs (Cuenta 4007844-1 373-4) y eCheq (UNICAMENTE disponible si datos_bancarios_lamda.echeq_habilitado === true; si es false, NO ofrecer eCheq).'
+].join('\n');
 
 function obtenerContextoHorarioArgentina() {
     const ahora = new Date();
@@ -178,7 +207,8 @@ async function invocarGemini25Flash({
     parts,
     responseSchema = null,
     temperature = 0.15,
-    timeoutMs = 28000,
+    timeoutMs = 24000,
+    maxOutputTokens = null,
     moduloLedger = 'COMERCIAL_CRM',
     detalleLedger = 'Asistente Comercial'
 }) {
@@ -192,7 +222,7 @@ async function invocarGemini25Flash({
     const modelosCandidatos = Array.from(new Set([modeloPrimario, ...iaMonitor.MODELOS_GEMINI_FALLBACK]));
     const keysCandidatas = cred.modo === 'API_KEY' ? (cred.apiKeys || [cred.apiKey]) : ['VERTEX'];
 
-    const totalBudgetMs = Math.max(8000, Math.min(Number(timeoutMs) || 26000, 30000));
+    const totalBudgetMs = Math.max(8000, Math.min(Number(timeoutMs) || 24000, 30000));
     const startedAt = Date.now();
     const deadlineAt = startedAt + totalBudgetMs;
     let ultimoError = null;
@@ -212,10 +242,13 @@ async function invocarGemini25Flash({
 
             const hayFallbackModelo = modelIdx < modelosCandidatos.length - 1;
             const perAttemptTimeout = hayFallbackModelo
-                ? Math.min(restanteMs, Math.max(12000, Math.round(totalBudgetMs * 0.70)))
+                ? Math.min(restanteMs, Math.max(10000, Math.round(totalBudgetMs * 0.58)))
                 : restanteMs;
 
             const generationConfig = { temperature };
+            if (Number.isFinite(Number(maxOutputTokens)) && Number(maxOutputTokens) > 0) {
+                generationConfig.maxOutputTokens = Math.round(Number(maxOutputTokens));
+            }
             if (responseSchema) {
                 generationConfig.responseMimeType = 'application/json';
                 generationConfig.responseSchema = responseSchema;
@@ -329,9 +362,9 @@ async function transcribirAudioOggConGemini(audioBuffer, mimeType = 'audio/ogg',
         throw new Error('Buffer de audio vacío.');
     }
     const rawMime = String(mimeType || 'audio/ogg').split(';')[0].trim().toLowerCase() || 'audio/ogg';
-    const candidatosMime = (rawMime === 'audio/webm' || rawMime === 'application/octet-stream')
-        ? ['audio/ogg', 'video/webm']
-        : [rawMime, 'audio/ogg', 'video/webm'];
+    const candidatosMime = (rawMime === 'application/octet-stream' || !rawMime)
+        ? ['audio/webm', 'audio/ogg', 'video/webm']
+        : Array.from(new Set([rawMime, 'audio/ogg', 'audio/webm', 'video/webm']));
 
     const audioBase64 = Buffer.from(audioBuffer).toString('base64');
     const systemPrompt = [
@@ -495,7 +528,14 @@ function resolverCarrilYAgenteEspecialista({
     const objNorm = String(agenteObjetivo || 'AUTO').trim().toUpperCase();
     let carril = String(carrilSolicitado || '').trim().toUpperCase();
 
-    // 1. Si el operador eligió explícitamente un especialista, respetar su elección y carril siempre
+    if (carril !== 'ENTRANTE' && carril !== 'SALIENTE') {
+        carril = (ultMsg && !ultMsg.from_me) ? 'ENTRANTE' : 'SALIENTE';
+    }
+
+    // 1. Si el operador eligió explícitamente un especialista, respetar su elección siempre
+    if (objNorm === 'PROVEEDOR_COMPRAS' || objNorm === 'LIBRE_NO_COMERCIAL') {
+        return { carril, agente: objNorm };
+    }
     if (CARRILES_AGENTES_WA.ENTRANTE.includes(objNorm)) {
         return { carril: 'ENTRANTE', agente: objNorm };
     }
@@ -503,8 +543,17 @@ function resolverCarrilYAgenteEspecialista({
         return { carril: 'SALIENTE', agente: objNorm };
     }
 
-    if (carril !== 'ENTRANTE' && carril !== 'SALIENTE') {
-        carril = (ultMsg && !ultMsg.from_me) ? 'ENTRANTE' : 'SALIENTE';
+    const catNorm = String(categoriaContacto || '').trim().toUpperCase();
+    const frenteNorm = String(frenteActivo || 'AUTO').trim().toUpperCase();
+
+    // Categorías no mayoristas dedicadas (cuando no está forzado el carril de Nodos)
+    if (frenteNorm !== 'NODOS') {
+        if (catNorm === 'PROVEEDOR') {
+            return { carril, agente: 'PROVEEDOR_COMPRAS' };
+        }
+        if (catNorm === 'PERSONAL') {
+            return { carril, agente: 'LIBRE_NO_COMERCIAL' };
+        }
     }
 
     // 2. Evaluar Frente Captación de Nodos (respeta señal mayorista entrante inequívoca en clientes Búnker)
@@ -579,8 +628,48 @@ function construirPromptEspecialistaWa({
     aprobadorNombre = '',
     requiereValidacion4Digitos = false,
     yaHablamosHoy,
-    nodosReferencia = null
+    nodosReferencia = null,
+    esProspectoSinFicha = false
 }) {
+    if (agente === 'PROVEEDOR_COMPRAS') {
+        const reglasProveedor = [
+            'Sos el copiloto de compras y abastecimiento de Martín en el WhatsApp de LAMDA hablando con un PROVEEDOR de materias primas, frutos secos, envases o servicios.',
+            'REGLAS INNEGOCIABLES:',
+            '- Tono real de Martín: argentino rioplatense cercano, claro, ejecutivo y directo. CERO signos de apertura "¿" ni "¡".',
+            '- AISLAMIENTO ESTRICTO: Este interlocutor es un PROVEEDOR, NO un cliente comprador. PROHIBIDO ofrecerle precios de venta de LAMDA, Portal B2B de clientes, Cuenta Corriente de clientes, links de Punto de Entrega/Ensobrado ni hablar del Proyecto de Nodos.',
+            yaHablamosHoy
+                ? '- YA HABLAMOS HOY con este proveedor: NO vuelvas a saludar con "Hola X, buen día". Continuá directo al punto.'
+                : '- Si abrís conversación hoy, usá el saludo acorde a la franja horaria de Argentina indicada.',
+            '- Enfocá el diálogo en lo que corresponda al hilo: disponibilidad, calidad/calibre/origen, precios de compra, órdenes de compra, entrega o retiro coordinado en depósito cerrado, remitos o facturas de proveedor.',
+            '- Si existe "instruccion_operador_prioritaria", obedecela con prioridad absoluta.',
+            '- Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", codigos_articulos_seleccionados=[], codigos_articulos_pdf_sugeridos=[], sugerir_adjuntar_pdf=false, sugerir_adjuntar_pdf_cc=false, habilitar_gestion_factura=false.'
+        ];
+        if (apodoConfirmadoMartin) {
+            reglasProveedor.push(`- TRATO CONFIRMADO POR MARTÍN: Usá SIEMPRE "${apodoConfirmadoMartin}".`);
+        } else if (esTelefonoCompartido || rolOperativo === 'COMPARTIDO') {
+            reglasProveedor.push('- TELÉFONO COMPARTIDO: Usá saludo neutro/plural salvo que alguien se haya presentado por nombre.');
+        }
+        return reglasProveedor.join('\n');
+    }
+
+    if (agente === 'LIBRE_NO_COMERCIAL') {
+        const reglasPersonal = [
+            'Sos el asistente personal de redacción de Martín (dueño de LAMDA) en WhatsApp para un chat PERSONAL / NO COMERCIAL.',
+            'REGLAS INNEGOCIABLES:',
+            '- Tono real de Martín: argentino rioplatense cercano, natural, cálido y breve. CERO signos de apertura "¿" ni "¡".',
+            '- AISLAMIENTO TOTAL: NO uses jerga comercial de LAMDA ni menciones precios, listas mayoristas, Portal B2B, Cuenta Corriente, Ensobrado, ni Proyecto de Nodos salvo que el propio chat o la instrucción del operador lo pida.',
+            yaHablamosHoy
+                ? '- YA HABLAMOS HOY: NO repitas el saludo del día, respondé directo al tema.'
+                : '- Si abrís charla hoy, usá saludo natural acorde al horario de Argentina.',
+            '- Si existe "instruccion_operador_prioritaria", obedecela con prioridad absoluta.',
+            '- Mantené SIEMPRE tipo_burbuja2_determinista="VACIA", burbuja3_cierre="", codigos_articulos_seleccionados=[], codigos_articulos_pdf_sugeridos=[], sugerir_adjuntar_pdf=false, sugerir_adjuntar_pdf_cc=false, habilitar_gestion_factura=false.'
+        ];
+        if (apodoConfirmadoMartin) {
+            reglasPersonal.push(`- TRATO CONFIRMADO POR MARTÍN: Llamalo "${apodoConfirmadoMartin}".`);
+        }
+        return reglasPersonal.join('\n');
+    }
+
     if (esAgenteEspecialistaNodos(agente)) {
         const reglasBaseNodos = [
             'Sos el copiloto personal de Martín (dueño de LAMDA) en WhatsApp para invitar, explicar, responder dudas y coordinar reuniones del Proyecto de Nodos Comerciales de LAMDA.',
@@ -635,11 +724,13 @@ function construirPromptEspecialistaWa({
     const esEmpleadoPortal = esArmadorActivo || esArmadorPendiente;
     const aprobTxt = String(aprobadorNombre || '').trim() || 'el titular';
 
-    const reglaPortalBase = esArmadorActivo
-        ? `- ACCESO PORTAL DE ESTE CONTACTO (ENCARGADO_ARMADOR_PEDIDO): Esta persona NO usa el Portal de Titular ni ve Cuenta Corriente. Tiene un LINK ESPECIAL DE ARMADOR DE PEDIDO para armar la lista de mercadería y mandársela a ${aprobTxt} para que la apruebe.${requiereValidacion4Digitos ? ' La 1ra vez le pedirá los últimos 4 dígitos de su celular.' : ''} Hablale de "tu link para armar el pedido" (para que después lo apruebe ${aprobTxt}). PROHIBIDO hablarle de "activar cuenta/clave del Portal", "Portal de Titular", saldos o Cuenta Corriente.`
-        : (esArmadorPendiente
-            ? `- ACCESO PORTAL DE ESTE CONTACTO (ENCARGADO_ARMADOR_PENDIENTE): Esta persona es empleado/encargado y todavía NO tiene habilitado su link especial de Armador de Pedido. PROHIBIDO prometerle un link abajo, PROHIBIDO pasar link o código de activación del Portal Titular y PROHIBIDO mencionar Cuenta Corriente. Dejá tipo_burbuja2_determinista="VACIA" (o "PRECIOS_SELECCIONADOS" si cotizás artículos puntuales).`
-            : '- Respetá "tipo_acceso_portal" y "ya_ingreso_portal_anteriormente": si es TITULAR_INVITACION_INICIAL (false), hablá de "invitación para activar tu cuenta por primera vez en el portal"; si es TITULAR_ACTIVO (true), del "link del portal".');
+    const reglaPortalBase = esProspectoSinFicha
+        ? '- PROSPECTO MAYORISTA SIN FICHA BÚNKER AÚN: Este contacto todavía no tiene cuenta dada de alta en LAMDA. PROHIBIDO prometerle Portal B2B, Cuenta Corriente, eCheq ni links de Punto de Entrega o Ensobrado. Dejá tipo_burbuja2_determinista="PRECIOS_SELECCIONADOS" si cotizás o "VACIA" (NUNCA "LINK_PORTAL" ni "LINK_SEGUIMIENTO_ORDEN"). Si decide avanzar, indicale que le damos de alta su ficha para enviarle los links.'
+        : (esArmadorActivo
+            ? `- ACCESO PORTAL DE ESTE CONTACTO (ENCARGADO_ARMADOR_PEDIDO): Esta persona NO usa el Portal de Titular ni ve Cuenta Corriente. Tiene un LINK ESPECIAL DE ARMADOR DE PEDIDO para armar la lista de mercadería y mandársela a ${aprobTxt} para que la apruebe.${requiereValidacion4Digitos ? ' La 1ra vez le pedirá los últimos 4 dígitos de su celular.' : ''} Hablale de "tu link para armar el pedido" (para que después lo apruebe ${aprobTxt}). PROHIBIDO hablarle de "activar cuenta/clave del Portal", "Portal de Titular", saldos o Cuenta Corriente.`
+            : (esArmadorPendiente
+                ? `- ACCESO PORTAL DE ESTE CONTACTO (ENCARGADO_ARMADOR_PENDIENTE): Esta persona es empleado/encargado y todavía NO tiene habilitado su link especial de Armador de Pedido. PROHIBIDO prometerle un link abajo, PROHIBIDO pasar link o código de activación del Portal Titular y PROHIBIDO mencionar Cuenta Corriente. Dejá tipo_burbuja2_determinista="VACIA" (o "PRECIOS_SELECCIONADOS" si cotizás artículos puntuales).`
+                : '- Respetá "tipo_acceso_portal" y "ya_ingreso_portal_anteriormente": si es TITULAR_INVITACION_INICIAL (false), hablá de "invitación para activar tu cuenta por primera vez en el portal"; si es TITULAR_ACTIVO (true), del "link del portal".'));
 
     const reglasBase = [
         'Sos el copiloto comercial de Martín en el WhatsApp mayorista B2B de LAMDA (frutos secos, disecados, semillas, cereales, mixes, granolas y barritas).',
@@ -652,7 +743,9 @@ function construirPromptEspecialistaWa({
             : '- Si abrís conversación hoy, usá el saludo acorde a la franja horaria de Argentina indicada.',
         reglaPortalBase,
         '- Si existe "instruccion_operador_prioritaria", obedecela con prioridad absoluta.',
-        '- Cierre estilo Martín cuando corresponda Burbuja 3: "Cualquier cosa estamos atentos." o "Quedamos atentos por cualquier cosa." (evitá repetir siempre "escribime por acá").'
+        '- Cierre estilo Martín cuando corresponda Burbuja 3: "Cualquier cosa estamos atentos." o "Quedamos atentos por cualquier cosa." (evitá repetir siempre "escribime por acá").',
+        '',
+        VERDADES_OPERATIVAS_LAMDA
     ];
 
     if (apodoConfirmadoMartin) {
@@ -675,27 +768,31 @@ function construirPromptEspecialistaWa({
             '- Leé la intención completa y respetá exclusiones/negaciones ("el mix no" -> agregalo en "conceptos_excluidos" y JAMÁS lo pongas en "codigos_articulos_seleccionados").',
             '- Distinguí presentaciones chicas (1kg/2kg) vs. bultos cerrados (5kg/10kg+): si pidió fracciones chicas y existe 1kg/2kg en catálogo, NO pongas cajas de 10kg en "codigos_articulos_seleccionados" (máx. 6-8 códigos en cuerpo).',
             '- En "codigos_articulos_pdf_sugeridos" poné variantes relacionadas útiles para enviar en PDF adjunto prolijo y activá "sugerir_adjuntar_pdf": true si suma valor o lo pidió el operador.',
+            '- Si consulta por entrega, retiro, envío o medios de pago, aplicá estrictamente VERDADES_OPERATIVAS_LAMDA (depósito cerrado sin atención al público ni mostrador, CERO domicilios inventados, entrega coordinada por link o retiro puntual acordado solo tras confirmar orden; efectivo 100% ensobrado previo, transferencia Alias lamda.ser.martin / CBU, depósito cajero CTA 4007844-1 373-4, y eCheq SOLO si datos_bancarios_lamda.echeq_habilitado === true).',
             '- Nunca elijas códigos internos ("PROD AP/UP Externo", "Caja MICRO").',
-            esArmadorActivo
-                ? `- Si corresponde pasar precios seleccionados usá tipo_burbuja2_determinista="PRECIOS_SELECCIONADOS"; si pidió lista general o armar pedido usá "LINK_PORTAL" y aclarale que ahí puede armar el pedido para que después lo apruebe ${aprobTxt}.`
-                : (esArmadorPendiente
-                    ? '- Si corresponde pasar precios seleccionados usá tipo_burbuja2_determinista="PRECIOS_SELECCIONADOS"; si no, dejá tipo_burbuja2_determinista="VACIA" (NUNCA uses "LINK_PORTAL" porque aún no tiene link de Armador habilitado).'
-                    : '- Si corresponde pasar precios seleccionados usá tipo_burbuja2_determinista="PRECIOS_SELECCIONADOS"; si pidió lista general o portal usá "LINK_PORTAL".')
+            esProspectoSinFicha
+                ? '- Si corresponde pasar precios seleccionados usá tipo_burbuja2_determinista="PRECIOS_SELECCIONADOS"; si no, dejá tipo_burbuja2_determinista="VACIA" (PROHIBIDO usar LINK_PORTAL o LINK_SEGUIMIENTO_ORDEN en un prospecto sin ficha).'
+                : (esArmadorActivo
+                    ? `- Si corresponde pasar precios seleccionados usá tipo_burbuja2_determinista="PRECIOS_SELECCIONADOS"; si pidió lista general o armar pedido usá "LINK_PORTAL" y aclarale que ahí puede armar el pedido para que después lo apruebe ${aprobTxt}.`
+                    : (esArmadorPendiente
+                        ? '- Si corresponde pasar precios seleccionados usá tipo_burbuja2_determinista="PRECIOS_SELECCIONADOS"; si no, dejá tipo_burbuja2_determinista="VACIA" (NUNCA uses "LINK_PORTAL" porque aún no tiene link de Armador habilitado).'
+                        : '- Si corresponde pasar precios seleccionados usá tipo_burbuja2_determinista="PRECIOS_SELECCIONADOS"; si pidió lista general o portal usá "LINK_PORTAL".'))
         ],
         COBRANZA_COMPROBANTES: [
             'ESPECIALISTA ACTIVO: 📥 ENTRANTE · COBRANZA_COMPROBANTES.',
             '- Apoyate estrictamente en "cuenta_corriente_determinista" (composicionSaldoService) y en "comprobante_leido" si se analizó una imagen.',
             '- Si el cliente envió comprobante o aviso de pago: agradecelo por su nombre, confirmá los datos leídos (banco/importe/fecha solo si figuran en comprobante_leido) sin inventar nada y aclarale que ya lo pasamos a administración para acreditar.',
             '- Si el cliente ya transfirió por adelantado con saldo a favor y tiene pedido activo ("pedidos_activos_en_curso"), ofrecele seguir su orden en vivo y usá tipo_burbuja2_determinista="LINK_SEGUIMIENTO_ORDEN".',
-            '- Si pidió datos bancarios para transferir, incluí los datos exactos de "datos_bancarios_lamda" (Banco Galicia / CBU / Alias) o consultá si quiere el Extracto PDF ("sugerir_adjuntar_pdf_cc": true).',
+            '- Si pidió datos bancarios o medios de pago: indicá Transferencia (Banco Galicia · Alias lamda.ser.martin · CBU 0070373230004007844141) y Depósito por cajero 24 hs (Cuenta 4007844-1 373-4). Si datos_bancarios_lamda.echeq_habilitado === true podés mencionar eCheq; si es false, PROHIBIDO ofrecer eCheq. Si elige efectivo, recordá que va 100% Ensobrado previo (cero efectivo suelto en mano; entrega contra sobre cerrado listo) con link de Ensobrado.',
             '- Si preguntó cuánto debe, respondé con claridad usando SOLO el saldo exacto de "cuenta_corriente_determinista" y sugerí "sugerir_adjuntar_pdf_cc": true.'
         ],
         LOGISTICA_ENTREGAS: [
             'ESPECIALISTA ACTIVO: 📥 ENTRANTE · LOGISTICA_ENTREGAS.',
             '- Respondé con certeza usando ÚNICAMENTE "contexto_logistico_determinista" (presupuesto #, estado_normalizado: EN_PREPARACION / EN_CAMINO / ENTREGADO / SIN_PEDIDO_ACTIVO, ruta, chofer, fecha_salida, fecha_entrega_real y receptor).',
+            '- Recordá las VERDADES_OPERATIVAS_LAMDA: depósito cerrado con horarios rotativos (PROHIBIDO dar dirección/domicilio físico o hablar de mostrador). Entrega coordinada en su punto (si debe cargarlo, mencioná que le pasamos link de Punto de Entrega) o ventana puntual acordada solo sobre pedido cerrado. Si paga en efectivo: 100% Ensobrado previo sin efectivo suelto en mano.',
             '- Si el estado es EN_CAMINO, informá que ya está en ruta (mencionando chofer/fecha solo si están cargados).',
-            esEmpleadoPortal
-                ? '- Si es EN_PREPARACION, informá que el pedido # está en armado/asignación y apenas salga le avisamos. Dejá tipo_burbuja2_determinista="VACIA" (NO ofrecer link de seguimiento de Portal Titular a un empleado).'
+            (esEmpleadoPortal || esProspectoSinFicha)
+                ? '- Si es EN_PREPARACION, informá que el pedido # está en armado/asignación y apenas salga le avisamos. Dejá tipo_burbuja2_determinista="VACIA".'
                 : '- Si es EN_PREPARACION, informá que el pedido # está en armado/asignación y apenas salga le avisamos (ofreciendo "LINK_SEGUIMIENTO_ORDEN" si tiene Portal).',
             '- Si es ENTREGADO, confirmá fecha y receptor reales si figuran. JAMÁS inventes horarios de llegada ni nombres de chofer que no estén en los datos.'
         ],
@@ -714,7 +811,8 @@ function construirPromptEspecialistaWa({
             '  * GRACIA_NATURAL (8-14d): recordatorio amable mencionando que está cerrando el plazo habitual de cuenta corriente.',
             '  * COMODIN (15-21d): mensaje cercano pero claro detallando las facturas abiertas y consultando cómo prefieren organizarse para achicar el saldo.',
             '  * SALVAVIDAS_FINANCIADO (>21d): mensaje respetuoso, transparente y ordenado sobre el saldo pendiente y las condiciones de financiación (NUNCA digas "interés").',
-            '- Mencioná las facturas abiertas reales de "capas_saldo" sin inventar cifras, y activá "sugerir_adjuntar_pdf_cc": true si tiene saldo > $100.'
+            '- Mencioná las facturas abiertas reales de "capas_saldo" sin inventar cifras, y activá "sugerir_adjuntar_pdf_cc": true si tiene saldo > $100.',
+            '- Si mencionás medios de pago: Transferencia (Alias lamda.ser.martin / CBU 0070373230004007844141), Depósito cajero 24 hs (Cuenta 4007844-1 373-4), eCheq (SOLO si datos_bancarios_lamda.echeq_habilitado === true), o Efectivo 100% Ensobrado previo.'
         ],
         REACTIVACION_PORTAL: [
             'ESPECIALISTA ACTIVO: 📤 SALIENTE · REACTIVACION_PORTAL.',
@@ -774,6 +872,7 @@ async function razonarAsistenciaHibridaClienteWa({
     frenteActivo = 'AUTO',
     nodoCaptacionJson = null,
     bunkerClienteId = null,
+    tieneCuentaCorrienteHabilitada = undefined,
     nodosReferencia = null,
     nodoExistenteContacto = null,
     contextoNodosPrecalculado = null,
@@ -794,6 +893,14 @@ async function razonarAsistenciaHibridaClienteWa({
             ? (linkPortalCliente ? 'ENCARGADO_ARMADOR_PEDIDO' : 'ENCARGADO_ARMADOR_PENDIENTE')
             : (yaIngresoPortal ? 'TITULAR_ACTIVO' : 'TITULAR_INVITACION_INICIAL'));
     const aprobadorClean = String(aprobadorNombre || '').trim();
+    const tieneFichaBunker = Number(bunkerClienteId) > 0;
+    const echeqHabilitado = tieneCuentaCorrienteHabilitada !== undefined
+        ? Boolean(tieneCuentaCorrienteHabilitada)
+        : Boolean(
+            estadoCuentaDeterminista?.tiene_cuenta_corriente_habilitada
+            || Number(estadoCuentaDeterminista?.limite_credito || 0) > 0
+            || Number(estadoCuentaDeterminista?.saldo_total || 0) > 0
+        );
 
     const detNodos = contextoNodosPrecalculado || nodosCaptacionCrm.detectarContextoHiloNodosWa({
         mensajesRecientes,
@@ -825,6 +932,7 @@ async function razonarAsistenciaHibridaClienteWa({
     });
 
     const esAgenteNodos = esAgenteEspecialistaNodos(agenteFinal);
+    const esAgenteExternoLibre = esAgenteExternoNoB2B(agenteFinal);
     const refsNodos = esAgenteNodos
         ? (Array.isArray(nodosReferencia) && nodosReferencia.length > 0
             ? nodosReferencia
@@ -841,7 +949,7 @@ async function razonarAsistenciaHibridaClienteWa({
         clienteNombre,
         contactoNombre,
         rolNorm || '',
-        esAgenteNodos ? `NODOS:${etapaNodosClean}:${perfilNodosClean}:${notaNodosClean}` : tipoPortalNorm,
+        esAgenteNodos ? `NODOS:${etapaNodosClean}:${perfilNodosClean}:${notaNodosClean}` : (esAgenteExternoLibre ? agenteFinal : `${tipoPortalNorm}:${tieneFichaBunker ? 'B1' : 'B0'}:${echeqHabilitado ? 'E1' : 'E0'}`),
         aprobadorClean,
         apodoConfirmadoClean,
         notaTratoClean,
@@ -886,17 +994,18 @@ async function razonarAsistenciaHibridaClienteWa({
         notaTrato: notaTratoClean,
         rolOperativo: rolNorm,
         esTelefonoCompartido: esCompartidoReal,
-        tipoAccesoPortal: esAgenteNodos ? 'NO_APLICA_NODO' : tipoPortalNorm,
+        tipoAccesoPortal: (esAgenteNodos || esAgenteExternoLibre) ? 'NO_APLICA_NODO' : tipoPortalNorm,
         aprobadorNombre: aprobadorClean,
         requiereValidacion4Digitos: Boolean(requiereValidacion4Digitos),
         yaHablamosHoy,
-        nodosReferencia: refsNodos
+        nodosReferencia: refsNodos,
+        esProspectoSinFicha: !tieneFichaBunker && !esAgenteNodos && !esAgenteExternoLibre
     });
 
-    const historialFormateado = mensajesRecientes.slice(-14).map(m => {
+    const historialFormateado = mensajesRecientes.slice(-12).map(m => {
         const quien = m.from_me
             ? 'NOSOTROS (Martín/LAMDA)'
-            : `${esAgenteNodos ? 'INTERLOCUTOR' : 'CLIENTE'} (${apodoEfectivo || contactoNombre || clienteNombre || 'Contacto'})`;
+            : `${(esAgenteNodos || esAgenteExternoLibre) ? 'INTERLOCUTOR' : 'CLIENTE'} (${apodoEfectivo || contactoNombre || clienteNombre || 'Contacto'})`;
         const fecha = m.fecha_mensaje || m.creado_en || '';
         const cuerpoRaw = String(m.cuerpo || '').replace(/\s+/g, ' ').trim();
         const fnRaw = String(m.media_filename || '').trim();
@@ -911,8 +1020,12 @@ async function razonarAsistenciaHibridaClienteWa({
         return `[${fecha}] ${quien}: ${cuerpoFinal}`;
     }).join('\n');
 
-    // Solo inyectar catálogo cuando el agente mayorista realmente lo necesita (NUNCA en especialistas de Nodos)
-    const necesitaCatalogo = !esAgenteNodos && (agenteFinal === 'VENTAS_COTIZADOR' || agenteFinal === 'REACTIVACION_PORTAL' || instClean.length > 0);
+    // Solo inyectar catálogo cuando el agente mayorista realmente lo necesita (y tope 25-30 items para recortar tokens/latencia)
+    const instMencionaProducto = instClean.length > 0 && /\b(precio|lista|coti|kilo|kg|bulto|caja|almendra|nuez|nueces|pasa|ciruela|casta[nñ]|datil|d[aá]til|higo|damasco|mix|granola|barrita|semilla|arandano|ar[aá]ndano|cereal|legumbre|avena|chia|ch[ií]a|lino|sesamo|s[eé]samo|girasol|coco|pistacho|avellana|man[ií]|harina|az[uú]car|pdf|cat[aá]logo|art[ií]culo|mercader|stock|produ|fracc)\b/i.test(instClean);
+    const necesitaCatalogo = !esAgenteNodos
+        && !esAgenteExternoLibre
+        && (agenteFinal === 'VENTAS_COTIZADOR' || agenteFinal === 'REACTIVACION_PORTAL' || instMencionaProducto);
+
     let catalogoComercialLimpio = [];
     if (necesitaCatalogo) {
         const catalogoFiltradoBase = (Array.isArray(catalogoCompacto) ? catalogoCompacto : [])
@@ -937,27 +1050,33 @@ async function razonarAsistenciaHibridaClienteWa({
                     .replace(/[\u0300-\u036f]/g, '');
                 return palabrasClaveContexto.some(w => nomNorm.includes(w));
             });
-            catalogoSeleccionPrompt = coincidencias.slice(0, 75);
+            catalogoSeleccionPrompt = coincidencias.slice(0, 25);
         }
-        if (catalogoSeleccionPrompt.length < 25) {
+        if (catalogoSeleccionPrompt.length < 15) {
             const vistosCod = new Set(catalogoSeleccionPrompt.map(c => c.codigo));
             for (const item of catalogoFiltradoBase) {
                 if (!vistosCod.has(item.codigo)) {
                     catalogoSeleccionPrompt.push(item);
                     vistosCod.add(item.codigo);
                 }
-                if (catalogoSeleccionPrompt.length >= 55) break;
+                if (catalogoSeleccionPrompt.length >= 30) break;
             }
         }
         catalogoComercialLimpio = catalogoSeleccionPrompt
+            .slice(0, 30)
             .map(c => `${c.codigo} | ${c.nombre} | ${c.kilos_unidad || 1}kg | stock:${Number(c.stock_disponible || 0) > 0 ? c.stock_disponible : 0}`);
     }
 
-    const habitualesLimpios = !esAgenteNodos
+    const necesitaHabituales = !esAgenteNodos && !esAgenteExternoLibre && (agenteFinal === 'VENTAS_COTIZADOR' || agenteFinal === 'REACTIVACION_PORTAL');
+    const habitualesLimpios = necesitaHabituales
         ? (Array.isArray(habitualesCliente) ? habitualesCliente : [])
-            .slice(0, 12)
+            .slice(0, 10)
             .map(h => `${h.codigo || h.articulo_id || ''} | ${h.nombre || h.descripcion || ''}`)
         : [];
+
+    const incluirCuentaCorrientePayload = !esAgenteNodos && !esAgenteExternoLibre && (agenteFinal === 'COBRANZA_COMPROBANTES' || agenteFinal === 'CUENTA_CORRIENTE');
+    const incluirLogisticaPayload = !esAgenteNodos && !esAgenteExternoLibre && (agenteFinal === 'LOGISTICA_ENTREGAS' || agenteFinal === 'POST_ENTREGA' || agenteFinal === 'RECLAMO_DEVOLUCION');
+    const incluirDatosBancariosPayload = !esAgenteNodos && !esAgenteExternoLibre && (agenteFinal === 'VENTAS_COTIZADOR' || agenteFinal === 'COBRANZA_COMPROBANTES' || agenteFinal === 'CUENTA_CORRIENTE');
 
     const ctxHorario = obtenerContextoHorarioArgentina();
     const payloadContexto = esAgenteNodos
@@ -997,38 +1116,61 @@ async function razonarAsistenciaHibridaClienteWa({
             },
             historial_reciente_whatsapp: historialFormateado
         }
-        : {
-            carril_activo: carrilFinal,
-            especialista_activo: agenteFinal,
-            hora_local_argentina: `${ctxHorario.fechaHoraTxt} (${ctxHorario.franja} — saludo: "${ctxHorario.saludoObligatorio}")`,
-            ya_hablamos_hoy: yaHablamosHoy,
-            instruccion_operador_prioritaria: instClean || null,
-            cliente: {
-                razon_social: clienteNombre,
-                contacto_agenda: contactoNombre,
-                apodo_confianza: apodoEfectivo,
-                apodo_confirmado_por_martin: apodoConfirmadoClean || null,
-                nota_trato: notaTratoClean || null,
-                rol_operativo: rolNorm || 'SIN_DEFINIR',
-                cargo_agenda: contactoCargo || null,
-                es_telefono_compartido: esCompartidoReal,
-                otros_contactos_cliente: Array.isArray(otrosContactosCliente) && otrosContactosCliente.length > 0
-                    ? otrosContactosCliente.slice(0, 6).map(c => ({ nombre: c.contacto_nombre || c.nombre || '', rol: c.rol_operativo || c.contacto_cargo || '' }))
+        : (esAgenteExternoLibre
+            ? {
+                carril_activo: carrilFinal,
+                especialista_activo: agenteFinal,
+                categoria_contacto: String(categoriaContacto || '').trim().toUpperCase() || (agenteFinal === 'PROVEEDOR_COMPRAS' ? 'PROVEEDOR' : 'PERSONAL'),
+                hora_local_argentina: `${ctxHorario.fechaHoraTxt} (${ctxHorario.franja} — saludo: "${ctxHorario.saludoObligatorio}")`,
+                ya_hablamos_hoy: yaHablamosHoy,
+                instruccion_operador_prioritaria: instClean || null,
+                interlocutor: {
+                    nombre_o_negocio: clienteNombre || contactoNombre || 'Contacto',
+                    contacto_agenda: contactoNombre || null,
+                    apodo_confianza: apodoEfectivo || null,
+                    apodo_confirmado_por_martin: apodoConfirmadoClean || null,
+                    nota_trato: notaTratoClean || null,
+                    es_telefono_compartido: esCompartidoReal
+                },
+                comprobante_leido: comprobanteLeido || undefined,
+                historial_reciente_whatsapp: historialFormateado
+            }
+            : {
+                carril_activo: carrilFinal,
+                especialista_activo: agenteFinal,
+                hora_local_argentina: `${ctxHorario.fechaHoraTxt} (${ctxHorario.franja} — saludo: "${ctxHorario.saludoObligatorio}")`,
+                ya_hablamos_hoy: yaHablamosHoy,
+                instruccion_operador_prioritaria: instClean || null,
+                cliente: {
+                    razon_social: clienteNombre,
+                    contacto_agenda: contactoNombre,
+                    apodo_confianza: apodoEfectivo,
+                    apodo_confirmado_por_martin: apodoConfirmadoClean || null,
+                    nota_trato: notaTratoClean || null,
+                    rol_operativo: rolNorm || 'SIN_DEFINIR',
+                    cargo_agenda: contactoCargo || null,
+                    es_telefono_compartido: esCompartidoReal,
+                    es_prospecto_sin_ficha_bunker: !tieneFichaBunker,
+                    tiene_cuenta_corriente_habilitada: echeqHabilitado,
+                    otros_contactos_cliente: Array.isArray(otrosContactosCliente) && otrosContactosCliente.length > 0
+                        ? otrosContactosCliente.slice(0, 6).map(c => ({ nombre: c.contacto_nombre || c.nombre || '', rol: c.rol_operativo || c.contacto_cargo || '' }))
+                        : undefined,
+                    dias_sin_compra: diasSinCompra,
+                    tipo_acceso_portal: tieneFichaBunker ? tipoPortalNorm : 'SIN_FICHA_BUNKER',
+                    aprobador_pedido_nombre: aprobadorClean || null,
+                    link_portal_disponible: tieneFichaBunker && tipoPortalNorm !== 'ENCARGADO_ARMADOR_PENDIENTE' && Boolean(linkPortalCliente),
+                    ya_ingreso_portal_anteriormente: tieneFichaBunker && tipoPortalNorm === 'TITULAR_ACTIVO'
+                },
+                cuenta_corriente_determinista: incluirCuentaCorrientePayload ? estadoCuentaDeterminista : undefined,
+                contexto_logistico_determinista: incluirLogisticaPayload ? (contextoLogistico || {}) : undefined,
+                comprobante_leido: comprobanteLeido || undefined,
+                datos_bancarios_lamda: incluirDatosBancariosPayload
+                    ? { ...DATOS_BANCARIOS_LAMDA, echeq_habilitado: echeqHabilitado }
                     : undefined,
-                dias_sin_compra: diasSinCompra,
-                tipo_acceso_portal: tipoPortalNorm,
-                aprobador_pedido_nombre: aprobadorClean || null,
-                link_portal_disponible: tipoPortalNorm !== 'ENCARGADO_ARMADOR_PENDIENTE' && Boolean(linkPortalCliente),
-                ya_ingreso_portal_anteriormente: tipoPortalNorm === 'TITULAR_ACTIVO'
-            },
-            cuenta_corriente_determinista: estadoCuentaDeterminista,
-            contexto_logistico_determinista: contextoLogistico || {},
-            comprobante_leido: comprobanteLeido || null,
-            datos_bancarios_lamda: (agenteFinal === 'COBRANZA_COMPROBANTES' || agenteFinal === 'CUENTA_CORRIENTE') ? DATOS_BANCARIOS_LAMDA : undefined,
-            articulos_habituales_cliente: habitualesLimpios,
-            historial_reciente_whatsapp: historialFormateado,
-            catalogo_bunker_codigo_nombre_kg_stock: catalogoComercialLimpio.length > 0 ? catalogoComercialLimpio : undefined
-        };
+                articulos_habituales_cliente: habitualesLimpios.length > 0 ? habitualesLimpios : undefined,
+                historial_reciente_whatsapp: historialFormateado,
+                catalogo_bunker_codigo_nombre_kg_stock: catalogoComercialLimpio.length > 0 ? catalogoComercialLimpio : undefined
+            });
 
     const responseSchema = {
         type: 'OBJECT',
@@ -1095,7 +1237,8 @@ async function razonarAsistenciaHibridaClienteWa({
         parts: [{ text: JSON.stringify(payloadContexto) }],
         responseSchema,
         temperature: 0.3,
-        timeoutMs: 26000,
+        timeoutMs: 24000,
+        maxOutputTokens: 900,
         moduloLedger: 'COMERCIAL_CRM',
         detalleLedger: `${carrilFinal} · ${agenteFinal}`
     });
@@ -1180,9 +1323,22 @@ async function razonarAsistenciaHibridaClienteWa({
         sugerirPdfCcFinal = true;
     }
 
-    // Blindaje determinista de link Portal por Rol (cero fugas de link titular hacia empleados ni en Nodos)
-    if (!esAgenteNodos) {
+    // Blindaje determinista de link Portal por Rol (cero fugas de link titular hacia empleados, Nodos, prospectos o externos)
+    if (esAgenteExternoLibre) {
+        tipoB2Final = 'VACIA';
+        codsSel = [];
+        codsPdf = [];
+        sugerirPdfFinal = false;
+        sugerirPdfCcFinal = false;
+        habilitarGestionFacturaFinal = false;
+        if (agenteFinal === 'LIBRE_NO_COMERCIAL' && !instClean) {
+            b3Final = '';
+        }
+    } else if (!esAgenteNodos) {
         if (tipoB2Final === 'LINK_DEMO_NODO') {
+            tipoB2Final = 'VACIA';
+        }
+        if (!tieneFichaBunker && (tipoB2Final === 'LINK_PORTAL' || tipoB2Final === 'LINK_SEGUIMIENTO_ORDEN')) {
             tipoB2Final = 'VACIA';
         }
         if (tipoPortalNorm === 'ENCARGADO_ARMADOR_PENDIENTE' && (tipoB2Final === 'LINK_PORTAL' || tipoB2Final === 'LINK_SEGUIMIENTO_ORDEN')) {
@@ -1192,13 +1348,19 @@ async function razonarAsistenciaHibridaClienteWa({
         }
     }
 
+    const frenteUtilizadoFinal = esAgenteNodos
+        ? 'NODOS'
+        : (esAgenteExternoLibre ? (agenteFinal === 'PROVEEDOR_COMPRAS' ? 'PROVEEDOR' : 'PERSONAL') : 'MAYORISTA');
+
     const resultadoBlindado = {
         usando_ia_real: true,
         modo_credencial: cred.modo,
         carril_utilizado: carrilFinal,
         agente_utilizado: agenteFinal,
-        frente_utilizado: esAgenteNodos ? 'NODOS' : 'MAYORISTA',
-        tipo_acceso_portal: esAgenteNodos ? 'NO_APLICA_NODO' : tipoPortalNorm,
+        frente_utilizado: frenteUtilizadoFinal,
+        tipo_acceso_portal: (esAgenteNodos || esAgenteExternoLibre)
+            ? 'NO_APLICA_NODO'
+            : (tieneFichaBunker ? tipoPortalNorm : 'SIN_FICHA_BUNKER'),
         _usage: _ultimoUsageGemini || null,
         situacion_dialogo: String(parsed.situacion_dialogo || agenteFinal).trim(),
         titulo_intencion: aplicarClavijasTextoDeterministaWa(parsed.titulo_intencion || ''),
@@ -1234,8 +1396,11 @@ async function razonarAsistenciaHibridaClienteWa({
 module.exports = {
     CARRILES_AGENTES_WA,
     AGENTES_NODOS_SET,
+    AGENTES_EXTERNOS_LIBRES_SET,
     esAgenteEspecialistaNodos,
+    esAgenteExternoNoB2B,
     DATOS_BANCARIOS_LAMDA,
+    VERDADES_OPERATIVAS_LAMDA,
     obtenerModoCredencialGemini,
     aplicarClavijasTextoDeterministaWa,
     transcribirAudioOggConGemini,

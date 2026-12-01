@@ -899,9 +899,14 @@ async function obtenerContextoLogisticoClienteWa(lomasIdNum) {
  */
 async function enriquecerContextoDeterministaRazonamientoWa({
     clienteId,
+    cliRowPreloaded = null,
     estadoCuentaBase = {},
     contextoLogisticoBase = null,
-    diasSinCompraBase = null
+    diasSinCompraBase = null,
+    incluirCuentaCorriente = true,
+    incluirLogistica = true,
+    incluirDiasSinCompra = true,
+    incluirSoloFlagCuentaCorriente = false
 } = {}) {
     const outCuenta = { ...(estadoCuentaBase || {}) };
     let outLogistica = contextoLogisticoBase || null;
@@ -918,38 +923,57 @@ async function enriquecerContextoDeterministaRazonamientoWa({
     }
 
     try {
-        const cliRes = await pool.query(`
-            SELECT id, codigo_bunker_cliente, lomas_soft_id
-            FROM public.bunker_clientes
-            WHERE id = $1
-            LIMIT 1
-        `, [Number(clienteId)]);
+        let cli = cliRowPreloaded;
+        if (!cli) {
+            const cliRes = await pool.query(`
+                SELECT id, codigo_bunker_cliente, lomas_soft_id
+                FROM public.bunker_clientes
+                WHERE id = $1
+                LIMIT 1
+            `, [Number(clienteId)]);
+            cli = cliRes.rows[0] || null;
+        }
 
-        if (cliRes.rows.length > 0) {
-            const cli = cliRes.rows[0];
+        if (cli) {
             const lomasIdNum = (cli.lomas_soft_id && /^\d+$/.test(String(cli.lomas_soft_id).trim()))
                 ? parseInt(String(cli.lomas_soft_id).trim(), 10)
                 : null;
 
-            // 1. Cuenta Corriente determinista (composicionSaldo + salvavidas)
-            if (cli.codigo_bunker_cliente) {
+            const tareaCc = async () => {
+                if (!cli.codigo_bunker_cliente) return;
+                if (!incluirCuentaCorriente) {
+                    if (incluirSoloFlagCuentaCorriente && outCuenta.tiene_cuenta_corriente_habilitada === undefined) {
+                        try {
+                            const exRes = await pool.query(`
+                                SELECT EXISTS(
+                                    SELECT 1 FROM public.factura_cuentas_corrientes
+                                    WHERE TRIM(codigo_bunker_cliente) = TRIM($1)
+                                      AND COALESCE(estado, 'ACTIVA') <> 'ARCHIVADA_UNIFICADA'
+                                ) AS tiene_cc
+                            `, [cli.codigo_bunker_cliente]);
+                            outCuenta.tiene_cuenta_corriente_habilitada = Boolean(exRes.rows[0]?.tiene_cc);
+                        } catch (_) {}
+                    }
+                    return;
+                }
                 try {
                     const ccRes = await pool.query(`
-                        SELECT id, saldo, saldo_apertura
+                        SELECT id, saldo, saldo_apertura, estado
                         FROM public.factura_cuentas_corrientes
                         WHERE TRIM(codigo_bunker_cliente) = TRIM($1)
                         ORDER BY creada_en ASC, id ASC
                     `, [cli.codigo_bunker_cliente]);
+                    outCuenta.tiene_cuenta_corriente_habilitada = ccRes.rows.length > 0;
                     if (ccRes.rows.length > 0) {
                         const cc = ccRes.rows[0];
                         const saldoConsolidado = ccRes.rows.length > 1
                             ? ccRes.rows.reduce((acc, r) => acc + (parseFloat(r.saldo) || 0), 0)
                             : parseFloat(cc.saldo ?? cc.saldo_apertura ?? 0);
 
-                        let comp = null;
-                        let salv = null;
-                        try { comp = await calcularComposicionSaldo(cc.id, pool); } catch (_) {}
-                        try { salv = await salvavidasService.calcularSimulacionCuenta(cc.id, { persistir_sombra: false }, pool); } catch (_) {}
+                        const [comp, salv] = await Promise.all([
+                            calcularComposicionSaldo(cc.id, pool).catch(() => null),
+                            salvavidasService.calcularSimulacionCuenta(cc.id, { persistir_sombra: false }, pool).catch(() => null)
+                        ]);
 
                         const finConIva = Number(salv?.financiacion_total_con_iva || 0);
                         const saldoTotalProy = finConIva > 1
@@ -993,28 +1017,32 @@ async function enriquecerContextoDeterministaRazonamientoWa({
                 } catch (eCc) {
                     console.warn('⚠️ [CRM-WA-RAZONAR] Error enriqueciendo CC determinista:', eCc.message);
                 }
-            }
+            };
 
-            // 2. Contexto logístico real desde PostgreSQL
-            if (!outLogistica && lomasIdNum !== null) {
-                outLogistica = await obtenerContextoLogisticoClienteWa(lomasIdNum);
-            }
+            const tareaLogistica = async () => {
+                if (incluirLogistica && !outLogistica && lomasIdNum !== null) {
+                    outLogistica = await obtenerContextoLogisticoClienteWa(lomasIdNum);
+                }
+            };
 
-            // 3. Días sin compra reales
-            if (outDiasSinCompra === null && lomasIdNum !== null) {
-                try {
-                    const dcRes = await pool.query(`
-                        SELECT GREATEST(0, EXTRACT(DAY FROM (NOW() - MAX(COALESCE(fecha_actualizacion, fecha))))::int) AS dias
-                        FROM public.presupuestos
-                        WHERE NULLIF(regexp_replace(id_cliente::text, '^0+', ''), '')::integer = $1
-                          AND (estado IS NULL OR LOWER(TRIM(estado)) NOT IN ('anulado', 'anulada', 'cancelado', 'cancelada', 'baja', 'eliminado', 'eliminada'))
-                          AND (activo IS NULL OR activo = true)
-                    `, [lomasIdNum]);
-                    if (dcRes.rows[0]?.dias !== null && dcRes.rows[0]?.dias !== undefined) {
-                        outDiasSinCompra = Number(dcRes.rows[0].dias);
-                    }
-                } catch (_) {}
-            }
+            const tareaDiasSinCompra = async () => {
+                if (incluirDiasSinCompra && outDiasSinCompra === null && lomasIdNum !== null) {
+                    try {
+                        const dcRes = await pool.query(`
+                            SELECT GREATEST(0, EXTRACT(DAY FROM (NOW() - MAX(COALESCE(fecha_actualizacion, fecha))))::int) AS dias
+                            FROM public.presupuestos
+                            WHERE NULLIF(regexp_replace(id_cliente::text, '^0+', ''), '')::integer = $1
+                              AND (estado IS NULL OR LOWER(TRIM(estado)) NOT IN ('anulado', 'anulada', 'cancelado', 'cancelada', 'baja', 'eliminado', 'eliminada'))
+                              AND (activo IS NULL OR activo = true)
+                        `, [lomasIdNum]);
+                        if (dcRes.rows[0]?.dias !== null && dcRes.rows[0]?.dias !== undefined) {
+                            outDiasSinCompra = Number(dcRes.rows[0].dias);
+                        }
+                    } catch (_) {}
+                }
+            };
+
+            await Promise.all([tareaCc(), tareaLogistica(), tareaDiasSinCompra()]);
         }
     } catch (err) {
         console.warn('⚠️ [CRM-WA-RAZONAR] Error en enriquecimiento determinista:', err.message);
@@ -2651,34 +2679,67 @@ router.post('/crm/whatsapp/chats/:id/leer-imagen', async (req, res) => {
     }
 });
 
+async function fetchWaServiceConTimeout(url, options = {}, timeoutMs = 45000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(url, { ...options, signal: controller.signal });
+    } catch (err) {
+        if (err && err.name === 'AbortError') {
+            throw new Error(`Timeout de comunicación con el motor WhatsApp (:3004) tras ${Math.round(timeoutMs / 1000)}s`);
+        }
+        throw err;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+function extraerMsgIdRespuestaWa(data) {
+    if (!data || typeof data !== 'object') return null;
+    return data.msgId
+        || (Array.isArray(data.detalles) && data.detalles[0]?.msgId)
+        || (Array.isArray(data.resultados) && data.resultados[0]?.msgId)
+        || data.data?.msgId
+        || null;
+}
+
 /**
  * POST /api/crm/whatsapp/chats/:id/enviar
  * Envía un mensaje de WhatsApp desde la Consola o desde la Respuesta Rápida de Pizarra
  * y apaga automáticamente el alerta de espera de respuesta.
+ * Blindado contra falsos HTTP 500 post-envío una vez que :3004 confirma despacho exitoso.
  */
 router.post('/crm/whatsapp/chats/:id/enviar', async (req, res) => {
     try {
-        const chatPk = parseInt(req.params.id);
-        const { mensajeTexto, borradorOriginalB1 } = req.body;
+        const chatPk = parseInt(req.params.id, 10);
+        const { mensajeTexto, borradorOriginalB1, telefono, clienteId } = req.body || {};
 
         if (!mensajeTexto || !String(mensajeTexto).trim()) {
             return res.status(400).json({ success: false, error: 'El mensaje no puede estar vacío.' });
         }
 
-        const chatRes = await pool.query('SELECT * FROM public.crm_whatsapp_chats WHERE id = $1 LIMIT 1', [chatPk]);
-        if (chatRes.rows.length === 0) {
-            return res.status(404).json({ success: false, error: 'Chat no encontrado.' });
+        const telBodyLimpio = String(telefono || '').trim();
+        let chat = null;
+        let destinatarioWa = telBodyLimpio;
+
+        if (!destinatarioWa) {
+            const chatRes = await pool.query('SELECT * FROM public.crm_whatsapp_chats WHERE id = $1 LIMIT 1', [chatPk]);
+            if (chatRes.rows.length === 0) {
+                return res.status(404).json({ success: false, error: 'Chat no encontrado.' });
+            }
+            chat = chatRes.rows[0];
+            destinatarioWa = chat.telefono_normalizado;
         }
 
-        const chat = chatRes.rows[0];
-        const response = await fetch('http://127.0.0.1:3004/facturacion/whatsapp/enviar-mensaje', {
+        const textoLimpio = String(mensajeTexto).trim();
+        const response = await fetchWaServiceConTimeout('http://127.0.0.1:3004/facturacion/whatsapp/enviar-mensaje', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                destinatarios: chat.telefono_normalizado,
-                mensajeTexto: String(mensajeTexto).trim()
+                destinatarios: destinatarioWa,
+                mensajeTexto: textoLimpio
             })
-        });
+        }, 45000);
 
         const data = await response.json().catch(() => ({}));
         if (!response.ok || !data.success) {
@@ -2686,7 +2747,7 @@ router.post('/crm/whatsapp/chats/:id/enviar', async (req, res) => {
                 ? data.detalles[0].error
                 : (data.error || data.message || 'No se pudo enviar el mensaje por WhatsApp.');
             if (/No LID for user/i.test(detalleError)) {
-                detalleError = `El número +${chat.telefono_normalizado} no tiene una cuenta de WhatsApp activa.`;
+                detalleError = `El número +${destinatarioWa} no tiene una cuenta de WhatsApp activa.`;
             }
             const safeStatus = [502, 503, 504].includes(response.status) ? 500 : (response.status || 500);
             return res.status(safeStatus).json({
@@ -2696,31 +2757,52 @@ router.post('/crm/whatsapp/chats/:id/enviar', async (req, res) => {
             });
         }
 
-        // Asegurar apagado inmediato de alerta en BD con marca de agua de atención
-        await pool.query(`
-            UPDATE public.crm_whatsapp_chats
-            SET esperando_respuesta = false,
-                no_leidos = 0,
-                marcado_pendiente_manual = false,
-                atendido_hasta_at = NOW(),
-                ultimo_mensaje_texto = $2,
-                ultimo_mensaje_from_me = true,
-                ultimo_mensaje_at = NOW(),
-                updated_at = NOW()
-            WHERE id = $1
-        `, [chatPk, String(mensajeTexto).trim()]);
+        const msgId = extraerMsgIdRespuestaWa(data);
+        let aprendizajeDetectado = null;
+        let dbSyncWarning = null;
 
-        // Fase 3.5: Aprendizaje automático determinista de trato/apodo (0 tokens IA extra)
-        const aprendizajeDetectado = await procesarAprendizajeTratoAlEnviarWa({
-            chat,
-            mensajeEnviado: String(mensajeTexto).trim(),
-            borradorOriginalB1: String(borradorOriginalB1 || '')
-        });
+        // Post-proceso 100% no bloqueante: el mensaje YA salió por WhatsApp (:3004 confirmó success).
+        try {
+            if (Number.isFinite(chatPk) && chatPk > 0) {
+                const updRes = await pool.query(`
+                    UPDATE public.crm_whatsapp_chats
+                    SET esperando_respuesta = false,
+                        no_leidos = 0,
+                        marcado_pendiente_manual = false,
+                        atendido_hasta_at = NOW(),
+                        ultimo_mensaje_texto = $2,
+                        ultimo_mensaje_from_me = true,
+                        ultimo_mensaje_at = NOW(),
+                        updated_at = NOW()
+                    WHERE id = $1
+                    RETURNING *
+                `, [chatPk, textoLimpio]);
+                if (!chat && updRes.rows.length > 0) {
+                    chat = updRes.rows[0];
+                }
+            }
 
-        res.json({
+            const chatParaAprendizaje = chat || {
+                id: Number.isFinite(chatPk) ? chatPk : null,
+                telefono_normalizado: destinatarioWa,
+                bunker_cliente_id: clienteId ? parseInt(clienteId, 10) : null
+            };
+            aprendizajeDetectado = await procesarAprendizajeTratoAlEnviarWa({
+                chat: chatParaAprendizaje,
+                mensajeEnviado: textoLimpio,
+                borradorOriginalB1: String(borradorOriginalB1 || '')
+            });
+        } catch (postErr) {
+            dbSyncWarning = postErr.message || 'Error no crítico sincronizando CRM local tras el envío.';
+            console.warn('⚠️ [CRM-WA-HUB] Envío WA confirmado, pero falló post-proceso BD:', dbSyncWarning);
+        }
+
+        return res.json({
             success: true,
+            msgId,
             message: 'Mensaje enviado correctamente.',
             aprendizaje_detectado: aprendizajeDetectado,
+            db_sync_warning: dbSyncWarning,
             data
         });
     } catch (error) {
@@ -2747,14 +2829,14 @@ router.post('/crm/whatsapp/enviar-directo', async (req, res) => {
             return res.status(400).json({ success: false, error: 'El mensaje no puede estar vacío.' });
         }
 
-        const response = await fetch('http://127.0.0.1:3004/facturacion/whatsapp/enviar-mensaje', {
+        const response = await fetchWaServiceConTimeout('http://127.0.0.1:3004/facturacion/whatsapp/enviar-mensaje', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 destinatarios: telLimpio,
                 mensajeTexto: textoFinal
             })
-        });
+        }, 45000);
 
         const data = await response.json().catch(() => ({}));
         if (!response.ok || !data.success) {
@@ -2772,22 +2854,30 @@ router.post('/crm/whatsapp/enviar-directo', async (req, res) => {
             });
         }
 
-        await pool.query(`
-            UPDATE public.crm_whatsapp_chats
-            SET esperando_respuesta = false,
-                no_leidos = 0,
-                marcado_pendiente_manual = false,
-                atendido_hasta_at = NOW(),
-                ultimo_mensaje_texto = $2,
-                ultimo_mensaje_from_me = true,
-                ultimo_mensaje_at = NOW(),
-                updated_at = NOW()
-            WHERE RIGHT(REGEXP_REPLACE(COALESCE(telefono_normalizado, ''), '[^0-9]', '', 'g'), 10) = RIGHT($1, 10)
-        `, [telLimpio, textoFinal]).catch(() => {});
+        const msgId = extraerMsgIdRespuestaWa(data);
+        let dbSyncWarning = null;
+        try {
+            await pool.query(`
+                UPDATE public.crm_whatsapp_chats
+                SET esperando_respuesta = false,
+                    no_leidos = 0,
+                    marcado_pendiente_manual = false,
+                    atendido_hasta_at = NOW(),
+                    ultimo_mensaje_texto = $2,
+                    ultimo_mensaje_from_me = true,
+                    ultimo_mensaje_at = NOW(),
+                    updated_at = NOW()
+                WHERE RIGHT(REGEXP_REPLACE(COALESCE(telefono_normalizado, ''), '[^0-9]', '', 'g'), 10) = RIGHT($1, 10)
+            `, [telLimpio, textoFinal]);
+        } catch (postErr) {
+            dbSyncWarning = postErr.message;
+        }
 
         res.json({
             success: true,
+            msgId,
             message: 'Mensaje directo enviado correctamente.',
+            db_sync_warning: dbSyncWarning,
             data
         });
     } catch (error) {
@@ -2811,7 +2901,7 @@ router.post('/crm/whatsapp/enviar-documento', async (req, res) => {
             });
         }
 
-        const response = await fetch('http://127.0.0.1:3004/facturacion/whatsapp/enviar-documento', {
+        const response = await fetchWaServiceConTimeout('http://127.0.0.1:3004/facturacion/whatsapp/enviar-documento', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -2820,7 +2910,7 @@ router.post('/crm/whatsapp/enviar-documento', async (req, res) => {
                 filename: filename || 'Lista_de_Precios_LAMDA.pdf',
                 mensajeTexto: mensajeTexto || '📄 Lista de Precios LAMDA'
             })
-        });
+        }, 60000);
 
         const data = await response.json().catch(() => ({}));
         if (!response.ok || !data.success) {
@@ -2835,23 +2925,34 @@ router.post('/crm/whatsapp/enviar-documento', async (req, res) => {
             });
         }
 
+        const msgId = extraerMsgIdRespuestaWa(data);
+        let dbSyncWarning = null;
         const resumenDoc = `📄 [${filename || 'Documento.pdf'}] ${String(mensajeTexto || '').trim()}`.trim();
         if (chatId) {
-            await pool.query(`
-                UPDATE public.crm_whatsapp_chats
-                SET esperando_respuesta = false,
-                    no_leidos = 0,
-                    marcado_pendiente_manual = false,
-                    atendido_hasta_at = NOW(),
-                    ultimo_mensaje_texto = $2,
-                    ultimo_mensaje_from_me = true,
-                    ultimo_mensaje_at = NOW(),
-                    updated_at = NOW()
-                WHERE id = $1
-            `, [parseInt(chatId, 10), resumenDoc]).catch(() => {});
+            try {
+                await pool.query(`
+                    UPDATE public.crm_whatsapp_chats
+                    SET esperando_respuesta = false,
+                        no_leidos = 0,
+                        marcado_pendiente_manual = false,
+                        atendido_hasta_at = NOW(),
+                        ultimo_mensaje_texto = $2,
+                        ultimo_mensaje_from_me = true,
+                        ultimo_mensaje_at = NOW(),
+                        updated_at = NOW()
+                    WHERE id = $1
+                `, [parseInt(chatId, 10), resumenDoc]);
+            } catch (postErr) {
+                dbSyncWarning = postErr.message;
+            }
         }
 
-        res.json(data);
+        res.json({
+            ...data,
+            success: true,
+            msgId,
+            db_sync_warning: dbSyncWarning
+        });
     } catch (error) {
         console.error('❌ [CRM-WA-HUB] Error en /crm/whatsapp/enviar-documento:', error.message);
         res.status(500).json({ success: false, error: error.message });
@@ -4903,8 +5004,9 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
         const agenteObjNorm = String(body.agenteObjetivo || 'AUTO').trim().toUpperCase();
         const carrilReq = body.carril ? String(body.carril).trim().toUpperCase() : '';
         const instruccionOperador = String(body.instruccionOperador || '').trim();
+        const modoAdaptarRapido = Boolean(body.modoAdaptarRapido);
 
-        // Resolver deterministamente rol_operativo, trato, categoría, frente_activo y nodo_captacion_json desde crm_whatsapp_chats
+        // Resolver deterministamente rol_operativo, trato, categoría, frente_activo y ficha Búnker en paralelo
         let rolOperativo = body.rolOperativo || null;
         let contactoCargo = body.contactoCargo || '';
         let apodoConfirmadoMartin = body.apodoConfirmadoMartin || '';
@@ -4912,63 +5014,98 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
         let otrosContactosCliente = Array.isArray(body.otrosContactosCliente) ? body.otrosContactosCliente : [];
         let chatRowDb = null;
         let cliRowDb = null;
-        if (chatIdNum > 0) {
-            try {
-                const chMeta = await pool.query(`
+
+        const [chMetaRes, rCliPreRes] = await Promise.all([
+            chatIdNum > 0
+                ? pool.query(`
                     SELECT id, chat_id, bunker_cliente_id, codigo_bunker_cliente, telefono_normalizado,
                            cliente_nombre, contacto_nombre, pushname_wa, rol_operativo, contacto_cargo,
                            apodo_preferido, memoria_trato_json, categoria_contacto, frente_activo, nodo_captacion_json
                     FROM public.crm_whatsapp_chats
                     WHERE id = $1
                     LIMIT 1
-                `, [chatIdNum]);
-                if (chMeta.rows.length > 0) {
-                    const rowCh = chMeta.rows[0];
-                    chatRowDb = rowCh;
-                    if (!rolOperativo && rowCh.rol_operativo) rolOperativo = rowCh.rol_operativo;
-                    if (!contactoCargo && rowCh.contacto_cargo) contactoCargo = rowCh.contacto_cargo;
-                    if (!apodoConfirmadoMartin && rowCh.apodo_preferido) apodoConfirmadoMartin = rowCh.apodo_preferido;
-                    if (!notaTrato && rowCh.memoria_trato_json?.nota_trato) notaTrato = rowCh.memoria_trato_json.nota_trato;
-                    if (otrosContactosCliente.length === 0 && rowCh.bunker_cliente_id) {
-                        const ocRes = await pool.query(`
-                            SELECT id, contacto_nombre, contacto_cargo, rol_operativo, apodo_preferido, telefono_normalizado
-                            FROM public.crm_whatsapp_chats
-                            WHERE bunker_cliente_id = $1 AND id <> $2 AND COALESCE(modo_privacidad, 'ACTIVO') <> 'OCULTO'
-                            LIMIT 8
-                        `, [rowCh.bunker_cliente_id, chatIdNum]);
-                        otrosContactosCliente = ocRes.rows;
-                    }
-                    // Si el frontend no envió mensajes o les falta media_filename, completar desde BD
-                    if (rowCh.chat_id && (mensajesArr.length === 0 || mensajesArr.some(m => m && m.id && m.media_filename === undefined))) {
-                        const mDbRes = await pool.query(`
-                            SELECT id, msg_id, from_me, cuerpo, tipo_mensaje, media_filename, fecha_mensaje
-                            FROM (
-                                SELECT id, msg_id, from_me, cuerpo, tipo_mensaje, media_filename, fecha_mensaje
-                                FROM public.crm_whatsapp_mensajes
-                                WHERE chat_id = $1
-                                ORDER BY fecha_mensaje DESC, id DESC
-                                LIMIT 16
-                            ) sub
-                            ORDER BY fecha_mensaje ASC, id ASC
-                        `, [rowCh.chat_id]);
-                        if (mensajesArr.length === 0) {
-                            mensajesArr = mDbRes.rows;
-                        } else if (mDbRes.rows.length > 0) {
-                            const mapFn = new Map(mDbRes.rows.map(r => [Number(r.id), r.media_filename]));
-                            mensajesArr = mensajesArr.map(m => {
-                                if (m && m.id && m.media_filename === undefined && mapFn.has(Number(m.id))) {
-                                    return { ...m, media_filename: mapFn.get(Number(m.id)) };
-                                }
-                                return m;
-                            });
-                        }
-                    }
-                }
-            } catch (_) {}
+                `, [chatIdNum]).catch(() => ({ rows: [] }))
+                : Promise.resolve({ rows: [] }),
+            cliIdNum > 0
+                ? pool.query(`
+                    SELECT id, cliente_nombre, razon_social, codigo_bunker_cliente, lomas_soft_id,
+                           cuit_cuil, whatsapp_facturas, email_portal, email_portal_nombre, email_portal_cargo
+                    FROM public.bunker_clientes
+                    WHERE id = $1
+                    LIMIT 1
+                `, [cliIdNum]).catch(() => ({ rows: [] }))
+                : Promise.resolve({ rows: [] })
+        ]);
+
+        if (chMetaRes.rows.length > 0) {
+            chatRowDb = chMetaRes.rows[0];
+            if (!rolOperativo && chatRowDb.rol_operativo) rolOperativo = chatRowDb.rol_operativo;
+            if (!contactoCargo && chatRowDb.contacto_cargo) contactoCargo = chatRowDb.contacto_cargo;
+            if (!apodoConfirmadoMartin && chatRowDb.apodo_preferido) apodoConfirmadoMartin = chatRowDb.apodo_preferido;
+            if (!notaTrato && chatRowDb.memoria_trato_json?.nota_trato) notaTrato = chatRowDb.memoria_trato_json.nota_trato;
+        }
+        if (rCliPreRes.rows.length > 0) {
+            cliRowDb = rCliPreRes.rows[0];
         }
 
         const effectiveCliId = cliIdNum || Number(chatRowDb?.bunker_cliente_id || 0);
-        const categoriaEfectiva = String(body.categoriaContacto || chatRowDb?.categoria_contacto || (effectiveCliId > 0 ? 'CLIENTE_BUNKER' : 'PROSPECTO_NODO')).trim().toUpperCase();
+        const necesitaCompletarMsgs = Boolean(
+            chatRowDb?.chat_id && (
+                mensajesArr.length === 0
+                || mensajesArr.some(m => m && m.id && m.media_filename === undefined && /^(image|document|audio|video|ptt)$/i.test(String(m.tipo_mensaje || '')))
+            )
+        );
+
+        const [rCliFallback, ocRes, mDbRes] = await Promise.all([
+            (!cliRowDb && effectiveCliId > 0)
+                ? pool.query(`
+                    SELECT id, cliente_nombre, razon_social, codigo_bunker_cliente, lomas_soft_id,
+                           cuit_cuil, whatsapp_facturas, email_portal, email_portal_nombre, email_portal_cargo
+                    FROM public.bunker_clientes
+                    WHERE id = $1
+                    LIMIT 1
+                `, [effectiveCliId]).catch(() => ({ rows: [] }))
+                : Promise.resolve({ rows: [] }),
+            (otrosContactosCliente.length === 0 && effectiveCliId > 0 && !modoAdaptarRapido)
+                ? pool.query(`
+                    SELECT id, contacto_nombre, contacto_cargo, rol_operativo, apodo_preferido, telefono_normalizado
+                    FROM public.crm_whatsapp_chats
+                    WHERE bunker_cliente_id = $1 AND id <> $2 AND COALESCE(modo_privacidad, 'ACTIVO') <> 'OCULTO'
+                    LIMIT 8
+                `, [effectiveCliId, chatIdNum]).catch(() => ({ rows: [] }))
+                : Promise.resolve({ rows: [] }),
+            necesitaCompletarMsgs
+                ? pool.query(`
+                    SELECT id, msg_id, from_me, cuerpo, tipo_mensaje, media_filename, fecha_mensaje
+                    FROM (
+                        SELECT id, msg_id, from_me, cuerpo, tipo_mensaje, media_filename, fecha_mensaje
+                        FROM public.crm_whatsapp_mensajes
+                        WHERE chat_id = $1
+                        ORDER BY fecha_mensaje DESC, id DESC
+                        LIMIT 16
+                    ) sub
+                    ORDER BY fecha_mensaje ASC, id ASC
+                `, [chatRowDb.chat_id]).catch(() => ({ rows: [] }))
+                : Promise.resolve({ rows: [] })
+        ]);
+
+        if (!cliRowDb && rCliFallback.rows.length > 0) cliRowDb = rCliFallback.rows[0];
+        if (otrosContactosCliente.length === 0 && ocRes.rows.length > 0) otrosContactosCliente = ocRes.rows;
+        if (necesitaCompletarMsgs && mDbRes.rows.length > 0) {
+            if (mensajesArr.length === 0) {
+                mensajesArr = mDbRes.rows;
+            } else {
+                const mapFn = new Map(mDbRes.rows.map(r => [Number(r.id), r.media_filename]));
+                mensajesArr = mensajesArr.map(m => {
+                    if (m && m.id && m.media_filename === undefined && mapFn.has(Number(m.id))) {
+                        return { ...m, media_filename: mapFn.get(Number(m.id)) };
+                    }
+                    return m;
+                });
+            }
+        }
+
+        const categoriaEfectiva = String(body.categoriaContacto || chatRowDb?.categoria_contacto || (effectiveCliId > 0 ? 'CLIENTE_BUNKER' : 'PROSPECTO')).trim().toUpperCase();
         const frenteEfectivo = String(body.frenteActivo || chatRowDb?.frente_activo || 'AUTO').trim().toUpperCase();
         const nodoCaptacionEfectivo = (body.nodoCaptacionJson && typeof body.nodoCaptacionJson === 'object')
             ? body.nodoCaptacionJson
@@ -4985,80 +5122,95 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             bunkerClienteId: effectiveCliId || null
         });
 
-        const correEspecialistaNodos = agenteHibridoLlm.esAgenteEspecialistaNodos(agenteObjNorm)
-            || (agenteObjNorm === 'AUTO' && detNodos.esFrenteNodos);
+        const esProveedorOPersonal = agenteHibridoLlm.esAgenteExternoNoB2B(agenteObjNorm)
+            || ((categoriaEfectiva === 'PROVEEDOR' || categoriaEfectiva === 'PERSONAL') && frenteEfectivo !== 'NODOS' && !detNodos.esFrenteNodos);
+
+        const correEspecialistaNodos = !esProveedorOPersonal && (
+            agenteHibridoLlm.esAgenteEspecialistaNodos(agenteObjNorm)
+            || (agenteObjNorm === 'AUTO' && detNodos.esFrenteNodos)
+        );
 
         let nodosReferencia = null;
         let nodoExistenteContacto = null;
         if (correEspecialistaNodos) {
-            nodosReferencia = await nodosCaptacionCrm.obtenerReferenciasNodosActivos().catch(() => nodosCaptacionCrm.REFERENCIAS_NODOS_FALLBACK);
-            nodoExistenteContacto = await nodosCaptacionCrm.buscarNodoExistenteDeContacto({
-                bunkerClienteId: effectiveCliId || null,
-                telefonoNormalizado: chatRowDb?.telefono_normalizado || ''
-            }).catch(() => null);
+            [nodosReferencia, nodoExistenteContacto] = await Promise.all([
+                nodosCaptacionCrm.obtenerReferenciasNodosActivos().catch(() => nodosCaptacionCrm.REFERENCIAS_NODOS_FALLBACK),
+                nodosCaptacionCrm.buscarNodoExistenteDeContacto({
+                    bunkerClienteId: effectiveCliId || null,
+                    telefonoNormalizado: chatRowDb?.telefono_normalizado || ''
+                }).catch(() => null)
+            ]);
         }
 
-        // Solo cargar ficha Búnker, Portal B2B y CC/Logística cuando NO estamos en especialista de Nodos
+        // Solo cargar ficha Búnker, Portal B2B y CC/Logística cuando corresponde al frente Mayorista
         let accesoPortal = null;
         let enriquecido = {
-            estadoCuentaDeterminista: body.estadoCuentaDeterminista || {},
+            estadoCuentaDeterminista: { ...(body.estadoCuentaDeterminista || {}) },
             contextoLogistico: body.contextoLogistico || null,
             diasSinCompra: body.diasSinCompra ?? null
         };
-        if (!correEspecialistaNodos) {
-            if (effectiveCliId > 0) {
-                try {
-                    const rCli = await pool.query(`
-                        SELECT id, cliente_nombre, razon_social, codigo_bunker_cliente, lomas_soft_id,
-                               cuit_cuil, whatsapp_facturas, email_portal, email_portal_nombre, email_portal_cargo
-                        FROM public.bunker_clientes
-                        WHERE id = $1
-                        LIMIT 1
-                    `, [effectiveCliId]);
-                    if (rCli.rows.length > 0) cliRowDb = rCli.rows[0];
-                } catch (_) {}
-            }
-
-            if (cliRowDb) {
-                const chatParaPortal = chatRowDb
-                    ? { ...chatRowDb, rol_operativo: rolOperativo || chatRowDb.rol_operativo }
-                    : (rolOperativo ? { id: chatIdNum, rol_operativo: rolOperativo } : null);
-                accesoPortal = await resolverAccesoPortalParaChatWa({
-                    cli: cliRowDb,
-                    chat: chatParaPortal,
-                    otrosContactos: otrosContactosCliente,
-                    forzarNuevaInvitacion: false,
-                    asegurarTokenSiNoIngreso: false
-                }).catch(() => null);
-            }
-
-            enriquecido = await enriquecerContextoDeterministaRazonamientoWa({
-                clienteId: effectiveCliId,
-                estadoCuentaBase: body.estadoCuentaDeterminista || {},
-                contextoLogisticoBase: body.contextoLogistico || null,
-                diasSinCompraBase: body.diasSinCompra ?? null
-            });
+        if (body.tieneCuentaCorrienteHabilitada !== undefined) {
+            enriquecido.estadoCuentaDeterminista.tiene_cuenta_corriente_habilitada = Boolean(body.tieneCuentaCorrienteHabilitada);
         }
 
-        const tipoAccesoPortal = correEspecialistaNodos
+        if (!correEspecialistaNodos && !esProveedorOPersonal) {
+            const requiereCcPesado = agenteObjNorm === 'AUTO' || agenteObjNorm === 'COBRANZA_COMPROBANTES' || agenteObjNorm === 'CUENTA_CORRIENTE';
+            const requiereLogPesado = agenteObjNorm === 'AUTO' || agenteObjNorm === 'LOGISTICA_ENTREGAS' || agenteObjNorm === 'POST_ENTREGA' || agenteObjNorm === 'RECLAMO_DEVOLUCION';
+            const yaTieneContextoPortalUi = Boolean(body.tipoAccesoPortal && (body.linkPortalCliente !== undefined || body.tipoAccesoPortal === 'TITULAR_ACTIVO' || body.tipoAccesoPortal === 'ENCARGADO_ARMADOR_PENDIENTE'));
+
+            const correrPortal = Boolean(cliRowDb) && !(modoAdaptarRapido && yaTieneContextoPortalUi);
+            const incluirCc = !(modoAdaptarRapido && !requiereCcPesado);
+            const incluirLog = !(modoAdaptarRapido && (!requiereLogPesado || Boolean(body.contextoLogistico)));
+            const incluirDias = !modoAdaptarRapido;
+
+            const chatParaPortal = chatRowDb
+                ? { ...chatRowDb, rol_operativo: rolOperativo || chatRowDb.rol_operativo }
+                : (rolOperativo ? { id: chatIdNum, rol_operativo: rolOperativo } : null);
+
+            [accesoPortal, enriquecido] = await Promise.all([
+                correrPortal
+                    ? resolverAccesoPortalParaChatWa({
+                        cli: cliRowDb,
+                        chat: chatParaPortal,
+                        otrosContactos: otrosContactosCliente,
+                        forzarNuevaInvitacion: false,
+                        asegurarTokenSiNoIngreso: false
+                    }).catch(() => null)
+                    : Promise.resolve(null),
+                enriquecerContextoDeterministaRazonamientoWa({
+                    clienteId: effectiveCliId,
+                    cliRowPreloaded: cliRowDb,
+                    estadoCuentaBase: enriquecido.estadoCuentaDeterminista,
+                    contextoLogisticoBase: body.contextoLogistico || null,
+                    diasSinCompraBase: body.diasSinCompra ?? null,
+                    incluirCuentaCorriente: incluirCc,
+                    incluirLogistica: incluirLog,
+                    incluirDiasSinCompra: incluirDias,
+                    incluirSoloFlagCuentaCorriente: !incluirCc
+                })
+            ]);
+        }
+
+        const esExternoOFueraB2B = correEspecialistaNodos || esProveedorOPersonal;
+        const tipoAccesoPortal = esExternoOFueraB2B
             ? 'NO_APLICA_NODO'
             : (accesoPortal?.tipo_acceso_portal
                 || String(body.tipoAccesoPortal || '').trim().toUpperCase()
-                || (Boolean(body.yaIngresoPortal) ? 'TITULAR_ACTIVO' : 'TITULAR_INVITACION_INICIAL'));
-        const aprobadorNombrePortal = correEspecialistaNodos
+                || (effectiveCliId > 0 ? (Boolean(body.yaIngresoPortal) ? 'TITULAR_ACTIVO' : 'TITULAR_INVITACION_INICIAL') : 'SIN_FICHA_BUNKER'));
+        const aprobadorNombrePortal = esExternoOFueraB2B
             ? ''
             : (accesoPortal?.delegacion_armador?.aprobador_nombre
                 || accesoPortal?.aprobador_sugerido?.nombre
                 || String(body.aprobadorNombre || '').trim());
-        const requiereValidacion4DigitosPortal = !correEspecialistaNodos && Boolean(accesoPortal?.delegacion_armador?.requiere_validacion_4_digitos);
-        const linkPortalEfectivo = correEspecialistaNodos
+        const requiereValidacion4DigitosPortal = !esExternoOFueraB2B && Boolean(accesoPortal?.delegacion_armador?.requiere_validacion_4_digitos);
+        const linkPortalEfectivo = esExternoOFueraB2B
             ? ''
             : (tipoAccesoPortal === 'ENCARGADO_ARMADOR_PEDIDO'
-                ? (accesoPortal?.link_armador_pedido || '')
-                : (tipoAccesoPortal === 'ENCARGADO_ARMADOR_PENDIENTE'
+                ? (accesoPortal?.link_armador_pedido || body.linkPortalCliente || '')
+                : (tipoAccesoPortal === 'ENCARGADO_ARMADOR_PENDIENTE' || tipoAccesoPortal === 'SIN_FICHA_BUNKER'
                     ? ''
                     : (accesoPortal?.link_invitacion_corto || accesoPortal?.link_portal_general || body.linkPortalCliente || '')));
-        const yaIngresoPortalEfectivo = !correEspecialistaNodos && tipoAccesoPortal === 'TITULAR_ACTIVO';
+        const yaIngresoPortalEfectivo = !esExternoOFueraB2B && tipoAccesoPortal === 'TITULAR_ACTIVO';
 
         const esTelefonoCompartido = Boolean(body.esTelefonoCompartido || String(rolOperativo || '').toUpperCase() === 'COMPARTIDO');
 
@@ -5073,12 +5225,12 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             esTelefonoCompartido,
             otrosContactosCliente,
             mensajesRecientes: mensajesArr,
-            catalogoCompacto: correEspecialistaNodos ? [] : (Array.isArray(body.catalogoCompacto) ? body.catalogoCompacto : []),
-            habitualesCliente: correEspecialistaNodos ? [] : (Array.isArray(body.habitualesCliente) ? body.habitualesCliente : []),
-            estadoCuentaDeterminista: correEspecialistaNodos ? {} : enriquecido.estadoCuentaDeterminista,
-            contextoLogistico: correEspecialistaNodos ? {} : enriquecido.contextoLogistico,
+            catalogoCompacto: esExternoOFueraB2B ? [] : (Array.isArray(body.catalogoCompacto) ? body.catalogoCompacto : []),
+            habitualesCliente: esExternoOFueraB2B ? [] : (Array.isArray(body.habitualesCliente) ? body.habitualesCliente : []),
+            estadoCuentaDeterminista: esExternoOFueraB2B ? {} : enriquecido.estadoCuentaDeterminista,
+            contextoLogistico: esExternoOFueraB2B ? {} : enriquecido.contextoLogistico,
             comprobanteLeido: body.comprobanteLeido || null,
-            diasSinCompra: correEspecialistaNodos ? null : enriquecido.diasSinCompra,
+            diasSinCompra: esExternoOFueraB2B ? null : enriquecido.diasSinCompra,
             linkPortalCliente: linkPortalEfectivo,
             yaIngresoPortal: yaIngresoPortalEfectivo,
             tipoAccesoPortal,
@@ -5091,6 +5243,7 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             frenteActivo: frenteEfectivo,
             nodoCaptacionJson: nodoCaptacionEfectivo,
             bunkerClienteId: effectiveCliId || null,
+            tieneCuentaCorrienteHabilitada: enriquecido.estadoCuentaDeterminista?.tiene_cuenta_corriente_habilitada,
             nodosReferencia,
             nodoExistenteContacto,
             contextoNodosPrecalculado: detNodos,
@@ -5100,7 +5253,9 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
         if (resultado && typeof resultado === 'object') {
             resultado._chat_id_razonado = chatIdNum || null;
             resultado._tipo_acceso_portal = tipoAccesoPortal;
-            resultado._frente_razonado = agenteHibridoLlm.esAgenteEspecialistaNodos(resultado.agente_utilizado) ? 'NODOS' : 'MAYORISTA';
+            resultado._frente_razonado = agenteHibridoLlm.esAgenteEspecialistaNodos(resultado.agente_utilizado)
+                ? 'NODOS'
+                : (resultado.frente_utilizado || 'MAYORISTA');
         }
 
         // Persistencia aislada por frente:
@@ -5147,12 +5302,13 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             nodos_referencia: nodosReferencia || undefined,
             contexto_nodos: detNodos,
             contexto_determinista: {
-                tramo_real: correEspecialistaNodos ? 'NO_APLICA_NODO' : (enriquecido.estadoCuentaDeterminista?.tramo_real || 'EN_TERMINO'),
-                saldo_total: correEspecialistaNodos ? 0 : Number(enriquecido.estadoCuentaDeterminista?.saldo_total || 0),
-                logistica_estado: correEspecialistaNodos ? 'NO_APLICA_NODO' : (enriquecido.contextoLogistico?.estado_normalizado || 'SIN_PEDIDO_ACTIVO'),
-                dias_sin_compra: correEspecialistaNodos ? null : enriquecido.diasSinCompra,
+                tramo_real: esExternoOFueraB2B ? 'NO_APLICA_NODO' : (enriquecido.estadoCuentaDeterminista?.tramo_real || 'EN_TERMINO'),
+                saldo_total: esExternoOFueraB2B ? 0 : Number(enriquecido.estadoCuentaDeterminista?.saldo_total || 0),
+                tiene_cuenta_corriente_habilitada: !esExternoOFueraB2B && Boolean(enriquecido.estadoCuentaDeterminista?.tiene_cuenta_corriente_habilitada),
+                logistica_estado: esExternoOFueraB2B ? 'NO_APLICA_NODO' : (enriquecido.contextoLogistico?.estado_normalizado || 'SIN_PEDIDO_ACTIVO'),
+                dias_sin_compra: esExternoOFueraB2B ? null : enriquecido.diasSinCompra,
                 tipo_acceso_portal: tipoAccesoPortal,
-                frente_efectivo: agenteHibridoLlm.esAgenteEspecialistaNodos(resultado?.agente_utilizado) ? 'NODOS' : 'MAYORISTA'
+                frente_efectivo: resultado?.frente_utilizado || (correEspecialistaNodos ? 'NODOS' : 'MAYORISTA')
             }
         });
     } catch (error) {
@@ -5215,6 +5371,288 @@ router.post('/crm/whatsapp/clientes/:id/pdf-config', async (req, res) => {
         res.json({ success: true, cliente_id: clienteId, config });
     } catch (error) {
         console.error('❌ [CRM-PDF-CONFIG-POST] Error:', error.message);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// ============================================================================
+// BOTONERA RÁPIDA DETERMINISTA (Links Punto de Entrega / Ensobrado + Instructivo PDF)
+// ============================================================================
+
+async function buscarClienteBunkerPorIdentificadorWa(identificador) {
+    const clean = String(identificador || '').trim();
+    if (!clean) return null;
+    const isNum = /^\d+$/.test(clean);
+    const resCli = await pool.query(`
+        SELECT id, codigo_bunker_cliente, lomas_soft_id, cliente_nombre, razon_social, whatsapp_facturas
+        FROM public.bunker_clientes
+        WHERE ($1::boolean AND id = $2::int)
+           OR TRIM(codigo_bunker_cliente) = $3
+           OR TRIM(COALESCE(lomas_soft_id::text, '')) = $3
+        LIMIT 1
+    `, [isNum, isNum ? parseInt(clean, 10) : 0, clean]);
+    return resCli.rows[0] || null;
+}
+
+async function obtenerPdfInstructivoEnsobradoBufferWa() {
+    try {
+        const resp = await fetchWaServiceConTimeout('http://127.0.0.1:3005/api/logistica/pagos-efectivo/instructivo-pdf', {
+            method: 'GET'
+        }, 12000);
+        if (resp.ok) {
+            const arrBuf = await resp.arrayBuffer();
+            if (arrBuf && arrBuf.byteLength > 200) {
+                return Buffer.from(arrBuf);
+            }
+        }
+    } catch (_) {}
+
+    const cuentaCorrienteController = require('../../logistica/controllers/cuentaCorrienteController');
+    const resPdf = await cuentaCorrienteController.obtenerRecomendacionesEnsobradoPdfBuffer();
+    return Buffer.isBuffer(resPdf) ? resPdf : resPdf.buffer;
+}
+
+/**
+ * POST /api/crm/whatsapp/clientes/:clienteId/link-punto-entrega
+ * Reutiliza solicitud PENDIENTE vigente (<= 7 días) o genera una nueva vía Logística (:3005).
+ */
+router.post('/crm/whatsapp/clientes/:clienteId/link-punto-entrega', async (req, res) => {
+    try {
+        const cli = await buscarClienteBunkerPorIdentificadorWa(req.params.clienteId);
+        if (!cli) {
+            return res.status(404).json({ success: false, error: 'Cliente Búnker no encontrado.' });
+        }
+        const idClienteQuery = String(cli.lomas_soft_id || '').trim() || String(cli.codigo_bunker_cliente || cli.id);
+
+        // 1. Intentar reutilizar solicitud PENDIENTE vigente de los últimos 7 días
+        try {
+            const listRes = await fetchWaServiceConTimeout(
+                `http://127.0.0.1:3005/api/logistica/domicilios/solicitudes?id_cliente=${encodeURIComponent(idClienteQuery)}`,
+                { method: 'GET' },
+                8000
+            );
+            const listData = await listRes.json().catch(() => ({}));
+            const ahoraMs = Date.now();
+            const hace7dMs = ahoraMs - (7 * 24 * 3600 * 1000);
+            const solicitudes = Array.isArray(listData?.solicitudes) ? listData.solicitudes : [];
+            const vigente = solicitudes.find(s => {
+                if (!s || String(s.estado || '').toUpperCase() !== 'PENDIENTE') return false;
+                if (s.fecha_expiracion && new Date(s.fecha_expiracion).getTime() <= ahoraMs) return false;
+                const tsCrea = s.creado_en ? new Date(s.creado_en).getTime() : ahoraMs;
+                return tsCrea >= hace7dMs && Boolean(s.url_publica || s.token);
+            });
+            if (vigente) {
+                const urlPub = vigente.url_publica || `https://logistica.lamdaser.com/mi-domicilio/${vigente.token}`;
+                return res.json({
+                    success: true,
+                    reutilizada: true,
+                    url_publica: urlPub,
+                    solicitud: vigente
+                });
+            }
+        } catch (_) {}
+
+        // 2. Crear nueva solicitud en Logística (:3005)
+        const createRes = await fetchWaServiceConTimeout('http://127.0.0.1:3005/api/logistica/domicilios/solicitudes', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                id_cliente: idClienteQuery,
+                modo: 'ALTA_NUEVA',
+                marcar_predeterminado: true,
+                vigencia_dias: 7,
+                creado_por: 'crm_whatsapp_hub'
+            })
+        }, 12000);
+
+        const createData = await createRes.json().catch(() => ({}));
+        if (!createRes.ok || !createData.success || !createData.url_publica) {
+            return res.status(createRes.status >= 400 ? createRes.status : 500).json({
+                success: false,
+                error: createData.error || 'No se pudo generar el link de Punto de Entrega.'
+            });
+        }
+
+        return res.json({
+            success: true,
+            reutilizada: false,
+            url_publica: createData.url_publica,
+            qr_data_url: createData.qr_data_url || null,
+            solicitud: createData.solicitud || null
+        });
+    } catch (error) {
+        console.error('❌ [CRM-WA-HUB] Error generando link punto de entrega:', error.message);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+/**
+ * POST /api/crm/whatsapp/clientes/:clienteId/link-ensobrado
+ * Reutiliza un sobre PENDIENTE_ENSOBRADO abierto reciente (<= 7 días) o crea uno nuevo vía :3005.
+ * Siempre expone la URL canónica del Portal B2B oficial.
+ */
+router.post('/crm/whatsapp/clientes/:clienteId/link-ensobrado', async (req, res) => {
+    try {
+        const cli = await buscarClienteBunkerPorIdentificadorWa(req.params.clienteId);
+        if (!cli || !cli.codigo_bunker_cliente) {
+            return res.status(404).json({ success: false, error: 'Cliente Búnker no encontrado o sin código Búnker.' });
+        }
+
+        const portalBase = resolverUrlPortalB2BOficialWa();
+        const codBunker = String(cli.codigo_bunker_cliente).trim();
+
+        // 1. Reutilizar sobre PENDIENTE_ENSOBRADO abierto de los últimos 7 días
+        try {
+            const abiertoRes = await pool.query(`
+                SELECT id, codigo_sobre, token_publico, cliente_id, fecha_creacion
+                FROM public.factura_pagos_efectivo
+                WHERE TRIM(cliente_id) = TRIM($1)
+                  AND estado = 'PENDIENTE_ENSOBRADO'
+                  AND token_publico IS NOT NULL
+                  AND TRIM(token_publico) <> ''
+                  AND fecha_creacion >= NOW() - INTERVAL '7 days'
+                ORDER BY fecha_creacion DESC, id DESC
+                LIMIT 1
+            `, [codBunker]);
+            if (abiertoRes.rows.length > 0) {
+                const s = abiertoRes.rows[0];
+                const urlCanonica = `${portalBase}/#ensobrado/${String(s.token_publico).trim()}`;
+                return res.json({
+                    success: true,
+                    reutilizada: true,
+                    codigo_sobre: s.codigo_sobre,
+                    token_publico: s.token_publico,
+                    url_ensobrado: urlCanonica
+                });
+            }
+        } catch (_) {}
+
+        // 2. Generar nuevo sobre derivado en :3005
+        const createRes = await fetchWaServiceConTimeout('http://127.0.0.1:3005/api/logistica/pagos-efectivo/crear-sobre-derivado', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                cliente_id: codBunker,
+                monto_declarado: null,
+                derivado_por: 'crm_whatsapp_hub'
+            })
+        }, 12000);
+
+        const createData = await createRes.json().catch(() => ({}));
+        if (!createRes.ok || !createData.success) {
+            return res.status(createRes.status >= 400 ? createRes.status : 500).json({
+                success: false,
+                error: createData.error || createData.message || 'No se pudo generar el link de Ensobrado.'
+            });
+        }
+
+        const tokenPub = String(createData.token_publico || createData.sobre?.token_publico || '').trim();
+        const urlCanonica = tokenPub
+            ? `${portalBase}/#ensobrado/${tokenPub}`
+            : String(createData.url_ensobrado || '').trim();
+
+        return res.json({
+            success: true,
+            reutilizada: false,
+            codigo_sobre: createData.codigo_sobre || createData.sobre?.codigo_sobre || null,
+            token_publico: tokenPub || null,
+            url_ensobrado: urlCanonica,
+            qr_data_url: createData.qr_data_url || null
+        });
+    } catch (error) {
+        console.error('❌ [CRM-WA-HUB] Error generando link ensobrado:', error.message);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+/**
+ * GET /api/crm/whatsapp/instructivo-ensobrado-pdf
+ * Devuelve el PDF oficial Recomendaciones_Ensobrado_LAMDA.pdf para previsualizar en CRM.
+ */
+router.get('/crm/whatsapp/instructivo-ensobrado-pdf', async (req, res) => {
+    try {
+        const pdfBuffer = await obtenerPdfInstructivoEnsobradoBufferWa();
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', 'inline; filename="Recomendaciones_Ensobrado_LAMDA.pdf"');
+        res.send(pdfBuffer);
+    } catch (error) {
+        console.error('❌ [CRM-WA-HUB] Error obteniendo PDF instructivo de ensobrado:', error.message);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+/**
+ * POST /api/crm/whatsapp/enviar-instructivo-ensobrado
+ * Envía el PDF Recomendaciones_Ensobrado_LAMDA.pdf adjunto vía :3004.
+ */
+router.post('/crm/whatsapp/enviar-instructivo-ensobrado', async (req, res) => {
+    try {
+        const { chatId, telefono, mensajeTexto, filename } = req.body || {};
+        const chatPk = parseInt(chatId, 10) || 0;
+        let destinatario = String(telefono || '').replace(/[^0-9]/g, '').trim();
+
+        if (!destinatario && chatPk > 0) {
+            const chRes = await pool.query('SELECT telefono_normalizado FROM public.crm_whatsapp_chats WHERE id = $1 LIMIT 1', [chatPk]);
+            destinatario = String(chRes.rows[0]?.telefono_normalizado || '').replace(/[^0-9]/g, '').trim();
+        }
+        if (!destinatario) {
+            return res.status(400).json({ success: false, error: 'Falta teléfono o chatId válido para enviar el instructivo PDF.' });
+        }
+
+        const pdfBuffer = await obtenerPdfInstructivoEnsobradoBufferWa();
+        const pdfBase64 = pdfBuffer.toString('base64');
+        const nombreArchivo = String(filename || 'Recomendaciones_Ensobrado_LAMDA.pdf').trim();
+        const caption = String(mensajeTexto || '📄 Recomendaciones para preparar tu Sobre de Efectivo LAMDA').trim();
+
+        const response = await fetchWaServiceConTimeout('http://127.0.0.1:3004/facturacion/whatsapp/enviar-documento', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                destinatarios: destinatario,
+                pdfBase64,
+                filename: nombreArchivo,
+                mensajeTexto: caption
+            })
+        }, 60000);
+
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.success) {
+            const detalleError = (Array.isArray(data.detalles) && data.detalles[0]?.error)
+                ? data.detalles[0].error
+                : (data.error || data.message || 'No se pudo enviar el instructivo PDF por WhatsApp.');
+            const safeStatus = [502, 503, 504].includes(response.status) ? 500 : (response.status || 500);
+            return res.status(safeStatus).json({ success: false, error: detalleError, detalles: data.detalles || [] });
+        }
+
+        const msgId = extraerMsgIdRespuestaWa(data);
+        let dbSyncWarning = null;
+        if (chatPk > 0) {
+            try {
+                await pool.query(`
+                    UPDATE public.crm_whatsapp_chats
+                    SET esperando_respuesta = false,
+                        no_leidos = 0,
+                        marcado_pendiente_manual = false,
+                        atendido_hasta_at = NOW(),
+                        ultimo_mensaje_texto = $2,
+                        ultimo_mensaje_from_me = true,
+                        ultimo_mensaje_at = NOW(),
+                        updated_at = NOW()
+                    WHERE id = $1
+                `, [chatPk, `📄 [${nombreArchivo}] ${caption}`.trim()]);
+            } catch (postErr) {
+                dbSyncWarning = postErr.message;
+            }
+        }
+
+        return res.json({
+            ...data,
+            success: true,
+            msgId,
+            db_sync_warning: dbSyncWarning
+        });
+    } catch (error) {
+        console.error('❌ [CRM-WA-HUB] Error en /crm/whatsapp/enviar-instructivo-ensobrado:', error.message);
         res.status(500).json({ success: false, error: error.message });
     }
 });

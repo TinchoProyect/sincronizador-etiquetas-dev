@@ -484,7 +484,7 @@ export default function EnsobradoPublico({ path }) {
       `🏢 *Cliente:* ${clienteTitulo} (${sobre.cliente_id})\n` +
       `💵 *Monto Declarado:* $ ${montoFinalMostrar.toLocaleString('es-AR', { minimumFractionDigits: 2 })}\n` +
       `👤 *Preparado por:* ${encargadoFinal}\n` +
-      `📦 *Modalidad:* ${modalidadEntrega === 'CHOFER' ? 'Retiro por Chofer' : 'Entrega en Mostrador LAMDA'}\n` +
+      `📦 *Modalidad:* ${modalidadEntrega === 'CHOFER' ? 'Retiro por Chofer' : 'Retiro coordinado en depósito'}\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
       `El sobre ya fue sellado y registrado correctamente.`
     );
@@ -504,7 +504,7 @@ export default function EnsobradoPublico({ path }) {
           <div style={{ background: 'rgba(255,255,255,0.04)', border: '1px dashed rgba(255,255,255,0.18)', borderRadius: '10px', padding: '0.85rem', marginBottom: '1.5rem', textAlign: 'left', fontSize: '0.82rem', lineHeight: 1.55 }}>
             <div><strong>Código:</strong> {sobre.codigo_sobre}</div>
             <div><strong>Estado:</strong> {sobre.estado}</div>
-            <div><strong>Modalidad:</strong> {modalidadEntrega === 'CHOFER' ? '🚚 Retiro por Chofer' : '🏬 Entrega en Mostrador'}</div>
+            <div><strong>Modalidad:</strong> {modalidadEntrega === 'CHOFER' ? '🚚 Retiro por Chofer' : '📦 Retiro coordinado en depósito'}</div>
             <div><strong>Preparado por:</strong> {encargadoFinal}</div>
           </div>
 
@@ -1191,7 +1191,7 @@ export default function EnsobradoPublico({ path }) {
                     style={{ border: modalidadEntrega === 'LOCAL' ? '2px solid #a855f7' : '1px solid rgba(255,255,255,0.15)', background: modalidadEntrega === 'LOCAL' ? 'rgba(142, 71, 133, 0.2)' : 'rgba(255,255,255,0.03)', borderRadius: '8px', padding: '0.6rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.45rem' }}
                   >
                     <Store size={16} style={{ color: modalidadEntrega === 'LOCAL' ? '#e879f9' : '#94a3b8' }} />
-                    <span style={{ fontSize: '0.8rem', fontWeight: '700' }}>🏬 Mostrador</span>
+                    <span style={{ fontSize: '0.8rem', fontWeight: '700' }}>📦 Retiro coordinado en depósito</span>
                   </div>
                 </div>
               </div>

@@ -71,6 +71,81 @@
         return c === 'NODOS_RESPUESTA' || c === 'NODOS_SEGUIMIENTO';
     }
 
+    function esAgenteExternoLibreHubWa(codigo) {
+        const c = String(codigo || '').trim().toUpperCase();
+        return c === 'PROVEEDOR_COMPRAS' || c === 'LIBRE_NO_COMERCIAL';
+    }
+
+    function crearEstadoEnvioProgresoVacioWa() {
+        return {
+            pdfLista: 'PENDIENTE',
+            b1: 'PENDIENTE',
+            pdfCc: 'PENDIENTE',
+            pdfEnsobrado: 'PENDIENTE',
+            b2: 'PENDIENTE',
+            b3: 'PENDIENTE'
+        };
+    }
+
+    function actualizarUiEstadoEnvioBurbujasWa(st) {
+        if (!st) return;
+        const prog = st._envioProgreso || crearEstadoEnvioProgresoVacioWa();
+        const mapAreas = [
+            { key: 'b1', id: 'wa-asist-com-textarea', badgeId: 'badge-wa-envio-b1' },
+            { key: 'b2', id: 'wa-asist-com-burbuja2', badgeId: 'badge-wa-envio-b2' },
+            { key: 'b3', id: 'wa-asist-com-burbuja3', badgeId: 'badge-wa-envio-b3' }
+        ];
+        mapAreas.forEach(({ key, id, badgeId }) => {
+            const el = document.getElementById(id);
+            const bd = document.getElementById(badgeId);
+            const estado = prog[key] || 'PENDIENTE';
+            if (el) {
+                el.readOnly = estado === 'ENVIADA';
+                el.style.background = estado === 'ENVIADA' ? '#f0fdf4' : (estado === 'ERROR' ? '#fef2f2' : '#ffffff');
+            }
+            if (bd) {
+                if (estado === 'ENVIADA') {
+                    bd.style.display = 'inline-block';
+                    bd.style.background = '#dcfce7';
+                    bd.style.color = '#166534';
+                    bd.textContent = '✅ Enviada';
+                } else if (estado === 'ERROR') {
+                    bd.style.display = 'inline-block';
+                    bd.style.background = '#fee2e2';
+                    bd.style.color = '#991b1b';
+                    bd.textContent = '⚠️ Pendiente reintento';
+                } else {
+                    bd.style.display = 'none';
+                    bd.textContent = '';
+                }
+            }
+        });
+        const btnReal = document.getElementById('btn-wa-asist-com-enviar-real');
+        if (btnReal && !btnReal.disabled) {
+            const hayEnviadas = Object.values(prog).some(v => v === 'ENVIADA');
+            const hayError = Object.values(prog).some(v => v === 'ERROR');
+            if (hayError && hayEnviadas) {
+                btnReal.textContent = '🔁 Reintentar pendientes';
+            } else {
+                btnReal.textContent = document.getElementById('wa-asist-mesa-agentes-box')?.getAttribute('data-modo') === 'columna3'
+                    ? '🚀 Enviar por WhatsApp'
+                    : '🚀 Enviar Ahora al Cliente';
+            }
+        }
+    }
+
+    function resetearProgresoEnvioAsistenteWa(st, keys = null) {
+        if (!st) return;
+        if (!st._envioProgreso || !Array.isArray(keys)) {
+            st._envioProgreso = crearEstadoEnvioProgresoVacioWa();
+        } else {
+            keys.forEach(k => {
+                st._envioProgreso[k] = 'PENDIENTE';
+            });
+        }
+        actualizarUiEstadoEnvioBurbujasWa(st);
+    }
+
     function esChatEnSeguimientoNodosHubWa(chat) {
         if (!chat) return false;
         const frente = String(chat.frente_activo || 'AUTO').trim().toUpperCase();
@@ -2356,22 +2431,28 @@
         if (!st) return;
         const agenteAct = String(st.agenteEspecialistaActivo || st.resultadoMesa?.proactivo?.agenteUtilizado || 'AUTO').toUpperCase();
         const esNodos = esAgenteNodosHubWa(agenteAct);
+        const esExterno = esAgenteExternoLibreHubWa(agenteAct);
+        const ocultarComercialB2B = esNodos || esExterno;
 
         const bannerSinLista = document.getElementById('wa-asist-banner-sin-lista');
         const secPdf = document.getElementById('wa-asist-pdf-section');
+        const secQuick = document.getElementById('wa-asist-quick-links-bar');
         const secProd = document.getElementById('wa-asist-prod-section');
         const lblB2 = document.getElementById('lbl-wa-asist-b2-titulo');
         const lblB3 = document.getElementById('lbl-wa-asist-b3-titulo');
         const inpPrompt = document.getElementById('wa-asist-com-ia-prompt');
         const chkPdf = document.getElementById('wa-asist-com-chk-pdf');
         const chkPdfCc = document.getElementById('wa-asist-com-chk-pdf-cc');
+        const chkPdfEnsobrado = document.getElementById('wa-asist-com-chk-pdf-ensobrado');
 
-        if (bannerSinLista) bannerSinLista.style.display = (esNodos || !st.clienteId) ? 'none' : 'flex';
-        if (secPdf) secPdf.style.display = esNodos ? 'none' : 'flex';
-        if (secProd) secProd.style.display = esNodos ? 'none' : 'flex';
-        if (esNodos) {
+        if (bannerSinLista) bannerSinLista.style.display = (ocultarComercialB2B || !st.clienteId) ? 'none' : 'flex';
+        if (secPdf) secPdf.style.display = ocultarComercialB2B ? 'none' : 'flex';
+        if (secQuick) secQuick.style.display = ocultarComercialB2B ? 'none' : 'flex';
+        if (secProd) secProd.style.display = ocultarComercialB2B ? 'none' : 'flex';
+        if (ocultarComercialB2B) {
             if (chkPdf) chkPdf.checked = false;
             if (chkPdfCc) chkPdfCc.checked = false;
+            if (chkPdfEnsobrado) chkPdfEnsobrado.checked = false;
         }
 
         const tipoAccesoCol3 = resolverTipoAccesoPortalHubWa(st);
@@ -2379,10 +2460,10 @@
         if (lblB2) {
             lblB2.textContent = esNodos
                 ? '2️⃣ Tienda Ejemplo Nodo (opcional)'
-                : (esEmpCol3 ? '2️⃣ Precios / Link Armador' : '2️⃣ Precios / Link Portal');
+                : (esExterno ? '2️⃣ Nota / Adjunto opcional' : (esEmpCol3 ? '2️⃣ Precios / Link Armador' : '2️⃣ Precios / Link Portal'));
         }
         if (lblB3) {
-            lblB3.textContent = esNodos ? '3️⃣ Cierre opcional' : '3️⃣ Cierre / Saldo';
+            lblB3.textContent = (esNodos || esExterno) ? '3️⃣ Cierre opcional' : '3️⃣ Cierre / Saldo';
         }
         if (inpPrompt) {
             inpPrompt.placeholder = esNodos
@@ -3410,18 +3491,23 @@
         let ciclosPolling = 0;
         if (estadoConsola.pollingInterval) clearInterval(estadoConsola.pollingInterval);
         estadoConsola.pollingInterval = setInterval(async () => {
-            if (!estadoConsola.abierta) return;
+            if (!estadoConsola.abierta || document.hidden || estadoConsola._pollingTickEnCurso) return;
             if (typeof Swal !== 'undefined' && typeof Swal.isVisible === 'function' && Swal.isVisible()) return;
-            ciclosPolling++;
-            if (ciclosPolling % 4 === 0) {
-                sincronizarSilenciosoConCelular();
-            } else {
-                await cargarListaChatsConsola(true);
-                if (estadoConsola.chatActivoId) {
-                    await seleccionarChatConsola(estadoConsola.chatActivoId, false);
+            estadoConsola._pollingTickEnCurso = true;
+            try {
+                ciclosPolling++;
+                if (ciclosPolling % 4 === 0) {
+                    sincronizarSilenciosoConCelular();
+                } else {
+                    await cargarListaChatsConsola(true);
+                    if (estadoConsola.chatActivoId) {
+                        await seleccionarChatConsola(estadoConsola.chatActivoId, false);
+                    }
                 }
+            } finally {
+                estadoConsola._pollingTickEnCurso = false;
             }
-        }, 6000);
+        }, 8000);
     };
 
     window.toggleMaximizarConsolaWa = function () {
@@ -9301,6 +9387,10 @@
             nodosReferencia,
             _ignorarGuardrailRol: false,
             _borradorOriginalB1: '',
+            _envioProgreso: crearEstadoEnvioProgresoVacioWa(),
+            _adaptarAbortCtrl: null,
+            _adaptandoEnCurso: false,
+            adjuntarPdfEnsobrado: false,
             nombreCorto,
             telefonoCliente,
             chatsDelMismoCliente,
@@ -9573,6 +9663,7 @@
 
         // Píldoras de Especialistas del Motor Backend (5 Entrante + Auto / 5 Saliente — incluye Captación de Nodos)
         const esAgenteNodosUi = esAgenteNodosHubWa(agenteActivo);
+        const esAgenteExternoUi = esAgenteExternoLibreHubWa(agenteActivo);
         const enSeguimientoNodosUi = Boolean(
             esAgenteNodosUi
             || st.frenteActivo === 'NODOS'
@@ -9583,6 +9674,7 @@
         const etapaNodoUiKey = String(st.nodoCaptacionJson?.etapa || st.contextoNodos?.etapaInferida || 'INVITACION_INICIAL').toUpperCase();
         const etapaNodoUiMeta = ETAPAS_CAPTACION_NODO_UI[etapaNodoUiKey] || ETAPAS_CAPTACION_NODO_UI.INVITACION_INICIAL;
 
+        const catUpper = String(st.categoriaContacto || '').toUpperCase();
         const pildoras = carril === 'ENTRANTE'
             ? [
                 { id: 'AUTO', label: '🧠 Auto', title: 'Clasificador automático del Carril Entrante (detecta Nodos y Mayorista)' },
@@ -9590,14 +9682,18 @@
                 { id: 'VENTAS_COTIZADOR', label: '💲 Ventas', title: 'Especialista en cotizaciones, fracciones vs. bultos y exclusiones' },
                 { id: 'COBRANZA_COMPROBANTES', label: '💳 Cobranza', title: 'Saldo exacto, acuse de comprobante leído y CBU Galicia' },
                 { id: 'LOGISTICA_ENTREGAS', label: '🚚 Logística', title: 'Estado real del último pedido, hoja de ruta y chofer' },
-                { id: 'RECLAMO_DEVOLUCION', label: '🛠️ Reclamo', title: 'Contención sobria sin inventar montos + acceso a Factura / NC' }
+                { id: 'RECLAMO_DEVOLUCION', label: '🛠️ Reclamo', title: 'Contención sobria sin inventar montos + acceso a Factura / NC' },
+                ...(catUpper === 'PROVEEDOR' || agenteActivo === 'PROVEEDOR_COMPRAS' ? [{ id: 'PROVEEDOR_COMPRAS', label: '🏭 Proveedor', title: 'Compras, insumos, recepción y facturación de proveedor' }] : []),
+                ...(catUpper === 'PERSONAL' || agenteActivo === 'LIBRE_NO_COMERCIAL' ? [{ id: 'LIBRE_NO_COMERCIAL', label: '💬 Personal', title: 'Redacción natural sin jerga comercial' }] : [])
             ]
             : [
                 { id: 'NODOS_SEGUIMIENTO', label: '🌐 Nodos', title: 'Invitación a Nodo, seguimiento de propuesta enviada y coordinación de reuniones' },
                 { id: 'CUENTA_CORRIENTE', label: '💰 Cuenta Corriente', title: 'Gestión proactiva de saldo adaptada al tramo real (En término / Gracia / Comodín / Financiado)' },
                 { id: 'REACTIVACION_PORTAL', label: '🔄 Reactivación', title: 'Anclada en artículos habituales reales y Portal B2B (Invitación vs. Link)' },
                 { id: 'POST_ENTREGA', label: '📦 Post-Entrega', title: 'Chequeo breve sobre la mercadería entregada real' },
-                { id: 'SALUDO_PUNTUAL', label: '👋 Saludo', title: '1 sola burbuja corta conectada al último contexto real' }
+                { id: 'SALUDO_PUNTUAL', label: '👋 Saludo', title: '1 sola burbuja corta conectada al último contexto real' },
+                ...(catUpper === 'PROVEEDOR' || agenteActivo === 'PROVEEDOR_COMPRAS' ? [{ id: 'PROVEEDOR_COMPRAS', label: '🏭 Proveedor', title: 'Compras, insumos, recepción y facturación de proveedor' }] : []),
+                ...(catUpper === 'PERSONAL' || agenteActivo === 'LIBRE_NO_COMERCIAL' ? [{ id: 'LIBRE_NO_COMERCIAL', label: '💬 Personal', title: 'Redacción natural sin jerga comercial' }] : [])
             ];
 
         const etiquetasEspecialistas = {
@@ -9611,29 +9707,39 @@
             CUENTA_CORRIENTE: 'Cuenta Corriente',
             REACTIVACION_PORTAL: 'Reactivación',
             POST_ENTREGA: 'Post-Entrega',
-            SALUDO_PUNTUAL: 'Saludo'
+            SALUDO_PUNTUAL: 'Saludo',
+            PROVEEDOR_COMPRAS: 'Proveedor · Compras',
+            LIBRE_NO_COMERCIAL: 'Personal / Libre'
         };
         const badgeEspActivo = etiquetasEspecialistas[agenteActivo] || agenteActivo;
         const diagTxt = String(proactivo.diagnosticoEjecutivoAgente || ag1.tituloIntencion || '').trim();
 
-        const microResumenContenidoHtml = esAgenteNodosUi
+        const microResumenContenidoHtml = esAgenteExternoUi
             ? `
-                <strong style="color:#5b21b6;">🌐 Captación Nodo</strong>
+                <strong style="color:#0f766e;">${agenteActivo === 'PROVEEDOR_COMPRAS' ? '🏭 Proveedor' : '💬 Chat Personal'}</strong>
                 <span style="color:#cbd5e1;">·</span>
-                <span style="background:${etapaNodoUiMeta.bg}; color:${etapaNodoUiMeta.color}; border:1px solid ${etapaNodoUiMeta.border}; border-radius:999px; padding:0.5px 6px; font-size:0.65rem; font-weight:800;">${escaparHtml(etapaNodoUiMeta.corto)}</span>
-                <span style="color:#cbd5e1;">·</span>
-                <span style="color:#475569; font-weight:700;">${st.clienteId ? 'Cliente LAMDA' : 'Contacto externo'}</span>
-                ${st.chatId ? `<button type="button" onclick="window.abrirModalConfigModoNodoChatWa(${st.chatId})" title="Editar etapa, perfil o nota de Nodos" style="background:#f5f3ff; border:1px solid #ddd6fe; color:#5b21b6; border-radius:5px; padding:0.5px 5px; font-size:0.64rem; font-weight:800; cursor:pointer;">✏️ Etapa</button>` : ''}
+                <span style="color:#475569; font-weight:700;">Sin interfaz B2B mayorista</span>
             `
-            : `
-                <strong style="color:#065f46;">Lista #${escaparHtml(st.listaId || 1)}</strong>
-                <span style="color:#cbd5e1;">·</span>
-                ${saldoTxt}
-                <span style="color:#cbd5e1;">·</span>
-                <span style="color:#475569; font-weight:700;">${escaparHtml(compraTxt)}</span>
-                <span style="color:#cbd5e1;">·</span>
-                ${portalTxt}
-            `;
+            : (esAgenteNodosUi
+                ? `
+                    <strong style="color:#5b21b6;">🌐 Captación Nodo</strong>
+                    <span style="color:#cbd5e1;">·</span>
+                    <span style="background:${etapaNodoUiMeta.bg}; color:${etapaNodoUiMeta.color}; border:1px solid ${etapaNodoUiMeta.border}; border-radius:999px; padding:0.5px 6px; font-size:0.65rem; font-weight:800;">${escaparHtml(etapaNodoUiMeta.corto)}</span>
+                    <span style="color:#cbd5e1;">·</span>
+                    <span style="color:#475569; font-weight:700;">${st.clienteId ? 'Cliente LAMDA' : 'Contacto externo'}</span>
+                    ${st.chatId ? `<button type="button" onclick="window.abrirModalConfigModoNodoChatWa(${st.chatId})" title="Editar etapa, perfil o nota de Nodos" style="background:#f5f3ff; border:1px solid #ddd6fe; color:#5b21b6; border-radius:5px; padding:0.5px 5px; font-size:0.64rem; font-weight:800; cursor:pointer;">✏️ Etapa</button>` : ''}
+                `
+                : (!st.clienteId
+                    ? `<strong style="color:#b45309;">🆕 Prospecto Mayorista</strong> <span style="color:#cbd5e1;">·</span> <span style="color:#475569; font-weight:700;">Sin ficha Búnker aún</span>`
+                    : `
+                        <strong style="color:#065f46;">Lista #${escaparHtml(st.listaId || 1)}</strong>
+                        <span style="color:#cbd5e1;">·</span>
+                        ${saldoTxt}
+                        <span style="color:#cbd5e1;">·</span>
+                        <span style="color:#475569; font-weight:700;">${escaparHtml(compraTxt)}</span>
+                        <span style="color:#cbd5e1;">·</span>
+                        ${portalTxt}
+                    `));
 
         // Chip de convivencia limpio cuando un Cliente Búnker en seguimiento Nodo atiende un mensaje mayorista
         const chipConvivenciaNodosHtml = (!esAgenteNodosUi && enSeguimientoNodosUi)
@@ -9753,7 +9859,9 @@
             CUENTA_CORRIENTE: 'Cuenta Corriente',
             REACTIVACION_PORTAL: 'Reactivación',
             POST_ENTREGA: 'Post-Entrega',
-            SALUDO_PUNTUAL: 'Saludo'
+            SALUDO_PUNTUAL: 'Saludo',
+            PROVEEDOR_COMPRAS: 'Proveedor · Compras',
+            LIBRE_NO_COMERCIAL: 'Personal / Libre'
         };
         const nomEspUi = nombresEsp[agenteNorm] || agenteNorm;
 
@@ -9763,6 +9871,7 @@
         st.cargandoEspecialista = agenteNorm;
         st.errorCriticoIa = '';
         st._especialistaInflight = true;
+        resetearProgresoEnvioAsistenteWa(st);
 
         renderizarBoxMesaAgentesSegunModoWa(st, st.resultadoMesa || window.ejecutarMesaAgentesComercialesWa(st));
         actualizarVisibilidadModoNodosCol3Wa(st);
@@ -10095,8 +10204,11 @@
         const cantFiltradosPdfCustom = Array.isArray(st.articulosPdfConfiguradosEnModal) ? st.articulosPdfConfiguradosEnModal.length : 0;
         const alcanceActualPdf = st.alcancePdfAdjunto || 'LISTA_COMPLETA';
 
-        const esModoNodosCol3 = esAgenteNodosHubWa(st.agenteEspecialistaActivo || resultadoMesa?.proactivo?.agenteUtilizado);
-        const mostrarBannerSinLista = (st.tieneListaAsignada === false) && Boolean(st.clienteId) && !esModoNodosCol3;
+        const agenteCol3Act = st.agenteEspecialistaActivo || resultadoMesa?.proactivo?.agenteUtilizado;
+        const esModoNodosCol3 = esAgenteNodosHubWa(agenteCol3Act);
+        const esExternoCol3 = esAgenteExternoLibreHubWa(agenteCol3Act);
+        const ocultarComercialCol3 = esModoNodosCol3 || esExternoCol3;
+        const mostrarBannerSinLista = (st.tieneListaAsignada === false) && Boolean(st.clienteId) && !ocultarComercialCol3;
         const bannerSinListaAsignadaHtml = st.tieneListaAsignada === false
             ? `<div id="wa-asist-banner-sin-lista" style="display: ${mostrarBannerSinLista ? 'flex' : 'none'}; background: #fef2f2; border: 1.5px solid #ef4444; border-radius: 8px; padding: 6px 8px; flex-direction: column; gap: 4px;">
                    <div style="font-size: 0.71rem; font-weight: 800; color: #991b1b;">⚠️ Sin Lista de Precios asignada en Búnker:</div>
@@ -10132,6 +10244,9 @@
                 </div>
 
                 <!-- Burbuja 1 (Editor amplio con auto-resize dinámico 120px..240px) -->
+                <div style="display:flex; align-items:center; justify-content:flex-end;">
+                    <span id="badge-wa-envio-b1" style="display:none; font-size:0.62rem; font-weight:800; padding:1px 6px; border-radius:999px;"></span>
+                </div>
                 <textarea id="wa-asist-com-textarea" class="wa-copilot-draft-textarea" rows="5" oninput="window.actualizarIndicadorLongitudAsistenteComercialWa()" placeholder="Redactá o ajustá el mensaje sugerido...">${escaparHtml(textoBurbuja1Inicial)}</textarea>
 
                 <!-- Burbuja 2 (Tienda Ejemplo Nodo o Precios / Link Portal según Rol Operativo) -->
@@ -10139,9 +10254,12 @@
                     <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px; flex-wrap: wrap;">
                         <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 0.71rem; font-weight: 800; color: #0369a1; cursor: pointer;">
                             <input type="checkbox" id="wa-asist-com-chk-burbuja2" ${mostrarB2Inicial ? 'checked' : ''} onchange="window.toggleSegundaBurbujaAsistenteWa(this.checked)">
-                            <span id="lbl-wa-asist-b2-titulo">${esModoNodosCol3 ? '2️⃣ Tienda Ejemplo Nodo (opcional)' : (esEmpCol3 ? '2️⃣ Precios / Link Armador' : '2️⃣ Precios / Link Portal')}</span>
+                            <span id="lbl-wa-asist-b2-titulo">${esModoNodosCol3 ? '2️⃣ Tienda Ejemplo Nodo (opcional)' : (esExternoCol3 ? '2️⃣ Nota / Adjunto opcional' : (esEmpCol3 ? '2️⃣ Precios / Link Armador' : '2️⃣ Precios / Link Portal'))}</span>
                         </label>
-                        <div id="wa-asist-com-b2-portal-controls" style="display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap;"></div>
+                        <div style="display:inline-flex; align-items:center; gap:4px;">
+                            <span id="badge-wa-envio-b2" style="display:none; font-size:0.62rem; font-weight:800; padding:1px 6px; border-radius:999px;"></span>
+                            <div id="wa-asist-com-b2-portal-controls" style="display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap;"></div>
+                        </div>
                     </div>
                     <div id="wa-asist-com-chips-b2" style="display: flex; flex-wrap: wrap; gap: 3px;"></div>
                     <div id="wa-asist-com-burbuja2-wrap" style="display: ${mostrarB2Inicial ? 'block' : 'none'};">
@@ -10151,20 +10269,23 @@
 
                 <!-- Burbuja 3 (Cierre / Saldo) -->
                 <div style="display: flex; flex-direction: column; gap: 3px;">
-                    <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 0.71rem; font-weight: 800; color: #0f766e; cursor: pointer;">
-                        <input type="checkbox" id="wa-asist-com-chk-burbuja3" ${mostrarB3Inicial ? 'checked' : ''} onchange="window.toggleTerceraBurbujaAsistenteWa(this.checked)">
-                        <span id="lbl-wa-asist-b3-titulo">${esModoNodosCol3 ? '3️⃣ Cierre opcional' : '3️⃣ Cierre / Saldo'}</span>
-                    </label>
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px;">
+                        <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 0.71rem; font-weight: 800; color: #0f766e; cursor: pointer;">
+                            <input type="checkbox" id="wa-asist-com-chk-burbuja3" ${mostrarB3Inicial ? 'checked' : ''} onchange="window.toggleTerceraBurbujaAsistenteWa(this.checked)">
+                            <span id="lbl-wa-asist-b3-titulo">${(esModoNodosCol3 || esExternoCol3) ? '3️⃣ Cierre opcional' : '3️⃣ Cierre / Saldo'}</span>
+                        </label>
+                        <span id="badge-wa-envio-b3" style="display:none; font-size:0.62rem; font-weight:800; padding:1px 6px; border-radius:999px;"></span>
+                    </div>
                     <div id="wa-asist-com-burbuja3-wrap" style="display: ${mostrarB3Inicial ? 'block' : 'none'};">
                         <textarea id="wa-asist-com-burbuja3" rows="${textoBurbuja3Inicial.split('\n').length > 1 ? Math.min(4, textoBurbuja3Inicial.split('\n').length + 1) : 1}" oninput="window.actualizarIndicadorLongitudAsistenteComercialWa()" placeholder="Cierre corto..." style="width: 100%; padding: 5px 8px; border-radius: 7px; border: 1px solid #5eead4; font-size: 0.78rem; font-family: inherit; box-sizing: border-box; resize: vertical; background: #ffffff; color: #0f172a;">${escaparHtml(textoBurbuja3Inicial)}</textarea>
                     </div>
                 </div>
 
-                <!-- Selector Rápido de PDF + Personalizar PDF completo bajo demanda (oculto en modo Nodos) -->
-                <div id="wa-asist-pdf-section" style="display: ${esModoNodosCol3 ? 'none' : 'flex'}; flex-direction: column; gap: 5px; padding-top: 6px; border-top: 1px dashed #cbd5e1;">
+                <!-- Selector Rápido de PDF + Personalizar PDF completo bajo demanda (oculto en modo Nodos / Externo) -->
+                <div id="wa-asist-pdf-section" style="display: ${ocultarComercialCol3 ? 'none' : 'flex'}; flex-direction: column; gap: 5px; padding-top: 6px; border-top: 1px dashed #cbd5e1;">
                     <div style="display: flex; align-items: center; gap: 5px; background: #fffbeb; border: 1px solid #f59e0b; padding: 4px 6px; border-radius: 7px;">
                         <label style="display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-weight: 800; font-size: 0.7rem; color: #b45309; white-space: nowrap;">
-                            <input type="checkbox" id="wa-asist-com-chk-pdf" ${(!esModoNodosCol3 && chkPdfInicial) ? 'checked' : ''} onchange="window.toggleAdjuntarPdfAsistenteWa(this.checked)">
+                            <input type="checkbox" id="wa-asist-com-chk-pdf" ${(!ocultarComercialCol3 && chkPdfInicial) ? 'checked' : ''} onchange="window.toggleAdjuntarPdfAsistenteWa(this.checked)">
                             <span id="lbl-wa-asist-com-chk-pdf">📄 PDF:</span>
                         </label>
                         <select id="wa-asist-com-sel-alcance-pdf" onchange="window.cambiarAlcancePdfDirectoAsistenteWa(this.value)" style="flex: 1; min-width: 0; padding: 2px 5px; border-radius: 5px; border: 1px solid #fcd34d; background: #ffffff; color: #78350f; font-size: 0.7rem; font-weight: 800; cursor: pointer;">
@@ -10183,10 +10304,34 @@
                         </button>
                         ${(resultadoMesa?.ag3?.cuentaId || rayosX?.cuenta_corriente?.cuenta_id) ? `
                             <label style="display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-weight: 800; font-size: 0.68rem; color: #6d28d9; background: #faf5ff; border: 1px solid #d8b4fe; padding: 2.5px 7px; border-radius: 6px; white-space: nowrap;">
-                                <input type="checkbox" id="wa-asist-com-chk-pdf-cc" ${(!esModoNodosCol3 && chkPdfCcInicial) ? 'checked' : ''}>
+                                <input type="checkbox" id="wa-asist-com-chk-pdf-cc" ${(!ocultarComercialCol3 && chkPdfCcInicial) ? 'checked' : ''}>
                                 <span>📄 Resumen CC PDF</span>
                             </label>
                         ` : ''}
+                    </div>
+                </div>
+
+                <!-- Botonera Rápida Determinista (Links Punto de Entrega, Ensobrado, Banco e Instructivo PDF) -->
+                <div id="wa-asist-quick-links-bar" style="display: ${ocultarComercialCol3 ? 'none' : 'flex'}; flex-direction: column; gap: 4px; padding-top: 6px; border-top: 1px dashed #cbd5e1;">
+                    <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+                        <button type="button" id="btn-wa-quick-punto-entrega" onclick="window.insertarLinkPuntoEntregaAsistenteWa()" style="${st.clienteId ? 'background:#eff6ff; color:#1d4ed8; border:1px solid #93c5fd; cursor:pointer;' : 'background:#f1f5f9; color:#94a3b8; border:1px solid #cbd5e1; cursor:not-allowed;'} padding: 3.5px 7px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; white-space: nowrap;" title="${st.clienteId ? 'Reutilizar o generar link directo de Punto de Entrega e insertarlo en Burbuja 2' : 'Vinculá primero el chat a una ficha de cliente Búnker para generar link de Punto de Entrega'}">
+                            📍 +Link Punto de Entrega
+                        </button>
+                        <button type="button" id="btn-wa-quick-ensobrado" onclick="window.insertarLinkEnsobradoAsistenteWa()" style="${st.clienteId ? 'background:#ecfdf5; color:#047857; border:1px solid #6ee7b7; cursor:pointer;' : 'background:#f1f5f9; color:#94a3b8; border:1px solid #cbd5e1; cursor:not-allowed;'} padding: 3.5px 7px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; white-space: nowrap;" title="${st.clienteId ? 'Reutilizar o generar link directo de Ensobrado e insertarlo en Burbuja 2' : 'Vinculá primero el chat a una ficha de cliente Búnker para generar link de Ensobrado'}">
+                            💵 +Link Ensobrado
+                        </button>
+                        <button type="button" id="btn-wa-quick-banco" onclick="window.insertarDatosBancariosAsistenteWa()" style="background:#f8fafc; color:#0f172a; border:1px solid #cbd5e1; padding: 3.5px 7px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; cursor: pointer; white-space: nowrap;" title="Insertar CBU / Alias Galicia, Depósito cajero 24hs y regla eCheq en Burbuja 2">
+                            🏦 +Datos Bancarios
+                        </button>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 5px;">
+                        <label style="display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-weight: 800; font-size: 0.67rem; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; padding: 2.5px 7px; border-radius: 6px;">
+                            <input type="checkbox" id="wa-asist-com-chk-pdf-ensobrado" ${st.adjuntarPdfEnsobrado ? 'checked' : ''} onchange="window.toggleAdjuntarPdfEnsobradoWa(this.checked)">
+                            <span>📎 Instructivo Ensobrado PDF</span>
+                        </label>
+                        <button type="button" onclick="window.open('/api/crm/whatsapp/instructivo-ensobrado-pdf', '_blank')" style="background:#ffffff; color:#0f766e; border:1px solid #99f6e4; padding: 2.5px 6px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; cursor: pointer;" title="Previsualizar Recomendaciones_Ensobrado_LAMDA.pdf">
+                            👁️
+                        </button>
                     </div>
                 </div>
 
@@ -10202,8 +10347,8 @@
                 </div>
             </div>
 
-            <!-- 3. Selector Rápido Inline de Artículos / Precios (oculto en modo Nodos) -->
-            <div id="wa-asist-prod-section" class="wa-copilot-prod-box" style="display: ${esModoNodosCol3 ? 'none' : 'flex'};">
+            <!-- 3. Selector Rápido Inline de Artículos / Precios (oculto en modo Nodos / Externo) -->
+            <div id="wa-asist-prod-section" class="wa-copilot-prod-box" style="display: ${ocultarComercialCol3 ? 'none' : 'flex'};">
                 <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px;">
                     <span style="font-weight: 800; font-size: 0.73rem; color: #0f172a;">🛒 Productos &amp; Precios (Lista #${escaparHtml(listaId)})</span>
                     <span id="wa-asist-com-count-filtrados" style="font-size: 0.65rem; font-weight: 800; color: #0369a1; background: #e0f2fe; padding: 1px 6px; border-radius: 999px;"></span>
@@ -12073,7 +12218,8 @@
                         statusEl.innerHTML = '🎧 <strong>Interpretando tu instrucción de voz con Gemini y ejecutando el Comité de Agentes...</strong>';
                     }
 
-                    const mimeFinal = _grabadorVozAgenteWa?.mimeType || 'audio/webm';
+                    const mimeFinalRaw = _grabadorVozAgenteWa?.mimeType || 'audio/webm';
+                    const mimeFinal = String(mimeFinalRaw).split(';')[0].trim().toLowerCase() || 'audio/webm';
                     const blob = new Blob(_chunksVozAgenteWa, { type: mimeFinal });
                     let textoTranscritoFinal = '';
 
@@ -12169,20 +12315,202 @@
         }
     };
 
+    window.insertarTextoEnBurbuja2AsistenteWa = function (bloqueTexto, opciones = {}) {
+        const st = estadoAsistenteComercialWa;
+        const txtNuevo = String(bloqueTexto || '').trim();
+        if (!st || !txtNuevo) return;
+        const area2 = document.getElementById('wa-asist-com-burbuja2');
+        const chkB2 = document.getElementById('wa-asist-com-chk-burbuja2');
+        const wrapB2 = document.getElementById('wa-asist-com-burbuja2-wrap');
+        if (chkB2) chkB2.checked = true;
+        if (wrapB2) wrapB2.style.display = 'block';
+        if (area2) {
+            const actual = String(area2.value || '').trim();
+            if (actual && opciones.patronDedup && opciones.patronDedup.test(actual)) {
+                return;
+            }
+            area2.value = actual ? `${actual}\n\n${txtNuevo}` : txtNuevo;
+            area2.rows = Math.min(8, Math.max(2, area2.value.split('\n').length + 1));
+        }
+        resetearProgresoEnvioAsistenteWa(st, ['b2']);
+        if (typeof window.actualizarIndicadorLongitudAsistenteComercialWa === 'function') {
+            window.actualizarIndicadorLongitudAsistenteComercialWa();
+        }
+    };
+
+    window.toggleAdjuntarPdfEnsobradoWa = function (checked) {
+        const st = estadoAsistenteComercialWa;
+        if (!st) return;
+        st.adjuntarPdfEnsobrado = Boolean(checked);
+        resetearProgresoEnvioAsistenteWa(st, ['pdfEnsobrado']);
+    };
+
+    window.insertarLinkPuntoEntregaAsistenteWa = async function () {
+        const st = estadoAsistenteComercialWa;
+        const statusEl = document.getElementById('wa-asist-com-status');
+        if (!st) return;
+        if (!st.clienteId) {
+            if (statusEl) {
+                statusEl.style.display = 'block';
+                statusEl.style.background = '#fffbeb';
+                statusEl.style.borderColor = '#fcd34d';
+                statusEl.style.color = '#92400e';
+                statusEl.textContent = '⚠️ Vinculá primero el chat a una ficha de cliente Búnker para generar link de Punto de Entrega.';
+            }
+            return;
+        }
+        const btn = document.getElementById('btn-wa-quick-punto-entrega');
+        const origTxt = btn ? btn.textContent : '📍 +Link Punto de Entrega';
+        if (btn) { btn.disabled = true; btn.textContent = '⏳ Generando...'; }
+        try {
+            const r = await fetch(`/api/crm/whatsapp/clientes/${encodeURIComponent(st.clienteId)}/link-punto-entrega`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+            });
+            const data = await r.json().catch(() => ({}));
+            if (!r.ok || !data.success || !data.url_publica) {
+                throw new Error(data.error || 'No se pudo generar el link de Punto de Entrega.');
+            }
+            window.insertarTextoEnBurbuja2AsistenteWa(
+                `📍 Podés cargar o confirmar tu punto de entrega desde acá:\n${data.url_publica}`,
+                { patronDedup: new RegExp(data.url_publica.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }
+            );
+            if (statusEl) {
+                statusEl.style.display = 'block';
+                statusEl.style.background = '#eff6ff';
+                statusEl.style.borderColor = '#93c5fd';
+                statusEl.style.color = '#1e3a8a';
+                statusEl.textContent = `📍 Link de Punto de Entrega ${data.reutilizada ? 'vigente reutilizado' : 'generado'} e insertado en Burbuja 2.`;
+            }
+        } catch (err) {
+            if (statusEl) {
+                statusEl.style.display = 'block';
+                statusEl.style.background = '#fef2f2';
+                statusEl.style.borderColor = '#fecaca';
+                statusEl.style.color = '#991b1b';
+                statusEl.textContent = `❌ ${err.message}`;
+            }
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = origTxt; }
+        }
+    };
+
+    window.insertarLinkEnsobradoAsistenteWa = async function () {
+        const st = estadoAsistenteComercialWa;
+        const statusEl = document.getElementById('wa-asist-com-status');
+        if (!st) return;
+        if (!st.clienteId) {
+            if (statusEl) {
+                statusEl.style.display = 'block';
+                statusEl.style.background = '#fffbeb';
+                statusEl.style.borderColor = '#fcd34d';
+                statusEl.style.color = '#92400e';
+                statusEl.textContent = '⚠️ Vinculá primero el chat a una ficha de cliente Búnker para generar link de Ensobrado.';
+            }
+            return;
+        }
+        const btn = document.getElementById('btn-wa-quick-ensobrado');
+        const origTxt = btn ? btn.textContent : '💵 +Link Ensobrado';
+        if (btn) { btn.disabled = true; btn.textContent = '⏳ Generando...'; }
+        try {
+            const r = await fetch(`/api/crm/whatsapp/clientes/${encodeURIComponent(st.clienteId)}/link-ensobrado`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+            });
+            const data = await r.json().catch(() => ({}));
+            if (!r.ok || !data.success || !data.url_ensobrado) {
+                throw new Error(data.error || 'No se pudo generar el link de Ensobrado.');
+            }
+            window.insertarTextoEnBurbuja2AsistenteWa(
+                `💵 Si abonás en efectivo, prepará tu sobre desde acá (no recibimos efectivo suelto en mano):\n${data.url_ensobrado}`,
+                { patronDedup: new RegExp(data.url_ensobrado.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }
+            );
+            if (statusEl) {
+                statusEl.style.display = 'block';
+                statusEl.style.background = '#ecfdf5';
+                statusEl.style.borderColor = '#6ee7b7';
+                statusEl.style.color = '#065f46';
+                statusEl.textContent = `💵 Link de Ensobrado ${data.reutilizada ? 'abierto reutilizado' : 'generado'} (${data.codigo_sobre || 'Sobre'}) e insertado en Burbuja 2.`;
+            }
+        } catch (err) {
+            if (statusEl) {
+                statusEl.style.display = 'block';
+                statusEl.style.background = '#fef2f2';
+                statusEl.style.borderColor = '#fecaca';
+                statusEl.style.color = '#991b1b';
+                statusEl.textContent = `❌ ${err.message}`;
+            }
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = origTxt; }
+        }
+    };
+
+    window.insertarDatosBancariosAsistenteWa = function () {
+        const st = estadoAsistenteComercialWa;
+        if (!st) return;
+        const tieneCc = Boolean(st.rayosX?.cuenta_corriente?.tiene_cuenta);
+        const textoBanco = (typeof window.formatearDatosBancariosLamdaWa === 'function')
+            ? window.formatearDatosBancariosLamdaWa(tieneCc)
+            : [
+                '🏦 *Datos bancarios LAMDA (Banco Galicia):*',
+                '• Transferencia: Alias lamda.ser.martin | CBU 0070373230004007844141',
+                '• Depósito por cajero 24 hs: Cuenta Corriente 4007844-1 373-4',
+                ...(tieneCc ? ['• eCheq: habilitado por contar con Cuenta Corriente activa.'] : []),
+                '• Efectivo: únicamente con *Ensobrado previo* (no recibimos efectivo suelto en mano).'
+            ].join('\n');
+        window.insertarTextoEnBurbuja2AsistenteWa(textoBanco, { patronDedup: /lamda\.ser\.martin/i });
+        const statusEl = document.getElementById('wa-asist-com-status');
+        if (statusEl) {
+            statusEl.style.display = 'block';
+            statusEl.style.background = '#f8fafc';
+            statusEl.style.borderColor = '#cbd5e1';
+            statusEl.style.color = '#0f172a';
+            statusEl.textContent = `🏦 Datos bancarios insertados en Burbuja 2${tieneCc ? ' (con eCheq habilitado)' : ' (sin eCheq: cliente sin CC activa)'}.`;
+        }
+    };
+
     window.pedirRedaccionIaEnVivoAsistenteWa = async function () {
         const st = estadoAsistenteComercialWa;
         if (!st || typeof window.generarConIaGenerativaMesaAgentesWa !== 'function') return;
+        if (st._adaptandoEnCurso) return;
+
         const inp = document.getElementById('wa-asist-com-ia-prompt');
         const btn = document.getElementById('btn-wa-asist-com-ia-run');
         const statusEl = document.getElementById('wa-asist-com-status');
         const instruccion = String(inp?.value || '').trim();
 
+        if (st._adaptarAbortCtrl) {
+            try { st._adaptarAbortCtrl.abort(); } catch (_) {}
+        }
+        const ctrl = new AbortController();
+        st._adaptarAbortCtrl = ctrl;
+        st._adaptandoEnCurso = true;
+
+        let segs = 0;
+        let timerUi = null;
         if (btn) {
             btn.disabled = true;
-            btn.textContent = '⏳ Razonando...';
+            btn.textContent = '⏳ Adaptando... 0s';
+            timerUi = setInterval(() => {
+                segs += 1;
+                if (btn) btn.textContent = `⏳ Adaptando... ${segs}s`;
+            }, 1000);
         }
+
         try {
-            const resIa = await window.generarConIaGenerativaMesaAgentesWa(st, st.resultadoMesa || window.ejecutarMesaAgentesComercialesWa(st), instruccion);
+            const resIa = await window.generarConIaGenerativaMesaAgentesWa(
+                st,
+                st.resultadoMesa || window.ejecutarMesaAgentesComercialesWa(st),
+                instruccion,
+                {
+                    modoAdaptarRapido: true,
+                    tieneCuentaCorrienteHabilitada: Boolean(st.rayosX?.cuenta_corriente?.tiene_cuenta),
+                    forzarRecalculo: true,
+                    signal: ctrl.signal
+                }
+            );
             if (resIa && (resIa.burbuja1 || resIa.burbuja2)) {
                 const area1 = document.getElementById('wa-asist-com-textarea');
                 const area2 = document.getElementById('wa-asist-com-burbuja2');
@@ -12209,6 +12537,7 @@
                     chkPdf.checked = true;
                 }
                 st._ultimoPuenteAutoInsertado = '';
+                resetearProgresoEnvioAsistenteWa(st);
                 sincronizarCoherenciaEntreBurbujasWa();
 
                 if (st.resultadoMesa && st.razonamientoIa?.explicacion_razonamiento) {
@@ -12227,22 +12556,27 @@
                     statusEl.style.background = '#ecfdf5';
                     statusEl.style.borderColor = '#6ee7b7';
                     statusEl.style.color = '#065f46';
-                    statusEl.innerHTML = `✨ <strong>Instrucción aplicada por el Comité de Agentes (Lista #${escaparHtml(st.listaId)} verificada):</strong> ${escaparHtml(resIa.pasoEnEspera || '')}${chkPdf?.checked ? ` · 📄 <strong>PDF Adjunto listo (${cantPdf} artículos de su Lista #${escaparHtml(st.listaId)})</strong>.` : ''}`;
+                    statusEl.innerHTML = `✨ <strong>Instrucción aplicada por el Comité de Agentes (${segs}s):</strong> ${escaparHtml(resIa.pasoEnEspera || '')}${chkPdf?.checked ? ` · 📄 <strong>PDF Adjunto listo (${cantPdf} artículos de Lista #${escaparHtml(st.listaId)})</strong>.` : ''}`;
                 }
             }
         } catch (err) {
-            renderizarBoxMesaAgentesSegunModoWa(st, st.resultadoMesa);
-            if (statusEl) {
-                statusEl.style.display = 'block';
-                statusEl.style.background = '#fef2f2';
-                statusEl.style.borderColor = '#fecaca';
-                statusEl.style.color = '#991b1b';
-                statusEl.innerHTML = `🚨 <strong>Error al adaptar mensaje con IA:</strong> ${escaparHtml(err.message)}`;
+            if (!err?.canceladoPorUsuario) {
+                renderizarBoxMesaAgentesSegunModoWa(st, st.resultadoMesa);
+                if (statusEl) {
+                    statusEl.style.display = 'block';
+                    statusEl.style.background = '#fef2f2';
+                    statusEl.style.borderColor = '#fecaca';
+                    statusEl.style.color = '#991b1b';
+                    statusEl.innerHTML = `🚨 <strong>Error al adaptar mensaje con IA:</strong> ${escaparHtml(err.message)}`;
+                }
             }
         } finally {
+            if (timerUi) clearInterval(timerUi);
+            st._adaptandoEnCurso = false;
+            if (st._adaptarAbortCtrl === ctrl) st._adaptarAbortCtrl = null;
             if (btn) {
                 btn.disabled = false;
-                btn.textContent = '✨ Adaptar con IA';
+                btn.textContent = '✨ Adaptar';
             }
         }
     };
@@ -14780,6 +15114,9 @@
     window.enviarAsistenteComercialAlClienteRealWa = async function (soloBurbuja1 = false) {
         const st = estadoAsistenteComercialWa;
         if (!st) return;
+        if (!st._envioProgreso) st._envioProgreso = crearEstadoEnvioProgresoVacioWa();
+        const prog = st._envioProgreso;
+
         const limpiar = typeof window.limpiarSignosAperturaWa === 'function'
             ? window.limpiarSignosAperturaWa
             : (s => String(s || '').replace(/[¿¡]/g, '').trim());
@@ -14798,12 +15135,13 @@
 
         const chkPdf = document.getElementById('wa-asist-com-chk-pdf')?.checked;
         const chkPdfCc = document.getElementById('wa-asist-com-chk-pdf-cc')?.checked;
+        const chkPdfEnsobrado = document.getElementById('wa-asist-com-chk-pdf-ensobrado')?.checked;
         const cuentaIdCc = st.resultadoMesa?.ag3?.cuentaId || st.rayosX?.cuenta_corriente?.cuenta_id || null;
         const statusEl = document.getElementById('wa-asist-com-status');
         const btnReal = document.getElementById('btn-wa-asist-com-enviar-real');
         const btnB1 = document.getElementById('btn-wa-asist-com-enviar-b1');
 
-        if (!texto1 && !chkPdf && !chkPdfCc) return;
+        if (!texto1 && !texto2 && !texto3 && !chkPdf && !chkPdfCc && !chkPdfEnsobrado) return;
 
         if (btnReal) {
             btnReal.disabled = true;
@@ -14813,7 +15151,12 @@
 
         const enviarTextoUnico = async (msgTxt, esPrimeraBurbuja = false) => {
             if (st.chatId) {
-                const payloadEnvio = { mensajeTexto: msgTxt, texto: msgTxt };
+                const payloadEnvio = {
+                    mensajeTexto: msgTxt,
+                    texto: msgTxt,
+                    telefono: st.telefonoCliente || undefined,
+                    clienteId: st.clienteId || undefined
+                };
                 if (esPrimeraBurbuja && st._borradorOriginalB1) {
                     payloadEnvio.borradorOriginalB1 = st._borradorOriginalB1;
                 }
@@ -14822,7 +15165,7 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payloadEnvio)
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
                 if (!res.ok || !data.success) {
                     const detalleErr = (Array.isArray(data?.detalles) && data.detalles[0]?.error)
                         ? data.detalles[0].error
@@ -14843,7 +15186,7 @@
                         mensaje: msgTxt
                     })
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
                 if (!res.ok || !data.success) {
                     const detalleErr = (Array.isArray(data?.detalles) && data.detalles[0]?.error)
                         ? data.detalles[0].error
@@ -14853,12 +15196,16 @@
             }
         };
 
+        let piezaActual = '';
+        let huboAlgunEnvioPrevio = Object.values(prog).some(v => v === 'ENVIADA');
         try {
             const alcPdf = document.getElementById('wa-asist-com-sel-alcance-pdf')?.value || st.alcancePdfAdjunto || 'LISTA_COMPLETA';
             st.alcancePdfAdjunto = alcPdf;
             const cfgPdf = st.configModalPdfBunker || {};
             const esModoActualizaciones = (st.resultadoMesa?.proactivo?.modoResuelto === 'ACTUALIZACIONES_PENDIENTES' || alcPdf === 'ACTUALIZACIONES') && (st.cambiosPreciosPendientes || []).length > 0;
-            if (chkPdf) {
+
+            if (chkPdf && prog.pdfLista !== 'ENVIADA') {
+                piezaActual = 'pdfLista';
                 const telDest = String(st.telefonoCliente || '').replace(/\D/g, '');
                 if (!telDest) {
                     throw new Error('El cliente no tiene un número de teléfono válido para adjuntar el PDF.');
@@ -14866,7 +15213,7 @@
                 await enviarPdfListaPreciosPorWa({
                     listaId: st.listaId,
                     telefonoDestino: telDest,
-                    mensajeTexto: texto1,
+                    mensajeTexto: prog.b1 !== 'ENVIADA' ? texto1 : '',
                     articulosPersonalizados: obtenerArticulosParaPdfAdjuntoAsistenteWa(st),
                     alcance: alcPdf,
                     agruparPorJerarquiaB2B: cfgPdf.agruparJerarquiaB2B !== undefined ? cfgPdf.agruparJerarquiaB2B : true,
@@ -14886,16 +15233,25 @@
                     },
                     nombreArchivoBase: alcPdf === 'ACTUALIZACIONES' ? 'Actualizacion_Precios_LAMDA' : 'Lista_de_Precios_LAMDA'
                 });
-            } else if (texto1) {
+                prog.pdfLista = 'ENVIADA';
+                if (texto1) prog.b1 = 'ENVIADA';
+                huboAlgunEnvioPrevio = true;
+                actualizarUiEstadoEnvioBurbujasWa(st);
+            } else if (!chkPdf && texto1 && prog.b1 !== 'ENVIADA') {
+                piezaActual = 'b1';
                 await enviarTextoUnico(texto1, true);
+                prog.b1 = 'ENVIADA';
+                huboAlgunEnvioPrevio = true;
+                actualizarUiEstadoEnvioBurbujasWa(st);
             }
 
-            if (chkPdfCc && cuentaIdCc) {
+            if (chkPdfCc && cuentaIdCc && prog.pdfCc !== 'ENVIADA') {
+                piezaActual = 'pdfCc';
                 const telDestCc = String(st.telefonoCliente || '').replace(/\D/g, '');
                 if (!telDestCc) {
                     throw new Error('El cliente no tiene un número de teléfono válido para adjuntar el PDF de Cuenta Corriente.');
                 }
-                await new Promise(r => setTimeout(r, 900));
+                if (huboAlgunEnvioPrevio) await new Promise(r => setTimeout(r, 850));
                 const respCc = await fetch(`/api/logistica/bunker/cuentas-corrientes/${cuentaIdCc}/whatsapp`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -14905,20 +15261,55 @@
                         mensajeTexto: `Te adjunto el resumen actualizado de tu cuenta corriente en PDF.\n${obtenerBloquePortalDeterministaWa(st)}`
                     })
                 });
-                const dataCc = await respCc.json();
+                const dataCc = await respCc.json().catch(() => ({}));
                 if (!respCc.ok || (!dataCc.ok && !dataCc.success)) {
                     throw new Error(dataCc.error || 'Error al adjuntar el PDF de Cuenta Corriente.');
                 }
+                prog.pdfCc = 'ENVIADA';
+                huboAlgunEnvioPrevio = true;
             }
 
-            if (enviarSegundaAhora) {
-                await new Promise(r => setTimeout(r, 1200));
+            if (chkPdfEnsobrado && prog.pdfEnsobrado !== 'ENVIADA') {
+                piezaActual = 'pdfEnsobrado';
+                const telDestEns = String(st.telefonoCliente || '').replace(/\D/g, '');
+                if (!telDestEns && !st.chatId) {
+                    throw new Error('Falta teléfono válido para adjuntar el Instructivo PDF de Ensobrado.');
+                }
+                if (huboAlgunEnvioPrevio) await new Promise(r => setTimeout(r, 850));
+                const respEns = await fetch('/api/crm/whatsapp/enviar-instructivo-ensobrado', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        chatId: st.chatId || undefined,
+                        telefono: telDestEns || undefined,
+                        filename: 'Recomendaciones_Ensobrado_LAMDA.pdf',
+                        mensajeTexto: '📄 Recomendaciones clave para preparar tu sobre de efectivo LAMDA'
+                    })
+                });
+                const dataEns = await respEns.json().catch(() => ({}));
+                if (!respEns.ok || !dataEns.success) {
+                    throw new Error(dataEns.error || 'No se pudo enviar el Instructivo PDF de Ensobrado.');
+                }
+                prog.pdfEnsobrado = 'ENVIADA';
+                huboAlgunEnvioPrevio = true;
+            }
+
+            if (enviarSegundaAhora && prog.b2 !== 'ENVIADA') {
+                piezaActual = 'b2';
+                if (huboAlgunEnvioPrevio) await new Promise(r => setTimeout(r, 1100));
                 await enviarTextoUnico(texto2);
+                prog.b2 = 'ENVIADA';
+                huboAlgunEnvioPrevio = true;
+                actualizarUiEstadoEnvioBurbujasWa(st);
             }
 
-            if (enviarTerceraAhora) {
-                await new Promise(r => setTimeout(r, 1100));
+            if (enviarTerceraAhora && prog.b3 !== 'ENVIADA') {
+                piezaActual = 'b3';
+                if (huboAlgunEnvioPrevio) await new Promise(r => setTimeout(r, 1000));
                 await enviarTextoUnico(texto3);
+                prog.b3 = 'ENVIADA';
+                huboAlgunEnvioPrevio = true;
+                actualizarUiEstadoEnvioBurbujasWa(st);
             }
 
             // Si enviamos las actualizaciones pendientes (en texto o en PDF), las marcamos como NOTIFICADO en Gestión de Cambios
@@ -14934,6 +15325,8 @@
             } else if (st.chatId) {
                 limpiarBorradorChatWa(st.chatId);
             }
+
+            resetearProgresoEnvioAsistenteWa(st);
 
             if (typeof Swal !== 'undefined' && typeof Swal.isVisible === 'function' && Swal.isVisible()) {
                 Swal.close();
@@ -14960,21 +15353,37 @@
                 await cargarListaChatsConsola(true);
             }
         } catch (err) {
+            if (piezaActual) prog[piezaActual] = 'ERROR';
+            const etiquetasPieza = {
+                pdfLista: 'PDF Lista de Precios',
+                b1: 'Burbuja 1',
+                pdfCc: 'PDF Cuenta Corriente',
+                pdfEnsobrado: 'PDF Instructivo Ensobrado',
+                b2: 'Burbuja 2',
+                b3: 'Burbuja 3'
+            };
+            const yaSalieron = Object.entries(prog)
+                .filter(([, estado]) => estado === 'ENVIADA')
+                .map(([k]) => etiquetasPieza[k] || k);
+
+            if (btnReal) btnReal.disabled = false;
+            actualizarUiEstadoEnvioBurbujasWa(st);
+            if (btnB1) btnB1.disabled = false;
+
             if (statusEl) {
                 statusEl.style.display = 'block';
                 statusEl.style.background = '#fef2f2';
                 statusEl.style.borderColor = '#fecaca';
                 statusEl.style.color = '#991b1b';
-                statusEl.innerHTML = `❌ Error al enviar al cliente: ${escaparHtml(err.message)}`;
+                const resumenParcial = yaSalieron.length > 0
+                    ? `<div style="margin-bottom:4px; color:#166534; font-weight:700;">✅ Ya salió sin duplicar: ${escaparHtml(yaSalieron.join(', '))}.</div>`
+                    : '';
+                statusEl.innerHTML = `${resumenParcial}❌ Error en <strong>${escaparHtml(etiquetasPieza[piezaActual] || 'envío')}</strong>: ${escaparHtml(err.message)}<div style="margin-top:3px; font-weight:700;">Tocá "🔁 Reintentar pendientes" para enviar solo lo que faltó.</div>`;
             }
-            if (btnReal) {
-                btnReal.disabled = false;
-                btnReal.textContent = document.getElementById('wa-asist-mesa-agentes-box')?.getAttribute('data-modo') === 'columna3'
-                    ? '🚀 Enviar por WhatsApp'
-                    : '🚀 Enviar Ahora al Cliente';
-            }
-            if (btnB1) btnB1.disabled = false;
         }
     };
+
+    window.resetearProgresoEnvioAsistenteWa = resetearProgresoEnvioAsistenteWa;
+    window.crearEstadoEnvioProgresoVacioWa = crearEstadoEnvioProgresoVacioWa;
 
 })();

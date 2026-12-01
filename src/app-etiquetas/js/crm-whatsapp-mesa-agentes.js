@@ -32,6 +32,26 @@
     }
     window.esEspecialistaNodosMesaWa = esEspecialistaNodosMesaWa;
 
+    function esEspecialistaExternoLibreMesaWa(codigo) {
+        const c = String(codigo || '').trim().toUpperCase();
+        return c === 'PROVEEDOR_COMPRAS' || c === 'LIBRE_NO_COMERCIAL';
+    }
+    window.esEspecialistaExternoLibreMesaWa = esEspecialistaExternoLibreMesaWa;
+
+    function formatearDatosBancariosLamdaWa(tieneCuentaCorrienteHabilitada = false) {
+        const lineas = [
+            '🏦 *Datos bancarios LAMDA (Banco Galicia):*',
+            '• Transferencia: Alias `lamda.ser.martin` | CBU `0070373230004007844141`',
+            '• Depósito por cajero 24 hs: Cuenta Corriente `4007844-1 373-4`'
+        ];
+        if (tieneCuentaCorrienteHabilitada) {
+            lineas.push('• eCheq: habilitado por contar con Cuenta Corriente activa.');
+        }
+        lineas.push('• Efectivo: únicamente con *Ensobrado previo* (no recibimos efectivo suelto en mano).');
+        return lineas.join('\n').replace(/`/g, '');
+    }
+    window.formatearDatosBancariosLamdaWa = formatearDatosBancariosLamdaWa;
+
     function construirBloqueDemoNodoDeterministaWa(perfil = 'VECINOS', slug = '', nodosReferencia = null) {
         const lista = Array.isArray(nodosReferencia) && nodosReferencia.length > 0
             ? nodosReferencia
@@ -620,22 +640,34 @@
                 opciones.signal.addEventListener('abort', onExternalAbort, { once: true });
             }
         }
-        const timer = setTimeout(() => ctrl.abort(), 32000);
+        const timer = setTimeout(() => ctrl.abort(), 28000);
         try {
             const esObjNodos = esEspecialistaNodosMesaWa(agenteObjetivo);
-            const catalogoCompactoIa = esObjNodos
-                ? []
-                : (st?.catalogoArticulos || []).slice(0, 320).map(a => ({
+            const esObjExterno = esEspecialistaExternoLibreMesaWa(agenteObjetivo);
+            const instPideProducto = instClean.length > 0 && /\b(precio|lista|coti|kilo|kg|bulto|caja|almendra|nuez|nueces|pasa|ciruela|casta[nñ]|datil|d[aá]til|higo|damasco|mix|granola|barrita|semilla|arandano|ar[aá]ndano|cereal|legumbre|avena|chia|ch[ií]a|lino|sesamo|s[eé]samo|girasol|coco|pistacho|avellana|man[ií]|harina|az[uú]car|pdf|cat[aá]logo|art[ií]culo|mercader|stock|produ|fracc)\b/i.test(instClean);
+            const enviarCatalogo = !esObjNodos
+                && !esObjExterno
+                && (agenteObjetivo === 'AUTO' || agenteObjetivo === 'VENTAS_COTIZADOR' || agenteObjetivo === 'REACTIVACION_PORTAL' || instPideProducto);
+
+            const catalogoCompactoIa = enviarCatalogo
+                ? (st?.catalogoArticulos || []).slice(0, 220).map(a => ({
                     codigo: a.codigo_unico || a.id,
                     nombre: a.nombre,
                     kilos_unidad: Number(a.kilos_unidad || a.peso_bulto || 1),
                     familia: a.familia_b2b || a.familia_nombre || '',
                     stock_disponible: Number(a.stock_real || 0)
-                }));
+                }))
+                : [];
+
+            const tieneCuentaCorrienteHabilitada = opciones.tieneCuentaCorrienteHabilitada !== undefined
+                ? Boolean(opciones.tieneCuentaCorrienteHabilitada)
+                : Boolean(st?.rayosX?.cuenta_corriente?.tiene_cuenta);
+            const modoAdaptarRapido = Boolean(opciones.modoAdaptarRapido);
 
             const apodoConf = String(st?.apodoPreferido || '').trim();
             const rolOp = st?.rolOperativo || null;
             const esComp = String(rolOp || '').toUpperCase() === 'COMPARTIDO';
+            const esOmitirB2B = esObjNodos || esObjExterno;
 
             const r = await fetch('/api/crm/whatsapp/asistente-hibrido/razonar', {
                 method: 'POST',
@@ -658,33 +690,36 @@
                     nodoCaptacionJson: st?.nodoCaptacionJson || null,
                     carril: carrilObjetivo || undefined,
                     agenteObjetivo,
+                    modoAdaptarRapido,
+                    tieneCuentaCorrienteHabilitada,
                     comprobanteLeido,
-                    diasSinCompra: esObjNodos ? null : (st?.sintesisMemoria?.ciclo_compra?.dias_desde_ultima_compra ?? null),
-                    contextoLogistico: esObjNodos ? null : (st?.rayosX?.logistica_resumen || null),
-                    mensajesRecientes: (st?.mensajesCompleta || st?.mensajesRecientes || []).slice(-14),
+                    diasSinCompra: esOmitirB2B ? null : (st?.sintesisMemoria?.ciclo_compra?.dias_desde_ultima_compra ?? null),
+                    contextoLogistico: esOmitirB2B ? null : (st?.rayosX?.logistica_resumen || null),
+                    mensajesRecientes: (st?.mensajesCompleta || st?.mensajesRecientes || []).slice(-12),
                     catalogoCompacto: catalogoCompactoIa,
-                    habitualesCliente: esObjNodos ? [] : (st?.articulosHabituales || []).slice(0, 20).map(h => ({
+                    habitualesCliente: esOmitirB2B ? [] : (st?.articulosHabituales || []).slice(0, 12).map(h => ({
                         codigo: h.codigo_unico || h.id,
                         nombre: h.nombre,
                         kg: Number(h.kilos_unidad || 1)
                     })),
-                    estadoCuentaDeterminista: esObjNodos ? {} : {
+                    estadoCuentaDeterminista: esOmitirB2B ? {} : {
+                        tiene_cuenta_corriente_habilitada: tieneCuentaCorrienteHabilitada,
                         saldo_total: st?.rayosX?.cuenta_corriente?.saldo_actual || 0,
                         tiene_saldo_a_favor: Number(st?.rayosX?.cuenta_corriente?.saldo_actual || 0) < -10,
                         pedidos_activos_en_curso: (st?.rayosX?.pedidos_recientes || [])
                             .filter(p => !/entregad|anulad|cancelad|baja/i.test(`${p.estado || ''} ${p.secuencia || ''} ${p.estado_logistico || ''}`))
                             .map(p => ({ id: p.id, estado: p.estado, secuencia: p.secuencia, total: p.total }))
                     },
-                    linkPortalCliente: esObjNodos ? '' : (resolverTipoAccesoPortalMesa(st) === 'ENCARGADO_ARMADOR_PEDIDO'
+                    linkPortalCliente: esOmitirB2B ? '' : (resolverTipoAccesoPortalMesa(st) === 'ENCARGADO_ARMADOR_PEDIDO'
                         ? String(st?.delegacionArmador?.link || st?.estadoPortalB2B?.link_armador_pedido || '')
                         : (resolverTipoAccesoPortalMesa(st) === 'ENCARGADO_ARMADOR_PENDIENTE'
                             ? ''
                             : ((!st?.yaIngresoPortal && st?.linkActivacionCorto)
                                 ? st.linkActivacionCorto
                                 : (st?.urlPortalBase || URL_PORTAL_OFICIAL)))),
-                    yaIngresoPortal: !esObjNodos && resolverTipoAccesoPortalMesa(st) === 'TITULAR_ACTIVO',
-                    tipoAccesoPortal: esObjNodos ? 'NO_APLICA_NODO' : resolverTipoAccesoPortalMesa(st),
-                    aprobadorNombre: esObjNodos ? '' : String(st?.delegacionArmador?.aprobador_nombre || st?.aprobadorSugerido?.nombre || '').trim(),
+                    yaIngresoPortal: !esOmitirB2B && resolverTipoAccesoPortalMesa(st) === 'TITULAR_ACTIVO',
+                    tipoAccesoPortal: esOmitirB2B ? 'NO_APLICA_NODO' : resolverTipoAccesoPortalMesa(st),
+                    aprobadorNombre: esOmitirB2B ? '' : String(st?.delegacionArmador?.aprobador_nombre || st?.aprobadorSugerido?.nombre || '').trim(),
                     instruccionOperador: instClean,
                     forzarRecalculo: Boolean(opciones.forzarRecalculo || instClean || agenteObjetivo !== 'AUTO')
                 })

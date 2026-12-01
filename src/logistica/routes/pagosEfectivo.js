@@ -24,6 +24,9 @@ router.post('/enviar-email-derivacion', pagosEfectivoController.enviarEmailDeriv
 // Crear sobre derivado de pago en efectivo (desde app móvil o panel administrativo)
 router.post('/crear-sobre-derivado', pagosEfectivoController.crearSobreDerivado);
 
+// PDF oficial de Recomendaciones de Ensobrado (debe ir antes de '/:id')
+router.get('/instructivo-pdf', pagosEfectivoController.obtenerInstructivoPdf);
+
 // Obtener un sobre por ID o Código
 router.get('/:id', pagosEfectivoController.obtenerSobre);
 

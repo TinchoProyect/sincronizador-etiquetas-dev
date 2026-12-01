@@ -288,10 +288,10 @@ export default function PagosEfectivo({ profile, onNavigateToCC, onNavigateToHom
           html: `
             <div style="text-align: left; font-size: 0.9rem; color: #334155; line-height: 1.5;">
               <p style="margin-bottom: 0.6rem;">
-                Ya registraste el sobre <strong style="color: #8e4785;">${sobreDuplicado.codigo_sobre}</strong> por <strong>${formatCurrency(sobreDuplicado.monto_declarado)}</strong> (${sobreDuplicado.modalidad_entrega === 'CHOFER' ? '🚚 Retiro por Chofer' : '🏬 Entrega en Mostrador'}).
+                Ya registraste el sobre <strong style="color: #8e4785;">${sobreDuplicado.codigo_sobre}</strong> por <strong>${formatCurrency(sobreDuplicado.monto_declarado)}</strong> (${sobreDuplicado.modalidad_entrega === 'CHOFER' ? '🚚 Retiro por Chofer' : '📦 Retiro coordinado en depósito'}).
               </p>
               <p style="margin-bottom: 0; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 0.65rem; font-size: 0.82rem; color: #92400e;">
-                💡 <strong>Importante:</strong> Si es el mismo paquete físico y solo querías cambiar entre <em>Chofer</em> y <em>Mostrador</em>, no hace falta crear otro sobre: podés actualizar el existente.
+                💡 <strong>Importante:</strong> Si es el mismo paquete físico y solo querías cambiar entre <em>Chofer</em> y <em>Retiro coordinado en depósito</em>, no hace falta crear otro sobre: podés actualizar el existente.
               </p>
             </div>
           `,
@@ -374,7 +374,7 @@ export default function PagosEfectivo({ profile, onNavigateToCC, onNavigateToHom
         `🏷️ *Código de Sobre:* ${codigoSobre}\n` +
         `🏢 *Cliente:* ${profile.nombre_empresa || profile.nombre_completo} (${profile.cliente_id})\n` +
         `💵 *Monto Declarado:* $ ${montoDeclaradoNum.toLocaleString('es-AR', { minimumFractionDigits: 2 })}\n` +
-        `📦 *Modalidad:* ${modalidadEntrega === 'CHOFER' ? 'Retiro por Chofer' : 'Entrega en Mostrador LAMDA'}\n` +
+        `📦 *Modalidad:* ${modalidadEntrega === 'CHOFER' ? 'Retiro por Chofer' : 'Retiro coordinado en depósito'}\n` +
         `📸 *Fotos Adjuntas:* Subidas y verificadas en el Portal\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
         `El dinero ya fue ensobrado y sellado según el protocolo de seguridad.`
@@ -388,7 +388,7 @@ export default function PagosEfectivo({ profile, onNavigateToCC, onNavigateToHom
           <div style="text-align: center; font-size: 0.95rem; color: #334155; line-height: 1.5;">
             <p>Se ha anunciado el sobre <strong style="color: #8e4785; font-size: 1.15rem;">${codigoSobre}</strong> por un monto de <strong>$ ${montoDeclaradoNum.toLocaleString('es-AR', { minimumFractionDigits: 2 })}</strong>.</p>
             <div style="background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px; padding: 0.75rem; margin: 1rem 0; font-size: 0.85rem;">
-              <strong>Próximo paso:</strong> Envía el aviso por WhatsApp para coordinar ${modalidadEntrega === 'CHOFER' ? 'el retiro con el chofer' : 'la recepción en el mostrador'}.
+              <strong>Próximo paso:</strong> Envía el aviso por WhatsApp para coordinar ${modalidadEntrega === 'CHOFER' ? 'el retiro con el chofer' : 'el retiro coordinado en depósito'}.
             </div>
           </div>
         `,
@@ -801,7 +801,7 @@ export default function PagosEfectivo({ profile, onNavigateToCC, onNavigateToHom
 
           <div style="margin-bottom: 0.75rem;">
             <span style="font-weight: 600; color: #64748b;">Modalidad:</span> 
-            <strong>${sobre.modalidad_entrega === 'CHOFER' ? '🚚 Retiro por Chofer' : '🏬 Entrega en Local'}</strong>
+            <strong>${sobre.modalidad_entrega === 'CHOFER' ? '🚚 Retiro por Chofer' : '📦 Retiro coordinado en depósito'}</strong>
             ${sobre.colaborador_nombre ? `<span style="margin-left: 8px; color: #64748b;">(Encargado: <strong>${sobre.colaborador_nombre}</strong>)</span>` : ''}
           </div>
 
@@ -867,14 +867,14 @@ export default function PagosEfectivo({ profile, onNavigateToCC, onNavigateToHom
   // Cambiar modalidad de entrega (Chofer <-> Local) en un sobre PREPARADO sin duplicarlo
   const handleCambiarModalidadSobre = async (sobre) => {
     const nuevaModalidad = sobre.modalidad_entrega === 'CHOFER' ? 'LOCAL' : 'CHOFER';
-    const labelNueva = nuevaModalidad === 'CHOFER' ? '🚚 Retiro por Chofer' : '🏬 Entrega en Mostrador Local';
+    const labelNueva = nuevaModalidad === 'CHOFER' ? '🚚 Retiro por Chofer' : '📦 Retiro coordinado en depósito';
 
     const confirm = await Swal.fire({
       title: '🔄 ¿Cambiar modalidad de entrega?',
       html: `El sobre <strong>${sobre.codigo_sobre}</strong> pasará a <strong>${labelNueva}</strong> conservando el mismo código y monto.`,
       icon: 'question',
       showCancelButton: true,
-      confirmButtonText: `Sí, cambiar a ${nuevaModalidad === 'CHOFER' ? 'Chofer' : 'Local'}`,
+      confirmButtonText: `Sí, cambiar a ${nuevaModalidad === 'CHOFER' ? 'Chofer' : 'Retiro coordinado'}`,
       cancelButtonText: 'Cancelar',
       confirmButtonColor: '#8e4785',
       cancelButtonColor: '#64748b'
@@ -945,9 +945,9 @@ export default function PagosEfectivo({ profile, onNavigateToCC, onNavigateToHom
       `🏷️ *Código de Sobre:* ${sobre.codigo_sobre}\n` +
       `🏢 *Cliente:* ${profile.nombre_empresa || profile.nombre_completo} (${profile.cliente_id})\n` +
       `💵 *Monto Declarado:* $ ${parseFloat(sobre.monto_declarado).toLocaleString('es-AR', { minimumFractionDigits: 2 })}\n` +
-      `📦 *Modalidad:* ${sobre.modalidad_entrega === 'CHOFER' ? 'Retiro por Chofer' : 'Entrega en Mostrador LAMDA'}\n` +
+      `📦 *Modalidad:* ${sobre.modalidad_entrega === 'CHOFER' ? 'Retiro por Chofer' : 'Retiro coordinado en depósito'}\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
-      `Consulta sobre el estado de retiro / recepción del sobre.`
+      `Consulta sobre el estado de entrega del sobre.`
     );
     window.open(`https://api.whatsapp.com/send?phone=${WHATSAPP_EMPRESA}&text=${mensajeWA}`, '_blank');
   };
@@ -1779,8 +1779,8 @@ export default function PagosEfectivo({ profile, onNavigateToCC, onNavigateToHom
                   >
                     <Store size={20} style={{ color: modalidadEntrega === 'LOCAL' ? '#c084fc' : 'var(--text-muted)' }} />
                     <div>
-                      <strong style={{ display: 'block', fontSize: '0.85rem', color: '#ffffff' }}>Entrega en Mostrador</strong>
-                      <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Lo acerco al local central</span>
+                      <strong style={{ display: 'block', fontSize: '0.85rem', color: '#ffffff' }}>Retiro coordinado en depósito</strong>
+                      <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Lo entrego al retirar mi pedido coordinado</span>
                     </div>
                   </div>
                 </div>
@@ -2007,7 +2007,7 @@ export default function PagosEfectivo({ profile, onNavigateToCC, onNavigateToHom
                         <div style={{ textAlign: 'right' }}>
                           <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)', display: 'block' }}>Modalidad</span>
                           <strong style={{ fontSize: '0.78rem', color: '#ffffff' }}>
-                            {s.modalidad_entrega === 'CHOFER' ? '🚚 Chofer' : '🏬 Local'}
+                            {s.modalidad_entrega === 'CHOFER' ? '🚚 Chofer' : '📦 Retiro coordinado'}
                           </strong>
                         </div>
                       </div>
@@ -2087,9 +2087,9 @@ export default function PagosEfectivo({ profile, onNavigateToCC, onNavigateToHom
                             type="button"
                             onClick={() => handleCambiarModalidadSobre(s)}
                             style={{ background: 'rgba(142, 71, 133, 0.2)', border: '1px solid #8e4785', color: '#e879f9', padding: '0.45rem 0.65rem', borderRadius: '6px', fontSize: '0.75rem', fontWeight: '600', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.25rem' }}
-                            title={`Cambiar a ${s.modalidad_entrega === 'CHOFER' ? 'Entrega en Local' : 'Retiro por Chofer'}`}
+                            title={`Cambiar a ${s.modalidad_entrega === 'CHOFER' ? 'Retiro coordinado en depósito' : 'Retiro por Chofer'}`}
                           >
-                            <RefreshCw size={12} /> {s.modalidad_entrega === 'CHOFER' ? 'A Local' : 'A Chofer'}
+                            <RefreshCw size={12} /> {s.modalidad_entrega === 'CHOFER' ? 'A Retiro coordinado' : 'A Chofer'}
                           </button>
                           <button
                             type="button"

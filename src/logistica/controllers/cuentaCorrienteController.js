@@ -4188,18 +4188,18 @@ function dibujarRecomendacionesEnsobradoPDF(doc) {
 
     // Introducción breve
     doc.save();
-    doc.roundedRect(leftColumn, yPos, contentWidth, 38, 5).fillColor('#fdf6fd').fill();
-    doc.roundedRect(leftColumn, yPos, contentWidth, 38, 5).strokeColor('#e9d5ff').lineWidth(0.8).stroke();
+    doc.roundedRect(leftColumn, yPos, contentWidth, 48, 5).fillColor('#fdf6fd').fill();
+    doc.roundedRect(leftColumn, yPos, contentWidth, 48, 5).strokeColor('#e9d5ff').lineWidth(0.8).stroke();
     doc.restore();
 
-    doc.fontSize(8.2).font('Helvetica').fillColor('#1e293b').text(
-        'Con el propósito de garantizar una acreditación inmediata, transparente y sin diferencias en su cuenta corriente, así como preservar la seguridad de cada operación en efectivo, destacamos los siguientes puntos clave al momento de preparar un sobre:',
+    doc.fontSize(8).font('Helvetica').fillColor('#1e293b').text(
+        'Para garantizar acreditación inmediata, transparencia y seguridad en cada operación en efectivo: LAMDA no recibe efectivo suelto en mano ni en entregas ni en retiros coordinados en depósito. La operación física es siempre un intercambio directo de pedido contra sobre cerrado listo (sin conteo de billetes en puerta), emitiéndose el recibo tras la validación. Cumplir prolijamente este instructivo sostiene habilitada la opción de ensobrado en su cuenta.',
         leftColumn + 12,
-        yPos + 8,
-        { width: contentWidth - 24, lineGap: 1.5 }
+        yPos + 7,
+        { width: contentWidth - 24, lineGap: 1.3 }
     );
 
-    yPos += 48;
+    yPos += 56;
 
     const pilares = [
         {
@@ -4291,10 +4291,10 @@ function dibujarRecomendacionesEnsobradoPDF(doc) {
         let itemsTotalH = 0;
         for (const it of p.items) {
             const fullLine = `•  ${it.subtitulo}: ${it.texto}`;
-            doc.fontSize(8).font('Helvetica-Bold');
-            itemsTotalH += doc.heightOfString(fullLine, { width: textWidth, lineGap: 1.5 }) + 4;
+            doc.fontSize(7.9).font('Helvetica-Bold');
+            itemsTotalH += doc.heightOfString(fullLine, { width: textWidth, lineGap: 1.3 }) + 3;
         }
-        const cardH = Math.max(70, itemsTotalH + 30);
+        const cardH = Math.max(64, itemsTotalH + 26);
 
         doc.save();
         doc.roundedRect(leftColumn, yPos, contentWidth, cardH, 6).fillColor(p.bg).fill();
@@ -4304,33 +4304,33 @@ function dibujarRecomendacionesEnsobradoPDF(doc) {
 
         // Círculo numerado
         doc.save();
-        doc.circle(leftColumn + 23, yPos + 16, 9.5).fillColor(p.color).fill();
-        doc.fontSize(9.5).font('Helvetica-Bold').fillColor('#ffffff').text(p.numero, leftColumn + 13.5, yPos + 12, { width: 19, align: 'center' });
+        doc.circle(leftColumn + 23, yPos + 15, 9).fillColor(p.color).fill();
+        doc.fontSize(9).font('Helvetica-Bold').fillColor('#ffffff').text(p.numero, leftColumn + 13.5, yPos + 11.5, { width: 19, align: 'center' });
         doc.restore();
 
         // Título del pilar
-        doc.fontSize(9.2).font('Helvetica-Bold').fillColor('#0f172a').text(p.titulo.toUpperCase(), leftColumn + 40, yPos + 11, { width: textWidth });
+        doc.fontSize(9).font('Helvetica-Bold').fillColor('#0f172a').text(p.titulo.toUpperCase(), leftColumn + 40, yPos + 10, { width: textWidth });
 
         // Renderizar cada punto con su título en negrita destacada + explicación
-        let itemY = yPos + 26;
+        let itemY = yPos + 24;
         for (const it of p.items) {
             const fullLine = `•  ${it.subtitulo}: ${it.texto}`;
-            doc.fontSize(8).font('Helvetica-Bold');
-            const hItem = doc.heightOfString(fullLine, { width: textWidth, lineGap: 1.5 });
+            doc.fontSize(7.9).font('Helvetica-Bold');
+            const hItem = doc.heightOfString(fullLine, { width: textWidth, lineGap: 1.3 });
 
-            doc.fontSize(8).font('Helvetica-Bold').fillColor(p.color).text(`•  ${it.subtitulo}: `, leftColumn + 40, itemY, {
+            doc.fontSize(7.9).font('Helvetica-Bold').fillColor(p.color).text(`•  ${it.subtitulo}: `, leftColumn + 40, itemY, {
                 width: textWidth,
-                lineGap: 1.5,
+                lineGap: 1.3,
                 continued: true
             }).font('Helvetica').fillColor('#1e293b').text(it.texto, {
                 width: textWidth,
-                lineGap: 1.5
+                lineGap: 1.3
             });
 
-            itemY += hItem + 4;
+            itemY += hItem + 3;
         }
 
-        yPos += cardH + 9;
+        yPos += cardH + 7;
     }
 
     // Pie institucional
@@ -5720,6 +5720,8 @@ exports.cancelarLoteEnvioSaldos = async (req, res) => {
         });
     }
 };
+
+exports.obtenerRecomendacionesEnsobradoPdfBuffer = obtenerRecomendacionesEnsobradoPdfBuffer;
 
 exports._testHelpers = {
     calcularTimeoutWhatsappMs,

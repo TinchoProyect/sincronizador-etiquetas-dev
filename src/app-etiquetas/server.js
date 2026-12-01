@@ -454,6 +454,8 @@ router.post('/sync-b2b-pedidos-rapido', async (req, res) => {
   try {
     const { revisarPedidosB2BRapido } = require('../actualizaPrecios/syncB2BPedidosRapido');
     const resultado = await revisarPedidosB2BRapido({ force: true, externalPool: pool });
+    invalidarCacheResumenOperativo();
+    invalidarCachePlanDeposito();
     return res.json(resultado);
   } catch (err) {
     console.error('💥 [FAST-PEDIDOS-SYNC] Error:', err.message);
@@ -506,6 +508,8 @@ router.post('/sync-b2b', async (req, res) => {
     }
 
     isSyncingB2B = false;
+    invalidarCacheResumenOperativo();
+    invalidarCachePlanDeposito();
     console.log('✅ [MANUAL-SYNC] Sincronización integral manual completada con éxito.');
     res.json({ success: true, message: 'La sincronización integral (Precios, Cuentas, Listas, Políticas, Ofertas, Colaboradores, Pedidos y Estados) se completó exitosamente.' });
 
@@ -559,6 +563,8 @@ router.post('/sync-b2b/:step', async (req, res) => {
       return res.status(500).json({ error: `El paso ${script.name} finalizó con errores.` });
     }
 
+    invalidarCacheResumenOperativo();
+    invalidarCachePlanDeposito();
     res.json({ success: true, message: `Paso ${script.name} completado con éxito.` });
   } catch (err) {
     console.error(`💥 [MANUAL-STEP-SYNC] Error general en ${script.name}:`, err.message);
@@ -730,9 +736,18 @@ router.get('/pizarra/compras_pendientes', async (req, res) => {
   }
 });
 
-// Resumen Operativo Completo para la Pizarra Inteligente (Pedidos Activos, Armados 12h y Compras en Espera)
-router.get('/pizarra/resumen_operativo', async (req, res) => {
-  try {
+const RESUMEN_OPERATIVO_CACHE_TTL_MS = 15 * 1000;
+let cachedResumenOperativo = null;
+let cachedResumenOperativoTs = 0;
+let inFlightResumenOperativo = null;
+
+function invalidarCacheResumenOperativo() {
+  cachedResumenOperativo = null;
+  cachedResumenOperativoTs = 0;
+  inFlightResumenOperativo = null;
+}
+
+async function calcularResumenOperativoPizarra() {
     await reconciliarFaltantesConStock(pool);
 
     const activosQuery = `
@@ -1321,7 +1336,7 @@ router.get('/pizarra/resumen_operativo', async (req, res) => {
       }
     }
 
-    res.json({
+    return {
       success: true,
       pedidos_activos: activosRes.rows,
       pedidos_standby: standbyRes.rows || [],
@@ -1336,7 +1351,39 @@ router.get('/pizarra/resumen_operativo', async (req, res) => {
       presupuestos_entregados_sin_facturar: entregadosSinFacturarRes.rows || [],
       presupuestos_facturados_12h: facturadosRecientesRes.rows || [],
       plan_trabajo_deposito: planTrabajoDeposito
+    };
+}
+
+// Resumen Operativo Completo para la Pizarra Inteligente (Pedidos Activos, Armados 12h y Compras en Espera)
+// Con caché TTL de 15s + single-flight para proteger el pool de conexiones bajo polling concurrente.
+router.get('/pizarra/resumen_operativo', async (req, res) => {
+  try {
+    const forceRefresh = req.query.force === 'true' || req.query.force === '1';
+    const ahora = Date.now();
+    if (!forceRefresh && cachedResumenOperativo && (ahora - cachedResumenOperativoTs) < RESUMEN_OPERATIVO_CACHE_TTL_MS) {
+      return res.json(cachedResumenOperativo);
+    }
+    if (!forceRefresh && inFlightResumenOperativo) {
+      const payload = await inFlightResumenOperativo;
+      return res.json(payload);
+    }
+
+    const promesa = calcularResumenOperativoPizarra().then((payload) => {
+      cachedResumenOperativo = payload;
+      cachedResumenOperativoTs = Date.now();
+      return payload;
+    }).finally(() => {
+      if (inFlightResumenOperativo === promesa) {
+        inFlightResumenOperativo = null;
+      }
     });
+
+    if (!forceRefresh) {
+      inFlightResumenOperativo = promesa;
+    }
+
+    const resultado = await promesa;
+    res.json(resultado);
   } catch (error) {
     console.error('Error in /pizarra/resumen_operativo:', error);
     res.status(500).json({ success: false, error: error.message });
@@ -1670,6 +1717,8 @@ router.post('/pizarra/demanda-faltantes/:id/estado', async (req, res) => {
       motivo,
       origen: 'pizarra_frontal'
     });
+    invalidarCacheResumenOperativo();
+    invalidarCachePlanDeposito();
     res.json({ success: true, data: actualizado });
   } catch (error) {
     console.error('Error in POST /pizarra/demanda-faltantes/:id/estado:', error);
