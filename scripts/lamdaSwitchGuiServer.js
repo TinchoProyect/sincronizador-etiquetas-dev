@@ -1667,8 +1667,14 @@ async function cicloPuenteZebraHaciaNube() {
 }
 
 function iniciarGuiServidor() {
-    iniciarServidorPresenciaLoopback(ZEBRA_PORT);
-    setInterval(cicloPuenteZebraHaciaNube, 1500);
+    iniciarServidorPresenciaLoopback(ZEBRA_PORT, {
+        onListening: () => {
+            setInterval(cicloPuenteZebraHaciaNube, 1500);
+        },
+        onAddrInUse: () => {
+            console.log('ℹ️ [SWITCH-GUI] Puente Zebra :3099 ya corre como servicio independiente; no se inicia poller duplicado.');
+        }
+    });
 
     const server = http.createServer(async (req, res) => {
         const urlPath = String(req.url || '').split('?')[0];

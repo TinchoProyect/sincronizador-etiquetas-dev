@@ -130,6 +130,8 @@ const CLIENT_RUNTIME_SCRIPT = `
     };
 
     function hasActivePhysicalPresence() {
+        if (!isEstacionDepositoEnabled()) return false;
+        if (stationBridgeState.status !== 'ready') return false;
         var p = window.__LAMDA_PHYSICAL_PRESENCE__;
         return Boolean(p && p.verified && p.token && (Date.now() - p.ts) < 35000);
     }
@@ -141,13 +143,130 @@ const CLIENT_RUNTIME_SCRIPT = `
 
     var originalFetch = (typeof window.fetch === 'function') ? window.fetch.bind(window) : null;
 
-    // 0. Sonda de Presencia Física por Loopback (127.0.0.1:3099/zebra-local-presence)
-    // Solo se ejecuta cuando el servidor informa que el agente Zebra local está activo en la misma IP
-    // (o cuando esta estación ya fue verificada como PcAlmacen), evitando errores ERR_CONNECTION_REFUSED en Notebooks/Celulares.
-    var loopbackProbeInFlight = false;
-    var lastLoopbackProbeTs = 0;
+    // 0. Switch Explícito "Estación Depósito" + Latido Real Loopback (127.0.0.1:3099)
+    // Persiste en localStorage ('lamda_estacion_deposito_enabled') y se sincroniza entre pestañas.
+    // En OFF (default) jamás intenta tocar 127.0.0.1:3099 ni dispara prompts PNA ni timeouts.
+    var ESTACION_DEPOSITO_KEY = 'lamda_estacion_deposito_enabled';
+    var LOCAL_BRIDGE_PROBE_URL = 'http://127.0.0.1:3099/zebra-local-presence';
+    var HEARTBEAT_INTERVAL_MS = 8000;
+    var PROBE_TIMEOUT_MS = 1500;
+    var STALLED_LIBERADA_MS = 6000;
 
-    
+    var loopbackProbeInFlight = false;
+    var loopbackProbePromise = null;
+    var lastLoopbackProbeTs = 0;
+    var stationHeartbeatTimer = null;
+    var stalledRecheckTimer = null;
+    var cancelPrintSuppressUntil = 0;
+    var stationDiagModalEl = null;
+    var zebraToastEl = null;
+    var zebraToastTimer = null;
+
+    var stationBridgeState = {
+        status: 'off', // 'off' | 'checking' | 'ready' | 'degraded' | 'offline'
+        reason: null,  // null | 'pna_blocked' | 'printer_offline' | 'cloud_poller_error' | 'bridge_unreachable' | 'timeout'
+        telemetry: null,
+        lastCheckedAt: 0,
+        lastError: ''
+    };
+
+    function isPublicOrMobileContext() {
+        try {
+            if (isPrintOrHeadlessContext() || isMobileBrowser()) return true;
+            var p = (window.location && window.location.pathname) ? String(window.location.pathname).toLowerCase() : '';
+            if (
+                p.indexOf('/mobile') === 0 ||
+                p.indexOf('/tienda') === 0 ||
+                p.indexOf('/gestor') === 0 ||
+                p.indexOf('/seguimiento') === 0 ||
+                p.indexOf('/mi-domicilio') === 0 ||
+                p === '/institucional.html' ||
+                p === '/login' ||
+                p === '/login.html'
+            ) {
+                return true;
+            }
+        } catch (e) {}
+        return false;
+    }
+
+    function isEstacionDepositoEnabled() {
+        if (isPublicOrMobileContext()) return false;
+        try {
+            return localStorage.getItem(ESTACION_DEPOSITO_KEY) === '1';
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function clearPhysicalPresence() {
+        window.__LAMDA_PHYSICAL_PRESENCE__ = {
+            verified: false,
+            station: 'REMOTE_CLIENT',
+            token: '',
+            ts: 0
+        };
+    }
+
+    function showZebraToast(message, tone) {
+        if (isPrintOrHeadlessContext() || !document.body) return;
+        try {
+            if (!zebraToastEl) {
+                zebraToastEl = document.createElement('div');
+                zebraToastEl.id = 'lamda-zebra-toast';
+                document.body.appendChild(zebraToastEl);
+            }
+            var bg = '#0f172a';
+            var border = '#38bdf8';
+            var color = '#f8fafc';
+            if (tone === 'success') {
+                bg = '#064e3b';
+                border = '#10b981';
+                color = '#ecfdf5';
+            } else if (tone === 'warn') {
+                bg = '#78350f';
+                border = '#f59e0b';
+                color = '#fffbeb';
+            } else if (tone === 'error') {
+                bg = '#7f1d1d';
+                border = '#ef4444';
+                color = '#fef2f2';
+            }
+            zebraToastEl.style.cssText = [
+                'position: fixed;',
+                'bottom: 34px;',
+                'right: 14px;',
+                'z-index: 2147483645;',
+                'max-width: 380px;',
+                'padding: 10px 14px;',
+                'border-radius: 9px;',
+                'font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;',
+                'font-size: 12.5px;',
+                'font-weight: 700;',
+                'box-shadow: 0 10px 26px rgba(15, 23, 42, 0.38);',
+                'background: ' + bg + ';',
+                'border: 1.5px solid ' + border + ';',
+                'color: ' + color + ';',
+                'pointer-events: auto;',
+                'transition: opacity 0.2s ease;'
+            ].join('');
+            zebraToastEl.textContent = message;
+            zebraToastEl.style.opacity = '1';
+            if (zebraToastTimer) clearTimeout(zebraToastTimer);
+            zebraToastTimer = setTimeout(function() {
+                if (zebraToastEl) {
+                    zebraToastEl.style.opacity = '0';
+                    setTimeout(function() {
+                        if (zebraToastEl) {
+                            zebraToastEl.remove();
+                            zebraToastEl = null;
+                        }
+                    }, 220);
+                }
+            }, 4200);
+        } catch (e) {}
+    }
+
     function isAlreadyDesktopAppWindow() {
         try {
             if (window.location.search.indexOf('desktop_app=1') !== -1) {
@@ -170,57 +289,282 @@ const CLIENT_RUNTIME_SCRIPT = `
         }
     }
 
-    function pollLocalZebraPresence(forceProbe) {
-        if (!originalFetch || isMobileBrowser() || loopbackProbeInFlight) return;
+    function checkPnaPermissionDenied() {
         try {
-            if (!forceProbe && sessionStorage.getItem('__lamda_loopback_3099_unavailable__') === '1') {
-                return;
+            if (typeof navigator !== 'undefined' && navigator.permissions && typeof navigator.permissions.query === 'function') {
+                return navigator.permissions.query({ name: 'local-network-access' })
+                    .then(function(res) { return Boolean(res && res.state === 'denied'); })
+                    .catch(function() { return false; });
             }
         } catch (e) {}
-        if (!forceProbe && (Date.now() - lastLoopbackProbeTs) < 10000) return;
+        return Promise.resolve(false);
+    }
+
+    function stopStationHeartbeat() {
+        if (stationHeartbeatTimer) {
+            clearInterval(stationHeartbeatTimer);
+            stationHeartbeatTimer = null;
+        }
+    }
+
+    function startStationHeartbeat() {
+        stopStationHeartbeat();
+        if (!isEstacionDepositoEnabled()) return;
+        stationHeartbeatTimer = setInterval(function() {
+            if (!isEstacionDepositoEnabled()) {
+                stopStationHeartbeat();
+                return;
+            }
+            probeLocalZebraPresence(false);
+        }, HEARTBEAT_INTERVAL_MS);
+    }
+
+    function probeLocalZebraPresence(forceProbe) {
+        if (!isEstacionDepositoEnabled()) {
+            stationBridgeState = {
+                status: 'off',
+                reason: null,
+                telemetry: null,
+                lastCheckedAt: Date.now(),
+                lastError: ''
+            };
+            clearPhysicalPresence();
+            renderEstacionDepositoWidget();
+            return Promise.resolve(stationBridgeState);
+        }
+
+        if (!originalFetch) {
+            stationBridgeState = {
+                status: 'offline',
+                reason: 'bridge_unreachable',
+                telemetry: null,
+                lastCheckedAt: Date.now(),
+                lastError: 'Fetch no disponible en este navegador'
+            };
+            clearPhysicalPresence();
+            renderEstacionDepositoWidget();
+            return Promise.resolve(stationBridgeState);
+        }
+
+        if (loopbackProbeInFlight && loopbackProbePromise) {
+            return loopbackProbePromise;
+        }
+
+        if (!forceProbe && (Date.now() - lastLoopbackProbeTs) < 5500) {
+            return Promise.resolve(stationBridgeState);
+        }
 
         loopbackProbeInFlight = true;
         lastLoopbackProbeTs = Date.now();
-        originalFetch('http://127.0.0.1:3099/zebra-local-presence', {
+        if (stationBridgeState.status === 'off') {
+            stationBridgeState.status = 'checking';
+            renderEstacionDepositoWidget();
+        }
+
+        var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        var timeoutId = controller ? setTimeout(function() {
+            try { controller.abort(); } catch (e) {}
+        }, PROBE_TIMEOUT_MS) : null;
+
+        var fetchOpts = {
             method: 'GET',
             mode: 'cors',
             cache: 'no-store'
-        })
-        .then(function(r) { return r && r.ok ? r.json() : null; })
-        .then(function(data) {
-            loopbackProbeInFlight = false;
-            if (data && data.ok && data.station === 'PCALMACEN_VERIFIED' && data.token) {
-                window.__LAMDA_PHYSICAL_PRESENCE__ = {
-                    verified: true,
-                    station: 'PCALMACEN_VERIFIED',
-                    token: String(data.token),
-                    ts: Date.now()
-                };
-                try {
-                    localStorage.setItem('__lamda_is_pcalmacen_station__', '1');
-                    sessionStorage.removeItem('__lamda_loopback_3099_unavailable__');
-                } catch (e) {}
+        };
+        if (controller) fetchOpts.signal = controller.signal;
+
+        loopbackProbePromise = originalFetch(LOCAL_BRIDGE_PROBE_URL, fetchOpts)
+            .then(function(r) {
+                if (timeoutId) clearTimeout(timeoutId);
+                return r && r.ok ? r.json() : null;
+            })
+            .then(function(data) {
+                loopbackProbeInFlight = false;
+                loopbackProbePromise = null;
+
+                if (data && data.ok && data.station === 'PCALMACEN_VERIFIED' && data.token) {
+                    if (data.printerShareOk === false) {
+                        clearPhysicalPresence();
+                        stationBridgeState = {
+                            status: 'degraded',
+                            reason: 'printer_offline',
+                            telemetry: data,
+                            lastCheckedAt: Date.now(),
+                            lastError: 'Impresora "' + (data.printerName || data.printer || 'Zebra') + '" en estado ' + (data.printerStatusText || 'OFFLINE')
+                        };
+                    } else if (data.cloudPollerOk === false) {
+                        clearPhysicalPresence();
+                        stationBridgeState = {
+                            status: 'degraded',
+                            reason: 'cloud_poller_error',
+                            telemetry: data,
+                            lastCheckedAt: Date.now(),
+                            lastError: data.lastCloudError || 'El puente local no puede autenticar o conectar contra Cloud'
+                        };
+                    } else {
+                        window.__LAMDA_PHYSICAL_PRESENCE__ = {
+                            verified: true,
+                            station: 'PCALMACEN_VERIFIED',
+                            token: String(data.token),
+                            ts: Date.now()
+                        };
+                        stationBridgeState = {
+                            status: 'ready',
+                            reason: null,
+                            telemetry: data,
+                            lastCheckedAt: Date.now(),
+                            lastError: ''
+                        };
+                    }
+                } else {
+                    clearPhysicalPresence();
+                    stationBridgeState = {
+                        status: 'offline',
+                        reason: 'bridge_unreachable',
+                        telemetry: data || null,
+                        lastCheckedAt: Date.now(),
+                        lastError: 'Respuesta inválida del puente local :3099'
+                    };
+                }
+                renderEstacionDepositoWidget();
+                renderZebraBanner((window.__LAMDA_ENV_STATUS__ && window.__LAMDA_ENV_STATUS__.zebraQueue) || null);
+                return stationBridgeState;
+            })
+            .catch(function(err) {
+                if (timeoutId) clearTimeout(timeoutId);
+                loopbackProbeInFlight = false;
+                loopbackProbePromise = null;
+                clearPhysicalPresence();
+
+                var isAbort = Boolean(err && err.name === 'AbortError');
+                return checkPnaPermissionDenied().then(function(pnaDenied) {
+                    var bridgeSt = window.__LAMDA_ENV_STATUS__ && window.__LAMDA_ENV_STATUS__.zebraQueue && window.__LAMDA_ENV_STATUS__.zebraQueue.bridgeStatus;
+                    var hbMs = (bridgeSt && bridgeSt.last_heartbeat_at) ? new Date(bridgeSt.last_heartbeat_at).getTime() : 0;
+                    var cloudHasRecentBridge = hbMs > 0 && (Date.now() - hbMs) < 25000;
+
+                    if (pnaDenied || (!isAbort && cloudHasRecentBridge)) {
+                        stationBridgeState = {
+                            status: 'degraded',
+                            reason: 'pna_blocked',
+                            telemetry: null,
+                            lastCheckedAt: Date.now(),
+                            lastError: pnaDenied
+                                ? 'Chrome bloqueó "Acceso a la red local" (PNA) para 127.0.0.1:3099'
+                                : 'Puente vivo en PcAlmacen según Cloud, pero bloqueado desde este navegador (PNA o PC distinta)'
+                        };
+                    } else if (isAbort) {
+                        stationBridgeState = {
+                            status: 'offline',
+                            reason: 'timeout',
+                            telemetry: null,
+                            lastCheckedAt: Date.now(),
+                            lastError: 'Timeout (>1.5s) intentando conectar con 127.0.0.1:3099'
+                        };
+                    } else {
+                        stationBridgeState = {
+                            status: 'offline',
+                            reason: 'bridge_unreachable',
+                            telemetry: null,
+                            lastCheckedAt: Date.now(),
+                            lastError: (err && err.message) ? err.message : 'No hay servicio escuchando en 127.0.0.1:3099'
+                        };
+                    }
+                    renderEstacionDepositoWidget();
+                    renderZebraBanner((window.__LAMDA_ENV_STATUS__ && window.__LAMDA_ENV_STATUS__.zebraQueue) || null);
+                    return stationBridgeState;
+                });
+            });
+
+        return loopbackProbePromise;
+    }
+
+    function setEstacionDepositoEnabled(enabled) {
+        var nextVal = Boolean(enabled);
+        try {
+            localStorage.setItem(ESTACION_DEPOSITO_KEY, nextVal ? '1' : '0');
+        } catch (e) {}
+
+        if (!nextVal) {
+            stopStationHeartbeat();
+            clearPhysicalPresence();
+            stationBridgeState = {
+                status: 'off',
+                reason: null,
+                telemetry: null,
+                lastCheckedAt: Date.now(),
+                lastError: ''
+            };
+            renderEstacionDepositoWidget();
+            renderZebraBanner((window.__LAMDA_ENV_STATUS__ && window.__LAMDA_ENV_STATUS__.zebraQueue) || null);
+            showZebraToast('📤 Estación Depósito OFF: las etiquetas se enviarán a Cola Diferida.', 'info');
+            return Promise.resolve(stationBridgeState);
+        }
+
+        stationBridgeState.status = 'checking';
+        renderEstacionDepositoWidget();
+        startStationHeartbeat();
+        return probeLocalZebraPresence(true).then(function(st) {
+            if (st.status === 'ready') {
+                showZebraToast('🟢 Estación Depósito ON: Zebra Local Lista.', 'success');
             } else {
-                window.__LAMDA_PHYSICAL_PRESENCE__.verified = false;
-                try {
-                    sessionStorage.setItem('__lamda_loopback_3099_unavailable__', '1');
-                } catch (e) {}
+                openEstacionDepositoDiagnosticModal({ forPendingPrint: false });
             }
-        })
-        .catch(function() {
-            loopbackProbeInFlight = false;
-            window.__LAMDA_PHYSICAL_PRESENCE__.verified = false;
-            try {
-                localStorage.removeItem('__lamda_is_pcalmacen_station__');
-                sessionStorage.setItem('__lamda_loopback_3099_unavailable__', '1');
-            } catch (e) {}
+            return st;
         });
     }
 
-    // 1. Interceptar window.fetch (Resolución Cloud + Inyección de Presencia Física PcAlmacen)
+    function isZebraPrintEndpoint(urlStr, method) {
+        var m = String(method || 'GET').toUpperCase();
+        if (m !== 'POST') return false;
+        if (!urlStr || typeof urlStr !== 'string') return false;
+        var clean = urlStr.split('?')[0].toLowerCase();
+        return (
+            clean.indexOf('/api/produccion/articulos/imprimir-etiqueta') !== -1 ||
+            clean.indexOf('/api/produccion/ingredientes/imprimir-etiqueta') !== -1 ||
+            clean.indexOf('/api/imprimir-personalizada') !== -1 ||
+            /\\/api\\/imprimir\\/?$/.test(clean) ||
+            /\\/api\\/etiquetas\\/(ingrediente|lote|tratamiento|sector|texto)/.test(clean)
+        );
+    }
+
+    function cloneInitWithPhysicalHeaders(init) {
+        var nextInit = init ? Object.assign({}, init) : {};
+        var p = window.__LAMDA_PHYSICAL_PRESENCE__;
+        if (typeof Headers !== 'undefined' && nextInit.headers instanceof Headers) {
+            var clonedHeaders = new Headers(nextInit.headers);
+            clonedHeaders.set('X-Lamda-Physical-Station', p.station);
+            clonedHeaders.set('X-Lamda-Physical-Token', p.token);
+            nextInit.headers = clonedHeaders;
+        } else {
+            var hdrs = Object.assign({}, nextInit.headers || {});
+            hdrs['X-Lamda-Physical-Station'] = p.station;
+            hdrs['X-Lamda-Physical-Token'] = p.token;
+            nextInit.headers = hdrs;
+        }
+        return nextInit;
+    }
+
+    function stripPhysicalHeaders(init) {
+        var nextInit = init ? Object.assign({}, init) : {};
+        if (typeof Headers !== 'undefined' && nextInit.headers instanceof Headers) {
+            var clonedHeaders = new Headers(nextInit.headers);
+            clonedHeaders.delete('X-Lamda-Physical-Station');
+            clonedHeaders.delete('X-Lamda-Physical-Token');
+            nextInit.headers = clonedHeaders;
+        } else if (nextInit.headers) {
+            var hdrs = Object.assign({}, nextInit.headers);
+            delete hdrs['X-Lamda-Physical-Station'];
+            delete hdrs['X-Lamda-Physical-Token'];
+            nextInit.headers = hdrs;
+        }
+        return nextInit;
+    }
+
+    // 1. Interceptar window.fetch (Resolución Cloud + Switch Determinista Estación Depósito)
     if (originalFetch) {
         window.fetch = function(input, init) {
             var targetUrl = '';
+            var reqMethod = (init && init.method) ? init.method : ((input && typeof Request !== 'undefined' && input instanceof Request && input.method) ? input.method : 'GET');
             if (typeof input === 'string') {
                 input = window.LAMDA_RESOLVE_URL(input);
                 targetUrl = input;
@@ -232,20 +576,76 @@ const CLIENT_RUNTIME_SCRIPT = `
                 }
             }
 
-            if (!isLoopbackPresenceUrl(targetUrl) && hasActivePhysicalPresence()) {
-                init = init ? Object.assign({}, init) : {};
-                var p = window.__LAMDA_PHYSICAL_PRESENCE__;
-                if (typeof Headers !== 'undefined' && init.headers instanceof Headers) {
-                    var clonedHeaders = new Headers(init.headers);
-                    clonedHeaders.set('X-Lamda-Physical-Station', p.station);
-                    clonedHeaders.set('X-Lamda-Physical-Token', p.token);
-                    init.headers = clonedHeaders;
-                } else {
-                    var hdrs = Object.assign({}, init.headers || {});
-                    hdrs['X-Lamda-Physical-Station'] = p.station;
-                    hdrs['X-Lamda-Physical-Token'] = p.token;
-                    init.headers = hdrs;
+            if (isLoopbackPresenceUrl(targetUrl)) {
+                return originalFetch(input, init);
+            }
+
+            if (isZebraPrintEndpoint(targetUrl, reqMethod)) {
+                if (Date.now() < cancelPrintSuppressUntil) {
+                    return Promise.reject(new Error('Impresión cancelada por el operador (Puente local no disponible).'));
                 }
+
+                // Modo Laboratorio: dejar pasar sin exigir hardware local ni abrir modales
+                if (isStrictLaboratorioMode()) {
+                    return originalFetch(input, stripPhysicalHeaders(init));
+                }
+
+                // Modo OFF: jamás inyectar presencia, enviar directo a cola diferida
+                if (!isEstacionDepositoEnabled()) {
+                    return originalFetch(input, stripPhysicalHeaders(init)).then(function(resp) {
+                        if (resp && resp.ok && isCloudSinglePortOrigin()) {
+                            showZebraToast('📤 Enviada a Cola de Impresión del Depósito (Estación Local OFF)', 'info');
+                            setTimeout(pollSystemStatus, 650);
+                        }
+                        return resp;
+                    });
+                }
+
+                // Modo ON: garantizar latido fresco y decidir de forma determinista
+                var tokenFresh = hasActivePhysicalPresence() && window.__LAMDA_PHYSICAL_PRESENCE__ && (Date.now() - window.__LAMDA_PHYSICAL_PRESENCE__.ts) < 20000;
+                var ensureProbe = tokenFresh ? Promise.resolve(stationBridgeState) : probeLocalZebraPresence(true);
+
+                return ensureProbe.then(function(st) {
+                    if (st && st.status === 'ready' && hasActivePhysicalPresence()) {
+                        return originalFetch(input, cloneInitWithPhysicalHeaders(init)).then(function(resp) {
+                            if (resp && resp.ok) {
+                                showZebraToast('⚡ Etiqueta enviada directo a Zebra Local', 'success');
+                                setTimeout(pollSystemStatus, 1800);
+                                setTimeout(pollSystemStatus, 6500);
+                            }
+                            return resp;
+                        });
+                    }
+
+                    // Puente caído / PNA bloqueado / impresora offline: alertar al operador
+                    return openEstacionDepositoDiagnosticModal({ forPendingPrint: true }).then(function(choice) {
+                        if (choice === 'retry_ready' && hasActivePhysicalPresence()) {
+                            return originalFetch(input, cloneInitWithPhysicalHeaders(init)).then(function(resp) {
+                                if (resp && resp.ok) {
+                                    showZebraToast('⚡ Etiqueta enviada directo a Zebra Local', 'success');
+                                    setTimeout(pollSystemStatus, 1800);
+                                    setTimeout(pollSystemStatus, 6500);
+                                }
+                                return resp;
+                            });
+                        }
+                        if (choice === 'queue_deferred') {
+                            return originalFetch(input, stripPhysicalHeaders(init)).then(function(resp) {
+                                if (resp && resp.ok) {
+                                    showZebraToast('📤 Etiqueta enviada a Cola Diferida del Depósito.', 'warn');
+                                    setTimeout(pollSystemStatus, 650);
+                                }
+                                return resp;
+                            });
+                        }
+                        cancelPrintSuppressUntil = Date.now() + 2000;
+                        return Promise.reject(new Error('Impresión cancelada: revisá el Puente Local Zebra antes de imprimir.'));
+                    });
+                });
+            }
+
+            if (hasActivePhysicalPresence()) {
+                init = cloneInitWithPhysicalHeaders(init);
             }
 
             return originalFetch(input, init);
@@ -419,6 +819,9 @@ const CLIENT_RUNTIME_SCRIPT = `
                 '#lamda-subtle-env-watermark, ' +
                 '#lamda-zebra-queue-banner, ' +
                 '#lamda-orphan-audit-banner, ' +
+                '#lamda-estacion-deposito-widget, ' +
+                '#lamda-zebra-toast, ' +
+                '#lamda-estacion-diag-modal, ' +
                 '#lamda-lab-mode-banner { display: none !important; visibility: hidden !important; } ' +
                 'body { padding-top: 0 !important; } ' +
                 '}';
@@ -433,6 +836,9 @@ const CLIENT_RUNTIME_SCRIPT = `
             'lamda-subtle-env-watermark',
             'lamda-zebra-queue-banner',
             'lamda-orphan-audit-banner',
+            'lamda-estacion-deposito-widget',
+            'lamda-zebra-toast',
+            'lamda-estacion-diag-modal',
             'lamda-lab-mode-banner'
         ];
         for (var i = 0; i < ids.length; i++) {
@@ -520,29 +926,75 @@ const CLIENT_RUNTIME_SCRIPT = `
         labBannerDismissTimer = setTimeout(dismissLabBanner, 4500);
     }
 
+    function escapeHtmlSafe(str) {
+        return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function classifyZebraQueueForBanner(zebraQueue, nowMs) {
+        var now = typeof nowMs === 'number' ? nowMs : Date.now();
+        var items = (zebraQueue && Array.isArray(zebraQueue.items)) ? zebraQueue.items : [];
+        var pendingConfirmation = [];
+        var releasedFresh = [];
+        var releasedStalled = [];
+
+        for (var i = 0; i < items.length; i++) {
+            var it = items[i];
+            if (!it) continue;
+            if (it.estado === 'LIBERADA_PARA_IMPRIMIR') {
+                var rawRef = it.updated_at || it.created_at;
+                var refMs = rawRef ? new Date(rawRef).getTime() : 0;
+                var ageMs = refMs > 0 ? Math.max(0, now - refMs) : STALLED_LIBERADA_MS + 1;
+                if (ageMs < STALLED_LIBERADA_MS) {
+                    releasedFresh.push(it);
+                } else {
+                    releasedStalled.push(it);
+                }
+            } else if (it.estado === 'PENDIENTE_CONFIRMACION_GALPON') {
+                pendingConfirmation.push(it);
+            }
+        }
+
+        return {
+            pendingConfirmation: pendingConfirmation,
+            releasedFresh: releasedFresh,
+            releasedStalled: releasedStalled,
+            visibleItems: pendingConfirmation.concat(releasedStalled)
+        };
+    }
+
     function openZebraModal() {
         if (zebraModalEl) zebraModalEl.remove();
         zebraModalEl = document.createElement('div');
         zebraModalEl.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,0.75);z-index:2147483646;display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,-apple-system,sans-serif;';
         var rowsHtml = '';
         if (!lastZebraItems || lastZebraItems.length === 0) {
-            rowsHtml = '<tr><td colspan="4" style="padding:16px;text-align:center;color:#94a3b8;">No hay etiquetas retenidas en la cola.</td></tr>';
+            rowsHtml = '<tr><td colspan="5" style="padding:16px;text-align:center;color:#94a3b8;">No hay etiquetas retenidas o estancadas en la cola.</td></tr>';
         } else {
             for (var i = 0; i < lastZebraItems.length; i++) {
                 var it = lastZebraItems[i];
                 var fecha = it.created_at ? new Date(it.created_at).toLocaleString('es-AR') : '-';
+                var estLabel = it.estado === 'LIBERADA_PARA_IMPRIMIR'
+                    ? '<span style="background:#78350f;color:#fde68a;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:700;">⏳ Liberada sin retirar</span>'
+                    : '<span style="background:#1e3a8a;color:#bfdbfe;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:700;">⏸️ Pendiente Galpón</span>';
                 rowsHtml += '<tr style="border-bottom:1px solid #334155;">' +
-                    '<td style="padding:8px 10px;font-weight:700;color:#e2e8f0;">#' + it.id + '</td>' +
-                    '<td style="padding:8px 10px;color:#cbd5e1;">' + (it.tipo_etiqueta || 'ZPL') + '</td>' +
-                    '<td style="padding:8px 10px;color:#f8fafc;">' + (it.descripcion || '-') + '</td>' +
-                    '<td style="padding:8px 10px;color:#94a3b8;font-size:12px;">' + fecha + '</td>' +
+                    '<td style="padding:8px 10px;font-weight:700;color:#e2e8f0;">#' + escapeHtmlSafe(it.id) + '</td>' +
+                    '<td style="padding:8px 10px;color:#cbd5e1;">' + escapeHtmlSafe(it.tipo_etiqueta || 'ZPL') + '</td>' +
+                    '<td style="padding:8px 10px;color:#f8fafc;">' + escapeHtmlSafe(it.descripcion || '-') + '</td>' +
+                    '<td style="padding:8px 10px;">' + estLabel + '</td>' +
+                    '<td style="padding:8px 10px;color:#94a3b8;font-size:12px;">' + escapeHtmlSafe(fecha) + '</td>' +
                     '</tr>';
             }
         }
+        var btnReleaseLabel = isEstacionDepositoEnabled() ? '🖨️ Vaciar cola en Zebra' : '▶️ Imprimir Todas Ahora';
         zebraModalEl.innerHTML =
-            '<div style="background:#0f172a;color:#f8fafc;border:1px solid #38bdf8;border-radius:10px;max-width:760px;width:100%;max-height:82vh;display:flex;flex-direction:column;box-shadow:0 20px 45px rgba(0,0,0,0.6);">' +
+            '<div style="background:#0f172a;color:#f8fafc;border:1px solid #38bdf8;border-radius:10px;max-width:820px;width:100%;max-height:82vh;display:flex;flex-direction:column;box-shadow:0 20px 45px rgba(0,0,0,0.6);">' +
                 '<div style="padding:14px 18px;border-bottom:1px solid #1e293b;display:flex;justify-content:space-between;align-items:center;">' +
-                    '<div style="font-weight:800;font-size:16px;">🖨️ Bandeja de Etiquetas Zebra Retenidas (' + (lastZebraItems ? lastZebraItems.length : 0) + ')</div>' +
+                    '<div style="font-weight:800;font-size:16px;">🖨️ Bandeja de Etiquetas Zebra (' + (lastZebraItems ? lastZebraItems.length : 0) + ')</div>' +
                     '<button id="lamda-zebra-modal-close" style="background:transparent;border:none;color:#94a3b8;font-size:20px;cursor:pointer;">✕</button>' +
                 '</div>' +
                 '<div style="padding:12px 18px;overflow-y:auto;flex:1;">' +
@@ -551,6 +1003,7 @@ const CLIENT_RUNTIME_SCRIPT = `
                             '<th style="padding:8px 10px;">ID</th>' +
                             '<th style="padding:8px 10px;">Tipo</th>' +
                             '<th style="padding:8px 10px;">Descripción</th>' +
+                            '<th style="padding:8px 10px;">Estado</th>' +
                             '<th style="padding:8px 10px;">Encolada</th>' +
                         '</tr></thead>' +
                         '<tbody>' + rowsHtml + '</tbody>' +
@@ -558,7 +1011,7 @@ const CLIENT_RUNTIME_SCRIPT = `
                 '</div>' +
                 '<div style="padding:12px 18px;border-top:1px solid #1e293b;display:flex;justify-content:flex-end;gap:10px;">' +
                     '<button id="lamda-zebra-modal-discard" style="background:#7f1d1d;color:#fecaca;border:1px solid #ef4444;padding:7px 14px;border-radius:6px;font-weight:700;cursor:pointer;">🗑️ Descartar Todas</button>' +
-                    '<button id="lamda-zebra-modal-release" style="background:#0284c7;color:#fff;border:1px solid #38bdf8;padding:7px 16px;border-radius:6px;font-weight:800;cursor:pointer;">▶️ Imprimir Todas Ahora</button>' +
+                    '<button id="lamda-zebra-modal-release" style="background:#0284c7;color:#fff;border:1px solid #38bdf8;padding:7px 16px;border-radius:6px;font-weight:800;cursor:pointer;">' + btnReleaseLabel + '</button>' +
                 '</div>' +
             '</div>';
         document.body.appendChild(zebraModalEl);
@@ -567,11 +1020,36 @@ const CLIENT_RUNTIME_SCRIPT = `
         document.getElementById('lamda-zebra-modal-discard').onclick = function() { triggerZebraDiscardAll(); if (zebraModalEl) { zebraModalEl.remove(); zebraModalEl = null; } };
     }
 
-    function triggerZebraReleaseAll() {
-        fetch('/api/system/print-queue/release-all', { method: 'POST', headers: { 'Content-Type': 'application/json' } })
+    function executeReleaseAllRequest() {
+        return fetch('/api/system/print-queue/release-all', { method: 'POST', headers: { 'Content-Type': 'application/json' } })
             .then(function(r) { return r.json(); })
-            .then(function() { pollSystemStatus(); })
-            .catch(function(err) { console.error('[ZEBRA-BRIDGE] Error liberando cola:', err); });
+            .then(function(res) {
+                showZebraToast('🖨️ Cola liberada hacia el Agente Zebra del Depósito.', 'success');
+                pollSystemStatus();
+                setTimeout(pollSystemStatus, 1800);
+                setTimeout(pollSystemStatus, 6500);
+                return res;
+            })
+            .catch(function(err) {
+                console.error('[ZEBRA-BRIDGE] Error liberando cola:', err);
+                showZebraToast('❌ Error liberando cola Zebra: ' + err.message, 'error');
+            });
+    }
+
+    function triggerZebraReleaseAll() {
+        if (isEstacionDepositoEnabled() && stationBridgeState.status !== 'ready') {
+            return probeLocalZebraPresence(true).then(function(st) {
+                if (st.status === 'ready') {
+                    return executeReleaseAllRequest();
+                }
+                return openEstacionDepositoDiagnosticModal({ forPendingPrint: true, releaseQueueMode: true }).then(function(choice) {
+                    if (choice === 'retry_ready' || choice === 'queue_deferred') {
+                        return executeReleaseAllRequest();
+                    }
+                });
+            });
+        }
+        return executeReleaseAllRequest();
     }
 
     function triggerZebraDiscardAll() {
@@ -583,6 +1061,10 @@ const CLIENT_RUNTIME_SCRIPT = `
     }
 
     function renderZebraBanner(zebraQueue) {
+        if (stalledRecheckTimer) {
+            clearTimeout(stalledRecheckTimer);
+            stalledRecheckTimer = null;
+        }
         if (isPrintOrHeadlessContext()) {
             if (zebraBannerEl) {
                 zebraBannerEl.remove();
@@ -590,49 +1072,363 @@ const CLIENT_RUNTIME_SCRIPT = `
             }
             return;
         }
-        var count = (zebraQueue && zebraQueue.pendingPrintCount) ? zebraQueue.pendingPrintCount : 0;
-        lastZebraItems = (zebraQueue && zebraQueue.items) ? zebraQueue.items : [];
-        if (count <= 0) {
+
+        var classified = classifyZebraQueueForBanner(zebraQueue, Date.now());
+        lastZebraItems = classified.visibleItems;
+
+        if (classified.releasedFresh.length > 0) {
+            stalledRecheckTimer = setTimeout(function() {
+                if (window.__LAMDA_ENV_STATUS__ && window.__LAMDA_ENV_STATUS__.zebraQueue) {
+                    renderZebraBanner(window.__LAMDA_ENV_STATUS__.zebraQueue);
+                }
+            }, STALLED_LIBERADA_MS + 300);
+        }
+
+        var pendingCount = classified.pendingConfirmation.length;
+        var stalledCount = classified.releasedStalled.length;
+
+        if (pendingCount <= 0 && stalledCount <= 0) {
             if (zebraBannerEl) {
                 zebraBannerEl.remove();
                 zebraBannerEl = null;
             }
             return;
         }
+
         var container = ensureTopContainer();
         if (!container) return;
         if (!zebraBannerEl) {
             zebraBannerEl = document.createElement('div');
             zebraBannerEl.id = 'lamda-zebra-queue-banner';
-            zebraBannerEl.style.cssText = [
-                'background: linear-gradient(90deg, #0f172a, #1e3a8a);',
-                'color: #f8fafc;',
-                'padding: 7px 16px;',
-                'font-size: 13px;',
-                'font-weight: 700;',
-                'border-bottom: 2px solid #38bdf8;',
-                'display: flex;',
-                'align-items: center;',
-                'justify-content: center;',
-                'gap: 10px;',
-                'flex-wrap: wrap;',
-                'pointer-events: auto;'
-            ].join('');
             container.appendChild(zebraBannerEl);
         }
+
+        var isStalled = stalledCount > 0;
+        zebraBannerEl.style.cssText = [
+            isStalled
+                ? 'background: linear-gradient(90deg, #7c2d12, #991b1b); border-bottom: 2px solid #fbbf24;'
+                : 'background: linear-gradient(90deg, #0f172a, #1e3a8a); border-bottom: 2px solid #38bdf8;',
+            'color: #f8fafc;',
+            'padding: 7px 16px;',
+            'font-size: 13px;',
+            'font-weight: 700;',
+            'display: flex;',
+            'align-items: center;',
+            'justify-content: center;',
+            'gap: 10px;',
+            'flex-wrap: wrap;',
+            'pointer-events: auto;'
+        ].join('');
+
+        var releaseText = isEstacionDepositoEnabled()
+            ? '🖨️ Vaciar cola en Zebra (' + pendingCount + ')'
+            : '▶️ Imprimir Todas Ahora';
+
+        var messageHtml = '';
+        if (isStalled) {
+            messageHtml = '<span>⚠️ <strong>Agente Zebra sin retirar:</strong> Hay <span style="background:#fbbf24;color:#450a0a;padding:1px 7px;border-radius:999px;font-weight:900;">' + stalledCount + '</span> etiqueta(s) liberada(s) hace &gt; 6 s esperando al Agente Zebra de PcAlmacen' +
+                (pendingCount > 0 ? ' (+ ' + pendingCount + ' retenida/s)' : '') + '</span>';
+        } else {
+            messageHtml = '<span>🖨️ <strong>Cola Zebra Retenida:</strong> Tenés <span style="background:#38bdf8;color:#0f172a;padding:1px 7px;border-radius:999px;font-weight:900;">' + pendingCount + '</span> etiqueta(s) pendiente(s) de confirmación en el galpón</span>';
+        }
+
         zebraBannerEl.innerHTML =
-            '<span>🖨️ <strong>Cola Zebra Retenida:</strong> Tenés <span style="background:#38bdf8;color:#0f172a;padding:1px 7px;border-radius:999px;font-weight:900;">' + count + '</span> etiqueta(s) pendiente(s) de confirmación en el galpón</span>' +
-            '<button id="lamda-btn-zebra-release" style="background:#0284c7;color:#fff;border:1px solid #7dd3fc;padding:3px 10px;border-radius:5px;font-weight:800;cursor:pointer;font-size:12px;">▶️ Imprimir Todas Ahora</button>' +
+            messageHtml +
+            (pendingCount > 0 ? '<button id="lamda-btn-zebra-release" style="background:#0284c7;color:#fff;border:1px solid #7dd3fc;padding:3px 10px;border-radius:5px;font-weight:800;cursor:pointer;font-size:12px;">' + releaseText + '</button>' : '') +
+            (isStalled ? '<button id="lamda-btn-zebra-diag" style="background:#f59e0b;color:#111827;border:1px solid #fde68a;padding:3px 10px;border-radius:5px;font-weight:800;cursor:pointer;font-size:12px;">🛠️ Diagnóstico Puente</button>' : '') +
             '<button id="lamda-btn-zebra-view" style="background:#1e293b;color:#e2e8f0;border:1px solid #475569;padding:3px 10px;border-radius:5px;font-weight:700;cursor:pointer;font-size:12px;">👁️ Ver Lista</button>' +
             '<button id="lamda-btn-zebra-discard" style="background:#7f1d1d;color:#fecaca;border:1px solid #f87171;padding:3px 10px;border-radius:5px;font-weight:700;cursor:pointer;font-size:12px;">🗑️ Descartar</button>';
 
         var btnRel = document.getElementById('lamda-btn-zebra-release');
+        var btnDiag = document.getElementById('lamda-btn-zebra-diag');
         var btnView = document.getElementById('lamda-btn-zebra-view');
         var btnDisc = document.getElementById('lamda-btn-zebra-discard');
         if (btnRel) btnRel.onclick = triggerZebraReleaseAll;
+        if (btnDiag) btnDiag.onclick = function() { openEstacionDepositoDiagnosticModal({ forPendingPrint: false }); };
         if (btnView) btnView.onclick = openZebraModal;
         if (btnDisc) btnDisc.onclick = triggerZebraDiscardAll;
     }
+
+    function ensureEstacionDepositoStyles() {
+        try {
+            if (!document.head || document.getElementById('lamda-estacion-deposito-styles')) return;
+            var st = document.createElement('style');
+            st.id = 'lamda-estacion-deposito-styles';
+            st.textContent =
+                '.lamda-estacion-widget { display:inline-flex; align-items:center; gap:6px; padding:4px 8px; border-radius:999px; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; font-size:11.5px; font-weight:700; border:1px solid #cbd5e1; background:#f8fafc; color:#334155; box-shadow:0 1px 2px rgba(15,23,42,0.06); white-space:nowrap; vertical-align:middle; }' +
+                '.lamda-estacion-widget.is-dark-header { background:rgba(15,23,42,0.45); border-color:rgba(255,255,255,0.38); color:#f8fafc; backdrop-filter:blur(6px); }' +
+                '.lamda-estacion-widget.is-floating { position:fixed; bottom:8px; left:10px; z-index:2147483610; box-shadow:0 4px 14px rgba(15,23,42,0.2); }' +
+                '.lamda-estacion-toggle { display:inline-flex; align-items:center; gap:5px; border:none; background:transparent; color:inherit; font:inherit; cursor:pointer; padding:2px 4px; border-radius:999px; }' +
+                '.lamda-estacion-toggle:hover { background:rgba(148,163,184,0.16); }' +
+                '.lamda-estacion-pill { padding:2px 7px; border-radius:999px; font-size:10.5px; font-weight:800; letter-spacing:0.3px; }' +
+                '.lamda-estacion-pill.off { background:#e2e8f0; color:#475569; }' +
+                '.lamda-estacion-widget.is-dark-header .lamda-estacion-pill.off { background:rgba(255,255,255,0.18); color:#e2e8f0; }' +
+                '.lamda-estacion-pill.on { background:#10b981; color:#022c22; }' +
+                '.lamda-estacion-status { display:inline-flex; align-items:center; gap:4px; border:1px solid transparent; border-radius:999px; padding:2px 8px; font-size:11px; font-weight:800; cursor:pointer; }' +
+                '.lamda-estacion-status.ready { background:#dcfce7; color:#166534; border-color:#86efac; }' +
+                '.lamda-estacion-status.degraded { background:#fef3c7; color:#92400e; border-color:#fcd34d; }' +
+                '.lamda-estacion-status.offline { background:#fee2e2; color:#991b1b; border-color:#fca5a5; }' +
+                '.lamda-estacion-status.checking { background:#e0f2fe; color:#075985; border-color:#7dd3fc; }' +
+                '.lamda-estacion-flush { background:#0284c7; color:#fff; border:1px solid #38bdf8; border-radius:999px; padding:2px 9px; font-size:11px; font-weight:800; cursor:pointer; }' +
+                '.lamda-estacion-flush:hover { background:#0369a1; }';
+            document.head.appendChild(st);
+        } catch (e) {}
+    }
+
+    function findHeaderMountTarget() {
+        if (!document.body) return null;
+        var el = null;
+
+        // 1. Producción Personal (:3002/pages/produccion_personal.html)
+        el = document.querySelector('.topbar-produccion .topbar-right');
+        if (el) return { container: el, mode: 'prepend', dark: false };
+
+        // 2. Producción Menú (:3002/pages/produccion.html)
+        el = document.querySelector('.prod-topbar .prod-topbar-actions');
+        if (el) return { container: el, mode: 'prepend', dark: false };
+
+        // 3. Pizarra / Gestiones (:3000)
+        el = document.querySelector('.main-header .header-nav-bar');
+        if (el) return { container: el, mode: 'append', dark: false };
+
+        // 4. Logística (:3005/pages/dashboard.html)
+        el = document.querySelector('header.header .header-right');
+        if (el) return { container: el, mode: 'prepend', dark: false };
+
+        // 5. Presupuestos (:3003/pages/presupuestos.html)
+        el = document.querySelector('header .header-main-bar');
+        if (el) return { container: el, mode: 'before', refSelector: '.back-button', dark: false };
+
+        // 6. Facturación (:3004/pages/facturas.html)
+        el = document.querySelector('body > .header > div > div:last-child');
+        if (el) return { container: el, mode: 'prepend', dark: true };
+
+        return { container: document.body, mode: 'floating', dark: false };
+    }
+
+    function mountEstacionDepositoWidget() {
+        if (isPublicOrMobileContext() || !document.body) return null;
+        ensureEstacionDepositoStyles();
+        var target = findHeaderMountTarget();
+        if (!target || !target.container) return null;
+
+        var widget = document.getElementById('lamda-estacion-deposito-widget');
+        if (!widget) {
+            widget = document.createElement('div');
+            widget.id = 'lamda-estacion-deposito-widget';
+        }
+
+        var classes = ['lamda-estacion-widget'];
+        if (target.dark) classes.push('is-dark-header');
+        if (target.mode === 'floating') classes.push('is-floating');
+        widget.className = classes.join(' ');
+
+        if (widget.parentElement !== target.container) {
+            if (target.mode === 'prepend' && target.container.firstChild) {
+                target.container.insertBefore(widget, target.container.firstChild);
+            } else if (target.mode === 'before' && target.refSelector) {
+                var refEl = target.container.querySelector(target.refSelector);
+                if (refEl) {
+                    target.container.insertBefore(widget, refEl);
+                } else {
+                    target.container.appendChild(widget);
+                }
+            } else {
+                target.container.appendChild(widget);
+            }
+        }
+        return widget;
+    }
+
+    function getPendingConfirmationCount() {
+        var zq = window.__LAMDA_ENV_STATUS__ && window.__LAMDA_ENV_STATUS__.zebraQueue;
+        if (!zq) return 0;
+        var classified = classifyZebraQueueForBanner(zq, Date.now());
+        return classified.pendingConfirmation.length;
+    }
+
+    function renderEstacionDepositoWidget() {
+        if (isPublicOrMobileContext()) {
+            var oldW = document.getElementById('lamda-estacion-deposito-widget');
+            if (oldW) oldW.remove();
+            return;
+        }
+        var widget = mountEstacionDepositoWidget();
+        if (!widget) return;
+
+        var enabled = isEstacionDepositoEnabled();
+        var pendingConf = getPendingConfirmationCount();
+        var statusHtml = '';
+
+        if (enabled) {
+            var stClass = 'checking';
+            var stText = '⏳ Verificando :3099...';
+            if (stationBridgeState.status === 'ready') {
+                stClass = 'ready';
+                stText = '🟢 Zebra Local Lista';
+            } else if (stationBridgeState.status === 'degraded') {
+                stClass = 'degraded';
+                if (stationBridgeState.reason === 'pna_blocked') stText = '🟠 PNA Bloqueado';
+                else if (stationBridgeState.reason === 'cloud_poller_error') stText = '🟠 Error Cloud/Token';
+                else stText = '🟠 Zebra Offline';
+            } else if (stationBridgeState.status === 'offline') {
+                stClass = 'offline';
+                stText = '🔴 Puente Local Apagado';
+            }
+            statusHtml = '<button type="button" id="lamda-estacion-status-btn" class="lamda-estacion-status ' + stClass + '" title="Ver diagnóstico del Puente Zebra Local">' + stText + '</button>';
+        }
+
+        var flushHtml = (enabled && pendingConf > 0)
+            ? '<button type="button" id="lamda-estacion-flush-btn" class="lamda-estacion-flush" title="Enviar etiquetas retenidas ahora a la Zebra física">🖨️ Vaciar cola en Zebra (' + pendingConf + ')</button>'
+            : '';
+
+        widget.innerHTML =
+            '<button type="button" id="lamda-estacion-toggle-btn" class="lamda-estacion-toggle" title="Activar solo en la PC física del depósito en La Plata con la Zebra conectada">' +
+                '<span>🏭 Estación Depósito</span>' +
+                '<span class="lamda-estacion-pill ' + (enabled ? 'on' : 'off') + '">' + (enabled ? 'ON' : 'OFF') + '</span>' +
+            '</button>' +
+            statusHtml +
+            flushHtml;
+
+        var toggleBtn = document.getElementById('lamda-estacion-toggle-btn');
+        var statusBtn = document.getElementById('lamda-estacion-status-btn');
+        var flushBtn = document.getElementById('lamda-estacion-flush-btn');
+
+        if (toggleBtn) {
+            toggleBtn.onclick = function() {
+                setEstacionDepositoEnabled(!isEstacionDepositoEnabled());
+            };
+        }
+        if (statusBtn) {
+            statusBtn.onclick = function() {
+                openEstacionDepositoDiagnosticModal({ forPendingPrint: false });
+            };
+        }
+        if (flushBtn) {
+            flushBtn.onclick = function() {
+                triggerZebraReleaseAll();
+            };
+        }
+    }
+
+    function openEstacionDepositoDiagnosticModal(opts) {
+        var options = opts || {};
+        var forPendingPrint = Boolean(options.forPendingPrint);
+        var releaseQueueMode = Boolean(options.releaseQueueMode);
+
+        return new Promise(function(resolve) {
+            if (stationDiagModalEl) stationDiagModalEl.remove();
+            if (!document.body) return resolve('cancel');
+
+            var reason = stationBridgeState.reason || 'bridge_unreachable';
+            var tel = stationBridgeState.telemetry || {};
+            var isBridgeDown = stationBridgeState.status === 'offline' || reason === 'bridge_unreachable' || reason === 'timeout';
+            var isPna = reason === 'pna_blocked';
+            var isPrinterOrCloud = reason === 'printer_offline' || reason === 'cloud_poller_error';
+
+            var headerTitle = '🔴 Puente Local Zebra No Responde';
+            if (stationBridgeState.status === 'ready') headerTitle = '🟢 Estación Depósito Conectada';
+            else if (isPna) headerTitle = '🟠 Permiso de Chrome / Red Local Bloqueado (PNA)';
+            else if (reason === 'printer_offline') headerTitle = '🟠 Impresora Zebra Offline o Sin Compartir';
+            else if (reason === 'cloud_poller_error') headerTitle = '🟠 Puente Sin Conexión o Token Inválido con Cloud';
+
+            var boxStyle = function(active) {
+                return 'padding:11px 13px;border-radius:8px;margin-bottom:10px;border:1.5px solid ' + (active ? '#f59e0b' : '#334155') + ';background:' + (active ? 'rgba(245,158,11,0.12)' : '#0f172a') + ';';
+            };
+
+            var actionButtonsHtml = forPendingPrint
+                ? '<button type="button" id="lamda-diag-cancel" style="background:#334155;color:#e2e8f0;border:none;padding:8px 14px;border-radius:6px;font-weight:700;cursor:pointer;">Cancelar</button>' +
+                  '<button type="button" id="lamda-diag-defer" style="background:#b45309;color:#fffbeb;border:1px solid #f59e0b;padding:8px 14px;border-radius:6px;font-weight:800;cursor:pointer;">' + (releaseQueueMode ? '▶️ Liberar igual en Nube' : '📤 Enviar igual a Cola Diferida') + '</button>' +
+                  '<button type="button" id="lamda-diag-retry" style="background:#0284c7;color:#fff;border:1px solid #38bdf8;padding:8px 16px;border-radius:6px;font-weight:800;cursor:pointer;">🔄 Reintentar conexión</button>'
+                : '<button type="button" id="lamda-diag-off" style="background:#334155;color:#e2e8f0;border:none;padding:8px 14px;border-radius:6px;font-weight:700;cursor:pointer;">Pasar a OFF (Modo Remoto)</button>' +
+                  '<button type="button" id="lamda-diag-retry" style="background:#0284c7;color:#fff;border:1px solid #38bdf8;padding:8px 16px;border-radius:6px;font-weight:800;cursor:pointer;">🔄 Probar Conexión Ahora</button>' +
+                  '<button type="button" id="lamda-diag-cancel" style="background:#1e293b;color:#cbd5e1;border:1px solid #475569;padding:8px 14px;border-radius:6px;font-weight:700;cursor:pointer;">Cerrar</button>';
+
+            stationDiagModalEl = document.createElement('div');
+            stationDiagModalEl.id = 'lamda-estacion-diag-modal';
+            stationDiagModalEl.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,0.78);z-index:2147483647;display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;';
+            stationDiagModalEl.innerHTML =
+                '<div style="background:#1e293b;color:#f8fafc;border:1.5px solid #38bdf8;border-radius:12px;max-width:650px;width:100%;max-height:88vh;display:flex;flex-direction:column;box-shadow:0 24px 55px rgba(0,0,0,0.65);">' +
+                    '<div style="padding:14px 18px;border-bottom:1px solid #334155;display:flex;justify-content:space-between;align-items:center;">' +
+                        '<div style="font-weight:900;font-size:15.5px;">' + headerTitle + '</div>' +
+                        '<button type="button" id="lamda-diag-close-x" style="background:transparent;border:none;color:#94a3b8;font-size:20px;cursor:pointer;">✕</button>' +
+                    '</div>' +
+                    '<div style="padding:14px 18px;overflow-y:auto;font-size:12.5px;line-height:1.45;">' +
+                        (stationBridgeState.lastError ? '<div style="background:#7f1d1d;border:1px solid #ef4444;color:#fecaca;padding:8px 11px;border-radius:7px;margin-bottom:12px;font-weight:700;">Detalle detectado: ' + escapeHtmlSafe(stationBridgeState.lastError) + '</div>' : '') +
+                        '<div style="' + boxStyle(isBridgeDown) + '">' +
+                            '<div style="font-weight:800;color:#fde68a;margin-bottom:4px;">1. Servicio local en Windows (127.0.0.1:3099) ' + (isBridgeDown ? '— CAUSA PROBABLE' : '') + '</div>' +
+                            '<div>En <strong>PcAlmacen</strong> (La Plata), verificá que corra el puente liviano (sin bases ni puertos 3000..3005):</div>' +
+                            '<pre style="margin:6px 0 4px 0;padding:7px 9px;background:#020617;border-radius:6px;color:#38bdf8;overflow-x:auto;font-size:11.5px;">cd "C:&#92;Users&#92;Martin&#92;Documents&#92;sincronizador-etiquetas - copia"<br>node scripts&#92;lamdaPrintBridgeAgent.js</pre>' +
+                            '<div style="color:#94a3b8;font-size:11.5px;">Para inicio automático con Windows: <code>powershell -ExecutionPolicy Bypass -File scripts&#92;instalarPuenteZebraInicioWindows.ps1</code></div>' +
+                        '</div>' +
+                        '<div style="' + boxStyle(isPna) + '">' +
+                            '<div style="font-weight:800;color:#fde68a;margin-bottom:4px;">2. Permiso de Chrome "Acceso a la red local" (PNA) ' + (isPna ? '— CAUSA PROBABLE' : '') + '</div>' +
+                            '<div>Si no estás en PcAlmacen, pasá el switch a <strong>OFF</strong>. Si estás en PcAlmacen y Chrome bloqueó <code>127.0.0.1:3099</code>:</div>' +
+                            '<div style="margin-top:4px;color:#cbd5e1;">Clic en el ícono a la izquierda de la barra de direcciones → <strong>Configuración del sitio</strong> → <strong>Acceso a la red local</strong> → <strong>Permitir</strong>.</div>' +
+                        '</div>' +
+                        '<div style="' + boxStyle(isPrinterOrCloud) + '">' +
+                            '<div style="font-weight:800;color:#fde68a;margin-bottom:4px;">3. Spooler Zebra en Windows / Token Cloud ' + (isPrinterOrCloud ? '— CAUSA PROBABLE' : '') + '</div>' +
+                            '<div>Impresora: <strong>' + escapeHtmlSafe(tel.printerName || 'Zebra') + '</strong> (' + escapeHtmlSafe(tel.printerStatusText || 'SIN_DATO') + ') · Poller Cloud: <strong>' + (tel.cloudPollerOk === true ? 'OK' : (tel.cloudPollerOk === false ? 'ERROR' : 'SIN_DATO')) + '</strong></div>' +
+                            (tel.lastCloudError ? '<div style="margin-top:3px;color:#fca5a5;">Último error Cloud: ' + escapeHtmlSafe(tel.lastCloudError) + '</div>' : '') +
+                            '<div style="margin-top:3px;color:#94a3b8;font-size:11.5px;">Revisá que el recurso compartido <code>&#92;&#92;localhost&#92;Zebra</code> esté online y sin trabajos trabados, o revisá <code>logs/zebra-bridge.log</code>.</div>' +
+                        '</div>' +
+                    '</div>' +
+                    '<div id="lamda-diag-footer" style="padding:12px 18px;border-top:1px solid #334155;display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">' +
+                        actionButtonsHtml +
+                    '</div>' +
+                '</div>';
+
+            document.body.appendChild(stationDiagModalEl);
+
+            function closeModal(result) {
+                if (stationDiagModalEl) {
+                    stationDiagModalEl.remove();
+                    stationDiagModalEl = null;
+                }
+                resolve(result);
+            }
+
+            var btnCloseX = document.getElementById('lamda-diag-close-x');
+            var btnCancel = document.getElementById('lamda-diag-cancel');
+            var btnDefer = document.getElementById('lamda-diag-defer');
+            var btnOff = document.getElementById('lamda-diag-off');
+            var btnRetry = document.getElementById('lamda-diag-retry');
+
+            if (btnCloseX) btnCloseX.onclick = function() { closeModal('cancel'); };
+            if (btnCancel) btnCancel.onclick = function() { closeModal('cancel'); };
+            if (btnDefer) btnDefer.onclick = function() { closeModal('queue_deferred'); };
+            if (btnOff) btnOff.onclick = function() { setEstacionDepositoEnabled(false); closeModal('cancel'); };
+            if (btnRetry) {
+                btnRetry.onclick = function() {
+                    btnRetry.disabled = true;
+                    btnRetry.textContent = '⏳ Probando :3099...';
+                    probeLocalZebraPresence(true).then(function(st) {
+                        if (st && st.status === 'ready') {
+                            showZebraToast('🟢 Puente Zebra Local conectado y listo.', 'success');
+                            closeModal('retry_ready');
+                        } else {
+                            openEstacionDepositoDiagnosticModal(options).then(resolve);
+                        }
+                    });
+                };
+            }
+        });
+    }
+
+    window.__LAMDA_ESTACION_DEPOSITO__ = {
+        storageKey: ESTACION_DEPOSITO_KEY,
+        isEnabled: isEstacionDepositoEnabled,
+        setEnabled: setEstacionDepositoEnabled,
+        getState: function() { return Object.assign({}, stationBridgeState); },
+        probe: probeLocalZebraPresence,
+        classifyQueue: classifyZebraQueueForBanner,
+        mount: mountEstacionDepositoWidget,
+        render: renderEstacionDepositoWidget,
+        openDiagnosticModal: openEstacionDepositoDiagnosticModal,
+        releaseAll: triggerZebraReleaseAll,
+        discardAll: triggerZebraDiscardAll,
+        isPrintEndpoint: isZebraPrintEndpoint
+    };
 
     // 5B. Sello de agua sutil de entorno (L · Local vs N · Nube) — Cero intrusivo (pointer-events: none)
     function renderSubtleEnvironmentWatermark(status) {
@@ -893,10 +1689,8 @@ const CLIENT_RUNTIME_SCRIPT = `
                 renderOrphanAuditBanner(data.orphanAuditAlert || null);
                 renderSubtleEnvironmentWatermark(data);
                 renderZebraBanner(data.zebraQueue);
+                renderEstacionDepositoWidget();
                 checkCloudReachabilityIfLocal(data);
-                if (data.canProbeLocalBridge) {
-                    pollLocalZebraPresence(!hasActivePhysicalPresence());
-                }
             })
             .catch(function() {});
     }
@@ -1120,8 +1914,45 @@ const CLIENT_RUNTIME_SCRIPT = `
         }
         setupPwaManifestAndButtons();
         renderSubtleEnvironmentWatermark(window.__LAMDA_ENV_STATUS__ || null);
+        renderEstacionDepositoWidget();
+        if (isEstacionDepositoEnabled()) {
+            startStationHeartbeat();
+            probeLocalZebraPresence(true);
+        }
         pollSystemStatus();
         setInterval(pollSystemStatus, 12000);
+
+        if (typeof window.addEventListener === 'function') {
+            window.addEventListener('storage', function(ev) {
+                if (!ev || ev.key === ESTACION_DEPOSITO_KEY || ev.key === null) {
+                    if (isEstacionDepositoEnabled()) {
+                        startStationHeartbeat();
+                        probeLocalZebraPresence(true);
+                    } else {
+                        stopStationHeartbeat();
+                        clearPhysicalPresence();
+                        stationBridgeState = {
+                            status: 'off',
+                            reason: null,
+                            telemetry: null,
+                            lastCheckedAt: Date.now(),
+                            lastError: ''
+                        };
+                        renderEstacionDepositoWidget();
+                        renderZebraBanner((window.__LAMDA_ENV_STATUS__ && window.__LAMDA_ENV_STATUS__.zebraQueue) || null);
+                    }
+                }
+            });
+        }
+
+        if (typeof document.addEventListener === 'function') {
+            document.addEventListener('visibilitychange', function() {
+                if (!document.hidden && isEstacionDepositoEnabled()) {
+                    probeLocalZebraPresence(true);
+                }
+            });
+        }
+
         if (isCloudSinglePortOrigin() && document.body && typeof MutationObserver !== 'undefined') {
             var rewriteTimer = null;
             var obs = new MutationObserver(function() {
@@ -1143,6 +1974,8 @@ const CLIENT_RUNTIME_SCRIPT = `
 })();
 `;
 
+const RUNTIME_ASSET_VERSION = '20261130_estacion_deposito';
+
 function injectScriptTagInHtml(htmlContent, servicePort = 3005, options = {}) {
     if (typeof htmlContent !== 'string') return htmlContent;
     let outHtml = htmlContent;
@@ -1160,10 +1993,15 @@ function injectScriptTagInHtml(htmlContent, servicePort = 3005, options = {}) {
     if (options && options.skipRuntimeInjection) {
         return outHtml;
     }
-    if (outHtml.includes('/lamda-cloud-runtime.js')) return outHtml;
+    if (outHtml.includes('/lamda-cloud-runtime.js')) {
+        return outHtml.replace(
+            /(<script\b[^>]*\bsrc=["'])([^"']*\/lamda-cloud-runtime\.js)(?:\?[^"']*)?(["'][^>]*>)/gi,
+            `$1$2?v=${RUNTIME_ASSET_VERSION}$3`
+        );
+    }
     const hasManifest = /rel=["']manifest["']/i.test(outHtml);
     const manifestTag = hasManifest ? '' : '\n    <link rel="manifest" href="/lamda-manifest.json">';
-    const scriptTag = '<script src="/lamda-cloud-runtime.js"></script>' + manifestTag;
+    const scriptTag = `<script src="/lamda-cloud-runtime.js?v=${RUNTIME_ASSET_VERSION}"></script>` + manifestTag;
     if (/<head[^>]*>/i.test(outHtml)) {
         return outHtml.replace(/<head[^>]*>/i, (match) => `${match}\n    ${scriptTag}`);
     }

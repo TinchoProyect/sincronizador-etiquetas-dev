@@ -424,7 +424,7 @@ async function obtenerResumenColaRetenida() {
     try {
         const res = await pool.query(`
             SELECT id, tipo_etiqueta, descripcion, nombre_impresora, estado, origen_entorno,
-                   estacion_fisica_verificada, dispositivo_origen, error_detalle, created_at
+                   estacion_fisica_verificada, dispositivo_origen, error_detalle, created_at, updated_at
             FROM public.zebra_print_queue
             WHERE estado IN ('PENDIENTE_CONFIRMACION_GALPON', 'LIBERADA_PARA_IMPRIMIR')
             ORDER BY created_at DESC
