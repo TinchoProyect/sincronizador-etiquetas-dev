@@ -17,9 +17,12 @@ const PUBLIC_TEMP_DIR = path.join(ROOT_DIR, 'src/app-etiquetas/temp');
 const PUBLIC_LEDGER_FILE = path.join(PUBLIC_TEMP_DIR, 'ia_credito_ledger.json');
 
 // Modelo oficial unificado y tarifario de referencia Gemini Flash (USD por 1M de tokens)
-// Verificado empíricamente en vivo contra Google AI Studio (Nov 2026): gemini-3.8-flash (HTTP 200) y gemini-flash-latest (HTTP 200).
-const MODELO_GEMINI_OFICIAL = 'gemini-3.8-flash';
-const MODELOS_GEMINI_FALLBACK = ['gemini-3.8-flash', 'gemini-flash-latest'];
+// Verificado empíricamente contra Google AI Studio (Dic 2026):
+//   - gemini-3.5-flash (thinkingLevel: 'minimal') -> ~1.7s
+//   - gemini-flash-lite-latest (thinkingLevel: 'minimal') -> ~0.87s
+//   - gemini-3.8-flash (thinkingLevel: 'low') -> ~8.6s
+const MODELO_GEMINI_OFICIAL = 'gemini-3.5-flash';
+const MODELOS_GEMINI_FALLBACK = ['gemini-3.5-flash', 'gemini-flash-lite-latest', 'gemini-3.8-flash'];
 const PRECIO_INPUT_POR_MILLON = 0.30;
 const PRECIO_OUTPUT_POR_MILLON = 2.50;
 

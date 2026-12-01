@@ -142,25 +142,42 @@ app.use((req, res, next) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
+    res.removeHeader('ETag');
+    res.removeHeader('Last-Modified');
   }
   next();
 });
 
-// Configurar el middleware para servir archivos estáticos
+// Configurar el middleware para servir archivos estáticos sin ETag/Last-Modified en HTML/JS
 const staticPath = path.join(__dirname);
 console.log('Serving static files from:', staticPath);
+const staticNoCacheOpts = {
+  etag: false,
+  lastModified: false,
+  cacheControl: false,
+  setHeaders: (res, filePath) => {
+    if (/\.(html?|js)$/i.test(filePath)) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
+  }
+};
 
 // Servir archivos estáticos desde la raíz del proyecto
-app.use(express.static(staticPath));
+app.use(express.static(staticPath, staticNoCacheOpts));
 
 // Servir archivos desde subdirectorios
 app.use('/css', express.static(path.join(staticPath, 'css')));
-app.use('/js', express.static(path.join(staticPath, 'js')));
-app.use('/pages', express.static(path.join(staticPath, 'pages')));
+app.use('/js', express.static(path.join(staticPath, 'js'), staticNoCacheOpts));
+app.use('/pages', express.static(path.join(staticPath, 'pages'), staticNoCacheOpts));
 
-// Configurar index.html como página principal
+// Configurar index.html como página principal sin caché (evita versiones viejas tras despliegues)
 app.get('/', (req, res) => {
-  res.sendFile(path.join(staticPath, 'index.html'));
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.sendFile(path.join(staticPath, 'index.html'), { etag: false, lastModified: false, cacheControl: false });
 });
 
 // 📱 [MÓVIL / GATEWAY LAN] Redirección automática si se ingresa por :3000/mobile en la red local Wi-Fi

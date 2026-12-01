@@ -640,7 +640,7 @@
                 opciones.signal.addEventListener('abort', onExternalAbort, { once: true });
             }
         }
-        const timer = setTimeout(() => ctrl.abort(), 28000);
+        const timer = setTimeout(() => ctrl.abort(), 40000);
         try {
             const esObjNodos = esEspecialistaNodosMesaWa(agenteObjetivo);
             const esObjExterno = esEspecialistaExternoLibreMesaWa(agenteObjetivo);
@@ -800,7 +800,7 @@
             const msg = fueCanceladoUsuario
                 ? 'CANCELADO_POR_USUARIO'
                 : (err?.name === 'AbortError'
-                    ? 'El asistente tardó más de lo habitual (32s). Podés reintentar o redactar directo.'
+                    ? 'El asistente tardó más de lo habitual (40s). Podés reintentar o redactar directo.'
                     : (err?.message || 'No se pudo conectar con el servicio de IA (Gemini).'));
             if (!fueCanceladoUsuario) st.errorCriticoIa = msg;
             const errOut = new Error(msg);

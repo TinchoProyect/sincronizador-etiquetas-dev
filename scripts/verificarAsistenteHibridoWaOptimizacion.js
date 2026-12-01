@@ -156,20 +156,98 @@ async function runTests() {
         && /prog\.pdfEnsobrado !== 'ENVIADA'/.test(hubSrc)
     );
 
+    const appGwSrc = fs.readFileSync(path.resolve(__dirname, '../src/logistica/app.js'), 'utf8');
+    check('server.js y /gw/3000 deshabilitan ETag/Last-Modified y fuerzan no-store en HTML/JS',
+        /etag:\s*false/.test(serverSrc)
+        && /lastModified:\s*false/.test(serverSrc)
+        && /cacheControl:\s*false/.test(serverSrc)
+        && /onProxyRes:/.test(appGwSrc)
+        && /no-store, no-cache, must-revalidate, proxy-revalidate/.test(appGwSrc)
+    );
+
     // =========================================================================
-    // TEST B: Latencia IA (Recorte de Tokens, 14s/10s Split y Voz 1 Viaje)
+    // TEST B: Latencia IA (Thinking Mínimo, 20s/15s, Fallback HTTP 400 y Voz 1 Viaje)
     // =========================================================================
     console.log('\n--- TEST B: Recorte de Latencia IA, Catálogo <= 30 y Dictado de Voz en 1 Viaje ---');
     const llmService = require('../src/services/whatsappAgenteHibridoLlmService');
     const llmSrc = fs.readFileSync(path.resolve(__dirname, '../src/services/whatsappAgenteHibridoLlmService.js'), 'utf8');
-    check('invocarGemini25Flash usa split 14s + 10s (totalBudget * 0.58) y maxOutputTokens: 900 en razonar',
-        /totalBudgetMs \* 0\.58/.test(llmSrc) && /maxOutputTokens:\s*900/.test(llmSrc)
+    check('invocarGemini25Flash usa timeouts 20s primario / 15s fallback y maxOutputTokens: 900 en razonar',
+        /primaryTimeoutMs\s*=\s*20000/.test(llmSrc)
+        && /fallbackTimeoutMs\s*=\s*15000/.test(llmSrc)
+        && /preferirModeloRapido:\s*true/.test(llmSrc)
+        && /maxOutputTokens:\s*900/.test(llmSrc)
+    );
+
+    const cfg35 = llmService.aplicarThinkingBudgetCeroSiFlash({}, 'gemini-3.5-flash');
+    const cfg38 = llmService.aplicarThinkingBudgetCeroSiFlash({}, 'gemini-3.8-flash');
+    const cfg25 = llmService.aplicarThinkingBudgetCeroSiFlash({}, 'gemini-2.5-flash');
+    const cfg20 = llmService.aplicarThinkingBudgetCeroSiFlash({}, 'gemini-2.0-flash');
+    check('aplicarThinkingBudgetCeroSiFlash asigna thinkingConfig exacto por familia (3.5 minimal, 3.8 low, 2.5 budget=0, 2.0 omitido)',
+        cfg35?.thinkingConfig?.thinkingLevel === 'minimal'
+        && cfg38?.thinkingConfig?.thinkingLevel === 'low'
+        && cfg25?.thinkingConfig?.thinkingBudget === 0
+        && cfg20?.thinkingConfig === undefined
     );
 
     const backupKey = process.env.GEMINI_API_KEY;
     if (!backupKey) process.env.GEMINI_API_KEY = 'MOCK_TEST_KEY';
 
     try {
+        // Test B.0: HTTP 400 por thinkingConfig -> reintenta sin thinkingConfig limpiamente en el mismo modelo
+        let callsRetry400 = 0;
+        let secondCallHadThinking = true;
+        global.fetch = async (url, opts) => {
+            callsRetry400++;
+            const b = JSON.parse(opts.body);
+            if (callsRetry400 === 1) {
+                return {
+                    ok: false,
+                    status: 400,
+                    text: async () => JSON.stringify({ error: { code: 400, message: 'Thinking level is not supported for this model', status: 'INVALID_ARGUMENT' } })
+                };
+            }
+            secondCallHadThinking = Boolean(b?.generationConfig?.thinkingConfig);
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    candidates: [{
+                        content: {
+                            parts: [{
+                                text: JSON.stringify({
+                                    situacion_dialogo: 'SALUDO',
+                                    titulo_intencion: 'Saludo rápido',
+                                    explicacion_razonamiento: 'Fallback sin thinking OK.',
+                                    modo_accion_sugerido: 'SALUDO_PUNTUAL',
+                                    codigos_articulos_seleccionados: [],
+                                    codigos_articulos_pdf_sugeridos: [],
+                                    sugerir_adjuntar_pdf: false,
+                                    sugerir_adjuntar_pdf_cc: false,
+                                    habilitar_gestion_factura: false,
+                                    conceptos_excluidos: [],
+                                    burbuja1_dialogo: 'Hola Sonia, buenas tardes.',
+                                    tipo_burbuja2_determinista: 'VACIA',
+                                    perfil_nodo_demo_sugerido: '',
+                                    burbuja3_cierre: ''
+                                })
+                            }]
+                        }
+                    }],
+                    usageMetadata: { promptTokenCount: 40, candidatesTokenCount: 20, totalTokenCount: 60 }
+                })
+            };
+        };
+        const resRetry400 = await llmService.razonarAsistenciaHibridaClienteWa({
+            clienteNombre: 'Sonia Fallback 400',
+            contactoNombre: 'Sonia',
+            mensajesRecientes: [{ id: 99, from_me: false, cuerpo: 'Hola buenas tardes', fecha_mensaje: '2026-12-01' }],
+            agenteObjetivo: 'SALUDO_PUNTUAL',
+            bunkerClienteId: 68,
+            forzarRecalculo: true
+        });
+        check('HTTP 400 por thinkingConfig reintenta automáticamente sin thinkingConfig antes de fallar',
+            callsRetry400 === 2 && secondCallHadThinking === false && /Sonia/i.test(resRetry400.burbuja1_dialogo)
+        );
         // Test B.1: Voz webm en 1 solo viaje
         let voiceFetchCalls = 0;
         let voiceMimeSent = '';

@@ -292,6 +292,17 @@ app.use((req, res, next) => {
         changeOrigin: true,
         ws: true,
         pathRewrite: (pathUrl) => pathUrl.replace(new RegExp('^' + prefix), '') || '/',
+        onProxyRes: (proxyRes, req) => {
+            const reqPath = String(req?.path || req?.url || '');
+            const ctype = String(proxyRes.headers['content-type'] || '').toLowerCase();
+            if (reqPath === '/' || reqPath === '' || /\.(html?|js)(\?.*)?$/i.test(reqPath) || ctype.includes('text/html') || ctype.includes('javascript')) {
+                delete proxyRes.headers['etag'];
+                delete proxyRes.headers['last-modified'];
+                proxyRes.headers['cache-control'] = 'no-store, no-cache, must-revalidate, proxy-revalidate';
+                proxyRes.headers['pragma'] = 'no-cache';
+                proxyRes.headers['expires'] = '0';
+            }
+        },
         onError: (err, req, res) => {
             console.error(`[LOGISTICA-GW] ❌ Error en Gateway ${name}:`, err.message);
             if (!res.headersSent) {

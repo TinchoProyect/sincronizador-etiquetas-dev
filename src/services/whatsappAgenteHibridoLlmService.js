@@ -181,33 +181,44 @@ function obtenerModoCredencialGemini() {
 }
 
 /**
- * Desactiva thinking interno innecesario en toda la familia Gemini Flash con soporte thinkingBudget
- * (2.5+, 3.x+, 4.x+, flash-latest), excluyendo variantes legacy (1.5/2.0) y modelos TTS/Image.
+ * Configura pensamiento mínimo según la familia Gemini Flash para evitar bloqueos de 10-22s:
+ * - Legacy (1.x, 2.0) y variantes -tts/-image: sin thinkingConfig.
+ * - Gemini 2.5: thinkingBudget: 0.
+ * - Gemini 3.7 / 3.8 / flash-latest (rechazan 'minimal' y se cuelgan con thinkingBudget=0): thinkingLevel: 'low'.
+ * - Gemini 3.5 / flash-lite / 3-flash-preview / 3.1 / 3.6: thinkingLevel: 'minimal'.
  */
 function aplicarThinkingBudgetCeroSiFlash(generationConfig, modelName) {
     const m = String(modelName || '').trim().toLowerCase();
-    const esFlashConThinking = /flash/.test(m)
-        && !/(?:^|-)gemini-(?:1\.|2\.0)/.test(m)
-        && !/(?:-tts|-image)\b/.test(m);
-    if (esFlashConThinking) {
+    const esLegacyOEspecial = /(?:^|-)gemini-(?:1\.|2\.0)/.test(m) || /(?:-tts|-image)\b/.test(m);
+    if (!m || esLegacyOEspecial || !/flash/.test(m)) {
+        return generationConfig;
+    }
+    if (/gemini-2\.5/.test(m)) {
         generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    } else if (/gemini-(?:3\.7|3\.8)-flash|gemini-flash-latest/.test(m)) {
+        generationConfig.thinkingConfig = { thinkingLevel: 'low' };
+    } else {
+        generationConfig.thinkingConfig = { thinkingLevel: 'minimal' };
     }
     return generationConfig;
 }
 
 const CODIGOS_HTTP_ROTACION_API_KEY = new Set([401, 402, 403, 429]);
-const CODIGOS_HTTP_FALLBACK_MODELO = new Set([404, 500, 502, 503, 504]);
+const CODIGOS_HTTP_FALLBACK_MODELO = new Set([400, 404, 500, 502, 503, 504]);
 
 /**
- * Invocador unificado de Gemini Flash con modelo válido, presupuesto total de tiempo (deadlineMs),
- * thinkingBudget=0 para respuestas rápidas, rotación de backup key solo ante auth/cuota e imputación por módulo.
+ * Invocador unificado de Gemini Flash con modelo rápido/fallback distinto,
+ * thinkingConfig adaptado por familia y timeouts amplios (20s primario + 15s fallback).
  */
 async function invocarGemini25Flash({
     systemInstruction,
     parts,
     responseSchema = null,
     temperature = 0.15,
-    timeoutMs = 24000,
+    timeoutMs = 36000,
+    primaryTimeoutMs = 20000,
+    fallbackTimeoutMs = 15000,
+    preferirModeloRapido = false,
     maxOutputTokens = null,
     moduloLedger = 'COMERCIAL_CRM',
     detalleLedger = 'Asistente Comercial'
@@ -219,10 +230,13 @@ async function invocarGemini25Flash({
 
     const credCentral = iaMonitor.leerCredencialesGeminiEnCaliente();
     const modeloPrimario = iaMonitor.normalizarModeloGeminiValido(credCentral.model || iaMonitor.MODELO_GEMINI_OFICIAL);
-    const modelosCandidatos = Array.from(new Set([modeloPrimario, ...iaMonitor.MODELOS_GEMINI_FALLBACK]));
+    const modelosBase = preferirModeloRapido
+        ? ['gemini-3.5-flash', 'gemini-flash-lite-latest', modeloPrimario, ...iaMonitor.MODELOS_GEMINI_FALLBACK]
+        : [modeloPrimario, ...iaMonitor.MODELOS_GEMINI_FALLBACK];
+    const modelosCandidatos = Array.from(new Set(modelosBase.filter(Boolean)));
     const keysCandidatas = cred.modo === 'API_KEY' ? (cred.apiKeys || [cred.apiKey]) : ['VERTEX'];
 
-    const totalBudgetMs = Math.max(8000, Math.min(Number(timeoutMs) || 24000, 30000));
+    const totalBudgetMs = Math.max(8000, Math.min(Number(timeoutMs) || 36000, 45000));
     const startedAt = Date.now();
     const deadlineAt = startedAt + totalBudgetMs;
     let ultimoError = null;
@@ -240,10 +254,10 @@ async function invocarGemini25Flash({
                 break;
             }
 
-            const hayFallbackModelo = modelIdx < modelosCandidatos.length - 1;
-            const perAttemptTimeout = hayFallbackModelo
-                ? Math.min(restanteMs, Math.max(10000, Math.round(totalBudgetMs * 0.58)))
-                : restanteMs;
+            const limiteModelo = modelIdx === 0
+                ? Math.max(8000, Number(primaryTimeoutMs) || 20000)
+                : Math.max(6000, Number(fallbackTimeoutMs) || 15000);
+            const perAttemptTimeout = Math.min(restanteMs, limiteModelo);
 
             const generationConfig = { temperature };
             if (Number.isFinite(Number(maxOutputTokens)) && Number(maxOutputTokens) > 0) {
@@ -255,46 +269,77 @@ async function invocarGemini25Flash({
             }
             aplicarThinkingBudgetCeroSiFlash(generationConfig, modelName);
 
-            const bodyPayload = {
-                contents: [{ role: 'user', parts }],
-                generationConfig
-            };
-            if (systemInstruction) {
-                bodyPayload.systemInstruction = { parts: [{ text: systemInstruction }] };
-            }
-
-            let url = '';
-            const headers = { 'Content-Type': 'application/json' };
-
-            if (cred.modo === 'API_KEY') {
-                url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(activeKey)}`;
-            } else {
-                if (!_vertexAuthClient) {
-                    const auth = new google.auth.GoogleAuth({
-                        keyFile: cred.saFile,
-                        scopes: ['https://www.googleapis.com/auth/cloud-platform']
-                    });
-                    _vertexAuthClient = await auth.getClient();
+            const construirUrlYHeaders = async () => {
+                const headers = { 'Content-Type': 'application/json' };
+                let url = '';
+                if (cred.modo === 'API_KEY') {
+                    url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(activeKey)}`;
+                } else {
+                    if (!_vertexAuthClient) {
+                        const auth = new google.auth.GoogleAuth({
+                            keyFile: cred.saFile,
+                            scopes: ['https://www.googleapis.com/auth/cloud-platform']
+                        });
+                        _vertexAuthClient = await auth.getClient();
+                    }
+                    const tokenRes = await _vertexAuthClient.getAccessToken();
+                    const saJson = JSON.parse(fs.readFileSync(cred.saFile, 'utf8'));
+                    const projectId = saJson.project_id;
+                    const location = process.env.VERTEX_AI_LOCATION || 'us-central1';
+                    url = `https://${location}-aiplatform.googleapis.com/v1/projects/${projectId}/locations/${location}/publishers/google/models/${modelName}:generateContent`;
+                    headers.Authorization = `Bearer ${tokenRes.token}`;
                 }
-                const tokenRes = await _vertexAuthClient.getAccessToken();
-                const saJson = JSON.parse(fs.readFileSync(cred.saFile, 'utf8'));
-                const projectId = saJson.project_id;
-                const location = process.env.VERTEX_AI_LOCATION || 'us-central1';
-                url = `https://${location}-aiplatform.googleapis.com/v1/projects/${projectId}/locations/${location}/publishers/google/models/${modelName}:generateContent`;
-                headers.Authorization = `Bearer ${tokenRes.token}`;
-            }
+                return { url, headers };
+            };
 
-            const controller = new AbortController();
-            const tAttempt0 = Date.now();
-            const timer = setTimeout(() => controller.abort(), perAttemptTimeout);
+            const { url, headers } = await construirUrlYHeaders();
+            const ejecutarLlamadaConConfig = async (cfg, timeoutLocalMs) => {
+                const bodyPayload = {
+                    contents: [{ role: 'user', parts }],
+                    generationConfig: cfg
+                };
+                if (systemInstruction) {
+                    bodyPayload.systemInstruction = { parts: [{ text: systemInstruction }] };
+                }
+                const controller = new AbortController();
+                const tAttempt0 = Date.now();
+                const timer = setTimeout(() => controller.abort(), timeoutLocalMs);
+                try {
+                    const res = await fetch(url, {
+                        method: 'POST',
+                        headers,
+                        body: JSON.stringify(bodyPayload),
+                        signal: controller.signal
+                    });
+                    return { res, elapsedMs: Date.now() - tAttempt0 };
+                } finally {
+                    clearTimeout(timer);
+                }
+            };
+
             try {
-                const res = await fetch(url, {
-                    method: 'POST',
-                    headers,
-                    body: JSON.stringify(bodyPayload),
-                    signal: controller.signal
-                });
-                const elapsedMs = Date.now() - tAttempt0;
+                let { res, elapsedMs } = await ejecutarLlamadaConConfig(generationConfig, perAttemptTimeout);
+
+                // Fallback limpio si el modelo rechaza thinkingConfig con HTTP 400: reintentar 1 vez sin thinkingConfig
+                if (!res.ok && res.status === 400 && generationConfig.thinkingConfig) {
+                    const errTxt400 = await res.text().catch(() => '');
+                    if (/thinking|INVALID_ARGUMENT/i.test(errTxt400)) {
+                        const restanteSinThinking = Math.min(deadlineAt - Date.now(), Math.max(4000, perAttemptTimeout - elapsedMs));
+                        if (restanteSinThinking >= 3500) {
+                            console.warn(`⚠️ [GEMINI-LLM] ${modelName} rechazó thinkingConfig (HTTP 400); reintentando sin thinkingConfig...`);
+                            const cfgSinThinking = { ...generationConfig };
+                            delete cfgSinThinking.thinkingConfig;
+                            const retryResp = await ejecutarLlamadaConConfig(cfgSinThinking, restanteSinThinking);
+                            res = retryResp.res;
+                            elapsedMs += retryResp.elapsedMs;
+                        }
+                    } else {
+                        ultimoError = new Error(`Gemini (${modelName}) HTTP 400: ${errTxt400.slice(0, 240)}`);
+                        console.warn(`⚠️ [GEMINI-LLM] HTTP 400 en ${modelName} (${keyTag}, ${elapsedMs}ms, ${detalleLedger}): ${errTxt400.slice(0, 160).replace(/\s+/g, ' ')}`);
+                        continue;
+                    }
+                }
+
                 if (!res.ok) {
                     const errTxt = await res.text().catch(() => '');
                     ultimoError = new Error(`Gemini (${modelName}) HTTP ${res.status}: ${errTxt.slice(0, 240)}`);
@@ -336,16 +381,13 @@ async function invocarGemini25Flash({
                 const partTexto = partsResp.find(p => typeof p.text === 'string' && !p.thought) || partsResp[0];
                 return String(partTexto?.text || '').trim();
             } catch (err) {
-                const elapsedMs = Date.now() - tAttempt0;
                 const fueTimeout = err?.name === 'AbortError' || /aborted/i.test(String(err?.message || ''));
                 const motivo = fueTimeout
-                    ? `Timeout tras ${elapsedMs}ms (límite intento ${perAttemptTimeout}ms)`
+                    ? `Timeout tras límite intento ${perAttemptTimeout}ms`
                     : (err?.message || 'Error de conexión');
                 ultimoError = new Error(`Gemini (${modelName}) ${motivo}`);
-                console.warn(`⚠️ [GEMINI-LLM] Fallo en ${modelName} (${keyTag}, ${elapsedMs}ms, ${detalleLedger}): ${motivo}`);
-                // Ante timeout o error de red nunca rotar a GEMINI_API_KEY_BACKUP; solo probar modelo fallback si queda margen en deadlineAt.
-            } finally {
-                clearTimeout(timer);
+                console.warn(`⚠️ [GEMINI-LLM] Fallo en ${modelName} (${keyTag}, ${detalleLedger}): ${motivo}`);
+                // Ante timeout o error de red nunca rotar a GEMINI_API_KEY_BACKUP; probar modelo fallback si queda margen en deadlineAt.
             }
         }
 
@@ -1237,7 +1279,10 @@ async function razonarAsistenciaHibridaClienteWa({
         parts: [{ text: JSON.stringify(payloadContexto) }],
         responseSchema,
         temperature: 0.3,
-        timeoutMs: 24000,
+        timeoutMs: 36000,
+        primaryTimeoutMs: 20000,
+        fallbackTimeoutMs: 15000,
+        preferirModeloRapido: true,
         maxOutputTokens: 900,
         moduloLedger: 'COMERCIAL_CRM',
         detalleLedger: `${carrilFinal} · ${agenteFinal}`
@@ -1402,6 +1447,7 @@ module.exports = {
     DATOS_BANCARIOS_LAMDA,
     VERDADES_OPERATIVAS_LAMDA,
     obtenerModoCredencialGemini,
+    aplicarThinkingBudgetCeroSiFlash,
     aplicarClavijasTextoDeterministaWa,
     transcribirAudioOggConGemini,
     leerComprobanteImagenConGemini,
