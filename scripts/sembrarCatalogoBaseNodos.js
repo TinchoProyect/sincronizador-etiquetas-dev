@@ -20,13 +20,47 @@ require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 const db = require('../src/produccion/config/database');
 const seeder = require('../src/produccion/services/nodosCatalogoBaseSeederService');
 
+const LISTA_CURADA_NIVEL2 = [
+    // Cereales (500g y 1kg)
+    { ingrediente_id: 37, gramajes: [0.5, 1.0] },
+    { ingrediente_id: 120, gramajes: [0.5, 1.0] },
+    { ingrediente_id: 75, gramajes: [0.5, 1.0] },
+    { ingrediente_id: 95, gramajes: [0.5, 1.0] },
+    { ingrediente_id: 174, gramajes: [0.5, 1.0] },
+    // Harinas y Salvados (500g y 1kg)
+    { ingrediente_id: 187, gramajes: [0.5, 1.0] },
+    { ingrediente_id: 78, gramajes: [0.5, 1.0] },
+    { ingrediente_id: 80, gramajes: [0.5, 1.0] },
+    { ingrediente_id: 48, gramajes: [0.5, 1.0] },
+    { ingrediente_id: 164, gramajes: [0.5, 1.0] },
+    // Endulzantes / Repostería (500g y 1kg)
+    { ingrediente_id: 54, gramajes: [0.5, 1.0] },
+    { ingrediente_id: 171, gramajes: [0.5, 1.0] },
+    // Legumbres (500g y 1kg)
+    { ingrediente_id: 186, gramajes: [0.5, 1.0] },
+    { ingrediente_id: 88, gramajes: [0.5, 1.0] },
+    { ingrediente_id: 94, gramajes: [0.5, 1.0] },
+    { ingrediente_id: 90, gramajes: [0.5, 1.0] },
+    // Frutos Secos y Coco (250g y 500g)
+    { ingrediente_id: 22, gramajes: [0.25, 0.5] },
+    { ingrediente_id: 36, gramajes: [0.25, 0.5] },
+    { ingrediente_id: 45, gramajes: [0.25, 0.5] },
+    // Frutas Disecadas y Chips (250g y 500g)
+    { ingrediente_id: 34, gramajes: [0.25, 0.5] },
+    { ingrediente_id: 35, gramajes: [0.25, 0.5] },
+    { ingrediente_id: 46, gramajes: [0.25, 0.5] },
+    // Semillas (250g y 500g)
+    { ingrediente_id: 20, gramajes: [0.25, 0.5] }
+];
+
 function parseArgs(argv = []) {
     const out = {
         nivel: 1,
         nodo: null,
         publicar: true,
         aplicarReglasExistentes: false,
-        dryRun: false
+        dryRun: false,
+        curado: false
     };
 
     for (const raw of argv) {
@@ -42,6 +76,8 @@ function parseArgs(argv = []) {
             out.aplicarReglasExistentes = true;
         } else if (arg === '--dry-run') {
             out.dryRun = true;
+        } else if (arg === '--curado') {
+            out.curado = true;
         }
     }
     return out;
@@ -51,8 +87,17 @@ async function main() {
     const args = parseArgs(process.argv.slice(2));
 
     if (args.nivel === 2) {
+        if (args.curado) {
+            const resCurado = await seeder.sembrarNivel2Curado(db, LISTA_CURADA_NIVEL2, {
+                nodoSlug: args.nodo || 'paraiso',
+                publicarPorDefecto: args.publicar,
+                dryRun: args.dryRun
+            });
+            console.log(JSON.stringify(resCurado, null, 2));
+            return;
+        }
         if (!args.dryRun) {
-            console.error('❌ BLOQUEADO POR SEGURIDAD (Regla B.1): --nivel=2 exige --dry-run explícito. No se crearon artículos en bunker_articulos.');
+            console.error('❌ BLOQUEADO POR SEGURIDAD (Regla B.1): --nivel=2 masivo exige --dry-run explícito (o --curado). No se crearon artículos en bunker_articulos.');
             process.exitCode = 1;
             return;
         }

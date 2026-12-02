@@ -23077,6 +23077,8 @@ module.exports = {
     enriquecerTemaVisualConVersionAssets,
     obtenerFamiliasComercialesBunkerOficiales,
     resolverTaxonomiaOficialIngredienteBunker,
+    resolverAnatomiaNativaArticuloNodo,
+    ensamblarDescripcionOficialBunker,
     cargarContextoClasificacionIngredientes,
     clasificarIngredienteEnFlujo,
     resolverFlujoYOrigenAutoritativoNodo,

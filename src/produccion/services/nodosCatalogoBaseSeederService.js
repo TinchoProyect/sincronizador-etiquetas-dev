@@ -1010,6 +1010,377 @@ async function previsualizarNivel2GranelesDryRun(runner = null) {
     };
 }
 
+async function sembrarNivel2Curado(runner = null, itemsCurados = [], { nodoSlug = 'paraiso', publicarPorDefecto = true, dryRun = false } = {}) {
+    await nodosBarrialesService.asegurarEsquemaNodosBarriales();
+
+    const lista = Array.isArray(itemsCurados) ? itemsCurados : [];
+    if (lista.length === 0) {
+        return { ok: true, dry_run: Boolean(dryRun), insertados: 0, omitidos_duplicado: [], items: [] };
+    }
+
+    const BunkerService = require('../../logistica/services/bunkerService');
+    const isClient = runner && typeof runner.release === 'function';
+    const ownClient = !isClient;
+    const client = ownClient ? await db.connect() : runner;
+
+    try {
+        if (ownClient && !dryRun) await client.query('BEGIN');
+
+        const ctx = await cargarContextoIncidenciasYTarifas(client);
+        const tarifaDef = resolverTarifaActivaColaborador(ctx.fuentesTarifas, null, null);
+        const l8Res = await client.query(
+            `SELECT id FROM public.bunker_listas_precios
+             WHERE COALESCE(canal_comercial, 'MAYORISTA') = 'NODOS'
+             ORDER BY id ASC LIMIT 1`
+        );
+        const lista8Id = l8Res.rows[0]?.id ? Number(l8Res.rows[0].id) : 8;
+
+        const propPlan = [];
+        const omitidosDuplicado = [];
+        const erroresValidacion = [];
+
+        for (const entrada of lista) {
+            const ingId = Number(entrada.ingrediente_id || 0);
+            const gramajes = Array.isArray(entrada.gramajes) ? entrada.gramajes : [];
+            if (!ingId || gramajes.length === 0) continue;
+
+            const ingRes = await client.query(
+                `SELECT id, codigo, nombre, unidad_medida, COALESCE(costo_patron, 0)::numeric(14,2) AS costo_patron,
+                        articulo_vinculado_numero
+                 FROM public.ingredientes
+                 WHERE id = $1 LIMIT 1`,
+                [ingId]
+            );
+            const ing = ingRes.rows[0] || null;
+            if (!ing) {
+                erroresValidacion.push({ ingrediente_id: ingId, error: 'INGREDIENTE_NO_EXISTE' });
+                continue;
+            }
+            const costoKg = Number(ing.costo_patron || 0);
+            if (costoKg <= 0) {
+                erroresValidacion.push({ ingrediente_id: ingId, nombre: ing.nombre, error: 'COSTO_PATRON_NO_POSITIVO' });
+                continue;
+            }
+
+            for (const kgRaw of gramajes) {
+                const kg = Number(Number(kgRaw).toFixed(4));
+                if (!(kg > 0)) continue;
+
+                // Regla Higiene 1: Anti-duplicado por ingrediente + peso en nodos_articulos_catalogo
+                const dupRes = await client.query(
+                    `SELECT id, sku_nodo, nombre_publico, kilos_unidad
+                     FROM public.nodos_articulos_catalogo
+                     WHERE ingrediente_origen_id = $1
+                       AND COALESCE(activo, true) = true
+                       AND ABS(COALESCE(kilos_unidad, 0) - $2) < 0.005
+                     LIMIT 1`,
+                    [ingId, kg]
+                );
+                if (dupRes.rows[0]) {
+                    omitidosDuplicado.push({
+                        ingrediente_id: ingId,
+                        ingrediente_nombre: ing.nombre,
+                        kilos_unidad: kg,
+                        sku_existente: dupRes.rows[0].sku_nodo,
+                        nombre_existente: dupRes.rows[0].nombre_publico
+                    });
+                    continue;
+                }
+
+                // Regla Higiene 3: Construcción canónica Caso A con nomenclatura limpia sin siglas mayoristas
+                const anatomia = await nodosBarrialesService.resolverAnatomiaNativaArticuloNodo(client, {
+                    ingrediente_origen_id: ingId,
+                    ing_origen_nombre: ing.nombre,
+                    kilos_unidad: kg,
+                    forzar_nueva_fraccion: true
+                });
+                if (!anatomia || !anatomia.tiene_hermano_bunker || !anatomia.familia_id || !anatomia.sku_nativo) {
+                    erroresValidacion.push({ ingrediente_id: ingId, nombre: ing.nombre, kilos_unidad: kg, error: 'SIN_HERMANO_CANONICO' });
+                    continue;
+                }
+                const sku = String(anatomia.sku_nativo).trim();
+                if (/^(NB-|EMB-)/i.test(sku)) {
+                    erroresValidacion.push({ ingrediente_id: ingId, nombre: ing.nombre, kilos_unidad: kg, sku, error: 'SKU_PREFIJO_PROHIBIDO' });
+                    continue;
+                }
+
+                const hnoRes = await client.query(
+                    `SELECT ba.porcentaje_iva, ba.articulo_id, r.articulo_sugerido_numero
+                     FROM public.bunker_articulos ba
+                     LEFT JOIN public.recetas r ON UPPER(BTRIM(r.articulo_numero)) = UPPER(BTRIM(ba.articulo_id))
+                     WHERE UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM($1))
+                     LIMIT 1`,
+                    [anatomia.hermano_referencia_sku]
+                );
+                const hnoInfo = hnoRes.rows[0] || {};
+                const ivaPct = normalizarAlicuotaFiscal(hnoInfo.porcentaje_iva ?? 21, 21);
+                const artSugeridoReceta = String(
+                    ing.articulo_vinculado_numero
+                    || hnoInfo.articulo_sugerido_numero
+                    || anatomia.hermano_referencia_sku
+                ).trim();
+
+                // Normalizar ejes para display consumidor final (COMPLETO, sin prefijo "SEM ")
+                const posicionesLimpias = {};
+                for (const [kPos, pVal] of Object.entries(anatomia.posiciones || {})) {
+                    if (!pVal || typeof pVal !== 'object') continue;
+                    const cloned = { ...pVal, modo_display: 'COMPLETO' };
+                    if (ingId === 34 && kPos === 'pos_5') {
+                        cloned.silencioso = false;
+                    }
+                    posicionesLimpias[kPos] = cloned;
+                }
+                const propsLimpias = {
+                    ...(anatomia.propiedades_estructurales || {}),
+                    incluir_familia: false,
+                    modo_display_familia: 'COMPLETO',
+                    modo_display_principal: 'COMPLETO'
+                };
+                const nomenclaturaLimpia = nodosBarrialesService.ensamblarDescripcionOficialBunker({
+                    ...propsLimpias,
+                    posiciones: posicionesLimpias,
+                    kilos_unidad: kg,
+                    es_pack: false,
+                    pack_unidades: 1
+                }) || anatomia.nomenclatura_bunker;
+
+                // Verificar colisión en bunker_articulos antes de escribir
+                const colRes = await client.query(
+                    `SELECT ba.articulo_id, ba.kilos_unidad, ba.descripcion_generada,
+                            (
+                                SELECT ri.ingrediente_id
+                                FROM public.recetas r
+                                JOIN public.receta_ingredientes ri ON ri.receta_id = r.id
+                                JOIN public.ingredientes i ON i.id = ri.ingrediente_id
+                                WHERE UPPER(BTRIM(r.articulo_numero)) = UPPER(BTRIM(ba.articulo_id))
+                                  AND COALESCE(i.es_insumo, false) = false
+                                ORDER BY ri.cantidad DESC LIMIT 1
+                            ) AS ing_id_bunker
+                     FROM public.bunker_articulos ba
+                     WHERE UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM($1))
+                     LIMIT 1`,
+                    [sku]
+                );
+                const colRow = colRes.rows[0] || null;
+                let yaExisteExactoEnBunker = false;
+                if (colRow) {
+                    const mismoIng = Number(colRow.ing_id_bunker || 0) === ingId;
+                    const mismoPeso = Math.abs(Number(colRow.kilos_unidad || 0) - kg) < 0.005;
+                    if (!mismoIng || !mismoPeso) {
+                        throw new Error(`Colisión SKU "${sku}" en bunker_articulos (existente: ing=${colRow.ing_id_bunker}, kg=${colRow.kilos_unidad}; nuevo: ing=${ingId}, kg=${kg}).`);
+                    }
+                    yaExisteExactoEnBunker = true;
+                }
+
+                const envRec = seleccionarEnvaseRecomendado(ctx.envases, kg);
+                const incidencias = resolverIncidenciasParametricasNodo({
+                    modalidadOperativa: 'FRACCIONADO_PLANTA',
+                    familiaBunkerId: anatomia.familia_id,
+                    flujoLamda: 2,
+                    esPackUnidades: false,
+                    kilosUnidad: kg,
+                    reglasIncidencias: ctx.reglasIncidencias
+                });
+
+                const calc = calcularCostoYPrecioCanonicoNodo({
+                    modalidad_operativa: 'FRACCIONADO_PLANTA',
+                    costo_insumo_kg: costoKg,
+                    kilos_unidad: kg,
+                    merma_fraccionamiento_pct: incidencias.merma_pct,
+                    costo_envase_unitario: envRec ? Number(envRec.costo_patron || 0) : 0,
+                    cantidad_envases_unidad: envRec ? 1 : 0,
+                    costo_etiqueta_unitario: ctx.costoEtiquetaUnit,
+                    cantidad_etiquetas_unidad: 1,
+                    segundos_fraccionamiento: incidencias.segundos_fraccionamiento,
+                    valor_hora_aplicado: tarifaDef.valor_hora,
+                    margen_lamda_pct: incidencias.margen_lamda_sugerido_pct ?? 25,
+                    iva_pct: ivaPct,
+                    iibb_pct: 4.00,
+                    margen_sugerido_gestor_pct: 28.00
+                });
+
+                const entry = {
+                    ingrediente_id: ingId,
+                    ingrediente_nombre: ing.nombre,
+                    sku_nodo: sku,
+                    nombre_publico: nomenclaturaLimpia,
+                    familia_bunker_id: Number(anatomia.familia_id),
+                    familia_bunker_nombre: anatomia.familia_nombre,
+                    rubro: anatomia.rubro || null,
+                    sub_rubro: anatomia.sub_rubro || null,
+                    articulo_principal: anatomia.articulo_principal,
+                    hermano_sku: anatomia.hermano_referencia_sku,
+                    articulo_sugerido_numero: artSugeridoReceta,
+                    kilos_unidad: kg,
+                    presentacion_etiqueta: construirPresentacionEtiqueta(kg),
+                    envase_id: envRec ? Number(envRec.id) : null,
+                    envase_nombre: envRec?.nombre || null,
+                    tarifa_colaborador_id: tarifaDef.tarifa_colaborador_id,
+                    ya_existe_en_bunker: yaExisteExactoEnBunker,
+                    props_limpias: propsLimpias,
+                    posiciones_limpias: posicionesLimpias,
+                    calc
+                };
+                propPlan.push(entry);
+
+                if (dryRun) continue;
+
+                if (!yaExisteExactoEnBunker) {
+                    const ingredientesReceta = [
+                        {
+                            ingrediente_id: ing.id,
+                            nombre_ingrediente: ing.nombre,
+                            unidad_medida: ing.unidad_medida || 'Kilo',
+                            cantidad: kg,
+                            fase_produccion: 'interna'
+                        }
+                    ];
+                    if (envRec) {
+                        ingredientesReceta.push({
+                            ingrediente_id: Number(envRec.id),
+                            nombre_ingrediente: envRec.nombre,
+                            unidad_medida: 'Unidades',
+                            cantidad: 1,
+                            fase_produccion: 'interna'
+                        });
+                    }
+
+                    await BunkerService.crearArticuloCanonico(client, {
+                        articulo_id: sku,
+                        codigo_barras: sku,
+                        familia_id: entry.familia_bunker_id,
+                        modo_creacion: 'CASO_A_HERMANO',
+                        exigir_diccionario_estricto: false,
+                        descripcion: entry.articulo_principal || entry.nombre_publico,
+                        descripcion_generada: entry.nombre_publico,
+                        kilos_unidad: kg,
+                        costo_base: round2(calc.costo_insumo_fraccion + calc.costo_envase_aplicado),
+                        porcentaje_iva: ivaPct,
+                        rubro: entry.rubro,
+                        sub_rubro: entry.sub_rubro,
+                        es_pack: false,
+                        pack_unidades: 1,
+                        expresado_en_gramos: kg < 1,
+                        propiedades_dinamicas: {
+                            ...propsLimpias,
+                            posiciones: posicionesLimpias,
+                            canal_nodos_barriales: true,
+                            sku_nodo: sku,
+                            compartido_mayorista: false,
+                            listas_mayoristas_compartidas: []
+                        },
+                        minutos_mano_obra: round4(calc.segundos_fraccionamiento / 60),
+                        tarifa_colaborador_id: tarifaDef.tarifa_colaborador_id,
+                        actualizar_si_existe: false,
+                        receta: {
+                            articulo_sugerido_numero: artSugeridoReceta,
+                            reemplazar_ingredientes: true,
+                            ingredientes: ingredientesReceta
+                        }
+                    });
+                }
+
+                await client.query(
+                    `INSERT INTO public.nodos_articulos_catalogo (
+                        sku_nodo, nombre_publico, categoria_familiar, presentacion_etiqueta,
+                        flujo_lamda, origen_tipo, ingrediente_origen_id, articulo_bunker_origen_codigo,
+                        kilos_unidad, insumo_envase_id, cantidad_envases_unidad, segundos_fraccionamiento,
+                        tarifa_colaborador_id, valor_hora_aplicado, costo_insumo_kg,
+                        costo_insumo_fraccion, costo_envase_aplicado, costo_mano_obra_aplicado,
+                        margen_lamda_pct, iva_pct, iibb_pct, costo_puro_total,
+                        precio_base_nodo_neto, precio_base_nodo_final,
+                        margen_sugerido_gestor_pct, precio_sugerido_vecino, notas_tecnicas,
+                        nomenclatura_bunker, familia_bunker_id, familia_bunker_nombre,
+                        articulo_principal_bunker, compartido_mayorista, listas_mayoristas_compartidas,
+                        modalidad_operativa, merma_fraccionamiento_pct, merma_personalizada,
+                        costo_etiqueta_aplicado, segundos_personalizados,
+                        activo, estado
+                     ) VALUES (
+                        $1,$2,$3,$4,2,'INGREDIENTE',$5,$1,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,4.00,$18,$19,$20,$21,$22,$23,$2,$24,$25,$26,false,'[]'::jsonb,'FRACCIONADO_PLANTA',$27,false,$28,false,true,'APROBADO'
+                     )
+                     ON CONFLICT (sku_nodo) DO NOTHING`,
+                    [
+                        sku,
+                        entry.nombre_publico,
+                        entry.familia_bunker_nombre,
+                        entry.presentacion_etiqueta,
+                        ingId,
+                        kg,
+                        entry.envase_id,
+                        entry.envase_id ? 1 : 0,
+                        calc.segundos_fraccionamiento,
+                        entry.tarifa_colaborador_id,
+                        calc.valor_hora_aplicado,
+                        calc.costo_insumo_kg,
+                        calc.costo_insumo_fraccion,
+                        calc.costo_envase_aplicado,
+                        calc.costo_mano_obra_aplicado,
+                        calc.margen_lamda_pct,
+                        calc.iva_pct,
+                        calc.costo_puro_total,
+                        calc.precio_base_nodo_neto,
+                        calc.precio_base_nodo_final,
+                        calc.margen_sugerido_gestor_pct,
+                        calc.precio_sugerido_vecino,
+                        `Sembrado Nivel 2 Curado Caso A (hermano: ${entry.hermano_sku})`,
+                        entry.familia_bunker_id,
+                        entry.familia_bunker_nombre,
+                        entry.articulo_principal,
+                        calc.merma_fraccionamiento_pct,
+                        calc.costo_etiqueta_aplicado
+                    ]
+                );
+
+                // Regla Higiene 2: EXCLUSIVAMENTE Lista 8 (canal_comercial = 'NODOS'), cero listas B2B
+                await upsertLista8NodosExclusiva(client, lista8Id, entry);
+            }
+        }
+
+        let resNodo = null;
+        if (!dryRun && nodoSlug) {
+            resNodo = await sembrarCatalogoBaseEnNodo(client, nodoSlug, {
+                publicarPorDefecto,
+                dryRun: false
+            });
+        }
+
+        if (ownClient && !dryRun) await client.query('COMMIT');
+
+        return {
+            ok: true,
+            dry_run: Boolean(dryRun),
+            nivel: 2,
+            curado: true,
+            creados_catalogo: dryRun ? 0 : propPlan.length,
+            a_crear: dryRun ? propPlan.length : 0,
+            omitidos_duplicado: omitidosDuplicado,
+            errores_validacion: erroresValidacion,
+            sembrado_nodo: resNodo,
+            items: propPlan.map(p => ({
+                ingrediente_id: p.ingrediente_id,
+                ingrediente_nombre: p.ingrediente_nombre,
+                sku_nodo: p.sku_nodo,
+                nombre_publico: p.nombre_publico,
+                familia: p.familia_bunker_nombre,
+                kilos_unidad: p.kilos_unidad,
+                iva_pct: p.calc.iva_pct,
+                merma_pct: p.calc.merma_fraccionamiento_pct,
+                precio_base_nodo_final: p.calc.precio_base_nodo_final,
+                precio_sugerido_vecino: p.calc.precio_sugerido_vecino,
+                hermano_sku: p.hermano_sku,
+                ya_existe_en_bunker: p.ya_existe_en_bunker
+            }))
+        };
+    } catch (err) {
+        if (ownClient && !dryRun) {
+            try { await client.query('ROLLBACK'); } catch (_) {}
+        }
+        throw err;
+    } finally {
+        if (ownClient) client.release();
+    }
+}
+
 module.exports = {
     listarReglasIncidencias,
     guardarReglaIncidencia,
@@ -1017,5 +1388,6 @@ module.exports = {
     aplicarReglasEnCatalogoExistente,
     sembrarCatalogoBaseNivel1,
     sembrarCatalogoBaseEnNodo,
-    previsualizarNivel2GranelesDryRun
+    previsualizarNivel2GranelesDryRun,
+    sembrarNivel2Curado
 };
