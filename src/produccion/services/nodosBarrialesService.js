@@ -810,7 +810,7 @@ const TEMA_VISUAL_PARAISO_OFICIAL = {
     }
 };
 
-// Paleta oficial extraída de los SVG vectoriales definitivos de MANSO (Marrón Oscuro Pleno #4F1F27 + Crema Cálido #FBF4E2)
+// Paleta oficial extraída del sistema vectorial definitivo de MANSO (Bordó #4F1F27 + Crema Cálido #FBF4E2)
 const TEMA_VISUAL_MANSO_OFICIAL = {
     paleta: {
         primario: '#4F1F27',
@@ -823,7 +823,7 @@ const TEMA_VISUAL_MANSO_OFICIAL = {
         pistacho_suave: '#EEF4E7',
         amarillo_sol: '#E8C37D',
         fondo: '#FBF4E2',
-        fondo_icono_tienda: '#4F1F27',
+        fondo_icono_tienda: '#FBF4E2',
         superficie_calida: '#F3E8CE',
         tarjeta: '#FFFFFF',
         texto: '#2B1418',
@@ -857,9 +857,9 @@ const TEMA_VISUAL_MANSO_OFICIAL = {
 const LOGO_ZPL_CONFIG_MANSO_OFICIAL = {
     width: 280,
     height: 58,
-    threshold: 150,
+    threshold: 175,
     mode: 'threshold',
-    padding: 2,
+    padding: 0,
     invert: false,
     modo_cabecera: 'banner_completo',
     iniciales: 'M'

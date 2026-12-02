@@ -52,6 +52,18 @@ async function obtenerNodoPublicoPwaPorSlug(slugRaw) {
     return rows[0] || null;
 }
 
+function obtenerMtimeIsotipoSeguro(isotipoRelPath) {
+    if (!isotipoRelPath) return 0;
+    try {
+        const cleanRel = String(isotipoRelPath || '').split('?')[0].replace(/^\/+/, '');
+        const fullPath = path.join(__dirname, '..', cleanRel);
+        if (fs.existsSync(fullPath)) {
+            return Math.round(fs.statSync(fullPath).mtimeMs || 0);
+        }
+    } catch (_) {}
+    return 0;
+}
+
 function calcularVersionPwaNodo(nodo) {
     const pal = extraerPaletaNodoPwa(nodo);
     const b64Len = Number(
@@ -59,18 +71,22 @@ function calcularVersionPwaNodo(nodo) {
             ? nodo.logo_b64_len
             : (nodo?.logo_original_base64 ? String(nodo.logo_original_base64).length : 0)
     ) || 0;
+    const assetsVersion = String(nodo?.tema_visual?.assets_version || '').trim();
+    const isoMtime = obtenerMtimeIsotipoSeguro(pal.isotipoRelPath);
     const firma = [
-        'v5',
+        'v6',
         String(nodo?.slug || '').trim().toLowerCase(),
         pal.colorMarca,
         pal.fondoClaro,
         pal.fondoIconoTienda,
         pal.fondoGestor,
         pal.isotipoRelPath,
+        assetsVersion,
+        isoMtime,
         b64Len
     ].join('|');
     const hash8 = crypto.createHash('sha1').update(firma).digest('hex').slice(0, 8);
-    return `5_${hash8}`;
+    return `6_${hash8}`;
 }
 
 function extraerPaletaNodoPwa(nodo) {
@@ -83,7 +99,7 @@ function extraerPaletaNodoPwa(nodo) {
     const fondoIconoTienda = pal.fondo_icono_tienda
         ? limpiarHexColor(pal.fondo_icono_tienda, fondoClaro)
         : fondoClaro;
-    const isotipoEsMedallonPropio = Boolean(pal.fondo_icono_tienda);
+    const isotipoEsMedallonPropio = Boolean(pal.fondo_icono_tienda) && luminanciaRelativaHex(fondoIconoTienda) < 0.35;
     const fondoGestor = pal.primario
         ? limpiarHexColor(pal.primario, '#654830')
         : oscurecerHex(colorMarca, 0.38);
@@ -302,9 +318,11 @@ async function renderizarIconoPngNodo(nodo, rol = 'tienda', sizeRaw = 192) {
     const pal = extraerPaletaNodoPwa(nodo);
     const nombreMarca = String(nodo?.nombre_marca || 'Tienda').trim();
     const logoB64Len = nodo?.logo_original_base64 ? String(nodo.logo_original_base64).length : 0;
+    const assetsVersion = String(nodo?.tema_visual?.assets_version || '').trim();
+    const isoMtime = obtenerMtimeIsotipoSeguro(pal.isotipoRelPath);
 
     const cacheKey = [
-        'v5-clean',
+        'v6-clean',
         nodo?.id || 0,
         nodo?.slug || '',
         rolNorm,
@@ -314,6 +332,8 @@ async function renderizarIconoPngNodo(nodo, rol = 'tienda', sizeRaw = 192) {
         pal.fondoGestor,
         pal.colorMarca,
         pal.isotipoRelPath,
+        assetsVersion,
+        isoMtime,
         logoB64Len,
         nombreMarca
     ].join('|');
@@ -338,7 +358,7 @@ async function renderizarIconoPngNodo(nodo, rol = 'tienda', sizeRaw = 192) {
         ctx.fillRect(0, 0, safeSize, safeSize);
 
         // Isotipo/monograma centrado con margen maskable seguro (preservando proporción 1:1)
-        const boxRatio = pal.isotipoEsMedallonPropio ? 0.66 : 0.60;
+        const boxRatio = 0.66;
         const boxSize = Math.round(safeSize * boxRatio);
         const offset = Math.round((safeSize - boxSize) / 2);
         let dibujado = false;
@@ -403,7 +423,7 @@ async function renderizarIconoPngNodo(nodo, rol = 'tienda', sizeRaw = 192) {
 
 function generarCodigoServiceWorkerNodo() {
     return `/* LAMDA Tiendas Comunitarias — Service Worker liviano (network-first, sin caché de API, media ni subidas multipart) */
-const SW_VERSION = 'lamda-nodo-pwa-v15';
+const SW_VERSION = 'lamda-nodo-pwa-v16';
 
 self.addEventListener('install', () => {
   self.skipWaiting();

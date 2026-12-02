@@ -64,31 +64,48 @@ async function migrarPerfilesOperativosNodos(opciones = {}) {
 
             const tvActual = (row.tema_visual && typeof row.tema_visual === 'object') ? row.tema_visual : {};
             const cfgZplActual = (row.logo_zpl_config && typeof row.logo_zpl_config === 'object') ? row.logo_zpl_config : {};
-            const temaOficial = nodosService.TEMA_VISUAL_MANSO_OFICIAL;
+            const temaOficial = nodosService.enriquecerTemaVisualConVersionAssets(nodosService.TEMA_VISUAL_MANSO_OFICIAL);
             const cfgZplOficial = nodosService.LOGO_ZPL_CONFIG_MANSO_OFICIAL;
+            const zebraDataUrl = nodosService.leerLogoZebraMansoDataUrl();
+            const gfaBytesPerRow = Math.ceil(cfgZplOficial.width / 8);
+            const gfaTotalBytes = gfaBytesPerRow * cfgZplOficial.height;
+            const gfaPrefixOficial = `^GFA,${gfaTotalBytes},${gfaTotalBytes},${gfaBytesPerRow},`;
 
             const colorPrimarioActual = String(row.color_primario || '').trim().toLowerCase();
-            const gfaPrefixOficial = '^GFA,2030,2030,35,';
             const faltaIdentidadOficialManso =
                 !colorPrimarioActual ||
                 colorPrimarioActual === '#c69f9f' ||
                 colorPrimarioActual === '#672833' ||
                 colorPrimarioActual !== '#4f1f27' ||
                 tvActual?.logo_incluye_texto !== true ||
+                tvActual?.assets_version !== temaOficial.assets_version ||
                 tvActual?.logos?.principal !== temaOficial.logos.principal ||
+                tvActual?.logos?.principal_png !== temaOficial.logos.principal_png ||
                 tvActual?.logos?.horizontal !== temaOficial.logos.horizontal ||
+                tvActual?.logos?.horizontal_png !== temaOficial.logos.horizontal_png ||
                 tvActual?.logos?.vertical !== temaOficial.logos.vertical ||
+                tvActual?.logos?.vertical_png !== temaOficial.logos.vertical_png ||
                 tvActual?.logos?.isotipo !== temaOficial.logos.isotipo ||
+                tvActual?.logos?.isotipo_png !== temaOficial.logos.isotipo_png ||
                 tvActual?.logos?.og_share !== temaOficial.logos.og_share ||
                 tvActual?.logos?.favicon_svg !== temaOficial.logos.favicon_svg ||
+                tvActual?.logos?.favicon_32 !== temaOficial.logos.favicon_32 ||
+                tvActual?.logos?.apple_touch_icon !== temaOficial.logos.apple_touch_icon ||
+                tvActual?.logos?.icon_192 !== temaOficial.logos.icon_192 ||
+                tvActual?.logos?.icon_512 !== temaOficial.logos.icon_512 ||
+                tvActual?.logos?.zebra_mono !== temaOficial.logos.zebra_mono ||
                 tvActual?.paleta?.primario !== temaOficial.paleta.primario ||
                 tvActual?.paleta?.terracota !== temaOficial.paleta.terracota ||
                 tvActual?.paleta?.fondo !== temaOficial.paleta.fondo ||
+                tvActual?.paleta?.fondo_icono_tienda !== temaOficial.paleta.fondo_icono_tienda ||
                 tvActual?.paleta?.pistacho !== temaOficial.paleta.pistacho ||
                 cfgZplActual?.modo_cabecera !== 'banner_completo' ||
                 Number(cfgZplActual?.width || 0) !== cfgZplOficial.width ||
                 Number(cfgZplActual?.height || 0) !== cfgZplOficial.height ||
-                !String(row.logo_zpl_gfa || '').startsWith(gfaPrefixOficial);
+                Number(cfgZplActual?.padding ?? -1) !== cfgZplOficial.padding ||
+                Number(cfgZplActual?.threshold || 0) !== cfgZplOficial.threshold ||
+                !String(row.logo_zpl_gfa || '').startsWith(gfaPrefixOficial) ||
+                (Boolean(zebraDataUrl) && String(row.logo_original_base64 || '') !== zebraDataUrl);
 
             // Preserva overrides existentes de Capa B completando solo perillas nuevas desde preset REDES
             const modulosManso = nodosService.resolverModulosActivosNodo({
@@ -109,25 +126,31 @@ async function migrarPerfilesOperativosNodos(opciones = {}) {
                 ? '#4F1F27'
                 : row.color_primario;
 
-            let zplGfaFinal = seedManso.logo_zpl_gfa || row.logo_zpl_gfa || null;
-            let zplMonoPreviewFinal = seedManso.logo_mono_preview_base64 || row.logo_mono_preview_base64 || null;
-            const zebraDataUrl = nodosService.leerLogoZebraMansoDataUrl();
-            if (!String(zplGfaFinal || '').startsWith(gfaPrefixOficial)) {
-                if (zebraDataUrl) {
-                    const conv = await nodosService.convertirLogoAZplGfa({
-                        imageBase64: zebraDataUrl,
-                        nombreMarca: 'MANSO',
-                        iniciales: cfgZplOficial.iniciales || 'M',
-                        width: cfgZplOficial.width,
-                        height: cfgZplOficial.height,
-                        threshold: cfgZplOficial.threshold,
-                        mode: cfgZplOficial.mode,
-                        padding: cfgZplOficial.padding,
-                        invert: false
-                    });
-                    zplGfaFinal = conv.logo_zpl_gfa;
-                    zplMonoPreviewFinal = conv.logo_mono_preview_base64;
-                }
+            let zplGfaFinal = row.logo_zpl_gfa || seedManso.logo_zpl_gfa || null;
+            let zplMonoPreviewFinal = row.logo_mono_preview_base64 || seedManso.logo_mono_preview_base64 || null;
+            const necesitaRegenerarZpl =
+                Boolean(zebraDataUrl) && (
+                    !String(row.logo_zpl_gfa || '').startsWith(gfaPrefixOficial) ||
+                    String(row.logo_original_base64 || '') !== zebraDataUrl ||
+                    Number(cfgZplActual?.width || 0) !== cfgZplOficial.width ||
+                    Number(cfgZplActual?.height || 0) !== cfgZplOficial.height ||
+                    Number(cfgZplActual?.padding ?? -1) !== cfgZplOficial.padding ||
+                    Number(cfgZplActual?.threshold || 0) !== cfgZplOficial.threshold
+                );
+            if (necesitaRegenerarZpl) {
+                const conv = await nodosService.convertirLogoAZplGfa({
+                    imageBase64: zebraDataUrl,
+                    nombreMarca: 'MANSO',
+                    iniciales: cfgZplOficial.iniciales || 'M',
+                    width: cfgZplOficial.width,
+                    height: cfgZplOficial.height,
+                    threshold: cfgZplOficial.threshold,
+                    mode: cfgZplOficial.mode,
+                    padding: cfgZplOficial.padding,
+                    invert: false
+                });
+                zplGfaFinal = conv.logo_zpl_gfa;
+                zplMonoPreviewFinal = conv.logo_mono_preview_base64;
             }
 
             const requiereUpdate =
@@ -166,7 +189,7 @@ async function migrarPerfilesOperativosNodos(opciones = {}) {
                         nuevaBajada,
                         nuevoColor,
                         JSON.stringify(temaOficial),
-                        seedManso.logo_original_base64 || zebraDataUrl || null,
+                        zebraDataUrl || seedManso.logo_original_base64 || null,
                         zplMonoPreviewFinal,
                         zplGfaFinal,
                         JSON.stringify(cfgZplOficial),
@@ -181,7 +204,9 @@ async function migrarPerfilesOperativosNodos(opciones = {}) {
                     id: row.id,
                     slug: row.slug,
                     perfil_operativo: 'REDES',
-                    color_primario: nuevoColor
+                    color_primario: nuevoColor,
+                    assets_version: temaOficial.assets_version,
+                    zpl_regenerado: necesitaRegenerarZpl
                 });
             }
         } else if (slugLower === 'moro') {

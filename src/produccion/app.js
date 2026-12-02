@@ -211,7 +211,7 @@ function renderizarHtmlMarcaBlancaConMeta(fileName, nodo, req, extraContext = {}
         : '';
 
     const { calcularVersionPwaNodo } = require('./services/nodosPwaService');
-    const pwaV = slugCanonico ? calcularVersionPwaNodo(nodo) : '5';
+    const pwaV = slugCanonico ? calcularVersionPwaNodo({ ...nodo, tema_visual: tv }) : '6';
 
     const metaTags = [];
     if (slugCanonico) {
@@ -426,7 +426,8 @@ app.get('/seguimiento/:trackingToken', async (req, res) => {
         const { rows } = await db.query(
             `SELECT npv.codigo_pedido, npv.tracking_token,
                     nm.id, nm.slug, nm.slug_historico, nm.nombre_marca, nm.bajada_marca,
-                    nm.subtitulo_marca, nm.barrio_zona, nm.color_primario, nm.tema_visual
+                    nm.subtitulo_marca, nm.barrio_zona, nm.color_primario, nm.tema_visual,
+                    LENGTH(COALESCE(nm.logo_original_base64, '')) AS logo_b64_len
              FROM public.nodos_pedidos_vecinos npv
              JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
              WHERE npv.tracking_token = $1

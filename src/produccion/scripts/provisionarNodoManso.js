@@ -120,9 +120,9 @@ async function provisionarNodoManso(opciones = {}) {
             color_primario: seed.color_primario || '#4F1F27',
             latitud: seed.latitud,
             longitud: seed.longitud,
-            logo_original_base64: seed.logo_original_base64 || null,
+            logo_original_base64: nodosService.leerLogoZebraMansoDataUrl() || seed.logo_original_base64 || null,
             logo_zpl_config: seed.logo_zpl_config || nodosService.LOGO_ZPL_CONFIG_MANSO_OFICIAL,
-            tema_visual: seed.tema_visual || nodosService.TEMA_VISUAL_MANSO_OFICIAL,
+            tema_visual: nodosService.enriquecerTemaVisualConVersionAssets(seed.tema_visual || nodosService.TEMA_VISUAL_MANSO_OFICIAL),
             gestor_token: tokenPreferido
         });
 
