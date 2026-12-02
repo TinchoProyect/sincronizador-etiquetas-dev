@@ -2460,6 +2460,20 @@
       background: var(--card);
       overflow: hidden;
       box-shadow: 0 3px 10px rgba(62, 37, 25, 0.04);
+      transition: opacity 0.16s, border-color 0.16s, box-shadow 0.16s;
+    }
+    .tienda-fam-acc.has-search-hits {
+      border-color: var(--brand);
+      box-shadow: 0 4px 14px var(--brand-light);
+    }
+    .tienda-fam-acc.is-empty-search {
+      opacity: 0.42;
+      box-shadow: none;
+      background: var(--surface-warm);
+    }
+    .tienda-fam-acc.is-empty-search .tienda-fam-head {
+      cursor: default;
+      background: var(--surface-warm);
     }
     .tienda-fam-head {
       width: 100%;
@@ -2693,6 +2707,11 @@
       border: 1px solid var(--border);
       color: var(--muted);
     }
+    .tienda-pres-chip.is-hit {
+      background: var(--brand);
+      border-color: var(--brand);
+      color: #ffffff;
+    }
     .tienda-cart-pill {
       display: inline-flex;
       align-items: center;
@@ -2802,7 +2821,7 @@
               <line x1="20.2" y1="20.2" x2="16.2" y2="16.2"></line>
             </svg>
           </span>
-          <input type="search" id="search-box" class="search-input" autocomplete="off" enterkeyhint="search" placeholder="Buscar producto, peso o ingrediente (ej. sem 300)..." oninput="onInputBuscadorTienda(this.value)" onkeydown="if(event.key==='Escape') limpiarYCerrarBuscadorTienda();" />
+          <input type="search" id="search-box" class="search-input" autocomplete="off" enterkeyhint="search" placeholder="Buscar producto, familia o peso (ej. sem zap, sem 300)..." oninput="onInputBuscadorTienda(this.value)" onkeydown="if(event.key==='Escape') limpiarYCerrarBuscadorTienda();" />
           <button type="button" class="search-clear-btn" id="btn-clear-search" aria-label="Limpiar búsqueda" title="Limpiar búsqueda" onclick="limpiarYCerrarBuscadorTienda()">✕</button>
         </div>
         <div class="cats-row" id="cats-row"></div>
@@ -2929,7 +2948,6 @@
       familiasAbiertas: new Set(),
       subRamasColapsadas: new Set(),
       productosAbiertos: new Set(),
-      productosCerradosEnBusqueda: new Set(),
       carrito: {}, // { oferta_id: cantidad }
       modalidadEntrega: 'RETIRO_NODO',
       medioPago: 'TRANSFERENCIA',
@@ -3591,7 +3609,6 @@
       STATE.familiasAbiertas.clear();
       STATE.subRamasColapsadas.clear();
       STATE.productosAbiertos.clear();
-      STATE.productosCerradosEnBusqueda.clear();
 
       const inp = document.getElementById('search-box');
       if (inp && String(inp.value || '').trim()) {
@@ -4826,14 +4843,13 @@
       if (tieneTexto) {
         if (STATE.categoriaActiva !== 'TODAS') {
           STATE.categoriaActiva = 'TODAS';
+          STATE.familiasAbiertas.clear();
           renderCategorias();
         }
-        STATE.productosCerradosEnBusqueda.clear();
       } else {
         STATE.familiasAbiertas.clear();
         STATE.subRamasColapsadas.clear();
         STATE.productosAbiertos.clear();
-        STATE.productosCerradosEnBusqueda.clear();
       }
       renderCatalogo();
       programarTelemetriaBusquedaLupa(val);
@@ -4847,7 +4863,6 @@
       STATE.familiasAbiertas.clear();
       STATE.subRamasColapsadas.clear();
       STATE.productosAbiertos.clear();
-      STATE.productosCerradosEnBusqueda.clear();
       renderCategorias();
       renderCatalogo();
     }
@@ -5847,14 +5862,8 @@
     }
 
     function toggleAcordeonProductoTienda(claveBase) {
-      const hayBusqueda = Boolean(normalizarTextoBusqueda(document.getElementById('search-box')?.value || ''));
-      if (hayBusqueda) {
-        if (STATE.productosCerradosEnBusqueda.has(claveBase)) STATE.productosCerradosEnBusqueda.delete(claveBase);
-        else STATE.productosCerradosEnBusqueda.add(claveBase);
-      } else {
-        if (STATE.productosAbiertos.has(claveBase)) STATE.productosAbiertos.delete(claveBase);
-        else STATE.productosAbiertos.add(claveBase);
-      }
+      if (STATE.productosAbiertos.has(claveBase)) STATE.productosAbiertos.delete(claveBase);
+      else STATE.productosAbiertos.add(claveBase);
       renderCatalogo();
     }
 
@@ -6077,6 +6086,41 @@
       }).sort((a, b) => a.familia_nombre.localeCompare(b.familia_nombre, 'es-AR'));
     }
 
+    function coincideBusquedaDirectaProductoTienda(p, terms = []) {
+      if (!Array.isArray(terms) || terms.length === 0) return true;
+      const rutaTxt = Array.isArray(p?.jerarquia_b2b?.ruta_compacta) ? p.jerarquia_b2b.ruta_compacta.join(' ') : '';
+      const presTxt = obtenerPresentacionItem(p);
+      const presRaw = `${presTxt} ${p?.presentacion_corta || ''} ${p?.presentacion_etiqueta || ''}`.replace(/×/g, 'x');
+      const textoIdentidad = `${p?.nombre_publico || ''} ${p?.nombre_base_vidriera || ''} ${p?.nombre_base_oficial || ''} ${p?.categoria_familiar || ''} ${rutaTxt} ${presRaw} ${p?.sku_nodo || ''}`
+        .replace(/×/g, 'x');
+      const normIdentidad = normalizarTextoBusqueda(textoIdentidad);
+      const palabrasSet = new Set(normIdentidad.split(/[^a-z0-9]+/).filter(Boolean));
+
+      // Agregar tokens decimales completos y prefijos con "x" desde presentaciones/pesos (ej: 500, 500g, x, x500, x500g, 1.2kg)
+      const normPres = normalizarTextoBusqueda(presRaw);
+      const rePeso = /\b(\d+(?:[.,]\d+)?)\s*(kg|g|gr|gs|ml|l|u|unid)?\b/g;
+      let m;
+      while ((m = rePeso.exec(normPres)) !== null) {
+        const num = String(m[1] || '').replace(',', '.');
+        const unit = String(m[2] || '');
+        if (!num) continue;
+        palabrasSet.add(num);
+        palabrasSet.add('x');
+        palabrasSet.add(`x${num}`);
+        if (unit) {
+          palabrasSet.add(`${num}${unit}`);
+          palabrasSet.add(`x${num}${unit}`);
+        }
+      }
+
+      const listaPalabras = Array.from(palabrasSet);
+      return terms.every((t) => listaPalabras.some((w) =>
+        w.startsWith(t) ||
+        (t.length >= 4 && t.endsWith('s') && w === t.slice(0, -1)) ||
+        (t.length >= 5 && t.endsWith('ces') && w === `${t.slice(0, -3)}z`)
+      ));
+    }
+
     function renderCatalogo() {
       const grid = document.getElementById('products-grid');
       const modoVidriera = obtenerModoVidrieraTienda();
@@ -6110,23 +6154,10 @@
       const filtrados = STATE.productos.filter(p => {
         if (!enBusqueda && STATE.categoriaActiva !== 'TODAS' && claveCategoriaTienda(p.categoria_familiar) !== STATE.categoriaActiva) return false;
         if (!enBusqueda) return true;
-        const ingTxt = Array.isArray(p.ingredientes_comerciales) ? p.ingredientes_comerciales.join(' ') : '';
-        const compTxt = Array.isArray(p.componentes_vidriera) ? p.componentes_vidriera.map(c => c.nombre || '').join(' ') : '';
-        const rutaTxt = Array.isArray(p.jerarquia_b2b?.ruta_compacta) ? p.jerarquia_b2b.ruta_compacta.join(' ') : '';
-        const presTxt = obtenerPresentacionItem(p);
-        const presCompacta = normalizarTextoBusqueda(`${presTxt} ${p.presentacion_corta || ''} ${p.presentacion_etiqueta || ''}`);
-        const tokensPeso = presCompacta.match(/\b\d+(?:[.,]\d+)?\s*(?:kg|g|gr|ml|l|u|unid)?\b/g) || [];
-        const variantesX = tokensPeso.map(t => {
-          const limpio = t.replace(/\s+/g, '');
-          return `x ${t} x ${limpio} x${limpio}`;
-        }).join(' ');
-        const bolsa = normalizarTextoBusqueda(
-          `${p.nombre_publico || ''} ${p.nombre_base_vidriera || ''} ${p.nombre_base_oficial || ''} ${p.categoria_familiar || ''} ${rutaTxt} ${presTxt} ${p.presentacion_corta || ''} ${p.presentacion_etiqueta || ''} ${variantesX} ${p.sku_nodo || ''} ${p.narrativa_tienda || ''} ${ingTxt} ${compTxt}`
-        );
-        return terms.every(t => bolsa.includes(t));
+        return coincideBusquedaDirectaProductoTienda(p, terms);
       });
 
-      if (filtrados.length === 0) {
+      if (!enBusqueda && filtrados.length === 0) {
         grid.innerHTML = `<div style="text-align:center; padding:36px; color:var(--muted); font-weight:700;">No encontramos productos con ese filtro.</div>`;
         return;
       }
@@ -6259,9 +6290,7 @@
         enBloqueRubro = false,
         forzarFilaCompacta = false
       } = {}) => {
-        const estaAbierto = enBusqueda
-          ? !STATE.productosCerradosEnBusqueda.has(g.clave)
-          : STATE.productosAbiertos.has(g.clave);
+        const estaAbierto = STATE.productosAbiertos.has(g.clave);
         const esCardEnfocada = g.presentaciones.some(p =>
           (STATE.ofertaEnfocadaId && Number(p.oferta_id) === Number(STATE.ofertaEnfocadaId)) ||
           (STATE.skuEnfocado && String(p.sku_nodo || '').trim().toLowerCase() === String(STATE.skuEnfocado || '').trim().toLowerCase())
@@ -6445,135 +6474,70 @@
         `;
       };
 
-      if (enBusqueda) {
-        const ordBusq = grupos.slice().sort((a, b) =>
-          a.categoria_familiar.localeCompare(b.categoria_familiar, 'es-AR') ||
-          a.nombre_publico.localeCompare(b.nombre_publico, 'es-AR')
-        );
-        const bucketsRubro = new Map();
-        const sueltos = [];
-        for (const g of ordBusq) {
-          if (g.articulo_principal) {
-            const subCompat = (g.imagen_tipo_ancla === 'SUBRAMA_JERARQUIA' && g.imagen_ruta_subrama)
-              ? g.imagen_ruta_subrama
-              : '';
-            const bk = `${normalizarTextoBusqueda(g.categoria_familiar)}::${normalizarTextoBusqueda(g.articulo_principal)}::${subCompat}`;
-            if (!bucketsRubro.has(bk)) {
-              const lblBucket = subCompat ? `${g.articulo_principal} › ${subCompat.split('>').join(' › ')}` : g.articulo_principal;
-              bucketsRubro.set(bk, {
-                key: bk,
-                familia_nombre: g.categoria_familiar,
-                label: lblBucket,
-                nivelRama: subCompat ? 2 : 1,
-                rutaSubramaRama: subCompat,
-                items: []
-              });
-            }
-            bucketsRubro.get(bk).items.push(g);
-          } else {
-            sueltos.push(g);
-          }
-        }
-
-        const bloquesBusq = [];
-        for (const b of bucketsRubro.values()) {
-          const fotoComp = _resolverFotoCompartidaRama(b.items, modoVidriera, {
-            nivelRama: b.nivelRama,
-            rutaSubramaRama: b.rutaSubramaRama
+      const familiasBaseMap = new Map();
+      for (const p of STATE.productos) {
+        if (!enBusqueda && STATE.categoriaActiva !== 'TODAS' && claveCategoriaTienda(p.categoria_familiar) !== STATE.categoriaActiva) continue;
+        const famNombre = String(p.categoria_familiar || p.jerarquia_b2b?.familia_nombre || 'Almacén Natural').trim();
+        const famKey = `fam_${_slugSafeTienda(famNombre)}`;
+        if (!familiasBaseMap.has(famKey)) {
+          familiasBaseMap.set(famKey, {
+            familia_key: famKey,
+            familia_nombre: famNombre,
+            grupos_directos: [],
+            subramas: [],
+            total_productos: 0
           });
-          if (b.items.length >= 2 && fotoComp) {
-            const totalPres = b.items.reduce((acc, x) => acc + (x.presentaciones?.length || 0), 0);
-            const minPrecio = Math.min(...b.items.map(x => Number(x.min_precio || 0)));
-            bloquesBusq.push(`
-              <div class="tienda-subrama-acc has-rubro-photo" data-testid="tienda-busqueda-rubro-${esc(_slugSafeTienda(b.label))}" data-open="true">
-                <div class="tienda-subrama-head has-rubro-photo" style="cursor:default;">
-                  <button type="button" class="tienda-rubro-thumb-btn"
-                          data-testid="btn-zoom-rubro-foto"
-                          onclick="event.stopPropagation(); abrirVisorFotosProducto(${Number(fotoComp.oferta_id)})"
-                          aria-label="Ampliar foto de ${esc(b.label)}"
-                          title="Ver foto ampliada">
-                    <img class="tienda-rubro-thumb" src="${esc(fotoComp.url)}" alt="${esc(b.label)}" loading="lazy" />
-                    <span class="tienda-rubro-zoom-badge" aria-hidden="true">🔍</span>
-                  </button>
-                  <div style="flex:1; min-width:0;">
-                    <div style="font-size:0.68rem; font-weight:800; color:var(--brand-dark);">${esc(b.familia_nombre)}</div>
-                    <div style="font-size:0.96rem; font-weight:900; color:var(--text); line-height:1.2;">${esc(b.label)}</div>
-                    <div style="font-size:0.74rem; color:var(--muted); font-weight:700; margin-top:2px;">
-                      ${b.items.length} opciones coincidentes · ${totalPres} pres.
-                    </div>
-                  </div>
-                  <div style="text-align:right; font-size:0.86rem; font-weight:900; color:var(--brand-dark); flex-shrink:0;">
-                    Desde ${fmt(minPrecio)}
-                  </div>
-                </div>
-                <div class="tienda-subrama-body">
-                  <div class="tienda-prod-list">
-                    ${b.items.map(g => renderAcordeonProductoBase(g, {
+        }
+      }
+      const familiasBase = Array.from(familiasBaseMap.values())
+        .sort((a, b) => a.familia_nombre.localeCompare(b.familia_nombre, 'es-AR'));
+
+      const arbolFiltrado = _construirOrganigramaTienda(grupos, modoVidriera);
+      const arbolPorKey = new Map(arbolFiltrado.map(f => [f.familia_key, f]));
+      const familiasRender = familiasBase.map(fb => arbolPorKey.get(fb.familia_key) || fb);
+
+      const resumenBusqHtml = enBusqueda ? `
+        <div style="font-size:0.78rem; color:${grupos.length > 0 ? 'var(--brand-dark)' : 'var(--muted)'}; font-weight:800; padding:0 2px;" data-testid="tienda-busqueda-resumen">
+          ${grupos.length > 0
+            ? `${grupos.length} producto${grupos.length === 1 ? '' : 's'} coincidente${grupos.length === 1 ? '' : 's'} · Tocá la categoría para ver${grupos.length === 1 ? 'lo' : 'los'}`
+            : `No encontramos productos para "${esc(valBusqRaw.trim())}"`}
+        </div>
+      ` : '';
+
+      grid.innerHTML = resumenBusqHtml + familiasRender.map(fam => {
+        const esVacia = Number(fam.total_productos || 0) === 0;
+        const famCerrada = esVacia || !STATE.familiasAbiertas.has(fam.familia_key);
+        const listaClaseDir = resolverClaseListaProductos(fam.grupos_directos || [], '');
+        const extraFamCls = [
+          enBusqueda && !esVacia ? 'has-search-hits' : '',
+          enBusqueda && esVacia ? 'is-empty-search' : ''
+        ].filter(Boolean).join(' ');
+        const chipCls = enBusqueda && !esVacia ? 'tienda-pres-chip is-hit' : 'tienda-pres-chip';
+        return `
+          <div class="tienda-fam-acc ${extraFamCls}" data-testid="tienda-fam-acc-${esc(fam.familia_key)}" data-open="${famCerrada ? 'false' : 'true'}" data-count="${Number(fam.total_productos || 0)}">
+            <button type="button" class="tienda-fam-head" ${esVacia ? 'disabled aria-disabled="true"' : `onclick="toggleAcordeonFamiliaTienda('${esc(fam.familia_key)}')"`} aria-expanded="${famCerrada ? 'false' : 'true'}">
+              <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+                <span style="font-size:0.9rem; font-weight:900; color:${esVacia ? 'var(--muted)' : 'var(--brand-dark)'};">${famCerrada ? '▸' : '▾'}</span>
+                <span style="font-weight:900; font-size:1.02rem; color:var(--text);">${esc(fam.familia_nombre)}</span>
+                <span class="${chipCls}" data-testid="tienda-fam-count-${esc(fam.familia_key)}">${Number(fam.total_productos || 0)}</span>
+              </div>
+            </button>
+            ${!famCerrada ? `
+              <div class="tienda-fam-body">
+                ${(fam.subramas || []).map(sr => renderRamaB2B(sr)).join('')}
+                ${(fam.grupos_directos && fam.grupos_directos.length > 0) ? `
+                  <div class="${listaClaseDir}">
+                    ${fam.grupos_directos.map(g => renderAcordeonProductoBase(g, {
                       mostrarFamiliaEnHeader: false,
-                      fotoCompartidaPadreUrl: fotoComp.url,
-                      rubroPadreLabel: b.label,
-                      enBloqueRubro: true,
-                      forzarFilaCompacta: true
+                      forzarFilaCompacta: listaClaseDir === 'tienda-prod-list'
                     })).join('')}
                   </div>
-                </div>
+                ` : ''}
               </div>
-            `);
-          } else {
-            sueltos.push(...b.items);
-          }
-        }
-        sueltos.sort((a, b) =>
-          a.categoria_familiar.localeCompare(b.categoria_familiar, 'es-AR') ||
-          a.nombre_publico.localeCompare(b.nombre_publico, 'es-AR')
-        );
-        const listaClaseSueltos = resolverClaseListaProductos(sueltos, '');
-
-        grid.innerHTML = `
-          <div style="font-size:0.78rem; color:var(--muted); font-weight:800; padding:0 2px;">
-            ${ordBusq.length} producto${ordBusq.length === 1 ? '' : 's'} coincidente${ordBusq.length === 1 ? '' : 's'} · Agregá directo a tu pedido
+            ` : ''}
           </div>
-          ${bloquesBusq.join('')}
-          ${sueltos.length > 0 ? `
-            <div class="${listaClaseSueltos}" data-testid="tienda-busqueda-grupos">
-              ${sueltos.map(g => renderAcordeonProductoBase(g, {
-                mostrarFamiliaEnHeader: true,
-                forzarFilaCompacta: listaClaseSueltos === 'tienda-prod-list'
-              })).join('')}
-            </div>
-          ` : ''}
         `;
-      } else {
-        const arbolFamilias = _construirOrganigramaTienda(grupos, modoVidriera);
-        grid.innerHTML = arbolFamilias.map(fam => {
-          const famCerrada = !STATE.familiasAbiertas.has(fam.familia_key);
-          const listaClaseDir = resolverClaseListaProductos(fam.grupos_directos || [], '');
-          return `
-            <div class="tienda-fam-acc" data-testid="tienda-fam-acc-${esc(fam.familia_key)}" data-open="${famCerrada ? 'false' : 'true'}">
-              <button type="button" class="tienda-fam-head" onclick="toggleAcordeonFamiliaTienda('${esc(fam.familia_key)}')" aria-expanded="${famCerrada ? 'false' : 'true'}">
-                <div style="display:flex; align-items:center; gap:8px; min-width:0;">
-                  <span style="font-size:0.9rem; font-weight:900; color:var(--brand-dark);">${famCerrada ? '▸' : '▾'}</span>
-                  <span style="font-weight:900; font-size:1.02rem; color:var(--text);">${esc(fam.familia_nombre)}</span>
-                  <span class="tienda-pres-chip">${fam.total_productos}</span>
-                </div>
-              </button>
-              ${!famCerrada ? `
-                <div class="tienda-fam-body">
-                  ${(fam.subramas || []).map(sr => renderRamaB2B(sr)).join('')}
-                  ${(fam.grupos_directos && fam.grupos_directos.length > 0) ? `
-                    <div class="${listaClaseDir}">
-                      ${fam.grupos_directos.map(g => renderAcordeonProductoBase(g, {
-                        mostrarFamiliaEnHeader: false,
-                        forzarFilaCompacta: listaClaseDir === 'tienda-prod-list'
-                      })).join('')}
-                    </div>
-                  ` : ''}
-                </div>
-              ` : ''}
-            </div>
-          `;
-        }).join('');
-      }
+      }).join('');
 
       inicializarObservadorVideosPortadaTienda();
 
