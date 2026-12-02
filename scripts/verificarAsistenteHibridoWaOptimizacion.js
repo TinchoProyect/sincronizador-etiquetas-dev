@@ -339,10 +339,87 @@ async function runTests() {
         // TEST C: Verdades Operativas, Matriz de Interlocutores y Limpieza Colateral
         // =========================================================================
         console.log('\n--- TEST C: VERDADES_OPERATIVAS_LAMDA, Matriz eCheq / Proveedor / Personal y Limpieza ---');
-        check('System Prompt Mayorista inyecta VERDADES_OPERATIVAS_LAMDA (depósito cerrado, 0 mostrador, 100% ensobrado)',
-            /DEPOSITO CERRADO \/ CERO MOSTRADOR \/ CERO DIRECCIONES INVENTADAS/.test(lastSysPrompt)
-            && /100% ENSOBRADO/i.test(lastSysPrompt)
+        check('System Prompt Mayorista inyecta VERDADES_OPERATIVAS_LAMDA refinadas (19 y 40, cero efectivo suelto, SECUENCIA_OPERATIVA)',
+            /DEPOSITO LOGISTICO CERRADO \(19 Y 40\)/.test(lastSysPrompt)
+            && /CERO EFECTIVO SUELTO EN MANO/i.test(lastSysPrompt)
+            && /SECUENCIA_OPERATIVA/.test(lastSysPrompt)
             && /lamda\.ser\.martin/.test(lastSysPrompt)
+        );
+
+        // Clasificador caso real Nacho (#CB-0062): "¿por dónde paso a buscar?" + "19 y 41" + "pagar en el momento" -> LOGISTICA_ENTREGAS
+        const msgNachoReal = 'Hola disculpame por dónde lo tengo que pasar a buscar te lo puedo pagar en el momento de pasar a buscarlo / Están ahí en 19 y 41 o están en otro lado';
+        const clsNacho = llmService.resolverCarrilYAgenteEspecialista({
+            carrilSolicitado: 'ENTRANTE',
+            agenteObjetivo: 'AUTO',
+            mensajesRecientes: [{ from_me: false, cuerpo: msgNachoReal }],
+            categoriaContacto: 'CLIENTE_BUNKER',
+            frenteActivo: 'AUTO',
+            bunkerClienteId: 62
+        });
+        check('Clasificador enruta caso real Nacho (19 y 41 + pasar a buscar + pagar en momento) a LOGISTICA_ENTREGAS',
+            clsNacho.carril === 'ENTRANTE' && clsNacho.agente === 'LOGISTICA_ENTREGAS',
+            `agente=${clsNacho.agente}`
+        );
+
+        // Mock retorno SECUENCIA_OPERATIVA con burbuja2_pedagogica en LOGISTICA_ENTREGAS
+        global.fetch = async (url, opts) => {
+            const parsedBody = JSON.parse(opts.body);
+            lastSysPrompt = parsedBody?.systemInstruction?.parts?.[0]?.text || '';
+            lastBodyPayload = JSON.parse(parsedBody?.contents?.[0]?.parts?.[0]?.text || '{}');
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    candidates: [{
+                        content: {
+                            parts: [{
+                                text: JSON.stringify({
+                                    situacion_dialogo: 'RETIRO_VS_ENTREGA',
+                                    titulo_intencion: 'Consulta ubicación 19 y 40 y pago en mano',
+                                    explicacion_razonamiento: 'Aplica secuencia vertical 3 globos.',
+                                    modo_accion_sugerido: 'LOGISTICA_ENTREGAS',
+                                    codigos_articulos_seleccionados: [],
+                                    codigos_articulos_pdf_sugeridos: [],
+                                    sugerir_adjuntar_pdf: false,
+                                    sugerir_adjuntar_pdf_cc: false,
+                                    habilitar_gestion_factura: false,
+                                    conceptos_excluidos: [],
+                                    burbuja1_dialogo: 'Hola Nacho! Te aclaro para que no viajes al divino botón: estamos en 19 y 40 (no 41), pero ahí es solo depósito cerrado sin mostrador al público.',
+                                    tipo_burbuja2_determinista: 'SECUENCIA_OPERATIVA',
+                                    burbuja2_pedagogica: '• *Entrega:* nuestro fuerte es enviarlo directo adonde nos digas (te paso el link). Retiro en 19 y 40 es solo excepción coordinando día y horario puntual antes.\n• *Pago:* no recibimos efectivo suelto en mano; solo Transferencia (lamda.ser.martin) o Efectivo por Ensobrado previo.',
+                                    perfil_nodo_demo_sugerido: '',
+                                    burbuja3_cierre: 'Te paso el link para enviártelo a tu dirección o coordinamos horario en 19 y 40? Y preferís transferencia o sobre?'
+                                })
+                            }]
+                        }
+                    }],
+                    usageMetadata: { promptTokenCount: 350, candidatesTokenCount: 110, totalTokenCount: 460 }
+                })
+            };
+        };
+
+        const resSecuenciaOp = await llmService.razonarAsistenciaHibridaClienteWa({
+            clienteNombre: 'Nacho',
+            contactoNombre: 'Nacho',
+            mensajesRecientes: [{ id: 88, from_me: false, cuerpo: msgNachoReal, fecha_mensaje: '2026-12-01' }],
+            bunkerClienteId: 62,
+            tieneCuentaCorrienteHabilitada: false,
+            forzarRecalculo: true
+        });
+        check('LOGISTICA_ENTREGAS recibe datos_bancarios_lamda y devuelve SECUENCIA_OPERATIVA + burbuja2_pedagogica',
+            lastBodyPayload.datos_bancarios_lamda?.alias === 'lamda.ser.martin'
+            && resSecuenciaOp.tipo_burbuja2_determinista === 'SECUENCIA_OPERATIVA'
+            && /Entrega:/i.test(resSecuenciaOp.burbuja2_pedagogica)
+            && /Pago:/i.test(resSecuenciaOp.burbuja2_pedagogica)
+        );
+
+        check('Audio y Visión usan preferirModeloRapido: true y Frontend protege SECUENCIA_OPERATIVA + botón 🪜 Explicar operatoria',
+            (llmSrc.match(/preferirModeloRapido:\s*true/g) || []).length >= 3
+            && /SECUENCIA_OPERATIVA/.test(mesaSrc)
+            && /burbuja2_pedagogica/.test(mesaSrc)
+            && /esSecuenciaOperativaSync/.test(hubSrc)
+            && /btn-wa-quick-explicar-op/.test(hubSrc)
+            && /explicarOperatoria3GlobosAsistenteWa/.test(hubSrc)
         );
 
         await llmService.razonarAsistenciaHibridaClienteWa({

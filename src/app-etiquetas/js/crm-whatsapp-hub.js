@@ -2457,10 +2457,11 @@
 
         const tipoAccesoCol3 = resolverTipoAccesoPortalHubWa(st);
         const esEmpCol3 = tipoAccesoCol3 === 'ENCARGADO_ARMADOR_PEDIDO' || tipoAccesoCol3 === 'ENCARGADO_ARMADOR_PENDIENTE';
+        const esSecuenciaOpActiva = String(st.razonamientoIa?.tipo_burbuja2_determinista || st.tipoBurbuja2Activa || '').toUpperCase() === 'SECUENCIA_OPERATIVA';
         if (lblB2) {
             lblB2.textContent = esNodos
                 ? '2️⃣ Tienda Ejemplo Nodo (opcional)'
-                : (esExterno ? '2️⃣ Nota / Adjunto opcional' : (esEmpCol3 ? '2️⃣ Precios / Link Armador' : '2️⃣ Precios / Link Portal'));
+                : (esExterno ? '2️⃣ Nota / Adjunto opcional' : (esSecuenciaOpActiva ? '2️⃣ Reglas operativas (Secuencia vertical)' : (esEmpCol3 ? '2️⃣ Precios / Link Armador' : '2️⃣ Precios / Link Portal')));
         }
         if (lblB3) {
             lblB3.textContent = (esNodos || esExterno) ? '3️⃣ Cierre opcional' : '3️⃣ Cierre / Saldo';
@@ -10254,7 +10255,7 @@
                     <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px; flex-wrap: wrap;">
                         <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 0.71rem; font-weight: 800; color: #0369a1; cursor: pointer;">
                             <input type="checkbox" id="wa-asist-com-chk-burbuja2" ${mostrarB2Inicial ? 'checked' : ''} onchange="window.toggleSegundaBurbujaAsistenteWa(this.checked)">
-                            <span id="lbl-wa-asist-b2-titulo">${esModoNodosCol3 ? '2️⃣ Tienda Ejemplo Nodo (opcional)' : (esExternoCol3 ? '2️⃣ Nota / Adjunto opcional' : (esEmpCol3 ? '2️⃣ Precios / Link Armador' : '2️⃣ Precios / Link Portal'))}</span>
+                            <span id="lbl-wa-asist-b2-titulo">${esModoNodosCol3 ? '2️⃣ Tienda Ejemplo Nodo (opcional)' : (esExternoCol3 ? '2️⃣ Nota / Adjunto opcional' : (String(st.razonamientoIa?.tipo_burbuja2_determinista || st.tipoBurbuja2Activa || '').toUpperCase() === 'SECUENCIA_OPERATIVA' ? '2️⃣ Reglas operativas (Secuencia vertical)' : (esEmpCol3 ? '2️⃣ Precios / Link Armador' : '2️⃣ Precios / Link Portal')))}</span>
                         </label>
                         <div style="display:inline-flex; align-items:center; gap:4px;">
                             <span id="badge-wa-envio-b2" style="display:none; font-size:0.62rem; font-weight:800; padding:1px 6px; border-radius:999px;"></span>
@@ -10322,6 +10323,9 @@
                         </button>
                         <button type="button" id="btn-wa-quick-banco" onclick="window.insertarDatosBancariosAsistenteWa()" style="background:#f8fafc; color:#0f172a; border:1px solid #cbd5e1; padding: 3.5px 7px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; cursor: pointer; white-space: nowrap;" title="Insertar CBU / Alias Galicia, Depósito cajero 24hs y regla eCheq en Burbuja 2">
                             🏦 +Datos Bancarios
+                        </button>
+                        <button type="button" id="btn-wa-quick-explicar-op" onclick="window.explicarOperatoria3GlobosAsistenteWa()" style="background:#faf5ff; color:#6d28d9; border:1px solid #c4b5fd; padding: 3.5px 7px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; cursor: pointer; white-space: nowrap;" title="Generar secuencia vertical en 3 globos cortos explicando depósito 19 y 40, entrega vs retiro y pago sin efectivo en mano">
+                            🪜 Explicar operatoria
                         </button>
                     </div>
                     <div style="display: flex; align-items: center; gap: 5px;">
@@ -11665,6 +11669,16 @@
             return;
         }
 
+        const esSecuenciaOperativaSync = String(st?.razonamientoIa?.tipo_burbuja2_determinista || st?.tipoBurbuja2Activa || '').toUpperCase() === 'SECUENCIA_OPERATIVA'
+            || (b2Activa && /•\s*\*?(?:Entrega|Pago)\b/i.test(String(area2?.value || '')));
+        if (esSecuenciaOperativaSync) {
+            if (area2 && String(area2.value || '').trim()) {
+                area2.rows = Math.min(10, Math.max(3, String(area2.value).split('\n').length + 1));
+            }
+            window.actualizarIndicadorLongitudAsistenteComercialWa();
+            return;
+        }
+
         if (b2Activa && area2 && !String(area2.value || '').trim()) {
             const bloquePortal = obtenerBloquePortalDeterministaWa(st);
             area2.value = bloquePortal;
@@ -12330,7 +12344,7 @@
                 return;
             }
             area2.value = actual ? `${actual}\n\n${txtNuevo}` : txtNuevo;
-            area2.rows = Math.min(8, Math.max(2, area2.value.split('\n').length + 1));
+            area2.rows = Math.min(10, Math.max(2, area2.value.split('\n').length + 1));
         }
         resetearProgresoEnvioAsistenteWa(st, ['b2']);
         if (typeof window.actualizarIndicadorLongitudAsistenteComercialWa === 'function') {
@@ -12471,6 +12485,104 @@
         }
     };
 
+    window.explicarOperatoria3GlobosAsistenteWa = async function () {
+        const st = estadoAsistenteComercialWa;
+        if (!st || typeof window.generarConIaGenerativaMesaAgentesWa !== 'function') return;
+        if (st._adaptandoEnCurso) return;
+
+        const btn = document.getElementById('btn-wa-quick-explicar-op');
+        const statusEl = document.getElementById('wa-asist-com-status');
+        if (st._adaptarAbortCtrl) {
+            try { st._adaptarAbortCtrl.abort(); } catch (_) {}
+        }
+        const ctrl = new AbortController();
+        st._adaptarAbortCtrl = ctrl;
+        st._adaptandoEnCurso = true;
+
+        let segs = 0;
+        let timerUi = null;
+        const origTxt = btn ? btn.textContent : '🪜 Explicar operatoria';
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = '⏳ Armado... 0s';
+            timerUi = setInterval(() => {
+                segs += 1;
+                if (btn) btn.textContent = `⏳ Armado... ${segs}s`;
+            }, 1000);
+        }
+
+        const instruccionOperatoria = 'Explicá nuestra operatoria usando obligatoriamente tipo_burbuja2_determinista="SECUENCIA_OPERATIVA" en 3 globos cortos verticales (tono cálido, respetuoso y cero sermoneo): Globo 1 aclará que en 19 y 40 funciona únicamente depósito logístico cerrado (no local al público ni mostrador fijo, para evitar viaje en vano); Globo 2 (burbuja2_pedagogica) en 2 viñetas cortas de *Entrega* (fuerte: envío directo adonde indique por link; retiro puntual en 19 y 40 solo con día y horario acordado sobre orden cerrada) y *Pago* (cero efectivo suelto en mano; Transferencia a lamda.ser.martin o Efectivo con Ensobrado previo por link); Globo 3 pregunta cerrada corta para destrabar entrega/retiro y pago ya mismo.';
+
+        try {
+            const resIa = await window.generarConIaGenerativaMesaAgentesWa(
+                st,
+                st.resultadoMesa || window.ejecutarMesaAgentesComercialesWa(st),
+                instruccionOperatoria,
+                {
+                    carril: 'ENTRANTE',
+                    agenteObjetivo: 'LOGISTICA_ENTREGAS',
+                    modoAdaptarRapido: true,
+                    tieneCuentaCorrienteHabilitada: Boolean(st.rayosX?.cuenta_corriente?.tiene_cuenta),
+                    forzarRecalculo: true,
+                    signal: ctrl.signal
+                }
+            );
+            if (resIa && (resIa.burbuja1 || resIa.burbuja2)) {
+                const area1 = document.getElementById('wa-asist-com-textarea');
+                const area2 = document.getElementById('wa-asist-com-burbuja2');
+                const chkB2 = document.getElementById('wa-asist-com-chk-burbuja2');
+                const wrapB2 = document.getElementById('wa-asist-com-burbuja2-wrap');
+                const area3 = document.getElementById('wa-asist-com-burbuja3');
+                const chkB3 = document.getElementById('wa-asist-com-chk-burbuja3');
+                const wrapB3 = document.getElementById('wa-asist-com-burbuja3-wrap');
+                const lblB2 = document.getElementById('lbl-wa-asist-b2-titulo');
+
+                if (area1 && resIa.burbuja1) {
+                    area1.value = resIa.burbuja1;
+                    st._borradorOriginalB1 = resIa.burbuja1;
+                }
+                if (area2) area2.value = resIa.burbuja2 || '';
+                if (chkB2) chkB2.checked = Boolean(resIa.burbuja2);
+                if (wrapB2) wrapB2.style.display = resIa.burbuja2 ? 'block' : 'none';
+                if (lblB2) lblB2.textContent = '2️⃣ Reglas operativas (Secuencia vertical)';
+
+                if (area3) area3.value = resIa.burbuja3 || '';
+                if (chkB3) chkB3.checked = Boolean(resIa.burbuja3);
+                if (wrapB3) wrapB3.style.display = resIa.burbuja3 ? 'block' : 'none';
+
+                st._ultimoPuenteAutoInsertado = '';
+                resetearProgresoEnvioAsistenteWa(st);
+                sincronizarCoherenciaEntreBurbujasWa();
+                actualizarEstilosPasosAsistenteComercialWa();
+                window.actualizarIndicadorLongitudAsistenteComercialWa();
+
+                if (statusEl) {
+                    statusEl.style.display = 'block';
+                    statusEl.style.background = '#faf5ff';
+                    statusEl.style.borderColor = '#c4b5fd';
+                    statusEl.style.color = '#5b21b6';
+                    statusEl.innerHTML = `🪜 <strong>Secuencia vertical de 3 globos lista (${segs}s).</strong> Podés sumar 📍 Link Punto de Entrega o 💵 Link Ensobrado debajo sin romper las viñetas.`;
+                }
+            }
+        } catch (err) {
+            if (!err?.canceladoPorUsuario && statusEl) {
+                statusEl.style.display = 'block';
+                statusEl.style.background = '#fef2f2';
+                statusEl.style.borderColor = '#fecaca';
+                statusEl.style.color = '#991b1b';
+                statusEl.textContent = `❌ No se pudo armar la secuencia operativa: ${err.message}`;
+            }
+        } finally {
+            if (timerUi) clearInterval(timerUi);
+            st._adaptandoEnCurso = false;
+            if (st._adaptarAbortCtrl === ctrl) st._adaptarAbortCtrl = null;
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = origTxt;
+            }
+        }
+    };
+
     window.pedirRedaccionIaEnVivoAsistenteWa = async function () {
         const st = estadoAsistenteComercialWa;
         if (!st || typeof window.generarConIaGenerativaMesaAgentesWa !== 'function') return;
@@ -12544,6 +12656,7 @@
                     st.resultadoMesa.proactivo.diagnosticoEjecutivoAgente = st.razonamientoIa.explicacion_razonamiento;
                 }
                 renderizarBoxMesaAgentesSegunModoWa(st, st.resultadoMesa);
+                actualizarVisibilidadModoNodosCol3Wa(st);
 
                 actualizarEstilosPasosAsistenteComercialWa();
                 renderizarGridProductosAsistenteComercialWa();

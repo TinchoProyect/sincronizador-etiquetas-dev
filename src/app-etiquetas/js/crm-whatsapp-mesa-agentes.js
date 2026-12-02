@@ -531,6 +531,8 @@
                     raz.burbuja2_demo_nodo_texto
                     || construirBloqueDemoNodoDeterministaWa(raz.perfil_nodo_demo_sugerido || st?.contextoNodos?.perfilInferido || 'VECINOS', '', st?.nodosReferencia)
                 );
+            } else if (raz.tipo_burbuja2_determinista === 'SECUENCIA_OPERATIVA') {
+                burbuja2 = limpiarSignosAperturaWa(raz.burbuja2_pedagogica || '');
             } else if (raz.tipo_burbuja2_determinista === 'PRECIOS_SELECCIONADOS') {
                 const codsSet = new Set((raz.codigos_articulos_seleccionados || []).map(c => String(c || '').toUpperCase()));
                 const artsSel = (st?.catalogoArticulos || []).filter(a =>
@@ -586,6 +588,7 @@
             burbuja1,
             burbuja2,
             burbuja3,
+            tipoBurbuja2: raz?.tipo_burbuja2_determinista || 'VACIA',
             mensajePrincipal: burbuja1,
             modoResuelto,
             carrilUtilizado,
@@ -756,11 +759,14 @@
             }
 
             let b2 = '';
+            st.tipoBurbuja2Activa = raz.tipo_burbuja2_determinista || 'VACIA';
             if (raz.tipo_burbuja2_determinista === 'LINK_DEMO_NODO') {
                 b2 = limpiarSignosAperturaWa(
                     raz.burbuja2_demo_nodo_texto
                     || construirBloqueDemoNodoDeterministaWa(raz.perfil_nodo_demo_sugerido || st?.contextoNodos?.perfilInferido || 'VECINOS', '', st?.nodosReferencia)
                 );
+            } else if (raz.tipo_burbuja2_determinista === 'SECUENCIA_OPERATIVA') {
+                b2 = limpiarSignosAperturaWa(raz.burbuja2_pedagogica || '');
             } else if (raz.tipo_burbuja2_determinista === 'PRECIOS_SELECCIONADOS') {
                 const codsSet = new Set((raz.codigos_articulos_seleccionados || []).map(c => String(c || '').toUpperCase()));
                 const artsSel = (st.catalogoArticulos || []).filter(a =>
@@ -788,6 +794,7 @@
                 burbuja1: limpiarSignosAperturaWa(raz.burbuja1_dialogo || ''),
                 burbuja2: b2,
                 burbuja3: limpiarSignosAperturaWa(raz.burbuja3_cierre || ''),
+                tipoBurbuja2: raz.tipo_burbuja2_determinista || 'VACIA',
                 sugerirAdjuntarPdf: Boolean(raz.sugerir_adjuntar_pdf),
                 sugerirAdjuntarPdfCc: Boolean(raz.sugerir_adjuntar_pdf_cc),
                 habilitarGestionFactura: Boolean(raz.habilitar_gestion_factura),

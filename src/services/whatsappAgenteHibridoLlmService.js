@@ -70,11 +70,19 @@ const DATOS_BANCARIOS_LAMDA = {
 };
 
 const VERDADES_OPERATIVAS_LAMDA = [
-    'VERDADES OPERATIVAS DURAS DE LAMDA (CUMPLIMIENTO OBLIGATORIO):',
-    '1) DEPOSITO CERRADO / CERO MOSTRADOR / CERO DIRECCIONES INVENTADAS: LAMDA opera desde un deposito cerrado con horarios rotativos/variables y SIN atencion abierta al publico ni mostrador para ir a ver o ir a comprar. ESTA TERMINANTEMENTE PROHIBIDO inventar, adivinar o dar direcciones fisicas/domicilios en mensajes.',
-    '2) MODALIDAD DE ENTREGA / RETIRO (ORDEN PRIMERO): Siempre primero se confirma y prepara la orden. La via principal es entrega coordinada en el punto de entrega que el cliente carga mediante link. El retiro por deposito NO es atencion abierta: solo existe si se acuerda puntualmente una ventana de retiro sobre un pedido ya cerrado y preparado.',
-    '3) POLITICA ESTRICTA DE EFECTIVO = 100% ENSOBRADO (CERO EFECTIVO SUELTO): LAMDA NO recibe efectivo suelto en mano en ninguna instancia (ni en reparto ni si retira coordinado por deposito). Si elige abonar en efectivo, SIEMPRE debe gestionar previamente su Ensobrado (desde el Portal B2B o por link directo) preparando el sobre cerrado segun las pautas del instructivo. La entrega o retiro es intercambio directo de pedido contra sobre cerrado listo (sin conteo de billetes en puerta), enviandose el recibo tras validacion. Respetar el instructivo es condicion para sostener habilitado el ensobrado en la cuenta.',
-    '4) MEDIOS DE PAGO BANCARIOS: Transferencia bancaria (Banco Galicia · Alias lamda.ser.martin · CBU 0070373230004007844141), Deposito por cajero 24 hs (Cuenta 4007844-1 373-4) y eCheq (UNICAMENTE disponible si datos_bancarios_lamda.echeq_habilitado === true; si es false, NO ofrecer eCheq).'
+    'VERDADES OPERATIVAS DURAS DE LAMDA (CUMPLIMIENTO OBLIGATORIO — TONO CALIDO, FIRME Y CERO SERMONEO):',
+    '1) DEPOSITO LOGISTICO CERRADO (19 Y 40) — 2 CARRILES DE UBICACION:',
+    '   * Consulta fria/general ("donde estan para pasar a ver o comprar?", "tienen local?"): PROHIBIDO dar direccion comercial o invitar a ir a ver/comprar (no hay local al publico ni mostrador ni ventana horaria fija).',
+    '   * Si consulta por retiro de su pedido o menciona la esquina ("por donde paso a buscarlo?", "estan en 19 y 41?"): aclarar con calidez que en 19 y 40 (no 41) funciona unicamente nuestro deposito logistico cerrado (no es local al publico ni tiene mostrador con horario fijo de atencion, para evitarle un viaje en vano).',
+    '2) ENTREGA VS. RETIRO (ORDEN PRIMERO): Siempre primero se confirma y prepara la orden. La via principal y fuerte de LAMDA es la entrega directa en el punto que indique el cliente (le mandamos link de Punto de Entrega). Retirar por puerta de deposito en 19 y 40 es solo excepcion sobre orden ya cerrada y preparada, coordinando previamente dia y horario puntual.',
+    '3) POLITICA ESTRICTA DE PAGO = CERO EFECTIVO SUELTO EN MANO (CONCISO EN VINETAS):',
+    '   * Regla definitiva e innegociable: NO recibimos efectivo suelto en mano bajo ninguna modalidad (ni en reparto ni si retira en puerta).',
+    '   * En explicaciones/vinetas cortas prioriza redaccion concisa: Transferencia (Alias lamda.ser.martin) o Efectivo mediante Ensobrado anunciado previamente por link (intercambio directo de pedido contra sobre cerrado listo sin conteo en puerta; recibo tras validacion; respetar el instructivo sostiene habilitado el beneficio).',
+    '   * Menciona Deposito por cajero 24 hs (Banco Galicia CTA 4007844-1 373-4) o eCheq (UNICAMENTE si datos_bancarios_lamda.echeq_habilitado === true; si es false PROHIBIDO ofrecer eCheq) solo cuando aplique al perfil del cliente o lo consulte, sin recargar mensajes escaneables.',
+    '4) SECUENCIA VERTICAL PEDAGOGICA (tipo_burbuja2_determinista = "SECUENCIA_OPERATIVA"): Ante dudas de retiro ("por donde paso", "19 y...", "horario", "te pago en el momento/al retirar") o pedido del operador, dividi la explicacion en 3 globos cortos seguidos y verticales (NUNCA un bloque largo en Burbuja 1):',
+    '   * burbuja1_dialogo (2-3 lineas): calidez + aclaracion de que en 19 y 40 funciona solo deposito logistico cerrado (no local al publico ni mostrador fijo) para que no viaje en vano.',
+    '   * burbuja2_pedagogica (2 vinetas cortas y escaneables): "• *Entrega:*" entrega directa donde indique (por link) vs. retiro en 19 y 40 solo coordinando dia/horario antes; "• *Pago:*" cero efectivo suelto en mano bajo ninguna modalidad, unicamente Transferencia (lamda.ser.martin) o Efectivo con Ensobrado anunciado previamente por link. Sin precios ni URLs inventadas.',
+    '   * burbuja3_cierre (1-2 lineas): pregunta cortita de opciones cerradas para destrabar ya mismo (ej: si prefiere link para envio a su direccion o coordinar horario puntual en 19 y 40, y si prefiere transferencia o sobre).'
 ].join('\n');
 
 function obtenerContextoHorarioArgentina() {
@@ -416,7 +424,7 @@ async function transcribirAudioOggConGemini(audioBuffer, mimeType = 'audio/ogg',
     ].join(' ');
 
     const audioStartedAt = Date.now();
-    const audioDeadlineMs = 24000;
+    const audioDeadlineMs = 26000;
     let ultimoErr = null;
     for (const mimeIntento of candidatosMime) {
         const restanteAudioMs = audioDeadlineMs - (Date.now() - audioStartedAt);
@@ -429,7 +437,10 @@ async function transcribirAudioOggConGemini(audioBuffer, mimeType = 'audio/ogg',
                     { text: 'Transcribí exactamente este mensaje de voz en español argentino.' }
                 ],
                 temperature: 0.05,
-                timeoutMs: Math.min(22000, restanteAudioMs),
+                timeoutMs: Math.min(25000, restanteAudioMs),
+                primaryTimeoutMs: 18000,
+                fallbackTimeoutMs: 10000,
+                preferirModeloRapido: true,
                 moduloLedger: 'AUDIOS',
                 detalleLedger: detalleOrigen
             });
@@ -513,7 +524,10 @@ async function leerComprobanteImagenConGemini({ imageBuffer, mimeType = 'image/j
         ],
         responseSchema,
         temperature: 0.05,
-        timeoutMs: 24000,
+        timeoutMs: 25000,
+        primaryTimeoutMs: 16000,
+        fallbackTimeoutMs: 10000,
+        preferirModeloRapido: true,
         moduloLedger: 'COMERCIAL_CRM',
         detalleLedger: 'Visión Comprobante / Imagen'
     });
@@ -625,13 +639,18 @@ function resolverCarrilYAgenteEspecialista({
         if (/\b(reclamo|error\s+en|mal\s+estado|fe[oa]s?|vencid|hongos?|bichos?|devoluc|nota\s+de\s+credito|diferencia\s+en|falt[oó]|faltaron|me\s+cobraron\s+de\s+m[aá]s|vino\s+roto|vino\s+mal)\b/i.test(txtEntranteNorm)) {
             return { carril: 'ENTRANTE', agente: 'RECLAMO_DEVOLUCION' };
         }
-        // 2. Cobranza / transferencia / comprobante / CBU / saldo
+        // 2. Consulta logística de retiro / ubicación / horario / pago al retirar (priorizada si consulta dónde pasar o si paga al retirar)
+        const pideRetiroOUbicacion = /\b(por\s+d[oó]nde\s+(?:paso|retiro|lo\s+(?:voy\s+a\s+)?buscar?|busco)|pasar\s+a\s+buscar(?:lo|la|los|las)?|retirar(?:lo|la|los|las)?|19\s*y\s*\d+|en\s+qu[eé]\s+horario|horarios?\s+de\s+atenci[oó]n|local\s+al\s+p[uú]blico|mostrador|pagar\s+(?:en\s+el\s+momento|al\s+retirar|cuando\s+pas[eo]|ah[ií]))\b/i.test(txtEntranteNorm);
+        if (pideRetiroOUbicacion && !comprobanteLeido?.es_comprobante_pago) {
+            return { carril: 'ENTRANTE', agente: 'LOGISTICA_ENTREGAS' };
+        }
+        // 3. Cobranza / transferencia / comprobante / CBU / saldo
         if (comprobanteLeido?.es_comprobante_pago ||
             /\b(transfer|comprobante|cbu|alias|pagu[eé]|te\s+pas[eé]\s+el\s+pago|saldo|cuenta\s+corriente|cuanto\s+debo|cuanto\s+te\s+debo|efectivo|ensobrado|recibo|resumen\s+de\s+cuenta)\b/i.test(txtEntranteNorm) ||
             (estadoCuentaDeterminista?.tiene_saldo_a_favor && (estadoCuentaDeterminista?.pedidos_activos_en_curso || []).length > 0)) {
             return { carril: 'ENTRANTE', agente: 'COBRANZA_COMPROBANTES' };
         }
-        // 3. Logística / entrega / camión / chofer / cuándo llega
+        // 4. Logística / entrega / camión / chofer / cuándo llega
         if (/\b(cuando\s+llega|a\s+que\s+hora\s+pasa|camion|chofer|reparto|hoja\s+de\s+ruta|salio\s+el\s+pedido|envio|entrega|llegan\s+hoy|pasan\s+hoy|estado\s+del\s+pedido|mi\s+pedido)\b/i.test(txtEntranteNorm)) {
             return { carril: 'ENTRANTE', agente: 'LOGISTICA_ENTREGAS' };
         }
@@ -831,12 +850,14 @@ function construirPromptEspecialistaWa({
         LOGISTICA_ENTREGAS: [
             'ESPECIALISTA ACTIVO: 📥 ENTRANTE · LOGISTICA_ENTREGAS.',
             '- Respondé con certeza usando ÚNICAMENTE "contexto_logistico_determinista" (presupuesto #, estado_normalizado: EN_PREPARACION / EN_CAMINO / ENTREGADO / SIN_PEDIDO_ACTIVO, ruta, chofer, fecha_salida, fecha_entrega_real y receptor).',
-            '- Recordá las VERDADES_OPERATIVAS_LAMDA: depósito cerrado con horarios rotativos (PROHIBIDO dar dirección/domicilio físico o hablar de mostrador). Entrega coordinada en su punto (si debe cargarlo, mencioná que le pasamos link de Punto de Entrega) o ventana puntual acordada solo sobre pedido cerrado. Si paga en efectivo: 100% Ensobrado previo sin efectivo suelto en mano.',
-            '- Si el estado es EN_CAMINO, informá que ya está en ruta (mencionando chofer/fecha solo si están cargados).',
+            '- Aplicá VERDADES_OPERATIVAS_LAMDA: si pregunta dónde pasar a buscarlo, horario de atención, si están en 19 y 41 (o similar) o si puede pagar en efectivo al retirar/en el momento, ACTIVÁ tipo_burbuja2_determinista="SECUENCIA_OPERATIVA" para explicar en 3 globos cortos seguidos:',
+            '  * burbuja1_dialogo (2-3 líneas): aclaración amable de que en 19 y 40 (no 41) funciona solo depósito logístico cerrado (no es local al público ni mostrador con horario fijo), para que no viaje en vano.',
+            '  * burbuja2_pedagogica (2 viñetas escaneables): • *Entrega:* entrega directa en el punto que nos indiques (por link) o retiro en 19 y 40 solo por excepción coordinando día y horario puntual sobre orden cerrada. • *Pago:* NO recibimos efectivo suelto en mano bajo ninguna modalidad; únicamente Transferencia (Alias lamda.ser.martin) o Efectivo mediante Ensobrado anunciado previamente por link (mencioná depósito cajero 4007844-1 373-4 o eCheq SOLO si aplica/consulta y datos_bancarios_lamda.echeq_habilitado === true).',
+            '  * burbuja3_cierre (1-2 líneas): pregunta cerrada corta ("Te paso el link para enviártelo a tu dirección o coordinamos un horario puntual en 19 y 40? Y preferís transferencia o sobre?").',
+            '- Si pregunta solo por estado de envío (y NO hay confusión de mostrador/retiro): si es EN_CAMINO, informá que ya está en ruta (chofer/fecha solo si están cargados); si es ENTREGADO, confirmá fecha/receptor reales.',
             (esEmpleadoPortal || esProspectoSinFicha)
-                ? '- Si es EN_PREPARACION, informá que el pedido # está en armado/asignación y apenas salga le avisamos. Dejá tipo_burbuja2_determinista="VACIA".'
-                : '- Si es EN_PREPARACION, informá que el pedido # está en armado/asignación y apenas salga le avisamos (ofreciendo "LINK_SEGUIMIENTO_ORDEN" si tiene Portal).',
-            '- Si es ENTREGADO, confirmá fecha y receptor reales si figuran. JAMÁS inventes horarios de llegada ni nombres de chofer que no estén en los datos.'
+                ? '- Si es EN_PREPARACION sin confusión de retiro/pago, informá que el pedido # está en armado y apenas salga le avisamos, dejando tipo_burbuja2_determinista="VACIA".'
+                : '- Si es EN_PREPARACION sin confusión de retiro/pago, informá que el pedido # está en armado y apenas salga le avisamos (ofreciendo "LINK_SEGUIMIENTO_ORDEN" si tiene Portal).'
         ],
         RECLAMO_DEVOLUCION: [
             'ESPECIALISTA ACTIVO: 📥 ENTRANTE · RECLAMO_DEVOLUCION.',
@@ -1118,7 +1139,7 @@ async function razonarAsistenciaHibridaClienteWa({
 
     const incluirCuentaCorrientePayload = !esAgenteNodos && !esAgenteExternoLibre && (agenteFinal === 'COBRANZA_COMPROBANTES' || agenteFinal === 'CUENTA_CORRIENTE');
     const incluirLogisticaPayload = !esAgenteNodos && !esAgenteExternoLibre && (agenteFinal === 'LOGISTICA_ENTREGAS' || agenteFinal === 'POST_ENTREGA' || agenteFinal === 'RECLAMO_DEVOLUCION');
-    const incluirDatosBancariosPayload = !esAgenteNodos && !esAgenteExternoLibre && (agenteFinal === 'VENTAS_COTIZADOR' || agenteFinal === 'COBRANZA_COMPROBANTES' || agenteFinal === 'CUENTA_CORRIENTE');
+    const incluirDatosBancariosPayload = !esAgenteNodos && !esAgenteExternoLibre && (agenteFinal === 'VENTAS_COTIZADOR' || agenteFinal === 'COBRANZA_COMPROBANTES' || agenteFinal === 'CUENTA_CORRIENTE' || agenteFinal === 'LOGISTICA_ENTREGAS');
 
     const ctxHorario = obtenerContextoHorarioArgentina();
     const payloadContexto = esAgenteNodos
@@ -1245,7 +1266,11 @@ async function razonarAsistenciaHibridaClienteWa({
             },
             tipo_burbuja2_determinista: {
                 type: 'STRING',
-                description: 'PRECIOS_SELECCIONADOS, LINK_PORTAL, LINK_SEGUIMIENTO_ORDEN, LINK_DEMO_NODO o VACIA'
+                description: 'PRECIOS_SELECCIONADOS, LINK_PORTAL, LINK_SEGUIMIENTO_ORDEN, LINK_DEMO_NODO, SECUENCIA_OPERATIVA o VACIA'
+            },
+            burbuja2_pedagogica: {
+                type: 'STRING',
+                description: 'SOLO cuando tipo_burbuja2_determinista es SECUENCIA_OPERATIVA: 2 viñetas escaneables de Entrega y Pago (cero efectivo suelto en mano, Transferencia a lamda.ser.martin o Ensobrado previo por link), sin URLs inventadas. Vacío en el resto.'
             },
             perfil_nodo_demo_sugerido: {
                 type: 'STRING',
@@ -1253,7 +1278,7 @@ async function razonarAsistenciaHibridaClienteWa({
             },
             burbuja3_cierre: {
                 type: 'STRING',
-                description: 'Cierre breve estilo Martín (vacío si es SALUDO_PUNTUAL, NODOS_SEGUIMIENTO o mensaje único corto)'
+                description: 'Cierre breve estilo Martín o pregunta de opciones cerradas (vacío si es SALUDO_PUNTUAL, NODOS_SEGUIMIENTO o mensaje único corto)'
             }
         },
         required: [
@@ -1269,6 +1294,7 @@ async function razonarAsistenciaHibridaClienteWa({
             'conceptos_excluidos',
             'burbuja1_dialogo',
             'tipo_burbuja2_determinista',
+            'burbuja2_pedagogica',
             'perfil_nodo_demo_sugerido',
             'burbuja3_cierre'
         ]
@@ -1310,6 +1336,7 @@ async function razonarAsistenciaHibridaClienteWa({
         : [];
     let perfilNodoDemoFinal = '';
     let burbuja2DemoNodoTexto = '';
+    let burbuja2PedagogicaFinal = '';
 
     if (esAgenteNodos) {
         // Aislamiento duro de Nodos: cero mezcla de precios mayoristas, PDFs de lista/CC ni Portal B2B
@@ -1391,6 +1418,14 @@ async function razonarAsistenciaHibridaClienteWa({
         } else if (tipoPortalNorm === 'ENCARGADO_ARMADOR_PEDIDO' && tipoB2Final === 'LINK_SEGUIMIENTO_ORDEN') {
             tipoB2Final = 'VACIA';
         }
+        if (tipoB2Final === 'SECUENCIA_OPERATIVA') {
+            burbuja2PedagogicaFinal = aplicarClavijasTextoDeterministaWa(parsed.burbuja2_pedagogica || '')
+                .replace(/https?:\/\/\S+/gi, '[link a enviar]')
+                .trim();
+            if (!burbuja2PedagogicaFinal) {
+                tipoB2Final = 'VACIA';
+            }
+        }
     }
 
     const frenteUtilizadoFinal = esAgenteNodos
@@ -1421,6 +1456,7 @@ async function razonarAsistenciaHibridaClienteWa({
             : [],
         burbuja1_dialogo: b1Final,
         tipo_burbuja2_determinista: tipoB2Final,
+        burbuja2_pedagogica: burbuja2PedagogicaFinal,
         perfil_nodo_demo_sugerido: perfilNodoDemoFinal,
         burbuja2_demo_nodo_texto: burbuja2DemoNodoTexto,
         burbuja3_cierre: b3Final,
