@@ -273,6 +273,8 @@
                     </div>
                     <div id="aviso_referente_info" style="display: none; margin-top: 10px; padding: 10px 14px; background: #ede9fe; border-left: 4px solid #7c3aed; border-radius: 4px; font-size: 0.88em; color: #4c1d95;">
                     </div>
+                    <div id="panel_hermanos_existentes" style="display: none; margin-top: 10px; padding: 10px 14px; background: #ffffff; border: 1px solid #ddd6fe; border-radius: 6px; font-size: 0.86em;">
+                    </div>
                 </div>
 
                 <!-- Buscador de Enriquecimiento (Fase 3) -->
@@ -330,6 +332,7 @@
                         <div style="background: white; border: 1px solid #bfdbfe; padding: 15px; border-radius: 6px;">
                             <input type="text" id="live_preview" disabled style="width: 100%; font-family: monospace; font-weight: bold; font-size: 1.5em; color: #1e3a8a; background: transparent; border: none; padding: 0;" placeholder="[Principal] + [Atributos...]">
                         </div>
+                        <div id="alerta_duplicado_vivo" style="display: none; margin-top: 10px;"></div>
                         <p style="margin: 10px 0 0 0; font-size: 0.85em; color: #64748b;">👇 Comience completando el "Artículo Principal" para iniciar la construcción de la cadena.</p>
                     </div>
 
@@ -338,6 +341,7 @@
                             <label>ID Pivote (Número)</label>
                             <input type="text" id="bunker_id_pivote" value="Generado Automáticamente" disabled style="background-color: #e2e8f0; font-weight: bold;">
                             <small id="bunker_id_pivote_desc" style="display: block; margin-top: 4px; font-weight: bold; color: #1e3a8a; font-size: 0.85em;"></small>
+                            <div id="panel_sku_canonico_sugerido" style="display: none; margin-top: 6px;"></div>
                         </div>
                         <div class="form-group">
                             <label>Código de Barras</label>
@@ -615,6 +619,7 @@
                                     <select id="receta_packaging_select" style="width: 100%; padding: 6px; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 0.9em; background: #fff;">
                                         <option value="">(Sin packaging / A granel)</option>
                                     </select>
+                                    <div id="aviso_sugerencia_envase" style="display: none; margin-top: 6px;"></div>
                                 </div>
                                 <div style="display: flex; gap: 10px; align-items: center; margin-top: 6px;">
                                     <div style="flex: 1;">
@@ -705,6 +710,6 @@
     <!-- Scripts -->
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
     <script src="/shared/busqueda-articulo-helper.js?v=20261129_radar_busqueda_quirurgica"></script>
-    <script src="../js/bunker.js?v=20261128_motor_lexico_ldn_canonica"></script>
+    <script src="../js/bunker.js?v=20261202_bunker_antidup_baja"></script>
 </body>
 </html>

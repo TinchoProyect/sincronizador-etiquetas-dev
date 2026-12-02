@@ -2695,8 +2695,7 @@ async function resolverAnatomiaNativaArticuloNodo(runner, art = {}) {
     if (
         !art.forzar_nueva_fraccion &&
         skuCandidato &&
-        !skuCandidato.toUpperCase().startsWith('NB-') &&
-        !skuCandidato.toUpperCase().startsWith('EMB-')
+        !skuCandidato.toUpperCase().startsWith('NB-')
     ) {
         const dirRes = await q.query(
             `SELECT ba.*, bf.nombre AS familia_nombre_db, bf.abreviatura AS familia_abrev_db
@@ -9342,13 +9341,13 @@ async function cotizarYAprobarArticuloNodo(payload = {}) {
             costo_envase_extra: costoEnvaseExtra
         });
 
-        // 5. Código SKU y Nomenclatura Oficial LAMDA deterministas (prohibidos prefijos NB- / EMB- y texto libre)
+        // 5. Código SKU y Nomenclatura Oficial LAMDA deterministas (prohibido NB-; EMB- solo permitido si ya existe en Búnker)
         const skuEntrada = String(payload.sku_nodo || '').trim();
-        if (/^(NB-|EMB-)/i.test(skuEntrada)) {
-            throw throwBadReq(`El código SKU "${skuEntrada}" no respeta el estándar oficial LAMDA (prohibidos prefijos NB- o EMB-).`);
+        if (/^NB-/i.test(skuEntrada) || (/^EMB-/i.test(skuEntrada) && !anatomia.existe_en_bunker)) {
+            throw throwBadReq(`El código SKU "${skuEntrada}" no respeta el estándar oficial LAMDA (prohibidos prefijos NB- o EMB- para altas nuevas).`);
         }
         const skuNodo = skuEntrada || String(anatomia.sku_nativo || '').trim();
-        if (!skuNodo || /^(NB-|EMB-)/i.test(skuNodo)) {
+        if (!skuNodo || /^NB-/i.test(skuNodo) || (/^EMB-/i.test(skuNodo) && !anatomia.existe_en_bunker)) {
             throw throwBadReq('No se pudo derivar un código SKU oficial válido del Diccionario Búnker.');
         }
 

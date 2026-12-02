@@ -1914,41 +1914,88 @@ window.clonarArticulo = function(id) {
 };
 
 window.eliminarArticuloBunker = async function(id) {
-    Swal.fire({
-        title: 'Baja del Búnker',
-        text: '¿Está seguro que desea eliminar este artículo del Búnker? Esta acción no afectará al sistema Lomasoft, pero se perderán los atributos y márgenes configurados localmente.',
-        icon: 'warning',
-        showCancelButton: true,
-        confirmButtonColor: '#ef4444',
-        cancelButtonColor: '#64748b',
-        confirmButtonText: 'Sí, Eliminar Definitivamente',
-        cancelButtonText: 'Cancelar'
-    }).then(async (result) => {
-        if (result.isConfirmed) {
-            try {
-                Swal.fire({ title: 'Procesando Baja...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
-                const response = await fetch(`/api/logistica/bunker/articulos/${encodeURIComponent(id)}`, {
-                    method: 'DELETE'
-                });
-                const res = await response.json();
-                
-                if (response.ok && res.success) {
-                    Swal.fire({
-                        title: 'Eliminado',
-                        text: 'El artículo ha sido purgado del ecosistema Búnker.',
-                        icon: 'success',
-                        timer: 2000,
-                        showConfirmButton: false
-                    });
-                    await cargarDataGrid();
-                } else {
-                    Swal.fire('Error', res.error || 'No se pudo eliminar el artículo', 'error');
-                }
-            } catch (e) {
-                Swal.fire('Error', 'Fallo de red al intentar comunicarse con el servidor.', 'error');
-            }
+    try {
+        Swal.fire({
+            title: 'Auditando dependencias...',
+            text: `Verificando historial operativo de [${id}]`,
+            allowOutsideClick: false,
+            didOpen: () => Swal.showLoading()
+        });
+
+        const audRes = await fetch(`/api/logistica/bunker/articulos/${encodeURIComponent(id)}/dependencias-baja`);
+        const audJson = await audRes.json();
+        if (!audRes.ok || !audJson.success || !audJson.data) {
+            throw new Error(audJson.error || 'No se pudo auditar el artículo.');
         }
-    });
+
+        const aud = audJson.data;
+        if (!aud.puede_eliminar) {
+            const listaHtml = (aud.bloqueantes || [])
+                .map(b => `<li><strong>${b.tipo}:</strong> ${b.detalle}</li>`)
+                .join('');
+            await Swal.fire({
+                icon: 'error',
+                title: 'Baja Bloqueada (Historial Operativo Real)',
+                html: `
+                    <div style="text-align:left; font-size:0.92em; color:#1e293b;">
+                        <p>El artículo <strong>[${aud.articulo_id}] ${aud.descripcion_generada}</strong> no puede eliminarse porque tiene actividad real en el sistema:</p>
+                        <ul style="background:#fef2f2; border:1px solid #fecaca; border-radius:6px; padding:10px 24px; color:#991b1b; margin:8px 0;">
+                            ${listaHtml}
+                        </ul>
+                        <p style="font-size:0.85em; color:#64748b; margin-top:8px;">Podés deshabilitarlo de las listas comerciales si no querés seguir ofreciéndolo, pero su trazabilidad histórica queda protegida.</p>
+                    </div>
+                `,
+                confirmButtonText: 'Entendido'
+            });
+            return;
+        }
+
+        const descHtml = (aud.descartables || []).length > 0
+            ? `<ul style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:10px 24px; color:#334155; margin:8px 0; font-size:0.88em;">
+                ${aud.descartables.map(d => `<li>${d.detalle}</li>`).join('')}
+               </ul>`
+            : '<p style="font-size:0.88em; color:#64748b;">Sin filas técnicas adicionales.</p>';
+
+        const confirmResult = await Swal.fire({
+            title: 'Baja Limpia del Búnker',
+            html: `
+                <div style="text-align:left; font-size:0.92em; color:#1e293b;">
+                    <p>El artículo <strong>[${aud.articulo_id}] ${aud.descripcion_generada}</strong> tiene <strong>0 stock</strong>, <strong>0 ventas</strong>, <strong>0 presupuestos</strong> y <strong>0 movimientos reales</strong>.</p>
+                    <p style="margin-bottom:4px; font-weight:600; color:#475569;">Se purgarán definitivamente junto al artículo sus filas técnicas sin uso:</p>
+                    ${descHtml}
+                </div>
+            `,
+            icon: 'warning',
+            showCancelButton: true,
+            confirmButtonColor: '#ef4444',
+            cancelButtonColor: '#64748b',
+            confirmButtonText: 'Sí, Eliminar Definitivamente',
+            cancelButtonText: 'Cancelar'
+        });
+
+        if (!confirmResult.isConfirmed) return;
+
+        Swal.fire({ title: 'Procesando Baja...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+        const response = await fetch(`/api/logistica/bunker/articulos/${encodeURIComponent(id)}`, {
+            method: 'DELETE'
+        });
+        const res = await response.json();
+
+        if (response.ok && res.success) {
+            await Swal.fire({
+                title: 'Eliminado',
+                text: 'El artículo y sus filas técnicas sin uso fueron purgados limpiamente.',
+                icon: 'success',
+                timer: 2000,
+                showConfirmButton: false
+            });
+            await cargarDataGrid();
+        } else {
+            Swal.fire('Bloqueo / Error', res.error || 'No se pudo eliminar el artículo', 'error');
+        }
+    } catch (e) {
+        Swal.fire('Error', e.message || 'Fallo de red al intentar comunicarse con el servidor.', 'error');
+    }
 };
 
 // ==========================================

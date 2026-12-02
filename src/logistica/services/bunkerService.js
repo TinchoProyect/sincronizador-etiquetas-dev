@@ -546,13 +546,34 @@ class BunkerService {
                 finalProps.asistente_colaborador_id = articuloData.asistente_colaborador_id ? parseInt(articuloData.asistente_colaborador_id) : null;
             }
 
+            const minutosMOVal = finalProps.asistente_minutos !== undefined && finalProps.asistente_minutos !== null
+                ? parseFloat(finalProps.asistente_minutos)
+                : null;
+            let tarifaColabIdDb = null;
+            if (finalProps.asistente_colaborador_id) {
+                try {
+                    const resTarifa = await client.query(
+                        `SELECT id FROM public.colaboradores_tarifas
+                         WHERE usuario_id = $1 OR id = $1
+                         ORDER BY (usuario_id = $1) DESC, id DESC
+                         LIMIT 1`,
+                        [parseInt(finalProps.asistente_colaborador_id)]
+                    );
+                    if (resTarifa.rows[0]) tarifaColabIdDb = parseInt(resTarifa.rows[0].id);
+                } catch (_) {}
+            }
+            const esCodigoEmb = Boolean(articulo_id && String(articulo_id).toUpperCase().startsWith('EMB-'));
+            const codigoBarrasCol = esCodigoEmb ? null : (codigo_barras || null);
+
             const queryBunker = `
                 INSERT INTO public.bunker_articulos (
                     articulo_id, descripcion, descripcion_generada, costo_base, porcentaje_iva, moneda, redondeo, mantener_utilidad,
                     rubro, sub_rubro, no_producido_por_lambda, kilos_unidad, es_pack, pack_hijo_codigo,
-                    propiedades_dinamicas, expresado_en_gramos, expresado_en_unidades, pack_unidades, familia_id
+                    propiedades_dinamicas, expresado_en_gramos, expresado_en_unidades, pack_unidades, familia_id,
+                    codigo_barras, minutos_mano_obra, tarifa_colaborador_id
                 ) VALUES (
-                    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19
+                    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19,
+                    $20, $21, $22
                 )
                 ON CONFLICT (articulo_id) DO UPDATE SET
                     descripcion = EXCLUDED.descripcion,
@@ -572,7 +593,10 @@ class BunkerService {
                     expresado_en_gramos = EXCLUDED.expresado_en_gramos,
                     expresado_en_unidades = EXCLUDED.expresado_en_unidades,
                     pack_unidades = EXCLUDED.pack_unidades,
-                    familia_id = EXCLUDED.familia_id
+                    familia_id = EXCLUDED.familia_id,
+                    codigo_barras = COALESCE(EXCLUDED.codigo_barras, public.bunker_articulos.codigo_barras),
+                    minutos_mano_obra = COALESCE(EXCLUDED.minutos_mano_obra, public.bunker_articulos.minutos_mano_obra),
+                    tarifa_colaborador_id = COALESCE(EXCLUDED.tarifa_colaborador_id, public.bunker_articulos.tarifa_colaborador_id)
             `;
             await client.query(queryBunker, [
                 articulo_id, descripcion, descFinal, costo_base || 0, porcentaje_iva || 21.00, moneda || '($)Pesos', redondeo || 'Ninguno',
@@ -582,7 +606,10 @@ class BunkerService {
                 expresado_en_gramos || false,
                 expresado_en_unidades || false,
                 parseInt(pack_unidades) || 1,
-                parseInt(articuloData.familia_id) || 6
+                parseInt(articuloData.familia_id) || 6,
+                codigoBarrasCol,
+                minutosMOVal,
+                tarifaColabIdDb
             ]);
 
             // Auto-poblar de forma orgánica el Diccionario Maestro con salvaguarda de SAVEPOINT
@@ -752,14 +779,17 @@ class BunkerService {
                     const queryLA = `
                         INSERT INTO public.bunker_lista_articulos (
                             lista_id, articulo_numero, margen_ganancia, costo_base_sobrescrito, 
-                            costo_tiempo, mano_obra_activa, iva, precio_final, modo_calculo, modo_iva, es_patron, fuente_costo_default, disponible, updated_at
+                            costo_tiempo, mano_obra_activa, minutos_mano_obra, tarifa_colaborador_id,
+                            iva, precio_final, modo_calculo, modo_iva, es_patron, fuente_costo_default, disponible, updated_at
                         ) VALUES (
-                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, CURRENT_TIMESTAMP
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, CURRENT_TIMESTAMP
                         ) ON CONFLICT (lista_id, articulo_numero) DO UPDATE SET
                             margen_ganancia = EXCLUDED.margen_ganancia,
                             costo_base_sobrescrito = EXCLUDED.costo_base_sobrescrito,
                             costo_tiempo = EXCLUDED.costo_tiempo,
                             mano_obra_activa = EXCLUDED.mano_obra_activa,
+                            minutos_mano_obra = COALESCE(EXCLUDED.minutos_mano_obra, public.bunker_lista_articulos.minutos_mano_obra),
+                            tarifa_colaborador_id = COALESCE(EXCLUDED.tarifa_colaborador_id, public.bunker_lista_articulos.tarifa_colaborador_id),
                             iva = EXCLUDED.iva,
                             precio_final = EXCLUDED.precio_final,
                             modo_calculo = EXCLUDED.modo_calculo,
@@ -776,6 +806,8 @@ class BunkerService {
                         costoBaseSobrescrito,
                         costoTiempo,
                         isManoObraActiva,
+                        minutosMOVal,
+                        tarifaColabIdDb,
                         ivaAplicado,
                         precioFinal,
                         modoCalculo,
@@ -819,8 +851,40 @@ class BunkerService {
             // 6. Gestión Integral de Receta de Producción (Fase Clonación e Integración de Receta)
             try {
                 const recetaPayload = articuloData.receta;
-                
+                const faseProduccionDefecto = isUP ? 'externa' : 'interna';
+
                 if (recetaPayload && recetaPayload.activa === true && Array.isArray(recetaPayload.ingredientes) && recetaPayload.ingredientes.length > 0) {
+                    // Resolver artículo puente sugerido (desde materia prima principal o receta del referente clonado)
+                    let artSugeridoPuente = recetaPayload.articulo_sugerido_numero
+                        ? String(recetaPayload.articulo_sugerido_numero).trim()
+                        : null;
+                    if (!artSugeridoPuente) {
+                        const mpCand = recetaPayload.ingredientes.find(i =>
+                            i && i.ingrediente_id && !/unidades/i.test(String(i.unidad_medida || ''))
+                        ) || recetaPayload.ingredientes[0];
+                        if (mpCand && mpCand.ingrediente_id) {
+                            const resIngPuente = await client.query(
+                                `SELECT articulo_vinculado_numero FROM public.ingredientes WHERE id = $1 LIMIT 1`,
+                                [parseInt(mpCand.ingrediente_id)]
+                            );
+                            if (resIngPuente.rows[0]?.articulo_vinculado_numero) {
+                                artSugeridoPuente = String(resIngPuente.rows[0].articulo_vinculado_numero).trim();
+                            }
+                        }
+                    }
+                    if (!artSugeridoPuente && clonarDeId) {
+                        const resRefPuente = await client.query(
+                            `SELECT articulo_sugerido_numero FROM public.recetas
+                             WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))
+                               AND NULLIF(BTRIM(articulo_sugerido_numero), '') IS NOT NULL
+                             LIMIT 1`,
+                            [clonarDeId]
+                        );
+                        if (resRefPuente.rows[0]?.articulo_sugerido_numero) {
+                            artSugeridoPuente = String(resRefPuente.rows[0].articulo_sugerido_numero).trim();
+                        }
+                    }
+
                     // 1. Preservar receta existente (receta_articulos, enlazado_externo y articulo_sugerido_numero) si ya existe
                     const resRecetasDestino = await client.query(
                         `SELECT id, descripcion, COALESCE(enlazado_externo, false) AS enlazado_externo, articulo_sugerido_numero
@@ -832,6 +896,12 @@ class BunkerService {
                     let recetaDestinoId = null;
                     if (resRecetasDestino.rows.length > 0) {
                         recetaDestinoId = resRecetasDestino.rows[0].id;
+                        if (artSugeridoPuente && !resRecetasDestino.rows[0].articulo_sugerido_numero) {
+                            await client.query(
+                                `UPDATE public.recetas SET articulo_sugerido_numero = $2 WHERE id = $1`,
+                                [recetaDestinoId, artSugeridoPuente]
+                            );
+                        }
                         await client.query(`DELETE FROM public.receta_ingredientes WHERE receta_id = $1`, [recetaDestinoId]);
                         for (let idx = 1; idx < resRecetasDestino.rows.length; idx++) {
                             const rDup = resRecetasDestino.rows[idx];
@@ -843,10 +913,10 @@ class BunkerService {
                         }
                     } else {
                         const resNuevaReceta = await client.query(
-                            `INSERT INTO public.recetas (articulo_numero, descripcion, fecha_creacion, enlazado_externo)
-                             VALUES ($1, $2, NOW(), false)
+                            `INSERT INTO public.recetas (articulo_numero, descripcion, articulo_sugerido_numero, fecha_creacion, enlazado_externo)
+                             VALUES ($1, $2, $3, NOW(), false)
                              RETURNING id`,
-                            [articulo_id, 'Receta de Búnker para ' + (descFinal || articuloData.descripcion || articulo_id)]
+                            [articulo_id, 'Receta de Búnker para ' + (descFinal || articuloData.descripcion || articulo_id), artSugeridoPuente]
                         );
                         recetaDestinoId = resNuevaReceta.rows[0].id;
                     }
@@ -854,14 +924,15 @@ class BunkerService {
                     for (const ing of recetaPayload.ingredientes) {
                         const cantNum = parseFloat(ing.cantidad) || 0;
                         if (ing.ingrediente_id && cantNum > 0) {
+                            const faseIng = ing.fase_produccion ? String(ing.fase_produccion).trim() : faseProduccionDefecto;
                             await client.query(
                                 `INSERT INTO public.receta_ingredientes (receta_id, ingrediente_id, nombre_ingrediente, unidad_medida, cantidad, fase_produccion)
-                                 VALUES ($1, $2, $3, $4, $5, 'externa')`,
-                                [recetaDestinoId, parseInt(ing.ingrediente_id), ing.nombre_ingrediente, ing.unidad_medida || 'Kilo', cantNum]
+                                 VALUES ($1, $2, $3, $4, $5, $6)`,
+                                [recetaDestinoId, parseInt(ing.ingrediente_id), ing.nombre_ingrediente, ing.unidad_medida || 'Kilo', cantNum, faseIng]
                             );
                         }
                     }
-                    console.log(`📋 [BUNKER-SERVICE] Receta personalizada #${recetaDestinoId} guardada de forma no destructiva para SKU ${articulo_id} con ${recetaPayload.ingredientes.length} componentes`);
+                    console.log(`📋 [BUNKER-SERVICE] Receta personalizada #${recetaDestinoId} guardada (fase=${faseProduccionDefecto}, puente=${artSugeridoPuente || 'N/A'}) para SKU ${articulo_id} con ${recetaPayload.ingredientes.length} componentes`);
                 } else if (recetaPayload && recetaPayload.activa === false) {
                     const resRecetasDestino = await client.query(
                         `SELECT id FROM public.recetas WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))`,
@@ -886,7 +957,7 @@ class BunkerService {
                 } else if (clonarDeId) {
                     // Fallback tradicional de clonación automática si no se especificó un payload de receta
                     const resReceta = await client.query(
-                        `SELECT id, descripcion, enlazado_externo 
+                        `SELECT id, descripcion, enlazado_externo, articulo_sugerido_numero
                          FROM public.recetas 
                          WHERE articulo_numero = $1 
                          ORDER BY fecha_creacion DESC 
@@ -910,16 +981,16 @@ class BunkerService {
                     if (resReceta.rows.length > 0) {
                         const recetaOrig = resReceta.rows[0];
                         const resNuevaReceta = await client.query(
-                            `INSERT INTO public.recetas (articulo_numero, descripcion, fecha_creacion, enlazado_externo)
-                             VALUES ($1, $2, NOW(), $3)
+                            `INSERT INTO public.recetas (articulo_numero, descripcion, articulo_sugerido_numero, fecha_creacion, enlazado_externo)
+                             VALUES ($1, $2, $3, NOW(), $4)
                              RETURNING id`,
-                            [articulo_id, descFinal || recetaOrig.descripcion, recetaOrig.enlazado_externo === true]
+                            [articulo_id, descFinal || recetaOrig.descripcion, recetaOrig.articulo_sugerido_numero || null, recetaOrig.enlazado_externo === true]
                         );
                         const nuevaRecetaId = resNuevaReceta.rows[0].id;
 
                         // Duplicar receta_ingredientes (reescalando materia prima a kilos_unidad si corresponde)
                         const resIngs = await client.query(
-                            `SELECT ingrediente_id, nombre_ingrediente, unidad_medida, cantidad
+                            `SELECT ingrediente_id, nombre_ingrediente, unidad_medida, cantidad, fase_produccion
                              FROM public.receta_ingredientes 
                              WHERE receta_id = $1`,
                             [recetaOrig.id]
@@ -930,10 +1001,11 @@ class BunkerService {
                             if (ing.unidad_medida && ing.unidad_medida.toLowerCase() === 'kilo' && kVal > 0) {
                                 cantToUse = kVal;
                             }
+                            const faseIng = ing.fase_produccion || faseProduccionDefecto;
                             await client.query(
                                 `INSERT INTO public.receta_ingredientes (receta_id, ingrediente_id, nombre_ingrediente, unidad_medida, cantidad, fase_produccion)
-                                 VALUES ($1, $2, $3, $4, $5, 'externa')`,
-                                [nuevaRecetaId, ing.ingrediente_id, ing.nombre_ingrediente, ing.unidad_medida, cantToUse]
+                                 VALUES ($1, $2, $3, $4, $5, $6)`,
+                                [nuevaRecetaId, ing.ingrediente_id, ing.nombre_ingrediente, ing.unidad_medida, cantToUse, faseIng]
                             );
                         }
 
@@ -1218,6 +1290,23 @@ class BunkerService {
                 finalProps.asistente_colaborador_id = articuloData.asistente_colaborador_id ? parseInt(articuloData.asistente_colaborador_id) : null;
             }
 
+            const minutosMOVal = finalProps.asistente_minutos !== undefined && finalProps.asistente_minutos !== null
+                ? parseFloat(finalProps.asistente_minutos)
+                : null;
+            let tarifaColabIdDb = null;
+            if (finalProps.asistente_colaborador_id) {
+                try {
+                    const resTarifa = await client.query(
+                        `SELECT id FROM public.colaboradores_tarifas
+                         WHERE usuario_id = $1 OR id = $1
+                         ORDER BY (usuario_id = $1) DESC, id DESC
+                         LIMIT 1`,
+                        [parseInt(finalProps.asistente_colaborador_id)]
+                    );
+                    if (resTarifa.rows[0]) tarifaColabIdDb = parseInt(resTarifa.rows[0].id);
+                } catch (_) {}
+            }
+
             // Update en bunker_articulos
             const queryBunker = `
                 UPDATE public.bunker_articulos SET 
@@ -1236,7 +1325,9 @@ class BunkerService {
                     pack_unidades = COALESCE($14, pack_unidades),
                     expresado_en_gramos = COALESCE($15, expresado_en_gramos),
                     expresado_en_unidades = COALESCE($16, expresado_en_unidades),
-                    familia_id = COALESCE($17, familia_id)
+                    familia_id = COALESCE($17, familia_id),
+                    minutos_mano_obra = COALESCE($18, minutos_mano_obra),
+                    tarifa_colaborador_id = COALESCE($19, tarifa_colaborador_id)
                 WHERE articulo_id = $1
             `;
             await client.query(queryBunker, [
@@ -1244,7 +1335,9 @@ class BunkerService {
                 mantener_utilidad, rubro, sub_rubro, no_producido_por_lambda,
                 kilos_unidad, es_pack, pack_hijo_codigo, JSON.stringify(finalProps),
                 parseInt(pack_unidades) || 1, expresado_en_gramos || false, expresado_en_unidades || false,
-                parseInt(articuloData.familia_id) || null
+                parseInt(articuloData.familia_id) || null,
+                minutosMOVal,
+                tarifaColabIdDb
             ]);
 
             // Auto-poblar de forma orgánica el Diccionario Maestro con salvaguarda de SAVEPOINT
@@ -1356,14 +1449,17 @@ class BunkerService {
                     const queryLA = `
                         INSERT INTO public.bunker_lista_articulos (
                             lista_id, articulo_numero, margen_ganancia, costo_base_sobrescrito, 
-                            costo_tiempo, mano_obra_activa, iva, precio_final, modo_calculo, modo_iva, es_patron, fuente_costo_default, disponible, updated_at
+                            costo_tiempo, mano_obra_activa, minutos_mano_obra, tarifa_colaborador_id,
+                            iva, precio_final, modo_calculo, modo_iva, es_patron, fuente_costo_default, disponible, updated_at
                         ) VALUES (
-                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, CURRENT_TIMESTAMP
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, CURRENT_TIMESTAMP
                         ) ON CONFLICT (lista_id, articulo_numero) DO UPDATE SET
                             margen_ganancia = EXCLUDED.margen_ganancia,
                             costo_base_sobrescrito = EXCLUDED.costo_base_sobrescrito,
                             costo_tiempo = EXCLUDED.costo_tiempo,
                             mano_obra_activa = EXCLUDED.mano_obra_activa,
+                            minutos_mano_obra = COALESCE(EXCLUDED.minutos_mano_obra, public.bunker_lista_articulos.minutos_mano_obra),
+                            tarifa_colaborador_id = COALESCE(EXCLUDED.tarifa_colaborador_id, public.bunker_lista_articulos.tarifa_colaborador_id),
                             iva = EXCLUDED.iva,
                             precio_final = EXCLUDED.precio_final,
                             modo_calculo = EXCLUDED.modo_calculo,
@@ -1380,6 +1476,8 @@ class BunkerService {
                         costoBaseSobrescrito,
                         costoTiempo,
                         isManoObraActiva,
+                        minutosMOVal,
+                        tarifaColabIdDb,
                         ivaAplicado,
                         precioFinal,
                         modoCalculo,
@@ -1801,28 +1899,625 @@ class BunkerService {
     }
 
     /**
-     * Eliminar artículo exclusivamente del Búnker
+     * Normaliza texto en minúsculas sin tildes para comparaciones deterministas de estructura/nomenclatura
      */
-    static async eliminarArticuloTransaccional(db, articulo_id) {
-        const client = await db.connect();
+    static normalizarTextoComparacion(val) {
+        return String(val || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase();
+    }
+
+    /**
+     * Construye una firma canónica ordenada de las posiciones dinámicas de un artículo
+     */
+    static normalizarFirmaPosiciones(propiedadesDinamicas) {
+        let props = propiedadesDinamicas;
+        if (typeof props === 'string') {
+            try { props = JSON.parse(props); } catch (_) { props = {}; }
+        }
+        if (!props || typeof props !== 'object') return '';
+        const posiciones = (props.posiciones && typeof props.posiciones === 'object') ? props.posiciones : {};
+        const pares = [];
+        for (const p of Object.values(posiciones)) {
+            if (!p || typeof p !== 'object') continue;
+            const eje = BunkerService.normalizarTextoComparacion(p.eje);
+            const valor = BunkerService.normalizarTextoComparacion(p.valor);
+            if (eje && valor) {
+                pares.push(`${eje}=${valor}`);
+            }
+        }
+        pares.sort();
+        return pares.join('|');
+    }
+
+    /**
+     * Audita en dos niveles todas las dependencias de un artículo del Búnker antes de su eliminación:
+     * - Nivel 1 (bloqueantes): stock != 0, presupuestos, facturas, carros, movimientos, pedidos de nodos o vínculos estructurales activos.
+     * - Nivel 2 (descartables): filas técnicas generadas al crear/clonar sin uso operativo real.
+     */
+    static async auditarDependenciasBaja(runner, articulo_id) {
+        const skuRaw = String(articulo_id || '').trim();
+        if (!skuRaw) {
+            return { existe: false, puede_eliminar: false, bloqueantes: [], descartables: [], resumen_bloqueo: 'SKU vacío.' };
+        }
+
+        const resBa = await runner.query(
+            `SELECT articulo_id, descripcion, descripcion_generada, familia_id, kilos_unidad
+             FROM public.bunker_articulos
+             WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1))
+             LIMIT 1`,
+            [skuRaw]
+        );
+        if (resBa.rows.length === 0) {
+            return { existe: false, puede_eliminar: false, bloqueantes: [], descartables: [], resumen_bloqueo: 'Artículo no encontrado en el Búnker.' };
+        }
+
+        const ba = resBa.rows[0];
+        const skuExacto = String(ba.articulo_id).trim();
+
+        const resTablas = await runner.query(
+            `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`
+        );
+        const tablasPublic = new Set(resTablas.rows.map(r => r.table_name));
+
+        const contar = async (tabla, whereSql, params) => {
+            if (!tablasPublic.has(tabla)) return 0;
+            const r = await runner.query(`SELECT COUNT(*)::int AS cnt FROM public.${tabla} WHERE ${whereSql}`, params);
+            return Number(r.rows[0]?.cnt || 0);
+        };
+
+        const bloqueantes = [];
+        const descartables = [];
+
+        // 1. Nivel 1: Stock real distinto de cero
+        if (tablasPublic.has('stock_real_consolidado')) {
+            const rStock = await runner.query(
+                `SELECT COALESCE(stock_consolidado, 0)::numeric AS stock_consolidado,
+                        COALESCE(stock_lomasoft, 0)::numeric AS stock_lomasoft,
+                        COALESCE(stock_movimientos, 0)::numeric AS stock_movimientos,
+                        COALESCE(stock_ajustes, 0)::numeric AS stock_ajustes,
+                        COALESCE(stock_mantenimiento, 0)::numeric AS stock_mantenimiento
+                 FROM public.stock_real_consolidado
+                 WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))`,
+                [skuExacto]
+            );
+            if (rStock.rows.length > 0) {
+                const tieneStock = rStock.rows.some(s =>
+                    Number(s.stock_consolidado) !== 0 ||
+                    Number(s.stock_lomasoft) !== 0 ||
+                    Number(s.stock_movimientos) !== 0 ||
+                    Number(s.stock_ajustes) !== 0 ||
+                    Number(s.stock_mantenimiento) !== 0
+                );
+                if (tieneStock) {
+                    const s0 = rStock.rows[0];
+                    bloqueantes.push({
+                        tipo: 'STOCK',
+                        tabla: 'stock_real_consolidado',
+                        cantidad: Number(s0.stock_consolidado),
+                        detalle: `Stock consolidado ${Number(s0.stock_consolidado)} u. (mov: ${Number(s0.stock_movimientos)}, lomasoft: ${Number(s0.stock_lomasoft)}, mant: ${Number(s0.stock_mantenimiento)})`
+                    });
+                } else {
+                    descartables.push({ tabla: 'stock_real_consolidado', cantidad: rStock.rows.length, detalle: 'Ficha de stock en 0' });
+                }
+            }
+        }
+
+        if (tablasPublic.has('articulos')) {
+            const rArt = await runner.query(
+                `SELECT COALESCE(stock_ventas, 0)::numeric AS stock_ventas FROM public.articulos WHERE UPPER(BTRIM(numero)) = UPPER(BTRIM($1))`,
+                [skuExacto]
+            );
+            if (rArt.rows.length > 0) {
+                if (rArt.rows.some(r => Number(r.stock_ventas) !== 0)) {
+                    bloqueantes.push({
+                        tipo: 'STOCK_LEGACY',
+                        tabla: 'articulos',
+                        cantidad: Number(rArt.rows[0].stock_ventas),
+                        detalle: `Stock ventas legacy: ${Number(rArt.rows[0].stock_ventas)} u.`
+                    });
+                } else {
+                    descartables.push({ tabla: 'articulos', cantidad: rArt.rows.length, detalle: 'Espejo legacy sin stock' });
+                }
+            }
+        }
+
+        // 2. Nivel 1: Operaciones comerciales, depósito y trazabilidad histórica
+        const reglasOperativas = [
+            { tipo: 'PRESUPUESTOS', tabla: 'presupuestos_detalles', where: 'UPPER(BTRIM(articulo)) = UPPER(BTRIM($1))', label: 'presupuesto(s) emitido(s)' },
+            { tipo: 'FACTURAS', tabla: 'factura_factura_items', where: 'UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1))', label: 'ítem(s) facturado(s)' },
+            { tipo: 'MOVIMIENTOS_STOCK', tabla: 'stock_ventas_movimientos', where: 'UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))', label: 'movimiento(s) histórico(s) de stock' },
+            { tipo: 'CARROS_PRODUCCION', tabla: 'carros_articulos', where: 'UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))', label: 'carro(s) / orden(es) de producción' },
+            { tipo: 'METRICAS_PRODUCCION', tabla: 'produccion_metricas_articulos', where: 'UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))', label: 'registro(s) de métricas de producción' },
+            { tipo: 'PRODUCCION_EXTERNA', tabla: 'produccion_externa_historial', where: 'UPPER(BTRIM(articulo_padre_id)) = UPPER(BTRIM($1)) OR UPPER(BTRIM(articulo_fraccionado_id)) = UPPER(BTRIM($1))', label: 'registro(s) de producción externa' },
+            { tipo: 'AJUSTES_STOCK', tabla: 'articulos_ajustes', where: 'UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))', label: 'ajuste(s) de stock' },
+            { tipo: 'MANTENIMIENTO', tabla: 'mantenimiento_movimientos', where: 'UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))', label: 'movimiento(s) de mantenimiento' },
+            { tipo: 'MANTENIMIENTO_CONC', tabla: 'mantenimiento_conciliacion_items', where: 'UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))', label: 'conciliación(es) de mantenimiento' },
+            { tipo: 'MANTENIMIENTO_TRAT', tabla: 'mantenimiento_tratamientos_items', where: 'UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))', label: 'tratamiento(s) de mantenimiento' },
+            { tipo: 'ORDENES_TRAT', tabla: 'ordenes_tratamiento_detalles', where: 'UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))', label: 'orden(es) de tratamiento' },
+            { tipo: 'INVENTARIO', tabla: 'inventario_general_articulos_registro', where: 'UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))', label: 'conteo(s) de inventario' },
+            { tipo: 'INVENTARIO_DIF', tabla: 'inventario_general_articulos_diferencias', where: 'UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))', label: 'diferencia(s) de inventario' },
+            { tipo: 'FALTANTES_COMPRA', tabla: 'faltantes_pendientes_compra', where: 'UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))', label: 'faltante(s) de compra' },
+            { tipo: 'LOTES_VINCULOS', tabla: 'bunker_lotes_vinculos', where: 'UPPER(BTRIM(producto_codigo)) = UPPER(BTRIM($1))', label: 'vínculo(s) con lote entrante' }
+        ];
+
+        for (const regla of reglasOperativas) {
+            const cnt = await contar(regla.tabla, regla.where, [skuExacto]);
+            if (cnt > 0) {
+                bloqueantes.push({ tipo: regla.tipo, tabla: regla.tabla, cantidad: cnt, detalle: `${cnt} ${regla.label}` });
+            }
+        }
+
+        // 3. Nivel 1: Uso real en Nodos (pedidos vecinales o publicaciones activas / personalizadas en tienda)
+        if (tablasPublic.has('nodos_pedidos_items')) {
+            const cntPedNodos = await contar(
+                'nodos_pedidos_items',
+                `UPPER(BTRIM(sku_nodo)) = UPPER(BTRIM($1))
+                 OR articulo_catalogo_id IN (SELECT id FROM public.nodos_articulos_catalogo WHERE UPPER(BTRIM(sku_nodo)) = UPPER(BTRIM($1)))`,
+                [skuExacto]
+            );
+            if (cntPedNodos > 0) {
+                bloqueantes.push({ tipo: 'PEDIDOS_NODOS', tabla: 'nodos_pedidos_items', cantidad: cntPedNodos, detalle: `${cntPedNodos} pedido(s) vecinal(es) en Nodos` });
+            }
+        }
+
+        if (tablasPublic.has('nodos_ofertas_gestor') && tablasPublic.has('nodos_articulos_catalogo')) {
+            const cntOfertasUsadas = await contar(
+                'nodos_ofertas_gestor',
+                `articulo_catalogo_id IN (SELECT id FROM public.nodos_articulos_catalogo WHERE UPPER(BTRIM(sku_nodo)) = UPPER(BTRIM($1)))
+                 AND (
+                     COALESCE(publicado_tienda, false) = true
+                     OR NULLIF(BTRIM(COALESCE(nombre_vidriera_personalizado, '')), '') IS NOT NULL
+                     OR NULLIF(BTRIM(COALESCE(categoria_vidriera_personalizada, '')), '') IS NOT NULL
+                     OR NULLIF(BTRIM(COALESCE(narrativa_tienda, '')), '') IS NOT NULL
+                 )`,
+                [skuExacto]
+            );
+            if (cntOfertasUsadas > 0) {
+                bloqueantes.push({ tipo: 'TIENDA_NODOS_ACTIVA', tabla: 'nodos_ofertas_gestor', cantidad: cntOfertasUsadas, detalle: `${cntOfertasUsadas} oferta(s) publicada(s) o personalizada(s) en Tienda Nodo` });
+            }
+        }
+
+        // 4. Nivel 1: Integración estructural con otros artículos/recetas/combos
+        const reglasEstructurales = [
+            { tipo: 'COMBOS_BUNKER', tabla: 'bunker_combos_componentes', where: 'UPPER(BTRIM(combo_articulo_id)) = UPPER(BTRIM($1)) OR UPPER(BTRIM(componente_articulo_id)) = UPPER(BTRIM($1))', label: 'combo(s) Búnker' },
+            { tipo: 'PROPUESTAS_COMBO', tabla: 'nodos_propuestas_combos_items', where: 'UPPER(BTRIM(componente_articulo_id)) = UPPER(BTRIM($1))', label: 'propuesta(s) de combo Nodo' },
+            { tipo: 'USADO_EN_OTRA_RECETA', tabla: 'receta_articulos', where: 'UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1)) AND receta_id NOT IN (SELECT id FROM public.recetas WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1)))', label: 'receta(s) de otro artículo' },
+            { tipo: 'PACK_DE_OTROS', tabla: 'bunker_articulos', where: 'UPPER(BTRIM(pack_hijo_codigo)) = UPPER(BTRIM($1)) AND UPPER(BTRIM(articulo_id)) <> UPPER(BTRIM($1))', label: 'pack(s) comercial(es) hijo(s)' },
+            { tipo: 'VINCULADO_INGREDIENTE', tabla: 'ingredientes', where: 'UPPER(BTRIM(articulo_vinculado_numero)) = UPPER(BTRIM($1))', label: 'ingrediente(s) vinculado(s) como bulto maestro' },
+            { tipo: 'RELACION_UP', tabla: 'articulos_produccion_externa_relacion', where: 'UPPER(BTRIM(articulo_produccion_codigo)) = UPPER(BTRIM($1)) OR UPPER(BTRIM(articulo_kilo_codigo)) = UPPER(BTRIM($1)) OR UPPER(BTRIM(articulo_premezcla_codigo)) = UPPER(BTRIM($1))', label: 'relación(es) de producción externa UP' },
+            { tipo: 'PUENTE_OTRAS_RECETAS', tabla: 'recetas', where: 'UPPER(BTRIM(articulo_sugerido_numero)) = UPPER(BTRIM($1)) AND UPPER(BTRIM(articulo_numero)) <> UPPER(BTRIM($1))', label: 'receta(s) que lo usan como puente' }
+        ];
+
+        for (const regla of reglasEstructurales) {
+            const cnt = await contar(regla.tabla, regla.where, [skuExacto]);
+            if (cnt > 0) {
+                bloqueantes.push({ tipo: regla.tipo, tabla: regla.tabla, cantidad: cnt, detalle: `${cnt} ${regla.label}` });
+            }
+        }
+
+        // 5. Nivel 2: Filas técnicas autogeneradas descartables si Nivel 1 = 0
+        const reglasDescartables = [
+            { tabla: 'bunker_lista_articulos', where: 'UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))', label: 'lista(s) de precios Búnker' },
+            { tabla: 'bunker_margenes', where: 'UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1))', label: 'margen(es) de lista' },
+            { tabla: 'recetas', where: 'UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))', label: 'receta propia sin producción' },
+            { tabla: 'bunker_articulos_reposicion_mapeo', where: 'UPPER(BTRIM(bunker_articulo_id)) = UPPER(BTRIM($1))', label: 'mapeo(s) de reposición' },
+            { tabla: 'bunker_conciliacion_articulos', where: 'UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1))', label: 'conciliación(es) de proveedor' },
+            { tabla: 'bunker_articulos_fotos_lote', where: 'UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1))', label: 'foto(s) de lote vinculada(s)' },
+            { tabla: 'bunker_historial_cambios_precios', where: 'UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))', label: 'registro(s) de historial de precios' },
+            { tabla: 'ingrediente_bunker_articulos', where: 'UPPER(BTRIM(bunker_articulo_id)) = UPPER(BTRIM($1))', label: 'vínculo(s) técnico(s) ingrediente-búnker' }
+        ];
+        for (const rd of reglasDescartables) {
+            const cnt = await contar(rd.tabla, rd.where, [skuExacto]);
+            if (cnt > 0) {
+                descartables.push({ tabla: rd.tabla, cantidad: cnt, detalle: `${cnt} ${rd.label}` });
+            }
+        }
+
+        if (tablasPublic.has('nodos_articulos_catalogo')) {
+            const cntCatNodos = await contar('nodos_articulos_catalogo', 'UPPER(BTRIM(sku_nodo)) = UPPER(BTRIM($1))', [skuExacto]);
+            if (cntCatNodos > 0) {
+                descartables.push({ tabla: 'nodos_articulos_catalogo', cantidad: cntCatNodos, detalle: `${cntCatNodos} alta(s) técnica(s) en catálogo Nodos (sin pedidos ni publicaciones)` });
+            }
+        }
+        if (tablasPublic.has('nodos_ofertas_gestor') && tablasPublic.has('nodos_articulos_catalogo')) {
+            const cntOfNoPub = await contar(
+                'nodos_ofertas_gestor',
+                `articulo_catalogo_id IN (SELECT id FROM public.nodos_articulos_catalogo WHERE UPPER(BTRIM(sku_nodo)) = UPPER(BTRIM($1)))`,
+                [skuExacto]
+            );
+            if (cntOfNoPub > 0) {
+                descartables.push({ tabla: 'nodos_ofertas_gestor', cantidad: cntOfNoPub, detalle: `${cntOfNoPub} borrador(es) de oferta Nodo sin publicar` });
+            }
+        }
+
+        const puedeEliminar = bloqueantes.length === 0;
+        const resumenBloqueo = puedeEliminar
+            ? ''
+            : `No se puede eliminar [${skuExacto}] ${ba.descripcion_generada || ba.descripcion || ''} porque posee dependencias operativas reales: ${bloqueantes.map(b => b.detalle).join('; ')}.`;
+
+        return {
+            existe: true,
+            articulo_id: skuExacto,
+            descripcion_generada: ba.descripcion_generada || ba.descripcion || skuExacto,
+            puede_eliminar: puedeEliminar,
+            bloqueantes,
+            descartables,
+            resumen_bloqueo: resumenBloqueo
+        };
+    }
+
+    /**
+     * Eliminar artículo del Búnker de forma inteligente y atómica:
+     * - Si posee Nivel 1 (dependencias operativas reales), bloquea con HTTP 409 y desglose exacto.
+     * - Si solo posee Nivel 2 (filas técnicas autogeneradas sin uso operativo), purga todo limpio en 1 transacción.
+     */
+    static async eliminarArticuloTransaccional(db, articulo_id, runnerOpt = null) {
+        const ownClient = !runnerOpt;
+        const client = runnerOpt || await db.connect();
         try {
-            await client.query('BEGIN');
-            
-            // Eliminar registros financieros asociados
-            await client.query(`DELETE FROM public.bunker_margenes WHERE articulo_id = $1`, [articulo_id]);
-            await client.query(`DELETE FROM public.bunker_lista_articulos WHERE articulo_numero = $1`, [articulo_id]);
-            
-            // Eliminar el artículo base del Búnker
-            const result = await client.query(`DELETE FROM public.bunker_articulos WHERE articulo_id = $1`, [articulo_id]);
-            
-            await client.query('COMMIT');
-            return result.rowCount > 0;
+            if (ownClient) await client.query('BEGIN');
+
+            const auditoria = await BunkerService.auditarDependenciasBaja(client, articulo_id);
+            if (!auditoria.existe) {
+                if (ownClient) await client.query('ROLLBACK');
+                return { eliminado: false, notFound: true };
+            }
+
+            if (!auditoria.puede_eliminar) {
+                const err = new Error(auditoria.resumen_bloqueo);
+                err.statusCode = 409;
+                err.dependencias_bloqueantes = auditoria.bloqueantes;
+                throw err;
+            }
+
+            const skuExacto = auditoria.articulo_id;
+            const resTablas = await client.query(
+                `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`
+            );
+            const tablasPublic = new Set(resTablas.rows.map(r => r.table_name));
+            const ejecutarSiExiste = async (tabla, sql, params) => {
+                if (!tablasPublic.has(tabla)) return;
+                await client.query(sql, params);
+            };
+
+            // 1. Nodos Barriales (ofertas borrador + catálogo técnico; propuestas mantienen FK ON DELETE SET NULL)
+            if (tablasPublic.has('nodos_ofertas_gestor') && tablasPublic.has('nodos_articulos_catalogo')) {
+                await client.query(
+                    `DELETE FROM public.nodos_ofertas_gestor
+                     WHERE articulo_catalogo_id IN (
+                         SELECT id FROM public.nodos_articulos_catalogo WHERE UPPER(BTRIM(sku_nodo)) = UPPER(BTRIM($1))
+                     )`,
+                    [skuExacto]
+                );
+            }
+            await ejecutarSiExiste(
+                'nodos_articulos_catalogo',
+                `DELETE FROM public.nodos_articulos_catalogo WHERE UPPER(BTRIM(sku_nodo)) = UPPER(BTRIM($1))`,
+                [skuExacto]
+            );
+
+            // 2. Receta propia sin producción
+            if (tablasPublic.has('recetas')) {
+                await ejecutarSiExiste(
+                    'receta_ingredientes',
+                    `DELETE FROM public.receta_ingredientes
+                     WHERE receta_id IN (SELECT id FROM public.recetas WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1)))`,
+                    [skuExacto]
+                );
+                await ejecutarSiExiste(
+                    'receta_articulos',
+                    `DELETE FROM public.receta_articulos
+                     WHERE receta_id IN (SELECT id FROM public.recetas WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1)))`,
+                    [skuExacto]
+                );
+                await client.query(
+                    `DELETE FROM public.recetas WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))`,
+                    [skuExacto]
+                );
+            }
+
+            // 3. Tablas técnicas del Búnker
+            await ejecutarSiExiste('bunker_articulos_reposicion_mapeo', `DELETE FROM public.bunker_articulos_reposicion_mapeo WHERE UPPER(BTRIM(bunker_articulo_id)) = UPPER(BTRIM($1))`, [skuExacto]);
+            await ejecutarSiExiste('bunker_conciliacion_articulos', `DELETE FROM public.bunker_conciliacion_articulos WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1))`, [skuExacto]);
+            await ejecutarSiExiste('bunker_articulos_fotos_lote', `DELETE FROM public.bunker_articulos_fotos_lote WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1))`, [skuExacto]);
+            await ejecutarSiExiste('bunker_historial_cambios_precios', `DELETE FROM public.bunker_historial_cambios_precios WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))`, [skuExacto]);
+            await ejecutarSiExiste('ingrediente_bunker_articulos', `DELETE FROM public.ingrediente_bunker_articulos WHERE UPPER(BTRIM(bunker_articulo_id)) = UPPER(BTRIM($1))`, [skuExacto]);
+            await ejecutarSiExiste('bunker_lista_articulos', `DELETE FROM public.bunker_lista_articulos WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))`, [skuExacto]);
+            await ejecutarSiExiste('bunker_margenes', `DELETE FROM public.bunker_margenes WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1))`, [skuExacto]);
+
+            // 4. Fichas de stock y espejo legacy únicamente en 0
+            await ejecutarSiExiste(
+                'stock_real_consolidado',
+                `DELETE FROM public.stock_real_consolidado
+                 WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))
+                   AND COALESCE(stock_consolidado, 0) = 0
+                   AND COALESCE(stock_lomasoft, 0) = 0
+                   AND COALESCE(stock_movimientos, 0) = 0
+                   AND COALESCE(stock_ajustes, 0) = 0
+                   AND COALESCE(stock_mantenimiento, 0) = 0`,
+                [skuExacto]
+            );
+            await ejecutarSiExiste(
+                'articulos',
+                `DELETE FROM public.articulos
+                 WHERE UPPER(BTRIM(numero)) = UPPER(BTRIM($1))
+                   AND COALESCE(stock_ventas, 0) = 0`,
+                [skuExacto]
+            );
+
+            // 5. Artículo maestro del Búnker
+            const result = await client.query(
+                `DELETE FROM public.bunker_articulos WHERE articulo_id = $1`,
+                [skuExacto]
+            );
+
+            if (ownClient) await client.query('COMMIT');
+            return {
+                eliminado: result.rowCount > 0,
+                articulo_id: skuExacto,
+                purgado: auditoria.descartables
+            };
         } catch (error) {
-            await client.query('ROLLBACK');
+            if (ownClient) {
+                try { await client.query('ROLLBACK'); } catch (_) {}
+            }
             throw error;
         } finally {
-            client.release();
+            if (ownClient) client.release();
         }
+    }
+
+    /**
+     * Detecta posibles duplicados por código SKU, nomenclatura generada exacta o identidad estructural + presentación
+     */
+    static async verificarDuplicadosArticulo(db, payload = {}) {
+        const sku = String(payload.articulo_id || '').trim();
+        const excluirSku = String(payload.excluir_articulo_id || '').trim();
+        const descGenerada = String(payload.descripcion_generada || '').trim();
+        const familiaId = payload.familia_id ? parseInt(payload.familia_id, 10) : null;
+        const artPrincipalNorm = BunkerService.normalizarTextoComparacion(payload.articulo_principal || payload.descripcion || '');
+        const firmaPosNueva = BunkerService.normalizarFirmaPosiciones(payload.propiedades_dinamicas);
+        const kilosUnidad = Number(payload.kilos_unidad || 0);
+        const packUnidades = parseInt(payload.pack_unidades, 10) || 1;
+        const expUnidades = Boolean(payload.expresado_en_unidades);
+        const esWip = Boolean(payload.presentacion_variable_wip);
+        const esNuevo = Boolean(payload.es_nuevo || payload.crear_local);
+
+        const duplicadosMap = new Map();
+        const agregarMatch = (row, motivo) => {
+            if (!row || !row.articulo_id) return;
+            const prev = duplicadosMap.get(row.articulo_id);
+            const item = {
+                articulo_id: row.articulo_id,
+                descripcion_generada: row.descripcion_generada || row.descripcion || row.articulo_id,
+                kilos_unidad: Number(row.kilos_unidad || 0),
+                pack_unidades: parseInt(row.pack_unidades, 10) || 1,
+                expresado_en_gramos: Boolean(row.expresado_en_gramos),
+                expresado_en_unidades: Boolean(row.expresado_en_unidades),
+                stock_consolidado: Number(row.stock_consolidado || 0),
+                motivos: prev ? Array.from(new Set([...prev.motivos, motivo])) : [motivo]
+            };
+            duplicadosMap.set(row.articulo_id, item);
+        };
+
+        let codigoDuplicado = false;
+        const esPlaceholder = !sku || sku.startsWith('Se generará') || sku.includes('Generado') || sku.startsWith('Seleccione');
+        if (esNuevo && !esPlaceholder && (!excluirSku || sku.toUpperCase() !== excluirSku.toUpperCase())) {
+            const resCod = await db.query(
+                `SELECT ba.articulo_id, ba.descripcion, ba.descripcion_generada, ba.kilos_unidad, ba.pack_unidades,
+                        ba.expresado_en_gramos, ba.expresado_en_unidades, COALESCE(src.stock_consolidado, 0) AS stock_consolidado
+                 FROM public.bunker_articulos ba
+                 LEFT JOIN public.stock_real_consolidado src ON UPPER(BTRIM(src.articulo_numero)) = UPPER(BTRIM(ba.articulo_id))
+                 WHERE UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM($1))
+                 LIMIT 1`,
+                [sku]
+            );
+            if (resCod.rows.length > 0) {
+                codigoDuplicado = true;
+                agregarMatch(resCod.rows[0], 'CODIGO_DUPLICADO');
+            }
+        }
+
+        if (descGenerada) {
+            const descNorm = BunkerService.normalizarTextoComparacion(descGenerada);
+            const resNom = await db.query(
+                `SELECT ba.articulo_id, ba.descripcion, ba.descripcion_generada, ba.kilos_unidad, ba.pack_unidades,
+                        ba.expresado_en_gramos, ba.expresado_en_unidades, COALESCE(src.stock_consolidado, 0) AS stock_consolidado
+                 FROM public.bunker_articulos ba
+                 LEFT JOIN public.stock_real_consolidado src ON UPPER(BTRIM(src.articulo_numero)) = UPPER(BTRIM(ba.articulo_id))
+                 WHERE ($1 = '' OR UPPER(BTRIM(ba.articulo_id)) <> UPPER(BTRIM($1)))
+                   AND ba.descripcion_generada IS NOT NULL`,
+                [excluirSku]
+            );
+            for (const r of resNom.rows) {
+                if (BunkerService.normalizarTextoComparacion(r.descripcion_generada) === descNorm) {
+                    agregarMatch(r, 'NOMENCLATURA_IDENTICA');
+                }
+            }
+        }
+
+        if (familiaId && artPrincipalNorm && !esWip && (kilosUnidad > 0 || expUnidades)) {
+            const resEst = await db.query(
+                `SELECT ba.articulo_id, ba.descripcion, ba.descripcion_generada, ba.kilos_unidad, ba.pack_unidades,
+                        ba.expresado_en_gramos, ba.expresado_en_unidades, ba.propiedades_dinamicas,
+                        COALESCE(src.stock_consolidado, 0) AS stock_consolidado
+                 FROM public.bunker_articulos ba
+                 LEFT JOIN public.stock_real_consolidado src ON UPPER(BTRIM(src.articulo_numero)) = UPPER(BTRIM(ba.articulo_id))
+                 WHERE ba.familia_id = $1
+                   AND ($2 = '' OR UPPER(BTRIM(ba.articulo_id)) <> UPPER(BTRIM($2)))
+                   AND COALESCE(ba.expresado_en_unidades, false) = $3
+                   AND COALESCE(ba.pack_unidades, 1) = $4`,
+                [familiaId, excluirSku, expUnidades, packUnidades]
+            );
+            for (const r of resEst.rows) {
+                const propsR = r.propiedades_dinamicas || {};
+                if (propsR.presentacion_variable_wip === true) continue;
+                const princR = BunkerService.normalizarTextoComparacion(propsR.articulo_principal || r.descripcion || '');
+                if (princR !== artPrincipalNorm) continue;
+                const firmaR = BunkerService.normalizarFirmaPosiciones(propsR);
+                if (firmaR !== firmaPosNueva) continue;
+                if (!expUnidades && Math.abs(Number(r.kilos_unidad || 0) - kilosUnidad) >= 0.0005) continue;
+                agregarMatch(r, 'ESTRUCTURA_Y_PRESENTACION_IDENTICA');
+            }
+        }
+
+        const duplicados = Array.from(duplicadosMap.values());
+        return {
+            tiene_duplicados: duplicados.length > 0,
+            codigo_duplicado: codigoDuplicado,
+            duplicados
+        };
+    }
+
+    /**
+     * Lista presentaciones hermanas existentes en el Búnker (con su stock real consolidado)
+     * para mostrarlas preventivamente al clonar o configurar un artículo.
+     */
+    static async obtenerPresentacionesHermanas(db, params = {}) {
+        const familiaId = params.familia_id ? parseInt(params.familia_id, 10) : null;
+        const artPrincipalNorm = BunkerService.normalizarTextoComparacion(params.articulo_principal || params.descripcion || '');
+        let firmaPos = String(params.firma_posiciones || '');
+        if (!firmaPos && params.propiedades_dinamicas) {
+            firmaPos = BunkerService.normalizarFirmaPosiciones(params.propiedades_dinamicas);
+        }
+        const ingredienteId = params.ingrediente_id ? parseInt(params.ingrediente_id, 10) : null;
+        const excluirSku = String(params.excluir_articulo_id || '').trim();
+
+        const mapa = new Map();
+
+        if (familiaId && artPrincipalNorm) {
+            const rFam = await db.query(
+                `SELECT ba.articulo_id, ba.descripcion, ba.descripcion_generada, ba.kilos_unidad, ba.pack_unidades,
+                        ba.expresado_en_gramos, ba.expresado_en_unidades, ba.propiedades_dinamicas,
+                        COALESCE(src.stock_consolidado, 0) AS stock_consolidado
+                 FROM public.bunker_articulos ba
+                 LEFT JOIN public.stock_real_consolidado src ON UPPER(BTRIM(src.articulo_numero)) = UPPER(BTRIM(ba.articulo_id))
+                 WHERE ba.familia_id = $1`,
+                [familiaId]
+            );
+            for (const r of rFam.rows) {
+                const propsR = r.propiedades_dinamicas || {};
+                const princR = BunkerService.normalizarTextoComparacion(propsR.articulo_principal || r.descripcion || '');
+                if (princR !== artPrincipalNorm) continue;
+                const firmaR = BunkerService.normalizarFirmaPosiciones(propsR);
+                if (firmaPos && firmaR !== firmaPos) continue;
+                mapa.set(r.articulo_id, {
+                    articulo_id: r.articulo_id,
+                    descripcion_generada: r.descripcion_generada || r.descripcion || r.articulo_id,
+                    kilos_unidad: Number(r.kilos_unidad || 0),
+                    pack_unidades: parseInt(r.pack_unidades, 10) || 1,
+                    expresado_en_gramos: Boolean(r.expresado_en_gramos),
+                    expresado_en_unidades: Boolean(r.expresado_en_unidades),
+                    stock_consolidado: Number(r.stock_consolidado || 0),
+                    es_referente: excluirSku ? r.articulo_id.toUpperCase() === excluirSku.toUpperCase() : false
+                });
+            }
+        }
+
+        if (ingredienteId) {
+            const rIng = await db.query(
+                `SELECT DISTINCT ba.articulo_id, ba.descripcion, ba.descripcion_generada, ba.kilos_unidad, ba.pack_unidades,
+                        ba.expresado_en_gramos, ba.expresado_en_unidades,
+                        COALESCE(src.stock_consolidado, 0) AS stock_consolidado
+                 FROM public.bunker_articulos ba
+                 JOIN public.recetas r ON UPPER(BTRIM(r.articulo_numero)) = UPPER(BTRIM(ba.articulo_id))
+                 JOIN public.receta_ingredientes ri ON ri.receta_id = r.id
+                 LEFT JOIN public.stock_real_consolidado src ON UPPER(BTRIM(src.articulo_numero)) = UPPER(BTRIM(ba.articulo_id))
+                 WHERE ri.ingrediente_id = $1`,
+                [ingredienteId]
+            );
+            for (const r of rIng.rows) {
+                if (!mapa.has(r.articulo_id)) {
+                    mapa.set(r.articulo_id, {
+                        articulo_id: r.articulo_id,
+                        descripcion_generada: r.descripcion_generada || r.descripcion || r.articulo_id,
+                        kilos_unidad: Number(r.kilos_unidad || 0),
+                        pack_unidades: parseInt(r.pack_unidades, 10) || 1,
+                        expresado_en_gramos: Boolean(r.expresado_en_gramos),
+                        expresado_en_unidades: Boolean(r.expresado_en_unidades),
+                        stock_consolidado: Number(r.stock_consolidado || 0),
+                        es_referente: excluirSku ? r.articulo_id.toUpperCase() === excluirSku.toUpperCase() : false
+                    });
+                }
+            }
+        }
+
+        return Array.from(mapa.values()).sort((a, b) => a.kilos_unidad - b.kilos_unidad || a.articulo_id.localeCompare(b.articulo_id));
+    }
+
+    /**
+     * Deriva un SKU canónico limpio opcional a partir del SKU de un referente no-EMB/NB (ej. SLX5 + 1kg -> SLX1, SCHx2 + 500g -> SCHx500g)
+     */
+    static async sugerirSkuCanonicoClon(db, params = {}) {
+        const ref = String(params.referente_id || '').trim();
+        const kilos = Number(params.kilos_unidad || 0);
+        const packUnidades = parseInt(params.pack_unidades, 10) || 1;
+        const enGramos = Boolean(params.expresado_en_gramos);
+        const enUnidades = Boolean(params.expresado_en_unidades);
+
+        if (!ref || /^(EMB-|NB-|LAMDA-)/i.test(ref)) {
+            return { sugerido: null, disponible: false, motivo: 'Referente sin patrón canónico' };
+        }
+
+        const m = ref.match(/^([A-Za-z0-9_-]*?[A-Za-z])([xX])(\d+(?:[.,]\d+)?[gGkKuU]?)$/);
+        if (!m) {
+            return { sugerido: null, disponible: false, motivo: 'El referente no tiene sufijo de presentación [x|X]<peso>' };
+        }
+
+        const prefijo = m[1];
+        const sep = m[2];
+        const sufijoRef = m[3];
+        let sufijoNuevo = '';
+
+        if (enUnidades) {
+            sufijoNuevo = `${packUnidades}U`;
+        } else if (kilos <= 0) {
+            return { sugerido: null, disponible: false, motivo: 'Peso inválido' };
+        } else if (packUnidades > 1) {
+            const gramosUnit = Math.round((kilos / packUnidades) * 1000);
+            if (enGramos || gramosUnit < 1000) {
+                sufijoNuevo = `${packUnidades}${sep}${gramosUnit}g`;
+            } else {
+                const kgUnit = Number((kilos / packUnidades).toFixed(2));
+                sufijoNuevo = `${packUnidades}${sep}${kgUnit}`;
+            }
+        } else if (enGramos || kilos < 1) {
+            const gr = Math.round(kilos * 1000);
+            const usaG = /[gG]$/.test(sufijoRef) || gr < 1000;
+            sufijoNuevo = usaG ? `${gr}g` : `${kilos}`;
+        } else {
+            const kgStr = Number.isInteger(kilos) ? String(kilos) : String(kilos).replace('.', '');
+            const usaK = /[kK]$/.test(sufijoRef);
+            sufijoNuevo = usaK ? `${kgStr}k` : kgStr;
+        }
+
+        const sugerido = `${prefijo}${sep}${sufijoNuevo}`;
+        if (sugerido.toUpperCase() === ref.toUpperCase()) {
+            return { sugerido: null, disponible: false, motivo: 'Mismo SKU del referente' };
+        }
+
+        const resOcupado = await db.query(
+            `SELECT ba.articulo_id, ba.descripcion_generada
+             FROM public.bunker_articulos ba
+             WHERE UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM($1))
+             LIMIT 1`,
+            [sugerido]
+        );
+        const resSrcOcupado = await db.query(
+            `SELECT 1 FROM public.stock_real_consolidado WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1)) LIMIT 1`,
+            [sugerido]
+        );
+        const esUnico = resOcupado.rows.length === 0 && resSrcOcupado.rows.length === 0 && await BunkerService.esCodigoAlfaUnico(db, sugerido);
+
+        return {
+            sugerido,
+            disponible: esUnico,
+            ocupado_por: resOcupado.rows[0] || null
+        };
     }
 
     /**

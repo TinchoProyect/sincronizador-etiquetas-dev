@@ -6270,7 +6270,7 @@
         "character_maximum_length": 30,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'INTERNO'::character varying"
       },
       "verificado_por_cliente": {
@@ -6280,7 +6280,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "fecha_verificacion_cliente": {
@@ -8088,7 +8088,7 @@
         "character_maximum_length": 30,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'AUTO'::character varying"
       },
       "nodo_captacion_json": {
@@ -8098,7 +8098,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'{}'::jsonb"
       },
       "atendido_hasta_at": {
@@ -8118,7 +8118,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       }
     },
@@ -10396,7 +10396,7 @@
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "false"
       },
       "monto_fijado_por": {
@@ -12386,7 +12386,7 @@
         "character_maximum_length": null,
         "numeric_precision": 16,
         "numeric_scale": 0,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "0"
       },
       "prompt_guardado_id": {
@@ -15908,7 +15908,7 @@
         "character_maximum_length": 20,
         "numeric_precision": null,
         "numeric_scale": null,
-        "is_nullable": "NO",
+        "is_nullable": "YES",
         "column_default": "'HEREDAR_GRUPO'::character varying"
       },
       "precio_venta_vecino_anterior": {

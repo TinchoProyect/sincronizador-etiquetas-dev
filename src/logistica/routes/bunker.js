@@ -62,14 +62,17 @@ router.get('/sufijos-wip-historico', bunkerController.obtenerSufijosWIPHistorico
 // Pre-generación reactiva de códigos local
 router.get('/generar-identidad-local', bunkerController.generarIdentidadLocal);
 
+// Guardrail anti-duplicados, presentaciones hermanas y SKU canónico al clonar (antes de /articulos/:id)
+router.post('/articulos/verificar-duplicados', bunkerController.verificarDuplicadosArticulo);
+router.get('/articulos/hermanos', bunkerController.obtenerPresentacionesHermanas);
+router.get('/articulos/sugerir-sku-canonico', bunkerController.sugerirSkuCanonicoClon);
+router.get('/articulos/:id/dependencias-baja', bunkerController.auditarDependenciasBaja);
+
 // Obtener detalle de artículo
 router.get('/articulos/:id', bunkerController.obtenerArticulo);
 
 // Alta de un artículo en el Búnker
 router.post('/articulos', bunkerController.crearArticulo);
-
-// Consultar un artículo consolidado del Búnker
-router.get('/articulos/:id', bunkerController.obtenerArticulo);
 
 // Actualizar valores/márgenes en el Búnker
 router.put('/articulos/:id', bunkerController.actualizarArticulo);

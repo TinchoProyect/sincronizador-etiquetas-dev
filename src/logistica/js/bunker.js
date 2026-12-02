@@ -14,7 +14,16 @@ window.escapeHtmlAttr = function(val) {
         .replace(/>/g, '&gt;');
 };
 
+window.descripcionLegacyEditadaManualmente = false;
+window.skuCanonicoSeleccionado = null;
+
 document.addEventListener('DOMContentLoaded', async () => {
+    const inputDescLegacyInit = document.getElementById('bunker_descripcion_legacy');
+    if (inputDescLegacyInit) {
+        inputDescLegacyInit.addEventListener('input', () => {
+            window.descripcionLegacyEditadaManualmente = true;
+        });
+    }
     await window.cargarFamiliasBunker();
     await cargarListasDinamicas();
     await cargarRubrosTaxonomia();
@@ -493,10 +502,32 @@ async function buscarReferenteEnVivo(inputEl) {
 window.limpiarReferente = function() {
     window.articuloReferenteClonadoId = null;
     window.referenteCostoUnitario = 0;
+    window.descripcionLegacyEditadaManualmente = false;
+    window.skuCanonicoSeleccionado = null;
     const avisoCosto = document.getElementById('aviso_costo_proporcional');
     if (avisoCosto) {
         avisoCosto.innerHTML = '';
         avisoCosto.style.display = 'none';
+    }
+    const panelHermanos = document.getElementById('panel_hermanos_existentes');
+    if (panelHermanos) {
+        panelHermanos.innerHTML = '';
+        panelHermanos.style.display = 'none';
+    }
+    const panelSkuCan = document.getElementById('panel_sku_canonico_sugerido');
+    if (panelSkuCan) {
+        panelSkuCan.innerHTML = '';
+        panelSkuCan.style.display = 'none';
+    }
+    const alertaDup = document.getElementById('alerta_duplicado_vivo');
+    if (alertaDup) {
+        alertaDup.innerHTML = '';
+        alertaDup.style.display = 'none';
+    }
+    const avisoEnvase = document.getElementById('aviso_sugerencia_envase');
+    if (avisoEnvase) {
+        avisoEnvase.innerHTML = '';
+        avisoEnvase.style.display = 'none';
     }
     const inputReferente = document.getElementById('buscador_referente');
     if (inputReferente) inputReferente.value = '';
@@ -1538,6 +1569,16 @@ function actualizarLivePreview() {
 
     const finalDesc = parts.join(' ') + sufijoFisico;
     document.getElementById('live_preview').value = finalDesc;
+
+    const chkLocalLive = document.getElementById('chk_crear_local');
+    const inputDescLegacyLive = document.getElementById('bunker_descripcion_legacy');
+    if (chkLocalLive && chkLocalLive.checked && inputDescLegacyLive && !inputDescLegacyLive.disabled && !window.descripcionLegacyEditadaManualmente && finalDesc.trim()) {
+        inputDescLegacyLive.value = finalDesc.trim();
+    }
+
+    if (typeof window.programarChequeosClonYDuplicados === 'function') {
+        window.programarChequeosClonYDuplicados();
+    }
     return finalDesc;
 }
 
@@ -3173,20 +3214,22 @@ async function cargarListasDinamicas() {
         if (checklistContainer) {
             checklistContainer.innerHTML = ''; // Limpiar loader
             listasGlobales.forEach(lista => {
+                const esNodos = String(lista.canal_comercial || 'MAYORISTA').toUpperCase() === 'NODOS';
                 const label = document.createElement('label');
                 label.style.display = 'flex';
                 label.style.alignItems = 'center';
                 label.style.gap = '6px';
                 label.style.cursor = 'pointer';
-                label.style.background = 'white';
+                label.style.background = esNodos ? '#faf5ff' : 'white';
                 label.style.padding = '6px 12px';
-                label.style.border = '1px solid #cbd5e1';
+                label.style.border = esNodos ? '1.5px solid #c4b5fd' : '1px solid #cbd5e1';
                 label.style.borderRadius = '4px';
                 label.style.fontSize = '0.9em';
                 
                 label.innerHTML = `
-                    <input type="checkbox" name="listas_asignadas" value="${lista.id}" checked style="width: auto;">
+                    <input type="checkbox" name="listas_asignadas" value="${lista.id}" data-canal="${esNodos ? 'NODOS' : 'MAYORISTA'}" ${esNodos ? '' : 'checked'} style="width: auto;">
                     <span>${lista.nombre}</span>
+                    ${esNodos ? '<span style="background:#ede9fe; color:#6d28d9; padding:1px 6px; border-radius:4px; font-size:0.75em; font-weight:700;">🌐 Canal Nodos (Explícito)</span>' : ''}
                 `;
                 
                 const chk = label.querySelector('input');
@@ -3237,14 +3280,16 @@ async function cargarListasDinamicas() {
         const tbody = table.querySelector('#tbody-margenes');
         
         listasGlobales.forEach(lista => {
+            const esNodos = String(lista.canal_comercial || 'MAYORISTA').toUpperCase() === 'NODOS';
             const tr = document.createElement('tr');
+            if (esNodos) tr.style.backgroundColor = '#faf5ff';
             tr.innerHTML = `
-                <td>${lista.nombre}</td>
-                <td><input type="text" class="input-margen-dinamico" data-listaid="${lista.id}" value="0,00" placeholder="0,00" oninput="recalcularFilaPorMargen(${lista.id})" onfocus="limpiarFormatoInputFocus(this)" onblur="aplicarFormatoInputBlur(this)" data-decimals="2"></td>
+                <td>${lista.nombre}${esNodos ? ' <span style="font-size:0.75em; color:#6d28d9; font-weight:bold;">(Nodos)</span>' : ''}</td>
+                <td><input type="text" class="input-margen-dinamico" data-listaid="${lista.id}" value="0,00" placeholder="0,00" ${esNodos ? 'disabled' : ''} oninput="recalcularFilaPorMargen(${lista.id})" onfocus="limpiarFormatoInputFocus(this)" onblur="aplicarFormatoInputBlur(this)" data-decimals="2"></td>
                 <td id="s_iva_${lista.id}">$ 0,00</td>
                 <td id="iibb_${lista.id}">$ 0,00</td>
                 <td id="neta_${lista.id}" style="color: #15803d; font-weight: bold;">$ 0,00</td>
-                <td><input type="text" class="input-precio-final" id="precio_final_${lista.id}" data-listaid="${lista.id}" value="0,00" placeholder="0,00" oninput="recalcularFilaPorPrecioFinal(${lista.id})" onfocus="limpiarFormatoInputFocus(this)" onblur="aplicarFormatoInputBlur(this)" data-decimals="2"></td>
+                <td><input type="text" class="input-precio-final" id="precio_final_${lista.id}" data-listaid="${lista.id}" value="0,00" placeholder="0,00" ${esNodos ? 'disabled' : ''} oninput="recalcularFilaPorPrecioFinal(${lista.id})" onfocus="limpiarFormatoInputFocus(this)" onblur="aplicarFormatoInputBlur(this)" data-decimals="2"></td>
                 <td style="text-align: center;"><button type="button" class="btn-icon" style="color: #ef4444; font-size: 1.2em; border: none; background: transparent; cursor: pointer;" title="Resetear Valores" onclick="limpiarFilaFinanciera(${lista.id})">🗑️</button></td>
             `;
             tbody.appendChild(tr);
@@ -3261,7 +3306,13 @@ async function cargarListasDinamicas() {
 
 window.marcarTodasLasListas = function(checked) {
     const checkboxes = document.querySelectorAll('input[name="listas_asignadas"]');
+    let nodosOmitidos = 0;
     checkboxes.forEach(chk => {
+        const esNodos = String(chk.dataset.canal || '').toUpperCase() === 'NODOS';
+        if (checked && esNodos) {
+            nodosOmitidos++;
+            return;
+        }
         chk.checked = checked;
         const rowInputMargen = document.querySelector(`.input-margen-dinamico[data-listaid="${chk.value}"]`);
         const rowInputPrecio = document.querySelector(`.input-precio-final[data-listaid="${chk.value}"]`);
@@ -3278,6 +3329,16 @@ window.marcarTodasLasListas = function(checked) {
     });
     if (typeof recalcularTodaLaGrilla === 'function') {
         recalcularTodaLaGrilla();
+    }
+    if (checked && nodosOmitidos > 0) {
+        Swal.fire({
+            toast: true,
+            position: 'top-end',
+            icon: 'info',
+            title: 'Listas mayoristas seleccionadas. Canal Nodos requiere habilitación explícita.',
+            showConfirmButton: false,
+            timer: 2600
+        });
     }
 };
 
@@ -3304,6 +3365,8 @@ window.hidratarFormularioEdicion = async function(id, options = {}) {
 
         if (esModoClon) {
             window.articuloReferenteClonadoId = art.articulo_id;
+            window.descripcionLegacyEditadaManualmente = false;
+            window.skuCanonicoSeleccionado = null;
             articuloConsolidadoSeleccionado = legacyPrevio; // 🛡️ Preservar artículo Legacy si ya estaba seleccionado (ej. vía ?enrich=)
 
             // Poblar el buscador de referente y activar indicadores visuales de clonación
@@ -3499,7 +3562,10 @@ window.hidratarFormularioEdicion = async function(id, options = {}) {
 
         if (art.margenes && Array.isArray(art.margenes)) {
             art.margenes.forEach(m => {
-                const isDisponible = m.disponible !== false;
+                const chk = document.querySelector(`input[name="listas_asignadas"][value="${m.lista_id}"]`);
+                const esNodos = chk && String(chk.dataset.canal || '').toUpperCase() === 'NODOS';
+                // En modo clonación, nunca habilitar Canal Nodos por arrastre (requiere activación explícita)
+                const isDisponible = (esModoClon && esNodos) ? false : (m.disponible !== false);
                 
                 const inputMargen = document.querySelector(`.input-margen-dinamico[data-listaid="${m.lista_id}"]`);
                 if (inputMargen) {
@@ -3507,7 +3573,6 @@ window.hidratarFormularioEdicion = async function(id, options = {}) {
                     aplicarFormatoInputBlur(inputMargen);
                     inputMargen.disabled = !isDisponible;
                 }
-                const chk = document.querySelector(`input[name="listas_asignadas"][value="${m.lista_id}"]`);
                 if (chk) {
                     chk.checked = isDisponible;
                 }
@@ -3793,6 +3858,18 @@ window.hidratarFormularioEdicion = async function(id, options = {}) {
         }
 
         actualizarLivePreview();
+        if (typeof window.cargarPresentacionesHermanas === 'function') {
+            await window.cargarPresentacionesHermanas();
+        }
+        if (typeof window.verificarSugerenciaEnvasePorKilos === 'function') {
+            window.verificarSugerenciaEnvasePorKilos();
+        }
+        if (typeof window.verificarDuplicadosEnVivo === 'function') {
+            window.verificarDuplicadosEnVivo();
+        }
+        if (typeof window.actualizarSugerenciaSkuCanonicoEnVivo === 'function') {
+            window.actualizarSugerenciaSkuCanonicoEnVivo();
+        }
 
         if (esModoClon) {
             // Configurar UI para Modo Clon
@@ -4173,6 +4250,8 @@ window.cargarCatalogoPackaging = async function() {
                 opt.value = item.id;
                 opt.dataset.costo = costo;
                 opt.dataset.unidad = item.unidad_medida || 'Unidades';
+                opt.dataset.capacidadMaxKg = item.capacidad_max_kg !== null && item.capacidad_max_kg !== undefined ? String(item.capacidad_max_kg) : '';
+                opt.dataset.esEnvase = item.es_envase_fraccionamiento ? '1' : '0';
                 opt.textContent = `${item.nombre} (${window.formatCurrencyARG(costo)})`;
                 select.appendChild(opt);
             });
@@ -4353,6 +4432,9 @@ window.inicializarEventosReceta = function() {
         pkgSelect.addEventListener('change', () => {
             window.recalcularCostosReceta();
             window.aplicarCostoRecetaABaseYListas(false);
+            if (typeof window.verificarSugerenciaEnvasePorKilos === 'function') {
+                window.verificarSugerenciaEnvasePorKilos();
+            }
         });
     }
 
@@ -4402,6 +4484,9 @@ window.inicializarEventosReceta = function() {
             if (window.estadoRecetaArticulo && window.estadoRecetaArticulo.activa) {
                 window.recalcularCostosReceta();
                 window.aplicarCostoRecetaABaseYListas(false);
+                if (typeof window.verificarSugerenciaEnvasePorKilos === 'function') {
+                    window.verificarSugerenciaEnvasePorKilos();
+                }
             }
         });
     }
@@ -4631,6 +4716,335 @@ window.recalcularFilaPorPrecioFinal = function(listaId) {
         let nuevoMargen = ((precio_s_iva / costoBase) - 1) * 100;
         margenInput.value = new Intl.NumberFormat('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(nuevoMargen);
     }
+};
+
+// ==========================================
+// GUARDRAIL ANTI-DUPLICADOS, HERMANOS, ENVASE Y SKU CANÓNICO
+// ==========================================
+
+window._timerChequeoClonDup = null;
+
+window.obtenerFirmaPosicionesActual = function() {
+    const pares = [];
+    (dictLocal.propiedades || []).forEach(p => {
+        const eje = String(p.categoria || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+        const val = String(p.termino || p.valor || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+        if (eje && val) pares.push(`${eje}=${val}`);
+    });
+    pares.sort();
+    return pares.join('|');
+};
+
+window.programarChequeosClonYDuplicados = function() {
+    if (window._timerChequeoClonDup) clearTimeout(window._timerChequeoClonDup);
+    window._timerChequeoClonDup = setTimeout(() => {
+        if (typeof window.verificarDuplicadosEnVivo === 'function') window.verificarDuplicadosEnVivo();
+        if (typeof window.actualizarSugerenciaSkuCanonicoEnVivo === 'function') window.actualizarSugerenciaSkuCanonicoEnVivo();
+    }, 320);
+};
+
+window.cargarPresentacionesHermanas = async function() {
+    const cont = document.getElementById('panel_hermanos_existentes');
+    if (!cont) return;
+    const famId = document.getElementById('bunker_familia_id')?.value;
+    const principal = dictLocal.principal ? (dictLocal.principal.termino || '').trim() : '';
+    const ingId = window.estadoRecetaArticulo?.materiaPrima?.id || '';
+    if (!famId && !principal && !ingId) {
+        cont.style.display = 'none';
+        cont.innerHTML = '';
+        return;
+    }
+
+    try {
+        const qs = new URLSearchParams();
+        if (famId) qs.set('familia_id', famId);
+        if (principal) qs.set('articulo_principal', principal);
+        const firma = window.obtenerFirmaPosicionesActual();
+        if (firma) qs.set('firma_posiciones', firma);
+        if (ingId) qs.set('ingrediente_id', ingId);
+        if (window.articuloReferenteClonadoId) qs.set('excluir_articulo_id', window.articuloReferenteClonadoId);
+
+        const res = await fetch(`/api/logistica/bunker/articulos/hermanos?${qs.toString()}`);
+        const json = await res.json();
+        const hermanos = (json.success && Array.isArray(json.data)) ? json.data : [];
+        if (hermanos.length === 0) {
+            cont.style.display = 'none';
+            cont.innerHTML = '';
+            return;
+        }
+
+        const chips = hermanos.map(h => {
+            const bg = h.stock_consolidado > 0 ? '#dcfce7' : '#f1f5f9';
+            const border = h.stock_consolidado > 0 ? '#86efac' : '#cbd5e1';
+            const color = h.stock_consolidado > 0 ? '#166534' : '#334155';
+            const refTag = h.es_referente ? ' <span style="background:#7c3aed;color:#fff;padding:1px 5px;border-radius:3px;font-size:0.78em;">Referente</span>' : '';
+            return `
+                <a href="bunker.html?edit=${encodeURIComponent(h.articulo_id)}" target="_blank" title="Abrir [${h.articulo_id}] para editar en nueva pestaña"
+                   style="display:inline-flex; align-items:center; gap:6px; padding:5px 10px; background:${bg}; border:1px solid ${border}; color:${color}; border-radius:999px; text-decoration:none; font-size:0.86em; font-weight:600;">
+                    <span style="font-family:monospace; font-weight:800;">[${window.escapeHtmlAttr(h.articulo_id)}]</span>
+                    <span>${window.escapeHtmlAttr(h.descripcion_generada)}</span>
+                    <span style="background:rgba(255,255,255,0.85); padding:1px 6px; border-radius:999px; font-size:0.85em;">Stock: ${h.stock_consolidado}</span>
+                    ${refTag}
+                </a>
+            `;
+        }).join('');
+
+        cont.innerHTML = `
+            <div style="font-weight:700; color:#4c1d95; margin-bottom:6px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+                <span>📦 Presentaciones hermanas ya existentes en Búnker (${hermanos.length})</span>
+                <span style="font-size:0.8em; font-weight:normal; color:#64748b;">Clic en cualquiera para abrir y evitar duplicar una fracción que ya existe</span>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:6px;">${chips}</div>
+        `;
+        cont.style.display = 'block';
+    } catch (e) {
+        console.warn('⚠️ [BUNKER] Error cargando presentaciones hermanas:', e);
+    }
+};
+
+window.verificarDuplicadosEnVivo = async function() {
+    const box = document.getElementById('alerta_duplicado_vivo');
+    if (!box) return;
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const editId = urlParams.get('edit');
+    const isCrearLocal = document.getElementById('chk_crear_local')?.checked;
+    const esModoEdicionDirecta = Boolean(editId || (articuloConsolidadoSeleccionado && !window.articuloReferenteClonadoId && !isCrearLocal));
+    if (esModoEdicionDirecta) {
+        box.style.display = 'none';
+        box.innerHTML = '';
+        return;
+    }
+
+    const descGenerada = document.getElementById('live_preview')?.value.trim() || '';
+    const famId = document.getElementById('bunker_familia_id')?.value || null;
+    const principal = dictLocal.principal ? (dictLocal.principal.termino || '').trim() : '';
+    const kilos = parseInputValue(document.getElementById('kilos_unidad')) || 0;
+    const packUnid = parseInt(document.getElementById('cantidad_pack')?.value, 10) || 1;
+    const expUnidades = Boolean(document.getElementById('expresar_unidades')?.checked);
+    const esWip = Boolean(document.getElementById('presentacion_variable_wip')?.checked);
+    const articuloId = document.getElementById('bunker_id_pivote')?.value.trim() || '';
+
+    if (!principal && !descGenerada) {
+        box.style.display = 'none';
+        box.innerHTML = '';
+        return;
+    }
+
+    const posObj = {};
+    (dictLocal.propiedades || []).forEach((p, idx) => {
+        const valText = p.termino || p.valor;
+        if (valText && p.categoria) posObj[`pos_${idx + 1}`] = { eje: p.categoria, valor: valText };
+    });
+
+    try {
+        const res = await fetch('/api/logistica/bunker/articulos/verificar-duplicados', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                articulo_id: articuloId,
+                crear_local: Boolean(isCrearLocal),
+                es_nuevo: true,
+                descripcion_generada: descGenerada,
+                familia_id: famId,
+                articulo_principal: principal,
+                propiedades_dinamicas: { posiciones: posObj },
+                kilos_unidad: kilos,
+                pack_unidades: packUnid,
+                expresado_en_unidades: expUnidades,
+                presentacion_variable_wip: esWip
+            })
+        });
+        const json = await res.json();
+        const data = json.success ? json.data : null;
+        if (!data || !data.tiene_duplicados || !Array.isArray(data.duplicados) || data.duplicados.length === 0) {
+            box.style.display = 'none';
+            box.innerHTML = '';
+            return;
+        }
+
+        const itemsHtml = data.duplicados.map(d => `
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; background:#ffffff; padding:6px 10px; border-radius:6px; border:1px solid #fca5a5; margin-top:6px;">
+                <div>
+                    <strong style="font-family:monospace; color:#991b1b;">[${window.escapeHtmlAttr(d.articulo_id)}]</strong>
+                    <span style="color:#1e293b; font-weight:600;">${window.escapeHtmlAttr(d.descripcion_generada)}</span>
+                    <span style="background:#fef3c7; color:#92400e; padding:2px 6px; border-radius:999px; font-size:0.82em; font-weight:700; margin-left:6px;">Stock actual: ${d.stock_consolidado}</span>
+                </div>
+                <a href="bunker.html?edit=${encodeURIComponent(d.articulo_id)}" style="background:#dc2626; color:#ffffff; padding:4px 10px; border-radius:4px; font-size:0.82em; font-weight:700; text-decoration:none;">
+                    ✏️ Abrir existente
+                </a>
+            </div>
+        `).join('');
+
+        box.innerHTML = `
+            <div style="background:#fef2f2; border:1.5px solid #ef4444; border-radius:6px; padding:10px 12px; color:#991b1b; font-size:0.88em;">
+                <strong>⚠️ ¡Atención! Ya existe un artículo equivalente en el Búnker:</strong>
+                ${itemsHtml}
+            </div>
+        `;
+        box.style.display = 'block';
+    } catch (e) {
+        console.warn('⚠️ [BUNKER] Error verificando duplicados en vivo:', e);
+    }
+};
+
+window.usarSkuCanonicoSugerido = async function(skuSugerido, revertir = false) {
+    const pivoteEl = document.getElementById('bunker_id_pivote');
+    const barrasEl = document.getElementById('bunker_codigo_barras');
+    if (revertir) {
+        window.skuCanonicoSeleccionado = null;
+        if (pivoteEl) pivoteEl.value = 'Se generará EMB-XXXXXX';
+        if (barrasEl) barrasEl.value = 'Se generará de 10 dígitos';
+    } else {
+        window.skuCanonicoSeleccionado = skuSugerido;
+        if (pivoteEl) pivoteEl.value = skuSugerido;
+        if (barrasEl && (!barrasEl.value || barrasEl.value.includes('Se generará') || barrasEl.value.includes('Generado'))) {
+            const idRes = await window.generarIdentidadLocalAsync();
+            if (idRes && idRes.codigo_barras) {
+                barrasEl.value = idRes.codigo_barras;
+            }
+        }
+    }
+    if (typeof window.actualizarSugerenciaSkuCanonicoEnVivo === 'function') {
+        window.actualizarSugerenciaSkuCanonicoEnVivo();
+    }
+    if (typeof window.verificarDuplicadosEnVivo === 'function') {
+        window.verificarDuplicadosEnVivo();
+    }
+};
+
+window.actualizarSugerenciaSkuCanonicoEnVivo = async function() {
+    const cont = document.getElementById('panel_sku_canonico_sugerido');
+    if (!cont) return;
+    const isCrearLocal = document.getElementById('chk_crear_local')?.checked;
+    const refId = window.articuloReferenteClonadoId;
+    if (!isCrearLocal || !refId || /^(EMB-|NB-|LAMDA-)/i.test(refId)) {
+        cont.style.display = 'none';
+        cont.innerHTML = '';
+        return;
+    }
+
+    const kilos = parseInputValue(document.getElementById('kilos_unidad')) || 0;
+    const packUnid = parseInt(document.getElementById('cantidad_pack')?.value, 10) || 1;
+    const enGramos = Boolean(document.getElementById('expresar_gramos')?.checked);
+    const enUnidades = Boolean(document.getElementById('expresar_unidades')?.checked);
+    if (kilos <= 0 && !enUnidades) {
+        cont.style.display = 'none';
+        cont.innerHTML = '';
+        return;
+    }
+
+    try {
+        const qs = new URLSearchParams({
+            referente_id: refId,
+            kilos_unidad: String(kilos),
+            pack_unidades: String(packUnid),
+            expresado_en_gramos: String(enGramos),
+            expresado_en_unidades: String(enUnidades)
+        });
+        const res = await fetch(`/api/logistica/bunker/articulos/sugerir-sku-canonico?${qs.toString()}`);
+        const json = await res.json();
+        const data = json.success ? json.data : null;
+        if (!data || !data.sugerido) {
+            cont.style.display = 'none';
+            cont.innerHTML = '';
+            return;
+        }
+
+        const pivoteActual = document.getElementById('bunker_id_pivote')?.value.trim() || '';
+        const yaAplicado = pivoteActual.toUpperCase() === data.sugerido.toUpperCase();
+
+        if (!data.disponible && !yaAplicado) {
+            cont.innerHTML = `
+                <span style="display:inline-block; font-size:0.8em; color:#b45309; background:#fef3c7; border:1px solid #fde68a; padding:3px 8px; border-radius:4px;">
+                    ℹ️ El SKU canónico sugerido <code>${window.escapeHtmlAttr(data.sugerido)}</code> ya está en uso${data.ocupado_por ? ` (${window.escapeHtmlAttr(data.ocupado_por.descripcion_generada)})` : ''}.
+                </span>
+            `;
+            cont.style.display = 'block';
+            return;
+        }
+
+        if (yaAplicado) {
+            cont.innerHTML = `
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:0.8em;">
+                    <span style="color:#6d28d9; font-weight:700;">✅ Usando SKU canónico: <code>${window.escapeHtmlAttr(data.sugerido)}</code></span>
+                    <button type="button" onclick="window.usarSkuCanonicoSugerido('', true)" style="background:#f1f5f9; border:1px solid #cbd5e1; border-radius:4px; padding:2px 8px; cursor:pointer; font-size:0.95em; color:#334155;">
+                        ↩️ Volver a EMB-XXXXXX
+                    </button>
+                </div>
+            `;
+        } else {
+            cont.innerHTML = `
+                <button type="button" onclick="window.usarSkuCanonicoSugerido('${window.escapeHtmlAttr(data.sugerido)}', false)"
+                        style="background:#ede9fe; color:#5b21b6; border:1px solid #c4b5fd; border-radius:4px; padding:4px 10px; font-size:0.8em; font-weight:700; cursor:pointer;">
+                    ✨ Usar SKU canónico limpio: ${window.escapeHtmlAttr(data.sugerido)}
+                </button>
+            `;
+        }
+        cont.style.display = 'block';
+    } catch (e) {
+        console.warn('⚠️ [BUNKER] Error sugiriendo SKU canónico:', e);
+    }
+};
+
+window.aplicarEnvaseSugeridoPorKilos = function(idEnvase) {
+    const pkgSelect = document.getElementById('receta_packaging_select');
+    if (!pkgSelect) return;
+    pkgSelect.value = String(idEnvase);
+    window.recalcularCostosReceta();
+    window.aplicarCostoRecetaABaseYListas(false);
+    window.verificarSugerenciaEnvasePorKilos();
+};
+
+window.verificarSugerenciaEnvasePorKilos = function() {
+    const box = document.getElementById('aviso_sugerencia_envase');
+    const pkgSelect = document.getElementById('receta_packaging_select');
+    if (!box || !pkgSelect) return;
+
+    if (!window.estadoRecetaArticulo || !window.estadoRecetaArticulo.activa) {
+        box.style.display = 'none';
+        box.innerHTML = '';
+        return;
+    }
+
+    const kilos = parseInputValue(document.getElementById('kilos_unidad')) || 0;
+    const cat = Array.isArray(window.catalogoPackaging) ? window.catalogoPackaging : [];
+    if (kilos <= 0 || cat.length === 0) {
+        box.style.display = 'none';
+        box.innerHTML = '';
+        return;
+    }
+
+    const candidatos = cat
+        .filter(item => item.capacidad_max_kg !== null && item.capacidad_max_kg !== undefined && Number(item.capacidad_max_kg) > 0)
+        .sort((a, b) => {
+            const aEnv = a.es_envase_fraccionamiento ? 0 : 1;
+            const bEnv = b.es_envase_fraccionamiento ? 0 : 1;
+            if (aEnv !== bEnv) return aEnv - bEnv;
+            const aCap = Number(a.capacidad_max_kg);
+            const bCap = Number(b.capacidad_max_kg);
+            const aCabe = aCap >= kilos - 0.001 ? 0 : 1;
+            const bCabe = bCap >= kilos - 0.001 ? 0 : 1;
+            if (aCabe !== bCabe) return aCabe - bCabe;
+            return aCabe === 0 ? (aCap - bCap) : (bCap - aCap);
+        });
+
+    const optimo = candidatos[0];
+    if (!optimo || String(optimo.id) === String(pkgSelect.value)) {
+        box.style.display = 'none';
+        box.innerHTML = '';
+        return;
+    }
+
+    box.innerHTML = `
+        <div style="background:#fffbeb; border:1px solid #f59e0b; border-radius:4px; padding:6px 8px; font-size:0.8em; color:#92400e; display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+            <span>💡 Para <strong>${kilos} kg</strong> sugerimos <strong>${window.escapeHtmlAttr(optimo.nombre)}</strong> (cap. ${Number(optimo.capacidad_max_kg)} kg)</span>
+            <button type="button" onclick="window.aplicarEnvaseSugeridoPorKilos('${optimo.id}')" style="background:#d97706; color:#fff; border:none; border-radius:4px; padding:3px 8px; font-size:0.95em; font-weight:700; cursor:pointer;">
+                ✅ Aplicar
+            </button>
+        </div>
+    `;
+    box.style.display = 'block';
 };
 
 async function guardarArticuloBunker(event) {
@@ -4866,19 +5280,78 @@ async function guardarArticuloBunker(event) {
     };
 
     try {
-        Swal.fire({
-            title: 'Validando Transacción Búnker...',
-            allowOutsideClick: false,
-            didOpen: () => Swal.showLoading()
-        });
+        const enviarPayload = async (permitirDuplicado = false) => {
+            Swal.fire({
+                title: 'Validando Transacción Búnker...',
+                allowOutsideClick: false,
+                didOpen: () => Swal.showLoading()
+            });
 
-        const response = await fetch('/api/logistica/bunker/articulos', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        });
+            const bodyPayload = permitirDuplicado ? { ...payload, permitir_duplicado: true } : payload;
+            const response = await fetch('/api/logistica/bunker/articulos', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(bodyPayload)
+            });
 
-        const result = await response.json();
+            return { response, result: await response.json() };
+        };
+
+        let { response, result } = await enviarPayload(false);
+
+        if (response.status === 409 && result && result.codigo_duplicado) {
+            await Swal.fire({
+                icon: 'error',
+                title: 'Código SKU ya existente',
+                text: result.error || 'El código SKU indicado ya existe en el Búnker.'
+            });
+            return;
+        }
+
+        if (response.status === 409 && result && result.duplicado_detectado) {
+            const listaDups = Array.isArray(result.duplicados) ? result.duplicados : [];
+            const firstDup = listaDups[0];
+            const dupListHtml = listaDups.map(d => `
+                <li style="margin-bottom:4px;">
+                    <strong style="font-family:monospace;">[${window.escapeHtmlAttr(d.articulo_id)}]</strong>
+                    ${window.escapeHtmlAttr(d.descripcion_generada)}
+                    <span style="background:#dcfce7; color:#166534; padding:1px 6px; border-radius:999px; font-size:0.85em; font-weight:700;">Stock: ${d.stock_consolidado}</span>
+                </li>
+            `).join('');
+
+            const dupDecision = await Swal.fire({
+                icon: 'warning',
+                title: 'Posible Artículo Duplicado',
+                html: `
+                    <div style="text-align:left; font-size:0.92em; color:#1e293b;">
+                        <p>Ya existe en el Búnker un artículo con la misma nomenclatura o estructura/presentación:</p>
+                        <ul style="background:#fef2f2; border:1px solid #fecaca; border-radius:6px; padding:10px 24px; color:#991b1b; margin:8px 0;">
+                            ${dupListHtml}
+                        </ul>
+                        <p style="font-size:0.85em; color:#64748b;">Recomendamos abrir el existente en lugar de generar un clon duplicado.</p>
+                    </div>
+                `,
+                showCancelButton: true,
+                showDenyButton: true,
+                confirmButtonText: firstDup ? `✏️ Abrir [${firstDup.articulo_id}]` : 'Cancelar',
+                confirmButtonColor: '#2563eb',
+                denyButtonText: 'Crear duplicado igual (Excepción)',
+                denyButtonColor: '#d97706',
+                cancelButtonText: 'Seguir editando'
+            });
+
+            if (dupDecision.isConfirmed && firstDup) {
+                window.location.href = `bunker.html?edit=${encodeURIComponent(firstDup.articulo_id)}`;
+                return;
+            }
+            if (!dupDecision.isDenied) {
+                return;
+            }
+
+            const retryRes = await enviarPayload(true);
+            response = retryRes.response;
+            result = retryRes.result;
+        }
 
         if (response.ok && result.success) {
             console.log(`🚨 [VIGÍA DEPURADOR - AUDITORÍA F12] Guardado/Actualización de Artículo procesado exitosamente por la API. Atributos seleccionados auto-promovidos determinísticamente por IDs nativos a public.bunker_relacion_atributo_principal:`, result.data);
@@ -5130,12 +5603,19 @@ window.pregenerarCodigosLocal = function(silencioso = false) {
             const res = await fetch('/api/logistica/bunker/generar-identidad-local');
             const result = await res.json();
             if (result.success && result.data) {
-                document.getElementById('bunker_id_pivote').value = result.data.articulo_id;
-                document.getElementById('bunker_codigo_barras').value = result.data.codigo_barras;
+                const usarCanonicoSilencioso = Boolean(silencioso && window.skuCanonicoSeleccionado);
+                if (!usarCanonicoSilencioso) {
+                    window.skuCanonicoSeleccionado = null;
+                    document.getElementById('bunker_id_pivote').value = result.data.articulo_id;
+                }
+                const barrasActual = document.getElementById('bunker_codigo_barras').value;
+                if (!usarCanonicoSilencioso || !barrasActual || barrasActual.includes('Se generará') || barrasActual.includes('Generado')) {
+                    document.getElementById('bunker_codigo_barras').value = result.data.codigo_barras;
+                }
                 
                 // Rellenar también el panel estático superior para que el operador pueda copiarlos
-                document.getElementById('txt-generado-alfa').innerText = result.data.articulo_id;
-                document.getElementById('txt-generado-barras').innerText = result.data.codigo_barras;
+                document.getElementById('txt-generado-alfa').innerText = usarCanonicoSilencioso ? window.skuCanonicoSeleccionado : result.data.articulo_id;
+                document.getElementById('txt-generado-barras').innerText = document.getElementById('bunker_codigo_barras').value;
                 document.getElementById('panel-codigos-generados').style.display = 'block';
                 
                 if (!silencioso) {

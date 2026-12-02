@@ -345,7 +345,7 @@ exports.generarIdentidadLocal = async (req, res) => {
 exports.crearArticulo = async (req, res) => {
     try {
         const db = req.db;
-        const { articuloData, listasMargenes, nuevos_terminos_diccionario, solo_taxonomia } = req.body;
+        const { articuloData, listasMargenes, nuevos_terminos_diccionario, solo_taxonomia, permitir_duplicado } = req.body;
 
         if (!articuloData || !articuloData.descripcion) {
             return res.status(400).json({ success: false, error: 'Datos de artículo inválidos o faltantes' });
@@ -383,6 +383,51 @@ exports.crearArticulo = async (req, res) => {
 
         articuloData.articulo_id = articulo_id;
         articuloData.codigo_barras = esMarcador(codigo_barras) ? articulo_id : codigo_barras;
+
+        // Guardrail Anti-Duplicados en Altas Nuevas / Clones (evita pisar SKUs existentes y duplicar presentaciones)
+        const esAltaOClon = Boolean(articuloData.crear_local || articuloData.clonar_de_articulo_id) && !solo_taxonomia;
+        if (esAltaOClon) {
+            let propsDup = articuloData.propiedades_dinamicas || {};
+            if (typeof propsDup === 'string') {
+                try { propsDup = JSON.parse(propsDup); } catch (_) { propsDup = {}; }
+            }
+            const dupCheck = await BunkerService.verificarDuplicadosArticulo(db, {
+                articulo_id: articuloData.articulo_id,
+                crear_local: articuloData.crear_local,
+                es_nuevo: true,
+                descripcion_generada: articuloData.descripcion_abreviada || articuloData.descripcion,
+                familia_id: articuloData.familia_id,
+                articulo_principal: propsDup.articulo_principal || articuloData.descripcion,
+                propiedades_dinamicas: propsDup,
+                kilos_unidad: articuloData.kilos_unidad,
+                pack_unidades: articuloData.pack_unidades,
+                expresado_en_unidades: articuloData.expresado_en_unidades,
+                presentacion_variable_wip: Boolean(propsDup.presentacion_variable_wip || articuloData.solo_produccion_externa)
+            });
+
+            if (dupCheck.codigo_duplicado) {
+                const existente = dupCheck.duplicados[0];
+                return res.status(409).json({
+                    success: false,
+                    codigo_duplicado: true,
+                    duplicado_detectado: true,
+                    duplicados: dupCheck.duplicados,
+                    error: `El código SKU [${articuloData.articulo_id}] ya existe en el Búnker (${existente ? existente.descripcion_generada : ''}). Elegí otro código o editá el existente.`
+                });
+            }
+
+            if (dupCheck.tiene_duplicados && permitir_duplicado !== true) {
+                const resumenDups = dupCheck.duplicados
+                    .map(d => `[${d.articulo_id}] ${d.descripcion_generada} (Stock: ${d.stock_consolidado})`)
+                    .join(' · ');
+                return res.status(409).json({
+                    success: false,
+                    duplicado_detectado: true,
+                    duplicados: dupCheck.duplicados,
+                    error: `Ya existe un artículo equivalente en el Búnker: ${resumenDups}. Podés editar el existente o confirmar explícitamente la creación duplicada.`
+                });
+            }
+        }
 
         const esLocal = (articuloData.crear_local || (articulo_id && articulo_id.startsWith('EMB-')));
         if (esLocal && articuloData.codigo_barras) {
@@ -434,6 +479,50 @@ exports.crearArticulo = async (req, res) => {
     }
 };
 
+exports.verificarDuplicadosArticulo = async (req, res) => {
+    try {
+        const data = await BunkerService.verificarDuplicadosArticulo(req.db, req.body || {});
+        res.json({ success: true, data });
+    } catch (error) {
+        console.error('❌ [BUNKER] Error verificando duplicados:', error);
+        res.status(500).json({ success: false, error: 'Error interno verificando duplicados' });
+    }
+};
+
+exports.obtenerPresentacionesHermanas = async (req, res) => {
+    try {
+        const data = await BunkerService.obtenerPresentacionesHermanas(req.db, req.query || {});
+        res.json({ success: true, data });
+    } catch (error) {
+        console.error('❌ [BUNKER] Error obteniendo presentaciones hermanas:', error);
+        res.status(500).json({ success: false, error: 'Error interno consultando presentaciones hermanas' });
+    }
+};
+
+exports.sugerirSkuCanonicoClon = async (req, res) => {
+    try {
+        const data = await BunkerService.sugerirSkuCanonicoClon(req.db, req.query || {});
+        res.json({ success: true, data });
+    } catch (error) {
+        console.error('❌ [BUNKER] Error sugiriendo SKU canónico:', error);
+        res.status(500).json({ success: false, error: 'Error interno sugiriendo SKU canónico' });
+    }
+};
+
+exports.auditarDependenciasBaja = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const data = await BunkerService.auditarDependenciasBaja(req.db, id);
+        if (!data.existe) {
+            return res.status(404).json({ success: false, error: 'Artículo no encontrado en el Búnker' });
+        }
+        res.json({ success: true, data });
+    } catch (error) {
+        console.error(`❌ [BUNKER] Error auditando dependencias de ${req.params.id}:`, error);
+        res.status(500).json({ success: false, error: 'Error interno auditando dependencias' });
+    }
+};
+
 exports.eliminarArticulo = async (req, res) => {
     try {
         const { id } = req.params;
@@ -448,23 +537,28 @@ exports.eliminarArticulo = async (req, res) => {
             });
         }
         const result = await BunkerService.eliminarArticuloTransaccional(req.db, id);
-        if (result) {
+        if (result && result.eliminado) {
             try {
                 const { sincronizarCatalogoNodoDesdeBunker } = require('../../produccion/services/nodosBarrialesService');
-                await sincronizarCatalogoNodoDesdeBunker(id);
+                await sincronizarCatalogoNodoDesdeBunker(result.articulo_id || id);
             } catch (syncErr) {
                 console.warn('[BUNKER->NODOS] Aviso sincronizando eliminarArticulo:', syncErr.message);
             }
             triggerB2BSync('precios', `bunker:eliminarArticulo:${id}`);
-            res.json({ success: true, message: 'Artículo eliminado del Búnker exitosamente' });
+            res.json({
+                success: true,
+                message: 'Artículo eliminado del Búnker exitosamente',
+                purgado: result.purgado || []
+            });
         } else {
             res.status(404).json({ success: false, error: 'Artículo no encontrado en el Búnker' });
         }
     } catch (error) {
-        if (error && error.code === '23503') {
+        if (error && (error.statusCode === 409 || error.code === '23503')) {
             return res.status(409).json({
                 success: false,
-                error: `No se puede eliminar el artículo ${req.params.id} porque posee dependencias relacionales activas en el sistema.`
+                error: error.message || `No se puede eliminar el artículo ${req.params.id} porque posee dependencias relacionales activas en el sistema.`,
+                dependencias_bloqueantes: error.dependencias_bloqueantes || []
             });
         }
         console.error(`❌ [BUNKER] Error eliminando artículo ${req.params.id}:`, error);
@@ -592,13 +686,14 @@ exports.buscarInsumosBunker = async (req, res) => {
 exports.obtenerCatalogoPackaging = async (req, res) => {
     try {
         const query = `
-            SELECT id, nombre, unidad_medida, COALESCE(costo_patron, 0) as costo_patron, es_insumo
+            SELECT id, nombre, unidad_medida, COALESCE(costo_patron, 0) as costo_patron, es_insumo,
+                   capacidad_max_kg, COALESCE(es_envase_fraccionamiento, false) as es_envase_fraccionamiento
             FROM public.ingredientes
             WHERE es_insumo = true 
                OR nombre ILIKE '%bolsa%' 
                OR nombre ILIKE '%caja%'
                OR nombre ILIKE '%pack%'
-            ORDER BY nombre ASC
+            ORDER BY capacidad_max_kg ASC NULLS LAST, nombre ASC
         `;
         const result = await req.db.query(query);
         res.json({ success: true, data: result.rows });
