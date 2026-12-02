@@ -134,7 +134,7 @@
     }
 
     function mostrarPreviewEtiquetaZebraSwal(titulo, previewDataUrl, zplCode, onBack) {
-        window.__ultimaEtiquetaPreviewNodo = { titulo, previewDataUrl };
+        window.__ultimaEtiquetaPreviewNodo = { titulo, previewDataUrl, zplCode };
         Swal.fire({
             title: `🖨️ ${titulo}`,
             width: '760px',
@@ -143,10 +143,14 @@
                     <div style="background: #f1f5f9; padding: 12px; border-radius: 8px; border: 1px solid #cbd5e1; margin-bottom: 10px;">
                         <img src="${previewDataUrl}" alt="Preview Etiqueta Zebra" style="max-width: 100%; height: auto; border-radius: 4px; box-shadow: 0 2px 8px rgba(0,0,0,0.12);" />
                     </div>
-                    <div style="margin-bottom: 10px;">
+                    <div style="display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-bottom: 10px;">
                         <button type="button" onclick="window.__imprimirUltimaEtiquetaPreviewNodo()"
                             style="background: #0f172a; color: #fff; border: none; border-radius: 6px; padding: 8px 16px; font-size: 13px; font-weight: 700; cursor: pointer;">
-                            🖨️ Imprimir Etiqueta Ahora
+                            🖨️ Imprimir Etiqueta Ahora (Zebra ZPL)
+                        </button>
+                        <button type="button" onclick="window.__imprimirImagenRespaldoNavegadorNodo()"
+                            style="background: #e2e8f0; color: #334155; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 12px; font-size: 12px; font-weight: 700; cursor: pointer;">
+                            🖼️ Imprimir imagen (respaldo navegador)
                         </button>
                     </div>
                     <details style="text-align: left; font-size: 12px; color: #475569;">
@@ -162,10 +166,57 @@
         });
     }
 
-    window.__imprimirUltimaEtiquetaPreviewNodo = function () {
+    window.__imprimirImagenRespaldoNavegadorNodo = function () {
         const info = window.__ultimaEtiquetaPreviewNodo;
         if (info && info.previewDataUrl) {
             imprimirImagenEtiquetaEnNavegador(info.titulo || 'Etiqueta Zebra Nodo', info.previewDataUrl);
+        }
+    };
+
+    window.__imprimirUltimaEtiquetaPreviewNodo = async function () {
+        const info = window.__ultimaEtiquetaPreviewNodo;
+        if (!info || !info.zplCode) {
+            alert('No hay código ZPL disponible para imprimir.');
+            return;
+        }
+        try {
+            const res = await fetch('/api/produccion/nodos/deposito/imprimir-zpl', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    zpl: info.zplCode,
+                    tipo_etiqueta: 'ETIQUETA_NODO_PRODUCCION',
+                    descripcion: info.titulo || 'Etiqueta Zebra Nodo'
+                })
+            });
+            const data = await res.json();
+            if (!res.ok || !data.ok) {
+                throw new Error(data.error || 'Error despachando a Zebra');
+            }
+            const modo = data.despacho?.mode || 'OK';
+            if (modo === 'BLOQUEADA_LABORATORIO') {
+                Swal.fire({
+                    icon: 'info',
+                    title: 'Simulación en Modo Laboratorio',
+                    text: 'Etiqueta ZPL validada y registrada en cola de Laboratorio (sin disparo físico a Zebra).'
+                });
+            } else if (modo === 'PENDIENTE_CONFIRMACION_GALPON') {
+                Swal.fire({
+                    icon: 'info',
+                    title: 'Encolada para Galpón',
+                    text: 'La etiqueta ZPL quedó retenida en cola pendiente hasta confirmar desde la PC física.'
+                });
+            } else {
+                Swal.fire({
+                    icon: 'success',
+                    title: 'Enviada a impresora Zebra',
+                    text: `Estado del puente: ${modo}`,
+                    timer: 1600,
+                    showConfirmButton: false
+                });
+            }
+        } catch (err) {
+            alert('Error enviando etiqueta ZPL: ' + err.message);
         }
     };
 
@@ -221,10 +272,16 @@
                             <div><strong>Gestor:</strong> ${canasto.gestor_nombre} · <strong>Entrega:</strong> ${canasto.fecha_entrega_label}</div>
                             <div style="color: #475569; margin-top: 2px;">Avance de bolsas vecinales: <strong>${canasto.bolsas_armadas}/${canasto.total_bolsas} etiquetadas</strong></div>
                         </div>
-                        <button type="button" onclick="window.verQrMaestroCanastoDesdeProduccion(${canasto.id})"
-                            style="background: #0f172a; color: #fff; border: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: 700; cursor: pointer;">
-                            🖨️ Etiqueta QR Maestro Canasto
-                        </button>
+                        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                            <button type="button" onclick="window.verQrMaestroCanastoDesdeProduccion(${canasto.id})"
+                                style="background: #0f172a; color: #fff; border: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: 700; cursor: pointer;">
+                                🖨️ Etiqueta QR Maestro Canasto
+                            </button>
+                            <button type="button" onclick="window.imprimirTodoElCanastoZebraDesdeProduccion(${canasto.id}, '${canasto.codigo_canasto}')"
+                                style="background: #047857; color: #fff; border: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: 700; cursor: pointer;">
+                                🖨️ Imprimir Todo el Canasto en Zebra (1 clic)
+                            </button>
+                        </div>
                     </div>
                     <div style="max-height: 350px; overflow-y: auto; padding-right: 4px;">
                         ${filasPedidos || '<p>No hay pedidos vecinales en este canasto.</p>'}
@@ -305,6 +362,34 @@
             );
         } catch (err) {
             alert('Error: ' + err.message);
+        }
+    };
+
+    window.imprimirTodoElCanastoZebraDesdeProduccion = async function (canastoId, codigoCanasto) {
+        try {
+            const res = await fetch(`/api/produccion/nodos/deposito/canastos/${canastoId}/imprimir-todo-zebra`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+            });
+            const data = await res.json();
+            if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo imprimir el Canasto completo');
+
+            const modo = data.despacho_zebra?.mode || 'OK';
+            Swal.fire({
+                icon: modo === 'BLOQUEADA_LABORATORIO' ? 'info' : 'success',
+                title: modo === 'BLOQUEADA_LABORATORIO'
+                    ? `Simulación Lab — ${codigoCanasto || data.codigo_canasto}`
+                    : `🖨️ Canasto ${codigoCanasto || data.codigo_canasto} enviado a Zebra`,
+                html: `<div style="text-align:left; font-size:13px;">
+                    <div><strong>Manifiesto/QR Maestro:</strong> ${data.total_pares_manifiesto} par(es) (${data.total_pedidos} pedidos)</div>
+                    <div><strong>Bolsas cerradas:</strong> ${data.total_pares_bolsas} par(es)</div>
+                    <div><strong>Total secuencia rollo doble:</strong> ${data.total_pares_etiquetas} par(es)</div>
+                    <div style="margin-top:6px; color:#64748b;">Puente Zebra: <strong>${modo}</strong></div>
+                </div>`
+            });
+        } catch (err) {
+            alert('Error imprimiendo todo el Canasto: ' + err.message);
         }
     };
 

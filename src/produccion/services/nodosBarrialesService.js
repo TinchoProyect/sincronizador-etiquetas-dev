@@ -12,6 +12,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const db = require('../config/database');
+const { despacharZplAZebra } = require('../../services/zebraPrintBridgeService');
 const {
     convertirLogoAZplGfa,
     generarEtiquetaZplParNodo,
@@ -11046,37 +11047,71 @@ function calcularProximaEntregaNodo(configVentanas = [], fechaReferenciaInput = 
             if (diffCierre === 0) diffCierre = 1;
 
             const [hh, mm] = String(regla.cierre_hora || '14:00').split(':').map(n => Number(n) || 0);
-            const fechaCorte = new Date(
+            const ss = mm === 59 ? 59 : 0;
+            let fechaEntregaEff = new Date(fechaEntrega.getTime());
+            let fechaCorte = new Date(
                 fechaEntrega.getFullYear(),
                 fechaEntrega.getMonth(),
                 fechaEntrega.getDate() - diffCierre,
                 hh,
                 mm,
-                0
+                ss
             );
+            let ventanaRetiroEff = regla.ventana_retiro || '17:00 a 20:00 hs';
+            let esExcepcion = false;
+            let motivoExcepcion = null;
+
+            const fechaIsoBase = `${fechaEntrega.getFullYear()}-${String(fechaEntrega.getMonth() + 1).padStart(2, '0')}-${String(fechaEntrega.getDate()).padStart(2, '0')}`;
+            const listaExcepciones = Array.isArray(regla.excepciones) ? regla.excepciones : [];
+            const excMatch = listaExcepciones.find(e => e && String(e.fecha_entrega_iso || '').trim() === fechaIsoBase);
+            if (excMatch) {
+                esExcepcion = true;
+                motivoExcepcion = excMatch.motivo ? String(excMatch.motivo).trim() : null;
+                if (excMatch.cierre_iso) {
+                    const fExcCorte = new Date(excMatch.cierre_iso);
+                    if (!Number.isNaN(fExcCorte.getTime())) {
+                        if (String(excMatch.cierre_iso).includes(':59')) {
+                            fExcCorte.setSeconds(59, 999);
+                        }
+                        fechaCorte = fExcCorte;
+                    }
+                }
+                if (excMatch.fecha_entrega_nueva_iso && /^\d{4}-\d{2}-\d{2}$/.test(String(excMatch.fecha_entrega_nueva_iso).trim())) {
+                    const [ey, em, ed] = String(excMatch.fecha_entrega_nueva_iso).trim().split('-').map(Number);
+                    fechaEntregaEff = new Date(ey, em - 1, ed, 12, 0, 0);
+                }
+                if (excMatch.ventana_retiro) {
+                    ventanaRetiroEff = String(excMatch.ventana_retiro).trim();
+                }
+            }
 
             // Solo considerar entregas futuras (desde hoy en adelante)
-            const finDiaEntrega = new Date(fechaEntrega.getFullYear(), fechaEntrega.getMonth(), fechaEntrega.getDate(), 23, 59, 59);
+            const finDiaEntrega = new Date(fechaEntregaEff.getFullYear(), fechaEntregaEff.getMonth(), fechaEntregaEff.getDate(), 23, 59, 59);
             if (finDiaEntrega < ahora) continue;
 
-            const nombreDiaEntrega = NOMBRES_DIAS[dowEntrega];
+            const dowEff = fechaEntregaEff.getDay();
+            const nombreDiaEntrega = NOMBRES_DIAS[dowEff];
             const nombreDiaCierre = NOMBRES_DIAS[fechaCorte.getDay()];
-            const fechaCorta = formatearFechaCortaEs(fechaEntrega);
-            const fechaIso = `${fechaEntrega.getFullYear()}-${String(fechaEntrega.getMonth() + 1).padStart(2, '0')}-${String(fechaEntrega.getDate()).padStart(2, '0')}`;
+            const fechaCorta = formatearFechaCortaEs(fechaEntregaEff);
+            const fechaIso = `${fechaEntregaEff.getFullYear()}-${String(fechaEntregaEff.getMonth() + 1).padStart(2, '0')}-${String(fechaEntregaEff.getDate()).padStart(2, '0')}`;
+            const horaCierreFmt = `${String(fechaCorte.getHours()).padStart(2, '0')}:${String(fechaCorte.getMinutes()).padStart(2, '0')}`;
 
             candidatas.push({
                 fecha_entrega_iso: fechaIso,
                 fecha_entrega_corta: fechaCorta,
                 dia_entrega_nombre: nombreDiaEntrega,
-                ventana_retiro: regla.ventana_retiro || '17:00 a 20:00 hs',
+                ventana_retiro: ventanaRetiroEff,
                 cierre_dia_nombre: nombreDiaCierre,
-                cierre_hora: regla.cierre_hora || '14:00',
+                cierre_hora: horaCierreFmt,
                 cierre_fecha_corta: formatearFechaCortaEs(fechaCorte),
-                timestamp_entrega: fechaEntrega.getTime(),
+                timestamp_entrega: fechaEntregaEff.getTime(),
                 timestamp_corte: fechaCorte.getTime(),
                 abierta: ahora.getTime() <= fechaCorte.getTime(),
-                label_completo: `${nombreDiaEntrega} ${fechaCorta} (${regla.ventana_retiro || '17:00 a 20:00 hs'})`,
-                label_corte: `${nombreDiaCierre} ${formatearFechaCortaEs(fechaCorte)} a las ${regla.cierre_hora || '14:00'} hs`
+                es_excepcion: esExcepcion,
+                motivo_excepcion: motivoExcepcion,
+                mensaje_vecino_custom: regla.mensaje_vecino_custom ? String(regla.mensaje_vecino_custom).trim() : null,
+                label_completo: `${nombreDiaEntrega} ${fechaCorta} (${ventanaRetiroEff})`,
+                label_corte: `${nombreDiaCierre} ${formatearFechaCortaEs(fechaCorte)} a las ${horaCierreFmt} hs`
             });
         }
     }
@@ -11086,15 +11121,24 @@ function calcularProximaEntregaNodo(configVentanas = [], fechaReferenciaInput = 
     const primeraAbierta = candidatas.find(c => c.abierta) || candidatas[0];
     const cerradaReciente = candidatas.find(c => !c.abierta && c.timestamp_entrega < (primeraAbierta?.timestamp_entrega || Infinity));
 
+    let mensajeVecinoFinal = '';
+    if (cerradaReciente) {
+        mensajeVecinoFinal = `El cierre para la entrega del ${cerradaReciente.dia_entrega_nombre} ${cerradaReciente.fecha_entrega_corta} finalizó el ${cerradaReciente.cierre_dia_nombre} a las ${cerradaReciente.cierre_hora} hs. Tu pedido se agenda automáticamente para el ${primeraAbierta.label_completo}.`;
+    } else if (primeraAbierta?.mensaje_vecino_custom) {
+        mensajeVecinoFinal = primeraAbierta.es_excepcion
+            ? `${primeraAbierta.motivo_excepcion ? `${primeraAbierta.motivo_excepcion}: ` : ''}Cierre especial el ${primeraAbierta.label_corte} · Entrega ${primeraAbierta.label_completo}.`
+            : primeraAbierta.mensaje_vecino_custom;
+    } else {
+        mensajeVecinoFinal = `Pedidos abiertos hasta el ${primeraAbierta.label_corte} para recibir o retirar el ${primeraAbierta.label_completo}.`;
+    }
+
     return {
         ahora_iso: ahora.toISOString(),
         asignada: primeraAbierta,
         paso_horario_corte: Boolean(cerradaReciente),
         entrega_anterior_cerrada: cerradaReciente || null,
         proximas_ventanas: candidatas.filter(c => c.abierta).slice(0, 4),
-        mensaje_vecino: cerradaReciente
-            ? `El cierre para la entrega del ${cerradaReciente.dia_entrega_nombre} ${cerradaReciente.fecha_entrega_corta} finalizó el ${cerradaReciente.cierre_dia_nombre} a las ${cerradaReciente.cierre_hora} hs. Tu pedido se agenda automáticamente para el ${primeraAbierta.label_completo}.`
-            : `Pedidos abiertos hasta el ${primeraAbierta.label_corte} para recibir o retirar el ${primeraAbierta.label_completo}.`
+        mensaje_vecino: mensajeVecinoFinal
     };
 }
 
@@ -13038,6 +13082,10 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
 
         await client.query('COMMIT');
 
+        if (medioPago === 'EFECTIVO') {
+            sincronizarNodosConCircuitoOperativoLamda(null, { pedidoId: Number(pedidoRow.id) }).catch(() => {});
+        }
+
         return {
             pedido: {
                 ...pedidoRow,
@@ -13403,8 +13451,13 @@ async function sincronizarCanastosEstacionNodos(runner = null) {
         // Generar código limpio para el canasto
         const matchFecha = String(g.fecha_entrega_label || '').match(/(\d{2})\/(\d{2})/);
         const sufijoFecha = matchFecha ? `${matchFecha[1]}${matchFecha[2]}` : `L${seqIndex}`;
-        const prefijoDia = String(g.fecha_entrega_label || '').toUpperCase().startsWith('SAB') || String(g.fecha_entrega_label || '').toUpperCase().startsWith('SÁB')
-            ? 'SAB'
+        const labelNormCan = String(g.fecha_entrega_label || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+        const prefijoDia = labelNormCan.startsWith('SAB') ? 'SAB'
+            : labelNormCan.startsWith('JUE') ? 'JUE'
+            : labelNormCan.startsWith('VIE') ? 'VIE'
+            : labelNormCan.startsWith('LUN') ? 'LUN'
+            : labelNormCan.startsWith('MAR') ? 'MAR'
+            : labelNormCan.startsWith('DOM') ? 'DOM'
             : 'MIE';
         const codigoCanasto = `CAN-N${String(g.nodo_id).padStart(2, '0')}-${prefijoDia}${sufijoFecha}`;
         const qrPayload = `LAMDA-CANASTO|${codigoCanasto}|NODO-${g.nodo_id}`;
@@ -14952,6 +15005,8 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
                    COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, npi.nombre_publico) AS nombre_oficial_lamda,
                    COALESCE(nac.kilos_unidad, 0.25)::numeric(10,3) AS kilos_unidad,
                    COALESCE(nac.flujo_lamda, 2)::int AS flujo_lamda,
+                   COALESCE(nac.modalidad_operativa, 'FRACCIONADO_PLANTA') AS modalidad_operativa,
+                   COALESCE(ba.no_producido_por_lambda, false) AS no_producido_por_lambda,
                    COALESCE(npi.es_combo, nac.es_combo, ba.es_combo, false) AS es_combo_item,
                    COALESCE(bf.nombre, ba.rubro, nac.familia_bunker_nombre, nac.categoria_familiar, 'Fraccionados') AS categoria_familiar
             FROM public.nodos_pedidos_items npi
@@ -15009,6 +15064,8 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
             nombre_oficial_lamda: nomOf,
             etiqueta_oficial_lamda: formatearEtiquetaTecnicaArticulo(skuOf, nomOf),
             nombre_publico: nomOf,
+            modalidad_operativa: String(rawIt.modalidad_operativa || 'FRACCIONADO_PLANTA').toUpperCase(),
+            es_envasado_origen: String(rawIt.modalidad_operativa || '').toUpperCase() === 'ENVASADO_ORIGEN' || Boolean(rawIt.no_producido_por_lambda),
             es_combo: esComboEf,
             componentes_combo: esComboEf ? compsCombo : []
         };
@@ -15044,7 +15101,7 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
         // Construir consolidado de mercadería a fraccionar/retirar de estantería para completar este Canasto (explotando Combos en sus SKUs hijos)
         const mapaConsolidado = new Map();
         const registrarUnidadConsolidadoCanasto = ({
-            articuloCatalogoId, sku, nombreOficial, presentacion, categoria, flujo, kilosU, cantidad, estaLista, codigoPedido, vecinoNombre, notaCombo
+            articuloCatalogoId, sku, nombreOficial, presentacion, categoria, flujo, modalidadOperativa, esEnvasadoOrigen, kilosU, cantidad, estaLista, codigoPedido, vecinoNombre, notaCombo
         }) => {
             const key = `${sku || nombreOficial}`;
             if (!mapaConsolidado.has(key)) {
@@ -15057,6 +15114,8 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
                     presentacion_etiqueta: presentacion || '',
                     categoria_familiar: categoria || '',
                     flujo_lamda: Number(flujo || 2),
+                    modalidad_operativa: modalidadOperativa || 'FRACCIONADO_PLANTA',
+                    es_envasado_origen: Boolean(esEnvasadoOrigen),
                     kilos_unidad: Number(kilosU || 0.25),
                     bolsas_totales: 0,
                     bolsas_listas: 0,
@@ -15096,6 +15155,8 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
                         presentacion: '',
                         categoria: 'Componente Combo',
                         flujo: 2,
+                        modalidadOperativa: 'FRACCIONADO_PLANTA',
+                        esEnvasadoOrigen: false,
                         kilosU: Number(comp.kilos_unidad || 0.25),
                         cantidad: cantH,
                         estaLista,
@@ -15112,6 +15173,8 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
                     presentacion: it.presentacion_etiqueta || '',
                     categoria: it.categoria_familiar || '',
                     flujo: Number(it.flujo_lamda || 2),
+                    modalidadOperativa: it.modalidad_operativa || 'FRACCIONADO_PLANTA',
+                    esEnvasadoOrigen: Boolean(it.es_envasado_origen),
                     kilosU: Number(it.kilos_unidad || 0.25),
                     cantidad: cant,
                     estaLista,
@@ -15226,7 +15289,7 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
 
             // Alimentar el consolidado de SKUs hacia Carros de Producción para órdenes habilitadas aún no despachadas (explotando Combos en sus SKUs hijos)
             if (habilitadoArmado && !yaDespachado) {
-                const acumularConsolidadoFulfillment = (skuF, nomF, presF, catF, flujoF, kgF, cantF, catIdF, notaComboF) => {
+                const acumularConsolidadoFulfillment = (skuF, nomF, presF, catF, flujoF, modalidadF, esOrigenF, kgF, cantF, catIdF, notaComboF) => {
                     const skuKey = String(skuF || nomF).trim().toUpperCase();
                     if (!mapaConsolidadoFulfillment.has(skuKey)) {
                         const stockActual = mapaStockPorSku.has(skuKey) ? Number(mapaStockPorSku.get(skuKey)) : 0;
@@ -15238,6 +15301,8 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
                             presentacion_etiqueta: presF || '',
                             categoria_familiar: catF || '',
                             flujo_lamda: Number(flujoF || 2),
+                            modalidad_operativa: modalidadF || 'FRACCIONADO_PLANTA',
+                            es_envasado_origen: Boolean(esOrigenF),
                             kilos_unidad: kgF,
                             unidades_requeridas: 0,
                             unidades_empaquetadas: 0,
@@ -15246,6 +15311,7 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
                             stock_consolidado_actual: stockActual,
                             faltante_fraccionar_unidades: 0,
                             faltante_fraccionar_kilos: 0,
+                            faltante_reponer_unidades: 0,
                             ordenes_detalle: []
                         });
                     }
@@ -15254,8 +15320,10 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
                     if (yaEmpaquetado) entry.unidades_empaquetadas += cantF;
                     else entry.unidades_pendientes_empaque += cantF;
                     entry.kilos_requeridos = Number((entry.unidades_requeridas * entry.kilos_unidad).toFixed(3));
-                    entry.faltante_fraccionar_unidades = Math.max(0, Number((entry.unidades_requeridas - entry.stock_consolidado_actual).toFixed(2)));
-                    entry.faltante_fraccionar_kilos = Number((entry.faltante_fraccionar_unidades * entry.kilos_unidad).toFixed(3));
+                    const faltanteNetoU = Math.max(0, Number((entry.unidades_requeridas - entry.stock_consolidado_actual).toFixed(2)));
+                    entry.faltante_reponer_unidades = entry.es_envasado_origen ? faltanteNetoU : 0;
+                    entry.faltante_fraccionar_unidades = entry.es_envasado_origen ? 0 : faltanteNetoU;
+                    entry.faltante_fraccionar_kilos = entry.es_envasado_origen ? 0 : Number((faltanteNetoU * entry.kilos_unidad).toFixed(3));
                     entry.ordenes_detalle.push({
                         codigo_pedido: p.codigo_pedido,
                         nombre_marca: nRow.nombre_marca || '',
@@ -15277,6 +15345,8 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
                             '',
                             'Componente Combo',
                             2,
+                            'FRACCIONADO_PLANTA',
+                            false,
                             Number(comp.kilos_unidad || 0.25),
                             cant * Math.max(1, Number(comp.cantidad || 1)),
                             null,
@@ -15290,6 +15360,8 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
                         it.presentacion_etiqueta || '',
                         it.categoria_familiar || '',
                         Number(it.flujo_lamda || 2),
+                        it.modalidad_operativa || 'FRACCIONADO_PLANTA',
+                        Boolean(it.es_envasado_origen),
                         kgU,
                         cant,
                         it.articulo_catalogo_id,
@@ -15619,6 +15691,85 @@ async function generarEtiquetaQrMaestroCanasto(canastoId) {
         logo_zpl_config: canasto.logo_zpl_config,
         pedidos: pedidosRes.rows
     });
+}
+
+/**
+ * Despacha un bloque ZPL generado por el módulo de Nodos a la impresora térmica Zebra
+ * utilizando exclusivamente el puente backend `zebraPrintBridgeService`:
+ * - En Laboratorio (`etiquetas_pruebas`) queda retenido en `zebra_print_queue` (`BLOQUEADA_LABORATORIO`).
+ * - En Producción Local/Cloud imprime directo o encola vía presencia física loopback `:3099`.
+ */
+async function imprimirZplNodosEnZebra({
+    zpl = '',
+    tipoEtiqueta = 'ETIQUETA_NODO_ZPL',
+    descripcion = ''
+} = {}) {
+    const zplClean = String(zpl || '').trim();
+    if (!zplClean || !zplClean.includes('^XA')) {
+        throw new Error('Código ZPL inválido o vacío para impresión térmica Zebra.');
+    }
+    return despacharZplAZebra({
+        zplContent: zplClean,
+        tipoEtiqueta: String(tipoEtiqueta || 'ETIQUETA_NODO_ZPL').trim().slice(0, 60),
+        descripcion: String(descripcion || 'Etiqueta Nodo Zebra').trim().slice(0, 280),
+        nombreImpresora: 'Zebra'
+    });
+}
+
+/**
+ * Imprime en una sola secuencia continua de rollo doble (^PW830 ^LL280):
+ * 1) Todas las páginas del QR Maestro + Manifiesto del Canasto (paginado de a 6 pedidos).
+ * 2) Todas las etiquetas individuales de bolsas cerradas de los pedidos activos del Canasto.
+ */
+async function imprimirTodoElCanastoEnZebra(canastoId) {
+    await asegurarEsquemaNodosBarriales();
+    const etiquetaCanasto = await generarEtiquetaQrMaestroCanasto(canastoId);
+
+    const pedidosRes = await db.query(
+        `SELECT id, codigo_pedido
+         FROM public.nodos_pedidos_vecinos
+         WHERE lote_canasto_id = $1::int
+           AND COALESCE(estado_operativo, '') <> 'ANULADO'
+         ORDER BY id ASC`,
+        [Number(canastoId)]
+    );
+
+    const etiquetasBolsas = [];
+    let totalParesBolsas = 0;
+    for (const ped of pedidosRes.rows) {
+        const etq = await generarEtiquetaDePedidoExistente(ped.id);
+        etiquetasBolsas.push(etq);
+        totalParesBolsas += Number(etq?.total_hojas || 1);
+    }
+
+    const totalParesManifiesto = Number(etiquetaCanasto?.total_hojas || 1);
+    const zplCompleto = [
+        etiquetaCanasto?.zpl || '',
+        ...etiquetasBolsas.map(e => e?.zpl || '')
+    ].filter(s => String(s || '').trim().length > 0).join('\n\n');
+
+    if (!zplCompleto) {
+        throw new Error('El Canasto no contiene etiquetas ZPL para imprimir.');
+    }
+
+    const descripcion = `Canasto ${etiquetaCanasto.codigo_canasto} (Manifiesto ${totalParesManifiesto}p + ${etiquetasBolsas.length} bolsas / ${totalParesBolsas}p)`;
+    const despachoZebra = await despacharZplAZebra({
+        zplContent: zplCompleto,
+        tipoEtiqueta: 'CANASTO_COMPLETO_NODOS',
+        descripcion,
+        nombreImpresora: 'Zebra'
+    });
+
+    return {
+        codigo_canasto: etiquetaCanasto.codigo_canasto,
+        total_pedidos: etiquetasBolsas.length,
+        total_pares_manifiesto: totalParesManifiesto,
+        total_pares_bolsas: totalParesBolsas,
+        total_pares_etiquetas: totalParesManifiesto + totalParesBolsas,
+        despacho_zebra: despachoZebra,
+        zpl: zplCompleto,
+        preview_manifiesto_base64: etiquetaCanasto.preview_rollo_base64
+    };
 }
 
 /**
@@ -20606,7 +20757,8 @@ async function actualizarEstadoEntregaVecinoPorGestor(nodoId, pedidoId, payload 
             medio_pago: 'EFECTIVO',
             comprobante_referencia: `REC-EFVO-${ped.codigo_pedido}`,
             nota: payload.nota_cobro || `Cobrado en efectivo al entregar #${ped.codigo_pedido}`,
-            origen_disparo: 'ENTREGA_GESTOR_UN_TOQUE'
+            origen_disparo: 'ENTREGA_GESTOR_UN_TOQUE',
+            omitir_whatsapp_automatico: Boolean(payload.omitir_whatsapp_automatico)
         });
         cobroRegistrado = true;
         envioWhatsappRecibo = resConc?.ultimo_envio_whatsapp_recibo || null;
@@ -23018,6 +23170,8 @@ module.exports = {
     armarBolsaPedidoVecino,
     armarTodasBolsasDeCanasto,
     generarEtiquetaQrMaestroCanasto,
+    imprimirZplNodosEnZebra,
+    imprimirTodoElCanastoEnZebra,
     confirmarRetiroCanastoPorGestor,
     reabrirCanastoParaPruebaLaboratorio,
     marcarEmpaqueFulfillmentPedido,

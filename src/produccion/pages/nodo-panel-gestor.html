@@ -9672,8 +9672,8 @@
                         </a>
                       ` : ''}
                       ${(!pagado && permiteEfvoActivo && esEfvo) ? `
-                        <button type="button" class="btn-primary" style="min-height:38px; padding:6px 12px; font-size:0.82rem;" onclick="cobrarEnEfectivoYEmitirReciboGestor(${p.id})">
-                          💵 Cobrar Efectivo
+                        <button type="button" class="btn-primary" data-testid="btn-cobro-efectivo-wa-${p.id}" style="min-height:38px; padding:6px 12px; font-size:0.82rem; background:#15803d; border-color:#15803d;" onclick="confirmarEntregaCobroYEnviarReciboWaGestor(${p.id})">
+                          💵 Confirmar cobro en efectivo y enviar recibo
                         </button>
                       ` : ''}
                       ${pagado ? `
@@ -9796,9 +9796,9 @@
             </div>
           </div>
           <div style="display:flex; flex-direction:column; gap:10px;">
-            <button type="button" data-testid="btn-confirmar-entrega-cobro-efectivo" onclick="cerrarModalReciboGestor(); avanzarEstadoEntregaGestor(${p.id}, 'ENTREGADO', true);"
+            <button type="button" data-testid="btn-confirmar-entrega-cobro-efectivo" onclick="cerrarModalReciboGestor(); confirmarEntregaCobroYEnviarReciboWaGestor(${p.id});"
               style="width:100%; padding:13px 14px; border-radius:12px; border:none; background:#16a34a; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.92rem; cursor:pointer; text-align:center;">
-              💵 Entregado + Cobré ${fmt(p.total_vecino)} en Efectivo
+              💵 Confirmar cobro en efectivo (${fmt(p.total_vecino)}) y enviar recibo
             </button>
             <button type="button" class="btn-soft" onclick="cerrarModalReciboGestor()">Cancelar</button>
           </div>
@@ -9818,6 +9818,7 @@
           body: JSON.stringify({
             accion,
             registrar_cobro_efectivo: Boolean(registrarCobroEfectivo),
+            omitir_whatsapp_automatico: Boolean(opciones.omitirWhatsappAutomatico),
             motivo: opciones.motivo || '',
             salir_a_reparto: Boolean(opciones.salirAReparto),
             actor: GSTATE.nodo.gestor_nombre || 'Referente comercial'
@@ -9903,6 +9904,123 @@
       } catch (_) {
         mostrarAvisoPantallaGestor('Error de comunicación al registrar el cobro en efectivo.', 'error');
       }
+    }
+
+    function normalizarTelefonoWaGestor(telRaw) {
+      if (GSTATE.modoLaboratorio && GSTATE.telefonoPruebas) {
+        const testDigits = String(GSTATE.telefonoPruebas).replace(/\D/g, '');
+        if (testDigits) return testDigits;
+      }
+      let digits = String(telRaw || '').replace(/\D/g, '');
+      if (!digits) return '';
+      if (!digits.startsWith('54')) {
+        digits = digits.replace(/^0+/, '');
+        if (digits.length > 10 && digits.startsWith('15')) {
+          digits = digits.slice(2);
+        }
+        digits = `549${digits}`;
+      }
+      return digits;
+    }
+
+    function construirTextoReciboEfectivoMarcaBlanca(p) {
+      if (!p || !GSTATE.nodo) return '';
+      const nombreMarca = String(GSTATE.nodo.nombre_marca || 'Nuestra Tienda').trim();
+      const fechaStr = (() => {
+        const rawDt = p.fecha_conciliacion_pago || p.recibo_emitido_at || p.fecha_entregado_vecino || new Date().toISOString();
+        try {
+          return new Date(rawDt).toLocaleString('es-AR', {
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false
+          }) + ' hs';
+        } catch (_) {
+          return 'Hoy';
+        }
+      })();
+      const esEfvo = String(p.medio_pago || '').toUpperCase() === 'EFECTIVO' || String(p.estado_pago || '').toUpperCase() === 'COBRADO_EFECTIVO_GESTOR';
+      const itemsLineas = (p.items || []).map(it =>
+        `• ${it.cantidad}x ${formatearItemVecinoGestor(it)} — ${fmt(it.subtotal_vecino)}`
+      );
+      const envioTxt = Number(p.cargo_envio_barrial || 0) > 0
+        ? `🛵 Envío a domicilio: ${fmt(p.cargo_envio_barrial)}`
+        : (String(p.modalidad_entrega || '').toUpperCase() === 'ENVIO_BARRIAL' ? '🛵 Envío sin cargo en el barrio' : '');
+
+      return [
+        `🧾 *${nombreMarca} · Recibo de Pago*`,
+        `Pedido: *#${p.codigo_pedido}*`,
+        `Cliente: ${p.vecino_nombre}`,
+        `Fecha: ${fechaStr}`,
+        '',
+        ...itemsLineas,
+        ...(envioTxt ? [envioTxt] : []),
+        '',
+        `💵 *${esEfvo ? 'Total abonado en efectivo' : 'Total abonado'}:* ${fmt(p.total_vecino)}`,
+        `¡Muchas gracias por tu compra en *${nombreMarca}*!`
+      ].join('\n');
+    }
+
+    function construirUrlWaReciboEfectivoGestor(p) {
+      const texto = construirTextoReciboEfectivoMarcaBlanca(p);
+      const telWa = normalizarTelefonoWaGestor(p?.vecino_telefono || '');
+      return telWa
+        ? `https://wa.me/${telWa}?text=${encodeURIComponent(texto)}`
+        : `https://wa.me/?text=${encodeURIComponent(texto)}`;
+    }
+
+    function copiarTextoReciboGestor(pedidoId) {
+      const p = (GSTATE.pedidos || []).find(x => Number(x.id) === Number(pedidoId));
+      if (!p) return;
+      const texto = construirTextoReciboEfectivoMarcaBlanca(p);
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(texto)
+          .then(() => mostrarAvisoPantallaGestor('✅ Recibo copiado para pegar en WhatsApp.', 'ok'))
+          .catch(() => mostrarAvisoPantallaGestor('No se pudo copiar al portapapeles.', 'error'));
+      }
+    }
+
+    async function confirmarEntregaCobroYEnviarReciboWaGestor(pedidoId) {
+      const p = (GSTATE.pedidos || []).find(x => Number(x.id) === Number(pedidoId));
+      if (!p || !GSTATE.nodo?.id) return false;
+      const waUrl = construirUrlWaReciboEfectivoGestor(p);
+
+      // Pre-abrir pestaña antes del await para conservar el gesto táctil en Safari iOS / Chrome móvil
+      let waWin = null;
+      try {
+        waWin = window.open('about:blank', '_blank', 'noopener');
+      } catch (_) {
+        waWin = null;
+      }
+
+      const ok = await avanzarEstadoEntregaGestor(pedidoId, 'ENTREGADO', true, {
+        omitirRecibo: true,
+        omitirWhatsappAutomatico: true
+      });
+      if (!ok) {
+        try { if (waWin && !waWin.closed) waWin.close(); } catch (_) {}
+        return false;
+      }
+
+      let abrioWa = false;
+      try {
+        if (waWin && !waWin.closed) {
+          waWin.location.href = waUrl;
+          abrioWa = true;
+        } else {
+          const w2 = window.open(waUrl, '_blank', 'noopener');
+          abrioWa = Boolean(w2);
+        }
+      } catch (_) {
+        abrioWa = false;
+      }
+
+      if (!abrioWa) {
+        abrirModalReciboVecinoGestor(pedidoId);
+      }
+      return true;
     }
 
     function cerrarModalReciboGestor() {
@@ -10025,9 +10143,19 @@
           </details>
 
           <div style="display:flex; flex-direction:column; gap:8px;">
-            <button type="button" class="btn-primary" id="btn-reenviar-recibo-celular-${p.id}" onclick="reenviarReciboWhatsAppDirectoGestor(${p.id})">
-              📲 Reenviar recibo al celular del cliente (${esc(p.vecino_telefono || 'WhatsApp')})
-            </button>
+            <a href="${esc(construirUrlWaReciboEfectivoGestor(p))}" target="_blank" rel="noopener"
+              data-testid="btn-wa-me-recibo-gestor"
+              style="display:flex; align-items:center; justify-content:center; gap:8px; width:100%; min-height:44px; padding:10px 14px; border-radius:12px; background:#15803d; color:#ffffff; text-decoration:none; font-family:inherit; font-weight:900; font-size:0.92rem; box-sizing:border-box;">
+              📲 Abrir recibo en mi WhatsApp (${esc(p.vecino_telefono || 'WhatsApp')})
+            </a>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+              <button type="button" class="btn-soft" onclick="copiarTextoReciboGestor(${p.id})">
+                📋 Copiar texto
+              </button>
+              <button type="button" class="btn-soft" id="btn-reenviar-recibo-celular-${p.id}" onclick="reenviarReciboWhatsAppDirectoGestor(${p.id})">
+                🖼️ Enviar tarjeta WA
+              </button>
+            </div>
             <button type="button" class="btn-soft" onclick="cerrarModalReciboGestor()">Cerrar</button>
           </div>
         </div>
@@ -11063,6 +11191,19 @@
                 </div>
 
                 <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:8px;">
+                  ${(!p.pago_confirmado && String(p.medio_pago || '').toUpperCase() === 'EFECTIVO') ? `
+                    <button type="button" data-testid="btn-reparto-cobro-wa-${p.id}"
+                      onclick="confirmarEntregaCobroYEnviarReciboWaGestor(${p.id})"
+                      style="flex:1 1 100%; min-height:42px; padding:8px 12px; border-radius:10px; border:none; background:#16a34a; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.9rem; cursor:pointer;">
+                      💵 Confirmar cobro en efectivo y enviar recibo
+                    </button>
+                  ` : `
+                    <button type="button" data-testid="btn-reparto-entregar-${p.id}"
+                      onclick="tocarBotonEntregadoGestor(${p.id})"
+                      style="flex:1 1 100%; min-height:40px; padding:8px 12px; border-radius:10px; border:none; background:#16a34a; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.88rem; cursor:pointer;">
+                      ✅ Marcar Entregado
+                    </button>
+                  `}
                   <button type="button" class="btn-soft" onclick="moverParadaRepartoGestor(${p.id}, -1)" ${idx === 0 ? 'disabled' : ''}
                     style="min-height:36px; min-width:36px; padding:0 8px; font-size:0.86rem;" title="Subir parada">
                     ⬆️
@@ -13050,10 +13191,17 @@
                 🔔 Estoy en la puerta
               </a>
             </div>
-            <button type="button" onclick="tocarBotonEntregadoGestor(${p.id})" class="nocturno-btn"
-              style="background:#16a34a; color:#ffffff; min-height:44px; font-size:0.98rem;">
-              ✅ Marcar Entregado
-            </button>
+            ${(!p.pago_confirmado && String(p.medio_pago || '').toUpperCase() === 'EFECTIVO') ? `
+              <button type="button" data-testid="btn-nocturno-cobro-wa-${p.id}" onclick="confirmarEntregaCobroYEnviarReciboWaGestor(${p.id})" class="nocturno-btn"
+                style="background:#16a34a; color:#ffffff; min-height:44px; font-size:0.94rem;">
+                💵 Confirmar cobro en efectivo y enviar recibo
+              </button>
+            ` : `
+              <button type="button" onclick="tocarBotonEntregadoGestor(${p.id})" class="nocturno-btn"
+                style="background:#16a34a; color:#ffffff; min-height:44px; font-size:0.98rem;">
+                ✅ Marcar Entregado
+              </button>
+            `}
             <button type="button" onclick="abrirModalAusenteGestor(${p.id})"
               style="min-height:40px; border-radius:10px; border:1px solid #f59e0b; background:rgba(245,158,11,0.14); color:#fcd34d; font-family:inherit; font-weight:800; font-size:0.85rem; padding:6px 10px; cursor:pointer;">
               🏡 No respondió — Pasa por punto de retiro

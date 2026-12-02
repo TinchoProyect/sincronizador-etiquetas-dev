@@ -872,9 +872,11 @@
                             ${fmtKilos(item.kilos_totales)}
                         </td>
                         <td>
-                            ${completo
-                                ? `<span class="badge" style="background:rgba(16,185,129,0.2); color:#34d399; border:1px solid #10b981;">✅ ${item.bolsas_listas}/${item.bolsas_totales} fraccionadas</span>`
-                                : `<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d; border:1px solid #f59e0b;">⏳ Faltan ${item.bolsas_pendientes} de ${item.bolsas_totales} u.</span>`}
+                            ${item.es_envasado_origen
+                                ? `<span class="badge" style="background:rgba(56,189,248,0.18); color:#bae6fd; border:1px solid #38bdf8;">📦 Envasado de origen · Picking directo (${item.bolsas_listas}/${item.bolsas_totales})</span>`
+                                : (completo
+                                    ? `<span class="badge" style="background:rgba(16,185,129,0.2); color:#34d399; border:1px solid #10b981;">✅ ${item.bolsas_listas}/${item.bolsas_totales} fraccionadas</span>`
+                                    : `<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d; border:1px solid #f59e0b;">⏳ Faltan ${item.bolsas_pendientes} de ${item.bolsas_totales} u.</span>`)}
                         </td>
                     </tr>
                 `;
@@ -985,6 +987,10 @@
                             <button type="button" class="btn-action" onclick="verEtiquetaQrMaestroCanasto(${canasto.id})"
                                 style="background:rgba(139,92,246,0.18); color:#ddd6fe; border:1px solid rgba(139,92,246,0.5);">
                                 🏷️ Etiqueta y QR Maestro del Canasto
+                            </button>
+                            <button type="button" class="btn-action" onclick="imprimirTodoElCanastoZebra(${canasto.id}, '${esc(canasto.codigo_canasto)}')"
+                                style="background:rgba(16,185,129,0.18); color:#6ee7b7; border:1px solid #10b981;">
+                                🖨️ Imprimir Todo el Canasto en Zebra (1 clic)
                             </button>
                             ${!yaEntregado ? `
                                 <button type="button" class="btn-action" onclick="abrirModalRetiroGestorQr(${canasto.id})"
@@ -1214,23 +1220,83 @@
             }).then(async (r) => {
                 if (r.isConfirmed && etiquetaData.zpl) {
                     try {
-                        await fetch('http://localhost:3099/imprimir', {
+                        const resp = await fetch('/api/produccion/nodos/deposito/imprimir-zpl', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ zpl: etiquetaData.zpl })
+                            body: JSON.stringify({
+                                zpl: etiquetaData.zpl,
+                                tipo_etiqueta: etiquetaData.codigo_canasto ? 'CANASTO_QR_MAESTRO' : 'ETIQUETA_PAR_VECINO',
+                                descripcion: titulo
+                            })
                         });
-                        Swal.fire({ icon: 'success', title: 'Enviado a Zebra', timer: 1400, showConfirmButton: false, background: '#151e2e', color: '#f8fafc' });
-                    } catch (_) {
+                        const data = await resp.json();
+                        if (!resp.ok || !data.ok) {
+                            throw new Error(data.error || 'Error enviando etiqueta a Zebra');
+                        }
+                        const modo = data.despacho?.mode || 'OK';
+                        if (modo === 'BLOQUEADA_LABORATORIO') {
+                            Swal.fire({
+                                icon: 'info',
+                                title: 'Simulación en Modo Laboratorio',
+                                text: 'La etiqueta ZPL pasó por zebraPrintBridgeService y quedó registrada en cola de Laboratorio (no gasta rollo físico).',
+                                background: '#151e2e',
+                                color: '#f8fafc'
+                            });
+                        } else if (modo === 'PENDIENTE_CONFIRMACION_GALPON') {
+                            Swal.fire({
+                                icon: 'info',
+                                title: 'Encolada para Galpón',
+                                text: 'La etiqueta quedó retenida en cola pendiente hasta confirmar desde la PC física de Depósito.',
+                                background: '#151e2e',
+                                color: '#f8fafc'
+                            });
+                        } else {
+                            Swal.fire({ icon: 'success', title: 'Enviado a Zebra', text: `Despacho confirmado (${modo}).`, timer: 1600, showConfirmButton: false, background: '#151e2e', color: '#f8fafc' });
+                        }
+                    } catch (err) {
                         Swal.fire({
-                            icon: 'info',
-                            title: 'Simulación en Modo Laboratorio',
-                            text: 'La etiqueta fue previsualizada correctamente en el Laboratorio (el puente físico Zebra :3099 es opcional en pruebas).',
+                            icon: 'error',
+                            title: 'Error enviando a Zebra',
+                            text: err.message || 'No se pudo conectar con el puente de impresión.',
                             background: '#151e2e',
                             color: '#f8fafc'
                         });
                     }
                 }
             });
+        }
+
+        async function imprimirTodoElCanastoZebra(canastoId, codigoCanasto) {
+            try {
+                const res = await fetch(`/api/produccion/nodos/deposito/canastos/${canastoId}/imprimir-todo-zebra`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({})
+                });
+                const data = await res.json();
+                if (!res.ok || !data.ok) {
+                    throw new Error(data.error || 'No se pudo imprimir el Canasto completo');
+                }
+                const modo = data.despacho_zebra?.mode || 'OK';
+                Swal.fire({
+                    icon: modo === 'BLOQUEADA_LABORATORIO' ? 'info' : 'success',
+                    title: modo === 'BLOQUEADA_LABORATORIO'
+                        ? `Simulación Lab — Canasto ${codigoCanasto}`
+                        : `🖨️ Canasto ${codigoCanasto} enviado a Zebra`,
+                    html: `
+                        <div style="text-align:left; font-size:0.86rem; line-height:1.45;">
+                            <div><strong>Manifiesto / QR Maestro:</strong> ${data.total_pares_manifiesto} par(es) (${data.total_pedidos} pedidos)</div>
+                            <div><strong>Bolsas individuales:</strong> ${data.total_pares_bolsas} par(es) en rollo doble</div>
+                            <div><strong>Total secuencia continua:</strong> ${data.total_pares_etiquetas} par(es)</div>
+                            <div style="margin-top:6px; color:#94a3b8;">Estado puente Zebra: <strong>${esc(modo)}</strong></div>
+                        </div>
+                    `,
+                    background: '#151e2e',
+                    color: '#f8fafc'
+                });
+            } catch (err) {
+                Swal.fire({ icon: 'error', title: 'Error', text: err.message, background: '#151e2e', color: '#f8fafc' });
+            }
         }
 
         async function abrirModalRetiroGestorQr(canastoId) {
@@ -1394,6 +1460,8 @@
                                     </thead>
                                     <tbody>
                                         ${listaCons.map(it => {
+                                            const esOrigen = Boolean(it.es_envasado_origen);
+                                            const faltaOrigen = Number(it.faltante_reponer_unidades || 0) > 0;
                                             const falta = Number(it.faltante_fraccionar_unidades || 0) > 0;
                                             return `
                                                 <tr>
@@ -1405,9 +1473,13 @@
                                                     <td>${fmtKilos(it.kilos_requeridos)}</td>
                                                     <td style="font-weight:800; color:${it.stock_consolidado_actual >= it.unidades_requeridas ? '#34d399' : '#fbbf24'};">${it.stock_consolidado_actual} u.</td>
                                                     <td>
-                                                        ${falta
-                                                            ? `<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d; border:1px solid #f59e0b;">⚠️ Fraccionar ${it.faltante_fraccionar_unidades} u. (${fmtKilos(it.faltante_fraccionar_kilos)}) en Carro</span>`
-                                                            : `<span class="badge" style="background:rgba(16,185,129,0.2); color:#6ee7b7; border:1px solid #10b981;">✅ Stock Cubierto</span>`
+                                                        ${esOrigen
+                                                            ? (faltaOrigen
+                                                                ? `<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d; border:1px solid #f59e0b;">📦 Envasado de origen · Reponer ${it.faltante_reponer_unidades} u.</span>`
+                                                                : `<span class="badge" style="background:rgba(56,189,248,0.18); color:#bae6fd; border:1px solid #38bdf8;">📦 Envasado de origen · Picking directo</span>`)
+                                                            : (falta
+                                                                ? `<span class="badge" style="background:rgba(245,158,11,0.18); color:#fcd34d; border:1px solid #f59e0b;">⚠️ Fraccionar ${it.faltante_fraccionar_unidades} u. (${fmtKilos(it.faltante_fraccionar_kilos)}) en Carro</span>`
+                                                                : `<span class="badge" style="background:rgba(16,185,129,0.2); color:#6ee7b7; border:1px solid #10b981;">✅ Stock Cubierto</span>`)
                                                         }
                                                     </td>
                                                 </tr>
@@ -1705,23 +1777,50 @@
                     </div>
                 `,
                 showCancelButton: true,
-                confirmButtonText: '🖨️ Imprimir en Zebra (:3099)',
+                confirmButtonText: '🖨️ Imprimir en Zebra',
                 cancelButtonText: 'Cerrar',
                 confirmButtonColor: '#10b981'
             }).then(async (r) => {
                 if (r.isConfirmed && etq.zpl) {
                     try {
-                        await fetch('http://localhost:3099/imprimir', {
+                        const respZ = await fetch('/api/produccion/nodos/deposito/imprimir-zpl', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ zpl: etq.zpl })
+                            body: JSON.stringify({
+                                zpl: etq.zpl,
+                                tipo_etiqueta: 'FULFILLMENT_MARCA_BLANCA',
+                                descripcion: `Orden Fulfillment #${etq.pedido_codigo || pedidoId}`
+                            })
                         });
-                        Swal.fire({ icon: 'success', title: 'Enviado a Zebra', timer: 1400, showConfirmButton: false, background: '#151e2e', color: '#f8fafc' });
-                    } catch (_) {
+                        const dataZ = await respZ.json();
+                        if (!respZ.ok || !dataZ.ok) {
+                            throw new Error(dataZ.error || 'Error enviando etiqueta a Zebra');
+                        }
+                        const modoZ = dataZ.despacho?.mode || 'OK';
+                        if (modoZ === 'BLOQUEADA_LABORATORIO') {
+                            Swal.fire({
+                                icon: 'info',
+                                title: 'Simulación en Modo Laboratorio',
+                                text: 'Código ZPL Marca Blanca registrado en cola de Laboratorio por zebraPrintBridgeService (no gasta rollo físico).',
+                                background: '#151e2e',
+                                color: '#f8fafc'
+                            });
+                        } else if (modoZ === 'PENDIENTE_CONFIRMACION_GALPON') {
+                            Swal.fire({
+                                icon: 'info',
+                                title: 'Encolada para Galpón',
+                                text: 'Etiqueta retenida en cola pendiente hasta confirmar desde la PC física.',
+                                background: '#151e2e',
+                                color: '#f8fafc'
+                            });
+                        } else {
+                            Swal.fire({ icon: 'success', title: 'Enviado a Zebra', text: `Despacho confirmado (${modoZ}).`, timer: 1500, showConfirmButton: false, background: '#151e2e', color: '#f8fafc' });
+                        }
+                    } catch (err) {
                         Swal.fire({
-                            icon: 'info',
-                            title: 'Simulación en Modo Laboratorio',
-                            text: 'Código ZPL Marca Blanca generado correctamente (el puente Zebra :3099 es opcional en pruebas).',
+                            icon: 'error',
+                            title: 'Error enviando a Zebra',
+                            text: err.message || 'No se pudo conectar con el puente de impresión.',
                             background: '#151e2e',
                             color: '#f8fafc'
                         });

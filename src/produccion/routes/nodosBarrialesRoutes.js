@@ -2231,6 +2231,39 @@ router.get('/deposito/canastos/:canastoId/etiqueta-qr', async (req, res) => {
 });
 
 /**
+ * POST /api/produccion/nodos/deposito/imprimir-zpl
+ * Despacha código ZPL generado en Nodos por el puente backend zebraPrintBridgeService
+ * (apto para local, Cloud + loopback :3099 y Laboratorio).
+ */
+router.post('/deposito/imprimir-zpl', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.imprimirZplNodosEnZebra({
+            zpl: req.body?.zpl,
+            tipoEtiqueta: req.body?.tipo_etiqueta || 'ETIQUETA_NODO_ZPL',
+            descripcion: req.body?.descripcion || ''
+        });
+        res.json({ ok: true, despacho: resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /deposito/imprimir-zpl:', error);
+        res.status(400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * POST /api/produccion/nodos/deposito/canastos/:canastoId/imprimir-todo-zebra
+ * Imprime en 1 clic toda la secuencia ZPL de un Canasto (Manifiesto/QR Maestro paginado + todas las bolsas).
+ */
+router.post('/deposito/canastos/:canastoId/imprimir-todo-zebra', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.imprimirTodoElCanastoEnZebra(req.params.canastoId);
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /deposito/canastos/:canastoId/imprimir-todo-zebra:', error);
+        res.status(400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * POST /api/produccion/nodos/deposito/canastos/:canastoId/entregar-gestor
  * Confirma el retiro del Canasto por el Gestor (escaneo QR Maestro), pasa los pedidos
  * a "En reparto / En poder del Gestor" e impacta el Débito por Costo Base LAMDA en Cta. Cte.

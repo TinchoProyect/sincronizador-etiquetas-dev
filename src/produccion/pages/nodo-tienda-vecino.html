@@ -5181,7 +5181,9 @@
       }
 
       const envioTxt = nodo.permitir_envio_barrial
-        ? `🛵 Envío barrial: ${Number(nodo.cargo_envio_barrial) > 0 ? fmt(nodo.cargo_envio_barrial) : 'Sin cargo'}`
+        ? (Number(nodo.cargo_envio_barrial) > 0
+            ? `🛵 Envío barrial: ${fmt(nodo.cargo_envio_barrial)}`
+            : '🛵 Envío sin cargo en el barrio')
         : '🏠 Modalidad: Retiro en punto de retiro';
 
       bodyEl.innerHTML = `
@@ -5768,7 +5770,7 @@
             ${nodo.permitir_envio_barrial ? `
               <div style="margin-top:6px;">
                 <strong>🛵 Envío a domicilio barrial:</strong>
-                ${cargoEnvio > 0 ? `<span style="color:var(--brand-dark); font-weight:900;">${fmt(cargoEnvio)}</span>` : '<span style="color:var(--ok); font-weight:900;">Envío bonificado ($0)</span>'}
+                ${cargoEnvio > 0 ? `<span style="color:var(--brand-dark); font-weight:900;">${fmt(cargoEnvio)}</span>` : '<span style="color:var(--ok); font-weight:900;">Envío sin cargo en el barrio</span>'}
               </div>
             ` : ''}
           </div>
@@ -7923,7 +7925,7 @@
         `;
       } else if (w.pasoActualKey === 'entrega') {
         const cargoEnvioNum = Number(STATE.nodo?.cargo_envio_barrial || 0);
-        const costoEnvioBadge = cargoEnvioNum > 0 ? `Costo de envío: +${fmt(cargoEnvioNum)}` : 'Envío sin cargo';
+        const costoEnvioBadge = cargoEnvioNum > 0 ? `Costo de envío: +${fmt(cargoEnvioNum)}` : 'Envío sin cargo en el barrio';
         const pasoValido = validarPasoCheckoutWizard('entrega');
         const infoLocal = obtenerInfoRetiroLocalTienda(STATE.nodo);
         const esLocal = esRetiroComercialLocalTienda(STATE.nodo);
@@ -7982,6 +7984,8 @@
       } else if (w.pasoActualKey === 'datos') {
         const pasoValido = validarPasoCheckoutWizard('datos');
         const esRetiroUnicoDirecto = capEntrega.esSoloRetiro && w.modalidadElegida === 'RETIRO_NODO';
+        const esEnvioUnicoDirecto = !capEntrega.puedeRetiro && !capEntrega.puedeEncomienda && capEntrega.puedeReparto && w.modalidadElegida === 'ENVIO_BARRIAL';
+        const cargoEnvioBannerNum = Number(STATE.nodo?.cargo_envio_barrial || 0);
         const infoLocal = obtenerInfoRetiroLocalTienda(STATE.nodo);
         const bannerRetiroUnicoHtml = esRetiroUnicoDirecto ? `
           <div data-testid="chk-banner-retiro-local" style="margin:0 0 16px 0; padding:12px 14px; border-radius:14px; background:var(--ok-soft); border:1.5px solid var(--ok-border); color:var(--text);">
@@ -7992,7 +7996,16 @@
               Retiro sin cargo en ${esc(infoLocal.nombre_punto)}${infoLocal.direccion_corta ? ` · ${esc(infoLocal.direccion_corta)}` : ''}${infoLocal.horario_resumen ? ` · ${esc(infoLocal.horario_resumen)}` : ''}
             </div>
           </div>
-        ` : '';
+        ` : (esEnvioUnicoDirecto ? `
+          <div data-testid="chk-banner-envio-sin-cargo" style="margin:0 0 16px 0; padding:12px 14px; border-radius:14px; background:var(--ok-soft); border:1.5px solid var(--ok-border); color:var(--text);">
+            <div style="font-size:0.74rem; font-weight:900; text-transform:uppercase; color:var(--ok); letter-spacing:0.03em; margin-bottom:3px;">
+              ${cargoEnvioBannerNum === 0 ? '🛵 Envío sin cargo en el barrio' : `🛵 Envío a domicilio (${fmt(cargoEnvioBannerNum)})`}
+            </div>
+            <div style="font-size:0.88rem; font-weight:800; line-height:1.34;">
+              Entregamos en domicilio dentro de ${esc(STATE.nodo?.barrio_zona || 'tu barrio')}${prox?.asignada?.label_completo ? ` · ${esc(prox.asignada.label_completo)}` : ''}.
+            </div>
+          </div>
+        ` : '');
         stageHtml = `
           ${bannerRetiroUnicoHtml}
           <h2 class="chk-wiz-question">¿A nombre de quién preparamos tu pedido?</h2>
@@ -8201,7 +8214,7 @@
             </div>
             <div style="display:flex; justify-content:space-between; font-size:0.88rem; color:#f5d0b5; margin-top:5px; font-weight:700;">
               <span>${esc(lineaEnvioResumen)}</span>
-              <span>${res.costoEnvio > 0 ? '+' + fmt(res.costoEnvio) : (esPostal ? 'Bonificado ($0)' : 'Sin cargo')}</span>
+              <span>${res.costoEnvio > 0 ? '+' + fmt(res.costoEnvio) : (esPostal ? 'Bonificado ($0)' : (esEnvio ? 'Envío sin cargo en el barrio' : 'Sin cargo'))}</span>
             </div>
             <div style="display:flex; justify-content:space-between; font-size:1.28rem; font-weight:900; margin-top:9px; padding-top:9px; border-top:1px solid rgba(255,255,255,0.18);">
               <span>Total a abonar</span>

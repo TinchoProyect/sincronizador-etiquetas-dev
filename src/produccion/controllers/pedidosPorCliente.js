@@ -702,6 +702,57 @@ const asignarFaltantes = async (req, res) => {
         const usuario = usuarioResult.rows[0];
         console.log('✅ [PROD_PED] Usuario encontrado:', usuario.nombre_completo);
         
+        // Separar artículos producibles/fraccionables vs Envasado de Origen sin receta (evita fallo de receta faltante)
+        const skusSolicitados = Array.from(new Set(
+            articulos_faltantes.map(a => String(a.articulo_numero || '').trim().toUpperCase()).filter(Boolean)
+        ));
+        const metaRecetasRes = skusSolicitados.length > 0
+            ? await pool.query(
+                `SELECT UPPER(BTRIM(s.sku)) AS sku_upper,
+                        EXISTS(SELECT 1 FROM public.recetas r WHERE UPPER(BTRIM(r.articulo_numero)) = UPPER(BTRIM(s.sku))) AS tiene_receta,
+                        COALESCE(ba.no_producido_por_lambda, src.no_producido_por_lambda, false) AS no_producido_por_lambda,
+                        (SELECT nac.modalidad_operativa FROM public.nodos_articulos_catalogo nac WHERE UPPER(BTRIM(nac.sku_nodo)) = UPPER(BTRIM(s.sku)) AND nac.activo = true LIMIT 1) AS modalidad_operativa
+                 FROM UNNEST($1::text[]) AS s(sku)
+                 LEFT JOIN public.bunker_articulos ba ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(s.sku))
+                 LEFT JOIN public.stock_real_consolidado src ON UPPER(BTRIM(src.articulo_numero)) = UPPER(BTRIM(s.sku))`,
+                [skusSolicitados]
+            )
+            : { rows: [] };
+        const mapaMetaSku = new Map(metaRecetasRes.rows.map(r => [String(r.sku_upper), r]));
+
+        const articulosParaCarro = [];
+        const articulosPickingDirectoSinReceta = [];
+        for (const art of articulos_faltantes) {
+            const skuKey = String(art.articulo_numero || '').trim().toUpperCase();
+            const meta = mapaMetaSku.get(skuKey);
+            const sinRecetaOrigen = meta && !meta.tiene_receta && (
+                Boolean(meta.no_producido_por_lambda) ||
+                String(meta.modalidad_operativa || '').toUpperCase() === 'ENVASADO_ORIGEN'
+            );
+            if (sinRecetaOrigen) {
+                articulosPickingDirectoSinReceta.push({
+                    articulo_numero: art.articulo_numero,
+                    descripcion: art.descripcion || art.articulo_numero,
+                    cantidad_faltante: art.cantidad_faltante,
+                    motivo: 'ENVASADO_ORIGEN_SIN_RECETA'
+                });
+            } else {
+                articulosParaCarro.push(art);
+            }
+        }
+
+        if (articulosParaCarro.length === 0) {
+            return res.status(200).json({
+                success: true,
+                carro_id: null,
+                articulos_asignados: 0,
+                articulos_picking_directo: articulosPickingDirectoSinReceta,
+                usuario_asignado: usuario.nombre_completo,
+                message: 'Los artículos seleccionados son Envasado de Origen (sin receta de fraccionado). Se gestionan por picking directo o reposición de stock.',
+                timestamp: new Date().toISOString()
+            });
+        }
+
         // Crear carro de producción
         const { crearCarro, agregarArticulo } = require('./carro');
         
@@ -710,7 +761,7 @@ const asignarFaltantes = async (req, res) => {
         
         // Agregar artículos al carro
         let articulosAsignados = 0;
-        for (const articulo of articulos_faltantes) {
+        for (const articulo of articulosParaCarro) {
             try {
                 await agregarArticulo(
                     carroId,
@@ -726,12 +777,12 @@ const asignarFaltantes = async (req, res) => {
             }
         }
         
-        console.log(`✅ [PROD_PED] Asignación completada: ${articulosAsignados}/${articulos_faltantes.length} artículos`);
+        console.log(`✅ [PROD_PED] Asignación completada: ${articulosAsignados}/${articulosParaCarro.length} artículos`);
 
         if (articulosAsignados > 0) {
             notificarInicioPreparacionCarroNodo({
                 cliente_id,
-                articulos: articulos_faltantes,
+                articulos: articulosParaCarro,
                 operario: usuario.nombre_completo,
                 carro_id: carroId
             }).catch(() => {});
@@ -741,8 +792,11 @@ const asignarFaltantes = async (req, res) => {
             success: true,
             carro_id: carroId,
             articulos_asignados: articulosAsignados,
+            articulos_picking_directo: articulosPickingDirectoSinReceta,
             usuario_asignado: usuario.nombre_completo,
-            message: 'Faltantes asignados correctamente al carro de produccion',
+            message: articulosPickingDirectoSinReceta.length > 0
+                ? `Faltantes asignados al carro (${articulosPickingDirectoSinReceta.length} artículo/s Envasado de Origen excluidos de explosión de receta para picking directo).`
+                : 'Faltantes asignados correctamente al carro de produccion',
             timestamp: new Date().toISOString()
         });
         
@@ -964,6 +1018,18 @@ const obtenerPedidosArticulos = async (req, res) => {
                         )::numeric, 2)
                     END as faltante_redondeado,
                     CASE WHEN ing.id IS NOT NULL THEN true ELSE false END as es_ingrediente,
+                    COALESCE(ba.no_producido_por_lambda, src.no_producido_por_lambda, false) AS no_producido_por_lambda,
+                    EXISTS (
+                        SELECT 1 FROM public.recetas r_chk
+                        WHERE UPPER(BTRIM(r_chk.articulo_numero)) = UPPER(BTRIM(COALESCE(a.numero, ba.articulo_id::text, src.articulo_numero, ac.articulo_numero)))
+                    ) AS tiene_receta,
+                    (
+                        SELECT nac_m.modalidad_operativa
+                        FROM public.nodos_articulos_catalogo nac_m
+                        WHERE UPPER(BTRIM(nac_m.sku_nodo)) = UPPER(BTRIM(COALESCE(a.numero, ba.articulo_id::text, src.articulo_numero, ac.articulo_numero)))
+                          AND nac_m.activo = true
+                        LIMIT 1
+                    ) AS modalidad_operativa_nodo,
                     src.es_pack,
                     src.pack_hijo_codigo,
                     src.pack_unidades,
@@ -980,7 +1046,8 @@ const obtenerPedidosArticulos = async (req, res) => {
                     LIMIT 1
                 ) a ON true
                 LEFT JOIN LATERAL (
-                    SELECT ba_inner.articulo_id, ba_inner.codigo_barras, ba_inner.descripcion_generada, ba_inner.descripcion
+                    SELECT ba_inner.articulo_id, ba_inner.codigo_barras, ba_inner.descripcion_generada, ba_inner.descripcion,
+                           COALESCE(ba_inner.no_producido_por_lambda, false) AS no_producido_por_lambda
                     FROM public.bunker_articulos ba_inner
                     WHERE ba_inner.articulo_id::text = ac.articulo_numero
                        OR ba_inner.codigo_barras::text = ac.articulo_numero
@@ -989,7 +1056,8 @@ const obtenerPedidosArticulos = async (req, res) => {
                     LIMIT 1
                 ) ba ON true
                 LEFT JOIN LATERAL (
-                    SELECT src_inner.articulo_numero, src_inner.codigo_barras, src_inner.descripcion, src_inner.stock_consolidado, src_inner.es_pack, src_inner.pack_hijo_codigo, src_inner.pack_unidades
+                    SELECT src_inner.articulo_numero, src_inner.codigo_barras, src_inner.descripcion, src_inner.stock_consolidado, src_inner.es_pack, src_inner.pack_hijo_codigo, src_inner.pack_unidades,
+                           COALESCE(src_inner.no_producido_por_lambda, false) AS no_producido_por_lambda
                     FROM public.stock_real_consolidado src_inner
                     WHERE src_inner.codigo_barras = ac.articulo_numero
                        OR src_inner.articulo_numero = ac.articulo_numero
@@ -1026,6 +1094,9 @@ const obtenerPedidosArticulos = async (req, res) => {
                     ELSE 'PARCIAL'
                 END as estado,
                 vr.total_pedidos,
+                vr.no_producido_por_lambda,
+                vr.tiene_receta,
+                vr.modalidad_operativa_nodo,
                 vr.es_pack,
                 vr.pack_hijo_codigo,
                 vr.pack_unidades,

@@ -791,8 +791,11 @@ function formatearLineaManifiestoCanastoSegura(p, numeroOrden, maxCharsTotal = 4
 /**
  * Genera el ZPL II y el preview visual de la Etiqueta de Canasto Maestro (ESTACION_NODOS)
  * con el QR Maestro para el retiro del lote completo por parte del Gestor del Nodo.
+ * Pagina automáticamente en pares de rollo doble estándar (^PW830 ^LL280) de a 6 pedidos por hoja
+ * para que entren 20, 25 o más vecinos legibles sin truncar datos ni achicar fuentes.
  */
 async function generarPreviewVisualCanastoQrMaestro(params = {}) {
+    const ITEMS_POR_MANIFIESTO_CANASTO = 6;
     const nombreMarca = limpiarTextoZpl(params.nombre_marca || 'ALMACEN VERDE CITY BELL').toUpperCase();
     const codigoCanasto = limpiarTextoZpl(params.codigo_canasto || 'CAN-N001-20261111');
     const qrPayload = limpiarTextoZpl(params.qr_maestro_payload || `LAMDA-CANASTO|${codigoCanasto}`);
@@ -816,61 +819,77 @@ async function generarPreviewVisualCanastoQrMaestro(params = {}) {
     const rightX = 443;
     const logoCabecera = resolverModoCabeceraLogo({ logoGfa, logoZplConfig: params.logo_zpl_config });
 
-    const lineasPedidosZpl = pedidos.slice(0, 6).map((p, idx) => {
-        const rowY = 74 + idx * 31;
-        const lineaSegura = formatearLineaManifiestoCanastoSegura(p, idx + 1, 42);
+    const paginasManifiesto = [];
+    if (pedidos.length === 0) {
+        paginasManifiesto.push([]);
+    } else {
+        for (let i = 0; i < pedidos.length; i += ITEMS_POR_MANIFIESTO_CANASTO) {
+            paginasManifiesto.push(pedidos.slice(i, i + ITEMS_POR_MANIFIESTO_CANASTO));
+        }
+    }
+    const totalHojas = paginasManifiesto.length;
+
+    const bloquesZpl = paginasManifiesto.map((itemsPagina, pageIndex) => {
+        const numHoja = pageIndex + 1;
+        const esContinuacion = numHoja > 1;
+        const lineasPedidosZpl = itemsPagina.map((p, idx) => {
+            const globalIdx = pageIndex * ITEMS_POR_MANIFIESTO_CANASTO + idx + 1;
+            const rowY = 74 + idx * 31;
+            const lineaSegura = formatearLineaManifiestoCanastoSegura(p, globalIdx, 42);
+            return [
+                `^FO${rightX + 10},${rowY}^GB16,16,2^FS`,
+                `^FO${rightX + 34},${rowY + 1}^A0N,17,16^FD${lineaSegura}^FS`
+            ].join('\n');
+        }).join('\n');
+
+        const xCanastoTagZpl = leftX + Math.min(282, logoCabecera.width + 12);
+        const bloqueCabeceraCanastoZpl = logoCabecera.esBannerCompleto
+            ? [
+                `^FO${leftX + 4},6${logoGfa}^FS`,
+                `^FO${xCanastoTagZpl},14^A0N,16,15^FD${totalHojas > 1 ? `CANASTO ${numHoja}/${totalHojas}` : 'CANASTO NODOS'}^FS`,
+                `^FO${xCanastoTagZpl},34^A0N,14,13^FD${codigoCanasto.slice(0, 14)}^FS`,
+                `^FO${xCanastoTagZpl},51^A0N,12,12^FDESTACION NODOS^FS`
+            ]
+            : [
+                `^FO${leftX + 8},10${logoGfa}`,
+                `^FO${leftX + 128},14^A0N,22,20^FD${nombreMarca.substring(0, 30)}^FS`,
+                `^FO${leftX + 128},40^A0N,16,16^FD${esContinuacion ? `CANASTO ${codigoCanasto} (${numHoja}/${totalHojas})` : `CANASTO ESTACION NODOS (${codigoCanasto})`}^FS`
+            ];
+
         return [
-            `^FO${rightX + 10},${rowY}^GB16,16,2^FS`,
-            `^FO${rightX + 34},${rowY + 1}^A0N,17,16^FD${lineaSegura}^FS`
+            '^XA',
+            '^CI28',
+            '^PW830',
+            '^LL280',
+            '^LH0,0',
+            // Etiqueta Izquierda: QR Maestro del Canasto en ESTACION_NODOS
+            ...bloqueCabeceraCanastoZpl,
+            `^FO${leftX + 8},72^GB372,2,2^FS`,
+            `^FO${leftX + 8},80^A0N,20,20^FDGESTOR: ${gestorNombre.substring(0, 26)}^FS`,
+            `^FO${leftX + 8},104^A0N,17,17^FDENTREGA: ${fechaEntregaLabel.substring(0, 34)}^FS`,
+            `^FO${leftX + 8},125^A0N,16,16^FDUBICACION: 4TO DEPOSITO (ESTACION_NODOS)^FS`,
+            `^FO${leftX + 8},145^GB372,2,2^FS`,
+            `^FO${leftX + 10},152^BQN,2,4^FDQA,${qrPayload}^FS`,
+            `^FO${leftX + 104},154^GB276,96,96^FS`,
+            `^FO${leftX + 112},164^FR^A0N,20,19^FDQR MAESTRO: ${bolsasArmadas}/${totalBolsas} BOLSAS^FS`,
+            `^FO${leftX + 112},192^FR^A0N,19,18^FDBASE LOTE: $${totalBaseLamda.toLocaleString('es-AR')}^FS`,
+            `^FO${leftX + 112},220^FR^A0N,15,15^FDHOJA ${numHoja}/${totalHojas} | ${estadoCanasto === 'ENTREGADO_AL_GESTOR' ? 'RETIRADO' : 'ESCANEAR LOTE'}^FS`,
+            // Etiqueta Derecha: Manifiesto de Bolsas del Canasto (página actual)
+            `^FO${rightX + 10},14^A0N,20,19^FDMANIFIESTO (${totalBolsas} PEDIDOS) [${numHoja}/${totalHojas}]^FS`,
+            `^FO${rightX + 10},38^A0N,16,16^FDLOTE: ${codigoCanasto} | ${gestorNombre.substring(0, 18)}^FS`,
+            `^FO${rightX + 10},58^GB368,2,2^FS`,
+            lineasPedidosZpl,
+            '^XZ'
         ].join('\n');
-    }).join('\n');
-
-    const xCanastoTagZpl = leftX + Math.min(282, logoCabecera.width + 12);
-    const bloqueCabeceraCanastoZpl = logoCabecera.esBannerCompleto
-        ? [
-            `^FO${leftX + 4},6${logoGfa}^FS`,
-            `^FO${xCanastoTagZpl},14^A0N,16,15^FDCANASTO NODOS^FS`,
-            `^FO${xCanastoTagZpl},34^A0N,14,13^FD${codigoCanasto.slice(0, 14)}^FS`,
-            `^FO${xCanastoTagZpl},51^A0N,12,12^FDESTACION NODOS^FS`
-        ]
-        : [
-            `^FO${leftX + 8},10${logoGfa}`,
-            `^FO${leftX + 128},14^A0N,22,20^FD${nombreMarca.substring(0, 30)}^FS`,
-            `^FO${leftX + 128},40^A0N,16,16^FDCANASTO ESTACION NODOS (${codigoCanasto})^FS`
-        ];
-
-    const zpl = [
-        '^XA',
-        '^CI28',
-        '^PW840',
-        '^LL280',
-        '^LH0,0',
-        // Etiqueta Izquierda: QR Maestro del Canasto en ESTACION_NODOS
-        ...bloqueCabeceraCanastoZpl,
-        `^FO${leftX + 8},72^GB378,2,2^FS`,
-        `^FO${leftX + 8},80^A0N,20,20^FDGESTOR: ${gestorNombre.substring(0, 26)}^FS`,
-        `^FO${leftX + 8},104^A0N,17,17^FDENTREGA: ${fechaEntregaLabel.substring(0, 34)}^FS`,
-        `^FO${leftX + 8},125^A0N,16,16^FDUBICACION: 4TO DEPOSITO (ESTACION_NODOS)^FS`,
-        `^FO${leftX + 8},145^GB378,2,2^FS`,
-        `^FO${leftX + 10},152^BQN,2,4^FDQA,${qrPayload}^FS`,
-        `^FO${leftX + 104},154^GB282,96,96^FS`,
-        `^FO${leftX + 112},164^FR^A0N,20,19^FDQR MAESTRO: ${bolsasArmadas}/${totalBolsas} BOLSAS^FS`,
-        `^FO${leftX + 112},192^FR^A0N,19,18^FDBASE LOTE: $${totalBaseLamda.toLocaleString('es-AR')}^FS`,
-        `^FO${leftX + 112},220^FR^A0N,16,16^FD${estadoCanasto === 'ENTREGADO_AL_GESTOR' ? 'RETIRADO POR GESTOR' : 'ESCANEAR AL RETIRAR LOTE'}^FS`,
-        // Etiqueta Derecha: Manifiesto de Bolsas del Canasto
-        `^FO${rightX + 10},14^A0N,21,20^FDMANIFIESTO CANASTO (${totalBolsas} PEDIDOS)^FS`,
-        `^FO${rightX + 10},38^A0N,16,16^FDLOTE: ${codigoCanasto} | ${gestorNombre.substring(0, 18)}^FS`,
-        `^FO${rightX + 10},58^GB378,2,2^FS`,
-        lineasPedidosZpl,
-        '^XZ'
-    ].join('\n');
+    });
 
     const labelW = 405;
     const labelH = 266;
     const gapX = 16;
+    const gapY = 14;
     const padOuter = 14;
     const canvasW = padOuter * 2 + labelW * 2 + gapX;
-    const canvasH = padOuter * 2 + labelH;
+    const canvasH = padOuter * 2 + totalHojas * labelH + (totalHojas - 1) * gapY;
 
     const canvas = createCanvas(canvasW, canvasH);
     const ctx = canvas.getContext('2d');
@@ -887,147 +906,160 @@ async function generarPreviewVisualCanastoQrMaestro(params = {}) {
 
     const lxLeft = padOuter;
     const lxRight = padOuter + labelW + gapX;
-    const rowY = padOuter;
 
-    for (const lx of [lxLeft, lxRight]) {
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(lx, rowY, labelW, labelH);
-        ctx.strokeStyle = '#94a3b8';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(lx, rowY, labelW, labelH);
-    }
+    for (let pageIndex = 0; pageIndex < totalHojas; pageIndex++) {
+        const numHoja = pageIndex + 1;
+        const itemsPagina = paginasManifiesto[pageIndex];
+        const rowY = padOuter + pageIndex * (labelH + gapY);
 
-    if (logoImg && (logoCabecera.esBannerCompleto || logoImg.width >= 180)) {
-        const scalePv = Math.min(1, 272 / logoImg.width, 62 / logoImg.height);
-        const drawW = Math.round(logoImg.width * scalePv);
-        const drawH = Math.round(logoImg.height * scalePv);
-        ctx.drawImage(logoImg, lxLeft + 8, rowY + 6 + Math.round((62 - drawH) / 2), drawW, drawH);
+        for (const lx of [lxLeft, lxRight]) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(lx, rowY, labelW, labelH);
+            ctx.strokeStyle = '#94a3b8';
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(lx, rowY, labelW, labelH);
+        }
 
-        const bx = lxLeft + Math.min(286, drawW + 14);
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = '#0f172a';
-        ctx.font = 'bold 11px Arial';
-        ctx.fillText('CANASTO', bx, rowY + 14);
-        ctx.fillStyle = '#0284c7';
-        ctx.font = 'bold 9.5px Arial';
-        ctx.fillText(codigoCanasto.slice(0, 14), bx, rowY + 32);
-        ctx.fillStyle = '#475569';
-        ctx.font = 'bold 9px Arial';
-        ctx.fillText('EST. NODOS', bx, rowY + 48);
-    } else {
-        if (logoImg) {
-            ctx.drawImage(logoImg, lxLeft + 10, rowY + 10, 112, 56);
+        if (logoImg && (logoCabecera.esBannerCompleto || logoImg.width >= 180)) {
+            const scalePv = Math.min(1, 272 / logoImg.width, 62 / logoImg.height);
+            const drawW = Math.round(logoImg.width * scalePv);
+            const drawH = Math.round(logoImg.height * scalePv);
+            ctx.drawImage(logoImg, lxLeft + 8, rowY + 6 + Math.round((62 - drawH) / 2), drawW, drawH);
+
+            const bx = lxLeft + Math.min(286, drawW + 14);
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
+            ctx.fillStyle = '#0f172a';
+            ctx.font = 'bold 11px Arial';
+            ctx.fillText(totalHojas > 1 ? `CAN ${numHoja}/${totalHojas}` : 'CANASTO', bx, rowY + 14);
+            ctx.fillStyle = '#0284c7';
+            ctx.font = 'bold 9.5px Arial';
+            ctx.fillText(codigoCanasto.slice(0, 14), bx, rowY + 32);
+            ctx.fillStyle = '#475569';
+            ctx.font = 'bold 9px Arial';
+            ctx.fillText('EST. NODOS', bx, rowY + 48);
         } else {
-            dibujarMonogramaEnCanvas(ctx, 112, 56, nombreMarca);
+            if (logoImg) {
+                ctx.drawImage(logoImg, lxLeft + 10, rowY + 10, 112, 56);
+            } else {
+                dibujarMonogramaEnCanvas(ctx, 112, 56, nombreMarca);
+            }
+
+            ctx.fillStyle = '#0f172a';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
+            ctx.font = nombreMarca.length > 21 ? 'bold 13px Arial' : 'bold 15px Arial';
+            ctx.fillText(nombreMarca.substring(0, 32), lxLeft + 128, rowY + 14);
+
+            ctx.font = 'bold 11px Arial';
+            ctx.fillStyle = '#0284c7';
+            ctx.fillText(
+                totalHojas > 1
+                    ? `CANASTO (${codigoCanasto}) ${numHoja}/${totalHojas}`
+                    : `CANASTO ESTACION NODOS (${codigoCanasto})`,
+                lxLeft + 128,
+                rowY + 38
+            );
         }
 
-        ctx.fillStyle = '#0f172a';
+        ctx.fillStyle = '#000000';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
-        ctx.font = nombreMarca.length > 21 ? 'bold 13px Arial' : 'bold 15px Arial';
-        ctx.fillText(nombreMarca.substring(0, 32), lxLeft + 128, rowY + 14);
+        ctx.fillRect(lxLeft + 10, rowY + 72, labelW - 20, 2);
+
+        ctx.font = 'bold 13px Arial';
+        ctx.fillText(`GESTOR: ${gestorNombre.substring(0, 26)}`, lxLeft + 10, rowY + 80);
 
         ctx.font = 'bold 11px Arial';
-        ctx.fillStyle = '#0284c7';
-        ctx.fillText(`CANASTO ESTACION NODOS (${codigoCanasto})`, lxLeft + 128, rowY + 38);
-    }
+        ctx.fillText(`ENTREGA: ${fechaEntregaLabel.substring(0, 36)}`, lxLeft + 10, rowY + 102);
 
-    ctx.fillStyle = '#000000';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.fillRect(lxLeft + 10, rowY + 72, labelW - 20, 2);
+        ctx.font = '10.5px Arial';
+        ctx.fillText('UBICACION: 4TO DEPOSITO (ESTACION_NODOS)', lxLeft + 10, rowY + 122);
 
-    ctx.font = 'bold 13px Arial';
-    ctx.fillText(`GESTOR: ${gestorNombre.substring(0, 26)}`, lxLeft + 10, rowY + 80);
+        ctx.fillRect(lxLeft + 10, rowY + 144, labelW - 20, 2);
 
-    ctx.font = 'bold 11px Arial';
-    ctx.fillText(`ENTREGA: ${fechaEntregaLabel.substring(0, 36)}`, lxLeft + 10, rowY + 102);
-
-    ctx.font = '10.5px Arial';
-    ctx.fillText('UBICACION: 4TO DEPOSITO (ESTACION_NODOS)', lxLeft + 10, rowY + 122);
-
-    ctx.fillRect(lxLeft + 10, rowY + 144, labelW - 20, 2);
-
-    // QR Maestro simulado
-    const qrX = lxLeft + 12;
-    const qrY = rowY + 154;
-    const qrSize = 82;
-    ctx.strokeStyle = '#000000';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(qrX, qrY, qrSize, qrSize);
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(qrX + 6, qrY + 6, 20, 20);
-    ctx.fillRect(qrX + qrSize - 26, qrY + 6, 20, 20);
-    ctx.fillRect(qrX + 6, qrY + qrSize - 26, 20, 20);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(qrX + 10, qrY + 10, 12, 12);
-    ctx.fillRect(qrX + qrSize - 22, qrY + 10, 12, 12);
-    ctx.fillRect(qrX + 10, qrY + qrSize - 22, 12, 12);
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(qrX + 13, qrY + 13, 6, 6);
-    ctx.fillRect(qrX + qrSize - 19, qrY + 13, 6, 6);
-    ctx.fillRect(qrX + 13, qrY + qrSize - 19, 6, 6);
-    for (let r = 0; r < 6; r++) {
-        for (let c = 0; c < 6; c++) {
-            if ((r * 3 + c) % 2 === 0) {
-                ctx.fillRect(qrX + 30 + c * 7, qrY + 30 + r * 7, 5, 5);
-            }
-        }
-    }
-    ctx.font = 'bold 8.5px monospace';
-    ctx.fillText(codigoCanasto.substring(0, 16), qrX + 4, qrY + qrSize + 4);
-
-    // Banda invertida negra
-    const bandX = lxLeft + 104;
-    const bandY = rowY + 154;
-    const bandW = labelW - 114;
-    const bandH = 96;
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(bandX, bandY, bandW, bandH);
-
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 13px Arial';
-    ctx.fillText(`QR MAESTRO: ${bolsasArmadas}/${totalBolsas} BOLSAS`, bandX + 10, bandY + 14);
-    ctx.font = 'bold 12.5px Arial';
-    ctx.fillText(`BASE LOTE: $${totalBaseLamda.toLocaleString('es-AR')}`, bandX + 10, bandY + 42);
-    ctx.font = 'bold 10.5px monospace';
-    ctx.fillText(
-        estadoCanasto === 'ENTREGADO_AL_GESTOR' ? 'RETIRADO POR GESTOR' : 'ESCANEAR AL RETIRAR LOTE',
-        bandX + 10,
-        bandY + 68
-    );
-
-    // Etiqueta derecha: Manifiesto de Bolsas
-    ctx.fillStyle = '#000000';
-    ctx.font = 'bold 13.5px Arial';
-    ctx.fillText(`MANIFIESTO CANASTO (${totalBolsas} BOLSAS VECINOS)`, lxRight + 12, rowY + 14);
-    ctx.font = 'bold 11px Arial';
-    ctx.fillText(`LOTE: ${codigoCanasto} | GESTOR: ${gestorNombre.substring(0, 18)}`, lxRight + 12, rowY + 36);
-    ctx.fillRect(lxRight + 10, rowY + 54, labelW - 20, 2);
-
-    pedidos.slice(0, 6).forEach((p, idx) => {
-        const itemY = rowY + 64 + idx * 31;
-        const armada = p.estado_operativo === 'ARMADO_EN_CANASTO' || p.estado_operativo === 'EN_PODER_GESTOR' || p.estado_operativo === 'ENTREGADO_VECINO';
-
+        // QR Maestro simulado
+        const qrX = lxLeft + 12;
+        const qrY = rowY + 154;
+        const qrSize = 82;
         ctx.strokeStyle = '#000000';
         ctx.lineWidth = 2;
-        ctx.strokeRect(lxRight + 12, itemY, 15, 15);
-        if (armada) {
-            ctx.fillStyle = '#000000';
-            ctx.font = 'bold 12px Arial';
-            ctx.fillText('✓', lxRight + 14, itemY + 1);
-        }
-
-        const lineaSegura = formatearLineaManifiestoCanastoSegura(p, idx + 1, 42);
+        ctx.strokeRect(qrX, qrY, qrSize, qrSize);
         ctx.fillStyle = '#000000';
+        ctx.fillRect(qrX + 6, qrY + 6, 20, 20);
+        ctx.fillRect(qrX + qrSize - 26, qrY + 6, 20, 20);
+        ctx.fillRect(qrX + 6, qrY + qrSize - 26, 20, 20);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(qrX + 10, qrY + 10, 12, 12);
+        ctx.fillRect(qrX + qrSize - 22, qrY + 10, 12, 12);
+        ctx.fillRect(qrX + 10, qrY + qrSize - 22, 12, 12);
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(qrX + 13, qrY + 13, 6, 6);
+        ctx.fillRect(qrX + qrSize - 19, qrY + 13, 6, 6);
+        ctx.fillRect(qrX + 13, qrY + qrSize - 19, 6, 6);
+        for (let r = 0; r < 6; r++) {
+            for (let c = 0; c < 6; c++) {
+                if ((r * 3 + c) % 2 === 0) {
+                    ctx.fillRect(qrX + 30 + c * 7, qrY + 30 + r * 7, 5, 5);
+                }
+            }
+        }
+        ctx.font = 'bold 8.5px monospace';
+        ctx.fillText(codigoCanasto.substring(0, 16), qrX + 4, qrY + qrSize + 4);
+
+        // Banda invertida negra
+        const bandX = lxLeft + 104;
+        const bandY = rowY + 154;
+        const bandW = labelW - 114;
+        const bandH = 96;
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(bandX, bandY, bandW, bandH);
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 13px Arial';
+        ctx.fillText(`QR MAESTRO: ${bolsasArmadas}/${totalBolsas} BOLSAS`, bandX + 10, bandY + 14);
+        ctx.font = 'bold 12.5px Arial';
+        ctx.fillText(`BASE LOTE: $${totalBaseLamda.toLocaleString('es-AR')}`, bandX + 10, bandY + 42);
+        ctx.font = 'bold 10px monospace';
+        ctx.fillText(
+            `HOJA ${numHoja}/${totalHojas} | ${estadoCanasto === 'ENTREGADO_AL_GESTOR' ? 'RETIRADO' : 'ESCANEAR LOTE'}`,
+            bandX + 10,
+            bandY + 68
+        );
+
+        // Etiqueta derecha: Manifiesto de Bolsas
+        ctx.fillStyle = '#000000';
+        ctx.font = 'bold 13px Arial';
+        ctx.fillText(`MANIFIESTO (${totalBolsas} PEDIDOS) [${numHoja}/${totalHojas}]`, lxRight + 12, rowY + 14);
         ctx.font = 'bold 11px Arial';
-        ctx.fillText(lineaSegura, lxRight + 34, itemY + 2);
-    });
+        ctx.fillText(`LOTE: ${codigoCanasto} | GESTOR: ${gestorNombre.substring(0, 18)}`, lxRight + 12, rowY + 36);
+        ctx.fillRect(lxRight + 10, rowY + 54, labelW - 20, 2);
+
+        itemsPagina.forEach((p, idx) => {
+            const globalIdx = pageIndex * ITEMS_POR_MANIFIESTO_CANASTO + idx + 1;
+            const itemY = rowY + 64 + idx * 31;
+            const armada = p.estado_operativo === 'ARMADO_EN_CANASTO' || p.estado_operativo === 'EN_PODER_GESTOR' || p.estado_operativo === 'ENTREGADO_VECINO';
+
+            ctx.strokeStyle = '#000000';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(lxRight + 12, itemY, 15, 15);
+            if (armada) {
+                ctx.fillStyle = '#000000';
+                ctx.font = 'bold 12px Arial';
+                ctx.fillText('✓', lxRight + 14, itemY + 1);
+            }
+
+            const lineaSegura = formatearLineaManifiestoCanastoSegura(p, globalIdx, 42);
+            ctx.fillStyle = '#000000';
+            ctx.font = 'bold 11px Arial';
+            ctx.fillText(lineaSegura, lxRight + 34, itemY + 2);
+        });
+    }
 
     return {
-        zpl,
-        total_hojas: 1,
+        zpl: bloquesZpl.join('\n\n'),
+        total_hojas: totalHojas,
+        total_pedidos_manifiesto: pedidos.length,
         codigo_canasto: codigoCanasto,
         qr_maestro_payload: qrPayload,
         preview_rollo_base64: canvas.toDataURL('image/png')
