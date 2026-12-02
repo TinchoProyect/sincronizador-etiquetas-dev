@@ -280,6 +280,7 @@ async function obtenerCatalogoNodosEscalable(filtros = {}, runner = null) {
             COALESCE(ba.descripcion_generada, '') || ' ' ||
             COALESCE(nac.nomenclatura_bunker, '') || ' ' ||
             COALESCE(nac.nombre_publico, '') || ' ' ||
+            COALESCE(nac.nombre_vidriera_base, '') || ' ' ||
             COALESCE(bf.nombre, '') || ' ' ||
             COALESCE(bf.abreviatura, '') || ' ' ||
             COALESCE(ba.rubro, '') || ' ' ||
@@ -311,6 +312,7 @@ async function obtenerCatalogoNodosEscalable(filtros = {}, runner = null) {
             nac.id,
             nac.sku_nodo,
             nac.nombre_publico,
+            nac.nombre_vidriera_base,
             nac.nomenclatura_bunker,
             nac.familia_bunker_id,
             nac.familia_bunker_nombre,

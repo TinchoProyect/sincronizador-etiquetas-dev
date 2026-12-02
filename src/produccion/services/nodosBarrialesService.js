@@ -812,6 +812,7 @@ const TEMA_VISUAL_PARAISO_OFICIAL = {
         horizontal: '/img/nodos/paraiso/paraiso-horizontal.png',
         vertical: '/img/nodos/paraiso/paraiso-vertical.png',
         isotipo: '/img/nodos/paraiso/paraiso-isotipo.png',
+        og_share: '/img/nodos/paraiso/paraiso-og-share.png',
         zebra_mono: '/img/nodos/paraiso/paraiso-zebra-mono.png'
     }
 };
@@ -1055,6 +1056,7 @@ async function migrarNodoLoDeMatiAParaiso(runner = null) {
         String(row.color_primario || '').toUpperCase() === '#D36344' &&
         tvActual?.logo_incluye_texto === true &&
         tvActual?.logos?.horizontal === TEMA_VISUAL_PARAISO_OFICIAL.logos.horizontal &&
+        tvActual?.logos?.og_share === TEMA_VISUAL_PARAISO_OFICIAL.logos.og_share &&
         tvActual?.paleta?.primario === TEMA_VISUAL_PARAISO_OFICIAL.paleta.primario &&
         Number(cfgActual.width || 0) === 264 &&
         Number(cfgActual.height || 0) === 64 &&
@@ -11174,6 +11176,18 @@ async function obtenerCatalogoIngredientesSolicitablesGestor() {
         });
 }
 
+function extraerNombreBaseComercialVidriera(nombreComercial, fallbackBaseOficial = '') {
+    const raw = String(nombreComercial || '').trim();
+    if (!raw) return fallbackBaseOficial;
+    const limpio = raw
+        .replace(/\s+(?:Pack|Caja)\s+[xX×]\s*\d+\s*\(\s*\d+(?:[.,]\d+)?\s*(?:kg|k|gr?s?|g|ml|cc|lt?s?)\s*\)\s*$/i, '')
+        .replace(/\s+\d+\s*[xX×]\s*\d+(?:[.,]\d+)?\s*(?:kg|k|gr?s?|g|ml|cc|lt?s?|u|un|unidades)?\s*$/i, '')
+        .replace(/\s+(?:[xX×]\s*)?\d+(?:[.,]\d+)?\s*(?:kg|k|gr?s?|g|ml|cc|lt?s?|u|un|unidades)\s*$/i, '')
+        .replace(/[\s·\-_/]+$/, '')
+        .trim();
+    return limpio || fallbackBaseOficial || raw;
+}
+
 /**
  * Obtiene todos los datos necesarios para la Tienda Marca Blanca del Vecino y
  * para el Panel de Autogestión del Gestor de un Nodo específico (:slug).
@@ -11270,6 +11284,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                     ba.rubro AS bunker_rubro,
                     ba.sub_rubro AS bunker_subrubro,
                     nac.nombre_publico,
+                    nac.nombre_vidriera_base,
                     nac.categoria_familiar,
                     nac.presentacion_etiqueta,
                     nac.kilos_unidad,
@@ -11679,11 +11694,16 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                 mapaImagenesBase
             );
 
+            const nombreVidrieraBase = o.nombre_vidriera_base ? String(o.nombre_vidriera_base).trim() : '';
+            const nombreBaseComercialCatalogo = nombreVidrieraBase
+                ? extraerNombreBaseComercialVidriera(nombreVidrieraBase, nombre_base_oficial)
+                : '';
             const nombreGrupoPers = grupoCfg?.nombre_vidriera_grupo ? String(grupoCfg.nombre_vidriera_grupo).trim() : '';
             const catGrupoPers = grupoCfg?.categoria_vidriera_grupo ? String(grupoCfg.categoria_vidriera_grupo).trim() : '';
-            const nombreBaseVidriera = nombreGrupoPers || nombre_base_oficial;
+            const nombreBaseVidriera = nombreGrupoPers || nombreBaseComercialCatalogo || nombre_base_oficial;
             const categoriaVidrieraEfectivaPortal = categoriaVidrieraPers || catGrupoPers || categoriaOficialLamda;
-            const nombreVidrieraEfectivoPortal = nombreVidrieraPers || (nombreGrupoPers ? `${nombreGrupoPers} (${presentacion_corta})` : nombreOficialLamda);
+            const nombreVidrieraEfectivoPortal = nombreVidrieraPers
+                || (nombreGrupoPers ? `${nombreGrupoPers} (${presentacion_corta})` : (nombreVidrieraBase || nombreOficialLamda));
 
             const fotosPropias = normalizarFotosGestor(o.fotos_vidriera, false);
             const fotosBase = normalizarFotosGestor(o.fotos_catalogo_base, true);
@@ -11740,6 +11760,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                 nombre_oficial_lamda: nombreOficialLamda,
                 etiqueta_oficial_lamda: formatearEtiquetaTecnicaArticulo(o.sku_nodo, nombreOficialLamda),
                 categoria_oficial_lamda: categoriaOficialLamda,
+                nombre_vidriera_base: nombreVidrieraBase || null,
                 nombre_vidriera_personalizado: nombreVidrieraPers || null,
                 categoria_vidriera_personalizada: categoriaVidrieraPers || null,
                 nombre_vidriera_efectivo: nombreVidrieraEfectivoPortal,

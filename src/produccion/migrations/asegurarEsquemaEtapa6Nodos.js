@@ -22,7 +22,8 @@ const COLS_NAC_ETAPA6 = [
     'merma_fraccionamiento_pct',
     'merma_personalizada',
     'costo_etiqueta_aplicado',
-    'segundos_personalizados'
+    'segundos_personalizados',
+    'nombre_vidriera_base'
 ];
 
 const INDICES_ETAPA6 = [
@@ -104,7 +105,8 @@ async function ejecutarMigracionEsquemaEtapa6Nodos(client) {
             ADD COLUMN IF NOT EXISTS merma_fraccionamiento_pct NUMERIC(6,2) NOT NULL DEFAULT 0.00,
             ADD COLUMN IF NOT EXISTS merma_personalizada BOOLEAN NOT NULL DEFAULT false,
             ADD COLUMN IF NOT EXISTS costo_etiqueta_aplicado NUMERIC(12,2) NOT NULL DEFAULT 0.00,
-            ADD COLUMN IF NOT EXISTS segundos_personalizados BOOLEAN NOT NULL DEFAULT false;
+            ADD COLUMN IF NOT EXISTS segundos_personalizados BOOLEAN NOT NULL DEFAULT false,
+            ADD COLUMN IF NOT EXISTS nombre_vidriera_base TEXT;
 
         UPDATE public.nodos_articulos_catalogo
         SET modalidad_operativa = 'FRACCIONADO_PLANTA'

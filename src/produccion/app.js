@@ -299,9 +299,12 @@ async function validarYServirVistaNodoPublica(req, res, fileName) {
 
     if (!slugSolicitado) {
         if (esExterno) {
+            const scriptRetornoUltimoSlug = fileName === 'nodo-tienda-vecino.html'
+                ? `<script>(function(){try{var s=String(localStorage.getItem('nodo_ultimo_slug_visitado')||'').trim().toLowerCase();if(/^[a-z0-9-]+$/.test(s)){window.location.replace('/tienda/'+encodeURIComponent(s)+(window.location.search||'')+(window.location.hash||''));}}catch(_){}})();</script>`
+                : '';
             return res.status(404).send(`<!DOCTYPE html>
 <html lang="es"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Tienda no encontrada</title></head>
+<title>Tienda no encontrada</title>${scriptRetornoUltimoSlug}</head>
 <body style="font-family:sans-serif;background:#faf8f5;color:#1e293b;display:flex;align-items:center;justify-content:center;min-height:90vh;margin:0;padding:20px;text-align:center;">
   <div style="max-width:420px;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:26px;box-shadow:0 8px 24px rgba(15,23,42,0.06);">
     <div style="font-size:2.2rem;margin-bottom:8px;">📍</div>
