@@ -90,6 +90,25 @@ router.post('/usuarios/:id/tarifas', async (req, res) => {
     `, [userId, valor_hora]);
 
     await client.query('COMMIT');
+
+    // Hook post-commit no bloqueante exclusivo para Canal Nodos (Regla N° 0: cero impacto B2B)
+    try {
+      const { dispararCascadaNodosPostCommitAsync } = require('../produccion/services/nodosCostosCanonicoService');
+      dispararCascadaNodosPostCommitAsync(
+        {
+          tipo: 'TARIFA_MANO_OBRA',
+          usuario_id: parseInt(userId, 10),
+          nuevo_valor_hora: parseFloat(valor_hora)
+        },
+        {
+          origen: 'TARIFA_COLABORADOR',
+          usuario: req.user ? (req.user.username || req.user.nombre || String(req.user.id || '')) : 'ADMIN_TARIFAS'
+        }
+      );
+    } catch (nodoHookErr) {
+      console.warn('⚠️ [TARIFAS] Aviso no bloqueante en hook Nodos:', nodoHookErr.message);
+    }
+
     res.json({ success: true, message: 'Tarifa actualizada correctamente y registrada en el historial' });
   } catch (error) {
     await client.query('ROLLBACK');

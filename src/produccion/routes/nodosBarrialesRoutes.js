@@ -12,6 +12,7 @@ const nodosPwaService = require('../services/nodosPwaService');
 const nodosFotosService = require('../services/nodosFotosService');
 const lamdaImagenesBaseService = require('../services/lamdaImagenesBaseService');
 const costosGrafoService = require('../services/costosGrafoService');
+const nodosCatalogoBaseSeederService = require('../services/nodosCatalogoBaseSeederService');
 const dbProduccion = require('../config/database');
 
 const uploadFotoNodoMemoria = multer({
@@ -3701,6 +3702,79 @@ router.post('/costos/aplicar', bloquearEnDominioPublicoTienda, async (req, res) 
         return res.json(resApl);
     } catch (err) {
         return res.status(err.statusCode || 500).json({ ok: false, error: err.message, detalle: err.detalle || null });
+    }
+});
+
+// Endpoints Etapa 6: Reglas de incidencias paramétricas + Catálogo Base Maestro + Nivel 2 Dry-Run
+router.get('/reglas-incidencias', bloquearEnDominioPublicoTienda, async (_req, res) => {
+    try {
+        const data = await nodosCatalogoBaseSeederService.listarReglasIncidencias(dbProduccion);
+        return res.json(data);
+    } catch (err) {
+        return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
+    }
+});
+
+router.put('/reglas-incidencias', bloquearEnDominioPublicoTienda, async (req, res) => {
+    try {
+        const payload = {
+            ...(req.body || {}),
+            usuario: req.user ? (req.user.username || req.user.nombre || String(req.user.id || '')) : 'ADMIN_NODOS'
+        };
+        const data = await nodosCatalogoBaseSeederService.guardarReglaIncidencia(null, payload);
+        return res.json(data);
+    } catch (err) {
+        return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
+    }
+});
+
+router.post('/catalogo-base/sembrar', bloquearEnDominioPublicoTienda, async (req, res) => {
+    try {
+        const body = req.body || {};
+        const nivel = Number(body.nivel ?? 1);
+        const dryRun = Boolean(body.dry_run);
+        if (nivel === 2) {
+            if (!dryRun) {
+                return res.status(400).json({
+                    ok: false,
+                    error: 'Nivel 2 requiere dry_run: true. No se permite crear presentaciones hogar nuevas sin validación previa.'
+                });
+            }
+            const prev = await nodosCatalogoBaseSeederService.previsualizarNivel2GranelesDryRun(dbProduccion);
+            return res.json(prev);
+        }
+        const resN1 = await nodosCatalogoBaseSeederService.sembrarCatalogoBaseNivel1(dbProduccion, {
+            aplicarReglasExistentes: Boolean(body.aplicar_reglas_existentes),
+            dryRun
+        });
+        return res.json(resN1);
+    } catch (err) {
+        return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
+    }
+});
+
+router.post('/nodos/:id/sembrar-catalogo-base', bloquearEnDominioPublicoTienda, async (req, res) => {
+    try {
+        const body = req.body || {};
+        const publicarPorDefecto = body.publicar_por_defecto !== undefined ? Boolean(body.publicar_por_defecto) : true;
+        const dryRun = Boolean(body.dry_run);
+        const resNodo = await nodosCatalogoBaseSeederService.sembrarCatalogoBaseEnNodo(
+            dbProduccion,
+            req.params.id,
+            { publicarPorDefecto, dryRun }
+        );
+        return res.json(resNodo);
+    } catch (err) {
+        return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
+    }
+});
+
+router.get('/catalogo-base/nivel2-preview', bloquearEnDominioPublicoTienda, async (_req, res) => {
+    try {
+        const prev = await nodosCatalogoBaseSeederService.previsualizarNivel2GranelesDryRun(dbProduccion);
+        return res.json(prev);
+    } catch (err) {
+        return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
     }
 });
 

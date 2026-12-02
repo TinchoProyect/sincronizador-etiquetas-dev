@@ -1,6 +1,6 @@
 {
-  "tableCount": 182,
-  "uniqueIndexCount": 272,
+  "tableCount": 183,
+  "uniqueIndexCount": 274,
   "tables": {
     "abrir_caja_aprendizaje": {
       "codigo_caja": {
@@ -14226,6 +14226,56 @@
         "numeric_scale": 2,
         "is_nullable": "YES",
         "column_default": null
+      },
+      "modalidad_operativa": {
+        "ordinal_position": 46,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 30,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'FRACCIONADO_PLANTA'::character varying"
+      },
+      "merma_fraccionamiento_pct": {
+        "ordinal_position": 47,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 6,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0.00"
+      },
+      "merma_personalizada": {
+        "ordinal_position": 48,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      },
+      "costo_etiqueta_aplicado": {
+        "ordinal_position": 49,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 12,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0.00"
+      },
+      "segundos_personalizados": {
+        "ordinal_position": 50,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
       }
     },
     "nodos_configuracion_canal": {
@@ -14338,6 +14388,16 @@
         "numeric_scale": 2,
         "is_nullable": "NO",
         "column_default": "24.00"
+      },
+      "insumo_etiqueta_default_id": {
+        "ordinal_position": 12,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "nodos_grupos_vidriera": {
@@ -15930,6 +15990,16 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "true"
+      },
+      "margen_personalizado": {
+        "ordinal_position": 23,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
       }
     },
     "nodos_pedidos_avisos_pago": {
@@ -18108,6 +18178,118 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "'NUEVA_FRACCION'::character varying"
+      }
+    },
+    "nodos_reglas_incidencias": {
+      "id": {
+        "ordinal_position": 1,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "nextval('nodos_reglas_incidencias_id_seq'::regclass)"
+      },
+      "familia_bunker_id": {
+        "ordinal_position": 2,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "es_mix_o_granola": {
+        "ordinal_position": 3,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      },
+      "kilos_min": {
+        "ordinal_position": 4,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 10,
+        "numeric_scale": 4,
+        "is_nullable": "NO",
+        "column_default": "0.0000"
+      },
+      "kilos_max": {
+        "ordinal_position": 5,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 10,
+        "numeric_scale": 4,
+        "is_nullable": "NO",
+        "column_default": "9999.0000"
+      },
+      "merma_fraccionamiento_pct": {
+        "ordinal_position": 6,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 6,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0.50"
+      },
+      "segundos_fraccionamiento_default": {
+        "ordinal_position": 7,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 10,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "margen_lamda_default_pct": {
+        "ordinal_position": 8,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 6,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "25.00"
+      },
+      "activo": {
+        "ordinal_position": 9,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "true"
+      },
+      "notas": {
+        "ordinal_position": 10,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "updated_at": {
+        "ordinal_position": 11,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
       }
     },
     "nodos_reparto_radar": {
@@ -26240,6 +26422,34 @@
       ],
       "has_expression_key": false,
       "sig": "nodos_propuestas_fracciones::(id)[pred=]"
+    },
+    {
+      "table_name": "nodos_reglas_incidencias",
+      "index_name": "unq_nri_regla_unica",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX unq_nri_regla_unica ON public.nodos_reglas_incidencias USING btree (COALESCE(familia_bunker_id, 0), es_mix_o_granola, kilos_min, kilos_max)",
+      "index_predicate": "",
+      "key_columns": [
+        "es_mix_o_granola",
+        "kilos_min",
+        "kilos_max"
+      ],
+      "has_expression_key": false,
+      "sig": "nodos_reglas_incidencias::(coalesce(familia_bunker_id, 0), es_mix_o_granola, kilos_min, kilos_max)[pred=]"
+    },
+    {
+      "table_name": "nodos_reglas_incidencias",
+      "index_name": "nodos_reglas_incidencias_pkey",
+      "is_primary": true,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX nodos_reglas_incidencias_pkey ON public.nodos_reglas_incidencias USING btree (id)",
+      "index_predicate": "",
+      "key_columns": [
+        "id"
+      ],
+      "has_expression_key": false,
+      "sig": "nodos_reglas_incidencias::(id)[pred=]"
     },
     {
       "table_name": "nodos_reparto_radar",

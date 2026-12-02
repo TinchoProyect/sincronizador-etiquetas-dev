@@ -252,6 +252,7 @@ exports.sincronizarCostoLote = async (req, res) => {
                 [vinculoId]
             );
             
+            const ingredientesActualizados = [];
             for (const row of destRes.rows) {
                 const ingredienteId = parseInt(row.destino_id, 10);
                 if (!isNaN(ingredienteId)) {
@@ -261,10 +262,27 @@ exports.sincronizarCostoLote = async (req, res) => {
                          WHERE id = $2`,
                         [nuevoCostoKilo, ingredienteId]
                     );
+                    ingredientesActualizados.push(ingredienteId);
                 }
             }
 
             await client.query('COMMIT');
+
+            // Hook post-commit no bloqueante exclusivo para Canal Nodos (Regla N° 0: cero impacto B2B)
+            try {
+                if (ingredientesActualizados.length > 0) {
+                    const { dispararCascadaNodosPostCommitAsync } = require('../../produccion/services/nodosCostosCanonicoService');
+                    for (const ingId of ingredientesActualizados) {
+                        dispararCascadaNodosPostCommitAsync(
+                            { tipo: 'INGREDIENTE', ingrediente_id: ingId, nuevo_costo_patron: nuevoCostoKilo },
+                            { origen: 'LOTES_BUNKER', usuario: req.user ? (req.user.username || req.user.nombre) : 'LOTES_BUNKER' }
+                        );
+                    }
+                }
+            } catch (nodoHookErr) {
+                console.warn('⚠️ [BUNKER-LOTES] Aviso no bloqueante en hook Nodos:', nodoHookErr.message);
+            }
+
             res.json({
                 success: true,
                 message: 'Costo de lote y costo patrón de ingredientes actualizados con éxito.',

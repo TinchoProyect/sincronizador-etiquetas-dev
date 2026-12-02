@@ -308,6 +308,17 @@ class ConciliacionController {
 
                 await client.query('COMMIT');
 
+                // Hook post-commit no bloqueante exclusivo para Canal Nodos (Regla N° 0: cero impacto B2B)
+                try {
+                    const { dispararCascadaNodosPostCommitAsync } = require('../services/nodosCostosCanonicoService');
+                    dispararCascadaNodosPostCommitAsync(
+                        { tipo: 'INGREDIENTE', ingrediente_id: cleanIngId, nuevo_costo_patron: costoKiloVal },
+                        { origen: 'CONCILIACION_IA_INSUMO', usuario: usuario_id ? String(usuario_id) : 'OPERADOR' }
+                    );
+                } catch (nodoHookErr) {
+                    console.warn('⚠️ [CONCILIACION-INSUMO] Aviso no bloqueante en hook Nodos:', nodoHookErr.message);
+                }
+
                 return res.json({
                     success: true,
                     es_ingrediente: true,
@@ -408,6 +419,7 @@ class ConciliacionController {
             });
 
             // 2.2. Actualizar el costo_patron del ingrediente vinculado en public.ingredientes SOLAMENTE si se solicita explícitamente
+            const ingredientesHooksConc = [];
             if (req.body.sincronizar_ingrediente === true) {
                 const targetIdsRaw = Array.isArray(req.body.ingredientes_target_ids)
                     ? req.body.ingredientes_target_ids.map(x => parseInt(x, 10)).filter(n => Number.isFinite(n) && n > 0)
@@ -415,7 +427,7 @@ class ConciliacionController {
 
                 if (targetIdsRaw !== null) {
                     if (targetIdsRaw.length > 0) {
-                        await client.query(
+                        const resIngTarget = await client.query(
                             `UPDATE public.ingredientes
                              SET costo_patron = $1
                              WHERE id = ANY($2::int[])
@@ -426,9 +438,11 @@ class ConciliacionController {
                                        FROM public.ingrediente_bunker_articulos
                                        WHERE LOWER(TRIM(bunker_articulo_id)) = LOWER(TRIM($3))
                                    )
-                               )`,
+                               )
+                             RETURNING id`,
                             [costoKiloVal, targetIdsRaw, String(articulo_id).trim()]
                         );
+                        for (const r of resIngTarget.rows) ingredientesHooksConc.push(Number(r.id));
                     }
                 } else {
                     const vincRes = await client.query(
@@ -459,6 +473,7 @@ class ConciliacionController {
                             `UPDATE public.ingredientes SET costo_patron = $1 WHERE id = ANY($2::int[])`,
                             [costoKiloVal, idsActualizar]
                         );
+                        for (const iid of idsActualizar) ingredientesHooksConc.push(Number(iid));
                     }
                 }
             }
@@ -509,6 +524,21 @@ class ConciliacionController {
             );
 
             await client.query('COMMIT');
+
+            // Hook post-commit no bloqueante exclusivo para Canal Nodos (Regla N° 0: cero impacto B2B)
+            try {
+                if (ingredientesHooksConc.length > 0) {
+                    const { dispararCascadaNodosPostCommitAsync } = require('../services/nodosCostosCanonicoService');
+                    for (const ingIdHook of ingredientesHooksConc) {
+                        dispararCascadaNodosPostCommitAsync(
+                            { tipo: 'INGREDIENTE', ingrediente_id: ingIdHook, nuevo_costo_patron: costoKiloVal },
+                            { origen: 'CONCILIACION_IA', usuario: usuario_id ? String(usuario_id) : 'OPERADOR' }
+                        );
+                    }
+                }
+            } catch (nodoHookErr) {
+                console.warn('⚠️ [CONCILIACION] Aviso no bloqueante en hook Nodos:', nodoHookErr.message);
+            }
 
             return res.json({
                 success: true,
@@ -677,6 +707,19 @@ class ConciliacionController {
             }
 
             await client.query('COMMIT');
+
+            // Hook post-commit no bloqueante exclusivo para Canal Nodos (Regla N° 0: cero impacto B2B)
+            try {
+                if (ingActualizado && Number(costoKiloFinal) > 0) {
+                    const { dispararCascadaNodosPostCommitAsync } = require('../services/nodosCostosCanonicoService');
+                    dispararCascadaNodosPostCommitAsync(
+                        { tipo: 'INGREDIENTE', ingrediente_id: Number(ingActualizado.id), nuevo_costo_patron: costoKiloFinal },
+                        { origen: 'ACTUALIZACION_MASIVA_LDN1', usuario: req.user ? (req.user.username || req.user.nombre) : 'OPERADOR' }
+                    );
+                }
+            } catch (nodoHookErr) {
+                console.warn('⚠️ [LDN1->NODOS-AUTO] Aviso no bloqueante en hook Nodos:', nodoHookErr.message);
+            }
 
             // 2b. Reevaluar En Suspenso y caducidad >2% de exenciones consciente antes de propagar a Nodos
             try {
@@ -1299,6 +1342,19 @@ class ConciliacionController {
             }
 
             await client.query('COMMIT');
+
+            // Hook post-commit no bloqueante exclusivo para Canal Nodos (Regla N° 0: cero impacto B2B)
+            try {
+                if (huboCambioIngredienteOAp && Number(costoKiloIngrediente) > 0 && parseInt(ingrediente_id, 10) > 0) {
+                    const { dispararCascadaNodosPostCommitAsync } = require('../services/nodosCostosCanonicoService');
+                    dispararCascadaNodosPostCommitAsync(
+                        { tipo: 'INGREDIENTE', ingrediente_id: parseInt(ingrediente_id, 10), nuevo_costo_patron: costoKiloIngrediente },
+                        { origen: 'PROPAGACION_FRACCIONES', usuario: req.user ? (req.user.username || req.user.nombre) : 'OPERADOR' }
+                    );
+                }
+            } catch (nodoHookErr) {
+                console.warn('⚠️ [CONCILIACION-PROP->NODOS-AUTO] Aviso no bloqueante en hook Nodos:', nodoHookErr.message);
+            }
 
             try {
                 const { recalcularYPersistirSuspensoBunker } = require('../../shared/estadoComercialHelper');

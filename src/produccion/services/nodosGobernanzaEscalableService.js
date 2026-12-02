@@ -18,6 +18,11 @@ const combosCompuestosService = require('./combosCompuestosService');
 const jerarquiaBunkerHelper = require('../../shared/jerarquiaBunkerHelper');
 const lamdaImagenesBaseService = require('./lamdaImagenesBaseService');
 const {
+    calcularCostoYPrecioCanonicoNodo,
+    resolverIncidenciasParametricasNodo,
+    resolverTarifaActivaColaborador
+} = require('./nodosCostosCanonicoService');
+const {
     construirTextoBusquedaArticulo,
     construirSqlLateralLexicoBunker,
     construirClausulasSqlBusquedaLamda,
@@ -317,6 +322,11 @@ async function obtenerCatalogoNodosEscalable(filtros = {}, runner = null) {
             nac.insumo_envase_id,
             nac.tarifa_colaborador_id,
             nac.kilos_unidad,
+            nac.modalidad_operativa,
+            COALESCE(nac.merma_fraccionamiento_pct, 0) AS merma_fraccionamiento_pct,
+            COALESCE(nac.merma_personalizada, false) AS merma_personalizada,
+            COALESCE(nac.costo_etiqueta_aplicado, 0) AS costo_etiqueta_aplicado,
+            COALESCE(nac.segundos_personalizados, false) AS segundos_personalizados,
             nac.segundos_fraccionamiento,
             nac.valor_hora_aplicado,
             nac.costo_insumo_kg,
@@ -433,6 +443,7 @@ async function obtenerCatalogoNodosEscalable(filtros = {}, runner = null) {
                     nog.precio_venta_vecino_anterior,
                     nog.ganancia_unitaria_gestor,
                     nog.precio_base_nodo_snapshot,
+                    COALESCE(nog.margen_personalizado, false) AS margen_personalizado,
                     COALESCE(nog.alerta_cambio_costo, false) AS alerta_cambio_costo,
                     nog.nombre_vidriera_personalizado,
                     nog.categoria_vidriera_personalizada,
@@ -573,15 +584,23 @@ async function cambiarEstadoActivoCatalogoNodo(catalogoId, payload = {}, runner 
 
     if (payload.margen_lamda_pct !== undefined && payload.margen_lamda_pct !== null && payload.margen_lamda_pct !== '') {
         nuevoMargenLamda = Math.max(-50, Math.min(500, Number(payload.margen_lamda_pct)));
-        const costoMatEnv = Number(cur.costo_insumo_fraccion ?? cur.costo_materia_prima_unidad ?? 0) + Number(cur.costo_envase_aplicado || 0);
-        const costoMo = Number(cur.costo_mano_obra_aplicado || 0);
-        const costoPuro = Number(cur.costo_puro_total || (costoMatEnv + costoMo));
-        if (costoPuro > 0) {
-            const ivaPctArt = Number(cur.iva_pct ?? 21);
-            const neto = (costoMatEnv * (1 + nuevoMargenLamda / 100)) + costoMo;
-            const precioFinalCalc = Math.round(neto * (1 + ivaPctArt / 100));
-            nuevoPrecioNeto = Number(neto.toFixed(2));
-            nuevoPrecioFinal = Math.max(Math.round(costoPuro), precioFinalCalc);
+        const calcCan = calcularCostoYPrecioCanonicoNodo({
+            modalidad_operativa: cur.modalidad_operativa || 'FRACCIONADO_PLANTA',
+            costo_insumo_kg: cur.costo_insumo_kg,
+            kilos_unidad: cur.kilos_unidad,
+            merma_fraccionamiento_pct: cur.merma_fraccionamiento_pct ?? 0,
+            costo_envase_total_override: cur.costo_envase_aplicado ?? 0,
+            costo_etiqueta_total_override: cur.costo_etiqueta_aplicado ?? 0,
+            segundos_fraccionamiento: cur.segundos_fraccionamiento ?? 0,
+            valor_hora_aplicado: cur.valor_hora_aplicado ?? 7000,
+            margen_lamda_pct: nuevoMargenLamda,
+            iva_pct: cur.iva_pct ?? 21,
+            iibb_pct: cur.iibb_pct ?? 4,
+            margen_sugerido_gestor_pct: cur.margen_sugerido_gestor_pct ?? 28
+        });
+        if (calcCan.costo_puro_total > 0) {
+            nuevoPrecioNeto = calcCan.precio_base_nodo_neto;
+            nuevoPrecioFinal = Math.max(Math.round(calcCan.costo_puro_total), calcCan.precio_base_nodo_final);
         }
     }
 
@@ -596,6 +615,20 @@ async function cambiarEstadoActivoCatalogoNodo(catalogoId, payload = {}, runner 
          RETURNING *`,
         [nuevoActivo, nuevoMargenLamda, nuevoPrecioNeto, nuevoPrecioFinal, cid]
     );
+
+    if (Math.abs(nuevoPrecioFinal - Number(cur.precio_base_nodo_final || 0)) >= 1 || payload.margen_lamda_pct !== undefined) {
+        await q.query(
+            `UPDATE public.bunker_lista_articulos la
+             SET margen_ganancia = $1,
+                 precio_final = $2,
+                 updated_at = NOW()
+             FROM public.bunker_listas_precios lp
+             WHERE lp.id = la.lista_id
+               AND COALESCE(lp.canal_comercial, 'MAYORISTA') = 'NODOS'
+               AND UPPER(la.articulo_numero) = UPPER($3)`,
+            [nuevoMargenLamda, nuevoPrecioFinal, cur.sku_nodo]
+        );
+    }
 
     if (Math.abs(nuevoPrecioFinal - Number(cur.precio_base_nodo_final || 0)) >= 1) {
         const { calcularPrecioYGananciaNetaOfertaNodo, normalizarAlicuotaFiscalNodo } = obtenerHelpersFiscalesNodos();
@@ -738,6 +771,14 @@ async function actualizarOfertasNodosMasivo(catalogoId, payload = {}, runner = n
                 });
             }
 
+            const editoMargenOPrecio = (
+                (payload.precio_venta_vecino !== undefined && payload.precio_venta_vecino !== null && payload.precio_venta_vecino !== '') ||
+                (payload.margen_gestor_pct !== undefined && payload.margen_gestor_pct !== null && payload.margen_gestor_pct !== '')
+            );
+            const margenPersonalizadoFinal = payload.restaurar_margen_default === true
+                ? false
+                : (editoMargenOPrecio ? true : Boolean(ex?.margen_personalizado === true));
+
             if (ex) {
                 const upd = await client.query(
                     `UPDATE public.nodos_ofertas_gestor
@@ -747,10 +788,11 @@ async function actualizarOfertasNodosMasivo(catalogoId, payload = {}, runner = n
                          ganancia_unitaria_gestor = $4,
                          habilitado_lamda = $5,
                          publicado_tienda = $6,
+                         margen_personalizado = $7,
                          updated_at = NOW()
-                     WHERE id = $7
+                     WHERE id = $8
                      RETURNING *`,
-                    [baseLamda, calc.margen_pct, calc.precio_tienda, calc.ganancia_neta_nodo, habFinal, pubFinal, ex.id]
+                    [baseLamda, calc.margen_pct, calc.precio_tienda, calc.ganancia_neta_nodo, habFinal, pubFinal, margenPersonalizadoFinal, ex.id]
                 );
                 ofertasActualizadas.push(upd.rows[0]);
             } else {
@@ -758,10 +800,10 @@ async function actualizarOfertasNodosMasivo(catalogoId, payload = {}, runner = n
                     `INSERT INTO public.nodos_ofertas_gestor (
                         nodo_id, articulo_catalogo_id, precio_base_nodo_snapshot,
                         margen_gestor_pct, precio_venta_vecino, ganancia_unitaria_gestor,
-                        habilitado_lamda, publicado_tienda
-                     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+                        habilitado_lamda, publicado_tienda, margen_personalizado
+                     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
                      RETURNING *`,
-                    [nid, cid, baseLamda, calc.margen_pct, calc.precio_tienda, calc.ganancia_neta_nodo, habFinal, pubFinal]
+                    [nid, cid, baseLamda, calc.margen_pct, calc.precio_tienda, calc.ganancia_neta_nodo, habFinal, pubFinal, margenPersonalizadoFinal]
                 );
                 ofertasActualizadas.push(ins.rows[0]);
             }
