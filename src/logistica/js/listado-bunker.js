@@ -282,6 +282,68 @@ window.clienteAutoseleccionadoActual = null;
 window.bunkerClientesAutoseleccionCache = [];
 let highlightedComboboxIndex = -1;
 
+function describirMotivoSuspensoBunker(motivoRaw) {
+    const key = String(motivoRaw || '').trim().toUpperCase();
+    if (key === 'MARGEN_CERO') {
+        return {
+            codigo: 'MARGEN_CERO',
+            corto: 'Margen 0%',
+            titulo: 'Margen en 0% o negativo',
+            accion: 'Cargá un % de margen > 0, destildá Disponibilidad en Catálogo o aprobá Exención.'
+        };
+    }
+    if (key === 'PERDIDA_NETA') {
+        return {
+            codigo: 'PERDIDA_NETA',
+            corto: 'Venta a pérdida',
+            titulo: 'Ganancia real <= $0 (venta a pérdida)',
+            accion: 'Subí el margen/precio, revisá el costo base o aprobá Exención.'
+        };
+    }
+    if (key === 'PRECIO_CERO') {
+        return {
+            codigo: 'PRECIO_CERO',
+            corto: 'Precio $0',
+            titulo: 'Precio $0,00 o inválido',
+            accion: 'Cargá un costo y margen válidos en esta lista (no admite exención).'
+        };
+    }
+    return {
+        codigo: key || 'EN_SUSPENSO',
+        corto: 'Revisar margen',
+        titulo: 'Rentabilidad inválida',
+        accion: 'Revisá margen/costo, destildá disponibilidad o aprobá Exención.'
+    };
+}
+
+function notificarCambioPrecioBunkerCrossTab(sku, listaId = null) {
+    try {
+        localStorage.setItem('lamda_bunker_precio_actualizado', JSON.stringify({
+            sku: String(sku || '').trim(),
+            lista_id: Number(listaId) || null,
+            ts: Date.now()
+        }));
+    } catch (_) {}
+}
+
+window.abrirGestorPreciosEnLista = async function(articuloId, listaId = null) {
+    const skuNorm = String(articuloId || '').trim().toUpperCase();
+    if (!skuNorm || typeof window.abrirGestorPrecios !== 'function') return;
+    const artMatch = Array.isArray(articulosBunkerGlobal)
+        ? articulosBunkerGlobal.find(a => String(a.articulo_id || '').trim().toUpperCase() === skuNorm)
+        : null;
+    const desc = artMatch ? (artMatch.descripcion_generada || artMatch.descripcion || artMatch.articulo_id) : articuloId;
+    const ivaVal = artMatch ? (artMatch.porcentaje_iva || 21) : 21;
+    await window.abrirGestorPrecios(artMatch ? artMatch.articulo_id : articuloId, desc, ivaVal);
+    const lid = Number(listaId || 0);
+    if (lid > 0 && Array.isArray(gp_listasFinancieras)) {
+        const tabIdx = gp_listasFinancieras.findIndex(l => Number(l.lista_id) === lid);
+        if (tabIdx >= 0 && typeof selectTab === 'function') {
+            selectTab(tabIdx);
+        }
+    }
+};
+
 async function cargarDesplegableClientesAutoseleccion() {
     try {
         const input = document.getElementById('input-buscar-cliente-autoseleccion');
@@ -1692,9 +1754,12 @@ function renderizarGrid(articulos) {
             }
 
             precioFinalDinamicoHtml = `<span style="font-weight:bold; color: ${mFocused?.en_suspenso ? '#b91c1c' : '#15803d'}; font-size: 1.1em;">${formatter.format(precioC_iva)}</span>`;
+            const skuSafeJs = String(art.articulo_id || '').replace(/'/g, "\\'");
             if (mFocused?.en_suspenso === true) {
-                const motivoSusp = mFocused.motivo_suspenso || 'Revisar rentabilidad';
-                precioFinalDinamicoHtml += ` <span style="display:inline-block; margin-left:4px; padding:1px 6px; border-radius:4px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.72rem; font-weight:800; cursor:help;" title="En Suspenso (${motivoSusp}): en PDFs externos y Portal B2B muestra Solicitar cotización.">⚠️ En Suspenso</span>`;
+                const infoSusp = describirMotivoSuspensoBunker(mFocused.motivo_suspenso);
+                const listaFocusId = Number(mFocused.lista_id) || 'null';
+                const tooltipSusp = `${infoSusp.titulo}. ${infoSusp.accion} Hacé clic para abrir Finanzas en esta lista.`;
+                precioFinalDinamicoHtml += ` <button type="button" onclick="event.stopPropagation(); window.abrirGestorPreciosEnLista('${skuSafeJs}', ${listaFocusId})" style="display:inline-flex; align-items:center; gap:3px; margin-left:4px; padding:2px 7px; border-radius:5px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.72rem; font-weight:800; cursor:pointer;" title="${tooltipSusp}">⚠️ En Suspenso (${infoSusp.corto})</button>`;
             } else if (mFocused?.exencion_margen_activa === true) {
                 precioFinalDinamicoHtml += ` <span style="display:inline-block; margin-left:4px; padding:1px 6px; border-radius:4px; background:#eff6ff; border:1px solid #bfdbfe; color:#1d4ed8; font-size:0.72rem; font-weight:800; cursor:help;" title="Exención de margen vigente${mFocused.exencion_margen_motivo ? `: ${mFocused.exencion_margen_motivo}` : ''}">🛡️ Exención</span>`;
             }
@@ -1728,8 +1793,9 @@ function renderizarGrid(articulos) {
                 const fwStyle = isSel ? 'font-weight:bold;' : '';
                 const lBase = m.costo_base_sobrescrito !== null ? parseFloat(m.costo_base_sobrescrito) : parseFloat(m.costo_ingrediente_en_vivo || costo);
                 const lInsumos = parseFloat(m.costo_insumos_en_vivo || 0);
+                const infoListaSusp = m.en_suspenso ? describirMotivoSuspensoBunker(m.motivo_suspenso) : null;
                 const badgeEstado = m.en_suspenso
-                    ? '<span style="color:#b91c1c; font-weight:bold;">⚠️ En Suspenso</span>'
+                    ? `<button type="button" onclick="event.stopPropagation(); window.abrirGestorPreciosEnLista('${skuSafeJs}', ${Number(m.lista_id) || 'null'})" style="background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-weight:bold; font-size:0.85em; padding:2px 7px; border-radius:5px; cursor:pointer;" title="${infoListaSusp.titulo}. ${infoListaSusp.accion} Hacé clic para abrir Finanzas en esta lista.">⚠️ En Suspenso (${infoListaSusp.corto})</button>`
                     : (m.exencion_margen_activa
                         ? '<span style="color:#1d4ed8; font-weight:bold;">🛡️ Exención</span>'
                         : (m.costo_desactualizado
@@ -3768,12 +3834,12 @@ window.actualizarUiEstadoSuspensoModal = function() {
         box.style.background = '#fef2f2';
         box.style.border = '1px solid #fecaca';
         box.style.color = '#991b1b';
-        const motivo = list.motivo_suspenso || 'Revisar rentabilidad';
-        const puedeEximir = motivo !== 'PRECIO_CERO';
+        const infoSusp = describirMotivoSuspensoBunker(list.motivo_suspenso);
+        const puedeEximir = infoSusp.codigo !== 'PRECIO_CERO';
         box.innerHTML = `
             <div>
-                <div style="font-weight: 800;">⚠️ En Suspenso (${motivo})</div>
-                <div style="font-size: 0.88em; color: #b91c1c;">En PDFs externos y Portal B2B muestra "Solicitar cotización".</div>
+                <div style="font-weight: 800;">⚠️ En Suspenso — ${infoSusp.titulo}</div>
+                <div style="font-size: 0.88em; color: #b91c1c;">${infoSusp.accion} Mientras siga así, en PDFs externos y Portal B2B muestra "Solicitar cotización".</div>
             </div>
             ${puedeEximir
                 ? `<button type="button" onclick="window.gestionarExencionMargenModal(true)" style="background:#0284c7;color:#fff;border:none;border-radius:6px;padding:6px 10px;font-weight:700;cursor:pointer;white-space:nowrap;">🛡️ Eximir margen</button>`
@@ -3836,6 +3902,7 @@ window.gestionarExencionMargenModal = async function(activar) {
         list.exencion_margen_costo_base_ref = filaAct.exencion_margen_costo_base_ref ?? null;
 
         window.actualizarUiEstadoSuspensoModal();
+        notificarCambioPrecioBunkerCrossTab(sku, list.lista_id);
         if (typeof cargarArticulos === 'function') cargarArticulos();
         Swal.fire({
             toast: true,
@@ -5022,6 +5089,7 @@ window.guardarEstructuraFinanciera = async function() {
         const result = await res.json();
         
         if (res.ok && result.success) {
+            notificarCambioPrecioBunkerCrossTab(articulo_id, gp_listasFinancieras?.[gp_activeTabIdx]?.lista_id || null);
             Swal.fire('Guardado Exitoso', 'Estructura financiera y calibración de precios guardada en el Búnker.', 'success');
             cerrarGestorPrecios();
             await cargarDataGrid(); // Refrescar grilla general

@@ -1189,6 +1189,7 @@ const obtenerSugerenciasClientes = async (req, res) => {
         const result = await req.db.query(query, params);
         const sugerencias = result.rows.map(formatearSugerencia);
 
+        res.set('Cache-Control', 'no-store');
         return res.json({
             success: true,
             data: sugerencias,
@@ -1407,6 +1408,8 @@ const obtenerSugerenciasArticulos = async (req, res) => {
           COALESCE(src1.pack_hijo_codigo, src2.pack_hijo_codigo, ba.pack_hijo_codigo) AS pack_hijo_codigo,
           COALESCE(bla.en_suspenso, false) AS en_suspenso,
           bla.motivo_suspenso AS motivo_suspenso,
+          bla.lista_id AS bunker_lista_id,
+          blp.nombre AS bunker_lista_nombre,
           CASE WHEN COALESCE(bla.en_suspenso, false) = true THEN 0 ELSE COALESCE(bla.precio_final / (1 + COALESCE(bla.iva, ba.porcentaje_iva, 21) / 100.0), 0) END AS precio_venta,
           CASE WHEN COALESCE(bla.en_suspenso, false) = true THEN 0 ELSE COALESCE(bla.precio_final, 0) END AS precio_final,
           COALESCE(bla.iva, ba.porcentaje_iva, 21) AS iva,
@@ -1420,6 +1423,7 @@ const obtenerSugerenciasArticulos = async (req, res) => {
           ba.propiedades_dinamicas AS propiedades_dinamicas,
           COALESCE(src1.descripcion, src2.descripcion) AS descripcion_legacy
         FROM public.bunker_lista_articulos bla
+        LEFT JOIN public.bunker_listas_precios blp ON blp.id = bla.lista_id
         LEFT JOIN public.bunker_articulos ba ON ba.articulo_id = bla.articulo_numero
         LEFT JOIN public.bunker_familias bf ON bf.id = ba.familia_id
         ${construirSqlLateralLexicoBunker('ba', 'lex_pos')}
@@ -1452,7 +1456,7 @@ const obtenerSugerenciasArticulos = async (req, res) => {
           ELSE
             GREATEST(0, raw_stock_base - (raw_res_art + raw_res_padres))
           END AS stock_disponible,
-          en_suspenso, motivo_suspenso,
+          en_suspenso, motivo_suspenso, bunker_lista_id, bunker_lista_nombre,
           precio_venta, precio_final, iva, kilos_unidad,
           es_pack, pack_unidades, pack_hijo_codigo,
           familia_id, rubro, sub_rubro, familia_nombre, familia_abreviatura, articulo_principal_abreviatura, propiedades_dinamicas, descripcion_legacy
@@ -1719,6 +1723,8 @@ const obtenerSugerenciasArticulos = async (req, res) => {
                 en_suspenso: esEnSuspenso,
                 motivo_suspenso: esEnSuspenso ? (a.motivo_suspenso || 'EN_SUSPENSO') : null,
                 requiere_cotizacion: esEnSuspenso,
+                lista_id: a.bunker_lista_id ? Number(a.bunker_lista_id) : (listaBunkerId || null),
+                lista_nombre: a.bunker_lista_nombre || null,
                 precio_venta: precioVentaNeto,
                 precio_neto: precioVentaNeto,
                 precio_final: precioBrutoFinal,
@@ -1759,6 +1765,7 @@ const obtenerSugerenciasArticulos = async (req, res) => {
             };
         });
 
+        res.set('Cache-Control', 'no-store');
         return res.json({
             success: true,
             data: sugerencias,
@@ -1882,6 +1889,7 @@ const obtenerPrecioArticuloCliente = async (req, res) => {
             const netPrice = enSuspenso ? 0 : (finalPrice / (1 + ivaRate / 100));
 
             console.log(`✅ [PRESUPUESTOS] Precio Búnker real: Final ${finalPrice}, IVA ${ivaRate}, Neto ${netPrice}, CostoOp ${costoOp}, Ganancia ${gananciaReal}${enSuspenso ? ' [EN SUSPENSO]' : ''}`);
+            res.set('Cache-Control', 'no-store');
             return res.json({
                 success: true,
                 data: {
@@ -1892,6 +1900,8 @@ const obtenerPrecioArticuloCliente = async (req, res) => {
                     costo_bulto: costoBulto,
                     costo_tiempo: costoTiempo,
                     lista_precios: 'Búnker',
+                    lista_id: Number(listaFinanciera.lista_id || listaId || 0) || null,
+                    lista_nombre: listaFinanciera.nombre_lista || null,
                     descripcion_resuelta: descResueltaBunker || descripcion,
                     en_suspenso: enSuspenso,
                     requiere_cotizacion: enSuspenso,

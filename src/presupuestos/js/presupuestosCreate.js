@@ -1934,8 +1934,9 @@ function indexarArticuloBusqueda(a) {
     return indexed;
 }
 
-async function precargarCatalogoCliente(clienteIdOverride, usarBunkerOverride) {
+async function precargarCatalogoCliente(clienteIdOverride, usarBunkerOverride, opts = {}) {
     if (window.location.protocol === 'file:') return [];
+    const forceReload = Boolean(opts && opts.force);
     const cid = String(clienteIdOverride !== undefined && clienteIdOverride !== null ? clienteIdOverride : getClienteIdActivo() || '0').trim() || '0';
     const usarBunker = Boolean(
         usarBunkerOverride !== undefined && usarBunkerOverride !== null
@@ -1945,7 +1946,7 @@ async function precargarCatalogoCliente(clienteIdOverride, usarBunkerOverride) {
     const ctxKey = `${cid}_${usarBunker ? 'bkr' : 'leg'}`;
     const ctx = window.__catalogoArticulosCtx;
 
-    if (ctx && ctx.key === ctxKey) {
+    if (!forceReload && ctx && ctx.key === ctxKey) {
         if (ctx.loaded) return ctx.items;
         if (ctx.loadingPromise) return ctx.loadingPromise;
     }
@@ -1956,8 +1957,8 @@ async function precargarCatalogoCliente(clienteIdOverride, usarBunkerOverride) {
 
     nextCtx.loadingPromise = (async () => {
         try {
-            const url = `/api/presupuestos/articulos/sugerencias?all=true&limit=3000&cliente_id=${encodeURIComponent(cid)}&usar_precios_bunker=${usarBunker ? 'true' : 'false'}`;
-            const resp = await fetch(url);
+            const url = `/api/presupuestos/articulos/sugerencias?all=true&limit=3000&cliente_id=${encodeURIComponent(cid)}&usar_precios_bunker=${usarBunker ? 'true' : 'false'}${forceReload ? `&_t=${Date.now()}` : ''}`;
+            const resp = await fetch(url, forceReload ? { cache: 'no-store' } : undefined);
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
             const body = await resp.json();
             const arr = Array.isArray(body) ? body : (body.data || body.items || []);
@@ -1986,6 +1987,8 @@ async function precargarCatalogoCliente(clienteIdOverride, usarBunkerOverride) {
 async function precargarArticulosAll() {
     return precargarCatalogoCliente();
 }
+
+window.__lamdaPrecargarCatalogoFresco = () => precargarCatalogoCliente(undefined, undefined, { force: true });
 
 const _articuloSortCollator = typeof Intl !== 'undefined' && Intl.Collator ? new Intl.Collator('es', { sensitivity: 'base' }) : null;
 
@@ -2089,6 +2092,7 @@ function limpiarInputArticulo(btn) {
         delete input.dataset.articuloNumero;
         delete input.dataset.origenValidado;
         delete input.dataset.descripcionVisible;
+        window.LamdaSuspensoUI?.limpiarAvisoFilaSuspenso(btn.closest('tr'));
         input.focus();
         toggleClearButton(input);
         
@@ -2600,15 +2604,18 @@ async function agregarArticuloAlDetalle(articulo, inputOriginal) {
     try {
         const params = new URLSearchParams();
         params.set('cliente_id', String(clienteId));
+        if (articuloNumero) params.set('articulo_numero', articuloNumero);
         if (codigoBarras) params.set('codigo_barras', codigoBarras);
+        if (document.getElementById('usar_precios_bunker')?.checked) params.set('usar_precios_bunker', 'true');
 
         const url = `/api/presupuestos/precios?${params.toString()}`;
         console.log('[MODO-CODIGO] Obteniendo precios:', url);
 
-        const response = await fetch(url);
+        const response = await fetch(url, { cache: 'no-store' });
         if (response.ok) {
             const body = await response.json();
-            const valor = Number(body?.data?.valor1);
+            const esSusp = Boolean(body?.data?.en_suspenso === true || articulo.en_suspenso === true);
+            const valor = esSusp ? 0 : Number(body?.data?.valor1);
             const iva = Number(body?.data?.iva);
 
             if (body?.data && targetRow) {
@@ -2630,6 +2637,20 @@ async function agregarArticuloAlDetalle(articulo, inputOriginal) {
                 const tipoSel = document.getElementById('tipo_comprobante');
                 const visibleIva = (tipoSel && tipoSel.value === 'Remito-Efectivo') ? (iva / 2) : iva;
                 setNumeric(iva1Input, visibleIva, 2, 21);
+            }
+
+            if (esSusp && targetRow) {
+                window.LamdaSuspensoUI?.renderAvisoFilaSuspenso(targetRow, {
+                    sku: articuloNumero,
+                    codigoBarras,
+                    descripcion: description,
+                    motivo: body?.data?.motivo_suspenso || articulo.motivo_suspenso || '',
+                    listaId: body?.data?.lista_id || articulo.lista_id || '',
+                    listaNombre: body?.data?.lista_nombre || articulo.lista_nombre || '',
+                    valor1Input
+                });
+            } else if (targetRow) {
+                window.LamdaSuspensoUI?.limpiarAvisoFilaSuspenso(targetRow);
             }
 
             if (detalleId != null) {
@@ -2730,6 +2751,12 @@ function mostrarSugerenciasArticulo(input, articulos) {
             dataOfertaAttr = `data-oferta-activa="${encodeURIComponent(JSON.stringify(ofr))}"`;
         }
 
+        const suspensoSugerenciaHtml = articulo.en_suspenso === true
+            ? (window.LamdaSuspensoUI && typeof window.LamdaSuspensoUI.renderBadgeSugerenciaSuspenso === 'function'
+                ? window.LamdaSuspensoUI.renderBadgeSugerenciaSuspenso(articulo)
+                : '<span class="badge-suspenso-sugerencia" style="background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;padding:2px 7px;border-radius:8px;font-weight:700;font-size:0.72rem;margin-left:6px;">⚠️ En Suspenso — Regularizar margen o cargar precio manual</span>')
+            : badgePromo;
+
         return `
       <div class="articulo-sugerencia-item"
            data-codigo-barras="${articulo.codigo_barras || ''}"
@@ -2743,9 +2770,11 @@ function mostrarSugerenciasArticulo(input, articulos) {
            data-iva="${articulo.iva != null ? articulo.iva : ''}"
            data-en-suspenso="${articulo.en_suspenso === true ? 'true' : 'false'}"
            data-motivo-suspenso="${articulo.motivo_suspenso || ''}"
+           data-lista-id="${articulo.lista_id || ''}"
+           data-lista-nombre="${String(articulo.lista_nombre || '').replace(/"/g, '&quot;')}"
            ${articulo.en_suspenso === true ? '' : dataOfertaAttr}
            onclick="seleccionarArticuloPorClick(this, event)">
-        <div class="articulo-description">${label} ${articulo.en_suspenso === true ? '<span class="badge-suspenso-sugerencia" style="background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;padding:2px 7px;border-radius:8px;font-weight:700;font-size:0.72rem;margin-left:6px;">⚠️ En Suspenso — Regularizar margen o cargar precio manual</span>' : badgePromo}</div>
+        <div class="articulo-description">${label} ${suspensoSugerenciaHtml}</div>
         <div class="articulo-details">
           <span class="articulo-numero">[${articulo.articulo_numero || ''}]</span>
           <span class="articulo-stock ${stockClass}" title="Físico: ${sf} | Reservado en pedidos: ${sr} | Disponible: ${sd}">${stockLabel}</span>
@@ -2842,6 +2871,9 @@ function updateArticuloSelection(items, selectedIndex) {
  * Seleccionar artículo por click
  */
 function seleccionarArticuloPorClick(element, event) {
+    if (event && event.target && event.target.closest && event.target.closest('.btn-regularizar-suspenso')) {
+        return;
+    }
     // Encontrar el input activo (el que activó las sugerencias)
     let input = document.querySelector('input[name*="[articulo]"]:focus');
 
@@ -3351,16 +3383,34 @@ function seleccionarArticulo(input, element) {
             setTimeout(() => { valor1Input.focus(); valor1Input.select?.(); }, 40);
         }
         if (row) {
-            row.dataset.enSuspenso = 'true';
-            row.dataset.motivoSuspenso = element.dataset.motivoSuspenso || '';
+            if (window.LamdaSuspensoUI && typeof window.LamdaSuspensoUI.renderAvisoFilaSuspenso === 'function') {
+                window.LamdaSuspensoUI.renderAvisoFilaSuspenso(row, {
+                    sku: articuloNumero,
+                    codigoBarras,
+                    descripcion: description,
+                    motivo: element.dataset.motivoSuspenso || '',
+                    listaId: element.dataset.listaId || '',
+                    listaNombre: element.dataset.listaNombre || '',
+                    valor1Input
+                });
+            } else {
+                row.dataset.enSuspenso = 'true';
+                row.dataset.motivoSuspenso = element.dataset.motivoSuspenso || '';
+            }
         }
         if (detalleId != null) calcularPrecio(detalleId);
-        if (window.Swal && typeof window.Swal.fire === 'function') {
+        const infoMot = window.LamdaSuspensoUI?.obtenerInfoMotivoSuspenso(element.dataset.motivoSuspenso);
+        const toastMsg = infoMot
+            ? `Artículo En Suspenso (${infoMot.corto}): cargá precio manual o usá "🔧 Regularizar ↗".`
+            : 'Artículo En Suspenso: cargá un precio manual o regularizá su margen en Búnker/Pizarra.';
+        if (window.LamdaSuspensoUI && typeof window.LamdaSuspensoUI.mostrarToast === 'function') {
+            window.LamdaSuspensoUI.mostrarToast(toastMsg, 'warning');
+        } else if (window.Swal && typeof window.Swal.fire === 'function') {
             window.Swal.fire({
                 toast: true,
                 position: 'top-end',
                 icon: 'warning',
-                title: 'Artículo En Suspenso: cargá un precio manual o regularizá su margen en Búnker/Pizarra.',
+                title: toastMsg,
                 showConfirmButton: false,
                 timer: 4200
             });
@@ -3368,8 +3418,12 @@ function seleccionarArticulo(input, element) {
         return;
     }
     if (row) {
-        delete row.dataset.enSuspenso;
-        delete row.dataset.motivoSuspenso;
+        if (window.LamdaSuspensoUI && typeof window.LamdaSuspensoUI.limpiarAvisoFilaSuspenso === 'function') {
+            window.LamdaSuspensoUI.limpiarAvisoFilaSuspenso(row);
+        } else {
+            delete row.dataset.enSuspenso;
+            delete row.dataset.motivoSuspenso;
+        }
     }
 
     const fetchPrecios = async (params) => {

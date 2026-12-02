@@ -1,17 +1,17 @@
-// MÄ‚Å‚dulo de ediciÄ‚Å‚n de presupuestos - Integrado con detalles-common.js
+// Módulo de edición de presupuestos - Integrado con detalles-common.js
 (function () {
-    console.log('[EDIT] Cargando mÄ‚Å‚dulo de ediciÄ‚Å‚n integrado...');
+    console.log('[EDIT] Cargando módulo de edición integrado...');
 
     // Variables globales del editor
     let presupuestoId = null;
     let presupuestoData = null;
     let detallesData = [];
 
-    // Cache para descripciones de artÄ‚Â­culos por cÄ‚Å‚digo de barras
+    // Cache para descripciones de artículos por código de barras
     const descripcionCache = new Map();
 
     /**
-     * Buscar descripciÄ‚Å‚n de artÄ‚Â­culo por cÄ‚Å‚digo de barras
+     * Buscar descripción de artículo por código de barras
      */
     async function buscarDescripcionPorCodigo(codigo, clienteId = 0, usarPreciosBunker = false) {
         if (!codigo || !codigo.trim()) return null;
@@ -40,7 +40,7 @@
                 return descripcion;
             } else {
                 console.log(`⚠️ [PRESUPUESTOS-EDIT] No se encontró descripción para código: ${codigo}`);
-                // Guardar null en cache para evitar bÄ‚ÅŸsquedas repetidas
+                // Guardar null en cache para evitar búsquedas repetidas
                 descripcionCache.set(cacheKey, null);
                 return null;
             }
@@ -50,8 +50,8 @@
         }
     }
 
-    // NO sobrescribir funciones del mÄ‚Å‚dulo comÄ‚ÅŸn
-    // El mÄ‚Å‚dulo comÄ‚ÅŸn ya expone window.Detalles.agregarDetalle, window.Detalles.removerDetalle, etc.
+    // NO sobrescribir funciones del módulo común
+    // El módulo común ya expone window.Detalles.agregarDetalle, window.Detalles.removerDetalle, etc.
     // Solo crear wrappers si NO existen (para compatibilidad con onclick sin namespace)
 
     if (!window.agregarDetalle) {
@@ -59,7 +59,7 @@
             if (window.Detalles && window.Detalles.agregarDetalle) {
                 window.Detalles.agregarDetalle();
             } else {
-                console.error('Ã¢ÂÂŒ [PRESUPUESTOS-EDIT] MÄ‚Å‚dulo comÄ‚ÅŸn no disponible');
+                console.error('❌ [PRESUPUESTOS-EDIT] Módulo común no disponible');
             }
         };
     }
@@ -69,7 +69,7 @@
             if (window.Detalles && window.Detalles.removerDetalle) {
                 window.Detalles.removerDetalle(id);
             } else {
-                console.error('Ã¢ÂÂŒ [PRESUPUESTOS-EDIT] MÄ‚Å‚dulo comÄ‚ÅŸn no disponible');
+                console.error('❌ [PRESUPUESTOS-EDIT] Módulo común no disponible');
             }
         };
     }
@@ -124,12 +124,12 @@
         setNumeric(el, val, dec, 1);
     }
 
-    // InicializaciÄ‚Å‚n
+    // Inicialización
     document.addEventListener('DOMContentLoaded', function () {
-        console.log('Ä‘ÂŸÂ“Â‹ [PRESUPUESTOS-EDIT] Inicializando pÄ‚Ä„gina de ediciÄ‚Å‚n...');
+        console.log('📋 [PRESUPUESTOS-EDIT] Inicializando página de edición...');
 
-        // Loguear estado del mÄ‚Å‚dulo comÄ‚ÅŸn para debugging
-        console.log('Ä‘ÂŸÂ”Â [PRESUPUESTOS-EDIT] Estado del mÄ‚Å‚dulo Detalles:', {
+        // Loguear estado del módulo común para debugging
+        console.log('🔍 [PRESUPUESTOS-EDIT] Estado del módulo Detalles:', {
             disponible: !!window.Detalles,
             calcularPrecio: typeof window.Detalles?.calcularPrecio,
             recalcTotales: typeof window.Detalles?.recalcTotales
@@ -141,11 +141,11 @@
 
         if (!presupuestoId) {
             console.log('[EDIT] Falta id en querystring y no se puede continuar');
-            mostrarMensaje('Ã¢ÂÂŒ No se especificÄ‚Å‚ el ID del presupuesto a editar', 'error');
+            mostrarMensaje('❌ No se especificó el ID del presupuesto a editar', 'error');
             return;
         }
 
-        console.log(`Ä‘ÂŸÂ“Â‹ [PRESUPUESTOS-EDIT] ID del presupuesto: ${presupuestoId}`);
+        console.log(`📋 [PRESUPUESTOS-EDIT] ID del presupuesto: ${presupuestoId}`);
 
         // --- FECHA base primero (evita TDZ) ---
         const fechaInput = document.getElementById('fecha');
@@ -153,7 +153,7 @@
         if (fechaInput) {
             fechaInput.value = fechaInput.value || today;
         } else {
-            console.warn('Ã¢ÂšÂ ÄÂ¸Â [PRESUPUESTOS-EDIT] Input #fecha no encontrado; se enviarÄ‚Ä„ fecha del dÄ‚Â­a desde JS');
+            console.warn('⚠️ [PRESUPUESTOS-EDIT] Input #fecha no encontrado; se enviará fecha del día desde JS');
         }
 
         // === MODO RETIRO: La detección por URL ha sido depreciada por riesgo de contaminación. 
@@ -203,7 +203,7 @@
         }
         if (tipoSel) {
             tipoSel.addEventListener('change', () => {
-                console.log('[PRESUPUESTOS-EDIT] Tipo comprobante Ã¢Â†Â’', tipoSel.value);
+                console.log('[PRESUPUESTOS-EDIT] Tipo comprobante →', tipoSel.value);
                 applyIvaModeToAllRows();
             });
         }
@@ -215,7 +215,7 @@
 
         const puntoInput = document.getElementById('punto_entrega');
         if (puntoInput && !puntoInput.value.trim()) {
-            puntoInput.value = 'Sin direcciÄ‚Å‚n';
+            puntoInput.value = 'Sin dirección';
         }
 
         const estadoSel = document.getElementById('estado');
@@ -224,7 +224,7 @@
         }
 
         const fechaEntregaInput = document.getElementById('fecha_entrega');
-        // usar misma fecha que 'fecha' si estÄ‚Ä„ vacÄ‚Â­o
+        // usar misma fecha que 'fecha' si está vacío
         if (fechaEntregaInput && !fechaEntregaInput.value) {
             fechaEntregaInput.value = (fechaInput ? (fechaInput.value || today) : today);
         }
@@ -280,14 +280,14 @@
             setupClienteAutocomplete();
         }
 
-        // Configurar autocompletar para artÄ‚Â­culos usando mÄ‚Å‚dulo comÄ‚ÅŸn
+        // Configurar autocompletar para artículos usando módulo común
         if (window.Detalles && window.Detalles.setupArticuloAutocomplete) {
             window.Detalles.setupArticuloAutocomplete();
         } else if (typeof setupArticuloAutocomplete === 'function') {
             setupArticuloAutocomplete();
         }
 
-        // NUEVO: Exponer funciÄ‚Å‚n de selecciÄ‚Å‚n para compatibilidad con autocompletar
+        // NUEVO: Exponer función de selección para compatibilidad con autocompletar
         window.seleccionarArticulo = seleccionarArticulo;
 
         // Cargar datos del presupuesto y detalles en paralelo
@@ -311,14 +311,14 @@
             console.error('[EDIT] Error cargando datos:', error);
         });
 
-        console.log('Ã¢ÂœÂ… [PRESUPUESTOS-EDIT] PÄ‚Ä„gina inicializada correctamente');
+        console.log('✅ [PRESUPUESTOS-EDIT] Página inicializada correctamente');
     });
 
     /**
      * Cargar datos del presupuesto
      */
     async function cargarPresupuesto() {
-        console.log(`Ä‘ÂŸÂ“Ä½ [PRESUPUESTOS-EDIT] Cargando datos del presupuesto ${presupuestoId}...`);
+        console.log(`📥 [PRESUPUESTOS-EDIT] Cargando datos del presupuesto ${presupuestoId}...`);
 
         try {
             // Obtener datos del presupuesto
@@ -338,24 +338,24 @@
                     activarModoRetiroEdicion();
                 }
             }
-            console.log('ðŸ” [PRESUPUESTOS-EDIT] Datos del presupuesto cargados:', presupuestoData);
+            console.log('🔍 [PRESUPUESTOS-EDIT] Datos del presupuesto cargados:', presupuestoData);
 
-            // Actualizar informaciÃ³n principal (nombre del cliente)
+            // Actualizar información principal (nombre del cliente)
             if (typeof window.actualizarInfoPrincipal === 'function') {
                 window.actualizarInfoPrincipal(presupuestoData);
             }
 
-            // Llenar informaciÃ³n de solo lectura
+            // Llenar información de solo lectura
             llenarInformacionPresupuesto();
 
             // Llenar campos editables
             await llenarCamposEditables();
 
-            // NUEVO: Actualizar botÃ³n de facturaciÃ³n segÃºn estado
+            // NUEVO: Actualizar botón de facturación según estado
             const estaFacturado = presupuestoData.esta_facturado || false;
             const facturaId = presupuestoData.factura_id || null;
 
-            console.log(`[FACTURAR] Estado de facturaciÃ³n: estaFacturado=${estaFacturado}, facturaId=${facturaId}`);
+            console.log(`[FACTURAR] Estado de facturación: estaFacturado=${estaFacturado}, facturaId=${facturaId}`);
 
             if (typeof actualizarBotonFacturacion === 'function') {
                 actualizarBotonFacturacion(estaFacturado, facturaId);
@@ -364,8 +364,8 @@
             }
 
         } catch (error) {
-            console.error('âŒ [PRESUPUESTOS-EDIT] Error al cargar presupuesto:', error);
-            mostrarMensaje(`âŒ Error al cargar el presupuesto: ${error.message}`, 'error');
+            console.error('❌ [PRESUPUESTOS-EDIT] Error al cargar presupuesto:', error);
+            mostrarMensaje(`❌ Error al cargar el presupuesto: ${error.message}`, 'error');
         }
     }
 
@@ -424,7 +424,7 @@
      * Cargar detalles del presupuesto
      */
     async function cargarDetallesPresupuesto() {
-        console.log(`Ä‘ÂŸÂ“Åš [PRESUPUESTOS-EDIT] Cargando detalles del presupuesto ${presupuestoId}...`);
+        console.log(`📚 [PRESUPUESTOS-EDIT] Cargando detalles del presupuesto ${presupuestoId}...`);
 
         try {
             const response = await fetch(`/api/presupuestos/${presupuestoId}/detalles`);
@@ -446,24 +446,24 @@
                 }
 
                 const detallesCount = detallesData.length;
-                document.getElementById('info-detalles').textContent = `${detallesCount} artÄ‚Â­culos`;
-                console.log(`Ä‘ÂŸÂ“Åš [PRESUPUESTOS-EDIT] Detalles cargados: ${detallesCount} artÄ‚Â­culos`);
+                document.getElementById('info-detalles').textContent = `${detallesCount} artículos`;
+                console.log(`📚 [PRESUPUESTOS-EDIT] Detalles cargados: ${detallesCount} artículos`);
             } else {
-                console.warn('Ã¢ÂšÂ ÄÂ¸Â [PRESUPUESTOS-EDIT] No se pudieron cargar los detalles');
+                console.warn('⚠️ [PRESUPUESTOS-EDIT] No se pudieron cargar los detalles');
                 document.getElementById('info-detalles').textContent = 'No disponible';
             }
 
         } catch (error) {
-            console.error('Ã¢ÂÂŒ [PRESUPUESTOS-EDIT] Error al cargar detalles:', error);
+            console.error('❌ [PRESUPUESTOS-EDIT] Error al cargar detalles:', error);
             document.getElementById('info-detalles').textContent = 'Error al cargar';
         }
     }
 
     /**
-     * Llenar informaciÄ‚Å‚n de solo lectura
+     * Llenar información de solo lectura
      */
     function llenarInformacionPresupuesto() {
-        console.log('Ä‘ÂŸÂ“Â‹ [PRESUPUESTOS-EDIT] Llenando informaciÄ‚Å‚n del presupuesto...');
+        console.log('📋 [PRESUPUESTOS-EDIT] Llenando información del presupuesto...');
 
         document.getElementById('info-id').textContent = presupuestoData.id_presupuesto_ext || presupuestoData.id || '-';
         document.getElementById('info-cliente').textContent = presupuestoData.id_cliente || '-';
@@ -483,7 +483,7 @@
 
         // punto de entrega
         document.getElementById('punto_entrega').value =
-            (presupuestoData.punto_entrega && presupuestoData.punto_entrega.trim()) ? presupuestoData.punto_entrega : 'Sin direcciÄ‚Å‚n';
+            (presupuestoData.punto_entrega && presupuestoData.punto_entrega.trim()) ? presupuestoData.punto_entrega : 'Sin dirección';
 
         // descuento: si viene 0.05 mostrar 5
         const d = Number(presupuestoData.descuento);
@@ -681,8 +681,8 @@
     }
 
     /**
-     * Renderizar detalles desde BD usando el mÄ‚Å‚dulo comÄ‚ÅŸn
-     * CORREGIDO: Igualar comportamiento con creaciÄ‚Å‚n
+     * Renderizar detalles desde BD usando el módulo común
+     * CORREGIDO: Igualar comportamiento con creación
      */
     async function renderDetallesConModuloComun() {
         const tbody = document.getElementById('detalles-tbody');
@@ -874,7 +874,7 @@
 
         try {
             const date = new Date(fecha);
-            if (isNaN(date.getTime())) return fecha; // Si no es vÄ‚Ä„lida, devolver original
+            if (isNaN(date.getTime())) return fecha; // Si no es válida, devolver original
 
             return date.toLocaleDateString('es-ES', {
                 year: 'numeric',
@@ -889,8 +889,8 @@
 
 
     /**
-     * Seleccionar artÄ‚Â­culo del autocompletar - CORREGIDO para igualar comportamiento de creaciÄ‚Å‚n
-     * SIGNATURA COMPATIBLE: (input, element) como en creaciÄ‚Å‚n
+     * Seleccionar artículo del autocompletar - CORREGIDO para igualar comportamiento de creación
+     * SIGNATURA COMPATIBLE: (input, element) como en creación
      */
     function seleccionarArticulo(input, element) {
         // Si se llama con la signatura antigua (articulo, detalleIndex), adaptarla
@@ -900,15 +900,15 @@
             return seleccionarArticuloLegacy(articulo, detalleIndex);
         }
 
-        // NUEVA IMPLEMENTACIÄ‚Â“N: Signatura compatible con creaciÄ‚Å‚n (input, element)
+        // NUEVA IMPLEMENTACIÓN: Signatura compatible con creación (input, element)
         const codigoBarras = (element.dataset.codigoBarras || '').toString();
         const articuloNumero = (element.dataset.articuloNumero || '').toString();
         const description = (element.dataset.description || '').toString();
         const stock = parseFloat(element.dataset.stock || 0);
 
-        console.log(`Ä‘ÂŸÂ“Åš [PRESUPUESTOS-EDIT] Seleccionando artÄ‚Â­culo: ${description} [${articuloNumero}] (Stock: ${stock})`);
+        console.log(`📚 [PRESUPUESTOS-EDIT] Seleccionando artículo: ${description} [${articuloNumero}] (Stock: ${stock})`);
 
-        // Mostrar descripciÄ‚Å‚n al usuario y guardar cÄ‚Å‚digos reales para el submit
+        // Mostrar descripción al usuario y guardar códigos reales para el submit
         input.value = description;
         input.dataset.codigoBarras = codigoBarras;
         input.dataset.articuloNumero = articuloNumero;
@@ -917,7 +917,7 @@
         input.style.color = '';
         input.classList.remove('articulo-codigo');
 
-        console.log(`Ã¢ÂœÂ… [PRESUPUESTOS-EDIT] ArtÄ‚Â­culo seleccionado: ${description}`);
+        console.log(`✅ [PRESUPUESTOS-EDIT] Artículo seleccionado: ${description}`);
 
         // Ocultar sugerencias
         const container = document.querySelector('.articulo-sugerencias');
@@ -1003,19 +1003,37 @@
                 setTimeout(() => { valor1Input.focus(); valor1Input.select?.(); }, 40);
             }
             if (row) {
-                row.dataset.enSuspenso = 'true';
-                row.dataset.motivoSuspenso = element.dataset.motivoSuspenso || '';
+                if (window.LamdaSuspensoUI && typeof window.LamdaSuspensoUI.renderAvisoFilaSuspenso === 'function') {
+                    window.LamdaSuspensoUI.renderAvisoFilaSuspenso(row, {
+                        sku: articuloNumero,
+                        codigoBarras,
+                        descripcion: description,
+                        motivo: element.dataset.motivoSuspenso || '',
+                        listaId: element.dataset.listaId || '',
+                        listaNombre: element.dataset.listaNombre || '',
+                        valor1Input
+                    });
+                } else {
+                    row.dataset.enSuspenso = 'true';
+                    row.dataset.motivoSuspenso = element.dataset.motivoSuspenso || '';
+                }
             }
             if (detalleId != null && window.Detalles && window.Detalles.calcularPrecio) {
                 window.Detalles.calcularPrecio(detalleId);
             }
             if (typeof recalcTotales === 'function') recalcTotales();
-            if (window.Swal && typeof window.Swal.fire === 'function') {
+            const infoMot = window.LamdaSuspensoUI?.obtenerInfoMotivoSuspenso(element.dataset.motivoSuspenso);
+            const toastMsg = infoMot
+                ? `Artículo En Suspenso (${infoMot.corto}): cargá precio manual o usá "🔧 Regularizar ↗".`
+                : 'Artículo En Suspenso: cargá un precio manual o regularizá su margen en Búnker/Pizarra.';
+            if (window.LamdaSuspensoUI && typeof window.LamdaSuspensoUI.mostrarToast === 'function') {
+                window.LamdaSuspensoUI.mostrarToast(toastMsg, 'warning');
+            } else if (window.Swal && typeof window.Swal.fire === 'function') {
                 window.Swal.fire({
                     toast: true,
                     position: 'top-end',
                     icon: 'warning',
-                    title: 'Artículo En Suspenso: cargá un precio manual o regularizá su margen en Búnker/Pizarra.',
+                    title: toastMsg,
                     showConfirmButton: false,
                     timer: 4200
                 });
@@ -1023,8 +1041,12 @@
             return;
         }
         if (row) {
-            delete row.dataset.enSuspenso;
-            delete row.dataset.motivoSuspenso;
+            if (window.LamdaSuspensoUI && typeof window.LamdaSuspensoUI.limpiarAvisoFilaSuspenso === 'function') {
+                window.LamdaSuspensoUI.limpiarAvisoFilaSuspenso(row);
+            } else {
+                delete row.dataset.enSuspenso;
+                delete row.dataset.motivoSuspenso;
+            }
         }
 
         const fetchPrecios = async (params) => {
@@ -1145,15 +1167,15 @@
     }
 
     /**
-     * FunciÄ‚Å‚n legacy para compatibilidad con signatura antigua
+     * Función legacy para compatibilidad con signatura antigua
      */
     function seleccionarArticuloLegacy(articulo, detalleIndex) {
-        console.log('Ä‘ÂŸÂ“Åš [PRESUPUESTOS-EDIT] Seleccionando artÄ‚Â­culo (legacy):', articulo, 'para detalle:', detalleIndex);
+        console.log('📚 [PRESUPUESTOS-EDIT] Seleccionando artículo (legacy):', articulo, 'para detalle:', detalleIndex);
 
         // Encontrar la fila correspondiente usando el detalleIndex como ID de fila
         const row = document.getElementById(`detalle-${detalleIndex}`);
         if (!row) {
-            console.error('Ã¢Â ÂŒ [PRESUPUESTOS-EDIT] Fila de detalle no encontrada:', detalleIndex);
+            console.error('❌ [PRESUPUESTOS-EDIT] Fila de detalle no encontrada:', detalleIndex);
             return;
         }
 
@@ -1164,7 +1186,7 @@
         const cantInput = row.querySelector(`input[name="detalles[${detalleIndex}][cantidad]"]`);
 
         if (artInput) {
-            // CORREGIDO: Mostrar descripciÄ‚Å‚n al usuario y guardar cÄ‚Å‚digo de barras
+            // CORREGIDO: Mostrar descripción al usuario y guardar código de barras
             artInput.value = articulo.descripcion || articulo.description || articulo.nombre || '';
             artInput.dataset.codigoBarras = articulo.codigo_barras || '';
             artInput.dataset.articuloNumero = articulo.articulo_numero || '';
@@ -1174,7 +1196,7 @@
             artInput.classList.remove('articulo-codigo');
         }
 
-        // CORREGIDO: Usar los mismos valores que en creaciÄ‚Å‚n
+        // CORREGIDO: Usar los mismos valores que en creación
         if (valorInput) {
             const precio = parseFloat(articulo.precio) || parseFloat(articulo.valor1) || 0;
             setNumeric(valorInput, precio, 2, 0);
@@ -1194,7 +1216,7 @@
             setCantidad(cantInput, 1);
         }
 
-        console.log('Ã¢ÂœÂ… [PRESUPUESTOS-EDIT] ArtÄ‚Â­culo seleccionado y datos actualizados (legacy)');
+        console.log('✅ [PRESUPUESTOS-EDIT] Artículo seleccionado y datos actualizados (legacy)');
 
         if (articulo.en_suspenso === true) {
             if (valorInput) {
@@ -1232,12 +1254,12 @@
             window.Detalles.recalcTotales();
         }
 
-        // NUEVO: Buscar precios automÄ‚Ä„ticamente como en creaciÄ‚Å‚n
+        // NUEVO: Buscar precios automáticamente como en creación
         buscarPreciosAutomaticamente(articulo, detalleIndex);
     }
 
     /**
-     * Buscar precios automÄ‚Ä„ticamente como en el flujo de creaciÄ‚Å‚n
+     * Buscar precios automáticamente como en el flujo de creación
      */
     async function buscarPreciosAutomaticamente(articulo, detalleIndex) {
         try {
@@ -1246,7 +1268,7 @@
             const descripcion = articulo.descripcion || articulo.description || '';
             const usarPreciosBunker = document.getElementById('usar_precios_bunker')?.checked || false;
 
-            console.log(`Ä‘ÂŸÂ”Â  [PRESUPUESTOS-EDIT] Buscando precios para cliente ${clienteId}, cÄ‚Å‚digo: ${codigoBarras}, usarPreciosBunker: ${usarPreciosBunker}`);
+            console.log(`🔍 [PRESUPUESTOS-EDIT] Buscando precios para cliente ${clienteId}, código: ${codigoBarras}, usarPreciosBunker: ${usarPreciosBunker}`);
 
             const fetchPrecios = async (params) => {
                 const url = `/api/presupuestos/precios?${params.toString()}`;
@@ -1353,10 +1375,10 @@
                 }
             }
 
-            console.log('Ã¢ÂœÂ… [PRESUPUESTOS-EDIT] Precios actualizados automÄ‚Ä„ticamente');
+            console.log('✅ [PRESUPUESTOS-EDIT] Precios actualizados automáticamente');
 
         } catch (error) {
-            console.warn('Ã¢ÂšÂ ÄÂ¸Â [PRESUPUESTOS-EDIT] Error buscando precios automÄ‚Ä„ticamente:', error);
+            console.warn('⚠️ [PRESUPUESTOS-EDIT] Error buscando precios automáticamente:', error);
         }
     }
 
@@ -1373,7 +1395,7 @@
     }
 
     /**
-     * Obtener ID de detalle desde input (funciÄ‚Å‚n auxiliar)
+     * Obtener ID de detalle desde input (función auxiliar)
      */
     function getDetalleIdFromInput(input) {
         if (!input || !input.name) return null;
@@ -1382,9 +1404,12 @@
     }
 
     /**
-     * Seleccionar artÄ‚Â­culo por click (funciÄ‚Å‚n legacy para compatibilidad)
+     * Seleccionar artículo por click (función legacy para compatibilidad)
      */
     function seleccionarArticuloPorClick(event) {
+        if (event && event.target && event.target.closest && event.target.closest('.btn-regularizar-suspenso')) {
+            return;
+        }
         const articuloData = event.target.closest('.articulo-sugerencia-item')?.dataset;
         if (!articuloData) return;
 
@@ -1398,7 +1423,7 @@
             motivo_suspenso: articuloData.motivoSuspenso || ''
         };
 
-        // Obtener el ID de detalle desde el botÄ‚Å‚n mÄ‚Ä„s cercano
+        // Obtener el ID de detalle desde el botón más cercano
         const detalleId = getDetalleIdFromInput(event.target.closest('tr')?.querySelector('input[name*="articulo"]'));
         if (detalleId !== null) {
             seleccionarArticulo(articulo, detalleId);
@@ -1406,7 +1431,7 @@
     }
 
     /**
-     * Remover detalle (funciÄ‚Å‚n legacy para compatibilidad)
+     * Remover detalle (función legacy para compatibilidad)
      */
     function removerDetalle(detalleId) {
         const row = document.getElementById(`detalle-${detalleId}`);
@@ -1417,7 +1442,7 @@
     }
 
     /**
-     * Seleccionar cliente por click (funciÄ‚Å‚n legacy para compatibilidad)
+     * Seleccionar cliente por click (función legacy para compatibilidad)
      */
     function seleccionarClientePorClick(event) {
         const clienteData = event.target.closest('.cliente-sugerencia-item')?.dataset;
@@ -1440,12 +1465,12 @@
     }
 
     /**
-     * Manejar envÄ‚Â­o del formulario
+     * Manejar envío del formulario
      */
     async function handleSubmit(event) {
         event.preventDefault();
 
-        console.log('Ä‘ÂŸÂ“Â¤ [PRESUPUESTOS-EDIT] Iniciando envÄ‚Â­o de formulario...');
+        console.log('📤 [PRESUPUESTOS-EDIT] Iniciando envío de formulario...');
 
         const btnGuardar = document.getElementById('btn-guardar');
         const spinner = btnGuardar.querySelector('.loading-spinner');
@@ -1537,20 +1562,20 @@
                 const ivaInput = row.querySelector('input[name*="[iva1]"]');
 
                 if (!artInput || !artInput.value.trim()) {
-                    throw new Error('Todos los detalles deben tener un artÄ‚Â­culo vÄ‚Ä„lido');
+                    throw new Error('Todos los detalles deben tener un artículo válido');
                 }
-                // Validar que el artÄ‚Â­culo tenga cÄ‚Å‚digo de barras (seleccionado desde autocompletar)
+                // Validar que el artículo tenga código de barras (seleccionado desde autocompletar)
                 if (!artInput.dataset.codigoBarras || !artInput.dataset.codigoBarras.trim()) {
-                    throw new Error(`El artÄ‚Â­culo "${artInput.value}" no es vÄ‚Ä„lido. SelecciÄ‚Å‚nalo desde el autocompletar.`);
+                    throw new Error(`El artículo "${artInput.value}" no es válido. Selecciónalo desde el autocompletar.`);
                 }
                 if (!cantInput || parseFloat(cantInput.value) <= 0) {
                     throw new Error('Todos los detalles deben tener una cantidad mayor a cero');
                 }
                 if (!valorInput || parseFloat(valorInput.value) < 0) {
-                    throw new Error('Todos los detalles deben tener un valor unitario vÄ‚Ä„lido');
+                    throw new Error('Todos los detalles deben tener un valor unitario válido');
                 }
                 if (!ivaInput || parseFloat(ivaInput.value) < 0) {
-                    throw new Error('Todos los detalles deben tener un IVA vÄ‚Ä„lido');
+                    throw new Error('Todos los detalles deben tener un IVA válido');
                 }
             }
 
@@ -1592,7 +1617,7 @@
 
             console.log(`[PUT-FRONT] detalles serializados:`, detalles.length, 'faltantes:', detalles_sin_stock.length);
 
-            // Enviar actualizaciÄ‚Å‚n del presupuesto (cabecera + detalles)
+            // Enviar actualización del presupuesto (cabecera + detalles)
             const updateData = {
                 // Campos existentes (ya funcionan)
                 agente: data.agente,
@@ -1633,7 +1658,7 @@
                 throw new Error(result.error || result.message || 'Error al actualizar presupuesto');
             }
 
-            // Restaurar descripciones visibles en los inputs de artÄÂculos
+            // Restaurar descripciones visibles en los inputs de artículos
             rows.forEach(row => {
                 const artInput = row.querySelector('input[name*="[articulo]"]');
                 if (artInput && artInput.dataset.descripcionVisible) {
@@ -1653,18 +1678,18 @@
                 return;
             }
 
-            mostrarMensaje('Ã¢ÂœÂ… Presupuesto actualizado exitosamente', 'success');
+            mostrarMensaje('✅ Presupuesto actualizado exitosamente', 'success');
 
-            console.log('Ã¢ÂœÂ… [PRESUPUESTOS-EDIT] Presupuesto actualizado correctamente');
+            console.log('✅ [PRESUPUESTOS-EDIT] Presupuesto actualizado correctamente');
 
-            // Redirigir despuÄÅs de 2 segundos
+            // Redirigir después de 2 segundos
             setTimeout(() => {
                 window.location.href = '/pages/presupuestos.html';
             }, 2000);
 
         } catch (error) {
-            console.error('Ã¢ÂÂŒ [PRESUPUESTOS-EDIT] Error al actualizar presupuesto:', error);
-            mostrarMensaje(`Ã¢ÂÂŒ Error al actualizar presupuesto: ${error.message}`, 'error');
+            console.error('❌ [PRESUPUESTOS-EDIT] Error al actualizar presupuesto:', error);
+            mostrarMensaje(`❌ Error al actualizar presupuesto: ${error.message}`, 'error');
         } finally {
             // Ocultar loading
             btnGuardar.disabled = false;
@@ -1676,7 +1701,7 @@
      * Mostrar mensaje al usuario
      */
     function mostrarMensaje(texto, tipo = 'info') {
-        console.log(`Ä‘ÂŸÂ’Å¹ [PRESUPUESTOS-EDIT] Mostrando mensaje: ${texto}`);
+        console.log(`💬 [PRESUPUESTOS-EDIT] Mostrando mensaje: ${texto}`);
 
         const container = document.getElementById('message-container');
 
@@ -1690,7 +1715,7 @@
 
         container.appendChild(messageDiv);
 
-        // Auto-ocultar despuÄ‚Å s de 5 segundos (excepto errores)
+        // Auto-ocultar después de 5 segundos (excepto errores)
         if (tipo !== 'error') {
             setTimeout(() => {
                 messageDiv.style.display = 'none';
@@ -1698,51 +1723,51 @@
         }
     }
 
-    console.log('Ã¢ÂœÂ… [PRESUPUESTOS-EDIT] MÄ‚Å‚dulo de ediciÄ‚Å‚n cargado correctamente');
+    console.log('✅ [PRESUPUESTOS-EDIT] Módulo de edición cargado correctamente');
 
 })(); // Cerrar IIFE
 /**
- * Actualizar estado del botÃ³n Facturar/Ver factura segÃºn estado de facturaciÃ³n
+ * Actualizar estado del botón Facturar/Ver factura según estado de facturación
  */
 function actualizarBotonFacturacion(estaFacturado, facturaId) {
     const btn = document.getElementById("btn-facturar");
     if (!btn) return;
 
-    console.log(`[FACTURAR] Actualizando botÃ³n: estaFacturado=${estaFacturado}, facturaId=${facturaId}`);
+    console.log(`[FACTURAR] Actualizando botón: estaFacturado=${estaFacturado}, facturaId=${facturaId}`);
 
     if (estaFacturado && facturaId) {
         // Presupuesto ya facturado - mostrar "Ver factura"
-        btn.textContent = "ðŸ‘ï¸ Ver Factura";
+        btn.textContent = "👁️ Ver Factura";
         btn.className = "btn btn-secondary";
         btn.onclick = () => {
             window.location.href = (window.LAMDA_RESOLVE_URL ? window.LAMDA_RESOLVE_URL(`http://localhost:3004/pages/ver-factura.html?id=${facturaId}`) : `http://localhost:3004/pages/ver-factura.html?id=${facturaId}`);
         };
-        console.log(`[FACTURAR] âœ… BotÃ³n configurado como "Ver Factura" (ID: ${facturaId})`);
+        console.log(`[FACTURAR] ✅ Botón configurado como "Ver Factura" (ID: ${facturaId})`);
     } else {
         // Presupuesto no facturado - mostrar "Facturar"
-        btn.textContent = "ðŸ’³ Facturar";
+        btn.textContent = "💳 Facturar";
         btn.className = "btn btn-primary";
         btn.onclick = () => manejarFacturacion();
-        console.log('[FACTURAR] âœ… BotÃ³n configurado como "Facturar"');
+        console.log('[FACTURAR] ✅ Botón configurado como "Facturar"');
     }
 }
 
 /**
- * Manejar proceso de facturaciÃ³n
+ * Manejar proceso de facturación
  */
 async function manejarFacturacion() {
     const urlParams = new URLSearchParams(window.location.search);
     const id = urlParams.get("id");
 
     if (!id) {
-        alert("âš ï¸ No se encontrÃ³ el ID de presupuesto.");
+        alert("⚠️ No se encontró el ID de presupuesto.");
         return;
     }
 
     const btn = document.getElementById("btn-facturar");
     const originalText = btn.textContent;
     btn.disabled = true;
-    btn.textContent = "â³ Facturando...";
+    btn.textContent = "⏳ Facturando...";
 
     try {
         const resp = await fetch(`http://localhost:3004/facturacion/presupuestos/${id}/facturar`, {
@@ -1757,23 +1782,23 @@ async function manejarFacturacion() {
             throw new Error(msg);
         }
 
-        console.log('[FACTURAR] âœ… FacturaciÃ³n exitosa:', data);
-        alert("âœ… Presupuesto facturado correctamente.");
+        console.log('[FACTURAR] ✅ Facturación exitosa:', data);
+        alert("✅ Presupuesto facturado correctamente.");
 
-        // IMPORTANTE: Actualizar botÃ³n con el factura_id recibido
+        // IMPORTANTE: Actualizar botón con el factura_id recibido
         if (data.factura_id) {
             actualizarBotonFacturacion(true, data.factura_id);
         } else {
-            // Fallback: recargar pÃ¡gina completa para obtener factura_id actualizado
-            console.log('[FACTURAR] âš ï¸ factura_id no recibido, recargando pÃ¡gina...');
+            // Fallback: recargar página completa para obtener factura_id actualizado
+            console.log('[FACTURAR] ⚠️ factura_id no recibido, recargando página...');
             window.location.reload();
         }
 
     } catch (e) {
-        console.error('[FACTURAR] âŒ Error al facturar:', e);
-        alert("âŒ Error al facturar: " + (e?.message || e));
+        console.error('[FACTURAR] ❌ Error al facturar:', e);
+        alert("❌ Error al facturar: " + (e?.message || e));
 
-        // Restaurar botÃ³n en caso de error
+        // Restaurar botón en caso de error
         btn.disabled = false;
         btn.textContent = originalText;
     }
