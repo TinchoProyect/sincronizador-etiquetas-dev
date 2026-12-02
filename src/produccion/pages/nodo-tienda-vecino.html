@@ -549,7 +549,7 @@
       opacity: 0.85;
     }
 
-    /* Buscador Desplegable y Categorías */
+    /* Buscador siempre visible y Categorías */
     .toolbar {
       display: flex;
       flex-direction: column;
@@ -557,16 +557,22 @@
       margin-bottom: 9px;
     }
     .search-collapsible-wrap {
-      display: none;
+      display: flex;
       position: relative;
       align-items: center;
     }
-    .search-collapsible-wrap.open {
-      display: flex;
+    .search-leading-icon {
+      position: absolute;
+      left: 13px;
+      color: var(--muted);
+      pointer-events: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
     }
     .search-input {
       width: 100%;
-      padding: 11px 40px 11px 14px;
+      padding: 11px 40px 11px 38px;
       border-radius: 12px;
       border: 1.5px solid var(--brand-border);
       font-size: 0.94rem;
@@ -576,6 +582,10 @@
       background: var(--card);
       outline: none;
       box-shadow: 0 3px 10px rgba(62, 37, 25, 0.05);
+    }
+    .search-input::-webkit-search-cancel-button {
+      -webkit-appearance: none;
+      appearance: none;
     }
     .search-input:focus {
       border-color: var(--brand);
@@ -593,9 +603,12 @@
       font-size: 0.82rem;
       font-weight: 900;
       cursor: pointer;
-      display: inline-flex;
+      display: none;
       align-items: center;
       justify-content: center;
+    }
+    .search-clear-btn.visible {
+      display: inline-flex;
     }
     .search-clear-btn:hover {
       color: var(--text);
@@ -2244,128 +2257,88 @@
       border-color: var(--brand-dark);
     }
 
-    /* Acceso discreto y visor vertical 9:16 para Video de Bienvenida (100% opcional) */
-    .tienda-video-strip {
-      display: none;
-      margin: 0 0 10px 0;
-      justify-content: center;
-    }
-    .tienda-video-strip.visible {
-      display: flex;
-    }
-    .tienda-video-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 9px;
-      padding: 5px 13px 5px 6px;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      background: var(--surface-warm);
-      color: var(--text);
-      font-family: inherit;
-      font-size: 0.81rem;
-      font-weight: 800;
-      cursor: pointer;
-      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
-      transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
-      max-width: 100%;
-    }
-    .tienda-video-pill:hover {
-      border-color: var(--brand);
-      transform: translateY(-1px);
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
-    }
-    .tienda-video-pill-thumb {
-      width: 24px;
-      height: 34px;
-      border-radius: 7px;
-      overflow: hidden;
-      background: var(--brand);
-      position: relative;
-      flex-shrink: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      border: 1px solid rgba(0, 0, 0, 0.1);
-    }
-    .tienda-video-pill-thumb img {
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-      display: block;
-      filter: brightness(0.76);
-    }
-    .tienda-video-pill-play {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      color: #ffffff;
-      font-size: 0.68rem;
-      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
-    }
-    .tienda-video-pill-meta {
-      font-size: 0.72rem;
-      font-weight: 800;
-      color: var(--brand-dark);
-      background: var(--brand-soft);
-      padding: 2px 8px;
-      border-radius: 999px;
-      white-space: nowrap;
-    }
+    /* Visor vertical 9:16 Fullscreen (estilo Historia / Reel) para Video de Presentación */
     .video-bienvenida-backdrop {
       position: fixed;
       inset: 0;
-      z-index: 310;
-      background: rgba(15, 23, 42, 0.84);
-      backdrop-filter: blur(5px);
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
+      z-index: 360;
+      background: #000000;
       display: none;
       align-items: center;
       justify-content: center;
-      padding: 14px;
+      padding: 0;
+      overflow: hidden;
     }
     .video-bienvenida-backdrop.open {
       display: flex;
     }
     .video-bienvenida-sheet {
-      width: min(390px, 94vw);
-      max-height: 92dvh;
-      background: #0f172a;
+      position: relative;
+      width: 100%;
+      height: 100%;
+      max-width: 100%;
+      max-height: 100dvh;
+      background: #000000;
       color: #ffffff;
-      border-radius: 20px;
+      border-radius: 0;
       overflow: hidden;
       display: flex;
       flex-direction: column;
-      border: 1px solid rgba(255, 255, 255, 0.15);
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      border: none;
     }
-    .video-bienvenida-head {
-      padding: 11px 14px;
+    @media (min-width: 768px) {
+      .video-bienvenida-backdrop {
+        background: rgba(10, 14, 23, 0.92);
+        backdrop-filter: blur(8px);
+      }
+      .video-bienvenida-sheet {
+        width: min(calc(96dvh * 9 / 16), 94vw);
+        height: 96dvh;
+        border-radius: 18px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        box-shadow: 0 24px 70px rgba(0, 0, 0, 0.75);
+      }
+    }
+    .video-bienvenida-topbar {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 4;
+      padding: max(12px, env(safe-area-inset-top)) 14px 28px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      background: linear-gradient(180deg, rgba(15, 23, 42, 0.98), rgba(15, 23, 42, 0.86));
-      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+      background: linear-gradient(180deg, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.24) 65%, rgba(0, 0, 0, 0) 100%);
+      pointer-events: none;
     }
     .video-bienvenida-close {
-      width: 34px;
-      height: 34px;
+      pointer-events: auto;
+      width: 44px;
+      height: 44px;
       border-radius: 999px;
-      border: 1px solid rgba(255, 255, 255, 0.22);
-      background: rgba(255, 255, 255, 0.12);
+      border: 1px solid rgba(255, 255, 255, 0.34);
+      background: rgba(15, 23, 42, 0.62);
+      backdrop-filter: blur(6px);
       color: #ffffff;
-      font-size: 0.95rem;
+      font-size: 1.15rem;
       font-weight: 900;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       cursor: pointer;
       flex-shrink: 0;
     }
     .video-bienvenida-stage {
       position: relative;
+      flex: 1 1 auto;
       width: 100%;
-      aspect-ratio: 9 / 16;
-      max-height: calc(92dvh - 116px);
+      height: 100%;
+      padding-bottom: env(safe-area-inset-bottom);
       background: #000000;
       display: flex;
       align-items: center;
@@ -2382,39 +2355,31 @@
     .video-bienvenida-play-overlay {
       position: absolute;
       inset: 0;
+      z-index: 3;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
       gap: 10px;
-      background: rgba(0, 0, 0, 0.28);
+      background: rgba(0, 0, 0, 0.32);
       border: none;
       color: #ffffff;
       cursor: pointer;
       transition: opacity 0.18s ease;
     }
     .video-bienvenida-play-circle {
-      width: 68px;
-      height: 68px;
+      width: 72px;
+      height: 72px;
       border-radius: 999px;
       background: var(--brand);
       color: #ffffff;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 1.7rem;
+      font-size: 1.8rem;
       padding-left: 5px;
       box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
       border: 2px solid rgba(255, 255, 255, 0.85);
-    }
-    .video-bienvenida-foot {
-      padding: 10px 14px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      background: #0f172a;
-      border-top: 1px solid rgba(255, 255, 255, 0.1);
     }
 
     /* Canales opcionales del Perfil Público (Instagram + Email) — ocultos si no aplica */
@@ -2775,12 +2740,6 @@
       </div>
 
       <div class="hero-right-slot" id="hero-actions-box">
-        <button type="button" id="btn-toggle-search" class="icon-appbar-btn" aria-label="Buscar productos" title="Buscar productos" onclick="alternarBuscadorTienda()">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="7.2"></circle>
-            <line x1="20.2" y1="20.2" x2="16.2" y2="16.2"></line>
-          </svg>
-        </button>
         <div class="desktop-nav-actions" id="desktop-nav-actions">
           <button type="button" id="btn-toggle-mi-cuenta" class="desk-nav-pill" style="display:none;" onclick="alternarVistaMiCuenta()">
             👤 Mi Cuenta
@@ -2834,14 +2793,17 @@
       <!-- Subtítulo de línea comercial por encima de los rubros (opcional por nodo, ej: FRUTOS SECOS) -->
       <div class="catalogo-subtitulo-bar" id="catalogo-subtitulo-bar" data-testid="catalogo-subtitulo-bar"></div>
 
-      <!-- Acceso discreto al video de presentación (100% opcional por nodo; oculto si no aplica) -->
-      <div class="tienda-video-strip" id="tienda-video-bienvenida-wrap" data-testid="tienda-video-bienvenida-wrap"></div>
-
-      <!-- Buscador desplegable (sin ocupar alto fijo innecesario) y Filtro de Categorías -->
+      <!-- Buscador acumulativo siempre visible y Filtro de Categorías -->
       <div class="toolbar">
         <div class="search-collapsible-wrap" id="search-collapsible-wrap">
-          <input type="text" id="search-box" class="search-input" placeholder="Buscar almendras, nueces, mixes, granolas, barritas..." oninput="onInputBuscadorTienda(this.value)" onkeydown="if(event.key==='Escape') limpiarYCerrarBuscadorTienda();" />
-          <button type="button" class="search-clear-btn" id="btn-clear-search" aria-label="Cerrar búsqueda" title="Limpiar búsqueda" onclick="limpiarYCerrarBuscadorTienda()">✕</button>
+          <span class="search-leading-icon" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="7.2"></circle>
+              <line x1="20.2" y1="20.2" x2="16.2" y2="16.2"></line>
+            </svg>
+          </span>
+          <input type="search" id="search-box" class="search-input" autocomplete="off" enterkeyhint="search" placeholder="Buscar producto, peso o ingrediente (ej. sem 300)..." oninput="onInputBuscadorTienda(this.value)" onkeydown="if(event.key==='Escape') limpiarYCerrarBuscadorTienda();" />
+          <button type="button" class="search-clear-btn" id="btn-clear-search" aria-label="Limpiar búsqueda" title="Limpiar búsqueda" onclick="limpiarYCerrarBuscadorTienda()">✕</button>
         </div>
         <div class="cats-row" id="cats-row"></div>
       </div>
@@ -2964,9 +2926,10 @@
       proximaEntrega: null,
       productos: [],
       categoriaActiva: 'TODAS',
-      familiasColapsadas: new Set(),
+      familiasAbiertas: new Set(),
       subRamasColapsadas: new Set(),
       productosAbiertos: new Set(),
+      productosCerradosEnBusqueda: new Set(),
       carrito: {}, // { oferta_id: cantidad }
       modalidadEntrega: 'RETIRO_NODO',
       medioPago: 'TRANSFERENCIA',
@@ -3625,6 +3588,23 @@
     function seleccionarCategoriaTienda(catClave, catLabel = '') {
       const claveNorm = (!catClave || catClave === 'TODAS') ? 'TODAS' : claveCategoriaTienda(catClave);
       STATE.categoriaActiva = claveNorm || 'TODAS';
+      STATE.familiasAbiertas.clear();
+      STATE.subRamasColapsadas.clear();
+      STATE.productosAbiertos.clear();
+      STATE.productosCerradosEnBusqueda.clear();
+
+      const inp = document.getElementById('search-box');
+      if (inp && String(inp.value || '').trim()) {
+        inp.value = '';
+        actualizarVisibilidadClearBuscador('');
+      }
+
+      if (STATE.categoriaActiva !== 'TODAS') {
+        const prodMatch = STATE.productos.find(p => claveCategoriaTienda(p.categoria_familiar) === STATE.categoriaActiva);
+        const famNombreSel = String(prodMatch?.categoria_familiar || catLabel || catClave || 'Almacén Natural').trim();
+        STATE.familiasAbiertas.add(`fam_${_slugSafeTienda(famNombreSel)}`);
+      }
+
       renderCategorias();
       renderCatalogo();
       if (STATE.categoriaActiva !== 'TODAS') {
@@ -4561,7 +4541,6 @@
       sincronizarEnlacesCoordinarGestor();
       renderSubtituloCatalogoTienda();
       renderBannerEntrega();
-      renderAccesoVideoBienvenidaTienda();
       renderizarDrawerNodoTienda();
       renderCategorias();
       renderCatalogo();
@@ -4823,45 +4802,53 @@
       if (STATE.vistaMiCuentaActiva) {
         irACatalogoDesdeMiCuenta();
       }
-      const wrap = document.getElementById('search-collapsible-wrap');
       const inp = document.getElementById('search-box');
-      const btn = document.getElementById('btn-toggle-search');
-      if (!wrap || !inp) return;
-
-      const estaAbierto = wrap.classList.contains('open');
-      if (estaAbierto && !String(inp.value || '').trim()) {
-        wrap.classList.remove('open');
-        if (btn) btn.classList.remove('is-active');
-        return;
-      }
-
-      wrap.classList.add('open');
-      if (btn) btn.classList.add('is-active');
+      if (!inp) return;
+      try {
+        inp.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } catch (_) {}
       setTimeout(() => {
         inp.focus();
         inp.select?.();
       }, 30);
     }
 
+    function actualizarVisibilidadClearBuscador(valor) {
+      const btnClear = document.getElementById('btn-clear-search');
+      if (!btnClear) return;
+      const tieneTexto = Boolean(String(valor || '').trim());
+      btnClear.classList.toggle('visible', tieneTexto);
+    }
+
     function onInputBuscadorTienda(val) {
-      const btn = document.getElementById('btn-toggle-search');
-      if (btn) {
-        btn.classList.toggle('is-active', true);
+      actualizarVisibilidadClearBuscador(val);
+      const tieneTexto = Boolean(normalizarTextoBusqueda(val));
+      if (tieneTexto) {
+        if (STATE.categoriaActiva !== 'TODAS') {
+          STATE.categoriaActiva = 'TODAS';
+          renderCategorias();
+        }
+        STATE.productosCerradosEnBusqueda.clear();
+      } else {
+        STATE.familiasAbiertas.clear();
+        STATE.subRamasColapsadas.clear();
+        STATE.productosAbiertos.clear();
+        STATE.productosCerradosEnBusqueda.clear();
       }
-      // Regla estricta del buscador: jamás auto-expandir acordeones al buscar
-      STATE.productosAbiertos.clear();
       renderCatalogo();
       programarTelemetriaBusquedaLupa(val);
     }
 
     function limpiarYCerrarBuscadorTienda() {
-      const wrap = document.getElementById('search-collapsible-wrap');
       const inp = document.getElementById('search-box');
-      const btn = document.getElementById('btn-toggle-search');
       if (inp) inp.value = '';
-      if (wrap) wrap.classList.remove('open');
-      if (btn) btn.classList.remove('is-active');
+      actualizarVisibilidadClearBuscador('');
+      STATE.categoriaActiva = 'TODAS';
+      STATE.familiasAbiertas.clear();
+      STATE.subRamasColapsadas.clear();
       STATE.productosAbiertos.clear();
+      STATE.productosCerradosEnBusqueda.clear();
+      renderCategorias();
       renderCatalogo();
     }
 
@@ -5273,6 +5260,11 @@
       bar.classList.add('visible');
     }
 
+    const VIDEO_BIENVENIDA_STATE = {
+      abierto: false,
+      historyPushed: false
+    };
+
     function obtenerVideoBienvenidaTienda(nodoObj = STATE.nodo) {
       const raw = (nodoObj && nodoObj.config_video_bienvenida && typeof nodoObj.config_video_bienvenida === 'object')
         ? nodoObj.config_video_bienvenida
@@ -5284,11 +5276,14 @@
         && raw.mostrar_en_tienda !== false
         && urlWeb
       );
+      const etqRaw = String(raw.etiqueta_boton || '').trim();
+      const esDefaultViejo = /^¿?c[oó]mo funciona\??$/i.test(etqRaw);
+      const etiquetaBoton = (etqRaw && !esDefaultViejo) ? etqRaw : 'Ver presentación';
       return {
         disponible,
         url_web: urlWeb,
         poster_url: String(raw.poster_url || raw.url_poster || '').trim(),
-        etiqueta_boton: String(raw.etiqueta_boton || '¿Cómo funciona?').trim() || '¿Cómo funciona?',
+        etiqueta_boton: etiquetaBoton,
         duration_sec: raw.duration_sec ? Math.round(Number(raw.duration_sec)) : null,
         tiene_audio: raw.tiene_audio !== false,
         updated_at: String(raw.updated_at || '').trim()
@@ -5307,36 +5302,7 @@
       `;
     }
 
-    function renderAccesoVideoBienvenidaTienda() {
-      const wrap = document.getElementById('tienda-video-bienvenida-wrap');
-      if (!wrap) return;
-      const vid = obtenerVideoBienvenidaTienda(STATE.nodo);
-      if (!vid.disponible) {
-        wrap.classList.remove('visible');
-        wrap.innerHTML = '';
-        return;
-      }
-      const posterSrc = vid.poster_url || '';
-      const metaTexto = [
-        vid.duration_sec ? `${vid.duration_sec}s` : '',
-        vid.tiene_audio ? '🔊' : ''
-      ].filter(Boolean).join(' ');
-
-      wrap.innerHTML = `
-        <button type="button" class="tienda-video-pill" id="btn-abrir-video-bienvenida" data-testid="btn-abrir-video-bienvenida"
-          onclick="abrirModalVideoBienvenidaTienda('franja_tienda')">
-          <span class="tienda-video-pill-thumb" aria-hidden="true">
-            ${posterSrc ? `<img src="${esc(posterSrc)}" alt="" loading="lazy" />` : ''}
-            <span class="tienda-video-pill-play">▶</span>
-          </span>
-          <span>${esc(vid.etiqueta_boton)}</span>
-          ${metaTexto ? `<span class="tienda-video-pill-meta">${esc(metaTexto)}</span>` : ''}
-        </button>
-      `;
-      wrap.classList.add('visible');
-    }
-
-    function abrirModalVideoBienvenidaTienda(origen = 'franja_tienda') {
+    function abrirModalVideoBienvenidaTienda(origen = 'menu_drawer') {
       const vid = obtenerVideoBienvenidaTienda(STATE.nodo);
       const modal = document.getElementById('modal-video-bienvenida');
       const sheet = document.getElementById('modal-video-bienvenida-sheet');
@@ -5347,40 +5313,31 @@
       const nombreMarca = STATE.nodo?.nombre_marca || 'Tienda';
 
       sheet.innerHTML = `
-        <div class="video-bienvenida-head">
+        <div class="video-bienvenida-topbar">
           <div style="min-width:0;">
-            <div style="font-size:0.72rem; font-weight:800; color:#cbd5e1; text-transform:uppercase; letter-spacing:0.04em;">
+            <div style="font-size:0.72rem; font-weight:800; color:rgba(255,255,255,0.82); text-transform:uppercase; letter-spacing:0.05em; text-shadow:0 1px 4px rgba(0,0,0,0.8);">
               ${esc(nombreMarca)}
             </div>
-            <div style="font-size:0.93rem; font-weight:900; color:#ffffff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+            <div style="font-size:0.96rem; font-weight:900; color:#ffffff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-shadow:0 1px 6px rgba(0,0,0,0.85);">
               🎬 ${esc(vid.etiqueta_boton)}
             </div>
           </div>
-          <button type="button" class="video-bienvenida-close" id="btn-cerrar-video-bienvenida" aria-label="Cerrar video" onclick="cerrarModalVideoBienvenidaTienda()">✕</button>
+          <button type="button" class="video-bienvenida-close" id="btn-cerrar-video-bienvenida" aria-label="Cerrar video" onclick="cerrarModalVideoBienvenidaTienda(false)">✕</button>
         </div>
 
         <div class="video-bienvenida-stage">
           <video id="tienda-video-bienvenida-player" data-testid="tienda-video-bienvenida-player"
-            controls playsinline preload="metadata"
+            controls playsinline preload="auto"
             ${posterSrc ? `poster="${esc(posterSrc)}"` : ''}
             src="${esc(videoSrc)}"></video>
           <button type="button" class="video-bienvenida-play-overlay" id="video-bienvenida-play-overlay"
+            style="display:none;"
             aria-label="Reproducir video con sonido"
             onclick="iniciarReproduccionVideoBienvenidaTienda()">
             <span class="video-bienvenida-play-circle">▶</span>
-            <span style="font-size:0.8rem; font-weight:900; background:rgba(15,23,42,0.75); padding:5px 12px; border-radius:999px; border:1px solid rgba(255,255,255,0.22);">
+            <span style="font-size:0.82rem; font-weight:900; background:rgba(15,23,42,0.78); padding:6px 14px; border-radius:999px; border:1px solid rgba(255,255,255,0.28);">
               ${vid.tiene_audio ? '🔊 Tocá para ver con sonido' : '▶ Tocá para reproducir'}
             </span>
-          </button>
-        </div>
-
-        <div class="video-bienvenida-foot">
-          <span style="font-size:0.75rem; color:#cbd5e1; font-weight:700;">
-            ${vid.duration_sec ? `⏱️ ${vid.duration_sec} seg` : 'Presentación'}${vid.tiene_audio ? ' · 🔊 Audio activado' : ''}
-          </span>
-          <button type="button" onclick="cerrarModalVideoBienvenidaTienda()"
-            style="background:var(--brand); color:#fff; border:none; border-radius:999px; padding:7px 14px; font-family:inherit; font-size:0.79rem; font-weight:900; cursor:pointer;">
-            Ir a la tienda →
           </button>
         </div>
       `;
@@ -5395,14 +5352,24 @@
           if (ov) ov.style.display = 'none';
           if (!playEnviado) {
             playEnviado = true;
-            enviarTelemetriaTienda('video_bienvenida_play', { detalle: String(origen || 'franja_tienda') }, 2500);
+            enviarTelemetriaTienda('video_bienvenida_play', { detalle: String(origen || 'menu_drawer') }, 2500);
           }
         });
       }
 
       modal.classList.add('open');
+      VIDEO_BIENVENIDA_STATE.abierto = true;
       document.body.style.overflow = 'hidden';
-      enviarTelemetriaTienda('video_bienvenida_apertura', { detalle: String(origen || 'franja_tienda') }, 1500);
+
+      if (!VIDEO_BIENVENIDA_STATE.historyPushed) {
+        try {
+          window.history.pushState({ lamdaVideoBienvenida: true }, '');
+          VIDEO_BIENVENIDA_STATE.historyPushed = true;
+        } catch (_) {}
+      }
+
+      iniciarReproduccionVideoBienvenidaTienda();
+      enviarTelemetriaTienda('video_bienvenida_apertura', { detalle: String(origen || 'menu_drawer') }, 1500);
     }
 
     function iniciarReproduccionVideoBienvenidaTienda() {
@@ -5412,30 +5379,72 @@
       if (!player) return;
       player.muted = false;
       player.volume = 1;
-      const prom = player.play();
-      if (prom && typeof prom.catch === 'function') {
-        prom.catch(() => {
-          if (ov) ov.style.display = 'flex';
-        });
+      try {
+        const prom = player.play();
+        if (prom && typeof prom.catch === 'function') {
+          prom.catch(() => {
+            if (ov) ov.style.display = 'flex';
+          });
+        }
+      } catch (_) {
+        if (ov) ov.style.display = 'flex';
       }
     }
 
-    function cerrarModalVideoBienvenidaTienda() {
+    function cerrarModalVideoBienvenidaTienda(desdePopstate = false) {
+      const esPop = desdePopstate === true;
       const modal = document.getElementById('modal-video-bienvenida');
+      const sheet = document.getElementById('modal-video-bienvenida-sheet');
+      const estabaAbierto = VIDEO_BIENVENIDA_STATE.abierto || Boolean(modal?.classList.contains('open'));
       const player = document.getElementById('tienda-video-bienvenida-player');
       if (player) {
         try { player.pause(); } catch (_) {}
+        try { player.muted = true; } catch (_) {}
+        try { player.currentTime = 0; } catch (_) {}
+        try {
+          player.removeAttribute('src');
+          player.load();
+        } catch (_) {}
       }
+      if (sheet) sheet.innerHTML = '';
       if (modal) modal.classList.remove('open');
-      document.body.style.overflow = '';
+      VIDEO_BIENVENIDA_STATE.abierto = false;
+
+      if (!esPop && VIDEO_BIENVENIDA_STATE.historyPushed) {
+        VIDEO_BIENVENIDA_STATE.historyPushed = false;
+        try { window.history.back(); } catch (_) {}
+      }
+
+      if (estabaAbierto) {
+        const drawerOpen = document.getElementById('nodo-drawer')?.classList.contains('open');
+        const chkOpen = document.getElementById('checkout-modal')?.style.display === 'flex';
+        if (!drawerOpen && !chkOpen && !VISOR_FOTOS_STATE?.abierto) {
+          document.body.style.overflow = '';
+        }
+      }
     }
 
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
-        const modalVid = document.getElementById('modal-video-bienvenida');
-        if (modalVid && modalVid.classList.contains('open')) {
-          cerrarModalVideoBienvenidaTienda();
+        if (VIDEO_BIENVENIDA_STATE.abierto) {
+          cerrarModalVideoBienvenidaTienda(false);
         }
+      }
+    });
+
+    window.addEventListener('pagehide', () => {
+      if (VIDEO_BIENVENIDA_STATE.abierto) {
+        const player = document.getElementById('tienda-video-bienvenida-player');
+        if (player) {
+          try { player.pause(); player.muted = true; } catch (_) {}
+        }
+      }
+    });
+
+    window.addEventListener('popstate', () => {
+      if (VIDEO_BIENVENIDA_STATE.abierto) {
+        VIDEO_BIENVENIDA_STATE.historyPushed = false;
+        cerrarModalVideoBienvenidaTienda(true);
       }
     });
 
@@ -5826,8 +5835,8 @@
     }
 
     function toggleAcordeonFamiliaTienda(famKey) {
-      if (STATE.familiasColapsadas.has(famKey)) STATE.familiasColapsadas.delete(famKey);
-      else STATE.familiasColapsadas.add(famKey);
+      if (STATE.familiasAbiertas.has(famKey)) STATE.familiasAbiertas.delete(famKey);
+      else STATE.familiasAbiertas.add(famKey);
       renderCatalogo();
     }
 
@@ -5838,8 +5847,14 @@
     }
 
     function toggleAcordeonProductoTienda(claveBase) {
-      if (STATE.productosAbiertos.has(claveBase)) STATE.productosAbiertos.delete(claveBase);
-      else STATE.productosAbiertos.add(claveBase);
+      const hayBusqueda = Boolean(normalizarTextoBusqueda(document.getElementById('search-box')?.value || ''));
+      if (hayBusqueda) {
+        if (STATE.productosCerradosEnBusqueda.has(claveBase)) STATE.productosCerradosEnBusqueda.delete(claveBase);
+        else STATE.productosCerradosEnBusqueda.add(claveBase);
+      } else {
+        if (STATE.productosAbiertos.has(claveBase)) STATE.productosAbiertos.delete(claveBase);
+        else STATE.productosAbiertos.add(claveBase);
+      }
       renderCatalogo();
     }
 
@@ -6086,19 +6101,27 @@
         return;
       }
 
-      const qNorm = normalizarTextoBusqueda(document.getElementById('search-box')?.value || '');
+      const valBusqRaw = document.getElementById('search-box')?.value || '';
+      actualizarVisibilidadClearBuscador(valBusqRaw);
+      const qNorm = normalizarTextoBusqueda(valBusqRaw);
       const terms = qNorm.split(/\s+/).filter(Boolean);
       const enBusqueda = terms.length > 0;
 
       const filtrados = STATE.productos.filter(p => {
-        if (STATE.categoriaActiva !== 'TODAS' && claveCategoriaTienda(p.categoria_familiar) !== STATE.categoriaActiva) return false;
+        if (!enBusqueda && STATE.categoriaActiva !== 'TODAS' && claveCategoriaTienda(p.categoria_familiar) !== STATE.categoriaActiva) return false;
         if (!enBusqueda) return true;
         const ingTxt = Array.isArray(p.ingredientes_comerciales) ? p.ingredientes_comerciales.join(' ') : '';
         const compTxt = Array.isArray(p.componentes_vidriera) ? p.componentes_vidriera.map(c => c.nombre || '').join(' ') : '';
         const rutaTxt = Array.isArray(p.jerarquia_b2b?.ruta_compacta) ? p.jerarquia_b2b.ruta_compacta.join(' ') : '';
         const presTxt = obtenerPresentacionItem(p);
+        const presCompacta = normalizarTextoBusqueda(`${presTxt} ${p.presentacion_corta || ''} ${p.presentacion_etiqueta || ''}`);
+        const tokensPeso = presCompacta.match(/\b\d+(?:[.,]\d+)?\s*(?:kg|g|gr|ml|l|u|unid)?\b/g) || [];
+        const variantesX = tokensPeso.map(t => {
+          const limpio = t.replace(/\s+/g, '');
+          return `x ${t} x ${limpio} x${limpio}`;
+        }).join(' ');
         const bolsa = normalizarTextoBusqueda(
-          `${p.nombre_publico || ''} ${p.nombre_base_vidriera || ''} ${p.nombre_base_oficial || ''} ${p.categoria_familiar || ''} ${rutaTxt} ${presTxt} ${p.sku_nodo || ''} ${p.narrativa_tienda || ''} ${ingTxt} ${compTxt}`
+          `${p.nombre_publico || ''} ${p.nombre_base_vidriera || ''} ${p.nombre_base_oficial || ''} ${p.categoria_familiar || ''} ${rutaTxt} ${presTxt} ${p.presentacion_corta || ''} ${p.presentacion_etiqueta || ''} ${variantesX} ${p.sku_nodo || ''} ${p.narrativa_tienda || ''} ${ingTxt} ${compTxt}`
         );
         return terms.every(t => bolsa.includes(t));
       });
@@ -6171,7 +6194,10 @@
             (STATE.ofertaEnfocadaId && Number(p.oferta_id) === Number(STATE.ofertaEnfocadaId)) ||
             (STATE.skuEnfocado && String(p.sku_nodo || '').trim().toLowerCase() === String(STATE.skuEnfocado || '').trim().toLowerCase())
           );
-          if (enf) STATE.productosAbiertos.add(g.clave);
+          if (enf) {
+            STATE.familiasAbiertas.add(`fam_${_slugSafeTienda(g.categoria_familiar || 'Almacén Natural')}`);
+            STATE.productosAbiertos.add(g.clave);
+          }
         }
       }
 
@@ -6233,7 +6259,9 @@
         enBloqueRubro = false,
         forzarFilaCompacta = false
       } = {}) => {
-        const estaAbierto = STATE.productosAbiertos.has(g.clave);
+        const estaAbierto = enBusqueda
+          ? !STATE.productosCerradosEnBusqueda.has(g.clave)
+          : STATE.productosAbiertos.has(g.clave);
         const esCardEnfocada = g.presentaciones.some(p =>
           (STATE.ofertaEnfocadaId && Number(p.oferta_id) === Number(STATE.ofertaEnfocadaId)) ||
           (STATE.skuEnfocado && String(p.sku_nodo || '').trim().toLowerCase() === String(STATE.skuEnfocado || '').trim().toLowerCase())
@@ -6503,7 +6531,7 @@
 
         grid.innerHTML = `
           <div style="font-size:0.78rem; color:var(--muted); font-weight:800; padding:0 2px;">
-            ${ordBusq.length} producto${ordBusq.length === 1 ? '' : 's'} coincidente${ordBusq.length === 1 ? '' : 's'} — tocá uno para ver sus presentaciones
+            ${ordBusq.length} producto${ordBusq.length === 1 ? '' : 's'} coincidente${ordBusq.length === 1 ? '' : 's'} · Agregá directo a tu pedido
           </div>
           ${bloquesBusq.join('')}
           ${sueltos.length > 0 ? `
@@ -6518,7 +6546,7 @@
       } else {
         const arbolFamilias = _construirOrganigramaTienda(grupos, modoVidriera);
         grid.innerHTML = arbolFamilias.map(fam => {
-          const famCerrada = STATE.familiasColapsadas.has(fam.familia_key);
+          const famCerrada = !STATE.familiasAbiertas.has(fam.familia_key);
           const listaClaseDir = resolverClaseListaProductos(fam.grupos_directos || [], '');
           return `
             <div class="tienda-fam-acc" data-testid="tienda-fam-acc-${esc(fam.familia_key)}" data-open="${famCerrada ? 'false' : 'true'}">

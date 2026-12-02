@@ -30,8 +30,8 @@ const db = require('../config/database');
 const nodosFotosService = require('../services/nodosFotosService');
 
 const ETIQUETAS_DEFAULT_POR_SLUG = {
-    paraiso: '¿Cómo funciona?',
-    moro: '¿Cómo funciona?',
+    paraiso: 'Ver presentación',
+    moro: 'Ver presentación',
     manso: 'Ver presentación'
 };
 
@@ -145,7 +145,7 @@ async function main() {
             activo: opts.preservePrefs ? null : opts.activo,
             mostrarEnTienda: opts.preservePrefs ? null : opts.tienda,
             habilitarEnDifusion: opts.preservePrefs ? null : opts.difusion,
-            etiquetaBoton: opts.preservePrefs ? null : (ETIQUETAS_DEFAULT_POR_SLUG[slug] || '¿Cómo funciona?')
+            etiquetaBoton: opts.preservePrefs ? null : (ETIQUETAS_DEFAULT_POR_SLUG[slug] || 'Ver presentación')
         });
 
         if (!opts.allowSilent && !cfg.tiene_audio) {

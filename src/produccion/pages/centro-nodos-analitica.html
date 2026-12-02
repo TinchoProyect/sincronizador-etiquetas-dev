@@ -3591,7 +3591,9 @@
       const activo = tieneVideo && vid.activo !== false;
       const mostrarEnTienda = activo && Boolean(vid.mostrar_en_tienda);
       const habilitarEnDifusion = activo && Boolean(vid.habilitar_en_difusion);
-      const etiquetaBoton = String(vid.etiqueta_boton || '¿Cómo funciona?');
+      const etqRaw = String(vid.etiqueta_boton || '').trim();
+      const esDefaultViejo = /^¿?c[oó]mo funciona\??$/i.test(etqRaw);
+      const etiquetaBoton = (etqRaw && !esDefaultViejo) ? etqRaw : 'Ver presentación';
       const previewUrl = vid.url_web || vid.url_whatsapp || '';
       const posterUrl = vid.poster_url || vid.url_poster || '';
       const estadoBadge = !tieneVideo
@@ -3646,15 +3648,15 @@
                     <input type="checkbox" id="abm-vid-tienda" ${mostrarEnTienda ? 'checked' : ''} style="margin-top:2px; width:15px; height:15px;" />
                     <span>
                       <strong>🛍️ En Tienda Pública</strong><br>
-                      <span style="font-size:0.71rem; color:var(--muted);">Botón discreto sin popup ni autoplay invasivo.</span>
+                      <span style="font-size:0.71rem; color:var(--muted);">Opción "Ver presentación" dentro del menú ☰ de la tienda (sin ocupar portada).</span>
                     </span>
                   </label>
                 </div>
 
                 <div style="display:grid; grid-template-columns:1fr auto; gap:8px; align-items:end;">
                   <div>
-                    <label for="abm-vid-etiqueta" style="display:block; font-size:0.73rem; font-weight:800; color:#4c1d95; margin-bottom:3px;">Texto del botón discreto en tienda (máx. 40 car.)</label>
-                    <input type="text" id="abm-vid-etiqueta" maxlength="40" value="${esc(etiquetaBoton)}" placeholder="¿Cómo funciona?"
+                    <label for="abm-vid-etiqueta" style="display:block; font-size:0.73rem; font-weight:800; color:#4c1d95; margin-bottom:3px;">Texto de la opción en el menú ☰ de la tienda (máx. 40 car.)</label>
+                    <input type="text" id="abm-vid-etiqueta" maxlength="40" value="${esc(etiquetaBoton)}" placeholder="Ver presentación"
                       style="width:100%; padding:7px 10px; border-radius:8px; border:1px solid #c4b5fd; font-size:0.81rem; font-weight:700; background:#fff;" />
                   </div>
                   <button type="button" id="abm-vid-btn-guardar-pref" class="btn solid-green" style="padding:8px 13px; font-size:0.79rem;"
@@ -3725,7 +3727,7 @@
         activo: Boolean(document.getElementById('abm-vid-activo')?.checked),
         mostrar_en_tienda: Boolean(document.getElementById('abm-vid-tienda')?.checked),
         habilitar_en_difusion: Boolean(document.getElementById('abm-vid-difusion')?.checked),
-        etiqueta_boton: (document.getElementById('abm-vid-etiqueta')?.value || '').trim() || '¿Cómo funciona?'
+        etiqueta_boton: (document.getElementById('abm-vid-etiqueta')?.value || '').trim() || 'Ver presentación'
       };
       if (btn) {
         btn.disabled = true;

@@ -43,6 +43,7 @@ async function migrarPerfilesOperativosNodos(opciones = {}) {
                 color_primario, tema_visual, logo_original_base64, logo_mono_preview_base64,
                 logo_zpl_gfa, logo_zpl_config, direccion_retiro,
                 perfil_operativo, modulos_activos, config_paqueteria, config_retiro_local, diccionario_textos,
+                COALESCE(config_video_bienvenida, '{}'::jsonb) AS config_video_bienvenida,
                 cobro_efectivo_entrega,
                 permitir_retiro_nodo, permitir_reparto_propio, permitir_envio_barrial, permitir_encomienda
          FROM public.nodos_maestro
@@ -364,6 +365,23 @@ async function migrarPerfilesOperativosNodos(opciones = {}) {
                     [row.id, perfilCanon, JSON.stringify(modulosCanon)]
                 );
                 actualizados.push({ id: row.id, slug: row.slug, perfil_operativo: perfilCanon });
+            }
+        }
+
+        const vidCfg = (row.config_video_bienvenida && typeof row.config_video_bienvenida === 'object')
+            ? row.config_video_bienvenida
+            : {};
+        if (Object.keys(vidCfg).length > 0 && (vidCfg.tiene_video || vidCfg.etiqueta_boton !== undefined)) {
+            const etqActual = String(vidCfg.etiqueta_boton || '').trim();
+            if (!etqActual || /^¿?c[oó]mo funciona\??$/i.test(etqActual)) {
+                await db.query(
+                    `UPDATE public.nodos_maestro
+                     SET config_video_bienvenida = jsonb_set(COALESCE(config_video_bienvenida, '{}'::jsonb), '{etiqueta_boton}', '"Ver presentación"'::jsonb, true),
+                         updated_at = NOW()
+                     WHERE id = $1`,
+                    [row.id]
+                );
+                actualizados.push({ id: row.id, slug: row.slug, etiqueta_video_bienvenida: 'Ver presentación' });
             }
         }
     }

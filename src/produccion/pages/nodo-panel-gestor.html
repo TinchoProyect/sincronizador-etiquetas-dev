@@ -2415,6 +2415,130 @@
         padding: 7px 4px;
       }
     }
+
+    /* Visor vertical 9:16 Fullscreen (estilo Historia / Reel) para previsualización del Gestor */
+    .gestor-video-backdrop {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
+      z-index: 4800;
+      background: #000000;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      overflow: hidden;
+    }
+    .gestor-video-backdrop.open {
+      display: flex;
+    }
+    .gestor-video-sheet {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      max-width: 100%;
+      max-height: 100dvh;
+      background: #000000;
+      color: #ffffff;
+      border-radius: 0;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      border: none;
+    }
+    @media (min-width: 768px) {
+      .gestor-video-backdrop {
+        background: rgba(10, 14, 23, 0.92);
+        backdrop-filter: blur(8px);
+      }
+      .gestor-video-sheet {
+        width: min(calc(96dvh * 9 / 16), 94vw);
+        height: 96dvh;
+        border-radius: 18px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        box-shadow: 0 24px 70px rgba(0, 0, 0, 0.75);
+      }
+    }
+    .gestor-video-topbar {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 4;
+      padding: max(12px, env(safe-area-inset-top)) 14px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: linear-gradient(180deg, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.24) 65%, rgba(0, 0, 0, 0) 100%);
+      pointer-events: none;
+    }
+    .gestor-video-close {
+      pointer-events: auto;
+      width: 44px;
+      height: 44px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.34);
+      background: rgba(15, 23, 42, 0.62);
+      backdrop-filter: blur(6px);
+      color: #ffffff;
+      font-size: 1.15rem;
+      font-weight: 900;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .gestor-video-stage {
+      position: relative;
+      flex: 1 1 auto;
+      width: 100%;
+      height: 100%;
+      padding-bottom: env(safe-area-inset-bottom);
+      background: #000000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    .gestor-video-stage video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      background: #000000;
+    }
+    .gestor-video-play-overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 3;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      background: rgba(0, 0, 0, 0.32);
+      border: none;
+      color: #ffffff;
+      cursor: pointer;
+    }
+    .gestor-video-play-circle {
+      width: 72px;
+      height: 72px;
+      border-radius: 999px;
+      background: var(--brand);
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.8rem;
+      padding-left: 5px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+      border: 2px solid rgba(255, 255, 255, 0.85);
+    }
   </style>
 </head>
 <body class="is-home-portada">
@@ -2488,6 +2612,11 @@
     <div style="background:#ffffff; border-radius:18px; max-width:390px; width:100%; padding:20px 18px; box-shadow:0 22px 45px rgba(15,23,42,0.3); border:1px solid var(--border);">
       <div id="modal-pwa-gestor-body"></div>
     </div>
+  </div>
+
+  <!-- VISOR VERTICAL 9:16 FULLSCREEN DEL VIDEO DE PRESENTACIÓN (PREVISUALIZACIÓN DEL GESTOR) -->
+  <div id="modal-video-bienvenida-gestor" data-testid="modal-video-bienvenida-gestor" class="gestor-video-backdrop" role="dialog" aria-modal="true" aria-label="Previsualización de video de presentación" onclick="if(event.target===this) cerrarPreviewVideoBienvenidaGestor(false)">
+    <div id="modal-video-bienvenida-gestor-sheet" class="gestor-video-sheet"></div>
   </div>
 
   <script>
@@ -3538,6 +3667,11 @@
     }
 
     window.addEventListener('popstate', () => {
+      if (GESTOR_VIDEO_PREVIEW_STATE.abierto) {
+        GESTOR_VIDEO_PREVIEW_STATE.historyPushed = false;
+        cerrarPreviewVideoBienvenidaGestor(true);
+        return;
+      }
       const hash = (window.location.hash || '').replace(/^#/, '');
       const mod = obtenerModulosActivosGestor();
       if (hash === 'reparto' && (!mod.hoja_de_ruta || esPerfilEcommerceGestor())) {
@@ -4012,6 +4146,12 @@
       }
     }
 
+    const GESTOR_VIDEO_PREVIEW_STATE = {
+      abierto: false,
+      historyPushed: false,
+      overflowPrevio: ''
+    };
+
     function obtenerVideoBienvenidaGestor() {
       const raw = (GSTATE.nodo && GSTATE.nodo.config_video_bienvenida && typeof GSTATE.nodo.config_video_bienvenida === 'object')
         ? GSTATE.nodo.config_video_bienvenida
@@ -4020,12 +4160,15 @@
             : {});
       const tiene = Boolean(raw.tiene_video && (raw.url_whatsapp || raw.url_web));
       const activo = tiene && raw.activo !== false;
+      const etqRaw = String(raw.etiqueta_boton || '').trim();
+      const esDefaultViejo = /^¿?c[oó]mo funciona\??$/i.test(etqRaw);
+      const etiquetaBoton = (etqRaw && !esDefaultViejo) ? etqRaw : 'Ver presentación';
       return {
         tiene_video: tiene,
         activo,
         mostrar_en_tienda: activo && Boolean(raw.mostrar_en_tienda),
         habilitar_en_difusion: activo && Boolean(raw.habilitar_en_difusion),
-        etiqueta_boton: String(raw.etiqueta_boton || '¿Cómo funciona?'),
+        etiqueta_boton: etiquetaBoton,
         url_whatsapp: raw.url_whatsapp || raw.url_web || '',
         url_web: raw.url_web || raw.url_whatsapp || '',
         poster_url: raw.poster_url || raw.url_poster || '',
@@ -4035,6 +4178,136 @@
         updated_at: raw.updated_at || ''
       };
     }
+
+    function abrirPreviewVideoBienvenidaGestor() {
+      const vid = obtenerVideoBienvenidaGestor();
+      const modal = document.getElementById('modal-video-bienvenida-gestor');
+      const sheet = document.getElementById('modal-video-bienvenida-gestor-sheet');
+      const videoSrc = vid.url_web || vid.url_whatsapp;
+      if (!vid.tiene_video || !videoSrc || !modal || !sheet) {
+        mostrarAvisoPantallaGestor('No hay video disponible para previsualizar.', 'error');
+        return;
+      }
+
+      const nombreMarca = GSTATE.compartirKit?.nodo?.nombre_marca || GSTATE.nodo?.nombre_marca || 'Tu Tienda';
+      sheet.innerHTML = `
+        <div class="gestor-video-topbar">
+          <div style="min-width:0;">
+            <div style="font-size:0.72rem; font-weight:800; color:rgba(255,255,255,0.82); text-transform:uppercase; letter-spacing:0.05em; text-shadow:0 1px 4px rgba(0,0,0,0.8);">
+              ${esc(nombreMarca)}
+            </div>
+            <div style="font-size:0.96rem; font-weight:900; color:#ffffff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-shadow:0 1px 6px rgba(0,0,0,0.85);">
+              🎬 ${esc(vid.etiqueta_boton)}
+            </div>
+          </div>
+          <button type="button" class="gestor-video-close" id="btn-cerrar-video-bienvenida-gestor" aria-label="Cerrar video" onclick="cerrarPreviewVideoBienvenidaGestor(false)">✕</button>
+        </div>
+
+        <div class="gestor-video-stage">
+          <video id="gestor-video-bienvenida-player" data-testid="gestor-video-bienvenida-player"
+            controls playsinline preload="auto"
+            ${vid.poster_url ? `poster="${esc(vid.poster_url)}"` : ''}
+            src="${esc(videoSrc)}"></video>
+          <button type="button" class="gestor-video-play-overlay" id="gestor-video-play-overlay"
+            style="display:none;"
+            aria-label="Reproducir video con sonido"
+            onclick="iniciarPlayPreviewVideoGestor()">
+            <span class="gestor-video-play-circle">▶</span>
+            <span style="font-size:0.82rem; font-weight:900; background:rgba(15,23,42,0.78); padding:6px 14px; border-radius:999px; border:1px solid rgba(255,255,255,0.28);">
+              ${vid.tiene_audio ? '🔊 Tocá para ver con sonido' : '▶ Tocá para reproducir'}
+            </span>
+          </button>
+        </div>
+      `;
+
+      const player = document.getElementById('gestor-video-bienvenida-player');
+      if (player) {
+        player.addEventListener('play', () => {
+          const ov = document.getElementById('gestor-video-play-overlay');
+          if (ov) ov.style.display = 'none';
+        });
+      }
+
+      if (!GESTOR_VIDEO_PREVIEW_STATE.abierto) {
+        GESTOR_VIDEO_PREVIEW_STATE.overflowPrevio = document.body.style.overflow || '';
+      }
+      modal.classList.add('open');
+      GESTOR_VIDEO_PREVIEW_STATE.abierto = true;
+      document.body.style.overflow = 'hidden';
+
+      if (!GESTOR_VIDEO_PREVIEW_STATE.historyPushed) {
+        try {
+          window.history.pushState({ lamdaGestorVideoPreview: true }, '');
+          GESTOR_VIDEO_PREVIEW_STATE.historyPushed = true;
+        } catch (_) {}
+      }
+
+      iniciarPlayPreviewVideoGestor();
+    }
+
+    function iniciarPlayPreviewVideoGestor() {
+      const player = document.getElementById('gestor-video-bienvenida-player');
+      const ov = document.getElementById('gestor-video-play-overlay');
+      if (ov) ov.style.display = 'none';
+      if (!player) return;
+      player.muted = false;
+      player.volume = 1;
+      try {
+        const prom = player.play();
+        if (prom && typeof prom.catch === 'function') {
+          prom.catch(() => {
+            if (ov) ov.style.display = 'flex';
+          });
+        }
+      } catch (_) {
+        if (ov) ov.style.display = 'flex';
+      }
+    }
+
+    function cerrarPreviewVideoBienvenidaGestor(desdePopstate = false) {
+      const esPop = desdePopstate === true;
+      const modal = document.getElementById('modal-video-bienvenida-gestor');
+      const sheet = document.getElementById('modal-video-bienvenida-gestor-sheet');
+      const estabaAbierto = GESTOR_VIDEO_PREVIEW_STATE.abierto || Boolean(modal?.classList.contains('open'));
+      const player = document.getElementById('gestor-video-bienvenida-player');
+      if (player) {
+        try { player.pause(); } catch (_) {}
+        try { player.muted = true; } catch (_) {}
+        try { player.currentTime = 0; } catch (_) {}
+        try {
+          player.removeAttribute('src');
+          player.load();
+        } catch (_) {}
+      }
+      if (sheet) sheet.innerHTML = '';
+      if (modal) modal.classList.remove('open');
+      GESTOR_VIDEO_PREVIEW_STATE.abierto = false;
+
+      if (!esPop && GESTOR_VIDEO_PREVIEW_STATE.historyPushed) {
+        GESTOR_VIDEO_PREVIEW_STATE.historyPushed = false;
+        try { window.history.back(); } catch (_) {}
+      }
+
+      if (estabaAbierto) {
+        document.body.style.overflow = GESTOR_VIDEO_PREVIEW_STATE.overflowPrevio || '';
+        GESTOR_VIDEO_PREVIEW_STATE.overflowPrevio = '';
+      }
+    }
+
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && GESTOR_VIDEO_PREVIEW_STATE.abierto) {
+        cerrarPreviewVideoBienvenidaGestor(false);
+      }
+    });
+
+    window.addEventListener('pagehide', () => {
+      if (GESTOR_VIDEO_PREVIEW_STATE.abierto) {
+        const player = document.getElementById('gestor-video-bienvenida-player');
+        if (player) {
+          try { player.pause(); player.muted = true; } catch (_) {}
+        }
+      }
+    });
 
     function abrirModalDifusionTienda(ofertaIdInicial = 0) {
       if (!GSTATE.nodo) return;
@@ -4185,14 +4458,24 @@
 
               ${incluirVideoAhora ? `
                 <div id="difusion-video-preview-box" style="margin-top:10px; padding-top:10px; border-top:1px dashed var(--border); display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
-                  <video id="difusion-video-preview-player" controls playsinline preload="metadata"
-                    ${vidBienvenida.poster_url ? `poster="${esc(vidBienvenida.poster_url)}"` : ''}
-                    src="${esc(vidBienvenida.url_web || vidBienvenida.url_whatsapp)}"
-                    style="width:104px; aspect-ratio:9/16; border-radius:11px; background:#0f172a; object-fit:cover; border:1.5px solid var(--border); flex-shrink:0;"></video>
+                  <button type="button" id="btn-difusion-preview-thumb" data-testid="btn-difusion-preview-fullscreen"
+                    onclick="abrirPreviewVideoBienvenidaGestor()"
+                    aria-label="Ver video de presentación en pantalla completa"
+                    style="position:relative; width:84px; aspect-ratio:9/16; border-radius:11px; background:#0f172a; border:1.5px solid var(--brand); overflow:hidden; padding:0; cursor:pointer; flex-shrink:0; display:flex; align-items:center; justify-content:center;">
+                    ${vidBienvenida.poster_url
+                      ? `<img src="${esc(vidBienvenida.poster_url)}" alt="Vista previa del video" style="width:100%; height:100%; object-fit:cover; display:block; filter:brightness(0.75);" />`
+                      : ''}
+                    <span style="position:absolute; width:38px; height:38px; border-radius:999px; background:var(--brand); color:#fff; border:2px solid rgba(255,255,255,0.9); display:flex; align-items:center; justify-content:center; font-size:1rem; padding-left:2px; box-shadow:0 4px 12px rgba(0,0,0,0.45);">▶</span>
+                  </button>
                   <div style="flex:1; min-width:170px; font-size:0.77rem; line-height:1.45; color:var(--text);">
                     <div style="font-weight:900; color:var(--brand-dark); margin-bottom:4px;">
-                      Vista previa con sonido ${vidBienvenida.duration_sec ? `· ${Math.round(vidBienvenida.duration_sec)}s` : ''} ${vidPesoMb ? `· ${vidPesoMb}` : ''}
+                      Video con sonido ${vidBienvenida.duration_sec ? `· ${Math.round(vidBienvenida.duration_sec)}s` : ''} ${vidPesoMb ? `· ${vidPesoMb}` : ''}
                     </div>
+                    <button type="button" class="btn-soft" id="btn-difusion-ver-pantalla-completa" data-testid="btn-difusion-ver-pantalla-completa"
+                      onclick="abrirPreviewVideoBienvenidaGestor()"
+                      style="margin-bottom:7px; font-size:0.78rem; padding:6px 11px;">
+                      ▶ Ver pantalla completa
+                    </button>
                     <div style="color:var(--muted);">
                       • <strong>Desde el celular:</strong> tocá <em>Compartir video + mensaje</em> para adjuntar el MP4 y el texto en WhatsApp o redes en 1 toque.<br>
                       • <strong>Desde computadora:</strong> descargá el MP4 y pegalo junto con el mensaje de abajo.
@@ -8042,8 +8325,15 @@
       if (!vid.tiene_video || !vid.activo) return '';
       return `
         <div id="cfg-video-bienvenida-card" style="background:var(--surface-warm); border:1.5px solid var(--border); border-radius:14px; padding:14px 16px; margin-bottom:18px;">
-          <div style="font-size:0.94rem; font-weight:900; color:var(--text); margin-bottom:4px;">
-            🎬 Video de presentación (100% opcional)
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:4px;">
+            <div style="font-size:0.94rem; font-weight:900; color:var(--text);">
+              🎬 Video de presentación (100% opcional)
+            </div>
+            <button type="button" class="btn-soft" id="btn-cfg-preview-video-gestor" data-testid="btn-cfg-preview-video-gestor"
+              onclick="abrirPreviewVideoBienvenidaGestor()"
+              style="font-size:0.78rem; padding:6px 11px; background:#fff;">
+              ▶ Previsualizar video en pantalla completa
+            </button>
           </div>
           <div style="font-size:0.8rem; color:var(--muted); margin-bottom:12px; line-height:1.4;">
             Elegí con total libertad dónde querés usar el video promocional con sonido de tu tienda. Podés prenderlo o apagarlo cuando quieras.
@@ -8058,7 +8348,7 @@
             <div class="cfg-switch-card" style="background:#fff;">
               <label class="switch-label">
                 <input type="checkbox" id="cfg-video-tienda" ${vid.mostrar_en_tienda ? 'checked' : ''} />
-                <span>🛍️ Mostrar botón discreto "${esc(vid.etiqueta_boton)}" en mi Tienda Pública (sin popup ni reproducción automática)</span>
+                <span>🛍️ Mostrar opción "${esc(vid.etiqueta_boton)}" dentro del menú ☰ de mi Tienda Pública (sin ocupar portada)</span>
               </label>
             </div>
           </div>

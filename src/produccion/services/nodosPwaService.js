@@ -74,7 +74,7 @@ function calcularVersionPwaNodo(nodo) {
     const assetsVersion = String(nodo?.tema_visual?.assets_version || '').trim();
     const isoMtime = obtenerMtimeIsotipoSeguro(pal.isotipoRelPath);
     const firma = [
-        'v6',
+        'v7',
         String(nodo?.slug || '').trim().toLowerCase(),
         pal.colorMarca,
         pal.fondoClaro,
@@ -86,7 +86,7 @@ function calcularVersionPwaNodo(nodo) {
         b64Len
     ].join('|');
     const hash8 = crypto.createHash('sha1').update(firma).digest('hex').slice(0, 8);
-    return `6_${hash8}`;
+    return `7_${hash8}`;
 }
 
 function extraerPaletaNodoPwa(nodo) {
@@ -423,7 +423,7 @@ async function renderizarIconoPngNodo(nodo, rol = 'tienda', sizeRaw = 192) {
 
 function generarCodigoServiceWorkerNodo() {
     return `/* LAMDA Tiendas Comunitarias — Service Worker liviano (network-first, sin caché de API, media ni subidas multipart) */
-const SW_VERSION = 'lamda-nodo-pwa-v16';
+const SW_VERSION = 'lamda-nodo-pwa-v17';
 
 self.addEventListener('install', () => {
   self.skipWaiting();

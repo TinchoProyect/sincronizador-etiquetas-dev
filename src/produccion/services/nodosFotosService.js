@@ -1493,7 +1493,8 @@ function normalizarConfigVideoBienvenida(raw = {}) {
     const mostrarEnTienda = activo && obj.mostrar_en_tienda === true;
     const habilitarEnDifusion = activo && obj.habilitar_en_difusion === true;
     const etiquetaRaw = String(obj.etiqueta_boton || '').trim();
-    const etiquetaBoton = etiquetaRaw ? etiquetaRaw.slice(0, 40) : '¿Cómo funciona?';
+    const esDefaultViejo = /^¿?c[oó]mo funciona\??$/i.test(etiquetaRaw);
+    const etiquetaBoton = (etiquetaRaw && !esDefaultViejo) ? etiquetaRaw.slice(0, 40) : 'Ver presentación';
 
     return {
         tiene_video: tieneVideo,
@@ -1680,7 +1681,7 @@ async function subirOIngestarVideoBienvenidaNodo({
                     : (prevCfg.tiene_video ? prevCfg.habilitar_en_difusion : true);
                 const etiquetaFinal = etiquetaBoton !== null && String(etiquetaBoton).trim()
                     ? String(etiquetaBoton).trim().slice(0, 40)
-                    : (prevCfg.etiqueta_boton || '¿Cómo funciona?');
+                    : (prevCfg.etiqueta_boton || 'Ver presentación');
 
                 const nuevaConfig = normalizarConfigVideoBienvenida({
                     activo: activoFinal,
