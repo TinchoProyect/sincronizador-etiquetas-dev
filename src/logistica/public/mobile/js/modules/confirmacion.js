@@ -172,13 +172,14 @@ export async function iniciarConfirmacionDetallada() {
  * Mostrar modal de confirmación detallada
  */
 function mostrarModalDetallado() {
+    const esRetiro = estadoConfirmacion.tipoPedido === 'retiro';
     const modal = document.createElement('div');
     modal.id = 'modal-confirmacion-detallada';
     modal.className = 'modal-overlay';
     modal.innerHTML = `
         <div class="modal-content modal-full">
             <div class="modal-header">
-                <h2>Confirmación Detallada</h2>
+                <h2>${esRetiro ? 'Confirmar Retiro (Detallado)' : 'Confirmación Detallada'}</h2>
                 <button class="btn-close" onclick="window.cerrarModalDetallado()">×</button>
             </div>
             
@@ -186,7 +187,7 @@ function mostrarModalDetallado() {
                 
                 <!-- Checklist de Mercadería -->
                 <div class="seccion-modal">
-                    <h3>📦 Checklist de Mercadería</h3>
+                    <h3>${esRetiro ? '🔄 Checklist de Mercadería a Retirar' : '📦 Checklist de Mercadería'}</h3>
                     <div id="checklist-articulos">
                         ${estadoConfirmacion.detalles.map((art, idx) => `
                             <label class="checklist-item">
@@ -200,9 +201,9 @@ function mostrarModalDetallado() {
                     </div>
                 </div>
                 
-                <!-- Datos del Receptor -->
+                <!-- Datos del Receptor / Quien Entrega -->
                 <div class="seccion-modal">
-                    <h3>👤 Datos del Receptor</h3>
+                    <h3>${esRetiro ? '👤 Quién Entrega la Mercadería' : '👤 Datos del Receptor'}</h3>
                     <input type="text" id="receptor-nombre" placeholder="Nombre completo" class="input-modal">
                     <input type="text" id="receptor-dni" placeholder="DNI (opcional)" class="input-modal">
                 </div>
@@ -213,7 +214,7 @@ function mostrarModalDetallado() {
                     
                     <div class="foto-container">
                         <label for="foto-remito" class="btn-foto">
-                            📄 Foto del Remito
+                            📄 ${esRetiro ? 'Foto de Orden / Comprobante' : 'Foto del Remito'}
                             <input type="file" id="foto-remito" accept="image/*" capture="environment" style="display: none;" onchange="window.previsualizarFoto(this, 'preview-remito')">
                         </label>
                         <div id="preview-remito" class="foto-preview"></div>
@@ -230,7 +231,7 @@ function mostrarModalDetallado() {
                 
                 <!-- Firma Digital -->
                 <div class="seccion-modal">
-                    <h3>✍️ Firma del Receptor</h3>
+                    <h3>${esRetiro ? '✍️ Firma de Conformidad de Retiro' : '✍️ Firma del Receptor'}</h3>
                     <canvas id="canvas-firma" width="300" height="150" style="border: 1px solid #ccc; border-radius: 0.5rem; touch-action: none; width: 100%; max-width: 300px;"></canvas>
                     <button class="btn-secondary" onclick="window.limpiarFirma()" style="margin-top: 0.5rem;">🗑️ Limpiar Firma</button>
                 </div>
@@ -239,7 +240,7 @@ function mostrarModalDetallado() {
             
             <div class="modal-footer">
                 <button class="btn-secondary" onclick="window.cerrarModalDetallado()">Cancelar</button>
-                <button class="btn-primary" onclick="window.enviarConfirmacionDetallada()">✅ Confirmar Entrega</button>
+                <button class="btn-primary" onclick="window.enviarConfirmacionDetallada()">${esRetiro ? '✅ Confirmar Retiro' : '✅ Confirmar Entrega'}</button>
             </div>
         </div>
     `;
@@ -409,8 +410,9 @@ export async function enviarConfirmacionDetallada() {
         // Validar datos mínimos
         const receptorNombre = document.getElementById('receptor-nombre')?.value.trim();
 
+        const esRetiro = estadoConfirmacion.tipoPedido === 'retiro';
         if (!receptorNombre) {
-            alert('⚠️ Por favor ingrese el nombre de quien recibe');
+            alert(esRetiro ? '⚠️ Por favor ingrese el nombre de quien entrega la mercadería' : '⚠️ Por favor ingrese el nombre de quien recibe');
             return;
         }
 
@@ -418,7 +420,6 @@ export async function enviarConfirmacionDetallada() {
         const coords = await obtenerCoordenadas();
 
         // Preparar datos
-        const esRetiro = estadoConfirmacion.tipoPedido === 'retiro';
         const esEntregaTratamiento = estadoConfirmacion.tipoPedido === 'entrega_tratamiento';
 
         const datos = {

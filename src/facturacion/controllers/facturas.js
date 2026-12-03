@@ -763,13 +763,21 @@ const eliminarBorrador = async (req, res) => {
         // Eliminar factura
         await pool.query('DELETE FROM factura_facturas WHERE id = $1', [parseInt(id)]);
 
-        // Si la factura estaba vinculada a un presupuesto, limpiar vinculación y restaurar estado
+        // Si la factura estaba vinculada a un presupuesto, limpiar vinculación y restaurar estado (preservando Orden de Retiro)
         if (presupuestoId) {
-            await pool.query(
-                `UPDATE public.presupuestos SET factura_id = NULL, estado = 'Presupuesto/Orden' WHERE id = $1`,
+            const restRes = await pool.query(
+                `UPDATE public.presupuestos
+                 SET factura_id = NULL,
+                     estado = CASE
+                         WHEN tipo_comprobante = 'Orden de Retiro' THEN 'Orden de Retiro'
+                         ELSE 'Presupuesto/Orden'
+                     END
+                 WHERE id = $1
+                 RETURNING estado`,
                 [presupuestoId]
             );
-            console.log(`🔗 [FACTURACION-CTRL] Presupuesto ${presupuestoId} desvinculado y restaurado a 'Presupuesto/Orden'`);
+            const estadoRestaurado = restRes.rows[0]?.estado || 'Presupuesto/Orden';
+            console.log(`🔗 [FACTURACION-CTRL] Presupuesto ${presupuestoId} desvinculado y restaurado a '${estadoRestaurado}'`);
         }
 
         // Si fue una NC generada desde Mantenimiento, limpiar el movimiento y reabrir el movimiento origen

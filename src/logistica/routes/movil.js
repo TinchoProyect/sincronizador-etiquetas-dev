@@ -503,6 +503,8 @@ router.get('/ruta-activa', async (req, res) => {
             SELECT 
                 p.id as id_presupuesto,
                 p.id_presupuesto_ext,
+                p.tipo_comprobante,
+                (p.tipo_comprobante = 'Orden de Retiro' OR p.estado = 'Orden de Retiro') as es_orden_retiro,
                 p.estado,
                 p.orden_entrega,
                 p.estado_logistico,
@@ -552,6 +554,8 @@ router.get('/ruta-activa', async (req, res) => {
             id_presupuesto_ext: e.id_presupuesto_ext,
             supabase_pedido_id: e.supabase_pedido_id || null,
             orden_entrega: e.orden_entrega,
+            tipo_comprobante: e.tipo_comprobante || null,
+            es_orden_retiro: Boolean(e.es_orden_retiro || e.tipo_comprobante === 'Orden de Retiro' || e.estado === 'Orden de Retiro'),
             estado: e.estado,
             estado_logistico: e.estado_logistico,
             comprobante_lomasoft: e.comprobante_lomasoft,
@@ -975,7 +979,7 @@ router.post('/entregas/escanear-qr', async (req, res) => {
 
             // 1. Buscar el presupuesto por UUID en id_presupuesto_ext o en b2b_pedidos_mapeo
             const queryFind = `
-                SELECT p.id, p.id_cliente, p.id_presupuesto_ext, p.estado_logistico, c.cliente_id,
+                SELECT p.id, p.id_cliente, p.id_presupuesto_ext, p.tipo_comprobante, p.estado, p.estado_logistico, c.cliente_id,
                        COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, c.otros, 'Cliente') as cliente_nombre
                 FROM public.presupuestos p
                 LEFT JOIN public.b2b_pedidos_mapeo m ON m.local_presupuesto_id = p.id
@@ -993,6 +997,15 @@ router.post('/entregas/escanear-qr', async (req, res) => {
             }
 
             const p = resFind.rows[0];
+
+            // Blindaje server-side estricto: jamás permitir confirmar una Orden de Retiro como entrega de pedido
+            if (p.tipo_comprobante === 'Orden de Retiro' || p.estado === 'Orden de Retiro') {
+                await client.query('ROLLBACK');
+                return res.status(400).json({
+                    success: false,
+                    error: `El comprobante #${p.id} es una Orden de Retiro de mercadería y no puede confirmarse como Entrega de pedido. Utilice el botón "Retirar".`
+                });
+            }
 
             // 2. Procesar imágenes opcionales y guardarlas físicamente en logistica/public/uploads
             let foto_remito_url = null;
@@ -1470,7 +1483,7 @@ router.post('/entregas/incidencia', async (req, res) => {
 
         // 1. Obtener información del presupuesto y el cliente
         const queryFind = `
-            SELECT p.id, p.id_cliente, p.id_ruta, p.id_presupuesto_ext, p.estado_logistico, p.estado,
+            SELECT p.id, p.id_cliente, p.id_ruta, p.id_presupuesto_ext, p.tipo_comprobante, p.estado_logistico, p.estado,
                    COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, c.otros, 'Cliente') as cliente_nombre
             FROM public.presupuestos p
             LEFT JOIN public.clientes c ON ltrim(p.id_cliente::text, '0') = c.cliente_id::text
@@ -1483,6 +1496,7 @@ router.post('/entregas/incidencia', async (req, res) => {
             return res.status(404).json({ success: false, error: 'Pedido no encontrado.' });
         }
         const p = resFind.rows[0];
+        const esOrdenRetiro = p.tipo_comprobante === 'Orden de Retiro' || p.estado === 'Orden de Retiro';
 
         // GUARD: No permitir registrar incidencia en un pedido que ya está entregado o retirado
         if (p.estado_logistico === 'ENTREGADO' || p.estado_logistico === 'RETIRADO' || p.estado === 'Entregado' || p.estado === 'Retirado') {
@@ -1534,10 +1548,11 @@ router.post('/entregas/incidencia', async (req, res) => {
             WHERE id_presupuesto = $1 AND cantidad_original IS NOT NULL
         `, [p.id]);
 
-        // 3. Devolver presupuesto al pool de pendientes
+        // 3. Devolver presupuesto al pool de pendientes (preservando estado 'Orden de Retiro' si aplica)
         await client.query(
             `UPDATE public.presupuestos 
              SET id_ruta = NULL,
+                 estado = CASE WHEN tipo_comprobante = 'Orden de Retiro' THEN 'Orden de Retiro' ELSE estado END,
                  estado_logistico = 'PENDIENTE_ASIGNAR',
                  secuencia = 'Pedido_Listo',
                  orden_entrega = NULL,
@@ -1547,14 +1562,14 @@ router.post('/entregas/incidencia', async (req, res) => {
              WHERE id = $2`,
             [motivo, p.id]
         );
-        console.log(`[MOVIL-INCIDENCIA] ✅ Presupuesto #${p.id} desvinculado de la ruta y retornado a pendientes.`);
+        console.log(`[MOVIL-INCIDENCIA] ✅ ${esOrdenRetiro ? 'Orden de Retiro' : 'Presupuesto'} #${p.id} desvinculado de la ruta y retornado a pendientes.`);
 
         await client.query('COMMIT');
 
         // 4. Intentar actualizar Supabase B2B si es un pedido mapeado
         const SUPABASE_URL = process.env.SUPABASE_B2B_URL;
         const SUPABASE_KEY = process.env.SUPABASE_B2B_SERVICE_KEY;
-        if (SUPABASE_URL && SUPABASE_KEY) {
+        if (!esOrdenRetiro && SUPABASE_URL && SUPABASE_KEY) {
             const mappingRes = await req.db.query(
                 'SELECT supabase_pedido_id FROM public.b2b_pedidos_mapeo WHERE local_presupuesto_id = $1 LIMIT 1',
                 [p.id]
@@ -1583,7 +1598,12 @@ router.post('/entregas/incidencia', async (req, res) => {
             }
         }
 
-        res.json({ success: true, message: 'Incidencia registrada con éxito. Pedido retornado a pendientes.' });
+        res.json({
+            success: true,
+            message: esOrdenRetiro
+                ? 'Incidencia registrada con éxito. Retiro retornado a pendientes.'
+                : 'Incidencia registrada con éxito. Pedido retornado a pendientes.'
+        });
     } catch (error) {
         await client.query('ROLLBACK');
         console.error('❌ [MOVIL] Error al registrar incidencia:', error);
@@ -1670,11 +1690,25 @@ router.post('/entregas/confirmar', async (req, res) => {
         try {
             await client.query('BEGIN');
 
-            // Determinar estado final (Default: ENTREGADO)
-            const estadoFinal = nuevo_estado || 'ENTREGADO';
-            const esRechazo = estadoFinal === 'RECHAZADO';
+            const presRes = await client.query(
+                `SELECT id, tipo_comprobante, estado, estado_logistico FROM public.presupuestos WHERE id = $1 FOR UPDATE`,
+                [id_presupuesto]
+            );
+            if (presRes.rowCount === 0) {
+                await client.query('ROLLBACK');
+                return res.status(404).json({ success: false, error: 'Comprobante no encontrado.' });
+            }
+            const presRow = presRes.rows[0];
+            const esOrdenRetiroBD = presRow.tipo_comprobante === 'Orden de Retiro' || presRow.estado === 'Orden de Retiro';
+
+            // Determinar estado final (Blindaje server-side: una Orden de Retiro jamás puede quedar en ENTREGADO)
+            const estadoSolicitado = nuevo_estado || (esOrdenRetiroBD ? 'RETIRADO' : 'ENTREGADO');
+            const esRechazo = estadoSolicitado === 'RECHAZADO';
+            const estadoFinal = (!esRechazo && esOrdenRetiroBD) ? 'RETIRADO' : estadoSolicitado;
             const secuenciaFinal = esRechazo ? 'Rechazado' : (estadoFinal === 'RETIRADO' ? 'Retirado' : 'Entregado');
-            const estadoComercial = esRechazo ? 'Presupuesto/Orden' : (estadoFinal === 'RETIRADO' ? 'Retirado' : 'Entregado');
+            const estadoComercial = esRechazo
+                ? (esOrdenRetiroBD ? 'Orden de Retiro' : 'Presupuesto/Orden')
+                : (estadoFinal === 'RETIRADO' ? 'Retirado' : 'Entregado');
 
             // 1. Actualizar presupuesto
             // IMPORTANTE: Si es RECHAZADO no marcar como Entregado ni sumar a stock_mantenimiento (volverá a Pedido_Listo al cerrar ruta)
@@ -1693,33 +1727,35 @@ router.post('/entregas/confirmar', async (req, res) => {
             console.log(`[MOVIL] ✅ Estado comercial: ${estadoComercial}`);
             console.log('[MOVIL] ✅ Fecha actualización sincronizada para Google Sheets');
 
-            // 2. Insertar evento de entrega (si es confirmación detallada)
+            // 2. Insertar evento de entrega/retiro (si es confirmación detallada)
             if (tipo_confirmacion === 'detallada') {
+                const tipoEventoDetallado = esRechazo ? 'INCIDENCIA' : (estadoFinal === 'RETIRADO' ? 'RETIRO' : 'ENTREGA');
                 await client.query(
                     `INSERT INTO entregas_eventos 
                      (id_presupuesto, receptor_nombre, receptor_vinculo, dni_receptor,
                       foto_conformidad_url, latitud_confirmacion, longitud_confirmacion,
-                      firma_digital, fecha_entrega, observaciones)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), $9)`,
+                      firma_digital, fecha_entrega, observaciones, tipo_evento)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), $9, $10)`,
                     [
                         id_presupuesto,
                         receptor_nombre || null,
-                        'Cliente', // Por defecto
+                        estadoFinal === 'RETIRADO' ? 'Retiro en Cliente' : 'Cliente',
                         receptor_dni || null,
                         foto_remito_url || null,
                         latitud || null,
                         longitud || null,
                         firma_digital || null,
-                        foto_bulto_url ? `Foto bulto: ${foto_bulto_url}` : null
+                        foto_bulto_url ? `Foto bulto: ${foto_bulto_url}` : null,
+                        tipoEventoDetallado
                     ]
                 );
 
-                console.log('[MOVIL] ✅ Evento de entrega registrado');
+                console.log(`[MOVIL] ✅ Evento ${tipoEventoDetallado} registrado`);
             }
 
             await client.query('COMMIT');
 
-            if (!esRechazo) {
+            if (!esRechazo && !esOrdenRetiroBD && estadoFinal !== 'RETIRADO') {
                 try {
                     const { sincronizarCambioSecuenciaDesdeLamda } = require('../../produccion/services/nodosBarrialesService');
                     sincronizarCambioSecuenciaDesdeLamda([String(id_presupuesto)], 'Entregado').catch(errN => {
@@ -1728,11 +1764,12 @@ router.post('/entregas/confirmar', async (req, res) => {
                 } catch (_) {}
             }
 
-            console.log('[MOVIL] ✅ Entrega confirmada exitosamente');
+            console.log(`[MOVIL] ✅ ${estadoFinal === 'RETIRADO' ? 'Retiro confirmado' : 'Entrega confirmada'} exitosamente`);
 
             res.json({
                 success: true,
-                message: 'Entrega confirmada correctamente'
+                estado_logistico: estadoFinal,
+                message: estadoFinal === 'RETIRADO' ? 'Retiro confirmado correctamente' : 'Entrega confirmada correctamente'
             });
 
         } catch (error) {
@@ -2278,6 +2315,17 @@ router.post('/rutas/finalizar', async (req, res) => {
                 `, [presupuestosIds]);
 
                 for (const det of retirosDetalles.rows) {
+                    const dupRet = await client.query(`
+                        SELECT id FROM public.mantenimiento_movimientos
+                        WHERE id_presupuesto_origen = $1
+                          AND articulo_numero = $2
+                          AND tipo_movimiento = 'INGRESO'
+                          AND estado IS DISTINCT FROM 'REVERTIDO'
+                          AND estado IS DISTINCT FROM 'ANULADO'
+                        LIMIT 1
+                    `, [det.id_presupuesto, det.articulo_numero]);
+                    if (dupRet.rowCount > 0) continue;
+
                     await client.query(`
                         INSERT INTO mantenimiento_movimientos
                         (articulo_numero, cantidad, id_presupuesto_origen, usuario, tipo_movimiento, estado, observaciones)
@@ -2312,6 +2360,22 @@ router.post('/rutas/finalizar', async (req, res) => {
                     }
                 }
             }
+
+            // 2c-bis. Órdenes de Retiro Comerciales NO concretadas al cerrar la ruta: devolver limpias al Pool sin quedar atrapadas
+            await client.query(`
+                UPDATE public.presupuestos
+                SET estado = 'Orden de Retiro',
+                    secuencia = 'Pedido_Listo',
+                    estado_logistico = 'PENDIENTE_ASIGNAR',
+                    id_ruta = NULL,
+                    orden_entrega = NULL,
+                    fecha_asignacion_ruta = NULL,
+                    fecha_actualizacion = NOW()
+                WHERE id_ruta = $1
+                  AND activo = true
+                  AND (tipo_comprobante = 'Orden de Retiro' OR estado = 'Orden de Retiro')
+                  AND COALESCE(estado_logistico, '') NOT IN ('RETIRADO', 'INGRESADO_LOCAL')
+            `, [ruta.id]);
 
             // [TICKET #025] 2d. Procesar Mercadería No Entregada / Entregas Parciales (Artículos con cantidad_original > cantidad)
             const partialItemsQuery = `
@@ -2803,7 +2867,8 @@ router.get('/rutas/:id/detalle-completo', validarTokenMovil, async (req, res) =>
 
         // 1. Obtener Presupuestos y Totalizar Montos
         const queryPresupuestos = `
-            SELECT p.id, p.estado, p.estado_logistico, p.comprobante_lomasoft, p.id_factura_lomasoft, 
+            SELECT p.id, p.tipo_comprobante, (p.tipo_comprobante = 'Orden de Retiro' OR p.estado = 'Orden de Retiro') as es_orden_retiro,
+            p.estado, p.estado_logistico, p.comprobante_lomasoft, p.id_factura_lomasoft, 
             COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, c.otros, 'Sin nombre') as cliente_nombre,
             COALESCE( (SELECT SUM(pd.cantidad * pd.precio1) FROM presupuestos_detalles pd WHERE pd.id_presupuesto = p.id), 0) * (1 - (CASE WHEN COALESCE(p.descuento, 0) > 1 THEN p.descuento / 100.0 ELSE COALESCE(p.descuento, 0) END)) as total_monto
             FROM presupuestos p 
@@ -3134,7 +3199,12 @@ router.delete('/rutas/:id/pedidos/:presupuestoId', validarTokenMovil, async (req
             }
             await req.db.query(
                 `UPDATE presupuestos 
-                 SET id_ruta = NULL, estado_logistico = 'PENDIENTE_ASIGNAR', secuencia = 'Pedido_Listo', orden_entrega = NULL, fecha_asignacion_ruta = NULL 
+                 SET id_ruta = NULL,
+                     estado = CASE WHEN tipo_comprobante = 'Orden de Retiro' THEN 'Orden de Retiro' ELSE estado END,
+                     estado_logistico = 'PENDIENTE_ASIGNAR',
+                     secuencia = 'Pedido_Listo',
+                     orden_entrega = NULL,
+                     fecha_asignacion_ruta = NULL 
                  WHERE id = $1 AND id_ruta = $2`,
                 [presupuestoId, id]
             );

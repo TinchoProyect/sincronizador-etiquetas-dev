@@ -16,6 +16,13 @@ let state = {
     filtroTipoPool: 'TODOS'
 };
 
+function esOrdenRetiroItem(p) {
+    if (!p) return false;
+    return p.es_orden_retiro === true
+        || p.tipo_comprobante === 'Orden de Retiro'
+        || p.estado === 'Orden de Retiro';
+}
+
 /**
  * Inicializar dashboard
  */
@@ -550,7 +557,7 @@ function obtenerPedidoHtml(pedido) {
     const esSobre = String(pedido.id).startsWith('SOB-') || pedido.es_sobre_efectivo === true;
     const esContacto = String(pedido.id).startsWith('PR-') || pedido.es_visita_preventa === true || pedido.estado === 'Visita Comercial';
     const esTratamiento = pedido.estado === 'Orden de Tratamiento';
-    const esOrdenRetiro = pedido.estado === 'Orden de Retiro';
+    const esOrdenRetiro = esOrdenRetiroItem(pedido);
     const esDevolucion = esTratamiento && pedido.estado_tratamiento === 'COMPLETADO';
     const esRetiro = !esSobre && !esContacto && ((esTratamiento && !esDevolucion) || esOrdenRetiro);
 
@@ -703,8 +710,8 @@ function obtenerPedidoHtml(pedido) {
 
     const iconoCliente = esRetiro ? '🔙' : (esDevolucion ? '🚚' : '👤');
 
-    // Lógica de checkbox y badges de facturación para presupuestos ordinarios
-    const esPresupuesto = !pedido.id.toString().startsWith('RT-') && !esSobre && !esContacto;
+    // Lógica de checkbox y badges de facturación para presupuestos ordinarios (excluir Órdenes de Retiro)
+    const esPresupuesto = !pedido.id.toString().startsWith('RT-') && !esSobre && !esContacto && !esOrdenRetiro;
     let checkboxHTML = '';
     let badgeFacturacionHTML = '';
 
@@ -807,7 +814,7 @@ function actualizarContadoresPool() {
     lista.forEach(p => {
         const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true;
         const esContacto = String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial';
-        const esRetiro = !esSobre && !esContacto && (p.estado === 'Orden de Tratamiento' || p.estado === 'Orden de Retiro');
+        const esRetiro = !esSobre && !esContacto && (p.estado === 'Orden de Tratamiento' || esOrdenRetiroItem(p));
         if (esSobre) cantSobres++;
         else if (esContacto) cantContactos++;
         else if (esRetiro) cantRetiros++;
@@ -999,7 +1006,20 @@ async function enviarAFacturacionSeleccionados() {
 
     if (ids.length === 0) return;
 
-    const selectedPedidos = ids.map(id => (state.pedidos || []).find(p => String(p.id) === String(id)) || { id });
+    const rawSelected = ids.map(id => (state.pedidos || []).find(p => String(p.id) === String(id)) || { id });
+    const retirosExcluidos = rawSelected.filter(p => esOrdenRetiroItem(p));
+    const selectedPedidos = rawSelected.filter(p => !esOrdenRetiroItem(p));
+
+    if (selectedPedidos.length === 0) {
+        if (retirosExcluidos.length > 0) {
+            Swal.fire({
+                icon: 'warning',
+                title: 'Operación no permitida',
+                text: 'Las Órdenes de Retiro no se facturan como ventas desde Logística. Su Nota de Crédito se gestiona al ingresar a Mantenimiento.'
+            });
+        }
+        return;
+    }
 
     // Caso 1: Envío individual
     if (selectedPedidos.length === 1) {
@@ -1242,7 +1262,7 @@ async function enviarRutaAFacturacion(rutaId) {
             const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
             const esContacto = String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial';
             const esTratamiento = p.estado === 'Orden de Tratamiento';
-            const esOrdenRetiro = p.estado === 'Orden de Retiro';
+            const esOrdenRetiro = esOrdenRetiroItem(p);
             const esFacturado = p.esta_facturado || p.comprobante_lomasoft || p.factura_estado === 'APROBADA' || p.factura_estado === 'APROBADA_LOCAL';
             const esEnviado = p.factura_estado === 'BORRADOR' || p.estado === 'Enviado a Facturación';
             return !esSobre && !esContacto && !esTratamiento && !esOrdenRetiro && !esFacturado && !esEnviado;
@@ -1733,7 +1753,7 @@ function renderizarTarjetaRuta(ruta) {
             const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
             const esContacto = String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial';
             const esTratamiento = p.estado === 'Orden de Tratamiento';
-            const esOrdenRetiro = p.estado === 'Orden de Retiro';
+            const esOrdenRetiro = esOrdenRetiroItem(p);
             const esFacturado = p.esta_facturado || p.comprobante_lomasoft || p.factura_estado === 'APROBADA' || p.factura_estado === 'APROBADA_LOCAL';
             const esEnviado = p.factura_estado === 'BORRADOR' || p.estado === 'Enviado a Facturación';
             return !esSobre && !esContacto && !esTratamiento && !esOrdenRetiro && !esFacturado && !esEnviado;
@@ -1778,25 +1798,28 @@ function renderizarTarjetaRuta(ruta) {
             const esSoloSobre = tieneSobre && itemsNoSobre.length === 0 && !tieneContacto;
             const esSoloContacto = tieneContacto && itemsNoSobre.length === 0 && !tieneSobre;
 
-            const algunRetiro = itemsNoSobre.some(p => (p.estado === 'Orden de Tratamiento' && p.estado_tratamiento !== 'COMPLETADO') || p.estado === 'Orden de Retiro');
+            const algunRetiro = itemsNoSobre.some(p => (p.estado === 'Orden de Tratamiento' && p.estado_tratamiento !== 'COMPLETADO') || esOrdenRetiroItem(p));
             const algunaDevolucion = itemsNoSobre.some(p => p.estado === 'Orden de Tratamiento' && p.estado_tratamiento === 'COMPLETADO');
-            const esRetiro = !esSoloSobre && !esSoloContacto && algunRetiro && itemsNoSobre.every(p => p.estado === 'Orden de Tratamiento' || p.estado === 'Orden de Retiro');
-            const esDevolucion = !esSoloSobre && !esSoloContacto && !esRetiro && algunaDevolucion;
+            const algunaVenta = itemsNoSobre.some(p => !esOrdenRetiroItem(p) && p.estado !== 'Orden de Tratamiento');
+            const esRetiro = !esSoloSobre && !esSoloContacto && algunRetiro && !algunaVenta && !algunaDevolucion;
+            const esMixtaEntregaRetiro = !esSoloSobre && !esSoloContacto && algunRetiro && (algunaVenta || algunaDevolucion);
+            const esDevolucion = !esSoloSobre && !esSoloContacto && !esRetiro && !esMixtaEntregaRetiro && algunaDevolucion;
 
             // Estilos para parada en Ruta
             let estiloItem = 'background-color: white;';
             if (esSoloSobre) estiloItem = 'background-color: #faf5ff; border-left: 4px solid #7c3aed;';
             else if (esSoloContacto) estiloItem = 'background-color: #f0fdfa; border-left: 4px solid #0d9488;';
+            else if (esMixtaEntregaRetiro) estiloItem = 'background-color: #fff7ed; border-left: 4px solid #ea580c;';
             else if (esRetiro) estiloItem = 'background-color: #fdf2e9; border-left: 4px solid #d35400;';
             else if (esDevolucion) estiloItem = 'background-color: #eff6ff; border-left: 4px solid #2563eb;';
             else if (tieneSobre) estiloItem = 'background-color: #fcfaff; border-left: 4px solid #7c3aed;';
             
-            const iconoCliente = esSoloSobre ? '💵' : (esSoloContacto ? '🎯' : (esRetiro ? '🔙' : (esDevolucion ? '🚚' : '👤')));
+            const iconoCliente = esSoloSobre ? '💵' : (esSoloContacto ? '🎯' : (esMixtaEntregaRetiro ? '📦' : (esRetiro ? '🔙' : (esDevolucion ? '🚚' : '👤'))));
 
-            // Totales de pedidos (sin mezclar el monto del sobre con el total comercial de mercadería)
-            const totalMontoPedidos = itemsNoSobre.reduce((sum, p) => sum + parseFloat(p.total || 0), 0);
+            // Totales de pedidos (sin mezclar el monto del sobre ni devoluciones con el total comercial de ventas cuando es mixta)
+            const totalMontoPedidos = itemsNoSobre.reduce((sum, p) => sum + (esOrdenRetiroItem(p) ? 0 : parseFloat(p.total || 0)), 0);
             const cantidadPedidos = itemsNoSobre.length;
-            const listaIdsPedidos = itemsNoSobre.map(p => `#${p.id}`).join(', ');
+            const listaIdsPedidos = itemsNoSobre.map(p => esOrdenRetiroItem(p) ? `#${p.id} (Retiro)` : `#${p.id}`).join(', ');
 
             return `
                     <div class="ruta-pedido-item ${esArmando ? 'sortable' : ''} ${esRetiro ? 'item-retiro' : ''} ${esDevolucion ? 'item-entrega-mant' : ''} ${esSoloSobre ? 'item-sobre' : ''} ${esSoloContacto ? 'item-contacto' : ''}" 
@@ -1821,14 +1844,15 @@ function renderizarTarjetaRuta(ruta) {
                                 <div style="font-weight: 700; color: #0f172a; font-size: 0.85rem;">
                                     ${iconoCliente} ${clienteNombre}
                                 </div>
-                                <div style="font-weight: 600; color: ${esSoloSobre ? '#6d28d9' : (esSoloContacto ? '#0f766e' : (esRetiro ? '#d35400' : (esDevolucion ? '#2563eb' : '#1e40af')))}; font-size: 0.8rem; background: ${esSoloSobre ? '#ede9fe' : (esSoloContacto ? '#ccfbf1' : (esRetiro ? '#fae5d3' : '#dbeafe'))}; padding: 0 0.25rem; border-radius: 0.25rem;">
+                                <div style="font-weight: 600; color: ${esSoloSobre ? '#6d28d9' : (esSoloContacto ? '#0f766e' : ((esRetiro || esMixtaEntregaRetiro) ? '#d35400' : (esDevolucion ? '#2563eb' : '#1e40af')))}; font-size: 0.8rem; background: ${esSoloSobre ? '#ede9fe' : (esSoloContacto ? '#ccfbf1' : ((esRetiro || esMixtaEntregaRetiro) ? '#fae5d3' : '#dbeafe'))}; padding: 0 0.25rem; border-radius: 0.25rem;">
                                     ${esSoloContacto ? (primerPedido.codigo_prospecto || clienteId) : `Cli #${clienteId}`}
                                 </div>
                             </div>
                             
                             ${esSoloSobre ? `<div style="font-size: 0.7rem; font-weight: bold; color: #6d28d9; margin-top: 0.1rem;">💵 PASO A RETIRAR SOBRE</div>` : ''}
                             ${esSoloContacto ? `<div style="font-size: 0.7rem; font-weight: bold; color: #0f766e; margin-top: 0.1rem;">🎯 VISITA DE CONTACTO COMERCIAL${primerPedido.rubro ? ` • ${primerPedido.rubro}` : ''}</div>` : ''}
-                            ${esRetiro ? `<div style="font-size: 0.7rem; font-weight: bold; color: #d35400; margin-top: 0.1rem;">🔙 RETIRO</div>` : ''}
+                            ${esMixtaEntregaRetiro ? `<div style="font-size: 0.7rem; font-weight: bold; color: #ea580c; margin-top: 0.1rem;">📦 ENTREGA + 🔄 RETIRO</div>` : ''}
+                            ${esRetiro ? `<div style="font-size: 0.7rem; font-weight: bold; color: #d35400; margin-top: 0.1rem;">🔄 RETIRO DE MERCADERÍA</div>` : ''}
                             ${esDevolucion ? `<div style="font-size: 0.7rem; font-weight: bold; color: #2563eb; margin-top: 0.1rem;">🚚 ENTREGA MANTENIMIENTO</div>` : ''}
 
                             <div style="color: #475569; font-size: 0.75rem; margin-top: 0.1rem;">
@@ -1838,8 +1862,8 @@ function renderizarTarjetaRuta(ruta) {
                             ${cantidadPedidos > 0 ? `
                             <div style="display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.25rem; align-items: center;">
                                 <div style="color: #64748b; font-weight: 500;">
-                                    ${esRetiro ? '↩️' : (esDevolucion ? '🚚' : '📦')} ${cantidadPedidos > 1 ? 'Pedidos:' : 'Pedido:'} 
-                                    <span style="color: #334155; font-weight: 600;">${listaIdsPedidos} ${esRetiro ? '(Retiro)' : (esDevolucion ? '(Entrega Mant.)' : '')}</span>
+                                    ${esRetiro ? '↩️' : (esDevolucion ? '🚚' : '📦')} ${cantidadPedidos > 1 ? 'Operaciones:' : (esRetiro ? 'Retiro:' : 'Pedido:')} 
+                                    <span style="color: #334155; font-weight: 600;">${listaIdsPedidos}</span>
                                 </div>
                                 ${totalMontoPedidos > 0 ? `
                                     <div style="color: #059669; font-weight: 600; font-size: 0.7rem;">
@@ -1889,7 +1913,7 @@ function renderizarTarjetaRuta(ruta) {
                                 const esSobreP = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
                                 const esContactoP = String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial';
                                 const esTratP = p.estado === 'Orden de Tratamiento';
-                                const esRetP = p.estado === 'Orden de Retiro';
+                                const esRetP = esOrdenRetiroItem(p);
                                 const labelCorto = esSobreP ? (p.codigo_sobre || p.id) : (esContactoP ? (p.codigo_prospecto || p.id) : p.id);
                                 const yaCompletado = p.estado_logistico === 'ENTREGADO' || p.estado_logistico === 'RETIRADO' || p.estado === 'Entregado' || p.estado === 'Retirado' || p.estado_ruta === 'VISITADO';
 
@@ -1941,6 +1965,7 @@ function renderizarTarjetaRuta(ruta) {
                                             🗑️ #${p.id}
                                         </button>
                                     ` : ''}
+                                    ${esRetP ? `<span style="padding: 0.1rem 0.35rem; font-size: 0.7rem; border-radius: 0.25rem; font-weight: 700; color: ${yaCompletado ? '#166534' : '#c2410c'}; background: ${yaCompletado ? '#dcfce7' : '#ffedd5'}; border: 1px solid ${yaCompletado ? '#bbf7d0' : '#fdba74'}; white-space: nowrap;">${yaCompletado ? '✅ Retirado' : '🔄 Retiro'}</span>` : ''}
                                     ${(!esTratP && !esRetP) ? (() => {
                                         const esFacturado = p.esta_facturado || p.comprobante_lomasoft || p.factura_estado === 'APROBADA' || p.factura_estado === 'APROBADA_LOCAL';
                                         const esEnviado = p.factura_estado === 'BORRADOR' || p.estado === 'Enviado a Facturación';
@@ -2363,7 +2388,7 @@ function filtrarPedidos() {
         const esSobre = String(pedido.id).startsWith('SOB-') || pedido.es_sobre_efectivo === true || pedido.estado === 'Sobre de Efectivo';
         const esContacto = String(pedido.id).startsWith('PR-') || pedido.es_visita_preventa === true || pedido.estado === 'Visita Comercial';
         const esTratamiento = pedido.estado === 'Orden de Tratamiento';
-        const esOrdenRetiro = pedido.estado === 'Orden de Retiro';
+        const esOrdenRetiro = esOrdenRetiroItem(pedido);
         const esDevolucion = esTratamiento && pedido.estado_tratamiento === 'COMPLETADO';
         const esRetiro = !esSobre && !esContacto && ((esTratamiento && !esDevolucion) || esOrdenRetiro);
         const esPedido = !esSobre && !esContacto && !esRetiro;
@@ -2653,7 +2678,7 @@ async function verDetallesRuta(rutaId) {
                         const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
                         const esContacto = String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial';
                         const esTratamiento = p.estado === 'Orden de Tratamiento';
-                        const esOrdenRetiro = p.estado === 'Orden de Retiro';
+                        const esOrdenRetiro = esOrdenRetiroItem(p);
                         let badgeFacturacionHTML = '';
                         if (esSobre) {
                             const codSobre = p.codigo_sobre || String(p.id).replace('SOB-', '');
@@ -2661,6 +2686,8 @@ async function verDetallesRuta(rutaId) {
                             badgeFacturacionHTML = `<span style="padding: 0.1rem 0.35rem; font-size: 0.65rem; border-radius: 0.25rem; font-weight: bold; color: #5b21b6; background: #ede9fe; border: 1px solid #ddd6fe; margin-left: 0.5rem; display: inline-block; vertical-align: middle;">💵 Sobre #${codSobre} ($${montoS.toLocaleString('es-AR', { minimumFractionDigits: 2 })})</span>`;
                         } else if (esContacto) {
                             badgeFacturacionHTML = `<span style="padding: 0.1rem 0.35rem; font-size: 0.65rem; border-radius: 0.25rem; font-weight: bold; color: #0f766e; background: #ccfbf1; border: 1px solid #99f6e4; margin-left: 0.5rem; display: inline-block; vertical-align: middle;">🤝 Visita Comercial${p.rubro ? ` (${p.rubro})` : ''}</span>`;
+                        } else if (esOrdenRetiro) {
+                            badgeFacturacionHTML = `<span style="padding: 0.1rem 0.35rem; font-size: 0.65rem; border-radius: 0.25rem; font-weight: bold; color: #c2410c; background: #ffedd5; border: 1px solid #fdba74; margin-left: 0.5rem; display: inline-block; vertical-align: middle;">🔄 Orden de Retiro</span>`;
                         } else if (!esTratamiento && !esOrdenRetiro) {
                             const esFacturado = p.esta_facturado || p.comprobante_lomasoft || p.factura_estado === 'APROBADA' || p.factura_estado === 'APROBADA_LOCAL';
                             const esEnviado = p.factura_estado === 'BORRADOR' || p.estado === 'Enviado a Facturación';
@@ -2673,8 +2700,8 @@ async function verDetallesRuta(rutaId) {
 
                         pedidosHTML += `
                             <li style="margin: 0.25rem 0;">
-                                <strong style="color: ${esSobre ? '#6d28d9' : (esContacto ? '#0f766e' : '#1e40af')};">${esSobre ? '💵' : (esContacto ? '🎯' : '👤')} ${esContacto ? `Contacto ${p.codigo_prospecto || clienteId}` : `Cliente #${clienteId}`}</strong> - ${clienteNombre}
-                                <br><small style="color: #64748b;">${esSobre ? `Sobre #${p.codigo_sobre || p.id}` : (esContacto ? `Visita de Presentación` : `Pedido #${p.id}`)}</small>${badgeFacturacionHTML}
+                                <strong style="color: ${esSobre ? '#6d28d9' : (esContacto ? '#0f766e' : (esOrdenRetiro ? '#c2410c' : '#1e40af'))};">${esSobre ? '💵' : (esContacto ? '🎯' : (esOrdenRetiro ? '🔄' : '👤'))} ${esContacto ? `Contacto ${p.codigo_prospecto || clienteId}` : `Cliente #${clienteId}`}</strong> - ${clienteNombre}
+                                <br><small style="color: #64748b;">${esSobre ? `Sobre #${p.codigo_sobre || p.id}` : (esContacto ? `Visita de Presentación` : (esOrdenRetiro ? `Orden de Retiro #${p.id}` : `Pedido #${p.id}`))}</small>${badgeFacturacionHTML}
                                 <br><small style="color: #64748b;">📍 ${p.domicilio_direccion || 'Sin dirección'}</small>
                             </li>
                         `;

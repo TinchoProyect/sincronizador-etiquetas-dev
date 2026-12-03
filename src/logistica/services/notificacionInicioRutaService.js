@@ -15,11 +15,13 @@ async function obtenerDestinatariosInicioRuta(rutaId) {
             throw new Error(`ID de ruta inválido: ${rutaId}`);
         }
 
-        // 1. Obtener todos los pedidos asignados a la ruta
+        // 1. Obtener todos los pedidos y órdenes de retiro comerciales asignados a la ruta
         const resPedidos = await pool.query(`
             SELECT 
                 p.id, 
                 p.id_cliente, 
+                p.tipo_comprobante,
+                p.estado,
                 p.orden_entrega,
                 COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, c.otros, 'Sin nombre') as cliente_nombre,
                 cd.direccion as domicilio_direccion,
@@ -28,6 +30,8 @@ async function obtenerDestinatariosInicioRuta(rutaId) {
             LEFT JOIN public.clientes c ON ltrim(p.id_cliente::text, '0') = c.cliente_id::text
             LEFT JOIN public.clientes_domicilios cd ON p.id_domicilio_entrega = cd.id
             WHERE p.id_ruta = $1
+              AND p.activo = true
+              AND COALESCE(p.estado, '') NOT IN ('Anulado', 'Anulado por el Cliente', 'ANULADO')
             ORDER BY p.orden_entrega ASC NULLS LAST, p.id ASC
         `, [idNum]);
 
@@ -100,7 +104,12 @@ async function obtenerDestinatariosInicioRuta(rutaId) {
                 });
             }
             const item = clientesMap.get(cId);
-            if (!item.pedidos.includes(p.id)) {
+            const esOrdenRetiro = (p.tipo_comprobante === 'Orden de Retiro' || p.estado === 'Orden de Retiro');
+            if (esOrdenRetiro) {
+                if (!item.retiros.includes(p.id)) {
+                    item.retiros.push(p.id);
+                }
+            } else if (!item.pedidos.includes(p.id)) {
                 item.pedidos.push(p.id);
             }
             if (p.orden_entrega !== null && p.orden_entrega < item.orden_entrega) {

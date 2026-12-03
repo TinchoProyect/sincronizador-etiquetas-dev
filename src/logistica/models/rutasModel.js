@@ -139,6 +139,8 @@ class RutasModel {
             SELECT 
                 p.id,
                 p.id_presupuesto_ext,
+                p.tipo_comprobante,
+                (p.tipo_comprobante = 'Orden de Retiro' OR p.estado = 'Orden de Retiro') as es_orden_retiro,
                 p.estado,
                 COALESCE(c.cliente_id::text, ltrim(p.id_cliente, '0'), p.id_cliente) as id_cliente,
                 c.cliente_id,
@@ -712,6 +714,7 @@ class RutasModel {
                      SET id_ruta = NULL,
                          secuencia = 'Pedido_Listo',
                          estado = CASE 
+                             WHEN tipo_comprobante = 'Orden de Retiro' THEN 'Orden de Retiro'
                              WHEN estado = 'Entregado' THEN 'Presupuesto/Orden'
                              ELSE estado
                          END,

@@ -462,13 +462,43 @@ async function cambiarEstado(req, res) {
                     const presupuestosIds = updatedRetiros.rows.map(r => r.id);
                     const retirosDetalles = await client.query(`
                         SELECT 
-                            pd.id_presupuesto, pd.cantidad, COALESCE(a.numero, pd.articulo) as articulo_numero 
+                            pd.id_presupuesto,
+                            pd.cantidad,
+                            COALESCE(a.numero::text, ba.articulo_id::text, pd.articulo) as articulo_numero,
+                            COALESCE(a.codigo_barras, ba.codigo_barras::text, pd.articulo) as codigo_barras,
+                            COALESCE(NULLIF(TRIM(ba.descripcion_generada), ''), NULLIF(TRIM(ba.descripcion), ''), NULLIF(TRIM(a.nombre), ''), pd.articulo) as articulo_nombre
                         FROM presupuestos_detalles pd
-                        LEFT JOIN articulos a ON a.codigo_barras = pd.articulo OR a.numero = pd.articulo
+                        LEFT JOIN LATERAL (
+                            SELECT a_inner.numero, a_inner.codigo_barras, a_inner.nombre
+                            FROM public.articulos a_inner
+                            WHERE a_inner.codigo_barras = pd.articulo OR a_inner.numero = pd.articulo
+                            ORDER BY (a_inner.codigo_barras = pd.articulo) DESC
+                            LIMIT 1
+                        ) a ON true
+                        LEFT JOIN LATERAL (
+                            SELECT ba_inner.articulo_id, ba_inner.codigo_barras, ba_inner.descripcion_generada, ba_inner.descripcion
+                            FROM public.bunker_articulos ba_inner
+                            WHERE ba_inner.articulo_id::text = pd.articulo
+                               OR ba_inner.codigo_barras::text = pd.articulo
+                               OR (a.numero IS NOT NULL AND ba_inner.articulo_id::text = a.numero)
+                            ORDER BY (ba_inner.articulo_id::text = pd.articulo) DESC
+                            LIMIT 1
+                        ) ba ON true
                         WHERE pd.id_presupuesto = ANY($1::int[]) AND pd.articulo IS NOT NULL
                     `, [presupuestosIds]);
 
                     for (const det of retirosDetalles.rows) {
+                        const dupRet = await client.query(`
+                            SELECT id FROM public.mantenimiento_movimientos
+                            WHERE id_presupuesto_origen = $1
+                              AND articulo_numero = $2
+                              AND tipo_movimiento = 'INGRESO'
+                              AND estado IS DISTINCT FROM 'REVERTIDO'
+                              AND estado IS DISTINCT FROM 'ANULADO'
+                            LIMIT 1
+                        `, [det.id_presupuesto, det.articulo_numero]);
+                        if (dupRet.rowCount > 0) continue;
+
                         await client.query(`
                             INSERT INTO mantenimiento_movimientos
                             (articulo_numero, cantidad, id_presupuesto_origen, usuario, tipo_movimiento, estado, observaciones)
@@ -477,8 +507,45 @@ async function cambiarEstado(req, res) {
                             det.articulo_numero, det.cantidad, det.id_presupuesto,
                             'Logística Desktop (Admin)', 'Ingreso por Hoja de Ruta - Desktop'
                         ]);
+
+                        if (det.articulo_numero) {
+                            const stockCheck = await client.query(
+                                'SELECT articulo_numero FROM public.stock_real_consolidado WHERE articulo_numero = $1 OR ($2::text != \'\' AND codigo_barras = $2) LIMIT 1',
+                                [det.articulo_numero, det.codigo_barras || '']
+                            );
+                            if (stockCheck.rowCount > 0) {
+                                const targetArtNumero = stockCheck.rows[0].articulo_numero;
+                                await client.query(`
+                                    UPDATE public.stock_real_consolidado
+                                    SET stock_mantenimiento = COALESCE(stock_mantenimiento, 0) + $1, ultima_actualizacion = NOW()
+                                    WHERE articulo_numero = $2
+                                `, [parseFloat(det.cantidad) || 0, targetArtNumero]);
+                            } else {
+                                await client.query(`
+                                    INSERT INTO public.stock_real_consolidado
+                                    (articulo_numero, descripcion, codigo_barras, stock_consolidado, stock_mantenimiento, ultima_actualizacion, no_producido_por_lambda, solo_produccion_externa)
+                                    VALUES ($1, $2, $3, 0, $4, NOW(), false, false)
+                                `, [det.articulo_numero, det.articulo_nombre, det.codigo_barras, parseFloat(det.cantidad) || 0]);
+                            }
+                        }
                     }
                 }
+
+                // 2b. Órdenes de Retiro Comerciales NO concretadas al cerrar la ruta: devolver limpias al Pool
+                await client.query(`
+                    UPDATE public.presupuestos
+                    SET estado = 'Orden de Retiro',
+                        secuencia = 'Pedido_Listo',
+                        estado_logistico = 'PENDIENTE_ASIGNAR',
+                        id_ruta = NULL,
+                        orden_entrega = NULL,
+                        fecha_asignacion_ruta = NULL,
+                        fecha_actualizacion = NOW()
+                    WHERE id_ruta = $1
+                      AND activo = true
+                      AND (tipo_comprobante = 'Orden de Retiro' OR estado = 'Orden de Retiro')
+                      AND COALESCE(estado_logistico, '') NOT IN ('RETIRADO', 'INGRESADO_LOCAL')
+                `, [id]);
 
                 // [TICKET #025] 3. Mercadería No Entregada / Entregas Parciales (Artículos con cantidad_original > cantidad)
                 const partialItemsQuery = `

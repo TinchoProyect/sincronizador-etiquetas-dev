@@ -1,5 +1,12 @@
 // --- PendientesUI.js ---
 
+function esOrdenRetiroComercialPendiente(p) {
+    if (!p) return false;
+    return p.es_orden_retiro === true
+        || p.tipo_comprobante === 'Orden de Retiro'
+        || p.estado === 'Orden de Retiro';
+}
+
 window._pendientesData = [];
 window._filtroPendientesTipo = 'TODOS';
 
@@ -65,7 +72,7 @@ function renderizarListaPendientesMovil() {
     allItems.forEach(p => {
         const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
         const esContacto = !esSobre && (String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial');
-        const esIngreso = !esSobre && !esContacto && (p.estado === 'Orden de Tratamiento' || p.estado === 'Orden de Retiro');
+        const esIngreso = !esSobre && !esContacto && (p.estado === 'Orden de Tratamiento' || esOrdenRetiroComercialPendiente(p));
         if (esSobre) {
             cantSobres++;
             const esEnMostrador = p.modalidad_entrega === 'LOCAL' || p.estado_sobre === 'RECIBIDO_LOCAL' || p.estado_logistico === 'EN_MOSTRADOR';
@@ -85,7 +92,7 @@ function renderizarListaPendientesMovil() {
     const itemsFiltrados = allItems.filter(p => {
         const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
         const esContacto = !esSobre && (String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial');
-        const esIngreso = !esSobre && !esContacto && (p.estado === 'Orden de Tratamiento' || p.estado === 'Orden de Retiro');
+        const esIngreso = !esSobre && !esContacto && (p.estado === 'Orden de Tratamiento' || esOrdenRetiroComercialPendiente(p));
         if (filtro === 'PEDIDOS') return !esSobre && !esIngreso && !esContacto;
         if (filtro === 'SOBRES') return esSobre;
         if (filtro === 'RETIROS') return esIngreso;
@@ -127,7 +134,9 @@ function renderizarListaPendientesMovil() {
         ` : itemsFiltrados.map(p => {
             const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
             const esContacto = !esSobre && (String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial');
-            const esIngreso = !esSobre && !esContacto && (p.estado === 'Orden de Tratamiento' || p.estado === 'Orden de Retiro');
+            const esOrdenRetiro = esOrdenRetiroComercialPendiente(p);
+            const esTratamiento = String(p.id).startsWith('RT-') || p.estado === 'Orden de Tratamiento';
+            const esIngreso = !esSobre && !esContacto && (esTratamiento || esOrdenRetiro);
             const cidNorm = String(p.cliente_id || p.id_cliente || '').trim().replace(/^0+/, '');
             const clienteTieneSobre = !esSobre && !esContacto && cidNorm && clientesConSobrePool.has(cidNorm);
 
@@ -224,7 +233,7 @@ function renderizarListaPendientesMovil() {
                 </div>
                 <div style="flex: 1;">
                     <div class="entrega-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
-                        <div style="font-weight: bold; color: #1e293b; font-size: 1.1rem;">${esIngreso ? (p.estado === 'Orden de Retiro' ? '↩️ ORDEN DE RETIRO #' : '↩️ Orden de Tratamiento #') : '📦 Pedido #'}${p.id}</div>
+                        <div style="font-weight: bold; color: #1e293b; font-size: 1.1rem;">${esIngreso ? (esOrdenRetiro ? '🔄 ORDEN DE RETIRO #' : '↩️ Orden de Tratamiento #') : '📦 Pedido #'}${p.id}</div>
                         <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; justify-content: flex-end;">
                             ${!esIngreso ? `<span style="font-weight: 900; color: #15803d; font-size: 0.95rem; background: #dcfce7; padding: 0.15rem 0.4rem; border-radius: 0.375rem;">$ ${parseFloat(p.total || 0).toLocaleString('es-AR', {minimumFractionDigits:2, maximumFractionDigits:2})}</span>` : ''}
                             <div class="entrega-badge badge-pendiente" style="background:${borderColor}; color:${iconColor}; margin: 0;">${p.estado_logistico || 'Pendiente'}</div>
@@ -234,7 +243,7 @@ function renderizarListaPendientesMovil() {
                     <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 0.25rem;">
                         <div class="entrega-cliente" style="font-size: 0.95rem;">👤 <strong>[#${p.cliente_id || 'S/N'}]</strong> ${p.cliente_nombre}</div>
                         <div style="display: flex; gap: 8px;">
-                            ${esIngreso ? `<button type="button" onclick="event.preventDefault(); event.stopPropagation(); window.descartarRetiro('${p.id}')" style="background: #ef4444; color: white; border: none; padding: 4px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: bold; cursor: pointer; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">🗑️ Descartar</button>` : ''}
+                            ${esTratamiento ? `<button type="button" onclick="event.preventDefault(); event.stopPropagation(); window.descartarRetiro('${p.id}')" style="background: #ef4444; color: white; border: none; padding: 4px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: bold; cursor: pointer; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">🗑️ Descartar</button>` : ''}
                             <button type="button" onclick="event.preventDefault(); event.stopPropagation(); DomiciliosUI.abrirModalABM(${p.cliente_id})" style="background: #e2e8f0; color: #3b82f6; border: none; padding: 4px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: bold; cursor: pointer; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">📍 Domicilios</button>
                         </div>
                     </div>

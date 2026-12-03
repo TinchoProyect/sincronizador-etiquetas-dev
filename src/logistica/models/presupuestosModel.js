@@ -182,6 +182,8 @@ async function obtenerPresupuestosDisponibles(pool) {
             p.id_presupuesto_ext,
             p.fecha,
             p.fecha_entrega,
+            p.tipo_comprobante,
+            (p.tipo_comprobante = 'Orden de Retiro' OR p.estado = 'Orden de Retiro') as es_orden_retiro,
             p.estado,
             p.estado_logistico,
             p.secuencia,
