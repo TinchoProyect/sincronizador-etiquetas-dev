@@ -9675,6 +9675,9 @@
                         <button type="button" class="btn-primary" data-testid="btn-cobro-efectivo-wa-${p.id}" style="min-height:38px; padding:6px 12px; font-size:0.82rem; background:#15803d; border-color:#15803d;" onclick="confirmarEntregaCobroYEnviarReciboWaGestor(${p.id})">
                           💵 Confirmar cobro en efectivo y enviar recibo
                         </button>
+                        <button type="button" class="btn-soft" data-testid="btn-transf-puerta-${p.id}" style="min-height:38px; padding:6px 10px; font-size:0.8rem; border-color:#93c5fd; background:#eff6ff; color:#1d4ed8;" onclick="abrirModalTransferenciaPuertaGestor(${p.id})">
+                          📲 Transfirió en puerta (subir/avisar pago)
+                        </button>
                       ` : ''}
                       ${pagado ? `
                         <button type="button" class="btn-soft" style="min-height:38px; font-size:0.82rem; padding:6px 10px;" onclick="abrirModalReciboVecinoGestor(${p.id})">
@@ -9800,11 +9803,132 @@
               style="width:100%; padding:13px 14px; border-radius:12px; border:none; background:#16a34a; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.92rem; cursor:pointer; text-align:center;">
               💵 Confirmar cobro en efectivo (${fmt(p.total_vecino)}) y enviar recibo
             </button>
+            <button type="button" data-testid="btn-modal-transf-puerta-${p.id}" onclick="abrirModalTransferenciaPuertaGestor(${p.id})"
+              style="width:100%; padding:11px 14px; border-radius:12px; border:1px solid #93c5fd; background:#eff6ff; color:#1d4ed8; font-family:inherit; font-weight:800; font-size:0.86rem; cursor:pointer; text-align:center;">
+              📲 Transfirió en puerta (subir/avisar pago)
+            </button>
             <button type="button" class="btn-soft" onclick="cerrarModalReciboGestor()">Cancelar</button>
           </div>
         </div>
       `;
       modal.style.display = 'flex';
+    }
+
+    function abrirModalTransferenciaPuertaGestor(pedidoId) {
+      const p = (GSTATE.pedidos || []).find(x => Number(x.id) === Number(pedidoId));
+      if (!p || !GSTATE.nodo) return;
+      const modal = document.getElementById('modal-recibo-gestor');
+      const body = document.getElementById('modal-recibo-gestor-body');
+      if (!modal || !body) return;
+
+      const aliasOf = GSTATE.nodo.alias_bancario_display || 'LAMDA.SER.MARTIN';
+      const hito = Number(p.hito_tracking_actual || 1);
+      const puedeEntregarAhora = hito >= 4 && hito < 6;
+
+      body.innerHTML = `
+        <div style="background:#1d4ed8; color:#ffffff; padding:16px 18px; display:flex; justify-content:space-between; align-items:center;">
+          <div>
+            <div style="font-size:0.72rem; text-transform:uppercase; font-weight:800; opacity:0.9;">Cambio en Puerta · Efectivo → Transferencia</div>
+            <div style="font-size:1.06rem; font-weight:900; margin-top:2px;">Pedido #${esc(p.codigo_pedido)} · ${esc(p.vecino_nombre)}</div>
+          </div>
+          <button type="button" onclick="cerrarModalReciboGestor()" style="background:rgba(0,0,0,0.2); border:none; color:#fff; width:32px; height:32px; border-radius:999px; font-weight:900; cursor:pointer;">✕</button>
+        </div>
+        <div style="padding:18px; color:var(--text); max-height:80dvh; overflow-y:auto;">
+          <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:12px; padding:11px 12px; margin-bottom:14px; font-size:0.82rem; color:#1e3a8a; line-height:1.4;">
+            El pedido pasa a <strong>Transferencia al Alias ${esc(aliasOf)}</strong> y deja de figurar como efectivo a rendir. Queda listo para conciliación bancaria en Banco Galicia.
+          </div>
+
+          <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:4px;">Titular que transfiere *</label>
+          <input id="inp-puerta-titular" type="text" value="${esc(p.vecino_nombre || '')}" placeholder="Nombre y apellido del titular"
+            style="width:100%; box-sizing:border-box; padding:10px 12px; border:1px solid var(--border); border-radius:10px; font-family:inherit; font-size:0.92rem; font-weight:700; margin-bottom:10px;" />
+
+          <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:4px;">Importe transferido ($) *</label>
+          <input id="inp-puerta-monto" type="number" step="0.01" min="1" value="${Number(p.total_vecino || 0).toFixed(2)}"
+            style="width:100%; box-sizing:border-box; padding:10px 12px; border:1px solid var(--border); border-radius:10px; font-family:inherit; font-size:0.95rem; font-weight:900; margin-bottom:10px;" />
+
+          <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:4px;">Captura / Comprobante (opcional · JPG/PNG/PDF hasta 5 MB)</label>
+          <input id="inp-puerta-archivo" type="file" accept="image/*,application/pdf"
+            style="width:100%; box-sizing:border-box; padding:8px; border:1px dashed #93c5fd; border-radius:10px; background:#f8fafc; font-size:0.82rem; margin-bottom:10px;" />
+
+          <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:4px;">Nota breve (opcional)</label>
+          <input id="inp-puerta-nota" type="text" placeholder="Ej: Transfirió desde Mercado Pago en puerta"
+            style="width:100%; box-sizing:border-box; padding:9px 12px; border:1px solid var(--border); border-radius:10px; font-family:inherit; font-size:0.86rem; margin-bottom:10px;" />
+
+          ${puedeEntregarAhora ? `
+            <label style="display:flex; align-items:center; gap:8px; font-size:0.84rem; font-weight:800; margin-bottom:14px; cursor:pointer;">
+              <input id="chk-puerta-entregado" type="checkbox" checked />
+              Marcar pedido como entregado al vecino ahora
+            </label>
+          ` : ''}
+
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            <button type="button" id="btn-enviar-puerta-transf" data-testid="btn-confirmar-transf-puerta"
+              onclick="enviarTransferenciaEnPuertaGestor(${p.id})"
+              style="width:100%; padding:12px 14px; border-radius:12px; border:none; background:#1d4ed8; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.92rem; cursor:pointer;">
+              📲 Confirmar Transferencia en Puerta
+            </button>
+            <button type="button" class="btn-soft" onclick="cerrarModalReciboGestor()">Cancelar</button>
+          </div>
+        </div>
+      `;
+      modal.style.display = 'flex';
+    }
+
+    async function enviarTransferenciaEnPuertaGestor(pedidoId) {
+      if (!GSTATE.nodo?.id) return;
+      const btn = document.getElementById('btn-enviar-puerta-transf');
+      const titular = String(document.getElementById('inp-puerta-titular')?.value || '').trim();
+      const monto = String(document.getElementById('inp-puerta-monto')?.value || '').trim();
+      const nota = String(document.getElementById('inp-puerta-nota')?.value || '').trim();
+      const chkEnt = document.getElementById('chk-puerta-entregado');
+      const fileInp = document.getElementById('inp-puerta-archivo');
+
+      if (!titular) {
+        mostrarAvisoPantallaGestor('Indicá el nombre del titular que realizó la transferencia.', 'error');
+        return;
+      }
+
+      const fd = new FormData();
+      fd.append('titular_transferencia', titular);
+      if (monto) fd.append('monto_informado', monto);
+      if (nota) fd.append('nota', nota);
+      fd.append('marcar_entregado', chkEnt ? String(chkEnt.checked) : 'false');
+      fd.append('actor', GSTATE.nodo.gestor_nombre || 'Gestor del Nodo');
+      if (fileInp?.files?.[0]) {
+        fd.append('comprobante', fileInp.files[0]);
+      }
+
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳ Informando transferencia...';
+      }
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/pedidos/${pedidoId}/aviso-transferencia-puerta`, {
+          method: 'POST',
+          body: fd
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          mostrarAvisoPantallaGestor('No se pudo informar la transferencia en puerta: ' + (data.error || `Error HTTP ${resp.status}`), 'error');
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = '📲 Confirmar Transferencia en Puerta';
+          }
+          return;
+        }
+        cerrarModalReciboGestor();
+        mostrarAvisoPantallaGestor('✅ Transferencia en puerta informada. Ya no figura como efectivo a rendir y quedó lista para conciliación bancaria.', 'ok');
+        await cargarPanelGestor();
+        if (GSTATE.nocturnoAbierto) {
+          renderOverlayConduccionNocturna();
+        }
+      } catch (_) {
+        mostrarAvisoPantallaGestor('Error de comunicación al informar la transferencia en puerta.', 'error');
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '📲 Confirmar Transferencia en Puerta';
+        }
+      }
     }
 
     async function avanzarEstadoEntregaGestor(pedidoId, accion, registrarCobroEfectivo = false, opciones = {}) {
@@ -10379,6 +10503,13 @@
 
       return canastos.map(c => {
         const liq = c.cuadro_liquidacion || {};
+        const transfAcreditadas = Number(liq.transferencias_conciliadas_lamda || 0);
+        const transfEsperadas = Number(liq.transferencias_esperadas || 0);
+        const transfPendientes = Math.max(0, Number((transfEsperadas - transfAcreditadas).toFixed(2)));
+        const efvoCobrado = Number(liq.efectivo_cobrado_mano_gestor || 0);
+        const efvoEsperado = Number(liq.efectivo_esperado || 0);
+        const efvoPendiente = Math.max(0, Number((efvoEsperado - efvoCobrado).toFixed(2)));
+        const loteCerrado = Boolean(c.liquidacion_cerrada);
         return `
           <div class="card">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; border-bottom:1px solid var(--border); padding-bottom:10px; margin-bottom:12px;">
@@ -10386,8 +10517,8 @@
                 <strong>Lote ${esc(c.codigo_canasto)}</strong>
                 <div style="font-size:0.8rem; color:var(--muted);">Entrega: ${esc(c.fecha_entrega_label)}</div>
               </div>
-              <span style="padding:4px 10px; border-radius:999px; font-size:0.74rem; font-weight:800; background:${c.liquidacion_cerrada ? 'var(--ok-soft)' : 'var(--warn-soft)'}; color:${c.liquidacion_cerrada ? 'var(--ok)' : 'var(--warn)'};">
-                ${c.liquidacion_cerrada ? 'Liquidado' : `${liq.pedidos_pagos_confirmados || 0}/${liq.total_pedidos || 0} cobros confirmados`}
+              <span style="padding:4px 10px; border-radius:999px; font-size:0.74rem; font-weight:800; background:${loteCerrado ? 'var(--ok-soft)' : 'var(--warn-soft)'}; color:${loteCerrado ? 'var(--ok)' : 'var(--warn)'};">
+                ${loteCerrado ? '✅ Liquidado definitivo' : `⏳ Lote abierto · ${liq.pedidos_pagos_confirmados || 0}/${liq.total_pedidos || 0} cobros confirmados`}
               </span>
             </div>
 
@@ -10408,12 +10539,32 @@
             </div>
 
             <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:12px; padding:12px; font-size:0.83rem; line-height:1.5;">
-              <div><strong>${esc(liq.titulo_resultado || 'Compensación del Lote')}</strong></div>
-              <div style="color:var(--muted); margin-top:4px;">
-                Transferencias acreditadas: <strong>${fmt(liq.transferencias_esperadas)}</strong> ·
-                Efectivo cobrado en mano: <strong>${fmt(liq.efectivo_esperado)}</strong>
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+                <strong>${!loteCerrado && !liq.todos_pagos_confirmados ? `Proyección de cierre · ${esc(liq.titulo_resultado || 'Compensación del Lote')}` : esc(liq.titulo_resultado || 'Compensación Definitiva Conciliada')}</strong>
+                <span style="font-size:0.72rem; font-weight:800; color:${loteCerrado ? 'var(--ok)' : '#92400e'};">
+                  ${loteCerrado ? 'Cierre definitivo conciliado' : 'Proyección parcial mientras reparte'}
+                </span>
               </div>
-              ${liq.explicacion_compensacion ? `<div style="margin-top:4px; font-weight:800;">${esc(liq.explicacion_compensacion)}</div>` : ''}
+              ${loteCerrado ? `
+                <div style="color:var(--text); margin-top:6px;">
+                  🏦 Transferencias acreditadas en LAMDA: <strong>${fmt(transfAcreditadas)}</strong> ·
+                  💵 Efectivo cobrado en mano: <strong>${fmt(efvoCobrado)}</strong>
+                </div>
+              ` : `
+                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:8px; margin-top:8px;">
+                  <div style="background:#ffffff; border:1px solid var(--border); border-radius:9px; padding:8px 10px;">
+                    <div style="font-size:0.72rem; font-weight:800; color:var(--muted); text-transform:uppercase;">Transferencias</div>
+                    <div style="margin-top:2px;">Acreditadas en LAMDA: <strong style="color:var(--ok);">${fmt(transfAcreditadas)}</strong></div>
+                    <div>Pendientes de acreditar: <strong style="color:${transfPendientes > 0 ? '#b45309' : 'var(--muted)'};">${fmt(transfPendientes)}</strong></div>
+                  </div>
+                  <div style="background:#ffffff; border:1px solid var(--border); border-radius:9px; padding:8px 10px;">
+                    <div style="font-size:0.72rem; font-weight:800; color:var(--muted); text-transform:uppercase;">Efectivo</div>
+                    <div style="margin-top:2px;">Ya cobrado en mano: <strong style="color:var(--ok);">${fmt(efvoCobrado)}</strong></div>
+                    <div>A cobrar en reparto: <strong style="color:${efvoPendiente > 0 ? '#b45309' : 'var(--muted)'};">${fmt(efvoPendiente)}</strong></div>
+                  </div>
+                </div>
+              `}
+              ${liq.explicacion_compensacion ? `<div style="margin-top:6px; font-weight:800;">${esc(liq.explicacion_compensacion)}</div>` : ''}
             </div>
           </div>
         `;
@@ -11196,6 +11347,11 @@
                       onclick="confirmarEntregaCobroYEnviarReciboWaGestor(${p.id})"
                       style="flex:1 1 100%; min-height:42px; padding:8px 12px; border-radius:10px; border:none; background:#16a34a; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.9rem; cursor:pointer;">
                       💵 Confirmar cobro en efectivo y enviar recibo
+                    </button>
+                    <button type="button" data-testid="btn-reparto-transf-puerta-${p.id}"
+                      onclick="abrirModalTransferenciaPuertaGestor(${p.id})"
+                      style="flex:1 1 100%; min-height:36px; padding:6px 10px; border-radius:9px; border:1px solid #93c5fd; background:#eff6ff; color:#1d4ed8; font-family:inherit; font-weight:800; font-size:0.8rem; cursor:pointer;">
+                      📲 Transfirió en puerta (subir/avisar pago)
                     </button>
                   ` : `
                     <button type="button" data-testid="btn-reparto-entregar-${p.id}"
@@ -13195,6 +13351,10 @@
               <button type="button" data-testid="btn-nocturno-cobro-wa-${p.id}" onclick="confirmarEntregaCobroYEnviarReciboWaGestor(${p.id})" class="nocturno-btn"
                 style="background:#16a34a; color:#ffffff; min-height:44px; font-size:0.94rem;">
                 💵 Confirmar cobro en efectivo y enviar recibo
+              </button>
+              <button type="button" data-testid="btn-nocturno-transf-puerta-${p.id}" onclick="abrirModalTransferenciaPuertaGestor(${p.id})"
+                style="min-height:38px; border-radius:10px; border:1px solid #60a5fa; background:rgba(37,99,235,0.2); color:#bfdbfe; font-family:inherit; font-weight:800; font-size:0.84rem; padding:6px 10px; cursor:pointer;">
+                📲 Transfirió en puerta (subir/avisar pago)
               </button>
             ` : `
               <button type="button" onclick="tocarBotonEntregadoGestor(${p.id})" class="nocturno-btn"

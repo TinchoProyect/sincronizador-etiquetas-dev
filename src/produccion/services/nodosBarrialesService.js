@@ -12919,7 +12919,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 retencion_iva_margen, retencion_iibb_margen, retencion_fiscal_margen
              ) VALUES (
                 $1,$2,$3,$4,$5,$26,$27,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'CONFIRMADO_VECINO',
-                $33, CASE WHEN $33 = 'ACTIVA' THEN NOW() + make_interval(hours => $34::numeric) ELSE NULL END,
+                $33::varchar, CASE WHEN $33::varchar = 'ACTIVA' THEN NOW() + ($34::numeric * INTERVAL '1 hour') ELSE NULL END,
                 $18,1,$25,false,$19,$20,$21,$22,$23,$24,$28,$29,$30,$31,$32
              ) RETURNING *`,
             [
@@ -13384,7 +13384,7 @@ async function sincronizarCanastosEstacionNodos(runner = null) {
     `);
 
     const condElegibleArmadoSql = `
-        COALESCE(npv.estado_operativo, '') <> 'ANULADO'
+        COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
         AND (
             UPPER(COALESCE(npv.medio_pago, 'TRANSFERENCIA')) = 'EFECTIVO'
             OR COALESCE(npv.impactado_cta_cte_pago, false) = true
@@ -14079,7 +14079,7 @@ async function sincronizarNodosConCircuitoOperativoLamda(runner = null, opciones
                             [listaArtId]
                         );
                     }
-                } else {
+                } else if (disponibleEnLista) {
                     const insLaMay = await q.query(
                         `INSERT INTO public.bunker_lista_articulos (
                             lista_id, articulo_numero, margen_ganancia, costo_base_sobrescrito,
@@ -15739,7 +15739,7 @@ async function imprimirTodoElCanastoEnZebra(canastoId) {
     for (const ped of pedidosRes.rows) {
         const etq = await generarEtiquetaDePedidoExistente(ped.id);
         etiquetasBolsas.push(etq);
-        totalParesBolsas += Number(etq?.total_hojas || 1);
+        totalParesBolsas += Number(etq?.totalHojas ?? etq?.total_hojas ?? 1);
     }
 
     const totalParesManifiesto = Number(etiquetaCanasto?.total_hojas || 1);
@@ -16123,7 +16123,7 @@ function calcularCuadroLiquidacionCanasto(canasto, pedidos = []) {
 
     const pedidosActivos = [];
     for (const p of pedidos) {
-        if (String(p.estado_operativo || '').toUpperCase() === 'ANULADO') {
+        if (['ANULADO', 'DEVUELTO_SIN_ENTREGAR'].includes(String(p.estado_operativo || '').toUpperCase())) {
             pedidosAnulados++;
             continue;
         }
@@ -16416,7 +16416,7 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
 
     for (const p of pedidosRes.rows) {
         const cid = Number(p.lote_canasto_id || 0);
-        const esAnulado = String(p.estado_operativo || '').toUpperCase() === 'ANULADO';
+        const esAnulado = ['ANULADO', 'DEVUELTO_SIN_ENTREGAR'].includes(String(p.estado_operativo || '').toUpperCase());
         const resPago = pagosBancariosService.enriquecerPedidoConResumenPago(p, mapaPagosLiquidacion.get(Number(p.id)));
         const pagoConfirmado = !esAnulado && resPago.pago_confirmado;
 
@@ -17031,7 +17031,7 @@ async function conciliarTodosLosPagosPendientesCanasto(canastoId) {
         `SELECT id FROM public.nodos_pedidos_vecinos
          WHERE lote_canasto_id = $1::int
            AND COALESCE(impactado_cta_cte_pago, false) = false
-           AND COALESCE(estado_operativo, '') <> 'ANULADO'
+           AND COALESCE(estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
          ORDER BY id ASC`,
         [Number(canastoId)]
     );
@@ -18261,7 +18261,7 @@ async function cerrarLiquidacionCanasto(canastoId, payload = {}) {
              SET estado_operativo = 'ENTREGADO_VECINO',
                  updated_at = NOW()
              WHERE lote_canasto_id = $1
-               AND COALESCE(estado_operativo, '') <> 'ANULADO'`,
+               AND COALESCE(estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')`,
             [canasto.id]
         );
 
@@ -19121,7 +19121,7 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
 async function aplicarNotaCreditoPedidoVecino(pedidoId, payload = {}) {
     await asegurarEsquemaNodosBarriales();
 
-    const montoCredito = Number(Number(payload.monto_credito_vecino || payload.monto || 0).toFixed(2));
+    let montoCredito = Number(Number(payload.monto_credito_vecino ?? payload.monto_credito ?? payload.monto ?? 0).toFixed(2));
     const motivo = String(payload.motivo || 'Ajuste / Nota de Crédito por faltante parcial').trim();
 
     if (!(montoCredito > 0)) {
@@ -19158,41 +19158,65 @@ async function aplicarNotaCreditoPedidoVecino(pedidoId, payload = {}) {
         nodoIdRef = Number(ped.nodo_id);
         vecinoIdRef = ped.vecino_id ? Number(ped.vecino_id) : null;
 
-        if (String(ped.estado_operativo || '').toUpperCase() === 'ANULADO') {
+        const estOperativoActual = String(ped.estado_operativo || '').toUpperCase();
+        if (estOperativoActual === 'ANULADO') {
             throw new Error(`El pedido #${ped.codigo_pedido} está ANULADO.`);
+        }
+        if (estOperativoActual === 'DEVUELTO_SIN_ENTREGAR') {
+            throw new Error(`El pedido #${ped.codigo_pedido} ya figura como devuelto (DEVUELTO_SIN_ENTREGAR).`);
         }
         if (ped.liquidacion_cerrada || ped.liquidacion_id) {
             throw new Error(`La liquidación del pedido #${ped.codigo_pedido} ya se encuentra cerrada.`);
         }
 
         const totalActualVecino = Number(ped.total_vecino || 0);
-        if (montoCredito >= totalActualVecino) {
-            throw new Error(`El monto de la Nota de Crédito ($${montoCredito.toLocaleString('es-AR')}) cubre el total del pedido ($${totalActualVecino.toLocaleString('es-AR')}). Utilice la opción "Anular Pedido" para dar de baja el pedido completo.`);
+        if (montoCredito > totalActualVecino + 0.01) {
+            throw new Error(`El monto de la Nota de Crédito ($${montoCredito.toLocaleString('es-AR')}) supera el total del pedido ($${totalActualVecino.toLocaleString('es-AR')}).`);
+        }
+
+        const esDevolucionTotal100 = Math.abs(montoCredito - totalActualVecino) <= 0.01;
+        const fueDespachado = Boolean(ped.lote_o_ped_debito_registrado) ||
+            ['EN_PODER_GESTOR', 'EN_CAMINO_VECINO', 'ENTREGADO_VECINO'].includes(estOperativoActual);
+
+        if (esDevolucionTotal100 && !fueDespachado) {
+            throw new Error(`El monto de la Nota de Crédito ($${montoCredito.toLocaleString('es-AR')}) cubre el total del pedido ($${totalActualVecino.toLocaleString('es-AR')}). Utilice la opción "Anular Pedido" para dar de baja el pedido completo antes del despacho.`);
+        }
+
+        if (esDevolucionTotal100) {
+            montoCredito = totalActualVecino;
         }
 
         const rawRedBase = payload.monto_reduccion_base_lamda ?? payload.monto_credito_base_lamda;
         const totalBaseActual = Number(ped.total_base_lamda || 0);
         const proporcionBase = totalActualVecino > 0 ? (totalBaseActual / totalActualVecino) : 0;
-        const reduccionBase = rawRedBase !== undefined && rawRedBase !== null && rawRedBase !== ''
-            ? Math.min(totalBaseActual, Math.max(0, Number(Number(rawRedBase).toFixed(2))))
-            : Math.min(totalBaseActual, Number((montoCredito * proporcionBase).toFixed(2)));
+        const reduccionBase = esDevolucionTotal100
+            ? totalBaseActual
+            : (rawRedBase !== undefined && rawRedBase !== null && rawRedBase !== ''
+                ? Math.min(totalBaseActual, Math.max(0, Number(Number(rawRedBase).toFixed(2))))
+                : Math.min(totalBaseActual, Number((montoCredito * proporcionBase).toFixed(2))));
 
-        const nuevoTotalVecino = Number((totalActualVecino - montoCredito).toFixed(2));
-        const nuevoSubtotalProd = Math.max(0, Number((Number(ped.subtotal_productos_vecino || totalActualVecino) - montoCredito).toFixed(2)));
-        const nuevoTotalBase = Math.max(0, Number((totalBaseActual - reduccionBase).toFixed(2)));
+        const nuevoTotalVecino = esDevolucionTotal100 ? 0 : Number((totalActualVecino - montoCredito).toFixed(2));
+        const nuevoSubtotalProd = esDevolucionTotal100 ? 0 : Math.max(0, Number((Number(ped.subtotal_productos_vecino || totalActualVecino) - montoCredito).toFixed(2)));
+        const nuevoTotalBase = esDevolucionTotal100 ? 0 : Math.max(0, Number((totalBaseActual - reduccionBase).toFixed(2)));
 
         const ivaNcPct = normalizarAlicuotaFiscalNodo(ped.alicuota_iva_margen_pct ?? ped.nodo_alicuota_iva_margen_pct, 21);
         const iibbNcPct = normalizarAlicuotaFiscalNodo(ped.alicuota_iibb_margen_pct ?? ped.nodo_alicuota_iibb_margen_pct, 4);
         const retFiscalPrev = Number(ped.retencion_fiscal_margen || 0);
-        const tramoNc = desglosarRetencionFiscalExcedente(Math.max(0, nuevoSubtotalProd - nuevoTotalBase), ivaNcPct, iibbNcPct);
-        const reduccionRetFiscal = Math.max(0, Number((retFiscalPrev - tramoNc.retencion_fiscal_total).toFixed(2)));
+        const tramoNc = esDevolucionTotal100
+            ? { iva_excedente: 0, iibb_excedente: 0, retencion_fiscal_total: 0, ganancia_neta: 0 }
+            : desglosarRetencionFiscalExcedente(Math.max(0, nuevoSubtotalProd - nuevoTotalBase), ivaNcPct, iibbNcPct);
+        const reduccionRetFiscal = esDevolucionTotal100
+            ? retFiscalPrev
+            : Math.max(0, Number((retFiscalPrev - tramoNc.retencion_fiscal_total).toFixed(2)));
         const creditoOperativoLamda = Number((reduccionBase + reduccionRetFiscal).toFixed(2));
 
         const esPedPostalNc = String(ped.modalidad_entrega || '').toUpperCase() === 'ENVIO_POSTAL';
         const fletePostalActual = Number(ped.costo_flete_lamda || 0);
-        const nuevaGanancia = esPedPostalNc
-            ? Number((nuevoTotalVecino - nuevoTotalBase - tramoNc.retencion_fiscal_total - fletePostalActual).toFixed(2))
-            : Number((tramoNc.ganancia_neta + Number(ped.cargo_envio_barrial || 0)).toFixed(2));
+        const nuevaGanancia = esDevolucionTotal100
+            ? 0
+            : (esPedPostalNc
+                ? Number((nuevoTotalVecino - nuevoTotalBase - tramoNc.retencion_fiscal_total - fletePostalActual).toFixed(2))
+                : Number((tramoNc.ganancia_neta + Number(ped.cargo_envio_barrial || 0)).toFixed(2)));
 
         const estabaPagado = Boolean(ped.impactado_cta_cte_pago) ||
             ['CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR'].includes(String(ped.estado_pago || '').toUpperCase());
@@ -19337,32 +19361,74 @@ async function aplicarNotaCreditoPedidoVecino(pedidoId, payload = {}) {
             }
         }
 
-        await client.query(
-            `UPDATE public.nodos_pedidos_vecinos
-             SET subtotal_productos_vecino = $1,
-                 total_vecino = $2,
-                 total_base_lamda = $3,
-                 ganancia_total_gestor = $4,
-                 monto_ajuste_credito = COALESCE(monto_ajuste_credito, 0) + $5,
-                 motivo_anulacion_ajuste = $6,
-                 retencion_iva_margen = $8,
-                 retencion_iibb_margen = $9,
-                 retencion_fiscal_margen = $10,
-                 updated_at = NOW()
-             WHERE id = $7::int`,
-            [
-                nuevoSubtotalProd,
-                nuevoTotalVecino,
-                nuevoTotalBase,
-                nuevaGanancia,
-                montoCredito,
-                motivo,
-                ped.id,
-                tramoNc.iva_excedente,
-                tramoNc.iibb_excedente,
-                tramoNc.retencion_fiscal_total
-            ]
-        );
+        if (esDevolucionTotal100) {
+            await client.query(
+                `UPDATE public.nodos_pedidos_vecinos
+                 SET subtotal_productos_vecino = 0,
+                     total_vecino = 0,
+                     cargo_envio_barrial = 0,
+                     total_base_lamda = 0,
+                     ganancia_total_gestor = 0,
+                     monto_ajuste_credito = COALESCE(monto_ajuste_credito, 0) + $1,
+                     motivo_anulacion_ajuste = $2,
+                     retencion_iva_margen = 0,
+                     retencion_iibb_margen = 0,
+                     retencion_fiscal_margen = 0,
+                     estado_operativo = 'DEVUELTO_SIN_ENTREGAR',
+                     estado_pago = $3,
+                     impactado_cta_cte_pago = false,
+                     monto_acreditado_banco = 0,
+                     en_hoja_ruta = false,
+                     ausente_pasa_retirar = false,
+                     updated_at = NOW()
+                 WHERE id = $4::int`,
+                [
+                    montoCredito,
+                    motivo,
+                    estabaPagado ? 'DEVUELTO_REVERTIDO' : 'DEVUELTO_SIN_COBRO',
+                    ped.id
+                ]
+            );
+            await client.query(
+                `INSERT INTO public.nodos_pedidos_eventos_tracking (
+                    pedido_id, nodo_id, hito_numero, estado_operativo, origen_evento, actor, detalle
+                 ) VALUES ($1::int, $2::int, $3::int, 'DEVUELTO_SIN_ENTREGAR', 'DEVOLUCION_TOTAL_POST_DESPACHO', $4, $5)`,
+                [
+                    ped.id,
+                    ped.nodo_id,
+                    Math.max(1, Number(ped.hito_tracking_actual || 4)),
+                    String(payload.responsable || ped.gestor_nombre || 'Administración LAMDA').slice(0, 120),
+                    `Devolución total (100%) post-despacho de paquete cerrado #${ped.codigo_pedido}: ${motivo}`
+                ]
+            );
+        } else {
+            await client.query(
+                `UPDATE public.nodos_pedidos_vecinos
+                 SET subtotal_productos_vecino = $1,
+                     total_vecino = $2,
+                     total_base_lamda = $3,
+                     ganancia_total_gestor = $4,
+                     monto_ajuste_credito = COALESCE(monto_ajuste_credito, 0) + $5,
+                     motivo_anulacion_ajuste = $6,
+                     retencion_iva_margen = $8,
+                     retencion_iibb_margen = $9,
+                     retencion_fiscal_margen = $10,
+                     updated_at = NOW()
+                 WHERE id = $7::int`,
+                [
+                    nuevoSubtotalProd,
+                    nuevoTotalVecino,
+                    nuevoTotalBase,
+                    nuevaGanancia,
+                    montoCredito,
+                    motivo,
+                    ped.id,
+                    tramoNc.iva_excedente,
+                    tramoNc.iibb_excedente,
+                    tramoNc.retencion_fiscal_total
+                ]
+            );
+        }
 
         await sincronizarCanastosEstacionNodos(client);
         await client.query('COMMIT');
@@ -19508,7 +19574,7 @@ async function obtenerArbolNodoClientesBunker(bunkerClienteIdOrNodoId, opciones 
     const pedsPorVecino = new Map();
     const pedsPorCanasto = new Map();
     for (const p of pedidosRes.rows) {
-        const esAnulado = String(p.estado_operativo || '').toUpperCase() === 'ANULADO';
+        const esAnulado = ['ANULADO', 'DEVUELTO_SIN_ENTREGAR'].includes(String(p.estado_operativo || '').toUpperCase());
         const pagoConfirmado = !esAnulado && (
             Boolean(p.impactado_cta_cte_pago) ||
             ['CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR'].includes(String(p.estado_pago || '').toUpperCase())
@@ -19769,7 +19835,7 @@ async function obtenerSubcuentaVecinoDetalle(vecinoId) {
     let totalComprado = 0;
     let totalAbonado = 0;
     const pedidos = pedidosRes.rows.map(p => {
-        const esAnulado = String(p.estado_operativo || '').toUpperCase() === 'ANULADO';
+        const esAnulado = ['ANULADO', 'DEVUELTO_SIN_ENTREGAR'].includes(String(p.estado_operativo || '').toUpperCase());
         const pagoConfirmado = !esAnulado && (
             Boolean(p.impactado_cta_cte_pago) ||
             ['CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR'].includes(String(p.estado_pago || '').toUpperCase())
@@ -20614,8 +20680,9 @@ async function actualizarEstadoEntregaVecinoPorGestor(nodoId, pedidoId, payload 
         throw err;
     }
 
-    if (String(ped.estado_operativo || '').toUpperCase() === 'ANULADO') {
-        throw new Error('No se puede avanzar la entrega de un pedido anulado.');
+    const estOpActual = String(ped.estado_operativo || '').toUpperCase();
+    if (estOpActual === 'ANULADO' || estOpActual === 'DEVUELTO_SIN_ENTREGAR') {
+        throw new Error(`No se puede avanzar la entrega de un pedido ${estOpActual === 'ANULADO' ? 'anulado' : 'devuelto'}.`);
     }
 
     const hitoActual = Number(ped.hito_tracking_actual || resolverHitoDesdeEstadoOperativo(ped.estado_operativo, ped.secuencia_operativa_lamda));
@@ -22278,7 +22345,7 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
 
     const historialPedidos = pedsRes.rows.map(p => {
         const pid = Number(p.id);
-        const esAnulado = String(p.estado_operativo || '').toUpperCase() === 'ANULADO';
+        const esAnulado = ['ANULADO', 'DEVUELTO_SIN_ENTREGAR'].includes(String(p.estado_operativo || '').toUpperCase());
         const resPagoPortal = resumenPagosPortalMap.get(pid) || null;
         const pEnr = pagosBancariosService.enriquecerPedidoConResumenPago(p, resPagoPortal);
         const pagoConfirmado = !esAnulado && Boolean(pEnr.pago_confirmado);
@@ -23011,6 +23078,11 @@ async function registrarAvisoPagoCompradorTienda(slug, codigoOToken, payload = {
     return pagosBancariosService.registrarAvisoPagoComprador(slug, codigoOToken, payload, fileObj);
 }
 
+async function registrarTransferenciaEnPuertaGestor(nodoId, pedidoId, payload = {}, fileObj = null) {
+    await asegurarEsquemaNodosBarriales();
+    return pagosBancariosService.registrarTransferenciaEnPuertaPorGestor(nodoId, pedidoId, payload, fileObj);
+}
+
 async function obtenerArchivoComprobanteAvisoPagoNodos(avisoId, opciones = {}) {
     await asegurarEsquemaNodosBarriales();
     return pagosBancariosService.obtenerArchivoComprobanteAvisoPago(avisoId, opciones);
@@ -23230,6 +23302,7 @@ module.exports = {
     marcarPagoNoRecibidoPedidoNodo,
     obtenerEstadoPagoPublicoPedidoTienda,
     registrarAvisoPagoCompradorTienda,
+    registrarTransferenciaEnPuertaGestor,
     obtenerArchivoComprobanteAvisoPagoNodos,
     obtenerReciboPngAutorizadoPedido,
     reenviarReciboWhatsAppPorGestor,

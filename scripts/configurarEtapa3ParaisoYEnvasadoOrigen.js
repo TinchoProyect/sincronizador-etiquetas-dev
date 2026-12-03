@@ -10,7 +10,14 @@ const CONFIG_VENTANA_PARAISO = [
         dia_entrega: 'Jueves',
         ventana_retiro: 'Jueves y Viernes',
         mensaje_vecino_custom: 'Tomamos pedidos hasta el martes a última hora · Entregamos entre jueves y viernes',
-        excepciones: []
+        excepciones: [
+            {
+                fecha_entrega_iso: '2026-12-10',
+                cierre_iso: '2026-12-09T12:00',
+                ventana_retiro: 'Jueves 10 y Viernes 11/12',
+                motivo: 'Feriado 8/12 — Cierre extendido al Miércoles 09/12 12:00 hs'
+            }
+        ]
     }
 ];
 

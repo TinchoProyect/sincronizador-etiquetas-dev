@@ -1783,6 +1783,33 @@ router.post('/gestor/:nodoId/pedidos/:pedidoId/estado-entrega', autenticarGestor
 });
 
 /**
+ * POST /api/produccion/nodos/gestor/:nodoId/pedidos/:pedidoId/aviso-transferencia-puerta
+ * Permite al Gestor en calle/puerta informar (con captura opcional) que un pedido emitido en EFECTIVO
+ * fue pagado por transferencia al alias de LAMDA, quitándolo del efectivo a rendir y dejándolo listo
+ * para `conciliarCreditosBancariosNodos`.
+ */
+router.post('/gestor/:nodoId/pedidos/:pedidoId/aviso-transferencia-puerta', autenticarGestorSiPublicoOToken, middlewareSubidaComprobanteOpcional, async (req, res) => {
+    try {
+        if (req.nodoAuth) {
+            if (Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+                return res.status(403).json({ ok: false, error: 'No autorizado para modificar pagos de otro Nodo.' });
+            }
+            await nodosService.asegurarPedidoPerteneceANodo(req.params.pedidoId, req.nodoAuth.id);
+        }
+        const resultado = await nodosService.registrarTransferenciaEnPuertaGestor(
+            req.params.nodoId,
+            req.params.pedidoId,
+            req.body || {},
+            req.file || null
+        );
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en aviso-transferencia-puerta:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * POST /api/produccion/nodos/gestor/:nodoId/pedidos/:pedidoId/reenviar-recibo-whatsapp
  * Reenvía desde el celular del gestor el recibo PNG con membrete oficial al WhatsApp registrado del cliente.
  */

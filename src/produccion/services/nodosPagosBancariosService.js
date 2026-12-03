@@ -914,6 +914,235 @@ async function registrarAvisoPagoComprador(slug, codigoOToken, payload = {}, fil
 }
 
 /**
+ * Permite al Gestor del Nodo (en puerta / reparto) cambiar un pedido emitido en EFECTIVO
+ * a TRANSFERENCIA cuando el comprador decide transferir al alias de LAMDA en el momento de la entrega.
+ * - Registra aviso en `nodos_pedidos_avisos_pago` (con captura opcional) y deja el pedido listo para
+ *   `conciliarCreditosBancariosNodos`, evitando que quede contado como efectivo en mano del Gestor.
+ * - Conserva el pedido dentro de su Canasto sin desconectarlo ni exigir doble viaje.
+ */
+async function registrarTransferenciaEnPuertaPorGestor(nodoId, pedidoId, payload = {}, fileObj = null) {
+    await asegurarEsquemaPagosBancariosNodos();
+
+    const nid = Number(nodoId || 0);
+    const pid = Number(pedidoId || 0);
+    if (!nid || !pid) {
+        const err = new Error('Nodo y Pedido requeridos.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    let archivoValidado = null;
+    if (fileObj && fileObj.buffer) {
+        const infoMime = validarBufferComprobantePago(fileObj.buffer);
+        archivoValidado = {
+            buffer: fileObj.buffer,
+            mime: infoMime.mime,
+            ext: infoMime.ext,
+            bytes: fileObj.buffer.length
+        };
+    }
+
+    const client = await db.connect();
+    let rutaFisicaEscrita = null;
+    let pedidoActualizado = null;
+    let avisoId = null;
+    let marcadoEntregado = false;
+    let compFilename = null;
+
+    try {
+        await client.query('BEGIN');
+
+        const lockRes = await client.query(
+            `SELECT npv.*, nm.nombre_marca, nm.gestor_nombre, nm.activo AS nodo_activo
+             FROM public.nodos_pedidos_vecinos npv
+             JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+             WHERE npv.id = $1::int AND npv.nodo_id = $2::int
+             FOR UPDATE OF npv`,
+            [pid, nid]
+        );
+        if (lockRes.rows.length === 0) {
+            const err = new Error('Pedido vecinal no encontrado en este Nodo.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const pedLocked = lockRes.rows[0];
+        if (pedLocked.nodo_activo === false) {
+            const err = new Error('Este Nodo se encuentra archivado.');
+            err.statusCode = 403;
+            throw err;
+        }
+        const estOp = String(pedLocked.estado_operativo || '').toUpperCase();
+        if (estOp === 'ANULADO' || estOp === 'DEVUELTO_SIN_ENTREGAR') {
+            const err = new Error(`El pedido #${pedLocked.codigo_pedido} se encuentra ${estOp === 'ANULADO' ? 'anulado' : 'devuelto'}.`);
+            err.statusCode = 400;
+            throw err;
+        }
+        if (esPedidoPagoConfirmadoNodos(pedLocked)) {
+            const err = new Error(`El pedido #${pedLocked.codigo_pedido} ya tiene el pago confirmado y acreditado.`);
+            err.statusCode = 400;
+            throw err;
+        }
+
+        const totalPedido = Math.max(0, Number(pedLocked.total_vecino || 0));
+        const acreditadoActual = Math.max(0, Number(pedLocked.monto_acreditado_banco || 0));
+        const saldoPendiente = Math.max(0, Number((totalPedido - acreditadoActual).toFixed(2)));
+
+        const montoInput = payload.monto_informado !== undefined && payload.monto_informado !== null && String(payload.monto_informado).trim() !== ''
+            ? Number(String(payload.monto_informado).replace(/\$/g, '').replace(/\s/g, '').replace(/\.(?=\d{3}(\D|$))/g, '').replace(',', '.'))
+            : (saldoPendiente || totalPedido);
+
+        if (!Number.isFinite(montoInput) || montoInput <= 0) {
+            const err = new Error('Ingresá un importe transferido válido mayor a $0.');
+            err.statusCode = 400;
+            throw err;
+        }
+        const montoInformado = Number(montoInput.toFixed(2));
+        if (montoInformado > totalPedido * 1.15 + 100) {
+            const err = new Error(`El importe informado ($${montoInformado.toLocaleString('es-AR')}) supera el total del pedido ($${totalPedido.toLocaleString('es-AR')}).`);
+            err.statusCode = 400;
+            throw err;
+        }
+
+        const titularRaw = String(payload.titular_transferencia || payload.titular_emisor || pedLocked.vecino_nombre || '').trim().slice(0, 175);
+        const normTitular = normalizarTextoComparacionBancaria(titularRaw);
+        const normComprador = normalizarTextoComparacionBancaria(pedLocked.vecino_nombre || '');
+        const esTercero = Boolean(normTitular && normTitular !== normComprador);
+        const notaRaw = String(payload.nota || payload.nota_cliente || '').trim().slice(0, 220);
+        const notaCliente = notaRaw
+            ? `Transferencia en puerta (Gestor): ${notaRaw}`
+            : 'Transferencia en puerta al alias LAMDA (informada por el Gestor al entregar)';
+
+        let compToken = null;
+        if (archivoValidado) {
+            compToken = 'cmp_' + crypto.randomBytes(18).toString('hex');
+            compFilename = `puerta_${pid}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${archivoValidado.ext}`;
+            const dirDestino = path.join(obtenerDirectorioComprobantesNodos(), String(nid), String(pid));
+            fs.mkdirSync(dirDestino, { recursive: true });
+            rutaFisicaEscrita = path.join(dirDestino, compFilename);
+            fs.writeFileSync(rutaFisicaEscrita, archivoValidado.buffer);
+        }
+
+        const insAviso = await client.query(
+            `INSERT INTO public.nodos_pedidos_avisos_pago (
+                pedido_id, nodo_id, vecino_id, monto_informado, titular_emisor, es_cuenta_tercero,
+                nota_cliente, comprobante_token, comprobante_filename, comprobante_mime, comprobante_bytes,
+                estado_aviso, created_at, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'INFORMADO', NOW(), NOW())
+             RETURNING id`,
+            [
+                pid,
+                nid,
+                pedLocked.vecino_id ? Number(pedLocked.vecino_id) : null,
+                montoInformado,
+                titularRaw || null,
+                esTercero,
+                notaCliente,
+                compToken,
+                compFilename,
+                archivoValidado ? archivoValidado.mime : null,
+                archivoValidado ? archivoValidado.bytes : null
+            ]
+        );
+        avisoId = Number(insAviso.rows[0].id);
+
+        const recuentoRes = await client.query(
+            `SELECT COALESCE(SUM(monto_informado) FILTER (WHERE estado_aviso <> 'OBSERVADO_NO_RECIBIDO'), 0)::numeric(14,2) AS total_declarado,
+                    COUNT(*)::int AS cant_total
+             FROM public.nodos_pedidos_avisos_pago
+             WHERE pedido_id = $1`,
+            [pid]
+        );
+        const nuevoDeclarado = Number(recuentoRes.rows[0]?.total_declarado || 0);
+        const cantTotalAvisos = Number(recuentoRes.rows[0]?.cant_total || 1);
+
+        let nuevoEstadoPago = 'PAGO_INFORMADO';
+        if (acreditadoActual > 0 && acreditadoActual < totalPedido - 0.5) {
+            nuevoEstadoPago = 'PAGO_PARCIAL_ACREDITADO';
+        } else if (nuevoDeclarado + acreditadoActual < totalPedido - 0.5) {
+            nuevoEstadoPago = 'PAGO_INFORMADO_PARCIAL';
+        }
+
+        const hitoActual = Number(pedLocked.hito_tracking_actual || 1);
+        const flagEntregar = payload.marcar_entregado !== false &&
+            String(payload.marcar_entregado || '').toLowerCase() !== 'false' &&
+            String(payload.marcar_entregado || '') !== '0';
+        marcadoEntregado = Boolean(flagEntregar && hitoActual >= 4 && hitoActual < 6);
+
+        const updRes = await client.query(
+            `UPDATE public.nodos_pedidos_vecinos
+             SET medio_pago = 'TRANSFERENCIA',
+                 estado_pago = $1,
+                 monto_declarado_cliente = $2,
+                 cantidad_avisos_pago = $3,
+                 ultimo_aviso_pago_at = NOW(),
+                 titular_transferencia = COALESCE($4, titular_transferencia),
+                 reclamo_pago_no_recibido = false,
+                 estado_operativo = CASE WHEN $5::boolean THEN 'ENTREGADO_VECINO' ELSE estado_operativo END,
+                 hito_tracking_actual = CASE WHEN $5::boolean THEN 6 ELSE hito_tracking_actual END,
+                 ausente_pasa_retirar = CASE WHEN $5::boolean THEN false ELSE ausente_pasa_retirar END,
+                 fecha_entregado_vecino = CASE WHEN $5::boolean THEN COALESCE(fecha_entregado_vecino, NOW()) ELSE fecha_entregado_vecino END,
+                 updated_at = NOW()
+             WHERE id = $6::int
+             RETURNING *`,
+            [
+                nuevoEstadoPago,
+                nuevoDeclarado,
+                cantTotalAvisos,
+                normTitular || null,
+                marcadoEntregado,
+                pid
+            ]
+        );
+        pedidoActualizado = updRes.rows[0];
+
+        if (marcadoEntregado) {
+            await client.query(
+                `UPDATE public.nodos_pedidos_envios_postales
+                 SET estado_envio = 'ENTREGADO',
+                     fecha_entrega_correo = COALESCE(fecha_entrega_correo, NOW()),
+                     updated_at = NOW()
+                 WHERE pedido_id = $1::int`,
+                [pid]
+            );
+        }
+
+        const actor = String(payload.actor || pedLocked.gestor_nombre || 'Gestor del Nodo').trim().slice(0, 120);
+        const hitoEvento = marcadoEntregado ? 6 : Math.max(1, hitoActual);
+        const estadoEvento = marcadoEntregado ? 'ENTREGADO_VECINO' : (pedLocked.estado_operativo || 'EN_PODER_GESTOR');
+        const detalleEvento = marcadoEntregado
+            ? `Pedido #${pedLocked.codigo_pedido} entregado a ${pedLocked.vecino_nombre} con transferencia en puerta al alias LAMDA ($${montoInformado.toLocaleString('es-AR')}, pendiente acreditación Galicia)`
+            : `Cambio de medio de pago EFECTIVO -> TRANSFERENCIA informado en puerta por ${actor} ($${montoInformado.toLocaleString('es-AR')}, pendiente acreditación Galicia)`;
+
+        await client.query(
+            `INSERT INTO public.nodos_pedidos_eventos_tracking (
+                pedido_id, nodo_id, hito_numero, estado_operativo, origen_evento, actor, detalle
+             ) VALUES ($1::int, $2::int, $3::int, $4, 'PUERTA_CAMBIO_TRANSFERENCIA', $5, $6)`,
+            [pid, nid, hitoEvento, estadoEvento, actor, detalleEvento]
+        );
+
+        await client.query('COMMIT');
+    } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        if (rutaFisicaEscrita && fs.existsSync(rutaFisicaEscrita)) {
+            try { fs.unlinkSync(rutaFisicaEscrita); } catch (_) {}
+        }
+        throw err;
+    } finally {
+        client.release();
+    }
+
+    return {
+        ok: true,
+        pedido: pedidoActualizado,
+        aviso_id: avisoId,
+        comprobante_filename: compFilename,
+        medio_pago: 'TRANSFERENCIA',
+        estado_pago: pedidoActualizado?.estado_pago || 'PAGO_INFORMADO',
+        marcado_entregado: marcadoEntregado
+    };
+}
+
+/**
  * Lee un archivo de comprobante opcional validando autorización estricta:
  * - Si viene desde host público (`esAccesoPublico === true`), exige `ct` (`comprobante_token`),
  *   `tracking_token` del pedido o `gestor_token` válido del nodo propietario.
@@ -1104,7 +1333,7 @@ async function obtenerTableroConciliadorGaliciaNodos(filtros = {}) {
              FROM public.nodos_pedidos_vecinos npv
              JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
              LEFT JOIN public.nodos_vecinos nv ON nv.id = npv.vecino_id
-             WHERE COALESCE(npv.estado_operativo, '') <> 'ANULADO'
+             WHERE COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
                AND COALESCE(npv.impactado_cta_cte_pago, false) = false
                AND UPPER(COALESCE(npv.medio_pago, 'TRANSFERENCIA')) <> 'EFECTIVO'
                AND UPPER(COALESCE(npv.estado_pago, '')) NOT IN ('CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR')
@@ -1116,7 +1345,7 @@ async function obtenerTableroConciliadorGaliciaNodos(filtros = {}) {
             `SELECT av.*
              FROM public.nodos_pedidos_avisos_pago av
              JOIN public.nodos_pedidos_vecinos npv ON npv.id = av.pedido_id
-             WHERE COALESCE(npv.estado_operativo, '') <> 'ANULADO'
+             WHERE COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
                AND COALESCE(npv.impactado_cta_cte_pago, false) = false
                AND ($1::int = 0 OR av.nodo_id = $1::int)
              ORDER BY av.id ASC`,
@@ -1539,6 +1768,20 @@ async function _asegurarVentanaCanastoVigenteAlConciliarVecinal(client, pedRow, 
         : !['REDES', 'ECOMMERCE_FULFILLMENT'].includes(perfil);
     if (!usaCanasto) return null;
 
+    // Si el pedido ya viajó o se armó dentro de su Canasto (ej. salió como EFECTIVO y cambió a TRANSFERENCIA en puerta),
+    // jamás desvincularlo ni moverlo al canasto de la semana siguiente al acreditarse en Banco Galicia.
+    const estOpActual = String(pedRow.estado_operativo || '').toUpperCase();
+    const hitoActualPed = Number(pedRow.hito_tracking_actual || 1);
+    if (
+        pedRow.lote_canasto_id &&
+        (
+            ['ARMADO_EN_CANASTO', 'EN_PODER_GESTOR', 'EN_CAMINO_VECINO', 'ENTREGADO_VECINO'].includes(estOpActual) ||
+            hitoActualPed >= 3
+        )
+    ) {
+        return { reasignado: false, fecha_entrega_label: pedRow.fecha_entrega_label };
+    }
+
     // Consultar si existe lote para su fecha_entrega_label actual
     const loteOrigRes = await client.query(
         `SELECT * FROM public.nodos_lotes_estacion
@@ -1675,8 +1918,9 @@ async function conciliarCreditosBancariosNodos(payload = {}, helpers = {}) {
                 throw new Error(`Pedido #${pid} no encontrado.`);
             }
             const ped = pedRes.rows[0];
-            if (String(ped.estado_operativo || '').toUpperCase() === 'ANULADO') {
-                throw new Error(`El pedido #${ped.codigo_pedido} está ANULADO y no admite imputación.`);
+            const estPedConc = String(ped.estado_operativo || '').toUpperCase();
+            if (estPedConc === 'ANULADO' || estPedConc === 'DEVUELTO_SIN_ENTREGAR') {
+                throw new Error(`El pedido #${ped.codigo_pedido} está ${estPedConc === 'ANULADO' ? 'ANULADO' : 'DEVUELTO'} y no admite imputación.`);
             }
             if (esPedidoPagoConfirmadoNodos(ped)) {
                 continue;
@@ -2065,6 +2309,7 @@ module.exports = {
     enriquecerPedidoConResumenPago,
     obtenerEstadoPagoPublicoPedido,
     registrarAvisoPagoComprador,
+    registrarTransferenciaEnPuertaPorGestor,
     obtenerArchivoComprobanteAvisoPago,
     marcarPagoNoRecibidoYSolicitarComprobante,
     obtenerTableroConciliadorGaliciaNodos,
