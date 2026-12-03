@@ -15,7 +15,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>Gestiones Lamda</title>
   <link rel="icon" type="image/png" href="favicon.ico?v=2" />
-  <link rel="stylesheet" href="css/style.css?v=5.1_proveedores_pdf" />
+  <link rel="stylesheet" href="css/style.css?v=20261203_ingresos6h" />
 
 </head>
 <body>
@@ -243,8 +243,12 @@
             <div id="pizarra-time" class="pizarra-time">--:--:--</div>
             <div id="pizarra-date" class="pizarra-date">Cargando fecha...</div>
           </div>
-          <!-- Derecha: Botón austero de revisión rápida de pedidos B2B + Limpieza Pizarra + Crédito IA -->
+          <!-- Derecha: Botón austero de revisión rápida de pedidos B2B + Pill Ingresos 24h + Limpieza Pizarra + Crédito IA -->
           <div class="pizarra-top-actions" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto;">
+            <button id="btn-ingresos-24h-pizarra" type="button" onclick="if (window.abrirModalIngresos24hPizarra) window.abrirModalIngresos24hPizarra()" title="Ver ingresos de mercadería registrados en las últimas 24 horas" style="display: none;" class="btn-ingresos-24h-pill">
+              <span>📥</span>
+              <span id="lbl-ingresos-24h-pizarra">Ingresos 24h</span>
+            </button>
             <button id="btn-sync-pedidos-rapido" type="button" onclick="if (window.actualizarPedidosPortalRapido) window.actualizarPedidosPortalRapido()" title="Revisar si ingresó algún pedido nuevo, pedido en Standby o actualización de orden desde el Portal B2B" style="background: #f8fafc; color: #475569; border: 1px solid #cbd5e1; border-radius: 7px; padding: 4px 9px; font-size: 0.75rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; line-height: 1.2; transition: all 0.15s ease;">
               <span id="icon-sync-pedidos-rapido" style="display: inline-block; font-size: 0.78rem;">🔄</span>
               <span id="lbl-sync-pedidos-rapido">Actualizar</span>
@@ -561,7 +565,7 @@
     </footer>
   </div>
 
-  <script src="js/main.js?v=20261201_hibrido_v6"></script>
+  <script src="js/main.js?v=20261203_ingresos6h"></script>
 
 <!-- CDN SweetAlert2 -->
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>

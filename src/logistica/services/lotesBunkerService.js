@@ -116,14 +116,17 @@ class LotesBunkerService {
                 const articuloDescripcion = data.articulo_descripcion || data.producto_descripcion || data.descripcion || null;
                 const productoCodigo = data.producto_codigo || null;
                 const numeroRemito = data.numero_remito || data.remito || null;
+                const envioTipo = data.envio_tipo || null;
+                const costoLogisticoEstado = data.costo_logistico_estado || null;
 
                 // Insertar Cabecera (El vínculo matemático enriquecido)
                 const sqlVinculo = `
                     INSERT INTO public.bunker_lotes_vinculos (
                         lote_id_supabase, costo_bruto_ingresado, costo_kilo_calculado, 
                         cantidad_total_lote, impuesto_iva, impuesto_iibb, usuario_vinculador,
-                        lote_codigo_corto, proveedor_nombre, articulo_descripcion, producto_codigo, numero_remito
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                        lote_codigo_corto, proveedor_nombre, articulo_descripcion, producto_codigo, numero_remito,
+                        envio_tipo, costo_logistico_estado
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
                     RETURNING id
                 `;
                 const valuesVinculo = [
@@ -138,7 +141,9 @@ class LotesBunkerService {
                     proveedorNombre,
                     articuloDescripcion,
                     productoCodigo,
-                    numeroRemito
+                    numeroRemito,
+                    envioTipo,
+                    costoLogisticoEstado
                 ];
                 const resVinculo = await client.query(sqlVinculo, valuesVinculo);
                 vinculoId = resVinculo.rows[0].id;
@@ -147,10 +152,12 @@ class LotesBunkerService {
             // 2. Insertar Destinos (Split)
             if (data.destinos && Array.isArray(data.destinos)) {
                 for (const destino of data.destinos) {
+                    const fotoPrev = await this.obtenerCostoReferenciaPrevioKg(client, destino.tipo_destino, destino.id);
                     const sqlDestino = `
                         INSERT INTO public.bunker_lotes_destinos (
-                            vinculo_id, tipo_destino, destino_id, cantidad_asignada, kilos_asignados, costo_kilo_al_momento
-                        ) VALUES ($1, $2, $3, $4, $5, $6)
+                            vinculo_id, tipo_destino, destino_id, cantidad_asignada, kilos_asignados, costo_kilo_al_momento,
+                            costo_referencia_previo_kg, origen_costo_previo
+                        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                     `;
                     await client.query(sqlDestino, [
                         vinculoId,
@@ -158,7 +165,9 @@ class LotesBunkerService {
                         destino.id,
                         destino.cantidad_asignada,
                         destino.kilos_asignados,
-                        data.costo_kilo_calculado // Costo congelado al momento del vínculo para el motor de alertas
+                        data.costo_kilo_calculado, // Costo congelado al momento del vínculo para el motor de alertas
+                        fotoPrev.costo_previo_kg,
+                        fotoPrev.origen
                     ]);
 
                     // Si deriva al almacén de ingredientes, inyectamos el movimiento de CAJAS CERRADAS en fábrica (kilos = 0)
@@ -307,14 +316,17 @@ class LotesBunkerService {
                     const articuloDescripcion = loteData.articulo_descripcion || loteData.producto_descripcion || loteData.descripcion || null;
                     const productoCodigo = loteData.producto_codigo || null;
                     const numeroRemito = loteData.numero_remito || loteData.remito || null;
+                    const envioTipo = loteData.envio_tipo || null;
+                    const costoLogisticoEstado = loteData.costo_logistico_estado || null;
 
                     // Insertar Cabecera enriquecida
                     const sqlVinculo = `
                         INSERT INTO public.bunker_lotes_vinculos (
                             lote_id_supabase, costo_bruto_ingresado, costo_kilo_calculado, 
                             cantidad_total_lote, impuesto_iva, impuesto_iibb, usuario_vinculador,
-                            lote_codigo_corto, proveedor_nombre, articulo_descripcion, producto_codigo, numero_remito
-                        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                            lote_codigo_corto, proveedor_nombre, articulo_descripcion, producto_codigo, numero_remito,
+                            envio_tipo, costo_logistico_estado
+                        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
                         RETURNING id
                     `;
                     const valuesVinculo = [
@@ -329,7 +341,9 @@ class LotesBunkerService {
                         proveedorNombre,
                         articuloDescripcion,
                         productoCodigo,
-                        numeroRemito
+                        numeroRemito,
+                        envioTipo,
+                        costoLogisticoEstado
                     ];
                     const resVinculo = await client.query(sqlVinculo, valuesVinculo);
                     vinculoId = resVinculo.rows[0].id;
@@ -339,10 +353,12 @@ class LotesBunkerService {
                 // 2. Insertar Destinos (Split)
                 if (loteData.destinos && Array.isArray(loteData.destinos)) {
                     for (const destino of loteData.destinos) {
+                        const fotoPrev = await this.obtenerCostoReferenciaPrevioKg(client, destino.tipo_destino, destino.id);
                         const sqlDestino = `
                             INSERT INTO public.bunker_lotes_destinos (
-                                vinculo_id, tipo_destino, destino_id, cantidad_asignada, kilos_asignados, costo_kilo_al_momento
-                            ) VALUES ($1, $2, $3, $4, $5, $6)
+                                vinculo_id, tipo_destino, destino_id, cantidad_asignada, kilos_asignados, costo_kilo_al_momento,
+                                costo_referencia_previo_kg, origen_costo_previo
+                            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                         `;
                         await client.query(sqlDestino, [
                             vinculoId,
@@ -350,7 +366,9 @@ class LotesBunkerService {
                             destino.id,
                             destino.cantidad_asignada,
                             destino.kilos_asignados,
-                            loteData.costo_kilo_calculado
+                            loteData.costo_kilo_calculado,
+                            fotoPrev.costo_previo_kg,
+                            fotoPrev.origen
                         ]);
 
                         // Si deriva al almacén de ingredientes, inyectamos el movimiento de CAJAS CERRADAS
@@ -822,6 +840,73 @@ class LotesBunkerService {
             }
         } catch (error) {
             console.warn('⚠️ [AUTO-APRENDIZAJE LOTES] Error no bloqueante al auto-vincular ingrediente:', error.message);
+        }
+    }
+
+    /**
+     * Captura de forma inmutable el costo unitario de referencia vigente ANTES de asentar el nuevo lote.
+     */
+    static async obtenerCostoReferenciaPrevioKg(client, tipoDestino, destinoId) {
+        try {
+            const tipo = String(tipoDestino || '').trim().toUpperCase();
+            const destStr = String(destinoId || '').trim();
+            if (!tipo || !destStr) {
+                return { costo_previo_kg: null, origen: 'SIN_REFERENCIA' };
+            }
+
+            if (tipo === 'INGREDIENTE_PRODUCCION') {
+                const ingId = parseInt(destStr, 10);
+                if (!isNaN(ingId)) {
+                    const r = await client.query(
+                        'SELECT costo_patron FROM public.ingredientes WHERE id = $1 LIMIT 1',
+                        [ingId]
+                    );
+                    const cp = r.rows.length > 0 ? parseFloat(r.rows[0].costo_patron || 0) : 0;
+                    if (cp > 0) {
+                        return { costo_previo_kg: Number(cp.toFixed(4)), origen: 'INGREDIENTE_COSTO_PATRON' };
+                    }
+                }
+            } else if (tipo === 'ARTICULO_BUNKER') {
+                const r = await client.query(
+                    `SELECT costo_base, kilos_unidad
+                     FROM public.bunker_articulos
+                     WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1))
+                     LIMIT 1`,
+                    [destStr]
+                );
+                if (r.rows.length > 0) {
+                    const cb = parseFloat(r.rows[0].costo_base || 0);
+                    const ku = parseFloat(r.rows[0].kilos_unidad || 0);
+                    if (cb > 0 && ku > 0) {
+                        return { costo_previo_kg: Number((cb / ku).toFixed(4)), origen: 'BUNKER_COSTO_BASE_KG' };
+                    }
+                }
+            }
+
+            // Fallback: último lote vinculado previo para ese destino con costo positivo
+            const prevLot = await client.query(
+                `SELECT d.costo_kilo_al_momento
+                 FROM public.bunker_lotes_destinos d
+                 JOIN public.bunker_lotes_vinculos v ON v.id = d.vinculo_id
+                 WHERE d.tipo_destino = $1
+                   AND UPPER(BTRIM(d.destino_id)) = UPPER(BTRIM($2))
+                   AND COALESCE(d.costo_kilo_al_momento, 0) > 0
+                   AND v.id::text <> COALESCE(v.lote_id_supabase::text, '')
+                 ORDER BY v.fecha_vinculacion DESC
+                 LIMIT 1`,
+                [tipo, destStr]
+            );
+            if (prevLot.rows.length > 0) {
+                const prevCost = parseFloat(prevLot.rows[0].costo_kilo_al_momento || 0);
+                if (prevCost > 0) {
+                    return { costo_previo_kg: Number(prevCost.toFixed(4)), origen: 'LOTE_ANTERIOR' };
+                }
+            }
+
+            return { costo_previo_kg: null, origen: 'SIN_REFERENCIA' };
+        } catch (err) {
+            console.warn('⚠️ [LOTES-BUNKER] No se pudo capturar costo previo:', err.message);
+            return { costo_previo_kg: null, origen: 'SIN_REFERENCIA' };
         }
     }
 

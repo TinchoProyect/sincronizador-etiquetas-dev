@@ -578,6 +578,256 @@ window.construirHtmlPlanTrabajoDeposito = function(plan) {
   `;
 };
 
+window.resolverUrlModuloLamda = function(puerto, rutaRelativa) {
+  const ruta = String(rutaRelativa || '/').startsWith('/') ? String(rutaRelativa) : `/${rutaRelativa}`;
+  const loc = window.location || {};
+  const proto = loc.protocol || 'http:';
+  const host = loc.hostname || '';
+  const portActual = String(loc.port || '');
+  const bajoGateway = Boolean(loc.pathname && loc.pathname.startsWith('/gw/300'));
+  const esPuertoLocalDirecto = ['3000', '3002', '3003', '3004', '3005'].includes(portActual);
+  const esOrigenUnicoCloud = bajoGateway || (!esPuertoLocalDirecto && host && host !== 'localhost' && host !== '127.0.0.1');
+  if (esOrigenUnicoCloud) {
+    const origin = loc.origin || `${proto}//${host}`;
+    return Number(puerto) === 3005 ? `${origin}${ruta}` : `${origin}/gw/${puerto}${ruta}`;
+  }
+  const raw = `${proto}//${host}:${puerto}${ruta}`;
+  return typeof window.LAMDA_RESOLVE_URL === 'function' ? window.LAMDA_RESOLVE_URL(raw) : raw;
+};
+
+window.toggleAcordeonIngresosMercaderia = function() {
+  const actual = typeof window.pizarraIngresosMercaderiaExpandido === 'boolean'
+    ? window.pizarraIngresosMercaderiaExpandido
+    : (localStorage.getItem('pizarra_ingresos_mercaderia_open') === 'true');
+  const nuevo = !actual;
+  window.pizarraIngresosMercaderiaExpandido = nuevo;
+  try { localStorage.setItem('pizarra_ingresos_mercaderia_open', String(nuevo)); } catch (_) {}
+  const body = document.getElementById('pizarra-ingresos-acordeon-contenido');
+  const chev = document.getElementById('ingresos-acordeon-chevron');
+  if (body) body.classList.toggle('abierto', nuevo);
+  if (chev) chev.classList.toggle('rotado', nuevo);
+};
+
+window.actualizarPillIngresos24hPizarra = function(total6h, total24h) {
+  const btn = document.getElementById('btn-ingresos-24h-pizarra');
+  const lbl = document.getElementById('lbl-ingresos-24h-pizarra');
+  if (!btn) return;
+  const n6 = Number(total6h || 0);
+  const n24 = Number(total24h || 0);
+  if (n6 === 0 && n24 > 0) {
+    if (lbl) lbl.textContent = `Ingresos 24h (${n24})`;
+    btn.style.display = 'inline-flex';
+  } else {
+    btn.style.display = 'none';
+  }
+};
+
+window.construirHtmlGruposIngresosMercaderia = function(grupos = []) {
+  const escHtml = (v) => String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+  const fmtARS = (n, dec = 2) => {
+    const val = Number(n);
+    if (!Number.isFinite(val)) return '—';
+    return '$' + val.toLocaleString('es-AR', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  };
+
+  const fmtCant = (n) => {
+    const val = Number(n || 0);
+    if (!Number.isFinite(val) || val <= 0) return '0';
+    return val % 1 === 0 ? String(val) : val.toLocaleString('es-AR', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+  };
+
+  const fmtHoraYRelativo = (iso) => {
+    if (!iso) return 'Reciente';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return 'Reciente';
+    const hhmm = d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false });
+    const diffMin = Math.max(0, Math.round((Date.now() - d.getTime()) / 60000));
+    const rel = diffMin < 60
+      ? `hace ${diffMin} min`
+      : `hace ${Math.floor(diffMin / 60)}h ${diffMin % 60}m`;
+    return `${hhmm} hs (${rel})`;
+  };
+
+  return (grupos || []).map((g) => {
+    const tandaHtml = (g.items || []).map((it) => {
+      const unidad = it.unidad_medida || 'kg';
+      const uTxt = unidad === 'u' ? 'u' : (unidad === 'L' ? 'L' : 'kg');
+      const cantPartes = [];
+      if (Number(it.bultos) > 0) cantPartes.push(`${fmtCant(it.bultos)} bultos`);
+      if (Number(it.kilos) > 0) cantPartes.push(`${fmtCant(it.kilos)} ${uTxt}`);
+      const cantTxt = cantPartes.join(' · ') || '—';
+
+      let precioCompHtml = '';
+      if (it.estado_variacion === 'SIN_VALORIZAR') {
+        precioCompHtml = `<span class="pizarra-ingreso-precio-comp" style="color:#92400e;">Sin precio cargado</span>`;
+      } else if (it.estado_variacion === 'SIN_REFERENCIA') {
+        precioCompHtml = `<span class="pizarra-ingreso-precio-comp">Entrante: <strong>${fmtARS(it.costo_entrante_kg)}/${uTxt}</strong></span>`;
+      } else {
+        precioCompHtml = `<span class="pizarra-ingreso-precio-comp">${fmtARS(it.costo_previo_kg)} → <strong>${fmtARS(it.costo_entrante_kg)}</strong>/${uTxt}</span>`;
+      }
+
+      let pillClass = 'var-igual';
+      let pillTxt = '🟰 Sin cambios';
+      if (it.estado_variacion === 'SUBIO') {
+        pillClass = 'var-subio';
+        pillTxt = `🔺 +${fmtARS(Math.abs(it.delta_pesos), 0)} (+${Math.abs(Number(it.delta_pct || 0)).toFixed(1)}%)`;
+      } else if (it.estado_variacion === 'BAJO') {
+        pillClass = 'var-bajo';
+        pillTxt = `🔻 -${fmtARS(Math.abs(it.delta_pesos), 0)} (-${Math.abs(Number(it.delta_pct || 0)).toFixed(1)}%)`;
+      } else if (it.estado_variacion === 'SIN_VALORIZAR') {
+        pillClass = 'var-sin-valor';
+        pillTxt = '⏳ Sin valorizar';
+      } else if (it.estado_variacion === 'SIN_REFERENCIA') {
+        pillClass = 'var-sin-ref';
+        pillTxt = '🆕 Primer costo';
+      }
+
+      const tags = [];
+      if (it.estado_vinculacion === 'PENDIENTE_VINCULAR') {
+        tags.push(`<span class="pizarra-ingreso-tag tag-pendiente" title="Lote recibido físicamente en Supabase pendiente de vincular al Búnker">⏳ Sin vincular</span>`);
+      }
+      if (it.falta_flete) {
+        tags.push(`<span class="pizarra-ingreso-tag tag-flete" title="Envío por tercero con flete pendiente de asignar">🚚 Falta flete</span>`);
+      }
+      if (it.iva_difiere) {
+        tags.push(`<span class="pizarra-ingreso-tag tag-iva" title="IVA del lote (${it.iva_lote}%) difiere del IVA del artículo (${it.iva_destino}%)">IVA ${it.iva_lote}% ≠ ${it.iva_destino}%</span>`);
+      }
+
+      const acciones = [];
+      if (it.estado_vinculacion === 'PENDIENTE_VINCULAR' && it.lote_id_supabase) {
+        const urlVinc = window.resolverUrlModuloLamda(3002, `/pages/recepcion-lotes.html?lote=${encodeURIComponent(it.lote_id_supabase)}`);
+        acciones.push(`<a href="${escHtml(urlVinc)}" target="_blank" rel="noopener" class="pizarra-ingreso-btn btn-vincular" title="Vincular lote al depósito Búnker/Ingredientes">🔗 Vincular</a>`);
+      }
+      if (it.estado_variacion === 'SUBIO' || it.estado_variacion === 'BAJO') {
+        if (it.sku_bunker) {
+          const urlBunker = window.resolverUrlModuloLamda(3005, `/pages/listado-bunker.html?sku=${encodeURIComponent(it.sku_bunker)}&abrir=precios`);
+          acciones.push(`<a href="${escHtml(urlBunker)}" target="_blank" rel="noopener" class="pizarra-ingreso-btn btn-bunker" title="Revisar artículo y listas B2B en Búnker (solo consulta)">💰 Búnker</a>`);
+        } else if (it.ingrediente_id) {
+          const urlIng = window.resolverUrlModuloLamda(3002, `/pages/ingredientes.html?ingrediente_id=${encodeURIComponent(it.ingrediente_id)}`);
+          acciones.push(`<a href="${escHtml(urlIng)}" target="_blank" rel="noopener" class="pizarra-ingreso-btn btn-bunker" title="Revisar ingrediente en fábrica">💰 Búnker</a>`);
+        }
+        const urlRadar = window.resolverUrlModuloLamda(
+          3002,
+          `/pages/pizarra-simulacion.html?radar=1${it.sku_bunker ? `&sku=${encodeURIComponent(it.sku_bunker)}` : ''}`
+        );
+        acciones.push(`<a href="${escHtml(urlRadar)}" target="_blank" rel="noopener" class="pizarra-ingreso-btn btn-radar" title="Abrir Radar de Costos en Pizarra Inteligente">🎛️ Radar</a>`);
+      }
+
+      return `
+        <div class="pizarra-ingreso-fila">
+          <div class="pizarra-ingreso-info">
+            <div class="pizarra-ingreso-nombre">${escHtml(it.nombre_oficial)}</div>
+            <div class="pizarra-ingreso-meta">
+              <span>${escHtml(cantTxt)}</span>
+              ${it.lote_codigo_corto ? `<span style="font-family:monospace;color:#64748b;">#${escHtml(it.lote_codigo_corto)}</span>` : ''}
+              ${tags.join('')}
+            </div>
+          </div>
+          <div class="pizarra-ingreso-precios">
+            ${precioCompHtml}
+            <span class="pizarra-ingreso-var-pill ${pillClass}">${pillTxt}</span>
+            ${acciones.length > 0 ? `<div class="pizarra-ingreso-acciones">${acciones.join('')}</div>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <div class="pizarra-ingreso-tanda">
+        <div class="pizarra-ingreso-tanda-header">
+          <span><strong>🚚 ${escHtml(g.proveedor_nombre)}</strong> · Remito <code>${escHtml(g.numero_remito)}</code></span>
+          <span style="color:#64748b;">🕒 ${escHtml(fmtHoraYRelativo(g.fecha_mas_reciente))} · ${(g.items || []).length} ${(g.items || []).length === 1 ? 'ítem' : 'ítems'}</span>
+        </div>
+        ${tandaHtml}
+      </div>
+    `;
+  }).join('');
+};
+
+window.construirHtmlIngresosMercaderiaPizarra = function(data, count24h = 0) {
+  if (!data || !data.resumen || Number(data.resumen.total_lotes || 0) === 0) return '';
+  const r = data.resumen;
+
+  let isExpanded = false;
+  if (typeof window.pizarraIngresosMercaderiaExpandido === 'boolean') {
+    isExpanded = window.pizarraIngresosMercaderiaExpandido;
+  } else {
+    let savedPref = null;
+    try { savedPref = localStorage.getItem('pizarra_ingresos_mercaderia_open'); } catch (_) {}
+    if (savedPref === 'true' || savedPref === 'false') {
+      isExpanded = (savedPref === 'true');
+    } else {
+      isExpanded = Boolean(r.tiene_alertas);
+    }
+  }
+  window.pizarraIngresosMercaderiaExpandido = isExpanded;
+
+  const headerClass = r.tiene_alertas ? 'header-con-alertas' : 'header-sin-cambios';
+  const badges = [];
+  badges.push(`<span class="pizarra-globito globito-neutro">${r.total_lotes} ${r.total_lotes === 1 ? 'lote' : 'lotes'}</span>`);
+  if (r.subas > 0) badges.push(`<span class="pizarra-globito globito-rojo">🔺 ${r.subas} ${r.subas === 1 ? 'suba' : 'subas'}</span>`);
+  if (r.bajas > 0) badges.push(`<span class="pizarra-globito globito-verde">🔻 ${r.bajas} ${r.bajas === 1 ? 'baja' : 'bajas'}</span>`);
+  if (r.pendientes_vincular > 0) badges.push(`<span class="pizarra-globito globito-naranja">⏳ ${r.pendientes_vincular} sin vincular</span>`);
+  if (r.sin_valorizar > 0) badges.push(`<span class="pizarra-globito globito-naranja">⏳ ${r.sin_valorizar} s/precio</span>`);
+  if (!r.tiene_alertas && r.iguales > 0) {
+    badges.push(`<span class="pizarra-globito globito-verde">✓ Sin cambios de costo</span>`);
+  }
+  if (Number(count24h) > Number(r.total_lotes)) {
+    badges.push(`<button type="button" class="pizarra-btn-historial-24h" onclick="event.stopPropagation(); window.abrirModalIngresos24hPizarra();" title="Ver todos los ingresos de las últimas 24 horas">🕒 Ver 24h (${count24h})</button>`);
+  }
+
+  return `
+    <div class="pizarra-seccion-ingresos-bloque" id="seccion-ingresos-mercaderia-6h">
+      <div class="pizarra-seccion-ingresos-header ${headerClass}" onclick="window.toggleAcordeonIngresosMercaderia()" title="Click para ${isExpanded ? 'contraer' : 'desplegar'} ingresos de mercadería recientes">
+        <div class="pizarra-seccion-entregas-titulo-wrap">
+          <span class="pizarra-acordeon-chevron ${isExpanded ? 'rotado' : ''}" id="ingresos-acordeon-chevron">▶</span>
+          <span class="pizarra-alert-title-inline" style="color: #0f172a;">
+            📥 Ingresos de Mercadería (últ. 6 hs)
+          </span>
+        </div>
+        <div class="pizarra-ingresos-badges">
+          ${badges.join('')}
+        </div>
+      </div>
+      <div id="pizarra-ingresos-acordeon-contenido" class="pizarra-ingresos-acordeon-contenido ${isExpanded ? 'abierto' : ''}">
+        ${window.construirHtmlGruposIngresosMercaderia(data.grupos || [])}
+      </div>
+    </div>
+  `;
+};
+
+window.abrirModalIngresos24hPizarra = async function() {
+  if (typeof Swal === 'undefined') return;
+  Swal.fire({
+    title: '📥 Ingresos de Mercadería (últimas 24 hs)',
+    html: '<div style="padding:20px;color:#475569;">Consultando recepciones y variaciones de costo...</div>',
+    width: '880px',
+    showConfirmButton: true,
+    confirmButtonText: 'Cerrar',
+    didOpen: () => Swal.showLoading()
+  });
+  try {
+    const res = await fetch('/api/pizarra/ingresos_mercaderia?horas=24');
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.error || 'No se pudo consultar historial');
+    const grupos = Array.isArray(data.grupos) ? data.grupos : [];
+    const htmlBody = grupos.length > 0
+      ? `<div style="text-align:left;max-height:65vh;overflow-y:auto;padding-right:4px;">${window.construirHtmlGruposIngresosMercaderia(grupos)}</div>`
+      : `<div style="padding:20px;color:#64748b;">No se registraron ingresos de mercadería en las últimas 24 horas.</div>`;
+    Swal.update({ html: htmlBody });
+    Swal.hideLoading();
+  } catch (err) {
+    Swal.update({ html: `<div style="padding:16px;color:#b91c1c;">Error: ${err.message}</div>` });
+    Swal.hideLoading();
+  }
+};
+
 /**
  * Consulta las alertas activas en segundo plano e inyecta la información en #pizarra-extra-widgets
  */
@@ -632,6 +882,8 @@ async function actualizarAlertasPizarra() {
       try { alertasWaEntrantes = await window.consultarAlertasWhatsappCrm(); } catch (errWa) { console.warn('Error alertas WA:', errWa); }
     }
     let retirosMamusRecientes = [];
+    let ingresosMercaderia6h = null;
+    let ingresosMercaderia24hCount = 0;
     let planTrabajoDeposito = window.planTrabajoDepositoCache || null;
 
     // 2.b Consultar seguimientos comerciales WhatsApp (CRM)
@@ -670,6 +922,12 @@ async function actualizarAlertasPizarra() {
           demandaSatisfecha = dataPiz.demanda_satisfecha || [];
           presupuestosEntregadosSinFacturar = dataPiz.presupuestos_entregados_sin_facturar || [];
           presupuestosFacturados12h = dataPiz.presupuestos_facturados_12h || [];
+          if (dataPiz.ingresos_mercaderia_6h !== undefined) {
+            ingresosMercaderia6h = dataPiz.ingresos_mercaderia_6h;
+          }
+          if (dataPiz.ingresos_mercaderia_24h_count !== undefined) {
+            ingresosMercaderia24hCount = Number(dataPiz.ingresos_mercaderia_24h_count || 0);
+          }
           if (dataPiz.plan_trabajo_deposito && dataPiz.plan_trabajo_deposito.estaciones_semana_7d?.[0]?.pasos_horizonte) {
             if (!window.planTrabajoDepositoCache || dataPiz.plan_trabajo_deposito.informes_hoy) {
               planTrabajoDeposito = dataPiz.plan_trabajo_deposito;
@@ -1177,9 +1435,14 @@ async function actualizarAlertasPizarra() {
     const totalWaEntrantesCount = (alertasWaEntrantes && Array.isArray(alertasWaEntrantes.alertas)) ? alertasWaEntrantes.alertas.length : 0;
 
     const totalStandbyCount = pedidosStandby.length;
+    const totalIngresos6hCount = Number(ingresosMercaderia6h?.resumen?.total_lotes || 0);
+
+    if (typeof window.actualizarPillIngresos24hPizarra === 'function') {
+      window.actualizarPillIngresos24hPizarra(totalIngresos6hCount, ingresosMercaderia24hCount);
+    }
 
     // Condición de Pantalla Limpia de Alertas
-    if (totalProdCount === 0 && totalStandbyCount === 0 && totalEsperaCount === 0 && totalMantenimientoCount === 0 && totalDemandaCount === 0 && totalCrmCount === 0 && totalWaEntrantesCount === 0 && totalEntregasSinFacturarCount === 0 && totalMamusCount === 0 && !planTrabajoDeposito) {
+    if (totalProdCount === 0 && totalStandbyCount === 0 && totalEsperaCount === 0 && totalMantenimientoCount === 0 && totalDemandaCount === 0 && totalCrmCount === 0 && totalWaEntrantesCount === 0 && totalEntregasSinFacturarCount === 0 && totalMamusCount === 0 && totalIngresos6hCount === 0 && !planTrabajoDeposito) {
       container.innerHTML = '';
       actualizarBotonLimpiarPizarra();
       return;
@@ -1555,6 +1818,11 @@ async function actualizarAlertasPizarra() {
           html += `<div class="pizarra-alert-item completed">✅ ${t.text}</div>`;
         });
       }
+    }
+
+    // Renderizar bloque de Ingresos de Mercadería (últimas 6 hs) debajo de Producción y arriba de Tareas de Depósito
+    if (totalIngresos6hCount > 0 && typeof window.construirHtmlIngresosMercaderiaPizarra === 'function') {
+      html += window.construirHtmlIngresosMercaderiaPizarra(ingresosMercaderia6h, ingresosMercaderia24hCount);
     }
 
     // Renderizar el Plan de Trabajo Finito de Depósito (Metas por Horizonte Hoy -> 7d -> 15d -> 30d + Mirada Consciente)

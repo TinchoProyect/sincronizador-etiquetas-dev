@@ -483,6 +483,8 @@ const BunkerModal = {
             articulo_descripcion: this.loteActual?.pedidos_b2b_items?.producto_descripcion || '',
             producto_codigo: this.loteActual?.pedidos_b2b_items?.producto_codigo || '',
             numero_remito: this.loteActual?.recepciones_fisicas_cabecera?.numero_remito || '',
+            envio_tipo: this.loteActual?.recepciones_fisicas_cabecera?.envio_tipo || null,
+            costo_logistico_estado: this.loteActual?.recepciones_fisicas_cabecera?.costo_logistico_estado || null,
             destinos: this.destinos
         };
 

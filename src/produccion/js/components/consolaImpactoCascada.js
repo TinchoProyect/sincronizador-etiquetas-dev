@@ -1866,5 +1866,20 @@
 
     document.addEventListener('DOMContentLoaded', () => {
         cargarRadarEnSegundoPlano();
+        try {
+            const params = new URLSearchParams(window.location.search || '');
+            const abrirRadar = (params.get('radar') || '').trim().toLowerCase();
+            if (abrirRadar === '1' || abrirRadar === 'true') {
+                const skuParam = (params.get('sku') || '').trim();
+                setTimeout(() => {
+                    if (typeof window.abrirConsolaImpactoCascada === 'function') {
+                        window.abrirConsolaImpactoCascada({
+                            skusEnfocados: skuParam ? [skuParam] : undefined,
+                            etiquetaFiltro: skuParam ? `Ingreso reciente: ${skuParam}` : ''
+                        });
+                    }
+                }, 150);
+            }
+        } catch (_) {}
     });
 })();

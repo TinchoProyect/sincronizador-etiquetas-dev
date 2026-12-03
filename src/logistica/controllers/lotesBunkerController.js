@@ -232,37 +232,71 @@ exports.sincronizarCostoLote = async (req, res) => {
             // B. Actualizar cabecera local
             await client.query(
                 `UPDATE public.bunker_lotes_vinculos 
-                 SET costo_kilo_calculado = $1, costo_bruto_ingresado = $2
+                 SET costo_kilo_calculado = $1,
+                     costo_bruto_ingresado = $2,
+                     costo_logistico_estado = COALESCE($4, costo_logistico_estado)
                  WHERE id = $3`,
-                [nuevoCostoKilo, nuevoCostoBruto, vinculoId]
+                [nuevoCostoKilo, nuevoCostoBruto, vinculoId, landed.costo_logistico_estado || null]
             );
 
-            // C. Actualizar destinos locales
-            await client.query(
-                `UPDATE public.bunker_lotes_destinos 
-                 SET costo_kilo_al_momento = $1
-                 WHERE vinculo_id = $2`,
-                [nuevoCostoKilo, vinculoId]
-            );
-
-            // D. Si hay destinos tipo ingrediente, actualizar su costo_patron en ingredientes
+            // C. Preservar foto previa antes de actualizar costo_kilo_al_momento y costo_patron
             const destRes = await client.query(
-                `SELECT destino_id FROM public.bunker_lotes_destinos 
-                 WHERE vinculo_id = $1 AND tipo_destino = 'INGREDIENTE_PRODUCCION'`,
+                `SELECT tipo_destino, destino_id FROM public.bunker_lotes_destinos 
+                 WHERE vinculo_id = $1`,
                 [vinculoId]
             );
-            
+
             const ingredientesActualizados = [];
             for (const row of destRes.rows) {
-                const ingredienteId = parseInt(row.destino_id, 10);
-                if (!isNaN(ingredienteId)) {
-                    await client.query(
-                        `UPDATE public.ingredientes 
-                         SET costo_patron = $1 
-                         WHERE id = $2`,
-                        [nuevoCostoKilo, ingredienteId]
+                if (row.tipo_destino === 'INGREDIENTE_PRODUCCION') {
+                    const ingredienteId = parseInt(row.destino_id, 10);
+                    if (!isNaN(ingredienteId)) {
+                        // Capturar costo_patron vigente ANTES del UPDATE para no perder la línea base
+                        const ingPrevRes = await client.query(
+                            `SELECT costo_patron FROM public.ingredientes WHERE id = $1 LIMIT 1`,
+                            [ingredienteId]
+                        );
+                        const costoPrev = ingPrevRes.rows.length > 0 ? parseFloat(ingPrevRes.rows[0].costo_patron || 0) : 0;
+                        const costoPrevVal = costoPrev > 0 ? Number(costoPrev.toFixed(4)) : null;
+
+                        await client.query(
+                            `UPDATE public.bunker_lotes_destinos
+                             SET costo_kilo_al_momento = $1,
+                                 costo_referencia_previo_kg = COALESCE(costo_referencia_previo_kg, $2),
+                                 origen_costo_previo = COALESCE(origen_costo_previo, CASE WHEN $2 IS NOT NULL THEN 'INGREDIENTE_COSTO_PATRON_PRE_SYNC' ELSE NULL END)
+                             WHERE vinculo_id = $3 AND tipo_destino = 'INGREDIENTE_PRODUCCION' AND destino_id = $4`,
+                            [nuevoCostoKilo, costoPrevVal, vinculoId, row.destino_id]
+                        );
+
+                        await client.query(
+                            `UPDATE public.ingredientes 
+                             SET costo_patron = $1 
+                             WHERE id = $2`,
+                            [nuevoCostoKilo, ingredienteId]
+                        );
+                        ingredientesActualizados.push(ingredienteId);
+                    }
+                } else if (row.tipo_destino === 'ARTICULO_BUNKER') {
+                    const baPrevRes = await client.query(
+                        `SELECT costo_base, kilos_unidad FROM public.bunker_articulos WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($1)) LIMIT 1`,
+                        [row.destino_id]
                     );
-                    ingredientesActualizados.push(ingredienteId);
+                    let costoPrevVal = null;
+                    if (baPrevRes.rows.length > 0) {
+                        const cb = parseFloat(baPrevRes.rows[0].costo_base || 0);
+                        const ku = parseFloat(baPrevRes.rows[0].kilos_unidad || 0);
+                        if (cb > 0 && ku > 0) {
+                            costoPrevVal = Number((cb / ku).toFixed(4));
+                        }
+                    }
+                    await client.query(
+                        `UPDATE public.bunker_lotes_destinos
+                         SET costo_kilo_al_momento = $1,
+                             costo_referencia_previo_kg = COALESCE(costo_referencia_previo_kg, $2),
+                             origen_costo_previo = COALESCE(origen_costo_previo, CASE WHEN $2 IS NOT NULL THEN 'BUNKER_COSTO_BASE_KG_PRE_SYNC' ELSE NULL END)
+                         WHERE vinculo_id = $3 AND tipo_destino = 'ARTICULO_BUNKER' AND destino_id = $4`,
+                        [nuevoCostoKilo, costoPrevVal, vinculoId, row.destino_id]
+                    );
                 }
             }
 

@@ -589,6 +589,8 @@ const BunkerModalBatch = {
                     articulo_descripcion: lote.producto_descripcion || '',
                     producto_codigo: lote.sku || '',
                     numero_remito: lote.loteRaw?.recepciones_fisicas_cabecera?.numero_remito || '',
+                    envio_tipo: lote.loteRaw?.recepciones_fisicas_cabecera?.envio_tipo || null,
+                    costo_logistico_estado: lote.loteRaw?.recepciones_fisicas_cabecera?.costo_logistico_estado || null,
                     destinos: lote.destinos.map(d => ({
                         tipo_destino: d.tipo_destino,
                         id: d.id,

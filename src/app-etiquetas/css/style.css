@@ -4350,3 +4350,271 @@ footer {
     box-sizing: border-box !important;
   }
 }
+
+/* ===== PANEL INGRESOS DE MERCADERÍA (6 HS) Y PILL 24H EN PIZARRA PRINCIPAL ===== */
+.btn-ingresos-24h-pill {
+  background: #f0f9ff;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  line-height: 1.2;
+  transition: all 0.15s ease;
+}
+.btn-ingresos-24h-pill:hover {
+  background: #e0f2fe;
+  border-color: #38bdf8;
+}
+
+.pizarra-seccion-ingresos-bloque {
+  margin-top: 8px;
+  margin-bottom: 10px;
+}
+
+.pizarra-seccion-ingresos-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.2s ease;
+}
+.pizarra-seccion-ingresos-header.header-con-alertas {
+  background-color: #f0f9ff;
+  border: 1px solid #bae6fd;
+}
+.pizarra-seccion-ingresos-header.header-con-alertas:hover {
+  background-color: #e0f2fe;
+  border-color: #7dd3fc;
+}
+.pizarra-seccion-ingresos-header.header-sin-cambios {
+  background-color: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+.pizarra-seccion-ingresos-header.header-sin-cambios:hover {
+  background-color: #f1f5f9;
+  border-color: #cbd5e1;
+}
+
+.pizarra-ingresos-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pizarra-globito.globito-azul {
+  background-color: #0284c7;
+  color: #ffffff;
+  border: 1px solid #0369a1;
+}
+.pizarra-globito.globito-rojo {
+  background-color: #dc2626;
+  color: #ffffff;
+  border: 1px solid #b91c1c;
+}
+.pizarra-globito.globito-neutro {
+  background-color: #e2e8f0;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+}
+
+.pizarra-btn-historial-24h {
+  background: #ffffff;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pizarra-btn-historial-24h:hover {
+  background: #e0f2fe;
+}
+
+.pizarra-ingresos-acordeon-contenido {
+  display: none;
+  margin-top: 6px;
+}
+.pizarra-ingresos-acordeon-contenido.abierto {
+  display: block;
+}
+
+.pizarra-ingreso-tanda {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  margin-bottom: 6px;
+  overflow: hidden;
+}
+.pizarra-ingreso-tanda-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 10px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 0.8rem;
+  color: #334155;
+}
+.pizarra-ingreso-fila {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px dashed #e2e8f0;
+  font-size: 0.84rem;
+}
+.pizarra-ingreso-fila:last-child {
+  border-bottom: none;
+}
+.pizarra-ingreso-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 220px;
+  flex: 1.4;
+}
+.pizarra-ingreso-nombre {
+  font-weight: 700;
+  color: #0f172a;
+}
+.pizarra-ingreso-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.75rem;
+  color: #475569;
+}
+.pizarra-ingreso-precios {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+  flex: 1;
+}
+.pizarra-ingreso-precio-comp {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  color: #334155;
+  white-space: nowrap;
+}
+.pizarra-ingreso-var-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.pizarra-ingreso-var-pill.var-subio {
+  background: #fee2e2;
+  color: #b91c1c;
+  border: 1px solid #fca5a5;
+}
+.pizarra-ingreso-var-pill.var-bajo {
+  background: #dcfce7;
+  color: #15803d;
+  border: 1px solid #86efac;
+}
+.pizarra-ingreso-var-pill.var-igual {
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+}
+.pizarra-ingreso-var-pill.var-sin-valor {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fde68a;
+}
+.pizarra-ingreso-var-pill.var-sin-ref {
+  background: #e0f2fe;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+}
+.pizarra-ingreso-tag {
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+.pizarra-ingreso-tag.tag-pendiente {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fde68a;
+}
+.pizarra-ingreso-tag.tag-flete {
+  background: #fff7ed;
+  color: #c2410c;
+  border: 1px solid #fed7aa;
+}
+.pizarra-ingreso-tag.tag-iva {
+  background: #f5f3ff;
+  color: #6d28d9;
+  border: 1px solid #ddd6fe;
+}
+.pizarra-ingreso-acciones {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.pizarra-ingreso-btn {
+  text-decoration: none;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 0.73rem;
+  font-weight: 700;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.pizarra-ingreso-btn.btn-vincular {
+  background: #0284c7;
+  color: #ffffff;
+}
+.pizarra-ingreso-btn.btn-vincular:hover {
+  background: #0369a1;
+}
+.pizarra-ingreso-btn.btn-bunker {
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+}
+.pizarra-ingreso-btn.btn-bunker:hover {
+  background: #d1fae5;
+}
+.pizarra-ingreso-btn.btn-radar {
+  background: #fff7ed;
+  color: #c2410c;
+  border: 1px solid #fed7aa;
+}
+.pizarra-ingreso-btn.btn-radar:hover {
+  background: #ffedd5;
+}
+@media (max-width: 768px) {
+  .pizarra-ingreso-fila {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .pizarra-ingreso-precios {
+    justify-content: flex-start;
+    width: 100%;
+  }
+}

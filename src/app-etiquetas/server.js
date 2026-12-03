@@ -753,6 +753,11 @@ router.get('/pizarra/compras_pendientes', async (req, res) => {
   }
 });
 
+const {
+  obtenerIngresosMercaderiaRecientes,
+  contarIngresosVentana24h
+} = require('./services/ingresosRecientesPizarraService');
+
 const RESUMEN_OPERATIVO_CACHE_TTL_MS = 15 * 1000;
 let cachedResumenOperativo = null;
 let cachedResumenOperativoTs = 0;
@@ -1151,7 +1156,7 @@ async function calcularResumenOperativoPizarra() {
       ORDER BY COALESCE(p.fecha_actualizacion, p.fecha::timestamp) DESC, p.id DESC
     `;
 
-    const [activosRes, listosRes, esperaRes, produccionRealizadaRes, demandaSatisfecha, entregadosSinFacturarRes, facturadosRecientesRes, planTrabajoDeposito, standbyRes] = await Promise.all([
+    const [activosRes, listosRes, esperaRes, produccionRealizadaRes, demandaSatisfecha, entregadosSinFacturarRes, facturadosRecientesRes, planTrabajoDeposito, standbyRes, ingresosMercaderia6h, ingresosMercaderia24hCount] = await Promise.all([
       pool.query(activosQuery),
       pool.query(listosQuery),
       pool.query(esperaQuery),
@@ -1175,6 +1180,14 @@ async function calcularResumenOperativoPizarra() {
       pool.query(standbyQuery).catch(err => {
         console.warn('⚠️ Error consultando pedidos en standby en /pizarra/resumen_operativo:', err.message);
         return { rows: [] };
+      }),
+      obtenerIngresosMercaderiaRecientes(pool, { horas: 6 }).catch(err => {
+        console.warn('⚠️ Error consultando ingresos recientes 6h en /pizarra/resumen_operativo:', err.message);
+        return { horas: 6, items: [], grupos: [], resumen: { total_lotes: 0, total_destinos: 0, pendientes_vincular: 0, subas: 0, bajas: 0, iguales: 0, sin_valorizar: 0, sin_referencia: 0, tiene_alertas: false } };
+      }),
+      contarIngresosVentana24h(pool).catch(err => {
+        console.warn('⚠️ Error contando ingresos 24h en /pizarra/resumen_operativo:', err.message);
+        return 0;
       })
     ]);
 
@@ -1367,7 +1380,9 @@ async function calcularResumenOperativoPizarra() {
       demanda_satisfecha: demandaSatisfecha || [],
       presupuestos_entregados_sin_facturar: entregadosSinFacturarRes.rows || [],
       presupuestos_facturados_12h: facturadosRecientesRes.rows || [],
-      plan_trabajo_deposito: planTrabajoDeposito
+      plan_trabajo_deposito: planTrabajoDeposito,
+      ingresos_mercaderia_6h: ingresosMercaderia6h,
+      ingresos_mercaderia_24h_count: Number(ingresosMercaderia24hCount || 0)
     };
 }
 
@@ -1415,6 +1430,24 @@ router.get('/pizarra/plan_trabajo_deposito', async (req, res) => {
     res.json(plan);
   } catch (error) {
     console.error('Error in /pizarra/plan_trabajo_deposito:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Endpoint bajo demanda para historial de ingresos de mercadería (6h / 24h) en Pizarra Principal
+router.get('/pizarra/ingresos_mercaderia', async (req, res) => {
+  try {
+    const horasReq = Number(req.query.horas);
+    const horas = Number.isFinite(horasReq) ? Math.max(1, Math.min(72, horasReq)) : 24;
+    const forzarRefresco = req.query.force === '1' || req.query.force === 'true';
+    const data = await obtenerIngresosMercaderiaRecientes(pool, {
+      horas,
+      incluirPendientesSupabase: true,
+      forzarRefrescoSupabase: forzarRefresco
+    });
+    res.json({ success: true, ...data });
+  } catch (error) {
+    console.error('Error in /pizarra/ingresos_mercaderia:', error);
     res.status(500).json({ success: false, error: error.message });
   }
 });
