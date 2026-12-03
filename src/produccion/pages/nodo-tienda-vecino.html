@@ -178,6 +178,198 @@
       align-items: center;
       justify-content: flex-end;
       gap: 8px;
+      flex-shrink: 0;
+    }
+    /* Pastilla Viva Discreta de Cierre Semanal (Marca Blanca Serena) */
+    .cierre-live-pill {
+      display: none;
+      align-items: center;
+      gap: 5px;
+      min-height: 34px;
+      padding: 0 9px;
+      border-radius: 999px;
+      border: 1px solid var(--brand-border);
+      background: var(--surface-warm);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.74rem;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+      box-shadow: 0 1px 4px rgba(62, 37, 25, 0.04);
+      transition: background 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
+    }
+    .cierre-live-pill.visible {
+      display: inline-flex;
+    }
+    .cierre-live-pill:hover,
+    .cierre-live-pill:focus-visible {
+      background: var(--brand-light);
+      border-color: var(--brand);
+      outline: none;
+    }
+    .cierre-live-pill:active {
+      transform: scale(0.97);
+    }
+    .cierre-live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--brand);
+      flex-shrink: 0;
+      animation: cierrePulsoSereno 3.2s ease-in-out infinite;
+    }
+    .cierre-live-clock {
+      color: var(--brand-dark);
+      opacity: 0.88;
+      flex-shrink: 0;
+    }
+    .cierre-live-chev {
+      color: var(--muted);
+      opacity: 0.8;
+      flex-shrink: 0;
+    }
+    @keyframes cierrePulsoSereno {
+      0%, 100% {
+        opacity: 0.55;
+        box-shadow: 0 0 0 0 rgba(162, 85, 59, 0);
+        box-shadow: 0 0 0 0 color-mix(in srgb, var(--brand) 0%, transparent);
+      }
+      50% {
+        opacity: 1;
+        box-shadow: 0 0 0 4px rgba(162, 85, 59, 0.22);
+        box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 22%, transparent);
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .cierre-live-dot {
+        animation: none;
+        opacity: 0.9;
+      }
+    }
+    /* Bottom-Sheet / Modal Informativo Sereno de Entrega Semanal */
+    .cierre-sheet-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 288;
+      background: rgba(36, 24, 18, 0.42);
+      backdrop-filter: blur(3px);
+      -webkit-backdrop-filter: blur(3px);
+      display: none;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 0;
+    }
+    .cierre-sheet-backdrop.open {
+      display: flex;
+    }
+    .cierre-sheet-card {
+      width: 100%;
+      max-width: 440px;
+      background: var(--card);
+      color: var(--text);
+      border-radius: 22px 22px 0 0;
+      border-top: 1px solid var(--border);
+      box-shadow: 0 -10px 36px rgba(36, 24, 18, 0.16);
+      padding: 12px 18px calc(18px + env(safe-area-inset-bottom, 0px));
+      max-height: 88dvh;
+      overflow-y: auto;
+      animation: cierreSheetSlideUp 0.22s ease-out;
+    }
+    .cierre-sheet-handle {
+      width: 36px;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--border);
+      margin: 0 auto 12px;
+    }
+    @keyframes cierreSheetSlideUp {
+      from {
+        opacity: 0;
+        transform: translateY(18px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+    @media (min-width: 640px) {
+      .cierre-sheet-backdrop {
+        align-items: center;
+        padding: 16px;
+      }
+      .cierre-sheet-card {
+        border-radius: 20px;
+        border: 1px solid var(--border);
+        box-shadow: 0 18px 48px rgba(36, 24, 18, 0.18);
+        padding: 20px 22px;
+      }
+      .cierre-sheet-handle {
+        display: none;
+      }
+    }
+    @media (max-width: 767px) {
+      .hero-inner.has-live-cierre {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+      }
+      .hero-inner.has-live-cierre .icon-appbar-btn {
+        width: 38px;
+        height: 38px;
+        min-width: 38px;
+        min-height: 38px;
+      }
+      .hero-inner.has-live-cierre .brand-box {
+        flex: 1 1 auto;
+        min-width: 0;
+        justify-content: center;
+        gap: 7px;
+      }
+      .hero-inner.has-live-cierre .brand-logo.has-principal-logo,
+      .hero-inner.has-live-cierre .brand-logo.has-principal-logo img {
+        max-width: 146px;
+      }
+      .hero-inner.has-live-cierre .brand-logo.has-principal-logo {
+        height: 46px;
+      }
+      .hero-inner.has-live-cierre .brand-logo.has-horizontal-logo,
+      .hero-inner.has-live-cierre .brand-logo.has-horizontal-logo img {
+        max-width: 140px;
+      }
+      .hero-inner.has-live-cierre .brand-logo.has-horizontal-logo {
+        height: 34px;
+      }
+    }
+    @media (max-width: 385px) {
+      .hero-inner.has-live-cierre .brand-logo.has-principal-logo,
+      .hero-inner.has-live-cierre .brand-logo.has-principal-logo img {
+        max-width: 126px;
+      }
+      .hero-inner.has-live-cierre .brand-logo.has-principal-logo {
+        height: 42px;
+      }
+      .hero-inner.has-live-cierre .brand-logo.has-horizontal-logo,
+      .hero-inner.has-live-cierre .brand-logo.has-horizontal-logo img {
+        max-width: 120px;
+      }
+      .hero-inner.has-live-cierre .brand-logo.has-horizontal-logo {
+        height: 32px;
+      }
+      .hero-inner.has-live-cierre .brand-title {
+        font-size: 0.96rem;
+      }
+      .hero-inner.has-live-cierre .brand-sub {
+        display: none;
+      }
+      .cierre-live-pill {
+        padding: 0 8px;
+        font-size: 0.71rem;
+        gap: 4px;
+      }
     }
     .icon-appbar-btn {
       width: 44px;
@@ -415,6 +607,12 @@
       }
       .desktop-nav-actions {
         display: inline-flex;
+      }
+      .cierre-live-pill {
+        min-height: 38px;
+        padding: 0 12px;
+        font-size: 0.8rem;
+        gap: 6px;
       }
     }
 
@@ -2785,6 +2983,19 @@
       </div>
 
       <div class="hero-right-slot" id="hero-actions-box">
+        <button type="button" id="btn-cierre-vivo-header" class="cierre-live-pill" data-testid="btn-cierre-vivo-header"
+          aria-haspopup="dialog" aria-controls="cierre-tanda-modal" aria-label="Ver horario de cierre y entrega semanal"
+          onclick="abrirModalCierreTandaTienda()">
+          <span class="cierre-live-dot" aria-hidden="true"></span>
+          <svg class="cierre-live-clock" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9.5"></circle>
+            <polyline points="12 7 12 12 15.5 13.8"></polyline>
+          </svg>
+          <span id="cierre-vivo-texto">Próximo cierre</span>
+          <svg class="cierre-live-chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+        </button>
         <div class="desktop-nav-actions" id="desktop-nav-actions">
           <button type="button" id="btn-toggle-mi-cuenta" class="desk-nav-pill" style="display:none;" onclick="alternarVistaMiCuenta()">
             👤 Mi Cuenta
@@ -2946,6 +3157,11 @@
   <!-- Modal Compacto de Envíos y Envíos Bonificados -->
   <div class="modal-backdrop" id="envios-tienda-modal" data-testid="modal-envios-tienda" style="z-index:280;" onclick="if(event.target===this) cerrarModalEnviosTienda()">
     <div class="modal-card" id="envios-tienda-modal-content" style="max-width:460px;"></div>
+  </div>
+
+  <!-- Bottom-Sheet / Modal Informativo Sereno de Cierre y Entrega Semanal -->
+  <div class="cierre-sheet-backdrop" id="cierre-tanda-modal" data-testid="modal-cierre-tanda" role="dialog" aria-modal="true" aria-labelledby="cierre-tanda-modal-titulo" onclick="if(event.target===this) cerrarModalCierreTandaTienda()">
+    <div class="cierre-sheet-card" id="cierre-tanda-modal-content"></div>
   </div>
 
   <!-- Modal / Sheet de Pago y Aviso de Transferencia -->
@@ -5539,8 +5755,325 @@
       }
     }
 
+    const CIERRE_VIVO_STATE = {
+      intervalId: null,
+      offsetMs: 0,
+      recargandoCorte: false,
+      ultimoReloadMs: 0,
+      abierto: false
+    };
+
+    function formatearTiempoRestanteCierreTienda(msRestantes) {
+      if (!Number.isFinite(msRestantes) || msRestantes <= 0) {
+        return {
+          vencido: true,
+          tramo: 'vencido',
+          pill: 'Nueva tanda',
+          modal: 'Actualizando próxima tanda…'
+        };
+      }
+      const totalMin = Math.floor(msRestantes / 60000);
+      if (msRestantes >= 24 * 3600 * 1000) {
+        const dias = Math.floor(totalMin / 1440);
+        const horas = Math.floor((totalMin % 1440) / 60);
+        return {
+          vencido: false,
+          tramo: 'dias',
+          pill: `Cierra ${dias}d ${String(horas).padStart(2, '0')}h`,
+          modal: `Faltan ${dias} ${dias === 1 ? 'día' : 'días'}${horas > 0 ? ` y ${horas} ${horas === 1 ? 'hora' : 'horas'}` : ''}`
+        };
+      }
+      if (msRestantes >= 3600 * 1000) {
+        const horas = Math.floor(totalMin / 60);
+        const mins = totalMin % 60;
+        return {
+          vencido: false,
+          tramo: 'horas',
+          pill: `Cierra ${String(horas).padStart(2, '0')}h ${String(mins).padStart(2, '0')}m`,
+          modal: `Faltan ${horas} ${horas === 1 ? 'hora' : 'horas'}${mins > 0 ? ` y ${mins} min` : ''}`
+        };
+      }
+      const mins = Math.max(1, totalMin);
+      return {
+        vencido: false,
+        tramo: 'minutos',
+        pill: `Cierra en ${mins} min`,
+        modal: `Faltan ${mins} ${mins === 1 ? 'minuto' : 'minutos'}`
+      };
+    }
+    window.formatearTiempoRestanteCierreTienda = formatearTiempoRestanteCierreTienda;
+
+    function formatearFechaLargaArgentinaTienda(timestampMs, fallbackTxt = '') {
+      const ts = Number(timestampMs);
+      if (!Number.isFinite(ts) || ts <= 0) return String(fallbackTxt || '').trim();
+      try {
+        const raw = new Intl.DateTimeFormat('es-AR', {
+          weekday: 'long',
+          day: 'numeric',
+          month: 'long',
+          timeZone: 'America/Argentina/Buenos_Aires'
+        }).format(new Date(ts));
+        const limpio = String(raw || '').replace(',', '').replace(/\s+/g, ' ').trim();
+        return limpio ? limpio.charAt(0).toUpperCase() + limpio.slice(1) : String(fallbackTxt || '');
+      } catch (_) {
+        return String(fallbackTxt || '').trim();
+      }
+    }
+
+    function construirDatosModalCierreTandaTienda(nodoObj = STATE.nodo, proximaObj = STATE.proximaEntrega, ahoraMsOverride = null) {
+      const n = nodoObj || {};
+      const prox = proximaObj || {};
+      const asig = prox.asignada || null;
+      if (!asig) return null;
+
+      const ahoraMs = ahoraMsOverride !== null
+        ? Number(ahoraMsOverride)
+        : (Date.now() + CIERRE_VIVO_STATE.offsetMs);
+      const msRest = Number(asig.timestamp_corte || 0) - ahoraMs;
+      const fmtTiempo = formatearTiempoRestanteCierreTienda(msRest);
+
+      const esLocal = esRetiroComercialLocalTienda(n);
+      const permiteEnvio = Boolean(n.permitir_envio_barrial);
+      const permiteRetiro = Boolean(n.permitir_retiro_nodo !== false);
+      const cargoEnvio = Number(n.cargo_envio_barrial || 0);
+      const nombreMarca = String(n.nombre_marca || 'la tienda').trim();
+
+      let tituloModal = 'Próxima entrega semanal';
+      if (esLocal) {
+        tituloModal = `Próxima tanda en ${nombreMarca}`;
+      } else if (permiteEnvio && !permiteRetiro) {
+        tituloModal = 'Próximo reparto en el barrio';
+      } else if (!permiteEnvio && permiteRetiro) {
+        tituloModal = 'Próxima entrega en punto de retiro';
+      }
+
+      const fechaCierreLarga = formatearFechaLargaArgentinaTienda(
+        asig.timestamp_corte,
+        [asig.cierre_dia_nombre, asig.cierre_fecha_corta].filter(Boolean).join(' ')
+      );
+      const cierreFechaHora = `${fechaCierreLarga}${asig.cierre_hora ? ` · ${asig.cierre_hora} hs` : ''}`;
+      const esExcepcion = Boolean(asig.es_excepcion);
+      const notaExcepcion = esExcepcion
+        ? String(asig.motivo_excepcion || 'Horario especial para esta tanda').trim()
+        : '';
+
+      const ventanaRaw = String(asig.ventana_retiro || '').trim();
+      const tieneFechaEnVentana = /\d{1,2}\/\d{1,2}/.test(ventanaRaw);
+      const fechaEntregaLarga = formatearFechaLargaArgentinaTienda(
+        asig.timestamp_entrega,
+        [asig.dia_entrega_nombre, asig.fecha_entrega_corta].filter(Boolean).join(' ')
+      );
+      let ventanaEntregaTexto = fechaEntregaLarga;
+      if (tieneFechaEnVentana) {
+        ventanaEntregaTexto = `Entre ${ventanaRaw}`;
+      } else if (ventanaRaw) {
+        const yaIncluyeDia = asig.dia_entrega_nombre &&
+          ventanaRaw.toLowerCase().includes(String(asig.dia_entrega_nombre).toLowerCase());
+        ventanaEntregaTexto = yaIncluyeDia
+          ? `${fechaEntregaLarga} (${ventanaRaw})`
+          : `${fechaEntregaLarga} · ${ventanaRaw}`;
+      }
+
+      let modalidadDetalle = '';
+      if (esLocal) {
+        const infoLoc = obtenerInfoRetiroLocalTienda(n);
+        modalidadDetalle = `Retiro sin cargo en ${infoLoc.nombre_punto}${infoLoc.direccion_corta ? ` (${infoLoc.direccion_corta})` : ''}`;
+      } else if (permiteEnvio && !permiteRetiro) {
+        modalidadDetalle = cargoEnvio > 0
+          ? `Envío a domicilio en el barrio (${fmt(cargoEnvio)})`
+          : 'Envío sin cargo en el barrio';
+      } else if (!permiteEnvio && permiteRetiro) {
+        modalidadDetalle = 'Retiro sin cargo en punto de entrega';
+      } else if (permiteEnvio && permiteRetiro) {
+        modalidadDetalle = `Retiro sin cargo o envío barrial${cargoEnvio > 0 ? ` (${fmt(cargoEnvio)})` : ' sin cargo'}`;
+      }
+
+      return {
+        titulo: tituloModal,
+        subtitulo: `Tanda semanal · ${nombreMarca}`,
+        cierre_fecha_hora: cierreFechaHora,
+        es_excepcion: esExcepcion,
+        nota_excepcion: notaExcepcion,
+        contador_modal: fmtTiempo.modal,
+        contador_pill: fmtTiempo.pill,
+        ventana_entrega: ventanaEntregaTexto,
+        modalidad_detalle: modalidadDetalle,
+        mensaje_antipresion: 'Trabajamos por tandas semanales para prepararte todo fresco. Si no llegás a pedir para este cierre, no pasa nada: la tienda queda abierta automáticamente para la entrega de la semana siguiente.'
+      };
+    }
+    window.construirDatosModalCierreTandaTienda = construirDatosModalCierreTandaTienda;
+
+    function actualizarTickRelojCierreTienda(ahoraOverrideMs = null) {
+      const btn = document.getElementById('btn-cierre-vivo-header');
+      const txtEl = document.getElementById('cierre-vivo-texto');
+      const heroInner = document.querySelector('.hero-inner');
+      if (!btn || !txtEl) return;
+
+      const prox = STATE.proximaEntrega;
+      const asig = prox?.asignada;
+      if (esPerfilEcommerceTienda(STATE.nodo) || !asig || !asig.timestamp_corte) {
+        btn.classList.remove('visible');
+        if (heroInner) heroInner.classList.remove('has-live-cierre');
+        return;
+      }
+
+      const ahoraMs = ahoraOverrideMs !== null
+        ? Number(ahoraOverrideMs)
+        : (Date.now() + CIERRE_VIVO_STATE.offsetMs);
+
+      let msRestantes = Number(asig.timestamp_corte) - ahoraMs;
+      if (msRestantes <= 0) {
+        const siguientes = Array.isArray(prox?.proximas_ventanas) ? prox.proximas_ventanas : [];
+        const siguienteAbierta = siguientes.find(v => Number(v?.timestamp_corte || 0) > ahoraMs);
+        if (siguienteAbierta) {
+          prox.entrega_anterior_cerrada = { ...asig, abierta: false };
+          prox.paso_horario_corte = true;
+          prox.asignada = siguienteAbierta;
+          msRestantes = Number(siguienteAbierta.timestamp_corte) - ahoraMs;
+          if (CIERRE_VIVO_STATE.abierto) {
+            renderContenidoModalCierreTandaTienda(ahoraMs);
+          }
+        }
+        if (
+          ahoraOverrideMs === null &&
+          !STATE.simularDespuesDeCorte &&
+          !CIERRE_VIVO_STATE.recargandoCorte &&
+          (Date.now() - CIERRE_VIVO_STATE.ultimoReloadMs > 10000)
+        ) {
+          CIERRE_VIVO_STATE.recargandoCorte = true;
+          CIERRE_VIVO_STATE.ultimoReloadMs = Date.now();
+          cargarTienda('').finally(() => {
+            CIERRE_VIVO_STATE.recargandoCorte = false;
+          });
+        }
+      }
+
+      const fmtTiempo = formatearTiempoRestanteCierreTienda(msRestantes);
+      txtEl.textContent = fmtTiempo.pill;
+      btn.setAttribute('aria-label', `${fmtTiempo.pill}. Tocá para ver horarios de entrega semanal.`);
+      btn.classList.add('visible');
+      if (heroInner) heroInner.classList.add('has-live-cierre');
+
+      const modalCdEl = document.getElementById('cierre-tanda-modal-countdown');
+      if (CIERRE_VIVO_STATE.abierto && modalCdEl) {
+        modalCdEl.textContent = fmtTiempo.modal;
+      }
+    }
+    window.actualizarTickRelojCierreTienda = actualizarTickRelojCierreTienda;
+
+    function inicializarRelojCierreTienda() {
+      if (CIERRE_VIVO_STATE.intervalId) {
+        clearInterval(CIERRE_VIVO_STATE.intervalId);
+        CIERRE_VIVO_STATE.intervalId = null;
+      }
+      const btn = document.getElementById('btn-cierre-vivo-header');
+      const heroInner = document.querySelector('.hero-inner');
+      const prox = STATE.proximaEntrega;
+      if (esPerfilEcommerceTienda(STATE.nodo) || !prox?.asignada?.timestamp_corte) {
+        if (btn) btn.classList.remove('visible');
+        if (heroInner) heroInner.classList.remove('has-live-cierre');
+        return;
+      }
+      const serverNowMs = Date.parse(prox.ahora_iso || '');
+      CIERRE_VIVO_STATE.offsetMs = Number.isFinite(serverNowMs) ? (serverNowMs - Date.now()) : 0;
+      actualizarTickRelojCierreTienda();
+      if (CIERRE_VIVO_STATE.abierto) {
+        renderContenidoModalCierreTandaTienda();
+      }
+      CIERRE_VIVO_STATE.intervalId = setInterval(() => {
+        actualizarTickRelojCierreTienda();
+      }, 15000);
+    }
+
+    function renderContenidoModalCierreTandaTienda(ahoraMsOverride = null) {
+      const card = document.getElementById('cierre-tanda-modal-content');
+      if (!card) return;
+      const datos = construirDatosModalCierreTandaTienda(STATE.nodo, STATE.proximaEntrega, ahoraMsOverride);
+      if (!datos) return;
+
+      card.innerHTML = `
+        <div class="cierre-sheet-handle" aria-hidden="true"></div>
+        <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:10px; margin-bottom:14px;">
+          <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+            <span style="width:38px; height:38px; border-radius:12px; background:var(--brand-light); border:1px solid var(--brand-border); color:var(--brand-dark); display:inline-flex; align-items:center; justify-content:center; flex-shrink:0;">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9.5"></circle>
+                <polyline points="12 7 12 12 15.5 13.8"></polyline>
+              </svg>
+            </span>
+            <div style="min-width:0;">
+              <h2 id="cierre-tanda-modal-titulo" style="margin:0; font-size:1.05rem; font-weight:900; color:var(--text); line-height:1.2;">${esc(datos.titulo)}</h2>
+              <div style="font-size:0.77rem; font-weight:800; color:var(--muted); margin-top:2px;">${esc(datos.subtitulo)}</div>
+            </div>
+          </div>
+          <button type="button" onclick="cerrarModalCierreTandaTienda()" aria-label="Cerrar"
+            style="border:none; background:var(--surface-warm); color:var(--text); width:32px; height:32px; border-radius:999px; font-weight:900; cursor:pointer; flex-shrink:0;">✕</button>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:10px; margin-bottom:14px;">
+          <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:14px; padding:12px 13px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+              <span style="font-size:0.72rem; font-weight:900; text-transform:uppercase; letter-spacing:0.03em; color:var(--brand-dark);">1 · Cierre de pedidos de esta tanda</span>
+              <span id="cierre-tanda-modal-countdown" style="font-size:0.75rem; font-weight:800; color:var(--text); background:var(--card); border:1px solid var(--border); border-radius:999px; padding:2px 9px;">${esc(datos.contador_modal)}</span>
+            </div>
+            <div style="font-size:0.95rem; font-weight:900; color:var(--text); line-height:1.3;">${esc(datos.cierre_fecha_hora)}</div>
+            ${datos.es_excepcion && datos.nota_excepcion ? `
+              <div style="margin-top:7px; padding:6px 10px; border-radius:10px; background:var(--brand-light); border:1px solid var(--brand-border); font-size:0.78rem; font-weight:800; color:var(--brand-dark); line-height:1.35;">
+                ✨ ${esc(datos.nota_excepcion)}
+              </div>
+            ` : ''}
+          </div>
+
+          <div style="background:var(--ok-soft); border:1px solid var(--ok-border); border-radius:14px; padding:12px 13px;">
+            <div style="font-size:0.72rem; font-weight:900; text-transform:uppercase; letter-spacing:0.03em; color:var(--ok); margin-bottom:4px;">2 · Cuándo recibís tu pedido</div>
+            <div style="font-size:0.95rem; font-weight:900; color:var(--text); line-height:1.3;">${esc(datos.ventana_entrega)}</div>
+            ${datos.modalidad_detalle ? `
+              <div style="font-size:0.82rem; font-weight:800; color:var(--ok); margin-top:4px; line-height:1.35;">${esc(datos.modalidad_detalle)}</div>
+            ` : ''}
+          </div>
+
+          <div style="background:var(--bg); border:1px solid var(--border); border-radius:14px; padding:11px 13px; font-size:0.82rem; font-weight:700; color:var(--muted); line-height:1.45;">
+            ${esc(datos.mensaje_antipresion)}
+          </div>
+        </div>
+
+        <button type="button" data-testid="btn-entendido-cierre-tanda" onclick="cerrarModalCierreTandaTienda()"
+          style="width:100%; min-height:44px; border:none; border-radius:12px; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.92rem; cursor:pointer;">
+          Entendido
+        </button>
+      `;
+    }
+
+    function abrirModalCierreTandaTienda() {
+      const modal = document.getElementById('cierre-tanda-modal');
+      if (!modal || !STATE.proximaEntrega?.asignada) return;
+      renderContenidoModalCierreTandaTienda();
+      CIERRE_VIVO_STATE.abierto = true;
+      modal.classList.add('open');
+    }
+    window.abrirModalCierreTandaTienda = abrirModalCierreTandaTienda;
+
+    function cerrarModalCierreTandaTienda() {
+      const modal = document.getElementById('cierre-tanda-modal');
+      if (modal) modal.classList.remove('open');
+      CIERRE_VIVO_STATE.abierto = false;
+    }
+    window.cerrarModalCierreTandaTienda = cerrarModalCierreTandaTienda;
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && STATE.proximaEntrega?.asignada) {
+        actualizarTickRelojCierreTienda();
+      }
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && CIERRE_VIVO_STATE.abierto) {
+        cerrarModalCierreTandaTienda();
+      }
+    });
+
     function renderBannerEntrega() {
       actualizarVisibilidadFranjaInfoSuperior();
+      inicializarRelojCierreTienda();
       const chip = document.getElementById('btn-chip-envios');
       const iconEl = document.getElementById('chip-envios-icon');
       if (!chip) return;
