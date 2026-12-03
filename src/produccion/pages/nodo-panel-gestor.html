@@ -3993,6 +3993,40 @@
         .catch(() => abrirModalDifusionTienda(0));
     }
 
+    function construirNumeroWaArGestor(telRaw, { respetarModoLab = true } = {}) {
+      if (respetarModoLab && GSTATE.modoLaboratorio && GSTATE.telefonoPruebas) {
+        const testDigits = String(GSTATE.telefonoPruebas).replace(/\D+/g, '');
+        if (testDigits) return testDigits;
+      }
+      const p = parsearWhatsappArPerfil(telRaw);
+      if (p.ok && p.valor) return p.valor;
+
+      let digits = String(telRaw || '').replace(/\D+/g, '');
+      if (!digits) return '';
+      if (digits.startsWith('0054')) digits = digits.slice(2);
+      if (digits.startsWith('549') && digits.length >= 12) {
+        digits = digits.slice(3);
+      } else if (digits.startsWith('54') && digits.length >= 12) {
+        digits = digits.slice(2);
+      }
+      if (digits.startsWith('0')) {
+        digits = digits.slice(1);
+      }
+      if (digits.length === 12) {
+        if (digits.startsWith('1115')) {
+          digits = '11' + digits.slice(4);
+        } else if (/^[23]\d{2}15\d{7}$/.test(digits)) {
+          digits = digits.slice(0, 3) + digits.slice(5);
+        } else if (/^[23]\d{3}15\d{6}$/.test(digits)) {
+          digits = digits.slice(0, 4) + digits.slice(6);
+        }
+      }
+      if (digits.length === 11 && digits.startsWith('9')) {
+        digits = digits.slice(1);
+      }
+      return digits.length >= 7 ? `549${digits}` : '';
+    }
+
     let _ultimoPayloadWaGestor = null;
 
     function copiarMensajeWaDirectoGestor() {
@@ -4007,13 +4041,12 @@
       const body = document.getElementById('modal-recibo-gestor-body');
       if (!modal || !body) return;
 
-      const telClean = String(telefono_original || '').replace(/\D/g, '');
-      const telWa = telClean ? (telClean.startsWith('54') ? telClean : `549${telClean}`) : '';
+      const telWa = construirNumeroWaArGestor(telefono_original || '', { respetarModoLab: true });
       const esEntornoLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
 
       const mostrarModalWaDirecto = (msgTexto) => {
         _ultimoPayloadWaGestor = { destinatario_nombre, telefono_original, mensaje: msgTexto, titulo, subtitulo };
-        const waHref = `https://wa.me/${telWa}?text=${encodeURIComponent(msgTexto)}`;
+        const waHref = telWa ? `https://wa.me/${telWa}?text=${encodeURIComponent(msgTexto)}` : `https://wa.me/?text=${encodeURIComponent(msgTexto)}`;
         body.innerHTML = `
           <div style="background:var(--surface-warm); color:var(--text); padding:16px 20px; border-bottom:1px solid var(--border);">
             <div style="font-size:0.72rem; font-weight:800; text-transform:uppercase; color:var(--brand-dark);">Compartir por WhatsApp</div>
@@ -10031,20 +10064,7 @@
     }
 
     function normalizarTelefonoWaGestor(telRaw) {
-      if (GSTATE.modoLaboratorio && GSTATE.telefonoPruebas) {
-        const testDigits = String(GSTATE.telefonoPruebas).replace(/\D/g, '');
-        if (testDigits) return testDigits;
-      }
-      let digits = String(telRaw || '').replace(/\D/g, '');
-      if (!digits) return '';
-      if (!digits.startsWith('54')) {
-        digits = digits.replace(/^0+/, '');
-        if (digits.length > 10 && digits.startsWith('15')) {
-          digits = digits.slice(2);
-        }
-        digits = `549${digits}`;
-      }
-      return digits;
+      return construirNumeroWaArGestor(telRaw, { respetarModoLab: true });
     }
 
     function construirTextoReciboEfectivoMarcaBlanca(p) {
@@ -10682,22 +10702,19 @@
     function abrirWhatsAppCompradorGestor(vecinoId) {
       const comp = (GSTATE.compradores || []).find(c => Number(c.vecino_id) === Number(vecinoId));
       if (!comp) return;
-      let telDigits = String(comp.telefono_whatsapp || comp.telefono_normalizado || '').replace(/\D/g, '');
+      const telRaw = comp.telefono_whatsapp || comp.telefono_normalizado || '';
+      const telDigits = construirNumeroWaArGestor(telRaw, { respetarModoLab: true });
       if (!telDigits) {
         mostrarAvisoPantallaGestor('Este comprador no tiene número de WhatsApp registrado.', 'error');
         return;
       }
-      if (!telDigits.startsWith('54')) {
-        telDigits = telDigits.replace(/^0+/, '');
-        if (telDigits.length > 10 && telDigits.startsWith('15')) {
-          telDigits = telDigits.slice(2);
-        }
-        telDigits = `549${telDigits}`;
-      }
       const nombreMarca = GSTATE.nodo?.nombre_marca || 'nuestra tienda';
       const primerNombre = String(comp.nombre_completo || '').trim().split(/\s+/)[0] || '';
       const saludo = primerNombre ? `¡Hola ${primerNombre}!` : '¡Hola!';
-      const texto = `${saludo} Te escribo de *${nombreMarca}* 😊`;
+      const textoReal = `${saludo} Te escribo de *${nombreMarca}* 😊`;
+      const texto = GSTATE.modoLaboratorio
+        ? `[PRUEBA LAB · Vecino: ${comp.nombre_completo || '-'} ${telRaw || '-'}]\n\n${textoReal}`
+        : textoReal;
       window.open(`https://wa.me/${telDigits}?text=${encodeURIComponent(texto)}`, '_blank', 'noopener');
     }
 
@@ -13091,15 +13108,14 @@
         ? `Hola ${primerNom}! Ya estoy en la puerta de ${dir} con tu pedido #${p.codigo_pedido} de ${marca}.`
         : `Hola ${primerNom}! Soy ${gestor} de ${marca}. En unos 5 minutos llego a ${dir} con tu pedido #${p.codigo_pedido}.`;
 
+      const waNum = construirNumeroWaArGestor(p.vecino_telefono || '', { respetarModoLab: true });
       if (GSTATE.modoLaboratorio) {
-        const telLab = String(GSTATE.telefonoPruebas || '5492216615746').replace(/\D+/g, '') || '5492216615746';
         const textoLab = `[PRUEBA LAB · Vecino: ${p.vecino_nombre || '-'} ${p.vecino_telefono || '-'}]\n\n${textoReal}`;
-        return `https://wa.me/${telLab}?text=${encodeURIComponent(textoLab)}`;
+        return `https://wa.me/${waNum || '5492216615746'}?text=${encodeURIComponent(textoLab)}`;
       }
-
-      const digs = String(p.vecino_telefono || '').replace(/\D+/g, '');
-      const waNum = digs ? (digs.startsWith('54') ? digs : `549${digs}`) : '';
-      return `https://wa.me/${waNum}?text=${encodeURIComponent(textoReal)}`;
+      return waNum
+        ? `https://wa.me/${waNum}?text=${encodeURIComponent(textoReal)}`
+        : `https://wa.me/?text=${encodeURIComponent(textoReal)}`;
     }
 
     function armarUrlGoogleMapsNocturno(p) {

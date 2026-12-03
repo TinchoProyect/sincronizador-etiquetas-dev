@@ -1573,6 +1573,21 @@ router.get('/tienda/:slug/cotizar-cp', async (req, res) => {
 });
 
 /**
+ * GET /api/produccion/nodos/tienda/:slug/geocodificar?q=...
+ * Geocodificador AR público acotado a la zona del Nodo para ayudar al vecino a ubicar su calle en el mapa.
+ */
+router.get('/tienda/:slug/geocodificar', limitarConsultasPublicasSeguimiento, async (req, res) => {
+    try {
+        const q = String(req.query.q || '').trim();
+        const data = await nodosService.geocodificarDireccionParaTienda(req.params.slug, q);
+        res.json({ ok: true, ...data });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en GET /tienda/:slug/geocodificar:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * GET /api/produccion/nodos/tienda/:slug/seguimiento/:token
  * Seguimiento en vivo Marca Blanca por token criptográfico (6 hitos envío / 5 hitos retiro)
  */

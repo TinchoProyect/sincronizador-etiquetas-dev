@@ -3827,6 +3827,11 @@ function normalizarTelefonoVecinoNodo(rawTel = '') {
     let d = String(rawTel || '').replace(/\D+/g, '');
     if (!d) return '';
 
+    const estandar = normalizarWhatsappArgentina(d);
+    if (estandar.ok && estandar.local10) {
+        return estandar.local10;
+    }
+
     if (d.startsWith('00549') && d.length >= 14) {
         d = d.slice(5);
     } else if (d.startsWith('0054') && d.length >= 13) {
@@ -3851,7 +3856,88 @@ function normalizarTelefonoVecinoNodo(rawTel = '') {
         }
     }
 
+    if (d.length === 11 && d.startsWith('9')) {
+        d = d.slice(1);
+    }
+
     return d;
+}
+
+function validarWhatsappArgentino10(rawTel = '') {
+    const d = normalizarTelefonoVecinoNodo(rawTel);
+    if (!/^[1-9]\d{9}$/.test(d) || d.startsWith('15')) {
+        return {
+            ok: false,
+            local10: '',
+            wa549: '',
+            error: 'Ingresá un número de WhatsApp argentino válido de 10 dígitos con código de área sin 0 ni 15 (ej: 221 456 7890).'
+        };
+    }
+    return {
+        ok: true,
+        local10: d,
+        wa549: `549${d}`,
+        error: ''
+    };
+}
+
+const CONECTORES_NOMBRE_VECINO = new Set([
+    'de', 'del', 'la', 'las', 'los', 'y', 'e', 'da', 'di', 'do', 'dos', 'san', 'santa', 'van', 'von'
+]);
+
+function validarNombreApellidoVecino(rawNombre = '') {
+    const limpio = String(rawNombre || '').trim().replace(/\s+/g, ' ');
+    if (!limpio) {
+        return { ok: false, nombreLimpio: '', error: 'Sumá nombre y apellido para identificar tu pedido.' };
+    }
+    const tokens = limpio.split(' ').filter(Boolean);
+    const significativos = [];
+    for (const tok of tokens) {
+        const cleanTok = tok.replace(/^['’.-]+|['’.-]+$/g, '');
+        if (!cleanTok) continue;
+        if (/\d/.test(cleanTok) || !/^[\p{L}'’.-]+$/u.test(cleanTok)) {
+            return { ok: false, nombreLimpio: limpio, error: 'Ingresá nombre y apellido reales sin números ni símbolos extraños.' };
+        }
+        const letras = (cleanTok.match(/\p{L}/gu) || []).length;
+        const lower = cleanTok.toLowerCase();
+        if (CONECTORES_NOMBRE_VECINO.has(lower)) {
+            continue;
+        }
+        if (letras < 2) {
+            return { ok: false, nombreLimpio: limpio, error: 'Sumá tu nombre y apellido completos (sin iniciales sueltas).' };
+        }
+        significativos.push(cleanTok);
+    }
+    if (significativos.length < 2) {
+        return { ok: false, nombreLimpio: limpio, error: 'Sumá nombre y apellido para identificar tu pedido.' };
+    }
+    return { ok: true, nombreLimpio: limpio, error: '' };
+}
+
+function validarDireccionBarrialVecino(rawDir = '', sinNumero = false) {
+    let dir = String(rawDir || '').trim().replace(/\s+/g, ' ');
+    if (sinNumero && dir.length >= 2 && !/\b(s\s*\/\s*n|sin\s+n[uú]mero)\b/i.test(dir)) {
+        dir = `${dir} S/N`;
+    }
+    if (dir.length < 4) {
+        return {
+            ok: false,
+            direccionNormalizada: dir,
+            error: 'Ingresá tu calle y número, esquina, lote o marcá Sin número (ej: 72 4320 o 182 bis S/N).'
+        };
+    }
+    const tokens = dir.split(/\s+/).filter(Boolean);
+    const tieneAlgunNumero = /\d/.test(dir);
+    const tieneIndicadorSinNumeroOUbicacion = /\b(s\s*[\/\\]\s*n|sin\s+n[uú]mero|lote|lt\.?|mza\.?|manzana|casa|quinta|esq\.?|esquina|km|barrio|bis|diag\.?|diagonal)\b/i.test(dir);
+
+    if (tokens.length < 2 || (!tieneAlgunNumero && !tieneIndicadorSinNumeroOUbicacion)) {
+        return {
+            ok: false,
+            direccionNormalizada: dir,
+            error: 'Ingresá tu calle y número, esquina, lote o marcá Sin número (ej: 72 4320 o 182 bis S/N).'
+        };
+    }
+    return { ok: true, direccionNormalizada: dir, error: '' };
 }
 
 function formatearCodigoVecinoNodo(nodoId, vecinoId) {
@@ -12381,13 +12467,29 @@ async function cotizarEnvioPostalTienda(slug, cpRaw = '', subtotalProductos = 0)
 async function crearPedidoVecinoTienda(slug, payload = {}) {
     await asegurarEsquemaNodosBarriales();
 
-    const vecinoNombre = String(payload.vecino_nombre || '').trim();
-    const vecinoTelefono = String(payload.vecino_telefono || '').trim();
+    const valNombre = validarNombreApellidoVecino(payload.vecino_nombre || '');
+    const vecinoNombre = valNombre.nombreLimpio || String(payload.vecino_nombre || '').trim();
+    const vecinoTelefonoRaw = String(payload.vecino_telefono || '').trim();
     const itemsCarrito = Array.isArray(payload.items) ? payload.items : [];
 
-    if (!vecinoNombre || !vecinoTelefono) {
-        throw new Error('Por favor ingresá tu nombre y tu número de WhatsApp para coordinar la entrega.');
+    if (!vecinoNombre || !vecinoTelefonoRaw) {
+        const errBasico = new Error('Por favor ingresá tu nombre y apellido y tu número de WhatsApp para coordinar la entrega.');
+        errBasico.statusCode = 400;
+        throw errBasico;
     }
+    if (!valNombre.ok) {
+        const errNom = new Error(valNombre.error || 'Sumá nombre y apellido para identificar tu pedido.');
+        errNom.statusCode = 400;
+        throw errNom;
+    }
+    const valWa = validarWhatsappArgentino10(vecinoTelefonoRaw);
+    if (!valWa.ok) {
+        const errWa = new Error(valWa.error);
+        errWa.statusCode = 400;
+        throw errWa;
+    }
+    const telNormVecino = valWa.local10;
+    const vecinoTelefono = telNormVecino;
     if (itemsCarrito.length === 0) {
         throw new Error('Tu carrito está vacío. Agregá al menos un producto para confirmar el pedido.');
     }
@@ -12524,8 +12626,16 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 referencias_domicilio: referenciasDom || null,
                 email_contacto: String(postalRaw.email || payload.vecino_email || '').trim().slice(0, 160) || null
             };
-        } else if (modalidad === 'ENVIO_BARRIAL' && !String(payload.direccion_entrega || '').trim()) {
-            throw new Error('Por favor indicá tu dirección para el envío a domicilio.');
+        }
+        let direccionBarrialValidada = '';
+        if (modalidad === 'ENVIO_BARRIAL') {
+            const valDir = validarDireccionBarrialVecino(payload.direccion_entrega || '', Boolean(payload.direccion_sin_numero));
+            if (!valDir.ok) {
+                const errDir = new Error(valDir.error);
+                errDir.statusCode = 400;
+                throw errDir;
+            }
+            direccionBarrialValidada = valDir.direccionNormalizada;
         }
 
         const proxima = calcularProximaEntregaNodo(nodo.config_ventanas_corte, payload.fecha_hora_simulada || null);
@@ -12686,10 +12796,6 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
         const reservaStockEstadoInicial = estadoPago === 'PENDIENTE_TRANSFERENCIA' ? 'ACTIVA' : 'CONFIRMADA';
 
         // Registrar o actualizar el comprador de forma determinista por clave única (nodo_id, telefono_normalizado)
-        const telNormVecino = normalizarTelefonoVecinoNodo(vecinoTelefono);
-        if (!telNormVecino || telNormVecino.length < 7) {
-            throw new Error('Por favor ingresá un número de WhatsApp válido con código de área (ej: 221 501-1101).');
-        }
         let dirPostalFormateada = '';
         if (esPedidoPostal && datosPostalesValidados) {
             if (datosPostalesValidados.modalidad_postal === 'SUCURSAL') {
@@ -12702,7 +12808,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
         const dirVecino = esPedidoPostal
             ? dirPostalFormateada
             : (modalidad === 'ENVIO_BARRIAL'
-                ? String(payload.direccion_entrega || '').trim()
+                ? direccionBarrialValidada
                 : (nodo.direccion_retiro || ''));
         const entrecallesVecino = esPedidoPostal
             ? (datosPostalesValidados?.referencias_domicilio || '')
@@ -12887,7 +12993,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
         const direccionFinal = esPedidoPostal
             ? dirPostalFormateada
             : (modalidad === 'ENVIO_BARRIAL'
-                ? String(payload.direccion_entrega || '').trim()
+                ? direccionBarrialValidada
                 : (nodo.direccion_retiro || nodo.barrio_zona || ''));
 
         const fechaEntregaIsoEfectiva = esPedidoPostal
@@ -21010,6 +21116,77 @@ async function geocodificarDireccionParaGestor(nodoId, query = '') {
     return geocodificarDireccionArgentina(query);
 }
 
+async function geocodificarDireccionParaTienda(slug, query = '') {
+    await asegurarEsquemaNodosBarriales();
+    const nodoRes = await db.query(
+        `SELECT id, slug, nombre_marca, barrio_zona, direccion_retiro, latitud, longitud
+         FROM public.nodos_maestro
+         WHERE (LOWER(slug) = LOWER($1) OR LOWER(COALESCE(slug_historico, '')) = LOWER($1))
+           AND COALESCE(activo, true) = true
+         ORDER BY CASE WHEN LOWER(slug) = LOWER($1) THEN 0 ELSE 1 END
+         LIMIT 1`,
+        [String(slug || '').trim()]
+    );
+    if (nodoRes.rows.length === 0) {
+        const err = new Error('Tienda no encontrada.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const nodo = nodoRes.rows[0];
+    let q = String(query || '').trim().replace(/\s+/g, ' ');
+    if (q.length < 3) {
+        return { resultados: [], query_normalizada: q, fuente_principal: 'vacio' };
+    }
+
+    // Quitar "S/N" o "Lote ..." sueltos que confunden a GeoRef
+    q = q.replace(/\b(s\s*[\/\\]\s*n|sin\s+n[uú]mero)\b/gi, '').replace(/\s+/g, ' ').trim();
+    if (/^\d{1,3}(\s+bis)?(\s+\d{1,5}|\s*(y|e\/|esq\.?|esquina)\s*\d{1,3}|$)/i.test(q)) {
+        q = `Calle ${q}`;
+    }
+
+    const latCentro = Number(nodo.latitud);
+    const lngCentro = Number(nodo.longitud);
+    const tieneCentro = Number.isFinite(latCentro) && Number.isFinite(lngCentro) && latCentro !== 0 && lngCentro !== 0;
+
+    if (!q.includes(',')) {
+        const esZonaLaPlata = (tieneCentro && latCentro <= -34.80 && latCentro >= -35.15 && lngCentro >= -58.20 && lngCentro <= -57.80)
+            || /la\s+plata|para[ií]so|hornos|tolosa|city\s+bell|gonnet|berisso|ensenada|olmos|ringuelet|hern[aá]ndez/i.test(
+                `${nodo.barrio_zona || ''} ${nodo.direccion_retiro || ''}`
+            );
+        if (esZonaLaPlata) {
+            q = `${q}, La Plata, Buenos Aires`;
+        } else if (nodo.barrio_zona) {
+            q = `${q}, ${String(nodo.barrio_zona).trim()}, Argentina`;
+        } else {
+            q = `${q}, Buenos Aires, Argentina`;
+        }
+    }
+
+    const partidoHint = /la\s+plata/i.test(q) ? 'La Plata' : '';
+    const raw = await geocodificarDireccionArgentina(q, { partido_hint: partidoHint });
+    let lista = Array.isArray(raw?.resultados) ? raw.resultados.slice() : [];
+
+    if (tieneCentro && lista.length > 0) {
+        lista = lista
+            .map((item) => {
+                const distM = _calcularDistanciaMetrosGeo(latCentro, lngCentro, Number(item.lat), Number(item.lng));
+                return { ...item, distancia_metros_nodo: Number.isFinite(distM) ? Math.round(distM) : null };
+            })
+            .sort((a, b) => (a.distancia_metros_nodo ?? 99999999) - (b.distancia_metros_nodo ?? 99999999));
+
+        const cercanos = lista.filter(x => x.distancia_metros_nodo != null && x.distancia_metros_nodo <= 35000);
+        if (cercanos.length > 0) {
+            lista = cercanos;
+        }
+    }
+
+    return {
+        resultados: lista.slice(0, 5),
+        query_normalizada: raw?.query_normalizada || q,
+        fuente_principal: raw?.fuente_principal || 'sin_resultados'
+    };
+}
+
 async function sugerirOrdenRepartoGestor(nodoId, payload = {}) {
     await asegurarEsquemaNodosBarriales();
     const nodo = await _obtenerNodoActivoParaGestor(nodoId);
@@ -23267,6 +23444,10 @@ module.exports = {
     confirmarRecepcionLotePorGestor,
     actualizarEstadoEntregaVecinoPorGestor,
     geocodificarDireccionParaGestor,
+    geocodificarDireccionParaTienda,
+    validarWhatsappArgentino10,
+    validarNombreApellidoVecino,
+    validarDireccionBarrialVecino,
     optimizarOrdenParadasReparto,
     sugerirOrdenRepartoGestor,
     guardarOrdenManualRepartoGestor,
