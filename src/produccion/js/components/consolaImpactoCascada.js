@@ -1147,12 +1147,46 @@
         const mostrarToolbarLista = STATE.tabActiva === 'listas_activas'
             || (STATE.tabActiva === 'secundario' && STATE.subTabSecundaria === 'apagadas_b2b');
 
-        const bannerFiltroExplicitoHtml = (STATE.skusFiltroExplicito instanceof Set && STATE.skusFiltroExplicito.size > 0) ? `
-          <div style="margin-bottom:8px;padding:8px 12px;background:rgba(147,51,234,0.16);border:1px solid rgba(168,85,247,0.5);border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:0.78rem;color:#f3e8ff;">
-            <span>🎯 <strong>Radar prefiltrado (${STATE.skusFiltroExplicito.size} SKUs):</strong> ${esc(STATE.etiquetaFiltroExplicito || 'Artículos afectados')}</span>
-            <button type="button" onclick="window._consolaCascadaLimpiarFiltroSkus()" style="padding:4px 10px;border-radius:6px;border:1px solid rgba(168,85,247,0.55);background:#1e1b4b;color:#e9d5ff;font-size:0.74rem;font-weight:700;cursor:pointer;">✕ Ver Radar Completo</button>
-          </div>
-        ` : '';
+        let bannerFiltroExplicitoHtml = '';
+        if (STATE.skusFiltroExplicito instanceof Set && STATE.skusFiltroExplicito.size > 0) {
+            const skusFocoArr = Array.from(STATE.skusFiltroExplicito);
+            const skuFoco = skusFocoArr.length === 1 ? skusFocoArr[0] : '';
+            const ctxFoco = skuFoco ? obtenerContextoSkuFoco(skuFoco) : null;
+            const hayImpactoVisibleFoco = (gruposActivos.length + catNodosVis.length + ofertasNodosVis.length) > 0;
+
+            let notaFocoHtml = '';
+            if (ctxFoco && !hayImpactoVisibleFoco) {
+                if (ctxFoco.listasTotalesCount > 0 && ctxFoco.listasActivasCount === 0) {
+                    notaFocoHtml = `<div style="font-size:0.75rem;color:#fde68a;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);border-radius:6px;padding:6px 10px;">ℹ️ Este artículo tiene sus <strong>${ctxFoco.listasTotalesCount} lista(s) B2B apagadas</strong> (<code>disponible = false</code> — no se activará ninguna automáticamente)${ctxFoco.loteDifiere ? ` y su último lote (${fmtMoney(ctxFoco.costoLoteKg)}/kg) aún requiere conciliarse primero en <strong>🤖 Conciliar IA (ver lote)</strong> o simularse con <strong>⚡ Simular Costo Puntual</strong>` : ''}.</div>`;
+                } else if (ctxFoco.listasTotalesCount === 0) {
+                    notaFocoHtml = `<div style="font-size:0.75rem;color:#fde68a;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);border-radius:6px;padding:6px 10px;">ℹ️ Este artículo aún no tiene listas comerciales asignadas${ctxFoco.loteDifiere ? `; podés conciliar primero el costo de su lote (${fmtMoney(ctxFoco.costoLoteKg)}/kg) en <strong>🤖 Conciliar IA</strong>` : ''}.</div>`;
+                } else if (ctxFoco.loteDifiere) {
+                    notaFocoHtml = `<div style="font-size:0.75rem;color:#bae6fd;background:rgba(2,132,199,0.12);border:1px solid rgba(56,189,248,0.35);border-radius:6px;padding:6px 10px;">ℹ️ Su costo base actual ya coincide con las listas, pero ingresó un lote a <strong>${fmtMoney(ctxFoco.costoLoteKg)}/kg</strong> (vs ${fmtMoney(ctxFoco.costoActualKg)}/kg). Conciliá primero el lote en <strong>🤖 Conciliar IA (ver lote)</strong> o simulalo con <strong>⚡ Simular Costo Puntual</strong>.</div>`;
+                } else {
+                    notaFocoHtml = `<div style="font-size:0.75rem;color:#cbd5e1;background:rgba(15,23,42,0.55);border:1px solid #334155;border-radius:6px;padding:6px 10px;">ℹ️ Sin desfases de precios activos en este momento. Usá los accesos directos para conciliar lotes o revisar en Pizarra.</div>`;
+                }
+            }
+
+            const accionesFocoHtml = ctxFoco ? `
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <button type="button" onclick="window._consolaCascadaAbrirConciliacion('${esc(ctxFoco.sku)}')" style="padding:4px 10px;border-radius:6px;border:1px solid rgba(139,92,246,0.55);background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff;font-size:0.74rem;font-weight:700;cursor:pointer;">🤖 Conciliar IA (ver lote)</button>
+                <button type="button" onclick="window._consolaCascadaAbrirEnPizarra('${esc(ctxFoco.sku)}')" style="padding:4px 10px;border-radius:6px;border:1px solid rgba(56,189,248,0.45);background:rgba(56,189,248,0.16);color:#bae6fd;font-size:0.74rem;font-weight:700;cursor:pointer;">🔎 Ver en Pizarra (LDN ${ctxFoco.ldnNum})</button>
+                <a href="${esc(buildUrlFinanzasBunker(ctxFoco.sku))}" target="_blank" rel="noopener" style="padding:4px 10px;border-radius:6px;border:1px solid rgba(16,185,129,0.45);background:rgba(16,185,129,0.16);color:#6ee7b7;font-size:0.74rem;font-weight:700;text-decoration:none;display:inline-flex;align-items:center;">💰 Finanzas Búnker</a>
+                <button type="button" onclick="window._consolaCascadaSimularSkuFoco('${esc(ctxFoco.sku)}')" style="padding:4px 10px;border-radius:6px;border:1px solid rgba(245,158,11,0.5);background:rgba(245,158,11,0.18);color:#fde68a;font-size:0.74rem;font-weight:700;cursor:pointer;">⚡ Simular Costo Puntual</button>
+                <button type="button" onclick="window._consolaCascadaLimpiarFiltroSkus()" style="padding:4px 10px;border-radius:6px;border:1px solid rgba(168,85,247,0.55);background:#1e1b4b;color:#e9d5ff;font-size:0.74rem;font-weight:700;cursor:pointer;">✕ Ver Radar Completo</button>
+              </div>
+            ` : `<button type="button" onclick="window._consolaCascadaLimpiarFiltroSkus()" style="padding:4px 10px;border-radius:6px;border:1px solid rgba(168,85,247,0.55);background:#1e1b4b;color:#e9d5ff;font-size:0.74rem;font-weight:700;cursor:pointer;">✕ Ver Radar Completo</button>`;
+
+            bannerFiltroExplicitoHtml = `
+              <div style="margin-bottom:8px;padding:9px 12px;background:rgba(147,51,234,0.16);border:1px solid rgba(168,85,247,0.5);border-radius:8px;display:flex;flex-direction:column;gap:8px;font-size:0.78rem;color:#f3e8ff;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <span>🎯 <strong>Radar prefiltrado (${STATE.skusFiltroExplicito.size} SKU${STATE.skusFiltroExplicito.size === 1 ? '' : 's'}):</strong> ${ctxFoco ? `<strong>${esc(ctxFoco.nombre)}</strong> <span style="font-family:monospace;color:#e9d5ff;">[${esc(ctxFoco.sku)}]</span> · <span style="color:#bae6fd;font-weight:700;">LDN ${ctxFoco.ldnNum}</span>` : esc(STATE.etiquetaFiltroExplicito || 'Artículos afectados')}</span>
+                  ${accionesFocoHtml}
+                </div>
+                ${notaFocoHtml}
+              </div>
+            `;
+        }
 
         const toolbarBuscadorHtml = `
           ${bannerFiltroExplicitoHtml}
@@ -1261,15 +1295,9 @@
         body.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
             <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-              ${enFoco ? `
-                <span style="padding:8px 14px;border-radius:8px;border:1px solid rgba(168,85,247,0.55);background:rgba(147,51,234,0.2);color:#f3e8ff;font-weight:800;font-size:0.84rem;">
-                  🎯 Radar Enfocado (${STATE.skusFiltroExplicito.size} SKUs)
-                </span>
-                <button type="button" onclick="window._consolaCascadaLimpiarFiltroSkus()" style="padding:7px 12px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-weight:700;font-size:0.78rem;cursor:pointer;">✕ Ver Radar Completo</button>
-              ` : `
-                <button type="button" onclick="window._consolaCascadaSetModo('RADAR')" style="padding:8px 14px;border-radius:8px;border:1px solid ${STATE.modo === 'RADAR' ? '#f59e0b' : '#334155'};background:${STATE.modo === 'RADAR' ? 'rgba(245,158,11,0.18)' : '#1e293b'};color:#f8fafc;font-weight:700;cursor:pointer;">📡 Radar Global (Desfases Pendientes)</button>
-                <button type="button" onclick="window._consolaCascadaSetModo('DISPARADOR')" style="padding:8px 14px;border-radius:8px;border:1px solid ${STATE.modo === 'DISPARADOR' ? '#10b981' : '#334155'};background:${STATE.modo === 'DISPARADOR' ? 'rgba(16,185,129,0.18)' : '#1e293b'};color:#f8fafc;font-weight:700;cursor:pointer;">⚡ Simular Cambio de Costo Puntual</button>
-              `}
+              <button type="button" onclick="window._consolaCascadaSetModo('RADAR')" style="padding:8px 14px;border-radius:8px;border:1px solid ${STATE.modo === 'RADAR' ? '#f59e0b' : '#334155'};background:${STATE.modo === 'RADAR' ? 'rgba(245,158,11,0.18)' : '#1e293b'};color:#f8fafc;font-weight:700;cursor:pointer;">${enFoco ? `🎯 Radar Enfocado (${STATE.skusFiltroExplicito.size} SKU${STATE.skusFiltroExplicito.size === 1 ? '' : 's'})` : '📡 Radar Global (Desfases Pendientes)'}</button>
+              ${(!enFoco || STATE.skusFiltroExplicito.size === 1) ? `<button type="button" onclick="window._consolaCascadaSetModo('DISPARADOR')" style="padding:8px 14px;border-radius:8px;border:1px solid ${STATE.modo === 'DISPARADOR' ? '#10b981' : '#334155'};background:${STATE.modo === 'DISPARADOR' ? 'rgba(16,185,129,0.18)' : '#1e293b'};color:#f8fafc;font-weight:700;cursor:pointer;">⚡ Simular Cambio de Costo Puntual</button>` : ''}
+              ${enFoco ? `<button type="button" onclick="window._consolaCascadaLimpiarFiltroSkus()" style="padding:7px 12px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-weight:700;font-size:0.78rem;cursor:pointer;">✕ Ver Radar Completo</button>` : ''}
             </div>
             <div style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:#1e293b;border:1px solid #334155;border-radius:8px;font-size:0.78rem;">
               <label for="cascada-piso-ganancia-input" style="color:#cbd5e1;font-weight:700;">Piso Ganancia Real ($):</label>
@@ -1277,7 +1305,7 @@
             </div>
           </div>
 
-          ${!enFoco && STATE.modo === 'DISPARADOR' ? `
+          ${STATE.modo === 'DISPARADOR' ? `
             <div style="padding:14px;background:#1e293b;border:1px solid #334155;border-radius:10px;margin-bottom:14px;">
               <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
                 <select id="cascada-tipo-disparador" onchange="window._consolaCascadaSetTipo(this.value)" style="background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:8px;padding:7px 10px;">
@@ -1832,6 +1860,92 @@
             }
         }
     };
+    function obtenerContextoSkuFoco(sku) {
+        const cleanSku = String(sku || '').trim();
+        const skuUpper = cleanSku.toUpperCase();
+        const master = window.pizarraSimulacionMaster || {};
+        const artMaster = (master.articulosBunker || []).find(
+            a => normSkuJs(a.articulo_id) === skuUpper
+        );
+        const artSelector = (STATE.radarData?.selectores?.articulos_bunker || []).find(
+            a => normSkuJs(a.articulo_id) === skuUpper
+        );
+        const art = artMaster || artSelector || null;
+        let ldnNum = Number(artMaster?.ldn_canonica?.ldn || 0);
+        if (!ldnNum && (artSelector?.ldn_codigo || artSelector?.ldn)) {
+            const mLdn = String(artSelector.ldn_codigo || artSelector.ldn).match(/(\d+)/);
+            if (mLdn) ldnNum = Number(mLdn[1]);
+        }
+        if (!ldnNum) ldnNum = artMaster?.tiene_receta ? 2 : 1;
+
+        const kilosUnidad = Math.max(0.001, Number(art?.kilos_unidad || 1));
+        const costoBase = Number(art?.costo_base || 0);
+        const costoActualKg = costoBase > 0 ? (costoBase / kilosUnidad) : 0;
+
+        const listasArt = (master.articulosListas || []).filter(
+            la => normSkuJs(la.articulo_numero) === skuUpper
+        );
+        const listasActivasCount = listasArt.length > 0
+            ? listasArt.filter(la => la.disponible === true).length
+            : Number(artSelector?.listas_activas_count || 0);
+        const listasTotalesCount = listasArt.length > 0
+            ? listasArt.length
+            : Number(artSelector?.listas_totales_count || 0);
+
+        const loteReciente = (master.lotes || []).find(
+            l => normSkuJs(l.destino_id) === skuUpper
+        ) || null;
+        const costoLoteKg = loteReciente
+            ? Number(loteReciente.costo_kilo_al_momento || 0)
+            : Number(artSelector?.costo_ultimo_lote_kg || 0);
+        const loteDifiere = costoLoteKg > 0 && Math.abs(costoLoteKg - costoActualKg) >= 0.5;
+
+        return {
+            sku: art?.articulo_id || cleanSku,
+            nombre: art?.descripcion_generada || art?.descripcion || art?.nombre || cleanSku,
+            ldnNum,
+            kilosUnidad,
+            costoBase,
+            costoActualKg,
+            listasActivasCount,
+            listasTotalesCount,
+            loteReciente,
+            costoLoteKg,
+            loteDifiere,
+            artMaster: artMaster || null
+        };
+    }
+
+    window._consolaCascadaAbrirConciliacion = function (sku) {
+        const cleanSku = String(sku || '').trim();
+        if (!cleanSku) return;
+        window.cerrarConsolaImpactoCascada();
+        if (typeof window.abrirModuloConciliacionIA === 'function') {
+            window.abrirModuloConciliacionIA(cleanSku);
+        }
+    };
+
+    window._consolaCascadaSimularSkuFoco = function (sku) {
+        const ctx = obtenerContextoSkuFoco(sku);
+        STATE.modo = 'DISPARADOR';
+        STATE.tipoDisparador = 'ARTICULO_BUNKER';
+        STATE.itemSeleccionado = { key: ctx.sku };
+        STATE.calidadSeleccionadaId = null;
+        renderizarModal();
+        const searchInp = document.getElementById('cascada-search-input');
+        if (searchInp) {
+            searchInp.value = ctx.sku;
+            window._consolaCascadaRefrescarLista();
+        }
+        const costoInp = document.getElementById('cascada-nuevo-costo-input');
+        if (costoInp) {
+            const sugeridoBulto = ctx.costoLoteKg > 0
+                ? Number((ctx.costoLoteKg * ctx.kilosUnidad).toFixed(2))
+                : ctx.costoBase;
+            costoInp.value = String(sugeridoBulto || 0);
+        }
+    };
+
     window._consolaCascadaAbrirEnPizarra = function (sku) {
         const cleanSku = String(sku || '').trim();
         if (!cleanSku) return;
@@ -1840,28 +1954,68 @@
             const modal = document.getElementById('modal-consola-cascada');
             if (modal) modal.style.display = 'none';
         }
-        const art = (window.pizarraSimulacionMaster?.articulosBunker || []).find(
-            a => String(a.articulo_id || '').trim().toUpperCase() === cleanSku.toUpperCase()
-        );
-        const ldnArt = Number(art?.ldn_canonica?.ldn || 0);
-        if (ldnArt >= 1 && ldnArt <= 6 && typeof window.cambiarContextoLDN === 'function') {
+        const ctx = obtenerContextoSkuFoco(cleanSku);
+        const art = ctx.artMaster;
+        const ldnArt = ctx.ldnNum;
+        if (ldnArt >= 1 && ldnArt <= 8 && typeof window.cambiarContextoLDN === 'function') {
             window.cambiarContextoLDN(ldnArt);
         } else if (typeof window.cambiarContextoLDN === 'function') {
             window.cambiarContextoLDN(2);
         }
+
+        const searchEl = document.getElementById('search-articulos');
+        if (searchEl) {
+            searchEl.value = ctx.sku;
+        }
+
+        if (ldnArt === 1) {
+            const accSin = document.getElementById('accordion-sin-receta');
+            if (accSin && !accSin.classList.contains('open') && typeof window.toggleAccordion === 'function') {
+                window.toggleAccordion('accordion-sin-receta');
+            }
+            if (art) {
+                const famName = String(art.familia_nombre || art.familia || art.rubro || 'Sin Familia').trim();
+                const famIdKey = art.familia_id ? String(art.familia_id) : famName.toLowerCase().replace(/\s+/g, '_');
+                const subfamName = String(art.propiedades_dinamicas?.articulo_principal || art.descripcion || 'Sin Atributo Principal').trim();
+                const subfamKey = `${famIdKey}___${subfamName.toLowerCase()}`;
+                if (window.pizarraFamiliasDesplegadas instanceof Set) window.pizarraFamiliasDesplegadas.add(famIdKey);
+                if (window.pizarraSubfamiliasDesplegadas instanceof Set) window.pizarraSubfamiliasDesplegadas.add(subfamKey);
+            }
+        } else if (ldnArt === 2) {
+            const accCon = document.getElementById('accordion-con-receta');
+            if (accCon && !accCon.classList.contains('open') && typeof window.toggleAccordion === 'function') {
+                window.toggleAccordion('accordion-con-receta');
+            }
+        }
+
+        if (typeof window.filtrarArticulos === 'function') {
+            window.filtrarArticulos(true);
+        } else if (typeof window.renderizarArticulosBunkerLDN1 === 'function') {
+            window.renderizarArticulosBunkerLDN1();
+        }
+
         const sec = document.getElementById('contrast-section');
         if (sec && !sec.classList.contains('open') && typeof window.toggleAccordion === 'function') {
             window.toggleAccordion('contrast-section');
         }
         if (typeof window.seleccionarArticulo === 'function') {
-            window.seleccionarArticulo(art ? art.articulo_id : cleanSku);
+            window.seleccionarArticulo(ctx.sku);
         }
         setTimeout(() => {
-            const panelMo = document.getElementById('panel-mo-directa-pizarra') || document.getElementById('contrast-art-header');
-            if (panelMo && typeof panelMo.scrollIntoView === 'function') {
-                panelMo.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            const targetEl = (ldnArt === 1 ? document.getElementById('accordion-sin-receta') : document.getElementById('accordion-con-receta'))
+                || document.getElementById('panel-mo-directa-pizarra')
+                || document.getElementById('contrast-art-header');
+            if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+                targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
             }
         }, 120);
+    };
+
+    window._consolaCascadaRefrescarSiAbierta = function () {
+        const modal = document.getElementById('modal-consola-cascada');
+        if (modal && modal.style.display && modal.style.display !== 'none' && STATE.radarData) {
+            renderizarModal();
+        }
     };
 
     document.addEventListener('DOMContentLoaded', () => {

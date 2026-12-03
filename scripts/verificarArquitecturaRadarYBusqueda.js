@@ -525,8 +525,8 @@ async function main() {
     // Verificar cache-buster y semántica limpia del botón superior Radar + apertura inteligente de solapa
     assert(pizarraHtml.includes('id="radar-costos-icono"') && pizarraHtml.includes('id="radar-suspenso-pill"'),
         'pizarra-simulacion.html debe incluir radar-costos-icono y radar-suspenso-pill');
-    assert(pizarraHtml.includes('/js/components/consolaImpactoCascada.js?v=20261130_radar_semaforo_y_tab_inteligente'),
-        'pizarra-simulacion.html debe servir consolaImpactoCascada.js con ?v=20261130_radar_semaforo_y_tab_inteligente');
+    assert(pizarraHtml.includes('/js/components/consolaImpactoCascada.js?v=20261203_radar_foco_accesos'),
+        'pizarra-simulacion.html debe servir consolaImpactoCascada.js con ?v=20261203_radar_foco_accesos');
 
     const radarBtnMock = { style: {}, title: '' };
     const radarBadgeMock = { textContent: '', style: {} };

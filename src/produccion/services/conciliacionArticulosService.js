@@ -546,6 +546,138 @@ class ConciliacionArticulosService {
     }
 
     /**
+     * Normaliza razón social de proveedor para matching intra-proveedor en Solapa 2.
+     */
+    normalizarNombreProveedorHabitual(nombre) {
+        return String(nombre || '')
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/\b(s\.?r\.?l\.?|s\.?a\.?s?\.?|s\.?c\.?a\.?|ltda\.?)\b/gi, ' ')
+            .replace(/[^a-z0-9\s]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    coincideProveedorHabitual(nombreOferta, nombreHabitual) {
+        const rawO = String(nombreOferta || '').toLowerCase().trim();
+        const rawH = String(nombreHabitual || '').toLowerCase().trim();
+        if (!rawO || !rawH) return false;
+        if (rawO.includes(rawH) || (rawO.length >= 3 && rawH.includes(rawO))) return true;
+        const normO = this.normalizarNombreProveedorHabitual(rawO);
+        const normH = this.normalizarNombreProveedorHabitual(rawH);
+        if (normO.length >= 3 && normH.length >= 3) {
+            return normO.includes(normH) || normH.includes(normO);
+        }
+        return false;
+    }
+
+    /**
+     * Limpia pesos, formatos de bulto (1x10, 5kg, x 5) y puntuación para comparar descripciones en Solapa 2.
+     */
+    limpiarDescripcionPresentacion(texto) {
+        return String(texto || '')
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/\b\d+\s*x\s*\d+(?:[.,]\d+)?\s*(?:kg|kilos?|k|g|grs?|gramos?|l|lt|u|unid\w*)?\b/gi, ' ')
+            .replace(/\b(?:x\s*)?\d+(?:[.,]\d+)?\s*(?:kg|kilos?|k|g|grs?|gramos?|l|lt|u|unid\w*)\b/gi, ' ')
+            .replace(/\bx\s*\d+\b/gi, ' ')
+            .replace(/[^a-z0-9\s]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    /**
+     * Evalúa coincidencia de tag en DESCRIPCION para Solapa 3.
+     * En modo INCLUIR aplica equivalencias controladas de raíces gemelas de rubro;
+     * en modo EXCLUIR evalúa coincidencia literal estricta.
+     */
+    evaluarTagDescripcionOperador(textoNorm, tagTextoNorm, modoFilter = 'INCLUIR') {
+        const hay = String(textoNorm || '');
+        const tag = String(tagTextoNorm || '').trim();
+        if (!tag) return true;
+        if (String(modoFilter || 'INCLUIR').toUpperCase() !== 'INCLUIR') {
+            return !hay.includes(tag);
+        }
+
+        const GRUPOS_RAICES_GEMELAS = [
+            {
+                claves: ['seco', 'secos', 'seca', 'secas', 'deshidratado', 'deshidratados', 'deshidratada', 'deshidratadas', 'deshidratad', 'desecado', 'desecados', 'desecada', 'desecadas', 'desecad'],
+                raices: ['seco', 'seca', 'deshidratad', 'desecad']
+            },
+            {
+                claves: ['caju', 'castana', 'castanas'],
+                raices: ['caju', 'castana'],
+                excluirRegex: /\bcajun\b/gi
+            },
+            {
+                claves: ['pasa', 'pasas', 'sultanina', 'sultaninas'],
+                raices: ['pasa', 'sultanina']
+            },
+            {
+                claves: ['quinoa', 'quinua'],
+                raices: ['quinoa', 'quinua']
+            },
+            {
+                claves: ['anana', 'ananas', 'pina', 'pinas'],
+                raices: ['anana', 'pina']
+            },
+            {
+                claves: ['escurrida', 'escurridas', 'escurrido', 'escurridos', 'abrillantada', 'abrillantadas', 'abrillantado', 'abrillantados'],
+                raices: ['escurrid', 'abrillantad']
+            }
+        ];
+
+        const grupo = GRUPOS_RAICES_GEMELAS.find(g => g.claves.includes(tag));
+        if (!grupo) {
+            return hay.includes(tag);
+        }
+        const hayEval = grupo.excluirRegex ? hay.replace(grupo.excluirRegex, ' ') : hay;
+        return grupo.raices.some(r => hayEval.includes(r));
+    }
+
+    /**
+     * Valida compatibilidad de naturaleza (harina/aceite/bebida/etc.) y descarta derivados procesados en conserva/aceite.
+     */
+    esOfertaCompatibleNaturalezaYNoDerivado(oferta, fichaSemantica) {
+        const desc = (oferta.descripcion_proveedor || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const espec = (oferta.especificacion || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const textoCompleto = `${desc} ${espec}`;
+        const entidadNorm = String(fichaSemantica?.entidad || '').toLowerCase().trim();
+        const refNormTarget = String(fichaSemantica?.nombre_referencia || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const attrTarget = fichaSemantica?.atributos || this.analizarAtributosTexto(`${refNormTarget} ${fichaSemantica?.estado || ''}`);
+        const attrOferta = this.analizarAtributosTexto(textoCompleto);
+
+        if (attrTarget.es_harina !== attrOferta.es_harina) return false;
+        if (Boolean(attrTarget.es_salvado) !== Boolean(attrOferta.es_salvado)) return false;
+        if (Boolean(attrTarget.es_aceite) !== Boolean(attrOferta.es_aceite)) return false;
+        if (attrTarget.es_bebida !== attrOferta.es_bebida) return false;
+        if (attrTarget.es_pasta !== attrOferta.es_pasta) return false;
+        if (attrTarget.es_confiteria !== attrOferta.es_confiteria) return false;
+        if (attrTarget.es_mix !== attrOferta.es_mix) return false;
+
+        const permiteAlmibar = (entidadNorm === 'escurrida' || refNormTarget.includes('almibar'));
+        const esTomateHumedo = (entidadNorm === 'tomate' && !refNormTarget.includes('triturad') && /\b(perita|triturad[oa]s?|salsa|extracto|pure|botella|lata)\b/i.test(textoCompleto));
+        const esDerivadoProcesado = desc.includes('mermelad') ||
+                                   (!permiteAlmibar && desc.includes('almibar')) ||
+                                   esTomateHumedo ||
+                                   desc.includes('pure') ||
+                                   (!refNormTarget.includes('dulce') && desc.includes('dulce')) ||
+                                   (!attrTarget.es_aceite && !refNormTarget.includes('aceite') && (desc.includes('aceite') || espec.includes('aceite'))) ||
+                                   desc.includes('galletit') || desc.includes('gall.') ||
+                                   /\b(barras?|barritas?)\b/i.test(desc) || desc.includes('rocio') ||
+                                   desc.includes('pulpito') || desc.includes('paella') ||
+                                   (!permiteAlmibar && desc.includes('conserva')) || desc.includes('rooibos') ||
+                                   desc.includes('sabor ') ||
+                                   (!refNormTarget.includes('esencia') && desc.includes('esencia')) ||
+                                   espec.includes('galletit');
+        if (esDerivadoProcesado) return false;
+
+        return true;
+    }
+
+    /**
      * Analiza un texto normalizado (sin tildes, minúsculas) y extrae sus atributos de proceso, corte, cáscara y naturaleza
      */
     analizarAtributosTexto(textoNorm) {
@@ -1841,32 +1973,10 @@ class ConciliacionArticulosService {
                 return false;
             }
 
-            // Exclusión estricta por Naturaleza de Producto (Harina, Salvado, Aceite, Bebida, Pasta, Confitería/Bañados, Mixes)
-            if (attrTarget.es_harina !== attrOferta.es_harina) return false;
-            if (Boolean(attrTarget.es_salvado) !== Boolean(attrOferta.es_salvado)) return false;
-            if (Boolean(attrTarget.es_aceite) !== Boolean(attrOferta.es_aceite)) return false;
-            if (attrTarget.es_bebida !== attrOferta.es_bebida) return false;
-            if (attrTarget.es_pasta !== attrOferta.es_pasta) return false;
-            if (attrTarget.es_confiteria !== attrOferta.es_confiteria) return false;
-            if (attrTarget.es_mix !== attrOferta.es_mix) return false;
-
-            // 4. Descartar derivados procesados de cocina / conservas / golosinas / galletitas / barras / tés
-            const permiteAlmibar = (entidadNorm === 'escurrida' || refNormTarget.includes('almibar'));
-            const esTomateHumedo = (entidadNorm === 'tomate' && !refNormTarget.includes('triturad') && /\b(perita|triturad[oa]s?|salsa|extracto|pure|botella|lata)\b/i.test(textoCompleto));
-            const esDerivadoProcesado = desc.includes('mermelad') ||
-                                       (!permiteAlmibar && desc.includes('almibar')) ||
-                                       esTomateHumedo ||
-                                       desc.includes('pure') ||
-                                       (!refNormTarget.includes('dulce') && desc.includes('dulce')) ||
-                                       (!attrTarget.es_aceite && !refNormTarget.includes('aceite') && (desc.includes('aceite') || espec.includes('aceite'))) ||
-                                       desc.includes('galletit') || desc.includes('gall.') ||
-                                       /\b(barras?|barritas?)\b/i.test(desc) || desc.includes('rocio') ||
-                                       desc.includes('pulpito') || desc.includes('paella') ||
-                                       (!permiteAlmibar && desc.includes('conserva')) || desc.includes('rooibos') ||
-                                       desc.includes('sabor ') ||
-                                       (!refNormTarget.includes('esencia') && desc.includes('esencia')) ||
-                                       espec.includes('galletit');
-            if (esDerivadoProcesado) return false;
+            // 4. Exclusión estricta por Naturaleza de Producto y derivados procesados de cocina / conservas
+            if (!this.esOfertaCompatibleNaturalezaYNoDerivado(o, fichaSemantica)) {
+                return false;
+            }
 
             // 5. Exclusión estricta de Cáscara vs Pelado (excepto en Harinas, Aceites, Bebidas o Pistachos):
             if (entidadNorm !== 'pistacho' && !attrTarget.es_harina && !attrTarget.es_aceite && !attrTarget.es_bebida) {
@@ -2515,6 +2625,9 @@ class ConciliacionArticulosService {
 
                 const tagTextoNorm = textRaw.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
                 const textoNorm = textoEvaluado.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+                if (colTarget === 'DESCRIPCION') {
+                    return this.evaluarTagDescripcionOperador(textoNorm, tagTextoNorm, modoFilter);
+                }
                 const contieneMatch = textoNorm.includes(tagTextoNorm);
 
                 if (modoFilter === 'EXCLUIR') {
@@ -2716,27 +2829,55 @@ class ConciliacionArticulosService {
         const proveedorHabitualNombre = loteReciente ? (loteReciente.proveedor_nombre || '') : '';
         const proveedorHabitualCodigo = loteReciente ? (loteReciente.producto_codigo || '') : '';
 
+        const fichaSemantica = this.extraerFichaSemantica(artLamda);
+
         // 2. CAPA PROVEEDOR HABITUAL (Cotejo de Lista Maestra vs. Último Lote)
         const capaHabitual = [];
         if (proveedorHabitualNombre && Array.isArray(ofertasRaw)) {
-            const provHabLower = proveedorHabitualNombre.toLowerCase().trim();
             const codHabLower = (proveedorHabitualCodigo || '').toLowerCase().trim();
+            const ofertasMismoProveedor = ofertasRaw.filter(o =>
+                Number(o.costo_kilo_calculado || 0) > 0 &&
+                this.coincideProveedorHabitual(o.proveedor_nombre, proveedorHabitualNombre)
+            );
 
-            // Priorizar coincidencia exacta por código SKU del proveedor
-            const exactCodeMatches = ofertasRaw.filter(o => {
-                const provO = (o.proveedor_nombre || '').toLowerCase().trim();
-                const codO = (o.codigo_proveedor || '').toLowerCase().trim();
-                return provO.includes(provHabLower) && codHabLower && (codO === codHabLower);
-            });
+            // Escalón 1: coincidencia exacta por código SKU del proveedor
+            const exactCodeMatches = codHabLower
+                ? ofertasMismoProveedor.filter(o => (o.codigo_proveedor || '').toLowerCase().trim() === codHabLower)
+                : [];
 
-            const candidatasHabitual = exactCodeMatches.length > 0 
-                ? exactCodeMatches 
-                : ofertasRaw.filter(o => {
-                    const provO = (o.proveedor_nombre || '').toLowerCase().trim();
-                    const descO = (o.descripcion_proveedor || '').toLowerCase();
-                    return provO.includes(provHabLower) && loteReciente && loteReciente.articulo_descripcion &&
-                           descO.includes(loteReciente.articulo_descripcion.toLowerCase().trim());
+            // Escalón 2: fallback bidireccional limpiando pesos/presentaciones (ej. '5KG', '1x10', 'x 5')
+            let candidatasHabitual = exactCodeMatches;
+            if (candidatasHabitual.length === 0 && loteReciente && loteReciente.articulo_descripcion) {
+                const loteDescClean = this.limpiarDescripcionPresentacion(loteReciente.articulo_descripcion);
+                if (loteDescClean.length >= 4) {
+                    candidatasHabitual = ofertasMismoProveedor.filter(o => {
+                        const descOClean = this.limpiarDescripcionPresentacion(o.descripcion_proveedor);
+                        if (descOClean.length < 4) return false;
+                        return descOClean.includes(loteDescClean) || loteDescClean.includes(descOClean);
+                    });
+                }
+            }
+
+            // Escalón 3: rescate por entidad botánica dentro del mismo proveedor habitual (excluyendo derivados en aceite/conserva)
+            if (candidatasHabitual.length === 0 && fichaSemantica.entidad) {
+                const entTarget = String(fichaSemantica.entidad || '').toLowerCase().trim();
+                const subEntTarget = fichaSemantica.sub_entidad || '';
+                candidatasHabitual = ofertasMismoProveedor.filter(o => {
+                    const descNormO = `${o.descripcion_proveedor || ''} ${o.especificacion || ''}`
+                        .toLowerCase()
+                        .normalize('NFD')
+                        .replace(/[\u0300-\u036f]/g, '');
+                    if (!this.coincideEntidadEnOferta(entTarget, subEntTarget, descNormO)) return false;
+                    if (this.esOfertaCompuestoAjeno(entTarget, descNormO, fichaSemantica.atributos)) return false;
+                    return this.esOfertaCompatibleNaturalezaYNoDerivado(o, fichaSemantica);
                 });
+            }
+
+            candidatasHabitual.sort((a, b) =>
+                (Number(Boolean(a.es_antigua)) - Number(Boolean(b.es_antigua))) ||
+                ((a.antiguedad_dias || 0) - (b.antiguedad_dias || 0)) ||
+                ((a.costo_kilo_calculado || 0) - (b.costo_kilo_calculado || 0))
+            );
 
             candidatasHabitual.forEach(o => {
                 const costoLote = loteReciente ? parseFloat(loteReciente.costo_kilo_al_momento || 0) : 0;
@@ -2760,7 +2901,6 @@ class ConciliacionArticulosService {
         }
 
         // 3. CAPA CHOFER IA (Comité de 4 Agentes sobre el 100% del Mercado incluyendo Proveedor Habitual)
-        const fichaSemantica = this.extraerFichaSemantica(artLamda);
         const capaChoferIA = this.buscarAlternativasMercadoIA(ofertasRaw, fichaSemantica, {
             proveedorNombre: proveedorHabitualNombre,
             productoCodigo: proveedorHabitualCodigo,

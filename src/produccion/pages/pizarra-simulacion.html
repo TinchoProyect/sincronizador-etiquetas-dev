@@ -1812,7 +1812,7 @@
     }
   </style>
   <script src="/shared/busqueda-articulo-helper.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
-  <script src="/js/components/accordion-ldn1.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
+  <script src="/js/components/accordion-ldn1.js?v=20261203_pack_y_aviso_ldn2"></script>
   <script src="/js/components/modalGestionCostos.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
 </head>
 
@@ -2768,6 +2768,9 @@
         const data = await res.json();
         
         window.pizarraSimulacionMaster = data;
+        if (typeof window._consolaCascadaRefrescarSiAbierta === 'function') {
+          window._consolaCascadaRefrescarSiAbierta();
+        }
         restaurarDatosEnMemoria();
         cargarPreferenciaLayoutPaneles();
 
@@ -15864,7 +15867,7 @@
   <script src="/api/produccion/nodos/comunicaciones-modal.js?v=1.2.0_etapa4"></script>
   <script src="/js/components/combosCotizadorPizarra.js?v=1.1.0_etapa4"></script>
   <script src="/js/components/nodosCotizadorPizarra.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
-  <script src="/js/components/consolaImpactoCascada.js?v=20261130_radar_semaforo_y_tab_inteligente"></script>
+  <script src="/js/components/consolaImpactoCascada.js?v=20261203_radar_foco_accesos"></script>
   <script src="/js/components/modalSustitucionIngrediente.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
 </body>
 

@@ -539,18 +539,29 @@ class BunkerService {
             }
 
             // Sobreescribir con los nuevos valores de mano de obra si vienen en articuloData
-            if (articuloData.asistente_minutos !== undefined && articuloData.asistente_minutos !== null) {
-                finalProps.asistente_minutos = parseFloat(articuloData.asistente_minutos) || 0;
-            }
-            if (articuloData.asistente_colaborador_id !== undefined && articuloData.asistente_colaborador_id !== null) {
-                finalProps.asistente_colaborador_id = articuloData.asistente_colaborador_id ? parseInt(articuloData.asistente_colaborador_id) : null;
+            const limpiarManoObraExplicito = Boolean(
+                articuloData.no_producido_por_lambda === true ||
+                (articuloData.receta && articuloData.receta.activa === false)
+            );
+            if (limpiarManoObraExplicito) {
+                finalProps.asistente_minutos = null;
+                finalProps.asistente_colaborador_id = null;
+            } else {
+                if (articuloData.asistente_minutos !== undefined && articuloData.asistente_minutos !== null) {
+                    finalProps.asistente_minutos = parseFloat(articuloData.asistente_minutos) || 0;
+                }
+                if (Object.prototype.hasOwnProperty.call(articuloData, 'asistente_colaborador_id') && articuloData.asistente_colaborador_id !== undefined) {
+                    finalProps.asistente_colaborador_id = articuloData.asistente_colaborador_id ? parseInt(articuloData.asistente_colaborador_id) : null;
+                }
             }
 
-            const minutosMOVal = finalProps.asistente_minutos !== undefined && finalProps.asistente_minutos !== null
-                ? parseFloat(finalProps.asistente_minutos)
-                : null;
+            const minutosMOVal = limpiarManoObraExplicito
+                ? 0
+                : (finalProps.asistente_minutos !== undefined && finalProps.asistente_minutos !== null
+                    ? parseFloat(finalProps.asistente_minutos)
+                    : null);
             let tarifaColabIdDb = null;
-            if (finalProps.asistente_colaborador_id) {
+            if (!limpiarManoObraExplicito && finalProps.asistente_colaborador_id) {
                 try {
                     const resTarifa = await client.query(
                         `SELECT id FROM public.colaboradores_tarifas
@@ -595,8 +606,8 @@ class BunkerService {
                     pack_unidades = EXCLUDED.pack_unidades,
                     familia_id = EXCLUDED.familia_id,
                     codigo_barras = COALESCE(EXCLUDED.codigo_barras, public.bunker_articulos.codigo_barras),
-                    minutos_mano_obra = COALESCE(EXCLUDED.minutos_mano_obra, public.bunker_articulos.minutos_mano_obra),
-                    tarifa_colaborador_id = COALESCE(EXCLUDED.tarifa_colaborador_id, public.bunker_articulos.tarifa_colaborador_id)
+                    minutos_mano_obra = CASE WHEN $23::boolean THEN 0 ELSE COALESCE(EXCLUDED.minutos_mano_obra, public.bunker_articulos.minutos_mano_obra) END,
+                    tarifa_colaborador_id = CASE WHEN $23::boolean THEN NULL ELSE COALESCE(EXCLUDED.tarifa_colaborador_id, public.bunker_articulos.tarifa_colaborador_id) END
             `;
             await client.query(queryBunker, [
                 articulo_id, descripcion, descFinal, costo_base || 0, porcentaje_iva || 21.00, moneda || '($)Pesos', redondeo || 'Ninguno',
@@ -609,7 +620,8 @@ class BunkerService {
                 parseInt(articuloData.familia_id) || 6,
                 codigoBarrasCol,
                 minutosMOVal,
-                tarifaColabIdDb
+                tarifaColabIdDb,
+                limpiarManoObraExplicito
             ]);
 
             // Auto-poblar de forma orgánica el Diccionario Maestro con salvaguarda de SAVEPOINT
@@ -788,8 +800,8 @@ class BunkerService {
                             costo_base_sobrescrito = EXCLUDED.costo_base_sobrescrito,
                             costo_tiempo = EXCLUDED.costo_tiempo,
                             mano_obra_activa = EXCLUDED.mano_obra_activa,
-                            minutos_mano_obra = COALESCE(EXCLUDED.minutos_mano_obra, public.bunker_lista_articulos.minutos_mano_obra),
-                            tarifa_colaborador_id = COALESCE(EXCLUDED.tarifa_colaborador_id, public.bunker_lista_articulos.tarifa_colaborador_id),
+                            minutos_mano_obra = CASE WHEN EXCLUDED.mano_obra_activa = false AND EXCLUDED.costo_tiempo = 0 THEN 0 ELSE COALESCE(EXCLUDED.minutos_mano_obra, public.bunker_lista_articulos.minutos_mano_obra) END,
+                            tarifa_colaborador_id = CASE WHEN EXCLUDED.mano_obra_activa = false AND EXCLUDED.costo_tiempo = 0 THEN NULL ELSE COALESCE(EXCLUDED.tarifa_colaborador_id, public.bunker_lista_articulos.tarifa_colaborador_id) END,
                             iva = EXCLUDED.iva,
                             precio_final = EXCLUDED.precio_final,
                             modo_calculo = EXCLUDED.modo_calculo,
@@ -954,7 +966,7 @@ class BunkerService {
                             }
                         }
                     }
-                } else if (clonarDeId) {
+                } else if (clonarDeId && articuloData.no_producido_por_lambda !== true) {
                     // Fallback tradicional de clonación automática si no se especificó un payload de receta
                     const resReceta = await client.query(
                         `SELECT id, descripcion, enlazado_externo, articulo_sugerido_numero
@@ -1458,8 +1470,8 @@ class BunkerService {
                             costo_base_sobrescrito = EXCLUDED.costo_base_sobrescrito,
                             costo_tiempo = EXCLUDED.costo_tiempo,
                             mano_obra_activa = EXCLUDED.mano_obra_activa,
-                            minutos_mano_obra = COALESCE(EXCLUDED.minutos_mano_obra, public.bunker_lista_articulos.minutos_mano_obra),
-                            tarifa_colaborador_id = COALESCE(EXCLUDED.tarifa_colaborador_id, public.bunker_lista_articulos.tarifa_colaborador_id),
+                            minutos_mano_obra = CASE WHEN EXCLUDED.mano_obra_activa = false AND EXCLUDED.costo_tiempo = 0 THEN 0 ELSE COALESCE(EXCLUDED.minutos_mano_obra, public.bunker_lista_articulos.minutos_mano_obra) END,
+                            tarifa_colaborador_id = CASE WHEN EXCLUDED.mano_obra_activa = false AND EXCLUDED.costo_tiempo = 0 THEN NULL ELSE COALESCE(EXCLUDED.tarifa_colaborador_id, public.bunker_lista_articulos.tarifa_colaborador_id) END,
                             iva = EXCLUDED.iva,
                             precio_final = EXCLUDED.precio_final,
                             modo_calculo = EXCLUDED.modo_calculo,

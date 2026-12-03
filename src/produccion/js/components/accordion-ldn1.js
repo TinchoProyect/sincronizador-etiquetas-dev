@@ -318,7 +318,7 @@ window.particionarIngredientesPizarra = function(masterData) {
             descLower === 'unidad productiva' ||
             skuLower.startsWith('prod');
 
-        if (!esPack && !a.es_pack && a.tiene_receta !== true && !esProduccionInterna) {
+        if (!esPack && a.tiene_receta !== true && !esProduccionInterna) {
             skusComercializacionDirecta.add(skuLower);
         }
     });
@@ -1468,8 +1468,8 @@ function renderizarArticulosBunkerLDN1() {
     // PASO 5: Renderizar Acordeón 2 (Transformados con Receta) en función del ingrediente asociado
     // -------------------------------------------------------------------------
     todos.forEach(art => {
-        // NOTA: Los artículos fraccionados con receta o Packs Padres derivados DEBEN mostrarse en Acordeón 2
-        const esPackPadre = (art.es_pack === true || Boolean(art.pack_hijo_codigo)) && !art.tiene_receta;
+        // NOTA: Solo los artículos fraccionados con receta o Packs Padres reales (con pack_hijo_codigo) DEBEN mostrarse en Acordeón 2
+        const esPackPadre = Boolean(art.pack_hijo_codigo && String(art.pack_hijo_codigo).trim() !== '') && !art.tiene_receta;
         if (art.tiene_receta !== true && !esPackPadre) return;
 
         const skuEvaluadoReceta = esPackPadre ? (art.pack_hijo_codigo || '').trim() : art.articulo_id;
@@ -2285,6 +2285,83 @@ function renderizarArticulosBunkerLDN1() {
     }
 
     // -------------------------------------------------------------------------
+    // AVISO PUENTE [LDN 1 -> LDN 2]: Si hay búsqueda activa en LDN 1 y existen coincidencias con receta en LDN 2
+    // -------------------------------------------------------------------------
+    const wrapperLdn1 = document.getElementById('ldn1-accordions-wrapper') || (accSinReceta ? accSinReceta.parentNode : null);
+    let avisoPuenteEl = document.getElementById('aviso-puente-ldn1-a-ldn2');
+    const hayFiltroActivoLdn1 = contextoActual === 1 && searchTerms.length > 0 && queryRaw.trim().length > 0;
+    let coincidenciasEnLdn2 = [];
+
+    if (hayFiltroActivoLdn1) {
+        coincidenciasEnLdn2 = todos.filter(art => {
+            const skuLower = String(art.articulo_id || '').trim().toLowerCase();
+            if (!skuLower) return false;
+            const esPackPadre = Boolean(art.pack_hijo_codigo && String(art.pack_hijo_codigo).trim() !== '') && !art.tiene_receta;
+            if (art.tiene_receta !== true && !esPackPadre) return false;
+
+            const famId = Number(art.familia_id || 0);
+            const famNombre = String(art.familia_nombre || art.familia || '').toLowerCase().trim();
+            const descLower = String(art.descripcion || '').toLowerCase().trim();
+            const tipoEst = art.ldn_canonica?.tipoEstructura || '';
+            const esProdInt = famId === 42 ||
+                tipoEst === 'WIP_UP' ||
+                tipoEst === 'WIP_AP' ||
+                tipoEst === 'WIP_PREMEZCLA' ||
+                famNombre === 'produccion' ||
+                descLower === 'articulo puente' ||
+                descLower === 'unidad productiva' ||
+                skuLower.startsWith('prod');
+            if (esProdInt) return false;
+
+            const searchableText = window.obtenerTextoBusquedaArticulo(art);
+            const fullIndex = `${searchableText} ${skuLower}`;
+            return (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleTerminosLamda === 'function')
+                ? window.LamdaBusqueda.cumpleTerminosLamda(fullIndex, searchTerms)
+                : searchTerms.every(term => (typeof term === 'object' && term.type === 'isolated_num' ? term.regex.test(fullIndex) : fullIndex.includes(term)));
+        });
+    }
+
+    if (hayFiltroActivoLdn1 && coincidenciasEnLdn2.length > 0 && wrapperLdn1) {
+        if (!avisoPuenteEl) {
+            avisoPuenteEl = document.createElement('div');
+            avisoPuenteEl.id = 'aviso-puente-ldn1-a-ldn2';
+            if (accSinReceta && accSinReceta.parentNode === wrapperLdn1) {
+                wrapperLdn1.insertBefore(avisoPuenteEl, accSinReceta);
+            } else {
+                wrapperLdn1.insertBefore(avisoPuenteEl, wrapperLdn1.firstChild);
+            }
+        }
+        const escTxt = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        const muestra = coincidenciasEnLdn2.slice(0, 8);
+        const resto = coincidenciasEnLdn2.length - muestra.length;
+        const chipsHtml = muestra.map(a => {
+            const skuEsc = escTxt(a.articulo_id);
+            const nomEsc = escTxt(a.descripcion_generada || a.descripcion || a.articulo_id);
+            return `<button type="button" onclick="window.irALdn2DesdeAvisoBusqueda('${skuEsc}')" style="background:rgba(16,185,129,0.14);border:1px solid rgba(16,185,129,0.42);color:#a7f3d0;padding:3px 8px;border-radius:6px;font-size:0.74rem;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:5px;" title="Ir a [LDN 2] y abrir ${nomEsc}"><span style="font-family:monospace;color:#6ee7b7;">[${skuEsc}]</span><span>${nomEsc}</span></button>`;
+        }).join('');
+
+        avisoPuenteEl.style.cssText = 'margin-bottom:10px;padding:10px 14px;border-radius:8px;background:rgba(16,185,129,0.09);border:1px solid rgba(16,185,129,0.38);display:flex;flex-direction:column;gap:8px;';
+        avisoPuenteEl.innerHTML = `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                <div style="font-size:0.80rem;color:#d1fae5;font-weight:600;">
+                    ℹ️ También hay <strong>${coincidenciasEnLdn2.length}</strong> artículo(s) con receta alojado(s) en <strong>[LDN 2] Transformados</strong> que coinciden con <code>"${escTxt(queryRaw.trim())}"</code>:
+                </div>
+                <button type="button" onclick="window.irALdn2DesdeAvisoBusqueda()" style="background:linear-gradient(135deg,#059669,#10b981);color:#062e22;border:none;padding:5px 12px;border-radius:6px;font-size:0.76rem;font-weight:800;cursor:pointer;white-space:nowrap;">
+                    ⚙️ Ver en [LDN 2]
+                </button>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                ${chipsHtml}
+                ${resto > 0 ? `<span style="font-size:0.73rem;color:#94a3b8;font-weight:600;">+${resto} más en [LDN 2]</span>` : ''}
+            </div>
+        `;
+        avisoPuenteEl.style.display = 'flex';
+    } else if (avisoPuenteEl) {
+        avisoPuenteEl.style.display = 'none';
+        avisoPuenteEl.innerHTML = '';
+    }
+
+    // -------------------------------------------------------------------------
     // VIGÍA DEPURADOR COMPLETO EN CONSOLA F12 (AUDITORÍA DE INTEGRIDAD EN TIEMPO REAL)
     // -------------------------------------------------------------------------
     if (window.VigíaPizarra) {
@@ -2309,6 +2386,23 @@ function renderizarArticulosBunkerLDN1() {
         );
     }
 }
+
+// Salto directo desde aviso puente de búsqueda [LDN 1] -> [LDN 2]
+window.irALdn2DesdeAvisoBusqueda = function(skuOpcional) {
+    if (typeof window.cambiarContextoLDN === 'function') {
+        window.cambiarContextoLDN(2);
+    }
+    const accCon = document.getElementById('accordion-con-receta');
+    if (accCon) {
+        setEstadoAcordeon(accCon, true);
+    }
+    if (skuOpcional && typeof window.seleccionarArticulo === 'function') {
+        window.seleccionarArticulo(skuOpcional);
+    }
+    if (accCon && typeof accCon.scrollIntoView === 'function') {
+        setTimeout(() => accCon.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+    }
+};
 
 // Exportar globalmente para el controlador visual
 window.toggleAccordion = toggleAccordion;

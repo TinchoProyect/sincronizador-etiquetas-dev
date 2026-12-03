@@ -563,6 +563,11 @@
                             🌾 <strong>Transformación LDN 1 ➔ LDN 2:</strong> El artículo referente es un bulto cerrado sin receta directa. Al activar la receta, puede vincular la Materia Prima (grano/fruto), seleccionar el envase correspondiente y fijar los minutos de fraccionamiento.
                         </div>
 
+                        <!-- Banner de advertencia cuando un clon hereda receta LDN 2 del referente -->
+                        <div id="aviso_receta_heredada_clon" style="display: none; margin-bottom: 15px; padding: 10px 14px; background: #fffbeb; border-left: 4px solid #f59e0b; border: 1px solid #fcd34d; border-radius: 6px; font-size: 0.85em; color: #92400e;">
+                            ⚠️ <strong>Heredando receta LDN 2</strong> — desmarcá <em>"Activar Receta & Mano de Obra"</em> (o marcá <em>"No Producido por LAMDA"</em>) si es bulto cerrado de compra directa (LDN 1).
+                        </div>
+
                         <div id="receta_contenedor_campos" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 15px;">
                             <!-- Tarjeta 1: Materia Prima Base -->
                             <div style="background: #ffffff; padding: 12px 15px; border-radius: 6px; border: 1px solid #dcfce7; box-shadow: 0 1px 3px rgba(0,0,0,0.05); position: relative;">
@@ -710,6 +715,6 @@
     <!-- Scripts -->
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
     <script src="/shared/busqueda-articulo-helper.js?v=20261129_radar_busqueda_quirurgica"></script>
-    <script src="../js/bunker.js?v=20261202_bunker_antidup_baja"></script>
+    <script src="../js/bunker.js?v=20261203_clon_compra_directa"></script>
 </body>
 </html>

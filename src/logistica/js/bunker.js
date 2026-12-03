@@ -565,6 +565,8 @@ window.limpiarReferente = function() {
     if (panelReceta) panelReceta.style.display = 'none';
     const chkReceta = document.getElementById('chk_activar_receta');
     if (chkReceta) chkReceta.checked = false;
+    const avisoHeredada = document.getElementById('aviso_receta_heredada_clon');
+    if (avisoHeredada) avisoHeredada.style.display = 'none';
 };
 
 window.hidratarFormularioClon = async function(id) {
@@ -3903,7 +3905,7 @@ window.hidratarFormularioEdicion = async function(id, options = {}) {
                 } else if (ldnRef.id === 2) {
                     advertenciasFlujo += `
                         <div style="margin-top: 8px; padding: 8px 12px; background: #fffbeb; border: 1px solid #f59e0b; border-radius: 6px; color: #92400e;">
-                            <strong>📦 Flujo 2 (Fraccionados de Bulto Cerrado):</strong> Se ha heredado la receta (materia prima mono-ingrediente y envase). Si esta nueva fracción utiliza otra presentación de bolsa o insumo padre diferente, actualice el envase o el código de insumo padre en los campos correspondientes.
+                            <strong>📦 Flujo 2 (Fraccionados de Bulto Cerrado):</strong> Heredando receta LDN 2 — desmarcá <em>"Activar Receta & Mano de Obra"</em> o marcá <em>"No Producido por LAMDA"</em> si este artículo es bulto cerrado de compra directa (LDN 1). Si es una fracción nueva, actualizá el envase si corresponde.
                         </div>
                     `;
                 }
@@ -4380,37 +4382,82 @@ window.aplicarCostoRecetaABaseYListas = function(mostrarToast = false) {
     }
 };
 
+window.limpiarRecetaYManoObraFormulario = function() {
+    const chkActivar = document.getElementById('chk_activar_receta');
+    if (chkActivar) chkActivar.checked = false;
+    if (window.estadoRecetaArticulo) {
+        window.estadoRecetaArticulo.activa = false;
+        window.estadoRecetaArticulo.costoTiempo = 0;
+    }
+
+    const cont = document.getElementById('receta_contenedor_campos');
+    if (cont) cont.style.opacity = '0.4';
+
+    const badgeLdn = document.getElementById('badge_receta_ldn');
+    if (badgeLdn) {
+        badgeLdn.innerText = 'Receta Desactivada (LDN 1)';
+        badgeLdn.style.background = '#f1f5f9';
+        badgeLdn.style.color = '#64748b';
+        badgeLdn.style.borderColor = '#cbd5e1';
+    }
+
+    const avisoHeredada = document.getElementById('aviso_receta_heredada_clon');
+    if (avisoHeredada) avisoHeredada.style.display = 'none';
+
+    const chkMO = document.getElementById('receta_mo_activa');
+    if (chkMO) chkMO.checked = false;
+    const moMin = document.getElementById('receta_mo_minutos');
+    if (moMin) moMin.value = '0';
+    const colabSelect = document.getElementById('receta_mo_colaborador');
+    if (colabSelect) colabSelect.value = '';
+
+    window.recalcularCostosReceta();
+    if (typeof window.recalcularTodaLaGrilla === 'function') {
+        window.recalcularTodaLaGrilla();
+    }
+};
+
 window.inicializarEventosReceta = function() {
     const chkActivar = document.getElementById('chk_activar_receta');
     if (chkActivar) {
         chkActivar.addEventListener('change', () => {
+            if (!chkActivar.checked) {
+                window.limpiarRecetaYManoObraFormulario();
+                return;
+            }
+
+            const chkNoProd = document.getElementById('no_producido_por_lambda');
+            if (chkNoProd && chkNoProd.checked) {
+                chkNoProd.checked = false;
+            }
+
             const cont = document.getElementById('receta_contenedor_campos');
-            if (cont) cont.style.opacity = chkActivar.checked ? '1' : '0.4';
-            window.estadoRecetaArticulo.activa = chkActivar.checked;
+            if (cont) cont.style.opacity = '1';
+            window.estadoRecetaArticulo.activa = true;
 
             const badgeLdn = document.getElementById('badge_receta_ldn');
             if (badgeLdn) {
-                if (chkActivar.checked) {
-                    badgeLdn.innerText = 'LDN 2: Fraccionado';
-                    badgeLdn.style.background = '#dcfce7';
-                    badgeLdn.style.color = '#15803d';
-                    badgeLdn.style.borderColor = '#86efac';
-                } else {
-                    badgeLdn.innerText = 'Receta Desactivada (LDN 1)';
-                    badgeLdn.style.background = '#f1f5f9';
-                    badgeLdn.style.color = '#64748b';
-                    badgeLdn.style.borderColor = '#cbd5e1';
-                }
+                badgeLdn.innerText = 'LDN 2: Fraccionado';
+                badgeLdn.style.background = '#dcfce7';
+                badgeLdn.style.color = '#15803d';
+                badgeLdn.style.borderColor = '#86efac';
             }
 
             // Si se acaba de activar y no hay materia prima seleccionada, abrir buscador
-            if (chkActivar.checked && (!window.estadoRecetaArticulo.materiaPrima || !window.estadoRecetaArticulo.materiaPrima.id)) {
+            if (!window.estadoRecetaArticulo.materiaPrima || !window.estadoRecetaArticulo.materiaPrima.id) {
                 window.activarBuscadorMP(true);
             }
 
             window.recalcularCostosReceta();
-            if (chkActivar.checked) {
-                window.aplicarCostoRecetaABaseYListas(false);
+            window.aplicarCostoRecetaABaseYListas(false);
+        });
+    }
+
+    const chkNoProdLambda = document.getElementById('no_producido_por_lambda');
+    if (chkNoProdLambda) {
+        chkNoProdLambda.addEventListener('change', () => {
+            if (chkNoProdLambda.checked) {
+                window.limpiarRecetaYManoObraFormulario();
             }
         });
     }
@@ -4509,6 +4556,8 @@ window.hidratarRecetaArticulo = async function(articuloId, options = {}) {
 
         const tieneReceta = fin.receta_id || (Array.isArray(fin.receta_ingredientes) && fin.receta_ingredientes.length > 0);
 
+        const avisoHeredada = document.getElementById('aviso_receta_heredada_clon');
+
         if (tieneReceta && panel) {
             window.referenteTeniaReceta = true;
             window.estadoRecetaArticulo.activa = true;
@@ -4516,9 +4565,12 @@ window.hidratarRecetaArticulo = async function(articuloId, options = {}) {
             if (cont) cont.style.opacity = '1';
             if (chkActivar) chkActivar.checked = true;
             if (avisoLdn1) avisoLdn1.style.display = 'none';
+            if (avisoHeredada) avisoHeredada.style.display = esModoClon ? 'block' : 'none';
 
             if (badgeOrigen) {
-                badgeOrigen.innerText = esModoClon ? `Heredada de Referente [${articuloId}]` : `Receta Activa #${fin.receta_id || 'Autónoma'}`;
+                badgeOrigen.innerText = esModoClon
+                    ? `Heredada LDN 2 de [${articuloId}] (desmarcar si es compra directa)`
+                    : `Receta Activa #${fin.receta_id || 'Autónoma'}`;
             }
             if (badgeLdn) {
                 badgeLdn.innerText = 'LDN 2: Fraccionado';
@@ -4595,6 +4647,7 @@ window.hidratarRecetaArticulo = async function(articuloId, options = {}) {
             window.referenteTeniaReceta = false;
             window.estadoRecetaArticulo.activa = false;
             window.estadoRecetaArticulo.materiaPrima = null;
+            if (avisoHeredada) avisoHeredada.style.display = 'none';
 
             if (esModoClon) {
                 // MODO CLON DESDE LDN 1: Mostrar el panel disponible pero inactivo, listo para activar
@@ -5191,10 +5244,11 @@ async function guardarArticuloBunker(event) {
             return;
         }
     }
-    const isRecetaActiva = isPanelRecetaVisible && chkReceta && chkReceta.checked && window.estadoRecetaArticulo && window.estadoRecetaArticulo.activa;
+    const isRecetaActiva = !articuloData.no_producido_por_lambda && isPanelRecetaVisible && chkReceta && chkReceta.checked && window.estadoRecetaArticulo && window.estadoRecetaArticulo.activa;
     let recetaPayload = null;
     let asistenteMinutos = null;
     let asistenteColaboradorId = null;
+    let limpiarAsistenteColab = false;
     let costoTiempo = null;
 
     if (isRecetaActiva && window.estadoRecetaArticulo.materiaPrima) {
@@ -5240,16 +5294,17 @@ async function guardarArticuloBunker(event) {
         const colabVal = document.getElementById('receta_mo_colaborador').value;
         asistenteColaboradorId = colabVal ? parseInt(colabVal) : null;
         costoTiempo = window.estadoRecetaArticulo.costoTiempo || 0;
-    } else if (window.referenteTeniaReceta && (!chkReceta || !chkReceta.checked)) {
+    } else if (window.referenteTeniaReceta || articuloData.no_producido_por_lambda || window.articuloReferenteClonadoId || isPanelRecetaVisible) {
         recetaPayload = { activa: false, ingredientes: [] };
         asistenteMinutos = 0;
         asistenteColaboradorId = null;
+        limpiarAsistenteColab = true;
         costoTiempo = 0;
     }
 
     if (recetaPayload) articuloData.receta = recetaPayload;
     if (asistenteMinutos !== null) articuloData.asistente_minutos = asistenteMinutos;
-    if (asistenteColaboradorId !== null) articuloData.asistente_colaborador_id = asistenteColaboradorId;
+    if (limpiarAsistenteColab || asistenteColaboradorId !== null) articuloData.asistente_colaborador_id = asistenteColaboradorId;
     if (costoTiempo !== null) articuloData.costo_tiempo = costoTiempo;
 
     // Recolectar array de márgenes y precios finales
