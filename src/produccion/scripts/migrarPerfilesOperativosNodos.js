@@ -386,10 +386,22 @@ async function migrarPerfilesOperativosNodos(opciones = {}) {
         }
     }
 
+    let standbySync = null;
+    try {
+        if (typeof nodosService.sincronizarPedidosStandbyExistentes === 'function') {
+            standbySync = await nodosService.sincronizarPedidosStandbyExistentes();
+        }
+    } catch (errStandby) {
+        if (logActivo) {
+            console.warn('⚠️ [MIGRACION-PERFILES-NODOS] Aviso en backfill Standby:', errStandby.message);
+        }
+    }
+
     const resultado = {
         ok: true,
         total_nodos: rows.length,
-        actualizados
+        actualizados,
+        standby_sync: standbySync
     };
 
     if (logActivo) {

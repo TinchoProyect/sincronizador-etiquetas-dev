@@ -887,11 +887,203 @@
         }
     }
 
+    async function abrirModalAvisoPagoVecinoNodo(pedidoId, opciones = {}) {
+        const pid = Number(pedidoId || 0);
+        if (!pid) return;
+
+        asegurarEstilos();
+        const overlay = asegurarContenedorDom();
+        overlay.classList.add('open');
+        overlay.innerHTML = `
+            <div class="lomni-dialog" onclick="event.stopPropagation()">
+                <div class="lomni-header">
+                    <div>
+                        <h3 style="margin:0; font-size:1.05rem; font-weight:800;">📢 Aviso de Pago Marca Blanca</h3>
+                        <p style="margin:2px 0 0; font-size:12px; color:#cbd5e1;">Cargando contexto del pedido...</p>
+                    </div>
+                    <button type="button" class="lomni-close" onclick="window.cerrarModalEnvioOmnicanalNodo()">&times;</button>
+                </div>
+                <div class="lomni-body" style="align-items:center; justify-content:center; padding:42px;">
+                    <div style="font-size:13.5px; color:#475569; font-weight:700;">⏳ Preparando mensaje Marca Blanca y contactos...</div>
+                </div>
+            </div>
+        `;
+
+        const escHtml = (v) => String(v ?? '')
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+        try {
+            const resp = await fetch(`/api/produccion/nodos/comunicaciones/pedido/${pid}/aviso-pago-contexto`);
+            const data = await resp.json();
+            if (!resp.ok || data.ok === false) {
+                throw new Error(data.error || `Error cargando aviso de pago (HTTP ${resp.status})`);
+            }
+
+            const ped = data.pedido || {};
+            const mb = data.marca_blanca || {};
+            const listaWa = (data.destinatarios && Array.isArray(data.destinatarios.whatsapp)) ? data.destinatarios.whatsapp : [];
+            const listaEm = (data.destinatarios && Array.isArray(data.destinatarios.emails)) ? data.destinatarios.emails : [];
+
+            const selWa = new Set(listaWa.map(w => w.numero).filter(Boolean));
+            const selEm = new Set(listaEm.map(e => e.email).filter(Boolean));
+            let activarWa = listaWa.length > 0;
+            let activarEm = listaEm.length > 0;
+            if (!activarWa && !activarEm) activarWa = true;
+
+            overlay.innerHTML = `
+                <div class="lomni-dialog" onclick="event.stopPropagation()">
+                    <div class="lomni-header" style="background: linear-gradient(135deg, #b45309 0%, #92400e 100%);">
+                        <div>
+                            <h3 style="margin:0; font-size:1.05rem; font-weight:800;">📢 Recordatorio de Transferencia — ${escHtml(mb.nombre_marca || 'Tienda')}</h3>
+                            <p style="margin:2px 0 0; font-size:12px; color:#fef3c7;">
+                                Pedido #${escHtml(ped.codigo_pedido)} · Vecino: ${escHtml(ped.vecino_nombre)} · Pendiente: $${Number(ped.monto_pendiente || 0).toLocaleString('es-AR')}
+                                ${ped.fecha_corte_ciclo_label ? ` · Corte: ${escHtml(ped.fecha_corte_ciclo_label)}` : ''}
+                            </p>
+                        </div>
+                        <button type="button" class="lomni-close" onclick="window.cerrarModalEnvioOmnicanalNodo()">&times;</button>
+                    </div>
+                    <div class="lomni-body">
+                        <div class="lomni-grid-2">
+                            <div class="lomni-card wa" id="apv-card-wa">
+                                <label class="lomni-card-head">
+                                    <input type="checkbox" id="apv-chk-wa" ${activarWa ? 'checked' : ''} style="width:16px; height:16px; accent-color:#16a34a;" />
+                                    <span style="color:#166534;">💬 WhatsApp Directo (:3004)</span>
+                                </label>
+                                <div id="apv-wa-list" class="lomni-contact-list">
+                                    ${listaWa.map((w, i) => `
+                                        <label class="lomni-contact-item">
+                                            <input type="checkbox" class="apv-chk-wa-dest" value="${escHtml(w.numero)}" ${selWa.has(w.numero) ? 'checked' : ''} />
+                                            <span><strong>${escHtml(w.numero)}</strong> (${escHtml(w.origen || 'Cliente')})</span>
+                                        </label>
+                                    `).join('') || '<div style="font-size:11.5px; color:#64748b;">Sin celular precargado; agregalo abajo.</div>'}
+                                </div>
+                                <div class="lomni-inline-add">
+                                    <input type="text" id="apv-wa-manual" class="lomni-input" placeholder="Agregar WhatsApp (ej: 2216702981)" />
+                                    <button type="button" class="lomni-btn-mini" id="apv-btn-add-wa">+ Sumar</button>
+                                </div>
+                            </div>
+                            <div class="lomni-card em" id="apv-card-em">
+                                <label class="lomni-card-head">
+                                    <input type="checkbox" id="apv-chk-em" ${activarEm ? 'checked' : ''} style="width:16px; height:16px; accent-color:#4f46e5;" />
+                                    <span style="color:#3730a3;">✉️ Email SMTP (:3004)</span>
+                                </label>
+                                <div id="apv-em-list" class="lomni-contact-list">
+                                    ${listaEm.map((e) => `
+                                        <label class="lomni-contact-item">
+                                            <input type="checkbox" class="apv-chk-em-dest" value="${escHtml(e.email)}" ${selEm.has(e.email) ? 'checked' : ''} />
+                                            <span><strong>${escHtml(e.email)}</strong></span>
+                                        </label>
+                                    `).join('') || '<div style="font-size:11.5px; color:#64748b;">Sin email registrado; podés ingresar uno manual.</div>'}
+                                </div>
+                                <div class="lomni-inline-add">
+                                    <input type="email" id="apv-em-manual" class="lomni-input" placeholder="Agregar email manual..." />
+                                    <button type="button" class="lomni-btn-mini" id="apv-btn-add-em">+ Sumar</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div style="background:#ffffff; border:1px solid #cbd5e1; border-radius:12px; padding:12px; display:flex; flex-direction:column; gap:8px;">
+                            <div>
+                                <label for="apv-input-asunto" style="display:block; font-size:11.5px; font-weight:800; color:#4c1d95; margin-bottom:4px;">✉️ Asunto Email</label>
+                                <input type="text" id="apv-input-asunto" class="lomni-input" value="${escHtml(data.asunto_sugerido || '')}" />
+                            </div>
+                            <div>
+                                <label for="apv-input-mensaje" style="display:block; font-size:11.5px; font-weight:800; color:#0f172a; margin-bottom:4px;">📝 Mensaje Marca Blanca al Comprador (editable)</label>
+                                <textarea id="apv-input-mensaje" class="lomni-input" rows="7" style="resize:vertical; line-height:1.45; font-size:12.5px;">${escHtml(data.mensaje_sugerido || '')}</textarea>
+                            </div>
+                        </div>
+                        <div id="apv-result-box" style="display:none;"></div>
+                    </div>
+                    <div class="lomni-footer">
+                        <span style="font-size:11.5px; color:#64748b;">🔒 Envío directo desde servidor (cero wa.me / mailto) · Identidad 100% ${escHtml(mb.nombre_marca || 'Marca Blanca')}</span>
+                        <div style="display:flex; gap:8px;">
+                            <button type="button" class="lomni-btn-cancel" onclick="window.cerrarModalEnvioOmnicanalNodo()">Cerrar</button>
+                            <button type="button" id="apv-btn-enviar" class="lomni-btn-send">📤 Enviar Recordatorio</button>
+                        </div>
+                    </div>
+                </div>
+            `;
+
+            const sumarManual = (inputId, listId, cls) => {
+                const inp = document.getElementById(inputId);
+                const val = String(inp?.value || '').trim();
+                if (!val) return;
+                const lst = document.getElementById(listId);
+                const lbl = document.createElement('label');
+                lbl.className = 'lomni-contact-item';
+                lbl.innerHTML = `<input type="checkbox" class="${cls}" value="${escHtml(val)}" checked /><span><strong>${escHtml(val)}</strong> (Manual)</span>`;
+                lst.appendChild(lbl);
+                inp.value = '';
+            };
+            document.getElementById('apv-btn-add-wa')?.addEventListener('click', () => sumarManual('apv-wa-manual', 'apv-wa-list', 'apv-chk-wa-dest'));
+            document.getElementById('apv-btn-add-em')?.addEventListener('click', () => sumarManual('apv-em-manual', 'apv-em-list', 'apv-chk-em-dest'));
+
+            document.getElementById('apv-btn-enviar')?.addEventListener('click', async () => {
+                const btn = document.getElementById('apv-btn-enviar');
+                const resBox = document.getElementById('apv-result-box');
+                const enviarWa = Boolean(document.getElementById('apv-chk-wa')?.checked);
+                const enviarEm = Boolean(document.getElementById('apv-chk-em')?.checked);
+                const tels = Array.from(document.querySelectorAll('.apv-chk-wa-dest:checked')).map(el => el.value);
+                const ems = Array.from(document.querySelectorAll('.apv-chk-em-dest:checked')).map(el => el.value);
+                const waMan = String(document.getElementById('apv-wa-manual')?.value || '').trim();
+                const emMan = String(document.getElementById('apv-em-manual')?.value || '').trim();
+                if (waMan && !tels.includes(waMan)) tels.push(waMan);
+                if (emMan && !ems.includes(emMan)) ems.push(emMan);
+
+                btn.disabled = true;
+                btn.textContent = '⏳ Enviando...';
+                resBox.style.display = 'none';
+                try {
+                    const envResp = await fetch(`/api/produccion/nodos/comunicaciones/pedido/${pid}/aviso-pago-enviar`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            enviar_whatsapp: enviarWa,
+                            enviar_email: enviarEm,
+                            telefonos: tels,
+                            emails: ems,
+                            asunto: document.getElementById('apv-input-asunto')?.value || '',
+                            mensaje: document.getElementById('apv-input-mensaje')?.value || ''
+                        })
+                    });
+                    const envData = await envResp.json();
+                    if (!envResp.ok || envData.ok === false) {
+                        throw new Error(envData.error || `Error HTTP ${envResp.status}`);
+                    }
+                    resBox.style.display = 'block';
+                    resBox.innerHTML = `<div style="background:#f0fdf4; border:1px solid #86efac; color:#166534; padding:10px 12px; border-radius:10px; font-size:12.5px; font-weight:700;">✅ Recordatorio enviado correctamente por ${escHtml(envData.canal || '')}.</div>`;
+                    if (typeof opciones.onSent === 'function') opciones.onSent(envData);
+                } catch (eSend) {
+                    resBox.style.display = 'block';
+                    resBox.innerHTML = `<div style="background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:10px 12px; border-radius:10px; font-size:12.5px; font-weight:700;">❌ ${escHtml(eSend.message)}</div>`;
+                } finally {
+                    btn.disabled = false;
+                    btn.textContent = '📤 Enviar Recordatorio';
+                }
+            });
+        } catch (err) {
+            overlay.innerHTML = `
+                <div class="lomni-dialog" onclick="event.stopPropagation()" style="max-width:520px;">
+                    <div class="lomni-header" style="background:#991b1b;">
+                        <h3 style="margin:0; font-size:1.05rem; font-weight:800;">❌ Error abriendo Aviso de Pago</h3>
+                        <button type="button" class="lomni-close" onclick="window.cerrarModalEnvioOmnicanalNodo()">&times;</button>
+                    </div>
+                    <div class="lomni-body" style="padding:20px; color:#7f1d1d;">${escHtml(err.message)}</div>
+                    <div class="lomni-footer" style="justify-content:flex-end;">
+                        <button type="button" class="lomni-btn-cancel" onclick="window.cerrarModalEnvioOmnicanalNodo()">Cerrar</button>
+                    </div>
+                </div>
+            `;
+        }
+    }
+
     window.__LAMDA_OMNI_SYNC_CHANNELS__ = actualizarEstadoVisualCanales;
     window.__LAMDA_OMNI_UPDATE_QR__ = actualizarMiniaturaQr;
     window.__LAMDA_OMNI_SELECT_TPL__ = seleccionarPlantillaModal;
     window.__LAMDA_OMNI_ADD_MANUAL__ = agregarContactoManualAlVuelo;
     window.__LAMDA_OMNI_SEND__ = ejecutarDespachoOmnicanalNodo;
     window.abrirModalEnvioOmnicanalNodo = abrirModalEnvioOmnicanalNodo;
+    window.abrirModalAvisoPagoVecinoNodo = abrirModalAvisoPagoVecinoNodo;
     window.cerrarModalEnvioOmnicanalNodo = cerrarModalEnvioOmnicanalNodo;
 })();

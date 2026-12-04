@@ -1,0 +1,78 @@
+'use strict';
+
+/**
+ * Política Declarativa de Seguridad para el Dominio Público de Tiendas (`tienda.lamdaser.com` / `*.trycloudflare.com`)
+ * ---------------------------------------------------------------------------------------------------------------------
+ * Define de forma explícita qué pares (Verbo HTTP + Ruta) están habilitados en el host público.
+ * Todo lo que no figure explícitamente en esta tabla queda denegado por defecto (HTTP 403 fail-closed).
+ */
+
+const PUBLIC_NODOS_API_ALLOWLIST = [
+    // Salud y PWA
+    { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/ping-movil\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['GET', 'HEAD'], pattern: /^\/api\/produccion\/nodos\/pwa\/[^/]+\/(?:(?:tienda|gestor)\.webmanifest|icon-(?:tienda|gestor)-(?:180|192|512)\.png)\/?$/i, scope: 'PUBLIC_TIENDA' },
+
+    // Portal Tienda / Gestor y Seguimiento Público
+    { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/portal\/[^/]+\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/seguimiento\/[^/]+\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/comprobante-pago\/\d+\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/pedidos\/\d+\/(?:etiqueta|recibo-marca-blanca\.png)\/?$/i, scope: 'PUBLIC_TIENDA' },
+
+    // Tienda Vecino (Compras, Cotización CP, Seguimiento, Mi Cuenta, Telemetría y Gestión de Pedidos del Vecino)
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/telemetria\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/pedido\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/(?:cotizar-cp|geocodificar|seguimiento\/[^/]+|mi-cuenta\/[^/]+)\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/(?:seguimiento-whatsapp|buscar-seguimiento)\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/pedidos\/[^/]+\/estado-pago\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/pedidos\/[^/]+\/(?:aviso-pago|cancelar|cambiar-medio-pago)\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/pedidos\/[^/]+\/editar\/?$/i, scope: 'PUBLIC_TIENDA' },
+
+    // Panel del Gestor: Ofertas, Álbum de Fotos/Videos y Grupos
+    // NOTA DE SEGURIDAD: `PATCH /ofertas-gestor/:id` permanece estrictamente BLOQUEADO (uso exclusivo de Pizarra LAMDA).
+    { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/ofertas-gestor\/\d+\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/ofertas-gestor\/\d+\/fotos(?:\/preview|\/importar-sugerida)?\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['PUT', 'DELETE'], pattern: /^\/api\/produccion\/nodos\/ofertas-gestor\/\d+\/fotos\/[a-z0-9_-]+\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['DELETE'], pattern: /^\/api\/produccion\/nodos\/ofertas-gestor\/\d+\/fotos\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/ofertas-gestor\/\d+\/fotos-orden\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/ofertas-gestor\/\d+\/portada\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/ofertas-gestor\/\d+\/videos\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['DELETE'], pattern: /^\/api\/produccion\/nodos\/ofertas-gestor\/\d+\/videos\/[a-z0-9_-]+\/?$/i, scope: 'GESTOR_TOKEN' },
+
+    // Grupos de producto del Gestor (PATCH autorizado únicamente para publicación y config de grupo)
+    { methods: ['PATCH'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/grupos\/(?:publicacion|config)\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/grupos\/foto\/?$/i, scope: 'GESTOR_TOKEN' },
+
+    // Propuestas de Fracciones y Combos del Gestor
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/propuestas(?:-combos)?\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/propuestas(?:-combos)?\/\d+\/anular\/?$/i, scope: 'GESTOR_TOKEN' },
+
+    // Configuración, Catálogo, Compradores y Logística del Gestor
+    { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/(?:config-logistica|perfil-contacto)\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/sumar-catalogo\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/(?:compartir-kit|compradores|geocodificar)\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/lotes\/\d+\/confirmar-recepcion\/?$/i, scope: 'GESTOR_TOKEN' },
+
+    // Gestión de Pedidos y Reparto del Gestor
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/pedidos\/\d+\/(?:estado-entrega|reenviar-recibo-whatsapp|aviso-transferencia-puerta|suspender|reanudar|cancelar|cambiar-medio-pago)\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/pedidos\/\d+\/editar\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/reparto\/(?:sugerir-orden|iniciar|radar)\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/reparto\/(?:orden|seleccion|pedidos\/\d+\/coordenadas)\/?$/i, scope: 'GESTOR_TOKEN' },
+
+    // Liquidación del Gestor (autenticado por token en backend; conciliación Galicia interna sigue bloqueada)
+    { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/liquidacion\/tablero\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/liquidacion\/pedidos\/\d+\/conciliar-pago\/?$/i, scope: 'GESTOR_TOKEN' }
+];
+
+function esApiPublicaNodoPermitida(method = 'GET', pathStr = '') {
+    const verbo = String(method || 'GET').toUpperCase();
+    const cleanPath = String(pathStr || '').split('?')[0];
+    if (!cleanPath) return false;
+    return PUBLIC_NODOS_API_ALLOWLIST.some(
+        (rule) => rule.methods.includes(verbo) && rule.pattern.test(cleanPath)
+    );
+}
+
+module.exports = {
+    PUBLIC_NODOS_API_ALLOWLIST,
+    esApiPublicaNodoPermitida
+};

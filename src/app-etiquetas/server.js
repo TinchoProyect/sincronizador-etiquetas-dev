@@ -1136,23 +1136,35 @@ async function calcularResumenOperativoPizarra() {
         p.agente,
         p.estado,
         p.secuencia,
+        p.estado_logistico,
         p.nota,
         p.fecha,
         p.fecha_actualizacion,
         CASE WHEN p.agente = 'Portal B2B' THEN 'Portal B2B' ELSE 'Local' END AS origen,
         (COALESCE(p.nota, '') ILIKE '[Archivado por cliente]%') AS es_archivado_cliente,
+        npv.id AS nodo_pedido_id,
+        nm.nombre_marca AS nodo_marca,
+        npv.vecino_nombre,
+        npv.estado_pago AS estado_pago_nodo,
+        npv.estado_operativo AS estado_operativo_nodo,
+        npv.fecha_corte_ciclo_at,
+        npv.fecha_corte_ciclo_label,
+        COALESCE(npv.ciclo_vencido_sin_pago, false) AS ciclo_vencido_sin_pago,
+        npv.ultimo_aviso_corte_enviado_at,
         COUNT(pd.id)::int AS cant_items,
         COALESCE(SUM(COALESCE(pd.cantidad, 0) * COALESCE(pd.precio1, 0)), 0) * (1 - (CASE WHEN COALESCE(p.descuento, 0) > 1 THEN p.descuento / 100.0 ELSE COALESCE(p.descuento, 0) END)) AS total_estimado
       FROM public.presupuestos p
       LEFT JOIN public.clientes c ON c.cliente_id::text = LTRIM(TRIM(p.id_cliente), '0')
       LEFT JOIN public.bunker_clientes bc ON bc.codigo_bunker_cliente = p.id_cliente
         OR (bc.lomas_soft_id IS NOT NULL AND LTRIM(TRIM(bc.lomas_soft_id), '0') = LTRIM(TRIM(p.id_cliente), '0'))
+      LEFT JOIN public.nodos_pedidos_vecinos npv ON (npv.presupuesto_id_local = p.id OR npv.codigo_pedido = p.id_presupuesto_ext)
+      LEFT JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
       LEFT JOIN public.presupuestos_detalles pd ON pd.id_presupuesto = p.id
       WHERE p.activo = true
         AND COALESCE(p.archivado, false) = false
         AND (p.estado IN ('Sin Confirmar', 'Standby') OR p.secuencia = 'Standby')
         AND p.fecha >= CURRENT_DATE - INTERVAL '30 days'
-      GROUP BY p.id, p.id_presupuesto_ext, p.id_cliente, c.nombre, c.apellido, bc.cliente_nombre, bc.razon_social, p.agente, p.estado, p.secuencia, p.nota, p.fecha, p.fecha_actualizacion, p.descuento
+      GROUP BY p.id, p.id_presupuesto_ext, p.id_cliente, c.nombre, c.apellido, bc.cliente_nombre, bc.razon_social, p.agente, p.estado, p.secuencia, p.estado_logistico, p.nota, p.fecha, p.fecha_actualizacion, p.descuento, npv.id, nm.nombre_marca, npv.vecino_nombre, npv.estado_pago, npv.estado_operativo, npv.fecha_corte_ciclo_at, npv.fecha_corte_ciclo_label, npv.ciclo_vencido_sin_pago, npv.ultimo_aviso_corte_enviado_at
       ORDER BY COALESCE(p.fecha_actualizacion, p.fecha::timestamp) DESC, p.id DESC
     `;
 

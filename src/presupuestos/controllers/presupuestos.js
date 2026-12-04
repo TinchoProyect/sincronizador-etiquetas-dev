@@ -218,8 +218,17 @@ const obtenerPresupuestos = async (req, res) => {
                 p.fecha as fecha_registro,
                 p.activo,
                 p.estado,
+                p.secuencia,
                 p.estado_logistico,
                 p.agente,
+                npv.id AS nodo_pedido_id,
+                nm.nombre_marca AS nodo_marca,
+                npv.vecino_nombre AS nodo_vecino_nombre,
+                npv.estado_pago AS nodo_estado_pago,
+                npv.estado_operativo AS nodo_estado_operativo,
+                npv.fecha_corte_ciclo_label AS nodo_fecha_corte_label,
+                COALESCE(npv.ciclo_vencido_sin_pago, false) AS nodo_ciclo_vencido,
+                npv.ultimo_aviso_corte_enviado_at AS nodo_ultimo_aviso_at,
                 EXISTS (SELECT 1 FROM public.factura_facturas f WHERE f.presupuesto_id = p.id AND f.estado IN ('APROBADA', 'APROBADA_LOCAL')) as esta_facturado,
                 (
                     SELECT CASE 
@@ -286,6 +295,8 @@ const obtenerPresupuestos = async (req, res) => {
                 WHERE cae IS NULL AND estado IN ('BORRADOR', 'PENDIENTE_FACTURACION')
                 GROUP BY presupuesto_id
             ) draft ON draft.presupuesto_id = p.id
+            LEFT JOIN public.nodos_pedidos_vecinos npv ON (npv.presupuesto_id_local = p.id OR npv.codigo_pedido = p.id_presupuesto_ext)
+            LEFT JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
             WHERE p.activo = true AND (p.archivado IS NULL OR p.archivado = false)
         `;
 
@@ -650,6 +661,8 @@ const obtenerPresupuestos = async (req, res) => {
                 )
                 OR bc.codigo_bunker_cliente = TRIM(p.id_cliente)
             )
+            LEFT JOIN public.nodos_pedidos_vecinos npv ON (npv.presupuesto_id_local = p.id OR npv.codigo_pedido = p.id_presupuesto_ext)
+            LEFT JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
             WHERE p.activo = true AND (p.archivado IS NULL OR p.archivado = false)
         `;
 
@@ -3195,6 +3208,41 @@ const actualizarEstadoPresupuesto = async (req, res) => {
 
         const registroActual = existsResult.rows[0];
         const nuevoEstado = estado.trim();
+
+        // Bloqueo Standby / Pausado de Nodos: impedir liberar a armado/orden hasta conciliar pago o reanudar Nodo
+        if (nuevoEstado !== 'Standby') {
+            const chkNodoLock = await req.db.query(
+                `SELECT npv.id, npv.codigo_pedido, npv.estado_operativo, npv.medio_pago,
+                        npv.impactado_cta_cte_pago, npv.estado_pago, nm.nombre_marca
+                 FROM public.presupuestos p
+                 JOIN public.nodos_pedidos_vecinos npv ON (npv.presupuesto_id_local = p.id OR npv.codigo_pedido = p.id_presupuesto_ext)
+                 LEFT JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+                 WHERE p.id = $1::int
+                 LIMIT 1`,
+                [parseInt(id)]
+            );
+            if (chkNodoLock.rows.length > 0) {
+                const nl = chkNodoLock.rows[0];
+                const estOpN = String(nl.estado_operativo || '').toUpperCase();
+                const medN = String(nl.medio_pago || 'TRANSFERENCIA').toUpperCase();
+                const estPN = String(nl.estado_pago || '').toUpperCase();
+                const esPagoImp = Boolean(nl.impactado_cta_cte_pago) || ['CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR'].includes(estPN);
+                if (estOpN === 'SUSPENDIDO_NODO') {
+                    return res.status(409).json({
+                        success: false,
+                        error: `Pedido ${nl.codigo_pedido} (${nl.nombre_marca || 'Nodo'}) está PAUSADO por el Nodo. Debe reanudarse desde el Nodo antes de pasar a armado.`,
+                        code: 'NODO_STANDBY_LOCK'
+                    });
+                }
+                if (medN !== 'EFECTIVO' && !esPagoImp && !['ANULADO', 'Anulado', 'Anulado por el Cliente'].includes(nuevoEstado)) {
+                    return res.status(409).json({
+                        success: false,
+                        error: `Pedido ${nl.codigo_pedido} (${nl.nombre_marca || 'Nodo'}) está en Standby esperando conciliación bancaria (${estPN}). No puede liberarse a armado hasta acreditar el pago o pasar a Efectivo.`,
+                        code: 'NODO_STANDBY_LOCK'
+                    });
+                }
+            }
+        }
 
         // Micro-Etapa 5 (Flujo 3B): Si el cambio de estado es a 'Anulado', ejecutar baja lógica unificada e integral
         if (['ANULADO', 'ANULADO POR EL CLIENTE', 'CANCELADO'].includes(nuevoEstado.toUpperCase())) {

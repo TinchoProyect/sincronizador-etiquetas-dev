@@ -1824,6 +1824,94 @@ router.post('/gestor/:nodoId/pedidos/:pedidoId/aviso-transferencia-puerta', aute
     }
 });
 
+// Gestión operativa de pedidos desde Panel del Gestor (Edición, Pausa/Suspensión, Reanudación, Cambio a Efectivo y Cancelación)
+router.put('/gestor/:nodoId/pedidos/:pedidoId/editar', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth) {
+            if (Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+                return res.status(403).json({ ok: false, error: 'No autorizado para editar pedidos de otra tienda.' });
+            }
+            await nodosService.asegurarPedidoPerteneceANodo(req.params.pedidoId, req.nodoAuth.id);
+        }
+        const resultado = await nodosService.editarItemsPedidoVecinoNodo(
+            req.params.pedidoId,
+            req.body || {},
+            { actorTipo: 'GESTOR', actorNombre: req.nodoAuth?.gestor_nombre || 'Gestor' }
+        );
+        res.json(resultado);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.post('/gestor/:nodoId/pedidos/:pedidoId/suspender', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth) {
+            if (Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+                return res.status(403).json({ ok: false, error: 'No autorizado para pausar pedidos de otra tienda.' });
+            }
+            await nodosService.asegurarPedidoPerteneceANodo(req.params.pedidoId, req.nodoAuth.id);
+        }
+        const resultado = await nodosService.suspenderPedidoVecinoNodo(req.params.pedidoId, req.body || {});
+        res.json(resultado);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.post('/gestor/:nodoId/pedidos/:pedidoId/reanudar', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth) {
+            if (Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+                return res.status(403).json({ ok: false, error: 'No autorizado para reanudar pedidos de otra tienda.' });
+            }
+            await nodosService.asegurarPedidoPerteneceANodo(req.params.pedidoId, req.nodoAuth.id);
+        }
+        const resultado = await nodosService.reanudarPedidoVecinoNodo(req.params.pedidoId, req.body || {});
+        res.json(resultado);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.post('/gestor/:nodoId/pedidos/:pedidoId/cambiar-medio-pago', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth) {
+            if (Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+                return res.status(403).json({ ok: false, error: 'No autorizado para modificar pagos de otra tienda.' });
+            }
+            await nodosService.asegurarPedidoPerteneceANodo(req.params.pedidoId, req.nodoAuth.id);
+        }
+        const resultado = await nodosService.cambiarMedioPagoPedidoVecinoNodo(
+            req.params.pedidoId,
+            req.body || {},
+            { actorTipo: 'GESTOR', actorNombre: req.nodoAuth?.gestor_nombre || 'Gestor' }
+        );
+        res.json(resultado);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.post('/gestor/:nodoId/pedidos/:pedidoId/cancelar', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth) {
+            if (Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+                return res.status(403).json({ ok: false, error: 'No autorizado para cancelar pedidos de otra tienda.' });
+            }
+            await nodosService.asegurarPedidoPerteneceANodo(req.params.pedidoId, req.nodoAuth.id);
+        }
+        const resultado = await nodosService.anularPedidoVecinoNodo(req.params.pedidoId, {
+            ...(req.body || {}),
+            actor_tipo: 'GESTOR',
+            actor_nombre: req.nodoAuth?.gestor_nombre || 'Gestor del Nodo'
+        });
+        res.json(resultado);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
 /**
  * POST /api/produccion/nodos/gestor/:nodoId/pedidos/:pedidoId/reenviar-recibo-whatsapp
  * Reenvía desde el celular del gestor el recibo PNG con membrete oficial al WhatsApp registrado del cliente.
@@ -3851,6 +3939,114 @@ router.get('/catalogo-base/nivel2-preview', bloquearEnDominioPublicoTienda, asyn
     } catch (err) {
         return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
     }
+});
+
+// Helper autoritativo para validar identidad del vecino al autogestionar un pedido
+async function _resolverPedidoAutorizadoVecino(slug, codigoOToken, cred = {}) {
+    const cleanSlug = String(slug || '').trim();
+    const ref = String(codigoOToken || '').trim();
+    const res = await dbProduccion.query(
+        `SELECT npv.id, npv.codigo_pedido, npv.vecino_nombre, npv.vecino_telefono, npv.tracking_token,
+                nv.portal_token, nv.telefono_normalizado
+         FROM public.nodos_pedidos_vecinos npv
+         JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+         LEFT JOIN public.nodos_vecinos nv ON nv.id = npv.vecino_id
+         WHERE (LOWER(nm.slug) = LOWER($1) OR LOWER(COALESCE(nm.slug_historico, '')) = LOWER($1))
+           AND (npv.tracking_token = $2 OR UPPER(npv.codigo_pedido) = UPPER($2))
+         LIMIT 1`,
+        [cleanSlug, ref]
+    );
+    if (res.rows.length === 0) {
+        const err = new Error('No encontramos ese pedido en esta tienda.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const row = res.rows[0];
+    const tokSeg = String(cred.tracking_token || '').trim();
+    const tokPortal = String(cred.portal_token || '').trim();
+    const telIn = String(cred.telefono || '').replace(/\D+/g, '').slice(-10);
+    const telRow = String(row.telefono_normalizado || row.vecino_telefono || '').replace(/\D+/g, '').slice(-10);
+
+    const autorizadoPorLink =
+        (row.tracking_token && (ref === row.tracking_token || tokSeg === row.tracking_token)) ||
+        (row.portal_token && tokPortal && tokPortal === row.portal_token) ||
+        (telIn && telIn.length >= 8 && telRow && telIn === telRow);
+
+    if (!autorizadoPorLink) {
+        const errAuth = new Error('Por seguridad debés ingresar desde tu enlace personal o confirmar tu teléfono registrado.');
+        errAuth.statusCode = 403;
+        throw errAuth;
+    }
+    return row;
+}
+
+// Autoservicio del Vecino en Tienda (pre-armado y sin pago acreditado)
+router.put('/tienda/:slug/pedidos/:codigoOToken/editar', limitarPedidosPublicos, async (req, res) => {
+    try {
+        const pedAuth = await _resolverPedidoAutorizadoVecino(req.params.slug, req.params.codigoOToken, req.body || {});
+        const resultado = await nodosService.editarItemsPedidoVecinoNodo(
+            pedAuth.id,
+            req.body || {},
+            { actorTipo: 'VECINO', actorNombre: pedAuth.vecino_nombre || 'Comprador' }
+        );
+        return res.json(resultado);
+    } catch (error) {
+        return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.post('/tienda/:slug/pedidos/:codigoOToken/cancelar', limitarPedidosPublicos, async (req, res) => {
+    try {
+        const pedAuth = await _resolverPedidoAutorizadoVecino(req.params.slug, req.params.codigoOToken, req.body || {});
+        const resultado = await nodosService.anularPedidoVecinoNodo(pedAuth.id, {
+            ...(req.body || {}),
+            actor_tipo: 'VECINO',
+            actor_nombre: pedAuth.vecino_nombre || 'Comprador',
+            motivo: (req.body && req.body.motivo) ? String(req.body.motivo) : 'Cancelado por el cliente desde la tienda'
+        });
+        return res.json(resultado);
+    } catch (error) {
+        return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.post('/tienda/:slug/pedidos/:codigoOToken/cambiar-medio-pago', limitarPedidosPublicos, async (req, res) => {
+    try {
+        const pedAuth = await _resolverPedidoAutorizadoVecino(req.params.slug, req.params.codigoOToken, req.body || {});
+        const resultado = await nodosService.cambiarMedioPagoPedidoVecinoNodo(
+            pedAuth.id,
+            req.body || {},
+            { actorTipo: 'VECINO', actorNombre: pedAuth.vecino_nombre || 'Comprador' }
+        );
+        return res.json(resultado);
+    } catch (error) {
+        return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+// Rutas Administrativas Internas de Aviso de Pago Marca Blanca (bloqueadas en host público)
+router.get('/comunicaciones/pedido/:pedidoId/aviso-pago-contexto', bloquearEnDominioPublicoTienda, async (req, res) => {
+    try {
+        const ctx = await nodosService.obtenerContextoAvisoPagoPedidoNodo(req.params.pedidoId);
+        return res.json(ctx);
+    } catch (error) {
+        return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.post('/comunicaciones/pedido/:pedidoId/aviso-pago-enviar', bloquearEnDominioPublicoTienda, async (req, res) => {
+    try {
+        const resEnvio = await nodosService.enviarAvisoPagoPedidoNodo(req.params.pedidoId, req.body || {});
+        return res.json(resEnvio);
+    } catch (error) {
+        return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+// Sirve el componente modal omnicanal compartido para :3000, :3002 y :3003
+router.get('/components/nodoEnvioOmnicanalModal.js', (_req, res) => {
+    res.type('application/javascript');
+    res.sendFile(path.join(__dirname, '..', 'js', 'components', 'nodoEnvioOmnicanalModal.js'));
 });
 
 module.exports = router;

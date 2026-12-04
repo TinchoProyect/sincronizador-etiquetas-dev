@@ -1489,13 +1489,33 @@ async function actualizarAlertasPizarra() {
           ${pedidosStandby.map(ps => {
             const nomCli = (ps.cliente_nombre || `Cliente ${ps.id_cliente}`).trim();
             const montoStr = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 }).format(Number(ps.total_estimado || 0));
-            const tagOrigen = ps.es_archivado_cliente
+            const estLogSt = String(ps.estado_logistico || '').toUpperCase();
+            let tagOrigen = ps.es_archivado_cliente
               ? '🗂️ Archivado por cliente en Portal'
               : (ps.origen === 'Portal B2B' ? '🌐 A confirmar por cliente en Portal' : '🏢 Standby Local');
+            let subNodo = '';
+            if (ps.nodo_pedido_id) {
+              const nombreNodoSt = ps.nodo_marca || 'Nodo';
+              const nomVecinoSt = ps.vecino_nombre || '';
+              subNodo = ` · <strong>🏘️ ${nombreNodoSt}</strong>${nomVecinoSt ? ` (${nomVecinoSt})` : ''}${ps.fecha_corte_ciclo_label ? ` · Corte: ${ps.fecha_corte_ciclo_label}` : ''}`;
+              if (estLogSt === 'SUSPENDIDO_NODO') {
+                tagOrigen = '⏸️ Pausado por Nodo';
+              } else if (estLogSt === 'CORTE_VENCIDO_SIN_PAGO' || ps.ciclo_vencido_sin_pago) {
+                tagOrigen = '⚠️ Corte Vencido sin Pago';
+              } else {
+                tagOrigen = '⏳ Esperando Transferencia';
+              }
+            }
+            const btnAviso = ps.nodo_pedido_id
+              ? `<button type="button" onclick="window.abrirModalAvisoPagoVecinoNodo && window.abrirModalAvisoPagoVecinoNodo(${Number(ps.nodo_pedido_id)})" style="background:#0f766e; color:#fff; border:none; border-radius:999px; padding:2px 9px; font-size:0.72rem; font-weight:700; cursor:pointer;">📢 Avisar Pago</button>`
+              : '';
             return `
-              <div style="font-size: 0.85rem; color: #78350f; padding: 3px 0; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; border-top: 1px dashed rgba(245, 158, 11, 0.25);">
-                <span><strong>${nomCli}</strong> <span style="color:#92400e; font-size:0.8rem;">(#${ps.id} · ${ps.cant_items || 0} art. · ${montoStr})</span></span>
-                <span style="background: #fef3c7; border: 1px solid #fde68a; color: #92400e; padding: 1px 7px; border-radius: 999px; font-size: 0.73rem; font-weight: 700;">${tagOrigen}</span>
+              <div style="font-size: 0.85rem; color: #78350f; padding: 4px 0; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; border-top: 1px dashed rgba(245, 158, 11, 0.25);">
+                <span><strong>${nomCli}</strong> <span style="color:#92400e; font-size:0.8rem;">(${ps.id_presupuesto_ext || `#${ps.id}`} · ${ps.cant_items || 0} art. · ${montoStr}${subNodo})</span></span>
+                <span style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                  <span style="background: #fef3c7; border: 1px solid #fde68a; color: #92400e; padding: 1px 7px; border-radius: 999px; font-size: 0.73rem; font-weight: 700;">${tagOrigen}</span>
+                  ${btnAviso}
+                </span>
               </div>
             `;
           }).join('')}

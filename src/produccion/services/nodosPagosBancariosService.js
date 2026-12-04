@@ -1798,35 +1798,67 @@ async function _asegurarVentanaCanastoVigenteAlConciliarVecinal(client, pedRow, 
         )
     );
 
-    if (!loteOrigCerrado && pedRow.fecha_entrega_label) {
+    const corteOriginalVencido = Boolean(pedRow.ciclo_vencido_sin_pago) || (
+        pedRow.fecha_corte_ciclo_at != null &&
+        Number.isFinite(new Date(pedRow.fecha_corte_ciclo_at).getTime()) &&
+        Date.now() > new Date(pedRow.fecha_corte_ciclo_at).getTime()
+    );
+
+    if (!loteOrigCerrado && !corteOriginalVencido && pedRow.fecha_entrega_label) {
         return { reasignado: false, fecha_entrega_label: pedRow.fecha_entrega_label };
     }
 
-    // Buscar si el nodo tiene otro canasto actualmente abierto en estación
+    // Buscar si el nodo tiene otro canasto actualmente abierto en estación distinto al vencido/cerrado
     const loteAbiertoRes = await client.query(
         `SELECT * FROM public.nodos_lotes_estacion
          WHERE nodo_id = $1
+           AND fecha_entrega_label <> $2
            AND COALESCE(estado_canasto, '') <> 'ENTREGADO_AL_GESTOR'
            AND COALESCE(debito_cta_cte_registrado, false) = false
            AND COALESCE(liquidacion_cerrada, false) = false
          ORDER BY fecha_entrega_iso ASC NULLS LAST, id DESC
          LIMIT 1`,
-        [Number(pedRow.nodo_id)]
+        [Number(pedRow.nodo_id), String(pedRow.fecha_entrega_label || '')]
     );
 
     let nuevaFechaLabel = '';
     let nuevaVentanaHoraria = pedRow.ventana_horaria_label || '';
     let nuevaFechaIso = null;
+    let nuevaCorteAt = null;
+    let nuevaCorteLabel = '';
 
     if (loteAbiertoRes.rows.length > 0) {
         const la = loteAbiertoRes.rows[0];
-        nuevaFechaLabel = la.fecha_entrega_label;
-        nuevaVentanaHoraria = la.ventana_horaria_label || nuevaVentanaHoraria;
-        nuevaFechaIso = la.fecha_entrega_iso || null;
-    } else if (helpers && typeof helpers.calcularProximaVentanaEntrega === 'function') {
+        let loteVigente = true;
+        if (helpers && typeof helpers.calcularProximaVentanaEntrega === 'function') {
+            let fRef = new Date();
+            for (let t = 0; t < 6; t++) {
+                const pChk = helpers.calcularProximaVentanaEntrega(pedRow.config_ventanas_corte, fRef);
+                if (pChk.fecha_entrega_label === la.fecha_entrega_label) {
+                    if (pChk.fecha_corte_ciclo_at && Date.now() > new Date(pChk.fecha_corte_ciclo_at).getTime()) {
+                        loteVigente = false;
+                    } else {
+                        nuevaCorteAt = pChk.fecha_corte_ciclo_at || null;
+                        nuevaCorteLabel = pChk.fecha_corte_ciclo_label || '';
+                    }
+                    break;
+                }
+                fRef = new Date(fRef.getTime() + 3 * 86400 * 1000);
+            }
+        }
+        if (loteVigente) {
+            nuevaFechaLabel = la.fecha_entrega_label;
+            nuevaVentanaHoraria = la.ventana_horaria_label || nuevaVentanaHoraria;
+            nuevaFechaIso = la.fecha_entrega_iso || null;
+        }
+    }
+
+    if (!nuevaFechaLabel && helpers && typeof helpers.calcularProximaVentanaEntrega === 'function') {
         let fechaRef = new Date();
-        for (let intento = 0; intento < 6; intento++) {
+        for (let intento = 0; intento < 8; intento++) {
             const prox = helpers.calcularProximaVentanaEntrega(pedRow.config_ventanas_corte, fechaRef);
+            const corteVencido = prox.fecha_corte_ciclo_at && Date.now() > new Date(prox.fecha_corte_ciclo_at).getTime();
+            const esMismaEtiqueta = prox.fecha_entrega_label === String(pedRow.fecha_entrega_label || '');
             const chkCerrado = await client.query(
                 `SELECT 1 FROM public.nodos_lotes_estacion
                  WHERE nodo_id = $1 AND fecha_entrega_label = $2
@@ -1834,13 +1866,15 @@ async function _asegurarVentanaCanastoVigenteAlConciliarVecinal(client, pedRow, 
                  LIMIT 1`,
                 [Number(pedRow.nodo_id), prox.fecha_entrega_label]
             );
-            if (chkCerrado.rows.length === 0) {
+            if (!corteVencido && (!esMismaEtiqueta || !corteOriginalVencido) && chkCerrado.rows.length === 0) {
                 nuevaFechaLabel = prox.fecha_entrega_label;
                 nuevaVentanaHoraria = prox.ventana_horaria_label || nuevaVentanaHoraria;
                 nuevaFechaIso = prox.fecha_entrega_iso || null;
+                nuevaCorteAt = prox.fecha_corte_ciclo_at || null;
+                nuevaCorteLabel = prox.fecha_corte_ciclo_label || '';
                 break;
             }
-            fechaRef = new Date(fechaRef.getTime() + 3 * 86400 * 1000);
+            fechaRef = new Date(fechaRef.getTime() + 2 * 86400 * 1000);
         }
     }
 
@@ -1850,12 +1884,43 @@ async function _asegurarVentanaCanastoVigenteAlConciliarVecinal(client, pedRow, 
              SET fecha_entrega_label = $1,
                  ventana_horaria_label = $2,
                  fecha_entrega_comprometida = COALESCE($3::date, fecha_entrega_comprometida),
+                 fecha_corte_ciclo_at = COALESCE($4, fecha_corte_ciclo_at),
+                 fecha_corte_ciclo_label = COALESCE(NULLIF($5, ''), fecha_corte_ciclo_label),
+                 reprogramado_de_fecha_label = COALESCE(NULLIF($6, ''), reprogramado_de_fecha_label),
+                 ciclo_vencido_sin_pago = false,
                  lote_canasto_id = NULL,
                  updated_at = NOW()
-             WHERE id = $4`,
-            [nuevaFechaLabel, nuevaVentanaHoraria, nuevaFechaIso, Number(pedRow.id)]
+             WHERE id = $7`,
+            [
+                nuevaFechaLabel,
+                nuevaVentanaHoraria,
+                nuevaFechaIso,
+                nuevaCorteAt,
+                nuevaCorteLabel,
+                String(pedRow.fecha_entrega_label || '').trim(),
+                Number(pedRow.id)
+            ]
         );
-        return { reasignado: true, fecha_entrega_label: nuevaFechaLabel };
+        await client.query(
+            `INSERT INTO public.nodos_pedidos_eventos_tracking (
+                pedido_id, nodo_id, hito_numero, estado_operativo, origen_evento, actor, detalle
+             ) VALUES ($1::int, $2::int, $3::int, $4, $5, $6, $7)`,
+            [
+                Number(pedRow.id),
+                Number(pedRow.nodo_id),
+                Math.max(1, Number(pedRow.hito_tracking_actual || 1)),
+                String(pedRow.estado_operativo || 'PENDIENTE_TRANSFERENCIA'),
+                'REPROGRAMACION_PAGO_TARDIO',
+                'Sistema LAMDA',
+                `Pago acreditado luego del corte (${pedRow.fecha_entrega_label || 'ciclo anterior'}). Reprogramado automáticamente a ${nuevaFechaLabel}.`
+            ]
+        );
+        return {
+            reasignado: true,
+            fecha_entrega_label: nuevaFechaLabel,
+            fecha_corte_ciclo_label: nuevaCorteLabel,
+            reprogramado_de_fecha_label: pedRow.fecha_entrega_label || ''
+        };
     }
 
     return { reasignado: false, fecha_entrega_label: pedRow.fecha_entrega_label };
@@ -2228,6 +2293,7 @@ async function conciliarCreditosBancariosNodos(payload = {}, helpers = {}) {
                      impactado_cta_cte_pago = $5,
                      reserva_stock_estado = CASE WHEN $5 THEN 'CONFIRMADA' ELSE reserva_stock_estado END,
                      reserva_stock_expira_at = CASE WHEN $5 THEN NULL ELSE reserva_stock_expira_at END,
+                     ciclo_vencido_sin_pago = CASE WHEN $5 THEN false ELSE ciclo_vencido_sin_pago END,
                      movimiento_pago_cc_id = COALESCE($6, movimiento_pago_cc_id),
                      reclamo_pago_no_recibido = false,
                      reclamo_pago_motivo = NULL,

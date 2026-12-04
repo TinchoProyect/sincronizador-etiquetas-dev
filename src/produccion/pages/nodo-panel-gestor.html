@@ -5567,9 +5567,12 @@
           return;
         }
         await cargarPanelGestor();
+        const extraBloq = Number(data.bloqueadas_lamda || 0) > 0
+          ? ` (${data.bloqueadas_lamda} presentación/es deshabilitada/s por LAMDA permanecen ocultas)`
+          : '';
         mostrarAvisoPantallaGestor(
           publicar
-            ? `🟢 Producto activado completo (${data.actualizadas || 1} presentaciones visibles).`
+            ? `🟢 Producto activado completo (${data.actualizadas || 1} presentaciones visibles)${extraBloq}.`
             : `⏸️ Producto pausado completo (${data.actualizadas || 1} presentaciones ocultas).`,
           'ok'
         );
@@ -8087,6 +8090,7 @@
     // -------------------------------------------------------------------------
     function renderizarBloqueMediosPagoGestor() {
       const mod = obtenerModulosActivosGestor();
+      const transferenciaActiva = GSTATE.nodo?.permitir_transferencia !== false;
       const efectivoActivo = Boolean(
         !GSTATE.nodo?.solo_transferencia_bancaria &&
         (GSTATE.nodo?.cobro_efectivo_entrega ?? mod.cobro_efectivo_entrega)
@@ -8098,17 +8102,17 @@
         <div data-testid="bloque-medios-pago-tienda" style="background:var(--surface-warm); border:1.5px solid var(--border); border-radius:14px; padding:14px 15px; margin-bottom:16px;">
           <div style="font-size:0.94rem; font-weight:900; color:var(--text); margin-bottom:4px;">💳 Medios de pago habilitados en tu tienda</div>
           <div style="font-size:0.82rem; color:var(--muted); margin-bottom:10px; line-height:1.4;">
-            Definí qué opciones de pago ven tus compradores en el checkout de <strong>${esc(GSTATE.nodo?.nombre_marca || 'tu tienda')}</strong>.
+            Prendé o apagá qué opciones de pago ven tus clientes en el checkout de <strong>${esc(GSTATE.nodo?.nombre_marca || 'tu tienda')}</strong> (debe quedar al menos una activa).
           </div>
 
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; background:#ffffff; border:1px solid var(--border); border-radius:11px; padding:10px 12px; margin-bottom:9px;">
-            <div>
-              <div style="font-size:0.88rem; font-weight:900; color:var(--text);">🏦 Transferencia Bancaria</div>
-              <div style="font-size:0.79rem; color:var(--muted); font-weight:700;">Alias: <strong>${esc(aliasOficial)}</strong> · ${esc(bancoOficial)}</div>
+          <div class="cfg-switch-card" style="background:#ffffff; margin:0 0 9px 0;">
+            <label class="switch-label" style="cursor:pointer;">
+              <input type="checkbox" id="cfg-permitir-transferencia" data-testid="switch-transferencia-bancaria" ${transferenciaActiva ? 'checked' : ''} />
+              <span>🏦 Transferencia Bancaria</span>
+            </label>
+            <div style="font-size:0.79rem; color:var(--muted); font-weight:700; padding-left:32px; margin-top:3px;">
+              Alias: <strong>${esc(aliasOficial)}</strong> · ${esc(bancoOficial)} (requiere acreditación antes del corte para salir)
             </div>
-            <span style="padding:4px 10px; border-radius:999px; background:#ecfdf5; color:#047857; border:1px solid #a7f3d0; font-size:0.76rem; font-weight:900;">
-              ✓ Activa
-            </span>
           </div>
 
           <div class="cfg-switch-card" style="background:#ffffff; margin:0;">
@@ -8118,8 +8122,8 @@
             </label>
             <div style="font-size:0.8rem; color:var(--muted); font-weight:600; padding-left:32px; margin-top:3px; line-height:1.35;">
               ${efectivoActivo
-                ? 'Habilitado: el comprador puede elegir entre Transferencia Bancaria o Efectivo al recibir.'
-                : 'Desactivado: el checkout muestra únicamente Transferencia Bancaria.'}
+                ? 'Habilitado: el comprador puede elegir Efectivo al recibir (o pasar un pedido pendiente a Efectivo antes del cierre).'
+                : 'Desactivado: tus compradores no verán Efectivo como opción en el checkout.'}
             </div>
           </div>
         </div>
@@ -8226,35 +8230,34 @@
 
       const diasSemana = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
 
+      const permitirRetiroInit = GSTATE.nodo.permitir_retiro_nodo !== false;
       return `
         <div class="card">
-          ${mod.mostrar_horarios_comerciales ? `
-            <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:12px; padding:14px; margin-bottom:16px;">
-              <div style="font-size:0.94rem; font-weight:900; color:var(--text); margin-bottom:8px;">🏪 Datos y Horario Comercial de Retiro en Mostrador</div>
-              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:10px;">
-                <div>
-                  <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Nombre del Local</label>
-                  <input type="text" id="cfg-local-nombre" class="input-sm" style="width:100%;" value="${esc(cfgLocal.nombre_punto || GSTATE.nodo.nombre_marca || '')}" />
-                </div>
-                <div>
-                  <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Dirección visible</label>
-                  <input type="text" id="cfg-local-dir-corta" class="input-sm" style="width:100%;" value="${esc(cfgLocal.direccion_corta || GSTATE.nodo.direccion_retiro || '')}" />
-                </div>
-                <div>
-                  <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Días de atención</label>
-                  <input type="text" id="cfg-local-dias" class="input-sm" style="width:100%;" value="${esc(cfgLocal.dias_atencion || 'Lunes a Viernes')}" />
-                </div>
-                <div>
-                  <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Horario de retiro</label>
-                  <input type="text" id="cfg-local-horario" class="input-sm" style="width:100%;" value="${esc(cfgLocal.horario_atencion || '10:00 a 21:00 hs')}" />
-                </div>
+          <div id="cfg-retiro-horarios-wrap" style="display:${permitirRetiroInit ? 'block' : 'none'}; background:var(--surface-warm); border:1px solid var(--border); border-radius:12px; padding:14px; margin-bottom:16px;">
+            <div style="font-size:0.94rem; font-weight:900; color:var(--text); margin-bottom:8px;">🏪 Punto de Retiro · Días y Ventana Horaria</div>
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:10px;">
+              <div>
+                <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Nombre del Punto / Local</label>
+                <input type="text" id="cfg-local-nombre" class="input-sm" style="width:100%;" value="${esc(cfgLocal.nombre_punto || GSTATE.nodo.nombre_marca || '')}" />
               </div>
-              <div style="margin-top:8px;">
-                <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Indicaciones en mostrador</label>
-                <input type="text" id="cfg-local-ref" class="input-sm" style="width:100%;" value="${esc(cfgLocal.referencias_mostrador || '')}" />
+              <div>
+                <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Dirección visible de retiro</label>
+                <input type="text" id="cfg-local-dir-corta" class="input-sm" style="width:100%;" value="${esc(cfgLocal.direccion_corta || GSTATE.nodo.direccion_retiro || '')}" />
+              </div>
+              <div>
+                <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Días habilitados de retiro</label>
+                <input type="text" id="cfg-local-dias" class="input-sm" style="width:100%;" placeholder="Ej: Lunes a Viernes" value="${esc(cfgLocal.dias_atencion || 'Lunes a Viernes')}" />
+              </div>
+              <div>
+                <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Ventana horaria de retiro</label>
+                <input type="text" id="cfg-local-horario" class="input-sm" style="width:100%;" placeholder="Ej: 20:00 a 22:00 hs" value="${esc(cfgLocal.horario_atencion || '17:00 a 20:00 hs')}" />
               </div>
             </div>
-          ` : ''}
+            <div style="margin-top:8px;">
+              <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Indicaciones para retirar</label>
+              <input type="text" id="cfg-local-ref" class="input-sm" style="width:100%;" placeholder="Ej: Timbre 2 · Portón gris" value="${esc(cfgLocal.referencias_mostrador || '')}" />
+            </div>
+          </div>
 
           <p style="margin:0 0 14px 0; font-size:0.84rem; color:var(--muted);">
             ${mod.abastecimiento_modo === 'camioneta_lamda'
@@ -8314,8 +8317,8 @@
             <div style="font-size:0.94rem; font-weight:900; color:var(--text);">Modalidades de entrega habilitadas en tu tienda</div>
             <div class="cfg-switch-card">
               <label class="switch-label">
-                <input type="checkbox" id="cfg-permitir-retiro" ${GSTATE.nodo.permitir_retiro_nodo !== false ? 'checked' : ''} />
-                <span>${mod.mostrar_horarios_comerciales ? '🏪 Habilitar retiro en local sin cargo' : '🏠 Habilitar punto de retiro'}</span>
+                <input type="checkbox" id="cfg-permitir-retiro" data-testid="switch-permitir-retiro" ${GSTATE.nodo.permitir_retiro_nodo !== false ? 'checked' : ''} onchange="actualizarEstadoRetiroGestor()" />
+                <span>${mod.mostrar_horarios_comerciales ? '🏪 Habilitar retiro en local sin cargo' : '🏠 Habilitar retiro en punto de entrega'}</span>
               </label>
             </div>
             ${mostrarRepartoControles ? `
@@ -8426,8 +8429,20 @@
       if (wrapCargo) wrapCargo.style.opacity = activo ? '1' : '0.48';
     }
 
+    function actualizarEstadoRetiroGestor() {
+      const chkRet = document.getElementById('cfg-permitir-retiro');
+      const wrapRet = document.getElementById('cfg-retiro-horarios-wrap');
+      if (wrapRet) wrapRet.style.display = chkRet?.checked ? 'block' : 'none';
+    }
+
     async function guardarConfigLogisticaGestor() {
       const cobroEfectivoSwitch = Boolean(document.getElementById('cfg-cobro-efectivo-entrega')?.checked);
+      const elTrf = document.getElementById('cfg-permitir-transferencia');
+      const permitirTransferencia = elTrf ? Boolean(elTrf.checked) : (GSTATE.nodo?.permitir_transferencia !== false);
+      if (!cobroEfectivoSwitch && !permitirTransferencia) {
+        mostrarAvisoPantallaGestor('Debés dejar activo al menos un medio de pago (Transferencia o Efectivo).', 'error');
+        return;
+      }
       const modAct = obtenerModulosActivosGestor();
       const chkVidDif = document.getElementById('cfg-video-difusion');
       const chkVidTie = document.getElementById('cfg-video-tienda');
@@ -8444,6 +8459,7 @@
         // Capa B: jamás pisar overrides de Admin al guardar desde Panel Gestor
         const payloadEc = {
           cobro_efectivo_entrega: cobroEfectivoSwitch,
+          permitir_transferencia: permitirTransferencia,
           mostrar_ingredientes_tienda: Boolean(document.getElementById('cfg-mostrar-ingredientes')?.checked ?? true),
           ...videoPrefPayload,
           config_paqueteria: {
@@ -8493,6 +8509,7 @@
         permitir_encomienda: permitirEncomienda,
         permitir_envio_barrial: permitirReparto,
         cobro_efectivo_entrega: cobroEfectivoSwitch,
+        permitir_transferencia: permitirTransferencia,
         mostrar_ingredientes_tienda: Boolean(document.getElementById('cfg-mostrar-ingredientes')?.checked ?? true),
         ...videoPrefPayload,
         ...(document.getElementById('cfg-local-dias') ? {
@@ -9639,9 +9656,14 @@
               const qBusqMostrador = String(GSTATE.busquedaPedidosMostrador || '').trim().toLowerCase();
               const bolsaBusquedaPed = `${p.codigo_pedido || ''} ${p.vecino_nombre || ''} ${p.vecino_telefono || ''}`.toLowerCase();
               const ocultoPorBusq = esMostrador && qBusqMostrador && !bolsaBusquedaPed.includes(qBusqMostrador);
+              const capsPed = p.capacidades_gestion || {};
+              const estOpPedUp = String(p.estado_operativo || '').toUpperCase();
+              const esPausadoPed = estOpPedUp === 'SUSPENDIDO_NODO';
+              const esCorteVencPed = !pagado && Boolean(p.ciclo_vencido_sin_pago) && !esPausadoPed;
+              const reintegroPendPed = Number(p.reintegro_pendiente_monto || 0);
 
               return `
-                <div data-pedido-mostrador-card="${p.id}" data-pedido-mostrador-search="${esc(bolsaBusquedaPed)}" style="${ocultoPorBusq ? 'display:none;' : ''} border:1px solid ${hito >= 6 ? 'rgba(22,163,74,0.45)' : (pagado ? 'rgba(47,111,78,0.4)' : 'var(--border)')}; border-radius:12px; padding:12px; background:#fffdfb;">
+                <div data-pedido-mostrador-card="${p.id}" data-pedido-mostrador-search="${esc(bolsaBusquedaPed)}" style="${ocultoPorBusq ? 'display:none;' : ''} border:1px solid ${esPausadoPed ? '#f59e0b' : (hito >= 6 ? 'rgba(22,163,74,0.45)' : (pagado ? 'rgba(47,111,78,0.4)' : 'var(--border)'))}; border-radius:12px; padding:12px; background:${esPausadoPed ? '#fffbeb' : '#fffdfb'};">
                   <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
                     <div style="flex:1; min-width:190px;">
                       <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
@@ -9649,6 +9671,11 @@
                         <span style="display:inline-block; padding:3px 9px; border-radius:999px; font-size:0.78rem; font-weight:800; background:${metaHito.bg}; color:${metaHito.fg}; border:1px solid ${metaHito.bd};">
                           ${esc(metaHito.texto)}
                         </span>
+                        ${esPausadoPed ? `<span style="display:inline-block; padding:3px 9px; border-radius:999px; font-size:0.75rem; font-weight:900; background:#fef3c7; color:#92400e; border:1px solid #f59e0b;">⏸️ Pausado${p.suspendido_motivo ? ` · ${esc(p.suspendido_motivo)}` : ''}</span>` : ''}
+                        ${esCorteVencPed ? `<span style="display:inline-block; padding:3px 9px; border-radius:999px; font-size:0.75rem; font-weight:900; background:#fee2e2; color:#991b1b; border:1px solid #fca5a5;">⚠️ Corte vencido sin pago</span>` : ''}
+                        ${(!pagado && !esEfvo && p.fecha_corte_ciclo_label && !esCorteVencPed) ? `<span style="display:inline-block; padding:3px 9px; border-radius:999px; font-size:0.74rem; font-weight:800; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;">⏳ Corte: ${esc(p.fecha_corte_ciclo_label)}</span>` : ''}
+                        ${p.reprogramado_de_fecha_label ? `<span style="display:inline-block; padding:3px 9px; border-radius:999px; font-size:0.74rem; font-weight:800; background:#ecfdf5; color:#047857; border:1px solid #a7f3d0;">♻️ Reprogramado de ${esc(p.reprogramado_de_fecha_label)}</span>` : ''}
+                        ${reintegroPendPed > 0 ? `<span style="display:inline-block; padding:3px 9px; border-radius:999px; font-size:0.74rem; font-weight:900; background:#fef3c7; color:#92400e; border:1px solid #fcd34d;">💰 Saldo a favor / Reintegro: ${fmt(reintegroPendPed)}</span>` : ''}
                       </div>
                       <div style="font-size:0.84rem; font-weight:700; color:var(--text); margin-top:4px; line-height:1.35;">
                         ${lineaEntregaHtml}
@@ -9734,6 +9761,31 @@
                       <button type="button" class="btn-soft" style="min-height:38px; font-size:0.82rem; padding:6px 10px;" onclick="enviarWhatsAppVecinoPedidoPrueba(${p.id})">
                         📲 Detalle WA
                       </button>
+                      ${capsPed.puede_editar_gestor ? `
+                        <button type="button" class="btn-soft" data-testid="btn-editar-pedido-gestor-${p.id}" style="min-height:38px; font-size:0.82rem; padding:6px 10px; border-color:#93c5fd; color:#1d4ed8;" onclick="abrirModalEditarPedidoGestor(${p.id})">
+                          ✏️ Editar
+                        </button>
+                      ` : ''}
+                      ${capsPed.puede_suspender_gestor ? `
+                        <button type="button" class="btn-soft" data-testid="btn-suspender-pedido-gestor-${p.id}" style="min-height:38px; font-size:0.82rem; padding:6px 10px; border-color:#fcd34d; color:#92400e;" onclick="suspenderPedidoGestor(${p.id})">
+                          ⏸️ Pausar
+                        </button>
+                      ` : ''}
+                      ${capsPed.puede_reanudar_gestor ? `
+                        <button type="button" class="btn-soft" data-testid="btn-reanudar-pedido-gestor-${p.id}" style="min-height:38px; font-size:0.82rem; padding:6px 10px; border-color:#86efac; background:#f0fdf4; color:#15803d;" onclick="reanudarPedidoGestor(${p.id})">
+                          ▶️ Reanudar
+                        </button>
+                      ` : ''}
+                      ${capsPed.puede_cambiar_a_efectivo_gestor ? `
+                        <button type="button" class="btn-soft" data-testid="btn-efectivo-pedido-gestor-${p.id}" style="min-height:38px; font-size:0.82rem; padding:6px 10px; border-color:#86efac; color:#15803d;" onclick="cambiarMedioPagoEfectivoGestor(${p.id})">
+                          💵 Pasar a Efectivo
+                        </button>
+                      ` : ''}
+                      ${capsPed.puede_cancelar_gestor ? `
+                        <button type="button" class="btn-soft" data-testid="btn-cancelar-pedido-gestor-${p.id}" style="min-height:38px; font-size:0.82rem; padding:6px 10px; border-color:#fecaca; color:#b91c1c;" onclick="cancelarPedidoGestor(${p.id})">
+                          ❌ Cancelar
+                        </button>
+                      ` : ''}
                     </div>
                   </div>
                 </div>
@@ -14642,6 +14694,153 @@
         mostrarAvisoPantallaGestor('🧹 Galería multimedia vaciada por completo.', 'ok');
       } catch (_) {
         mostrarAvisoPantallaGestor('Error de red al vaciar la galería.', 'error');
+      }
+    }
+
+    async function abrirModalEditarPedidoGestor(pedidoId) {
+      const p = (GSTATE.pedidos || []).find(x => Number(x.id) === Number(pedidoId));
+      if (!p) return;
+      const items = Array.isArray(p.items) ? p.items : [];
+      if (items.length === 0) {
+        mostrarAvisoPantallaGestor('Este pedido no tiene artículos editables.', 'error');
+        return;
+      }
+      const prevModal = document.getElementById('modal-editar-pedido-gestor');
+      if (prevModal) prevModal.remove();
+
+      const ov = document.createElement('div');
+      ov.id = 'modal-editar-pedido-gestor';
+      ov.style.cssText = 'position:fixed; inset:0; z-index:9999; background:rgba(15,23,42,0.58); display:flex; align-items:center; justify-content:center; padding:16px;';
+      ov.innerHTML = `
+        <div style="width:100%; max-width:460px; background:#fffdfb; border-radius:16px; border:1px solid var(--border); box-shadow:0 20px 50px rgba(0,0,0,0.28); overflow:hidden;">
+          <div style="padding:14px 16px; background:var(--brand); color:#fff; display:flex; justify-content:space-between; align-items:center;">
+            <strong>✏️ Editar Pedido #${esc(p.codigo_pedido)} · ${esc(p.vecino_nombre)}</strong>
+            <button type="button" onclick="document.getElementById('modal-editar-pedido-gestor').remove()" style="background:none;border:none;color:#fff;font-size:1.3rem;cursor:pointer;">&times;</button>
+          </div>
+          <div style="padding:14px 16px; max-height:60vh; overflow-y:auto; display:flex; flex-direction:column; gap:10px;">
+            ${items.map((it, idx) => `
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 10px; border:1px solid var(--border); border-radius:10px; background:#fff;">
+                <div style="flex:1; font-size:0.86rem; font-weight:800;">
+                  ${esc(formatearItemGestor(it))}
+                  <div style="font-size:0.76rem; color:var(--muted);">${fmt(it.precio_unitario_vecino)} c/u</div>
+                </div>
+                <input type="number" min="0" step="1" class="input-sm gest-edit-qty" data-idx="${idx}" value="${Number(it.cantidad || 1)}" style="width:74px; text-align:center;" />
+              </div>
+            `).join('')}
+          </div>
+          <div style="padding:12px 16px; border-top:1px solid var(--border); display:flex; justify-content:flex-end; gap:8px;">
+            <button type="button" class="btn-soft" onclick="document.getElementById('modal-editar-pedido-gestor').remove()">Cerrar</button>
+            <button type="button" class="btn-primary" id="btn-confirmar-edit-ped-gestor">💾 Guardar Cambios</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(ov);
+
+      document.getElementById('btn-confirmar-edit-ped-gestor').addEventListener('click', async () => {
+        const inputs = Array.from(ov.querySelectorAll('.gest-edit-qty'));
+        const nuevosItems = [];
+        for (const inp of inputs) {
+          const idx = Number(inp.getAttribute('data-idx'));
+          const qty = Math.round(Number(inp.value || 0));
+          const it = items[idx];
+          if (it && qty > 0) {
+            nuevosItems.push({
+              articulo_catalogo_id: it.articulo_catalogo_id || undefined,
+              sku_nodo: it.sku_nodo || undefined,
+              cantidad: qty
+            });
+          }
+        }
+        if (nuevosItems.length === 0) {
+          mostrarAvisoPantallaGestor('Debe quedar al menos 1 producto (o usá Cancelar pedido).', 'error');
+          return;
+        }
+        try {
+          const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/pedidos/${p.id}/editar`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ items: nuevosItems })
+          });
+          const data = await leerRespuestaJsonSegura(resp);
+          if (!resp.ok || !data.ok) {
+            mostrarAvisoPantallaGestor(data.error || `Error HTTP ${resp.status}`, 'error');
+            return;
+          }
+          ov.remove();
+          mostrarAvisoPantallaGestor(`✅ Pedido #${p.codigo_pedido} actualizado correctamente.`, 'ok');
+          await cargarPanelGestor();
+        } catch (err) {
+          mostrarAvisoPantallaGestor('Error al guardar cambios del pedido.', 'error');
+        }
+      });
+    }
+
+    async function suspenderPedidoGestor(pedidoId) {
+      const motivo = window.prompt('Motivo para pausar temporalmente el pedido:', 'Pausado temporalmente por el Nodo');
+      if (motivo === null) return;
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/pedidos/${pedidoId}/suspender`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ motivo })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) return mostrarAvisoPantallaGestor(data.error || `Error HTTP ${resp.status}`, 'error');
+        mostrarAvisoPantallaGestor('⏸️ Pedido pausado.', 'ok');
+        await cargarPanelGestor();
+      } catch (_) {
+        mostrarAvisoPantallaGestor('Error al pausar el pedido.', 'error');
+      }
+    }
+
+    async function reanudarPedidoGestor(pedidoId) {
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/pedidos/${pedidoId}/reanudar`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({})
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) return mostrarAvisoPantallaGestor(data.error || `Error HTTP ${resp.status}`, 'error');
+        mostrarAvisoPantallaGestor('▶️ Pedido reanudado.', 'ok');
+        await cargarPanelGestor();
+      } catch (_) {
+        mostrarAvisoPantallaGestor('Error al reanudar el pedido.', 'error');
+      }
+    }
+
+    async function cambiarMedioPagoEfectivoGestor(pedidoId) {
+      if (!window.confirm('¿Confirmás pasar este pedido de Transferencia a Efectivo al entregar?')) return;
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/pedidos/${pedidoId}/cambiar-medio-pago`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ nuevo_medio_pago: 'EFECTIVO' })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) return mostrarAvisoPantallaGestor(data.error || `Error HTTP ${resp.status}`, 'error');
+        mostrarAvisoPantallaGestor('💵 Pedido pasado a Efectivo al entregar.', 'ok');
+        await cargarPanelGestor();
+      } catch (_) {
+        mostrarAvisoPantallaGestor('Error al cambiar el medio de pago.', 'error');
+      }
+    }
+
+    async function cancelarPedidoGestor(pedidoId) {
+      const motivo = window.prompt('Indicá el motivo de cancelación del pedido:', 'Cancelado por el Nodo');
+      if (motivo === null) return;
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/pedidos/${pedidoId}/cancelar`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ motivo })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) return mostrarAvisoPantallaGestor(data.error || `Error HTTP ${resp.status}`, 'error');
+        mostrarAvisoPantallaGestor('❌ Pedido cancelado correctamente.', 'ok');
+        await cargarPanelGestor();
+      } catch (_) {
+        mostrarAvisoPantallaGestor('Error al cancelar el pedido.', 'error');
       }
     }
 

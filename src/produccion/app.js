@@ -9,6 +9,7 @@ const { Server } = require('socket.io');
 const { createProxyMiddleware } = require('http-proxy-middleware');
 const produccionRoutes = require('./routes/produccion');
 const usuariosRoutes = require('../usuarios/rutas');
+const { esApiPublicaNodoPermitida } = require('./config/nodosPublicHostPolicy');
 const { supabaseFetch } = require('./utils/supabaseHelper');
 const db = require('./config/database');
 
@@ -74,18 +75,7 @@ app.use((req, res, next) => {
         /^\/sw-nodo-pwa\.js$/i.test(p) ||
         /^\/(favicon\.ico|robots\.txt)$/i.test(p);
 
-    const esBeaconTelemetriaTienda =
-        req.method === 'POST' &&
-        /^\/api\/produccion\/nodos\/tienda\/[^/]+\/telemetria\/?$/i.test(p);
-
-    const esRecursoPwaNodo =
-        (req.method === 'GET' || req.method === 'HEAD') &&
-        /^\/api\/produccion\/nodos\/pwa\/[^/]+\/(?:(?:tienda|gestor)\.webmanifest|icon-(?:tienda|gestor)-(?:180|192|512)\.png)$/i.test(p);
-
-    const esApiNodoPermitida =
-        esBeaconTelemetriaTienda ||
-        esRecursoPwaNodo ||
-        (req.method !== 'PATCH' && /^\/api\/produccion\/nodos\/(ping-movil|portal\/[^/]+|seguimiento\/[^/]+|comprobante-pago\/\d+|ofertas-gestor\/\d+(\/fotos(\/preview|\/importar-sugerida|\/[a-z0-9_-]+)?|\/fotos-orden|\/videos(\/[a-z0-9_-]+)?|\/portada)?|gestor\/\d+\/(config-logistica|perfil-contacto|sumar-catalogo|compartir-kit|compradores|geocodificar|grupos\/(publicacion|config|foto)|lotes\/\d+\/confirmar-recepcion|pedidos\/\d+\/(estado-entrega|reenviar-recibo-whatsapp|aviso-transferencia-puerta)|reparto\/(sugerir-orden|orden|seleccion|iniciar|radar|pedidos\/\d+\/coordenadas))|propuestas(?:-combos)?(\/\d+\/anular)?|tienda\/[^/]+\/(pedido|pedidos\/[^/]+\/(aviso-pago|estado-pago)|cotizar-cp|geocodificar|seguimiento\/[^/]+|seguimiento-whatsapp|buscar-seguimiento|mi-cuenta\/[^/]+)|pedidos\/\d+\/(etiqueta|recibo-marca-blanca\.png)|liquidacion\/tablero|liquidacion\/pedidos\/\d+\/conciliar-pago)\/?$/i.test(p));
+    const esApiNodoPermitida = esApiPublicaNodoPermitida(req.method, p);
 
     if (esVistaPermitida || esApiNodoPermitida) {
         return next();

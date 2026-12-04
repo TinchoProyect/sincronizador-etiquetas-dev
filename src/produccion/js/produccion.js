@@ -425,6 +425,36 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
 
                 header.appendChild(accionesHeaderNodo);
             }
+        } else if (containerId === 'pedidos-standby-container' && cliente.nodo_pedido_id) {
+            header.style.display = 'flex';
+            header.style.justifyContent = 'space-between';
+            header.style.alignItems = 'center';
+            header.style.flexWrap = 'wrap';
+            header.style.gap = '8px';
+            header.style.background = cliente.nodo_ciclo_vencido ? 'linear-gradient(90deg, #fef2f2 0%, #fff1f2 100%)' : 'linear-gradient(90deg, #fffbeb 0%, #fef3c7 100%)';
+            header.style.borderLeft = `5px solid ${cliente.nodo_ciclo_vencido ? '#dc2626' : '#f59e0b'}`;
+
+            const spanSt = document.createElement('span');
+            const etiquetaSt = cliente.estado_logistico === 'SUSPENDIDO_NODO'
+                ? '⏸️ Pausado por Nodo'
+                : (cliente.estado_logistico === 'CORTE_VENCIDO_SIN_PAGO' || cliente.nodo_ciclo_vencido
+                    ? '⚠️ Corte Vencido sin Pago'
+                    : '⏳ Esperando Transferencia');
+            spanSt.innerHTML = `<strong>🔒 ${etiquetaSt}</strong> · ${cliente.cliente_nombre}${cliente.nodo_marca ? ` (${cliente.nodo_marca})` : ''}${cliente.nodo_fecha_corte_label ? ` · Corte: ${cliente.nodo_fecha_corte_label}` : ''} (${totalArticulos} artículos)`;
+            header.appendChild(spanSt);
+
+            const btnAvisoSt = document.createElement('button');
+            btnAvisoSt.type = 'button';
+            btnAvisoSt.textContent = '📢 Avisar Pago (Marca Blanca)';
+            btnAvisoSt.className = 'admin-button';
+            btnAvisoSt.style.cssText = 'padding:4px 10px; font-size:11.5px; background:#0f766e; color:#fff;';
+            btnAvisoSt.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (typeof window.abrirModalAvisoPagoVecinoNodo === 'function') {
+                    window.abrirModalAvisoPagoVecinoNodo(cliente.nodo_pedido_id);
+                }
+            });
+            header.appendChild(btnAvisoSt);
         } else {
             header.textContent = `${cliente.cliente_nombre} [ID: ${cliente.cliente_id}] (${totalArticulos} artículos, ${cliente.total_presupuestos} presupuestos)`;
         }
@@ -2717,20 +2747,23 @@ async function cargarPresupuestosStandBy() {
 
     try {
         // Llamar al endpoint de presupuestos trayendo todos los estados sin confirmar / Standby
-        const [resSinConfirmar, resMuestra] = await Promise.all([
-            fetch('http://localhost:3003/api/presupuestos?estado=Sin%20Confirmar'),
-            fetch('http://localhost:3003/api/presupuestos?estado=Muestra%20de%20Fraccionados')
+        const basePresu = (window.location.port === '3002' ? 'http://localhost:3003' : '');
+        const [resSinConfirmar, resMuestra, resStandby] = await Promise.all([
+            fetch(`${basePresu}/api/presupuestos?estado=Sin%20Confirmar`),
+            fetch(`${basePresu}/api/presupuestos?estado=Muestra%20de%20Fraccionados`),
+            fetch(`${basePresu}/api/presupuestos?estado=Standby`)
         ]);
 
-        if (!resSinConfirmar.ok && !resMuestra.ok) {
+        if (!resSinConfirmar.ok && !resMuestra.ok && !resStandby.ok) {
             throw new Error(`Error HTTP: ${resSinConfirmar.status}`);
         }
 
         const dataSinConfirmar = resSinConfirmar.ok ? await resSinConfirmar.json() : { data: [] };
         const dataMuestra = resMuestra.ok ? await resMuestra.json() : { data: [] };
+        const dataStandby = resStandby.ok ? await resStandby.json() : { data: [] };
 
         const vistosIds = new Set();
-        const presupuestos = [...(dataSinConfirmar.data || []), ...(dataMuestra.data || [])].filter(p => {
+        const presupuestos = [...(dataStandby.data || []), ...(dataSinConfirmar.data || []), ...(dataMuestra.data || [])].filter(p => {
             if (!p || !p.id || vistosIds.has(p.id)) return false;
             if (p.activo === false || p.archivado === true) return false;
             vistosIds.add(p.id);
@@ -2788,12 +2821,22 @@ async function cargarPresupuestosStandBy() {
         const clientesMap = new Map();
 
         presupuestosConDetalles.forEach(presup => {
-            const clienteKey = presup.concepto || 'Sin cliente';
+            const clienteKey = presup.nodo_pedido_id
+                ? `nodo-standby-${presup.id}`
+                : (presup.concepto || 'Sin cliente');
+            const nombreDisplay = presup.nodo_pedido_id
+                ? `${presup.nodo_vecino_nombre || presup.concepto || 'Vecino'} (#${presup.id_presupuesto_ext || presup.id})`
+                : (presup.concepto || 'Sin cliente');
 
             if (!clientesMap.has(clienteKey)) {
                 clientesMap.set(clienteKey, {
                     cliente_id: clienteKey,
-                    cliente_nombre: clienteKey,
+                    cliente_nombre: nombreDisplay,
+                    nodo_pedido_id: presup.nodo_pedido_id || null,
+                    nodo_marca: presup.nodo_marca || null,
+                    nodo_fecha_corte_label: presup.nodo_fecha_corte_label || null,
+                    nodo_ciclo_vencido: Boolean(presup.nodo_ciclo_vencido),
+                    estado_logistico: presup.estado_logistico || null,
                     articulos: []
                 });
             }

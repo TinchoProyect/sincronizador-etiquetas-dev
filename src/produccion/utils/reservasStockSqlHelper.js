@@ -83,10 +83,21 @@ function construirCteReservasUnificadas(opciones = {}) {
         FROM public.nodos_pedidos_items npi
         JOIN public.nodos_pedidos_vecinos npv ON npv.id = npi.pedido_id
         LEFT JOIN public.nodos_articulos_catalogo nac ON nac.id = npi.articulo_catalogo_id
-        WHERE npv.presupuesto_id_local IS NULL
+        WHERE (
+            npv.presupuesto_id_local IS NULL
+            OR EXISTS (
+              SELECT 1 FROM public.presupuestos px
+              WHERE px.id = npv.presupuesto_id_local
+                AND (
+                  COALESCE(px.estado, '') IN ('Standby', 'STANDBY')
+                  OR COALESCE(px.secuencia, '') IN ('Standby', 'STANDBY')
+                )
+            )
+          )
           AND npv.reserva_stock_estado = 'ACTIVA'
-          AND npv.reserva_stock_expira_at > NOW()
-          AND COALESCE(npv.estado_operativo, '') <> 'ANULADO'
+          AND COALESCE(npv.ciclo_vencido_sin_pago, false) = false
+          AND COALESCE(npv.fecha_corte_ciclo_at, npv.reserva_stock_expira_at) > NOW()
+          AND COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'SUSPENDIDO_NODO')
           AND COALESCE(npv.stock_descontado_deposito, false) = false
           AND COALESCE(npv.stock_descontado_fulfillment, false) = false
       ),

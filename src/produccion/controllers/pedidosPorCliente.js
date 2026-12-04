@@ -1555,6 +1555,37 @@ const actualizarSecuenciaPresupuestos = async (req, res) => {
             presupuestos_count: presupuestos_ids.length, 
             nueva_secuencia 
         });
+
+        // Bloqueo estricto anti-armado para pedidos de Nodos en Standby (esperando transferencia, corte vencido o pausados)
+        const lockCheckRes = await pool.query(
+            `SELECT p.id, npv.codigo_pedido, npv.estado_operativo, npv.medio_pago,
+                    npv.impactado_cta_cte_pago, npv.estado_pago
+             FROM public.presupuestos p
+             JOIN public.nodos_pedidos_vecinos npv ON (npv.presupuesto_id_local = p.id OR npv.codigo_pedido = p.id_presupuesto_ext)
+             WHERE (p.id_presupuesto_ext = ANY($1::text[]) OR p.id::text = ANY($1::text[]))
+               AND p.activo = true
+               AND (
+                   COALESCE(npv.estado_operativo, '') = 'SUSPENDIDO_NODO'
+                   OR (
+                       UPPER(COALESCE(npv.medio_pago, 'TRANSFERENCIA')) <> 'EFECTIVO'
+                       AND COALESCE(npv.impactado_cta_cte_pago, false) = false
+                       AND UPPER(COALESCE(npv.estado_pago, '')) NOT IN ('CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR')
+                       AND COALESCE(npv.estado_operativo, '') NOT IN ('ARMADO_EN_CANASTO', 'EN_PODER_GESTOR', 'EN_CAMINO_VECINO', 'ENTREGADO_VECINO')
+                   )
+               )`,
+            [presupuestos_ids.map(x => String(x))]
+        );
+        if (lockCheckRes.rows.length > 0) {
+            const bl = lockCheckRes.rows[0];
+            return res.status(409).json({
+                success: false,
+                code: 'NODO_STANDBY_LOCK',
+                error: String(bl.estado_operativo || '').toUpperCase() === 'SUSPENDIDO_NODO'
+                    ? `Bloqueado: el pedido ${bl.codigo_pedido} está PAUSADO por el Nodo y no puede enviarse a "${nueva_secuencia}".`
+                    : `Bloqueado: el pedido ${bl.codigo_pedido} espera conciliación bancaria (${bl.estado_pago}) y no puede pasar a "${nueva_secuencia}".`,
+                timestamp: new Date().toISOString()
+            });
+        }
         
         // 🔧 CORRECCIÓN: Determinar si necesitamos actualizar estado y estado_logistico
         let updateQuery;

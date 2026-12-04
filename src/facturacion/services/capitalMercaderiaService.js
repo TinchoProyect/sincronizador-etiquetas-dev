@@ -737,8 +737,9 @@ async function calcularMonitorVivoCapital(db, options = {}) {
                   'Standby', 'STANDBY', 'Facturado', 'Entregado', 'Conciliado',
                   'Retirado', 'Recibido', 'Administrativa NC', 'Muestra de Fraccionados', 'Orden de Retiro'
               )
+              AND COALESCE(p.estado, '') NOT IN ('Standby', 'STANDBY')
               AND COALESCE(p.secuencia, 'Imprimir') NOT IN ('Standby', 'STANDBY', 'Entregado', 'Finalizado', 'Cancelado')
-              AND COALESCE(p.estado_logistico, '') NOT IN ('ENTREGADO', 'ENTREGADO_DEPOSITO')
+              AND COALESCE(p.estado_logistico, '') NOT IN ('ENTREGADO', 'ENTREGADO_DEPOSITO', 'ESPERANDO_TRANSFERENCIA', 'CORTE_VENCIDO_SIN_PAGO', 'SUSPENDIDO_NODO')
               AND p.factura_id IS NULL
               AND p.id_factura_lomasoft IS NULL
               AND (p.comprobante_lomasoft IS NULL OR BTRIM(p.comprobante_lomasoft) = '')

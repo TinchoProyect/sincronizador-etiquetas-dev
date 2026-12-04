@@ -783,6 +783,39 @@ const editarPresupuesto = async (req, res) => {
         console.log(`📋 [PRESUPUESTOS-WRITE] ${requestId} - Editando presupuesto ID: ${id}`);
         console.log(`📋 [PRESUPUESTOS-WRITE] ${requestId} - Datos recibidos para edición:`, req.body);
 
+        // Bloqueo Standby / Pausado de Nodos antes de cambiar estado/secuencia desde Edición
+        const solicitaSalidaStandby = (estado !== undefined && String(estado).trim() !== 'Standby') ||
+            (secuencia !== undefined && String(secuencia).trim() !== 'Standby');
+        if (solicitaSalidaStandby) {
+            const chkNodoWrite = await req.db.query(
+                `SELECT npv.id, npv.codigo_pedido, npv.estado_operativo, npv.medio_pago,
+                        npv.impactado_cta_cte_pago, npv.estado_pago
+                 FROM public.presupuestos p
+                 JOIN public.nodos_pedidos_vecinos npv ON (npv.presupuesto_id_local = p.id OR npv.codigo_pedido = p.id_presupuesto_ext)
+                 WHERE p.id = $1::int
+                 LIMIT 1`,
+                [parseInt(id)]
+            );
+            if (chkNodoWrite.rows.length > 0) {
+                const nlW = chkNodoWrite.rows[0];
+                const estOpW = String(nlW.estado_operativo || '').toUpperCase();
+                const medW = String(nlW.medio_pago || 'TRANSFERENCIA').toUpperCase();
+                const estPW = String(nlW.estado_pago || '').toUpperCase();
+                const esPagoImpW = Boolean(nlW.impactado_cta_cte_pago) || ['CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR'].includes(estPW);
+                if (estOpW === 'SUSPENDIDO_NODO' || (medW !== 'EFECTIVO' && !esPagoImpW)) {
+                    markWriteEnd();
+                    return res.status(409).json({
+                        success: false,
+                        error: estOpW === 'SUSPENDIDO_NODO'
+                            ? `El pedido ${nlW.codigo_pedido} está pausado por el Nodo y permanece en Standby.`
+                            : `El pedido ${nlW.codigo_pedido} está en Standby esperando acreditación bancaria y no puede liberarse desde edición.`,
+                        code: 'NODO_STANDBY_LOCK',
+                        requestId
+                    });
+                }
+            }
+        }
+
         // Helpers numéricos locales para cálculos (copiados del POST)
         function round2(valor) {
             const n = Number(valor);

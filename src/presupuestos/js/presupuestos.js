@@ -1351,11 +1351,18 @@ function updatePresupuestosTable(data) {
 
         const esAnuladoCliente = item.estado === 'Anulado por el Cliente';
         const esStandby = item.estado === 'Sin Confirmar' || item.estado === 'Standby' || item.estado === 'Muestra de Fraccionados' || item.secuencia === 'Standby';
+        const esStandbyBloqueadoNodo = Boolean(item.nodo_pedido_id) && ['ESPERANDO_TRANSFERENCIA', 'CORTE_VENCIDO_SIN_PAGO', 'SUSPENDIDO_NODO'].includes(String(item.estado_logistico || '').toUpperCase());
 
         // Botón 1-Click para Standby / Confirmar
         let standbyButtonHTML = '';
         if (!item.esta_facturado && !retiroProcesado && item.estado !== 'Anulado por el Cliente' && item.estado !== 'Anulado') {
-            if (esStandby) {
+            if (esStandbyBloqueadoNodo) {
+                standbyButtonHTML = `
+                    <button class="btn-action" onclick="window.abrirModalAvisoPagoVecinoNodo && window.abrirModalAvisoPagoVecinoNodo(${Number(item.nodo_pedido_id)})" title="Enviar aviso de pago Marca Blanca al cliente del Nodo (bloqueado hasta acreditar pago o reanudar)" style="background:#0f766e; border:1px solid #0f766e; border-radius: 4px; cursor:pointer; color: #ffffff; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; font-size:0.78rem; font-weight:700;">
+                        📢 Avisar Pago
+                    </button>
+                `;
+            } else if (esStandby) {
                 standbyButtonHTML = `
                     <button class="btn-action btn-confirmar-standby" onclick="cambiarEstadoStandby(${item.id}, false)" title="Confirmar presupuesto (Activar para Producción y Promociones)" style="background:transparent; border:1px solid #28a745; border-radius: 4px; cursor:pointer; color: #28a745; min-width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px;">
                         <span style="font-size: 1.1rem;">▶️</span>
@@ -1419,6 +1426,11 @@ function updatePresupuestosTable(data) {
                 `<span class="estado-badge" style="display:block; margin-top:5px; background-color: ${['ESPERANDO_MOSTRADOR', 'INGRESADO_LOCAL'].includes(item.estado_logistico) ? '#e2f0d9; color: #38761d' : '#fff2cc; color: #b45f06'}; border: 1px solid ${['ESPERANDO_MOSTRADOR', 'INGRESADO_LOCAL'].includes(item.estado_logistico) ? '#6aa84f' : '#f1c232'}">
                 ${item.estado_logistico === 'ESPERANDO_MOSTRADOR' ? '🏪 Trae Cliente' : item.estado_logistico === 'INGRESADO_LOCAL' ? '🔧 En Mantenimiento' : '🚚 Retira Chofer'}
             </span>` : ''}
+                ${item.nodo_pedido_id && ['ESPERANDO_TRANSFERENCIA', 'CORTE_VENCIDO_SIN_PAGO', 'SUSPENDIDO_NODO'].includes(String(item.estado_logistico || '').toUpperCase()) ? `
+                <span class="estado-badge" style="display:block; margin-top:5px; background-color: ${item.estado_logistico === 'CORTE_VENCIDO_SIN_PAGO' ? '#fee2e2; color: #991b1b; border: 1px solid #fca5a5;' : '#fffbeb; color: #b45309; border: 1px solid #fcd34d;'} font-weight: bold; font-size: 0.75rem;">
+                    ${item.estado_logistico === 'SUSPENDIDO_NODO' ? '⏸️ Pausado por Nodo' : (item.estado_logistico === 'CORTE_VENCIDO_SIN_PAGO' ? '⚠️ Corte Vencido sin Pago' : '⏳ Esperando Transferencia')}
+                    ${item.nodo_fecha_corte_label ? ` · Corte: ${escapeHtml(item.nodo_fecha_corte_label)}` : ''}
+                </span>` : ''}
                 ${item.estado === 'Administrativa NC' ?
                 `<span class="estado-badge badge-purple" style="display:block; margin-top:5px; background-color: #f3e5f5; color: #6a1b9a; border: 1px solid #ce93d8;">
                 📁 Admin (Solo NC)
@@ -2783,6 +2795,13 @@ function updateStandByAccordion() {
                     <button class="btn-action btn-archive" onclick="archivarPresupuesto(${item.id})" title="Archivar presupuesto" style="background-color: transparent; border: 1px solid #e67e22; border-radius: 4px; cursor: pointer; color: #e67e22; display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; font-size: 0.85rem; height: 32px; gap: 4px;">
                         <span>🗂️ Archivar</span>
                     </button>
+                    ` : (Boolean(item.nodo_pedido_id) && ['ESPERANDO_TRANSFERENCIA', 'CORTE_VENCIDO_SIN_PAGO', 'SUSPENDIDO_NODO'].includes(String(item.estado_logistico || '').toUpperCase()) ? `
+                    <span class="estado-badge" style="background:${item.estado_logistico === 'CORTE_VENCIDO_SIN_PAGO' ? '#fee2e2;color:#991b1b;' : '#fef3c7;color:#92400e;'} padding:4px 8px; border-radius:4px; font-size:0.78rem; font-weight:700;">
+                        🔒 ${item.estado_logistico === 'SUSPENDIDO_NODO' ? 'Pausado por Nodo' : (item.estado_logistico === 'CORTE_VENCIDO_SIN_PAGO' ? 'Corte Vencido' : 'Esperando Pago')}${item.nodo_fecha_corte_label ? ` · ${escapeHtml(item.nodo_fecha_corte_label)}` : ''}
+                    </span>
+                    <button class="btn-action" onclick="window.abrirModalAvisoPagoVecinoNodo && window.abrirModalAvisoPagoVecinoNodo(${Number(item.nodo_pedido_id)})" style="background:#0f766e; color:#fff; border:none; border-radius:4px; cursor:pointer; padding:4px 10px; font-size:0.82rem; font-weight:700; height:32px;">
+                        📢 Avisar Pago
+                    </button>
                     ` : `
                     <button class="btn-action btn-confirmar-standby" onclick="cambiarEstadoStandby(${item.id}, false)" title="Confirmar presupuesto (Activar para Producción y Promociones)" style="background:transparent; border:1px solid #28a745; border-radius: 4px; cursor:pointer; color: #28a745; display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; font-size: 0.85rem; height: 32px; gap: 4px;">
                         <span>▶️ Confirmar</span>
@@ -2796,7 +2815,7 @@ function updateStandByAccordion() {
                     <button class="btn-action btn-delete" onclick="anularPresupuesto(${item.id})" title="Anular presupuesto">
                         Eliminar
                     </button>
-                    `}
+                    `)}
                 </div>
             </td>
         </tr>
