@@ -35,6 +35,7 @@ async function getStockMantenimiento(req, res) {
                 SELECT 
                     mm.id as id_movimiento,
                     mm.id_presupuesto_origen,
+                    p.factura_id AS presup_factura_id,
                     CASE 
                         WHEN (p.comprobante_lomasoft IS NOT NULL AND TRIM(p.comprobante_lomasoft) != '')
                              OR (p_padre.comprobante_lomasoft IS NOT NULL AND TRIM(p_padre.comprobante_lomasoft) != '') THEN 'LOMASOFT'
@@ -111,15 +112,50 @@ async function getStockMantenimiento(req, res) {
                 sc.cliente_id,
                 CASE 
                     WHEN nc.nro_comprobante_externo IS NOT NULL THEN 'CONCILIADO'
-                    WHEN nc_estado.fact_cae IS NOT NULL AND nc_estado.fact_cae != '' THEN 'CONCILIADO'
+                    WHEN (nc_estado.fact_cae IS NOT NULL AND BTRIM(nc_estado.fact_cae) != '')
+                         OR nc_estado.fact_estado IN ('APROBADA', 'APROBADA_LOCAL') THEN 'CONCILIADO'
                     ELSE sc.transaccion_estado
                 END as estado,
                 sc.cliente_nombre,
-                nc.nro_comprobante_externo as nc_nro,
-                nc.tipo_comprobante as nc_tipo,
-                nc.fecha_comprobante as nc_fecha,
+                COALESCE(
+                    nc.nro_comprobante_externo,
+                    CASE
+                        WHEN nc_estado.fact_cbte_nro IS NOT NULL THEN
+                            LPAD(COALESCE(nc_estado.fact_pto_vta, 0)::text, 4, '0') || '-' || LPAD(nc_estado.fact_cbte_nro::text, 8, '0')
+                        ELSE NULL
+                    END
+                ) as nc_nro,
+                COALESCE(
+                    nc.tipo_comprobante,
+                    CASE nc_estado.fact_tipo_cbte
+                        WHEN 3 THEN 'NC A'
+                        WHEN 8 THEN 'NC B'
+                        WHEN 13 THEN 'NC C'
+                        ELSE CASE WHEN nc_estado.fact_id IS NOT NULL THEN 'NC' ELSE NULL END
+                    END
+                ) as nc_tipo,
+                COALESCE(nc.fecha_comprobante::text, nc_estado.fact_fecha::text) as nc_fecha,
+                nc_estado.fact_id AS nc_id,
+                nc_estado.fact_cae AS nc_cae,
+                nc_estado.nc_origen AS nc_origen,
+                CASE
+                    WHEN nc_estado.fact_id IS NOT NULL AND nc_estado.fact_cbte_nro IS NOT NULL THEN
+                        EXISTS (
+                            SELECT 1
+                            FROM public.stock_ventas_movimientos svm
+                            WHERE UPPER(BTRIM(svm.articulo_numero)) = UPPER(BTRIM(COALESCE(a.numero, sc.articulo_numero)))
+                              AND LOWER(COALESCE(svm.origen_ingreso, '')) = 'facturacion'
+                              AND LOWER(COALESCE(svm.tipo, '')) IN ('ingreso', 'reversion', 'devolucion')
+                              AND (
+                                  COALESCE(svm.observaciones, '') ILIKE '%#' || nc_estado.fact_pto_vta::text || '-' || nc_estado.fact_cbte_nro::text || '%'
+                                  OR COALESCE(svm.observaciones, '') ILIKE '%' || LPAD(COALESCE(nc_estado.fact_pto_vta, 0)::text, 4, '0') || '-' || LPAD(nc_estado.fact_cbte_nro::text, 8, '0') || '%'
+                              )
+                        )
+                    ELSE false
+                END AS nc_ya_reintegro_stock,
                 CASE 
-                    WHEN nc_estado.fact_cae IS NOT NULL AND nc_estado.fact_cae != '' THEN 'COMPLETADO'
+                    WHEN (nc_estado.fact_cae IS NOT NULL AND BTRIM(nc_estado.fact_cae) != '')
+                         OR nc_estado.fact_estado IN ('APROBADA', 'APROBADA_LOCAL') THEN 'COMPLETADO'
                     WHEN nc_estado.fact_estado IS NOT NULL THEN 'BORRADOR'
                     ELSE 'DISPONIBLE'
                 END AS estado_nc,
@@ -129,9 +165,9 @@ async function getStockMantenimiento(req, res) {
                 sc.observaciones,
                 or_retiro.id_orden_retiro
             FROM saldos_clientes sc
-            LEFT JOIN public.articulos a ON (sc.articulo_numero = a.numero OR sc.articulo_numero = a.codigo_barras)
+            LEFT JOIN public.articulos a ON (UPPER(BTRIM(sc.articulo_numero)) = UPPER(BTRIM(a.numero)) OR (a.codigo_barras IS NOT NULL AND BTRIM(sc.articulo_numero) = BTRIM(a.codigo_barras)))
             LEFT JOIN public.ingredientes i ON sc.ingrediente_id = i.id
-            LEFT JOIN public.stock_real_consolidado s ON (sc.articulo_numero = s.articulo_numero OR sc.articulo_numero = s.codigo_barras)
+            LEFT JOIN public.stock_real_consolidado s ON (UPPER(BTRIM(sc.articulo_numero)) = UPPER(BTRIM(s.articulo_numero)) OR (s.codigo_barras IS NOT NULL AND BTRIM(sc.articulo_numero) = BTRIM(s.codigo_barras)))
             LEFT JOIN public.usuarios u_resp ON u_resp.id::text = sc.usuario::text
             LEFT JOIN LATERAL (
                 SELECT 
@@ -144,44 +180,6 @@ async function getStockMantenimiento(req, res) {
                 ORDER BY mc.fecha_comprobante DESC
                 LIMIT 1
             ) nc ON true
-            LEFT JOIN LATERAL (
-                SELECT 
-                    ff.estado AS fact_estado,
-                    ff.cae AS fact_cae
-                FROM public.mantenimiento_movimientos mm_nc
-                JOIN public.factura_facturas ff ON ff.id = (SUBSTRING(mm_nc.observaciones FROM '\\[NC Generada ID: (\\d+)\\]'))::int
-                WHERE mm_nc.tipo_movimiento = 'EMISION_NC'
-                  AND mm_nc.estado IS DISTINCT FROM 'ANULADO'
-                  AND mm_nc.estado IS DISTINCT FROM 'REVERTIDO'
-                  AND (
-                      (mm_nc.observaciones LIKE '%[MovID: ' || sc.id_movimiento || ']%')
-                      OR
-                      (
-                          sc.id_presupuesto_origen IS NOT NULL 
-                          AND mm_nc.id_presupuesto_origen = sc.id_presupuesto_origen
-                          AND (
-                              mm_nc.articulo_numero = sc.articulo_numero 
-                              OR mm_nc.articulo_numero = (SELECT numero FROM public.articulos WHERE codigo_barras = sc.articulo_numero LIMIT 1)
-                              OR sc.articulo_numero = (SELECT numero FROM public.articulos WHERE codigo_barras = mm_nc.articulo_numero LIMIT 1)
-                          )
-                          AND mm_nc.id > sc.id_movimiento
-                      )
-                  )
-                ORDER BY ff.id DESC
-                LIMIT 1
-            ) nc_estado ON true
-            LEFT JOIN LATERAL (
-                SELECT tt.estado as tratamiento_estado, tt.id as tratamiento_id, tt.tipo_tratamiento
-                FROM public.mantenimiento_tratamientos_items tti
-                JOIN public.mantenimiento_tratamientos tt ON tti.id_tratamiento = tt.id
-                WHERE (tti.id_movimiento_origen = sc.id_movimiento 
-                       OR (tti.id_movimiento_origen IS NULL AND (tti.articulo_numero = sc.articulo_numero OR (sc.articulo_numero IS NULL AND tti.articulo_numero IS NULL AND tti.ingrediente_id = sc.ingrediente_id))
-                                                            AND (tti.id_cliente_origen::text = sc.cliente_id::text OR (sc.cliente_id IS NULL AND tti.id_cliente_origen IS NULL))
-                          )
-                      )
-                  AND tt.estado IN ('ARMANDO', 'EN_CUARENTENA', 'EN_ACONDICIONAMIENTO')
-                LIMIT 1
-            ) tto ON true
             LEFT JOIN LATERAL (
                 SELECT p_retiro.id AS id_orden_retiro
                 FROM public.presupuestos p_retiro
@@ -199,6 +197,78 @@ async function getStockMantenimiento(req, res) {
                 ORDER BY (p_retiro.id = sc.id_presupuesto_origen) DESC, p_retiro.id DESC
                 LIMIT 1
             ) or_retiro ON true
+            LEFT JOIN LATERAL (
+                SELECT
+                    ff.id AS fact_id,
+                    ff.tipo_cbte AS fact_tipo_cbte,
+                    ff.pto_vta AS fact_pto_vta,
+                    ff.cbte_nro AS fact_cbte_nro,
+                    ff.fecha_emision AS fact_fecha,
+                    ff.estado AS fact_estado,
+                    ff.cae AS fact_cae,
+                    CASE WHEN mm_nc.id IS NOT NULL THEN 'MANTENIMIENTO' ELSE 'FACTURACION_EXTERNA' END AS nc_origen
+                FROM public.factura_facturas ff
+                LEFT JOIN public.mantenimiento_movimientos mm_nc
+                    ON mm_nc.tipo_movimiento = 'EMISION_NC'
+                   AND mm_nc.estado IS DISTINCT FROM 'ANULADO'
+                   AND mm_nc.estado IS DISTINCT FROM 'REVERTIDO'
+                   AND (SUBSTRING(mm_nc.observaciones FROM '\\[NC Generada ID: (\\d+)\\]'))::int = ff.id
+                   AND (
+                       (mm_nc.observaciones LIKE '%[MovID: ' || sc.id_movimiento || ']%')
+                       OR (
+                           sc.id_presupuesto_origen IS NOT NULL
+                           AND mm_nc.id_presupuesto_origen = sc.id_presupuesto_origen
+                           AND (
+                               UPPER(BTRIM(mm_nc.articulo_numero)) = UPPER(BTRIM(sc.articulo_numero))
+                               OR UPPER(BTRIM(mm_nc.articulo_numero)) = UPPER(BTRIM(a.numero))
+                               OR (a.codigo_barras IS NOT NULL AND BTRIM(mm_nc.articulo_numero) = BTRIM(a.codigo_barras))
+                           )
+                           AND mm_nc.id > sc.id_movimiento
+                       )
+                   )
+                WHERE COALESCE(UPPER(ff.estado), '') NOT IN ('ANULADA', 'RECHAZADA')
+                  AND (
+                      mm_nc.id IS NOT NULL
+                      OR (
+                          ff.tipo_cbte IN (3, 8, 13)
+                          AND (
+                              (sc.presup_factura_id IS NOT NULL AND ff.id = sc.presup_factura_id)
+                              OR (sc.id_presupuesto_origen IS NOT NULL AND ff.presupuesto_id = sc.id_presupuesto_origen)
+                              OR (or_retiro.id_orden_retiro IS NOT NULL AND ff.presupuesto_id = or_retiro.id_orden_retiro)
+                          )
+                          AND (
+                              sc.articulo_numero IS NULL
+                              OR EXISTS (
+                                  SELECT 1
+                                  FROM public.factura_factura_items ffi
+                                  WHERE ffi.factura_id = ff.id
+                                    AND (
+                                        UPPER(BTRIM(ffi.articulo_id)) = UPPER(BTRIM(sc.articulo_numero))
+                                        OR UPPER(BTRIM(ffi.articulo_id)) = UPPER(BTRIM(a.numero))
+                                        OR (a.codigo_barras IS NOT NULL AND BTRIM(ffi.articulo_id) = BTRIM(a.codigo_barras))
+                                    )
+                              )
+                          )
+                      )
+                  )
+                ORDER BY
+                    (mm_nc.id IS NOT NULL) DESC,
+                    ((ff.cae IS NOT NULL AND BTRIM(ff.cae) != '') OR ff.estado IN ('APROBADA', 'APROBADA_LOCAL')) DESC,
+                    ff.id DESC
+                LIMIT 1
+            ) nc_estado ON true
+            LEFT JOIN LATERAL (
+                SELECT tt.estado as tratamiento_estado, tt.id as tratamiento_id, tt.tipo_tratamiento
+                FROM public.mantenimiento_tratamientos_items tti
+                JOIN public.mantenimiento_tratamientos tt ON tti.id_tratamiento = tt.id
+                WHERE (tti.id_movimiento_origen = sc.id_movimiento 
+                       OR (tti.id_movimiento_origen IS NULL AND (tti.articulo_numero = sc.articulo_numero OR (sc.articulo_numero IS NULL AND tti.articulo_numero IS NULL AND tti.ingrediente_id = sc.ingrediente_id))
+                                                            AND (tti.id_cliente_origen::text = sc.cliente_id::text OR (sc.cliente_id IS NULL AND tti.id_cliente_origen IS NULL))
+                          )
+                      )
+                  AND tt.estado IN ('ARMANDO', 'EN_CUARENTENA', 'EN_ACONDICIONAMIENTO')
+                LIMIT 1
+            ) tto ON true
             ORDER BY sc.ultima_actualizacion DESC
         `;
 
@@ -815,23 +885,94 @@ async function liberarStock(req, res) {
             obsvAuditoria = `[REENVASADO: Hacia Art. #${destino}] ` + obsvAuditoria;
         }
 
-        // Resolve target articulo_numero / SKU from origen (which might be SKU or barcode)
+        // Resolve target articulo_numero / SKU from origen (which might be SKU or barcode, case-insensitive)
         let origenRealNumero = origen;
-        const checkOrigenQuery = await client.query('SELECT articulo_numero FROM public.stock_real_consolidado WHERE articulo_numero = $1 OR codigo_barras = $1', [origen]);
+        let origenBarcode = '';
+        const checkOrigenQuery = await client.query(
+            `SELECT articulo_numero, codigo_barras
+             FROM public.stock_real_consolidado
+             WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))
+                OR (codigo_barras IS NOT NULL AND BTRIM(codigo_barras) = BTRIM($1))
+             LIMIT 1`,
+            [origen]
+        );
         if (checkOrigenQuery.rows.length > 0) {
             origenRealNumero = checkOrigenQuery.rows[0].articulo_numero;
+            origenBarcode = checkOrigenQuery.rows[0].codigo_barras || '';
+        }
+
+        // Guardia anti-doble-stock: verificar si una NC vinculada ya sumó stock sano a stock_ventas_movimientos
+        let ncYaReintegroStock = false;
+        let avisoStockPrevio = null;
+        if (req.body.movimiento_id) {
+            const movNumId = parseInt(String(req.body.movimiento_id).trim(), 10);
+            if (!isNaN(movNumId)) {
+                const resNcPrev = await client.query(`
+                    SELECT ff.id, ff.pto_vta, ff.cbte_nro
+                    FROM public.mantenimiento_movimientos mm
+                    LEFT JOIN public.presupuestos p ON p.id = mm.id_presupuesto_origen
+                    JOIN public.factura_facturas ff
+                      ON ff.tipo_cbte IN (3, 8, 13)
+                     AND COALESCE(UPPER(ff.estado), '') NOT IN ('ANULADA', 'RECHAZADA')
+                     AND (
+                         (p.factura_id IS NOT NULL AND ff.id = p.factura_id)
+                         OR (mm.id_presupuesto_origen IS NOT NULL AND ff.presupuesto_id = mm.id_presupuesto_origen)
+                     )
+                    WHERE mm.id = $1
+                      AND ff.cbte_nro IS NOT NULL
+                    ORDER BY ff.id DESC
+                    LIMIT 1
+                `, [movNumId]);
+                if (resNcPrev.rows.length > 0) {
+                    const ffPrev = resNcPrev.rows[0];
+                    const resSvmPrev = await client.query(`
+                        SELECT id
+                        FROM public.stock_ventas_movimientos
+                        WHERE (
+                            UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))
+                            OR ($2 <> '' AND BTRIM(codigo_barras) = BTRIM($2))
+                        )
+                          AND LOWER(COALESCE(origen_ingreso, '')) = 'facturacion'
+                          AND LOWER(COALESCE(tipo, '')) IN ('ingreso', 'reversion', 'devolucion')
+                          AND (
+                              COALESCE(observaciones, '') ILIKE $3
+                              OR COALESCE(observaciones, '') ILIKE $4
+                          )
+                        LIMIT 1
+                    `, [
+                        origenRealNumero,
+                        origenBarcode,
+                        `%#${ffPrev.pto_vta}-${ffPrev.cbte_nro}%`,
+                        `%${String(ffPrev.pto_vta || 0).padStart(4, '0')}-${String(ffPrev.cbte_nro || 0).padStart(8, '0')}%`
+                    ]);
+                    if (resSvmPrev.rowCount > 0) {
+                        ncYaReintegroStock = true;
+                        avisoStockPrevio = `La NC #${ffPrev.pto_vta}-${ffPrev.cbte_nro} ya había reintegrado stock a Ventas anteriormente. Se limpió Mantenimiento sin duplicar unidades en stock sano.`;
+                        obsvAuditoria = `[SIN DUPLICAR STOCK: NC #${ffPrev.pto_vta}-${ffPrev.cbte_nro} ya sumó en Ventas] ` + obsvAuditoria;
+                    }
+                }
+            }
         }
 
         // REEMPLAZO DETERMINISTA: Ejecutar baja global tolerante (GREATEST 0 para eludir errores asincronicos)
-        await client.query(`
-            UPDATE public.stock_real_consolidado
-            SET 
-                stock_mantenimiento = GREATEST(0, stock_mantenimiento - $1),
-                stock_ajustes = COALESCE(stock_ajustes, 0) + $1,
-                stock_consolidado = COALESCE(stock_lomasoft, 0) + COALESCE(stock_movimientos, 0) + (COALESCE(stock_ajustes, 0) + $1),
-                ultima_actualizacion = NOW()
-            WHERE articulo_numero = $2
-        `, [cantidad, origenRealNumero]);
+        if (ncYaReintegroStock) {
+            await client.query(`
+                UPDATE public.stock_real_consolidado
+                SET stock_mantenimiento = GREATEST(0, COALESCE(stock_mantenimiento, 0) - $1),
+                    ultima_actualizacion = NOW()
+                WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))
+            `, [cantidad, origenRealNumero]);
+        } else {
+            await client.query(`
+                UPDATE public.stock_real_consolidado
+                SET 
+                    stock_mantenimiento = GREATEST(0, COALESCE(stock_mantenimiento, 0) - $1),
+                    stock_ajustes = COALESCE(stock_ajustes, 0) + $1,
+                    stock_consolidado = COALESCE(stock_lomasoft, 0) + COALESCE(stock_movimientos, 0) + (COALESCE(stock_ajustes, 0) + $1),
+                    ultima_actualizacion = NOW()
+                WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))
+            `, [cantidad, origenRealNumero]);
+        }
         
         // Registrar el movimiento de LIBERACION explícitamente para auditoría contable
         // (Debe indicarse como 'CONCILIADO' o estado válido del Check de la DB para que resista el filtro 'FINALIZADO' y
@@ -848,29 +989,43 @@ async function liberarStock(req, res) {
             await cleanUpMaintenanceRecord(client, req.body.movimiento_id, "Mantenimiento -> Ventas");
         }
         
-        // Alta explícita en Ventas para el Destino
-        try {
-            let destinoRealNumero = destino;
-            let codigoBarrasDestino = '';
-            const checkDestinoQuery = await client.query('SELECT numero, codigo_barras FROM public.articulos WHERE numero = $1 OR codigo_barras = $1', [destino]);
-            if (checkDestinoQuery.rows.length > 0) {
-                destinoRealNumero = checkDestinoQuery.rows[0].numero;
-                codigoBarrasDestino = checkDestinoQuery.rows[0].codigo_barras || '';
-            }
+        // Alta explícita en Ventas para el Destino (solo si la NC no sumó stock sano antes)
+        if (!ncYaReintegroStock) {
+            try {
+                let destinoRealNumero = destino;
+                let codigoBarrasDestino = '';
+                const checkDestinoQuery = await client.query(
+                    `SELECT numero, codigo_barras
+                     FROM public.articulos
+                     WHERE UPPER(BTRIM(numero)) = UPPER(BTRIM($1))
+                        OR (codigo_barras IS NOT NULL AND BTRIM(codigo_barras) = BTRIM($1))
+                     LIMIT 1`,
+                    [destino]
+                );
+                if (checkDestinoQuery.rows.length > 0) {
+                    destinoRealNumero = checkDestinoQuery.rows[0].numero;
+                    codigoBarrasDestino = checkDestinoQuery.rows[0].codigo_barras || '';
+                }
 
-            // Sumamos el stock al articulo_destino en el historial de ventas
-            await client.query(`
-                INSERT INTO stock_ventas_movimientos (
-                    articulo_numero, codigo_barras, kilos, cantidad, tipo, fecha, usuario_id, origen_ingreso
-                ) VALUES ($1, $2, 0, $3, 'REVERSION_DESDE_MANTENIMIENTO', NOW(), $4, 'mantenimiento')
-            `, [destinoRealNumero, codigoBarrasDestino, cantidad, null]);
-        } catch (e) {
-            console.error('⚠️ [MANTENIMIENTO] Error al hacer insert en stock_ventas_movimientos para el Destino. El trigger de la DB podría estar bloqueándolo o ya hizo el ingreso automático.', e.message);
+                // Sumamos el stock al articulo_destino en el historial de ventas
+                await client.query(`
+                    INSERT INTO stock_ventas_movimientos (
+                        articulo_numero, codigo_barras, kilos, cantidad, tipo, fecha, usuario_id, origen_ingreso
+                    ) VALUES ($1, $2, 0, $3, 'REVERSION_DESDE_MANTENIMIENTO', NOW(), $4, 'mantenimiento')
+                `, [destinoRealNumero, codigoBarrasDestino, cantidad, null]);
+            } catch (e) {
+                console.error('⚠️ [MANTENIMIENTO] Error al hacer insert en stock_ventas_movimientos para el Destino. El trigger de la DB podría estar bloqueándolo o ya hizo el ingreso automático.', e.message);
+            }
         }
 
         await client.query('COMMIT');
-        console.log(`✅ Stock liberado exitosamente. Origen: ${origen} Destino: ${destino}`);
-        res.json({ success: true, message: 'Se ha liberado en Mantenimiento y reenvasado a Ventas correctamente' });
+        console.log(`✅ Stock liberado exitosamente. Origen: ${origen} Destino: ${destino} (ncYaReintegro=${ncYaReintegroStock})`);
+        res.json({
+            success: true,
+            nc_ya_reintegro_stock: ncYaReintegroStock,
+            aviso_stock_previo: avisoStockPrevio,
+            message: avisoStockPrevio || 'Se ha liberado en Mantenimiento y reenvasado a Ventas correctamente'
+        });
 
     } catch (error) {
         await client.query('ROLLBACK');
@@ -1149,7 +1304,11 @@ async function descartarStock(req, res) {
         if (artCandidato && artCandidato !== 'null') {
             articuloRealNumero = artCandidato;
             const checkArt = await client.query(
-                'SELECT articulo_numero FROM public.stock_real_consolidado WHERE articulo_numero = $1 OR codigo_barras = $1 LIMIT 1',
+                `SELECT articulo_numero
+                 FROM public.stock_real_consolidado
+                 WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))
+                    OR (codigo_barras IS NOT NULL AND BTRIM(codigo_barras) = BTRIM($1))
+                 LIMIT 1`,
                 [artCandidato]
             );
             if (checkArt.rows.length > 0) {
@@ -1160,7 +1319,7 @@ async function descartarStock(req, res) {
                 UPDATE public.stock_real_consolidado
                 SET stock_mantenimiento = GREATEST(0, COALESCE(stock_mantenimiento, 0) - $1),
                     ultima_actualizacion = NOW()
-                WHERE articulo_numero = $2
+                WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))
             `, [cantDescartar, articuloRealNumero]);
         }
 
@@ -1379,27 +1538,50 @@ async function getRegistroDescartes(req, res) {
                     ff.cae AS nc_cae,
                     ff.imp_neto AS nc_imp_neto,
                     ff.imp_total AS nc_imp_total
-                FROM public.mantenimiento_movimientos mm_nc
-                JOIN public.factura_facturas ff
-                  ON ff.id = (SUBSTRING(mm_nc.observaciones FROM '\\[NC Generada ID: (\\d+)\\]'))::int
-                WHERE mm_nc.tipo_movimiento = 'EMISION_NC'
-                  AND mm_nc.estado IS DISTINCT FROM 'ANULADO'
-                  AND mm_nc.estado IS DISTINCT FROM 'REVERTIDO'
-                  AND ff.estado IN ('APROBADA', 'APROBADA_LOCAL')
+                FROM public.factura_facturas ff
+                LEFT JOIN public.mantenimiento_movimientos mm_nc
+                  ON mm_nc.tipo_movimiento = 'EMISION_NC'
+                 AND mm_nc.estado IS DISTINCT FROM 'ANULADO'
+                 AND mm_nc.estado IS DISTINCT FROM 'REVERTIDO'
+                 AND (SUBSTRING(mm_nc.observaciones FROM '\\[NC Generada ID: (\\d+)\\]'))::int = ff.id
+                 AND (
+                     (mm.id_presupuesto_origen IS NOT NULL AND mm_nc.id_presupuesto_origen = mm.id_presupuesto_origen)
+                     OR (mm.id_orden_tratamiento IS NOT NULL AND mm_nc.observaciones LIKE '%[MovID: ' || (
+                         SELECT id FROM public.mantenimiento_movimientos
+                         WHERE id_orden_tratamiento = mm.id_orden_tratamiento AND tipo_movimiento = 'RETIRO_TRATAMIENTO'
+                         ORDER BY id DESC LIMIT 1
+                     )::text || ']%')
+                 )
+                 AND (
+                     UPPER(BTRIM(mm_nc.articulo_numero)) = UPPER(BTRIM(mm.articulo_numero))
+                     OR UPPER(BTRIM(mm_nc.articulo_numero)) = UPPER(BTRIM(a.numero))
+                     OR (a.codigo_barras IS NOT NULL AND BTRIM(mm_nc.articulo_numero) = BTRIM(a.codigo_barras))
+                 )
+                WHERE ff.estado IN ('APROBADA', 'APROBADA_LOCAL')
                   AND (
-                      (mm.id_presupuesto_origen IS NOT NULL AND mm_nc.id_presupuesto_origen = mm.id_presupuesto_origen)
-                      OR (mm.id_orden_tratamiento IS NOT NULL AND mm_nc.observaciones LIKE '%[MovID: ' || (
-                          SELECT id FROM public.mantenimiento_movimientos
-                          WHERE id_orden_tratamiento = mm.id_orden_tratamiento AND tipo_movimiento = 'RETIRO_TRATAMIENTO'
-                          ORDER BY id DESC LIMIT 1
-                      )::text || ']%')
+                      mm_nc.id IS NOT NULL
+                      OR (
+                          ff.tipo_cbte IN (3, 8, 13)
+                          AND mm.id_presupuesto_origen IS NOT NULL
+                          AND (
+                              ff.presupuesto_id = mm.id_presupuesto_origen
+                              OR (p.factura_id IS NOT NULL AND ff.id = p.factura_id)
+                          )
+                          AND (
+                              mm.articulo_numero IS NULL
+                              OR EXISTS (
+                                  SELECT 1 FROM public.factura_factura_items ffi
+                                  WHERE ffi.factura_id = ff.id
+                                    AND (
+                                        UPPER(BTRIM(ffi.articulo_id)) = UPPER(BTRIM(mm.articulo_numero))
+                                        OR UPPER(BTRIM(ffi.articulo_id)) = UPPER(BTRIM(a.numero))
+                                        OR (a.codigo_barras IS NOT NULL AND BTRIM(ffi.articulo_id) = BTRIM(a.codigo_barras))
+                                    )
+                              )
+                          )
+                      )
                   )
-                  AND (
-                      mm_nc.articulo_numero = mm.articulo_numero
-                      OR mm_nc.articulo_numero = a.numero
-                      OR mm_nc.articulo_numero = a.codigo_barras
-                  )
-                ORDER BY ff.id DESC
+                ORDER BY (mm_nc.id IS NOT NULL) DESC, ff.id DESC
                 LIMIT 1
             ) nc ON TRUE
             WHERE ${where.join(' AND ')}
@@ -1642,6 +1824,46 @@ async function emitirNotaCreditoBorrador(req, res) {
                 }
             }
 
+            // Verificar también NCs emitidas directamente desde Presupuestos / Devoluciones / Facturación
+            if (idPresupuestoOrigen) {
+                const extNcCheck = await client.query(`
+                    SELECT ff.id, ff.estado, ff.pto_vta, ff.cbte_nro, ff.cae
+                    FROM public.factura_facturas ff
+                    LEFT JOIN public.presupuestos p_orig ON p_orig.id = $1
+                    WHERE ff.tipo_cbte IN (3, 8, 13)
+                      AND COALESCE(UPPER(ff.estado), '') NOT IN ('ANULADA', 'RECHAZADA')
+                      AND (
+                          ff.presupuesto_id = $1
+                          OR (p_orig.factura_id IS NOT NULL AND ff.id = p_orig.factura_id)
+                      )
+                      AND EXISTS (
+                          SELECT 1
+                          FROM public.factura_factura_items ffi
+                          WHERE ffi.factura_id = ff.id
+                            AND (
+                                UPPER(BTRIM(ffi.articulo_id)) = UPPER(BTRIM($2))
+                                OR ($3 <> '' AND BTRIM(ffi.articulo_id) = BTRIM($3))
+                            )
+                      )
+                    ORDER BY ff.id DESC
+                    LIMIT 1
+                `, [idPresupuestoOrigen, articuloReal, codigoBarras]);
+                if (extNcCheck.rowCount > 0) {
+                    const extNc = extNcCheck.rows[0];
+                    if (extNc.estado === 'BORRADOR') {
+                        await client.query('COMMIT');
+                        return res.json({
+                            success: true,
+                            idempotente: true,
+                            message: 'Ya existe un Borrador de NC generado desde Facturación.',
+                            factura_id: extNc.id
+                        });
+                    }
+                    const nroStr = extNc.cbte_nro ? `${String(extNc.pto_vta || 0).padStart(4, '0')}-${String(extNc.cbte_nro).padStart(8, '0')}` : `#${extNc.id}`;
+                    throw new Error(`Este artículo ya posee una Nota de Crédito emitida desde Facturación (${nroStr}). Refrescá la tabla para elegir su destino físico.`);
+                }
+            }
+
             itemsResueltos.push({
                 item,
                 articuloReal,
@@ -1815,19 +2037,48 @@ async function revertirMovimiento(req, res) {
         console.log(`↩️ [MANTENIMIENTO] Revirtiendo cambio ${mov.tipo_movimiento} ID: ${id_movimiento} Art: ${articulo}`);
 
         // 2. Revertir cambios en Stock
-        // Si fue LIBERACION: Restó de mantenimiento y sumó a ajustes/consolidado.
-        // Hacemos lo opuesto: Sumar a mantenimiento, Restar de ajustes.
+        // Guardia anti-fantasma: no re-sumar stock_mantenimiento si la LIBERACION fue un ajuste de conciliación Lomasoft
+        // o si ya existe un cierre posterior por TRANSF_INGREDIENTE / DESCARTE para el mismo origen.
+        const esAjusteConciliacion = /Reversi[oó]n por Conciliaci[oó]n/i.test(String(mov.observaciones || ''));
+        let yaCerradoPorOtroDestino = false;
+        if (mov.id_presupuesto_origen) {
+            const resCierrePrev = await client.query(`
+                SELECT 1
+                FROM public.mantenimiento_movimientos
+                WHERE id_presupuesto_origen = $1
+                  AND id <> $2
+                  AND estado = 'FINALIZADO'
+                  AND tipo_movimiento IN ('TRANSF_INGREDIENTE', 'DESCARTE', 'INGRESO')
+                  AND (
+                      UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($3))
+                      OR observaciones ILIKE '%Transferencia a ingredientes%'
+                      OR observaciones ILIKE '%Descarte%'
+                  )
+                LIMIT 1
+            `, [mov.id_presupuesto_origen, mov.id, articulo || '']);
+            yaCerradoPorOtroDestino = resCierrePrev.rowCount > 0;
+        }
 
-        const updateStock = `
-            UPDATE public.stock_real_consolidado
-            SET 
-                stock_mantenimiento = stock_mantenimiento + $1,
-                stock_ajustes = stock_ajustes - $1,
-                stock_consolidado = stock_consolidado - $1,
-                ultima_actualizacion = NOW()
-            WHERE articulo_numero = $2
-        `;
-        await client.query(updateStock, [cantidad, articulo]);
+        if (esAjusteConciliacion || yaCerradoPorOtroDestino) {
+            await client.query(`
+                UPDATE public.stock_real_consolidado
+                SET stock_ajustes = COALESCE(stock_ajustes, 0) - $1,
+                    stock_consolidado = COALESCE(stock_consolidado, 0) - $1,
+                    ultima_actualizacion = NOW()
+                WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))
+            `, [cantidad, articulo]);
+        } else {
+            const updateStock = `
+                UPDATE public.stock_real_consolidado
+                SET 
+                    stock_mantenimiento = COALESCE(stock_mantenimiento, 0) + $1,
+                    stock_ajustes = COALESCE(stock_ajustes, 0) - $1,
+                    stock_consolidado = COALESCE(stock_consolidado, 0) - $1,
+                    ultima_actualizacion = NOW()
+                WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))
+            `;
+            await client.query(updateStock, [cantidad, articulo]);
+        }
 
         // 3. Marcar movimiento como REVERTIDO
         await client.query(`UPDATE public.mantenimiento_movimientos SET estado = 'REVERTIDO', observaciones = observaciones || ' [REVERTIDO]' WHERE id = $1`, [id_movimiento]);

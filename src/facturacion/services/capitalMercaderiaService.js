@@ -51,10 +51,23 @@ const BOLSILLOS_META = Object.freeze({
     EN_TRANSITO: {
         key: 'EN_TRANSITO',
         orden: 5,
-        nombre: 'Mercadería en Tránsito (Sin Entregar)',
-        nombre_corto: 'En Tránsito'
+        nombre: 'Separado / En Camioneta / En Tránsito',
+        nombre_corto: 'Separado / En Tránsito'
     }
 });
+
+function fmtArNum(n, dec = 2) {
+    return (Number(n) || 0).toLocaleString('es-AR', {
+        minimumFractionDigits: dec,
+        maximumFractionDigits: dec
+    });
+}
+
+function fmtArMoney(n) {
+    const val = Number(n) || 0;
+    const sign = val < 0 ? '-' : '';
+    return `${sign}$${fmtArNum(Math.abs(val), 2)}`;
+}
 
 function round2(n) {
     return Math.round((Number(n) || 0) * 100) / 100;
@@ -266,16 +279,19 @@ async function calcularMonitorVivoCapital(db) {
               )
             ORDER BY ba.articulo_id
         `),
-        // 2. Nota informativa de presupuestos sin facturar (reservados, NO descontados de Búnker)
+        // 2. Presupuestos activos sin facturar (separados/en ruta -> Bolsillo 5; pendientes de armar -> nota informativa)
         db.query(`
             SELECT
                 p.id AS presupuesto_id,
                 p.fecha,
                 COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, p.id_cliente::text) AS cliente,
+                COALESCE(p.estado, '') AS presup_estado,
                 COALESCE(p.secuencia, 'Imprimir') AS secuencia,
                 COALESCE(p.estado_logistico, 'SIN_ESTADO') AS estado_logistico,
+                p.id_ruta,
+                r.estado AS ruta_estado,
                 ba.articulo_id,
-                COALESCE(ba.descripcion_generada, ba.descripcion, pd.articulo) AS descripcion,
+                COALESCE(NULLIF(BTRIM(ba.descripcion_generada), ''), NULLIF(BTRIM(ba.descripcion), ''), ba.articulo_id) AS descripcion,
                 pd.cantidad::numeric AS cantidad,
                 COALESCE(ba.kilos_unidad, 0)::numeric AS kilos_unidad,
                 COALESCE(ba.costo_base, 0)::numeric AS costo_base,
@@ -286,6 +302,7 @@ async function calcularMonitorVivoCapital(db) {
                 ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(pd.articulo))
                 OR (ba.codigo_barras IS NOT NULL AND BTRIM(ba.codigo_barras) <> '' AND BTRIM(ba.codigo_barras) = BTRIM(pd.articulo))
             LEFT JOIN public.clientes c ON c.cliente_id::text = p.id_cliente::text
+            LEFT JOIN public.rutas r ON r.id = p.id_ruta
             WHERE p.activo = true
               AND COALESCE(p.archivado, false) = false
               AND COALESCE(p.tipo_comprobante, '') <> 'Orden de Retiro'
@@ -300,7 +317,12 @@ async function calcularMonitorVivoCapital(db) {
               AND p.id_factura_lomasoft IS NULL
               AND (p.comprobante_lomasoft IS NULL OR BTRIM(p.comprobante_lomasoft) = '')
               AND COALESCE(pd.es_saldo_ingrediente, false) = false
-            ORDER BY p.fecha DESC, p.id DESC
+              AND NOT EXISTS (
+                  SELECT 1 FROM public.nodos_pedidos_vecinos npv
+                  WHERE npv.presupuesto_id_local = p.id
+                    AND (COALESCE(npv.stock_descontado_deposito, false) = true OR COALESCE(npv.stock_descontado_fulfillment, false) = true)
+              )
+            ORDER BY p.fecha ASC, p.id ASC
         `),
         // 3. Ingredientes e insumos en planta (stock abierto + bultos cerrados)
         db.query(`
@@ -475,20 +497,30 @@ async function calcularMonitorVivoCapital(db) {
               AND COALESCE(UPPER(npv.estado_operativo), '') NOT IN ('ENTREGADO', 'ANULADO', 'CANCELADO')
             ORDER BY npv.id DESC
         `),
-        // 6A. Mantenimiento / Cuarentena Búnker
+        // 6A. Mantenimiento / Cuarentena Búnker (solo registros realmente VIVOS, excluye descartes/históricos)
         db.query(`
             SELECT
+                mm.id AS mov_id,
                 ba.articulo_id,
                 COALESCE(NULLIF(BTRIM(ba.descripcion_generada), ''), NULLIF(BTRIM(ba.descripcion), ''), ba.articulo_id) AS descripcion,
-                src.stock_mantenimiento::numeric AS stock_mantenimiento,
+                mm.cantidad::numeric AS stock_mantenimiento,
                 COALESCE(NULLIF(ba.kilos_unidad, 0), NULLIF(src.kilos_unidad, 0), 0)::numeric AS kilos_unidad,
                 COALESCE(ba.costo_base, 0)::numeric AS costo_base,
-                COALESCE(ba.porcentaje_iva, 21.00)::numeric AS porcentaje_iva
-            FROM public.stock_real_consolidado src
+                COALESCE(ba.porcentaje_iva, 21.00)::numeric AS porcentaje_iva,
+                mm.tipo_movimiento,
+                mm.estado
+            FROM public.mantenimiento_movimientos mm
             INNER JOIN public.bunker_articulos ba
-                ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(src.articulo_numero))
-            WHERE src.stock_mantenimiento > 0.0001
-            ORDER BY src.stock_mantenimiento DESC
+                ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(mm.articulo_numero))
+                OR (ba.codigo_barras IS NOT NULL AND BTRIM(ba.codigo_barras) <> '' AND BTRIM(ba.codigo_barras) = BTRIM(mm.articulo_numero))
+            LEFT JOIN public.stock_real_consolidado src
+                ON UPPER(BTRIM(src.articulo_numero)) = UPPER(BTRIM(ba.articulo_id))
+            WHERE mm.articulo_numero IS NOT NULL
+              AND BTRIM(mm.articulo_numero) <> ''
+              AND mm.estado IN ('PENDIENTE', 'CONCILIADO', 'BORRADOR', 'EN_TRATAMIENTO')
+              AND mm.tipo_movimiento IN ('INGRESO', 'TRASLADO_INTERNO_VENTAS', 'TRASLADO_INTERNO_INGREDIENTES', 'RETORNO_TRATAMIENTO', 'RETIRO_TRATAMIENTO')
+              AND mm.cantidad > 0.0001
+            ORDER BY mm.id DESC
         `),
         // 6B. Mantenimiento / Cuarentena Ingredientes
         db.query(`
@@ -559,7 +591,11 @@ async function calcularMonitorVivoCapital(db) {
             wip_carros: crearResumenVacio({ nombre: 'WIP Carros Externos Abiertos' }),
             satelite_usuarios: crearResumenVacio({ nombre: 'Stock Domiciliario Colaboradores' })
         },
-        EN_TRANSITO: crearResumenVacio(BOLSILLOS_META.EN_TRANSITO)
+        EN_TRANSITO: {
+            ...crearResumenVacio(BOLSILLOS_META.EN_TRANSITO),
+            facturado_o_nodos: crearResumenVacio({ nombre: 'Facturado / Nodos despachados' }),
+            separado_sin_facturar: crearResumenVacio({ nombre: 'Separado / En Camioneta sin facturar' })
+        }
     };
     const resumenMantenimiento = crearResumenVacio({
         key: 'MANTENIMIENTO',
@@ -572,82 +608,19 @@ async function calcularMonitorVivoCapital(db) {
         desfasaje_receta: []
     };
 
-    // Procesar Bolsillos 1 y 2 (Búnker)
+    // Índice de stock físico disponible por SKU para reclasificar pedidos ya separados sin doble conteo
+    const stockDisponiblePorSku = new Map();
+    const rowBunkerPorSku = new Map();
     for (const row of bunkerStockRes.rows) {
-        const st = Number(row.stock_consolidado || 0);
-        const ku = Number(row.kilos_unidad || 0);
-        const costoBase = Number(row.costo_base || 0);
-        const iva = Number(row.porcentaje_iva || 21);
-        const cls = clasificarArticuloLdn(indiceLdn, row.articulo_id);
-        const ldnNum = Number(cls?.ldn || 1);
-        const esWipEstanteria = String(cls?.tipo_estructura || '').startsWith('WIP_');
-
-        if (costoBase <= 0) {
-            salud.sin_costo.push({
-                origen: 'BUNKER',
-                codigo: row.articulo_id,
-                descripcion: row.descripcion,
-                stock: round4(st),
-                unidad: 'u.'
-            });
-        }
-
-        const costoReceta = Number(row.costo_receta || 0);
-        if (
-            row.receta_id &&
-            costoReceta > 0 &&
-            String(row.modo_abastecimiento || 'AUTO').toUpperCase() !== 'COMPRA_DIRECTA'
-        ) {
-            const desvio = Math.abs(costoBase - costoReceta) / costoReceta;
-            if (desvio > 0.25) {
-                salud.desfasaje_receta.push({
-                    codigo: row.articulo_id,
-                    descripcion: row.descripcion,
-                    costo_base: round2(costoBase),
-                    costo_receta: round2(costoReceta),
-                    desvio_pct: round2(((costoBase - costoReceta) / costoReceta) * 100)
-                });
-            }
-        }
-
-        if (ldnNum === 1 && !esWipEstanteria) {
-            const item = construirItemContable({
-                bolsillo: 'LDN1_COMPRA_DIRECTA',
-                codigo_o_id: row.articulo_id,
-                descripcion: row.descripcion,
-                ldn_o_subtipo: 'LDN 1',
-                cantidad: st,
-                unidad: 'u.',
-                kilos_equivalentes: st * ku,
-                costo_unitario_neto: costoBase,
-                alicuota_iva: iva
-            });
-            itemsPorBolsillo.LDN1_COMPRA_DIRECTA.push(item);
-            acumularItemEnResumen(resumenBolsillos.LDN1_COMPRA_DIRECTA, item);
-        } else {
-            const subtipo = esWipEstanteria ? 'WIP Estantería' : `LDN ${ldnNum}`;
-            const item = construirItemContable({
-                bolsillo: 'LDN2_PRODUCCION_PROPIA',
-                codigo_o_id: row.articulo_id,
-                descripcion: row.descripcion,
-                ldn_o_subtipo: subtipo,
-                cantidad: st,
-                unidad: 'u.',
-                kilos_equivalentes: st * ku,
-                costo_unitario_neto: costoBase,
-                alicuota_iva: iva
-            });
-            itemsPorBolsillo.LDN2_PRODUCCION_PROPIA.push(item);
-            acumularItemEnResumen(resumenBolsillos.LDN2_PRODUCCION_PROPIA, item);
-
-            if (!resumenBolsillos.LDN2_PRODUCCION_PROPIA.desglose_lineas[subtipo]) {
-                resumenBolsillos.LDN2_PRODUCCION_PROPIA.desglose_lineas[subtipo] = crearResumenVacio({ nombre: subtipo });
-            }
-            acumularItemEnResumen(resumenBolsillos.LDN2_PRODUCCION_PROPIA.desglose_lineas[subtipo], item);
-        }
+        const skuKey = String(row.articulo_id || '').trim().toUpperCase();
+        stockDisponiblePorSku.set(skuKey, Number(row.stock_consolidado || 0));
+        rowBunkerPorSku.set(skuKey, row);
     }
 
-    // Nota informativa de Reservas sin facturar sobre Búnker (sin sumar dos veces)
+    // Separar presupuestos sin facturar en:
+    //  Grupo A: Pedido_Listo / En_Camino / En_Reparto o ruta activa -> pasa a Bolsillo 5 y se resta de Estantería Libre (0% doble conteo)
+    //  Grupo B: Pendientes de armar -> permanecen en Estantería Libre y se muestran como nota informativa
+    const itemsSeparadosEnTransito = [];
     const reservasResumen = {
         total_neto: 0,
         total_con_iva: 0,
@@ -660,23 +633,47 @@ async function calcularMonitorVivoCapital(db) {
         pedidos: []
     };
     const reservasPorPedido = new Map();
+
     for (const r of reservasSinFacturarRes.rows) {
-        const qty = Number(r.cantidad || 0);
+        const rutaEstado = String(r.ruta_estado || '').trim().toUpperCase();
+        const rutaActiva = r.id_ruta !== null && r.id_ruta !== undefined && !['FINALIZADA', 'CANCELADA', 'COMPLETADA'].includes(rutaEstado);
+        const seq = String(r.secuencia || '').trim();
+        const esSeparadoOEnRuta = ['Pedido_Listo', 'En_Camino', 'En_Reparto'].includes(seq) || rutaActiva;
+
+        const qtyPed = Number(r.cantidad || 0);
+        const skuKey = String(r.articulo_id || '').trim().toUpperCase();
+
+        if (esSeparadoOEnRuta && qtyPed > 0.0001) {
+            const dispActual = Number(stockDisponiblePorSku.get(skuKey) || 0);
+            const qtyTransferible = round4(Math.min(qtyPed, dispActual));
+            if (qtyTransferible > 0.0001) {
+                stockDisponiblePorSku.set(skuKey, round4(dispActual - qtyTransferible));
+                const bunkerRow = rowBunkerPorSku.get(skuKey);
+                itemsSeparadosEnTransito.push({
+                    presupuesto_id: Number(r.presupuesto_id),
+                    cliente: r.cliente,
+                    secuencia: seq || 'Pedido_Listo',
+                    id_ruta: r.id_ruta,
+                    articulo_id: r.articulo_id,
+                    descripcion: r.descripcion,
+                    cantidad: qtyTransferible,
+                    kilos_unidad: bunkerRow ? Number(bunkerRow.kilos_unidad || 0) : Number(r.kilos_unidad || 0),
+                    costo_base: bunkerRow ? Number(bunkerRow.costo_base || 0) : Number(r.costo_base || 0),
+                    porcentaje_iva: bunkerRow ? Number(bunkerRow.porcentaje_iva || 21) : Number(r.porcentaje_iva || 21)
+                });
+            }
+            continue;
+        }
+
         const ku = Number(r.kilos_unidad || 0);
-        const neto = round2(qty * Number(r.costo_base || 0));
+        const neto = round2(qtyPed * Number(r.costo_base || 0));
         const iva = round2(neto * (normalizarAlicuotaIva(r.porcentaje_iva) / 100));
         const conIva = round2(neto + iva);
-        const kg = round3(qty * ku);
+        const kg = round3(qtyPed * ku);
 
         reservasResumen.total_neto = round2(reservasResumen.total_neto + neto);
         reservasResumen.total_con_iva = round2(reservasResumen.total_con_iva + conIva);
         reservasResumen.total_kilos = round3(reservasResumen.total_kilos + kg);
-
-        if (r.secuencia === 'Pedido_Listo') {
-            reservasResumen.pedido_listo_neto = round2(reservasResumen.pedido_listo_neto + neto);
-            reservasResumen.pedido_listo_con_iva = round2(reservasResumen.pedido_listo_con_iva + conIva);
-            reservasResumen.pedido_listo_kilos = round3(reservasResumen.pedido_listo_kilos + kg);
-        }
 
         const pid = Number(r.presupuesto_id);
         if (!reservasPorPedido.has(pid)) {
@@ -684,7 +681,7 @@ async function calcularMonitorVivoCapital(db) {
                 presupuesto_id: pid,
                 fecha: r.fecha,
                 cliente: r.cliente,
-                secuencia: r.secuencia,
+                secuencia: seq,
                 estado_logistico: r.estado_logistico,
                 neto: 0,
                 con_iva: 0,
@@ -700,8 +697,98 @@ async function calcularMonitorVivoCapital(db) {
     }
     reservasResumen.pedidos = Array.from(reservasPorPedido.values());
     reservasResumen.cantidad_pedidos = reservasResumen.pedidos.length;
-    reservasResumen.pedido_listo_pedidos = reservasResumen.pedidos.filter((p) => p.secuencia === 'Pedido_Listo').length;
     resumenBolsillos.LDN1_COMPRA_DIRECTA.nota_reservas_sin_facturar = reservasResumen;
+
+    // Procesar Bolsillos 1 y 2 (Búnker Estantería Libre)
+    for (const row of bunkerStockRes.rows) {
+        const stTotal = Number(row.stock_consolidado || 0);
+        const skuKey = String(row.articulo_id || '').trim().toUpperCase();
+        const stLibre = round4(Number(stockDisponiblePorSku.get(skuKey) || 0));
+        const ku = Number(row.kilos_unidad || 0);
+        const costoBase = Number(row.costo_base || 0);
+        const iva = Number(row.porcentaje_iva || 21);
+        const cls = clasificarArticuloLdn(indiceLdn, row.articulo_id);
+        const ldnNum = Number(cls?.ldn || 1);
+        const esWipEstanteria = String(cls?.tipo_estructura || '').startsWith('WIP_');
+
+        if (costoBase <= 0) {
+            salud.sin_costo.push({
+                origen: 'BUNKER',
+                codigo: row.articulo_id,
+                descripcion: row.descripcion,
+                stock: round4(stTotal),
+                unidad: 'u.',
+                titulo_humano: `[${row.articulo_id}] ${row.descripcion} — ${fmtArNum(stTotal, 2)} u. sin costo cargado`,
+                explicacion_humana: `Hay ${fmtArNum(stTotal, 2)} u. en stock pero el costo base en Búnker es $0,00, por lo que está sumando $0 al capital. Conviene cargar su costo real en Búnker.`,
+                url_accion: 'http://localhost:3005/pages/bunker.html',
+                label_accion: 'Cargar costo en Búnker'
+            });
+        }
+
+        const costoReceta = Number(row.costo_receta || 0);
+        if (
+            row.receta_id &&
+            costoReceta > 0 &&
+            String(row.modo_abastecimiento || 'AUTO').toUpperCase() !== 'COMPRA_DIRECTA'
+        ) {
+            const desvio = Math.abs(costoBase - costoReceta) / costoReceta;
+            if (desvio > 0.25) {
+                const desvioPct = round2(((costoBase - costoReceta) / costoReceta) * 100);
+                const arribaAbajo = desvioPct >= 0 ? 'por encima' : 'por debajo';
+                salud.desfasaje_receta.push({
+                    codigo: row.articulo_id,
+                    descripcion: row.descripcion,
+                    costo_base: round2(costoBase),
+                    costo_receta: round2(costoReceta),
+                    desvio_pct: desvioPct,
+                    titulo_humano: `[${row.articulo_id}] ${row.descripcion} — costo ${desvioPct > 0 ? '+' : ''}${fmtArNum(desvioPct, 1)}% respecto a su receta`,
+                    explicacion_humana: `El costo base cargado en Búnker (${fmtArMoney(costoBase)}) quedó un ${fmtArNum(Math.abs(desvioPct), 1)}% ${arribaAbajo} del costo calculado por su receta vigente (${fmtArMoney(costoReceta)}). Conviene revisar y alinear el costo.`,
+                    url_accion: 'http://localhost:3002/pages/pizarra-simulacion.html',
+                    label_accion: 'Revisar costo y receta'
+                });
+            }
+        }
+
+        if (stLibre <= 0.0001) {
+            continue;
+        }
+
+        if (ldnNum === 1 && !esWipEstanteria) {
+            const item = construirItemContable({
+                bolsillo: 'LDN1_COMPRA_DIRECTA',
+                codigo_o_id: row.articulo_id,
+                descripcion: row.descripcion,
+                ldn_o_subtipo: 'LDN 1',
+                cantidad: stLibre,
+                unidad: 'u.',
+                kilos_equivalentes: stLibre * ku,
+                costo_unitario_neto: costoBase,
+                alicuota_iva: iva
+            });
+            itemsPorBolsillo.LDN1_COMPRA_DIRECTA.push(item);
+            acumularItemEnResumen(resumenBolsillos.LDN1_COMPRA_DIRECTA, item);
+        } else {
+            const subtipo = esWipEstanteria ? 'WIP Estantería' : `LDN ${ldnNum}`;
+            const item = construirItemContable({
+                bolsillo: 'LDN2_PRODUCCION_PROPIA',
+                codigo_o_id: row.articulo_id,
+                descripcion: row.descripcion,
+                ldn_o_subtipo: subtipo,
+                cantidad: stLibre,
+                unidad: 'u.',
+                kilos_equivalentes: stLibre * ku,
+                costo_unitario_neto: costoBase,
+                alicuota_iva: iva
+            });
+            itemsPorBolsillo.LDN2_PRODUCCION_PROPIA.push(item);
+            acumularItemEnResumen(resumenBolsillos.LDN2_PRODUCCION_PROPIA, item);
+
+            if (!resumenBolsillos.LDN2_PRODUCCION_PROPIA.desglose_lineas[subtipo]) {
+                resumenBolsillos.LDN2_PRODUCCION_PROPIA.desglose_lineas[subtipo] = crearResumenVacio({ nombre: subtipo });
+            }
+            acumularItemEnResumen(resumenBolsillos.LDN2_PRODUCCION_PROPIA.desglose_lineas[subtipo], item);
+        }
+    }
 
     // Procesar Bolsillo 3 (Ingredientes e Insumos en Planta)
     for (const row of ingredientesStockRes.rows) {
@@ -710,12 +797,17 @@ async function calcularMonitorVivoCapital(db) {
         const esInsumo = Boolean(row.es_insumo);
 
         if (costoPatron <= 0) {
+            const unTxt = esInsumo ? 'u.' : 'kg';
             salud.sin_costo.push({
                 origen: 'INGREDIENTE',
                 codigo: `#${row.id}`,
                 descripcion: row.nombre,
                 stock: round4(qty),
-                unidad: esInsumo ? 'u.' : 'kg'
+                unidad: unTxt,
+                titulo_humano: `Ingrediente #${row.id} — ${row.nombre} (${fmtArNum(qty, 2)} ${unTxt} sin costo patrón)`,
+                explicacion_humana: `Hay ${fmtArNum(qty, 2)} ${unTxt} en planta pero el costo patrón es $0,00, por lo que no suma capital. Conviene actualizar su costo de compra en Ingredientes.`,
+                url_accion: 'http://localhost:3002/pages/ingredientes.html',
+                label_accion: 'Cargar costo en Ingredientes'
             });
         }
 
@@ -809,7 +901,7 @@ async function calcularMonitorVivoCapital(db) {
         acumularItemEnResumen(resumenBolsillos.WIP_EXTERNO_SATELITE.satelite_usuarios, item);
     }
 
-    // Procesar Bolsillo 5 (Mercadería en Tránsito ya descontada sin entregar)
+    // Procesar Bolsillo 5 (Mercadería Separada / En Camioneta / En Tránsito)
     for (const row of transitoB2BRes.rows) {
         const qty = Number(row.cantidad || 0);
         const ku = Number(row.kilos_unidad || 0);
@@ -817,7 +909,7 @@ async function calcularMonitorVivoCapital(db) {
             bolsillo: 'EN_TRANSITO',
             codigo_o_id: `${row.articulo_id} (P#${row.presupuesto_id})`,
             descripcion: `${row.descripcion} · Presup. #${row.presupuesto_id} (${row.cliente})`,
-            ldn_o_subtipo: `B2B · ${row.estado_logistico}`,
+            ldn_o_subtipo: `Facturado · ${row.estado_logistico}`,
             cantidad: qty,
             unidad: 'u.',
             kilos_equivalentes: qty * ku,
@@ -826,6 +918,7 @@ async function calcularMonitorVivoCapital(db) {
         });
         itemsPorBolsillo.EN_TRANSITO.push(item);
         acumularItemEnResumen(resumenBolsillos.EN_TRANSITO, item);
+        acumularItemEnResumen(resumenBolsillos.EN_TRANSITO.facturado_o_nodos, item);
     }
 
     for (const row of transitoNodosRes.rows) {
@@ -844,6 +937,32 @@ async function calcularMonitorVivoCapital(db) {
         });
         itemsPorBolsillo.EN_TRANSITO.push(item);
         acumularItemEnResumen(resumenBolsillos.EN_TRANSITO, item);
+        acumularItemEnResumen(resumenBolsillos.EN_TRANSITO.facturado_o_nodos, item);
+    }
+
+    for (const sep of itemsSeparadosEnTransito) {
+        const ku = Number(sep.kilos_unidad || 0);
+        const subtipoSep = sep.id_ruta
+            ? `En Camioneta · Ruta #${sep.id_ruta} (s/facturar)`
+            : `Separado · ${sep.secuencia} (s/facturar)`;
+        const item = construirItemContable({
+            bolsillo: 'EN_TRANSITO',
+            codigo_o_id: `${sep.articulo_id} (P#${sep.presupuesto_id})`,
+            descripcion: `${sep.descripcion} · Presup. #${sep.presupuesto_id} (${sep.cliente})`,
+            ldn_o_subtipo: subtipoSep,
+            cantidad: sep.cantidad,
+            unidad: 'u.',
+            kilos_equivalentes: sep.cantidad * ku,
+            costo_unitario_neto: Number(sep.costo_base || 0),
+            alicuota_iva: Number(sep.porcentaje_iva || 21),
+            meta: {
+                origen_transito: 'SEPARADO_SIN_FACTURAR',
+                presupuesto_id: sep.presupuesto_id
+            }
+        });
+        itemsPorBolsillo.EN_TRANSITO.push(item);
+        acumularItemEnResumen(resumenBolsillos.EN_TRANSITO, item);
+        acumularItemEnResumen(resumenBolsillos.EN_TRANSITO.separado_sin_facturar, item);
     }
 
     // Procesar Apartado Cuarentena / Mantenimiento (NO suma al Total Sano)
@@ -887,24 +1006,34 @@ async function calcularMonitorVivoCapital(db) {
     // Negativos relevantes para Semáforo Salud Contable
     for (const row of negBunkerRes.rows) {
         const st = Number(row.stock_consolidado || 0);
+        const imp = round2(st * Number(row.costo_base || 0));
         salud.stocks_negativos.push({
             origen: 'BUNKER',
             codigo: row.articulo_id,
             descripcion: row.descripcion,
             stock: round4(st),
             unidad: 'u.',
-            impacto_neto: round2(st * Number(row.costo_base || 0))
+            impacto_neto: imp,
+            titulo_humano: `[${row.articulo_id}] ${row.descripcion} — stock negativo de ${fmtArNum(st, 2)} u.`,
+            explicacion_humana: `El sistema registra ${fmtArNum(st, 2)} u. en Búnker (valor teórico ${fmtArMoney(imp)}, excluido de activos sanos). Suele ocurrir por ventas o envíos previos a registrar el ingreso físico; conviene ajustar en Búnker.`,
+            url_accion: 'http://localhost:3005/pages/bunker.html',
+            label_accion: 'Revisar en Búnker'
         });
     }
     for (const row of negIngRes.rows) {
         const st = Number(row.stock_actual || 0);
+        const imp = round2(st * Number(row.costo_patron || 0));
         salud.stocks_negativos.push({
             origen: 'INGREDIENTE',
             codigo: `#${row.id}`,
             descripcion: row.descripcion,
             stock: round4(st),
             unidad: 'kg',
-            impacto_neto: round2(st * Number(row.costo_patron || 0))
+            impacto_neto: imp,
+            titulo_humano: `Ingrediente #${row.id} — ${row.descripcion} — stock negativo de ${fmtArNum(st, 2)} kg`,
+            explicacion_humana: `El depósito marca un faltante contable de ${fmtArNum(st, 2)} kg (${fmtArMoney(imp)} a costo patrón). Ocurre cuando se descuenta un carro o fraccionamiento antes de ingresar/abrir el bulto real o por diferencia de pesaje. Conviene verificar stock físico y corregir el saldo.`,
+            url_accion: 'http://localhost:3002/pages/ingredientes.html',
+            label_accion: 'Ajustar en Ingredientes'
         });
     }
 

@@ -134,14 +134,16 @@
             let extraHtml = '';
             if (key === 'LDN1_COMPRA_DIRECTA' && b.nota_reservas_sin_facturar) {
                 const res = b.nota_reservas_sin_facturar;
-                const plInfo = res.pedido_listo_pedidos > 0
-                    ? ` (${res.pedido_listo_pedidos} en Pedido_Listo: ${fmtMoney(res.pedido_listo_neto)} neto)`
-                    : '';
-                extraHtml = `
+                extraHtml = res.cantidad_pedidos > 0
+                    ? `
                     <div class="bolsillo-extra">
-                        <strong>Nota reservas s/facturar:</strong> ${res.cantidad_pedidos} ped. por
-                        <strong>${fmtMoney(res.total_neto)}</strong> neto${esc(plInfo)}
-                        <span style="color:#64748b;">(ya incluidos en Búnker, no se suman aparte)</span>
+                        <strong>Pendientes de armar s/facturar:</strong> ${res.cantidad_pedidos} ped. por
+                        <strong>${fmtMoney(res.total_neto)}</strong> neto
+                        <span style="color:#64748b;">(aún en estantería libre)</span>
+                    </div>`
+                    : `
+                    <div class="bolsillo-extra">
+                        <span style="color:#64748b;">Estantería libre (descuenta pedidos ya separados).</span>
                     </div>`;
             } else if (key === 'LDN2_PRODUCCION_PROPIA') {
                 const lineas = Object.values(b.desglose_lineas || {});
@@ -172,9 +174,12 @@
                         <div style="display:flex; justify-content:space-between;"><span>Satélite (${sat.items_count}):</span><strong>${fmtMoney(sat.neto_sin_iva)}</strong></div>
                     </div>`;
             } else if (key === 'EN_TRANSITO') {
+                const facNod = b.facturado_o_nodos || { neto_sin_iva: 0, items_count: 0 };
+                const sep = b.separado_sin_facturar || { neto_sin_iva: 0, items_count: 0 };
                 extraHtml = `
                     <div class="bolsillo-extra">
-                        Facturados o Nodos descontados aún no entregados.
+                        <div style="display:flex; justify-content:space-between;"><span>Facturado / Nodos (${facNod.items_count}):</span><strong>${fmtMoney(facNod.neto_sin_iva)}</strong></div>
+                        <div style="display:flex; justify-content:space-between;"><span>Separados s/facturar (${sep.items_count}):</span><strong>${fmtMoney(sep.neto_sin_iva)}</strong></div>
                     </div>`;
             }
 
@@ -213,6 +218,33 @@
         }
     }
 
+    function resolveAppUrl(rawUrl) {
+        if (!rawUrl) return '#';
+        if (typeof window !== 'undefined' && typeof window.LAMDA_RESOLVE_URL === 'function') {
+            return window.LAMDA_RESOLVE_URL(rawUrl);
+        }
+        return rawUrl;
+    }
+
+    function renderAlertasSaludGrupo(tituloGrupo, items, colorAcento, bgCard, borderCard) {
+        if (!items || items.length === 0) return '';
+        const cards = items.map((x) => {
+            const titulo = x.titulo_humano || `${x.codigo || ''} ${x.descripcion || ''}`.trim();
+            const expl = x.explicacion_humana || '';
+            const linkHref = x.url_accion ? resolveAppUrl(x.url_accion) : '';
+            const btnHtml = linkHref
+                ? `<a href="${esc(linkHref)}" target="_blank" class="btn btn-sm" style="margin-top:6px; display:inline-flex; background:#fff; border-color:${borderCard}; color:${colorAcento};">${esc(x.label_accion || 'Abrir módulo')} ↗</a>`
+                : '';
+            return `
+                <div style="background:${bgCard}; border:1px solid ${borderCard}; border-radius:8px; padding:8px 10px; margin-top:6px;">
+                    <div style="font-weight:700; color:${colorAcento};">${esc(titulo)}</div>
+                    ${expl ? `<div style="font-size:0.77rem; color:#334155; margin-top:3px;">${esc(expl)}</div>` : ''}
+                    ${btnHtml}
+                </div>`;
+        }).join('');
+        return `<div><strong style="color:${colorAcento};">${esc(tituloGrupo)} (${items.length})</strong>${cards}</div>`;
+    }
+
     function renderApartadosVivo(vivo) {
         const m = vivo.mantenimiento;
         const cardMant = document.getElementById('card-mantenimiento');
@@ -227,24 +259,19 @@
         badge.className = `badge-salud ${s.nivel}`;
         badge.textContent = `${s.nivel} · ${s.total_alertas} alerta(s)`;
         document.getElementById('salud-resumen-txt').textContent =
-            `Sin costo: ${s.sin_costo.length} · Negativos (< -0,01): ${s.stocks_negativos.length} · Desfasaje receta (>25%): ${s.desfasaje_receta.length}`;
+            `Sin costo: ${s.sin_costo.length} · Negativos: ${s.stocks_negativos.length} · Diferencia costo vs receta: ${s.desfasaje_receta.length}`;
 
         const detBox = document.getElementById('salud-detalle-box');
         detBox.style.display = state.saludDesplegado ? 'block' : 'none';
         if (s.total_alertas === 0) {
             detBox.innerHTML = '<div style="color:#15803d;">Todas las fichas activas tienen costo vigente, stock no negativo y recetas alineadas.</div>';
         } else {
-            const bloques = [];
-            if (s.sin_costo.length > 0) {
-                bloques.push(`<div><strong>Stock &gt; 0 sin costo (${s.sin_costo.length}):</strong> ${s.sin_costo.map((x) => `${esc(x.codigo)} (${fmtNum(x.stock, 2)} ${esc(x.unidad)})`).join(', ')}</div>`);
-            }
-            if (s.stocks_negativos.length > 0) {
-                bloques.push(`<div><strong>Stocks negativos (${s.stocks_negativos.length}):</strong> ${s.stocks_negativos.map((x) => `${esc(x.codigo)} (${fmtNum(x.stock, 2)} ${esc(x.unidad)}, ${fmtMoney(x.impacto_neto)})`).join(', ')}</div>`);
-            }
-            if (s.desfasaje_receta.length > 0) {
-                bloques.push(`<div><strong>Desfasaje &gt;25% costo_base vs receta (${s.desfasaje_receta.length}):</strong> ${s.desfasaje_receta.map((x) => `${esc(x.codigo)} (${fmtMoney(x.costo_base)} vs ${fmtMoney(x.costo_receta)}, ${x.desvio_pct}%)`).join(', ')}</div>`);
-            }
-            detBox.innerHTML = bloques.join('<div style="margin-top:6px;"></div>');
+            const bloques = [
+                renderAlertasSaludGrupo('Stock con costo faltante ($0)', s.sin_costo, '#b91c1c', '#fef2f2', '#fecaca'),
+                renderAlertasSaludGrupo('Faltantes / saldos negativos en sistema', s.stocks_negativos, '#9a3412', '#fff7ed', '#fed7aa'),
+                renderAlertasSaludGrupo('Diferencia entre costo Búnker y receta (>25%)', s.desfasaje_receta, '#92400e', '#fffbeb', '#fde68a')
+            ].filter(Boolean);
+            detBox.innerHTML = bloques.join('<div style="margin-top:10px;"></div>');
         }
     }
 
@@ -475,6 +502,11 @@
         const btnVolver = document.getElementById('btn-volver-gestiones');
         if (btnVolver && window.LAMDA_RESOLVE_URL) {
             btnVolver.href = window.LAMDA_RESOLVE_URL('http://localhost:3000/');
+        }
+        const linkMant = document.getElementById('link-gestor-mantenimiento');
+        if (linkMant) {
+            linkMant.href = resolveAppUrl('http://localhost:3002/pages/gestion-mantenimiento.html');
+            linkMant.addEventListener('click', (e) => e.stopPropagation());
         }
 
         document.querySelectorAll('.tab-btn').forEach((b) => {

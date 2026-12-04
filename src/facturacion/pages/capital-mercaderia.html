@@ -518,10 +518,14 @@
 
             <!-- Apartado Separado: Cuarentena + Salud Contable -->
             <div class="apartado-row">
-                <div class="apartado-card mant" id="card-mantenimiento" title="Clic para ver ítems en Cuarentena / Mantenimiento">
-                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+                <div class="apartado-card mant" id="card-mantenimiento" title="Clic para ver ítems vivos en Cuarentena / Mantenimiento">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
                         <strong style="font-size:0.9rem;">🚧 Cuarentena / Mantenimiento (Apartado fuera de Total Sano)</strong>
                         <span class="bolsillo-pill" id="mant-items-pill">0 ítems</span>
+                    </div>
+                    <div style="font-size:0.76rem; color:var(--muted); margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <span>Solo ítems vivos pendientes o en tratamiento (excluye descartes).</span>
+                        <a id="link-gestor-mantenimiento" href="#" target="_blank" class="btn-link-inline" style="text-decoration:none;">Abrir Gestor de Mantenimiento ↗</a>
                     </div>
                     <div style="display:flex; gap:18px; align-items:baseline; flex-wrap:wrap;">
                         <span style="font-size:1.15rem; font-weight:800;" id="mant-neto">$0,00</span>
@@ -552,7 +556,7 @@
                             <option value="LDN2_PRODUCCION_PROPIA">2. Elaborados y Fraccionados (LDN 2+)</option>
                             <option value="INGREDIENTES_PLANTA">3. Ingredientes e Insumos en Planta</option>
                             <option value="WIP_EXTERNO_SATELITE">4. WIP Externo y Stock Satélite</option>
-                            <option value="EN_TRANSITO">5. En Tránsito (Sin Entregar)</option>
+                            <option value="EN_TRANSITO">5. Separado / En Camioneta / En Tránsito</option>
                             <option value="MANTENIMIENTO">🚧 Cuarentena / Mantenimiento (Apartado)</option>
                         </select>
                         <input id="input-buscar-items" type="search" class="input input-search" placeholder="Buscar por SKU, descripción o línea (términos separados = AND)...">
@@ -642,7 +646,7 @@
                             <option value="LDN2_PRODUCCION_PROPIA">2. Elaborados y Fraccionados (LDN 2+)</option>
                             <option value="INGREDIENTES_PLANTA">3. Ingredientes e Insumos</option>
                             <option value="WIP_EXTERNO_SATELITE">4. WIP Externo y Satélite</option>
-                            <option value="EN_TRANSITO">5. En Tránsito</option>
+                            <option value="EN_TRANSITO">5. Separado / En Camioneta / En Tránsito</option>
                             <option value="MANTENIMIENTO">🚧 Cuarentena / Mantenimiento</option>
                         </select>
                         <input id="input-buscar-foto-detalle" type="search" class="input input-search" placeholder="Filtrar ítems congelados de la foto...">
