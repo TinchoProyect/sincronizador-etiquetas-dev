@@ -7,7 +7,8 @@ function resolverErrorHttp(res, error, mensajeDefault) {
     console.error(`❌ [CAPITAL-MERCADERIA] ${mensajeDefault}:`, error.message);
     return res.status(status).json({
         ok: false,
-        error: error.message || mensajeDefault
+        error: error.message || mensajeDefault,
+        ...(error?.code ? { code: error.code } : {})
     });
 }
 

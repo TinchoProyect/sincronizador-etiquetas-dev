@@ -18,6 +18,9 @@ process.env.DB_USER = process.env.DB_USER || 'postgres';
 process.env.DB_NAME = 'etiquetas_pruebas';
 process.env.DB_PASSWORD = process.env.DB_PASSWORD || 'taKionga';
 
+const { cargarEntornoFacturacion } = require('../src/facturacion/config/loadEnv');
+cargarEntornoFacturacion();
+
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
@@ -80,10 +83,11 @@ async function main() {
 
     assert(htmlPage.includes('<script src="/lamda-cloud-runtime.js"></script>'), 'Falta lamda-cloud-runtime.js en capital-mercaderia.html');
     assert(htmlPage.includes('Monitor Patrimonial'), 'Falta título Monitor Patrimonial en capital-mercaderia.html');
-    assert(htmlPage.includes('capital-mercaderia.js?v=20261204_v3'), 'Falta cache-buster v=20261204_v3 en capital-mercaderia.html');
+    assert(htmlPage.includes('capital-mercaderia.js?v=20261204_v4'), 'Falta cache-buster v=20261204_v4 en capital-mercaderia.html');
+    assert(htmlPage.includes('acc-pasivos') && htmlPage.includes('kpi-patrimonio-neto-pat'), 'Faltan bloques de Pasivos / Patrimonio Neto en capital-mercaderia.html');
     assert(!/wa\.me\/|api\.whatsapp\.com|mailto:/i.test(htmlPage + '\n' + jsPage), 'Prohibido usar wa.me/mailto: en vistas administrativas');
     assert(indexHtml.includes('http://localhost:3004/pages/capital-mercaderia.html') && indexHtml.includes('Monitor Patrimonial'), 'Falta acceso Monitor Patrimonial en menú principal index.html');
-    console.log('✅ 2. Chequeos estáticos (runtime Cloud, 0 wa.me/mailto:, enlace Monitor Patrimonial) OK.');
+    console.log('✅ 2. Chequeos estáticos (runtime Cloud, v=20261204_v4, Pasivos/PN, 0 wa.me/mailto:) OK.');
 
     const pool = getSharedPool({ database: 'etiquetas_pruebas' });
     const createdIds = [];
@@ -98,9 +102,34 @@ async function main() {
         `);
         const r0Antes = r0AntesRes.rows[0];
 
-        // 3. Validación directa del servicio vivo (Disponibilidades + Clientes + Mercadería)
+        // 2B. Lectura directa en vivo a Motorhome (Solo Lectura)
+        const motCold = await capitalService.obtenerPasivoProveedoresMotorhome();
+        const motWarm = await capitalService.obtenerPasivoProveedoresMotorhome();
+        assert.strictEqual(motWarm.estado_fuente, 'MOTORHOME_LIVE', `Motorhome debe responder MOTORHOME_LIVE (motivo: ${motWarm.motivo_error})`);
+        assert.strictEqual(motWarm.deuda_neta_ui, 10231874.06, `deuda_neta_ui esperada 10231874.06, obtenido ${motWarm.deuda_neta_ui}`);
+        assert.strictEqual(motWarm.pasivo_proveedores_deudor, 10231874.06, `pasivo_proveedores_deudor esperado 10231874.06, obtenido ${motWarm.pasivo_proveedores_deudor}`);
+        assert.strictEqual(motWarm.saldos_a_favor_proveedores, 0, `saldos_a_favor_proveedores esperado 0, obtenido ${motWarm.saldos_a_favor_proveedores}`);
+        const esperadosMot = [
+            ['Bavosi', 3778629.93],
+            ['Villares', 3246222.5],
+            ['PUEBLO VIEJO SRL', 3130483.88],
+            ['Colmenares Magdalena', 55237.75],
+            ['Matias', 21300]
+        ];
+        assert.strictEqual(motWarm.proveedores_deudores.length, esperadosMot.length, `Se esperaban ${esperadosMot.length} proveedores, obtenidos ${motWarm.proveedores_deudores.length}`);
+        for (let i = 0; i < esperadosMot.length; i++) {
+            const [nomExp, montoExp] = esperadosMot[i];
+            const actual = motWarm.proveedores_deudores[i];
+            assert.strictEqual(actual.nombre, nomExp, `Proveedor[${i}] esperado ${nomExp}, obtenido ${actual.nombre}`);
+            assert.strictEqual(actual.monto, montoExp, `Monto[${nomExp}] esperado ${montoExp}, obtenido ${actual.monto}`);
+        }
+        console.log(
+            `✅ 2B. Motorhome LIVE (Solo Lectura): deuda_neta_ui=$${motWarm.deuda_neta_ui} · ${motWarm.proveedores_deudores.length} proveedores · ${motWarm.filas_leidas} mov. · latencia fría=${motCold.latencia_ms}ms / caliente=${motWarm.latencia_ms}ms.`
+        );
+
+        // 3. Validación directa del servicio vivo (Disponibilidades + Clientes + Mercadería + Pasivos)
         const vivo = await capitalService.calcularMonitorVivoCapital(pool);
-        assert(vivo && vivo.totales && vivo.resumen_patrimonial && vivo.disponibilidades && vivo.cuentas_por_cobrar, 'Respuesta inválida de calcularMonitorVivoCapital');
+        assert(vivo && vivo.totales && vivo.resumen_patrimonial && vivo.disponibilidades && vivo.cuentas_por_cobrar && vivo.pasivos, 'Respuesta inválida de calcularMonitorVivoCapital');
         assert(
             Math.abs((vivo.totales.neto_sin_iva + vivo.totales.iva_105 + vivo.totales.iva_21 + vivo.totales.iva_otros) - vivo.totales.total_con_iva) <= 0.02,
             'Descuadre fiscal en totales sanos'
@@ -116,7 +145,23 @@ async function main() {
             round2(rp.total_activos_financiero),
             'Descuadre en total_activos_financiero'
         );
-        assert.strictEqual(vivo.pasivos.habilitado, false);
+        assert.strictEqual(vivo.pasivos.habilitado, true, 'vivo.pasivos.habilitado debe ser true');
+        assert.strictEqual(vivo.pasivos.estado_fuente, 'MOTORHOME_LIVE');
+        assert.strictEqual(
+            round2(rp.total_pasivos),
+            round2(vivo.pasivos.proveedores_motorhome.pasivo_proveedores_deudor + vivo.cuentas_por_cobrar.total_saldos_a_favor),
+            'Descuadre en total_pasivos'
+        );
+        assert.strictEqual(
+            round2(rp.patrimonio_neto_patrimonial),
+            round2(rp.total_activos_patrimonial - rp.total_pasivos),
+            'Descuadre en patrimonio_neto_patrimonial'
+        );
+        assert.strictEqual(
+            round2(rp.patrimonio_neto_financiero),
+            round2(rp.total_activos_financiero - rp.total_pasivos),
+            'Descuadre en patrimonio_neto_financiero'
+        );
 
         let sumBolsillosNeto = 0;
         const allSanoItems = [];
@@ -141,8 +186,37 @@ async function main() {
         assert(ing102 && Math.abs(ing102.cantidad - 4.28) < 0.01, `Ingrediente #102 en Lab debería estar en 4.28 kg (obtenido: ${ing102?.cantidad})`);
 
         console.log(
-            `✅ 3. Monitor Patrimonial vivo: ActivosPat=${rp.total_activos_patrimonial} (Disp=${rp.total_disponibilidades} + Clientes=${rp.total_cuentas_por_cobrar} + MercNeto=${vivo.totales.neto_sin_iva}) | ActivosFin=${rp.total_activos_financiero}`
+            `✅ 3. Monitor Patrimonial vivo: ActivosPat=${rp.total_activos_patrimonial} (Disp=${rp.total_disponibilidades} + Clientes=${rp.total_cuentas_por_cobrar} + MercNeto=${vivo.totales.neto_sin_iva}) | Pasivos=${rp.total_pasivos} (Prov=${rp.total_pasivo_proveedores} + AntCli=${rp.total_pasivo_anticipos_clientes}) | PatrimonioNeto=${rp.patrimonio_neto_patrimonial} (Fin=${rp.patrimonio_neto_financiero})`
         );
+
+        // 3B. Guardia anti-foto incompleta cuando Motorhome está SIN_CONEXION
+        const fakeOfflineFetch = async () => { throw new Error('SIMULATED_MOTORHOME_OFFLINE'); };
+        let blockedAsExpected = false;
+        try {
+            await capitalService.capturarFotoPatrimonial(
+                pool,
+                { periodo_etiqueta: '__TEST_GUARD_OFFLINE__' },
+                { motorhomeOptions: { fetchFn: fakeOfflineFetch } }
+            );
+        } catch (errGuard) {
+            assert.strictEqual(errGuard.statusCode, 503, `statusCode esperado 503, obtenido ${errGuard.statusCode}`);
+            assert.strictEqual(errGuard.code, 'MOTORHOME_SIN_CONEXION', `code esperado MOTORHOME_SIN_CONEXION, obtenido ${errGuard.code}`);
+            blockedAsExpected = true;
+        }
+        assert(blockedAsExpected, 'La captura SIN_CONEXION debía bloquearse');
+
+        const forcedFoto = await capitalService.capturarFotoPatrimonial(
+            pool,
+            { periodo_etiqueta: '__TEST_GUARD_FORCED__', forzar_sin_motorhome: true },
+            { motorhomeOptions: { fetchFn: fakeOfflineFetch } }
+        );
+        createdIds.push(Number(forcedFoto.cabecera.id));
+        assert.strictEqual(
+            round2(forcedFoto.cabecera.total_pasivos),
+            round2(vivo.cuentas_por_cobrar.total_saldos_a_favor),
+            'Con forzar_sin_motorhome=true solo deben guardarse anticipos de clientes'
+        );
+        console.log('✅ 3B. Guardia anti-foto incompleta (bloqueo SIN_CONEXION HTTP 503 + bypass explícito forzar_sin_motorhome) OK.');
 
         // 4. Pruebas HTTP end-to-end sobre Express efímero
         const app = express();
@@ -193,9 +267,11 @@ async function main() {
             assert(f2Listed, 'Foto 2 no encontrada en listado');
             assert.strictEqual(Number(f2Listed.foto_anterior_id), Number(f1.cabecera.id), 'Foto 2 debe compararse contra Foto 1');
             assert.strictEqual(f2Listed.delta_neto, 0, 'Sin movimientos entre fotos el delta_neto debe ser 0');
+            assert.strictEqual(f2Listed.delta_patrimonio, 0, 'Sin movimientos entre fotos el delta_patrimonio debe ser 0');
+            assert(Number(f2Listed.total_pasivos) > 10000000, 'Foto 2 debe persistir total_pasivos reales (> 10M)');
             assert(f2Listed.total_usd_neto > 0, 'Debe calcular total_usd_neto cuando hay TC USD');
 
-            // Detalle congelado vs cabecera (Disponibilidades + Clientes + Mercadería)
+            // Detalle congelado vs cabecera (Disponibilidades + Clientes + Mercadería + Pasivos)
             const detRes = await httpRequest(baseUrl, `/facturacion/capital-mercaderia/fotos/${f2.cabecera.id}`);
             assert.strictEqual(detRes.status, 200);
             const detJson = JSON.parse(detRes.body);
@@ -211,6 +287,9 @@ async function main() {
             const sumDetMantNeto = round2(
                 detJson.detalles.filter((d) => (d.bloque || 'MERCADERIA') === 'MERCADERIA' && d.bolsillo === 'MANTENIMIENTO').reduce((acc, d) => acc + Number(d.subtotal_neto), 0)
             );
+            const pasivosDet = detJson.detalles.filter((d) => d.bloque === 'PASIVOS');
+            const sumDetPasivos = round2(pasivosDet.reduce((acc, d) => acc + Number(d.subtotal_neto), 0));
+            const sumDetPasivosProv = round2(pasivosDet.filter((d) => d.bolsillo === 'PROVEEDORES_MOTORHOME').reduce((acc, d) => acc + Number(d.subtotal_neto), 0));
             assert(
                 Math.abs(sumDetDisp - Number(detJson.cabecera.total_disponibilidades)) <= 0.02,
                 `Diferencia disponibilidades detalle (${sumDetDisp}) vs cabecera (${detJson.cabecera.total_disponibilidades})`
@@ -227,16 +306,25 @@ async function main() {
                 Math.abs(sumDetMantNeto - Number(detJson.cabecera.valor_mantenimiento_neto)) <= 0.02,
                 'Diferencia mantenimiento detalle vs cabecera'
             );
+            assert(
+                Math.abs(sumDetPasivos - Number(detJson.cabecera.total_pasivos)) <= 0.02,
+                `Diferencia pasivos detalle (${sumDetPasivos}) vs cabecera (${detJson.cabecera.total_pasivos})`
+            );
+            assert.strictEqual(sumDetPasivosProv, 10231874.06, `Pasivo proveedores congelado esperado 10231874.06, obtenido ${sumDetPasivosProv}`);
 
             // Exportación CSV
             const csvRes = await httpRequest(baseUrl, `/facturacion/capital-mercaderia/fotos/${f2.cabecera.id}/csv`);
             assert.strictEqual(csvRes.status, 200);
             assert((csvRes.headers['content-type'] || '').includes('text/csv'), 'Content-Type CSV inválido');
             assert(csvRes.body.startsWith('\uFEFFbloque,bolsillo,codigo_o_id'), 'Falta BOM UTF-8 o encabezados CSV con bloque');
+            assert(csvRes.body.includes('PASIVOS,PROVEEDORES_MOTORHOME,'), 'CSV debe incluir filas PASIVOS,PROVEEDORES_MOTORHOME');
+            if ((vivo.pasivos.anticipos_clientes.cantidad || 0) > 0) {
+                assert(csvRes.body.includes('PASIVOS,ANTICIPOS_CLIENTES,'), 'CSV debe incluir filas PASIVOS,ANTICIPOS_CLIENTES');
+            }
             const csvLines = csvRes.body.trim().split(/\r?\n/);
             assert.strictEqual(csvLines.length, detJson.detalles.length + 1, 'Cantidad de filas CSV no coincide con detalles');
 
-            console.log(`✅ 4. Endpoints HTTP, 2 fotos comparadas, consistencia detalle/cabecera y CSV (${csvLines.length - 1} filas) OK.`);
+            console.log(`✅ 4. Endpoints HTTP, 2 fotos comparadas (PatrimonioNeto=${f2Listed.patrimonio_neto_estimado}, Pasivos=${f2Listed.total_pasivos}), consistencia detalle/cabecera y CSV (${csvLines.length - 1} filas) OK.`);
         } finally {
             await new Promise((r) => server.close(r));
         }

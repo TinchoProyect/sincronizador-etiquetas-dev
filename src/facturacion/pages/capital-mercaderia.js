@@ -18,9 +18,11 @@
         acordeones: {
             disponibilidades: false,
             clientes: false,
-            mercaderia: false
+            mercaderia: false,
+            pasivos: false
         },
         busquedaClientesCxc: '',
+        busquedaProveedoresPasivo: '',
         clientesAFavorDesplegado: false,
         bolsilloFiltro: 'TODOS_SANOS',
         busquedaVivo: '',
@@ -135,9 +137,36 @@
             `Banco y Clientes son valores nominales; Mercadería discrimina ${fmtMoney(ivaMerc)} de IVA crédito.`;
 
         const pas = vivo.pasivos || {};
-        document.getElementById('kpi-total-pasivos').textContent = pas.habilitado ? fmtMoney(pas.total || 0) : '—';
-        if (pas.leyenda) {
-            document.getElementById('pill-pasivos-leyenda').textContent = pas.leyenda;
+        const provMot = pas.proveedores_motorhome || {};
+        const antCli = pas.anticipos_clientes || {};
+        const totalPas = rp.total_pasivos !== undefined ? Number(rp.total_pasivos) : Number(pas.total || 0);
+        const esLive = pas.estado_fuente === 'MOTORHOME_LIVE';
+
+        document.getElementById('kpi-total-pasivos').textContent = fmtMoney(totalPas);
+        const provTxt = esLive
+            ? fmtMoney(provMot.pasivo_proveedores_deudor || 0)
+            : 'SIN CONEXIÓN';
+        document.getElementById('kpi-pasivos-desglose').textContent =
+            `Proveedores Motorhome: ${provTxt} · Anticipos clientes: ${fmtMoney(antCli.total || 0)}`;
+
+        const badgeKpi = document.getElementById('badge-pasivos-fuente-kpi');
+        if (badgeKpi) {
+            badgeKpi.className = `badge-motorhome ${esLive ? 'live' : 'offline'}`;
+            badgeKpi.textContent = esLive ? 'MOTORHOME LIVE' : 'SIN CONEXIÓN';
+        }
+
+        const patNetoPat = rp.patrimonio_neto_patrimonial !== undefined
+            ? Number(rp.patrimonio_neto_patrimonial)
+            : (Number(totalPat) - totalPas);
+        const patNetoFin = rp.patrimonio_neto_financiero !== undefined
+            ? Number(rp.patrimonio_neto_financiero)
+            : (Number(totalFin) - totalPas);
+
+        document.getElementById('kpi-patrimonio-neto-pat').textContent = fmtMoney(patNetoPat);
+        document.getElementById('kpi-patrimonio-neto-fin').textContent = `Vista Financiera (c/Mercadería c/IVA): ${fmtMoney(patNetoFin)}`;
+        const cardPat = document.getElementById('card-patrimonio-neto');
+        if (cardPat) {
+            cardPat.classList.toggle('negativo', patNetoPat < 0);
         }
     }
 
@@ -145,7 +174,8 @@
         const idMap = {
             disponibilidades: 'acc-disponibilidades',
             clientes: 'acc-clientes',
-            mercaderia: 'acc-mercaderia'
+            mercaderia: 'acc-mercaderia',
+            pasivos: 'acc-pasivos'
         };
         const card = document.getElementById(idMap[key]);
         if (!card) return;
@@ -485,6 +515,95 @@
         }).join('');
     }
 
+    function renderPasivos(vivo) {
+        const pas = vivo.pasivos || {};
+        const provMot = pas.proveedores_motorhome || {};
+        const antCli = pas.anticipos_clientes || { total: 0, cantidad: 0, items: [] };
+        const esLive = pas.estado_fuente === 'MOTORHOME_LIVE';
+
+        document.getElementById('acc-pasivos-total').textContent = fmtMoney(pas.total || 0);
+
+        const badgeEstado = document.getElementById('badge-motorhome-estado');
+        badgeEstado.className = `badge-motorhome ${esLive ? 'live' : 'offline'}`;
+        badgeEstado.textContent = esLive ? 'MOTORHOME LIVE' : 'SIN CONEXIÓN';
+
+        const cantProv = Number(provMot.cantidad_deudores || (provMot.proveedores_deudores || []).length || 0);
+        document.getElementById('pill-pasivo-proveedores').textContent = esLive
+            ? `Proveedores: ${fmtMoney(provMot.pasivo_proveedores_deudor || 0)} · ${cantProv} con saldo`
+            : 'Proveedores: SIN CONEXIÓN';
+        document.getElementById('pill-pasivo-anticipos').textContent =
+            `Anticipos clientes: ${fmtMoney(antCli.total || 0)} · ${antCli.cantidad || 0}`;
+
+        const lblFavorProv = document.getElementById('lbl-pasivo-favor-prov');
+        const saldoAFavorProv = Number(provMot.saldos_a_favor_proveedores || 0);
+        if (esLive && saldoAFavorProv > 0.01) {
+            lblFavorProv.style.display = 'inline';
+            lblFavorProv.textContent = `Anticipos a prov.: ${fmtMoney(saldoAFavorProv)} · Deuda neta UI: ${fmtMoney(provMot.deuda_neta_ui || 0)}`;
+        } else {
+            lblFavorProv.style.display = 'none';
+            lblFavorProv.textContent = '';
+        }
+
+        const bannerOffline = document.getElementById('banner-motorhome-offline');
+        if (!esLive) {
+            bannerOffline.style.display = 'block';
+            bannerOffline.textContent = `⚠️ Motorhome (Supabase Proveedores) figura SIN CONEXIÓN: ${provMot.motivo_error || 'No se pudo obtener respuesta en vivo'}. El subtotal actual contempla solo Anticipos de Clientes Búnker.`;
+        } else {
+            bannerOffline.style.display = 'none';
+            bannerOffline.textContent = '';
+        }
+
+        const metaEl = document.getElementById('lbl-motorhome-meta');
+        if (esLive) {
+            const favorTxt = saldoAFavorProv > 0.01
+                ? ` · Saldos a favor en proveedores: ${fmtMoney(saldoAFavorProv)} (Deuda neta UI: ${fmtMoney(provMot.deuda_neta_ui || 0)})`
+                : ` · Deuda neta UI: ${fmtMoney(provMot.deuda_neta_ui || 0)}`;
+            metaEl.textContent = `100% ARS · ${provMot.filas_leidas || 0} mov. leídos en ${provMot.latencia_ms || 0} ms · E-cheqs endosados ya descontados${favorTxt}`;
+        } else {
+            metaEl.textContent = 'Sin respuesta en vivo desde Motorhome. Reintentá con 🔄 Actualizar.';
+        }
+
+        const provFiltrados = (provMot.proveedores_deudores || []).filter((p) =>
+            matchesTokens(state.busquedaProveedoresPasivo, p.nombre, p.razon_social, p.cuit, p.categoria)
+        );
+        document.getElementById('lbl-conteo-proveedores-pasivo').textContent = `${provFiltrados.length} proveedor(es)`;
+
+        const tbodyProv = document.getElementById('tbody-proveedores-pasivo');
+        if (!esLive) {
+            tbodyProv.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:18px; color:var(--danger);">Motorhome sin conexión en vivo. No se pudieron leer saldos de proveedores.</td></tr>';
+        } else if (provFiltrados.length === 0) {
+            tbodyProv.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:18px; color:var(--muted);">No hay proveedores con saldo acreedor para el filtro actual.</td></tr>';
+        } else {
+            tbodyProv.innerHTML = provFiltrados.map((p, idx) => `
+                <tr>
+                    <td>${idx + 1}</td>
+                    <td><strong>${esc(p.nombre)}</strong></td>
+                    <td>${esc(p.razon_social || '—')}${p.cuit ? ` <span style="color:var(--muted); font-size:0.75rem;">(${esc(p.cuit)})</span>` : ''}</td>
+                    <td>${p.categoria ? `<span class="tag-subtipo">${esc(p.categoria)}</span>` : '<span style="color:var(--muted);">—</span>'}</td>
+                    <td class="num"><strong>${fmtMoney(p.monto)}</strong></td>
+                    <td class="num">${fmtNum(p.porcentaje_pasivo || 0, 2)}%</td>
+                </tr>
+            `).join('');
+        }
+
+        const antItems = antCli.items || [];
+        document.getElementById('pill-anticipos-clientes-box').textContent = `${antItems.length} cliente(s) · ${fmtMoney(antCli.total || 0)}`;
+        const tbodyAnt = document.getElementById('tbody-anticipos-clientes');
+        if (antItems.length === 0) {
+            tbodyAnt.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:14px; color:var(--muted);">Sin clientes con saldo a favor pendiente de aplicar.</td></tr>';
+        } else {
+            tbodyAnt.innerHTML = antItems.map((c, idx) => `
+                <tr>
+                    <td>${idx + 1}</td>
+                    <td><strong>${esc(c.codigo_bunker_cliente)}</strong></td>
+                    <td>${esc(c.cliente_nombre)}${c.razon_social && c.razon_social !== c.cliente_nombre ? ` <span style="color:var(--muted); font-size:0.75rem;">(${esc(c.razon_social)})</span>` : ''}</td>
+                    <td class="num"><strong>${fmtMoney(c.monto_pasivo)}</strong></td>
+                    <td class="num">${fmtNum(c.porcentaje_pasivo || 0, 2)}%</td>
+                </tr>
+            `).join('');
+        }
+    }
+
     async function cargarMonitorVivo() {
         const btn = document.getElementById('btn-actualizar-vivo');
         const banner = document.getElementById('banner-estado-vivo');
@@ -500,6 +619,7 @@
             renderBolsillosVivo(data);
             renderApartadosVivo(data);
             renderTablaItemsVivo();
+            renderPasivos(data);
         } catch (err) {
             banner.style.display = 'block';
             banner.style.borderColor = '#fecaca';
@@ -514,27 +634,32 @@
     function renderTablaFotos() {
         const tbody = document.getElementById('tbody-fotos');
         if (!state.fotos || state.fotos.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="13" style="text-align:center; padding:24px; color:var(--muted);">No hay fotos patrimoniales guardadas todavía. Usá "📸 Capturar Foto Patrimonial" para generar la primera.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="14" style="text-align:center; padding:24px; color:var(--muted);">No hay fotos patrimoniales guardadas todavía. Usá "📸 Capturar Foto Patrimonial" para generar la primera.</td></tr>';
             return;
         }
 
         tbody.innerHTML = state.fotos.map((f) => {
             const usdCol = f.cotizacion_usd_referencia
-                ? `${fmtNum(f.cotizacion_usd_referencia, 2)}<div style="font-size:0.74rem; color:#475569;">USD ${fmtNum(f.total_usd_patrimonial || f.total_usd_neto, 2)}</div>`
+                ? `${fmtNum(f.cotizacion_usd_referencia, 2)}<div style="font-size:0.74rem; color:#475569;">USD ${fmtNum(f.total_usd_patrimonio_neto ?? f.total_usd_patrimonial ?? f.total_usd_neto, 2)}</div>`
                 : '<span style="color:#94a3b8;">—</span>';
 
-            let deltaActCol = '<span class="delta-neu">Base inicial</span>';
+            let deltaPatCol = '<span class="delta-neu">Base inicial</span>';
+            if (f.delta_patrimonio !== null && f.delta_patrimonio !== undefined) {
+                const clsPat = f.delta_patrimonio > 0 ? 'delta-pos' : (f.delta_patrimonio < 0 ? 'delta-neg' : 'delta-neu');
+                const pctPatTxt = f.delta_patrimonio_pct !== null ? ` (${f.delta_patrimonio_pct > 0 ? '+' : ''}${fmtNum(f.delta_patrimonio_pct, 2)}%)` : '';
+                deltaPatCol = `<span class="${clsPat}">${fmtSignedMoney(f.delta_patrimonio)}${pctPatTxt}</span>`;
+            }
+
+            let deltaActCol = '<span class="delta-neu">—</span>';
             if (f.delta_activos !== null && f.delta_activos !== undefined) {
                 const cls = f.delta_activos > 0 ? 'delta-pos' : (f.delta_activos < 0 ? 'delta-neg' : 'delta-neu');
                 const pctTxt = f.delta_activos_pct !== null ? ` (${f.delta_activos_pct > 0 ? '+' : ''}${fmtNum(f.delta_activos_pct, 2)}%)` : '';
                 deltaActCol = `<span class="${cls}">${fmtSignedMoney(f.delta_activos)}${pctTxt}</span>`;
             }
 
-            let deltaKgCol = '<span class="delta-neu">—</span>';
-            if (f.delta_kilos !== null && f.delta_kilos !== undefined) {
-                const clsKg = f.delta_kilos > 0 ? 'delta-pos' : (f.delta_kilos < 0 ? 'delta-neg' : 'delta-neu');
-                deltaKgCol = `<span class="${clsKg}">${f.delta_kilos > 0 ? '+' : ''}${fmtNum(f.delta_kilos, 2)} kg</span>`;
-            }
+            const patNeto = f.patrimonio_neto_estimado !== undefined && f.patrimonio_neto_estimado !== null
+                ? Number(f.patrimonio_neto_estimado)
+                : (Number(f.total_activos_patrimonial || f.total_neto_sin_iva) - Number(f.total_pasivos || 0));
 
             return `
                 <tr>
@@ -544,12 +669,13 @@
                     <td><span class="tag-subtipo">${esc(f.tipo_captura)}</span></td>
                     <td class="num">${fmtMoney(f.total_disponibilidades || 0)}</td>
                     <td class="num">${fmtMoney(f.total_cuentas_por_cobrar || 0)}</td>
-                    <td class="num">${fmtMoney(f.total_neto_sin_iva)}</td>
-                    <td class="num"><strong>${fmtMoney(f.total_activos_patrimonial || f.total_neto_sin_iva)}</strong></td>
-                    <td class="num">${fmtNum(f.total_kilos, 2)} kg</td>
+                    <td class="num">${fmtMoney(f.total_neto_sin_iva)}<div style="font-size:0.74rem; color:#64748b;">${fmtNum(f.total_kilos, 2)} kg</div></td>
+                    <td class="num">${fmtMoney(f.total_activos_patrimonial || f.total_neto_sin_iva)}</td>
+                    <td class="num" style="color:${Number(f.total_pasivos || 0) > 0 ? '#b91c1c' : 'var(--muted)'};">${fmtMoney(f.total_pasivos || 0)}</td>
+                    <td class="num"><strong>${fmtMoney(patNeto)}</strong></td>
                     <td class="num">${usdCol}</td>
+                    <td class="num">${deltaPatCol}</td>
                     <td class="num">${deltaActCol}</td>
-                    <td class="num">${deltaKgCol}</td>
                     <td style="white-space:nowrap;">
                         <button type="button" class="btn btn-sm" data-ver-foto="${f.id}">👁️ Ver</button>
                         <a class="btn btn-sm" href="${API_BASE}/fotos/${f.id}/csv">⬇️ CSV</a>
@@ -570,7 +696,7 @@
             renderTablaFotos();
         } catch (err) {
             document.getElementById('tbody-fotos').innerHTML =
-                `<tr><td colspan="13" style="color:#b91c1c; padding:18px;">Error cargando fotos: ${esc(err.message)}</td></tr>`;
+                `<tr><td colspan="14" style="color:#b91c1c; padding:18px;">Error cargando fotos: ${esc(err.message)}</td></tr>`;
         }
     }
 
@@ -584,9 +710,13 @@
         panel.style.display = 'block';
         const cab = foto.cabecera;
         const actPat = Number(cab.total_activos_patrimonial || 0) > 0 ? Number(cab.total_activos_patrimonial) : Number(cab.total_neto_sin_iva || 0);
+        const totPas = Number(cab.total_pasivos || 0);
+        const patNeto = cab.patrimonio_neto_estimado !== null && cab.patrimonio_neto_estimado !== undefined
+            ? Number(cab.patrimonio_neto_estimado)
+            : (actPat - totPas);
         document.getElementById('detalle-foto-titulo').textContent = `Foto #${cab.id} — ${cab.periodo_etiqueta} (${cab.tipo_captura})`;
         document.getElementById('detalle-foto-sub').textContent =
-            `Capturada el ${fmtFechaHora(cab.fecha_captura)} por ${cab.creado_por || 'Sistema'} · Total Activos: ${fmtMoney(actPat)} (Disp.: ${fmtMoney(cab.total_disponibilidades || 0)} · Clientes: ${fmtMoney(cab.total_cuentas_por_cobrar || 0)} · Mercadería Neta: ${fmtMoney(cab.total_neto_sin_iva)})`;
+            `Capturada el ${fmtFechaHora(cab.fecha_captura)} por ${cab.creado_por || 'Sistema'} · Activos: ${fmtMoney(actPat)} (Disp.: ${fmtMoney(cab.total_disponibilidades || 0)} · Clientes: ${fmtMoney(cab.total_cuentas_por_cobrar || 0)} · Mercadería Neta: ${fmtMoney(cab.total_neto_sin_iva)}) · Pasivos: ${fmtMoney(totPas)} · Patrimonio Neto: ${fmtMoney(patNeto)}`;
         document.getElementById('btn-descargar-csv-detalle').href = `${API_BASE}/fotos/${cab.id}/csv`;
 
         const resumenJson = (cab.resumen_bolsillos_json && cab.resumen_bolsillos_json.bolsillos) || {};
@@ -654,6 +784,13 @@
         const tipoSel = document.getElementById('inp-tipo-captura');
         const perInp = document.getElementById('inp-periodo-etiqueta');
         document.getElementById('modal-foto-error').style.display = 'none';
+        const chkForzar = document.getElementById('chk-forzar-sin-motorhome');
+        if (chkForzar) chkForzar.checked = false;
+        const boxAlertaMot = document.getElementById('box-alerta-motorhome-modal');
+        if (boxAlertaMot) {
+            const offline = state.vivo && state.vivo.pasivos && state.vivo.pasivos.estado_fuente !== 'MOTORHOME_LIVE';
+            boxAlertaMot.style.display = offline ? 'block' : 'none';
+        }
         perInp.value = obtenerEtiquetaSugerida(tipoSel.value);
         document.getElementById('modal-foto').classList.add('open');
         perInp.focus();
@@ -701,6 +838,14 @@
             state.busquedaClientesCxc = e.target.value || '';
             if (state.vivo) renderClientesCxc(state.vivo);
         });
+
+        const inpProv = document.getElementById('input-buscar-proveedores-pasivo');
+        if (inpProv) {
+            inpProv.addEventListener('input', (e) => {
+                state.busquedaProveedoresPasivo = e.target.value || '';
+                if (state.vivo) renderPasivos(state.vivo);
+            });
+        }
 
         document.getElementById('btn-toggle-a-favor').addEventListener('click', () => {
             state.clientesAFavorDesplegado = !state.clientesAFavorDesplegado;
@@ -779,12 +924,14 @@
             submitBtn.disabled = true;
 
             try {
+                const chkForzar = document.getElementById('chk-forzar-sin-motorhome');
                 const payload = {
                     tipo_captura: document.getElementById('inp-tipo-captura').value,
                     periodo_etiqueta: document.getElementById('inp-periodo-etiqueta').value,
                     cotizacion_usd_referencia: document.getElementById('inp-cotizacion-usd').value || null,
                     creado_por: document.getElementById('inp-creado-por').value,
-                    nota: document.getElementById('inp-nota-foto').value
+                    nota: document.getElementById('inp-nota-foto').value,
+                    forzar_sin_motorhome: Boolean(chkForzar && chkForzar.checked)
                 };
                 const res = await fetchJson(`${API_BASE}/fotos`, {
                     method: 'POST',
@@ -797,6 +944,10 @@
                     await cargarDetalleFoto(res.cabecera.id);
                 }
             } catch (err) {
+                if (String(err.message || '').includes('SIN CONEXIÓN')) {
+                    const boxAlertaMot = document.getElementById('box-alerta-motorhome-modal');
+                    if (boxAlertaMot) boxAlertaMot.style.display = 'block';
+                }
                 errBox.textContent = err.message;
                 errBox.style.display = 'block';
             } finally {

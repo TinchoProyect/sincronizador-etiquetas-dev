@@ -75,6 +75,188 @@ function round2(n) {
     return Math.round((Number(n) || 0) * 100) / 100;
 }
 
+function round2Motorhome(n) {
+    if (!Number.isFinite(n) || Math.abs(n) < 0.005) return 0;
+    return Math.round(n * 100) / 100;
+}
+
+const MOTORHOME_PROVEEDORES_CC_URL =
+    'https://wofttcnpipozwupmpuul.supabase.co/rest/v1/cuenta_corriente_proveedores?select=proveedor_id,monto_credito,monto_debito,proveedores(id,nombre,afip_razon_social,cuit,categorias_proveedores(nombre))&es_omitido=eq.false';
+
+function construirResultadoMotorhomeSinConexion(motivo, latenciaMs = 0) {
+    return {
+        estado_fuente: 'SIN_CONEXION',
+        conectado: false,
+        motivo_error: String(motivo || 'Sin conexión con Motorhome'),
+        latencia_ms: latenciaMs,
+        filas_leidas: 0,
+        paginas_leidas: 0,
+        moneda: 'ARS',
+        deuda_neta_ui: 0,
+        pasivo_proveedores_deudor: 0,
+        saldos_a_favor_proveedores: 0,
+        cantidad_proveedores_con_saldo: 0,
+        cantidad_deudores: 0,
+        cantidad_a_favor: 0,
+        proveedores_deudores: [],
+        proveedores_a_favor: [],
+        items: []
+    };
+}
+
+/**
+ * Consulta 100% en solo lectura (GET) la Cuenta Corriente de Proveedores en Motorhome (Supabase).
+ * Respeta paginación obligatoria max_rows=1000 con Prefer: count=exact y Range.
+ */
+async function obtenerPasivoProveedoresMotorhome(options = {}) {
+    const fetchFn = typeof options.fetchFn === 'function' ? options.fetchFn : supabaseFetch;
+    const serviceKey = String(
+        options.serviceKey !== undefined ? options.serviceKey : (process.env.SUPABASE_SERVICE_KEY || '')
+    ).trim();
+    const timeoutMs = Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0
+        ? Number(options.timeoutMs)
+        : 8000;
+    const pageSize = Number.isFinite(Number(options.pageSize)) && Number(options.pageSize) > 0
+        ? Number(options.pageSize)
+        : 1000;
+
+    if (!serviceKey || serviceKey === 'MISSING_ENV_KEY') {
+        return construirResultadoMotorhomeSinConexion('SUPABASE_SERVICE_KEY no configurada', 0);
+    }
+
+    const t0 = Date.now();
+    const rows = [];
+    let from = 0;
+    let pages = 0;
+    let totalCount = null;
+
+    try {
+        while (pages < 50) {
+            const to = from + pageSize - 1;
+            const headers = {
+                apikey: serviceKey,
+                Authorization: `Bearer ${serviceKey}`,
+                Prefer: 'count=exact',
+                Range: `${from}-${to}`
+            };
+
+            const elapsedSoFar = Date.now() - t0;
+            const remainingMs = Math.max(1000, timeoutMs - elapsedSoFar);
+
+            const response = await Promise.race([
+                fetchFn(MOTORHOME_PROVEEDORES_CC_URL, { method: 'GET', headers }, 1, 300, remainingMs),
+                new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT_MOTORHOME')), remainingMs))
+            ]);
+            pages += 1;
+
+            if (!response || !response.ok) {
+                const st = response ? response.status : 'NO_RESPONSE';
+                throw new Error(`Motorhome respondió HTTP ${st}`);
+            }
+
+            const metaCache = extraerMetaCacheSupabase(response);
+            if (metaCache && metaCache.fromCache) {
+                return construirResultadoMotorhomeSinConexion(
+                    'Motorhome sin conexión en vivo (solo caché local)',
+                    Date.now() - t0
+                );
+            }
+
+            const contentRange = response.headers && typeof response.headers.get === 'function'
+                ? response.headers.get('content-range')
+                : null;
+            if (contentRange && contentRange.includes('/')) {
+                const totalStr = contentRange.split('/')[1];
+                const parsedTot = parseInt(totalStr, 10);
+                if (Number.isFinite(parsedTot)) {
+                    totalCount = parsedTot;
+                }
+            }
+
+            const batch = await response.json();
+            if (!Array.isArray(batch)) {
+                throw new Error('Respuesta inválida de Motorhome (se esperaba array PostgREST)');
+            }
+            rows.push(...batch);
+
+            if (batch.length < pageSize || (totalCount !== null && rows.length >= totalCount)) {
+                break;
+            }
+            from += pageSize;
+        }
+    } catch (err) {
+        return construirResultadoMotorhomeSinConexion(err.message || 'Error consultando Motorhome', Date.now() - t0);
+    }
+
+    const acumuladoPorProveedor = new Map();
+    for (const r of rows) {
+        const pid = r && r.proveedor_id !== undefined && r.proveedor_id !== null ? String(r.proveedor_id) : '';
+        if (!pid) continue;
+        const diff = (parseFloat(r.monto_credito) || 0) - (parseFloat(r.monto_debito) || 0);
+        if (!acumuladoPorProveedor.has(pid)) {
+            const pRaw = r.proveedores;
+            const p = Array.isArray(pRaw) ? (pRaw[0] || {}) : (pRaw || {});
+            const catRaw = p.categorias_proveedores;
+            const categoria = Array.isArray(catRaw)
+                ? (catRaw[0]?.nombre || '')
+                : (catRaw?.nombre || '');
+            acumuladoPorProveedor.set(pid, {
+                proveedor_id: p.id || r.proveedor_id,
+                nombre: String(p.nombre || `Proveedor #${pid}`).trim(),
+                razon_social: String(p.afip_razon_social || '').trim(),
+                cuit: String(p.cuit || '').trim(),
+                categoria: String(categoria || '').trim(),
+                monto_raw: 0
+            });
+        }
+        acumuladoPorProveedor.get(pid).monto_raw += diff;
+    }
+
+    const items = Array.from(acumuladoPorProveedor.values())
+        .map((acc) => ({
+            proveedor_id: acc.proveedor_id,
+            nombre: acc.nombre,
+            razon_social: acc.razon_social,
+            cuit: acc.cuit,
+            categoria: acc.categoria,
+            monto: round2Motorhome(acc.monto_raw)
+        }))
+        .filter((x) => Math.abs(x.monto) > 0.01)
+        .sort((a, b) => (Math.abs(b.monto) - Math.abs(a.monto)) || a.nombre.localeCompare(b.nombre, 'es'));
+
+    const deudaNetaUi = round2Motorhome(items.reduce((s, x) => s + x.monto, 0));
+    const proveedoresDeudores = items.filter((x) => x.monto > 0);
+    const proveedoresAFavor = items
+        .filter((x) => x.monto < 0)
+        .map((x) => ({
+            ...x,
+            saldo_a_favor: round2Motorhome(Math.abs(x.monto))
+        }));
+    const pasivoProveedoresDeudor = round2Motorhome(proveedoresDeudores.reduce((s, x) => s + x.monto, 0));
+    const saldosAFavorProveedores = round2Motorhome(
+        Math.abs(items.filter((x) => x.monto < 0).reduce((s, x) => s + x.monto, 0))
+    );
+
+    return {
+        estado_fuente: 'MOTORHOME_LIVE',
+        conectado: true,
+        motivo_error: null,
+        latencia_ms: Date.now() - t0,
+        filas_leidas: rows.length,
+        paginas_leidas: pages,
+        moneda: 'ARS',
+        deuda_neta_ui: deudaNetaUi,
+        pasivo_proveedores_deudor: pasivoProveedoresDeudor,
+        saldos_a_favor_proveedores: saldosAFavorProveedores,
+        cantidad_proveedores_con_saldo: items.length,
+        cantidad_deudores: proveedoresDeudores.length,
+        cantidad_a_favor: proveedoresAFavor.length,
+        proveedores_deudores: proveedoresDeudores,
+        proveedores_a_favor: proveedoresAFavor,
+        items
+    };
+}
+
 function round3(n) {
     return Math.round((Number(n) || 0) * 1000) / 1000;
 }
@@ -462,10 +644,11 @@ async function obtenerCuentasPorCobrarVivas(db) {
 /**
  * Calcula la fotografía viva completa del Monitor Patrimonial (Disponibilidades + Clientes + Mercadería).
  */
-async function calcularMonitorVivoCapital(db) {
+async function calcularMonitorVivoCapital(db, options = {}) {
     const [
         disponibilidades,
         cuentasPorCobrar,
+        pasivoMotorhome,
         indiceLdn,
         bunkerStockRes,
         reservasSinFacturarRes,
@@ -482,6 +665,7 @@ async function calcularMonitorVivoCapital(db) {
     ] = await Promise.all([
         obtenerDisponibilidadesVivas(db),
         obtenerCuentasPorCobrarVivas(db),
+        obtenerPasivoProveedoresMotorhome(options.motorhomeOptions),
         cargarIndiceClasificacionLdn(db),
         // 1. Artículos Búnker activos con stock > 0.0001 (excluye packs virtuales con pack_hijo_codigo)
         db.query(`
@@ -1324,13 +1508,46 @@ async function calcularMonitorVivoCapital(db) {
     const totalActivosFinanciero = round2(
         disponibilidades.total + cuentasPorCobrar.total_deudores + totalesSano.total_con_iva
     );
+
+    const motorhomeConectado = pasivoMotorhome.estado_fuente === 'MOTORHOME_LIVE';
+    const pasivoProveedoresDeudor = motorhomeConectado ? pasivoMotorhome.pasivo_proveedores_deudor : 0;
+    const anticiposClientesTotal = round2(cuentasPorCobrar.total_saldos_a_favor || 0);
+    const totalPasivos = round2(pasivoProveedoresDeudor + anticiposClientesTotal);
+    const basePctPasivos = totalPasivos > 0 ? totalPasivos : 1;
+
+    const proveedoresDeudoresEnriquecidos = (pasivoMotorhome.proveedores_deudores || []).map((p) => ({
+        ...p,
+        porcentaje_pasivo: totalPasivos > 0 ? round2((p.monto / basePctPasivos) * 100) : 0
+    }));
+    const anticiposClientesEnriquecidos = (cuentasPorCobrar.clientes_a_favor || []).map((c) => {
+        const montoPasivo = round2(Math.abs(Number(c.saldo || 0)));
+        return {
+            ...c,
+            monto_pasivo: montoPasivo,
+            porcentaje_pasivo: totalPasivos > 0 ? round2((montoPasivo / basePctPasivos) * 100) : 0
+        };
+    });
+
     const pasivos = {
-        total: 0,
-        habilitado: false,
-        estado_etapa: 'PROXIMA_ETAPA',
-        leyenda: 'Próxima etapa: Proveedores, Cheques emitidos e Impuestos',
-        rubros: []
+        total: totalPasivos,
+        habilitado: true,
+        estado_fuente: pasivoMotorhome.estado_fuente,
+        motorhome_conectado: motorhomeConectado,
+        leyenda_pendiente: 'Pendiente sumar en próxima etapa: Posición impositiva / Gastos devengados',
+        proveedores_motorhome: {
+            ...pasivoMotorhome,
+            proveedores_deudores: proveedoresDeudoresEnriquecidos
+        },
+        anticipos_clientes: {
+            total: anticiposClientesTotal,
+            cantidad: anticiposClientesEnriquecidos.length,
+            items: anticiposClientesEnriquecidos
+        }
     };
+
+    const patrimonioNetoPatrimonial = round2(totalActivosPatrimonial - totalPasivos);
+    const patrimonioNetoFinanciero = round2(totalActivosFinanciero - totalPasivos);
+
     const resumenPatrimonial = {
         total_disponibilidades: disponibilidades.total,
         total_cuentas_por_cobrar: cuentasPorCobrar.total_deudores,
@@ -1341,8 +1558,12 @@ async function calcularMonitorVivoCapital(db) {
         total_mercaderia_con_iva: totalesSano.total_con_iva,
         total_activos_patrimonial: totalActivosPatrimonial,
         total_activos_financiero: totalActivosFinanciero,
-        total_pasivos: 0,
-        patrimonio_neto_estimado: totalActivosPatrimonial
+        total_pasivos: totalPasivos,
+        total_pasivo_proveedores: pasivoProveedoresDeudor,
+        total_pasivo_anticipos_clientes: anticiposClientesTotal,
+        patrimonio_neto_patrimonial: patrimonioNetoPatrimonial,
+        patrimonio_neto_financiero: patrimonioNetoFinanciero,
+        patrimonio_neto_estimado: patrimonioNetoPatrimonial
     };
 
     return {
@@ -1370,7 +1591,7 @@ async function calcularMonitorVivoCapital(db) {
 /**
  * Captura y persiste una Foto Patrimonial completa e inmutable (Disponibilidades + Clientes + Mercadería).
  */
-async function capturarFotoPatrimonial(db, payload = {}) {
+async function capturarFotoPatrimonial(db, payload = {}, options = {}) {
     await asegurarTablasCapitalMercaderia(db);
 
     const periodoEtiqueta = String(payload.periodo_etiqueta || '').trim();
@@ -1401,7 +1622,17 @@ async function capturarFotoPatrimonial(db, payload = {}) {
     const nota = payload.nota ? String(payload.nota).trim() : null;
     const creadoPor = payload.creado_por ? String(payload.creado_por).trim().slice(0, 120) : 'Tesorería LAMDA';
 
-    const monitor = await calcularMonitorVivoCapital(db);
+    const monitor = await calcularMonitorVivoCapital(db, options);
+    const forzarSinMotorhome = Boolean(payload.forzar_sin_motorhome);
+    if (monitor.pasivos.estado_fuente !== 'MOTORHOME_LIVE' && !forzarSinMotorhome) {
+        const err = new Error(
+            'No se puede capturar la Foto Patrimonial porque Motorhome (Proveedores) está SIN CONEXIÓN. Reintentá en unos instantes o marcá la opción explícita para forzar la foto sin deuda de proveedores.'
+        );
+        err.statusCode = 503;
+        err.code = 'MOTORHOME_SIN_CONEXION';
+        throw err;
+    }
+
     const t = monitor.totales;
     const rp = monitor.resumen_patrimonial;
 
@@ -1431,7 +1662,17 @@ async function capturarFotoPatrimonial(db, payload = {}) {
             cantidad_saldos_a_favor: monitor.cuentas_por_cobrar.cantidad_saldos_a_favor,
             neto_algebraico: monitor.cuentas_por_cobrar.neto_algebraico
         },
-        pasivos: monitor.pasivos
+        pasivos: {
+            total: monitor.pasivos.total,
+            estado_fuente: monitor.pasivos.estado_fuente,
+            forzado_sin_motorhome: forzarSinMotorhome,
+            deuda_neta_ui: monitor.pasivos.proveedores_motorhome.deuda_neta_ui,
+            pasivo_proveedores_deudor: monitor.pasivos.proveedores_motorhome.pasivo_proveedores_deudor,
+            saldos_a_favor_proveedores: monitor.pasivos.proveedores_motorhome.saldos_a_favor_proveedores,
+            proveedores_cantidad: monitor.pasivos.proveedores_motorhome.proveedores_deudores.length,
+            anticipos_clientes_total: monitor.pasivos.anticipos_clientes.total,
+            anticipos_clientes_cantidad: monitor.pasivos.anticipos_clientes.cantidad
+        }
     };
 
     const filasDetalle = [];
@@ -1512,6 +1753,45 @@ async function capturarFotoPatrimonial(db, payload = {}) {
         for (const it of (monitor.items_por_bolsillo[key] || [])) {
             filasDetalle.push({ ...it, bloque: 'MERCADERIA' });
         }
+    }
+
+    // 4. Bloque PASIVOS (Proveedores Motorhome + Anticipos / Saldos a Favor Clientes Búnker)
+    for (const prov of (monitor.pasivos.proveedores_motorhome.proveedores_deudores || [])) {
+        const descProv = prov.razon_social && prov.razon_social !== prov.nombre
+            ? `${prov.nombre} (${prov.razon_social})`
+            : prov.nombre;
+        filasDetalle.push({
+            bloque: 'PASIVOS',
+            bolsillo: 'PROVEEDORES_MOTORHOME',
+            codigo_o_id: `PROV-${prov.cuit || prov.proveedor_id}`.slice(0, 80),
+            descripcion: descProv,
+            ldn_o_subtipo: prov.categoria || 'Proveedor Motorhome',
+            cantidad: 1,
+            unidad: 'cta',
+            kilos_equivalentes: 0,
+            costo_unitario_neto: round2(prov.monto),
+            alicuota_iva: 0,
+            subtotal_neto: round2(prov.monto),
+            subtotal_iva: 0,
+            subtotal_con_iva: round2(prov.monto)
+        });
+    }
+    for (const ant of (monitor.pasivos.anticipos_clientes.items || [])) {
+        filasDetalle.push({
+            bloque: 'PASIVOS',
+            bolsillo: 'ANTICIPOS_CLIENTES',
+            codigo_o_id: String(ant.codigo_bunker_cliente || ant.bunker_cliente_id),
+            descripcion: ant.cliente_nombre,
+            ldn_o_subtipo: 'Anticipo / Saldo a Favor Cliente',
+            cantidad: 1,
+            unidad: 'cta',
+            kilos_equivalentes: 0,
+            costo_unitario_neto: round2(ant.monto_pasivo),
+            alicuota_iva: 0,
+            subtotal_neto: round2(ant.monto_pasivo),
+            subtotal_iva: 0,
+            subtotal_con_iva: round2(ant.monto_pasivo)
+        });
     }
 
     const tieneConnect = typeof db.connect === 'function';
@@ -1638,6 +1918,13 @@ async function listarFotosPatrimoniales(db) {
         const actFinCur = Number(cur.total_activos_financiero || 0) > 0
             ? Number(cur.total_activos_financiero)
             : round2(dispCur + cliCur + Number(cur.total_con_iva || 0));
+        const pasivosCur = Number(cur.total_pasivos || 0);
+        const tienePatGuardado = cur.patrimonio_neto_estimado !== null && cur.patrimonio_neto_estimado !== undefined &&
+            (Number(cur.patrimonio_neto_estimado) !== 0 || pasivosCur > 0 || actPatCur === 0);
+        const patNetoCur = tienePatGuardado
+            ? Number(cur.patrimonio_neto_estimado)
+            : round2(actPatCur - pasivosCur);
+        const patNetoFinCur = round2(actFinCur - pasivosCur);
         const kgCur = Number(cur.total_kilos || 0);
         const usdRef = cur.cotizacion_usd_referencia !== null ? Number(cur.cotizacion_usd_referencia) : null;
 
@@ -1645,6 +1932,10 @@ async function listarFotosPatrimoniales(db) {
         let delta_neto_pct = null;
         let delta_activos = null;
         let delta_activos_pct = null;
+        let delta_pasivos = null;
+        let delta_pasivos_pct = null;
+        let delta_patrimonio = null;
+        let delta_patrimonio_pct = null;
         let delta_kilos = null;
         let delta_kilos_pct = null;
 
@@ -1653,11 +1944,21 @@ async function listarFotosPatrimoniales(db) {
             const actPatPrev = Number(prev.total_activos_patrimonial || 0) > 0
                 ? Number(prev.total_activos_patrimonial)
                 : round2(Number(prev.total_disponibilidades || 0) + Number(prev.total_cuentas_por_cobrar || 0) + netoPrev);
+            const pasivosPrev = Number(prev.total_pasivos || 0);
+            const tienePatPrev = prev.patrimonio_neto_estimado !== null && prev.patrimonio_neto_estimado !== undefined &&
+                (Number(prev.patrimonio_neto_estimado) !== 0 || pasivosPrev > 0 || actPatPrev === 0);
+            const patNetoPrev = tienePatPrev
+                ? Number(prev.patrimonio_neto_estimado)
+                : round2(actPatPrev - pasivosPrev);
             const kgPrev = Number(prev.total_kilos || 0);
             delta_neto = round2(netoCur - netoPrev);
             delta_neto_pct = netoPrev > 0 ? round2((delta_neto / netoPrev) * 100) : null;
             delta_activos = round2(actPatCur - actPatPrev);
             delta_activos_pct = actPatPrev > 0 ? round2((delta_activos / actPatPrev) * 100) : null;
+            delta_pasivos = round2(pasivosCur - pasivosPrev);
+            delta_pasivos_pct = pasivosPrev > 0 ? round2((delta_pasivos / pasivosPrev) * 100) : null;
+            delta_patrimonio = round2(patNetoCur - patNetoPrev);
+            delta_patrimonio_pct = Math.abs(patNetoPrev) > 0.01 ? round2((delta_patrimonio / Math.abs(patNetoPrev)) * 100) : null;
             delta_kilos = round3(kgCur - kgPrev);
             delta_kilos_pct = kgPrev > 0 ? round2((delta_kilos / kgPrev) * 100) : null;
         }
@@ -1669,8 +1970,9 @@ async function listarFotosPatrimoniales(db) {
             total_saldos_a_favor_clientes: cliFavCur,
             total_activos_patrimonial: actPatCur,
             total_activos_financiero: actFinCur,
-            total_pasivos: Number(cur.total_pasivos || 0),
-            patrimonio_neto_estimado: Number(cur.patrimonio_neto_estimado || 0) > 0 ? Number(cur.patrimonio_neto_estimado) : actPatCur,
+            total_pasivos: pasivosCur,
+            patrimonio_neto_estimado: patNetoCur,
+            patrimonio_neto_financiero: patNetoFinCur,
             total_neto_sin_iva: netoCur,
             total_iva_105: Number(cur.total_iva_105 || 0),
             total_iva_21: Number(cur.total_iva_21 || 0),
@@ -1681,10 +1983,15 @@ async function listarFotosPatrimoniales(db) {
             cotizacion_usd_referencia: usdRef,
             total_usd_neto: usdRef && usdRef > 0 ? round2(netoCur / usdRef) : null,
             total_usd_patrimonial: usdRef && usdRef > 0 ? round2(actPatCur / usdRef) : null,
+            total_usd_patrimonio_neto: usdRef && usdRef > 0 ? round2(patNetoCur / usdRef) : null,
             delta_neto,
             delta_neto_pct,
             delta_activos,
             delta_activos_pct,
+            delta_pasivos,
+            delta_pasivos_pct,
+            delta_patrimonio,
+            delta_patrimonio_pct,
             delta_kilos,
             delta_kilos_pct,
             foto_anterior_id: prev ? Number(prev.id) : null
@@ -1775,6 +2082,8 @@ function generarCsvFotoPatrimonial(foto) {
 
 module.exports = {
     BOLSILLOS_META,
+    round2Motorhome,
+    obtenerPasivoProveedoresMotorhome,
     asegurarTablasCapitalMercaderia,
     calcularMonitorVivoCapital,
     capturarFotoPatrimonial,

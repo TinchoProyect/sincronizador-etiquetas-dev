@@ -456,26 +456,42 @@
 
         .kpi-grid-top {
             display: grid;
-            grid-template-columns: 1.45fr 1fr;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
             gap: 14px;
             margin-bottom: 16px;
         }
 
-        .kpi-card.pasivos-muted {
-            background: #f8fafc;
-            border-style: dashed;
-            border-color: var(--border-strong);
+        .kpi-card.pasivos-active {
+            border-left: 4px solid #dc2626;
         }
 
-        .pill-proxima-etapa {
-            display: inline-block;
-            margin-top: 6px;
-            padding: 3px 9px;
+        .kpi-card.patrimonio-neto {
+            border-left: 4px solid var(--ok);
+        }
+
+        .kpi-card.patrimonio-neto.negativo {
+            border-left-color: #dc2626;
+        }
+
+        .badge-motorhome {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 2px 9px;
             border-radius: 999px;
-            font-size: 0.76rem;
-            font-weight: 600;
-            background: #e2e8f0;
-            color: #475569;
+            font-size: 0.72rem;
+            font-weight: 800;
+            border: 1px solid transparent;
+            letter-spacing: 0.02em;
+        }
+        .badge-motorhome.live { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-border); }
+        .badge-motorhome.offline { background: var(--danger-bg); color: var(--danger); border-color: var(--danger-border); }
+
+        .kpi-footnote {
+            margin-top: 6px;
+            font-size: 0.74rem;
+            color: var(--muted);
+            font-style: italic;
         }
 
         .acordeon-list {
@@ -591,6 +607,10 @@
             .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         }
 
+        @media (max-width: 960px) {
+            .kpi-grid-top { grid-template-columns: 1fr; }
+        }
+
         @media (max-width: 720px) {
             .bolsillos-grid, .kpi-grid, .kpi-grid-top, .apartado-row, .disp-grid { grid-template-columns: 1fr; }
             .acordeon-head { flex-direction: column; align-items: flex-start; }
@@ -623,7 +643,7 @@
         <section id="tab-vivo">
             <div id="banner-estado-vivo" class="alerta-banner" style="display: none;"></div>
 
-            <!-- Cabecera Superior Ejecutiva -->
+            <!-- Cabecera Superior Ejecutiva (3 Tarjetas Limpias) -->
             <div class="kpi-grid-top">
                 <div class="kpi-card highlight">
                     <div class="kpi-label">Total Activos Relevados (Patrimonial · Mercadería Neta s/IVA)</div>
@@ -631,14 +651,24 @@
                     <div class="kpi-meta" id="kpi-total-activos-fin">Vista Financiera (c/Mercadería c/IVA): —</div>
                     <div class="kpi-meta" id="kpi-activos-nota" style="font-size:0.75rem;">Banco y Clientes son valores nominales; Mercadería discrimina — de IVA crédito.</div>
                 </div>
-                <div class="kpi-card pasivos-muted">
-                    <div class="kpi-label">Total Pasivos Relevados</div>
-                    <div class="kpi-value" id="kpi-total-pasivos" style="color:var(--muted);">—</div>
-                    <span class="pill-proxima-etapa" id="pill-pasivos-leyenda">Próxima etapa: Proveedores, Cheques emitidos e Impuestos</span>
+                <div class="kpi-card pasivos-active">
+                    <div class="kpi-label" style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+                        <span>Total Pasivos Relevados</span>
+                        <span id="badge-pasivos-fuente-kpi" class="badge-motorhome live" style="font-size:0.68rem;">MOTORHOME LIVE</span>
+                    </div>
+                    <div class="kpi-value" id="kpi-total-pasivos">—</div>
+                    <div class="kpi-meta" id="kpi-pasivos-desglose">Proveedores (Motorhome): — · Anticipos clientes: —</div>
+                    <div class="kpi-footnote" id="kpi-pasivos-nota">Pendiente sumar en próxima etapa: Posición impositiva / Gastos devengados</div>
+                </div>
+                <div class="kpi-card patrimonio-neto" id="card-patrimonio-neto">
+                    <div class="kpi-label">Patrimonio Neto Operativo (Activos − Pasivos)</div>
+                    <div class="kpi-value" id="kpi-patrimonio-neto-pat">—</div>
+                    <div class="kpi-meta" id="kpi-patrimonio-neto-fin">Vista Financiera (c/Mercadería c/IVA): —</div>
+                    <div class="kpi-meta" id="kpi-patrimonio-nota" style="font-size:0.75rem;">Resultado neto entre Activos relevados y Pasivos exigibles vigentes.</div>
                 </div>
             </div>
 
-            <!-- 3 Acordeones Ejecutivos (colapsados por defecto) -->
+            <!-- 4 Acordeones Ejecutivos (colapsados por defecto) -->
             <div class="acordeon-list">
                 <!-- ACORDEÓN 1: DISPONIBILIDADES -->
                 <div class="acordeon-card" id="acc-disponibilidades">
@@ -833,6 +863,86 @@
                         </div>
                     </div>
                 </div>
+
+                <!-- ACORDEÓN 4: PASIVOS EXIGIBLES -->
+                <div class="acordeon-card" id="acc-pasivos">
+                    <button type="button" class="acordeon-head" data-acc="pasivos" aria-expanded="false">
+                        <div class="acordeon-head-left">
+                            <div class="acordeon-title">
+                                <span>📉 Pasivos Exigibles (Proveedores Motorhome y Anticipos Clientes)</span>
+                                <span id="badge-motorhome-estado" class="badge-motorhome live">MOTORHOME LIVE</span>
+                            </div>
+                            <div class="acordeon-sub" id="acc-pasivos-sub">
+                                <span class="bolsillo-pill" id="pill-pasivo-proveedores">Proveedores: — · 0 con saldo</span>
+                                <span class="bolsillo-pill" id="pill-pasivo-anticipos">Anticipos clientes: — · 0</span>
+                                <span id="lbl-pasivo-favor-prov" style="display:none;"></span>
+                            </div>
+                        </div>
+                        <div class="acordeon-head-right">
+                            <span class="acordeon-total" id="acc-pasivos-total">—</span>
+                            <span class="acordeon-chevron">▼</span>
+                        </div>
+                    </button>
+                    <div class="acordeon-body" id="acc-body-pasivos">
+                        <div id="banner-motorhome-offline" class="alerta-banner" style="display:none; background:var(--danger-bg); border-color:var(--danger-border); color:var(--danger);"></div>
+
+                        <div class="subcard-box" style="margin-bottom:14px; background:#fff;">
+                            <div class="panel-toolbar" style="margin-bottom:10px;">
+                                <div>
+                                    <strong style="font-size:0.94rem;">🏭 Deuda a Proveedores (Motorhome · Solo Lectura)</strong>
+                                    <div id="lbl-motorhome-meta" style="font-size:0.78rem; color:var(--muted);">100% ARS · Total Facturado c/impuestos · E-cheqs endosados ya descontados</div>
+                                </div>
+                                <div class="filters-group" style="justify-content:flex-end;">
+                                    <input id="input-buscar-proveedores-pasivo" type="search" class="input input-search" style="min-width:240px;" placeholder="Buscar proveedor, razón social, CUIT o categoría...">
+                                    <span id="lbl-conteo-proveedores-pasivo" class="bolsillo-pill">0 proveedores</span>
+                                </div>
+                            </div>
+                            <div class="table-wrap">
+                                <table>
+                                    <thead>
+                                        <tr>
+                                            <th>#</th>
+                                            <th>Proveedor</th>
+                                            <th>Razón Social / CUIT</th>
+                                            <th>Categoría</th>
+                                            <th class="num">Saldo a Pagar</th>
+                                            <th class="num">% del Pasivo</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="tbody-proveedores-pasivo">
+                                        <tr><td colspan="6" style="text-align:center; padding:18px; color:var(--muted);">Consultando Motorhome...</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <div class="subcard-box" style="background:#fff;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+                                <div>
+                                    <strong style="font-size:0.92rem;">🤝 Saldos a Favor de Clientes (Anticipos / NC pendientes de aplicar)</strong>
+                                    <div style="font-size:0.76rem; color:var(--muted);">Cierra la partida doble contable: en Activos se toman deudores brutos y aquí las obligaciones con clientes acreedores.</div>
+                                </div>
+                                <span id="pill-anticipos-clientes-box" class="bolsillo-pill">0 clientes</span>
+                            </div>
+                            <div class="table-wrap">
+                                <table>
+                                    <thead>
+                                        <tr>
+                                            <th>#</th>
+                                            <th>Código</th>
+                                            <th>Cliente</th>
+                                            <th class="num">Saldo a Favor (Obligación)</th>
+                                            <th class="num">% del Pasivo</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="tbody-anticipos-clientes">
+                                        <tr><td colspan="5" style="text-align:center; padding:14px; color:var(--muted);">Sin anticipos de clientes.</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </div>
             </div>
         </section>
 
@@ -842,7 +952,7 @@
                 <div class="panel-toolbar">
                     <div>
                         <strong style="font-size:1rem;">Histórico de Fotos Patrimoniales</strong>
-                        <div style="font-size:0.8rem; color:var(--muted);">Cada foto congela Disponibilidades, Clientes Búnker y Mercadería en ese instante, comparando contra la foto anterior.</div>
+                        <div style="font-size:0.8rem; color:var(--muted);">Cada foto congela Activos (Disponibilidades, Clientes, Mercadería) y Pasivos (Proveedores Motorhome y Anticipos Clientes), comparando Patrimonio Neto contra la foto anterior.</div>
                     </div>
                     <button type="button" id="btn-refrescar-fotos" class="btn btn-sm">🔄 Refrescar listado</button>
                 </div>
@@ -859,15 +969,16 @@
                                 <th class="num">Clientes</th>
                                 <th class="num">Mercadería Neta</th>
                                 <th class="num">Total Activos</th>
-                                <th class="num">Kilos Físicos</th>
+                                <th class="num">Total Pasivos</th>
+                                <th class="num">Patrimonio Neto</th>
                                 <th class="num">TC USD / Ref.</th>
+                                <th class="num">Δ Patrimonio</th>
                                 <th class="num">Δ Activos</th>
-                                <th class="num">Δ Kilos</th>
                                 <th>Acciones</th>
                             </tr>
                         </thead>
                         <tbody id="tbody-fotos">
-                            <tr><td colspan="13" style="text-align:center; padding:24px; color:var(--muted);">Sin fotos registradas todavía.</td></tr>
+                            <tr><td colspan="14" style="text-align:center; padding:24px; color:var(--muted);">Sin fotos registradas todavía.</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -891,23 +1002,26 @@
                 <div class="panel-toolbar">
                     <div class="filters-group">
                         <select id="select-bloque-foto" class="select">
-                            <option value="TODOS">Todos los bloques (Activos completos)</option>
+                            <option value="TODOS">Todos los bloques (Activos y Pasivos)</option>
                             <option value="DISPONIBILIDADES">🏦 Disponibilidades (Bancos y Cheques)</option>
                             <option value="CUENTAS_POR_COBRAR">🤝 Cuentas por Cobrar (Clientes)</option>
                             <option value="MERCADERIA">📦 Capital en Mercadería</option>
+                            <option value="PASIVOS">📉 Pasivos Exigibles</option>
                         </select>
                         <select id="select-bolsillo-foto" class="select">
                             <option value="TODOS">Todos los rubros / bolsillos</option>
                             <option value="BANCOS">Cuentas Bancarias</option>
                             <option value="CHEQUES_CARTERA">Cheques en Cartera</option>
                             <option value="CLIENTES_DEUDORES">Clientes Deudores</option>
-                            <option value="CLIENTES_SALDO_FAVOR">Saldos a Favor Clientes</option>
+                            <option value="CLIENTES_SALDO_FAVOR">Saldos a Favor Clientes (Nota Activo)</option>
                             <option value="LDN1_COMPRA_DIRECTA">1. Compra Directa (LDN 1)</option>
                             <option value="LDN2_PRODUCCION_PROPIA">2. Elaborados y Fraccionados (LDN 2+)</option>
                             <option value="INGREDIENTES_PLANTA">3. Ingredientes e Insumos</option>
                             <option value="WIP_EXTERNO_SATELITE">4. WIP Externo y Satélite</option>
                             <option value="EN_TRANSITO">5. Separado / En Camioneta / En Tránsito</option>
                             <option value="MANTENIMIENTO">🚧 Cuarentena / Mantenimiento</option>
+                            <option value="PROVEEDORES_MOTORHOME">🏭 Proveedores Motorhome (Pasivo)</option>
+                            <option value="ANTICIPOS_CLIENTES">🤝 Anticipos Clientes (Pasivo)</option>
                         </select>
                         <input id="input-buscar-foto-detalle" type="search" class="input input-search" placeholder="Filtrar ítems congelados de la foto...">
                     </div>
@@ -968,6 +1082,14 @@
                     <label for="inp-nota-foto">Nota contable (opcional)</label>
                     <textarea id="inp-nota-foto" class="textarea" rows="2" placeholder="Observaciones del corte o inventario..."></textarea>
                 </div>
+                <div id="box-alerta-motorhome-modal" style="display:none; padding:10px 12px; border-radius:8px; background:var(--warn-bg); border:1px solid var(--warn-border); color:#78350f; font-size:0.8rem; margin-bottom:10px;">
+                    <div style="font-weight:700; margin-bottom:4px;">⚠️ Motorhome (Proveedores) figura SIN CONEXIÓN</div>
+                    <div style="margin-bottom:6px;">Para evitar guardar por error una Foto Patrimonial con Pasivos en $0, la captura se bloquea automáticamente salvo autorización explícita.</div>
+                    <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-weight:600;">
+                        <input type="checkbox" id="chk-forzar-sin-motorhome">
+                        <span>Entiendo el riesgo y quiero forzar la foto sin deuda de proveedores</span>
+                    </label>
+                </div>
                 <div id="modal-foto-error" style="color:var(--danger); font-size:0.82rem; display:none;"></div>
                 <div class="modal-foot">
                     <button type="button" id="btn-cancelar-modal-foto" class="btn">Cancelar</button>
@@ -977,6 +1099,6 @@
         </div>
     </div>
 
-    <script src="capital-mercaderia.js?v=20261204_v3"></script>
+    <script src="capital-mercaderia.js?v=20261204_v4"></script>
 </body>
 </html>
