@@ -28,6 +28,7 @@ const { infoTimezone } = require('./config/timezone');
 const facturasRoutes = require('./routes/facturas');
 const whatsappRoutes = require('./routes/whatsapp');
 const cuentasBancariasRoutes = require('./routes/cuentasBancarias');
+const capitalMercaderiaRoutes = require('./routes/capitalMercaderia');
 const emailRoutes = require('./routes/email');
 const whatsappService = require('./services/whatsappService');
 
@@ -100,8 +101,9 @@ app.use(createB2BAutoSyncMiddleware('facturacion'));
 app.use('/facturacion', facturasRoutes);
 app.use('/facturacion/whatsapp', whatsappRoutes);
 app.use('/facturacion/cuentas-bancarias', cuentasBancariasRoutes);
+app.use('/facturacion/capital-mercaderia', capitalMercaderiaRoutes);
 app.use('/facturacion/email', emailRoutes);
-console.log('✅ [FACTURACION] Rutas montadas en /facturacion, /facturacion/whatsapp, /facturacion/cuentas-bancarias y /facturacion/email');
+console.log('✅ [FACTURACION] Rutas montadas en /facturacion, /facturacion/whatsapp, /facturacion/cuentas-bancarias, /facturacion/capital-mercaderia y /facturacion/email');
 
 // Proxy manual para actualizar destinatarios en el módulo de logística (puerto 3005)
 const axios = require('axios');

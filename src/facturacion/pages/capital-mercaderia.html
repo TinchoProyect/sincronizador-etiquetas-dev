@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <script src="/lamda-cloud-runtime.js"></script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Capital en Mercadería — Finanzas LAMDA</title>
+    <link rel="icon" type="image/png" href="/favicon.ico?v=2" />
+    <style>
+        :root {
+            --bg: #f8fafc;
+            --surface: #ffffff;
+            --surface-soft: #f1f5f9;
+            --border: #e2e8f0;
+            --border-strong: #cbd5e1;
+            --text: #0f172a;
+            --muted: #64748b;
+            --brand: #1e293b;
+            --accent: #2563eb;
+            --accent-soft: #eff6ff;
+            --ok: #15803d;
+            --ok-bg: #f0fdf4;
+            --ok-border: #bbf7d0;
+            --warn: #b45309;
+            --warn-bg: #fffbeb;
+            --warn-border: #fde68a;
+            --danger: #b91c1c;
+            --danger-bg: #fef2f2;
+            --danger-border: #fecaca;
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            line-height: 1.45;
+            font-variant-numeric: tabular-nums;
+            padding-bottom: 48px;
+        }
+
+        .topbar {
+            background: var(--surface);
+            border-bottom: 1px solid var(--border);
+            padding: 16px 28px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+
+        .topbar-left {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+
+        .topbar-title {
+            font-size: 1.35rem;
+            font-weight: 800;
+            color: var(--text);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .topbar-sub {
+            font-size: 0.84rem;
+            color: var(--muted);
+        }
+
+        .topbar-actions {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .btn {
+            border: 1px solid var(--border-strong);
+            background: var(--surface);
+            color: var(--text);
+            padding: 8px 14px;
+            border-radius: 8px;
+            font-size: 0.86rem;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            transition: background 0.15s ease, border-color 0.15s ease;
+            text-decoration: none;
+        }
+
+        .btn:hover { background: var(--surface-soft); }
+        .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+        .btn-primary {
+            background: var(--brand);
+            color: #ffffff;
+            border-color: var(--brand);
+        }
+        .btn-primary:hover { background: #0f172a; }
+
+        .btn-sm {
+            padding: 5px 10px;
+            font-size: 0.78rem;
+            border-radius: 6px;
+        }
+
+        .main-wrap {
+            max-width: 1440px;
+            margin: 20px auto;
+            padding: 0 24px;
+        }
+
+        .tabs-bar {
+            display: flex;
+            gap: 8px;
+            border-bottom: 1px solid var(--border);
+            margin-bottom: 20px;
+        }
+
+        .tab-btn {
+            background: transparent;
+            border: none;
+            border-bottom: 2px solid transparent;
+            padding: 10px 16px;
+            font-size: 0.92rem;
+            font-weight: 700;
+            color: var(--muted);
+            cursor: pointer;
+        }
+
+        .tab-btn.active {
+            color: var(--text);
+            border-bottom-color: var(--accent);
+        }
+
+        .kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 14px;
+            margin-bottom: 18px;
+        }
+
+        .kpi-card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 16px 18px;
+        }
+
+        .kpi-card.highlight {
+            border-left: 4px solid var(--accent);
+        }
+
+        .kpi-label {
+            font-size: 0.76rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+            color: var(--muted);
+            margin-bottom: 6px;
+        }
+
+        .kpi-value {
+            font-size: 1.55rem;
+            font-weight: 800;
+            color: var(--text);
+        }
+
+        .kpi-meta {
+            margin-top: 6px;
+            font-size: 0.8rem;
+            color: var(--muted);
+        }
+
+        .bolsillos-grid {
+            display: grid;
+            grid-template-columns: repeat(5, minmax(0, 1fr));
+            gap: 12px;
+            margin-bottom: 16px;
+        }
+
+        .bolsillo-card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 14px;
+            cursor: pointer;
+            transition: border-color 0.15s ease, box-shadow 0.15s ease;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .bolsillo-card:hover {
+            border-color: var(--accent);
+        }
+
+        .bolsillo-card.active {
+            border: 2px solid var(--accent);
+            background: #f8fbff;
+            box-shadow: 0 2px 8px rgba(37, 99, 235, 0.08);
+        }
+
+        .bolsillo-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 6px;
+        }
+
+        .bolsillo-title {
+            font-size: 0.84rem;
+            font-weight: 700;
+            color: var(--text);
+        }
+
+        .bolsillo-pill {
+            font-size: 0.72rem;
+            font-weight: 700;
+            padding: 2px 7px;
+            border-radius: 999px;
+            background: var(--surface-soft);
+            color: var(--muted);
+            white-space: nowrap;
+        }
+
+        .bolsillo-neto {
+            font-size: 1.2rem;
+            font-weight: 800;
+            color: var(--text);
+        }
+
+        .bolsillo-fiscal {
+            font-size: 0.76rem;
+            color: var(--muted);
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+
+        .bolsillo-extra {
+            border-top: 1px dashed var(--border);
+            padding-top: 8px;
+            font-size: 0.75rem;
+            color: #475569;
+        }
+
+        .btn-link-inline {
+            background: none;
+            border: none;
+            color: var(--accent);
+            font-size: 0.76rem;
+            font-weight: 700;
+            cursor: pointer;
+            padding: 0;
+            text-decoration: underline;
+        }
+
+        .apartado-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+            margin-bottom: 18px;
+        }
+
+        .apartado-card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 14px 16px;
+        }
+
+        .apartado-card.mant {
+            background: #f8fafc;
+            border-style: dashed;
+            cursor: pointer;
+        }
+
+        .apartado-card.mant.active {
+            border: 2px solid #475569;
+            background: #f1f5f9;
+        }
+
+        .badge-salud {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 800;
+            border: 1px solid transparent;
+        }
+        .badge-salud.OK { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-border); }
+        .badge-salud.ADVERTENCIA { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); }
+        .badge-salud.CRITICO { background: var(--danger-bg); color: var(--danger); border-color: var(--danger-border); }
+
+        .panel {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 16px;
+            margin-bottom: 18px;
+        }
+
+        .panel-toolbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-bottom: 12px;
+        }
+
+        .filters-group {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            flex-wrap: wrap;
+            flex: 1;
+        }
+
+        .input, .select, .textarea {
+            border: 1px solid var(--border-strong);
+            border-radius: 7px;
+            padding: 7px 10px;
+            font-size: 0.86rem;
+            color: var(--text);
+            background: var(--surface);
+        }
+
+        .input-search {
+            min-width: 280px;
+            flex: 1;
+            max-width: 460px;
+        }
+
+        .table-wrap {
+            overflow-x: auto;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.84rem;
+        }
+
+        th, td {
+            padding: 9px 10px;
+            border-bottom: 1px solid var(--border);
+            text-align: left;
+        }
+
+        th {
+            font-size: 0.75rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.02em;
+            color: var(--muted);
+            background: var(--surface-soft);
+            white-space: nowrap;
+        }
+
+        td.num, th.num {
+            text-align: right;
+            white-space: nowrap;
+        }
+
+        tbody tr:hover {
+            background: #f8fafc;
+        }
+
+        .tag-subtipo {
+            display: inline-block;
+            padding: 2px 7px;
+            border-radius: 5px;
+            font-size: 0.74rem;
+            font-weight: 600;
+            background: var(--surface-soft);
+            color: #334155;
+            white-space: nowrap;
+        }
+
+        .delta-pos { color: var(--ok); font-weight: 700; }
+        .delta-neg { color: var(--danger); font-weight: 700; }
+        .delta-neu { color: var(--muted); }
+
+        .modal-backdrop {
+            position: fixed;
+            inset: 0;
+            background: rgba(15, 23, 42, 0.55);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            z-index: 1000;
+            padding: 16px;
+        }
+
+        .modal-backdrop.open { display: flex; }
+
+        .modal-box {
+            background: var(--surface);
+            border-radius: 12px;
+            border: 1px solid var(--border);
+            width: 100%;
+            max-width: 520px;
+            padding: 20px;
+            box-shadow: 0 20px 45px rgba(15, 23, 42, 0.25);
+        }
+
+        .modal-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 14px;
+            padding-bottom: 10px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .form-field {
+            margin-bottom: 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .form-field label {
+            font-size: 0.82rem;
+            font-weight: 700;
+            color: #334155;
+        }
+
+        .modal-foot {
+            display: flex;
+            justify-content: flex-end;
+            gap: 8px;
+            margin-top: 16px;
+            padding-top: 12px;
+            border-top: 1px solid var(--border);
+        }
+
+        .alerta-banner {
+            padding: 10px 14px;
+            border-radius: 8px;
+            font-size: 0.84rem;
+            margin-bottom: 14px;
+            border: 1px solid var(--border);
+            background: var(--surface-soft);
+        }
+
+        @media (max-width: 1200px) {
+            .bolsillos-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+
+        @media (max-width: 720px) {
+            .bolsillos-grid, .kpi-grid, .apartado-row { grid-template-columns: 1fr; }
+            .topbar { padding: 14px 16px; }
+            .main-wrap { padding: 0 12px; }
+        }
+    </style>
+</head>
+<body>
+    <header class="topbar">
+        <div class="topbar-left">
+            <h1 class="topbar-title">📊 Capital en Mercadería</h1>
+            <div class="topbar-sub" id="lbl-ultima-actualizacion">Monitor contable vivo a costo del sistema (Neto s/IVA + IVA discriminado + Total c/IVA)</div>
+        </div>
+        <div class="topbar-actions">
+            <a id="btn-volver-gestiones" href="http://localhost:3000/" class="btn">← Volver a Gestiones</a>
+            <button type="button" id="btn-actualizar-vivo" class="btn">🔄 Actualizar</button>
+            <button type="button" id="btn-abrir-modal-foto" class="btn btn-primary">📸 Capturar Foto Patrimonial</button>
+        </div>
+    </header>
+
+    <main class="main-wrap">
+        <div class="tabs-bar">
+            <button type="button" class="tab-btn active" data-tab="vivo">⚡ Monitor en Vivo</button>
+            <button type="button" class="tab-btn" data-tab="fotos">📈 Evolución Patrimonial (Fotos)</button>
+        </div>
+
+        <!-- PESTAÑA 1: MONITOR EN VIVO -->
+        <section id="tab-vivo">
+            <div id="banner-estado-vivo" class="alerta-banner" style="display: none;"></div>
+
+            <!-- KPIs Principales -->
+            <div class="kpi-grid">
+                <div class="kpi-card highlight">
+                    <div class="kpi-label">Capital Sano Neto (s/IVA)</div>
+                    <div class="kpi-value" id="kpi-neto">—</div>
+                    <div class="kpi-meta" id="kpi-neto-meta">5 bolsillos activos · 0% doble conteo</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">IVA Contenido Discriminado</div>
+                    <div class="kpi-value" id="kpi-iva-total">—</div>
+                    <div class="kpi-meta" id="kpi-iva-meta">10,5%: — · 21%: —</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Capital Total (c/IVA)</div>
+                    <div class="kpi-value" id="kpi-con-iva">—</div>
+                    <div class="kpi-meta" id="kpi-items-meta">— ítems con stock positivo</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Volumen Físico Total</div>
+                    <div class="kpi-value" id="kpi-kilos">—</div>
+                    <div class="kpi-meta" id="kpi-insumos-meta">Envases / insumos: — u.</div>
+                </div>
+            </div>
+
+            <!-- 5 Bolsillos -->
+            <div class="bolsillos-grid" id="bolsillos-grid"></div>
+
+            <!-- Apartado Separado: Cuarentena + Salud Contable -->
+            <div class="apartado-row">
+                <div class="apartado-card mant" id="card-mantenimiento" title="Clic para ver ítems en Cuarentena / Mantenimiento">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+                        <strong style="font-size:0.9rem;">🚧 Cuarentena / Mantenimiento (Apartado fuera de Total Sano)</strong>
+                        <span class="bolsillo-pill" id="mant-items-pill">0 ítems</span>
+                    </div>
+                    <div style="display:flex; gap:18px; align-items:baseline; flex-wrap:wrap;">
+                        <span style="font-size:1.15rem; font-weight:800;" id="mant-neto">$0,00</span>
+                        <span style="font-size:0.8rem; color:var(--muted);" id="mant-fiscal">c/IVA: $0,00 · 0,00 kg</span>
+                    </div>
+                </div>
+
+                <div class="apartado-card" id="card-salud">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+                        <strong style="font-size:0.9rem;">🩺 Semáforo de Salud Contable</strong>
+                        <span id="badge-salud" class="badge-salud OK">OK · 0 alertas</span>
+                    </div>
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+                        <span style="font-size:0.8rem; color:var(--muted);" id="salud-resumen-txt">Sin inconsistencias detectadas.</span>
+                        <button type="button" id="btn-toggle-salud" class="btn-link-inline">Ver detalle alertas</button>
+                    </div>
+                    <div id="salud-detalle-box" style="display:none; margin-top:10px; border-top:1px solid var(--border); padding-top:10px; font-size:0.8rem;"></div>
+                </div>
+            </div>
+
+            <!-- Tabla Filtrable de Ítems -->
+            <div class="panel">
+                <div class="panel-toolbar">
+                    <div class="filters-group">
+                        <select id="select-bolsillo" class="select">
+                            <option value="TODOS_SANOS">Todos los bolsillos sanos (5)</option>
+                            <option value="LDN1_COMPRA_DIRECTA">1. Compra Directa (LDN 1)</option>
+                            <option value="LDN2_PRODUCCION_PROPIA">2. Elaborados y Fraccionados (LDN 2+)</option>
+                            <option value="INGREDIENTES_PLANTA">3. Ingredientes e Insumos en Planta</option>
+                            <option value="WIP_EXTERNO_SATELITE">4. WIP Externo y Stock Satélite</option>
+                            <option value="EN_TRANSITO">5. En Tránsito (Sin Entregar)</option>
+                            <option value="MANTENIMIENTO">🚧 Cuarentena / Mantenimiento (Apartado)</option>
+                        </select>
+                        <input id="input-buscar-items" type="search" class="input input-search" placeholder="Buscar por SKU, descripción o línea (términos separados = AND)...">
+                    </div>
+                    <div style="font-size:0.8rem; color:var(--muted);" id="lbl-conteo-tabla">0 registros</div>
+                </div>
+
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>SKU / ID</th>
+                                <th>Descripción</th>
+                                <th>Bolsillo / Subtipo</th>
+                                <th class="num">Stock</th>
+                                <th class="num">Costo Unit. Neto</th>
+                                <th class="num">Neto s/IVA</th>
+                                <th class="num">IVA</th>
+                                <th class="num">Total c/IVA</th>
+                                <th class="num">% Total</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tbody-items-vivo">
+                            <tr><td colspan="9" style="text-align:center; padding:24px; color:var(--muted);">Cargando monitor vivo...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- PESTAÑA 2: EVOLUCIÓN PATRIMONIAL (FOTOS) -->
+        <section id="tab-fotos" style="display: none;">
+            <div class="panel">
+                <div class="panel-toolbar">
+                    <div>
+                        <strong style="font-size:1rem;">Histórico de Fotos Patrimoniales</strong>
+                        <div style="font-size:0.8rem; color:var(--muted);">Cada foto congela el inventario completo y calcula la variación contra la foto inmediata anterior (Δ $ Neto vs Δ Kilos).</div>
+                    </div>
+                    <button type="button" id="btn-refrescar-fotos" class="btn btn-sm">🔄 Refrescar listado</button>
+                </div>
+
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>Fecha Captura</th>
+                                <th>Período / Etiqueta</th>
+                                <th>Tipo</th>
+                                <th class="num">Neto s/IVA</th>
+                                <th class="num">IVA Total</th>
+                                <th class="num">Total c/IVA</th>
+                                <th class="num">Kilos Físicos</th>
+                                <th class="num">TC USD / Ref.</th>
+                                <th class="num">Δ Neto vs Anterior</th>
+                                <th class="num">Δ Kilos</th>
+                                <th>Acciones</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tbody-fotos">
+                            <tr><td colspan="12" style="text-align:center; padding:24px; color:var(--muted);">Sin fotos registradas todavía.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Detalle Foto Histórica Seleccionada -->
+            <div id="panel-detalle-foto" class="panel" style="display: none;">
+                <div class="panel-toolbar">
+                    <div>
+                        <strong id="detalle-foto-titulo" style="font-size:1rem;">Detalle de Foto</strong>
+                        <div id="detalle-foto-sub" style="font-size:0.8rem; color:var(--muted);"></div>
+                    </div>
+                    <div style="display:flex; gap:8px; align-items:center;">
+                        <a id="btn-descargar-csv-detalle" href="#" class="btn btn-sm">⬇️ Exportar CSV</a>
+                        <button type="button" id="btn-cerrar-detalle-foto" class="btn btn-sm">Cerrar detalle</button>
+                    </div>
+                </div>
+
+                <div id="detalle-foto-bolsillos" class="bolsillos-grid" style="margin-bottom:14px;"></div>
+
+                <div class="panel-toolbar">
+                    <div class="filters-group">
+                        <select id="select-bolsillo-foto" class="select">
+                            <option value="TODOS">Todos los bolsillos de la foto</option>
+                            <option value="LDN1_COMPRA_DIRECTA">1. Compra Directa (LDN 1)</option>
+                            <option value="LDN2_PRODUCCION_PROPIA">2. Elaborados y Fraccionados (LDN 2+)</option>
+                            <option value="INGREDIENTES_PLANTA">3. Ingredientes e Insumos</option>
+                            <option value="WIP_EXTERNO_SATELITE">4. WIP Externo y Satélite</option>
+                            <option value="EN_TRANSITO">5. En Tránsito</option>
+                            <option value="MANTENIMIENTO">🚧 Cuarentena / Mantenimiento</option>
+                        </select>
+                        <input id="input-buscar-foto-detalle" type="search" class="input input-search" placeholder="Filtrar ítems congelados de la foto...">
+                    </div>
+                    <div id="lbl-conteo-foto-detalle" style="font-size:0.8rem; color:var(--muted);">0 ítems</div>
+                </div>
+
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Bolsillo</th>
+                                <th>SKU / ID</th>
+                                <th>Descripción</th>
+                                <th>Subtipo</th>
+                                <th class="num">Cantidad</th>
+                                <th class="num">Kg Equiv.</th>
+                                <th class="num">Costo Unit. Neto</th>
+                                <th class="num">Neto s/IVA</th>
+                                <th class="num">IVA</th>
+                                <th class="num">Total c/IVA</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tbody-foto-detalle"></tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- MODAL CAPTURA FOTO PATRIMONIAL -->
+    <div id="modal-foto" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-foto-title">
+        <div class="modal-box">
+            <div class="modal-head">
+                <h2 id="modal-foto-title" style="font-size:1.08rem; font-weight:800;">📸 Capturar Foto Patrimonial</h2>
+                <button type="button" id="btn-cerrar-modal-foto" class="btn btn-sm">✕</button>
+            </div>
+            <form id="form-capturar-foto">
+                <div class="form-field">
+                    <label for="inp-tipo-captura">Tipo de Captura</label>
+                    <select id="inp-tipo-captura" class="select">
+                        <option value="MANUAL">Foto Manual / Puntual</option>
+                        <option value="CIERRE_MENSUAL">Cierre Mensual</option>
+                    </select>
+                </div>
+                <div class="form-field">
+                    <label for="inp-periodo-etiqueta">Período / Etiqueta *</label>
+                    <input id="inp-periodo-etiqueta" type="text" class="input" maxlength="80" required placeholder="Ej: 2026-12 o Cierre Diciembre 2026">
+                </div>
+                <div class="form-field">
+                    <label for="inp-cotizacion-usd">Cotización USD Referencia (opcional)</label>
+                    <input id="inp-cotizacion-usd" type="number" step="0.01" min="1" class="input" placeholder="Ej: 1220.00 (para comparar también en USD)">
+                </div>
+                <div class="form-field">
+                    <label for="inp-creado-por">Responsable</label>
+                    <input id="inp-creado-por" type="text" class="input" maxlength="120" value="Tesorería LAMDA">
+                </div>
+                <div class="form-field">
+                    <label for="inp-nota-foto">Nota contable (opcional)</label>
+                    <textarea id="inp-nota-foto" class="textarea" rows="2" placeholder="Observaciones del corte o inventario..."></textarea>
+                </div>
+                <div id="modal-foto-error" style="color:var(--danger); font-size:0.82rem; display:none;"></div>
+                <div class="modal-foot">
+                    <button type="button" id="btn-cancelar-modal-foto" class="btn">Cancelar</button>
+                    <button type="submit" id="btn-confirmar-modal-foto" class="btn btn-primary">Guardar Foto Inmutable</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script src="capital-mercaderia.js"></script>
+</body>
+</html>
