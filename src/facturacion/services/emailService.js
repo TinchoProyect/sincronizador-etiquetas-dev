@@ -52,15 +52,18 @@ const enviarEmail = async ({ to, subject, htmlBody, attachments = [] }) => {
     }
 
     // 🔒 1) MODO LABORATORIO LOCAL (sin prueba de envío en nube): simular sin disparar SMTP externo
+    const docAttachments = attachments.filter(a => !a.cid);
     if (esModoLaboratorioEmail() && !esModoPruebaNubeEmail()) {
-        console.log(`🔒 [EMAIL-GUARD] Envío de correo SIMULADO en Modo Laboratorio (No enviado por SMTP). Destinatarios originales: [${recipients.join(', ')}]`);
+        console.log(`🔒 [EMAIL-GUARD] Envío de correo SIMULADO en Modo Laboratorio (No enviado por SMTP). Destinatarios originales: [${recipients.join(', ')}] | Adjuntos: ${docAttachments.map(a => a.filename).join(', ')}`);
         return {
             success: true,
             simulated: true,
             messageId: `sim-lab-${Date.now()}`,
             recipients,
             subject,
-            htmlBody
+            htmlBody,
+            attachmentsCount: docAttachments.length,
+            attachmentFilenames: docAttachments.map(a => a.filename)
         };
     }
 
@@ -112,7 +115,9 @@ const enviarEmail = async ({ to, subject, htmlBody, attachments = [] }) => {
     return {
         success: true,
         messageId: info.messageId,
-        recipients: recipients
+        recipients: recipients,
+        attachmentsCount: docAttachments.length,
+        attachmentFilenames: docAttachments.map(a => a.filename)
     };
 };
 
@@ -275,14 +280,45 @@ const obtenerPlantillaHtml = ({
  * @param {string} destinatarios - Direcciones de email separadas por comas
  * @param {string} nroComprobante - Número formateado del comprobante (ej: "0001-00000104")
  */
-const enviarFacturaPdf = async (factura, pdfBuffer, destinatarios, nroComprobante) => {
+const enviarFacturaPdf = async (factura, pdfBuffer, destinatarios, nroComprobante, opciones = {}) => {
+    const {
+        mensajeTextoCustom = '',
+        adjuntosExtra = [],
+        esServicioFinanciacion = false
+    } = opciones || {};
+
     const clienteNombre = factura.razon_social || 'Cliente';
-    const tipoComp = factura.tipo_cbte === 1 ? 'Factura A' : (factura.tipo_cbte === 6 ? 'Factura B' : (factura.tipo_cbte === 11 ? 'Factura C' : 'Factura'));
-    
-    const subject = `LAMDA - Envío de Comprobante Electrónico: ${tipoComp} Nº ${nroComprobante}`;
-    
-    const mensajePrincipal = `Le hacemos llegar el comprobante electrónico correspondiente a sus operaciones comerciales de forma automatizada.`;
-    
+    const ptoVtaInt = parseInt(factura.pto_vta || 0, 10);
+    const tipoInt = parseInt(factura.tipo_cbte || 0, 10);
+    const isNC = [3, 8, 13].includes(tipoInt);
+    const tipoMap = {
+        1: 'Factura A',
+        6: 'Factura B',
+        11: 'Factura C',
+        3: 'Nota de Crédito A',
+        8: 'Nota de Crédito B',
+        13: 'Nota de Crédito C'
+    };
+    const tipoComp = ptoVtaInt === 90
+        ? (isNC ? 'Nota de Crédito Interna' : 'Comprobante Interno')
+        : (tipoMap[tipoInt] || 'Factura');
+
+    const subject = esServicioFinanciacion
+        ? `LAMDA - Servicio de Financiación: ${tipoComp} Nº ${nroComprobante}`
+        : `LAMDA - Envío de Comprobante Electrónico: ${tipoComp} Nº ${nroComprobante}`;
+
+    const escapeHtml = (str) => String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/\n/g, '<br>');
+
+    const mensajePrincipal = (mensajeTextoCustom && String(mensajeTextoCustom).trim())
+        ? escapeHtml(String(mensajeTextoCustom).trim())
+        : (esServicioFinanciacion
+            ? 'Le hacemos llegar el comprobante correspondiente al Servicio de Financiación LAMDA de su cuenta corriente.'
+            : 'Le hacemos llegar el comprobante electrónico correspondiente a sus operaciones comerciales de forma automatizada.');
+
     const datosDetalle = [
         { label: 'Tipo de Comprobante', value: tipoComp },
         { label: 'Número de Comprobante', value: nroComprobante },
@@ -295,21 +331,38 @@ const enviarFacturaPdf = async (factura, pdfBuffer, destinatarios, nroComprobant
         datosDetalle.push({ label: 'Vencimiento CAE', value: formatearFecha(factura.cae_vto) });
     }
 
-    const htmlBody = obtenerPlantillaHtml({
-        titulo: 'Envío de Factura Electrónica',
-        clienteNombre,
-        mensajePrincipal,
-        datosDetalle,
-        piePagina: 'LAMDA Facturación | Av. 19 Nº 406 | Tel: 221-6615746'
-    });
+    const extrasValidos = Array.isArray(adjuntosExtra)
+        ? adjuntosExtra.filter(a => a && Buffer.isBuffer(a.buffer) && a.filename)
+        : [];
 
     const safeFilename = `${tipoComp.replace(/\s+/g, '_')}_${nroComprobante}.pdf`;
-
     const attachments = [{
         filename: safeFilename,
         content: pdfBuffer,
         contentType: 'application/pdf'
     }];
+
+    for (const adj of extrasValidos) {
+        attachments.push({
+            filename: adj.filename,
+            content: adj.buffer,
+            contentType: 'application/pdf'
+        });
+    }
+
+    const notaAdjunto = extrasValidos.length > 0
+        ? 'En el adjunto de este correo electrónico encontrará el comprobante emitido junto con el informe de Trazabilidad y Estado del Servicio de Financiación en formato PDF.'
+        : 'En el adjunto de este correo electrónico encontrará el comprobante correspondiente en formato PDF.';
+
+    const htmlBody = obtenerPlantillaHtml({
+        titulo: esServicioFinanciacion ? 'Servicio de Financiación LAMDA' : 'Envío de Factura Electrónica',
+        clienteNombre,
+        mensajePrincipal,
+        datosDetalle,
+        notaAdjunto,
+        piePagina: 'LAMDA Facturación | Av. 19 Nº 406 | Tel: 221-6615746',
+        mostrarTransferencia: !isNC && !esServicioFinanciacion
+    });
 
     return await enviarEmail({
         to: destinatarios,

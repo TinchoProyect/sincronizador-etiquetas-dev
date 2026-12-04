@@ -6,6 +6,7 @@ const { pool } = require('../config/database');
 const whatsappService = require('../services/whatsappService');
 const { generarPDF: generarPDFServicio } = require('../pdf/generador');
 const facturaService = require('../services/facturaService');
+const trazabilidadFinanciacionPdfService = require('../services/trazabilidadFinanciacionPdfService');
 
 /**
  * Devuelve un JSON limpio ante fallo de envío evitando códigos 502/503/504
@@ -196,8 +197,41 @@ const enviarFactura = async (req, res) => {
         const cbtePad = String(factura.cbte_nro || factura.nro_interno || id).padStart(8, '0');
         const nroComp = `${ptoVtaPad}-${cbtePad}`;
 
+        const esServicioFinanciacion = Boolean(
+            factura.es_servicio_financiacion
+            || (Array.isArray(items) && items.some(it => String(it.articulo_id || '').trim().toUpperCase() === 'SERV-FIN-LAMDA'))
+        );
+
+        const adjuntarTrazabilidad = Boolean(req.body && req.body.adjuntarTrazabilidadFinanciacion);
+        const adjuntosExtra = [];
+        let datosTraz = null;
+
+        if (adjuntarTrazabilidad && esServicioFinanciacion) {
+            const trazPdf = await trazabilidadFinanciacionPdfService.generarTrazabilidadFinanciacionPdfBuffer(factura.id);
+            datosTraz = trazPdf.datos;
+            adjuntosExtra.push({
+                buffer: trazPdf.buffer,
+                filename: trazPdf.filename,
+                caption: `📊 *Trazabilidad y Estado del Servicio de Financiación — Comprobante ${nroComp}*`
+            });
+        }
+
+        let mensajeFinal = (req.body && typeof req.body.mensajeTexto === 'string' && req.body.mensajeTexto.trim())
+            ? req.body.mensajeTexto.trim()
+            : null;
+        if (!mensajeFinal && esServicioFinanciacion) {
+            mensajeFinal = trazabilidadFinanciacionPdfService.construirMensajeDefaultServicioFinanciacion(factura, datosTraz);
+        }
+
         // 5. Enviar por WhatsApp usando el servicio
-        const envios = await whatsappService.enviarFacturaPdf(factura.id, pdfBuffer, whatsappDestinos, nroComp, req.body.mensajeTexto);
+        const envios = await whatsappService.enviarFacturaPdf(
+            factura.id,
+            pdfBuffer,
+            whatsappDestinos,
+            nroComp,
+            mensajeFinal,
+            adjuntosExtra
+        );
 
         const fallidos = envios.filter(e => !e.success);
         
@@ -211,7 +245,7 @@ const enviarFactura = async (req, res) => {
             await pool.query(
                 `UPDATE public.factura_facturas 
                  SET es_enviado = true, enviado_at = NOW(), 
-                     enviado_canal = CASE WHEN enviado_canal IS NULL OR enviado_canal = '' THEN 'WhatsApp' ELSE enviado_canal || ', WhatsApp' END 
+                     enviado_canal = CASE WHEN enviado_canal IS NULL OR enviado_canal = '' THEN 'WhatsApp' WHEN POSITION('WhatsApp' IN enviado_canal) > 0 THEN enviado_canal ELSE enviado_canal || ', WhatsApp' END 
                  WHERE id = $1`,
                 [factura.id]
             );
@@ -221,10 +255,13 @@ const enviarFactura = async (req, res) => {
 
         res.json({
             success: true,
+            simulated: Boolean(Array.isArray(envios) && envios.some(e => e.simulated)),
             message: 'Envío de WhatsApp procesado.',
             data: {
                 destinatarios: whatsappDestinos,
                 origen: origenContacto,
+                es_servicio_financiacion: esServicioFinanciacion,
+                adjuntos_extra: adjuntosExtra.map(a => a.filename),
                 resultados: envios
             }
         });

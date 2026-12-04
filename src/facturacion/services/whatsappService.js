@@ -888,9 +888,20 @@ async function enviarMensajeSeguroWWebJS(targetChatId, canonicalChatId, content,
  * @param {string} [nroComprobante] - Número de comprobante formateado (ej: "0032-00000005")
  * @returns {Promise<Array>} Resultados del envío por cada número
  */
-const enviarFacturaPdf = async (facturaId, pdfBuffer, numeros, nroComprobante = '', mensajeTextoCustom = null) => {
-    const simRes = interceptarEnvioEnModoSeguro(numeros, "FACTURA_PDF", `Factura #${nroComprobante || facturaId}`);
-    if (simRes) return simRes;
+const enviarFacturaPdf = async (facturaId, pdfBuffer, numeros, nroComprobante = '', mensajeTextoCustom = null, adjuntosExtra = []) => {
+    const extrasValidos = Array.isArray(adjuntosExtra)
+        ? adjuntosExtra.filter(a => a && Buffer.isBuffer(a.buffer) && a.filename)
+        : [];
+    const detalleSim = extrasValidos.length > 0
+        ? `Factura #${nroComprobante || facturaId} + ${extrasValidos.map(a => a.filename).join(', ')}`
+        : `Factura #${nroComprobante || facturaId}`;
+    const simRes = interceptarEnvioEnModoSeguro(numeros, "FACTURA_PDF", detalleSim);
+    if (simRes) {
+        return simRes.map(item => ({
+            ...item,
+            adjuntos_extra: extrasValidos.map(a => a.filename)
+        }));
+    }
 
     if (!numeros || !numeros.trim()) {
         throw new Error('No se especificaron números telefónicos de destino.');
@@ -907,7 +918,7 @@ const enviarFacturaPdf = async (facturaId, pdfBuffer, numeros, nroComprobante = 
     return colaEnviosWa.encolar(`FACTURA_PDF:${facturaId}`, async () => {
         await asegurarMotorConectadoParaEnvio();
 
-        console.log(`📱 [WHATSAPP-SERVICE] Enviando PDF de Factura ID ${facturaId} a ${listaNumeros.length} destinatarios.`);
+        console.log(`📱 [WHATSAPP-SERVICE] Enviando PDF de Factura ID ${facturaId} (+${extrasValidos.length} anexo(s)) a ${listaNumeros.length} destinatarios.`);
 
         // Obtener datos de la factura para personalizar mensaje
         let pto_vta = 32;
@@ -968,8 +979,39 @@ const enviarFacturaPdf = async (facturaId, pdfBuffer, numeros, nroComprobante = 
                     origenEnvio: 'lamda_factura'
                 }).catch(() => {});
 
+                // Adjuntos extra (ej: Trazabilidad y Estado del Servicio de Financiación)
+                for (const adj of extrasValidos) {
+                    const extraMedia = new MessageMedia('application/pdf', adj.buffer.toString('base64'), adj.filename);
+                    const rawCap = adj.caption || `📄 *${adj.filename}*`;
+                    const extraCap = redirFactura.redirigido
+                        ? aplicarRedireccionSeguraWhatsApp(listaNumeros, rawCap, `ANEXO PDF (${adj.filename})`).textoFinal
+                        : rawCap;
+                    const sentExtra = await enviarMensajeSeguroWWebJS(targetChatId, canonicalChatId, extraMedia, {
+                        caption: extraCap,
+                        sendMediaAsDocument: true
+                    });
+                    const extraMsgId = sentExtra?.id?.id || sentExtra?.id?._serialized || null;
+                    await crmWhatsappDb.registrarMensajeWhatsapp({
+                        msgId: extraMsgId,
+                        chatId: canonicalChatId || `${sanitizado}@c.us`,
+                        telefono: sanitizado,
+                        fromMe: true,
+                        cuerpo: `📄 [${adj.filename}] ${extraCap || ''}`.trim(),
+                        tipoMensaje: 'document',
+                        mediaFilename: adj.filename,
+                        mediaMimetype: 'application/pdf',
+                        ack: 1,
+                        origenEnvio: 'lamda_factura'
+                    }).catch(() => {});
+                }
+
                 console.log(`✅ [WHATSAPP-SERVICE] Enviado con éxito a: ${sanitizado}`);
-                resultados.push({ numero: sanitizado, success: true, msgId });
+                resultados.push({
+                    numero: sanitizado,
+                    success: true,
+                    msgId,
+                    adjuntos_extra: extrasValidos.map(a => a.filename)
+                });
             } catch (err) {
                 console.error(`❌ [WHATSAPP-SERVICE] Error enviando a ${numero}:`, err.message);
                 resultados.push({ numero, success: false, error: err.message });

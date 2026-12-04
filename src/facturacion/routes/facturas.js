@@ -149,6 +149,20 @@ router.get('/facturas', facturasController.listarFacturas);
 router.post('/facturas/:id/pdf', facturasController.generarPDF);
 
 /**
+ * @route GET /facturacion/facturas/:id/trazabilidad-financiacion
+ * @desc Obtener datos de trazabilidad y estado del Servicio de Financiación
+ * @access Privado
+ */
+router.get('/facturas/:id/trazabilidad-financiacion', facturasController.obtenerTrazabilidadFinanciacion);
+
+/**
+ * @route GET /facturacion/facturas/:id/trazabilidad-financiacion-pdf
+ * @desc Generar/previsualizar PDF "Trazabilidad y Estado del Servicio de Financiación"
+ * @access Privado
+ */
+router.get('/facturas/:id/trazabilidad-financiacion-pdf', facturasController.generarTrazabilidadFinanciacionPDF);
+
+/**
  * @route POST /facturacion/facturas/heredadas/:presupuestoId/pdf
  * @desc Generar PDF de factura heredada por ID de presupuesto
  * @access Privado

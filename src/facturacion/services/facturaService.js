@@ -863,6 +863,8 @@ const obtenerPorId = async (id) => {
     console.log(`🔍 [FACTURACION-SERVICE] Obteniendo factura ID: ${id}`);
 
     try {
+        const { SQL_ES_SERVICIO_FINANCIACION } = require('./trazabilidadFinanciacionPdfService');
+
         // Obtener factura con datos del cliente (priorizando Búnker) y descuento del presupuesto
         const queryFactura = `
             SELECT 
@@ -875,9 +877,10 @@ const obtenerPorId = async (id) => {
                 COALESCE(NULLIF(TRIM(bc.provincia), ''), NULLIF(TRIM(c.provincia), '')) as cliente_provincia,
                 COALESCE(NULLIF(TRIM(bc.condicion_iva), ''), NULLIF(TRIM(c.condicion_iva), '')) as cliente_condicion_iva,
                 COALESCE(NULLIF(f.descuento, 0), p.descuento, NULLIF(fa_assoc.descuento, 0), p_assoc.descuento, 0) as descuento,
-                COALESCE(bc.whatsapp_facturas, c.celular, c.telefono) as whatsapp_facturas,
-                bc.email_facturas as email_facturas,
-                COALESCE(bc.canal_envio_preferido, 'whatsapp') as canal_envio_preferido
+                COALESCE(NULLIF(TRIM(bc.whatsapp_facturas), ''), NULLIF(TRIM(bc_madre.whatsapp_facturas), ''), c.celular, c.telefono) as whatsapp_facturas,
+                COALESCE(NULLIF(TRIM(bc.email_facturas), ''), NULLIF(TRIM(bc_madre.email_facturas), '')) as email_facturas,
+                COALESCE(bc.canal_envio_preferido, 'whatsapp') as canal_envio_preferido,
+                ${SQL_ES_SERVICIO_FINANCIACION} as es_servicio_financiacion
             FROM factura_facturas f
             LEFT JOIN clientes c ON f.cliente_id = c.cliente_id
             LEFT JOIN bunker_clientes bc ON 
@@ -885,6 +888,16 @@ const obtenerPorId = async (id) => {
                     WHEN bc.lomas_soft_id ~ '^[0-9]+$' AND LENGTH(bc.lomas_soft_id) < 10 THEN bc.lomas_soft_id::integer 
                     ELSE NULL 
                 END) = f.cliente_id
+            LEFT JOIN LATERAL (
+                SELECT nm.cliente_madre_bunker_id
+                FROM public.nodos_maestro nm
+                WHERE nm.bunker_cliente_id = bc.id
+                  AND nm.usar_cuenta_madre_unificada = true
+                  AND nm.cliente_madre_bunker_id IS NOT NULL
+                ORDER BY nm.id ASC
+                LIMIT 1
+            ) nm_madre ON true
+            LEFT JOIN public.bunker_clientes bc_madre ON bc_madre.id = nm_madre.cliente_madre_bunker_id
             LEFT JOIN presupuestos p ON f.presupuesto_id = p.id
             LEFT JOIN factura_facturas fa_assoc ON f.factura_asociada_id = fa_assoc.id
             LEFT JOIN presupuestos p_assoc ON fa_assoc.presupuesto_id = p_assoc.id

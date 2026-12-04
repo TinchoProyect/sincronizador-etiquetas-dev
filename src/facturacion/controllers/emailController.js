@@ -1,6 +1,8 @@
+const { pool } = require('../config/database');
 const emailService = require('../services/emailService');
 const facturaService = require('../services/facturaService');
 const { generarPDF: generarPDFServicio } = require('../pdf/generador');
+const trazabilidadFinanciacionPdfService = require('../services/trazabilidadFinanciacionPdfService');
 
 /**
  * Enviar Factura PDF por Correo Electrónico
@@ -94,16 +96,45 @@ const enviarFactura = async (req, res) => {
         const cbtePad = String(factura.cbte_nro || factura.nro_interno || id).padStart(8, '0');
         const nroComp = `${ptoVtaPad}-${cbtePad}`;
 
+        const esServicioFinanciacion = Boolean(
+            factura.es_servicio_financiacion
+            || (Array.isArray(items) && items.some(it => String(it.articulo_id || '').trim().toUpperCase() === 'SERV-FIN-LAMDA'))
+        );
+
+        const adjuntarTrazabilidad = Boolean(req.body && req.body.adjuntarTrazabilidadFinanciacion);
+        const adjuntosExtra = [];
+        let datosTraz = null;
+
+        if (adjuntarTrazabilidad && esServicioFinanciacion) {
+            const trazPdf = await trazabilidadFinanciacionPdfService.generarTrazabilidadFinanciacionPdfBuffer(factura.id);
+            datosTraz = trazPdf.datos;
+            adjuntosExtra.push({
+                buffer: trazPdf.buffer,
+                filename: trazPdf.filename
+            });
+        }
+
+        let mensajeFinal = (req.body && typeof req.body.mensajeTexto === 'string' && req.body.mensajeTexto.trim())
+            ? req.body.mensajeTexto.trim()
+            : '';
+        if (!mensajeFinal && esServicioFinanciacion) {
+            mensajeFinal = trazabilidadFinanciacionPdfService.construirMensajeDefaultServicioFinanciacion(factura, datosTraz);
+        }
+
         // 4. Enviar por Email usando el servicio de correo
-        console.log(`📧 [EMAIL-CTRL] Enviando por email a destinatario(s): ${emailDestinos} (Origen: ${origenContacto})`);
-        const resultado = await emailService.enviarFacturaPdf(factura, pdfBuffer, emailDestinos, nroComp);
+        console.log(`📧 [EMAIL-CTRL] Enviando por email a destinatario(s): ${emailDestinos} (Origen: ${origenContacto}) | Extras: ${adjuntosExtra.length}`);
+        const resultado = await emailService.enviarFacturaPdf(factura, pdfBuffer, emailDestinos, nroComp, {
+            mensajeTextoCustom: mensajeFinal,
+            adjuntosExtra,
+            esServicioFinanciacion
+        });
 
         // Marcar factura como enviada en DB
         try {
             await pool.query(
                 `UPDATE public.factura_facturas 
                  SET es_enviado = true, enviado_at = NOW(), 
-                     enviado_canal = CASE WHEN enviado_canal IS NULL OR enviado_canal = '' THEN 'Email' ELSE enviado_canal || ', Email' END 
+                     enviado_canal = CASE WHEN enviado_canal IS NULL OR enviado_canal = '' THEN 'Email' WHEN POSITION('Email' IN enviado_canal) > 0 THEN enviado_canal ELSE enviado_canal || ', Email' END 
                  WHERE id = $1`,
                 [factura.id]
             );
@@ -113,11 +144,18 @@ const enviarFactura = async (req, res) => {
 
         res.json({
             success: true,
-            message: 'Envío de correo electrónico procesado.',
+            simulated: Boolean(resultado.simulated),
+            message: resultado.simulated
+                ? 'Envío de correo electrónico SIMULADO en Modo Laboratorio.'
+                : 'Envío de correo electrónico procesado.',
             data: {
                 destinatarios: resultado.recipients.join(', '),
                 origen: origenContacto,
-                messageId: resultado.messageId
+                messageId: resultado.messageId,
+                simulated: Boolean(resultado.simulated),
+                es_servicio_financiacion: esServicioFinanciacion,
+                attachmentsCount: resultado.attachmentsCount,
+                attachmentFilenames: resultado.attachmentFilenames || []
             }
         });
 

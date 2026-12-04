@@ -676,8 +676,11 @@
                 📄 Obtener CAE de ARCA
             </button>
             <button class="btn btn-success" onclick="descargarPDF()">📄 Descargar PDF</button>
+            <button class="btn btn-primary" id="btn-ver-trazabilidad-fin" onclick="verTrazabilidadFinanciacionPDF()" style="background-color: #7c3aed; border-color: #6d28d9; display: none; color: white;">
+                📊 Ver Trazabilidad Financiación
+            </button>
             <button class="btn btn-primary" id="btn-whatsapp" onclick="enviarPorWhatsApp()" style="background-color: #10b981; border-color: #059669; display: none; color: white;">
-                🟢 Enviar por WhatsApp
+                📤 Despachar Comprobante
             </button>
             <button class="btn btn-primary" id="btn-print" onclick="window.print()">🖨️ Imprimir Factura</button>
         </div>
@@ -1337,29 +1340,29 @@
                 btnCae.style.display = 'none';
             }
 
-            // Mostrar botón WhatsApp si la factura está aprobada (ya sea AFIP o Local)
+            // Mostrar botón de Trazabilidad si es comprobante de Servicio de Financiación (SERV-FIN-LAMDA)
+            const esServicioFin = Boolean(
+                factura.es_servicio_financiacion
+                || (Array.isArray(factura.items) && factura.items.some(it => String(it.articulo_id || '').trim().toUpperCase() === 'SERV-FIN-LAMDA'))
+            );
+            const btnTrazFin = document.getElementById('btn-ver-trazabilidad-fin');
+            if (btnTrazFin) {
+                btnTrazFin.style.display = (!factura.es_heredada && esServicioFin) ? 'inline-block' : 'none';
+            }
+
+            // Mostrar botón Despachar si la factura está aprobada (ya sea AFIP o Local)
             const btnWp = document.getElementById('btn-whatsapp');
             if (btnWp) {
                 const puedeEnviarse = factura.estado === 'APROBADA' || factura.estado === 'APROBADA_LOCAL';
                 btnWp.style.display = puedeEnviarse ? 'inline-block' : 'none';
                 if (puedeEnviarse) {
-                    if (factura.whatsapp_facturas && factura.whatsapp_facturas.trim()) {
-                        btnWp.disabled = false;
-                        btnWp.style.backgroundColor = '#10b981';
-                        btnWp.style.borderColor = '#059669';
-                        btnWp.style.color = 'white';
-                        btnWp.style.cursor = 'pointer';
-                        btnWp.innerHTML = '🟢 Enviar por WhatsApp';
-                        btnWp.title = 'Enviar esta factura por WhatsApp al cliente';
-                    } else {
-                        btnWp.disabled = true;
-                        btnWp.style.backgroundColor = '#e2e8f0';
-                        btnWp.style.borderColor = '#cbd5e1';
-                        btnWp.style.color = '#94a3b8';
-                        btnWp.style.cursor = 'not-allowed';
-                        btnWp.innerHTML = '📱 Sin número';
-                        btnWp.title = 'Cliente sin número de WhatsApp configurado';
-                    }
+                    btnWp.disabled = false;
+                    btnWp.style.backgroundColor = '#10b981';
+                    btnWp.style.borderColor = '#059669';
+                    btnWp.style.color = 'white';
+                    btnWp.style.cursor = 'pointer';
+                    btnWp.innerHTML = '📤 Despachar Comprobante';
+                    btnWp.title = 'Despachar este comprobante por WhatsApp y/o Email';
                 }
             }
         }
@@ -1544,6 +1547,11 @@
             }
         }
 
+        function verTrazabilidadFinanciacionPDF() {
+            if (!facturaId) return;
+            window.open(`${API_URL}/facturas/${facturaId}/trazabilidad-financiacion-pdf?inline=1`, '_blank');
+        }
+
         async function enviarPorWhatsApp() {
             if (!currentFactura) {
                 Swal.fire({
@@ -1597,23 +1605,47 @@
                 13: 'Nota de Crédito C'
             };
             const esNC = [3, 8, 13].includes(parseInt(currentFactura.tipo_cbte || 0, 10));
-            const tipoCompNombre = esNC 
-                ? (tiposComprobanteNC[currentFactura.tipo_cbte] || 'Nota de Crédito') 
-                : 'Factura';
+            const esServicioFin = Boolean(
+                currentFactura.es_servicio_financiacion
+                || (Array.isArray(currentFactura.items) && currentFactura.items.some(it => String(it.articulo_id || '').trim().toUpperCase() === 'SERV-FIN-LAMDA'))
+            );
+            const tipoCompNombre = parseInt(currentFactura.pto_vta || 0, 10) === 90
+                ? (esNC ? 'Nota de Crédito Interna' : 'Comprobante Interno')
+                : (esNC ? (tiposComprobanteNC[currentFactura.tipo_cbte] || 'Nota de Crédito') : 'Factura');
 
             // Mensaje predeterminado según el tipo de comprobante
-            let defaultMessage = `Hola, te adjuntamos la ${tipoCompNombre} Nro ${nroComp} de tu cuenta corriente. Saludos, muchas gracias.`;
-            if (!esNC) {
-                defaultMessage += '\n\n*Datos para transferencia:*\n*Banco:* Galicia\n*DU:* 24892174\n*Cuenta (CTA):* 4007844-1 373-4\n*CBU:* 0070373230004007844141\n*CUIL:* 23248921749\n*ALIAS:* LAMDA.SER.MARTIN';
+            let defaultMessage = '';
+            if (esServicioFin) {
+                defaultMessage = `Hola, te enviamos el comprobante ${tipoCompNombre} Nº ${nroComp} de Servicio de Financiación LAMDA, el cual ya quedó cubierto con tu pago acreditado.\nAdjuntamos también el detalle de Trazabilidad y Estado del Servicio de Financiación.\nAnte cualquier consulta quedamos a disposición. Saludos, LAMDA.`;
+            } else {
+                defaultMessage = `Hola, te adjuntamos la ${tipoCompNombre} Nro ${nroComp} de tu cuenta corriente. Saludos, muchas gracias.`;
+                if (!esNC) {
+                    defaultMessage += '\n\n*Datos para transferencia:*\n*Banco:* Galicia\n*DU:* 24892174\n*Cuenta (CTA):* 4007844-1 373-4\n*CBU:* 0070373230004007844141\n*CUIL:* 23248921749\n*ALIAS:* LAMDA.SER.MARTIN';
+                }
             }
+
+            const trazUrl = `${API_URL}/facturas/${facturaId}/trazabilidad-financiacion-pdf?inline=1`;
 
             // 4. Construir contenido HTML del modal
             let htmlContent = `
                 <div style="text-align: left; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;">
                     <p style="margin-bottom: 12px; font-size: 14px; color: #4b5563; font-weight: 500;">
-                        Seleccione los destinatarios para enviar ${esNC ? 'la nota de crédito' : 'la factura'}:
+                        Seleccione los destinatarios para despachar ${esNC ? 'la nota de crédito' : (esServicioFin ? 'el comprobante de Servicio de Financiación' : 'la factura')}:
                     </p>
-                    
+                    ${esServicioFin ? `
+                    <div style="margin-bottom: 14px; padding: 10px 12px; background: #f5f3ff; border: 1.5px solid #8b5cf6; border-radius: 8px;">
+                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px;">
+                            <span style="font-size: 12px; font-weight: 700; color: #5b21b6;">📊 Comprobante de Servicio de Financiación</span>
+                            <button type="button" onclick="window.open('${trazUrl}', '_blank')" style="background: #7c3aed; color: white; border: none; border-radius: 5px; padding: 4px 10px; font-size: 11.5px; font-weight: 700; cursor: pointer;">
+                                👁️ Ver PDF
+                            </button>
+                        </div>
+                        <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12.5px; color: #1e293b; font-weight: 600; margin: 0;">
+                            <input type="checkbox" id="swal-adjuntar-trazabilidad-fin" checked style="width: 16px; height: 16px; accent-color: #7c3aed; cursor: pointer;">
+                            <span>Adjuntar PDF "Trazabilidad y Estado del Servicio de Financiación"</span>
+                        </label>
+                    </div>
+                    ` : ''}
                     <!-- Sección de WhatsApp -->
                     <div style="margin-bottom: 15px;">
                         <span style="font-size: 11px; font-weight: 700; color: #059669; text-transform: uppercase; letter-spacing: 0.5px; display: block; margin-bottom: 6px;">
@@ -1640,7 +1672,7 @@
                     if (formattedNum.length === 10) {
                         displayNum = `(${formattedNum.substring(0,3)}) ${formattedNum.substring(3,6)}-${formattedNum.substring(6,10)}`;
                     } else if (formattedNum.length === 13 && formattedNum.startsWith('549')) {
-                        displayNum = `+54 9 (${formattedNum.substring(3,6)}) ${formattedNum.substring(6,9)}-\d${formattedNum.substring(9,13)}`;
+                        displayNum = `+54 9 (${formattedNum.substring(3,6)}) ${formattedNum.substring(6,9)}-${formattedNum.substring(9,13)}`;
                     }
                     
                     const labelText = c.nombre 
@@ -1741,12 +1773,13 @@
             htmlContent += `</div>`;
 
             Swal.fire({
-                title: 'Enviar Comprobante',
+                title: 'Despachar Comprobante',
                 html: htmlContent,
+                width: '620px',
                 icon: 'question',
                 showCancelButton: true,
                 showDenyButton: true,
-                confirmButtonText: '🟢 Enviar',
+                confirmButtonText: '📤 Despachar',
                 denyButtonText: '💾 Guardar Configuración',
                 cancelButtonText: 'Cancelar',
                 confirmButtonColor: '#10b981',
@@ -1763,6 +1796,8 @@
                     const messageText = document.getElementById('swal-message-text').value.trim();
                     const saveDefaultCheckbox = document.getElementById('swal-save-default');
                     const saveDefault = saveDefaultCheckbox ? saveDefaultCheckbox.checked : false;
+                    const chkTraz = document.getElementById('swal-adjuntar-trazabilidad-fin');
+                    const adjuntarTrazabilidadFinanciacion = chkTraz ? Boolean(chkTraz.checked) : false;
 
                     const wps = [...selectedWps];
                     if (customPhone) {
@@ -1786,7 +1821,7 @@
                         return false;
                     }
 
-                    return { wps, emails, messageText, saveDefault };
+                    return { wps, emails, messageText, saveDefault, adjuntarTrazabilidadFinanciacion };
                 },
                 preDeny: () => {
                     const selectedWps = Array.from(document.querySelectorAll('.swal-contact-chk:checked')).map(el => el.value);
@@ -1854,7 +1889,7 @@
 
                 // Enviar comprobante por los canales seleccionados
                 if (result.isConfirmed && modalResult) {
-                    const { wps, emails, messageText } = modalResult;
+                    const { wps, emails, messageText, adjuntarTrazabilidadFinanciacion } = modalResult;
                     const promises = [];
 
                     Swal.fire({
@@ -1872,7 +1907,11 @@
                             fetch(`${API_URL}/whatsapp/facturas/${facturaId}/enviar`, {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ destinatarios: wps, mensajeTexto: messageText })
+                                body: JSON.stringify({
+                                    destinatarios: wps,
+                                    mensajeTexto: messageText,
+                                    adjuntarTrazabilidadFinanciacion
+                                })
                             }).then(async res => {
                                 const data = await res.json();
                                 if (!res.ok || !data.success) throw new Error(data.message || data.error || 'Fallo WhatsApp');
@@ -1887,7 +1926,11 @@
                             fetch(`${API_URL}/email/facturas/${facturaId}/enviar`, {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ destinatarios: emails, mensajeTexto: messageText })
+                                body: JSON.stringify({
+                                    destinatarios: emails,
+                                    mensajeTexto: messageText,
+                                    adjuntarTrazabilidadFinanciacion
+                                })
                             }).then(async res => {
                                 const data = await res.json();
                                 if (!res.ok || !data.success) throw new Error(data.message || data.error || 'Fallo Correo');

@@ -8,6 +8,11 @@ const presupuestoFacturaService = require('../services/presupuestoFacturaService
 const validadorAfipService = require('../services/validadorAfipService');
 const { pool } = require('../config/database');
 const { comaAPunto, puntoAComa } = require('../utils/decimales');
+const {
+    SQL_ES_SERVICIO_FINANCIACION,
+    obtenerDatosTrazabilidadFinanciacion,
+    generarTrazabilidadFinanciacionPdfBuffer
+} = require('../services/trazabilidadFinanciacionPdfService');
 
 console.log('🔍 [FACTURACION-CTRL] Cargando controlador de facturas...');
 
@@ -328,9 +333,10 @@ const listarFacturas = async (req, res) => {
                 COALESCE(NULLIF(TRIM(bc.domicilio_fiscal), ''), NULLIF(TRIM(c.domicilio), '')) as cliente_domicilio,
                 COALESCE(NULLIF(TRIM(bc.provincia), ''), NULLIF(TRIM(c.provincia), '')) as cliente_provincia,
                 COALESCE(NULLIF(TRIM(bc.condicion_iva), ''), NULLIF(TRIM(c.condicion_iva), '')) as cliente_condicion_iva,
-                COALESCE(bc.whatsapp_facturas, c.celular, c.telefono) as whatsapp_facturas,
-                bc.email_facturas as email_facturas,
+                COALESCE(NULLIF(TRIM(bc.whatsapp_facturas), ''), NULLIF(TRIM(bc_madre.whatsapp_facturas), ''), c.celular, c.telefono) as whatsapp_facturas,
+                COALESCE(NULLIF(TRIM(bc.email_facturas), ''), NULLIF(TRIM(bc_madre.email_facturas), '')) as email_facturas,
                 COALESCE(bc.canal_envio_preferido, 'whatsapp') as canal_envio_preferido,
+                ${SQL_ES_SERVICIO_FINANCIACION} as es_servicio_financiacion,
                 COALESCE(
                     f.costo_estimado_total,
                     (
@@ -347,6 +353,16 @@ const listarFacturas = async (req, res) => {
                     WHEN bc.lomas_soft_id ~ '^\\d+$' THEN bc.lomas_soft_id::integer 
                     ELSE NULL 
                 END) = f.cliente_id
+            LEFT JOIN LATERAL (
+                SELECT nm.cliente_madre_bunker_id
+                FROM public.nodos_maestro nm
+                WHERE nm.bunker_cliente_id = bc.id
+                  AND nm.usar_cuenta_madre_unificada = true
+                  AND nm.cliente_madre_bunker_id IS NOT NULL
+                ORDER BY nm.id ASC
+                LIMIT 1
+            ) nm_madre ON true
+            LEFT JOIN public.bunker_clientes bc_madre ON bc_madre.id = nm_madre.cliente_madre_bunker_id
             WHERE 1=1
         `;
         const params = [];
@@ -490,6 +506,7 @@ const generarPDF = async (req, res) => {
                 i.imp_neto, 
                 i.imp_iva, 
                 i.orden, 
+                i.articulo_id,
                 i.created_at,
                 COALESCE(
                     a.nombre, 
@@ -1617,6 +1634,52 @@ const diferirLoteFacturas = async (req, res) => {
     });
 };
 
+/**
+ * Obtener resumen JSON de Trazabilidad y Estado del Servicio de Financiación
+ * GET /facturacion/facturas/:id/trazabilidad-financiacion
+ */
+const obtenerTrazabilidadFinanciacion = async (req, res) => {
+    const { id } = req.params;
+    try {
+        const datos = await obtenerDatosTrazabilidadFinanciacion(parseInt(id, 10));
+        return res.status(200).json({
+            success: true,
+            data: datos
+        });
+    } catch (error) {
+        const status = error.statusCode || 500;
+        console.error(`❌ [FACTURACION-CTRL] Error obteniendo trazabilidad de financiación para factura ${id}:`, error.message);
+        return res.status(status).json({
+            success: false,
+            error: error.message
+        });
+    }
+};
+
+/**
+ * Generar o previsualizar PDF "Trazabilidad y Estado del Servicio de Financiación"
+ * GET /facturacion/facturas/:id/trazabilidad-financiacion-pdf
+ */
+const generarTrazabilidadFinanciacionPDF = async (req, res) => {
+    const { id } = req.params;
+    const isInline = req.query && (req.query.inline === '1' || req.query.inline === 'true');
+    const dispType = isInline ? 'inline' : 'attachment';
+
+    try {
+        const { buffer, filename } = await generarTrazabilidadFinanciacionPdfBuffer(parseInt(id, 10));
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `${dispType}; filename="${filename}"`);
+        return res.send(buffer);
+    } catch (error) {
+        const status = error.statusCode || 500;
+        console.error(`❌ [FACTURACION-CTRL] Error generando PDF de trazabilidad de financiación para factura ${id}:`, error.message);
+        return res.status(status).json({
+            success: false,
+            error: error.message
+        });
+    }
+};
+
 module.exports = {
     crearFactura,
     actualizarFactura,
@@ -1629,6 +1692,8 @@ module.exports = {
     listarFacturas,
     generarPDF,
     generarPDFHeredada,
+    obtenerTrazabilidadFinanciacion,
+    generarTrazabilidadFinanciacionPDF,
     facturarPresupuesto,
     facturarPresupuestoLocal,
     sincronizarBorrador,

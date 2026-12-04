@@ -14,6 +14,7 @@ const { generateQrUrl } = require('../utils/afip-qr');
 const { buildBarcodePayload } = require('../utils/afip-barcode');
 const { generateBarcodeImage } = require('../utils/barcode-image');
 const { obtenerAlicuota, formatearPorcentaje, normalizarCodigo } = require('../utils/iva-helper');
+const { sanitizarTextoServicioFinanciacion } = require('../services/trazabilidadFinanciacionPdfService');
 
 const pool = getSharedPool({ defaultMax: 10 });
 
@@ -324,7 +325,14 @@ const construirPDF = async (doc, factura, items) => {
         const subtotalFinal = (item.qty || 0) * pUnitFinal;
         
         // Escribir contenido del item utilizando columnas dinámicas
-        doc.text(item.descripcion || 'Sin descripción', colDescX, yPos, { width: colDescW });
+        let itemDescRender = item.descripcion || 'Sin descripción';
+        if (String(item.articulo_id || '').trim().toUpperCase() === 'SERV-FIN-LAMDA' && !factura.cae) {
+            itemDescRender = sanitizarTextoServicioFinanciacion(itemDescRender);
+        }
+        const descH = doc.heightOfString(itemDescRender, { width: colDescW });
+        const rowAdvance = Math.max(13, Math.ceil(descH) + 3);
+
+        doc.text(itemDescRender, colDescX, yPos, { width: colDescW });
         doc.text(String(item.qty || 0), colCantX, yPos, { width: colCantW, align: 'right' });
         doc.text(formatearMoneda(pUnitFinal), colPrecioX, yPos, { width: colPrecioW, align: 'right' });
         if (!noDiscriminaIva) {
@@ -332,7 +340,7 @@ const construirPDF = async (doc, factura, items) => {
         }
         doc.text(formatearMoneda(subtotalFinal), colSubtotalX, yPos, { width: colSubtotalW, align: 'right' });
         
-        yPos += 13; // Espaciado vertical reducido de 16 a 13 (sándwich de jamón)
+        yPos += rowAdvance; // Espaciado vertical dinámico mínimo 13pt sin solapar descripciones multi-línea
         
         // Línea sutil de división entre filas
         doc.moveTo(leftColumn, yPos - 2)
