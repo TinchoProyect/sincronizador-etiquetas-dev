@@ -4276,6 +4276,18 @@ function evaluarCapacidadesGestionPedidoVecino(ped = {}, ctx = {}) {
         puede_reanudar_gestor: puedeReanudarGestor,
         puede_cancelar_gestor: puedeCancelarGestor,
         puede_cambiar_a_efectivo_gestor: puedeCambiarAEfectivoGestor,
+        vecino: {
+            puede_editar: puedeEditarVecino,
+            puede_cancelar: puedeCancelarVecino,
+            puede_cambiar_a_efectivo: puedeCambiarAEfectivoVecino
+        },
+        gestor: {
+            puede_editar: puedeEditarGestor,
+            puede_suspender: puedeSuspenderGestor,
+            puede_reanudar: puedeReanudarGestor,
+            puede_cancelar: puedeCancelarGestor,
+            puede_cambiar_a_efectivo: puedeCambiarAEfectivoGestor
+        },
         bloqueado_operativamente: bloqueadoOperativamente,
         motivo_bloqueo: motivoBloqueo || (tienePagoAcreditado ? 'El pedido ya registra un pago acreditado; contactá al Nodo ante cambios.' : ''),
         monto_acreditado_banco: Number(montoAcreditado.toFixed(2)),
@@ -14187,21 +14199,35 @@ async function sincronizarPedidosStandbyExistentes(runner = null) {
             const refDate = row.created_at ? new Date(row.created_at) : new Date();
             const proxHist = calcularProximaEntregaNodo(row.config_ventanas_corte, refDate);
             const corteHist = resolverCorteCicloParaPedido(row, proxHist, 24);
-            const corteFinalAt = row.reserva_stock_expira_at
-                ? new Date(row.reserva_stock_expira_at)
-                : corteHist.fecha_corte_ciclo_at;
+            const modulosRow = resolverModulosActivosNodo(row);
+            const esContinuo = Boolean(modulosRow.venta_continua_24_7);
+            const corteFinalAt = (!esContinuo && corteHist.fecha_corte_ciclo_at)
+                ? new Date(corteHist.fecha_corte_ciclo_at)
+                : (row.reserva_stock_expira_at
+                    ? new Date(row.reserva_stock_expira_at)
+                    : corteHist.fecha_corte_ciclo_at);
             const labelFinal = corteHist.fecha_corte_ciclo_label || row.fecha_corte_ciclo_label || null;
+            const sigueVigente = Boolean(corteFinalAt && corteFinalAt.getTime() > Date.now());
             await q.query(
                 `UPDATE public.nodos_pedidos_vecinos
                  SET fecha_corte_ciclo_at = COALESCE(fecha_corte_ciclo_at, $2::timestamptz),
                      fecha_corte_ciclo_label = COALESCE(NULLIF(fecha_corte_ciclo_label, ''), $3::varchar),
                      reserva_stock_expira_at = CASE
+                         WHEN $4::boolean AND UPPER(COALESCE(reserva_stock_estado, '')) IN ('', 'ACTIVA', 'EXPIRADA') THEN $2::timestamptz
                          WHEN reserva_stock_estado = 'ACTIVA' AND reserva_stock_expira_at IS NULL THEN $2::timestamptz
                          ELSE reserva_stock_expira_at
                      END,
+                     reserva_stock_estado = CASE
+                         WHEN $4::boolean AND UPPER(COALESCE(reserva_stock_estado, '')) IN ('', 'EXPIRADA') THEN 'ACTIVA'
+                         ELSE reserva_stock_estado
+                     END,
+                     ciclo_vencido_sin_pago = CASE
+                         WHEN $4::boolean THEN false
+                         ELSE ciclo_vencido_sin_pago
+                     END,
                      updated_at = NOW()
                  WHERE id = $1::int`,
-                [row.id, corteFinalAt, labelFinal]
+                [row.id, corteFinalAt, labelFinal, sigueVigente]
             );
             backfilledCorte++;
         }
