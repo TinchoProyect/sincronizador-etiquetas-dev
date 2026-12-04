@@ -4,7 +4,7 @@
     <script src="/lamda-cloud-runtime.js"></script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Capital en Mercadería — Finanzas LAMDA</title>
+    <title>Monitor Patrimonial — Finanzas LAMDA</title>
     <link rel="icon" type="image/png" href="/favicon.ico?v=2" />
     <style>
         :root {
@@ -454,13 +454,147 @@
             background: var(--surface-soft);
         }
 
+        .kpi-grid-top {
+            display: grid;
+            grid-template-columns: 1.45fr 1fr;
+            gap: 14px;
+            margin-bottom: 16px;
+        }
+
+        .kpi-card.pasivos-muted {
+            background: #f8fafc;
+            border-style: dashed;
+            border-color: var(--border-strong);
+        }
+
+        .pill-proxima-etapa {
+            display: inline-block;
+            margin-top: 6px;
+            padding: 3px 9px;
+            border-radius: 999px;
+            font-size: 0.76rem;
+            font-weight: 600;
+            background: #e2e8f0;
+            color: #475569;
+        }
+
+        .acordeon-list {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .acordeon-card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            overflow: hidden;
+        }
+
+        .acordeon-head {
+            width: 100%;
+            background: var(--surface);
+            border: none;
+            padding: 15px 18px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 14px;
+            cursor: pointer;
+            text-align: left;
+            transition: background 0.15s ease;
+        }
+
+        .acordeon-head:hover {
+            background: #f8fafc;
+        }
+
+        .acordeon-head-left {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            min-width: 0;
+        }
+
+        .acordeon-title {
+            font-size: 1rem;
+            font-weight: 800;
+            color: var(--text);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .acordeon-sub {
+            font-size: 0.8rem;
+            color: var(--muted);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .acordeon-head-right {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            flex-shrink: 0;
+        }
+
+        .acordeon-total {
+            font-size: 1.25rem;
+            font-weight: 800;
+            color: var(--text);
+            white-space: nowrap;
+        }
+
+        .acordeon-chevron {
+            font-size: 0.9rem;
+            color: var(--muted);
+            transition: transform 0.15s ease;
+        }
+
+        .acordeon-card.open .acordeon-chevron {
+            transform: rotate(180deg);
+        }
+
+        .acordeon-card.open .acordeon-head {
+            border-bottom: 1px solid var(--border);
+            background: #f8fafc;
+        }
+
+        .acordeon-body {
+            display: none;
+            padding: 16px 18px 18px 18px;
+        }
+
+        .acordeon-card.open .acordeon-body {
+            display: block;
+        }
+
+        .disp-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+        }
+
+        .subcard-box {
+            background: #f8fafc;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 14px 16px;
+        }
+
         @media (max-width: 1200px) {
             .bolsillos-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
             .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         }
 
         @media (max-width: 720px) {
-            .bolsillos-grid, .kpi-grid, .apartado-row { grid-template-columns: 1fr; }
+            .bolsillos-grid, .kpi-grid, .kpi-grid-top, .apartado-row, .disp-grid { grid-template-columns: 1fr; }
+            .acordeon-head { flex-direction: column; align-items: flex-start; }
+            .acordeon-head-right { width: 100%; justify-content: space-between; }
             .topbar { padding: 14px 16px; }
             .main-wrap { padding: 0 12px; }
         }
@@ -469,8 +603,8 @@
 <body>
     <header class="topbar">
         <div class="topbar-left">
-            <h1 class="topbar-title">📊 Capital en Mercadería</h1>
-            <div class="topbar-sub" id="lbl-ultima-actualizacion">Monitor contable vivo a costo del sistema (Neto s/IVA + IVA discriminado + Total c/IVA)</div>
+            <h1 class="topbar-title">📊 Monitor Patrimonial</h1>
+            <div class="topbar-sub" id="lbl-ultima-actualizacion">Activos, Pasivos y Evolución Patrimonial</div>
         </div>
         <div class="topbar-actions">
             <a id="btn-volver-gestiones" href="http://localhost:3000/" class="btn">← Volver a Gestiones</a>
@@ -489,100 +623,215 @@
         <section id="tab-vivo">
             <div id="banner-estado-vivo" class="alerta-banner" style="display: none;"></div>
 
-            <!-- KPIs Principales -->
-            <div class="kpi-grid">
+            <!-- Cabecera Superior Ejecutiva -->
+            <div class="kpi-grid-top">
                 <div class="kpi-card highlight">
-                    <div class="kpi-label">Capital Sano Neto (s/IVA)</div>
-                    <div class="kpi-value" id="kpi-neto">—</div>
-                    <div class="kpi-meta" id="kpi-neto-meta">5 bolsillos activos · 0% doble conteo</div>
+                    <div class="kpi-label">Total Activos Relevados (Patrimonial · Mercadería Neta s/IVA)</div>
+                    <div class="kpi-value" id="kpi-total-activos-pat">—</div>
+                    <div class="kpi-meta" id="kpi-total-activos-fin">Vista Financiera (c/Mercadería c/IVA): —</div>
+                    <div class="kpi-meta" id="kpi-activos-nota" style="font-size:0.75rem;">Banco y Clientes son valores nominales; Mercadería discrimina — de IVA crédito.</div>
                 </div>
-                <div class="kpi-card">
-                    <div class="kpi-label">IVA Contenido Discriminado</div>
-                    <div class="kpi-value" id="kpi-iva-total">—</div>
-                    <div class="kpi-meta" id="kpi-iva-meta">10,5%: — · 21%: —</div>
-                </div>
-                <div class="kpi-card">
-                    <div class="kpi-label">Capital Total (c/IVA)</div>
-                    <div class="kpi-value" id="kpi-con-iva">—</div>
-                    <div class="kpi-meta" id="kpi-items-meta">— ítems con stock positivo</div>
-                </div>
-                <div class="kpi-card">
-                    <div class="kpi-label">Volumen Físico Total</div>
-                    <div class="kpi-value" id="kpi-kilos">—</div>
-                    <div class="kpi-meta" id="kpi-insumos-meta">Envases / insumos: — u.</div>
+                <div class="kpi-card pasivos-muted">
+                    <div class="kpi-label">Total Pasivos Relevados</div>
+                    <div class="kpi-value" id="kpi-total-pasivos" style="color:var(--muted);">—</div>
+                    <span class="pill-proxima-etapa" id="pill-pasivos-leyenda">Próxima etapa: Proveedores, Cheques emitidos e Impuestos</span>
                 </div>
             </div>
 
-            <!-- 5 Bolsillos -->
-            <div class="bolsillos-grid" id="bolsillos-grid"></div>
-
-            <!-- Apartado Separado: Cuarentena + Salud Contable -->
-            <div class="apartado-row">
-                <div class="apartado-card mant" id="card-mantenimiento" title="Clic para ver ítems vivos en Cuarentena / Mantenimiento">
-                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
-                        <strong style="font-size:0.9rem;">🚧 Cuarentena / Mantenimiento (Apartado fuera de Total Sano)</strong>
-                        <span class="bolsillo-pill" id="mant-items-pill">0 ítems</span>
-                    </div>
-                    <div style="font-size:0.76rem; color:var(--muted); margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-                        <span>Solo ítems vivos pendientes o en tratamiento (excluye descartes).</span>
-                        <a id="link-gestor-mantenimiento" href="#" target="_blank" class="btn-link-inline" style="text-decoration:none;">Abrir Gestor de Mantenimiento ↗</a>
-                    </div>
-                    <div style="display:flex; gap:18px; align-items:baseline; flex-wrap:wrap;">
-                        <span style="font-size:1.15rem; font-weight:800;" id="mant-neto">$0,00</span>
-                        <span style="font-size:0.8rem; color:var(--muted);" id="mant-fiscal">c/IVA: $0,00 · 0,00 kg</span>
+            <!-- 3 Acordeones Ejecutivos (colapsados por defecto) -->
+            <div class="acordeon-list">
+                <!-- ACORDEÓN 1: DISPONIBILIDADES -->
+                <div class="acordeon-card" id="acc-disponibilidades">
+                    <button type="button" class="acordeon-head" data-acc="disponibilidades" aria-expanded="false">
+                        <div class="acordeon-head-left">
+                            <div class="acordeon-title">🏦 Disponibilidades (Bancos y Cheques en Cartera)</div>
+                            <div class="acordeon-sub" id="acc-disp-sub">
+                                <span class="bolsillo-pill" id="pill-ultima-ingesta-banco">Últ. ingesta Galicia: —</span>
+                                <span id="lbl-cheques-resumen">Cheques en cartera: —</span>
+                            </div>
+                        </div>
+                        <div class="acordeon-head-right">
+                            <span class="acordeon-total" id="acc-disp-total">—</span>
+                            <span class="acordeon-chevron">▼</span>
+                        </div>
+                    </button>
+                    <div class="acordeon-body" id="acc-body-disponibilidades">
+                        <div class="disp-grid">
+                            <div class="subcard-box">
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+                                    <strong style="font-size:0.92rem;">🏦 Cuentas Bancarias Activas</strong>
+                                    <a id="link-gestion-bancaria" href="#" target="_blank" rel="noopener" class="btn btn-sm">Abrir Gestión Bancaria ↗</a>
+                                </div>
+                                <div id="lista-cuentas-banco" style="font-size:0.84rem; color:var(--text);">Cargando cuentas bancarias...</div>
+                            </div>
+                            <div class="subcard-box">
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+                                    <strong style="font-size:0.92rem;">💳 Cheques / Echeqs de Terceros en Cartera</strong>
+                                    <a id="link-gestion-cheques" href="#" target="_blank" rel="noopener" class="btn btn-sm">Ver Cheques ↗</a>
+                                </div>
+                                <div id="lista-cheques-cartera" style="font-size:0.84rem; color:var(--text);">Consultando cartera...</div>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
-                <div class="apartado-card" id="card-salud">
-                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
-                        <strong style="font-size:0.9rem;">🩺 Semáforo de Salud Contable</strong>
-                        <span id="badge-salud" class="badge-salud OK">OK · 0 alertas</span>
+                <!-- ACORDEÓN 2: CUENTAS POR COBRAR -->
+                <div class="acordeon-card" id="acc-clientes">
+                    <button type="button" class="acordeon-head" data-acc="clientes" aria-expanded="false">
+                        <div class="acordeon-head-left">
+                            <div class="acordeon-title">🤝 Cuentas por Cobrar (Saldos Clientes Búnker)</div>
+                            <div class="acordeon-sub" id="acc-cli-sub">
+                                <span class="bolsillo-pill" id="pill-clientes-abiertos">0 clientes con saldo</span>
+                                <span id="lbl-clientes-a-favor-resumen"></span>
+                            </div>
+                        </div>
+                        <div class="acordeon-head-right">
+                            <span class="acordeon-total" id="acc-cli-total">—</span>
+                            <span class="acordeon-chevron">▼</span>
+                        </div>
+                    </button>
+                    <div class="acordeon-body" id="acc-body-clientes">
+                        <div class="panel-toolbar">
+                            <div class="filters-group">
+                                <input id="input-buscar-clientes-cxc" type="search" class="input input-search" placeholder="Buscar cliente por código Búnker o nombre...">
+                                <span id="nota-clientes-a-favor" style="font-size:0.8rem; color:var(--muted);"></span>
+                                <button type="button" id="btn-toggle-a-favor" class="btn-link-inline" style="display:none;">Ver saldos a favor</button>
+                            </div>
+                            <a id="link-clientes-bunker" href="#" target="_blank" rel="noopener" class="btn btn-sm">Abrir Clientes Búnker ↗</a>
+                        </div>
+                        <div id="box-clientes-a-favor" style="display:none; margin-bottom:12px; padding:10px 12px; background:#f8fafc; border:1px solid var(--border); border-radius:8px; font-size:0.8rem;"></div>
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>#</th>
+                                        <th>Código</th>
+                                        <th>Cliente</th>
+                                        <th class="num">Saldo Pendiente</th>
+                                        <th class="num">% Cartera</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="tbody-clientes-cxc">
+                                    <tr><td colspan="5" style="text-align:center; padding:18px; color:var(--muted);">Cargando cuentas por cobrar...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
                     </div>
-                    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-                        <span style="font-size:0.82rem; color:var(--muted);" id="salud-resumen-txt">Sin avisos pendientes en depósito ni costos.</span>
-                        <button type="button" id="btn-toggle-salud" class="btn-link-inline">Ver detalle</button>
-                    </div>
-                    <div id="salud-detalle-box" style="display:none; margin-top:10px; border-top:1px solid var(--border); padding-top:10px; font-size:0.8rem;"></div>
                 </div>
-            </div>
 
-            <!-- Tabla Filtrable de Ítems -->
-            <div class="panel">
-                <div class="panel-toolbar">
-                    <div class="filters-group">
-                        <select id="select-bolsillo" class="select">
-                            <option value="TODOS_SANOS">Todos los bolsillos sanos (5)</option>
-                            <option value="LDN1_COMPRA_DIRECTA">1. Compra Directa (LDN 1)</option>
-                            <option value="LDN2_PRODUCCION_PROPIA">2. Elaborados y Fraccionados (LDN 2+)</option>
-                            <option value="INGREDIENTES_PLANTA">3. Ingredientes e Insumos en Planta</option>
-                            <option value="WIP_EXTERNO_SATELITE">4. WIP Externo y Stock Satélite</option>
-                            <option value="EN_TRANSITO">5. Separado / En Camioneta / En Tránsito</option>
-                            <option value="MANTENIMIENTO">🚧 Cuarentena / Mantenimiento (Apartado)</option>
-                        </select>
-                        <input id="input-buscar-items" type="search" class="input input-search" placeholder="Buscar por SKU, descripción o línea (términos separados = AND)...">
+                <!-- ACORDEÓN 3: CAPITAL EN MERCADERÍA -->
+                <div class="acordeon-card" id="acc-mercaderia">
+                    <button type="button" class="acordeon-head" data-acc="mercaderia" aria-expanded="false">
+                        <div class="acordeon-head-left">
+                            <div class="acordeon-title">📦 Capital en Mercadería (Almacén, Planta y WIP)</div>
+                            <div class="acordeon-sub">
+                                <span id="acc-merc-resumen">Cargando inventario...</span>
+                                <span id="badge-salud-compacto" class="badge-salud OK" style="padding:2px 8px; font-size:0.72rem;">Todo en orden</span>
+                            </div>
+                        </div>
+                        <div class="acordeon-head-right">
+                            <span class="acordeon-total" id="acc-merc-total">—</span>
+                            <span class="acordeon-chevron">▼</span>
+                        </div>
+                    </button>
+                    <div class="acordeon-body" id="acc-body-mercaderia">
+                        <!-- KPIs Internos de Mercadería -->
+                        <div class="kpi-grid">
+                            <div class="kpi-card highlight">
+                                <div class="kpi-label">Capital Sano Neto (s/IVA)</div>
+                                <div class="kpi-value" id="kpi-neto">—</div>
+                                <div class="kpi-meta" id="kpi-neto-meta">5 bolsillos activos · 0% doble conteo</div>
+                            </div>
+                            <div class="kpi-card">
+                                <div class="kpi-label">IVA Contenido Discriminado</div>
+                                <div class="kpi-value" id="kpi-iva-total">—</div>
+                                <div class="kpi-meta" id="kpi-iva-meta">10,5%: — · 21%: —</div>
+                            </div>
+                            <div class="kpi-card">
+                                <div class="kpi-label">Capital Total (c/IVA)</div>
+                                <div class="kpi-value" id="kpi-con-iva">—</div>
+                                <div class="kpi-meta" id="kpi-items-meta">— ítems con stock positivo</div>
+                            </div>
+                            <div class="kpi-card">
+                                <div class="kpi-label">Volumen Físico Total</div>
+                                <div class="kpi-value" id="kpi-kilos">—</div>
+                                <div class="kpi-meta" id="kpi-insumos-meta">Envases / insumos: — u.</div>
+                            </div>
+                        </div>
+
+                        <!-- 5 Bolsillos -->
+                        <div class="bolsillos-grid" id="bolsillos-grid"></div>
+
+                        <!-- Apartado Separado: Cuarentena + Salud Contable -->
+                        <div class="apartado-row">
+                            <div class="apartado-card mant" id="card-mantenimiento" title="Clic para ver ítems vivos en Cuarentena / Mantenimiento">
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
+                                    <strong style="font-size:0.9rem;">🚧 Cuarentena / Mantenimiento (Apartado fuera de Total Sano)</strong>
+                                    <span class="bolsillo-pill" id="mant-items-pill">0 ítems</span>
+                                </div>
+                                <div style="font-size:0.76rem; color:var(--muted); margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                                    <span>Solo ítems vivos pendientes o en tratamiento (excluye descartes).</span>
+                                    <a id="link-gestor-mantenimiento" href="#" target="_blank" class="btn-link-inline" style="text-decoration:none;">Abrir Gestor de Mantenimiento ↗</a>
+                                </div>
+                                <div style="display:flex; gap:18px; align-items:baseline; flex-wrap:wrap;">
+                                    <span style="font-size:1.15rem; font-weight:800;" id="mant-neto">$0,00</span>
+                                    <span style="font-size:0.8rem; color:var(--muted);" id="mant-fiscal">c/IVA: $0,00 · 0,00 kg</span>
+                                </div>
+                            </div>
+
+                            <div class="apartado-card" id="card-salud">
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+                                    <strong style="font-size:0.9rem;">🩺 Semáforo de Salud Contable</strong>
+                                    <span id="badge-salud" class="badge-salud OK">Todo en orden</span>
+                                </div>
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+                                    <span style="font-size:0.82rem; color:var(--muted);" id="salud-resumen-txt">Sin avisos pendientes en depósito ni costos.</span>
+                                    <button type="button" id="btn-toggle-salud" class="btn-link-inline">Ver detalle</button>
+                                </div>
+                                <div id="salud-detalle-box" style="display:none; margin-top:10px; border-top:1px solid var(--border); padding-top:10px; font-size:0.8rem;"></div>
+                            </div>
+                        </div>
+
+                        <!-- Tabla Filtrable de Ítems -->
+                        <div class="panel" style="margin-bottom:0;">
+                            <div class="panel-toolbar">
+                                <div class="filters-group">
+                                    <select id="select-bolsillo" class="select">
+                                        <option value="TODOS_SANOS">Todos los bolsillos sanos (5)</option>
+                                        <option value="LDN1_COMPRA_DIRECTA">1. Compra Directa (LDN 1)</option>
+                                        <option value="LDN2_PRODUCCION_PROPIA">2. Elaborados y Fraccionados (LDN 2+)</option>
+                                        <option value="INGREDIENTES_PLANTA">3. Ingredientes e Insumos en Planta</option>
+                                        <option value="WIP_EXTERNO_SATELITE">4. WIP Externo y Stock Satélite</option>
+                                        <option value="EN_TRANSITO">5. Separado / En Camioneta / En Tránsito</option>
+                                        <option value="MANTENIMIENTO">🚧 Cuarentena / Mantenimiento (Apartado)</option>
+                                    </select>
+                                    <input id="input-buscar-items" type="search" class="input input-search" placeholder="Buscar por SKU, descripción o línea (términos separados = AND)...">
+                                </div>
+                                <div style="font-size:0.8rem; color:var(--muted);" id="lbl-conteo-tabla">0 registros</div>
+                            </div>
+
+                            <div class="table-wrap">
+                                <table>
+                                    <thead>
+                                        <tr>
+                                            <th>SKU / ID</th>
+                                            <th>Descripción</th>
+                                            <th>Bolsillo / Subtipo</th>
+                                            <th class="num">Stock</th>
+                                            <th class="num">Costo Unit. Neto</th>
+                                            <th class="num">Neto s/IVA</th>
+                                            <th class="num">IVA</th>
+                                            <th class="num">Total c/IVA</th>
+                                            <th class="num">% Total</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="tbody-items-vivo">
+                                        <tr><td colspan="9" style="text-align:center; padding:24px; color:var(--muted);">Cargando monitor vivo...</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
                     </div>
-                    <div style="font-size:0.8rem; color:var(--muted);" id="lbl-conteo-tabla">0 registros</div>
-                </div>
-
-                <div class="table-wrap">
-                    <table>
-                        <thead>
-                            <tr>
-                                <th>SKU / ID</th>
-                                <th>Descripción</th>
-                                <th>Bolsillo / Subtipo</th>
-                                <th class="num">Stock</th>
-                                <th class="num">Costo Unit. Neto</th>
-                                <th class="num">Neto s/IVA</th>
-                                <th class="num">IVA</th>
-                                <th class="num">Total c/IVA</th>
-                                <th class="num">% Total</th>
-                            </tr>
-                        </thead>
-                        <tbody id="tbody-items-vivo">
-                            <tr><td colspan="9" style="text-align:center; padding:24px; color:var(--muted);">Cargando monitor vivo...</td></tr>
-                        </tbody>
-                    </table>
                 </div>
             </div>
         </section>
@@ -593,7 +842,7 @@
                 <div class="panel-toolbar">
                     <div>
                         <strong style="font-size:1rem;">Histórico de Fotos Patrimoniales</strong>
-                        <div style="font-size:0.8rem; color:var(--muted);">Cada foto congela el inventario completo y calcula la variación contra la foto inmediata anterior (Δ $ Neto vs Δ Kilos).</div>
+                        <div style="font-size:0.8rem; color:var(--muted);">Cada foto congela Disponibilidades, Clientes Búnker y Mercadería en ese instante, comparando contra la foto anterior.</div>
                     </div>
                     <button type="button" id="btn-refrescar-fotos" class="btn btn-sm">🔄 Refrescar listado</button>
                 </div>
@@ -606,18 +855,19 @@
                                 <th>Fecha Captura</th>
                                 <th>Período / Etiqueta</th>
                                 <th>Tipo</th>
-                                <th class="num">Neto s/IVA</th>
-                                <th class="num">IVA Total</th>
-                                <th class="num">Total c/IVA</th>
+                                <th class="num">Disponibilidades</th>
+                                <th class="num">Clientes</th>
+                                <th class="num">Mercadería Neta</th>
+                                <th class="num">Total Activos</th>
                                 <th class="num">Kilos Físicos</th>
                                 <th class="num">TC USD / Ref.</th>
-                                <th class="num">Δ Neto vs Anterior</th>
+                                <th class="num">Δ Activos</th>
                                 <th class="num">Δ Kilos</th>
                                 <th>Acciones</th>
                             </tr>
                         </thead>
                         <tbody id="tbody-fotos">
-                            <tr><td colspan="12" style="text-align:center; padding:24px; color:var(--muted);">Sin fotos registradas todavía.</td></tr>
+                            <tr><td colspan="13" style="text-align:center; padding:24px; color:var(--muted);">Sin fotos registradas todavía.</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -640,8 +890,18 @@
 
                 <div class="panel-toolbar">
                     <div class="filters-group">
+                        <select id="select-bloque-foto" class="select">
+                            <option value="TODOS">Todos los bloques (Activos completos)</option>
+                            <option value="DISPONIBILIDADES">🏦 Disponibilidades (Bancos y Cheques)</option>
+                            <option value="CUENTAS_POR_COBRAR">🤝 Cuentas por Cobrar (Clientes)</option>
+                            <option value="MERCADERIA">📦 Capital en Mercadería</option>
+                        </select>
                         <select id="select-bolsillo-foto" class="select">
-                            <option value="TODOS">Todos los bolsillos de la foto</option>
+                            <option value="TODOS">Todos los rubros / bolsillos</option>
+                            <option value="BANCOS">Cuentas Bancarias</option>
+                            <option value="CHEQUES_CARTERA">Cheques en Cartera</option>
+                            <option value="CLIENTES_DEUDORES">Clientes Deudores</option>
+                            <option value="CLIENTES_SALDO_FAVOR">Saldos a Favor Clientes</option>
                             <option value="LDN1_COMPRA_DIRECTA">1. Compra Directa (LDN 1)</option>
                             <option value="LDN2_PRODUCCION_PROPIA">2. Elaborados y Fraccionados (LDN 2+)</option>
                             <option value="INGREDIENTES_PLANTA">3. Ingredientes e Insumos</option>
@@ -658,14 +918,14 @@
                     <table>
                         <thead>
                             <tr>
-                                <th>Bolsillo</th>
+                                <th>Bloque / Rubro</th>
                                 <th>SKU / ID</th>
                                 <th>Descripción</th>
                                 <th>Subtipo</th>
                                 <th class="num">Cantidad</th>
                                 <th class="num">Kg Equiv.</th>
-                                <th class="num">Costo Unit. Neto</th>
-                                <th class="num">Neto s/IVA</th>
+                                <th class="num">Costo / Valor Unit.</th>
+                                <th class="num">Neto / Nominal</th>
                                 <th class="num">IVA</th>
                                 <th class="num">Total c/IVA</th>
                             </tr>
@@ -717,6 +977,6 @@
         </div>
     </div>
 
-    <script src="capital-mercaderia.js?v=20261204_v2"></script>
+    <script src="capital-mercaderia.js?v=20261204_v3"></script>
 </body>
 </html>

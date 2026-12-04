@@ -81,7 +81,7 @@ async function main() {
 
     assert(mantHtml.includes('FACTURACION_EXTERNA') && mantHtml.includes('Enviar a Artículos Búnker'), 'Faltan mejoras UI en gestion-mantenimiento.html');
     assert(capHtml.includes('Separado / En Camioneta / En Tránsito'), 'Falta etiqueta Bolsillo 5 en capital-mercaderia.html');
-    assert(capHtml.includes('capital-mercaderia.js?v=20261204_v2'), 'Falta cache-buster v=20261204_v2 en capital-mercaderia.html');
+    assert(capHtml.includes('capital-mercaderia.js?v=20261204_v3'), 'Falta cache-buster v=20261204_v3 en capital-mercaderia.html');
     assert(capHtml.includes('link-gestor-mantenimiento'), 'Falta enlace directo a Gestor de Mantenimiento');
     assert(capJs.includes('avisos_numerados') && capJs.includes('resolveAppUrl'), 'Falta lista numerada cotidiana de Salud Contable en capital-mercaderia.js');
     assert(!capJs.includes('Desfasaje >25%') && !capJs.includes('costo_base vs receta'), 'No debe haber jerga técnica en capital-mercaderia.js');

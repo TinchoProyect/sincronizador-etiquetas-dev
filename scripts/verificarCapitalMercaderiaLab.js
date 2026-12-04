@@ -79,9 +79,11 @@ async function main() {
     const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'src/app-etiquetas/index.html'), 'utf8');
 
     assert(htmlPage.includes('<script src="/lamda-cloud-runtime.js"></script>'), 'Falta lamda-cloud-runtime.js en capital-mercaderia.html');
+    assert(htmlPage.includes('Monitor Patrimonial'), 'Falta título Monitor Patrimonial en capital-mercaderia.html');
+    assert(htmlPage.includes('capital-mercaderia.js?v=20261204_v3'), 'Falta cache-buster v=20261204_v3 en capital-mercaderia.html');
     assert(!/wa\.me\/|api\.whatsapp\.com|mailto:/i.test(htmlPage + '\n' + jsPage), 'Prohibido usar wa.me/mailto: en vistas administrativas');
-    assert(indexHtml.includes('http://localhost:3004/pages/capital-mercaderia.html'), 'Falta acceso en menú principal index.html');
-    console.log('✅ 2. Chequeos estáticos (runtime Cloud, 0 wa.me/mailto:, enlace en menú principal) OK.');
+    assert(indexHtml.includes('http://localhost:3004/pages/capital-mercaderia.html') && indexHtml.includes('Monitor Patrimonial'), 'Falta acceso Monitor Patrimonial en menú principal index.html');
+    console.log('✅ 2. Chequeos estáticos (runtime Cloud, 0 wa.me/mailto:, enlace Monitor Patrimonial) OK.');
 
     const pool = getSharedPool({ database: 'etiquetas_pruebas' });
     const createdIds = [];
@@ -96,13 +98,25 @@ async function main() {
         `);
         const r0Antes = r0AntesRes.rows[0];
 
-        // 3. Validación directa del servicio vivo
+        // 3. Validación directa del servicio vivo (Disponibilidades + Clientes + Mercadería)
         const vivo = await capitalService.calcularMonitorVivoCapital(pool);
-        assert(vivo && vivo.totales, 'Respuesta inválida de calcularMonitorVivoCapital');
+        assert(vivo && vivo.totales && vivo.resumen_patrimonial && vivo.disponibilidades && vivo.cuentas_por_cobrar, 'Respuesta inválida de calcularMonitorVivoCapital');
         assert(
             Math.abs((vivo.totales.neto_sin_iva + vivo.totales.iva_105 + vivo.totales.iva_21 + vivo.totales.iva_otros) - vivo.totales.total_con_iva) <= 0.02,
             'Descuadre fiscal en totales sanos'
         );
+        const rp = vivo.resumen_patrimonial;
+        assert.strictEqual(
+            round2(rp.total_disponibilidades + rp.total_cuentas_por_cobrar + rp.total_mercaderia_neto),
+            round2(rp.total_activos_patrimonial),
+            'Descuadre en total_activos_patrimonial'
+        );
+        assert.strictEqual(
+            round2(rp.total_disponibilidades + rp.total_cuentas_por_cobrar + rp.total_mercaderia_con_iva),
+            round2(rp.total_activos_financiero),
+            'Descuadre en total_activos_financiero'
+        );
+        assert.strictEqual(vivo.pasivos.habilitado, false);
 
         let sumBolsillosNeto = 0;
         const allSanoItems = [];
@@ -126,7 +140,9 @@ async function main() {
         const ing102 = (vivo.items_por_bolsillo.INGREDIENTES_PLANTA || []).find((x) => x.codigo_o_id === '#102');
         assert(ing102 && Math.abs(ing102.cantidad - 4.28) < 0.01, `Ingrediente #102 en Lab debería estar en 4.28 kg (obtenido: ${ing102?.cantidad})`);
 
-        console.log(`✅ 3. Motor vivo verificado: Neto=${vivo.totales.neto_sin_iva} | IVA=${vivo.totales.iva_total} | c/IVA=${vivo.totales.total_con_iva} | Mant=${vivo.mantenimiento.neto_sin_iva}`);
+        console.log(
+            `✅ 3. Monitor Patrimonial vivo: ActivosPat=${rp.total_activos_patrimonial} (Disp=${rp.total_disponibilidades} + Clientes=${rp.total_cuentas_por_cobrar} + MercNeto=${vivo.totales.neto_sin_iva}) | ActivosFin=${rp.total_activos_financiero}`
+        );
 
         // 4. Pruebas HTTP end-to-end sobre Express efímero
         const app = express();
@@ -179,15 +195,29 @@ async function main() {
             assert.strictEqual(f2Listed.delta_neto, 0, 'Sin movimientos entre fotos el delta_neto debe ser 0');
             assert(f2Listed.total_usd_neto > 0, 'Debe calcular total_usd_neto cuando hay TC USD');
 
-            // Detalle congelado vs cabecera
+            // Detalle congelado vs cabecera (Disponibilidades + Clientes + Mercadería)
             const detRes = await httpRequest(baseUrl, `/facturacion/capital-mercaderia/fotos/${f2.cabecera.id}`);
             assert.strictEqual(detRes.status, 200);
             const detJson = JSON.parse(detRes.body);
+            const sumDetDisp = round2(
+                detJson.detalles.filter((d) => d.bloque === 'DISPONIBILIDADES').reduce((acc, d) => acc + Number(d.subtotal_neto), 0)
+            );
+            const sumDetCli = round2(
+                detJson.detalles.filter((d) => d.bloque === 'CUENTAS_POR_COBRAR' && d.bolsillo === 'CLIENTES_DEUDORES').reduce((acc, d) => acc + Number(d.subtotal_neto), 0)
+            );
             const sumDetSanoNeto = round2(
-                detJson.detalles.filter((d) => d.bolsillo !== 'MANTENIMIENTO').reduce((acc, d) => acc + Number(d.subtotal_neto), 0)
+                detJson.detalles.filter((d) => (d.bloque || 'MERCADERIA') === 'MERCADERIA' && d.bolsillo !== 'MANTENIMIENTO').reduce((acc, d) => acc + Number(d.subtotal_neto), 0)
             );
             const sumDetMantNeto = round2(
-                detJson.detalles.filter((d) => d.bolsillo === 'MANTENIMIENTO').reduce((acc, d) => acc + Number(d.subtotal_neto), 0)
+                detJson.detalles.filter((d) => (d.bloque || 'MERCADERIA') === 'MERCADERIA' && d.bolsillo === 'MANTENIMIENTO').reduce((acc, d) => acc + Number(d.subtotal_neto), 0)
+            );
+            assert(
+                Math.abs(sumDetDisp - Number(detJson.cabecera.total_disponibilidades)) <= 0.02,
+                `Diferencia disponibilidades detalle (${sumDetDisp}) vs cabecera (${detJson.cabecera.total_disponibilidades})`
+            );
+            assert(
+                Math.abs(sumDetCli - Number(detJson.cabecera.total_cuentas_por_cobrar)) <= 0.02,
+                `Diferencia clientes detalle (${sumDetCli}) vs cabecera (${detJson.cabecera.total_cuentas_por_cobrar})`
             );
             assert(
                 Math.abs(sumDetSanoNeto - Number(detJson.cabecera.total_neto_sin_iva)) <= 0.02,
@@ -202,7 +232,7 @@ async function main() {
             const csvRes = await httpRequest(baseUrl, `/facturacion/capital-mercaderia/fotos/${f2.cabecera.id}/csv`);
             assert.strictEqual(csvRes.status, 200);
             assert((csvRes.headers['content-type'] || '').includes('text/csv'), 'Content-Type CSV inválido');
-            assert(csvRes.body.startsWith('\uFEFFbolsillo,codigo_o_id'), 'Falta BOM UTF-8 o encabezados CSV');
+            assert(csvRes.body.startsWith('\uFEFFbloque,bolsillo,codigo_o_id'), 'Falta BOM UTF-8 o encabezados CSV con bloque');
             const csvLines = csvRes.body.trim().split(/\r?\n/);
             assert.strictEqual(csvLines.length, detJson.detalles.length + 1, 'Cantidad de filas CSV no coincide con detalles');
 

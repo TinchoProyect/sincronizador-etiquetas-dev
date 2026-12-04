@@ -15,12 +15,20 @@
 
     const state = {
         vivo: null,
+        acordeones: {
+            disponibilidades: false,
+            clientes: false,
+            mercaderia: false
+        },
+        busquedaClientesCxc: '',
+        clientesAFavorDesplegado: false,
         bolsilloFiltro: 'TODOS_SANOS',
         busquedaVivo: '',
         ldn2Desplegado: false,
         saludDesplegado: false,
         fotos: [],
         fotoDetalle: null,
+        bloqueFotoFiltro: 'TODOS',
         bolsilloFotoFiltro: 'TODOS',
         busquedaFotoDetalle: ''
     };
@@ -101,10 +109,164 @@
         return `${yyyy}-${mm}-${String(now.getDate()).padStart(2, '0')}`;
     }
 
+    function fmtFechaCorta(iso) {
+        if (!iso) return '—';
+        const d = new Date(iso);
+        if (isNaN(d.getTime())) return String(iso);
+        return d.toLocaleDateString('es-AR', {
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit'
+        });
+    }
+
+    function renderResumenPatrimonial(vivo) {
+        const rp = vivo.resumen_patrimonial || {};
+        const totalPat = rp.total_activos_patrimonial !== undefined ? rp.total_activos_patrimonial : (vivo.totales?.neto_sin_iva || 0);
+        const totalFin = rp.total_activos_financiero !== undefined ? rp.total_activos_financiero : (vivo.totales?.total_con_iva || 0);
+        const ivaMerc = rp.total_mercaderia_iva !== undefined ? rp.total_mercaderia_iva : (vivo.totales?.iva_total || 0);
+
+        document.getElementById('lbl-ultima-actualizacion').textContent =
+            `Activos, Pasivos y Evolución Patrimonial · Último cálculo vivo: ${fmtFechaHora(vivo.fecha_calculo)}`;
+
+        document.getElementById('kpi-total-activos-pat').textContent = fmtMoney(totalPat);
+        document.getElementById('kpi-total-activos-fin').textContent = `Vista Financiera (c/Mercadería c/IVA): ${fmtMoney(totalFin)}`;
+        document.getElementById('kpi-activos-nota').textContent =
+            `Banco y Clientes son valores nominales; Mercadería discrimina ${fmtMoney(ivaMerc)} de IVA crédito.`;
+
+        const pas = vivo.pasivos || {};
+        document.getElementById('kpi-total-pasivos').textContent = pas.habilitado ? fmtMoney(pas.total || 0) : '—';
+        if (pas.leyenda) {
+            document.getElementById('pill-pasivos-leyenda').textContent = pas.leyenda;
+        }
+    }
+
+    function syncAcordeonDom(key) {
+        const idMap = {
+            disponibilidades: 'acc-disponibilidades',
+            clientes: 'acc-clientes',
+            mercaderia: 'acc-mercaderia'
+        };
+        const card = document.getElementById(idMap[key]);
+        if (!card) return;
+        const isOpen = Boolean(state.acordeones[key]);
+        card.classList.toggle('open', isOpen);
+        const btn = card.querySelector('.acordeon-head');
+        if (btn) btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    }
+
+    function renderDisponibilidades(vivo) {
+        const disp = vivo.disponibilidades || { total: 0, bancos: { total: 0, items: [] }, cheques_cartera: { total: 0, cantidad: 0, items: [] } };
+        const bancos = disp.bancos || { total: 0, items: [] };
+        const cheques = disp.cheques_cartera || { total: 0, cantidad: 0, items: [] };
+
+        document.getElementById('acc-disp-total').textContent = fmtMoney(disp.total);
+        const fechaIngesta = bancos.ultima_ingesta_creado_en || bancos.ultima_ingesta_fecha;
+        document.getElementById('pill-ultima-ingesta-banco').textContent =
+            `Últ. ingesta Galicia: ${fechaIngesta ? fmtFechaCorta(fechaIngesta) : 'Sin extractos'}`;
+        document.getElementById('lbl-cheques-resumen').textContent =
+            `Cheques en cartera (${cheques.cantidad || 0}): ${fmtMoney(cheques.total || 0)}`;
+
+        const listaBancosEl = document.getElementById('lista-cuentas-banco');
+        const bancosItems = bancos.items || [];
+        if (bancosItems.length === 0) {
+            listaBancosEl.innerHTML = '<div style="color:var(--muted);">No hay cuentas bancarias activas registradas.</div>';
+        } else {
+            listaBancosEl.innerHTML = bancosItems.map((b) => `
+                <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; padding:8px 10px; background:#fff; border:1px solid var(--border); border-radius:8px; margin-bottom:6px;">
+                    <div>
+                        <div style="font-weight:700;">${esc(b.banco)}</div>
+                        <div style="font-size:0.76rem; color:var(--muted);">
+                            ${esc(b.tipo_cuenta || 'Cuenta')} · Nro ${esc(b.numero_cuenta || '—')}${b.alias ? ` · Alias: ${esc(b.alias)}` : ''}
+                        </div>
+                        <div style="font-size:0.74rem; color:#475569; margin-top:2px;">
+                            Última ingesta: ${fmtFechaHora(b.ultima_ingesta_creado_en || b.actualizado_en)}
+                        </div>
+                    </div>
+                    <div style="font-weight:800; font-size:1rem; white-space:nowrap;">${fmtMoney(b.saldo)}</div>
+                </div>
+            `).join('');
+        }
+
+        const listaChequesEl = document.getElementById('lista-cheques-cartera');
+        const chItems = cheques.items || [];
+        if (chItems.length === 0) {
+            const notaOrigen = cheques.origen === 'SIN_CONFIGURACION' || cheques.origen === 'NO_DISPONIBLE'
+                ? ' (consulta externa sin conexión en este entorno)'
+                : '';
+            listaChequesEl.innerHTML = `
+                <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 10px; background:#fff; border:1px solid var(--border); border-radius:8px;">
+                    <span style="color:var(--muted);">0 cheques / echeqs disponibles en cartera${esc(notaOrigen)}.</span>
+                    <strong>${fmtMoney(0)}</strong>
+                </div>`;
+        } else {
+            listaChequesEl.innerHTML = chItems.map((ch) => `
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:7px 10px; background:#fff; border:1px solid var(--border); border-radius:8px; margin-bottom:6px;">
+                    <div>
+                        <div style="font-weight:700;">Ch. #${esc(ch.numero_cheque)} · ${esc(ch.librador_razon_social || 'Tercero')}</div>
+                        <div style="font-size:0.75rem; color:var(--muted);">${esc(ch.banco_emisor || '')} · Pago: ${fmtFechaCorta(ch.fecha_pago)}${ch.cliente_nombre ? ` · ${esc(ch.cliente_nombre)}` : ''}</div>
+                    </div>
+                    <div style="font-weight:700; white-space:nowrap;">${fmtMoney(ch.importe)}</div>
+                </div>
+            `).join('');
+        }
+    }
+
+    function renderClientesCxc(vivo) {
+        const cxc = vivo.cuentas_por_cobrar || { total_deudores: 0, cantidad_deudores: 0, total_saldos_a_favor: 0, cantidad_saldos_a_favor: 0, neto_algebraico: 0, clientes_deudores: [], clientes_a_favor: [] };
+        document.getElementById('acc-cli-total').textContent = fmtMoney(cxc.total_deudores);
+        document.getElementById('pill-clientes-abiertos').textContent = `${cxc.cantidad_deudores || 0} clientes con saldo`;
+
+        const lblAFavorHeader = document.getElementById('lbl-clientes-a-favor-resumen');
+        const notaAFavor = document.getElementById('nota-clientes-a-favor');
+        const btnAFavor = document.getElementById('btn-toggle-a-favor');
+        const boxAFavor = document.getElementById('box-clientes-a-favor');
+
+        if ((cxc.cantidad_saldos_a_favor || 0) > 0) {
+            lblAFavorHeader.textContent = `Saldos a favor aparte: ${fmtMoney(cxc.total_saldos_a_favor)} (${cxc.cantidad_saldos_a_favor})`;
+            notaAFavor.textContent = `Saldos a favor (anticipos en ${cxc.cantidad_saldos_a_favor} cliente/s): -${fmtMoney(cxc.total_saldos_a_favor)} · Neto algebraico: ${fmtMoney(cxc.neto_algebraico)}.`;
+            btnAFavor.style.display = 'inline';
+            btnAFavor.textContent = state.clientesAFavorDesplegado ? 'Ocultar saldos a favor' : 'Ver saldos a favor';
+            boxAFavor.style.display = state.clientesAFavorDesplegado ? 'block' : 'none';
+            boxAFavor.innerHTML = `<strong>Clientes con saldo a favor (no restados del activo deudor):</strong> ` +
+                (cxc.clientes_a_favor || []).map((f) => `${esc(f.codigo_bunker_cliente)} ${esc(f.cliente_nombre)} (${fmtMoney(f.saldo)})`).join(' · ');
+        } else {
+            lblAFavorHeader.textContent = '';
+            notaAFavor.textContent = 'Sin saldos a favor pendientes de compensar.';
+            btnAFavor.style.display = 'none';
+            boxAFavor.style.display = 'none';
+        }
+
+        const deudores = (cxc.clientes_deudores || []).filter((d) =>
+            matchesTokens(state.busquedaClientesCxc, d.codigo_bunker_cliente, d.cliente_nombre, d.razon_social)
+        );
+        const tbody = document.getElementById('tbody-clientes-cxc');
+        if (deudores.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:18px; color:var(--muted);">No hay clientes con saldo pendiente para el filtro actual.</td></tr>';
+            return;
+        }
+        tbody.innerHTML = deudores.map((d, idx) => `
+            <tr>
+                <td>${idx + 1}</td>
+                <td><strong>${esc(d.codigo_bunker_cliente)}</strong></td>
+                <td>${esc(d.cliente_nombre)}${d.razon_social && d.razon_social !== d.cliente_nombre ? ` <span style="color:var(--muted); font-size:0.75rem;">(${esc(d.razon_social)})</span>` : ''}</td>
+                <td class="num"><strong>${fmtMoney(d.saldo)}</strong></td>
+                <td class="num">${fmtNum(d.porcentaje_cartera, 2)}%</td>
+            </tr>
+        `).join('');
+    }
+
     function renderKpisVivo(vivo) {
         const t = vivo.totales;
-        document.getElementById('lbl-ultima-actualizacion').textContent =
-            `Último cálculo vivo: ${fmtFechaHora(vivo.fecha_calculo)} · Base costo vigente s/IVA + IVA discriminado`;
+        const s = vivo.salud_contable || {};
+        const totalAvisos = Number(s.total_alertas || 0);
+
+        document.getElementById('acc-merc-total').textContent = fmtMoney(t.neto_sin_iva);
+        document.getElementById('acc-merc-resumen').textContent =
+            `${fmtMoney(t.neto_sin_iva)} Neto s/IVA · ${fmtMoney(t.total_con_iva)} c/IVA · ${fmtNum(t.kilos, 2)} kg`;
+        const badgeCompacto = document.getElementById('badge-salud-compacto');
+        badgeCompacto.className = `badge-salud ${s.nivel || 'OK'}`;
+        badgeCompacto.textContent = totalAvisos === 0 ? 'Todo en orden' : `${totalAvisos} ${totalAvisos === 1 ? 'aviso' : 'avisos'}`;
 
         document.getElementById('kpi-neto').textContent = fmtMoney(t.neto_sin_iva);
         document.getElementById('kpi-neto-meta').textContent = `${t.items_count} ítems en 5 bolsillos sanos (0% doble conteo)`;
@@ -331,6 +493,9 @@
         try {
             const data = await fetchJson(`${API_BASE}/vivo`);
             state.vivo = data;
+            renderResumenPatrimonial(data);
+            renderDisponibilidades(data);
+            renderClientesCxc(data);
             renderKpisVivo(data);
             renderBolsillosVivo(data);
             renderApartadosVivo(data);
@@ -340,7 +505,7 @@
             banner.style.borderColor = '#fecaca';
             banner.style.background = '#fef2f2';
             banner.style.color = '#991b1b';
-            banner.textContent = `Error al cargar Monitor Vivo: ${err.message}`;
+            banner.textContent = `Error al cargar Monitor Patrimonial: ${err.message}`;
         } finally {
             btn.disabled = false;
         }
@@ -349,21 +514,20 @@
     function renderTablaFotos() {
         const tbody = document.getElementById('tbody-fotos');
         if (!state.fotos || state.fotos.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="12" style="text-align:center; padding:24px; color:var(--muted);">No hay fotos patrimoniales guardadas todavía. Usá "📸 Capturar Foto Patrimonial" para generar la primera.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="13" style="text-align:center; padding:24px; color:var(--muted);">No hay fotos patrimoniales guardadas todavía. Usá "📸 Capturar Foto Patrimonial" para generar la primera.</td></tr>';
             return;
         }
 
         tbody.innerHTML = state.fotos.map((f) => {
-            const ivaTotal = Number(f.total_iva_105 || 0) + Number(f.total_iva_21 || 0);
             const usdCol = f.cotizacion_usd_referencia
-                ? `${fmtNum(f.cotizacion_usd_referencia, 2)}<div style="font-size:0.74rem; color:#475569;">USD ${fmtNum(f.total_usd_neto, 2)}</div>`
+                ? `${fmtNum(f.cotizacion_usd_referencia, 2)}<div style="font-size:0.74rem; color:#475569;">USD ${fmtNum(f.total_usd_patrimonial || f.total_usd_neto, 2)}</div>`
                 : '<span style="color:#94a3b8;">—</span>';
 
-            let deltaNetoCol = '<span class="delta-neu">Base inicial</span>';
-            if (f.delta_neto !== null && f.delta_neto !== undefined) {
-                const cls = f.delta_neto > 0 ? 'delta-pos' : (f.delta_neto < 0 ? 'delta-neg' : 'delta-neu');
-                const pctTxt = f.delta_neto_pct !== null ? ` (${f.delta_neto_pct > 0 ? '+' : ''}${fmtNum(f.delta_neto_pct, 2)}%)` : '';
-                deltaNetoCol = `<span class="${cls}">${fmtSignedMoney(f.delta_neto)}${pctTxt}</span>`;
+            let deltaActCol = '<span class="delta-neu">Base inicial</span>';
+            if (f.delta_activos !== null && f.delta_activos !== undefined) {
+                const cls = f.delta_activos > 0 ? 'delta-pos' : (f.delta_activos < 0 ? 'delta-neg' : 'delta-neu');
+                const pctTxt = f.delta_activos_pct !== null ? ` (${f.delta_activos_pct > 0 ? '+' : ''}${fmtNum(f.delta_activos_pct, 2)}%)` : '';
+                deltaActCol = `<span class="${cls}">${fmtSignedMoney(f.delta_activos)}${pctTxt}</span>`;
             }
 
             let deltaKgCol = '<span class="delta-neu">—</span>';
@@ -378,12 +542,13 @@
                     <td>${fmtFechaHora(f.fecha_captura)}</td>
                     <td><strong>${esc(f.periodo_etiqueta)}</strong>${f.nota ? `<div style="font-size:0.74rem; color:#64748b;">${esc(f.nota)}</div>` : ''}</td>
                     <td><span class="tag-subtipo">${esc(f.tipo_captura)}</span></td>
-                    <td class="num"><strong>${fmtMoney(f.total_neto_sin_iva)}</strong></td>
-                    <td class="num">${fmtMoney(ivaTotal)}</td>
-                    <td class="num">${fmtMoney(f.total_con_iva)}</td>
+                    <td class="num">${fmtMoney(f.total_disponibilidades || 0)}</td>
+                    <td class="num">${fmtMoney(f.total_cuentas_por_cobrar || 0)}</td>
+                    <td class="num">${fmtMoney(f.total_neto_sin_iva)}</td>
+                    <td class="num"><strong>${fmtMoney(f.total_activos_patrimonial || f.total_neto_sin_iva)}</strong></td>
                     <td class="num">${fmtNum(f.total_kilos, 2)} kg</td>
                     <td class="num">${usdCol}</td>
-                    <td class="num">${deltaNetoCol}</td>
+                    <td class="num">${deltaActCol}</td>
                     <td class="num">${deltaKgCol}</td>
                     <td style="white-space:nowrap;">
                         <button type="button" class="btn btn-sm" data-ver-foto="${f.id}">👁️ Ver</button>
@@ -405,7 +570,7 @@
             renderTablaFotos();
         } catch (err) {
             document.getElementById('tbody-fotos').innerHTML =
-                `<tr><td colspan="12" style="color:#b91c1c; padding:18px;">Error cargando fotos: ${esc(err.message)}</td></tr>`;
+                `<tr><td colspan="13" style="color:#b91c1c; padding:18px;">Error cargando fotos: ${esc(err.message)}</td></tr>`;
         }
     }
 
@@ -418,9 +583,10 @@
         }
         panel.style.display = 'block';
         const cab = foto.cabecera;
+        const actPat = Number(cab.total_activos_patrimonial || 0) > 0 ? Number(cab.total_activos_patrimonial) : Number(cab.total_neto_sin_iva || 0);
         document.getElementById('detalle-foto-titulo').textContent = `Foto #${cab.id} — ${cab.periodo_etiqueta} (${cab.tipo_captura})`;
         document.getElementById('detalle-foto-sub').textContent =
-            `Capturada el ${fmtFechaHora(cab.fecha_captura)} por ${cab.creado_por || 'Sistema'} · Neto: ${fmtMoney(cab.total_neto_sin_iva)} · Total c/IVA: ${fmtMoney(cab.total_con_iva)}`;
+            `Capturada el ${fmtFechaHora(cab.fecha_captura)} por ${cab.creado_por || 'Sistema'} · Total Activos: ${fmtMoney(actPat)} (Disp.: ${fmtMoney(cab.total_disponibilidades || 0)} · Clientes: ${fmtMoney(cab.total_cuentas_por_cobrar || 0)} · Mercadería Neta: ${fmtMoney(cab.total_neto_sin_iva)})`;
         document.getElementById('btn-descargar-csv-detalle').href = `${API_BASE}/fotos/${cab.id}/csv`;
 
         const resumenJson = (cab.resumen_bolsillos_json && cab.resumen_bolsillos_json.bolsillos) || {};
@@ -443,15 +609,17 @@
         }).join('');
 
         const detalles = (foto.detalles || []).filter((d) => {
+            const bloqueItem = d.bloque || 'MERCADERIA';
+            if (state.bloqueFotoFiltro !== 'TODOS' && bloqueItem !== state.bloqueFotoFiltro) return false;
             if (state.bolsilloFotoFiltro !== 'TODOS' && d.bolsillo !== state.bolsilloFotoFiltro) return false;
-            return matchesTokens(state.busquedaFotoDetalle, d.codigo_o_id, d.descripcion, d.ldn_o_subtipo, d.bolsillo);
+            return matchesTokens(state.busquedaFotoDetalle, d.codigo_o_id, d.descripcion, d.ldn_o_subtipo, d.bolsillo, bloqueItem);
         });
         document.getElementById('lbl-conteo-foto-detalle').textContent = `${detalles.length} ítem(s)`;
 
         const tbody = document.getElementById('tbody-foto-detalle');
         tbody.innerHTML = detalles.map((d) => `
             <tr>
-                <td><span class="tag-subtipo">${esc(d.bolsillo)}</span></td>
+                <td><span class="tag-subtipo">${esc(d.bloque || 'MERCADERIA')} · ${esc(d.bolsillo)}</span></td>
                 <td><strong>${esc(d.codigo_o_id)}</strong></td>
                 <td>${esc(d.descripcion)}</td>
                 <td>${esc(d.ldn_o_subtipo || '')}</td>
@@ -469,8 +637,10 @@
         try {
             const data = await fetchJson(`${API_BASE}/fotos/${id}`);
             state.fotoDetalle = data;
+            state.bloqueFotoFiltro = 'TODOS';
             state.bolsilloFotoFiltro = 'TODOS';
             state.busquedaFotoDetalle = '';
+            document.getElementById('select-bloque-foto').value = 'TODOS';
             document.getElementById('select-bolsillo-foto').value = 'TODOS';
             document.getElementById('input-buscar-foto-detalle').value = '';
             renderDetalleFoto();
@@ -512,6 +682,30 @@
             linkMant.href = resolveAppUrl('http://localhost:3002/pages/gestion-mantenimiento.html');
             linkMant.addEventListener('click', (e) => e.stopPropagation());
         }
+        const linkBanco = document.getElementById('link-gestion-bancaria');
+        if (linkBanco) linkBanco.href = resolveAppUrl('http://localhost:3004/pages/cuentas-bancarias.html');
+        const linkCheques = document.getElementById('link-gestion-cheques');
+        if (linkCheques) linkCheques.href = resolveAppUrl('http://localhost:3004/pages/cuentas-bancarias.html');
+        const linkClientes = document.getElementById('link-clientes-bunker');
+        if (linkClientes) linkClientes.href = resolveAppUrl('http://localhost:3005/pages/listado-clientes.html');
+
+        document.querySelectorAll('.acordeon-head[data-acc]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const key = btn.dataset.acc;
+                state.acordeones[key] = !state.acordeones[key];
+                syncAcordeonDom(key);
+            });
+        });
+
+        document.getElementById('input-buscar-clientes-cxc').addEventListener('input', (e) => {
+            state.busquedaClientesCxc = e.target.value || '';
+            if (state.vivo) renderClientesCxc(state.vivo);
+        });
+
+        document.getElementById('btn-toggle-a-favor').addEventListener('click', () => {
+            state.clientesAFavorDesplegado = !state.clientesAFavorDesplegado;
+            if (state.vivo) renderClientesCxc(state.vivo);
+        });
 
         document.querySelectorAll('.tab-btn').forEach((b) => {
             b.addEventListener('click', () => cambiarTab(b.dataset.tab));
@@ -547,6 +741,11 @@
         document.getElementById('btn-toggle-salud').addEventListener('click', () => {
             state.saludDesplegado = !state.saludDesplegado;
             if (state.vivo) renderApartadosVivo(state.vivo);
+        });
+
+        document.getElementById('select-bloque-foto').addEventListener('change', (e) => {
+            state.bloqueFotoFiltro = e.target.value;
+            renderDetalleFoto();
         });
 
         document.getElementById('select-bolsillo-foto').addEventListener('change', (e) => {

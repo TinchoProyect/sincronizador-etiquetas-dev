@@ -22,6 +22,8 @@ const {
     cargarIndiceClasificacionLdn,
     clasificarArticuloLdn
 } = require('../../shared/clasificadorLdnService');
+const { sqlExcluirSubcuentasNodosUnificadas } = require('../../shared/nodosCuentaUnificadaHelper');
+const { supabaseFetch, extraerMetaCacheSupabase } = require('../../produccion/utils/supabaseHelper');
 
 const BOLSILLOS_META = Object.freeze({
     LDN1_COMPRA_DIRECTA: {
@@ -160,19 +162,21 @@ function acumularItemEnResumen(resumen, item) {
 }
 
 /**
- * Crea las tablas de fotos patrimoniales si no existen (fast-path solo lectura).
+ * Crea o actualiza las tablas de fotos patrimoniales si no existen (fast-path solo lectura).
  */
 async function asegurarTablasCapitalMercaderia(db) {
     const chk = await db.query(`
-        SELECT COUNT(*)::int AS cnt
-        FROM information_schema.tables
-        WHERE table_schema = 'public'
-          AND table_name IN (
-              'finanzas_fotos_patrimoniales_cabecera',
-              'finanzas_fotos_patrimoniales_detalle'
-          )
+        SELECT
+            (SELECT COUNT(*)::int FROM information_schema.tables
+             WHERE table_schema = 'public'
+               AND table_name IN ('finanzas_fotos_patrimoniales_cabecera', 'finanzas_fotos_patrimoniales_detalle')) AS tablas_cnt,
+            (SELECT COUNT(*)::int FROM information_schema.columns
+             WHERE table_schema = 'public'
+               AND ((table_name = 'finanzas_fotos_patrimoniales_cabecera' AND column_name = 'total_activos_patrimonial')
+                 OR (table_name = 'finanzas_fotos_patrimoniales_detalle' AND column_name = 'bloque'))) AS cols_v2_cnt
     `);
-    if (Number(chk.rows[0]?.cnt || 0) === 2) {
+    const row = chk.rows[0] || {};
+    if (Number(row.tablas_cnt || 0) === 2 && Number(row.cols_v2_cnt || 0) === 2) {
         return { ok: true, fast_path: true };
     }
 
@@ -216,16 +220,252 @@ async function asegurarTablasCapitalMercaderia(db) {
         );
         CREATE INDEX IF NOT EXISTS idx_fin_fotos_pat_det_foto_bolsillo
             ON public.finanzas_fotos_patrimoniales_detalle (foto_id, bolsillo);
+        ALTER TABLE public.finanzas_fotos_patrimoniales_cabecera
+            ADD COLUMN IF NOT EXISTS total_disponibilidades NUMERIC(16, 2) NOT NULL DEFAULT 0.00,
+            ADD COLUMN IF NOT EXISTS total_cuentas_por_cobrar NUMERIC(16, 2) NOT NULL DEFAULT 0.00,
+            ADD COLUMN IF NOT EXISTS total_saldos_a_favor_clientes NUMERIC(16, 2) NOT NULL DEFAULT 0.00,
+            ADD COLUMN IF NOT EXISTS total_activos_patrimonial NUMERIC(16, 2) NOT NULL DEFAULT 0.00,
+            ADD COLUMN IF NOT EXISTS total_activos_financiero NUMERIC(16, 2) NOT NULL DEFAULT 0.00,
+            ADD COLUMN IF NOT EXISTS total_pasivos NUMERIC(16, 2) NOT NULL DEFAULT 0.00,
+            ADD COLUMN IF NOT EXISTS patrimonio_neto_estimado NUMERIC(16, 2) NOT NULL DEFAULT 0.00,
+            ADD COLUMN IF NOT EXISTS resumen_patrimonial_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+        ALTER TABLE public.finanzas_fotos_patrimoniales_detalle
+            ADD COLUMN IF NOT EXISTS bloque VARCHAR(40) NOT NULL DEFAULT 'MERCADERIA';
+        CREATE INDEX IF NOT EXISTS idx_fin_fotos_pat_det_foto_bloque
+            ON public.finanzas_fotos_patrimoniales_detalle (foto_id, bloque, bolsillo);
     `);
 
     return { ok: true, fast_path: false };
 }
 
 /**
- * Calcula la fotografía viva completa de Capital en Mercadería (0% doble conteo).
+ * Obtiene Disponibilidades líquidas vivas: Cuentas Bancarias activas + Cheques/Echeqs EN_CARTERA.
+ */
+async function obtenerDisponibilidadesVivas(db) {
+    const bancosRes = await db.query(`
+        SELECT
+            cb.id,
+            cb.banco,
+            cb.titular,
+            cb.tipo_cuenta,
+            cb.numero_cuenta,
+            cb.cbu,
+            cb.alias,
+            COALESCE(cb.saldo, 0)::numeric(16, 2) AS saldo,
+            cb.estado,
+            cb.actualizado_en,
+            um.id AS ultimo_mov_id,
+            um.fecha_movimiento AS ultima_ingesta_fecha,
+            um.creado_en AS ultima_ingesta_creado_en,
+            um.saldo_resultante AS ultimo_mov_saldo,
+            um.concepto AS ultimo_mov_concepto
+        FROM public.fin_cuentas_bancarias cb
+        LEFT JOIN LATERAL (
+            SELECT id, fecha_movimiento, creado_en, saldo_resultante, concepto
+            FROM public.fin_movimientos_bancarios m
+            WHERE m.cuenta_id = cb.id
+            ORDER BY m.fecha_movimiento DESC NULLS LAST, m.id DESC
+            LIMIT 1
+        ) um ON true
+        WHERE COALESCE(UPPER(BTRIM(cb.estado)), 'ACTIVA') = 'ACTIVA'
+        ORDER BY cb.id ASC
+    `).catch(() => ({ rows: [] }));
+
+    const cuentasBanco = bancosRes.rows.map((b) => ({
+        id: Number(b.id),
+        banco: b.banco,
+        titular: b.titular,
+        tipo_cuenta: b.tipo_cuenta,
+        numero_cuenta: b.numero_cuenta,
+        cbu: b.cbu,
+        alias: b.alias,
+        saldo: round2(b.saldo),
+        actualizado_en: b.actualizado_en,
+        ultimo_mov_id: b.ultimo_mov_id ? Number(b.ultimo_mov_id) : null,
+        ultima_ingesta_fecha: b.ultima_ingesta_fecha || null,
+        ultima_ingesta_creado_en: b.ultima_ingesta_creado_en || b.actualizado_en || null
+    }));
+
+    const totalBancos = round2(cuentasBanco.reduce((s, b) => s + b.saldo, 0));
+    let ultimaIngestaCreado = null;
+    let ultimaIngestaMov = null;
+    for (const b of cuentasBanco) {
+        const dt = b.ultima_ingesta_creado_en || b.actualizado_en;
+        if (dt && (!ultimaIngestaCreado || new Date(dt) > new Date(ultimaIngestaCreado))) {
+            ultimaIngestaCreado = dt;
+        }
+        if (b.ultima_ingesta_fecha && (!ultimaIngestaMov || new Date(b.ultima_ingesta_fecha) > new Date(ultimaIngestaMov))) {
+            ultimaIngestaMov = b.ultima_ingesta_fecha;
+        }
+    }
+
+    // Consultar cheques EN_CARTERA desde Supabase (sin contar ENDOSADO ni ACREDITADO)
+    let chequesItems = [];
+    let origenCheques = 'SIN_CONFIGURACION';
+    let desdeCacheCheques = false;
+    const key = (process.env.SUPABASE_SERVICE_KEY || '').trim();
+    if (key && key !== 'MISSING_ENV_KEY') {
+        try {
+            const url = 'https://wofttcnpipozwupmpuul.supabase.co/rest/v1/cheques_cartera?select=id,numero_cheque,banco_emisor,importe,fecha_pago,librador_razon_social,estado_interno&estado_interno=eq.EN_CARTERA&order=fecha_pago.asc.nullslast';
+            const headers = { apikey: key, Authorization: `Bearer ${key}` };
+            const response = await Promise.race([
+                supabaseFetch(url, { headers }),
+                new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT_CHEQUES')), 3500))
+            ]);
+            if (response && response.ok) {
+                const meta = extraerMetaCacheSupabase(response);
+                desdeCacheCheques = Boolean(meta.fromCache);
+                origenCheques = desdeCacheCheques ? 'CACHE_CONTINGENCIA' : 'SUPABASE_LIVE';
+                const rawCheques = await response.json();
+                if (Array.isArray(rawCheques) && rawCheques.length > 0) {
+                    const uuids = rawCheques.map((c) => c.id).filter(Boolean);
+                    const nums = rawCheques.map((c) => c.numero_cheque).filter(Boolean);
+                    const linksRes = await db.query(
+                        `SELECT cv.cheque_id, cv.numero_cheque, cv.importe, bc.codigo_bunker_cliente,
+                                COALESCE(NULLIF(BTRIM(bc.cliente_nombre), ''), NULLIF(BTRIM(bc.razon_social), '')) AS cliente_nombre
+                         FROM public.fin_cheques_vinculados cv
+                         LEFT JOIN public.bunker_clientes bc ON bc.id = cv.cliente_id
+                         WHERE cv.cheque_id = ANY($1::uuid[]) OR cv.numero_cheque = ANY($2::text[])`,
+                        [uuids, nums]
+                    ).catch(() => ({ rows: [] }));
+
+                    const linkByUuid = new Map();
+                    const linkByNum = new Map();
+                    for (const l of linksRes.rows) {
+                        if (l.cheque_id) linkByUuid.set(String(l.cheque_id), l);
+                        if (l.numero_cheque) linkByNum.set(String(l.numero_cheque), l);
+                    }
+
+                    chequesItems = rawCheques.map((ch) => {
+                        const lk = linkByUuid.get(String(ch.id)) || linkByNum.get(String(ch.numero_cheque)) || null;
+                        return {
+                            id: ch.id,
+                            numero_cheque: ch.numero_cheque,
+                            banco_emisor: ch.banco_emisor,
+                            librador_razon_social: ch.librador_razon_social,
+                            fecha_pago: ch.fecha_pago,
+                            importe: round2(ch.importe),
+                            estado_interno: ch.estado_interno,
+                            cliente_codigo: lk ? lk.codigo_bunker_cliente : null,
+                            cliente_nombre: lk ? lk.cliente_nombre : null
+                        };
+                    });
+                }
+            } else {
+                origenCheques = 'NO_DISPONIBLE';
+            }
+        } catch (errCh) {
+            origenCheques = errCh.message === 'TIMEOUT_CHEQUES' ? 'TIMEOUT' : 'NO_DISPONIBLE';
+        }
+    }
+
+    const totalCheques = round2(chequesItems.reduce((s, c) => s + c.importe, 0));
+    const totalDisponibilidades = round2(totalBancos + totalCheques);
+
+    return {
+        total: totalDisponibilidades,
+        bancos: {
+            total: totalBancos,
+            cantidad: cuentasBanco.length,
+            ultima_ingesta_fecha: ultimaIngestaMov,
+            ultima_ingesta_creado_en: ultimaIngestaCreado,
+            items: cuentasBanco
+        },
+        cheques_cartera: {
+            total: totalCheques,
+            cantidad: chequesItems.length,
+            origen: origenCheques,
+            desde_cache: desdeCacheCheques,
+            items: chequesItems
+        }
+    };
+}
+
+/**
+ * Obtiene Cuentas por Cobrar vivas de Clientes Búnker (1:1 con Clientes Búnker -> Saldos).
+ */
+async function obtenerCuentasPorCobrarVivas(db) {
+    const res = await db.query(`
+        WITH cc_principal AS (
+            SELECT DISTINCT ON (codigo_bunker_cliente)
+                codigo_bunker_cliente,
+                id AS cuenta_corriente_id,
+                nombre_cuenta,
+                saldo,
+                actualizada_en
+            FROM public.factura_cuentas_corrientes
+            WHERE codigo_bunker_cliente IS NOT NULL
+              AND COALESCE(estado, 'ACTIVA') <> 'ARCHIVADA_UNIFICADA'
+            ORDER BY codigo_bunker_cliente,
+                     CASE WHEN nombre_cuenta = 'Cuenta Principal' THEN 0 ELSE 1 END,
+                     id ASC
+        )
+        SELECT
+            c.id AS bunker_cliente_id,
+            c.codigo_bunker_cliente,
+            COALESCE(NULLIF(BTRIM(c.cliente_nombre), ''), NULLIF(BTRIM(c.razon_social), ''), c.codigo_bunker_cliente) AS cliente_nombre,
+            c.razon_social,
+            cc.cuenta_corriente_id,
+            COALESCE(cc.saldo, 0)::numeric(16, 2) AS saldo,
+            cc.actualizada_en
+        FROM public.bunker_clientes c
+        JOIN cc_principal cc ON cc.codigo_bunker_cliente = c.codigo_bunker_cliente
+        WHERE ${sqlExcluirSubcuentasNodosUnificadas('c')}
+          AND ABS(COALESCE(cc.saldo, 0)) > 0.005
+        ORDER BY cc.saldo DESC, c.id ASC
+    `).catch(() => ({ rows: [] }));
+
+    const clientesDeudores = [];
+    const clientesAFavor = [];
+    let totalDeudores = 0;
+    let totalAFavorNeg = 0;
+
+    for (const r of res.rows) {
+        const s = round2(r.saldo);
+        const rowObj = {
+            bunker_cliente_id: Number(r.bunker_cliente_id),
+            codigo_bunker_cliente: r.codigo_bunker_cliente,
+            cliente_nombre: r.cliente_nombre,
+            razon_social: r.razon_social || null,
+            cuenta_corriente_id: Number(r.cuenta_corriente_id),
+            saldo: s,
+            actualizada_en: r.actualizada_en,
+            porcentaje_cartera: 0
+        };
+        if (s > 0.005) {
+            totalDeudores = round2(totalDeudores + s);
+            clientesDeudores.push(rowObj);
+        } else if (s < -0.005) {
+            totalAFavorNeg = round2(totalAFavorNeg + s);
+            clientesAFavor.push(rowObj);
+        }
+    }
+
+    const basePct = totalDeudores > 0 ? totalDeudores : 1;
+    for (const d of clientesDeudores) {
+        d.porcentaje_cartera = round2((d.saldo / basePct) * 100);
+    }
+    clientesAFavor.sort((a, b) => a.saldo - b.saldo);
+
+    return {
+        total_deudores: totalDeudores,
+        cantidad_deudores: clientesDeudores.length,
+        total_saldos_a_favor: round2(Math.abs(totalAFavorNeg)),
+        total_saldos_a_favor_neg: totalAFavorNeg,
+        cantidad_saldos_a_favor: clientesAFavor.length,
+        neto_algebraico: round2(totalDeudores + totalAFavorNeg),
+        clientes_deudores: clientesDeudores,
+        clientes_a_favor: clientesAFavor
+    };
+}
+
+/**
+ * Calcula la fotografía viva completa del Monitor Patrimonial (Disponibilidades + Clientes + Mercadería).
  */
 async function calcularMonitorVivoCapital(db) {
     const [
+        disponibilidades,
+        cuentasPorCobrar,
         indiceLdn,
         bunkerStockRes,
         reservasSinFacturarRes,
@@ -240,6 +480,8 @@ async function calcularMonitorVivoCapital(db) {
         negBunkerRes,
         negIngRes
     ] = await Promise.all([
+        obtenerDisponibilidadesVivas(db),
+        obtenerCuentasPorCobrarVivas(db),
         cargarIndiceClasificacionLdn(db),
         // 1. Artículos Búnker activos con stock > 0.0001 (excluye packs virtuales con pack_hijo_codigo)
         db.query(`
@@ -1076,8 +1318,39 @@ async function calcularMonitorVivoCapital(db) {
         ? 'CRITICO'
         : ((salud.stocks_negativos.length > 0 || salud.desfasaje_receta.length > 0) ? 'ADVERTENCIA' : 'OK');
 
+    const totalActivosPatrimonial = round2(
+        disponibilidades.total + cuentasPorCobrar.total_deudores + totalesSano.neto_sin_iva
+    );
+    const totalActivosFinanciero = round2(
+        disponibilidades.total + cuentasPorCobrar.total_deudores + totalesSano.total_con_iva
+    );
+    const pasivos = {
+        total: 0,
+        habilitado: false,
+        estado_etapa: 'PROXIMA_ETAPA',
+        leyenda: 'Próxima etapa: Proveedores, Cheques emitidos e Impuestos',
+        rubros: []
+    };
+    const resumenPatrimonial = {
+        total_disponibilidades: disponibilidades.total,
+        total_cuentas_por_cobrar: cuentasPorCobrar.total_deudores,
+        total_saldos_a_favor_clientes: cuentasPorCobrar.total_saldos_a_favor,
+        neto_algebraico_clientes: cuentasPorCobrar.neto_algebraico,
+        total_mercaderia_neto: totalesSano.neto_sin_iva,
+        total_mercaderia_iva: totalesSano.iva_total,
+        total_mercaderia_con_iva: totalesSano.total_con_iva,
+        total_activos_patrimonial: totalActivosPatrimonial,
+        total_activos_financiero: totalActivosFinanciero,
+        total_pasivos: 0,
+        patrimonio_neto_estimado: totalActivosPatrimonial
+    };
+
     return {
         fecha_calculo: new Date().toISOString(),
+        resumen_patrimonial: resumenPatrimonial,
+        disponibilidades,
+        cuentas_por_cobrar: cuentasPorCobrar,
+        pasivos,
         totales: totalesSano,
         bolsillos: resumenBolsillos,
         mantenimiento: resumenMantenimiento,
@@ -1095,7 +1368,7 @@ async function calcularMonitorVivoCapital(db) {
 }
 
 /**
- * Captura y persiste una Foto Patrimonial inmutable (cabecera + detalle completo).
+ * Captura y persiste una Foto Patrimonial completa e inmutable (Disponibilidades + Clientes + Mercadería).
  */
 async function capturarFotoPatrimonial(db, payload = {}) {
     await asegurarTablasCapitalMercaderia(db);
@@ -1130,6 +1403,8 @@ async function capturarFotoPatrimonial(db, payload = {}) {
 
     const monitor = await calcularMonitorVivoCapital(db);
     const t = monitor.totales;
+    const rp = monitor.resumen_patrimonial;
+
     const resumenJson = {
         bolsillos: monitor.bolsillos,
         mantenimiento: monitor.mantenimiento,
@@ -1138,11 +1413,104 @@ async function capturarFotoPatrimonial(db, payload = {}) {
             total_alertas: monitor.salud_contable.total_alertas
         }
     };
+    const resumenPatrimonialJson = {
+        resumen_patrimonial: rp,
+        disponibilidades: {
+            total: monitor.disponibilidades.total,
+            bancos_total: monitor.disponibilidades.bancos.total,
+            bancos_cantidad: monitor.disponibilidades.bancos.cantidad,
+            ultima_ingesta_creado_en: monitor.disponibilidades.bancos.ultima_ingesta_creado_en,
+            cheques_total: monitor.disponibilidades.cheques_cartera.total,
+            cheques_cantidad: monitor.disponibilidades.cheques_cartera.cantidad,
+            cheques_origen: monitor.disponibilidades.cheques_cartera.origen
+        },
+        cuentas_por_cobrar: {
+            total_deudores: monitor.cuentas_por_cobrar.total_deudores,
+            cantidad_deudores: monitor.cuentas_por_cobrar.cantidad_deudores,
+            total_saldos_a_favor: monitor.cuentas_por_cobrar.total_saldos_a_favor,
+            cantidad_saldos_a_favor: monitor.cuentas_por_cobrar.cantidad_saldos_a_favor,
+            neto_algebraico: monitor.cuentas_por_cobrar.neto_algebraico
+        },
+        pasivos: monitor.pasivos
+    };
 
     const filasDetalle = [];
+    // 1. Bloque DISPONIBILIDADES (Cuentas Bancarias + Cheques en Cartera)
+    for (const b of (monitor.disponibilidades.bancos.items || [])) {
+        filasDetalle.push({
+            bloque: 'DISPONIBILIDADES',
+            bolsillo: 'BANCOS',
+            codigo_o_id: `BCO-${b.id}`,
+            descripcion: `${b.banco} (${b.tipo_cuenta || 'Cuenta'} · ${b.numero_cuenta || b.alias || b.id})`,
+            ldn_o_subtipo: b.alias || 'Cuenta Bancaria',
+            cantidad: 1,
+            unidad: 'cta',
+            kilos_equivalentes: 0,
+            costo_unitario_neto: round2(b.saldo),
+            alicuota_iva: 0,
+            subtotal_neto: round2(b.saldo),
+            subtotal_iva: 0,
+            subtotal_con_iva: round2(b.saldo)
+        });
+    }
+    for (const ch of (monitor.disponibilidades.cheques_cartera.items || [])) {
+        filasDetalle.push({
+            bloque: 'DISPONIBILIDADES',
+            bolsillo: 'CHEQUES_CARTERA',
+            codigo_o_id: `CH-${ch.numero_cheque || ch.id}`,
+            descripcion: `${ch.librador_razon_social || 'Cheque'} (${ch.banco_emisor || 'Banco'} · Vto ${ch.fecha_pago || 's/d'})`,
+            ldn_o_subtipo: ch.cliente_nombre ? `En Cartera · ${ch.cliente_nombre}` : 'En Cartera',
+            cantidad: 1,
+            unidad: 'chq',
+            kilos_equivalentes: 0,
+            costo_unitario_neto: round2(ch.importe),
+            alicuota_iva: 0,
+            subtotal_neto: round2(ch.importe),
+            subtotal_iva: 0,
+            subtotal_con_iva: round2(ch.importe)
+        });
+    }
+
+    // 2. Bloque CUENTAS_POR_COBRAR (Deudores + Saldos a favor registrados aparte)
+    for (const cl of (monitor.cuentas_por_cobrar.clientes_deudores || [])) {
+        filasDetalle.push({
+            bloque: 'CUENTAS_POR_COBRAR',
+            bolsillo: 'CLIENTES_DEUDORES',
+            codigo_o_id: String(cl.codigo_bunker_cliente || cl.bunker_cliente_id),
+            descripcion: cl.cliente_nombre,
+            ldn_o_subtipo: 'Saldo Deudor',
+            cantidad: 1,
+            unidad: 'cta',
+            kilos_equivalentes: 0,
+            costo_unitario_neto: round2(cl.saldo),
+            alicuota_iva: 0,
+            subtotal_neto: round2(cl.saldo),
+            subtotal_iva: 0,
+            subtotal_con_iva: round2(cl.saldo)
+        });
+    }
+    for (const clFav of (monitor.cuentas_por_cobrar.clientes_a_favor || [])) {
+        filasDetalle.push({
+            bloque: 'CUENTAS_POR_COBRAR',
+            bolsillo: 'CLIENTES_SALDO_FAVOR',
+            codigo_o_id: String(clFav.codigo_bunker_cliente || clFav.bunker_cliente_id),
+            descripcion: clFav.cliente_nombre,
+            ldn_o_subtipo: 'Saldo a Favor Cliente (Anticipo)',
+            cantidad: 1,
+            unidad: 'cta',
+            kilos_equivalentes: 0,
+            costo_unitario_neto: round2(clFav.saldo),
+            alicuota_iva: 0,
+            subtotal_neto: round2(clFav.saldo),
+            subtotal_iva: 0,
+            subtotal_con_iva: round2(clFav.saldo)
+        });
+    }
+
+    // 3. Bloque MERCADERIA (5 bolsillos + Cuarentena)
     for (const key of [...Object.keys(BOLSILLOS_META), 'MANTENIMIENTO']) {
         for (const it of (monitor.items_por_bolsillo[key] || [])) {
-            filasDetalle.push(it);
+            filasDetalle.push({ ...it, bloque: 'MERCADERIA' });
         }
     }
 
@@ -1156,8 +1524,19 @@ async function capturarFotoPatrimonial(db, payload = {}) {
                 periodo_etiqueta, tipo_captura, nota,
                 total_neto_sin_iva, total_iva_105, total_iva_21, total_con_iva,
                 total_kilos, total_unidades_insumos, valor_mantenimiento_neto,
-                resumen_bolsillos_json, cotizacion_usd_referencia, creado_por
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13)
+                resumen_bolsillos_json, cotizacion_usd_referencia, creado_por,
+                total_disponibilidades, total_cuentas_por_cobrar, total_saldos_a_favor_clientes,
+                total_activos_patrimonial, total_activos_financiero, total_pasivos,
+                patrimonio_neto_estimado, resumen_patrimonial_json
+             ) VALUES (
+                $1, $2, $3,
+                $4, $5, $6, $7,
+                $8, $9, $10,
+                $11::jsonb, $12, $13,
+                $14, $15, $16,
+                $17, $18, $19,
+                $20, $21::jsonb
+             )
              RETURNING *`,
             [
                 periodoEtiqueta.slice(0, 80),
@@ -1172,7 +1551,15 @@ async function capturarFotoPatrimonial(db, payload = {}) {
                 monitor.mantenimiento.neto_sin_iva,
                 JSON.stringify(resumenJson),
                 cotizacionUsd,
-                creadoPor
+                creadoPor,
+                rp.total_disponibilidades,
+                rp.total_cuentas_por_cobrar,
+                rp.total_saldos_a_favor_clientes,
+                rp.total_activos_patrimonial,
+                rp.total_activos_financiero,
+                rp.total_pasivos,
+                rp.patrimonio_neto_estimado,
+                JSON.stringify(resumenPatrimonialJson)
             ]
         );
         const cabecera = cabRes.rows[0];
@@ -1181,6 +1568,7 @@ async function capturarFotoPatrimonial(db, payload = {}) {
         if (filasDetalle.length > 0) {
             const cols = [
                 filasDetalle.map(() => fotoId),
+                filasDetalle.map((r) => (r.bloque || 'MERCADERIA').slice(0, 40)),
                 filasDetalle.map((r) => r.bolsillo),
                 filasDetalle.map((r) => r.codigo_o_id.slice(0, 80)),
                 filasDetalle.map((r) => r.descripcion),
@@ -1197,14 +1585,14 @@ async function capturarFotoPatrimonial(db, payload = {}) {
 
             await client.query(
                 `INSERT INTO public.finanzas_fotos_patrimoniales_detalle (
-                    foto_id, bolsillo, codigo_o_id, descripcion, ldn_o_subtipo,
+                    foto_id, bloque, bolsillo, codigo_o_id, descripcion, ldn_o_subtipo,
                     cantidad, unidad, kilos_equivalentes, costo_unitario_neto,
                     alicuota_iva, subtotal_neto, subtotal_iva, subtotal_con_iva
                  )
                  SELECT * FROM UNNEST(
-                    $1::bigint[], $2::varchar[], $3::varchar[], $4::text[], $5::varchar[],
-                    $6::numeric[], $7::varchar[], $8::numeric[], $9::numeric[],
-                    $10::numeric[], $11::numeric[], $12::numeric[], $13::numeric[]
+                    $1::bigint[], $2::varchar[], $3::varchar[], $4::varchar[], $5::text[], $6::varchar[],
+                    $7::numeric[], $8::varchar[], $9::numeric[], $10::numeric[],
+                    $11::numeric[], $12::numeric[], $13::numeric[], $14::numeric[]
                  )`,
                 cols
             );
@@ -1241,25 +1629,48 @@ async function listarFotosPatrimoniales(db) {
         const cur = res.rows[i];
         const prev = i > 0 ? res.rows[i - 1] : null;
         const netoCur = Number(cur.total_neto_sin_iva || 0);
+        const dispCur = Number(cur.total_disponibilidades || 0);
+        const cliCur = Number(cur.total_cuentas_por_cobrar || 0);
+        const cliFavCur = Number(cur.total_saldos_a_favor_clientes || 0);
+        const actPatCur = Number(cur.total_activos_patrimonial || 0) > 0
+            ? Number(cur.total_activos_patrimonial)
+            : round2(dispCur + cliCur + netoCur);
+        const actFinCur = Number(cur.total_activos_financiero || 0) > 0
+            ? Number(cur.total_activos_financiero)
+            : round2(dispCur + cliCur + Number(cur.total_con_iva || 0));
         const kgCur = Number(cur.total_kilos || 0);
         const usdRef = cur.cotizacion_usd_referencia !== null ? Number(cur.cotizacion_usd_referencia) : null;
 
         let delta_neto = null;
         let delta_neto_pct = null;
+        let delta_activos = null;
+        let delta_activos_pct = null;
         let delta_kilos = null;
         let delta_kilos_pct = null;
 
         if (prev) {
             const netoPrev = Number(prev.total_neto_sin_iva || 0);
+            const actPatPrev = Number(prev.total_activos_patrimonial || 0) > 0
+                ? Number(prev.total_activos_patrimonial)
+                : round2(Number(prev.total_disponibilidades || 0) + Number(prev.total_cuentas_por_cobrar || 0) + netoPrev);
             const kgPrev = Number(prev.total_kilos || 0);
             delta_neto = round2(netoCur - netoPrev);
             delta_neto_pct = netoPrev > 0 ? round2((delta_neto / netoPrev) * 100) : null;
+            delta_activos = round2(actPatCur - actPatPrev);
+            delta_activos_pct = actPatPrev > 0 ? round2((delta_activos / actPatPrev) * 100) : null;
             delta_kilos = round3(kgCur - kgPrev);
             delta_kilos_pct = kgPrev > 0 ? round2((delta_kilos / kgPrev) * 100) : null;
         }
 
         enriquecidas.push({
             ...cur,
+            total_disponibilidades: dispCur,
+            total_cuentas_por_cobrar: cliCur,
+            total_saldos_a_favor_clientes: cliFavCur,
+            total_activos_patrimonial: actPatCur,
+            total_activos_financiero: actFinCur,
+            total_pasivos: Number(cur.total_pasivos || 0),
+            patrimonio_neto_estimado: Number(cur.patrimonio_neto_estimado || 0) > 0 ? Number(cur.patrimonio_neto_estimado) : actPatCur,
             total_neto_sin_iva: netoCur,
             total_iva_105: Number(cur.total_iva_105 || 0),
             total_iva_21: Number(cur.total_iva_21 || 0),
@@ -1269,8 +1680,11 @@ async function listarFotosPatrimoniales(db) {
             valor_mantenimiento_neto: Number(cur.valor_mantenimiento_neto || 0),
             cotizacion_usd_referencia: usdRef,
             total_usd_neto: usdRef && usdRef > 0 ? round2(netoCur / usdRef) : null,
+            total_usd_patrimonial: usdRef && usdRef > 0 ? round2(actPatCur / usdRef) : null,
             delta_neto,
             delta_neto_pct,
+            delta_activos,
+            delta_activos_pct,
             delta_kilos,
             delta_kilos_pct,
             foto_anterior_id: prev ? Number(prev.id) : null
@@ -1324,6 +1738,7 @@ function csvEscape(val) {
 
 function generarCsvFotoPatrimonial(foto) {
     const headers = [
+        'bloque',
         'bolsillo',
         'codigo_o_id',
         'descripcion',
@@ -1340,6 +1755,7 @@ function generarCsvFotoPatrimonial(foto) {
     const lines = [headers.join(',')];
     for (const d of (foto?.detalles || [])) {
         lines.push([
+            csvEscape(d.bloque || 'MERCADERIA'),
             csvEscape(d.bolsillo),
             csvEscape(d.codigo_o_id),
             csvEscape(d.descripcion),

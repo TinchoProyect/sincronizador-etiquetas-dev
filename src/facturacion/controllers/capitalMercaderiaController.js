@@ -55,7 +55,7 @@ async function exportarCsvFoto(req, res) {
         const slugPeriodo = String(foto.cabecera.periodo_etiqueta || `foto_${foto.cabecera.id}`)
             .replace(/[^a-zA-Z0-9_-]+/g, '_')
             .replace(/^_+|_+$/g, '') || `foto_${foto.cabecera.id}`;
-        const fileName = `capital_mercaderia_${foto.cabecera.id}_${slugPeriodo}.csv`;
+        const fileName = `monitor_patrimonial_${foto.cabecera.id}_${slugPeriodo}.csv`;
 
         res.setHeader('Content-Type', 'text/csv; charset=utf-8');
         res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
