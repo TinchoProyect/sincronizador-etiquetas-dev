@@ -3092,6 +3092,29 @@ async function obtenerComprobantePdfBuffer(movimientoId, syncArqueoPayload = nul
 }
 
 /**
+ * Formatea la referencia de un comprobante de financiación para exposición al cliente,
+ * ocultando numeración interna de borrador (#ID / Pend. CAE / En Aprobación).
+ */
+function formatearRefComprobanteFinanciacionCliente(rawRef = '', modoFact = '') {
+    const raw = String(rawRef || '').trim();
+    const modo = String(modoFact || '').trim().toUpperCase();
+    const esBorradorPendiente =
+        /Pend\.\s*CAE|En\s+Aprobaci[oó]n|BORRADOR/i.test(raw) ||
+        modo === 'APROBACION_ARCA' ||
+        modo === 'APROBACION_INTERNA';
+
+    if (esBorradorPendiente) {
+        const esArca = modo === 'APROBACION_ARCA' || /ARCA|Pto\.\s*0*32|Pend\.\s*CAE/i.test(raw);
+        return esArca
+            ? 'Factura de Financiación ARCA (en emisión)'
+            : 'Comprobante de Financiación (en emisión)';
+    }
+
+    if (!raw) return '';
+    return raw.split('—')[0].trim();
+}
+
+/**
  * Dibuja el contenido del recibo en el documento PDF
  */
 function dibujarReciboPDF(doc, mov) {
@@ -3199,6 +3222,12 @@ function dibujarReciboPDF(doc, mov) {
         (impMovRecibo && impMovRecibo.tiene_financiacion_imputada) ||
         metaRecibo.es_desglose_separado_en_cc
     );
+    let totalPagoRecibo = mov.monto;
+    const rawRefFacInt = (impMovRecibo?.financiacion_facturada && impMovRecibo?.factura_financiacion_descripcion)
+        ? impMovRecibo.factura_financiacion_descripcion
+        : (metaRecibo.financiacion_facturada_nro || '');
+    const modoFacInt = impMovRecibo?.modo_facturacion || metaRecibo.financiacion_facturada_modo || '';
+    const refFacIntLimpia = formatearRefComprobanteFinanciacionCliente(rawRefFacInt, modoFacInt);
     let tableHeight = tieneDesgloseCapitalInteres ? 78 : 60;
 
     // Encabezado de Tabla
@@ -3220,12 +3249,11 @@ function dibujarReciboPDF(doc, mov) {
         const intNeto = impMovRecibo?.financiacion_neta_cancelada ?? metaRecibo.financiacion_neta_sobre ?? 0;
         const intIva = impMovRecibo?.financiacion_iva_cancelada ?? metaRecibo.financiacion_iva_sobre ?? 0;
         const totalSobreRecibo = impMovRecibo?.monto_pago_total ?? metaRecibo.monto_total_sobre ?? (parseFloat(capCanc) + parseFloat(intConIva));
+        totalPagoRecibo = totalSobreRecibo;
         const refSobreStr = metaRecibo.codigo_sobre
             ? `Sobre #${metaRecibo.codigo_sobre}`
             : (metaRecibo.movimiento_bancario_id ? `Transferencia [Mov: ${metaRecibo.movimiento_bancario_id}]` : `Recibo #${mov.id}`);
-        const refFacInt = (impMovRecibo?.financiacion_facturada && impMovRecibo?.factura_financiacion_descripcion)
-            ? ` · ${impMovRecibo.factura_financiacion_descripcion.split('—')[0].trim()}`
-            : (metaRecibo.financiacion_facturada_nro ? ` · ${metaRecibo.financiacion_facturada_nro}` : '');
+        const refFacInt = refFacIntLimpia ? ` · ${refFacIntLimpia}` : '';
 
         // Renglón 1: Cancelación de Capital
         doc.fontSize(8.2).font('Helvetica-Bold').fillColor('#0f766e').text(
@@ -3304,7 +3332,9 @@ function dibujarReciboPDF(doc, mov) {
         const tipoPago = meta.tipo_pago || defaultTipo;
         metaText = `Forma de cobro: ${tipoPago}`;
         if (meta.codigo_sobre) metaText += ` | Sobre N\u00ba: ${meta.codigo_sobre}`;
-        if (meta.banco_origen) metaText += ` | Banco de origen: ${meta.banco_origen}`;
+        if (meta.banco_origen && String(meta.banco_origen).trim().toLowerCase() !== String(tipoPago).trim().toLowerCase()) {
+            metaText += ` | Banco de origen: ${meta.banco_origen}`;
+        }
         if (meta.nro_operacion) metaText += ` | Operaci\u00f3n Nro: ${meta.nro_operacion}`;
         if (meta.auditado_por) extraMetaText += `Recepci\u00f3n / Auditor\u00eda: ${meta.auditado_por}`;
 
@@ -3453,14 +3483,79 @@ function dibujarReciboPDF(doc, mov) {
     }
 
     let nextBlockY = Math.max(curMetaY + 8, totalsY + balBoxH + 14);
-    const capasAbiertasRec = (tieneSalvavidasHabilitado && Array.isArray(salvInfo.comprobantes)) ? salvInfo.comprobantes : [];
+    const capasAbiertasRec = tieneSalvavidasHabilitado
+        ? (Array.isArray(salvInfo.capas_simuladas) ? salvInfo.capas_simuladas : (Array.isArray(salvInfo.comprobantes) ? salvInfo.comprobantes : []))
+        : [];
     const tieneBonifEnRecibo = Boolean(impMovRecibo && impMovRecibo.tiene_financiacion_bonificada);
 
     // Bloque explicativo de Imputación del Pago y Continuidad de Deuda
     if (tieneSalvavidasHabilitado && ((impMovRecibo && (impMovRecibo.tiene_financiacion_imputada || tieneBonifEnRecibo)) || capasAbiertasRec.length > 0)) {
         const cantCapas = capasAbiertasRec.length;
         const tieneImp = Boolean(impMovRecibo && impMovRecibo.tiene_financiacion_imputada);
-        const boxDetH = 22 + ((tieneImp || tieneBonifEnRecibo) ? 36 : 16) + (cantCapas > 0 ? 18 + (cantCapas * 14) : 14);
+        const textBlockW = contentWidth - 20;
+
+        let title1Str = '';
+        let body1Str = '';
+        if (tieneImp) {
+            const dets = (impMovRecibo.detalles_comprobantes || []).filter(d => d.con_financiacion);
+            const docsStr = dets.map(d => (d.comprobante_descripcion || 'Comprobante').split('(')[0].trim()).join(' + ');
+            const tagComp = refFacIntLimpia ? ` (${refFacIntLimpia})` : '';
+            title1Str = `1) ¿Qué canceló este pago de ${formatCurrencyLocal(totalPagoRecibo)}?`;
+            body1Str = `Canceló ${formatCurrencyLocal(impMovRecibo.capital_cancelado_total)} de capital sobre ${docsStr || 'comprobantes vencidos'} + ${formatCurrencyLocal(impMovRecibo.financiacion_con_iva_cancelada)} de financiación devengada hasta la fecha del pago (${formatCurrencyLocal(impMovRecibo.financiacion_neta_cancelada)} neto + ${formatCurrencyLocal(impMovRecibo.financiacion_iva_cancelada)} IVA 21%)${tagComp}. Esa porción de capital e interés queda 100% saldada y deja de generar cargos.`;
+        } else if (tieneBonifEnRecibo) {
+            const detsBonif = (impMovRecibo.detalles_comprobantes || []).filter(d => d.con_financiacion_bonificada);
+            const docsBonifStr = detsBonif.map(d => {
+                const nom = (d.comprobante_descripcion || 'Comprobante').split('(')[0].trim();
+                return `${nom} (${d.dias_al_pago} días)`;
+            }).join(' + ');
+            title1Str = `1) Imputación 100% a Capital con Bonificación del Servicio de Financiación (${formatCurrencyLocal(totalPagoRecibo)}):`;
+            body1Str = `Este pago canceló el 100% del capital de ${docsBonifStr || 'su comprobante pendiente'}. El cargo de Servicio de Financiación devengado de ${formatCurrencyLocal(impMovRecibo.financiacion_bonificada_con_iva)} (${formatCurrencyLocal(impMovRecibo.financiacion_bonificada_neta)} neto + ${formatCurrencyLocal(impMovRecibo.financiacion_bonificada_iva)} IVA 21%) ha sido 100% bonificado por LAMDA en esta oportunidad ($ 0,00 cobrado).`;
+        } else {
+            title1Str = `1) Imputación directa a capital: Este pago de ${formatCurrencyLocal(totalPagoRecibo)} canceló 100% capital sin recargos de financiación.`;
+        }
+
+        doc.fontSize(7.2).font('Helvetica-Bold');
+        const hTitle1 = doc.heightOfString(title1Str, { width: textBlockW });
+        let hBody1 = 0;
+        if (body1Str) {
+            doc.fontSize(6.9).font('Helvetica');
+            hBody1 = doc.heightOfString(body1Str, { width: textBlockW });
+        }
+        const hSec1 = hTitle1 + (body1Str ? (2 + hBody1 + 5) : 5);
+
+        let title2Str = '';
+        const bulletsSec2 = [];
+        let hSec2 = 0;
+        if (cantCapas > 0) {
+            title2Str = `2) ¿Cómo continúa el saldo pendiente hoy? (Capital: ${formatCurrencyLocal(saldoCapital)} + Financiación Activa c/IVA: ${formatCurrencyLocal(salvInfo.financiacion_total_con_iva)} = Total: ${formatCurrencyLocal(saldoTotalConIva)})`;
+            doc.fontSize(7.2).font('Helvetica-Bold');
+            const hT2 = doc.heightOfString(title2Str, { width: textBlockW });
+            hSec2 += hT2 + 3;
+            for (const cs of capasAbiertasRec) {
+                const nomDoc = (cs.descripcion || 'Comprobante').split('(')[0].trim();
+                const capPend = cs.capital_pendiente ?? cs.monto_pendiente ?? 0;
+                const capOrig = cs.monto_original ?? capPend;
+                const finCiva = cs.interes_financiacion_con_iva ?? 0;
+                const totCapa = parseFloat((capPend + finCiva).toFixed(2));
+                const txtOrig = capPend < capOrig - 0.01 ? ` (de ${formatCurrencyLocal(capOrig)} orig.)` : ' (100% impago)';
+                const txtFin = finCiva > 0
+                    ? ` + Financiación ${cs.antiguedad_dias}d c/IVA: + ${formatCurrencyLocal(finCiva)} (${formatCurrencyLocal(cs.interes_financiacion)} + IVA ${formatCurrencyLocal(cs.iva_financiacion)}) = Subtotal hoy: ${formatCurrencyLocal(totCapa)}`
+                    : ` · 0% Financiación (Día ${cs.antiguedad_dias}) = Subtotal hoy: ${formatCurrencyLocal(capPend)}`;
+                const fullBulletStr = `• ${nomDoc}: Capital ${formatCurrencyLocal(capPend)}${txtOrig}${txtFin}`;
+                doc.fontSize(6.8).font('Helvetica-Bold');
+                const hB = Math.max(11, doc.heightOfString(fullBulletStr, { width: contentWidth - 24 }));
+                bulletsSec2.push({ nomDoc, capPend, txtOrig, txtFin, hB });
+                hSec2 += hB + 3;
+            }
+        } else {
+            title2Str = esSaldoAFavor
+                ? `2) Estado posterior al pago: Cuenta corriente sin comprobantes pendientes — Saldo a favor del cliente: ${formatCurrencyLocal(Math.abs(saldoCapital))}.`
+                : '2) Estado posterior al pago: Cuenta corriente saldada en $ 0,00 (sin comprobantes pendientes).';
+            doc.fontSize(7.2).font('Helvetica-Bold');
+            hSec2 = doc.heightOfString(title2Str, { width: textBlockW }) + 4;
+        }
+
+        const boxDetH = 21 + hSec1 + 4 + hSec2 + 6;
 
         doc.save();
         doc.roundedRect(leftColumn, nextBlockY, contentWidth, boxDetH, 4).fillColor('#f8fafc').fill();
@@ -3475,86 +3570,51 @@ function dibujarReciboPDF(doc, mov) {
         );
 
         let yDet = nextBlockY + 21;
-        if (tieneImp) {
-            const dets = (impMovRecibo.detalles_comprobantes || []).filter(d => d.con_financiacion);
-            const docsStr = dets.map(d => (d.comprobante_descripcion || 'Comprobante').split('(')[0].trim()).join(' + ');
-            const tagComp = impMovRecibo.financiacion_facturada && impMovRecibo.factura_financiacion_descripcion
-                ? ` (${impMovRecibo.factura_financiacion_descripcion.split('—')[0].trim()})`
-                : '';
-
-            doc.fontSize(7.2).font('Helvetica-Bold').fillColor('#0f766e').text(
-                `1) ¿Qué canceló este pago de ${formatCurrencyLocal(mov.monto)}?`,
-                leftColumn + 10,
-                yDet
-            );
-            yDet += 10.5;
+        doc.fontSize(7.2).font('Helvetica-Bold').fillColor(tieneImp ? '#0f766e' : (tieneBonifEnRecibo ? '#047857' : '#0f766e')).text(
+            title1Str,
+            leftColumn + 10,
+            yDet,
+            { width: textBlockW }
+        );
+        yDet += hTitle1;
+        if (body1Str) {
+            yDet += 2;
             doc.fontSize(6.9).font('Helvetica').fillColor('#1e293b').text(
-                `Canceló ${formatCurrencyLocal(impMovRecibo.capital_cancelado_total)} de capital sobre ${docsStr || 'comprobantes vencidos'} + ${formatCurrencyLocal(impMovRecibo.financiacion_con_iva_cancelada)} de financiación devengada hasta la fecha del pago (${formatCurrencyLocal(impMovRecibo.financiacion_neta_cancelada)} neto + ${formatCurrencyLocal(impMovRecibo.financiacion_iva_cancelada)} IVA 21%)${tagComp}. Esa porción de capital e interés queda 100% saldada y deja de generar cargos.`,
+                body1Str,
                 leftColumn + 10,
                 yDet,
-                { width: contentWidth - 20 }
+                { width: textBlockW }
             );
-            yDet += 23;
-        } else if (tieneBonifEnRecibo) {
-            const detsBonif = (impMovRecibo.detalles_comprobantes || []).filter(d => d.con_financiacion_bonificada);
-            const docsBonifStr = detsBonif.map(d => {
-                const nom = (d.comprobante_descripcion || 'Comprobante').split('(')[0].trim();
-                return `${nom} (${d.dias_al_pago} días)`;
-            }).join(' + ');
-
-            doc.fontSize(7.2).font('Helvetica-Bold').fillColor('#047857').text(
-                `1) Imputación 100% a Capital con Bonificación del Servicio de Financiación (${formatCurrencyLocal(mov.monto)}):`,
-                leftColumn + 10,
-                yDet
-            );
-            yDet += 10.5;
-            doc.fontSize(6.9).font('Helvetica').fillColor('#1e293b').text(
-                `Este pago canceló el 100% del capital de ${docsBonifStr || 'su comprobante pendiente'}. El cargo de Servicio de Financiación devengado de ${formatCurrencyLocal(impMovRecibo.financiacion_bonificada_con_iva)} (${formatCurrencyLocal(impMovRecibo.financiacion_bonificada_neta)} neto + ${formatCurrencyLocal(impMovRecibo.financiacion_bonificada_iva)} IVA 21%) ha sido 100% bonificado por LAMDA en esta oportunidad ($ 0,00 cobrado).`,
-                leftColumn + 10,
-                yDet,
-                { width: contentWidth - 20 }
-            );
-            yDet += 23;
+            yDet += hBody1 + 5;
         } else {
-            doc.fontSize(7.2).font('Helvetica-Bold').fillColor('#0f766e').text(
-                `1) Imputación directa a capital: Este pago de ${formatCurrencyLocal(mov.monto)} canceló 100% capital sin recargos de financiación.`,
-                leftColumn + 10,
-                yDet
-            );
-            yDet += 14;
+            yDet += 5;
         }
 
-        doc.moveTo(leftColumn + 10, yDet - 2).lineTo(leftColumn + contentWidth - 10, yDet - 2).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
+        doc.moveTo(leftColumn + 10, yDet - 1).lineTo(leftColumn + contentWidth - 10, yDet - 1).strokeColor('#e2e8f0').lineWidth(0.5).stroke();
+        yDet += 3;
 
         if (cantCapas > 0) {
             doc.fontSize(7.2).font('Helvetica-Bold').fillColor('#881337').text(
-                `2) ¿Cómo continúa el saldo pendiente hoy? (Capital: ${formatCurrencyLocal(saldoCapital)} + Financiación Activa c/IVA: ${formatCurrencyLocal(salvInfo.financiacion_total_con_iva)} = Total: ${formatCurrencyLocal(saldoTotalConIva)})`,
+                title2Str,
                 leftColumn + 10,
-                yDet + 2
+                yDet,
+                { width: textBlockW }
             );
-            yDet += 14;
-            for (const cs of capasAbiertasRec) {
-                const nomDoc = (cs.descripcion || 'Comprobante').split('(')[0].trim();
-                const capPend = cs.capital_pendiente ?? cs.monto_pendiente ?? 0;
-                const capOrig = cs.monto_original ?? capPend;
-                const finCiva = cs.interes_financiacion_con_iva ?? 0;
-                const totCapa = parseFloat((capPend + finCiva).toFixed(2));
-                const txtOrig = capPend < capOrig - 0.01 ? ` (de ${formatCurrencyLocal(capOrig)} orig.)` : ' (100% impago)';
-                const txtFin = finCiva > 0
-                    ? ` + Financiación ${cs.antiguedad_dias}d c/IVA: + ${formatCurrencyLocal(finCiva)} (${formatCurrencyLocal(cs.interes_financiacion)} + IVA ${formatCurrencyLocal(cs.iva_financiacion)}) = Subtotal hoy: ${formatCurrencyLocal(totCapa)}`
-                    : ` · 0% Financiación (Día ${cs.antiguedad_dias}) = Subtotal hoy: ${formatCurrencyLocal(capPend)}`;
-
+            doc.fontSize(7.2).font('Helvetica-Bold');
+            yDet += doc.heightOfString(title2Str, { width: textBlockW }) + 3;
+            for (const b of bulletsSec2) {
                 doc.fontSize(6.8).font('Helvetica-Bold').fillColor('#0f172a')
-                   .text(`• ${nomDoc}: `, leftColumn + 14, yDet, { continued: true })
-                   .fillColor('#8e4785').text(`Capital ${formatCurrencyLocal(capPend)}${txtOrig}`, { continued: true })
-                   .font('Helvetica').fillColor('#334155').text(txtFin);
-                yDet += 13;
+                   .text(`• ${b.nomDoc}: `, leftColumn + 14, yDet, { width: contentWidth - 24, continued: true })
+                   .fillColor('#8e4785').text(`Capital ${formatCurrencyLocal(b.capPend)}${b.txtOrig}`, { width: contentWidth - 24, continued: true })
+                   .font('Helvetica').fillColor('#334155').text(b.txtFin, { width: contentWidth - 24 });
+                yDet += b.hB + 3;
             }
         } else {
             doc.fontSize(7.2).font('Helvetica-Bold').fillColor('#047857').text(
-                '2) Estado posterior al pago: Cuenta corriente saldada en $ 0,00 (sin comprobantes pendientes).',
+                title2Str,
                 leftColumn + 10,
-                yDet + 2
+                yDet,
+                { width: textBlockW }
             );
         }
 
@@ -4637,22 +4697,43 @@ function dibujarPoliticasFinanciacionPDF(doc, ctx) {
 
     yPos += 44;
 
-    // 6. Caso Práctico Real de la Cuenta Corriente del Cliente y Bonificación 100% en este Pago
+    // 6. Caso Práctico Real de la Cuenta Corriente del Cliente
     const pagosBonif = Array.isArray(comp?.pagos_con_financiacion_bonificada) ? comp.pagos_con_financiacion_bonificada : [];
-    const capasAbiertas = Array.isArray(salv?.comprobantes) ? salv.comprobantes : [];
+    const capasAbiertas = Array.isArray(salv?.capas_simuladas)
+        ? salv.capas_simuladas
+        : (Array.isArray(salv?.comprobantes) ? salv.comprobantes : []);
     const impMovActual = (movActual && comp?.imputaciones_por_movimiento)
         ? comp.imputaciones_por_movimiento[String(movActual.id)]
         : null;
 
+    const esPagoConFinCobrada = Boolean(impMovActual && impMovActual.tiene_financiacion_imputada);
+    const esPagoBonificado = Boolean(impMovActual && impMovActual.tiene_financiacion_bonificada);
+    const esPreviewSinMov = !movActual && capasAbiertas.length > 0;
+    const salvavidasModoActual = String(salv?.reglas_aplicadas?.salvavidas_modo || comp?.salvavidas_modo || 'HEREDAR_LISTA').trim().toUpperCase();
+    const esModoActivo = (salvavidasModoActual === 'ACTIVO' || salvavidasModoActual === 'HABILITADO');
+    const saldoActualPost = parseFloat(comp?.saldo_actual ?? cc?.saldo ?? 0) || 0;
+
     // Determinar la operación actual ejemplificativa (el pago recién asentado o la factura abierta actual)
     let opActualTitulo = '';
     let opActualMonto = 0;
+    let opActualCapCancelado = 0;
+    let opActualCapRemanente = 0;
     let opActualFinConIva = 0;
     let opActualFinNeta = 0;
     let opActualFinIva = 0;
     let opActualDias = 0;
 
-    if (impMovActual && impMovActual.tiene_financiacion_bonificada) {
+    if (esPagoConFinCobrada) {
+        const det0 = (impMovActual.detalles_comprobantes || []).find(d => d.con_financiacion) || (impMovActual.detalles_comprobantes || [])[0];
+        opActualTitulo = det0 ? (det0.comprobante_descripcion || 'Comprobante').split('(')[0].trim() : (movActual.descripcion || 'Pago actual');
+        opActualMonto = impMovActual.monto_pago_total ?? movActual.monto ?? 0;
+        opActualCapCancelado = impMovActual.capital_cancelado_total ?? 0;
+        opActualCapRemanente = det0?.capital_remanente_comprobante ?? Math.max(0, saldoActualPost);
+        opActualFinConIva = impMovActual.financiacion_con_iva_cancelada ?? 0;
+        opActualFinNeta = impMovActual.financiacion_neta_cancelada ?? 0;
+        opActualFinIva = impMovActual.financiacion_iva_cancelada ?? 0;
+        opActualDias = det0?.dias_al_pago || 16;
+    } else if (esPagoBonificado) {
         const det0 = (impMovActual.detalles_comprobantes || []).find(d => d.con_financiacion_bonificada) || (impMovActual.detalles_comprobantes || [])[0];
         opActualTitulo = det0 ? (det0.comprobante_descripcion || 'Comprobante').split('(')[0].trim() : (movActual.descripcion || 'Pago actual');
         opActualMonto = impMovActual.capital_cancelado_total || movActual.monto;
@@ -4679,15 +4760,122 @@ function dibujarPoliticasFinanciacionPDF(doc, ctx) {
         opActualDias = detU?.dias_al_pago || 17;
     }
 
-    // Calcular financiación histórica bonificada (sumando pagos previos > 14 días + capa abierta si aún no se vinculó)
+    // Calcular financiación histórica bonificada (sumando pagos previos > 14 días + capa abierta si aún no se vinculó y no es cobro con financiación)
     const finHistPrevios = parseFloat(comp?.financiacion_historica_bonificada_total || 0);
-    const finActivaPendiente = (capasAbiertas.length > 0 && !(impMovActual && impMovActual.tiene_financiacion_bonificada))
+    const finActivaPendiente = (!esPagoConFinCobrada && !esPagoBonificado && capasAbiertas.length > 0)
         ? parseFloat(salv?.financiacion_total_con_iva || 0)
         : 0;
     const totalFinBonificada = Math.round((finHistPrevios + finActivaPendiente) * 100) / 100;
     const cantOpsBonif = pagosBonif.length + (finActivaPendiente > 0 ? 1 : 0);
 
-    const caseBoxH = 112;
+    // Preparar bullets y recuadro inferior midiendo altura exacta para evitar solapamientos
+    let headerCasoTitulo = 'CASO PRÁCTICO REAL DE SU CUENTA CORRIENTE Y BONIFICACIÓN 100% EN ESTA OPERACIÓN';
+    if (esPagoConFinCobrada) {
+        headerCasoTitulo = 'CASO PRÁCTICO REAL DE SU CUENTA CORRIENTE — FINANCIACIÓN APLICADA';
+    } else if (esPreviewSinMov && esModoActivo) {
+        headerCasoTitulo = 'CASO PRÁCTICO REAL DE SU CUENTA CORRIENTE — SERVICIO DE FINANCIACIÓN ACTIVO';
+    }
+
+    const bulletsCaso = [];
+    if (esPagoConFinCobrada && opActualMonto > 0) {
+        bulletsCaso.push({
+            titulo: `• Imputación aplicada en su pago de ${fmtArs(opActualMonto)} (${opActualTitulo} — ${opActualDias} días desde la entrega):`,
+            cuerpo: `El pago canceló ${fmtArs(opActualCapCancelado)} de capital + ${fmtArs(opActualFinConIva)} de Servicio de Financiación (${fmtArs(opActualFinNeta)} neto + ${fmtArs(opActualFinIva)} IVA 21%), quedando un saldo de capital remanente de ${fmtArs(opActualCapRemanente)}.`
+        });
+        if (finHistPrevios > 1) {
+            bulletsCaso.push({
+                titulo: `• Historial previo de plazos extendidos (> 14 días) bonificados por LAMDA: ${fmtArs(finHistPrevios)}`,
+                cuerpo: `En operaciones anteriores abonadas superando los 14 días, LAMDA absorbió un total acumulado de ${fmtArs(finHistPrevios)} a costo $ 0,00 para acompañar su cuenta.`
+            });
+        }
+    } else if (opActualMonto > 0) {
+        if (esPreviewSinMov && esModoActivo) {
+            bulletsCaso.push({
+                titulo: `• Operación vigente en cuenta (${opActualTitulo} — ${opActualDias} días corridos desde la entrega):`,
+                cuerpo: `Sobre el capital pendiente de ${fmtArs(opActualMonto)}, al llevar ${opActualDias} días (superando los 7 días habituales + 3 de gracia y el tope de 14 días de comodín), la financiación devengada al día de hoy es de ${fmtArs(opActualFinConIva)} (${fmtArs(opActualFinNeta)} neto + ${fmtArs(opActualFinIva)} IVA 21%). Total exigible hoy: ${fmtArs(opActualMonto + opActualFinConIva)}.`
+            });
+            if (finHistPrevios > 1) {
+                bulletsCaso.push({
+                    titulo: `• Historial previo de plazos extendidos (> 14 días) absorbidos por LAMDA: ${fmtArs(finHistPrevios)}`,
+                    cuerpo: `En sus operaciones anteriores abonadas superando los 14 días, LAMDA absorbió ${fmtArs(finHistPrevios)} de financiación antes de activar el servicio vigente.`
+                });
+            }
+        } else {
+            bulletsCaso.push({
+                titulo: `• Ejemplo en su pago actual (${opActualTitulo} — ${opActualDias} días corridos desde la entrega):`,
+                cuerpo: `Sobre el capital de ${fmtArs(opActualMonto)}, al haberse abonado a los ${opActualDias} días (superando los 7 días habituales + 3 días de gracia y el tope de 14 días de comodín), se generó un cargo de Servicio de Financiación de ${fmtArs(opActualFinConIva)} (${fmtArs(opActualFinNeta)} neto + ${fmtArs(opActualFinIva)} IVA 21%).`
+            });
+            if (cantOpsBonif > 1 && totalFinBonificada > opActualFinConIva + 1) {
+                const finAnteriores = Math.max(0, totalFinBonificada - opActualFinConIva);
+                bulletsCaso.push({
+                    titulo: `• Historial acumulado de plazos extendidos (> 14 días) absorbidos por LAMDA: ${fmtArs(totalFinBonificada)}`,
+                    cuerpo: `Contando las operaciones anteriores abonadas superando los 14 días (${fmtArs(finAnteriores)}) más la operación actual (${fmtArs(opActualFinConIva)}), el financiamiento total brindado por LAMDA en su cuenta asciende a ${fmtArs(totalFinBonificada)}.`
+                });
+            }
+        }
+    }
+
+    // Configurar recuadro inferior (verde si bonifica, informativo azul/ámbar si cobra o si es preview ACTIVO)
+    let bottomBox = null;
+    if (esPagoConFinCobrada) {
+        bottomBox = {
+            bg: '#eff6ff',
+            border: '#0284c7',
+            titleColor: '#0369a1',
+            bodyColor: '#1e3a8a',
+            titulo: 'RESUMEN DE IMPUTACIÓN APLICADA Y BENEFICIOS A COSTO $ 0,00 EN PRÓXIMAS ÓRDENES:',
+            cuerpo: `Este pago imputó ${fmtArs(opActualCapCancelado)} a capital y ${fmtArs(opActualFinConIva)} a financiación (saldo de capital pendiente: ${fmtArs(opActualCapRemanente)}). Para operar a costo $ 0,00 en sus próximas órdenes, aproveche los plazos de 7 días (+3 de gracia), comodines trimestrales o emisión de eCheq.`
+        };
+    } else if (esPreviewSinMov && esModoActivo) {
+        const finVigHoy = parseFloat(salv?.financiacion_total_con_iva ?? opActualFinConIva ?? 0);
+        const totExigHoy = Math.round((saldoActualPost + finVigHoy) * 100) / 100;
+        bottomBox = {
+            bg: '#fffbeb',
+            border: '#d97706',
+            titleColor: '#92400e',
+            bodyColor: '#78350f',
+            titulo: `SERVICIO DE FINANCIACIÓN VIGENTE HOY (${fmtArs(finVigHoy)} C/IVA · TOTAL EXIGIBLE: ${fmtArs(totExigHoy)}):`,
+            cuerpo: 'La cuenta opera con Servicio de Financiación Activo al superar los 14 días. Puede cancelar o reducir capital mediante pagos parciales en cualquier momento y aprovechar en próximas órdenes los plazos de 7 días (+3 de gracia), comodines y eCheq a costo $ 0,00.'
+        };
+    } else {
+        const montoBonifHoy = opActualFinConIva > 0 ? opActualFinConIva : totalFinBonificada;
+        const estadoResultanteBadge = saldoActualPost < -0.01
+            ? `SALDO A FAVOR ${fmtArs(Math.abs(saldoActualPost))}`
+            : 'CUENTA EN $ 0,00';
+        const textoCierreSaldo = saldoActualPost < -0.01
+            ? `dejando un saldo a favor de ${fmtArs(Math.abs(saldoActualPost))} en su Cuenta Corriente`
+            : 'dejando su Cuenta Corriente en $ 0,00';
+        bottomBox = {
+            bg: '#dcfce7',
+            border: '#16a34a',
+            titleColor: '#166534',
+            bodyColor: '#14532d',
+            titulo: `BONIFICACIÓN 100% APLICADA HOY (${fmtArs(montoBonifHoy)} BONIFICADOS → ${estadoResultanteBadge}) Y VIGENCIA FUTURA:`,
+            cuerpo: `En esta oportunidad LAMDA bonifica el 100% de la financiación detallada, imputando su pago íntegramente al capital y ${textoCierreSaldo}. Compartimos este detalle para que a partir de las próximas órdenes pueda aprovechar los plazos de 7 días (+3 de gracia), comodines y eCheq a costo $ 0,00.`
+        };
+    }
+
+    // Medir alturas exactas antes de trazar cajas
+    const bulletTitleW = contentWidth - 20;
+    const bulletBodyW = contentWidth - 26;
+    let bulletsTotalH = 0;
+    for (const b of bulletsCaso) {
+        doc.fontSize(7.3).font('Helvetica-Bold');
+        b.hTitulo = doc.heightOfString(b.titulo, { width: bulletTitleW });
+        doc.fontSize(7.1).font('Helvetica');
+        b.hCuerpo = doc.heightOfString(b.cuerpo, { width: bulletBodyW });
+        bulletsTotalH += b.hTitulo + 2 + b.hCuerpo + 5;
+    }
+
+    const boxInW = contentWidth - 30;
+    doc.fontSize(7.3).font('Helvetica-Bold');
+    const hBottomTitle = doc.heightOfString(bottomBox.titulo, { width: boxInW });
+    doc.fontSize(7.0).font('Helvetica');
+    const hBottomBody = doc.heightOfString(bottomBox.cuerpo, { width: boxInW });
+    const bottomBoxH = Math.max(30, 5 + hBottomTitle + 2 + hBottomBody + 5);
+
+    const caseBoxH = 17 + 5 + bulletsTotalH + 2 + bottomBoxH + 7;
+
     doc.save();
     doc.roundedRect(leftColumn, yPos, contentWidth, caseBoxH, 5).fillColor('#f8fafc').fill();
     doc.roundedRect(leftColumn, yPos, contentWidth, caseBoxH, 5).strokeColor('#94a3b8').lineWidth(0.8).stroke();
@@ -4695,62 +4883,48 @@ function dibujarPoliticasFinanciacionPDF(doc, ctx) {
     doc.restore();
 
     doc.fontSize(7.8).font('Helvetica-Bold').fillColor('#ffffff').text(
-        'CASO PRÁCTICO REAL DE SU CUENTA CORRIENTE Y BONIFICACIÓN 100% EN ESTA OPERACIÓN',
+        headerCasoTitulo,
         leftColumn + 10,
-        yPos + 5
+        yPos + 5,
+        { width: contentWidth - 20 }
     );
 
     let yCase = yPos + 22;
-    if (opActualMonto > 0) {
-        doc.fontSize(7.4).font('Helvetica-Bold').fillColor('#0f172a').text(
-            `• Ejemplo en su pago actual (${opActualTitulo} — ${opActualDias} días corridos desde la entrega):`,
+    for (const b of bulletsCaso) {
+        doc.fontSize(7.3).font('Helvetica-Bold').fillColor('#0f172a').text(
+            b.titulo,
             leftColumn + 10,
-            yCase
+            yCase,
+            { width: bulletTitleW }
         );
-        yCase += 10.5;
-        doc.fontSize(7.2).font('Helvetica').fillColor('#334155').text(
-            `Sobre el capital de ${fmtArs(opActualMonto)}, al haberse abonado a los ${opActualDias} días (superando los 7 días habituales + 3 días de gracia y el tope de 14 días de comodín), se generó un cargo de Servicio de Financiación de ${fmtArs(opActualFinConIva)} (${fmtArs(opActualFinNeta)} neto + ${fmtArs(opActualFinIva)} IVA 21%).`,
+        yCase += b.hTitulo + 2;
+        doc.fontSize(7.1).font('Helvetica').fillColor('#334155').text(
+            b.cuerpo,
             leftColumn + 16,
             yCase,
-            { width: contentWidth - 26 }
+            { width: bulletBodyW }
         );
-        yCase += 20;
+        yCase += b.hCuerpo + 5;
     }
 
-    if (cantOpsBonif > 1 && totalFinBonificada > opActualFinConIva + 1) {
-        const finAnteriores = Math.max(0, totalFinBonificada - opActualFinConIva);
-        doc.fontSize(7.4).font('Helvetica-Bold').fillColor('#0f172a').text(
-            `• Historial acumulado de plazos extendidos (> 14 días) absorbidos por LAMDA: ${fmtArs(totalFinBonificada)}`,
-            leftColumn + 10,
-            yCase
-        );
-        yCase += 10.5;
-        doc.fontSize(7.2).font('Helvetica').fillColor('#334155').text(
-            `Contando las operaciones anteriores abonadas superando los 14 días (${fmtArs(finAnteriores)}) más la operación actual (${fmtArs(opActualFinConIva)}), el financiamiento total brindado por LAMDA en su cuenta asciende a ${fmtArs(totalFinBonificada)}.`,
-            leftColumn + 16,
-            yCase,
-            { width: contentWidth - 26 }
-        );
-        yCase += 20;
-    }
-
-    // Recuadro Verde de Bonificación 100% Hoy y Vigencia para Próximas Órdenes
-    const greenY = yPos + caseBoxH - 36;
+    // Recuadro inferior sin solapamiento
+    const bottomY = yCase + 2;
     doc.save();
-    doc.roundedRect(leftColumn + 8, greenY, contentWidth - 16, 31, 4).fillColor('#dcfce7').fill();
-    doc.roundedRect(leftColumn + 8, greenY, contentWidth - 16, 31, 4).strokeColor('#16a34a').lineWidth(0.9).stroke();
+    doc.roundedRect(leftColumn + 8, bottomY, contentWidth - 16, bottomBoxH, 4).fillColor(bottomBox.bg).fill();
+    doc.roundedRect(leftColumn + 8, bottomY, contentWidth - 16, bottomBoxH, 4).strokeColor(bottomBox.border).lineWidth(0.9).stroke();
     doc.restore();
 
-    doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#166534').text(
-        `BONIFICACIÓN 100% APLICADA HOY (${fmtArs(totalFinBonificada > 0 ? totalFinBonificada : opActualFinConIva)} BONIFICADOS → CUENTA EN $ 0,00) Y VIGENCIA FUTURA:`,
+    doc.fontSize(7.3).font('Helvetica-Bold').fillColor(bottomBox.titleColor).text(
+        bottomBox.titulo,
         leftColumn + 15,
-        greenY + 4.5
+        bottomY + 5,
+        { width: boxInW }
     );
-    doc.fontSize(7.1).font('Helvetica').fillColor('#14532d').text(
-        'En esta oportunidad LAMDA bonifica el 100% de la financiación detallada, imputando su pago íntegramente al capital y dejando su Cuenta Corriente en $ 0,00. Compartimos este detalle para que a partir de las próximas órdenes pueda aprovechar los plazos de 7 días (+3 de gracia), comodines y eCheq a costo $ 0,00.',
+    doc.fontSize(7.0).font('Helvetica').fillColor(bottomBox.bodyColor).text(
+        bottomBox.cuerpo,
         leftColumn + 15,
-        greenY + 14.5,
-        { width: contentWidth - 30 }
+        bottomY + 5 + hBottomTitle + 2,
+        { width: boxInW }
     );
 
     yPos += caseBoxH + 8;
@@ -5756,5 +5930,6 @@ exports._testHelpers = {
     prepararContextoEnvioReporteSaldo,
     despacharItemLoteSaldo,
     formatearFechaArchivoArgentina,
-    dibujarReciboPDF
+    dibujarReciboPDF,
+    dibujarPoliticasFinanciacionPDF
 };
