@@ -81,10 +81,12 @@ async function main() {
 
     assert(mantHtml.includes('FACTURACION_EXTERNA') && mantHtml.includes('Enviar a Artículos Búnker'), 'Faltan mejoras UI en gestion-mantenimiento.html');
     assert(capHtml.includes('Separado / En Camioneta / En Tránsito'), 'Falta etiqueta Bolsillo 5 en capital-mercaderia.html');
+    assert(capHtml.includes('capital-mercaderia.js?v=20261204_v2'), 'Falta cache-buster v=20261204_v2 en capital-mercaderia.html');
     assert(capHtml.includes('link-gestor-mantenimiento'), 'Falta enlace directo a Gestor de Mantenimiento');
-    assert(capJs.includes('titulo_humano') && capJs.includes('resolveAppUrl'), 'Faltan mejoras Salud Contable humana en capital-mercaderia.js');
+    assert(capJs.includes('avisos_numerados') && capJs.includes('resolveAppUrl'), 'Falta lista numerada cotidiana de Salud Contable en capital-mercaderia.js');
+    assert(!capJs.includes('Desfasaje >25%') && !capJs.includes('costo_base vs receta'), 'No debe haber jerga técnica en capital-mercaderia.js');
     assert(!/wa\.me\/|api\.whatsapp\.com|mailto:/i.test(capHtml + '\n' + capJs), 'No se permiten enlaces wa.me/mailto: en Monitor de Capital');
-    console.log('✅ 1. Sintaxis JS y reglas estáticas de vistas OK.');
+    console.log('✅ 1. Sintaxis JS y reglas estáticas de vistas (incl. cache-buster v2 y 0 jerga) OK.');
 
     const pool = getSharedPool({ database: 'etiquetas_pruebas' });
 
@@ -197,8 +199,11 @@ async function main() {
         const movId1 = Number(movRes.rows[0].id);
         cleanup.movIds.push(movId1);
 
+        const t0ConFilas = Date.now();
         const stockMantListRes = await invokeHandler(mantenimientoCtrl.getStockMantenimiento);
+        const msConFilas = Date.now() - t0ConFilas;
         assert.strictEqual(stockMantListRes.status, 200);
+        assert(msConFilas < 100, `getStockMantenimiento con fila viva debe tardar < 100 ms (tardó ${msConFilas} ms)`);
         const rowMov1 = stockMantListRes.body.find((r) => Number(r.id) === movId1);
         assert(rowMov1, 'getStockMantenimiento debe devolver el movimiento de prueba');
         assert.strictEqual(rowMov1.estado, 'CONCILIADO', 'Debe marcar estado CONCILIADO al detectar NC externa aprobada');
@@ -410,18 +415,24 @@ async function main() {
             `Bolsillo 1 (Estantería Libre) debe restar exactamente -${costoEsperado}`
         );
 
-        // Validar Salud Contable en lenguaje humano
-        const alertas = [
-            ...(vivoPedidoListo.salud_contable.sin_costo || []),
-            ...(vivoPedidoListo.salud_contable.stocks_negativos || []),
-            ...(vivoPedidoListo.salud_contable.desfasaje_receta || [])
-        ];
-        for (const al of alertas) {
-            assert(al.titulo_humano && al.titulo_humano.length > 8, 'Falta titulo_humano en alerta contable');
-            assert(al.explicacion_humana && al.explicacion_humana.length > 20, 'Falta explicacion_humana en alerta contable');
-            assert(al.url_accion && al.label_accion, 'Falta enlace directo en alerta contable');
-        }
-        console.log(`✅ 5. Bolsillo 5 (Pedido_Listo -> En Tránsito sin doble conteo) y Salud Contable humana (${alertas.length} alertas formateadas) OK.`);
+        // Validar Salud Contable en lenguaje cotidiano (lista numerada 1..N, sin jerga técnica)
+        const avisos = vivoPedidoListo.salud_contable.avisos_numerados || [];
+        assert.strictEqual(avisos.length, vivoPedidoListo.salud_contable.total_alertas, 'avisos_numerados debe coincidir exacto con total_alertas');
+        avisos.forEach((av, idx) => {
+            assert.strictEqual(av.numero, idx + 1, 'Numeración correlativa 1..N inválida');
+            assert(av.texto && av.texto.length > 15, 'Falta texto cotidiano en aviso');
+            assert(!/costo_base|desfasaje|>25%|costo_receta/i.test(av.texto), `Texto de aviso contiene jerga técnica: ${av.texto}`);
+            assert(av.url_accion && ['Ir a Ingredientes', 'Ir a Búnker'].includes(av.label_accion), `Botón inesperado: ${av.label_accion}`);
+        });
+
+        // Medir latencia de getStockMantenimiento sin filas vivas (o estado base Lab)
+        const t0Base = Date.now();
+        const emptyListRes = await invokeHandler(mantenimientoCtrl.getStockMantenimiento);
+        const msBase = Date.now() - t0Base;
+        assert.strictEqual(emptyListRes.status, 200);
+        assert(msBase < 100, `getStockMantenimiento base debe tardar < 100 ms (tardó ${msBase} ms)`);
+
+        console.log(`✅ 5. Bolsillo 5 (0% doble conteo), Salud Contable cotidiana (${avisos.length} avisos) y latencia Mantenimiento (${msConFilas} ms con fila / ${msBase} ms base) OK.`);
     } finally {
         // Restaurar exactamente etiquetas_pruebas
         for (const id of cleanup.svmIds) {

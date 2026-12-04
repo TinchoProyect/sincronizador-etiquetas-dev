@@ -24,256 +24,508 @@ const cleanUpMaintenanceRecord = async (client, movimientoId, reason) => {
 
 /**
  * Obtener stock actual en mantenimiento (Cuarentena)
- * Fuente: public.stock_real_consolidado
+ * Optimizado en 2 fases para evitar costo estimado inflado / JIT de PostgreSQL (< 30 ms).
  */
 async function getStockMantenimiento(req, res) {
     try {
         console.log('🔍 [MANTENIMIENTO] Consultando stock en cuartena...');
 
-        const query = `
-            WITH saldos_clientes AS (
-                SELECT 
-                    mm.id as id_movimiento,
-                    mm.id_presupuesto_origen,
-                    p.factura_id AS presup_factura_id,
-                    CASE 
-                        WHEN (p.comprobante_lomasoft IS NOT NULL AND TRIM(p.comprobante_lomasoft) != '')
-                             OR (p_padre.comprobante_lomasoft IS NOT NULL AND TRIM(p_padre.comprobante_lomasoft) != '') THEN 'LOMASOFT'
-                        WHEN p.factura_id IS NOT NULL OR p_padre.factura_id IS NOT NULL THEN 'LAMDA'
-                        ELSE COALESCE(p.origen_facturacion, p_padre.origen_facturacion)
-                    END as origen_facturacion,
-                    mm.articulo_numero,
-                    mm.ingrediente_id,
-                    mm.id_orden_tratamiento,
-                    COALESCE(p.id_cliente::text, ot.id_cliente::text) AS cliente_id,
-                    COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, c.otros, 'Desconocido') as cliente_nombre,
-                    COALESCE(p.id_ruta, ot.id_ruta) AS origen_ruta_id,
-                    ot.fecha_validacion_chofer AS fecha_retiro_origen,
-                    COALESCE(p.comprobante_lomasoft, p_padre.comprobante_lomasoft) AS presup_comprobante_lomasoft,
-                    p.fecha AS presup_fecha,
-                    p.estado AS estado_presupuesto,
-                    mm.cantidad AS stock_mantenimiento,
-                    mm.fecha_movimiento as ultima_actualizacion,
-                    mm.usuario AS usuario,
-                    mm.tipo_movimiento,
-                    mm.observaciones,
-                    mm.historial_tratamientos::text AS historial_tratamientos,
-                    mm.estado as transaccion_estado,
-                    ot.codigo_qr_hash as hash
-                FROM public.mantenimiento_movimientos mm
-                LEFT JOIN public.presupuestos p ON mm.id_presupuesto_origen = p.id
-                LEFT JOIN LATERAL (
-                    SELECT p_orig.id, p_orig.comprobante_lomasoft, p_orig.factura_id, p_orig.origen_facturacion
-                    FROM public.presupuestos p_orig
-                    LEFT JOIN public.factura_facturas f_orig ON f_orig.presupuesto_id = p_orig.id AND f_orig.tipo_cbte IN (1, 6, 11)
-                    WHERE (p.tipo_comprobante = 'Orden de Retiro' OR p.estado IN ('Orden de Retiro', 'Administrativa NC'))
-                      AND p.origen_numero_factura IS NOT NULL
-                      AND TRIM(p.origen_numero_factura) != ''
-                      AND (
-                          p_orig.id::text = TRIM(p.origen_numero_factura)
-                          OR (
-                              f_orig.cbte_nro::text = TRIM(p.origen_numero_factura)
-                              AND (
-                                  (p.origen_punto_venta ~ '^[0-9]+$' AND f_orig.pto_vta = CAST(p.origen_punto_venta AS INTEGER))
-                                  OR f_orig.cliente_id::text = p.id_cliente::text
-                              )
-                          )
-                      )
-                    ORDER BY (p_orig.id::text = TRIM(p.origen_numero_factura)) DESC, p_orig.id DESC
-                    LIMIT 1
-                ) p_padre ON true
-                LEFT JOIN public.ordenes_tratamiento ot ON mm.id_orden_tratamiento = ot.id
-                LEFT JOIN public.clientes c ON COALESCE(p.id_cliente::text, ot.id_cliente::text) = c.cliente_id::text
-                WHERE mm.estado IN ('PENDIENTE', 'CONCILIADO', 'BORRADOR', 'EN_TRATAMIENTO')
-                  AND mm.tipo_movimiento IN ('INGRESO', 'TRASLADO_INTERNO_VENTAS', 'TRASLADO_INTERNO_INGREDIENTES', 'RETORNO_TRATAMIENTO', 'RETIRO_TRATAMIENTO')
-                  AND mm.cantidad > 0
-            )
-            SELECT 
-                sc.id_movimiento AS id,
-                sc.id_presupuesto_origen,
-                sc.origen_facturacion,
-                sc.articulo_numero,
-                sc.ingrediente_id,
-                sc.id_orden_tratamiento,
-                sc.hash,
-                COALESCE(a.nombre, i.nombre, sc.articulo_numero, sc.ingrediente_id::text) AS descripcion,
-                sc.stock_mantenimiento,
-                s.stock_lomasoft,
-                s.stock_movimientos,
-                s.stock_ajustes,
-                sc.ultima_actualizacion,
-                sc.tipo_movimiento,
-                NULLIF(TRIM(sc.usuario), '') AS usuario_id,
-                COALESCE(u_resp.nombre_completo, NULLIF(TRIM(sc.usuario), ''), 'SISTEMA') AS usuario,
-                sc.historial_tratamientos,
-                sc.origen_ruta_id,
-                sc.fecha_retiro_origen,
-                COALESCE(s.kilos_unidad, 1) as kilos_unidad, 
-                sc.cliente_id,
-                CASE 
-                    WHEN nc.nro_comprobante_externo IS NOT NULL THEN 'CONCILIADO'
-                    WHEN (nc_estado.fact_cae IS NOT NULL AND BTRIM(nc_estado.fact_cae) != '')
-                         OR nc_estado.fact_estado IN ('APROBADA', 'APROBADA_LOCAL') THEN 'CONCILIADO'
-                    ELSE sc.transaccion_estado
-                END as estado,
-                sc.cliente_nombre,
-                COALESCE(
-                    nc.nro_comprobante_externo,
-                    CASE
-                        WHEN nc_estado.fact_cbte_nro IS NOT NULL THEN
-                            LPAD(COALESCE(nc_estado.fact_pto_vta, 0)::text, 4, '0') || '-' || LPAD(nc_estado.fact_cbte_nro::text, 8, '0')
-                        ELSE NULL
-                    END
-                ) as nc_nro,
-                COALESCE(
-                    nc.tipo_comprobante,
-                    CASE nc_estado.fact_tipo_cbte
-                        WHEN 3 THEN 'NC A'
-                        WHEN 8 THEN 'NC B'
-                        WHEN 13 THEN 'NC C'
-                        ELSE CASE WHEN nc_estado.fact_id IS NOT NULL THEN 'NC' ELSE NULL END
-                    END
-                ) as nc_tipo,
-                COALESCE(nc.fecha_comprobante::text, nc_estado.fact_fecha::text) as nc_fecha,
-                nc_estado.fact_id AS nc_id,
-                nc_estado.fact_cae AS nc_cae,
-                nc_estado.nc_origen AS nc_origen,
-                CASE
-                    WHEN nc_estado.fact_id IS NOT NULL AND nc_estado.fact_cbte_nro IS NOT NULL THEN
-                        EXISTS (
-                            SELECT 1
-                            FROM public.stock_ventas_movimientos svm
-                            WHERE UPPER(BTRIM(svm.articulo_numero)) = UPPER(BTRIM(COALESCE(a.numero, sc.articulo_numero)))
-                              AND LOWER(COALESCE(svm.origen_ingreso, '')) = 'facturacion'
-                              AND LOWER(COALESCE(svm.tipo, '')) IN ('ingreso', 'reversion', 'devolucion')
-                              AND (
-                                  COALESCE(svm.observaciones, '') ILIKE '%#' || nc_estado.fact_pto_vta::text || '-' || nc_estado.fact_cbte_nro::text || '%'
-                                  OR COALESCE(svm.observaciones, '') ILIKE '%' || LPAD(COALESCE(nc_estado.fact_pto_vta, 0)::text, 4, '0') || '-' || LPAD(nc_estado.fact_cbte_nro::text, 8, '0') || '%'
-                              )
-                        )
-                    ELSE false
-                END AS nc_ya_reintegro_stock,
-                CASE 
-                    WHEN (nc_estado.fact_cae IS NOT NULL AND BTRIM(nc_estado.fact_cae) != '')
-                         OR nc_estado.fact_estado IN ('APROBADA', 'APROBADA_LOCAL') THEN 'COMPLETADO'
-                    WHEN nc_estado.fact_estado IS NOT NULL THEN 'BORRADOR'
-                    ELSE 'DISPONIBLE'
-                END AS estado_nc,
-                tto.tratamiento_estado,
-                tto.tratamiento_id,
-                tto.tipo_tratamiento,
-                sc.observaciones,
-                or_retiro.id_orden_retiro
-            FROM saldos_clientes sc
-            LEFT JOIN public.articulos a ON (UPPER(BTRIM(sc.articulo_numero)) = UPPER(BTRIM(a.numero)) OR (a.codigo_barras IS NOT NULL AND BTRIM(sc.articulo_numero) = BTRIM(a.codigo_barras)))
-            LEFT JOIN public.ingredientes i ON sc.ingrediente_id = i.id
-            LEFT JOIN public.stock_real_consolidado s ON (UPPER(BTRIM(sc.articulo_numero)) = UPPER(BTRIM(s.articulo_numero)) OR (s.codigo_barras IS NOT NULL AND BTRIM(sc.articulo_numero) = BTRIM(s.codigo_barras)))
-            LEFT JOIN public.usuarios u_resp ON u_resp.id::text = sc.usuario::text
-            LEFT JOIN LATERAL (
-                SELECT 
-                    mc.nro_comprobante_externo,
-                    mc.tipo_comprobante,
-                    mc.fecha_comprobante
-                FROM public.mantenimiento_conciliaciones mc
-                JOIN public.mantenimiento_conciliacion_items mci ON mc.id = mci.id_conciliacion
-                WHERE mci.id_movimiento_origen = sc.id_movimiento
-                ORDER BY mc.fecha_comprobante DESC
-                LIMIT 1
-            ) nc ON true
-            LEFT JOIN LATERAL (
-                SELECT p_retiro.id AS id_orden_retiro
-                FROM public.presupuestos p_retiro
-                WHERE (
-                    p_retiro.origen_numero_factura = sc.id_presupuesto_origen::text
-                    OR p_retiro.id = sc.id_presupuesto_origen
-                    OR p_retiro.origen_numero_factura IN (
-                        SELECT ff_orig.cbte_nro::text
-                        FROM public.factura_facturas ff_orig
-                        WHERE ff_orig.presupuesto_id = sc.id_presupuesto_origen
-                          AND ff_orig.cbte_nro IS NOT NULL
-                    )
-                )
-                  AND (p_retiro.tipo_comprobante = 'Orden de Retiro' OR p_retiro.estado IN ('Orden de Retiro', 'Administrativa NC'))
-                ORDER BY (p_retiro.id = sc.id_presupuesto_origen) DESC, p_retiro.id DESC
-                LIMIT 1
-            ) or_retiro ON true
-            LEFT JOIN LATERAL (
-                SELECT
-                    ff.id AS fact_id,
-                    ff.tipo_cbte AS fact_tipo_cbte,
-                    ff.pto_vta AS fact_pto_vta,
-                    ff.cbte_nro AS fact_cbte_nro,
-                    ff.fecha_emision AS fact_fecha,
-                    ff.estado AS fact_estado,
-                    ff.cae AS fact_cae,
-                    CASE WHEN mm_nc.id IS NOT NULL THEN 'MANTENIMIENTO' ELSE 'FACTURACION_EXTERNA' END AS nc_origen
-                FROM public.factura_facturas ff
-                LEFT JOIN public.mantenimiento_movimientos mm_nc
-                    ON mm_nc.tipo_movimiento = 'EMISION_NC'
-                   AND mm_nc.estado IS DISTINCT FROM 'ANULADO'
-                   AND mm_nc.estado IS DISTINCT FROM 'REVERTIDO'
-                   AND (SUBSTRING(mm_nc.observaciones FROM '\\[NC Generada ID: (\\d+)\\]'))::int = ff.id
-                   AND (
-                       (mm_nc.observaciones LIKE '%[MovID: ' || sc.id_movimiento || ']%')
-                       OR (
-                           sc.id_presupuesto_origen IS NOT NULL
-                           AND mm_nc.id_presupuesto_origen = sc.id_presupuesto_origen
-                           AND (
-                               UPPER(BTRIM(mm_nc.articulo_numero)) = UPPER(BTRIM(sc.articulo_numero))
-                               OR UPPER(BTRIM(mm_nc.articulo_numero)) = UPPER(BTRIM(a.numero))
-                               OR (a.codigo_barras IS NOT NULL AND BTRIM(mm_nc.articulo_numero) = BTRIM(a.codigo_barras))
-                           )
-                           AND mm_nc.id > sc.id_movimiento
-                       )
-                   )
-                WHERE COALESCE(UPPER(ff.estado), '') NOT IN ('ANULADA', 'RECHAZADA')
-                  AND (
-                      mm_nc.id IS NOT NULL
-                      OR (
-                          ff.tipo_cbte IN (3, 8, 13)
-                          AND (
-                              (sc.presup_factura_id IS NOT NULL AND ff.id = sc.presup_factura_id)
-                              OR (sc.id_presupuesto_origen IS NOT NULL AND ff.presupuesto_id = sc.id_presupuesto_origen)
-                              OR (or_retiro.id_orden_retiro IS NOT NULL AND ff.presupuesto_id = or_retiro.id_orden_retiro)
-                          )
-                          AND (
-                              sc.articulo_numero IS NULL
-                              OR EXISTS (
-                                  SELECT 1
-                                  FROM public.factura_factura_items ffi
-                                  WHERE ffi.factura_id = ff.id
-                                    AND (
-                                        UPPER(BTRIM(ffi.articulo_id)) = UPPER(BTRIM(sc.articulo_numero))
-                                        OR UPPER(BTRIM(ffi.articulo_id)) = UPPER(BTRIM(a.numero))
-                                        OR (a.codigo_barras IS NOT NULL AND BTRIM(ffi.articulo_id) = BTRIM(a.codigo_barras))
-                                    )
-                              )
-                          )
-                      )
-                  )
-                ORDER BY
-                    (mm_nc.id IS NOT NULL) DESC,
-                    ((ff.cae IS NOT NULL AND BTRIM(ff.cae) != '') OR ff.estado IN ('APROBADA', 'APROBADA_LOCAL')) DESC,
-                    ff.id DESC
-                LIMIT 1
-            ) nc_estado ON true
-            LEFT JOIN LATERAL (
-                SELECT tt.estado as tratamiento_estado, tt.id as tratamiento_id, tt.tipo_tratamiento
-                FROM public.mantenimiento_tratamientos_items tti
-                JOIN public.mantenimiento_tratamientos tt ON tti.id_tratamiento = tt.id
-                WHERE (tti.id_movimiento_origen = sc.id_movimiento 
-                       OR (tti.id_movimiento_origen IS NULL AND (tti.articulo_numero = sc.articulo_numero OR (sc.articulo_numero IS NULL AND tti.articulo_numero IS NULL AND tti.ingrediente_id = sc.ingrediente_id))
-                                                            AND (tti.id_cliente_origen::text = sc.cliente_id::text OR (sc.cliente_id IS NULL AND tti.id_cliente_origen IS NULL))
-                          )
-                      )
-                  AND tt.estado IN ('ARMANDO', 'EN_CUARENTENA', 'EN_ACONDICIONAMIENTO')
-                LIMIT 1
-            ) tto ON true
-            ORDER BY sc.ultima_actualizacion DESC
+        // Fase 1: Obtener únicamente movimientos vivos (< 5 ms, sin LATERALs pesados)
+        const baseQuery = `
+            SELECT
+                mm.id,
+                mm.id_presupuesto_origen,
+                mm.articulo_numero,
+                mm.ingrediente_id,
+                mm.id_orden_tratamiento,
+                mm.cantidad AS stock_mantenimiento,
+                mm.fecha_movimiento AS ultima_actualizacion,
+                mm.usuario AS usuario_raw,
+                mm.tipo_movimiento,
+                mm.observaciones,
+                mm.historial_tratamientos::text AS historial_tratamientos,
+                mm.estado AS transaccion_estado,
+                p.factura_id AS presup_factura_id,
+                p.comprobante_lomasoft AS presup_comp_lomasoft,
+                p.origen_facturacion AS presup_origen_fac,
+                p.tipo_comprobante AS presup_tipo_comprobante,
+                p.estado AS presup_estado,
+                p.origen_numero_factura AS presup_orig_num_fac,
+                p.origen_punto_venta AS presup_orig_pto_vta,
+                p.id_cliente::text AS presup_cliente_id,
+                p.id_ruta AS presup_ruta_id,
+                ot.id_cliente::text AS ot_cliente_id,
+                ot.id_ruta AS ot_ruta_id,
+                ot.fecha_validacion_chofer AS fecha_retiro_origen,
+                ot.codigo_qr_hash AS hash,
+                COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, c.otros, 'Desconocido') AS cliente_nombre,
+                i.nombre AS ing_nombre,
+                u_resp.nombre_completo AS usuario_nombre
+            FROM public.mantenimiento_movimientos mm
+            LEFT JOIN public.presupuestos p ON mm.id_presupuesto_origen = p.id
+            LEFT JOIN public.ordenes_tratamiento ot ON mm.id_orden_tratamiento = ot.id
+            LEFT JOIN public.clientes c ON c.cliente_id::text = COALESCE(p.id_cliente::text, ot.id_cliente::text)
+            LEFT JOIN public.ingredientes i ON mm.ingrediente_id = i.id
+            LEFT JOIN public.usuarios u_resp ON u_resp.id::text = NULLIF(TRIM(mm.usuario), '')
+            WHERE mm.estado IN ('PENDIENTE', 'CONCILIADO', 'BORRADOR', 'EN_TRATAMIENTO')
+              AND mm.tipo_movimiento IN ('INGRESO', 'TRASLADO_INTERNO_VENTAS', 'TRASLADO_INTERNO_INGREDIENTES', 'RETORNO_TRATAMIENTO', 'RETIRO_TRATAMIENTO')
+              AND mm.cantidad > 0
+            ORDER BY mm.fecha_movimiento DESC
         `;
 
-        const result = await pool.query(query);
-        res.json(result.rows);
+        const baseRes = await pool.query(baseQuery);
+        const baseRows = baseRes.rows;
+
+        if (baseRows.length === 0) {
+            return res.json([]);
+        }
+
+        // Fase 2: Enriquecimiento en lote únicamente para los N movimientos vivos
+        const movIds = [];
+        const presupIdsSet = new Set();
+        const presupFacturaIdsSet = new Set();
+        const artUpperSet = new Set();
+        const artRawSet = new Set();
+        const origNumsSet = new Set();
+
+        for (const r of baseRows) {
+            movIds.push(Number(r.id));
+            if (r.id_presupuesto_origen) presupIdsSet.add(Number(r.id_presupuesto_origen));
+            if (r.presup_factura_id) presupFacturaIdsSet.add(Number(r.presup_factura_id));
+            if (r.articulo_numero && String(r.articulo_numero).trim() !== '') {
+                const raw = String(r.articulo_numero).trim();
+                artRawSet.add(raw);
+                artUpperSet.add(raw.toUpperCase());
+            }
+            const esRetiro = r.presup_tipo_comprobante === 'Orden de Retiro'
+                || ['Orden de Retiro', 'Administrativa NC'].includes(r.presup_estado);
+            if (esRetiro && r.presup_orig_num_fac && String(r.presup_orig_num_fac).trim() !== '') {
+                origNumsSet.add(String(r.presup_orig_num_fac).trim());
+            }
+        }
+
+        const presupIds = Array.from(presupIdsSet);
+        const presupIdsText = presupIds.map((x) => String(x));
+        const artUppers = Array.from(artUpperSet);
+        const artRaws = Array.from(artRawSet);
+        const origNums = Array.from(origNumsSet);
+
+        const emptyPromise = Promise.resolve({ rows: [] });
+
+        const [
+            artRes,
+            stockRes,
+            concRes,
+            tratRes,
+            emisionNcRes,
+            orRetiroRes,
+            origPresRes,
+            origFacRes
+        ] = await Promise.all([
+            artUppers.length > 0
+                ? pool.query(
+                    `SELECT numero, nombre, codigo_barras
+                     FROM public.articulos
+                     WHERE UPPER(BTRIM(numero)) = ANY($1::text[])
+                        OR (codigo_barras IS NOT NULL AND BTRIM(codigo_barras) = ANY($2::text[]))`,
+                    [artUppers, artRaws]
+                )
+                : emptyPromise,
+            artUppers.length > 0
+                ? pool.query(
+                    `SELECT articulo_numero, codigo_barras, stock_lomasoft, stock_movimientos, stock_ajustes, kilos_unidad
+                     FROM public.stock_real_consolidado
+                     WHERE UPPER(BTRIM(articulo_numero)) = ANY($1::text[])
+                        OR (codigo_barras IS NOT NULL AND BTRIM(codigo_barras) = ANY($2::text[]))`,
+                    [artUppers, artRaws]
+                )
+                : emptyPromise,
+            pool.query(
+                `SELECT mci.id_movimiento_origen, mc.nro_comprobante_externo, mc.tipo_comprobante, mc.fecha_comprobante
+                 FROM public.mantenimiento_conciliacion_items mci
+                 JOIN public.mantenimiento_conciliaciones mc ON mc.id = mci.id_conciliacion
+                 WHERE mci.id_movimiento_origen = ANY($1::int[])
+                 ORDER BY mc.fecha_comprobante DESC`,
+                [movIds]
+            ),
+            pool.query(
+                `SELECT tti.id_movimiento_origen, tti.articulo_numero, tti.ingrediente_id, tti.id_cliente_origen::text AS id_cliente_origen,
+                        tt.id AS tratamiento_id, tt.estado AS tratamiento_estado, tt.tipo_tratamiento
+                 FROM public.mantenimiento_tratamientos tt
+                 JOIN public.mantenimiento_tratamientos_items tti ON tti.id_tratamiento = tt.id
+                 WHERE tt.estado IN ('ARMANDO', 'EN_CUARENTENA', 'EN_ACONDICIONAMIENTO')`
+            ),
+            pool.query(
+                `SELECT id, id_presupuesto_origen, articulo_numero, observaciones
+                 FROM public.mantenimiento_movimientos
+                 WHERE tipo_movimiento = 'EMISION_NC'
+                   AND estado IS DISTINCT FROM 'ANULADO'
+                   AND estado IS DISTINCT FROM 'REVERTIDO'
+                   AND (
+                       ($1::int[] IS NOT NULL AND cardinality($1::int[]) > 0 AND id_presupuesto_origen = ANY($1::int[]))
+                       OR observaciones LIKE ANY($2::text[])
+                   )
+                 ORDER BY id DESC`,
+                [presupIds, movIds.map((id) => `%[MovID: ${id}]%`)]
+            ),
+            presupIds.length > 0
+                ? pool.query(
+                    `SELECT id, origen_numero_factura, tipo_comprobante, estado
+                     FROM public.presupuestos
+                     WHERE (tipo_comprobante = 'Orden de Retiro' OR estado IN ('Orden de Retiro', 'Administrativa NC'))
+                       AND (
+                           id = ANY($1::int[])
+                           OR origen_numero_factura = ANY($2::text[])
+                           OR origen_numero_factura IN (
+                               SELECT cbte_nro::text
+                               FROM public.factura_facturas
+                               WHERE presupuesto_id = ANY($1::int[])
+                                 AND cbte_nro IS NOT NULL
+                           )
+                       )
+                     ORDER BY id DESC`,
+                    [presupIds, presupIdsText]
+                )
+                : emptyPromise,
+            origNums.length > 0
+                ? pool.query(
+                    `SELECT id, comprobante_lomasoft, factura_id, origen_facturacion
+                     FROM public.presupuestos
+                     WHERE id::text = ANY($1::text[])
+                     ORDER BY id DESC`,
+                    [origNums]
+                )
+                : emptyPromise,
+            origNums.length > 0
+                ? pool.query(
+                    `SELECT f_orig.pto_vta, f_orig.cbte_nro, f_orig.cliente_id::text AS cliente_id,
+                            p_orig.id AS p_id, p_orig.comprobante_lomasoft, p_orig.factura_id, p_orig.origen_facturacion
+                     FROM public.factura_facturas f_orig
+                     JOIN public.presupuestos p_orig ON p_orig.id = f_orig.presupuesto_id
+                     WHERE f_orig.tipo_cbte IN (1, 6, 11)
+                       AND f_orig.cbte_nro IS NOT NULL
+                       AND f_orig.cbte_nro::text = ANY($1::text[])
+                     ORDER BY p_orig.id DESC`,
+                    [origNums]
+                )
+                : emptyPromise
+        ]);
+
+        // Indexar Artículos y Stock
+        const artByUpper = new Map();
+        const artByBarcode = new Map();
+        for (const a of artRes.rows) {
+            if (a.numero) artByUpper.set(String(a.numero).trim().toUpperCase(), a);
+            if (a.codigo_barras) artByBarcode.set(String(a.codigo_barras).trim(), a);
+        }
+
+        const stockByUpper = new Map();
+        const stockByBarcode = new Map();
+        for (const s of stockRes.rows) {
+            if (s.articulo_numero) stockByUpper.set(String(s.articulo_numero).trim().toUpperCase(), s);
+            if (s.codigo_barras) stockByBarcode.set(String(s.codigo_barras).trim(), s);
+        }
+
+        const resolveArt = (codigo) => {
+            if (!codigo) return null;
+            const c = String(codigo).trim();
+            return artByUpper.get(c.toUpperCase()) || artByBarcode.get(c) || null;
+        };
+        const resolveStock = (codigo) => {
+            if (!codigo) return null;
+            const c = String(codigo).trim();
+            return stockByUpper.get(c.toUpperCase()) || stockByBarcode.get(c) || null;
+        };
+
+        // Conciliaciones por movId
+        const concByMovId = new Map();
+        for (const c of concRes.rows) {
+            const k = Number(c.id_movimiento_origen);
+            if (!concByMovId.has(k)) concByMovId.set(k, c);
+        }
+
+        // Indexar p_padre y or_retiro
+        const origPresByIdStr = new Map();
+        for (const op of origPresRes.rows) {
+            origPresByIdStr.set(String(op.id), op);
+        }
+
+        const resolverPadre = (r) => {
+            const esRetiro = r.presup_tipo_comprobante === 'Orden de Retiro'
+                || ['Orden de Retiro', 'Administrativa NC'].includes(r.presup_estado);
+            if (!esRetiro || !r.presup_orig_num_fac) return null;
+            const ref = String(r.presup_orig_num_fac).trim();
+            if (!ref) return null;
+            if (origPresByIdStr.has(ref)) return origPresByIdStr.get(ref);
+            const ptoTrim = r.presup_orig_pto_vta ? String(r.presup_orig_pto_vta).trim() : '';
+            const ptoInt = /^\d+$/.test(ptoTrim) ? parseInt(ptoTrim, 10) : null;
+            return origFacRes.rows.find((f) => {
+                if (String(f.cbte_nro) !== ref) return false;
+                if (ptoInt !== null && Number(f.pto_vta) === ptoInt) return true;
+                return f.cliente_id && r.presup_cliente_id && f.cliente_id === r.presup_cliente_id;
+            }) || null;
+        };
+
+        const resolverOrRetiroId = (r) => {
+            if (!r.id_presupuesto_origen) return null;
+            const pid = Number(r.id_presupuesto_origen);
+            const exact = orRetiroRes.rows.find((o) => Number(o.id) === pid);
+            if (exact) return Number(exact.id);
+            const byRef = orRetiroRes.rows.find((o) => o.origen_numero_factura !== null);
+            return byRef ? Number(byRef.id) : null;
+        };
+
+        // Recolectar facturas candidatas para NC (EMISION_NC + factura_facturas externas)
+        const emisionNcFacIdsSet = new Set();
+        const emisionNcParsed = emisionNcRes.rows.map((e) => {
+            const obs = String(e.observaciones || '');
+            const mNc = obs.match(/\[NC Generada ID:\s*(\d+)\]/);
+            const mMov = obs.match(/\[MovID:\s*(\d+)\]/);
+            const ncFacId = mNc ? Number(mNc[1]) : null;
+            const targetMovId = mMov ? Number(mMov[1]) : null;
+            if (ncFacId) emisionNcFacIdsSet.add(ncFacId);
+            return { ...e, ncFacId, targetMovId };
+        });
+
+        const ncPresupIdsSet = new Set(presupIds);
+        const orRetiroIdByMov = new Map();
+        for (const r of baseRows) {
+            const orId = resolverOrRetiroId(r);
+            orRetiroIdByMov.set(Number(r.id), orId);
+            if (orId) ncPresupIdsSet.add(orId);
+        }
+
+        const candidateFacIds = Array.from(new Set([...emisionNcFacIdsSet, ...presupFacturaIdsSet]));
+        const candidatePresupIds = Array.from(ncPresupIdsSet);
+
+        let facturasList = [];
+        let facturaItemsByFacId = new Map();
+        if (candidateFacIds.length > 0 || candidatePresupIds.length > 0) {
+            const facRes = await pool.query(
+                `SELECT id, tipo_cbte, pto_vta, cbte_nro, fecha_emision, estado, cae, presupuesto_id
+                 FROM public.factura_facturas
+                 WHERE COALESCE(UPPER(estado), '') NOT IN ('ANULADA', 'RECHAZADA')
+                   AND (
+                       ($1::bigint[] IS NOT NULL AND cardinality($1::bigint[]) > 0 AND id = ANY($1::bigint[]))
+                       OR (
+                           tipo_cbte IN (3, 8, 13)
+                           AND $2::int[] IS NOT NULL AND cardinality($2::int[]) > 0
+                           AND presupuesto_id = ANY($2::int[])
+                       )
+                   )
+                 ORDER BY id DESC`,
+                [candidateFacIds, candidatePresupIds]
+            );
+            facturasList = facRes.rows;
+
+            if (facturasList.length > 0) {
+                const fIds = facturasList.map((f) => Number(f.id));
+                const ffiRes = await pool.query(
+                    `SELECT factura_id, articulo_id
+                     FROM public.factura_factura_items
+                     WHERE factura_id = ANY($1::bigint[])`,
+                    [fIds]
+                );
+                for (const fi of ffiRes.rows) {
+                    const fid = Number(fi.factura_id);
+                    if (!facturaItemsByFacId.has(fid)) facturaItemsByFacId.set(fid, []);
+                    facturaItemsByFacId.get(fid).push(fi);
+                }
+            }
+        }
+
+        const facturaById = new Map(facturasList.map((f) => [Number(f.id), f]));
+
+        // Solo si existen NCs con cbte_nro y artículos asociados, chequear reingresos previos en stock_ventas_movimientos
+        const ncsConNumero = facturasList.filter((f) => f.cbte_nro !== null && f.cbte_nro !== undefined);
+        const svmReingresosPorSkuUpper = new Map();
+        if (ncsConNumero.length > 0 && artUppers.length > 0) {
+            const canonicalUppers = Array.from(new Set([
+                ...artUppers,
+                ...artRes.rows.map((a) => String(a.numero || '').trim().toUpperCase()).filter(Boolean)
+            ]));
+            const svmRes = await pool.query(
+                `SELECT UPPER(BTRIM(articulo_numero)) AS sku_u, observaciones
+                 FROM public.stock_ventas_movimientos
+                 WHERE UPPER(BTRIM(articulo_numero)) = ANY($1::text[])
+                   AND LOWER(COALESCE(origen_ingreso, '')) = 'facturacion'
+                   AND LOWER(COALESCE(tipo, '')) IN ('ingreso', 'reversion', 'devolucion')`,
+                [canonicalUppers]
+            );
+            for (const sRow of svmRes.rows) {
+                if (!svmReingresosPorSkuUpper.has(sRow.sku_u)) svmReingresosPorSkuUpper.set(sRow.sku_u, []);
+                svmReingresosPorSkuUpper.get(sRow.sku_u).push(String(sRow.observaciones || '').toLowerCase());
+            }
+        }
+
+        const itemCoincideEnFactura = (facId, r, artObj) => {
+            if (!r.articulo_numero) return true;
+            const items = facturaItemsByFacId.get(Number(facId)) || [];
+            const movArtU = String(r.articulo_numero).trim().toUpperCase();
+            const artNumU = artObj && artObj.numero ? String(artObj.numero).trim().toUpperCase() : null;
+            const artBar = artObj && artObj.codigo_barras ? String(artObj.codigo_barras).trim() : null;
+            return items.some((fi) => {
+                if (!fi.articulo_id) return false;
+                const fiRaw = String(fi.articulo_id).trim();
+                const fiU = fiRaw.toUpperCase();
+                return fiU === movArtU || (artNumU && fiU === artNumU) || (artBar && fiRaw === artBar);
+            });
+        };
+
+        const emisionArtMatches = (em, r, artObj) => {
+            if (!em.articulo_numero || !r.articulo_numero) return false;
+            const eRaw = String(em.articulo_numero).trim();
+            const eU = eRaw.toUpperCase();
+            const rU = String(r.articulo_numero).trim().toUpperCase();
+            if (eU === rU) return true;
+            if (artObj && artObj.numero && eU === String(artObj.numero).trim().toUpperCase()) return true;
+            if (artObj && artObj.codigo_barras && eRaw === String(artObj.codigo_barras).trim()) return true;
+            return false;
+        };
+
+        const ensamblados = baseRows.map((r) => {
+            const movId = Number(r.id);
+            const artObj = resolveArt(r.articulo_numero);
+            const stkObj = resolveStock(r.articulo_numero);
+            const pPadre = resolverPadre(r);
+            const orRetiroId = orRetiroIdByMov.get(movId) || null;
+            const clienteIdFinal = r.presup_cliente_id || r.ot_cliente_id || null;
+            const ncConc = concByMovId.get(movId) || null;
+
+            let origenFacturacion = null;
+            if ((r.presup_comp_lomasoft && r.presup_comp_lomasoft.trim() !== '')
+                || (pPadre && pPadre.comprobante_lomasoft && pPadre.comprobante_lomasoft.trim() !== '')) {
+                origenFacturacion = 'LOMASOFT';
+            } else if (r.presup_factura_id || (pPadre && pPadre.factura_id)) {
+                origenFacturacion = 'LAMDA';
+            } else {
+                origenFacturacion = r.presup_origen_fac || (pPadre ? pPadre.origen_facturacion : null) || null;
+            }
+
+            // Buscar candidatos de NC combinando EMISION_NC y factura_facturas externa
+            const candidatosNc = [];
+            for (const f of facturasList) {
+                const emMatch = emisionNcParsed.find((em) => (
+                    em.ncFacId === Number(f.id)
+                    && (
+                        em.targetMovId === movId
+                        || (r.id_presupuesto_origen && Number(em.id_presupuesto_origen) === Number(r.id_presupuesto_origen)
+                            && emisionArtMatches(em, r, artObj)
+                            && Number(em.id) > movId)
+                    )
+                ));
+                if (emMatch) {
+                    candidatosNc.push({ fac: f, ncOrigen: 'MANTENIMIENTO', prioEm: 1 });
+                    continue;
+                }
+                const esNcCbte = [3, 8, 13].includes(Number(f.tipo_cbte));
+                if (esNcCbte) {
+                    const linkPres = (r.presup_factura_id && Number(f.id) === Number(r.presup_factura_id))
+                        || (r.id_presupuesto_origen && Number(f.presupuesto_id) === Number(r.id_presupuesto_origen))
+                        || (orRetiroId && Number(f.presupuesto_id) === Number(orRetiroId));
+                    if (linkPres && itemCoincideEnFactura(f.id, r, artObj)) {
+                        candidatosNc.push({ fac: f, ncOrigen: 'FACTURACION_EXTERNA', prioEm: 0 });
+                    }
+                }
+            }
+
+            candidatosNc.sort((a, b) => {
+                if (b.prioEm !== a.prioEm) return b.prioEm - a.prioEm;
+                const aOk = ((a.fac.cae && String(a.fac.cae).trim() !== '') || ['APROBADA', 'APROBADA_LOCAL'].includes(a.fac.estado)) ? 1 : 0;
+                const bOk = ((b.fac.cae && String(b.fac.cae).trim() !== '') || ['APROBADA', 'APROBADA_LOCAL'].includes(b.fac.estado)) ? 1 : 0;
+                if (bOk !== aOk) return bOk - aOk;
+                return Number(b.fac.id) - Number(a.fac.id);
+            });
+
+            const ncBest = candidatosNc[0] || null;
+            const ff = ncBest ? ncBest.fac : null;
+            const ncCompletado = Boolean(ff && ((ff.cae && String(ff.cae).trim() !== '') || ['APROBADA', 'APROBADA_LOCAL'].includes(ff.estado)));
+            const estadoNc = ncCompletado ? 'COMPLETADO' : (ff && ff.estado ? 'BORRADOR' : 'DISPONIBLE');
+            const estadoFinal = (ncConc && ncConc.nro_comprobante_externo) || ncCompletado ? 'CONCILIADO' : r.transaccion_estado;
+
+            let ncNro = ncConc ? ncConc.nro_comprobante_externo : null;
+            if (!ncNro && ff && ff.cbte_nro !== null && ff.cbte_nro !== undefined) {
+                ncNro = `${String(ff.pto_vta || 0).padStart(4, '0')}-${String(ff.cbte_nro).padStart(8, '0')}`;
+            }
+
+            let ncTipo = ncConc ? ncConc.tipo_comprobante : null;
+            if (!ncTipo && ff) {
+                const tc = Number(ff.tipo_cbte);
+                ncTipo = tc === 3 ? 'NC A' : (tc === 8 ? 'NC B' : (tc === 13 ? 'NC C' : 'NC'));
+            }
+
+            const ncFecha = ncConc && ncConc.fecha_comprobante
+                ? String(ncConc.fecha_comprobante)
+                : (ff && ff.fecha_emision ? (ff.fecha_emision instanceof Date ? ff.fecha_emision.toISOString().slice(0, 10) : String(ff.fecha_emision)) : null);
+
+            let ncYaReintegroStock = false;
+            if (ff && ff.cbte_nro !== null && ff.cbte_nro !== undefined && r.articulo_numero) {
+                const skuCanonU = String((artObj && artObj.numero) || r.articulo_numero).trim().toUpperCase();
+                const obsList = svmReingresosPorSkuUpper.get(skuCanonU) || [];
+                const ptoRaw = String(ff.pto_vta || 0);
+                const cbtRaw = String(ff.cbte_nro);
+                const ptoPad = ptoRaw.padStart(4, '0');
+                const cbtPad = cbtRaw.padStart(8, '0');
+                const pat1 = `#${ptoRaw}-${cbtRaw}`.toLowerCase();
+                const pat2 = `${ptoPad}-${cbtPad}`.toLowerCase();
+                ncYaReintegroStock = obsList.some((obs) => obs.includes(pat1) || obs.includes(pat2));
+            }
+
+            // Tratamiento activo
+            const ttoMatch = tratRes.rows.find((t) => {
+                if (t.id_movimiento_origen !== null && t.id_movimiento_origen !== undefined) {
+                    return Number(t.id_movimiento_origen) === movId;
+                }
+                const sameItem = r.articulo_numero
+                    ? t.articulo_numero === r.articulo_numero
+                    : (t.articulo_numero === null && Number(t.ingrediente_id) === Number(r.ingrediente_id));
+                const sameCli = clienteIdFinal ? t.id_cliente_origen === clienteIdFinal : (t.id_cliente_origen === null);
+                return sameItem && sameCli;
+            }) || null;
+
+            const usuarioClean = r.usuario_raw && String(r.usuario_raw).trim() !== '' ? String(r.usuario_raw).trim() : null;
+
+            return {
+                id: movId,
+                id_presupuesto_origen: r.id_presupuesto_origen,
+                origen_facturacion: origenFacturacion,
+                articulo_numero: r.articulo_numero,
+                ingrediente_id: r.ingrediente_id,
+                id_orden_tratamiento: r.id_orden_tratamiento,
+                hash: r.hash,
+                descripcion: (artObj && artObj.nombre) || r.ing_nombre || r.articulo_numero || (r.ingrediente_id !== null ? String(r.ingrediente_id) : null),
+                stock_mantenimiento: r.stock_mantenimiento,
+                stock_lomasoft: stkObj ? stkObj.stock_lomasoft : null,
+                stock_movimientos: stkObj ? stkObj.stock_movimientos : null,
+                stock_ajustes: stkObj ? stkObj.stock_ajustes : null,
+                ultima_actualizacion: r.ultima_actualizacion,
+                tipo_movimiento: r.tipo_movimiento,
+                usuario_id: usuarioClean,
+                usuario: r.usuario_nombre || usuarioClean || 'SISTEMA',
+                historial_tratamientos: r.historial_tratamientos,
+                origen_ruta_id: r.presup_ruta_id !== null && r.presup_ruta_id !== undefined ? r.presup_ruta_id : r.ot_ruta_id,
+                fecha_retiro_origen: r.fecha_retiro_origen,
+                kilos_unidad: stkObj && stkObj.kilos_unidad !== null && stkObj.kilos_unidad !== undefined ? stkObj.kilos_unidad : 1,
+                cliente_id: clienteIdFinal,
+                estado: estadoFinal,
+                cliente_nombre: r.cliente_nombre,
+                nc_nro: ncNro,
+                nc_tipo: ncTipo,
+                nc_fecha: ncFecha,
+                nc_id: ff ? String(ff.id) : null,
+                nc_cae: ff ? ff.cae : null,
+                nc_origen: ncBest ? ncBest.ncOrigen : null,
+                nc_ya_reintegro_stock: ncYaReintegroStock,
+                estado_nc: estadoNc,
+                tratamiento_estado: ttoMatch ? ttoMatch.tratamiento_estado : null,
+                tratamiento_id: ttoMatch ? ttoMatch.tratamiento_id : null,
+                tipo_tratamiento: ttoMatch ? ttoMatch.tipo_tratamiento : null,
+                observaciones: r.observaciones,
+                id_orden_retiro: orRetiroId
+            };
+        });
+
+        res.json(ensamblados);
 
     } catch (error) {
         console.error('❌ [MANTENIMIENTO] Error al obtener stock:', error.message);

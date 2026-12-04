@@ -712,16 +712,17 @@ async function calcularMonitorVivoCapital(db) {
         const esWipEstanteria = String(cls?.tipo_estructura || '').startsWith('WIP_');
 
         if (costoBase <= 0) {
+            const msgTxt = `Falta cargar costo en "${row.descripcion}": hay ${fmtArNum(stTotal, 2)} u. en depósito pero su ficha figura en $0,00.`;
             salud.sin_costo.push({
                 origen: 'BUNKER',
                 codigo: row.articulo_id,
                 descripcion: row.descripcion,
                 stock: round4(stTotal),
                 unidad: 'u.',
-                titulo_humano: `[${row.articulo_id}] ${row.descripcion} — ${fmtArNum(stTotal, 2)} u. sin costo cargado`,
-                explicacion_humana: `Hay ${fmtArNum(stTotal, 2)} u. en stock pero el costo base en Búnker es $0,00, por lo que está sumando $0 al capital. Conviene cargar su costo real en Búnker.`,
+                titulo_humano: msgTxt,
+                explicacion_humana: '',
                 url_accion: 'http://localhost:3005/pages/bunker.html',
-                label_accion: 'Cargar costo en Búnker'
+                label_accion: 'Ir a Búnker'
             });
         }
 
@@ -734,17 +735,17 @@ async function calcularMonitorVivoCapital(db) {
             const desvio = Math.abs(costoBase - costoReceta) / costoReceta;
             if (desvio > 0.25) {
                 const desvioPct = round2(((costoBase - costoReceta) / costoReceta) * 100);
-                const arribaAbajo = desvioPct >= 0 ? 'por encima' : 'por debajo';
+                const msgTxt = `Costo viejo en "${row.descripcion}": la ficha guarda ${fmtArMoney(costoBase)} pero hoy producirla según su receta cuesta ${fmtArMoney(costoReceta)}.`;
                 salud.desfasaje_receta.push({
                     codigo: row.articulo_id,
                     descripcion: row.descripcion,
                     costo_base: round2(costoBase),
                     costo_receta: round2(costoReceta),
                     desvio_pct: desvioPct,
-                    titulo_humano: `[${row.articulo_id}] ${row.descripcion} — costo ${desvioPct > 0 ? '+' : ''}${fmtArNum(desvioPct, 1)}% respecto a su receta`,
-                    explicacion_humana: `El costo base cargado en Búnker (${fmtArMoney(costoBase)}) quedó un ${fmtArNum(Math.abs(desvioPct), 1)}% ${arribaAbajo} del costo calculado por su receta vigente (${fmtArMoney(costoReceta)}). Conviene revisar y alinear el costo.`,
-                    url_accion: 'http://localhost:3002/pages/pizarra-simulacion.html',
-                    label_accion: 'Revisar costo y receta'
+                    titulo_humano: msgTxt,
+                    explicacion_humana: '',
+                    url_accion: 'http://localhost:3005/pages/bunker.html',
+                    label_accion: 'Ir a Búnker'
                 });
             }
         }
@@ -798,16 +799,17 @@ async function calcularMonitorVivoCapital(db) {
 
         if (costoPatron <= 0) {
             const unTxt = esInsumo ? 'u.' : 'kg';
+            const msgTxt = `Falta cargar costo en Ingrediente "${row.nombre}": hay ${fmtArNum(qty, 2)} ${unTxt} en depósito pero figura en $0,00.`;
             salud.sin_costo.push({
                 origen: 'INGREDIENTE',
                 codigo: `#${row.id}`,
                 descripcion: row.nombre,
                 stock: round4(qty),
                 unidad: unTxt,
-                titulo_humano: `Ingrediente #${row.id} — ${row.nombre} (${fmtArNum(qty, 2)} ${unTxt} sin costo patrón)`,
-                explicacion_humana: `Hay ${fmtArNum(qty, 2)} ${unTxt} en planta pero el costo patrón es $0,00, por lo que no suma capital. Conviene actualizar su costo de compra en Ingredientes.`,
+                titulo_humano: msgTxt,
+                explicacion_humana: '',
                 url_accion: 'http://localhost:3002/pages/ingredientes.html',
-                label_accion: 'Cargar costo en Ingredientes'
+                label_accion: 'Ir a Ingredientes'
             });
         }
 
@@ -1007,6 +1009,7 @@ async function calcularMonitorVivoCapital(db) {
     for (const row of negBunkerRes.rows) {
         const st = Number(row.stock_consolidado || 0);
         const imp = round2(st * Number(row.costo_base || 0));
+        const msgTxt = `Falta ajustar stock en "${row.descripcion}": figura en ${fmtArNum(st, 2)} u. (se registró alguna salida antes de cargar el ingreso real).`;
         salud.stocks_negativos.push({
             origen: 'BUNKER',
             codigo: row.articulo_id,
@@ -1014,15 +1017,16 @@ async function calcularMonitorVivoCapital(db) {
             stock: round4(st),
             unidad: 'u.',
             impacto_neto: imp,
-            titulo_humano: `[${row.articulo_id}] ${row.descripcion} — stock negativo de ${fmtArNum(st, 2)} u.`,
-            explicacion_humana: `El sistema registra ${fmtArNum(st, 2)} u. en Búnker (valor teórico ${fmtArMoney(imp)}, excluido de activos sanos). Suele ocurrir por ventas o envíos previos a registrar el ingreso físico; conviene ajustar en Búnker.`,
+            titulo_humano: msgTxt,
+            explicacion_humana: '',
             url_accion: 'http://localhost:3005/pages/bunker.html',
-            label_accion: 'Revisar en Búnker'
+            label_accion: 'Ir a Búnker'
         });
     }
     for (const row of negIngRes.rows) {
         const st = Number(row.stock_actual || 0);
         const imp = round2(st * Number(row.costo_patron || 0));
+        const msgTxt = `Falta ajustar stock en Ingrediente "${row.descripcion}": figura en ${fmtArNum(st, 2)} kg (se usó en recetas un poco más de lo que figuraba cargado).`;
         salud.stocks_negativos.push({
             origen: 'INGREDIENTE',
             codigo: `#${row.id}`,
@@ -1030,10 +1034,10 @@ async function calcularMonitorVivoCapital(db) {
             stock: round4(st),
             unidad: 'kg',
             impacto_neto: imp,
-            titulo_humano: `Ingrediente #${row.id} — ${row.descripcion} — stock negativo de ${fmtArNum(st, 2)} kg`,
-            explicacion_humana: `El depósito marca un faltante contable de ${fmtArNum(st, 2)} kg (${fmtArMoney(imp)} a costo patrón). Ocurre cuando se descuenta un carro o fraccionamiento antes de ingresar/abrir el bulto real o por diferencia de pesaje. Conviene verificar stock físico y corregir el saldo.`,
+            titulo_humano: msgTxt,
+            explicacion_humana: '',
             url_accion: 'http://localhost:3002/pages/ingredientes.html',
-            label_accion: 'Ajustar en Ingredientes'
+            label_accion: 'Ir a Ingredientes'
         });
     }
 
@@ -1062,6 +1066,12 @@ async function calcularMonitorVivoCapital(db) {
     }
     mantenimientoItems.sort((a, b) => b.subtotal_neto - a.subtotal_neto);
 
+    const avisosNumerados = [
+        ...salud.sin_costo.map((x) => ({ tipo: 'sin_costo', texto: x.titulo_humano, url_accion: x.url_accion, label_accion: x.label_accion })),
+        ...salud.stocks_negativos.map((x) => ({ tipo: 'stocks_negativos', texto: x.titulo_humano, url_accion: x.url_accion, label_accion: x.label_accion })),
+        ...salud.desfasaje_receta.map((x) => ({ tipo: 'desfasaje_receta', texto: x.titulo_humano, url_accion: x.url_accion, label_accion: x.label_accion }))
+    ].map((av, idx) => ({ numero: idx + 1, ...av }));
+
     const nivelSalud = salud.sin_costo.length > 0
         ? 'CRITICO'
         : ((salud.stocks_negativos.length > 0 || salud.desfasaje_receta.length > 0) ? 'ADVERTENCIA' : 'OK');
@@ -1077,7 +1087,8 @@ async function calcularMonitorVivoCapital(db) {
         },
         salud_contable: {
             nivel: nivelSalud,
-            total_alertas: salud.sin_costo.length + salud.stocks_negativos.length + salud.desfasaje_receta.length,
+            total_alertas: avisosNumerados.length,
+            avisos_numerados: avisosNumerados,
             ...salud
         }
     };

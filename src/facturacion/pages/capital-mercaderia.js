@@ -226,25 +226,6 @@
         return rawUrl;
     }
 
-    function renderAlertasSaludGrupo(tituloGrupo, items, colorAcento, bgCard, borderCard) {
-        if (!items || items.length === 0) return '';
-        const cards = items.map((x) => {
-            const titulo = x.titulo_humano || `${x.codigo || ''} ${x.descripcion || ''}`.trim();
-            const expl = x.explicacion_humana || '';
-            const linkHref = x.url_accion ? resolveAppUrl(x.url_accion) : '';
-            const btnHtml = linkHref
-                ? `<a href="${esc(linkHref)}" target="_blank" class="btn btn-sm" style="margin-top:6px; display:inline-flex; background:#fff; border-color:${borderCard}; color:${colorAcento};">${esc(x.label_accion || 'Abrir módulo')} ↗</a>`
-                : '';
-            return `
-                <div style="background:${bgCard}; border:1px solid ${borderCard}; border-radius:8px; padding:8px 10px; margin-top:6px;">
-                    <div style="font-weight:700; color:${colorAcento};">${esc(titulo)}</div>
-                    ${expl ? `<div style="font-size:0.77rem; color:#334155; margin-top:3px;">${esc(expl)}</div>` : ''}
-                    ${btnHtml}
-                </div>`;
-        }).join('');
-        return `<div><strong style="color:${colorAcento};">${esc(tituloGrupo)} (${items.length})</strong>${cards}</div>`;
-    }
-
     function renderApartadosVivo(vivo) {
         const m = vivo.mantenimiento;
         const cardMant = document.getElementById('card-mantenimiento');
@@ -254,24 +235,47 @@
         document.getElementById('mant-fiscal').textContent =
             `c/IVA: ${fmtMoney(m.total_con_iva)} · IVA 10,5%: ${fmtMoney(m.iva_105)} · 21%: ${fmtMoney(m.iva_21)} · ${fmtNum(m.kilos, 2)} kg`;
 
-        const s = vivo.salud_contable;
+        const s = vivo.salud_contable || {};
+        const avisos = Array.isArray(s.avisos_numerados) && s.avisos_numerados.length > 0
+            ? s.avisos_numerados
+            : [
+                ...(s.sin_costo || []),
+                ...(s.stocks_negativos || []),
+                ...(s.desfasaje_receta || [])
+            ].map((x, idx) => ({
+                numero: idx + 1,
+                texto: x.titulo_humano || `${x.codigo || ''} ${x.descripcion || ''}`.trim(),
+                url_accion: x.url_accion,
+                label_accion: x.label_accion
+            }));
+
+        const totalAvisos = avisos.length;
         const badge = document.getElementById('badge-salud');
-        badge.className = `badge-salud ${s.nivel}`;
-        badge.textContent = `${s.nivel} · ${s.total_alertas} alerta(s)`;
-        document.getElementById('salud-resumen-txt').textContent =
-            `Sin costo: ${s.sin_costo.length} · Negativos: ${s.stocks_negativos.length} · Diferencia costo vs receta: ${s.desfasaje_receta.length}`;
+        badge.className = `badge-salud ${s.nivel || 'OK'}`;
+        if (totalAvisos === 0) {
+            badge.textContent = 'Todo en orden';
+            document.getElementById('salud-resumen-txt').textContent = 'Sin avisos pendientes en depósito ni costos.';
+        } else {
+            badge.textContent = `${totalAvisos} ${totalAvisos === 1 ? 'aviso' : 'avisos'} para revisar`;
+            document.getElementById('salud-resumen-txt').textContent = `Hay ${totalAvisos} punto${totalAvisos === 1 ? '' : 's'} para revisar en depósito o costos.`;
+        }
 
         const detBox = document.getElementById('salud-detalle-box');
         detBox.style.display = state.saludDesplegado ? 'block' : 'none';
-        if (s.total_alertas === 0) {
-            detBox.innerHTML = '<div style="color:#15803d;">Todas las fichas activas tienen costo vigente, stock no negativo y recetas alineadas.</div>';
+        if (totalAvisos === 0) {
+            detBox.innerHTML = '<div style="color:#15803d;">Todo está al día: los costos están actualizados y no hay saldos por corregir.</div>';
         } else {
-            const bloques = [
-                renderAlertasSaludGrupo('Stock con costo faltante ($0)', s.sin_costo, '#b91c1c', '#fef2f2', '#fecaca'),
-                renderAlertasSaludGrupo('Faltantes / saldos negativos en sistema', s.stocks_negativos, '#9a3412', '#fff7ed', '#fed7aa'),
-                renderAlertasSaludGrupo('Diferencia entre costo Búnker y receta (>25%)', s.desfasaje_receta, '#92400e', '#fffbeb', '#fde68a')
-            ].filter(Boolean);
-            detBox.innerHTML = bloques.join('<div style="margin-top:10px;"></div>');
+            detBox.innerHTML = avisos.map((av) => {
+                const href = av.url_accion ? resolveAppUrl(av.url_accion) : '';
+                const btn = href
+                    ? `<a href="${esc(href)}" target="_blank" rel="noopener" class="btn btn-sm" style="white-space:nowrap; flex-shrink:0;">${esc(av.label_accion || 'Abrir')}</a>`
+                    : '';
+                return `
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; padding:8px 10px; border:1px solid var(--border); border-radius:8px; background:#fff; margin-top:6px;">
+                        <div style="font-size:0.82rem; color:var(--text); line-height:1.4;"><strong>${av.numero}.</strong> ${esc(av.texto)}</div>
+                        ${btn}
+                    </div>`;
+            }).join('');
         }
     }
 
