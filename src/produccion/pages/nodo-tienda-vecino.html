@@ -3377,6 +3377,8 @@
       miCuentaData: null,
       ofertaIngredientesModalId: null,
       ultimoPedidoConfirmado: null,
+      pedidosActivosBanner: [],
+      pedidoActivoBannerData: null,
       ofertaEnfocadaId: 0,
       skuEnfocado: '',
       _scrollOfertaHecho: false,
@@ -4165,179 +4167,134 @@
       const codigoOToken = String(ped.tracking_token || ped.codigo_pedido || '').trim();
       const trackingTok = String(ped.tracking_token || '').trim();
       const telRespaldo = String(opciones.telefonoRespaldo || ped.vecino_telefono || '').trim();
-      const nombreMarca = String(fuenteBanco?.nombre_marca || STATE.nodo?.nombre_marca || 'la tienda').trim();
-      const telGestorDigits = obtenerWhatsappPublicoEfectivoTienda(fuenteBanco || STATE.nodo);
-      const waOpcionalHref = telGestorDigits
-        ? `https://wa.me/${telGestorDigits}?text=${encodeURIComponent(`Hola! Te paso el aviso de transferencia de mi pedido #${ped.codigo_pedido} en ${nombreMarca} por ${fmt(montoSugeridoInput)}.`)}`
-        : '';
-
       const yaInformoTodoSinReclamo = !reclamoActivo && declarado > 0 && saldoPendDeclarar <= 0.5;
       const textoBotonPrimario = reclamoActivo
         ? '📎 Informar pago / Adjuntar comprobante'
-        : (avisosVigentes.length > 0 ? '➕ Informar otra transferencia' : '✅ Ya hice la transferencia');
+        : (avisosVigentes.length > 0 ? '➕ Informar otra transferencia' : 'Ya transferí · Informar pago');
 
-      const abrirInicial = Boolean(opciones.abrirFormInicial || reclamoActivo);
+      const abrirForm = Boolean(opciones.abrirFormInicial || reclamoActivo);
+      const abrirDatos = Boolean(opciones.abrirDatosInicial || reclamoActivo);
 
       return `
-        <div id="bloque-pago-transf-${esc(ctxKey)}" style="background:#eff6ff; border:2px solid ${reclamoActivo ? '#ef4444' : '#60a5fa'}; border-radius:15px; padding:14px 15px; text-align:left; margin-bottom:14px;">
+        <div id="bloque-pago-transf-${esc(ctxKey)}" data-testid="bloque-transferencia-unico"
+          style="background:${reclamoActivo ? '#fef2f2' : '#ffffff'}; border:1.5px solid ${reclamoActivo ? '#fca5a5' : 'var(--border)'}; border-radius:14px; padding:12px 14px; text-align:left; margin-bottom:12px;">
           ${reclamoActivo ? `
-            <div style="background:#fef2f2; border:1.5px solid #f87171; border-radius:11px; padding:11px 12px; margin-bottom:12px; color:#991b1b; font-size:0.83rem; line-height:1.38;">
-              <div style="font-weight:900; font-size:0.86rem; margin-bottom:3px;">⚠️ Aún no pudimos ubicar tu transferencia en el banco</div>
-              <div style="font-weight:700;">Revisamos las acreditaciones de ${esc(bancoInfo.banco)} y todavía no impactó el pago del pedido <strong>#${esc(ped.codigo_pedido)}</strong>. Verificá los datos abajo o adjuntá acá el comprobante para validarlo enseguida.</div>
+            <div style="margin-bottom:10px; color:#991b1b; font-size:0.82rem; line-height:1.38;">
+              <div style="font-weight:900; font-size:0.85rem; margin-bottom:2px;">⚠️ Aún no ubicamos tu transferencia en el banco</div>
+              <div style="font-weight:700;">Verificá los datos de transferencia o adjuntá el comprobante abajo para validarlo.</div>
             </div>
           ` : ''}
 
-          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
-            <div>
-              <div style="font-size:0.74rem; font-weight:900; color:#1d4ed8; text-transform:uppercase; letter-spacing:0.02em;">
-                🏦 Datos para Transferencia Bancaria
-              </div>
-              <div style="font-size:1.18rem; font-weight:900; color:#0f172a; margin:4px 0 2px 0; word-break:break-all;">
-                Alias: <span data-testid="alias-oficial-texto">${esc(bancoInfo.alias)}</span>
-              </div>
-              <div style="font-size:0.79rem; color:#334155; font-weight:700;">
-                Titular: <strong>${esc(bancoInfo.titular)}</strong> · ${esc(bancoInfo.banco)}
-              </div>
-            </div>
-            <div style="text-align:right;">
-              <div style="font-size:0.71rem; font-weight:800; color:#475569; text-transform:uppercase;">Importe pendiente</div>
-              <div style="font-size:1.12rem; font-weight:900; color:#0f172a;">${fmt(saldoPendAcreditar)}</div>
-            </div>
-          </div>
-
-          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
-            <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(bancoInfo.alias)}', '✅ Alias copiado')"
-              style="flex:1; min-width:138px; padding:9px 12px; border-radius:10px; border:none; background:#2563eb; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.82rem; cursor:pointer;">
-              📋 Copiar Alias
-            </button>
-            <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(montoCopiarStr)}', '✅ Monto copiado')"
-              style="flex:1; min-width:138px; padding:9px 12px; border-radius:10px; border:1.5px solid #93c5fd; background:#ffffff; color:#1d4ed8; font-family:inherit; font-weight:900; font-size:0.82rem; cursor:pointer;">
-              📋 Copiar Monto (${fmt(saldoPendAcreditar)})
-            </button>
-          </div>
-
-          <details style="margin-top:9px; background:rgba(255,255,255,0.72); border:1px solid #bfdbfe; border-radius:10px; padding:7px 11px; font-size:0.78rem; color:#334155;">
-            <summary style="cursor:pointer; font-weight:800; color:#1e40af; user-select:none;">Ver CBU y datos completos de respaldo</summary>
-            <div style="margin-top:7px; display:flex; flex-direction:column; gap:5px; font-weight:700;">
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-                <span>CBU: <strong style="font-family:monospace; font-size:0.83rem;">${esc(bancoInfo.cbu)}</strong></span>
-                <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(bancoInfo.cbu)}', '✅ CBU copiado')"
-                  style="padding:4px 9px; border-radius:7px; border:1px solid #93c5fd; background:#ffffff; color:#1d4ed8; font-family:inherit; font-size:0.73rem; font-weight:800; cursor:pointer;">
-                  📋 Copiar CBU
+          <details data-testid="acordeon-datos-transferencia" ${abrirDatos ? 'open' : ''}
+            style="background:var(--surface-warm); border:1px solid var(--border); border-radius:11px; padding:9px 12px;">
+            <summary style="cursor:pointer; list-style:none; display:flex; justify-content:space-between; align-items:center; gap:8px; font-weight:900; font-size:0.86rem; color:var(--text); user-select:none;">
+              <span>🏦 Datos para transferencia · ${fmt(saldoPendAcreditar)}</span>
+              <span style="font-size:0.78rem; color:var(--muted); font-weight:800;">Ver ▾</span>
+            </summary>
+            <div style="margin-top:10px; padding-top:9px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:8px; font-size:0.82rem; color:var(--text);">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                <div style="min-width:0;">
+                  <div style="font-size:0.7rem; font-weight:800; color:var(--muted); text-transform:uppercase;">Alias</div>
+                  <div style="font-weight:900; word-break:break-all;" data-testid="alias-oficial-texto">${esc(bancoInfo.alias)}</div>
+                </div>
+                <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(bancoInfo.alias)}', '✓ Copiado')"
+                  style="padding:6px 10px; border-radius:8px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.75rem; font-weight:800; cursor:pointer; flex-shrink:0;">
+                  Copiar
                 </button>
               </div>
-              <div>Banco: <strong>${esc(bancoInfo.banco)}</strong> · CUIL: <strong>${esc(bancoInfo.cuil)}</strong>${bancoInfo.cuenta ? ` · Cta: <strong>${esc(bancoInfo.cuenta)}</strong>` : ''}</div>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                <div style="min-width:0;">
+                  <div style="font-size:0.7rem; font-weight:800; color:var(--muted); text-transform:uppercase;">CBU</div>
+                  <div style="font-family:monospace; font-weight:800; font-size:0.81rem; word-break:break-all;">${esc(bancoInfo.cbu)}</div>
+                </div>
+                <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(bancoInfo.cbu)}', '✓ Copiado')"
+                  style="padding:6px 10px; border-radius:8px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.75rem; font-weight:800; cursor:pointer; flex-shrink:0;">
+                  Copiar
+                </button>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                <div>
+                  <div style="font-size:0.7rem; font-weight:800; color:var(--muted); text-transform:uppercase;">Importe exacto</div>
+                  <div style="font-weight:900;">${fmt(saldoPendAcreditar)}</div>
+                </div>
+                <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(montoCopiarStr)}', '✓ Copiado')"
+                  style="padding:6px 10px; border-radius:8px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.75rem; font-weight:800; cursor:pointer; flex-shrink:0;">
+                  Copiar
+                </button>
+              </div>
+              <div style="padding-top:6px; border-top:1px dashed var(--border); font-size:0.75rem; color:var(--muted); font-weight:700; line-height:1.4;">
+                ${esc(bancoInfo.titular)} · CUIL ${esc(bancoInfo.cuil)} · ${esc(bancoInfo.banco)}${bancoInfo.cuenta ? ` · Cta ${esc(bancoInfo.cuenta)}` : ''}${ped.fecha_corte_ciclo_label ? ` · Transferir antes de ${esc(ped.fecha_corte_ciclo_label)}` : ''}
+              </div>
             </div>
           </details>
 
           ${acreditado > 0.01 ? `
-            <div style="margin-top:10px; background:#ecfdf5; border:1px solid #86efac; border-radius:10px; padding:8px 11px; font-size:0.8rem; color:#166534; font-weight:800;">
-              ✅ Acreditado en banco hasta ahora: <strong>${fmt(acreditado)}</strong> de ${fmt(totalPedido)} · Resta acreditar: <strong>${fmt(saldoPendAcreditar)}</strong>
+            <div style="margin-top:9px; background:#f0fdf4; border:1px solid #bbf7d0; border-radius:9px; padding:7px 10px; font-size:0.78rem; color:#166534; font-weight:800;">
+              ✓ Acreditado en banco: <strong>${fmt(acreditado)}</strong> de ${fmt(totalPedido)} · Resta: <strong>${fmt(saldoPendAcreditar)}</strong>
             </div>
           ` : ''}
 
           ${avisosLista.length > 0 ? `
-            <div style="margin-top:10px; background:#ffffff; border:1px solid #cbd5e1; border-radius:10px; padding:9px 11px; font-size:0.79rem; color:#1e293b;">
-              <div style="font-weight:900; font-size:0.74rem; text-transform:uppercase; color:#475569; margin-bottom:4px;">
-                🔔 Transferencias informadas (${avisosLista.length})
+            <div style="margin-top:9px; background:#ffffff; border:1px solid var(--border); border-radius:9px; padding:8px 10px; font-size:0.78rem; color:var(--text);">
+              <div style="font-weight:800; font-size:0.71rem; text-transform:uppercase; color:var(--muted); margin-bottom:4px;">
+                Avisos informados (${avisosLista.length})
               </div>
               ${avisosLista.map((av, idx) => `
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; padding:3px 0; ${idx > 0 ? 'border-top:1px dashed #e2e8f0;' : ''}">
-                  <span>
-                    <strong>${fmt(av.monto_informado)}</strong>
-                    ${av.titular_emisor ? ` · De: <em>${esc(av.titular_emisor)}</em>` : ''}
-                    ${av.tiene_comprobante ? ' · 📎 Comprobante adjunto' : ''}
-                  </span>
-                  <span style="font-size:0.71rem; font-weight:800; padding:2px 7px; border-radius:999px; background:${av.estado_aviso === 'CONCILIADO' ? '#dcfce7' : (av.estado_aviso === 'OBSERVADO_NO_RECIBIDO' ? '#fee2e2' : '#fef3c7')}; color:${av.estado_aviso === 'CONCILIADO' ? '#15803d' : (av.estado_aviso === 'OBSERVADO_NO_RECIBIDO' ? '#b91c1c' : '#92400e')};">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; padding:3px 0; ${idx > 0 ? 'border-top:1px dashed var(--border);' : ''}">
+                  <span><strong>${fmt(av.monto_informado)}</strong>${av.titular_emisor ? ` · ${esc(av.titular_emisor)}` : ''}${av.tiene_comprobante ? ' · 📎' : ''}</span>
+                  <span style="font-size:0.7rem; font-weight:800; padding:2px 7px; border-radius:999px; background:${av.estado_aviso === 'CONCILIADO' ? '#dcfce7' : (av.estado_aviso === 'OBSERVADO_NO_RECIBIDO' ? '#fee2e2' : '#fef3c7')}; color:${av.estado_aviso === 'CONCILIADO' ? '#15803d' : (av.estado_aviso === 'OBSERVADO_NO_RECIBIDO' ? '#b91c1c' : '#92400e')};">
                     ${av.estado_aviso === 'CONCILIADO' ? '✓ Acreditado' : (av.estado_aviso === 'OBSERVADO_NO_RECIBIDO' ? 'Revisar' : 'En verificación')}
                   </span>
                 </div>
               `).join('')}
-              ${(!yaInformoTodoSinReclamo && saldoPendDeclarar > 0.5) ? `
-                <div style="margin-top:6px; padding-top:5px; border-top:1px solid #e2e8f0; font-weight:800; color:#b45309;">
-                  Saldo pendiente por informar: <strong>${fmt(saldoPendDeclarar)}</strong>
-                </div>
-              ` : ''}
             </div>
           ` : ''}
 
           ${yaInformoTodoSinReclamo ? `
-            <div style="margin-top:11px; background:#f0fdf4; border:1.5px solid #86efac; border-radius:11px; padding:10px 12px; color:#166534; font-size:0.83rem; font-weight:800;">
-              🔔 ¡Recibimos tu aviso de transferencia por <strong>${fmt(declarado)}</strong>! En cuanto impacte en ${esc(bancoInfo.banco)} pasa automáticamente a preparación.
-              <div style="margin-top:7px;">
-                <button type="button" onclick="toggleFormAvisoTransferencia('${esc(ctxKey)}', true)"
-                  style="padding:6px 11px; border-radius:8px; border:1px solid #86efac; background:#ffffff; color:#15803d; font-family:inherit; font-size:0.76rem; font-weight:800; cursor:pointer;">
-                  📎 Adjuntar comprobante o informar otro tramo
-                </button>
-              </div>
+            <div style="margin-top:10px; background:#f0fdf4; border:1px solid #bbf7d0; border-radius:10px; padding:9px 11px; color:#166534; font-size:0.8rem; font-weight:700; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span>✓ Aviso recibido por <strong>${fmt(declarado)}</strong>. Inicia preparación al acreditarse.</span>
+              <button type="button" onclick="toggleFormAvisoTransferencia('${esc(ctxKey)}', true)"
+                style="padding:5px 10px; border-radius:8px; border:1px solid #86efac; background:#ffffff; color:#15803d; font-family:inherit; font-size:0.75rem; font-weight:800; cursor:pointer;">
+                Adjuntar / Sumar tramo
+              </button>
             </div>
           ` : `
-            <div id="cta-aviso-wrap-${esc(ctxKey)}" style="margin-top:11px; display:${abrirInicial ? 'none' : 'block'};">
+            <div id="cta-aviso-wrap-${esc(ctxKey)}" style="margin-top:10px; display:${abrirForm ? 'none' : 'block'};">
               <button type="button" data-testid="btn-ya-hice-transferencia"
                 onclick="toggleFormAvisoTransferencia('${esc(ctxKey)}', true)"
-                style="width:100%; padding:12px 15px; border-radius:11px; border:none; background:#15803d; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.93rem; cursor:pointer; box-shadow:0 3px 10px rgba(21,128,61,0.2);">
+                style="width:100%; padding:11px 14px; border-radius:10px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.89rem; cursor:pointer;">
                 ${textoBotonPrimario}
               </button>
-              <div style="font-size:0.74rem; color:#475569; font-weight:700; margin-top:5px; text-align:center;">
-                Tu pedido inicia preparación al acreditarse la transferencia.
-              </div>
             </div>
           `}
 
-          <div id="form-aviso-wrap-${esc(ctxKey)}" style="display:${abrirInicial ? 'block' : 'none'}; margin-top:11px; background:#ffffff; border:1.5px solid #93c5fd; border-radius:12px; padding:12px 13px;">
+          <div id="form-aviso-wrap-${esc(ctxKey)}" style="display:${abrirForm ? 'block' : 'none'}; margin-top:10px; background:var(--surface-warm); border:1px solid var(--border); border-radius:11px; padding:11px 12px;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-              <span style="font-size:0.82rem; font-weight:900; color:#0f172a;">Confirmar datos de tu transferencia</span>
+              <span style="font-size:0.81rem; font-weight:900; color:var(--text);">Informar transferencia</span>
               <button type="button" onclick="toggleFormAvisoTransferencia('${esc(ctxKey)}', false)"
-                style="border:none; background:transparent; color:#64748b; font-weight:900; font-size:0.82rem; cursor:pointer;">Cerrar ✕</button>
+                style="border:none; background:transparent; color:var(--muted); font-weight:800; font-size:0.8rem; cursor:pointer;">Cerrar ✕</button>
             </div>
-
-            <div style="margin-bottom:9px;">
-              <label style="display:block; font-size:0.76rem; font-weight:800; color:#334155; margin-bottom:3px;">
-                Importe transferido ($) *
-              </label>
+            <div style="margin-bottom:8px;">
+              <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--text); margin-bottom:3px;">Importe transferido ($) *</label>
               <input type="number" step="0.01" min="1" id="inp-aviso-monto-${esc(ctxKey)}"
                 value="${Number.isFinite(montoSugeridoInput) ? Number(montoSugeridoInput.toFixed(2)) : ''}"
-                style="width:100%; box-sizing:border-box; padding:9px 11px; border-radius:9px; border:1.5px solid #cbd5e1; font-family:inherit; font-size:0.96rem; font-weight:900; color:#0f172a;">
-              <div style="font-size:0.72rem; color:#64748b; font-weight:700; margin-top:3px;">
-                Si abonás en 2 o más transferencias, editá el monto de este tramo y luego informá el resto.
-              </div>
+                style="width:100%; box-sizing:border-box; padding:8px 10px; border-radius:8px; border:1px solid var(--border); font-family:inherit; font-size:0.94rem; font-weight:900; color:var(--text); background:#fff;">
             </div>
-
-            <div style="margin-bottom:9px;">
-              <label style="display:block; font-size:0.76rem; font-weight:800; color:#334155; margin-bottom:3px;">
-                Nombre del titular de la cuenta emisora <span style="color:#64748b; font-weight:700;">(opcional)</span>
-              </label>
+            <div style="margin-bottom:8px;">
+              <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--text); margin-bottom:3px;">Titular cuenta emisora <span style="color:var(--muted); font-weight:700;">(opcional si es de un tercero)</span></label>
               <input type="text" maxlength="160" id="inp-aviso-titular-${esc(ctxKey)}"
-                placeholder="Completalo si transferiste desde la cuenta de otra persona"
-                style="width:100%; box-sizing:border-box; padding:9px 11px; border-radius:9px; border:1.5px solid #cbd5e1; font-family:inherit; font-size:0.85rem; font-weight:700; color:#0f172a;">
+                placeholder="Nombre y apellido"
+                style="width:100%; box-sizing:border-box; padding:8px 10px; border-radius:8px; border:1px solid var(--border); font-family:inherit; font-size:0.84rem; font-weight:700; color:var(--text); background:#fff;">
             </div>
-
-            <details ${reclamoActivo ? 'open' : ''} style="margin-bottom:10px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:9px; padding:7px 10px; font-size:0.78rem;">
-              <summary style="cursor:pointer; font-weight:800; color:#334155; user-select:none;">
-                📎 Adjuntar comprobante o avisar por WhatsApp (opcional)
-              </summary>
-              <div style="margin-top:8px; display:flex; flex-direction:column; gap:8px;">
-                <div>
-                  <label style="display:block; font-size:0.74rem; font-weight:800; color:#475569; margin-bottom:3px;">
-                    Imagen o PDF del comprobante (máx. 5 MB)
-                  </label>
-                  <input type="file" id="inp-aviso-archivo-${esc(ctxKey)}" accept="image/jpeg,image/png,image/webp,application/pdf"
-                    style="width:100%; font-size:0.77rem;">
-                </div>
-                ${waOpcionalHref ? `
-                  <a href="${esc(waOpcionalHref)}" target="_blank" rel="noopener"
-                    style="display:inline-block; padding:7px 11px; border-radius:8px; border:1px solid #16a34a; background:#f0fdf4; color:#15803d; font-weight:800; font-size:0.77rem; text-decoration:none; text-align:center;">
-                    💬 Enviar aviso opcional por WhatsApp a ${esc(nombreMarca)}
-                  </a>
-                ` : ''}
-              </div>
-            </details>
-
-            <div id="msg-aviso-error-${esc(ctxKey)}" style="display:none; margin-bottom:8px; padding:8px 10px; border-radius:8px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.79rem; font-weight:800;"></div>
-
+            <div style="margin-bottom:9px;">
+              <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--text); margin-bottom:3px;">Comprobante imagen o PDF <span style="color:var(--muted); font-weight:700;">(opcional, máx. 5 MB)</span></label>
+              <input type="file" id="inp-aviso-archivo-${esc(ctxKey)}" accept="image/jpeg,image/png,image/webp,application/pdf"
+                style="width:100%; font-size:0.76rem;">
+            </div>
+            <div id="msg-aviso-error-${esc(ctxKey)}" style="display:none; margin-bottom:8px; padding:7px 9px; border-radius:8px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.78rem; font-weight:800;"></div>
             <button type="button" id="btn-submit-aviso-${esc(ctxKey)}"
               onclick="enviarAvisoTransferenciaTienda('${esc(ctxKey)}', '${esc(codigoOToken)}', '${esc(trackingTok)}', '${esc(telRespaldo)}')"
-              style="width:100%; padding:11px 14px; border-radius:10px; border:none; background:#15803d; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.9rem; cursor:pointer;">
+              style="width:100%; padding:10px 14px; border-radius:9px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.88rem; cursor:pointer;">
               Confirmar aviso de transferencia
             </button>
           </div>
@@ -10209,21 +10166,45 @@
       actualizarVisibilidadFranjaInfoSuperior();
       const slot = document.getElementById('strip-slot-pago-pedido');
       if (!slot) return;
-      const data = STATE.pedidoActivoBannerData;
-      if (!data || !data.pedido || data.seguimiento?.anulado || Number(data.seguimiento?.hito_actual || 1) >= 6) {
+      const activos = (Array.isArray(STATE.pedidosActivosBanner) && STATE.pedidosActivosBanner.length > 0)
+        ? STATE.pedidosActivosBanner
+        : (STATE.pedidoActivoBannerData ? [STATE.pedidoActivoBannerData] : []);
+
+      if (activos.length === 0) {
         slot.innerHTML = `
           <button type="button" class="strip-chip-pago" data-testid="btn-chip-pago-pedido" onclick="abrirModalPagoTransferenciaRapido()">
-            <span class="strip-chip-pago-text">🏦 Pagos / Transferencia</span>
+            <span class="strip-chip-pago-text">🏦 Medios de pago</span>
             <span class="strip-chip-chevron" aria-hidden="true">›</span>
           </button>
         `;
         return;
       }
 
+      if (activos.length >= 2) {
+        const pendientesTransf = activos.filter(item => {
+          const p = item?.pedido || {};
+          return !p.pago_confirmado && String(p.medio_pago || '').toUpperCase() === 'TRANSFERENCIA';
+        });
+        const tieneReclamo = activos.some(item => Boolean(item?.pedido?.reclamo_pago_no_recibido));
+        const clsMulti = tieneReclamo ? 'is-reclamo' : (pendientesTransf.length > 0 ? 'is-pending-transf' : 'is-tracking');
+        const subTexto = pendientesTransf.length > 0
+          ? ` · ${pendientesTransf.length} por transferir`
+          : '';
+        slot.innerHTML = `
+          <button type="button" class="strip-chip-pago ${clsMulti}" data-testid="btn-chip-pago-pedido" onclick="abrirSelectorPedidosActivosBanner()">
+            <span class="strip-chip-pago-text">📦 ${activos.length} pedidos activos${subTexto}</span>
+            <span class="strip-chip-chevron" aria-hidden="true">›</span>
+          </button>
+        `;
+        return;
+      }
+
+      const data = activos[0];
       const ped = data.pedido;
       const esPendTransf = !ped.pago_confirmado && ped.medio_pago === 'TRANSFERENCIA';
       const reclamo = Boolean(ped.reclamo_pago_no_recibido);
       const yaInformo = Number(ped.monto_declarado_cliente || 0) > 0;
+      const tituloSeg = String(data.seguimiento?.titulo_estado_actual || 'Ver estado').trim();
 
       if (esPendTransf) {
         const cls = reclamo ? 'is-reclamo' : (yaInformo ? 'is-verificando' : 'is-pending-transf');
@@ -10231,9 +10212,9 @@
           ? `⚠️ #${esc(ped.codigo_pedido)} · Subir comprobante`
           : (yaInformo
               ? `🔔 #${esc(ped.codigo_pedido)} · En verificación`
-              : `🏦 Pedido #${esc(ped.codigo_pedido)} · Informar transferencia`);
+              : `🏦 #${esc(ped.codigo_pedido)} · Transferencia pendiente`);
         slot.innerHTML = `
-          <button type="button" class="strip-chip-pago ${cls}" data-testid="btn-chip-pago-pedido" onclick="abrirModalPagoTransferenciaRapido()">
+          <button type="button" class="strip-chip-pago ${cls}" data-testid="btn-chip-pago-pedido" onclick="abrirSeguimientoPorToken('${esc(ped.tracking_token)}')">
             <span class="strip-chip-pago-text">${texto}</span>
             <span class="strip-chip-chevron" aria-hidden="true">›</span>
           </button>
@@ -10243,97 +10224,102 @@
 
       slot.innerHTML = `
         <button type="button" class="strip-chip-pago is-tracking" data-testid="btn-chip-pago-pedido" onclick="abrirSeguimientoPorToken('${esc(ped.tracking_token)}')">
-          <span class="strip-chip-pago-text">📦 Pedido #${esc(ped.codigo_pedido)} · Ver estado</span>
+          <span class="strip-chip-pago-text">📦 #${esc(ped.codigo_pedido)} · ${esc(tituloSeg)}</span>
           <span class="strip-chip-chevron" aria-hidden="true">›</span>
         </button>
       `;
     }
 
+    function abrirSelectorPedidosActivosBanner() {
+      const activos = (Array.isArray(STATE.pedidosActivosBanner) && STATE.pedidosActivosBanner.length > 0)
+        ? STATE.pedidosActivosBanner
+        : [];
+      if (activos.length === 0) {
+        accionBotonSeguirMiPedido();
+        return;
+      }
+      if (activos.length === 1 && activos[0]?.pedido?.tracking_token) {
+        abrirSeguimientoPorToken(activos[0].pedido.tracking_token);
+        return;
+      }
+      if (STATE.miCuentaData && Array.isArray(STATE.miCuentaData.historial_pedidos)) {
+        const todosAct = STATE.miCuentaData.historial_pedidos.filter(p => !p.anulado);
+        const enCurso = todosAct.filter(p => Number(p.seguimiento?.hito_actual || 1) < 6);
+        if (enCurso.length > 0) {
+          renderizarSelectorPedidosVecino(enCurso, todosAct, STATE.miCuentaData.nodo || STATE.nodo, { modoTokenCompleto: true });
+          return;
+        }
+      }
+      const mapeados = activos.map(d => ({
+        ...(d.pedido || {}),
+        items: d.items || [],
+        seguimiento: d.seguimiento || {}
+      }));
+      renderizarSelectorPedidosVecino(mapeados, mapeados, STATE.nodo, { modoTokenCompleto: true });
+    }
+
     function abrirModalPagoTransferenciaRapido() {
+      const activos = Array.isArray(STATE.pedidosActivosBanner) ? STATE.pedidosActivosBanner : [];
+      if (activos.length >= 2) {
+        abrirSelectorPedidosActivosBanner();
+        return;
+      }
+      if (activos.length === 1 && activos[0]?.pedido?.tracking_token) {
+        abrirSeguimientoPorToken(activos[0].pedido.tracking_token);
+        return;
+      }
+
       const modal = document.getElementById('pago-rapido-tienda-modal');
       const card = document.getElementById('pago-rapido-tienda-modal-content');
       if (!modal || !card) return;
 
-      const data = STATE.pedidoActivoBannerData;
-      const ped = data?.pedido || null;
-      const esPendTransf = Boolean(ped && !ped.pago_confirmado && ped.medio_pago === 'TRANSFERENCIA' && !data?.seguimiento?.anulado);
-
-      if (esPendTransf) {
-        const idLocal = obtenerIdentidadVecinoLocal(STATE.slug) || {};
-        const telResp = data?.identidad_vecino?.telefono_normalizado || idLocal.telefono_normalizado || idLocal.telefono_display || '';
-        const htmlTransf = renderizarTarjetaTransferenciaYAvisoHtml(
-          ped,
-          data.nodo || STATE.nodo,
-          'strip_' + ped.codigo_pedido,
-          { telefonoRespaldo: telResp }
-        );
-        card.innerHTML = `
-          <div style="padding:16px 16px 14px;">
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:11px;">
-              <div>
-                <div style="font-size:0.72rem; font-weight:900; text-transform:uppercase; color:var(--brand-dark);">Pago de tu compra</div>
-                <div style="font-size:1.02rem; font-weight:900; color:var(--text);">Pedido #${esc(ped.codigo_pedido)} · ${fmt(ped.total_vecino)}</div>
-              </div>
-              <button type="button" onclick="cerrarModalPagoTransferenciaRapido()" aria-label="Cerrar"
-                style="border:none; background:var(--surface-warm); color:var(--text); width:32px; height:32px; border-radius:999px; font-weight:900; cursor:pointer;">✕</button>
+      const bco = resolverDatosBancariosOficialesTienda(STATE.nodo);
+      const medios = obtenerMediosPagoHabilitadosTienda(STATE.nodo);
+      const admiteEfvo = medios.some(m => m.codigo === 'EFECTIVO');
+      card.innerHTML = `
+        <div style="padding:18px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px;">
+            <div>
+              <div style="font-size:1.02rem; font-weight:900; color:var(--text);">Medios de pago</div>
+              <div style="font-size:0.76rem; font-weight:700; color:var(--muted);">${esc(STATE.nodo?.nombre_marca || 'Tienda')}</div>
             </div>
-            ${htmlTransf}
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <button type="button" onclick="cerrarModalPagoTransferenciaRapido(); abrirSeguimientoPorToken('${esc(ped.tracking_token)}');"
-                style="flex:1; min-height:40px; padding:8px 12px; border-radius:10px; border:1px solid var(--border); background:var(--surface-warm); color:var(--text); font-family:inherit; font-size:0.82rem; font-weight:800; cursor:pointer;">
-                📍 Ver seguimiento del pedido
+            <button type="button" onclick="cerrarModalPagoTransferenciaRapido()" aria-label="Cerrar"
+              style="border:none; background:var(--surface-warm); color:var(--text); width:32px; height:32px; border-radius:999px; font-weight:900; cursor:pointer;">✕</button>
+          </div>
+
+          <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:12px; padding:12px 13px; margin-bottom:11px; font-size:0.82rem;">
+            <div style="font-size:0.73rem; font-weight:900; color:var(--text); text-transform:uppercase; margin-bottom:6px;">🏦 Transferencia Bancaria</div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:5px;">
+              <span>Alias: <strong data-testid="alias-oficial-texto">${esc(bco.alias)}</strong></span>
+              <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(bco.alias)}', '✓ Copiado')"
+                style="padding:5px 9px; border-radius:7px; border:1px solid var(--border); background:#fff; color:var(--text); font-family:inherit; font-size:0.74rem; font-weight:800; cursor:pointer;">
+                Copiar
               </button>
             </div>
-          </div>
-        `;
-      } else {
-        const bco = resolverDatosBancariosOficialesTienda(STATE.nodo);
-        const medios = obtenerMediosPagoHabilitadosTienda(STATE.nodo);
-        const admiteEfvo = medios.some(m => m.codigo === 'EFECTIVO');
-        card.innerHTML = `
-          <div style="padding:18px;">
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px;">
-              <div style="display:flex; align-items:center; gap:9px;">
-                <span style="width:38px; height:38px; border-radius:11px; background:#eff6ff; color:#1d4ed8; display:inline-flex; align-items:center; justify-content:center; font-size:1.15rem; flex-shrink:0;">🏦</span>
-                <div>
-                  <div style="font-size:1.02rem; font-weight:900; color:var(--text);">Medios de pago</div>
-                  <div style="font-size:0.76rem; font-weight:800; color:var(--muted);">${esc(STATE.nodo?.nombre_marca || 'Tienda')}</div>
-                </div>
-              </div>
-              <button type="button" onclick="cerrarModalPagoTransferenciaRapido()" aria-label="Cerrar"
-                style="border:none; background:var(--surface-warm); color:var(--text); width:32px; height:32px; border-radius:999px; font-weight:900; cursor:pointer;">✕</button>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:5px;">
+              <span>CBU: <span style="font-family:monospace; font-weight:800;">${esc(bco.cbu)}</span></span>
+              <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(bco.cbu)}', '✓ Copiado')"
+                style="padding:5px 9px; border-radius:7px; border:1px solid var(--border); background:#fff; color:var(--text); font-family:inherit; font-size:0.74rem; font-weight:800; cursor:pointer;">
+                Copiar
+              </button>
             </div>
-
-            <div style="background:#eff6ff; border:1.5px solid #60a5fa; border-radius:14px; padding:13px 14px; margin-bottom:11px;">
-              <div style="font-size:0.73rem; font-weight:900; color:#1d4ed8; text-transform:uppercase;">🏦 Transferencia Bancaria</div>
-              <div style="font-size:1.14rem; font-weight:900; color:#0f172a; margin:4px 0 2px;">Alias: <span data-testid="alias-oficial-texto">${esc(bco.alias)}</span></div>
-              <div style="font-size:0.79rem; color:#334155; font-weight:700;">Titular: <strong>${esc(bco.titular)}</strong> · ${esc(bco.banco)}</div>
-              <div style="font-size:0.76rem; color:#475569; font-weight:700; margin-top:2px;">CBU: <span style="font-family:monospace;">${esc(bco.cbu)}</span></div>
-              <div style="display:flex; gap:8px; margin-top:10px;">
-                <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(bco.alias)}', '✅ Alias copiado')"
-                  style="flex:1; padding:8px 10px; border-radius:9px; border:none; background:#2563eb; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.8rem; cursor:pointer;">
-                  📋 Copiar Alias
-                </button>
-                <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(bco.cbu)}', '✅ CBU copiado')"
-                  style="flex:1; padding:8px 10px; border-radius:9px; border:1px solid #93c5fd; background:#ffffff; color:#1d4ed8; font-family:inherit; font-weight:900; font-size:0.8rem; cursor:pointer;">
-                  📋 Copiar CBU
-                </button>
-              </div>
+            <div style="font-size:0.75rem; color:var(--muted); font-weight:700;">
+              ${esc(bco.titular)} · CUIL ${esc(bco.cuil)} · ${esc(bco.banco)}
             </div>
-
-            ${admiteEfvo ? `
-              <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:12px; padding:10px 13px; margin-bottom:11px; font-size:0.82rem; font-weight:800; color:var(--text);">
-                💵 <strong>Efectivo al recibir o retirar:</strong> habilitado en esta tienda al momento de la entrega.
-              </div>
-            ` : ''}
-
-            <button type="button" onclick="cerrarModalPagoTransferenciaRapido(); accionBotonSeguirMiPedido();"
-              style="width:100%; min-height:42px; padding:9px 12px; border-radius:11px; border:1.5px solid var(--brand-border); background:var(--card); color:var(--brand-dark); font-family:inherit; font-size:0.84rem; font-weight:900; cursor:pointer;">
-              📦 Ya hice un pedido · Informar mi transferencia →
-            </button>
           </div>
-        `;
-      }
+
+          ${admiteEfvo ? `
+            <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:11px; padding:10px 12px; margin-bottom:11px; font-size:0.81rem; font-weight:700; color:var(--text);">
+              💵 <strong>Efectivo al recibir o retirar:</strong> disponible al momento de la entrega.
+            </div>
+          ` : ''}
+
+          <button type="button" onclick="cerrarModalPagoTransferenciaRapido(); accionBotonSeguirMiPedido();"
+            style="width:100%; min-height:40px; padding:9px 12px; border-radius:10px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.83rem; font-weight:800; cursor:pointer;">
+            Ya hice un pedido · Ver mis pedidos →
+          </button>
+        </div>
+      `;
 
       modal.style.display = 'flex';
       modal.classList.add('open');
@@ -10349,15 +10335,58 @@
 
     async function refrescarBannerPedidosRecientes() {
       const liveDot = document.getElementById('bnav-pedido-dot');
+      const identidad = obtenerIdentidadVecinoLocal();
+      const portalTok = String(STATE.portalToken || identidad.portal_token || '').trim();
       const guardados = obtenerPedidosRecientesLocal();
-      if (guardados.length === 0) {
-        STATE.pedidoActivoBannerData = null;
-        if (liveDot) liveDot.style.display = 'none';
+
+      const finalizarBanner = (activosLista) => {
+        const dedup = [];
+        const vistos = new Set();
+        for (const item of (activosLista || [])) {
+          const cod = String(item?.pedido?.codigo_pedido || '').trim();
+          if (!cod || vistos.has(cod)) continue;
+          if (item.seguimiento?.anulado || Number(item.seguimiento?.hito_actual || 1) >= 6) continue;
+          vistos.add(cod);
+          dedup.push(item);
+        }
+        STATE.pedidosActivosBanner = dedup;
+        STATE.pedidoActivoBannerData = dedup[0] || null;
+        if (liveDot) liveDot.style.display = dedup.length > 0 ? 'block' : 'none';
         renderizarSlotCompactoPagoPedido();
+      };
+
+      if (portalTok.length >= 16) {
+        STATE.portalToken = portalTok;
+        try {
+          const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta/${encodeURIComponent(portalTok)}`, { cache: 'no-store' });
+          const data = await resp.json();
+          if (resp.ok && data.ok) {
+            STATE.miCuentaData = data;
+            if (data.vecino) {
+              guardarIdentidadVecinoLocal({
+                portal_token: portalTok,
+                telefono_normalizado: data.vecino.telefono_normalizado || '',
+                telefono_display: data.vecino.telefono_whatsapp || '',
+                nombre_completo: data.vecino.nombre_completo || ''
+              });
+            }
+            const activosPortal = (data.historial_pedidos || [])
+              .filter(p => !p.anulado && Number(p.seguimiento?.hito_actual || 1) < 6)
+              .map(p => _convertirPedidoPortalATrackingPayload(p, data));
+            finalizarBanner(activosPortal);
+            return;
+          }
+        } catch (_) {}
+      }
+
+      if (guardados.length === 0) {
+        finalizarBanner([]);
         return;
       }
-      let data = null;
+
+      const activosRecogidos = [];
       const tokensObsoletos = new Set();
+      let portalTokDescubierto = '';
       for (const itemGuardado of guardados) {
         if (!itemGuardado?.tracking_token) continue;
         try {
@@ -10367,41 +10396,45 @@
             if (resp.status === 404 || resp.status === 400) tokensObsoletos.add(itemGuardado.tracking_token);
             continue;
           }
-          if (cand.seguimiento?.anulado || Number(cand.seguimiento?.hito_actual || 1) >= 6) {
-            continue;
+          if (cand.identidad_vecino?.portal_token && !portalTokDescubierto) {
+            portalTokDescubierto = String(cand.identidad_vecino.portal_token).trim();
+            guardarIdentidadVecinoLocal({
+              portal_token: portalTokDescubierto,
+              telefono_normalizado: cand.identidad_vecino.telefono_normalizado || '',
+              telefono_display: cand.identidad_vecino.telefono_whatsapp || '',
+              nombre_completo: cand.identidad_vecino.nombre_completo || ''
+            });
           }
-          data = cand;
-          break;
+          if (!cand.seguimiento?.anulado && Number(cand.seguimiento?.hito_actual || 1) < 6) {
+            activosRecogidos.push(cand);
+          }
         } catch (_) {}
       }
+
       if (tokensObsoletos.size > 0) {
         try {
           const filtrados = obtenerPedidosRecientesLocal().filter(x => x?.tracking_token && !tokensObsoletos.has(x.tracking_token));
           localStorage.setItem(_storageKeyPedidosVecino(), JSON.stringify(filtrados));
         } catch (_) {}
       }
-      if (!data || data.seguimiento?.anulado || Number(data.seguimiento?.hito_actual || 1) >= 6) {
-        STATE.pedidoActivoBannerData = null;
-        if (liveDot) liveDot.style.display = 'none';
-        renderizarSlotCompactoPagoPedido();
-        return;
+
+      // Si descubrimos un portal_token que no estaba guardado y puede haber pedidos previos, hidratar todos
+      if (portalTokDescubierto.length >= 16) {
+        try {
+          const rMiCta = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta/${encodeURIComponent(portalTokDescubierto)}`, { cache: 'no-store' });
+          const dMiCta = await rMiCta.json();
+          if (rMiCta.ok && dMiCta.ok) {
+            STATE.miCuentaData = dMiCta;
+            const activosPortal = (dMiCta.historial_pedidos || [])
+              .filter(p => !p.anulado && Number(p.seguimiento?.hito_actual || 1) < 6)
+              .map(p => _convertirPedidoPortalATrackingPayload(p, dMiCta));
+            finalizarBanner(activosPortal);
+            return;
+          }
+        } catch (_) {}
       }
-      try {
-        if (data.identidad_vecino) {
-          guardarIdentidadVecinoLocal({
-            portal_token: data.identidad_vecino.portal_token || '',
-            telefono_normalizado: data.identidad_vecino.telefono_normalizado || '',
-            telefono_display: data.identidad_vecino.telefono_whatsapp || '',
-            nombre_completo: data.identidad_vecino.nombre_completo || ''
-          });
-        }
-        STATE.pedidoActivoBannerData = data;
-        if (liveDot) liveDot.style.display = 'block';
-        renderizarSlotCompactoPagoPedido();
-      } catch (_) {
-        STATE.pedidoActivoBannerData = null;
-        renderizarSlotCompactoPagoPedido();
-      }
+
+      finalizarBanner(activosRecogidos);
     }
 
     function formatearFechaHoraHito(isoStr) {
@@ -10544,7 +10577,15 @@
         return;
       }
       if (guardadosLocal.length >= 2) {
-        // Consultar el primero para hidratar portal_token y mostrar selector completo si corresponde
+        await refrescarBannerPedidosRecientes();
+        if (Array.isArray(STATE.pedidosActivosBanner) && STATE.pedidosActivosBanner.length >= 2) {
+          abrirSelectorPedidosActivosBanner();
+          return;
+        }
+        if (Array.isArray(STATE.pedidosActivosBanner) && STATE.pedidosActivosBanner.length === 1) {
+          await abrirSeguimientoPorToken(STATE.pedidosActivosBanner[0].pedido.tracking_token);
+          return;
+        }
         await abrirSeguimientoPorToken(guardadosLocal[0].tracking_token);
         return;
       }
@@ -11055,7 +11096,9 @@
       const envPost = ped.envio_postal || seg.envio_postal || null;
       const opPostalLbl = envPost?.operador_postal_label || formatearOperadorPostalTienda(envPost?.operador_postal || '');
       const waGestorHref = armarHrefWaGestor(`Hola ${nodo.gestor_nombre || ''}! Te consulto por mi pedido #${ped.codigo_pedido} en ${nodo.nombre_marca}.`);
-      const waAusenteTempranoHref = (!esEcSeg && ped.modalidad_entrega === 'ENVIO_BARRIAL' && !seg.anulado && !esEntregado && !ped.ausente_pasa_retirar && !seg.ausente_pasa_retirar)
+      const estOpUpper = String(ped.estado_operativo || '').toUpperCase();
+      const permiteAvisoAusenteEnEtapa = ['ARMADO_EN_CANASTO', 'EN_PODER_GESTOR', 'EN_CAMINO_VECINO'].includes(estOpUpper);
+      const waAusenteTempranoHref = (!esEcSeg && ped.modalidad_entrega === 'ENVIO_BARRIAL' && permiteAvisoAusenteEnEtapa && !seg.anulado && !esEntregado && !ped.ausente_pasa_retirar && !seg.ausente_pasa_retirar)
         ? armarHrefWaGestor(`Hola ${nodo.gestor_nombre || ''}! Sobre mi pedido #${ped.codigo_pedido} (${nodo.nombre_marca}): hoy no voy a estar en casa a la hora del reparto. ¿Podemos coordinar otro horario o paso a retirarlo por el punto de retiro?`)
         : '';
       const radar = esEcSeg ? null : (data.radar_en_vivo || null);
@@ -11065,105 +11108,141 @@
         ? `abrirSeguimientoPorToken('${esc(ped.tracking_token)}', true)`
         : `refrescarSeguimientoWhatsappActivo(false)`;
 
+      const activosBannerLen = Array.isArray(STATE.pedidosActivosBanner) ? STATE.pedidosActivosBanner.length : 0;
+      const totalActivosSeg = Math.max(
+        activosBannerLen,
+        Number(data.total_pedidos_activos_vecino || 0),
+        _ultimoResultadoWhatsapp ? (_ultimoResultadoWhatsapp.pedidos_en_transito || []).length : 0
+      );
       const mostrarVerOtrosPedidos = Boolean(
+        totalActivosSeg >= 2 ||
         STATE.portalToken ||
         Number(data.total_pedidos_vecino || 0) > 1 ||
         (_ultimoResultadoWhatsapp && (_ultimoResultadoWhatsapp.pedidos_todos || []).length > 1)
       );
+      const esPendTransferencia = !ped.pago_confirmado && ped.medio_pago === 'TRANSFERENCIA' && !seg.anulado;
+      const abiertoRecorridoInicial = !seg.anulado && (Number(seg.hito_actual || 1) >= 4 || Boolean(radar && radar.disponible));
+      const totalUnidadesSeg = items.reduce((a, b) => a + Number(b.cantidad || 0), 0);
+      const caps = ped.capacidades_gestion || {};
+      const puedeEditarVec = Boolean(caps.vecino?.puede_editar ?? caps.puede_editar_vecino) && !seg.anulado;
+      const puedeCancelarVec = Boolean(caps.vecino?.puede_cancelar ?? caps.puede_cancelar_vecino) && !seg.anulado;
+      const puedeEfectivoVec = Boolean(caps.vecino?.puede_cambiar_a_efectivo ?? caps.puede_cambiar_a_efectivo_vecino) && !seg.anulado;
+
+      const badgeEstadoColor = seg.anulado
+        ? 'background:#fee2e2; color:#991b1b;'
+        : (esAusenteRetirar
+            ? 'background:#fef3c7; color:#92400e;'
+            : (esEntregado || ped.pago_confirmado
+                ? 'background:#dcfce7; color:#15803d;'
+                : (esPendTransferencia ? 'background:#fef3c7; color:#92400e;' : 'background:var(--surface-warm); color:var(--text); border:1px solid var(--border);')));
+
+      const textoFechaUnica = [
+        ped.fecha_entrega_label ? `${esEcSeg ? '🚚 Despacho' : '📅 Entrega'}: ${ped.fecha_entrega_label}` : '',
+        (esPendTransferencia && ped.fecha_corte_ciclo_label && !ped.ciclo_vencido_sin_pago) ? `Pago antes de ${ped.fecha_corte_ciclo_label}` : ''
+      ].filter(Boolean).join(' · ');
 
       box.innerHTML = `
-        <!-- Cabecera Marca Blanca del Seguimiento -->
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; border-bottom:1px solid var(--border); padding-bottom:11px; margin-bottom:14px;">
-          <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-            ${obtenerLogoIconoNodo(nodo)
-              ? `<img src="${obtenerLogoIconoNodo(nodo)}" alt="${esc(nodo.nombre_marca)}" style="width:42px; height:42px; object-fit:contain; border-radius:10px; flex-shrink:0;">`
-              : `<div class="brand-monogram" style="width:40px; height:40px; font-size:0.88rem; flex-shrink:0;">${esc(String(nodo.nombre_marca || 'ND').slice(0, 2).toUpperCase())}</div>`
-            }
+        <!-- Cabecera Austera 1 fila -->
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; border-bottom:1px solid var(--border); padding-bottom:10px; margin-bottom:12px;">
+          <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+            ${totalActivosSeg >= 2 ? `
+              <button type="button" data-testid="btn-seg-mis-pedidos" onclick="verMisOtrosPedidosDesdeSeguimiento()"
+                style="padding:5px 9px; border-radius:8px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.75rem; font-weight:800; cursor:pointer; white-space:nowrap;">
+                ← Mis pedidos (${totalActivosSeg})
+              </button>
+            ` : ''}
             <div style="min-width:0;">
-              <div style="font-size:0.75rem; font-weight:800; color:var(--brand-dark); text-transform:uppercase; letter-spacing:0.02em;">
-                ${esc(nodo.nombre_marca)} · Pedido #${esc(ped.codigo_pedido)}
+              <div style="font-size:0.96rem; font-weight:900; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                #${esc(ped.codigo_pedido)} · ${esc(nodo.nombre_marca)}
               </div>
-              <div style="font-size:1.04rem; font-weight:900; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-                Hola, ${esc(ped.vecino_nombre)}
+              <div style="font-size:0.75rem; color:var(--muted); font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                ${esc(ped.vecino_nombre)}
               </div>
             </div>
           </div>
-          <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
-            <button type="button" onclick="${accionRefrescar}" title="Actualizar estado"
-              style="padding:6px 10px; border-radius:8px; border:1px solid var(--border); background:#fffdfb; color:var(--text); font-family:inherit; font-size:0.76rem; font-weight:800; cursor:pointer;">
-              🔄 Actualizar
+          <div style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
+            <button type="button" onclick="${accionRefrescar}" aria-label="Actualizar estado" title="Actualizar"
+              style="width:32px; height:32px; border-radius:8px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.86rem; font-weight:800; cursor:pointer;">
+              ↻
             </button>
-            <button type="button" onclick="cerrarModalSeguimiento()" style="background:none; border:none; font-size:1.5rem; line-height:1; cursor:pointer; color:var(--muted);">&times;</button>
+            <button type="button" onclick="cerrarModalSeguimiento()" aria-label="Cerrar"
+              style="width:32px; height:32px; border-radius:8px; border:none; background:var(--surface-warm); color:var(--muted); font-size:1.25rem; line-height:1; cursor:pointer;">&times;</button>
           </div>
         </div>
 
-        <!-- Tarjeta Hero de Estado Actual (Estilo Mercado Libre) -->
-        <div class="trk-hero-box ${esEntregado ? 'completed' : ''}" style="${seg.anulado ? 'background:#fef2f2; border-color:#fecaca;' : (esAusenteRetirar ? 'background:#fffbeb; border-color:#fcd34d;' : '')}">
+        <!-- Estado Principal Compacto -->
+        <div class="trk-hero-box ${esEntregado ? 'completed' : ''}" style="padding:13px 14px; margin-bottom:12px; ${seg.anulado ? 'background:#fef2f2; border-color:#fecaca;' : 'background:var(--surface-warm); border:1px solid var(--border);'}">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
-            <span style="font-size:0.73rem; font-weight:900; text-transform:uppercase; letter-spacing:0.03em; padding:3px 10px; border-radius:999px; background:${seg.anulado ? '#fee2e2' : (esAusenteRetirar ? '#fef3c7' : (esEntregado ? '#dcfce7' : 'var(--brand-light)'))}; color:${seg.anulado ? '#b91c1c' : (esAusenteRetirar ? '#b45309' : (esEntregado ? '#15803d' : 'var(--brand-dark)'))};">
-              ${seg.anulado ? 'Pedido Anulado' : (esAusenteRetirar ? 'Disponible en el punto de retiro' : `Paso ${Number(seg.paso_actual_orden || 1)} de ${Number(seg.total_pasos || 5)}`)}
+            <span style="font-size:0.72rem; font-weight:900; text-transform:uppercase; letter-spacing:0.03em; padding:3px 9px; border-radius:999px; ${badgeEstadoColor}">
+              ${seg.anulado ? 'Pedido Anulado' : (esAusenteRetirar ? 'En punto de retiro' : (esPendTransferencia ? 'Esperando transferencia' : (ped.pago_confirmado ? 'Pago acreditado' : `Paso ${Number(seg.paso_actual_orden || 1)} de ${Number(seg.total_pasos || 5)}`)))}
             </span>
             ${!seg.anulado && !esEntregado && !esAusenteRetirar ? `
-              <span style="font-size:0.73rem; font-weight:800; color:#15803d;">
+              <span style="font-size:0.72rem; font-weight:800; color:var(--muted);">
                 <span class="trk-live-dot"></span>En vivo
               </span>
             ` : ''}
           </div>
-          <div style="display:flex; align-items:flex-start; gap:12px;">
-            <div style="font-size:2rem; line-height:1.1;">${seg.anulado ? '🚫' : (esAusenteRetirar ? '🏡' : esc(pasoActualObj.icono || '📦'))}</div>
-            <div style="flex:1;">
-              <div style="font-size:1.16rem; font-weight:900; color:${seg.anulado ? '#991b1b' : (esAusenteRetirar ? '#92400e' : (esEntregado ? '#15803d' : 'var(--text)'))}; line-height:1.22;">
-                ${esc(seg.titulo_estado_actual)}
-              </div>
-              <div style="font-size:0.84rem; color:var(--muted); font-weight:700; margin-top:4px; line-height:1.38;">
-                ${esc(seg.descripcion_estado_actual)}
-              </div>
-            </div>
+          <div style="font-size:1.1rem; font-weight:900; color:${seg.anulado ? '#991b1b' : 'var(--text)'}; line-height:1.24;">
+            ${esc(seg.titulo_estado_actual)}
           </div>
+          ${textoFechaUnica ? `
+            <div style="font-size:0.8rem; color:var(--text); font-weight:700; margin-top:4px;">
+              ${esc(textoFechaUnica)}
+            </div>
+          ` : ''}
+          ${(!ped.pago_confirmado && ped.ciclo_vencido_sin_pago && !seg.anulado) ? `
+            <div style="font-size:0.77rem; color:#b91c1c; font-weight:800; margin-top:4px;">
+              ⚠️ Pasó el cierre de este ciclo sin acreditación. Si transferís o cambiás a Efectivo pasa al próximo ciclo.
+            </div>
+          ` : ''}
+          ${ped.reprogramado_de_fecha_label ? `
+            <div style="font-size:0.77rem; color:#047857; font-weight:800; margin-top:4px;">
+              ♻️ Reprogramado automáticamente desde ${esc(ped.reprogramado_de_fecha_label)}
+            </div>
+          ` : ''}
+          ${estOpUpper === 'SUSPENDIDO_NODO' ? `
+            <div style="font-size:0.77rem; color:#b45309; font-weight:800; margin-top:4px;">
+              ⏸️ Pausado temporalmente por el punto de entrega${ped.suspendido_motivo ? `: ${esc(ped.suspendido_motivo)}` : ''}
+            </div>
+          ` : ''}
+          ${Number(ped.reintegro_pendiente_monto || 0) > 0 ? `
+            <div style="font-size:0.77rem; color:#047857; font-weight:800; margin-top:4px;">
+              💰 Saldo a favor / reintegro disponible: ${fmt(ped.reintegro_pendiente_monto)}
+            </div>
+          ` : ''}
           ${!seg.anulado ? `
-            <div class="trk-progress-track">
+            <div class="trk-progress-track" style="margin-top:9px;">
               <div class="trk-progress-fill" style="width:${pct}%;"></div>
             </div>
           ` : ''}
         </div>
 
         ${(radar && radar.disponible && !seg.anulado && !esEntregado && !esAusenteRetirar) ? `
-          <div style="background:${radar.es_proxima_parada ? '#ecfdf5' : '#eff6ff'}; border:2px solid ${radar.es_proxima_parada ? '#10b981' : '#38bdf8'}; border-radius:14px; padding:12px 14px; margin-bottom:14px; display:flex; align-items:center; gap:11px;">
-            <div style="font-size:1.6rem; line-height:1;">${radar.es_proxima_parada ? '🔔' : '🚚'}</div>
+          <div style="background:${radar.es_proxima_parada ? '#ecfdf5' : '#f8fafc'}; border:1.5px solid ${radar.es_proxima_parada ? '#10b981' : '#94a3b8'}; border-radius:12px; padding:11px 13px; margin-bottom:12px; display:flex; align-items:center; gap:10px;">
+            <div style="font-size:1.45rem; line-height:1;">${radar.es_proxima_parada ? '🔔' : '🚚'}</div>
             <div style="flex:1;">
-              <div style="font-size:0.75rem; font-weight:900; text-transform:uppercase; color:${radar.es_proxima_parada ? '#047857' : '#0369a1'};">
-                Radar de proximidad en vivo
-              </div>
-              <div style="font-size:0.96rem; font-weight:900; color:#0f172a; margin-top:1px;">
-                ${esc(radar.rango_minutos_label || 'Reparto en curso hacia tu zona')}
-              </div>
-              <div style="font-size:0.74rem; color:#475569; font-weight:700; margin-top:2px;">
-                ${radar.es_proxima_parada
-                  ? `${esc(nodo.gestor_nombre || 'El repartidor')} ya está llegando hacia tu domicilio.`
-                  : 'Se actualiza automáticamente sin mostrar ubicaciones exactas por privacidad.'}
-              </div>
+              <div style="font-size:0.72rem; font-weight:900; text-transform:uppercase; color:${radar.es_proxima_parada ? '#047857' : 'var(--muted)'};">Radar en vivo</div>
+              <div style="font-size:0.92rem; font-weight:900; color:var(--text);">${esc(radar.rango_minutos_label || 'Reparto en curso hacia tu zona')}</div>
             </div>
           </div>
         ` : ''}
 
         ${(esEcSeg && envPost && envPost.numero_tracking && !seg.anulado) ? `
-          <div style="background:#eff6ff; border:1.5px solid #60a5fa; border-radius:14px; padding:12px 14px; margin-bottom:14px;">
-            <div style="font-size:0.73rem; font-weight:900; text-transform:uppercase; color:#1d4ed8;">
-              🚚 Código de seguimiento · ${esc(opPostalLbl)}
+          <div style="background:#f8fafc; border:1px solid var(--border); border-radius:12px; padding:11px 13px; margin-bottom:12px;">
+            <div style="font-size:0.71rem; font-weight:900; text-transform:uppercase; color:var(--muted);">
+              🚚 Seguimiento · ${esc(opPostalLbl)}
             </div>
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-top:4px;">
-              <div style="font-size:1.05rem; font-weight:900; color:#0f172a; letter-spacing:0.03em;">
-                ${esc(envPost.numero_tracking)}
-              </div>
-              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <div style="font-size:1rem; font-weight:900; color:var(--text);">${esc(envPost.numero_tracking)}</div>
+              <div style="display:flex; gap:6px;">
                 <button type="button" onclick="navigator.clipboard.writeText('${esc(envPost.numero_tracking)}'); this.textContent='✓ Copiado';"
-                  style="padding:6px 11px; border-radius:8px; border:1px solid #93c5fd; background:#ffffff; color:#1d4ed8; font-family:inherit; font-size:0.78rem; font-weight:900; cursor:pointer;">
-                  📋 Copiar código
+                  style="padding:5px 10px; border-radius:8px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.75rem; font-weight:800; cursor:pointer;">
+                  Copiar código
                 </button>
                 ${envPost.url_tracking_carrier ? `
                   <a href="${esc(envPost.url_tracking_carrier)}" target="_blank" rel="noopener"
-                    style="padding:6px 11px; border-radius:8px; background:#2563eb; color:#ffffff; font-size:0.78rem; font-weight:900; text-decoration:none;">
-                    Seguir en ${esc(opPostalLbl)} ↗
+                    style="padding:5px 10px; border-radius:8px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-size:0.75rem; font-weight:800; text-decoration:none;">
+                    Seguir ↗
                   </a>
                 ` : ''}
               </div>
@@ -11171,191 +11250,179 @@
           </div>
         ` : ''}
 
-        <!-- Línea de Tiempo Vertical Paso a Paso -->
-        ${!seg.anulado ? `
-          <div class="trk-timeline">
-            ${pasos.map(p => {
-              const cls = [
-                'trk-step',
-                p.completado ? 'done' : '',
-                p.es_actual ? 'current' : '',
-                (p.hito_numero === 6 && p.completado) ? 'final-step' : ''
-              ].filter(Boolean).join(' ');
-              const horaTxt = p.completado ? formatearFechaHoraHito(p.fecha_hora) : '';
-              const dotContent = p.es_actual
-                ? esc(p.icono)
-                : (p.completado ? '✓' : esc(p.paso_orden));
-              return `
-                <div class="${cls}">
-                  <div class="trk-dot">${dotContent}</div>
-                  <div class="trk-step-body">
-                    <div class="trk-step-head">
-                      <span class="trk-step-title">${esc(p.titulo)}</span>
-                      ${horaTxt ? `<span class="trk-step-time">${esc(horaTxt)}</span>` : ''}
-                    </div>
-                    ${(p.completado || p.es_actual) ? `<div class="trk-step-desc">${esc(p.descripcion)}</div>` : ''}
-                  </div>
-                </div>
-              `;
-            }).join('')}
-          </div>
-        ` : ''}
-
-        <!-- Resumen de Entrega, Pago y Productos -->
-        <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:14px; padding:13px 14px; margin-bottom:14px; font-size:0.84rem;">
-          <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; padding-bottom:8px; border-bottom:1px solid var(--border); margin-bottom:9px;">
-            <div>
-              <div style="font-size:0.73rem; font-weight:800; color:var(--muted); text-transform:uppercase;">
-                ${esEcSeg
-                  ? (ped.modalidad_entrega === 'PAQUETERIA_SUCURSAL' ? `🏢 Retiro en sucursal (${esc(opPostalLbl)})` : `📦 Envío postal a domicilio (${esc(opPostalLbl)})`)
-                  : (ped.modalidad_entrega === 'ENVIO_BARRIAL' ? '🛵 Envío a domicilio' : `🏠 Retiro en ${esc(nodo.nombre_marca)}`)}
-              </div>
-              <div style="font-weight:800; color:var(--text); margin-top:2px;">
-                ${(esEcSeg || ped.modalidad_entrega === 'ENVIO_BARRIAL')
-                  ? `${esc(ped.direccion_entrega)}${ped.entrecalles_referencia ? ` (${esc(ped.entrecalles_referencia)})` : ''}`
-                  : esc(nodo.direccion_retiro || nodo.barrio_zona || '')
-                }
-              </div>
-              ${esEnmascarado && (esEcSeg || ped.modalidad_entrega === 'ENVIO_BARRIAL') ? `
-                <div style="font-size:0.72rem; color:#64748b; font-weight:700; margin-top:2px;">
-                  🔒 Numeración parcialmente oculta por privacidad
-                </div>
-              ` : ''}
-              ${ped.fecha_entrega_label ? `<div style="font-size:0.78rem; color:var(--muted); font-weight:700; margin-top:2px;">${esEcSeg ? '🚚' : '📅'} ${esc(ped.fecha_entrega_label)}</div>` : ''}
-              ${ped.reprogramado_de_fecha_label ? `<div style="font-size:0.76rem; color:#047857; font-weight:800; margin-top:3px;">♻️ Reprogramado automáticamente desde ${esc(ped.reprogramado_de_fecha_label)}</div>` : ''}
-              ${(!ped.pago_confirmado && ped.medio_pago === 'TRANSFERENCIA' && ped.fecha_corte_ciclo_label && !ped.ciclo_vencido_sin_pago) ? `<div style="font-size:0.76rem; color:#1d4ed8; font-weight:800; margin-top:3px;">⏰ Transferir antes de: ${esc(ped.fecha_corte_ciclo_label)}</div>` : ''}
-              ${(!ped.pago_confirmado && ped.ciclo_vencido_sin_pago && !seg.anulado) ? `<div style="font-size:0.76rem; color:#b91c1c; font-weight:900; margin-top:3px;">⚠️ Pasó el cierre de este ciclo sin acreditación. Si transferís o pasás a Efectivo pasa al próximo ciclo.</div>` : ''}
-              ${String(ped.estado_operativo || '').toUpperCase() === 'SUSPENDIDO_NODO' ? `<div style="font-size:0.76rem; color:#b45309; font-weight:900; margin-top:3px;">⏸️ Pedido pausado temporalmente por el punto de entrega${ped.suspendido_motivo ? `: ${esc(ped.suspendido_motivo)}` : ''}</div>` : ''}
-              ${Number(ped.reintegro_pendiente_monto || 0) > 0 ? `<div style="font-size:0.76rem; color:#047857; font-weight:900; margin-top:3px;">💰 Tenés saldo a favor / reintegro de ${fmt(ped.reintegro_pendiente_monto)}</div>` : ''}
-            </div>
-            <div style="text-align:right;">
-              ${ped.pago_confirmado
-                ? `<span style="display:inline-block; padding:4px 10px; border-radius:999px; background:#dcfce7; color:#15803d; font-size:0.76rem; font-weight:900;">✅ Pagado (${fmt(ped.total_vecino)})</span>`
-                : (ped.reclamo_pago_no_recibido
-                    ? `<span style="display:inline-block; padding:4px 10px; border-radius:999px; background:#fee2e2; color:#b91c1c; font-size:0.76rem; font-weight:900;">⚠️ Revisar pago (${fmt(ped.total_vecino)})</span>`
-                    : (Number(ped.monto_declarado_cliente || 0) > 0
-                        ? `<span style="display:inline-block; padding:4px 10px; border-radius:999px; background:#dbeafe; color:#1d4ed8; font-size:0.76rem; font-weight:900;">🔔 Pago informado (${fmt(ped.monto_declarado_cliente)})</span>`
-                        : `<span style="display:inline-block; padding:4px 10px; border-radius:999px; background:#fef3c7; color:#92400e; font-size:0.76rem; font-weight:900;">${ped.medio_pago === 'EFECTIVO' ? `💵 Abonás al recibir: ${fmt(ped.total_vecino)}` : `🏦 Pendiente de transferencia: ${fmt(ped.total_vecino)}`}</span>`))
-              }
-            </div>
-          </div>
-
-          <div style="font-size:0.75rem; font-weight:800; color:var(--muted); text-transform:uppercase; margin-bottom:5px;">
-            ${esc(tMarca(nodo, 'productos_pedido'))} (${items.reduce((a, b) => a + Number(b.cantidad || 0), 0)} u.)
-          </div>
-          ${items.map(it => `
-            <div style="display:flex; justify-content:space-between; gap:8px; padding:3px 0; font-size:0.83rem;">
-              <span><strong>${Number(it.cantidad)}x</strong> ${esc(formatearNombreItemConPresentacion(it))}</span>
-              <strong style="white-space:nowrap;">${fmt(it.subtotal_vecino)}</strong>
-            </div>
-          `).join('')}
-          ${Number(ped.cargo_envio_barrial) > 0 ? `
-            <div style="display:flex; justify-content:space-between; padding:3px 0; font-size:0.8rem; color:var(--muted);">
-              <span>${esEcSeg ? `Envío postal (${esc(opPostalLbl)})` : 'Envío a domicilio'}</span>
-              <span>+${fmt(ped.cargo_envio_barrial)}</span>
-            </div>
-          ` : (esEcSeg ? `
-            <div style="display:flex; justify-content:space-between; padding:3px 0; font-size:0.8rem; color:#15803d; font-weight:800;">
-              <span>Envío postal (${esc(opPostalLbl)})</span>
-              <span>Bonificado ($0)</span>
-            </div>
-          ` : '')}
-          ${Number(ped.monto_ajuste_credito) > 0 ? `
-            <div style="display:flex; justify-content:space-between; padding:3px 0; font-size:0.8rem; color:#15803d;">
-              <span>Bonificación / ajuste a favor</span>
-              <span>-${fmt(ped.monto_ajuste_credito)}</span>
-            </div>
-          ` : ''}
-          <div style="display:flex; justify-content:space-between; margin-top:6px; padding-top:6px; border-top:1px dashed var(--border); font-size:0.96rem; font-weight:900;">
-            <span>Total</span>
-            <span>${fmt(ped.total_vecino)}</span>
-          </div>
-        </div>
-
-        ${(!ped.pago_confirmado && ped.medio_pago === 'TRANSFERENCIA' && !seg.anulado) ? `
-          ${renderizarTarjetaTransferenciaYAvisoHtml(ped, nodo, 'trk_' + ped.codigo_pedido, { telefonoRespaldo: _trackingWhatsappActivo || '' })}
+        <!-- Bloque de Transferencia Único o Recibo -->
+        ${esPendTransferencia ? `
+          ${renderizarTarjetaTransferenciaYAvisoHtml(ped, nodo, 'trk_' + ped.codigo_pedido, { telefonoRespaldo: _trackingWhatsappActivo || '', abrirDatosInicial: false })}
         ` : ''}
 
         ${(ped.pago_confirmado && ped.comprobante_digital && ped.comprobante_digital.imagen_url && !esEnmascarado) ? `
-          <div data-testid="bloque-recibo-oficial-seguimiento" style="background:#f0fdf4; border:1.5px solid #86efac; border-radius:14px; padding:12px 14px; margin-bottom:12px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-              <div>
-                <div style="font-size:0.74rem; font-weight:900; color:#15803d; text-transform:uppercase;">🧾 Comprobante Oficial de Pago</div>
-                <div style="font-size:0.84rem; font-weight:800; color:#0f172a; margin-top:2px;">
-                  ${esc(ped.comprobante_digital.numero_recibo || '')} · ${esc(ped.comprobante_digital.medio_pago_label || '')}
-                </div>
-              </div>
-              <a href="${esc(ped.comprobante_digital.imagen_url)}" target="_blank" rel="noopener" data-testid="btn-ver-recibo-seguimiento"
-                style="padding:8px 12px; border-radius:9px; background:#16a34a; color:#ffffff; font-weight:900; font-size:0.8rem; text-decoration:none;">
-                🧾 Abrir / Descargar Recibo
-              </a>
+          <div data-testid="bloque-recibo-oficial-seguimiento" style="background:#ffffff; border:1px solid var(--border); border-radius:12px; padding:10px 13px; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <div>
+              <div style="font-size:0.71rem; font-weight:900; color:#15803d; text-transform:uppercase;">🧾 Comprobante de pago</div>
+              <div style="font-size:0.82rem; font-weight:800; color:var(--text);">${esc(ped.comprobante_digital.numero_recibo || '')} · ${esc(ped.comprobante_digital.medio_pago_label || '')}</div>
             </div>
+            <a href="${esc(ped.comprobante_digital.imagen_url)}" target="_blank" rel="noopener" data-testid="btn-ver-recibo-seguimiento"
+              style="padding:7px 11px; border-radius:8px; border:1px solid var(--border); background:var(--surface-warm); color:var(--text); font-weight:800; font-size:0.77rem; text-decoration:none;">
+              Ver recibo ↗
+            </a>
           </div>
         ` : ''}
 
-        <!-- Acciones inferiores del vecino -->
-        <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:space-between;">
-          ${(ped.capacidades_gestion?.puede_editar_vecino && !seg.anulado) ? `
-            <button type="button" data-testid="btn-vecino-editar-pedido-${esc(ped.codigo_pedido)}"
-              onclick="abrirModalEditarPedidoVecino('${esc(ped.tracking_token || ped.codigo_pedido)}')"
-              style="flex:1; min-width:140px; padding:10px 12px; border-radius:10px; border:1px solid #93c5fd; background:#eff6ff; color:#1d4ed8; font-family:inherit; font-weight:900; font-size:0.82rem; cursor:pointer;">
-              ✏️ Modificar pedido
-            </button>
-          ` : ''}
-          ${(ped.capacidades_gestion?.puede_cambiar_a_efectivo_vecino && !seg.anulado) ? `
-            <button type="button" data-testid="btn-vecino-cambiar-efectivo-${esc(ped.codigo_pedido)}"
-              onclick="cambiarPagoEfectivoVecino('${esc(ped.tracking_token || ped.codigo_pedido)}')"
-              style="flex:1; min-width:140px; padding:10px 12px; border-radius:10px; border:1px solid #86efac; background:#f0fdf4; color:#15803d; font-family:inherit; font-weight:900; font-size:0.82rem; cursor:pointer;">
-              💵 Cambiar a Efectivo
-            </button>
-          ` : ''}
-          ${(ped.capacidades_gestion?.puede_cancelar_vecino && !seg.anulado) ? `
-            <button type="button" data-testid="btn-vecino-cancelar-pedido-${esc(ped.codigo_pedido)}"
-              onclick="cancelarPedidoVecinoTienda('${esc(ped.tracking_token || ped.codigo_pedido)}')"
-              style="flex:1; min-width:140px; padding:10px 12px; border-radius:10px; border:1px solid #fecaca; background:#fef2f2; color:#b91c1c; font-family:inherit; font-weight:900; font-size:0.82rem; cursor:pointer;">
-              ❌ Cancelar pedido
-            </button>
-          ` : (!seg.anulado && ped.capacidades_gestion && !ped.capacidades_gestion.puede_editar_vecino && ped.capacidades_gestion.motivo_bloqueo ? `
-            <div style="width:100%; padding:9px 12px; border-radius:10px; background:#f8fafc; border:1px solid var(--border); color:#475569; font-size:0.78rem; font-weight:700;">
-              🔒 ${esc(ped.capacidades_gestion.motivo_bloqueo)}
+        <!-- Tarjeta de Productos + Acción "Modificar" arriba -->
+        <div data-testid="card-productos-seguimiento" style="background:#ffffff; border:1px solid var(--border); border-radius:13px; padding:12px 14px; margin-bottom:12px; font-size:0.84rem;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding-bottom:8px; border-bottom:1px solid var(--border); margin-bottom:8px;">
+            <div style="min-width:0;">
+              <div style="font-size:0.88rem; font-weight:900; color:var(--text);">
+                Tu pedido (${totalUnidadesSeg} ${totalUnidadesSeg === 1 ? 'unidad' : 'unidades'})
+              </div>
+              <div style="font-size:0.75rem; color:var(--muted); font-weight:700; margin-top:2px;">
+                ${esEcSeg
+                  ? (ped.modalidad_entrega === 'PAQUETERIA_SUCURSAL' ? `🏢 Sucursal (${esc(opPostalLbl)})` : `📦 Postal · ${esc(ped.direccion_entrega || '')}`)
+                  : (ped.modalidad_entrega === 'ENVIO_BARRIAL' ? `🛵 Envío · ${esc(ped.direccion_entrega || '')}${esEnmascarado ? ' (parcial)' : ''}` : `🏠 Retiro · ${esc(nodo.direccion_retiro || nodo.barrio_zona || '')}`)}
+              </div>
             </div>
-          ` : '')}
-          ${waAusenteTempranoHref ? `
-            <a href="${esc(waAusenteTempranoHref)}" target="_blank" rel="noopener"
-              style="width:100%; padding:11px 12px; border-radius:10px; border:1px solid #f59e0b; background:#fffbeb; color:#92400e; font-weight:900; font-size:0.84rem; text-decoration:none; text-align:center;">
-              ⚠️ Hoy no estoy en casa / Coordinar entrega
-            </a>
+            ${puedeEditarVec ? `
+              <button type="button" data-testid="btn-vecino-editar-pedido-${esc(ped.codigo_pedido)}"
+                onclick="abrirModalEditarPedidoVecino('${esc(ped.tracking_token || ped.codigo_pedido)}')"
+                style="padding:7px 11px; border-radius:9px; border:1.5px solid var(--border); background:var(--surface-warm); color:var(--text); font-family:inherit; font-weight:900; font-size:0.79rem; cursor:pointer; white-space:nowrap; flex-shrink:0;">
+                ✏️ Modificar
+              </button>
+            ` : ''}
+          </div>
+
+          ${items.map(it => `
+            <div style="display:flex; justify-content:space-between; gap:8px; padding:4px 0; font-size:0.83rem;">
+              <span style="color:var(--text);"><strong>${Number(it.cantidad)}x</strong> ${esc(formatearNombreItemConPresentacion(it))}</span>
+              <strong style="white-space:nowrap; color:var(--text);">${fmt(it.subtotal_vecino)}</strong>
+            </div>
+          `).join('')}
+
+          ${Number(ped.cargo_envio_barrial) > 0 ? `
+            <div style="display:flex; justify-content:space-between; padding:3px 0; font-size:0.79rem; color:var(--muted);">
+              <span>${esEcSeg ? `Envío postal (${esc(opPostalLbl)})` : 'Envío a domicilio'}</span>
+              <span>+${fmt(ped.cargo_envio_barrial)}</span>
+            </div>
           ` : ''}
-          ${tieneTok ? `
-            <button type="button" onclick="navigator.clipboard.writeText('${esc(linkCompartir)}'); this.textContent='✅ ¡Enlace copiado!';"
-              style="flex:1; min-width:150px; padding:10px 12px; border-radius:10px; border:1px solid var(--brand-border); background:#ffffff; color:var(--brand-dark); font-family:inherit; font-weight:800; font-size:0.82rem; cursor:pointer;">
-              🔗 Copiar link de seguimiento
-            </button>
+          ${Number(ped.monto_ajuste_credito) > 0 ? `
+            <div style="display:flex; justify-content:space-between; padding:3px 0; font-size:0.79rem; color:#15803d;">
+              <span>Ajuste a favor</span>
+              <span>-${fmt(ped.monto_ajuste_credito)}</span>
+            </div>
           ` : ''}
-          ${waGestorHref ? `
-            <a href="${esc(waGestorHref)}" target="_blank" rel="noopener"
-              style="flex:1; min-width:150px; padding:10px 12px; border-radius:10px; border:1px solid #16a34a; background:#f0fdf4; color:#15803d; font-weight:800; font-size:0.82rem; text-decoration:none; text-align:center;">
-              💬 Consultar a ${esc(nodo.gestor_nombre)}
-            </a>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:7px; padding-top:7px; border-top:1px dashed var(--border); font-size:0.95rem; font-weight:900; color:var(--text);">
+            <span>Total · ${ped.medio_pago === 'EFECTIVO' ? 'Efectivo' : 'Transferencia'}</span>
+            <span data-testid="seg-total-pedido">${fmt(ped.total_vecino)}</span>
+          </div>
+
+          ${(!seg.anulado && !puedeEditarVec && caps.motivo_bloqueo) ? `
+            <div data-testid="bloqueo-edicion-vecino"
+              style="margin-top:9px; padding:8px 10px; border-radius:9px; background:var(--surface-warm); border:1px solid var(--border); color:var(--muted); font-size:0.77rem; font-weight:700; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span>🔒 ${esc(caps.motivo_bloqueo)}</span>
+              ${waGestorHref ? `
+                <a href="${esc(waGestorHref)}" target="_blank" rel="noopener"
+                  style="color:var(--text); font-weight:900; text-decoration:underline; white-space:nowrap;">
+                  Consultar a ${esc(nodo.gestor_nombre)} →
+                </a>
+              ` : ''}
+            </div>
           ` : ''}
-          <button type="button" onclick="cerrarModalSeguimiento()"
-            style="width:100%; padding:11px; border-radius:10px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.9rem; cursor:pointer;">
-            ← ${STATE.vistaMiCuentaActiva ? 'Volver a Mi Cuenta' : `Volver a la tienda de ${esc(nodo.nombre_marca)}`}
-          </button>
         </div>
 
-        <!-- Enlace discreto para revisar otros pedidos o cambiar el WhatsApp consultado -->
-        <div style="display:flex; justify-content:center; align-items:center; gap:14px; flex-wrap:wrap; margin-top:11px; padding-top:9px; border-top:1px dashed var(--border); font-size:0.77rem;">
-          ${mostrarVerOtrosPedidos ? `
-            <button type="button" onclick="verMisOtrosPedidosDesdeSeguimiento()"
-              style="background:none; border:none; padding:0; color:var(--brand-dark); font-family:inherit; font-size:0.78rem; font-weight:800; text-decoration:underline; cursor:pointer;">
-              📋 Ver mis otros pedidos
-            </button>
-          ` : ''}
-          <button type="button" onclick="abrirFormularioSoloWhatsapp(true)"
-            style="background:none; border:none; padding:0; color:var(--muted); font-family:inherit; font-size:0.77rem; font-weight:700; text-decoration:underline; cursor:pointer;">
-            Consultar otro WhatsApp
+        <!-- Recorrido colapsado por defecto (se abre auto al estar en reparto) -->
+        ${!seg.anulado ? `
+          <details data-testid="acordeon-recorrido-pedido" ${abiertoRecorridoInicial ? 'open' : ''}
+            style="margin-bottom:12px; background:#ffffff; border:1px solid var(--border); border-radius:12px; padding:9px 12px;">
+            <summary style="cursor:pointer; list-style:none; display:flex; justify-content:space-between; align-items:center; font-size:0.81rem; font-weight:800; color:var(--text); user-select:none;">
+              <span>Recorrido del pedido (Paso ${Number(seg.paso_actual_orden || 1)} de ${Number(seg.total_pasos || 5)})</span>
+              <span style="color:var(--muted);">▾</span>
+            </summary>
+            <div class="trk-timeline" style="margin-top:10px; margin-bottom:2px;">
+              ${pasos.map(p => {
+                const cls = [
+                  'trk-step',
+                  p.completado ? 'done' : '',
+                  p.es_actual ? 'current' : '',
+                  (p.hito_numero === 6 && p.completado) ? 'final-step' : ''
+                ].filter(Boolean).join(' ');
+                const horaTxt = p.completado ? formatearFechaHoraHito(p.fecha_hora) : '';
+                const dotContent = p.es_actual ? esc(p.icono) : (p.completado ? '✓' : esc(p.paso_orden));
+                return `
+                  <div class="${cls}">
+                    <div class="trk-dot">${dotContent}</div>
+                    <div class="trk-step-body">
+                      <div class="trk-step-head">
+                        <span class="trk-step-title">${esc(p.titulo)}</span>
+                        ${horaTxt ? `<span class="trk-step-time">${esc(horaTxt)}</span>` : ''}
+                      </div>
+                      ${(p.completado || p.es_actual) ? `<div class="trk-step-desc">${esc(p.descripcion)}</div>` : ''}
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </details>
+        ` : ''}
+
+        <!-- Pie Austero: 1 botón volver + 1 menú colapsado "Más opciones" -->
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          <button type="button" onclick="cerrarModalSeguimiento()"
+            style="width:100%; padding:11px; border-radius:10px; ${esPendTransferencia ? 'border:1.5px solid var(--border); background:#ffffff; color:var(--text);' : 'border:none; background:var(--brand); color:#ffffff;'} font-family:inherit; font-weight:900; font-size:0.88rem; cursor:pointer;">
+            ← ${STATE.vistaMiCuentaActiva ? 'Volver a Mi Cuenta' : `Volver a ${esc(nodo.nombre_marca)}`}
           </button>
+
+          <details data-testid="acordeon-mas-opciones-pedido"
+            style="background:var(--surface-warm); border:1px solid var(--border); border-radius:11px; padding:8px 12px;">
+            <summary style="cursor:pointer; list-style:none; display:flex; justify-content:space-between; align-items:center; font-size:0.8rem; font-weight:800; color:var(--muted); user-select:none;">
+              <span>Más opciones sobre este pedido</span>
+              <span>▾</span>
+            </summary>
+            <div style="margin-top:8px; padding-top:8px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:4px;">
+              ${puedeEfectivoVec ? `
+                <button type="button" data-testid="btn-vecino-cambiar-efectivo-${esc(ped.codigo_pedido)}"
+                  onclick="cambiarPagoEfectivoVecino('${esc(ped.tracking_token || ped.codigo_pedido)}')"
+                  style="width:100%; text-align:left; padding:9px 10px; border-radius:8px; border:none; background:#ffffff; color:var(--text); font-family:inherit; font-size:0.81rem; font-weight:800; cursor:pointer;">
+                  💵 Cambiar pago a Efectivo
+                </button>
+              ` : ''}
+              ${waGestorHref ? `
+                <a href="${esc(waGestorHref)}" target="_blank" rel="noopener"
+                  style="display:block; width:100%; box-sizing:border-box; text-align:left; padding:9px 10px; border-radius:8px; background:#ffffff; color:var(--text); font-size:0.81rem; font-weight:800; text-decoration:none;">
+                  💬 Consultar a ${esc(nodo.gestor_nombre)} por WhatsApp
+                </a>
+              ` : ''}
+              ${waAusenteTempranoHref ? `
+                <a href="${esc(waAusenteTempranoHref)}" target="_blank" rel="noopener"
+                  style="display:block; width:100%; box-sizing:border-box; text-align:left; padding:9px 10px; border-radius:8px; background:#ffffff; color:#92400e; font-size:0.81rem; font-weight:800; text-decoration:none;">
+                  ⚠️ Avisar que no voy a estar en casa
+                </a>
+              ` : ''}
+              ${tieneTok ? `
+                <button type="button" onclick="navigator.clipboard.writeText('${esc(linkCompartir)}'); this.textContent='✓ Link copiado';"
+                  style="width:100%; text-align:left; padding:9px 10px; border-radius:8px; border:none; background:#ffffff; color:var(--text); font-family:inherit; font-size:0.81rem; font-weight:800; cursor:pointer;">
+                  🔗 Copiar link de seguimiento
+                </button>
+              ` : ''}
+              ${mostrarVerOtrosPedidos ? `
+                <button type="button" onclick="verMisOtrosPedidosDesdeSeguimiento()"
+                  style="width:100%; text-align:left; padding:9px 10px; border-radius:8px; border:none; background:#ffffff; color:var(--text); font-family:inherit; font-size:0.81rem; font-weight:800; cursor:pointer;">
+                  📋 Ver todos mis pedidos
+                </button>
+              ` : ''}
+              <button type="button" onclick="abrirFormularioSoloWhatsapp(true)"
+                style="width:100%; text-align:left; padding:9px 10px; border-radius:8px; border:none; background:#ffffff; color:var(--muted); font-family:inherit; font-size:0.8rem; font-weight:700; cursor:pointer;">
+                🔄 Buscar con otro número de WhatsApp
+              </button>
+              ${puedeCancelarVec ? `
+                <div style="margin-top:4px; padding-top:6px; border-top:1px dashed var(--border);">
+                  <button type="button" data-testid="btn-vecino-cancelar-pedido-${esc(ped.codigo_pedido)}"
+                    onclick="cancelarPedidoVecinoTienda('${esc(ped.tracking_token || ped.codigo_pedido)}')"
+                    style="width:100%; text-align:left; padding:9px 10px; border-radius:8px; border:none; background:#fef2f2; color:#b91c1c; font-family:inherit; font-size:0.81rem; font-weight:900; cursor:pointer;">
+                    ❌ Cancelar este pedido
+                  </button>
+                </div>
+              ` : ''}
+            </div>
+          </details>
         </div>
       `;
     }
@@ -12593,6 +12660,11 @@
       };
     }
 
+    function _precioUnitarioEfectivoEdicion(it) {
+      const conservaOReduce = !it.es_nuevo && Number(it.cantidad || 0) <= Number(it.cantidad_original || 0);
+      return conservaOReduce ? Number(it.precio_original || 0) : Number(it.precio_vigente || 0);
+    }
+
     async function abrirModalEditarPedidoVecino(ref) {
       let pedObj = STATE.seguimientoActivoPayload?.pedido?.tracking_token === ref || STATE.seguimientoActivoPayload?.pedido?.codigo_pedido === ref
         ? STATE.seguimientoActivoPayload
@@ -12606,65 +12678,340 @@
         return;
       }
 
-      const itemsEdit = pedObj.items.map(it => ({
-        articulo_catalogo_id: it.articulo_catalogo_id || null,
-        sku_nodo: it.sku_nodo || '',
-        nombre_publico: it.nombre_publico || '',
-        precio_unitario_vecino: Number(it.precio_unitario_vecino || 0),
-        cantidad: Number(it.cantidad || 1)
-      }));
+      if (!Array.isArray(STATE.productos) || STATE.productos.length === 0) {
+        try {
+          const rCat = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}`, { cache: 'no-store' });
+          const dCat = await rCat.json();
+          if (rCat.ok && Array.isArray(dCat.ofertas_publicadas)) {
+            STATE.productos = dCat.ofertas_publicadas;
+            if (!STATE.nodo && dCat.nodo) STATE.nodo = dCat.nodo;
+          }
+        } catch (_) {}
+      }
+
+      const buscarOfertaCatalogo = (catId, sku, ofertaId) => {
+        const list = Array.isArray(STATE.productos) ? STATE.productos : [];
+        const skuUp = String(sku || '').trim().toUpperCase();
+        return list.find(p =>
+          (ofertaId && Number(p.oferta_id) === Number(ofertaId)) ||
+          (catId && Number(p.articulo_catalogo_id) === Number(catId)) ||
+          (skuUp && String(p.sku_nodo || '').trim().toUpperCase() === skuUp)
+        ) || null;
+      };
+
+      const origCantidadMap = new Map();
+      const itemsDraft = pedObj.items.map(it => {
+        const catId = it.articulo_catalogo_id ? Number(it.articulo_catalogo_id) : null;
+        const sku = String(it.sku_nodo || '').trim();
+        const ofCat = buscarOfertaCatalogo(catId, sku, it.oferta_id);
+        const keyOrig = catId ? `cat_${catId}` : `sku_${sku.toUpperCase()}`;
+        const qtyOrig = Number(it.cantidad || 1);
+        const pOrig = Number(it.precio_unitario_vecino || 0);
+        const pVig = ofCat
+          ? Number(ofCat.precio_venta_vecino || pOrig)
+          : Number(it.precio_vigente_vecino ?? pOrig);
+        origCantidadMap.set(keyOrig, qtyOrig);
+        return {
+          key: keyOrig,
+          articulo_catalogo_id: catId,
+          oferta_id: it.oferta_id ? Number(it.oferta_id) : (ofCat ? Number(ofCat.oferta_id) : null),
+          sku_nodo: sku,
+          nombre_publico: it.nombre_publico || ofCat?.nombre_publico || sku,
+          presentacion_etiqueta: it.presentacion_etiqueta || ofCat?.presentacion_etiqueta || '',
+          precio_original: pOrig,
+          precio_vigente: pVig,
+          cantidad_original: qtyOrig,
+          cantidad: qtyOrig,
+          es_nuevo: false
+        };
+      });
+
+      const totalAnterior = Number(pedObj.pedido.total_vecino || 0);
+      const cargoEnvio = Number(pedObj.pedido.cargo_envio_barrial || 0);
+      const ajusteCred = Number(pedObj.pedido.monto_ajuste_credito || 0);
+      let buscadorAbierto = false;
+      let filtroTexto = '';
 
       const prevModal = document.getElementById('modal-editar-pedido-vecino');
       if (prevModal) prevModal.remove();
 
       const ov = document.createElement('div');
       ov.id = 'modal-editar-pedido-vecino';
-      ov.style.cssText = 'position:fixed; inset:0; z-index:10050; background:rgba(15,23,42,0.62); display:flex; align-items:center; justify-content:center; padding:14px;';
+      ov.setAttribute('data-testid', 'modal-editar-pedido-vecino');
+      ov.style.cssText = 'position:fixed; inset:0; z-index:10050; background:rgba(15,23,42,0.58); display:flex; align-items:flex-end; justify-content:center; padding:0;';
       ov.innerHTML = `
-        <div style="width:100%; max-width:440px; background:#fffdfb; border-radius:16px; border:1px solid var(--border); box-shadow:0 20px 50px rgba(0,0,0,0.28); overflow:hidden;">
-          <div style="padding:14px 16px; background:var(--brand); color:#fff; display:flex; justify-content:space-between; align-items:center;">
-            <strong>✏️ Modificar Pedido #${esc(pedObj.pedido.codigo_pedido)}</strong>
-            <button type="button" onclick="document.getElementById('modal-editar-pedido-vecino').remove()" style="background:none;border:none;color:#fff;font-size:1.3rem;cursor:pointer;">&times;</button>
+        <div style="width:100%; max-width:480px; max-height:92dvh; background:#ffffff; border-radius:18px 18px 0 0; border-top:1px solid var(--border); box-shadow:0 -8px 40px rgba(0,0,0,0.22); display:flex; flex-direction:column; overflow:hidden;">
+          <div style="padding:14px 16px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; flex-shrink:0;">
+            <div>
+              <div style="font-size:0.72rem; font-weight:800; color:var(--muted); text-transform:uppercase;">Editar pedido #${esc(pedObj.pedido.codigo_pedido)}</div>
+              <div style="font-size:1rem; font-weight:900; color:var(--text);">Ajustá cantidades o sumá productos</div>
+            </div>
+            <button type="button" id="btn-cerrar-modal-edit-x" aria-label="Cerrar"
+              style="width:32px; height:32px; border-radius:999px; border:none; background:var(--surface-warm); color:var(--muted); font-size:1.25rem; cursor:pointer;">&times;</button>
           </div>
-          <div style="padding:14px 16px; max-height:60vh; overflow-y:auto; display:flex; flex-direction:column; gap:10px;">
-            ${itemsEdit.map((it, idx) => `
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 10px; border:1px solid var(--border); border-radius:10px; background:#fff;">
-                <div style="flex:1; font-size:0.86rem; font-weight:800;">
-                  ${esc(it.nombre_publico)}
-                  <div style="font-size:0.75rem; color:var(--muted);">${fmt(it.precio_unitario_vecino)} c/u</div>
-                </div>
-                <input type="number" min="0" step="1" class="vec-edit-qty" data-idx="${idx}" value="${it.cantidad}"
-                  style="width:68px; padding:7px; border:1.5px solid var(--border); border-radius:9px; text-align:center; font-weight:800;" />
+
+          <div id="edit-vecino-body" style="padding:12px 16px; overflow-y:auto; flex:1; display:flex; flex-direction:column; gap:10px;">
+            <div id="edit-vecino-inline-msg" style="display:none; padding:8px 10px; border-radius:9px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.79rem; font-weight:800;"></div>
+            <div id="edit-vecino-items-list" style="display:flex; flex-direction:column; gap:8px;"></div>
+
+            <div style="border-top:1px dashed var(--border); padding-top:10px;">
+              <button type="button" id="edit-btn-toggle-catalogo" data-testid="edit-btn-toggle-catalogo"
+                style="width:100%; padding:10px 12px; border-radius:10px; border:1.5px dashed var(--border); background:var(--surface-warm); color:var(--text); font-family:inherit; font-size:0.84rem; font-weight:900; cursor:pointer; text-align:center;">
+                + Agregar otro producto de ${esc(STATE.nodo?.nombre_marca || 'la tienda')}
+              </button>
+              <div id="edit-catalogo-wrap" style="display:none; margin-top:9px; background:var(--surface-warm); border:1px solid var(--border); border-radius:11px; padding:10px;">
+                <input type="search" id="edit-catalogo-search" data-testid="edit-catalogo-search"
+                  placeholder="Buscar producto (ej: chia, datil, 500g)..."
+                  style="width:100%; box-sizing:border-box; padding:9px 11px; border-radius:9px; border:1px solid var(--border); background:#ffffff; font-family:inherit; font-size:0.84rem; font-weight:700; color:var(--text);" />
+                <div id="edit-catalogo-results" style="margin-top:8px; max-height:210px; overflow-y:auto; display:flex; flex-direction:column; gap:6px;"></div>
               </div>
-            `).join('')}
+            </div>
           </div>
-          <div style="padding:12px 16px; border-top:1px solid var(--border); display:flex; justify-content:flex-end; gap:8px;">
-            <button type="button" onclick="document.getElementById('modal-editar-pedido-vecino').remove()"
-              style="padding:9px 14px; border-radius:10px; border:1px solid var(--border); background:#fff; font-weight:800; cursor:pointer;">Volver</button>
-            <button type="button" id="btn-guardar-edit-vecino"
-              style="padding:9px 16px; border-radius:10px; border:none; background:var(--brand); color:#fff; font-weight:900; cursor:pointer;">💾 Guardar Cambios</button>
+
+          <div style="padding:12px 16px; border-top:1px solid var(--border); background:#ffffff; flex-shrink:0;">
+            <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:4px;">
+              <span style="font-size:0.8rem; font-weight:800; color:var(--muted);">Total actualizado</span>
+              <span id="edit-total-nuevo" data-testid="edit-total-nuevo" style="font-size:1.12rem; font-weight:900; color:var(--text);">${fmt(totalAnterior)}</span>
+            </div>
+            <div id="edit-total-delta" style="font-size:0.75rem; color:var(--muted); font-weight:700; margin-bottom:9px; min-height:16px;"></div>
+            <div style="display:flex; gap:8px;">
+              <button type="button" id="btn-volver-edit-vecino"
+                style="flex:0 0 auto; padding:10px 15px; border-radius:10px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-weight:800; font-size:0.86rem; cursor:pointer;">Volver</button>
+              <button type="button" id="btn-guardar-edit-vecino" data-testid="btn-guardar-edit-vecino" disabled
+                style="flex:1; padding:10px 16px; border-radius:10px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.88rem; cursor:pointer;">Guardar cambios</button>
+            </div>
           </div>
         </div>
       `;
       document.body.appendChild(ov);
 
-      document.getElementById('btn-guardar-edit-vecino').addEventListener('click', async () => {
-        const inputs = Array.from(ov.querySelectorAll('.vec-edit-qty'));
-        const payloadItems = [];
-        for (const inp of inputs) {
-          const idx = Number(inp.getAttribute('data-idx'));
-          const qty = Math.round(Number(inp.value || 0));
-          const it = itemsEdit[idx];
-          if (it && qty > 0) {
-            payloadItems.push({
-              articulo_catalogo_id: it.articulo_catalogo_id || undefined,
-              sku_nodo: it.sku_nodo || undefined,
-              cantidad: qty
-            });
+      const cerrarModal = () => ov.remove();
+      document.getElementById('btn-cerrar-modal-edit-x').onclick = cerrarModal;
+      document.getElementById('btn-volver-edit-vecino').onclick = cerrarModal;
+
+      const mostrarMsg = (txt) => {
+        const el = document.getElementById('edit-vecino-inline-msg');
+        if (!el) return;
+        if (!txt) { el.style.display = 'none'; el.textContent = ''; }
+        else { el.style.display = 'block'; el.textContent = txt; }
+      };
+
+      const hayCambiosReales = () => {
+        const activos = itemsDraft.filter(x => Number(x.cantidad) > 0);
+        if (activos.length !== origCantidadMap.size) return true;
+        for (const it of activos) {
+          if (!origCantidadMap.has(it.key)) return true;
+          if (Number(origCantidadMap.get(it.key)) !== Number(it.cantidad)) return true;
+        }
+        return false;
+      };
+
+      const calcularTotalesLive = () => {
+        const sub = Number(itemsDraft.reduce((acc, it) => {
+          const q = Math.round(Number(it.cantidad || 0));
+          if (q <= 0) return acc;
+          return acc + Number((_precioUnitarioEfectivoEdicion(it) * q).toFixed(2));
+        }, 0).toFixed(2));
+        const tot = Math.max(0, Number((sub + cargoEnvio - ajusteCred).toFixed(2)));
+        return { sub, tot };
+      };
+
+      const renderCatalogoResultados = () => {
+        const resBox = document.getElementById('edit-catalogo-results');
+        if (!resBox) return;
+        const terminos = normalizarTextoBusqueda(filtroTexto).split(/\s+/).filter(Boolean);
+        const lista = (Array.isArray(STATE.productos) ? STATE.productos : []).filter(p => {
+          if (terminos.length === 0) return true;
+          const bolsa = normalizarTextoBusqueda(
+            `${p.nombre_publico || ''} ${p.nombre_base_vidriera || ''} ${p.categoria_familiar || ''} ${p.presentacion_etiqueta || ''} ${p.sku_nodo || ''}`
+          );
+          return terminos.every(t => bolsa.includes(t));
+        });
+        if (lista.length === 0) {
+          resBox.innerHTML = `<div style="font-size:0.78rem; color:var(--muted); padding:8px; text-align:center;">Sin coincidencias publicadas.</div>`;
+          return;
+        }
+        resBox.innerHTML = lista.slice(0, 24).map(p => {
+          const pres = obtenerPresentacionItem(p) || '';
+          const enPedido = itemsDraft.find(d =>
+            Number(d.cantidad) > 0 && (
+              (p.articulo_catalogo_id && Number(d.articulo_catalogo_id) === Number(p.articulo_catalogo_id)) ||
+              (p.sku_nodo && String(d.sku_nodo || '').trim().toUpperCase() === String(p.sku_nodo).trim().toUpperCase())
+            )
+          );
+          return `
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; background:#ffffff; border:1px solid var(--border); border-radius:9px; padding:7px 9px;">
+              <div style="min-width:0; flex:1;">
+                <div style="font-size:0.81rem; font-weight:800; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                  ${esc(p.nombre_publico)}${pres ? ` <span style="color:var(--muted); font-weight:700;">(${esc(pres)})</span>` : ''}
+                </div>
+                <div style="font-size:0.74rem; color:var(--muted); font-weight:700;">${fmt(p.precio_venta_vecino)}</div>
+              </div>
+              <button type="button" data-testid="edit-catalogo-add-${Number(p.oferta_id)}" data-add-cat-id="${Number(p.articulo_catalogo_id || 0)}" data-add-of-id="${Number(p.oferta_id)}"
+                style="padding:6px 10px; border-radius:8px; border:1px solid var(--border); background:${enPedido ? 'var(--surface-warm)' : '#ffffff'}; color:var(--text); font-family:inherit; font-size:0.76rem; font-weight:900; cursor:pointer; white-space:nowrap;">
+                ${enPedido ? `+1 (${enPedido.cantidad})` : '+ Sumar'}
+              </button>
+            </div>
+          `;
+        }).join('');
+      };
+
+      const renderEditorLista = () => {
+        const listEl = document.getElementById('edit-vecino-items-list');
+        if (!listEl) return;
+        const visibles = itemsDraft.filter(it => Number(it.cantidad) > 0);
+        listEl.innerHTML = visibles.map(it => {
+          const pUnit = _precioUnitarioEfectivoEdicion(it);
+          const subLin = Number((pUnit * Number(it.cantidad)).toFixed(2));
+          const recotizado = !it.es_nuevo && Number(it.cantidad) > Number(it.cantidad_original) && Math.abs(it.precio_vigente - it.precio_original) > 0.01;
+          const tid = esc(String(it.articulo_catalogo_id || it.sku_nodo));
+          return `
+            <div data-testid="edit-item-row-${tid}"
+              style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:9px 10px; border:1px solid var(--border); border-radius:11px; background:#ffffff;">
+              <div style="min-width:0; flex:1;">
+                <div style="font-size:0.85rem; font-weight:800; color:var(--text); line-height:1.25;">
+                  ${esc(formatearNombreItemConPresentacion(it))}
+                </div>
+                <div style="font-size:0.74rem; color:var(--muted); font-weight:700; margin-top:2px;">
+                  ${fmt(pUnit)} c/u · Subtotal: <strong style="color:var(--text);">${fmt(subLin)}</strong>
+                </div>
+                ${recotizado ? `
+                  <div style="font-size:0.71rem; color:#92400e; font-weight:800; margin-top:2px;">
+                    Al sumar unidades pasa de ${fmt(it.precio_original)} al precio vigente (${fmt(it.precio_vigente)} c/u)
+                  </div>
+                ` : ''}
+              </div>
+              <div style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
+                <button type="button" data-testid="edit-btn-dec-${tid}" data-edit-act="dec" data-edit-key="${esc(it.key)}" aria-label="Restar unidad"
+                  style="width:32px; height:32px; border-radius:8px; border:1px solid var(--border); background:var(--surface-warm); color:var(--text); font-weight:900; font-size:1rem; cursor:pointer;">−</button>
+                <span data-testid="edit-qty-${tid}" style="min-width:22px; text-align:center; font-weight:900; font-size:0.9rem; color:var(--text);">${Number(it.cantidad)}</span>
+                <button type="button" data-testid="edit-btn-inc-${tid}" data-edit-act="inc" data-edit-key="${esc(it.key)}" aria-label="Sumar unidad"
+                  style="width:32px; height:32px; border-radius:8px; border:1px solid var(--border); background:var(--surface-warm); color:var(--text); font-weight:900; font-size:1rem; cursor:pointer;">+</button>
+                <button type="button" data-testid="edit-btn-del-${tid}" data-edit-act="del" data-edit-key="${esc(it.key)}" aria-label="Quitar producto" title="Quitar"
+                  style="width:30px; height:32px; border-radius:8px; border:1px solid #fecaca; background:#fef2f2; color:#b91c1c; font-size:0.84rem; cursor:pointer;">🗑</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        const { tot } = calcularTotalesLive();
+        const totEl = document.getElementById('edit-total-nuevo');
+        const deltaEl = document.getElementById('edit-total-delta');
+        const btnG = document.getElementById('btn-guardar-edit-vecino');
+        if (totEl) totEl.textContent = fmt(tot);
+        const changed = hayCambiosReales();
+        if (deltaEl) {
+          if (Math.abs(tot - totalAnterior) > 0.01) {
+            deltaEl.textContent = `Antes ${fmt(totalAnterior)} → Ahora ${fmt(tot)}${pedObj.pedido.medio_pago === 'TRANSFERENCIA' ? ' (actualiza el monto a transferir)' : ''}`;
+          } else {
+            deltaEl.textContent = changed ? 'Sin diferencia de importe.' : '';
           }
         }
+        if (btnG) {
+          btnG.disabled = !changed || visibles.length === 0;
+          btnG.style.opacity = (!changed || visibles.length === 0) ? '0.5' : '1';
+        }
+        if (buscadorAbierto) renderCatalogoResultados();
+      };
+
+      ov.addEventListener('click', (ev) => {
+        const actBtn = ev.target.closest('[data-edit-act]');
+        if (actBtn) {
+          mostrarMsg('');
+          const act = actBtn.getAttribute('data-edit-act');
+          const key = actBtn.getAttribute('data-edit-key');
+          const it = itemsDraft.find(x => x.key === key);
+          if (!it) return;
+          const activosCount = itemsDraft.filter(x => Number(x.cantidad) > 0).length;
+          if (act === 'inc') {
+            it.cantidad += 1;
+          } else if (act === 'dec') {
+            if (it.cantidad <= 1) {
+              if (activosCount <= 1) {
+                mostrarMsg('Tu pedido debe conservar al menos 1 producto (si querés anularlo, usá "Cancelar este pedido").');
+                return;
+              }
+              it.cantidad = 0;
+            } else {
+              it.cantidad -= 1;
+            }
+          } else if (act === 'del') {
+            if (activosCount <= 1) {
+              mostrarMsg('Tu pedido debe conservar al menos 1 producto (si querés anularlo, usá "Cancelar este pedido").');
+              return;
+            }
+            it.cantidad = 0;
+          }
+          renderEditorLista();
+          return;
+        }
+
+        const addBtn = ev.target.closest('[data-add-of-id]');
+        if (addBtn) {
+          mostrarMsg('');
+          const ofId = Number(addBtn.getAttribute('data-add-of-id') || 0);
+          const of = (STATE.productos || []).find(p => Number(p.oferta_id) === ofId);
+          if (!of) return;
+          const catId = of.articulo_catalogo_id ? Number(of.articulo_catalogo_id) : null;
+          const sku = String(of.sku_nodo || '').trim();
+          const keyMatch = catId ? `cat_${catId}` : `sku_${sku.toUpperCase()}`;
+          const existing = itemsDraft.find(d =>
+            d.key === keyMatch ||
+            (catId && Number(d.articulo_catalogo_id) === catId) ||
+            (sku && String(d.sku_nodo || '').trim().toUpperCase() === sku.toUpperCase())
+          );
+          if (existing) {
+            existing.cantidad += 1;
+            if (!existing.oferta_id) existing.oferta_id = Number(of.oferta_id);
+          } else {
+            const pVig = Number(of.precio_venta_vecino || 0);
+            itemsDraft.push({
+              key: keyMatch,
+              articulo_catalogo_id: catId,
+              oferta_id: Number(of.oferta_id),
+              sku_nodo: sku,
+              nombre_publico: of.nombre_publico || sku,
+              presentacion_etiqueta: of.presentacion_etiqueta || '',
+              precio_original: pVig,
+              precio_vigente: pVig,
+              cantidad_original: 0,
+              cantidad: 1,
+              es_nuevo: true
+            });
+          }
+          renderEditorLista();
+        }
+      });
+
+      document.getElementById('edit-btn-toggle-catalogo').addEventListener('click', () => {
+        buscadorAbierto = !buscadorAbierto;
+        const wrap = document.getElementById('edit-catalogo-wrap');
+        if (wrap) wrap.style.display = buscadorAbierto ? 'block' : 'none';
+        if (buscadorAbierto) {
+          renderCatalogoResultados();
+          const inpS = document.getElementById('edit-catalogo-search');
+          if (inpS) inpS.focus();
+        }
+      });
+
+      document.getElementById('edit-catalogo-search').addEventListener('input', (ev) => {
+        filtroTexto = ev.target.value || '';
+        renderCatalogoResultados();
+      });
+
+      renderEditorLista();
+
+      document.getElementById('btn-guardar-edit-vecino').addEventListener('click', async () => {
+        const payloadItems = itemsDraft
+          .filter(it => Math.round(Number(it.cantidad || 0)) > 0)
+          .map(it => ({
+            oferta_id: it.oferta_id || undefined,
+            articulo_catalogo_id: it.articulo_catalogo_id || undefined,
+            sku_nodo: it.sku_nodo || undefined,
+            cantidad: Math.round(Number(it.cantidad || 0))
+          }));
         if (payloadItems.length === 0) {
-          alert('Tu pedido debe conservar al menos 1 producto (si preferís anularlo, tocá Cancelar pedido).');
+          mostrarMsg('Tu pedido debe conservar al menos 1 producto.');
           return;
         }
         const btnG = document.getElementById('btn-guardar-edit-vecino');
@@ -12679,18 +13026,20 @@
           });
           const data = await resp.json();
           if (!resp.ok || !data.ok) {
-            alert(data.error || `Error HTTP ${resp.status}`);
+            mostrarMsg(data.error || `Error HTTP ${resp.status}`);
             btnG.disabled = false;
-            btnG.textContent = '💾 Guardar Cambios';
+            btnG.textContent = 'Guardar cambios';
             return;
           }
-          ov.remove();
+          cerrarModal();
+          await refrescarBannerPedidosRecientes();
           if (STATE.vistaMiCuentaActiva) await cargarPortalMiCuenta(false);
           if (_trackingTokenActivo) await abrirSeguimientoPorToken(_trackingTokenActivo);
-        } catch (err) {
-          alert('No pudimos guardar los cambios. Intentá nuevamente.');
+          else if (_trackingWhatsappActivo) await refrescarSeguimientoWhatsappActivo(false);
+        } catch (_) {
+          mostrarMsg('No pudimos guardar los cambios. Intentá nuevamente.');
           btnG.disabled = false;
-          btnG.textContent = '💾 Guardar Cambios';
+          btnG.textContent = 'Guardar cambios';
         }
       });
     }
@@ -12706,8 +13055,10 @@
         });
         const data = await resp.json();
         if (!resp.ok || !data.ok) return alert(data.error || `Error HTTP ${resp.status}`);
+        await refrescarBannerPedidosRecientes();
         if (STATE.vistaMiCuentaActiva) await cargarPortalMiCuenta(false);
         if (_trackingTokenActivo) await abrirSeguimientoPorToken(_trackingTokenActivo);
+        else if (_trackingWhatsappActivo) await refrescarSeguimientoWhatsappActivo(false);
       } catch (_) {
         alert('Error cambiando el medio de pago.');
       }
@@ -12724,8 +13075,10 @@
         });
         const data = await resp.json();
         if (!resp.ok || !data.ok) return alert(data.error || `Error HTTP ${resp.status}`);
+        await refrescarBannerPedidosRecientes();
         if (STATE.vistaMiCuentaActiva) await cargarPortalMiCuenta(false);
         if (_trackingTokenActivo) await abrirSeguimientoPorToken(_trackingTokenActivo);
+        else if (_trackingWhatsappActivo) await refrescarSeguimientoWhatsappActivo(false);
       } catch (_) {
         alert('Error cancelando el pedido.');
       }

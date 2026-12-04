@@ -768,6 +768,218 @@ async function run() {
         logOk('Bloque 4 (Puppeteer 390x844 + Servicios + Domicilio 1:1) verificado al 100%');
 
         // =====================================================================
+        // BLOQUE 4B: UX Seguimiento Austero, 2 Pedidos Activos, Acordeón Único y Editor Infalible
+        // =====================================================================
+        logInfo('Ejecutando Bloque 4B: 2 Pedidos Activos, Acordeón Único Transferencia y Editor con Paridad 1:1...');
+        const ofertaEmb = ofertas.find(o => String(o.sku_nodo || '').toUpperCase().startsWith('EMB-') && o.habilitado_lamda !== false && Number(o.oferta_id || o.id) !== ofertaIdTest)
+            || ofertaAlt;
+        const ofertaExtra = ofertas.find(o => /chia/i.test(String(o.nombre_publico || '')) && Number(o.oferta_id || o.id) !== ofertaIdTest && Number(o.oferta_id || o.id) !== Number(ofertaEmb.oferta_id || ofertaEmb.id) && o.habilitado_lamda !== false)
+            || ofertas.find(o => Number(o.oferta_id || o.id) !== ofertaIdTest && Number(o.oferta_id || o.id) !== Number(ofertaEmb.oferta_id || ofertaEmb.id) && o.habilitado_lamda !== false)
+            || ofertaAlt;
+        const ofertaExtraId = Number(ofertaExtra.oferta_id || ofertaExtra.id);
+        const ofertaEmbId = Number(ofertaEmb.oferta_id || ofertaEmb.id);
+
+        // Asegurar Efectivo y Transferencia habilitados para Paraíso durante Bloque 4B
+        await db.query(
+            `UPDATE public.nodos_maestro SET cobro_efectivo_entrega = true, permitir_transferencia = true WHERE id = $1::int`,
+            [paraisoOrig.id]
+        );
+
+        const pedAResp = await fetchJson(`http://127.0.0.1:3002/api/produccion/nodos/tienda/paraiso/pedido`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                vecino_nombre: 'Laura Prueba Multipedido',
+                vecino_telefono: '2216009944',
+                modalidad_entrega: 'ENVIO_BARRIAL',
+                tipo_domicilio: 'CASA',
+                domicilio_calle: 'Calle 12',
+                domicilio_altura: '345',
+                medio_pago: 'EFECTIVO',
+                items: [{ oferta_id: ofertaIdTest, cantidad: 1 }]
+            })
+        });
+        assert.strictEqual(pedAResp.status, 200, `Pedido A falló: ${JSON.stringify(pedAResp.data)}`);
+        const pedA = pedAResp.data.pedido;
+        tracker.pedidoIds.push(Number(pedA.id));
+        if (pedA.presupuesto_id_local) tracker.presupuestoIds.push(Number(pedA.presupuesto_id_local));
+        if (pedA.vecino_id) tracker.vecinoIds.push(Number(pedA.vecino_id));
+
+        const pedBResp = await fetchJson(`http://127.0.0.1:3002/api/produccion/nodos/tienda/paraiso/pedido`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                vecino_nombre: 'Laura Prueba Multipedido',
+                vecino_telefono: '2216009944',
+                modalidad_entrega: 'ENVIO_BARRIAL',
+                tipo_domicilio: 'CASA',
+                domicilio_calle: 'Calle 12',
+                domicilio_altura: '345',
+                medio_pago: 'TRANSFERENCIA',
+                items: [
+                    { oferta_id: ofertaIdTest, cantidad: 1 },
+                    { oferta_id: ofertaEmbId, cantidad: 1 }
+                ]
+            })
+        });
+        assert.strictEqual(pedBResp.status, 200, `Pedido B falló: ${JSON.stringify(pedBResp.data)}`);
+        const pedB = pedBResp.data.pedido;
+        tracker.pedidoIds.push(Number(pedB.id));
+        if (pedB.presupuesto_id_local) tracker.presupuestoIds.push(Number(pedB.presupuesto_id_local));
+        if (pedB.vecino_id) tracker.vecinoIds.push(Number(pedB.vecino_id));
+
+        const vecRow4B = (await db.query('SELECT portal_token FROM public.nodos_vecinos WHERE id = $1::int', [pedB.vecino_id])).rows[0];
+        const portalTok4B = String(vecRow4B?.portal_token || '').trim();
+        assert.ok(portalTok4B.length >= 16, 'El vecino con 2 pedidos debe poseer portal_token');
+
+        const precioOrigOfertaTest = Number(ofertaTest.precio_venta_vecino);
+        const precioBumpedOfertaTest = precioOrigOfertaTest + 500;
+        const browser4B = await puppeteer.launch({ headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox'] });
+        try {
+            // Subir temporalmente +$500 al artículo de Pedido A en catálogo para probar protección de precio pactado
+            await db.query('UPDATE public.nodos_ofertas_gestor SET precio_venta_vecino = $2 WHERE id = $1::int', [ofertaIdTest, precioBumpedOfertaTest]);
+
+            const page = await browser4B.newPage();
+            await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+            const pageErrors4B = [];
+            const failedNonMedia4B = [];
+            page.on('pageerror', e => pageErrors4B.push(e.message));
+            page.on('response', res => {
+                if (res.status() >= 400 && !/\/media\/nodos\/|\/favicon\.ico/.test(res.url())) {
+                    failedNonMedia4B.push(`${res.status()} ${res.url()}`);
+                }
+            });
+
+            await page.evaluateOnNewDocument((tok, cA, tA, cB, tB) => {
+                localStorage.setItem('nodo_mi_cuenta_token_paraiso', tok);
+                localStorage.setItem('nodo_identidad_vecino_paraiso', JSON.stringify({ portal_token: tok, telefono_normalizado: '2216009944' }));
+                localStorage.setItem('nodo_ultimos_pedidos_paraiso', JSON.stringify([
+                    { codigo_pedido: cB, tracking_token: tB },
+                    { codigo_pedido: cA, tracking_token: tA }
+                ]));
+            }, portalTok4B, pedA.codigo_pedido, pedA.tracking_token, pedB.codigo_pedido, pedB.tracking_token);
+
+            await page.goto('http://127.0.0.1:3002/tienda/paraiso', { waitUntil: 'networkidle2', timeout: 30000 });
+            await page.waitForFunction(() => (document.querySelector('[data-testid="btn-chip-pago-pedido"]')?.innerText || '').includes('2 pedidos activos'), { timeout: 10000 });
+
+            // 4B-1: Tocar pill "2 pedidos activos" -> abre selector con ambos pedidos (no oculta el primero)
+            await page.click('[data-testid="btn-chip-pago-pedido"]');
+            await page.waitForSelector('#tracking-modal[style*="flex"]', { timeout: 5000 });
+            const selectorTxt = await page.evaluate(() => document.getElementById('tracking-card-content')?.innerText || '');
+            assert.ok(selectorTxt.includes(pedA.codigo_pedido) && selectorTxt.includes(pedB.codigo_pedido), 'El selector debe mostrar ambos pedidos activos NB-A y NB-B');
+
+            // 4B-2: Abrir Pedido B (Transferencia) y validar primer pantallazo austero + único acordeón
+            const btnPedB = await page.evaluateHandle((cod) => {
+                return Array.from(document.querySelectorAll('#tracking-card-content button')).find(b => (b.innerText || '').includes('#' + cod));
+            }, pedB.codigo_pedido);
+            await btnPedB.asElement().click();
+            await page.waitForSelector(`[data-testid="btn-vecino-editar-pedido-${pedB.codigo_pedido}"]`, { timeout: 8000 });
+
+            const segAudit = await page.evaluate((codB) => {
+                const box = document.getElementById('tracking-card-content');
+                const acTransf = box.querySelector('[data-testid="acordeon-datos-transferencia"]');
+                const nestedInTransf = acTransf ? acTransf.querySelectorAll('details').length : -1;
+                const acMasOpc = box.querySelector('[data-testid="acordeon-mas-opciones-pedido"]');
+                const clone = box.cloneNode(true);
+                clone.querySelectorAll('[data-testid="acordeon-datos-transferencia"], [data-testid="acordeon-mas-opciones-pedido"]').forEach(n => n.remove());
+                const outerText = clone.innerText || '';
+                const cbuLeakedOutside = /0070373230004007844141/.test(outerText) || /23-24892174-9/.test(outerText);
+                return {
+                    overflowX: document.documentElement.scrollWidth > window.innerWidth,
+                    hasBackMisPedidos: Boolean(box.querySelector('[data-testid="btn-seg-mis-pedidos"]')),
+                    hasAcordeonTransf: Boolean(acTransf),
+                    nestedInTransf,
+                    cbuLeakedOutside,
+                    hasEditTop: Boolean(box.querySelector(`[data-testid="card-productos-seguimiento"] [data-testid="btn-vecino-editar-pedido-${codB}"]`)),
+                    masOpcionesOpen: acMasOpc ? acMasOpc.hasAttribute('open') : null,
+                    hasAusenteEarly: /no voy a estar en casa/i.test(box.innerText || '')
+                };
+            }, pedB.codigo_pedido);
+
+            assert.strictEqual(segAudit.overflowX, false, 'Seguimiento móvil 390x844 sin desborde horizontal');
+            assert.strictEqual(segAudit.hasBackMisPedidos, true, 'Debe mostrar ← Mis pedidos (2) con 2 pedidos activos');
+            assert.strictEqual(segAudit.hasAcordeonTransf, true, 'Debe renderizar el bloque único de transferencia');
+            assert.strictEqual(segAudit.nestedInTransf, 0, 'El acordeón de transferencia no debe tener sub-acordeones anidados');
+            assert.strictEqual(segAudit.cbuLeakedOutside, false, 'No debe repetir CBU ni CUIL fuera del único acordeón de transferencia');
+            assert.strictEqual(segAudit.hasEditTop, true, '✏️ Modificar debe estar visible arriba en la tarjeta de productos');
+            assert.strictEqual(segAudit.masOpcionesOpen, false, 'Más opciones debe iniciar colapsado por defecto');
+            assert.strictEqual(segAudit.hasAusenteEarly, false, 'No debe mostrar "no voy a estar en casa" en estado CONFIRMADO_VECINO');
+
+            // 4B-3: Abrir "Modificar", usar + stepper, eliminar 2° ítem y agregar producto real del buscador
+            await page.click(`[data-testid="btn-vecino-editar-pedido-${pedB.codigo_pedido}"]`);
+            await page.waitForSelector('[data-testid="modal-editar-pedido-vecino"]', { timeout: 5000 });
+            const hasStepButtons = await page.evaluate(() => {
+                return Boolean(document.querySelector('[data-testid^="edit-btn-inc-"]'))
+                    && Boolean(document.querySelector('[data-testid^="edit-btn-dec-"]'))
+                    && Boolean(document.querySelector('[data-testid^="edit-btn-del-"]'));
+            });
+            assert.strictEqual(hasStepButtons, true, 'Editor debe mostrar botones táctiles +, − y eliminar');
+
+            const catIdTest = Number(ofertaTest.articulo_catalogo_id);
+            const catIdEmb = Number(ofertaEmb.articulo_catalogo_id);
+            await page.click(`[data-testid="edit-btn-inc-${catIdTest}"]`);
+            if (catIdEmb !== catIdTest) {
+                await page.click(`[data-testid="edit-btn-del-${catIdEmb}"]`);
+            }
+            await page.click('[data-testid="edit-btn-toggle-catalogo"]');
+            await page.waitForSelector('[data-testid="edit-catalogo-search"]', { timeout: 4000 });
+            const qTerm = String(ofertaExtra.nombre_publico || '').trim().split(/\s+/)[0] || '';
+            await page.type('[data-testid="edit-catalogo-search"]', qTerm);
+            await page.waitForSelector(`[data-testid="edit-catalogo-add-${ofertaExtraId}"]`, { timeout: 4000 });
+            await page.click(`[data-testid="edit-catalogo-add-${ofertaExtraId}"]`);
+
+            const previewTxtB = await page.$eval('[data-testid="edit-total-nuevo"]', el => el.innerText.trim());
+            const previewNumB = Number(previewTxtB.replace(/[^\d]/g, ''));
+            await page.click('[data-testid="btn-guardar-edit-vecino"]');
+            await page.waitForFunction(() => !document.querySelector('[data-testid="modal-editar-pedido-vecino"]'), { timeout: 8000 });
+            await page.waitForSelector(`[data-testid="btn-vecino-editar-pedido-${pedB.codigo_pedido}"]`, { timeout: 8000 });
+
+            const pedBPostDb = (await db.query('SELECT total_vecino::numeric AS tot, presupuesto_id_local FROM public.nodos_pedidos_vecinos WHERE id = $1::int', [pedB.id])).rows[0];
+            assert.strictEqual(Math.round(Number(pedBPostDb.tot)), previewNumB, `Paridad 1:1 Editor vs Backend fallida en Pedido B: preview=${previewNumB}, db=${pedBPostDb.tot}`);
+
+            // 4B-4: Volver a selector -> Pedido A (Efectivo con ítem cuyo precio en catálogo subió +$500)
+            await page.click('[data-testid="btn-seg-mis-pedidos"]');
+            await page.waitForFunction((codA) => (document.getElementById('tracking-card-content')?.innerText || '').includes('#' + codA), { timeout: 5000 }, pedA.codigo_pedido);
+            const btnPedA = await page.evaluateHandle((cod) => {
+                return Array.from(document.querySelectorAll('#tracking-card-content button')).find(b => (b.innerText || '').includes('#' + cod));
+            }, pedA.codigo_pedido);
+            await btnPedA.asElement().click();
+            await page.waitForSelector(`[data-testid="btn-vecino-editar-pedido-${pedA.codigo_pedido}"]`, { timeout: 8000 });
+
+            // Mantener cantidad original (1) del ítem existente (protege precio pactado original) y sumar 1 producto nuevo (precio vigente)
+            await page.click(`[data-testid="btn-vecino-editar-pedido-${pedA.codigo_pedido}"]`);
+            await page.waitForSelector('[data-testid="modal-editar-pedido-vecino"]', { timeout: 5000 });
+            await page.click('[data-testid="edit-btn-toggle-catalogo"]');
+            await page.waitForSelector('[data-testid="edit-catalogo-search"]', { timeout: 4000 });
+            await page.click(`[data-testid="edit-catalogo-add-${ofertaExtraId}"]`);
+            const previewTxtA = await page.$eval('[data-testid="edit-total-nuevo"]', el => el.innerText.trim());
+            const previewNumA = Number(previewTxtA.replace(/[^\d]/g, ''));
+            await page.click('[data-testid="btn-guardar-edit-vecino"]');
+            await page.waitForFunction(() => !document.querySelector('[data-testid="modal-editar-pedido-vecino"]'), { timeout: 8000 });
+            await page.waitForSelector('[data-testid="seg-total-pedido"]', { timeout: 8000 });
+
+            const pedAPostDb = (await db.query('SELECT total_vecino::numeric AS tot FROM public.nodos_pedidos_vecinos WHERE id = $1::int', [pedA.id])).rows[0];
+            assert.strictEqual(Math.round(Number(pedAPostDb.tot)), previewNumA, `Paridad 1:1 en Pedido A con ítem pactado + nuevo: preview=${previewNumA}, db=${pedAPostDb.tot}`);
+            const itemsADb = (await db.query('SELECT articulo_catalogo_id, precio_unitario_vecino::numeric AS p FROM public.nodos_pedidos_items WHERE pedido_id = $1::int', [pedA.id])).rows;
+            const itemOrigADb = itemsADb.find(x => Number(x.articulo_catalogo_id) === catIdTest);
+            assert.strictEqual(Number(itemOrigADb?.p || 0), precioOrigOfertaTest, 'El ítem original sin aumentar cantidad debe conservar su precio unitario pactado');
+
+            // 4B-5: Al pasar Pedido A a ARMADO_EN_CANASTO, Modificar desaparece y se ve bloqueo + acceso directo al gestor
+            await db.query(`UPDATE public.nodos_pedidos_vecinos SET estado_operativo = 'ARMADO_EN_CANASTO', fecha_armado_bolsa = NOW() WHERE id = $1::int`, [pedA.id]);
+            await page.click('[aria-label="Actualizar estado"]');
+            await page.waitForSelector('[data-testid="bloqueo-edicion-vecino"]', { timeout: 8000 });
+            const hasEditAfterArmado = Boolean(await page.$(`[data-testid="btn-vecino-editar-pedido-${pedA.codigo_pedido}"]`));
+            assert.strictEqual(hasEditAfterArmado, false, 'No debe mostrar Modificar cuando ya está armado');
+
+            assert.strictEqual(pageErrors4B.length, 0, `Page errors 4B: ${pageErrors4B.join(' | ')}`);
+            assert.strictEqual(failedNonMedia4B.length, 0, `Errores HTTP >=400 en 4B: ${failedNonMedia4B.join(' | ')}`);
+        } finally {
+            await db.query('UPDATE public.nodos_ofertas_gestor SET precio_venta_vecino = $2 WHERE id = $1::int', [ofertaIdTest, precioOrigOfertaTest]).catch(() => {});
+            await browser4B.close();
+        }
+        logOk('Bloque 4B (UX 2 pedidos, Acordeón único, Editor infalible y paridad 1:1) verificado al 100%');
+
+        // =====================================================================
         // BLOQUE 5: Verificación Regla N° 0
         // =====================================================================
         const finR0Res = await db.query(`

@@ -20103,6 +20103,20 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
         const iibbPct = normalizarAlicuotaFiscalNodo(ped.alicuota_iibb_margen_pct ?? ped.nodo_iibb_pct, 4);
         const factorNeto = obtenerFactorNetoMargenNodo(ivaPct, iibbPct);
 
+        const prevItemsRes = await client.query(
+            `SELECT articulo_catalogo_id, sku_nodo, cantidad, precio_unitario_vecino, precio_unitario_base_lamda
+             FROM public.nodos_pedidos_items
+             WHERE pedido_id = $1::int`,
+            [ped.id]
+        );
+        const prevPorCatId = new Map();
+        const prevPorSku = new Map();
+        for (const pi of prevItemsRes.rows) {
+            if (pi.articulo_catalogo_id) prevPorCatId.set(Number(pi.articulo_catalogo_id), pi);
+            const sKey = String(pi.sku_nodo || '').trim().toUpperCase();
+            if (sKey) prevPorSku.set(sKey, pi);
+        }
+
         // Consolidar cantidades si vienen ítems repetidos
         const consolidadosMap = new Map();
         for (const itReq of itemsReq) {
@@ -20137,8 +20151,27 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
         let totalBaseLamda = 0;
         const itemsValidados = [];
         for (const { oferta: of, cantidad: cant } of consolidadosMap.values()) {
-            const pUnitVecino = Number(of.precio_venta_vecino);
-            const pUnitBaseLamda = Number(of.precio_base_nodo_final || of.precio_base_nodo_snapshot);
+            const kCat = Number(of.articulo_catalogo_id);
+            const skuKey = String(of.sku_nodo || '').trim().toUpperCase();
+            const prevItem = prevPorCatId.get(kCat) || prevPorSku.get(skuKey) || null;
+            const cantPrevia = prevItem ? Number(prevItem.cantidad || 0) : 0;
+            const conservaOReduce = Boolean(prevItem && cant <= cantPrevia);
+
+            if (actorTipo === 'VECINO' && !conservaOReduce && of.publicado_tienda === false) {
+                const errPub = new Error(`El producto "${of.nombre_vidriera_personalizado || of.nombre_publico}" ya no se encuentra publicado en la tienda.`);
+                errPub.statusCode = 409;
+                throw errPub;
+            }
+
+            // Regla justa y determinista (paridad 1:1 con el editor):
+            // - Si conserva o reduce un ítem ya pedido, respeta su precio_unitario pactado original.
+            // - Si agrega producto nuevo o incrementa unidades sobre las previas, cotiza con precio vigente publicado.
+            const pUnitVecino = conservaOReduce
+                ? Number(prevItem.precio_unitario_vecino)
+                : Number(of.precio_venta_vecino);
+            const pUnitBaseLamda = conservaOReduce
+                ? Number(prevItem.precio_unitario_base_lamda || of.precio_base_nodo_final || of.precio_base_nodo_snapshot)
+                : Number(of.precio_base_nodo_final || of.precio_base_nodo_snapshot);
             const subVecino = Number((pUnitVecino * cant).toFixed(2));
             const subBase = Number((pUnitBaseLamda * cant).toFixed(2));
             const ganItem = Math.round(Math.max(0, subVecino - subBase) * factorNeto);
@@ -20180,7 +20213,8 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
         }
 
         const cargoEnvio = Number(ped.cargo_envio_barrial || 0);
-        const totalVecinoNuevo = Number((subtotalProductosVecino + cargoEnvio).toFixed(2));
+        const ajusteCred = Number(ped.monto_ajuste_credito || 0);
+        const totalVecinoNuevo = Math.max(0, Number((subtotalProductosVecino + cargoEnvio - ajusteCred).toFixed(2)));
         const totalAnterior = Number(ped.total_vecino || 0);
         const excedenteBruto = Math.max(0, Number((subtotalProductosVecino - totalBaseLamda).toFixed(2)));
         const tramoFiscal = desglosarRetencionFiscalExcedente(excedenteBruto, ivaPct, iibbPct);
@@ -21750,17 +21784,24 @@ async function obtenerResumenRadarParaPedidoVecino(pedidoRow) {
 }
 
 async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
-    const [itemsRes, evsRes, postalRes, resumenPagosMap, cfgBancoSeg, metaOpsRes] = await Promise.all([
+    const [itemsRes, evsRes, postalRes, resumenPagosMap, cfgBancoSeg, metaOpsRes, activosCountRes] = await Promise.all([
         db.query(
             `SELECT npi.articulo_catalogo_id,
                     npi.sku_nodo,
                     COALESCE(NULLIF(TRIM(npi.nombre_vidriera_vecino), ''), npi.nombre_publico) AS nombre_publico,
                     npi.presentacion_etiqueta, npi.cantidad,
-                    npi.precio_unitario_vecino, npi.subtotal_vecino
+                    npi.precio_unitario_vecino, npi.subtotal_vecino,
+                    nog.id AS oferta_id,
+                    nog.precio_venta_vecino AS precio_vigente_vecino,
+                    COALESCE(nog.publicado_tienda, false) AS publicado_tienda,
+                    COALESCE(nog.habilitado_lamda, true) AS habilitado_lamda
              FROM public.nodos_pedidos_items npi
-             WHERE npi.pedido_id = $1
+             LEFT JOIN public.nodos_ofertas_gestor nog
+               ON nog.nodo_id = $2::int
+              AND nog.articulo_catalogo_id = npi.articulo_catalogo_id
+             WHERE npi.pedido_id = $1::int
              ORDER BY npi.id ASC`,
-            [pedidoRow.id]
+            [pedidoRow.id, Number(pedidoRow.nodo_id)]
         ),
         db.query(
             `SELECT hito_numero, estado_operativo, created_at
@@ -21796,7 +21837,16 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
              WHERE npv.id = $1::int
              LIMIT 1`,
             [pedidoRow.id]
-        )
+        ),
+        pedidoRow.vecino_id
+            ? db.query(
+                `SELECT COUNT(*) FILTER (WHERE COALESCE(estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR', 'ENTREGADO', 'ENTREGADO_VECINO'))::int AS activos_cnt,
+                        COUNT(*) FILTER (WHERE COALESCE(estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR'))::int AS totales_cnt
+                 FROM public.nodos_pedidos_vecinos
+                 WHERE nodo_id = $1::int AND vecino_id = $2::int`,
+                [Number(pedidoRow.nodo_id), Number(pedidoRow.vecino_id)]
+            )
+            : Promise.resolve({ rows: [{ activos_cnt: 1, totales_cnt: 1 }] })
     ]);
     const metaOps = metaOpsRes.rows[0] || {};
     const capsSeguimiento = evaluarCapacidadesGestionPedidoVecino(pedidoRow, {
@@ -21953,13 +22003,19 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
         pedido: pedidoEnriquecido,
         items: itemsRes.rows.map(it => ({
             articulo_catalogo_id: it.articulo_catalogo_id ? Number(it.articulo_catalogo_id) : null,
+            oferta_id: it.oferta_id ? Number(it.oferta_id) : null,
             sku_nodo: it.sku_nodo || '',
             nombre_publico: it.nombre_publico,
             presentacion_etiqueta: it.presentacion_etiqueta,
             cantidad: Number(it.cantidad || 1),
             precio_unitario_vecino: Number(it.precio_unitario_vecino || 0),
+            precio_vigente_vecino: it.precio_vigente_vecino != null ? Number(it.precio_vigente_vecino) : Number(it.precio_unitario_vecino || 0),
+            publicado_tienda: Boolean(it.publicado_tienda),
+            habilitado_lamda: it.habilitado_lamda !== false,
             subtotal_vecino: Number(it.subtotal_vecino || 0)
         })),
+        total_pedidos_activos_vecino: Number(activosCountRes?.rows?.[0]?.activos_cnt || 1),
+        total_pedidos_vecino: Number(activosCountRes?.rows?.[0]?.totales_cnt || 1),
         seguimiento: timeline,
         radar_en_vivo: radarResumen,
         modo_laboratorio: esModoLaboratorioNodos(),
@@ -21990,6 +22046,7 @@ async function obtenerSeguimientoPublicoPedidoVecino(slug, trackingToken) {
                 nm.gestor_telefono, nm.barrio_zona, nm.direccion_retiro, nm.color_primario, nm.tema_visual,
                 nm.logo_original_base64, nm.banco_display, nm.alias_bancario_display, nm.cbu_display, nm.titular_display,
                 nm.cuil_display, nm.numero_cuenta_display,
+                nm.cobro_efectivo_entrega, nm.permitir_transferencia,
                 nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local, nm.diccionario_textos,
                 COALESCE(nm.config_perfil_publico, '{}'::jsonb) AS config_perfil_publico
          FROM public.nodos_pedidos_vecinos npv
@@ -22093,6 +22150,7 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
                 nm.gestor_telefono, nm.barrio_zona, nm.direccion_retiro, nm.color_primario, nm.tema_visual,
                 nm.logo_original_base64, nm.banco_display, nm.alias_bancario_display, nm.cbu_display, nm.titular_display,
                 nm.cuil_display, nm.numero_cuenta_display,
+                nm.cobro_efectivo_entrega, nm.permitir_transferencia,
                 nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local, nm.diccionario_textos,
                 COALESCE(nm.config_perfil_publico, '{}'::jsonb) AS config_perfil_publico
          FROM public.nodos_pedidos_vecinos npv
@@ -22341,6 +22399,7 @@ async function buscarSeguimientoPublicoPorTelefonoYPedido(slug, payload = {}) {
                 nm.gestor_telefono, nm.barrio_zona, nm.direccion_retiro, nm.color_primario, nm.tema_visual,
                 nm.logo_original_base64, nm.banco_display, nm.alias_bancario_display, nm.cbu_display, nm.titular_display,
                 nm.cuil_display, nm.numero_cuenta_display,
+                nm.cobro_efectivo_entrega, nm.permitir_transferencia,
                 nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local, nm.diccionario_textos,
                 COALESCE(nm.config_perfil_publico, '{}'::jsonb) AS config_perfil_publico
          FROM public.nodos_pedidos_vecinos npv
@@ -24149,9 +24208,16 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
                     npi.sku_nodo,
                     COALESCE(NULLIF(TRIM(npi.nombre_vidriera_vecino), ''), npi.nombre_publico) AS nombre_publico,
                     npi.presentacion_etiqueta,
-                    npi.cantidad, npi.precio_unitario_vecino, npi.subtotal_vecino
+                    npi.cantidad, npi.precio_unitario_vecino, npi.subtotal_vecino,
+                    nog.id AS oferta_id,
+                    nog.precio_venta_vecino AS precio_vigente_vecino,
+                    COALESCE(nog.publicado_tienda, false) AS publicado_tienda,
+                    COALESCE(nog.habilitado_lamda, true) AS habilitado_lamda
              FROM public.nodos_pedidos_items npi
              JOIN public.nodos_pedidos_vecinos npv ON npv.id = npi.pedido_id
+             LEFT JOIN public.nodos_ofertas_gestor nog
+               ON nog.nodo_id = npv.nodo_id
+              AND nog.articulo_catalogo_id = npi.articulo_catalogo_id
              WHERE npv.vecino_id = $1::int
              ORDER BY npi.id ASC`,
             [vid]
@@ -24192,11 +24258,15 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
         if (!itemsPorPedido.has(pid)) itemsPorPedido.set(pid, []);
         itemsPorPedido.get(pid).push({
             articulo_catalogo_id: it.articulo_catalogo_id ? Number(it.articulo_catalogo_id) : null,
+            oferta_id: it.oferta_id ? Number(it.oferta_id) : null,
             sku_nodo: it.sku_nodo || '',
             nombre_publico: it.nombre_publico,
             presentacion_etiqueta: it.presentacion_etiqueta || '',
             cantidad: Number(it.cantidad || 1),
             precio_unitario_vecino: Number(it.precio_unitario_vecino || 0),
+            precio_vigente_vecino: it.precio_vigente_vecino != null ? Number(it.precio_vigente_vecino) : Number(it.precio_unitario_vecino || 0),
+            publicado_tienda: Boolean(it.publicado_tienda),
+            habilitado_lamda: it.habilitado_lamda !== false,
             subtotal_vecino: Number(it.subtotal_vecino || 0)
         });
     }
