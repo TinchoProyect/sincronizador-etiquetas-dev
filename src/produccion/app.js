@@ -73,6 +73,7 @@ app.use((req, res, next) => {
         /^\/(gestor|gestor-nodo|tienda)(\/[^/]+)?(\/mi-cuenta\/[^/]+)?\/?$/i.test(p) ||
         /^\/seguimiento(\/[^/]+)?\/?$/i.test(p) ||
         /^\/sw-nodo-pwa\.js$/i.test(p) ||
+        ((req.method === 'GET' || req.method === 'HEAD') && /^\/vendor\/jsqr\.js$/i.test(p)) ||
         /^\/(favicon\.ico|robots\.txt)$/i.test(p);
 
     const esApiNodoPermitida = esApiPublicaNodoPermitida(req.method, p);
