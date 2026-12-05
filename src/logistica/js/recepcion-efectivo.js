@@ -1249,35 +1249,14 @@ window.abrirModalNotificacionSobre = async function(codigoSobre, contextoRecient
     const movId = (contextoReciente && contextoReciente.movimiento && contextoReciente.movimiento.id) || sobre.local_movimiento_id || 0;
     const autoCheckPoliticasSobre = Boolean(arqueoLocal && arqueoLocal.modo_facturacion_interes === 'BONIFICAR');
 
-    // Función generadora del cuerpo del mensaje de WhatsApp (corto y directo; toda la información detallada va en los PDFs adjuntos)
+    // Función generadora del cuerpo del mensaje de WhatsApp (sobrio, sin emojis ni URLs; todo consolidado en 1 único PDF)
     const construirMensajeDinamicoArqueo = (docsActivos = ['recibo', 'trazabilidad']) => {
-        const tieneDiferencia = diferenciasArqueo.length > 0 || hayDiferenciaMonto;
-        const lineas = [];
-
-        if (tieneDiferencia) {
-            lineas.push(`Hola! Te informamos que recibimos y asentamos el sobre *#${sobre.codigo_sobre}* en tu cuenta corriente (*${formatCurrency(montoAuditado)}*), registrándose una *diferencia en el arqueo* respecto a lo declarado (*${formatCurrency(montoDeclarado)}*).`);
-        } else {
-            lineas.push(`Hola! Te informamos que recibimos y asentamos el sobre *#${sobre.codigo_sobre}* en tu cuenta corriente (*${formatCurrency(montoAuditado)}*) sin diferencias en el arqueo.`);
+        const nroReciboSobre = sobre.numero_comprobante || `REC-SOBRE-${sobre.codigo_sobre}`;
+        const tieneAnexos = Array.isArray(docsActivos) && docsActivos.some(d => d !== 'recibo');
+        if (tieneAnexos) {
+            return `Adjuntamos Recibo de pago ${nroReciboSobre} y respaldo de Sobre #${sobre.codigo_sobre}.\nMuchas gracias.`;
         }
-
-        const nombresAdjuntos = [];
-        if (docsActivos.includes('recibo')) nombresAdjuntos.push('el recibo oficial');
-        if (docsActivos.includes('trazabilidad')) nombresAdjuntos.push('el informe detallado de trazabilidad y arqueo');
-        if (docsActivos.includes('recomendaciones')) nombresAdjuntos.push('las recomendaciones para el ensobrado');
-        if (docsActivos.includes('politicas_financiacion')) nombresAdjuntos.push('las políticas y beneficios de financiación de tu cuenta LAMDA');
-
-        if (nombresAdjuntos.length === 1) {
-            lineas.push(`Te adjuntamos en PDF ${nombresAdjuntos[0]}.`);
-        } else if (nombresAdjuntos.length === 2) {
-            lineas.push(`Te adjuntamos en PDF ${nombresAdjuntos[0]} y ${nombresAdjuntos[1]}.`);
-        } else if (nombresAdjuntos.length >= 3) {
-            const ult = nombresAdjuntos[nombresAdjuntos.length - 1];
-            const prevs = nombresAdjuntos.slice(0, -1).join(', ');
-            lineas.push(`Te adjuntamos en PDF ${prevs} y ${ult}.`);
-        }
-
-        lineas.push(`Cualquier duda avisame. Muchas gracias!`);
-        return lineas.join('\n');
+        return `Adjuntamos Recibo de pago ${nroReciboSobre} (Sobre #${sobre.codigo_sobre}).\nMuchas gracias.`;
     };
 
     const docsInicialesSobre = autoCheckPoliticasSobre ? ['recibo', 'trazabilidad', 'politicas_financiacion'] : ['recibo', 'trazabilidad'];

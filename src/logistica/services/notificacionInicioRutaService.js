@@ -1,5 +1,6 @@
 const { pool } = require('../config/database');
 const { obtenerClienteUnificado, resolverDestinatariosAlertaEntrega } = require('./clienteResolver');
+const whatsappMensajesService = require('../../shared/whatsappMensajesService');
 
 /**
  * Obtiene la lista unificada de clientes pertenecientes a una hoja de ruta,
@@ -295,60 +296,30 @@ async function despacharNotificacionesInicioRuta(rutaId, clientesSeleccionadosId
         const clientName = c.nombre;
 
         const tieneSobres = Array.isArray(c.sobres) && c.sobres.length > 0;
-        const txtSobres = tieneSobres
-            ? (c.sobres.length > 1
-                ? `los sobres *(${c.sobres.map(s => '#' + s).join(', ')})*`
-                : `el sobre *(#${c.sobres[0]})*`)
-            : '';
 
-        // Construir mensaje conciso y determinista según tipo de parada (sin mencionar nunca montos)
+        // Mensaje sobrio (0 emojis, 0 URLs, 1-2 líneas directas + "Muchas gracias.")
         if (c.tipo_parada === 'VISITA_COMERCIAL') {
-            const nombreContacto = c.destinatarios[0]?.nombre && c.destinatarios[0].nombre !== c.nombre && c.destinatarios[0].nombre !== 'Contacto'
-                ? `Hola *${c.destinatarios[0].nombre}* (*${c.nombre}*)`
-                : `Hola equipo de *${c.nombre}*`;
-            mensaje = `👋 *¡Hola! Te escribimos de LAMDA*
-
-${nombreContacto}, somos elaboradores y distribuidores mayoristas de frutos secos, granolas, barritas, cereales y legumbres en la región.
-
-Hoy vamos a andar recorriendo *${c.zona || 'la zona'}* y teníamos pensado pasar unos minutos por el local para saludarlos, presentarles brevemente nuestra empresa y dejarles nuestra lista mayorista.
-
-¡Quedamos atentos, muchas gracias!
-*Equipo LAMDA*`;
+            mensaje = `LAMDA en camino para visita comercial en ${c.zona || 'su zona'}.\nMuchas gracias.`;
         } else if (c.tipo_parada === 'SOLO_SOBRE') {
-            mensaje = `🚚 *¡LAMDA Logística en camino!*
-
-Hola *${clientName}*, le avisamos que nuestro chofer ya inició el recorrido de hoy y pasará por su domicilio para retirar ${txtSobres}.
-
-¡Pronto estaremos allí! Muchas gracias.
-*LAMDA Logística*`;
+            const txtSob = c.sobres.length > 1
+                ? `los sobres #${c.sobres.join(', #')}`
+                : `el sobre #${c.sobres[0]}`;
+            mensaje = `LAMDA en camino para retirar ${txtSob}.\nMuchas gracias.`;
         } else if (c.tipo_parada === 'ENTREGA_Y_RETIRO') {
-            const txtPed = c.pedidos.length > 1 ? `sus pedidos *(Órdenes #${c.pedidos.join(', #')})*` : `su pedido *(Orden #${c.pedidos[0]})*`;
-            const txtRet = c.retiros.length > 1 ? `los retiros acordados *(Tickets #${c.retiros.join(', #')})*` : `el retiro acordado *(Ticket #${c.retiros[0]})*`;
-            const lineaSobre = tieneSobres ? ` Asimismo, pasaremos a retirar ${txtSobres}.` : '';
-            mensaje = `🚚 *¡Tu pedido LAMDA está en camino!*
-
-Hola *${clientName}*, le avisamos que nuestro chofer ya inició el recorrido de entregas de hoy. ${txtPed.charAt(0).toUpperCase() + txtPed.slice(1)} se encuentra en camino y además pasaremos a realizar ${txtRet}.${lineaSobre}
-
-Por favor, tenga preparado lo correspondiente. ¡Pronto estaremos allí!
-*LAMDA Logística*`;
+            const textoPedidos = c.pedidos.length > 1
+                ? `pedidos #${c.pedidos.join(', #')}`
+                : `pedido #${c.pedidos[0]}`;
+            mensaje = whatsappMensajesService.construirMensajeInicioRuta({ textoPedidos });
         } else if (c.tipo_parada === 'SOLO_RETIRO') {
-            const txtRet = c.retiros.length > 1 ? `Tickets #${c.retiros.join(', #')}` : `Ticket #${c.retiros[0]}`;
-            const lineaSobre = tieneSobres ? ` y a retirar ${txtSobres}` : '';
-            mensaje = `🚚 *¡LAMDA Logística en camino!*
-
-Hola *${clientName}*, le avisamos que nuestro chofer ya inició el recorrido de hoy y pasará por su domicilio para retirar la mercadería *(${txtRet})*${lineaSobre}.
-
-Por favor, tenga preparado lo correspondiente. ¡Muchas gracias!
-*LAMDA Logística*`;
+            const txtRet = c.retiros.length > 1
+                ? `retiros #${c.retiros.join(', #')}`
+                : `retiro #${c.retiros[0]}`;
+            mensaje = `LAMDA en camino para ${txtRet}.\nMuchas gracias.`;
         } else {
-            const txtPed = c.pedidos.length > 1 ? `sus pedidos *(Órdenes #${c.pedidos.join(', #')})*` : `su pedido *(Orden #${c.pedidos[0]})*`;
-            const lineaSobre = tieneSobres ? `\n\nAdemás, pasaremos a retirar ${txtSobres}.` : '';
-            mensaje = `🚚 *¡Tu pedido LAMDA está en camino!*
-
-Hola *${clientName}*, le avisamos que nuestro chofer ya inició el recorrido de entregas de hoy y ${txtPed} se encuentra en camino.${lineaSobre}
-
-¡Pronto estaremos en su domicilio!
-*LAMDA Logística*`;
+            const textoPedidos = (Array.isArray(c.pedidos) && c.pedidos.length > 0)
+                ? (c.pedidos.length > 1 ? `pedidos #${c.pedidos.join(', #')}` : `pedido #${c.pedidos[0]}`)
+                : '';
+            mensaje = whatsappMensajesService.construirMensajeInicioRuta({ textoPedidos });
         }
 
         // Despachar a cada destinatario WhatsApp habilitado para este cliente

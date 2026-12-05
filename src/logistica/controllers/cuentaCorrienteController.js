@@ -6,7 +6,10 @@
 const path = require('path');
 const fs = require('fs');
 const PDFDocument = require('pdfkit');
+const QRCode = require('qrcode');
 const { PDFDocument: PDFLibDoc } = require('pdf-lib');
+const { unirPdfsBuffers } = require('../../shared/pdfMergeUtil');
+const whatsappMensajesService = require('../../shared/whatsappMensajesService');
 
 /**
  * Formatea una fecha a YYYYMMDD en huso horario de Argentina (`America/Argentina/Buenos_Aires`),
@@ -604,7 +607,14 @@ exports.generarReportePdf = async (req, res) => {
         if (!clienteObj) {
             return res.status(404).send('Cliente no encontrado.');
         }
-        
+
+        const portalInfo = await resolverAccesoPortalCliente(
+            clienteObj,
+            { asegurarInvitacion: false },
+            pool
+        ).catch(() => null);
+        const portalQrBuffer = await generarPortalQrBuffer(portalInfo);
+
         // 5. Instanciar PDFKit y configurar headers
         const doc = new PDFDocument({
             size: 'A4',
@@ -621,7 +631,10 @@ exports.generarReportePdf = async (req, res) => {
         doc.pipe(res);
         
         // 6. Construir contenido
-        construirDocumentoPdf(doc, cuentaObj, movimientosOrdenados, clienteObj, detallado, composicionInfo, detallar_balance, salvavidasInfo);
+        construirDocumentoPdf(doc, cuentaObj, movimientosOrdenados, clienteObj, detallado, composicionInfo, detallar_balance, salvavidasInfo, {
+            portalInfo,
+            portalQrBuffer
+        });
         
         doc.end();
         
@@ -691,9 +704,31 @@ async function prepararContextoEnvioReporteSaldo(cuentaCorrienteId, opciones = {
         }
     }
 
+    const portalInfo = await resolverAccesoPortalCliente(
+        clienteObj,
+        { asegurarInvitacion: true, horasVigencia: 168, horasMinReutilizar: 48 },
+        dbRunner
+    );
+
     const saldoInfo = calcularResumenSaldoConsolidado(cuentaObj, salvavidasInfo, detallar_balance);
     const avisoSaldoExcedidoHtml = construirAvisoSaldoExcedidoHtml(composicionInfo, parseFloat(cuentaObj.saldo), salvavidasInfo);
-    const pdfBuffer = await generarPdfBuffer(cuentaObj, movimientosOrdenados, clienteObj, detallado, composicionInfo, detallar_balance, salvavidasInfo);
+    const adjuntarPoliticas = parseBoolExplicito(opciones?.adjuntarPoliticasPdf ?? opciones?.adjuntar_politicas_pdf) === true;
+
+    let pdfBuffer = await generarPdfBuffer(
+        cuentaObj,
+        movimientosOrdenados,
+        clienteObj,
+        detallado,
+        composicionInfo,
+        detallar_balance,
+        salvavidasInfo,
+        { portalInfo }
+    );
+    if (adjuntarPoliticas) {
+        const { buffer: polBuffer } = await obtenerPoliticasFinanciacionPdfBuffer({ cuentaId: cuentaObj.id });
+        const mergeRes = await unirPdfsBuffers([pdfBuffer, polBuffer]);
+        pdfBuffer = mergeRes.buffer;
+    }
     const pdfBase64 = pdfBuffer.toString('base64');
 
     const ultimoMov = movimientosOrdenados[0];
@@ -706,15 +741,9 @@ async function prepararContextoEnvioReporteSaldo(cuentaCorrienteId, opciones = {
         ? `comprobante_cheque_${clienteObj.codigo_bunker_cliente}.pdf`
         : `cuenta_corriente_${clienteObj.codigo_bunker_cliente}.pdf`;
 
-    const portalInfo = await resolverAccesoPortalCliente(
-        clienteObj,
-        { asegurarInvitacion: true, horasVigencia: 168, horasMinReutilizar: 48 },
-        dbRunner
-    );
-
     const mensajeTexto = (opciones && opciones.mensajeTexto && String(opciones.mensajeTexto).trim())
         ? String(opciones.mensajeTexto)
-        : construirMensajeWhatsappSaldo({ saldoInfo, portalInfo, esChequeReciente });
+        : construirMensajeWhatsappSaldo({ saldoInfo, portalInfo, esChequeReciente, incluyePoliticas: adjuntarPoliticas });
 
     const portalAccesoHtml = construirBloquePortalEmailHtml(portalInfo);
 
@@ -1442,18 +1471,33 @@ exports.enviarReporteEmail = async (req, res) => {
             });
         }
 
-        // 5. Generar PDF en Buffer
-        console.log(`📄 [CC-CONTROLLER] Generando PDF de cuenta corriente en memoria para ${clienteObj.codigo_bunker_cliente}...`);
-        const pdfBuffer = await generarPdfBuffer(cuentaObj, movimientosOrdenados, clienteObj, detallado, composicionInfo, detallar_balance, salvavidasInfo);
-        const pdfBase64 = pdfBuffer.toString('base64');
-
-        // 5b. Resolver bloque inteligente de acceso/invitación al Portal B2B (7 días si nunca ingresó)
+        // 5. Resolver acceso al Portal B2B antes del PDF (para incluir QR + enlace clickeable + código de activación dentro del PDF)
         const portalInfo = await resolverAccesoPortalCliente(
             clienteObj,
             { asegurarInvitacion: true, horasVigencia: 168, horasMinReutilizar: 48 },
             pool
         );
         const portalAccesoHtml = construirBloquePortalEmailHtml(portalInfo);
+
+        // 5b. Generar PDF en Buffer (unificando Políticas de Financiación en el mismo PDF si fue solicitado)
+        const adjuntarPoliticasEmail = parseBoolExplicito(req.body?.adjuntarPoliticasPdf ?? req.query?.adjuntarPoliticasPdf) === true;
+        console.log(`📄 [CC-CONTROLLER] Generando PDF de cuenta corriente en memoria para ${clienteObj.codigo_bunker_cliente}...`);
+        let pdfBuffer = await generarPdfBuffer(
+            cuentaObj,
+            movimientosOrdenados,
+            clienteObj,
+            detallado,
+            composicionInfo,
+            detallar_balance,
+            salvavidasInfo,
+            { portalInfo }
+        );
+        if (adjuntarPoliticasEmail) {
+            const { buffer: polBuffer } = await obtenerPoliticasFinanciacionPdfBuffer({ cuentaId: cuentaObj.id });
+            const mergeRes = await unirPdfsBuffers([pdfBuffer, polBuffer]);
+            pdfBuffer = mergeRes.buffer;
+        }
+        const pdfBase64 = pdfBuffer.toString('base64');
 
         // 6. Enviar al microservicio en Facturación con timeout controlado de 30 segundos y sin 502/503/504
         console.log(`📧 [CC-CONTROLLER] Invocando microservicio de Correo para enviar reporte a: ${emailDestinos}`);
@@ -1724,10 +1768,25 @@ async function cargarDetallesMovimientos(movimientos) {
     }
 }
 
+async function generarPortalQrBuffer(portalInfo) {
+    try {
+        const portalUrl = (portalInfo && portalInfo.url_final)
+            ? String(portalInfo.url_final).trim()
+            : resolverUrlPortalB2BOficial();
+        return await QRCode.toBuffer(portalUrl, {
+            margin: 1,
+            width: 120,
+            color: { dark: '#1e1b4b', light: '#ffffff' }
+        });
+    } catch (_) {
+        return null;
+    }
+}
+
 /**
  * Generar el buffer en memoria de un PDF
  */
-const generarPdfBuffer = async (cuentaObj, movimientosOrdenados, clienteObj, detallado = false, composicionInfo = null, detallarBalance = true, salvavidasInfo = null) => {
+const generarPdfBuffer = async (cuentaObj, movimientosOrdenados, clienteObj, detallado = false, composicionInfo = null, detallarBalance = true, salvavidasInfo = null, opcionesPdf = {}) => {
     if (detallarBalance && !composicionInfo) {
         try {
             composicionInfo = await composicionSaldoService.calcularComposicionSaldo(cuentaObj.id, pool);
@@ -1749,6 +1808,18 @@ const generarPdfBuffer = async (cuentaObj, movimientosOrdenados, clienteObj, det
             console.warn('⚠️ [CC-CONTROLLER] Error al cargar detalles en generarPdfBuffer:', detErr.message);
         }
     }
+    let portalInfo = opcionesPdf && opcionesPdf.portalInfo ? opcionesPdf.portalInfo : null;
+    if (!portalInfo && clienteObj) {
+        portalInfo = await resolverAccesoPortalCliente(
+            clienteObj,
+            { asegurarInvitacion: false },
+            pool
+        ).catch(() => null);
+    }
+    const portalQrBuffer = (opcionesPdf && opcionesPdf.portalQrBuffer)
+        ? opcionesPdf.portalQrBuffer
+        : await generarPortalQrBuffer(portalInfo);
+
     return new Promise((resolve, reject) => {
         try {
             const doc = new PDFDocument({ size: 'A4', margins: { top: 40, bottom: 25, left: 40, right: 40 } });
@@ -1760,7 +1831,10 @@ const generarPdfBuffer = async (cuentaObj, movimientosOrdenados, clienteObj, det
             });
             doc.on('error', reject);
             
-            construirDocumentoPdf(doc, cuentaObj, movimientosOrdenados, clienteObj, detallado, composicionInfo, detallarBalance, salvavidasInfo);
+            construirDocumentoPdf(doc, cuentaObj, movimientosOrdenados, clienteObj, detallado, composicionInfo, detallarBalance, salvavidasInfo, {
+                portalInfo,
+                portalQrBuffer
+            });
             doc.end();
         } catch (e) {
             reject(e);
@@ -1772,7 +1846,7 @@ const generarPdfBuffer = async (cuentaObj, movimientosOrdenados, clienteObj, det
 /**
  * Construir el contenido visual estructurado del PDF
  */
-const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallado = false, composicionInfo = null, detallarBalance = true, salvavidasInfo = null) => {
+const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallado = false, composicionInfo = null, detallarBalance = true, salvavidasInfo = null, extrasPortal = {}) => {
     const pageWidth = doc.page.width;
     const pageMargin = doc.page.margins.left;
     const contentWidth = pageWidth - (pageMargin * 2);
@@ -2857,6 +2931,56 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
        .stroke();
     
     yPos += 10;
+
+    // 4b. BLOQUE DE ACCESO AL PORTAL DE CLIENTES B2B (QR + Enlace Clickeable + Código de Activación)
+    const portalInfo = (extrasPortal && extrasPortal.portalInfo) ? extrasPortal.portalInfo : null;
+    const portalQrBuffer = (extrasPortal && extrasPortal.portalQrBuffer) ? extrasPortal.portalQrBuffer : null;
+    const portalUrl = (portalInfo && portalInfo.url_final)
+        ? String(portalInfo.url_final).trim()
+        : resolverUrlPortalB2BOficial();
+    const codigoActivacionPortal = portalInfo?.codigo_visible || portalInfo?.codigo_activacion || '';
+    const esInvitacionInicialPortal = Boolean(portalInfo && portalInfo.modo === 'INVITACION_INICIAL' && codigoActivacionPortal);
+    const boxPortalH = 66;
+
+    if (yPos + boxPortalH + 14 > doc.page.height - 55) {
+        doc.addPage();
+        yPos = 40;
+    }
+
+    doc.save();
+    doc.roundedRect(leftColumn, yPos, contentWidth, boxPortalH, 4).fillColor('#f8fafc').fill();
+    doc.roundedRect(leftColumn, yPos, contentWidth, boxPortalH, 4).strokeColor('#c4b5fd').lineWidth(0.8).stroke();
+    doc.rect(leftColumn, yPos, 3.5, boxPortalH).fillColor('#7c3aed').fill();
+    doc.restore();
+
+    if (portalQrBuffer) {
+        try {
+            doc.image(portalQrBuffer, leftColumn + 10, yPos + 6, { width: 54, height: 54 });
+        } catch (_) {}
+    }
+
+    const portalTextX = leftColumn + (portalQrBuffer ? 72 : 12);
+    const portalTextW = contentWidth - (portalQrBuffer ? 82 : 22);
+    const portalTitulo = esInvitacionInicialPortal
+        ? 'ACCESO AL PORTAL DE CLIENTES LAMDA — ACTIVÁ TU CUENTA'
+        : 'PORTAL DE CLIENTES B2B — LAMDA';
+    doc.fontSize(7.6).font('Helvetica-Bold').fillColor('#5b21b6')
+       .text(portalTitulo, portalTextX, yPos + 7, { width: portalTextW, lineBreak: false });
+    doc.fontSize(6.9).font('Helvetica').fillColor('#334155')
+       .text('Consultá tu saldo, comprobantes, lista de precios y armá tus pedidos online desde el celular:', portalTextX, yPos + 18, { width: portalTextW });
+    doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#1d4ed8')
+       .text(portalUrl, portalTextX, yPos + 30, { width: portalTextW, link: portalUrl, underline: true });
+
+    if (esInvitacionInicialPortal) {
+        const diasVigenciaPortal = Math.max(1, Math.round((Number(portalInfo.horas_vigencia) || 168) / 24));
+        doc.fontSize(7.1).font('Helvetica-Bold').fillColor('#6b21a8')
+           .text(`Código de activación: ${codigoActivacionPortal} (válido ${diasVigenciaPortal} días) — Escaneá el QR o tocá el enlace.`, portalTextX, yPos + 45, { width: portalTextW });
+    } else {
+        doc.fontSize(6.8).font('Helvetica').fillColor('#475569')
+           .text('Escaneá el código QR o tocá el enlace para ingresar directamente desde tu celular o PC.', portalTextX, yPos + 45, { width: portalTextW });
+    }
+
+    yPos += boxPortalH + 8;
     
     // 5. PIE DE PÁGINA INFORMATIVO
     doc.fontSize(7).font('Helvetica').fillColor('#94a3b8').text(
@@ -5066,12 +5190,18 @@ exports.enviarComprobanteWhatsapp = async (req, res) => {
             diferencias_arqueo: req.body.diferencias_arqueo
         } : null);
 
-        // Determinar lista de documentos PDF a adjuntar (por defecto ['recibo'])
-        const docsSolicitados = Array.isArray(req.body.documentos_adjuntos) && req.body.documentos_adjuntos.length > 0
+        // Determinar lista de documentos PDF a adjuntar (por defecto ['recibo'], siempre Hoja 1 = recibo si está presente)
+        const rawDocsSolicitados = Array.isArray(req.body.documentos_adjuntos) && req.body.documentos_adjuntos.length > 0
             ? req.body.documentos_adjuntos.map(d => String(d).toLowerCase())
             : ['recibo'];
-        if (req.body.adjuntarPoliticasPdf && !docsSolicitados.includes('politicas_financiacion')) {
-            docsSolicitados.push('politicas_financiacion');
+        if (req.body.adjuntarPoliticasPdf && !rawDocsSolicitados.includes('politicas_financiacion')) {
+            rawDocsSolicitados.push('politicas_financiacion');
+        }
+        const docsSolicitados = Array.from(new Set(rawDocsSolicitados));
+        const idxReciboWp = docsSolicitados.indexOf('recibo');
+        if (idxReciboWp > 0) {
+            docsSolicitados.splice(idxReciboWp, 1);
+            docsSolicitados.unshift('recibo');
         }
 
         // 1. Obtener siempre datos base del movimiento
@@ -5083,19 +5213,24 @@ exports.enviarComprobanteWhatsapp = async (req, res) => {
 
         const isFactura = ['FACTURA', 'FACTURA_A', 'NOTA_CREDITO', 'NOTA_DEBITO'].includes(mov.tipo_comprobante);
         const isCustomMessage = typeof req.body.mensajeTexto === 'string' && req.body.mensajeTexto.trim().length > 0;
+        const incluyePoliticasDoc = docsSolicitados.some(d => d === 'politicas_financiacion' || d === 'politicas');
+        const incluyeAnexosSobreDoc = docsSolicitados.some(d => ['trazabilidad', 'recomendaciones', 'politicas_financiacion', 'politicas'].includes(d));
 
         if (!isCustomMessage) {
             const esPagoEmitido = ['PAGO_A_CLIENTE', 'DEBITO_BANCARIO'].includes(mov.tipo_comprobante);
-            if (esPagoEmitido) {
-                const nroPago = mov.numero_comprobante || `PAGO-TRANSF-${String(mov.id).padStart(8, '0')}`;
-                mensajeTexto = `Te adjunto en PDF el comprobante de transferencia (${nroPago}).\nCualquier duda avisame!`;
-            } else if (!isFactura) {
-                const nroRecibo = mov.numero_comprobante || `REC-PAGO-${String(mov.id).padStart(8, '0')}`;
-                mensajeTexto = `Te adjunto en PDF el recibo de pago (${nroRecibo}). Muchas gracias!`;
-            } else {
-                const nroFac = mov.numero_comprobante || `#${mov.id}`;
-                mensajeTexto = `Te adjunto en PDF el comprobante (${nroFac}) de tu cuenta corriente.\nPortal de pedidos y precios: ${resolverUrlPortalB2BOficial()}\nCualquier duda avisame!`;
-            }
+            const nroDefault = esPagoEmitido
+                ? (mov.numero_comprobante || `PAGO-TRANSF-${String(mov.id).padStart(8, '0')}`)
+                : (!isFactura
+                    ? (mov.numero_comprobante || `REC-PAGO-${String(mov.id).padStart(8, '0')}`)
+                    : (mov.numero_comprobante || `#${mov.id}`));
+            mensajeTexto = whatsappMensajesService.construirMensajeComprobanteCC({
+                nroComprobante: nroDefault,
+                esFactura: isFactura,
+                esPagoEmitido,
+                incluyePoliticas: incluyePoliticasDoc,
+                codigoSobre,
+                incluyeAnexosSobre: Boolean(codigoSobre && incluyeAnexosSobreDoc)
+            });
         }
 
         const fechaArchivo = formatearFechaArchivoArgentina(mov.fecha_movimiento);
@@ -5106,15 +5241,14 @@ exports.enviarComprobanteWhatsapp = async (req, res) => {
                 ? `Recibo_Pago_${codigoSobre}.pdf`
                 : (esPago ? `comprobante-pago-${mov.id}-${fechaArchivo}.pdf` : `recibo-${mov.id}-${fechaArchivo}.pdf`));
 
-        // Construir cola de envíos PDF según los documentos tildados
+        // Construir lista ordenada de buffers PDF y consolidar en 1 único PDF multipágina
         const colaDocumentos = [];
         for (const tipo of docsSolicitados) {
             if (tipo === 'recibo') {
                 colaDocumentos.push({
                     tipo: 'recibo',
                     buffer: reciboBuffer,
-                    filename: reciboFilename,
-                    caption: `📄 *Recibo Oficial de Pago${codigoSobre ? ` — Sobre #${codigoSobre}` : ''}*`
+                    filename: reciboFilename
                 });
             } else if (tipo === 'trazabilidad') {
                 const { buffer: trazBuffer, codigoSobre: codRes } = await obtenerInformeTrazabilidadSobrePdfBuffer(movimientoId, codigoSobre, null);
@@ -5122,16 +5256,14 @@ exports.enviarComprobanteWhatsapp = async (req, res) => {
                 colaDocumentos.push({
                     tipo: 'trazabilidad',
                     buffer: trazBuffer,
-                    filename: `Informe_Arqueo_y_Trazabilidad_${safeCod}.pdf`,
-                    caption: `📋 *Informe de Trazabilidad y Arqueo Físico — Sobre #${safeCod}*`
+                    filename: `Informe_Arqueo_y_Trazabilidad_${safeCod}.pdf`
                 });
             } else if (tipo === 'recomendaciones') {
                 const { buffer: recBuffer } = await obtenerRecomendacionesEnsobradoPdfBuffer();
                 colaDocumentos.push({
                     tipo: 'recomendaciones',
                     buffer: recBuffer,
-                    filename: `Recomendaciones_Ensobrado_LAMDA.pdf`,
-                    caption: `🛡️ *Guía de Recomendaciones para el Ensobrado de Efectivo — LAMDA*`
+                    filename: `Recomendaciones_Ensobrado_LAMDA.pdf`
                 });
             } else if (tipo === 'politicas_financiacion' || tipo === 'politicas') {
                 const { buffer: polBuffer, codigoCliente: codCli } = await obtenerPoliticasFinanciacionPdfBuffer({
@@ -5142,8 +5274,7 @@ exports.enviarComprobanteWhatsapp = async (req, res) => {
                 colaDocumentos.push({
                     tipo: 'politicas_financiacion',
                     buffer: polBuffer,
-                    filename: `Politicas_y_Beneficio_Financiacion_LAMDA_${safeCodCli}.pdf`,
-                    caption: `📘 *Políticas y Beneficio de Financiación de Cuenta Corriente — LAMDA (${safeCodCli})*`
+                    filename: `Politicas_y_Beneficio_Financiacion_LAMDA_${safeCodCli}.pdf`
                 });
             }
         }
@@ -5152,47 +5283,54 @@ exports.enviarComprobanteWhatsapp = async (req, res) => {
             colaDocumentos.push({
                 tipo: 'recibo',
                 buffer: reciboBuffer,
-                filename: reciboFilename,
-                caption: mensajeTexto
+                filename: reciboFilename
             });
         }
 
-        console.log(`🛡️ [VIGÍA DEPURADOR - CC BACKEND WHATSAPP] Movimiento ID: ${mov.id} | Cliente: ${mov.codigo_bunker_cliente} | Docs: ${colaDocumentos.map(d => d.tipo).join(', ')} | Destinatarios: ${destinatarios}`);
+        const mergeResult = await unirPdfsBuffers(colaDocumentos.map(d => d.buffer));
+        const finalFilename = colaDocumentos.length === 1
+            ? colaDocumentos[0].filename
+            : (codigoSobre
+                ? `Recibo_y_Anexos_${String(codigoSobre).replace(/[^a-zA-Z0-9_-]/g, '')}.pdf`
+                : (isFactura
+                    ? `comprobante_${mov.numero_comprobante || mov.id}_y_Anexos.pdf`
+                    : `recibo-${mov.id}-${fechaArchivo}_y_Anexos.pdf`));
+
+        console.log(`🛡️ [VIGÍA DEPURADOR - CC BACKEND WHATSAPP] Movimiento ID: ${mov.id} | Cliente: ${mov.codigo_bunker_cliente} | Docs unificados: ${colaDocumentos.map(d => d.tipo).join(', ')} (${mergeResult.totalPages} pág.) | Destinatarios: ${destinatarios}`);
 
         const cantDestWp = String(destinatarios || '').split(',').map(s => s.trim()).filter(Boolean).length || 1;
         const timeoutWpCompMs = Math.max(65000, calcularTimeoutWhatsappMs(cantDestWp));
 
-        let lastData = null;
-        for (let i = 0; i < colaDocumentos.length; i++) {
-            const docItem = colaDocumentos[i];
-            const textoEnvio = (i === 0) ? mensajeTexto : docItem.caption;
+        const envioDocRes = await invocarEnvioDocumentoWhatsappInterno({
+            destinatarios,
+            pdfBase64: mergeResult.buffer.toString('base64'),
+            filename: finalFilename,
+            mensajeTexto,
+            timeoutMs: timeoutWpCompMs
+        });
+        console.log(`🛡️ [VIGÍA DEPURADOR - CC BACKEND WHATSAPP] PDF Único ${finalFilename} (${mergeResult.totalPages} pág.) -> Status: ${envioDocRes.httpStatus}`);
 
-            const envioDocRes = await invocarEnvioDocumentoWhatsappInterno({
-                destinatarios,
-                pdfBase64: docItem.buffer.toString('base64'),
-                filename: docItem.filename,
-                mensajeTexto: textoEnvio,
-                timeoutMs: timeoutWpCompMs
+        if (!envioDocRes.ok) {
+            return res.status(normalizarStatusSeguroCloudflare(envioDocRes.httpStatus)).json({
+                success: false,
+                code: envioDocRes.code,
+                estado_entrega: envioDocRes.estado_entrega,
+                error: envioDocRes.error || 'Falla del microservicio',
+                message: envioDocRes.message || `No se pudo enviar el documento ${finalFilename} por WhatsApp.`
             });
-            lastData = envioDocRes.data;
-            console.log(`🛡️ [VIGÍA DEPURADOR - CC BACKEND WHATSAPP] Doc (${i + 1}/${colaDocumentos.length}) ${docItem.filename} -> Status: ${envioDocRes.httpStatus}`);
-
-            if (!envioDocRes.ok) {
-                return res.status(normalizarStatusSeguroCloudflare(envioDocRes.httpStatus)).json({
-                    success: false,
-                    code: envioDocRes.code,
-                    estado_entrega: envioDocRes.estado_entrega,
-                    error: envioDocRes.error || 'Falla del microservicio',
-                    message: envioDocRes.message || `No se pudo enviar el documento ${docItem.filename} por WhatsApp.`
-                });
-            }
         }
 
         res.json({
             success: true,
             estado_entrega: 'ENVIADO',
-            message: `${colaDocumentos.length} documento(s) PDF enviado(s) por WhatsApp con éxito.`,
-            data: lastData
+            consolidado: colaDocumentos.length > 1,
+            documentos_incluidos: colaDocumentos.map(d => d.tipo),
+            paginas_total: mergeResult.totalPages,
+            filename: finalFilename,
+            message: colaDocumentos.length > 1
+                ? `PDF unificado (${colaDocumentos.length} documentos, ${mergeResult.totalPages} págs.) enviado por WhatsApp con éxito.`
+                : 'Documento PDF enviado por WhatsApp con éxito.',
+            data: envioDocRes.data
         });
 
     } catch (error) {
@@ -5236,11 +5374,17 @@ exports.enviarComprobanteEmail = async (req, res) => {
             : {};
         const codigoSobre = req.body.codigo_sobre || meta.codigo_sobre || null;
 
-        const docsSolicitados = Array.isArray(req.body.documentos_adjuntos) && req.body.documentos_adjuntos.length > 0
+        const rawDocsSolicitadosEm = Array.isArray(req.body.documentos_adjuntos) && req.body.documentos_adjuntos.length > 0
             ? req.body.documentos_adjuntos.map(d => String(d).toLowerCase())
             : ['recibo'];
-        if (req.body.adjuntarPoliticasPdf && !docsSolicitados.includes('politicas_financiacion')) {
-            docsSolicitados.push('politicas_financiacion');
+        if (req.body.adjuntarPoliticasPdf && !rawDocsSolicitadosEm.includes('politicas_financiacion')) {
+            rawDocsSolicitadosEm.push('politicas_financiacion');
+        }
+        const docsSolicitados = Array.from(new Set(rawDocsSolicitadosEm));
+        const idxReciboEm = docsSolicitados.indexOf('recibo');
+        if (idxReciboEm > 0) {
+            docsSolicitados.splice(idxReciboEm, 1);
+            docsSolicitados.unshift('recibo');
         }
 
         const itemsParaUnificar = [];
@@ -5360,24 +5504,8 @@ async function generarMultiplesComprobantesPDF(items) {
     if (!items || items.length === 0) {
         throw new Error('No hay comprobantes para unificar.');
     }
-    if (items.length === 1) {
-        return items[0].buffer;
-    }
-
-    const mergedPdf = await PDFLibDoc.create();
-    for (const item of items) {
-        if (item && item.buffer && item.buffer.length > 0) {
-            try {
-                const srcDoc = await PDFLibDoc.load(item.buffer);
-                const pages = await mergedPdf.copyPages(srcDoc, srcDoc.getPageIndices());
-                pages.forEach(p => mergedPdf.addPage(p));
-            } catch (err) {
-                console.error(`⚠️ [CC-CONTROLLER] Error al agregar páginas del comprobante ID ${item.mov?.id} al PDF unificado:`, err);
-            }
-        }
-    }
-    const mergedPdfBytes = await mergedPdf.save();
-    return Buffer.from(mergedPdfBytes);
+    const { buffer } = await unirPdfsBuffers(items.map(item => item && item.buffer));
+    return buffer;
 }
 
 /**
@@ -5444,12 +5572,14 @@ exports.enviarComprobantesWhatsappMulti = async (req, res) => {
             }
         }
 
-        let fallbackMsg = 'Hola! Te adjuntamos los comprobantes de tu cuenta corriente. Saludos!';
-        if (tieneFacturas && !tieneRecibos) {
-            fallbackMsg = 'Hola! Te adjuntamos la documentación de facturación de tu cuenta corriente. Saludos!';
-        } else if (!tieneFacturas && tieneRecibos) {
-            fallbackMsg = 'Hola! Te adjuntamos los comprobantes de pago de tu cuenta corriente. Saludos!';
-        }
+        const isFacMultiWp = m => ['FACTURA', 'FACTURA_A', 'FACTURA_B', 'FACTURA_C', 'FACTURA_M', 'PENDIENTE_FACTURACION', 'PRESUPUESTO'].includes(m.tipo_comprobante);
+        const isNCMultiWp = m => ['NOTA_CREDITO', 'NOTA_CREDITO_A', 'NOTA_CREDITO_B', 'NOTA_CREDITO_C'].includes(m.tipo_comprobante);
+        const fallbackMsg = whatsappMensajesService.construirMensajeComprobantesMultiCC({
+            cantFacturas: movimientos.filter(isFacMultiWp).length,
+            cantNC: movimientos.filter(isNCMultiWp).length,
+            cantPagos: movimientos.filter(m => !isFacMultiWp(m) && !isNCMultiWp(m)).length,
+            total: movimientos.length
+        });
 
         const pdfBase64 = pdfBuffer.toString('base64');
 
@@ -5552,12 +5682,14 @@ exports.enviarComprobantesEmailMulti = async (req, res) => {
             nroComprobante = `COMPROBANTES AGRUPADOS (${movimientos.length} DOCUMENTOS)`;
         }
 
-        let fallbackEmailMsg = 'Hola! Adjuntamos el resumen de comprobantes de su cuenta corriente. Saludos!';
-        if (tieneFacturas && !tieneRecibos) {
-            fallbackEmailMsg = 'Hola! Adjuntamos la documentación de facturación de su cuenta corriente. Saludos!';
-        } else if (!tieneFacturas && tieneRecibos) {
-            fallbackEmailMsg = 'Hola! Adjuntamos los comprobantes de pago de su cuenta corriente. Saludos!';
-        }
+        const isFacMultiEm = m => ['FACTURA', 'FACTURA_A', 'FACTURA_B', 'FACTURA_C', 'FACTURA_M', 'PENDIENTE_FACTURACION', 'PRESUPUESTO'].includes(m.tipo_comprobante);
+        const isNCMultiEm = m => ['NOTA_CREDITO', 'NOTA_CREDITO_A', 'NOTA_CREDITO_B', 'NOTA_CREDITO_C'].includes(m.tipo_comprobante);
+        const fallbackEmailMsg = whatsappMensajesService.construirMensajeComprobantesMultiCC({
+            cantFacturas: movimientos.filter(isFacMultiEm).length,
+            cantNC: movimientos.filter(isNCMultiEm).length,
+            cantPagos: movimientos.filter(m => !isFacMultiEm(m) && !isNCMultiEm(m)).length,
+            total: movimientos.length
+        });
 
         const response = await fetch('http://127.0.0.1:3004/facturacion/email/comprobantes/enviar', {
             method: 'POST',
@@ -5933,6 +6065,8 @@ exports._testHelpers = {
     prepararContextoEnvioReporteSaldo,
     despacharItemLoteSaldo,
     formatearFechaArchivoArgentina,
+    generarPdfBuffer,
+    generarPortalQrBuffer,
     dibujarReciboPDF,
     dibujarPoliticasFinanciacionPDF
 };

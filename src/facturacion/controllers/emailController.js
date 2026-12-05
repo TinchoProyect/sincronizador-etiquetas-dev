@@ -3,6 +3,8 @@ const emailService = require('../services/emailService');
 const facturaService = require('../services/facturaService');
 const { generarPDF: generarPDFServicio } = require('../pdf/generador');
 const trazabilidadFinanciacionPdfService = require('../services/trazabilidadFinanciacionPdfService');
+const { unirPdfsBuffers, contarPaginasPdf } = require('../../shared/pdfMergeUtil');
+const whatsappMensajesService = require('../../shared/whatsappMensajesService');
 
 /**
  * Enviar Factura PDF por Correo Electrónico
@@ -102,31 +104,44 @@ const enviarFactura = async (req, res) => {
         );
 
         const adjuntarTrazabilidad = Boolean(req.body && req.body.adjuntarTrazabilidadFinanciacion);
-        const adjuntosExtra = [];
+        let pdfFinalBuffer = pdfBuffer;
+        let trazabilidadConsolidada = false;
+        let paginasTotal = 1;
+        let filenameOverride = null;
         let datosTraz = null;
 
         if (adjuntarTrazabilidad && esServicioFinanciacion) {
             const trazPdf = await trazabilidadFinanciacionPdfService.generarTrazabilidadFinanciacionPdfBuffer(factura.id);
             datosTraz = trazPdf.datos;
-            adjuntosExtra.push({
-                buffer: trazPdf.buffer,
-                filename: trazPdf.filename
-            });
+            const mergeRes = await unirPdfsBuffers([pdfBuffer, trazPdf.buffer]);
+            pdfFinalBuffer = mergeRes.buffer;
+            paginasTotal = mergeRes.totalPages;
+            trazabilidadConsolidada = true;
+            const tipoCompSafe = whatsappMensajesService.resolverTipoComprobanteLabel(factura).replace(/\s+/g, '_');
+            filenameOverride = `${tipoCompSafe}_${nroComp}_y_Trazabilidad.pdf`;
+        } else {
+            paginasTotal = await contarPaginasPdf(pdfBuffer).catch(() => 1);
         }
 
         let mensajeFinal = (req.body && typeof req.body.mensajeTexto === 'string' && req.body.mensajeTexto.trim())
             ? req.body.mensajeTexto.trim()
             : '';
         if (!mensajeFinal && esServicioFinanciacion) {
-            mensajeFinal = trazabilidadFinanciacionPdfService.construirMensajeDefaultServicioFinanciacion(factura, datosTraz);
+            mensajeFinal = trazabilidadFinanciacionPdfService.construirMensajeDefaultServicioFinanciacion(
+                factura,
+                datosTraz,
+                { incluyeTrazabilidad: trazabilidadConsolidada }
+            );
         }
 
-        // 4. Enviar por Email usando el servicio de correo
-        console.log(`📧 [EMAIL-CTRL] Enviando por email a destinatario(s): ${emailDestinos} (Origen: ${origenContacto}) | Extras: ${adjuntosExtra.length}`);
-        const resultado = await emailService.enviarFacturaPdf(factura, pdfBuffer, emailDestinos, nroComp, {
+        // 4. Enviar por Email usando el servicio de correo (1 único PDF adjunto multipágina si incluye trazabilidad)
+        console.log(`📧 [EMAIL-CTRL] Enviando por email a destinatario(s): ${emailDestinos} (Origen: ${origenContacto}) | Trazabilidad consolidada: ${trazabilidadConsolidada} (${paginasTotal} pág.)`);
+        const resultado = await emailService.enviarFacturaPdf(factura, pdfFinalBuffer, emailDestinos, nroComp, {
             mensajeTextoCustom: mensajeFinal,
-            adjuntosExtra,
-            esServicioFinanciacion
+            adjuntosExtra: [],
+            esServicioFinanciacion,
+            trazabilidadConsolidada,
+            filenameOverride
         });
 
         // Marcar factura como enviada en DB
@@ -154,6 +169,8 @@ const enviarFactura = async (req, res) => {
                 messageId: resultado.messageId,
                 simulated: Boolean(resultado.simulated),
                 es_servicio_financiacion: esServicioFinanciacion,
+                trazabilidad_consolidada: trazabilidadConsolidada,
+                paginas_total: paginasTotal,
                 attachmentsCount: resultado.attachmentsCount,
                 attachmentFilenames: resultado.attachmentFilenames || []
             }

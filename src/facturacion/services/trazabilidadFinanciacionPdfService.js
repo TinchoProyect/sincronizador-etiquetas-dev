@@ -18,6 +18,7 @@ const path = require('path');
 const PDFDocument = require('pdfkit');
 const { pool } = require('../config/database');
 const composicionSaldoService = require('../../logistica/services/composicionSaldoService');
+const whatsappMensajesService = require('../../shared/whatsappMensajesService');
 
 const SQL_ES_SERVICIO_FINANCIACION = `(
     EXISTS (
@@ -210,22 +211,19 @@ async function esFacturaServicioFinanciacion(facturaId, db = pool) {
     return Boolean(res.rows[0]?.es_sf);
 }
 
-function construirMensajeDefaultServicioFinanciacion(factura, datos = null) {
-    const tipoComp = obtenerNombreTipoComprobante(factura);
+function construirMensajeDefaultServicioFinanciacion(factura, datos = null, opciones = {}) {
+    const tipoComp = whatsappMensajesService.resolverTipoComprobanteLabel(factura);
     const nroComp = formatearNumeroFactura(factura);
-    const totalFmt = fmtArs(factura?.imp_total || datos?.liquidacion?.imp_total || 0);
-    const origenResumen = datos?.origenes?.length
-        ? datos.origenes.filter(o => o.con_financiacion).map(o => o.comprobante_corto).join(', ')
-        : '';
-    const refOrigen = origenResumen ? ` vinculado a ${origenResumen}` : '';
-    const saldoNota = datos?.liquidacion?.capital_remanente_al_pago > 0.01
-        ? ` Recordá que tras la acreditación quedó un saldo de capital pendiente de ${fmtArs(datos.liquidacion.capital_remanente_al_pago)} en el comprobante origen.`
-        : '';
-
+    const incluyeTraz = opciones && opciones.incluyeTrazabilidad !== undefined
+        ? Boolean(opciones.incluyeTrazabilidad)
+        : true;
     return sanitizarTextoServicioFinanciacion(
-        `Hola, te enviamos el comprobante ${tipoComp} Nº ${nroComp} (${totalFmt}) correspondiente al Servicio de Financiación LAMDA${refOrigen}, el cual ya quedó cubierto con tu pago acreditado.\n` +
-        `Adjuntamos también el detalle de Trazabilidad y Estado del Servicio de Financiación.${saldoNota}\n` +
-        `Ante cualquier consulta quedamos a disposición. Saludos, LAMDA.`
+        whatsappMensajesService.construirMensajeFactura({
+            tipoComp,
+            nroComprobante: nroComp,
+            esServicioFinanciacion: true,
+            incluyeTrazabilidad: incluyeTraz
+        })
     );
 }
 

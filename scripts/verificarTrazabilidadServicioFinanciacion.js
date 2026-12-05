@@ -303,6 +303,8 @@ async function run() {
 
         const msgDef1 = trazService.construirMensajeDefaultServicioFinanciacion({ id: fac1Id, pto_vta: 32, cbte_nro: 999181, tipo_cbte: 1, imp_total: 2163.88 }, d1);
         assert.strictEqual(REGEX_PALABRAS_PROHIBIDAS.test(msgDef1), false, `Mensaje default contiene palabra prohibida: ${msgDef1}`);
+        assert.strictEqual(/[\p{Extended_Pictographic}\uFE0F]/u.test(msgDef1), false, `Mensaje default contiene emoji: ${msgDef1}`);
+        assert.strictEqual(/https?:\/\//i.test(msgDef1), false, `Mensaje default contiene URL: ${msgDef1}`);
 
         console.log(`✅ Escenario 1 (CB-0005 >14d ARCA CAE) PASS — ${audit1.pages} pág, ${audit1.boxCount} cajas, 0 solapamientos, 0 palabras prohibidas`);
         await client1.query('ROLLBACK');
@@ -511,8 +513,9 @@ async function run() {
         assert.strictEqual(wpJson.success, true);
         assert.strictEqual(wpJson.simulated, true, 'WhatsApp DEBE estar simulado en Modo Laboratorio');
         assert.strictEqual(wpJson.data.es_servicio_financiacion, true);
-        assert.strictEqual(wpJson.data.adjuntos_extra.length, 1);
-        assert.ok(wpJson.data.adjuntos_extra[0].startsWith('Trazabilidad_Servicio_Financiacion_'));
+        assert.strictEqual(wpJson.data.trazabilidad_consolidada, true, 'WhatsApp debe consolidar Factura + Trazabilidad en 1 único PDF multipágina');
+        assert.ok(wpJson.data.paginas_total >= 2, `PDF consolidado WhatsApp debe tener >= 2 páginas (tuvo ${wpJson.data.paginas_total})`);
+        assert.strictEqual(wpJson.data.adjuntos_extra.length, 0, 'WhatsApp no debe disparar globos extra separados');
 
         const resEm = createMockRes();
         await emailController.enviarFactura({
@@ -523,8 +526,10 @@ async function run() {
         assert.strictEqual(resEm._getStatus(), 200);
         assert.strictEqual(emJson.success, true);
         assert.strictEqual(emJson.simulated, true, 'Email DEBE estar simulado en Modo Laboratorio');
-        assert.strictEqual(emJson.data.attachmentsCount, 2, 'Email debe incluir Factura + Trazabilidad (2 PDFs)');
-        assert.ok(emJson.data.attachmentFilenames.some(n => n.startsWith('Trazabilidad_Servicio_Financiacion_')));
+        assert.strictEqual(emJson.data.trazabilidad_consolidada, true, 'Email debe consolidar Factura + Trazabilidad en 1 único PDF');
+        assert.ok(emJson.data.paginas_total >= 2, `PDF consolidado Email debe tener >= 2 páginas (tuvo ${emJson.data.paginas_total})`);
+        assert.strictEqual(emJson.data.attachmentsCount, 1, 'Email debe incluir 1 único PDF adjunto multipágina');
+        assert.ok(emJson.data.attachmentFilenames.some(n => n.includes('Trazabilidad')));
 
         const post444 = (await pool.query(`SELECT es_enviado, enviado_canal FROM public.factura_facturas WHERE id = 444`)).rows[0];
         assert.strictEqual(post444.es_enviado, true, 'emailController + whatsappController deben persistir es_enviado=true');
@@ -535,7 +540,7 @@ async function run() {
             [prev444.es_enviado, prev444.enviado_at, prev444.enviado_canal]
         );
     }
-    console.log('✅ Escenario 5 (Endpoints + Despacho Simulado WhatsApp & Email 2 PDFs + pool Email fix) PASS');
+    console.log('✅ Escenario 5 (Endpoints + Despacho Simulado WhatsApp & Email 1 único PDF multipágina + pool Email fix) PASS');
 
     // =========================================================================
     // ESCENARIO 6: Lint estático de UI (facturas.html, ver-factura.html)

@@ -1,4 +1,5 @@
 const puppeteer = require('puppeteer');
+const whatsappMensajesService = require('../../shared/whatsappMensajesService');
 
 /**
  * Genera un PDF de un presupuesto usando Puppeteer y retorna el buffer
@@ -122,16 +123,16 @@ async function enviarPDFPresupuestoWhatsApp(req, res) {
         const fechaHoy = new Date().toISOString().split('T')[0];
         const filename = `${id}-Presu-${cleanNombre}-${fechaHoy}.pdf`;
         
-        // 4. Determinar mensaje (usar el enviado por el cliente o generar por defecto)
-        let defaultMensaje = '';
-        if (sololista === 'true' || sololista === true) {
-            defaultMensaje = `Hola, te enviamos la consulta de precios de LAMDA. Saludos.`;
-        } else {
-            const transferInfo = '\n\n*Datos para transferencia:*\n*ALIAS:* LAMDA.SER.MARTIN';
-            const tituloDoc = estado === 'Orden de Retiro' ? 'Orden de Retiro / Devolución' : 'Presupuesto';
-            defaultMensaje = `Hola, te enviamos el ${tituloDoc.toLowerCase()} N° ${id} de LAMDA. Saludos.` + transferInfo;
-        }
-        const mensajeTexto = req.body.mensajeTexto || defaultMensaje;
+        // 4. Determinar mensaje sobrio (usar el enviado por el cliente o generar por defecto, sin emojis ni datos bancarios)
+        const defaultMensaje = whatsappMensajesService.construirMensajePresupuesto({
+            numero: id,
+            esPedido: String(estado || '').trim().toLowerCase() === 'pedido'
+        });
+        const mensajeTexto = (req.body.mensajeTexto && String(req.body.mensajeTexto).trim())
+            ? String(req.body.mensajeTexto).trim()
+            : (estado === 'Orden de Retiro'
+                ? `Adjuntamos Orden de Retiro Nº ${id}.\nMuchas gracias.`
+                : defaultMensaje);
 
         console.log(`📱 [WHATSAPP-BACK] Despachando PDF por WhatsApp a destinatarios: "${destinatarios}"`);
 

@@ -9,6 +9,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const whatsappMensajesService = require('../../shared/whatsappMensajesService');
 const {
     parsearContactoWhatsapp,
     sincronizarListasClienteEnNube
@@ -709,41 +710,11 @@ async function resolverAccesoPortalCliente(
  *  - Saldo Consolidado explícito y coherente al centavo con el PDF.
  *  - Bloque inteligente de Portal B2B (Invitación 7 días si nunca ingresó vs. Link directo si ya ingresó).
  */
-function construirMensajeWhatsappSaldo({ saldoInfo, portalInfo, esChequeReciente = false }) {
-    const intro = esChequeReciente
-        ? 'Te adjunto en PDF el comprobante de validación de cheque y el resumen de tu cuenta corriente.'
-        : 'Te adjunto el resumen actualizado de tu cuenta corriente en PDF.';
-
-    let lineaSaldo = '';
-    if (saldoInfo) {
-        if (saldoInfo.estado === 'DEUDOR') {
-            if (saldoInfo.tieneFinanciacionActiva) {
-                lineaSaldo = `💰 *Saldo consolidado actual:* *${saldoInfo.saldoConsolidadoFmt}* _(Capital: ${saldoInfo.saldoCapitalFmt} + Financiación c/IVA: ${saldoInfo.financiacionActivaFmt})_`;
-            } else {
-                lineaSaldo = `💰 *Saldo consolidado actual:* *${saldoInfo.saldoConsolidadoFmt}*`;
-            }
-        } else if (saldoInfo.estado === 'A_FAVOR') {
-            lineaSaldo = `💰 *Saldo consolidado actual:* *${saldoInfo.saldoConsolidadoFmt} a favor*`;
-        } else {
-            lineaSaldo = `💰 *Saldo consolidado actual:* *$ 0,00 (Al día)*`;
-        }
-    }
-
-    const portalUrlFinal = portalInfo?.url_final || resolverUrlPortalB2BOficial();
-    let bloquePortal = '';
-    if (portalInfo && portalInfo.modo === 'INVITACION_INICIAL' && portalInfo.codigo_activacion) {
-        bloquePortal = [
-            `✨ *Te invitamos a activar tu acceso al Portal de Pedidos y Precios* (consultá precios al día y armá tus pedidos desde el celular):`,
-            `🔑 Código de activación: *${portalInfo.codigo_activacion}*`,
-            `👉 Activá tu primer ingreso acá (válido 7 días): ${portalUrlFinal}`
-        ].join('\n');
-    } else {
-        bloquePortal = `🌐 *Portal de pedidos y precios:* ${portalUrlFinal}`;
-    }
-
-    return [intro, lineaSaldo, bloquePortal, 'Cualquier duda avisame!']
-        .filter(Boolean)
-        .join('\n\n');
+function construirMensajeWhatsappSaldo({ saldoInfo, portalInfo, esChequeReciente = false, incluyePoliticas = false } = {}) {
+    return whatsappMensajesService.construirMensajeResumenCC({
+        esChequeReciente,
+        incluyePoliticas
+    });
 }
 
 /**

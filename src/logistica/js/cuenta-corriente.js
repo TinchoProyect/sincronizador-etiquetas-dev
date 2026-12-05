@@ -2689,18 +2689,18 @@ document.addEventListener('DOMContentLoaded', () => {
         const safeModoCorte = String(modoCorte || 'todo').replace(/[^a-zA-Z0-9_-]/g, '');
         const safeDesdeMovId = desdeMovId ? String(desdeMovId).replace(/[^0-9]/g, '') : '';
 
-        // Cuadro de texto interactivo para WhatsApp (corto por defecto, ya que el detalle grueso va adentro del PDF)
+        // Cuadro de texto interactivo para WhatsApp (sobrio, sin emojis ni URLs; QR, enlace clickeable y detalle van dentro del PDF)
         htmlContent += `
             <div style="margin-top: 15px; padding-top: 10px; border-top: 1px dashed #cbd5e1; text-align: left;">
                 <div style="background: #f0fdf4; border: 1px solid #86efac; border-radius: 6px; padding: 7px 10px; margin-bottom: 8px;">
-                    <div style="font-size: 11px; font-weight: 800; color: #065f46; margin-bottom: 4px;">📄 El detalle grueso (comprobantes, plazos, pagos parciales, 5% OFF y CBU) ya va incluido dentro del PDF.</div>
+                    <div style="font-size: 11px; font-weight: 800; color: #065f46; margin-bottom: 4px;">El detalle de cuenta, medios de pago y acceso QR + enlace clickeable al Portal B2B ya van dentro del PDF.</div>
                     <label style="display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: #0f172a; font-weight: 700; cursor: pointer;">
-                        <input type="checkbox" id="swal-cc-anexo-portal" checked onchange="window.actualizarMensajeConAnexosEnModalCC && window.actualizarMensajeConAnexosEnModalCC()">
-                        <span>🔗 Incluir link del Portal de pedidos en el pie del mensaje</span>
+                        <input type="checkbox" id="swal-cc-adjuntar-politicas-pdf" onchange="window.actualizarMensajeConAnexosEnModalCC && window.actualizarMensajeConAnexosEnModalCC()">
+                        <span>Adjuntar Políticas y Beneficio de Financiación (unificado en el mismo PDF)</span>
                     </label>
                 </div>
                 <label style="display: block; font-size: 11px; font-weight: 600; color: #10b981; text-transform: uppercase; margin-bottom: 6px; letter-spacing: 0.5px; text-align: left;">
-                    📝 Mensaje corto de WhatsApp que acompaña al PDF (Editable)
+                    Mensaje corto de WhatsApp que acompaña al PDF (Editable)
                 </label>
                 <textarea id="swal-mensaje-whatsapp" data-base-msg="${encodeURIComponent(mensajePredeterminado)}" rows="3" style="width: 100%; padding: 8px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 12px; font-family: inherit; box-sizing: border-box; resize: vertical; outline: none; background-color: #fcfcfc;">${mensajePredeterminado}</textarea>
                 <div style="margin-top: 8px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; padding: 7px 10px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
@@ -2836,6 +2836,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const saveDefaultCheckbox = document.getElementById('swal-save-default');
                 const saveDefault = saveDefaultCheckbox ? saveDefaultCheckbox.checked : false;
                 const mensajeTexto = document.getElementById('swal-mensaje-whatsapp') ? document.getElementById('swal-mensaje-whatsapp').value : '';
+                const adjuntarPoliticasPdf = Boolean(document.getElementById('swal-cc-adjuntar-politicas-pdf')?.checked);
 
                 if (customPhone) {
                     const cleaned = customPhone.replace(/[^\d,]/g, '');
@@ -2855,7 +2856,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     whatsapp: selectedWps,
                     email: selectedEmails,
                     saveDefault: saveDefault,
-                    mensajeTexto: mensajeTexto
+                    mensajeTexto: mensajeTexto,
+                    adjuntarPoliticasPdf: adjuntarPoliticasPdf
                 };
             }
         });
@@ -2917,6 +2919,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         modo_corte: (modoCorte === true) ? 'ultimo_cero' : (modoCorte || 'todo'),
                         desde_movimiento_id: desdeMovId || null,
                         detallar_balance: detallarBalance,
+                        adjuntarPoliticasPdf: Boolean(modalResult.adjuntarPoliticasPdf),
                         forzar_reenvio: forzarReenvio
                     })
                 }).then(async r => {
@@ -2943,7 +2946,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         desde_ultimo_cero: (modoCorte === 'ultimo_cero' || modoCorte === true),
                         modo_corte: (modoCorte === true) ? 'ultimo_cero' : (modoCorte || 'todo'),
                         desde_movimiento_id: desdeMovId || null,
-                        detallar_balance: detallarBalance
+                        detallar_balance: detallarBalance,
+                        adjuntarPoliticasPdf: Boolean(modalResult.adjuntarPoliticasPdf)
                     })
                 }).then(async r => {
                     const parsed = await parseSafeCC(r);
@@ -3567,17 +3571,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const construirMensajeDinamico = (incluirPoliticas = false) => {
             if (isPagoEmitido) {
-                return `Te adjunto en PDF el comprobante de transferencia (${nroCompStr}).\n\n${saldoStatusText}\nCualquier duda avisame!`;
+                return `Adjuntamos comprobante de transferencia ${nroCompStr}.\nMuchas gracias.`;
             } else if (!isFactura) {
                 if (incluirPoliticas) {
-                    if (currentAccountBalance >= -0.01 && currentAccountBalance <= 0.01 && finBonificadaReciente > 0) {
-                        return `Hola! Te adjuntamos en PDF el recibo de pago (${nroCompStr}). ${saldoStatusText}\n\nAdemás, adjuntamos las Políticas y Beneficios de Financiación de tu cuenta LAMDA (con el detalle del cargo de financiación bonificado al 100% en esta operación y su vigencia para próximas órdenes). ¡Muchas gracias!`;
-                    }
-                    return `Hola! Te adjuntamos en PDF el recibo de pago (${nroCompStr}). ${saldoStatusText}\n\nAdemás, adjuntamos las Políticas y Beneficios de Financiación de tu cuenta LAMDA. ¡Muchas gracias!`;
+                    return `Adjuntamos Recibo de pago ${nroCompStr} y Políticas de Financiación.\nMuchas gracias.`;
                 }
-                return `Te adjunto en PDF el recibo de pago (${nroCompStr}). Muchas gracias!\n\n${saldoStatusText}`;
+                return `Adjuntamos Recibo de pago ${nroCompStr}.\nMuchas gracias.`;
             } else {
-                return `Te adjunto en PDF el comprobante (${nroCompStr}) de tu cuenta corriente.\n${saldoStatusText}\nPortal de pedidos y precios: https://proud-darkness-ac3d.miserrano75.workers.dev\nCualquier duda avisame!`;
+                return `Adjuntamos comprobante ${nroCompStr} de su Cuenta Corriente.\nMuchas gracias.`;
             }
         };
 
@@ -3900,29 +3901,27 @@ document.addEventListener('DOMContentLoaded', () => {
             saldoEstado = `*${saldoFmt} (Saldo pendiente)*`;
         }
 
-        // Generador de mensaje corto según los comprobantes seleccionados (el detalle grueso va dentro del PDF)
+        // Generador de mensaje sobrio según los comprobantes seleccionados (todo en 1 PDF, sin emojis ni URLs)
         const construirMensajeDinamicoMulti = () => {
-            let tipoDocTxt = 'los comprobantes correspondientes a tu cuenta corriente';
+            if (cantPagos > 0 && cantFacturas === 0 && cantNC === 0 && cantOtros === 0) {
+                return selectedMovs.length === 1
+                    ? 'Adjuntamos el recibo de pago de su Cuenta Corriente.\nMuchas gracias.'
+                    : 'Adjuntamos los recibos de pago de su Cuenta Corriente.\nMuchas gracias.';
+            }
+            if (cantFacturas > 0 && cantNC === 0 && cantPagos === 0 && cantOtros === 0) {
+                return selectedMovs.length === 1
+                    ? 'Adjuntamos la factura de su Cuenta Corriente.\nMuchas gracias.'
+                    : 'Adjuntamos las facturas de su Cuenta Corriente.\nMuchas gracias.';
+            }
+            if (cantNC > 0 && cantFacturas === 0 && cantPagos === 0 && cantOtros === 0) {
+                return selectedMovs.length === 1
+                    ? 'Adjuntamos la nota de crédito de su Cuenta Corriente.\nMuchas gracias.'
+                    : 'Adjuntamos las notas de crédito de su Cuenta Corriente.\nMuchas gracias.';
+            }
             if (cantFacturas > 0 && cantNC > 0 && cantPagos === 0 && cantOtros === 0) {
-                tipoDocTxt = 'la factura y nota de crédito de tu cuenta corriente';
-            } else if (cantFacturas > 0 && cantNC === 0 && cantPagos === 0 && cantOtros === 0) {
-                tipoDocTxt = selectedMovs.length === 1
-                    ? 'la factura correspondiente a tu cuenta corriente'
-                    : 'las facturas correspondientes a tu cuenta corriente';
-            } else if (cantNC > 0 && cantFacturas === 0 && cantPagos === 0 && cantOtros === 0) {
-                tipoDocTxt = selectedMovs.length === 1
-                    ? 'la nota de crédito de tu cuenta corriente'
-                    : 'las notas de crédito de tu cuenta corriente';
-            } else if (cantPagos > 0 && cantFacturas === 0 && cantNC === 0 && cantOtros === 0) {
-                tipoDocTxt = selectedMovs.length === 1
-                    ? 'el comprobante de pago de tu cuenta corriente'
-                    : 'los comprobantes de pago de tu cuenta corriente';
+                return 'Adjuntamos factura y nota de crédito de su Cuenta Corriente.\nMuchas gracias.';
             }
-
-            if (cantPagos > 0 && cantFacturas === 0 && cantNC === 0) {
-                return `Te adjunto en PDF ${tipoDocTxt}. Muchas gracias!`;
-            }
-            return `Te adjunto en PDF ${tipoDocTxt}.\nPortal de pedidos y precios: https://proud-darkness-ac3d.miserrano75.workers.dev\nCualquier duda avisame!`;
+            return 'Adjuntamos los comprobantes de su Cuenta Corriente.\nMuchas gracias.';
         };
 
         const defaultMessage = construirMensajeDinamicoMulti();
@@ -4592,38 +4591,14 @@ document.addEventListener('DOMContentLoaded', () => {
     window.actualizarMensajeConAnexosEnModalCC = async function () {
         const txtArea = document.getElementById('swal-mensaje-whatsapp');
         if (!txtArea) return;
-        let baseMsg = decodeURIComponent(txtArea.getAttribute('data-base-msg') || '');
-        const chkPortalEl = document.getElementById('swal-cc-anexo-portal');
-        const chkPortal = chkPortalEl ? Boolean(chkPortalEl.checked) : true;
-        const chkFin = Boolean(document.getElementById('swal-cc-anexo-financiacion')?.checked);
-        const chkPol = Boolean(document.getElementById('swal-cc-anexo-politica-lista')?.checked);
-
-        if (!chkPortal) {
-            baseMsg = baseMsg
-                .split('\n')
-                .filter(l => !/portal\s+de\s+pedidos|activar\s+tu\s+acceso|código\s+de\s+activación|activá\s+tu\s+primer\s+ingreso|https?:\/\//i.test(l))
-                .join('\n')
-                .replace(/\n{3,}/g, '\n\n')
-                .trim();
-        } else if (!/https?:\/\//i.test(baseMsg)) {
-            const lineas = baseMsg.split('\n');
-            lineas.splice(Math.max(1, lineas.length - 1), 0, '🌐 *Portal de pedidos y precios:* https://proud-darkness-ac3d.miserrano75.workers.dev');
-            baseMsg = lineas.join('\n');
+        const chkPoliticasPdf = Boolean(document.getElementById('swal-cc-adjuntar-politicas-pdf')?.checked);
+        let baseMsg = decodeURIComponent(txtArea.getAttribute('data-base-msg') || '').trim();
+        if (chkPoliticasPdf) {
+            baseMsg = 'Resumen actualizado de Cuenta Corriente y Políticas de Financiación.\nGracias por elegirnos.';
+        } else if (!baseMsg || /Políticas de Financiación/i.test(baseMsg)) {
+            baseMsg = 'Resumen actualizado de Cuenta Corriente.\nGracias por elegirnos.';
         }
-
-        if (!chkFin && !chkPol) {
-            txtArea.value = baseMsg;
-            return;
-        }
-        if (!cacheSalvavidasClienteCC && !cachePoliticasClienteCC) {
-            await cargarContextoPoliticasYFinanciacionCC();
-        }
-        const bloques = construirBloquesPoliticasTextoCC(cacheSalvavidasClienteCC, cachePoliticasClienteCC, {
-            financiacion: chkFin,
-            politicaLista: chkPol,
-            mediosPago: false
-        });
-        txtArea.value = [baseMsg.trim(), ...bloques].join('\n\n');
+        txtArea.value = baseMsg;
     };
 
     window.enviarPruebaReporteDesdeModalCC = async function (detallado, modoCorte, detallarBalance, desdeMovId = null) {
@@ -4663,8 +4638,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     desde_movimiento_id: desdeMovId || null,
                     detallar_balance: Boolean(detallarBalance) ? 'true' : 'false',
                     detallarBalance: Boolean(detallarBalance),
+                    adjuntarPoliticasPdf: Boolean(document.getElementById('swal-cc-adjuntar-politicas-pdf')?.checked),
                     forzar_reenvio: true,
-                    mensajeTexto: `🧪 [PRUEBA INTERNA LAMDA — Cliente: ${cliente?.cliente_nombre || ''}]\n\n` + (txtArea ? txtArea.value : '')
+                    mensajeTexto: `[PRUEBA INTERNA LAMDA — Cliente: ${cliente?.cliente_nombre || ''}]\n\n` + (txtArea ? txtArea.value : '')
                 })
             });
             const parsed = await parseSafeCC(resp);
@@ -4746,7 +4722,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const armarTextoSugeridoCC = () => {
             const chkPdf = Boolean(document.getElementById('cc-pol-chk-pdf')?.checked);
             if (chkPdf) {
-                return `Te adjunto el resumen actualizado de tu cuenta corriente en PDF.\n\n💰 *Saldo consolidado actual:* *${saldoFmt}*${desgloseCF}\n\n🌐 *Portal de pedidos y precios:* https://proud-darkness-ac3d.miserrano75.workers.dev\n\nCualquier duda avisame!`;
+                return 'Resumen actualizado de Cuenta Corriente.\nGracias por elegirnos.';
             }
             const chkFin = document.getElementById('cc-pol-chk-fin') ? document.getElementById('cc-pol-chk-fin').checked : true;
             const chkLista = document.getElementById('cc-pol-chk-lista') ? document.getElementById('cc-pol-chk-lista').checked : true;

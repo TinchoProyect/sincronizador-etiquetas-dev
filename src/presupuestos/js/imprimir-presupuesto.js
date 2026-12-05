@@ -1735,27 +1735,17 @@ async function enviarPresupuestoOmnicanal() {
 
     const presupuesto = presupuestoData.presupuesto;
 
-    // Generar el mensaje por defecto con el Alias simplificado
+    // Generar mensaje por defecto sobrio (el Alias va en cabecera y pie del PDF, sin emojis ni bloque bancario)
     const isSoloLista = document.getElementById('chk-solo-lista')?.checked || false;
     const isPromos = document.getElementById('chk-promos')?.checked || false;
     const isPagos = document.getElementById('chk-pagos')?.checked || false;
     const isIntereses = document.getElementById('chk-intereses')?.checked || false;
 
-    let defaultMensaje = '';
-    if (isSoloLista) {
-        defaultMensaje = `Hola, te enviamos la consulta de precios de LAMDA. Saludos.`;
-    } else {
-        let transferInfo = '\n\n*Datos para transferencia:*\n*ALIAS:* LAMDA.SER.MARTIN';
-        if (isPagos) {
-            transferInfo = '\n\n*Formas de pago:* Sobres (efectivo), Transferencia (Alias: LAMDA.SER.MARTIN) o Cajero Galicia.';
-        }
-        let promoInfo = '';
-        if (isPromos) {
-            promoInfo = '\n🏷️ *¡Incluye promociones y ofertas vigentes al final del documento!*';
-        }
-        const tituloDoc = presupuesto.estado === 'Orden de Retiro' ? 'Orden de Retiro / Devolución' : 'Presupuesto';
-        defaultMensaje = `Hola, te enviamos el ${tituloDoc.toLowerCase()} N° ${presupuestoId} de LAMDA. Saludos.` + transferInfo + promoInfo;
-    }
+    const esPedidoPresu = String(presupuesto.estado || '').trim().toLowerCase() === 'pedido';
+    const esOrdenRetiro = presupuesto.estado === 'Orden de Retiro';
+    const defaultMensaje = isOrdenRetiro
+        ? `Adjuntamos Orden de Retiro Nº ${presupuestoId}.\nMuchas gracias.`
+        : `Adjuntamos ${esPedidoPresu ? 'Pedido' : 'Presupuesto'} Nº ${presupuestoId}.\nMuchas gracias.`;
 
     // 1. Recuperar y parsear contactos de WhatsApp
     let contacts = [];

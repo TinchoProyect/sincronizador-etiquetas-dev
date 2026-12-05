@@ -2412,15 +2412,12 @@ async function abrirModalEnvioComprobanteBancario({ movCC, cliente, saldoActual,
 
     const construirMensajeDinamico = (incluirPoliticas = false) => {
         if (esDebito) {
-            return `Hola! Te enviamos el comprobante de la transferencia realizada por LAMDA (${nroCompStr}) por ${currencyFormatter.format(parseFloat(movCC.monto))}.\n\n${saldoStatusText}`;
+            return `Adjuntamos comprobante de transferencia ${nroCompStr}.\nMuchas gracias.`;
         }
         if (incluirPoliticas) {
-            if (currentAccountBalance >= -0.01 && currentAccountBalance <= 0.01 && finBonificadaReciente > 0) {
-                return `Hola! Te enviamos el comprobante de pago recibido (${nroCompStr}). ${saldoStatusText}\n\nAdemás, te adjuntamos en PDF las Políticas y Beneficios de Financiación de tu cuenta LAMDA (con el detalle del cargo de financiación bonificado al 100% en esta operación y su vigencia para próximas órdenes). ¡Muchas gracias!`;
-            }
-            return `Hola! Te enviamos el comprobante de pago recibido (${nroCompStr}). ${saldoStatusText}\n\nAdemás, te adjuntamos en PDF las Políticas y Beneficios de Financiación de tu cuenta LAMDA. ¡Muchas gracias!`;
+            return `Adjuntamos Recibo de pago ${nroCompStr} y Políticas de Financiación.\nMuchas gracias.`;
         }
-        return `Comprobante de pago recibido (${nroCompStr}). Muchas gracias.\n\n${saldoStatusText}`;
+        return `Adjuntamos Recibo de pago ${nroCompStr}.\nMuchas gracias.`;
     };
 
     const defaultMessage = construirMensajeDinamico(autoCheckPoliticas);

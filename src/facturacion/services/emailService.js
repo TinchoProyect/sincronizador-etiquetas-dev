@@ -284,7 +284,9 @@ const enviarFacturaPdf = async (factura, pdfBuffer, destinatarios, nroComprobant
     const {
         mensajeTextoCustom = '',
         adjuntosExtra = [],
-        esServicioFinanciacion = false
+        esServicioFinanciacion = false,
+        trazabilidadConsolidada = false,
+        filenameOverride = null
     } = opciones || {};
 
     const clienteNombre = factura.razon_social || 'Cliente';
@@ -335,7 +337,9 @@ const enviarFacturaPdf = async (factura, pdfBuffer, destinatarios, nroComprobant
         ? adjuntosExtra.filter(a => a && Buffer.isBuffer(a.buffer) && a.filename)
         : [];
 
-    const safeFilename = `${tipoComp.replace(/\s+/g, '_')}_${nroComprobante}.pdf`;
+    const safeFilename = (filenameOverride && String(filenameOverride).trim())
+        ? String(filenameOverride).trim()
+        : `${tipoComp.replace(/\s+/g, '_')}_${nroComprobante}.pdf`;
     const attachments = [{
         filename: safeFilename,
         content: pdfBuffer,
@@ -350,8 +354,8 @@ const enviarFacturaPdf = async (factura, pdfBuffer, destinatarios, nroComprobant
         });
     }
 
-    const notaAdjunto = extrasValidos.length > 0
-        ? 'En el adjunto de este correo electrónico encontrará el comprobante emitido junto con el informe de Trazabilidad y Estado del Servicio de Financiación en formato PDF.'
+    const notaAdjunto = (trazabilidadConsolidada || extrasValidos.length > 0)
+        ? 'En el PDF adjunto encontrará el comprobante emitido junto con el informe de Trazabilidad y Estado del Servicio de Financiación.'
         : 'En el adjunto de este correo electrónico encontrará el comprobante correspondiente en formato PDF.';
 
     const htmlBody = obtenerPlantillaHtml({

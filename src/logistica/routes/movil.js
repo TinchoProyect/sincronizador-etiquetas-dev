@@ -15,6 +15,7 @@ const { obtenerDestinatariosInicioRuta, despacharNotificacionesInicioRuta } = re
 const PagosEfectivoService = require('../services/pagosEfectivoService.js');
 const { emitirCookieSesionCloud } = require('../../shared/lamdaCloudAuthGuard');
 const { extraerChoferIdDeRequest } = require('../middleware/auth.js');
+const whatsappMensajesService = require('../../shared/whatsappMensajesService');
 
 /**
  * Helper: envía un aviso corto por WhatsApp al cliente confirmando que su sobre fue retirado por el chofer.
@@ -41,8 +42,7 @@ async function enviarAvisoWhatsAppSobreRetirado(dbPool, sobre) {
             return { enviado: false, destinatarios: [], errores: ['El cliente no tiene número de WhatsApp configurado'] };
         }
 
-        const nombreCliente = contactInfo?.cliente_nombre || contactInfo?.razon_social || sobre.colaborador_nombre || 'Cliente';
-        const mensajeTexto = `💵 *Sobre Retirado*\n\nHola *${nombreCliente}*, te avisamos que ya fue retirado el sobre *#${sobre.codigo_sobre}*.\n\n¡Muchas gracias!\n*LAMDA*`;
+        const mensajeTexto = `Sobre #${sobre.codigo_sobre} retirado.\nMuchas gracias.`;
 
         const facturacionUrl = process.env.FACTURACION_API_URL || 'http://localhost:3004';
         let enviados = 0;
@@ -1294,33 +1294,9 @@ router.post('/entregas/escanear-qr', async (req, res) => {
                 setTimeout(async () => {
                     try {
                         const clientName = contactInfo.cliente_nombre || p.cliente_nombre;
-
-                        // Construir desglose separado para entregados vs devueltos
-                        let desgloseEntregado = '';
-                        let desgloseDevuelto = '';
-
-                        itemsRes.rows.forEach(item => {
-                            const cantEntregada = parseFloat(item.cantidad || 0);
-                            const cantOriginal = (item.cantidad_original !== null && item.cantidad_original !== undefined) ? parseFloat(item.cantidad_original) : null;
-                            const cantDevuelta = (cantOriginal !== null && cantOriginal > cantEntregada) ? (cantOriginal - cantEntregada) : 0;
-
-                            if (cantEntregada > 0) {
-                                desgloseEntregado += `• ${cantEntregada} u. - ${item.descripcion}\n`;
-                            }
-                            if (cantDevuelta > 0) {
-                                desgloseDevuelto += `• ${cantDevuelta} u. - ${item.descripcion}\n`;
-                            }
+                        const notificationMsg = whatsappMensajesService.construirMensajeEntregaConfirmada({
+                            numeroPedido: p.id
                         });
-
-                        let notificationMsg = `📦 *¡Entrega Confirmada!*\n\nEstimado/a *${clientName}*,\nSu pedido #${p.id} ha sido entregado por nuestro chofer.`;
-
-                        if (desgloseEntregado) {
-                            notificationMsg += `\n\n*Detalle de mercadería entregada:*\n${desgloseEntregado.trim()}`;
-                        }
-                        if (desgloseDevuelto) {
-                            notificationMsg += `\n\n*Ajuste / Mercadería devuelta:*\n${desgloseDevuelto.trim()}`;
-                        }
-                        notificationMsg += `\n\n¡Muchas gracias por elegir LAMDA!`;
 
                         console.log(`[NOTI-BG] 📨 Iniciando envío de notificación para pedido #${p.id}.`);
 

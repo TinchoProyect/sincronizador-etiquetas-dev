@@ -1,0 +1,208 @@
+'use strict';
+
+/**
+ * Fuente única de verdad para textos automáticos salientes por WhatsApp hacia clientes.
+ * Estándar: cero emojis, cero URLs, 1-2 líneas directas y cierre sobrio.
+ */
+
+const REGEX_EMOJI = /[\p{Extended_Pictographic}\uFE0F]/u;
+const REGEX_URL = /https?:\/\/|www\./i;
+
+function contieneEmoji(texto) {
+    return REGEX_EMOJI.test(String(texto || ''));
+}
+
+function contieneUrl(texto) {
+    return REGEX_URL.test(String(texto || ''));
+}
+
+/**
+ * Resuelve la etiqueta formal del tipo de comprobante de facturación.
+ * @param {Object} factura
+ * @returns {string}
+ */
+function resolverTipoComprobanteLabel(factura = {}) {
+    const ptoVta = parseInt(factura.pto_vta || 0, 10);
+    const tipoCbte = parseInt(factura.tipo_cbte || 0, 10);
+    const esNC = [3, 8, 13].includes(tipoCbte);
+
+    if (ptoVta === 90) {
+        return esNC ? 'Nota de Crédito Interna' : 'Comprobante Interno';
+    }
+
+    const map = {
+        1: 'Factura A',
+        6: 'Factura B',
+        11: 'Factura C',
+        3: 'Nota de Crédito A',
+        8: 'Nota de Crédito B',
+        13: 'Nota de Crédito C'
+    };
+    return map[tipoCbte] || (esNC ? 'Nota de Crédito' : 'Factura');
+}
+
+function construirMensajeFactura({
+    tipoComp = 'Factura',
+    nroComprobante = '',
+    esServicioFinanciacion = false,
+    incluyeTrazabilidad = false
+} = {}) {
+    const tipo = String(tipoComp || 'Factura').trim();
+    const nro = String(nroComprobante || '').trim();
+    const compStr = nro ? `${tipo} Nº ${nro}` : tipo;
+
+    if (esServicioFinanciacion && incluyeTrazabilidad) {
+        return `Adjuntamos ${compStr} (Servicio de Financiación y Trazabilidad).\nMuchas gracias.`;
+    }
+    if (esServicioFinanciacion) {
+        return `Adjuntamos ${compStr} (Servicio de Financiación).\nMuchas gracias.`;
+    }
+    return `Adjuntamos ${compStr}.\nMuchas gracias.`;
+}
+
+function construirMensajeLoteFacturas({ cantidad = 1, incluyeTrazabilidad = false } = {}) {
+    const cant = Math.max(1, parseInt(cantidad || 1, 10) || 1);
+    if (cant === 1 && incluyeTrazabilidad) {
+        return 'Adjuntamos comprobante (Servicio de Financiación y Trazabilidad).\nMuchas gracias.';
+    }
+    if (cant > 1 && incluyeTrazabilidad) {
+        return `Adjuntamos ${cant} comprobantes (con Trazabilidad del Servicio de Financiación).\nMuchas gracias.`;
+    }
+    if (cant > 1) {
+        return `Adjuntamos ${cant} comprobantes de su cuenta.\nMuchas gracias.`;
+    }
+    return 'Adjuntamos comprobante electrónico.\nMuchas gracias.';
+}
+
+function construirMensajeReciboPago({
+    nroComprobante = '',
+    esPagoEmitido = false,
+    incluyePoliticas = false,
+    codigoSobre = null,
+    incluyeAnexosSobre = false
+} = {}) {
+    const nro = String(nroComprobante || '').trim();
+    const sobre = codigoSobre ? String(codigoSobre).trim() : '';
+
+    if (esPagoEmitido) {
+        return `Adjuntamos comprobante de transferencia ${nro || 'emitida'}.\nMuchas gracias.`;
+    }
+    if (sobre && incluyeAnexosSobre) {
+        return `Adjuntamos Recibo de pago ${nro} y respaldo de Sobre #${sobre}.\nMuchas gracias.`;
+    }
+    if (sobre) {
+        return `Adjuntamos Recibo de pago ${nro} (Sobre #${sobre}).\nMuchas gracias.`;
+    }
+    if (incluyePoliticas) {
+        return `Adjuntamos Recibo de pago ${nro} y Políticas de Financiación.\nMuchas gracias.`;
+    }
+    return `Adjuntamos Recibo de pago ${nro}.\nMuchas gracias.`;
+}
+
+function construirMensajeComprobanteCC({
+    nroComprobante = '',
+    esFactura = false,
+    esPagoEmitido = false,
+    incluyePoliticas = false,
+    codigoSobre = null,
+    incluyeAnexosSobre = false
+} = {}) {
+    if (esFactura) {
+        const nro = String(nroComprobante || '').trim();
+        return `Adjuntamos comprobante ${nro} de su Cuenta Corriente.\nMuchas gracias.`;
+    }
+    return construirMensajeReciboPago({
+        nroComprobante,
+        esPagoEmitido,
+        incluyePoliticas,
+        codigoSobre,
+        incluyeAnexosSobre
+    });
+}
+
+function construirMensajeComprobantesMultiCC({
+    cantFacturas = 0,
+    cantNC = 0,
+    cantPagos = 0,
+    cantOtros = 0,
+    total = 0
+} = {}) {
+    const nTotal = Math.max(1, Number(total) || (cantFacturas + cantNC + cantPagos + cantOtros) || 1);
+
+    if (cantPagos > 0 && cantFacturas === 0 && cantNC === 0 && cantOtros === 0) {
+        return nTotal === 1
+            ? 'Adjuntamos el recibo de pago de su Cuenta Corriente.\nMuchas gracias.'
+            : 'Adjuntamos los recibos de pago de su Cuenta Corriente.\nMuchas gracias.';
+    }
+    if (cantFacturas > 0 && cantNC === 0 && cantPagos === 0 && cantOtros === 0) {
+        return nTotal === 1
+            ? 'Adjuntamos la factura de su Cuenta Corriente.\nMuchas gracias.'
+            : 'Adjuntamos las facturas de su Cuenta Corriente.\nMuchas gracias.';
+    }
+    if (cantNC > 0 && cantFacturas === 0 && cantPagos === 0 && cantOtros === 0) {
+        return nTotal === 1
+            ? 'Adjuntamos la nota de crédito de su Cuenta Corriente.\nMuchas gracias.'
+            : 'Adjuntamos las notas de crédito de su Cuenta Corriente.\nMuchas gracias.';
+    }
+    if (cantFacturas > 0 && cantNC > 0 && cantPagos === 0 && cantOtros === 0) {
+        return 'Adjuntamos factura y nota de crédito de su Cuenta Corriente.\nMuchas gracias.';
+    }
+    return 'Adjuntamos los comprobantes de su Cuenta Corriente.\nMuchas gracias.';
+}
+
+function construirMensajeResumenCC({ esChequeReciente = false, incluyePoliticas = false } = {}) {
+    if (esChequeReciente && incluyePoliticas) {
+        return 'Adjuntamos comprobante de cheque, resumen actualizado de Cuenta Corriente y Políticas de Financiación.\nGracias por elegirnos.';
+    }
+    if (esChequeReciente) {
+        return 'Adjuntamos comprobante de cheque y resumen actualizado de Cuenta Corriente.\nMuchas gracias.';
+    }
+    if (incluyePoliticas) {
+        return 'Resumen actualizado de Cuenta Corriente y Políticas de Financiación.\nGracias por elegirnos.';
+    }
+    return 'Resumen actualizado de Cuenta Corriente.\nGracias por elegirnos.';
+}
+
+function construirMensajePresupuesto({ numero = '', esPedido = false } = {}) {
+    const tipo = esPedido ? 'Pedido' : 'Presupuesto';
+    const nro = String(numero || '').trim();
+    return nro
+        ? `Adjuntamos ${tipo} Nº ${nro}.\nMuchas gracias.`
+        : `Adjuntamos ${tipo}.\nMuchas gracias.`;
+}
+
+function construirMensajeInicioRuta({ textoPedidos = '', numeroPedido = '' } = {}) {
+    const txt = String(textoPedidos || '').trim();
+    if (txt) {
+        return `LAMDA en camino con su ${txt}.\nMuchas gracias.`;
+    }
+    const nro = String(numeroPedido || '').trim();
+    if (nro) {
+        return `LAMDA en camino con su pedido #${nro}.\nMuchas gracias.`;
+    }
+    return 'LAMDA en camino con su pedido.\nMuchas gracias.';
+}
+
+function construirMensajeEntregaConfirmada({ numeroPedido = '' } = {}) {
+    const nro = String(numeroPedido || '').trim();
+    return nro
+        ? `Pedido #${nro} entregado.\nMuchas gracias.`
+        : 'Pedido entregado.\nMuchas gracias.';
+}
+
+module.exports = {
+    REGEX_EMOJI,
+    REGEX_URL,
+    contieneEmoji,
+    contieneUrl,
+    resolverTipoComprobanteLabel,
+    construirMensajeFactura,
+    construirMensajeLoteFacturas,
+    construirMensajeReciboPago,
+    construirMensajeComprobanteCC,
+    construirMensajeComprobantesMultiCC,
+    construirMensajeResumenCC,
+    construirMensajePresupuesto,
+    construirMensajeInicioRuta,
+    construirMensajeEntregaConfirmada
+};

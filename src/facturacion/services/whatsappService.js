@@ -888,13 +888,15 @@ async function enviarMensajeSeguroWWebJS(targetChatId, canonicalChatId, content,
  * @param {string} [nroComprobante] - Número de comprobante formateado (ej: "0032-00000005")
  * @returns {Promise<Array>} Resultados del envío por cada número
  */
-const enviarFacturaPdf = async (facturaId, pdfBuffer, numeros, nroComprobante = '', mensajeTextoCustom = null, adjuntosExtra = []) => {
+const enviarFacturaPdf = async (facturaId, pdfBuffer, numeros, nroComprobante = '', mensajeTextoCustom = null, adjuntosExtra = [], opciones = {}) => {
+    const whatsappMensajesService = require('../../shared/whatsappMensajesService');
     const extrasValidos = Array.isArray(adjuntosExtra)
         ? adjuntosExtra.filter(a => a && Buffer.isBuffer(a.buffer) && a.filename)
         : [];
+    const filenameOverride = (opciones && opciones.filenameOverride) ? String(opciones.filenameOverride).trim() : '';
     const detalleSim = extrasValidos.length > 0
         ? `Factura #${nroComprobante || facturaId} + ${extrasValidos.map(a => a.filename).join(', ')}`
-        : `Factura #${nroComprobante || facturaId}`;
+        : (filenameOverride ? `${filenameOverride} (#${nroComprobante || facturaId})` : `Factura #${nroComprobante || facturaId}`);
     const simRes = interceptarEnvioEnModoSeguro(numeros, "FACTURA_PDF", detalleSim);
     if (simRes) {
         return simRes.map(item => ({
@@ -936,19 +938,16 @@ const enviarFacturaPdf = async (facturaId, pdfBuffer, numeros, nroComprobante = 
 
         const isNC = [3, 8, 13].includes(parseInt(tipo_cbte));
         const label = pto_vta === 90 ? (isNC ? 'nota_credito_entrega' : 'presupuesto_aprobado') : (isNC ? 'nota_credito' : 'factura');
-        const filename = `${label}-${nroComprobante || facturaId}.pdf`;
+        const filename = filenameOverride || `${label}-${nroComprobante || facturaId}.pdf`;
         const media = new MessageMedia('application/pdf', pdfBuffer.toString('base64'), filename);
 
-        const transferInfo = '\n\n*Datos para transferencia:*\n*Banco:* Banco Galicia\n*Cuenta (CTA):* 4007844-1 373-4\n*CBU:* 0070373230004007844141\n*Alias:* lamda.ser.martin';
         let mensajeTexto = mensajeTextoCustom;
         if (!mensajeTexto) {
-            if (isNC) {
-                mensajeTexto = 'Te enviamos la nota de crédito emitida por Lamda. Saludos, muchas gracias.';
-            } else if (pto_vta === 90) {
-                mensajeTexto = 'Te enviamos el presupuesto aprobado interno.' + transferInfo;
-            } else {
-                mensajeTexto = 'Te enviamos la factura emitida por Lamda. Saludos, muchas gracias.' + transferInfo;
-            }
+            const tipoCompLabel = whatsappMensajesService.resolverTipoComprobanteLabel({ pto_vta, tipo_cbte });
+            mensajeTexto = whatsappMensajesService.construirMensajeFactura({
+                tipoComp: tipoCompLabel,
+                nroComprobante: nroComprobante || String(facturaId)
+            });
         }
 
         const redirFactura = aplicarRedireccionSeguraWhatsApp(listaNumeros, mensajeTexto, `FACTURA PDF (${filename})`);

@@ -7,6 +7,8 @@ const whatsappService = require('../services/whatsappService');
 const { generarPDF: generarPDFServicio } = require('../pdf/generador');
 const facturaService = require('../services/facturaService');
 const trazabilidadFinanciacionPdfService = require('../services/trazabilidadFinanciacionPdfService');
+const { unirPdfsBuffers, contarPaginasPdf } = require('../../shared/pdfMergeUtil');
+const whatsappMensajesService = require('../../shared/whatsappMensajesService');
 
 /**
  * Devuelve un JSON limpio ante fallo de envío evitando códigos 502/503/504
@@ -203,34 +205,53 @@ const enviarFactura = async (req, res) => {
         );
 
         const adjuntarTrazabilidad = Boolean(req.body && req.body.adjuntarTrazabilidadFinanciacion);
-        const adjuntosExtra = [];
+        let pdfFinalBuffer = pdfBuffer;
+        let trazabilidadConsolidada = false;
+        let paginasTotal = 1;
+        let filenameOverride = null;
         let datosTraz = null;
 
         if (adjuntarTrazabilidad && esServicioFinanciacion) {
             const trazPdf = await trazabilidadFinanciacionPdfService.generarTrazabilidadFinanciacionPdfBuffer(factura.id);
             datosTraz = trazPdf.datos;
-            adjuntosExtra.push({
-                buffer: trazPdf.buffer,
-                filename: trazPdf.filename,
-                caption: `📊 *Trazabilidad y Estado del Servicio de Financiación — Comprobante ${nroComp}*`
-            });
+            const mergeRes = await unirPdfsBuffers([pdfBuffer, trazPdf.buffer]);
+            pdfFinalBuffer = mergeRes.buffer;
+            paginasTotal = mergeRes.totalPages;
+            trazabilidadConsolidada = true;
+            const tipoCompSafe = whatsappMensajesService.resolverTipoComprobanteLabel(factura).replace(/\s+/g, '_');
+            filenameOverride = `${tipoCompSafe}_${nroComp}_y_Trazabilidad.pdf`;
+        } else {
+            paginasTotal = await contarPaginasPdf(pdfBuffer).catch(() => 1);
         }
 
         let mensajeFinal = (req.body && typeof req.body.mensajeTexto === 'string' && req.body.mensajeTexto.trim())
             ? req.body.mensajeTexto.trim()
             : null;
-        if (!mensajeFinal && esServicioFinanciacion) {
-            mensajeFinal = trazabilidadFinanciacionPdfService.construirMensajeDefaultServicioFinanciacion(factura, datosTraz);
+        if (!mensajeFinal) {
+            if (esServicioFinanciacion) {
+                mensajeFinal = trazabilidadFinanciacionPdfService.construirMensajeDefaultServicioFinanciacion(
+                    factura,
+                    datosTraz,
+                    { incluyeTrazabilidad: trazabilidadConsolidada }
+                );
+            } else {
+                const tipoComp = whatsappMensajesService.resolverTipoComprobanteLabel(factura);
+                mensajeFinal = whatsappMensajesService.construirMensajeFactura({
+                    tipoComp,
+                    nroComprobante: nroComp
+                });
+            }
         }
 
-        // 5. Enviar por WhatsApp usando el servicio
+        // 5. Enviar por WhatsApp usando el servicio (1 único globo / 1 PDF multipágina cuando hay trazabilidad)
         const envios = await whatsappService.enviarFacturaPdf(
             factura.id,
-            pdfBuffer,
+            pdfFinalBuffer,
             whatsappDestinos,
             nroComp,
             mensajeFinal,
-            adjuntosExtra
+            [],
+            { filenameOverride }
         );
 
         const fallidos = envios.filter(e => !e.success);
@@ -261,7 +282,10 @@ const enviarFactura = async (req, res) => {
                 destinatarios: whatsappDestinos,
                 origen: origenContacto,
                 es_servicio_financiacion: esServicioFinanciacion,
-                adjuntos_extra: adjuntosExtra.map(a => a.filename),
+                trazabilidad_consolidada: trazabilidadConsolidada,
+                paginas_total: paginasTotal,
+                documentos_consolidados: trazabilidadConsolidada ? ['factura', 'trazabilidad_financiacion'] : ['factura'],
+                adjuntos_extra: [],
                 resultados: envios
             }
         });

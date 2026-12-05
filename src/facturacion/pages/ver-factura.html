@@ -1609,18 +1609,18 @@
                 currentFactura.es_servicio_financiacion
                 || (Array.isArray(currentFactura.items) && currentFactura.items.some(it => String(it.articulo_id || '').trim().toUpperCase() === 'SERV-FIN-LAMDA'))
             );
-            const tipoCompNombre = parseInt(currentFactura.pto_vta || 0, 10) === 90
-                ? (esNC ? 'Nota de Crédito Interna' : 'Comprobante Interno')
-                : (esNC ? (tiposComprobanteNC[currentFactura.tipo_cbte] || 'Nota de Crédito') : 'Factura');
+            const tipoCompNombre = parseInt(currentFactura.pto_vta || 0, 10) === 90 ? (esNC ? 'Nota de Crédito Interna' : 'Comprobante Interno') : (esNC ? (tiposComprobanteNC[currentFactura.tipo_cbte] || 'Nota de Crédito') : ({ 1: 'Factura A', 6: 'Factura B', 11: 'Factura C' }[parseInt(currentFactura.tipo_cbte || 0, 10)] || 'Factura')); const construirMensajeDefaultVerFactura = (incTraz = true) => esServicioFin ? (incTraz ? `Adjuntamos ${tipoCompNombre} Nº ${nroComp} (Servicio de Financiación y Trazabilidad).\nMuchas gracias.` : `Adjuntamos ${tipoCompNombre} Nº ${nroComp} (Servicio de Financiación).\nMuchas gracias.`) : `Adjuntamos ${tipoCompNombre} Nº ${nroComp}.\nMuchas gracias.`;
+            // Mensaje default sobrio calculado por construirMensajeDefaultVerFactura
+            let defaultMessage = construirMensajeDefaultVerFactura(esServicioFin);
 
             // Mensaje predeterminado según el tipo de comprobante
-            let defaultMessage = '';
+            // Sobrio y sin bloque bancario
             if (esServicioFin) {
-                defaultMessage = `Hola, te enviamos el comprobante ${tipoCompNombre} Nº ${nroComp} de Servicio de Financiación LAMDA, el cual ya quedó cubierto con tu pago acreditado.\nAdjuntamos también el detalle de Trazabilidad y Estado del Servicio de Financiación.\nAnte cualquier consulta quedamos a disposición. Saludos, LAMDA.`;
+                /* mensaje sobrio aplicado arriba */
             } else {
-                defaultMessage = `Hola, te adjuntamos la ${tipoCompNombre} Nro ${nroComp} de tu cuenta corriente. Saludos, muchas gracias.`;
+                defaultMessage = construirMensajeDefaultVerFactura(esServicioFin);
                 if (!esNC) {
-                    defaultMessage += '\n\n*Datos para transferencia:*\n*Banco:* Galicia\n*DU:* 24892174\n*Cuenta (CTA):* 4007844-1 373-4\n*CBU:* 0070373230004007844141\n*CUIL:* 23248921749\n*ALIAS:* LAMDA.SER.MARTIN';
+                    /* transfer block eliminado — va en el PDF */
                 }
             }
 
@@ -1786,7 +1786,7 @@
                 denyButtonColor: '#3b82f6',
                 cancelButtonColor: '#6b7280',
                 didOpen: () => {
-                    document.getElementById('swal-message-text').value = defaultMessage;
+                    const txtVerEl = document.getElementById('swal-message-text'); if (txtVerEl) txtVerEl.value = defaultMessage; const chkVerTrazEl = document.getElementById('swal-adjuntar-trazabilidad-fin'); if (chkVerTrazEl && txtVerEl) chkVerTrazEl.addEventListener('change', () => { txtVerEl.value = construirMensajeDefaultVerFactura(Boolean(chkVerTrazEl.checked)); });
                 },
                 preConfirm: () => {
                     const selectedWps = Array.from(document.querySelectorAll('.swal-contact-chk:checked')).map(el => el.value);

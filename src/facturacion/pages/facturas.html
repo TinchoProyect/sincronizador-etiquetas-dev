@@ -2287,7 +2287,7 @@
             return { wpContacts, emailContacts };
         }
 
-        function construirMensajeDefaultDespacho(factura) {
+        function construirMensajeDefaultDespacho(factura, incluirTrazabilidad = true) {
             const ptoVtaPad = String(factura.pto_vta || '0').padStart(4, '0');
             const cbtePad = String(factura.cbte_nro || factura.nro_interno || factura.id).padStart(8, '0');
             const nroComp = `${ptoVtaPad}-${cbtePad}`;
@@ -2295,12 +2295,12 @@
             const tipoComp = obtenerTipoComprobante(factura.tipo_cbte, factura.pto_vta);
 
             if (factura.es_servicio_financiacion) {
-                return `Hola, te enviamos el comprobante ${tipoComp} Nº ${nroComp} (${formatMoney(factura.imp_total)}) correspondiente al Servicio de Financiación LAMDA, el cual ya quedó cubierto con tu pago acreditado.\nAdjuntamos también el detalle de Trazabilidad y Estado del Servicio de Financiación.\nAnte cualquier consulta quedamos a disposición. Saludos, LAMDA.`;
+                return incluirTrazabilidad ? `Adjuntamos ${tipoComp} Nº ${nroComp} (Servicio de Financiación y Trazabilidad).\nMuchas gracias.` : `Adjuntamos ${tipoComp} Nº ${nroComp} (Servicio de Financiación).\nMuchas gracias.`;
             }
             if (esNC) {
-                return `Hola, te adjuntamos la ${tipoComp} Nº ${nroComp} de tu cuenta corriente. Saludos, muchas gracias.`;
+                return `Adjuntamos ${tipoComp} Nº ${nroComp}.\nMuchas gracias.`;
             }
-            return `Hola, te adjuntamos la ${tipoComp} Nº ${nroComp} de tu cuenta corriente. Saludos, muchas gracias.\n\n*Datos para transferencia:*\n*Banco:* Galicia\n*DU:* 24892174\n*Cuenta (CTA):* 4007844-1 373-4\n*CBU:* 0070373230004007844141\n*CUIL:* 23248921749\n*ALIAS:* LAMDA.SER.MARTIN`;
+            return `Adjuntamos ${tipoComp} Nº ${nroComp}.\nMuchas gracias.`;
         }
 
         async function abrirModalDespachoFactura(id) {
@@ -2317,7 +2317,7 @@
             const cbtePad = String(factura.cbte_nro || factura.nro_interno || factura.id).padStart(8, '0');
             const nroComp = `${ptoVtaPad}-${cbtePad}`;
             const tipoComp = obtenerTipoComprobante(factura.tipo_cbte, factura.pto_vta);
-            const defaultMessage = construirMensajeDefaultDespacho(factura);
+            const defaultMessage = construirMensajeDefaultDespacho(factura, esServicioFin);
             const trazUrl = `${API_URL}/facturas/${factura.id}/trazabilidad-financiacion-pdf?inline=1`;
 
             let htmlContent = `
@@ -2466,7 +2466,7 @@
                 cancelButtonColor: '#6b7280',
                 didOpen: () => {
                     const txtEl = document.getElementById('swal-message-text');
-                    if (txtEl) txtEl.value = defaultMessage;
+                    if (txtEl) txtEl.value = defaultMessage; const chkTrazEl = document.getElementById('swal-adjuntar-trazabilidad-fin'); if (chkTrazEl && txtEl) chkTrazEl.addEventListener('change', () => { txtEl.value = construirMensajeDefaultDespacho(factura, Boolean(chkTrazEl.checked)); });
                 },
                 preConfirm: () => {
                     const selectedWps = Array.from(document.querySelectorAll('.swal-contact-chk:checked')).map(el => el.value);
