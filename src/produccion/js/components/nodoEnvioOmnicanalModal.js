@@ -891,7 +891,7 @@
         const pid = Number(pedidoId || 0);
         if (!pid) return;
 
-        asegurarEstilos();
+        inyectarEstilosModal();
         const overlay = asegurarContenedorDom();
         overlay.classList.add('open');
         overlay.innerHTML = `

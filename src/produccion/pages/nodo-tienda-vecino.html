@@ -7736,7 +7736,7 @@
       const prev = document.getElementById('modal-consultar-stock-vecino');
       if (prev) prev.remove();
 
-      const idLoc = typeof leerIdentidadVecinoLocal === 'function' ? leerIdentidadVecinoLocal() : {};
+      const idLoc = typeof obtenerIdentidadVecinoLocal === 'function' ? obtenerIdentidadVecinoLocal(STATE.slug) : {};
       const nombreDef = String(idLoc.nombre_completo || '').trim();
       const telDef = String(idLoc.telefono_display || idLoc.telefono_normalizado || '').trim();
       const presLbl = typeof obtenerPresentacionItem === 'function' ? (obtenerPresentacionItem(prod) || prod.presentacion_etiqueta || '') : '';

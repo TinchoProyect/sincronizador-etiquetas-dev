@@ -1742,8 +1742,8 @@ async function enviarPresupuestoOmnicanal() {
     const isIntereses = document.getElementById('chk-intereses')?.checked || false;
 
     const esPedidoPresu = String(presupuesto.estado || '').trim().toLowerCase() === 'pedido';
-    const esOrdenRetiro = presupuesto.estado === 'Orden de Retiro';
-    const defaultMensaje = isOrdenRetiro
+    const esOrdenRetiro = presupuesto.estado === 'Orden de Retiro' || presupuesto.tipo_comprobante === 'Orden de Retiro';
+    const defaultMensaje = esOrdenRetiro
         ? `Adjuntamos Orden de Retiro Nº ${presupuestoId}.\nMuchas gracias.`
         : `Adjuntamos ${esPedidoPresu ? 'Pedido' : 'Presupuesto'} Nº ${presupuestoId}.\nMuchas gracias.`;
 

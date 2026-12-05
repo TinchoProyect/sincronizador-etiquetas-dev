@@ -780,7 +780,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     window.cambiarModoSalvavidasDesdeCC = async function(nuevoModo) {
-        const codigo = (clienteActual && clienteActual.codigo_bunker_cliente) || codigoCliente;
+        const codigo = (cliente && cliente.codigo_bunker_cliente) || codigoBunkerCliente;
         if (!codigo || !nuevoModo) return;
         try {
             const res = await fetch(`/api/logistica/bunker/cuentas-corrientes/salvavidas/configuracion-cliente/${encodeURIComponent(codigo)}`, {
@@ -792,10 +792,10 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!res.ok || !json.success) {
                 throw new Error(json.error || 'No se pudo actualizar el modo de financiación.');
             }
-            if (clienteActual) {
-                clienteActual.salvavidas_modo = nuevoModo;
+            if (cliente) {
+                cliente.salvavidas_modo = nuevoModo;
                 if (json.data && json.data.salvavidas_config) {
-                    clienteActual.salvavidas_config = json.data.salvavidas_config;
+                    cliente.salvavidas_config = json.data.salvavidas_config;
                 }
             }
             if (cuentaSeleccionada && cuentaSeleccionada.id) {
@@ -857,7 +857,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 showConfirmButton: false
             });
 
-            await cargarMovimientos(cuentaSeleccionada.id);
+            await cargarDetalleCuenta(cuentaSeleccionada.id);
             await cargarComposicionSaldo(cuentaSeleccionada.id);
             await cargarSimulacionSalvavidas(cuentaSeleccionada.id);
         } catch (err) {
@@ -2477,7 +2477,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 text: 'El cliente no tiene números de WhatsApp ni direcciones de correo configuradas en su ficha.',
                 confirmButtonColor: '#6b21a8'
             }).then(() => {
-                abrirPrevisualizador(detallado, desdeCero, detallarBalance);
+                abrirPrevisualizador(detallado, modoCorte, detallarBalance, desdeMovId);
             });
             return;
         }

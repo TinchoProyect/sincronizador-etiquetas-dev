@@ -2555,7 +2555,7 @@
       if (typeof window.abrirModalEnvioOmnicanalNodo === 'function') return;
       await new Promise((resolve, reject) => {
         const sc = document.createElement('script');
-        sc.src = '/api/produccion/nodos/comunicaciones-modal.js?v=1.0.0';
+        sc.src = '/api/produccion/nodos/comunicaciones-modal.js?v=1.2.1';
         sc.onload = resolve;
         sc.onerror = () => reject(new Error('No se pudo cargar el modal interno de envío omnicanal.'));
         document.head.appendChild(sc);
@@ -4592,6 +4592,6 @@
       }
     });
   </script>
-  <script src="/api/produccion/nodos/comunicaciones-modal.js?v=1.2.0_etapa4"></script>
+  <script src="/api/produccion/nodos/comunicaciones-modal.js?v=1.2.1"></script>
 </body>
 </html>

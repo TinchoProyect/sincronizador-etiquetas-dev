@@ -396,6 +396,13 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
     // 🧹 Matar instancias huérfanas de Chrome para evitar bloqueos en el sistema de archivos
     await killZombieChrome();
 
+    const clearInitTimeout = () => {
+        if (initializeTimeout) {
+            clearTimeout(initializeTimeout);
+            initializeTimeout = null;
+        }
+    };
+
     try {
         // Asegurar que exista la carpeta de auth
         const authPath = path.join(__dirname, '../.wwebjs_auth');
@@ -475,13 +482,6 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
                 ]
             }
         });
-
-        const clearInitTimeout = () => {
-            if (initializeTimeout) {
-                clearTimeout(initializeTimeout);
-                initializeTimeout = null;
-            }
-        };
 
         // Configurar Event Listeners
         client.on('qr', async (qr) => {
