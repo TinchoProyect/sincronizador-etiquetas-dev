@@ -1316,7 +1316,7 @@
                   ${normalizarPerfilCentro(n.perfil_operativo) === 'REDES'
                     ? esc(n.config_paqueteria?.sla_despacho_label || 'Envíos a todo el país · 24/48 hs')
                     : (normalizarPerfilCentro(n.perfil_operativo) === 'LOCALES'
-                        ? esc([n.config_retiro_local?.dias_atencion || 'Lunes a Viernes', n.config_retiro_local?.horario_atencion || ''].filter(Boolean).join(' · ') || 'Retiro en mostrador')
+                        ? esc(n.config_retiro_local?.horario_resumen || [n.config_retiro_local?.dias_atencion || 'Lunes a Viernes', n.config_retiro_local?.horario_atencion || ''].filter(Boolean).join(' · ') || 'Retiro en mostrador')
                         : esc(com.proxima_entrega?.label_completo || 'Sin ventana activa'))}
                 </div>
                 <div class="kpi-sub">${normalizarPerfilCentro(n.perfil_operativo) === 'LOCALES'
@@ -3422,6 +3422,19 @@
               <input type="text" id="abm-local-horario" value="${esc(cfgLocalRef.horario_atencion || '')}" placeholder="Horario comercial" style="padding:7px 9px; border-radius:7px; border:1px solid var(--border-strong); font-size:0.81rem;" />
               <input type="text" id="abm-local-abast-dias" value="${esc(cfgLocalRef.abastecimiento_dias_label || '')}" placeholder="Días bajada LAMDA" style="padding:7px 9px; border-radius:7px; border:1px solid var(--border-strong); font-size:0.81rem;" />
             </div>
+            ${(() => {
+              const fr = Array.isArray(cfgLocalRef.horarios_franjas) ? cfgLocalRef.horarios_franjas : [];
+              const hLv = fr.find(f => /lunes\s+a\s+viernes/i.test(String(f?.dias || '')))?.horario || '';
+              const hSab = fr.find(f => /s[aá]bad/i.test(String(f?.dias || '')))?.horario || '';
+              const hDom = fr.find(f => /doming/i.test(String(f?.dias || '')))?.horario || '';
+              return `
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); gap:8px; margin-top:8px;">
+                  <input type="text" id="abm-local-franja-lv" value="${esc(hLv)}" placeholder="Lunes a Viernes (ej: 09:00 a 21:00 hs)" style="padding:7px 9px; border-radius:7px; border:1px solid var(--border-strong); font-size:0.81rem;" />
+                  <input type="text" id="abm-local-franja-sab" value="${esc(hSab)}" placeholder="Sábados (ej: 09:00 a 21:00 hs)" style="padding:7px 9px; border-radius:7px; border:1px solid var(--border-strong); font-size:0.81rem;" />
+                  <input type="text" id="abm-local-franja-dom" value="${esc(hDom)}" placeholder="Domingos (ej: 09:00 a 21:00 hs)" style="padding:7px 9px; border-radius:7px; border:1px solid var(--border-strong); font-size:0.81rem;" />
+                </div>
+              `;
+            })()}
             <input type="text" id="abm-local-referencias" value="${esc(cfgLocalRef.referencias_mostrador || '')}" placeholder="Indicaciones en mostrador para el cliente" style="width:100%; margin-top:8px; padding:7px 9px; border-radius:7px; border:1px solid var(--border-strong); font-size:0.81rem;" />
           </div>
 
@@ -4482,16 +4495,27 @@
         permitir_reparto_propio: Boolean(modulos.reparto_zonal),
         permitir_envio_barrial: Boolean(modulos.reparto_zonal),
         permitir_encomienda: Boolean(modulos.envio_paqueteria),
-        config_retiro_local: {
-          nombre_punto: document.getElementById('abm-local-nombre-punto')?.value?.trim() || nombreMarca,
-          direccion_corta: document.getElementById('abm-local-dir-corta')?.value?.trim() || document.getElementById('abm-centro-direccion')?.value?.trim() || '',
-          direccion_completa: document.getElementById('abm-local-dir-completa')?.value?.trim() || document.getElementById('abm-centro-direccion')?.value?.trim() || '',
-          dias_atencion: document.getElementById('abm-local-dias')?.value?.trim() || '',
-          horario_atencion: document.getElementById('abm-local-horario')?.value?.trim() || '',
-          referencias_mostrador: document.getElementById('abm-local-referencias')?.value?.trim() || '',
-          abastecimiento_dias_label: document.getElementById('abm-local-abast-dias')?.value?.trim() || '',
-          mostrar_mapa_link: true
-        },
+        config_retiro_local: (() => {
+          const frLv = document.getElementById('abm-local-franja-lv')?.value?.trim() || '';
+          const frSab = document.getElementById('abm-local-franja-sab')?.value?.trim() || '';
+          const frDom = document.getElementById('abm-local-franja-dom')?.value?.trim() || '';
+          const franjasArm = [
+            frLv ? { dias: 'Lunes a Viernes', horario: frLv } : null,
+            frSab ? { dias: 'Sábados', horario: frSab } : null,
+            frDom ? { dias: 'Domingos', horario: frDom } : null
+          ].filter(Boolean);
+          return {
+            nombre_punto: document.getElementById('abm-local-nombre-punto')?.value?.trim() || nombreMarca,
+            direccion_corta: document.getElementById('abm-local-dir-corta')?.value?.trim() || document.getElementById('abm-centro-direccion')?.value?.trim() || '',
+            direccion_completa: document.getElementById('abm-local-dir-completa')?.value?.trim() || document.getElementById('abm-centro-direccion')?.value?.trim() || '',
+            dias_atencion: document.getElementById('abm-local-dias')?.value?.trim() || '',
+            horario_atencion: frLv || document.getElementById('abm-local-horario')?.value?.trim() || '',
+            horarios_franjas: franjasArm,
+            referencias_mostrador: document.getElementById('abm-local-referencias')?.value?.trim() || '',
+            abastecimiento_dias_label: document.getElementById('abm-local-abast-dias')?.value?.trim() || '',
+            mostrar_mapa_link: true
+          };
+        })(),
         clonar_ofertas_margenes: Boolean(document.getElementById('abm-centro-clonar-ofertas')?.checked ?? true),
         config_paqueteria: {
           operadores_habilitados: operadores,

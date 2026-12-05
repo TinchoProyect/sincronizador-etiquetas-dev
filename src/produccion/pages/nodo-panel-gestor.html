@@ -69,6 +69,7 @@
   <!-- Leaflet 1.9.4 + OSM (Hoja de Ruta y Pin de Casa del Vecino) -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script src="/vendor/jsQR.js" defer></script>
   <style>
     :root {
       --brand: #a2553b;
@@ -2601,6 +2602,13 @@
   <div id="modal-agregar-reparto-gestor" onclick="if(event.target===this) cerrarModalAgregarRepartoGestor()" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.62); z-index:4100; align-items:center; justify-content:center; padding:10px;">
     <div style="background:#ffffff; border-radius:16px; max-width:520px; width:100%; max-height:90vh; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 22px 44px rgba(15,23,42,0.34); border:1px solid var(--border);">
       <div id="modal-agregar-reparto-gestor-body" style="display:flex; flex-direction:column; max-height:90vh;"></div>
+    </div>
+  </div>
+
+  <!-- MODAL ESCÁNER QR DE ENTREGA EN MOSTRADOR -->
+  <div id="modal-escaner-qr-mostrador" data-testid="modal-escaner-qr-mostrador" onclick="if(event.target===this) cerrarModalEscanerQrMostrador()" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.72); z-index:4300; align-items:center; justify-content:center; padding:14px;">
+    <div style="background:#ffffff; border-radius:18px; max-width:500px; width:100%; max-height:92vh; overflow-y:auto; box-shadow:0 24px 52px rgba(15,23,42,0.36); border:1px solid var(--border);">
+      <div id="modal-escaner-qr-mostrador-body"></div>
     </div>
   </div>
 
@@ -8421,6 +8429,10 @@
 
       const mod = obtenerModulosActivosGestor();
       const cfgLocal = (GSTATE.nodo.config_retiro_local && typeof GSTATE.nodo.config_retiro_local === 'object') ? GSTATE.nodo.config_retiro_local : {};
+      const franjasCfg = Array.isArray(cfgLocal.horarios_franjas) ? cfgLocal.horarios_franjas : [];
+      const franjaLv = franjasCfg.find(f => /lunes\s+a\s+viernes/i.test(String(f?.dias || '')))?.horario || cfgLocal.horario_atencion || '';
+      const franjaSab = franjasCfg.find(f => /s[aá]bad/i.test(String(f?.dias || '')))?.horario || '';
+      const franjaDom = franjasCfg.find(f => /doming/i.test(String(f?.dias || '')))?.horario || '';
       const mostrarRepartoControles = Boolean(mod.reparto_zonal || mod.hoja_de_ruta || GSTATE.nodo.permitir_reparto_propio || GSTATE.nodo.permitir_envio_barrial);
       const ventanas = Array.isArray(GSTATE.nodo.config_ventanas_corte) && GSTATE.nodo.config_ventanas_corte.length > 0
         ? GSTATE.nodo.config_ventanas_corte
@@ -8447,8 +8459,22 @@
                 <input type="text" id="cfg-local-dias" class="input-sm" style="width:100%;" placeholder="Ej: Lunes a Viernes" value="${esc(cfgLocal.dias_atencion || 'Lunes a Viernes')}" />
               </div>
               <div>
-                <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Ventana horaria de retiro</label>
-                <input type="text" id="cfg-local-horario" class="input-sm" style="width:100%;" placeholder="Ej: 20:00 a 22:00 hs" value="${esc(cfgLocal.horario_atencion || '17:00 a 20:00 hs')}" />
+                <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Ventana horaria general</label>
+                <input type="text" id="cfg-local-horario" class="input-sm" style="width:100%;" placeholder="Ej: 09:00 a 21:00 hs" value="${esc(cfgLocal.horario_atencion || '17:00 a 20:00 hs')}" />
+              </div>
+            </div>
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); gap:10px; margin-top:10px;">
+              <div>
+                <label style="display:block; font-size:0.76rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Horario Lunes a Viernes</label>
+                <input type="text" id="cfg-local-franja-lv" class="input-sm" style="width:100%;" placeholder="Ej: 09:00 a 21:00 hs" value="${esc(franjaLv)}" />
+              </div>
+              <div>
+                <label style="display:block; font-size:0.76rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Horario Sábados</label>
+                <input type="text" id="cfg-local-franja-sab" class="input-sm" style="width:100%;" placeholder="Ej: 09:00 a 21:00 hs (opcional)" value="${esc(franjaSab)}" />
+              </div>
+              <div>
+                <label style="display:block; font-size:0.76rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Horario Domingos</label>
+                <input type="text" id="cfg-local-franja-dom" class="input-sm" style="width:100%;" placeholder="Ej: 09:00 a 21:00 hs (opcional)" value="${esc(franjaDom)}" />
               </div>
             </div>
             <div style="margin-top:8px;">
@@ -8710,16 +8736,27 @@
         permitir_transferencia: permitirTransferencia,
         mostrar_ingredientes_tienda: Boolean(document.getElementById('cfg-mostrar-ingredientes')?.checked ?? true),
         ...videoPrefPayload,
-        ...(document.getElementById('cfg-local-dias') ? {
-          config_retiro_local: {
-            ...cfgLocalPrev,
-            nombre_punto: document.getElementById('cfg-local-nombre')?.value?.trim() || cfgLocalPrev.nombre_punto || GSTATE.nodo.nombre_marca,
-            direccion_corta: document.getElementById('cfg-local-dir-corta')?.value?.trim() || cfgLocalPrev.direccion_corta || '',
-            dias_atencion: document.getElementById('cfg-local-dias')?.value?.trim() || '',
-            horario_atencion: document.getElementById('cfg-local-horario')?.value?.trim() || '',
-            referencias_mostrador: document.getElementById('cfg-local-ref')?.value?.trim() || ''
-          }
-        } : {})
+        ...(document.getElementById('cfg-local-dias') ? (() => {
+          const frLv = document.getElementById('cfg-local-franja-lv')?.value?.trim() || '';
+          const frSab = document.getElementById('cfg-local-franja-sab')?.value?.trim() || '';
+          const frDom = document.getElementById('cfg-local-franja-dom')?.value?.trim() || '';
+          const franjasArmadas = [
+            frLv ? { dias: 'Lunes a Viernes', horario: frLv } : null,
+            frSab ? { dias: 'Sábados', horario: frSab } : null,
+            frDom ? { dias: 'Domingos', horario: frDom } : null
+          ].filter(Boolean);
+          return {
+            config_retiro_local: {
+              ...cfgLocalPrev,
+              nombre_punto: document.getElementById('cfg-local-nombre')?.value?.trim() || cfgLocalPrev.nombre_punto || GSTATE.nodo.nombre_marca,
+              direccion_corta: document.getElementById('cfg-local-dir-corta')?.value?.trim() || cfgLocalPrev.direccion_corta || '',
+              dias_atencion: document.getElementById('cfg-local-dias')?.value?.trim() || '',
+              horario_atencion: frLv || document.getElementById('cfg-local-horario')?.value?.trim() || '',
+              horarios_franjas: franjasArmadas,
+              referencias_mostrador: document.getElementById('cfg-local-ref')?.value?.trim() || ''
+            }
+          };
+        })() : {})
       };
 
       try {
@@ -9758,14 +9795,21 @@
         ${bannersPrepHtml}
 
         <div class="card">
-          ${esMostrador ? `
-            <div style="margin-bottom:12px;">
-              <input type="search" id="input-busqueda-mostrador" data-testid="input-busqueda-mostrador"
-                class="input-sm"
-                style="width:100%; font-size:0.95rem; font-weight:700; padding:10px 14px; border:1.5px solid var(--brand-border); background:#ffffff;"
-                placeholder="🔎 Buscar cliente por apellido, nombre o #NB-..."
-                value="${esc(GSTATE.busquedaPedidosMostrador || '')}"
-                oninput="filtrarBusquedaMostradorGestor(this.value)" />
+          ${(esMostrador || (mod.retiro_punto && GSTATE.nodo?.permitir_retiro_nodo !== false)) ? `
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px;">
+              ${esMostrador ? `
+                <input type="search" id="input-busqueda-mostrador" data-testid="input-busqueda-mostrador"
+                  class="input-sm"
+                  style="flex:1; min-width:210px; font-size:0.95rem; font-weight:700; padding:10px 14px; border:1.5px solid var(--brand-border); background:#ffffff;"
+                  placeholder="🔎 Buscar cliente por apellido, nombre o #NB-..."
+                  value="${esc(GSTATE.busquedaPedidosMostrador || '')}"
+                  oninput="filtrarBusquedaMostradorGestor(this.value)" />
+              ` : ''}
+              <button type="button" data-testid="btn-abrir-escaner-qr-mostrador"
+                onclick="abrirModalEscanerQrMostrador()"
+                style="min-height:42px; padding:9px 15px; border-radius:11px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.9rem; cursor:pointer; display:inline-flex; align-items:center; gap:7px; white-space:nowrap;">
+                Escanear QR de retiro
+              </button>
             </div>
           ` : ''}
 
@@ -10215,7 +10259,7 @@
     }
 
     async function avanzarEstadoEntregaGestor(pedidoId, accion, registrarCobroEfectivo = false, opciones = {}) {
-      const p = (GSTATE.pedidos || []).find(x => Number(x.id) === Number(pedidoId));
+      const p = (GSTATE.pedidos || []).find(x => Number(x.id) === Number(pedidoId)) || opciones.pedidoFallback || null;
       if (!p || !GSTATE.nodo?.id) return false;
 
       try {
@@ -10226,6 +10270,7 @@
             accion,
             registrar_cobro_efectivo: Boolean(registrarCobroEfectivo),
             omitir_whatsapp_automatico: Boolean(opciones.omitirWhatsappAutomatico),
+            origen_entrega: opciones.origenEntrega || '',
             motivo: opciones.motivo || '',
             salir_a_reparto: Boolean(opciones.salirAReparto),
             actor: GSTATE.nodo.gestor_nombre || 'Referente comercial'
@@ -15039,6 +15084,277 @@
         await cargarPanelGestor();
       } catch (_) {
         mostrarAvisoPantallaGestor('Error al cancelar el pedido.', 'error');
+      }
+    }
+
+    // =========================================================================
+    // ESCÁNER QR DE RETIRO EN MOSTRADOR (CÁMARA + INGRESO MANUAL / ZPL)
+    // =========================================================================
+    let _qrMostradorStream = null;
+    let _qrMostradorScanTimer = null;
+    let _qrMostradorValidando = false;
+    let _ultimoPedidoQrMostrador = null;
+
+    function detenerCamaraEscanerQrMostrador() {
+      if (_qrMostradorScanTimer) {
+        clearTimeout(_qrMostradorScanTimer);
+        _qrMostradorScanTimer = null;
+      }
+      if (_qrMostradorStream) {
+        try {
+          _qrMostradorStream.getTracks().forEach(t => { try { t.stop(); } catch (_) {} });
+        } catch (_) {}
+        _qrMostradorStream = null;
+      }
+      const video = document.getElementById('qr-mostrador-video');
+      if (video) {
+        try { video.srcObject = null; } catch (_) {}
+      }
+    }
+
+    function cerrarModalEscanerQrMostrador() {
+      detenerCamaraEscanerQrMostrador();
+      const modal = document.getElementById('modal-escaner-qr-mostrador');
+      if (modal) modal.style.display = 'none';
+    }
+
+    function abrirModalEscanerQrMostrador() {
+      const modal = document.getElementById('modal-escaner-qr-mostrador');
+      const body = document.getElementById('modal-escaner-qr-mostrador-body');
+      if (!modal || !body || !GSTATE.nodo) return;
+      detenerCamaraEscanerQrMostrador();
+
+      body.innerHTML = `
+        <div style="background:var(--brand); color:#ffffff; padding:15px 18px; display:flex; justify-content:space-between; align-items:center;">
+          <div>
+            <div style="font-size:0.72rem; text-transform:uppercase; font-weight:800; opacity:0.9;">Entrega en Mostrador · ${esc(GSTATE.nodo.nombre_marca || '')}</div>
+            <div style="font-size:1.08rem; font-weight:900; margin-top:2px;">Validar código QR de retiro</div>
+          </div>
+          <button type="button" onclick="cerrarModalEscanerQrMostrador()" style="background:rgba(0,0,0,0.22); border:none; color:#fff; width:32px; height:32px; border-radius:999px; font-weight:900; cursor:pointer;">✕</button>
+        </div>
+        <div style="padding:16px 18px; color:var(--text);">
+          <div id="qr-mostrador-cam-box" style="background:#0f172a; border-radius:14px; overflow:hidden; margin-bottom:12px; position:relative;">
+            <video id="qr-mostrador-video" playsinline muted autoplay style="width:100%; max-height:240px; object-fit:cover; display:none;"></video>
+            <canvas id="qr-mostrador-canvas" style="display:none;"></canvas>
+            <div id="qr-mostrador-cam-placeholder" style="padding:18px 14px; text-align:center; color:#e2e8f0;">
+              <div style="font-size:0.86rem; font-weight:700; margin-bottom:10px;">Escaneá el QR desde la pantalla del comprador o la etiqueta de la bolsa</div>
+              <button type="button" id="btn-activar-camara-qr" onclick="iniciarCamaraEscanerQrMostrador()"
+                style="padding:10px 16px; border-radius:10px; border:none; background:#ffffff; color:#0f172a; font-family:inherit; font-weight:900; font-size:0.88rem; cursor:pointer;">
+                📷 Activar cámara para escanear
+              </button>
+            </div>
+            <div id="qr-mostrador-cam-status" style="display:none; padding:6px 10px; font-size:0.78rem; font-weight:800; color:#e2e8f0; text-align:center; background:rgba(15,23,42,0.82);">
+              Apuntá la cámara al código QR...
+            </div>
+          </div>
+
+          <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:12px; padding:12px; margin-bottom:12px;">
+            <label for="input-qr-mostrador-manual" style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:5px;">
+              O ingresá el código del pedido manualmente (ej: NB-1024 o etiqueta ZPL)
+            </label>
+            <div style="display:flex; gap:8px;">
+              <input type="text" id="input-qr-mostrador-manual" data-testid="input-qr-mostrador-manual" class="input-sm"
+                placeholder="NB-1024 / LAMDA-RETIRO|..." style="flex:1; background:#ffffff;"
+                onkeydown="if(event.key==='Enter'){ event.preventDefault(); validarCodigoQrMostradorManual(); }" />
+              <button type="button" id="btn-validar-qr-mostrador-manual" data-testid="btn-validar-qr-mostrador-manual"
+                onclick="validarCodigoQrMostradorManual()"
+                style="padding:9px 14px; border-radius:10px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.86rem; cursor:pointer; white-space:nowrap;">
+                Validar
+              </button>
+            </div>
+          </div>
+
+          <div id="resultado-escaner-qr-mostrador" data-testid="resultado-escaner-qr-mostrador"></div>
+        </div>
+      `;
+      modal.style.display = 'flex';
+    }
+
+    async function iniciarCamaraEscanerQrMostrador() {
+      const video = document.getElementById('qr-mostrador-video');
+      const canvas = document.getElementById('qr-mostrador-canvas');
+      const placeholder = document.getElementById('qr-mostrador-cam-placeholder');
+      const statusEl = document.getElementById('qr-mostrador-cam-status');
+      if (!video || !canvas) return;
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        if (statusEl) {
+          statusEl.style.display = 'block';
+          statusEl.textContent = 'Cámara no disponible en este navegador. Usá el ingreso manual abajo.';
+        }
+        return;
+      }
+
+      try {
+        detenerCamaraEscanerQrMostrador();
+        _qrMostradorStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false
+        });
+        video.srcObject = _qrMostradorStream;
+        await video.play();
+        if (placeholder) placeholder.style.display = 'none';
+        video.style.display = 'block';
+        if (statusEl) {
+          statusEl.style.display = 'block';
+          statusEl.textContent = 'Apuntá la cámara al código QR...';
+        }
+
+        const detector = (typeof window.BarcodeDetector === 'function')
+          ? new window.BarcodeDetector({ formats: ['qr_code'] })
+          : null;
+
+        const loopScan = async () => {
+          if (!_qrMostradorStream) return;
+          try {
+            if (video.readyState >= 2 && video.videoWidth > 0 && !_qrMostradorValidando) {
+              let detectedVal = '';
+              if (detector) {
+                try {
+                  const codes = await detector.detect(video);
+                  if (codes && codes.length > 0 && codes[0].rawValue) {
+                    detectedVal = String(codes[0].rawValue).trim();
+                  }
+                } catch (_) {}
+              }
+              if (!detectedVal && typeof window.jsQR === 'function') {
+                canvas.width = video.videoWidth;
+                canvas.height = video.videoHeight;
+                const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                if (ctx) {
+                  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                  const qrRes = window.jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: 'dontInvert' });
+                  if (qrRes && qrRes.data) {
+                    detectedVal = String(qrRes.data).trim();
+                  }
+                }
+              }
+              if (detectedVal) {
+                detenerCamaraEscanerQrMostrador();
+                if (placeholder) placeholder.style.display = 'block';
+                video.style.display = 'none';
+                await validarCodigoQrMostrador(detectedVal);
+                return;
+              }
+            }
+          } catch (_) {}
+          _qrMostradorScanTimer = setTimeout(loopScan, 180);
+        };
+        _qrMostradorScanTimer = setTimeout(loopScan, 250);
+      } catch (err) {
+        detenerCamaraEscanerQrMostrador();
+        if (statusEl) {
+          statusEl.style.display = 'block';
+          statusEl.textContent = `No se pudo abrir la cámara (${err?.message || 'permiso denegado'}). Usá el ingreso manual abajo.`;
+        }
+      }
+    }
+
+    async function validarCodigoQrMostradorManual() {
+      const inp = document.getElementById('input-qr-mostrador-manual');
+      const val = String(inp?.value || '').trim();
+      if (!val) {
+        const resBox = document.getElementById('resultado-escaner-qr-mostrador');
+        if (resBox) {
+          resBox.innerHTML = '<div style="padding:11px 13px; border-radius:11px; background:#fef2f2; border:1px solid #fecaca; color:#991b1b; font-size:0.84rem; font-weight:800;">Ingresá un código de pedido o payload QR para validar.</div>';
+        }
+        return;
+      }
+      await validarCodigoQrMostrador(val);
+    }
+
+    async function validarCodigoQrMostrador(rawCode) {
+      const resBox = document.getElementById('resultado-escaner-qr-mostrador');
+      const btnManual = document.getElementById('btn-validar-qr-mostrador-manual');
+      if (!resBox || !GSTATE.nodo?.id) return;
+      _qrMostradorValidando = true;
+      if (btnManual) btnManual.disabled = true;
+      resBox.innerHTML = '<div style="padding:12px; border-radius:11px; background:#f8fafc; border:1px solid var(--border); font-size:0.86rem; font-weight:800; color:var(--muted);">Validando pedido y acreditación...</div>';
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/mostrador/validar-qr`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ codigo: rawCode })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          resBox.innerHTML = `<div data-testid="alerta-qr-mostrador-error" style="padding:12px 14px; border-radius:12px; background:#fef2f2; border:1.5px solid #fca5a5; color:#991b1b; font-size:0.86rem; font-weight:800;">${esc(data.error || `Error HTTP ${resp.status}`)}</div>`;
+          return;
+        }
+        const ped = data.pedido || {};
+        _ultimoPedidoQrMostrador = ped;
+        const itemsHtml = (ped.items || []).map(it =>
+          `<div style="display:flex; justify-content:space-between; gap:8px; padding:3px 0; font-size:0.82rem;">
+            <span><strong>${Number(it.cantidad || 1)}x</strong> ${esc(it.nombre_publico)}${it.presentacion_etiqueta ? ` (${esc(it.presentacion_etiqueta)})` : ''}</span>
+            <span style="font-weight:800;">${fmt(it.subtotal_vecino)}</span>
+          </div>`
+        ).join('');
+
+        if (!data.puede_entregar) {
+          resBox.innerHTML = `
+            <div data-testid="alerta-qr-mostrador-bloqueado" data-estado-validacion="${esc(data.estado_validacion || '')}"
+              style="padding:13px 14px; border-radius:12px; background:#fef2f2; border:1.5px solid #dc2626; color:#991b1b;">
+              <div style="font-size:0.74rem; font-weight:900; text-transform:uppercase;">Entrega bloqueada · #${esc(ped.codigo_pedido || '')}</div>
+              <div style="font-size:0.96rem; font-weight:900; margin-top:2px;">${esc(ped.vecino_nombre || '')} · ${fmt(ped.total_vecino || 0)}</div>
+              <div style="font-size:0.84rem; font-weight:800; margin-top:6px;">${esc(data.motivo_bloqueo || 'No habilitado para entregar.')}</div>
+              ${itemsHtml ? `<div style="margin-top:8px; padding-top:8px; border-top:1px dashed #fca5a5;">${itemsHtml}</div>` : ''}
+            </div>
+          `;
+          return;
+        }
+
+        resBox.innerHTML = `
+          <div data-testid="card-qr-mostrador-habilitado" data-estado-validacion="${esc(data.estado_validacion || '')}"
+            style="padding:14px; border-radius:13px; background:#f0fdf4; border:2px solid #16a34a; color:var(--text);">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+              <span style="font-size:0.74rem; font-weight:900; text-transform:uppercase; color:#15803d;">
+                ${data.requiere_cobro_efectivo ? '💵 Cobrar efectivo y entregar' : '✓ Pago acreditado · Listo en mostrador'}
+              </span>
+              <span style="font-weight:900; font-size:0.96rem;">${fmt(ped.total_vecino || 0)}</span>
+            </div>
+            <div style="font-size:1rem; font-weight:900; margin-bottom:6px;">#${esc(ped.codigo_pedido)} · ${esc(ped.vecino_nombre)}</div>
+            <div style="background:#ffffff; border:1px solid #bbf7d0; border-radius:10px; padding:9px 11px; margin-bottom:12px;">
+              ${itemsHtml || '<div style="font-size:0.82rem; color:var(--muted);">Sin detalle de ítems</div>'}
+            </div>
+            <button type="button" id="btn-confirmar-entrega-qr-mostrador" data-testid="btn-confirmar-entrega-qr-mostrador"
+              onclick="confirmarEntregaDesdeQrMostrador(${Number(ped.id)}, ${Boolean(data.requiere_cobro_efectivo)})"
+              style="width:100%; min-height:44px; padding:11px 14px; border-radius:11px; border:none; background:#16a34a; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.94rem; cursor:pointer;">
+              Confirmar entrega en mostrador
+            </button>
+          </div>
+        `;
+      } catch (_) {
+        resBox.innerHTML = '<div style="padding:12px 14px; border-radius:12px; background:#fef2f2; border:1px solid #fecaca; color:#991b1b; font-size:0.85rem; font-weight:800;">Error de comunicación al validar el código QR.</div>';
+      } finally {
+        _qrMostradorValidando = false;
+        if (btnManual) btnManual.disabled = false;
+      }
+    }
+
+    async function confirmarEntregaDesdeQrMostrador(pedidoId, requiereCobroEfectivo = false) {
+      const btn = document.getElementById('btn-confirmar-entrega-qr-mostrador');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Registrando entrega...';
+      }
+      try {
+        const ok = await avanzarEstadoEntregaGestor(pedidoId, 'ENTREGADO', Boolean(requiereCobroEfectivo), {
+          origenEntrega: 'QR_MOSTRADOR',
+          omitirRecibo: true,
+          pedidoFallback: _ultimoPedidoQrMostrador
+        });
+        if (ok) {
+          cerrarModalEscanerQrMostrador();
+        } else if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Confirmar entrega en mostrador';
+        }
+      } finally {
+        if (btn && document.body.contains(btn)) {
+          btn.disabled = false;
+          btn.textContent = 'Confirmar entrega en mostrador';
+        }
       }
     }
 

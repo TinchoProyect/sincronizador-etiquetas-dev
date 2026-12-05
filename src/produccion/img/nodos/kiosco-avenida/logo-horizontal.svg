@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200px" height="363px" viewBox="0 0 397 120" shape-rendering="geometricPrecision">
+  <g transform="translate(10, 10) scale(1)">
+    
+      <rect x="0" y="0" width="100" height="100" rx="22" fill="#1B4332"/>
+      <path fill="#E9B949" d="M16,26 C16,20.5 20.5,16 26,16 H38 V32 C38,36.5 33,39 27,39 C21,39 16,36.5 16,32 Z"/>
+      <path fill="#F9F6F0" d="M39,16 H61 V32 C61,36.5 56,39 50,39 C44,39 39,36.5 39,32 Z"/>
+      <path fill="#C87D28" d="M62,16 H74 C79.5,16 84,20.5 84,26 V32 C84,36.5 79,39 73,39 C67,39 62,36.5 62,32 Z"/>
+      <path fill="#F9F6F0" fill-rule="evenodd" d="M41,44 H59 L80,84 H62 L55,68 H45 L38,84 H20 Z M46.5,58 H53.5 L50,49 Z"/>
+      <rect x="33" y="75" width="34" height="9" rx="4.5" fill="#E9B949"/>
+    
+  </g>
+  <g transform="translate(132, 20) scale(0.25)">
+    <path fill="#C87D28" fill-rule="evenodd" d="M0,0 H19 V43 L49,0 H68 L36,46 L68,100 H48 L24,58 L19,65 V100 H0 Z" transform="translate(0, 0)"/><path fill="#C87D28" fill-rule="evenodd" d="M0,0 H20 V100 H0 Z" transform="translate(84, 0)"/><path fill="#C87D28" fill-rule="evenodd" d="M38,0 C60,0 76,16 76,38 V62 C76,84 60,100 38,100 C16,100 0,84 0,62 V38 C0,16 16,0 38,0 Z M38,18 C26,18 19,26 19,38 V62 C19,74 26,82 38,82 C50,82 57,74 57,62 V38 C57,26 50,18 38,18 Z" transform="translate(120, 0)"/><path fill="#C87D28" fill-rule="evenodd" d="M61,24 L44,29 C42,20 36,16 29,16 C22,16 18,20 18,26 C18,32 23,36 35,40 C54,46 65,54 65,71 C65,89 51,100 32,100 C14,100 2,90 0,74 L18,69 C20,79 25,84 33,84 C41,84 46,79 46,72 C46,65 41,61 28,57 C11,51 1,43 1,27 C1,10 13,0 31,0 C47,0 58,9 61,24 Z" transform="translate(212, 0)"/><path fill="#C87D28" fill-rule="evenodd" d="M67,29 L49,34 C46,23 41,18 33,18 C24,18 19,26 19,39 V61 C19,74 24,82 33,82 C42,82 47,76 50,65 L68,70 C64,89 51,100 33,100 C13,100 0,85 0,62 V38 C0,15 13,0 33,0 C51,0 63,11 67,29 Z" transform="translate(294, 0)"/><path fill="#C87D28" fill-rule="evenodd" d="M38,0 C60,0 76,16 76,38 V62 C76,84 60,100 38,100 C16,100 0,84 0,62 V38 C0,16 16,0 38,0 Z M38,18 C26,18 19,26 19,38 V62 C19,74 26,82 38,82 C50,82 57,74 57,62 V38 C57,26 50,18 38,18 Z" transform="translate(378, 0)"/>
+  </g>
+  <g transform="translate(130, 52) scale(0.48)">
+    <path fill="#1B4332" fill-rule="evenodd" d="M28,0 H48 L76,100 H56 L50,77 H26 L20,100 H0 Z M30,60 H46 L38,24 Z" transform="translate(0, 0)"/><path fill="#1B4332" fill-rule="evenodd" d="M0,0 H20 L37,71 L54,0 H74 L47,100 H27 Z" transform="translate(88, 0)"/><path fill="#1B4332" fill-rule="evenodd" d="M0,0 H58 V18 H19 V40 H52 V58 H19 V82 H60 V100 H0 Z" transform="translate(174, 0)"/><path fill="#1B4332" fill-rule="evenodd" d="M0,0 H19 L53,64 V0 H72 V100 H54 L19,35 V100 H0 Z" transform="translate(246, 0)"/><path fill="#1B4332" fill-rule="evenodd" d="M0,0 H20 V100 H0 Z" transform="translate(330, 0)"/><path fill="#1B4332" fill-rule="evenodd" d="M0,0 H34 C57,0 72,15 72,40 V60 C72,85 57,100 34,100 H0 Z M19,18 V82 H33 C45,82 53,74 53,59 V41 C53,26 45,18 33,18 Z" transform="translate(362, 0)"/><path fill="#1B4332" fill-rule="evenodd" d="M28,0 H48 L76,100 H56 L50,77 H26 L20,100 H0 Z M30,60 H46 L38,24 Z" transform="translate(446, 0)"/>
+  </g>
+  <rect x="132" y="106" width="96" height="4" rx="2" fill="#E9B949"/>
+</svg>

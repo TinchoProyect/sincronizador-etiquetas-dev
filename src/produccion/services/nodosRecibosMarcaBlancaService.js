@@ -254,7 +254,14 @@ async function obtenerDatosReciboMarcaBlanca(pedidoId, runner = null) {
     if (!esPostal && modEntUpper !== 'ENVIO_BARRIAL' && (modAct.mostrar_horarios_comerciales || cfgLoc.direccion_corta)) {
         const nomP = sanitizarTextoMarcaBlancaRecibo(cfgLoc.nombre_punto || nombreMarca);
         const dirC = sanitizarTextoMarcaBlancaRecibo(cfgLoc.direccion_corta || ped.direccion_retiro || '');
-        const hor = [cfgLoc.dias_atencion, cfgLoc.horario_atencion].filter(Boolean).join(' de ');
+        const franjasLoc = Array.isArray(cfgLoc.horarios_franjas)
+            ? cfgLoc.horarios_franjas
+                .map(f => [String(f?.dias || '').trim(), String(f?.horario || '').trim()].filter(Boolean).join(': '))
+                .filter(Boolean)
+            : [];
+        const hor = franjasLoc.length > 0
+            ? franjasLoc.join(' · ')
+            : [cfgLoc.dias_atencion, cfgLoc.horario_atencion].filter(Boolean).join(' · ');
         puntoRetiroLabel = `Retiro sin cargo: ${nomP}${dirC ? ` · ${dirC}` : ''}`;
         puntoRetiroHorarioLabel = hor ? `Horario de retiro: ${hor}` : '';
     }

@@ -11,6 +11,7 @@
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const fs = require('fs');
+const QRCode = require('qrcode');
 
 const JWT_GESTOR_SECRET = process.env.JWT_SECRET || 'LAMDA_super_secreta';
 const path = require('path');
@@ -217,19 +218,73 @@ function obtenerPresetDiccionarioTextosNodo(perfilRaw = 'VECINOS') {
     };
 }
 
+function normalizarHorariosFranjasLocal(rawFranjas = []) {
+    if (!Array.isArray(rawFranjas)) return [];
+    const out = [];
+    for (let i = 0; i < rawFranjas.length && out.length < 7; i++) {
+        const item = rawFranjas[i];
+        if (!item || typeof item !== 'object') continue;
+        const dias = String(item.dias || '').trim().slice(0, 60);
+        const horario = String(item.horario || '').trim().slice(0, 60);
+        if (!dias && !horario) continue;
+        out.push({ dias, horario });
+    }
+    return out;
+}
+
+function abreviarEtiquetaDiasFranja(diasRaw = '') {
+    const d = String(diasRaw || '').trim();
+    if (/^lunes\s+a\s+viernes$/i.test(d)) return 'Lun a Vie';
+    if (/^lunes\s+a\s+domingo$/i.test(d)) return 'Lun a Dom';
+    if (/^s[aá]bados?$/i.test(d)) return 'Sáb';
+    if (/^domingos?$/i.test(d)) return 'Dom';
+    return d;
+}
+
+function formatearHorariosRetiroLocal(rawCfg = {}, opts = {}) {
+    const cfg = (rawCfg && typeof rawCfg === 'object' && !Array.isArray(rawCfg)) ? rawCfg : {};
+    const compacto = Boolean(opts.compacto);
+    const franjas = normalizarHorariosFranjasLocal(cfg.horarios_franjas);
+    if (franjas.length > 0) {
+        return franjas
+            .map(f => {
+                const etq = compacto ? abreviarEtiquetaDiasFranja(f.dias) : f.dias;
+                if (etq && f.horario) return compacto ? `${etq} ${f.horario}` : `${etq}: ${f.horario}`;
+                return etq || f.horario;
+            })
+            .filter(Boolean)
+            .join(' · ');
+    }
+    const dias = String(cfg.dias_atencion || '').trim();
+    const horario = String(cfg.horario_atencion || '').trim();
+    return [dias, horario].filter(Boolean).join(compacto ? ' · ' : ' ');
+}
+
 function normalizarConfigRetiroLocal(raw = {}, nodoFallback = {}) {
     const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
     const dirFallback = String(nodoFallback?.direccion_retiro || '').trim();
     const marcaFallback = String(nodoFallback?.nombre_marca || '').trim();
-    return {
+    const horariosFranjas = normalizarHorariosFranjasLocal(src.horarios_franjas);
+    let diasAtencion = String(src.dias_atencion || '').trim();
+    let horarioAtencion = String(src.horario_atencion || '').trim();
+    if ((!diasAtencion && !horarioAtencion) && horariosFranjas.length > 0) {
+        diasAtencion = horariosFranjas[0].dias || '';
+        horarioAtencion = horariosFranjas[0].horario || '';
+    }
+    const base = {
         nombre_punto: String(src.nombre_punto || marcaFallback || '').trim(),
         direccion_corta: String(src.direccion_corta || dirFallback || '').trim(),
         direccion_completa: String(src.direccion_completa || dirFallback || '').trim(),
-        dias_atencion: String(src.dias_atencion || '').trim(),
-        horario_atencion: String(src.horario_atencion || '').trim(),
+        dias_atencion: diasAtencion,
+        horario_atencion: horarioAtencion,
+        horarios_franjas: horariosFranjas,
         referencias_mostrador: String(src.referencias_mostrador || '').trim(),
         mostrar_mapa_link: src.mostrar_mapa_link !== undefined ? Boolean(src.mostrar_mapa_link) : true,
         abastecimiento_dias_label: String(src.abastecimiento_dias_label || '').trim()
+    };
+    return {
+        ...base,
+        horario_resumen: formatearHorariosRetiroLocal(base, { compacto: true })
     };
 }
 
@@ -1001,6 +1056,72 @@ const LOGO_ZPL_CONFIG_MORO_OFICIAL = {
 
 function leerLogoZebraMoroDataUrl() {
     const p = path.join(__dirname, '..', 'img', 'nodos', 'moro', 'logo-termico-bn.png');
+    try {
+        if (fs.existsSync(p)) {
+            return `data:image/png;base64,${fs.readFileSync(p).toString('base64')}`;
+        }
+    } catch (_) {}
+    return null;
+}
+
+// Paleta oficial Kiosco Avenida (Verde Avenida Profundo #1B4332 + Crema Urbano #F9F6F0 + Ocre Toldo #C87D28)
+const TEMA_VISUAL_KIOSCO_AVENIDA_OFICIAL = {
+    paleta: {
+        primario: '#1B4332',
+        primario_oscuro: '#122D21',
+        terracota: '#1B4332',
+        terracota_oscuro: '#122D21',
+        ocre: '#C87D28',
+        pistacho: '#40916C',
+        pistacho_texto: '#1B4332',
+        pistacho_suave: '#E8F4EE',
+        amarillo_sol: '#E9B949',
+        fondo: '#F9F6F0',
+        fondo_icono_tienda: '#1B4332',
+        superficie_calida: '#F0EAE0',
+        tarjeta: '#FFFFFF',
+        texto: '#172820',
+        texto_secundario: '#4F6358',
+        borde: '#DCD4C6'
+    },
+    tipografia: {
+        familia: "'Montserrat', 'Nunito', sans-serif",
+        google_font: 'Montserrat:wght@600;700;800;900'
+    },
+    logo_incluye_texto: true,
+    logos: {
+        principal: '/img/nodos/kiosco-avenida/logo-faja.svg',
+        principal_png: '/img/nodos/kiosco-avenida/logo-principal.png',
+        horizontal: '/img/nodos/kiosco-avenida/logo-horizontal.svg',
+        horizontal_png: '/img/nodos/kiosco-avenida/logo-horizontal.png',
+        gestor_header: '/img/nodos/kiosco-avenida/isotipo.svg',
+        vertical: '/img/nodos/kiosco-avenida/logo-cuadrado.svg',
+        vertical_png: '/img/nodos/kiosco-avenida/logo-cuadrado.png',
+        isotipo: '/img/nodos/kiosco-avenida/isotipo.svg',
+        isotipo_png: '/img/nodos/kiosco-avenida/isotipo.png',
+        favicon_svg: '/img/nodos/kiosco-avenida/favicon.svg',
+        favicon_32: '/img/nodos/kiosco-avenida/favicon-32.png',
+        apple_touch_icon: '/img/nodos/kiosco-avenida/apple-touch-icon.png',
+        icon_192: '/img/nodos/kiosco-avenida/icon-192.png',
+        icon_512: '/img/nodos/kiosco-avenida/icon-512.png',
+        og_share: '/img/nodos/kiosco-avenida/og-share.png',
+        zebra_mono: '/img/nodos/kiosco-avenida/logo-termico-bn.png'
+    }
+};
+
+const LOGO_ZPL_CONFIG_KIOSCO_AVENIDA_OFICIAL = {
+    width: 368,
+    height: 58,
+    threshold: 145,
+    mode: 'threshold',
+    padding: 4,
+    invert: false,
+    modo_cabecera: 'banner_completo',
+    iniciales: 'KA'
+};
+
+function leerLogoZebraKioscoAvenidaDataUrl() {
+    const p = path.join(__dirname, '..', 'img', 'nodos', 'kiosco-avenida', 'logo-termico-bn.png');
     try {
         if (fs.existsSync(p)) {
             return `data:image/png;base64,${fs.readFileSync(p).toString('base64')}`;
@@ -5318,7 +5439,7 @@ function construirTimelineMarcaBlancaPedido(pedido, nodo, eventosRows = [], envi
     const nombrePuntoLocal = cfgLocal.nombre_punto || marca;
     const dirCortaLocal = cfgLocal.direccion_corta || dirRetiro;
     const dirCompletaLocal = cfgLocal.direccion_completa || dirRetiro;
-    const horarioComercialTxt = [cfgLocal.dias_atencion, cfgLocal.horario_atencion].filter(Boolean).join(' de ');
+    const horarioComercialTxt = formatearHorariosRetiroLocal(cfgLocal, { compacto: true });
     const esAbastecimientoCamioneta = modulosNodo.abastecimiento_modo === 'camioneta_lamda';
 
     const tituloHito4Retiro = usarHorarioComercial
@@ -11701,9 +11822,10 @@ function calcularProximaEntregaNodo(configVentanas = [], fechaReferenciaInput = 
             const targetDowEntrega = normalizarDiaIndex(regla.dia_entrega);
             if (dowEntrega !== targetDowEntrega) continue;
 
+            const tieneCierreDiaExplicito = Boolean(String(regla.cierre_dia || '').trim());
             const targetDowCierre = normalizarDiaIndex(regla.cierre_dia);
             let diffCierre = (targetDowEntrega - targetDowCierre + 7) % 7;
-            if (diffCierre === 0) diffCierre = 1;
+            if (diffCierre === 0 && !tieneCierreDiaExplicito) diffCierre = 1;
 
             const [hh, mm] = String(regla.cierre_hora || '14:00').split(':').map(n => Number(n) || 0);
             const ss = mm === 59 ? 59 : 0;
@@ -22225,6 +22347,46 @@ async function obtenerResumenRadarParaPedidoVecino(pedidoRow) {
     };
 }
 
+async function construirQrRetiroPedidoVecino(pedidoRow, timeline = null) {
+    const modUpper = String(pedidoRow?.modalidad_entrega || '').toUpperCase();
+    const estUpper = String(pedidoRow?.estado_operativo || '').toUpperCase();
+    const hito = Number(timeline?.hito_actual ?? pedidoRow?.hito_tracking_actual ?? 1);
+    const esRetiro = modUpper === 'RETIRO_NODO' || Boolean(pedidoRow?.ausente_pasa_retirar);
+    if (!esRetiro || estUpper === 'ANULADO' || estUpper === 'DEVUELTO_SIN_ENTREGAR' || hito >= 6) {
+        return { disponible: false };
+    }
+    const codigoPedido = String(pedidoRow?.codigo_pedido || '').trim().toUpperCase();
+    if (!codigoPedido) {
+        return { disponible: false };
+    }
+    const prefToken = String(pedidoRow?.tracking_token || '').trim().slice(0, 8);
+    const qrPayload = prefToken
+        ? `LAMDA-RETIRO|${codigoPedido}|${prefToken}`
+        : `LAMDA-RETIRO|${codigoPedido}`;
+    const pagoConfirmado = Boolean(pedidoRow?.impactado_cta_cte_pago) ||
+        pagosBancariosService.esPedidoPagoConfirmadoNodos(pedidoRow);
+
+    let dataUrl = null;
+    try {
+        dataUrl = await QRCode.toDataURL(qrPayload, {
+            width: 280,
+            margin: 2,
+            errorCorrectionLevel: 'M'
+        });
+    } catch (_) {
+        dataUrl = null;
+    }
+
+    return {
+        disponible: Boolean(dataUrl),
+        listo_para_retirar: hito === 4,
+        pago_confirmado: pagoConfirmado,
+        codigo_pedido: codigoPedido,
+        payload: qrPayload,
+        data_url: dataUrl
+    };
+}
+
 async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
     const [itemsRes, evsRes, postalRes, resumenPagosMap, cfgBancoSeg, metaOpsRes, activosCountRes] = await Promise.all([
         db.query(
@@ -22392,6 +22554,7 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
             : null
     } : null;
 
+    const qrRetiroSeg = await construirQrRetiroPedidoVecino(pedidoRow, timeline);
     const pedidoEnriquecido = {
         ...pedidoBase,
         ...pagosBancariosService.enriquecerPedidoConResumenPago(
@@ -22407,7 +22570,8 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
         reintegro_pendiente_monto: Number(pedidoRow.reintegro_pendiente_monto || 0),
         domicilio_estructurado: migrarDomicilioLegacyALimpio(pedidoRow),
         capacidades_gestion: capsSeguimiento,
-        comprobante_digital: comprobanteDigitalSeg
+        comprobante_digital: comprobanteDigitalSeg,
+        qr_retiro: qrRetiroSeg
     };
 
     const perfilPubSeg = construirPerfilContactoPublicoTienda(nodoRow);
@@ -22802,6 +22966,8 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
             soloTransferenciaCanal: Boolean(cfgBancoWa.solo_transferencia_bancaria)
         });
 
+        const qrRetiroWa = await construirQrRetiroPedidoVecino(p, seguimiento);
+
         return {
             modo_privacidad_enmascarada: true,
             nodo: nodoPublico,
@@ -22842,6 +23008,7 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
                 observaciones_vecino: '',
                 created_at: p.created_at,
                 capacidades_gestion: capsWa,
+                qr_retiro: qrRetiroWa,
                 envio_postal: epWa ? {
                     operador_postal: epWa.operador_postal,
                     operador_label: formatearOperadorPostalLabel(epWa.operador_postal),
@@ -23202,12 +23369,17 @@ async function actualizarEstadoEntregaVecinoPorGestor(nodoId, pedidoId, payload 
              WHERE pedido_id = $1::int`,
             [pid]
         );
+        const origenEntrega = String(payload.origen_entrega || '').trim().toUpperCase();
         await registrarTransicionHitoPedidoVecino(db, pid, 6, {
-            origen: ped.ausente_pasa_retirar ? 'RETIRO_POST_AUSENCIA' : 'PANEL_GESTOR_ENTREGA',
+            origen: origenEntrega === 'QR_MOSTRADOR'
+                ? 'PANEL_GESTOR_QR_MOSTRADOR'
+                : (ped.ausente_pasa_retirar ? 'RETIRO_POST_AUSENCIA' : 'PANEL_GESTOR_ENTREGA'),
             actor,
             detalle: ped.ausente_pasa_retirar
                 ? `Pedido #${ped.codigo_pedido} retirado en ${ped.nombre_marca} por ${ped.vecino_nombre} tras ausencia en reparto`
-                : `Pedido #${ped.codigo_pedido} entregado a ${ped.vecino_nombre}`
+                : (origenEntrega === 'QR_MOSTRADOR'
+                    ? `Pedido #${ped.codigo_pedido} validado por QR en mostrador de ${ped.nombre_marca} y entregado a ${ped.vecino_nombre}`
+                    : `Pedido #${ped.codigo_pedido} entregado a ${ped.vecino_nombre}`)
         });
     }
 
@@ -23241,6 +23413,191 @@ async function actualizarEstadoEntregaVecinoPorGestor(nodoId, pedidoId, payload 
         envio_whatsapp_recibo: envioWhatsappRecibo || pedAct?.recibo_wa_detalle || null,
         recibo_marca_blanca: reciboMarcaBlanca,
         seguimiento: seguimientoData.seguimiento
+    };
+}
+
+/**
+ * Parsea cualquier entrada de escáner QR o código manual en mostrador:
+ * - Formato pantalla cliente: `LAMDA-RETIRO|<codigo_pedido>|<token_pref8>`
+ * - Formato etiqueta térmica ZPL: `<codigo_pedido>-H<hoja>` (ej. `NB-1024-H1`)
+ * - URL de seguimiento (`?seguimiento=<token>` o `/seguimiento/<token>`)
+ * - Código manual `#NB-1024`, `NB-1024` o `1024`
+ */
+function extraerCodigoPedidoDesdeQrRetiro(rawInput = '') {
+    const txt = String(rawInput || '').trim();
+    if (!txt) {
+        return { codigo_pedido: '', token_prefijo: null, tracking_token: null };
+    }
+
+    if (/^LAMDA-RETIRO\|/i.test(txt)) {
+        const partes = txt.split('|');
+        const cod = String(partes[1] || '').trim().toUpperCase().replace(/^#+/, '');
+        const pref = String(partes[2] || '').trim() || null;
+        return { codigo_pedido: cod, token_prefijo: pref, tracking_token: null };
+    }
+
+    const urlMatch = txt.match(/(?:seguimiento=|\/seguimiento\/)([a-z0-9_-]{12,80})/i);
+    if (urlMatch) {
+        return { codigo_pedido: '', token_prefijo: null, tracking_token: urlMatch[1] };
+    }
+
+    // Etiqueta ZPL de mostrador: NB-1024-H1
+    const zplMatch = txt.replace(/^#+/, '').match(/^([A-Z]{2,5}-\d+(?:-\d+)?)-H\d+$/i);
+    if (zplMatch) {
+        return { codigo_pedido: zplMatch[1].toUpperCase(), token_prefijo: null, tracking_token: null };
+    }
+
+    const soloDigits = txt.replace(/^#+/, '').trim();
+    if (/^\d{3,8}$/.test(soloDigits)) {
+        return { codigo_pedido: `NB-${soloDigits}`, token_prefijo: null, tracking_token: null };
+    }
+
+    return {
+        codigo_pedido: soloDigits.toUpperCase(),
+        token_prefijo: null,
+        tracking_token: null
+    };
+}
+
+/**
+ * Valida un QR o código escaneado en mostrador del Nodo antes de confirmar entrega al comprador:
+ * - Verifica que el pedido exista y pertenezca estrictamente a `nodoId`.
+ * - Verifica `token_prefijo` si viene en el payload `LAMDA-RETIRO|...`.
+ * - Verifica `hito === 4` (recibido en local) y `pago_confirmado === true` (o efectivo habilitado).
+ */
+async function validarQrRetiroMostradorGestor(nodoId, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+
+    const nid = Number(nodoId || 0);
+    const rawCode = String(payload.codigo || payload.qr_data || payload.qr || '').trim();
+    if (!nid || !rawCode) {
+        const err = new Error('Indicá o escaneá un código QR o número de pedido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const parsed = extraerCodigoPedidoDesdeQrRetiro(rawCode);
+    let pedRes = { rows: [] };
+    if (parsed.tracking_token) {
+        pedRes = await db.query(
+            `SELECT npv.*, nm.nombre_marca, nm.cobro_efectivo_entrega, nm.modulos_activos, nm.perfil_operativo
+             FROM public.nodos_pedidos_vecinos npv
+             JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+             WHERE npv.tracking_token = $1
+             LIMIT 1`,
+            [parsed.tracking_token]
+        );
+    } else if (parsed.codigo_pedido) {
+        pedRes = await db.query(
+            `SELECT npv.*, nm.nombre_marca, nm.cobro_efectivo_entrega, nm.modulos_activos, nm.perfil_operativo
+             FROM public.nodos_pedidos_vecinos npv
+             JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+             WHERE UPPER(TRIM(npv.codigo_pedido)) = UPPER(TRIM($1))
+             LIMIT 1`,
+            [parsed.codigo_pedido]
+        );
+    }
+
+    if (pedRes.rows.length === 0) {
+        const errNf = new Error('No encontramos ningún pedido con ese código o QR.');
+        errNf.statusCode = 404;
+        throw errNf;
+    }
+
+    const ped = pedRes.rows[0];
+    if (Number(ped.nodo_id) !== nid) {
+        const errForb = new Error('Este código QR corresponde a otro punto de entrega y no pertenece a tu tienda.');
+        errForb.statusCode = 403;
+        throw errForb;
+    }
+
+    if (parsed.token_prefijo) {
+        const prefReal = String(ped.tracking_token || '').slice(0, 8);
+        if (!prefReal || prefReal.toLowerCase() !== parsed.token_prefijo.toLowerCase()) {
+            const errTok = new Error('El token de verificación del QR no coincide con este pedido.');
+            errTok.statusCode = 400;
+            throw errTok;
+        }
+    }
+
+    const [itemsRes, cfgBanco] = await Promise.all([
+        db.query(
+            `SELECT npi.sku_nodo,
+                    COALESCE(NULLIF(TRIM(npi.nombre_vidriera_vecino), ''), npi.nombre_publico) AS nombre_publico,
+                    npi.presentacion_etiqueta,
+                    npi.cantidad,
+                    npi.subtotal_vecino
+             FROM public.nodos_pedidos_items npi
+             WHERE npi.pedido_id = $1::int
+             ORDER BY npi.id ASC`,
+            [ped.id]
+        ),
+        pagosBancariosService.obtenerConfiguracionBancariaCanalNodos()
+    ]);
+
+    const estOp = String(ped.estado_operativo || '').toUpperCase();
+    const hito = Number(ped.hito_tracking_actual || resolverHitoDesdeEstadoOperativo(ped.estado_operativo, ped.secuencia_operativa_lamda));
+    const pagoConfirmado = Boolean(ped.impactado_cta_cte_pago) ||
+        pagosBancariosService.esPedidoPagoConfirmadoNodos(ped);
+    const modNodo = resolverModulosActivosNodo(ped);
+    const permiteEfectivo = Boolean(!cfgBanco.solo_transferencia_bancaria && (ped.cobro_efectivo_entrega ?? modNodo.cobro_efectivo_entrega));
+    const esEfectivo = String(ped.medio_pago || '').toUpperCase() === 'EFECTIVO';
+
+    let estadoValidacion = 'LISTO_PARA_ENTREGAR';
+    let puedeEntregar = true;
+    let requiereCobroEfectivo = false;
+    let motivoBloqueo = '';
+
+    if (estOp === 'ANULADO' || estOp === 'DEVUELTO_SIN_ENTREGAR') {
+        estadoValidacion = 'ANULADO';
+        puedeEntregar = false;
+        motivoBloqueo = `El pedido #${ped.codigo_pedido} figura como ${estOp === 'ANULADO' ? 'anulado' : 'devuelto'}. No entregar.`;
+    } else if (hito >= 6) {
+        estadoValidacion = 'YA_ENTREGADO';
+        puedeEntregar = false;
+        motivoBloqueo = `El pedido #${ped.codigo_pedido} ya fue entregado anteriormente.`;
+    } else if (hito < 4) {
+        estadoValidacion = 'NO_RECIBIDO_EN_LOCAL';
+        puedeEntregar = false;
+        motivoBloqueo = `El pedido #${ped.codigo_pedido} todavía no figura recibido en ${ped.nombre_marca}. Confirmá primero la recepción del lote.`;
+    } else if (!pagoConfirmado) {
+        if (esEfectivo && permiteEfectivo) {
+            estadoValidacion = 'COBRAR_EFECTIVO_Y_ENTREGAR';
+            puedeEntregar = true;
+            requiereCobroEfectivo = true;
+        } else {
+            estadoValidacion = 'PAGO_NO_ACREDITADO';
+            puedeEntregar = false;
+            motivoBloqueo = `Transferencia aún no acreditada en Banco Galicia para #${ped.codigo_pedido}. No entregar hasta que figure como Pagado.`;
+        }
+    }
+
+    return {
+        estado_validacion: estadoValidacion,
+        puede_entregar: puedeEntregar,
+        requiere_cobro_efectivo: requiereCobroEfectivo,
+        motivo_bloqueo: motivoBloqueo,
+        pedido: {
+            id: Number(ped.id),
+            codigo_pedido: ped.codigo_pedido,
+            vecino_nombre: ped.vecino_nombre,
+            vecino_telefono: ped.vecino_telefono,
+            modalidad_entrega: ped.modalidad_entrega,
+            medio_pago: ped.medio_pago,
+            estado_pago: ped.estado_pago,
+            pago_confirmado: pagoConfirmado,
+            estado_operativo: ped.estado_operativo,
+            hito_tracking_actual: hito,
+            total_vecino: Number(ped.total_vecino || 0),
+            fecha_entrega_label: ped.fecha_entrega_label || '',
+            items: itemsRes.rows.map(it => ({
+                sku_nodo: it.sku_nodo || '',
+                nombre_publico: it.nombre_publico,
+                presentacion_etiqueta: it.presentacion_etiqueta || '',
+                cantidad: Number(it.cantidad || 1),
+                subtotal_vecino: Number(it.subtotal_vecino || 0)
+            }))
+        }
     };
 }
 
@@ -26358,6 +26715,8 @@ module.exports = {
     buscarSeguimientoPublicoPorTelefonoYPedido,
     confirmarRecepcionLotePorGestor,
     actualizarEstadoEntregaVecinoPorGestor,
+    extraerCodigoPedidoDesdeQrRetiro,
+    validarQrRetiroMostradorGestor,
     geocodificarDireccionParaGestor,
     geocodificarDireccionParaTienda,
     validarWhatsappArgentino10,
@@ -26407,6 +26766,7 @@ module.exports = {
     reenviarReciboWhatsAppPorGestor,
     obtenerPresetDiccionarioTextosNodo,
     normalizarConfigRetiroLocal,
+    formatearHorariosRetiroLocal,
     normalizarWhatsappArgentina,
     normalizarEmailPerfilNodo,
     normalizarInstagramUsuario,
@@ -26420,6 +26780,9 @@ module.exports = {
     TEMA_VISUAL_MORO_OFICIAL,
     LOGO_ZPL_CONFIG_MORO_OFICIAL,
     leerLogoZebraMoroDataUrl,
+    TEMA_VISUAL_KIOSCO_AVENIDA_OFICIAL,
+    LOGO_ZPL_CONFIG_KIOSCO_AVENIDA_OFICIAL,
+    leerLogoZebraKioscoAvenidaDataUrl,
     versionarUrlAssetNodo,
     enriquecerTemaVisualConVersionAssets,
     obtenerFamiliasComercialesBunkerOficiales,

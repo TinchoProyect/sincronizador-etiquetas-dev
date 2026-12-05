@@ -3667,26 +3667,60 @@
       return { ...base, ...raw };
     }
 
+    function abreviarEtiquetaDiasFranjaTienda(diasRaw = '') {
+      const d = String(diasRaw || '').trim();
+      if (/^lunes\s+a\s+viernes$/i.test(d)) return 'Lun a Vie';
+      if (/^lunes\s+a\s+domingo$/i.test(d)) return 'Lun a Dom';
+      if (/^s[aá]bados?$/i.test(d)) return 'Sáb';
+      if (/^domingos?$/i.test(d)) return 'Dom';
+      return d;
+    }
+
     function obtenerInfoRetiroLocalTienda(nodoObj = STATE.nodo) {
       const n = nodoObj || {};
       const c = (n.config_retiro_local && typeof n.config_retiro_local === 'object') ? n.config_retiro_local : {};
       const nombrePunto = String(c.nombre_punto || n.nombre_marca || 'Local').trim();
       const dirCorta = String(c.direccion_corta || n.direccion_retiro || n.barrio_zona || '').trim();
       const dirCompleta = String(c.direccion_completa || n.direccion_retiro || dirCorta || '').trim();
-      const dias = String(c.dias_atencion || '').trim();
-      const horario = String(c.horario_atencion || '').trim();
-      const horarioResumen = [dias, horario].filter(Boolean).join(' ');
+      const rawFranjas = Array.isArray(c.horarios_franjas) ? c.horarios_franjas : [];
+      const franjas = rawFranjas
+        .filter(f => f && typeof f === 'object' && (String(f.dias || '').trim() || String(f.horario || '').trim()))
+        .map(f => ({ dias: String(f.dias || '').trim(), horario: String(f.horario || '').trim() }));
+      const dias = String(c.dias_atencion || franjas[0]?.dias || '').trim();
+      const horario = String(c.horario_atencion || franjas[0]?.horario || '').trim();
+      const horarioResumen = String(c.horario_resumen || '').trim() || (franjas.length > 0
+        ? franjas.map(f => [abreviarEtiquetaDiasFranjaTienda(f.dias), f.horario].filter(Boolean).join(' ')).filter(Boolean).join(' · ')
+        : [dias, horario].filter(Boolean).join(' · '));
       return {
         nombre_punto: nombrePunto,
         direccion_corta: dirCorta,
         direccion_completa: dirCompleta,
         dias_atencion: dias,
         horario_atencion: horario,
+        horarios_franjas: franjas,
         horario_resumen: horarioResumen,
         referencias_mostrador: String(c.referencias_mostrador || '').trim(),
         abastecimiento_dias_label: String(c.abastecimiento_dias_label || '').trim(),
         mostrar_mapa_link: c.mostrar_mapa_link !== false
       };
+    }
+
+    function renderizarFranjasHorariasLocalHtml(infoLocal = {}) {
+      const franjas = Array.isArray(infoLocal.horarios_franjas) ? infoLocal.horarios_franjas : [];
+      if (franjas.length > 0) {
+        return `<div data-testid="horarios-franjas-retiro" style="display:flex; flex-direction:column; gap:3px; margin-top:4px;">
+          ${franjas.map(f => `
+            <div style="display:flex; justify-content:space-between; gap:10px; font-size:0.8rem;">
+              <span style="font-weight:800; color:var(--text);">${esc(f.dias)}</span>
+              <span style="font-weight:700; color:var(--brand-dark);">${esc(f.horario)}</span>
+            </div>
+          `).join('')}
+        </div>`;
+      }
+      if (infoLocal.horario_resumen) {
+        return `<div style="margin-top:3px;">${esc(infoLocal.horario_resumen)}</div>`;
+      }
+      return '';
     }
 
     function esRetiroComercialLocalTienda(nodoObj = STATE.nodo) {
@@ -5620,10 +5654,11 @@
             <div style="font-size:0.84rem; font-weight:800; color:var(--brand-dark); margin-top:3px;">
               📍 ${esc(infoLocal.direccion_completa || infoLocal.direccion_corta)}
             </div>
-            ${infoLocal.horario_resumen ? `
+            ${(infoLocal.horarios_franjas?.length || infoLocal.horario_resumen) ? `
               <div style="margin-top:8px; padding-top:8px; border-top:1px dashed var(--border); font-size:0.8rem; line-height:1.42;">
-                <div><strong>🕒 Horario de retiro:</strong> ${esc(infoLocal.horario_resumen)}</div>
-                ${infoLocal.abastecimiento_dias_label ? `<div style="margin-top:3px;"><strong>📦 Llegada de pedidos al local:</strong> ${esc(infoLocal.abastecimiento_dias_label)}</div>` : ''}
+                <div><strong>🕒 Horarios de retiro:</strong></div>
+                ${renderizarFranjasHorariasLocalHtml(infoLocal)}
+                ${infoLocal.abastecimiento_dias_label ? `<div style="margin-top:5px;"><strong>📦 Llegada de pedidos al local:</strong> ${esc(infoLocal.abastecimiento_dias_label)}</div>` : ''}
                 ${asig ? `<div style="margin-top:3px; color:var(--muted);"><strong>Próxima llegada:</strong> ${esc(asig.dia_entrega_nombre)} ${esc(asig.fecha_entrega_corta)}</div>` : ''}
               </div>
             ` : ''}
@@ -6563,9 +6598,10 @@
               <div style="font-size:0.84rem; font-weight:800; color:var(--brand-dark); margin-top:3px;">
                 ${esc(infoLoc.direccion_completa || infoLoc.direccion_corta)}
               </div>
-              ${infoLoc.horario_resumen ? `
-                <div style="font-size:0.82rem; font-weight:800; color:var(--text); margin-top:6px;">
-                  🕒 ${esc(infoLoc.horario_resumen)}
+              ${(infoLoc.horarios_franjas?.length || infoLoc.horario_resumen) ? `
+                <div style="font-size:0.82rem; font-weight:800; color:var(--text); margin-top:7px;">
+                  <div>🕒 Horarios de atención:</div>
+                  ${renderizarFranjasHorariasLocalHtml(infoLoc)}
                 </div>
               ` : ''}
             </div>
@@ -9744,7 +9780,7 @@
           { cod: 'LOCAL', lbl: '🏪 Local' },
           { cod: 'OTRO', lbl: '📍 Otro' }
         ];
-        const horarioRetiroHtml = [infoLocal.dias_atencion, infoLocal.horario_atencion].filter(Boolean).join(' · ') || infoLocal.horario_resumen || '';
+        const horarioRetiroHtml = infoLocal.horario_resumen || [infoLocal.dias_atencion, infoLocal.horario_atencion].filter(Boolean).join(' · ') || '';
 
         stageHtml = `
           <h2 class="chk-wiz-question">¿Cómo entregamos tu pedido?</h2>
@@ -10085,7 +10121,7 @@
               : `🏠 Retiro en punto de entrega — ${infoLocal.direccion_corta || STATE.nodo?.direccion_retiro || STATE.nodo?.barrio_zona || ''}`);
         const corteLabelTxt = prox?.label_corte || '';
         const plazoTexto = esLocal
-          ? `${[infoLocal.dias_atencion, infoLocal.horario_atencion].filter(Boolean).join(' · ') || infoLocal.horario_resumen || 'Horario comercial'}${prox ? ` (próxima entrega: ${prox.dia_entrega_nombre} ${prox.fecha_entrega_corta})` : ''}`
+          ? `${infoLocal.horario_resumen || [infoLocal.dias_atencion, infoLocal.horario_atencion].filter(Boolean).join(' · ') || 'Horario comercial'}${prox ? ` (próxima entrega: ${prox.dia_entrega_nombre} ${prox.fecha_entrega_corta})` : ''}`
           : (prox ? prox.label_completo : 'Próxima ventana');
         const puedeConfirmar = validarPasoCheckoutWizard('pago_confirmar') && !w.enviandoPedido;
 
@@ -12531,6 +12567,46 @@
         ${esPendTransferencia ? `
           ${renderizarTarjetaTransferenciaYAvisoHtml(ped, nodo, 'trk_' + ped.codigo_pedido, { telefonoRespaldo: _trackingWhatsappActivo?.telefono || ped.vecino_telefono || '', abrirDatosInicial: false })}
         ` : ''}
+
+        ${(() => {
+          const qrRet = ped.qr_retiro;
+          if (!qrRet || !qrRet.disponible || !qrRet.data_url || seg.anulado || esEntregado) return '';
+          const infoLocQr = obtenerInfoRetiroLocalTienda(nodo);
+          const dirQrTxt = infoLocQr.direccion_completa || infoLocQr.direccion_corta || nodo.direccion_retiro || nodo.barrio_zona || '';
+          const hitoQrNum = Number(seg.hito_actual || 1);
+          const tarjetaQrInner = `
+            <div style="display:flex; flex-direction:column; align-items:center; text-align:center; gap:8px; padding-top:4px;">
+              <div style="background:#ffffff; padding:10px; border-radius:14px; border:1.5px solid var(--border); box-shadow:0 4px 12px rgba(0,0,0,0.06);">
+                <img src="${esc(qrRet.data_url)}" alt="QR de retiro #${esc(ped.codigo_pedido)}" style="width:176px; height:176px; display:block;" />
+              </div>
+              <div style="font-size:0.96rem; font-weight:900; color:var(--text);">Pedido #${esc(ped.codigo_pedido)}</div>
+              <div style="font-size:0.78rem; font-weight:800; padding:4px 10px; border-radius:999px; ${ped.pago_confirmado ? 'background:#dcfce7; color:#15803d; border:1px solid #86efac;' : 'background:#fef3c7; color:#92400e; border:1px solid #fcd34d;'}">
+                ${ped.pago_confirmado ? '✓ Pago acreditado · Presentalo en mostrador' : '⏳ Esperando acreditación de transferencia'}
+              </div>
+              ${dirQrTxt ? `<div style="font-size:0.78rem; color:var(--muted); font-weight:700;">📍 ${esc(dirQrTxt)}${infoLocQr.horario_resumen ? ` · ${esc(infoLocQr.horario_resumen)}` : ''}</div>` : ''}
+            </div>
+          `;
+          if (hitoQrNum === 4 || esAusenteRetirar) {
+            return `
+              <div data-testid="card-qr-retiro-vecino" style="background:#ffffff; border:2px solid var(--brand); border-radius:14px; padding:14px; margin-bottom:12px;">
+                <div style="font-size:0.74rem; font-weight:900; text-transform:uppercase; letter-spacing:0.04em; color:var(--brand-dark); text-align:center;">
+                  Código QR para retirar en mostrador
+                </div>
+                ${tarjetaQrInner}
+              </div>
+            `;
+          }
+          return `
+            <details data-testid="card-qr-retiro-vecino-anticipado" style="background:#ffffff; border:1px solid var(--border); border-radius:12px; padding:10px 13px; margin-bottom:12px;">
+              <summary style="cursor:pointer; list-style:none; display:flex; justify-content:space-between; align-items:center; font-size:0.84rem; font-weight:900; color:var(--text); user-select:none;">
+                <span>Código QR de retiro para mostrador</span>
+                <span style="color:var(--muted);">▾</span>
+              </summary>
+              <div style="margin-top:8px; font-size:0.76rem; color:var(--muted); text-align:center;">Se habilita para entrega cuando tu pedido llegue al local.</div>
+              ${tarjetaQrInner}
+            </details>
+          `;
+        })()}
 
         ${(ped.pago_confirmado && ped.comprobante_digital && ped.comprobante_digital.imagen_url && !esEnmascarado) ? `
           <div data-testid="bloque-recibo-oficial-seguimiento" style="background:#ffffff; border:1px solid var(--border); border-radius:12px; padding:10px 13px; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">

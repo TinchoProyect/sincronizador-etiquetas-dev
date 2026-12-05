@@ -32,7 +32,8 @@ const nodosFotosService = require('../services/nodosFotosService');
 const ETIQUETAS_DEFAULT_POR_SLUG = {
     paraiso: 'Ver presentación',
     moro: 'Ver presentación',
-    manso: 'Ver presentación'
+    manso: 'Ver presentación',
+    'kiosco-avenida': 'Ver presentación'
 };
 
 function parseArgs(argv) {

@@ -405,6 +405,15 @@ app.use('/media/nodos', (req, res, next) => {
 });
 app.get('/favicon.ico', (req, res) => res.status(204).end());
 app.get('/robots.txt', (req, res) => res.type('text/plain').send('User-agent: *\nDisallow: /\n'));
+app.get('/vendor/jsQR.js', (req, res) => {
+    const jsQrPath = path.join(__dirname, '..', '..', 'node_modules', 'jsqr', 'dist', 'jsQR.js');
+    if (!fs.existsSync(jsQrPath)) {
+        return res.status(404).end();
+    }
+    res.set('Cache-Control', 'public, max-age=86400');
+    return res.sendFile(jsQrPath);
+});
+
 app.get('/sw-nodo-pwa.js', (req, res) => {
     const nodosPwaService = require('./services/nodosPwaService');
     res.set('Service-Worker-Allowed', '/');
@@ -1854,12 +1863,14 @@ httpServer.listen(PORT, () => {
     const { inicializarEsquemaEtapa1Nodos } = require('./migrations/asegurarEsquemaEtapa1Nodos');
     const { provisionarNodoManso } = require('./scripts/provisionarNodoManso');
     const { provisionarNodoMoro } = require('./scripts/provisionarNodoMoro');
+    const { provisionarNodoKioscoAvenida } = require('./scripts/provisionarNodoKioscoAvenida');
     const { migrarPerfilesOperativosNodos } = require('./scripts/migrarPerfilesOperativosNodos');
     const ejecutarBootstrapNodosConReintento = async (intento = 1) => {
         try {
             await inicializarEsquemaEtapa1Nodos({ log: true });
             await provisionarNodoManso({ log: true });
             await provisionarNodoMoro({ log: true });
+            await provisionarNodoKioscoAvenida({ log: true });
             await migrarPerfilesOperativosNodos({ log: true });
         } catch (errManso) {
             if (intento < 3 && (errManso?.code === '40P01' || /deadlock/i.test(String(errManso?.message || '')))) {

@@ -1992,6 +1992,27 @@ router.post('/gestor/:nodoId/lotes/:canastoId/confirmar-recepcion', autenticarGe
 });
 
 /**
+ * POST /api/produccion/nodos/gestor/:nodoId/mostrador/validar-qr
+ * Valida en tiempo real un código QR (pantalla de cliente o etiqueta ZPL) o código manual
+ * para retiro en mostrador, verificando pertenencia al nodo, recepción en local (Hito 4) y pago acreditado.
+ */
+router.post('/gestor/:nodoId/mostrador/validar-qr', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({ ok: false, error: 'No autorizado para validar entregas de otro Nodo.' });
+        }
+        const resultado = await nodosService.validarQrRetiroMostradorGestor(
+            req.params.nodoId,
+            req.body || {}
+        );
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en mostrador/validar-qr:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * POST /api/produccion/nodos/gestor/:nodoId/pedidos/:pedidoId/estado-entrega
  * Controles de 1 toque del Gestor: SALIO_REPARTO (Hito 5) y ENTREGADO (Hito 6 + cobro efectivo unificado)
  */
