@@ -10,6 +10,8 @@ const assert = require('assert');
 const http = require('http');
 const express = require('express');
 const crypto = require('crypto');
+const path = require('path');
+const puppeteer = require('puppeteer');
 
 const db = require('../src/produccion/config/database');
 const nodosService = require('../src/produccion/services/nodosBarrialesService');
@@ -121,6 +123,10 @@ async function main() {
         const app = express();
         app.use(express.json({ limit: '5mb' }));
         app.use('/api/produccion/nodos', nodosRoutes);
+        app.use(express.static(path.join(__dirname, '..', 'src', 'produccion')));
+        app.get(['/tienda/:slug', '/tienda/:slug/mi-cuenta/:token', '/seguimiento/:token'], (_req, res) => {
+            res.sendFile(path.join(__dirname, '..', 'src', 'produccion', 'pages', 'nodo-tienda-vecino.html'));
+        });
         await new Promise((resolve) => {
             server = app.listen(0, '127.0.0.1', resolve);
         });
@@ -460,6 +466,198 @@ async function main() {
         });
         assert.ok(editBloqueadoRes.status >= 400 && editBloqueadoRes.status < 500, 'Backend debe rechazar edición tras despacho postal');
         logOk(`Frentes 4 y 5 verificados: NB-1001 intacto (${nb1001.seguimiento.total_pasos} pasos dinámicos + Modificar/Cancelar por WA), recálculo postal y bloqueo tras despacho.`);
+
+        // =====================================================================
+        // FRENTE 6: Resiliencia Cancelación y Edición por WhatsApp + Token + E2E
+        // =====================================================================
+        const telWaResil = '2219988774';
+        const pedWaApiRes = await fetchJson(`${baseUrl}/tienda/manso/pedido`, {
+            method: 'POST',
+            headers: publicHeaders,
+            body: JSON.stringify({
+                vecino_nombre: 'Vecino WA Cancel Test',
+                vecino_telefono: telWaResil,
+                vecino_email: 'wa.resil@example.com',
+                destinatario_dni: '34123456',
+                modalidad_entrega: 'PAQUETERIA_DOMICILIO',
+                medio_pago: 'TRANSFERENCIA',
+                postal: {
+                    operador_postal: 'CORREO_ARGENTINO',
+                    modalidad_postal: 'DOMICILIO',
+                    cp_destino: '1900',
+                    provincia_codigo: 'AR-B',
+                    provincia_nombre: 'Buenos Aires',
+                    localidad_nombre: 'La Plata',
+                    calle: 'Calle 50',
+                    altura: '910',
+                    sin_numero: false
+                },
+                items: [{ oferta_id: ofertasManso[0].oferta_id, cantidad: 1 }]
+            })
+        });
+        assert.strictEqual(pedWaApiRes.status, 200, `Pedido WA resil falló: ${JSON.stringify(pedWaApiRes.data)}`);
+        const pedWaApi = pedWaApiRes.data.pedido;
+        tracker.pedidoIds.add(pedWaApi.id);
+        tracker.vecinoIds.add(pedWaApi.vecino_id);
+
+        // 6A) Editar entrando solo por WhatsApp (tracking_token: null, solo telefono + codigo_pedido)
+        const editSoloWaRes = await fetchJson(`${baseUrl}/tienda/manso/pedidos/${encodeURIComponent(pedWaApi.codigo_pedido)}/editar`, {
+            method: 'PUT',
+            headers: publicHeaders,
+            body: JSON.stringify({
+                tracking_token: null,
+                telefono: telWaResil,
+                items: [{ oferta_id: ofertasManso[0].oferta_id, cantidad: 2 }]
+            })
+        });
+        assert.strictEqual(editSoloWaRes.status, 200, `Edición por solo WhatsApp falló: ${JSON.stringify(editSoloWaRes.data)}`);
+        const postEditWaSeg = await fetchJson(`${baseUrl}/tienda/manso/seguimiento-whatsapp`, {
+            method: 'POST',
+            headers: publicHeaders,
+            body: JSON.stringify({ telefono: telWaResil, codigo_pedido: pedWaApi.codigo_pedido })
+        });
+        assert.strictEqual(postEditWaSeg.status, 200);
+        assert.strictEqual(Number(postEditWaSeg.data.pedido_especifico?.items?.[0]?.cantidad || 0), 2, 'Edición por WA debe reflejar cantidad=2');
+
+        // 6B) Cancelar único pedido entrando solo por WhatsApp (tracking_token: null)
+        const cancelSoloWaRes = await fetchJson(`${baseUrl}/tienda/manso/pedidos/${encodeURIComponent(pedWaApi.codigo_pedido)}/cancelar`, {
+            method: 'POST',
+            headers: publicHeaders,
+            body: JSON.stringify({
+                tracking_token: null,
+                telefono: telWaResil,
+                motivo: 'Cancelado test por WA'
+            })
+        });
+        assert.strictEqual(cancelSoloWaRes.status, 200, `Cancelación por solo WhatsApp falló: ${JSON.stringify(cancelSoloWaRes.data)}`);
+        assert.strictEqual(cancelSoloWaRes.data.codigo_pedido, pedWaApi.codigo_pedido);
+
+        const rowCancelDb = (await db.query(
+            `SELECT npv.estado_operativo, npep.estado_envio
+             FROM public.nodos_pedidos_vecinos npv
+             LEFT JOIN public.nodos_pedidos_envios_postales npep ON npep.pedido_id = npv.id
+             WHERE npv.id = $1::int`,
+            [pedWaApi.id]
+        )).rows[0];
+        assert.strictEqual(rowCancelDb.estado_operativo, 'ANULADO', 'Pedido cancelado debe quedar ANULADO');
+        assert.strictEqual(rowCancelDb.estado_envio, 'CANCELADO', 'Fila postal debe quedar en estado_envio = CANCELADO');
+
+        // Sin codigo_pedido -> excluye anulados del listado general (400)
+        const lookupSinCodPostCancel = await fetchJson(`${baseUrl}/tienda/manso/seguimiento-whatsapp`, {
+            method: 'POST',
+            headers: publicHeaders,
+            body: JSON.stringify({ telefono: telWaResil })
+        });
+        assert.strictEqual(lookupSinCodPostCancel.status, 400, 'Listado general WA sin código debe seguir excluyendo pedidos ANULADOS');
+
+        // Con codigo_pedido explícito -> devuelve pedido_especifico anulado (200)
+        const lookupConCodPostCancel = await fetchJson(`${baseUrl}/tienda/manso/seguimiento-whatsapp`, {
+            method: 'POST',
+            headers: publicHeaders,
+            body: JSON.stringify({ telefono: telWaResil, codigo_pedido: pedWaApi.codigo_pedido })
+        });
+        assert.strictEqual(lookupConCodPostCancel.status, 200, 'Consulta puntual WA con codigo_pedido debe devolver pedido_especifico anulado');
+        assert.strictEqual(lookupConCodPostCancel.data.pedido_especifico?.seguimiento?.anulado, true);
+        assert.strictEqual(lookupConCodPostCancel.data.pedidos_en_transito?.length, 0);
+
+        // 6C) Cancelación por tracking_token directo en Paraíso
+        const pedTokParRes = await fetchJson(`${baseUrl}/tienda/paraiso/pedido`, {
+            method: 'POST',
+            headers: publicHeaders,
+            body: JSON.stringify({
+                vecino_nombre: 'Vecino Token Cancel Test',
+                vecino_telefono: '2219988775',
+                modalidad_entrega: 'ENVIO_BARRIAL',
+                tipo_domicilio: 'CASA',
+                domicilio_calle: 'Calle 15',
+                domicilio_altura: '500',
+                domicilio_sin_numero: false,
+                medio_pago: 'TRANSFERENCIA',
+                items: [{ oferta_id: ofertaParaiso.oferta_id, cantidad: 1 }]
+            })
+        });
+        assert.strictEqual(pedTokParRes.status, 200);
+        const pedTokPar = pedTokParRes.data.pedido;
+        tracker.pedidoIds.add(pedTokPar.id);
+        tracker.vecinoIds.add(pedTokPar.vecino_id);
+        const cancelTokRes = await fetchJson(`${baseUrl}/tienda/paraiso/pedidos/${encodeURIComponent(pedTokPar.tracking_token)}/cancelar`, {
+            method: 'POST',
+            headers: publicHeaders,
+            body: JSON.stringify({ tracking_token: pedTokPar.tracking_token })
+        });
+        assert.strictEqual(cancelTokRes.status, 200);
+        const segTokPost = await fetchJson(`${baseUrl}/tienda/paraiso/seguimiento/${encodeURIComponent(pedTokPar.tracking_token)}`, {
+            headers: { Host: 'tienda.lamdaser.com' }
+        });
+        assert.strictEqual(segTokPost.status, 200);
+        assert.strictEqual(segTokPost.data.seguimiento?.anulado, true);
+
+        // 6D) Puppeteer móvil 390x844 en /tienda/manso: entrar por WhatsApp (tracking_token=null) y cancelar único pedido -> cero loader colgado
+        const telPuppWa = '2219988776';
+        const pedPuppRes = await fetchJson(`${baseUrl}/tienda/manso/pedido`, {
+            method: 'POST',
+            headers: publicHeaders,
+            body: JSON.stringify({
+                vecino_nombre: 'Puppeteer Cancel WA Test',
+                vecino_telefono: telPuppWa,
+                vecino_email: 'pupp.wa@example.com',
+                destinatario_dni: '35111222',
+                modalidad_entrega: 'PAQUETERIA_DOMICILIO',
+                medio_pago: 'TRANSFERENCIA',
+                postal: {
+                    operador_postal: 'CORREO_ARGENTINO',
+                    modalidad_postal: 'DOMICILIO',
+                    cp_destino: '1900',
+                    provincia_codigo: 'AR-B',
+                    provincia_nombre: 'Buenos Aires',
+                    localidad_nombre: 'La Plata',
+                    calle: 'Calle 8',
+                    altura: '1100',
+                    sin_numero: false
+                },
+                items: [{ oferta_id: ofertasManso[0].oferta_id, cantidad: 1 }]
+            })
+        });
+        assert.strictEqual(pedPuppRes.status, 200);
+        const pedPupp = pedPuppRes.data.pedido;
+        tracker.pedidoIds.add(pedPupp.id);
+        tracker.vecinoIds.add(pedPupp.vecino_id);
+
+        const browserPupp = await puppeteer.launch({ headless: 'new', args: ['--no-sandbox', '--disable-setuid-sandbox'] });
+        try {
+            const page = await browserPupp.newPage();
+            await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+            const pageErrorsPupp = [];
+            page.on('pageerror', err => pageErrorsPupp.push(err.message));
+            page.on('dialog', async (d) => { await d.accept(); });
+
+            await page.goto(`http://127.0.0.1:${port}/tienda/manso`, { waitUntil: 'networkidle2', timeout: 30000 });
+            await page.waitForSelector('#bnav-pedido', { timeout: 10000 });
+            await page.click('#bnav-pedido');
+            await page.waitForSelector('#trk-solo-whatsapp', { timeout: 6000 });
+            await page.type('#trk-solo-whatsapp', telPuppWa);
+            await page.click('#btn-ejecutar-busqueda-trk');
+
+            await page.waitForSelector('[data-testid="acordeon-mas-opciones-pedido"]', { timeout: 10000 });
+            await page.$eval('[data-testid="acordeon-mas-opciones-pedido"]', el => { el.open = true; });
+            await page.waitForSelector(`[data-testid="btn-opcion-vecino-editar-pedido-${pedPupp.codigo_pedido}"]`, { timeout: 4000 });
+            await page.waitForSelector(`[data-testid="btn-vecino-cancelar-pedido-${pedPupp.codigo_pedido}"]`, { timeout: 4000 });
+
+            await page.click(`[data-testid="btn-vecino-cancelar-pedido-${pedPupp.codigo_pedido}"]`);
+            await page.waitForSelector('[data-testid="confirmacion-pedido-cancelado"]', { timeout: 10000 });
+
+            const txtConfirm = await page.$eval('[data-testid="confirmacion-pedido-cancelado"]', el => el.innerText || '');
+            assert.ok(txtConfirm.includes(`Pedido #${pedPupp.codigo_pedido} cancelado`), `Texto inesperado tras cancelar: ${txtConfirm}`);
+            assert.strictEqual(txtConfirm.includes('Consultando el estado en vivo'), false, 'No debe quedar texto de loader colgado');
+            assert.strictEqual(txtConfirm.includes('⏳'), false, 'No debe mostrar emoji reloj de arena');
+
+            await page.click('[data-testid="btn-volver-tienda-tras-cancelar"]');
+            await page.waitForFunction(() => document.getElementById('tracking-modal')?.style.display === 'none', { timeout: 4000 });
+            assert.strictEqual(pageErrorsPupp.length, 0, `Errores JS detectados en Puppeteer Frente 6: ${pageErrorsPupp.join(' | ')}`);
+        } finally {
+            await browserPupp.close();
+        }
+        logOk('Frente 6 verificado: edición/cancelación sin tracking_token (solo WhatsApp) + token directo + E2E Puppeteer 390x844 sin loader colgado.');
 
         console.log('\n🎉 SUITE PRE-LANZAMIENTO MULTI-NODO 100% VERIFICADA.');
     } finally {

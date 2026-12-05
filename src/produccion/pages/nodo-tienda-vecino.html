@@ -11249,7 +11249,15 @@
         const box = document.getElementById('tracking-card-content');
         if (modal && box) {
           modal.style.display = 'flex';
-          box.innerHTML = `<div style="padding:32px; text-align:center; color:var(--muted); font-weight:800;">⏳ Abriendo el estado en vivo de tu pedido...</div>`;
+          box.innerHTML = `
+            <div style="display:flex; justify-content:flex-end;">
+              <button type="button" onclick="cerrarModalSeguimiento()" aria-label="Cerrar"
+                style="width:32px; height:32px; border-radius:8px; border:none; background:var(--surface-warm); color:var(--muted); font-size:1.25rem; line-height:1; cursor:pointer;">&times;</button>
+            </div>
+            <div style="padding:20px 12px 28px 12px; text-align:center; color:var(--muted); font-weight:800;">
+              Abriendo el estado en vivo de tu pedido...
+            </div>
+          `;
         }
 
         try {
@@ -11409,6 +11417,119 @@
       await ejecutarConsultaPorWhatsapp(tel, { desdeFormularioManual: true });
     }
 
+    function renderizarEstadoErrorSeguimiento(mensaje, opciones = {}) {
+      const modal = document.getElementById('tracking-modal');
+      const box = document.getElementById('tracking-card-content');
+      if (!modal || !box) return;
+      modal.style.display = 'flex';
+      STATE._ultimoRetrySeguimiento = opciones.retry || null;
+      const marca = STATE.nodo?.nombre_marca || 'la tienda';
+      const titulo = String(opciones.titulo || 'No pudimos actualizar el seguimiento').trim();
+      const tieneRetry = Boolean(STATE._ultimoRetrySeguimiento);
+      const mostrarOtroWa = Boolean(opciones.mostrarOtroWa);
+      box.innerHTML = `
+        <div data-testid="estado-error-seguimiento" style="padding:4px 0 2px 0;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; border-bottom:1px solid var(--border); padding-bottom:10px; margin-bottom:14px;">
+            <div style="font-size:1rem; font-weight:900; color:var(--text);">${esc(titulo)}</div>
+            <button type="button" onclick="cerrarModalSeguimiento()" aria-label="Cerrar"
+              style="width:32px; height:32px; border-radius:8px; border:none; background:var(--surface-warm); color:var(--muted); font-size:1.25rem; line-height:1; cursor:pointer;">&times;</button>
+          </div>
+          <p style="margin:0 0 16px 0; font-size:0.88rem; color:var(--muted); font-weight:700; line-height:1.45;">
+            ${esc(mensaje || 'Ocurrió un inconveniente al consultar el estado de tu pedido.')}
+          </p>
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            ${tieneRetry ? `
+              <button type="button" onclick="reintentarConsultaSeguimientoError()"
+                style="width:100%; padding:11px; border-radius:10px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.88rem; cursor:pointer;">
+                Reintentar
+              </button>
+            ` : ''}
+            ${mostrarOtroWa ? `
+              <button type="button" onclick="abrirFormularioSoloWhatsapp(true)"
+                style="width:100%; padding:10px; border-radius:10px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-weight:800; font-size:0.84rem; cursor:pointer;">
+                Consultar con otro WhatsApp
+              </button>
+            ` : ''}
+            <button type="button" onclick="cerrarModalSeguimiento()"
+              style="width:100%; padding:10px; border-radius:10px; border:1px solid var(--border); background:var(--surface-warm); color:var(--text); font-family:inherit; font-weight:800; font-size:0.84rem; cursor:pointer;">
+              Volver a ${esc(marca)}
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    async function reintentarConsultaSeguimientoError() {
+      const ctx = STATE._ultimoRetrySeguimiento;
+      if (!ctx) {
+        abrirFormularioSoloWhatsapp(false);
+        return;
+      }
+      if (ctx.tipo === 'token' && ctx.token) {
+        await abrirSeguimientoPorToken(ctx.token, false);
+        return;
+      }
+      if (ctx.tipo === 'whatsapp' && ctx.tel) {
+        await ejecutarConsultaPorWhatsapp(ctx.tel, {
+          codigoPedidoEspecifico: ctx.codigo || '',
+          silenciosoPolling: false
+        });
+        return;
+      }
+      abrirFormularioSoloWhatsapp(false);
+    }
+
+    function renderizarConfirmacionCancelacionPedido(info = {}) {
+      const modal = document.getElementById('tracking-modal');
+      const box = document.getElementById('tracking-card-content');
+      if (!modal || !box) return;
+      modal.style.display = 'flex';
+      const marca = STATE.nodo?.nombre_marca || 'la tienda';
+      const cod = String(info.codigo_pedido || '').trim().replace(/^#+/, '');
+      const reintegro = Number(info.reintegro_pendiente_monto || 0);
+      const otrosPedidosCount = Number(info.otrosPedidosCount || 0);
+      const tieneOtrosPedidos = otrosPedidosCount > 0;
+      const mostrarMiCuenta = !tieneOtrosPedidos && Boolean(STATE.portalToken);
+
+      box.innerHTML = `
+        <div data-testid="confirmacion-pedido-cancelado" style="padding:4px 0 2px 0;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; border-bottom:1px solid var(--border); padding-bottom:10px; margin-bottom:14px;">
+            <span style="font-size:0.74rem; font-weight:900; text-transform:uppercase; letter-spacing:0.03em; padding:3px 10px; border-radius:999px; background:#fee2e2; color:#991b1b;">
+              Pedido cancelado
+            </span>
+            <button type="button" onclick="cerrarModalSeguimiento()" aria-label="Cerrar"
+              style="width:32px; height:32px; border-radius:8px; border:none; background:var(--surface-warm); color:var(--muted); font-size:1.25rem; line-height:1; cursor:pointer;">&times;</button>
+          </div>
+          <h2 style="margin:0 0 8px 0; font-size:1.18rem; font-weight:900; color:var(--text);">
+            ${cod ? `Pedido #${esc(cod)} cancelado` : 'Pedido cancelado'}
+          </h2>
+          <p style="margin:0 0 16px 0; font-size:0.88rem; color:var(--muted); font-weight:700; line-height:1.45;">
+            Tu pedido en ${esc(marca)} fue cancelado correctamente.
+            ${reintegro > 0
+              ? ` Tenés un saldo a favor de ${esc(fmt(reintegro))} para coordinar o usar en una próxima compra.`
+              : ' No quedó ningún importe pendiente de pago sobre esta orden.'}
+          </p>
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            <button type="button" data-testid="btn-volver-tienda-tras-cancelar" onclick="cerrarModalSeguimiento()"
+              style="width:100%; padding:12px; border-radius:10px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.9rem; cursor:pointer;">
+              Volver a ${esc(marca)}
+            </button>
+            ${tieneOtrosPedidos ? `
+              <button type="button" data-testid="btn-ver-otros-tras-cancelar" onclick="verMisOtrosPedidosDesdeSeguimiento()"
+                style="width:100%; padding:10px; border-radius:10px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-weight:800; font-size:0.84rem; cursor:pointer;">
+                Ver mis otros pedidos (${otrosPedidosCount})
+              </button>
+            ` : (mostrarMiCuenta ? `
+              <button type="button" data-testid="btn-mi-cuenta-tras-cancelar" onclick="cerrarModalSeguimiento(); activarVistaMiCuenta();"
+                style="width:100%; padding:10px; border-radius:10px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-weight:800; font-size:0.84rem; cursor:pointer;">
+                Ir a Mi Cuenta
+              </button>
+            ` : '')}
+          </div>
+        </div>
+      `;
+    }
+
     async function ejecutarConsultaPorWhatsapp(telefonoRaw, opciones = {}) {
       const tel = String(telefonoRaw || '').trim();
       const modal = document.getElementById('tracking-modal');
@@ -11423,16 +11544,24 @@
         } else {
           abrirFormularioSoloWhatsapp(false);
         }
-        return;
+        return { ok: false, error: 'Teléfono inválido.' };
       }
 
       if (errBox) errBox.style.display = 'none';
       if (btn) {
         btn.disabled = true;
-        btn.textContent = '⏳ Buscando tu pedido...';
+        btn.textContent = 'Buscando tu pedido...';
       } else if (modal && box && !opciones.silenciosoPolling) {
         modal.style.display = 'flex';
-        box.innerHTML = `<div style="padding:32px; text-align:center; color:var(--muted); font-weight:800;">⏳ Consultando el estado en vivo de tu pedido...</div>`;
+        box.innerHTML = `
+          <div style="display:flex; justify-content:flex-end;">
+            <button type="button" onclick="cerrarModalSeguimiento()" aria-label="Cerrar"
+              style="width:32px; height:32px; border-radius:8px; border:none; background:var(--surface-warm); color:var(--muted); font-size:1.25rem; line-height:1; cursor:pointer;">&times;</button>
+          </div>
+          <div style="padding:20px 12px 28px 12px; text-align:center; color:var(--muted); font-weight:800;">
+            Consultando el estado en vivo de tu pedido...
+          </div>
+        `;
       }
 
       try {
@@ -11444,21 +11573,26 @@
             codigo_pedido: opciones.codigoPedidoEspecifico || ''
           })
         });
-        const data = await resp.json();
+        const data = await resp.json().catch(() => ({}));
         if (!resp.ok || !data.ok) {
           if (opciones.desdeMemoriaAutomatica) {
             abrirFormularioSoloWhatsapp(false);
-            return;
+            return { ok: false, error: data.error || '' };
           }
-          if (errBox) {
-            errBox.textContent = data.error || 'No encontramos pedidos asociados a ese WhatsApp.';
-            errBox.style.display = 'block';
+          const errLive = document.getElementById('trk-buscar-error');
+          if (errLive) {
+            errLive.textContent = data.error || 'No encontramos pedidos asociados a ese WhatsApp.';
+            errLive.style.display = 'block';
+          } else if (!opciones.silenciosoPolling) {
+            renderizarEstadoErrorSeguimiento(
+              data.error || 'No encontramos pedidos activos asociados a ese WhatsApp.',
+              {
+                mostrarOtroWa: true,
+                retry: { tipo: 'whatsapp', tel, codigo: opciones.codigoPedidoEspecifico || '' }
+              }
+            );
           }
-          if (btn) {
-            btn.disabled = false;
-            btn.textContent = 'Ver estado de mi pedido →';
-          }
-          return;
+          return { ok: false, error: data.error || `HTTP ${resp.status}` };
         }
 
         _ultimoResultadoWhatsapp = data;
@@ -11487,13 +11621,13 @@
 
         if (opciones.codigoPedidoEspecifico && data.pedido_especifico) {
           _activarVistaSeguimientoPorWhatsapp(data.pedido_especifico, tel, todos.length, { silenciosoPolling: Boolean(opciones.silenciosoPolling) });
-          return;
+          return { ok: true };
         }
 
         // 1 único pedido en tránsito -> abrir directo en 1 paso
         if (enTransito.length === 1) {
           _activarVistaSeguimientoPorWhatsapp(enTransito[0], tel, todos.length, { silenciosoPolling: Boolean(opciones.silenciosoPolling) });
-          return;
+          return { ok: true };
         }
 
         // 2 o más pedidos en tránsito -> mostrar selector directo para elegir con 1 toque
@@ -11504,13 +11638,13 @@
             data.nodo,
             { modoTokenCompleto: false, telefonoWhatsapp: tel }
           );
-          return;
+          return { ok: true };
         }
 
         // Sin pedidos en tránsito pero con pedido reciente -> abrir directo el más reciente (o selector si > 1)
         if (todos.length === 1) {
           _activarVistaSeguimientoPorWhatsapp(todos[0], tel, 1, { silenciosoPolling: Boolean(opciones.silenciosoPolling) });
-          return;
+          return { ok: true };
         }
         if (todos.length > 1) {
           renderizarSelectorPedidosVecino(
@@ -11519,15 +11653,39 @@
             data.nodo,
             { modoTokenCompleto: false, telefonoWhatsapp: tel }
           );
+          return { ok: true };
         }
+
+        if (!opciones.silenciosoPolling) {
+          renderizarEstadoErrorSeguimiento(
+            'No encontramos pedidos activos asociados a ese WhatsApp.',
+            {
+              mostrarOtroWa: true,
+              retry: { tipo: 'whatsapp', tel, codigo: opciones.codigoPedidoEspecifico || '' }
+            }
+          );
+        }
+        return { ok: false, error: 'Sin pedidos activos.' };
       } catch (_) {
-        if (errBox) {
-          errBox.textContent = 'Error de conexión al consultar tu pedido.';
-          errBox.style.display = 'block';
+        const errLive = document.getElementById('trk-buscar-error');
+        if (errLive) {
+          errLive.textContent = 'Error de conexión al consultar tu pedido.';
+          errLive.style.display = 'block';
+        } else if (!opciones.silenciosoPolling) {
+          renderizarEstadoErrorSeguimiento(
+            'Error de conexión al consultar tu pedido. Verificá tu señal e intentá nuevamente.',
+            {
+              mostrarOtroWa: true,
+              retry: { tipo: 'whatsapp', tel, codigo: opciones.codigoPedidoEspecifico || '' }
+            }
+          );
         }
-        if (btn) {
-          btn.disabled = false;
-          btn.textContent = 'Ver estado de mi pedido →';
+        return { ok: false, error: 'Error de red' };
+      } finally {
+        const btnLive = document.getElementById('btn-ejecutar-busqueda-trk');
+        if (btnLive) {
+          btnLive.disabled = false;
+          btnLive.textContent = 'Ver estado de mi pedido →';
         }
       }
     }
@@ -11561,8 +11719,8 @@
     }
 
     async function refrescarSeguimientoWhatsappActivo(silencioso = true) {
-      if (!_trackingWhatsappActivo) return;
-      await ejecutarConsultaPorWhatsapp(_trackingWhatsappActivo.telefono, {
+      if (!_trackingWhatsappActivo) return { ok: false, error: 'Sin sesión activa.' };
+      return ejecutarConsultaPorWhatsapp(_trackingWhatsappActivo.telefono, {
         codigoPedidoEspecifico: _trackingWhatsappActivo.codigo_pedido,
         silenciosoPolling: silencioso
       });
@@ -11707,14 +11865,22 @@
 
     async function abrirSeguimientoPorToken(token, silencioso = false) {
       const cleanTok = String(token || '').trim();
-      if (!cleanTok) return;
+      if (!cleanTok) return { ok: false, error: 'Token vacío.' };
       const modal = document.getElementById('tracking-modal');
       const box = document.getElementById('tracking-card-content');
-      if (!modal || !box) return;
+      if (!modal || !box) return { ok: false, error: 'Modal no disponible.' };
 
       if (!silencioso) {
         modal.style.display = 'flex';
-        box.innerHTML = `<div style="padding:32px; text-align:center; color:var(--muted); font-weight:800;">⏳ Cargando estado en vivo de tu pedido...</div>`;
+        box.innerHTML = `
+          <div style="display:flex; justify-content:flex-end;">
+            <button type="button" onclick="cerrarModalSeguimiento()" aria-label="Cerrar"
+              style="width:32px; height:32px; border-radius:8px; border:none; background:var(--surface-warm); color:var(--muted); font-size:1.25rem; line-height:1; cursor:pointer;">&times;</button>
+          </div>
+          <div style="padding:20px 12px 28px 12px; text-align:center; color:var(--muted); font-weight:800;">
+            Cargando estado en vivo de tu pedido...
+          </div>
+        `;
       }
 
       try {
@@ -11725,12 +11891,12 @@
         const resp = await fetch(endpointSeg, {
           cache: 'no-store'
         });
-        const data = await resp.json();
+        const data = await resp.json().catch(() => ({}));
         if (!resp.ok || !data.ok) {
           if (!silencioso) {
             abrirFormularioSoloWhatsapp(false);
           }
-          return;
+          return { ok: false, error: data.error || `HTTP ${resp.status}` };
         }
 
         if (data.identidad_vecino) {
@@ -11760,10 +11926,18 @@
           created_at: data.pedido.created_at
         });
         _activarVistaSeguimientoConDatos(data, { silencioso: Boolean(silencioso) });
+        return { ok: true };
       } catch (_) {
         if (!silencioso) {
-          box.innerHTML = `<div style="padding:24px; text-align:center; color:#b91c1c; font-weight:800;">No se pudo actualizar el seguimiento. Verificá tu conexión.</div>`;
+          renderizarEstadoErrorSeguimiento(
+            'No se pudo actualizar el seguimiento. Verificá tu conexión e intentá nuevamente.',
+            {
+              mostrarOtroWa: true,
+              retry: { tipo: 'token', token: cleanTok }
+            }
+          );
         }
+        return { ok: false, error: 'Error de red' };
       }
     }
 
@@ -12348,7 +12522,7 @@
       if (mcView && !silencioso && !STATE.miCuentaData) {
         mcView.innerHTML = `
           <div class="mc-card" style="text-align:center; padding:34px 18px; color:var(--muted); font-weight:800;">
-            ⏳ Cargando tu cuenta y el estado en vivo de tus pedidos...
+            Cargando tu cuenta y el estado en vivo de tus pedidos...
           </div>
         `;
       }
@@ -13850,6 +14024,7 @@
         const btnG = document.getElementById('btn-guardar-edit-vecino');
         btnG.disabled = true;
         btnG.textContent = 'Guardando...';
+        let modalCerradoOk = false;
         try {
           const cred = _obtenerCredencialesPedidoVecino(ref);
           const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/pedidos/${encodeURIComponent(ref)}/editar`, {
@@ -13857,28 +14032,55 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ...cred, items: payloadItems })
           });
-          const data = await resp.json();
+          const data = await resp.json().catch(() => ({}));
           if (!resp.ok || !data.ok) {
             mostrarMsg(data.error || `Error HTTP ${resp.status}`);
-            btnG.disabled = false;
-            btnG.textContent = 'Guardar cambios';
             return;
           }
-          await refrescarBannerPedidosRecientes();
-          if (STATE.vistaMiCuentaActiva) await cargarPortalMiCuenta(false);
-          if (_trackingTokenActivo) await abrirSeguimientoPorToken(_trackingTokenActivo, true);
-          else if (_trackingWhatsappActivo) await refrescarSeguimientoWhatsappActivo(true);
+          try { await refrescarBannerPedidosRecientes(); } catch (_) {}
+          if (STATE.vistaMiCuentaActiva) {
+            try { await cargarPortalMiCuenta(false); } catch (_) {}
+          }
+          let refRes = { ok: true };
+          if (_trackingTokenActivo) {
+            refRes = await abrirSeguimientoPorToken(_trackingTokenActivo, true);
+          } else if (_trackingWhatsappActivo) {
+            refRes = await refrescarSeguimientoWhatsappActivo(true);
+          }
           cerrarModal();
+          modalCerradoOk = true;
+          if (refRes && refRes.ok === false && document.getElementById('tracking-modal')?.style.display === 'flex') {
+            renderizarEstadoErrorSeguimiento(
+              'Tus cambios se guardaron correctamente, pero no pudimos refrescar la vista en vivo.',
+              {
+                titulo: 'Cambios guardados',
+                mostrarOtroWa: true,
+                retry: _trackingTokenActivo
+                  ? { tipo: 'token', token: _trackingTokenActivo }
+                  : (_trackingWhatsappActivo ? { tipo: 'whatsapp', tel: _trackingWhatsappActivo.telefono, codigo: _trackingWhatsappActivo.codigo_pedido } : null)
+              }
+            );
+          }
         } catch (_) {
           mostrarMsg('No pudimos guardar los cambios. Intentá nuevamente.');
-          btnG.disabled = false;
-          btnG.textContent = 'Guardar cambios';
+        } finally {
+          if (!modalCerradoOk) {
+            const btnLive = document.getElementById('btn-guardar-edit-vecino');
+            if (btnLive) {
+              btnLive.disabled = false;
+              btnLive.textContent = 'Guardar cambios';
+            }
+          }
         }
       });
     }
 
     async function cambiarPagoEfectivoVecino(ref) {
+      if (STATE._cambiandoPagoEnCurso) return;
       if (!window.confirm('¿Querés cambiar tu pedido para abonarlo en Efectivo al recibir / retirar?')) return;
+      STATE._cambiandoPagoEnCurso = true;
+      const btnsPago = Array.from(document.querySelectorAll('[data-testid^="btn-vecino-cambiar-efectivo-"]'));
+      btnsPago.forEach(b => { b.disabled = true; });
       try {
         const cred = _obtenerCredencialesPedidoVecino(ref);
         const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/pedidos/${encodeURIComponent(ref)}/cambiar-medio-pago`, {
@@ -13886,19 +14088,31 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ...cred, nuevo_medio_pago: 'EFECTIVO' })
         });
-        const data = await resp.json();
-        if (!resp.ok || !data.ok) return alert(data.error || `Error HTTP ${resp.status}`);
-        await refrescarBannerPedidosRecientes();
-        if (STATE.vistaMiCuentaActiva) await cargarPortalMiCuenta(false);
-        if (_trackingTokenActivo) await abrirSeguimientoPorToken(_trackingTokenActivo);
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          alert(data.error || `Error HTTP ${resp.status}`);
+          return;
+        }
+        try { await refrescarBannerPedidosRecientes(); } catch (_) {}
+        if (STATE.vistaMiCuentaActiva) {
+          try { await cargarPortalMiCuenta(false); } catch (_) {}
+        }
+        if (_trackingTokenActivo) await abrirSeguimientoPorToken(_trackingTokenActivo, false);
         else if (_trackingWhatsappActivo) await refrescarSeguimientoWhatsappActivo(false);
       } catch (_) {
         alert('Error cambiando el medio de pago.');
+      } finally {
+        STATE._cambiandoPagoEnCurso = false;
+        btnsPago.forEach(b => { if (b.isConnected) b.disabled = false; });
       }
     }
 
     async function cancelarPedidoVecinoTienda(ref) {
+      if (STATE._cancelandoPedidoEnCurso) return;
       if (!window.confirm('¿Estás seguro de que querés cancelar este pedido?')) return;
+      STATE._cancelandoPedidoEnCurso = true;
+      const btnsCancel = Array.from(document.querySelectorAll('[data-testid^="btn-vecino-cancelar-pedido-"]'));
+      btnsCancel.forEach(b => { b.disabled = true; });
       try {
         const cred = _obtenerCredencialesPedidoVecino(ref);
         const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/pedidos/${encodeURIComponent(ref)}/cancelar`, {
@@ -13906,14 +14120,84 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ...cred, motivo: 'Cancelado por el cliente desde la tienda' })
         });
-        const data = await resp.json();
-        if (!resp.ok || !data.ok) return alert(data.error || `Error HTTP ${resp.status}`);
-        await refrescarBannerPedidosRecientes();
-        if (STATE.vistaMiCuentaActiva) await cargarPortalMiCuenta(false);
-        if (_trackingTokenActivo) await abrirSeguimientoPorToken(_trackingTokenActivo);
-        else if (_trackingWhatsappActivo) await refrescarSeguimientoWhatsappActivo(false);
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          alert(data.error || `Error HTTP ${resp.status}`);
+          return;
+        }
+
+        detenerPollingSeguimiento();
+        STATE.trackingLastFingerprint = '';
+        STATE._ultimoRetrySeguimiento = null;
+
+        const codCancelado = String(
+          data.codigo_pedido ||
+          STATE.seguimientoActivoPayload?.pedido?.codigo_pedido ||
+          _trackingWhatsappActivo?.codigo_pedido ||
+          ref ||
+          ''
+        ).trim().replace(/^#+/, '');
+
+        if (Array.isArray(STATE.pedidosActivosBanner)) {
+          STATE.pedidosActivosBanner = STATE.pedidosActivosBanner.filter(x => {
+            const c = String(x?.pedido?.codigo_pedido || '').trim();
+            const t = String(x?.pedido?.tracking_token || '').trim();
+            return c !== codCancelado && t !== String(ref || '').trim();
+          });
+          STATE.pedidoActivoBannerData = STATE.pedidosActivosBanner[0] || null;
+        }
+        try {
+          const recLocal = obtenerPedidosRecientesLocal().filter(x =>
+            String(x?.codigo_pedido || '').trim() !== codCancelado &&
+            String(x?.tracking_token || '').trim() !== String(ref || '').trim()
+          );
+          localStorage.setItem(_storageKeyPedidosVecino(), JSON.stringify(recLocal));
+        } catch (_) {}
+
+        if (_ultimoResultadoWhatsapp) {
+          if (Array.isArray(_ultimoResultadoWhatsapp.pedidos_en_transito)) {
+            _ultimoResultadoWhatsapp.pedidos_en_transito = _ultimoResultadoWhatsapp.pedidos_en_transito.filter(
+              x => String(x?.pedido?.codigo_pedido || '').trim() !== codCancelado
+            );
+          }
+          if (Array.isArray(_ultimoResultadoWhatsapp.pedidos_todos)) {
+            _ultimoResultadoWhatsapp.pedidos_todos = _ultimoResultadoWhatsapp.pedidos_todos.filter(
+              x => String(x?.pedido?.codigo_pedido || '').trim() !== codCancelado
+            );
+          }
+        }
+
+        if (_trackingTokenActivo && (STATE.seguimientoActivoPayload?.pedido?.tracking_token === _trackingTokenActivo || _trackingTokenActivo === ref)) {
+          _trackingTokenActivo = '';
+        }
+        if (_trackingWhatsappActivo && _trackingWhatsappActivo.codigo_pedido === codCancelado) {
+          _trackingWhatsappActivo = null;
+        }
+        STATE.seguimientoActivoPayload = null;
+
+        const otrosCount = Math.max(
+          Array.isArray(STATE.pedidosActivosBanner) ? STATE.pedidosActivosBanner.length : 0,
+          _ultimoResultadoWhatsapp && Array.isArray(_ultimoResultadoWhatsapp.pedidos_todos) ? _ultimoResultadoWhatsapp.pedidos_todos.length : 0,
+          STATE.miCuentaData && Array.isArray(STATE.miCuentaData.historial_pedidos)
+            ? STATE.miCuentaData.historial_pedidos.filter(p => !p.anulado && String(p.codigo_pedido || '') !== codCancelado && !esPedidoFinalizadoTracking(p.seguimiento)).length
+            : 0
+        );
+
+        renderizarConfirmacionCancelacionPedido({
+          codigo_pedido: codCancelado,
+          reintegro_pendiente_monto: Number(data.reintegro_pendiente_monto || 0),
+          otrosPedidosCount: otrosCount
+        });
+
+        try { await refrescarBannerPedidosRecientes(); } catch (_) {}
+        if (STATE.vistaMiCuentaActiva) {
+          try { await cargarPortalMiCuenta(false); } catch (_) {}
+        }
       } catch (_) {
-        alert('Error cancelando el pedido.');
+        alert('Error de conexión cancelando el pedido. Intentá nuevamente.');
+      } finally {
+        STATE._cancelandoPedidoEnCurso = false;
+        btnsCancel.forEach(b => { if (b.isConnected) b.disabled = false; });
       }
     }
   </script>

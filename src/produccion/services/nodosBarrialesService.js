@@ -20017,6 +20017,8 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
     const client = await db.connect();
     let nodoIdRef = null;
     let vecinoIdRef = null;
+    let codigoPedidoRef = '';
+    let reintegroRef = 0;
     try {
         await client.query('BEGIN');
 
@@ -20044,6 +20046,7 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
         const ped = pedRes.rows[0];
         nodoIdRef = Number(ped.nodo_id);
         vecinoIdRef = ped.vecino_id ? Number(ped.vecino_id) : null;
+        codigoPedidoRef = String(ped.codigo_pedido || '');
 
         const capsAnul = evaluarCapacidadesGestionPedidoVecino(ped, {
             nodo: ped,
@@ -20221,6 +20224,7 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
             ]
         );
 
+        reintegroRef = Number(reintegroPendiente || 0);
         await client.query(
             `UPDATE public.presupuestos
              SET activo = false,
@@ -20229,6 +20233,14 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
                  secuencia = 'Cancelado'
              WHERE id_presupuesto_ext = $1 OR ($2::int IS NOT NULL AND id = $2::int)`,
             [ped.codigo_pedido, ped.presupuesto_id_local || null]
+        );
+
+        await client.query(
+            `UPDATE public.nodos_pedidos_envios_postales
+             SET estado_envio = 'CANCELADO',
+                 updated_at = NOW()
+             WHERE pedido_id = $1::int`,
+            [ped.id]
         );
 
         await sincronizarCanastosEstacionNodos(client);
@@ -20244,6 +20256,8 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
         ok: true,
         nodo_id: nodoIdRef,
         vecino_id: vecinoIdRef,
+        codigo_pedido: codigoPedidoRef,
+        reintegro_pendiente_monto: reintegroRef,
         tablero: await obtenerTableroLiquidacionCobros({ nodo_id: nodoIdRef || 0 })
     };
 }
@@ -21220,6 +21234,8 @@ async function aplicarNotaCreditoPedidoVecino(pedidoId, payload = {}) {
     const client = await db.connect();
     let nodoIdRef = null;
     let vecinoIdRef = null;
+    let codigoPedidoRef = '';
+    let reintegroRef = 0;
     try {
         await client.query('BEGIN');
 
@@ -21246,6 +21262,7 @@ async function aplicarNotaCreditoPedidoVecino(pedidoId, payload = {}) {
         const ped = pedRes.rows[0];
         nodoIdRef = Number(ped.nodo_id);
         vecinoIdRef = ped.vecino_id ? Number(ped.vecino_id) : null;
+        codigoPedidoRef = String(ped.codigo_pedido || '');
 
         const estOperativoActual = String(ped.estado_operativo || '').toUpperCase();
         if (estOperativoActual === 'ANULADO') {
@@ -22464,6 +22481,7 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
 
     const cleanSlug = String(slug || '').trim();
     const telNorm = normalizarTelefonoVecinoNodo(payload.telefono || payload.vecino_telefono || '');
+    const codigoSolicitado = String(payload.codigo_pedido || '').trim().toUpperCase().replace(/^#+/, '');
     if (!telNorm || telNorm.length < 8) {
         throw new Error('Ingresá tu número de WhatsApp con código de área (por ejemplo: 221 501 1102).');
     }
@@ -22491,14 +22509,17 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
          LEFT JOIN public.presupuestos pr ON pr.id = npv.presupuesto_id_local
          WHERE ($1 = '' OR LOWER(nm.slug) = LOWER($1) OR LOWER(COALESCE(nm.slug_historico, '')) = LOWER($1))
            AND COALESCE(nm.activo, true) = true
-           AND COALESCE(npv.estado_operativo, '') <> 'ANULADO'
+           AND (
+               COALESCE(npv.estado_operativo, '') <> 'ANULADO'
+               OR ($4 <> '' AND UPPER(TRIM(npv.codigo_pedido)) = $4)
+           )
            AND (
                nv.telefono_normalizado = $2
                OR RIGHT(REGEXP_REPLACE(COALESCE(nv.telefono_normalizado, npv.vecino_telefono, ''), '[^0-9]', '', 'g'), 8) = $3
            )
          ORDER BY npv.id DESC
          LIMIT 12`,
-        [cleanSlug, telNorm, ultimos8]
+        [cleanSlug, telNorm, ultimos8, codigoSolicitado]
     );
 
     const filasCoincidentes = res.rows.filter(r => {
@@ -22720,13 +22741,17 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
         };
     }));
 
-    const pedidosEnTransito = pedidosArmados.filter(x => !esSeguimientoFinalizadoNodo(x.seguimiento));
-    const pedidosEntregados = pedidosArmados.filter(x => esSeguimientoFinalizadoNodo(x.seguimiento));
+    const pedidosNoAnulados = pedidosArmados.filter(x => !x.seguimiento?.anulado);
+    const pedidosEnTransito = pedidosNoAnulados.filter(x => !esSeguimientoFinalizadoNodo(x.seguimiento));
+    const pedidosEntregados = pedidosNoAnulados.filter(x => esSeguimientoFinalizadoNodo(x.seguimiento));
 
-    const codigoSolicitado = String(payload.codigo_pedido || '').trim().toUpperCase().replace(/^#+/, '');
     const pedidoEspecifico = codigoSolicitado
         ? pedidosArmados.find(x => String(x.pedido.codigo_pedido || '').toUpperCase() === codigoSolicitado) || null
         : null;
+
+    if (!codigoSolicitado && pedidosNoAnulados.length === 0) {
+        throw new Error('No encontramos pedidos activos ni recientes asociados a ese WhatsApp. Verificá que sea el mismo número con el que hiciste tu compra.');
+    }
 
     return {
         modo_privacidad_enmascarada: true,
@@ -22734,7 +22759,7 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
         nodo: nodoPublico,
         pedidos_en_transito: pedidosEnTransito,
         pedidos_entregados: pedidosEntregados,
-        pedidos_todos: pedidosArmados,
+        pedidos_todos: pedidosNoAnulados,
         pedido_especifico: pedidoEspecifico,
         modo_laboratorio: esModoLab,
         telefono_whatsapp_pruebas: '5492216615746'
