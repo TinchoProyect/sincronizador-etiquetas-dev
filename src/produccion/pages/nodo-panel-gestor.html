@@ -3349,6 +3349,10 @@
         try {
           if (data.es_superadmin) {
             localStorage.setItem(KEY_SUPERADMIN_GESTOR_JWT, data.token);
+            localStorage.setItem('lamda_nodo_dispositivo_rol', 'ADMIN');
+            localStorage.setItem('lamda_nodo_dispositivo_etiqueta', `Superadmin LAMDA (${String(data.usuario || 'admin')})`);
+            const slugNormAdm = String(slug || '').trim().toLowerCase();
+            if (slugNormAdm) localStorage.removeItem('lamda_nodo_cliente_forzado_' + slugNormAdm);
             const curNodeTok = localStorage.getItem(obtenerKeyStorageTokenGestor(slug));
             if (curNodeTok) localStorage.removeItem(obtenerKeyStorageTokenGestor(slug));
           } else {
@@ -3501,13 +3505,19 @@
       GSTATE.slug = data.nodo.slug;
       try {
         const slugNormGestor = String(data.nodo.slug || GSTATE.slug || '').trim().toLowerCase();
-        if (slugNormGestor) {
+        if (data.sesion_gestor?.es_superadmin) {
+          localStorage.setItem('lamda_nodo_dispositivo_rol', 'ADMIN');
+          localStorage.setItem(
+            'lamda_nodo_dispositivo_etiqueta',
+            `Superadmin LAMDA (${String(data.sesion_gestor?.usuario || 'admin')})`
+          );
+        } else if (slugNormGestor) {
           localStorage.setItem('lamda_nodo_gestor_slug_' + slugNormGestor, '1');
           localStorage.setItem('lamda_nodo_gestor_etiqueta_' + slugNormGestor, `Gestor ${data.nodo.nombre_marca || slugNormGestor}`);
-        }
-        // Limpiar marca global legacy 'GESTOR' para que abrir /gestor/:slug nunca contamine otros nodos
-        if (String(localStorage.getItem('lamda_nodo_dispositivo_rol') || '').trim().toUpperCase() === 'GESTOR') {
-          localStorage.removeItem('lamda_nodo_dispositivo_rol');
+          // Limpiar marca global legacy 'GESTOR' para que abrir /gestor/:slug nunca contamine otros nodos
+          if (String(localStorage.getItem('lamda_nodo_dispositivo_rol') || '').trim().toUpperCase() === 'GESTOR') {
+            localStorage.removeItem('lamda_nodo_dispositivo_rol');
+          }
         }
       } catch (_) {}
       GSTATE.modoLaboratorio = Boolean(data.modo_laboratorio);

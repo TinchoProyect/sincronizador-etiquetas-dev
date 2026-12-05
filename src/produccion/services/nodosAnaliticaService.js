@@ -24,8 +24,337 @@ const TIPOS_EVENTO_TIENDA_PERMITIDOS = new Set([
     'checkout_paso',
     'checkout_abandono',
     'pedido_confirmado',
+    'pedido_cancelado',
+    'pedido_editado',
+    'consulta_seguimiento_whatsapp',
+    'consulta_stock_producto',
     'marcar_admin_gestor'
 ]);
+
+const ROLES_TRAFICO_PERMITIDOS = new Set(['CLIENTE', 'NODO_GESTOR', 'LAMDA_SUPERADMIN', 'BOT']);
+
+let _cacheTelefonosInternos = { lista: null, expiresAt: 0 };
+
+function formatearFechaIsoAArtDisplay(isoFecha) {
+    const s = String(isoFecha || '').trim();
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})(.*)$/);
+    if (!m) return s || '—';
+    return `${m[3]}/${m[2]}/${m[1]}${m[4] || ''}`;
+}
+
+function formatearFechaHoraArt(dateOrIso) {
+    if (!dateOrIso) return '—';
+    if (typeof dateOrIso === 'string' && /^\d{2}\/\d{2}\/\d{4}\s+\d{2}:\d{2}/.test(dateOrIso.trim())) {
+        return dateOrIso.trim().slice(0, 16);
+    }
+    try {
+        const d = dateOrIso instanceof Date ? dateOrIso : new Date(dateOrIso);
+        if (Number.isNaN(d.getTime())) return formatearFechaIsoAArtDisplay(String(dateOrIso));
+        const parts = new Intl.DateTimeFormat('es-AR', {
+            timeZone: 'America/Argentina/Buenos_Aires',
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false
+        }).formatToParts(d);
+        const get = (t) => parts.find(p => p.type === t)?.value || '00';
+        return `${get('day')}/${get('month')}/${get('year')} ${get('hour')}:${get('minute')}`;
+    } catch (_) {
+        return String(dateOrIso);
+    }
+}
+
+function formatearAntiguedadLegible(segundosRaw) {
+    const seg = Math.max(0, Math.round(Number(segundosRaw || 0)));
+    if (seg < 60) return 'hace menos de 1 min';
+    const min = Math.round(seg / 60);
+    if (min < 60) return `hace ${min} min`;
+    const hs = Math.floor(min / 60);
+    const remMin = min % 60;
+    if (hs < 24) {
+        return remMin > 0 ? `hace ${hs} hs ${remMin} min` : `hace ${hs} ${hs === 1 ? 'hora' : 'hs'}`;
+    }
+    const dias = Math.floor(hs / 24);
+    const remHs = hs % 24;
+    return remHs > 0 ? `hace ${dias} ${dias === 1 ? 'día' : 'días'} ${remHs} hs` : `hace ${dias} ${dias === 1 ? 'día' : 'días'}`;
+}
+
+function telefonosCoinciden(telA, telB) {
+    const a = normalizarTelefonoSimple(telA);
+    const b = normalizarTelefonoSimple(telB);
+    if (!a || !b || a.length < 7 || b.length < 7) return false;
+    if (a === b) return true;
+    const u8a = a.slice(-8);
+    const u8b = b.slice(-8);
+    return u8a.length >= 8 && u8a === u8b;
+}
+
+function extraerTelefonosGestorNodo(nodo = {}) {
+    const out = [];
+    if (nodo.gestor_telefono) out.push(String(nodo.gestor_telefono));
+    const cfgPub = (nodo.config_perfil_publico && typeof nodo.config_perfil_publico === 'object')
+        ? nodo.config_perfil_publico
+        : {};
+    if (cfgPub.whatsapp_activo_numero) out.push(String(cfgPub.whatsapp_activo_numero));
+    if (cfgPub.whatsapp_tienda) out.push(String(cfgPub.whatsapp_tienda));
+    if (Array.isArray(cfgPub.whatsapp_lineas)) {
+        for (const ln of cfgPub.whatsapp_lineas) {
+            if (ln && ln.numero) out.push(String(ln.numero));
+        }
+    }
+    return out;
+}
+
+async function obtenerTelefonosInternosPrueba(runner = null, { forzar = false } = {}) {
+    const ahora = Date.now();
+    if (!runner && !forzar && _cacheTelefonosInternos.lista && _cacheTelefonosInternos.expiresAt > ahora) {
+        return _cacheTelefonosInternos.lista;
+    }
+    const q = runner || db;
+    await asegurarEsquemaAnaliticaNodos(runner || null);
+    const res = await q.query(
+        `SELECT telefonos_internos_prueba
+         FROM public.nodos_configuracion_canal
+         WHERE id = 1
+         LIMIT 1`
+    ).catch(() => ({ rows: [] }));
+    const rawArr = Array.isArray(res.rows[0]?.telefonos_internos_prueba)
+        ? res.rows[0].telefonos_internos_prueba
+        : [];
+    const norm = [];
+    const vistos = new Set();
+    for (const item of rawArr) {
+        const rawTel = typeof item === 'string' ? item : (item?.telefono_display || item?.telefono_normalizado || item?.telefono || '');
+        const telN = normalizarTelefonoSimple(rawTel);
+        if (!telN || telN.length < 8 || vistos.has(telN)) continue;
+        vistos.add(telN);
+        norm.push({
+            telefono_normalizado: telN,
+            telefono_display: limpiarTextoCorto(typeof item === 'object' ? (item.telefono_display || rawTel) : rawTel, 40) || telN,
+            etiqueta: limpiarTextoCorto(typeof item === 'object' ? item.etiqueta : '', 80) || 'Equipo Interno LAMDA'
+        });
+    }
+    if (!runner) {
+        _cacheTelefonosInternos = { lista: norm, expiresAt: ahora + 30000 };
+    }
+    return norm;
+}
+
+async function clasificarRolTraficoServidor({
+    nodo = null,
+    telNorm = null,
+    esIaBot = false,
+    flagClienteAdmin = null,
+    rolClienteHint = null,
+    etiquetaCliente = null,
+    telefonosInternos = null,
+    runner = null
+} = {}) {
+    if (esIaBot) {
+        return { rol_trafico: 'BOT', es_admin_gestor: false, etiqueta_auto: null };
+    }
+    const internos = Array.isArray(telefonosInternos)
+        ? telefonosInternos
+        : await obtenerTelefonosInternosPrueba(runner);
+
+    if (telNorm && telNorm.length >= 7) {
+        const matchInt = internos.find(it => telefonosCoinciden(it.telefono_normalizado, telNorm));
+        if (matchInt) {
+            return {
+                rol_trafico: 'LAMDA_SUPERADMIN',
+                es_admin_gestor: true,
+                etiqueta_auto: matchInt.etiqueta || 'Equipo Interno LAMDA'
+            };
+        }
+        const telsGestor = extraerTelefonosGestorNodo(nodo || {});
+        if (telsGestor.some(tg => telefonosCoinciden(tg, telNorm))) {
+            return {
+                rol_trafico: 'NODO_GESTOR',
+                es_admin_gestor: true,
+                etiqueta_auto: `Gestor ${(nodo?.nombre_marca || nodo?.slug || '').trim()}`.trim()
+            };
+        }
+    }
+
+    const hintUp = String(rolClienteHint || '').trim().toUpperCase();
+    const etqClean = limpiarTextoCorto(etiquetaCliente, 120) || '';
+    if (flagClienteAdmin === true) {
+        if (hintUp === 'LAMDA_SUPERADMIN' || /superadmin|admin\s*lamda|panel\s*interno|prueba\s*m[oó]vil/i.test(etqClean)) {
+            return {
+                rol_trafico: 'LAMDA_SUPERADMIN',
+                es_admin_gestor: true,
+                etiqueta_auto: etqClean || 'Superadmin / Interno LAMDA'
+            };
+        }
+        return {
+            rol_trafico: 'NODO_GESTOR',
+            es_admin_gestor: true,
+            etiqueta_auto: etqClean || `Gestor ${(nodo?.nombre_marca || nodo?.slug || '').trim()}`.trim()
+        };
+    }
+
+    return { rol_trafico: 'CLIENTE', es_admin_gestor: false, etiqueta_auto: null };
+}
+
+async function reclasificarPorTelefonosInternosPrueba(internos = [], runner = db) {
+    if (!Array.isArray(internos) || internos.length === 0) return { visitantes_actualizados: 0 };
+    const telsNorm = internos.map(x => x.telefono_normalizado).filter(Boolean);
+    const sufijos8 = telsNorm.map(t => t.slice(-8)).filter(s => s.length >= 8);
+    if (telsNorm.length === 0) return { visitantes_actualizados: 0 };
+
+    const visRes = await runner.query(
+        `UPDATE public.nodos_tienda_visitantes
+         SET rol_trafico = 'LAMDA_SUPERADMIN',
+             es_admin_gestor = true,
+             etiqueta_dispositivo = COALESCE(NULLIF(TRIM(etiqueta_dispositivo), ''), 'Equipo Interno LAMDA')
+         WHERE (telefono_normalizado = ANY($1::text[])
+                OR RIGHT(COALESCE(telefono_normalizado, ''), 8) = ANY($2::text[]))
+           AND (rol_trafico <> 'LAMDA_SUPERADMIN' OR es_admin_gestor = false)
+         RETURNING visitor_id`,
+        [telsNorm, sufijos8]
+    );
+
+    await runner.query(
+        `UPDATE public.nodos_tienda_eventos e
+         SET rol_trafico = 'LAMDA_SUPERADMIN',
+             es_admin_gestor = true
+         FROM public.nodos_tienda_visitantes v
+         WHERE v.visitor_id = e.visitor_id
+           AND v.rol_trafico = 'LAMDA_SUPERADMIN'
+           AND e.es_ia_bot = false
+           AND (e.rol_trafico <> 'LAMDA_SUPERADMIN' OR e.es_admin_gestor = false)`
+    );
+
+    await runner.query(
+        `UPDATE public.nodos_tienda_carritos_activos c
+         SET rol_trafico = 'LAMDA_SUPERADMIN',
+             es_admin_gestor = true
+         WHERE (
+             c.telefono_normalizado = ANY($1::text[])
+             OR RIGHT(COALESCE(c.telefono_normalizado, ''), 8) = ANY($2::text[])
+             OR EXISTS (
+                 SELECT 1 FROM public.nodos_tienda_visitantes v
+                 WHERE v.visitor_id = c.visitor_id AND v.rol_trafico = 'LAMDA_SUPERADMIN'
+             )
+         )
+           AND (c.rol_trafico <> 'LAMDA_SUPERADMIN' OR c.es_admin_gestor = false)`,
+        [telsNorm, sufijos8]
+    );
+
+    return { visitantes_actualizados: visRes.rowCount || 0 };
+}
+
+async function guardarTelefonosInternosPrueba(listaIn = [], runner = null) {
+    const q = runner || db;
+    await asegurarEsquemaAnaliticaNodos(runner || null);
+    const items = Array.isArray(listaIn) ? listaIn : [];
+    const limpios = [];
+    const vistos = new Set();
+    for (const raw of items) {
+        const rawTel = typeof raw === 'string' ? raw : (raw?.telefono_display || raw?.telefono || raw?.telefono_normalizado || '');
+        const telN = normalizarTelefonoSimple(rawTel);
+        if (!telN || telN.length < 8 || vistos.has(telN)) continue;
+        vistos.add(telN);
+        const etq = limpiarTextoCorto(typeof raw === 'object' ? raw.etiqueta : '', 80) || 'Equipo Interno LAMDA';
+        limpios.push({
+            telefono_normalizado: telN,
+            telefono_display: limpiarTextoCorto(typeof raw === 'object' ? (raw.telefono_display || rawTel) : rawTel, 40) || telN,
+            etiqueta: etq
+        });
+    }
+
+    await q.query(
+        `UPDATE public.nodos_configuracion_canal
+         SET telefonos_internos_prueba = $1::jsonb,
+             updated_at = NOW()
+         WHERE id = 1`,
+        [JSON.stringify(limpios)]
+    );
+    _cacheTelefonosInternos = { lista: limpios, expiresAt: Date.now() + 30000 };
+    const reclas = await reclasificarPorTelefonosInternosPrueba(limpios, q);
+    return { ok: true, telefonos: limpios, reclasificados: reclas.visitantes_actualizados };
+}
+
+async function clasificarVisitanteManualDesdeCentro(visitorId, {
+    rol_trafico = 'LAMDA_SUPERADMIN',
+    agregar_telefono_interno = false,
+    etiqueta = null
+} = {}, runner = null) {
+    const vid = limpiarTextoCorto(visitorId, 80);
+    if (!vid) {
+        const err = new Error('visitor_id requerido.');
+        err.statusCode = 400;
+        throw err;
+    }
+    const rolUp = String(rol_trafico || 'LAMDA_SUPERADMIN').trim().toUpperCase();
+    if (!['CLIENTE', 'NODO_GESTOR', 'LAMDA_SUPERADMIN'].includes(rolUp)) {
+        const err = new Error('rol_trafico inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+    const q = runner || db;
+    await asegurarEsquemaAnaliticaNodos(runner || null);
+    const esAdmin = rolUp !== 'CLIENTE';
+    const etqLimpia = limpiarTextoCorto(etiqueta, 120) ||
+        (rolUp === 'LAMDA_SUPERADMIN' ? 'Interno LAMDA (manual)' : (rolUp === 'NODO_GESTOR' ? 'Gestor Nodo (manual)' : null));
+
+    const visUpd = await q.query(
+        `UPDATE public.nodos_tienda_visitantes
+         SET rol_trafico = $2::varchar,
+             es_admin_gestor = $3::boolean,
+             etiqueta_dispositivo = CASE WHEN $3::boolean THEN COALESCE($4::varchar, etiqueta_dispositivo, 'Interno') ELSE NULL END
+         WHERE visitor_id = $1::varchar
+         RETURNING visitor_id, vecino_nombre, vecino_telefono, telefono_normalizado`,
+        [vid, rolUp, esAdmin, etqLimpia]
+    );
+    if (visUpd.rowCount === 0) {
+        const err = new Error('Visitante no encontrado.');
+        err.statusCode = 404;
+        throw err;
+    }
+
+    await q.query(
+        `UPDATE public.nodos_tienda_eventos
+         SET rol_trafico = $2::varchar,
+             es_admin_gestor = $3::boolean
+         WHERE visitor_id = $1::varchar
+           AND es_ia_bot = false`,
+        [vid, rolUp, esAdmin]
+    );
+
+    await q.query(
+        `UPDATE public.nodos_tienda_carritos_activos
+         SET rol_trafico = $2::varchar,
+             es_admin_gestor = $3::boolean
+         WHERE visitor_id = $1::varchar`,
+        [vid, rolUp, esAdmin]
+    );
+
+    const rowVis = visUpd.rows[0];
+    let telAgregado = false;
+    if (agregar_telefono_interno && esAdmin && rowVis?.telefono_normalizado) {
+        const actuales = await obtenerTelefonosInternosPrueba(q, { forzar: true });
+        if (!actuales.some(t => telefonosCoinciden(t.telefono_normalizado, rowVis.telefono_normalizado))) {
+            actuales.push({
+                telefono_normalizado: rowVis.telefono_normalizado,
+                telefono_display: rowVis.vecino_telefono || rowVis.telefono_normalizado,
+                etiqueta: rowVis.vecino_nombre ? `${rowVis.vecino_nombre} (Interno)` : (etqLimpia || 'Equipo Interno LAMDA')
+            });
+            await guardarTelefonosInternosPrueba(actuales, q);
+            telAgregado = true;
+        }
+    }
+
+    return {
+        ok: true,
+        visitor_id: vid,
+        rol_trafico: rolUp,
+        es_admin_gestor: esAdmin,
+        telefono_agregado_a_internos: telAgregado
+    };
+}
 
 function limpiarTextoCorto(val, maxLen = 160) {
     if (val === undefined || val === null) return null;
@@ -282,7 +611,8 @@ async function resolverNodoBasico(slugOrId, runner = db) {
     if (!raw) return null;
     const idNum = /^\d+$/.test(raw) ? Number(raw) : -1;
     const res = await runner.query(
-        `SELECT id, codigo_nodo, slug, slug_historico, nombre_marca, activo
+        `SELECT id, codigo_nodo, slug, slug_historico, nombre_marca, activo,
+                gestor_telefono, COALESCE(config_perfil_publico, '{}'::jsonb) AS config_perfil_publico
          FROM public.nodos_maestro
          WHERE ($1::int > 0 AND id = $1::int)
             OR LOWER(slug) = LOWER($2)
@@ -297,7 +627,8 @@ async function resolverNodoBasico(slugOrId, runner = db) {
 
 /**
  * Vincula progresiva y retroactivamente un visitor_id con la identidad real de un vecino
- * cuando compra, abre /seguimiento/:token, /mi-cuenta/:portalToken o consulta por WhatsApp.
+ * cuando compra, abre /seguimiento/:token, /mi-cuenta/:portalToken, consulta por WhatsApp,
+ * edita/cancela pedido o solicita aviso de stock.
  */
 async function vincularVisitanteConVecino({
     visitorId,
@@ -308,6 +639,7 @@ async function vincularVisitanteConVecino({
     telefonoNormalizado = null,
     identificadoVia = 'INTERACCION',
     pedidoConfirmado = false,
+    pedidoId = null,
     ipOrigen = null,
     userAgent = null,
     client = null
@@ -322,6 +654,11 @@ async function vincularVisitanteConVecino({
     let vNombre = limpiarTextoCorto(vecinoNombre, 160);
     let vTel = limpiarTextoCorto(vecinoTelefono, 60);
     let telNorm = limpiarTextoCorto(telefonoNormalizado || normalizarTelefonoSimple(vTel || ''), 40);
+    let nodoObj = null;
+
+    if (nodoId) {
+        nodoObj = await resolverNodoBasico(nodoId, runner).catch(() => null);
+    }
 
     if (vId && (!vNombre || !vTel)) {
         const vecRes = await runner.query(
@@ -333,24 +670,47 @@ async function vincularVisitanteConVecino({
             vNombre = vNombre || vecRes.rows[0].nombre_completo;
             vTel = vTel || vecRes.rows[0].telefono_whatsapp;
             telNorm = telNorm || vecRes.rows[0].telefono_normalizado;
-            if (!nodoId) nodoId = vecRes.rows[0].nodo_id;
+            if (!nodoId) {
+                nodoId = vecRes.rows[0].nodo_id;
+                nodoObj = await resolverNodoBasico(nodoId, runner).catch(() => null);
+            }
         }
-    } else if (!vId && telNorm && nodoId) {
-        const vecRes = await runner.query(
-            `SELECT id, nombre_completo, telefono_whatsapp, telefono_normalizado
-             FROM public.nodos_vecinos
-             WHERE nodo_id = $1::int AND telefono_normalizado = $2
-             LIMIT 1`,
-            [Number(nodoId), telNorm]
-        );
-        if (vecRes.rows[0]) {
-            vId = Number(vecRes.rows[0].id);
-            vNombre = vNombre || vecRes.rows[0].nombre_completo;
-            vTel = vTel || vecRes.rows[0].telefono_whatsapp;
+    } else if (!vId && telNorm) {
+        if (nodoId) {
+            const vecRes = await runner.query(
+                `SELECT id, nombre_completo, telefono_whatsapp, telefono_normalizado
+                 FROM public.nodos_vecinos
+                 WHERE nodo_id = $1::int AND telefono_normalizado = $2
+                 LIMIT 1`,
+                [Number(nodoId), telNorm]
+            );
+            if (vecRes.rows[0]) {
+                vId = Number(vecRes.rows[0].id);
+                vNombre = vNombre || vecRes.rows[0].nombre_completo;
+                vTel = vTel || vecRes.rows[0].telefono_whatsapp;
+            }
+        }
+        if (!vNombre) {
+            const vecRedRes = await runner.query(
+                `SELECT nombre_completo, telefono_whatsapp
+                 FROM public.nodos_vecinos
+                 WHERE telefono_normalizado = $1
+                 ORDER BY updated_at DESC NULLS LAST, id DESC
+                 LIMIT 1`,
+                [telNorm]
+            );
+            if (vecRedRes.rows[0]) {
+                vNombre = vNombre || vecRedRes.rows[0].nombre_completo;
+                vTel = vTel || vecRedRes.rows[0].telefono_whatsapp;
+            }
         }
     }
 
     const uaInfo = detectarAgenteOSistemaNodo(userAgent || '');
+    const clasifTel = telNorm
+        ? await clasificarRolTraficoServidor({ nodo: nodoObj, telNorm, esIaBot: uaInfo.esIaBot, runner })
+        : null;
+    const forzarRolInterno = Boolean(clasifTel && clasifTel.es_admin_gestor);
 
     const paramsVincular = [
         vid,
@@ -364,7 +724,10 @@ async function vincularVisitanteConVecino({
         uaInfo.sistema,
         Boolean(pedidoConfirmado),
         limpiarTextoCorto(ipOrigen, 80),
-        limpiarTextoCorto(userAgent, 500)
+        limpiarTextoCorto(userAgent, 500),
+        forzarRolInterno ? clasifTel.rol_trafico : null,
+        forzarRolInterno ? Boolean(clasifTel.es_admin_gestor) : null,
+        forzarRolInterno ? (clasifTel.etiqueta_auto || null) : null
     ];
 
     const updVis = await runner.query(
@@ -377,6 +740,9 @@ async function vincularVisitanteConVecino({
             identificado_via = COALESCE($7::varchar, identificado_via),
             dispositivo_modo = COALESCE($8::varchar, dispositivo_modo),
             sistema_operativo = COALESCE($9::varchar, sistema_operativo),
+            rol_trafico = COALESCE($13::varchar, rol_trafico),
+            es_admin_gestor = COALESCE($14::boolean, es_admin_gestor),
+            etiqueta_dispositivo = COALESCE($15::varchar, etiqueta_dispositivo),
             total_pedidos_confirmados = total_pedidos_confirmados + (CASE WHEN $10::boolean THEN 1 ELSE 0 END),
             carrito_actual_json = CASE WHEN $10::boolean THEN '[]'::jsonb ELSE carrito_actual_json END,
             carrito_actual_unidades = CASE WHEN $10::boolean THEN 0 ELSE carrito_actual_unidades END,
@@ -395,6 +761,7 @@ async function vincularVisitanteConVecino({
                 visitor_id, primer_nodo_id, ultimo_nodo_id,
                 vecino_id, vecino_nombre, vecino_telefono, telefono_normalizado, identificado_via,
                 dispositivo_modo, sistema_operativo,
+                rol_trafico, es_admin_gestor, etiqueta_dispositivo,
                 total_sesiones, total_eventos, total_pedidos_confirmados,
                 carrito_actual_json, carrito_actual_unidades, carrito_actual_subtotal,
                 ultimo_pedido_at, ultima_ip, user_agent
@@ -403,6 +770,7 @@ async function vincularVisitanteConVecino({
                 $1::varchar, $2::int, $2::int,
                 $3::int, $4::varchar, $5::varchar, $6::varchar, $7::varchar,
                 $8::varchar, $9::varchar,
+                COALESCE($13::varchar, 'CLIENTE'), COALESCE($14::boolean, false), $15::varchar,
                 1, 0, CASE WHEN $10::boolean THEN 1 ELSE 0 END,
                 '[]'::jsonb, 0, 0.00,
                 CASE WHEN $10::boolean THEN NOW() ELSE NULL::timestamptz END,
@@ -414,16 +782,59 @@ async function vincularVisitanteConVecino({
         );
     }
 
-    if (vId) {
+    if (vId || forzarRolInterno) {
         await runner.query(
             `UPDATE public.nodos_tienda_eventos
-             SET vecino_id = $1::int
-             WHERE visitor_id = $2 AND vecino_id IS NULL`,
-            [vId, vid]
+             SET vecino_id = COALESCE(vecino_id, $2::int),
+                 rol_trafico = CASE WHEN $3::varchar IS NOT NULL AND es_ia_bot = false THEN $3::varchar ELSE rol_trafico END,
+                 es_admin_gestor = CASE WHEN $4::boolean IS NOT NULL AND es_ia_bot = false THEN $4::boolean ELSE es_admin_gestor END
+             WHERE visitor_id = $1::varchar`,
+            [vid, vId, forzarRolInterno ? clasifTel.rol_trafico : null, forzarRolInterno ? true : null]
         );
     }
 
-    return { ok: true, visitor_id: vid, vecino_id: vId, vecino_nombre: vNombre };
+    // Backfill en carritos por nodo del mismo visitante (y cierre a CONVERTIDO si confirmó pedido en ese nodo)
+    await runner.query(
+        `UPDATE public.nodos_tienda_carritos_activos
+         SET vecino_id = COALESCE($2::int, vecino_id),
+             vecino_nombre = COALESCE($3::varchar, vecino_nombre),
+             vecino_telefono = COALESCE($4::varchar, vecino_telefono),
+             telefono_normalizado = COALESCE($5::varchar, telefono_normalizado),
+             rol_trafico = CASE WHEN $6::varchar IS NOT NULL THEN $6::varchar ELSE rol_trafico END,
+             es_admin_gestor = CASE WHEN $7::boolean IS NOT NULL THEN $7::boolean ELSE es_admin_gestor END,
+             estado = CASE WHEN $8::boolean AND nodo_id = COALESCE($9::int, nodo_id) THEN 'CONVERTIDO' ELSE estado END,
+             unidades = CASE WHEN $8::boolean AND nodo_id = COALESCE($9::int, nodo_id) THEN 0 ELSE unidades END,
+             subtotal = CASE WHEN $8::boolean AND nodo_id = COALESCE($9::int, nodo_id) THEN 0.00 ELSE subtotal END,
+             items_json = CASE WHEN $8::boolean AND nodo_id = COALESCE($9::int, nodo_id) THEN '[]'::jsonb ELSE items_json END,
+             pedido_id_convertido = CASE WHEN $8::boolean AND nodo_id = COALESCE($9::int, nodo_id) THEN COALESCE($10::int, pedido_id_convertido) ELSE pedido_id_convertido END,
+             actualizado_at = CASE WHEN $8::boolean AND nodo_id = COALESCE($9::int, nodo_id) THEN NOW() ELSE actualizado_at END
+         WHERE visitor_id = $1::varchar`,
+        [
+            vid,
+            vId,
+            vNombre,
+            vTel,
+            telNorm || null,
+            forzarRolInterno ? clasifTel.rol_trafico : null,
+            forzarRolInterno ? true : null,
+            Boolean(pedidoConfirmado),
+            nodoId ? Number(nodoId) : null,
+            pedidoId ? Number(pedidoId) : null
+        ]
+    );
+
+    if (telNorm && vNombre) {
+        await runner.query(
+            `UPDATE public.nodos_tienda_visitantes
+             SET vecino_nombre = COALESCE(NULLIF(TRIM(vecino_nombre), ''), $2::varchar),
+                 vecino_telefono = COALESCE(NULLIF(TRIM(vecino_telefono), ''), $3::varchar)
+             WHERE telefono_normalizado = $1::varchar
+               AND (vecino_nombre IS NULL OR TRIM(vecino_nombre) = '')`,
+            [telNorm, vNombre, vTel]
+        );
+    }
+
+    return { ok: true, visitor_id: vid, vecino_id: vId, vecino_nombre: vNombre, telefono_normalizado: telNorm };
 }
 
 /**
@@ -472,7 +883,7 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
     // Consultar visitante previo para identidad conocida y trazabilidad por nodo
     const prevRes = await db.query(
         `SELECT id, ultimo_nodo_id, vecino_id, vecino_nombre, vecino_telefono, telefono_normalizado,
-                es_admin_gestor, etiqueta_dispositivo, ultimo_origen_trafico, ultima_visita_at
+                es_admin_gestor, rol_trafico, etiqueta_dispositivo, ultimo_origen_trafico, ultima_visita_at
          FROM public.nodos_tienda_visitantes
          WHERE visitor_id = $1
          LIMIT 1`,
@@ -480,25 +891,7 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
     );
     const prev = prevRes.rows[0] || null;
 
-    // Clasificación por evento y por nodo (sin efecto sticky irreversible entre nodos ni al pasar a Cliente Real)
-    const accionAdmin = String(payload.accion_admin_gestor || '').trim().toUpperCase();
-    let esAdminGestor;
-    if (accionAdmin === 'DESACTIVAR') {
-        esAdminGestor = false;
-    } else if (accionAdmin === 'ACTIVAR') {
-        esAdminGestor = true;
-    } else if (payload.es_admin_gestor !== undefined && payload.es_admin_gestor !== null) {
-        esAdminGestor = Boolean(payload.es_admin_gestor);
-    } else {
-        // Fallback solo para llamadas sin flag explícito: heredar únicamente si pertenece al mismo nodo
-        esAdminGestor = Boolean(prev?.es_admin_gestor && Number(prev?.ultimo_nodo_id) === Number(nodo.id));
-    }
-
-    const etiquetaDispositivo = esAdminGestor
-        ? (limpiarTextoCorto(payload.etiqueta_dispositivo, 120) || (Number(prev?.ultimo_nodo_id) === Number(nodo.id) ? prev?.etiqueta_dispositivo : null) || null)
-        : null;
-
-    // Resolver identidad progresiva si vienen pistas (portal_token, tracking_token, teléfono o pedido_id)
+    // Resolver identidad progresiva primero (portal_token, tracking_token, teléfono local o cross-nodo)
     let vecinoId = prev?.vecino_id ? Number(prev.vecino_id) : null;
     let vecinoNombre = limpiarTextoCorto(payload.vecino_nombre, 160) || prev?.vecino_nombre || null;
     let vecinoTelefono = limpiarTextoCorto(payload.vecino_telefono, 60) || prev?.vecino_telefono || null;
@@ -510,12 +903,14 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
 
     if (!vecinoId && portalTokenHint && portalTokenHint.length >= 16) {
         const rPt = await db.query(
-            `SELECT id, nombre_completo, telefono_whatsapp, telefono_normalizado
+            `SELECT id, nodo_id, nombre_completo, telefono_whatsapp, telefono_normalizado
              FROM public.nodos_vecinos WHERE portal_token = $1 LIMIT 1`,
             [portalTokenHint]
         );
         if (rPt.rows[0]) {
-            vecinoId = Number(rPt.rows[0].id);
+            if (Number(rPt.rows[0].nodo_id) === Number(nodo.id)) {
+                vecinoId = Number(rPt.rows[0].id);
+            }
             vecinoNombre = rPt.rows[0].nombre_completo || vecinoNombre;
             vecinoTelefono = rPt.rows[0].telefono_whatsapp || vecinoTelefono;
             telNorm = rPt.rows[0].telefono_normalizado || telNorm;
@@ -525,7 +920,7 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
 
     if (!vecinoId && trackingTokenHint && trackingTokenHint.length >= 12) {
         const rTk = await db.query(
-            `SELECT npv.vecino_id, npv.vecino_nombre, npv.vecino_telefono, nv.telefono_normalizado
+            `SELECT npv.nodo_id, npv.vecino_id, npv.vecino_nombre, npv.vecino_telefono, nv.telefono_normalizado
              FROM public.nodos_pedidos_vecinos npv
              LEFT JOIN public.nodos_vecinos nv ON nv.id = npv.vecino_id
              WHERE npv.tracking_token = $1
@@ -533,7 +928,9 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
             [trackingTokenHint]
         );
         if (rTk.rows[0]) {
-            vecinoId = rTk.rows[0].vecino_id ? Number(rTk.rows[0].vecino_id) : null;
+            if (Number(rTk.rows[0].nodo_id) === Number(nodo.id) && rTk.rows[0].vecino_id) {
+                vecinoId = Number(rTk.rows[0].vecino_id);
+            }
             vecinoNombre = rTk.rows[0].vecino_nombre || vecinoNombre;
             vecinoTelefono = rTk.rows[0].vecino_telefono || vecinoTelefono;
             telNorm = rTk.rows[0].telefono_normalizado || normalizarTelefonoSimple(vecinoTelefono || '') || telNorm;
@@ -554,8 +951,62 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
             vecinoNombre = rTel.rows[0].nombre_completo || vecinoNombre;
             vecinoTelefono = rTel.rows[0].telefono_whatsapp || vecinoTelefono;
             identificadoVia = identificadoVia || 'TELEFONO_LOCAL';
+        } else {
+            // Fallback cross-nodo: conocido en otro nodo de la red (solo identidad para telemetría, sin cruzar ficha ni cta cte)
+            const rRed = await db.query(
+                `SELECT nombre_completo, telefono_whatsapp
+                 FROM public.nodos_vecinos
+                 WHERE telefono_normalizado = $1
+                 ORDER BY updated_at DESC NULLS LAST, id DESC
+                 LIMIT 1`,
+                [telNorm]
+            );
+            if (rRed.rows[0]) {
+                vecinoNombre = rRed.rows[0].nombre_completo || vecinoNombre;
+                vecinoTelefono = rRed.rows[0].telefono_whatsapp || vecinoTelefono;
+                identificadoVia = identificadoVia || 'RED_OTRO_NODO';
+            }
         }
     }
+
+    if (!identificadoVia && (vecinoNombre || telNorm)) {
+        identificadoVia = 'DATOS_EN_TIENDA';
+    }
+
+    // Clasificación unificada: flag cliente + detección server-side por teléfono (superadmin/internos y gestor de nodo)
+    const accionAdmin = String(payload.accion_admin_gestor || '').trim().toUpperCase();
+    let flagClienteAdmin = null;
+    if (accionAdmin === 'DESACTIVAR') {
+        flagClienteAdmin = false;
+    } else if (accionAdmin === 'ACTIVAR') {
+        flagClienteAdmin = true;
+    } else if (payload.es_admin_gestor !== undefined && payload.es_admin_gestor !== null) {
+        flagClienteAdmin = Boolean(payload.es_admin_gestor);
+    } else if (prev && Number(prev.ultimo_nodo_id) === Number(nodo.id)) {
+        flagClienteAdmin = Boolean(prev.es_admin_gestor);
+    }
+
+    const clasifSrv = await clasificarRolTraficoServidor({
+        nodo,
+        telNorm,
+        esIaBot: uaInfo.esIaBot,
+        flagClienteAdmin: flagClienteAdmin === false && accionAdmin === 'DESACTIVAR' ? false : flagClienteAdmin,
+        rolClienteHint: payload.rol_trafico_hint || (prev?.rol_trafico === 'LAMDA_SUPERADMIN' && flagClienteAdmin !== false ? 'LAMDA_SUPERADMIN' : null),
+        etiquetaCliente: payload.etiqueta_dispositivo || (prev && Number(prev.ultimo_nodo_id) === Number(nodo.id) ? prev.etiqueta_dispositivo : null)
+    });
+
+    // Respetar toggle manual explícito "Cambiar a Cliente Real" salvo que luego ingrese con teléfono interno nuevo
+    const esAdminGestor = (accionAdmin === 'DESACTIVAR') ? false : Boolean(clasifSrv.es_admin_gestor);
+    const rolTrafico = uaInfo.esIaBot
+        ? 'BOT'
+        : ((accionAdmin === 'DESACTIVAR') ? 'CLIENTE' : clasifSrv.rol_trafico);
+
+    const etiquetaDispositivo = esAdminGestor
+        ? (limpiarTextoCorto(payload.etiqueta_dispositivo, 120) ||
+           clasifSrv.etiqueta_auto ||
+           (Number(prev?.ultimo_nodo_id) === Number(nodo.id) ? prev?.etiqueta_dispositivo : null) ||
+           null)
+        : null;
 
     const esCarritoVaciar = tipoEvento === 'carrito_vaciar';
     const tieneSnapshot = esCarritoVaciar || Array.isArray(payload.carrito_snapshot);
@@ -604,6 +1055,7 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
         esEventoCarrito,
         ipOrigen,
         userAgent || null,
+        rolTrafico,
         nuevaSesion
     ];
 
@@ -616,11 +1068,12 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
             telefono_normalizado = COALESCE($6::varchar, telefono_normalizado),
             identificado_via = COALESCE($7::varchar, identificado_via),
             es_admin_gestor = $8::boolean,
+            rol_trafico = $20::varchar,
             etiqueta_dispositivo = CASE WHEN $8::boolean THEN COALESCE($9::varchar, etiqueta_dispositivo) ELSE NULL END,
             dispositivo_modo = $10::varchar,
             sistema_operativo = $11::varchar,
             ultimo_origen_trafico = $12::varchar,
-            total_sesiones = total_sesiones + (CASE WHEN $20::boolean THEN 1 ELSE 0 END),
+            total_sesiones = total_sesiones + (CASE WHEN $21::boolean THEN 1 ELSE 0 END),
             total_eventos = total_eventos + 1,
             total_pedidos_confirmados = total_pedidos_confirmados + (CASE WHEN $13::boolean THEN 1 ELSE 0 END),
             carrito_actual_json = CASE
@@ -663,7 +1116,7 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
             `INSERT INTO public.nodos_tienda_visitantes (
                 visitor_id, primer_nodo_id, ultimo_nodo_id,
                 vecino_id, vecino_nombre, vecino_telefono, telefono_normalizado, identificado_via,
-                es_admin_gestor, etiqueta_dispositivo, dispositivo_modo, sistema_operativo, ultimo_origen_trafico,
+                es_admin_gestor, rol_trafico, etiqueta_dispositivo, dispositivo_modo, sistema_operativo, ultimo_origen_trafico,
                 total_sesiones, total_eventos, total_pedidos_confirmados,
                 carrito_actual_json, carrito_actual_unidades, carrito_actual_subtotal, carrito_actual_nodo_id, carrito_actualizado_at,
                 ultimo_pedido_at, ultima_ip, user_agent
@@ -671,7 +1124,7 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
             SELECT
                 $1::varchar, $2::int, $2::int,
                 $3::int, $4::varchar, $5::varchar, $6::varchar, $7::varchar,
-                $8::boolean, $9::varchar, $10::varchar, $11::varchar, $12::varchar,
+                $8::boolean, $20::varchar, $9::varchar, $10::varchar, $11::varchar, $12::varchar,
                 1, 1, CASE WHEN $13::boolean THEN 1 ELSE 0 END,
                 COALESCE($14::jsonb, '[]'::jsonb),
                 COALESCE($15::int, 0),
@@ -683,7 +1136,7 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
             WHERE NOT EXISTS (
                 SELECT 1 FROM public.nodos_tienda_visitantes WHERE visitor_id = $1::varchar
             )`,
-            paramsTelemetria.slice(0, 19)
+            paramsTelemetria.slice(0, 20)
         );
     }
 
@@ -696,7 +1149,7 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
     await db.query(
         `INSERT INTO public.nodos_tienda_eventos (
             nodo_id, nodo_slug, visitor_id, session_id, vecino_id,
-            tipo_evento, es_admin_gestor, es_ia_bot,
+            tipo_evento, es_admin_gestor, rol_trafico, es_ia_bot,
             origen_trafico, utm_source, utm_medium, utm_campaign, referrer,
             dispositivo_modo, sistema_operativo,
             categoria_nombre, termino_busqueda,
@@ -705,13 +1158,13 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
             pedido_id, codigo_pedido, detalle, ip_origen, user_agent
         ) VALUES (
             $1, $2, $3, $4, $5,
-            $6, $7, $8,
-            $9, $10, $11, $12, $13,
-            $14, $15,
-            $16, $17,
-            $18, $19, $20, $21,
-            $22, $23, $24::jsonb,
-            $25, $26, $27, $28, $29
+            $6, $7, $8, $9,
+            $10, $11, $12, $13, $14,
+            $15, $16,
+            $17, $18,
+            $19, $20, $21, $22,
+            $23, $24, $25::jsonb,
+            $26, $27, $28, $29, $30
         )`,
         [
             nodo.id,
@@ -721,6 +1174,7 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
             vecinoId,
             tipoEvento,
             esAdminGestor,
+            rolTrafico,
             uaInfo.esIaBot,
             origenPersistir,
             utmSource,
@@ -746,12 +1200,129 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
         ]
     );
 
-    if (vecinoId && !prev?.vecino_id) {
+    // Mantener carritos independientes por (visitor_id, nodo_id) sin pisarse entre nodos
+    const pasoCheckout = limpiarTextoCorto(
+        payload.ultimo_paso_checkout ||
+        (['inicio_checkout', 'checkout_paso', 'checkout_abandono'].includes(tipoEvento) ? (payload.detalle || tipoEvento) : ''),
+        120
+    );
+
+    if (esPedidoConfirmado) {
+        await db.query(
+            `INSERT INTO public.nodos_tienda_carritos_activos (
+                visitor_id, nodo_id, vecino_id, vecino_nombre, vecino_telefono, telefono_normalizado,
+                rol_trafico, es_admin_gestor, estado, unidades, subtotal, items_json,
+                ultimo_paso_checkout, origen_trafico, dispositivo_modo, sistema_operativo,
+                pedido_id_convertido, abierto_at, actualizado_at
+             ) VALUES (
+                $1, $2, $3, $4, $5, $6,
+                $7, $8, 'CONVERTIDO', 0, 0.00, '[]'::jsonb,
+                'Pedido confirmado', $9, $10, $11,
+                $12, NOW(), NOW()
+             )
+             ON CONFLICT (visitor_id, nodo_id) DO UPDATE SET
+                vecino_id = COALESCE(EXCLUDED.vecino_id, public.nodos_tienda_carritos_activos.vecino_id),
+                vecino_nombre = COALESCE(EXCLUDED.vecino_nombre, public.nodos_tienda_carritos_activos.vecino_nombre),
+                vecino_telefono = COALESCE(EXCLUDED.vecino_telefono, public.nodos_tienda_carritos_activos.vecino_telefono),
+                telefono_normalizado = COALESCE(EXCLUDED.telefono_normalizado, public.nodos_tienda_carritos_activos.telefono_normalizado),
+                rol_trafico = EXCLUDED.rol_trafico,
+                es_admin_gestor = EXCLUDED.es_admin_gestor,
+                estado = 'CONVERTIDO',
+                unidades = 0,
+                subtotal = 0.00,
+                items_json = '[]'::jsonb,
+                ultimo_paso_checkout = 'Pedido confirmado',
+                pedido_id_convertido = COALESCE(EXCLUDED.pedido_id_convertido, public.nodos_tienda_carritos_activos.pedido_id_convertido),
+                actualizado_at = NOW()`,
+            [
+                visitorId, nodo.id, vecinoId, vecinoNombre, vecinoTelefono, telNorm,
+                rolTrafico, esAdminGestor, origenPersistir, uaInfo.modo, uaInfo.sistema, pedidoId
+            ]
+        );
+    } else if (esCarritoVaciar || (esEventoCarrito && Number(carritoUnidades || 0) === 0)) {
+        await db.query(
+            `UPDATE public.nodos_tienda_carritos_activos
+             SET vecino_id = COALESCE($3::int, vecino_id),
+                 vecino_nombre = COALESCE($4::varchar, vecino_nombre),
+                 vecino_telefono = COALESCE($5::varchar, vecino_telefono),
+                 telefono_normalizado = COALESCE($6::varchar, telefono_normalizado),
+                 rol_trafico = $7::varchar,
+                 es_admin_gestor = $8::boolean,
+                 estado = 'VACIADO',
+                 unidades = 0,
+                 subtotal = 0.00,
+                 items_json = '[]'::jsonb,
+                 actualizado_at = NOW()
+             WHERE visitor_id = $1::varchar AND nodo_id = $2::int`,
+            [visitorId, nodo.id, vecinoId, vecinoNombre, vecinoTelefono, telNorm, rolTrafico, esAdminGestor]
+        );
+    } else if (esEventoCarrito && snapshotLimpio && Number(carritoUnidades || 0) > 0) {
+        const estadoCart = tipoEvento === 'checkout_abandono' ? 'ABANDONADO' : 'EN_TIENDA';
+        await db.query(
+            `INSERT INTO public.nodos_tienda_carritos_activos (
+                visitor_id, nodo_id, vecino_id, vecino_nombre, vecino_telefono, telefono_normalizado,
+                rol_trafico, es_admin_gestor, estado, unidades, subtotal, items_json,
+                ultimo_paso_checkout, origen_trafico, dispositivo_modo, sistema_operativo,
+                abierto_at, actualizado_at
+             ) VALUES (
+                $1, $2, $3, $4, $5, $6,
+                $7, $8, $9, $10, $11, $12::jsonb,
+                $13, $14, $15, $16,
+                NOW(), NOW()
+             )
+             ON CONFLICT (visitor_id, nodo_id) DO UPDATE SET
+                vecino_id = COALESCE(EXCLUDED.vecino_id, public.nodos_tienda_carritos_activos.vecino_id),
+                vecino_nombre = COALESCE(EXCLUDED.vecino_nombre, public.nodos_tienda_carritos_activos.vecino_nombre),
+                vecino_telefono = COALESCE(EXCLUDED.vecino_telefono, public.nodos_tienda_carritos_activos.vecino_telefono),
+                telefono_normalizado = COALESCE(EXCLUDED.telefono_normalizado, public.nodos_tienda_carritos_activos.telefono_normalizado),
+                rol_trafico = EXCLUDED.rol_trafico,
+                es_admin_gestor = EXCLUDED.es_admin_gestor,
+                estado = CASE WHEN $9 = 'ABANDONADO' THEN 'ABANDONADO' ELSE 'EN_TIENDA' END,
+                unidades = EXCLUDED.unidades,
+                subtotal = EXCLUDED.subtotal,
+                items_json = EXCLUDED.items_json,
+                ultimo_paso_checkout = COALESCE(EXCLUDED.ultimo_paso_checkout, public.nodos_tienda_carritos_activos.ultimo_paso_checkout),
+                origen_trafico = COALESCE(EXCLUDED.origen_trafico, public.nodos_tienda_carritos_activos.origen_trafico),
+                dispositivo_modo = COALESCE(EXCLUDED.dispositivo_modo, public.nodos_tienda_carritos_activos.dispositivo_modo),
+                sistema_operativo = COALESCE(EXCLUDED.sistema_operativo, public.nodos_tienda_carritos_activos.sistema_operativo),
+                abierto_at = CASE
+                    WHEN public.nodos_tienda_carritos_activos.estado IN ('CONVERTIDO', 'VACIADO') THEN NOW()
+                    ELSE public.nodos_tienda_carritos_activos.abierto_at
+                END,
+                actualizado_at = NOW()`,
+            [
+                visitorId, nodo.id, vecinoId, vecinoNombre, vecinoTelefono, telNorm,
+                rolTrafico, esAdminGestor, estadoCart, Number(carritoUnidades || 0), Number(carritoSubtotal || 0),
+                JSON.stringify(snapshotLimpio),
+                pasoCheckout || (tipoEvento === 'inicio_checkout' ? 'Inicio Checkout' : 'En catálogo'),
+                origenPersistir, uaInfo.modo, uaInfo.sistema
+            ]
+        );
+    } else if (vecinoId || vecinoNombre || telNorm || rolTrafico !== 'CLIENTE') {
+        await db.query(
+            `UPDATE public.nodos_tienda_carritos_activos
+             SET vecino_id = COALESCE($3::int, vecino_id),
+                 vecino_nombre = COALESCE($4::varchar, vecino_nombre),
+                 vecino_telefono = COALESCE($5::varchar, vecino_telefono),
+                 telefono_normalizado = COALESCE($6::varchar, telefono_normalizado),
+                 rol_trafico = CASE WHEN nodo_id = $2::int THEN $7::varchar ELSE rol_trafico END,
+                 es_admin_gestor = CASE WHEN nodo_id = $2::int THEN $8::boolean ELSE es_admin_gestor END,
+                 ultimo_paso_checkout = CASE WHEN nodo_id = $2::int AND $9::varchar IS NOT NULL THEN $9::varchar ELSE ultimo_paso_checkout END
+             WHERE visitor_id = $1::varchar`,
+            [visitorId, nodo.id, vecinoId, vecinoNombre, vecinoTelefono, telNorm, rolTrafico, esAdminGestor, pasoCheckout]
+        );
+    }
+
+    // Backfill retroactivo de eventos previos del visitor_id (y reclasificación si se detectó interno por teléfono)
+    const pasoAInterno = esAdminGestor && !prev?.es_admin_gestor;
+    if ((vecinoId && !prev?.vecino_id) || pasoAInterno) {
         await db.query(
             `UPDATE public.nodos_tienda_eventos
-             SET vecino_id = $1::int
-             WHERE visitor_id = $2 AND vecino_id IS NULL`,
-            [vecinoId, visitorId]
+             SET vecino_id = COALESCE(vecino_id, $2::int),
+                 rol_trafico = CASE WHEN $3::boolean AND es_ia_bot = false THEN $4::varchar ELSE rol_trafico END,
+                 es_admin_gestor = CASE WHEN $3::boolean AND es_ia_bot = false THEN true ELSE es_admin_gestor END
+             WHERE visitor_id = $1::varchar`,
+            [visitorId, vecinoId, pasoAInterno, rolTrafico]
         );
     }
 
@@ -760,9 +1331,10 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
         nodo_id: nodo.id,
         nodo_slug: nodo.slug,
         visitor_id: visitorId,
+        rol_trafico: rolTrafico,
         es_admin_gestor: esAdminGestor,
         origen_trafico: origenPersistir,
-        identificado: Boolean(vecinoId || vecinoNombre)
+        identificado: Boolean(vecinoId || vecinoNombre || vecinoTelefono || telNorm)
     };
 }
 
@@ -821,6 +1393,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             COALESCE(tel_stats.eventos_reales_7d, 0)::int AS eventos_reales_7d,
             COALESCE(tel_stats.eventos_admin_7d, 0)::int AS eventos_admin_7d,
             tel_stats.ultimo_evento_arg AS ultimo_evento_arg,
+            COALESCE(tel_stats.consultas_stock_7d, 0)::int AS consultas_stock_7d,
             COALESCE(cart_stats.carritos_activos, 0)::int AS carritos_sin_cerrar,
             COALESCE(cart_stats.carritos_activos_admin, 0)::int AS carritos_sin_cerrar_admin
         FROM public.nodos_maestro nm
@@ -910,27 +1483,25 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
                 ) AS eventos_admin_7d,
                 TO_CHAR(
                     MAX(created_at) FILTER (WHERE es_ia_bot = false) AT TIME ZONE 'America/Argentina/Buenos_Aires',
-                    'YYYY-MM-DD HH24:MI'
-                ) AS ultimo_evento_arg
+                    'DD/MM/YYYY HH24:MI'
+                ) AS ultimo_evento_arg,
+                COUNT(*) FILTER (
+                    WHERE tipo_evento = 'consulta_stock_producto'
+                      AND es_admin_gestor = false
+                      AND es_ia_bot = false
+                      AND created_at >= NOW() - INTERVAL '7 days'
+                )::int AS consultas_stock_7d
             FROM public.nodos_tienda_eventos
             WHERE nodo_id = nm.id
         ) tel_stats ON true
         LEFT JOIN LATERAL (
             SELECT
-                COUNT(*) FILTER (WHERE COALESCE(last_c.es_admin_gestor, v.es_admin_gestor) = false) AS carritos_activos,
-                COUNT(*) FILTER (WHERE COALESCE(last_c.es_admin_gestor, v.es_admin_gestor) = true) AS carritos_activos_admin
-            FROM public.nodos_tienda_visitantes v
-            LEFT JOIN LATERAL (
-                SELECT e_c.es_admin_gestor
-                FROM public.nodos_tienda_eventos e_c
-                WHERE e_c.visitor_id = v.visitor_id
-                  AND e_c.nodo_id = v.carrito_actual_nodo_id
-                  AND e_c.tipo_evento IN ('carrito_agregar', 'carrito_quitar', 'carrito_vaciar', 'inicio_checkout', 'checkout_paso', 'checkout_abandono', 'pedido_confirmado')
-                ORDER BY e_c.created_at DESC, e_c.id DESC
-                LIMIT 1
-            ) last_c ON true
-            WHERE v.carrito_actual_nodo_id = nm.id
-              AND v.carrito_actual_unidades > 0
+                COUNT(*) FILTER (WHERE COALESCE(c.es_admin_gestor, false) = false) AS carritos_activos,
+                COUNT(*) FILTER (WHERE COALESCE(c.es_admin_gestor, false) = true) AS carritos_activos_admin
+            FROM public.nodos_tienda_carritos_activos c
+            WHERE c.nodo_id = nm.id
+              AND c.estado IN ('EN_TIENDA', 'ABANDONADO')
+              AND c.unidades > 0
         ) cart_stats ON true
         ORDER BY nm.activo DESC, nm.id ASC
     `),
@@ -940,7 +1511,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             .catch(() => ({ rows: [{ cnt: 0 }] })),
         db.query(`SELECT id, nombre, descripcion, activa, COALESCE(canal_comercial, 'MAYORISTA') AS canal_comercial FROM public.bunker_listas_precios WHERE UPPER(COALESCE(canal_comercial, '')) = 'NODOS' ORDER BY id ASC`)
             .catch(() => ({ rows: [] })),
-        db.query(`SELECT id, cuenta_bancaria_id, banco_recaudador, alias_recaudador, cbu_recaudador, titular_recaudador, updated_at FROM public.nodos_configuracion_canal WHERE id = 1 LIMIT 1`)
+        db.query(`SELECT id, cuenta_bancaria_id, banco_recaudador, alias_recaudador, cbu_recaudador, titular_recaudador, telefonos_internos_prueba, updated_at FROM public.nodos_configuracion_canal WHERE id = 1 LIMIT 1`)
             .catch(() => ({ rows: [] }))
     ]);
 
@@ -1102,6 +1673,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
                 eventos_reales_7d: Number(r.eventos_reales_7d || 0),
                 eventos_admin_7d: Number(r.eventos_admin_7d || 0),
                 ultimo_evento_arg: r.ultimo_evento_arg || null,
+                consultas_stock_7d: Number(r.consultas_stock_7d || 0),
                 carritos_sin_cerrar: Number(r.carritos_sin_cerrar || 0),
                 carritos_sin_cerrar_admin: Number(r.carritos_sin_cerrar_admin || 0),
                 proxima_entrega: proximaEntrega ? {
@@ -1461,12 +2033,13 @@ async function obtenerRadarAnaliticaNodos({
         db.query(
             `SELECT
                 TO_CHAR(created_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') AS fecha,
+                TO_CHAR(created_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'DD/MM/YYYY') AS fecha_display,
                 COUNT(DISTINCT visitor_id) FILTER (WHERE es_admin_gestor = false)::int AS visitantes_clientes,
                 COUNT(DISTINCT visitor_id) FILTER (WHERE es_admin_gestor = true)::int AS visitantes_admin,
                 COUNT(*)::int AS eventos
              FROM public.nodos_tienda_eventos
              ${whereFechas}
-             GROUP BY 1
+             GROUP BY 1, 2
              ORDER BY 1 DESC
              LIMIT 30`,
             paramsFechas
@@ -1480,10 +2053,10 @@ async function obtenerRadarAnaliticaNodos({
                 COUNT(*) FILTER (WHERE es_admin_gestor = true AND es_ia_bot = false AND created_at >= NOW() - INTERVAL '7 days')::int AS eventos_7d_admin,
                 COUNT(DISTINCT visitor_id) FILTER (WHERE es_admin_gestor = false AND es_ia_bot = false AND created_at >= NOW() - INTERVAL '7 days')::int AS visitantes_7d_clientes,
                 COUNT(DISTINCT visitor_id) FILTER (WHERE es_admin_gestor = true AND es_ia_bot = false AND created_at >= NOW() - INTERVAL '7 days')::int AS visitantes_7d_admin,
-                TO_CHAR(MAX(created_at) FILTER (WHERE es_ia_bot = false) AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD HH24:MI') AS ultima_actividad_arg,
-                TO_CHAR(MAX(created_at) FILTER (WHERE es_ia_bot = false) AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') AS ultima_actividad_fecha,
-                TO_CHAR(MAX(created_at) FILTER (WHERE es_admin_gestor = true AND es_ia_bot = false) AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD HH24:MI') AS ultima_actividad_admin_arg,
-                TO_CHAR(MAX(created_at) FILTER (WHERE es_admin_gestor = false AND es_ia_bot = false) AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD HH24:MI') AS ultima_actividad_cliente_arg
+                TO_CHAR(MAX(created_at) FILTER (WHERE es_ia_bot = false) AT TIME ZONE 'America/Argentina/Buenos_Aires', 'DD/MM/YYYY HH24:MI') AS ultima_actividad_arg,
+                TO_CHAR(MAX(created_at) FILTER (WHERE es_ia_bot = false) AT TIME ZONE 'America/Argentina/Buenos_Aires', 'DD/MM/YYYY') AS ultima_actividad_fecha,
+                TO_CHAR(MAX(created_at) FILTER (WHERE es_admin_gestor = true AND es_ia_bot = false) AT TIME ZONE 'America/Argentina/Buenos_Aires', 'DD/MM/YYYY HH24:MI') AS ultima_actividad_admin_arg,
+                TO_CHAR(MAX(created_at) FILTER (WHERE es_admin_gestor = false AND es_ia_bot = false) AT TIME ZONE 'America/Argentina/Buenos_Aires', 'DD/MM/YYYY HH24:MI') AS ultima_actividad_cliente_arg
              FROM public.nodos_tienda_eventos
              ${whereNodoOnly}`,
             paramsFechas
@@ -1497,7 +2070,7 @@ async function obtenerRadarAnaliticaNodos({
                 COUNT(DISTINCT e.visitor_id) FILTER (WHERE e.es_ia_bot = false)::int AS visitantes_humanos_periodo,
                 COUNT(DISTINCT e.visitor_id) FILTER (WHERE e.es_admin_gestor = false AND e.es_ia_bot = false)::int AS visitantes_clientes_periodo,
                 COUNT(DISTINCT e.visitor_id) FILTER (WHERE e.es_admin_gestor = true AND e.es_ia_bot = false)::int AS visitantes_admin_gestor_periodo,
-                TO_CHAR(MAX(e.created_at) FILTER (WHERE e.es_ia_bot = false) AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD HH24:MI') AS ultima_actividad_periodo_arg
+                TO_CHAR(MAX(e.created_at) FILTER (WHERE e.es_ia_bot = false) AT TIME ZONE 'America/Argentina/Buenos_Aires', 'DD/MM/YYYY HH24:MI') AS ultima_actividad_periodo_arg
              FROM public.nodos_tienda_eventos e
              ${whereBaseSql}`,
             params
@@ -1514,9 +2087,14 @@ async function obtenerRadarAnaliticaNodos({
                 COUNT(DISTINCT e.visitor_id) FILTER (
                     WHERE e.es_ia_bot = false AND COALESCE(v.total_sesiones, 1) > 1
                 )::int AS visitantes_recurrentes,
-                COUNT(DISTINCT e.visitor_id) FILTER (
+                COUNT(DISTINCT COALESCE(NULLIF(TRIM(v.telefono_normalizado), ''), e.visitor_id)) FILTER (
                     WHERE e.es_ia_bot = false
-                      AND (e.vecino_id IS NOT NULL OR v.vecino_id IS NOT NULL OR COALESCE(v.vecino_nombre, '') <> '')
+                      AND (
+                          e.vecino_id IS NOT NULL OR v.vecino_id IS NOT NULL
+                          OR COALESCE(v.vecino_nombre, '') <> ''
+                          OR COALESCE(v.vecino_telefono, '') <> ''
+                          OR COALESCE(v.telefono_normalizado, '') <> ''
+                      )
                 )::int AS visitantes_identificados,
                 COUNT(*) FILTER (WHERE e.tipo_evento IN ('vista_tienda', 'vista_seguimiento', 'vista_mi_cuenta') AND e.es_ia_bot = false)::int AS ingresos_tienda,
                 COUNT(*) FILTER (WHERE e.tipo_evento = 'categoria_seleccionada')::int AS clics_categorias,
@@ -1524,6 +2102,7 @@ async function obtenerRadarAnaliticaNodos({
                 COUNT(*) FILTER (WHERE e.tipo_evento = 'vista_producto')::int AS vistas_producto,
                 COUNT(*) FILTER (WHERE e.tipo_evento = 'clic_que_contiene')::int AS clics_que_contiene,
                 COUNT(*) FILTER (WHERE e.tipo_evento IN ('clic_que_contiene', 'vista_producto'))::int AS consultas_producto,
+                COUNT(*) FILTER (WHERE e.tipo_evento = 'consulta_stock_producto')::int AS consultas_stock,
                 COUNT(*) FILTER (WHERE e.tipo_evento = 'vista_mi_cuenta')::int AS vistas_mi_cuenta,
                 COUNT(*) FILTER (WHERE e.tipo_evento = 'clic_coordinar_gestor')::int AS clics_whatsapp,
                 COUNT(DISTINCT e.visitor_id) FILTER (WHERE e.tipo_evento = 'clic_coordinar_gestor')::int AS visitantes_con_whatsapp,
@@ -1536,6 +2115,7 @@ async function obtenerRadarAnaliticaNodos({
                 COUNT(*) FILTER (WHERE e.tipo_evento = 'checkout_abandono')::int AS abandonos_checkout,
                 COUNT(DISTINCT e.visitor_id) FILTER (WHERE e.tipo_evento = 'checkout_abandono')::int AS visitantes_abandono_checkout,
                 COUNT(*) FILTER (WHERE e.tipo_evento = 'pedido_confirmado')::int AS eventos_pedido_confirmado,
+                COUNT(*) FILTER (WHERE e.tipo_evento = 'pedido_cancelado')::int AS eventos_pedido_cancelado,
                 COUNT(DISTINCT e.visitor_id) FILTER (
                     WHERE e.tipo_evento = 'pedido_confirmado' AND e.es_admin_gestor = false
                 )::int AS compradores_unicos_reales,
@@ -1580,11 +2160,13 @@ async function obtenerRadarAnaliticaNodos({
                 nm.slug AS nodo_slug,
                 nm.nombre_marca,
                 nm.color_primario,
-                COUNT(DISTINCT e.visitor_id) FILTER (WHERE e.es_ia_bot = false)::int AS visitantes,
+                COUNT(DISTINCT COALESCE(NULLIF(TRIM(v_pn.telefono_normalizado), ''), e.visitor_id)) FILTER (WHERE e.es_ia_bot = false)::int AS visitantes,
                 COUNT(*) FILTER (WHERE e.tipo_evento = 'carrito_agregar')::int AS agregados_carrito,
-                COUNT(*) FILTER (WHERE e.tipo_evento = 'pedido_confirmado')::int AS pedidos
+                COUNT(*) FILTER (WHERE e.tipo_evento = 'pedido_confirmado')::int AS pedidos,
+                COUNT(*) FILTER (WHERE e.tipo_evento = 'consulta_stock_producto')::int AS consultas_stock
              FROM public.nodos_tienda_eventos e
              JOIN public.nodos_maestro nm ON nm.id = e.nodo_id
+             LEFT JOIN public.nodos_tienda_visitantes v_pn ON v_pn.visitor_id = e.visitor_id
              ${whereSql}
              GROUP BY nm.id, nm.slug, nm.nombre_marca, nm.color_primario
              ORDER BY visitantes DESC, pedidos DESC`,
@@ -1646,7 +2228,9 @@ async function obtenerRadarAnaliticaNodos({
             `SELECT
                 e.id,
                 e.created_at,
-                TO_CHAR(e.created_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') AS fecha_arg,
+                TO_CHAR(e.created_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'DD/MM/YYYY') AS fecha_arg,
+                TO_CHAR(e.created_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') AS fecha_iso,
+                TO_CHAR(e.created_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'HH24:MI') AS hora_hm,
                 TO_CHAR(e.created_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'HH24:MI:SS') AS hora_arg,
                 e.nodo_id,
                 e.nodo_slug,
@@ -1656,6 +2240,7 @@ async function obtenerRadarAnaliticaNodos({
                 e.session_id,
                 e.tipo_evento,
                 e.es_admin_gestor,
+                COALESCE(NULLIF(e.rol_trafico, ''), CASE WHEN e.es_ia_bot THEN 'BOT' WHEN e.es_admin_gestor THEN 'NODO_GESTOR' ELSE 'CLIENTE' END) AS rol_trafico,
                 e.es_ia_bot,
                 e.origen_trafico,
                 e.utm_source,
@@ -1684,31 +2269,30 @@ async function obtenerRadarAnaliticaNodos({
                 COALESCE(nv.id, v.vecino_id) AS vecino_id_resuelto,
                 COALESCE(nv.nombre_completo, v.vecino_nombre) AS vecino_nombre_resuelto,
                 COALESCE(nv.telefono_whatsapp, v.vecino_telefono) AS vecino_telefono_resuelto,
+                COALESCE(nv.telefono_normalizado, v.telefono_normalizado) AS telefono_normalizado_resuelto,
                 v.identificado_via,
                 v.etiqueta_dispositivo,
+                COALESCE(NULLIF(v.rol_trafico, ''), CASE WHEN v.es_admin_gestor THEN 'NODO_GESTOR' ELSE 'CLIENTE' END) AS visitante_rol_trafico,
                 v.es_admin_gestor AS visitante_es_admin_gestor,
-                COALESCE(last_cart_ev.es_admin_gestor, v.es_admin_gestor) AS carrito_es_admin_gestor,
-                v.carrito_actual_nodo_id,
+                COALESCE(cart_n.es_admin_gestor, v.es_admin_gestor) AS carrito_es_admin_gestor,
+                cart_n.nodo_id AS carrito_actual_nodo_id,
                 COALESCE(v.total_sesiones, 1)::int AS total_sesiones_visitante,
                 COALESCE(v.total_pedidos_confirmados, 0)::int AS total_pedidos_visitante,
-                COALESCE(v.carrito_actual_unidades, 0)::int AS carrito_actual_unidades,
-                COALESCE(v.carrito_actual_subtotal, 0)::numeric(14,2) AS carrito_actual_subtotal,
-                v.carrito_actual_json,
-                v.carrito_actualizado_at
+                COALESCE(cart_n.unidades, 0)::int AS carrito_actual_unidades,
+                COALESCE(cart_n.subtotal, 0)::numeric(14,2) AS carrito_actual_subtotal,
+                cart_n.items_json AS carrito_actual_json,
+                cart_n.actualizado_at AS carrito_actualizado_at,
+                cart_n.ultimo_paso_checkout AS carrito_ultimo_paso
              FROM public.nodos_tienda_eventos e
              JOIN public.nodos_maestro nm ON nm.id = e.nodo_id
              LEFT JOIN public.nodos_articulos_catalogo nac ON UPPER(nac.sku_nodo) = UPPER(COALESCE(e.sku_nodo, ''))
              LEFT JOIN public.bunker_articulos ba ON UPPER(ba.articulo_id) = UPPER(COALESCE(nac.sku_nodo, e.sku_nodo, ''))
              LEFT JOIN public.nodos_tienda_visitantes v ON v.visitor_id = e.visitor_id
-             LEFT JOIN LATERAL (
-                 SELECT e_c.es_admin_gestor
-                 FROM public.nodos_tienda_eventos e_c
-                 WHERE e_c.visitor_id = v.visitor_id
-                   AND e_c.nodo_id = v.carrito_actual_nodo_id
-                   AND e_c.tipo_evento IN ('carrito_agregar', 'carrito_quitar', 'carrito_vaciar', 'inicio_checkout', 'checkout_paso', 'checkout_abandono', 'pedido_confirmado')
-                 ORDER BY e_c.created_at DESC, e_c.id DESC
-                 LIMIT 1
-             ) last_cart_ev ON true
+             LEFT JOIN public.nodos_tienda_carritos_activos cart_n
+               ON cart_n.visitor_id = e.visitor_id
+              AND cart_n.nodo_id = e.nodo_id
+              AND cart_n.estado IN ('EN_TIENDA', 'ABANDONADO')
+              AND cart_n.unidades > 0
              LEFT JOIN public.nodos_vecinos nv ON nv.id = COALESCE(e.vecino_id, v.vecino_id)
              ${whereSql}
              ORDER BY e.created_at DESC, e.id DESC
@@ -1717,73 +2301,61 @@ async function obtenerRadarAnaliticaNodos({
         )
     ]);
 
-    // Consultar Carritos en Curso / Abandonados actualmente abiertos (respetando rol exacto del nodo del carrito)
+    // Consultar Carritos en Curso / Abandonados por (visitor_id, nodo_id) desde nodos_tienda_carritos_activos
     const cartParams = [];
-    const cartBaseConds = [`v.carrito_actual_unidades > 0`];
+    const cartBaseConds = [`c.estado IN ('EN_TIENDA', 'ABANDONADO')`, `c.unidades > 0`];
     if (filtroNodoId) {
         cartParams.push(filtroNodoId);
-        cartBaseConds.push(`v.carrito_actual_nodo_id = $${cartParams.length}::int`);
+        cartBaseConds.push(`c.nodo_id = $${cartParams.length}::int`);
     }
     const cartConds = [...cartBaseConds];
     if (aud === 'admin_gestor') {
-        cartConds.push(`COALESCE(last_cart_ev.es_admin_gestor, v.es_admin_gestor) = true`);
+        cartConds.push(`c.es_admin_gestor = true`);
     } else if (aud !== 'todos') {
-        cartConds.push(`COALESCE(last_cart_ev.es_admin_gestor, v.es_admin_gestor) = false`);
+        cartConds.push(`c.es_admin_gestor = false`);
     }
 
     const [carritosAbiertosRes, carritosResumenRes] = await Promise.all([
         db.query(
             `SELECT
-                v.visitor_id,
-                v.carrito_actual_nodo_id AS nodo_id,
+                c.visitor_id,
+                c.nodo_id,
                 nm.slug AS nodo_slug,
                 nm.nombre_marca AS nodo_nombre,
                 nm.color_primario AS nodo_color,
-                COALESCE(nv.id, v.vecino_id) AS vecino_id,
-                COALESCE(nv.nombre_completo, v.vecino_nombre) AS vecino_nombre,
-                COALESCE(nv.telefono_whatsapp, v.vecino_telefono) AS vecino_telefono,
+                COALESCE(nv.id, c.vecino_id, v.vecino_id) AS vecino_id,
+                COALESCE(nv.nombre_completo, c.vecino_nombre, v.vecino_nombre) AS vecino_nombre,
+                COALESCE(nv.telefono_whatsapp, c.vecino_telefono, v.vecino_telefono) AS vecino_telefono,
+                COALESCE(nv.telefono_normalizado, c.telefono_normalizado, v.telefono_normalizado) AS telefono_normalizado,
                 v.identificado_via,
-                COALESCE(last_cart_ev.es_admin_gestor, v.es_admin_gestor) AS es_admin_gestor,
+                c.rol_trafico,
+                c.es_admin_gestor,
                 v.etiqueta_dispositivo,
-                v.dispositivo_modo,
-                v.sistema_operativo,
-                v.ultimo_origen_trafico,
-                v.carrito_actual_unidades,
-                v.carrito_actual_subtotal,
-                v.carrito_actual_json,
-                v.carrito_actualizado_at,
-                EXTRACT(EPOCH FROM (NOW() - COALESCE(v.carrito_actualizado_at, v.ultima_visita_at)))::int AS segundos_inactivo
-             FROM public.nodos_tienda_visitantes v
-             LEFT JOIN public.nodos_maestro nm ON nm.id = v.carrito_actual_nodo_id
-             LEFT JOIN public.nodos_vecinos nv ON nv.id = v.vecino_id
-             LEFT JOIN LATERAL (
-                 SELECT e_c.es_admin_gestor
-                 FROM public.nodos_tienda_eventos e_c
-                 WHERE e_c.visitor_id = v.visitor_id
-                   AND e_c.nodo_id = v.carrito_actual_nodo_id
-                   AND e_c.tipo_evento IN ('carrito_agregar', 'carrito_quitar', 'carrito_vaciar', 'inicio_checkout', 'checkout_paso', 'checkout_abandono', 'pedido_confirmado')
-                 ORDER BY e_c.created_at DESC, e_c.id DESC
-                 LIMIT 1
-             ) last_cart_ev ON true
+                COALESCE(c.dispositivo_modo, v.dispositivo_modo, 'Celular') AS dispositivo_modo,
+                COALESCE(c.sistema_operativo, v.sistema_operativo, 'Otro') AS sistema_operativo,
+                COALESCE(c.origen_trafico, v.ultimo_origen_trafico, 'Directo') AS ultimo_origen_trafico,
+                c.unidades AS carrito_actual_unidades,
+                c.subtotal AS carrito_actual_subtotal,
+                c.items_json AS carrito_actual_json,
+                c.ultimo_paso_checkout,
+                c.abierto_at,
+                c.actualizado_at AS carrito_actualizado_at,
+                TO_CHAR(c.actualizado_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'DD/MM/YYYY HH24:MI') AS actualizado_art,
+                EXTRACT(EPOCH FROM (NOW() - c.actualizado_at))::int AS segundos_inactivo
+             FROM public.nodos_tienda_carritos_activos c
+             JOIN public.nodos_maestro nm ON nm.id = c.nodo_id
+             LEFT JOIN public.nodos_tienda_visitantes v ON v.visitor_id = c.visitor_id
+             LEFT JOIN public.nodos_vecinos nv ON nv.id = COALESCE(c.vecino_id, v.vecino_id)
              WHERE ${cartConds.join(' AND ')}
-             ORDER BY COALESCE(v.carrito_actualizado_at, v.ultima_visita_at) DESC
-             LIMIT 40`,
+             ORDER BY c.actualizado_at DESC
+             LIMIT 60`,
             cartParams
         ),
         db.query(
             `SELECT
-                COUNT(*) FILTER (WHERE COALESCE(last_cart_ev.es_admin_gestor, v.es_admin_gestor) = false)::int AS carritos_clientes,
-                COUNT(*) FILTER (WHERE COALESCE(last_cart_ev.es_admin_gestor, v.es_admin_gestor) = true)::int AS carritos_admin
-             FROM public.nodos_tienda_visitantes v
-             LEFT JOIN LATERAL (
-                 SELECT e_c.es_admin_gestor
-                 FROM public.nodos_tienda_eventos e_c
-                 WHERE e_c.visitor_id = v.visitor_id
-                   AND e_c.nodo_id = v.carrito_actual_nodo_id
-                   AND e_c.tipo_evento IN ('carrito_agregar', 'carrito_quitar', 'carrito_vaciar', 'inicio_checkout', 'checkout_paso', 'checkout_abandono', 'pedido_confirmado')
-                 ORDER BY e_c.created_at DESC, e_c.id DESC
-                 LIMIT 1
-             ) last_cart_ev ON true
+                COUNT(*) FILTER (WHERE c.es_admin_gestor = false)::int AS carritos_clientes,
+                COUNT(*) FILTER (WHERE c.es_admin_gestor = true)::int AS carritos_admin
+             FROM public.nodos_tienda_carritos_activos c
              WHERE ${cartBaseConds.join(' AND ')}`,
             cartParams
         )
@@ -1815,6 +2387,8 @@ async function obtenerRadarAnaliticaNodos({
 
     const carritosSinCerrar = carritosAbiertosRes.rows.map((c) => {
         const minInactivo = Math.max(0, Math.round(Number(c.segundos_inactivo || 0) / 60));
+        const actualizadoArt = c.actualizado_art || formatearFechaHoraArt(c.carrito_actualizado_at);
+        const identPorDatos = Boolean(c.vecino_id || c.vecino_nombre || c.vecino_telefono || c.telefono_normalizado);
         return {
             visitor_id: c.visitor_id,
             alias_corto: '#' + String(c.visitor_id || '').slice(-4).toUpperCase(),
@@ -1822,10 +2396,12 @@ async function obtenerRadarAnaliticaNodos({
             nodo_slug: c.nodo_slug || '',
             nodo_nombre: c.nodo_nombre || 'Nodo',
             nodo_color: c.nodo_color || '#16a34a',
-            identificado: Boolean(c.vecino_id || c.vecino_nombre),
+            identificado: identPorDatos,
             vecino_id: c.vecino_id ? Number(c.vecino_id) : null,
             vecino_nombre: c.vecino_nombre || null,
-            vecino_telefono: c.vecino_telefono || null,
+            vecino_telefono: c.vecino_telefono || c.telefono_normalizado || null,
+            telefono_normalizado: c.telefono_normalizado || null,
+            rol_trafico: c.rol_trafico || (c.es_admin_gestor ? 'NODO_GESTOR' : 'CLIENTE'),
             es_admin_gestor: Boolean(c.es_admin_gestor),
             etiqueta_dispositivo: c.es_admin_gestor ? (c.etiqueta_dispositivo || null) : null,
             dispositivo_modo: c.dispositivo_modo || 'Celular',
@@ -1834,17 +2410,27 @@ async function obtenerRadarAnaliticaNodos({
             unidades: Number(c.carrito_actual_unidades || 0),
             subtotal: Number(c.carrito_actual_subtotal || 0),
             items: normalizarItemsCarritoLamda(c.carrito_actual_json),
+            ultimo_paso_checkout: c.ultimo_paso_checkout || null,
             actualizado_at: c.carrito_actualizado_at,
+            actualizado_art: actualizadoArt,
+            antiguedad_label: formatearAntiguedadLegible(c.segundos_inactivo || 0),
             minutos_inactivo: minInactivo,
             estado_carrito: minInactivo >= 10 ? 'ABANDONADO' : 'EN_TIENDA_AHORA'
         };
     });
 
-    // Agrupar eventos por (visitor_id + nodo_id + fecha_arg + rol) para el Radar estilo Acordeón B2B
+    // Agrupar eventos unificando sesiones del mismo telefono_normalizado + nodo_id + fecha + rol
     const gruposMap = new Map();
+    const consultasStockEventos = [];
     for (const ev of eventosRes.rows) {
         const rolKey = ev.es_admin_gestor ? 'adm' : 'cli';
-        const key = `${ev.visitor_id}::${ev.nodo_id}::${ev.fecha_arg}::${rolKey}`;
+        const telClave = (ev.telefono_normalizado_resuelto || '').trim();
+        const identidadClave = telClave ? `tel:${telClave}` : `vis:${ev.visitor_id}`;
+        const key = `${identidadClave}::${ev.nodo_id}::${ev.fecha_iso || ev.fecha_arg}::${rolKey}`;
+        const identResuelta = Boolean(
+            ev.vecino_id_resuelto || ev.vecino_nombre_resuelto || ev.vecino_telefono_resuelto || ev.telefono_normalizado_resuelto
+        );
+
         if (!gruposMap.has(key)) {
             const alias = '#' + String(ev.visitor_id || '').slice(-4).toUpperCase();
             const carritoPerteneceAGrupo =
@@ -1853,20 +2439,27 @@ async function obtenerRadarAnaliticaNodos({
             gruposMap.set(key, {
                 grupo_key: key,
                 visitor_id: ev.visitor_id,
+                visitor_ids: [ev.visitor_id],
                 alias_visitante: alias,
                 fecha_arg: ev.fecha_arg,
+                fecha_iso: ev.fecha_iso || null,
                 primera_hora: ev.hora_arg,
                 ultima_hora: ev.hora_arg,
+                primera_hora_hm: ev.hora_hm || String(ev.hora_arg || '').slice(0, 5),
+                ultima_hora_hm: ev.hora_hm || String(ev.hora_arg || '').slice(0, 5),
                 ultimo_timestamp: ev.created_at,
+                ultimo_timestamp_art: formatearFechaHoraArt(ev.created_at),
                 nodo_id: Number(ev.nodo_id),
                 nodo_slug: ev.nodo_slug,
                 nodo_nombre: ev.nodo_nombre,
                 nodo_color: ev.nodo_color || '#16a34a',
-                identificado: Boolean(ev.vecino_id_resuelto || ev.vecino_nombre_resuelto),
+                identificado: identResuelta,
                 vecino_id: ev.vecino_id_resuelto ? Number(ev.vecino_id_resuelto) : null,
                 vecino_nombre: ev.vecino_nombre_resuelto || null,
-                vecino_telefono: ev.vecino_telefono_resuelto || null,
+                vecino_telefono: ev.vecino_telefono_resuelto || ev.telefono_normalizado_resuelto || null,
+                telefono_normalizado: ev.telefono_normalizado_resuelto || null,
                 identificado_via: ev.identificado_via || null,
+                rol_trafico: ev.rol_trafico || ev.visitante_rol_trafico || (ev.es_admin_gestor ? 'NODO_GESTOR' : 'CLIENTE'),
                 es_admin_gestor: Boolean(ev.es_admin_gestor),
                 es_ia_bot: Boolean(ev.es_ia_bot),
                 etiqueta_dispositivo: ev.es_admin_gestor ? (ev.etiqueta_dispositivo || null) : null,
@@ -1878,6 +2471,8 @@ async function obtenerRadarAnaliticaNodos({
                 ip_origen: ev.ip_origen || '',
                 compro_en_visita: false,
                 codigos_pedido: [],
+                cancelo_en_visita: false,
+                codigos_cancelados: [],
                 iniciaron_checkout: false,
                 abandono_checkout: false,
                 pasos_checkout: [],
@@ -1886,21 +2481,34 @@ async function obtenerRadarAnaliticaNodos({
                 categorias_vistas: [],
                 busquedas: [],
                 productos_interes: [],
+                consultas_stock: [],
                 carrito_actual_unidades: carritoPerteneceAGrupo ? Number(ev.carrito_actual_unidades || 0) : 0,
                 carrito_actual_subtotal: carritoPerteneceAGrupo ? Number(ev.carrito_actual_subtotal || 0) : 0,
                 carrito_actual_items: carritoPerteneceAGrupo ? normalizarItemsCarritoLamda(ev.carrito_actual_json) : [],
+                carrito_actual_nodo_id: carritoPerteneceAGrupo ? Number(ev.nodo_id) : null,
                 eventos: []
             });
         }
 
         const g = gruposMap.get(key);
+        if (ev.visitor_id && !g.visitor_ids.includes(ev.visitor_id)) {
+            g.visitor_ids.push(ev.visitor_id);
+        }
+        if (Number(ev.carrito_actual_unidades || 0) > g.carrito_actual_unidades &&
+            Number(ev.carrito_actual_nodo_id) === Number(ev.nodo_id)) {
+            g.carrito_actual_unidades = Number(ev.carrito_actual_unidades || 0);
+            g.carrito_actual_subtotal = Number(ev.carrito_actual_subtotal || 0);
+            g.carrito_actual_items = normalizarItemsCarritoLamda(ev.carrito_actual_json);
+        }
         // Como vienen ordenados DESC, cada iteración más antigua actualiza primera_hora
         g.primera_hora = ev.hora_arg;
-        if (!g.identificado && (ev.vecino_id_resuelto || ev.vecino_nombre_resuelto)) {
+        g.primera_hora_hm = ev.hora_hm || String(ev.hora_arg || '').slice(0, 5);
+        if (!g.identificado && identResuelta) {
             g.identificado = true;
             g.vecino_id = ev.vecino_id_resuelto ? Number(ev.vecino_id_resuelto) : null;
             g.vecino_nombre = ev.vecino_nombre_resuelto || null;
-            g.vecino_telefono = ev.vecino_telefono_resuelto || null;
+            g.vecino_telefono = ev.vecino_telefono_resuelto || ev.telefono_normalizado_resuelto || null;
+            g.telefono_normalizado = ev.telefono_normalizado_resuelto || null;
         }
         if (ev.origen_trafico && ev.origen_trafico !== 'Directo' && g.origen_trafico === 'Directo') {
             g.origen_trafico = ev.origen_trafico;
@@ -1909,6 +2517,12 @@ async function obtenerRadarAnaliticaNodos({
             g.compro_en_visita = true;
             if (ev.codigo_pedido && !g.codigos_pedido.includes(ev.codigo_pedido)) {
                 g.codigos_pedido.push(ev.codigo_pedido);
+            }
+        }
+        if (ev.tipo_evento === 'pedido_cancelado') {
+            g.cancelo_en_visita = true;
+            if (ev.codigo_pedido && !g.codigos_cancelados.includes(ev.codigo_pedido)) {
+                g.codigos_cancelados.push(ev.codigo_pedido);
             }
         }
         if (ev.tipo_evento === 'inicio_checkout') {
@@ -1943,10 +2557,38 @@ async function obtenerRadarAnaliticaNodos({
                 g.productos_interes.push(ev.producto_nombre);
             }
         }
+        if (ev.tipo_evento === 'consulta_stock_producto') {
+            const solicitoAviso = String(ev.detalle || '').toUpperCase().includes('SOLICITO_AVISO');
+            g.consultas_stock.push({
+                sku: ev.sku_nodo || '',
+                producto_nombre: ev.producto_nombre || ev.sku_nodo || 'Producto',
+                hora: ev.hora_hm || String(ev.hora_arg || '').slice(0, 5),
+                solicito_aviso: solicitoAviso
+            });
+            consultasStockEventos.push({
+                id: Number(ev.id),
+                visitor_id: ev.visitor_id,
+                alias_corto: '#' + String(ev.visitor_id || '').slice(-4).toUpperCase(),
+                nodo_id: Number(ev.nodo_id),
+                nodo_slug: ev.nodo_slug,
+                nodo_nombre: ev.nodo_nombre,
+                sku_nodo: ev.sku_nodo || '',
+                producto_nombre: ev.producto_nombre || ev.sku_nodo || 'Producto',
+                identificado: identResuelta,
+                vecino_nombre: ev.vecino_nombre_resuelto || null,
+                vecino_telefono: ev.vecino_telefono_resuelto || ev.telefono_normalizado_resuelto || null,
+                solicito_aviso: solicitoAviso,
+                detalle: ev.detalle || '',
+                fecha_hora_art: `${ev.fecha_arg} ${ev.hora_hm || String(ev.hora_arg || '').slice(0, 5)}`,
+                es_admin_gestor: Boolean(ev.es_admin_gestor)
+            });
+        }
 
         g.eventos.push({
             id: Number(ev.id),
             hora: ev.hora_arg,
+            hora_hm: ev.hora_hm || String(ev.hora_arg || '').slice(0, 5),
+            fecha_arg: ev.fecha_arg,
             tipo_evento: ev.tipo_evento,
             categoria_nombre: ev.categoria_nombre,
             termino_busqueda: ev.termino_busqueda,
@@ -1982,6 +2624,41 @@ async function obtenerRadarAnaliticaNodos({
 
     const totalMontoCarritosSinCerrar = carritosSinCerrar.reduce((acc, c) => acc + Number(c.subtotal || 0), 0);
     const cantAbandonados = carritosSinCerrar.filter((c) => c.estado_carrito === 'ABANDONADO').length;
+    const carritosPorNodoMap = new Map();
+    for (const c of carritosSinCerrar) {
+        if (!c.nodo_id) continue;
+        const cur = carritosPorNodoMap.get(c.nodo_id) || { count: 0, monto: 0 };
+        cur.count += 1;
+        cur.monto = Number((cur.monto + Number(c.subtotal || 0)).toFixed(2));
+        carritosPorNodoMap.set(c.nodo_id, cur);
+    }
+    const porNodoEnriquecido = (porNodoRes.rows || []).map(pn => {
+        const cm = carritosPorNodoMap.get(Number(pn.nodo_id)) || { count: 0, monto: 0 };
+        return {
+            ...pn,
+            carritos_abiertos: cm.count,
+            carritos_monto: cm.monto
+        };
+    });
+    for (const [nidCart, cm] of carritosPorNodoMap.entries()) {
+        if (!porNodoEnriquecido.some(pn => Number(pn.nodo_id) === Number(nidCart))) {
+            const sample = carritosSinCerrar.find(c => Number(c.nodo_id) === Number(nidCart));
+            if (sample) {
+                porNodoEnriquecido.push({
+                    nodo_id: Number(nidCart),
+                    nodo_slug: sample.nodo_slug,
+                    nombre_marca: sample.nodo_nombre,
+                    color_primario: sample.nodo_color,
+                    visitantes: 0,
+                    agregados_carrito: 0,
+                    pedidos: 0,
+                    consultas_stock: 0,
+                    carritos_abiertos: cm.count,
+                    carritos_monto: cm.monto
+                });
+            }
+        }
+    }
 
     return {
         ok: true,
@@ -1989,7 +2666,9 @@ async function obtenerRadarAnaliticaNodos({
             nodo_id: filtroNodoId || 'todos',
             rango: modoRango,
             fecha: fechaSeleccionada,
+            fecha_display: formatearFechaIsoAArtDisplay(fechaSeleccionada),
             hoy_argentina: hoyArg,
+            hoy_argentina_display: formatearFechaIsoAArtDisplay(hoyArg),
             audiencia: aud
         },
         resumen_audiencias: {
@@ -2048,6 +2727,8 @@ async function obtenerRadarAnaliticaNodos({
             abandonos_checkout: Number(k.abandonos_checkout || 0),
             visitantes_abandono_checkout: Number(k.visitantes_abandono_checkout || 0),
             pedidos_confirmados: Number(k.eventos_pedido_confirmado || 0),
+            pedidos_cancelados: Number(k.eventos_pedido_cancelado || 0),
+            consultas_stock: Number(k.consultas_stock || 0),
             compradores_unicos_reales: Number(k.compradores_unicos_reales || 0),
             tasa_conversion_pct: tasaConversionPct,
             carritos_sin_cerrar_total: carritosSinCerrar.length,
@@ -2061,11 +2742,12 @@ async function obtenerRadarAnaliticaNodos({
         },
         embudo_checkout: embudoCheckoutRes.rows,
         origenes_trafico: origenesRes.rows,
-        por_nodo: porNodoRes.rows,
+        por_nodo: porNodoEnriquecido,
         top_categorias: topCategoriasRes.rows,
         top_busquedas: topBusquedasRes.rows,
         top_productos_interes: topProductosRes.rows,
         carritos_sin_cerrar: carritosSinCerrar,
+        consultas_sin_stock: consultasStockEventos.slice(0, 60),
         radar_visitantes: Array.from(gruposMap.values()),
         flujo_cronologico: eventosRes.rows.slice(0, 150)
     };
@@ -2073,6 +2755,14 @@ async function obtenerRadarAnaliticaNodos({
 
 module.exports = {
     TIPOS_EVENTO_TIENDA_PERMITIDOS,
+    ROLES_TRAFICO_PERMITIDOS,
+    formatearFechaIsoAArtDisplay,
+    formatearFechaHoraArt,
+    formatearAntiguedadLegible,
+    obtenerTelefonosInternosPrueba,
+    guardarTelefonosInternosPrueba,
+    clasificarRolTraficoServidor,
+    clasificarVisitanteManualDesdeCentro,
     detectarAgenteOSistemaNodo,
     detectarOrigenTraficoNodo,
     ejecutarMigracionAnaliticaNodos,

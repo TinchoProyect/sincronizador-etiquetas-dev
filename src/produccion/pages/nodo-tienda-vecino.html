@@ -3894,6 +3894,7 @@
         const sClean = String(slugRef || '').trim().toLowerCase();
         const rol = String(localStorage.getItem('lamda_nodo_dispositivo_rol') || '').trim().toUpperCase();
         if (rol === 'ADMIN') return true;
+        if (String(localStorage.getItem('lamda_superadmin_gestor_jwt') || '').trim().length >= 16) return true;
         if (sClean && (localStorage.getItem('lamda_nodo_gestor_slug_' + sClean) === '1' || localStorage.getItem('lamda_nodo_gestor_token_' + sClean))) {
           return true;
         }
@@ -3904,20 +3905,33 @@
       return false;
     }
 
+    function obtenerRolTraficoHintLocal(slugRef = STATE.slug) {
+      try {
+        if (typeof esModoEspejoLocal === 'function' && esModoEspejoLocal()) return 'LAMDA_SUPERADMIN';
+        if (!esDispositivoAdminGestorTienda(slugRef)) return 'CLIENTE';
+        const rol = String(localStorage.getItem('lamda_nodo_dispositivo_rol') || '').trim().toUpperCase();
+        const hasSaJwt = String(localStorage.getItem('lamda_superadmin_gestor_jwt') || '').trim().length >= 16;
+        if (rol === 'ADMIN' || hasSaJwt) return 'LAMDA_SUPERADMIN';
+        return 'NODO_GESTOR';
+      } catch (_) {}
+      return 'CLIENTE';
+    }
+
     function obtenerEtiquetaDispositivoTienda(slugRef = STATE.slug) {
       try {
         if (typeof esModoEspejoLocal === 'function' && esModoEspejoLocal()) return 'Modo Espejo Local';
         const sClean = String(slugRef || '').trim().toLowerCase();
+        const rol = String(localStorage.getItem('lamda_nodo_dispositivo_rol') || '').trim().toUpperCase();
+        const hasSaJwt = String(localStorage.getItem('lamda_superadmin_gestor_jwt') || '').trim().length >= 16;
+        if (rol === 'ADMIN' || hasSaJwt) {
+          return String(localStorage.getItem('lamda_nodo_dispositivo_etiqueta') || '').trim() || 'Superadmin / Interno LAMDA';
+        }
         if (sClean) {
           const etqNodo = String(localStorage.getItem('lamda_nodo_gestor_etiqueta_' + sClean) || '').trim();
           if (etqNodo) return etqNodo;
           if (localStorage.getItem('lamda_nodo_gestor_slug_' + sClean) === '1' || localStorage.getItem('lamda_nodo_gestor_token_' + sClean)) {
             return `Gestor ${STATE.nodo?.nombre_marca || sClean}`;
           }
-        }
-        const rol = String(localStorage.getItem('lamda_nodo_dispositivo_rol') || '').trim().toUpperCase();
-        if (rol === 'ADMIN') {
-          return String(localStorage.getItem('lamda_nodo_dispositivo_etiqueta') || '').trim() || 'Admin / Prueba Móvil';
         }
       } catch (_) {}
       return '';
@@ -3931,8 +3945,9 @@
         if (sClean && localStorage.getItem('lamda_nodo_cliente_forzado_' + sClean) === '1') return false;
         const rol = String(localStorage.getItem('lamda_nodo_dispositivo_rol') || '').trim().toUpperCase();
         if (rol === 'CLIENTE_FORZADO') return false;
-        // 2. Marca explícita de Admin global (?modo_admin=1 o Centro de Nodos)
+        // 2. Marca explícita de Admin global (?modo_admin=1, Centro de Nodos o Superadmin JWT)
         if (rol === 'ADMIN') return true;
+        if (String(localStorage.getItem('lamda_superadmin_gestor_jwt') || '').trim().length >= 16) return true;
         // 3. Marca de Gestor estrictamente acotada al nodo actual (evita contaminación cross-nodo)
         if (sClean && (localStorage.getItem('lamda_nodo_gestor_slug_' + sClean) === '1' || localStorage.getItem('lamda_nodo_gestor_token_' + sClean))) {
           return true;
@@ -4108,6 +4123,7 @@
           visitor_id: obtenerVisitorIdTienda(),
           session_id: obtenerSessionIdTienda(),
           es_admin_gestor: esAdminEfectivo,
+          rol_trafico_hint: extra.rol_trafico_hint || (esAdminEfectivo ? obtenerRolTraficoHintLocal(slugTarget) : 'CLIENTE'),
           etiqueta_dispositivo: etiquetaDisp,
           utm_source: _URL_LAUNCH_PARAMS.utm_source || undefined,
           utm_medium: _URL_LAUNCH_PARAMS.utm_medium || undefined,
@@ -8290,10 +8306,24 @@
       const modal = document.getElementById('checkout-modal');
       const estabaAbierto = Boolean(modal && modal.style.display === 'flex');
       if (estabaAbierto && STATE.checkoutWiz && !STATE.checkoutWiz.pedidoConfirmado) {
+        try { sincronizarInputsPasoVisibleCheckout(); } catch (_) {}
+        const wAb = STATE.checkoutWiz;
+        const nomAb = String(wAb.nombre || '').trim();
+        const telAb = String(wAb.telefono || '').trim();
+        const waAb = telAb ? normalizarWhatsAppAr(telAb) : { ok: false };
+        if (nomAb || telAb) {
+          guardarIdentidadVecinoLocal({
+            ...(nomAb ? { nombre_completo: nomAb } : {}),
+            ...(waAb.ok ? { telefono_normalizado: waAb.local10, telefono_display: waAb.display || telAb } : (telAb ? { telefono_display: telAb } : {}))
+          });
+        }
         const snap = construirSnapshotCarritoTelemetria();
         if (snap.carrito_unidades > 0) {
           enviarTelemetriaTienda('checkout_abandono', {
             detalle: `Cerró en paso: ${STATE.checkoutWiz.pasoActualKey || 'inicio'}`,
+            ultimo_paso_checkout: STATE.checkoutWiz.pasoActualKey || 'inicio',
+            ...(nomAb ? { vecino_nombre: nomAb } : {}),
+            ...(telAb ? { vecino_telefono: waAb.display || telAb } : {}),
             ...snap
           }, 800, { beacon: true });
         }
@@ -8647,6 +8677,18 @@
       sincronizarInputsPasoVisibleCheckout();
       const actual = STATE.checkoutWiz.pasoActualKey;
       if (!validarPasoCheckoutWizard(actual)) return;
+      const wAct = STATE.checkoutWiz;
+      const nomAct = String(wAct.nombre || '').trim();
+      const telAct = String(wAct.telefono || '').trim();
+      const waAct = telAct ? normalizarWhatsAppAr(telAct) : { ok: false };
+      if ((actual === 'datos_personales' || actual === 'destinatario_postal') && (nomAct || telAct)) {
+        guardarIdentidadVecinoLocal({
+          ...(nomAct ? { nombre_completo: nomAct } : {}),
+          ...(waAct.ok ? { telefono_normalizado: waAct.local10, telefono_display: waAct.display || telAct } : (telAct ? { telefono_display: telAct } : {})),
+          ...(wAct.dniPostal ? { dni_cuil: wAct.dniPostal } : {}),
+          ...(wAct.emailPostal ? { email_contacto: wAct.emailPostal } : {})
+        });
+      }
       if (actual === 'datos_entrega' && STATE.checkoutWiz.modalidadElegida === 'ENVIO_BARRIAL' && STATE.checkoutWiz.modoDomicilioBarrial !== 'LISTA') {
         _guardarDomicilioWizardEnLibreta(false);
       }
@@ -8657,6 +8699,9 @@
         STATE.checkoutWiz.pasoActualKey = siguiente;
         enviarTelemetriaTienda('checkout_paso', {
           detalle: `${actual} → ${siguiente}`,
+          ultimo_paso_checkout: siguiente,
+          ...(nomAct ? { vecino_nombre: nomAct } : {}),
+          ...(telAct ? { vecino_telefono: waAct.display || telAct } : {}),
           ...construirSnapshotCarritoTelemetria()
         }, 300);
         renderContenidoModalCheckout();
@@ -10559,6 +10604,38 @@
       return `nodo_identidad_vecino_${slug || STATE.slug || 'default'}`;
     }
 
+    function _obtenerIdentidadRedGlobalLocal() {
+      try {
+        const raw = localStorage.getItem('nodo_identidad_red_v1');
+        if (raw) {
+          const p = JSON.parse(raw);
+          if (p && typeof p === 'object') {
+            return {
+              nombre_completo: String(p.nombre_completo || '').trim(),
+              telefono_normalizado: String(p.telefono_normalizado || '').trim(),
+              telefono_display: String(p.telefono_display || '').trim()
+            };
+          }
+        }
+      } catch (_) {}
+      return { nombre_completo: '', telefono_normalizado: '', telefono_display: '' };
+    }
+
+    function _guardarIdentidadRedGlobalLocal({ nombre_completo = '', telefono_normalizado = '', telefono_display = '' } = {}) {
+      try {
+        const prev = _obtenerIdentidadRedGlobalLocal();
+        const next = {
+          nombre_completo: String(nombre_completo || '').trim() || prev.nombre_completo || '',
+          telefono_normalizado: String(telefono_normalizado || '').trim() || prev.telefono_normalizado || '',
+          telefono_display: String(telefono_display || '').trim() || prev.telefono_display || '',
+          updated_at: new Date().toISOString()
+        };
+        if (next.nombre_completo || next.telefono_normalizado || next.telefono_display) {
+          localStorage.setItem('nodo_identidad_red_v1', JSON.stringify(next));
+        }
+      } catch (_) {}
+    }
+
     function esPedidoFinalizadoTracking(seg = {}) {
       if (!seg || typeof seg !== 'object' || seg.anulado) return false;
       if (seg.finalizado || seg.entregado) return true;
@@ -10793,6 +10870,11 @@
       }
       if (base.domicilio_entrecalles) base.domicilio_entrecalles = limpiarPrefijoDomicilioVecino(base.domicilio_entrecalles);
       if (base.domicilio_referencia) base.domicilio_referencia = limpiarPrefijoDomicilioVecino(base.domicilio_referencia);
+      // Fallback liviano cross-nodo (solo nombre y WhatsApp; nunca mezcla domicilios ni portal_token entre nodos)
+      const idRed = _obtenerIdentidadRedGlobalLocal();
+      if (!base.nombre_completo && idRed.nombre_completo) base.nombre_completo = idRed.nombre_completo;
+      if (!base.telefono_normalizado && idRed.telefono_normalizado) base.telefono_normalizado = idRed.telefono_normalizado;
+      if (!base.telefono_display && idRed.telefono_display) base.telefono_display = idRed.telefono_display;
       base.domicilios_guardados = normalizarDomiciliosGuardadosLocal(base.domicilios_guardados, base);
       STATE.domiciliosGuardados = base.domicilios_guardados;
       return base;
@@ -10865,6 +10947,11 @@
         }
         STATE.domiciliosGuardados = fusion.domicilios_guardados;
         localStorage.setItem(_storageKeyIdentidadVecino(slug), JSON.stringify(fusion));
+        _guardarIdentidadRedGlobalLocal({
+          nombre_completo: fusion.nombre_completo,
+          telefono_normalizado: fusion.telefono_normalizado,
+          telefono_display: fusion.telefono_display
+        });
 
         if (fusion.portal_token) {
           STATE.portalToken = fusion.portal_token;
@@ -11613,7 +11700,8 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             telefono: tel,
-            codigo_pedido: opciones.codigoPedidoEspecifico || ''
+            codigo_pedido: opciones.codigoPedidoEspecifico || '',
+            visitor_id: obtenerVisitorIdTienda()
           })
         });
         const data = await resp.json().catch(() => ({}));
@@ -13686,6 +13774,7 @@
     function _obtenerCredencialesPedidoVecino(ref) {
       const idLoc = obtenerIdentidadVecinoLocal(STATE.slug) || {};
       return {
+        visitor_id: obtenerVisitorIdTienda(),
         tracking_token: STATE.seguimientoActivoPayload?.pedido?.tracking_token || (String(ref).length >= 12 ? ref : ''),
         portal_token: STATE.portalToken || idLoc.portal_token || '',
         telefono: idLoc.telefono_normalizado || _trackingWhatsappActivo?.telefono || ''

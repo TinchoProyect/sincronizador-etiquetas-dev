@@ -421,8 +421,15 @@
       gap: 14px;
       margin-bottom: 16px;
     }
+    .insights-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 16px;
+    }
     @media (max-width: 1100px) {
-      .insights-grid-3 { grid-template-columns: 1fr; }
+      .insights-grid-3,
+      .insights-grid-2 { grid-template-columns: 1fr; }
     }
 
     /* Visitor Radar Accordion (B2B Style) */
@@ -519,14 +526,19 @@
     <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:14px;">
       <div class="main-tabs" style="margin-bottom:0;">
         <button type="button" id="tab-btn-fichas" class="main-tab-btn active" onclick="cambiarTabPrincipal('fichas')">
-          📋 Fichas de Nodos y Accesos
+          Fichas de Nodos y Accesos
         </button>
         <button type="button" id="tab-btn-radar" class="main-tab-btn" onclick="cambiarTabPrincipal('radar')">
-          📡 Radar en Vivo, Flujo de Nube y Estadísticas
+          Radar Multi-Nodo
           <span id="badge-radar-live" class="badge-pill" style="background:#dcfce7; color:#166534;">EN VIVO</span>
         </button>
       </div>
-      <div id="status-pc-admin-box" style="display:flex; align-items:center; gap:8px; font-size:0.78rem;"></div>
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn" style="padding:5px 10px; font-size:0.76rem;" onclick="abrirModalTelefonosInternosCentro()">
+          Teléfonos internos
+        </button>
+        <div id="status-pc-admin-box" style="display:flex; align-items:center; gap:8px; font-size:0.78rem;"></div>
+      </div>
     </div>
 
     <!-- ===================================================================== -->
@@ -550,25 +562,25 @@
         <div class="pill-filter-group">
           <select id="radar-rango-select" onchange="onCambioRangoRadar()"
             style="padding:6px 10px; border-radius:8px; border:1px solid var(--border-strong); font-family:inherit; font-size:0.8rem; font-weight:700; background:#fff;">
-            <option value="hoy">📅 Día específico / Hoy</option>
-            <option value="7d" selected>📆 Últimos 7 días</option>
-            <option value="30d">🗓️ Últimos 30 días</option>
-            <option value="todo">♾️ Histórico completo</option>
+            <option value="hoy" selected>Hoy / Día específico</option>
+            <option value="7d">Últimos 7 días</option>
+            <option value="30d">Últimos 30 días</option>
+            <option value="todo">Histórico completo</option>
           </select>
 
           <select id="radar-fecha-select" onchange="cargarRadarAnalitica()"
-            style="padding:6px 10px; border-radius:8px; border:1px solid var(--border-strong); font-family:inherit; font-size:0.8rem; font-weight:700; background:#fff; display:none;">
+            style="padding:6px 10px; border-radius:8px; border:1px solid var(--border-strong); font-family:inherit; font-size:0.8rem; font-weight:700; background:#fff;">
           </select>
 
           <select id="radar-audiencia-select" onchange="cargarRadarAnalitica()"
             style="padding:6px 10px; border-radius:8px; border:1px solid var(--border-strong); font-family:inherit; font-size:0.8rem; font-weight:800; background:#eff6ff; color:#1e3a8a;">
-            <option value="clientes" selected>👥 Solo Clientes Reales (Conversión Pura)</option>
-            <option value="admin_gestor">🛠️ Solo Dispositivos Admin / Gestor</option>
-            <option value="todos">🌐 Todos los ingresos (Clientes + Admin + Bots)</option>
+            <option value="clientes" selected>Solo Clientes Reales</option>
+            <option value="admin_gestor">Solo Internos / Gestor</option>
+            <option value="todos">Todos los ingresos</option>
           </select>
 
           <button type="button" id="btn-modo-vista-radar" class="btn" onclick="alternarModoListadoRadar()">
-            📋 Ver Flujo Plano
+            Ver cronología plana
           </button>
 
           <label style="display:inline-flex; align-items:center; gap:5px; font-size:0.77rem; font-weight:700; color:#475569; cursor:pointer; margin-left:4px;">
@@ -578,18 +590,18 @@
         </div>
       </div>
 
-      <div id="radar-audiencia-alert-box" style="margin-bottom:12px;"></div>
-      <div id="radar-kpis-container" class="kpi-grid-5"></div>
-      <div id="radar-embudo-box" style="margin-bottom:14px;"></div>
-      <div id="radar-comparativa-nodos-box" style="margin-bottom:14px;"></div>
-      <div id="radar-insights-container" class="insights-grid-3"></div>
-      <div id="radar-feed-container" class="panel-card"></div>
+      <div id="radar-unificado-host"></div>
     </section>
   </main>
 
   <!-- Modal Zoom QR para escaneo cómodo desde el celular -->
   <div id="qr-zoom-modal" class="modal-backdrop" onclick="if(event.target===this) cerrarModalQrZoom()">
     <div class="modal-box" id="qr-zoom-content"></div>
+  </div>
+
+  <!-- Modal Teléfonos Internos de Prueba (Exclusión Automática de Telemetría) -->
+  <div id="telefonos-internos-modal" class="modal-backdrop" onclick="if(event.target===this) cerrarModalTelefonosInternosCentro()">
+    <div class="modal-box" id="telefonos-internos-content" style="max-width:560px; width:95%; text-align:left; padding:20px 22px;"></div>
   </div>
 
   <!-- Modal Alta / Edición de Perfil Operativo / Clonación 1 Clic de Tienda -->
@@ -608,9 +620,17 @@
       qrCachePorNodo: {},
       modoQrTienda: 'directo', // 'directo' | 'afiche'
       solicitudesPendientes: { fracciones: 0, combos: 0, total: 0 },
+      fichaActividad: {
+        rango: 'hoy',
+        fecha: '',
+        audiencia: 'clientes',
+        vistaPlana: false,
+        datos: null,
+        cargando: false
+      },
       radar: {
         nodoFiltro: 'todos',
-        rango: '7d',
+        rango: 'hoy',
         fecha: '',
         audiencia: 'clientes',
         vistaPlana: false,
@@ -618,6 +638,13 @@
         timer: null
       }
     };
+
+    function fmtFechaIsoAArg(iso) {
+      const s = String(iso || '').trim();
+      const m = s.match(/^(\d{4})-(\d{2})-(\d{2})(.*)$/);
+      if (!m) return s || '—';
+      return `${m[3]}/${m[2]}/${m[1]}${m[4] || ''}`;
+    }
 
     function esc(s) {
       return String(s ?? '')
@@ -694,16 +721,21 @@
     function fmtFechaHora(iso) {
       if (!iso) return '—';
       try {
+        const s = String(iso).trim();
+        if (/^\d{2}\/\d{2}\/\d{4}\s+\d{2}:\d{2}/.test(s)) return s.slice(0, 16);
         const d = new Date(iso);
-        if (Number.isNaN(d.getTime())) return String(iso);
-        return d.toLocaleString('es-AR', {
+        if (Number.isNaN(d.getTime())) return fmtFechaIsoAArg(s);
+        const parts = new Intl.DateTimeFormat('es-AR', {
           timeZone: 'America/Argentina/Buenos_Aires',
           day: '2-digit',
           month: '2-digit',
           year: 'numeric',
           hour: '2-digit',
-          minute: '2-digit'
-        });
+          minute: '2-digit',
+          hour12: false
+        }).formatToParts(d);
+        const get = (t) => parts.find(p => p.type === t)?.value || '00';
+        return `${get('day')}/${get('month')}/${get('year')} ${get('hour')}:${get('minute')}`;
       } catch (_) {
         return String(iso);
       }
@@ -928,13 +960,24 @@
           );
         }
 
-        const [fichaData, qrData] = await Promise.all(promesas);
+        const [fichaData, qrData, actData] = await Promise.all([
+          ...promesas,
+          fetch(`/api/produccion/nodos/centro-analitica/radar?nodo_id=${Number(nodoId)}&rango=${encodeURIComponent(CSTATE.fichaActividad.rango || 'hoy')}&audiencia=${encodeURIComponent(CSTATE.fichaActividad.audiencia || 'clientes')}`, { cache: 'no-store' })
+            .then(r => r.json())
+            .catch(() => null)
+        ]);
         if (!fichaData?.ok) {
           box.innerHTML = `<div class="panel-card" style="color:var(--danger); font-weight:700;">❌ ${esc(fichaData?.error || 'No se pudo cargar la ficha.')}</div>`;
           return;
         }
         if (qrData?.ok) {
           CSTATE.qrCachePorNodo[nodoId] = qrData;
+        }
+        if (actData?.ok) {
+          CSTATE.fichaActividad.datos = actData;
+          CSTATE.fichaActividad.fecha = actData.filtros?.fecha || CSTATE.fichaActividad.fecha;
+        } else {
+          CSTATE.fichaActividad.datos = null;
         }
         CSTATE.fichaActual = fichaData;
         renderizarFichaIntegral();
@@ -1072,10 +1115,10 @@
           <!-- COLUMNA IZQUIERDA: ACCESOS MÓVILES INMEDIATOS Y QRs -->
           <div class="panel-card">
             <div class="panel-title">
-              <span>📱 Accesos Móviles y Códigos QR</span>
+              <span>Accesos Móviles y Códigos QR</span>
               <button type="button" class="btn" style="padding:4px 9px; font-size:0.74rem;"
-                onclick="CSTATE.radar.nodoFiltro='${Number(n.id)}'; cambiarTabPrincipal('radar');">
-                📡 Ver Radar de ${esc(n.slug)} →
+                onclick="CSTATE.subtabFicha='actividad'; renderizarFichaIntegral(); cargarActividadNodoFicha();">
+                Ver actividad de ${esc(n.slug)} →
               </button>
             </div>
 
@@ -1317,7 +1360,16 @@
                 </button>
                 <button type="button" class="subtab-btn ${CSTATE.subtabFicha === 'liquidaciones' ? 'active' : ''}"
                   onclick="CSTATE.subtabFicha='liquidaciones'; renderizarTablaSubtabFicha();">
-                  ⚖️ Liquidaciones (${f.liquidaciones.length})
+                  Liquidaciones (${f.liquidaciones.length})
+                </button>
+                <button type="button" id="btn-subtab-actividad-nodo" class="subtab-btn ${CSTATE.subtabFicha === 'actividad' ? 'active' : ''}"
+                  onclick="CSTATE.subtabFicha='actividad'; renderizarTablaSubtabFicha(); if(!CSTATE.fichaActividad.datos || Number(CSTATE.fichaActividad.datos?.filtros?.nodo_id)!==Number(${Number(n.id)})) cargarActividadNodoFicha();">
+                  Actividad y Carritos
+                  ${Number(com.carritos_sin_cerrar || 0) > 0
+                    ? `<span class="badge-pill" style="background:#fef3c7; color:#92400e; margin-left:4px;">${Number(com.carritos_sin_cerrar)} carr.</span>`
+                    : (Number(com.visitantes_reales_hoy || 0) > 0
+                        ? `<span class="badge-pill" style="background:#dcfce7; color:#166534; margin-left:4px;">${Number(com.visitantes_reales_hoy)} hoy</span>`
+                        : '')}
                 </button>
               </div>
               <div id="subtab-ficha-body"></div>
@@ -1540,6 +1592,11 @@
         return;
       }
 
+      if (CSTATE.subtabFicha === 'actividad') {
+        renderizarSubtabActividadNodo(container);
+        return;
+      }
+
       if (CSTATE.subtabFicha === 'liquidaciones') {
         const liqs = f.liquidaciones || [];
         if (!liqs.length) {
@@ -1580,7 +1637,7 @@
     }
 
     // =========================================================================
-    // VISTA B: RADAR EN VIVO, FLUJO DE NUBE Y ESTADÍSTICAS
+    // VISTA B & SUBTAB FICHA: RADAR UNIFICADO, ACTIVIDAD Y CARRITOS POR NODO
     // =========================================================================
     function renderizarPillsNodosRadar() {
       const box = document.getElementById('radar-nodos-pills');
@@ -1589,7 +1646,7 @@
       const pills = [
         `<button type="button" class="pill-btn ${actual === 'todos' ? 'active' : ''}"
            onclick="CSTATE.radar.nodoFiltro='todos'; renderizarPillsNodosRadar(); cargarRadarAnalitica();">
-           🌐 Todos los Nodos
+           Todos los Nodos
          </button>`
       ];
       for (const n of CSTATE.nodos) {
@@ -1616,9 +1673,9 @@
       CSTATE.radar.vistaPlana = !CSTATE.radar.vistaPlana;
       const btn = document.getElementById('btn-modo-vista-radar');
       if (btn) {
-        btn.innerHTML = CSTATE.radar.vistaPlana ? '👤 Agrupar por Visitante' : '📋 Ver Flujo Plano';
+        btn.textContent = CSTATE.radar.vistaPlana ? 'Agrupar por visitante' : 'Ver cronología plana';
       }
-      renderizarFeedRadar();
+      renderizarRadarUnificado();
     }
 
     function configurarAutoRefreshRadar() {
@@ -1641,61 +1698,75 @@
     }
 
     function iconoOrigenTrafico(origen) {
-      const o = String(origen || 'Directo').toLowerCase();
-      if (o.includes('whatsapp')) return '💬 WhatsApp';
-      if (o.includes('instagram')) return '📸 Instagram';
-      if (o.includes('tiktok')) return '🎵 TikTok';
-      if (o.includes('facebook')) return '📘 Facebook';
-      if (o.includes('qr')) return '🔳 QR Afiche';
-      if (o.includes('google')) return '🔎 Google';
-      if (o.includes('panel')) return '🛠️ Panel LAMDA';
-      return '🔗 ' + (origen || 'Directo');
+      return String(origen || 'Directo').trim() || 'Directo';
     }
 
     function etiquetaLegibleEvento(ev) {
       switch (ev.tipo_evento) {
         case 'vista_tienda':
-          return ev.producto_nombre ? `Ingresó a tienda (foco: ${ev.producto_nombre})` : 'Ingresó a la tienda vecinal';
+          return ev.producto_nombre ? `Ingresó a tienda (foco: ${ev.producto_nombre})` : 'Ingresó a la tienda';
         case 'vista_seguimiento':
           return `Abrió seguimiento de pedido ${ev.codigo_pedido ? '#' + ev.codigo_pedido : ''}`;
+        case 'consulta_seguimiento_whatsapp':
+          return `Consultó estado de pedido por WhatsApp${ev.codigo_pedido ? ' (#' + ev.codigo_pedido + ')' : ''}`;
         case 'vista_mi_cuenta':
           return 'Abrió su resumen personal Mi Cuenta';
         case 'categoria_seleccionada':
           return `Exploró rubro: ${ev.categoria_nombre || 'General'}`;
         case 'busqueda_lupa':
-          return `Buscó en la lupa: "${ev.termino_busqueda || ''}"`;
+          return `Buscó: "${ev.termino_busqueda || ''}"`;
         case 'clic_que_contiene':
-          return `Consultó "¿Qué contiene?": ${ev.producto_nombre || ev.sku_nodo || ''}`;
+          return `Consultó detalle ingredientes: ${ev.producto_nombre || ev.sku_nodo || ''}`;
+        case 'consulta_stock_producto':
+          return `Consultó producto sin stock: ${ev.producto_nombre || ev.sku_nodo || ''}${String(ev.detalle || '').toUpperCase().includes('SOLICITO_AVISO') ? ' (pidió aviso de ingreso)' : ''}`;
         case 'clic_coordinar_gestor':
-          return `💬 Abrió contacto WhatsApp con gestor${ev.detalle ? ' (' + ev.detalle + ')' : ''}`;
+          return `Abrió contacto con anfitrión${ev.detalle ? ' (' + ev.detalle + ')' : ''}`;
         case 'video_bienvenida_apertura':
-          return `🎬 Abrió video de presentación${ev.detalle ? ' (' + ev.detalle + ')' : ''}`;
+          return `Abrió video de presentación${ev.detalle ? ' (' + ev.detalle + ')' : ''}`;
         case 'video_bienvenida_play':
-          return `▶️ Reprodujo video de presentación (con audio)`;
+          return 'Reprodujo video de presentación';
         case 'vista_producto':
           return `Visualizó producto: ${ev.producto_nombre || ev.sku_nodo || ''}`;
         case 'carrito_agregar':
-          return `Sumó al carrito: ${ev.producto_nombre || ev.sku_nodo || ''} (en carrito: ${ev.carrito_unidades} u. · ${fmtMoneda(ev.carrito_subtotal)})`;
+          return `Sumó al carrito: ${ev.producto_nombre || ev.sku_nodo || ''} (carrito: ${ev.carrito_unidades} u. · ${fmtMoneda(ev.carrito_subtotal)})`;
         case 'carrito_quitar':
-          return `Quitó del carrito: ${ev.producto_nombre || ev.sku_nodo || ''} (en carrito: ${ev.carrito_unidades} u.)`;
+          return `Quitó del carrito: ${ev.producto_nombre || ev.sku_nodo || ''} (carrito: ${ev.carrito_unidades} u.)`;
         case 'carrito_vaciar':
-          return `🧹 Vació el carrito${ev.producto_nombre ? ' (' + ev.producto_nombre + ')' : ''}`;
+          return `Vació el carrito${ev.producto_nombre ? ' (' + ev.producto_nombre + ')' : ''}`;
         case 'inicio_checkout':
-          return `Inició Checkout de confirmación (${ev.carrito_unidades} u. · ${fmtMoneda(ev.carrito_subtotal)})`;
+          return `Inició Checkout (${ev.carrito_unidades} u. · ${fmtMoneda(ev.carrito_subtotal)})`;
         case 'checkout_paso':
-          return `🪜 Avanzó paso Checkout: ${ev.detalle || 'siguiente paso'}`;
+          return `Avanzó paso Checkout: ${ev.detalle || 'siguiente paso'}`;
         case 'checkout_abandono':
-          return `🚪 Cerró Checkout sin confirmar (${ev.detalle || 'abandonado'})`;
+          return `Cerró Checkout sin confirmar (${ev.detalle || 'abandonado'})`;
         case 'pedido_confirmado':
-          return `✅ Confirmó Pedido ${ev.codigo_pedido ? '#' + ev.codigo_pedido : ''} (${fmtMoneda(ev.carrito_subtotal)})`;
+          return `Confirmó Pedido ${ev.codigo_pedido ? '#' + ev.codigo_pedido : ''} (${fmtMoneda(ev.carrito_subtotal)})`;
+        case 'pedido_editado':
+          return `Editó Pedido ${ev.codigo_pedido ? '#' + ev.codigo_pedido : ''}${ev.detalle ? ' (' + ev.detalle + ')' : ''}`;
+        case 'pedido_cancelado':
+          return `Canceló Pedido ${ev.codigo_pedido ? '#' + ev.codigo_pedido : ''}${ev.detalle ? ' (' + ev.detalle + ')' : ''}`;
         case 'marcar_admin_gestor':
-          return `Actualizó rol de dispositivo (${ev.detalle || 'Admin/Gestor'})`;
+          return `Actualizó rol de dispositivo (${ev.detalle || 'Interno'})`;
         default:
           return ev.tipo_evento;
       }
     }
 
-    function cambiarAudienciaYRangoRadar(nuevaAudiencia, nuevoRango = null) {
+    function etiquetaRolInterno(rolRaw) {
+      const r = String(rolRaw || '').trim().toUpperCase();
+      if (r === 'LAMDA_SUPERADMIN') return 'Interno LAMDA';
+      if (r === 'NODO_GESTOR') return 'Gestor Nodo';
+      if (r === 'BOT') return 'Bot / Preview';
+      return 'Cliente';
+    }
+
+    function cambiarAudienciaYRangoActividad(contexto, nuevaAudiencia, nuevoRango = null) {
+      if (contexto === 'ficha') {
+        if (nuevaAudiencia) CSTATE.fichaActividad.audiencia = nuevaAudiencia;
+        if (nuevoRango) CSTATE.fichaActividad.rango = nuevoRango;
+        cargarActividadNodoFicha();
+        return;
+      }
       if (nuevaAudiencia) {
         CSTATE.radar.audiencia = nuevaAudiencia;
         const selAud = document.getElementById('radar-audiencia-select');
@@ -1711,15 +1782,51 @@
       cargarRadarAnalitica();
     }
 
+    function cambiarAudienciaYRangoRadar(nuevaAudiencia, nuevoRango = null) {
+      return cambiarAudienciaYRangoActividad('global', nuevaAudiencia, nuevoRango);
+    }
+
+    async function cargarActividadNodoFicha(silencioso = false) {
+      const nodoId = Number(CSTATE.nodoSeleccionadoId || 0);
+      if (!nodoId) return;
+      const fa = CSTATE.fichaActividad;
+      const host = document.getElementById('ficha-actividad-host');
+      if (host && !silencioso && (!fa.datos || Number(fa.datos?.filtros?.nodo_id) !== nodoId)) {
+        host.innerHTML = `<div style="padding:24px; text-align:center; color:var(--muted); font-weight:700;">Consultando actividad y carritos del nodo...</div>`;
+      }
+      fa.cargando = true;
+      const qs = new URLSearchParams({
+        nodo_id: String(nodoId),
+        rango: fa.rango || 'hoy',
+        audiencia: fa.audiencia || 'clientes'
+      });
+      if ((fa.rango || 'hoy') === 'hoy' && fa.fecha) {
+        qs.set('fecha', fa.fecha);
+      }
+      try {
+        const resp = await fetch(`/api/produccion/nodos/centro-analitica/radar?${qs.toString()}`, { cache: 'no-store' });
+        const data = await resp.json();
+        if (resp.ok && data.ok) {
+          fa.datos = data;
+          fa.fecha = data.filtros?.fecha || fa.fecha;
+          if (CSTATE.subtabFicha === 'actividad') {
+            renderizarSubtabActividadNodo(document.getElementById('subtab-ficha-body'));
+          }
+        }
+      } catch (_) {}
+      fa.cargando = false;
+    }
+
     async function cargarRadarAnalitica(silencioso = false) {
-      const rango = document.getElementById('radar-rango-select')?.value || CSTATE.radar.rango || '7d';
+      const rango = document.getElementById('radar-rango-select')?.value || CSTATE.radar.rango || 'hoy';
       const fechaSel = document.getElementById('radar-fecha-select')?.value || CSTATE.radar.fecha || '';
       const audiencia = document.getElementById('radar-audiencia-select')?.value || 'clientes';
       CSTATE.radar.rango = rango;
       CSTATE.radar.audiencia = audiencia;
 
-      if (!silencioso && !CSTATE.radar.datos) {
-        document.getElementById('radar-feed-container').innerHTML = `<div style="padding:28px; text-align:center; color:var(--muted); font-weight:700;">⏳ Consultando telemetría de tiendas en tiempo real...</div>`;
+      const hostUnif = document.getElementById('radar-unificado-host');
+      if (hostUnif && !silencioso && !CSTATE.radar.datos) {
+        hostUnif.innerHTML = `<div class="panel-card" style="padding:28px; text-align:center; color:var(--muted); font-weight:700;">Consultando telemetría en tiempo real...</div>`;
       }
 
       const qs = new URLSearchParams({
@@ -1738,19 +1845,20 @@
       CSTATE.radar.datos = data;
       CSTATE.radar.fecha = data.filtros.fecha;
 
-      // Poblar selector de fechas con actividad
       const selFecha = document.getElementById('radar-fecha-select');
       if (selFecha) {
         const fechasSet = new Map();
+        const hoyDisp = data.filtros.hoy_argentina_display || fmtFechaIsoAArg(data.filtros.hoy_argentina);
         fechasSet.set(data.filtros.hoy_argentina, {
           fecha: data.filtros.hoy_argentina,
-          label: `Hoy (${data.filtros.hoy_argentina})`
+          label: `Hoy (${hoyDisp})`
         });
         for (const fd of (data.fechas_disponibles || [])) {
           const esHoy = fd.fecha === data.filtros.hoy_argentina;
+          const disp = fd.fecha_display || fmtFechaIsoAArg(fd.fecha);
           fechasSet.set(fd.fecha, {
             fecha: fd.fecha,
-            label: `${esHoy ? 'Hoy ' : ''}${fd.fecha} (${fd.visitantes_clientes} vec.${fd.visitantes_admin ? ` + ${fd.visitantes_admin} adm.` : ''})`
+            label: `${esHoy ? 'Hoy ' : ''}${disp} (${fd.visitantes_clientes} cli.${fd.visitantes_admin ? ` + ${fd.visitantes_admin} int.` : ''})`
           });
         }
         selFecha.innerHTML = Array.from(fechasSet.values()).map(f =>
@@ -1759,471 +1867,688 @@
         selFecha.style.display = rango === 'hoy' ? 'inline-block' : 'none';
       }
 
-      renderizarBannerAudienciaRadar();
-      renderizarKpisRadar();
-      renderizarEmbudoRadar();
-      renderizarComparativaNodosRadar();
-      renderizarInsightsRadar();
-      renderizarFeedRadar();
+      renderizarRadarUnificado();
     }
 
-    function renderizarBannerAudienciaRadar() {
-      const box = document.getElementById('radar-audiencia-alert-box');
-      const data = CSTATE.radar.datos;
-      if (!box || !data) return;
+    function renderizarRadarUnificado() {
+      const host = document.getElementById('radar-unificado-host');
+      if (!host || !CSTATE.radar.datos) return;
+      renderizarPanelActividadYCarritos(host, CSTATE.radar.datos, {
+        contexto: 'global',
+        vistaPlana: CSTATE.radar.vistaPlana
+      });
+    }
+
+    function renderizarSubtabActividadNodo(container) {
+      if (!container || !CSTATE.fichaActual?.nodo) return;
+      const n = CSTATE.fichaActual.nodo;
+      const fa = CSTATE.fichaActividad;
+      const d = fa.datos;
+
+      const opcionesFecha = [];
+      const hoyIso = d?.filtros?.hoy_argentina || '';
+      const hoyDisp = d?.filtros?.hoy_argentina_display || fmtFechaIsoAArg(hoyIso);
+      if (hoyIso) {
+        opcionesFecha.push({ fecha: hoyIso, label: `Hoy (${hoyDisp})` });
+      }
+      for (const fd of (d?.fechas_disponibles || [])) {
+        if (fd.fecha === hoyIso) continue;
+        const disp = fd.fecha_display || fmtFechaIsoAArg(fd.fecha);
+        opcionesFecha.push({
+          fecha: fd.fecha,
+          label: `${disp} (${fd.visitantes_clientes} cli.${fd.visitantes_admin ? ` + ${fd.visitantes_admin} int.` : ''})`
+        });
+      }
+
+      container.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px; padding:10px 12px; background:#f8fafc; border:1px solid var(--border); border-radius:10px;">
+          <div style="display:flex; gap:7px; flex-wrap:wrap; align-items:center;">
+            <strong style="font-size:0.82rem; color:var(--text);">Actividad en vivo · ${esc(n.nombre_marca)}</strong>
+            <select onchange="CSTATE.fichaActividad.rango=this.value; cargarActividadNodoFicha();"
+              style="padding:5px 9px; border-radius:8px; border:1px solid var(--border-strong); font-family:inherit; font-size:0.78rem; font-weight:700; background:#fff;">
+              <option value="hoy" ${fa.rango === 'hoy' ? 'selected' : ''}>Hoy / Día puntual</option>
+              <option value="7d" ${fa.rango === '7d' ? 'selected' : ''}>Últimos 7 días</option>
+              <option value="30d" ${fa.rango === '30d' ? 'selected' : ''}>Últimos 30 días</option>
+              <option value="todo" ${fa.rango === 'todo' ? 'selected' : ''}>Histórico</option>
+            </select>
+            ${fa.rango === 'hoy' && opcionesFecha.length > 0 ? `
+              <select onchange="CSTATE.fichaActividad.fecha=this.value; cargarActividadNodoFicha();"
+                style="padding:5px 9px; border-radius:8px; border:1px solid var(--border-strong); font-family:inherit; font-size:0.78rem; font-weight:700; background:#fff;">
+                ${opcionesFecha.map(f => `<option value="${esc(f.fecha)}" ${f.fecha === (d?.filtros?.fecha || fa.fecha) ? 'selected' : ''}>${esc(f.label)}</option>`).join('')}
+              </select>
+            ` : ''}
+            <select onchange="CSTATE.fichaActividad.audiencia=this.value; cargarActividadNodoFicha();"
+              style="padding:5px 9px; border-radius:8px; border:1px solid var(--border-strong); font-family:inherit; font-size:0.78rem; font-weight:800; background:#eff6ff; color:#1e3a8a;">
+              <option value="clientes" ${fa.audiencia === 'clientes' ? 'selected' : ''}>Solo Clientes Reales</option>
+              <option value="admin_gestor" ${fa.audiencia === 'admin_gestor' ? 'selected' : ''}>Solo Internos / Gestor</option>
+              <option value="todos" ${fa.audiencia === 'todos' ? 'selected' : ''}>Todos los ingresos</option>
+            </select>
+          </div>
+          <div style="display:flex; gap:7px; flex-wrap:wrap; align-items:center;">
+            <button type="button" class="btn" style="padding:5px 9px; font-size:0.75rem;"
+              onclick="CSTATE.fichaActividad.vistaPlana = !CSTATE.fichaActividad.vistaPlana; renderizarSubtabActividadNodo(document.getElementById('subtab-ficha-body'));">
+              ${fa.vistaPlana ? 'Agrupar por visitante' : 'Cronología plana'}
+            </button>
+            <button type="button" class="btn" style="padding:5px 9px; font-size:0.75rem;" onclick="abrirModalTelefonosInternosCentro()">
+              Teléfonos internos
+            </button>
+            <button type="button" class="btn" style="padding:5px 9px; font-size:0.75rem;" onclick="cargarActividadNodoFicha()">
+              Actualizar
+            </button>
+          </div>
+        </div>
+        <div id="ficha-actividad-host"></div>
+      `;
+
+      const host = document.getElementById('ficha-actividad-host');
+      if (!d || Number(d.filtros?.nodo_id) !== Number(n.id)) {
+        host.innerHTML = `<div style="padding:24px; text-align:center; color:var(--muted); font-weight:700;">Consultando actividad y carritos de ${esc(n.nombre_marca)}...</div>`;
+        if (!fa.cargando) cargarActividadNodoFicha();
+        return;
+      }
+
+      renderizarPanelActividadYCarritos(host, d, {
+        contexto: 'ficha',
+        vistaPlana: fa.vistaPlana
+      });
+    }
+
+    function renderizarPanelActividadYCarritos(host, data, opciones = {}) {
+      if (!host || !data) return;
+      const contexto = opciones.contexto === 'ficha' ? 'ficha' : 'global';
+      const vistaPlana = Boolean(opciones.vistaPlana);
+      const ctxCacheKey = contexto === 'ficha' ? 'ficha' : 'global';
+      CSTATE._ultimosDatosPanel = CSTATE._ultimosDatosPanel || {};
+      CSTATE._ultimosDatosPanel[ctxCacheKey] = data;
 
       const k = data.kpis || {};
       const ra = data.resumen_audiencias || {};
       const cg = data.contexto_global || {};
       const aud = data.filtros?.audiencia || 'clientes';
-      const rango = data.filtros?.rango || '7d';
+      const rango = data.filtros?.rango || 'hoy';
       const evAdmin = Number(ra.eventos_admin_gestor || 0);
       const visAdmin = Number(ra.visitantes_admin_gestor || 0);
       const evCli = Number(ra.eventos_clientes || 0);
       const visCli = Number(ra.visitantes_clientes || 0);
       const hitsBots = Number(ra.hits_bots || 0);
       const ultAct = ra.ultima_actividad_periodo_arg || cg.ultima_actividad_arg || null;
+      const anonimosCount = Math.max(0, Number(k.visitantes_unicos || 0) - Number(k.visitantes_identificados || 0));
 
-      // Caso 1: Anti-pantalla vacía (0 clientes puros en el filtro, pero SÍ hay actividad Admin/Gestor en el período)
+      let bannerHtml = '';
       if (aud === 'clientes' && Number(k.total_eventos || 0) === 0 && evAdmin > 0) {
-        box.innerHTML = `
-          <div id="radar-banner-anti-vacio" style="background:#fffbeb; border:1.5px solid #fcd34d; border-left:5px solid #d97706; border-radius:12px; padding:12px 15px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
-            <div style="flex:1; min-width:260px;">
-              <div style="font-size:0.88rem; font-weight:900; color:#92400e;">
-                📡 Telemetría activa — Sin clientes externos en este período, pero sí hay actividad de Gestor / Admin
-              </div>
-              <div style="font-size:0.8rem; color:#78350f; margin-top:3px; line-height:1.4;">
-                Se registraron <strong>${evAdmin} interacciones</strong> de <strong>${visAdmin} dispositivo(s) Admin / Gestor</strong>${Number(ra.carritos_admin || 0) > 0 ? ` · <strong>${ra.carritos_admin} carrito(s)</strong> abierto(s)` : ''}${hitsBots > 0 ? ` · ${hitsBots} bots/previews` : ''}${ultAct ? ` · Última actividad: <strong>${esc(ultAct)} hs</strong>` : ''}.
-                El filtro <em>Solo Clientes Reales</em> las mantiene separadas para preservar la conversión comercial pura.
-              </div>
-            </div>
-            <div style="display:flex; gap:7px; flex-wrap:wrap;">
-              <button type="button" class="btn solid-dark" onclick="cambiarAudienciaYRangoRadar('todos')">
-                🌐 Ver Todos (${Number(ra.eventos_totales || evAdmin)} ev.)
-              </button>
-              <button type="button" class="btn" style="background:#fff; border-color:#d97706; color:#92400e;" onclick="cambiarAudienciaYRangoRadar('admin_gestor')">
-                🛠️ Solo Admin / Gestor (${evAdmin})
-              </button>
-            </div>
-          </div>
-        `;
-        return;
-      }
-
-      // Caso 2: 0 eventos en la ventana actual (ni clientes ni admin), pero SÍ hay actividad en histórico
-      if (Number(k.total_eventos || 0) === 0 && evAdmin === 0 && Number(cg.eventos_historico_total || 0) > 0) {
-        box.innerHTML = `
-          <div id="radar-banner-historico" style="background:#eff6ff; border:1px solid #bfdbfe; border-left:5px solid #2563eb; border-radius:12px; padding:11px 15px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
-            <div style="flex:1; min-width:240px;">
-              <div style="font-size:0.86rem; font-weight:900; color:#1e3a8a;">
-                🗓️ Sin visitas en esta ventana — El Radar tiene ${Number(cg.eventos_historico_total)} eventos acumulados en histórico
-              </div>
-              <div style="font-size:0.79rem; color:#1e40af; margin-top:2px;">
-                Última actividad registrada: <strong>${esc(cg.ultima_actividad_arg || '—')} hs</strong> (${Number(cg.eventos_historico_clientes || 0)} de clientes · ${Number(cg.eventos_historico_admin || 0)} de Admin/Gestor).
-              </div>
-            </div>
-            <div style="display:flex; gap:7px; flex-wrap:wrap;">
-              ${rango === 'hoy' ? `<button type="button" class="btn solid-blue" onclick="cambiarAudienciaYRangoRadar('${esc(aud)}', '7d')">📆 Ver Últimos 7 días</button>` : ''}
-              <button type="button" class="btn solid-dark" onclick="cambiarAudienciaYRangoRadar('todos', 'todo')">
-                ♾️ Ver Histórico completo (Todos)
-              </button>
-            </div>
-          </div>
-        `;
-        return;
-      }
-
-      // Caso 3: Hay clientes reales Y también hay dispositivos Admin/Gestor separados en el período
-      if (aud === 'clientes' && (visAdmin > 0 || hitsBots > 0)) {
-        box.innerHTML = `
-          <div id="radar-banner-separados" style="background:#f8fafc; border:1px solid var(--border); border-left:4px solid #0284c7; border-radius:10px; padding:8px 13px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; font-size:0.79rem;">
-            <div style="color:#334155;">
-              🛡️ <strong>Conversión pura activa:</strong> se muestran <strong>${visCli} cliente(s)</strong> (${evCli} ev.). Separados automáticamente:
-              ${visAdmin > 0 ? `<strong>+${visAdmin} Admin/Gestor</strong> (${evAdmin} ev.)` : ''}
-              ${visAdmin > 0 && hitsBots > 0 ? ' · ' : ''}
-              ${hitsBots > 0 ? `<strong>${hitsBots} previews/bots</strong>` : ''}${ultAct ? ` · Última actividad: ${esc(ultAct)} hs` : ''}.
+        bannerHtml = `
+          <div style="margin-bottom:12px; background:#fffbeb; border:1px solid #fcd34d; border-left:4px solid #d97706; border-radius:10px; padding:11px 14px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+            <div style="font-size:0.8rem; color:#78350f; line-height:1.4;">
+              <strong>Sin clientes externos en este filtro</strong> — Se registraron <strong>${evAdmin} eventos internos</strong> de ${visAdmin} dispositivo(s)${Number(ra.carritos_admin || 0) > 0 ? ` (${ra.carritos_admin} carrito(s) de prueba)` : ''}${ultAct ? ` · Última actividad: <strong>${esc(ultAct)} hs</strong>` : ''}.
             </div>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
-              <button type="button" class="btn" style="padding:4px 9px; font-size:0.74rem;" onclick="cambiarAudienciaYRangoRadar('todos')">🌐 Ver Todos</button>
-              ${visAdmin > 0 ? `<button type="button" class="btn" style="padding:4px 9px; font-size:0.74rem;" onclick="cambiarAudienciaYRangoRadar('admin_gestor')">🛠️ Ver Admin/Gestor</button>` : ''}
+              <button type="button" class="btn solid-dark" style="padding:5px 10px; font-size:0.75rem;" onclick="cambiarAudienciaYRangoActividad('${ctxCacheKey}', 'todos')">Ver todos (${Number(ra.eventos_totales || evAdmin)})</button>
+              <button type="button" class="btn" style="padding:5px 10px; font-size:0.75rem;" onclick="cambiarAudienciaYRangoActividad('${ctxCacheKey}', 'admin_gestor')">Solo internos (${evAdmin})</button>
             </div>
-          </div>
-        `;
-        return;
-      }
-
-      // Caso 4: El operador está viendo 'admin_gestor' o 'todos'
-      if (aud !== 'clientes') {
-        box.innerHTML = `
-          <div style="background:#f1f5f9; border:1px solid #cbd5e1; border-left:4px solid #334155; border-radius:10px; padding:8px 13px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; font-size:0.79rem;">
+          </div>`;
+      } else if (Number(k.total_eventos || 0) === 0 && evAdmin === 0 && Number(cg.eventos_historico_total || 0) > 0) {
+        bannerHtml = `
+          <div style="margin-bottom:12px; background:#eff6ff; border:1px solid #bfdbfe; border-left:4px solid #2563eb; border-radius:10px; padding:11px 14px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+            <div style="font-size:0.8rem; color:#1e3a8a;">
+              <strong>Sin visitas en esta ventana</strong> · Última actividad histórica: <strong>${esc(cg.ultima_actividad_arg || '—')} hs</strong> (${Number(cg.eventos_historico_clientes || 0)} eventos clientes · ${Number(cg.eventos_historico_admin || 0)} internos).
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              ${rango === 'hoy' ? `<button type="button" class="btn solid-blue" style="padding:5px 10px; font-size:0.75rem;" onclick="cambiarAudienciaYRangoActividad('${ctxCacheKey}', '${esc(aud)}', '7d')">Últimos 7 días</button>` : ''}
+              <button type="button" class="btn solid-dark" style="padding:5px 10px; font-size:0.75rem;" onclick="cambiarAudienciaYRangoActividad('${ctxCacheKey}', 'todos', 'todo')">Ver histórico completo</button>
+            </div>
+          </div>`;
+      } else if (aud === 'clientes' && (visAdmin > 0 || hitsBots > 0)) {
+        bannerHtml = `
+          <div style="margin-bottom:12px; background:#f8fafc; border:1px solid var(--border); border-left:4px solid #0284c7; border-radius:10px; padding:8px 12px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:0.78rem;">
+            <div style="color:#334155;">
+              <strong>Conversión pura activa:</strong> ${visCli} cliente(s) (${evCli} ev.). Excluidos automáticamente:
+              ${visAdmin > 0 ? `<strong>${visAdmin} interno(s)/gestor</strong> (${evAdmin} ev.)` : ''}
+              ${visAdmin > 0 && hitsBots > 0 ? ' · ' : ''}
+              ${hitsBots > 0 ? `<strong>${hitsBots} bots</strong>` : ''}${ultAct ? ` · Última actividad: ${esc(ultAct)} hs` : ''}.
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="btn" style="padding:4px 9px; font-size:0.73rem;" onclick="cambiarAudienciaYRangoActividad('${ctxCacheKey}', 'todos')">Ver todos</button>
+              ${visAdmin > 0 ? `<button type="button" class="btn" style="padding:4px 9px; font-size:0.73rem;" onclick="cambiarAudienciaYRangoActividad('${ctxCacheKey}', 'admin_gestor')">Solo internos</button>` : ''}
+            </div>
+          </div>`;
+      } else if (aud !== 'clientes') {
+        bannerHtml = `
+          <div style="margin-bottom:12px; background:#f1f5f9; border:1px solid #cbd5e1; border-left:4px solid #334155; border-radius:10px; padding:8px 12px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:0.78rem;">
             <div style="color:#1e293b;">
               ${aud === 'admin_gestor'
-                ? `🛠️ Viendo <strong>Solo Dispositivos Admin / Gestor</strong> (${visAdmin} disp. · ${evAdmin} ev.). En este período también hubo <strong>${visCli} cliente(s) reales</strong> (${evCli} ev.).`
-                : `🌐 Viendo <strong>Todos los ingresos</strong>: <strong>${visCli} cliente(s) reales</strong> (${evCli} ev.) + <strong>${visAdmin} Admin/Gestor</strong> (${evAdmin} ev.)${hitsBots > 0 ? ` + ${hitsBots} bots` : ''}.`}
+                ? `Mostrando <strong>Solo Internos / Gestor</strong> (${visAdmin} disp. · ${evAdmin} ev.). En el período también hubo <strong>${visCli} cliente(s)</strong> (${evCli} ev.).`
+                : `Mostrando <strong>Todos los ingresos</strong>: <strong>${visCli} cliente(s)</strong> + <strong>${visAdmin} interno(s)</strong>${hitsBots > 0 ? ` + ${hitsBots} bots` : ''}.`}
             </div>
-            <button type="button" class="btn" style="padding:4px 9px; font-size:0.74rem; background:#fff;" onclick="cambiarAudienciaYRangoRadar('clientes')">
-              👥 Volver a Solo Clientes Reales
-            </button>
+            <button type="button" class="btn" style="padding:4px 9px; font-size:0.73rem; background:#fff;" onclick="cambiarAudienciaYRangoActividad('${ctxCacheKey}', 'clientes')">Volver a Solo Clientes Reales</button>
+          </div>`;
+      }
+
+      const kpisHtml = `
+        <div class="kpi-grid-5" style="margin-bottom:12px;">
+          <div class="kpi-box">
+            <div class="kpi-label">Visitantes</div>
+            <div class="kpi-val">${Number(k.visitantes_unicos || 0)}</div>
+            <div class="kpi-sub">
+              <strong>${Number(k.visitantes_identificados || 0)}</strong> identificados · ${anonimosCount} anónimos
+            </div>
           </div>
-        `;
-        return;
-      }
+          <div class="kpi-box">
+            <div class="kpi-label">Navegación e Interés</div>
+            <div class="kpi-val">${Number(k.ingresos_tienda || 0)} <span style="font-size:0.82rem; font-weight:700; color:var(--muted);">ing.</span></div>
+            <div class="kpi-sub">
+              ${Number(k.clics_categorias || 0)} rubros · ${Number(k.busquedas_lupa || 0)} búsquedas · ${Number(k.consultas_producto || 0)} prod.
+            </div>
+          </div>
+          <div class="kpi-box" style="${Number(k.carritos_sin_cerrar_total || 0) > 0 ? 'border-color:#fcd34d; background:#fffbeb;' : ''}">
+            <div class="kpi-label">Carritos sin cerrar</div>
+            <div class="kpi-val" style="color:${Number(k.carritos_sin_cerrar_total || 0) > 0 ? '#b45309' : 'var(--text)'};">
+              ${Number(k.carritos_sin_cerrar_total || 0)}
+              ${Number(k.carritos_sin_cerrar_monto || 0) > 0 ? `<span style="font-size:0.86rem; font-weight:800;">(${fmtMoneda(k.carritos_sin_cerrar_monto)})</span>` : ''}
+            </div>
+            <div class="kpi-sub">
+              ${Number(k.visitantes_con_carrito || 0)} armaron carrito · ${Number(k.visitantes_checkout || 0)} en checkout
+            </div>
+          </div>
+          <div class="kpi-box" style="${Number(k.pedidos_confirmados || 0) > 0 ? 'border-color:#86efac; background:#f0fdf4;' : ''}">
+            <div class="kpi-label">Pedidos y Conversión</div>
+            <div class="kpi-val" style="color:#15803d;">
+              ${Number(k.pedidos_confirmados || 0)} <span style="font-size:0.9rem; font-weight:800; color:#0f172a;">(${Number(k.tasa_conversion_pct || 0)}%)</span>
+            </div>
+            <div class="kpi-sub">
+              ${Number(k.pedidos_cancelados || 0) > 0 ? `${k.pedidos_cancelados} cancelado(s) · ` : ''}${Number(k.consultas_stock || 0)} consulta(s) sin stock
+            </div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">Dispositivos</div>
+            <div class="kpi-val" style="font-size:1.1rem; margin-top:4px;">${Number(k.dispositivos?.celulares || 0)} cel · ${Number(k.dispositivos?.pcs || 0)} PC</div>
+            <div class="kpi-sub">
+              ${(data.origenes_trafico || []).slice(0, 3).map(o => `${esc(o.origen)}: ${o.visitantes}`).join(' · ') || 'Sin tráfico'}
+            </div>
+          </div>
+        </div>`;
 
-      box.innerHTML = '';
-    }
-
-    function renderizarEmbudoRadar() {
-      const box = document.getElementById('radar-embudo-box');
-      const data = CSTATE.radar.datos;
-      if (!box || !data) return;
-      const k = data.kpis || {};
-      if (Number(k.total_eventos || 0) === 0) {
-        box.innerHTML = '';
-        return;
-      }
-      const pasosDetalle = Array.isArray(data.embudo_checkout) ? data.embudo_checkout : [];
-      const pasosTxt = pasosDetalle.length > 0
-        ? `<div style="margin-top:8px; padding-top:8px; border-top:1px dashed var(--border); display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-             <span style="font-size:0.72rem; font-weight:800; color:var(--muted); text-transform:uppercase;">Pasos Checkout:</span>
-             ${pasosDetalle.map(p => `<span class="chip">🪜 ${esc(p.paso_detalle)} <strong>(${p.eventos})</strong></span>`).join('')}
-           </div>`
+      const porNodo = Array.isArray(data.por_nodo) ? data.por_nodo : [];
+      const comparativaHtml = (contexto === 'global' && String(data.filtros?.nodo_id) === 'todos' && porNodo.length > 0)
+        ? `
+          <div class="panel-card" style="margin-bottom:14px;">
+            <div class="panel-title"><span>Comparativa por Nodo</span></div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Nodo</th>
+                    <th style="text-align:right;">Visitantes</th>
+                    <th style="text-align:right;">Armaron carrito</th>
+                    <th style="text-align:right;">Carritos abiertos</th>
+                    <th style="text-align:right;">Pedidos</th>
+                    <th style="text-align:right;">Consultas stock</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${porNodo.map(pn => `
+                    <tr>
+                      <td>
+                        <span style="display:inline-block; width:9px; height:9px; border-radius:50%; background:${esc(pn.color_primario || '#16a34a')}; margin-right:6px;"></span>
+                        <strong>${esc(pn.nombre_marca)}</strong>
+                      </td>
+                      <td style="text-align:right; font-weight:700;">${Number(pn.visitantes || 0)}</td>
+                      <td style="text-align:right;">${Number(pn.agregados_carrito || 0)}</td>
+                      <td style="text-align:right; font-weight:800; color:${Number(pn.carritos_abiertos || 0) > 0 ? '#b45309' : 'var(--muted)'};">
+                        ${Number(pn.carritos_abiertos || 0)}${Number(pn.carritos_monto || 0) > 0 ? ` (${fmtMoneda(pn.carritos_monto)})` : ''}
+                      </td>
+                      <td style="text-align:right; font-weight:800; color:#15803d;">${Number(pn.pedidos || 0)}</td>
+                      <td style="text-align:right;">${Number(pn.consultas_stock || 0)}</td>
+                      <td style="text-align:right;">
+                        <button type="button" class="btn" style="padding:3px 9px; font-size:0.74rem;"
+                          onclick="CSTATE.radar.nodoFiltro='${Number(pn.nodo_id)}'; renderizarPillsNodosRadar(); cargarRadarAnalitica();">
+                          Ver solo este nodo
+                        </button>
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>`
         : '';
 
-      box.innerHTML = `
-        <div class="panel-card" style="padding:11px 15px;">
-          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:0.78rem; font-weight:800;">
-            <span style="font-size:0.72rem; color:var(--muted); text-transform:uppercase; margin-right:4px;">Embudo Tienda:</span>
-            <span class="chip">👀 Ingresos: <strong>${k.ingresos_tienda}</strong></span>
-            <span style="color:#94a3b8;">→</span>
-            <span class="chip">🔎 Interés/Prod.: <strong>${(k.clics_categorias || 0) + (k.busquedas_lupa || 0) + (k.consultas_producto || 0)}</strong></span>
-            <span style="color:#94a3b8;">→</span>
-            <span class="chip">🛒 Carrito: <strong>${k.visitantes_con_carrito}</strong></span>
-            <span style="color:#94a3b8;">→</span>
-            <span class="chip">🧾 Checkout: <strong>${k.visitantes_checkout}</strong></span>
-            <span style="color:#94a3b8;">→</span>
-            <span class="chip" style="${Number(k.abandonos_checkout || 0) > 0 ? 'background:#fff7ed; border-color:#fed7aa; color:#9a3412;' : ''}">🪜 Pasos: <strong>${k.pasos_checkout || 0}</strong>${Number(k.abandonos_checkout || 0) > 0 ? ` · 🚪 ${k.abandonos_checkout} aband.` : ''}</span>
-            <span style="color:#94a3b8;">→</span>
-            <span class="chip" style="background:#f0fdf4; border-color:#86efac; color:#166534;">✅ Pedidos: <strong>${k.pedidos_confirmados}</strong></span>
-            ${Number(k.clics_whatsapp || 0) > 0 ? `<span class="chip" style="background:#ecfdf5; border-color:#a7f3d0; color:#047857;">💬 WhatsApp: <strong>${k.clics_whatsapp}</strong></span>` : ''}
-            ${(Number(k.aperturas_video_bienvenida || 0) > 0 || Number(k.reproducciones_video_bienvenida || 0) > 0) ? `<span class="chip" style="background:#f5f3ff; border-color:#c4b5fd; color:#5b21b6;">🎬 Video: <strong>${k.reproducciones_video_bienvenida || 0}</strong> play (${k.aperturas_video_bienvenida || 0} ap.)</span>` : ''}
-          </div>
-          ${pasosTxt}
-        </div>
-      `;
-    }
-
-    function renderizarKpisRadar() {
-      const data = CSTATE.radar.datos;
-      if (!data) return;
-      const k = data.kpis;
-      const origenesTop = (data.origenes_trafico || []).slice(0, 4);
-
-      document.getElementById('radar-kpis-container').innerHTML = `
-        <div class="kpi-box">
-          <div class="kpi-label">👥 Visitantes Únicos</div>
-          <div class="kpi-val">${k.visitantes_unicos}</div>
-          <div class="kpi-sub">
-            <strong>${k.visitantes_identificados}</strong> identificados · ${k.visitantes_nuevos} nuevos · ${k.visitantes_recurrentes} recurrentes
-            ${k.visitantes_admin_gestor > 0 && data.filtros.audiencia === 'clientes'
-              ? `<br><a href="javascript:void(0)" onclick="cambiarAudienciaYRangoRadar('todos')" style="color:#b45309; font-weight:800; text-decoration:underline;">(+${k.visitantes_admin_gestor} Admin/Gestor separados · ${k.eventos_admin_gestor || 0} ev.)</a>`
-              : ''}
-          </div>
-        </div>
-
-        <div class="kpi-box">
-          <div class="kpi-label">🔎 Navegación e Interés</div>
-          <div class="kpi-val">${k.clics_categorias + k.busquedas_lupa + k.consultas_producto}</div>
-          <div class="kpi-sub">
-            ${k.ingresos_tienda} ing. · ${k.clics_categorias} rubros · ${k.busquedas_lupa} lupa · ${k.vistas_producto || 0} fotos · ${k.clics_que_contiene || 0} "¿Qué contiene?"${Number(k.clics_whatsapp || 0) > 0 ? ` · 💬 ${k.clics_whatsapp} WA` : ''}${(Number(k.aperturas_video_bienvenida || 0) > 0 || Number(k.reproducciones_video_bienvenida || 0) > 0) ? ` · 🎬 ${k.reproducciones_video_bienvenida || 0} play/${k.aperturas_video_bienvenida || 0} ap.` : ''}
-          </div>
-        </div>
-
-        <div class="kpi-box" style="${k.carritos_sin_cerrar_total > 0 ? 'border-color:#fcd34d; background:#fffbeb;' : ''}">
-          <div class="kpi-label">🛒 Carritos Sin Cerrar</div>
-          <div class="kpi-val" style="color:${k.carritos_sin_cerrar_total > 0 ? '#b45309' : 'var(--text)'};">
-            ${k.carritos_sin_cerrar_total}
-            ${k.carritos_sin_cerrar_monto > 0 ? `<span style="font-size:0.9rem; font-weight:800;">(${fmtMoneda(k.carritos_sin_cerrar_monto)})</span>` : ''}
-          </div>
-          <div class="kpi-sub">
-            ${k.carritos_abandonados_total} abandonados (+10 min) · ${k.visitantes_con_carrito} armaron carrito · ${k.visitantes_checkout} en checkout${Number(k.abandonos_checkout || 0) > 0 ? ` · ${k.abandonos_checkout} cierres` : ''}
-          </div>
-        </div>
-
-        <div class="kpi-box" style="${k.pedidos_confirmados > 0 ? 'border-color:#86efac; background:#f0fdf4;' : ''}">
-          <div class="kpi-label">✅ Pedidos y Conversión</div>
-          <div class="kpi-val" style="color:#15803d;">
-            ${k.pedidos_confirmados} <span style="font-size:0.96rem; font-weight:800; color:#0f172a;">(${k.tasa_conversion_pct}%)</span>
-          </div>
-          <div class="kpi-sub">Tasa calculada sin distorsión de dispositivos Admin / Gestor</div>
-        </div>
-
-        <div class="kpi-box">
-          <div class="kpi-label">📲 Origen y Dispositivos</div>
-          <div style="margin:6px 0 4px; display:flex; gap:5px; flex-wrap:wrap;">
-            ${origenesTop.length > 0
-              ? origenesTop.map(o => `<span class="chip">${esc(iconoOrigenTrafico(o.origen))}: <strong>${o.visitantes}</strong></span>`).join('')
-              : '<span class="kpi-sub">Sin tráfico en este filtro</span>'
-            }
-          </div>
-          <div class="kpi-sub">📱 ${k.dispositivos.celulares} Celulares · 🖥️ ${k.dispositivos.pcs} PC${k.dispositivos.bots ? ` · 🤖 ${k.dispositivos.bots} previews` : ''}</div>
-        </div>
-      `;
-    }
-
-    function renderizarComparativaNodosRadar() {
-      const box = document.getElementById('radar-comparativa-nodos-box');
-      const data = CSTATE.radar.datos;
-      if (!box || !data) return;
-      if (String(data.filtros.nodo_id) !== 'todos' || !Array.isArray(data.por_nodo) || data.por_nodo.length === 0) {
-        box.innerHTML = '';
-        return;
-      }
-
-      box.innerHTML = `
-        <div class="panel-card" style="padding:12px 16px; display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
-          <span style="font-size:0.76rem; font-weight:900; text-transform:uppercase; color:var(--muted);">Pulso por Nodo:</span>
-          ${data.por_nodo.map(pn => `
-            <button type="button" class="btn" onclick="CSTATE.radar.nodoFiltro='${Number(pn.nodo_id)}'; renderizarPillsNodosRadar(); cargarRadarAnalitica();">
-              <span style="width:9px; height:9px; border-radius:50%; background:${esc(pn.color_primario || '#16a34a')}; display:inline-block;"></span>
-              <strong>${esc(pn.nombre_marca.split('·')[0].trim())}</strong>:
-              ${pn.visitantes} vis. · ${pn.agregados_carrito} carr. · <span style="color:#15803d;">${pn.pedidos} ped.</span>
-            </button>
-          `).join('')}
-        </div>
-      `;
-    }
-
-    function renderizarInsightsRadar() {
-      const data = CSTATE.radar.datos;
-      if (!data) return;
-
-      const carts = data.carritos_sin_cerrar || [];
-      const cats = data.top_categorias || [];
-      const busq = data.top_busquedas || [];
-      const prods = data.top_productos_interes || [];
-
-      document.getElementById('radar-insights-container').innerHTML = `
-        <!-- PANEL 1: CARRITOS EN CURSO / ABANDONADOS -->
-        <div class="panel-card">
+      const carts = Array.isArray(data.carritos_sin_cerrar) ? data.carritos_sin_cerrar : [];
+      const cartsHtml = `
+        <div class="panel-card" style="margin-bottom:14px;">
           <div class="panel-title">
-            <span>🛒 Carritos Abiertos / Abandonados (${carts.length})</span>
+            <span>Carritos abiertos / abandonados (${carts.length})</span>
+            <span style="font-size:0.75rem; font-weight:600; color:var(--muted);">Desglose por nodo con fecha ART y artículos reales</span>
           </div>
           ${carts.length === 0
-            ? `<div style="font-size:0.82rem; color:var(--muted); padding:10px 0;">No hay carritos pendientes sin confirmar en este momento.</div>`
-            : `<div style="display:flex; flex-direction:column; gap:9px; max-height:260px; overflow-y:auto;">
-                ${carts.map((c, idxCart) => {
-                  const telClean = String(c.vecino_telefono || '').replace(/\D+/g, '');
-                  return `
-                    <div style="border:1px solid ${c.estado_carrito === 'ABANDONADO' ? '#fcd34d' : '#cbd5e1'}; background:${c.estado_carrito === 'ABANDONADO' ? '#fffbeb' : '#f8fafc'}; border-radius:10px; padding:9px 11px; font-size:0.79rem;">
-                      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
-                        <div>
-                          <strong>${c.es_admin_gestor ? '🛠️ ' + esc(c.etiqueta_dispositivo || (c.vecino_nombre ? c.vecino_nombre + ' (Admin/Gestor)' : 'Admin/Gestor ' + c.alias_corto)) : (c.identificado ? '👤 ' + esc(c.vecino_nombre) : '🕵️ Visitante ' + esc(c.alias_corto))}</strong>
-                          <span class="badge-pill" style="background:#fff; border:1px solid var(--border); margin-left:4px;">${esc((c.nodo_nombre || '').split('·')[0].trim())}</span>
-                        </div>
-                        <span class="badge-pill" style="background:${c.estado_carrito === 'ABANDONADO' ? '#fef3c7' : '#dcfce7'}; color:${c.estado_carrito === 'ABANDONADO' ? '#92400e' : '#166534'};">
-                          ${c.estado_carrito === 'ABANDONADO' ? `⚠️ Abandonado (hace ${c.minutos_inactivo}m)` : `🟢 En tienda (${c.minutos_inactivo}m)`}
-                        </span>
-                      </div>
-                      <div style="margin-top:5px; color:#334155;">
-                        ${c.items.map(it => `${Number(it.cantidad)}x ${esc(it.nombre)}${it.presentacion ? ' (' + esc(it.presentacion) + ')' : ''}`).join(' · ')}
-                      </div>
-                      <div style="margin-top:5px; display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
-                        <strong style="color:#0f172a;">Subtotal: ${fmtMoneda(c.subtotal)} (${c.unidades} u.)</strong>
-                        ${telClean
-                          ? `<button type="button" class="btn" style="padding:3px 8px; font-size:0.73rem; border-color:#86efac; background:#f0fdf4; color:#15803d;" onclick="abrirContactoInternoCarritoRadar(${idxCart})">📤 ${esc(c.vecino_telefono)}</button>`
-                          : `<span style="color:var(--muted);">${esc(iconoOrigenTrafico(c.origen_trafico))}</span>`
-                        }
-                      </div>
-                    </div>
-                  `;
-                }).join('')}
-              </div>`
-          }
-        </div>
-
-        <!-- PANEL 2: RUBROS Y BÚSQUEDAS EN LUPA -->
-        <div class="panel-card">
-          <div class="panel-title"><span>🏷️ Rubros Visitados y Lupa</span></div>
-          <div style="font-size:0.74rem; font-weight:800; color:var(--muted); text-transform:uppercase; margin-bottom:6px;">Categorías más elegidas</div>
-          <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px;">
-            ${cats.length > 0
-              ? cats.map(c => `<span class="chip">📂 ${esc(c.categoria)} <strong>(${c.clics})</strong></span>`).join('')
-              : '<span style="font-size:0.8rem; color:var(--muted);">Sin clics de rubros registrados.</span>'
-            }
-          </div>
-          <div style="font-size:0.74rem; font-weight:800; color:var(--muted); text-transform:uppercase; margin-bottom:6px;">Textos buscados en la lupa</div>
-          <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            ${busq.length > 0
-              ? busq.map(b => `<span class="chip" style="background:#eff6ff; border-color:#bfdbfe; color:#1e3a8a;">🔍 "${esc(b.termino)}" <strong>×${b.cantidad}</strong></span>`).join('')
-              : '<span style="font-size:0.8rem; color:var(--muted);">Sin búsquedas en este período.</span>'
-            }
-          </div>
-        </div>
-
-        <!-- PANEL 3: PRODUCTOS DE MAYOR INTERÉS -->
-        <div class="panel-card">
-          <div class="panel-title"><span>🥣 Productos con Mayor Interés</span></div>
-          ${prods.length === 0
-            ? `<div style="font-size:0.82rem; color:var(--muted);">Sin interacciones sobre productos específicos todavía.</div>`
-            : `<div style="display:flex; flex-direction:column; gap:6px; max-height:250px; overflow-y:auto;">
-                ${prods.slice(0, 8).map(p => `
-                  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 8px; background:#f8fafc; border-radius:8px; font-size:0.79rem;">
-                    <div style="font-weight:700; color:#0f172a;">${esc(p.producto_nombre)}</div>
-                    <div style="white-space:nowrap; font-size:0.73rem; color:#475569;">
-                      ${p.vistas_detalle ? `🥣 ${p.vistas_detalle} ing.` : ''}
-                      ${p.veces_agregado ? ` · 🛒 <strong>+${p.veces_agregado}</strong>` : ''}
-                    </div>
-                  </div>
-                `).join('')}
-              </div>`
-          }
-        </div>
-      `;
-    }
-
-    function renderizarFeedRadar() {
-      const container = document.getElementById('radar-feed-container');
-      const data = CSTATE.radar.datos;
-      if (!container || !data) return;
-
-      if (CSTATE.radar.vistaPlana) {
-        const flujo = data.flujo_cronologico || [];
-        container.innerHTML = `
-          <div class="panel-title">
-            <span>📋 Flujo Cronológico de Nube (${flujo.length} eventos)</span>
-          </div>
-          ${flujo.length === 0
-            ? `<div style="padding:24px; text-align:center; color:var(--muted);">Sin eventos para los filtros seleccionados.</div>`
+            ? `<div style="padding:14px 4px; font-size:0.83rem; color:var(--muted);">No hay carritos pendientes sin confirmar para este filtro.</div>`
             : `<div class="table-wrap">
                 <table>
                   <thead>
                     <tr>
-                      <th>Hora</th>
-                      <th>Nodo</th>
-                      <th>Visitante / Vecino</th>
-                      <th>Origen / Disp.</th>
-                      <th>Acción en Tienda</th>
+                      <th>Comprador / Visitante</th>
+                      ${contexto === 'global' ? '<th>Nodo</th>' : ''}
+                      <th>Fecha y Hora ART</th>
+                      <th>Artículos en el carrito</th>
+                      <th>Paso / Estado</th>
+                      <th style="text-align:right;">Subtotal</th>
+                      <th style="text-align:right;">Acciones</th>
                     </tr>
                   </thead>
                   <tbody>
-                    ${flujo.map(ev => `
-                      <tr>
-                        <td style="white-space:nowrap; font-family:monospace;">${esc(ev.fecha_arg)} ${esc(ev.hora_arg)}</td>
-                        <td><span class="badge-pill" style="background:#f1f5f9;">${esc((ev.nodo_nombre || ev.nodo_slug || '').split('·')[0].trim())}</span></td>
-                        <td>
-                          ${ev.es_admin_gestor ? '🛠️ ' : (ev.vecino_nombre_resuelto ? '👤 ' : '🕵️ ')}
-                          <strong>${esc(ev.vecino_nombre_resuelto || (ev.es_admin_gestor ? (ev.etiqueta_dispositivo || 'Admin / Gestor') : '#' + String(ev.visitor_id).slice(-4).toUpperCase()))}</strong>
-                        </td>
-                        <td style="font-size:0.75rem;">${esc(iconoOrigenTrafico(ev.origen_trafico))} · ${ev.dispositivo_modo === 'Celular' ? '📱' : '🖥️'} ${esc(ev.sistema_operativo || '')}</td>
-                        <td>${esc(etiquetaLegibleEvento(ev))}</td>
-                      </tr>
-                    `).join('')}
+                    ${carts.map((c, idxCart) => {
+                      const telRaw = c.vecino_telefono || c.telefono_normalizado || '';
+                      const quien = c.es_admin_gestor
+                        ? (c.etiqueta_dispositivo || (c.vecino_nombre ? `${c.vecino_nombre} (${etiquetaRolInterno(c.rol_trafico)})` : `Interno ${c.alias_corto}`))
+                        : (c.vecino_nombre || (telRaw ? `WhatsApp ${telRaw}` : `Visitante ${c.alias_corto}`));
+                      const artTxt = c.actualizado_art || fmtFechaHora(c.actualizado_at);
+                      return `
+                        <tr>
+                          <td>
+                            <div style="font-weight:800; color:var(--text);">${esc(quien)}</div>
+                            <div style="font-size:0.74rem; color:var(--muted);">
+                              ${telRaw ? esc(telRaw) : `ID ${esc(c.alias_corto)}`} · ${esc(c.origen_trafico || 'Directo')}
+                            </div>
+                          </td>
+                          ${contexto === 'global' ? `<td><span class="badge-pill" style="background:#f1f5f9;">${esc((c.nodo_nombre || c.nodo_slug || '').split('·')[0].trim())}</span></td>` : ''}
+                          <td style="white-space:nowrap;">
+                            <div style="font-family:monospace; font-weight:700;">${esc(artTxt)} hs</div>
+                            <div style="font-size:0.72rem; color:var(--muted);">${esc(c.antiguedad_label || '')}</div>
+                          </td>
+                          <td style="min-width:240px;">
+                            ${(c.items || []).map(it => `
+                              <div style="font-size:0.78rem; padding:1px 0;">
+                                <strong>${Number(it.cantidad)}x</strong> ${esc(it.nombre)}${it.presentacion ? ` <span style="color:var(--muted);">(${esc(it.presentacion)})</span>` : ''}
+                              </div>
+                            `).join('')}
+                          </td>
+                          <td>
+                            <span class="badge-pill" style="background:${c.estado_carrito === 'ABANDONADO' ? '#fef3c7' : '#dcfce7'}; color:${c.estado_carrito === 'ABANDONADO' ? '#92400e' : '#166534'};">
+                              ${c.estado_carrito === 'ABANDONADO' ? 'Abandonado' : 'Activo en tienda'}
+                            </span>
+                            ${c.ultimo_paso_checkout ? `<div style="font-size:0.71rem; color:var(--muted); margin-top:3px;">${esc(c.ultimo_paso_checkout)}</div>` : ''}
+                          </td>
+                          <td style="text-align:right; font-weight:900; white-space:nowrap;">
+                            ${fmtMoneda(c.subtotal)}
+                            <div style="font-size:0.71rem; font-weight:600; color:var(--muted);">${Number(c.unidades || 0)} u.</div>
+                          </td>
+                          <td style="text-align:right; white-space:nowrap;">
+                            <div style="display:inline-flex; gap:5px;">
+                              ${telRaw ? `<button type="button" class="btn" style="padding:4px 8px; font-size:0.73rem; border-color:#86efac; background:#f0fdf4; color:#15803d;" onclick="abrirContactoInternoCarrito('${ctxCacheKey}', ${idxCart})">Contactar</button>` : ''}
+                              ${c.es_admin_gestor
+                                ? `<button type="button" class="btn" style="padding:4px 8px; font-size:0.72rem;" onclick="clasificarVisitanteDesdeCentro('${esc(c.visitor_id)}', 'CLIENTE', false, '${ctxCacheKey}')">Marcar cliente</button>`
+                                : `<button type="button" class="btn" style="padding:4px 8px; font-size:0.72rem;" onclick="clasificarVisitanteDesdeCentro('${esc(c.visitor_id)}', 'LAMDA_SUPERADMIN', ${telRaw ? 'true' : 'false'}, '${ctxCacheKey}')">Marcar interno</button>`}
+                            </div>
+                          </td>
+                        </tr>`;
+                    }).join('')}
                   </tbody>
                 </table>
-              </div>`
-          }
-        `;
-        return;
+              </div>`}
+        </div>`;
+
+      const consultasStock = Array.isArray(data.consultas_sin_stock) ? data.consultas_sin_stock : [];
+      const consultasStockHtml = consultasStock.length > 0 ? `
+        <div class="panel-card" style="margin-bottom:14px;">
+          <div class="panel-title">
+            <span>Consultas de productos sin stock (${consultasStock.length})</span>
+            <span style="font-size:0.75rem; font-weight:600; color:var(--muted);">Demanda insatisfecha capturada desde Tienda</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Fecha ART</th>
+                  ${contexto === 'global' ? '<th>Nodo</th>' : ''}
+                  <th>Artículo Oficial LAMDA</th>
+                  <th>Visitante / Contacto</th>
+                  <th>Tipo</th>
+                  <th style="text-align:right;">Acción</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${consultasStock.map((cs, idxCs) => {
+                  const telCs = cs.vecino_telefono || '';
+                  const quienCs = cs.vecino_nombre || (telCs ? `WhatsApp ${telCs}` : `Visitante ${cs.alias_corto}`);
+                  return `
+                    <tr>
+                      <td style="white-space:nowrap; font-family:monospace;">${esc(cs.fecha_hora_art)} hs</td>
+                      ${contexto === 'global' ? `<td><span class="badge-pill" style="background:#f1f5f9;">${esc((cs.nodo_nombre || cs.nodo_slug || '').split('·')[0].trim())}</span></td>` : ''}
+                      <td><strong>${esc(cs.producto_nombre)}</strong></td>
+                      <td>
+                        <div style="font-weight:700;">${esc(quienCs)}</div>
+                        ${telCs ? `<div style="font-size:0.73rem; color:#15803d;">${esc(telCs)}</div>` : ''}
+                      </td>
+                      <td>
+                        <span class="badge-pill" style="background:${cs.solicito_aviso ? '#fef3c7' : '#f1f5f9'}; color:${cs.solicito_aviso ? '#92400e' : '#475569'};">
+                          ${cs.solicito_aviso ? 'Pidió aviso al ingresar' : 'Abrió consulta'}
+                        </span>
+                      </td>
+                      <td style="text-align:right;">
+                        ${telCs ? `<button type="button" class="btn" style="padding:4px 8px; font-size:0.73rem; border-color:#86efac; background:#f0fdf4; color:#15803d;" onclick="abrirContactoConsultaStock('${ctxCacheKey}', ${idxCs})">Avisar ingreso</button>` : '—'}
+                      </td>
+                    </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>` : '';
+
+      const cats = data.top_categorias || [];
+      const busq = data.top_busquedas || [];
+      const prods = data.top_productos_interes || [];
+      const resumenInteresHtml = `
+        <div class="insights-grid-2" style="margin-bottom:14px;">
+          <div class="panel-card">
+            <div class="panel-title"><span>Rubros y Búsquedas en lupa</span></div>
+            <div style="font-size:0.72rem; font-weight:800; color:var(--muted); text-transform:uppercase; margin-bottom:6px;">Categorías visitadas</div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">
+              ${cats.length > 0 ? cats.map(c => `<span class="chip">${esc(c.categoria)} <strong>(${c.clics})</strong></span>`).join('') : '<span style="font-size:0.8rem; color:var(--muted);">Sin clics de categorías.</span>'}
+            </div>
+            <div style="font-size:0.72rem; font-weight:800; color:var(--muted); text-transform:uppercase; margin-bottom:6px;">Términos buscados</div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              ${busq.length > 0 ? busq.map(b => `<span class="chip" style="background:#eff6ff; border-color:#bfdbfe; color:#1e3a8a;">"${esc(b.termino)}" <strong>×${b.cantidad}</strong></span>`).join('') : '<span style="font-size:0.8rem; color:var(--muted);">Sin búsquedas en este período.</span>'}
+            </div>
+          </div>
+          <div class="panel-card">
+            <div class="panel-title"><span>Productos con mayor interés</span></div>
+            ${prods.length === 0
+              ? `<div style="font-size:0.8rem; color:var(--muted);">Sin interacciones registradas sobre productos.</div>`
+              : `<div style="display:flex; flex-direction:column; gap:5px; max-height:220px; overflow-y:auto;">
+                  ${prods.slice(0, 8).map(p => `
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:5px 8px; background:#f8fafc; border-radius:7px; font-size:0.78rem;">
+                      <div style="font-weight:700; color:#0f172a;">${esc(p.producto_nombre)}</div>
+                      <div style="white-space:nowrap; font-size:0.72rem; color:#475569;">
+                        ${p.vistas_detalle ? `${p.vistas_detalle} vistas` : ''}${p.veces_agregado ? ` · <strong>+${p.veces_agregado} carrito</strong>` : ''}
+                      </div>
+                    </div>`).join('')}
+                </div>`}
+          </div>
+        </div>`;
+
+      let feedHtml = '';
+      if (vistaPlana) {
+        const flujo = data.flujo_cronologico || [];
+        feedHtml = `
+          <div class="panel-card">
+            <div class="panel-title"><span>Cronología de eventos (${flujo.length})</span></div>
+            ${flujo.length === 0
+              ? `<div style="padding:20px; text-align:center; color:var(--muted);">Sin eventos para este filtro.</div>`
+              : `<div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Fecha y Hora ART</th>
+                        ${contexto === 'global' ? '<th>Nodo</th>' : ''}
+                        <th>Visitante</th>
+                        <th>Origen / Dispositivo</th>
+                        <th>Acción</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${flujo.map(ev => {
+                        const nomPl = ev.vecino_nombre_resuelto || ev.vecino_telefono_resuelto || ev.telefono_normalizado_resuelto || (ev.es_admin_gestor ? (ev.etiqueta_dispositivo || etiquetaRolInterno(ev.rol_trafico)) : `Visitante #${String(ev.visitor_id).slice(-4).toUpperCase()}`);
+                        const horaHm = ev.hora_hm || String(ev.hora_arg || '').slice(0, 5);
+                        return `
+                          <tr>
+                            <td style="white-space:nowrap; font-family:monospace;">${esc(ev.fecha_arg)} ${esc(horaHm)} hs</td>
+                            ${contexto === 'global' ? `<td><span class="badge-pill" style="background:#f1f5f9;">${esc((ev.nodo_nombre || ev.nodo_slug || '').split('·')[0].trim())}</span></td>` : ''}
+                            <td><strong>${esc(nomPl)}</strong></td>
+                            <td style="font-size:0.75rem;">${esc(ev.origen_trafico || 'Directo')} · ${esc(ev.dispositivo_modo || 'Celular')} (${esc(ev.sistema_operativo || '')})</td>
+                            <td>${esc(etiquetaLegibleEvento(ev))}</td>
+                          </tr>`;
+                      }).join('')}
+                    </tbody>
+                  </table>
+                </div>`}
+          </div>`;
+      } else {
+        const grupos = data.radar_visitantes || [];
+        feedHtml = `
+          <div class="panel-card">
+            <div class="panel-title">
+              <span>Visitantes y recorridos (${grupos.length} sesiones)</span>
+              <span style="font-size:0.75rem; font-weight:600; color:var(--muted);">Tocá una fila para ver la secuencia completa</span>
+            </div>
+            ${grupos.length === 0
+              ? `<div style="padding:20px; text-align:center; color:var(--muted); font-size:0.84rem;">No hay sesiones registradas para los filtros seleccionados.</div>`
+              : grupos.map(g => {
+                  const claseEstado = g.es_admin_gestor
+                    ? 'admin-dev'
+                    : (g.compro_en_visita ? 'bought' : (g.carrito_actual_unidades > 0 ? 'abandoned' : ''));
+                  const tituloQuien = g.es_admin_gestor
+                    ? `${esc(g.etiqueta_dispositivo || (g.vecino_nombre ? `${g.vecino_nombre} (${etiquetaRolInterno(g.rol_trafico)})` : etiquetaRolInterno(g.rol_trafico)))}`
+                    : (g.identificado
+                        ? `${esc(g.vecino_nombre || 'Vecino identificado')}${g.vecino_telefono ? ` · <span style="font-weight:700; color:#15803d;">${esc(g.vecino_telefono)}</span>` : ''}`
+                        : `Visitante Anónimo ${esc(g.alias_visitante)}`);
+                  const badgeResultado = g.compro_en_visita
+                    ? `<span class="badge-pill" style="background:#dcfce7; color:#166534;">Confirmó ${g.codigos_pedido.length ? '#' + esc(g.codigos_pedido.join(', #')) : ''}</span>`
+                    : (g.cancelo_en_visita
+                        ? `<span class="badge-pill" style="background:#fee2e2; color:#991b1b;">Canceló ${g.codigos_cancelados.length ? '#' + esc(g.codigos_cancelados.join(', #')) : ''}</span>`
+                        : (g.carrito_actual_unidades > 0
+                            ? `<span class="badge-pill" style="background:#fef3c7; color:#92400e;">Carrito abierto (${g.carrito_actual_unidades} u. · ${fmtMoneda(g.carrito_actual_subtotal)})</span>`
+                            : (g.iniciaron_checkout
+                                ? `<span class="badge-pill" style="background:#ffedd5; color:#9a3412;">Abrió checkout sin confirmar</span>`
+                                : (g.consultas_stock && g.consultas_stock.length > 0
+                                    ? `<span class="badge-pill" style="background:#fef3c7; color:#92400e;">Consultó sin stock (${g.consultas_stock.length})</span>`
+                                    : `<span class="badge-pill" style="background:#f1f5f9; color:#475569;">Exploró (${g.eventos.length} ev.)</span>`))));
+                  const pIni = g.primera_hora_hm || String(g.primera_hora || '').slice(0, 5);
+                  const pFin = g.ultima_hora_hm || String(g.ultima_hora || '').slice(0, 5);
+                  const tieneTelG = Boolean(g.telefono_normalizado || g.vecino_telefono);
+                  return `
+                    <details class="visitor-card ${claseEstado}">
+                      <summary class="visitor-summary">
+                        <div style="flex:1; min-width:250px;">
+                          <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+                            <span style="font-size:0.91rem; font-weight:900; color:var(--text);">${tituloQuien}</span>
+                            ${g.es_admin_gestor ? `<span class="badge-pill" style="background:#0f172a; color:#f8fafc;">${esc(etiquetaRolInterno(g.rol_trafico))}</span>` : `
+                              <span class="badge-pill" style="background:${g.es_recurrente ? '#e0e7ff' : '#f1f5f9'}; color:${g.es_recurrente ? '#3730a3' : '#475569'};">
+                                ${g.es_recurrente ? `Recurrente (${g.total_sesiones_historicas} vis.)` : 'Nuevo'}
+                              </span>`}
+                            ${contexto === 'global' ? `<span class="badge-pill" style="background:#fff; border:1px solid ${esc(g.nodo_color)}; color:#0f172a;">${esc((g.nodo_nombre || g.nodo_slug || '').split('·')[0].trim())}</span>` : ''}
+                          </div>
+                          <div style="margin-top:5px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                            <span class="chip">${esc(g.origen_trafico || 'Directo')}</span>
+                            <span class="chip">${esc(g.dispositivo_modo || 'Celular')} · ${esc(g.sistema_operativo || '')}</span>
+                            ${g.categorias_vistas.map(c => `<span class="chip">Rubro: ${esc(c)}</span>`).join('')}
+                            ${g.busquedas.map(b => `<span class="chip" style="background:#eff6ff; color:#1e40af;">Buscó: "${esc(b)}"</span>`).join('')}
+                            ${g.productos_interes.slice(0, 3).map(p => `<span class="chip" style="background:#f0fdf4; color:#166534;">${esc(p)}</span>`).join('')}
+                          </div>
+                        </div>
+                        <div style="text-align:right; display:flex; flex-direction:column; align-items:flex-end; gap:5px;">
+                          ${badgeResultado}
+                          <div style="font-size:0.74rem; font-family:monospace; color:var(--muted);">
+                            ${esc(g.fecha_arg)} · ${esc(pIni)}${pFin && pFin !== pIni ? ' → ' + esc(pFin) : ''} hs
+                          </div>
+                        </div>
+                      </summary>
+                      <div class="visitor-timeline">
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+                          <span style="font-size:0.73rem; color:var(--muted); font-family:monospace;">ID: ${esc(g.visitor_id)}</span>
+                          <div style="display:flex; gap:6px;">
+                            ${g.es_admin_gestor
+                              ? `<button type="button" class="btn" style="padding:3px 9px; font-size:0.72rem;" onclick="clasificarVisitanteDesdeCentro('${esc(g.visitor_id)}', 'CLIENTE', false, '${ctxCacheKey}')">Marcar como cliente real</button>`
+                              : `<button type="button" class="btn" style="padding:3px 9px; font-size:0.72rem;" onclick="clasificarVisitanteDesdeCentro('${esc(g.visitor_id)}', 'LAMDA_SUPERADMIN', ${tieneTelG ? 'true' : 'false'}, '${ctxCacheKey}')">Marcar como interno/prueba</button>`}
+                          </div>
+                        </div>
+                        ${g.carrito_actual_items && g.carrito_actual_items.length > 0 ? `
+                          <div style="margin-bottom:8px; padding:7px 10px; background:#fffbeb; border:1px solid #fde68a; border-radius:8px; font-size:0.78rem; color:#92400e;">
+                            <strong>Carrito actual abierto:</strong>
+                            ${g.carrito_actual_items.map(it => `${Number(it.cantidad)}x ${esc(it.nombre)} (${fmtMoneda(it.subtotal)})`).join(' · ')}
+                          </div>` : ''}
+                        <div style="display:flex; flex-direction:column; gap:5px;">
+                          ${g.eventos.slice().reverse().map(ev => `
+                            <div style="display:flex; gap:10px; font-size:0.78rem; padding:3px 0; border-bottom:1px dashed #e2e8f0;">
+                              <span style="font-family:monospace; color:#64748b; white-space:nowrap;">${esc(ev.hora_hm || String(ev.hora || '').slice(0, 5))} hs</span>
+                              <span style="color:#0f172a; font-weight:${ev.tipo_evento === 'pedido_confirmado' ? '900' : '600'};">${esc(etiquetaLegibleEvento(ev))}</span>
+                            </div>`).join('')}
+                        </div>
+                      </div>
+                    </details>`;
+                }).join('')}
+          </div>`;
       }
 
-      const grupos = data.radar_visitantes || [];
-      const raFeed = data.resumen_audiencias || {};
-      const cgFeed = data.contexto_global || {};
-      const msgVacioFeed = (data.filtros?.audiencia === 'clientes' && Number(raFeed.eventos_admin_gestor || 0) > 0)
-        ? `No hay visitas de <strong>Clientes Reales</strong> en este filtro, pero sí se registraron <strong>${raFeed.eventos_admin_gestor} eventos de Admin/Gestor</strong>${raFeed.ultima_actividad_periodo_arg ? ` (última actividad: ${esc(raFeed.ultima_actividad_periodo_arg)} hs)` : ''}.
-           <div style="margin-top:10px; display:flex; justify-content:center; gap:8px; flex-wrap:wrap;">
-             <button type="button" class="btn solid-dark" onclick="cambiarAudienciaYRangoRadar('todos')">🌐 Ver Todos los ingresos</button>
-             <button type="button" class="btn" onclick="cambiarAudienciaYRangoRadar('admin_gestor')">🛠️ Ver Solo Admin / Gestor</button>
-           </div>`
-        : (Number(cgFeed.eventos_historico_total || 0) > 0
-            ? `No hay visitas en esta ventana. Última actividad en histórico: <strong>${esc(cgFeed.ultima_actividad_arg || '—')} hs</strong> (${cgFeed.eventos_historico_total} eventos).
-               <div style="margin-top:10px;"><button type="button" class="btn solid-dark" onclick="cambiarAudienciaYRangoRadar('todos', 'todo')">♾️ Ver Histórico completo</button></div>`
-            : `No hay visitas registradas para este filtro. Abrí la tienda desde un enlace o cambiá el rango de fechas.`);
-      container.innerHTML = `
-        <div class="panel-title">
-          <span>📡 Radar de Visitantes y Compradores (${grupos.length} sesiones agrupadas)</span>
-          <span style="font-size:0.76rem; font-weight:600; color:var(--muted);">Tocá una fila para desplegar el recorrido paso a paso</span>
-        </div>
-        ${grupos.length === 0
-          ? `<div style="padding:28px; text-align:center; color:var(--muted); font-size:0.88rem; line-height:1.5;">
-               ${msgVacioFeed}
-             </div>`
-          : grupos.map(g => {
-              const claseEstado = g.es_admin_gestor
-                ? 'admin-dev'
-                : (g.compro_en_visita ? 'bought' : (g.carrito_actual_unidades > 0 ? 'abandoned' : ''));
+      host.innerHTML = bannerHtml + kpisHtml + comparativaHtml + cartsHtml + consultasStockHtml + resumenInteresHtml + feedHtml;
+    }
 
-              const tituloQuien = g.es_admin_gestor
-                ? `🛠️ ${esc(g.etiqueta_dispositivo || (g.vecino_nombre ? g.vecino_nombre + ' (Admin/Gestor)' : 'Dispositivo Admin / Gestor'))}`
-                : (g.identificado
-                    ? `👤 ${esc(g.vecino_nombre)}${g.vecino_telefono ? ` · <span style="font-weight:700; color:#15803d;">${esc(g.vecino_telefono)}</span>` : ''}`
-                    : `🕵️ Visitante Anónimo ${esc(g.alias_visitante)}`);
-
-              const badgeConversion = g.compro_en_visita
-                ? `<span class="badge-pill" style="background:#dcfce7; color:#166534;">✅ COMPRÓ ${g.codigos_pedido.length ? '#' + esc(g.codigos_pedido.join(', #')) : ''}</span>`
-                : (g.carrito_actual_unidades > 0
-                    ? `<span class="badge-pill" style="background:#fef3c7; color:#92400e;">🛒 Dejó carrito (${g.carrito_actual_unidades} u. · ${fmtMoneda(g.carrito_actual_subtotal)})</span>`
-                    : (g.iniciaron_checkout
-                        ? `<span class="badge-pill" style="background:#ffedd5; color:#9a3412;">⏸️ Abrió Checkout sin confirmar</span>`
-                        : `<span class="badge-pill" style="background:#f1f5f9; color:#475569;">👀 Exploró (${g.eventos.length} ev.)</span>`));
-
-              return `
-                <details class="visitor-card ${claseEstado}">
-                  <summary class="visitor-summary">
-                    <div style="flex:1; min-width:260px;">
-                      <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
-                        <span style="font-size:0.93rem; font-weight:900; color:var(--text);">${tituloQuien}</span>
-                        ${!g.es_admin_gestor ? `
-                          <span class="badge-pill" style="background:${g.es_recurrente ? '#e0e7ff' : '#f1f5f9'}; color:${g.es_recurrente ? '#3730a3' : '#475569'};">
-                            ${g.es_recurrente ? `Recurrente (${g.total_sesiones_historicas} vis.)` : 'Nuevo'}
-                          </span>
-                        ` : ''}
-                        <span class="badge-pill" style="background:#fff; border:1px solid ${esc(g.nodo_color)}; color:#0f172a;">
-                          🏘️ ${esc((g.nodo_nombre || g.nodo_slug || '').split('·')[0].trim())}
-                        </span>
-                      </div>
-
-                      <div style="margin-top:5px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-                        <span class="chip">${esc(iconoOrigenTrafico(g.origen_trafico))}</span>
-                        <span class="chip">${g.dispositivo_modo === 'Celular' ? '📱' : '🖥️'} ${esc(g.sistema_operativo)}</span>
-                        ${g.categorias_vistas.map(c => `<span class="chip">📂 ${esc(c)}</span>`).join('')}
-                        ${g.busquedas.map(b => `<span class="chip" style="background:#eff6ff; color:#1e40af;">🔍 "${esc(b)}"</span>`).join('')}
-                        ${g.productos_interes.slice(0, 3).map(p => `<span class="chip" style="background:#f0fdf4; color:#166534;">🥣 ${esc(p)}</span>`).join('')}
-                        ${Number(g.clics_whatsapp || 0) > 0 ? `<span class="chip" style="background:#ecfdf5; color:#047857;">💬 WA (${g.clics_whatsapp})</span>` : ''}
-                        ${g.vio_video_bienvenida ? `<span class="chip" style="background:#f5f3ff; border-color:#c4b5fd; color:#5b21b6;">🎬 Vio video</span>` : ''}
-                        ${g.abandono_checkout && !g.compro_en_visita ? `<span class="chip" style="background:#fff7ed; color:#9a3412;">🚪 Abandonó checkout</span>` : ''}
-                      </div>
-                    </div>
-
-                    <div style="text-align:right; display:flex; flex-direction:column; align-items:flex-end; gap:5px;">
-                      ${badgeConversion}
-                      <div style="font-size:0.75rem; font-family:monospace; color:var(--muted);">
-                        🕒 ${esc(g.fecha_arg)} · ${esc(g.primera_hora.slice(0, 5))}${g.ultima_hora !== g.primera_hora ? ' → ' + esc(g.ultima_hora.slice(0, 5)) : ''} hs
-                      </div>
-                    </div>
-                  </summary>
-
-                  <div class="visitor-timeline">
-                    ${g.carrito_actual_items && g.carrito_actual_items.length > 0 ? `
-                      <div style="margin-bottom:8px; padding:7px 10px; background:#fffbeb; border:1px solid #fde68a; border-radius:8px; font-size:0.78rem; color:#92400e;">
-                        <strong>🛒 Productos actualmente en su carrito:</strong>
-                        ${g.carrito_actual_items.map(it => `${Number(it.cantidad)}x ${esc(it.nombre)} (${fmtMoneda(it.subtotal)})`).join(' · ')}
-                      </div>
-                    ` : ''}
-                    <div style="display:flex; flex-direction:column; gap:5px;">
-                      ${g.eventos.slice().reverse().map(ev => `
-                        <div style="display:flex; gap:10px; font-size:0.79rem; padding:3px 0; border-bottom:1px dashed #e2e8f0;">
-                          <span style="font-family:monospace; color:#64748b; white-space:nowrap;">${esc(ev.hora)}</span>
-                          <span style="color:#0f172a; font-weight:${ev.tipo_evento === 'pedido_confirmado' ? '900' : '600'};">${esc(etiquetaLegibleEvento(ev))}</span>
-                        </div>
-                      `).join('')}
-                    </div>
-                  </div>
-                </details>
-              `;
-            }).join('')
+    async function clasificarVisitanteDesdeCentro(visitorId, rol, conTel, contexto = 'ficha') {
+      try {
+        const resp = await fetch(`/api/produccion/nodos/centro-analitica/visitante/${encodeURIComponent(visitorId)}/clasificar`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            rol_trafico: rol,
+            agregar_telefono_interno: Boolean(conTel)
+          })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          alert(data.error || 'No se pudo reclasificar el visitante.');
+          return;
         }
-      `;
+        await cargarResumenNodos(false);
+        if (CSTATE.tabActiva === 'radar') {
+          await cargarRadarAnalitica(false);
+        } else if (CSTATE.subtabFicha === 'actividad') {
+          await cargarActividadNodoFicha(false);
+        }
+      } catch (err) {
+        alert('Error reclasificando visitante: ' + err.message);
+      }
+    }
+
+    async function abrirModalTelefonosInternosCentro() {
+      const modal = document.getElementById('telefonos-internos-modal');
+      const box = document.getElementById('telefonos-internos-content');
+      if (!modal || !box) return;
+      modal.style.display = 'flex';
+      box.innerHTML = `<div style="padding:18px; text-align:center; color:var(--muted); font-weight:700;">Cargando teléfonos internos...</div>`;
+      try {
+        const resp = await fetch('/api/produccion/nodos/centro-analitica/telefonos-internos', { cache: 'no-store' });
+        const data = await resp.json().catch(() => ({}));
+        const lista = Array.isArray(data.telefonos) ? data.telefonos : [];
+        CSTATE._telefonosInternosDraft = lista.map(x => ({ ...x }));
+        renderContenidoModalTelefonosInternos();
+      } catch (err) {
+        box.innerHTML = `<div style="color:#b91c1c; font-weight:700;">Error cargando configuración: ${esc(err.message)}</div>`;
+      }
+    }
+
+    function renderContenidoModalTelefonosInternos() {
+      const box = document.getElementById('telefonos-internos-content');
+      const lista = CSTATE._telefonosInternosDraft || [];
+      box.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+          <h3 style="margin:0; font-size:1.05rem;">Teléfonos internos de prueba</h3>
+          <button type="button" class="btn" style="padding:4px 10px;" onclick="cerrarModalTelefonosInternosCentro()">Cerrar</button>
+        </div>
+        <p style="font-size:0.79rem; color:var(--muted); margin:0 0 12px 0; line-height:1.45;">
+          Todo ingreso en tienda (incluso desde el navegador interno de WhatsApp) asociado a estos números queda clasificado automáticamente como <strong>Interno LAMDA</strong> y excluido de la conversión de clientes.
+        </p>
+        <div style="display:flex; gap:6px; margin-bottom:10px; flex-wrap:wrap;">
+          <input id="tel-int-nuevo-num" type="text" placeholder="WhatsApp (ej. 221 661 5746)"
+            style="flex:1; min-width:160px; padding:7px 9px; border-radius:8px; border:1px solid var(--border-strong); font-size:0.82rem;" />
+          <input id="tel-int-nuevo-etq" type="text" placeholder="Etiqueta (ej. Martín LAMDA)"
+            style="flex:1; min-width:140px; padding:7px 9px; border-radius:8px; border:1px solid var(--border-strong); font-size:0.82rem;" />
+          <button type="button" class="btn solid-dark" style="padding:7px 12px; font-size:0.78rem;" onclick="agregarTelefonoInternoDraft()">Agregar</button>
+        </div>
+        <div style="max-height:200px; overflow-y:auto; display:flex; flex-direction:column; gap:6px; margin-bottom:12px;">
+          ${lista.length === 0
+            ? `<div style="font-size:0.79rem; color:var(--muted); padding:8px; background:#f8fafc; border-radius:8px;">Sin teléfonos internos cargados todavía. Los teléfonos de Gestores configurados en cada nodo ya se excluyen automáticamente.</div>`
+            : lista.map((t, i) => `
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 10px; background:#f8fafc; border:1px solid var(--border); border-radius:8px; font-size:0.8rem;">
+                  <div>
+                    <strong>${esc(t.telefono_display || t.telefono_normalizado)}</strong>
+                    <span style="color:var(--muted); margin-left:6px;">${esc(t.etiqueta || 'Equipo Interno LAMDA')}</span>
+                  </div>
+                  <button type="button" class="btn" style="padding:3px 8px; font-size:0.72rem; color:#b91c1c;" onclick="quitarTelefonoInternoDraft(${i})">Quitar</button>
+                </div>`).join('')}
+        </div>
+        <div id="tel-int-fb" style="font-size:0.76rem; font-weight:700; min-height:1em; margin-bottom:8px;"></div>
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+          <button type="button" class="btn" onclick="cerrarModalTelefonosInternosCentro()">Cancelar</button>
+          <button type="button" id="btn-guardar-tel-int" class="btn solid-blue" onclick="guardarTelefonosInternosDesdeModal()">Guardar y reclasificar</button>
+        </div>`;
+    }
+
+    function agregarTelefonoInternoDraft() {
+      const inpNum = document.getElementById('tel-int-nuevo-num');
+      const inpEtq = document.getElementById('tel-int-nuevo-etq');
+      const raw = String(inpNum?.value || '').trim();
+      const digits = raw.replace(/\D+/g, '');
+      if (digits.length < 8) {
+        const fb = document.getElementById('tel-int-fb');
+        if (fb) { fb.style.color = '#b91c1c'; fb.textContent = 'Ingresá un teléfono válido con código de área (mínimo 8 dígitos).'; }
+        return;
+      }
+      CSTATE._telefonosInternosDraft = CSTATE._telefonosInternosDraft || [];
+      CSTATE._telefonosInternosDraft.push({
+        telefono_display: raw,
+        telefono_normalizado: digits,
+        etiqueta: String(inpEtq?.value || '').trim() || 'Equipo Interno LAMDA'
+      });
+      renderContenidoModalTelefonosInternos();
+    }
+
+    function quitarTelefonoInternoDraft(idx) {
+      if (!Array.isArray(CSTATE._telefonosInternosDraft)) return;
+      CSTATE._telefonosInternosDraft.splice(idx, 1);
+      renderContenidoModalTelefonosInternos();
+    }
+
+    async function guardarTelefonosInternosDesdeModal() {
+      const btn = document.getElementById('btn-guardar-tel-int');
+      const fb = document.getElementById('tel-int-fb');
+      if (btn) btn.disabled = true;
+      try {
+        const resp = await fetch('/api/produccion/nodos/centro-analitica/telefonos-internos', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ telefonos: CSTATE._telefonosInternosDraft || [] })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          if (fb) { fb.style.color = '#b91c1c'; fb.textContent = data.error || 'No se pudo guardar.'; }
+          return;
+        }
+        cerrarModalTelefonosInternosCentro();
+        await cargarResumenNodos(false);
+        if (CSTATE.tabActiva === 'radar') await cargarRadarAnalitica(false);
+        else if (CSTATE.subtabFicha === 'actividad') await cargarActividadNodoFicha(false);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function cerrarModalTelefonosInternosCentro() {
+      const modal = document.getElementById('telefonos-internos-modal');
+      if (modal) modal.style.display = 'none';
+    }
+
+    async function abrirContactoConsultaStock(ctxKey, idxCs) {
+      try {
+        const d = CSTATE._ultimosDatosPanel?.[ctxKey] || CSTATE.fichaActividad.datos || CSTATE.radar.datos;
+        const cs = (d?.consultas_sin_stock || [])[idxCs];
+        if (!cs) return;
+        await asegurarModalOmnicanalCargado();
+        const nodoIdTarget = cs.nodo_id || CSTATE.nodoSeleccionadoId || (CSTATE.nodos[0] && CSTATE.nodos[0].id);
+        const saludo = cs.vecino_nombre ? `Hola ${cs.vecino_nombre}!` : 'Hola!';
+        const nombreTienda = (cs.nodo_nombre || 'nuestra tienda').split('·')[0].trim();
+        await window.abrirModalEnvioOmnicanalNodo({
+          nodoId: nodoIdTarget,
+          telefonoManualInicial: cs.vecino_telefono || '',
+          nombreDestinatarioInicial: cs.vecino_nombre || 'Vecino/a',
+          desmarcarContactosPrecargados: true,
+          adjuntarQrInicial: false,
+          qrTipoInicial: 'tienda_limpio',
+          tituloPlantillaPersonalizada: 'Aviso de disponibilidad de producto',
+          asuntoPersonalizadoInicial: `Disponibilidad en ${nombreTienda}: ${cs.producto_nombre}`,
+          mensajePersonalizadoInicial: `${saludo} Te escribimos de *${nombreTienda}* por tu consulta sobre *${cs.producto_nombre}*. ¡Queríamos avisarte que ya volvimos a tener stock disponible!`
+        });
+      } catch (err) {
+        window.alert('Error abriendo contacto interno: ' + err.message);
+      }
     }
 
     async function asegurarModalOmnicanalCargado() {
@@ -2251,9 +2576,10 @@
       }
     }
 
-    async function abrirContactoInternoCarritoRadar(idxCart) {
+    async function abrirContactoInternoCarrito(ctxKey, idxCart) {
       try {
-        const carts = CSTATE.radar?.datos?.carritos_sin_cerrar || [];
+        const d = CSTATE._ultimosDatosPanel?.[ctxKey] || CSTATE.fichaActividad.datos || CSTATE.radar.datos;
+        const carts = d?.carritos_sin_cerrar || [];
         const c = carts[idxCart];
         if (!c) return;
         await asegurarModalOmnicanalCargado();
@@ -2271,7 +2597,7 @@
           adjuntarQrInicial: false,
           qrTipoInicial: 'tienda_limpio',
           tituloPlantillaPersonalizada: 'Asistencia de Carrito en Tienda',
-          asuntoPersonalizadoInicial: `🛒 Tu carrito pendiente en ${nombreTienda}`,
+          asuntoPersonalizadoInicial: `Tu carrito pendiente en ${nombreTienda}`,
           mensajePersonalizadoInicial: [
             `${saludoNombre} Te escribimos de *${nombreTienda}* por si necesitás ayuda para finalizar tu pedido:`,
             itemsTxt,
@@ -2282,6 +2608,10 @@
       } catch (err) {
         window.alert('Error abriendo contacto interno: ' + err.message);
       }
+    }
+
+    function abrirContactoInternoCarritoRadar(idxCart) {
+      return abrirContactoInternoCarrito('global', idxCart);
     }
 
     // =========================================================================
@@ -4241,12 +4571,22 @@
       renderizarEstadoAdminPc();
       const params = new URLSearchParams(window.location.search);
       const tabInicial = (params.get('tab') || 'fichas').trim().toLowerCase();
-      const nodoQuery = (params.get('nodo') || '').trim();
-      if (nodoQuery) {
-        CSTATE.radar.nodoFiltro = nodoQuery;
+      const subtabInicial = (params.get('subtab') || '').trim().toLowerCase();
+      if (subtabInicial === 'actividad') {
+        CSTATE.subtabFicha = 'actividad';
       }
+      const nodoQuery = (params.get('nodo') || '').trim();
 
       await cargarResumenNodos(true);
+      if (nodoQuery) {
+        const matchN = CSTATE.nodos.find(n =>
+          n.slug.toLowerCase() === nodoQuery.toLowerCase() ||
+          String(n.id) === nodoQuery ||
+          n.codigo_nodo.toLowerCase() === nodoQuery.toLowerCase()
+        );
+        CSTATE.radar.nodoFiltro = matchN ? String(matchN.id) : nodoQuery;
+        renderizarPillsNodosRadar();
+      }
       if (tabInicial === 'radar') {
         cambiarTabPrincipal('radar');
       }

@@ -13908,6 +13908,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 telefonoNormalizado: telNormVecino,
                 identificadoVia: 'PEDIDO',
                 pedidoConfirmado: true,
+                pedidoId: Number(pedidoRow.id),
                 client
             });
         }
@@ -22813,6 +22814,11 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
         throw new Error('No encontramos pedidos activos ni recientes asociados a ese WhatsApp. Verificá que sea el mismo número con el que hiciste tu compra.');
     }
 
+    const refPrincipal = pedidoEspecifico || pedidosEnTransito[0] || pedidosNoAnulados[0] || pedidosArmados[0];
+    const filaRealPrincipal = refPrincipal
+        ? (filasCoincidentes.find(r => String(r.codigo_pedido || '').toUpperCase() === String(refPrincipal.pedido?.codigo_pedido || '').toUpperCase()) || filasCoincidentes[0])
+        : filasCoincidentes[0];
+
     return {
         modo_privacidad_enmascarada: true,
         telefono_normalizado: telNorm,
@@ -22822,7 +22828,15 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
         pedidos_todos: pedidosNoAnulados,
         pedido_especifico: pedidoEspecifico,
         modo_laboratorio: esModoLab,
-        telefono_whatsapp_pruebas: '5492216615746'
+        telefono_whatsapp_pruebas: '5492216615746',
+        _telemetria_vecino: filaRealPrincipal ? {
+            nodo_id: Number(filaRealPrincipal.nodo_id),
+            vecino_id: filaRealPrincipal.vecino_id ? Number(filaRealPrincipal.vecino_id) : null,
+            vecino_nombre: filaRealPrincipal.vecino_nombre || null,
+            vecino_telefono: filaRealPrincipal.vecino_telefono || telNorm,
+            telefono_normalizado: telNorm,
+            codigo_pedido: filaRealPrincipal.codigo_pedido || null
+        } : null
     };
 }
 
@@ -22886,7 +22900,18 @@ async function buscarSeguimientoPublicoPorTelefonoYPedido(slug, payload = {}) {
         coincidente.tracking_token = nuevoTok;
     }
 
-    return _armarRespuestaSeguimientoMarcaBlanca(coincidente, { ...coincidente, slug: coincidente.nm_slug });
+    const armado = await _armarRespuestaSeguimientoMarcaBlanca(coincidente, { ...coincidente, slug: coincidente.nm_slug });
+    return {
+        ...armado,
+        _telemetria_vecino: {
+            nodo_id: Number(coincidente.nodo_id),
+            vecino_id: coincidente.vecino_id ? Number(coincidente.vecino_id) : null,
+            vecino_nombre: coincidente.vecino_nombre || null,
+            vecino_telefono: coincidente.vecino_telefono || telNorm,
+            telefono_normalizado: coincidente.vec_tel_norm || telNorm,
+            codigo_pedido: coincidente.codigo_pedido || null
+        }
+    };
 }
 
 /**

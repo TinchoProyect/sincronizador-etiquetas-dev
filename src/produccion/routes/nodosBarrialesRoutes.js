@@ -1827,6 +1827,39 @@ router.post('/tienda/:slug/seguimiento-whatsapp', limitarConsultasPublicasSeguim
     try {
         res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
         const data = await nodosService.consultarSeguimientoPublicoPorWhatsapp(req.params.slug, req.body || {});
+        const metaTel = data._telemetria_vecino || null;
+        delete data._telemetria_vecino;
+        const vid = String(req.body?.visitor_id || '').trim();
+        if (vid && metaTel) {
+            const reqMeta = {
+                ip: extraerIpRealTelemetria(req),
+                userAgent: req.headers['user-agent'] || ''
+            };
+            nodosAnaliticaService.vincularVisitanteConVecino({
+                visitorId: vid,
+                nodoId: metaTel.nodo_id,
+                vecinoId: metaTel.vecino_id,
+                vecinoNombre: metaTel.vecino_nombre,
+                vecinoTelefono: metaTel.vecino_telefono,
+                telefonoNormalizado: metaTel.telefono_normalizado,
+                identificadoVia: 'WHATSAPP_SEGUIMIENTO',
+                ipOrigen: reqMeta.ip,
+                userAgent: reqMeta.userAgent
+            }).catch(() => {});
+            nodosAnaliticaService.registrarEventoTelemetriaTienda(
+                req.params.slug,
+                {
+                    visitor_id: vid,
+                    tipo_evento: 'consulta_seguimiento_whatsapp',
+                    vecino_nombre: metaTel.vecino_nombre,
+                    vecino_telefono: metaTel.vecino_telefono,
+                    telefono_normalizado: metaTel.telefono_normalizado,
+                    codigo_pedido: metaTel.codigo_pedido,
+                    detalle: 'Consulta por WhatsApp en Tienda'
+                },
+                reqMeta
+            ).catch(() => {});
+        }
         res.json({ ok: true, ...data });
     } catch (error) {
         res.status(400).json({ ok: false, error: error.message });
@@ -1840,6 +1873,39 @@ router.post('/tienda/:slug/seguimiento-whatsapp', limitarConsultasPublicasSeguim
 router.post('/tienda/:slug/buscar-seguimiento', limitarConsultasPublicasSeguimiento, async (req, res) => {
     try {
         const data = await nodosService.buscarSeguimientoPublicoPorTelefonoYPedido(req.params.slug, req.body || {});
+        const metaTel = data._telemetria_vecino || null;
+        delete data._telemetria_vecino;
+        const vid = String(req.body?.visitor_id || '').trim();
+        if (vid && metaTel) {
+            const reqMeta = {
+                ip: extraerIpRealTelemetria(req),
+                userAgent: req.headers['user-agent'] || ''
+            };
+            nodosAnaliticaService.vincularVisitanteConVecino({
+                visitorId: vid,
+                nodoId: metaTel.nodo_id,
+                vecinoId: metaTel.vecino_id,
+                vecinoNombre: metaTel.vecino_nombre,
+                vecinoTelefono: metaTel.vecino_telefono,
+                telefonoNormalizado: metaTel.telefono_normalizado,
+                identificadoVia: 'BUSQUEDA_PEDIDO',
+                ipOrigen: reqMeta.ip,
+                userAgent: reqMeta.userAgent
+            }).catch(() => {});
+            nodosAnaliticaService.registrarEventoTelemetriaTienda(
+                req.params.slug,
+                {
+                    visitor_id: vid,
+                    tipo_evento: 'consulta_seguimiento_whatsapp',
+                    vecino_nombre: metaTel.vecino_nombre,
+                    vecino_telefono: metaTel.vecino_telefono,
+                    telefono_normalizado: metaTel.telefono_normalizado,
+                    codigo_pedido: metaTel.codigo_pedido,
+                    detalle: 'Búsqueda de pedido por código y WhatsApp'
+                },
+                reqMeta
+            ).catch(() => {});
+        }
         res.json({ ok: true, ...data });
     } catch (error) {
         res.status(400).json({ ok: false, error: error.message });
@@ -3455,6 +3521,46 @@ router.get('/centro-analitica/radar', bloquearEnDominioPublicoTienda, async (req
     }
 });
 
+/**
+ * GET /api/produccion/nodos/centro-analitica/telefonos-internos
+ * Lista los teléfonos internos de prueba excluidos automáticamente de métricas de clientes.
+ */
+router.get('/centro-analitica/telefonos-internos', bloquearEnDominioPublicoTienda, async (_req, res) => {
+    try {
+        const telefonos = await nodosAnaliticaService.obtenerTelefonosInternosPrueba(null, { forzar: true });
+        res.json({ ok: true, telefonos });
+    } catch (error) {
+        res.status(500).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * PUT /api/produccion/nodos/centro-analitica/telefonos-internos
+ * Actualiza teléfonos internos y reclasifica retroactivamente visitantes, eventos y carritos.
+ */
+router.put('/centro-analitica/telefonos-internos', bloquearEnDominioPublicoTienda, async (req, res) => {
+    try {
+        const lista = Array.isArray(req.body?.telefonos) ? req.body.telefonos : [];
+        const r = await nodosAnaliticaService.guardarTelefonosInternosPrueba(lista);
+        res.json(r);
+    } catch (error) {
+        res.status(400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * POST /api/produccion/nodos/centro-analitica/visitante/:visitorId/clasificar
+ * Reclasifica un visitante (CLIENTE | LAMDA_SUPERADMIN | NODO_GESTOR) retroactivamente.
+ */
+router.post('/centro-analitica/visitante/:visitorId/clasificar', bloquearEnDominioPublicoTienda, async (req, res) => {
+    try {
+        const r = await nodosAnaliticaService.clasificarVisitanteManualDesdeCentro(req.params.visitorId, req.body || {});
+        res.json(r);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
 // ============================================================================
 // MODAL INTERNO OMNICANAL DE COMUNICACIONES (WHATSAPP :3004 + EMAIL SMTP)
 // ============================================================================
@@ -4110,7 +4216,7 @@ async function _resolverPedidoAutorizadoVecino(slug, codigoOToken, cred = {}) {
     const cleanSlug = String(slug || '').trim();
     const ref = String(codigoOToken || '').trim();
     const res = await dbProduccion.query(
-        `SELECT npv.id, npv.codigo_pedido, npv.vecino_nombre, npv.vecino_telefono, npv.tracking_token,
+        `SELECT npv.id, npv.nodo_id, npv.vecino_id, npv.codigo_pedido, npv.vecino_nombre, npv.vecino_telefono, npv.tracking_token,
                 nv.portal_token, nv.telefono_normalizado
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
@@ -4144,6 +4250,40 @@ async function _resolverPedidoAutorizadoVecino(slug, codigoOToken, cred = {}) {
     return row;
 }
 
+function _dispararTelemetriaAutogestionPedido(req, pedAuth, tipoEvento, detalleTxt) {
+    const vid = String(req.body?.visitor_id || '').trim();
+    if (!vid || vid.length < 6 || !pedAuth) return;
+    const reqMeta = {
+        ip: extraerIpRealTelemetria(req),
+        userAgent: req.headers['user-agent'] || ''
+    };
+    nodosAnaliticaService.vincularVisitanteConVecino({
+        visitorId: vid,
+        nodoId: pedAuth.nodo_id,
+        vecinoId: pedAuth.vecino_id,
+        vecinoNombre: pedAuth.vecino_nombre,
+        vecinoTelefono: pedAuth.vecino_telefono,
+        telefonoNormalizado: pedAuth.telefono_normalizado,
+        identificadoVia: 'AUTOGESTION_PEDIDO',
+        ipOrigen: reqMeta.ip,
+        userAgent: reqMeta.userAgent
+    }).catch(() => {});
+    nodosAnaliticaService.registrarEventoTelemetriaTienda(
+        req.params.slug,
+        {
+            visitor_id: vid,
+            tipo_evento: tipoEvento,
+            vecino_nombre: pedAuth.vecino_nombre,
+            vecino_telefono: pedAuth.vecino_telefono,
+            telefono_normalizado: pedAuth.telefono_normalizado,
+            pedido_id: pedAuth.id,
+            codigo_pedido: pedAuth.codigo_pedido,
+            detalle: detalleTxt
+        },
+        reqMeta
+    ).catch(() => {});
+}
+
 // Autoservicio del Vecino en Tienda (pre-armado y sin pago acreditado)
 router.put('/tienda/:slug/pedidos/:codigoOToken/editar', limitarPedidosPublicos, async (req, res) => {
     try {
@@ -4153,6 +4293,7 @@ router.put('/tienda/:slug/pedidos/:codigoOToken/editar', limitarPedidosPublicos,
             req.body || {},
             { actorTipo: 'VECINO', actorNombre: pedAuth.vecino_nombre || 'Comprador' }
         );
+        _dispararTelemetriaAutogestionPedido(req, pedAuth, 'pedido_editado', `Pedido editado #${pedAuth.codigo_pedido}`);
         return res.json(resultado);
     } catch (error) {
         return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
@@ -4168,6 +4309,12 @@ router.post('/tienda/:slug/pedidos/:codigoOToken/cancelar', limitarPedidosPublic
             actor_nombre: pedAuth.vecino_nombre || 'Comprador',
             motivo: (req.body && req.body.motivo) ? String(req.body.motivo) : 'Cancelado por el cliente desde la tienda'
         });
+        _dispararTelemetriaAutogestionPedido(
+            req,
+            pedAuth,
+            'pedido_cancelado',
+            (req.body && req.body.motivo) ? String(req.body.motivo).slice(0, 180) : `Pedido cancelado #${pedAuth.codigo_pedido}`
+        );
         return res.json(resultado);
     } catch (error) {
         return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
@@ -4182,6 +4329,7 @@ router.post('/tienda/:slug/pedidos/:codigoOToken/cambiar-medio-pago', limitarPed
             req.body || {},
             { actorTipo: 'VECINO', actorNombre: pedAuth.vecino_nombre || 'Comprador' }
         );
+        _dispararTelemetriaAutogestionPedido(req, pedAuth, 'pedido_editado', `Cambio a ${req.body?.nuevo_medio_pago || 'EFECTIVO'} (#${pedAuth.codigo_pedido})`);
         return res.json(resultado);
     } catch (error) {
         return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
