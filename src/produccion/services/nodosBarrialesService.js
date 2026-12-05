@@ -35,8 +35,10 @@ const {
 } = require('../../shared/nodosCuentaUnificadaHelper');
 const {
     asegurarEsquemaAnaliticaNodos,
-    vincularVisitanteConVecino
+    vincularVisitanteConVecino,
+    registrarEventoTelemetriaTienda
 } = require('./nodosAnaliticaService');
+const nodosStockRespaldoService = require('./nodosStockRespaldoService');
 const {
     construirTextoBusquedaArticulo,
     construirSqlLateralLexicoBunker
@@ -11995,6 +11997,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                     nac.precio_base_nodo_final,
                     COALESCE(nac.es_combo, ba.es_combo, false) AS es_combo,
                     nac.firma_combo,
+                    COALESCE(nac.disponibilidad_stock_modo, 'AUTO') AS disponibilidad_stock_modo,
                     COALESCE(nac.fotos_catalogo_base, '[]'::jsonb) AS fotos_catalogo_base
              FROM public.nodos_ofertas_gestor nog
              JOIN public.nodos_articulos_catalogo nac ON nac.id = nog.articulo_catalogo_id
@@ -12143,9 +12146,11 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
     }
 
     const skusPortal = Array.from(new Set(ofertasRes.rows.map(r => String(r.sku_nodo || '').trim().toUpperCase()).filter(Boolean)));
-    const [mapaCombosPortal, mapaStockNetoPortal] = await Promise.all([
+    const catIdsPortal = Array.from(new Set(ofertasRes.rows.map(r => Number(r.articulo_catalogo_id)).filter(n => Number.isInteger(n) && n > 0)));
+    const [mapaCombosPortal, mapaStockNetoPortal, mapaRespaldoStock] = await Promise.all([
         combosCompuestosService.obtenerMapaCombosYStockArmable(db).catch(() => new Map()),
-        obtenerMapaStockDisponibleNetoPorSku(db, skusPortal).catch(() => new Map())
+        obtenerMapaStockDisponibleNetoPorSku(db, skusPortal).catch(() => new Map()),
+        nodosStockRespaldoService.calcularMapaRespaldoStockCatalogoNodos(db, { catalogoIds: catIdsPortal }).catch(() => new Map())
     ]);
 
     let propuestasCombosEnriquecidas = [];
@@ -12449,6 +12454,20 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                 }
             }
 
+            const respaldoStockRow = mapaRespaldoStock.get(Number(o.articulo_catalogo_id)) || null;
+            const modoDispStock = nodosStockRespaldoService.normalizarModoDisponibilidadStock(
+                respaldoStockRow?.disponibilidad_stock_modo || o.disponibilidad_stock_modo
+            );
+            const requiereConsultarCalc = respaldoStockRow
+                ? Boolean(respaldoStockRow.requiere_consultar)
+                : (modoDispStock === 'FORZAR_CONSULTAR');
+            const estadoDispCalc = respaldoStockRow
+                ? respaldoStockRow.estado_disponibilidad
+                : (requiereConsultarCalc ? 'FORZADO_CONSULTAR' : 'DISPONIBLE');
+            const respaldoKgCalc = respaldoStockRow ? Number(respaldoStockRow.respaldo_kg || 0) : 0;
+            const unidadesDispRespaldo = respaldoStockRow
+                ? Number(respaldoStockRow.unidades_disponibles || 0)
+                : Number(stockDisponibleCalc || 0);
             const galeriaInfo = construirGaleriaYPortadaOferta({
                 fotosPropias,
                 fotosBase,
@@ -12465,6 +12484,12 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                 stock_armable: stockArmableCalc,
                 stock_disponible: stockDisponibleCalc,
                 stock_reservado: stockNetoRow ? Number(stockNetoRow.stock_reservado || 0) : 0,
+                disponibilidad_stock_modo: modoDispStock,
+                requiere_consultar: requiereConsultarCalc,
+                estado_disponibilidad: estadoDispCalc,
+                respaldo_kg: respaldoKgCalc,
+                unidades_disponibles_respaldo: unidadesDispRespaldo,
+                motivo_respaldo: respaldoStockRow?.motivo_respaldo || '',
                 componentes_combo: esComboEfectivo && infoComboOferta ? infoComboOferta.componentes : [],
                 clave_producto_base: claveProductoBase,
                 jerarquia_b2b: jerarquiaB2B,
@@ -12571,6 +12596,11 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                 es_combo: Boolean(o.es_combo),
                 stock_armable: o.es_combo ? Number(o.stock_armable || 0) : null,
                 stock_disponible: Number(o.stock_disponible || 0),
+                disponibilidad_stock_modo: o.disponibilidad_stock_modo || 'AUTO',
+                requiere_consultar: Boolean(o.requiere_consultar),
+                estado_disponibilidad: o.estado_disponibilidad || (o.requiere_consultar ? 'CONSULTAR' : 'DISPONIBLE'),
+                unidades_disponibles: Number(o.unidades_disponibles_respaldo ?? o.stock_disponible ?? 0),
+                respaldo_kg: Number(o.respaldo_kg || 0),
                 componentes_vidriera: componentesVidriera,
                 precio_venta_vecino: Number(o.precio_venta_vecino),
                 destacado_tienda: Boolean(o.destacado_tienda),
@@ -13276,6 +13306,16 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             ])
             : [new Map(), new Set()];
 
+        const catIdsPedido = Array.from(new Set(
+            itemsCarrito
+                .map(it => mapaOfertas.get(Number(it.oferta_id))?.articulo_catalogo_id)
+                .map(n => Number(n))
+                .filter(n => Number.isInteger(n) && n > 0)
+        ));
+        const mapaRespaldoPedido = catIdsPedido.length > 0
+            ? await nodosStockRespaldoService.calcularMapaRespaldoStockCatalogoNodos(client, { catalogoIds: catIdsPedido })
+            : new Map();
+
         let subtotalProductosVecino = 0;
         let totalBaseLamda = 0;
         const ivaMargenPedidoPct = normalizarAlicuotaFiscalNodo(nodo.alicuota_iva_margen_pct, 21);
@@ -13295,6 +13335,13 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 const errComboDisp = new Error(`El Combo [${of.sku_nodo}] contiene un componente actualmente deshabilitado por LAMDA.`);
                 errComboDisp.statusCode = 409;
                 throw errComboDisp;
+            }
+            const respaldoItem = mapaRespaldoPedido.get(Number(of.articulo_catalogo_id));
+            if (respaldoItem && respaldoItem.requiere_consultar) {
+                const errSinStock = new Error(`El producto [${of.sku_nodo}] ${of.nombre_oficial_lamda || of.nombre_publico} se encuentra sin stock momentáneo (disponible únicamente bajo consulta).`);
+                errSinStock.statusCode = 409;
+                errSinStock.code = 'SIN_STOCK_CONSULTAR';
+                throw errSinStock;
             }
 
             const pUnitVecino = Number(of.precio_venta_vecino);
@@ -20478,6 +20525,14 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
             }
         }
 
+        const catIdsEdicion = Array.from(consolidadosMap.keys()).filter(n => Number.isInteger(n) && n > 0);
+        const mapaRespaldoEd = catIdsEdicion.length > 0
+            ? await nodosStockRespaldoService.calcularMapaRespaldoStockCatalogoNodos(client, {
+                catalogoIds: catIdsEdicion,
+                excluirPedidoId: pedidoId
+            })
+            : new Map();
+
         let subtotalProductosVecino = 0;
         let totalBaseLamda = 0;
         const itemsValidados = [];
@@ -20492,6 +20547,13 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
                 const errPub = new Error(`El producto "${of.nombre_vidriera_personalizado || of.nombre_publico}" ya no se encuentra publicado en la tienda.`);
                 errPub.statusCode = 409;
                 throw errPub;
+            }
+            const respaldoEd = mapaRespaldoEd.get(kCat);
+            if (!conservaOReduce && respaldoEd && respaldoEd.requiere_consultar) {
+                const errEdStock = new Error(`El producto [${of.sku_nodo}] ${of.nombre_oficial_lamda || of.nombre_publico} está sin stock momentáneo; podés mantener o reducir tu cantidad previa, pero no sumar más unidades.`);
+                errEdStock.statusCode = 409;
+                errEdStock.code = 'SIN_STOCK_CONSULTAR';
+                throw errEdStock;
             }
 
             // Regla justa y determinista (paridad 1:1 con el editor):
@@ -26049,8 +26111,137 @@ async function reenviarReciboWhatsAppPorGestor(nodoId, pedidoId, opciones = {}) 
     };
 }
 
+/**
+ * Registra una consulta o solicitud de aviso ("Avisarme cuando ingrese") desde la tienda pública
+ * para un artículo en "Sin stock momentáneo", anclada por [SKU] Nomenclatura Oficial LAMDA.
+ */
+async function registrarConsultaStockTiendaPublica(slug, payload = {}, reqMeta = {}) {
+    await asegurarEsquemaNodosBarriales();
+
+    const cleanSlug = String(slug || '').trim().toLowerCase();
+    if (!cleanSlug) {
+        const err = new Error('Slug de tienda requerido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const nodoRes = await db.query(
+        `SELECT id, slug, nombre_marca
+         FROM public.nodos_maestro
+         WHERE activo = true
+           AND (LOWER(slug) = $1 OR LOWER(COALESCE(slug_historico, '')) = $1)
+         ORDER BY CASE WHEN LOWER(slug) = $1 THEN 0 ELSE 1 END
+         LIMIT 1`,
+        [cleanSlug]
+    );
+    if (nodoRes.rowCount === 0) {
+        const err = new Error('Tienda barrial no encontrada.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const nodo = nodoRes.rows[0];
+
+    const ofertaIdNum = Number(payload.oferta_id || 0);
+    const catIdNum = Number(payload.articulo_catalogo_id || 0);
+    const skuIn = String(payload.sku_nodo || '').trim().toUpperCase();
+    if (!ofertaIdNum && !catIdNum && !skuIn) {
+        const err = new Error('Indicá el producto a consultar.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const ofRes = await db.query(
+        `SELECT nog.id AS oferta_id,
+                nac.id AS articulo_catalogo_id,
+                nac.sku_nodo,
+                COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, nac.nombre_publico) AS nombre_oficial_lamda,
+                COALESCE(NULLIF(TRIM(nog.nombre_vidriera_personalizado), ''), COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, nac.nombre_publico)) AS nombre_vidriera
+         FROM public.nodos_ofertas_gestor nog
+         JOIN public.nodos_articulos_catalogo nac ON nac.id = nog.articulo_catalogo_id
+         LEFT JOIN public.bunker_articulos ba ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(nac.sku_nodo))
+         WHERE nog.nodo_id = $1
+           AND (
+             ($2::int > 0 AND nog.id = $2::int)
+             OR ($3::int > 0 AND nac.id = $3::int)
+             OR ($4::text <> '' AND UPPER(BTRIM(nac.sku_nodo)) = $4::text)
+           )
+         LIMIT 1`,
+        [nodo.id, ofertaIdNum, catIdNum, skuIn]
+    );
+    if (ofRes.rowCount === 0) {
+        const err = new Error('Producto no encontrado en el catálogo de esta tienda.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const ofRow = ofRes.rows[0];
+
+    const visitorId = String(payload.visitor_id || '').trim().slice(0, 80);
+    const vecinoNombre = String(payload.vecino_nombre || payload.nombre || '').trim().slice(0, 160) || null;
+    const vecinoTelRaw = String(payload.vecino_telefono || payload.telefono || '').trim().slice(0, 60) || null;
+    const telNorm = vecinoTelRaw ? normalizarTelefonoVecinoNodo(vecinoTelRaw) : null;
+    const solicitoAviso = payload.solicitar_aviso !== false;
+    const nota = String(payload.nota || '').trim().slice(0, 220);
+
+    if (solicitoAviso && (!telNorm || telNorm.length < 8)) {
+        const err = new Error('Ingresá un WhatsApp válido (con código de área) para poder avisarte.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const etiquetaOficial = `[${ofRow.sku_nodo}] ${ofRow.nombre_oficial_lamda}`;
+    const detallePartes = [
+        solicitoAviso ? 'SOLICITO_AVISO' : 'CONSULTA_WHATSAPP',
+        etiquetaOficial
+    ];
+    if (nota) detallePartes.push(nota);
+    const detalleFinal = detallePartes.join(' · ').slice(0, 250);
+
+    if (visitorId && (vecinoTelRaw || vecinoNombre)) {
+        await vincularVisitanteConVecino({
+            visitorId,
+            nodoId: nodo.id,
+            vecinoNombre,
+            vecinoTelefono: vecinoTelRaw,
+            telefonoNormalizado: telNorm,
+            identificadoVia: solicitoAviso ? 'CONSULTA_STOCK_AVISO' : 'CONSULTA_STOCK',
+            ipOrigen: reqMeta.ip || null,
+            userAgent: reqMeta.userAgent || ''
+        }).catch(() => {});
+    }
+
+    await registrarEventoTelemetriaTienda(
+        nodo.slug,
+        {
+            visitor_id: visitorId || undefined,
+            tipo_evento: 'consulta_stock_producto',
+            oferta_id: Number(ofRow.oferta_id),
+            sku_nodo: ofRow.sku_nodo,
+            producto_nombre: etiquetaOficial,
+            vecino_nombre: vecinoNombre,
+            vecino_telefono: vecinoTelRaw,
+            telefono_normalizado: telNorm,
+            detalle: detalleFinal
+        },
+        reqMeta
+    );
+
+    return {
+        ok: true,
+        oferta_id: Number(ofRow.oferta_id),
+        articulo_catalogo_id: Number(ofRow.articulo_catalogo_id),
+        sku_nodo: ofRow.sku_nodo,
+        nombre_oficial_lamda: ofRow.nombre_oficial_lamda,
+        nombre_vidriera: ofRow.nombre_vidriera,
+        solicito_aviso: solicitoAviso,
+        mensaje: solicitoAviso
+            ? 'Registramos tu solicitud. Te avisaremos apenas ingrese stock.'
+            : 'Consulta registrada.'
+    };
+}
+
 module.exports = {
     esModoLaboratorioNodos,
+    registrarConsultaStockTiendaPublica,
     marcarEsquemaNodosListo,
     ejecutarMigracionEsquemaNodosBarriales,
     asegurarVinculoContableNodo,

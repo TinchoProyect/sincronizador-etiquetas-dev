@@ -1277,6 +1277,43 @@
       background: var(--surface-warm);
       transform: translateY(-1px);
     }
+    .badge-sin-stock-tienda {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #fef3c7;
+      border: 1px solid #fcd34d;
+      color: #92400e;
+      font-size: 0.68rem;
+      font-weight: 800;
+      white-space: nowrap;
+      line-height: 1.25;
+    }
+    .btn-consultar-stock {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 7px 12px;
+      border-radius: 10px;
+      border: 1px solid #d97706;
+      background: #fffbeb;
+      color: #92400e;
+      font-family: inherit;
+      font-size: 0.79rem;
+      font-weight: 800;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.14s, transform 0.1s;
+    }
+    .btn-consultar-stock:hover {
+      background: #fef3c7;
+      transform: translateY(-1px);
+    }
+    .btn-consultar-stock.btn-add-compact {
+      padding: 5px 10px;
+      font-size: 0.75rem;
+    }
     .prod-head-actions {
       display: inline-flex;
       align-items: center;
@@ -5044,6 +5081,7 @@
       STATE.nodosDisponibles = data.nodos_disponibles || [];
       STATE.proximaEntrega = data.proxima_entrega;
       STATE.productos = data.ofertas_publicadas || [];
+      depurarCarritoPorDisponibilidadStock();
       asegurarModalidadEntregaValida();
 
       if (STATE.ofertaEnfocadaId || STATE.skuEnfocado) {
@@ -7106,24 +7144,29 @@
       const renderFilaPresentacion = (p) => {
         const cant = Number(STATE.carrito[p.oferta_id] || 0);
         const pres = obtenerPresentacionItem(p) || 'Unidad';
+        const sinStock = esOfertaSinStockConsultar(p);
         const esPresEnfocada = Boolean(
           (STATE.ofertaEnfocadaId && Number(p.oferta_id) === Number(STATE.ofertaEnfocadaId)) ||
           (STATE.skuEnfocado && String(p.sku_nodo || '').trim().toLowerCase() === String(STATE.skuEnfocado || '').trim().toLowerCase())
         );
         return `
           <div class="prod-pres-row${esPresEnfocada ? ' prod-pres-destacado' : ''}" data-tienda-sku="${esc(p.sku_nodo || '')}">
-            <div class="prod-pres-label-wrap">
+            <div class="prod-pres-label-wrap" style="flex-wrap:wrap; row-gap:3px;">
               <div class="prod-pres-label">${esc(pres)}</div>
+              ${sinStock ? `<span class="badge-sin-stock-tienda">Sin stock momentáneo</span>` : ''}
             </div>
             <div class="prod-pres-actions">
               <span class="prod-pres-price">${fmt(p.precio_venta_vecino)}</span>
-              ${cant === 0
-                ? `<button type="button" class="btn-add btn-add-compact" data-testid="btn-agregar-${Number(p.oferta_id)}" onclick="modificarCarrito(${Number(p.oferta_id)}, 1)">+ Agregar</button>`
-                : `<div class="stepper stepper-compact">
-                     <button type="button" onclick="modificarCarrito(${Number(p.oferta_id)}, -1)">−</button>
-                     <span>${cant}</span>
-                     <button type="button" onclick="modificarCarrito(${Number(p.oferta_id)}, 1)">+</button>
-                   </div>`
+              ${sinStock
+                ? `<button type="button" class="btn-consultar-stock btn-add-compact" data-testid="btn-consultar-${Number(p.oferta_id)}" onclick="abrirModalConsultarStock(${Number(p.oferta_id)})">Consultar</button>`
+                : (cant === 0
+                    ? `<button type="button" class="btn-add btn-add-compact" data-testid="btn-agregar-${Number(p.oferta_id)}" onclick="modificarCarrito(${Number(p.oferta_id)}, 1)">+ Agregar</button>`
+                    : `<div class="stepper stepper-compact">
+                         <button type="button" onclick="modificarCarrito(${Number(p.oferta_id)}, -1)">−</button>
+                         <span>${cant}</span>
+                         <button type="button" onclick="modificarCarrito(${Number(p.oferta_id)}, 1)">+</button>
+                       </div>`
+                  )
               }
             </div>
           </div>
@@ -7218,6 +7261,7 @@
 
         const minPrecio = Number.isFinite(g.min_precio) ? g.min_precio : Math.min(...g.presentaciones.map(p => Number(p.precio_venta_vecino || 0)));
         const cantEnCarrito = g.presentaciones.reduce((acc, p) => acc + Number(STATE.carrito[p.oferta_id] || 0), 0);
+        const todasSinStock = g.presentaciones.length > 0 && g.presentaciones.every(esOfertaSinStockConsultar);
         const presChips = g.presentaciones.map(p => obtenerPresentacionItem(p)).filter(Boolean);
         const precioTexto = g.presentaciones.length > 1 ? `Desde ${fmt(minPrecio)}` : fmt(minPrecio);
         const esGridCardCerrada = (modoVidriera === 'CUADRICULA' && !estaAbierto && !forzarFilaCompacta && !enBloqueRubro);
@@ -7267,6 +7311,7 @@
                 </div>
                 <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
                   ${presChips.map(ch => `<span class="tienda-pres-chip">${esc(ch)}</span>`).join('')}
+                  ${todasSinStock ? `<span class="badge-sin-stock-tienda">Sin stock momentáneo</span>` : ''}
                   ${cantEnCarrito > 0 ? `<span class="tienda-cart-pill">🛒 ${cantEnCarrito}</span>` : ''}
                 </div>
               </div>
@@ -7599,14 +7644,18 @@
               <div style="font-size:0.72rem; font-weight:700; color:var(--muted);">Precio vecinal</div>
               <div style="font-size:1.18rem; font-weight:900; color:var(--text);">${fmt(p.precio_venta_vecino)}</div>
             </div>
-            <div style="display:flex; align-items:center; gap:8px;">
-              ${cantUnica === 0
-                ? `<button type="button" class="btn-add" onclick="modificarCarrito(${Number(p.oferta_id)}, 1)">+ Agregar</button>`
-                : `<div class="stepper">
-                     <button type="button" onclick="modificarCarrito(${Number(p.oferta_id)}, -1)">−</button>
-                     <span>${cantUnica}</span>
-                     <button type="button" onclick="modificarCarrito(${Number(p.oferta_id)}, 1)">+</button>
-                   </div>`
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              ${esOfertaSinStockConsultar(p)
+                ? `<span class="badge-sin-stock-tienda">Sin stock momentáneo</span>
+                   <button type="button" class="btn-consultar-stock" data-testid="ing-btn-consultar-${Number(p.oferta_id)}" onclick="cerrarModalIngredientesProducto(); abrirModalConsultarStock(${Number(p.oferta_id)})">Consultar</button>`
+                : (cantUnica === 0
+                    ? `<button type="button" class="btn-add" onclick="modificarCarrito(${Number(p.oferta_id)}, 1)">+ Agregar</button>`
+                    : `<div class="stepper">
+                         <button type="button" onclick="modificarCarrito(${Number(p.oferta_id)}, -1)">−</button>
+                         <span>${cantUnica}</span>
+                         <button type="button" onclick="modificarCarrito(${Number(p.oferta_id)}, 1)">+</button>
+                       </div>`
+                  )
               }
               <button type="button" onclick="cerrarModalIngredientesProducto()"
                 style="padding:9px 14px; border-radius:10px; border:1px solid var(--border); background:var(--surface-warm); color:var(--text); font-family:inherit; font-weight:800; font-size:0.84rem; cursor:pointer;">
@@ -7617,24 +7666,31 @@
         ` : `
           <div style="margin-top:16px; padding-top:12px; border-top:1px solid var(--border);">
             <div style="font-size:0.76rem; font-weight:800; color:var(--muted); margin-bottom:8px;">
-              Presentaciones disponibles (${presentaciones.length}):
+              Presentaciones (${presentaciones.length}):
             </div>
             <div style="display:flex; flex-direction:column; gap:7px;">
               ${presentaciones.map(h => {
                 const ch = Number(STATE.carrito[h.oferta_id] || 0);
                 const presH = obtenerPresentacionItem(h) || 'Unidad';
+                const sinStockH = esOfertaSinStockConsultar(h);
                 return `
                   <div class="prod-pres-row">
-                    <div class="prod-pres-label">${esc(presH)}</div>
+                    <div class="prod-pres-label-wrap" style="flex-wrap:wrap; row-gap:3px;">
+                      <div class="prod-pres-label">${esc(presH)}</div>
+                      ${sinStockH ? `<span class="badge-sin-stock-tienda">Sin stock momentáneo</span>` : ''}
+                    </div>
                     <div class="prod-pres-actions">
                       <span class="prod-pres-price">${fmt(h.precio_venta_vecino)}</span>
-                      ${ch === 0
-                        ? `<button type="button" class="btn-add btn-add-compact" onclick="modificarCarrito(${Number(h.oferta_id)}, 1)">+ Agregar</button>`
-                        : `<div class="stepper stepper-compact">
-                             <button type="button" onclick="modificarCarrito(${Number(h.oferta_id)}, -1)">−</button>
-                             <span>${ch}</span>
-                             <button type="button" onclick="modificarCarrito(${Number(h.oferta_id)}, 1)">+</button>
-                           </div>`
+                      ${sinStockH
+                        ? `<button type="button" class="btn-consultar-stock btn-add-compact" data-testid="ing-btn-consultar-${Number(h.oferta_id)}" onclick="cerrarModalIngredientesProducto(); abrirModalConsultarStock(${Number(h.oferta_id)})">Consultar</button>`
+                        : (ch === 0
+                            ? `<button type="button" class="btn-add btn-add-compact" onclick="modificarCarrito(${Number(h.oferta_id)}, 1)">+ Agregar</button>`
+                            : `<div class="stepper stepper-compact">
+                                 <button type="button" onclick="modificarCarrito(${Number(h.oferta_id)}, -1)">−</button>
+                                 <span>${ch}</span>
+                                 <button type="button" onclick="modificarCarrito(${Number(h.oferta_id)}, 1)">+</button>
+                               </div>`
+                          )
                       }
                     </div>
                   </div>
@@ -7652,7 +7708,155 @@
       `;
     }
 
+    function esOfertaSinStockConsultar(item) {
+      return Boolean(item && item.requiere_consultar === true);
+    }
+
+    function depurarCarritoPorDisponibilidadStock() {
+      const idsActivos = Object.keys(STATE.carrito || {});
+      if (idsActivos.length === 0) return;
+      const quitados = [];
+      for (const idStr of idsActivos) {
+        const cant = Number(STATE.carrito[idStr] || 0);
+        if (cant <= 0) continue;
+        const prod = (STATE.productos || []).find(p => Number(p.oferta_id) === Number(idStr));
+        if (!prod || esOfertaSinStockConsultar(prod)) {
+          delete STATE.carrito[idStr];
+          if (prod) quitados.push(prod.nombre_publico || prod.sku_nodo || '');
+        }
+      }
+      if (quitados.length > 0 && typeof mostrarToastTienda === 'function') {
+        mostrarToastTienda(`Quitamos del carrito por falta momentánea de stock: ${quitados.join(', ')}`);
+      }
+    }
+
+    function abrirModalConsultarStock(ofertaId) {
+      const prod = (STATE.productos || []).find(p => Number(p.oferta_id) === Number(ofertaId));
+      if (!prod) return;
+      const prev = document.getElementById('modal-consultar-stock-vecino');
+      if (prev) prev.remove();
+
+      const idLoc = typeof leerIdentidadVecinoLocal === 'function' ? leerIdentidadVecinoLocal() : {};
+      const nombreDef = String(idLoc.nombre_completo || '').trim();
+      const telDef = String(idLoc.telefono_display || idLoc.telefono_normalizado || '').trim();
+      const presLbl = typeof obtenerPresentacionItem === 'function' ? (obtenerPresentacionItem(prod) || prod.presentacion_etiqueta || '') : '';
+      const waHost = typeof obtenerWhatsappPublicoEfectivoTienda === 'function' ? obtenerWhatsappPublicoEfectivoTienda() : '';
+      const msgWa = encodeURIComponent(`Hola! Vi en ${STATE.nodo?.nombre_marca || 'la tienda'} que ${prod.nombre_publico}${presLbl ? ` (${presLbl})` : ''} figura sin stock momentáneo. ¿Me confirmás cuándo vuelve a ingresar?`);
+
+      const ov = document.createElement('div');
+      ov.id = 'modal-consultar-stock-vecino';
+      ov.setAttribute('data-testid', 'modal-consultar-stock-vecino');
+      ov.style.cssText = 'position:fixed; inset:0; z-index:10060; background:rgba(15,23,42,0.56); display:flex; align-items:center; justify-content:center; padding:16px;';
+      ov.innerHTML = `
+        <div style="width:100%; max-width:420px; background:#ffffff; border-radius:18px; border:1px solid var(--border); box-shadow:0 20px 50px rgba(0,0,0,0.22); overflow:hidden;">
+          <div style="padding:15px 18px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
+            <div>
+              <span class="badge-sin-stock-tienda" style="margin-bottom:6px;">Sin stock momentáneo</span>
+              <div style="font-size:1rem; font-weight:900; color:var(--text); line-height:1.25;">${esc(prod.nombre_publico)}</div>
+              ${presLbl ? `<div style="font-size:0.79rem; color:var(--muted); font-weight:700; margin-top:2px;">Presentación: ${esc(presLbl)}</div>` : ''}
+            </div>
+            <button type="button" id="btn-cerrar-consultar-x" aria-label="Cerrar"
+              style="width:32px; height:32px; border-radius:999px; border:none; background:var(--surface-warm); color:var(--muted); font-size:1.2rem; cursor:pointer;">&times;</button>
+          </div>
+          <div id="consultar-stock-body" style="padding:16px 18px; display:flex; flex-direction:column; gap:10px;">
+            <p style="margin:0; font-size:0.84rem; color:var(--text); line-height:1.45;">
+              Este producto se encuentra momentáneamente sin stock disponible para entrega inmediata. Dejanos tu WhatsApp y te avisamos apenas vuelva a ingresar.
+            </p>
+            <div>
+              <label style="display:block; font-size:0.75rem; font-weight:800; color:var(--muted); margin-bottom:4px;">Tu WhatsApp *</label>
+              <input type="tel" id="inp-consultar-tel" data-testid="inp-consultar-tel" value="${esc(telDef)}" placeholder="Ej: 221 501 1102"
+                style="width:100%; box-sizing:border-box; padding:10px 12px; border-radius:10px; border:1px solid var(--border); font-family:inherit; font-size:0.9rem; font-weight:700; color:var(--text);" />
+            </div>
+            <div>
+              <label style="display:block; font-size:0.75rem; font-weight:800; color:var(--muted); margin-bottom:4px;">Tu nombre (opcional)</label>
+              <input type="text" id="inp-consultar-nombre" data-testid="inp-consultar-nombre" value="${esc(nombreDef)}" placeholder="Ej: Laura"
+                style="width:100%; box-sizing:border-box; padding:10px 12px; border-radius:10px; border:1px solid var(--border); font-family:inherit; font-size:0.9rem; font-weight:700; color:var(--text);" />
+            </div>
+            <div id="consultar-stock-err" style="display:none; padding:8px 10px; border-radius:9px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.79rem; font-weight:800;"></div>
+            <button type="button" id="btn-confirmar-consultar-stock" data-testid="btn-confirmar-consultar-stock"
+              style="width:100%; padding:12px 14px; border-radius:12px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-size:0.92rem; font-weight:900; cursor:pointer;">
+              Avisarme cuando ingrese
+            </button>
+            ${waHost ? `
+              <a href="https://wa.me/${esc(waHost)}?text=${msgWa}" target="_blank" rel="noopener"
+                onclick="enviarTelemetriaTienda('consulta_stock_producto', { oferta_id: ${Number(prod.oferta_id)}, sku_nodo: '${esc(prod.sku_nodo || '')}', producto_nombre: '${esc(prod.nombre_publico || '')}', detalle: 'CONSULTA_WHATSAPP_DIRECTA' }, 0)"
+                style="display:flex; align-items:center; justify-content:center; gap:6px; width:100%; box-sizing:border-box; padding:10px 12px; border-radius:11px; border:1px solid #bbf7d0; background:#f0fdf4; color:#166534; font-size:0.83rem; font-weight:800; text-decoration:none;">
+                Consultar ahora por WhatsApp al nodo
+              </a>
+            ` : ''}
+          </div>
+        </div>
+      `;
+      document.body.appendChild(ov);
+
+      const cerrar = () => ov.remove();
+      document.getElementById('btn-cerrar-consultar-x').onclick = cerrar;
+      ov.addEventListener('click', (ev) => { if (ev.target === ov) cerrar(); });
+
+      const btnConf = document.getElementById('btn-confirmar-consultar-stock');
+      btnConf.onclick = async () => {
+        const errBox = document.getElementById('consultar-stock-err');
+        const tel = String(document.getElementById('inp-consultar-tel').value || '').trim();
+        const nom = String(document.getElementById('inp-consultar-nombre').value || '').trim();
+        const waVal = normalizarWhatsAppAr(tel);
+        if (!waVal.ok) {
+          errBox.textContent = waVal.error || 'Ingresá un WhatsApp válido con código de área.';
+          errBox.style.display = 'block';
+          return;
+        }
+        errBox.style.display = 'none';
+        btnConf.disabled = true;
+        btnConf.textContent = 'Registrando aviso...';
+        try {
+          const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/consultar-stock`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              visitor_id: obtenerVisitorIdTienda(),
+              oferta_id: Number(prod.oferta_id),
+              sku_nodo: prod.sku_nodo,
+              vecino_nombre: nom || undefined,
+              vecino_telefono: waVal.wa549 || waVal.local10,
+              solicitar_aviso: true
+            })
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data.ok) {
+            throw new Error(data.error || 'No pudimos registrar la consulta.');
+          }
+          guardarIdentidadVecinoLocal({
+            telefono_normalizado: waVal.wa549 || waVal.local10,
+            telefono_display: waVal.inputFormateado || tel,
+            ...(nom ? { nombre_completo: nom } : {})
+          });
+          const bodyEl = document.getElementById('consultar-stock-body');
+          bodyEl.innerHTML = `
+            <div data-testid="consultar-stock-ok" style="padding:12px 14px; border-radius:12px; background:#f0fdf4; border:1px solid #bbf7d0; color:#166534;">
+              <div style="font-size:0.95rem; font-weight:900; margin-bottom:4px;">¡Aviso registrado!</div>
+              <div style="font-size:0.84rem; line-height:1.45;">
+                Anotamos tu WhatsApp para avisarte ni bien vuelva a ingresar stock de <strong>${esc(prod.nombre_publico)}</strong>.
+              </div>
+            </div>
+            <button type="button" onclick="document.getElementById('modal-consultar-stock-vecino')?.remove()"
+              style="width:100%; padding:11px 14px; border-radius:11px; border:1px solid var(--border); background:var(--surface-warm); color:var(--text); font-family:inherit; font-weight:800; cursor:pointer;">
+              Volver a la tienda
+            </button>
+          `;
+        } catch (err) {
+          btnConf.disabled = false;
+          btnConf.textContent = 'Avisarme cuando ingrese';
+          errBox.textContent = err.message || 'No pudimos registrar el aviso.';
+          errBox.style.display = 'block';
+        }
+      };
+    }
+
     function modificarCarrito(ofertaId, delta) {
+      const prodCheck = (STATE.productos || []).find(x => Number(x.oferta_id) === Number(ofertaId));
+      if (delta > 0 && esOfertaSinStockConsultar(prodCheck)) {
+        abrirModalConsultarStock(Number(ofertaId));
+        return;
+      }
       const actual = Number(STATE.carrito[ofertaId] || 0);
       const nuevo = Math.max(0, actual + delta);
       if (nuevo === 0) delete STATE.carrito[ofertaId];
@@ -10253,6 +10457,9 @@
         if (!resp.ok || !data.ok) {
           w.enviandoPedido = false;
           alert(data.error || 'No se pudo registrar el pedido.');
+          if (resp.status === 409) {
+            cargarTienda('').catch(() => {});
+          }
           renderContenidoModalCheckout();
           return;
         }
@@ -13599,18 +13806,25 @@
             ${presentaciones.map(h => {
               const ch = Number(STATE.carrito[h.oferta_id] || 0);
               const presLbl = obtenerPresentacionItem(h) || 'Unidad';
+              const sinStockH = esOfertaSinStockConsultar(h);
               return `
                 <div class="prod-pres-row">
-                  <div class="prod-pres-label">${esc(presLbl)}</div>
+                  <div class="prod-pres-label-wrap" style="flex-wrap:wrap; row-gap:3px;">
+                    <div class="prod-pres-label">${esc(presLbl)}</div>
+                    ${sinStockH ? `<span class="badge-sin-stock-tienda">Sin stock momentáneo</span>` : ''}
+                  </div>
                   <div class="prod-pres-actions">
                     <span class="prod-pres-price">${fmt(h.precio_venta_vecino)}</span>
-                    ${ch === 0
-                      ? `<button type="button" class="btn-add btn-add-compact" data-testid="visor-btn-agregar-${Number(h.oferta_id)}" onclick="modificarCarrito(${Number(h.oferta_id)}, 1)">+ Agregar</button>`
-                      : `<div class="stepper stepper-compact">
-                           <button type="button" onclick="modificarCarrito(${Number(h.oferta_id)}, -1)">−</button>
-                           <span>${ch}</span>
-                           <button type="button" onclick="modificarCarrito(${Number(h.oferta_id)}, 1)">+</button>
-                         </div>`
+                    ${sinStockH
+                      ? `<button type="button" class="btn-consultar-stock btn-add-compact" data-testid="visor-btn-consultar-${Number(h.oferta_id)}" onclick="cerrarVisorFotosProducto(); abrirModalConsultarStock(${Number(h.oferta_id)})">Consultar</button>`
+                      : (ch === 0
+                          ? `<button type="button" class="btn-add btn-add-compact" data-testid="visor-btn-agregar-${Number(h.oferta_id)}" onclick="modificarCarrito(${Number(h.oferta_id)}, 1)">+ Agregar</button>`
+                          : `<div class="stepper stepper-compact">
+                               <button type="button" onclick="modificarCarrito(${Number(h.oferta_id)}, -1)">−</button>
+                               <span>${ch}</span>
+                               <button type="button" onclick="modificarCarrito(${Number(h.oferta_id)}, 1)">+</button>
+                             </div>`
+                        )
                     }
                   </div>
                 </div>
@@ -13843,7 +14057,8 @@
           precio_vigente: pVig,
           cantidad_original: qtyOrig,
           cantidad: qtyOrig,
-          es_nuevo: false
+          es_nuevo: false,
+          requiere_consultar: Boolean(ofCat?.requiere_consultar)
         };
       });
 
@@ -14008,24 +14223,31 @@
         }
         resBox.innerHTML = lista.slice(0, 24).map(p => {
           const pres = obtenerPresentacionItem(p) || '';
+          const sinStockEd = esOfertaSinStockConsultar(p);
           const enPedido = itemsDraft.find(d =>
             Number(d.cantidad) > 0 && (
               (p.articulo_catalogo_id && Number(d.articulo_catalogo_id) === Number(p.articulo_catalogo_id)) ||
               (p.sku_nodo && String(d.sku_nodo || '').trim().toUpperCase() === String(p.sku_nodo).trim().toUpperCase())
             )
           );
+          const bloqueoIncEd = sinStockEd && (!enPedido || Number(enPedido.cantidad) >= Number(enPedido.cantidad_original || 0));
           return `
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; background:#ffffff; border:1px solid var(--border); border-radius:9px; padding:7px 9px;">
               <div style="min-width:0; flex:1;">
                 <div style="font-size:0.81rem; font-weight:800; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
                   ${esc(p.nombre_publico)}${pres ? ` <span style="color:var(--muted); font-weight:700;">(${esc(pres)})</span>` : ''}
                 </div>
-                <div style="font-size:0.74rem; color:var(--muted); font-weight:700;">${fmt(p.precio_venta_vecino)}</div>
+                <div style="font-size:0.74rem; color:var(--muted); font-weight:700;">
+                  ${fmt(p.precio_venta_vecino)}${sinStockEd ? ' · <span style="color:#92400e;">Sin stock momentáneo</span>' : ''}
+                </div>
               </div>
-              <button type="button" data-testid="edit-catalogo-add-${Number(p.oferta_id)}" data-add-cat-id="${Number(p.articulo_catalogo_id || 0)}" data-add-of-id="${Number(p.oferta_id)}"
-                style="padding:6px 10px; border-radius:8px; border:1px solid var(--border); background:${enPedido ? 'var(--surface-warm)' : '#ffffff'}; color:var(--text); font-family:inherit; font-size:0.76rem; font-weight:900; cursor:pointer; white-space:nowrap;">
-                ${enPedido ? `+1 (${enPedido.cantidad})` : '+ Sumar'}
-              </button>
+              ${bloqueoIncEd
+                ? `<span class="badge-sin-stock-tienda" style="font-size:0.68rem;">Sin stock</span>`
+                : `<button type="button" data-testid="edit-catalogo-add-${Number(p.oferta_id)}" data-add-cat-id="${Number(p.articulo_catalogo_id || 0)}" data-add-of-id="${Number(p.oferta_id)}"
+                    style="padding:6px 10px; border-radius:8px; border:1px solid var(--border); background:${enPedido ? 'var(--surface-warm)' : '#ffffff'}; color:var(--text); font-family:inherit; font-size:0.76rem; font-weight:900; cursor:pointer; white-space:nowrap;">
+                    ${enPedido ? `+1 (${enPedido.cantidad})` : '+ Sumar'}
+                  </button>`
+              }
             </div>
           `;
         }).join('');
@@ -14039,6 +14261,7 @@
           const pUnit = _precioUnitarioEfectivoEdicion(it);
           const subLin = Number((pUnit * Number(it.cantidad)).toFixed(2));
           const recotizado = !it.es_nuevo && Number(it.cantidad) > Number(it.cantidad_original) && Math.abs(it.precio_vigente - it.precio_original) > 0.01;
+          const incBloqueadoPorStock = Boolean(it.requiere_consultar) && Number(it.cantidad) >= Number(it.cantidad_original || 0);
           const tid = esc(String(it.articulo_catalogo_id || it.sku_nodo));
           return `
             <div data-testid="edit-item-row-${tid}"
@@ -14050,6 +14273,11 @@
                 <div style="font-size:0.74rem; color:var(--muted); font-weight:700; margin-top:2px;">
                   ${fmt(pUnit)} c/u · Subtotal: <strong style="color:var(--text);">${fmt(subLin)}</strong>
                 </div>
+                ${incBloqueadoPorStock ? `
+                  <div style="font-size:0.71rem; color:#92400e; font-weight:800; margin-top:2px;">
+                    Sin stock momentáneo para sumar más (podés mantener o reducir).
+                  </div>
+                ` : ''}
                 ${recotizado ? `
                   <div style="font-size:0.71rem; color:#92400e; font-weight:800; margin-top:2px;">
                     Al sumar unidades pasa de ${fmt(it.precio_original)} al precio vigente (${fmt(it.precio_vigente)} c/u)
@@ -14061,7 +14289,8 @@
                   style="width:32px; height:32px; border-radius:8px; border:1px solid var(--border); background:var(--surface-warm); color:var(--text); font-weight:900; font-size:1rem; cursor:pointer;">−</button>
                 <span data-testid="edit-qty-${tid}" style="min-width:22px; text-align:center; font-weight:900; font-size:0.9rem; color:var(--text);">${Number(it.cantidad)}</span>
                 <button type="button" data-testid="edit-btn-inc-${tid}" data-edit-act="inc" data-edit-key="${esc(it.key)}" aria-label="Sumar unidad"
-                  style="width:32px; height:32px; border-radius:8px; border:1px solid var(--border); background:var(--surface-warm); color:var(--text); font-weight:900; font-size:1rem; cursor:pointer;">+</button>
+                  ${incBloqueadoPorStock ? 'disabled title="Sin stock para sumar más"' : ''}
+                  style="width:32px; height:32px; border-radius:8px; border:1px solid var(--border); background:var(--surface-warm); color:var(--text); font-weight:900; font-size:1rem; ${incBloqueadoPorStock ? 'opacity:0.4; cursor:not-allowed;' : 'cursor:pointer;'}">+</button>
                 <button type="button" data-testid="edit-btn-del-${tid}" data-edit-act="del" data-edit-key="${esc(it.key)}" aria-label="Quitar producto" title="Quitar"
                   style="width:30px; height:32px; border-radius:8px; border:1px solid #fecaca; background:#fef2f2; color:#b91c1c; font-size:0.84rem; cursor:pointer;">🗑</button>
               </div>
@@ -14102,6 +14331,10 @@
           if (!it) return;
           const activosCount = itemsDraft.filter(x => Number(x.cantidad) > 0).length;
           if (act === 'inc') {
+            if (it.requiere_consultar && Number(it.cantidad) >= Number(it.cantidad_original || 0)) {
+              mostrarMsg('Este producto está sin stock momentáneo; podés mantener o reducir tu cantidad previa, pero no sumar más.');
+              return;
+            }
             it.cantidad += 1;
           } else if (act === 'dec') {
             if (it.cantidad <= 1) {
@@ -14130,6 +14363,15 @@
           const ofId = Number(addBtn.getAttribute('data-add-of-id') || 0);
           const of = (STATE.productos || []).find(p => Number(p.oferta_id) === ofId);
           if (!of) return;
+          if (esOfertaSinStockConsultar(of)) {
+            const catIdChk = of.articulo_catalogo_id ? Number(of.articulo_catalogo_id) : null;
+            const skuChk = String(of.sku_nodo || '').trim().toUpperCase();
+            const exChk = itemsDraft.find(d => (catIdChk && Number(d.articulo_catalogo_id) === catIdChk) || (skuChk && String(d.sku_nodo || '').trim().toUpperCase() === skuChk));
+            if (!exChk || Number(exChk.cantidad) >= Number(exChk.cantidad_original || 0)) {
+              mostrarMsg('Este producto está sin stock momentáneo y no admite agregar más unidades.');
+              return;
+            }
+          }
           const catId = of.articulo_catalogo_id ? Number(of.articulo_catalogo_id) : null;
           const sku = String(of.sku_nodo || '').trim();
           const keyMatch = catId ? `cat_${catId}` : `sku_${sku.toUpperCase()}`;
@@ -14208,6 +14450,9 @@
           const data = await resp.json().catch(() => ({}));
           if (!resp.ok || !data.ok) {
             msgErrorGuardado = data.error || `Error HTTP ${resp.status}`;
+            if (resp.status === 409) {
+              cargarTienda('').catch(() => {});
+            }
             return;
           }
           try { await refrescarBannerPedidosRecientes(); } catch (_) {}

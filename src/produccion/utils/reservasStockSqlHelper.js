@@ -33,6 +33,16 @@ function construirCteReservasUnificadas(opciones = {}) {
     const incluirStockPorBarras = Boolean(opciones.incluirStockPorBarras);
     const incluirReservasPadres = opciones.incluirReservasPadres !== false;
     const materializedTag = opciones.materialized === false ? '' : 'AS MATERIALIZED';
+    const excluirPedidoIdNum = Number(opciones.excluirPedidoNodoId);
+    const excluirPedidoValido = Number.isInteger(excluirPedidoIdNum) && excluirPedidoIdNum > 0
+        ? excluirPedidoIdNum
+        : null;
+    const clausulaExcluirPresupuesto = excluirPedidoValido
+        ? `\n          AND p.id <> COALESCE((SELECT presupuesto_id_local FROM public.nodos_pedidos_vecinos WHERE id = ${excluirPedidoValido}), -1)`
+        : '';
+    const clausulaExcluirPedidoNodo = excluirPedidoValido
+        ? `\n          AND npv.id <> ${excluirPedidoValido}`
+        : '';
 
     const reservasPadresCte = incluirReservasPadres
         ? `,
@@ -71,7 +81,7 @@ function construirCteReservasUnificadas(opciones = {}) {
           AND COALESCE(p.estado_logistico, '') NOT IN ('ENTREGADO', 'ENTREGADO_DEPOSITO')
           AND p.factura_id IS NULL
           AND p.id_factura_lomasoft IS NULL
-          AND (p.comprobante_lomasoft IS NULL OR p.comprobante_lomasoft = '')
+          AND (p.comprobante_lomasoft IS NULL OR p.comprobante_lomasoft = '')${clausulaExcluirPresupuesto}
         GROUP BY pd.articulo
       ),
       nodos_reservas_temporales_lineas ${materializedTag} (
@@ -99,7 +109,7 @@ function construirCteReservasUnificadas(opciones = {}) {
           AND COALESCE(npv.fecha_corte_ciclo_at, npv.reserva_stock_expira_at) > NOW()
           AND COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'SUSPENDIDO_NODO')
           AND COALESCE(npv.stock_descontado_deposito, false) = false
-          AND COALESCE(npv.stock_descontado_fulfillment, false) = false
+          AND COALESCE(npv.stock_descontado_fulfillment, false) = false${clausulaExcluirPedidoNodo}
       ),
       pedidos_activos_pre_explosion ${materializedTag} (
         SELECT
@@ -173,7 +183,7 @@ function construirCteReservasUnificadas(opciones = {}) {
  * Obtiene un Map<SKU_UPPER, { stock_fisico, stock_reservado, stock_disponible }> considerando
  * presupuestos activos + reservas PENDIENTE_TRANSFERENCIA + packs + explosión de combos LDN 8.
  */
-async function obtenerMapaStockDisponibleNetoPorSku(runner, skus = null) {
+async function obtenerMapaStockDisponibleNetoPorSku(runner, skus = null, opciones = {}) {
     const filtro = Array.isArray(skus) && skus.length > 0
         ? skus.map(s => String(s || '').trim().toUpperCase()).filter(Boolean)
         : null;
@@ -181,7 +191,11 @@ async function obtenerMapaStockDisponibleNetoPorSku(runner, skus = null) {
     const whereSku = filtro ? (params.push(filtro), 'WHERE UPPER(BTRIM(ba.articulo_id)) = ANY($1::text[])') : '';
 
     const sql = `
-      ${construirCteReservasUnificadas({ incluirReservasPadres: true, incluirStockPorBarras: false })}
+      ${construirCteReservasUnificadas({
+          incluirReservasPadres: true,
+          incluirStockPorBarras: false,
+          excluirPedidoNodoId: opciones?.excluirPedidoNodoId
+      })}
       SELECT
         UPPER(BTRIM(ba.articulo_id)) AS sku_key,
         CASE

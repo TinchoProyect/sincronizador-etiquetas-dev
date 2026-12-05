@@ -1912,6 +1912,27 @@ router.post('/tienda/:slug/buscar-seguimiento', limitarConsultasPublicasSeguimie
     }
 });
 
+/**
+ * POST /api/produccion/nodos/tienda/:slug/consultar-stock
+ * Registra consulta/solicitud de aviso sobre un artículo en estado "Sin stock momentáneo" (Modo Consultar),
+ * anclando el evento e identidad a [SKU] Nomenclatura Oficial LAMDA para Radar y Actividad del Nodo.
+ */
+router.post('/tienda/:slug/consultar-stock', limitarTelemetriaPublicaTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.registrarConsultaStockTiendaPublica(
+            req.params.slug,
+            req.body || {},
+            {
+                ip: extraerIpRealTelemetria(req),
+                userAgent: req.headers['user-agent'] || ''
+            }
+        );
+        res.json(resultado);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
 const _rateLimitPedidosPublicosMap = new Map();
 const RATE_LIMIT_PEDIDOS_VENTANA_MS = 60 * 1000;
 const RATE_LIMIT_PEDIDOS_MAX_POR_MINUTO = 20;
@@ -2402,7 +2423,7 @@ router.post('/tienda/:slug/pedido', limitarPedidosPublicos, async (req, res) => 
         res.json({ ok: true, ...resultado });
     } catch (error) {
         console.error('❌ [NodosRoutes] Error en POST /tienda/:slug/pedido:', error);
-        res.status(400).json({ ok: false, error: error.message });
+        res.status(error.statusCode || 400).json({ ok: false, ...(error.code ? { code: error.code } : {}), error: error.message });
     }
 });
 
@@ -4296,7 +4317,7 @@ router.put('/tienda/:slug/pedidos/:codigoOToken/editar', limitarPedidosPublicos,
         _dispararTelemetriaAutogestionPedido(req, pedAuth, 'pedido_editado', `Pedido editado #${pedAuth.codigo_pedido}`);
         return res.json(resultado);
     } catch (error) {
-        return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+        return res.status(error.statusCode || 400).json({ ok: false, ...(error.code ? { code: error.code } : {}), error: error.message });
     }
 });
 

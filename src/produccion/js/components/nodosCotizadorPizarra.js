@@ -748,6 +748,7 @@
                             <th style="padding:10px 8px;">Costo Puro</th>
                             <th style="padding:10px 8px;">Margen LAMDA %</th>
                             <th style="padding:10px 8px;">Base Nodo</th>
+                            <th style="padding:10px 8px;">Stock / Tienda</th>
                             <th style="padding:10px 8px;">Nivel 1 Global</th>
                             <th style="padding:10px 12px; text-align:right;">Gobernanza Nodos</th>
                         </tr>
@@ -803,6 +804,39 @@
                                         <span class="nodos-cell-st" data-cell-status="cat-margen-${c.id}"></span>
                                     </td>
                                     <td style="padding:9px 8px; font-weight:800; color:#34d399;" data-cat-base-precio="${c.id}">${fmtMoneda(c.precio_base_nodo_final)}</td>
+                                    <td style="padding:9px 8px; white-space:nowrap;">
+                                        ${(() => {
+                                            const modoDisp = String(c.disponibilidad_stock_modo || 'AUTO').toUpperCase();
+                                            const reqCons = Boolean(c.requiere_consultar);
+                                            const badgeBg = reqCons ? 'rgba(245,158,11,0.16)' : 'rgba(16,185,129,0.16)';
+                                            const badgeCol = reqCons ? '#fbbf24' : '#34d399';
+                                            const badgeTxt = c.estado_disponibilidad === 'FORZADO_CONSULTAR'
+                                                ? 'Consultar (Forzado)'
+                                                : (c.estado_disponibilidad === 'FORZADO_DISPONIBLE'
+                                                    ? 'Disponible (Forzado)'
+                                                    : (reqCons ? 'Consultar' : 'Disponible'));
+                                            const subResp = c.es_combo
+                                                ? `${Number(c.unidades_disponibles || 0)} u arm.`
+                                                : `${Number(c.respaldo_kg || 0).toFixed(1)} kg · ${Number(c.unidades_disponibles || 0)} u`;
+                                            return `
+                                                <div style="display:flex; flex-direction:column; gap:3px; align-items:flex-start;">
+                                                    <span data-cat-stock-badge="${c.id}" title="${escaparHtml(c.motivo_respaldo || '')}"
+                                                        style="padding:2px 7px; border-radius:999px; font-size:0.68rem; font-weight:800; background:${badgeBg}; color:${badgeCol};">
+                                                        ${badgeTxt}
+                                                    </span>
+                                                    <span style="font-size:0.66rem; color:#94a3b8;" title="${escaparHtml(c.motivo_respaldo || '')}">${subResp}</span>
+                                                    <select data-prev-val="${modoDisp}" data-testid="select-disp-stock-${c.id}"
+                                                        onchange="window.NodosPizarra.patchCatalogoCelda(${c.id}, { disponibilidad_stock_modo: this.value }, this, 'cat-stock-${c.id}')"
+                                                        style="padding:2px 5px; border-radius:5px; border:1px solid #334155; background:#0f172a; color:#e2e8f0; font-size:0.68rem; font-weight:700; max-width:132px;">
+                                                        <option value="AUTO" ${modoDisp === 'AUTO' ? 'selected' : ''}>Auto (4 capas)</option>
+                                                        <option value="FORZAR_DISPONIBLE" ${modoDisp === 'FORZAR_DISPONIBLE' ? 'selected' : ''}>Forzar Disponible</option>
+                                                        <option value="FORZAR_CONSULTAR" ${modoDisp === 'FORZAR_CONSULTAR' ? 'selected' : ''}>Forzar Consultar</option>
+                                                    </select>
+                                                    <span class="nodos-cell-st" data-cell-status="cat-stock-${c.id}"></span>
+                                                </div>
+                                            `;
+                                        })()}
+                                    </td>
                                     <td style="padding:9px 8px; white-space:nowrap;">
                                         <label class="nodos-switch">
                                             <input type="checkbox" ${c.activo ? 'checked' : ''}
@@ -1060,11 +1094,30 @@
                 catMem.activo = Boolean(art.activo);
                 catMem.margen_lamda_pct = Number(art.margen_lamda_pct ?? catMem.margen_lamda_pct);
                 catMem.precio_base_nodo_final = Number(art.precio_base_nodo_final ?? catMem.precio_base_nodo_final);
+                if (art.disponibilidad_stock_modo !== undefined) {
+                    catMem.disponibilidad_stock_modo = String(art.disponibilidad_stock_modo || 'AUTO').toUpperCase();
+                    catMem.requiere_consultar = Boolean(art.requiere_consultar);
+                    catMem.estado_disponibilidad = art.estado_disponibilidad || (catMem.requiere_consultar ? 'CONSULTAR' : 'DISPONIBLE');
+                    catMem.motivo_respaldo = art.motivo_respaldo || '';
+                }
             }
             if (isCheckbox) controlEl.setAttribute('data-prev-checked', art.activo ? '1' : '0');
+            else if (controlEl && controlEl.tagName === 'SELECT') controlEl.setAttribute('data-prev-val', String(art.disponibilidad_stock_modo || 'AUTO'));
             else if (controlEl) controlEl.setAttribute('data-prev-val', String(art.margen_lamda_pct));
             const baseEl = document.querySelector(`[data-cat-base-precio="${catalogoId}"]`);
             if (baseEl && art) baseEl.textContent = fmtMoneda(art.precio_base_nodo_final);
+            const stockBadgeEl = document.querySelector(`[data-cat-stock-badge="${catalogoId}"]`);
+            if (stockBadgeEl && art && art.estado_disponibilidad) {
+                const reqCons = Boolean(art.requiere_consultar);
+                stockBadgeEl.style.background = reqCons ? 'rgba(245,158,11,0.16)' : 'rgba(16,185,129,0.16)';
+                stockBadgeEl.style.color = reqCons ? '#fbbf24' : '#34d399';
+                stockBadgeEl.title = art.motivo_respaldo || '';
+                stockBadgeEl.textContent = art.estado_disponibilidad === 'FORZADO_CONSULTAR'
+                    ? 'Consultar (Forzado)'
+                    : (art.estado_disponibilidad === 'FORZADO_DISPONIBLE'
+                        ? 'Disponible (Forzado)'
+                        : (reqCons ? 'Consultar' : 'Disponible'));
+            }
             const lblAct = document.querySelector(`[data-cat-activo-lbl="${catalogoId}"]`);
             if (lblAct && art) {
                 lblAct.style.color = art.activo ? '#6ee7b7' : '#f87171';

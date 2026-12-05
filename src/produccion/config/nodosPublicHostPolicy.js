@@ -22,7 +22,7 @@ const PUBLIC_NODOS_API_ALLOWLIST = [
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/telemetria\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/pedido\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/(?:cotizar-cp|geocodificar|seguimiento\/[^/]+|mi-cuenta\/[^/]+)\/?$/i, scope: 'PUBLIC_TIENDA' },
-    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/(?:seguimiento-whatsapp|buscar-seguimiento)\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/(?:seguimiento-whatsapp|buscar-seguimiento|consultar-stock)\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/pedidos\/[^/]+\/estado-pago\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/pedidos\/[^/]+\/(?:aviso-pago|cancelar|cambiar-medio-pago)\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/pedidos\/[^/]+\/editar\/?$/i, scope: 'PUBLIC_TIENDA' },

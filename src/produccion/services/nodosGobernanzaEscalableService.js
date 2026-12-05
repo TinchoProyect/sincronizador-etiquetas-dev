@@ -17,6 +17,7 @@ const db = require('../config/database');
 const combosCompuestosService = require('./combosCompuestosService');
 const jerarquiaBunkerHelper = require('../../shared/jerarquiaBunkerHelper');
 const lamdaImagenesBaseService = require('./lamdaImagenesBaseService');
+const nodosStockRespaldoService = require('./nodosStockRespaldoService');
 const {
     calcularCostoYPrecioCanonicoNodo,
     resolverIncidenciasParametricasNodo,
@@ -348,6 +349,7 @@ async function obtenerCatalogoNodosEscalable(filtros = {}, runner = null) {
             nac.precio_sugerido_vecino,
             nac.compartido_mayorista,
             nac.activo,
+            COALESCE(nac.disponibilidad_stock_modo, 'AUTO') AS disponibilidad_stock_modo,
             nac.es_combo,
             nac.firma_combo,
             nac.modo_precio_combo,
@@ -422,7 +424,7 @@ async function obtenerCatalogoNodosEscalable(filtros = {}, runner = null) {
         ofWhere.push(`UPPER(COALESCE(nm.perfil_operativo, 'VECINOS')) = $${ofParams.length}`);
     }
 
-    const [coberturaRes, ofertasRes, mapaCombos, mapaJerarquia, mapaImagenesBase] = await Promise.all([
+    const [coberturaRes, ofertasRes, mapaCombos, mapaJerarquia, mapaImagenesBase, mapaRespaldoStock] = await Promise.all([
         q.query(`
             SELECT
                 nog.articulo_catalogo_id,
@@ -469,7 +471,8 @@ async function obtenerCatalogoNodosEscalable(filtros = {}, runner = null) {
             ? combosCompuestosService.obtenerMapaCombosYStockArmable(q, comboSkusPagina).catch(() => new Map())
             : Promise.resolve(new Map()),
         jerarquiaBunkerHelper.cargarMapaJerarquiaB2B(q).catch(() => new Map()),
-        lamdaImagenesBaseService.obtenerMapaImagenesBaseActivas(q).catch(() => new Map())
+        lamdaImagenesBaseService.obtenerMapaImagenesBaseActivas(q).catch(() => new Map()),
+        nodosStockRespaldoService.calcularMapaRespaldoStockCatalogoNodos(q, { catalogoIds: catIds }).catch(() => new Map())
     ]);
 
     const coberturaPorCat = new Map();
@@ -520,6 +523,10 @@ async function obtenerCatalogoNodosEscalable(filtros = {}, runner = null) {
             nodos_habilitados: 0,
             nodos_publicados: 0
         };
+        const respaldoRow = mapaRespaldoStock.get(Number(c.id)) || null;
+        const modoDispStock = nodosStockRespaldoService.normalizarModoDisponibilidadStock(
+            respaldoRow?.disponibilidad_stock_modo || c.disponibilidad_stock_modo
+        );
 
         return {
             ...rest,
@@ -532,6 +539,15 @@ async function obtenerCatalogoNodosEscalable(filtros = {}, runner = null) {
             es_combo: esComboCat,
             stock_armable: esComboCat && infoC ? Number(infoC.stock_armable || 0) : null,
             componentes_combo: esComboCat && infoC ? infoC.componentes : [],
+            disponibilidad_stock_modo: modoDispStock,
+            respaldo_kg: respaldoRow ? Number(respaldoRow.respaldo_kg || 0) : 0,
+            unidades_disponibles: respaldoRow ? Number(respaldoRow.unidades_disponibles || 0) : 0,
+            unidades_disponibles_auto: respaldoRow ? Number(respaldoRow.unidades_disponibles_auto || 0) : 0,
+            disponible_auto: respaldoRow ? Boolean(respaldoRow.disponible_auto) : true,
+            requiere_consultar: respaldoRow ? Boolean(respaldoRow.requiere_consultar) : (modoDispStock === 'FORZAR_CONSULTAR'),
+            estado_disponibilidad: respaldoRow ? respaldoRow.estado_disponibilidad : (modoDispStock === 'FORZAR_CONSULTAR' ? 'FORZADO_CONSULTAR' : 'DISPONIBLE'),
+            motivo_respaldo: respaldoRow?.motivo_respaldo || '',
+            detalle_capas: respaldoRow?.detalle_capas || null,
             jerarquia_b2b: jer,
             clave_producto_base: claveProductoBase,
             nombre_base_oficial,
@@ -581,7 +597,10 @@ async function cambiarEstadoActivoCatalogoNodo(catalogoId, payload = {}, runner 
         throw err;
     }
     const cur = curRes.rows[0];
-    const nuevoActivo = payload.activo !== undefined ? Boolean(payload.activo) : !Boolean(cur.activo);
+    const nuevoActivo = payload.activo !== undefined ? Boolean(payload.activo) : Boolean(cur.activo);
+    const nuevoModoDisponibilidad = payload.disponibilidad_stock_modo !== undefined
+        ? nodosStockRespaldoService.normalizarModoDisponibilidadStock(payload.disponibilidad_stock_modo)
+        : nodosStockRespaldoService.normalizarModoDisponibilidadStock(cur.disponibilidad_stock_modo);
 
     let nuevoMargenLamda = Number(cur.margen_lamda_pct ?? 25);
     let nuevoPrecioFinal = Number(cur.precio_base_nodo_final || 0);
@@ -615,10 +634,11 @@ async function cambiarEstadoActivoCatalogoNodo(catalogoId, payload = {}, runner 
              margen_lamda_pct = $2,
              precio_base_nodo_neto = $3,
              precio_base_nodo_final = $4,
+             disponibilidad_stock_modo = $5,
              updated_at = NOW()
-         WHERE id = $5
+         WHERE id = $6
          RETURNING *`,
-        [nuevoActivo, nuevoMargenLamda, nuevoPrecioNeto, nuevoPrecioFinal, cid]
+        [nuevoActivo, nuevoMargenLamda, nuevoPrecioNeto, nuevoPrecioFinal, nuevoModoDisponibilidad, cid]
     );
 
     if (Math.abs(nuevoPrecioFinal - Number(cur.precio_base_nodo_final || 0)) >= 1 || payload.margen_lamda_pct !== undefined) {
@@ -667,7 +687,19 @@ async function cambiarEstadoActivoCatalogoNodo(catalogoId, payload = {}, runner 
         }
     }
 
-    return upd.rows[0];
+    const mapaRespUpd = await nodosStockRespaldoService.calcularMapaRespaldoStockCatalogoNodos(q, { catalogoIds: [cid] }).catch(() => new Map());
+    const respUpd = mapaRespUpd.get(cid) || null;
+    return {
+        ...upd.rows[0],
+        disponibilidad_stock_modo: respUpd?.disponibilidad_stock_modo || nuevoModoDisponibilidad,
+        respaldo_kg: respUpd ? Number(respUpd.respaldo_kg || 0) : 0,
+        unidades_disponibles: respUpd ? Number(respUpd.unidades_disponibles || 0) : 0,
+        unidades_disponibles_auto: respUpd ? Number(respUpd.unidades_disponibles_auto || 0) : 0,
+        disponible_auto: respUpd ? Boolean(respUpd.disponible_auto) : true,
+        requiere_consultar: respUpd ? Boolean(respUpd.requiere_consultar) : (nuevoModoDisponibilidad === 'FORZAR_CONSULTAR'),
+        estado_disponibilidad: respUpd ? respUpd.estado_disponibilidad : (nuevoModoDisponibilidad === 'FORZAR_CONSULTAR' ? 'FORZADO_CONSULTAR' : 'DISPONIBLE'),
+        motivo_respaldo: respUpd?.motivo_respaldo || ''
+    };
 }
 
 /**
