@@ -532,7 +532,12 @@ async function main() {
     await svgToPngFile(termicoSvg, path.join(OUT_IMG_DIR, 'logo-termico-bn.png'), { width: 614, height: 128, flattenBg: '#FFFFFF' });
     await svgToPngFile(ogShareSvg, path.join(OUT_IMG_DIR, 'og-share.png'), { width: 1200, height: 630, flattenBg: PALETA.primario });
 
-    await generarVideoPromocionalMp4(OUT_VIDEO_PATH);
+    const forceVideo = process.argv.includes('--force-video');
+    if (fs.existsSync(OUT_VIDEO_PATH) && !forceVideo) {
+        console.log(`ℹ️ [ASSETS-KIOSCO-AVENIDA] Video master ya existe y se preserva intacto: ${OUT_VIDEO_PATH} (pasá --force-video para regenerarlo).`);
+    } else {
+        await generarVideoPromocionalMp4(OUT_VIDEO_PATH);
+    }
 
     const imgs = fs.readdirSync(OUT_IMG_DIR).sort().map(f => ({
         file: f,
