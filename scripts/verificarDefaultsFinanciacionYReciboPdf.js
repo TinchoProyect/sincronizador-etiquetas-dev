@@ -395,8 +395,8 @@ async function run() {
         const ccCb0005Res = await client.query(`SELECT id FROM public.factura_cuentas_corrientes WHERE codigo_bunker_cliente = 'CB-0005' AND nombre_cuenta = 'Cuenta Principal' LIMIT 1`);
         if (ccCb0005Res.rows.length > 0) {
             const cc0005Id = ccCb0005Res.rows[0].id;
-            const sim0034 = await composicionSaldoService.simularImputacionPago(cc0005Id, 113934.73, client);
-            const salv0034 = await salvavidasService.calcularSimulacionCuenta(cc0005Id, { persistir_sombra: false }, client);
+            const sim0034 = await composicionSaldoService.simularImputacionPago(cc0005Id, 113934.73, client, { fechaCorte: '2026-12-04' });
+            const salv0034 = await salvavidasService.calcularSimulacionCuenta(cc0005Id, { persistir_sombra: false, fechaCorte: '2026-12-04' }, client);
             assert.strictEqual(sim0034.politica_imputacion_default.modo_banco, 'DESGLOSAR_ARCA', 'CB-0005 debe preseleccionar DESGLOSAR_ARCA');
             assert.strictEqual(sim0034.capital_cancelado_total, 111770.85, 'CB-0005 capital cancelado debe ser 111770.85');
             assert.strictEqual(sim0034.financiacion_con_iva_cancelada, 2163.88, 'CB-0005 financiación cancelada debe ser 2163.88');

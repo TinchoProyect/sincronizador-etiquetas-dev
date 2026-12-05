@@ -1191,13 +1191,14 @@ exports.obtenerComposicionSaldo = async (req, res) => {
             return res.status(400).json({ success: false, error: 'ID de cuenta inválido.' });
         }
 
-        const data = await composicionSaldoService.calcularComposicionSaldo(cuentaId, pool);
+        const fechaCorte = req.query?.fecha_corte || null;
+        const data = await composicionSaldoService.calcularComposicionSaldo(cuentaId, pool, { fechaCorte });
         if (!data) {
             return res.status(404).json({ success: false, error: 'Cuenta corriente no encontrada.' });
         }
 
         if (req.query && req.query.simular_monto !== undefined) {
-            data.simulacion_pago = await composicionSaldoService.simularImputacionPago(cuentaId, parseFloat(req.query.simular_monto) || 0, pool);
+            data.simulacion_pago = await composicionSaldoService.simularImputacionPago(cuentaId, parseFloat(req.query.simular_monto) || 0, pool, { fechaCorte });
         }
 
         res.json({ success: true, data });
@@ -1220,7 +1221,8 @@ exports.simularImputacionPagoCuenta = async (req, res) => {
             return res.status(400).json({ success: false, error: 'ID de cuenta inválido.' });
         }
 
-        const data = await composicionSaldoService.simularImputacionPago(cuentaId, monto, pool);
+        const fechaCorte = req.query?.fecha_corte || null;
+        const data = await composicionSaldoService.simularImputacionPago(cuentaId, monto, pool, { fechaCorte });
         if (!data) {
             return res.status(404).json({ success: false, error: 'Cuenta corriente no encontrada.' });
         }
@@ -1239,12 +1241,13 @@ exports.obtenerSimulacionSalvavidas = async (req, res) => {
     try {
         const { id } = req.params;
         const persistir = req.query.persistir === 'true';
+        const fechaCorte = req.query?.fecha_corte || null;
         const cuentaId = parseInt(id);
         if (isNaN(cuentaId)) {
             return res.status(400).json({ success: false, error: 'ID de cuenta inválido.' });
         }
 
-        const data = await salvavidasService.calcularSimulacionCuenta(cuentaId, { persistir_sombra: persistir }, pool);
+        const data = await salvavidasService.calcularSimulacionCuenta(cuentaId, { persistir_sombra: persistir && !fechaCorte, fechaCorte }, pool);
         if (!data) {
             return res.status(404).json({ success: false, error: 'Cuenta corriente no encontrada.' });
         }

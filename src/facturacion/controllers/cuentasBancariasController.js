@@ -499,25 +499,22 @@ async function vincularCliente(req, res, next) {
                     ? agregarReferenciaNodoADescripcion(descBaseCC, destCuentaUnificada.nombreMarca)
                     : descBaseCC;
                 
-                let fechaMovFinal = new Date(movimiento.fecha_movimiento);
-                if (fechaMovFinal.getUTCHours() === 3 && fechaMovFinal.getUTCMinutes() === 0 && fechaMovFinal.getUTCSeconds() === 0) {
-                    fechaMovFinal = new Date(fechaMovFinal.getTime() + (23 * 3600 + 59 * 60) * 1000);
-                } else if (fechaMovFinal.getHours() === 0 && fechaMovFinal.getMinutes() === 0 && fechaMovFinal.getSeconds() === 0) {
-                    fechaMovFinal.setHours(23, 59, 0, 0);
-                }
+                delete require.cache[require.resolve('../../logistica/services/composicionSaldoService')];
+                const composicionSaldoService = require('../../logistica/services/composicionSaldoService');
+                const fechaMovFinal = composicionSaldoService.normalizarFechaCorteAR(movimiento.fecha_movimiento);
 
                 const fmtMoneda = (val) => {
                     const parts = (parseFloat(val) || 0).toFixed(2).split('.');
                     return `$ ${parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.')},${parts[1]}`;
                 };
 
-                // Si es un COBRO RECIBIDO (!esDebito), simular imputación FIFO antes de insertar los movimientos
+                // Si es un COBRO RECIBIDO (!esDebito), simular imputación FIFO contra la fecha efectiva bancaria antes de insertar los movimientos
                 let simImputacion = null;
                 if (!esDebito) {
                     try {
-                        delete require.cache[require.resolve('../../logistica/services/composicionSaldoService')];
-                        const composicionSaldoService = require('../../logistica/services/composicionSaldoService');
-                        simImputacion = await composicionSaldoService.simularImputacionPago(ccIdNuevo, monto, dbClient);
+                        simImputacion = await composicionSaldoService.simularImputacionPago(ccIdNuevo, monto, dbClient, {
+                            fechaCorte: fechaMovFinal
+                        });
                     } catch (errSim) {
                         console.warn('⚠️ [BANCARIO-CONTROLLER] Aviso simulando imputación de pago bancario:', errSim.message);
                     }
@@ -770,8 +767,14 @@ async function vincularCliente(req, res, next) {
                     const metaSimple = {
                         tipo_pago: esDebito ? 'Transferencia Bancaria Emitida' : 'Transferencia Bancaria',
                         nro_operacion: String(movimientoId),
-                        movimiento_bancario_id: movimientoId
+                        movimiento_bancario_id: movimientoId,
+                        fecha_corte_aplicada: fechaMovFinal.toISOString()
                     };
+                    if (!esDebito && simImputacion?.anti_cascada_activa) {
+                        metaSimple.anti_cascada_activa = true;
+                        metaSimple.motivo_anti_cascada = simImputacion.motivo_anti_cascada;
+                        metaSimple.financiacion_omitida_anti_cascada = simImputacion.financiacion_omitida_anti_cascada_con_iva || 0;
+                    }
                     if (!esDebito && modoFinNorm === 'BONIFICAR' && simImputacion && simImputacion.financiacion_con_iva_cancelada > 0.005) {
                         metaSimple.financiacion_bonificada = true;
                         metaSimple.financiacion_bonificada_con_iva = simImputacion.financiacion_con_iva_cancelada;
@@ -819,12 +822,13 @@ async function vincularCliente(req, res, next) {
                             `INSERT INTO public.factura_cuenta_corriente_movimientos (
                                 cuenta_corriente_id, tipo_movimiento, monto, saldo_resultante, 
                                 tipo_comprobante, comprobante_id, descripcion, fecha_movimiento
-                            ) VALUES ($1, $2, $3, 0.00, 'AJUSTE_REDONDEO', NULL, $4, CURRENT_TIMESTAMP)`,
+                            ) VALUES ($1, $2, $3, 0.00, 'AJUSTE_REDONDEO', NULL, $4, $5)`,
                             [
                                 ccIdNuevo,
                                 tipoMovAjuste,
                                 valAjuste,
-                                descAjuste
+                                descAjuste,
+                                new Date(fechaMovFinal.getTime() + 1000)
                             ]
                         );
 

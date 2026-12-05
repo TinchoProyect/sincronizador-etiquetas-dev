@@ -1462,34 +1462,89 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const simActual = window.currentSalvavidasSimulacion || null;
         const compActual = window.currentComposicionSaldo || null;
-        const finActivaConIva = Number(simActual?.financiacion_total_con_iva || compActual?.totales?.financiacion_activa_con_iva || 0);
         const saldoCapActual = Number(cuentaSeleccionada.saldo || 0);
 
-        let polFinCC = simActual?.politica_imputacion_default || compActual?.politica_imputacion_default || null;
-        if (!polFinCC) {
-            const salvModoCC = String(simActual?.reglas_aplicadas?.salvavidas_modo || compActual?.salvavidas_modo || 'HEREDAR_LISTA').trim().toUpperCase();
-            const esActivoCC = (salvModoCC === 'ACTIVO' || salvModoCC === 'HABILITADO') && finActivaConIva > 0.005;
-            if (!esActivoCC) {
-                polFinCC = { debe_cobrar_financiacion: false, destino_fiscal: null, modo_cc: 'BONIFICAR' };
-            } else {
-                const capasCC = Array.isArray(simActual?.capas_simuladas) ? simActual.capas_simuladas : (Array.isArray(compActual?.comprobantes) ? compActual.comprobantes : []);
-                const flagsCC = capasCC.map(c => {
-                    if (c.es_fiscal_arca === true || c.es_fiscal_arca === false) return c.es_fiscal_arca;
-                    const desc = String(c.descripcion || '');
-                    if (/\b(CAE:|Factura\s+[ABC]\s+0032|0032-\d)/i.test(desc)) return true;
-                    if (/\b(X0090|Fac\s+X|Rem\s+X|Interna)/i.test(desc)) return false;
-                    return null;
-                });
-                const destCC = flagsCC.some(v => v === true)
-                    ? 'ARCA'
-                    : (flagsCC.length > 0 && flagsCC.every(v => v === false)
-                        ? 'INTERNA'
-                        : (String(compActual?.preferencia_facturacion || '').toUpperCase() === 'ARCA' ? 'ARCA' : 'INTERNA'));
-                polFinCC = { debe_cobrar_financiacion: true, destino_fiscal: destCC, modo_cc: destCC };
+        const resolverPoliticaFinYRenderCC = (simData, compData) => {
+            const simPago = compData?.simulacion_pago || null;
+            const finConIva = Number(simPago?.financiacion_activa_con_iva ?? simData?.financiacion_total_con_iva ?? compData?.financiacion_activa_con_iva ?? compData?.totales?.financiacion_activa_con_iva ?? 0);
+            let pol = simPago?.politica_imputacion_default || simData?.politica_imputacion_default || compData?.politica_imputacion_default || null;
+            if (!pol) {
+                const salvModoCC = String(simData?.reglas_aplicadas?.salvavidas_modo || compData?.salvavidas_modo || 'HEREDAR_LISTA').trim().toUpperCase();
+                const esActivoCC = (salvModoCC === 'ACTIVO' || salvModoCC === 'HABILITADO') && finConIva > 0.005;
+                if (!esActivoCC) {
+                    pol = { debe_cobrar_financiacion: false, destino_fiscal: null, modo_cc: 'BONIFICAR' };
+                } else {
+                    const capasCC = Array.isArray(simData?.capas_simuladas) ? simData.capas_simuladas : (Array.isArray(compData?.capas) ? compData.capas : (Array.isArray(compData?.comprobantes) ? compData.comprobantes : []));
+                    const flagsCC = capasCC.map(c => {
+                        if (c.es_fiscal_arca === true || c.es_fiscal_arca === false) return c.es_fiscal_arca;
+                        const desc = String(c.descripcion || '');
+                        if (/\b(CAE:|Factura\s+[ABC]\s+0032|0032-\d)/i.test(desc)) return true;
+                        if (/\b(X0090|Fac\s+X|Rem\s+X|Interna)/i.test(desc)) return false;
+                        return null;
+                    });
+                    const destCC = flagsCC.some(v => v === true)
+                        ? 'ARCA'
+                        : (flagsCC.length > 0 && flagsCC.every(v => v === false)
+                            ? 'INTERNA'
+                            : (String(compData?.preferencia_facturacion || '').toUpperCase() === 'ARCA' ? 'ARCA' : 'INTERNA'));
+                    pol = { debe_cobrar_financiacion: true, destino_fiscal: destCC, modo_cc: destCC };
+                }
             }
-        }
-        const defaultModoCC = polFinCC?.modo_cc || 'BONIFICAR';
-        const esSalvavidasActivoCobro = Boolean(polFinCC?.debe_cobrar_financiacion && finActivaConIva > 0.005);
+            const defModo = pol?.modo_cc || 'BONIFICAR';
+            const esSalvActivo = Boolean(pol?.debe_cobrar_financiacion && finConIva > 0.005);
+            const antiCascada = Boolean(simPago?.anti_cascada_activa || pol?.anti_cascada_activa);
+            const finOmitida = Number(simPago?.financiacion_omitida_anti_cascada_con_iva ?? pol?.financiacion_omitida_con_iva ?? 0);
+            const motivoAnti = simPago?.motivo_anti_cascada || pol?.motivo || '';
+
+            let html = '';
+            if (antiCascada && finConIva <= 0.005) {
+                html = `
+                    <div style="margin-bottom: 12px; padding: 9px 11px; background: #ecfdf5; border: 1px solid #6ee7b7; border-radius: 8px; font-size: 11.5px; color: #065f46; line-height: 1.35;">
+                        🛡️ <strong>Regla Anti-Cascada activa:</strong> la financiación residual (${formatCurrency(finOmitida)}) se bonifica automáticamente en la fecha de corte seleccionada (${motivoAnti === 'CIERRE_REMANENTE_POST_DESGLOSE' ? 'cierre ≤ 4 días post-desglose' : 'bajo umbral $ 500'}).
+                    </div>
+                `;
+            } else if (finConIva > 0.005) {
+                html = `
+                    <div style="margin-bottom: 12px; padding: 10px 12px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px;">
+                        <div style="font-size: 12px; font-weight: 800; color: #b45309; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
+                            <span>⏱️ Servicio de Financiación Devengado: ${formatCurrency(finConIva)} c/IVA</span>
+                            <a href="/api/logistica/bunker/cuentas-corrientes/${cuentaSeleccionada.id}/reporte-pdf?tipo_doc=politicas_financiacion&inline=1" target="_blank" style="font-size: 10.5px; color: #0284c7; text-decoration: underline;">👁️ Ver PDF Políticas</a>
+                        </div>
+                        ${esSalvActivo ? `
+                        <div style="margin-bottom: 7px; padding: 5px 8px; background: #e0f2fe; border: 1px solid #38bdf8; border-radius: 6px; font-size: 11px; font-weight: 800; color: #0369a1;">
+                            ⚡ Salvavidas ACTIVO: se cobrará financiación (${pol.destino_fiscal === 'ARCA' ? 'ARCA Pto. Vta. 32' : 'Interna Pto. Vta. 90'})
+                        </div>` : ''}
+                        <div style="display: flex; flex-direction: column; gap: 5px; font-size: 11.5px;">
+                            <label style="display: flex; align-items: flex-start; gap: 6px; padding: 6px 8px; background: ${defModo === 'BONIFICAR' ? '#ecfdf5' : '#ffffff'}; border: ${defModo === 'BONIFICAR' ? '2px solid #10b981' : '1px solid #cbd5e1'}; border-radius: 6px; cursor: pointer;">
+                                <input type="radio" name="swal-cc-modo-fin" value="BONIFICAR" ${defModo === 'BONIFICAR' ? 'checked' : ''} style="margin-top: 2px; accent-color: #10b981;">
+                                <span><strong style="color: #065f46;">🎁 Bonificar 100% la financiación hoy e imputar todo a Capital</strong> (${esSalvActivo ? 'Elección manual excepcional: ' : ''}deja cuenta en $0,00 si cubre capital y adjunta PDF de Políticas)</span>
+                            </label>
+                            <label style="display: flex; align-items: flex-start; gap: 6px; padding: 6px 8px; background: ${defModo === 'INTERNA' ? '#fef3c7' : '#ffffff'}; border: ${defModo === 'INTERNA' ? '2px solid #f59e0b' : '1px solid #cbd5e1'}; border-radius: 6px; cursor: pointer;">
+                                <input type="radio" name="swal-cc-modo-fin" value="INTERNA" ${defModo === 'INTERNA' ? 'checked' : ''} style="margin-top: 2px; accent-color: #f59e0b;">
+                                <span><strong style="color: #92400e;">📋 Cobrar y separar Capital + Financiación → Aprobación Interna (Pto. Vta. 90)</strong></span>
+                            </label>
+                            <label style="display: flex; align-items: flex-start; gap: 6px; padding: 6px 8px; background: ${defModo === 'ARCA' ? '#eff6ff' : '#ffffff'}; border: ${defModo === 'ARCA' ? '2px solid #4f46e5' : '1px solid #cbd5e1'}; border-radius: 6px; cursor: pointer;">
+                                <input type="radio" name="swal-cc-modo-fin" value="ARCA" ${defModo === 'ARCA' ? 'checked' : ''} style="margin-top: 2px; accent-color: #4f46e5;">
+                                <span><strong style="color: #1e40af;">🏛️ Cobrar y separar Capital + Financiación → Facturación ARCA (Pto. Vta. 32)</strong></span>
+                            </label>
+                        </div>
+                    </div>
+                `;
+            }
+
+            return {
+                finActivaConIva: finConIva,
+                polFinCC: pol,
+                defaultModoCC: defModo,
+                esSalvavidasActivoCobro: esSalvActivo,
+                html
+            };
+        };
+
+        const modalFinState = resolverPoliticaFinYRenderCC(simActual, compActual);
+        const defaultModoCC = modalFinState.defaultModoCC;
+        const esSalvavidasActivoCobro = modalFinState.esSalvavidasActivoCobro;
+        const finActivaConIva = modalFinState.finActivaConIva;
         const montoSugeridoCobro = saldoCapActual > 0
             ? (esSalvavidasActivoCobro ? (saldoCapActual + finActivaConIva).toFixed(2) : saldoCapActual.toFixed(2))
             : '';
@@ -1523,32 +1578,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         <input type="number" id="swal-monto" class="swal2-input" style="width: 85%; margin: 0; font-family: monospace; font-weight: 700;" placeholder="0.00" value="${montoSugeridoCobro}" step="0.01" min="0.01">
                         ${esSalvavidasActivoCobro && saldoCapActual > 0 ? `<div style="font-size: 11px; color: #0369a1; margin-top: 3px; font-weight: 600;">Capital: ${formatCurrency(saldoCapActual)} + Financiación c/IVA: ${formatCurrency(finActivaConIva)}</div>` : ''}
                     </div>
-                    ${finActivaConIva > 0 ? `
-                    <div style="margin-bottom: 12px; padding: 10px 12px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px;">
-                        <div style="font-size: 12px; font-weight: 800; color: #b45309; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
-                            <span>⏱️ Servicio de Financiación Devengado: ${formatCurrency(finActivaConIva)} c/IVA</span>
-                            <a href="/api/logistica/bunker/cuentas-corrientes/${cuentaSeleccionada.id}/reporte-pdf?tipo_doc=politicas_financiacion&inline=1" target="_blank" style="font-size: 10.5px; color: #0284c7; text-decoration: underline;">👁️ Ver PDF Políticas</a>
-                        </div>
-                        ${esSalvavidasActivoCobro ? `
-                        <div style="margin-bottom: 7px; padding: 5px 8px; background: #e0f2fe; border: 1px solid #38bdf8; border-radius: 6px; font-size: 11px; font-weight: 800; color: #0369a1;">
-                            ⚡ Salvavidas ACTIVO: se cobrará financiación (${polFinCC.destino_fiscal === 'ARCA' ? 'ARCA Pto. Vta. 32' : 'Interna Pto. Vta. 90'})
-                        </div>` : ''}
-                        <div style="display: flex; flex-direction: column; gap: 5px; font-size: 11.5px;">
-                            <label style="display: flex; align-items: flex-start; gap: 6px; padding: 6px 8px; background: ${defaultModoCC === 'BONIFICAR' ? '#ecfdf5' : '#ffffff'}; border: ${defaultModoCC === 'BONIFICAR' ? '2px solid #10b981' : '1px solid #cbd5e1'}; border-radius: 6px; cursor: pointer;">
-                                <input type="radio" name="swal-cc-modo-fin" value="BONIFICAR" ${defaultModoCC === 'BONIFICAR' ? 'checked' : ''} style="margin-top: 2px; accent-color: #10b981;">
-                                <span><strong style="color: #065f46;">🎁 Bonificar 100% la financiación hoy e imputar todo a Capital</strong> (${esSalvavidasActivoCobro ? 'Elección manual excepcional: ' : ''}deja cuenta en $0,00 si cubre capital y adjunta PDF de Políticas)</span>
-                            </label>
-                            <label style="display: flex; align-items: flex-start; gap: 6px; padding: 6px 8px; background: ${defaultModoCC === 'INTERNA' ? '#fef3c7' : '#ffffff'}; border: ${defaultModoCC === 'INTERNA' ? '2px solid #f59e0b' : '1px solid #cbd5e1'}; border-radius: 6px; cursor: pointer;">
-                                <input type="radio" name="swal-cc-modo-fin" value="INTERNA" ${defaultModoCC === 'INTERNA' ? 'checked' : ''} style="margin-top: 2px; accent-color: #f59e0b;">
-                                <span><strong style="color: #92400e;">📋 Cobrar y separar Capital + Financiación → Aprobación Interna (Pto. Vta. 90)</strong></span>
-                            </label>
-                            <label style="display: flex; align-items: flex-start; gap: 6px; padding: 6px 8px; background: ${defaultModoCC === 'ARCA' ? '#eff6ff' : '#ffffff'}; border: ${defaultModoCC === 'ARCA' ? '2px solid #4f46e5' : '1px solid #cbd5e1'}; border-radius: 6px; cursor: pointer;">
-                                <input type="radio" name="swal-cc-modo-fin" value="ARCA" ${defaultModoCC === 'ARCA' ? 'checked' : ''} style="margin-top: 2px; accent-color: #4f46e5;">
-                                <span><strong style="color: #1e40af;">🏛️ Cobrar y separar Capital + Financiación → Facturación ARCA (Pto. Vta. 32)</strong></span>
-                            </label>
-                        </div>
-                    </div>
-                    ` : ''}
+                    <div id="swal-cc-fin-container">${modalFinState.html}</div>
                     <div style="margin-bottom: 12px;">
                         <label style="display:block; font-weight:600; margin-bottom:4px;">Tipo de Pago <span style="color:red">*</span></label>
                         <select id="swal-tipo-pago" class="swal2-select" style="width: 85%; margin: 0; box-sizing: border-box;">
@@ -1603,10 +1633,41 @@ document.addEventListener('DOMContentLoaded', () => {
             confirmButtonColor: 'var(--success-color)',
             cancelButtonColor: '#64748b',
             didOpen: () => {
-                // Setear fecha actual por defecto
+                // Setear fecha actual por defecto y recalcular financiación en vivo si cambia fecha o monto
                 const tzoffset = (new Date()).getTimezoneOffset() * 60000; 
                 const localISOTime = (new Date(Date.now() - tzoffset)).toISOString().slice(0, 16);
-                document.getElementById('swal-fecha').value = localISOTime;
+                const inpFecha = document.getElementById('swal-fecha');
+                const inpMonto = document.getElementById('swal-monto');
+                const finContainer = document.getElementById('swal-cc-fin-container');
+                inpFecha.value = localISOTime;
+
+                let timerRecalc = null;
+                const recalcularFinanciacionPorCorte = () => {
+                    clearTimeout(timerRecalc);
+                    timerRecalc = setTimeout(async () => {
+                        if (!finContainer) return;
+                        const montoVal = parseFloat(inpMonto?.value || '0') || 0;
+                        const fechaRaw = (inpFecha?.value || '').trim();
+                        const fechaYmd = fechaRaw ? fechaRaw.slice(0, 10) : '';
+                        if (!fechaYmd) return;
+                        try {
+                            const rComp = await fetch(`/api/logistica/bunker/cuentas-corrientes/${cuentaSeleccionada.id}/composicion-saldo?simular_monto=${encodeURIComponent(montoVal)}&fecha_corte=${encodeURIComponent(fechaYmd)}`);
+                            const jComp = await rComp.json();
+                            if (jComp && jComp.success && jComp.data) {
+                                const nuevoEstado = resolverPoliticaFinYRenderCC(simActual, jComp.data);
+                                modalFinState.finActivaConIva = nuevoEstado.finActivaConIva;
+                                modalFinState.polFinCC = nuevoEstado.polFinCC;
+                                modalFinState.defaultModoCC = nuevoEstado.defaultModoCC;
+                                modalFinState.esSalvavidasActivoCobro = nuevoEstado.esSalvavidasActivoCobro;
+                                finContainer.innerHTML = nuevoEstado.html;
+                            }
+                        } catch (errRec) {
+                            console.warn('⚠️ [CC-FRONT] No se pudo recalcular financiación por fecha de corte:', errRec);
+                        }
+                    }, 220);
+                };
+                if (inpFecha) inpFecha.addEventListener('change', recalcularFinanciacionPorCorte);
+                if (inpMonto) inpMonto.addEventListener('input', recalcularFinanciacionPorCorte);
 
                 // Alternar campos condicionales
                 const selectTipo = document.getElementById('swal-tipo-pago');
@@ -1631,9 +1692,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 const monto = document.getElementById('swal-monto').value;
                 const tipoPago = document.getElementById('swal-tipo-pago').value;
                 const descripcion = document.getElementById('swal-desc').value;
-                const fecha = document.getElementById('swal-fecha').value;
+                const fechaRaw = (document.getElementById('swal-fecha').value || '').trim();
+                const fecha = fechaRaw && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(fechaRaw) ? `${fechaRaw}:00-03:00` : fechaRaw;
                 const radioFin = document.querySelector('input[name="swal-cc-modo-fin"]:checked');
-                const modoFinanciacion = radioFin ? radioFin.value : defaultModoCC;
+                const finActivaVigente = modalFinState.finActivaConIva;
+                const modoFinanciacion = (finActivaVigente > 0.005 && radioFin) ? radioFin.value : 'BONIFICAR';
 
                 if (!monto || parseFloat(monto) <= 0) {
                     Swal.showValidationMessage('Por favor, ingrese un monto válido mayor que cero.');
@@ -1712,8 +1775,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     fecha,
                     metadatos,
                     modoFinanciacion,
-                    finActivaConIva,
-                    bonificado: Boolean(finActivaConIva > 0 && modoFinanciacion === 'BONIFICAR')
+                    finActivaConIva: finActivaVigente,
+                    bonificado: Boolean(finActivaVigente > 0.005 && modoFinanciacion === 'BONIFICAR')
                 };
             }
         }).then(async (result) => {

@@ -11,6 +11,84 @@
 
 const { pool } = require('../config/database');
 
+const UMBRAL_MINIMO_FACTURACION_FINANCIACION = 500.00;
+const VENTANA_CIERRE_REMANENTE_DIAS = 4;
+
+/**
+ * Convierte una fecha a medianoche UTC del día calendario en huso horario Argentina (UTC-3).
+ */
+function aFechaCalendarioAR(d) {
+  const dt = d instanceof Date ? d : new Date(d);
+  if (isNaN(dt.getTime())) return Date.UTC(1970, 0, 1);
+  const str = dt.toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }); // YYYY-MM-DD
+  const [y, m, day] = str.split('-').map(Number);
+  return Date.UTC(y, m - 1, day);
+}
+
+/**
+ * Obtiene el año calendario en huso horario Argentina (UTC-3).
+ */
+function anioCalendarioAR(d) {
+  const dt = d instanceof Date ? d : new Date(d);
+  if (isNaN(dt.getTime())) return new Date().getFullYear();
+  const str = dt.toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+  return parseInt(str.slice(0, 4), 10);
+}
+
+/**
+ * Normaliza una fecha de corte (string YYYY-MM-DD, ISO bancario T00:00:00, medianoche ART T03:00:00Z,
+ * datetime-local o Date) preservando el día calendario en Argentina (23:59:00-03:00 para fechas puras).
+ */
+function normalizarFechaCorteAR(input) {
+  if (!input) return new Date();
+  if (input instanceof Date) {
+    if (isNaN(input.getTime())) return new Date();
+    if (input.getUTCHours() === 3 && input.getUTCMinutes() === 0 && input.getUTCSeconds() === 0 && input.getUTCMilliseconds() === 0) {
+      return new Date(input.getTime() + (23 * 3600 + 59 * 60) * 1000);
+    }
+    if (input.getUTCHours() === 0 && input.getUTCMinutes() === 0 && input.getUTCSeconds() === 0 && input.getUTCMilliseconds() === 0) {
+      return new Date(Date.UTC(input.getUTCFullYear(), input.getUTCMonth(), input.getUTCDate(), 26, 59, 0));
+    }
+    return new Date(input.getTime());
+  }
+
+  const s = String(input).trim();
+  if (!s) return new Date();
+
+  const mDateOnly = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (mDateOnly) {
+    const [, y, mo, da] = mDateOnly.map(Number);
+    return new Date(Date.UTC(y, mo - 1, da, 26, 59, 0));
+  }
+
+  const mLocalSinTz = s.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.(\d+))?$/);
+  if (mLocalSinTz) {
+    const y = Number(mLocalSinTz[1]);
+    const mo = Number(mLocalSinTz[2]);
+    const da = Number(mLocalSinTz[3]);
+    const hh = Number(mLocalSinTz[4]);
+    const mm = Number(mLocalSinTz[5]);
+    const ss = Number(mLocalSinTz[6] || 0);
+    if (hh === 0 && mm === 0 && ss === 0) {
+      return new Date(Date.UTC(y, mo - 1, da, 26, 59, 0));
+    }
+    return new Date(Date.UTC(y, mo - 1, da, hh + 3, mm, ss));
+  }
+
+  const mUtcMidnight = s.match(/^(\d{4})-(\d{2})-(\d{2})T00:00:00(?:\.0+)?Z$/i);
+  if (mUtcMidnight) {
+    const [, y, mo, da] = mUtcMidnight.map(Number);
+    return new Date(Date.UTC(y, mo - 1, da, 26, 59, 0));
+  }
+
+  const parsed = new Date(s);
+  if (isNaN(parsed.getTime())) return new Date();
+  if (parsed.getUTCHours() === 3 && parsed.getUTCMinutes() === 0 && parsed.getUTCSeconds() === 0 && parsed.getUTCMilliseconds() === 0) {
+    return new Date(parsed.getTime() + (23 * 3600 + 59 * 60) * 1000);
+  }
+  return parsed;
+}
+
 /**
  * Clasifica de forma determinista si un comprobante de deuda pertenece al circuito
  * fiscal ARCA (pto_vta 32 / CAE / requiere_afip) o al circuito interno X0090.
@@ -81,13 +159,20 @@ function resolverModoFinanciacionDefault({
   salvavidasModo = 'HEREDAR_LISTA',
   financiacionConIva = 0,
   capasAbiertas = [],
-  preferenciaFacturacion = 'PREGUNTAR'
+  preferenciaFacturacion = 'PREGUNTAR',
+  umbralMinimoFinanciacion = UMBRAL_MINIMO_FACTURACION_FINANCIACION,
+  motivoAntiCascada = null
 } = {}) {
   const modoNorm = String(salvavidasModo || 'HEREDAR_LISTA').trim().toUpperCase();
   const esActivo = (modoNorm === 'ACTIVO' || modoNorm === 'HABILITADO');
   const finNum = Number(financiacionConIva || 0);
+  const umbralMin = Number.isFinite(Number(umbralMinimoFinanciacion))
+    ? Number(umbralMinimoFinanciacion)
+    : UMBRAL_MINIMO_FACTURACION_FINANCIACION;
 
-  if (!esActivo || finNum <= 0.005) {
+  if (!esActivo || finNum <= 0.005 || finNum < umbralMin) {
+    const esBajoUmbral = Boolean(esActivo && finNum > 0.005 && finNum < umbralMin);
+    const esCierreRem = Boolean(esActivo && finNum <= 0.005 && motivoAntiCascada === 'CIERRE_REMANENTE_POST_DESGLOSE');
     return {
       salvavidas_modo: modoNorm,
       debe_cobrar_financiacion: false,
@@ -95,7 +180,14 @@ function resolverModoFinanciacionDefault({
       modo_banco: 'BONIFICAR',
       modo_cc: 'BONIFICAR',
       modo_efectivo: 'BONIFICAR',
-      motivo: !esActivo ? 'SALVAVIDAS_NO_ACTIVO' : 'SIN_FINANCIACION_EXIGIBLE',
+      motivo: esBajoUmbral
+        ? (motivoAntiCascada || 'FINANCIACION_BAJO_UMBRAL_MINIMO')
+        : (esCierreRem
+          ? 'CIERRE_REMANENTE_POST_DESGLOSE'
+          : (!esActivo ? 'SALVAVIDAS_NO_ACTIVO' : 'SIN_FINANCIACION_EXIGIBLE')),
+      anti_cascada_activa: Boolean(esBajoUmbral || esCierreRem),
+      umbral_minimo_financiacion: umbralMin,
+      financiacion_omitida_con_iva: esBajoUmbral ? finNum : 0,
       tiene_capas_arca: false,
       todas_capas_internas: false
     };
@@ -293,12 +385,13 @@ async function obtenerReglasFinanciacionFIFO(codigoBunkerCliente, db = pool) {
     dias_ventana_cortesia: 7,
     cupo_cortesias_anual: 3,
     tasa_servicio_financiero: 3.0,
-    iva_porcentaje: 21.0
+    iva_porcentaje: 21.0,
+    umbral_minimo_facturacion_financiacion: UMBRAL_MINIMO_FACTURACION_FINANCIACION,
+    ventana_cierre_remanente_dias: VENTANA_CIERRE_REMANENTE_DIAS
   };
   try {
     const resCfg = await db.query(
-      `SELECT dias_ventana_estandar, dias_gracia_estandar, dias_ventana_cortesia,
-              cupo_cortesias_anual, tasa_servicio_financiero, tasa_efectiva_mensual_base
+      `SELECT *
        FROM public.bunker_financiacion_config
        WHERE activo = TRUE ORDER BY id ASC LIMIT 1`
     );
@@ -309,6 +402,12 @@ async function obtenerReglasFinanciacionFIFO(codigoBunkerCliente, db = pool) {
       cfg.dias_ventana_cortesia = parseInt(r.dias_ventana_cortesia) || 7;
       cfg.cupo_cortesias_anual = parseInt(r.cupo_cortesias_anual) || 3;
       cfg.tasa_servicio_financiero = parseFloat(r.tasa_servicio_financiero || r.tasa_efectiva_mensual_base) || 3.0;
+      if (r.umbral_minimo_facturacion_financiacion !== undefined && r.umbral_minimo_facturacion_financiacion !== null && !isNaN(parseFloat(r.umbral_minimo_facturacion_financiacion))) {
+        cfg.umbral_minimo_facturacion_financiacion = parseFloat(r.umbral_minimo_facturacion_financiacion);
+      }
+      if (r.ventana_cierre_remanente_dias !== undefined && r.ventana_cierre_remanente_dias !== null && !isNaN(parseInt(r.ventana_cierre_remanente_dias, 10))) {
+        cfg.ventana_cierre_remanente_dias = parseInt(r.ventana_cierre_remanente_dias, 10);
+      }
     }
 
     const resCli = await db.query(
@@ -343,7 +442,9 @@ async function obtenerReglasFinanciacionFIFO(codigoBunkerCliente, db = pool) {
           cupo_cortesias_anual: parseInt(c.cupo_cortesias_anual) || 3,
           tasa_servicio_financiero: 0,
           tasa_diaria: 0,
-          iva_porcentaje: 21.0
+          iva_porcentaje: 21.0,
+          umbral_minimo_facturacion_financiacion: cfg.umbral_minimo_facturacion_financiacion,
+          ventana_cierre_remanente_dias: cfg.ventana_cierre_remanente_dias
         };
       }
       const vEst = (c.salvavidas_dias_estandar !== null && !isNaN(parseInt(c.salvavidas_dias_estandar)))
@@ -376,7 +477,9 @@ async function obtenerReglasFinanciacionFIFO(codigoBunkerCliente, db = pool) {
         cupo_cortesias_anual: parseInt(c.cupo_cortesias_anual) || 3,
         tasa_servicio_financiero: tasa,
         tasa_diaria: parseFloat((tasa / 30 / 100).toFixed(6)),
-        iva_porcentaje: 21.0
+        iva_porcentaje: 21.0,
+        umbral_minimo_facturacion_financiacion: cfg.umbral_minimo_facturacion_financiacion,
+        ventana_cierre_remanente_dias: cfg.ventana_cierre_remanente_dias
       };
     }
   } catch (err) {
@@ -393,7 +496,9 @@ async function obtenerReglasFinanciacionFIFO(codigoBunkerCliente, db = pool) {
     cupo_cortesias_anual: cfg.cupo_cortesias_anual,
     tasa_servicio_financiero: cfg.tasa_servicio_financiero,
     tasa_diaria: parseFloat((cfg.tasa_servicio_financiero / 30 / 100).toFixed(6)),
-    iva_porcentaje: 21.0
+    iva_porcentaje: 21.0,
+    umbral_minimo_facturacion_financiacion: cfg.umbral_minimo_facturacion_financiacion,
+    ventana_cierre_remanente_dias: cfg.ventana_cierre_remanente_dias
   };
 }
 
@@ -406,7 +511,11 @@ async function obtenerReglasFinanciacionFIFO(codigoBunkerCliente, db = pool) {
  * @param {Object} db - Cliente o pool de PostgreSQL (opcional)
  * @returns {Promise<Object>} Composición completa de deuda, capas, pagos imputados y métricas comerciales
  */
-async function calcularComposicionSaldo(cuentaId, db = pool) {
+async function calcularComposicionSaldo(cuentaId, db = pool, opciones = {}) {
+  const esCortePersonalizado = Boolean(opciones && opciones.fechaCorte);
+  const fechaRef = esCortePersonalizado ? normalizarFechaCorteAR(opciones.fechaCorte) : new Date();
+  const anioRef = anioCalendarioAR(fechaRef);
+
   // 1. Obtener la cuenta corriente
   const ccRes = await db.query(
     `SELECT cc.*, bc.cliente_nombre, bc.lomas_soft_id, bc.whatsapp_facturas
@@ -459,13 +568,6 @@ async function calcularComposicionSaldo(cuentaId, db = pool) {
     });
   }
 
-  // Helper para calcular días calendario exactos en huso horario Argentina (UTC-3)
-  const aFechaCalendarioAR = (d) => {
-    const dt = d instanceof Date ? d : new Date(d);
-    const str = dt.toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }); // YYYY-MM-DD
-    const [y, m, day] = str.split('-').map(Number);
-    return Date.UTC(y, m - 1, day);
-  };
   const sumarDiasIso = (d, dias) => {
     const dt = new Date(d instanceof Date ? d.getTime() : new Date(d).getTime());
     dt.setTime(dt.getTime() + dias * 24 * 60 * 60 * 1000);
@@ -559,7 +661,8 @@ async function calcularComposicionSaldo(cuentaId, db = pool) {
         tipo_cbte: puntoCeroInfo.tipo_cbte ?? null,
         tiene_cae: Boolean(puntoCeroInfo.tiene_cae),
         comprobante_id: m.comprobante_id,
-        fecha_cancelacion: fechaCancelacion
+        fecha_cancelacion: fechaCancelacion,
+        fecha_ultimo_desglose_financiacion: null
       });
 
     } else if (m.tipo_movimiento === 'CREDITO') {
@@ -653,6 +756,9 @@ async function calcularComposicionSaldo(cuentaId, db = pool) {
           d.financiacion_pagada_neta = Math.round(((d.financiacion_pagada_neta || 0) + fNet) * 100) / 100;
           d.financiacion_pagada_iva = Math.round(((d.financiacion_pagada_iva || 0) + fIva) * 100) / 100;
           d.financiacion_pagada_con_iva = Math.round(((d.financiacion_pagada_con_iva || 0) + fConIva) * 100) / 100;
+          if (fConIva > 0.005) {
+            d.fecha_ultimo_desglose_financiacion = fechaCred;
+          }
 
           const detItem = {
             debito_mov_id: d.mov_id,
@@ -760,7 +866,7 @@ async function calcularComposicionSaldo(cuentaId, db = pool) {
         if (d.monto_pendiente <= 0.005) continue;
 
         const diasAlPago = Math.max(0, Math.round((aFechaCalendarioAR(fechaCred) - aFechaCalendarioAR(d.punto_cero)) / (1000 * 60 * 60 * 24)));
-        const anioPago = fechaCred.getFullYear();
+        const anioPago = anioCalendarioAR(fechaCred);
         const usadosEnAnio = comodinesUsadosPorAnio[anioPago] || 0;
         const comodinesDispAlPago = Math.max(0, (reglasFin.cupo_cortesias_anual || 3) - usadosEnAnio);
         const esFacturaComercial = ['FACTURA', 'FACTURA_A', 'FACTURA_B', 'FACTURA_C', 'PENDIENTE_FACTURACION'].includes(d.tipo_comprobante);
@@ -874,6 +980,9 @@ async function calcularComposicionSaldo(cuentaId, db = pool) {
           d.financiacion_pagada_neta = Math.round(((d.financiacion_pagada_neta || 0) + intNetoCancelado) * 100) / 100;
           d.financiacion_pagada_iva = Math.round(((d.financiacion_pagada_iva || 0) + ivaIntCancelado) * 100) / 100;
           d.financiacion_pagada_con_iva = Math.round(((d.financiacion_pagada_con_iva || 0) + intConIvaCancelado) * 100) / 100;
+          if (intConIvaCancelado > 0.005) {
+            d.fecha_ultimo_desglose_financiacion = fechaCred;
+          }
 
           desgloseEstePago.tiene_financiacion_imputada = true;
           desgloseEstePago.capital_cancelado_total = Math.round((desgloseEstePago.capital_cancelado_total + capitalCancelado) * 100) / 100;
@@ -964,16 +1073,35 @@ async function calcularComposicionSaldo(cuentaId, db = pool) {
       };
     });
 
-  // Filtrar capas efectivamente impagas
-  const ahora = new Date();
+  // Filtrar capas efectivamente impagas evaluadas contra la fecha de corte (Real del Pago o Ahora)
+  const ahora = fechaRef;
+  const ventanaCierreRem = reglasFin.ventana_cierre_remanente_dias ?? VENTANA_CIERRE_REMANENTE_DIAS;
   const capasPendientes = debitosAbiertos
     .filter(d => d.monto_pendiente > 0.005)
     .map(d => {
       const msDiff = Math.max(0, ahora.getTime() - d.punto_cero.getTime());
       const horasTotal = Math.floor(msDiff / (1000 * 60 * 60));
       const diasCalendarioAR = Math.max(0, Math.round((aFechaCalendarioAR(ahora) - aFechaCalendarioAR(d.punto_cero)) / (1000 * 60 * 60 * 24)));
-      const dias = Math.max(Math.floor(horasTotal / 24), diasCalendarioAR);
+      const dias = esCortePersonalizado ? diasCalendarioAR : Math.max(Math.floor(horasTotal / 24), diasCalendarioAR);
       const horas = horasTotal % 24;
+
+      const esRemanentePostDesglose = Boolean(
+        (d.financiacion_pagada_con_iva || 0) > 0.005 &&
+        d.monto_pendiente <= ((d.financiacion_pagada_con_iva * 1.05) + 5.00)
+      );
+      const diasDesdeUltimoDesglose = d.fecha_ultimo_desglose_financiacion
+        ? Math.max(0, Math.round((aFechaCalendarioAR(ahora) - aFechaCalendarioAR(d.fecha_ultimo_desglose_financiacion)) / (1000 * 60 * 60 * 24)))
+        : null;
+      const exentaPorCierreRemanente = Boolean(
+        esRemanentePostDesglose &&
+        diasDesdeUltimoDesglose !== null &&
+        diasDesdeUltimoDesglose <= ventanaCierreRem
+      );
+      const diasFinanciablesEfectivos = exentaPorCierreRemanente
+        ? 0
+        : (esRemanentePostDesglose && diasDesdeUltimoDesglose !== null && diasDesdeUltimoDesglose > ventanaCierreRem
+          ? diasDesdeUltimoDesglose
+          : dias);
 
       let antiguedadTexto = '';
       if (dias === 0) {
@@ -1020,7 +1148,12 @@ async function calcularComposicionSaldo(cuentaId, db = pool) {
         antiguedad_dias: dias,
         antiguedad_horas: horas,
         antiguedad_texto: antiguedadTexto,
-        estado_semaforo: estadoSemaforo
+        estado_semaforo: estadoSemaforo,
+        fecha_ultimo_desglose_financiacion: d.fecha_ultimo_desglose_financiacion ? d.fecha_ultimo_desglose_financiacion.toISOString() : null,
+        es_remanente_post_desglose: esRemanentePostDesglose,
+        dias_desde_ultimo_desglose: diasDesdeUltimoDesglose,
+        exenta_por_cierre_remanente: exentaPorCierreRemanente,
+        dias_financiables_efectivos: diasFinanciablesEfectivos
       };
     });
 
@@ -1052,11 +1185,16 @@ async function calcularComposicionSaldo(cuentaId, db = pool) {
       cliente: cc.cliente_nombre,
       salvavidas_modo: reglasFin.salvavidas_modo || 'HEREDAR_LISTA',
       preferencia_facturacion: reglasFin.preferencia_facturacion || 'PREGUNTAR',
+      fecha_corte_evaluada: fechaRef.toISOString(),
+      es_corte_personalizado: esCortePersonalizado,
+      umbral_minimo_financiacion: reglasFin.umbral_minimo_facturacion_financiacion ?? UMBRAL_MINIMO_FACTURACION_FINANCIACION,
+      ventana_cierre_remanente_dias: ventanaCierreRem,
       politica_imputacion_default: resolverModoFinanciacionDefault({
         salvavidasModo: reglasFin.salvavidas_modo,
         financiacionConIva: 0,
         capasAbiertas: [],
-        preferenciaFacturacion: reglasFin.preferencia_facturacion
+        preferenciaFacturacion: reglasFin.preferencia_facturacion,
+        umbralMinimoFinanciacion: reglasFin.umbral_minimo_facturacion_financiacion
       }),
       saldo_actual: saldoFinal,
       saldo_contable_tabla: saldoContableTabla,
@@ -1128,15 +1266,30 @@ async function calcularComposicionSaldo(cuentaId, db = pool) {
   }
 
   let finActivaProyectadaConIva = 0;
+  let tieneCapaExentaCierre = false;
   for (const cp of capasPendientes) {
     const esFact = ['FACTURA', 'FACTURA_A', 'FACTURA_B', 'FACTURA_C', 'PENDIENTE_FACTURACION'].includes(cp.tipo_comprobante);
-    const sup = reglasFin.habilitado && esFact && (cp.antiguedad_dias > diasTopeComodin || (cp.antiguedad_dias > diasTopeSinComodin && (reglasFin.cupo_cortesias_anual - (comodinesUsadosPorAnio[new Date().getFullYear()] || 0)) <= 0));
+    if (cp.exenta_por_cierre_remanente) {
+      tieneCapaExentaCierre = true;
+      continue;
+    }
+    const sup = cp.es_remanente_post_desglose
+      ? Boolean(reglasFin.habilitado && esFact && (cp.dias_financiables_efectivos || 0) > 0)
+      : Boolean(reglasFin.habilitado && esFact && (cp.antiguedad_dias > diasTopeComodin || (cp.antiguedad_dias > diasTopeSinComodin && (reglasFin.cupo_cortesias_anual - (comodinesUsadosPorAnio[anioRef] || 0)) <= 0)));
     if (sup) {
-      const iNeto = Math.round(cp.monto_pendiente * reglasFin.tasa_diaria * Math.max(1, cp.antiguedad_dias) * 100) / 100;
+      const diasCalcFin = cp.es_remanente_post_desglose
+        ? Math.max(1, cp.dias_financiables_efectivos || 1)
+        : Math.max(1, cp.antiguedad_dias);
+      const iNeto = Math.round(cp.monto_pendiente * reglasFin.tasa_diaria * diasCalcFin * 100) / 100;
       const iIva = Math.round(iNeto * 0.21 * 100) / 100;
       finActivaProyectadaConIva = Math.round((finActivaProyectadaConIva + iNeto + iIva) * 100) / 100;
     }
   }
+
+  const umbralMinComp = reglasFin.umbral_minimo_facturacion_financiacion ?? UMBRAL_MINIMO_FACTURACION_FINANCIACION;
+  const motivoAntiCascadaComp = (finActivaProyectadaConIva > 0.005 && finActivaProyectadaConIva < umbralMinComp)
+    ? 'BAJO_UMBRAL_MINIMO'
+    : (tieneCapaExentaCierre && finActivaProyectadaConIva <= 0.005 ? 'CIERRE_REMANENTE_POST_DESGLOSE' : null);
 
   return {
     cuenta_id: cc.id,
@@ -1144,11 +1297,17 @@ async function calcularComposicionSaldo(cuentaId, db = pool) {
     cliente: cc.cliente_nombre,
     salvavidas_modo: reglasFin.salvavidas_modo || 'HEREDAR_LISTA',
     preferencia_facturacion: reglasFin.preferencia_facturacion || 'PREGUNTAR',
+    fecha_corte_evaluada: fechaRef.toISOString(),
+    es_corte_personalizado: esCortePersonalizado,
+    umbral_minimo_financiacion: umbralMinComp,
+    ventana_cierre_remanente_dias: ventanaCierreRem,
     politica_imputacion_default: resolverModoFinanciacionDefault({
       salvavidasModo: reglasFin.salvavidas_modo,
       financiacionConIva: finActivaProyectadaConIva,
       capasAbiertas: capasPendientes,
-      preferenciaFacturacion: reglasFin.preferencia_facturacion
+      preferenciaFacturacion: reglasFin.preferencia_facturacion,
+      umbralMinimoFinanciacion: umbralMinComp,
+      motivoAntiCascada: motivoAntiCascadaComp
     }),
     saldo_actual: saldoFinal,
     saldo_contable_tabla: saldoContableTabla,
@@ -1176,15 +1335,17 @@ async function calcularComposicionSaldo(cuentaId, db = pool) {
  * Simula la imputación exacta de un monto de pago entrante (ej. Sobre en efectivo o Transferencia Bancaria)
  * contra las capas de deuda abiertas de la cuenta corriente, separando Capital vs. Interés de Financiación.
  */
-async function simularImputacionPago(cuentaId, montoPago, db = pool) {
-  const comp = await calcularComposicionSaldo(cuentaId, db);
+async function simularImputacionPago(cuentaId, montoPago, db = pool, opciones = {}) {
+  const fechaCorteOpt = opciones && opciones.fechaCorte ? opciones.fechaCorte : null;
+  const comp = await calcularComposicionSaldo(cuentaId, db, { fechaCorte: fechaCorteOpt });
   if (!comp) return null;
 
   const reglasFin = await obtenerReglasFinanciacionFIFO(comp.codigo, db);
   const diasTopeSinComodin = reglasFin.dias_tope_sin_comodin || 10;
   const diasTopeComodin = reglasFin.dias_total_cortesia || 14;
-  const anioActual = new Date().getFullYear();
-  const comodinesUsados = (comp.comprobantes_cancelados || []).filter(cc => cc.uso_comodin && (!cc.fecha_cancelacion || new Date(cc.fecha_cancelacion).getFullYear() === anioActual)).length;
+  const fechaRef = fechaCorteOpt ? normalizarFechaCorteAR(fechaCorteOpt) : new Date();
+  const anioActual = anioCalendarioAR(fechaRef);
+  const comodinesUsados = (comp.comprobantes_cancelados || []).filter(cc => cc.uso_comodin && (!cc.fecha_cancelacion || anioCalendarioAR(cc.fecha_cancelacion) === anioActual)).length;
   const comodinesDisp = Math.max(0, (reglasFin.cupo_cortesias_anual || 3) - comodinesUsados);
 
   let creditoRestante = Math.round((parseFloat(montoPago) || 0) * 100) / 100;
@@ -1195,23 +1356,41 @@ async function simularImputacionPago(cuentaId, montoPago, db = pool) {
   let financiacionActivaTotalNeta = 0;
   let financiacionActivaTotalIva = 0;
   let financiacionActivaTotalConIva = 0;
-  const detallesComprobantes = [];
+  let finTeoricaOmitidaCierre = 0;
+  let detallesComprobantes = [];
 
   for (const capa of (comp.capas || [])) {
     let pendiente = Math.round((parseFloat(capa.monto_pendiente) || 0) * 100) / 100;
     if (pendiente <= 0.005) continue;
 
     const diasAlPago = Math.max(0, parseInt(capa.antiguedad_dias) || 0);
+    const esRemPost = Boolean(capa.es_remanente_post_desglose);
+    const exentaCierre = Boolean(capa.exenta_por_cierre_remanente);
     const esFacturaComercial = ['FACTURA', 'FACTURA_A', 'FACTURA_B', 'FACTURA_C', 'PENDIENTE_FACTURACION'].includes(capa.tipo_comprobante);
-    const aplicaFinanciacion = Boolean(
-      reglasFin.habilitado &&
-      esFacturaComercial &&
-      (diasAlPago > diasTopeComodin || (diasAlPago > diasTopeSinComodin && comodinesDisp <= 0))
-    );
+
+    let aplicaFinanciacion = false;
+    let diasFinAplicables = Math.max(1, diasAlPago);
+
+    if (exentaCierre) {
+      aplicaFinanciacion = false;
+      if (reglasFin.habilitado && esFacturaComercial && pendiente > 0.005) {
+        const iNetoTeo = Math.round(pendiente * reglasFin.tasa_diaria * Math.max(1, diasAlPago) * 100) / 100;
+        const iIvaTeo = Math.round(iNetoTeo * 0.21 * 100) / 100;
+        finTeoricaOmitidaCierre = Math.round((finTeoricaOmitidaCierre + iNetoTeo + iIvaTeo) * 100) / 100;
+      }
+    } else if (esRemPost) {
+      diasFinAplicables = Math.max(1, parseInt(capa.dias_financiables_efectivos, 10) || 1);
+      aplicaFinanciacion = Boolean(reglasFin.habilitado && esFacturaComercial && (capa.dias_financiables_efectivos || 0) > 0);
+    } else {
+      aplicaFinanciacion = Boolean(
+        reglasFin.habilitado &&
+        esFacturaComercial &&
+        (diasAlPago > diasTopeComodin || (diasAlPago > diasTopeSinComodin && comodinesDisp <= 0))
+      );
+    }
 
     if (aplicaFinanciacion) {
-      const diasFinCapa = Math.max(1, diasAlPago);
-      const tasaNetaCapa = reglasFin.tasa_diaria * diasFinCapa;
+      const tasaNetaCapa = reglasFin.tasa_diaria * diasFinAplicables;
       const intNetoCapa = Math.round(pendiente * tasaNetaCapa * 100) / 100;
       const ivaIntCapa = Math.round(intNetoCapa * 0.21 * 100) / 100;
       const intConIvaCapa = Math.round((intNetoCapa + ivaIntCapa) * 100) / 100;
@@ -1233,6 +1412,9 @@ async function simularImputacionPago(cuentaId, montoPago, db = pool) {
         comprobante_id: capa.comprobante_id,
         comprobante_descripcion: capa.descripcion,
         dias_al_pago: diasAlPago,
+        es_remanente_post_desglose: esRemPost,
+        exenta_por_cierre_remanente: exentaCierre,
+        dias_desde_ultimo_desglose: capa.dias_desde_ultimo_desglose ?? null,
         con_financiacion: false,
         monto_total_aplicado: Math.round(aplicar * 100) / 100,
         capital_cancelado: Math.round(aplicar * 100) / 100,
@@ -1242,7 +1424,7 @@ async function simularImputacionPago(cuentaId, montoPago, db = pool) {
         capital_remanente_comprobante: pendiente
       });
     } else {
-      const diasFin = Math.max(1, diasAlPago);
+      const diasFin = diasFinAplicables;
       const tasaNeta = reglasFin.tasa_diaria * diasFin;
       const factorIva = 1 + ((reglasFin.iva_porcentaje || 21) / 100);
       const tasaConIva = tasaNeta * factorIva;
@@ -1286,6 +1468,10 @@ async function simularImputacionPago(cuentaId, montoPago, db = pool) {
         comprobante_id: capa.comprobante_id,
         comprobante_descripcion: capa.descripcion,
         dias_al_pago: diasFin,
+        dias_totales_desde_entrega: diasAlPago,
+        es_remanente_post_desglose: esRemPost,
+        exenta_por_cierre_remanente: false,
+        dias_desde_ultimo_desglose: capa.dias_desde_ultimo_desglose ?? null,
         tasa_tem: reglasFin.tasa_servicio_financiero,
         tasa_neta_pct: Math.round(tasaNeta * 10000) / 100,
         con_financiacion: true,
@@ -1309,11 +1495,84 @@ async function simularImputacionPago(cuentaId, montoPago, db = pool) {
 
   const saldoCapitalActual = Math.round((parseFloat(comp.saldo_actual) || 0) * 100) / 100;
   const montoNum = Math.round((parseFloat(montoPago) || 0) * 100) / 100;
+
+  // Regla A Anti-Cascada: si la financiación imputable (o activa si montoPago=0) queda debajo del umbral fiscal mínimo ($500 c/IVA),
+  // se bonifica automáticamente para evitar emitir facturas ARCA irrisorias e imputar 100% a capital.
+  const umbralMin = reglasFin.umbral_minimo_facturacion_financiacion ?? UMBRAL_MINIMO_FACTURACION_FINANCIACION;
+  const ventanaCierreRem = reglasFin.ventana_cierre_remanente_dias ?? VENTANA_CIERRE_REMANENTE_DIAS;
+  const montoFinEvaluado = montoNum > 0.005 ? financiacionConIvaCancelada : financiacionActivaTotalConIva;
+  const bajoUmbralMinimo = Boolean(montoFinEvaluado > 0.005 && montoFinEvaluado < umbralMin);
+  const cierreRemanenteActivo = Boolean(
+    !bajoUmbralMinimo &&
+    finTeoricaOmitidaCierre > 0.005 &&
+    financiacionConIvaCancelada <= 0.005 &&
+    financiacionActivaTotalConIva <= 0.005
+  );
+
+  let finOmitidaAntiCascada = 0;
+  if (bajoUmbralMinimo) {
+    finOmitidaAntiCascada = montoFinEvaluado;
+    financiacionNetaCancelada = 0;
+    financiacionIvaCancelada = 0;
+    financiacionConIvaCancelada = 0;
+    if (financiacionActivaTotalConIva < umbralMin) {
+      financiacionActivaTotalNeta = 0;
+      financiacionActivaTotalIva = 0;
+      financiacionActivaTotalConIva = 0;
+    }
+
+    if (montoNum > 0.005) {
+      let credReimp = montoNum;
+      let capReimpTotal = 0;
+      const detReimp = [];
+      for (const capa of (comp.capas || [])) {
+        if (credReimp <= 0.005) break;
+        const pend = Math.round((parseFloat(capa.monto_pendiente) || 0) * 100) / 100;
+        if (pend <= 0.005) continue;
+        const aplicar = Math.min(pend, credReimp);
+        const rem = Math.round((pend - aplicar) * 100) / 100;
+        credReimp = Math.round((credReimp - aplicar) * 100) / 100;
+        capReimpTotal = Math.round((capReimpTotal + aplicar) * 100) / 100;
+        detReimp.push({
+          debito_mov_id: capa.mov_id,
+          comprobante_id: capa.comprobante_id,
+          comprobante_descripcion: capa.descripcion,
+          dias_al_pago: Math.max(0, parseInt(capa.antiguedad_dias) || 0),
+          es_remanente_post_desglose: Boolean(capa.es_remanente_post_desglose),
+          exenta_por_cierre_remanente: Boolean(capa.exenta_por_cierre_remanente),
+          dias_desde_ultimo_desglose: capa.dias_desde_ultimo_desglose ?? null,
+          con_financiacion: false,
+          financiacion_bajo_umbral: true,
+          monto_total_aplicado: Math.round(aplicar * 100) / 100,
+          capital_cancelado: Math.round(aplicar * 100) / 100,
+          financiacion_neta_cancelada: 0,
+          financiacion_iva_cancelada: 0,
+          financiacion_con_iva_cancelada: 0,
+          capital_remanente_comprobante: rem
+        });
+      }
+      if (credReimp > 0.005) {
+        capReimpTotal = Math.round((capReimpTotal + credReimp) * 100) / 100;
+      }
+      capitalCanceladoTotal = capReimpTotal;
+      detallesComprobantes = detReimp;
+    }
+  } else if (cierreRemanenteActivo) {
+    finOmitidaAntiCascada = finTeoricaOmitidaCierre;
+  }
+
+  const motivoAntiCascada = bajoUmbralMinimo
+    ? 'BAJO_UMBRAL_MINIMO'
+    : (cierreRemanenteActivo ? 'CIERRE_REMANENTE_POST_DESGLOSE' : null);
+  const antiCascadaActiva = Boolean(motivoAntiCascada);
+
   const politicaImputacionDefault = resolverModoFinanciacionDefault({
     salvavidasModo: reglasFin.salvavidas_modo,
-    financiacionConIva: financiacionActivaTotalConIva,
+    financiacionConIva: bajoUmbralMinimo ? montoFinEvaluado : (montoNum > 0.005 ? financiacionConIvaCancelada : financiacionActivaTotalConIva),
     capasAbiertas: comp.capas || [],
-    preferenciaFacturacion: reglasFin.preferencia_facturacion
+    preferenciaFacturacion: reglasFin.preferencia_facturacion,
+    umbralMinimoFinanciacion: umbralMin,
+    motivoAntiCascada
   });
 
   return {
@@ -1322,6 +1581,14 @@ async function simularImputacionPago(cuentaId, montoPago, db = pool) {
     cliente: comp.cliente,
     salvavidas_modo: reglasFin.salvavidas_modo || 'HEREDAR_LISTA',
     preferencia_facturacion: reglasFin.preferencia_facturacion || 'PREGUNTAR',
+    fecha_corte_evaluada: fechaRef.toISOString(),
+    es_corte_personalizado: Boolean(fechaCorteOpt),
+    umbral_minimo_financiacion: umbralMin,
+    ventana_cierre_remanente_dias: ventanaCierreRem,
+    anti_cascada_activa: antiCascadaActiva,
+    motivo_anti_cascada: motivoAntiCascada,
+    financiacion_bajo_umbral: bajoUmbralMinimo,
+    financiacion_omitida_anti_cascada_con_iva: finOmitidaAntiCascada,
     politica_imputacion_default: politicaImputacionDefault,
     saldo_capital_actual: saldoCapitalActual,
     financiacion_activa_neta: financiacionActivaTotalNeta,
@@ -1329,7 +1596,7 @@ async function simularImputacionPago(cuentaId, montoPago, db = pool) {
     financiacion_activa_con_iva: financiacionActivaTotalConIva,
     saldo_total_con_financiacion_actual: Math.round((saldoCapitalActual + financiacionActivaTotalConIva) * 100) / 100,
     financiacion_historica_bonificada_total: comp.financiacion_historica_bonificada_total || 0,
-    queda_en_cero_bonificando_financiacion: Boolean(financiacionActivaTotalConIva > 0 && Math.abs(montoNum - saldoCapitalActual) <= 5),
+    queda_en_cero_bonificando_financiacion: Boolean((financiacionActivaTotalConIva > 0 || antiCascadaActiva) && Math.abs(montoNum - saldoCapitalActual) <= 5),
     monto_pago_total: montoNum,
     capital_cancelado_total: capitalCanceladoTotal,
     financiacion_neta_cancelada: financiacionNetaCancelada,
@@ -1345,5 +1612,10 @@ module.exports = {
   simularImputacionPago,
   resolverPuntoCero,
   clasificarOrigenFiscalCapa,
-  resolverModoFinanciacionDefault
+  resolverModoFinanciacionDefault,
+  normalizarFechaCorteAR,
+  aFechaCalendarioAR,
+  anioCalendarioAR,
+  UMBRAL_MINIMO_FACTURACION_FINANCIACION,
+  VENTANA_CIERRE_REMANENTE_DIAS
 };

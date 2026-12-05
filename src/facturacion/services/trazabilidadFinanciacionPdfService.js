@@ -527,9 +527,11 @@ async function obtenerDatosTrazabilidadFinanciacion(facturaId, db = pool) {
         ? new Date(bankMov.fecha_movimiento)
         : (movPagoCapital?.fecha_movimiento
             ? new Date(movPagoCapital.fecha_movimiento)
-            : (sobreRow?.fecha_auditoria
-                ? new Date(sobreRow.fecha_auditoria)
-                : new Date(factura.fecha_emision || factura.created_at || Date.now())));
+            : (sobreRow?.fecha_creacion
+                ? new Date(sobreRow.fecha_creacion)
+                : (sobreRow?.fecha_auditoria
+                    ? new Date(sobreRow.fecha_auditoria)
+                    : new Date(factura.fecha_emision || factura.created_at || Date.now()))));
 
     const anioOperacion = anioCalendarioAR(fechaAcreditacion);
 

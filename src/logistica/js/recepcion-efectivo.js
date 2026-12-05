@@ -354,7 +354,10 @@ async function abrirModalAuditoria(codigoSobre) {
             const jsonCC = await resCC.json();
             if (jsonCC.success && Array.isArray(jsonCC.data) && jsonCC.data.length > 0) {
                 const ccId = jsonCC.data[0].id;
-                const resSim = await fetch(`/api/logistica/bunker/cuentas-corrientes/${ccId}/salvavidas-simulacion`);
+                const qsCorteSobre = sobre.fecha_creacion
+                    ? `?fecha_corte=${encodeURIComponent(sobre.fecha_creacion)}`
+                    : '';
+                const resSim = await fetch(`/api/logistica/bunker/cuentas-corrientes/${ccId}/salvavidas-simulacion${qsCorteSobre}`);
                 const jsonSim = await resSim.json();
                 if (jsonSim.success && jsonSim.data) {
                     salvavidasSimCliente = jsonSim.data;
@@ -836,9 +839,15 @@ async function abrirModalAuditoria(codigoSobre) {
                             </div>
                         `;
                     } else if (montoSim > 0) {
+                        const antiSobreBanner = salvavidasSimCliente?.anti_cascada_activa ? `
+                            <div style="background: #ecfdf5; border: 1px solid #6ee7b7; border-radius: 6px; padding: 7px 10px; font-size: 0.77rem; color: #065f46; margin-bottom: 6px;">
+                                🛡️ <strong>Regla Anti-Cascada activa:</strong> la financiación residual (${formatCurrency(salvavidasSimCliente.financiacion_omitida_anti_cascada_con_iva || 0)}) se bonifica automáticamente para evitar comprobantes menores.
+                            </div>
+                        ` : '';
                         boxImputacion.innerHTML = `
+                            ${antiSobreBanner}
                             <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px; padding: 8px 12px; font-size: 0.79rem; color: #166534;">
-                                ✅ <strong>Imputación 100% a Capital Facturado (${formatCurrency(montoSim)}):</strong> El cliente no registra cargos de financiación devengados sobre este pago.
+                                ✅ <strong>Imputación 100% a Capital Facturado (${formatCurrency(montoSim)}):</strong> El cliente no registra cargos de financiación devengados sobre este pago${sobre.fecha_creacion ? ` (evaluado a fecha del sobre: ${new Date(sobre.fecha_creacion).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })})` : ''}.
                             </div>
                         `;
                     } else {

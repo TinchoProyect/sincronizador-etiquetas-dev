@@ -949,9 +949,30 @@ async function cargarClientesBunker() {
 }
 
 /**
+ * Extrae YYYY-MM-DD en huso horario Argentina sin corrimiento UTC-3.
+ */
+function extraerFechaCorteYmd(fechaRaw) {
+    if (!fechaRaw) return null;
+    if (typeof fechaRaw === 'string') {
+        const s = fechaRaw.trim();
+        const mPure = s.match(/^(\d{4}-\d{2}-\d{2})(?:[T ](?:00|03):00:00(?:\.0+)?(?:Z)?)?$/i);
+        if (mPure) return mPure[1];
+    }
+    const d = new Date(fechaRaw);
+    if (isNaN(d.getTime())) return null;
+    return d.toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+}
+
+function formatearYmdALatam(ymd) {
+    if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(String(ymd))) return '';
+    const [y, m, d] = String(ymd).split('-');
+    return `${d}/${m}/${y}`;
+}
+
+/**
  * Consulta en tiempo real la simulación de financiación y composición de saldo de una cuenta corriente
  */
-async function consultarSimulacionFinanciacionBancaria(codigoBunker, cuentaIdHint, montoMov) {
+async function consultarSimulacionFinanciacionBancaria(codigoBunker, cuentaIdHint, montoMov, fechaCorte = null) {
     if (!codigoBunker && !cuentaIdHint) return null;
     try {
         let ccId = cuentaIdHint || null;
@@ -965,14 +986,18 @@ async function consultarSimulacionFinanciacionBancaria(codigoBunker, cuentaIdHin
         }
         if (!ccId) return null;
 
+        const fechaCorteYmd = fechaCorte ? (extraerFechaCorteYmd(fechaCorte) || String(fechaCorte)) : '';
+        const qsCorte = fechaCorteYmd ? `&fecha_corte=${encodeURIComponent(fechaCorteYmd)}` : '';
+        const qsCorteOnly = fechaCorteYmd ? `?fecha_corte=${encodeURIComponent(fechaCorteYmd)}` : '';
+
         const [rComp, rSalv] = await Promise.all([
-            fetch(`${LOGISTICA_API_BASE}/api/logistica/bunker/cuentas-corrientes/${ccId}/composicion-saldo?simular_monto=${encodeURIComponent(montoMov || 0)}`).then(r => r.json()).catch(() => null),
-            fetch(`${LOGISTICA_API_BASE}/api/logistica/bunker/cuentas-corrientes/${ccId}/salvavidas-simulacion`).then(r => r.json()).catch(() => null)
+            fetch(`${LOGISTICA_API_BASE}/api/logistica/bunker/cuentas-corrientes/${ccId}/composicion-saldo?simular_monto=${encodeURIComponent(montoMov || 0)}${qsCorte}`).then(r => r.json()).catch(() => null),
+            fetch(`${LOGISTICA_API_BASE}/api/logistica/bunker/cuentas-corrientes/${ccId}/salvavidas-simulacion${qsCorteOnly}`).then(r => r.json()).catch(() => null)
         ]);
         const comp = rComp?.data || null;
         const salv = rSalv?.data || null;
         const sim = comp?.simulacion_pago || null;
-        return { ccId, comp, salv, sim };
+        return { ccId, comp, salv, sim, fechaCorteYmd };
     } catch (err) {
         console.warn('⚠️ [BANCARIO-FRONT] No se pudo consultar simulación de financiación:', err);
         return null;
@@ -1054,6 +1079,9 @@ function calcularProyeccionModalBanco({ saldo = 0, montoMov = 0, esDebito = fals
     const saldoNum = parseFloat(saldo) || 0;
     const montoNum = parseFloat(montoMov) || 0;
     const finNum = Number(finActivaConIva || 0);
+    const antiCascadaActiva = Boolean(!esDebito && (sim?.anti_cascada_activa || sim?.politica_imputacion_default?.anti_cascada_activa));
+    const motivoAntiCascada = sim?.motivo_anti_cascada || sim?.politica_imputacion_default?.motivo || null;
+    const finOmitidaAntiCascada = Number(sim?.financiacion_omitida_anti_cascada_con_iva ?? sim?.politica_imputacion_default?.financiacion_omitida_con_iva ?? 0);
     const esDesglose = Boolean(!esDebito && (modo === 'DESGLOSAR_INTERNA' || modo === 'DESGLOSAR_ARCA') && finNum > 0.005 && sim);
 
     let capCancelado = montoNum;
@@ -1073,6 +1101,7 @@ function calcularProyeccionModalBanco({ saldo = 0, montoMov = 0, esDebito = fals
     }
 
     const diferenciaAbs = parseFloat(Math.abs(saldoProyectado).toFixed(2));
+    const preTildarAjusteAuto = Boolean(!esDebito && antiCascadaActiva && !esDesglose && diferenciaAbs > 0.001 && diferenciaAbs <= 5.00);
     const fmtAbs = currencyFormatter.format(diferenciaAbs);
     let label = '$0.00 (Al Día)';
     let color = '#4ade80';
@@ -1087,13 +1116,17 @@ function calcularProyeccionModalBanco({ saldo = 0, montoMov = 0, esDebito = fals
     return {
         modo,
         esDesglose,
+        antiCascadaActiva,
+        motivoAntiCascada,
+        finOmitidaAntiCascada,
         saldoProyectado,
         diferenciaAbs,
         label,
         color,
         capCancelado,
         intConIva,
-        permitirAjusteAuto
+        permitirAjusteAuto,
+        preTildarAjusteAuto
     };
 }
 
@@ -1161,10 +1194,16 @@ function aplicarProyeccionEnDomModalBanco({
                 `;
             }
         } else if (proy.diferenciaAbs > 0.001) {
+            const antiBannerHtml = proy.antiCascadaActiva ? `
+                <div style="margin-top: 8px; padding: 8px 10px; background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.4); border-radius: 8px; font-size: 11px; color: #a7f3d0; line-height: 1.35;">
+                    🛡️ <strong>Regla Anti-Cascada activa:</strong> la financiación residual (${currencyFormatter.format(proy.finOmitidaAntiCascada)}) se bonifica automáticamente para evitar comprobantes menores (${proy.motivoAntiCascada === 'CIERRE_REMANENTE_POST_DESGLOSE' ? 'cierre ≤ 4 días post-desglose' : 'bajo umbral $ 500'}).
+                </div>
+            ` : '';
             bannerEl.innerHTML = `
+                ${antiBannerHtml}
                 <div style="margin-top: 10px; padding: 10px 12px; background: rgba(139, 92, 246, 0.12); border: 1px solid rgba(139, 92, 246, 0.35); border-radius: 8px;">
                     <label style="display: flex; align-items: flex-start; gap: 10px; cursor: pointer; margin: 0;">
-                        <input type="checkbox" id="${chkAjusteId}" style="width: 18px; height: 18px; margin-top: 2px; accent-color: #8b5cf6; cursor: pointer;">
+                        <input type="checkbox" id="${chkAjusteId}" ${proy.preTildarAjusteAuto ? 'checked' : ''} style="width: 18px; height: 18px; margin-top: 2px; accent-color: #8b5cf6; cursor: pointer;">
                         <div style="flex: 1;">
                             <div style="font-size: 12px; font-weight: 700; color: #c084fc;">⚡ Aplicar Ajuste Automático de Saldo</div>
                             <div style="font-size: 11px; color: #cbd5e1; line-height: 1.3; margin-top: 2px;">
@@ -1175,7 +1214,13 @@ function aplicarProyeccionEnDomModalBanco({
                 </div>
             `;
         } else {
+            const antiBannerZero = proy.antiCascadaActiva ? `
+                <div style="margin-top: 8px; padding: 8px 10px; background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.4); border-radius: 8px; font-size: 11px; color: #a7f3d0; line-height: 1.35;">
+                    🛡️ <strong>Regla Anti-Cascada activa:</strong> financiación residual (${currencyFormatter.format(proy.finOmitidaAntiCascada)}) bonificada automáticamente para cerrar en cero.
+                </div>
+            ` : '';
             bannerEl.innerHTML = `
+                ${antiBannerZero}
                 <div style="margin-top: 8px; padding: 8px 12px; background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.3); border-radius: 8px; font-size: 12px; color: #4ade80; text-align: center;">
                     <i class="fa-solid fa-circle-check"></i> Con este movimiento, el capital ${esUniversal ? 'en' : 'de la'} cuenta corriente quedará exactamente en <strong>$0.00 (Al Día)</strong>.
                 </div>
@@ -1292,10 +1337,11 @@ async function vincularClienteConfirmado(movimientoId, clienteId, razonSocial) {
             ejecutarVinculacion(movimientoId, parseInt(selectedId, 10));
         }
     } else {
-        // Consultar en tiempo real si el cliente tiene Servicio de Financiación activo (> 14 días)
+        // Consultar en tiempo real si el cliente tiene Servicio de Financiación activo (> 14 días) contra la fecha real del movimiento bancario
+        const fechaCorteBancoYmd = (!esDebito && movObj?.fecha_movimiento) ? extraerFechaCorteYmd(movObj.fecha_movimiento) : null;
         let infoFin = null;
         if (!esDebito && montoMov > 0 && clientObj) {
-            infoFin = await consultarSimulacionFinanciacionBancaria(clientObj.codigo_bunker, clientObj.cuenta_corriente_id, montoMov);
+            infoFin = await consultarSimulacionFinanciacionBancaria(clientObj.codigo_bunker, clientObj.cuenta_corriente_id, montoMov, fechaCorteBancoYmd);
         }
 
         const sim = infoFin?.sim || null;
@@ -1465,6 +1511,7 @@ async function vincularClienteConfirmado(movimientoId, clienteId, razonSocial) {
                         <span>Cód. Búnker: <strong style="color: #c084fc;">${cbCode}</strong></span> | 
                         <span>Histórico: <strong style="color: #38bdf8;">${oldCode}</strong></span> | 
                         <span>CUIT: <strong>${cuitStr}</strong></span>
+                        ${fechaCorteBancoYmd ? `<br><span style="color:#38bdf8;">📅 Corte evaluado por fecha bancaria: <strong>${formatearYmdALatam(fechaCorteBancoYmd)}</strong></span>` : ''}
                     </div>
 
                     <!-- Desglose Financiero -->
@@ -1615,7 +1662,7 @@ async function desvincularClienteConfirmado(movimientoId, razonSocial) {
 /**
  * Buscador Universal de Clientes LAMDA (Regla #3) con Visualización de Saldo y Ajuste Automático en Tiempo Real
  */
-async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0, esDebito = false, onConfirm }) {
+async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0, esDebito = false, fechaCorte = null, onConfirm }) {
     if (clientesBunker.length === 0) {
         mostrarLoading(true, 'Cargando listado de clientes y saldos...');
         await cargarClientesBunker();
@@ -1734,6 +1781,7 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
                         <span>Cód. Búnker: <strong style="color: #c084fc;">${cbCode}</strong></span> | 
                         <span>Histórico: <strong style="color: #38bdf8;">${oldCode}</strong></span> | 
                         <span>CUIT: <strong>${cuitStr}</strong></span>
+                        ${(!esDebito && fechaCorte) ? `<br><span style="color:#38bdf8;">📅 Corte evaluado por fecha bancaria: <strong>${formatearYmdALatam(extraerFechaCorteYmd(fechaCorte))}</strong></span>` : ''}
                     </div>
 
                     <!-- Desglose de Montos en Modal -->
@@ -1787,7 +1835,7 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
                     if (slotEl) {
                         slotEl.innerHTML = `<div style="margin-top:8px; font-size:11px; color:#94a3b8; text-align:center;"><i class="fa-solid fa-spinner fa-spin"></i> Verificando estado de financiación de la cuenta...</div>`;
                     }
-                    consultarSimulacionFinanciacionBancaria(client.codigo_bunker, client.cuenta_corriente_id, montoP).then(infoFin => {
+                    consultarSimulacionFinanciacionBancaria(client.codigo_bunker, client.cuenta_corriente_id, montoP, fechaCorte).then(infoFin => {
                         window.__lastUnivInfoFin = infoFin;
                         const currentSlot = document.getElementById('swal-univ-financiacion-slot');
                         if (!currentSlot) return;
@@ -1878,6 +1926,20 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
                             });
                         } else {
                             currentSlot.innerHTML = '';
+                            aplicarProyeccionEnDomModalBanco({
+                                radioName: 'swal-modo-fin-banco-univ',
+                                saldoElId: 'swal-univ-saldo-resultante',
+                                subtituloElId: 'swal-univ-saldo-sub',
+                                bannerElId: 'swal-univ-banner-ajuste',
+                                chkAjusteId: 'swal-chk-ajuste-auto-univ',
+                                saldo,
+                                montoMov: montoP,
+                                esDebito,
+                                sim: simFin,
+                                finActivaConIva,
+                                modoSeleccionado: 'BONIFICAR',
+                                esUniversal: true
+                            });
                         }
                     });
                 }
@@ -2016,6 +2078,7 @@ async function abrirBuscadorClientes(movimientoId) {
             : 'Seleccione el cliente comercial para imputar este cobro bancario en su Cuenta Corriente.',
         montoPago: montoMov,
         esDebito: esDebito,
+        fechaCorte: (!esDebito && movObj?.fecha_movimiento) ? extraerFechaCorteYmd(movObj.fecha_movimiento) : null,
         onConfirm: (clienteId, opcionesAjuste) => {
             ejecutarVinculacion(movimientoId, clienteId, opcionesAjuste);
         }

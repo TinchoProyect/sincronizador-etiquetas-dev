@@ -412,10 +412,13 @@ class PagosEfectivoService {
                 sobre.cliente_id = codigoClienteSobreEfectivo;
             }
 
-            // 3. Simular imputación FIFO antes de insertar los movimientos para detectar si cancela Interés de Financiación + Capital
+            // 3. Simular imputación FIFO usando la fecha efectiva de creación del sobre antes de insertar los movimientos
             delete require.cache[require.resolve('./composicionSaldoService')];
             const composicionSaldoService = require('./composicionSaldoService');
-            const simImputacion = await composicionSaldoService.simularImputacionPago(ccId, montoFinal, client);
+            const fechaEfectivaSobre = composicionSaldoService.normalizarFechaCorteAR(sobre.fecha_creacion || new Date());
+            const simImputacion = await composicionSaldoService.simularImputacionPago(ccId, montoFinal, client, {
+                fechaCorte: fechaEfectivaSobre
+            });
             const modoInteres = String(
                 modoInteresExplicito ||
                 simImputacion?.politica_imputacion_default?.modo_efectivo ||
@@ -436,10 +439,17 @@ class PagosEfectivoService {
                 desglose_auditado: desgloseLimpio,
                 diferencias_arqueo: Array.isArray(diferenciasArqueo) ? diferenciasArqueo : [],
                 auditado_por: operador,
+                fecha_creacion_sobre: sobre.fecha_creacion || null,
+                fecha_corte_aplicada: fechaEfectivaSobre.toISOString(),
                 fecha_auditoria: new Date().toISOString(),
                 fotos: [sobre.foto_frente_url, sobre.foto_dorso_url].filter(Boolean),
                 observaciones: observacionesAdmin || null
             };
+            if (simImputacion?.anti_cascada_activa) {
+                baseMetadatosArqueo.anti_cascada_activa = true;
+                baseMetadatosArqueo.motivo_anti_cascada = simImputacion.motivo_anti_cascada;
+                baseMetadatosArqueo.financiacion_omitida_anti_cascada = simImputacion.financiacion_omitida_anti_cascada_con_iva || 0;
+            }
 
             let movimientoCreado = null;
             let movimientoInteresCreado = null;
@@ -554,9 +564,9 @@ class PagosEfectivoService {
                     }
                 }
 
-                const fechaDebitoInteres = new Date(ahoraDate.getTime() - 2000);
-                const fechaCreditoInteres = new Date(ahoraDate.getTime() - 1000);
-                const fechaCreditoCapital = ahoraDate;
+                const fechaDebitoInteres = new Date(fechaEfectivaSobre.getTime() - 2000);
+                const fechaCreditoInteres = new Date(fechaEfectivaSobre.getTime() - 1000);
+                const fechaCreditoCapital = fechaEfectivaSobre;
 
                 const descMovDebito = `${etiquetaComp} — Servicio Financiación ${diasMaxFin}d (Sobre #${sobre.codigo_sobre})`;
                 const metaDebito = {
@@ -693,7 +703,7 @@ class PagosEfectivoService {
                     INSERT INTO public.factura_cuenta_corriente_movimientos (
                         cuenta_corriente_id, tipo_movimiento, monto, saldo_resultante,
                         tipo_comprobante, descripcion, fecha_movimiento, metadatos
-                    ) VALUES ($1, 'CREDITO', $2, 0.00, 'RECIBO_PAGO', $3, NOW(), $4)
+                    ) VALUES ($1, 'CREDITO', $2, 0.00, 'RECIBO_PAGO', $3, $4, $5)
                     RETURNING *;
                 `;
 
@@ -701,6 +711,7 @@ class PagosEfectivoService {
                     ccId,
                     montoFinal,
                     descMovimiento,
+                    fechaEfectivaSobre,
                     JSON.stringify(baseMetadatosArqueo)
                 ]);
 

@@ -282,8 +282,11 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
         await repararDesgloseCobroBancarioCliente('CB-0055', 'APROBACION_ARCA');
     }
 
+    const fechaCorteOpt = opciones?.fechaCorte || null;
+    const fechaRef = fechaCorteOpt ? composicionSaldoService.normalizarFechaCorteAR(fechaCorteOpt) : new Date();
+
     // 1. Obtener composición de saldo mediante FIFO determinista
-    const comp = await composicionSaldoService.calcularComposicionSaldo(cuentaId, db);
+    const comp = await composicionSaldoService.calcularComposicionSaldo(cuentaId, db, { fechaCorte: fechaCorteOpt });
     if (!comp) return null;
 
     const saldoActual = comp.saldo_actual || 0;
@@ -291,11 +294,10 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
     const comprobantesCancelados = comp.comprobantes_cancelados || [];
 
     // Cruzar historial de comodines usados en el año calendario desde el motor FIFO (días 11 a 14)
-    const anioActual = new Date().getFullYear();
+    const anioActual = composicionSaldoService.anioCalendarioAR(fechaRef);
     const comodinesHistorial = comprobantesCancelados.filter(cc => {
         if (!cc.uso_comodin) return false;
-        const fCanc = cc.fecha_cancelacion ? new Date(cc.fecha_cancelacion) : null;
-        return !fCanc || fCanc.getFullYear() === anioActual;
+        return !cc.fecha_cancelacion || composicionSaldoService.anioCalendarioAR(cc.fecha_cancelacion) === anioActual;
     });
 
     if (reglas.habilitado) {
@@ -350,10 +352,15 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
         let potConIva = 0;
         let potFormalizadas = 0;
         for (const c of comp.capas) {
+            if (c.exenta_por_cierre_remanente) continue;
             const dTot = c.antiguedad_dias;
-            const dReloj = Math.max(1, dTot);
+            const dReloj = c.es_remanente_post_desglose
+                ? Math.max(1, c.dias_financiables_efectivos || 1)
+                : Math.max(1, dTot);
             const cap = c.monto_pendiente;
-            const SuperaTope = dTot > diasTopeComRef || (dTot > diasTopeSinComRef && comodinesDispRef <= 0);
+            const SuperaTope = c.es_remanente_post_desglose
+                ? (c.dias_financiables_efectivos || 0) > 0
+                : (dTot > diasTopeComRef || (dTot > diasTopeSinComRef && comodinesDispRef <= 0));
             if (SuperaTope) {
                 const intN = parseFloat((cap * tasaRefDiaria * dReloj).toFixed(2));
                 const intV = parseFloat((intN * 0.21).toFixed(2));
@@ -427,13 +434,18 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
     const diasGraciaNat = reglas.dias_gracia_natural || 3;
     const diasTopeSinComodin = reglas.dias_tope_sin_comodin || (diasEst + diasGraciaNat);
     const diasTopeComodin = reglas.dias_total_cortesia || 14;
+    let tieneExentaCierre = false;
 
     for (const c of comp.capas) {
         const diasTotales = c.antiguedad_dias;
-        const diasRelojDesdeDia1 = Math.max(1, diasTotales);
+        const esRemPost = Boolean(c.es_remanente_post_desglose);
+        const exentaCierre = Boolean(c.exenta_por_cierre_remanente);
+        const diasRelojDesdeDia1 = esRemPost
+            ? Math.max(1, parseInt(c.dias_financiables_efectivos, 10) || 1)
+            : Math.max(1, diasTotales);
         const capitalPendiente = c.monto_pendiente;
 
-        // El reloj de interés corre desde el Día 1 de entregada la mercadería
+        // El reloj de interés corre desde el Día 1 de entregada la mercadería (o días adicionales post-desglose)
         const interesDesdeDia1Lineal = parseFloat((capitalPendiente * reglas.tasa_diaria * diasRelojDesdeDia1).toFixed(2));
         const interesDesdeDia1Compuesto = parseFloat((capitalPendiente * (Math.pow(1 + (reglas.tasa_servicio_financiero / 100), diasRelojDesdeDia1 / 30) - 1)).toFixed(2));
         const interesAcumuladoDesdeDia1 = reglas.modo_calculo === 'COMPUESTO' ? interesDesdeDia1Compuesto : interesDesdeDia1Lineal;
@@ -446,7 +458,23 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
         let interesDevengado = 0;
         let interesProyectadoCortesia = 0;
 
-        if (diasTotales <= diasEst) {
+        if (exentaCierre) {
+            ventanaCodigo = 'CIERRE_REMANENTE_EXENTO';
+            ventanaNombre = `Cierre de Remanente Post-Desglose (Ventana ${comp.ventana_cierre_remanente_dias || 4}d)`;
+            ventanaDescripcion = `Remanente posterior a un desglose previo dentro de los ${comp.ventana_cierre_remanente_dias || 4} días corridos (${c.dias_desde_ultimo_desglose ?? 0}d): exento de segunda cascada.`;
+            iconoVentana = '🛡️';
+            countEstandar++;
+            tieneExentaCierre = true;
+        } else if (esRemPost && (c.dias_financiables_efectivos || 0) > 0) {
+            ventanaCodigo = 'ASISTENCIA_FORMALIZADA';
+            ventanaNombre = `Salvavidas de Financiación Activo s/ Remanente (+${diasRelojDesdeDia1}d adicionales)`;
+            diasAsistenciaEfectiva = diasRelojDesdeDia1;
+            ventanaDescripcion = `Remanente post-desglose vencido hace ${diasAsistenciaEfectiva} días adicionales desde el último desglose (al ${reglas.tasa_servicio_financiero}% mensual + IVA, sin doble cobro previo).`;
+            iconoVentana = '🛡️';
+            countFormalizada++;
+            interesDevengado = interesAcumuladoDesdeDia1;
+            financiacionTotalDevengada += interesDevengado;
+        } else if (diasTotales <= diasEst) {
             // --- ETAPA 1: DÍAS 1 A 7 (Compromiso Habitual del Cliente — 0% Financiación, Sin Comodín) ---
             ventanaCodigo = 'MARGEN_ESTANDAR';
             ventanaNombre = `Compromiso Habitual (Días 1 a ${diasEst})`;
@@ -561,15 +589,29 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
         });
     }
 
-    financiacionTotalDevengada = parseFloat(financiacionTotalDevengada.toFixed(2));
-    financiacionIvaTotal = parseFloat(financiacionIvaTotal.toFixed(2));
-    financiacionTotalConIva = parseFloat(financiacionTotalConIva.toFixed(2));
+    const umbralMin = comp.umbral_minimo_financiacion ?? composicionSaldoService.UMBRAL_MINIMO_FACTURACION_FINANCIACION;
+    let financiacionBrutaConIva = parseFloat(financiacionTotalConIva.toFixed(2));
+    const bajoUmbral = Boolean(financiacionBrutaConIva > 0.005 && financiacionBrutaConIva < umbralMin);
+    const exentaCierreTotal = Boolean(!bajoUmbral && tieneExentaCierre && financiacionBrutaConIva <= 0.005);
+    const motivoAntiCascada = bajoUmbral
+        ? 'BAJO_UMBRAL_MINIMO'
+        : (exentaCierreTotal ? 'CIERRE_REMANENTE_POST_DESGLOSE' : null);
+
+    if (bajoUmbral) {
+        financiacionTotalDevengada = 0;
+        financiacionIvaTotal = 0;
+        financiacionTotalConIva = 0;
+    } else {
+        financiacionTotalDevengada = parseFloat(financiacionTotalDevengada.toFixed(2));
+        financiacionIvaTotal = parseFloat(financiacionIvaTotal.toFixed(2));
+        financiacionTotalConIva = financiacionBrutaConIva;
+    }
     financiacionCortesiaProyectada = parseFloat(financiacionCortesiaProyectada.toFixed(2));
     const saldoTotalAsistido = parseFloat((saldoActual + financiacionTotalDevengada).toFixed(2));
     const saldoTotalAsistidoConIva = parseFloat((saldoActual + financiacionTotalConIva).toFixed(2));
 
-    // 4. Persistencia en auditoría sombra si se solicita
-    if (opciones.persistir_sombra === true) {
+    // 4. Persistencia en auditoría sombra si se solicita (nunca en consultas con fechaCorte histórica)
+    if (opciones.persistir_sombra === true && !fechaCorteOpt) {
         try {
             for (const cs of capasSimuladas) {
                 await db.query(`
@@ -623,15 +665,23 @@ async function calcularSimulacionCuenta(cuentaId, opciones = {}, db = pool) {
 
     const politicaImputacionDefault = composicionSaldoService.resolverModoFinanciacionDefault({
         salvavidasModo: reglas.salvavidas_modo,
-        financiacionConIva: financiacionTotalConIva,
+        financiacionConIva: bajoUmbral ? financiacionBrutaConIva : financiacionTotalConIva,
         capasAbiertas: capasSimuladas,
-        preferenciaFacturacion: comp.preferencia_facturacion
+        preferenciaFacturacion: comp.preferencia_facturacion,
+        umbralMinimoFinanciacion: umbralMin,
+        motivoAntiCascada
     });
 
     return {
         cuenta_id: comp.cuenta_id,
         codigo_cliente: comp.codigo,
         cliente_nombre: comp.cliente,
+        fecha_corte_evaluada: fechaRef.toISOString(),
+        es_corte_personalizado: Boolean(fechaCorteOpt),
+        umbral_minimo_financiacion: umbralMin,
+        anti_cascada_activa: Boolean(motivoAntiCascada),
+        motivo_anti_cascada: motivoAntiCascada,
+        financiacion_omitida_anti_cascada_con_iva: bajoUmbral ? financiacionBrutaConIva : 0,
         saldo_contable_real: saldoActual,
         saldo_contable_tabla: comp.saldo_contable_tabla ?? saldoActual,
         financiacion_cobrada_pendiente_facturar: comp.financiacion_cobrada_pendiente_facturar ?? 0,
@@ -1188,7 +1238,9 @@ async function desglosarYFacturarMovimientoExistente(cuentaId, pagoMovId, modoFa
         await dbClient.query(`DELETE FROM public.factura_cuenta_corriente_movimientos WHERE id = $1`, [pagoMovId]);
         await recalcularSaldosCC(cuentaId, dbClient);
 
-        const simImputacion = await composicionSaldoService.simularImputacionPago(cuentaId, montoTotal, dbClient);
+        const simImputacion = await composicionSaldoService.simularImputacionPago(cuentaId, montoTotal, dbClient, {
+            fechaCorte: movOrig.fecha_movimiento
+        });
         if (!simImputacion || !simImputacion.tiene_financiacion_imputada || simImputacion.financiacion_con_iva_cancelada <= 0.005) {
             await dbClient.query('ROLLBACK');
             throw new Error('El movimiento de pago indicado no posee cargos de financiación devengados para desglosar.');
