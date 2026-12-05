@@ -957,6 +957,73 @@
       }
     }
 
+    async function guardarCredencialesGestorDesdeCentro(nodoId, revocarSesiones = false) {
+      const inpUser = document.getElementById(`cred-gestor-user-${Number(nodoId)}`);
+      const inpPass = document.getElementById(`cred-gestor-pass-${Number(nodoId)}`);
+      const fb = document.getElementById(`cred-gestor-fb-${Number(nodoId)}`);
+      const usuario = String(inpUser?.value || '').trim();
+      const passwordNueva = String(inpPass?.value || '');
+      if (!usuario || usuario.length < 3) {
+        if (fb) {
+          fb.textContent = 'Ingresá un usuario válido (mínimo 3 caracteres: letras, números, punto o guion).';
+          fb.style.color = '#b91c1c';
+        }
+        inpUser?.focus();
+        return;
+      }
+      if (revocarSesiones && !confirm('¿Cerrar las sesiones activas actuales de este Gestor en todos los dispositivos? Deberá volver a iniciar sesión con su usuario y clave.')) {
+        return;
+      }
+      if (fb) {
+        fb.textContent = 'Guardando credenciales...';
+        fb.style.color = '#475569';
+      }
+      try {
+        const resp = await fetch(`/api/produccion/nodos/maestro/${Number(nodoId)}/credenciales-gestor`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            gestor_usuario: usuario,
+            password_nueva: passwordNueva,
+            revocar_sesiones: Boolean(revocarSesiones)
+          })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          if (fb) {
+            fb.textContent = data.error || 'No se pudieron guardar las credenciales.';
+            fb.style.color = '#b91c1c';
+          }
+          return;
+        }
+        if (CSTATE.qrCachePorNodo[nodoId]) {
+          CSTATE.qrCachePorNodo[nodoId].nodo = {
+            ...(CSTATE.qrCachePorNodo[nodoId].nodo || {}),
+            gestor_usuario: data.gestor_usuario,
+            tiene_password_gestor: Boolean(data.tiene_password_gestor),
+            gestor_sesion_version: Number(data.gestor_sesion_version || 1)
+          };
+        }
+        if (CSTATE.fichaActual?.nodo && Number(CSTATE.fichaActual.nodo.id) === Number(nodoId)) {
+          CSTATE.fichaActual.nodo.gestor_usuario = data.gestor_usuario;
+          CSTATE.fichaActual.nodo.tiene_password_gestor = Boolean(data.tiene_password_gestor);
+        }
+        renderizarFichaIntegral();
+        const fbPost = document.getElementById(`cred-gestor-fb-${Number(nodoId)}`);
+        if (fbPost) {
+          fbPost.textContent = revocarSesiones
+            ? 'Sesiones cerradas y credenciales actualizadas.'
+            : (passwordNueva ? 'Usuario y contraseña guardados.' : 'Usuario guardado correctamente.');
+          fbPost.style.color = '#15803d';
+        }
+      } catch (e) {
+        if (fb) {
+          fb.textContent = 'Error de red al guardar credenciales.';
+          fb.style.color = '#b91c1c';
+        }
+      }
+    }
+
     function abrirModalQrZoom(titulo, subtitulo, dataUrl, linkUrl) {
       const modal = document.getElementById('qr-zoom-modal');
       const box = document.getElementById('qr-zoom-content');
@@ -1090,6 +1157,37 @@
                 <button type="button" class="btn" title="Enviar invitación y QR del Gestor por WA/Email" onclick="abrirEnvioInternoCentroNodos(${Number(n.id)}, 'gestor_y_tienda', 'gestor')">📤 Enviar</button>
                 ${qr.qr_gestor_data_url ? `<button type="button" class="btn" onclick="abrirModalQrZoom('🎛️ Panel Gestor · ${esc(n.nombre_marca)}', 'Escaneá desde el celular del Gestor', '${esc(qr.qr_gestor_data_url)}', '${esc(urlGestorMostrar)}')">🔍 QR</button>` : ''}
                 <button type="button" class="btn" title="Invalidar QR anterior y generar uno nuevo" onclick="rotarTokenGestorDesdeCentro(${Number(n.id)})">🔄</button>
+              </div>
+              <div style="margin-top:12px; padding-top:11px; border-top:1px solid #bfdbfe;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
+                  <div style="font-weight:800; font-size:0.8rem; color:#1e3a8a;">Credenciales de acceso (usuario y contraseña)</div>
+                  <span style="font-size:0.72rem; font-weight:700; padding:2px 8px; border-radius:999px; background:${(qr.nodo?.tiene_password_gestor || n.tiene_password_gestor) ? '#dcfce7' : '#fef3c7'}; color:${(qr.nodo?.tiene_password_gestor || n.tiene_password_gestor) ? '#166534' : '#92400e'};">
+                    ${(qr.nodo?.tiene_password_gestor || n.tiene_password_gestor) ? 'Clave configurada (multi-dispositivo)' : 'Sin clave definida'}
+                  </span>
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                  <div>
+                    <label for="cred-gestor-user-${Number(n.id)}" style="display:block; font-size:0.71rem; font-weight:700; color:#475569; margin-bottom:3px;">Usuario del Nodo</label>
+                    <input id="cred-gestor-user-${Number(n.id)}" type="text" autocomplete="off"
+                      value="${esc(qr.nodo?.gestor_usuario ?? n.gestor_usuario ?? '')}"
+                      placeholder="ej. paraiso.matias"
+                      style="width:100%; box-sizing:border-box; padding:7px 9px; border-radius:8px; border:1px solid #cbd5e1; font-size:0.8rem; background:#fff; color:#0f172a;" />
+                  </div>
+                  <div>
+                    <label for="cred-gestor-pass-${Number(n.id)}" style="display:block; font-size:0.71rem; font-weight:700; color:#475569; margin-bottom:3px;">Nueva contraseña</label>
+                    <input id="cred-gestor-pass-${Number(n.id)}" type="password" autocomplete="new-password"
+                      placeholder="${(qr.nodo?.tiene_password_gestor || n.tiene_password_gestor) ? 'Dejar vacío para mantener' : 'Mínimo 6 caracteres'}"
+                      style="width:100%; box-sizing:border-box; padding:7px 9px; border-radius:8px; border:1px solid #cbd5e1; font-size:0.8rem; background:#fff; color:#0f172a;" />
+                  </div>
+                </div>
+                <div style="display:flex; gap:8px; align-items:center; margin-top:8px; flex-wrap:wrap;">
+                  <button type="button" class="btn solid-blue" style="padding:6px 12px; font-size:0.78rem;" onclick="guardarCredencialesGestorDesdeCentro(${Number(n.id)}, false)">Guardar acceso</button>
+                  ${(qr.nodo?.tiene_password_gestor || n.tiene_password_gestor)
+                    ? `<button type="button" class="btn" style="padding:6px 10px; font-size:0.76rem; color:#b91c1c; border-color:#fecaca;" onclick="guardarCredencialesGestorDesdeCentro(${Number(n.id)}, true)">Cerrar sesiones activas</button>`
+                    : ''}
+                </div>
+                <div id="cred-gestor-fb-${Number(n.id)}" style="font-size:0.73rem; font-weight:700; margin-top:6px; min-height:1em; color:#475569;"></div>
+                <div style="font-size:0.71rem; color:#64748b; margin-top:2px;">Permite acceso simultáneo en varios celulares del nodo. También podés entrar con tu usuario maestro LAMDA.</div>
               </div>
             </div>
 

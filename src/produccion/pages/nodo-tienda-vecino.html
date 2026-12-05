@@ -2153,6 +2153,56 @@
     .chk-field-feedback.ok { color: #15803d; }
     .chk-field-feedback.warn { color: #b45309; }
     .chk-field-feedback.err { color: #b91c1c; }
+    .chk-field-lg input.is-missing-required,
+    .chk-field-lg select.is-missing-required {
+      border-color: #dc2626 !important;
+      background: #fef2f2 !important;
+    }
+    .chk-footer-reason {
+      display: none;
+      margin-bottom: 8px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: #b45309;
+      text-align: center;
+      line-height: 1.3;
+    }
+    .chk-addr-list {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      margin-bottom: 12px;
+    }
+    .chk-addr-card {
+      border: 1.5px solid var(--border);
+      border-radius: 13px;
+      background: #ffffff;
+      padding: 11px 13px;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+    .chk-addr-card.active {
+      border-color: var(--brand);
+      background: var(--surface-warm);
+    }
+    .chk-addr-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border);
+    }
+    .chk-addr-btn-link {
+      padding: 5px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.76rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
     .chk-row-2col {
       display: grid;
       grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
@@ -2254,14 +2304,60 @@
     .chk-map-shell {
       position: relative;
       width: 100%;
-      height: 225px;
+      height: clamp(300px, 44dvh, 420px);
       border-radius: 13px;
       overflow: hidden;
       border: 1.5px solid var(--border);
       background: #f3efe9;
       margin-top: 10px;
     }
-    .chk-map-shell #chk-leaflet-map {
+    .chk-map-shell.is-fullscreen {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      width: 100vw;
+      height: 100dvh;
+      margin: 0;
+      border-radius: 0;
+      border: none;
+      background: #ffffff;
+      display: flex;
+      flex-direction: column;
+    }
+    .chk-map-fs-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px 14px;
+      background: #ffffff;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .chk-map-shell.is-fullscreen .chk-map-fs-bar {
+      display: flex;
+    }
+    .chk-map-canvas-wrap {
+      position: relative;
+      width: 100%;
+      height: 100%;
+    }
+    .chk-map-shell.is-fullscreen .chk-map-canvas-wrap {
+      flex: 1;
+      min-height: 0;
+      height: auto;
+    }
+    .chk-map-fs-footer {
+      display: none;
+      padding: 12px 14px calc(12px + env(safe-area-inset-bottom, 0px)) 14px;
+      background: #ffffff;
+      border-top: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .chk-map-shell.is-fullscreen .chk-map-fs-footer {
+      display: block;
+    }
+    .chk-map-canvas-wrap #chk-leaflet-map {
       width: 100%;
       height: 100%;
     }
@@ -3379,6 +3475,15 @@
       ultimoPedidoConfirmado: null,
       pedidosActivosBanner: [],
       pedidoActivoBannerData: null,
+      domiciliosGuardados: [],
+      trackingUiState: {
+        pedidoKey: '',
+        recorridoAbierto: true,
+        detalleAbierto: false,
+        opcionesAbierto: false
+      },
+      trackingLastFingerprint: '',
+      miCuentaLastFingerprint: '',
       ofertaEnfocadaId: 0,
       skuEnfocado: '',
       _scrollOfertaHecho: false,
@@ -3390,6 +3495,11 @@
         telefono: '',
         direccion: '',
         entrecalles: '',
+        modoDomicilioBarrial: 'NUEVO',
+        domicilioSeleccionadoId: '',
+        domicilioEditandoId: '',
+        etiquetaDomicilio: '',
+        domicilioEsDefault: true,
         cpPostal: '',
         operadorPostal: 'CORREO_ARGENTINO',
         provinciaCodigo: '',
@@ -5877,7 +5987,7 @@
       const hayPedidoPendienteTransf = Boolean(
         ped &&
         !data?.seguimiento?.anulado &&
-        Number(data?.seguimiento?.hito_actual || 1) < 6 &&
+        !esPedidoFinalizadoTracking(data?.seguimiento) &&
         !ped.pago_confirmado &&
         ped.medio_pago === 'TRANSFERENCIA'
       );
@@ -8039,27 +8149,34 @@
       const telNormObjPre = normalizarWhatsAppAr(telRawPre);
       const telPre = telNormObjPre.ok ? telNormObjPre.inputFormateado : telRawPre;
 
-      const callePre = String(idGuardada.domicilio_calle || '').trim();
-      const alturaPre = String(idGuardada.domicilio_altura || '').trim();
-      const sinNumPre = Boolean(idGuardada.domicilio_sin_numero ?? idGuardada.direccion_sin_numero);
-      const tipoDomPre = ['CASA', 'DEPTO', 'BARRIO_CERRADO', 'LOCAL', 'OTRO'].includes(String(idGuardada.tipo_domicilio || '').toUpperCase())
-        ? String(idGuardada.tipo_domicilio).toUpperCase()
-        : 'CASA';
-      const tipoOtroPre = String(idGuardada.domicilio_tipo_otro || '').trim();
-      const pisoPre = String(idGuardada.domicilio_piso_depto || '').trim();
-      const entrePre = limpiarPrefijoDomicilioVecino(idGuardada.domicilio_entrecalles || '');
-      const refPre = limpiarPrefijoDomicilioVecino(idGuardada.domicilio_referencia || '');
+      const libretaLocal = normalizarDomiciliosGuardadosLocal(idGuardada.domicilios_guardados, idGuardada);
+      STATE.domiciliosGuardados = libretaLocal;
+      const barrialesGuardados = libretaLocal.filter(d => d.ambito === 'BARRIAL');
+      const domBarrialActivo = barrialesGuardados.find(d => d.es_default) || barrialesGuardados[0] || null;
 
-      const latGuard = Number(idGuardada.latitud);
-      const lngGuard = Number(idGuardada.longitud);
+      const callePre = String(domBarrialActivo?.domicilio_calle || idGuardada.domicilio_calle || '').trim();
+      const alturaPre = String(domBarrialActivo?.domicilio_altura || idGuardada.domicilio_altura || '').trim();
+      const sinNumPre = Boolean(domBarrialActivo ? domBarrialActivo.domicilio_sin_numero : (idGuardada.domicilio_sin_numero ?? idGuardada.direccion_sin_numero));
+      const tipoDomPre = ['CASA', 'DEPTO', 'BARRIO_CERRADO', 'LOCAL', 'OTRO'].includes(String(domBarrialActivo?.tipo_domicilio || idGuardada.tipo_domicilio || '').toUpperCase())
+        ? String(domBarrialActivo?.tipo_domicilio || idGuardada.tipo_domicilio).toUpperCase()
+        : 'CASA';
+      const tipoOtroPre = String(domBarrialActivo?.domicilio_tipo_otro || idGuardada.domicilio_tipo_otro || '').trim();
+      const pisoPre = String(domBarrialActivo?.domicilio_piso_depto || idGuardada.domicilio_piso_depto || '').trim();
+      const entrePre = limpiarPrefijoDomicilioVecino(domBarrialActivo?.domicilio_entrecalles || idGuardada.domicilio_entrecalles || '');
+      const refPre = limpiarPrefijoDomicilioVecino(domBarrialActivo?.domicilio_referencia || idGuardada.domicilio_referencia || '');
+
+      const latGuard = Number(domBarrialActivo?.latitud ?? idGuardada.latitud);
+      const lngGuard = Number(domBarrialActivo?.longitud ?? idGuardada.longitud);
       const claveDirActual = `${_normalizarDirCheckPin(callePre)}|${_normalizarDirCheckPin(sinNumPre ? 'S/N' : alturaPre)}`;
-      const claveDirPinBase = _normalizarDirCheckPin(idGuardada.dir_pin_base || '');
-      const tieneLatValida = Number.isFinite(latGuard) && Number.isFinite(lngGuard) && latGuard !== 0;
+      const claveDirPinBase = domBarrialActivo
+        ? claveDirActual
+        : _normalizarDirCheckPin(idGuardada.dir_pin_base || '');
+      const tieneLatValida = Number.isFinite(latGuard) && Number.isFinite(lngGuard) && latGuard !== 0 && lngGuard !== 0;
 
       if (tieneLatValida && claveDirActual && claveDirPinBase && claveDirPinBase === claveDirActual) {
         window._savedVecinoLat = Number(latGuard.toFixed(7));
         window._savedVecinoLng = Number(lngGuard.toFixed(7));
-        window._savedVecinoGpsOrigen = String(idGuardada.gps_origen || 'VECINO_PREVIO');
+        window._savedVecinoGpsOrigen = String(domBarrialActivo?.gps_origen || idGuardada.gps_origen || 'VECINO_PREVIO');
         window._savedVecinoDirPinBase = claveDirActual;
       } else {
         window._savedVecinoLat = null;
@@ -8102,6 +8219,11 @@
         telefono: telPre,
         teniaDatosGuardados: tieneIdentidadPrevia,
         editandoDatosPersonales: !tieneIdentidadPrevia,
+        modoDomicilioBarrial: barrialesGuardados.length > 0 ? 'LISTA' : 'NUEVO',
+        domicilioSeleccionadoId: domBarrialActivo?.id || '',
+        domicilioEditandoId: '',
+        etiquetaDomicilio: domBarrialActivo?.etiqueta || '',
+        domicilioEsDefault: domBarrialActivo ? Boolean(domBarrialActivo.es_default) : true,
         tipoDomicilio: tipoDomPre,
         domicilioTipoOtro: tipoOtroPre,
         domicilioCalle: callePre,
@@ -8187,6 +8309,10 @@
       if (inpDomEntre) w.domicilioEntrecalles = inpDomEntre.value;
       const inpDomRef = document.getElementById('chk-dom-referencia');
       if (inpDomRef) w.domicilioReferencia = inpDomRef.value;
+      const inpDomEt = document.getElementById('chk-dom-etiqueta');
+      if (inpDomEt) w.etiquetaDomicilio = inpDomEt.value;
+      const chkDomDef = document.getElementById('chk-dom-default');
+      if (chkDomDef) w.domicilioEsDefault = Boolean(chkDomDef.checked);
       const inpCp = document.getElementById('chk-postal-cp');
       if (inpCp) {
         w.cpPostal = String(inpCp.value || '').replace(/\D+/g, '').slice(0, 4);
@@ -8365,16 +8491,75 @@
       if (btn) btn.disabled = !validarPasoCheckoutWizard('cp_modalidad');
     }
 
-    function onInputDestinoPostalCheckout() {
-      sincronizarInputsPasoVisibleCheckout();
+    function actualizarEstadoValidacionDestinoPostalUI(focoEnAltura = false) {
+      const w = STATE.checkoutWiz || {};
+      const faltaAltPostal = w.modalidadElegida !== 'PAQUETERIA_SUCURSAL'
+        && !w.sinNumeroPostal
+        && !String(w.alturaPostal || '').trim();
+      const callePostalOk = w.modalidadElegida === 'PAQUETERIA_SUCURSAL' || String(w.callePostal || '').trim().length >= 2;
       const inpAlt = document.getElementById('chk-postal-altura');
+      const fbAlt = document.getElementById('chk-postal-altura-feedback');
       if (inpAlt) {
-        inpAlt.disabled = Boolean(STATE.checkoutWiz.sinNumeroPostal);
-        if (STATE.checkoutWiz.sinNumeroPostal) inpAlt.value = 'S/N';
-        else if (inpAlt.value === 'S/N') inpAlt.value = '';
+        inpAlt.disabled = Boolean(w.sinNumeroPostal);
+        if (w.sinNumeroPostal) {
+          inpAlt.value = 'S/N';
+          inpAlt.classList.remove('is-missing-required');
+        } else {
+          if (inpAlt.value === 'S/N') inpAlt.value = '';
+          const mostrarError = faltaAltPostal && (Boolean(w._forzarAvisoAlturaPostal) || callePostalOk);
+          inpAlt.classList.toggle('is-missing-required', mostrarError);
+          if (focoEnAltura) {
+            try { inpAlt.focus(); } catch (_) {}
+          }
+        }
+      }
+      if (fbAlt) {
+        if (!w.sinNumeroPostal && faltaAltPostal && (Boolean(w._forzarAvisoAlturaPostal) || callePostalOk)) {
+          fbAlt.className = 'chk-field-feedback err';
+          fbAlt.textContent = 'Ingresá el número de altura o marcá "Sin número".';
+        } else {
+          fbAlt.className = 'chk-field-feedback';
+          fbAlt.textContent = '';
+        }
       }
       const btn = document.getElementById('chk-btn-continuar');
-      if (btn) btn.disabled = !validarPasoCheckoutWizard('destino_postal');
+      const valido = validarPasoCheckoutWizard('destino_postal');
+      if (btn) btn.disabled = !valido;
+      const reasonEl = document.getElementById('chk-footer-reason');
+      if (reasonEl && w.pasoActualKey === 'destino_postal') {
+        if (valido) {
+          reasonEl.style.display = 'none';
+          reasonEl.textContent = '';
+        } else if (faltaAltPostal && callePostalOk) {
+          reasonEl.style.display = 'block';
+          reasonEl.textContent = 'Falta completar el número de altura o marcar S/N.';
+        } else {
+          reasonEl.style.display = 'block';
+          reasonEl.textContent = w.modalidadElegida === 'PAQUETERIA_SUCURSAL'
+            ? 'Completá provincia, localidad y sucursal para continuar.'
+            : 'Completá localidad, calle y altura para continuar.';
+        }
+      }
+    }
+
+    function onInputDestinoPostalCheckout() {
+      sincronizarInputsPasoVisibleCheckout();
+      if (STATE.checkoutWiz.sinNumeroPostal || String(STATE.checkoutWiz.alturaPostal || '').trim()) {
+        STATE.checkoutWiz._forzarAvisoAlturaPostal = false;
+      }
+      actualizarEstadoValidacionDestinoPostalUI(false);
+    }
+
+    function onToggleSinNumeroPostalCheckout(checked) {
+      STATE.checkoutWiz.sinNumeroPostal = Boolean(checked);
+      if (!checked && (STATE.checkoutWiz.alturaPostal === 'S/N' || !String(STATE.checkoutWiz.alturaPostal || '').trim())) {
+        STATE.checkoutWiz.alturaPostal = '';
+        STATE.checkoutWiz._forzarAvisoAlturaPostal = true;
+        actualizarEstadoValidacionDestinoPostalUI(true);
+      } else {
+        STATE.checkoutWiz._forzarAvisoAlturaPostal = false;
+        actualizarEstadoValidacionDestinoPostalUI(false);
+      }
     }
 
     function onInputDestinatarioPostalCheckout() {
@@ -8396,11 +8581,55 @@
       renderContenidoModalCheckout();
     }
 
+    function _guardarDomicilioWizardEnLibreta(silenciosoRemoto = false) {
+      const w = STATE.checkoutWiz;
+      if (w.modalidadElegida !== 'ENVIO_BARRIAL') return;
+      const val = validarDomicilioEstructuradoWizard(w);
+      if (!val.ok) return;
+      const esNuevo = w.modoDomicilioBarrial === 'NUEVO' || !w.domicilioEditandoId;
+      const idTarget = w.modoDomicilioBarrial === 'EDITAR'
+        ? (w.domicilioEditandoId || w.domicilioSeleccionadoId)
+        : (w.modoDomicilioBarrial === 'LISTA' ? w.domicilioSeleccionadoId : '');
+      const lbls = { CASA: 'Casa', DEPTO: 'Depto', BARRIO_CERRADO: 'Barrio Cerrado', LOCAL: 'Local', OTRO: val.domicilio.domicilio_tipo_otro || 'Otro' };
+      const tienePinActual = Number.isFinite(Number(window._savedVecinoLat)) && Number.isFinite(Number(window._savedVecinoLng)) && Number(window._savedVecinoLat) !== 0;
+      const claveActual = _normalizarDirCheckPin(`${val.domicilio.domicilio_calle}|${val.domicilio.domicilio_sin_numero ? 'S/N' : val.domicilio.domicilio_altura}`);
+      const pinCorresponde = tienePinActual && (!window._savedVecinoDirPinBase || window._savedVecinoDirPinBase === claveActual);
+      const nuevaLista = fusionarDomicilioEnLibretaLocal(STATE.domiciliosGuardados, {
+        id: esNuevo ? undefined : idTarget,
+        ambito: 'BARRIAL',
+        etiqueta: String(w.etiquetaDomicilio || '').trim() || lbls[val.domicilio.tipo_domicilio] || 'Casa',
+        es_default: w.domicilioEsDefault !== false,
+        ...val.domicilio,
+        latitud: pinCorresponde ? Number(window._savedVecinoLat) : null,
+        longitud: pinCorresponde ? Number(window._savedVecinoLng) : null,
+        gps_origen: pinCorresponde ? (window._savedVecinoGpsOrigen || 'VECINO_PIN_MAPA') : ''
+      });
+      const elegido = nuevaLista.find(d =>
+        d.ambito === 'BARRIAL' &&
+        d.domicilio_calle.toLowerCase() === val.domicilio.domicilio_calle.toLowerCase() &&
+        String(d.domicilio_altura || '').toLowerCase() === String(val.domicilio.domicilio_altura || '').toLowerCase()
+      ) || nuevaLista[0];
+      if (elegido) {
+        w.domicilioSeleccionadoId = elegido.id;
+        w.domicilioEditandoId = '';
+        w.etiquetaDomicilio = elegido.etiqueta;
+        w.domicilioEsDefault = Boolean(elegido.es_default);
+      }
+      w.modoDomicilioBarrial = 'LISTA';
+      guardarIdentidadVecinoLocal({ domicilios_guardados: nuevaLista });
+      if (!silenciosoRemoto && STATE.portalToken) {
+        sincronizarDomiciliosVecinoRemoto(nuevaLista);
+      }
+    }
+
     function avanzarPasoCheckoutWizard() {
       if (STATE.checkoutWiz.enviandoPedido) return;
       sincronizarInputsPasoVisibleCheckout();
       const actual = STATE.checkoutWiz.pasoActualKey;
       if (!validarPasoCheckoutWizard(actual)) return;
+      if (actual === 'datos_entrega' && STATE.checkoutWiz.modalidadElegida === 'ENVIO_BARRIAL' && STATE.checkoutWiz.modoDomicilioBarrial !== 'LISTA') {
+        _guardarDomicilioWizardEnLibreta(false);
+      }
       const pasos = obtenerPasosCheckoutWizard();
       const idx = pasos.indexOf(actual);
       if (idx >= 0 && idx < pasos.length - 1) {
@@ -8483,31 +8712,215 @@
       }
     }
 
-    function actualizarBotonContinuarDatosEntregaUI() {
-      const domEl = document.getElementById('chk-dom-feedback');
+    function aplicarDomicilioBarrialAlWizard(dom) {
+      if (!dom) return;
       const w = STATE.checkoutWiz;
-      if (domEl && w.modalidadElegida === 'ENVIO_BARRIAL') {
+      w.domicilioSeleccionadoId = dom.id || '';
+      w.etiquetaDomicilio = dom.etiqueta || '';
+      w.domicilioEsDefault = Boolean(dom.es_default);
+      w.tipoDomicilio = dom.tipo_domicilio || 'CASA';
+      w.domicilioTipoOtro = dom.domicilio_tipo_otro || '';
+      w.domicilioCalle = dom.domicilio_calle || '';
+      w.domicilioAltura = dom.domicilio_altura || '';
+      w.domicilioSinNumero = Boolean(dom.domicilio_sin_numero);
+      w.domicilioPisoDepto = dom.domicilio_piso_depto || '';
+      w.domicilioEntrecalles = dom.domicilio_entrecalles || '';
+      w.domicilioReferencia = dom.domicilio_referencia || '';
+      w._forzarAvisoAlturaBarrial = false;
+      const latN = Number(dom.latitud);
+      const lngN = Number(dom.longitud);
+      if (Number.isFinite(latN) && Number.isFinite(lngN) && latN !== 0 && lngN !== 0) {
+        window._savedVecinoLat = Number(latN.toFixed(7));
+        window._savedVecinoLng = Number(lngN.toFixed(7));
+        window._savedVecinoGpsOrigen = dom.gps_origen || 'VECINO_PIN_MAPA';
+        window._savedVecinoDirPinBase = _normalizarDirCheckPin(`${dom.domicilio_calle || ''}|${dom.domicilio_sin_numero ? 'S/N' : (dom.domicilio_altura || '')}`);
+        w.estadoMapaPin = 'UBICACION_GUARDADA';
+      } else {
+        window._savedVecinoLat = null;
+        window._savedVecinoLng = null;
+        window._savedVecinoGpsOrigen = null;
+        window._savedVecinoDirPinBase = '';
+        w.estadoMapaPin = 'SIN_CONFIRMAR';
+      }
+      window._chkAutoCenteredKey = '';
+    }
+
+    function seleccionarDomicilioBarrialCheckout(id) {
+      const dom = (STATE.domiciliosGuardados || []).find(d => d.id === id);
+      if (!dom) return;
+      aplicarDomicilioBarrialAlWizard(dom);
+      STATE.checkoutWiz.modoDomicilioBarrial = 'LISTA';
+      renderContenidoModalCheckout();
+    }
+
+    function editarDomicilioBarrialCheckout(id) {
+      const dom = (STATE.domiciliosGuardados || []).find(d => d.id === id);
+      if (!dom) return;
+      aplicarDomicilioBarrialAlWizard(dom);
+      STATE.checkoutWiz.modoDomicilioBarrial = 'EDITAR';
+      STATE.checkoutWiz.domicilioEditandoId = dom.id;
+      renderContenidoModalCheckout();
+    }
+
+    function nuevoDomicilioBarrialCheckout() {
+      const w = STATE.checkoutWiz;
+      w.modoDomicilioBarrial = 'NUEVO';
+      w.domicilioEditandoId = '';
+      w.etiquetaDomicilio = '';
+      w.domicilioEsDefault = false;
+      w.tipoDomicilio = 'CASA';
+      w.domicilioTipoOtro = '';
+      w.domicilioCalle = '';
+      w.domicilioAltura = '';
+      w.domicilioSinNumero = false;
+      w.domicilioPisoDepto = '';
+      w.domicilioEntrecalles = '';
+      w.domicilioReferencia = '';
+      w._forzarAvisoAlturaBarrial = false;
+      window._savedVecinoLat = null;
+      window._savedVecinoLng = null;
+      window._savedVecinoGpsOrigen = null;
+      window._savedVecinoDirPinBase = '';
+      w.estadoMapaPin = 'SIN_CONFIRMAR';
+      window._chkAutoCenteredKey = '';
+      renderContenidoModalCheckout();
+    }
+
+    function volverAListaDomiciliosCheckout() {
+      const barriales = (STATE.domiciliosGuardados || []).filter(d => d.ambito === 'BARRIAL');
+      if (barriales.length === 0) return;
+      const sel = barriales.find(d => d.id === STATE.checkoutWiz.domicilioSeleccionadoId)
+        || barriales.find(d => d.es_default)
+        || barriales[0];
+      aplicarDomicilioBarrialAlWizard(sel);
+      STATE.checkoutWiz.modoDomicilioBarrial = 'LISTA';
+      STATE.checkoutWiz.domicilioEditandoId = '';
+      renderContenidoModalCheckout();
+    }
+
+    function guardarSoloDomicilioEnLibretaCheckout() {
+      sincronizarInputsPasoVisibleCheckout();
+      if (!validarDomicilioEstructuradoWizard(STATE.checkoutWiz).ok) {
+        STATE.checkoutWiz._forzarAvisoAlturaBarrial = !STATE.checkoutWiz.domicilioSinNumero && !String(STATE.checkoutWiz.domicilioAltura || '').trim();
+        actualizarBotonContinuarDatosEntregaUI(true);
+        return;
+      }
+      _guardarDomicilioWizardEnLibreta(false);
+      renderContenidoModalCheckout();
+    }
+
+    function marcarDomicilioDefaultCheckout(id) {
+      const lista = normalizarDomiciliosGuardadosLocal(STATE.domiciliosGuardados, null);
+      const target = lista.find(d => d.id === id);
+      if (!target) return;
+      for (const d of lista) {
+        if (d.ambito === target.ambito) d.es_default = (d.id === target.id);
+      }
+      aplicarDomicilioBarrialAlWizard(target);
+      STATE.checkoutWiz.modoDomicilioBarrial = 'LISTA';
+      guardarIdentidadVecinoLocal({ domicilios_guardados: lista });
+      if (STATE.portalToken) sincronizarDomiciliosVecinoRemoto(lista);
+      renderContenidoModalCheckout();
+    }
+
+    function eliminarDomicilioBarrialCheckout(id) {
+      const barriales = (STATE.domiciliosGuardados || []).filter(d => d.ambito === 'BARRIAL');
+      if (barriales.length <= 1) return;
+      const restante = (STATE.domiciliosGuardados || []).filter(d => d.id !== id);
+      const normalizados = normalizarDomiciliosGuardadosLocal(restante, null);
+      const sig = normalizados.find(d => d.ambito === 'BARRIAL' && d.es_default)
+        || normalizados.find(d => d.ambito === 'BARRIAL')
+        || null;
+      if (sig) aplicarDomicilioBarrialAlWizard(sig);
+      STATE.checkoutWiz.modoDomicilioBarrial = sig ? 'LISTA' : 'NUEVO';
+      guardarIdentidadVecinoLocal({ domicilios_guardados: normalizados });
+      if (STATE.portalToken) sincronizarDomiciliosVecinoRemoto(normalizados);
+      renderContenidoModalCheckout();
+    }
+
+    function actualizarBotonContinuarDatosEntregaUI(focoSiFaltaAltura = false) {
+      const domEl = document.getElementById('chk-dom-feedback');
+      const inpAlt = document.getElementById('chk-dom-altura');
+      const fbAlt = document.getElementById('chk-dom-altura-feedback');
+      const w = STATE.checkoutWiz;
+      const faltaAltura = w.modalidadElegida === 'ENVIO_BARRIAL'
+        && w.modoDomicilioBarrial !== 'LISTA'
+        && !w.domicilioSinNumero
+        && (!String(w.domicilioAltura || '').trim() || !/[0-9]/.test(String(w.domicilioAltura || '').trim()));
+      const tieneCalle = Boolean(String(w.domicilioCalle || '').trim().length >= 2);
+      const mostrarErrorAltura = faltaAltura && (Boolean(w._forzarAvisoAlturaBarrial) || tieneCalle);
+
+      if (inpAlt) {
+        inpAlt.disabled = Boolean(w.domicilioSinNumero);
+        if (w.domicilioSinNumero) {
+          inpAlt.value = 'S/N';
+          inpAlt.classList.remove('is-missing-required');
+        } else {
+          if (inpAlt.value === 'S/N') inpAlt.value = '';
+          inpAlt.classList.toggle('is-missing-required', mostrarErrorAltura);
+          if (focoSiFaltaAltura && faltaAltura) {
+            try { inpAlt.focus(); } catch (_) {}
+          }
+        }
+      }
+      if (fbAlt) {
+        if (mostrarErrorAltura) {
+          fbAlt.className = 'chk-field-feedback err';
+          fbAlt.textContent = 'Ingresá el número de altura o marcá "Sin número".';
+        } else {
+          fbAlt.className = 'chk-field-feedback';
+          fbAlt.textContent = '';
+        }
+      }
+
+      if (domEl && w.modalidadElegida === 'ENVIO_BARRIAL' && w.modoDomicilioBarrial !== 'LISTA') {
         const val = validarDomicilioEstructuradoWizard(w);
         if (!String(w.domicilioCalle || '').trim()) {
           domEl.className = 'chk-field-feedback';
           domEl.textContent = 'Ingresá calle y número exacto (o marcá Sin número).';
         } else if (val.ok) {
           domEl.className = 'chk-field-feedback ok';
-          domEl.textContent = `✓ Domicilio listo: ${construirResumenDomicilioParaResumen(val.domicilio)}`;
+          domEl.textContent = `Domicilio listo: ${construirResumenDomicilioParaResumen(val.domicilio)}`;
         } else {
           domEl.className = 'chk-field-feedback warn';
-          domEl.textContent = `ℹ️ ${val.error}`;
+          domEl.textContent = val.error;
         }
       }
+
       const btn = document.getElementById('chk-btn-continuar');
+      const valido = validarPasoCheckoutWizard(w.pasoActualKey);
       if (btn) {
-        btn.disabled = !validarPasoCheckoutWizard(w.pasoActualKey);
+        btn.disabled = !valido;
+      }
+
+      const reasonEl = document.getElementById('chk-footer-reason');
+      if (reasonEl && w.pasoActualKey === 'datos_entrega') {
+        if (valido) {
+          reasonEl.style.display = 'none';
+          reasonEl.textContent = '';
+        } else if (!validarNombreApellidoVecino(w.nombre).ok || !normalizarWhatsAppAr(w.telefono).ok) {
+          reasonEl.style.display = 'block';
+          reasonEl.textContent = 'Completá tu nombre completo y WhatsApp para continuar.';
+        } else if (faltaAltura && (tieneCalle || w._forzarAvisoAlturaBarrial)) {
+          reasonEl.style.display = 'block';
+          reasonEl.textContent = 'Falta completar el número de altura o marcar "Sin número".';
+        } else if (w.modalidadElegida === 'ENVIO_BARRIAL') {
+          const val = validarDomicilioEstructuradoWizard(w);
+          reasonEl.style.display = 'block';
+          reasonEl.textContent = val.error || 'Completá tu domicilio para continuar.';
+        } else {
+          reasonEl.style.display = 'none';
+          reasonEl.textContent = '';
+        }
       }
     }
 
     function onInputDatosCheckoutWizard() {
       const prevClaveDir = _normalizarDirCheckPin(`${STATE.checkoutWiz.domicilioCalle || ''}|${STATE.checkoutWiz.domicilioSinNumero ? 'S/N' : (STATE.checkoutWiz.domicilioAltura || '')}`);
       sincronizarInputsPasoVisibleCheckout();
+      if (STATE.checkoutWiz.domicilioSinNumero || /[0-9]/.test(String(STATE.checkoutWiz.domicilioAltura || ''))) {
+        STATE.checkoutWiz._forzarAvisoAlturaBarrial = false;
+      }
       const nuevaClaveDir = _normalizarDirCheckPin(`${STATE.checkoutWiz.domicilioCalle || ''}|${STATE.checkoutWiz.domicilioSinNumero ? 'S/N' : (STATE.checkoutWiz.domicilioAltura || '')}`);
       if (prevClaveDir !== nuevaClaveDir && window._savedVecinoDirPinBase && window._savedVecinoDirPinBase !== nuevaClaveDir) {
         STATE.checkoutWiz.estadoMapaPin = 'SIN_CONFIRMAR';
@@ -8515,18 +8928,26 @@
         window._savedVecinoLng = null;
       }
       actualizarFeedbackDatosCheckoutUI();
-      actualizarBotonContinuarDatosEntregaUI();
+      actualizarBotonContinuarDatosEntregaUI(false);
     }
 
     function onToggleSinNumeroDomicilio(checked) {
       STATE.checkoutWiz.domicilioSinNumero = Boolean(checked);
+      if (STATE.checkoutWiz.domicilioSinNumero) {
+        STATE.checkoutWiz._forzarAvisoAlturaBarrial = false;
+      } else {
+        if (STATE.checkoutWiz.domicilioAltura === 'S/N') STATE.checkoutWiz.domicilioAltura = '';
+        if (!String(STATE.checkoutWiz.domicilioAltura || '').trim()) {
+          STATE.checkoutWiz._forzarAvisoAlturaBarrial = true;
+        }
+      }
       const inpAlt = document.getElementById('chk-dom-altura');
       if (inpAlt) {
         inpAlt.disabled = STATE.checkoutWiz.domicilioSinNumero;
         if (STATE.checkoutWiz.domicilioSinNumero) inpAlt.value = 'S/N';
         else inpAlt.value = STATE.checkoutWiz.domicilioAltura === 'S/N' ? '' : (STATE.checkoutWiz.domicilioAltura || '');
       }
-      actualizarBotonContinuarDatosEntregaUI();
+      actualizarBotonContinuarDatosEntregaUI(!STATE.checkoutWiz.domicilioSinNumero && !String(STATE.checkoutWiz.domicilioAltura || '').trim());
     }
 
     function onInputTelefonoCheckoutWizard(inp) {
@@ -8560,9 +8981,7 @@
 
     function actualizarEstadoGpsCheckoutUI() {
       const w = STATE.checkoutWiz || {};
-      const statusEl = document.getElementById('chk-gps-status-txt');
       const badgeEl = document.getElementById('chk-ubicacion-guardada-badge');
-      const quitBtn = document.getElementById('chk-btn-quitar-pin');
       const chipEl = document.getElementById('chk-map-hint-chip');
       const dotEl = document.getElementById('chk-map-crosshair-dot');
       const btnCont = document.getElementById('chk-btn-continuar');
@@ -8571,46 +8990,40 @@
         Number.isFinite(Number(window._savedVecinoLng)) &&
         Number(window._savedVecinoLat) !== 0;
 
-      if (statusEl) {
-        if (pinGuardado) {
-          statusEl.style.color = '#15803d';
-          statusEl.textContent = 'Tu casa quedó marcada exactamente donde apuntó la mira. Podés mover el mapa si querés ajustarla.';
-        } else {
-          statusEl.style.color = '#92400e';
-          statusEl.textContent = 'Mové el mapa, tocá tu casa o usá «📍 Usar mi ubicación actual» para marcar la puerta. También podés tocar «Continuar sin mapa».';
-        }
-      }
       if (badgeEl) {
         badgeEl.style.display = pinGuardado ? 'inline-flex' : 'none';
       }
       if (chipEl) {
         chipEl.className = pinGuardado ? 'chk-map-hint-chip ok' : 'chk-map-hint-chip';
-        chipEl.textContent = pinGuardado ? '✅ Ubicación guardada' : 'Tocá o mové el mapa hasta tu puerta';
+        chipEl.textContent = pinGuardado ? 'Ubicación guardada' : 'Mové el mapa hasta tu puerta';
       }
       if (dotEl) {
         dotEl.className = pinGuardado ? 'chk-map-crosshair-dot' : 'chk-map-crosshair-dot pendiente';
-      }
-      if (quitBtn) {
-        quitBtn.style.display = pinGuardado ? 'inline-flex' : 'none';
       }
       if (btnCont && w.pasoActualKey === 'mapa') {
         btnCont.disabled = !pinGuardado;
       }
     }
 
-    function limpiarUbicacionCheckoutVecino() {
-      window._savedVecinoLat = null;
-      window._savedVecinoLng = null;
-      window._savedVecinoGpsOrigen = null;
-      window._savedVecinoDirPinBase = '';
-      if (STATE.checkoutWiz) STATE.checkoutWiz.estadoMapaPin = 'SIN_CONFIRMAR';
-      guardarIdentidadVecinoLocal({ latitud: null, longitud: null, gps_origen: '', dir_pin_base: '' });
-      actualizarEstadoGpsCheckoutUI();
-      if (window._chkLeafletMap) {
-        const cLat = Number(STATE.nodo?.zona_centro_lat) || -35.0021028;
-        const cLng = Number(STATE.nodo?.zona_centro_lng) || -58.0059058;
-        window._chkLeafletMap.setView([cLat, cLng], 15);
+    function abrirMapaFullscreenCheckout() {
+      const shell = document.getElementById('chk-map-shell');
+      if (!shell) return;
+      shell.classList.add('is-fullscreen');
+      setTimeout(() => {
+        try { window._chkLeafletMap?.invalidateSize(); } catch (_) {}
+      }, 120);
+    }
+
+    function cerrarMapaFullscreenCheckout(confirmar = false) {
+      const shell = document.getElementById('chk-map-shell');
+      if (confirmar && window._chkLeafletMap) {
+        const c = window._chkLeafletMap.getCenter();
+        if (c) fijarPinCheckoutVecinoDesdeMapa(c.lat, c.lng, window._savedVecinoGpsOrigen || 'VECINO_PIN_MAPA');
       }
+      if (shell) shell.classList.remove('is-fullscreen');
+      setTimeout(() => {
+        try { window._chkLeafletMap?.invalidateSize(); } catch (_) {}
+      }, 120);
     }
 
     function fijarPinCheckoutVecinoDesdeMapa(lat, lng, origen = 'VECINO_PIN_MAPA') {
@@ -8767,30 +9180,21 @@
 
     function capturarUbicacionActualCheckoutVecino() {
       const btn = document.getElementById('chk-btn-gps-actual');
-      const statusEl = document.getElementById('chk-gps-status-txt');
+      const btnFs = document.getElementById('chk-btn-gps-actual-fs');
+      const setLabel = (disabled, txt) => {
+        if (btn) { btn.disabled = disabled; btn.textContent = txt; }
+        if (btnFs) { btnFs.disabled = disabled; btnFs.textContent = txt; }
+      };
       if (!navigator.geolocation) {
-        if (statusEl) {
-          statusEl.style.color = '#b45309';
-          statusEl.textContent = 'No pudimos usar GPS automático acá. Mové el mapa con el dedo o seguí directamente con tu calle escrita.';
-        }
+        const chip = document.getElementById('chk-map-hint-chip');
+        if (chip) chip.textContent = 'GPS no disponible. Mové el mapa hasta tu puerta';
         return;
       }
-      if (btn) {
-        btn.disabled = true;
-        btn.textContent = '📡 Buscando GPS...';
-      }
+      setLabel(true, 'Buscando GPS...');
       navigator.geolocation.getCurrentPosition(
         (pos) => {
-          if (btn) {
-            btn.disabled = false;
-            btn.textContent = '📍 Usar mi ubicación actual';
-          }
+          setLabel(false, 'Usar mi ubicación actual');
           fijarPinCheckoutVecinoDesdeMapa(pos.coords.latitude, pos.coords.longitude, 'VECINO_GPS');
-          STATE.mostrarMapaCheckoutVecino = true;
-          const wrap = document.getElementById('chk-mapa-wrapper');
-          const toggleBtn = document.getElementById('chk-btn-toggle-mapa');
-          if (wrap) wrap.style.display = 'block';
-          if (toggleBtn) toggleBtn.textContent = 'Ocultar mapa';
           if (window._chkLeafletMap) {
             window._chkLeafletMap.setView([window._savedVecinoLat, window._savedVecinoLng], 17);
             setTimeout(() => { try { window._chkLeafletMap.invalidateSize(); } catch (_) {} }, 120);
@@ -8799,14 +9203,9 @@
           }
         },
         () => {
-          if (btn) {
-            btn.disabled = false;
-            btn.textContent = '📍 Usar mi ubicación actual';
-          }
-          if (statusEl) {
-            statusEl.style.color = '#b45309';
-            statusEl.textContent = 'No hay problema: si rechazaste el GPS podés mover el mapa o continuar directo con tu calle escrita.';
-          }
+          setLabel(false, 'Usar mi ubicación actual');
+          const chip = document.getElementById('chk-map-hint-chip');
+          if (chip) chip.textContent = 'Mové el mapa manualmente hasta tu puerta';
         },
         { enableHighAccuracy: true, timeout: 9000, maximumAge: 60000 }
       );
@@ -8973,17 +9372,18 @@
                 oninput="onInputDestinoPostalCheckout()">
             </div>
 
-            <div style="display:grid; grid-template-columns:1fr auto; gap:10px; align-items:end; margin-bottom:15px;">
+            <div style="display:grid; grid-template-columns:1fr auto; gap:10px; align-items:start; margin-bottom:15px;">
               <div class="chk-field-lg" style="margin-bottom:0;">
                 <label for="chk-postal-altura">Altura / Número *</label>
                 <input type="text" inputmode="numeric" id="chk-postal-altura"
                   placeholder="Ej: 450"
                   ${w.sinNumeroPostal ? 'disabled value="S/N"' : `value="${esc(w.alturaPostal || '')}"`}
                   oninput="onInputDestinoPostalCheckout()">
+                <div id="chk-postal-altura-feedback" class="chk-field-feedback"></div>
               </div>
-              <label style="display:inline-flex; align-items:center; gap:7px; min-height:52px; padding:0 13px; border-radius:13px; border:1.5px solid var(--border); background:var(--card); font-size:0.86rem; font-weight:900; color:var(--text); cursor:pointer; user-select:none;">
-                <input type="checkbox" id="chk-postal-sn" ${w.sinNumeroPostal ? 'checked' : ''} onchange="onInputDestinoPostalCheckout()" style="width:18px; height:18px; accent-color:var(--brand);">
-                <span>S/N</span>
+              <label style="display:inline-flex; align-items:center; gap:7px; min-height:52px; margin-top:21px; padding:0 13px; border-radius:13px; border:1.5px solid var(--border); background:var(--card); font-size:0.86rem; font-weight:900; color:var(--text); cursor:pointer; user-select:none;">
+                <input type="checkbox" id="chk-postal-sn" ${w.sinNumeroPostal ? 'checked' : ''} onchange="onToggleSinNumeroPostalCheckout(this.checked)" style="width:18px; height:18px; accent-color:var(--brand);">
+                <span>Sin número</span>
               </label>
             </div>
 
@@ -9170,9 +9570,76 @@
             </div>
           `}
 
-          ${w.modalidadElegida === 'ENVIO_BARRIAL' ? `
-            <div style="padding-top:12px; border-top:1px dashed var(--border); margin-top:4px;">
-              <div style="font-size:0.86rem; font-weight:900; color:var(--text); margin-bottom:8px;">🏠 Datos de tu domicilio en ${esc(STATE.nodo?.barrio_zona || 'el barrio')}</div>
+          ${w.modalidadElegida === 'ENVIO_BARRIAL' ? (() => {
+            const barrialesLibreta = (STATE.domiciliosGuardados || []).filter(d => d.ambito === 'BARRIAL');
+            const mostrarListaDom = barrialesLibreta.length > 0 && w.modoDomicilioBarrial === 'LISTA';
+            if (mostrarListaDom) {
+              return `
+                <div data-testid="chk-libreta-domicilios" style="padding-top:12px; border-top:1px dashed var(--border); margin-top:4px;">
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+                    <div style="font-size:0.88rem; font-weight:900; color:var(--text);">Domicilio de entrega (${esc(STATE.nodo?.barrio_zona || 'tu zona')})</div>
+                    <button type="button" data-testid="chk-btn-nuevo-domicilio" onclick="nuevoDomicilioBarrialCheckout()"
+                      style="padding:6px 11px; border-radius:9px; border:1px solid var(--brand); background:#ffffff; color:var(--brand-dark); font-family:inherit; font-size:0.78rem; font-weight:800; cursor:pointer;">
+                      + Agregar otro domicilio
+                    </button>
+                  </div>
+                  <div class="chk-addr-list">
+                    ${barrialesLibreta.map(dom => {
+                      const seleccionado = dom.id === w.domicilioSeleccionadoId || (!w.domicilioSeleccionadoId && dom.es_default);
+                      const tienePinDom = Number.isFinite(Number(dom.latitud)) && Number.isFinite(Number(dom.longitud)) && Number(dom.latitud) !== 0;
+                      return `
+                        <div class="chk-addr-card ${seleccionado ? 'active' : ''}" data-testid="chk-addr-card-${esc(dom.id)}"
+                          onclick="seleccionarDomicilioBarrialCheckout('${esc(dom.id)}')" style="cursor:pointer;">
+                          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+                            <div style="min-width:0;">
+                              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                <span style="font-size:0.9rem; font-weight:900; color:var(--text);">${esc(dom.etiqueta || 'Domicilio')}</span>
+                                ${dom.es_default ? `<span style="font-size:0.68rem; font-weight:800; padding:2px 7px; border-radius:999px; background:#dcfce7; color:#166534;">Predeterminado</span>` : ''}
+                                ${tienePinDom ? `<span style="font-size:0.68rem; font-weight:700; padding:2px 7px; border-radius:999px; background:#f1f5f9; color:#334155;">Pin guardado</span>` : ''}
+                              </div>
+                              <div style="font-size:0.82rem; color:var(--text); font-weight:700; margin-top:3px; line-height:1.35;">
+                                ${esc(construirResumenDomicilioParaResumen(dom))}
+                              </div>
+                            </div>
+                            <span style="font-size:0.95rem; font-weight:900; color:${seleccionado ? 'var(--brand)' : 'transparent'};">✓</span>
+                          </div>
+                          <div class="chk-addr-actions" onclick="event.stopPropagation()">
+                            <button type="button" class="chk-addr-btn-link" data-testid="chk-addr-edit-${esc(dom.id)}"
+                              onclick="editarDomicilioBarrialCheckout('${esc(dom.id)}')">Editar</button>
+                            ${!dom.es_default ? `
+                              <button type="button" class="chk-addr-btn-link" data-testid="chk-addr-default-${esc(dom.id)}"
+                                onclick="marcarDomicilioDefaultCheckout('${esc(dom.id)}')">Dejar como predeterminado</button>
+                            ` : ''}
+                            ${barrialesLibreta.length > 1 ? `
+                              <button type="button" class="chk-addr-btn-link" style="color:#b91c1c; border-color:#fecaca;"
+                                onclick="eliminarDomicilioBarrialCheckout('${esc(dom.id)}')">Quitar</button>
+                            ` : ''}
+                          </div>
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                </div>
+              `;
+            }
+            return `
+            <div data-testid="chk-form-domicilio" style="padding-top:12px; border-top:1px dashed var(--border); margin-top:4px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+                <div style="font-size:0.88rem; font-weight:900; color:var(--text);">
+                  ${w.modoDomicilioBarrial === 'EDITAR' ? 'Editar domicilio' : (barrialesLibreta.length > 0 ? 'Nuevo domicilio' : `Datos de tu domicilio en ${esc(STATE.nodo?.barrio_zona || 'el barrio')}`)}
+                </div>
+                ${barrialesLibreta.length > 0 ? `
+                  <button type="button" onclick="volverAListaDomiciliosCheckout()"
+                    style="padding:5px 10px; border-radius:8px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.76rem; font-weight:700; cursor:pointer;">
+                    Ver mis domicilios
+                  </button>
+                ` : ''}
+              </div>
+
+              <div class="chk-field-lg">
+                <label for="chk-dom-etiqueta">Nombre de este domicilio (ej. Casa, Trabajo)</label>
+                <input type="text" id="chk-dom-etiqueta" maxlength="40" placeholder="Ej: Casa" value="${esc(w.etiquetaDomicilio || '')}" oninput="onInputDatosCheckoutWizard()">
+              </div>
 
               <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px;">
                 ${tiposDomChips.map(tc => `
@@ -9191,7 +9658,7 @@
                 </div>
               ` : ''}
 
-              <div style="display:grid; grid-template-columns:1.4fr 1fr; gap:10px; align-items:end; margin-bottom:10px;">
+              <div style="display:grid; grid-template-columns:1.4fr 1fr; gap:10px; align-items:start; margin-bottom:10px;">
                 <div class="chk-field-lg" style="margin-bottom:0;">
                   <label for="chk-dom-calle">Calle / Avenida *</label>
                   <input type="text" id="chk-dom-calle" autocomplete="address-line1" placeholder="Ej: Calle 19 / Diag. 74" value="${esc(w.domicilioCalle || '')}" oninput="onInputDatosCheckoutWizard()">
@@ -9199,6 +9666,7 @@
                 <div class="chk-field-lg" style="margin-bottom:0;">
                   <label for="chk-dom-altura">Número / Altura *</label>
                   <input type="text" id="chk-dom-altura" placeholder="Ej: 489" ${w.domicilioSinNumero ? 'disabled value="S/N"' : `value="${esc(w.domicilioAltura || '')}"`} oninput="onInputDatosCheckoutWizard()">
+                  <div id="chk-dom-altura-feedback" class="chk-field-feedback"></div>
                 </div>
               </div>
 
@@ -9207,6 +9675,12 @@
                   <input type="checkbox" id="chk-dom-sin-numero" ${w.domicilioSinNumero ? 'checked' : ''} onchange="onToggleSinNumeroDomicilio(this.checked)">
                   <span>Sin número (S/N)</span>
                 </label>
+                ${barrialesLibreta.length > 0 ? `
+                  <label class="chk-sn-pill" for="chk-dom-default">
+                    <input type="checkbox" id="chk-dom-default" ${w.domicilioEsDefault ? 'checked' : ''} onchange="onInputDatosCheckoutWizard()">
+                    <span>Usar como predeterminado</span>
+                  </label>
+                ` : ''}
               </div>
 
               ${(tipoDom === 'DEPTO' || tipoDom === 'BARRIO_CERRADO' || tipoDom === 'LOCAL') ? `
@@ -9227,8 +9701,17 @@
                 </div>
               </div>
               <div id="chk-dom-feedback" class="chk-field-feedback" style="margin-top:6px;"></div>
+              ${barrialesLibreta.length > 0 ? `
+                <div style="margin-top:10px;">
+                  <button type="button" data-testid="chk-btn-guardar-domicilio" onclick="guardarSoloDomicilioEnLibretaCheckout()"
+                    style="padding:8px 14px; border-radius:10px; border:1px solid var(--brand); background:#ffffff; color:var(--brand-dark); font-family:inherit; font-size:0.8rem; font-weight:800; cursor:pointer;">
+                    Guardar domicilio en mis opciones
+                  </button>
+                </div>
+              ` : ''}
             </div>
-          ` : ''}
+            `;
+          })() : ''}
         `;
 
         footerHtml = `
@@ -9243,58 +9726,55 @@
         const pinGuardado = w.estadoMapaPin === 'UBICACION_GUARDADA' && tienePinActual;
 
         stageHtml = `
-          <h2 class="chk-wiz-question">Ubicá tu casa en el mapa</h2>
-          <p class="chk-wiz-lead">Confirmá la puerta de entrega para ${esc(construirResumenDomicilioParaResumen(obtenerDomicilioEstructuradoDesdeWizard(w)))}.</p>
+          <h2 class="chk-wiz-question">Ubicación exacta de entrega</h2>
+          <p class="chk-wiz-lead">${esc(construirResumenDomicilioParaResumen(obtenerDomicilioEstructuradoDesdeWizard(w)))}</p>
 
           <div class="chk-map-card">
-            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
-              <div style="flex:1; min-width:200px;">
-                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                  <span style="font-size:0.86rem; color:var(--text); font-weight:900;">📍 Punto exacto de entrega</span>
-                  <span id="chk-ubicacion-guardada-badge" data-testid="chk-ubicacion-guardada"
-                    style="display:${pinGuardado ? 'inline-flex' : 'none'}; align-items:center; gap:4px; padding:3px 10px; border-radius:999px; background:#dcfce7; border:1px solid #16a34a; color:#15803d; font-size:0.78rem; font-weight:900;">
-                    ✅ Ubicación guardada
-                  </span>
-                </div>
-                <div id="chk-gps-status-txt" style="font-size:0.78rem; color:${pinGuardado ? '#15803d' : '#92400e'}; font-weight:700; margin-top:4px; line-height:1.35;">
-                  ${pinGuardado
-                    ? 'Tu casa quedó marcada exactamente donde apuntó la mira. Podés mover el mapa si querés ajustarla.'
-                    : 'Mové el mapa, tocá tu casa o usá «📍 Usar mi ubicación actual» para marcar la puerta. También podés tocar «Continuar sin mapa».'}
-                </div>
-              </div>
-              <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-                <button type="button" id="chk-btn-gps-actual" onclick="capturarUbicacionActualCheckoutVecino()"
-                  style="padding:8px 12px; border-radius:10px; border:1px solid #16a34a; background:#f0fdf4; color:#15803d; font-family:inherit; font-weight:800; font-size:0.78rem; cursor:pointer;">
-                  📍 Usar mi ubicación actual
-                </button>
-                <button type="button" id="chk-btn-quitar-pin" onclick="limpiarUbicacionCheckoutVecino()"
-                  style="display:${pinGuardado ? 'inline-flex' : 'none'}; padding:8px 10px; border-radius:10px; border:1px solid #fecaca; background:#fef2f2; color:#b91c1c; font-family:inherit; font-weight:800; font-size:0.76rem; cursor:pointer;">
-                  ✕ Quitar pin
-                </button>
-              </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+              <button type="button" id="chk-btn-gps-actual" onclick="capturarUbicacionActualCheckoutVecino()"
+                style="flex:1; min-width:170px; padding:10px 12px; border-radius:10px; border:1px solid #16a34a; background:#f0fdf4; color:#15803d; font-family:inherit; font-weight:800; font-size:0.82rem; cursor:pointer;">
+                Usar mi ubicación actual
+              </button>
+              <button type="button" id="chk-btn-ampliar-mapa" data-testid="chk-btn-ampliar-mapa" onclick="abrirMapaFullscreenCheckout()"
+                style="padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-weight:800; font-size:0.82rem; cursor:pointer;">
+                Ampliar mapa
+              </button>
+              <span id="chk-ubicacion-guardada-badge" data-testid="chk-ubicacion-guardada"
+                style="display:${pinGuardado ? 'inline-flex' : 'none'}; align-items:center; padding:4px 10px; border-radius:999px; background:#dcfce7; border:1px solid #16a34a; color:#15803d; font-size:0.75rem; font-weight:800;">
+                Ubicación guardada
+              </span>
             </div>
 
             <div id="chk-mapa-wrapper" style="display:block;">
-              <div class="chk-map-search-bar">
-                <input type="text" id="chk-map-search-input"
-                  placeholder="Acercar el mapa a tu calle o esquina..."
-                  value="${esc([w.domicilioCalle, w.domicilioSinNumero ? '' : w.domicilioAltura].filter(Boolean).join(' '))}"
-                  onkeydown="if(event.key==='Enter'){event.preventDefault(); buscarCalleEnMapaCheckoutVecino();}">
-                <button type="button" id="chk-map-search-btn" onclick="buscarCalleEnMapaCheckoutVecino()">🔎 Ubicar</button>
-              </div>
-              <div id="chk-map-search-results" class="chk-map-search-results"></div>
-
-              <div class="chk-map-shell">
-                <div id="chk-leaflet-map"></div>
-                <div id="chk-map-hint-chip" class="${pinGuardado ? 'chk-map-hint-chip ok' : 'chk-map-hint-chip'}">
-                  ${pinGuardado ? '✅ Ubicación guardada' : 'Tocá o mové el mapa hasta tu puerta'}
+              <div id="chk-map-shell" class="chk-map-shell">
+                <div class="chk-map-fs-bar">
+                  <button type="button" id="chk-btn-gps-actual-fs" onclick="capturarUbicacionActualCheckoutVecino()"
+                    style="padding:8px 12px; border-radius:9px; border:1px solid #16a34a; background:#f0fdf4; color:#15803d; font-family:inherit; font-weight:800; font-size:0.79rem; cursor:pointer;">
+                    Usar mi ubicación actual
+                  </button>
+                  <button type="button" data-testid="chk-btn-cerrar-mapa-fs" onclick="cerrarMapaFullscreenCheckout(false)"
+                    style="padding:8px 12px; border-radius:9px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-weight:800; font-size:0.79rem; cursor:pointer;">
+                    Cerrar
+                  </button>
                 </div>
-                <div id="chk-map-crosshair-dot" class="${pinGuardado ? 'chk-map-crosshair-dot' : 'chk-map-crosshair-dot pendiente'}"></div>
-                <div id="chk-map-crosshair" class="chk-map-crosshair" aria-hidden="true">
-                  <svg width="34" height="42" viewBox="0 0 34 42" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <path d="M17 1C8.716 1 2 7.716 2 16c0 10.5 15 25 15 25s15-14.5 15-25C32 7.716 25.284 1 17 1z" fill="var(--brand, #b45309)" stroke="#ffffff" stroke-width="2.5"/>
-                    <circle cx="17" cy="16" r="5.5" fill="#ffffff"/>
-                  </svg>
+                <div class="chk-map-canvas-wrap">
+                  <div id="chk-leaflet-map"></div>
+                  <div id="chk-map-hint-chip" class="${pinGuardado ? 'chk-map-hint-chip ok' : 'chk-map-hint-chip'}">
+                    ${pinGuardado ? 'Ubicación guardada' : 'Mové el mapa hasta tu puerta'}
+                  </div>
+                  <div id="chk-map-crosshair-dot" class="${pinGuardado ? 'chk-map-crosshair-dot' : 'chk-map-crosshair-dot pendiente'}"></div>
+                  <div id="chk-map-crosshair" class="chk-map-crosshair" aria-hidden="true">
+                    <svg width="34" height="42" viewBox="0 0 34 42" fill="none" xmlns="http://www.w3.org/2000/svg">
+                      <path d="M17 1C8.716 1 2 7.716 2 16c0 10.5 15 25 15 25s15-14.5 15-25C32 7.716 25.284 1 17 1z" fill="var(--brand, #b45309)" stroke="#ffffff" stroke-width="2.5"/>
+                      <circle cx="17" cy="16" r="5.5" fill="#ffffff"/>
+                    </svg>
+                  </div>
+                </div>
+                <div class="chk-map-fs-footer">
+                  <button type="button" data-testid="chk-btn-confirmar-mapa-fs" onclick="cerrarMapaFullscreenCheckout(true)"
+                    class="chk-btn-primary" style="width:100%;">
+                    Confirmar esta ubicación
+                  </button>
                 </div>
               </div>
             </div>
@@ -9548,6 +10028,7 @@
         </div>
         <footer class="chk-wiz-footer">
           <div class="chk-wiz-footer-inner">
+            <div id="chk-footer-reason" class="chk-footer-reason"></div>
             ${footerHtml}
           </div>
         </footer>
@@ -9559,6 +10040,8 @@
       if (w.pasoActualKey === 'datos_entrega') {
         actualizarFeedbackDatosCheckoutUI();
         actualizarBotonContinuarDatosEntregaUI();
+      } else if (w.pasoActualKey === 'destino_postal') {
+        actualizarEstadoValidacionDestinoPostalUI(false);
       }
       if (w.pasoActualKey === 'mapa') {
         inicializarMapaCheckoutVecino();
@@ -9618,6 +10101,37 @@
         Number.isFinite(Number(window._savedVecinoLng)) &&
         Number(window._savedVecinoLat) !== 0;
 
+      let libretaEnviar = normalizarDomiciliosGuardadosLocal(STATE.domiciliosGuardados, null);
+      if (domEstruct) {
+        libretaEnviar = fusionarDomicilioEnLibretaLocal(libretaEnviar, {
+          id: w.domicilioSeleccionadoId || undefined,
+          ambito: 'BARRIAL',
+          etiqueta: String(w.etiquetaDomicilio || '').trim() || undefined,
+          es_default: w.domicilioEsDefault !== false,
+          ...domEstruct,
+          latitud: tienePinConfirmado ? Number(window._savedVecinoLat) : null,
+          longitud: tienePinConfirmado ? Number(window._savedVecinoLng) : null,
+          gps_origen: tienePinConfirmado ? (window._savedVecinoGpsOrigen || 'VECINO_PIN_MAPA') : ''
+        });
+      } else if (esPostal && String(w.callePostal || '').trim()) {
+        libretaEnviar = fusionarDomicilioEnLibretaLocal(libretaEnviar, {
+          ambito: 'POSTAL',
+          etiqueta: `Envío ${String(w.localidadPostal || w.cpPostal || 'Postal').trim()}`,
+          es_default: true,
+          tipo_domicilio: 'CASA',
+          domicilio_calle: String(w.callePostal || '').trim(),
+          domicilio_altura: w.sinNumeroPostal ? 'S/N' : String(w.alturaPostal || '').trim(),
+          domicilio_sin_numero: Boolean(w.sinNumeroPostal),
+          domicilio_piso_depto: String(w.pisoDeptoPostal || '').trim(),
+          domicilio_referencia: String(w.referenciasPostal || '').trim(),
+          cp_postal: String(w.cpPostal || '').replace(/\D+/g, ''),
+          provincia_codigo: w.provinciaCodigo,
+          provincia_nombre: w.provinciaNombre,
+          localidad_postal: String(w.localidadPostal || '').trim(),
+          sucursal_postal: String(w.sucursalPostal || '').trim()
+        });
+      }
+
       const payload = {
         visitor_id: obtenerVisitorIdTienda(),
         vecino_nombre: nombre,
@@ -9625,6 +10139,7 @@
         vecino_email: esPostal ? String(w.emailPostal || '').trim() : undefined,
         destinatario_dni: esPostal ? String(w.dniPostal || '').replace(/\D/g, '') : undefined,
         modalidad_entrega: STATE.modalidadEntrega,
+        domicilios_guardados: libretaEnviar,
         ...(domEstruct ? {
           tipo_domicilio: domEstruct.tipo_domicilio,
           domicilio_tipo_otro: domEstruct.domicilio_tipo_otro,
@@ -9710,6 +10225,7 @@
             telefono_display: (waRes.ok ? waRes.inputFormateado : '') || telefono || ped.vecino_telefono || '',
             nombre_completo: ped.vecino_nombre || nombre || '',
             ...(domEstruct || {}),
+            domicilios_guardados: Array.isArray(ped.domicilios_guardados) ? ped.domicilios_guardados : libretaEnviar,
             direccion_calle: esPostal ? (ped.direccion_entrega || '') : (ped.direccion_entrega || ''),
             entrecalles_referencia: esPostal ? (w.referenciasPostal || '') : (ped.entrecalles_referencia || ''),
             latitud: latFinalMem,
@@ -10023,6 +10539,203 @@
       return `nodo_identidad_vecino_${slug || STATE.slug || 'default'}`;
     }
 
+    function esPedidoFinalizadoTracking(seg = {}) {
+      if (!seg || typeof seg !== 'object' || seg.anulado) return false;
+      if (seg.finalizado || seg.entregado) return true;
+      const pasos = Array.isArray(seg.pasos) ? seg.pasos : [];
+      const total = Number(seg.total_pasos || seg.total_hitos || pasos.length || 0);
+      if (total > 0 && pasos.length > 0) {
+        const ultimo = pasos[pasos.length - 1];
+        return Boolean(ultimo && ultimo.completado)
+          || (Number(seg.paso_actual_orden || 0) >= total && Boolean(ultimo?.es_actual || ultimo?.completado));
+      }
+      return Number(seg.hito_tracking_actual ?? seg.hito_actual ?? 1) >= 6;
+    }
+
+    function _fingerprintSeguimientoPayload(data = {}) {
+      const p = data.pedido || {};
+      const s = data.seguimiento || {};
+      const items = Array.isArray(data.items) ? data.items : [];
+      return JSON.stringify({
+        cod: p.codigo_pedido || '',
+        est: p.estado_operativo || '',
+        pago: p.estado_pago || '',
+        pconf: Boolean(p.pago_confirmado),
+        tot: Number(p.total_vecino || 0),
+        env: Number(p.cargo_envio_barrial || 0),
+        mod: p.modalidad_entrega || '',
+        med: p.medio_pago || '',
+        dir: p.direccion_entrega || '',
+        hito: Number(s.hito_actual || 0),
+        thitos: Number(s.total_hitos || 0),
+        anul: Boolean(s.anulado),
+        paus: Boolean(p.pausado || s.pausado),
+        tit: s.titulo_estado_actual || '',
+        caps: p.capacidades_gestion || null,
+        epost: p.envio_postal ? `${p.envio_postal.estado_envio || ''}|${p.envio_postal.numero_tracking || ''}` : '',
+        rec: p.comprobante_digital?.numero_recibo || '',
+        rad: data.radar_en_vivo ? `${data.radar_en_vivo.disponible}|${data.radar_en_vivo.rango_minutos_label || ''}` : '',
+        it: items.map(i => `${i.articulo_catalogo_id || i.sku_nodo || i.nombre_publico}:${i.cantidad}:${i.subtotal_vecino}`)
+      });
+    }
+
+    function _fingerprintMiCuentaPayload(data = {}) {
+      const res = data.resumen_cuenta || {};
+      const pd = data.pedido_destacado || null;
+      const hist = Array.isArray(data.historial_pedidos) ? data.historial_pedidos : [];
+      return JSON.stringify({
+        sal: Number(res.saldo_pendiente || 0),
+        fav: Number(res.saldo_a_favor || 0),
+        act: Number(res.cantidad_pedidos_activos || 0),
+        abo: Number(res.total_historico_abonado || 0),
+        pd: pd ? `${pd.codigo_pedido}:${pd.estado_operativo}:${pd.estado_pago}:${pd.total_vecino}:${pd.seguimiento?.hito_actual}:${pd.anulado}:${(pd.items || []).length}` : '',
+        hist: hist.map(h => `${h.codigo_pedido}:${h.estado_operativo}:${h.estado_pago}:${h.total_vecino}:${h.seguimiento?.hito_actual}:${h.anulado}`)
+      });
+    }
+
+    function _generarIdDomicilioLocal() {
+      return 'dom_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+    }
+
+    function normalizarDomiciliosGuardadosLocal(listaIn = [], fallbackLegacy = null) {
+      const crudos = Array.isArray(listaIn) ? [...listaIn] : [];
+      const res = [];
+      const vistos = new Set();
+      for (let i = 0; i < crudos.length; i++) {
+        const d = crudos[i];
+        if (!d || typeof d !== 'object') continue;
+        const ambito = String(d.ambito || 'BARRIAL').toUpperCase() === 'POSTAL' ? 'POSTAL' : 'BARRIAL';
+        const calle = String(d.domicilio_calle || d.calle || '').trim();
+        if (ambito === 'BARRIAL' && !calle) continue;
+        if (ambito === 'POSTAL' && !calle && !String(d.localidad_postal || d.localidad_nombre || '').trim()) continue;
+        const sinNum = Boolean(d.domicilio_sin_numero ?? d.sin_numero);
+        const altura = sinNum ? 'S/N' : String(d.domicilio_altura ?? d.altura ?? '').trim();
+        const id = String(d.id || '').trim() || `dom_${ambito.toLowerCase()}_${i + 1}`;
+        const keyDup = `${ambito}|${calle.toLowerCase()}|${altura.toLowerCase()}|${String(d.cp_postal || '').trim()}`;
+        if (vistos.has(keyDup)) continue;
+        vistos.add(keyDup);
+        const latN = Number(d.latitud);
+        const lngN = Number(d.longitud);
+        const tieneLat = Number.isFinite(latN) && Number.isFinite(lngN) && latN !== 0 && lngN !== 0;
+        const tipoDom = ['CASA', 'DEPTO', 'BARRIO_CERRADO', 'LOCAL', 'OTRO'].includes(String(d.tipo_domicilio || '').toUpperCase())
+          ? String(d.tipo_domicilio).toUpperCase()
+          : 'CASA';
+        res.push({
+          id,
+          ambito,
+          etiqueta: String(d.etiqueta || (tipoDom === 'DEPTO' ? 'Depto' : (tipoDom === 'LOCAL' ? 'Local' : 'Casa'))).trim().slice(0, 40),
+          es_default: Boolean(d.es_default),
+          tipo_domicilio: tipoDom,
+          domicilio_tipo_otro: tipoDom === 'OTRO' ? String(d.domicilio_tipo_otro || '').trim() : '',
+          domicilio_calle: calle,
+          domicilio_altura: altura,
+          domicilio_sin_numero: sinNum,
+          domicilio_piso_depto: String(d.domicilio_piso_depto || d.piso_depto || '').trim(),
+          domicilio_entrecalles: limpiarPrefijoDomicilioVecino(d.domicilio_entrecalles || ''),
+          domicilio_referencia: limpiarPrefijoDomicilioVecino(d.domicilio_referencia || d.referencias_postal || ''),
+          latitud: tieneLat ? Number(latN.toFixed(7)) : null,
+          longitud: tieneLat ? Number(lngN.toFixed(7)) : null,
+          gps_origen: tieneLat ? String(d.gps_origen || 'VECINO_PIN_MAPA') : '',
+          cp_postal: ambito === 'POSTAL' ? String(d.cp_postal || '').replace(/\D+/g, '').slice(0, 4) : '',
+          provincia_codigo: ambito === 'POSTAL' ? String(d.provincia_codigo || '').trim() : '',
+          provincia_nombre: ambito === 'POSTAL' ? String(d.provincia_nombre || '').trim() : '',
+          localidad_postal: ambito === 'POSTAL' ? String(d.localidad_postal || d.localidad_nombre || '').trim() : '',
+          sucursal_postal: ambito === 'POSTAL' ? String(d.sucursal_postal || '').trim() : ''
+        });
+      }
+
+      if (res.filter(x => x.ambito === 'BARRIAL').length === 0 && fallbackLegacy && String(fallbackLegacy.domicilio_calle || '').trim()) {
+        const legSinNum = Boolean(fallbackLegacy.domicilio_sin_numero ?? fallbackLegacy.direccion_sin_numero);
+        const legLat = Number(fallbackLegacy.latitud);
+        const legLng = Number(fallbackLegacy.longitud);
+        const legTieneGps = Number.isFinite(legLat) && Number.isFinite(legLng) && legLat !== 0 && legLng !== 0;
+        const tipoLeg = ['CASA', 'DEPTO', 'BARRIO_CERRADO', 'LOCAL', 'OTRO'].includes(String(fallbackLegacy.tipo_domicilio || '').toUpperCase())
+          ? String(fallbackLegacy.tipo_domicilio).toUpperCase()
+          : 'CASA';
+        res.unshift({
+          id: 'dom_barrial_principal',
+          ambito: 'BARRIAL',
+          etiqueta: tipoLeg === 'DEPTO' ? 'Depto' : (tipoLeg === 'LOCAL' ? 'Local' : 'Casa'),
+          es_default: true,
+          tipo_domicilio: tipoLeg,
+          domicilio_tipo_otro: tipoLeg === 'OTRO' ? String(fallbackLegacy.domicilio_tipo_otro || '').trim() : '',
+          domicilio_calle: String(fallbackLegacy.domicilio_calle || '').trim(),
+          domicilio_altura: legSinNum ? 'S/N' : String(fallbackLegacy.domicilio_altura || '').trim(),
+          domicilio_sin_numero: legSinNum,
+          domicilio_piso_depto: String(fallbackLegacy.domicilio_piso_depto || '').trim(),
+          domicilio_entrecalles: limpiarPrefijoDomicilioVecino(fallbackLegacy.domicilio_entrecalles || ''),
+          domicilio_referencia: limpiarPrefijoDomicilioVecino(fallbackLegacy.domicilio_referencia || ''),
+          latitud: legTieneGps ? Number(legLat.toFixed(7)) : null,
+          longitud: legTieneGps ? Number(legLng.toFixed(7)) : null,
+          gps_origen: legTieneGps ? String(fallbackLegacy.gps_origen || 'VECINO_PREVIO') : ''
+        });
+      }
+
+      for (const amb of ['BARRIAL', 'POSTAL']) {
+        const grupo = res.filter(x => x.ambito === amb);
+        if (grupo.length > 0 && !grupo.some(x => x.es_default)) {
+          grupo[0].es_default = true;
+        }
+        let sawDef = false;
+        for (const item of grupo) {
+          if (item.es_default && !sawDef) sawDef = true;
+          else if (item.es_default) item.es_default = false;
+        }
+      }
+      return res;
+    }
+
+    function fusionarDomicilioEnLibretaLocal(listaActual = [], entrada = {}) {
+      const normalizados = normalizarDomiciliosGuardadosLocal(listaActual, null);
+      if (!entrada || !String(entrada.domicilio_calle || '').trim()) return normalizados;
+      const amb = String(entrada.ambito || 'BARRIAL').toUpperCase() === 'POSTAL' ? 'POSTAL' : 'BARRIAL';
+      const idBuscado = String(entrada.id || '').trim();
+      const idx = idBuscado ? normalizados.findIndex(d => d.id === idBuscado) : -1;
+      const itemNorm = normalizarDomiciliosGuardadosLocal([{ ...entrada, ambito: amb, id: idBuscado || _generarIdDomicilioLocal() }], null)[0];
+      if (!itemNorm) return normalizados;
+      if (itemNorm.es_default) {
+        for (const d of normalizados) {
+          if (d.ambito === amb) d.es_default = false;
+        }
+      }
+      if (idx >= 0) {
+        normalizados[idx] = { ...normalizados[idx], ...itemNorm, id: normalizados[idx].id };
+      } else {
+        const dup = normalizados.findIndex(d =>
+          d.ambito === amb &&
+          d.domicilio_calle.toLowerCase() === itemNorm.domicilio_calle.toLowerCase() &&
+          String(d.domicilio_altura || '').toLowerCase() === String(itemNorm.domicilio_altura || '').toLowerCase()
+        );
+        if (dup >= 0) {
+          normalizados[dup] = { ...normalizados[dup], ...itemNorm, id: normalizados[dup].id };
+        } else {
+          if (!normalizados.some(d => d.ambito === amb && d.es_default)) itemNorm.es_default = true;
+          normalizados.unshift(itemNorm);
+        }
+      }
+      return normalizarDomiciliosGuardadosLocal(normalizados, null);
+    }
+
+    async function sincronizarDomiciliosVecinoRemoto(listaDomicilios = []) {
+      const slug = String(STATE.slug || '').trim();
+      const idLoc = obtenerIdentidadVecinoLocal(slug);
+      const portalTok = String(STATE.portalToken || idLoc.portal_token || '').trim();
+      if (!slug || portalTok.length < 16) return null;
+      try {
+        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(slug)}/mi-cuenta/${encodeURIComponent(portalTok)}/domicilios`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ domicilios_guardados: listaDomicilios })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.ok && Array.isArray(data.domicilios_guardados)) {
+          guardarIdentidadVecinoLocal({ domicilios_guardados: data.domicilios_guardados }, slug);
+          return data.domicilios_guardados;
+        }
+      } catch (_) {}
+      return null;
+    }
+
     function obtenerIdentidadVecinoLocal(slug = STATE.slug) {
       let base = {};
       try {
@@ -10060,6 +10773,8 @@
       }
       if (base.domicilio_entrecalles) base.domicilio_entrecalles = limpiarPrefijoDomicilioVecino(base.domicilio_entrecalles);
       if (base.domicilio_referencia) base.domicilio_referencia = limpiarPrefijoDomicilioVecino(base.domicilio_referencia);
+      base.domicilios_guardados = normalizarDomiciliosGuardadosLocal(base.domicilios_guardados, base);
+      STATE.domiciliosGuardados = base.domicilios_guardados;
       return base;
     }
 
@@ -10107,8 +10822,28 @@
           sucursal_postal: parcial.sucursal_postal !== undefined ? parcial.sucursal_postal : (actual.sucursal_postal || ''),
           dni_cuil: parcial.dni_cuil !== undefined ? parcial.dni_cuil : (actual.dni_cuil || ''),
           email_contacto: parcial.email_contacto !== undefined ? parcial.email_contacto : (actual.email_contacto || ''),
+          domicilios_guardados: Array.isArray(parcial.domicilios_guardados)
+            ? normalizarDomiciliosGuardadosLocal(parcial.domicilios_guardados, null)
+            : normalizarDomiciliosGuardadosLocal(actual.domicilios_guardados, actual),
           updated_at: new Date().toISOString()
         };
+        const defBar = fusion.domicilios_guardados.find(d => d.ambito === 'BARRIAL' && d.es_default)
+          || fusion.domicilios_guardados.find(d => d.ambito === 'BARRIAL')
+          || null;
+        if (defBar) {
+          fusion.tipo_domicilio = defBar.tipo_domicilio;
+          fusion.domicilio_tipo_otro = defBar.domicilio_tipo_otro || '';
+          fusion.domicilio_calle = defBar.domicilio_calle;
+          fusion.domicilio_altura = defBar.domicilio_altura;
+          fusion.domicilio_sin_numero = Boolean(defBar.domicilio_sin_numero);
+          fusion.domicilio_piso_depto = defBar.domicilio_piso_depto || '';
+          fusion.domicilio_entrecalles = defBar.domicilio_entrecalles || '';
+          fusion.domicilio_referencia = defBar.domicilio_referencia || '';
+          fusion.latitud = defBar.latitud ?? fusion.latitud ?? null;
+          fusion.longitud = defBar.longitud ?? fusion.longitud ?? null;
+          fusion.gps_origen = defBar.gps_origen || fusion.gps_origen || '';
+        }
+        STATE.domiciliosGuardados = fusion.domicilios_guardados;
         localStorage.setItem(_storageKeyIdentidadVecino(slug), JSON.stringify(fusion));
 
         if (fusion.portal_token) {
@@ -10244,7 +10979,7 @@
       }
       if (STATE.miCuentaData && Array.isArray(STATE.miCuentaData.historial_pedidos)) {
         const todosAct = STATE.miCuentaData.historial_pedidos.filter(p => !p.anulado);
-        const enCurso = todosAct.filter(p => Number(p.seguimiento?.hito_actual || 1) < 6);
+        const enCurso = todosAct.filter(p => !esPedidoFinalizadoTracking(p.seguimiento));
         if (enCurso.length > 0) {
           renderizarSelectorPedidosVecino(enCurso, todosAct, STATE.miCuentaData.nodo || STATE.nodo, { modoTokenCompleto: true });
           return;
@@ -10345,7 +11080,7 @@
         for (const item of (activosLista || [])) {
           const cod = String(item?.pedido?.codigo_pedido || '').trim();
           if (!cod || vistos.has(cod)) continue;
-          if (item.seguimiento?.anulado || Number(item.seguimiento?.hito_actual || 1) >= 6) continue;
+          if (item.seguimiento?.anulado || esPedidoFinalizadoTracking(item.seguimiento)) continue;
           vistos.add(cod);
           dedup.push(item);
         }
@@ -10367,11 +11102,12 @@
                 portal_token: portalTok,
                 telefono_normalizado: data.vecino.telefono_normalizado || '',
                 telefono_display: data.vecino.telefono_whatsapp || '',
-                nombre_completo: data.vecino.nombre_completo || ''
+                nombre_completo: data.vecino.nombre_completo || '',
+                domicilios_guardados: Array.isArray(data.vecino.domicilios_guardados) ? data.vecino.domicilios_guardados : undefined
               });
             }
             const activosPortal = (data.historial_pedidos || [])
-              .filter(p => !p.anulado && Number(p.seguimiento?.hito_actual || 1) < 6)
+              .filter(p => !p.anulado && !esPedidoFinalizadoTracking(p.seguimiento))
               .map(p => _convertirPedidoPortalATrackingPayload(p, data));
             finalizarBanner(activosPortal);
             return;
@@ -10405,7 +11141,7 @@
               nombre_completo: cand.identidad_vecino.nombre_completo || ''
             });
           }
-          if (!cand.seguimiento?.anulado && Number(cand.seguimiento?.hito_actual || 1) < 6) {
+          if (!cand.seguimiento?.anulado && !esPedidoFinalizadoTracking(cand.seguimiento)) {
             activosRecogidos.push(cand);
           }
         } catch (_) {}
@@ -10426,7 +11162,7 @@
           if (rMiCta.ok && dMiCta.ok) {
             STATE.miCuentaData = dMiCta;
             const activosPortal = (dMiCta.historial_pedidos || [])
-              .filter(p => !p.anulado && Number(p.seguimiento?.hito_actual || 1) < 6)
+              .filter(p => !p.anulado && !esPedidoFinalizadoTracking(p.seguimiento))
               .map(p => _convertirPedidoPortalATrackingPayload(p, dMiCta));
             finalizarBanner(activosPortal);
             return;
@@ -10532,6 +11268,7 @@
                 telefono_display: data.vecino.telefono_whatsapp || '',
                 nombre_completo: data.vecino.nombre_completo || '',
                 ...(de.domicilio_calle ? de : {}),
+                domicilios_guardados: Array.isArray(data.vecino.domicilios_guardados) ? data.vecino.domicilios_guardados : undefined,
                 direccion_calle: data.vecino.direccion_calle || '',
                 entrecalles_referencia: data.vecino.entrecalles_referencia || ''
               });
@@ -10548,7 +11285,7 @@
               }
             }
 
-            const enTransito = activos.filter(p => Number(p.seguimiento?.hito_actual || 1) < 6);
+            const enTransito = activos.filter(p => !esPedidoFinalizadoTracking(p.seguimiento));
             if (enTransito.length === 1) {
               _activarVistaSeguimientoConDatos(_convertirPedidoPortalATrackingPayload(enTransito[0], data));
               return;
@@ -10749,13 +11486,13 @@
         const todos = Array.isArray(data.pedidos_todos) ? data.pedidos_todos : [];
 
         if (opciones.codigoPedidoEspecifico && data.pedido_especifico) {
-          _activarVistaSeguimientoPorWhatsapp(data.pedido_especifico, tel, todos.length);
+          _activarVistaSeguimientoPorWhatsapp(data.pedido_especifico, tel, todos.length, { silenciosoPolling: Boolean(opciones.silenciosoPolling) });
           return;
         }
 
         // 1 único pedido en tránsito -> abrir directo en 1 paso
         if (enTransito.length === 1) {
-          _activarVistaSeguimientoPorWhatsapp(enTransito[0], tel, todos.length);
+          _activarVistaSeguimientoPorWhatsapp(enTransito[0], tel, todos.length, { silenciosoPolling: Boolean(opciones.silenciosoPolling) });
           return;
         }
 
@@ -10772,7 +11509,7 @@
 
         // Sin pedidos en tránsito pero con pedido reciente -> abrir directo el más reciente (o selector si > 1)
         if (todos.length === 1) {
-          _activarVistaSeguimientoPorWhatsapp(todos[0], tel, 1);
+          _activarVistaSeguimientoPorWhatsapp(todos[0], tel, 1, { silenciosoPolling: Boolean(opciones.silenciosoPolling) });
           return;
         }
         if (todos.length > 1) {
@@ -10795,25 +11532,28 @@
       }
     }
 
-    function _activarVistaSeguimientoPorWhatsapp(itemWa, telefonoUsado, totalPedidos = 1) {
+    function _activarVistaSeguimientoPorWhatsapp(itemWa, telefonoUsado, totalPedidos = 1, opciones = {}) {
       _trackingTokenActivo = '';
       _trackingWhatsappActivo = {
         telefono: telefonoUsado,
         codigo_pedido: itemWa.pedido.codigo_pedido
       };
 
+      const payloadWa = {
+        ...itemWa,
+        modo_privacidad_enmascarada: true,
+        total_pedidos_vecino: totalPedidos
+      };
+      STATE.seguimientoActivoPayload = payloadWa;
+
       if (itemWa.nodo) {
         aplicarPaletaTienda(itemWa.nodo);
       }
 
-      renderizarVistaSeguimientoEnVivo({
-        ...itemWa,
-        modo_privacidad_enmascarada: true,
-        total_pedidos_vecino: totalPedidos
-      });
+      renderizarVistaSeguimientoEnVivo(payloadWa, { silencioso: Boolean(opciones.silenciosoPolling) });
 
       detenerPollingSeguimiento();
-      if (!itemWa.seguimiento?.anulado && Number(itemWa.seguimiento?.hito_actual || 1) < 6) {
+      if (!itemWa.seguimiento?.anulado && !esPedidoFinalizadoTracking(itemWa.seguimiento)) {
         _trackingTimer = setInterval(() => {
           refrescarSeguimientoWhatsappActivo(true);
         }, 15000);
@@ -10858,7 +11598,7 @@
         }
         if (STATE.miCuentaData) {
           const activos = (STATE.miCuentaData.historial_pedidos || []).filter(p => !p.anulado);
-          const enTransito = activos.filter(p => Number(p.seguimiento?.hito_actual || 1) < 6);
+          const enTransito = activos.filter(p => !esPedidoFinalizadoTracking(p.seguimiento));
           if (activos.length > 1) {
             renderizarSelectorPedidosVecino(enTransito, activos, STATE.miCuentaData.nodo, { modoTokenCompleto: true });
             return;
@@ -10891,7 +11631,7 @@
       const modoToken = Boolean(opciones.modoTokenCompleto);
       const listaPrincipal = enTransitoList.length > 0 ? enTransitoList : todosList;
       const entregadosExtra = enTransitoList.length > 0
-        ? todosList.filter(p => Number(p.seguimiento?.hito_actual || 1) >= 6)
+        ? todosList.filter(p => esPedidoFinalizadoTracking(p.seguimiento))
         : [];
 
       const renderTarjeta = (p) => {
@@ -10998,7 +11738,8 @@
             portal_token: data.identidad_vecino.portal_token || '',
             telefono_normalizado: data.identidad_vecino.telefono_normalizado || '',
             telefono_display: data.identidad_vecino.telefono_whatsapp || '',
-            nombre_completo: data.identidad_vecino.nombre_completo || data.pedido?.vecino_nombre || ''
+            nombre_completo: data.identidad_vecino.nombre_completo || data.pedido?.vecino_nombre || '',
+            domicilios_guardados: Array.isArray(data.identidad_vecino.domicilios_guardados) ? data.identidad_vecino.domicilios_guardados : undefined
           });
         }
         if (!silencioso && data.pedido) {
@@ -11018,7 +11759,7 @@
           vecino_nombre: data.pedido.vecino_nombre,
           created_at: data.pedido.created_at
         });
-        _activarVistaSeguimientoConDatos(data);
+        _activarVistaSeguimientoConDatos(data, { silencioso: Boolean(silencioso) });
       } catch (_) {
         if (!silencioso) {
           box.innerHTML = `<div style="padding:24px; text-align:center; color:#b91c1c; font-weight:800;">No se pudo actualizar el seguimiento. Verificá tu conexión.</div>`;
@@ -11026,7 +11767,7 @@
       }
     }
 
-    function _activarVistaSeguimientoConDatos(data) {
+    function _activarVistaSeguimientoConDatos(data, opciones = {}) {
       STATE.seguimientoActivoPayload = data;
       const tok = data.pedido?.tracking_token || '';
       _trackingTokenActivo = tok;
@@ -11049,10 +11790,10 @@
         } catch (_) {}
       }
 
-      renderizarVistaSeguimientoEnVivo(data);
+      renderizarVistaSeguimientoEnVivo(data, { silencioso: Boolean(opciones.silencioso) });
 
       detenerPollingSeguimiento();
-      if (!data.seguimiento.anulado && Number(data.seguimiento.hito_actual) < 6 && tok) {
+      if (!data.seguimiento?.anulado && !esPedidoFinalizadoTracking(data.seguimiento) && tok) {
         _trackingTimer = setInterval(() => {
           if (_trackingTokenActivo) {
             abrirSeguimientoPorToken(_trackingTokenActivo, true);
@@ -11061,7 +11802,7 @@
       }
     }
 
-    function renderizarVistaSeguimientoEnVivo(data) {
+    function renderizarVistaSeguimientoEnVivo(data, opciones = {}) {
       const box = document.getElementById('tracking-card-content');
       if (!box) return;
 
@@ -11071,10 +11812,35 @@
       const pasos = Array.isArray(seg.pasos) ? seg.pasos : [];
       const items = Array.isArray(data.items) ? data.items : [];
       const esEnmascarado = Boolean(data.modo_privacidad_enmascarada);
-      const esEntregado = !seg.anulado && Number(seg.hito_actual) >= 6;
+      const esEntregado = !seg.anulado && esPedidoFinalizadoTracking(seg);
+      const totalHitosSeg = Math.max(1, Number(seg.total_hitos || pasos.length || 6));
+      const totalPasosSeg = Math.max(1, Number(seg.total_pasos || pasos.length || 5));
       const pct = seg.anulado
         ? 0
-        : Math.min(100, Math.max(12, Math.round((Number(seg.paso_actual_orden || 1) / Math.max(1, Number(seg.total_pasos || 5))) * 100)));
+        : Math.min(100, Math.max(12, Math.round((Number(seg.paso_actual_orden || 1) / totalPasosSeg) * 100)));
+
+      const pedidoKey = String(ped.codigo_pedido || ped.id || '').trim();
+      if (!STATE.trackingUiState || STATE.trackingUiState.pedidoKey !== pedidoKey) {
+        STATE.trackingUiState = {
+          pedidoKey,
+          recorridoAbierto: true,
+          detalleAbierto: false,
+          opcionesAbierto: false
+        };
+        STATE.trackingLastFingerprint = '';
+      }
+
+      const fingerprint = _fingerprintSeguimientoPayload(data);
+      const yaRenderizado = Boolean(box.querySelector('[data-testid="acordeon-recorrido-pedido"], [data-testid="card-productos-seguimiento"]'));
+      if (opciones.silencioso && STATE.trackingLastFingerprint === fingerprint && yaRenderizado) {
+        return;
+      }
+      const prevBoxScroll = box.scrollTop || 0;
+      STATE.trackingLastFingerprint = fingerprint;
+
+      const abiertoRecorrido = !seg.anulado && STATE.trackingUiState.recorridoAbierto !== false;
+      const abiertoDetalle = Boolean(STATE.trackingUiState.detalleAbierto);
+      const abiertoOpciones = Boolean(STATE.trackingUiState.opcionesAbierto);
 
       const pasoActualObj = pasos.find(p => p.es_actual) || pasos[0] || {};
       const tieneTok = Boolean(ped.tracking_token);
@@ -11121,7 +11887,6 @@
         (_ultimoResultadoWhatsapp && (_ultimoResultadoWhatsapp.pedidos_todos || []).length > 1)
       );
       const esPendTransferencia = !ped.pago_confirmado && ped.medio_pago === 'TRANSFERENCIA' && !seg.anulado;
-      const abiertoRecorridoInicial = !seg.anulado && (Number(seg.hito_actual || 1) >= 4 || Boolean(radar && radar.disponible));
       const totalUnidadesSeg = items.reduce((a, b) => a + Number(b.cantidad || 0), 0);
       const caps = ped.capacidades_gestion || {};
       const puedeEditarVec = Boolean(caps.vecino?.puede_editar ?? caps.puede_editar_vecino) && !seg.anulado;
@@ -11174,7 +11939,7 @@
         <div class="trk-hero-box ${esEntregado ? 'completed' : ''}" style="padding:13px 14px; margin-bottom:12px; ${seg.anulado ? 'background:#fef2f2; border-color:#fecaca;' : 'background:var(--surface-warm); border:1px solid var(--border);'}">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
             <span style="font-size:0.72rem; font-weight:900; text-transform:uppercase; letter-spacing:0.03em; padding:3px 9px; border-radius:999px; ${badgeEstadoColor}">
-              ${seg.anulado ? 'Pedido Anulado' : (esAusenteRetirar ? 'En punto de retiro' : (esPendTransferencia ? 'Esperando transferencia' : (ped.pago_confirmado ? 'Pago acreditado' : `Paso ${Number(seg.paso_actual_orden || 1)} de ${Number(seg.total_pasos || 5)}`)))}
+              ${seg.anulado ? 'Pedido Anulado' : (esAusenteRetirar ? 'En punto de retiro' : (esPendTransferencia ? 'Esperando transferencia' : (ped.pago_confirmado ? 'Pago acreditado' : `Paso ${Number(seg.paso_actual_orden || 1)} de ${totalPasosSeg}`)))}
             </span>
             ${!seg.anulado && !esEntregado && !esAusenteRetirar ? `
               <span style="font-size:0.72rem; font-weight:800; color:var(--muted);">
@@ -11252,7 +12017,7 @@
 
         <!-- Bloque de Transferencia Único o Recibo -->
         ${esPendTransferencia ? `
-          ${renderizarTarjetaTransferenciaYAvisoHtml(ped, nodo, 'trk_' + ped.codigo_pedido, { telefonoRespaldo: _trackingWhatsappActivo || '', abrirDatosInicial: false })}
+          ${renderizarTarjetaTransferenciaYAvisoHtml(ped, nodo, 'trk_' + ped.codigo_pedido, { telefonoRespaldo: _trackingWhatsappActivo?.telefono || ped.vecino_telefono || '', abrirDatosInicial: false })}
         ` : ''}
 
         ${(ped.pago_confirmado && ped.comprobante_digital && ped.comprobante_digital.imagen_url && !esEnmascarado) ? `
@@ -11268,81 +12033,21 @@
           </div>
         ` : ''}
 
-        <!-- Tarjeta de Productos + Acción "Modificar" arriba -->
-        <div data-testid="card-productos-seguimiento" style="background:#ffffff; border:1px solid var(--border); border-radius:13px; padding:12px 14px; margin-bottom:12px; font-size:0.84rem;">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding-bottom:8px; border-bottom:1px solid var(--border); margin-bottom:8px;">
-            <div style="min-width:0;">
-              <div style="font-size:0.88rem; font-weight:900; color:var(--text);">
-                Tu pedido (${totalUnidadesSeg} ${totalUnidadesSeg === 1 ? 'unidad' : 'unidades'})
-              </div>
-              <div style="font-size:0.75rem; color:var(--muted); font-weight:700; margin-top:2px;">
-                ${esEcSeg
-                  ? (ped.modalidad_entrega === 'PAQUETERIA_SUCURSAL' ? `🏢 Sucursal (${esc(opPostalLbl)})` : `📦 Postal · ${esc(ped.direccion_entrega || '')}`)
-                  : (ped.modalidad_entrega === 'ENVIO_BARRIAL' ? `🛵 Envío · ${esc(ped.direccion_entrega || '')}${esEnmascarado ? ' (parcial)' : ''}` : `🏠 Retiro · ${esc(nodo.direccion_retiro || nodo.barrio_zona || '')}`)}
-              </div>
-            </div>
-            ${puedeEditarVec ? `
-              <button type="button" data-testid="btn-vecino-editar-pedido-${esc(ped.codigo_pedido)}"
-                onclick="abrirModalEditarPedidoVecino('${esc(ped.tracking_token || ped.codigo_pedido)}')"
-                style="padding:7px 11px; border-radius:9px; border:1.5px solid var(--border); background:var(--surface-warm); color:var(--text); font-family:inherit; font-weight:900; font-size:0.79rem; cursor:pointer; white-space:nowrap; flex-shrink:0;">
-                ✏️ Modificar
-              </button>
-            ` : ''}
-          </div>
-
-          ${items.map(it => `
-            <div style="display:flex; justify-content:space-between; gap:8px; padding:4px 0; font-size:0.83rem;">
-              <span style="color:var(--text);"><strong>${Number(it.cantidad)}x</strong> ${esc(formatearNombreItemConPresentacion(it))}</span>
-              <strong style="white-space:nowrap; color:var(--text);">${fmt(it.subtotal_vecino)}</strong>
-            </div>
-          `).join('')}
-
-          ${Number(ped.cargo_envio_barrial) > 0 ? `
-            <div style="display:flex; justify-content:space-between; padding:3px 0; font-size:0.79rem; color:var(--muted);">
-              <span>${esEcSeg ? `Envío postal (${esc(opPostalLbl)})` : 'Envío a domicilio'}</span>
-              <span>+${fmt(ped.cargo_envio_barrial)}</span>
-            </div>
-          ` : ''}
-          ${Number(ped.monto_ajuste_credito) > 0 ? `
-            <div style="display:flex; justify-content:space-between; padding:3px 0; font-size:0.79rem; color:#15803d;">
-              <span>Ajuste a favor</span>
-              <span>-${fmt(ped.monto_ajuste_credito)}</span>
-            </div>
-          ` : ''}
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:7px; padding-top:7px; border-top:1px dashed var(--border); font-size:0.95rem; font-weight:900; color:var(--text);">
-            <span>Total · ${ped.medio_pago === 'EFECTIVO' ? 'Efectivo' : 'Transferencia'}</span>
-            <span data-testid="seg-total-pedido">${fmt(ped.total_vecino)}</span>
-          </div>
-
-          ${(!seg.anulado && !puedeEditarVec && caps.motivo_bloqueo) ? `
-            <div data-testid="bloqueo-edicion-vecino"
-              style="margin-top:9px; padding:8px 10px; border-radius:9px; background:var(--surface-warm); border:1px solid var(--border); color:var(--muted); font-size:0.77rem; font-weight:700; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-              <span>🔒 ${esc(caps.motivo_bloqueo)}</span>
-              ${waGestorHref ? `
-                <a href="${esc(waGestorHref)}" target="_blank" rel="noopener"
-                  style="color:var(--text); font-weight:900; text-decoration:underline; white-space:nowrap;">
-                  Consultar a ${esc(nodo.gestor_nombre)} →
-                </a>
-              ` : ''}
-            </div>
-          ` : ''}
-        </div>
-
-        <!-- Recorrido colapsado por defecto (se abre auto al estar en reparto) -->
+        <!-- 1. Recorrido del pedido (desplegado por defecto) -->
         ${!seg.anulado ? `
-          <details data-testid="acordeon-recorrido-pedido" ${abiertoRecorridoInicial ? 'open' : ''}
-            style="margin-bottom:12px; background:#ffffff; border:1px solid var(--border); border-radius:12px; padding:9px 12px;">
-            <summary style="cursor:pointer; list-style:none; display:flex; justify-content:space-between; align-items:center; font-size:0.81rem; font-weight:800; color:var(--text); user-select:none;">
-              <span>Recorrido del pedido (Paso ${Number(seg.paso_actual_orden || 1)} de ${Number(seg.total_pasos || 5)})</span>
+          <details id="acordeon-recorrido-pedido" data-testid="acordeon-recorrido-pedido" ${abiertoRecorrido ? 'open' : ''}
+            style="margin-bottom:12px; background:#ffffff; border:1px solid var(--border); border-radius:12px; padding:10px 13px;">
+            <summary style="cursor:pointer; list-style:none; display:flex; justify-content:space-between; align-items:center; font-size:0.86rem; font-weight:900; color:var(--text); user-select:none;">
+              <span>Recorrido del pedido (Paso ${Number(seg.paso_actual_orden || 1)} de ${totalPasosSeg})</span>
               <span style="color:var(--muted);">▾</span>
             </summary>
-            <div class="trk-timeline" style="margin-top:10px; margin-bottom:2px;">
+            <div class="trk-timeline" style="margin-top:11px; margin-bottom:2px;">
               ${pasos.map(p => {
                 const cls = [
                   'trk-step',
                   p.completado ? 'done' : '',
                   p.es_actual ? 'current' : '',
-                  (p.hito_numero === 6 && p.completado) ? 'final-step' : ''
+                  (Number(p.hito_numero || 0) >= totalHitosSeg && p.completado) ? 'final-step' : ''
                 ].filter(Boolean).join(' ');
                 const horaTxt = p.completado ? formatearFechaHoraHito(p.fecha_hora) : '';
                 const dotContent = p.es_actual ? esc(p.icono) : (p.completado ? '✓' : esc(p.paso_orden));
@@ -11363,61 +12068,130 @@
           </details>
         ` : ''}
 
-        <!-- Pie Austero: 1 botón volver + 1 menú colapsado "Más opciones" -->
+        <!-- 2. Detalle del pedido (plegado por defecto en acordeón con resumen visible) -->
+        <details id="acordeon-detalle-pedido" data-testid="card-productos-seguimiento" ${abiertoDetalle ? 'open' : ''}
+          style="background:#ffffff; border:1px solid var(--border); border-radius:12px; padding:10px 13px; margin-bottom:12px; font-size:0.84rem;">
+          <summary style="cursor:pointer; list-style:none; display:flex; justify-content:space-between; align-items:center; gap:8px; user-select:none;">
+            <div style="min-width:0; flex:1;">
+              <div style="font-size:0.86rem; font-weight:900; color:var(--text);">
+                Tu pedido (${totalUnidadesSeg} ${totalUnidadesSeg === 1 ? 'producto' : 'productos'} · <span data-testid="seg-total-pedido">${fmt(ped.total_vecino)}</span>)
+              </div>
+              <div style="font-size:0.74rem; color:var(--muted); font-weight:700; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                ${esEcSeg
+                  ? (ped.modalidad_entrega === 'PAQUETERIA_SUCURSAL' ? `Sucursal (${esc(opPostalLbl)})` : `Envío postal · ${esc(ped.direccion_entrega || '')}`)
+                  : (ped.modalidad_entrega === 'ENVIO_BARRIAL' ? `Envío · ${esc(ped.direccion_entrega || '')}${esEnmascarado ? ' (parcial)' : ''}` : `Retiro · ${esc(nodo.direccion_retiro || nodo.barrio_zona || '')}`)}
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
+              ${puedeEditarVec ? `
+                <button type="button" data-testid="btn-vecino-editar-pedido-${esc(ped.codigo_pedido)}"
+                  onclick="event.preventDefault(); event.stopPropagation(); abrirModalEditarPedidoVecino('${esc(ped.tracking_token || ped.codigo_pedido)}')"
+                  style="padding:5px 10px; border-radius:8px; border:1px solid var(--border); background:var(--surface-warm); color:var(--text); font-family:inherit; font-weight:800; font-size:0.76rem; cursor:pointer; white-space:nowrap;">
+                  Modificar
+                </button>
+              ` : ''}
+              <span style="color:var(--muted); font-size:0.85rem;">▾</span>
+            </div>
+          </summary>
+
+          <div style="margin-top:10px; padding-top:9px; border-top:1px solid var(--border);">
+            ${items.map(it => `
+              <div style="display:flex; justify-content:space-between; gap:8px; padding:4px 0; font-size:0.83rem;">
+                <span style="color:var(--text);"><strong>${Number(it.cantidad)}x</strong> ${esc(formatearNombreItemConPresentacion(it))}</span>
+                <strong style="white-space:nowrap; color:var(--text);">${fmt(it.subtotal_vecino)}</strong>
+              </div>
+            `).join('')}
+
+            ${Number(ped.cargo_envio_barrial) > 0 ? `
+              <div style="display:flex; justify-content:space-between; padding:3px 0; font-size:0.79rem; color:var(--muted);">
+                <span>${esEcSeg ? `Envío postal (${esc(opPostalLbl)})` : 'Envío a domicilio'}</span>
+                <span>+${fmt(ped.cargo_envio_barrial)}</span>
+              </div>
+            ` : ''}
+            ${Number(ped.monto_ajuste_credito) > 0 ? `
+              <div style="display:flex; justify-content:space-between; padding:3px 0; font-size:0.79rem; color:#15803d;">
+                <span>Ajuste a favor</span>
+                <span>-${fmt(ped.monto_ajuste_credito)}</span>
+              </div>
+            ` : ''}
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-top:7px; padding-top:7px; border-top:1px dashed var(--border); font-size:0.93rem; font-weight:900; color:var(--text);">
+              <span>Total · ${ped.medio_pago === 'EFECTIVO' ? 'Efectivo' : 'Transferencia'}</span>
+              <span>${fmt(ped.total_vecino)}</span>
+            </div>
+
+            ${(!seg.anulado && !puedeEditarVec && caps.motivo_bloqueo) ? `
+              <div data-testid="bloqueo-edicion-vecino"
+                style="margin-top:9px; padding:8px 10px; border-radius:9px; background:var(--surface-warm); border:1px solid var(--border); color:var(--muted); font-size:0.77rem; font-weight:700; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span>${esc(caps.motivo_bloqueo)}</span>
+                ${waGestorHref ? `
+                  <a href="${esc(waGestorHref)}" target="_blank" rel="noopener"
+                    style="color:var(--text); font-weight:900; text-decoration:underline; white-space:nowrap;">
+                    Consultar a ${esc(nodo.gestor_nombre)} →
+                  </a>
+                ` : ''}
+              </div>
+            ` : ''}
+          </div>
+        </details>
+
+        <!-- 3. Pie Austero: 1 botón volver + 1 menú colapsado "Más opciones sobre este pedido" -->
         <div style="display:flex; flex-direction:column; gap:8px;">
           <button type="button" onclick="cerrarModalSeguimiento()"
             style="width:100%; padding:11px; border-radius:10px; ${esPendTransferencia ? 'border:1.5px solid var(--border); background:#ffffff; color:var(--text);' : 'border:none; background:var(--brand); color:#ffffff;'} font-family:inherit; font-weight:900; font-size:0.88rem; cursor:pointer;">
             ← ${STATE.vistaMiCuentaActiva ? 'Volver a Mi Cuenta' : `Volver a ${esc(nodo.nombre_marca)}`}
           </button>
 
-          <details data-testid="acordeon-mas-opciones-pedido"
+          <details id="acordeon-mas-opciones-pedido" data-testid="acordeon-mas-opciones-pedido" ${abiertoOpciones ? 'open' : ''}
             style="background:var(--surface-warm); border:1px solid var(--border); border-radius:11px; padding:8px 12px;">
             <summary style="cursor:pointer; list-style:none; display:flex; justify-content:space-between; align-items:center; font-size:0.8rem; font-weight:800; color:var(--muted); user-select:none;">
               <span>Más opciones sobre este pedido</span>
               <span>▾</span>
             </summary>
             <div style="margin-top:8px; padding-top:8px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:4px;">
+              ${puedeEditarVec ? `
+                <button type="button" data-testid="btn-opcion-vecino-editar-pedido-${esc(ped.codigo_pedido)}"
+                  onclick="abrirModalEditarPedidoVecino('${esc(ped.tracking_token || ped.codigo_pedido)}')"
+                  style="width:100%; text-align:left; padding:9px 10px; border-radius:8px; border:none; background:#ffffff; color:var(--text); font-family:inherit; font-size:0.81rem; font-weight:800; cursor:pointer;">
+                  Modificar este pedido
+                </button>
+              ` : ''}
               ${puedeEfectivoVec ? `
                 <button type="button" data-testid="btn-vecino-cambiar-efectivo-${esc(ped.codigo_pedido)}"
                   onclick="cambiarPagoEfectivoVecino('${esc(ped.tracking_token || ped.codigo_pedido)}')"
                   style="width:100%; text-align:left; padding:9px 10px; border-radius:8px; border:none; background:#ffffff; color:var(--text); font-family:inherit; font-size:0.81rem; font-weight:800; cursor:pointer;">
-                  💵 Cambiar pago a Efectivo
+                  Cambiar pago a Efectivo
                 </button>
               ` : ''}
               ${waGestorHref ? `
                 <a href="${esc(waGestorHref)}" target="_blank" rel="noopener"
                   style="display:block; width:100%; box-sizing:border-box; text-align:left; padding:9px 10px; border-radius:8px; background:#ffffff; color:var(--text); font-size:0.81rem; font-weight:800; text-decoration:none;">
-                  💬 Consultar a ${esc(nodo.gestor_nombre)} por WhatsApp
+                  Consultar a ${esc(nodo.gestor_nombre)} por WhatsApp
                 </a>
               ` : ''}
               ${waAusenteTempranoHref ? `
                 <a href="${esc(waAusenteTempranoHref)}" target="_blank" rel="noopener"
                   style="display:block; width:100%; box-sizing:border-box; text-align:left; padding:9px 10px; border-radius:8px; background:#ffffff; color:#92400e; font-size:0.81rem; font-weight:800; text-decoration:none;">
-                  ⚠️ Avisar que no voy a estar en casa
+                  Avisar que no voy a estar en casa
                 </a>
               ` : ''}
               ${tieneTok ? `
-                <button type="button" onclick="navigator.clipboard.writeText('${esc(linkCompartir)}'); this.textContent='✓ Link copiado';"
+                <button type="button" onclick="navigator.clipboard.writeText('${esc(linkCompartir)}'); this.textContent='Link copiado';"
                   style="width:100%; text-align:left; padding:9px 10px; border-radius:8px; border:none; background:#ffffff; color:var(--text); font-family:inherit; font-size:0.81rem; font-weight:800; cursor:pointer;">
-                  🔗 Copiar link de seguimiento
+                  Copiar link de seguimiento
                 </button>
               ` : ''}
               ${mostrarVerOtrosPedidos ? `
                 <button type="button" onclick="verMisOtrosPedidosDesdeSeguimiento()"
                   style="width:100%; text-align:left; padding:9px 10px; border-radius:8px; border:none; background:#ffffff; color:var(--text); font-family:inherit; font-size:0.81rem; font-weight:800; cursor:pointer;">
-                  📋 Ver todos mis pedidos
+                  Ver todos mis pedidos
                 </button>
               ` : ''}
-              <button type="button" onclick="abrirFormularioSoloWhatsapp(true)"
-                style="width:100%; text-align:left; padding:9px 10px; border-radius:8px; border:none; background:#ffffff; color:var(--muted); font-family:inherit; font-size:0.8rem; font-weight:700; cursor:pointer;">
-                🔄 Buscar con otro número de WhatsApp
-              </button>
               ${puedeCancelarVec ? `
                 <div style="margin-top:4px; padding-top:6px; border-top:1px dashed var(--border);">
                   <button type="button" data-testid="btn-vecino-cancelar-pedido-${esc(ped.codigo_pedido)}"
                     onclick="cancelarPedidoVecinoTienda('${esc(ped.tracking_token || ped.codigo_pedido)}')"
                     style="width:100%; text-align:left; padding:9px 10px; border-radius:8px; border:none; background:#fef2f2; color:#b91c1c; font-family:inherit; font-size:0.81rem; font-weight:900; cursor:pointer;">
-                    ❌ Cancelar este pedido
+                    Cancelar este pedido
                   </button>
                 </div>
               ` : ''}
@@ -11425,6 +12199,26 @@
           </details>
         </div>
       `;
+
+      const elRec = document.getElementById('acordeon-recorrido-pedido');
+      if (elRec) {
+        elRec.addEventListener('toggle', () => {
+          STATE.trackingUiState.recorridoAbierto = Boolean(elRec.open);
+        });
+      }
+      const elDet = document.getElementById('acordeon-detalle-pedido');
+      if (elDet) {
+        elDet.addEventListener('toggle', () => {
+          STATE.trackingUiState.detalleAbierto = Boolean(elDet.open);
+        });
+      }
+      const elOpc = document.getElementById('acordeon-mas-opciones-pedido');
+      if (elOpc) {
+        elOpc.addEventListener('toggle', () => {
+          STATE.trackingUiState.opcionesAbierto = Boolean(elOpc.open);
+        });
+      }
+      if (prevBoxScroll > 0) box.scrollTop = prevBoxScroll;
     }
 
     // =========================================================================
@@ -11597,6 +12391,7 @@
             telefono_display: data.vecino.telefono_whatsapp || '',
             nombre_completo: data.vecino.nombre_completo || '',
             ...(deMc.domicilio_calle ? deMc : {}),
+            domicilios_guardados: Array.isArray(data.vecino.domicilios_guardados) ? data.vecino.domicilios_guardados : undefined,
             direccion_calle: data.vecino.direccion_calle || '',
             entrecalles_referencia: data.vecino.entrecalles_referencia || ''
           }, data.nodo?.slug || STATE.slug);
@@ -11625,7 +12420,7 @@
 
         actualizarBotonesCabeceraMiCuenta();
         if (STATE.vistaMiCuentaActiva) {
-          renderizarPortalMiCuenta(data);
+          renderizarPortalMiCuenta(data, { silencioso: Boolean(silencioso) });
         }
       } catch (_) {
         if (!silencioso && mcView && !STATE.miCuentaData) {
@@ -11634,9 +12429,20 @@
       }
     }
 
-    function renderizarPortalMiCuenta(data) {
+    function renderizarPortalMiCuenta(data, opciones = {}) {
       const mcView = document.getElementById('mi-cuenta-view');
       if (!mcView) return;
+
+      const fpMc = _fingerprintMiCuentaPayload(data);
+      if (opciones.silencioso && STATE.miCuentaLastFingerprint === fpMc && mcView.children.length > 0) {
+        return;
+      }
+      const openDetailsIdx = [];
+      mcView.querySelectorAll('details').forEach((d, idx) => {
+        if (d.open) openDetailsIdx.push(idx);
+      });
+      const prevWinScrollY = window.scrollY || 0;
+      STATE.miCuentaLastFingerprint = fpMc;
 
       const nodo = data.nodo || {};
       const vec = data.vecino || {};
@@ -11708,10 +12514,10 @@
         const seg = pedDest.seguimiento || {};
         const pasos = Array.isArray(seg.pasos) ? seg.pasos : [];
         const pasoAct = pasos.find(p => p.es_actual) || pasos[0] || {};
-        const esEntregado = !seg.anulado && Number(seg.hito_actual) >= 6;
+        const esEntregado = !seg.anulado && esPedidoFinalizadoTracking(seg);
         const pct = seg.anulado
           ? 0
-          : Math.min(100, Math.max(12, Math.round((Number(seg.paso_actual_orden || 1) / Math.max(1, Number(seg.total_pasos || 5))) * 100)));
+          : Math.min(100, Math.max(12, Math.round((Number(seg.paso_actual_orden || 1) / Math.max(1, Number(seg.total_pasos || pasos.length || 5))) * 100)));
 
         pedidoVivoHtml = `
           <div class="mc-card">
@@ -12026,6 +12832,15 @@
           </div>
         </div>
       `;
+      if (openDetailsIdx.length > 0) {
+        const nuevosDet = mcView.querySelectorAll('details');
+        openDetailsIdx.forEach(idx => {
+          if (nuevosDet[idx]) nuevosDet[idx].open = true;
+        });
+      }
+      if (opciones.silencioso && prevWinScrollY > 0) {
+        try { window.scrollTo(0, prevWinScrollY); } catch (_) {}
+      }
     }
 
     function abrirReciboDigitalPedido(codigoPedido) {
@@ -12680,7 +13495,7 @@
 
       if (!Array.isArray(STATE.productos) || STATE.productos.length === 0) {
         try {
-          const rCat = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}`, { cache: 'no-store' });
+          const rCat = await fetch(`/api/produccion/nodos/portal/${encodeURIComponent(STATE.slug)}`, { cache: 'no-store' });
           const dCat = await rCat.json();
           if (rCat.ok && Array.isArray(dCat.ofertas_publicadas)) {
             STATE.productos = dCat.ofertas_publicadas;
@@ -12727,7 +13542,11 @@
       });
 
       const totalAnterior = Number(pedObj.pedido.total_vecino || 0);
-      const cargoEnvio = Number(pedObj.pedido.cargo_envio_barrial || 0);
+      const cargoEnvioOriginal = Number(pedObj.pedido.cargo_envio_barrial || 0);
+      const modEntregaPed = String(pedObj.pedido.modalidad_entrega || '').toUpperCase();
+      const envPostPed = pedObj.pedido.envio_postal || null;
+      const esPedidoPostalEd = Boolean(envPostPed) || ['PAQUETERIA_DOMICILIO', 'PAQUETERIA_SUCURSAL', 'ENCOMIENDA', 'ENVIO_POSTAL'].includes(modEntregaPed);
+      const cpPostalEd = String(envPostPed?.cp_destino || '').replace(/\D+/g, '');
       const ajusteCred = Number(pedObj.pedido.monto_ajuste_credito || 0);
       let buscadorAbierto = false;
       let filtroTexto = '';
@@ -12812,8 +13631,19 @@
           if (q <= 0) return acc;
           return acc + Number((_precioUnitarioEfectivoEdicion(it) * q).toFixed(2));
         }, 0).toFixed(2));
-        const tot = Math.max(0, Number((sub + cargoEnvio - ajusteCred).toFixed(2)));
-        return { sub, tot };
+        let envioEfectivo = cargoEnvioOriginal;
+        let postalBonificado = false;
+        if (esPedidoPostalEd && cpPostalEd.length === 4) {
+          const cot = cotizarEnvioPostalLocalTienda(cpPostalEd, sub);
+          if (cot) {
+            postalBonificado = Boolean(cot.bonificado);
+            envioEfectivo = modEntregaPed === 'PAQUETERIA_SUCURSAL'
+              ? Number(cot.costo_sucursal_efectivo ?? cargoEnvioOriginal)
+              : Number(cot.costo_domicilio_efectivo ?? cargoEnvioOriginal);
+          }
+        }
+        const tot = Math.max(0, Number((sub + envioEfectivo - ajusteCred).toFixed(2)));
+        return { sub, tot, envioEfectivo, postalBonificado };
       };
 
       const renderCatalogoResultados = () => {
@@ -12894,17 +13724,20 @@
           `;
         }).join('');
 
-        const { tot } = calcularTotalesLive();
+        const { tot, envioEfectivo, postalBonificado } = calcularTotalesLive();
         const totEl = document.getElementById('edit-total-nuevo');
         const deltaEl = document.getElementById('edit-total-delta');
         const btnG = document.getElementById('btn-guardar-edit-vecino');
         if (totEl) totEl.textContent = fmt(tot);
         const changed = hayCambiosReales();
         if (deltaEl) {
+          const notaEnvio = esPedidoPostalEd
+            ? ` · Envío postal: ${postalBonificado || envioEfectivo === 0 ? 'Bonificado ($0)' : fmt(envioEfectivo)}`
+            : '';
           if (Math.abs(tot - totalAnterior) > 0.01) {
-            deltaEl.textContent = `Antes ${fmt(totalAnterior)} → Ahora ${fmt(tot)}${pedObj.pedido.medio_pago === 'TRANSFERENCIA' ? ' (actualiza el monto a transferir)' : ''}`;
+            deltaEl.textContent = `Antes ${fmt(totalAnterior)} → Ahora ${fmt(tot)}${notaEnvio}${pedObj.pedido.medio_pago === 'TRANSFERENCIA' ? ' (actualiza el monto a transferir)' : ''}`;
           } else {
-            deltaEl.textContent = changed ? 'Sin diferencia de importe.' : '';
+            deltaEl.textContent = changed ? `Sin diferencia de importe${notaEnvio}.` : (esPedidoPostalEd ? `Incluye envío postal (${envioEfectivo === 0 ? '$0' : fmt(envioEfectivo)})` : '');
           }
         }
         if (btnG) {
@@ -13031,11 +13864,11 @@
             btnG.textContent = 'Guardar cambios';
             return;
           }
-          cerrarModal();
           await refrescarBannerPedidosRecientes();
           if (STATE.vistaMiCuentaActiva) await cargarPortalMiCuenta(false);
-          if (_trackingTokenActivo) await abrirSeguimientoPorToken(_trackingTokenActivo);
-          else if (_trackingWhatsappActivo) await refrescarSeguimientoWhatsappActivo(false);
+          if (_trackingTokenActivo) await abrirSeguimientoPorToken(_trackingTokenActivo, true);
+          else if (_trackingWhatsappActivo) await refrescarSeguimientoWhatsappActivo(true);
+          cerrarModal();
         } catch (_) {
           mostrarMsg('No pudimos guardar los cambios. Intentá nuevamente.');
           btnG.disabled = false;

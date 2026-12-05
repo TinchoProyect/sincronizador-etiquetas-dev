@@ -38,6 +38,10 @@ const {
     esquemaEtapa7YaAplicado,
     ejecutarMigracionEsquemaEtapa7Nodos
 } = require('./asegurarEsquemaEtapa7Nodos');
+const {
+    esquemaEtapa8YaAplicado,
+    ejecutarMigracionEsquemaEtapa8Nodos
+} = require('./asegurarEsquemaEtapa8Nodos');
 
 const ADVISORY_LOCK_KEY_ETAPA1 = 884201;
 
@@ -177,7 +181,9 @@ async function esquemaEtapa1YaAplicado(client) {
     if (!etapa5Ok) return false;
     const etapa6Ok = await esquemaEtapa6YaAplicado(client);
     if (!etapa6Ok) return false;
-    return esquemaEtapa7YaAplicado(client);
+    const etapa7Ok = await esquemaEtapa7YaAplicado(client);
+    if (!etapa7Ok) return false;
+    return esquemaEtapa8YaAplicado(client);
 }
 
 /**
@@ -505,6 +511,7 @@ async function inicializarEsquemaEtapa1Nodos(opciones = {}) {
             await ejecutarMigracionEsquemaEtapa4Nodos(client);
             await ejecutarMigracionEsquemaEtapa6Nodos(client);
             await ejecutarMigracionEsquemaEtapa7Nodos(client);
+            await ejecutarMigracionEsquemaEtapa8Nodos(client);
             await client.query('COMMIT');
 
             marcarTodosLosServiciosListos();

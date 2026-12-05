@@ -1,6 +1,6 @@
 {
   "tableCount": 185,
-  "uniqueIndexCount": 276,
+  "uniqueIndexCount": 277,
   "tables": {
     "abrir_caja_aprendizaje": {
       "codigo_caja": {
@@ -16100,6 +16100,36 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "true"
+      },
+      "gestor_usuario": {
+        "ordinal_position": 61,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 80,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "gestor_password_hash": {
+        "ordinal_position": 62,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "gestor_sesion_version": {
+        "ordinal_position": 63,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "1"
       }
     },
     "nodos_movimientos_cta_cte": {
@@ -19922,6 +19952,16 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": null
+      },
+      "domicilios_guardados": {
+        "ordinal_position": 34,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'[]'::jsonb"
       }
     },
     "nodos_vecinos_movimientos_cc": {
@@ -26885,6 +26925,17 @@
       ],
       "has_expression_key": false,
       "sig": "nodos_maestro::(id)[pred=]"
+    },
+    {
+      "table_name": "nodos_maestro",
+      "index_name": "unq_nodos_maestro_gestor_usuario",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX unq_nodos_maestro_gestor_usuario ON public.nodos_maestro USING btree (lower(TRIM(BOTH FROM gestor_usuario))) WHERE ((gestor_usuario IS NOT NULL) AND (TRIM(BOTH FROM gestor_usuario) <> ''::text))",
+      "index_predicate": "((gestor_usuario IS NOT NULL) AND (TRIM(BOTH FROM gestor_usuario) <> ''::text))",
+      "key_columns": [],
+      "has_expression_key": false,
+      "sig": "nodos_maestro::(lower(trim(both from gestor_usuario)))[pred=((gestor_usuario is not null) and (trim(both from gestor_usuario) <> ''::text))]"
     },
     {
       "table_name": "nodos_maestro",

@@ -328,7 +328,68 @@ function extraerTokenGestorRequest(req) {
     const headerTok = String(req?.headers?.['x-nodo-gestor-token'] || '').trim();
     const queryTok = String(req?.query?.t || req?.query?.gestor_token || '').trim();
     const bodyTok = String(req?.body?.gestor_token || '').trim();
-    return headerTok || queryTok || bodyTok || '';
+    if (headerTok || queryTok || bodyTok) {
+        return headerTok || queryTok || bodyTok;
+    }
+    const authHdr = String(req?.headers?.authorization || '').trim();
+    if (/^Bearer\s+/i.test(authHdr) && (esSolicitudPublicaNodos(req) || req?.headers?.['x-nodo-context-slug'])) {
+        return authHdr.replace(/^Bearer\s+/i, '').trim();
+    }
+    return '';
+}
+
+function extraerContextoNodoParaAuth(req) {
+    const rawId = Number(req?.query?.nodo_id || req?.body?.nodo_id || 0);
+    const slug = String(
+        req?.params?.slug
+        || req?.headers?.['x-nodo-context-slug']
+        || req?.query?.nodo_slug
+        || req?.query?.slug
+        || req?.body?.nodo_slug
+        || req?.body?.slug
+        || ''
+    ).trim();
+    return {
+        nodoId: Number.isFinite(rawId) && rawId > 0 ? rawId : 0,
+        slug
+    };
+}
+
+const _gestorLoginRateLimitMap = new Map();
+function verificarRateLimitLoginGestor(req, slug) {
+    const ip = String(req?.headers?.['cf-connecting-ip'] || (req?.headers?.['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',')[0] : '') || req?.ip || 'local').trim();
+    const key = `${ip}::${String(slug || '').trim().toLowerCase()}`;
+    const now = Date.now();
+    const windowMs = 15 * 60 * 1000;
+    const entry = _gestorLoginRateLimitMap.get(key);
+    if (!entry || now - entry.firstAt > windowMs) {
+        return { blocked: false, key };
+    }
+    if (entry.fails >= 10) {
+        const retryMin = Math.max(1, Math.ceil((entry.firstAt + windowMs - now) / 60000));
+        return { blocked: true, key, retryMin };
+    }
+    return { blocked: false, key };
+}
+function registrarResultadoLoginGestor(key, ok) {
+    if (!key) return;
+    if (ok) {
+        _gestorLoginRateLimitMap.delete(key);
+        return;
+    }
+    const now = Date.now();
+    const windowMs = 15 * 60 * 1000;
+    const entry = _gestorLoginRateLimitMap.get(key);
+    if (!entry || now - entry.firstAt > windowMs) {
+        _gestorLoginRateLimitMap.set(key, { fails: 1, firstAt: now });
+    } else {
+        entry.fails += 1;
+    }
+    if (_gestorLoginRateLimitMap.size > 500) {
+        for (const [k, v] of _gestorLoginRateLimitMap.entries()) {
+            if (now - v.firstAt > windowMs) _gestorLoginRateLimitMap.delete(k);
+        }
+    }
 }
 
 function esModoLaboratorioWaSegura() {
@@ -347,18 +408,20 @@ async function autenticarGestorSiPublicoOToken(req, res, next) {
             return res.status(401).json({
                 ok: false,
                 code: 'GESTOR_TOKEN_REQUIRED',
-                error: 'Se requiere acceso autorizado del Gestor (reescaneá tu código QR de Gestor).'
+                error: 'Iniciá sesión con tu usuario y clave de Gestor o escaneá tu QR.'
             });
         }
-        const nodoAuth = await nodosService.resolverNodoPorTokenGestor(token);
-        if (!nodoAuth) {
+        const ctxAuth = await nodosService.resolverContextoAuthGestorDesdeToken(token, extraerContextoNodoParaAuth(req));
+        if (!ctxAuth) {
             return res.status(403).json({
                 ok: false,
                 code: 'GESTOR_TOKEN_INVALID',
-                error: 'El código QR o token del Gestor ya no es válido. Solicitá uno nuevo.'
+                error: 'Tu sesión de Gestor expiró o fue revocada. Volvé a iniciar sesión o solicitá un nuevo QR.'
             });
         }
-        req.nodoAuth = nodoAuth;
+        req.gestorAuthCtx = ctxAuth;
+        req.esSuperadminLamda = Boolean(ctxAuth.es_superadmin);
+        req.nodoAuth = ctxAuth.nodo || null;
         return next();
     } catch (err) {
         return res.status(500).json({ ok: false, error: err.message });
@@ -1517,6 +1580,36 @@ router.post('/gestor/:nodoId/sumar-catalogo', autenticarGestorSiPublicoOToken, a
 // ============================================================================
 
 /**
+ * POST /api/produccion/nodos/gestor/:slug/login
+ * Autentica al Gestor titular del nodo (multi-dispositivo) o a un Superadmin maestro LAMDA (rol_id = 1).
+ */
+router.post('/gestor/:slug/login', async (req, res) => {
+    const slug = String(req.params.slug || '').trim();
+    const rl = verificarRateLimitLoginGestor(req, slug);
+    if (rl.blocked) {
+        return res.status(429).json({
+            ok: false,
+            code: 'LOGIN_RATE_LIMITED',
+            error: `Demasiados intentos fallidos. Probá nuevamente en ${rl.retryMin} min.`
+        });
+    }
+    try {
+        const usuario = String(req.body?.usuario || '').trim();
+        const password = typeof req.body?.password === 'string' ? req.body.password : '';
+        const sesion = await nodosService.autenticarLoginGestorOSuperadmin(slug, usuario, password);
+        registrarResultadoLoginGestor(rl.key, true);
+        res.json(sesion);
+    } catch (error) {
+        registrarResultadoLoginGestor(rl.key, false);
+        res.status(error.statusCode || 401).json({
+            ok: false,
+            code: error.code || 'GESTOR_LOGIN_FAILED',
+            error: error.message
+        });
+    }
+});
+
+/**
  * GET /api/produccion/nodos/portal/:slug
  * Devuelve el catálogo publicado, horarios de corte, próxima entrega, pedidos y ofertas del Nodo
  */
@@ -1524,15 +1617,17 @@ router.get('/portal/:slug', async (req, res, next) => {
     const vistaReq = String(req.query.vista || '').trim().toLowerCase();
     if (vistaReq === 'gestor') {
         return autenticarGestorSiPublicoOToken(req, res, () => {
-            const slugReqLower = String(req.params.slug || '').trim().toLowerCase();
-            const slugAuthLower = String(req.nodoAuth?.slug || '').trim().toLowerCase();
-            const slugHistLower = String(req.nodoAuth?.slug_historico || '').trim().toLowerCase();
-            if (req.nodoAuth && slugAuthLower !== slugReqLower && (!slugHistLower || slugHistLower !== slugReqLower)) {
-                return res.status(403).json({
-                    ok: false,
-                    code: 'GESTOR_WRONG_NODE',
-                    error: 'El token del Gestor no corresponde a este Nodo.'
-                });
+            if (!req.esSuperadminLamda) {
+                const slugReqLower = String(req.params.slug || '').trim().toLowerCase();
+                const slugAuthLower = String(req.nodoAuth?.slug || '').trim().toLowerCase();
+                const slugHistLower = String(req.nodoAuth?.slug_historico || '').trim().toLowerCase();
+                if (req.nodoAuth && slugAuthLower !== slugReqLower && (!slugHistLower || slugHistLower !== slugReqLower)) {
+                    return res.status(403).json({
+                        ok: false,
+                        code: 'GESTOR_WRONG_NODE',
+                        error: 'El acceso de Gestor no corresponde a este Nodo.'
+                    });
+                }
             }
             return next();
         });
@@ -1547,6 +1642,14 @@ router.get('/portal/:slug', async (req, res, next) => {
             vista,
             strictSlug: true
         });
+        if (String(vista).trim().toLowerCase() === 'gestor' && req.gestorAuthCtx) {
+            data.sesion_gestor = {
+                tipo: req.gestorAuthCtx.tipo,
+                es_superadmin: Boolean(req.gestorAuthCtx.es_superadmin),
+                usuario: req.gestorAuthCtx.usuario || null,
+                nombre_completo: req.gestorAuthCtx.nombre_completo || null
+            };
+        }
         res.json({ ok: true, ...data });
     } catch (error) {
         console.error('❌ [NodosRoutes] Error en GET /portal/:slug:', error);
@@ -1943,7 +2046,10 @@ router.post('/gestor/:nodoId/pedidos/:pedidoId/reenviar-recibo-whatsapp', autent
 router.get('/pedidos/:pedidoId/recibo-marca-blanca.png', async (req, res) => {
     try {
         const tokenGestor = extraerTokenGestorRequest(req);
-        const nodoAuth = tokenGestor ? await nodosService.resolverNodoPorTokenGestor(tokenGestor) : null;
+        const authCtx = tokenGestor
+            ? await nodosService.resolverContextoAuthGestorDesdeToken(tokenGestor, extraerContextoNodoParaAuth(req))
+            : null;
+        const nodoAuth = authCtx?.es_superadmin ? { es_superadmin: true } : (authCtx?.nodo || null);
         const trackingToken = String(req.query.tracking_token || '').trim();
         const portalToken = String(req.query.portal_token || '').trim();
         const esPublico = esSolicitudPublicaNodos(req) || Boolean(trackingToken || portalToken || tokenGestor);
@@ -2887,6 +2993,36 @@ router.get('/tienda/:slug/mi-cuenta/:portalToken', async (req, res) => {
         res.json({ ok: true, ...data });
     } catch (error) {
         res.status(400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * PUT /api/produccion/nodos/tienda/:slug/mi-cuenta/:portalToken/domicilios
+ * Actualiza la libreta multi-domicilio del vecino desde el Checkout / Mi Cuenta.
+ */
+router.put('/tienda/:slug/mi-cuenta/:portalToken/domicilios', async (req, res) => {
+    try {
+        const resultado = await nodosService.actualizarDomiciliosGuardadosVecino(
+            req.params.slug,
+            req.params.portalToken,
+            req.body || {}
+        );
+        res.json(resultado);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * PUT /api/produccion/nodos/maestro/:idOrSlug/credenciales-gestor
+ * Define o actualiza usuario/contraseña de acceso del gestor desde Centro de Nodos (solo Admin LAMDA).
+ */
+router.put('/maestro/:idOrSlug/credenciales-gestor', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.configurarCredencialesGestorNodo(req.params.idOrSlug, req.body || {});
+        res.json(resultado);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
     }
 });
 

@@ -9,7 +9,10 @@
  */
 
 const crypto = require('crypto');
+const jwt = require('jsonwebtoken');
 const fs = require('fs');
+
+const JWT_GESTOR_SECRET = process.env.JWT_SECRET || 'LAMDA_super_secreta';
 const path = require('path');
 const db = require('../config/database');
 const { despacharZplAZebra } = require('../../services/zebraPrintBridgeService');
@@ -4167,6 +4170,183 @@ function migrarDomicilioLegacyALimpio(row = {}) {
     };
 }
 
+function esSeguimientoFinalizadoNodo(seg = null) {
+    if (!seg || seg.anulado) return false;
+    const pasos = Array.isArray(seg.pasos) ? seg.pasos : [];
+    const total = Number(seg.total_pasos || pasos.length || 0);
+    if (total > 0 && pasos.length > 0) {
+        const ultimo = pasos[pasos.length - 1];
+        return Boolean(ultimo && ultimo.completado)
+            || (Number(seg.paso_actual_orden || 0) >= total && Boolean(ultimo?.es_actual || ultimo?.completado));
+    }
+    return Number(seg.hito_tracking_actual ?? seg.hito_actual ?? 1) >= 6;
+}
+
+function _generarIdDomicilioVecino() {
+    return 'dom_' + crypto.randomBytes(6).toString('hex');
+}
+
+function normalizarDomiciliosGuardadosVecino(listaRaw, fallbackRow = null) {
+    const arr = Array.isArray(listaRaw) ? listaRaw : [];
+    const limpios = [];
+    const vistos = new Set();
+
+    for (const raw of arr) {
+        if (!raw || typeof raw !== 'object') continue;
+        const ambito = String(raw.ambito || 'BARRIAL').trim().toUpperCase() === 'POSTAL' ? 'POSTAL' : 'BARRIAL';
+        const calle = String(raw.domicilio_calle || raw.calle || '').trim().slice(0, 160);
+        if (!calle) continue;
+
+        const sinNumero = Boolean(raw.domicilio_sin_numero ?? raw.sin_numero);
+        const altura = sinNumero ? 'S/N' : String(raw.domicilio_altura || raw.altura || '').trim().slice(0, 30);
+        if (!sinNumero && !altura) continue;
+
+        const tipoDom = TIPOS_DOMICILIO_VECINO_VALIDOS.has(String(raw.tipo_domicilio || '').toUpperCase())
+            ? String(raw.tipo_domicilio).toUpperCase()
+            : 'CASA';
+        const tipoOtro = tipoDom === 'OTRO' ? String(raw.domicilio_tipo_otro || '').trim().slice(0, 80) : '';
+        const piso = String(raw.domicilio_piso_depto || raw.piso_depto || '').trim().slice(0, 60);
+        const entre = _limpiarPrefijosTipoLegacyDomicilio(raw.domicilio_entrecalles || '');
+        const ref = _limpiarPrefijosTipoLegacyDomicilio(raw.domicilio_referencia || raw.referencias_domicilio || '');
+        const cp = ambito === 'POSTAL' ? String(raw.cp_postal || raw.cp_destino || '').replace(/\D+/g, '').slice(0, 4) : '';
+        const provCod = ambito === 'POSTAL' ? String(raw.provincia_codigo || '').trim().slice(0, 12) : '';
+        const provNom = ambito === 'POSTAL' ? String(raw.provincia_nombre || '').trim().slice(0, 80) : '';
+        const locNom = ambito === 'POSTAL' ? String(raw.localidad_postal || raw.localidad_nombre || '').trim().slice(0, 100) : '';
+
+        const latN = raw.latitud != null && raw.latitud !== '' ? Number(raw.latitud) : null;
+        const lngN = raw.longitud != null && raw.longitud !== '' ? Number(raw.longitud) : null;
+        const tieneCoords = ambito === 'BARRIAL' && Number.isFinite(latN) && Number.isFinite(lngN) && latN !== 0 && lngN !== 0;
+
+        const claveDedup = `${ambito}|${calle.toLowerCase()}|${altura.toLowerCase()}|${piso.toLowerCase()}|${cp}`;
+        if (vistos.has(claveDedup)) continue;
+        vistos.add(claveDedup);
+
+        const defaultLblMap = { CASA: 'Casa', DEPTO: 'Depto', BARRIO_CERRADO: 'Barrio Cerrado', LOCAL: 'Local', OTRO: tipoOtro || 'Otro' };
+        const etiqueta = String(raw.etiqueta || '').trim().slice(0, 50) || (ambito === 'POSTAL' ? `Envío ${locNom || cp || 'postal'}` : (defaultLblMap[tipoDom] || 'Casa'));
+
+        limpios.push({
+            id: String(raw.id || '').trim().slice(0, 40) || _generarIdDomicilioVecino(),
+            ambito,
+            etiqueta,
+            tipo_domicilio: tipoDom,
+            domicilio_tipo_otro: tipoOtro || null,
+            domicilio_calle: calle,
+            domicilio_altura: altura,
+            domicilio_sin_numero: sinNumero,
+            domicilio_piso_depto: piso || null,
+            domicilio_entrecalles: entre || null,
+            domicilio_referencia: ref || null,
+            cp_postal: cp || null,
+            provincia_codigo: provCod || null,
+            provincia_nombre: provNom || null,
+            localidad_postal: locNom || null,
+            latitud: tieneCoords ? Number(latN.toFixed(7)) : null,
+            longitud: tieneCoords ? Number(lngN.toFixed(7)) : null,
+            gps_origen: tieneCoords ? String(raw.gps_origen || 'VECINO_PIN_MAPA').trim().slice(0, 30) : null,
+            es_default: Boolean(raw.es_default),
+            updated_at: raw.updated_at || new Date().toISOString()
+        });
+        if (limpios.length >= 10) break;
+    }
+
+    if (limpios.length === 0 && fallbackRow && typeof fallbackRow === 'object') {
+        const leg = migrarDomicilioLegacyALimpio(fallbackRow);
+        if (leg && leg.domicilio_calle && (leg.domicilio_sin_numero || leg.domicilio_altura)) {
+            const latF = fallbackRow.latitud != null && fallbackRow.latitud !== '' ? Number(fallbackRow.latitud) : null;
+            const lngF = fallbackRow.longitud != null && fallbackRow.longitud !== '' ? Number(fallbackRow.longitud) : null;
+            const tieneCoordsF = Number.isFinite(latF) && Number.isFinite(lngF) && latF !== 0 && lngF !== 0;
+            const defaultLblMap = { CASA: 'Casa', DEPTO: 'Depto', BARRIO_CERRADO: 'Barrio Cerrado', LOCAL: 'Local', OTRO: leg.domicilio_tipo_otro || 'Otro' };
+            limpios.push({
+                id: _generarIdDomicilioVecino(),
+                ambito: 'BARRIAL',
+                etiqueta: defaultLblMap[leg.tipo_domicilio] || 'Casa',
+                tipo_domicilio: leg.tipo_domicilio || 'CASA',
+                domicilio_tipo_otro: leg.domicilio_tipo_otro || null,
+                domicilio_calle: leg.domicilio_calle,
+                domicilio_altura: leg.domicilio_sin_numero ? 'S/N' : (leg.domicilio_altura || ''),
+                domicilio_sin_numero: Boolean(leg.domicilio_sin_numero),
+                domicilio_piso_depto: leg.domicilio_piso_depto || null,
+                domicilio_entrecalles: leg.domicilio_entrecalles || null,
+                domicilio_referencia: leg.domicilio_referencia || null,
+                cp_postal: null,
+                provincia_codigo: null,
+                provincia_nombre: null,
+                localidad_postal: null,
+                latitud: tieneCoordsF ? Number(latF.toFixed(7)) : null,
+                longitud: tieneCoordsF ? Number(lngF.toFixed(7)) : null,
+                gps_origen: tieneCoordsF ? String(fallbackRow.gps_origen || 'VECINO_PREVIO').trim().slice(0, 30) : null,
+                es_default: true,
+                updated_at: new Date().toISOString()
+            });
+        }
+    }
+
+    // Garantizar exactamente un default por cada ámbito presente
+    for (const amb of ['BARRIAL', 'POSTAL']) {
+        const delAmbito = limpios.filter(d => d.ambito === amb);
+        if (delAmbito.length === 0) continue;
+        let idxDef = delAmbito.findIndex(d => d.es_default);
+        if (idxDef < 0) idxDef = 0;
+        delAmbito.forEach((d, idx) => { d.es_default = idx === idxDef; });
+    }
+
+    return limpios;
+}
+
+function fusionarDomicilioEnLibretaVecino(libretaActual = [], nuevoDom = {}, opts = {}) {
+    const base = normalizarDomiciliosGuardadosVecino(libretaActual, null);
+    const ambito = String(nuevoDom.ambito || 'BARRIAL').trim().toUpperCase() === 'POSTAL' ? 'POSTAL' : 'BARRIAL';
+    const calle = String(nuevoDom.domicilio_calle || '').trim();
+    if (!calle) return base;
+
+    const sinNum = Boolean(nuevoDom.domicilio_sin_numero);
+    const altura = sinNum ? 'S/N' : String(nuevoDom.domicilio_altura || '').trim();
+    if (!sinNum && !altura) return base;
+
+    const domId = String(opts.domicilioId || nuevoDom.id || '').trim();
+    const marcarDefault = opts.marcarDefault !== undefined ? Boolean(opts.marcarDefault) : true;
+    const delMismoAmbito = base.filter(d => d.ambito === ambito);
+
+    let idxMatch = domId ? base.findIndex(d => d.id === domId && d.ambito === ambito) : -1;
+    if (idxMatch < 0) {
+        idxMatch = base.findIndex(d =>
+            d.ambito === ambito
+            && String(d.domicilio_calle || '').trim().toLowerCase() === calle.toLowerCase()
+            && String(d.domicilio_altura || '').trim().toLowerCase() === altura.toLowerCase()
+            && String(d.cp_postal || '') === String(nuevoDom.cp_postal || '')
+        );
+    }
+
+    const previo = idxMatch >= 0 ? base[idxMatch] : null;
+    const debeSerDefault = marcarDefault || delMismoAmbito.length === 0 || Boolean(previo?.es_default && opts.marcarDefault !== false);
+
+    if (debeSerDefault) {
+        for (const item of base) {
+            if (item.ambito === ambito) item.es_default = false;
+        }
+    }
+
+    const fusionado = {
+        ...(previo || {}),
+        ...nuevoDom,
+        id: previo ? previo.id : (domId || _generarIdDomicilioVecino()),
+        ambito,
+        domicilio_calle: calle,
+        domicilio_altura: altura,
+        domicilio_sin_numero: sinNum,
+        es_default: debeSerDefault,
+        updated_at: new Date().toISOString()
+    };
+
+    if (idxMatch >= 0) {
+        base[idxMatch] = fusionado;
+    } else {
+        base.unshift(fusionado);
+    }
+
+    return normalizarDomiciliosGuardadosVecino(base, null);
+}
+
 function resolverCorteCicloParaPedido(nodo = {}, proximaObj = {}, horasFallback = 24) {
     const modulos = resolverModulosActivosNodo(nodo);
     const esContinuo = Boolean(modulos.venta_continua_24_7);
@@ -4191,6 +4371,7 @@ function evaluarCapacidadesGestionPedidoVecino(ped = {}, ctx = {}) {
     const presupuesto = ctx.presupuesto || null;
     const lote = ctx.lote || null;
     const nodo = ctx.nodo || null;
+    const envioPostal = ctx.envioPostal || null;
     const soloTransferenciaCanal = Boolean(ctx.soloTransferenciaCanal);
     const facturaExistente = Boolean(ctx.facturaExistente || presupuesto?.factura_id);
 
@@ -4198,6 +4379,9 @@ function evaluarCapacidadesGestionPedidoVecino(ped = {}, ctx = {}) {
     const estPago = String(ped.estado_pago || '').trim().toUpperCase();
     const medioPago = String(ped.medio_pago || 'TRANSFERENCIA').trim().toUpperCase();
     const secLamda = String(presupuesto?.secuencia || ped.secuencia_operativa_lamda || '').trim();
+    const trackingPostal = String(envioPostal?.numero_tracking || ped.postal_numero_tracking || '').trim();
+    const estadoPostal = String(envioPostal?.estado_envio || ped.postal_estado_envio || '').trim().toUpperCase();
+    const postalDespachado = Boolean(trackingPostal) || ['DESPACHADO', 'EN_TRANSITO', 'ENTREGADO'].includes(estadoPostal);
     const montoAcreditado = Number(ped.monto_acreditado_banco || 0);
     const tienePagoAcreditado = montoAcreditado > 0.01 ||
         Boolean(ped.impactado_cta_cte_pago) ||
@@ -4236,6 +4420,9 @@ function evaluarCapacidadesGestionPedidoVecino(ped = {}, ctx = {}) {
         motivoBloqueo = estOp === 'ANULADO'
             ? 'El pedido ya fue anulado.'
             : `El pedido ya ingresó en etapa operativa (${estOp}).`;
+    } else if (postalDespachado) {
+        bloqueadoOperativamente = true;
+        motivoBloqueo = 'El envío postal ya fue despachado o cuenta con guía asignada.';
     } else if (ped.fecha_armado_bolsa != null) {
         bloqueadoOperativamente = true;
         motivoBloqueo = 'El pedido ya fue armado en bolsa en depósito.';
@@ -12075,6 +12262,9 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                 debito_cta_cte_registrado: p.lote_debito_registrado,
                 liquidacion_cerrada: p.lote_liquidacion_cerrada
             },
+            envioPostal: (p.postal_numero_tracking || p.postal_estado_envio)
+                ? { numero_tracking: p.postal_numero_tracking, estado_envio: p.postal_estado_envio }
+                : null,
             soloTransferenciaCanal: Boolean(cfgCanalActiva.solo_transferencia_bancaria)
         });
         return {
@@ -12386,10 +12576,11 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             mostrar_en_tienda: false
         };
 
-    const { gestor_token: _omitGestorToken, ...nodoSinToken } = nodo;
+    const { gestor_token: _omitGestorToken, gestor_password_hash: _omitGestorPasswordHash, ...nodoSinToken } = nodo;
     const nodoPublico = esVistaGestor
         ? {
             ...nodoSinToken,
+            tiene_password_gestor: Boolean(nodo.gestor_password_hash),
             modo_vidriera_tienda: modoVidrieraNodo,
             banco_display: bancoEfectivo,
             alias_bancario_display: aliasEfectivo,
@@ -13195,10 +13386,13 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             : null;
 
         const vecPrevRes = await client.query(
-            `SELECT id, direccion_calle, latitud, longitud, gps_origen, gps_verificado_gestor
+            `SELECT id, direccion_calle, entrecalles_referencia, latitud, longitud, gps_origen, gps_verificado_gestor,
+                    tipo_domicilio, domicilio_tipo_otro, domicilio_calle, domicilio_altura, domicilio_sin_numero,
+                    domicilio_piso_depto, domicilio_entrecalles, domicilio_referencia, domicilios_guardados
              FROM public.nodos_vecinos
              WHERE nodo_id = $1::int AND telefono_normalizado = $2
-             LIMIT 1`,
+             LIMIT 1
+             FOR UPDATE`,
             [nodo.id, telNormVecino]
         );
         const vecPrevio = vecPrevRes.rows[0] || null;
@@ -13229,14 +13423,60 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             }
         }
 
-        const exVecPed = await client.query(
-            `SELECT id FROM public.nodos_vecinos
-             WHERE nodo_id = $1 AND telefono_normalizado = $2
-             LIMIT 1 FOR UPDATE`,
-            [nodo.id, telNormVecino]
+        let domiciliosGuardadosFinal = normalizarDomiciliosGuardadosVecino(
+            Array.isArray(payload.domicilios_guardados) ? payload.domicilios_guardados : (vecPrevio?.domicilios_guardados || []),
+            vecPrevio
         );
+        if (modalidad === 'ENVIO_BARRIAL' && domEstructurado && domEstructurado.domicilio_calle) {
+            domiciliosGuardadosFinal = fusionarDomicilioEnLibretaVecino(domiciliosGuardadosFinal, {
+                id: payload.domicilio_id || undefined,
+                ambito: 'BARRIAL',
+                etiqueta: String(payload.domicilio_etiqueta || '').trim() || undefined,
+                ...domEstructurado,
+                latitud: latPedidoFinal,
+                longitud: lngPedidoFinal,
+                gps_origen: gpsOrigenPedidoFinal
+            }, {
+                domicilioId: payload.domicilio_id,
+                marcarDefault: payload.marcar_domicilio_default !== false
+            });
+        } else if (esPedidoPostal && datosPostalesValidados && datosPostalesValidados.modalidad_postal === 'DOMICILIO' && datosPostalesValidados.calle) {
+            domiciliosGuardadosFinal = fusionarDomicilioEnLibretaVecino(domiciliosGuardadosFinal, {
+                id: payload.domicilio_id || undefined,
+                ambito: 'POSTAL',
+                etiqueta: String(payload.domicilio_etiqueta || '').trim() || undefined,
+                tipo_domicilio: 'CASA',
+                domicilio_calle: datosPostalesValidados.calle,
+                domicilio_altura: datosPostalesValidados.altura,
+                domicilio_sin_numero: Boolean(postalRaw.sin_numero),
+                domicilio_piso_depto: datosPostalesValidados.piso_depto,
+                domicilio_referencia: datosPostalesValidados.referencias_domicilio,
+                cp_postal: datosPostalesValidados.cp_destino,
+                provincia_codigo: datosPostalesValidados.provincia_codigo,
+                provincia_nombre: datosPostalesValidados.provincia_nombre,
+                localidad_postal: datosPostalesValidados.localidad_nombre
+            }, {
+                domicilioId: payload.domicilio_id,
+                marcarDefault: payload.marcar_domicilio_default !== false
+            });
+        }
+        const domDefaultBarrial = domiciliosGuardadosFinal.find(d => d.ambito === 'BARRIAL' && d.es_default)
+            || domiciliosGuardadosFinal.find(d => d.ambito === 'BARRIAL')
+            || null;
+        const domEspejoBarrial = domDefaultBarrial || domEstructurado;
+        const resumenEspejoBarrial = domEspejoBarrial ? construirResumenDomicilioDerivado(domEspejoBarrial) : null;
+        const dirEspejoVecino = domDefaultBarrial
+            ? (resumenEspejoBarrial?.direccion_entrega || dirVecino)
+            : dirVecino;
+        const entreEspejoVecino = domDefaultBarrial
+            ? (resumenEspejoBarrial?.entrecalles_referencia || entrecallesVecino)
+            : entrecallesVecino;
+        const latEspejoVecino = domDefaultBarrial ? (domDefaultBarrial.latitud ?? null) : (coordsPayload ? coordsPayload.lat : null);
+        const lngEspejoVecino = domDefaultBarrial ? (domDefaultBarrial.longitud ?? null) : (coordsPayload ? coordsPayload.lng : null);
+        const gpsEspejoVecino = domDefaultBarrial ? (domDefaultBarrial.gps_origen || null) : gpsOrigenPayload;
+
         let upVec;
-        if (exVecPed.rows.length > 0) {
+        if (vecPrevio) {
             upVec = await client.query(
                 `UPDATE public.nodos_vecinos SET
                     nombre_completo = $2,
@@ -13283,30 +13523,32 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                     domicilio_piso_depto = CASE WHEN $10::boolean THEN $17::varchar ELSE domicilio_piso_depto END,
                     domicilio_entrecalles = CASE WHEN $10::boolean THEN $18::varchar ELSE domicilio_entrecalles END,
                     domicilio_referencia = CASE WHEN $10::boolean THEN $19::varchar ELSE domicilio_referencia END,
+                    domicilios_guardados = $20::jsonb,
                     activo = true,
                     updated_at = NOW()
                  WHERE id = $1
                  RETURNING id, codigo_vecino, portal_token`,
                 [
-                    exVecPed.rows[0].id,
+                    vecPrevio.id,
                     vecinoNombre,
                     vecinoTelefono,
-                    modalidad === 'ENVIO_BARRIAL' ? dirVecino : '',
-                    modalidad === 'ENVIO_BARRIAL' ? entrecallesVecino : '',
+                    modalidad === 'ENVIO_BARRIAL' ? dirEspejoVecino : '',
+                    modalidad === 'ENVIO_BARRIAL' ? entreEspejoVecino : '',
                     payload.observaciones_vecino || '',
-                    coordsPayload ? coordsPayload.lat : null,
-                    coordsPayload ? coordsPayload.lng : null,
-                    gpsOrigenPayload,
+                    modalidad === 'ENVIO_BARRIAL' ? latEspejoVecino : null,
+                    modalidad === 'ENVIO_BARRIAL' ? lngEspejoVecino : null,
+                    modalidad === 'ENVIO_BARRIAL' ? gpsEspejoVecino : null,
                     modalidad === 'ENVIO_BARRIAL',
-                    cambioDireccionEnvio,
-                    domEstructurado ? domEstructurado.tipo_domicilio : 'CASA',
-                    domEstructurado ? domEstructurado.domicilio_tipo_otro : null,
-                    domEstructurado ? domEstructurado.domicilio_calle : null,
-                    domEstructurado ? domEstructurado.domicilio_altura : null,
-                    domEstructurado ? Boolean(domEstructurado.domicilio_sin_numero) : false,
-                    domEstructurado ? domEstructurado.domicilio_piso_depto : null,
-                    domEstructurado ? domEstructurado.domicilio_entrecalles : null,
-                    domEstructurado ? domEstructurado.domicilio_referencia : null
+                    cambioDireccionEnvio && payload.marcar_domicilio_default !== false,
+                    domEspejoBarrial ? domEspejoBarrial.tipo_domicilio : 'CASA',
+                    domEspejoBarrial ? domEspejoBarrial.domicilio_tipo_otro : null,
+                    domEspejoBarrial ? domEspejoBarrial.domicilio_calle : null,
+                    domEspejoBarrial ? domEspejoBarrial.domicilio_altura : null,
+                    domEspejoBarrial ? Boolean(domEspejoBarrial.domicilio_sin_numero) : false,
+                    domEspejoBarrial ? domEspejoBarrial.domicilio_piso_depto : null,
+                    domEspejoBarrial ? domEspejoBarrial.domicilio_entrecalles : null,
+                    domEspejoBarrial ? domEspejoBarrial.domicilio_referencia : null,
+                    JSON.stringify(domiciliosGuardadosFinal)
                 ]
             );
         } else {
@@ -13317,13 +13559,13 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                     latitud, longitud, gps_origen, gps_verificado_gestor, gps_updated_at,
                     tipo_domicilio, domicilio_tipo_otro, domicilio_calle, domicilio_altura,
                     domicilio_sin_numero, domicilio_piso_depto, domicilio_entrecalles, domicilio_referencia,
-                    activo
+                    domicilios_guardados, activo
                  ) VALUES (
                     $1, $2, $3, $4,
                     $5, $6, $7,
                     $8::numeric, $9::numeric, $10::varchar, false, CASE WHEN $8::numeric IS NOT NULL THEN NOW() ELSE NULL END,
                     $11, $12, $13, $14, $15, $16, $17, $18,
-                    true
+                    $19::jsonb, true
                  )
                  RETURNING id, codigo_vecino, portal_token`,
                 [
@@ -13331,20 +13573,21 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                     vecinoNombre,
                     vecinoTelefono,
                     telNormVecino,
-                    modalidad === 'ENVIO_BARRIAL' ? dirVecino : '',
-                    modalidad === 'ENVIO_BARRIAL' ? entrecallesVecino : '',
+                    modalidad === 'ENVIO_BARRIAL' ? dirEspejoVecino : '',
+                    modalidad === 'ENVIO_BARRIAL' ? entreEspejoVecino : '',
                     payload.observaciones_vecino || '',
-                    coordsPayload ? coordsPayload.lat : null,
-                    coordsPayload ? coordsPayload.lng : null,
-                    gpsOrigenPayload,
-                    domEstructurado ? domEstructurado.tipo_domicilio : 'CASA',
-                    domEstructurado ? domEstructurado.domicilio_tipo_otro : null,
-                    domEstructurado ? domEstructurado.domicilio_calle : null,
-                    domEstructurado ? domEstructurado.domicilio_altura : null,
-                    domEstructurado ? Boolean(domEstructurado.domicilio_sin_numero) : false,
-                    domEstructurado ? domEstructurado.domicilio_piso_depto : null,
-                    domEstructurado ? domEstructurado.domicilio_entrecalles : null,
-                    domEstructurado ? domEstructurado.domicilio_referencia : null
+                    modalidad === 'ENVIO_BARRIAL' ? latEspejoVecino : null,
+                    modalidad === 'ENVIO_BARRIAL' ? lngEspejoVecino : null,
+                    modalidad === 'ENVIO_BARRIAL' ? gpsEspejoVecino : null,
+                    domEspejoBarrial ? domEspejoBarrial.tipo_domicilio : 'CASA',
+                    domEspejoBarrial ? domEspejoBarrial.domicilio_tipo_otro : null,
+                    domEspejoBarrial ? domEspejoBarrial.domicilio_calle : null,
+                    domEspejoBarrial ? domEspejoBarrial.domicilio_altura : null,
+                    domEspejoBarrial ? Boolean(domEspejoBarrial.domicilio_sin_numero) : false,
+                    domEspejoBarrial ? domEspejoBarrial.domicilio_piso_depto : null,
+                    domEspejoBarrial ? domEspejoBarrial.domicilio_entrecalles : null,
+                    domEspejoBarrial ? domEspejoBarrial.domicilio_referencia : null,
+                    JSON.stringify(domiciliosGuardadosFinal)
                 ]
             );
         }
@@ -13621,6 +13864,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 portal_token: portalTokenVecino,
                 telefono_normalizado: telNormVecino,
                 saldo_subcuenta_vecino: saldoVecinoActual,
+                domicilios_guardados: domiciliosGuardadosFinal,
                 envio_postal: envioPostalRow,
                 items: itemsValidados.map(it => ({
                     articulo_catalogo_id: it.articulo_catalogo_id,
@@ -19783,11 +20027,13 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
                     nm.cliente_madre_bunker_id, nm.codigo_bunker_cliente_madre,
                     COALESCE(nm.usar_cuenta_madre_unificada, false) AS usar_cuenta_madre_unificada,
                     nle.codigo_canasto, nle.estado_canasto, nle.debito_cta_cte_registrado, nle.liquidacion_cerrada,
-                    pr.secuencia AS pres_secuencia, pr.factura_id AS pres_factura_id
+                    pr.secuencia AS pres_secuencia, pr.factura_id AS pres_factura_id,
+                    npep.numero_tracking AS postal_numero_tracking, npep.estado_envio AS postal_estado_envio
              FROM public.nodos_pedidos_vecinos npv
              JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
              LEFT JOIN public.nodos_lotes_estacion nle ON nle.id = npv.lote_canasto_id
              LEFT JOIN public.presupuestos pr ON pr.id = npv.presupuesto_id_local
+             LEFT JOIN public.nodos_pedidos_envios_postales npep ON npep.pedido_id = npv.id
              WHERE npv.id = $1::int
              FOR UPDATE OF npv`,
             [Number(pedidoId)]
@@ -19809,7 +20055,10 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
                 estado_canasto: ped.estado_canasto,
                 debito_cta_cte_registrado: ped.debito_cta_cte_registrado,
                 liquidacion_cerrada: ped.liquidacion_cerrada
-            }
+            },
+            envioPostal: (ped.postal_numero_tracking || ped.postal_estado_envio)
+                ? { numero_tracking: ped.postal_numero_tracking, estado_envio: ped.postal_estado_envio }
+                : null
         });
         if (actorTipo === 'VECINO' && !capsAnul.puede_cancelar_vecino) {
             const errCap = new Error(capsAnul.motivo_bloqueo || `El pedido #${ped.codigo_pedido} ya no puede cancelarse desde la tienda.`);
@@ -20025,13 +20274,17 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
         const pedRes = await client.query(
             `SELECT npv.*,
                     nm.id AS nm_id, nm.alicuota_iva_margen_pct AS nodo_iva_pct, nm.alicuota_iibb_margen_pct AS nodo_iibb_pct,
-                    nm.perfil_operativo, nm.modulos_activos, nm.cobro_efectivo_entrega,
+                    nm.perfil_operativo, nm.modulos_activos, nm.cobro_efectivo_entrega, nm.config_paqueteria,
                     nle.estado_canasto, nle.debito_cta_cte_registrado, nle.liquidacion_cerrada,
-                    pr.secuencia AS pres_secuencia, pr.factura_id AS pres_factura_id
+                    pr.secuencia AS pres_secuencia, pr.factura_id AS pres_factura_id,
+                    npep.id AS postal_row_id, npep.cp_destino AS postal_cp_destino,
+                    npep.modalidad_postal AS postal_modalidad, npep.numero_tracking AS postal_numero_tracking,
+                    npep.estado_envio AS postal_estado_envio
              FROM public.nodos_pedidos_vecinos npv
              JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
              LEFT JOIN public.nodos_lotes_estacion nle ON nle.id = npv.lote_canasto_id
              LEFT JOIN public.presupuestos pr ON pr.id = npv.presupuesto_id_local
+             LEFT JOIN public.nodos_pedidos_envios_postales npep ON npep.pedido_id = npv.id
              WHERE npv.id = $1::int
              FOR UPDATE OF npv`,
             [Number(pedidoId)]
@@ -20056,6 +20309,9 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
                 debito_cta_cte_registrado: ped.debito_cta_cte_registrado,
                 liquidacion_cerrada: ped.liquidacion_cerrada
             },
+            envioPostal: ped.postal_row_id
+                ? { numero_tracking: ped.postal_numero_tracking, estado_envio: ped.postal_estado_envio }
+                : null,
             soloTransferenciaCanal: Boolean(cfgCanalEd.solo_transferencia_bancaria)
         });
 
@@ -20201,6 +20457,7 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
                 nombre_oficial_lamda: nombreOficialLamda,
                 nombre_vidriera_vecino: nombreVidrieraVecino,
                 presentacion_etiqueta: of.presentacion_etiqueta,
+                kilos_unidad: Number(of.kilos_unidad || 0),
                 es_combo: Boolean(of.es_combo || snapshotComps),
                 componentes_combo_snapshot: snapshotComps,
                 cantidad: cant,
@@ -20212,13 +20469,24 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
             });
         }
 
-        const cargoEnvio = Number(ped.cargo_envio_barrial || 0);
+        const esPostalEd = ['PAQUETERIA_DOMICILIO', 'PAQUETERIA_SUCURSAL', 'ENCOMIENDA'].includes(String(ped.modalidad_entrega || '').toUpperCase());
+        let cargoEnvio = Number(ped.cargo_envio_barrial || 0);
+        let pesoGramosNuevo = null;
+        if (esPostalEd && ped.postal_row_id && ped.postal_cp_destino) {
+            const cotEd = cotizarEnvioPostalPorCp(ped.config_paqueteria, ped.postal_cp_destino, subtotalProductosVecino);
+            cargoEnvio = String(ped.postal_modalidad || '').toUpperCase() === 'SUCURSAL'
+                ? Number(cotEd.costo_sucursal_efectivo || 0)
+                : Number(cotEd.costo_domicilio_efectivo || 0);
+            pesoGramosNuevo = Math.max(
+                200,
+                Math.round(itemsValidados.reduce((acc, it) => acc + (Number(it.kilos_unidad || 0.25) * 1000 * Number(it.cantidad || 1)), 0))
+            );
+        }
         const ajusteCred = Number(ped.monto_ajuste_credito || 0);
         const totalVecinoNuevo = Math.max(0, Number((subtotalProductosVecino + cargoEnvio - ajusteCred).toFixed(2)));
         const totalAnterior = Number(ped.total_vecino || 0);
         const excedenteBruto = Math.max(0, Number((subtotalProductosVecino - totalBaseLamda).toFixed(2)));
         const tramoFiscal = desglosarRetencionFiscalExcedente(excedenteBruto, ivaPct, iibbPct);
-        const esPostalEd = ['PAQUETERIA_DOMICILIO', 'PAQUETERIA_SUCURSAL', 'ENCOMIENDA'].includes(String(ped.modalidad_entrega || '').toUpperCase());
         const gananciaTotalGestor = esPostalEd
             ? tramoFiscal.ganancia_neta
             : Number((tramoFiscal.ganancia_neta + cargoEnvio).toFixed(2));
@@ -20305,6 +20573,7 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
         const updRes = await client.query(
             `UPDATE public.nodos_pedidos_vecinos
              SET subtotal_productos_vecino = $2,
+                 cargo_envio_barrial = $17,
                  total_vecino = $3,
                  total_base_lamda = $4,
                  ganancia_total_gestor = $5,
@@ -20339,9 +20608,27 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
                 reservaExpiraNuevo,
                 reintegroPendienteNuevo,
                 payload.observaciones_vecino !== undefined ? String(payload.observaciones_vecino || '').trim() : '',
-                actorTipo
+                actorTipo,
+                cargoEnvio
             ]
         );
+
+        if (esPostalEd && ped.postal_row_id) {
+            await client.query(
+                `UPDATE public.nodos_pedidos_envios_postales
+                 SET peso_gramos = COALESCE($2::int, peso_gramos),
+                     valor_declarado = $3,
+                     costo_envio_cliente = $4,
+                     updated_at = NOW()
+                 WHERE pedido_id = $1::int`,
+                [
+                    ped.id,
+                    pesoGramosNuevo,
+                    subtotalProductosVecino,
+                    cargoEnvio
+                ]
+            );
+        }
 
         await client.query(
             `INSERT INTO public.nodos_pedidos_eventos_tracking (
@@ -20393,11 +20680,13 @@ async function suspenderPedidoVecinoNodo(pedidoId, payload = {}) {
         const pedRes = await client.query(
             `SELECT npv.*, nm.perfil_operativo, nm.modulos_activos, nm.cobro_efectivo_entrega,
                     nle.estado_canasto, nle.debito_cta_cte_registrado, nle.liquidacion_cerrada,
-                    pr.secuencia AS pres_secuencia, pr.factura_id AS pres_factura_id
+                    pr.secuencia AS pres_secuencia, pr.factura_id AS pres_factura_id,
+                    npep.numero_tracking AS postal_numero_tracking, npep.estado_envio AS postal_estado_envio
              FROM public.nodos_pedidos_vecinos npv
              JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
              LEFT JOIN public.nodos_lotes_estacion nle ON nle.id = npv.lote_canasto_id
              LEFT JOIN public.presupuestos pr ON pr.id = npv.presupuesto_id_local
+             LEFT JOIN public.nodos_pedidos_envios_postales npep ON npep.pedido_id = npv.id
              WHERE npv.id = $1::int
              FOR UPDATE OF npv`,
             [Number(pedidoId)]
@@ -20411,7 +20700,10 @@ async function suspenderPedidoVecinoNodo(pedidoId, payload = {}) {
         const caps = evaluarCapacidadesGestionPedidoVecino(ped, {
             nodo: ped,
             presupuesto: { secuencia: ped.pres_secuencia || ped.secuencia_operativa_lamda, factura_id: ped.pres_factura_id },
-            lote: { estado_canasto: ped.estado_canasto, debito_cta_cte_registrado: ped.debito_cta_cte_registrado, liquidacion_cerrada: ped.liquidacion_cerrada }
+            lote: { estado_canasto: ped.estado_canasto, debito_cta_cte_registrado: ped.debito_cta_cte_registrado, liquidacion_cerrada: ped.liquidacion_cerrada },
+            envioPostal: (ped.postal_numero_tracking || ped.postal_estado_envio)
+                ? { numero_tracking: ped.postal_numero_tracking, estado_envio: ped.postal_estado_envio }
+                : null
         });
         if (!caps.puede_suspender_gestor) {
             const errCap = new Error(caps.motivo_bloqueo || 'El pedido no puede pausarse en su estado actual.');
@@ -20465,11 +20757,13 @@ async function reanudarPedidoVecinoNodo(pedidoId, payload = {}) {
         const pedRes = await client.query(
             `SELECT npv.*, nm.perfil_operativo, nm.modulos_activos, nm.cobro_efectivo_entrega, nm.config_ventanas_corte,
                     nle.estado_canasto, nle.debito_cta_cte_registrado, nle.liquidacion_cerrada,
-                    pr.secuencia AS pres_secuencia, pr.factura_id AS pres_factura_id
+                    pr.secuencia AS pres_secuencia, pr.factura_id AS pres_factura_id,
+                    npep.numero_tracking AS postal_numero_tracking, npep.estado_envio AS postal_estado_envio
              FROM public.nodos_pedidos_vecinos npv
              JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
              LEFT JOIN public.nodos_lotes_estacion nle ON nle.id = npv.lote_canasto_id
              LEFT JOIN public.presupuestos pr ON pr.id = npv.presupuesto_id_local
+             LEFT JOIN public.nodos_pedidos_envios_postales npep ON npep.pedido_id = npv.id
              WHERE npv.id = $1::int
              FOR UPDATE OF npv`,
             [Number(pedidoId)]
@@ -20483,7 +20777,10 @@ async function reanudarPedidoVecinoNodo(pedidoId, payload = {}) {
         const caps = evaluarCapacidadesGestionPedidoVecino(ped, {
             nodo: ped,
             presupuesto: { secuencia: ped.pres_secuencia || ped.secuencia_operativa_lamda, factura_id: ped.pres_factura_id },
-            lote: { estado_canasto: ped.estado_canasto, debito_cta_cte_registrado: ped.debito_cta_cte_registrado, liquidacion_cerrada: ped.liquidacion_cerrada }
+            lote: { estado_canasto: ped.estado_canasto, debito_cta_cte_registrado: ped.debito_cta_cte_registrado, liquidacion_cerrada: ped.liquidacion_cerrada },
+            envioPostal: (ped.postal_numero_tracking || ped.postal_estado_envio)
+                ? { numero_tracking: ped.postal_numero_tracking, estado_envio: ped.postal_estado_envio }
+                : null
         });
         if (!caps.puede_reanudar_gestor) {
             const errCap = new Error('Solo se pueden reanudar pedidos pausados.');
@@ -20600,11 +20897,13 @@ async function cambiarMedioPagoPedidoVecinoNodo(pedidoId, payload = {}, opts = {
         const pedRes = await client.query(
             `SELECT npv.*, nm.perfil_operativo, nm.modulos_activos, nm.cobro_efectivo_entrega, nm.config_ventanas_corte,
                     nle.estado_canasto, nle.debito_cta_cte_registrado, nle.liquidacion_cerrada,
-                    pr.secuencia AS pres_secuencia, pr.factura_id AS pres_factura_id
+                    pr.secuencia AS pres_secuencia, pr.factura_id AS pres_factura_id,
+                    npep.numero_tracking AS postal_numero_tracking, npep.estado_envio AS postal_estado_envio
              FROM public.nodos_pedidos_vecinos npv
              JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
              LEFT JOIN public.nodos_lotes_estacion nle ON nle.id = npv.lote_canasto_id
              LEFT JOIN public.presupuestos pr ON pr.id = npv.presupuesto_id_local
+             LEFT JOIN public.nodos_pedidos_envios_postales npep ON npep.pedido_id = npv.id
              WHERE npv.id = $1::int
              FOR UPDATE OF npv`,
             [Number(pedidoId)]
@@ -20620,6 +20919,9 @@ async function cambiarMedioPagoPedidoVecinoNodo(pedidoId, payload = {}, opts = {
             nodo: ped,
             presupuesto: { secuencia: ped.pres_secuencia || ped.secuencia_operativa_lamda, factura_id: ped.pres_factura_id },
             lote: { estado_canasto: ped.estado_canasto, debito_cta_cte_registrado: ped.debito_cta_cte_registrado, liquidacion_cerrada: ped.liquidacion_cerrada },
+            envioPostal: (ped.postal_numero_tracking || ped.postal_estado_envio)
+                ? { numero_tracking: ped.postal_numero_tracking, estado_envio: ped.postal_estado_envio }
+                : null,
             soloTransferenciaCanal: Boolean(cfgCanalCmp.solo_transferencia_bancaria)
         });
 
@@ -21848,6 +22150,7 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
             )
             : Promise.resolve({ rows: [{ activos_cnt: 1, totales_cnt: 1 }] })
     ]);
+    const envioPostal = postalRes.rows[0] || null;
     const metaOps = metaOpsRes.rows[0] || {};
     const capsSeguimiento = evaluarCapacidadesGestionPedidoVecino(pedidoRow, {
         nodo: nodoRow,
@@ -21860,10 +22163,10 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
             debito_cta_cte_registrado: metaOps.debito_cta_cte_registrado,
             liquidacion_cerrada: metaOps.liquidacion_cerrada
         },
+        envioPostal,
         soloTransferenciaCanal: Boolean(cfgBancoSeg.solo_transferencia_bancaria)
     });
 
-    const envioPostal = postalRes.rows[0] || null;
     const pagoConfirmado = pagosBancariosService.esPedidoPagoConfirmadoNodos(pedidoRow);
 
     const perfilOp = normalizarPerfilOperativoNodo(nodoRow.perfil_operativo);
@@ -22042,6 +22345,13 @@ async function obtenerSeguimientoPublicoPedidoVecino(slug, trackingToken) {
                 nv.id AS vec_id_real, nv.portal_token AS vec_portal_token,
                 nv.telefono_normalizado AS vec_tel_norm, nv.telefono_whatsapp AS vec_tel_wa,
                 nv.nombre_completo AS vec_nombre_real,
+                nv.domicilios_guardados AS vec_domicilios_guardados,
+                nv.tipo_domicilio AS vec_tipo_domicilio, nv.domicilio_tipo_otro AS vec_domicilio_tipo_otro,
+                nv.domicilio_calle AS vec_domicilio_calle, nv.domicilio_altura AS vec_domicilio_altura,
+                nv.domicilio_sin_numero AS vec_domicilio_sin_numero, nv.domicilio_piso_depto AS vec_domicilio_piso_depto,
+                nv.domicilio_entrecalles AS vec_domicilio_entrecalles, nv.domicilio_referencia AS vec_domicilio_referencia,
+                nv.direccion_calle AS vec_direccion_calle, nv.entrecalles_referencia AS vec_entrecalles_referencia,
+                nv.latitud AS vec_latitud, nv.longitud AS vec_longitud, nv.gps_origen AS vec_gps_origen,
                 nm.slug AS nm_slug, nm.slug_historico, nm.nombre_marca, nm.bajada_marca, nm.subtitulo_marca, nm.gestor_nombre,
                 nm.gestor_telefono, nm.barrio_zona, nm.direccion_retiro, nm.color_primario, nm.tema_visual,
                 nm.logo_original_base64, nm.banco_display, nm.alias_bancario_display, nm.cbu_display, nm.titular_display,
@@ -22074,6 +22384,21 @@ async function obtenerSeguimientoPublicoPedidoVecino(slug, trackingToken) {
     }
 
     const basePayload = await _armarRespuestaSeguimientoMarcaBlanca(row, { ...row, slug: row.nm_slug });
+    const domiciliosVec = normalizarDomiciliosGuardadosVecino(row.vec_domicilios_guardados, {
+        tipo_domicilio: row.vec_tipo_domicilio,
+        domicilio_tipo_otro: row.vec_domicilio_tipo_otro,
+        domicilio_calle: row.vec_domicilio_calle,
+        domicilio_altura: row.vec_domicilio_altura,
+        domicilio_sin_numero: row.vec_domicilio_sin_numero,
+        domicilio_piso_depto: row.vec_domicilio_piso_depto,
+        domicilio_entrecalles: row.vec_domicilio_entrecalles,
+        domicilio_referencia: row.vec_domicilio_referencia,
+        direccion_calle: row.vec_direccion_calle,
+        entrecalles_referencia: row.vec_entrecalles_referencia,
+        latitud: row.vec_latitud,
+        longitud: row.vec_longitud,
+        gps_origen: row.vec_gps_origen
+    });
     return {
         ...basePayload,
         modo_privacidad_enmascarada: false,
@@ -22081,7 +22406,8 @@ async function obtenerSeguimientoPublicoPedidoVecino(slug, trackingToken) {
             portal_token: portalTok || null,
             telefono_normalizado: row.vec_tel_norm || normalizarTelefonoVecinoNodo(row.vecino_telefono || ''),
             telefono_whatsapp: row.vec_tel_wa || row.vecino_telefono || '',
-            nombre_completo: row.vec_nombre_real || row.vecino_nombre || ''
+            nombre_completo: row.vec_nombre_real || row.vecino_nombre || '',
+            domicilios_guardados: domiciliosVec
         }
     };
 }
@@ -22146,6 +22472,11 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
     const res = await db.query(
         `SELECT npv.*,
                 nv.telefono_normalizado AS vec_tel_norm,
+                nle.estado_canasto AS lote_estado_canasto,
+                COALESCE(nle.debito_cta_cte_registrado, false) AS lote_debito_cta_cte_registrado,
+                COALESCE(nle.liquidacion_cerrada, false) AS lote_liquidacion_cerrada,
+                pr.secuencia AS pres_secuencia,
+                pr.factura_id AS pres_factura_id,
                 nm.slug AS nm_slug, nm.slug_historico, nm.nombre_marca, nm.bajada_marca, nm.subtitulo_marca, nm.gestor_nombre,
                 nm.gestor_telefono, nm.barrio_zona, nm.direccion_retiro, nm.color_primario, nm.tema_visual,
                 nm.logo_original_base64, nm.banco_display, nm.alias_bancario_display, nm.cbu_display, nm.titular_display,
@@ -22156,6 +22487,8 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
          LEFT JOIN public.nodos_vecinos nv ON nv.id = npv.vecino_id
+         LEFT JOIN public.nodos_lotes_estacion nle ON nle.id = npv.lote_canasto_id
+         LEFT JOIN public.presupuestos pr ON pr.id = npv.presupuesto_id_local
          WHERE ($1 = '' OR LOWER(nm.slug) = LOWER($1) OR LOWER(COALESCE(nm.slug_historico, '')) = LOWER($1))
            AND COALESCE(nm.activo, true) = true
            AND COALESCE(npv.estado_operativo, '') <> 'ANULADO'
@@ -22181,13 +22514,23 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
     const pedidoIds = filasCoincidentes.map(r => Number(r.id));
     const [itemsRes, evsRes, postalesWaRes] = await Promise.all([
         db.query(
-            `SELECT pedido_id,
-                    COALESCE(NULLIF(TRIM(nombre_vidriera_vecino), ''), nombre_publico) AS nombre_publico,
-                    presentacion_etiqueta, cantidad,
-                    precio_unitario_vecino, subtotal_vecino
-             FROM public.nodos_pedidos_items
-             WHERE pedido_id = ANY($1::int[])
-             ORDER BY id ASC`,
+            `SELECT npi.pedido_id,
+                    npi.articulo_catalogo_id,
+                    npi.sku_nodo,
+                    COALESCE(NULLIF(TRIM(npi.nombre_vidriera_vecino), ''), npi.nombre_publico) AS nombre_publico,
+                    npi.presentacion_etiqueta, npi.cantidad,
+                    npi.precio_unitario_vecino, npi.subtotal_vecino,
+                    nog.id AS oferta_id,
+                    nog.precio_venta_vecino AS precio_vigente_vecino,
+                    COALESCE(nog.publicado_tienda, false) AS publicado_tienda,
+                    COALESCE(nog.habilitado_lamda, true) AS habilitado_lamda
+             FROM public.nodos_pedidos_items npi
+             JOIN public.nodos_pedidos_vecinos npv ON npv.id = npi.pedido_id
+             LEFT JOIN public.nodos_ofertas_gestor nog
+               ON nog.nodo_id = npv.nodo_id
+              AND nog.articulo_catalogo_id = npi.articulo_catalogo_id
+             WHERE npi.pedido_id = ANY($1::int[])
+             ORDER BY npi.id ASC`,
             [pedidoIds]
         ),
         db.query(
@@ -22214,10 +22557,16 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
         const pid = Number(it.pedido_id);
         if (!itemsMap.has(pid)) itemsMap.set(pid, []);
         itemsMap.get(pid).push({
+            articulo_catalogo_id: it.articulo_catalogo_id ? Number(it.articulo_catalogo_id) : null,
+            oferta_id: it.oferta_id ? Number(it.oferta_id) : null,
+            sku_nodo: it.sku_nodo || '',
             nombre_publico: it.nombre_publico,
             presentacion_etiqueta: it.presentacion_etiqueta || '',
             cantidad: Number(it.cantidad || 1),
             precio_unitario_vecino: Number(it.precio_unitario_vecino || 0),
+            precio_vigente_vecino: it.precio_vigente_vecino != null ? Number(it.precio_vigente_vecino) : Number(it.precio_unitario_vecino || 0),
+            publicado_tienda: Boolean(it.publicado_tienda),
+            habilitado_lamda: it.habilitado_lamda !== false,
             subtotal_vecino: Number(it.subtotal_vecino || 0)
         });
     }
@@ -22294,6 +22643,20 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
             epWa
         );
         const radarResumen = await obtenerResumenRadarParaPedidoVecino(p);
+        const capsWa = evaluarCapacidadesGestionPedidoVecino(p, {
+            nodo: p,
+            presupuesto: {
+                secuencia: p.pres_secuencia || p.secuencia_operativa_lamda,
+                factura_id: p.pres_factura_id || null
+            },
+            lote: {
+                estado_canasto: p.lote_estado_canasto,
+                debito_cta_cte_registrado: p.lote_debito_cta_cte_registrado,
+                liquidacion_cerrada: p.lote_liquidacion_cerrada
+            },
+            envioPostal: epWa,
+            soloTransferenciaCanal: Boolean(cfgBancoWa.solo_transferencia_bancaria)
+        });
 
         return {
             modo_privacidad_enmascarada: true,
@@ -22307,8 +22670,15 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
                 entrecalles_referencia: '',
                 fecha_entrega_label: p.fecha_entrega_label || '',
                 ventana_horaria_label: p.ventana_horaria_label || '',
+                fecha_corte_ciclo_at: p.fecha_corte_ciclo_at || null,
+                fecha_corte_ciclo_label: p.fecha_corte_ciclo_label || '',
+                ciclo_vencido_sin_pago: Boolean(p.ciclo_vencido_sin_pago),
+                reprogramado_de_fecha_label: p.reprogramado_de_fecha_label || '',
+                suspendido_motivo: p.suspendido_motivo || '',
+                reintegro_pendiente_monto: Number(p.reintegro_pendiente_monto || 0),
                 medio_pago: p.medio_pago,
                 estado_pago: p.estado_pago,
+                estado_operativo: p.estado_operativo || 'CONFIRMADO_VECINO',
                 pago_confirmado: pagoConfirmado,
                 monto_declarado_cliente: Number(p.monto_declarado_cliente || 0),
                 monto_acreditado_banco: Number(p.monto_acreditado_banco || 0),
@@ -22327,6 +22697,7 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
                 total_vecino: Number(p.total_vecino || 0),
                 observaciones_vecino: '',
                 created_at: p.created_at,
+                capacidades_gestion: capsWa,
                 envio_postal: epWa ? {
                     operador_postal: epWa.operador_postal,
                     operador_label: formatearOperadorPostalLabel(epWa.operador_postal),
@@ -22349,8 +22720,8 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
         };
     }));
 
-    const pedidosEnTransito = pedidosArmados.filter(x => Number(x.seguimiento?.hito_actual || 1) < 6);
-    const pedidosEntregados = pedidosArmados.filter(x => Number(x.seguimiento?.hito_actual || 1) >= 6);
+    const pedidosEnTransito = pedidosArmados.filter(x => !esSeguimientoFinalizadoNodo(x.seguimiento));
+    const pedidosEntregados = pedidosArmados.filter(x => esSeguimientoFinalizadoNodo(x.seguimiento));
 
     const codigoSolicitado = String(payload.codigo_pedido || '').trim().toUpperCase().replace(/^#+/, '');
     const pedidoEspecifico = codigoSolicitado
@@ -23554,6 +23925,326 @@ async function resolverNodoPorTokenGestor(token) {
     return res.rows[0] || null;
 }
 
+function hashearPasswordGestor(plain = '') {
+    const pwd = String(plain || '');
+    if (pwd.length < 6) {
+        const err = new Error('La contraseña debe tener al menos 6 caracteres.');
+        err.statusCode = 400;
+        throw err;
+    }
+    const salt = crypto.randomBytes(16).toString('hex');
+    const derived = crypto.scryptSync(pwd, salt, 64).toString('hex');
+    return `scrypt$${salt}$${derived}`;
+}
+
+function verificarPasswordGestor(plain = '', storedHash = '') {
+    const raw = String(storedHash || '').trim();
+    if (!raw.startsWith('scrypt$')) return false;
+    const partes = raw.split('$');
+    if (partes.length !== 3) return false;
+    const [, salt, hexExpect] = partes;
+    if (!salt || !hexExpect) return false;
+    try {
+        const derivedBuf = crypto.scryptSync(String(plain || ''), salt, 64);
+        const expectBuf = Buffer.from(hexExpect, 'hex');
+        if (derivedBuf.length !== expectBuf.length) return false;
+        return crypto.timingSafeEqual(derivedBuf, expectBuf);
+    } catch (_) {
+        return false;
+    }
+}
+
+async function _buscarNodoActivoPorSlugOId(slugONodoId = {}) {
+    const nid = Number(slugONodoId.nodoId || 0);
+    const slug = String(slugONodoId.slug || '').trim();
+    if (nid > 0) {
+        const r = await db.query(
+            `SELECT id, codigo_nodo, slug, slug_historico, nombre_marca, bajada_marca, gestor_nombre,
+                    gestor_usuario, gestor_password_hash, gestor_sesion_version, activo
+             FROM public.nodos_maestro
+             WHERE id = $1::int AND COALESCE(activo, true) = true
+             LIMIT 1`,
+            [nid]
+        );
+        return r.rows[0] || null;
+    }
+    if (slug) {
+        const r = await db.query(
+            `SELECT id, codigo_nodo, slug, slug_historico, nombre_marca, bajada_marca, gestor_nombre,
+                    gestor_usuario, gestor_password_hash, gestor_sesion_version, activo
+             FROM public.nodos_maestro
+             WHERE (LOWER(slug) = LOWER($1) OR LOWER(COALESCE(slug_historico, '')) = LOWER($1))
+               AND COALESCE(activo, true) = true
+             ORDER BY CASE WHEN LOWER(slug) = LOWER($1) THEN 0 ELSE 1 END, id ASC
+             LIMIT 1`,
+            [slug]
+        );
+        return r.rows[0] || null;
+    }
+    return null;
+}
+
+/**
+ * Autentica el ingreso al Panel del Gestor (/gestor/:slug) mediante:
+ *  1) Usuario + Contraseña propios del Nodo (JWT stateless multi-dispositivo).
+ *  2) Usuario + Contraseña de Superusuario Administrador LAMDA (rol_id = 1 en public.usuarios).
+ */
+async function autenticarLoginGestorOSuperadmin(slug, usuarioRaw, passwordRaw) {
+    await asegurarEsquemaNodosBarriales();
+    const cleanSlug = String(slug || '').trim();
+    const usuario = String(usuarioRaw || '').trim();
+    const password = typeof passwordRaw === 'string' ? passwordRaw : '';
+
+    if (!usuario || !password) {
+        const err = new Error('Ingresá tu usuario y contraseña.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const nodo = await _buscarNodoActivoPorSlugOId({ slug: cleanSlug });
+    if (!nodo) {
+        const err = new Error('Tienda o nodo no encontrado.');
+        err.statusCode = 404;
+        throw err;
+    }
+
+    // 1. Verificar credenciales propias del Nodo
+    if (
+        nodo.gestor_usuario
+        && nodo.gestor_password_hash
+        && String(nodo.gestor_usuario).trim().toLowerCase() === usuario.toLowerCase()
+        && verificarPasswordGestor(password, nodo.gestor_password_hash)
+    ) {
+        const sesVer = Number(nodo.gestor_sesion_version || 1);
+        const token = jwt.sign(
+            {
+                tipo: 'NODO_GESTOR',
+                nodo_id: Number(nodo.id),
+                slug: nodo.slug,
+                usuario: nodo.gestor_usuario,
+                token_ver: sesVer
+            },
+            JWT_GESTOR_SECRET,
+            { expiresIn: '30d' }
+        );
+        return {
+            ok: true,
+            tipo: 'NODO_GESTOR',
+            token,
+            usuario: nodo.gestor_usuario,
+            nombre_completo: nodo.gestor_nombre || nodo.gestor_usuario,
+            es_superadmin: false,
+            nodo: {
+                id: Number(nodo.id),
+                slug: nodo.slug,
+                nombre_marca: nodo.nombre_marca
+            }
+        };
+    }
+
+    // 2. Fallback Superusuario Administrador LAMDA (rol_id = 1)
+    const adminRes = await db.query(
+        `SELECT id, usuario, nombre_completo, contraseña, rol_id
+         FROM public.usuarios
+         WHERE LOWER(TRIM(usuario)) = LOWER(TRIM($1))
+           AND COALESCE(activo, true) = true
+           AND rol_id = 1
+         LIMIT 1`,
+        [usuario]
+    );
+    const adminUser = adminRes.rows[0] || null;
+    if (adminUser && (adminUser.contraseña === password || adminUser.contraseña === password.trim())) {
+        const token = jwt.sign(
+            {
+                tipo: 'LAMDA_SUPERADMIN',
+                user_id: Number(adminUser.id),
+                usuario: adminUser.usuario,
+                nombre_completo: adminUser.nombre_completo || adminUser.usuario,
+                rol_id: 1,
+                scope: 'ALL_NODES'
+            },
+            JWT_GESTOR_SECRET,
+            { expiresIn: '30d' }
+        );
+        return {
+            ok: true,
+            tipo: 'LAMDA_SUPERADMIN',
+            token,
+            usuario: adminUser.usuario,
+            nombre_completo: adminUser.nombre_completo || adminUser.usuario,
+            es_superadmin: true,
+            nodo: {
+                id: Number(nodo.id),
+                slug: nodo.slug,
+                nombre_marca: nodo.nombre_marca
+            }
+        };
+    }
+
+    const errAuth = new Error('Usuario o contraseña incorrectos.');
+    errAuth.statusCode = 401;
+    throw errAuth;
+}
+
+/**
+ * Resuelve el contexto autenticado de un Gestor o Superadmin desde JWT o gestor_token QR clásico.
+ */
+async function resolverContextoAuthGestorDesdeToken(rawToken, contexto = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const clean = String(rawToken || '').trim().replace(/^Bearer\s+/i, '').trim();
+    if (!clean) return null;
+
+    if (clean.split('.').length === 3) {
+        try {
+            const decoded = jwt.verify(clean, JWT_GESTOR_SECRET);
+            if (!decoded || typeof decoded !== 'object') return null;
+
+            if (decoded.tipo === 'NODO_GESTOR' && Number(decoded.nodo_id) > 0) {
+                const nodo = await _buscarNodoActivoPorSlugOId({ nodoId: Number(decoded.nodo_id) });
+                if (!nodo) return null;
+                if (Number(nodo.gestor_sesion_version || 1) !== Number(decoded.token_ver || 0)) {
+                    return null;
+                }
+                return {
+                    tipo: 'NODO_GESTOR',
+                    es_superadmin: false,
+                    usuario: nodo.gestor_usuario || decoded.usuario,
+                    nodo: {
+                        id: Number(nodo.id),
+                        codigo_nodo: nodo.codigo_nodo,
+                        slug: nodo.slug,
+                        slug_historico: nodo.slug_historico,
+                        nombre_marca: nodo.nombre_marca,
+                        bajada_marca: nodo.bajada_marca,
+                        gestor_nombre: nodo.gestor_nombre,
+                        activo: nodo.activo
+                    }
+                };
+            }
+
+            if (decoded.tipo === 'LAMDA_SUPERADMIN' && Number(decoded.rol_id) === 1 && Number(decoded.user_id) > 0) {
+                const uRes = await db.query(
+                    `SELECT id, usuario, nombre_completo, rol_id
+                     FROM public.usuarios
+                     WHERE id = $1::int AND COALESCE(activo, true) = true AND rol_id = 1
+                     LIMIT 1`,
+                    [Number(decoded.user_id)]
+                );
+                const u = uRes.rows[0];
+                if (!u) return null;
+                const nodoCtx = await _buscarNodoActivoPorSlugOId({
+                    nodoId: contexto?.nodoId ? Number(contexto.nodoId) : 0,
+                    slug: contexto?.slug ? String(contexto.slug).trim() : ''
+                });
+                return {
+                    tipo: 'LAMDA_SUPERADMIN',
+                    es_superadmin: true,
+                    user_id: Number(u.id),
+                    usuario: u.usuario,
+                    nombre_completo: u.nombre_completo || u.usuario,
+                    nodo: nodoCtx ? {
+                        id: Number(nodoCtx.id),
+                        codigo_nodo: nodoCtx.codigo_nodo,
+                        slug: nodoCtx.slug,
+                        slug_historico: nodoCtx.slug_historico,
+                        nombre_marca: nodoCtx.nombre_marca,
+                        bajada_marca: nodoCtx.bajada_marca,
+                        gestor_nombre: nodoCtx.gestor_nombre,
+                        activo: nodoCtx.activo
+                    } : null
+                };
+            }
+        } catch (_) {
+            return null;
+        }
+        return null;
+    }
+
+    const nodoQr = await resolverNodoPorTokenGestor(clean);
+    if (!nodoQr) return null;
+    return {
+        tipo: 'QR_TOKEN',
+        es_superadmin: false,
+        usuario: nodoQr.gestor_nombre || null,
+        nodo: nodoQr
+    };
+}
+
+/**
+ * Configura usuario/contraseña de acceso al panel del nodo desde Centro de Nodos (solo Admin LAMDA).
+ */
+async function configurarCredencialesGestorNodo(idOrSlug, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const actual = await obtenerDatosQrAccesoNodo(idOrSlug);
+    const usuarioRaw = String(payload.gestor_usuario ?? actual.gestor_usuario ?? '').trim();
+    const passwordNueva = typeof payload.password_nueva === 'string'
+        ? payload.password_nueva
+        : (typeof payload.password === 'string' ? payload.password : '');
+    const revocarSesiones = Boolean(payload.revocar_sesiones);
+
+    if (!usuarioRaw || usuarioRaw.length < 3 || usuarioRaw.length > 60 || !/^[a-zA-Z0-9._-]+$/.test(usuarioRaw)) {
+        const err = new Error('El usuario debe tener entre 3 y 60 caracteres (letras, números, punto, guion o guion bajo, sin espacios).');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const dupRes = await db.query(
+        `SELECT id, nombre_marca
+         FROM public.nodos_maestro
+         WHERE LOWER(TRIM(gestor_usuario)) = LOWER(TRIM($1))
+           AND id <> $2::int
+         LIMIT 1`,
+        [usuarioRaw, Number(actual.id)]
+    );
+    if (dupRes.rows.length > 0) {
+        const err = new Error(`El usuario "${usuarioRaw}" ya está asignado a ${dupRes.rows[0].nombre_marca}. Elegí otro identificador.`);
+        err.statusCode = 409;
+        throw err;
+    }
+
+    const curHashRes = await db.query(
+        `SELECT gestor_password_hash, COALESCE(gestor_sesion_version, 1) AS ses_ver
+         FROM public.nodos_maestro
+         WHERE id = $1::int
+         LIMIT 1`,
+        [Number(actual.id)]
+    );
+    const curRow = curHashRes.rows[0] || {};
+    const tieneHashPrevio = Boolean(curRow.gestor_password_hash);
+    if (!passwordNueva && !tieneHashPrevio) {
+        const err = new Error('Ingresá una contraseña inicial de al menos 6 caracteres.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const nuevoHash = passwordNueva ? hashearPasswordGestor(passwordNueva) : curRow.gestor_password_hash;
+    const incrementarVer = Boolean(passwordNueva || revocarSesiones);
+
+    const upd = await db.query(
+        `UPDATE public.nodos_maestro
+         SET gestor_usuario = $1,
+             gestor_password_hash = $2,
+             gestor_sesion_version = CASE
+                 WHEN $3::boolean THEN COALESCE(gestor_sesion_version, 1) + 1
+                 ELSE COALESCE(gestor_sesion_version, 1)
+             END,
+             updated_at = NOW()
+         WHERE id = $4::int
+         RETURNING id, slug, nombre_marca, gestor_usuario, gestor_sesion_version`,
+        [usuarioRaw, nuevoHash, incrementarVer, Number(actual.id)]
+    );
+    const row = upd.rows[0];
+    return {
+        ok: true,
+        nodo_id: Number(row.id),
+        slug: row.slug,
+        nombre_marca: row.nombre_marca,
+        gestor_usuario: row.gestor_usuario,
+        tiene_password_gestor: true,
+        gestor_sesion_version: Number(row.gestor_sesion_version || 1)
+    };
+}
+
 async function asegurarOfertaPerteneceANodo(ofertaId, nodoId) {
     const res = await db.query(
         `SELECT id, nodo_id FROM public.nodos_ofertas_gestor WHERE id = $1 LIMIT 1`,
@@ -23609,8 +24300,8 @@ async function obtenerEtiquetaDePedidoAutorizada(pedidoId, auth = {}) {
         if (tokTracking && ped.tracking_token && tokTracking === String(ped.tracking_token).trim()) {
             autorizado = true;
         } else if (tokGestor) {
-            const nodoAuth = await resolverNodoPorTokenGestor(tokGestor);
-            if (nodoAuth && Number(nodoAuth.id) === Number(ped.nodo_id)) {
+            const authCtx = await resolverContextoAuthGestorDesdeToken(tokGestor, { nodoId: ped.nodo_id });
+            if (authCtx && (authCtx.es_superadmin || (authCtx.nodo && Number(authCtx.nodo.id) === Number(ped.nodo_id)))) {
                 autorizado = true;
             }
         }
@@ -23651,7 +24342,7 @@ async function obtenerDatosQrAccesoNodo(idOrSlug) {
                 gestor_nombre, gestor_telefono, barrio_zona, direccion_retiro,
                 color_primario, tema_visual, bunker_cliente_id, codigo_bunker_cliente,
                 cliente_madre_bunker_id, codigo_bunker_cliente_madre, usar_cuenta_madre_unificada,
-                activo, gestor_token
+                activo, gestor_token, gestor_usuario, gestor_password_hash, gestor_sesion_version
          FROM public.nodos_maestro
          WHERE (
                 $1::int > 0
@@ -23699,6 +24390,9 @@ async function obtenerDatosQrAccesoNodo(idOrSlug) {
         slug: n.slug,
         slug_historico: n.slug_historico || null,
         gestor_token: gestorToken,
+        gestor_usuario: n.gestor_usuario || null,
+        tiene_password_gestor: Boolean(n.gestor_password_hash),
+        gestor_sesion_version: Number(n.gestor_sesion_version || 1),
         nombre_marca: n.nombre_marca,
         bajada_marca: n.bajada_marca || null,
         subtitulo_marca: n.subtitulo_marca || '',
@@ -24103,6 +24797,7 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
                 nv.telefono_whatsapp, nv.telefono_normalizado, nv.direccion_calle, nv.entrecalles_referencia,
                 nv.tipo_domicilio, nv.domicilio_tipo_otro, nv.domicilio_calle, nv.domicilio_altura,
                 nv.domicilio_sin_numero, nv.domicilio_piso_depto, nv.domicilio_entrecalles, nv.domicilio_referencia,
+                nv.domicilios_guardados, nv.latitud, nv.longitud, nv.gps_origen,
                 nv.saldo_actual,
                 nm.slug AS nm_slug, nm.slug_historico, nm.nombre_marca, nm.bajada_marca, nm.subtitulo_marca,
                 nm.gestor_nombre, nm.gestor_telefono, nm.barrio_zona, nm.direccion_retiro,
@@ -24316,7 +25011,7 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
         if (!esAnulado) {
             cantidadPedidosActivos += 1;
             totalHistoricoComprado += totalPed;
-            if (Number(seguimiento.hito_actual || 1) < 6) {
+            if (!esSeguimientoFinalizadoNodo(seguimiento)) {
                 cantidadPedidosEnCurso += 1;
             }
             if (pagoConfirmado) {
@@ -24386,6 +25081,7 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
                     debito_cta_cte_registrado: p.lote_debito_cta_cte_registrado,
                     liquidacion_cerrada: p.lote_liquidacion_cerrada
                 },
+                envioPostal: epPortal,
                 soloTransferenciaCanal: Boolean(cfgBancoPortal.solo_transferencia_bancaria)
             }),
             pago_confirmado: pagoConfirmado,
@@ -24430,8 +25126,9 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
     const saldoPendiente = saldoReal > 0.01 ? saldoReal : 0;
     const saldoAFavor = saldoReal < -0.01 ? Number(Math.abs(saldoReal).toFixed(2)) : 0;
 
-    const pedidoEnCurso = historialPedidos.find(p => !p.anulado && Number(p.seguimiento?.hito_actual || 1) < 6) || null;
+    const pedidoEnCurso = historialPedidos.find(p => !p.anulado && !esSeguimientoFinalizadoNodo(p.seguimiento)) || null;
     const pedidoDestacado = pedidoEnCurso || historialPedidos.find(p => !p.anulado) || historialPedidos[0] || null;
+    const domiciliosVecino = normalizarDomiciliosGuardadosVecino(row.domicilios_guardados, row);
 
     return {
         nodo: nodoInfo,
@@ -24442,7 +25139,8 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
             telefono_normalizado: row.telefono_normalizado || normalizarTelefonoVecinoNodo(row.telefono_whatsapp || ''),
             direccion_calle: row.direccion_calle || '',
             entrecalles_referencia: row.entrecalles_referencia || '',
-            domicilio_estructurado: migrarDomicilioLegacyALimpio(row)
+            domicilio_estructurado: migrarDomicilioLegacyALimpio(row),
+            domicilios_guardados: domiciliosVecino
         },
         resumen_cuenta: {
             saldo_pendiente: saldoPendiente,
@@ -24460,6 +25158,101 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
         pedido_destacado: pedidoDestacado,
         historial_pedidos: historialPedidos
     };
+}
+
+/**
+ * Actualiza la libreta de domicilios guardados de un vecino autenticado por portal_token,
+ * espejando el domicilio barrial predeterminado en las columnas clásicas de `nodos_vecinos`.
+ */
+async function actualizarDomiciliosGuardadosVecino(slug, portalToken, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+
+    const cleanSlug = String(slug || '').trim();
+    const cleanToken = String(portalToken || '').trim();
+    if (!cleanToken || cleanToken.length < 16) {
+        const err = new Error('Sesión de cuenta inválida.');
+        err.statusCode = 403;
+        throw err;
+    }
+
+    const listaIn = Array.isArray(payload.domicilios_guardados) ? payload.domicilios_guardados : null;
+    if (!listaIn) {
+        const err = new Error('Lista de domicilios requerida.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+        const vecRes = await client.query(
+            `SELECT nv.id, nv.nodo_id
+             FROM public.nodos_vecinos nv
+             JOIN public.nodos_maestro nm ON nm.id = nv.nodo_id
+             WHERE nv.portal_token = $1
+               AND ($2 = '' OR LOWER(nm.slug) = LOWER($2) OR LOWER(COALESCE(nm.slug_historico, '')) = LOWER($2))
+               AND COALESCE(nv.activo, true) = true
+               AND COALESCE(nm.activo, true) = true
+             LIMIT 1
+             FOR UPDATE OF nv`,
+            [cleanToken, cleanSlug]
+        );
+        if (vecRes.rows.length === 0) {
+            const err = new Error('Cuenta vecinal no encontrada para este nodo.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const vecId = Number(vecRes.rows[0].id);
+        const normalizados = normalizarDomiciliosGuardadosVecino(listaIn, null);
+        const defBarrial = normalizados.find(d => d.ambito === 'BARRIAL' && d.es_default)
+            || normalizados.find(d => d.ambito === 'BARRIAL')
+            || null;
+        const resBarrial = defBarrial ? construirResumenDomicilioDerivado(defBarrial) : null;
+
+        await client.query(
+            `UPDATE public.nodos_vecinos
+             SET domicilios_guardados = $2::jsonb,
+                 tipo_domicilio = COALESCE($3::varchar, tipo_domicilio),
+                 domicilio_tipo_otro = CASE WHEN $3::varchar IS NOT NULL THEN $4::varchar ELSE domicilio_tipo_otro END,
+                 domicilio_calle = CASE WHEN $3::varchar IS NOT NULL THEN $5::varchar ELSE domicilio_calle END,
+                 domicilio_altura = CASE WHEN $3::varchar IS NOT NULL THEN $6::varchar ELSE domicilio_altura END,
+                 domicilio_sin_numero = CASE WHEN $3::varchar IS NOT NULL THEN $7::boolean ELSE domicilio_sin_numero END,
+                 domicilio_piso_depto = CASE WHEN $3::varchar IS NOT NULL THEN $8::varchar ELSE domicilio_piso_depto END,
+                 domicilio_entrecalles = CASE WHEN $3::varchar IS NOT NULL THEN $9::varchar ELSE domicilio_entrecalles END,
+                 domicilio_referencia = CASE WHEN $3::varchar IS NOT NULL THEN $10::varchar ELSE domicilio_referencia END,
+                 direccion_calle = CASE WHEN $11::varchar IS NOT NULL AND $11::varchar <> '' THEN $11::varchar ELSE direccion_calle END,
+                 entrecalles_referencia = CASE WHEN $3::varchar IS NOT NULL THEN $12::varchar ELSE entrecalles_referencia END,
+                 latitud = CASE WHEN $3::varchar IS NOT NULL THEN $13::numeric ELSE latitud END,
+                 longitud = CASE WHEN $3::varchar IS NOT NULL THEN $14::numeric ELSE longitud END,
+                 gps_origen = CASE WHEN $3::varchar IS NOT NULL THEN $15::varchar ELSE gps_origen END,
+                 updated_at = NOW()
+             WHERE id = $1::int`,
+            [
+                vecId,
+                JSON.stringify(normalizados),
+                defBarrial ? defBarrial.tipo_domicilio : null,
+                defBarrial ? defBarrial.domicilio_tipo_otro : null,
+                defBarrial ? defBarrial.domicilio_calle : null,
+                defBarrial ? defBarrial.domicilio_altura : null,
+                defBarrial ? Boolean(defBarrial.domicilio_sin_numero) : false,
+                defBarrial ? defBarrial.domicilio_piso_depto : null,
+                defBarrial ? defBarrial.domicilio_entrecalles : null,
+                defBarrial ? defBarrial.domicilio_referencia : null,
+                resBarrial ? resBarrial.direccion_entrega : null,
+                resBarrial ? resBarrial.entrecalles_referencia : '',
+                defBarrial ? (defBarrial.latitud ?? null) : null,
+                defBarrial ? (defBarrial.longitud ?? null) : null,
+                defBarrial ? (defBarrial.gps_origen || null) : null
+            ]
+        );
+        await client.query('COMMIT');
+        return { ok: true, domicilios_guardados: normalizados };
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
 }
 
 /**
@@ -25102,7 +25895,7 @@ async function obtenerReciboPngAutorizadoPedido(pedidoId, opciones = {}) {
             throw err;
         }
         const ped = pedRes.rows[0];
-        const okGestor = Boolean(opciones.nodoAuth && Number(opciones.nodoAuth.id) === Number(ped.nodo_id));
+        const okGestor = Boolean(opciones.nodoAuth && (opciones.nodoAuth.es_superadmin || Number(opciones.nodoAuth.id) === Number(ped.nodo_id)));
         const okTracking = Boolean(opciones.trackingToken && ped.tracking_token && opciones.trackingToken === ped.tracking_token);
         const okPortal = Boolean(opciones.portalToken && ped.portal_token && opciones.portalToken === ped.portal_token);
         if (!okGestor && !okTracking && !okPortal) {
@@ -25248,6 +26041,10 @@ module.exports = {
     normalizarDomicilioEstructuradoVecino,
     construirResumenDomicilioDerivado,
     migrarDomicilioLegacyALimpio,
+    normalizarDomiciliosGuardadosVecino,
+    fusionarDomicilioEnLibretaVecino,
+    esSeguimientoFinalizadoNodo,
+    actualizarDomiciliosGuardadosVecino,
     resolverCorteCicloParaPedido,
     evaluarCapacidadesGestionPedidoVecino,
     aplicarNotaCreditoPedidoVecino,
@@ -25278,6 +26075,9 @@ module.exports = {
     rotarGestorTokenNodo,
     generarGestorTokenNodo,
     resolverNodoPorTokenGestor,
+    autenticarLoginGestorOSuperadmin,
+    resolverContextoAuthGestorDesdeToken,
+    configurarCredencialesGestorNodo,
     asegurarOfertaPerteneceANodo,
     asegurarPedidoPerteneceANodo,
     obtenerEtiquetaDePedidoAutorizada,

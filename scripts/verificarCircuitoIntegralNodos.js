@@ -661,6 +661,14 @@ async function run() {
             await page.click('[data-testid="chk-opt-envio"]');
             await page.waitForFunction(() => document.body.innerText.includes('Paso 1 de 3'));
 
+            const textoPrevLibreta = await page.evaluate(() => document.getElementById('checkout-card-content')?.innerText || '');
+            assert.strictEqual(/Casa\s*·\s*Casa/i.test(textoPrevLibreta), false, 'Jamás debe aparecer "Casa · Casa" en libreta ni formulario');
+            const editDomBtn = await page.$('[data-testid^="chk-addr-edit-"]');
+            if (editDomBtn) {
+                await editDomBtn.click();
+                await page.waitForSelector('#chk-dom-calle', { timeout: 4000 });
+            }
+
             const tieneInputsSep = await page.evaluate(() => {
                 const entre = document.getElementById('chk-dom-entrecalles');
                 const ref = document.getElementById('chk-dom-referencia');

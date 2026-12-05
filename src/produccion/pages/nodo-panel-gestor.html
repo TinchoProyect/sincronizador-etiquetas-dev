@@ -2636,6 +2636,7 @@
       ofertasExpandedPresentacionesDetalle: new Set(),
       _pendienteFotoGrupoClave: '',
       nodo: null,
+      sesionGestor: null,
       modoLaboratorio: false,
       telefonoPruebas: '5492216615746',
       proximaEntrega: null,
@@ -3199,6 +3200,8 @@
       return '';
     }
 
+    const KEY_SUPERADMIN_GESTOR_JWT = 'lamda_superadmin_gestor_jwt';
+
     function obtenerKeyStorageTokenGestor(slug) {
       return 'lamda_nodo_gestor_token_' + String(slug || '').trim().toLowerCase();
     }
@@ -3226,19 +3229,36 @@
 
       try {
         const guardado = String(localStorage.getItem(key) || '').trim();
-        sincronizarManifestPwaGestor(cleanSlug, guardado);
-        return guardado;
+        if (guardado) {
+          if (guardado.split('.').length !== 3) {
+            sincronizarManifestPwaGestor(cleanSlug, guardado);
+          } else {
+            sincronizarManifestPwaGestor(cleanSlug, '');
+          }
+          return guardado;
+        }
+        const saTok = String(localStorage.getItem(KEY_SUPERADMIN_GESTOR_JWT) || '').trim();
+        if (saTok) {
+          sincronizarManifestPwaGestor(cleanSlug, '');
+          return saTok;
+        }
+        sincronizarManifestPwaGestor(cleanSlug, '');
+        return '';
       } catch (_) {
         return '';
       }
     }
 
     function fetchGestor(url, options = {}) {
-      const tok = resolverYPersistirTokenGestor(GSTATE.slug || detectarSlugInicial());
+      const slug = GSTATE.slug || detectarSlugInicial();
+      const tok = resolverYPersistirTokenGestor(slug);
       const headers = { ...(options.headers || {}) };
       if (typeof FormData !== 'undefined' && options.body instanceof FormData) {
         delete headers['Content-Type'];
         delete headers['content-type'];
+      }
+      if (slug) {
+        headers['X-Nodo-Context-Slug'] = slug;
       }
       if (tok) {
         headers['X-Nodo-Gestor-Token'] = tok;
@@ -3258,7 +3278,13 @@
         }
       } catch (_) {}
       if (!tok || tok.length < 16) {
-        alert('Pegá el enlace completo del QR de Gestor o una clave válida.');
+        const errBox = document.getElementById('gestor-login-error');
+        if (errBox) {
+          errBox.textContent = 'Pegá el enlace completo del QR de Gestor o una clave válida.';
+          errBox.style.display = 'block';
+        } else {
+          alert('Pegá el enlace completo del QR de Gestor o una clave válida.');
+        }
         return;
       }
       const slug = GSTATE.slug || detectarSlugInicial();
@@ -3268,38 +3294,165 @@
       cargarPanelGestor();
     }
 
-    function renderizarPantallaReescanearQrGestor(esInvalido = false) {
+    function togglePasswordLoginGestor() {
+      const inp = document.getElementById('gestor-login-password');
+      const btn = document.getElementById('btn-toggle-login-pass');
+      if (!inp) return;
+      const mostrar = inp.type === 'password';
+      inp.type = mostrar ? 'text' : 'password';
+      if (btn) btn.textContent = mostrar ? 'Ocultar' : 'Mostrar';
+    }
+
+    async function iniciarSesionPanelGestor(ev) {
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      const slug = GSTATE.slug || detectarSlugInicial();
+      const inpUser = document.getElementById('gestor-login-usuario');
+      const inpPass = document.getElementById('gestor-login-password');
+      const btnSub = document.getElementById('btn-gestor-login-submit');
+      const errBox = document.getElementById('gestor-login-error');
+      const usuario = String(inpUser?.value || '').trim();
+      const password = String(inpPass?.value || '');
+      if (!usuario || !password) {
+        if (errBox) {
+          errBox.textContent = 'Ingresá tu usuario y contraseña para continuar.';
+          errBox.style.display = 'block';
+        }
+        if (!usuario) inpUser?.focus(); else inpPass?.focus();
+        return false;
+      }
+      if (errBox) {
+        errBox.style.display = 'none';
+        errBox.textContent = '';
+      }
+      if (btnSub) {
+        btnSub.disabled = true;
+        btnSub.textContent = 'Ingresando...';
+      }
+      try {
+        const resp = await fetch(`/api/produccion/nodos/gestor/${encodeURIComponent(slug)}/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ usuario, password })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok || !data.token) {
+          if (errBox) {
+            errBox.textContent = data.error || 'Usuario o contraseña incorrectos.';
+            errBox.style.display = 'block';
+          }
+          if (btnSub) {
+            btnSub.disabled = false;
+            btnSub.textContent = 'Ingresar';
+          }
+          return false;
+        }
+        try {
+          if (data.es_superadmin) {
+            localStorage.setItem(KEY_SUPERADMIN_GESTOR_JWT, data.token);
+            const curNodeTok = localStorage.getItem(obtenerKeyStorageTokenGestor(slug));
+            if (curNodeTok) localStorage.removeItem(obtenerKeyStorageTokenGestor(slug));
+          } else {
+            localStorage.setItem(obtenerKeyStorageTokenGestor(slug), data.token);
+          }
+        } catch (_) {}
+        await cargarPanelGestor();
+      } catch (_) {
+        if (errBox) {
+          errBox.textContent = 'Error de conexión al intentar iniciar sesión. Probá nuevamente.';
+          errBox.style.display = 'block';
+        }
+        if (btnSub) {
+          btnSub.disabled = false;
+          btnSub.textContent = 'Ingresar';
+        }
+      }
+      return false;
+    }
+
+    function cerrarSesionGestor() {
+      const slug = GSTATE.slug || detectarSlugInicial();
+      try {
+        if (slug) localStorage.removeItem(obtenerKeyStorageTokenGestor(slug));
+        if (GSTATE.sesionGestor?.es_superadmin) {
+          localStorage.removeItem(KEY_SUPERADMIN_GESTOR_JWT);
+        }
+      } catch (_) {}
+      GSTATE.sesionGestor = null;
+      cerrarMenuGestor();
+      renderizarPantallaLoginGestor(false);
+    }
+
+    function renderizarPantallaLoginGestor(esInvalido = false) {
       const box = document.getElementById('gestor-main-view');
       if (!box) return;
+      const slugLabel = String(GSTATE.slug || detectarSlugInicial() || '').trim();
       box.innerHTML = `
-        <div class="card" style="text-align:center; padding:30px 22px; max-width:520px; margin:20px auto;">
-          <div style="font-size:2.4rem; margin-bottom:10px;">📲</div>
-          <h3 style="margin:0 0 10px 0; font-size:1.18rem; color:var(--text);">
-            ${esInvalido ? 'Tu código QR de Gestor fue renovado' : 'Escaneá nuevamente tu QR de Gestor'}
-          </h3>
-          <p style="color:var(--muted); font-size:0.9rem; line-height:1.55; margin:0 0 14px 0;">
-            ${esInvalido
-              ? 'El acceso anterior ya no está vigente por rotación de seguridad. Pedí el código QR actualizado y escanealo con la cámara de tu celular.'
-              : 'Por seguridad de tu tienda, este espacio de gestión requiere abrirse desde tu código QR personal.'}
-          </p>
-          <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:12px; padding:12px 14px; font-size:0.82rem; color:var(--text); line-height:1.45; text-align:left; margin-bottom:16px;">
-            <strong>💡 ¿Usás iPhone o iPad ("Agregar a inicio")?</strong><br>
-            Al guardar un ícono en la pantalla de inicio, iOS abre un espacio separado sin la clave previa de Safari. Escaneá tu QR de Gestor desde la cámara y volvé a guardar el ícono si lo necesitás, o pegá tu enlace de acceso acá abajo:
+        <div class="card" style="padding:26px 22px; max-width:460px; margin:20px auto; text-align:left;">
+          <div style="font-size:0.74rem; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; color:var(--muted); margin-bottom:4px;">
+            ${slugLabel ? `Nodo ${esc(slugLabel)}` : 'Panel operativo'}
           </div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <input id="gestor-token-manual-input" type="text" placeholder="Pegá acá el link completo del QR de Gestor..."
-              style="flex:1; min-width:210px; padding:10px 12px; border:1px solid var(--border); border-radius:10px; font-family:inherit; font-size:0.85rem;">
-            <button type="button" onclick="activarTokenManualDesdeAcceso()" class="btn-primary" style="padding:10px 16px;">
+          <h3 style="margin:0 0 8px 0; font-size:1.22rem; font-weight:900; color:var(--text);">
+            ${esInvalido ? 'Tu sesión expiró' : 'Acceso al Panel de Gestión'}
+          </h3>
+          <p style="color:var(--muted); font-size:0.86rem; line-height:1.5; margin:0 0 16px 0;">
+            ${esInvalido
+              ? 'La sesión anterior ya no está vigente o fue renovada. Ingresá nuevamente con tu usuario y contraseña.'
+              : 'Ingresá con el usuario del nodo (habilitado para usar en más de un dispositivo a la vez) o con tu cuenta administradora LAMDA.'}
+          </p>
+          <form onsubmit="return iniciarSesionPanelGestor(event)" style="display:flex; flex-direction:column; gap:12px;">
+            <div>
+              <label for="gestor-login-usuario" style="display:block; font-size:0.78rem; font-weight:800; color:var(--text); margin-bottom:4px;">Usuario</label>
+              <input id="gestor-login-usuario" type="text" autocomplete="username" autocapitalize="none" autocorrect="off"
+                placeholder="Tu usuario"
+                style="width:100%; box-sizing:border-box; padding:11px 12px; border:1px solid var(--border); border-radius:10px; font-family:inherit; font-size:0.95rem; background:#fff; color:var(--text);" />
+            </div>
+            <div>
+              <label for="gestor-login-password" style="display:block; font-size:0.78rem; font-weight:800; color:var(--text); margin-bottom:4px;">Contraseña</label>
+              <div style="display:flex; gap:6px; align-items:stretch;">
+                <input id="gestor-login-password" type="password" autocomplete="current-password"
+                  placeholder="Tu contraseña"
+                  style="flex:1; min-width:0; padding:11px 12px; border:1px solid var(--border); border-radius:10px; font-family:inherit; font-size:0.95rem; background:#fff; color:var(--text);" />
+                <button id="btn-toggle-login-pass" type="button" onclick="togglePasswordLoginGestor()"
+                  style="padding:0 12px; border:1px solid var(--border); border-radius:10px; background:var(--surface-warm); color:var(--text); font-family:inherit; font-size:0.78rem; font-weight:700; cursor:pointer;">
+                  Mostrar
+                </button>
+              </div>
+            </div>
+            <div id="gestor-login-error" style="display:none; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; border-radius:10px; padding:9px 11px; font-size:0.82rem; font-weight:700;"></div>
+            <button id="btn-gestor-login-submit" type="submit" class="btn-primary" style="width:100%; padding:12px 16px; font-size:0.95rem; font-weight:800;">
               Ingresar
             </button>
-          </div>
+          </form>
+
+          <details style="margin-top:18px; border-top:1px solid var(--border); padding-top:12px;">
+            <summary style="cursor:pointer; font-size:0.8rem; font-weight:700; color:var(--muted); user-select:none;">
+              Ingresar con enlace o QR de acceso
+            </summary>
+            <div style="margin-top:10px;">
+              <p style="font-size:0.78rem; color:var(--muted); margin:0 0 8px 0; line-height:1.45;">
+                Si todavía usás el código QR personal del nodo, escanealo con la cámara o pegá acá el enlace completo de acceso:
+              </p>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <input id="gestor-token-manual-input" type="text" placeholder="Pegá acá el link completo del QR de Gestor..."
+                  style="flex:1; min-width:190px; padding:9px 11px; border:1px solid var(--border); border-radius:10px; font-family:inherit; font-size:0.82rem;">
+                <button type="button" onclick="activarTokenManualDesdeAcceso()"
+                  style="padding:9px 14px; border-radius:10px; border:1px solid var(--border); background:#fff; color:var(--text); font-family:inherit; font-size:0.82rem; font-weight:700; cursor:pointer;">
+                  Abrir con QR
+                </button>
+              </div>
+            </div>
+          </details>
         </div>
       `;
     }
 
+    function renderizarPantallaReescanearQrGestor(esInvalido = false) {
+      return renderizarPantallaLoginGestor(esInvalido);
+    }
+
     async function cargarPanelGestor(opciones = {}) {
       if (!GSTATE.slug) {
-        renderizarPantallaReescanearQrGestor(false);
+        renderizarPantallaLoginGestor(false);
         return;
       }
       resolverYPersistirTokenGestor(GSTATE.slug);
@@ -3311,9 +3464,16 @@
       if (resp.status === 401 || resp.status === 403 || data.code === 'GESTOR_TOKEN_REQUIRED' || data.code === 'GESTOR_TOKEN_INVALID' || data.code === 'GESTOR_WRONG_NODE') {
         const esInvalido = data.code === 'GESTOR_TOKEN_INVALID' || data.code === 'GESTOR_WRONG_NODE';
         if (esInvalido) {
-          try { localStorage.removeItem(obtenerKeyStorageTokenGestor(GSTATE.slug)); } catch (_) {}
+          try {
+            const keyNodo = obtenerKeyStorageTokenGestor(GSTATE.slug);
+            if (localStorage.getItem(keyNodo)) {
+              localStorage.removeItem(keyNodo);
+            } else {
+              localStorage.removeItem(KEY_SUPERADMIN_GESTOR_JWT);
+            }
+          } catch (_) {}
         }
-        renderizarPantallaReescanearQrGestor(esInvalido);
+        renderizarPantallaLoginGestor(esInvalido);
         return;
       }
       if (!data.ok) {
@@ -3323,7 +3483,7 @@
             <div class="card" style="text-align:center; padding:32px;">
               <h3 style="margin:0 0 8px 0;">Gestión comercial no disponible</h3>
               <p style="color:var(--muted); font-size:0.9rem; max-width:480px; margin:0 auto;">
-                Verificá que tu enlace de gestión esté actualizado o escaneá nuevamente tu código QR personal.
+                Verificá tu conexión o iniciá sesión nuevamente para acceder a este nodo.
               </p>
             </div>
           `;
@@ -3336,6 +3496,8 @@
       } catch (_) {}
 
       GSTATE.nodo = data.nodo;
+      GSTATE.slug = data.nodo.slug;
+      GSTATE.sesionGestor = data.sesion_gestor || null;
       GSTATE.slug = data.nodo.slug;
       try {
         const slugNormGestor = String(data.nodo.slug || GSTATE.slug || '').trim().toLowerCase();
@@ -3634,6 +3796,24 @@
             </button>
           </div>
         </div>
+
+        <div style="margin-top:6px; padding-top:12px; border-top:1px solid var(--border);">
+          ${GSTATE.sesionGestor?.es_superadmin ? `
+            <div style="margin-bottom:10px; padding:8px 11px; border-radius:10px; background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; font-size:0.76rem; font-weight:800;">
+              Sesión Administrador LAMDA (${esc(GSTATE.sesionGestor.usuario || 'Admin')})
+            </div>
+          ` : ''}
+          <button type="button" class="gdrawer-item" data-testid="menu-item-cerrar-sesion" onclick="cerrarSesionGestor()"
+            style="width:100%; border-color:#fecaca; background:#fff;">
+            <div class="gdrawer-item-left">
+              <div style="min-width:0;">
+                <div class="gdrawer-item-title" style="color:#b91c1c;">Cerrar sesión</div>
+                <div class="gdrawer-item-sub">Salir de este dispositivo</div>
+              </div>
+            </div>
+            <span class="gdrawer-item-chevron" style="color:#b91c1c;">›</span>
+          </button>
+        </div>
       `;
     }
 
@@ -3845,6 +4025,14 @@
             </button>
           `).join('')}
         </div>
+        <button type="button" data-testid="btn-portada-difundir-tienda" onclick="abrirModalDifusionTienda(0)"
+          style="width:100%; margin-top:12px; padding:13px 16px; border-radius:14px; border:1px solid var(--brand); background:var(--brand); color:#ffffff; text-align:left; cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:12px; font-family:inherit; box-shadow:0 2px 8px rgba(15,23,42,0.06);">
+          <div style="min-width:0;">
+            <div style="font-size:0.95rem; font-weight:800; line-height:1.2;">Invitar vecinos y compartir tienda</div>
+            <div style="font-size:0.77rem; font-weight:600; opacity:0.92; margin-top:2px;">Enviar invitación por WhatsApp, copiar enlace o abrir QR</div>
+          </div>
+          <span style="font-size:1.15rem; font-weight:800; flex-shrink:0;" aria-hidden="true">›</span>
+        </button>
       `;
     }
 
