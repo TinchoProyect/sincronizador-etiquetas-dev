@@ -794,6 +794,34 @@ router.put('/config-cuenta-canal', async (req, res) => {
 });
 
 /**
+ * GET /api/produccion/nodos/config-escala-margen
+ * Devuelve la escala parametrizada de Margen LAMDA sugerido por peso de fracción
+ */
+router.get('/config-escala-margen', bloquearEnDominioPublicoTienda, async (_req, res) => {
+    try {
+        const escala = await nodosService.obtenerEscalaMargenLamdaPeso();
+        res.json({ ok: true, escala_margen_lamda_peso: escala });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en GET /config-escala-margen:', error);
+        res.status(400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * PUT /api/produccion/nodos/config-escala-margen
+ * Actualiza únicamente la escala inicial sugerida para nuevas cotizaciones (no altera artículos ya aprobados)
+ */
+router.put('/config-escala-margen', bloquearEnDominioPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.actualizarEscalaMargenLamdaPeso(req.body || {});
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en PUT /config-escala-margen:', error);
+        res.status(400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * POST /api/produccion/nodos/propuestas
  * Crea una nueva solicitud/propuesta de fracción de un gestor de Nodo hacia LAMDA
  */

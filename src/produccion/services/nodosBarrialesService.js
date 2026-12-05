@@ -59,7 +59,9 @@ const {
     calcularCostoYPrecioCanonicoNodo,
     resolverIncidenciasParametricasNodo,
     resolverTarifaActivaColaborador,
-    normalizarModalidadOperativaNodo
+    normalizarModalidadOperativaNodo,
+    normalizarEscalaMargenLamdaPeso,
+    resolverMargenLamdaPorPeso
 } = require('./nodosCostosCanonicoService');
 
 function normalizarModoVidrieraTienda(raw) {
@@ -3294,15 +3296,73 @@ async function resolverAnatomiaNativaArticuloNodo(runner, art = {}) {
     };
 }
 
+async function obtenerEscalaMargenLamdaPeso(runner = null) {
+    if (!runner) {
+        await asegurarEsquemaNodosBarriales();
+    }
+    const q = runner || db;
+    const res = await q.query(
+        `SELECT escala_margen_lamda_peso
+         FROM public.nodos_configuracion_canal
+         WHERE id = 1
+         LIMIT 1`
+    ).catch(() => ({ rows: [] }));
+    return normalizarEscalaMargenLamdaPeso(res.rows[0]?.escala_margen_lamda_peso, { estricto: false });
+}
+
+async function actualizarEscalaMargenLamdaPeso(payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const raw = payload.tramos !== undefined ? payload.tramos : payload.escala_margen_lamda_peso;
+    const escalaLimpia = normalizarEscalaMargenLamdaPeso(raw, { estricto: true });
+
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+        let upd = await client.query(
+            `UPDATE public.nodos_configuracion_canal
+             SET escala_margen_lamda_peso = $1::jsonb,
+                 updated_at = NOW()
+             WHERE id = 1
+             RETURNING escala_margen_lamda_peso, updated_at`,
+            [JSON.stringify(escalaLimpia)]
+        );
+        if (upd.rowCount === 0) {
+            upd = await client.query(
+                `INSERT INTO public.nodos_configuracion_canal (id, escala_margen_lamda_peso, updated_at)
+                 VALUES (1, $1::jsonb, NOW())
+                 RETURNING escala_margen_lamda_peso, updated_at`,
+                [JSON.stringify(escalaLimpia)]
+            );
+        }
+        await client.query('COMMIT');
+        return {
+            escala_margen_lamda_peso: normalizarEscalaMargenLamdaPeso(upd.rows[0]?.escala_margen_lamda_peso),
+            updated_at: upd.rows[0]?.updated_at || new Date()
+        };
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
 /**
  * Previsualiza en vivo para la Mesa Cotizadora de LAMDA la anatomía exacta en Búnker
  * (SKU nativo, cadena relacional de ingrediente/puente/mix padre, envase primario real y nomenclatura oficial).
  */
 async function previsualizarAnatomiaCotizacionNodo(payload = {}) {
     await asegurarEsquemaNodosBarriales();
-    const anatomia = await resolverAnatomiaNativaArticuloNodo(db, payload);
+    const [anatomia, escalaMargen] = await Promise.all([
+        resolverAnatomiaNativaArticuloNodo(db, payload),
+        obtenerEscalaMargenLamdaPeso(db)
+    ]);
+    const kilosEval = Number(payload.kilos_unidad || anatomia.kilos_unidad || 0.25);
+    const sugMargen = resolverMargenLamdaPorPeso(kilosEval, escalaMargen);
     return {
         ...anatomia,
+        margen_lamda_sugerido_pct: sugMargen.margen_pct,
+        margen_lamda_sugerido_tramo: sugMargen.etiqueta_tramo,
         etiqueta_oficial_lamda: anatomia.sku_nativo && anatomia.nomenclatura_bunker
             ? formatearEtiquetaTecnicaArticulo(anatomia.sku_nativo, anatomia.nomenclatura_bunker)
             : ''
@@ -26003,6 +26063,8 @@ module.exports = {
     cotizarEnvioPostalTienda,
     PROVINCIAS_ARGENTINA_CANONICAS,
     actualizarConfiguracionCuentaCanalNodos,
+    obtenerEscalaMargenLamdaPeso,
+    actualizarEscalaMargenLamdaPeso,
     crearPropuestaFraccion,
     anularODescartarPropuestaFraccion,
     crearPropuestaComboGestor: combosCompuestosService.crearPropuestaComboGestor,

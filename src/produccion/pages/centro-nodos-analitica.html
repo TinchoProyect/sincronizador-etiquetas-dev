@@ -666,8 +666,8 @@
         const detalle = `${fracc} fracción(es) · ${combos} combo(s) pendientes de cotización en Pizarra Nodos`;
         badge.title = detalle;
         if (btn) {
-          const subtabDestino = fracc > 0 ? 'cotizador' : 'combos';
-          btn.setAttribute('href', resolverUrlModuloLamda(3002, `/pages/pizarra-simulacion.html?tab=nodos&subtab=${subtabDestino}`));
+          const tipoParam = (fracc > 0 && combos === 0) ? '&tipo=FRACCIONES' : ((combos > 0 && fracc === 0) ? '&tipo=COMBOS' : '');
+          btn.setAttribute('href', resolverUrlModuloLamda(3002, `/pages/pizarra-simulacion.html?tab=nodos&subtab=entrada_b${tipoParam}`));
           btn.title = detalle;
           btn.style.borderColor = '#f59e0b';
           btn.style.boxShadow = '0 0 0 1px rgba(245, 158, 11, 0.35)';

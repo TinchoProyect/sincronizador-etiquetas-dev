@@ -23,6 +23,126 @@ const round2 = (n) => {
 };
 const round4 = (n) => Number((Number(n) || 0).toFixed(4));
 
+const ESCALA_MARGEN_LAMDA_PESO_DEFAULT = Object.freeze([
+    { hasta_gramos: 150, margen_pct: 30 },
+    { hasta_gramos: 300, margen_pct: 28 },
+    { hasta_gramos: 600, margen_pct: 25 },
+    { hasta_gramos: 1000, margen_pct: 25 },
+    { hasta_gramos: null, margen_pct: 22 }
+]);
+
+function clonarEscalaMargenDefault() {
+    return ESCALA_MARGEN_LAMDA_PESO_DEFAULT.map(t => ({ ...t }));
+}
+
+function normalizarEscalaMargenLamdaPeso(raw, opciones = {}) {
+    const estricto = Boolean(opciones && opciones.estricto);
+    if (!Array.isArray(raw) || raw.length === 0) {
+        if (estricto) {
+            throw new Error('Debés definir al menos 1 tramo para la escala de márgenes.');
+        }
+        return clonarEscalaMargenDefault();
+    }
+
+    const finitos = [];
+    const vistosGramos = new Set();
+    let abierto = null;
+
+    for (let idx = 0; idx < raw.length; idx++) {
+        const item = raw[idx];
+        if (!item || typeof item !== 'object') {
+            if (estricto) throw new Error(`Tramo #${idx + 1} inválido.`);
+            continue;
+        }
+        const hgRaw = item.hasta_gramos;
+        const esAbierto = hgRaw === null || hgRaw === undefined || String(hgRaw).trim() === '';
+        const mgNum = Number(item.margen_pct);
+        if (!Number.isFinite(mgNum) || mgNum < 0 || mgNum > 300) {
+            if (estricto) throw new Error(`El margen porcentual del tramo #${idx + 1} debe estar entre 0% y 300%.`);
+            continue;
+        }
+        const margenPct = round2(mgNum);
+
+        if (esAbierto) {
+            if (abierto !== null && estricto) {
+                throw new Error('La escala admite un único tramo abierto final ("Más de X g").');
+            }
+            abierto = { hasta_gramos: null, margen_pct: margenPct };
+        } else {
+            const hgNum = Math.round(Number(hgRaw));
+            if (!Number.isFinite(hgNum) || hgNum <= 0 || hgNum > 1000000) {
+                if (estricto) throw new Error(`El límite en gramos del tramo #${idx + 1} debe ser mayor a 0.`);
+                continue;
+            }
+            if (vistosGramos.has(hgNum)) {
+                if (estricto) throw new Error(`El límite ${hgNum} g está duplicado en la escala.`);
+                continue;
+            }
+            vistosGramos.add(hgNum);
+            finitos.push({ hasta_gramos: hgNum, margen_pct: margenPct });
+        }
+    }
+
+    finitos.sort((a, b) => a.hasta_gramos - b.hasta_gramos);
+
+    if (estricto && !abierto) {
+        throw new Error('La escala debe incluir un tramo abierto final ("Más de X g").');
+    }
+
+    if (finitos.length === 0 && !abierto) {
+        if (estricto) throw new Error('La escala de márgenes quedó vacía.');
+        return clonarEscalaMargenDefault();
+    }
+
+    if (!abierto && finitos.length > 0) {
+        abierto = { hasta_gramos: null, margen_pct: finitos[finitos.length - 1].margen_pct };
+    }
+
+    return [...finitos, abierto];
+}
+
+function formatearPesoCortoEscala(gramos) {
+    const g = Number(gramos);
+    if (!Number.isFinite(g) || g <= 0) return '';
+    if (g >= 1000 && g % 1000 === 0) return `${g / 1000} kg`;
+    return `${g} g`;
+}
+
+function resolverMargenLamdaPorPeso(kilosUnidad, escalaRaw = null) {
+    const kg = Math.max(0.001, Number(kilosUnidad || 0.25) || 0.25);
+    const gramosEvaluados = Math.max(1, Math.round(kg * 1000));
+    const escala = normalizarEscalaMargenLamdaPeso(escalaRaw, { estricto: false });
+
+    let prevHasta = 0;
+    for (const tramo of escala) {
+        if (tramo.hasta_gramos !== null && gramosEvaluados <= tramo.hasta_gramos) {
+            const etiquetaTramo = prevHasta === 0
+                ? `≤ ${formatearPesoCortoEscala(tramo.hasta_gramos)}`
+                : `${prevHasta + 1} g–${formatearPesoCortoEscala(tramo.hasta_gramos)}`;
+            return {
+                margen_pct: round2(tramo.margen_pct),
+                hasta_gramos: tramo.hasta_gramos,
+                gramos_evaluados: gramosEvaluados,
+                etiqueta_tramo: etiquetaTramo
+            };
+        }
+        if (tramo.hasta_gramos !== null) {
+            prevHasta = tramo.hasta_gramos;
+        }
+    }
+
+    const ultimo = escala[escala.length - 1] || { hasta_gramos: null, margen_pct: 22 };
+    const etiquetaAbierta = prevHasta > 0
+        ? `> ${formatearPesoCortoEscala(prevHasta)}`
+        : 'Todos los pesos';
+    return {
+        margen_pct: round2(ultimo.margen_pct),
+        hasta_gramos: null,
+        gramos_evaluados: gramosEvaluados,
+        etiqueta_tramo: etiquetaAbierta
+    };
+}
+
 function normalizarAlicuotaFiscal(val, fallback = 0) {
     if (val === undefined || val === null || val === '') return Number(fallback);
     const num = Number(val);
@@ -404,6 +524,9 @@ function dispararCascadaNodosPostCommitAsync(disparador = {}, contexto = {}) {
 module.exports = {
     round2,
     round4,
+    ESCALA_MARGEN_LAMDA_PESO_DEFAULT,
+    normalizarEscalaMargenLamdaPeso,
+    resolverMargenLamdaPorPeso,
     normalizarAlicuotaFiscal,
     normalizarModalidadOperativaNodo,
     obtenerFactorNetoMargen,

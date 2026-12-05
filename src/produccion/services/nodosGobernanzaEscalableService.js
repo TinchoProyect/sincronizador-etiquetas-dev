@@ -20,7 +20,8 @@ const lamdaImagenesBaseService = require('./lamdaImagenesBaseService');
 const {
     calcularCostoYPrecioCanonicoNodo,
     resolverIncidenciasParametricasNodo,
-    resolverTarifaActivaColaborador
+    resolverTarifaActivaColaborador,
+    normalizarEscalaMargenLamdaPeso
 } = require('./nodosCostosCanonicoService');
 const {
     construirTextoBusquedaArticulo,
@@ -169,7 +170,8 @@ async function obtenerResumenNodosEscalable(runner = null) {
             ORDER BY pd.id ASC
         `),
         q.query(`
-            SELECT id, cuenta_bancaria_id, banco_recaudador, alias_recaudador, cbu_recaudador, titular_recaudador, updated_at
+            SELECT id, cuenta_bancaria_id, banco_recaudador, alias_recaudador, cbu_recaudador, titular_recaudador,
+                   escala_margen_lamda_peso, updated_at
             FROM public.nodos_configuracion_canal
             WHERE id = 1
             LIMIT 1
@@ -213,7 +215,8 @@ async function obtenerResumenNodosEscalable(runner = null) {
             alicuota_iva_default: 21,
             alicuota_iibb_default: 4,
             margen_lamda_default: 25,
-            margen_gestor_default: 28
+            margen_gestor_default: 28,
+            escala_margen_lamda_peso: normalizarEscalaMargenLamdaPeso(cfgCanalRes.rows[0]?.escala_margen_lamda_peso, { estricto: false })
         }
     };
 }

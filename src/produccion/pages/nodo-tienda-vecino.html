@@ -249,6 +249,26 @@
         opacity: 0.9;
       }
     }
+    @keyframes vecinoSpin {
+      to { transform: rotate(360deg); }
+    }
+    .vecino-spinner-inline {
+      display: inline-block;
+      width: 14px;
+      height: 14px;
+      border: 2px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 50%;
+      vertical-align: -2px;
+      animation: vecinoSpin 0.65s linear infinite;
+      flex-shrink: 0;
+    }
+    .vecino-spinner-lg {
+      width: 28px;
+      height: 28px;
+      border-width: 2.5px;
+      color: var(--brand);
+    }
     /* Bottom-Sheet / Modal Informativo Sereno de Entrega Semanal */
     .cierre-sheet-backdrop {
       position: fixed;
@@ -11195,6 +11215,7 @@
     }
 
     function cerrarModalSeguimiento() {
+      if (STATE._cancelandoPedidoEnCurso || STATE._cambiandoPagoEnCurso) return;
       detenerPollingSeguimiento();
       _trackingTokenActivo = '';
       _trackingWhatsappActivo = null;
@@ -11477,6 +11498,28 @@
         return;
       }
       abrirFormularioSoloWhatsapp(false);
+    }
+
+    function renderizarEstadoProcesandoSeguimiento(opciones = {}) {
+      const modal = document.getElementById('tracking-modal');
+      const box = document.getElementById('tracking-card-content');
+      if (!modal || !box) return;
+      modal.style.display = 'flex';
+      const titulo = String(opciones.titulo || 'Procesando tu solicitud...').trim();
+      const subtitulo = String(opciones.subtitulo || 'Aguardá un instante mientras confirmamos la operación.').trim();
+      box.innerHTML = `
+        <div data-testid="estado-procesando-seguimiento" style="padding:26px 10px 22px 10px; text-align:center;">
+          <div style="display:flex; justify-content:center; margin-bottom:14px;">
+            <span class="vecino-spinner-inline vecino-spinner-lg" aria-hidden="true"></span>
+          </div>
+          <div style="font-size:1.05rem; font-weight:900; color:var(--text); margin-bottom:6px;">
+            ${esc(titulo)}
+          </div>
+          <div style="font-size:0.84rem; font-weight:700; color:var(--muted); line-height:1.45; max-width:300px; margin:0 auto;">
+            ${esc(subtitulo)}
+          </div>
+        </div>
+      `;
     }
 
     function renderizarConfirmacionCancelacionPedido(info = {}) {
@@ -13778,13 +13821,52 @@
       `;
       document.body.appendChild(ov);
 
-      const cerrarModal = () => ov.remove();
+      let guardandoEdicionEnCurso = false;
+      const cerrarModal = () => {
+        if (guardandoEdicionEnCurso) return;
+        ov.remove();
+      };
       document.getElementById('btn-cerrar-modal-edit-x').onclick = cerrarModal;
       document.getElementById('btn-volver-edit-vecino').onclick = cerrarModal;
+
+      const setEstadoGuardandoEditor = (activo, mensajeInfo = '') => {
+        guardandoEdicionEnCurso = Boolean(activo);
+        const controles = ov.querySelectorAll('button, input');
+        controles.forEach(ctrl => {
+          ctrl.disabled = Boolean(activo);
+        });
+        const btnLive = document.getElementById('btn-guardar-edit-vecino');
+        if (btnLive) {
+          if (activo) {
+            btnLive.innerHTML = '<span class="vecino-spinner-inline" aria-hidden="true"></span> Guardando cambios...';
+          } else {
+            btnLive.textContent = 'Guardar cambios';
+            btnLive.disabled = !hayCambiosReales();
+          }
+        }
+        const msgEl = document.getElementById('edit-vecino-inline-msg');
+        if (msgEl && activo && mensajeInfo) {
+          msgEl.style.background = '#f8fafc';
+          msgEl.style.borderColor = '#cbd5e1';
+          msgEl.style.color = 'var(--text)';
+          msgEl.style.display = 'flex';
+          msgEl.style.alignItems = 'center';
+          msgEl.style.gap = '8px';
+          msgEl.innerHTML = `<span class="vecino-spinner-inline" aria-hidden="true"></span><span>${esc(mensajeInfo)}</span>`;
+        } else if (msgEl && !activo && msgEl.dataset.esProgreso === '1') {
+          msgEl.style.display = 'none';
+          msgEl.textContent = '';
+          delete msgEl.dataset.esProgreso;
+        }
+      };
 
       const mostrarMsg = (txt) => {
         const el = document.getElementById('edit-vecino-inline-msg');
         if (!el) return;
+        delete el.dataset.esProgreso;
+        el.style.background = '#fef2f2';
+        el.style.borderColor = '#fecaca';
+        el.style.color = '#b91c1c';
         if (!txt) { el.style.display = 'none'; el.textContent = ''; }
         else { el.style.display = 'block'; el.textContent = txt; }
       };
@@ -14009,6 +14091,7 @@
       renderEditorLista();
 
       document.getElementById('btn-guardar-edit-vecino').addEventListener('click', async () => {
+        if (guardandoEdicionEnCurso) return;
         const payloadItems = itemsDraft
           .filter(it => Math.round(Number(it.cantidad || 0)) > 0)
           .map(it => ({
@@ -14021,10 +14104,11 @@
           mostrarMsg('Tu pedido debe conservar al menos 1 producto.');
           return;
         }
-        const btnG = document.getElementById('btn-guardar-edit-vecino');
-        btnG.disabled = true;
-        btnG.textContent = 'Guardando...';
+        const msgEl = document.getElementById('edit-vecino-inline-msg');
+        if (msgEl) msgEl.dataset.esProgreso = '1';
+        setEstadoGuardandoEditor(true, 'Guardando cambios y actualizando tu pedido...');
         let modalCerradoOk = false;
+        let msgErrorGuardado = '';
         try {
           const cred = _obtenerCredencialesPedidoVecino(ref);
           const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/pedidos/${encodeURIComponent(ref)}/editar`, {
@@ -14034,7 +14118,7 @@
           });
           const data = await resp.json().catch(() => ({}));
           if (!resp.ok || !data.ok) {
-            mostrarMsg(data.error || `Error HTTP ${resp.status}`);
+            msgErrorGuardado = data.error || `Error HTTP ${resp.status}`;
             return;
           }
           try { await refrescarBannerPedidosRecientes(); } catch (_) {}
@@ -14047,7 +14131,8 @@
           } else if (_trackingWhatsappActivo) {
             refRes = await refrescarSeguimientoWhatsappActivo(true);
           }
-          cerrarModal();
+          guardandoEdicionEnCurso = false;
+          ov.remove();
           modalCerradoOk = true;
           if (refRes && refRes.ok === false && document.getElementById('tracking-modal')?.style.display === 'flex') {
             renderizarEstadoErrorSeguimiento(
@@ -14062,13 +14147,12 @@
             );
           }
         } catch (_) {
-          mostrarMsg('No pudimos guardar los cambios. Intentá nuevamente.');
+          msgErrorGuardado = 'No pudimos guardar los cambios. Intentá nuevamente.';
         } finally {
           if (!modalCerradoOk) {
-            const btnLive = document.getElementById('btn-guardar-edit-vecino');
-            if (btnLive) {
-              btnLive.disabled = false;
-              btnLive.textContent = 'Guardar cambios';
+            setEstadoGuardandoEditor(false);
+            if (msgErrorGuardado) {
+              mostrarMsg(msgErrorGuardado);
             }
           }
         }
@@ -14079,8 +14163,23 @@
       if (STATE._cambiandoPagoEnCurso) return;
       if (!window.confirm('¿Querés cambiar tu pedido para abonarlo en Efectivo al recibir / retirar?')) return;
       STATE._cambiandoPagoEnCurso = true;
-      const btnsPago = Array.from(document.querySelectorAll('[data-testid^="btn-vecino-cambiar-efectivo-"]'));
-      btnsPago.forEach(b => { b.disabled = true; });
+      const prevPayload = STATE.seguimientoActivoPayload;
+      const trackingAbierto = document.getElementById('tracking-modal')?.style.display === 'flex';
+      const btnsPago = Array.from(document.querySelectorAll('[data-testid^="btn-vecino-cambiar-efectivo-"]')).map(b => ({
+        el: b,
+        prevHtml: b.innerHTML
+      }));
+      btnsPago.forEach(({ el }) => {
+        el.disabled = true;
+        el.innerHTML = '<span class="vecino-spinner-inline" aria-hidden="true"></span> Actualizando...';
+      });
+      if (trackingAbierto) {
+        renderizarEstadoProcesandoSeguimiento({
+          titulo: 'Actualizando medio de pago...',
+          subtitulo: 'Confirmando el cambio a efectivo para tu pedido.'
+        });
+      }
+      let cambioOk = false;
       try {
         const cred = _obtenerCredencialesPedidoVecino(ref);
         const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/pedidos/${encodeURIComponent(ref)}/cambiar-medio-pago`, {
@@ -14090,9 +14189,13 @@
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || !data.ok) {
+          if (trackingAbierto && prevPayload) {
+            renderizarVistaSeguimientoEnVivo(prevPayload, { silencioso: false });
+          }
           alert(data.error || `Error HTTP ${resp.status}`);
           return;
         }
+        cambioOk = true;
         try { await refrescarBannerPedidosRecientes(); } catch (_) {}
         if (STATE.vistaMiCuentaActiva) {
           try { await cargarPortalMiCuenta(false); } catch (_) {}
@@ -14100,10 +14203,20 @@
         if (_trackingTokenActivo) await abrirSeguimientoPorToken(_trackingTokenActivo, false);
         else if (_trackingWhatsappActivo) await refrescarSeguimientoWhatsappActivo(false);
       } catch (_) {
+        if (trackingAbierto && prevPayload) {
+          renderizarVistaSeguimientoEnVivo(prevPayload, { silencioso: false });
+        }
         alert('Error cambiando el medio de pago.');
       } finally {
         STATE._cambiandoPagoEnCurso = false;
-        btnsPago.forEach(b => { if (b.isConnected) b.disabled = false; });
+        if (!cambioOk) {
+          btnsPago.forEach(({ el, prevHtml }) => {
+            if (el.isConnected) {
+              el.disabled = false;
+              el.innerHTML = prevHtml;
+            }
+          });
+        }
       }
     }
 
@@ -14111,8 +14224,24 @@
       if (STATE._cancelandoPedidoEnCurso) return;
       if (!window.confirm('¿Estás seguro de que querés cancelar este pedido?')) return;
       STATE._cancelandoPedidoEnCurso = true;
-      const btnsCancel = Array.from(document.querySelectorAll('[data-testid^="btn-vecino-cancelar-pedido-"]'));
-      btnsCancel.forEach(b => { b.disabled = true; });
+      const prevPayload = STATE.seguimientoActivoPayload;
+      const trackingAbierto = document.getElementById('tracking-modal')?.style.display === 'flex';
+      const btnsCancel = Array.from(document.querySelectorAll('[data-testid^="btn-vecino-cancelar-pedido-"]')).map(b => ({
+        el: b,
+        prevHtml: b.innerHTML
+      }));
+      btnsCancel.forEach(({ el }) => {
+        el.disabled = true;
+        el.innerHTML = '<span class="vecino-spinner-inline" aria-hidden="true"></span> Cancelando...';
+      });
+      detenerPollingSeguimiento();
+      if (trackingAbierto) {
+        renderizarEstadoProcesandoSeguimiento({
+          titulo: 'Cancelando tu pedido...',
+          subtitulo: 'Aguardá un instante mientras confirmamos la baja.'
+        });
+      }
+      let cancelacionOk = false;
       try {
         const cred = _obtenerCredencialesPedidoVecino(ref);
         const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/pedidos/${encodeURIComponent(ref)}/cancelar`, {
@@ -14122,17 +14251,22 @@
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || !data.ok) {
+          if (trackingAbierto && prevPayload) {
+            renderizarVistaSeguimientoEnVivo(prevPayload, { silencioso: false });
+          } else if (trackingAbierto) {
+            renderizarEstadoErrorSeguimiento(data.error || `Error HTTP ${resp.status}`, { mostrarOtroWa: true });
+          }
           alert(data.error || `Error HTTP ${resp.status}`);
           return;
         }
+        cancelacionOk = true;
 
-        detenerPollingSeguimiento();
         STATE.trackingLastFingerprint = '';
         STATE._ultimoRetrySeguimiento = null;
 
         const codCancelado = String(
           data.codigo_pedido ||
-          STATE.seguimientoActivoPayload?.pedido?.codigo_pedido ||
+          prevPayload?.pedido?.codigo_pedido ||
           _trackingWhatsappActivo?.codigo_pedido ||
           ref ||
           ''
@@ -14167,7 +14301,7 @@
           }
         }
 
-        if (_trackingTokenActivo && (STATE.seguimientoActivoPayload?.pedido?.tracking_token === _trackingTokenActivo || _trackingTokenActivo === ref)) {
+        if (_trackingTokenActivo && (prevPayload?.pedido?.tracking_token === _trackingTokenActivo || _trackingTokenActivo === ref)) {
           _trackingTokenActivo = '';
         }
         if (_trackingWhatsappActivo && _trackingWhatsappActivo.codigo_pedido === codCancelado) {
@@ -14194,10 +14328,22 @@
           try { await cargarPortalMiCuenta(false); } catch (_) {}
         }
       } catch (_) {
+        if (trackingAbierto && prevPayload) {
+          renderizarVistaSeguimientoEnVivo(prevPayload, { silencioso: false });
+        } else if (trackingAbierto) {
+          renderizarEstadoErrorSeguimiento('Error de conexión cancelando el pedido. Intentá nuevamente.', { mostrarOtroWa: true });
+        }
         alert('Error de conexión cancelando el pedido. Intentá nuevamente.');
       } finally {
         STATE._cancelandoPedidoEnCurso = false;
-        btnsCancel.forEach(b => { if (b.isConnected) b.disabled = false; });
+        if (!cancelacionOk) {
+          btnsCancel.forEach(({ el, prevHtml }) => {
+            if (el.isConnected) {
+              el.disabled = false;
+              el.innerHTML = prevHtml;
+            }
+          });
+        }
       }
     }
   </script>

@@ -48,8 +48,21 @@
         nodos: [],
         listasPreciosNodos: [],
         contadores: { nodos_activos: 0, nodos_archivados: 0, catalogo_total: 0, catalogo_activos: 0, catalogo_inactivos: 0, pendientes_fracciones: 0, pendientes_combos: 0, pendientes_total: 0 },
-        constantes: { alicuota_iva_default: 21, alicuota_iibb_default: 4, margen_lamda_default: 25, margen_gestor_default: 28 },
+        constantes: {
+            alicuota_iva_default: 21,
+            alicuota_iibb_default: 4,
+            margen_lamda_default: 25,
+            margen_gestor_default: 28,
+            escala_margen_lamda_peso: [
+                { hasta_gramos: 150, margen_pct: 30 },
+                { hasta_gramos: 300, margen_pct: 28 },
+                { hasta_gramos: 600, margen_pct: 25 },
+                { hasta_gramos: 1000, margen_pct: 25 },
+                { hasta_gramos: null, margen_pct: 22 }
+            ]
+        },
         modoLaboratorio: false,
+        _urlSubtabAplicado: false,
 
         // Vista 1 — Matriz paginada
         catalogo: [],
@@ -93,6 +106,8 @@
             catalogoEditandoId: null,
             anatomiaActualMesa: null,
             diccionarioBunkerActual: null,
+            margenLamdaEditadoManualmente: false,
+            margenLamdaEscalaInfo: null,
             casoBSeleccion: {
                 familia_id: null,
                 incluir_familia: true,
@@ -198,17 +213,102 @@
         return { precio_tienda: precioTienda, ganancia_neta_nodo: gananciaNeta, margen_pct: margenReal };
     }
 
+    function resolverMargenLamdaPorPesoJs(kilosUnidad) {
+        const kg = Math.max(0.001, Number(kilosUnidad || 0.25) || 0.25);
+        const gramos = Math.max(1, Math.round(kg * 1000));
+        const raw = Array.isArray(ESTADO_NODOS.constantes?.escala_margen_lamda_peso) && ESTADO_NODOS.constantes.escala_margen_lamda_peso.length > 0
+            ? ESTADO_NODOS.constantes.escala_margen_lamda_peso
+            : [
+                { hasta_gramos: 150, margen_pct: 30 },
+                { hasta_gramos: 300, margen_pct: 28 },
+                { hasta_gramos: 600, margen_pct: 25 },
+                { hasta_gramos: 1000, margen_pct: 25 },
+                { hasta_gramos: null, margen_pct: 22 }
+            ];
+        const fmtPesoCorto = (g) => (g >= 1000 && g % 1000 === 0 ? `${g / 1000} kg` : `${g} g`);
+        const finitos = raw.filter(t => t && t.hasta_gramos !== null && t.hasta_gramos !== undefined && Number(t.hasta_gramos) > 0)
+            .map(t => ({ hasta_gramos: Math.round(Number(t.hasta_gramos)), margen_pct: Number(t.margen_pct) }))
+            .sort((a, b) => a.hasta_gramos - b.hasta_gramos);
+        const abierto = raw.find(t => t && (t.hasta_gramos === null || t.hasta_gramos === undefined))
+            || finitos[finitos.length - 1]
+            || { hasta_gramos: null, margen_pct: 22 };
+
+        let prevHasta = 0;
+        for (const t of finitos) {
+            if (gramos <= t.hasta_gramos) {
+                const etiqueta = prevHasta === 0
+                    ? `≤ ${fmtPesoCorto(t.hasta_gramos)}`
+                    : `${prevHasta + 1} g–${fmtPesoCorto(t.hasta_gramos)}`;
+                return {
+                    margen_pct: Number(Number(t.margen_pct).toFixed(2)),
+                    hasta_gramos: t.hasta_gramos,
+                    gramos_evaluados: gramos,
+                    etiqueta_tramo: etiqueta
+                };
+            }
+            prevHasta = t.hasta_gramos;
+        }
+        return {
+            margen_pct: Number(Number(abierto.margen_pct ?? 22).toFixed(2)),
+            hasta_gramos: null,
+            gramos_evaluados: gramos,
+            etiqueta_tramo: prevHasta > 0 ? `> ${fmtPesoCorto(prevHasta)}` : 'Todos los pesos'
+        };
+    }
+
+    function actualizarHintEscalaMargenEnDom() {
+        const hintEl = document.getElementById('cot-margen-escala-hint');
+        if (!hintEl) return;
+        const ea = ESTADO_NODOS.entradaA;
+        const df = ea.formDraft;
+        const info = ea.margenLamdaEscalaInfo || resolverMargenLamdaPorPesoJs(df.kilosUnidad);
+        ea.margenLamdaEscalaInfo = info;
+        const margenActual = Number(df.margenLamda ?? info.margen_pct);
+        const coincide = Math.abs(margenActual - Number(info.margen_pct)) < 0.01;
+        if (coincide && !ea.margenLamdaEditadoManualmente && !ea.catalogoEditandoId) {
+            hintEl.innerHTML = `<span style="color:#94a3b8;">Escala sugerida (${escaparHtml(info.etiqueta_tramo)}): <strong style="color:#bae6fd;">${info.margen_pct}%</strong></span>`;
+        } else if (coincide) {
+            hintEl.innerHTML = `<span style="color:#94a3b8;">Coincide con escala (${escaparHtml(info.etiqueta_tramo)}): ${info.margen_pct}%</span>`;
+        } else {
+            hintEl.innerHTML = `<span style="color:#cbd5e1;">Manual · Escala (${escaparHtml(info.etiqueta_tramo)}): ${info.margen_pct}%</span> <button type="button" data-testid="btn-aplicar-margen-escala" onclick="window.NodosPizarra.aplicarMargenEscalaManual()" style="background:none; border:none; padding:0; margin-left:4px; color:#38bdf8; font-size:0.69rem; font-weight:800; cursor:pointer; text-decoration:underline;">Aplicar</button>`;
+        }
+    }
+
+    function aplicarMargenSugeridoPorPesoEnMesa({ forzar = false } = {}) {
+        const ea = ESTADO_NODOS.entradaA;
+        const df = ea.formDraft;
+        const info = resolverMargenLamdaPorPesoJs(df.kilosUnidad);
+        ea.margenLamdaEscalaInfo = info;
+        if (forzar || (!ea.catalogoEditandoId && !ea.margenLamdaEditadoManualmente)) {
+            df.margenLamda = info.margen_pct;
+            const inp = document.getElementById('cot-margen-lamda');
+            if (inp) inp.value = String(info.margen_pct);
+        }
+        actualizarHintEscalaMargenEnDom();
+        return info;
+    }
+
     function actualizarBadgePropuestasPendientes() {
-        const pendTotal = Number(ESTADO_NODOS.contadores?.pendientes_total || 0);
+        const cnt = ESTADO_NODOS.contadores || {};
+        const pendTotal = Number(cnt.pendientes_total || 0);
+        const pendFracc = Number(cnt.pendientes_fracciones || 0);
+        const pendCombos = Number(cnt.pendientes_combos || 0);
+        const detalleTitle = `${pendFracc} fracción(es) · ${pendCombos} combo(s) pendientes de cotización`;
         const badgePizarra = document.getElementById('badge-nodos-pendientes-pizarra');
         if (badgePizarra) {
             badgePizarra.style.display = pendTotal > 0 ? 'inline-flex' : 'none';
-            badgePizarra.textContent = pendTotal > 0 ? `⏳ ${pendTotal}` : '0';
+            badgePizarra.textContent = String(pendTotal);
+            badgePizarra.title = pendTotal > 0 ? detalleTitle : 'Sin solicitudes pendientes de Nodos';
+        }
+        const btnPizarra = document.getElementById('ldn-btn-7');
+        if (btnPizarra) {
+            btnPizarra.style.borderColor = pendTotal > 0 ? 'rgba(245, 158, 11, 0.8)' : 'rgba(16, 185, 129, 0.45)';
         }
         const badgeTab = document.getElementById('nodos-tab-badge-solicitudes');
         if (badgeTab) {
             badgeTab.style.display = pendTotal > 0 ? 'inline-flex' : 'none';
             badgeTab.textContent = String(pendTotal);
+            badgeTab.title = pendTotal > 0 ? detalleTitle : 'Sin solicitudes pendientes';
         }
     }
 
@@ -223,6 +323,9 @@
         ESTADO_NODOS.listasPreciosNodos = Array.isArray(data.listas_precios_nodos) ? data.listas_precios_nodos : [];
         ESTADO_NODOS.contadores = data.contadores || ESTADO_NODOS.contadores;
         ESTADO_NODOS.constantes = data.constantes || ESTADO_NODOS.constantes;
+        if (!ESTADO_NODOS.entradaA.margenLamdaEditadoManualmente && !ESTADO_NODOS.entradaA.catalogoEditandoId) {
+            ESTADO_NODOS.entradaA.formDraft.margenLamda = resolverMargenLamdaPorPesoJs(ESTADO_NODOS.entradaA.formDraft.kilosUnidad).margen_pct;
+        }
         ESTADO_NODOS.modoLaboratorio = Boolean(data.modo_laboratorio);
         if (!ESTADO_NODOS.filtroNodoId && ESTADO_NODOS.nodos.length > 0) {
             const activo = ESTADO_NODOS.nodos.find(n => n.activo !== false) || ESTADO_NODOS.nodos[0];
@@ -321,9 +424,33 @@
         ESTADO_NODOS.solicitudesCargadas = true;
     }
 
+    function aplicarSubtabDesdeUrlInicial() {
+        if (ESTADO_NODOS._urlSubtabAplicado) return;
+        ESTADO_NODOS._urlSubtabAplicado = true;
+        try {
+            const params = new URLSearchParams(window.location.search || '');
+            const sub = String(params.get('subtab') || '').trim().toLowerCase();
+            const tipo = String(params.get('tipo') || '').trim().toUpperCase();
+            if (tipo === 'FRACCIONES' || tipo === 'COMBOS' || tipo === 'TODAS') {
+                ESTADO_NODOS.filtroSolicitudesTipo = tipo;
+            }
+            if (sub === 'entrada_b' || sub === 'solicitudes' || sub === 'propuestas') {
+                ESTADO_NODOS.subTabActiva = 'entrada_b';
+            } else if (sub === 'entrada_a' || sub === 'cotizador') {
+                ESTADO_NODOS.subTabActiva = 'entrada_a';
+            } else if (sub === 'combos') {
+                ESTADO_NODOS.subTabActiva = 'entrada_a';
+                ESTADO_NODOS.entradaA.modoOrigen = 'combo';
+            } else {
+                ESTADO_NODOS.subTabActiva = 'matriz';
+            }
+        } catch (_) {}
+    }
+
     async function cargarDatosNodosBarriales(forzar = false) {
         const container = document.getElementById('nodos-cotizador-container');
         if (!container) return;
+        aplicarSubtabDesdeUrlInicial();
         if (ESTADO_NODOS.inicializado && !forzar) {
             renderizarVistaNodosCompleta();
             return;
@@ -445,6 +572,10 @@
                             🧹 Puesta a Cero (Lab)
                         </button>
                     ` : ''}
+                    <button type="button" data-testid="btn-nodos-escala-margenes" onclick="window.NodosPizarra.abrirModalEscalaMargen()"
+                        style="padding:7px 11px; border-radius:8px; font-size:0.77rem; font-weight:700; border:1px solid #38bdf8; background:rgba(56,189,248,0.12); color:#bae6fd; cursor:pointer;">
+                        Escala de márgenes
+                    </button>
                     <button id="btn-nodos-refrescar" type="button" onclick="window.NodosPizarra.refrescarTodo()" ${ESTADO_NODOS.refrescando ? 'disabled' : ''}
                         style="padding:7px 11px; border-radius:8px; font-size:0.77rem; font-weight:700; border:1px solid #334155; background:#1e293b; color:#e2e8f0; cursor:pointer;">
                         ${ESTADO_NODOS.refrescando ? '⏳ Actualizando...' : '🔄 Refrescar'}
@@ -455,6 +586,23 @@
                 </div>
             </div>
 
+            ${(pendTotal > 0 && ESTADO_NODOS.subTabActiva !== 'entrada_b') ? `
+                <div data-testid="nodos-banner-solicitudes-pendientes"
+                    style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px; padding:9px 14px; border-radius:10px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.45); border-left:3px solid #f59e0b;">
+                    <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                        <span style="display:inline-flex; align-items:center; justify-content:center; min-width:22px; height:22px; padding:0 7px; border-radius:999px; background:#f59e0b; color:#0f172a; font-size:0.75rem; font-weight:900;">${pendTotal}</span>
+                        <div>
+                            <div style="font-size:0.84rem; font-weight:800; color:#fef3c7;">Solicitudes de Nodos pendientes: ${pendTotal}</div>
+                            <div style="font-size:0.73rem; color:#fcd34d;">${Number(cnt.pendientes_fracciones || 0)} fracción(es) · ${Number(cnt.pendientes_combos || 0)} combo(s) esperando cotización</div>
+                        </div>
+                    </div>
+                    <button type="button" data-testid="btn-nodos-ir-solicitudes-banner" onclick="window.NodosPizarra.cambiarSubTab('entrada_b')"
+                        style="padding:7px 13px; border-radius:8px; border:1px solid #f59e0b; background:#f59e0b; color:#0f172a; font-size:0.78rem; font-weight:900; cursor:pointer;">
+                        Revisar solicitudes →
+                    </button>
+                </div>
+            ` : ''}
+
             <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
                 <button type="button" onclick="window.NodosPizarra.cambiarSubTab('matriz')"
                     style="padding:8px 14px; border-radius:9px; font-size:0.82rem; font-weight:800; cursor:pointer; border:1px solid ${ESTADO_NODOS.subTabActiva === 'matriz' ? '#38bdf8' : '#334155'}; background:${ESTADO_NODOS.subTabActiva === 'matriz' ? 'rgba(56,189,248,0.2)' : '#151e2e'}; color:#f8fafc;">
@@ -464,8 +612,8 @@
                     style="padding:8px 14px; border-radius:9px; font-size:0.82rem; font-weight:800; cursor:pointer; border:1px solid ${ESTADO_NODOS.subTabActiva === 'entrada_a' ? '#10b981' : '#334155'}; background:${ESTADO_NODOS.subTabActiva === 'entrada_a' ? 'rgba(16,185,129,0.2)' : '#151e2e'}; color:#f8fafc;">
                     ➕ Entrada A · Alta / Edición LAMDA
                 </button>
-                <button type="button" onclick="window.NodosPizarra.cambiarSubTab('entrada_b')"
-                    style="padding:8px 14px; border-radius:9px; font-size:0.82rem; font-weight:800; cursor:pointer; display:inline-flex; align-items:center; gap:6px; border:1px solid ${ESTADO_NODOS.subTabActiva === 'entrada_b' ? '#f59e0b' : '#334155'}; background:${ESTADO_NODOS.subTabActiva === 'entrada_b' ? 'rgba(245,158,11,0.2)' : '#151e2e'}; color:#f8fafc;">
+                <button type="button" data-testid="tab-nodos-entrada-b" onclick="window.NodosPizarra.cambiarSubTab('entrada_b')"
+                    style="padding:8px 14px; border-radius:9px; font-size:0.82rem; font-weight:800; cursor:pointer; display:inline-flex; align-items:center; gap:6px; border:1px solid ${ESTADO_NODOS.subTabActiva === 'entrada_b' ? '#f59e0b' : (pendTotal > 0 ? 'rgba(245,158,11,0.75)' : '#334155')}; background:${ESTADO_NODOS.subTabActiva === 'entrada_b' ? 'rgba(245,158,11,0.2)' : (pendTotal > 0 ? 'rgba(245,158,11,0.12)' : '#151e2e')}; color:${pendTotal > 0 ? '#fef3c7' : '#f8fafc'};">
                     <span>📥 Entrada B · Solicitudes de Nodos</span>
                     <span id="nodos-tab-badge-solicitudes" style="display:${pendTotal > 0 ? 'inline-flex' : 'none'}; padding:1px 7px; border-radius:999px; background:#f59e0b; color:#0f172a; font-size:0.72rem; font-weight:900;">${pendTotal}</span>
                 </button>
@@ -485,8 +633,9 @@
             body.innerHTML = renderizarVistaEntradaA();
             if (ESTADO_NODOS.entradaA.modoOrigen === 'combo' && window.CombosPizarra && typeof window.CombosPizarra.inicializar === 'function') {
                 window.CombosPizarra.inicializar('nodos-combos-subtab-mount');
-            } else if (ESTADO_NODOS.entradaA.modoOrigen === 'fraccion') {
+            } else if (ESTADO_NODOS.entradaA.modoOrigen === 'fraccion' || ESTADO_NODOS.entradaA.modoOrigen === 'planta') {
                 recalcularMesaCotizacionEnVivo();
+                actualizarHintEscalaMargenEnDom();
             }
         } else if (ESTADO_NODOS.subTabActiva === 'entrada_b') {
             body.innerHTML = renderizarVistaEntradaB();
@@ -1162,9 +1311,13 @@
                         </div>
                     </div>
                     <div>
-                        <label style="display:block; font-size:0.71rem; color:#38bdf8; font-weight:700; margin-bottom:2px;">Margen LAMDA (%):</label>
-                        <input type="number" id="cot-margen-lamda" ${disP2} step="0.5" value="${Number(df.margenLamda ?? 25)}" oninput="window.NodosPizarra.recalcularEnVivo()"
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:2px;">
+                            <label style="font-size:0.71rem; color:#38bdf8; font-weight:700;">Margen LAMDA (%):</label>
+                            <button type="button" onclick="window.NodosPizarra.abrirModalEscalaMargen()" style="background:none; border:none; padding:0; color:#94a3b8; font-size:0.68rem; font-weight:700; cursor:pointer; text-decoration:underline;">Configurar</button>
+                        </div>
+                        <input type="number" id="cot-margen-lamda" ${disP2} step="0.5" value="${Number(df.margenLamda ?? 25)}" oninput="window.NodosPizarra.alEditarMargenLamdaManual(this.value)"
                             style="width:100%; padding:6px 8px; border-radius:6px; border:1px solid #38bdf8; background:#151e2e; color:#f8fafc; font-weight:800; font-size:0.8rem;" />
+                        <div id="cot-margen-escala-hint" style="font-size:0.68rem; margin-top:3px; line-height:1.25;"></div>
                     </div>
                     <div>
                         <label style="display:block; font-size:0.71rem; color:#94a3b8; margin-bottom:2px;">IVA (%) / IIBB (%):</label>
@@ -1537,7 +1690,10 @@
         if (kilosEl) df.kilosUnidad = Math.max(0.001, Number(kilosEl.value || 0.25));
         if (envEl && envEl.value) df.insumoEnvaseId = envEl.value;
         if (tarEl && tarEl.value) df.tarifaId = tarEl.value;
-        if (mrgLEl) df.margenLamda = Math.max(0, Number(mrgLEl.value || 25));
+        if (mrgLEl) {
+            const rawM = Number(mrgLEl.value);
+            df.margenLamda = Number.isFinite(rawM) && rawM >= 0 ? rawM : 25;
+        }
         if (ivaEl) df.ivaPct = Math.max(0, Number(ivaEl.value || 21));
         if (iibbEl) df.iibbPct = Math.max(0, Number(iibbEl.value || 4));
         if (mrgGEl) df.margenGestor = Math.max(0, Number(mrgGEl.value || 28));
@@ -1756,12 +1912,14 @@
         ea.catalogoEditandoId = null;
         ea.anatomiaActualMesa = null;
         ea.paso1Completo = false;
+        ea.margenLamdaEditadoManualmente = false;
         ea.casoBSeleccion = { familia_id: null, incluir_familia: true, modo_display_familia: 'ABREVIATURA', articulo_principal_id: null, silencioso_principal: false, modo_display_principal: 'COMPLETO', posiciones: {}, rubro: '', sub_rubro: '' };
         ea.formDraft = {
             ...ea.formDraft,
             origenVal: '', skuNodo: '', bunkerNomenclatura: '', categoria: 'FRUTOS SECOS', rubroSecundario: '',
             costoKg: 0, kilosUnidad: 0.25, modoPresentacion: 'BOLSA', aliasVidriera: '', notasTecnicas: '', tituloContexto: '', subtituloContexto: ''
         };
+        aplicarMargenSugeridoPorPesoEnMesa({ forzar: true });
         ea.nodosHabilitadosIds = new Set(ESTADO_NODOS.nodos.filter(n => n.activo !== false).map(n => Number(n.id)));
         ea.nodosPublicadosIds = new Set();
         renderizarSubTabActiva();
@@ -1773,6 +1931,8 @@
         ESTADO_NODOS.entradaA.catalogoEditandoId = null;
         ESTADO_NODOS.entradaA.anatomiaActualMesa = null;
         ESTADO_NODOS.entradaA.paso1Completo = false;
+        ESTADO_NODOS.entradaA.margenLamdaEditadoManualmente = false;
+        aplicarMargenSugeridoPorPesoEnMesa({ forzar: true });
         renderizarSubTabActiva();
     }
 
@@ -1784,10 +1944,12 @@
         ea.modoOrigen = 'fraccion';
         ea.propuestaActivaId = null;
         ea.catalogoEditandoId = null;
+        ea.margenLamdaEditadoManualmente = false;
         ea.flujoSeleccionadoMesa = Number(item?.flujo || pres?.flujo || 2);
         ea.formDraft.origenVal = String(ingId);
         ea.formDraft.costoKg = obtenerCostoVivoIngredientePizarra(ingId, item?.costo_kg || pres?.costo_insumo_kg || 0);
         ea.formDraft.kilosUnidad = Number(kilosUnidad || 0.25);
+        aplicarMargenSugeridoPorPesoEnMesa({ forzar: true });
         ea.formDraft.skuNodo = pres?.articulo_id || skuSug || '';
         ea.formDraft.bunkerNomenclatura = pres?.descripcion_generada || '';
         ea.formDraft.compartidoMayorista = true;
@@ -1812,6 +1974,8 @@
         ea.formDraft.origenVal = prop.ingrediente_sugerido_id ? String(prop.ingrediente_sugerido_id) : '';
         ea.formDraft.costoKg = obtenerCostoVivoIngredientePizarra(prop.ingrediente_sugerido_id, prop.ingrediente_sugerido_costo_kg || 0);
         ea.formDraft.kilosUnidad = Number(prop.kilos_sugeridos || 0.25);
+        ea.margenLamdaEditadoManualmente = Boolean(ea.catalogoEditandoId);
+        aplicarMargenSugeridoPorPesoEnMesa({ forzar: !ea.catalogoEditandoId });
         ea.formDraft.aliasVidriera = prop.alias_vidriera_sugerido || '';
         const pesoPropTxt = prop.peso_sugerido_label || (Number(prop.kilos_sugeridos || 0.25) >= 1 ? `${Number(Number(prop.kilos_sugeridos).toFixed(2))}kg` : `${Math.round(Number(prop.kilos_sugeridos || 0.25) * 1000)}g`);
         const labelPropSinPeso = prop.ingrediente_label_oficial || itemIng?.label_oficial || '';
@@ -1846,6 +2010,8 @@
         ea.formDraft.insumoEnvaseId = cat.insumo_envase_id ? String(cat.insumo_envase_id) : ea.formDraft.insumoEnvaseId;
         ea.formDraft.segundosMo = Number(cat.segundos_fraccionamiento || 300);
         ea.formDraft.margenLamda = Number(cat.margen_lamda_pct ?? 25);
+        ea.margenLamdaEditadoManualmente = true;
+        ea.margenLamdaEscalaInfo = resolverMargenLamdaPorPesoJs(ea.formDraft.kilosUnidad);
         ea.formDraft.margenGestor = Number(cat.margen_sugerido_gestor_pct ?? 28);
         ea.formDraft.compartidoMayorista = Boolean(cat.compartido_mayorista);
         ea.formDraft.tituloContexto = `✏️ Editando Artículo [${cat.sku_nodo}]`;
@@ -2022,6 +2188,138 @@
         await loadBib();
     }
 
+    function abrirModalEscalaMargenLamda() {
+        let modal = document.getElementById('pizarra-modal-escala-margen');
+        if (!modal) {
+            modal = document.createElement('div');
+            modal.id = 'pizarra-modal-escala-margen';
+            modal.style.cssText = 'position:fixed; inset:0; z-index:9550; background:rgba(2,6,23,0.78); display:flex; align-items:center; justify-content:center; padding:16px;';
+            document.body.appendChild(modal);
+        }
+
+        const escalaActual = Array.isArray(ESTADO_NODOS.constantes?.escala_margen_lamda_peso)
+            ? ESTADO_NODOS.constantes.escala_margen_lamda_peso.map(t => ({ ...t }))
+            : [
+                { hasta_gramos: 150, margen_pct: 30 },
+                { hasta_gramos: 300, margen_pct: 28 },
+                { hasta_gramos: 600, margen_pct: 25 },
+                { hasta_gramos: 1000, margen_pct: 25 },
+                { hasta_gramos: null, margen_pct: 22 }
+            ];
+        const finitos = escalaActual.filter(t => t.hasta_gramos !== null && t.hasta_gramos !== undefined)
+            .sort((a, b) => Number(a.hasta_gramos) - Number(b.hasta_gramos));
+        const abierto = escalaActual.find(t => t.hasta_gramos === null || t.hasta_gramos === undefined) || { hasta_gramos: null, margen_pct: 22 };
+        let tramos = [...finitos, abierto];
+        let guardando = false;
+
+        const renderModal = (errorMsg = '') => {
+            modal.style.display = 'flex';
+            const ultimoFinito = [...tramos].reverse().find(t => t.hasta_gramos !== null && t.hasta_gramos !== undefined);
+            const labelAbierto = ultimoFinito ? `Más de ${ultimoFinito.hasta_gramos} g` : 'Resto de pesos';
+            modal.innerHTML = `
+                <div data-testid="modal-escala-margen-lamda" style="width:100%; max-width:520px; background:#0f172a; border:1px solid #334155; border-radius:14px; padding:18px; color:#f8fafc; box-shadow:0 20px 50px rgba(0,0,0,0.55);">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid #1e293b; padding-bottom:10px;">
+                        <div>
+                            <div style="font-size:1rem; font-weight:800; color:#f8fafc;">Escala de Margen LAMDA por Peso</div>
+                            <div style="font-size:0.74rem; color:#94a3b8; margin-top:2px;">Define el margen inicial sugerido en nuevas cotizaciones según el gramaje.</div>
+                        </div>
+                        <button type="button" id="escala-margen-cerrar" style="background:#1e293b; border:1px solid #334155; color:#cbd5e1; border-radius:7px; padding:4px 9px; cursor:pointer;">✕</button>
+                    </div>
+                    <div style="font-size:0.74rem; color:#bae6fd; background:rgba(56,189,248,0.1); border:1px solid rgba(56,189,248,0.3); border-radius:8px; padding:8px 10px; margin-bottom:12px;">
+                        Solo afecta el valor sugerido inicial en cotizaciones nuevas. No modifica artículos ya aprobados ni listas mayoristas.
+                    </div>
+                    ${errorMsg ? `<div style="font-size:0.76rem; color:#fecaca; background:rgba(239,68,68,0.16); border:1px solid rgba(239,68,68,0.45); border-radius:8px; padding:7px 10px; margin-bottom:10px;">${escaparHtml(errorMsg)}</div>` : ''}
+                    <div style="display:flex; flex-direction:column; gap:8px; max-height:46vh; overflow-y:auto; margin-bottom:12px;">
+                        ${tramos.map((t, idx) => {
+                            const esAbierto = t.hasta_gramos === null || t.hasta_gramos === undefined;
+                            return `
+                                <div style="display:grid; grid-template-columns: 1.3fr 1fr 34px; gap:8px; align-items:center; padding:8px 10px; border-radius:9px; background:#151e2e; border:1px solid #2e3c51;">
+                                    ${esAbierto
+                                        ? `<div style="font-size:0.8rem; font-weight:700; color:#cbd5e1;">${escaparHtml(labelAbierto)}</div>`
+                                        : `<div style="display:flex; align-items:center; gap:6px;"><span style="font-size:0.74rem; color:#94a3b8; white-space:nowrap;">Hasta</span><input type="number" min="1" step="10" data-tramo-gramos="${idx}" value="${Number(t.hasta_gramos)}" style="width:92px; padding:5px 7px; border-radius:6px; border:1px solid #334155; background:#0f172a; color:#fff; font-weight:700; font-size:0.8rem;" /><span style="font-size:0.74rem; color:#94a3b8;">g</span></div>`
+                                    }
+                                    <div style="display:flex; align-items:center; gap:6px;">
+                                        <span style="font-size:0.74rem; color:#94a3b8;">Margen</span>
+                                        <input type="number" min="0" max="300" step="0.5" data-tramo-margen="${idx}" value="${Number(t.margen_pct)}" style="width:74px; padding:5px 7px; border-radius:6px; border:1px solid #38bdf8; background:#0f172a; color:#fff; font-weight:800; font-size:0.8rem;" />
+                                        <span style="font-size:0.74rem; color:#94a3b8;">%</span>
+                                    </div>
+                                    ${esAbierto
+                                        ? `<span></span>`
+                                        : `<button type="button" data-tramo-del="${idx}" title="Quitar tramo" style="width:30px; height:30px; border-radius:6px; border:1px solid rgba(248,113,113,0.4); background:rgba(248,113,113,0.12); color:#fca5a5; cursor:pointer;">✕</button>`
+                                    }
+                                </div>
+                            `;
+                        }).join('')}
+                    </div>
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                        <button type="button" id="escala-margen-add" ${guardando ? 'disabled' : ''} style="padding:7px 11px; border-radius:8px; border:1px solid #334155; background:#1e293b; color:#e2e8f0; font-size:0.76rem; font-weight:700; cursor:pointer;">+ Agregar tramo</button>
+                        <div style="display:flex; gap:8px;">
+                            <button type="button" id="escala-margen-cancelar" ${guardando ? 'disabled' : ''} style="padding:8px 12px; border-radius:8px; border:1px solid #334155; background:#1e293b; color:#cbd5e1; font-size:0.78rem; font-weight:700; cursor:pointer;">Cancelar</button>
+                            <button type="button" id="escala-margen-guardar" data-testid="btn-guardar-escala-margen" ${guardando ? 'disabled' : ''} style="padding:8px 16px; border-radius:8px; border:none; background:#10b981; color:#052e16; font-size:0.8rem; font-weight:900; cursor:pointer;">${guardando ? 'Guardando...' : 'Guardar escala'}</button>
+                        </div>
+                    </div>
+                </div>
+            `;
+
+            const syncInputsFromDom = () => {
+                modal.querySelectorAll('[data-tramo-gramos]').forEach(el => {
+                    const i = Number(el.getAttribute('data-tramo-gramos'));
+                    if (tramos[i]) tramos[i].hasta_gramos = el.value ? Math.round(Number(el.value)) : 1;
+                });
+                modal.querySelectorAll('[data-tramo-margen]').forEach(el => {
+                    const i = Number(el.getAttribute('data-tramo-margen'));
+                    if (tramos[i]) tramos[i].margen_pct = Number(el.value || 0);
+                });
+            };
+
+            modal.querySelector('#escala-margen-cerrar').onclick = () => { if (!guardando) modal.style.display = 'none'; };
+            modal.querySelector('#escala-margen-cancelar').onclick = () => { if (!guardando) modal.style.display = 'none'; };
+            modal.querySelectorAll('[data-tramo-del]').forEach(b => {
+                b.onclick = () => {
+                    syncInputsFromDom();
+                    const i = Number(b.getAttribute('data-tramo-del'));
+                    tramos.splice(i, 1);
+                    renderModal();
+                };
+            });
+            modal.querySelector('#escala-margen-add').onclick = () => {
+                syncInputsFromDom();
+                const fin = tramos.filter(t => t.hasta_gramos !== null && t.hasta_gramos !== undefined);
+                const maxG = fin.reduce((m, t) => Math.max(m, Number(t.hasta_gramos || 0)), 0);
+                const abiertoRow = tramos.find(t => t.hasta_gramos === null || t.hasta_gramos === undefined);
+                const nuevo = { hasta_gramos: maxG > 0 ? maxG + 250 : 250, margen_pct: abiertoRow ? Number(abiertoRow.margen_pct) : 25 };
+                const sinAbierto = fin.concat([nuevo]).sort((a, b) => a.hasta_gramos - b.hasta_gramos);
+                tramos = abiertoRow ? [...sinAbierto, abiertoRow] : sinAbierto;
+                renderModal();
+            };
+            modal.querySelector('#escala-margen-guardar').onclick = async () => {
+                syncInputsFromDom();
+                guardando = true;
+                renderModal();
+                try {
+                    const resp = await fetch('/api/produccion/nodos/config-escala-margen', {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ tramos })
+                    });
+                    const data = await resp.json().catch(() => null);
+                    if (!resp.ok || !data?.ok) {
+                        throw new Error(data?.error || 'Error guardando escala de márgenes');
+                    }
+                    ESTADO_NODOS.constantes.escala_margen_lamda_peso = data.escala_margen_lamda_peso;
+                    guardando = false;
+                    modal.style.display = 'none';
+                    aplicarMargenSugeridoPorPesoEnMesa({ forzar: false });
+                    recalcularMesaCotizacionEnVivo();
+                } catch (err) {
+                    guardando = false;
+                    renderModal(err.message);
+                }
+            };
+        };
+        renderModal();
+    }
+
     // =========================================================================
     // API PÚBLICA WINDOW.NODOSPIZARRA
     // =========================================================================
@@ -2110,10 +2408,12 @@
         alCambiarKilosUnidadMesa: () => {
             const k = Number(document.getElementById('cot-kilos-unidad')?.value || 0.25);
             ESTADO_NODOS.entradaA.formDraft.kilosUnidad = Math.max(0.01, k);
+            aplicarMargenSugeridoPorPesoEnMesa({ forzar: false });
             sincronizarAnatomiaMesaConBackend();
         },
         fijarGramajeRapido: (kg) => {
             ESTADO_NODOS.entradaA.formDraft.kilosUnidad = Number(kg);
+            aplicarMargenSugeridoPorPesoEnMesa({ forzar: false });
             sincronizarAnatomiaMesaConBackend();
         },
         alCambiarPresentacionMesa: (esToggle) => {
@@ -2124,8 +2424,24 @@
                 df.packPesoUnitG = Math.max(5, Number(document.getElementById('cot-pack-peso-unit-g')?.value || 50));
                 df.kilosUnidad = Number(((df.packUnidades * df.packPesoUnitG) / 1000).toFixed(3));
             }
+            aplicarMargenSugeridoPorPesoEnMesa({ forzar: false });
             sincronizarAnatomiaMesaConBackend({ desdePresentacion: !esToggle });
         },
+        alEditarMargenLamdaManual: (val) => {
+            ESTADO_NODOS.entradaA.margenLamdaEditadoManualmente = true;
+            const num = Number(val);
+            if (Number.isFinite(num) && num >= 0) {
+                ESTADO_NODOS.entradaA.formDraft.margenLamda = num;
+            }
+            recalcularMesaCotizacionEnVivo();
+            actualizarHintEscalaMargenEnDom();
+        },
+        aplicarMargenEscalaManual: () => {
+            ESTADO_NODOS.entradaA.margenLamdaEditadoManualmente = false;
+            aplicarMargenSugeridoPorPesoEnMesa({ forzar: true });
+            recalcularMesaCotizacionEnVivo();
+        },
+        abrirModalEscalaMargen: abrirModalEscalaMargenLamda,
         alCambiarSelectorDiccionarioCasoB: async (campo, val, catId = null) => {
             const sb = ESTADO_NODOS.entradaA.casoBSeleccion;
             if (campo === 'familia_id') { sb.familia_id = Number(val) || 1; sb.posiciones = {}; await cargarDiccionarioBunkerCasoB(sb.familia_id, sb.articulo_principal_id); }
@@ -2208,10 +2524,8 @@
             cargarResumenModular()
                 .then(() => {
                     const params = new URLSearchParams(window.location.search);
-                    const sub = (params.get('subtab') || '').toLowerCase();
-                    if (sub === 'solicitudes' || sub === 'propuestas') ESTADO_NODOS.subTabActiva = 'entrada_b';
-                    else if (sub === 'cotizador' || sub === 'combos') ESTADO_NODOS.subTabActiva = 'entrada_a';
-                    if (params.get('tab') === 'nodos' && typeof window.cambiarContextoLDN === 'function') {
+                    aplicarSubtabDesdeUrlInicial();
+                    if (String(params.get('tab') || '').trim().toLowerCase() === 'nodos' && typeof window.cambiarContextoLDN === 'function') {
                         window.cambiarContextoLDN(7);
                     }
                 })
