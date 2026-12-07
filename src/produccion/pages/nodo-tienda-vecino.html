@@ -3760,7 +3760,7 @@
         permitir_domicilio: raw.permitir_domicilio !== false,
         permitir_sucursal_correo: raw.permitir_sucursal_correo !== false,
         sla_despacho_label: String(raw.sla_despacho_label || 'Despacho en 24 a 48 hs hábiles').trim(),
-        envio_gratis_activo: raw.envio_gratis_activo !== false && montoGratis > 0,
+        envio_gratis_activo: (raw.envio_gratis_activo !== undefined ? Boolean(raw.envio_gratis_activo) : true) && montoGratis > 0,
         envio_gratis_desde_monto: montoGratis,
         tarifario_zonas: zonas
       };
@@ -3770,7 +3770,12 @@
       const op = String(opRaw || '').trim().toUpperCase();
       if (op === 'ANDREANI') return 'Andreani';
       if (op === 'OCA') return 'OCA';
-      return 'Correo Argentino';
+      if (op === 'ANDESMAR') return 'Andesmar';
+      if (op === 'URBANO') return 'Urbano';
+      if (op === 'CRUZ_DEL_SUR') return 'Cruz del Sur';
+      if (op === 'VIA_CARGO') return 'Vía Cargo';
+      if (op === 'CORREO_ARGENTINO') return 'Correo Argentino';
+      return String(opRaw || '').trim() || 'Correo Argentino';
     }
 
     function tMarca(nodoObj, clave) {
@@ -7999,11 +8004,17 @@
       let cotizacionPostal = null;
       if ((STATE.modalidadEntrega === 'PAQUETERIA_DOMICILIO' || STATE.modalidadEntrega === 'PAQUETERIA_SUCURSAL') && cap.puedeEncomienda) {
         const cpWiz = String(STATE.checkoutWiz?.cpPostal || '').replace(/\D+/g, '');
-        cotizacionPostal = cotizarEnvioPostalLocalTienda(cpWiz, subtotal);
-        if (cotizacionPostal) {
-          costoEnvio = STATE.modalidadEntrega === 'PAQUETERIA_SUCURSAL'
-            ? Number(cotizacionPostal.costo_sucursal_efectivo || 0)
-            : Number(cotizacionPostal.costo_domicilio_efectivo || 0);
+        const opSel = STATE.checkoutWiz?.opcionEnvioSeleccionada || null;
+        if (opSel && String(STATE.checkoutWiz?.cotizacionPostalApi?.cp || '') === cpWiz && cpWiz.length === 4) {
+          costoEnvio = Number(opSel.precio_final_cliente || 0);
+          cotizacionPostal = STATE.checkoutWiz.cotizacionPostalApi;
+        } else {
+          cotizacionPostal = cotizarEnvioPostalLocalTienda(cpWiz, subtotal);
+          if (cotizacionPostal) {
+            costoEnvio = STATE.modalidadEntrega === 'PAQUETERIA_SUCURSAL'
+              ? Number(cotizacionPostal.costo_sucursal_efectivo || 0)
+              : Number(cotizacionPostal.costo_domicilio_efectivo || 0);
+          }
         }
       } else if (STATE.modalidadEntrega === 'ENVIO_BARRIAL' && cap.puedeReparto) {
         costoEnvio = Number(STATE.nodo?.cargo_envio_barrial || 0);
@@ -8363,9 +8374,18 @@
         const cpDigits = String(w.cpPostal || '').replace(/\D+/g, '');
         const cpNum = Number(cpDigits);
         const cpOk = cpDigits.length === 4 && cpNum >= 1000 && cpNum <= 9499;
+        if (!cpOk) return false;
+        const opSel = w.opcionEnvioSeleccionada;
         const modOk = w.modalidadElegida === 'PAQUETERIA_DOMICILIO' || w.modalidadElegida === 'PAQUETERIA_SUCURSAL';
+        if (w.cotizacionPostalApi && Array.isArray(w.cotizacionPostalApi.opciones) && w.cotizacionPostalApi.opciones.length > 0) {
+          if (!opSel || String(w.cotizacionPostalApi.cp) !== cpDigits) return false;
+          if (opSel.modalidad_postal === 'SUCURSAL' && Array.isArray(opSel.pickup_points) && opSel.pickup_points.length > 0) {
+            return Boolean(String(w.sucursalCodigo || '').trim());
+          }
+          return true;
+        }
         const opOk = Boolean(String(w.operadorPostal || '').trim());
-        return cpOk && modOk && opOk;
+        return modOk && opOk && !w.cotizandoPostalApi;
       }
       if (pasoKey === 'destino_postal') {
         const provOk = Boolean(String(w.provinciaCodigo || '').trim() || String(w.provinciaNombre || '').trim());
@@ -8520,10 +8540,16 @@
         sinNumeroPostal: Boolean(idGuardada.sin_numero_postal),
         pisoDeptoPostal: String(idGuardada.piso_depto_postal || '').trim(),
         referenciasPostal: String(idGuardada.referencias_postal || '').trim(),
+        sucursalCodigo: String(idGuardada.sucursal_codigo || '').trim(),
         sucursalPostal: String(idGuardada.sucursal_postal || '').trim(),
         dniPostal: String(idGuardada.dni_cuil || '').replace(/\D/g, ''),
         emailPostal: String(idGuardada.email_contacto || '').trim(),
         cotizacionPostal: cpPre.length === 4 ? cotizarEnvioPostalLocalTienda(cpPre, res.subtotal) : null,
+        cotizacionPostalApi: null,
+        cotizandoPostalApi: false,
+        cotizacionPostalError: '',
+        opcionEnvioId: '',
+        opcionEnvioSeleccionada: null,
         enviandoPedido: false,
         pedidoConfirmado: false
       };
@@ -8532,6 +8558,9 @@
       const modal = document.getElementById('checkout-modal');
       modal.style.display = 'flex';
       renderContenidoModalCheckout();
+      if (cpPre.length === 4 && cap.puedeEncomienda) {
+        solicitarCotizacionPostalApiCheckout(cpPre);
+      }
     }
 
     function destruirMapaCheckoutVecino() {
@@ -8664,16 +8693,114 @@
 
     function renderBloqueCotizacionPaso1Postal() {
       const w = STATE.checkoutWiz;
-      const cfg = obtenerConfigPaqueteriaTienda(STATE.nodo);
       const sub = calcularSubtotalProductosSoloCarrito();
       const cpDigits = String(w.cpPostal || '').replace(/\D+/g, '');
       if (cpDigits.length !== 4) {
         return `
           <div style="padding:13px 14px; border-radius:14px; background:var(--surface-warm); border:1px dashed var(--brand-border); color:var(--muted); font-size:0.86rem; font-weight:700; line-height:1.4;">
-            Ingresá los <strong>4 números</strong> de tu Código Postal argentino para calcular el envío a domicilio y a sucursal en el acto.
+            Ingresá los <strong>4 números</strong> de tu Código Postal argentino para cotizar en vivo las opciones reales de envío.
           </div>
         `;
       }
+      if (Number(cpDigits) < 1000 || Number(cpDigits) > 9499) {
+        return `
+          <div style="padding:12px 14px; border-radius:14px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.85rem; font-weight:800;">
+            Verificá el Código Postal ingresado (debe estar entre 1000 y 9499).
+          </div>
+        `;
+      }
+
+      if (w.cotizandoPostalApi && (!w.cotizacionPostalApi || String(w.cotizacionPostalApi.cp) !== cpDigits)) {
+        return `
+          <div style="padding:14px; border-radius:14px; background:var(--surface-warm); border:1.5px solid var(--brand-border); color:var(--text); font-size:0.88rem; font-weight:800; display:flex; align-items:center; gap:10px;">
+            <span>⏳</span>
+            <span>Cotizando opciones reales de correo para CP ${esc(cpDigits)}...</span>
+          </div>
+        `;
+      }
+
+      const apiCot = (w.cotizacionPostalApi && String(w.cotizacionPostalApi.cp) === cpDigits) ? w.cotizacionPostalApi : null;
+      const opcionesApi = Array.isArray(apiCot?.opciones) ? apiCot.opciones : [];
+
+      if (apiCot && opcionesApi.length > 0) {
+        w.cotizacionPostal = apiCot;
+        const sug = apiCot.sugerencia_geo || {};
+        const locDetectada = [sug.localidad, sug.provincia_nombre].filter(Boolean).join(', ') || apiCot.zona_nombre || `CP ${cpDigits}`;
+        const opSel = w.opcionEnvioSeleccionada && opcionesApi.find(o => o.opcion_id === w.opcionEnvioSeleccionada.opcion_id)
+          ? w.opcionEnvioSeleccionada
+          : null;
+
+        return `
+          <div style="margin-bottom:13px; padding:10px 13px; border-radius:12px; background:var(--ok-soft); border:1px solid var(--ok-border); color:var(--ok); font-size:0.83rem; font-weight:800; line-height:1.38;">
+            📍 Destino: <strong>${esc(locDetectada)}</strong>
+            ${apiCot.embalaje?.caja_perfil_nombre ? ` · 📦 ${esc(apiCot.embalaje.caja_perfil_nombre)} (${Math.round(Number(apiCot.embalaje.peso_bruto_gramos || 0))} g)` : ''}
+          </div>
+
+          <div style="font-size:0.84rem; font-weight:900; color:var(--text); margin-bottom:8px;">Elegí cómo querés recibir tu compra *</div>
+          <div class="chk-big-options">
+            ${opcionesApi.map(opt => {
+              const activa = w.opcionEnvioId === opt.opcion_id;
+              const esSuc = opt.modalidad_postal === 'SUCURSAL';
+              const badgePrecio = opt.bonificado || Number(opt.precio_final_cliente || 0) === 0
+                ? '🎁 ¡Envío bonificado! ($0)'
+                : `+${fmt(opt.precio_final_cliente)}`;
+              const tagsHtml = (opt.tags || []).map(tg => {
+                if (tg === 'cheapest') return '<span style="font-size:0.7rem; padding:2px 7px; border-radius:999px; background:#dcfce7; color:#166534; font-weight:900;">Más económico</span>';
+                if (tg === 'fastest') return '<span style="font-size:0.7rem; padding:2px 7px; border-radius:999px; background:#dbeafe; color:#1e40af; font-weight:900;">Más rápido</span>';
+                return '';
+              }).join(' ');
+
+              return `
+                <button type="button" id="chk-opt-${esc(opt.opcion_id.replace(/[^a-zA-Z0-9_-]/g, '_'))}"
+                  class="chk-big-card ${activa ? 'active' : ''}"
+                  onclick="seleccionarOpcionEnvioPostalApi('${esc(opt.opcion_id)}')">
+                  <div>
+                    <div class="chk-big-card-title">
+                      ${esSuc ? '🏢 Retiro en sucursal' : '📦 Envío a domicilio'} · ${esc(opt.carrier_nombre || formatearOperadorPostalTienda(opt.operador_postal))}
+                      ${tagsHtml}
+                    </div>
+                    <div class="chk-big-card-sub">
+                      ${esc(opt.plazo_label || '3 a 7 días hábiles')}${esSuc && opt.pickup_points?.length ? ` · ${opt.pickup_points.length} punto(s) disponible(s)` : ''}
+                    </div>
+                    <span class="chk-big-price-badge" style="${opt.bonificado ? 'background:var(--ok-soft);color:var(--ok);border-color:var(--ok-border);' : ''}">${esc(badgePrecio)}</span>
+                  </div>
+                  <span class="chk-big-radio">✓</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          ${(opSel && opSel.modalidad_postal === 'SUCURSAL' && Array.isArray(opSel.pickup_points) && opSel.pickup_points.length > 0) ? `
+            <div style="margin-top:14px; padding:12px; border-radius:14px; background:var(--surface-warm); border:1.5px solid var(--brand-border);">
+              <div style="font-size:0.84rem; font-weight:900; color:var(--text); margin-bottom:8px;">
+                📍 Elegí la sucursal de ${esc(opSel.carrier_nombre)} más cercana *
+              </div>
+              <div style="display:flex; flex-direction:column; gap:8px; max-height:240px; overflow-y:auto;">
+                ${opSel.pickup_points.map(pt => {
+                  const selPt = String(w.sucursalCodigo || '') === String(pt.point_id);
+                  const distTxt = pt.distancia_m != null
+                    ? (pt.distancia_m >= 1000 ? `${(pt.distancia_m / 1000).toFixed(1)} km` : `${pt.distancia_m} m`)
+                    : '';
+                  return `
+                    <button type="button"
+                      onclick="seleccionarSucursalPostalApi('${esc(pt.point_id)}')"
+                      style="text-align:left; padding:10px 12px; border-radius:12px; border:${selPt ? '2px solid var(--brand)' : '1.5px solid var(--border)'}; background:${selPt ? 'var(--brand-light)' : '#ffffff'}; cursor:pointer; font-family:inherit;">
+                      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                        <span style="font-size:0.86rem; font-weight:900; color:var(--text);">${esc(pt.nombre)}</span>
+                        ${selPt ? '<span style="font-size:0.86rem; font-weight:900; color:var(--brand);">✓ Elegida</span>' : (distTxt ? `<span style="font-size:0.74rem; font-weight:800; color:var(--muted);">${esc(distTxt)}</span>` : '')}
+                      </div>
+                      <div style="font-size:0.78rem; color:var(--text-secondary, var(--muted)); margin-top:2px;">
+                        ${esc(pt.direccion)}${pt.localidad ? ` · ${esc(pt.localidad)}` : ''}${pt.telefono ? ` · Tel: ${esc(pt.telefono)}` : ''}
+                      </div>
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          ` : ''}
+        `;
+      }
+
       const cot = cotizarEnvioPostalLocalTienda(cpDigits, sub);
       if (!cot) {
         return `
@@ -8690,30 +8817,11 @@
       const badgeSuc = cot.bonificado
         ? '🎁 ¡Envío bonificado! ($0)'
         : (cot.costo_sucursal_efectivo > 0 ? `+${fmt(cot.costo_sucursal_efectivo)}` : 'Sin cargo');
-      const ops = cfg.operadores_habilitados;
 
       return `
         <div style="margin-bottom:13px; padding:10px 13px; border-radius:12px; background:var(--ok-soft); border:1px solid var(--ok-border); color:var(--ok); font-size:0.83rem; font-weight:800; line-height:1.38;">
           📍 Destino detectado: <strong>${esc(locDetectada)}</strong> · ${esc(cot.plazo_dias)}
         </div>
-
-        ${ops.length > 1 ? `
-          <div style="margin-bottom:13px;">
-            <div style="font-size:0.82rem; font-weight:900; color:var(--text); margin-bottom:6px;">Operador de correo</div>
-            <div style="display:grid; grid-template-columns:repeat(${ops.length}, 1fr); gap:8px;">
-              ${ops.map(op => {
-                const activoOp = w.operadorPostal === op;
-                return `
-                  <button type="button" id="chk-opt-op-${esc(op.toLowerCase())}"
-                    onclick="seleccionarOperadorPostalCheckout('${esc(op)}')"
-                    style="padding:10px 12px; border-radius:12px; border:${activoOp ? '2px solid var(--brand)' : '1.5px solid var(--border)'}; background:${activoOp ? 'var(--brand-light)' : 'var(--card)'}; color:${activoOp ? 'var(--brand-dark)' : 'var(--text)'}; font-family:inherit; font-size:0.86rem; font-weight:900; cursor:pointer;">
-                    🚚 ${esc(formatearOperadorPostalTienda(op))}
-                  </button>
-                `;
-              }).join('')}
-            </div>
-          </div>
-        ` : ''}
 
         <div style="font-size:0.84rem; font-weight:900; color:var(--text); margin-bottom:8px;">Elegí cómo querés recibir tu compra *</div>
         <div class="chk-big-options">
@@ -8745,11 +8853,136 @@
       `;
     }
 
+    function seleccionarOpcionEnvioPostalApi(opcionId) {
+      const w = STATE.checkoutWiz;
+      const opciones = Array.isArray(w.cotizacionPostalApi?.opciones) ? w.cotizacionPostalApi.opciones : [];
+      const opt = opciones.find(o => o.opcion_id === opcionId);
+      if (!opt) return;
+      w.opcionEnvioId = opt.opcion_id;
+      w.opcionEnvioSeleccionada = opt;
+      w.operadorPostal = opt.operador_postal || 'CORREO_ARGENTINO';
+      w.modalidadElegida = opt.modalidad_postal === 'SUCURSAL' ? 'PAQUETERIA_SUCURSAL' : 'PAQUETERIA_DOMICILIO';
+      STATE.modalidadEntrega = w.modalidadElegida;
+
+      if (opt.modalidad_postal === 'SUCURSAL' && Array.isArray(opt.pickup_points) && opt.pickup_points.length > 0) {
+        const yaValida = opt.pickup_points.find(pt => String(pt.point_id) === String(w.sucursalCodigo || ''));
+        const ptDef = yaValida || opt.pickup_points[0];
+        w.sucursalCodigo = String(ptDef.point_id);
+        w.sucursalPostal = [ptDef.nombre, ptDef.direccion].filter(Boolean).join(' · ');
+        if (ptDef.localidad) w.localidadPostal = ptDef.localidad;
+      } else if (opt.modalidad_postal === 'DOMICILIO') {
+        w.sucursalCodigo = '';
+      }
+
+      actualizarBarraCarrito();
+      const slot = document.getElementById('chk-postal-cp-quote-slot');
+      if (slot) slot.innerHTML = renderBloqueCotizacionPaso1Postal();
+      const btn = document.getElementById('chk-btn-continuar');
+      if (btn) btn.disabled = !validarPasoCheckoutWizard('cp_modalidad');
+    }
+
+    function seleccionarSucursalPostalApi(pointId) {
+      const w = STATE.checkoutWiz;
+      const opt = w.opcionEnvioSeleccionada;
+      const pts = Array.isArray(opt?.pickup_points) ? opt.pickup_points : [];
+      const pt = pts.find(p => String(p.point_id) === String(pointId));
+      if (!pt) return;
+      w.sucursalCodigo = String(pt.point_id);
+      w.sucursalPostal = [pt.nombre, pt.direccion].filter(Boolean).join(' · ');
+      if (pt.localidad) w.localidadPostal = pt.localidad;
+      const slot = document.getElementById('chk-postal-cp-quote-slot');
+      if (slot) slot.innerHTML = renderBloqueCotizacionPaso1Postal();
+      const btn = document.getElementById('chk-btn-continuar');
+      if (btn) btn.disabled = !validarPasoCheckoutWizard('cp_modalidad');
+    }
+
+    async function solicitarCotizacionPostalApiCheckout(digits) {
+      const w = STATE.checkoutWiz;
+      if (!w || String(digits || '').length !== 4) return;
+      const cpNum = Number(digits);
+      if (cpNum < 1000 || cpNum > 9499) return;
+
+      w.cotizandoPostalApi = true;
+      w.cotizacionPostalError = '';
+      const slot0 = document.getElementById('chk-postal-cp-quote-slot');
+      if (slot0) slot0.innerHTML = renderBloqueCotizacionPaso1Postal();
+
+      try {
+        const itemsPayload = [];
+        for (const p of STATE.productos) {
+          const c = Number(STATE.carrito[p.oferta_id] || 0);
+          if (c > 0) itemsPayload.push({ oferta_id: p.oferta_id, cantidad: c });
+        }
+        const inf = inferirProvinciaPorCpTienda(digits);
+        const r = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/cotizar-envio`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            cp_destino: digits,
+            provincia_nombre: w.provinciaNombre || inf?.provincia_nombre || '',
+            localidad_nombre: w.localidadPostal || inf?.localidad || '',
+            items: itemsPayload
+          })
+        });
+        const d = await r.json();
+        if (STATE.checkoutWiz.cpPostal !== digits) return;
+        w.cotizandoPostalApi = false;
+
+        if (r.ok && d.ok) {
+          w.cotizacionPostalApi = d;
+          w.cotizacionPostal = d;
+          if (d.sugerencia_geo) {
+            if (d.sugerencia_geo.provincia_codigo) {
+              w.provinciaCodigo = d.sugerencia_geo.provincia_codigo;
+              w.provinciaNombre = d.sugerencia_geo.provincia_nombre || '';
+            }
+            if (d.sugerencia_geo.localidad) {
+              w.localidadPostal = d.sugerencia_geo.localidad;
+            }
+            w.cpAutoHidratado = digits;
+          }
+          const opciones = Array.isArray(d.opciones) ? d.opciones : [];
+          if (opciones.length > 0) {
+            const matchPrev = opciones.find(o => o.opcion_id === w.opcionEnvioId)
+              || opciones.find(o => o.modalidad_postal === (w.modalidadElegida === 'PAQUETERIA_SUCURSAL' ? 'SUCURSAL' : 'DOMICILIO'))
+              || opciones[0];
+            if (matchPrev) {
+              w.opcionEnvioId = matchPrev.opcion_id;
+              w.opcionEnvioSeleccionada = matchPrev;
+              w.operadorPostal = matchPrev.operador_postal || w.operadorPostal;
+              w.modalidadElegida = matchPrev.modalidad_postal === 'SUCURSAL' ? 'PAQUETERIA_SUCURSAL' : 'PAQUETERIA_DOMICILIO';
+              STATE.modalidadEntrega = w.modalidadElegida;
+              if (matchPrev.modalidad_postal === 'SUCURSAL' && Array.isArray(matchPrev.pickup_points) && matchPrev.pickup_points.length > 0) {
+                const ptMatch = matchPrev.pickup_points.find(pt => String(pt.point_id) === String(w.sucursalCodigo || '')) || matchPrev.pickup_points[0];
+                w.sucursalCodigo = String(ptMatch.point_id);
+                w.sucursalPostal = [ptMatch.nombre, ptMatch.direccion].filter(Boolean).join(' · ');
+                if (ptMatch.localidad) w.localidadPostal = ptMatch.localidad;
+              }
+            }
+          }
+          actualizarBarraCarrito();
+        }
+      } catch (_) {
+        if (STATE.checkoutWiz.cpPostal === digits) {
+          w.cotizandoPostalApi = false;
+        }
+      }
+      const slot = document.getElementById('chk-postal-cp-quote-slot');
+      if (slot && w.pasoActualKey === 'cp_modalidad') slot.innerHTML = renderBloqueCotizacionPaso1Postal();
+      const btn = document.getElementById('chk-btn-continuar');
+      if (btn && w.pasoActualKey === 'cp_modalidad') btn.disabled = !validarPasoCheckoutWizard('cp_modalidad');
+    }
+
     function onInputCpPostalCheckout(val) {
       const digits = String(val || '').replace(/\D+/g, '').slice(0, 4);
       const inp = document.getElementById('chk-postal-cp');
       if (inp && inp.value !== digits) inp.value = digits;
       STATE.checkoutWiz.cpPostal = digits;
+      if (digits.length < 4 || String(STATE.checkoutWiz.cotizacionPostalApi?.cp || '') !== digits) {
+        STATE.checkoutWiz.opcionEnvioId = '';
+        STATE.checkoutWiz.opcionEnvioSeleccionada = null;
+        STATE.checkoutWiz.sucursalCodigo = '';
+      }
       const slot = document.getElementById('chk-postal-cp-quote-slot');
       if (slot) slot.innerHTML = renderBloqueCotizacionPaso1Postal();
       const btn = document.getElementById('chk-btn-continuar');
@@ -8757,19 +8990,9 @@
 
       if (_cotizarCpFetchTimer) clearTimeout(_cotizarCpFetchTimer);
       if (digits.length === 4) {
-        _cotizarCpFetchTimer = setTimeout(async () => {
-          try {
-            const sub = calcularSubtotalProductosSoloCarrito();
-            const r = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/cotizar-cp?cp=${encodeURIComponent(digits)}&subtotal=${encodeURIComponent(sub)}`);
-            const d = await r.json();
-            if (r.ok && d.ok && d.cotizacion && STATE.checkoutWiz.cpPostal === digits) {
-              STATE.checkoutWiz.cotizacionPostal = {
-                ...STATE.checkoutWiz.cotizacionPostal,
-                ...d.cotizacion
-              };
-            }
-          } catch (_) {}
-        }, 180);
+        _cotizarCpFetchTimer = setTimeout(() => {
+          solicitarCotizacionPostalApiCheckout(digits);
+        }, 200);
       }
     }
 
@@ -9660,15 +9883,32 @@
               oninput="onInputDestinoPostalCheckout()">
           </div>
 
-          ${esSucursal ? `
-            <div class="chk-field-lg">
-              <label for="chk-postal-sucursal">Sucursal de ${esc(opLbl)} *</label>
-              <input type="text" id="chk-postal-sucursal"
-                placeholder="Ej: Sucursal ${esc(opLbl)} Centro"
-                value="${esc(w.sucursalPostal || '')}"
-                oninput="onInputDestinoPostalCheckout()">
-            </div>
-          ` : `
+          ${esSucursal ? (() => {
+            const ptsSuc = Array.isArray(w.opcionEnvioSeleccionada?.pickup_points) ? w.opcionEnvioSeleccionada.pickup_points : [];
+            if (ptsSuc.length > 0) {
+              return `
+                <div class="chk-field-lg">
+                  <label for="chk-postal-sucursal-sel">Sucursal de ${esc(opLbl)} *</label>
+                  <select id="chk-postal-sucursal-sel" onchange="seleccionarSucursalPostalApi(this.value); onInputDestinoPostalCheckout();">
+                    ${ptsSuc.map(pt => `
+                      <option value="${esc(pt.point_id)}" ${String(w.sucursalCodigo || '') === String(pt.point_id) ? 'selected' : ''}>
+                        ${esc(pt.nombre)} — ${esc(pt.direccion)}
+                      </option>
+                    `).join('')}
+                  </select>
+                </div>
+              `;
+            }
+            return `
+              <div class="chk-field-lg">
+                <label for="chk-postal-sucursal">Sucursal de ${esc(opLbl)} *</label>
+                <input type="text" id="chk-postal-sucursal"
+                  placeholder="Ej: Sucursal ${esc(opLbl)} Centro"
+                  value="${esc(w.sucursalPostal || '')}"
+                  oninput="onInputDestinoPostalCheckout()">
+              </div>
+            `;
+          })() : `
             <div class="chk-field-lg">
               <label for="chk-postal-calle">Calle *</label>
               <input type="text" id="chk-postal-calle" autocomplete="address-line1"
@@ -10461,6 +10701,7 @@
         medio_pago: STATE.medioPago,
         fecha_hora_simulada: calcularFechaSimuladaCorte(),
         postal: esPostal ? {
+          opcion_id: w.opcionEnvioId || undefined,
           operador_postal: w.operadorPostal,
           modalidad_postal: STATE.modalidadEntrega === 'PAQUETERIA_SUCURSAL' ? 'SUCURSAL' : 'DOMICILIO',
           cp_destino: String(w.cpPostal || '').replace(/\D+/g, ''),
@@ -10472,6 +10713,7 @@
           sin_numero: Boolean(w.sinNumeroPostal),
           piso_depto: String(w.pisoDeptoPostal || '').trim(),
           referencias_domicilio: String(w.referenciasPostal || '').trim(),
+          sucursal_codigo: String(w.sucursalCodigo || '').trim() || undefined,
           sucursal_nombre: String(w.sucursalPostal || '').trim(),
           destinatario_nombre: nombre,
           destinatario_dni: String(w.dniPostal || '').replace(/\D/g, ''),
@@ -10550,6 +10792,7 @@
             sin_numero_postal: esPostal ? Boolean(w.sinNumeroPostal) : undefined,
             piso_depto_postal: esPostal ? w.pisoDeptoPostal : undefined,
             referencias_postal: esPostal ? w.referenciasPostal : undefined,
+            sucursal_codigo: esPostal ? w.sucursalCodigo : undefined,
             sucursal_postal: esPostal ? w.sucursalPostal : undefined,
             dni_cuil: esPostal ? w.dniPostal : undefined,
             email_contacto: esPostal ? w.emailPostal : undefined

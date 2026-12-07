@@ -1,6 +1,6 @@
 {
-  "tableCount": 186,
-  "uniqueIndexCount": 279,
+  "tableCount": 187,
+  "uniqueIndexCount": 281,
   "tables": {
     "abrir_caja_aprendizaje": {
       "codigo_caja": {
@@ -14722,6 +14722,128 @@
         "column_default": "'AUTO'::character varying"
       }
     },
+    "nodos_cajas_paqueteria": {
+      "id": {
+        "ordinal_position": 1,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "nextval('nodos_cajas_paqueteria_id_seq'::regclass)"
+      },
+      "codigo": {
+        "ordinal_position": 2,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 40,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "nombre": {
+        "ordinal_position": 3,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 120,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "largo_cm": {
+        "ordinal_position": 4,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 6,
+        "numeric_scale": 1,
+        "is_nullable": "NO",
+        "column_default": "20.0"
+      },
+      "ancho_cm": {
+        "ordinal_position": 5,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 6,
+        "numeric_scale": 1,
+        "is_nullable": "NO",
+        "column_default": "20.0"
+      },
+      "alto_cm": {
+        "ordinal_position": 6,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 6,
+        "numeric_scale": 1,
+        "is_nullable": "NO",
+        "column_default": "10.0"
+      },
+      "tara_gramos": {
+        "ordinal_position": 7,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "180"
+      },
+      "peso_max_gramos": {
+        "ordinal_position": 8,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "2200"
+      },
+      "volumen_max_cm3": {
+        "ordinal_position": 9,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "4000"
+      },
+      "prioridad_orden": {
+        "ordinal_position": 10,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "1"
+      },
+      "activo": {
+        "ordinal_position": 11,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "true"
+      },
+      "updated_at": {
+        "ordinal_position": 12,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      }
+    },
     "nodos_configuracion_canal": {
       "id": {
         "ordinal_position": 1,
@@ -17210,6 +17332,76 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": null
+      },
+      "proveedor_api": {
+        "ordinal_position": 40,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 40,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'MANUAL_TARIFARIO'::character varying"
+      },
+      "carrier_id_externo": {
+        "ordinal_position": 41,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 60,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "service_type_externo": {
+        "ordinal_position": 42,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 60,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "logistic_type_externo": {
+        "ordinal_position": 43,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 40,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "caja_perfil_codigo": {
+        "ordinal_position": 44,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 40,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "costo_envio_cotizado_api": {
+        "ordinal_position": 45,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0.00"
+      },
+      "cotizacion_snapshot_json": {
+        "ordinal_position": 46,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'{}'::jsonb"
       }
     },
     "nodos_pedidos_eventos_tracking": {
@@ -27006,6 +27198,32 @@
       ],
       "has_expression_key": false,
       "sig": "nodos_articulos_catalogo::(sku_nodo)[pred=]"
+    },
+    {
+      "table_name": "nodos_cajas_paqueteria",
+      "index_name": "nodos_cajas_paqueteria_codigo_key",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX nodos_cajas_paqueteria_codigo_key ON public.nodos_cajas_paqueteria USING btree (codigo)",
+      "index_predicate": "",
+      "key_columns": [
+        "codigo"
+      ],
+      "has_expression_key": false,
+      "sig": "nodos_cajas_paqueteria::(codigo)[pred=]"
+    },
+    {
+      "table_name": "nodos_cajas_paqueteria",
+      "index_name": "nodos_cajas_paqueteria_pkey",
+      "is_primary": true,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX nodos_cajas_paqueteria_pkey ON public.nodos_cajas_paqueteria USING btree (id)",
+      "index_predicate": "",
+      "key_columns": [
+        "id"
+      ],
+      "has_expression_key": false,
+      "sig": "nodos_cajas_paqueteria::(id)[pred=]"
     },
     {
       "table_name": "nodos_configuracion_canal",

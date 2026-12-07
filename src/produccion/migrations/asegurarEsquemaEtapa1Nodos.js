@@ -124,7 +124,15 @@ async function esquemaEtapa1YaAplicado(client) {
              AND to_regclass('public.nodos_ofertas_gestor') IS NOT NULL
              AND to_regclass('public.bunker_combos_componentes') IS NOT NULL
              AND to_regclass('public.nodos_tienda_eventos') IS NOT NULL
-             AND to_regclass('public.nodos_pedidos_cobros_banco') IS NOT NULL) AS tablas_ok,
+             AND to_regclass('public.nodos_pedidos_cobros_banco') IS NOT NULL
+             AND to_regclass('public.nodos_cajas_paqueteria') IS NOT NULL) AS tablas_ok,
+            EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'nodos_pedidos_envios_postales'
+                  AND column_name = 'cotizacion_snapshot_json'
+            ) AS col_paq_snap_ok,
             EXISTS (
                 SELECT 1
                 FROM information_schema.columns
@@ -175,6 +183,7 @@ async function esquemaEtapa1YaAplicado(client) {
     const row = res.rows[0] || {};
     const etapa1Ok = Boolean(
         row.tablas_ok
+        && row.col_paq_snap_ok
         && row.col_cli_op_ok
         && row.col_madre_ok
         && row.col_canal_ok

@@ -7,6 +7,7 @@ const QRCode = require('qrcode');
 const multer = require('multer');
 const router = express.Router();
 const nodosService = require('../services/nodosBarrialesService');
+const paqueteriaService = require('../services/paqueteriaFulfillmentService');
 const nodosAnaliticaService = require('../services/nodosAnaliticaService');
 const nodosPwaService = require('../services/nodosPwaService');
 const nodosFotosService = require('../services/nodosFotosService');
@@ -1704,6 +1705,20 @@ router.get('/tienda/:slug/cotizar-cp', async (req, res) => {
 });
 
 /**
+ * POST /api/produccion/nodos/tienda/:slug/cotizar-envio
+ * Cotiza envío postal nacional real considerando ítems/peso/caja y puntos de retiro reales
+ */
+router.post('/tienda/:slug/cotizar-envio', async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const resultado = await nodosService.cotizarEnvioPostalDinamicoTienda(req.params.slug, req.body || {});
+        res.json(resultado);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * GET /api/produccion/nodos/tienda/:slug/geocodificar?q=...
  * Geocodificador AR público acotado a la zona del Nodo para ayudar al vecino a ubicar su calle en el mapa.
  */
@@ -2758,6 +2773,108 @@ router.post('/deposito/fulfillment/:pedidoId/entregar-final', bloquearEnHostPubl
     } catch (error) {
         console.error('❌ [NodosRoutes] Error en POST /deposito/fulfillment/:pedidoId/entregar-final:', error);
         res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * GET /api/produccion/nodos/deposito/paqueteria/cajas
+ * Lista el catálogo parametrizable de perfiles de cajas estándar
+ */
+router.get('/deposito/paqueteria/cajas', bloquearEnHostPublicoTienda, async (_req, res) => {
+    try {
+        const cajas = await nodosService.listarCajasPaqueteria();
+        res.json({ ok: true, cajas });
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * PUT /api/produccion/nodos/deposito/paqueteria/cajas/:codigo
+ * Crea o actualiza un perfil de caja estándar (dimensiones + tara + peso máx)
+ */
+router.put('/deposito/paqueteria/cajas/:codigo', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const caja = await nodosService.guardarCajaPaqueteria(req.params.codigo, req.body || {});
+        res.json({ ok: true, caja });
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * PUT /api/produccion/nodos/deposito/fulfillment/:pedidoId/embalaje
+ * Permite ajustar perfil de caja, dimensiones y peso real antes de imponer el envío
+ */
+router.put('/deposito/fulfillment/:pedidoId/embalaje', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.actualizarEmbalajePedidoFulfillment(req.params.pedidoId, req.body || {});
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * POST /api/produccion/nodos/deposito/fulfillment/:pedidoId/imponer-api
+ * Impone el envío en 1 clic contra la API de paquetería (Zipnova/Carrier) solo tras pago conciliado
+ */
+router.post('/deposito/fulfillment/:pedidoId/imponer-api', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.imponerEnvioApiFulfillment(req.params.pedidoId, req.body || {});
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /deposito/fulfillment/:pedidoId/imponer-api:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * GET /api/produccion/nodos/deposito/fulfillment/:pedidoId/rotulo-carrier
+ * Descarga o devuelve el rótulo oficial del carrier (ZPL 203 dpi prioritario o fallback PDF 10x15)
+ */
+router.get('/deposito/fulfillment/:pedidoId/rotulo-carrier', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const rot = await nodosService.obtenerRotuloCarrierFulfillment(req.params.pedidoId, {
+            formato: req.query.formato || 'zpl',
+            refrescar: req.query.refrescar === '1'
+        });
+        if (String(req.query.download || '') === '1') {
+            if (rot.formato === 'PDF' && rot.pdf_base64) {
+                res.setHeader('Content-Type', 'application/pdf');
+                res.setHeader('Content-Disposition', `inline; filename="Rotulo_${rot.codigo_pedido || req.params.pedidoId}.pdf"`);
+                return res.send(Buffer.from(rot.pdf_base64, 'base64'));
+            }
+            if (rot.zpl) {
+                res.setHeader('Content-Type', 'application/x-zpl; charset=utf-8');
+                res.setHeader('Content-Disposition', `attachment; filename="Rotulo_${rot.codigo_pedido || req.params.pedidoId}.zpl"`);
+                return res.send(rot.zpl);
+            }
+        }
+        res.json(rot);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en GET /deposito/fulfillment/:pedidoId/rotulo-carrier:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * POST /api/produccion/nodos/webhooks/paqueteria/:proveedor
+ * Receptor público de Webhooks Push (status / shipment), protegido por token secreto en .env
+ */
+router.post('/webhooks/paqueteria/:proveedor', async (req, res) => {
+    const t0 = Date.now();
+    try {
+        const auth = paqueteriaService.validarTokenWebhook(req.params.proveedor, req);
+        if (!auth.ok) {
+            return res.status(401).json({ ok: false, error: auth.motivo || 'No autorizado.' });
+        }
+        const resultado = await nodosService.procesarWebhookPaqueteria(req.params.proveedor, req.body || {});
+        const elapsedMs = Date.now() - t0;
+        return res.status(200).json({ ...resultado, elapsed_ms: elapsedMs });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /webhooks/paqueteria/:proveedor:', error);
+        return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
     }
 });
 

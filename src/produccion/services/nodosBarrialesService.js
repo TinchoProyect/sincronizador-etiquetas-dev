@@ -625,6 +625,11 @@ function resolverModulosActivosNodo(nodoLike = {}, overridesRaw = null) {
 
 function obtenerConfigPaqueteriaDefault() {
     return {
+        proveedor_api: 'MANUAL_TARIFARIO',
+        logistic_types_permitidos: ['carrier_dropoff'],
+        contenido_declarado_default: paqueteriaService.CONTENIDO_DECLARADO_DEFAULT,
+        carriers_habilitados_ids: [],
+        carriers_excluidos_ids: [],
         operadores_habilitados: ['CORREO_ARGENTINO', 'ANDREANI'],
         operador_default: 'CORREO_ARGENTINO',
         permitir_domicilio: true,
@@ -671,7 +676,26 @@ function normalizarConfigPaqueteria(raw = {}) {
     const def = obtenerConfigPaqueteriaDefault();
     const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
 
-    const opsPermitidos = ['CORREO_ARGENTINO', 'ANDREANI'];
+    const proveedoresValidos = ['ZIPNOVA', 'ANDREANI_DIRECTO', 'PAQAR_DIRECTO', 'MANUAL_TARIFARIO'];
+    const provCand = String(src.proveedor_api || def.proveedor_api).trim().toUpperCase();
+    const proveedorApi = proveedoresValidos.includes(provCand) ? provCand : 'MANUAL_TARIFARIO';
+
+    const logisticTypesValidos = ['carrier_dropoff', 'xd_dropoff', 'carrier_pickup', 'point_dropoff', 'self_service'];
+    let logisticTypesPermitidos = Array.isArray(src.logistic_types_permitidos)
+        ? src.logistic_types_permitidos.map(x => String(x || '').trim().toLowerCase()).filter(x => logisticTypesValidos.includes(x))
+        : def.logistic_types_permitidos.slice();
+    logisticTypesPermitidos = Array.from(new Set(logisticTypesPermitidos));
+    if (logisticTypesPermitidos.length === 0) logisticTypesPermitidos = ['carrier_dropoff'];
+
+    const contenidoDeclaradoDefault = paqueteriaService.sanitizarDescripcionContenidoPostal(src.contenido_declarado_default);
+    const carriersHabilitadosIds = Array.isArray(src.carriers_habilitados_ids)
+        ? src.carriers_habilitados_ids.map(x => String(x || '').trim()).filter(Boolean)
+        : [];
+    const carriersExcluidosIds = Array.isArray(src.carriers_excluidos_ids)
+        ? src.carriers_excluidos_ids.map(x => String(x || '').trim()).filter(Boolean)
+        : [];
+
+    const opsPermitidos = ['CORREO_ARGENTINO', 'ANDREANI', 'OCA', 'ANDESMAR', 'URBANO', 'CRUZ_DEL_SUR', 'VIA_CARGO', 'OTRO'];
     let operadores = Array.isArray(src.operadores_habilitados)
         ? src.operadores_habilitados.map(o => String(o || '').trim().toUpperCase()).filter(o => opsPermitidos.includes(o))
         : def.operadores_habilitados.slice();
@@ -708,6 +732,11 @@ function normalizarConfigPaqueteria(raw = {}) {
         : (montoGratis > 0);
 
     return {
+        proveedor_api: proveedorApi,
+        logistic_types_permitidos: logisticTypesPermitidos,
+        contenido_declarado_default: contenidoDeclaradoDefault,
+        carriers_habilitados_ids: carriersHabilitadosIds,
+        carriers_excluidos_ids: carriersExcluidosIds,
         operadores_habilitados: operadores,
         operador_default: operadorDefault,
         permitir_domicilio: permitirDom,
@@ -725,10 +754,7 @@ function normalizarConfigPaqueteria(raw = {}) {
 }
 
 function formatearOperadorPostalLabel(opRaw = '') {
-    const op = String(opRaw || '').trim().toUpperCase();
-    if (op === 'ANDREANI') return 'Andreani';
-    if (op === 'OCA') return 'OCA';
-    return 'Correo Argentino';
+    return paqueteriaService.obtenerNombreOperador(opRaw);
 }
 
 function inferirProvinciaPorCp(cpRaw = '') {
@@ -5990,10 +6016,44 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
 
             ALTER TABLE public.nodos_pedidos_envios_postales
                 ADD COLUMN IF NOT EXISTS email_contacto VARCHAR(160),
-                ADD COLUMN IF NOT EXISTS despachado_por VARCHAR(120);
+                ADD COLUMN IF NOT EXISTS despachado_por VARCHAR(120),
+                ADD COLUMN IF NOT EXISTS proveedor_api VARCHAR(40) NOT NULL DEFAULT 'MANUAL_TARIFARIO',
+                ADD COLUMN IF NOT EXISTS carrier_id_externo VARCHAR(60),
+                ADD COLUMN IF NOT EXISTS service_type_externo VARCHAR(60),
+                ADD COLUMN IF NOT EXISTS logistic_type_externo VARCHAR(40),
+                ADD COLUMN IF NOT EXISTS caja_perfil_codigo VARCHAR(40),
+                ADD COLUMN IF NOT EXISTS costo_envio_cotizado_api NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+                ADD COLUMN IF NOT EXISTS cotizacion_snapshot_json JSONB NOT NULL DEFAULT '{}'::jsonb;
 
             CREATE INDEX IF NOT EXISTS idx_nodos_envios_postales_nodo_estado
                 ON public.nodos_pedidos_envios_postales (nodo_id, estado_envio, id DESC);
+
+            CREATE INDEX IF NOT EXISTS idx_nodos_envios_postales_id_externo
+                ON public.nodos_pedidos_envios_postales (id_externo_carrier)
+                WHERE id_externo_carrier IS NOT NULL;
+
+            CREATE TABLE IF NOT EXISTS public.nodos_cajas_paqueteria (
+                id SERIAL PRIMARY KEY,
+                codigo VARCHAR(40) NOT NULL UNIQUE,
+                nombre VARCHAR(120) NOT NULL,
+                largo_cm NUMERIC(6,1) NOT NULL DEFAULT 20.0,
+                ancho_cm NUMERIC(6,1) NOT NULL DEFAULT 20.0,
+                alto_cm NUMERIC(6,1) NOT NULL DEFAULT 10.0,
+                tara_gramos INTEGER NOT NULL DEFAULT 180,
+                peso_max_gramos INTEGER NOT NULL DEFAULT 2200,
+                volumen_max_cm3 INTEGER NOT NULL DEFAULT 4000,
+                prioridad_orden INTEGER NOT NULL DEFAULT 1,
+                activo BOOLEAN NOT NULL DEFAULT true,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+
+            INSERT INTO public.nodos_cajas_paqueteria (
+                codigo, nombre, largo_cm, ancho_cm, alto_cm, tara_gramos, peso_max_gramos, volumen_max_cm3, prioridad_orden, activo
+            ) VALUES
+                ('CAJA_CHICA', 'Caja Chica (20x20x10)', 20.0, 20.0, 10.0, 180, 2200, 4000, 1, true),
+                ('CAJA_MEDIANA', 'Caja Mediana (30x25x18)', 30.0, 25.0, 18.0, 320, 6000, 13500, 2, true),
+                ('CAJA_GRANDE', 'Caja Grande (40x30x25)', 40.0, 30.0, 25.0, 500, 15000, 30000, 3, true)
+            ON CONFLICT (codigo) DO NOTHING;
 
             CREATE TABLE IF NOT EXISTS public.lamda_imagenes_base (
                 id SERIAL PRIMARY KEY,
@@ -6228,7 +6288,8 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
             { table: 'nodos_alias_vecinos_aprendidos', index: 'unq_nodo_titular_vecino', cols: ['nodo_id', 'titular_normalizado'] },
             { table: 'nodos_liquidaciones_lote', index: 'nodos_liquidaciones_lote_codigo_liquidacion_key', cols: ['codigo_liquidacion'] },
             { table: 'nodos_reparto_radar', index: 'unq_nodos_reparto_radar_nodo', cols: ['nodo_id'] },
-            { table: 'nodos_pedidos_envios_postales', index: 'nodos_pedidos_envios_postales_pedido_id_key', cols: ['pedido_id'] }
+            { table: 'nodos_pedidos_envios_postales', index: 'nodos_pedidos_envios_postales_pedido_id_key', cols: ['pedido_id'] },
+            { table: 'nodos_cajas_paqueteria', index: 'nodos_cajas_paqueteria_codigo_key', cols: ['codigo'] }
         ];
         for (const spec of uniqueSpecsNodos) {
             const colsList = spec.cols.map(c => `"${c}"`).join(', ');
@@ -13193,30 +13254,293 @@ async function actualizarPerfilContactoGestorNodo(nodoId, payload = {}) {
     };
 }
 
-async function cotizarEnvioPostalTienda(slug, cpRaw = '', subtotalProductos = 0) {
+async function listarCajasPaqueteria(clientOpt = null) {
     await asegurarEsquemaNodosBarriales();
-    const nodoRes = await db.query(
-        `SELECT id, slug, nombre_marca, perfil_operativo, modulos_activos, config_paqueteria, permitir_encomienda, activo
-         FROM public.nodos_maestro
-         WHERE (LOWER(slug) = LOWER($1) OR LOWER(COALESCE(slug_historico, '')) = LOWER($1))
-           AND COALESCE(activo, true) = true
-         ORDER BY CASE WHEN LOWER(slug) = LOWER($1) THEN 0 ELSE 1 END
-         LIMIT 1`,
-        [String(slug || '').trim()]
+    const runner = clientOpt || db;
+    const res = await runner.query(
+        `SELECT id, codigo, nombre,
+                largo_cm::numeric(6,1) AS largo_cm,
+                ancho_cm::numeric(6,1) AS ancho_cm,
+                alto_cm::numeric(6,1) AS alto_cm,
+                tara_gramos, peso_max_gramos, volumen_max_cm3, prioridad_orden, activo, updated_at
+         FROM public.nodos_cajas_paqueteria
+         WHERE COALESCE(activo, true) = true
+         ORDER BY prioridad_orden ASC, peso_max_gramos ASC, id ASC`
     );
-    if (nodoRes.rows.length === 0) {
-        const err = new Error('Tienda no encontrada.');
-        err.statusCode = 404;
+    return res.rows.map(r => ({
+        id: Number(r.id),
+        codigo: r.codigo,
+        nombre: r.nombre,
+        largo_cm: Number(r.largo_cm || 20),
+        ancho_cm: Number(r.ancho_cm || 20),
+        alto_cm: Number(r.alto_cm || 10),
+        tara_gramos: Number(r.tara_gramos || 180),
+        peso_max_gramos: Number(r.peso_max_gramos || 2200),
+        volumen_max_cm3: Number(r.volumen_max_cm3 || 4000),
+        prioridad_orden: Number(r.prioridad_orden || 1),
+        activo: Boolean(r.activo)
+    }));
+}
+
+async function guardarCajaPaqueteria(codigoRaw = '', payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const codigo = String(codigoRaw || payload.codigo || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 40);
+    if (!codigo) {
+        const err = new Error('Código de perfil de caja requerido.');
+        err.statusCode = 400;
         throw err;
     }
-    const nodo = nodoRes.rows[0];
+    const largo = Math.max(5, Math.min(200, Number(payload.largo_cm || 20)));
+    const ancho = Math.max(5, Math.min(200, Number(payload.ancho_cm || 20)));
+    const alto = Math.max(2, Math.min(200, Number(payload.alto_cm || 10)));
+    const tara = Math.max(0, Math.min(5000, Math.round(Number(payload.tara_gramos ?? 180))));
+    const pesoMax = Math.max(500, Math.min(100000, Math.round(Number(payload.peso_max_gramos ?? 2200))));
+    const volMax = Math.round(Number(payload.volumen_max_cm3 || (largo * ancho * alto)));
+    const prioridad = Math.max(1, Math.round(Number(payload.prioridad_orden ?? 10)));
+    const nombre = String(payload.nombre || `${codigo} (${largo}x${ancho}x${alto})`).trim().slice(0, 120);
+    const activo = payload.activo !== false;
+
+    const res = await db.query(
+        `INSERT INTO public.nodos_cajas_paqueteria (
+            codigo, nombre, largo_cm, ancho_cm, alto_cm, tara_gramos,
+            peso_max_gramos, volumen_max_cm3, prioridad_orden, activo, updated_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
+         ON CONFLICT (codigo) DO UPDATE SET
+            nombre = EXCLUDED.nombre,
+            largo_cm = EXCLUDED.largo_cm,
+            ancho_cm = EXCLUDED.ancho_cm,
+            alto_cm = EXCLUDED.alto_cm,
+            tara_gramos = EXCLUDED.tara_gramos,
+            peso_max_gramos = EXCLUDED.peso_max_gramos,
+            volumen_max_cm3 = EXCLUDED.volumen_max_cm3,
+            prioridad_orden = EXCLUDED.prioridad_orden,
+            activo = EXCLUDED.activo,
+            updated_at = NOW()
+         RETURNING *`,
+        [codigo, nombre, largo, ancho, alto, tara, pesoMax, volMax, prioridad, activo]
+    );
+    return res.rows[0];
+}
+
+async function calcularEmbalajeYVolumenPedido(clientOpt = null, itemsConPeso = [], cajaCodigoOverride = null) {
+    const cajas = await listarCajasPaqueteria(clientOpt);
+    const cajasOrdenadas = cajas.length > 0
+        ? cajas
+        : [{ codigo: 'CAJA_CHICA', nombre: 'Caja Chica (20x20x10)', largo_cm: 20, ancho_cm: 20, alto_cm: 10, tara_gramos: 180, peso_max_gramos: 2200, volumen_max_cm3: 4000 }];
+
+    let pesoNetoGramos = 0;
+    for (const it of (itemsConPeso || [])) {
+        const cant = Math.max(1, Number(it.cantidad || 1));
+        let kgU = Number(it.kilos_unidad || 0);
+        if (kgU <= 0 && it.es_combo) {
+            const comps = Array.isArray(it.componentes_combo_snapshot)
+                ? it.componentes_combo_snapshot
+                : (Array.isArray(it.componentes_combo) ? it.componentes_combo : []);
+            kgU = comps.reduce((acc, c) => acc + (Number(c.kilos_unidad || 0) * Math.max(1, Number(c.cantidad || 1))), 0);
+        }
+        if (kgU <= 0) kgU = 0.3;
+        pesoNetoGramos += Math.round(kgU * 1000 * cant);
+    }
+
+    let cajaSel = null;
+    if (cajaCodigoOverride) {
+        cajaSel = cajasOrdenadas.find(c => String(c.codigo).toUpperCase() === String(cajaCodigoOverride).trim().toUpperCase()) || null;
+    }
+    if (!cajaSel) {
+        cajaSel = cajasOrdenadas.find(c => Number(c.peso_max_gramos) >= pesoNetoGramos) || cajasOrdenadas[cajasOrdenadas.length - 1];
+    }
+
+    const taraGramos = Math.max(0, Math.round(Number(cajaSel.tara_gramos || 180)));
+    const pesoBrutoGramos = Math.max(250, pesoNetoGramos + taraGramos);
+    const largoCm = Number(cajaSel.largo_cm || 20);
+    const anchoCm = Number(cajaSel.ancho_cm || 20);
+    const altoCm = Number(cajaSel.alto_cm || 10);
+    const pesoAforadoGramos = Math.round(((largoCm * anchoCm * altoCm) / 4000) * 1000);
+
+    return {
+        caja_perfil_codigo: cajaSel.codigo,
+        caja_perfil_nombre: cajaSel.nombre,
+        largo_cm: largoCm,
+        ancho_cm: anchoCm,
+        alto_cm: altoCm,
+        tara_gramos: taraGramos,
+        peso_neto_gramos: pesoNetoGramos,
+        peso_bruto_gramos: pesoBrutoGramos,
+        peso_aforado_gramos: pesoAforadoGramos,
+        peso_facturable_gramos: Math.max(pesoBrutoGramos, pesoAforadoGramos),
+        excede_caja_unica: pesoNetoGramos > Number(cajaSel.peso_max_gramos || 15000)
+    };
+}
+
+async function cotizarEnvioPostalDinamicoInterno(client, nodo, payload = {}) {
+    const cpDigits = String(payload.cp_destino || payload.cp || '').replace(/\D+/g, '').slice(0, 4);
+    if (cpDigits.length !== 4) {
+        return {
+            ok: false,
+            cp_valido: false,
+            cp: cpDigits,
+            error: 'Ingresá un Código Postal argentino válido de 4 dígitos.',
+            opciones: []
+        };
+    }
+
+    const cfgPaq = normalizarConfigPaqueteria(nodo.config_paqueteria);
     const modulos = resolverModulosActivosNodo(nodo);
     if (!modulos.envio_paqueteria && !nodo.permitir_encomienda) {
         const err = new Error('Esta tienda no tiene habilitado el envío por correo.');
         err.statusCode = 400;
         throw err;
     }
-    return cotizarEnvioPostalPorCp(nodo.config_paqueteria, cpRaw, subtotalProductos);
+
+    let subtotalProductos = Math.max(0, Number(payload.subtotal || 0));
+    let embalaje = payload.embalaje || null;
+
+    if (!embalaje) {
+        const itemsReq = Array.isArray(payload.items) ? payload.items : [];
+        if (itemsReq.length > 0) {
+            const ofertaIds = Array.from(new Set(itemsReq.map(it => Number(it.oferta_id || 0)).filter(n => n > 0)));
+            const ofRes = ofertaIds.length > 0
+                ? await client.query(
+                    `SELECT nog.id AS oferta_id, nog.precio_venta_vecino,
+                            nac.kilos_unidad, nac.es_combo, nac.sku_nodo
+                     FROM public.nodos_ofertas_gestor nog
+                     JOIN public.nodos_articulos_catalogo nac ON nac.id = nog.articulo_catalogo_id
+                     WHERE nog.nodo_id = $1 AND nog.id = ANY($2::int[])`,
+                    [nodo.id, ofertaIds]
+                )
+                : { rows: [] };
+            const mapaOf = new Map(ofRes.rows.map(r => [Number(r.oferta_id), r]));
+            const hayCombo = ofRes.rows.some(r => Boolean(r.es_combo));
+            const mapaCombos = hayCombo ? await combosCompuestosService.obtenerMapaCombosYStockArmable(client) : new Map();
+
+            let subCalc = 0;
+            const itemsPeso = [];
+            for (const it of itemsReq) {
+                const row = mapaOf.get(Number(it.oferta_id));
+                if (!row) continue;
+                const cant = Math.max(1, Math.round(Number(it.cantidad || 1)));
+                subCalc += Number(row.precio_venta_vecino || 0) * cant;
+                const cInfo = row.es_combo ? mapaCombos.get(combosCompuestosService.normalizarSku(row.sku_nodo)) : null;
+                itemsPeso.push({
+                    cantidad: cant,
+                    kilos_unidad: Number(row.kilos_unidad || 0),
+                    es_combo: Boolean(row.es_combo),
+                    componentes_combo: cInfo?.componentes || []
+                });
+            }
+            if (itemsPeso.length > 0) {
+                subtotalProductos = Number(subCalc.toFixed(2));
+                embalaje = await calcularEmbalajeYVolumenPedido(client, itemsPeso, payload.caja_perfil_codigo || null);
+            }
+        }
+    }
+
+    if (!embalaje) {
+        const pesoFallback = Math.max(250, Math.round(Number(payload.peso_gramos || 1000)));
+        embalaje = await calcularEmbalajeYVolumenPedido(
+            client,
+            [{ cantidad: 1, kilos_unidad: Math.max(0.1, (pesoFallback - 180) / 1000) }],
+            payload.caja_perfil_codigo || null
+        );
+    }
+
+    const sugerenciaGeo = inferirProvinciaPorCp(cpDigits);
+    const provinciaNombre = String(payload.provincia_nombre || payload.provincia || sugerenciaGeo?.provincia_nombre || 'Buenos Aires').trim();
+    const localidadNombre = String(payload.localidad_nombre || payload.localidad || sugerenciaGeo?.localidad || provinciaNombre).trim();
+
+    const zonalBase = cotizarEnvioPostalPorCp(cfgPaq, cpDigits, subtotalProductos);
+    const resCot = await paqueteriaService.cotizarOpcionesEnvio(
+        {
+            config_paqueteria: cfgPaq,
+            cp_destino: cpDigits,
+            provincia_nombre: provinciaNombre,
+            localidad_nombre: localidadNombre,
+            peso_gramos: embalaje.peso_bruto_gramos,
+            largo_cm: embalaje.largo_cm,
+            ancho_cm: embalaje.ancho_cm,
+            alto_cm: embalaje.alto_cm,
+            caja_perfil_codigo: embalaje.caja_perfil_codigo,
+            valor_declarado: subtotalProductos
+        },
+        () => zonalBase
+    );
+
+    const calificaGratis = Boolean(cfgPaq.envio_gratis_activo && cfgPaq.envio_gratis_desde_monto > 0 && subtotalProductos >= cfgPaq.envio_gratis_desde_monto);
+    const faltanteGratis = (cfgPaq.envio_gratis_activo && cfgPaq.envio_gratis_desde_monto > subtotalProductos)
+        ? Number((cfgPaq.envio_gratis_desde_monto - subtotalProductos).toFixed(2))
+        : 0;
+
+    const opcionesFinales = (resCot.opciones || []).map(op => {
+        const costoRealApi = Math.round(Number(op.costo_flete_real_api ?? op.precio_final_cliente ?? 0));
+        return {
+            ...op,
+            costo_flete_real_api: costoRealApi,
+            precio_final_cliente: calificaGratis ? 0 : costoRealApi,
+            bonificado: calificaGratis
+        };
+    });
+
+    const optDom = opcionesFinales.find(o => o.modalidad_postal === 'DOMICILIO') || null;
+    const optSuc = opcionesFinales.find(o => o.modalidad_postal === 'SUCURSAL') || null;
+
+    return {
+        ok: true,
+        cp_valido: true,
+        cp: cpDigits,
+        proveedor_api: cfgPaq.proveedor_api,
+        origen_cotizacion: resCot.origen_cotizacion || 'TARIFARIO_ZONAL_CONFIGURADO',
+        advertencia_api: resCot.advertencia_api || null,
+        embalaje,
+        sugerencia_geo: sugerenciaGeo,
+        zona_codigo: zonalBase.zona_codigo,
+        zona_nombre: zonalBase.zona_nombre,
+        plazo_dias: (optDom?.plazo_label || optSuc?.plazo_label || zonalBase.plazo_dias),
+        sla_despacho_label: cfgPaq.sla_despacho_label,
+        operadores_habilitados: Array.from(new Set(opcionesFinales.map(o => o.operador_postal))),
+        operador_default: opcionesFinales[0]?.operador_postal || cfgPaq.operador_default,
+        permitir_domicilio: cfgPaq.permitir_domicilio,
+        permitir_sucursal_correo: cfgPaq.permitir_sucursal_correo,
+        envio_gratis_activo: cfgPaq.envio_gratis_activo,
+        envio_gratis_desde_monto: cfgPaq.envio_gratis_desde_monto,
+        califica_envio_gratis: calificaGratis,
+        faltante_envio_gratis: faltanteGratis,
+        costo_domicilio_base: optDom ? optDom.costo_flete_real_api : zonalBase.costo_domicilio_base,
+        costo_sucursal_base: optSuc ? optSuc.costo_flete_real_api : zonalBase.costo_sucursal_base,
+        costo_domicilio_efectivo: optDom ? optDom.precio_final_cliente : zonalBase.costo_domicilio_efectivo,
+        costo_sucursal_efectivo: optSuc ? optSuc.precio_final_cliente : zonalBase.costo_sucursal_efectivo,
+        opciones: opcionesFinales
+    };
+}
+
+async function cotizarEnvioPostalDinamicoTienda(slug, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const client = await db.connect();
+    try {
+        const nodoRes = await client.query(
+            `SELECT id, slug, nombre_marca, perfil_operativo, modulos_activos, config_paqueteria, permitir_encomienda, activo
+             FROM public.nodos_maestro
+             WHERE (LOWER(slug) = LOWER($1) OR LOWER(COALESCE(slug_historico, '')) = LOWER($1))
+               AND COALESCE(activo, true) = true
+             ORDER BY CASE WHEN LOWER(slug) = LOWER($1) THEN 0 ELSE 1 END
+             LIMIT 1`,
+            [String(slug || '').trim()]
+        );
+        if (nodoRes.rows.length === 0) {
+            const err = new Error('Tienda no encontrada.');
+            err.statusCode = 404;
+            throw err;
+        }
+        return await cotizarEnvioPostalDinamicoInterno(client, nodoRes.rows[0], payload);
+    } finally {
+        client.release();
+    }
+}
+
+async function cotizarEnvioPostalTienda(slug, cpRaw = '', subtotalProductos = 0) {
+    return cotizarEnvioPostalDinamicoTienda(slug, {
+        cp_destino: cpRaw,
+        subtotal: subtotalProductos
+    });
 }
 
 /**
@@ -13346,9 +13670,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             }
 
             const opSolicitado = String(postalRaw.operador_postal || configPaqNodo.operador_default || 'CORREO_ARGENTINO').trim().toUpperCase();
-            const operadorEfectivo = configPaqNodo.operadores_habilitados.includes(opSolicitado)
-                ? opSolicitado
-                : configPaqNodo.operador_default;
+            const operadorEfectivo = paqueteriaService.normalizarCodigoOperador(opSolicitado);
 
             const modalidadPostal = modalidad === 'PAQUETERIA_SUCURSAL' ? 'SUCURSAL' : 'DOMICILIO';
             const calle = String(postalRaw.calle || '').trim();
@@ -13370,6 +13692,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             }
 
             datosPostalesValidados = {
+                opcion_id_solicitada: String(postalRaw.opcion_id || '').trim() || null,
                 operador_postal: operadorEfectivo,
                 modalidad_postal: modalidadPostal,
                 sucursal_codigo: sucursalCodigo,
@@ -13516,25 +13839,62 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             throw new Error('No se pudieron validar los artículos seleccionados.');
         }
 
-        let pesoGramosEstimado = 0;
-        for (const it of itemsValidados) {
+        const itemsConPesoPedido = itemsValidados.map(it => {
             const ofRow = ofertasRes.rows.find(r => Number(r.articulo_catalogo_id) === Number(it.articulo_catalogo_id));
-            const kgUnit = Number(ofRow?.kilos_unidad || 0.3);
-            pesoGramosEstimado += Math.round(kgUnit * 1000 * Number(it.cantidad || 1));
-        }
-        pesoGramosEstimado = Math.max(250, pesoGramosEstimado + 180);
+            return {
+                cantidad: it.cantidad,
+                kilos_unidad: Number(ofRow?.kilos_unidad || 0),
+                es_combo: Boolean(it.es_combo),
+                componentes_combo_snapshot: it.componentes_combo_snapshot || []
+            };
+        });
+        const embalajePedido = await calcularEmbalajeYVolumenPedido(client, itemsConPesoPedido, postalRaw?.caja_perfil_codigo || null);
+        const pesoGramosEstimado = embalajePedido.peso_bruto_gramos;
 
         let cargoEnvioBarrial = 0;
+        let costoEnvioCotizadoApi = 0;
         let cotizacionPostalAplicada = null;
+        let opcionPostalElegida = null;
         if (esPedidoPostal && datosPostalesValidados) {
-            cotizacionPostalAplicada = cotizarEnvioPostalPorCp(
-                configPaqNodo,
-                datosPostalesValidados.cp_destino,
-                subtotalProductosVecino
-            );
-            cargoEnvioBarrial = datosPostalesValidados.modalidad_postal === 'SUCURSAL'
-                ? Number(cotizacionPostalAplicada.costo_sucursal_efectivo || 0)
-                : Number(cotizacionPostalAplicada.costo_domicilio_efectivo || 0);
+            cotizacionPostalAplicada = await cotizarEnvioPostalDinamicoInterno(client, nodo, {
+                cp_destino: datosPostalesValidados.cp_destino,
+                provincia_nombre: datosPostalesValidados.provincia_nombre,
+                localidad_nombre: datosPostalesValidados.localidad_nombre,
+                subtotal: subtotalProductosVecino,
+                embalaje: embalajePedido
+            });
+            const opcionesDisp = Array.isArray(cotizacionPostalAplicada?.opciones) ? cotizacionPostalAplicada.opciones : [];
+            if (datosPostalesValidados.opcion_id_solicitada) {
+                opcionPostalElegida = opcionesDisp.find(o => o.opcion_id === datosPostalesValidados.opcion_id_solicitada) || null;
+            }
+            if (!opcionPostalElegida) {
+                opcionPostalElegida = opcionesDisp.find(
+                    o => o.modalidad_postal === datosPostalesValidados.modalidad_postal && o.operador_postal === datosPostalesValidados.operador_postal
+                ) || opcionesDisp.find(o => o.modalidad_postal === datosPostalesValidados.modalidad_postal) || opcionesDisp[0] || null;
+            }
+
+            if (opcionPostalElegida) {
+                cargoEnvioBarrial = Number(opcionPostalElegida.precio_final_cliente || 0);
+                costoEnvioCotizadoApi = Number(opcionPostalElegida.costo_flete_real_api ?? cargoEnvioBarrial);
+                datosPostalesValidados.operador_postal = opcionPostalElegida.operador_postal || datosPostalesValidados.operador_postal;
+                if (datosPostalesValidados.modalidad_postal === 'SUCURSAL' && Array.isArray(opcionPostalElegida.pickup_points) && opcionPostalElegida.pickup_points.length > 0) {
+                    const ptSel = opcionPostalElegida.pickup_points.find(
+                        pt => String(pt.point_id) === String(datosPostalesValidados.sucursal_codigo || '')
+                    ) || opcionPostalElegida.pickup_points[0];
+                    if (ptSel) {
+                        datosPostalesValidados.sucursal_codigo = String(ptSel.point_id);
+                        datosPostalesValidados.sucursal_nombre = [ptSel.nombre, ptSel.direccion].filter(Boolean).join(' · ');
+                    }
+                }
+            } else {
+                const cotZonal = cotizarEnvioPostalPorCp(configPaqNodo, datosPostalesValidados.cp_destino, subtotalProductosVecino);
+                cargoEnvioBarrial = datosPostalesValidados.modalidad_postal === 'SUCURSAL'
+                    ? Number(cotZonal.costo_sucursal_efectivo || 0)
+                    : Number(cotZonal.costo_domicilio_efectivo || 0);
+                costoEnvioCotizadoApi = datosPostalesValidados.modalidad_postal === 'SUCURSAL'
+                    ? Number(cotZonal.costo_sucursal_base || cargoEnvioBarrial)
+                    : Number(cotZonal.costo_domicilio_base || cargoEnvioBarrial);
+            }
         } else if (modalidad === 'ENVIO_BARRIAL') {
             cargoEnvioBarrial = Number(nodo.cargo_envio_barrial || 0);
         }
@@ -13960,16 +14320,37 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
 
         let envioPostalRow = null;
         if (esPedidoPostal && datosPostalesValidados) {
+            const snapshotCot = {
+                origen_cotizacion: cotizacionPostalAplicada?.origen_cotizacion || 'TARIFARIO_ZONAL_CONFIGURADO',
+                proveedor_api: opcionPostalElegida?.proveedor_api || configPaqNodo.proveedor_api || 'MANUAL_TARIFARIO',
+                contenido_declarado: paqueteriaService.sanitizarDescripcionContenidoPostal(configPaqNodo.contenido_declarado_default),
+                embalaje: embalajePedido,
+                opcion_elegida: opcionPostalElegida ? {
+                    opcion_id: opcionPostalElegida.opcion_id,
+                    carrier_id: opcionPostalElegida.carrier_id,
+                    carrier_nombre: opcionPostalElegida.carrier_nombre,
+                    operador_postal: opcionPostalElegida.operador_postal,
+                    service_type: opcionPostalElegida.service_type,
+                    logistic_type: opcionPostalElegida.logistic_type,
+                    modalidad_postal: opcionPostalElegida.modalidad_postal,
+                    plazo_label: opcionPostalElegida.plazo_label,
+                    fecha_estimada: opcionPostalElegida.fecha_estimada,
+                    desglose_montos: opcionPostalElegida.desglose_montos
+                } : null
+            };
             const insEnvioPostal = await client.query(
                 `INSERT INTO public.nodos_pedidos_envios_postales (
                     pedido_id, nodo_id, operador_postal, modalidad_postal,
                     sucursal_codigo, sucursal_nombre, destinatario_nombre, destinatario_dni,
                     cp_destino, provincia_codigo, provincia_nombre, localidad_nombre,
                     calle, altura, piso_depto, referencias_domicilio, email_contacto,
-                    peso_gramos, valor_declarado, costo_envio_cliente, costo_flete_lamda,
+                    peso_gramos, largo_cm, ancho_cm, alto_cm,
+                    valor_declarado, costo_envio_cliente, costo_envio_cotizado_api, costo_flete_lamda,
+                    proveedor_api, carrier_id_externo, service_type_externo, logistic_type_externo,
+                    caja_perfil_codigo, cotizacion_snapshot_json,
                     modo_imposicion, estado_envio
                  ) VALUES (
-                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$20,$17,$18,$19,0,'MANUAL','PENDIENTE_DESPACHO'
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$20,$17,$21,$22,$23,$18,$19,$24,0,$25,$26,$27,$28,$29,$30::jsonb,'MANUAL','PENDIENTE_DESPACHO'
                  ) RETURNING *`,
                 [
                     pedidoRow.id,
@@ -13991,7 +14372,17 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                     pesoGramosEstimado,
                     subtotalProductosVecino,
                     cargoEnvioBarrial,
-                    datosPostalesValidados.email_contacto || null
+                    datosPostalesValidados.email_contacto || null,
+                    embalajePedido.largo_cm,
+                    embalajePedido.ancho_cm,
+                    embalajePedido.alto_cm,
+                    costoEnvioCotizadoApi,
+                    opcionPostalElegida?.proveedor_api || configPaqNodo.proveedor_api || 'MANUAL_TARIFARIO',
+                    opcionPostalElegida?.carrier_id || null,
+                    opcionPostalElegida?.service_type || null,
+                    opcionPostalElegida?.logistic_type || null,
+                    embalajePedido.caja_perfil_codigo,
+                    JSON.stringify(snapshotCot)
                 ]
             );
             envioPostalRow = insEnvioPostal.rows[0];
@@ -16245,7 +16636,7 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
 
     const nodoIdFiltro = filtros.nodo_id ? Number(filtros.nodo_id) : 0;
 
-    const [nodosRes, canastosRes, pedidosRes, itemsRes, movsRes, enviosPostalesRes, stockConsolidadoRes] = await Promise.all([
+    const [nodosRes, canastosRes, pedidosRes, itemsRes, movsRes, enviosPostalesRes, stockConsolidadoRes, cajasPaqueteria] = await Promise.all([
         db.query(`
             SELECT nm.id, nm.codigo_nodo, nm.slug, nm.nombre_marca, nm.bajada_marca, nm.subtitulo_marca,
                    nm.gestor_nombre, nm.gestor_telefono, nm.barrio_zona, nm.direccion_retiro,
@@ -16364,7 +16755,8 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
                    COALESCE(stock_consolidado, 0)::numeric(14,2) AS stock_consolidado
             FROM public.stock_real_consolidado
             WHERE articulo_numero IS NOT NULL
-        `)
+        `),
+        listarCajasPaqueteria(db)
     ]);
 
     const mapaCombosMesa = itemsRes.rows.some(r => r.es_combo_item)
@@ -16696,6 +17088,11 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
         pesoEstimadoGramos = Math.max(250, pesoEstimadoGramos + 180);
 
         const operadorEfectivo = String(ep?.operador_postal || 'CORREO_ARGENTINO').toUpperCase();
+        const esDestinoMisiones = paqueteriaService.esDestinoMisiones({
+            provincia_codigo: ep?.provincia_codigo || '',
+            provincia_nombre: ep?.provincia_nombre || '',
+            cp_destino: ep?.cp_destino || ''
+        });
         ordenesFulfillment.push({
             ...p,
             nodo_slug: nRow.slug || '',
@@ -16706,6 +17103,7 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
             pago_confirmado: pagoConfirmado,
             habilitado_armado: habilitadoArmado,
             es_efectivo_entrega: String(p.medio_pago || '').toUpperCase() === 'EFECTIVO',
+            es_destino_misiones: esDestinoMisiones,
             etapa_fulfillment: etapaFulfillment,
             empaquetado_listo: yaEmpaquetado,
             despachado_correo: yaDespachado,
@@ -16715,8 +17113,11 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
             peso_gramos_efectivo: Number(ep?.peso_gramos || 0) > 0 ? Number(ep.peso_gramos) : pesoEstimadoGramos,
             envio_postal: ep ? {
                 ...ep,
+                rotulo_contenido: undefined,
+                tiene_rotulo_cacheado: Boolean(ep.rotulo_contenido),
                 operador_label: formatearOperadorPostalLabel(ep.operador_postal || 'CORREO_ARGENTINO'),
                 costo_envio_cliente: Number(ep.costo_envio_cliente || p.cargo_envio_barrial || 0),
+                costo_envio_cotizado_api: Number(ep.costo_envio_cotizado_api || 0),
                 costo_flete_lamda: Number(ep.costo_flete_lamda ?? p.costo_flete_lamda ?? 0)
             } : {
                 operador_postal: operadorEfectivo,
@@ -16732,7 +17133,17 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
                 piso_depto: '',
                 sucursal_nombre: '',
                 costo_envio_cliente: Number(p.cargo_envio_barrial || 0),
+                costo_envio_cotizado_api: 0,
                 costo_flete_lamda: Number(p.costo_flete_lamda || 0),
+                largo_cm: 20,
+                ancho_cm: 20,
+                alto_cm: 10,
+                caja_perfil_codigo: 'CAJA_CHICA',
+                proveedor_api: 'MANUAL_TARIFARIO',
+                id_externo_carrier: null,
+                modo_imposicion: 'MANUAL',
+                rotulo_formato: null,
+                tiene_rotulo_cacheado: false,
                 numero_tracking: null,
                 url_tracking_carrier: null,
                 estado_envio: 'PENDIENTE_DESPACHO'
@@ -16793,6 +17204,7 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
         pedidos_vecinales_aguardando_pago: pedidosVecinalesAguardandoPago,
         fulfillment_paqueteria: {
             conectores: paqueteriaService.obtenerEstadoConectoresPaqueteria(),
+            cajas_paqueteria: cajasPaqueteria,
             tiendas_online: nodosEcommerce,
             resumen: {
                 cola_activa_total: pendEmpaqueCount + empaquetadasListasCount,
@@ -18564,6 +18976,236 @@ async function exportarCsvPreimposicionFulfillment(filtros = {}) {
  * 4. Impacta y cierra presupuesto espejo (Entregado / DESPACHADO_ENCOMIENDA) descontando stock real consolidado.
  * 5. Registra DEBITO = Costo_Base_LAMDA + Costo_Flete_LAMDA en la Cuenta Corriente operativa del Creador/Nodo.
  */
+async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaResuelta, costoFleteLamda, despachadoPor, extraEp = {}) {
+    const pid = Number(ped.id);
+    const costoBaseLamda = Number(Number(ped.total_base_lamda || 0).toFixed(2));
+    const ivaOrdPct = normalizarAlicuotaFiscalNodo(ped.alicuota_iva_margen_pct ?? ped.nodo_alicuota_iva_margen_pct, 21);
+    const iibbOrdPct = normalizarAlicuotaFiscalNodo(ped.alicuota_iibb_margen_pct ?? ped.nodo_alicuota_iibb_margen_pct, 4);
+    const subNetoProdOrd = Math.max(0, Number(ped.subtotal_productos_vecino || 0) - Number(ped.monto_ajuste_credito || 0));
+    const tramoFiscalOrd = Number(ped.retencion_fiscal_margen || 0) > 0
+        ? {
+            alicuota_iva_pct: ivaOrdPct,
+            alicuota_iibb_pct: iibbOrdPct,
+            iva_excedente: Number(ped.retencion_iva_margen || 0),
+            iibb_excedente: Number(ped.retencion_iibb_margen || 0),
+            retencion_fiscal_total: Number(ped.retencion_fiscal_margen || 0)
+        }
+        : desglosarRetencionFiscalExcedente(Math.max(0, subNetoProdOrd - costoBaseLamda), ivaOrdPct, iibbOrdPct);
+    const retencionFiscalMargen = Number(tramoFiscalOrd.retencion_fiscal_total.toFixed(2));
+    const montoDebitoTotal = Number((costoBaseLamda + retencionFiscalMargen + costoFleteLamda).toFixed(2));
+    const operadorLabel = formatearOperadorPostalLabel(guiaResuelta.operador_postal);
+    const modoImposicion = String(extraEp.modo_imposicion || epActual?.modo_imposicion || 'MANUAL').slice(0, 20);
+    const proveedorApi = String(extraEp.proveedor_api || epActual?.proveedor_api || 'MANUAL_TARIFARIO').slice(0, 40);
+    const idExternoCarrier = extraEp.id_externo_carrier !== undefined
+        ? (extraEp.id_externo_carrier ? String(extraEp.id_externo_carrier).slice(0, 120) : null)
+        : (epActual?.id_externo_carrier || null);
+    const estadoEnvio = String(extraEp.estado_envio || 'DESPACHADO').slice(0, 40);
+
+    // a) Actualizar o insertar registro postal con guía, URL oficial y costo_flete_lamda
+    if (epActual) {
+        await client.query(
+            `UPDATE public.nodos_pedidos_envios_postales
+             SET operador_postal = $1,
+                 numero_tracking = $2,
+                 url_tracking_carrier = $3,
+                 costo_flete_lamda = $4,
+                 estado_envio = $7,
+                 modo_imposicion = $8,
+                 proveedor_api = $9,
+                 id_externo_carrier = COALESCE($10, id_externo_carrier),
+                 fecha_despacho = COALESCE(fecha_despacho, NOW()),
+                 despachado_por = $5,
+                 updated_at = NOW()
+             WHERE id = $6::int`,
+            [
+                guiaResuelta.operador_postal,
+                guiaResuelta.numero_tracking,
+                guiaResuelta.url_tracking_carrier,
+                costoFleteLamda,
+                despachadoPor,
+                epActual.id,
+                estadoEnvio,
+                modoImposicion,
+                proveedorApi,
+                idExternoCarrier
+            ]
+        );
+    } else {
+        await client.query(
+            `INSERT INTO public.nodos_pedidos_envios_postales (
+                pedido_id, nodo_id, operador_postal, modalidad_postal,
+                destinatario_nombre, cp_destino, provincia_nombre, localidad_nombre,
+                calle, costo_envio_cliente, costo_flete_lamda,
+                numero_tracking, url_tracking_carrier, estado_envio,
+                modo_imposicion, proveedor_api, id_externo_carrier,
+                fecha_despacho, despachado_por
+             ) VALUES ($1,$2,$3,'DOMICILIO',$4,'0000','Argentina',$5,$5,$6,$7,$8,$9,$11,$12,$13,$14,NOW(),$10)`,
+            [
+                pid,
+                ped.nodo_id,
+                guiaResuelta.operador_postal,
+                ped.vecino_nombre,
+                ped.direccion_entrega || 'Envío Postal',
+                Number(ped.cargo_envio_barrial || 0),
+                costoFleteLamda,
+                guiaResuelta.numero_tracking,
+                guiaResuelta.url_tracking_carrier,
+                despachadoPor,
+                estadoEnvio,
+                modoImposicion,
+                proveedorApi,
+                idExternoCarrier
+            ]
+        );
+    }
+
+    // b) Asegurar Hito 3 y avanzar a Hito 4 (DESPACHADO_CORREO)
+    if (Number(ped.hito_tracking_actual || 1) < 3) {
+        await registrarTransicionHitoPedidoVecino(client, pid, 3, {
+            estadoOverride: 'EMPAQUETADO_FULFILLMENT',
+            origen: 'MESA_FULFILLMENT_LAMDA',
+            actor: despachadoPor,
+            detalle: `Productos controlados y empaquetados con sello de ${ped.nombre_marca}`
+        });
+    }
+    await registrarTransicionHitoPedidoVecino(client, pid, 4, {
+        estadoOverride: 'DESPACHADO_CORREO',
+        origen: modoImposicion.startsWith('API') ? 'IMPOSICION_API_PAQUETERIA' : 'DESPACHO_POSTAL_LAMDA',
+        actor: despachadoPor,
+        detalle: `Despachado por ${operadorLabel} · Seguimiento #${guiaResuelta.numero_tracking}`
+    });
+
+    // c) Descontar stock real consolidado de los SKUs despachados (1 sola vez por orden, explotando Combos en sus SKUs hijos)
+    if (!ped.stock_descontado_fulfillment) {
+        await combosCompuestosService.registrarEgresoStockConExplosionCombo(client, {
+            pedidoIds: [pid],
+            referenciaPedidoCodigo: ped.codigo_pedido,
+            origenIngreso: 'fulfillment_paqueteria',
+            observacionBase: `Despacho Postal ${ped.nombre_marca} #${ped.codigo_pedido} (${operadorLabel} #${guiaResuelta.numero_tracking})`
+        });
+    }
+
+    // d) Registrar DEBITO automático (Costo Base LAMDA + Retención Fiscal s/Margen + Costo Flete Real LAMDA) en Cuenta Corriente operativa
+    let saldoResultante = 0;
+    let movCcFacturaId = null;
+    const destCc = await resolverCuentaContableOperativaNodo(client, ped);
+
+    if (destCc.ccId && montoDebitoTotal > 0) {
+        const txtRetFiscal = retencionFiscalMargen > 0
+            ? ` + Ret. IVA/IIBB s/Margen $${retencionFiscalMargen.toLocaleString('es-AR')}`
+            : '';
+        const descBase = `Despacho Fulfillment #${ped.codigo_pedido} (${ped.vecino_nombre} · ${operadorLabel} #${guiaResuelta.numero_tracking}): Mercadería Base $${costoBaseLamda.toLocaleString('es-AR')}${txtRetFiscal} + Flete Postal $${costoFleteLamda.toLocaleString('es-AR')}`;
+        const descMovimiento = destCc.usaCuentaMadreUnificada
+            ? agregarReferenciaNodoADescripcion(descBase, ped.nombre_marca)
+            : descBase;
+
+        const insMovCc = await client.query(
+            `INSERT INTO public.factura_cuenta_corriente_movimientos (
+                cuenta_corriente_id, tipo_movimiento, monto, saldo_resultante,
+                tipo_comprobante, comprobante_id, descripcion, fecha_movimiento,
+                creado_en, metadatos
+             ) VALUES ($1, 'DEBITO', $2, 0, 'DESPACHO_FULFILLMENT_NODO', NULL, $3, NOW(), NOW(), $4)
+             RETURNING id`,
+            [
+                destCc.ccId,
+                montoDebitoTotal,
+                descMovimiento,
+                JSON.stringify({
+                    pedido_id: ped.id,
+                    codigo_pedido: ped.codigo_pedido,
+                    nodo_id: ped.nodo_id,
+                    nodo_marca: ped.nombre_marca || null,
+                    usa_cuenta_madre_unificada: destCc.usaCuentaMadreUnificada,
+                    codigo_bunker_cuenta_impactada: destCc.codigoBunkerDestino,
+                    costo_base_lamda: costoBaseLamda,
+                    retencion_iva_margen: tramoFiscalOrd.iva_excedente,
+                    retencion_iibb_margen: tramoFiscalOrd.iibb_excedente,
+                    retencion_fiscal_margen: retencionFiscalMargen,
+                    costo_flete_lamda: costoFleteLamda,
+                    monto_debito_total: montoDebitoTotal,
+                    operador_postal: guiaResuelta.operador_postal,
+                    numero_tracking: guiaResuelta.numero_tracking,
+                    proveedor_api: proveedorApi,
+                    id_externo_carrier: idExternoCarrier
+                })
+            ]
+        );
+        movCcFacturaId = insMovCc.rows[0].id;
+        saldoResultante = await recalcularSaldosCuentaMadreBunker(client, destCc.ccId);
+    } else if (destCc.ccId) {
+        saldoResultante = Number(destCc.saldo || 0);
+    }
+
+    await client.query(
+        `INSERT INTO public.nodos_movimientos_cta_cte (
+            nodo_id, lote_canasto_id, pedido_vecino_id, tipo_movimiento, signo, monto,
+            saldo_resultante, concepto, referencia_externa
+         ) VALUES ($1, NULL, $2, 'DEBITO_DESPACHO_FULFILLMENT', 1, $3, $4, $5, $6)`,
+        [
+            ped.nodo_id,
+            ped.id,
+            montoDebitoTotal,
+            saldoResultante,
+            `Débito Despacho Fulfillment #${ped.codigo_pedido} (${operadorLabel} #${guiaResuelta.numero_tracking}): Base LAMDA $${costoBaseLamda.toLocaleString('es-AR')}${retencionFiscalMargen > 0 ? ` + Ret. IVA/IIBB $${retencionFiscalMargen.toLocaleString('es-AR')}` : ''} + Flete $${costoFleteLamda.toLocaleString('es-AR')}`,
+            guiaResuelta.numero_tracking
+        ]
+    );
+
+    // Recalcular ganancia_total_gestor limpia de la orden contemplando retención fiscal s/margen y costo real de flete LAMDA
+    const ingresoBrutoOrden = Number(ped.total_vecino || 0);
+    const utilidadNetaOrden = Number((ingresoBrutoOrden - costoBaseLamda - retencionFiscalMargen - costoFleteLamda).toFixed(2));
+
+    await client.query(
+        `UPDATE public.nodos_pedidos_vecinos
+         SET debito_cta_cte_registrado = true,
+             movimiento_cc_id = $1,
+             costo_flete_lamda = $2,
+             ganancia_total_gestor = $3,
+             alicuota_iva_margen_pct = $5,
+             alicuota_iibb_margen_pct = $6,
+             retencion_iva_margen = $7,
+             retencion_iibb_margen = $8,
+             retencion_fiscal_margen = $9,
+             stock_descontado_fulfillment = true,
+             ubicacion_deposito = 'DESPACHADO_CORREO',
+             secuencia_operativa_lamda = 'Entregado',
+             etiqueta_impresa = true,
+             updated_at = NOW()
+         WHERE id = $4::int`,
+        [
+            movCcFacturaId,
+            costoFleteLamda,
+            utilidadNetaOrden,
+            pid,
+            tramoFiscalOrd.alicuota_iva_pct,
+            tramoFiscalOrd.alicuota_iibb_pct,
+            tramoFiscalOrd.iva_excedente,
+            tramoFiscalOrd.iibb_excedente,
+            retencionFiscalMargen
+        ]
+    );
+
+    return {
+        idempotente_ya_registrado: false,
+        pedido_id: pid,
+        codigo_pedido: ped.codigo_pedido,
+        operador_postal: guiaResuelta.operador_postal,
+        operador_postal_label: operadorLabel,
+        numero_tracking: guiaResuelta.numero_tracking,
+        url_tracking_carrier: guiaResuelta.url_tracking_carrier,
+        id_externo_carrier: idExternoCarrier,
+        proveedor_api: proveedorApi,
+        modo_imposicion: modoImposicion,
+        costo_base_lamda: costoBaseLamda,
+        retencion_fiscal_margen: retencionFiscalMargen,
+        costo_flete_lamda: costoFleteLamda,
+        monto_debito_total: montoDebitoTotal,
+        utilidad_neta_creador_orden: utilidadNetaOrden,
+        movimiento_cc_id: movCcFacturaId,
+        saldo_cta_cte_resultante: saldoResultante
+    };
+}
+
 async function confirmarDespachoPostalPedido(pedidoId, payload = {}) {
     await asegurarEsquemaNodosBarriales();
 
@@ -18666,219 +19308,40 @@ async function confirmarDespachoPostalPedido(pedidoId, payload = {}) {
                 movimiento_cc_id: ped.movimiento_cc_id || null
             };
         } else {
-            const costoFleteRaw = payload.costo_flete_lamda !== undefined && payload.costo_flete_lamda !== ''
+            const fleteFallback = Number(epActual?.costo_flete_lamda || 0) > 0
+                ? Number(epActual.costo_flete_lamda)
+                : (Number(epActual?.costo_envio_cotizado_api || 0) > 0
+                    ? Number(epActual.costo_envio_cotizado_api)
+                    : Number(epActual?.costo_envio_cliente || ped.cargo_envio_barrial || 0));
+
+            const costoFleteRaw = (payload.costo_flete_lamda !== undefined && payload.costo_flete_lamda !== '')
                 ? Number(payload.costo_flete_lamda)
-                : Number(epActual?.costo_flete_lamda ?? ped.costo_flete_lamda ?? 0);
+                : fleteFallback;
+
             if (!Number.isFinite(costoFleteRaw) || costoFleteRaw < 0) {
                 const err = new Error('El costo real de flete LAMDA debe ser un monto numérico mayor o igual a $0.');
                 err.statusCode = 400;
                 throw err;
             }
             const costoFleteLamda = Number(costoFleteRaw.toFixed(2));
-            const costoBaseLamda = Number(Number(ped.total_base_lamda || 0).toFixed(2));
-            const ivaOrdPct = normalizarAlicuotaFiscalNodo(ped.alicuota_iva_margen_pct ?? ped.nodo_alicuota_iva_margen_pct, 21);
-            const iibbOrdPct = normalizarAlicuotaFiscalNodo(ped.alicuota_iibb_margen_pct ?? ped.nodo_alicuota_iibb_margen_pct, 4);
-            const subNetoProdOrd = Math.max(0, Number(ped.subtotal_productos_vecino || 0) - Number(ped.monto_ajuste_credito || 0));
-            const tramoFiscalOrd = Number(ped.retencion_fiscal_margen || 0) > 0
-                ? {
-                    alicuota_iva_pct: ivaOrdPct,
-                    alicuota_iibb_pct: iibbOrdPct,
-                    iva_excedente: Number(ped.retencion_iva_margen || 0),
-                    iibb_excedente: Number(ped.retencion_iibb_margen || 0),
-                    retencion_fiscal_total: Number(ped.retencion_fiscal_margen || 0)
-                }
-                : desglosarRetencionFiscalExcedente(Math.max(0, subNetoProdOrd - costoBaseLamda), ivaOrdPct, iibbOrdPct);
-            const retencionFiscalMargen = Number(tramoFiscalOrd.retencion_fiscal_total.toFixed(2));
-            const montoDebitoTotal = Number((costoBaseLamda + retencionFiscalMargen + costoFleteLamda).toFixed(2));
-            const operadorLabel = formatearOperadorPostalLabel(guiaResuelta.operador_postal);
-
-            // a) Actualizar o insertar registro postal con guía, URL oficial y costo_flete_lamda
-            if (epActual) {
-                await client.query(
-                    `UPDATE public.nodos_pedidos_envios_postales
-                     SET operador_postal = $1,
-                         numero_tracking = $2,
-                         url_tracking_carrier = $3,
-                         costo_flete_lamda = $4,
-                         estado_envio = 'DESPACHADO',
-                         fecha_despacho = COALESCE(fecha_despacho, NOW()),
-                         despachado_por = $5,
-                         updated_at = NOW()
-                     WHERE id = $6::int`,
-                    [
-                        guiaResuelta.operador_postal,
-                        guiaResuelta.numero_tracking,
-                        guiaResuelta.url_tracking_carrier,
-                        costoFleteLamda,
-                        despachadoPor,
-                        epActual.id
-                    ]
+            const envioCobradoCliente = Number(epActual?.costo_envio_cliente ?? ped.cargo_envio_barrial ?? 0);
+            if (costoFleteLamda <= 0 && envioCobradoCliente > 0 && !String(payload.override_flete_cero_motivo || '').trim()) {
+                const err = new Error(
+                    `Bloqueo contable: al comprador se le cobraron $${envioCobradoCliente.toLocaleString('es-AR')} de envío. No podés despachar con Costo Flete LAMDA $0 sin motivo auditado (evita acreditar el flete como ganancia del gestor).`
                 );
-            } else {
-                await client.query(
-                    `INSERT INTO public.nodos_pedidos_envios_postales (
-                        pedido_id, nodo_id, operador_postal, modalidad_postal,
-                        destinatario_nombre, cp_destino, provincia_nombre, localidad_nombre,
-                        calle, costo_envio_cliente, costo_flete_lamda,
-                        numero_tracking, url_tracking_carrier, estado_envio,
-                        fecha_despacho, despachado_por
-                     ) VALUES ($1,$2,$3,'DOMICILIO',$4,'0000','Argentina',$5,$5,$6,$7,$8,$9,'DESPACHADO',NOW(),$10)`,
-                    [
-                        pid,
-                        ped.nodo_id,
-                        guiaResuelta.operador_postal,
-                        ped.vecino_nombre,
-                        ped.direccion_entrega || 'Envío Postal',
-                        Number(ped.cargo_envio_barrial || 0),
-                        costoFleteLamda,
-                        guiaResuelta.numero_tracking,
-                        guiaResuelta.url_tracking_carrier,
-                        despachadoPor
-                    ]
-                );
+                err.statusCode = 400;
+                throw err;
             }
 
-            // b) Asegurar Hito 3 y avanzar a Hito 4 (DESPACHADO_CORREO)
-            if (Number(ped.hito_tracking_actual || 1) < 3) {
-                await registrarTransicionHitoPedidoVecino(client, pid, 3, {
-                    estadoOverride: 'EMPAQUETADO_FULFILLMENT',
-                    origen: 'MESA_FULFILLMENT_LAMDA',
-                    actor: despachadoPor,
-                    detalle: `Productos controlados y empaquetados con sello de ${ped.nombre_marca}`
-                });
-            }
-            await registrarTransicionHitoPedidoVecino(client, pid, 4, {
-                estadoOverride: 'DESPACHADO_CORREO',
-                origen: 'DESPACHO_POSTAL_LAMDA',
-                actor: despachadoPor,
-                detalle: `Despachado por ${operadorLabel} · Seguimiento #${guiaResuelta.numero_tracking}`
-            });
-
-            // c) Descontar stock real consolidado de los SKUs despachados (1 sola vez por orden, explotando Combos en sus SKUs hijos)
-            if (!ped.stock_descontado_fulfillment) {
-                await combosCompuestosService.registrarEgresoStockConExplosionCombo(client, {
-                    pedidoIds: [pid],
-                    referenciaPedidoCodigo: ped.codigo_pedido,
-                    origenIngreso: 'fulfillment_paqueteria',
-                    observacionBase: `Despacho Postal ${ped.nombre_marca} #${ped.codigo_pedido} (${operadorLabel} #${guiaResuelta.numero_tracking})`
-                });
-            }
-
-            // d) Registrar DEBITO automático (Costo Base LAMDA + Retención Fiscal s/Margen + Costo Flete Real LAMDA) en Cuenta Corriente operativa
-            let saldoResultante = 0;
-            let movCcFacturaId = null;
-            const destCc = await resolverCuentaContableOperativaNodo(client, ped);
-
-            if (destCc.ccId && montoDebitoTotal > 0) {
-                const txtRetFiscal = retencionFiscalMargen > 0
-                    ? ` + Ret. IVA/IIBB s/Margen $${retencionFiscalMargen.toLocaleString('es-AR')}`
-                    : '';
-                const descBase = `Despacho Fulfillment #${ped.codigo_pedido} (${ped.vecino_nombre} · ${operadorLabel} #${guiaResuelta.numero_tracking}): Mercadería Base $${costoBaseLamda.toLocaleString('es-AR')}${txtRetFiscal} + Flete Postal $${costoFleteLamda.toLocaleString('es-AR')}`;
-                const descMovimiento = destCc.usaCuentaMadreUnificada
-                    ? agregarReferenciaNodoADescripcion(descBase, ped.nombre_marca)
-                    : descBase;
-
-                const insMovCc = await client.query(
-                    `INSERT INTO public.factura_cuenta_corriente_movimientos (
-                        cuenta_corriente_id, tipo_movimiento, monto, saldo_resultante,
-                        tipo_comprobante, comprobante_id, descripcion, fecha_movimiento,
-                        creado_en, metadatos
-                     ) VALUES ($1, 'DEBITO', $2, 0, 'DESPACHO_FULFILLMENT_NODO', NULL, $3, NOW(), NOW(), $4)
-                     RETURNING id`,
-                    [
-                        destCc.ccId,
-                        montoDebitoTotal,
-                        descMovimiento,
-                        JSON.stringify({
-                            pedido_id: ped.id,
-                            codigo_pedido: ped.codigo_pedido,
-                            nodo_id: ped.nodo_id,
-                            nodo_marca: ped.nombre_marca || null,
-                            usa_cuenta_madre_unificada: destCc.usaCuentaMadreUnificada,
-                            codigo_bunker_cuenta_impactada: destCc.codigoBunkerDestino,
-                            costo_base_lamda: costoBaseLamda,
-                            retencion_iva_margen: tramoFiscalOrd.iva_excedente,
-                            retencion_iibb_margen: tramoFiscalOrd.iibb_excedente,
-                            retencion_fiscal_margen: retencionFiscalMargen,
-                            costo_flete_lamda: costoFleteLamda,
-                            monto_debito_total: montoDebitoTotal,
-                            operador_postal: guiaResuelta.operador_postal,
-                            numero_tracking: guiaResuelta.numero_tracking
-                        })
-                    ]
-                );
-                movCcFacturaId = insMovCc.rows[0].id;
-                saldoResultante = await recalcularSaldosCuentaMadreBunker(client, destCc.ccId);
-            } else if (destCc.ccId) {
-                saldoResultante = Number(destCc.saldo || 0);
-            }
-
-            await client.query(
-                `INSERT INTO public.nodos_movimientos_cta_cte (
-                    nodo_id, lote_canasto_id, pedido_vecino_id, tipo_movimiento, signo, monto,
-                    saldo_resultante, concepto, referencia_externa
-                 ) VALUES ($1, NULL, $2, 'DEBITO_DESPACHO_FULFILLMENT', 1, $3, $4, $5, $6)`,
-                [
-                    ped.nodo_id,
-                    ped.id,
-                    montoDebitoTotal,
-                    saldoResultante,
-                    `Débito Despacho Fulfillment #${ped.codigo_pedido} (${operadorLabel} #${guiaResuelta.numero_tracking}): Base LAMDA $${costoBaseLamda.toLocaleString('es-AR')}${retencionFiscalMargen > 0 ? ` + Ret. IVA/IIBB $${retencionFiscalMargen.toLocaleString('es-AR')}` : ''} + Flete $${costoFleteLamda.toLocaleString('es-AR')}`,
-                    guiaResuelta.numero_tracking
-                ]
+            resultadoDespacho = await ejecutarAsientoDespachoFulfillment(
+                client,
+                ped,
+                epActual,
+                guiaResuelta,
+                costoFleteLamda,
+                despachadoPor
             );
-
-            // Recalcular ganancia_total_gestor limpia de la orden contemplando retención fiscal s/margen y costo real de flete LAMDA
-            const ingresoBrutoOrden = Number(ped.total_vecino || 0);
-            const utilidadNetaOrden = Number((ingresoBrutoOrden - costoBaseLamda - retencionFiscalMargen - costoFleteLamda).toFixed(2));
-
-            await client.query(
-                `UPDATE public.nodos_pedidos_vecinos
-                 SET debito_cta_cte_registrado = true,
-                     movimiento_cc_id = $1,
-                     costo_flete_lamda = $2,
-                     ganancia_total_gestor = $3,
-                     alicuota_iva_margen_pct = $5,
-                     alicuota_iibb_margen_pct = $6,
-                     retencion_iva_margen = $7,
-                     retencion_iibb_margen = $8,
-                     retencion_fiscal_margen = $9,
-                     stock_descontado_fulfillment = true,
-                     ubicacion_deposito = 'DESPACHADO_CORREO',
-                     secuencia_operativa_lamda = 'Entregado',
-                     etiqueta_impresa = true,
-                     updated_at = NOW()
-                 WHERE id = $4::int`,
-                [
-                    movCcFacturaId,
-                    costoFleteLamda,
-                    utilidadNetaOrden,
-                    pid,
-                    tramoFiscalOrd.alicuota_iva_pct,
-                    tramoFiscalOrd.alicuota_iibb_pct,
-                    tramoFiscalOrd.iva_excedente,
-                    tramoFiscalOrd.iibb_excedente,
-                    retencionFiscalMargen
-                ]
-            );
-
             await client.query('COMMIT');
-            resultadoDespacho = {
-                idempotente_ya_registrado: false,
-                pedido_id: pid,
-                codigo_pedido: ped.codigo_pedido,
-                operador_postal: guiaResuelta.operador_postal,
-                operador_postal_label: operadorLabel,
-                numero_tracking: guiaResuelta.numero_tracking,
-                url_tracking_carrier: guiaResuelta.url_tracking_carrier,
-                costo_base_lamda: costoBaseLamda,
-                retencion_fiscal_margen: retencionFiscalMargen,
-                costo_flete_lamda: costoFleteLamda,
-                monto_debito_total: montoDebitoTotal,
-                utilidad_neta_creador_orden: utilidadNetaOrden,
-                movimiento_cc_id: movCcFacturaId,
-                saldo_cta_cte_resultante: saldoResultante
-            };
         }
     } catch (err) {
         await client.query('ROLLBACK');
@@ -18893,6 +19356,512 @@ async function confirmarDespachoPostalPedido(pedidoId, payload = {}) {
         despacho: resultadoDespacho,
         tablero
     };
+}
+
+async function actualizarEmbalajePedidoFulfillment(pedidoId, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const pid = Number(pedidoId || 0);
+    if (!pid) {
+        const err = new Error('ID de pedido inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+        const epRes = await client.query(
+            `SELECT ep.*, npv.debito_cta_cte_registrado
+             FROM public.nodos_pedidos_envios_postales ep
+             JOIN public.nodos_pedidos_vecinos npv ON npv.id = ep.pedido_id
+             WHERE ep.pedido_id = $1::int
+             FOR UPDATE OF ep`,
+            [pid]
+        );
+        if (epRes.rows.length === 0) {
+            const err = new Error('Registro postal del pedido no encontrado.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const ep = epRes.rows[0];
+        if (ep.id_externo_carrier || ep.debito_cta_cte_registrado) {
+            const err = new Error('El envío ya fue impuesto o despachado; no se puede modificar el embalaje.');
+            err.statusCode = 400;
+            throw err;
+        }
+
+        let cajaCodigo = payload.caja_perfil_codigo ? String(payload.caja_perfil_codigo).trim().toUpperCase() : ep.caja_perfil_codigo;
+        let largoCm = payload.largo_cm !== undefined ? Number(payload.largo_cm) : Number(ep.largo_cm || 20);
+        let anchoCm = payload.ancho_cm !== undefined ? Number(payload.ancho_cm) : Number(ep.ancho_cm || 20);
+        let altoCm = payload.alto_cm !== undefined ? Number(payload.alto_cm) : Number(ep.alto_cm || 10);
+        let pesoGramos = payload.peso_gramos !== undefined ? Math.round(Number(payload.peso_gramos)) : Number(ep.peso_gramos || 500);
+
+        if (payload.caja_perfil_codigo && payload.largo_cm === undefined) {
+            const cajas = await listarCajasPaqueteria(client);
+            const cObj = cajas.find(c => c.codigo === cajaCodigo);
+            if (cObj) {
+                largoCm = cObj.largo_cm;
+                anchoCm = cObj.ancho_cm;
+                altoCm = cObj.alto_cm;
+            }
+        }
+
+        if (!Number.isFinite(pesoGramos) || pesoGramos < 100 || pesoGramos > 100000) {
+            const err = new Error('El peso debe estar entre 100 g y 100.000 g.');
+            err.statusCode = 400;
+            throw err;
+        }
+
+        const upd = await client.query(
+            `UPDATE public.nodos_pedidos_envios_postales
+             SET caja_perfil_codigo = $1,
+                 largo_cm = $2,
+                 ancho_cm = $3,
+                 alto_cm = $4,
+                 peso_gramos = $5,
+                 updated_at = NOW()
+             WHERE id = $6::int
+             RETURNING *`,
+            [cajaCodigo || null, largoCm, anchoCm, altoCm, pesoGramos, ep.id]
+        );
+        await client.query('COMMIT');
+        const tablero = await obtenerTableroMesaArmadoDeposito();
+        return { envio_postal: upd.rows[0], tablero };
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
+async function imponerEnvioApiFulfillment(pedidoId, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const pid = Number(pedidoId || 0);
+    if (!pid) {
+        const err = new Error('ID de pedido inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const despachadoPor = String(payload.despachado_por || 'Mesa Fulfillment API LAMDA').trim().slice(0, 120);
+    const client = await db.connect();
+    let resultadoDespacho = null;
+
+    try {
+        await client.query('BEGIN');
+
+        const pedRes = await client.query(
+            `SELECT npv.*,
+                    nm.nombre_marca, nm.gestor_nombre, nm.codigo_bunker_cliente,
+                    nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria,
+                    COALESCE(nm.alicuota_iva_margen_pct, 21.00) AS nodo_alicuota_iva_margen_pct,
+                    COALESCE(nm.alicuota_iibb_margen_pct, 4.00) AS nodo_alicuota_iibb_margen_pct,
+                    nm.cliente_madre_bunker_id, nm.codigo_bunker_cliente_madre,
+                    COALESCE(nm.usar_cuenta_madre_unificada, false) AS usar_cuenta_madre_unificada
+             FROM public.nodos_pedidos_vecinos npv
+             JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+             WHERE npv.id = $1::int
+             FOR UPDATE OF npv`,
+            [pid]
+        );
+        if (pedRes.rows.length === 0) {
+            const err = new Error('Pedido no encontrado.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const ped = pedRes.rows[0];
+        if (String(ped.estado_operativo || '').toUpperCase() === 'ANULADO') {
+            const err = new Error(`El pedido #${ped.codigo_pedido} está ANULADO.`);
+            err.statusCode = 400;
+            throw err;
+        }
+
+        const habilitadoDespacho = pagosBancariosService.esPedidoHabilitadoArmadoDepositoNodos(ped);
+        if (!habilitadoDespacho) {
+            const err = new Error(`Bloqueo contable y de saldo: el pedido #${ped.codigo_pedido} aún no tiene su transferencia conciliada. No se impone ante el correo hasta conciliar el pago.`);
+            err.statusCode = 400;
+            throw err;
+        }
+
+        const epRes = await client.query(
+            `SELECT * FROM public.nodos_pedidos_envios_postales
+             WHERE pedido_id = $1::int
+             LIMIT 1
+             FOR UPDATE`,
+            [pid]
+        );
+        if (epRes.rows.length === 0) {
+            const err = new Error('El pedido no tiene datos postales cargados para imposición.');
+            err.statusCode = 400;
+            throw err;
+        }
+        const ep = epRes.rows[0];
+        if (ep.id_externo_carrier || ped.debito_cta_cte_registrado) {
+            const err = new Error(`El pedido #${ped.codigo_pedido} ya fue impuesto/despachado previamente (${ep.id_externo_carrier || ep.numero_tracking || 'OK'}).`);
+            err.statusCode = 409;
+            throw err;
+        }
+
+        let pesoFinal = payload.peso_gramos !== undefined ? Math.round(Number(payload.peso_gramos)) : Number(ep.peso_gramos || 500);
+        let largoFinal = payload.largo_cm !== undefined ? Number(payload.largo_cm) : Number(ep.largo_cm || 20);
+        let anchoFinal = payload.ancho_cm !== undefined ? Number(payload.ancho_cm) : Number(ep.ancho_cm || 20);
+        let altoFinal = payload.alto_cm !== undefined ? Number(payload.alto_cm) : Number(ep.alto_cm || 10);
+        const cajaCodigo = payload.caja_perfil_codigo ? String(payload.caja_perfil_codigo).trim().toUpperCase() : ep.caja_perfil_codigo;
+
+        if (payload.peso_gramos !== undefined || payload.largo_cm !== undefined || payload.caja_perfil_codigo !== undefined) {
+            await client.query(
+                `UPDATE public.nodos_pedidos_envios_postales
+                 SET caja_perfil_codigo = $1, largo_cm = $2, ancho_cm = $3, alto_cm = $4, peso_gramos = $5, updated_at = NOW()
+                 WHERE id = $6::int`,
+                [cajaCodigo || null, largoFinal, anchoFinal, altoFinal, pesoFinal, ep.id]
+            );
+        }
+
+        const cfgPaq = normalizarConfigPaqueteria(ped.config_paqueteria);
+        const proveedorApi = String(ep.proveedor_api && ep.proveedor_api !== 'MANUAL_TARIFARIO' ? ep.proveedor_api : cfgPaq.proveedor_api).toUpperCase();
+        if (proveedorApi === 'MANUAL_TARIFARIO') {
+            const err = new Error('Este nodo está configurado en modo MANUAL_TARIFARIO y no tiene proveedor API activo.');
+            err.statusCode = 400;
+            throw err;
+        }
+
+        const costoEsperado = Number(ep.costo_envio_cotizado_api || 0) > 0
+            ? Number(ep.costo_envio_cotizado_api)
+            : Number(ep.costo_envio_cliente || ped.cargo_envio_barrial || 0);
+
+        const resImp = await paqueteriaService.imponerEnvio(proveedorApi, {
+            pedido_id: pid,
+            codigo_pedido: ped.codigo_pedido,
+            operador_postal: ep.operador_postal,
+            modalidad_postal: ep.modalidad_postal,
+            carrier_id_externo: ep.carrier_id_externo,
+            service_type_externo: ep.service_type_externo,
+            logistic_type_externo: ep.logistic_type_externo || 'carrier_dropoff',
+            sucursal_codigo: ep.sucursal_codigo,
+            sucursal_nombre: ep.sucursal_nombre,
+            destinatario_nombre: ep.destinatario_nombre,
+            destinatario_dni: ep.destinatario_dni,
+            email_contacto: ep.email_contacto || ped.vecino_email,
+            telefono: ped.vecino_telefono,
+            cp_destino: ep.cp_destino,
+            provincia_nombre: ep.provincia_nombre,
+            localidad_nombre: ep.localidad_nombre,
+            calle: ep.calle,
+            altura: ep.altura,
+            piso_depto: ep.piso_depto,
+            referencias_domicilio: ep.referencias_domicilio,
+            peso_gramos: pesoFinal,
+            largo_cm: largoFinal,
+            ancho_cm: anchoFinal,
+            alto_cm: altoFinal,
+            valor_declarado: Number(ep.valor_declarado || ped.subtotal_productos_vecino || 0),
+            costo_envio_cotizado_api: costoEsperado,
+            costo_flete_esperado: costoEsperado,
+            contenido_declarado: cfgPaq.contenido_declarado_default
+        });
+
+        if (!resImp || !resImp.ok) {
+            const err = new Error(resImp?.mensaje || 'No se pudo imponer el envío ante el proveedor postal.');
+            err.statusCode = 400;
+            throw err;
+        }
+
+        const costoFleteReal = Number(Number(resImp.costo_flete_lamda ?? costoEsperado).toFixed(2));
+        const envioCobradoCliente = Number(ep.costo_envio_cliente || ped.cargo_envio_barrial || 0);
+        if (costoFleteReal <= 0 && envioCobradoCliente > 0) {
+            const err = new Error('Bloqueo contable: el proveedor devolvió costo de flete $0 habiendo flete cobrado al comprador.');
+            err.statusCode = 400;
+            throw err;
+        }
+
+        const guiaResuelta = {
+            operador_postal: resImp.operador_postal || ep.operador_postal,
+            numero_tracking: resImp.numero_tracking || resImp.id_externo_carrier,
+            url_tracking_carrier: resImp.url_tracking_carrier || null
+        };
+
+        resultadoDespacho = await ejecutarAsientoDespachoFulfillment(
+            client,
+            ped,
+            ep,
+            guiaResuelta,
+            costoFleteReal,
+            despachadoPor,
+            {
+                modo_imposicion: resImp.modo_imposicion || 'API',
+                proveedor_api: resImp.proveedor_api || proveedorApi,
+                id_externo_carrier: resImp.id_externo_carrier,
+                estado_envio: resImp.estado_envio || 'PENDIENTE_ROTULO'
+            }
+        );
+
+        await client.query('COMMIT');
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
+
+    await sincronizarNodosConCircuitoOperativoLamda(null, { pedidoId: pid });
+    const tablero = await obtenerTableroMesaArmadoDeposito();
+    return {
+        despacho: resultadoDespacho,
+        tablero
+    };
+}
+
+async function obtenerRotuloCarrierFulfillment(pedidoId, opts = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const pid = Number(pedidoId || 0);
+    if (!pid) {
+        const err = new Error('ID de pedido inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const epRes = await db.query(
+        `SELECT ep.*, npv.codigo_pedido, nm.nombre_marca
+         FROM public.nodos_pedidos_envios_postales ep
+         JOIN public.nodos_pedidos_vecinos npv ON npv.id = ep.pedido_id
+         JOIN public.nodos_maestro nm ON nm.id = ep.nodo_id
+         WHERE ep.pedido_id = $1::int
+         LIMIT 1`,
+        [pid]
+    );
+    if (epRes.rows.length === 0) {
+        const err = new Error('Envío postal no encontrado.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const ep = epRes.rows[0];
+    if (!ep.id_externo_carrier) {
+        const err = new Error(`El pedido #${ep.codigo_pedido} todavía no fue impuesto ante el proveedor postal.`);
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const formatoPref = String(opts.formato || 'zpl').trim().toUpperCase() === 'PDF' ? 'PDF' : 'ZPL';
+    if (!opts.refrescar && ep.rotulo_contenido && (!opts.formato || String(ep.rotulo_formato || '').toUpperCase() === formatoPref)) {
+        const fmt = String(ep.rotulo_formato || 'ZPL').toUpperCase();
+        return {
+            ok: true,
+            desde_cache: true,
+            pedido_id: pid,
+            codigo_pedido: ep.codigo_pedido,
+            numero_tracking: ep.numero_tracking,
+            formato: fmt,
+            mime: fmt === 'PDF' ? 'application/pdf' : 'application/x-zpl',
+            ...(fmt === 'PDF' ? { pdf_base64: ep.rotulo_contenido } : { zpl: ep.rotulo_contenido })
+        };
+    }
+
+    const rot = await paqueteriaService.obtenerRotulo(
+        ep.proveedor_api || 'ZIPNOVA',
+        ep.id_externo_carrier,
+        formatoPref.toLowerCase(),
+        {
+            nombre_marca: ep.nombre_marca,
+            destinatario_nombre: ep.destinatario_nombre,
+            localidad_nombre: ep.localidad_nombre,
+            cp_destino: ep.cp_destino,
+            numero_tracking: ep.numero_tracking
+        }
+    );
+
+    const fmtFinal = String(rot.formato || 'ZPL').toUpperCase();
+    const contenidoGuardar = fmtFinal === 'PDF' ? rot.pdf_base64 : rot.zpl;
+    if (contenidoGuardar) {
+        await db.query(
+            `UPDATE public.nodos_pedidos_envios_postales
+             SET rotulo_formato = $1,
+                 rotulo_contenido = $2,
+                 updated_at = NOW()
+             WHERE id = $3::int`,
+            [fmtFinal, contenidoGuardar, ep.id]
+        );
+    }
+
+    return {
+        ok: true,
+        desde_cache: false,
+        pedido_id: pid,
+        codigo_pedido: ep.codigo_pedido,
+        numero_tracking: ep.numero_tracking,
+        formato: fmtFinal,
+        mime: rot.mime || (fmtFinal === 'PDF' ? 'application/pdf' : 'application/x-zpl'),
+        ...(fmtFinal === 'PDF' ? { pdf_base64: contenidoGuardar } : { zpl: contenidoGuardar }),
+        simulado_lab: Boolean(rot.simulado_lab)
+    };
+}
+
+async function procesarWebhookPaqueteria(proveedor = 'zipnova', payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const ev = paqueteriaService.procesarWebhook(proveedor, payload);
+    if (!ev.shipment_id && !ev.external_id) {
+        return { ok: true, matched: false, ignorado: true, motivo: 'Sin shipment_id ni external_id' };
+    }
+
+    const client = await db.connect();
+    let pedidoParaRotulo = null;
+    let outcome = null;
+
+    try {
+        await client.query('BEGIN');
+
+        let epRes = { rows: [] };
+        if (ev.shipment_id) {
+            epRes = await client.query(
+                `SELECT ep.*, npv.codigo_pedido, npv.hito_tracking_actual, npv.estado_operativo
+                 FROM public.nodos_pedidos_envios_postales ep
+                 JOIN public.nodos_pedidos_vecinos npv ON npv.id = ep.pedido_id
+                 WHERE ep.id_externo_carrier = $1
+                 LIMIT 1
+                 FOR UPDATE OF ep`,
+                [ev.shipment_id]
+            );
+        }
+        if (epRes.rows.length === 0 && ev.external_id) {
+            epRes = await client.query(
+                `SELECT ep.*, npv.codigo_pedido, npv.hito_tracking_actual, npv.estado_operativo
+                 FROM public.nodos_pedidos_envios_postales ep
+                 JOIN public.nodos_pedidos_vecinos npv ON npv.id = ep.pedido_id
+                 WHERE UPPER(npv.codigo_pedido) = UPPER($1)
+                 LIMIT 1
+                 FOR UPDATE OF ep`,
+                [ev.external_id]
+            );
+        }
+
+        if (epRes.rows.length === 0) {
+            await client.query('COMMIT');
+            return {
+                ok: true,
+                matched: false,
+                shipment_id: ev.shipment_id || null,
+                external_id: ev.external_id || null
+            };
+        }
+
+        const ep = epRes.rows[0];
+        const historial = Array.isArray(ep.eventos_carrier_json) ? ep.eventos_carrier_json : [];
+        if (historial.some(x => x && x.event_key === ev.event_key)) {
+            await client.query('COMMIT');
+            return {
+                ok: true,
+                matched: true,
+                duplicado_idempotente: true,
+                pedido_id: Number(ep.pedido_id),
+                codigo_pedido: ep.codigo_pedido,
+                event_key: ev.event_key
+            };
+        }
+
+        const nuevoItemHist = {
+            event_key: ev.event_key,
+            topic: ev.topic,
+            action: ev.action,
+            status_raw: ev.status_raw,
+            sub_status: ev.sub_status,
+            tracking_number: ev.tracking_number || null,
+            updated_at: ev.updated_at,
+            received_at: new Date().toISOString()
+        };
+        const nuevoHistorial = [...historial.slice(-49), nuevoItemHist];
+        const estadoFinal = ev.estado_envio_lamda || ep.estado_envio || 'DESPACHADO';
+
+        await client.query(
+            `UPDATE public.nodos_pedidos_envios_postales
+             SET eventos_carrier_json = $1::jsonb,
+                 estado_envio = $2::varchar,
+                 numero_tracking = COALESCE(NULLIF($3::varchar, ''), numero_tracking),
+                 url_tracking_carrier = COALESCE(NULLIF($4::text, ''), url_tracking_carrier),
+                 operador_postal = COALESCE(NULLIF($5::varchar, ''), operador_postal),
+                 fecha_entrega_correo = CASE WHEN $2::varchar = 'ENTREGADO' THEN COALESCE(fecha_entrega_correo, NOW()) ELSE fecha_entrega_correo END,
+                 ultimo_sync_carrier_at = NOW(),
+                 updated_at = NOW()
+             WHERE id = $6::int`,
+            [
+                JSON.stringify(nuevoHistorial),
+                estadoFinal,
+                ev.tracking_number || '',
+                ev.url_tracking_carrier || '',
+                ev.operador_postal || '',
+                ep.id
+            ]
+        );
+
+        if (ev.hito_tracking === 6) {
+            await registrarTransicionHitoPedidoVecino(client, ep.pedido_id, 6, {
+                estadoOverride: 'ENTREGADO',
+                origen: `WEBHOOK_${ev.proveedor_api}`,
+                actor: `${ev.proveedor_api} Webhook`,
+                detalle: `Entrega confirmada por carrier (${ev.status_raw})${ev.tracking_number ? ` · Guía #${ev.tracking_number}` : ''}`
+            });
+        } else if (ev.hito_tracking === 4 && Number(ep.hito_tracking_actual || 1) < 5) {
+            await client.query(
+                `INSERT INTO public.nodos_pedidos_eventos_tracking (
+                    pedido_id, nodo_id, hito_numero, estado_operativo, origen_evento, actor, detalle
+                 ) VALUES ($1, $2, 4, 'DESPACHADO_CORREO', $3, $4, $5)`,
+                [
+                    ep.pedido_id,
+                    ep.nodo_id,
+                    `WEBHOOK_${ev.proveedor_api}`,
+                    `${ev.proveedor_api} Webhook`,
+                    `Novedad postal (${ev.status_raw})${ev.tracking_number ? ` · Guía #${ev.tracking_number}` : ''}`
+                ]
+            );
+        } else if (ev.documentation_ready || ev.estado_envio_lamda === 'INCIDENCIA_CORREO') {
+            await client.query(
+                `INSERT INTO public.nodos_pedidos_eventos_tracking (
+                    pedido_id, nodo_id, hito_numero, estado_operativo, origen_evento, actor, detalle
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+                [
+                    ep.pedido_id,
+                    ep.nodo_id,
+                    Math.max(1, Number(ep.hito_tracking_actual || 3)),
+                    ep.estado_operativo || 'DESPACHADO_CORREO',
+                    `WEBHOOK_${ev.proveedor_api}`,
+                    `${ev.proveedor_api} Webhook`,
+                    ev.documentation_ready
+                        ? `Documentación y rótulo listos (${ev.status_raw})${ev.tracking_number ? ` · Guía #${ev.tracking_number}` : ''}`
+                        : `Alerta carrier (${ev.status_raw}${ev.sub_status ? ': ' + ev.sub_status : ''})`
+                ]
+            );
+        }
+
+        await client.query('COMMIT');
+
+        if (ev.documentation_ready && !ep.rotulo_contenido && ep.id_externo_carrier) {
+            pedidoParaRotulo = Number(ep.pedido_id);
+        }
+
+        outcome = {
+            ok: true,
+            matched: true,
+            duplicado_idempotente: false,
+            pedido_id: Number(ep.pedido_id),
+            codigo_pedido: ep.codigo_pedido,
+            estado_envio: estadoFinal,
+            tracking_number: ev.tracking_number || ep.numero_tracking || null,
+            documentation_ready: Boolean(ev.documentation_ready),
+            event_key: ev.event_key
+        };
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
+
+    if (pedidoParaRotulo) {
+        setImmediate(() => {
+            obtenerRotuloCarrierFulfillment(pedidoParaRotulo).catch(() => {});
+        });
+    }
+
+    return outcome;
 }
 
 /**
@@ -26634,6 +27603,14 @@ module.exports = {
     normalizarConfigPaqueteria,
     cotizarEnvioPostalPorCp,
     cotizarEnvioPostalTienda,
+    cotizarEnvioPostalDinamicoTienda,
+    listarCajasPaqueteria,
+    guardarCajaPaqueteria,
+    calcularEmbalajeYVolumenPedido,
+    actualizarEmbalajePedidoFulfillment,
+    imponerEnvioApiFulfillment,
+    obtenerRotuloCarrierFulfillment,
+    procesarWebhookPaqueteria,
     PROVINCIAS_ARGENTINA_CANONICAS,
     actualizarConfiguracionCuentaCanalNodos,
     obtenerEscalaMargenLamdaPeso,

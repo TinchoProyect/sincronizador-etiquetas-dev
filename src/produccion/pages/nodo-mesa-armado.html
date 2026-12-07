@@ -1560,7 +1560,17 @@
                     ep.cp_destino ? `(CP ${ep.cp_destino})` : ''
                 ].filter(Boolean).join(', ');
 
-                const fleteSugerido = Number(ep.costo_flete_lamda || ep.costo_envio_cliente || 0);
+                const fleteSugerido = Number(ep.costo_flete_lamda || ep.costo_envio_cotizado_api || ep.costo_envio_cliente || 0);
+                const cpNumMisiones = Number(String(ep.cp_destino || '').replace(/\D+/g, '') || 0);
+                const esMisiones = Boolean(
+                    o.es_destino_misiones ||
+                    String(ep.provincia_codigo || '').toUpperCase() === 'AR-N' ||
+                    /misiones/i.test(String(ep.provincia_nombre || '')) ||
+                    (cpNumMisiones >= 3300 && cpNumMisiones <= 3399)
+                );
+                const cajasDisp = Array.isArray(ESTADO.tablero.fulfillment_paqueteria?.cajas_paqueteria)
+                    ? ESTADO.tablero.fulfillment_paqueteria.cajas_paqueteria
+                    : [];
                 const habArmado = Boolean(o.habilitado_armado ?? o.pago_confirmado);
                 const esEfvoFul = Boolean(o.es_efectivo_entrega || String(o.medio_pago || '').toUpperCase() === 'EFECTIVO');
                 const claseCard = !habArmado
@@ -1635,6 +1645,41 @@
                             </div>
                         </div>
 
+                        ${esMisiones ? `
+                            <div data-testid="alerta-misiones-${o.id}" style="padding:10px 13px; border-radius:9px; background:rgba(239,68,68,0.16); border:1.5px solid #ef4444; color:#fecaca; font-size:0.82rem; font-weight:800; line-height:1.4;">
+                                ⚠️ <strong>DESTINO MISIONES (IIBB ATM):</strong> Pegar por fuera del bulto la <strong>guía física</strong> + el <strong>comprobante de anticipo de IIBB Misiones</strong> antes de despachar.
+                            </div>
+                        ` : ''}
+
+                        ${(!o.despachado_correo && !ep.id_externo_carrier) ? `
+                            <div style="display:flex; align-items:flex-end; gap:8px; flex-wrap:wrap; padding:9px 11px; border-radius:9px; background:#0f172a; border:1px solid #263244; font-size:0.77rem;">
+                                <div>
+                                    <label style="display:block; font-size:0.67rem; color:#94a3b8; font-weight:800; margin-bottom:2px;">Caja Estándar</label>
+                                    <select id="sel-caja-${o.id}" onchange="aplicarPerfilCajaEnCard(${o.id}, this.value)"
+                                        style="padding:6px 8px; border-radius:7px; background:#1e293b; color:#f8fafc; border:1px solid #334155; font-size:0.76rem; font-weight:700;">
+                                        ${cajasDisp.map(c => `<option value="${esc(c.codigo)}" ${(ep.caja_perfil_codigo || 'CAJA_CHICA') === c.codigo ? 'selected' : ''}>${esc(c.nombre)}</option>`).join('')}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label style="display:block; font-size:0.67rem; color:#94a3b8; font-weight:800; margin-bottom:2px;">Peso (g)</label>
+                                    <input id="inp-peso-${o.id}" type="number" min="100" step="10" value="${Number(o.peso_gramos_efectivo || 500)}"
+                                        style="width:76px; padding:6px 8px; border-radius:7px; background:#1e293b; color:#f8fafc; border:1px solid #334155; font-size:0.76rem; font-weight:800;">
+                                </div>
+                                <div>
+                                    <label style="display:block; font-size:0.67rem; color:#94a3b8; font-weight:800; margin-bottom:2px;">L×A×H (cm)</label>
+                                    <div style="display:flex; gap:4px;">
+                                        <input id="inp-largo-${o.id}" type="number" min="5" value="${Number(ep.largo_cm || 20)}" style="width:48px; padding:6px 5px; border-radius:7px; background:#1e293b; color:#f8fafc; border:1px solid #334155; font-size:0.75rem;">
+                                        <input id="inp-ancho-${o.id}" type="number" min="5" value="${Number(ep.ancho_cm || 20)}" style="width:48px; padding:6px 5px; border-radius:7px; background:#1e293b; color:#f8fafc; border:1px solid #334155; font-size:0.75rem;">
+                                        <input id="inp-alto-${o.id}" type="number" min="2" value="${Number(ep.alto_cm || 10)}" style="width:48px; padding:6px 5px; border-radius:7px; background:#1e293b; color:#f8fafc; border:1px solid #334155; font-size:0.75rem;">
+                                    </div>
+                                </div>
+                                <button type="button" class="btn-action" style="background:#334155; color:#e2e8f0; padding:6px 10px; font-size:0.74rem;"
+                                    onclick="guardarEmbalajeFulfillmentUi(${o.id})">
+                                    💾 Guardar Embalaje
+                                </button>
+                            </div>
+                        ` : ''}
+
                         <!-- ARTÍCULOS CON NOMENCLATURA OFICIAL LAMDA [SKU] -->
                         <div>
                             <div style="font-size:0.7rem; color:#94a3b8; text-transform:uppercase; font-weight:800; margin-bottom:6px;">Artículos Oficiales LAMDA a Empaquetar</div>
@@ -1653,8 +1698,15 @@
                                 <button type="button" class="btn-action"
                                     style="background:rgba(139,92,246,0.18); color:#ddd6fe; border:1px solid #8b5cf6;"
                                     onclick="abrirModalEtiquetaFulfillmentZpl(${o.id})">
-                                    🖨️ Imprimir Etiqueta Marca Blanca (ZPL)
+                                    🖨️ Etiqueta Marca Blanca (ZPL)
                                 </button>
+                                ${ep.id_externo_carrier ? `
+                                    <button type="button" class="btn-action"
+                                        style="background:rgba(14,165,233,0.22); color:#7dd3fc; border:1px solid #0ea5e9;"
+                                        onclick="imprimirRotuloCarrierUi(${o.id}, '${esc(o.codigo_pedido)}', ${esMisiones ? 'true' : 'false'})">
+                                        📮 Rótulo Correo (ZPL / PDF)
+                                    </button>
+                                ` : ''}
                             </div>
 
                             ${!habArmado ? `
@@ -1684,12 +1736,20 @@
                                 </div>
                             ` : `
                                 <div style="display:flex; align-items:flex-end; gap:8px; flex-wrap:wrap;">
+                                    ${(ep.proveedor_api && ep.proveedor_api !== 'MANUAL_TARIFARIO') ? `
+                                        <button type="button" class="btn-action"
+                                            style="background:#7c3aed; color:#ffffff; border:1px solid #a78bfa;"
+                                            onclick="imponerEnvioApiUi(${o.id}, '${esc(o.codigo_pedido)}', ${esMisiones ? 'true' : 'false'})">
+                                            🚀 Imponer Envío API (${esc(ep.proveedor_api)})
+                                        </button>
+                                    ` : ''}
                                     <div>
                                         <label style="display:block; font-size:0.68rem; color:#94a3b8; font-weight:800; margin-bottom:3px;">Operador</label>
                                         <select id="sel-operador-${o.id}"
                                             style="padding:8px 10px; border-radius:8px; background:#0f172a; color:#f8fafc; border:1px solid #334155; font-size:0.79rem; font-weight:700;">
                                             <option value="CORREO_ARGENTINO" ${o.operador_postal === 'CORREO_ARGENTINO' ? 'selected' : ''}>Correo Argentino</option>
                                             <option value="ANDREANI" ${o.operador_postal === 'ANDREANI' ? 'selected' : ''}>Andreani</option>
+                                            <option value="OCA" ${o.operador_postal === 'OCA' ? 'selected' : ''}>OCA</option>
                                             <option value="VIA_CARGO" ${o.operador_postal === 'VIA_CARGO' ? 'selected' : ''}>Vía Cargo</option>
                                             <option value="OTRO" ${o.operador_postal === 'OTRO' ? 'selected' : ''}>Otro Expreso</option>
                                         </select>
@@ -1698,7 +1758,7 @@
                                         <label style="display:block; font-size:0.68rem; color:#94a3b8; font-weight:800; margin-bottom:3px;">N° Seguimiento / Lector USB</label>
                                         <input id="inp-tracking-${o.id}" type="text" placeholder="Ej: CP987654321AR"
                                             value="${esc(ep.numero_tracking || '')}"
-                                            onkeydown="if(event.key==='Enter'){event.preventDefault(); confirmarDespachoPostalUi(${o.id}, '${esc(o.codigo_pedido)}');}"
+                                            onkeydown="if(event.key==='Enter'){event.preventDefault(); confirmarDespachoPostalUi(${o.id}, '${esc(o.codigo_pedido)}', ${esMisiones ? 'true' : 'false'});}"
                                             style="width:185px; padding:8px 10px; border-radius:8px; background:#0f172a; color:#38bdf8; border:1px solid #38bdf8; font-family:monospace; font-weight:800; font-size:0.82rem;">
                                     </div>
                                     <div>
@@ -1709,8 +1769,8 @@
                                     </div>
                                     <button type="button" class="btn-action"
                                         style="background:#0284c7; color:#ffffff;"
-                                        onclick="confirmarDespachoPostalUi(${o.id}, '${esc(o.codigo_pedido)}')">
-                                        🚚 Confirmar Despacho Postal
+                                        onclick="confirmarDespachoPostalUi(${o.id}, '${esc(o.codigo_pedido)}', ${esMisiones ? 'true' : 'false'})">
+                                        🚚 Confirmar Despacho Manual
                                     </button>
                                 </div>
                             `)}
@@ -1829,7 +1889,154 @@
             });
         }
 
-        async function confirmarDespachoPostalUi(pedidoId, codigoPedido) {
+        function aplicarPerfilCajaEnCard(pedidoId, codigoCaja) {
+            const cajas = ESTADO.tablero?.fulfillment_paqueteria?.cajas_paqueteria || [];
+            const c = cajas.find(x => x.codigo === codigoCaja);
+            if (!c) return;
+            const l = document.getElementById(`inp-largo-${pedidoId}`);
+            const a = document.getElementById(`inp-ancho-${pedidoId}`);
+            const h = document.getElementById(`inp-alto-${pedidoId}`);
+            if (l) l.value = c.largo_cm;
+            if (a) a.value = c.ancho_cm;
+            if (h) h.value = c.alto_cm;
+        }
+
+        async function guardarEmbalajeFulfillmentUi(pedidoId) {
+            try {
+                const caja_perfil_codigo = document.getElementById(`sel-caja-${pedidoId}`)?.value || '';
+                const peso_gramos = Number(document.getElementById(`inp-peso-${pedidoId}`)?.value || 500);
+                const largo_cm = Number(document.getElementById(`inp-largo-${pedidoId}`)?.value || 20);
+                const ancho_cm = Number(document.getElementById(`inp-ancho-${pedidoId}`)?.value || 20);
+                const alto_cm = Number(document.getElementById(`inp-alto-${pedidoId}`)?.value || 10);
+
+                const res = await fetch(`/api/produccion/nodos/deposito/fulfillment/${pedidoId}/embalaje`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ caja_perfil_codigo, peso_gramos, largo_cm, ancho_cm, alto_cm })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo actualizar el embalaje');
+                ESTADO.tablero = data.tablero;
+                renderizarTodo();
+                Swal.fire({ icon: 'success', title: 'Embalaje actualizado', timer: 1300, showConfirmButton: false, background: '#151e2e', color: '#f8fafc' });
+            } catch (err) {
+                Swal.fire({ icon: 'error', title: 'Error de embalaje', text: err.message, background: '#151e2e', color: '#f8fafc' });
+            }
+        }
+
+        async function verificarAlertaMisionesConfirmacion(esMisiones, codigoPedido) {
+            if (!esMisiones) return true;
+            const c = await Swal.fire({
+                icon: 'warning',
+                title: `⚠️ DESTINO MISIONES (#${codigoPedido})`,
+                html: 'Recordá pegar por fuera del bulto la <strong>guía física</strong> + el <strong>comprobante de anticipo de IIBB Misiones (ATM)</strong>.',
+                showCancelButton: true,
+                confirmButtonText: 'Confirmar, ya adjunté IIBB',
+                cancelButtonText: 'Cancelar',
+                confirmButtonColor: '#ef4444',
+                background: '#151e2e',
+                color: '#f8fafc'
+            });
+            return Boolean(c.isConfirmed);
+        }
+
+        async function imponerEnvioApiUi(pedidoId, codigoPedido, esMisiones = false) {
+            const okMis = await verificarAlertaMisionesConfirmacion(esMisiones, codigoPedido);
+            if (!okMis) return;
+            try {
+                const caja_perfil_codigo = document.getElementById(`sel-caja-${pedidoId}`)?.value || undefined;
+                const peso_gramos = document.getElementById(`inp-peso-${pedidoId}`) ? Number(document.getElementById(`inp-peso-${pedidoId}`).value) : undefined;
+                const largo_cm = document.getElementById(`inp-largo-${pedidoId}`) ? Number(document.getElementById(`inp-largo-${pedidoId}`).value) : undefined;
+                const ancho_cm = document.getElementById(`inp-ancho-${pedidoId}`) ? Number(document.getElementById(`inp-ancho-${pedidoId}`).value) : undefined;
+                const alto_cm = document.getElementById(`inp-alto-${pedidoId}`) ? Number(document.getElementById(`inp-alto-${pedidoId}`).value) : undefined;
+
+                const res = await fetch(`/api/produccion/nodos/deposito/fulfillment/${pedidoId}/imponer-api`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ caja_perfil_codigo, peso_gramos, largo_cm, ancho_cm, alto_cm })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo imponer el envío por API');
+
+                ESTADO.tablero = data.tablero;
+                renderizarTodo();
+                const d = data.despacho || {};
+                await Swal.fire({
+                    icon: 'success',
+                    title: `🚀 Impuesto #${esc(d.codigo_pedido || codigoPedido)}`,
+                    background: '#151e2e',
+                    color: '#f8fafc',
+                    html: `
+                        <div style="text-align:left; font-size:0.86rem; line-height:1.55;">
+                            <p>📮 <strong>Proveedor / Guía:</strong> ${esc(d.proveedor_api)} (${esc(d.modo_imposicion)}) · <code>${esc(d.numero_tracking)}</code></p>
+                            <p>📒 <strong>Débito Cta. Cte.:</strong> <span style="color:#fb7185; font-weight:800;">-${fmtMoneda(d.monto_debito_total || 0)}</span> (Base ${fmtMoneda(d.costo_base_lamda || 0)} + Flete ${fmtMoneda(d.costo_flete_lamda || 0)})</p>
+                            <p>✨ <strong>Utilidad Neta Creador:</strong> <span style="color:#34d399; font-weight:800;">${fmtMoneda(d.utilidad_neta_creador_orden || 0)}</span></p>
+                        </div>
+                    `
+                });
+            } catch (err) {
+                Swal.fire({ icon: 'error', title: 'No se pudo imponer', text: err.message, background: '#151e2e', color: '#f8fafc' });
+            }
+        }
+
+        async function imprimirRotuloCarrierUi(pedidoId, codigoPedido, esMisiones = false) {
+            const okMis = await verificarAlertaMisionesConfirmacion(esMisiones, codigoPedido);
+            if (!okMis) return;
+            try {
+                const res = await fetch(`/api/produccion/nodos/deposito/fulfillment/${pedidoId}/rotulo-carrier`);
+                const data = await res.json();
+                if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo obtener el rótulo del correo');
+
+                if (data.formato === 'ZPL' && data.zpl) {
+                    const respZ = await fetch('/api/produccion/nodos/deposito/imprimir-zpl', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            zpl: data.zpl,
+                            tipo_etiqueta: 'ROTULO_CORREO_API_ZPL',
+                            descripcion: `Rótulo Correo #${codigoPedido}`
+                        })
+                    });
+                    const dataZ = await respZ.json();
+                    if (!respZ.ok || !dataZ.ok) throw new Error(dataZ.error || 'Error enviando rótulo ZPL a Zebra ZD220');
+                    Swal.fire({
+                        icon: 'success',
+                        title: '🖨️ Rótulo ZPL enviado a Zebra ZD220',
+                        text: `Guía ${data.numero_tracking || ''} (${dataZ.despacho?.mode || 'OK'})`,
+                        background: '#151e2e',
+                        color: '#f8fafc'
+                    });
+                    return;
+                }
+
+                if (data.formato === 'PDF' && data.pdf_base64) {
+                    const urlPdf = `/api/produccion/nodos/deposito/fulfillment/${pedidoId}/rotulo-carrier?formato=pdf&download=1`;
+                    await Swal.fire({
+                        title: `📄 Rótulo Oficial PDF 10×15 (#${esc(codigoPedido)})`,
+                        width: '720px',
+                        background: '#151e2e',
+                        color: '#f8fafc',
+                        html: `
+                            <div style="font-size:0.8rem; color:#fde68a; margin-bottom:8px;">
+                                Este transportista no devolvió ZPL nativo; imprimí el PDF en formato <strong>10×15 cm a escala 100%</strong>.
+                            </div>
+                            <iframe src="${urlPdf}" style="width:100%; height:420px; border:1px solid #334155; border-radius:8px; background:#fff;"></iframe>
+                        `,
+                        confirmButtonText: '⬇️ Abrir / Imprimir PDF 100%',
+                        showCancelButton: true,
+                        cancelButtonText: 'Cerrar'
+                    }).then(r => {
+                        if (r.isConfirmed) window.open(urlPdf, '_blank', 'noopener');
+                    });
+                }
+            } catch (err) {
+                Swal.fire({ icon: 'error', title: 'Error con rótulo del correo', text: err.message, background: '#151e2e', color: '#f8fafc' });
+            }
+        }
+
+        async function confirmarDespachoPostalUi(pedidoId, codigoPedido, esMisiones = false) {
+            const okMis = await verificarAlertaMisionesConfirmacion(esMisiones, codigoPedido);
+            if (!okMis) return;
             const selOp = document.getElementById(`sel-operador-${pedidoId}`);
             const inpTrk = document.getElementById(`inp-tracking-${pedidoId}`);
             const inpFlete = document.getElementById(`inp-flete-${pedidoId}`);

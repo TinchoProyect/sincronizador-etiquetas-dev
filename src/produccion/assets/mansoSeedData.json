@@ -98,6 +98,11 @@
     "cobro_efectivo_entrega": false
   },
   "config_paqueteria": {
+    "proveedor_api": "ZIPNOVA",
+    "logistic_types_permitidos": [
+      "carrier_dropoff"
+    ],
+    "contenido_declarado_default": "Alimentos secos envasados de almacén",
     "operadores_habilitados": [
       "CORREO_ARGENTINO",
       "ANDREANI"
@@ -107,7 +112,7 @@
     "permitir_sucursal_correo": true,
     "permitir_editar_gestor": true,
     "sla_despacho_label": "Despacho en 24 a 48 hs hábiles",
-    "envio_gratis_activo": true,
+    "envio_gratis_activo": false,
     "envio_gratis_desde_monto": 45000,
     "tarifario_zonas": [
       {
