@@ -56,6 +56,7 @@ const {
     normalizarConfigVideoBienvenida
 } = require('./nodosFotosService');
 const combosCompuestosService = require('./combosCompuestosService');
+const nodosRutasMaestrasService = require('./nodosRutasMaestrasService');
 const jerarquiaBunkerHelper = require('../../shared/jerarquiaBunkerHelper');
 const lamdaImagenesBaseService = require('./lamdaImagenesBaseService');
 const {
@@ -765,11 +766,17 @@ function normalizarConfigPaqueteria(raw = {}) {
                 return {
                     codigo: String(zl?.codigo || `ZONA_LOCAL_${idx + 1}`).trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_'),
                     nombre: String(zl?.nombre || `Zona Local ${idx + 1}`).trim(),
-                    titulo: String(zl?.titulo || (tarifaNeta <= 0 ? 'Entrega Sin Cargo en Ruta Programada LAMDA' : 'Envío Local en Recorrido Programado LAMDA')).trim(),
+                    titulo: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(
+                        zl?.titulo || (tarifaNeta <= 0 ? 'Envío sin cargo a domicilio' : 'Envío a domicilio'),
+                        tarifaNeta <= 0 ? 'Envío sin cargo a domicilio' : 'Envío a domicilio'
+                    ),
                     cps: cpsNorm,
                     tarifa_neta_lamda: Number(tarifaNeta.toFixed(2)),
                     envio_local_gratis_desde_monto: Number(gratisDesde.toFixed(2)),
-                    plazo_texto: String(zl?.plazo_texto || 'Entrega según cronograma de recorrido LAMDA en tu zona (coordinamos día de entrega por WhatsApp)').trim()
+                    plazo_texto: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(
+                        zl?.plazo_texto || 'Entrega coordinada según cronograma de reparto en tu zona',
+                        'Entrega coordinada según cronograma de reparto en tu zona'
+                    )
                 };
             })
             .filter(Boolean);
@@ -784,11 +791,14 @@ function normalizarConfigPaqueteria(raw = {}) {
             zonasLocalesLamda = [{
                 codigo: 'GRAN_LA_PLATA',
                 nombre: 'Gran La Plata',
-                titulo: tarifaNeta <= 0 ? 'Entrega Sin Cargo en Ruta Programada LAMDA' : 'Envío Local en Recorrido Programado LAMDA',
+                titulo: tarifaNeta <= 0 ? 'Envío sin cargo a domicilio' : 'Envío a domicilio',
                 cps: cpsNorm,
                 tarifa_neta_lamda: Number(tarifaNeta.toFixed(2)),
                 envio_local_gratis_desde_monto: Math.max(0, Number(src.envio_local_gratis_desde_monto ?? 0) || 0),
-                plazo_texto: String(src.plazo_envio_local_lamda || 'Entrega según cronograma de recorrido LAMDA en tu zona (coordinamos día de entrega por WhatsApp)').trim()
+                plazo_texto: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(
+                    src.plazo_envio_local_lamda || 'Entrega coordinada según cronograma de reparto en tu zona',
+                    'Entrega coordinada según cronograma de reparto en tu zona'
+                )
             }];
         }
     }
@@ -4498,7 +4508,7 @@ function normalizarDomiciliosGuardadosVecino(listaRaw, fallbackRow = null) {
 
         const latN = raw.latitud != null && raw.latitud !== '' ? Number(raw.latitud) : null;
         const lngN = raw.longitud != null && raw.longitud !== '' ? Number(raw.longitud) : null;
-        const tieneCoords = ambito === 'BARRIAL' && Number.isFinite(latN) && Number.isFinite(lngN) && latN !== 0 && lngN !== 0;
+        const tieneCoords = (ambito === 'BARRIAL' || ambito === 'POSTAL') && Number.isFinite(latN) && Number.isFinite(lngN) && latN !== 0 && lngN !== 0;
 
         const claveDedup = `${ambito}|${calle.toLowerCase()}|${altura.toLowerCase()}|${piso.toLowerCase()}|${cp}`;
         if (vistos.has(claveDedup)) continue;
@@ -4630,9 +4640,9 @@ function fusionarDomicilioEnLibretaVecino(libretaActual = [], nuevoDom = {}, opt
     return normalizarDomiciliosGuardadosVecino(base, null);
 }
 
-function resolverCorteCicloParaPedido(nodo = {}, proximaObj = {}, horasFallback = 24) {
+function resolverCorteCicloParaPedido(nodo = {}, proximaObj = {}, horasFallback = 24, opts = {}) {
     const modulos = resolverModulosActivosNodo(nodo);
-    const esContinuo = Boolean(modulos.venta_continua_24_7);
+    const esContinuo = Boolean(modulos.venta_continua_24_7) && !opts.forzarCorteRutaMaestra;
     const asig = (proximaObj && proximaObj.asignada) ? proximaObj.asignada : {};
     if (!esContinuo && asig.timestamp_corte) {
         const dt = new Date(asig.timestamp_corte);
@@ -5427,12 +5437,19 @@ function construirTimelineMarcaBlancaPedido(pedido, nodo, eventosRows = [], envi
     }
 
     if (esPedidoPostal) {
-        const operadorLabel = formatearOperadorPostalLabel(envioPostal?.operador_postal || 'CORREO_ARGENTINO');
-        const esSucursalPostal = String(envioPostal?.modalidad_postal || '').toUpperCase() === 'SUCURSAL' || modOpUpper === 'PAQUETERIA_SUCURSAL';
+        const opRawSeg = String(envioPostal?.operador_postal || 'CORREO_ARGENTINO').toUpperCase();
+        const esRutaLocalSeg = Boolean(pedido.ruta_maestra_id) ||
+            opRawSeg === 'LOGISTICA_LOCAL_LAMDA' ||
+            opRawSeg === 'ENVIO_LOCAL_PROGRAMADO';
+        const operadorPublico = esRutaLocalSeg ? 'ENVIO_LOCAL_PROGRAMADO' : (envioPostal?.operador_postal || 'CORREO_ARGENTINO');
+        const operadorLabel = esRutaLocalSeg ? 'Envío a domicilio' : formatearOperadorPostalLabel(operadorPublico);
+        const esSucursalPostal = !esRutaLocalSeg && (String(envioPostal?.modalidad_postal || '').toUpperCase() === 'SUCURSAL' || modOpUpper === 'PAQUETERIA_SUCURSAL');
         const locTxt = [envioPostal?.localidad_nombre, envioPostal?.provincia_nombre].filter(Boolean).join(', ') || (pedido.direccion_entrega || 'tu localidad');
         const cpTxt = envioPostal?.cp_destino ? ` (CP ${envioPostal.cp_destino})` : '';
-        const numGuia = String(envioPostal?.numero_tracking || '').trim();
-        const slaLabel = nodo?.config_paqueteria?.sla_despacho_label || pedido.fecha_entrega_label || 'Despacho en 24 a 48 hs hábiles';
+        const numGuia = nodosRutasMaestrasService.sanitizarTrackingPublicoMarcaBlanca(envioPostal?.numero_tracking || '');
+        const slaLabel = esRutaLocalSeg
+            ? nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(pedido.fecha_entrega_label || 'Entrega programada a domicilio', 'Entrega programada a domicilio')
+            : (nodo?.config_paqueteria?.sla_despacho_label || pedido.fecha_entrega_label || 'Despacho en 24 a 48 hs hábiles');
 
         const defsEcommerce = [
             {
@@ -5463,20 +5480,26 @@ function construirTimelineMarcaBlancaPedido(pedido, nodo, eventosRows = [], envi
                 hito_numero: 4,
                 codigo: 'DESPACHADO_CORREO',
                 icono: '🚚',
-                titulo: `Despachado por ${operadorLabel}`,
-                descripcion: numGuia
-                    ? `Tu paquete ingresó a ${operadorLabel} con número de seguimiento #${numGuia}.`
-                    : `Tu paquete ya fue entregado a ${operadorLabel} para su distribución nacional.`,
+                titulo: esRutaLocalSeg ? 'Preparado para envío a domicilio' : `Despachado por ${operadorLabel}`,
+                descripcion: esRutaLocalSeg
+                    ? (numGuia
+                        ? `Tu pedido está listo para salir en nuestro recorrido programado (#${numGuia}).`
+                        : 'Tu pedido está listo para salir en el recorrido programado.')
+                    : (numGuia
+                        ? `Tu paquete ingresó a ${operadorLabel} con número de seguimiento #${numGuia}.`
+                        : `Tu paquete ya fue entregado a ${operadorLabel} para su distribución nacional.`),
                 fecha_fallback: envioPostal?.fecha_despacho || pedido.fecha_entrega_gestor
             },
             {
                 hito_numero: 5,
                 codigo: 'EN_TRANSITO_CORREO',
                 icono: '🛣️',
-                titulo: esSucursalPostal ? 'En viaje a sucursal de correo' : 'En tránsito a tu domicilio',
-                descripcion: esSucursalPostal
-                    ? `Viajando hacia la sucursal de ${operadorLabel} en ${locTxt}${cpTxt}.`
-                    : `En distribución postal hacia ${locTxt}${cpTxt}.`,
+                titulo: esSucursalPostal ? 'En viaje a sucursal de correo' : 'En camino a tu domicilio',
+                descripcion: esRutaLocalSeg
+                    ? `En reparto hacia ${locTxt}.`
+                    : (esSucursalPostal
+                        ? `Viajando hacia la sucursal de ${operadorLabel} en ${locTxt}${cpTxt}.`
+                        : `En distribución postal hacia ${locTxt}${cpTxt}.`),
                 fecha_fallback: pedido.fecha_en_camino_vecino
             },
             {
@@ -5510,6 +5533,7 @@ function construirTimelineMarcaBlancaPedido(pedido, nodo, eventosRows = [], envi
         const pasoActualPostal = pasosPostal.find(p => p.es_actual) || pasosPostal[0];
         return {
             es_ecommerce_postal: true,
+            es_ruta_local_programada: esRutaLocalSeg,
             anulado: esAnulado,
             ausente_pasa_retirar: false,
             motivo_ausencia: null,
@@ -5520,10 +5544,10 @@ function construirTimelineMarcaBlancaPedido(pedido, nodo, eventosRows = [], envi
             descripcion_estado_actual: esAnulado
                 ? `Esta compra fue anulada. Si necesitás asistencia, contactanos desde ${marca}.`
                 : (pasoActualPostal ? pasoActualPostal.descripcion : ''),
-            operador_postal: envioPostal?.operador_postal || 'CORREO_ARGENTINO',
+            operador_postal: operadorPublico,
             operador_postal_label: operadorLabel,
             numero_tracking: numGuia || null,
-            url_tracking_carrier: envioPostal?.url_tracking_carrier || null,
+            url_tracking_carrier: esRutaLocalSeg ? null : (envioPostal?.url_tracking_carrier || null),
             pasos: pasosPostal
         };
     }
@@ -12227,7 +12251,20 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
     }
 
     const nodo = nodoRes.rows[0];
-    const proximaEntrega = calcularProximaEntregaNodo(nodo.config_ventanas_corte, fechaHoraSimulada);
+    const rutasLocalesInfo = await nodosRutasMaestrasService.obtenerResumenRutasMaestrasParaNodo(db, nodo, {
+        fechaReferencia: fechaHoraSimulada
+    });
+    const tieneRutasLocalesActivas = Boolean(rutasLocalesInfo?.tiene_rutas_locales);
+    const perfilOpPortalPre = normalizarPerfilOperativoNodo(nodo.perfil_operativo);
+    const usarCalendarioRutasLocales = tieneRutasLocalesActivas && (
+        perfilOpPortalPre === 'REDES' ||
+        Boolean(rutasLocalesInfo.solo_ruta_local) ||
+        !Array.isArray(nodo.config_ventanas_corte) ||
+        nodo.config_ventanas_corte.length === 0
+    );
+    const proximaEntrega = (usarCalendarioRutasLocales && rutasLocalesInfo?.calendario_combinado)
+        ? rutasLocalesInfo.calendario_combinado
+        : calcularProximaEntregaNodo(nodo.config_ventanas_corte, fechaHoraSimulada);
 
     const mostrarIngredientesNodo = nodo.mostrar_ingredientes_tienda !== false;
 
@@ -12953,7 +12990,9 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             permitir_encomienda: puedeEncomiendaNodo,
             permitir_envio_barrial: puedeRepartoPropio,
             permitir_efectivo: permiteEfectivoNodo,
-            permitir_transferencia: nodo.permitir_transferencia !== false
+            permitir_transferencia: nodo.permitir_transferencia !== false,
+            tiene_rutas_locales: tieneRutasLocalesActivas,
+            solo_ruta_local: Boolean(rutasLocalesInfo?.solo_ruta_local)
         }
         : {
             id: nodo.id,
@@ -12993,8 +13032,14 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             permitir_transferencia: nodo.permitir_transferencia !== false,
             mostrar_ingredientes_tienda: mostrarIngredientesNodo,
             cargo_envio_barrial: nodo.cargo_envio_barrial,
-            zona_centro_lat: (puedeRepartoPropio || puedeRetiroNodo) && nodo.latitud != null ? Number(nodo.latitud) : null,
-            zona_centro_lng: (puedeRepartoPropio || puedeRetiroNodo) && nodo.longitud != null ? Number(nodo.longitud) : null,
+            zona_centro_lat: ((puedeRepartoPropio || puedeRetiroNodo) && nodo.latitud != null)
+                ? Number(nodo.latitud)
+                : (tieneRutasLocalesActivas && rutasLocalesInfo.centro_mapa ? rutasLocalesInfo.centro_mapa.lat : null),
+            zona_centro_lng: ((puedeRepartoPropio || puedeRetiroNodo) && nodo.longitud != null)
+                ? Number(nodo.longitud)
+                : (tieneRutasLocalesActivas && rutasLocalesInfo.centro_mapa ? rutasLocalesInfo.centro_mapa.lng : null),
+            tiene_rutas_locales: tieneRutasLocalesActivas,
+            solo_ruta_local: Boolean(rutasLocalesInfo?.solo_ruta_local),
             config_ventanas_corte: nodo.config_ventanas_corte,
             color_primario: nodo.color_primario,
             tema_visual: enriquecerTemaVisualConVersionAssets(nodo.tema_visual),
@@ -13060,6 +13105,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             }
         ],
         proxima_entrega: proximaEntrega,
+        rutas_locales: rutasLocalesInfo,
         ofertas_publicadas: ofertasPublicadas,
         todas_ofertas_gestor: esVistaGestor ? ofertasConDesglose : [],
         catalogo_base_disponible: esVistaGestor
@@ -13499,16 +13545,22 @@ function construirOpcionLocalLamda(zonaLocal, cfgPaq, subtotalProductos = 0) {
     const faltanteGratis = (!esGratis && umbralGratis > subtotalProductos)
         ? Number((umbralGratis - subtotalProductos).toFixed(2))
         : 0;
-    const plazoTexto = String(zonaLocal?.plazo_texto || 'Entrega según cronograma de recorrido LAMDA en tu zona (coordinamos día de entrega por WhatsApp)').trim();
+    const plazoTexto = nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(
+        zonaLocal?.plazo_texto || 'Entrega coordinada según cronograma de reparto en tu zona',
+        'Entrega coordinada según cronograma de reparto en tu zona'
+    );
 
     return {
-        opcion_id: `LAMDA_LOCAL:${zonaLocal.codigo}`,
-        proveedor_api: 'LOGISTICA_LOCAL_LAMDA',
-        carrier_id: 'LAMDA_LOCAL',
-        carrier_nombre: zonaLocal.titulo || (tarifaNeta <= 0 ? 'Entrega Sin Cargo en Ruta Programada LAMDA' : 'Envío Local en Recorrido Programado LAMDA'),
-        operador_postal: 'LOGISTICA_LOCAL_LAMDA',
+        opcion_id: `RUTA_LOCAL:${zonaLocal.codigo}`,
+        proveedor_api: 'ENVIO_LOCAL_PROGRAMADO',
+        carrier_id: 'ENVIO_LOCAL',
+        carrier_nombre: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(
+            zonaLocal.titulo || (tarifaNeta <= 0 ? 'Envío sin cargo a domicilio' : 'Envío a domicilio'),
+            tarifaNeta <= 0 ? 'Envío sin cargo a domicilio' : 'Envío a domicilio'
+        ),
+        operador_postal: 'ENVIO_LOCAL_PROGRAMADO',
         service_type: zonaLocal.codigo,
-        logistic_type: 'ruta_local_lamda',
+        logistic_type: 'reparto_local_programado',
         modalidad_postal: 'DOMICILIO',
         es_reparto_local_lamda: true,
         zona_local_codigo: zonaLocal.codigo,
@@ -13532,27 +13584,22 @@ function construirOpcionLocalLamda(zonaLocal, cfgPaq, subtotalProductos = 0) {
             alicuota_cobertura_flete_pct: gu.alicuota_cobertura_flete_pct,
             precio_final_cliente: gu.precio_final_cliente
         },
-        tags: esGratis ? ['local_gratis'] : ['ruta_local'],
+        tags: esGratis ? ['envio_local_gratis'] : ['envio_local'],
         pickup_points: []
     };
 }
 
 async function cotizarEnvioPostalDinamicoInterno(client, nodo, payload = {}) {
     const cpDigits = String(payload.cp_destino || payload.cp || '').replace(/\D+/g, '').slice(0, 4);
-    if (cpDigits.length !== 4) {
-        return {
-            ok: false,
-            cp_valido: false,
-            cp: cpDigits,
-            error: 'Ingresá un Código Postal argentino válido de 4 dígitos.',
-            opciones: []
-        };
-    }
+    const coordsReq = nodosRutasMaestrasService.normalizarCoordenadaCheckout(
+        payload.latitud ?? payload.lat,
+        payload.longitud ?? payload.lng
+    );
 
     const cfgPaq = normalizarConfigPaqueteria(nodo.config_paqueteria);
     const modulos = resolverModulosActivosNodo(nodo);
     if (!modulos.envio_paqueteria && !nodo.permitir_encomienda) {
-        const err = new Error('Esta tienda no tiene habilitado el envío por correo.');
+        const err = new Error('Esta tienda no tiene habilitado el envío a domicilio.');
         err.statusCode = 400;
         throw err;
     }
@@ -13609,42 +13656,189 @@ async function cotizarEnvioPostalDinamicoInterno(client, nodo, payload = {}) {
         );
     }
 
-    const sugerenciaGeo = inferirProvinciaPorCp(cpDigits);
+    const resRutasMaestras = await nodosRutasMaestrasService.evaluarOpcionesRutasMaestrasParaCheckout(client, nodo, {
+        latitud: coordsReq.lat,
+        longitud: coordsReq.lng,
+        codigoPostal: cpDigits,
+        telefonoVecino: payload.vecino_telefono || payload.telefono || '',
+        vecinoId: payload.vecino_id || null,
+        subtotalProductos,
+        cfgPaq,
+        calcularGrossUpFleteFn: calcularGrossUpFlete,
+        fechaReferencia: payload.fecha_hora_simulada || payload.fecha_referencia || null
+    });
+
+    if (!resRutasMaestras.tiene_rutas_locales && cpDigits.length !== 4) {
+        return {
+            ok: false,
+            cp_valido: false,
+            cp: cpDigits,
+            error: 'Ingresá un Código Postal argentino válido de 4 dígitos.',
+            opciones: []
+        };
+    }
+
+    const sugerenciaGeo = cpDigits.length === 4
+        ? inferirProvinciaPorCp(cpDigits)
+        : (resRutasMaestras.solo_ruta_local ? { localidad: 'Gran La Plata', provincia_codigo: 'AR-B', provincia_nombre: 'Buenos Aires' } : null);
     const provinciaNombre = String(payload.provincia_nombre || payload.provincia || sugerenciaGeo?.provincia_nombre || 'Buenos Aires').trim();
     const localidadNombre = String(payload.localidad_nombre || payload.localidad || sugerenciaGeo?.localidad || provinciaNombre).trim();
 
-    const zonaLocal = buscarZonaLocalLamdaPorCp(cfgPaq, cpDigits);
-    const opcionLocal = zonaLocal ? construirOpcionLocalLamda(zonaLocal, cfgPaq, subtotalProductos) : null;
+    if (resRutasMaestras.tiene_rutas_locales) {
+        const optsRm = resRutasMaestras.opciones || [];
+        if (resRutasMaestras.solo_ruta_local) {
+            if (!coordsReq.valida && cpDigits.length !== 4 && optsRm.length === 0) {
+                return {
+                    ok: true,
+                    cp_valido: false,
+                    cp: null,
+                    solo_ruta_local: true,
+                    requiere_pin: true,
+                    fuera_de_zona_local: false,
+                    es_reparto_local: false,
+                    poligonos_cobertura: resRutasMaestras.poligonos_cobertura,
+                    centro_mapa: resRutasMaestras.centro_mapa,
+                    embalaje,
+                    opciones: []
+                };
+            }
+            if (optsRm.length === 0) {
+                return {
+                    ok: true,
+                    cp_valido: cpDigits.length === 4,
+                    cp: cpDigits || null,
+                    solo_ruta_local: true,
+                    fuera_de_zona_local: true,
+                    es_reparto_local: false,
+                    poligonos_cobertura: resRutasMaestras.poligonos_cobertura,
+                    centro_mapa: resRutasMaestras.centro_mapa,
+                    embalaje,
+                    sugerencia_geo: sugerenciaGeo,
+                    opciones: [],
+                    mensaje_fuera_de_zona: 'Tu ubicación está fuera de nuestra zona de entrega a domicilio actual.'
+                };
+            }
+            const opt0 = optsRm[0];
+            return {
+                ok: true,
+                cp_valido: cpDigits.length === 4,
+                cp: cpDigits || null,
+                proveedor_api: 'ENVIO_LOCAL_PROGRAMADO',
+                origen_cotizacion: 'RUTAS_MAESTRAS_LOCALES',
+                solo_ruta_local: true,
+                fuera_de_zona_local: false,
+                es_reparto_local: true,
+                advertencia_api: null,
+                poligonos_cobertura: resRutasMaestras.poligonos_cobertura,
+                centro_mapa: resRutasMaestras.centro_mapa,
+                embalaje,
+                sugerencia_geo: sugerenciaGeo,
+                zona_codigo: opt0.zona_local_codigo,
+                zona_nombre: opt0.zona_local_nombre,
+                plazo_dias: opt0.plazo_label,
+                sla_despacho_label: opt0.plazo_label,
+                operadores_habilitados: ['ENVIO_LOCAL_PROGRAMADO'],
+                operador_default: 'ENVIO_LOCAL_PROGRAMADO',
+                permitir_domicilio: true,
+                permitir_sucursal_correo: false,
+                alicuota_cobertura_flete_pct: opt0.alicuota_cobertura_flete_pct,
+                envio_gratis_activo: opt0.envio_local_gratis_desde_monto > 0 || opt0.bonificado_por_zona,
+                envio_gratis_desde_monto: opt0.envio_local_gratis_desde_monto,
+                califica_envio_gratis: opt0.bonificado,
+                faltante_envio_gratis: opt0.faltante_envio_local_gratis,
+                costo_domicilio_base: opt0.costo_flete_real_api,
+                costo_sucursal_base: 0,
+                costo_domicilio_efectivo: opt0.precio_final_cliente,
+                costo_sucursal_efectivo: 0,
+                opciones: optsRm
+            };
+        }
 
-    if (opcionLocal && cfgPaq.modo_local_reparto_lamda === 'REEMPLAZAR_POSTAL') {
+        if (optsRm.length > 0 && resRutasMaestras.modo_coexistencia_dominante === 'REEMPLAZAR_POSTAL') {
+            const opt0 = optsRm[0];
+            return {
+                ok: true,
+                cp_valido: cpDigits.length === 4,
+                cp: cpDigits || null,
+                proveedor_api: 'ENVIO_LOCAL_PROGRAMADO',
+                origen_cotizacion: 'RUTAS_MAESTRAS_LOCALES',
+                solo_ruta_local: false,
+                fuera_de_zona_local: false,
+                es_reparto_local: true,
+                advertencia_api: null,
+                poligonos_cobertura: resRutasMaestras.poligonos_cobertura,
+                centro_mapa: resRutasMaestras.centro_mapa,
+                embalaje,
+                sugerencia_geo: sugerenciaGeo,
+                zona_codigo: opt0.zona_local_codigo,
+                zona_nombre: opt0.zona_local_nombre,
+                plazo_dias: opt0.plazo_label,
+                sla_despacho_label: opt0.plazo_label,
+                operadores_habilitados: ['ENVIO_LOCAL_PROGRAMADO'],
+                operador_default: 'ENVIO_LOCAL_PROGRAMADO',
+                permitir_domicilio: true,
+                permitir_sucursal_correo: false,
+                alicuota_cobertura_flete_pct: opt0.alicuota_cobertura_flete_pct,
+                envio_gratis_activo: opt0.envio_local_gratis_desde_monto > 0 || opt0.bonificado_por_zona,
+                envio_gratis_desde_monto: opt0.envio_local_gratis_desde_monto,
+                califica_envio_gratis: opt0.bonificado,
+                faltante_envio_gratis: opt0.faltante_envio_local_gratis,
+                costo_domicilio_base: opt0.costo_flete_real_api,
+                costo_sucursal_base: 0,
+                costo_domicilio_efectivo: opt0.precio_final_cliente,
+                costo_sucursal_efectivo: 0,
+                opciones: optsRm
+            };
+        }
+
+        if (cpDigits.length !== 4) {
+            return {
+                ok: false,
+                cp_valido: false,
+                cp: cpDigits,
+                poligonos_cobertura: resRutasMaestras.poligonos_cobertura,
+                centro_mapa: resRutasMaestras.centro_mapa,
+                error: 'Ingresá un Código Postal argentino válido de 4 dígitos para cotizar el envío postal.',
+                opciones: optsRm
+            };
+        }
+    }
+
+    const zonaLocal = !resRutasMaestras.tiene_rutas_locales ? buscarZonaLocalLamdaPorCp(cfgPaq, cpDigits) : null;
+    const opcionLocalLegacy = zonaLocal ? construirOpcionLocalLamda(zonaLocal, cfgPaq, subtotalProductos) : null;
+    const opcionesLocales = resRutasMaestras.tiene_rutas_locales
+        ? (resRutasMaestras.opciones || [])
+        : (opcionLocalLegacy ? [opcionLocalLegacy] : []);
+
+    if (opcionLocalLegacy && cfgPaq.modo_local_reparto_lamda === 'REEMPLAZAR_POSTAL') {
         return {
             ok: true,
             cp_valido: true,
             cp: cpDigits,
-            proveedor_api: 'LOGISTICA_LOCAL_LAMDA',
-            origen_cotizacion: 'REPARTO_LOCAL_LAMDA',
+            proveedor_api: 'ENVIO_LOCAL_PROGRAMADO',
+            origen_cotizacion: 'REPARTO_LOCAL_PROGRAMADO',
             es_reparto_local_lamda: true,
             advertencia_api: null,
             embalaje,
             sugerencia_geo: sugerenciaGeo,
             zona_codigo: zonaLocal.codigo,
             zona_nombre: zonaLocal.nombre,
-            plazo_dias: opcionLocal.plazo_label,
-            sla_despacho_label: opcionLocal.plazo_label,
-            operadores_habilitados: ['LOGISTICA_LOCAL_LAMDA'],
-            operador_default: 'LOGISTICA_LOCAL_LAMDA',
+            plazo_dias: opcionLocalLegacy.plazo_label,
+            sla_despacho_label: opcionLocalLegacy.plazo_label,
+            operadores_habilitados: ['ENVIO_LOCAL_PROGRAMADO'],
+            operador_default: 'ENVIO_LOCAL_PROGRAMADO',
             permitir_domicilio: true,
             permitir_sucursal_correo: false,
-            alicuota_cobertura_flete_pct: opcionLocal.alicuota_cobertura_flete_pct,
-            envio_gratis_activo: opcionLocal.envio_local_gratis_desde_monto > 0 || opcionLocal.bonificado_por_zona,
-            envio_gratis_desde_monto: opcionLocal.envio_local_gratis_desde_monto,
-            califica_envio_gratis: opcionLocal.bonificado,
-            faltante_envio_gratis: opcionLocal.faltante_envio_local_gratis,
-            costo_domicilio_base: opcionLocal.costo_flete_real_api,
+            alicuota_cobertura_flete_pct: opcionLocalLegacy.alicuota_cobertura_flete_pct,
+            envio_gratis_activo: opcionLocalLegacy.envio_local_gratis_desde_monto > 0 || opcionLocalLegacy.bonificado_por_zona,
+            envio_gratis_desde_monto: opcionLocalLegacy.envio_local_gratis_desde_monto,
+            califica_envio_gratis: opcionLocalLegacy.bonificado,
+            faltante_envio_gratis: opcionLocalLegacy.faltante_envio_local_gratis,
+            costo_domicilio_base: opcionLocalLegacy.costo_flete_real_api,
             costo_sucursal_base: 0,
-            costo_domicilio_efectivo: opcionLocal.precio_final_cliente,
+            costo_domicilio_efectivo: opcionLocalLegacy.precio_final_cliente,
             costo_sucursal_efectivo: 0,
-            opciones: [opcionLocal]
+            opciones: [opcionLocalLegacy]
         };
     }
 
@@ -13694,7 +13888,7 @@ async function cotizarEnvioPostalDinamicoInterno(client, nodo, payload = {}) {
         };
     });
 
-    const opcionesFinales = opcionLocal ? [opcionLocal, ...opcionesExternas] : opcionesExternas;
+    const opcionesFinales = [...opcionesLocales, ...opcionesExternas];
     const optDom = opcionesFinales.find(o => o.modalidad_postal === 'DOMICILIO') || null;
     const optSuc = opcionesFinales.find(o => o.modalidad_postal === 'SUCURSAL') || null;
 
@@ -13704,7 +13898,11 @@ async function cotizarEnvioPostalDinamicoInterno(client, nodo, payload = {}) {
         cp: cpDigits,
         proveedor_api: cfgPaq.proveedor_api,
         origen_cotizacion: resCot.origen_cotizacion || 'TARIFARIO_ZONAL_CONFIGURADO',
-        es_reparto_local_lamda: Boolean(opcionLocal),
+        es_reparto_local: opcionesLocales.length > 0,
+        solo_ruta_local: false,
+        poligonos_cobertura: resRutasMaestras.poligonos_cobertura || [],
+        centro_mapa: resRutasMaestras.centro_mapa || null,
+        modo_coexistencia_postal: resRutasMaestras.modo_coexistencia_dominante || null,
         advertencia_api: resCot.advertencia_api || null,
         embalaje,
         sugerencia_geo: sugerenciaGeo,
@@ -13863,33 +14061,64 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
 
         const esPedidoPostal = modalidad === 'PAQUETERIA_DOMICILIO' || modalidad === 'PAQUETERIA_SUCURSAL';
         const postalRaw = (payload.postal && typeof payload.postal === 'object') ? payload.postal : payload;
+        const coordsPostalReq = esPedidoPostal
+            ? nodosRutasMaestrasService.normalizarCoordenadaCheckout(payload.latitud ?? postalRaw?.latitud, payload.longitud ?? postalRaw?.longitud)
+            : { valida: false, lat: null, lng: null };
 
         let datosPostalesValidados = null;
         if (esPedidoPostal) {
-            const cpDigits = String(postalRaw.cp_destino || postalRaw.codigo_postal || '').replace(/\D+/g, '');
+            const resRutasPre = await nodosRutasMaestrasService.obtenerResumenRutasMaestrasParaNodo(client, nodo, {
+                fechaReferencia: payload.fecha_hora_simulada || null
+            });
+            const opSolicitadoPre = String(postalRaw.operador_postal || configPaqNodo.operador_default || 'CORREO_ARGENTINO').trim().toUpperCase();
+            const opcionIdPre = String(postalRaw.opcion_id || '').trim();
+            const esRutaLocalSolicitada = Boolean(
+                resRutasPre.solo_ruta_local ||
+                opcionIdPre.startsWith('RUTA_LOCAL:') ||
+                ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO', 'ENVIO_LOCAL'].includes(opSolicitadoPre)
+            );
+
+            let cpDigits = String(postalRaw.cp_destino || postalRaw.codigo_postal || '').replace(/\D+/g, '').slice(0, 4);
             if (cpDigits.length !== 4) {
-                throw new Error('Por favor ingresá un Código Postal argentino válido de 4 dígitos.');
+                if (resRutasPre.solo_ruta_local) {
+                    if (!coordsPostalReq.valida) {
+                        const errPin = new Error('Por favor seleccioná tu ubicación exacta en el mapa para validar tu envío a domicilio.');
+                        errPin.statusCode = 400;
+                        throw errPin;
+                    }
+                    cpDigits = '1900';
+                } else {
+                    throw new Error('Por favor ingresá un Código Postal argentino válido de 4 dígitos.');
+                }
             }
-            const provNombre = String(postalRaw.provincia_nombre || postalRaw.provincia || '').trim();
+            const provNombre = String(postalRaw.provincia_nombre || postalRaw.provincia || (esRutaLocalSolicitada ? 'Buenos Aires' : '')).trim();
             const provObj = PROVINCIAS_ARGENTINA_CANONICAS.find(
                 p => p.nombre.toLowerCase() === provNombre.toLowerCase() || p.codigo.toLowerCase() === String(postalRaw.provincia_codigo || '').trim().toLowerCase()
             );
             const provFinalNombre = provObj ? provObj.nombre : provNombre;
-            const provFinalCodigo = provObj ? provObj.codigo : (String(postalRaw.provincia_codigo || '').trim().slice(0, 10) || null);
-            const localidadNombre = String(postalRaw.localidad_nombre || postalRaw.localidad || '').trim();
+            const provFinalCodigo = provObj ? provObj.codigo : (String(postalRaw.provincia_codigo || '').trim().slice(0, 10) || (esRutaLocalSolicitada ? 'AR-B' : null));
+            const sugLocCp = inferirProvinciaPorCp(cpDigits);
+            const localidadNombre = String(
+                postalRaw.localidad_nombre ||
+                postalRaw.localidad ||
+                (esRutaLocalSolicitada ? (sugLocCp?.localidad || 'La Plata') : '')
+            ).trim();
             if (!provFinalNombre || !localidadNombre) {
                 throw new Error('Por favor completá la Provincia y la Localidad de destino.');
             }
 
             const dniDigits = String(postalRaw.destinatario_dni || payload.destinatario_dni || '').replace(/\D+/g, '');
-            if (dniDigits.length < 7 || dniDigits.length > 11) {
+            if (dniDigits.length > 0 && (dniDigits.length < 7 || dniDigits.length > 11)) {
+                throw new Error('Por favor ingresá un DNI o CUIL válido (7 a 11 dígitos).');
+            }
+            if (!esRutaLocalSolicitada && (dniDigits.length < 7 || dniDigits.length > 11)) {
                 throw new Error('Por favor ingresá un DNI o CUIL válido (7 a 11 dígitos) para la etiqueta del correo.');
             }
 
-            const opSolicitado = String(postalRaw.operador_postal || configPaqNodo.operador_default || 'CORREO_ARGENTINO').trim().toUpperCase();
+            const opSolicitado = opSolicitadoPre;
             const operadorEfectivo = paqueteriaService.normalizarCodigoOperador(opSolicitado);
 
-            const modalidadPostal = modalidad === 'PAQUETERIA_SUCURSAL' ? 'SUCURSAL' : 'DOMICILIO';
+            const modalidadPostal = (modalidad === 'PAQUETERIA_SUCURSAL' && !resRutasPre.solo_ruta_local) ? 'SUCURSAL' : 'DOMICILIO';
             const calle = String(postalRaw.calle || '').trim();
             const sinNumero = Boolean(postalRaw.sin_numero);
             const altura = sinNumero ? 'S/N' : String(postalRaw.altura || '').trim();
@@ -13909,13 +14138,13 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             }
 
             datosPostalesValidados = {
-                opcion_id_solicitada: String(postalRaw.opcion_id || '').trim() || null,
+                opcion_id_solicitada: opcionIdPre || null,
                 operador_postal: operadorEfectivo,
                 modalidad_postal: modalidadPostal,
                 sucursal_codigo: sucursalCodigo,
                 sucursal_nombre: modalidadPostal === 'SUCURSAL' ? sucursalNombre : null,
                 destinatario_nombre: String(postalRaw.destinatario_nombre || vecinoNombre).trim(),
-                destinatario_dni: dniDigits,
+                destinatario_dni: dniDigits || null,
                 cp_destino: cpDigits,
                 provincia_codigo: provFinalCodigo,
                 provincia_nombre: provFinalNombre,
@@ -13994,7 +14223,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 throw errDisp;
             }
             if (of.es_combo && !esComboHabilitadoParaNodo(of.sku_nodo, mapaCombosSnapshot, skusDeshabilitadosTienda)) {
-                const errComboDisp = new Error(`El Combo [${of.sku_nodo}] contiene un componente actualmente deshabilitado por LAMDA.`);
+                const errComboDisp = new Error(`El Combo [${of.sku_nodo}] contiene un componente sin disponibilidad momentánea.`);
                 errComboDisp.statusCode = 409;
                 throw errComboDisp;
             }
@@ -14078,14 +14307,28 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 cp_destino: datosPostalesValidados.cp_destino,
                 provincia_nombre: datosPostalesValidados.provincia_nombre,
                 localidad_nombre: datosPostalesValidados.localidad_nombre,
+                latitud: coordsPostalReq?.lat ?? null,
+                longitud: coordsPostalReq?.lng ?? null,
+                vecino_telefono: telNormVecino,
+                fecha_hora_simulada: payload.fecha_hora_simulada || null,
                 subtotal: subtotalProductosVecino,
                 embalaje: embalajePedido
             });
             const opcionesDisp = Array.isArray(cotizacionPostalAplicada?.opciones) ? cotizacionPostalAplicada.opciones : [];
             if (datosPostalesValidados.opcion_id_solicitada) {
                 opcionPostalElegida = opcionesDisp.find(o => o.opcion_id === datosPostalesValidados.opcion_id_solicitada) || null;
+                if (!opcionPostalElegida && datosPostalesValidados.opcion_id_solicitada.startsWith('RUTA_LOCAL:')) {
+                    const errFueraZonaSel = new Error('La ubicación seleccionada quedó fuera de cobertura para esa entrega programada.');
+                    errFueraZonaSel.statusCode = 400;
+                    throw errFueraZonaSel;
+                }
             }
             if (!opcionPostalElegida) {
+                if (cotizacionPostalAplicada?.solo_ruta_local) {
+                    const errSoloLocal = new Error(cotizacionPostalAplicada.mensaje_fuera_de_zona || 'Tu ubicación está fuera de nuestra zona de entrega a domicilio actual.');
+                    errSoloLocal.statusCode = 400;
+                    throw errSoloLocal;
+                }
                 opcionPostalElegida = opcionesDisp.find(
                     o => o.modalidad_postal === datosPostalesValidados.modalidad_postal && o.operador_postal === datosPostalesValidados.operador_postal
                 ) || opcionesDisp.find(o => o.modalidad_postal === datosPostalesValidados.modalidad_postal) || opcionesDisp[0] || null;
@@ -14095,7 +14338,9 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 cargoEnvioBarrial = Number(opcionPostalElegida.precio_final_cliente || 0);
                 costoEnvioCotizadoApi = Number(opcionPostalElegida.costo_flete_real_api ?? cargoEnvioBarrial);
                 coberturaFiscalFlete = Number(opcionPostalElegida.cobertura_fiscal_flete || 0);
-                datosPostalesValidados.operador_postal = opcionPostalElegida.operador_postal || datosPostalesValidados.operador_postal;
+                datosPostalesValidados.operador_postal = opcionPostalElegida.es_ruta_local_programada
+                    ? 'LOGISTICA_LOCAL_LAMDA'
+                    : paqueteriaService.normalizarCodigoOperador(opcionPostalElegida.operador_postal || datosPostalesValidados.operador_postal);
                 if (datosPostalesValidados.modalidad_postal === 'SUCURSAL' && Array.isArray(opcionPostalElegida.pickup_points) && opcionPostalElegida.pickup_points.length > 0) {
                     const ptSel = opcionPostalElegida.pickup_points.find(
                         pt => String(pt.point_id) === String(datosPostalesValidados.sucursal_codigo || '')
@@ -14120,11 +14365,19 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
         } else if (modalidad === 'ENVIO_BARRIAL') {
             cargoEnvioBarrial = Number(nodo.cargo_envio_barrial || 0);
         }
+        const esRutaMaestraLocal = Boolean(esPedidoPostal && opcionPostalElegida?.es_ruta_local_programada && opcionPostalElegida?.ruta_maestra_id);
+        const rutaMaestraIdPedido = esRutaMaestraLocal ? Number(opcionPostalElegida.ruta_maestra_id) : null;
+        const rutaMaestraZonaIdPedido = (esRutaMaestraLocal && opcionPostalElegida?.ruta_maestra_zona_id)
+            ? Number(opcionPostalElegida.ruta_maestra_zona_id)
+            : null;
         const esLogisticaLocalLamda = Boolean(
             esPedidoPostal && (
+                esRutaMaestraLocal ||
                 opcionPostalElegida?.es_reparto_local_lamda ||
                 opcionPostalElegida?.proveedor_api === 'LOGISTICA_LOCAL_LAMDA' ||
-                datosPostalesValidados?.operador_postal === 'LOGISTICA_LOCAL_LAMDA'
+                opcionPostalElegida?.proveedor_api === 'ENVIO_LOCAL_PROGRAMADO' ||
+                datosPostalesValidados?.operador_postal === 'LOGISTICA_LOCAL_LAMDA' ||
+                datosPostalesValidados?.operador_postal === 'ENVIO_LOCAL_PROGRAMADO'
             )
         );
 
@@ -14175,7 +14428,12 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
         );
         const horasTtlReserva = Math.max(1, Number(cfgHorasRes.rows[0]?.horas_ttl || 24));
         const reservaStockEstadoInicial = estadoPago === 'PENDIENTE_TRANSFERENCIA' ? 'ACTIVA' : 'CONFIRMADA';
-        const corteCicloPedido = resolverCorteCicloParaPedido(nodo, proxima, horasTtlReserva);
+        const proximaEfectivaPedido = (esRutaMaestraLocal && opcionPostalElegida?.calendario?.asignada)
+            ? opcionPostalElegida.calendario
+            : proxima;
+        const corteCicloPedido = resolverCorteCicloParaPedido(nodo, proximaEfectivaPedido, horasTtlReserva, {
+            forzarCorteRutaMaestra: esRutaMaestraLocal
+        });
         const reservaExpiraAt = estadoPago === 'PENDIENTE_TRANSFERENCIA' ? corteCicloPedido.fecha_corte_ciclo_at : null;
 
         // Registrar o actualizar el comprador de forma determinista por clave única (nodo_id, telefono_normalizado)
@@ -14464,19 +14722,28 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 ? direccionBarrialValidada
                 : (nodo.direccion_retiro || nodo.barrio_zona || ''));
 
-        const fechaEntregaIsoEfectiva = esPedidoPostal
-            ? new Date().toISOString().slice(0, 10)
-            : entregaAsignada.fecha_entrega_iso;
-        const fechaEntregaLabelEfectiva = esPedidoPostal
-            ? (esLogisticaLocalLamda && opcionPostalElegida?.plazo_label
-                ? opcionPostalElegida.plazo_label
-                : (configPaqNodo.sla_despacho_label || 'Despacho en 24 a 48 hs hábiles'))
-            : entregaAsignada.label_completo;
-        const ventanaLabelEfectiva = esPedidoPostal && datosPostalesValidados
-            ? (esLogisticaLocalLamda
-                ? `${opcionPostalElegida?.zona_local_nombre || 'Gran La Plata'} · Ruta Local LAMDA (CP ${datosPostalesValidados.cp_destino})`
-                : `${formatearOperadorPostalLabel(datosPostalesValidados.operador_postal)} · ${datosPostalesValidados.modalidad_postal === 'SUCURSAL' ? 'Retiro en Sucursal' : 'Envío a Domicilio'} (CP ${datosPostalesValidados.cp_destino})`)
-            : entregaAsignada.ventana_retiro;
+        const fechaEntregaIsoEfectiva = esRutaMaestraLocal
+            ? opcionPostalElegida.fecha_entrega_iso
+            : (esPedidoPostal
+                ? new Date().toISOString().slice(0, 10)
+                : entregaAsignada.fecha_entrega_iso);
+        const fechaEntregaLabelEfectiva = esRutaMaestraLocal
+            ? nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(opcionPostalElegida.plazo_label)
+            : (esPedidoPostal
+                ? (esLogisticaLocalLamda && opcionPostalElegida?.plazo_label
+                    ? nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(opcionPostalElegida.plazo_label)
+                    : (configPaqNodo.sla_despacho_label || 'Despacho en 24 a 48 hs hábiles'))
+                : entregaAsignada.label_completo);
+        const ventanaLabelEfectiva = esRutaMaestraLocal
+            ? nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(opcionPostalElegida.franja_horaria_entrega || '09:00 a 16:00 hs')
+            : (esPedidoPostal && datosPostalesValidados
+                ? (esLogisticaLocalLamda
+                    ? `${opcionPostalElegida?.zona_local_nombre || 'Zona de entrega'} · Envío a domicilio (CP ${datosPostalesValidados.cp_destino})`
+                    : `${formatearOperadorPostalLabel(datosPostalesValidados.operador_postal)} · ${datosPostalesValidados.modalidad_postal === 'SUCURSAL' ? 'Retiro en Sucursal' : 'Envío a Domicilio'} (CP ${datosPostalesValidados.cp_destino})`)
+                : entregaAsignada.ventana_retiro);
+        const entrarEnCorteActualEfectivo = esRutaMaestraLocal
+            ? !Boolean(opcionPostalElegida?.calendario?.paso_horario_corte)
+            : (esPedidoPostal ? true : !proxima.paso_horario_corte);
 
         const trackingToken = generarTrackingTokenPedidoNodo();
 
@@ -14497,14 +14764,16 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 subtotal_productos_vecino, cargo_envio_barrial, total_vecino,
                 total_base_lamda, ganancia_total_gestor, observaciones_vecino,
                 alicuota_iva_margen_pct, alicuota_iibb_margen_pct,
-                retencion_iva_margen, retencion_iibb_margen, retencion_fiscal_margen
+                retencion_iva_margen, retencion_iibb_margen, retencion_fiscal_margen,
+                ruta_maestra_id, ruta_maestra_zona_id
              ) VALUES (
                 $1,$2,$3,$4,$5,$26,$27,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'CONFIRMADO_VECINO',
                 $33::varchar, $34::timestamptz,
                 $35::timestamptz, $36::varchar,
                 $37::varchar, $38::varchar, $39::varchar, $40::varchar,
                 $41::boolean, $42::varchar, $43::varchar, $44::varchar,
-                $18,1,$25,false,$19,$20,$21,$22,$23,$24,$28,$29,$30,$31,$32
+                $18,1,$25,false,$19,$20,$21,$22,$23,$24,$28,$29,$30,$31,$32,
+                $45::int, $46::int
              ) RETURNING *`,
             [
                 codigoPedido,
@@ -14521,7 +14790,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 fechaEntregaIsoEfectiva,
                 fechaEntregaLabelEfectiva,
                 ventanaLabelEfectiva,
-                esPedidoPostal ? true : !proxima.paso_horario_corte,
+                entrarEnCorteActualEfectivo,
                 medioPago,
                 estadoPago,
                 trackingToken,
@@ -14550,7 +14819,9 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 domEstructurado ? Boolean(domEstructurado.domicilio_sin_numero) : false,
                 domEstructurado ? domEstructurado.domicilio_piso_depto : null,
                 domEstructurado ? domEstructurado.domicilio_entrecalles : null,
-                domEstructurado ? domEstructurado.domicilio_referencia : null
+                domEstructurado ? domEstructurado.domicilio_referencia : null,
+                rutaMaestraIdPedido,
+                rutaMaestraZonaIdPedido
             ]
         );
         const pedidoRow = insPed.rows[0];
@@ -14559,8 +14830,13 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
         if (esPedidoPostal && datosPostalesValidados) {
             const snapshotCot = {
                 origen_cotizacion: cotizacionPostalAplicada?.origen_cotizacion || 'TARIFARIO_ZONAL_CONFIGURADO',
-                proveedor_api: opcionPostalElegida?.proveedor_api || configPaqNodo.proveedor_api || 'MANUAL_TARIFARIO',
-                es_reparto_local_lamda: esLogisticaLocalLamda,
+                proveedor_api: esLogisticaLocalLamda
+                    ? 'ENVIO_LOCAL_PROGRAMADO'
+                    : (opcionPostalElegida?.proveedor_api || configPaqNodo.proveedor_api || 'MANUAL_TARIFARIO'),
+                es_ruta_local_programada: esRutaMaestraLocal,
+                ruta_maestra_id: rutaMaestraIdPedido,
+                ruta_maestra_zona_id: rutaMaestraZonaIdPedido,
+                fecha_entrega_iso: esRutaMaestraLocal ? fechaEntregaIsoEfectiva : null,
                 alicuota_cobertura_flete_pct: Number(opcionPostalElegida?.alicuota_cobertura_flete_pct ?? (coberturaFiscalFlete > 0 ? (configPaqNodo.alicuota_cobertura_flete_pct ?? 2.5) : 0)),
                 cobertura_fiscal_flete: coberturaFiscalFlete,
                 latitud: latPedidoFinal,
@@ -14569,16 +14845,18 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 embalaje: embalajePedido,
                 opcion_elegida: opcionPostalElegida ? {
                     opcion_id: opcionPostalElegida.opcion_id,
-                    carrier_id: opcionPostalElegida.carrier_id,
-                    carrier_nombre: opcionPostalElegida.carrier_nombre,
-                    operador_postal: opcionPostalElegida.operador_postal,
+                    carrier_id: esLogisticaLocalLamda ? 'ENVIO_LOCAL' : opcionPostalElegida.carrier_id,
+                    carrier_nombre: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(opcionPostalElegida.carrier_nombre),
+                    operador_postal: esLogisticaLocalLamda ? 'ENVIO_LOCAL_PROGRAMADO' : opcionPostalElegida.operador_postal,
                     service_type: opcionPostalElegida.service_type,
-                    logistic_type: opcionPostalElegida.logistic_type,
+                    logistic_type: esLogisticaLocalLamda ? 'reparto_local_programado' : opcionPostalElegida.logistic_type,
                     modalidad_postal: opcionPostalElegida.modalidad_postal,
-                    es_reparto_local_lamda: Boolean(opcionPostalElegida.es_reparto_local_lamda),
+                    es_ruta_local_programada: esRutaMaestraLocal,
+                    ruta_maestra_id: rutaMaestraIdPedido,
+                    ruta_maestra_zona_id: rutaMaestraZonaIdPedido,
                     zona_local_codigo: opcionPostalElegida.zona_local_codigo || null,
-                    zona_local_nombre: opcionPostalElegida.zona_local_nombre || null,
-                    plazo_label: opcionPostalElegida.plazo_label,
+                    zona_local_nombre: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(opcionPostalElegida.zona_local_nombre || ''),
+                    plazo_label: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(opcionPostalElegida.plazo_label),
                     fecha_estimada: opcionPostalElegida.fecha_estimada,
                     cobertura_fiscal_flete: coberturaFiscalFlete,
                     desglose_montos: opcionPostalElegida.desglose_montos
@@ -14606,7 +14884,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                     datosPostalesValidados.sucursal_codigo,
                     datosPostalesValidados.sucursal_nombre,
                     datosPostalesValidados.destinatario_nombre,
-                    datosPostalesValidados.destinatario_dni,
+                    datosPostalesValidados.destinatario_dni || '',
                     datosPostalesValidados.cp_destino,
                     datosPostalesValidados.provincia_codigo,
                     datosPostalesValidados.provincia_nombre,
@@ -14725,26 +15003,45 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
 
         await sincronizarNodosConCircuitoOperativoLamda(null, { pedidoId: Number(pedidoRow.id) }).catch(() => {});
 
+        const pedidoPublicoRet = {
+            ...pedidoRow,
+            fecha_entrega_label: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(pedidoRow.fecha_entrega_label || ''),
+            ventana_horaria_label: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(pedidoRow.ventana_horaria_label || ''),
+            lote_canasto_id: loteCanastoId,
+            codigo_vecino: codigoVecino,
+            portal_token: portalTokenVecino,
+            telefono_normalizado: telNormVecino,
+            saldo_subcuenta_vecino: saldoVecinoActual,
+            domicilios_guardados: domiciliosGuardadosFinal,
+            envio_postal: envioPostalRow ? (() => {
+                const epClean = {
+                    ...envioPostalRow,
+                    operador_postal: esLogisticaLocalLamda ? 'ENVIO_LOCAL_PROGRAMADO' : envioPostalRow.operador_postal,
+                    operador_label: esLogisticaLocalLamda ? 'Envío a domicilio' : formatearOperadorPostalLabel(envioPostalRow.operador_postal),
+                    proveedor_api: esLogisticaLocalLamda ? 'ENVIO_LOCAL_PROGRAMADO' : envioPostalRow.proveedor_api,
+                    modo_imposicion: esLogisticaLocalLamda ? 'PROGRAMADO' : envioPostalRow.modo_imposicion,
+                    numero_tracking: nodosRutasMaestrasService.sanitizarTrackingPublicoMarcaBlanca(envioPostalRow.numero_tracking)
+                };
+                delete epClean.costo_flete_lamda;
+                return epClean;
+            })() : null,
+            items: itemsValidados.map(it => ({
+                articulo_catalogo_id: it.articulo_catalogo_id,
+                sku_nodo: it.sku_nodo,
+                nombre_publico: it.nombre_vidriera_vecino || it.nombre_publico,
+                presentacion_etiqueta: it.presentacion_etiqueta,
+                cantidad: it.cantidad,
+                precio_unitario_vecino: it.precio_unitario_vecino,
+                subtotal_vecino: it.subtotal_vecino
+            }))
+        };
+        delete pedidoPublicoRet.total_base_lamda;
+        delete pedidoPublicoRet.ganancia_total_gestor;
+        delete pedidoPublicoRet.secuencia_operativa_lamda;
+        delete pedidoPublicoRet.estado_delivery_lamda;
+
         return {
-            pedido: {
-                ...pedidoRow,
-                lote_canasto_id: loteCanastoId,
-                codigo_vecino: codigoVecino,
-                portal_token: portalTokenVecino,
-                telefono_normalizado: telNormVecino,
-                saldo_subcuenta_vecino: saldoVecinoActual,
-                domicilios_guardados: domiciliosGuardadosFinal,
-                envio_postal: envioPostalRow,
-                items: itemsValidados.map(it => ({
-                    articulo_catalogo_id: it.articulo_catalogo_id,
-                    sku_nodo: it.sku_nodo,
-                    nombre_publico: it.nombre_vidriera_vecino || it.nombre_publico,
-                    presentacion_etiqueta: it.presentacion_etiqueta,
-                    cantidad: it.cantidad,
-                    precio_unitario_vecino: it.precio_unitario_vecino,
-                    subtotal_vecino: it.subtotal_vecino
-                }))
-            },
+            pedido: pedidoPublicoRet,
             nodo_pago_info: {
                 nombre_marca: nodo.nombre_marca,
                 banco: nodo.banco_display || cfgCanalPedido.banco_recaudador,
@@ -15252,6 +15549,7 @@ async function liberarReservasVencidasNodos(runner = null) {
           AND UPPER(COALESCE(estado_pago, '')) NOT IN ('CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR')
           AND COALESCE(fecha_corte_ciclo_at, reserva_stock_expira_at) IS NOT NULL
           AND COALESCE(fecha_corte_ciclo_at, reserva_stock_expira_at) <= NOW()
+          AND COALESCE(reserva_stock_estado, '') <> 'CONFIRMADA'
           AND (reserva_stock_estado = 'ACTIVA' OR COALESCE(ciclo_vencido_sin_pago, false) = false)
         RETURNING id, codigo_pedido, nodo_id, presupuesto_id_local, estado_operativo
     `);
@@ -23780,8 +24078,10 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
         modalidad_entrega: pedidoRow.modalidad_entrega,
         direccion_entrega: pedidoRow.direccion_entrega || '',
         entrecalles_referencia: pedidoRow.entrecalles_referencia || '',
-        fecha_entrega_label: pedidoRow.fecha_entrega_label || '',
-        ventana_horaria_label: pedidoRow.ventana_horaria_label || '',
+        fecha_entrega_comprometida: pedidoRow.fecha_entrega_comprometida || null,
+        fecha_entrega_label: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(pedidoRow.fecha_entrega_label || ''),
+        ventana_horaria_label: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(pedidoRow.ventana_horaria_label || ''),
+        ruta_maestra_id: pedidoRow.ruta_maestra_id ? Number(pedidoRow.ruta_maestra_id) : null,
         medio_pago: pedidoRow.medio_pago,
         estado_pago: pedidoRow.estado_pago,
         impactado_cta_cte_pago: Boolean(pedidoRow.impactado_cta_cte_pago),
@@ -23803,19 +24103,22 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
         total_vecino: Number(pedidoRow.total_vecino || 0),
         observaciones_vecino: pedidoRow.observaciones_vecino || '',
         created_at: pedidoRow.created_at,
-        envio_postal: envioPostal ? {
-            operador_postal: envioPostal.operador_postal,
-            operador_label: formatearOperadorPostalLabel(envioPostal.operador_postal),
-            modalidad_postal: envioPostal.modalidad_postal,
-            sucursal_nombre: envioPostal.sucursal_nombre || null,
-            cp_destino: envioPostal.cp_destino,
-            provincia_nombre: envioPostal.provincia_nombre,
-            localidad_nombre: envioPostal.localidad_nombre,
-            costo_envio_cliente: Number(envioPostal.costo_envio_cliente || 0),
-            numero_tracking: envioPostal.numero_tracking || null,
-            url_tracking_carrier: envioPostal.url_tracking_carrier || null,
-            estado_envio: envioPostal.estado_envio || 'PENDIENTE_DESPACHO'
-        } : null
+        envio_postal: envioPostal ? (() => {
+            const esLocalEp = Boolean(pedidoRow.ruta_maestra_id) || ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(envioPostal.operador_postal || '').toUpperCase());
+            return {
+                operador_postal: esLocalEp ? 'ENVIO_LOCAL_PROGRAMADO' : envioPostal.operador_postal,
+                operador_label: esLocalEp ? 'Envío a domicilio' : formatearOperadorPostalLabel(envioPostal.operador_postal),
+                modalidad_postal: envioPostal.modalidad_postal,
+                sucursal_nombre: envioPostal.sucursal_nombre || null,
+                cp_destino: envioPostal.cp_destino,
+                provincia_nombre: envioPostal.provincia_nombre,
+                localidad_nombre: envioPostal.localidad_nombre,
+                costo_envio_cliente: Number(envioPostal.costo_envio_cliente || 0),
+                numero_tracking: nodosRutasMaestrasService.sanitizarTrackingPublicoMarcaBlanca(envioPostal.numero_tracking || ''),
+                url_tracking_carrier: esLocalEp ? null : (envioPostal.url_tracking_carrier || null),
+                estado_envio: envioPostal.estado_envio || 'PENDIENTE_DESPACHO'
+            };
+        })() : null
     };
     const medioPagoSegNorm = String(pedidoRow.medio_pago || 'TRANSFERENCIA').toUpperCase();
     const totalUnidadesSeg = itemsRes.rows.reduce((acc, x) => acc + Number(x.cantidad || 0), 0);
@@ -24260,8 +24563,10 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
                 modalidad_entrega: p.modalidad_entrega,
                 direccion_entrega: dirPublicaOEnmascarada,
                 entrecalles_referencia: '',
-                fecha_entrega_label: p.fecha_entrega_label || '',
-                ventana_horaria_label: p.ventana_horaria_label || '',
+                fecha_entrega_comprometida: p.fecha_entrega_comprometida || null,
+                fecha_entrega_label: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(p.fecha_entrega_label || ''),
+                ventana_horaria_label: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(p.ventana_horaria_label || ''),
+                ruta_maestra_id: p.ruta_maestra_id ? Number(p.ruta_maestra_id) : null,
                 fecha_corte_ciclo_at: p.fecha_corte_ciclo_at || null,
                 fecha_corte_ciclo_label: p.fecha_corte_ciclo_label || '',
                 ciclo_vencido_sin_pago: Boolean(p.ciclo_vencido_sin_pago),
@@ -24291,19 +24596,22 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
                 created_at: p.created_at,
                 capacidades_gestion: capsWa,
                 qr_retiro: qrRetiroWa,
-                envio_postal: epWa ? {
-                    operador_postal: epWa.operador_postal,
-                    operador_label: formatearOperadorPostalLabel(epWa.operador_postal),
-                    modalidad_postal: epWa.modalidad_postal,
-                    sucursal_nombre: epWa.sucursal_nombre || null,
-                    cp_destino: epWa.cp_destino,
-                    provincia_nombre: epWa.provincia_nombre,
-                    localidad_nombre: epWa.localidad_nombre,
-                    costo_envio_cliente: Number(epWa.costo_envio_cliente || 0),
-                    numero_tracking: epWa.numero_tracking || null,
-                    url_tracking_carrier: epWa.url_tracking_carrier || null,
-                    estado_envio: epWa.estado_envio || 'PENDIENTE_DESPACHO'
-                } : null
+                envio_postal: epWa ? (() => {
+                    const esLocalEpWa = Boolean(p.ruta_maestra_id) || ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(epWa.operador_postal || '').toUpperCase());
+                    return {
+                        operador_postal: esLocalEpWa ? 'ENVIO_LOCAL_PROGRAMADO' : epWa.operador_postal,
+                        operador_label: esLocalEpWa ? 'Envío a domicilio' : formatearOperadorPostalLabel(epWa.operador_postal),
+                        modalidad_postal: epWa.modalidad_postal,
+                        sucursal_nombre: epWa.sucursal_nombre || null,
+                        cp_destino: epWa.cp_destino,
+                        provincia_nombre: epWa.provincia_nombre,
+                        localidad_nombre: epWa.localidad_nombre,
+                        costo_envio_cliente: Number(epWa.costo_envio_cliente || 0),
+                        numero_tracking: nodosRutasMaestrasService.sanitizarTrackingPublicoMarcaBlanca(epWa.numero_tracking || ''),
+                        url_tracking_carrier: esLocalEpWa ? null : (epWa.url_tracking_carrier || null),
+                        estado_envio: epWa.estado_envio || 'PENDIENTE_DESPACHO'
+                    };
+                })() : null
             },
             items: itemsMap.get(pid) || [],
             seguimiento,

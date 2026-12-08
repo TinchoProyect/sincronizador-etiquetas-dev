@@ -104,10 +104,17 @@ function construirCteReservasUnificadas(opciones = {}) {
                 )
             )
           )
-          AND npv.reserva_stock_estado = 'ACTIVA'
-          AND COALESCE(npv.ciclo_vencido_sin_pago, false) = false
-          AND COALESCE(npv.fecha_corte_ciclo_at, npv.reserva_stock_expira_at) > NOW()
-          AND COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'SUSPENDIDO_NODO')
+          AND (
+              (
+                npv.reserva_stock_estado = 'ACTIVA'
+                AND COALESCE(npv.ciclo_vencido_sin_pago, false) = false
+                AND COALESCE(npv.fecha_corte_ciclo_at, npv.reserva_stock_expira_at) > NOW()
+              )
+              OR (
+                npv.reserva_stock_estado = 'CONFIRMADA'
+              )
+          )
+          AND COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'SUSPENDIDO_NODO', 'ENTREGADO', 'ENTREGADO_VECINO')
           AND COALESCE(npv.stock_descontado_deposito, false) = false
           AND COALESCE(npv.stock_descontado_fulfillment, false) = false${clausulaExcluirPedidoNodo}
       ),

@@ -46,7 +46,7 @@ const OPERADORES_META = {
     },
     LOGISTICA_LOCAL_LAMDA: {
         codigo: 'LOGISTICA_LOCAL_LAMDA',
-        nombre: 'Ruta Local LAMDA'
+        nombre: 'Envío a domicilio'
     },
     OTRO: {
         codigo: 'OTRO',
@@ -77,7 +77,13 @@ function normalizarCodigoOperador(raw = '') {
     if (val === 'URBANO' || val.includes('URBANO')) return 'URBANO';
     if (val === 'CRUZ_DEL_SUR' || val.includes('CRUZ_DEL_SUR')) return 'CRUZ_DEL_SUR';
     if (val === 'VIA_CARGO' || val === 'VIACARGO' || val.includes('VIA_CARGO')) return 'VIA_CARGO';
-    if (val === 'LOGISTICA_LOCAL_LAMDA' || val === 'LOCAL_LAMDA' || val === 'RUTA_LOCAL_LAMDA') return 'LOGISTICA_LOCAL_LAMDA';
+    if (
+        val === 'LOGISTICA_LOCAL_LAMDA' ||
+        val === 'LOCAL_LAMDA' ||
+        val === 'RUTA_LOCAL_LAMDA' ||
+        val === 'ENVIO_LOCAL_PROGRAMADO' ||
+        val === 'ENVIO_LOCAL'
+    ) return 'LOGISTICA_LOCAL_LAMDA';
     if (val === 'OTRO' || val === 'MANUAL') return 'OTRO';
     return 'OTRO';
 }

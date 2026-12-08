@@ -3738,6 +3738,20 @@
       return Boolean(puedePaq && !puedeRetiro && !puedeReparto);
     }
 
+    function tieneRutasLocalesActivasTienda(nodoObj = STATE.nodo) {
+      const n = nodoObj || STATE.nodo || {};
+      return Boolean(
+        n.tiene_rutas_locales ||
+        STATE.rutasLocales?.tiene_rutas_locales ||
+        (Array.isArray(STATE.rutasLocales?.rutas_resumen) && STATE.rutasLocales.rutas_resumen.length > 0)
+      );
+    }
+
+    function esSoloRutaLocalTienda(nodoObj = STATE.nodo) {
+      const n = nodoObj || STATE.nodo || {};
+      return Boolean(n.solo_ruta_local || STATE.rutasLocales?.solo_ruta_local);
+    }
+
     function obtenerConfigPaqueteriaTienda(nodoObj = STATE.nodo) {
       const raw = (nodoObj?.config_paqueteria && typeof nodoObj.config_paqueteria === 'object') ? nodoObj.config_paqueteria : {};
       const ops = Array.isArray(raw.operadores_habilitados) && raw.operadores_habilitados.length > 0
@@ -3768,7 +3782,7 @@
 
     function formatearOperadorPostalTienda(opRaw = '') {
       const op = String(opRaw || '').trim().toUpperCase();
-      if (op === 'LOGISTICA_LOCAL_LAMDA') return 'Ruta Local LAMDA';
+      if (op === 'ENVIO_LOCAL_PROGRAMADO' || op === 'LOGISTICA_LOCAL_LAMDA' || op === 'ENVIO_LOCAL') return 'Envío a domicilio';
       if (op === 'ANDREANI') return 'Andreani';
       if (op === 'OCA') return 'OCA';
       if (op === 'ANDESMAR') return 'Andesmar';
@@ -5127,6 +5141,7 @@
       guardarUltimoSlugTienda(STATE.slug);
       STATE.nodosDisponibles = data.nodos_disponibles || [];
       STATE.proximaEntrega = data.proxima_entrega;
+      STATE.rutasLocales = data.rutas_locales || null;
       STATE.productos = data.ofertas_publicadas || [];
       depurarCarritoPorDisponibilidadStock();
       asegurarModalidadEntregaValida();
@@ -5149,9 +5164,11 @@
       renderizarBarraPwaTienda();
       verificarEstadoRealAccesoDirectoTienda();
       const bajadaEfectiva = STATE.nodo.bajada_marca || STATE.nodo.subtitulo_marca || (
-        esPerfilEcommerceTienda(STATE.nodo)
-          ? 'Tienda Online Oficial · Envíos a todo el país'
-          : 'Pedidos comunitarios del barrio'
+        esSoloRutaLocalTienda(STATE.nodo)
+          ? 'Envíos locales a domicilio'
+          : (esPerfilEcommerceTienda(STATE.nodo)
+              ? 'Tienda Online Oficial · Envíos a todo el país'
+              : 'Pedidos comunitarios del barrio')
       );
       sincronizarTituloYMetaPwaTienda(STATE.nodo.nombre_marca);
 
@@ -6200,13 +6217,20 @@
       const fmtTiempo = formatearTiempoRestanteCierreTienda(msRest);
 
       const esLocal = esRetiroComercialLocalTienda(n);
-      const permiteEnvio = Boolean(n.permitir_envio_barrial);
-      const permiteRetiro = Boolean(n.permitir_retiro_nodo !== false);
+      const tieneRutasLoc = tieneRutasLocalesActivasTienda(n) || asig.origen === 'RUTA_MAESTRA';
+      const soloRutaLoc = esSoloRutaLocalTienda(n);
+      const rutasResumen = Array.isArray(STATE.rutasLocales?.rutas_resumen) ? STATE.rutasLocales.rutas_resumen : [];
+      const permiteEnvio = Boolean(n.permitir_envio_barrial) || tieneRutasLoc;
+      const permiteRetiro = Boolean(n.permitir_retiro_nodo !== false) && !soloRutaLoc;
       const cargoEnvio = Number(n.cargo_envio_barrial || 0);
       const nombreMarca = String(n.nombre_marca || 'la tienda').trim();
 
       let tituloModal = 'Próxima entrega semanal';
-      if (esLocal) {
+      if (tieneRutasLoc) {
+        tituloModal = rutasResumen.length > 1
+          ? `Próximas entregas a domicilio`
+          : `Próximo envío a domicilio · ${asig.dia_entrega_nombre || 'Programado'}`;
+      } else if (esLocal) {
         tituloModal = `Próxima tanda en ${nombreMarca}`;
       } else if (permiteEnvio && !permiteRetiro) {
         tituloModal = 'Próximo reparto en el barrio';
@@ -6242,7 +6266,23 @@
       }
 
       let modalidadDetalle = '';
-      if (esLocal) {
+      if (tieneRutasLoc) {
+        const rutaRef = rutasResumen.find(r => Number(r.ruta_maestra_id) === Number(asig.ruta_maestra_id)) || rutasResumen[0] || null;
+        if (rutaRef) {
+          const costoNum = Number(rutaRef.tarifa_neta_base ?? rutaRef.costo_envio_final ?? 0);
+          const umbralGratis = Number(rutaRef.envio_gratis_desde ?? rutaRef.envio_gratis_desde_monto ?? 0);
+          const tituloR = rutaRef.titulo_checkout || rutaRef.nombre_publico || 'Reparto programado';
+          if (costoNum <= 0) {
+            modalidadDetalle = `Envío a domicilio sin cargo (${tituloR})`;
+          } else if (umbralGratis > 0) {
+            modalidadDetalle = `Envío a domicilio (Bonificado desde ${fmt(umbralGratis)})`;
+          } else {
+            modalidadDetalle = `Envío a domicilio programado (${tituloR})`;
+          }
+        } else {
+          modalidadDetalle = 'Envío a domicilio en recorrido programado';
+        }
+      } else if (esLocal) {
         const infoLoc = obtenerInfoRetiroLocalTienda(n);
         modalidadDetalle = `Retiro sin cargo en ${infoLoc.nombre_punto}${infoLoc.direccion_corta ? ` (${infoLoc.direccion_corta})` : ''}`;
       } else if (permiteEnvio && !permiteRetiro) {
@@ -6255,9 +6295,24 @@
         modalidadDetalle = `Retiro sin cargo o envío barrial${cargoEnvio > 0 ? ` (${fmt(cargoEnvio)})` : ' sin cargo'}`;
       }
 
+      const rutasAdicionales = tieneRutasLoc && rutasResumen.length > 1
+        ? rutasResumen.map(r => {
+            const proxR = r.calendario?.asignada || r.proxima_entrega?.asignada;
+            const dStr = proxR
+              ? `${proxR.dia_entrega_nombre || r.dia_entrega_nombre} ${proxR.fecha_entrega_corta || ''}`.trim()
+              : (r.dia_entrega_nombre || '');
+            const franjaStr = r.franja_horaria_entrega || r.ventana_horaria_label || '';
+            return {
+              nombre: r.titulo_checkout || r.nombre_publico || 'Envío a domicilio',
+              entrega: `${dStr}${franjaStr ? ' · ' + franjaStr : ''}`,
+              corte: proxR?.label_corte || ''
+            };
+          })
+        : [];
+
       return {
         titulo: tituloModal,
-        subtitulo: `Tanda semanal · ${nombreMarca}`,
+        subtitulo: tieneRutasLoc ? `Envío programado · ${nombreMarca}` : `Tanda semanal · ${nombreMarca}`,
         cierre_fecha_hora: cierreFechaHora,
         es_excepcion: esExcepcion,
         nota_excepcion: notaExcepcion,
@@ -6265,7 +6320,10 @@
         contador_pill: fmtTiempo.pill,
         ventana_entrega: ventanaEntregaTexto,
         modalidad_detalle: modalidadDetalle,
-        mensaje_antipresion: 'Trabajamos por tandas semanales para prepararte todo fresco. Si no llegás a pedir para este cierre, no pasa nada: la tienda queda abierta automáticamente para la entrega de la semana siguiente.'
+        rutas_adicionales: rutasAdicionales,
+        mensaje_antipresion: tieneRutasLoc
+          ? 'Trabajamos con recorridos semanales programados para llevarte todo fresco a tu puerta. Si pedís después del corte, tu orden pasa automáticamente a la próxima salida disponible.'
+          : 'Trabajamos por tandas semanales para prepararte todo fresco. Si no llegás a pedir para este cierre, no pasa nada: la tienda queda abierta automáticamente para la entrega de la semana siguiente.'
       };
     }
     window.construirDatosModalCierreTandaTienda = construirDatosModalCierreTandaTienda;
@@ -6278,7 +6336,8 @@
 
       const prox = STATE.proximaEntrega;
       const asig = prox?.asignada;
-      if (esPerfilEcommerceTienda(STATE.nodo) || !asig || !asig.timestamp_corte) {
+      const mostrarPorRutas = tieneRutasLocalesActivasTienda(STATE.nodo);
+      if ((esPerfilEcommerceTienda(STATE.nodo) && !mostrarPorRutas) || !asig || !asig.timestamp_corte) {
         btn.classList.remove('visible');
         if (heroInner) heroInner.classList.remove('has-live-cierre');
         return;
@@ -6336,7 +6395,8 @@
       const btn = document.getElementById('btn-cierre-vivo-header');
       const heroInner = document.querySelector('.hero-inner');
       const prox = STATE.proximaEntrega;
-      if (esPerfilEcommerceTienda(STATE.nodo) || !prox?.asignada?.timestamp_corte) {
+      const mostrarPorRutas = tieneRutasLocalesActivasTienda(STATE.nodo);
+      if ((esPerfilEcommerceTienda(STATE.nodo) && !mostrarPorRutas) || !prox?.asignada?.timestamp_corte) {
         if (btn) btn.classList.remove('visible');
         if (heroInner) heroInner.classList.remove('has-live-cierre');
         return;
@@ -6399,6 +6459,20 @@
             ` : ''}
           </div>
 
+          ${Array.isArray(datos.rutas_adicionales) && datos.rutas_adicionales.length > 1 ? `
+            <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:14px; padding:11px 13px;">
+              <div style="font-size:0.72rem; font-weight:900; text-transform:uppercase; letter-spacing:0.03em; color:var(--text); margin-bottom:6px;">Días de recorrido disponibles</div>
+              <div style="display:flex; flex-direction:column; gap:5px; font-size:0.8rem; color:var(--text);">
+                ${datos.rutas_adicionales.map(ra => `
+                  <div style="display:flex; justify-content:space-between; gap:8px;">
+                    <strong>${esc(ra.nombre)}</strong>
+                    <span style="color:var(--muted); font-weight:700;">${esc(ra.entrega)}</span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+
           <div style="background:var(--bg); border:1px solid var(--border); border-radius:14px; padding:11px 13px; font-size:0.82rem; font-weight:700; color:var(--muted); line-height:1.45;">
             ${esc(datos.mensaje_antipresion)}
           </div>
@@ -6444,6 +6518,15 @@
       const chip = document.getElementById('btn-chip-envios');
       const iconEl = document.getElementById('chip-envios-icon');
       if (!chip) return;
+
+      if (esSoloRutaLocalTienda(STATE.nodo)) {
+        const pasoCorte = Boolean(STATE.proximaEntrega?.paso_horario_corte);
+        chip.classList.toggle('after-cutoff', pasoCorte);
+        chip.setAttribute('title', 'Ver días de entrega a domicilio, cobertura y bonificación');
+        if (iconEl) iconEl.textContent = pasoCorte ? '⏭️' : '🚚';
+        renderBarraProgresoEnvioGratis();
+        return;
+      }
 
       if (esPerfilEcommerceTienda(STATE.nodo)) {
         chip.classList.remove('after-cutoff');
@@ -6495,6 +6578,87 @@
       const nodo = STATE.nodo || {};
       const nombreMarca = nodo.nombre_marca || 'la tienda';
       const esEc = esPerfilEcommerceTienda(nodo);
+      const soloRutaLoc = esSoloRutaLocalTienda(nodo);
+      const rutasLocResumen = Array.isArray(STATE.rutasLocales?.rutas_resumen) ? STATE.rutasLocales.rutas_resumen : [];
+
+      if (soloRutaLoc && rutasLocResumen.length > 0) {
+        const subtotal = calcularSubtotalProductosSoloCarrito();
+        const primeraRutaConUmbral = rutasLocResumen.find(r => Number(r.envio_gratis_desde ?? r.envio_gratis_desde_monto ?? 0) > 0);
+        const meta = Number(primeraRutaConUmbral?.envio_gratis_desde ?? primeraRutaConUmbral?.envio_gratis_desde_monto ?? 0);
+        const pct = meta > 0 ? Math.min(100, Math.max(0, Math.round((subtotal / meta) * 100))) : 0;
+        const desbloqueado = Boolean(meta > 0 && subtotal >= meta);
+        const falta = Math.max(0, meta - subtotal);
+        const asigLoc = STATE.proximaEntrega?.asignada;
+        card.innerHTML = `
+          <div style="padding:18px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px;">
+              <div style="display:flex; align-items:center; gap:9px;">
+                <span style="width:38px; height:38px; border-radius:11px; background:var(--brand-light); color:var(--brand-dark); display:inline-flex; align-items:center; justify-content:center; font-size:1.15rem; flex-shrink:0;">🚚</span>
+                <div>
+                  <div style="font-size:1.02rem; font-weight:900; color:var(--text);">Envíos locales · ${esc(nombreMarca)}</div>
+                  <div style="font-size:0.76rem; font-weight:800; color:var(--muted);">Entregas programadas en tu zona</div>
+                </div>
+              </div>
+              <button type="button" onclick="cerrarModalEnviosTienda()" aria-label="Cerrar"
+                style="border:none; background:var(--surface-warm); color:var(--text); width:32px; height:32px; border-radius:999px; font-weight:900; cursor:pointer;">✕</button>
+            </div>
+
+            ${asigLoc ? `
+              <div style="background:var(--ok-soft); border:1.5px solid var(--ok-border); border-radius:13px; padding:12px 13px; margin-bottom:12px;">
+                <div style="font-size:0.72rem; font-weight:900; text-transform:uppercase; color:var(--ok); margin-bottom:4px;">📅 Próxima salida disponible</div>
+                <div style="font-size:0.95rem; font-weight:900; color:var(--text);">${esc(asigLoc.label_completo || '')}</div>
+              </div>
+            ` : ''}
+
+            ${meta > 0 ? `
+              <div style="background:${desbloqueado ? 'var(--ok-soft)' : '#fffbeb'}; border:1.5px solid ${desbloqueado ? 'var(--ok-border)' : '#fcd34d'}; border-radius:13px; padding:12px 13px; margin-bottom:12px;">
+                <div style="font-size:0.74rem; font-weight:900; text-transform:uppercase; color:${desbloqueado ? 'var(--ok)' : '#92400e'}; margin-bottom:4px;">🎁 Envío bonificado</div>
+                <div style="font-size:0.86rem; font-weight:800; color:var(--text);">
+                  ${desbloqueado
+                    ? '¡Activaste envío a domicilio sin cargo en tu carrito!'
+                    : (subtotal > 0
+                        ? `Envío sin cargo desde <strong>${fmt(meta)}</strong> · Te faltan <strong>${fmt(falta)}</strong> (${pct}%).`
+                        : `Envío sin cargo en compras desde <strong>${fmt(meta)}</strong>.`)}
+                </div>
+                <div style="margin-top:8px; height:7px; border-radius:999px; background:rgba(0,0,0,0.08); overflow:hidden;">
+                  <div style="height:100%; width:${desbloqueado ? 100 : pct}%; background:${desbloqueado ? '#16a34a' : 'var(--brand)'}; border-radius:999px;"></div>
+                </div>
+              </div>
+            ` : ''}
+
+            <div style="border:1px solid var(--border); border-radius:13px; padding:11px 13px; font-size:0.82rem; margin-bottom:14px;">
+              <div style="font-size:0.73rem; font-weight:900; text-transform:uppercase; color:var(--muted); margin-bottom:7px;">Recorridos habilitados</div>
+              <div style="display:flex; flex-direction:column; gap:7px;">
+                ${rutasLocResumen.map(r => {
+                  const pr = r.calendario?.asignada || r.proxima_entrega?.asignada;
+                  const costoNum = Number(r.tarifa_neta_base ?? r.costo_envio_final ?? 0);
+                  const umbralR = Number(r.envio_gratis_desde ?? r.envio_gratis_desde_monto ?? 0);
+                  const franjaR = r.franja_horaria_entrega || r.ventana_horaria_label || '';
+                  return `
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding-top:6px; border-top:1px dashed var(--border);">
+                      <div>
+                        <div style="font-weight:900; color:var(--text);">${esc(r.titulo_checkout || r.nombre_publico || 'Envío a domicilio')}</div>
+                        <div style="font-size:0.74rem; color:var(--muted); font-weight:700;">
+                          ${esc(pr ? `${pr.dia_entrega_nombre} ${pr.fecha_entrega_corta}` : (r.dia_entrega_nombre || ''))}${franjaR ? ` · ${esc(franjaR)}` : ''}
+                        </div>
+                      </div>
+                      <span style="font-weight:900; color:${costoNum <= 0 ? 'var(--ok)' : 'var(--text)'}; white-space:nowrap;">
+                        ${costoNum <= 0 ? 'Sin cargo' : (umbralR > 0 ? `Desde ${fmt(umbralR)} gratis` : 'Tarifa según domicilio')}
+                      </span>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+
+            <button type="button" onclick="cerrarModalEnviosTienda()"
+              style="width:100%; min-height:42px; border:none; border-radius:11px; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.9rem; cursor:pointer;">
+              Entendido
+            </button>
+          </div>
+        `;
+        return;
+      }
 
       if (esEc) {
         const cfg = obtenerConfigPaqueteriaTienda(nodo);
@@ -8013,9 +8177,10 @@
       if ((STATE.modalidadEntrega === 'PAQUETERIA_DOMICILIO' || STATE.modalidadEntrega === 'PAQUETERIA_SUCURSAL') && cap.puedeEncomienda) {
         const cpWiz = String(STATE.checkoutWiz?.cpPostal || '').replace(/\D+/g, '');
         const opSel = STATE.checkoutWiz?.opcionEnvioSeleccionada || null;
-        if (opSel && String(STATE.checkoutWiz?.cotizacionPostalApi?.cp || '') === cpWiz && cpWiz.length === 4) {
+        const esLocalSel = Boolean(opSel && (opSel.es_ruta_local_programada || opSel.es_reparto_local_lamda || ['ENVIO_LOCAL_PROGRAMADO', 'LOGISTICA_LOCAL_LAMDA'].includes(String(opSel.proveedor_api || '').toUpperCase())));
+        if (opSel && (esLocalSel || (String(STATE.checkoutWiz?.cotizacionPostalApi?.cp || '') === cpWiz && cpWiz.length === 4))) {
           costoEnvio = Number(opSel.precio_final_cliente || 0);
-          cotizacionPostal = STATE.checkoutWiz.cotizacionPostalApi;
+          cotizacionPostal = STATE.checkoutWiz.cotizacionPostalApi || { ok: true, opciones: [opSel] };
         } else {
           cotizacionPostal = cotizarEnvioPostalLocalTienda(cpWiz, subtotal);
           if (cotizacionPostal) {
@@ -8157,13 +8322,26 @@
     function esOpcionLogisticaLocalLamda(w = STATE.checkoutWiz) {
       const wiz = w || {};
       const opt = wiz.opcionEnvioSeleccionada;
-      if (opt && (opt.es_reparto_local_lamda || String(opt.proveedor_api || '').toUpperCase() === 'LOGISTICA_LOCAL_LAMDA')) {
-        return true;
+      if (opt) {
+        const prov = String(opt.proveedor_api || opt.operador_postal || '').toUpperCase();
+        if (opt.es_ruta_local_programada || opt.es_reparto_local_lamda || prov === 'ENVIO_LOCAL_PROGRAMADO' || prov === 'LOGISTICA_LOCAL_LAMDA') {
+          return true;
+        }
       }
-      return String(wiz.operadorPostal || '').toUpperCase() === 'LOGISTICA_LOCAL_LAMDA';
+      const opCode = String(wiz.operadorPostal || '').toUpperCase();
+      return opCode === 'ENVIO_LOCAL_PROGRAMADO' || opCode === 'LOGISTICA_LOCAL_LAMDA';
     }
 
     function obtenerCentroMapaLocalLamdaPorCp(cpRaw = '') {
+      const cMapa = STATE.checkoutWiz?.cotizacionPostalApi?.centro_mapa || STATE.rutasLocales?.centro_mapa;
+      if (cMapa && Number.isFinite(Number(cMapa.lat)) && Number.isFinite(Number(cMapa.lng))) {
+        return [Number(cMapa.lat), Number(cMapa.lng)];
+      }
+      const nLat = Number(STATE.nodo?.zona_centro_lat);
+      const nLng = Number(STATE.nodo?.zona_centro_lng);
+      if (Number.isFinite(nLat) && Number.isFinite(nLng) && nLat !== 0 && nLng !== 0) {
+        return [nLat, nLng];
+      }
       const cp = String(cpRaw || '').replace(/\D+/g, '').slice(0, 4);
       if (cp === '1923') return [-34.8725, -57.8858];
       if (cp === '1925') return [-34.8669, -57.9114];
@@ -8174,13 +8352,20 @@
     function obtenerPasosCheckoutWizard() {
       const cap = obtenerCapacidadesEntregaTienda();
       const w = STATE.checkoutWiz || {};
-      const esLocalLamda = esOpcionLogisticaLocalLamda(w);
+      const soloRutaLoc = esSoloRutaLocalTienda();
+      const esLocalLamda = soloRutaLoc || esOpcionLogisticaLocalLamda(w);
       if (cap.esPostalExclusivo) {
+        if (soloRutaLoc) {
+          return ['mapa', 'destino_postal', 'destinatario_postal', 'pago', 'revision'];
+        }
         return esLocalLamda
           ? ['cp_modalidad', 'destino_postal', 'mapa', 'destinatario_postal', 'pago', 'revision']
           : ['cp_modalidad', 'destino_postal', 'destinatario_postal', 'pago', 'revision'];
       }
       if (esModalidadPostalActivaWizard()) {
+        if (soloRutaLoc) {
+          return ['datos_entrega', 'mapa', 'destino_postal', 'destinatario_postal', 'pago', 'revision'];
+        }
         return esLocalLamda
           ? ['datos_entrega', 'cp_modalidad', 'destino_postal', 'mapa', 'destinatario_postal', 'pago', 'revision']
           : ['datos_entrega', 'cp_modalidad', 'destino_postal', 'destinatario_postal', 'pago', 'revision'];
@@ -8401,6 +8586,7 @@
     function validarPasoCheckoutWizard(pasoKey) {
       const w = STATE.checkoutWiz;
       if (pasoKey === 'cp_modalidad') {
+        if (esSoloRutaLocalTienda()) return true;
         const cpDigits = String(w.cpPostal || '').replace(/\D+/g, '');
         const cpNum = Number(cpDigits);
         const cpOk = cpDigits.length === 4 && cpNum >= 1000 && cpNum <= 9499;
@@ -8432,9 +8618,13 @@
         const nomOk = validarNombreApellidoVecino(w.nombre).ok;
         const telOk = normalizarWhatsAppAr(w.telefono).ok;
         const dniDigits = String(w.dniPostal || '').replace(/\D/g, '');
+        const esLocalDest = esSoloRutaLocalTienda() || esOpcionLogisticaLocalLamda(w);
+        const dniOk = esLocalDest
+          ? (dniDigits.length === 0 || (dniDigits.length >= 7 && dniDigits.length <= 11))
+          : (dniDigits.length >= 7 && dniDigits.length <= 11);
         const em = String(w.emailPostal || '').trim();
         const emOk = !em || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em);
-        return nomOk && telOk && dniDigits.length >= 7 && dniDigits.length <= 11 && emOk;
+        return nomOk && telOk && dniOk && emOk;
       }
       if (pasoKey === 'datos_entrega') {
         const modOk = ['RETIRO_NODO', 'ENVIO_BARRIAL', 'PAQUETERIA_NACIONAL', 'PAQUETERIA_DOMICILIO', 'PAQUETERIA_SUCURSAL'].includes(w.modalidadElegida);
@@ -8446,7 +8636,17 @@
         return true;
       }
       if (pasoKey === 'mapa') {
-        return w.estadoMapaPin === 'UBICACION_GUARDADA';
+        const pinOk = w.estadoMapaPin === 'UBICACION_GUARDADA' &&
+          Number.isFinite(Number(window._savedVecinoLat)) &&
+          Number.isFinite(Number(window._savedVecinoLng)) &&
+          Number(window._savedVecinoLat) !== 0;
+        if (!pinOk) return false;
+        if (esSoloRutaLocalTienda() || esOpcionLogisticaLocalLamda(w)) {
+          if (w.cotizandoRutaPin) return false;
+          const opSel = w.opcionEnvioSeleccionada;
+          return Boolean(opSel && (opSel.es_ruta_local_programada || opSel.es_reparto_local_lamda));
+        }
+        return true;
       }
       if (pasoKey === 'pago' || pasoKey === 'pago_confirmar') {
         const codsHab = obtenerMediosPagoHabilitadosTienda(STATE.nodo).map(m => m.codigo);
@@ -8454,10 +8654,14 @@
       }
       if (pasoKey === 'revision') {
         if (esModalidadPostalActivaWizard()) {
-          return validarPasoCheckoutWizard('cp_modalidad') &&
-                 validarPasoCheckoutWizard('destino_postal') &&
-                 validarPasoCheckoutWizard('destinatario_postal') &&
-                 validarPasoCheckoutWizard('pago');
+          const baseOk = validarPasoCheckoutWizard('destino_postal') &&
+            validarPasoCheckoutWizard('destinatario_postal') &&
+            validarPasoCheckoutWizard('pago');
+          if (esSoloRutaLocalTienda()) {
+            return baseOk && validarPasoCheckoutWizard('mapa');
+          }
+          const rutaOk = !esOpcionLogisticaLocalLamda(w) || validarPasoCheckoutWizard('mapa');
+          return baseOk && validarPasoCheckoutWizard('cp_modalidad') && rutaOk;
         }
         return validarPasoCheckoutWizard('datos_entrega') && validarPasoCheckoutWizard('pago_confirmar');
       }
@@ -8513,16 +8717,32 @@
       window._chkAutoCenteredKey = '';
 
       const cfgPaq = obtenerConfigPaqueteriaTienda(STATE.nodo);
+      const soloRutaLocIni = esSoloRutaLocalTienda(STATE.nodo);
       const cpPre = String(idGuardada.cp_postal || '').replace(/\D+/g, '').slice(0, 4);
       const opGuardado = String(idGuardada.operador_postal || '').toUpperCase();
-      const opPre = cfgPaq.operadores_habilitados.includes(opGuardado) ? opGuardado : cfgPaq.operador_default;
+      const opPre = soloRutaLocIni
+        ? 'ENVIO_LOCAL_PROGRAMADO'
+        : (cfgPaq.operadores_habilitados.includes(opGuardado) ? opGuardado : cfgPaq.operador_default);
       const cap = obtenerCapacidadesEntregaTienda(STATE.nodo);
+
+      if (soloRutaLocIni) {
+        const postalesGuardados = libretaLocal.filter(d => d.ambito === 'POSTAL');
+        const domPostalAct = postalesGuardados.find(d => d.es_default) || postalesGuardados[0] || null;
+        const latPos = Number(domPostalAct?.latitud ?? idGuardada.latitud);
+        const lngPos = Number(domPostalAct?.longitud ?? idGuardada.longitud);
+        if (Number.isFinite(latPos) && Number.isFinite(lngPos) && latPos !== 0 && lngPos !== 0) {
+          window._savedVecinoLat = Number(latPos.toFixed(7));
+          window._savedVecinoLng = Number(lngPos.toFixed(7));
+          window._savedVecinoGpsOrigen = String(domPostalAct?.gps_origen || idGuardada.gps_origen || 'VECINO_PREVIO');
+          window._savedVecinoDirPinBase = '';
+        }
+      }
 
       let pasoInicial = 'datos_entrega';
       let modalidadInicial = STATE.modalidadEntrega || '';
       if (cap.esPostalExclusivo) {
-        pasoInicial = 'cp_modalidad';
-        modalidadInicial = cfgPaq.permitir_domicilio ? 'PAQUETERIA_DOMICILIO' : 'PAQUETERIA_SUCURSAL';
+        pasoInicial = soloRutaLocIni ? 'mapa' : 'cp_modalidad';
+        modalidadInicial = soloRutaLocIni ? 'PAQUETERIA_DOMICILIO' : (cfgPaq.permitir_domicilio ? 'PAQUETERIA_DOMICILIO' : 'PAQUETERIA_SUCURSAL');
       } else if (cap.esSoloRetiro) {
         modalidadInicial = 'RETIRO_NODO';
       } else if (cap.esSoloReparto) {
@@ -8562,8 +8782,8 @@
         cpPostal: cpPre,
         cpAutoHidratado: '',
         operadorPostal: opPre,
-        provinciaCodigo: String(idGuardada.provincia_codigo || '').trim(),
-        provinciaNombre: String(idGuardada.provincia_nombre || '').trim(),
+        provinciaCodigo: String(idGuardada.provincia_codigo || (soloRutaLocIni ? 'AR-B' : '')).trim(),
+        provinciaNombre: String(idGuardada.provincia_nombre || (soloRutaLocIni ? 'Buenos Aires' : '')).trim(),
         localidadPostal: String(idGuardada.localidad_postal || '').trim(),
         callePostal: String(idGuardada.calle_postal || '').trim(),
         alturaPostal: String(idGuardada.altura_postal || '').trim(),
@@ -8577,6 +8797,8 @@
         cotizacionPostal: cpPre.length === 4 ? cotizarEnvioPostalLocalTienda(cpPre, res.subtotal) : null,
         cotizacionPostalApi: null,
         cotizandoPostalApi: false,
+        cotizandoRutaPin: false,
+        cotizacionRutaPinApi: null,
         cotizacionPostalError: '',
         opcionEnvioId: '',
         opcionEnvioSeleccionada: null,
@@ -8588,7 +8810,7 @@
       const modal = document.getElementById('checkout-modal');
       modal.style.display = 'flex';
       renderContenidoModalCheckout();
-      if (cpPre.length === 4 && cap.puedeEncomienda) {
+      if (!soloRutaLocIni && cpPre.length === 4 && cap.puedeEncomienda) {
         solicitarCotizacionPostalApiCheckout(cpPre);
       }
     }
@@ -8771,19 +8993,19 @@
             ${opcionesApi.map(opt => {
               const activa = w.opcionEnvioId === opt.opcion_id;
               const esSuc = opt.modalidad_postal === 'SUCURSAL';
-              const esLocalLamdaOpt = Boolean(opt.es_reparto_local_lamda || String(opt.proveedor_api || '').toUpperCase() === 'LOGISTICA_LOCAL_LAMDA');
+              const esLocalLamdaOpt = Boolean(opt.es_ruta_local_programada || opt.es_reparto_local_lamda || ['ENVIO_LOCAL_PROGRAMADO', 'LOGISTICA_LOCAL_LAMDA'].includes(String(opt.proveedor_api || '').toUpperCase()));
               const badgePrecio = opt.bonificado || Number(opt.precio_final_cliente || 0) === 0
                 ? '🎁 Sin cargo ($0)'
                 : `+${fmt(opt.precio_final_cliente)}`;
               const tagsHtml = (opt.tags || []).map(tg => {
-                if (tg === 'local_gratis') return '<span style="font-size:0.7rem; padding:2px 7px; border-radius:999px; background:#dcfce7; color:#166534; font-weight:900;">Ruta programada LAMDA</span>';
-                if (tg === 'ruta_local') return '<span style="font-size:0.7rem; padding:2px 7px; border-radius:999px; background:#e0f2fe; color:#075985; font-weight:900;">Logística local LAMDA</span>';
+                if (tg === 'envio_local_gratis' || tg === 'local_gratis') return '<span style="font-size:0.7rem; padding:2px 7px; border-radius:999px; background:#dcfce7; color:#166534; font-weight:900;">Envío sin cargo</span>';
+                if (tg === 'envio_local' || tg === 'ruta_local') return '<span style="font-size:0.7rem; padding:2px 7px; border-radius:999px; background:#e0f2fe; color:#075985; font-weight:900;">Envío a domicilio</span>';
                 if (tg === 'cheapest') return '<span style="font-size:0.7rem; padding:2px 7px; border-radius:999px; background:#dcfce7; color:#166534; font-weight:900;">Más económico</span>';
                 if (tg === 'fastest') return '<span style="font-size:0.7rem; padding:2px 7px; border-radius:999px; background:#dbeafe; color:#1e40af; font-weight:900;">Más rápido</span>';
                 return '';
               }).join(' ');
               const tituloOpt = esLocalLamdaOpt
-                ? `🚚 ${esc(opt.carrier_nombre || 'Envío Local en Recorrido Programado LAMDA')}`
+                ? `🚚 ${esc(opt.carrier_nombre || 'Envío a domicilio programado')}`
                 : `${esSuc ? '🏢 Retiro en sucursal' : '📦 Envío a domicilio'} · ${esc(opt.carrier_nombre || formatearOperadorPostalTienda(opt.operador_postal))}`;
               const subFaltanteLocal = (esLocalLamdaOpt && Number(opt.faltante_envio_local_gratis || 0) > 0)
                 ? `<div style="font-size:0.75rem; color:var(--ok, #15803d); font-weight:800; margin-top:4px;">💡 Te faltan ${fmt(opt.faltante_envio_local_gratis)} para envío local sin cargo (compras desde ${fmt(opt.envio_local_gratis_desde_monto)})</div>`
@@ -9573,7 +9795,7 @@
         dotEl.className = pinGuardado ? 'chk-map-crosshair-dot' : 'chk-map-crosshair-dot pendiente';
       }
       if (btnCont && w.pasoActualKey === 'mapa') {
-        btnCont.disabled = !pinGuardado;
+        btnCont.disabled = !validarPasoCheckoutWizard('mapa');
       }
     }
 
@@ -9613,6 +9835,202 @@
       window._savedVecinoDirPinBase = _obtenerClaveDirPinActual(w);
       if (STATE.checkoutWiz) STATE.checkoutWiz.estadoMapaPin = 'UBICACION_GUARDADA';
       actualizarEstadoGpsCheckoutUI();
+      if (esSoloRutaLocalTienda() || esOpcionLogisticaLocalLamda(w)) {
+        cotizarRutaLocalPorPinCheckout(window._savedVecinoLat, window._savedVecinoLng);
+      }
+    }
+
+    function seleccionarOpcionRutaMapaCheckout(opcionId) {
+      const w = STATE.checkoutWiz || {};
+      const opciones = Array.isArray(w.cotizacionRutaPinApi?.opciones) ? w.cotizacionRutaPinApi.opciones : [];
+      const opt = opciones.find(o => o.opcion_id === opcionId);
+      if (!opt) return;
+      w.opcionEnvioId = opt.opcion_id;
+      w.opcionEnvioSeleccionada = opt;
+      w.operadorPostal = opt.operador_postal || 'ENVIO_LOCAL_PROGRAMADO';
+      w.modalidadElegida = 'PAQUETERIA_DOMICILIO';
+      STATE.modalidadEntrega = 'PAQUETERIA_DOMICILIO';
+      actualizarBarraCarrito();
+      const slot = document.getElementById('chk-mapa-ruta-slot');
+      if (slot) slot.innerHTML = renderBloqueRutaPinMapaCheckout();
+      actualizarEstadoGpsCheckoutUI();
+    }
+
+    function renderBloqueRutaPinMapaCheckout() {
+      const w = STATE.checkoutWiz || {};
+      const soloRuta = esSoloRutaLocalTienda();
+      if (!soloRuta && !esOpcionLogisticaLocalLamda(w)) return '';
+
+      if (w.estadoMapaPin !== 'UBICACION_GUARDADA') {
+        return `
+          <div style="margin-top:10px; padding:11px 13px; border-radius:12px; background:var(--surface-warm); border:1px dashed var(--brand-border); color:var(--muted); font-size:0.82rem; font-weight:800; line-height:1.4;">
+            📍 Mové el mapa o buscá tu calle dentro del área sombreada para ver la próxima entrega en tu zona.
+          </div>
+        `;
+      }
+
+      if (w.cotizandoRutaPin) {
+        return `
+          <div style="margin-top:10px; padding:12px 13px; border-radius:12px; background:var(--surface-warm); border:1.5px solid var(--brand-border); color:var(--text); font-size:0.84rem; font-weight:800; display:flex; align-items:center; gap:9px;">
+            <span>⏳</span>
+            <span>Verificando cobertura y días de entrega en tu ubicación...</span>
+          </div>
+        `;
+      }
+
+      const apiRes = w.cotizacionRutaPinApi;
+      if (!apiRes) return '';
+
+      const opcionesLoc = (Array.isArray(apiRes.opciones) ? apiRes.opciones : [])
+        .filter(o => o.es_ruta_local_programada || o.es_reparto_local_lamda || ['ENVIO_LOCAL_PROGRAMADO', 'LOGISTICA_LOCAL_LAMDA'].includes(String(o.proveedor_api || '').toUpperCase()));
+
+      if (opcionesLoc.length === 0 || apiRes.fuera_de_zona_local) {
+        const waGestor = String(STATE.nodo?.gestor_telefono || '').replace(/\D+/g, '');
+        const waLink = waGestor ? `https://wa.me/${waGestor.startsWith('54') ? waGestor : '549' + waGestor}?text=${encodeURIComponent(`Hola! Estoy armando un pedido en ${STATE.nodo?.nombre_marca || 'la tienda'} y quiero consultar por entrega en mi dirección.`)}` : '';
+        return `
+          <div data-testid="chk-aviso-fuera-zona" style="margin-top:10px; padding:13px 14px; border-radius:14px; background:#fffbeb; border:1.5px solid #fcd34d; color:#92400e; font-size:0.84rem; line-height:1.45;">
+            <div style="font-weight:900; margin-bottom:4px;">📍 Este punto quedó fuera de nuestra zona actual de reparto</div>
+            <div style="font-weight:700;">
+              ${soloRuta
+                ? 'Corré el pin dentro de las zonas sombreadas del mapa para habilitar la entrega a domicilio.'
+                : 'Corré el pin dentro del área sombreada o volvé al paso anterior para elegir envío por correo.'}
+            </div>
+            ${waLink ? `
+              <a href="${waLink}" target="_blank" rel="noopener"
+                style="display:inline-flex; align-items:center; gap:6px; margin-top:9px; padding:7px 12px; border-radius:10px; background:#15803d; color:#ffffff; font-weight:800; font-size:0.8rem; text-decoration:none;">
+                💬 Consultar cobertura por WhatsApp
+              </a>
+            ` : ''}
+          </div>
+        `;
+      }
+
+      if (opcionesLoc.length === 1) {
+        const opt = opcionesLoc[0];
+        const esGratis = opt.bonificado || Number(opt.precio_final_cliente || 0) === 0;
+        return `
+          <div data-testid="chk-ruta-auto-card" style="margin-top:10px; padding:12px 14px; border-radius:14px; background:var(--ok-soft); border:1.5px solid var(--ok-border); color:var(--text);">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+              <strong style="font-size:0.9rem; color:var(--ok);">✓ ${esc(opt.carrier_nombre || 'Envío a domicilio')}</strong>
+              <span style="font-size:0.78rem; font-weight:900; padding:2px 9px; border-radius:999px; background:#ffffff; border:1px solid var(--ok-border); color:var(--ok);">
+                ${esGratis ? '🎁 Sin cargo ($0)' : fmt(opt.precio_final_cliente)}
+              </span>
+            </div>
+            <div style="font-size:0.82rem; font-weight:800; color:var(--text); margin-top:4px;">${esc(opt.plazo_label || 'Entrega programada')}</div>
+            ${Number(opt.faltante_envio_local_gratis || 0) > 0 ? `
+              <div style="font-size:0.75rem; font-weight:800; color:var(--ok); margin-top:4px;">💡 Sumando ${fmt(opt.faltante_envio_local_gratis)} tenés envío sin cargo (desde ${fmt(opt.envio_local_gratis_desde_monto)})</div>
+            ` : ''}
+          </div>
+        `;
+      }
+
+      return `
+        <div data-testid="chk-rutas-multiples-box" style="margin-top:10px;">
+          <div style="font-size:0.82rem; font-weight:900; color:var(--text); margin-bottom:7px;">
+            Tu ubicación tiene ${opcionesLoc.length} recorridos disponibles. Elegí uno para continuar *
+          </div>
+          <div class="chk-big-options">
+            ${opcionesLoc.map(opt => {
+              const activa = w.opcionEnvioId === opt.opcion_id;
+              const esGratis = opt.bonificado || Number(opt.precio_final_cliente || 0) === 0;
+              return `
+                <button type="button" data-testid="chk-ruta-multi-${esc(opt.opcion_id)}"
+                  class="chk-big-card ${activa ? 'active' : ''}"
+                  onclick="seleccionarOpcionRutaMapaCheckout('${esc(opt.opcion_id)}')">
+                  <div>
+                    <div class="chk-big-card-title">🚚 ${esc(opt.carrier_nombre || 'Envío a domicilio')}</div>
+                    <div class="chk-big-card-sub">${esc(opt.plazo_label || 'Entrega programada')}</div>
+                    ${Number(opt.faltante_envio_local_gratis || 0) > 0 ? `<div style="font-size:0.73rem; color:var(--ok); font-weight:800; margin-top:3px;">💡 Bonificado desde ${fmt(opt.envio_local_gratis_desde_monto)}</div>` : ''}
+                    <span class="chk-big-price-badge" style="${esGratis ? 'background:var(--ok-soft);color:var(--ok);border-color:var(--ok-border);' : ''}">${esGratis ? '🎁 Sin cargo ($0)' : `+${fmt(opt.precio_final_cliente)}`}</span>
+                  </div>
+                  <span class="chk-big-radio">✓</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    async function cotizarRutaLocalPorPinCheckout(lat, lng) {
+      const w = STATE.checkoutWiz;
+      if (!w) return;
+      const latNum = Number(lat);
+      const lngNum = Number(lng);
+      if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) return;
+
+      w.cotizandoRutaPin = true;
+      const slot0 = document.getElementById('chk-mapa-ruta-slot');
+      if (slot0) slot0.innerHTML = renderBloqueRutaPinMapaCheckout();
+      actualizarEstadoGpsCheckoutUI();
+
+      try {
+        const itemsPayload = [];
+        for (const p of STATE.productos) {
+          const c = Number(STATE.carrito[p.oferta_id] || 0);
+          if (c > 0) itemsPayload.push({ oferta_id: p.oferta_id, cantidad: c });
+        }
+        const waTel = normalizarWhatsAppAr(w.telefono || '');
+        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/cotizar-envio`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            latitud: latNum,
+            longitud: lngNum,
+            cp_destino: String(w.cpPostal || '').replace(/\D+/g, ''),
+            vecino_telefono: waTel.ok ? waTel.local10 : (w.telefono || ''),
+            fecha_hora_simulada: calcularFechaSimuladaCorte(),
+            items: itemsPayload
+          })
+        });
+        const d = await resp.json();
+        if (Math.abs(Number(window._savedVecinoLat) - latNum) > 0.00001 || Math.abs(Number(window._savedVecinoLng) - lngNum) > 0.00001) {
+          return;
+        }
+        w.cotizandoRutaPin = false;
+        w.cotizacionRutaPinApi = d;
+        w.cotizacionPostalApi = d;
+        w.cotizacionPostal = d;
+
+        if (d.sugerencia_geo && (!w.localidadPostal || !w.provinciaCodigo)) {
+          if (!w.provinciaCodigo && d.sugerencia_geo.provincia_codigo) {
+            w.provinciaCodigo = d.sugerencia_geo.provincia_codigo;
+            w.provinciaNombre = d.sugerencia_geo.provincia_nombre || 'Buenos Aires';
+          }
+          if (!w.localidadPostal && d.sugerencia_geo.localidad) {
+            w.localidadPostal = d.sugerencia_geo.localidad;
+          }
+        }
+
+        const opcionesLoc = (Array.isArray(d?.opciones) ? d.opciones : [])
+          .filter(o => o.es_ruta_local_programada || o.es_reparto_local_lamda || ['ENVIO_LOCAL_PROGRAMADO', 'LOGISTICA_LOCAL_LAMDA'].includes(String(o.proveedor_api || '').toUpperCase()));
+
+        if (opcionesLoc.length === 1) {
+          const unico = opcionesLoc[0];
+          w.opcionEnvioId = unico.opcion_id;
+          w.opcionEnvioSeleccionada = unico;
+          w.operadorPostal = unico.operador_postal || 'ENVIO_LOCAL_PROGRAMADO';
+          w.modalidadElegida = 'PAQUETERIA_DOMICILIO';
+          STATE.modalidadEntrega = 'PAQUETERIA_DOMICILIO';
+        } else if (opcionesLoc.length >= 2) {
+          const prevOk = opcionesLoc.find(o => o.opcion_id === w.opcionEnvioId);
+          if (prevOk) {
+            w.opcionEnvioSeleccionada = prevOk;
+          } else {
+            w.opcionEnvioId = '';
+            w.opcionEnvioSeleccionada = null;
+          }
+        } else {
+          w.opcionEnvioId = '';
+          w.opcionEnvioSeleccionada = null;
+        }
+        actualizarBarraCarrito();
+      } catch (_) {
+        if (STATE.checkoutWiz) STATE.checkoutWiz.cotizandoRutaPin = false;
+      }
+      const slot = document.getElementById('chk-mapa-ruta-slot');
+      if (slot && w.pasoActualKey === 'mapa') slot.innerHTML = renderBloqueRutaPinMapaCheckout();
+      actualizarEstadoGpsCheckoutUI();
     }
 
     async function buscarCalleEnMapaCheckoutVecino() {
@@ -9649,6 +10067,11 @@
           return;
         }
         const primero = lista[0];
+        if ((esSoloRutaLocalTienda() || esOpcionLogisticaLocalLamda(w)) && primero) {
+          if (!w.callePostal && primero.calle) w.callePostal = String(primero.calle).trim();
+          if (!w.alturaPostal && primero.altura) w.alturaPostal = String(primero.altura).trim();
+          if (!w.localidadPostal && primero.localidad) w.localidadPostal = String(primero.localidad).trim();
+        }
         if (window._chkLeafletMap && Number.isFinite(Number(primero.lat)) && Number.isFinite(Number(primero.lng))) {
           window._chkLeafletMap.setView([Number(primero.lat), Number(primero.lng)], 17);
           fijarPinCheckoutVecinoDesdeMapa(primero.lat, primero.lng, 'VECINO_PIN_MAPA');
@@ -9678,6 +10101,12 @@
       const lista = Array.isArray(window._chkUltimosResultadosGeo) ? window._chkUltimosResultadosGeo : [];
       const item = lista[idx];
       if (!item) return;
+      const wGeo = STATE.checkoutWiz || {};
+      if (esSoloRutaLocalTienda() || esOpcionLogisticaLocalLamda(wGeo)) {
+        if (!wGeo.callePostal && item.calle) wGeo.callePostal = String(item.calle).trim();
+        if (!wGeo.alturaPostal && item.altura) wGeo.alturaPostal = String(item.altura).trim();
+        if (!wGeo.localidadPostal && item.localidad) wGeo.localidadPostal = String(item.localidad).trim();
+      }
       if (window._chkLeafletMap) {
         window._chkLeafletMap.setView([Number(item.lat), Number(item.lng)], 17);
       }
@@ -9698,7 +10127,8 @@
 
       destruirMapaCheckoutVecino();
       const wMap = STATE.checkoutWiz || {};
-      const esLocalLamdaMap = esOpcionLogisticaLocalLamda(wMap);
+      const soloRutaMap = esSoloRutaLocalTienda();
+      const esLocalLamdaMap = soloRutaMap || esOpcionLogisticaLocalLamda(wMap);
       const clavePinActual = _obtenerClaveDirPinActual(wMap);
       const pinCorrespondeDir = !window._savedVecinoDirPinBase || window._savedVecinoDirPinBase === clavePinActual;
       const tieneSaved = pinCorrespondeDir && Number.isFinite(Number(window._savedVecinoLat)) && Number.isFinite(Number(window._savedVecinoLng)) && Number(window._savedVecinoLat) !== 0;
@@ -9708,11 +10138,48 @@
       const centerLat = tieneSaved ? Number(window._savedVecinoLat) : defLat;
       const centerLng = tieneSaved ? Number(window._savedVecinoLng) : defLng;
 
-      const mapa = window.L.map(canvas, { zoomControl: true, scrollWheelZoom: false, dragging: true }).setView([centerLat, centerLng], tieneSaved ? 17 : (esLocalLamdaMap ? 14 : 15));
+      const mapa = window.L.map(canvas, { zoomControl: true, scrollWheelZoom: false, dragging: true }).setView([centerLat, centerLng], tieneSaved ? 16 : (esLocalLamdaMap ? 12 : 15));
       window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '© OpenStreetMap',
         maxZoom: 19
       }).addTo(mapa);
+
+      const poligonosCob = esLocalLamdaMap
+        ? (Array.isArray(wMap.cotizacionPostalApi?.poligonos_cobertura) && wMap.cotizacionPostalApi.poligonos_cobertura.length > 0
+            ? wMap.cotizacionPostalApi.poligonos_cobertura
+            : (Array.isArray(STATE.rutasLocales?.poligonos_cobertura) ? STATE.rutasLocales.poligonos_cobertura : []))
+        : [];
+      const layersCob = [];
+      for (const zCob of poligonosCob) {
+        const coords = Array.isArray(zCob?.poligono_json)
+          ? zCob.poligono_json
+          : (Array.isArray(zCob?.coordenadas) ? zCob.coordenadas : []);
+        if (coords.length < 3) continue;
+        const ring = coords.map(p => [Number(p.lat), Number(p.lng)]).filter(([la, ln]) => Number.isFinite(la) && Number.isFinite(ln));
+        if (ring.length < 3) continue;
+        const poly = window.L.polygon(ring, {
+          color: zCob.color || '#15803d',
+          weight: 2,
+          opacity: 0.78,
+          fillColor: zCob.color || '#16a34a',
+          fillOpacity: 0.14
+        }).addTo(mapa);
+        const tooltipLabel = zCob.zona_nombre || zCob.dia_entrega_nombre || 'Zona de entrega';
+        if (tooltipLabel) {
+          poly.bindTooltip(esc(tooltipLabel), { sticky: true });
+        }
+        layersCob.push(poly);
+      }
+
+      if (!tieneSaved && layersCob.length > 0) {
+        try {
+          const grp = window.L.featureGroup(layersCob);
+          const b = grp.getBounds();
+          if (b && b.isValid()) {
+            mapa.fitBounds(b, { padding: [18, 18], maxZoom: 13 });
+          }
+        } catch (_) {}
+      }
 
       const crosshair = document.getElementById('chk-map-crosshair');
       mapa.on('dragstart', () => {
@@ -9733,6 +10200,9 @@
       window._chkLeafletMap = mapa;
       window._chkLeafletMarker = null;
       actualizarEstadoGpsCheckoutUI();
+      if (tieneSaved && esLocalLamdaMap && !wMap.cotizandoRutaPin && !wMap.cotizacionRutaPinApi) {
+        cotizarRutaLocalPorPinCheckout(centerLat, centerLng);
+      }
       setTimeout(() => { try { mapa.invalidateSize(); } catch (_) {} }, 160);
 
       // Auto-centrado silencioso según la calle ingresada en el paso anterior (sin marcar el pin como confirmado)
@@ -9805,22 +10275,29 @@
     function renderCabeceraMarcaCheckoutWizard(pasoNumero, totalPasos, modoConfirmado = false) {
       const nodo = STATE.nodo || {};
       const esPostal = esModalidadPostalActivaWizard(nodo);
+      const soloRutaLocHdr = esSoloRutaLocalTienda(nodo);
+      const esLocalProgHdr = esPostal && (soloRutaLocHdr || esOpcionLogisticaLocalLamda(STATE.checkoutWiz));
       const esLocal = !esPostal && esRetiroComercialLocalTienda(nodo);
       const infoLocal = obtenerInfoRetiroLocalTienda(nodo);
       const cfgPaq = obtenerConfigPaqueteriaTienda(nodo);
       const prox = STATE.proximaEntrega?.asignada;
-      const proxLabel = esPostal
-        ? (cfgPaq.sla_despacho_label || 'Envíos a todo el país')
-        : (esLocal
-            ? `${infoLocal.direccion_corta || infoLocal.nombre_punto}${infoLocal.horario_resumen ? ' · ' + infoLocal.horario_resumen : ''}`
-            : (prox ? prox.label_completo : 'Próxima ventana'));
+      const plazoOptHdr = STATE.checkoutWiz?.opcionEnvioSeleccionada?.plazo_label;
+      const proxLabel = esLocalProgHdr
+        ? (plazoOptHdr || (prox ? prox.label_completo : 'Entrega local programada'))
+        : (esPostal
+            ? (cfgPaq.sla_despacho_label || 'Envíos a todo el país')
+            : (esLocal
+                ? `${infoLocal.direccion_corta || infoLocal.nombre_punto}${infoLocal.horario_resumen ? ' · ' + infoLocal.horario_resumen : ''}`
+                : (prox ? prox.label_completo : 'Próxima ventana')));
       const logoHorizontal = resolverUrlAssetTienda(nodo.tema_visual?.logos?.horizontal || '', nodo);
       const logoIncluyeTexto = Boolean(logoHorizontal && nodo.tema_visual?.logo_incluye_texto);
       const logoFallback = logoHorizontal || nodo.logo_original_base64 || nodo.logo_mono_preview_base64 || obtenerLogoIconoNodo(nodo) || '';
       const bajadaEfectiva = nodo.bajada_marca || nodo.subtitulo_marca || (
-        esPostal
-          ? 'Tienda Online Oficial'
-          : (nodo.barrio_zona ? `📍 ${nodo.barrio_zona}` : 'Tienda barrial')
+        soloRutaLocHdr
+          ? 'Envíos locales a domicilio'
+          : (esPostal
+              ? 'Tienda Online Oficial'
+              : (nodo.barrio_zona ? `📍 ${nodo.barrio_zona}` : 'Tienda barrial'))
       );
       const altLogo = nodo.bajada_marca ? `${nodo.nombre_marca} · ${nodo.bajada_marca}` : (nodo.nombre_marca || 'Tienda');
       const siglas = String(nodo.nombre_marca || 'ND').split(/\s+/).map(w => w[0] || '').join('').substring(0, 2).toUpperCase();
@@ -9857,7 +10334,7 @@
             </div>
             <div class="chk-wiz-brand-row">
               ${identidadHtml}
-              <span class="chk-wiz-delivery-chip">${esPostal ? '🚚' : '📅'} ${esc(proxLabel)}</span>
+              <span class="chk-wiz-delivery-chip">${(esPostal && !esLocalProgHdr) ? '🚚' : '📅'} ${esc(proxLabel)}</span>
             </div>
           </div>
           <div class="chk-wiz-progress-track">
@@ -9920,13 +10397,22 @@
           </button>
         `;
       } else if (w.pasoActualKey === 'destino_postal') {
+        const soloRutaDest = esSoloRutaLocalTienda();
+        const esLocalDest = soloRutaDest || esOpcionLogisticaLocalLamda(w);
+        if (esLocalDest && !w.provinciaCodigo) {
+          w.provinciaCodigo = 'AR-B';
+          w.provinciaNombre = 'Buenos Aires';
+        }
         const pasoValido = validarPasoCheckoutWizard('destino_postal');
         const esSucursal = w.modalidadElegida === 'PAQUETERIA_SUCURSAL';
         const opLbl = formatearOperadorPostalTienda(w.operadorPostal);
+        const leadDestTxt = esLocalDest
+          ? `${esc(w.opcionEnvioSeleccionada?.carrier_nombre || 'Envío a domicilio')}${w.opcionEnvioSeleccionada?.plazo_label ? ` · ${esc(w.opcionEnvioSeleccionada.plazo_label)}` : ''}${w.cpPostal ? ` · CP ${esc(w.cpPostal)}` : ''}`
+          : `CP <strong>${esc(w.cpPostal)}</strong> · ${esc(opLbl)}`;
 
         stageHtml = `
-          <h2 class="chk-wiz-question">${esSucursal ? '¿En qué localidad y sucursal retirás?' : '¿A qué domicilio despachamos tu paquete?'}</h2>
-          <p class="chk-wiz-lead">CP <strong>${esc(w.cpPostal)}</strong> · ${esc(opLbl)}</p>
+          <h2 class="chk-wiz-question">${esSucursal ? '¿En qué localidad y sucursal retirás?' : (esLocalDest ? 'Confirmá la dirección exacta de entrega' : '¿A qué domicilio despachamos tu paquete?')}</h2>
+          <p class="chk-wiz-lead">${leadDestTxt}</p>
 
           <div class="chk-field-lg">
             <label for="chk-postal-provincia">Provincia *</label>
@@ -10023,10 +10509,10 @@
         `;
       } else if (w.pasoActualKey === 'destinatario_postal') {
         const pasoValido = validarPasoCheckoutWizard('destinatario_postal');
-        const esLocalLamdaDest = esOpcionLogisticaLocalLamda(w);
+        const esLocalLamdaDest = esSoloRutaLocalTienda() || esOpcionLogisticaLocalLamda(w);
         stageHtml = `
           <h2 class="chk-wiz-question">¿Quién recibe el envío?</h2>
-          <p class="chk-wiz-lead">${esLocalLamdaDest ? 'Completá tus datos para coordinar el día de entrega en recorrido LAMDA por WhatsApp.' : 'El correo requiere nombre completo y DNI para entregar el paquete.'}</p>
+          <p class="chk-wiz-lead">${esLocalLamdaDest ? 'Completá tus datos para coordinar la entrega a domicilio por WhatsApp.' : 'El correo requiere nombre completo y DNI para entregar el paquete.'}</p>
 
           <div class="chk-field-lg">
             <label for="chk-nombre">Nombre y apellido completo *</label>
@@ -10037,9 +10523,9 @@
           </div>
 
           <div class="chk-field-lg">
-            <label for="chk-postal-dni">DNI o CUIL de quien recibe *</label>
+            <label for="chk-postal-dni">${esLocalLamdaDest ? 'DNI (opcional)' : 'DNI o CUIL de quien recibe *'}</label>
             <input type="text" inputmode="numeric" maxlength="11" id="chk-postal-dni"
-              placeholder="Solo números, sin puntos (ej: 32456789)"
+              placeholder="${esLocalLamdaDest ? 'Opcional — Solo números (ej: 32456789)' : 'Solo números, sin puntos (ej: 32456789)'}"
               value="${esc(w.dniPostal || '')}"
               oninput="onInputDestinatarioPostalCheckout()">
           </div>
@@ -10333,16 +10819,32 @@
       } else if (w.pasoActualKey === 'mapa') {
         const pasoValido = validarPasoCheckoutWizard('mapa');
         const pinGuardado = w.estadoMapaPin === 'UBICACION_GUARDADA' && tienePinActual;
-        const esLocalLamdaMapa = esOpcionLogisticaLocalLamda(w);
+        const soloRutaMapa = esSoloRutaLocalTienda();
+        const esLocalLamdaMapa = soloRutaMapa || esOpcionLogisticaLocalLamda(w);
         const dirMapaLead = esLocalLamdaMapa
-          ? `${w.callePostal || ''} ${w.sinNumeroPostal ? 'S/N' : (w.alturaPostal || '')}${w.localidadPostal ? ', ' + w.localidadPostal : ''} (CP ${w.cpPostal || ''})`.trim()
+          ? ([w.callePostal ? `${w.callePostal} ${w.sinNumeroPostal ? 'S/N' : (w.alturaPostal || '')}`.trim() : '', w.localidadPostal || '', w.cpPostal ? `CP ${w.cpPostal}` : ''].filter(Boolean).join(' · ') || 'Marcá tu ubicación dentro de la zona sombreada para confirmar entrega y costo.')
           : construirResumenDomicilioParaResumen(obtenerDomicilioEstructuradoDesdeWizard(w));
 
         stageHtml = `
-          <h2 class="chk-wiz-question">Ubicación exacta de entrega</h2>
+          <h2 class="chk-wiz-question">${esLocalLamdaMapa ? '¿Dónde entregamos tu pedido?' : 'Ubicación exacta de entrega'}</h2>
           <p class="chk-wiz-lead">${esc(dirMapaLead)}</p>
 
           <div class="chk-map-card">
+            ${esLocalLamdaMapa ? `
+              <div style="display:flex; gap:6px; align-items:center;">
+                <input type="text" id="chk-map-search-input"
+                  placeholder="Buscar calle y altura (ej: Cestino 450, Ensenada)"
+                  value="${esc([w.callePostal, w.sinNumeroPostal ? '' : w.alturaPostal, w.localidadPostal].filter(Boolean).join(', '))}"
+                  onkeydown="if(event.key==='Enter'){ event.preventDefault(); buscarCalleEnMapaCheckoutVecino(); }"
+                  style="flex:1; min-width:0; padding:9px 11px; border-radius:10px; border:1.5px solid var(--border); background:#ffffff; font-family:inherit; font-size:0.83rem; font-weight:700;">
+                <button type="button" id="chk-map-search-btn" onclick="buscarCalleEnMapaCheckoutVecino()"
+                  style="padding:9px 12px; border-radius:10px; border:1px solid var(--brand); background:var(--brand-light); color:var(--brand-dark); font-family:inherit; font-weight:800; font-size:0.82rem; cursor:pointer; white-space:nowrap;">
+                  🔎 Ubicar
+                </button>
+              </div>
+              <div id="chk-map-search-results" style="display:none; flex-direction:column; gap:5px;"></div>
+            ` : ''}
+
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
               <button type="button" id="chk-btn-gps-actual" onclick="capturarUbicacionActualCheckoutVecino()"
                 style="flex:1; min-width:170px; padding:10px 12px; border-radius:10px; border:1px solid #16a34a; background:#f0fdf4; color:#15803d; font-family:inherit; font-weight:800; font-size:0.82rem; cursor:pointer;">
@@ -10392,6 +10894,8 @@
               </div>
             </div>
           </div>
+
+          <div id="chk-mapa-ruta-slot">${renderBloqueRutaPinMapaCheckout()}</div>
         `;
 
         footerHtml = `
@@ -10401,11 +10905,13 @@
               onclick="avanzarPasoCheckoutWizard()">
               Continuar con esta ubicación
             </button>
-            <button type="button" id="chk-btn-continuar-sin-mapa" data-testid="chk-btn-continuar-sin-mapa"
-              onclick="continuarSinMapaCheckoutVecino()"
-              style="width:100%; padding:10px; border-radius:12px; border:1px solid var(--border); background:#ffffff; color:var(--muted); font-family:inherit; font-weight:800; font-size:0.84rem; cursor:pointer;">
-              Continuar sin mapa
-            </button>
+            ${esLocalLamdaMapa ? '' : `
+              <button type="button" id="chk-btn-continuar-sin-mapa" data-testid="chk-btn-continuar-sin-mapa"
+                onclick="continuarSinMapaCheckoutVecino()"
+                style="width:100%; padding:10px; border-radius:12px; border:1px solid var(--border); background:#ffffff; color:var(--muted); font-family:inherit; font-weight:800; font-size:0.84rem; cursor:pointer;">
+                Continuar sin mapa
+              </button>
+            `}
           </div>
         `;
       } else if (w.pasoActualKey === 'pago_confirmar') {
@@ -10552,16 +11058,18 @@
         `;
       } else {
         const esPostal = esModalidadPostalActivaWizard();
-        const esLocalLamdaRev = esPostal && esOpcionLogisticaLocalLamda(w);
+        const esLocalLamdaRev = esPostal && (esSoloRutaLocalTienda() || esOpcionLogisticaLocalLamda(w));
         const esLocal = !esPostal && esRetiroComercialLocalTienda(STATE.nodo);
         const infoLocal = obtenerInfoRetiroLocalTienda(STATE.nodo);
         const opLbl = formatearOperadorPostalTienda(w.operadorPostal);
+        const tituloRutaLocalRev = w.opcionEnvioSeleccionada?.carrier_nombre || 'Envío a domicilio';
+        const cpTagRev = w.cpPostal ? ` (CP ${w.cpPostal})` : '';
         const esSucursalPostal = w.modalidadElegida === 'PAQUETERIA_SUCURSAL';
         const esEnvio = w.modalidadElegida === 'ENVIO_BARRIAL';
         const alturaEfectiva = w.sinNumeroPostal ? 'S/N' : w.alturaPostal;
         const destinoPostalTxt = esSucursalPostal
-          ? `🏢 Retiro en ${w.sucursalPostal} — ${w.localidadPostal}, ${w.provinciaNombre} (CP ${w.cpPostal})`
-          : `${esLocalLamdaRev ? '🚚 Ruta Local LAMDA' : `📦 ${opLbl} a domicilio`} — ${w.callePostal} ${alturaEfectiva}${w.pisoDeptoPostal ? ' (' + w.pisoDeptoPostal + ')' : ''}, ${w.localidadPostal}, ${w.provinciaNombre} (CP ${w.cpPostal})`;
+          ? `🏢 Retiro en ${w.sucursalPostal} — ${w.localidadPostal}, ${w.provinciaNombre}${cpTagRev}`
+          : `${esLocalLamdaRev ? `🚚 ${tituloRutaLocalRev}` : `📦 ${opLbl} a domicilio`} — ${w.callePostal} ${alturaEfectiva}${w.pisoDeptoPostal ? ' (' + w.pisoDeptoPostal + ')' : ''}, ${w.localidadPostal}, ${w.provinciaNombre}${cpTagRev}`;
         const dirArmadaBarrial = construirDireccionEntregaBarrial(w.direccion, w.direccionSinNumero);
         const refArmadaBarrial = construirReferenciaEntregaBarrial(w.casaDepto, w.entrecalles);
         const entregaTexto = esPostal
@@ -10585,7 +11093,7 @@
               ? `${infoLocal.horario_resumen || 'Horario comercial'}${prox ? ` (próxima llegada al local: ${prox.dia_entrega_nombre} ${prox.fecha_entrega_corta})` : ''}`
               : (prox ? prox.label_completo : 'Próxima ventana'));
         const lineaEnvioResumen = esPostal
-          ? (esLocalLamdaRev ? `Ruta Local LAMDA (CP ${w.cpPostal})` : `Envío postal (${opLbl} · CP ${w.cpPostal})`)
+          ? (esLocalLamdaRev ? `${tituloRutaLocalRev}${cpTagRev}` : `Envío postal (${opLbl} · CP ${w.cpPostal})`)
           : (esEnvio ? 'Envío a domicilio' : (esLocal ? `Retiro en ${infoLocal.nombre_punto}` : 'Retiro en punto de entrega'));
 
         stageHtml = `
@@ -10681,8 +11189,13 @@
         : null;
 
       if (esPostal) {
-        if (!validarPasoCheckoutWizard('cp_modalidad')) {
+        if (!esSoloRutaLocalTienda() && !validarPasoCheckoutWizard('cp_modalidad')) {
           w.pasoActualKey = 'cp_modalidad';
+          renderContenidoModalCheckout();
+          return;
+        }
+        if ((esSoloRutaLocalTienda() || esOpcionLogisticaLocalLamda(w)) && !validarPasoCheckoutWizard('mapa')) {
+          w.pasoActualKey = 'mapa';
           renderContenidoModalCheckout();
           return;
         }
@@ -10898,8 +11411,10 @@
         }
 
         const esPedPostal = ped.modalidad_entrega === 'PAQUETERIA_DOMICILIO' || ped.modalidad_entrega === 'PAQUETERIA_SUCURSAL';
+        const esPedLocalProg = Boolean(ped.ruta_maestra_id) ||
+          ['ENVIO_LOCAL_PROGRAMADO', 'LOGISTICA_LOCAL_LAMDA'].includes(String(ped.operador_postal || '').toUpperCase());
         const modalidadConfirmadaTxt = esPedPostal
-          ? `${ped.modalidad_entrega === 'PAQUETERIA_SUCURSAL' ? 'Retiro en sucursal' : 'Envío postal a domicilio'} (${ped.direccion_entrega})`
+          ? `${ped.modalidad_entrega === 'PAQUETERIA_SUCURSAL' ? 'Retiro en sucursal' : (esPedLocalProg ? 'Envío a domicilio' : 'Envío postal a domicilio')} (${ped.direccion_entrega})`
           : (ped.modalidad_entrega === 'ENVIO_BARRIAL'
               ? `Envío a domicilio (${ped.direccion_entrega})`
               : `Retiro en punto de entrega (${pagoInfo.direccion_retiro})`);
@@ -10916,7 +11431,7 @@
               </p>
 
               <div style="background:#f0fdf4; border:1px solid #86efac; border-radius:14px; padding:14px; text-align:left; font-size:0.88rem; margin-bottom:14px;">
-                <div>${esPedPostal ? '🚚 <strong>Despacho estimado:</strong>' : '📅 <strong>Fecha y ventana de entrega:</strong>'} ${esc(ped.fecha_entrega_label)}</div>
+                <div>${esPedPostal && !esPedLocalProg ? '🚚 <strong>Despacho estimado:</strong>' : '📅 <strong>Fecha y ventana de entrega:</strong>'} ${esc(ped.fecha_entrega_label)}</div>
                 <div style="margin-top:4px;">📍 <strong>Destino:</strong> ${esc(modalidadConfirmadaTxt)}</div>
                 ${itemsConfirmados.length > 0 ? `
                   <div style="margin-top:8px; padding-top:8px; border-top:1px dashed #86efac;">
@@ -10931,7 +11446,7 @@
                 ` : ''}
                 ${Number(ped.cargo_envio_barrial || 0) > 0 ? `
                   <div style="margin-top:5px; font-size:0.83rem; color:#166534;">🚚 <strong>Envío:</strong> +${fmt(ped.cargo_envio_barrial)}</div>
-                ` : (esPedPostal ? `<div style="margin-top:5px; font-size:0.83rem; color:#15803d; font-weight:800;">🎁 <strong>Envío nacional bonificado ($0)</strong></div>` : '')}
+                ` : (esPedPostal ? `<div style="margin-top:5px; font-size:0.83rem; color:#15803d; font-weight:800;">🎁 <strong>${esPedLocalProg ? 'Envío local bonificado ($0)' : 'Envío nacional bonificado ($0)'}</strong></div>` : '')}
                 <div style="margin-top:6px; padding-top:6px; border-top:1px solid #86efac;">💰 <strong>Total a abonar:</strong> ${fmt(ped.total_vecino)}</div>
               </div>
 
