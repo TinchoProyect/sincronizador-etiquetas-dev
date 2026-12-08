@@ -1552,10 +1552,11 @@
             contOrd.innerHTML = bannerRetenidasFulHtml + ordenes.map(o => {
                 const ep = o.envio_postal || {};
                 const esLocalLamda = Boolean(
+                    o.ruta_maestra_id ||
                     o.es_reparto_local_lamda ||
                     ep.es_reparto_local_lamda ||
-                    String(ep.proveedor_api || '').toUpperCase() === 'LOGISTICA_LOCAL_LAMDA' ||
-                    String(o.operador_postal || '').toUpperCase() === 'LOGISTICA_LOCAL_LAMDA'
+                    ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(ep.proveedor_api || '').toUpperCase()) ||
+                    ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(o.operador_postal || '').toUpperCase())
                 );
                 const esSuc = !esLocalLamda && String(ep.modalidad_postal || '').toUpperCase() === 'SUCURSAL';
                 const domTexto = esSuc
@@ -1595,7 +1596,15 @@
                     : (o.entregado_final
                         ? `<span class="badge" style="background:rgba(16,185,129,0.22); color:#6ee7b7; border:1px solid #10b981;">✅ Entregado en Destino</span>`
                         : (o.despachado_correo
-                            ? `<span class="badge" style="background:rgba(56,189,248,0.2); color:#7dd3fc; border:1px solid #38bdf8;">🚚 Despachado · #${esc(ep.numero_tracking || '')}</span>`
+                            ? (esLocalLamda
+                                ? (String(o.estado_entrega_lamda || '').toUpperCase() === 'EN_CAMINO'
+                                    ? `<span class="badge" style="background:rgba(16,185,129,0.22); color:#6ee7b7; border:1px solid #10b981;">🚚 En Camino (Reparto Local) · #${esc(ep.numero_tracking || '')}</span>`
+                                    : (String(o.estado_entrega_lamda || '').toUpperCase() === 'REPROGRAMADO'
+                                        ? `<span class="badge" style="background:rgba(245,158,11,0.22); color:#fcd34d; border:1px solid #f59e0b;">🔄 Reprogramado · Pool Logística</span>`
+                                        : (String(o.estado_entrega_lamda || '').toUpperCase() === 'ASIGNADO' && o.id_ruta_lamda
+                                            ? `<span class="badge" style="background:rgba(56,189,248,0.2); color:#7dd3fc; border:1px solid #38bdf8;">🗺️ En Hoja de Ruta #${o.id_ruta_lamda}</span>`
+                                            : `<span class="badge" style="background:rgba(16,185,129,0.2); color:#6ee7b7; border:1px solid #10b981;">📦 Listo para Ruta Local · #${esc(ep.numero_tracking || '')}</span>`)))
+                                : `<span class="badge" style="background:rgba(56,189,248,0.2); color:#7dd3fc; border:1px solid #38bdf8;">🚚 Despachado · #${esc(ep.numero_tracking || '')}</span>`)
                             : (o.empaquetado_listo
                                 ? `<span class="badge" style="background:rgba(16,185,129,0.2); color:#6ee7b7; border:1px solid #10b981;">📦 Empaquetado Listo para Correo</span>`
                                 : `<span class="badge" style="background:rgba(245,158,11,0.18); color:#fde68a; border:1px solid #f59e0b;">⏳ Pendiente de Empaque${esEfvoFul && !o.pago_confirmado ? ' · 💵 Efectivo al entregar' : ''}</span>`)));
@@ -1753,7 +1762,7 @@
                             ` : (esLocalLamda ? `
                                 <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
                                     <div style="font-size:0.78rem; color:#a7f3d0;">
-                                        🛵 <strong>Sin guía ni saldo Zipnova</strong> · Cód. interno: <code>LAMDA-LP-${esc(o.codigo_pedido)}</code> · Flete: <strong>${fmtMoneda(fleteSugerido)}</strong>${cobFlete > 0 ? ` (+${fmtMoneda(cobFlete)} cob. 2.5%)` : ''}
+                                        🛵 <strong>Sin guía ni saldo Zipnova</strong> · Seguimiento Marca Blanca: <code>ENV-${esc(o.codigo_pedido)}</code> · Flete: <strong>${fmtMoneda(fleteSugerido)}</strong>${cobFlete > 0 ? ` (+${fmtMoneda(cobFlete)} cob. 2.5%)` : ''}
                                     </div>
                                     <button type="button" class="btn-action"
                                         style="background:#10b981; color:#052e16; border:1px solid #34d399;"
@@ -2121,7 +2130,7 @@
 
         async function confirmarDespachoLocalLamdaUi(pedidoId, codigoPedido, costoFleteNeto = 0, coberturaFlete = 0, zonaNombre = 'Gran La Plata') {
             try {
-                const numero_tracking = `LAMDA-LP-${codigoPedido}`;
+                const numero_tracking = `ENV-${codigoPedido}`;
                 const res = await fetch(`/api/produccion/nodos/deposito/fulfillment/${pedidoId}/despachar`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -2140,12 +2149,13 @@
                 const d = data.despacho || {};
                 await Swal.fire({
                     icon: 'success',
-                    title: `🛵 Despachado en Ruta Local #${esc(d.codigo_pedido || codigoPedido)}`,
+                    title: `🛵 Listo para Ruta Local #${esc(d.codigo_pedido || codigoPedido)}`,
                     background: '#151e2e',
                     color: '#f8fafc',
                     html: `
                         <div style="text-align:left; font-size:0.88rem; line-height:1.55;">
-                            <p>📍 <strong>Corredor:</strong> ${esc(zonaNombre)} · Cód. <code>${esc(d.numero_tracking || numero_tracking)}</code></p>
+                            <p>📍 <strong>Corredor:</strong> ${esc(zonaNombre)} · Seguimiento: <code>${esc(d.numero_tracking || numero_tracking)}</code></p>
+                            <p>🚚 <strong>Pool Logística:</strong> Ingresó automáticamente como parada <code>NL-${pedidoId}</code> lista para asignar a Hoja de Ruta.</p>
                             <p>📒 <strong>Débito registrado en Cta. Cte.:</strong> <span style="color:#fb7185; font-weight:800;">-${fmtMoneda(d.monto_debito_total || 0)}</span> (Base ${fmtMoneda(d.costo_base_lamda || 0)} + Flete ${fmtMoneda(d.costo_flete_lamda || 0)}${Number(d.cobertura_fiscal_flete ?? coberturaFlete) > 0 ? ` + Cob. 2.5% ${fmtMoneda(d.cobertura_fiscal_flete ?? coberturaFlete)}` : ''})</p>
                             <p>✨ <strong>Utilidad Neta Creador (28% intacto s/mercadería):</strong> <span style="color:#34d399; font-weight:800;">${fmtMoneda(d.utilidad_neta_creador_orden || 0)}</span></p>
                         </div>

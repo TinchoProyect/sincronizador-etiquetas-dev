@@ -1,6 +1,11 @@
 const { pool } = require('../config/database');
 const { obtenerClienteUnificado, resolverDestinatariosAlertaEntrega } = require('./clienteResolver');
 const whatsappMensajesService = require('../../shared/whatsappMensajesService');
+const {
+    parsearTelefonoWhatsappNodoLocal,
+    construirMensajeInicioRutaNodoLocal,
+    sanitizarTextoMarcaBlancaLogistica
+} = require('./nodosLocalesHelper');
 
 /**
  * Obtiene la lista unificada de clientes pertenecientes a una hoja de ruta,
@@ -257,6 +262,51 @@ async function obtenerDestinatariosInicioRuta(rutaId) {
             });
         }
 
+        // 4c. Obtener entregas locales de Nodos (NL-) asignadas a la ruta (Marca Blanca estricta)
+        const resNodosLocales = await pool.query(`
+            SELECT
+                npv.id,
+                npv.codigo_pedido,
+                npv.vecino_nombre,
+                npv.vecino_telefono,
+                npv.direccion_entrega,
+                npv.orden_entrega_lamda,
+                nm.nombre_marca,
+                ep.localidad_nombre,
+                ep.calle,
+                ep.altura
+            FROM public.nodos_pedidos_vecinos npv
+            JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+            LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
+            WHERE npv.id_ruta_lamda = $1::int
+              AND COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'ENTREGADO', 'ENTREGADO_VECINO')
+              AND COALESCE(npv.estado_entrega_lamda, '') <> 'ENTREGADO'
+            ORDER BY COALESCE(npv.orden_entrega_lamda, 999) ASC, npv.id ASC
+        `, [idNum]);
+
+        for (const nl of resNodosLocales.rows) {
+            const destsNl = parsearTelefonoWhatsappNodoLocal(nl.vecino_telefono);
+            const calleDir = [nl.calle, nl.altura].filter(Boolean).join(' ').trim() || nl.direccion_entrega || 'Domicilio';
+            const dirTxt = [calleDir, nl.localidad_nombre].filter(Boolean).join(', ');
+            clientesLista.push({
+                cliente_id: `NL-${nl.id}`,
+                pedido_nodo_id: nl.id,
+                codigo_pedido: nl.codigo_pedido,
+                es_nodo_local: true,
+                nodo_nombre_marca: sanitizarTextoMarcaBlancaLogistica(nl.nombre_marca || 'Tienda', 'Tienda'),
+                nombre: nl.vecino_nombre || 'Comprador',
+                direccion: dirTxt,
+                orden_entrega: nl.orden_entrega_lamda !== null ? parseInt(nl.orden_entrega_lamda, 10) : 999,
+                pedidos: [nl.codigo_pedido],
+                retiros: [],
+                sobres: [],
+                tipo_parada: 'ENTREGA_NODO_LOCAL',
+                tiene_whatsapp: destsNl.length > 0,
+                tiene_email: false,
+                destinatarios: destsNl
+            });
+        }
+
         // Ordenar paradas por orden_entrega
         clientesLista.sort((a, b) => a.orden_entrega - b.orden_entrega);
 
@@ -298,7 +348,13 @@ async function despacharNotificacionesInicioRuta(rutaId, clientesSeleccionadosId
         const tieneSobres = Array.isArray(c.sobres) && c.sobres.length > 0;
 
         // Mensaje sobrio (0 emojis, 0 URLs, 1-2 líneas directas + "Muchas gracias.")
-        if (c.tipo_parada === 'VISITA_COMERCIAL') {
+        if (c.tipo_parada === 'ENTREGA_NODO_LOCAL') {
+            mensaje = construirMensajeInicioRutaNodoLocal({
+                nombreMarca: c.nodo_nombre_marca,
+                codigoPedido: c.codigo_pedido,
+                vecinoNombre: c.nombre
+            });
+        } else if (c.tipo_parada === 'VISITA_COMERCIAL') {
             mensaje = `LAMDA en camino para visita comercial en ${c.zona || 'su zona'}.\nMuchas gracias.`;
         } else if (c.tipo_parada === 'SOLO_SOBRE') {
             const txtSob = c.sobres.length > 1

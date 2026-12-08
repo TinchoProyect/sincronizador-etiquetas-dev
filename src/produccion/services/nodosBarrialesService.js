@@ -5301,7 +5301,7 @@ function resolverHitoDesdeEstadoOperativo(estadoOp = '', secuenciaLamda = '') {
     if (est === 'ANULADO') return 0;
     if (est === 'ENTREGADO_VECINO' || est === 'ENTREGADO') return 6;
     if (est === 'EN_CAMINO_VECINO' || est === 'EN_TRANSITO_CORREO') return 5;
-    if (est === 'EN_PODER_GESTOR' || est === 'DESPACHADO_CORREO') return 4;
+    if (est === 'EN_PODER_GESTOR' || est === 'DESPACHADO_CORREO' || est === 'LISTO_RUTA_LAMDA' || est === 'REPROGRAMADO') return 4;
     if (est === 'ARMADO_EN_CANASTO' || est === 'EMPAQUETADO_FULFILLMENT' || sec === 'Pedido_Listo' || sec === 'Retira_Deposito') return 3;
     if (est === 'EN_PREPARACION' || sec === 'Armar_Pedido') return 2;
     return 1;
@@ -15143,6 +15143,17 @@ async function generarEtiquetaFulfillmentMarcaBlanca(pedidoId) {
     const pad2 = (n) => String(n).padStart(2, '0');
     const fechaEmpaqueTexto = `${pad2(tsRef.getDate())}/${pad2(tsRef.getMonth() + 1)}/${tsRef.getFullYear()} ${pad2(tsRef.getHours())}:${pad2(tsRef.getMinutes())}`;
 
+    const esLocalLabel = Boolean(
+        ped.ruta_maestra_id ||
+        ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(ped.postal_operador || '').toUpperCase())
+    );
+    const fechaEntregaEtq = esLocalLabel
+        ? nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(ped.fecha_entrega_label || '')
+        : '';
+    const trackingCleanEtq = esLocalLabel
+        ? (nodosRutasMaestrasService.sanitizarTrackingPublicoMarcaBlanca(ped.postal_numero_tracking || '') || `ENV-${ped.codigo_pedido}`)
+        : (ped.postal_numero_tracking || '');
+
     return generarPreviewVisualEtiquetaFulfillment({
         nombre_marca: ped.nombre_marca,
         bajada_marca: ped.bajada_marca,
@@ -15158,10 +15169,14 @@ async function generarEtiquetaFulfillmentMarcaBlanca(pedidoId) {
         provincia_nombre: ped.postal_provincia || '',
         cp_destino: ped.postal_cp || '',
         direccion_postal: dirPostalStr,
-        operador_postal: formatearOperadorPostalLabel(ped.postal_operador || 'CORREO_ARGENTINO'),
+        operador_postal: esLocalLabel ? 'Envío a domicilio' : formatearOperadorPostalLabel(ped.postal_operador || 'CORREO_ARGENTINO'),
+        operador_modalidad: esLocalLabel
+            ? (fechaEntregaEtq ? `ENVIO A DOMICILIO (${fechaEntregaEtq})` : 'ENVIO A DOMICILIO')
+            : undefined,
+        fecha_entrega_label: fechaEntregaEtq,
         modalidad_postal: modPostal,
         sucursal_nombre: ped.postal_sucursal_nombre || '',
-        numero_tracking: ped.postal_numero_tracking || '',
+        numero_tracking: trackingCleanEtq,
         qr_seguimiento_url: qrUrl,
         peso_gramos: pesoFinalGramos,
         fecha_empaque_texto: fechaEmpaqueTexto,
@@ -16546,11 +16561,15 @@ async function sincronizarNodosConCircuitoOperativoLamda(runner = null, opciones
 
         if (
             Boolean(pedido.debito_cta_cte_registrado) ||
-            ['DESPACHADO_CORREO', 'EN_TRANSITO_CORREO', 'ENTREGADO', 'ENTREGADO_VECINO'].includes(estOp)
+            ['LISTO_RUTA_LAMDA', 'DESPACHADO_CORREO', 'EN_CAMINO_VECINO', 'EN_TRANSITO_CORREO', 'ENTREGADO', 'ENTREGADO_VECINO', 'REPROGRAMADO'].includes(estOp)
         ) {
+            const esLocalSync = Boolean(pedido.ruta_maestra_id) ||
+                ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(pedido.postal_operador || '').toUpperCase());
             secuenciaTarget = 'Entregado';
             estadoTarget = 'Entregado';
-            estadoLogisticoTarget = 'DESPACHADO_ENCOMIENDA';
+            estadoLogisticoTarget = esLocalSync
+                ? (['ENTREGADO', 'ENTREGADO_VECINO'].includes(estOp) ? 'ENTREGADO' : 'EN_RUTA_LOCAL_NODO')
+                : 'DESPACHADO_ENCOMIENDA';
         } else if (estOp === 'EMPAQUETADO_FULFILLMENT') {
             secuenciaTarget = 'Pedido_Listo';
             estadoTarget = 'Presupuesto/Orden';
@@ -16702,7 +16721,7 @@ async function sincronizarNodosConCircuitoOperativoLamda(runner = null, opciones
             WHERE COALESCE(npv.estado_operativo, '') NOT IN (
                 'ANULADO', 'DEVUELTO_SIN_ENTREGAR',
                 'ARMADO_EN_CANASTO', 'EMPAQUETADO_FULFILLMENT',
-                'EN_PODER_GESTOR', 'EN_CAMINO_VECINO',
+                'EN_PODER_GESTOR', 'LISTO_RUTA_LAMDA', 'EN_CAMINO_VECINO', 'REPROGRAMADO',
                 'DESPACHADO_CORREO', 'EN_TRANSITO_CORREO', 'ENTREGADO', 'ENTREGADO_VECINO'
               )
               AND (
@@ -17516,11 +17535,13 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
         const habilitadoArmado = pagosBancariosService.esPedidoHabilitadoArmadoDepositoNodos(p);
 
         const estOp = String(p.estado_operativo || '').toUpperCase();
+        const estEnvio = String(ep?.estado_envio || '').toUpperCase();
         const yaDespachado = Boolean(p.debito_cta_cte_registrado) ||
-            ['DESPACHADO_CORREO', 'EN_TRANSITO_CORREO', 'ENTREGADO', 'ENTREGADO_VECINO'].includes(estOp) ||
-            ['DESPACHADO', 'EN_TRANSITO', 'ENTREGADO'].includes(String(ep?.estado_envio || '').toUpperCase());
+            ['LISTO_RUTA_LAMDA', 'DESPACHADO_CORREO', 'EN_CAMINO_VECINO', 'EN_TRANSITO_CORREO', 'ENTREGADO', 'ENTREGADO_VECINO', 'REPROGRAMADO'].includes(estOp) ||
+            ['LISTO_RUTA_LAMDA', 'EN_RUTA_ASIGNADA', 'EN_CAMINO', 'REPROGRAMADO', 'DESPACHADO', 'EN_TRANSITO', 'ENTREGADO'].includes(estEnvio);
         const yaEntregado = ['ENTREGADO', 'ENTREGADO_VECINO'].includes(estOp) ||
-            String(ep?.estado_envio || '').toUpperCase() === 'ENTREGADO' ||
+            estEnvio === 'ENTREGADO' ||
+            String(p.estado_entrega_lamda || '').toUpperCase() === 'ENTREGADO' ||
             Number(p.hito_tracking_actual || 1) >= 6;
         const yaEmpaquetado = yaDespachado || estOp === 'EMPAQUETADO_FULFILLMENT' || Number(p.hito_tracking_actual || 1) >= 3;
 
@@ -17633,7 +17654,12 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
         }
         pesoEstimadoGramos = Math.max(250, pesoEstimadoGramos + 180);
 
-        const operadorEfectivo = String(ep?.operador_postal || 'CORREO_ARGENTINO').toUpperCase();
+        const operadorEfectivo = String(ep?.operador_postal || (p.ruta_maestra_id ? 'LOGISTICA_LOCAL_LAMDA' : 'CORREO_ARGENTINO')).toUpperCase();
+        const esLocalTablero = Boolean(
+            p.ruta_maestra_id ||
+            ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(ep?.proveedor_api || '').toUpperCase()) ||
+            ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(operadorEfectivo)
+        );
         const esDestinoMisiones = paqueteriaService.esDestinoMisiones({
             provincia_codigo: ep?.provincia_codigo || '',
             provincia_nombre: ep?.provincia_nombre || '',
@@ -17657,23 +17683,21 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
                 operador_postal: operadorEfectivo,
                 operador_postal_label: formatearOperadorPostalLabel(operadorEfectivo),
                 peso_gramos_efectivo: Number(ep?.peso_gramos || 0) > 0 ? Number(ep.peso_gramos) : pesoEstimadoGramos,
-                es_reparto_local_lamda: Boolean(
-                    String(ep?.proveedor_api || '').toUpperCase() === 'LOGISTICA_LOCAL_LAMDA' ||
-                    operadorEfectivo === 'LOGISTICA_LOCAL_LAMDA'
-                ),
+                es_reparto_local_lamda: esLocalTablero,
+                ruta_maestra_id: p.ruta_maestra_id ? Number(p.ruta_maestra_id) : null,
+                id_ruta_lamda: p.id_ruta_lamda ? Number(p.id_ruta_lamda) : null,
+                estado_entrega_lamda: p.estado_entrega_lamda || null,
+                motivo_ausencia: p.motivo_ausencia || null,
                 envio_postal: ep ? {
                     ...ep,
                     rotulo_contenido: undefined,
                     tiene_rotulo_cacheado: Boolean(ep.rotulo_contenido),
-                    operador_label: formatearOperadorPostalLabel(ep.operador_postal || 'CORREO_ARGENTINO'),
+                    operador_label: formatearOperadorPostalLabel(ep.operador_postal || operadorEfectivo),
                     costo_envio_cliente: Number(ep.costo_envio_cliente || p.cargo_envio_barrial || 0),
                     costo_envio_cotizado_api: Number(ep.costo_envio_cotizado_api || 0),
                     costo_flete_lamda: Number(ep.costo_flete_lamda ?? p.costo_flete_lamda ?? 0),
                     cobertura_fiscal_flete: Number(ep.cobertura_fiscal_flete || 0),
-                    es_reparto_local_lamda: Boolean(
-                        String(ep.proveedor_api || '').toUpperCase() === 'LOGISTICA_LOCAL_LAMDA' ||
-                        String(ep.operador_postal || '').toUpperCase() === 'LOGISTICA_LOCAL_LAMDA'
-                    ),
+                    es_reparto_local_lamda: esLocalTablero,
                     zona_local_nombre: ep.cotizacion_snapshot_json?.opcion_elegida?.zona_local_nombre || '',
                     plazo_local_texto: ep.cotizacion_snapshot_json?.opcion_elegida?.plazo_label || '',
                     latitud: p.latitud ?? ep.cotizacion_snapshot_json?.latitud ?? null,
@@ -19575,7 +19599,16 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
     const idExternoCarrier = extraEp.id_externo_carrier !== undefined
         ? (extraEp.id_externo_carrier ? String(extraEp.id_externo_carrier).slice(0, 120) : null)
         : (epActual?.id_externo_carrier || null);
-    const estadoEnvio = String(extraEp.estado_envio || 'DESPACHADO').slice(0, 40);
+    const esLocalLamda = Boolean(
+        extraEp.es_reparto_local_lamda ||
+        ped.ruta_maestra_id ||
+        ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(guiaResuelta.operador_postal || '').toUpperCase()) ||
+        ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(proveedorApi.toUpperCase())
+    );
+    const trackingClean = esLocalLamda
+        ? (nodosRutasMaestrasService.sanitizarTrackingPublicoMarcaBlanca(guiaResuelta.numero_tracking || '') || `ENV-${ped.codigo_pedido}`)
+        : guiaResuelta.numero_tracking;
+    const estadoEnvio = String(extraEp.estado_envio || (esLocalLamda ? 'LISTO_RUTA_LAMDA' : 'DESPACHADO')).slice(0, 40);
 
     // a) Actualizar o insertar registro postal con guía, URL oficial, costo_flete_lamda y cobertura_fiscal_flete
     if (epActual) {
@@ -19596,7 +19629,7 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
              WHERE id = $6::int`,
             [
                 guiaResuelta.operador_postal,
-                guiaResuelta.numero_tracking,
+                trackingClean,
                 guiaResuelta.url_tracking_carrier,
                 costoFleteLamda,
                 despachadoPor,
@@ -19626,7 +19659,7 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
                 ped.direccion_entrega || 'Envío Postal',
                 Number(ped.cargo_envio_barrial || 0),
                 costoFleteLamda,
-                guiaResuelta.numero_tracking,
+                trackingClean,
                 guiaResuelta.url_tracking_carrier,
                 despachadoPor,
                 estadoEnvio,
@@ -19638,20 +19671,24 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
         );
     }
 
-    // b) Asegurar Hito 3 y avanzar a Hito 4 (DESPACHADO_CORREO)
+    // b) Asegurar Hito 3 y avanzar a Hito 4 (DESPACHADO_CORREO o LISTO_RUTA_LAMDA)
     if (Number(ped.hito_tracking_actual || 1) < 3) {
         await registrarTransicionHitoPedidoVecino(client, pid, 3, {
             estadoOverride: 'EMPAQUETADO_FULFILLMENT',
-            origen: 'MESA_FULFILLMENT_LAMDA',
-            actor: despachadoPor,
+            origen: esLocalLamda ? 'MESA_ARMADO_FULFILLMENT' : 'MESA_FULFILLMENT_LAMDA',
+            actor: esLocalLamda ? (ped.nombre_marca || 'Tienda') : despachadoPor,
             detalle: `Productos controlados y empaquetados con sello de ${ped.nombre_marca}`
         });
     }
     await registrarTransicionHitoPedidoVecino(client, pid, 4, {
-        estadoOverride: 'DESPACHADO_CORREO',
-        origen: modoImposicion.startsWith('API') ? 'IMPOSICION_API_PAQUETERIA' : 'DESPACHO_POSTAL_LAMDA',
-        actor: despachadoPor,
-        detalle: `Despachado por ${operadorLabel} · Seguimiento #${guiaResuelta.numero_tracking}`
+        estadoOverride: esLocalLamda ? 'LISTO_RUTA_LAMDA' : 'DESPACHADO_CORREO',
+        origen: esLocalLamda
+            ? 'MESA_ARMADO_FULFILLMENT'
+            : (modoImposicion.startsWith('API') ? 'IMPOSICION_API_PAQUETERIA' : 'DESPACHO_POSTAL_LAMDA'),
+        actor: esLocalLamda ? (ped.nombre_marca || 'Tienda') : despachadoPor,
+        detalle: esLocalLamda
+            ? `Paquete preparado y programado para entrega a domicilio · Seguimiento #${trackingClean}`
+            : `Despachado por ${operadorLabel} · Seguimiento #${trackingClean}`
     });
 
     // c) Descontar stock real consolidado de los SKUs despachados (1 sola vez por orden, explotando Combos en sus SKUs hijos)
@@ -19659,8 +19696,8 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
         await combosCompuestosService.registrarEgresoStockConExplosionCombo(client, {
             pedidoIds: [pid],
             referenciaPedidoCodigo: ped.codigo_pedido,
-            origenIngreso: 'fulfillment_paqueteria',
-            observacionBase: `Despacho Postal ${ped.nombre_marca} #${ped.codigo_pedido} (${operadorLabel} #${guiaResuelta.numero_tracking})`
+            origenIngreso: esLocalLamda ? 'reparto_local_ruta_maestra' : 'fulfillment_paqueteria',
+            observacionBase: `Despacho Fulfillment ${ped.nombre_marca} #${ped.codigo_pedido} (${operadorLabel} #${trackingClean})`
         });
     }
 
@@ -19738,47 +19775,98 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
     const ingresoBrutoOrden = Number(ped.total_vecino || 0);
     const utilidadNetaOrden = Number((ingresoBrutoOrden - costoBaseLamda - retencionFiscalMargen - costoFleteLamda - coberturaFiscalFlete).toFixed(2));
 
-    await client.query(
-        `UPDATE public.nodos_pedidos_vecinos
-         SET debito_cta_cte_registrado = true,
-             movimiento_cc_id = $1,
-             costo_flete_lamda = $2,
-             ganancia_total_gestor = $3,
-             alicuota_iva_margen_pct = $5,
-             alicuota_iibb_margen_pct = $6,
-             retencion_iva_margen = $7,
-             retencion_iibb_margen = $8,
-             retencion_fiscal_margen = $9,
-             stock_descontado_fulfillment = true,
-             ubicacion_deposito = 'DESPACHADO_CORREO',
-             secuencia_operativa_lamda = 'Entregado',
-             etiqueta_impresa = true,
-             updated_at = NOW()
-         WHERE id = $4::int`,
-        [
-            movCcFacturaId,
-            costoFleteLamda,
-            utilidadNetaOrden,
-            pid,
-            tramoFiscalOrd.alicuota_iva_pct,
-            tramoFiscalOrd.alicuota_iibb_pct,
-            tramoFiscalOrd.iva_excedente,
-            tramoFiscalOrd.iibb_excedente,
-            retencionFiscalMargen
-        ]
-    );
+    if (esLocalLamda) {
+        await client.query(
+            `UPDATE public.nodos_pedidos_vecinos
+             SET debito_cta_cte_registrado = true,
+                 movimiento_cc_id = $1,
+                 costo_flete_lamda = $2,
+                 ganancia_total_gestor = $3,
+                 alicuota_iva_margen_pct = $5,
+                 alicuota_iibb_margen_pct = $6,
+                 retencion_iva_margen = $7,
+                 retencion_iibb_margen = $8,
+                 retencion_fiscal_margen = $9,
+                 stock_descontado_fulfillment = true,
+                 estado_operativo = 'LISTO_RUTA_LAMDA',
+                 ubicacion_deposito = 'LISTO_RUTA_LOCAL',
+                 secuencia_operativa_lamda = 'Pedido_Listo',
+                 estado_entrega_lamda = 'PENDIENTE_ASIGNAR',
+                 id_ruta_lamda = NULL,
+                 orden_entrega_lamda = NULL,
+                 en_hoja_ruta = false,
+                 fecha_entregado_vecino = NULL,
+                 etiqueta_impresa = true,
+                 updated_at = NOW()
+             WHERE id = $4::int`,
+            [
+                movCcFacturaId,
+                costoFleteLamda,
+                utilidadNetaOrden,
+                pid,
+                tramoFiscalOrd.alicuota_iva_pct,
+                tramoFiscalOrd.alicuota_iibb_pct,
+                tramoFiscalOrd.iva_excedente,
+                tramoFiscalOrd.iibb_excedente,
+                retencionFiscalMargen
+            ]
+        );
+        if (ped.presupuesto_id_local) {
+            await client.query(
+                `UPDATE public.presupuestos
+                 SET estado = 'Entregado',
+                     secuencia = 'Entregado',
+                     estado_logistico = 'EN_RUTA_LOCAL_NODO'
+                 WHERE id = $1::int OR id_presupuesto_ext = $2`,
+                [Number(ped.presupuesto_id_local), ped.codigo_pedido]
+            );
+        }
+    } else {
+        await client.query(
+            `UPDATE public.nodos_pedidos_vecinos
+             SET debito_cta_cte_registrado = true,
+                 movimiento_cc_id = $1,
+                 costo_flete_lamda = $2,
+                 ganancia_total_gestor = $3,
+                 alicuota_iva_margen_pct = $5,
+                 alicuota_iibb_margen_pct = $6,
+                 retencion_iva_margen = $7,
+                 retencion_iibb_margen = $8,
+                 retencion_fiscal_margen = $9,
+                 stock_descontado_fulfillment = true,
+                 ubicacion_deposito = 'DESPACHADO_CORREO',
+                 secuencia_operativa_lamda = 'Entregado',
+                 etiqueta_impresa = true,
+                 updated_at = NOW()
+             WHERE id = $4::int`,
+            [
+                movCcFacturaId,
+                costoFleteLamda,
+                utilidadNetaOrden,
+                pid,
+                tramoFiscalOrd.alicuota_iva_pct,
+                tramoFiscalOrd.alicuota_iibb_pct,
+                tramoFiscalOrd.iva_excedente,
+                tramoFiscalOrd.iibb_excedente,
+                retencionFiscalMargen
+            ]
+        );
+    }
 
     return {
         idempotente_ya_registrado: false,
         pedido_id: pid,
         codigo_pedido: ped.codigo_pedido,
         operador_postal: guiaResuelta.operador_postal,
-        operador_postal_label: operadorLabel,
-        numero_tracking: guiaResuelta.numero_tracking,
-        url_tracking_carrier: guiaResuelta.url_tracking_carrier,
+        operador_postal_label: esLocalLamda ? 'Envío a domicilio' : operadorLabel,
+        numero_tracking: trackingClean,
+        url_tracking_carrier: esLocalLamda ? null : guiaResuelta.url_tracking_carrier,
         id_externo_carrier: idExternoCarrier,
         proveedor_api: proveedorApi,
         modo_imposicion: modoImposicion,
+        es_reparto_local_lamda: esLocalLamda,
+        estado_operativo: esLocalLamda ? 'LISTO_RUTA_LAMDA' : 'DESPACHADO_CORREO',
+        estado_entrega_lamda: esLocalLamda ? 'PENDIENTE_ASIGNAR' : null,
         costo_base_lamda: costoBaseLamda,
         retencion_fiscal_margen: retencionFiscalMargen,
         costo_flete_lamda: costoFleteLamda,
@@ -19850,18 +19938,26 @@ async function confirmarDespachoPostalPedido(pedidoId, payload = {}) {
         );
         const epActual = epRes.rows[0] || null;
         const esLocalLamda = Boolean(
-            String(epActual?.proveedor_api || '').toUpperCase() === 'LOGISTICA_LOCAL_LAMDA' ||
-            String(epActual?.operador_postal || '').toUpperCase() === 'LOGISTICA_LOCAL_LAMDA' ||
-            String(payload.operador_postal || '').toUpperCase() === 'LOGISTICA_LOCAL_LAMDA'
+            ped.ruta_maestra_id ||
+            ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(epActual?.proveedor_api || '').toUpperCase()) ||
+            ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(epActual?.operador_postal || '').toUpperCase()) ||
+            ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(payload.operador_postal || '').toUpperCase())
         );
 
-        const trackingSolicitado = String(payload.numero_tracking || '').trim()
-            || (esLocalLamda ? (epActual?.numero_tracking || `LAMDA-LP-${ped.codigo_pedido}`) : '');
+        let trackingSolicitado = String(payload.numero_tracking || '').trim();
+        if (esLocalLamda) {
+            const trCleanPayload = nodosRutasMaestrasService.sanitizarTrackingPublicoMarcaBlanca(trackingSolicitado);
+            const trCleanEp = nodosRutasMaestrasService.sanitizarTrackingPublicoMarcaBlanca(epActual?.numero_tracking || '');
+            trackingSolicitado = trCleanPayload || trCleanEp || `ENV-${ped.codigo_pedido}`;
+        }
         const guiaResuelta = paqueteriaService.resolverGuiaYUrlCarrier({
             operador_postal: esLocalLamda ? 'LOGISTICA_LOCAL_LAMDA' : (payload.operador_postal || epActual?.operador_postal),
             numero_tracking: trackingSolicitado,
             url_tracking_custom: esLocalLamda ? '' : (payload.url_tracking_carrier || payload.url_tracking_custom)
         });
+        if (esLocalLamda) {
+            guiaResuelta.numero_tracking = nodosRutasMaestrasService.sanitizarTrackingPublicoMarcaBlanca(guiaResuelta.numero_tracking) || `ENV-${ped.codigo_pedido}`;
+        }
 
         if (!guiaResuelta.numero_tracking) {
             const err = new Error('Ingresá o escaneá el número de seguimiento / guía postal antes de confirmar el despacho.');
@@ -19937,7 +20033,8 @@ async function confirmarDespachoPostalPedido(pedidoId, payload = {}) {
                 {
                     modo_imposicion: esLocalLamda ? 'LOCAL_LAMDA' : (epActual?.modo_imposicion || 'MANUAL'),
                     proveedor_api: esLocalLamda ? 'LOGISTICA_LOCAL_LAMDA' : (epActual?.proveedor_api || 'MANUAL_TARIFARIO'),
-                    cobertura_fiscal_flete: Number(epActual?.cobertura_fiscal_flete || 0)
+                    cobertura_fiscal_flete: Number(epActual?.cobertura_fiscal_flete || 0),
+                    es_reparto_local_lamda: esLocalLamda
                 }
             );
             await client.query('COMMIT');

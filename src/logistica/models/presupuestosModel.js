@@ -3,6 +3,11 @@
  * Consultas relacionadas con presupuestos para logística
  */
 
+const {
+    obtenerNodosLocalesDisponibles,
+    obtenerNodosLocalesPorRuta
+} = require('../services/nodosLocalesHelper');
+
 /**
  * Auto-asignar domicilios a presupuestos huérfanos
  * Busca presupuestos sin domicilio y les asigna el domicilio predeterminado del cliente
@@ -259,6 +264,8 @@ async function obtenerPresupuestosDisponibles(pool) {
             
             -- Filtro 4: EXCLUIR mercadería que el cliente traerá directamente al mostrador o trámites administrativos (sin retiro físico)
             AND (p.estado_logistico IS NULL OR (p.estado_logistico != 'ESPERANDO_MOSTRADOR' AND p.estado_logistico != 'OMITIDO'))
+            -- Filtro 5: Evitar duplicar órdenes Fulfillment (e-commerce o ruta local se gestionan como NL- o en Mesa de Armado)
+            AND COALESCE(p.tipo_comprobante, '') <> 'Orden Fulfillment Paquetería'
             
             -- NOTA: Ignoramos id_ruta para mostrar todos (incluso los ya asignados)
             
@@ -458,8 +465,9 @@ async function obtenerPresupuestosDisponibles(pool) {
             p.updated_at DESC
     `;
     const prospectosResult = await pool.query(queryProspectos);
+    const nodosLocalesList = await obtenerNodosLocalesDisponibles(pool);
 
-    return [...result.rows, ...treatResult.rows, ...sobresResult.rows, ...prospectosResult.rows];
+    return [...result.rows, ...treatResult.rows, ...sobresResult.rows, ...prospectosResult.rows, ...nodosLocalesList];
 }
 
 /**
@@ -658,8 +666,9 @@ async function obtenerPresupuestosPorRuta(pool, rutaId) {
         WHERE p.id_ruta = $1 AND p.activo = true
     `;
     const prospectosRutaResult = await pool.query(queryProspectosRuta, [rutaId]);
+    const nodosLocalesRuta = await obtenerNodosLocalesPorRuta(pool, rutaId, { incluirEstructuraMovil: false });
 
-    const presupuestosHibridos = [...result.rows, ...treatResult.rows, ...sobresResult.rows, ...prospectosRutaResult.rows];
+    const presupuestosHibridos = [...result.rows, ...treatResult.rows, ...sobresResult.rows, ...prospectosRutaResult.rows, ...nodosLocalesRuta];
     presupuestosHibridos.sort((a, b) => {
         const ordenA = a.orden_entrega ?? 999;
         const ordenB = b.orden_entrega ?? 999;

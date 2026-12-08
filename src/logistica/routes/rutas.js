@@ -6,6 +6,10 @@
 const express = require('express');
 const router = express.Router();
 
+const {
+    obtenerNodosLocalesPorRuta
+} = require('../services/nodosLocalesHelper');
+
 console.log('🔍 [RUTAS] Configurando rutas del módulo...');
 
 // Importar controladores
@@ -190,6 +194,16 @@ router.put('/:id/reordenar', async (req, res) => {
                             [i + 1, idProsp, id]
                         );
                     }
+                } else if (typeof item === 'string' && /^NL-\d+$/i.test(item.trim())) {
+                    const idNl = parseInt(item.trim().toUpperCase().replace('NL-', ''), 10);
+                    if (!isNaN(idNl)) {
+                        await client.query(
+                            `UPDATE public.nodos_pedidos_vecinos
+                             SET orden_entrega_lamda = $1, updated_at = NOW()
+                             WHERE id = $2 AND id_ruta_lamda = $3`,
+                            [i + 1, idNl, id]
+                        );
+                    }
                 } else {
                     const idPresu = parseInt(item);
                     if (!isNaN(idPresu)) {
@@ -300,6 +314,35 @@ router.delete('/:id/presupuestos/:presupuestoId', async (req, res) => {
                          updated_at = NOW()
                      WHERE id = $1 AND id_ruta = $2`,
                     [idProsp, id]
+                );
+            } else if (/^NL-\d+$/i.test(String(presupuestoId).trim())) {
+                const idNl = parseInt(String(presupuestoId).trim().toUpperCase().replace('NL-', ''), 10);
+                const checkNl = await client.query(
+                    `SELECT codigo_pedido, estado_entrega_lamda, motivo_ausencia
+                     FROM public.nodos_pedidos_vecinos
+                     WHERE id = $1::int AND id_ruta_lamda = $2::int`,
+                    [idNl, id]
+                );
+                if (checkNl.rows.length > 0 && String(checkNl.rows[0].estado_entrega_lamda || '').toUpperCase() === 'ENTREGADO') {
+                    throw new Error(`No se puede desvincular el pedido #${checkNl.rows[0].codigo_pedido} porque ya fue entregado.`);
+                }
+                await client.query(
+                    `UPDATE public.nodos_pedidos_vecinos
+                     SET id_ruta_lamda = NULL,
+                         orden_entrega_lamda = NULL,
+                         estado_entrega_lamda = CASE WHEN COALESCE(motivo_ausencia, '') <> '' THEN 'REPROGRAMADO' ELSE 'PENDIENTE_ASIGNAR' END,
+                         en_hoja_ruta = false,
+                         updated_at = NOW()
+                     WHERE id = $1::int AND id_ruta_lamda = $2::int`,
+                    [idNl, id]
+                );
+                await client.query(
+                    `UPDATE public.nodos_pedidos_envios_postales
+                     SET estado_envio = 'LISTO_RUTA_LAMDA',
+                         updated_at = NOW()
+                     WHERE pedido_id = $1::int
+                       AND COALESCE(estado_envio, '') <> 'ENTREGADO'`,
+                    [idNl]
                 );
             } else {
                 const check = await client.query(
@@ -563,6 +606,19 @@ router.get('/:id/manifiesto', async (req, res) => {
                     direccion: `${s.domicilio_direccion || 'S/D'}, ${s.domicilio_localidad || 'S/L'}`,
                     total: 'Retiro Sobre',
                     estado: s.estado
+                });
+            });
+
+            const nodosLocalesMan = await obtenerNodosLocalesPorRuta(client, id, { incluirEstructuraMovil: false });
+            nodosLocalesMan.forEach(nl => {
+                paradas.push({
+                    tipo: 'NODO LOCAL',
+                    referencia: nl.codigo_pedido || nl.id,
+                    cliente_id: nl.id,
+                    cliente_nombre: `[${nl.nodo_nombre_marca || 'Nodo'}] ${nl.cliente_nombre || 'Comprador'}`,
+                    direccion: `${nl.domicilio_direccion || 'S/D'}, ${nl.domicilio_localidad || 'S/L'}`,
+                    total: nl.numero_tracking || 'Pagado',
+                    estado: nl.estado_entrega_lamda || 'ASIGNADO'
                 });
             });
 

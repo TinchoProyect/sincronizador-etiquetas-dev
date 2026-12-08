@@ -9,12 +9,18 @@
 let state = {
     pedidos: [],
     rutas: [],
+    rutasMaestras: [],
     choferes: [],
     rutaSeleccionada: null,
     map: null,
     markers: [],
     filtroTipoPool: 'TODOS'
 };
+
+function esNodoLocalItem(p) {
+    if (!p) return false;
+    return p.es_nodo_local === true || /^NL-\d+$/i.test(String(p.id || ''));
+}
 
 function esOrdenRetiroItem(p) {
     if (!p) return false;
@@ -40,7 +46,8 @@ async function inicializarDashboard() {
         await Promise.all([
             cargarPedidos(),
             cargarRutas(),
-            cargarChoferes()
+            cargarChoferes(),
+            cargarRutasMaestras()
         ]);
 
         // Inicializar Google Maps
@@ -556,15 +563,73 @@ function obtenerPedidoHtml(pedido) {
     const pedidoJson = JSON.stringify(pedido).replace(/'/g, "\\'");
     const esSobre = String(pedido.id).startsWith('SOB-') || pedido.es_sobre_efectivo === true;
     const esContacto = String(pedido.id).startsWith('PR-') || pedido.es_visita_preventa === true || pedido.estado === 'Visita Comercial';
+    const esNodoLocal = esNodoLocalItem(pedido);
     const esTratamiento = pedido.estado === 'Orden de Tratamiento';
     const esOrdenRetiro = esOrdenRetiroItem(pedido);
     const esDevolucion = esTratamiento && pedido.estado_tratamiento === 'COMPLETADO';
-    const esRetiro = !esSobre && !esContacto && ((esTratamiento && !esDevolucion) || esOrdenRetiro);
+    const esRetiro = !esSobre && !esContacto && !esNodoLocal && ((esTratamiento && !esDevolucion) || esOrdenRetiro);
 
     // Fallbacks para edge cases
     const clienteId = pedido.cliente_id || pedido.id_cliente || 'S/N';
     const clienteNombre = pedido.cliente_nombre || 'Cliente Desconocido';
     const idCliNorm = String(clienteId).trim().replace(/^0+/, '');
+
+    // Tarjeta especial para Entregas Locales de Nodos (NL-<id>, Marca Blanca hacia vecino)
+    if (esNodoLocal) {
+        const codigoPedidoNl = pedido.codigo_pedido || String(pedido.id);
+        const marcaNl = pedido.nodo_nombre_marca || 'Tienda';
+        const rutaMaestraNombre = pedido.ruta_maestra_nombre || '';
+        const esReprogramadoNl = String(pedido.estado_entrega_lamda || '').toUpperCase() === 'REPROGRAMADO';
+        const itemsResumidos = Array.isArray(pedido.items) && pedido.items.length > 0
+            ? pedido.items.slice(0, 3).map(it => `${it.cantidad}x ${it.sku_nodo || it.nombre_oficial_lamda}`).join(' · ')
+            : '';
+
+        return `
+            <div class="pedido-card tipo-nodo-local"
+                 draggable="true"
+                 data-id="${pedido.id}"
+                 data-tipo="nodo_local"
+                 data-pedido='${pedidoJson}'
+                 ondragstart="handleDragStart(event)"
+                 ondragend="handleDragEnd(event)"
+                 onclick="toggleSeleccionPedido(event, '${pedido.id}')"
+                 style="border-left: 5px solid #10b981; background-color: #ecfdf5;">
+
+                <div class="pedido-header">
+                    <div class="pedido-header-left">
+                        <input type="checkbox" class="pedido-selector" data-id="${pedido.id}" onchange="actualizarSeleccionPedidos()" onclick="event.stopPropagation()" style="margin: 0; width: 15px; height: 15px; min-width: 15px; cursor: pointer;">
+                        <span class="pedido-domicilio-indicator ${pedido.coordenadas_validadas ? 'tiene-domicilio' : ''}" style="background-color: #10b981;" title="${pedido.coordenadas_validadas ? 'GPS exacto validado' : 'Sin pin GPS'}"></span>
+                        <span class="pedido-cliente-id" style="font-size: 0.92rem; font-weight: 800; color: #065f46;">
+                            🛵 ${marcaNl} · #${codigoPedidoNl}
+                        </span>
+                    </div>
+                    <div class="pedido-header-badges">
+                        ${rutaMaestraNombre ? `<span class="pedido-badge" style="background-color:#0f766e; color:white; font-weight:bold;">🗺️ ${rutaMaestraNombre}</span>` : ''}
+                        <span class="pedido-badge" style="background-color:${esReprogramadoNl ? '#f59e0b' : '#10b981'}; color:white; font-weight:bold;">
+                            ${esReprogramadoNl ? '🔄 Reprogramado' : '✅ Listo Ruta'}
+                        </span>
+                    </div>
+                </div>
+
+                <div class="pedido-cliente-nombre" style="font-weight: 800; margin-top: 0.2rem; color: #0f172a; font-size: 0.92rem; line-height: 1.25;">
+                    👤 ${clienteNombre}
+                </div>
+                <div class="pedido-direccion" style="margin-top: 0.2rem; color: #334155;">
+                    📍 ${pedido.domicilio_direccion || 'Sin dirección asignada'}${pedido.domicilio_localidad ? ` • <b>${pedido.domicilio_localidad}</b>` : ''}
+                </div>
+                ${pedido.referencias_domicilio ? `<div style="margin-top: 0.2rem; font-size: 0.72rem; color: #065f46; background: #ffffff; border: 1px solid #a7f3d0; border-radius: 4px; padding: 2px 6px;">📝 ${pedido.referencias_domicilio}</div>` : ''}
+                ${itemsResumidos ? `<div style="margin-top: 0.2rem; font-size: 0.72rem; color: #475569;">📦 ${itemsResumidos}</div>` : ''}
+                <div class="pedido-footer">
+                    <div style="font-weight: 700; color: #047857; font-size: 0.76rem;">
+                        ${pedido.vecino_telefono ? `📱 ${pedido.vecino_telefono}` : ''}${pedido.motivo_no_entrega ? ` · ⚠️ ${pedido.motivo_no_entrega}` : ''}
+                    </div>
+                    <div style="font-size: 0.72rem; font-weight: 700; color: #065f46;">
+                        ${pedido.fecha_entrega_label || ''}
+                    </div>
+                </div>
+            </div>
+        `;
+    }
 
     // Tarjeta especial para Contactos Comerciales / Preventa en Calle (Entidad separada, SIN facturación ni bultos)
     if (esContacto) {
@@ -807,6 +872,7 @@ function obtenerPedidoHtml(pedido) {
 function actualizarContadoresPool() {
     const lista = state.pedidos || [];
     let cantPedidos = 0;
+    let cantNodosLocales = 0;
     let cantSobres = 0;
     let cantRetiros = 0;
     let cantContactos = 0;
@@ -814,21 +880,25 @@ function actualizarContadoresPool() {
     lista.forEach(p => {
         const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true;
         const esContacto = String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial';
-        const esRetiro = !esSobre && !esContacto && (p.estado === 'Orden de Tratamiento' || esOrdenRetiroItem(p));
+        const esNodoLocal = esNodoLocalItem(p);
+        const esRetiro = !esSobre && !esContacto && !esNodoLocal && (p.estado === 'Orden de Tratamiento' || esOrdenRetiroItem(p));
         if (esSobre) cantSobres++;
         else if (esContacto) cantContactos++;
+        else if (esNodoLocal) cantNodosLocales++;
         else if (esRetiro) cantRetiros++;
         else cantPedidos++;
     });
 
     const elTodos = document.getElementById('count-pool-todos');
     const elPedidos = document.getElementById('count-pool-pedidos');
+    const elNodos = document.getElementById('count-pool-nodos');
     const elSobres = document.getElementById('count-pool-sobres');
     const elRetiros = document.getElementById('count-pool-retiros');
     const elContactos = document.getElementById('count-pool-contactos');
 
     if (elTodos) elTodos.textContent = `(${lista.length})`;
     if (elPedidos) elPedidos.textContent = `(${cantPedidos})`;
+    if (elNodos) elNodos.textContent = `(${cantNodosLocales})`;
     if (elSobres) elSobres.textContent = `(${cantSobres})`;
     if (elRetiros) elRetiros.textContent = `(${cantRetiros})`;
     if (elContactos) elContactos.textContent = `(${cantContactos})`;
@@ -846,7 +916,7 @@ function cambiarFiltroTipoPool(tipo) {
         if (activo) {
             const activeBg = btnTipo === 'SOBRES'
                 ? '#7c3aed'
-                : (btnTipo === 'RETIROS' ? '#ea580c' : (btnTipo === 'CONTACTOS' ? '#0d9488' : '#2563eb'));
+                : (btnTipo === 'RETIROS' ? '#ea580c' : (btnTipo === 'CONTACTOS' ? '#0d9488' : (btnTipo === 'NODOS_LOCALES' ? '#059669' : '#2563eb')));
             btn.style.background = activeBg;
             btn.style.borderColor = activeBg;
             btn.style.color = 'white';
@@ -856,7 +926,7 @@ function cambiarFiltroTipoPool(tipo) {
             btn.style.borderColor = '#cbd5e1';
             btn.style.color = btnTipo === 'SOBRES'
                 ? '#6d28d9'
-                : (btnTipo === 'RETIROS' ? '#c2410c' : (btnTipo === 'CONTACTOS' ? '#0f766e' : '#334155'));
+                : (btnTipo === 'RETIROS' ? '#c2410c' : (btnTipo === 'CONTACTOS' ? '#0f766e' : (btnTipo === 'NODOS_LOCALES' ? '#047857' : '#334155')));
             btn.style.fontWeight = '600';
         }
     });
@@ -1007,8 +1077,8 @@ async function enviarAFacturacionSeleccionados() {
     if (ids.length === 0) return;
 
     const rawSelected = ids.map(id => (state.pedidos || []).find(p => String(p.id) === String(id)) || { id });
-    const retirosExcluidos = rawSelected.filter(p => esOrdenRetiroItem(p));
-    const selectedPedidos = rawSelected.filter(p => !esOrdenRetiroItem(p));
+    const retirosExcluidos = rawSelected.filter(p => esOrdenRetiroItem(p) || esNodoLocalItem(p));
+    const selectedPedidos = rawSelected.filter(p => !esOrdenRetiroItem(p) && !esNodoLocalItem(p));
 
     if (selectedPedidos.length === 0) {
         if (retirosExcluidos.length > 0) {
@@ -1752,11 +1822,12 @@ function renderizarTarjetaRuta(ruta) {
         cantPendientesFacturacion = ruta.presupuestos.filter(p => {
             const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
             const esContacto = String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial';
+            const esNodoLocal = esNodoLocalItem(p);
             const esTratamiento = p.estado === 'Orden de Tratamiento';
             const esOrdenRetiro = esOrdenRetiroItem(p);
             const esFacturado = p.esta_facturado || p.comprobante_lomasoft || p.factura_estado === 'APROBADA' || p.factura_estado === 'APROBADA_LOCAL';
             const esEnviado = p.factura_estado === 'BORRADOR' || p.estado === 'Enviado a Facturación';
-            return !esSobre && !esContacto && !esTratamiento && !esOrdenRetiro && !esFacturado && !esEnviado;
+            return !esSobre && !esContacto && !esNodoLocal && !esTratamiento && !esOrdenRetiro && !esFacturado && !esEnviado;
         }).length;
     }
 
@@ -1785,6 +1856,7 @@ function renderizarTarjetaRuta(ruta) {
             const clienteId = primerPedido.id_cliente || primerPedido.cliente_id || 'S/N';
             const clienteNombre = primerPedido.cliente_nombre || 'Cliente Desconocido';
 
+            const esNodoLocalParada = parada.presupuestos.length === 1 && esNodoLocalItem(primerPedido);
             const sobresParada = parada.presupuestos.filter(p => String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo');
             const contactosParada = parada.presupuestos.filter(p => String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial');
             const itemsNoSobre = parada.presupuestos.filter(p => {
@@ -1798,34 +1870,35 @@ function renderizarTarjetaRuta(ruta) {
             const esSoloSobre = tieneSobre && itemsNoSobre.length === 0 && !tieneContacto;
             const esSoloContacto = tieneContacto && itemsNoSobre.length === 0 && !tieneSobre;
 
-            const algunRetiro = itemsNoSobre.some(p => (p.estado === 'Orden de Tratamiento' && p.estado_tratamiento !== 'COMPLETADO') || esOrdenRetiroItem(p));
-            const algunaDevolucion = itemsNoSobre.some(p => p.estado === 'Orden de Tratamiento' && p.estado_tratamiento === 'COMPLETADO');
-            const algunaVenta = itemsNoSobre.some(p => !esOrdenRetiroItem(p) && p.estado !== 'Orden de Tratamiento');
+            const algunRetiro = !esNodoLocalParada && itemsNoSobre.some(p => (p.estado === 'Orden de Tratamiento' && p.estado_tratamiento !== 'COMPLETADO') || esOrdenRetiroItem(p));
+            const algunaDevolucion = !esNodoLocalParada && itemsNoSobre.some(p => p.estado === 'Orden de Tratamiento' && p.estado_tratamiento === 'COMPLETADO');
+            const algunaVenta = !esNodoLocalParada && itemsNoSobre.some(p => !esOrdenRetiroItem(p) && p.estado !== 'Orden de Tratamiento');
             const esRetiro = !esSoloSobre && !esSoloContacto && algunRetiro && !algunaVenta && !algunaDevolucion;
             const esMixtaEntregaRetiro = !esSoloSobre && !esSoloContacto && algunRetiro && (algunaVenta || algunaDevolucion);
             const esDevolucion = !esSoloSobre && !esSoloContacto && !esRetiro && !esMixtaEntregaRetiro && algunaDevolucion;
 
             // Estilos para parada en Ruta
             let estiloItem = 'background-color: white;';
-            if (esSoloSobre) estiloItem = 'background-color: #faf5ff; border-left: 4px solid #7c3aed;';
+            if (esNodoLocalParada) estiloItem = 'background-color: #ecfdf5; border-left: 4px solid #10b981;';
+            else if (esSoloSobre) estiloItem = 'background-color: #faf5ff; border-left: 4px solid #7c3aed;';
             else if (esSoloContacto) estiloItem = 'background-color: #f0fdfa; border-left: 4px solid #0d9488;';
             else if (esMixtaEntregaRetiro) estiloItem = 'background-color: #fff7ed; border-left: 4px solid #ea580c;';
             else if (esRetiro) estiloItem = 'background-color: #fdf2e9; border-left: 4px solid #d35400;';
             else if (esDevolucion) estiloItem = 'background-color: #eff6ff; border-left: 4px solid #2563eb;';
             else if (tieneSobre) estiloItem = 'background-color: #fcfaff; border-left: 4px solid #7c3aed;';
             
-            const iconoCliente = esSoloSobre ? '💵' : (esSoloContacto ? '🎯' : (esMixtaEntregaRetiro ? '📦' : (esRetiro ? '🔙' : (esDevolucion ? '🚚' : '👤'))));
+            const iconoCliente = esNodoLocalParada ? '🛵' : (esSoloSobre ? '💵' : (esSoloContacto ? '🎯' : (esMixtaEntregaRetiro ? '📦' : (esRetiro ? '🔙' : (esDevolucion ? '🚚' : '👤')))));
 
             // Totales de pedidos (sin mezclar el monto del sobre ni devoluciones con el total comercial de ventas cuando es mixta)
             const totalMontoPedidos = itemsNoSobre.reduce((sum, p) => sum + (esOrdenRetiroItem(p) ? 0 : parseFloat(p.total || 0)), 0);
             const cantidadPedidos = itemsNoSobre.length;
-            const listaIdsPedidos = itemsNoSobre.map(p => esOrdenRetiroItem(p) ? `#${p.id} (Retiro)` : `#${p.id}`).join(', ');
+            const listaIdsPedidos = itemsNoSobre.map(p => esNodoLocalItem(p) ? `#${p.codigo_pedido || p.id}` : (esOrdenRetiroItem(p) ? `#${p.id} (Retiro)` : `#${p.id}`)).join(', ');
 
             return `
-                    <div class="ruta-pedido-item ${esArmando ? 'sortable' : ''} ${esRetiro ? 'item-retiro' : ''} ${esDevolucion ? 'item-entrega-mant' : ''} ${esSoloSobre ? 'item-sobre' : ''} ${esSoloContacto ? 'item-contacto' : ''}" 
+                    <div class="ruta-pedido-item ${esArmando ? 'sortable' : ''} ${esNodoLocalParada ? 'item-nodo-local' : (esRetiro ? 'item-retiro' : '')} ${esDevolucion ? 'item-entrega-mant' : ''} ${esSoloSobre ? 'item-sobre' : ''} ${esSoloContacto ? 'item-contacto' : ''}" 
                          data-presupuesto-ids='${idsPresupuestos}'
                          data-cliente-id="${clienteId}"
-                         data-tipo="${esSoloSobre ? 'sobre' : (esSoloContacto ? 'contacto' : (esRetiro ? 'retiro' : (esDevolucion ? 'entrega_mantenimiento' : 'venta')))}"
+                         data-tipo="${esNodoLocalParada ? 'nodo_local' : (esSoloSobre ? 'sobre' : (esSoloContacto ? 'contacto' : (esRetiro ? 'retiro' : (esDevolucion ? 'entrega_mantenimiento' : 'venta'))))}"
                          draggable="${esArmando}"
                          ondragstart="${esArmando ? 'handlePedidoDragStart(event)' : ''}"
                          ondragover="${esArmando ? 'handlePedidoDragOver(event)' : ''}"
@@ -1844,8 +1917,8 @@ function renderizarTarjetaRuta(ruta) {
                                 <div style="font-weight: 700; color: #0f172a; font-size: 0.85rem;">
                                     ${iconoCliente} ${clienteNombre}
                                 </div>
-                                <div style="font-weight: 600; color: ${esSoloSobre ? '#6d28d9' : (esSoloContacto ? '#0f766e' : ((esRetiro || esMixtaEntregaRetiro) ? '#d35400' : (esDevolucion ? '#2563eb' : '#1e40af')))}; font-size: 0.8rem; background: ${esSoloSobre ? '#ede9fe' : (esSoloContacto ? '#ccfbf1' : ((esRetiro || esMixtaEntregaRetiro) ? '#fae5d3' : '#dbeafe'))}; padding: 0 0.25rem; border-radius: 0.25rem;">
-                                    ${esSoloContacto ? (primerPedido.codigo_prospecto || clienteId) : `Cli #${clienteId}`}
+                                <div style="font-weight: 600; color: ${esNodoLocalParada ? '#065f46' : (esSoloSobre ? '#6d28d9' : (esSoloContacto ? '#0f766e' : ((esRetiro || esMixtaEntregaRetiro) ? '#d35400' : (esDevolucion ? '#2563eb' : '#1e40af'))))}; font-size: 0.8rem; background: ${esNodoLocalParada ? '#d1fae5' : (esSoloSobre ? '#ede9fe' : (esSoloContacto ? '#ccfbf1' : ((esRetiro || esMixtaEntregaRetiro) ? '#fae5d3' : '#dbeafe')))}; padding: 0 0.25rem; border-radius: 0.25rem;">
+                                    ${esNodoLocalParada ? `${primerPedido.nodo_nombre_marca || 'Nodo'} #${primerPedido.codigo_pedido || primerPedido.id}` : (esSoloContacto ? (primerPedido.codigo_prospecto || clienteId) : `Cli #${clienteId}`)}
                                 </div>
                             </div>
                             
@@ -1912,10 +1985,30 @@ function renderizarTarjetaRuta(ruta) {
                             ${parada.presupuestos.map(p => {
                                 const esSobreP = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
                                 const esContactoP = String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial';
+                                const esNodoLocalP = esNodoLocalItem(p);
                                 const esTratP = p.estado === 'Orden de Tratamiento';
                                 const esRetP = esOrdenRetiroItem(p);
-                                const labelCorto = esSobreP ? (p.codigo_sobre || p.id) : (esContactoP ? (p.codigo_prospecto || p.id) : p.id);
-                                const yaCompletado = p.estado_logistico === 'ENTREGADO' || p.estado_logistico === 'RETIRADO' || p.estado === 'Entregado' || p.estado === 'Retirado' || p.estado_ruta === 'VISITADO';
+                                const labelCorto = esSobreP ? (p.codigo_sobre || p.id) : (esContactoP ? (p.codigo_prospecto || p.id) : (esNodoLocalP ? (p.codigo_pedido || p.id) : p.id));
+                                const yaCompletado = p.estado_logistico === 'ENTREGADO' || p.estado_logistico === 'RETIRADO' || p.estado === 'Entregado' || p.estado === 'Retirado' || p.estado_ruta === 'VISITADO' || p.estado_entrega_lamda === 'ENTREGADO';
+
+                                if (esNodoLocalP) {
+                                    return `
+                                    <div style="display:flex; gap:3px; align-items:center; justify-content:flex-end;">
+                                        ${(esArmando && !yaCompletado) ? `
+                                            <button class="btn-icon-danger"
+                                                    onclick="event.stopPropagation(); quitarPedidoDeRuta(${rutaId}, '${p.id}')"
+                                                    title="Quitar entrega #${labelCorto} de la ruta"
+                                                    style="padding: 0.1rem 0.3rem; font-size: 0.7rem; background: #059669; color: white; border: none; border-radius: 0.25rem; cursor: pointer; opacity: 0.9;">
+                                                🗑️ #${labelCorto}
+                                            </button>
+                                        ` : `
+                                            <span style="padding: 0.1rem 0.3rem; font-size: 0.68rem; border-radius: 0.25rem; font-weight: bold; color: ${yaCompletado ? '#166534' : '#065f46'}; background: ${yaCompletado ? '#dcfce7' : '#d1fae5'};">
+                                                ${yaCompletado ? '✅ Entregado' : (p.estado_entrega_lamda === 'EN_CAMINO' ? '🚚 En Camino' : '🛵 En Ruta')}
+                                            </span>
+                                        `}
+                                    </div>
+                                    `;
+                                }
 
                                 if (esContactoP) {
                                     return `
@@ -2041,7 +2134,7 @@ function renderizarTarjetaRuta(ruta) {
              ondrop="handleDrop(event, ${ruta.id})" 
              ondragover="handleDragOver(event)">
             <div style="display: flex; justify-content: space-between; align-items: center;">
-                <div class="ruta-nombre">${ruta.nombre_ruta || `Ruta #${ruta.id}`}</div>
+                <div class="ruta-nombre">${ruta.nombre_ruta || `Ruta #${ruta.id}`}${ruta.ruta_maestra_nombre ? ` <span style="font-size:0.68rem; background:#d1fae5; color:#065f46; padding:1px 6px; border-radius:999px; font-weight:700; margin-left:4px;">🗺️ ${ruta.ruta_maestra_nombre}</span>` : ''}</div>
                 <button class="btn-icon-danger" 
                         onclick="event.stopPropagation(); eliminarRuta(${ruta.id}, ${ruta.presupuestos?.length || 0})"
                         title="Eliminar ruta"
@@ -2129,6 +2222,16 @@ function agruparPresupuestosEnParadas(presupuestos) {
     // cualquier sobre (o item sin domicilio específico distinto) de ese mismo cliente se acopla a esa parada.
     const domicilioPrincipalPorCliente = new Map();
     presupuestos.forEach(p => {
+        if (esNodoLocalItem(p)) {
+            const key = `NL_${p.pedido_nodo_id || String(p.id).replace(/^NL-/i, '')}`;
+            if (!mapaParadas.has(key)) {
+                const nuevaParada = { key, presupuestos: [] };
+                paradas.push(nuevaParada);
+                mapaParadas.set(key, nuevaParada);
+            }
+            mapaParadas.get(key).presupuestos.push(p);
+            return;
+        }
         const cid = normClienteId(p);
         const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
         if (cid && p.id_domicilio_entrega && (!domicilioPrincipalPorCliente.has(cid) || !esSobre)) {
@@ -2140,6 +2243,16 @@ function agruparPresupuestosEnParadas(presupuestos) {
     const mapaParadas = new Map(); // Key: "idClienteNorm_idDomicilio"
 
     presupuestos.forEach(p => {
+        if (esNodoLocalItem(p)) {
+            const key = `NL_${p.pedido_nodo_id || String(p.id).replace(/^NL-/i, '')}`;
+            if (!mapaParadas.has(key)) {
+                const nuevaParada = { key, presupuestos: [] };
+                paradas.push(nuevaParada);
+                mapaParadas.set(key, nuevaParada);
+            }
+            mapaParadas.get(key).presupuestos.push(p);
+            return;
+        }
         const cid = normClienteId(p);
         const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
         // Si es un sobre de un cliente que ya tiene parada en la ruta, o si no tiene domicilio propio, unificar con el domicilio del cliente en la ruta
@@ -2387,27 +2500,39 @@ function filtrarPedidos() {
     const pedidosFiltrados = (state.pedidos || []).filter(pedido => {
         const esSobre = String(pedido.id).startsWith('SOB-') || pedido.es_sobre_efectivo === true || pedido.estado === 'Sobre de Efectivo';
         const esContacto = String(pedido.id).startsWith('PR-') || pedido.es_visita_preventa === true || pedido.estado === 'Visita Comercial';
+        const esNodoLocal = esNodoLocalItem(pedido);
         const esTratamiento = pedido.estado === 'Orden de Tratamiento';
         const esOrdenRetiro = esOrdenRetiroItem(pedido);
         const esDevolucion = esTratamiento && pedido.estado_tratamiento === 'COMPLETADO';
-        const esRetiro = !esSobre && !esContacto && ((esTratamiento && !esDevolucion) || esOrdenRetiro);
-        const esPedido = !esSobre && !esContacto && !esRetiro;
+        const esRetiro = !esSobre && !esContacto && !esNodoLocal && ((esTratamiento && !esDevolucion) || esOrdenRetiro);
+        const esPedido = !esSobre && !esContacto && !esNodoLocal && !esRetiro;
 
         if (tipoFilter === 'PEDIDOS' && !esPedido) return false;
+        if (tipoFilter === 'NODOS_LOCALES' && !esNodoLocal) return false;
         if (tipoFilter === 'SOBRES' && !esSobre) return false;
         if (tipoFilter === 'RETIROS' && !esRetiro) return false;
         if (tipoFilter === 'CONTACTOS' && !esContacto) return false;
 
         const matchSearch = !searchTerm ||
             String(pedido.id || '').toLowerCase().includes(searchTerm) ||
+            String(pedido.codigo_pedido || '').toLowerCase().includes(searchTerm) ||
+            String(pedido.nodo_nombre_marca || '').toLowerCase().includes(searchTerm) ||
+            String(pedido.ruta_maestra_nombre || '').toLowerCase().includes(searchTerm) ||
             String(pedido.codigo_sobre || '').toLowerCase().includes(searchTerm) ||
             String(pedido.codigo_prospecto || '').toLowerCase().includes(searchTerm) ||
             String(pedido.id_cliente || pedido.cliente_id || '').toLowerCase().includes(searchTerm) ||
             (pedido.cliente_nombre || '').toLowerCase().includes(searchTerm) ||
             (pedido.domicilio_direccion || '').toLowerCase().includes(searchTerm);
 
-        const matchEstado = !estadoFilter || pedido.estado_logistico === estadoFilter;
-        const matchZona = !zonaFilter;
+        const matchEstado = !estadoFilter || (esNodoLocal
+            ? (estadoFilter === 'PENDIENTE_ASIGNAR' ? ['PENDIENTE_ASIGNAR', 'REPROGRAMADO'].includes(String(pedido.estado_entrega_lamda || '').toUpperCase()) : pedido.estado_entrega_lamda === estadoFilter)
+            : pedido.estado_logistico === estadoFilter);
+
+        let matchZona = !zonaFilter;
+        if (zonaFilter && zonaFilter.startsWith('RM:')) {
+            const rmIdFiltro = Number(zonaFilter.slice(3));
+            matchZona = esNodoLocal && Number(pedido.ruta_maestra_id || 0) === rmIdFiltro;
+        }
 
         return matchSearch && matchEstado && matchZona;
     });
@@ -2417,11 +2542,13 @@ function filtrarPedidos() {
     if (pedidosFiltrados.length === 0) {
         const msgVacio = tipoFilter === 'SOBRES'
             ? 'No hay sobres cerrados pendientes de retiro'
-            : (tipoFilter === 'RETIROS'
+            : (tipoFilter === 'NODOS_LOCALES'
+                ? 'No hay pedidos de Nodos listos para entrega local'
+                : (tipoFilter === 'RETIROS'
                 ? 'No hay retiros pendientes'
                 : (tipoFilter === 'CONTACTOS'
                     ? 'No hay contactos enviados manualmente a logística'
-                    : 'No se encontraron elementos'));
+                    : 'No se encontraron elementos')));
         container.innerHTML = `<div class="loading">${msgVacio}</div>`;
         const selectAll = document.getElementById('select-all-pedidos');
         if (selectAll) selectAll.checked = false;
@@ -2505,8 +2632,87 @@ function crearNuevaRuta() {
         vehiculoInput.value = 'LYU622';
     }
 
+    const selRm = document.getElementById('ruta_maestra_id');
+    if (selRm) {
+        selRm.value = '';
+        aplicarPlantillaRutaMaestra('');
+    }
+
     abrirModal('modal-nueva-ruta');
 }
+
+async function cargarRutasMaestras() {
+    try {
+        const res = await fetch('/api/logistica/rutas-maestras');
+        const json = await res.json();
+        state.rutasMaestras = (json && json.success && Array.isArray(json.data)) ? json.data : [];
+
+        const optGroup = document.getElementById('optgroup-rutas-maestras');
+        if (optGroup) {
+            optGroup.innerHTML = state.rutasMaestras.map(rm =>
+                `<option value="RM:${rm.id}">🗺️ ${rm.nombre}</option>`
+            ).join('');
+        }
+
+        const selModal = document.getElementById('ruta_maestra_id');
+        if (selModal) {
+            selModal.innerHTML = '<option value="">Ruta libre (sin plantilla)</option>' +
+                state.rutasMaestras.map(rm =>
+                    `<option value="${rm.id}">${rm.nombre} (${rm.codigo})</option>`
+                ).join('');
+        }
+    } catch (e) {
+        console.warn('[DASHBOARD] No se pudieron cargar rutas maestras:', e.message);
+        state.rutasMaestras = [];
+    }
+}
+
+function aplicarPlantillaRutaMaestra(rmIdRaw) {
+    const boxPre = document.getElementById('box-preseleccion-nodos-ruta');
+    const txtPre = document.getElementById('txt-precargar-nodos-ruta');
+    const chkPre = document.getElementById('chk-precargar-nodos-ruta');
+    const nombreInput = document.getElementById('nombre_ruta_nueva');
+    const choferSelect = document.getElementById('id_chofer');
+    const vehiculoInput = document.getElementById('id_vehiculo');
+    const fechaInput = document.getElementById('fecha_salida');
+
+    const rmId = parseInt(rmIdRaw, 10);
+    const rm = Number.isInteger(rmId) ? (state.rutasMaestras || []).find(r => Number(r.id) === rmId) : null;
+
+    if (!rm) {
+        if (boxPre) boxPre.style.display = 'none';
+        if (fechaInput && fechaInput.value && nombreInput) {
+            const auto = generarNombreRuta(fechaInput.value);
+            nombreInput.value = auto;
+            nombreInput.dataset.ultimoNombreAuto = auto;
+        }
+        return;
+    }
+
+    const fRef = (fechaInput && fechaInput.value) ? new Date(fechaInput.value) : new Date();
+    const dd = String(fRef.getDate()).padStart(2, '0');
+    const mm = String(fRef.getMonth() + 1).padStart(2, '0');
+    const yyyy = fRef.getFullYear();
+    if (nombreInput) {
+        const nomPlantilla = `${rm.nombre} · ${dd}/${mm}/${yyyy}`;
+        nombreInput.value = nomPlantilla;
+        nombreInput.dataset.ultimoNombreAuto = nomPlantilla;
+    }
+    if (choferSelect && rm.chofer_default_id) {
+        choferSelect.value = String(rm.chofer_default_id);
+    }
+    if (vehiculoInput && rm.vehiculo_default) {
+        vehiculoInput.value = rm.vehiculo_default;
+    }
+
+    const nodosListos = (state.pedidos || []).filter(p => esNodoLocalItem(p) && Number(p.ruta_maestra_id) === rmId);
+    if (boxPre && txtPre && chkPre) {
+        boxPre.style.display = nodosListos.length > 0 ? 'block' : 'none';
+        chkPre.checked = nodosListos.length > 0;
+        txtPre.textContent = `Precargar ${nodosListos.length} parada(s) de Nodos listas para ${rm.nombre}`;
+    }
+}
+window.aplicarPlantillaRutaMaestra = aplicarPlantillaRutaMaestra;
 
 /**
  * Generar nombre de ruta automático
@@ -2568,11 +2774,20 @@ async function guardarNuevaRuta(event) {
         ? nombreInput.value.trim()
         : generarNombreRuta(fechaSalida);
 
+    const rmIdVal = parseInt(document.getElementById('ruta_maestra_id')?.value || '', 10) || null;
+    const chkPrecargar = document.getElementById('chk-precargar-nodos-ruta')?.checked;
+    const idsPrecargar = (rmIdVal && chkPrecargar)
+        ? (state.pedidos || []).filter(p => esNodoLocalItem(p) && Number(p.ruta_maestra_id) === rmIdVal).map(p => String(p.id))
+        : [];
+
     const formData = {
         nombre_ruta: nombreRuta,
         fecha_salida: fechaSalida,
         id_chofer: idChofer,
-        id_vehiculo: document.getElementById('id_vehiculo').value || null
+        id_vehiculo: document.getElementById('id_vehiculo').value || null,
+        ruta_maestra_id: rmIdVal,
+        fecha_operativa: fechaSalida ? String(fechaSalida).slice(0, 10) : null,
+        ids_presupuestos: idsPrecargar
     };
 
     try {
@@ -2585,9 +2800,9 @@ async function guardarNuevaRuta(event) {
         const result = await response.json();
 
         if (result.success) {
-            mostrarExito(`Ruta creada: ${nombreRuta}`);
+            mostrarExito(idsPrecargar.length > 0 ? `Ruta creada con ${idsPrecargar.length} parada(s) precargada(s): ${nombreRuta}` : `Ruta creada: ${nombreRuta}`);
             cerrarModal('modal-nueva-ruta');
-            await cargarRutas();
+            await Promise.all([cargarPedidos(), cargarRutas()]);
         } else {
             throw new Error(result.error || 'Error al crear ruta');
         }
@@ -2677,10 +2892,13 @@ async function verDetallesRuta(rutaId) {
 
                         const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
                         const esContacto = String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial';
+                        const esNodoLocalDet = esNodoLocalItem(p);
                         const esTratamiento = p.estado === 'Orden de Tratamiento';
                         const esOrdenRetiro = esOrdenRetiroItem(p);
                         let badgeFacturacionHTML = '';
-                        if (esSobre) {
+                        if (esNodoLocalDet) {
+                            badgeFacturacionHTML = `<span style="padding: 0.1rem 0.35rem; font-size: 0.65rem; border-radius: 0.25rem; font-weight: bold; color: #065f46; background: #d1fae5; border: 1px solid #6ee7b7; margin-left: 0.5rem; display: inline-block; vertical-align: middle;">🛵 ${p.nodo_nombre_marca || 'Nodo'} · #${p.codigo_pedido || p.id}</span>`;
+                        } else if (esSobre) {
                             const codSobre = p.codigo_sobre || String(p.id).replace('SOB-', '');
                             const montoS = parseFloat(p.monto_declarado || p.total || 0);
                             badgeFacturacionHTML = `<span style="padding: 0.1rem 0.35rem; font-size: 0.65rem; border-radius: 0.25rem; font-weight: bold; color: #5b21b6; background: #ede9fe; border: 1px solid #ddd6fe; margin-left: 0.5rem; display: inline-block; vertical-align: middle;">💵 Sobre #${codSobre} ($${montoS.toLocaleString('es-AR', { minimumFractionDigits: 2 })})</span>`;
@@ -2688,7 +2906,7 @@ async function verDetallesRuta(rutaId) {
                             badgeFacturacionHTML = `<span style="padding: 0.1rem 0.35rem; font-size: 0.65rem; border-radius: 0.25rem; font-weight: bold; color: #0f766e; background: #ccfbf1; border: 1px solid #99f6e4; margin-left: 0.5rem; display: inline-block; vertical-align: middle;">🤝 Visita Comercial${p.rubro ? ` (${p.rubro})` : ''}</span>`;
                         } else if (esOrdenRetiro) {
                             badgeFacturacionHTML = `<span style="padding: 0.1rem 0.35rem; font-size: 0.65rem; border-radius: 0.25rem; font-weight: bold; color: #c2410c; background: #ffedd5; border: 1px solid #fdba74; margin-left: 0.5rem; display: inline-block; vertical-align: middle;">🔄 Orden de Retiro</span>`;
-                        } else if (!esTratamiento && !esOrdenRetiro) {
+                        } else if (!esTratamiento && !esOrdenRetiro && !esNodoLocalDet) {
                             const esFacturado = p.esta_facturado || p.comprobante_lomasoft || p.factura_estado === 'APROBADA' || p.factura_estado === 'APROBADA_LOCAL';
                             const esEnviado = p.factura_estado === 'BORRADOR' || p.estado === 'Enviado a Facturación';
                             const bg = esFacturado ? (p.factura_estado === 'APROBADA_LOCAL' ? '#d4edda' : '#d1ecf1') : (esEnviado ? '#f59e0b' : '#64748b');
@@ -2700,8 +2918,8 @@ async function verDetallesRuta(rutaId) {
 
                         pedidosHTML += `
                             <li style="margin: 0.25rem 0;">
-                                <strong style="color: ${esSobre ? '#6d28d9' : (esContacto ? '#0f766e' : (esOrdenRetiro ? '#c2410c' : '#1e40af'))};">${esSobre ? '💵' : (esContacto ? '🎯' : (esOrdenRetiro ? '🔄' : '👤'))} ${esContacto ? `Contacto ${p.codigo_prospecto || clienteId}` : `Cliente #${clienteId}`}</strong> - ${clienteNombre}
-                                <br><small style="color: #64748b;">${esSobre ? `Sobre #${p.codigo_sobre || p.id}` : (esContacto ? `Visita de Presentación` : (esOrdenRetiro ? `Orden de Retiro #${p.id}` : `Pedido #${p.id}`))}</small>${badgeFacturacionHTML}
+                                <strong style="color: ${esNodoLocalDet ? '#065f46' : (esSobre ? '#6d28d9' : (esContacto ? '#0f766e' : (esOrdenRetiro ? '#c2410c' : '#1e40af')))};">${esNodoLocalDet ? '🛵' : (esSobre ? '💵' : (esContacto ? '🎯' : (esOrdenRetiro ? '🔄' : '👤')))} ${esNodoLocalDet ? `${p.nodo_nombre_marca || 'Nodo'} #${p.codigo_pedido || p.id}` : (esContacto ? `Contacto ${p.codigo_prospecto || clienteId}` : `Cliente #${clienteId}`)}</strong> - ${clienteNombre}
+                                <br><small style="color: #64748b;">${esNodoLocalDet ? `Entrega Domicilio` : (esSobre ? `Sobre #${p.codigo_sobre || p.id}` : (esContacto ? `Visita de Presentación` : (esOrdenRetiro ? `Orden de Retiro #${p.id}` : `Pedido #${p.id}`)))}</small>${badgeFacturacionHTML}
                                 <br><small style="color: #64748b;">📍 ${p.domicilio_direccion || 'Sin dirección'}</small>
                             </li>
                         `;
@@ -2974,12 +3192,14 @@ async function iniciarRuta(rutaId) {
 
     const listaHtml = clientesRuta.map((c, idx) => {
         const partesBadge = [];
-        if (Array.isArray(c.pedidos) && c.pedidos.length > 0) partesBadge.push(`📦 Pedido #${c.pedidos.join(', #')}`);
+        if (c.tipo_parada === 'ENTREGA_NODO_LOCAL') partesBadge.push(`🛵 ${c.nodo_nombre_marca || 'Tienda'} #${c.codigo_pedido || ''}`);
+        else if (Array.isArray(c.pedidos) && c.pedidos.length > 0) partesBadge.push(`📦 Pedido #${c.pedidos.join(', #')}`);
         if (Array.isArray(c.retiros) && c.retiros.length > 0) partesBadge.push(`🔄 Retiro #${c.retiros.join(', #')}`);
         if (Array.isArray(c.sobres) && c.sobres.length > 0) partesBadge.push(`💵 Sobre #${c.sobres.join(', #')}`);
 
         let badgeStyle = 'background: #dcfce7; color: #166534;';
-        if (c.tipo_parada === 'SOLO_SOBRE') badgeStyle = 'background: #ede9fe; color: #5b21b6;';
+        if (c.tipo_parada === 'ENTREGA_NODO_LOCAL') badgeStyle = 'background: #d1fae5; color: #065f46; border: 1px solid #6ee7b7;';
+        else if (c.tipo_parada === 'SOLO_SOBRE') badgeStyle = 'background: #ede9fe; color: #5b21b6;';
         else if (c.tipo_parada === 'SOLO_RETIRO') badgeStyle = 'background: #ffedd5; color: #c2410c;';
         else if (partesBadge.length > 1) badgeStyle = 'background: #e0e7ff; color: #3730a3;';
 
@@ -3203,7 +3423,7 @@ async function handleDrop(event, rutaId) {
     const tipoPedidoActual = draggedPedidoTipo;
 
     try {
-        const esStringId = String(draggedPedidoId).startsWith('RT-') || String(draggedPedidoId).startsWith('SOB-') || String(draggedPedidoId).startsWith('PR-');
+        const esStringId = String(draggedPedidoId).startsWith('RT-') || String(draggedPedidoId).startsWith('SOB-') || String(draggedPedidoId).startsWith('PR-') || /^NL-\d+$/i.test(String(draggedPedidoId));
         const response = await fetch(`/api/logistica/rutas/${rutaId}/asignar`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
@@ -3216,11 +3436,13 @@ async function handleDrop(event, rutaId) {
             // Feedback contextual según el tipo (usando variable local segura)
             const mensaje = tipoPedidoActual === 'sobre'
                 ? '💵 Sobre de efectivo asignado a la ruta'
-                : (tipoPedidoActual === 'contacto'
+                : (tipoPedidoActual === 'nodo_local'
+                    ? '🛵 Entrega de Nodo Local asignada a la ruta'
+                    : (tipoPedidoActual === 'contacto'
                     ? '🎯 Visita de contacto asignada a la ruta'
                     : (tipoPedidoActual === 'retiro'
                         ? '✅ Orden de Tratamiento asignada exitosamente'
-                        : 'Pedido asignado exitosamente'));
+                        : 'Pedido asignado exitosamente')));
 
             mostrarExito(mensaje);
             await Promise.all([cargarPedidos(), cargarRutas()]);

@@ -29,7 +29,7 @@ window.guardarAcomodacion = async () => {
     const nuevoOrdenEntregas = paradasTemporales.flatMap(p => p.entregas);
     const nuevoOrdenIds = nuevoOrdenEntregas.map(e => {
         const val = String(e.id_presupuesto);
-        return (val.startsWith('RT-') || val.startsWith('SOB-') || val.startsWith('PR-')) ? val : parseInt(val);
+        return (val.startsWith('RT-') || val.startsWith('SOB-') || val.startsWith('PR-') || /^NL-\d+$/i.test(val)) ? val : parseInt(val);
     });
     
     try {
@@ -122,8 +122,8 @@ function renderizarListaCompacta() {
                 <div class="drag-handle" style="cursor: grab; padding-right: 16px; color: #94a3b8; font-size: 1.5rem;">☰</div>
                 <div style="flex: 1; overflow: hidden;">
                     <div style="font-weight: 800; color: #1e293b; font-size: 1rem; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">
-                        <span style="background: #2563eb; color: white; padding: 3px 8px; border-radius: 6px; font-size: 0.85rem; margin-right: 8px; display: inline-block; width: 28px; text-align: center;">${index + 1}</span>
-                        ${pE.cliente.nombre || 'Cliente #'+pE.cliente.id}
+                        <span style="background: ${pE.es_nodo_local ? '#059669' : '#2563eb'}; color: white; padding: 3px 8px; border-radius: 6px; font-size: 0.85rem; margin-right: 8px; display: inline-block; width: 28px; text-align: center;">${index + 1}</span>
+                        ${pE.es_nodo_local ? `🛵 [${pE.nodo_nombre_marca || 'Tienda'} #${pE.codigo_pedido || ''}] ` : ''}${pE.cliente.nombre || 'Cliente #'+pE.cliente.id}
                     </div>
                     <div style="color: #64748b; font-size: 0.85rem; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
                         📍 ${pE.domicilio.direccion || 'Sin dirección registrada'}

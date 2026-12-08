@@ -70,13 +70,6 @@ function normalizarCodigoOperador(raw = '') {
     }
     const val = String(raw || '').trim().toUpperCase().replace(/\s+/g, '_');
     if (!val) return 'CORREO_ARGENTINO';
-    if (val === 'CORREO' || val === 'CORREO_ARGENTINO' || val === 'PAQAR' || val.includes('CORREO_ARGENTINO')) return 'CORREO_ARGENTINO';
-    if (val === 'ANDREANI' || val.includes('ANDREANI')) return 'ANDREANI';
-    if (val === 'OCA' || val.includes('OCA')) return 'OCA';
-    if (val === 'ANDESMAR' || val.includes('ANDESMAR')) return 'ANDESMAR';
-    if (val === 'URBANO' || val.includes('URBANO')) return 'URBANO';
-    if (val === 'CRUZ_DEL_SUR' || val.includes('CRUZ_DEL_SUR')) return 'CRUZ_DEL_SUR';
-    if (val === 'VIA_CARGO' || val === 'VIACARGO' || val.includes('VIA_CARGO')) return 'VIA_CARGO';
     if (
         val === 'LOGISTICA_LOCAL_LAMDA' ||
         val === 'LOCAL_LAMDA' ||
@@ -84,6 +77,13 @@ function normalizarCodigoOperador(raw = '') {
         val === 'ENVIO_LOCAL_PROGRAMADO' ||
         val === 'ENVIO_LOCAL'
     ) return 'LOGISTICA_LOCAL_LAMDA';
+    if (val === 'CORREO' || val === 'CORREO_ARGENTINO' || val === 'PAQAR' || val.includes('CORREO_ARGENTINO')) return 'CORREO_ARGENTINO';
+    if (val === 'ANDREANI' || val.includes('ANDREANI')) return 'ANDREANI';
+    if (val === 'OCA' || /(^|[_\s-])OCA($|[_\s-])/.test(val)) return 'OCA';
+    if (val === 'ANDESMAR' || val.includes('ANDESMAR')) return 'ANDESMAR';
+    if (val === 'URBANO' || val.includes('URBANO')) return 'URBANO';
+    if (val === 'CRUZ_DEL_SUR' || val.includes('CRUZ_DEL_SUR')) return 'CRUZ_DEL_SUR';
+    if (val === 'VIA_CARGO' || val === 'VIACARGO' || val.includes('VIA_CARGO')) return 'VIA_CARGO';
     if (val === 'OTRO' || val === 'MANUAL') return 'OTRO';
     return 'OTRO';
 }

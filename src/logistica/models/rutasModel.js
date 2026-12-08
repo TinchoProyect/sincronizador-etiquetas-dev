@@ -4,6 +4,14 @@
  */
 
 const { pool } = require('../config/database');
+const {
+    esIdNodoLocal,
+    parsearIdNodoLocal,
+    obtenerNodosLocalesPorRuta,
+    marcarNodosLocalesEnCamino,
+    revertirNodosLocalesAAsignado,
+    liberarNodosLocalesNoEntregadosDeRuta
+} = require('../services/nodosLocalesHelper');
 
 class RutasModel {
 
@@ -32,17 +40,25 @@ class RutasModel {
                 r.en_pausa,
                 r.tiempo_pausado_minutos,
                 r.duracion_neta_minutos,
+                r.ruta_maestra_id,
+                r.fecha_operativa,
+                rm.codigo as ruta_maestra_codigo,
+                rm.nombre as ruta_maestra_nombre,
+                rm.color as ruta_maestra_color,
                 EXISTS (SELECT 1 FROM rutas_auditorias a WHERE a.id_ruta = r.id) as auditada,
                 (SELECT COUNT(*) FROM presupuestos p WHERE p.id_ruta = r.id AND p.activo = true AND COALESCE(p.estado, '') NOT IN ('Anulado', 'Anulado por el Cliente', 'ANULADO')) + 
                 (SELECT COUNT(*) FROM ordenes_tratamiento t WHERE t.id_ruta = r.id) +
                 (SELECT COUNT(*) FROM public.factura_pagos_efectivo s WHERE s.id_ruta = r.id) +
-                (SELECT COUNT(*) FROM public.bunker_prospectos pr WHERE pr.id_ruta = r.id AND pr.activo = true) as cantidad_presupuestos,
+                (SELECT COUNT(*) FROM public.bunker_prospectos pr WHERE pr.id_ruta = r.id AND pr.activo = true) +
+                (SELECT COUNT(*) FROM public.nodos_pedidos_vecinos nl WHERE nl.id_ruta_lamda = r.id AND COALESCE(nl.estado_operativo, '') <> 'ANULADO') as cantidad_presupuestos,
                 (SELECT COUNT(*) FROM presupuestos p WHERE p.id_ruta = r.id AND p.estado_logistico IN ('ENTREGADO', 'RETIRADO')) +
                 (SELECT COUNT(*) FROM ordenes_tratamiento t WHERE t.id_ruta = r.id AND t.estado_logistico IN ('ENTREGADO', 'RETIRADO')) +
                 (SELECT COUNT(*) FROM public.factura_pagos_efectivo s WHERE s.id_ruta = r.id AND s.estado IN ('EN_TRANSITO', 'RECIBIDO_LOCAL', 'ACREDITADO')) +
-                (SELECT COUNT(*) FROM public.bunker_prospectos pr WHERE pr.id_ruta = r.id AND pr.activo = true AND pr.estado_ruta IN ('VISITADO', 'NO_ENCONTRADO', 'NO_CONCRETADA')) as presupuestos_entregados
+                (SELECT COUNT(*) FROM public.bunker_prospectos pr WHERE pr.id_ruta = r.id AND pr.activo = true AND pr.estado_ruta IN ('VISITADO', 'NO_ENCONTRADO', 'NO_CONCRETADA')) +
+                (SELECT COUNT(*) FROM public.nodos_pedidos_vecinos nl WHERE nl.id_ruta_lamda = r.id AND nl.estado_entrega_lamda = 'ENTREGADO') as presupuestos_entregados
             FROM rutas r
             LEFT JOIN usuarios u ON r.id_chofer = u.id
+            LEFT JOIN public.logistica_rutas_maestras rm ON rm.id = r.ruta_maestra_id
             WHERE 1=1
         `;
 
@@ -120,9 +136,15 @@ class RutasModel {
                 r.usuario_creador_id,
                 r.en_pausa,
                 r.tiempo_pausado_minutos,
-                r.duracion_neta_minutos
+                r.duracion_neta_minutos,
+                r.ruta_maestra_id,
+                r.fecha_operativa,
+                rm.codigo as ruta_maestra_codigo,
+                rm.nombre as ruta_maestra_nombre,
+                rm.color as ruta_maestra_color
             FROM rutas r
             LEFT JOIN usuarios u ON r.id_chofer = u.id
+            LEFT JOIN public.logistica_rutas_maestras rm ON rm.id = r.ruta_maestra_id
             WHERE r.id = $1
         `;
 
@@ -341,9 +363,10 @@ class RutasModel {
             ORDER BY p.orden_entrega ASC NULLS LAST, p.id ASC
         `;
         const resultadoProspectos = await pool.query(queryProspectos, [id]);
+        const resultadoNodosLocales = await obtenerNodosLocalesPorRuta(pool, id, { incluirEstructuraMovil: false });
 
         // Sort them together in memory by their synchronized orden_entrega
-        const presupuestosHibridos = [...resultadoPresupuestos.rows, ...resultadoTratamientos.rows, ...resultadoSobres.rows, ...resultadoProspectos.rows];
+        const presupuestosHibridos = [...resultadoPresupuestos.rows, ...resultadoTratamientos.rows, ...resultadoSobres.rows, ...resultadoProspectos.rows, ...resultadoNodosLocales];
         presupuestosHibridos.sort((a, b) => {
             const ordenA = a.orden_entrega ?? 999;
             const ordenB = b.orden_entrega ?? 999;
@@ -368,8 +391,13 @@ class RutasModel {
             fecha_salida,
             id_chofer,
             id_vehiculo,
-            usuario_creador_id
+            usuario_creador_id,
+            ruta_maestra_id = null,
+            fecha_operativa = null
         } = datos;
+
+        const rmIdNorm = ruta_maestra_id ? (parseInt(ruta_maestra_id, 10) || null) : null;
+        const fechaOpNorm = fecha_operativa ? String(fecha_operativa).slice(0, 10) : null;
 
         const query = `
             INSERT INTO rutas (
@@ -379,8 +407,10 @@ class RutasModel {
                 id_vehiculo,
                 estado,
                 usuario_creador_id,
+                ruta_maestra_id,
+                fecha_operativa,
                 fecha_creacion
-            ) VALUES ($1, $2, $3, $4, 'ARMANDO', $5, NOW())
+            ) VALUES ($1, $2, $3, $4, 'ARMANDO', $5, $6, $7::date, NOW())
             RETURNING *
         `;
 
@@ -389,7 +419,9 @@ class RutasModel {
             fecha_salida,
             id_chofer,
             id_vehiculo,
-            usuario_creador_id
+            usuario_creador_id,
+            rmIdNorm,
+            fechaOpNorm
         ];
 
         const resultado = await pool.query(query, params);
@@ -483,10 +515,61 @@ class RutasModel {
                 throw new Error('Solo se pueden asignar presupuestos a rutas en estado ARMANDO');
             }
 
-            const idsNormales = ids_presupuestos.filter(id => Number.isInteger(id) || (!String(id).toUpperCase().startsWith('RT-') && !String(id).toUpperCase().startsWith('SOB-') && !String(id).toUpperCase().startsWith('PR-'))).map(id => parseInt(id));
+            const idsNormales = ids_presupuestos.filter(id => Number.isInteger(id) || (!String(id).toUpperCase().startsWith('RT-') && !String(id).toUpperCase().startsWith('SOB-') && !String(id).toUpperCase().startsWith('PR-') && !esIdNodoLocal(id))).map(id => parseInt(id));
             const idsRetiros = ids_presupuestos.filter(id => String(id).toUpperCase().startsWith('RT-')).map(id => parseInt(String(id).toUpperCase().replace('RT-', '')));
             const idsSobres = ids_presupuestos.filter(id => String(id).toUpperCase().startsWith('SOB-')).map(id => parseInt(String(id).toUpperCase().replace('SOB-', '')));
             const idsProspectos = ids_presupuestos.filter(id => String(id).toUpperCase().startsWith('PR-')).map(id => parseInt(String(id).toUpperCase().replace('PR-', '')));
+            const idsNodosLocales = ids_presupuestos.filter(id => esIdNodoLocal(id)).map(id => parsearIdNodoLocal(id)).filter(Boolean);
+
+            // FASE 4 RUTAS MAESTRAS: Asignar paradas NL- (Nodos Locales)
+            if (idsNodosLocales.length > 0) {
+                const nlQuery = await client.query(
+                    `SELECT id, codigo_pedido, id_ruta_lamda, debito_cta_cte_registrado, estado_operativo, estado_entrega_lamda
+                     FROM public.nodos_pedidos_vecinos
+                     WHERE id = ANY($1::int[])
+                     FOR UPDATE`,
+                    [idsNodosLocales]
+                );
+                if (nlQuery.rows.length !== idsNodosLocales.length) {
+                    throw new Error('Algunos pedidos de Nodo Local seleccionados no existen');
+                }
+                for (const nl of nlQuery.rows) {
+                    if (nl.id_ruta_lamda && Number(nl.id_ruta_lamda) !== Number(id_ruta)) {
+                        throw new Error(`El pedido #${nl.codigo_pedido} ya está asignado a otra ruta`);
+                    }
+                    if (!nl.debito_cta_cte_registrado) {
+                        throw new Error(`El pedido #${nl.codigo_pedido} debe pasar por Mesa de Armado antes de asignarse a ruta`);
+                    }
+                    if (['ANULADO', 'ENTREGADO', 'ENTREGADO_VECINO'].includes(String(nl.estado_operativo || '').toUpperCase())) {
+                        throw new Error(`El pedido #${nl.codigo_pedido} se encuentra en estado ${nl.estado_operativo} y no puede asignarse`);
+                    }
+                }
+                const maxOrdRes = await client.query(
+                    `SELECT COALESCE(MAX(orden_entrega_lamda), 0) AS max_ord FROM public.nodos_pedidos_vecinos WHERE id_ruta_lamda = $1::int`,
+                    [id_ruta]
+                );
+                let nextOrd = Number(maxOrdRes.rows[0]?.max_ord || 0);
+                for (const nlId of idsNodosLocales) {
+                    nextOrd += 1;
+                    await client.query(
+                        `UPDATE public.nodos_pedidos_vecinos
+                         SET id_ruta_lamda = $1::int,
+                             orden_entrega_lamda = COALESCE(orden_entrega_lamda, $2::int),
+                             estado_entrega_lamda = 'ASIGNADO',
+                             en_hoja_ruta = true,
+                             updated_at = NOW()
+                         WHERE id = $3::int`,
+                        [id_ruta, nextOrd, nlId]
+                    );
+                }
+                await client.query(
+                    `UPDATE public.nodos_pedidos_envios_postales
+                     SET estado_envio = 'EN_RUTA_ASIGNADA',
+                         updated_at = NOW()
+                     WHERE pedido_id = ANY($1::int[])`,
+                    [idsNodosLocales]
+                );
+            }
 
             // FASE 5: Asignar Visitas Comerciales de Preventa
             if (idsProspectos.length > 0) {
@@ -672,17 +755,34 @@ class RutasModel {
      * @returns {Promise<Object>} Ruta actualizada
      */
     static async cambiarEstado(id, nuevoEstado) {
-        const query = `
-            UPDATE rutas 
-            SET estado = $1,
-                fecha_finalizacion = CASE WHEN $1 = 'FINALIZADA' THEN NOW() ELSE fecha_finalizacion END,
-                duracion_neta_minutos = CASE WHEN $1 = 'FINALIZADA' THEN FLOOR(EXTRACT(EPOCH FROM (NOW() - fecha_salida))/60) - COALESCE(tiempo_pausado_minutos, 0) ELSE duracion_neta_minutos END
-            WHERE id = $2
-            RETURNING *
-        `;
+        const client = await pool.connect();
+        try {
+            await client.query('BEGIN');
+            const query = `
+                UPDATE rutas 
+                SET estado = $1,
+                    fecha_finalizacion = CASE WHEN $1 = 'FINALIZADA' THEN NOW() ELSE fecha_finalizacion END,
+                    duracion_neta_minutos = CASE WHEN $1 = 'FINALIZADA' THEN FLOOR(EXTRACT(EPOCH FROM (NOW() - fecha_salida))/60) - COALESCE(tiempo_pausado_minutos, 0) ELSE duracion_neta_minutos END
+                WHERE id = $2
+                RETURNING *
+            `;
 
-        const resultado = await pool.query(query, [nuevoEstado, id]);
-        return resultado.rows[0];
+            const resultado = await client.query(query, [nuevoEstado, id]);
+            if (nuevoEstado === 'EN_CAMINO') {
+                await marcarNodosLocalesEnCamino(client, id);
+            } else if (nuevoEstado === 'ARMANDO') {
+                await revertirNodosLocalesAAsignado(client, id);
+            } else if (nuevoEstado === 'FINALIZADA') {
+                await liberarNodosLocalesNoEntregadosDeRuta(client, id);
+            }
+            await client.query('COMMIT');
+            return resultado.rows[0];
+        } catch (error) {
+            await client.query('ROLLBACK');
+            throw error;
+        } finally {
+            client.release();
+        }
     }
 
     /**
@@ -775,6 +875,9 @@ class RutasModel {
                  WHERE id_ruta = $1`,
                 [id]
             );
+
+            // 2e. Restaurar paradas NL- (Nodos Locales) no entregadas de vuelta al Pool
+            await liberarNodosLocalesNoEntregadosDeRuta(client, id);
 
             // 3. Eliminar la ruta
             const deleteQuery = await client.query(

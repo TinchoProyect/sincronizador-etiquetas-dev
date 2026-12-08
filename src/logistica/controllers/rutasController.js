@@ -99,7 +99,10 @@ async function crearRuta(req, res) {
             nombre_ruta,
             fecha_salida,
             id_chofer,
-            id_vehiculo
+            id_vehiculo,
+            ruta_maestra_id,
+            fecha_operativa,
+            ids_presupuestos
         } = req.body;
         
         // Validaciones
@@ -147,15 +150,27 @@ async function crearRuta(req, res) {
             fecha_salida,
             id_chofer: parseInt(id_chofer) || 0,
             id_vehiculo,
-            usuario_creador_id: (req.user?.id && parseInt(req.user.id)) || 1
+            usuario_creador_id: (req.user?.id && parseInt(req.user.id)) || 1,
+            ruta_maestra_id: ruta_maestra_id || null,
+            fecha_operativa: fecha_operativa || (fecha_salida ? String(fecha_salida).slice(0, 10) : null)
         });
+
+        let rutaRespuesta = nuevaRuta;
+        if (Array.isArray(ids_presupuestos) && ids_presupuestos.length > 0) {
+            await RutasModel.asignarPresupuestos(
+                nuevaRuta.id,
+                ids_presupuestos,
+                (req.user?.id && parseInt(req.user.id)) || 1
+            );
+            rutaRespuesta = (await RutasModel.obtenerPorId(nuevaRuta.id)) || nuevaRuta;
+        }
         
         console.log(`[RUTAS] ✅ Ruta creada con ID: ${nuevaRuta.id}`);
         
         res.status(201).json({
             success: true,
             message: 'Ruta creada exitosamente',
-            data: nuevaRuta
+            data: rutaRespuesta
         });
         
     } catch (error) {
@@ -264,20 +279,21 @@ async function asignarPresupuestos(req, res) {
             });
         }
         
-        // Validar que todos los IDs sean enteros positivos o strings numéricos, o strings tipo 'RT-XX' / 'SOB-XX' / 'PR-XX'
+        // Validar que todos los IDs sean enteros positivos o strings numéricos, o strings tipo 'RT-XX' / 'SOB-XX' / 'PR-XX' / 'NL-XX'
         const idsValidos = ids_presupuestos.every(id => {
             if (Number.isInteger(id) && id > 0) return true;
             if (typeof id === 'string' && !isNaN(id) && Number.isInteger(Number(id)) && Number(id) > 0) return true;
             if (typeof id === 'string' && id.toUpperCase().startsWith('RT-') && !isNaN(parseInt(id.toUpperCase().replace('RT-', '')))) return true;
             if (typeof id === 'string' && id.toUpperCase().startsWith('SOB-') && !isNaN(parseInt(id.toUpperCase().replace('SOB-', '')))) return true;
             if (typeof id === 'string' && id.toUpperCase().startsWith('PR-') && !isNaN(parseInt(id.toUpperCase().replace('PR-', '')))) return true;
+            if (typeof id === 'string' && /^NL-\d+$/i.test(id.trim())) return true;
             return false;
         });
         
         if (!idsValidos) {
             return res.status(400).json({
                 success: false,
-                error: 'Todos los IDs deben ser numéricos, retiros válidos (RT-), sobres válidos (SOB-) o contactos válidos (PR-)'
+                error: 'Todos los IDs deben ser numéricos, retiros válidos (RT-), sobres válidos (SOB-), contactos válidos (PR-) o entregas de nodo local (NL-)'
             });
         }
         
@@ -309,6 +325,8 @@ async function asignarPresupuestos(req, res) {
             error.message.includes('no tiene domicilio') ||
             error.message.includes('bloqueo de entrega') ||
             error.message.includes('no tiene coordenadas') ||
+            error.message.includes('Mesa de Armado') ||
+            error.message.includes('no puede asignarse') ||
             error.message.includes('estado ARMANDO')) {
             return res.status(400).json({
                 success: false,

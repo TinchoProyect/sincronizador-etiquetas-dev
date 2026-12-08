@@ -77,9 +77,10 @@ async function abrirDetalleRutaHistorial(idRuta) {
             ruta.entregas.forEach(e => {
                 const esSobre = e.es_sobre_efectivo === true || e.estado === 'Sobre de Efectivo';
                 const esVisita = e.es_visita_preventa === true || e.estado === 'Visita Comercial';
+                const esNodoLocal = e.es_nodo_local === true || e.estado === 'Entrega Nodo Local' || /^NL-\d+$/i.test(String(e.id || ''));
                 const esOrdenRetiro = e.es_orden_retiro === true || e.tipo_comprobante === 'Orden de Retiro' || e.estado === 'Orden de Retiro';
-                const esRetiro = !esSobre && !esVisita && (e.estado === 'Orden de Tratamiento' || esOrdenRetiro);
-                const color = esSobre ? '#7c3aed' : (esVisita ? '#ea580c' : (esRetiro ? '#dc2626' : '#2563eb'));
+                const esRetiro = !esSobre && !esVisita && !esNodoLocal && (e.estado === 'Orden de Tratamiento' || esOrdenRetiro);
+                const color = esNodoLocal ? '#059669' : (esSobre ? '#7c3aed' : (esVisita ? '#ea580c' : (esRetiro ? '#dc2626' : '#2563eb')));
                 
                 let articulosHtml = '<ul style="margin: 0.5rem 0 0.5rem 1.5rem; font-size: 0.85rem; color: #475569; padding-left:0;">';
                 (e.articulos || []).forEach(art => {
@@ -95,11 +96,13 @@ async function abrirDetalleRutaHistorial(idRuta) {
                     ? ''
                     : new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(e.total_monto || 0);
 
-                const prefijoTitulo = esSobre
+                const prefijoTitulo = esNodoLocal
+                    ? `🛵 ${e.nodo_nombre_marca || 'Nodo'} · #${e.codigo_pedido || e.id}`
+                    : (esSobre
                     ? `💵 Sobre #${e.id}`
                     : (esVisita
                         ? `🎯 Visita Preventa (${e.id})`
-                        : `${esRetiro ? (esOrdenRetiro ? '🔄 ORDEN DE RETIRO #' : '↩️ Orden de Tratamiento #') : '📦 Pedido #'}${e.id}`);
+                        : `${esRetiro ? (esOrdenRetiro ? '🔄 ORDEN DE RETIRO #' : '↩️ Orden de Tratamiento #') : '📦 Pedido #'}${e.id}`));
 
                 html += `
                 <div style="border-left: 3px solid ${color}; margin-bottom: 1rem; background: #fff; padding: 12px; border-radius: 0.5rem; box-shadow: 0 1px 3px rgba(0,0,0,0.1);">

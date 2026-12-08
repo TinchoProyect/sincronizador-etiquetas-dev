@@ -16,6 +16,19 @@ const PagosEfectivoService = require('../services/pagosEfectivoService.js');
 const { emitirCookieSesionCloud } = require('../../shared/lamdaCloudAuthGuard');
 const { extraerChoferIdDeRequest } = require('../middleware/auth.js');
 const whatsappMensajesService = require('../../shared/whatsappMensajesService');
+const {
+    esIdNodoLocal,
+    parsearIdNodoLocal,
+    obtenerNodosLocalesPorRuta,
+    obtenerDetallesItemsNodoLocal,
+    marcarNodosLocalesEnCamino,
+    revertirNodosLocalesAAsignado,
+    liberarNodosLocalesNoEntregadosDeRuta,
+    confirmarEntregaNodoLocal,
+    registrarIncidenciaAusenteNodoLocal,
+    construirMensajeEntregaNodoLocal,
+    despacharWhatsAppMarcaBlancaNodoLocal
+} = require('../services/nodosLocalesHelper');
 
 /**
  * Helper: envía un aviso corto por WhatsApp al cliente confirmando que su sobre fue retirado por el chofer.
@@ -370,7 +383,10 @@ router.get('/mis-rutas', async (req, res) => {
                 (SELECT COUNT(*) FROM presupuestos p WHERE p.id_ruta = r.id) +
                 (SELECT COUNT(*) FROM ordenes_tratamiento t WHERE t.id_ruta = r.id) +
                 (SELECT COUNT(*) FROM public.factura_pagos_efectivo s WHERE s.id_ruta = r.id) +
-                (SELECT COUNT(*) FROM public.bunker_prospectos pr WHERE pr.id_ruta = r.id AND pr.activo = true) as total_entregas
+                (SELECT COUNT(*) FROM public.bunker_prospectos pr WHERE pr.id_ruta = r.id AND pr.activo = true) +
+                (SELECT COUNT(*) FROM public.nodos_pedidos_vecinos nl WHERE nl.id_ruta_lamda = r.id AND COALESCE(nl.estado_operativo, '') <> 'ANULADO') as total_entregas,
+                r.ruta_maestra_id,
+                r.fecha_operativa
             FROM rutas r
             WHERE r.id_chofer = $1 
               AND r.estado IN ('ARMANDO', 'EN_CAMINO')
@@ -391,7 +407,9 @@ router.get('/mis-rutas', async (req, res) => {
                 nombre_ruta: r.nombre_ruta,
                 fecha_salida: r.fecha_salida,
                 estado: r.estado,
-                total_entregas: parseInt(r.total_entregas) || 0
+                total_entregas: parseInt(r.total_entregas) || 0,
+                ruta_maestra_id: r.ruta_maestra_id || null,
+                fecha_operativa: r.fecha_operativa || null
             }))
         });
     } catch (error) {
@@ -806,6 +824,9 @@ router.get('/ruta-activa', async (req, res) => {
 
         console.log(`[MOVIL] ✅ Visitas de Preventa en ruta encontradas: ${visitasPreventa.length}`);
 
+        const nodosLocales = await obtenerNodosLocalesPorRuta(req.db, ruta.id, { incluirEstructuraMovil: true });
+        console.log(`[MOVIL] ✅ Entregas Nodos Locales en ruta encontradas: ${nodosLocales.length}`);
+
         res.json({
             success: true,
             data: {
@@ -813,7 +834,8 @@ router.get('/ruta-activa', async (req, res) => {
                 entregas: entregas,
                 retiros: retirosMantenimiento,
                 sobres: sobresEfectivo,
-                visitas_preventa: visitasPreventa
+                visitas_preventa: visitasPreventa,
+                nodos_locales: nodosLocales
             }
         });
 
@@ -838,6 +860,15 @@ router.get('/pedidos/:id/detalles', async (req, res) => {
     try {
         const { id } = req.params;
         const rawId = String(id || '').trim();
+
+        if (esIdNodoLocal(rawId)) {
+            const nlId = parsearIdNodoLocal(rawId);
+            const itemsNl = await obtenerDetallesItemsNodoLocal(req.db, nlId);
+            return res.json({
+                success: true,
+                data: itemsNl
+            });
+        }
 
         console.log('[MOVIL] Buscando detalles para presupuesto identificador:', rawId);
 
@@ -1455,6 +1486,20 @@ router.post('/entregas/incidencia', async (req, res) => {
             return res.status(400).json({ success: false, error: 'ID de presupuesto y motivo son requeridos.' });
         }
 
+        if (esIdNodoLocal(id_presupuesto)) {
+            const nlId = parsearIdNodoLocal(id_presupuesto);
+            await client.query('BEGIN');
+            const infoInc = await registrarIncidenciaAusenteNodoLocal(client, { pedidoId: nlId, motivo });
+            await client.query('COMMIT');
+            return res.json({
+                success: true,
+                id_presupuesto,
+                estado_logistico: infoInc.estado_entrega_lamda,
+                devuelto_al_pool: true,
+                message: 'Visita no concretada registrada. El pedido volvió al Pool de Logística para reprogramación.'
+            });
+        }
+
         await client.query('BEGIN');
 
         // 1. Obtener información del presupuesto y el cliente
@@ -1645,14 +1690,67 @@ router.post('/entregas/confirmar', async (req, res) => {
             tipo_confirmacion, // 'rapida' o 'detallada'
             receptor_nombre,
             receptor_dni,
+            observaciones,
             foto_remito_url,
             foto_bulto_url,
             firma_digital,
             latitud,
             longitud,
             articulos_checklist, // Array de { codigo_barras, confirmado: boolean }
-            nuevo_estado
+            nuevo_estado,
+            notificar_cliente
         } = req.body;
+
+        if (esIdNodoLocal(id_presupuesto)) {
+            const nlId = parsearIdNodoLocal(id_presupuesto);
+            const clientNl = await req.db.connect();
+            let infoEntregaNl = null;
+            try {
+                await clientNl.query('BEGIN');
+                infoEntregaNl = await confirmarEntregaNodoLocal(clientNl, {
+                    pedidoId: nlId,
+                    receptorNombre: receptor_nombre,
+                    receptorDni: receptor_dni,
+                    observaciones,
+                    latitud,
+                    longitud
+                });
+                await clientNl.query('COMMIT');
+            } catch (errNl) {
+                await clientNl.query('ROLLBACK');
+                const status = errNl.statusCode || 500;
+                return res.status(status).json({ success: false, error: errNl.message });
+            } finally {
+                clientNl.release();
+            }
+
+            if (notificar_cliente === true && infoEntregaNl?.vecino_telefono) {
+                setImmediate(async () => {
+                    try {
+                        const msg = construirMensajeEntregaNodoLocal({
+                            nombreMarca: infoEntregaNl.nodo_nombre_marca,
+                            codigoPedido: infoEntregaNl.codigo_pedido,
+                            vecinoNombre: infoEntregaNl.vecino_nombre
+                        });
+                        await despacharWhatsAppMarcaBlancaNodoLocal({
+                            telefono: infoEntregaNl.vecino_telefono,
+                            mensaje: msg
+                        });
+                    } catch (errWa) {
+                        console.warn(`[MOVIL] ⚠️ Error enviando WhatsApp de entrega NL-${nlId}:`, errWa.message);
+                    }
+                });
+            }
+
+            return res.json({
+                success: true,
+                id_presupuesto,
+                estado_logistico: 'ENTREGADO',
+                hito_tracking_actual: 6,
+                data: infoEntregaNl,
+                message: 'Entrega de Nodo Local confirmada correctamente'
+            });
+        }
 
         console.log('[MOVIL] Confirmando entrega:', {
             id_presupuesto,
@@ -2190,7 +2288,14 @@ router.post('/rutas/finalizar', async (req, res) => {
             `;
 
             const pendientesResult = await client.query(pendientesQuery, [ruta.id]);
-            const pendientes = parseInt(pendientesResult.rows[0].pendientes);
+            const pendNlRes = await client.query(
+                `SELECT COUNT(*) as pendientes FROM public.nodos_pedidos_vecinos
+                 WHERE id_ruta_lamda = $1::int
+                   AND COALESCE(estado_entrega_lamda, '') <> 'ENTREGADO'
+                   AND COALESCE(estado_operativo, '') NOT IN ('ANULADO', 'ENTREGADO', 'ENTREGADO_VECINO')`,
+                [ruta.id]
+            );
+            const pendientes = parseInt(pendientesResult.rows[0].pendientes) + parseInt(pendNlRes.rows[0]?.pendientes || 0);
 
             // 2. PROCESAR ÓRDENES DE TRATAMIENTO (Integración Fase 3 y 4)
             // Desvincular órdenes que quedaron en PENDIENTE_CLIENTE o PENDIENTE_VALIDACION (nunca retiradas en la calle) para que vuelvan al Pool
@@ -2521,6 +2626,9 @@ router.post('/rutas/finalizar', async (req, res) => {
                 WHERE id_ruta = $1 AND estado = 'EN_TRANSITO'
                 RETURNING id, codigo_sobre, cliente_id, monto_declarado
             `, [ruta.id]);
+
+            // 2h. Paradas NL- (Nodos Locales) aún no entregadas al cerrar ruta: devolver limpias al Pool sin perder estado ni duplicar débito
+            await liberarNodosLocalesNoEntregadosDeRuta(client, ruta.id);
 
             // 3. Actualizar estado de ruta y calcular duración neta
             await client.query(
@@ -2928,7 +3036,25 @@ router.get('/rutas/:id/detalle-completo', validarTokenMovil, async (req, res) =>
             articulos: [{ cantidad: 1, articulo: `${v.direccion || 'Visita Preventa'}${v.notas ? ' — ' + v.notas : ''}` }]
         }));
 
-        ruta.entregas = [...entregasPresupuestos, ...entregasSobres, ...entregasVisitas];
+        // 6. Obtener Entregas Nodos Locales (NL-) de la ruta para auditoría de historial
+        const nlHistRows = await obtenerNodosLocalesPorRuta(req.db, id, { incluirEstructuraMovil: false });
+        const entregasNodosLocales = nlHistRows.map(nl => ({
+            id: nl.id,
+            codigo_pedido: nl.codigo_pedido,
+            nodo_nombre_marca: nl.nodo_nombre_marca,
+            estado: 'Entrega Nodo Local',
+            estado_logistico: nl.estado_entrega_lamda,
+            cliente_nombre: `${nl.nodo_nombre_marca} — ${nl.cliente_nombre}`,
+            total_monto: nl.total,
+            orden_entrega: nl.orden_entrega,
+            es_nodo_local: true,
+            articulos: (nl.items || []).map(it => ({
+                cantidad: it.cantidad,
+                articulo: it.descripcion || it.nombre_oficial_lamda
+            }))
+        }));
+
+        ruta.entregas = [...entregasPresupuestos, ...entregasSobres, ...entregasVisitas, ...entregasNodosLocales];
 
         res.json({ success: true, data: ruta });
     } catch(e) {
@@ -2992,6 +3118,14 @@ router.put('/rutas/:id/reordenar', validarTokenMovil, async (req, res) => {
                         await client.query(
                             `UPDATE public.factura_pagos_efectivo SET orden_entrega = $1, fecha_actualizacion = NOW() WHERE id = $2 AND id_ruta = $3`,
                             [i + 1, idSobre, id]
+                        );
+                    }
+                } else if (esIdNodoLocal(item)) {
+                    const idNl = parsearIdNodoLocal(item);
+                    if (idNl) {
+                        await client.query(
+                            `UPDATE public.nodos_pedidos_vecinos SET orden_entrega_lamda = $1, updated_at = NOW() WHERE id = $2 AND id_ruta_lamda = $3`,
+                            [i + 1, idNl, id]
                         );
                     }
                 } else {
@@ -3062,6 +3196,7 @@ router.put('/rutas/:id/estado', validarTokenMovil, async (req, res) => {
     try {
         if (estado === 'EN_CAMINO') {
             await req.db.query(`UPDATE rutas SET estado = $1, fecha_salida = NOW() WHERE id = $2`, [estado, id]);
+            await marcarNodosLocalesEnCamino(req.db, id);
 
             // Despachar notificaciones asíncronas en background si fueron requeridas
             if (notificar_clientes === true && Array.isArray(clientes_ids) && clientes_ids.length > 0) {
@@ -3075,6 +3210,9 @@ router.put('/rutas/:id/estado', validarTokenMovil, async (req, res) => {
             }
         } else {
             await req.db.query(`UPDATE rutas SET estado = $1 WHERE id = $2`, [estado, id]);
+            if (estado === 'ARMANDO') {
+                await revertirNodosLocalesAAsignado(req.db, id);
+            }
         }
         res.json({ 
             success: true, 
@@ -3157,6 +3295,34 @@ router.delete('/rutas/:id/pedidos/:presupuestoId', validarTokenMovil, async (req
                  SET id_ruta = NULL, orden_entrega = 999, fecha_actualizacion = NOW()
                  WHERE id = $1 AND id_ruta = $2`,
                 [idSobre, id]
+            );
+        } else if (esIdNodoLocal(presupuestoId)) {
+            const idNl = parsearIdNodoLocal(presupuestoId);
+            const checkNl = await req.db.query(
+                `SELECT codigo_pedido, estado_entrega_lamda, motivo_ausencia FROM public.nodos_pedidos_vecinos WHERE id = $1::int AND id_ruta_lamda = $2::int`,
+                [idNl, id]
+            );
+            if (checkNl.rows.length > 0 && String(checkNl.rows[0].estado_entrega_lamda || '').toUpperCase() === 'ENTREGADO') {
+                return res.status(400).json({
+                    success: false,
+                    error: `Imposible desvincular: El pedido #${checkNl.rows[0].codigo_pedido} ya fue ENTREGADO.`
+                });
+            }
+            await req.db.query(
+                `UPDATE public.nodos_pedidos_vecinos
+                 SET id_ruta_lamda = NULL,
+                     orden_entrega_lamda = NULL,
+                     estado_entrega_lamda = CASE WHEN COALESCE(motivo_ausencia, '') <> '' THEN 'REPROGRAMADO' ELSE 'PENDIENTE_ASIGNAR' END,
+                     en_hoja_ruta = false,
+                     updated_at = NOW()
+                 WHERE id = $1::int AND id_ruta_lamda = $2::int`,
+                [idNl, id]
+            );
+            await req.db.query(
+                `UPDATE public.nodos_pedidos_envios_postales
+                 SET estado_envio = 'LISTO_RUTA_LAMDA', updated_at = NOW()
+                 WHERE pedido_id = $1::int AND COALESCE(estado_envio, '') <> 'ENTREGADO'`,
+                [idNl]
             );
         } else {
             const check = await req.db.query(

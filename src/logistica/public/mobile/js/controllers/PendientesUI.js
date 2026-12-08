@@ -63,6 +63,7 @@ function renderizarListaPendientesMovil() {
     const filtro = window._filtroPendientesTipo || 'TODOS';
 
     let cantPedidos = 0;
+    let cantNodosLocales = 0;
     let cantSobres = 0;
     let cantRetiros = 0;
     let cantContactos = 0;
@@ -72,7 +73,8 @@ function renderizarListaPendientesMovil() {
     allItems.forEach(p => {
         const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
         const esContacto = !esSobre && (String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial');
-        const esIngreso = !esSobre && !esContacto && (p.estado === 'Orden de Tratamiento' || esOrdenRetiroComercialPendiente(p));
+        const esNodoLocal = !esSobre && !esContacto && (p.es_nodo_local === true || /^NL-\d+$/i.test(String(p.id || '')));
+        const esIngreso = !esSobre && !esContacto && !esNodoLocal && (p.estado === 'Orden de Tratamiento' || esOrdenRetiroComercialPendiente(p));
         if (esSobre) {
             cantSobres++;
             const esEnMostrador = p.modalidad_entrega === 'LOCAL' || p.estado_sobre === 'RECIBIDO_LOCAL' || p.estado_logistico === 'EN_MOSTRADOR';
@@ -82,6 +84,8 @@ function renderizarListaPendientesMovil() {
             }
         } else if (esContacto) {
             cantContactos++;
+        } else if (esNodoLocal) {
+            cantNodosLocales++;
         } else if (esIngreso) {
             cantRetiros++;
         } else {
@@ -92,8 +96,10 @@ function renderizarListaPendientesMovil() {
     const itemsFiltrados = allItems.filter(p => {
         const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
         const esContacto = !esSobre && (String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial');
-        const esIngreso = !esSobre && !esContacto && (p.estado === 'Orden de Tratamiento' || esOrdenRetiroComercialPendiente(p));
-        if (filtro === 'PEDIDOS') return !esSobre && !esIngreso && !esContacto;
+        const esNodoLocal = !esSobre && !esContacto && (p.es_nodo_local === true || /^NL-\d+$/i.test(String(p.id || '')));
+        const esIngreso = !esSobre && !esContacto && !esNodoLocal && (p.estado === 'Orden de Tratamiento' || esOrdenRetiroComercialPendiente(p));
+        if (filtro === 'PEDIDOS') return !esSobre && !esIngreso && !esContacto && !esNodoLocal;
+        if (filtro === 'NODOS_LOCALES') return esNodoLocal;
         if (filtro === 'SOBRES') return esSobre;
         if (filtro === 'RETIROS') return esIngreso;
         if (filtro === 'CONTACTOS') return esContacto;
@@ -116,6 +122,9 @@ function renderizarListaPendientesMovil() {
             <button type="button" onclick="window.cambiarFiltroPendientesMovil('PEDIDOS')" style="${tabStyle(filtro === 'PEDIDOS', '#2563eb')} padding:6px 10px; border-radius:999px; font-size:0.78rem; font-weight:700; white-space:nowrap;">
                 📦 Pedidos (${cantPedidos})
             </button>
+            <button type="button" onclick="window.cambiarFiltroPendientesMovil('NODOS_LOCALES')" style="${tabStyle(filtro === 'NODOS_LOCALES', '#059669')} padding:6px 10px; border-radius:999px; font-size:0.78rem; font-weight:700; white-space:nowrap;">
+                🛵 Nodos (${cantNodosLocales})
+            </button>
             <button type="button" onclick="window.cambiarFiltroPendientesMovil('SOBRES')" style="${tabStyle(filtro === 'SOBRES', '#7c3aed')} padding:6px 10px; border-radius:999px; font-size:0.78rem; font-weight:700; white-space:nowrap;">
                 💵 Sobres (${cantSobres})
             </button>
@@ -134,11 +143,38 @@ function renderizarListaPendientesMovil() {
         ` : itemsFiltrados.map(p => {
             const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
             const esContacto = !esSobre && (String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial');
+            const esNodoLocal = !esSobre && !esContacto && (p.es_nodo_local === true || /^NL-\d+$/i.test(String(p.id || '')));
             const esOrdenRetiro = esOrdenRetiroComercialPendiente(p);
             const esTratamiento = String(p.id).startsWith('RT-') || p.estado === 'Orden de Tratamiento';
-            const esIngreso = !esSobre && !esContacto && (esTratamiento || esOrdenRetiro);
+            const esIngreso = !esSobre && !esContacto && !esNodoLocal && (esTratamiento || esOrdenRetiro);
             const cidNorm = String(p.cliente_id || p.id_cliente || '').trim().replace(/^0+/, '');
-            const clienteTieneSobre = !esSobre && !esContacto && cidNorm && clientesConSobrePool.has(cidNorm);
+            const clienteTieneSobre = !esSobre && !esContacto && !esNodoLocal && cidNorm && clientesConSobrePool.has(cidNorm);
+
+            if (esNodoLocal) {
+                const esReprog = String(p.estado_entrega_lamda || '').toUpperCase() === 'REPROGRAMADO';
+                return `
+                <div class="entrega-card" style="border-left-color: #10b981; background: #ecfdf5; display: flex; align-items: stretch; gap: 0.75rem; padding-left: 0.75rem;">
+                    <div style="display: flex; align-items: center; justify-content: center;">
+                        <input type="checkbox" class="chk-pedido" value="${p.id}" onchange="actualizarBotonAsignar()" style="width: 24px; height: 24px; accent-color: #059669;">
+                    </div>
+                    <div style="flex: 1;">
+                        <div class="entrega-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem; flex-wrap: wrap; gap: 4px;">
+                            <div style="font-weight: 800; color: #065f46; font-size: 1rem;">🛵 ${p.nodo_nombre_marca || 'Tienda'} · #${p.codigo_pedido || p.id}</div>
+                            <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
+                                ${p.ruta_maestra_nombre ? `<span style="background: #0f766e; color: white; padding: 2px 7px; border-radius: 6px; font-size: 0.72rem; font-weight: 800;">🗺️ ${p.ruta_maestra_nombre}</span>` : ''}
+                                <span style="background: ${esReprog ? '#fef3c7' : '#d1fae5'}; color: ${esReprog ? '#b45309' : '#065f46'}; border: 1px solid ${esReprog ? '#fcd34d' : '#6ee7b7'}; padding: 2px 7px; border-radius: 6px; font-size: 0.72rem; font-weight: 800;">${esReprog ? '🔄 Reprogramado' : '✅ Listo Ruta'}</span>
+                            </div>
+                        </div>
+                        <div style="font-weight: 800; color: #0f172a; font-size: 0.96rem; margin-bottom: 0.2rem;">👤 ${p.cliente_nombre}</div>
+                        <div class="entrega-direccion" style="margin-bottom: 0; font-size: 0.85rem; color: #334155;">
+                            📍 ${p.domicilio_direccion || 'Sin dirección'}${p.domicilio_localidad ? ` • <b>${p.domicilio_localidad}</b>` : ''}
+                        </div>
+                        ${p.vecino_telefono ? `<div style="font-size: 0.78rem; color: #047857; font-weight: 700; margin-top: 4px;">📱 ${p.vecino_telefono}</div>` : ''}
+                        ${p.referencias_domicilio ? `<div style="font-size: 0.76rem; color: #065f46; padding: 0.35rem 0.5rem; background-color: #d1fae5; border-radius: 0.375rem; border-left: 3px solid #10b981; margin-top: 6px;">📝 ${p.referencias_domicilio}</div>` : ''}
+                        ${p.motivo_no_entrega ? `<div style="font-size: 0.75rem; color: #b45309; padding: 0.35rem 0.5rem; background-color: #ffedd5; border-radius: 0.375rem; border-left: 3px solid #ea580c; margin-top: 6px;">⚠️ Visita previa: ${p.motivo_no_entrega}</div>` : ''}
+                    </div>
+                </div>`;
+            }
 
             if (esContacto) {
                 const codProsp = p.codigo_prospecto || p.cliente_id || String(p.id);
@@ -419,7 +455,7 @@ async function ejecutarCrearRuta(event) {
 async function asignarSeleccionados() {
     const seleccionados = Array.from(document.querySelectorAll('.chk-pedido:checked')).map(cb => {
         const val = String(cb.value);
-        return (val.startsWith('RT-') || val.startsWith('SOB-') || val.startsWith('PR-')) ? val : parseInt(val);
+        return (val.startsWith('RT-') || val.startsWith('SOB-') || val.startsWith('PR-') || /^NL-\d+$/i.test(val)) ? val : parseInt(val);
     });
     if(seleccionados.length === 0) return;
     

@@ -1,0 +1,609 @@
+/**
+ * Helper compartido de Logística para paradas de Nodos Locales (`NL-<pedido_id>`)
+ * conectadas a Rutas Maestras LAMDA.
+ * Mantiene aislamiento total de B2B/Contacto Calle y cumplimiento estricto Marca Blanca
+ * en eventos visibles, tracking y avisos WhatsApp al comprador final del Nodo.
+ */
+
+const fs = require('fs');
+const path = require('path');
+
+function esIdNodoLocal(id) {
+    return /^NL-\d+$/i.test(String(id || '').trim());
+}
+
+function parsearIdNodoLocal(id) {
+    const m = String(id || '').trim().match(/^NL-(\d+)$/i);
+    if (!m) return null;
+    const n = parseInt(m[1], 10);
+    return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function sanitizarTextoMarcaBlancaLogistica(texto = '', fallback = '') {
+    const limpio = String(texto || '')
+        .replace(/lamda-lp-/gi, 'ENV-')
+        .replace(/log[ií]stica\s+local\s+lamda/gi, 'Envío a domicilio')
+        .replace(/\blamda\b/gi, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+    return limpio || fallback;
+}
+
+function construirDireccionNodoLocal(row) {
+    const calleAlt = [row.ep_calle || row.domicilio_calle, row.ep_altura || row.domicilio_altura]
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+    const piso = row.ep_piso_depto || row.domicilio_piso_depto;
+    if (calleAlt) {
+        return piso ? `${calleAlt} (${piso})` : calleAlt;
+    }
+    return String(row.direccion_entrega || 'Domicilio a confirmar').trim();
+}
+
+function construirReferenciasNodoLocal(row) {
+    return [
+        row.ep_referencias || row.domicilio_referencia,
+        row.entrecalles_referencia,
+        row.observaciones_vecino
+    ]
+        .map(v => String(v || '').trim())
+        .filter(Boolean)
+        .join(' · ');
+}
+
+function parsearTelefonoWhatsappNodoLocal(rawTel = '') {
+    const digits = String(rawTel || '').replace(/\D+/g, '');
+    if (digits.length < 8) return [];
+    let norm = digits;
+    if (!norm.startsWith('54')) {
+        if (norm.startsWith('9') && norm.length >= 11) {
+            norm = `54${norm}`;
+        } else {
+            norm = `549${norm.replace(/^0+/, '')}`;
+        }
+    }
+    return [{
+        nombre: 'Comprador',
+        numero: norm,
+        raw: String(rawTel || '').trim()
+    }];
+}
+
+async function obtenerItemsPorPedidosNodos(db, pedidoIds = []) {
+    const mapa = new Map();
+    const ids = Array.from(new Set((pedidoIds || []).map(Number).filter(n => Number.isInteger(n) && n > 0)));
+    if (ids.length === 0) return mapa;
+
+    const res = await db.query(
+        `SELECT npi.pedido_id,
+                npi.sku_nodo,
+                npi.nombre_publico,
+                npi.cantidad,
+                COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, npi.nombre_publico) AS nombre_oficial_lamda
+         FROM public.nodos_pedidos_items npi
+         LEFT JOIN public.nodos_articulos_catalogo nac ON nac.id = npi.articulo_catalogo_id
+         LEFT JOIN public.bunker_articulos ba ON UPPER(ba.articulo_id) = UPPER(COALESCE(nac.sku_nodo, npi.sku_nodo))
+         WHERE npi.pedido_id = ANY($1::int[])
+         ORDER BY npi.pedido_id ASC, npi.id ASC`,
+        [ids]
+    );
+
+    for (const r of res.rows) {
+        const pid = Number(r.pedido_id);
+        if (!mapa.has(pid)) mapa.set(pid, []);
+        const sku = String(r.sku_nodo || '').trim();
+        const nom = String(r.nombre_oficial_lamda || r.nombre_publico || sku || 'Artículo').trim();
+        mapa.get(pid).push({
+            sku_nodo: sku,
+            codigo_barras: sku || String(pid),
+            descripcion: sku ? `[${sku}] ${nom}` : nom,
+            articulo: sku ? `[${sku}] ${nom}` : nom,
+            nombre_oficial_lamda: nom,
+            cantidad: Number(r.cantidad || 1)
+        });
+    }
+    return mapa;
+}
+
+function mapearFilaNodoLocal(row, items = [], incluirEstructuraMovil = false) {
+    const pid = Number(row.id);
+    const idHibrido = `NL-${pid}`;
+    const direccion = construirDireccionNodoLocal(row);
+    const localidad = String(row.ep_localidad || row.ruta_maestra_zona_nombre || 'Gran La Plata').trim();
+    const provincia = String(row.ep_provincia || 'Buenos Aires').trim();
+    const referencias = construirReferenciasNodoLocal(row);
+    const lat = row.latitud !== null && row.latitud !== undefined ? Number(row.latitud) : null;
+    const lng = row.longitud !== null && row.longitud !== undefined ? Number(row.longitud) : null;
+    const fechaLabel = sanitizarTextoMarcaBlancaLogistica(row.fecha_entrega_label || '', '');
+    const ventanaLabel = sanitizarTextoMarcaBlancaLogistica(row.ventana_horaria_label || '', '');
+    const estadoEntrega = String(row.estado_entrega_lamda || 'PENDIENTE_ASIGNAR').trim().toUpperCase();
+    const tracking = sanitizarTextoMarcaBlancaLogistica(row.ep_numero_tracking || `ENV-${row.codigo_pedido}`, `ENV-${row.codigo_pedido}`);
+
+    const base = {
+        id: idHibrido,
+        id_presupuesto: idHibrido,
+        es_nodo_local: true,
+        pedido_nodo_id: pid,
+        codigo_pedido: row.codigo_pedido,
+        numero_tracking: tracking,
+        nodo_id: Number(row.nodo_id),
+        nodo_slug: row.nodo_slug || '',
+        nodo_nombre_marca: row.nodo_nombre_marca || 'Tienda',
+        nodo_color: row.nodo_color || '#059669',
+        ruta_maestra_id: row.ruta_maestra_id ? Number(row.ruta_maestra_id) : null,
+        ruta_maestra_codigo: row.ruta_maestra_codigo || null,
+        ruta_maestra_nombre: row.ruta_maestra_nombre || null,
+        ruta_maestra_color: row.ruta_maestra_color || '#059669',
+        ruta_maestra_zona_id: row.ruta_maestra_zona_id ? Number(row.ruta_maestra_zona_id) : null,
+        ruta_maestra_zona_nombre: row.ruta_maestra_zona_nombre || null,
+        fecha_entrega_comprometida: row.fecha_entrega_comprometida || null,
+        fecha_entrega_label: fechaLabel,
+        ventana_horaria_label: ventanaLabel,
+        fecha_entrega: row.fecha_entrega_comprometida || null,
+        fecha: row.created_at || null,
+        orden_entrega: row.orden_entrega_lamda !== null && row.orden_entrega_lamda !== undefined ? Number(row.orden_entrega_lamda) : null,
+        estado: 'Entrega Nodo Local',
+        estado_logistico: estadoEntrega,
+        estado_entrega_lamda: estadoEntrega,
+        estado_operativo: row.estado_operativo || 'LISTO_RUTA_LAMDA',
+        motivo_no_entrega: row.motivo_ausencia || null,
+        medio_pago: row.medio_pago || 'TRANSFERENCIA',
+        subtotal_bruto: Number(row.total_vecino || 0),
+        descuento_aplicado: 0,
+        total: Number(row.total_vecino || 0),
+        cliente_id: idHibrido,
+        id_cliente: idHibrido,
+        cliente_nombre: row.vecino_nombre || 'Comprador',
+        cliente_telefono: row.vecino_telefono || '',
+        vecino_telefono: row.vecino_telefono || '',
+        id_domicilio_entrega: `NL-DOM-${pid}`,
+        domicilio_direccion: direccion,
+        domicilio_localidad: localidad,
+        domicilio_provincia: provincia,
+        domicilio_latitud: lat,
+        domicilio_longitud: lng,
+        latitud: lat,
+        longitud: lng,
+        referencias_domicilio: referencias,
+        coordenadas_validadas: Boolean(Number.isFinite(lat) && Number.isFinite(lng) && lat !== 0 && lng !== 0),
+        items,
+        nota: [
+            row.nodo_nombre_marca ? `Tienda: ${row.nodo_nombre_marca}` : '',
+            row.ruta_maestra_nombre ? `Corredor: ${row.ruta_maestra_nombre}` : '',
+            referencias
+        ].filter(Boolean).join(' · ')
+    };
+
+    if (incluirEstructuraMovil) {
+        base.cliente = {
+            id: idHibrido,
+            nombre: row.vecino_nombre || 'Comprador',
+            telefono: row.vecino_telefono || ''
+        };
+        base.domicilio = {
+            id: `NL-DOM-${pid}`,
+            alias: row.nodo_nombre_marca || 'Entrega Domicilio',
+            direccion,
+            localidad,
+            provincia,
+            telefono_contacto: row.vecino_telefono || '',
+            instrucciones_entrega: referencias || ventanaLabel || '',
+            latitud: lat,
+            longitud: lng
+        };
+    }
+
+    return base;
+}
+
+const SELECT_NODO_LOCAL_BASE = `
+    SELECT npv.*,
+           nm.slug AS nodo_slug,
+           nm.nombre_marca AS nodo_nombre_marca,
+           nm.color_primario AS nodo_color,
+           ep.numero_tracking AS ep_numero_tracking,
+           ep.calle AS ep_calle,
+           ep.altura AS ep_altura,
+           ep.piso_depto AS ep_piso_depto,
+           ep.localidad_nombre AS ep_localidad,
+           ep.provincia_nombre AS ep_provincia,
+           ep.referencias_domicilio AS ep_referencias,
+           rm.codigo AS ruta_maestra_codigo,
+           rm.nombre AS ruta_maestra_nombre,
+           rm.color AS ruta_maestra_color,
+           rmz.nombre AS ruta_maestra_zona_nombre
+    FROM public.nodos_pedidos_vecinos npv
+    JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+    LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
+    LEFT JOIN public.logistica_rutas_maestras rm ON rm.id = npv.ruta_maestra_id
+    LEFT JOIN public.logistica_rutas_maestras_zonas rmz ON rmz.id = npv.ruta_maestra_zona_id
+`;
+
+async function obtenerNodosLocalesDisponibles(db) {
+    const res = await db.query(`
+        ${SELECT_NODO_LOCAL_BASE}
+        WHERE npv.id_ruta_lamda IS NULL
+          AND npv.estado_entrega_lamda IN ('PENDIENTE_ASIGNAR', 'REPROGRAMADO')
+          AND COALESCE(npv.debito_cta_cte_registrado, false) = true
+          AND COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'ENTREGADO', 'ENTREGADO_VECINO')
+        ORDER BY npv.fecha_entrega_comprometida ASC NULLS LAST, npv.id ASC
+    `);
+    const itemsMap = await obtenerItemsPorPedidosNodos(db, res.rows.map(r => r.id));
+    return res.rows.map(r => mapearFilaNodoLocal(r, itemsMap.get(Number(r.id)) || [], false));
+}
+
+async function obtenerNodosLocalesPorRuta(db, rutaId, { incluirEstructuraMovil = true } = {}) {
+    const rid = parseInt(rutaId, 10);
+    if (!Number.isInteger(rid) || rid <= 0) return [];
+    const res = await db.query(
+        `
+        ${SELECT_NODO_LOCAL_BASE}
+        WHERE npv.id_ruta_lamda = $1::int
+          AND COALESCE(npv.estado_operativo, '') <> 'ANULADO'
+        ORDER BY COALESCE(npv.orden_entrega_lamda, 999) ASC, npv.id ASC
+        `,
+        [rid]
+    );
+    const itemsMap = await obtenerItemsPorPedidosNodos(db, res.rows.map(r => r.id));
+    return res.rows.map(r => mapearFilaNodoLocal(r, itemsMap.get(Number(r.id)) || [], incluirEstructuraMovil));
+}
+
+async function obtenerDetallesItemsNodoLocal(db, pedidoId) {
+    const mapa = await obtenerItemsPorPedidosNodos(db, [pedidoId]);
+    return mapa.get(Number(pedidoId)) || [];
+}
+
+async function marcarNodosLocalesEnCamino(db, rutaId) {
+    const rid = parseInt(rutaId, 10);
+    if (!Number.isInteger(rid) || rid <= 0) return [];
+
+    const candRes = await db.query(
+        `SELECT npv.id, npv.nodo_id, npv.codigo_pedido, nm.nombre_marca
+         FROM public.nodos_pedidos_vecinos npv
+         JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+         WHERE npv.id_ruta_lamda = $1::int
+           AND COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'ENTREGADO', 'ENTREGADO_VECINO')
+           AND COALESCE(npv.estado_entrega_lamda, '') <> 'ENTREGADO'`,
+        [rid]
+    );
+    if (candRes.rows.length === 0) return [];
+
+    const ids = candRes.rows.map(r => Number(r.id));
+    await db.query(
+        `UPDATE public.nodos_pedidos_vecinos
+         SET estado_entrega_lamda = 'EN_CAMINO',
+             estado_operativo = 'EN_CAMINO_VECINO',
+             hito_tracking_actual = GREATEST(COALESCE(hito_tracking_actual, 4), 5),
+             fecha_en_camino_vecino = COALESCE(fecha_en_camino_vecino, NOW()),
+             en_hoja_ruta = true,
+             updated_at = NOW()
+         WHERE id = ANY($1::int[])`,
+        [ids]
+    );
+
+    await db.query(
+        `UPDATE public.nodos_pedidos_envios_postales
+         SET estado_envio = 'EN_CAMINO',
+             updated_at = NOW()
+         WHERE pedido_id = ANY($1::int[])`,
+        [ids]
+    );
+
+    for (const r of candRes.rows) {
+        const actor = sanitizarTextoMarcaBlancaLogistica(r.nombre_marca || 'Tienda', 'Tienda');
+        await db.query(
+            `INSERT INTO public.nodos_pedidos_eventos_tracking (
+                pedido_id, nodo_id, hito_numero, estado_operativo, origen_evento, actor, detalle
+             ) VALUES ($1::int, $2::int, 5, 'EN_CAMINO_VECINO', 'REPARTO_LOCAL_INICIO_RUTA', $3, $4)`,
+            [
+                Number(r.id),
+                Number(r.nodo_id),
+                actor,
+                `Tu pedido #${r.codigo_pedido} ya salió en reparto y está en camino a tu domicilio.`
+            ]
+        );
+    }
+    return ids;
+}
+
+async function revertirNodosLocalesAAsignado(db, rutaId) {
+    const rid = parseInt(rutaId, 10);
+    if (!Number.isInteger(rid) || rid <= 0) return 0;
+
+    const res = await db.query(
+        `UPDATE public.nodos_pedidos_vecinos
+         SET estado_entrega_lamda = 'ASIGNADO',
+             estado_operativo = 'LISTO_RUTA_LAMDA',
+             hito_tracking_actual = LEAST(COALESCE(hito_tracking_actual, 4), 4),
+             updated_at = NOW()
+         WHERE id_ruta_lamda = $1::int
+           AND estado_entrega_lamda = 'EN_CAMINO'
+           AND COALESCE(estado_operativo, '') NOT IN ('ANULADO', 'ENTREGADO', 'ENTREGADO_VECINO')
+         RETURNING id`,
+        [rid]
+    );
+    if (res.rows.length > 0) {
+        await db.query(
+            `UPDATE public.nodos_pedidos_envios_postales
+             SET estado_envio = 'EN_RUTA_ASIGNADA',
+                 updated_at = NOW()
+             WHERE pedido_id = ANY($1::int[])`,
+            [res.rows.map(r => Number(r.id))]
+        );
+    }
+    return res.rowCount || 0;
+}
+
+async function liberarNodosLocalesNoEntregadosDeRuta(db, rutaId) {
+    const rid = parseInt(rutaId, 10);
+    if (!Number.isInteger(rid) || rid <= 0) return [];
+
+    const res = await db.query(
+        `UPDATE public.nodos_pedidos_vecinos
+         SET id_ruta_lamda = NULL,
+             orden_entrega_lamda = NULL,
+             estado_entrega_lamda = CASE
+                 WHEN COALESCE(motivo_ausencia, '') <> '' THEN 'REPROGRAMADO'
+                 ELSE 'PENDIENTE_ASIGNAR'
+             END,
+             estado_operativo = CASE
+                 WHEN COALESCE(estado_operativo, '') IN ('ENTREGADO', 'ENTREGADO_VECINO', 'ANULADO') THEN estado_operativo
+                 ELSE 'LISTO_RUTA_LAMDA'
+             END,
+             hito_tracking_actual = CASE
+                 WHEN COALESCE(estado_operativo, '') IN ('ENTREGADO', 'ENTREGADO_VECINO', 'ANULADO') THEN hito_tracking_actual
+                 ELSE LEAST(COALESCE(hito_tracking_actual, 4), 4)
+             END,
+             en_hoja_ruta = false,
+             updated_at = NOW()
+         WHERE id_ruta_lamda = $1::int
+           AND COALESCE(estado_entrega_lamda, '') <> 'ENTREGADO'
+           AND COALESCE(estado_operativo, '') NOT IN ('ENTREGADO', 'ENTREGADO_VECINO')
+         RETURNING id`,
+        [rid]
+    );
+    if (res.rows.length > 0) {
+        await db.query(
+            `UPDATE public.nodos_pedidos_envios_postales
+             SET estado_envio = 'LISTO_RUTA_LAMDA',
+                 updated_at = NOW()
+             WHERE pedido_id = ANY($1::int[])
+               AND COALESCE(estado_envio, '') <> 'ENTREGADO'`,
+            [res.rows.map(r => Number(r.id))]
+        );
+    }
+    return res.rows.map(r => Number(r.id));
+}
+
+async function confirmarEntregaNodoLocal(client, { pedidoId, receptorNombre = '', receptorDni = '', observaciones = '', latitud = null, longitud = null }) {
+    const pid = Number(pedidoId || 0);
+    const resPed = await client.query(
+        `SELECT npv.*, nm.nombre_marca
+         FROM public.nodos_pedidos_vecinos npv
+         JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+         WHERE npv.id = $1::int
+         FOR UPDATE OF npv`,
+        [pid]
+    );
+    if (resPed.rows.length === 0) {
+        const err = new Error(`Pedido de nodo local NL-${pid} no encontrado.`);
+        err.statusCode = 404;
+        throw err;
+    }
+    const ped = resPed.rows[0];
+    if (String(ped.estado_operativo || '').toUpperCase() === 'ANULADO') {
+        const err = new Error(`El pedido #${ped.codigo_pedido} está anulado.`);
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const actor = sanitizarTextoMarcaBlancaLogistica(ped.nombre_marca || 'Tienda', 'Tienda');
+    const receptorClean = sanitizarTextoMarcaBlancaLogistica(receptorNombre || ped.vecino_nombre || 'Comprador', 'Comprador');
+    const dniClean = sanitizarTextoMarcaBlancaLogistica(receptorDni || '', '');
+    const obsClean = sanitizarTextoMarcaBlancaLogistica(observaciones || '', '');
+
+    const partesDetalle = [`Pedido entregado a ${receptorClean}${dniClean ? ` (DNI ${dniClean})` : ''}.`];
+    if (obsClean) partesDetalle.push(`Notas: ${obsClean}`);
+
+    await client.query(
+        `UPDATE public.nodos_pedidos_vecinos
+         SET estado_entrega_lamda = 'ENTREGADO',
+             estado_operativo = 'ENTREGADO',
+             hito_tracking_actual = 6,
+             fecha_en_camino_vecino = COALESCE(fecha_en_camino_vecino, NOW()),
+             fecha_entregado_vecino = NOW(),
+             ausente_pasa_retirar = false,
+             motivo_ausencia = NULL,
+             reserva_stock_estado = CASE WHEN reserva_stock_estado = 'ACTIVA' THEN 'CONFIRMADA' ELSE reserva_stock_estado END,
+             updated_at = NOW()
+         WHERE id = $1::int`,
+        [pid]
+    );
+
+    await client.query(
+        `UPDATE public.nodos_pedidos_envios_postales
+         SET estado_envio = 'ENTREGADO',
+             fecha_entrega_correo = NOW(),
+             updated_at = NOW()
+         WHERE pedido_id = $1::int`,
+        [pid]
+    );
+
+    await client.query(
+        `INSERT INTO public.nodos_pedidos_eventos_tracking (
+            pedido_id, nodo_id, hito_numero, estado_operativo, origen_evento, actor, detalle
+         ) VALUES ($1::int, $2::int, 6, 'ENTREGADO', 'REPARTO_LOCAL_ENTREGADO', $3, $4)`,
+        [pid, Number(ped.nodo_id), actor, partesDetalle.join(' ')]
+    );
+
+    if (ped.presupuesto_id_local) {
+        await client.query(
+            `UPDATE public.presupuestos
+             SET estado = 'Entregado',
+                 secuencia = 'Entregado',
+                 estado_logistico = 'ENTREGADO',
+                 fecha_entrega_real = COALESCE(fecha_entrega_real, NOW())
+             WHERE id = $1::int`,
+            [Number(ped.presupuesto_id_local)]
+        );
+    }
+
+    return {
+        pedido_id: pid,
+        codigo_pedido: ped.codigo_pedido,
+        vecino_nombre: ped.vecino_nombre,
+        vecino_telefono: ped.vecino_telefono,
+        nodo_nombre_marca: ped.nombre_marca,
+        receptor_nombre: receptorClean,
+        latitud: latitud ?? ped.latitud ?? null,
+        longitud: longitud ?? ped.longitud ?? null
+    };
+}
+
+async function registrarIncidenciaAusenteNodoLocal(client, { pedidoId, motivo = '' }) {
+    const pid = Number(pedidoId || 0);
+    const resPed = await client.query(
+        `SELECT npv.*, nm.nombre_marca
+         FROM public.nodos_pedidos_vecinos npv
+         JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+         WHERE npv.id = $1::int
+         FOR UPDATE OF npv`,
+        [pid]
+    );
+    if (resPed.rows.length === 0) {
+        const err = new Error(`Pedido de nodo local NL-${pid} no encontrado.`);
+        err.statusCode = 404;
+        throw err;
+    }
+    const ped = resPed.rows[0];
+    if (['ANULADO', 'ENTREGADO', 'ENTREGADO_VECINO'].includes(String(ped.estado_operativo || '').toUpperCase())) {
+        const err = new Error(`El pedido #${ped.codigo_pedido} ya se encuentra en estado ${ped.estado_operativo}.`);
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const motivoLimpio = sanitizarTextoMarcaBlancaLogistica(motivo || 'Ausente en domicilio', 'Ausente en domicilio');
+    const actor = sanitizarTextoMarcaBlancaLogistica(ped.nombre_marca || 'Tienda', 'Tienda');
+
+    await client.query(
+        `UPDATE public.nodos_pedidos_vecinos
+         SET id_ruta_lamda = NULL,
+             orden_entrega_lamda = NULL,
+             estado_entrega_lamda = 'REPROGRAMADO',
+             estado_operativo = 'LISTO_RUTA_LAMDA',
+             hito_tracking_actual = 4,
+             en_hoja_ruta = false,
+             fecha_ausente_reparto = NOW(),
+             motivo_ausencia = $2,
+             updated_at = NOW()
+         WHERE id = $1::int`,
+        [pid, motivoLimpio]
+    );
+
+    await client.query(
+        `UPDATE public.nodos_pedidos_envios_postales
+         SET estado_envio = 'REPROGRAMADO',
+             updated_at = NOW()
+         WHERE pedido_id = $1::int`,
+        [pid]
+    );
+
+    await client.query(
+        `INSERT INTO public.nodos_pedidos_eventos_tracking (
+            pedido_id, nodo_id, hito_numero, estado_operativo, origen_evento, actor, detalle
+         ) VALUES ($1::int, $2::int, 4, 'REPROGRAMADO', 'REPARTO_LOCAL_AUSENTE', $3, $4)`,
+        [
+            pid,
+            Number(ped.nodo_id),
+            actor,
+            `Visita de entrega no concretada (${motivoLimpio}). Tu pedido queda reprogramado para la próxima entrega.`
+        ]
+    );
+
+    return {
+        pedido_id: pid,
+        codigo_pedido: ped.codigo_pedido,
+        motivo: motivoLimpio,
+        estado_entrega_lamda: 'REPROGRAMADO'
+    };
+}
+
+function construirMensajeInicioRutaNodoLocal({ nombreMarca, codigoPedido, vecinoNombre }) {
+    const marca = sanitizarTextoMarcaBlancaLogistica(nombreMarca || 'Nuestra tienda', 'Nuestra tienda');
+    const vecino = sanitizarTextoMarcaBlancaLogistica(vecinoNombre || '', '');
+    const saludo = vecino ? `Hola *${vecino}*, te` : 'Te';
+    const msg = `🚚 *Pedido en camino*\n\n${saludo} avisamos que tu pedido *#${codigoPedido}* de *${marca}* ya salió en reparto hacia tu domicilio.\n\n¡Muchas gracias!`;
+    if (/\blamda\b/i.test(msg)) {
+        throw new Error('Bloqueo Marca Blanca: el mensaje de inicio de ruta contiene una mención prohibida.');
+    }
+    return msg;
+}
+
+function construirMensajeEntregaNodoLocal({ nombreMarca, codigoPedido, vecinoNombre }) {
+    const marca = sanitizarTextoMarcaBlancaLogistica(nombreMarca || 'Nuestra tienda', 'Nuestra tienda');
+    const vecino = sanitizarTextoMarcaBlancaLogistica(vecinoNombre || '', '');
+    const saludo = vecino ? `Hola *${vecino}*, tu` : 'Tu';
+    const msg = `✅ *Pedido Entregado*\n\n${saludo} pedido *#${codigoPedido}* de *${marca}* fue entregado correctamente.\n\n¡Muchas gracias por tu compra!`;
+    if (/\blamda\b/i.test(msg)) {
+        throw new Error('Bloqueo Marca Blanca: el mensaje de entrega contiene una mención prohibida.');
+    }
+    return msg;
+}
+
+function resolverUrlFacturacionLocal() {
+    let url = 'http://localhost:3004';
+    try {
+        const configPath = path.join(__dirname, '../config/config.json');
+        if (fs.existsSync(configPath)) {
+            const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+            if (cfg?.services?.facturacionUrl) {
+                url = cfg.services.facturacionUrl;
+            }
+        }
+    } catch (_) { /* noop */ }
+    return url;
+}
+
+async function despacharWhatsAppMarcaBlancaNodoLocal({ telefono, mensaje }) {
+    if (/\blamda\b/i.test(String(mensaje || ''))) {
+        throw new Error('Bloqueo Marca Blanca: intento de envío WhatsApp a cliente de Nodo mencionando marca interna.');
+    }
+    const dests = parsearTelefonoWhatsappNodoLocal(telefono);
+    if (dests.length === 0) {
+        return { enviado: false, motivo: 'sin_telefono_valido' };
+    }
+    const baseUrl = resolverUrlFacturacionLocal();
+    const res = await fetch(`${baseUrl}/facturacion/whatsapp/enviar-mensaje`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            destinatarios: dests[0].numero,
+            mensajeTexto: mensaje
+        })
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+        enviado: Boolean(res.ok && data.success),
+        destinatario: dests[0].numero,
+        respuesta: data
+    };
+}
+
+module.exports = {
+    esIdNodoLocal,
+    parsearIdNodoLocal,
+    sanitizarTextoMarcaBlancaLogistica,
+    parsearTelefonoWhatsappNodoLocal,
+    obtenerNodosLocalesDisponibles,
+    obtenerNodosLocalesPorRuta,
+    obtenerDetallesItemsNodoLocal,
+    marcarNodosLocalesEnCamino,
+    revertirNodosLocalesAAsignado,
+    liberarNodosLocalesNoEntregadosDeRuta,
+    confirmarEntregaNodoLocal,
+    registrarIncidenciaAusenteNodoLocal,
+    construirMensajeInicioRutaNodoLocal,
+    construirMensajeEntregaNodoLocal,
+    despacharWhatsAppMarcaBlancaNodoLocal
+};

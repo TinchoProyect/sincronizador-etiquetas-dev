@@ -1102,6 +1102,11 @@ function generarEtiquetaZplParFulfillment(params = {}) {
     const localidadProvinciaCp = sanitizarCaraClienteSinLamda(params.localidad_provincia_cp || locFallback || '');
     const opFallback = [params.operador_postal, params.modalidad_postal].filter(Boolean).join(' - ');
     const operadorModalidad = sanitizarCaraClienteSinLamda(params.operador_modalidad || opFallback || 'CORREO ARGENTINO - DOMICILIO').toUpperCase();
+    const trackingVisible = sanitizarCaraClienteSinLamda(params.numero_tracking || '');
+    const esLocalDomicilio = /ENVIO\s+A\s+DOMICILIO/i.test(operadorModalidad);
+    const lineaSecundariaBanda = esLocalDomicilio
+        ? (trackingVisible ? `SEG #${trackingVisible}` : 'ENTREGA PROGRAMADA')
+        : 'SEGUI TU ENVIO CON EL QR';
     const qrSeguimientoUrl = String(params.qr_seguimiento_url || '').trim() ||
         `https://tienda.lamdaser.com/tienda/${encodeURIComponent(params.slug || 'tienda')}?seguimiento=${encodeURIComponent(params.tracking_token || pedidoCodigo)}`;
     const pesoGramos = Math.max(100, Math.round(Number(params.peso_gramos || 500)));
@@ -1147,7 +1152,7 @@ function generarEtiquetaZplParFulfillment(params = {}) {
             '^FO132,155^GB262,106,106^FS',
             `^FO142,164^FR^A0N,18,17^FD${operadorModalidad.substring(0, 27)}^FS`,
             `^FO142,190^FR^A0N,20,20^FDORDEN #${pedidoCodigo}^FS`,
-            `^FO142,217^FR^A0N,15,15^FDSEGUI TU ENVIO CON EL QR^FS`,
+            `^FO142,217^FR^A0N,15,15^FD${lineaSecundariaBanda.substring(0, 26)}^FS`,
             `^FO142,238^FR^A0N,14,14^FDETIQUETA ${numHoja} DE ${totalHojas}^FS`
         ];
 
@@ -1243,6 +1248,11 @@ async function generarPreviewVisualEtiquetaFulfillment(params = {}) {
     const localidadProvinciaCp = sanitizarCaraClienteSinLamda(params.localidad_provincia_cp || locFallbackPv || '');
     const opFallbackPv = [params.operador_postal, params.modalidad_postal].filter(Boolean).join(' - ');
     const operadorModalidad = sanitizarCaraClienteSinLamda(params.operador_modalidad || opFallbackPv || 'CORREO ARGENTINO - DOMICILIO').toUpperCase();
+    const trackingVisiblePv = sanitizarCaraClienteSinLamda(params.numero_tracking || '');
+    const esLocalDomicilioPv = /ENVIO\s+A\s+DOMICILIO/i.test(operadorModalidad);
+    const lineaSecundariaBandaPv = esLocalDomicilioPv
+        ? (trackingVisiblePv ? `SEG #${trackingVisiblePv}` : 'ENTREGA PROGRAMADA')
+        : 'SEGUI TU ENVIO CON EL QR';
     const pesoGramos = Math.max(100, Math.round(Number(params.peso_gramos || 500)));
     const fechaHoraArmado = limpiarTextoZpl(params.fecha_hora_armado || params.fecha_empaque_texto || new Date().toLocaleString('es-AR', {
         day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false
@@ -1333,7 +1343,7 @@ async function generarPreviewVisualEtiquetaFulfillment(params = {}) {
         ctx.font = 'bold 14px Arial';
         ctx.fillText(`ORDEN #${pedidoCodigo}`, bandX + 10, bandY + 38);
         ctx.font = 'bold 10.5px Arial';
-        ctx.fillText('SEGUI TU ENVIO CON EL QR', bandX + 10, bandY + 64);
+        ctx.fillText(lineaSecundariaBandaPv.substring(0, 28), bandX + 10, bandY + 64);
         ctx.font = '10px monospace';
         ctx.fillText(`CAJA ${numHoja} DE ${totalHojas}`, bandX + 10, bandY + 84);
 

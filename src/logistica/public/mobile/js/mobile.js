@@ -332,6 +332,35 @@ async function cargarRutaActiva(rutaIdForzada = null) {
                 state.entregas = [...state.entregas, ...visitasAdaptadas];
             }
 
+            // FASE 4 RUTAS MAESTRAS: Mezclar Entregas Locales de Nodos (NL-)
+            if (result.data.nodos_locales && result.data.nodos_locales.length > 0) {
+                const nodosAdaptados = result.data.nodos_locales.map(nl => ({
+                    id_presupuesto: nl.id || `NL-${nl.pedido_nodo_id}`,
+                    es_nodo_local: true,
+                    pedido_nodo_id: nl.pedido_nodo_id,
+                    codigo_pedido: nl.codigo_pedido,
+                    numero_tracking: nl.numero_tracking,
+                    nodo_id: nl.nodo_id,
+                    nodo_nombre_marca: nl.nodo_nombre_marca,
+                    nodo_color: nl.nodo_color,
+                    ruta_maestra_id: nl.ruta_maestra_id,
+                    ruta_maestra_nombre: nl.ruta_maestra_nombre,
+                    fecha_entrega_label: nl.fecha_entrega_label,
+                    ventana_horaria_label: nl.ventana_horaria_label,
+                    referencias_domicilio: nl.referencias_domicilio,
+                    orden_entrega: nl.orden_entrega,
+                    estado: 'Entrega Nodo Local',
+                    estado_logistico: nl.estado_entrega_lamda || nl.estado_logistico,
+                    estado_entrega_lamda: nl.estado_entrega_lamda,
+                    medio_pago: nl.medio_pago,
+                    total: Number(nl.total || 0),
+                    cliente: nl.cliente,
+                    domicilio: nl.domicilio,
+                    items: nl.items || []
+                }));
+                state.entregas = [...state.entregas, ...nodosAdaptados];
+            }
+
             // Consolidar y garantizar ordenamiento estricto
             state.entregas.sort((a, b) => (a.orden_entrega ?? 999) - (b.orden_entrega ?? 999));
 

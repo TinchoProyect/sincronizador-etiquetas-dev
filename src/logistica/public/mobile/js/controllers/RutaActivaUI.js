@@ -114,16 +114,17 @@ function renderizarEntregas() {
         const tieneSobre = sobresParada.length > 0;
         const esSoloSobre = tieneSobre && itemsNoSobre.length === 0;
         const esVisitaPreventaParada = parada.entregas.some(e => e.es_visita_preventa === true || String(e.id_presupuesto).startsWith('PR-') || e.estado === 'Visita Comercial');
+        const esNodoLocalParada = parada.entregas.some(e => e.es_nodo_local === true || /^NL-\d+$/i.test(String(e.id_presupuesto || '')));
 
-        const esOrdenTratamiento = !esSoloSobre && !esVisitaPreventaParada && primerEntrega.estado === 'Orden de Tratamiento';
-        const esOrdenRetiro = !esSoloSobre && !esVisitaPreventaParada && itemsNoSobre.some(e => esOrdenRetiroComercial(e));
-        const tieneRetiroParada = !esSoloSobre && !esVisitaPreventaParada && itemsNoSobre.some(e =>
+        const esOrdenTratamiento = !esSoloSobre && !esVisitaPreventaParada && !esNodoLocalParada && primerEntrega.estado === 'Orden de Tratamiento';
+        const esOrdenRetiro = !esSoloSobre && !esVisitaPreventaParada && !esNodoLocalParada && itemsNoSobre.some(e => esOrdenRetiroComercial(e));
+        const tieneRetiroParada = !esSoloSobre && !esVisitaPreventaParada && !esNodoLocalParada && itemsNoSobre.some(e =>
             esOrdenRetiroComercial(e) || (e.estado === 'Orden de Tratamiento' && e.estado_tratamiento !== 'COMPLETADO')
         );
-        const tieneEntregaTratamientoParada = !esSoloSobre && !esVisitaPreventaParada && itemsNoSobre.some(e =>
+        const tieneEntregaTratamientoParada = !esSoloSobre && !esVisitaPreventaParada && !esNodoLocalParada && itemsNoSobre.some(e =>
             e.estado === 'Orden de Tratamiento' && e.estado_tratamiento === 'COMPLETADO'
         );
-        const tieneEntregaVentaParada = !esSoloSobre && !esVisitaPreventaParada && itemsNoSobre.some(e =>
+        const tieneEntregaVentaParada = !esSoloSobre && !esVisitaPreventaParada && !esNodoLocalParada && itemsNoSobre.some(e =>
             !esOrdenRetiroComercial(e) && e.estado !== 'Orden de Tratamiento'
         );
         const esSoloRetiro = tieneRetiroParada && !tieneEntregaVentaParada && !tieneEntregaTratamientoParada;
@@ -134,7 +135,9 @@ function renderizarEntregas() {
         const claseCard = esCompletadaTotal ? 'entrega-card completada' : 'entrega-card';
         const pendientes = parada.entregas.filter(e => !['ENTREGADO', 'RETIRADO', 'RECHAZADO', 'REPROGRAMADO'].includes(e.estado_logistico)).length;
         const estiloBorde = !esCompletadaTotal
-            ? (esVisitaPreventaParada
+            ? (esNodoLocalParada
+                ? 'border-left: 5px solid #059669; background: #ecfdf5;'
+                : (esVisitaPreventaParada
                 ? 'border-left: 5px solid #ea580c; background: #fff7ed;'
                 : (esSoloSobre
                     ? 'border-left: 5px solid #7c3aed; background: #faf5ff;'
@@ -142,7 +145,7 @@ function renderizarEntregas() {
                         ? 'border-left: 5px solid #ea580c;'
                         : (esRetiro
                             ? 'border-left: 5px solid #d35400;'
-                            : (tieneSobre ? 'border-left: 5px solid #7c3aed;' : '')))))
+                            : (tieneSobre ? 'border-left: 5px solid #7c3aed;' : ''))))))
             : '';
 
         let headerBadgeHTML = esCompletadaTotal 
@@ -167,7 +170,59 @@ function renderizarEntregas() {
         const pedidosListHTML = parada.entregas.map(entrega => {
             const esSobreItem = entrega.es_sobre_efectivo === true || String(entrega.id_presupuesto).startsWith('SOB-') || entrega.estado === 'Sobre de Efectivo';
             const esVisitaItem = entrega.es_visita_preventa === true || String(entrega.id_presupuesto).startsWith('PR-') || entrega.estado === 'Visita Comercial';
+            const esNodoLocalItem = entrega.es_nodo_local === true || /^NL-\d+$/i.test(String(entrega.id_presupuesto || ''));
             const completado = ['ENTREGADO', 'RETIRADO', 'RECHAZADO', 'REPROGRAMADO'].includes(entrega.estado_logistico);
+
+            if (esNodoLocalItem) {
+                const enPausaNl = Boolean(state.ruta && state.ruta.en_pausa);
+                const disableNlBtn = completado || enPausaNl;
+                const txtNlBtn = completado
+                    ? (entrega.estado_logistico === 'REPROGRAMADO' ? '🔄 Reprogramado' : '✓ Entregado')
+                    : (enPausaNl ? 'Pausado' : '✅ Confirmar Entrega');
+                const bgNlBtn = completado ? '#dcfce7' : (enPausaNl ? '#cbd5e1' : '#059669');
+                const colNlBtn = completado ? '#166534' : (enPausaNl ? '#94a3b8' : 'white');
+                const itemsNlHtml = Array.isArray(entrega.items) && entrega.items.length > 0
+                    ? `<ul style="margin: 6px 0 0 0; padding-left: 1.1rem; font-size: 0.78rem; color: #334155;">${entrega.items.map(it => `<li><strong>${it.cantidad}x</strong> ${it.descripcion || it.nombre_oficial_lamda}</li>`).join('')}</ul>`
+                    : '';
+
+                return `
+                    <div class="pedido-item" style="display: flex; flex-direction: column; padding: 0.75rem 0.65rem; margin-top: 0.35rem; border-radius: 8px; background: #ffffff; border: 1px solid #a7f3d0; gap: 8px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
+                            <div style="font-weight: 800; color: #065f46; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                <span>🛵 ${entrega.nodo_nombre_marca || 'Tienda'} · #${entrega.codigo_pedido || entrega.id_presupuesto}</span>
+                                ${entrega.numero_tracking ? `<code style="font-size: 0.72rem; background: #ecfdf5; color: #047857; padding: 1px 6px; border-radius: 4px; border: 1px solid #6ee7b7;">${entrega.numero_tracking}</code>` : ''}
+                            </div>
+                            <span style="font-size: 0.72rem; font-weight: 800; padding: 2px 7px; border-radius: 4px; background: ${completado ? '#dcfce7' : '#d1fae5'}; color: #065f46;">
+                                ${entrega.estado_logistico}
+                            </span>
+                        </div>
+                        ${entrega.referencias_domicilio ? `<div style="font-size: 0.8rem; color: #065f46; background: #ecfdf5; padding: 5px 8px; border-radius: 5px; border-left: 3px solid #10b981;">📝 ${entrega.referencias_domicilio}</div>` : ''}
+                        ${entrega.cliente?.telefono ? `<div style="font-size: 0.82rem; font-weight: 700;"><a href="tel:${entrega.cliente.telefono}" style="color: #0284c7; text-decoration: none;">📞 Llamar: ${entrega.cliente.telefono}</a></div>` : ''}
+                        ${itemsNlHtml}
+                        <div style="display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-top: 4px;">
+                            ${!completado ? `
+                            <button class="btn-confirmar-sm"
+                                    onclick="window.quitarPedido('${entrega.id_presupuesto}')"
+                                    style="padding: 0.5rem; font-weight: bold; border-radius: 0.5rem; background: #fee2e2; color: #dc2626; border: 1px solid #fca5a5;">
+                                ❌ Quitar
+                            </button>
+                            <button class="btn-confirmar-sm"
+                                    onclick="window.registrarIncidencia('${entrega.id_presupuesto}', false)"
+                                    ${enPausaNl ? 'disabled' : ''}
+                                    style="padding: 0.5rem 0.7rem; font-weight: bold; border-radius: 0.5rem; background: #ffedd5; color: #ea580c; border: 1px solid #fed7aa;">
+                                ⚠️ No Entregado
+                            </button>
+                            ` : ''}
+                            <button class="btn-confirmar-sm"
+                                    onclick="confirmarEntrega('${entrega.id_presupuesto}', 'nodo_local')"
+                                    ${disableNlBtn ? 'disabled' : ''}
+                                    style="padding: 0.5rem 1rem; font-weight: bold; border-radius: 0.5rem; background: ${bgNlBtn}; color: ${colNlBtn}; border: none; min-width: 145px;">
+                                ${txtNlBtn}
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }
 
             if (esVisitaItem) {
                 const codProsp = entrega.codigo_prospecto || entrega.cliente?.id || String(entrega.id_presupuesto);
@@ -416,7 +471,7 @@ function renderizarEntregas() {
         return `
             <div class="${claseCard}" data-parada-key="${parada.key}" style="${estiloBorde} box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1); margin-bottom: 1.5rem; transition: all 0.2s ease;">
                 <div class="entrega-header" style="margin-top: 8px;">
-                    <div class="entrega-numero" style="background: ${esVisitaPreventaParada ? '#ea580c' : (esSoloSobre ? '#7c3aed' : (esParadaMixtaEntregaRetiro ? '#ea580c' : (esRetiro ? '#d35400' : (esEntregaTratamientoParada ? '#2563eb' : '#1e3a8a'))))}; opacity: 0.9;">
+                    <div class="entrega-numero" style="background: ${esNodoLocalParada ? '#059669' : (esVisitaPreventaParada ? '#ea580c' : (esSoloSobre ? '#7c3aed' : (esParadaMixtaEntregaRetiro ? '#ea580c' : (esRetiro ? '#d35400' : (esEntregaTratamientoParada ? '#2563eb' : '#1e3a8a')))))}; opacity: 0.9;">
                         ${index + 1}
                     </div>
                     <div style="flex: 1;">${headerBadgeHTML}</div>
@@ -427,9 +482,10 @@ function renderizarEntregas() {
                 </div>
                 
                 <div class="entrega-cliente" style="margin-top: 0.75rem;">
-                    <div style="font-size: 1.1rem; font-weight: 800; color: ${esVisitaPreventaParada ? '#c2410c' : '#1e40af'}; margin-bottom: 0.25rem;">
-                        [${primerEntrega.cliente.id || 'S/N'}] ${primerEntrega.cliente.nombre || 'Cliente sin nombre'}
+                    <div style="font-size: 1.1rem; font-weight: 800; color: ${esNodoLocalParada ? '#065f46' : (esVisitaPreventaParada ? '#c2410c' : '#1e40af')}; margin-bottom: 0.25rem;">
+                        ${esNodoLocalParada ? `🛵 [${primerEntrega.nodo_nombre_marca || 'Tienda'}]` : `[${primerEntrega.cliente.id || 'S/N'}]`} ${primerEntrega.cliente.nombre || 'Cliente sin nombre'}
                     </div>
+                    ${esNodoLocalParada ? `<div style="background: #059669; color: white; padding: 2px 7px; border-radius: 4px; font-size: 0.7rem; margin-top: 4px; display: inline-block; font-weight: bold;">🛵 ENTREGA NODO LOCAL${primerEntrega.ruta_maestra_nombre ? ` · ${primerEntrega.ruta_maestra_nombre}` : ''}</div>` : ''}
                     ${esVisitaPreventaParada ? '<div style="background: #ea580c; color: white; padding: 2px 7px; border-radius: 4px; font-size: 0.7rem; margin-top: 4px; display: inline-block; font-weight: bold;">🎯 VISITA DE PREVENTA / PRESENTACIÓN EMPRESA</div>' : ''}
                     ${esSoloSobre ? '<div style="background: #7c3aed; color: white; padding: 2px 6px; border-radius: 4px; font-size: 0.7rem; margin-top: 4px; display: inline-block; font-weight: bold;">💵 PASO A RETIRAR SOBRE</div>' : ''}
                     ${(!esSoloSobre && tieneSobre) ? '<div style="background: #7c3aed; color: white; padding: 2px 6px; border-radius: 4px; font-size: 0.7rem; margin-top: 4px; margin-right: 4px; display: inline-block; font-weight: bold;">💵 + RETIRAR SOBRE</div>' : ''}
@@ -480,6 +536,16 @@ function agruparEntregasEnParadas(entregas) {
     const mapaParadas = new Map();
 
     entregas.forEach(entrega => {
+        if (entrega.es_nodo_local === true || /^NL-\d+$/i.test(String(entrega.id_presupuesto || ''))) {
+            const key = `NL_${entrega.pedido_nodo_id || String(entrega.id_presupuesto).replace(/^NL-/i, '')}`;
+            if (!mapaParadas.has(key)) {
+                const nuevaParada = { key, entregas: [] };
+                paradas.push(nuevaParada);
+                mapaParadas.set(key, nuevaParada);
+            }
+            mapaParadas.get(key).entregas.push(entrega);
+            return;
+        }
         const cid = normCid(entrega);
         const esSobre = entrega.es_sobre_efectivo === true || String(entrega.id_presupuesto).startsWith('SOB-');
         const domId = (esSobre && domPrincipalPorCliente.has(cid))
@@ -1022,7 +1088,7 @@ window.moverParada = async (paradaKey, direccion) => {
     // Guardar vía backend silencioso
     const nuevoOrdenIds = state.entregas.map(e => {
         const val = String(e.id_presupuesto);
-        return (val.startsWith('RT-') || val.startsWith('SOB-') || val.startsWith('PR-')) ? val : parseInt(val);
+        return (val.startsWith('RT-') || val.startsWith('SOB-') || val.startsWith('PR-') || /^NL-\d+$/i.test(val)) ? val : parseInt(val);
     });
     try {
         await fetch(`${API_BASE_URL}/api/logistica/movil/rutas/${state.ruta.id}/reordenar`, {
@@ -1048,8 +1114,113 @@ function navegarAEntrega(latitud, longitud, direccion) {
     window.open(link, '_blank');
 }
 
+async function confirmarEntregaNodoLocalUi(presupuestoId) {
+    const entregaData = (window.state?.entregas || []).find(e => String(e.id_presupuesto) === String(presupuestoId));
+    const nombreVecinoDef = entregaData?.cliente?.nombre || 'Comprador';
+    const marcaNodo = entregaData?.nodo_nombre_marca || 'Tienda';
+    const codPedido = entregaData?.codigo_pedido || presupuestoId;
+
+    const { value: formRes, isConfirmed, isDenied } = await Swal.fire({
+        title: `🛵 Confirmar Entrega #${codPedido}`,
+        html: `
+            <div style="text-align: left; font-size: 0.9rem; color: #334155;">
+                <div style="background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; padding: 8px 10px; border-radius: 6px; margin-bottom: 12px; font-weight: 700;">
+                    🏷️ ${marcaNodo} · 👤 ${nombreVecinoDef}
+                </div>
+                <label style="display:block; font-weight:700; margin-bottom:4px;">Nombre de quien recibe *</label>
+                <input id="nl-receptor-nombre" type="text" value="${nombreVecinoDef.replace(/"/g, '&quot;')}" style="width:100%; padding:8px; border:1px solid #cbd5e1; border-radius:6px; margin-bottom:10px; box-sizing:border-box;">
+                <label style="display:block; font-weight:700; margin-bottom:4px;">DNI (opcional)</label>
+                <input id="nl-receptor-dni" type="text" placeholder="Ej: 32123456" style="width:100%; padding:8px; border:1px solid #cbd5e1; border-radius:6px; margin-bottom:10px; box-sizing:border-box;">
+                <label style="display:block; font-weight:700; margin-bottom:4px;">Observaciones de entrega (opcional)</label>
+                <textarea id="nl-receptor-obs" rows="2" placeholder="Ej: Recibido en portería..." style="width:100%; padding:8px; border:1px solid #cbd5e1; border-radius:6px; box-sizing:border-box; resize:none;"></textarea>
+            </div>
+        `,
+        showCancelButton: true,
+        showDenyButton: true,
+        confirmButtonText: '📢 Entregar y Avisar',
+        denyButtonText: '✅ Solo Marcar Entregado',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#059669',
+        denyButtonColor: '#2563eb',
+        cancelButtonColor: '#64748b',
+        preConfirm: () => {
+            const receptorNombre = document.getElementById('nl-receptor-nombre')?.value.trim();
+            if (!receptorNombre) {
+                Swal.showValidationMessage('Ingresá quién recibe el paquete');
+                return false;
+            }
+            return {
+                receptor_nombre: receptorNombre,
+                receptor_dni: document.getElementById('nl-receptor-dni')?.value.trim() || null,
+                observaciones: document.getElementById('nl-receptor-obs')?.value.trim() || null
+            };
+        }
+    });
+
+    if (!isConfirmed && !isDenied) return;
+
+    const payloadDatos = formRes || {
+        receptor_nombre: document.getElementById('nl-receptor-nombre')?.value.trim() || nombreVecinoDef,
+        receptor_dni: document.getElementById('nl-receptor-dni')?.value.trim() || null,
+        observaciones: document.getElementById('nl-receptor-obs')?.value.trim() || null
+    };
+
+    let latitud = null;
+    let longitud = null;
+    if (navigator.geolocation) {
+        await new Promise(resolve => {
+            navigator.geolocation.getCurrentPosition(
+                pos => { latitud = pos.coords.latitude; longitud = pos.coords.longitude; resolve(); },
+                () => resolve(),
+                { timeout: 1500, enableHighAccuracy: true }
+            );
+        });
+    }
+
+    Swal.fire({ title: 'Registrando entrega...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/logistica/movil/entregas/confirmar`, {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${state.sesion.token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                id_presupuesto: presupuestoId,
+                tipo_confirmacion: 'detallada',
+                nuevo_estado: 'ENTREGADO',
+                receptor_nombre: payloadDatos.receptor_nombre,
+                receptor_dni: payloadDatos.receptor_dni,
+                observaciones: payloadDatos.observaciones,
+                latitud,
+                longitud,
+                notificar_cliente: Boolean(isConfirmed)
+            })
+        });
+        const data = await res.json();
+        Swal.close();
+        if (data.success) {
+            await Swal.fire({
+                icon: 'success',
+                title: '✅ Entrega Confirmada',
+                text: `El pedido #${codPedido} quedó marcado como ENTREGADO (Hito 6).`,
+                timer: 1800,
+                showConfirmButton: false
+            });
+            if (typeof cargarRutaActiva === 'function') await cargarRutaActiva();
+        } else {
+            Swal.fire('Error', data.error || 'No se pudo confirmar la entrega', 'error');
+        }
+    } catch (err) {
+        Swal.close();
+        Swal.fire('Error de Red', err.message, 'error');
+    }
+}
+
 function confirmarEntrega(presupuestoId, tipoPedido = 'entrega') {
     console.log('[ENTREGA] Confirmar', tipoPedido, 'de presupuesto:', presupuestoId);
+
+    if (/^NL-\d+$/i.test(String(presupuestoId || ''))) {
+        confirmarEntregaNodoLocalUi(presupuestoId);
+        return;
+    }
 
     const entregaEnRuta = (window.state?.entregas || []).find(e => String(e.id_presupuesto) === String(presupuestoId));
     if (esOrdenRetiroComercial(entregaEnRuta)) {
@@ -1193,26 +1364,28 @@ window.toggleEstadoRuta = async (nuevoEstado) => {
 
     const listaHtml = clientesRuta.map((c, idx) => {
         const partesBadge = [];
-        if (Array.isArray(c.pedidos) && c.pedidos.length > 0) partesBadge.push(`📦 Pedido #${c.pedidos.join(', #')}`);
+        if (c.tipo_parada === 'ENTREGA_NODO_LOCAL') partesBadge.push(`🛵 ${c.nodo_nombre_marca || 'Tienda'} #${c.codigo_pedido || ''}`);
+        else if (Array.isArray(c.pedidos) && c.pedidos.length > 0) partesBadge.push(`📦 Pedido #${c.pedidos.join(', #')}`);
         if (Array.isArray(c.retiros) && c.retiros.length > 0) partesBadge.push(`🔄 Retiro #${c.retiros.join(', #')}`);
         if (Array.isArray(c.sobres) && c.sobres.length > 0) partesBadge.push(`💵 Sobre #${c.sobres.join(', #')}`);
         if (c.tipo_parada === 'VISITA_COMERCIAL') partesBadge.push(`🎯 Presentación Empresa`);
 
         let badgeStyle = 'background: #dcfce7; color: #166534;';
-        if (c.tipo_parada === 'VISITA_COMERCIAL') badgeStyle = 'background: #ffedd5; color: #c2410c; border: 1px solid #fdba74;';
+        if (c.tipo_parada === 'ENTREGA_NODO_LOCAL') badgeStyle = 'background: #d1fae5; color: #065f46; border: 1px solid #6ee7b7;';
+        else if (c.tipo_parada === 'VISITA_COMERCIAL') badgeStyle = 'background: #ffedd5; color: #c2410c; border: 1px solid #fdba74;';
         else if (c.tipo_parada === 'SOLO_SOBRE') badgeStyle = 'background: #ede9fe; color: #5b21b6;';
         else if (c.tipo_parada === 'SOLO_RETIRO') badgeStyle = 'background: #ffedd5; color: #c2410c;';
         else if (partesBadge.length > 1) badgeStyle = 'background: #e0e7ff; color: #3730a3;';
 
         const badgeTipo = `<span style="${badgeStyle} padding: 2px 6px; border-radius: 4px; font-size: 0.7rem; font-weight: bold;">${partesBadge.join(' + ')}</span>`;
 
-        const asuntoMail = encodeURIComponent(`Presentación LAMDA - Distribuidora Mayorista (${c.nombre})`);
-        const cuerpoMail = encodeURIComponent(`Hola equipo de ${c.nombre},\n\nLes escribimos de LAMDA (Elaboradores y Distribuidores Mayoristas de Frutos Secos, Granolas, Barritas y Cereales en Gran La Plata).\n\nHoy vamos a andar recorriendo la zona de ${c.zona || 'su barrio'} y teníamos pensado pasar unos minutos por el local para saludarlos, presentarles brevemente la empresa y acercarles nuestra lista mayorista.\n\n¡Quedamos atentos, muchas gracias!\nEquipo LAMDA`);
+        const asuntoMail = c.tipo_parada === 'ENTREGA_NODO_LOCAL' ? '' : encodeURIComponent(`Presentación LAMDA - Distribuidora Mayorista (${c.nombre})`);
+        const cuerpoMail = c.tipo_parada === 'ENTREGA_NODO_LOCAL' ? '' : encodeURIComponent(`Hola equipo de ${c.nombre},\n\nLes escribimos de LAMDA (Elaboradores y Distribuidores Mayoristas de Frutos Secos, Granolas, Barritas y Cereales en Gran La Plata).\n\nHoy vamos a andar recorriendo la zona de ${c.zona || 'su barrio'} y teníamos pensado pasar unos minutos por el local para saludarlos, presentarles brevemente la empresa y acercarles nuestra lista mayorista.\n\n¡Quedamos atentos, muchas gracias!\nEquipo LAMDA`);
 
         const infoContacto = c.tiene_whatsapp
             ? `<div style="font-size: 0.75rem; color: #059669; font-weight: 600; margin-top: 2px; display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">
                  <span>📱</span> <span>${c.destinatarios.map(d => `${d.nombre}: ${d.numero}`).join(' • ')}</span>
-                 ${c.tiene_email ? `<a href="mailto:${c.email}?subject=${asuntoMail}&body=${cuerpoMail}" style="color:#2563eb; text-decoration:underline; margin-left:4px;">✉️ ${c.email}</a>` : ''}
+                 ${c.tiene_email && c.tipo_parada !== 'ENTREGA_NODO_LOCAL' ? `<a href="mailto:${c.email}?subject=${asuntoMail}&body=${cuerpoMail}" style="color:#2563eb; text-decoration:underline; margin-left:4px;">✉️ ${c.email}</a>` : ''}
                </div>`
             : (c.tiene_email
                 ? `<div style="font-size: 0.74rem; color: #2563eb; font-weight: bold; margin-top: 2px;">
@@ -1392,7 +1565,15 @@ window.quitarPedido = async (idPresupuesto) => {
 };
 
 window.registrarIncidencia = async (idPresupuesto, esRetiro = false) => {
-    const opcionesIncidencia = esRetiro
+    const esNodoLocal = /^NL-\d+$/i.test(String(idPresupuesto || ''));
+    const opcionesIncidencia = esNodoLocal
+        ? {
+            'Ausente en domicilio': 'Ausente en domicilio',
+            'Dirección no encontrada / inaccesible': 'Dirección no encontrada / inaccesible',
+            'Rechazado por el comprador': 'Rechazado por el comprador',
+            'Reprogramado por cliente': 'Reprogramado por cliente'
+        }
+        : (esRetiro
         ? {
             'Mercadería no disponible / no preparada': 'Mercadería no disponible / no preparada',
             'Local Cerrado/Ausente': 'Local Cerrado/Ausente',
@@ -1404,7 +1585,7 @@ window.registrarIncidencia = async (idPresupuesto, esRetiro = false) => {
             'Rechazo Total': 'Rechazo Total',
             'Siniestro/Problema Técnico': 'Siniestro/Problema Técnico',
             'Reprogramado': 'Reprogramado'
-        };
+        });
 
     const { value: motivo } = await Swal.fire({
         title: esRetiro ? '⚠️ Retiro No Concretado' : '❌ Registrar Incidencia',
@@ -1579,15 +1760,18 @@ window.abrirModalAgregarPedidos = async () => {
             listaContainer.innerHTML = disponibles.map(p => {
                 const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
                 const esVisita = String(p.id).startsWith('PR-') || p.es_visita_preventa === true || p.estado === 'Visita Comercial';
+                const esNodoLocal = p.es_nodo_local === true || /^NL-\d+$/i.test(String(p.id || ''));
                 const esRetCom = esOrdenRetiroComercial(p);
-                const esIngreso = !esSobre && !esVisita && (p.estado === 'Orden de Tratamiento' || esRetCom);
-                const iconColor = esVisita ? '#ea580c' : (esSobre ? '#7c3aed' : (esIngreso ? '#dc2626' : '#2563eb'));
-                const bgRow = esVisita ? 'background: #fff7ed;' : (esSobre ? 'background: #faf5ff;' : '');
-                const labelTitulo = esVisita
+                const esIngreso = !esSobre && !esVisita && !esNodoLocal && (p.estado === 'Orden de Tratamiento' || esRetCom);
+                const iconColor = esNodoLocal ? '#059669' : (esVisita ? '#ea580c' : (esSobre ? '#7c3aed' : (esIngreso ? '#dc2626' : '#2563eb')));
+                const bgRow = esNodoLocal ? 'background: #ecfdf5;' : (esVisita ? 'background: #fff7ed;' : (esSobre ? 'background: #faf5ff;' : ''));
+                const labelTitulo = esNodoLocal
+                    ? `🛵 ${p.nodo_nombre_marca || 'Tienda'} · #${p.codigo_pedido || p.id}`
+                    : (esVisita
                     ? `🎯 VISITA COMERCIAL (${p.codigo_prospecto || p.id}) • ${p.rubro || 'Comercio'}`
                     : (esSobre
                         ? `💵 SOBRE #${p.codigo_sobre || String(p.id).replace('SOB-', '')} ($${parseFloat(p.monto_declarado || p.total || 0).toLocaleString('es-AR', { minimumFractionDigits: 2 })})`
-                        : `${esIngreso ? (esRetCom ? '🔄 ORDEN DE RETIRO #' : '↩️ Orden de Tratamiento #') : '📦 Pedido #'}${p.id}`);
+                        : `${esIngreso ? (esRetCom ? '🔄 ORDEN DE RETIRO #' : '↩️ Orden de Tratamiento #') : '📦 Pedido #'}${p.id}`));
                 return `
                 <div style="display: flex; align-items: center; gap: 0.75rem; padding: 0.75rem; border-bottom: 1px solid #f1f5f9; ${bgRow}">
                     <input type="checkbox" class="chk-agregar-pedido" value="${p.id}" onchange="window.actualizarBtnAgregar()" style="width: 22px; height: 22px; accent-color: #8b5cf6; flex-shrink: 0;">
@@ -1638,7 +1822,7 @@ window.actualizarBtnAgregar = () => {
 window.ejecutarAgregarPedidos = async () => {
     const seleccionados = Array.from(document.querySelectorAll('.chk-agregar-pedido:checked')).map(cb => {
         const val = String(cb.value);
-        return (val.startsWith('RT-') || val.startsWith('SOB-') || val.startsWith('PR-')) ? val : parseInt(val);
+        return (val.startsWith('RT-') || val.startsWith('SOB-') || val.startsWith('PR-') || /^NL-\d+$/i.test(val)) ? val : parseInt(val);
     });
     if (seleccionados.length === 0) return;
 
