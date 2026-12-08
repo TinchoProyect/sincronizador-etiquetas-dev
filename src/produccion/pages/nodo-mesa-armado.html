@@ -460,7 +460,8 @@
                         <label style="display:block; font-size:0.68rem; color:#94a3b8; text-transform:uppercase; font-weight:800; margin-bottom:3px;">Operador Postal</label>
                         <select id="filtro-fulfillment-operador" onchange="cambiarFiltroFulfillment()"
                             style="padding:8px 11px; border-radius:8px; background:#0f172a; color:#f8fafc; border:1px solid #334155; font-size:0.8rem; font-weight:700;">
-                            <option value="TODOS">📮 Todos los Correos</option>
+                            <option value="TODOS">📮 Todos los Correos y Rutas</option>
+                            <option value="LOGISTICA_LOCAL_LAMDA">🛵 Ruta Local LAMDA</option>
                             <option value="CORREO_ARGENTINO">Correo Argentino</option>
                             <option value="ANDREANI">Andreani</option>
                             <option value="VIA_CARGO">Vía Cargo</option>
@@ -1550,7 +1551,13 @@
 
             contOrd.innerHTML = bannerRetenidasFulHtml + ordenes.map(o => {
                 const ep = o.envio_postal || {};
-                const esSuc = String(ep.modalidad_postal || '').toUpperCase() === 'SUCURSAL';
+                const esLocalLamda = Boolean(
+                    o.es_reparto_local_lamda ||
+                    ep.es_reparto_local_lamda ||
+                    String(ep.proveedor_api || '').toUpperCase() === 'LOGISTICA_LOCAL_LAMDA' ||
+                    String(o.operador_postal || '').toUpperCase() === 'LOGISTICA_LOCAL_LAMDA'
+                );
+                const esSuc = !esLocalLamda && String(ep.modalidad_postal || '').toUpperCase() === 'SUCURSAL';
                 const domTexto = esSuc
                     ? `Sucursal Correo: ${ep.sucursal_nombre || o.direccion_entrega || 'A designar'}`
                     : `${[ep.calle, ep.altura].filter(Boolean).join(' ') || o.direccion_entrega || '-'}${ep.piso_depto ? ' (' + ep.piso_depto + ')' : ''}`;
@@ -1560,7 +1567,13 @@
                     ep.cp_destino ? `(CP ${ep.cp_destino})` : ''
                 ].filter(Boolean).join(', ');
 
-                const fleteSugerido = Number(ep.costo_flete_lamda || ep.costo_envio_cotizado_api || ep.costo_envio_cliente || 0);
+                const fleteSugerido = esLocalLamda
+                    ? Number(ep.costo_flete_lamda || ep.costo_envio_cotizado_api || 0)
+                    : Number(ep.costo_flete_lamda || ep.costo_envio_cotizado_api || ep.costo_envio_cliente || 0);
+                const cobFlete = Number(ep.cobertura_fiscal_flete || 0);
+                const latLocal = Number(ep.latitud ?? o.latitud);
+                const lngLocal = Number(ep.longitud ?? o.longitud);
+                const tienePinLocal = Number.isFinite(latLocal) && Number.isFinite(lngLocal) && latLocal !== 0 && lngLocal !== 0;
                 const cpNumMisiones = Number(String(ep.cp_destino || '').replace(/\D+/g, '') || 0);
                 const esMisiones = Boolean(
                     o.es_destino_misiones ||
@@ -1623,11 +1636,12 @@
                                     🏷️ ${esc(o.nombre_marca)}
                                 </span>
                                 <span style="font-family:monospace; font-weight:900; font-size:0.95rem; color:#f8fafc;">#${esc(o.codigo_pedido)}</span>
+                                ${esLocalLamda ? `<span class="badge" style="background:rgba(16,185,129,0.2); color:#6ee7b7; border:1px solid #10b981;">🛵 Ruta Local LAMDA${ep.zona_local_nombre ? ' · ' + esc(ep.zona_local_nombre) : ''}</span>` : ''}
                                 ${badgeEtapa}
                                 <span style="font-size:0.75rem; color:#94a3b8;">⚖️ Peso est.: <strong>${o.peso_gramos_efectivo || 500} g</strong> · Cta: <code>${esc(o.codigo_bunker_cuenta_activa)}</code></span>
                             </div>
                             <div style="text-align:right; font-size:0.78rem; color:#cbd5e1;">
-                                Base LAMDA: <strong>${fmtMoneda(o.total_base_lamda)}</strong> · Envío cobrado cliente: <strong>${fmtMoneda(ep.costo_envio_cliente || o.cargo_envio_barrial || 0)}</strong>
+                                Base LAMDA: <strong>${fmtMoneda(o.total_base_lamda)}</strong> · Envío cobrado cliente: <strong>${fmtMoneda(ep.costo_envio_cliente || o.cargo_envio_barrial || 0)}</strong>${cobFlete > 0 ? ` <span style="color:#94a3b8; font-size:0.72rem;">(Flete ${fmtMoneda(fleteSugerido)} + Cob. 2.5% ${fmtMoneda(cobFlete)})</span>` : ''}
                             </div>
                         </div>
 
@@ -1639,9 +1653,11 @@
                                 <div style="color:#94a3b8; font-size:0.75rem;">📱 ${esc(o.vecino_telefono || '-')}</div>
                             </div>
                             <div>
-                                <div style="font-size:0.69rem; color:#94a3b8; text-transform:uppercase; font-weight:800;">Destino Postal (${esSuc ? 'SUCURSAL' : 'DOMICILIO'})</div>
+                                <div style="font-size:0.69rem; color:#94a3b8; text-transform:uppercase; font-weight:800;">${esLocalLamda ? 'Destino Ruta Local LAMDA' : `Destino Postal (${esSuc ? 'SUCURSAL' : 'DOMICILIO'})`}</div>
                                 <div style="font-weight:800; color:#38bdf8; margin-top:2px;">📍 ${esc(locProvCp || 'Argentina')}</div>
                                 <div style="color:#e2e8f0; font-size:0.77rem;">${esc(domTexto)}${ep.referencias_domicilio ? ' · Ref: ' + esc(ep.referencias_domicilio) : ''}</div>
+                                ${esLocalLamda && ep.plazo_local_texto ? `<div style="color:#6ee7b7; font-size:0.73rem; margin-top:3px;">🗓️ ${esc(ep.plazo_local_texto)}</div>` : ''}
+                                ${tienePinLocal ? `<div style="margin-top:4px;"><a href="https://www.google.com/maps?q=${latLocal},${lngLocal}" target="_blank" rel="noopener" style="color:#34d399; font-size:0.74rem; font-weight:800; text-decoration:none;">🗺️ Ver Pin GPS (${latLocal.toFixed(5)}, ${lngLocal.toFixed(5)}) ↗</a></div>` : ''}
                             </div>
                         </div>
 
@@ -1651,7 +1667,7 @@
                             </div>
                         ` : ''}
 
-                        ${(!o.despachado_correo && !ep.id_externo_carrier) ? `
+                        ${(!esLocalLamda && !o.despachado_correo && !ep.id_externo_carrier) ? `
                             <div style="display:flex; align-items:flex-end; gap:8px; flex-wrap:wrap; padding:9px 11px; border-radius:9px; background:#0f172a; border:1px solid #263244; font-size:0.77rem;">
                                 <div>
                                     <label style="display:block; font-size:0.67rem; color:#94a3b8; font-weight:800; margin-bottom:2px;">Caja Estándar</label>
@@ -1718,7 +1734,7 @@
                                     <div style="font-size:0.8rem; color:#cbd5e1;">
                                         <strong>${esc(ep.operador_label || o.operador_postal_label)}</strong> · Guía:
                                         <code style="color:#38bdf8; font-weight:900;">${esc(ep.numero_tracking || '')}</code>
-                                        · Flete real LAMDA: <strong style="color:#fb7185;">${fmtMoneda(ep.costo_flete_lamda || o.costo_flete_lamda || 0)}</strong>
+                                        · Flete real LAMDA: <strong style="color:#fb7185;">${fmtMoneda(ep.costo_flete_lamda || o.costo_flete_lamda || 0)}</strong>${cobFlete > 0 ? ` + Cob. Bancaria: <strong style="color:#fbbf24;">${fmtMoneda(cobFlete)}</strong>` : ''}
                                     </div>
                                     ${ep.url_tracking_carrier ? `
                                         <a href="${esc(ep.url_tracking_carrier)}" target="_blank" rel="noopener" class="btn-action"
@@ -1733,6 +1749,17 @@
                                             ✅ Marcar Entregado
                                         </button>
                                     ` : ''}
+                                </div>
+                            ` : (esLocalLamda ? `
+                                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                                    <div style="font-size:0.78rem; color:#a7f3d0;">
+                                        🛵 <strong>Sin guía ni saldo Zipnova</strong> · Cód. interno: <code>LAMDA-LP-${esc(o.codigo_pedido)}</code> · Flete: <strong>${fmtMoneda(fleteSugerido)}</strong>${cobFlete > 0 ? ` (+${fmtMoneda(cobFlete)} cob. 2.5%)` : ''}
+                                    </div>
+                                    <button type="button" class="btn-action"
+                                        style="background:#10b981; color:#052e16; border:1px solid #34d399;"
+                                        onclick="confirmarDespachoLocalLamdaUi(${o.id}, '${esc(o.codigo_pedido)}', ${fleteSugerido}, ${cobFlete}, '${esc(ep.zona_local_nombre || 'Gran La Plata')}')">
+                                        🛵 Despachar en Ruta Local LAMDA
+                                    </button>
                                 </div>
                             ` : `
                                 <div style="display:flex; align-items:flex-end; gap:8px; flex-wrap:wrap;">
@@ -1773,7 +1800,7 @@
                                         🚚 Confirmar Despacho Manual
                                     </button>
                                 </div>
-                            `)}
+                            `))}
                         </div>
                     </div>
                 `;
@@ -2081,9 +2108,46 @@
                     html: `
                         <div style="text-align:left; font-size:0.88rem; line-height:1.55;">
                             <p>📮 <strong>Operador y Guía:</strong> ${esc(d.operador_postal_label || operador_postal)} · <code>${esc(d.numero_tracking)}</code></p>
-                            <p>📒 <strong>Débito registrado en Cta. Cte.:</strong> <span style="color:#fb7185; font-weight:800;">-${fmtMoneda(d.monto_debito_total || 0)}</span> (Base ${fmtMoneda(d.costo_base_lamda || 0)} + Flete ${fmtMoneda(d.costo_flete_lamda || 0)})</p>
+                            <p>📒 <strong>Débito registrado en Cta. Cte.:</strong> <span style="color:#fb7185; font-weight:800;">-${fmtMoneda(d.monto_debito_total || 0)}</span> (Base ${fmtMoneda(d.costo_base_lamda || 0)} + Flete ${fmtMoneda(d.costo_flete_lamda || 0)}${Number(d.cobertura_fiscal_flete || 0) > 0 ? ` + Cob. ${fmtMoneda(d.cobertura_fiscal_flete)}` : ''})</p>
                             <p>✨ <strong>Utilidad Neta Creador en esta orden:</strong> <span style="color:#34d399; font-weight:800;">${fmtMoneda(d.utilidad_neta_creador_orden || 0)}</span></p>
                             <p style="font-size:0.78rem; color:#94a3b8; margin-top:6px;">El comprador y el creador ya visualizan Hito 4 y el link de seguimiento postal en vivo.</p>
+                        </div>
+                    `
+                });
+            } catch (err) {
+                Swal.fire({ icon: 'error', title: 'No se pudo despachar', text: err.message, background: '#151e2e', color: '#f8fafc' });
+            }
+        }
+
+        async function confirmarDespachoLocalLamdaUi(pedidoId, codigoPedido, costoFleteNeto = 0, coberturaFlete = 0, zonaNombre = 'Gran La Plata') {
+            try {
+                const numero_tracking = `LAMDA-LP-${codigoPedido}`;
+                const res = await fetch(`/api/produccion/nodos/deposito/fulfillment/${pedidoId}/despachar`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        operador_postal: 'LOGISTICA_LOCAL_LAMDA',
+                        numero_tracking,
+                        costo_flete_lamda: Number(costoFleteNeto || 0)
+                    })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo despachar el pedido en Ruta Local LAMDA');
+
+                ESTADO.tablero = data.tablero;
+                renderizarTodo();
+
+                const d = data.despacho || {};
+                await Swal.fire({
+                    icon: 'success',
+                    title: `🛵 Despachado en Ruta Local #${esc(d.codigo_pedido || codigoPedido)}`,
+                    background: '#151e2e',
+                    color: '#f8fafc',
+                    html: `
+                        <div style="text-align:left; font-size:0.88rem; line-height:1.55;">
+                            <p>📍 <strong>Corredor:</strong> ${esc(zonaNombre)} · Cód. <code>${esc(d.numero_tracking || numero_tracking)}</code></p>
+                            <p>📒 <strong>Débito registrado en Cta. Cte.:</strong> <span style="color:#fb7185; font-weight:800;">-${fmtMoneda(d.monto_debito_total || 0)}</span> (Base ${fmtMoneda(d.costo_base_lamda || 0)} + Flete ${fmtMoneda(d.costo_flete_lamda || 0)}${Number(d.cobertura_fiscal_flete ?? coberturaFlete) > 0 ? ` + Cob. 2.5% ${fmtMoneda(d.cobertura_fiscal_flete ?? coberturaFlete)}` : ''})</p>
+                            <p>✨ <strong>Utilidad Neta Creador (28% intacto s/mercadería):</strong> <span style="color:#34d399; font-weight:800;">${fmtMoneda(d.utilidad_neta_creador_orden || 0)}</span></p>
                         </div>
                     `
                 });

@@ -102,6 +102,40 @@
     "logistic_types_permitidos": [
       "carrier_dropoff"
     ],
+    "alicuota_cobertura_flete_pct": 2.5,
+    "reparto_local_lamda_activo": true,
+    "modo_local_reparto_lamda": "REEMPLAZAR_POSTAL",
+    "zonas_locales_lamda": [
+      {
+        "codigo": "BERISSO_ENSENADA",
+        "nombre": "Corredor Berisso y Ensenada",
+        "titulo": "Entrega Sin Cargo en Ruta Programada LAMDA",
+        "cps": [
+          "1923",
+          "1925"
+        ],
+        "tarifa_neta_lamda": 0,
+        "envio_local_gratis_desde_monto": 0,
+        "plazo_texto": "Entrega sin cargo en día de recorrido zonal (a partir de los Jueves / Viernes · coordinamos por WhatsApp)"
+      },
+      {
+        "codigo": "LA_PLATA_NORTE",
+        "nombre": "Casco La Plata y Corredor Norte",
+        "titulo": "Envío Local en Recorrido Programado LAMDA",
+        "cps": [
+          "1900",
+          "1902",
+          "1904",
+          "1906",
+          "1894",
+          "1896",
+          "1897"
+        ],
+        "tarifa_neta_lamda": 4000,
+        "envio_local_gratis_desde_monto": 100000,
+        "plazo_texto": "Entrega según cronograma de recorrido LAMDA en tu zona (coordinamos día de entrega por WhatsApp)"
+      }
+    ],
     "contenido_declarado_default": "Alimentos secos envasados de almacén",
     "operadores_habilitados": [
       "CORREO_ARGENTINO",

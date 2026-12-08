@@ -17402,6 +17402,16 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "'{}'::jsonb"
+      },
+      "cobertura_fiscal_flete": {
+        "ordinal_position": 47,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 12,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0.00"
       }
     },
     "nodos_pedidos_eventos_tracking": {

@@ -3768,6 +3768,7 @@
 
     function formatearOperadorPostalTienda(opRaw = '') {
       const op = String(opRaw || '').trim().toUpperCase();
+      if (op === 'LOGISTICA_LOCAL_LAMDA') return 'Ruta Local LAMDA';
       if (op === 'ANDREANI') return 'Andreani';
       if (op === 'OCA') return 'OCA';
       if (op === 'ANDESMAR') return 'Andesmar';
@@ -3821,8 +3822,15 @@
       const localHints = {
         1629: { localidad: 'Pilar', provincia_codigo: 'AR-B', provincia_nombre: 'Buenos Aires' },
         1667: { localidad: 'Tortuguitas', provincia_codigo: 'AR-B', provincia_nombre: 'Buenos Aires' },
+        1894: { localidad: 'Villa Elisa', provincia_codigo: 'AR-B', provincia_nombre: 'Buenos Aires' },
         1896: { localidad: 'City Bell', provincia_codigo: 'AR-B', provincia_nombre: 'Buenos Aires' },
+        1897: { localidad: 'Manuel B. Gonnet', provincia_codigo: 'AR-B', provincia_nombre: 'Buenos Aires' },
         1900: { localidad: 'La Plata', provincia_codigo: 'AR-B', provincia_nombre: 'Buenos Aires' },
+        1902: { localidad: 'La Plata', provincia_codigo: 'AR-B', provincia_nombre: 'Buenos Aires' },
+        1904: { localidad: 'La Plata', provincia_codigo: 'AR-B', provincia_nombre: 'Buenos Aires' },
+        1906: { localidad: 'La Plata', provincia_codigo: 'AR-B', provincia_nombre: 'Buenos Aires' },
+        1923: { localidad: 'Berisso', provincia_codigo: 'AR-B', provincia_nombre: 'Buenos Aires' },
+        1925: { localidad: 'Ensenada', provincia_codigo: 'AR-B', provincia_nombre: 'Buenos Aires' },
         7130: { localidad: 'Chascomús', provincia_codigo: 'AR-B', provincia_nombre: 'Buenos Aires' },
         7600: { localidad: 'Mar del Plata', provincia_codigo: 'AR-B', provincia_nombre: 'Buenos Aires' },
         8000: { localidad: 'Bahía Blanca', provincia_codigo: 'AR-B', provincia_nombre: 'Buenos Aires' },
@@ -8146,14 +8154,36 @@
       return lista;
     }
 
+    function esOpcionLogisticaLocalLamda(w = STATE.checkoutWiz) {
+      const wiz = w || {};
+      const opt = wiz.opcionEnvioSeleccionada;
+      if (opt && (opt.es_reparto_local_lamda || String(opt.proveedor_api || '').toUpperCase() === 'LOGISTICA_LOCAL_LAMDA')) {
+        return true;
+      }
+      return String(wiz.operadorPostal || '').toUpperCase() === 'LOGISTICA_LOCAL_LAMDA';
+    }
+
+    function obtenerCentroMapaLocalLamdaPorCp(cpRaw = '') {
+      const cp = String(cpRaw || '').replace(/\D+/g, '').slice(0, 4);
+      if (cp === '1923') return [-34.8725, -57.8858];
+      if (cp === '1925') return [-34.8669, -57.9114];
+      if (cp === '1894' || cp === '1896' || cp === '1897') return [-34.8726, -58.0468];
+      return [-34.9214, -57.9545];
+    }
+
     function obtenerPasosCheckoutWizard() {
       const cap = obtenerCapacidadesEntregaTienda();
       const w = STATE.checkoutWiz || {};
+      const esLocalLamda = esOpcionLogisticaLocalLamda(w);
       if (cap.esPostalExclusivo) {
-        return ['cp_modalidad', 'destino_postal', 'destinatario_postal', 'pago', 'revision'];
+        return esLocalLamda
+          ? ['cp_modalidad', 'destino_postal', 'mapa', 'destinatario_postal', 'pago', 'revision']
+          : ['cp_modalidad', 'destino_postal', 'destinatario_postal', 'pago', 'revision'];
       }
       if (esModalidadPostalActivaWizard()) {
-        return ['datos_entrega', 'cp_modalidad', 'destino_postal', 'destinatario_postal', 'pago', 'revision'];
+        return esLocalLamda
+          ? ['datos_entrega', 'cp_modalidad', 'destino_postal', 'mapa', 'destinatario_postal', 'pago', 'revision']
+          : ['datos_entrega', 'cp_modalidad', 'destino_postal', 'destinatario_postal', 'pago', 'revision'];
       }
       const modSel = w.modalidadElegida || STATE.modalidadEntrega || (cap.puedeRetiro ? 'RETIRO_NODO' : 'ENVIO_BARRIAL');
       if (modSel === 'ENVIO_BARRIAL' && cap.puedeReparto) {
@@ -8741,14 +8771,23 @@
             ${opcionesApi.map(opt => {
               const activa = w.opcionEnvioId === opt.opcion_id;
               const esSuc = opt.modalidad_postal === 'SUCURSAL';
+              const esLocalLamdaOpt = Boolean(opt.es_reparto_local_lamda || String(opt.proveedor_api || '').toUpperCase() === 'LOGISTICA_LOCAL_LAMDA');
               const badgePrecio = opt.bonificado || Number(opt.precio_final_cliente || 0) === 0
-                ? '🎁 ¡Envío bonificado! ($0)'
+                ? '🎁 Sin cargo ($0)'
                 : `+${fmt(opt.precio_final_cliente)}`;
               const tagsHtml = (opt.tags || []).map(tg => {
+                if (tg === 'local_gratis') return '<span style="font-size:0.7rem; padding:2px 7px; border-radius:999px; background:#dcfce7; color:#166534; font-weight:900;">Ruta programada LAMDA</span>';
+                if (tg === 'ruta_local') return '<span style="font-size:0.7rem; padding:2px 7px; border-radius:999px; background:#e0f2fe; color:#075985; font-weight:900;">Logística local LAMDA</span>';
                 if (tg === 'cheapest') return '<span style="font-size:0.7rem; padding:2px 7px; border-radius:999px; background:#dcfce7; color:#166534; font-weight:900;">Más económico</span>';
                 if (tg === 'fastest') return '<span style="font-size:0.7rem; padding:2px 7px; border-radius:999px; background:#dbeafe; color:#1e40af; font-weight:900;">Más rápido</span>';
                 return '';
               }).join(' ');
+              const tituloOpt = esLocalLamdaOpt
+                ? `🚚 ${esc(opt.carrier_nombre || 'Envío Local en Recorrido Programado LAMDA')}`
+                : `${esSuc ? '🏢 Retiro en sucursal' : '📦 Envío a domicilio'} · ${esc(opt.carrier_nombre || formatearOperadorPostalTienda(opt.operador_postal))}`;
+              const subFaltanteLocal = (esLocalLamdaOpt && Number(opt.faltante_envio_local_gratis || 0) > 0)
+                ? `<div style="font-size:0.75rem; color:var(--ok, #15803d); font-weight:800; margin-top:4px;">💡 Te faltan ${fmt(opt.faltante_envio_local_gratis)} para envío local sin cargo (compras desde ${fmt(opt.envio_local_gratis_desde_monto)})</div>`
+                : '';
 
               return `
                 <button type="button" id="chk-opt-${esc(opt.opcion_id.replace(/[^a-zA-Z0-9_-]/g, '_'))}"
@@ -8756,13 +8795,14 @@
                   onclick="seleccionarOpcionEnvioPostalApi('${esc(opt.opcion_id)}')">
                   <div>
                     <div class="chk-big-card-title">
-                      ${esSuc ? '🏢 Retiro en sucursal' : '📦 Envío a domicilio'} · ${esc(opt.carrier_nombre || formatearOperadorPostalTienda(opt.operador_postal))}
+                      ${tituloOpt}
                       ${tagsHtml}
                     </div>
                     <div class="chk-big-card-sub">
-                      ${esc(opt.plazo_label || '3 a 7 días hábiles')}${esSuc && opt.pickup_points?.length ? ` · ${opt.pickup_points.length} punto(s) disponible(s)` : ''}
+                      ${esc(opt.plazo_label || 'Entrega coordinada')}${esSuc && opt.pickup_points?.length ? ` · ${opt.pickup_points.length} punto(s) disponible(s)` : ''}
                     </div>
-                    <span class="chk-big-price-badge" style="${opt.bonificado ? 'background:var(--ok-soft);color:var(--ok);border-color:var(--ok-border);' : ''}">${esc(badgePrecio)}</span>
+                    ${subFaltanteLocal}
+                    <span class="chk-big-price-badge" style="${(opt.bonificado || Number(opt.precio_final_cliente || 0) === 0) ? 'background:var(--ok-soft);color:var(--ok);border-color:var(--ok-border);' : ''}">${esc(badgePrecio)}</span>
                   </div>
                   <span class="chk-big-radio">✓</span>
                 </button>
@@ -9203,7 +9243,11 @@
       window._savedVecinoLat = null;
       window._savedVecinoLng = null;
       window._savedVecinoGpsOrigen = null;
-      STATE.checkoutWiz.pasoActualKey = 'pago_confirmar';
+      const pasos = obtenerPasosCheckoutWizard();
+      const idxMapa = pasos.indexOf('mapa');
+      STATE.checkoutWiz.pasoActualKey = (idxMapa >= 0 && idxMapa < pasos.length - 1)
+        ? pasos[idxMapa + 1]
+        : 'pago_confirmar';
       renderContenidoModalCheckout();
     }
 
@@ -9554,12 +9598,19 @@
       }, 120);
     }
 
+    function _obtenerClaveDirPinActual(w = STATE.checkoutWiz || {}) {
+      if (esOpcionLogisticaLocalLamda(w)) {
+        return _normalizarDirCheckPin(`${w.callePostal || ''}|${w.sinNumeroPostal ? 'S/N' : (w.alturaPostal || '')}|${w.cpPostal || ''}`);
+      }
+      return _normalizarDirCheckPin(`${w.domicilioCalle || ''}|${w.domicilioSinNumero ? 'S/N' : (w.domicilioAltura || '')}`);
+    }
+
     function fijarPinCheckoutVecinoDesdeMapa(lat, lng, origen = 'VECINO_PIN_MAPA') {
       const w = STATE.checkoutWiz || {};
       window._savedVecinoLat = Number(Number(lat).toFixed(7));
       window._savedVecinoLng = Number(Number(lng).toFixed(7));
       window._savedVecinoGpsOrigen = origen;
-      window._savedVecinoDirPinBase = _normalizarDirCheckPin(`${w.domicilioCalle || ''}|${w.domicilioSinNumero ? 'S/N' : (w.domicilioAltura || '')}`);
+      window._savedVecinoDirPinBase = _obtenerClaveDirPinActual(w);
       if (STATE.checkoutWiz) STATE.checkoutWiz.estadoMapaPin = 'UBICACION_GUARDADA';
       actualizarEstadoGpsCheckoutUI();
     }
@@ -9646,11 +9697,18 @@
       }
 
       destruirMapaCheckoutVecino();
-      const tieneSaved = Number.isFinite(Number(window._savedVecinoLat)) && Number.isFinite(Number(window._savedVecinoLng)) && Number(window._savedVecinoLat) !== 0;
-      const centerLat = tieneSaved ? Number(window._savedVecinoLat) : (Number(STATE.nodo?.zona_centro_lat) || -35.0021028);
-      const centerLng = tieneSaved ? Number(window._savedVecinoLng) : (Number(STATE.nodo?.zona_centro_lng) || -58.0059058);
+      const wMap = STATE.checkoutWiz || {};
+      const esLocalLamdaMap = esOpcionLogisticaLocalLamda(wMap);
+      const clavePinActual = _obtenerClaveDirPinActual(wMap);
+      const pinCorrespondeDir = !window._savedVecinoDirPinBase || window._savedVecinoDirPinBase === clavePinActual;
+      const tieneSaved = pinCorrespondeDir && Number.isFinite(Number(window._savedVecinoLat)) && Number.isFinite(Number(window._savedVecinoLng)) && Number(window._savedVecinoLat) !== 0;
+      const [defLat, defLng] = esLocalLamdaMap
+        ? obtenerCentroMapaLocalLamdaPorCp(wMap.cpPostal)
+        : [Number(STATE.nodo?.zona_centro_lat) || -35.0021028, Number(STATE.nodo?.zona_centro_lng) || -58.0059058];
+      const centerLat = tieneSaved ? Number(window._savedVecinoLat) : defLat;
+      const centerLng = tieneSaved ? Number(window._savedVecinoLng) : defLng;
 
-      const mapa = window.L.map(canvas, { zoomControl: true, scrollWheelZoom: false, dragging: true }).setView([centerLat, centerLng], tieneSaved ? 17 : 15);
+      const mapa = window.L.map(canvas, { zoomControl: true, scrollWheelZoom: false, dragging: true }).setView([centerLat, centerLng], tieneSaved ? 17 : (esLocalLamdaMap ? 14 : 15));
       window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '© OpenStreetMap',
         maxZoom: 19
@@ -9677,12 +9735,17 @@
       actualizarEstadoGpsCheckoutUI();
       setTimeout(() => { try { mapa.invalidateSize(); } catch (_) {} }, 160);
 
-      // Auto-centrado silencioso según la calle ingresada en el Paso 1 (sin marcar el pin como confirmado)
-      const wMap = STATE.checkoutWiz || {};
-      const keyAuto = `${wMap.domicilioCalle || ''}|${wMap.domicilioAltura || ''}`.trim();
-      if (!tieneSaved && wMap.domicilioCalle && window._chkAutoCenteredKey !== keyAuto) {
+      // Auto-centrado silencioso según la calle ingresada en el paso anterior (sin marcar el pin como confirmado)
+      const calleAuto = esLocalLamdaMap ? (wMap.callePostal || '') : (wMap.domicilioCalle || '');
+      const alturaAuto = esLocalLamdaMap
+        ? (wMap.sinNumeroPostal ? '' : (wMap.alturaPostal || ''))
+        : (wMap.domicilioSinNumero ? '' : (wMap.domicilioAltura || ''));
+      const locAuto = esLocalLamdaMap ? (wMap.localidadPostal || 'La Plata') : '';
+      const keyAuto = `${calleAuto}|${alturaAuto}|${locAuto}`.trim();
+      if (!tieneSaved && calleAuto && window._chkAutoCenteredKey !== keyAuto) {
         window._chkAutoCenteredKey = keyAuto;
-        const qAuto = `${wMap.domicilioCalle} ${wMap.domicilioSinNumero ? '' : (wMap.domicilioAltura || '')}`.trim();
+        const baseQ = `${calleAuto} ${alturaAuto}`.trim();
+        const qAuto = esLocalLamdaMap ? `${baseQ}, ${locAuto}, Buenos Aires` : baseQ;
         fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/geocodificar?q=${encodeURIComponent(qAuto)}`)
           .then(r => r.json())
           .then(d => {
@@ -9960,9 +10023,10 @@
         `;
       } else if (w.pasoActualKey === 'destinatario_postal') {
         const pasoValido = validarPasoCheckoutWizard('destinatario_postal');
+        const esLocalLamdaDest = esOpcionLogisticaLocalLamda(w);
         stageHtml = `
           <h2 class="chk-wiz-question">¿Quién recibe el envío?</h2>
-          <p class="chk-wiz-lead">El correo requiere nombre completo y DNI para entregar el paquete.</p>
+          <p class="chk-wiz-lead">${esLocalLamdaDest ? 'Completá tus datos para coordinar el día de entrega en recorrido LAMDA por WhatsApp.' : 'El correo requiere nombre completo y DNI para entregar el paquete.'}</p>
 
           <div class="chk-field-lg">
             <label for="chk-nombre">Nombre y apellido completo *</label>
@@ -10269,10 +10333,14 @@
       } else if (w.pasoActualKey === 'mapa') {
         const pasoValido = validarPasoCheckoutWizard('mapa');
         const pinGuardado = w.estadoMapaPin === 'UBICACION_GUARDADA' && tienePinActual;
+        const esLocalLamdaMapa = esOpcionLogisticaLocalLamda(w);
+        const dirMapaLead = esLocalLamdaMapa
+          ? `${w.callePostal || ''} ${w.sinNumeroPostal ? 'S/N' : (w.alturaPostal || '')}${w.localidadPostal ? ', ' + w.localidadPostal : ''} (CP ${w.cpPostal || ''})`.trim()
+          : construirResumenDomicilioParaResumen(obtenerDomicilioEstructuradoDesdeWizard(w));
 
         stageHtml = `
           <h2 class="chk-wiz-question">Ubicación exacta de entrega</h2>
-          <p class="chk-wiz-lead">${esc(construirResumenDomicilioParaResumen(obtenerDomicilioEstructuradoDesdeWizard(w)))}</p>
+          <p class="chk-wiz-lead">${esc(dirMapaLead)}</p>
 
           <div class="chk-map-card">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -10484,6 +10552,7 @@
         `;
       } else {
         const esPostal = esModalidadPostalActivaWizard();
+        const esLocalLamdaRev = esPostal && esOpcionLogisticaLocalLamda(w);
         const esLocal = !esPostal && esRetiroComercialLocalTienda(STATE.nodo);
         const infoLocal = obtenerInfoRetiroLocalTienda(STATE.nodo);
         const opLbl = formatearOperadorPostalTienda(w.operadorPostal);
@@ -10492,7 +10561,7 @@
         const alturaEfectiva = w.sinNumeroPostal ? 'S/N' : w.alturaPostal;
         const destinoPostalTxt = esSucursalPostal
           ? `🏢 Retiro en ${w.sucursalPostal} — ${w.localidadPostal}, ${w.provinciaNombre} (CP ${w.cpPostal})`
-          : `📦 ${opLbl} a domicilio — ${w.callePostal} ${alturaEfectiva}${w.pisoDeptoPostal ? ' (' + w.pisoDeptoPostal + ')' : ''}, ${w.localidadPostal}, ${w.provinciaNombre} (CP ${w.cpPostal})`;
+          : `${esLocalLamdaRev ? '🚚 Ruta Local LAMDA' : `📦 ${opLbl} a domicilio`} — ${w.callePostal} ${alturaEfectiva}${w.pisoDeptoPostal ? ' (' + w.pisoDeptoPostal + ')' : ''}, ${w.localidadPostal}, ${w.provinciaNombre} (CP ${w.cpPostal})`;
         const dirArmadaBarrial = construirDireccionEntregaBarrial(w.direccion, w.direccionSinNumero);
         const refArmadaBarrial = construirReferenciaEntregaBarrial(w.casaDepto, w.entrecalles);
         const entregaTexto = esPostal
@@ -10507,13 +10576,16 @@
           ? '💵 Efectivo al recibir / retirar'
           : `🏦 Transferencia Bancaria (Alias: ${aliasMostrar})`;
         const cfgPaq = obtenerConfigPaqueteriaTienda(STATE.nodo);
+        const plazoLocalOpt = esLocalLamdaRev ? (w.opcionEnvioSeleccionada?.plazo_label || res.cotizacionPostal?.plazo_dias || '') : '';
         const plazoTexto = esPostal
-          ? `${cfgPaq.sla_despacho_label}${res.cotizacionPostal?.plazo_dias ? ' · Correo: ' + res.cotizacionPostal.plazo_dias : ''}`
+          ? (esLocalLamdaRev && plazoLocalOpt
+              ? plazoLocalOpt
+              : `${cfgPaq.sla_despacho_label}${res.cotizacionPostal?.plazo_dias ? ' · Correo: ' + res.cotizacionPostal.plazo_dias : ''}`)
           : (esLocal
               ? `${infoLocal.horario_resumen || 'Horario comercial'}${prox ? ` (próxima llegada al local: ${prox.dia_entrega_nombre} ${prox.fecha_entrega_corta})` : ''}`
               : (prox ? prox.label_completo : 'Próxima ventana'));
         const lineaEnvioResumen = esPostal
-          ? `Envío postal (${opLbl} · CP ${w.cpPostal})`
+          ? (esLocalLamdaRev ? `Ruta Local LAMDA (CP ${w.cpPostal})` : `Envío postal (${opLbl} · CP ${w.cpPostal})`)
           : (esEnvio ? 'Envío a domicilio' : (esLocal ? `Retiro en ${infoLocal.nombre_punto}` : 'Retiro en punto de entrega'));
 
         stageHtml = `
@@ -10532,7 +10604,7 @@
             `).join('')}
 
             <div style="margin-top:12px; display:flex; flex-direction:column; gap:7px; font-size:0.88rem; line-height:1.4;">
-              <div><span style="color:var(--muted); font-weight:800;">Entrega:</span> <strong>${esc(entregaTexto)}</strong>${esEnvio && tienePinActual ? ' <span style="display:inline-block; margin-left:4px; padding:1px 7px; border-radius:999px; background:#f0fdf4; border:1px solid #86efac; color:#15803d; font-size:0.75rem; font-weight:800;">📍 Pin en mapa</span>' : ''}</div>
+              <div><span style="color:var(--muted); font-weight:800;">Entrega:</span> <strong>${esc(entregaTexto)}</strong>${(esEnvio || esLocalLamdaRev) && tienePinActual ? ' <span style="display:inline-block; margin-left:4px; padding:1px 7px; border-radius:999px; background:#f0fdf4; border:1px solid #86efac; color:#15803d; font-size:0.75rem; font-weight:800;">📍 Pin en mapa</span>' : ''}</div>
               <div><span style="color:var(--muted); font-weight:800;">${esPostal ? 'Despacho:' : (esLocal ? 'Horario de retiro:' : 'Fecha estimada:')}</span> <strong>${esc(plazoTexto)}</strong></div>
               <div><span style="color:var(--muted); font-weight:800;">${esPostal ? 'Recibe:' : `${esc(tMarca(STATE.nodo, 'comprador_singular'))}:`}</span> <strong>${esc(w.nombre)}${esPostal && w.dniPostal ? ` · DNI ${esc(w.dniPostal)}` : ''} · 📱 ${esc(normalizarWhatsAppAr(w.telefono).display || w.telefono)}</strong></div>
               <div><span style="color:var(--muted); font-weight:800;">Abonás con:</span> <strong>${esc(pagoTexto)}</strong></div>
@@ -10641,7 +10713,8 @@
 
       const waRes = normalizarWhatsAppAr(telefono);
       const telEnviar = waRes.ok ? waRes.local10 : telefono;
-      const tienePinConfirmado = (!esPostal && STATE.modalidadEntrega === 'ENVIO_BARRIAL' && w.estadoMapaPin === 'UBICACION_GUARDADA') &&
+      const esLocalLamdaEnv = esPostal && esOpcionLogisticaLocalLamda(w);
+      const tienePinConfirmado = ((STATE.modalidadEntrega === 'ENVIO_BARRIAL' || esLocalLamdaEnv) && w.estadoMapaPin === 'UBICACION_GUARDADA') &&
         Number.isFinite(Number(window._savedVecinoLat)) &&
         Number.isFinite(Number(window._savedVecinoLng)) &&
         Number(window._savedVecinoLat) !== 0;
@@ -10673,7 +10746,10 @@
           provincia_codigo: w.provinciaCodigo,
           provincia_nombre: w.provinciaNombre,
           localidad_postal: String(w.localidadPostal || '').trim(),
-          sucursal_postal: String(w.sucursalPostal || '').trim()
+          sucursal_postal: String(w.sucursalPostal || '').trim(),
+          latitud: (esLocalLamdaEnv && tienePinConfirmado) ? Number(window._savedVecinoLat) : null,
+          longitud: (esLocalLamdaEnv && tienePinConfirmado) ? Number(window._savedVecinoLng) : null,
+          gps_origen: (esLocalLamdaEnv && tienePinConfirmado) ? (window._savedVecinoGpsOrigen || 'VECINO_PIN_MAPA') : ''
         });
       }
 
@@ -10717,7 +10793,10 @@
           sucursal_nombre: String(w.sucursalPostal || '').trim(),
           destinatario_nombre: nombre,
           destinatario_dni: String(w.dniPostal || '').replace(/\D/g, ''),
-          email: String(w.emailPostal || '').trim()
+          email: String(w.emailPostal || '').trim(),
+          latitud: (esLocalLamdaEnv && tienePinConfirmado) ? Number(window._savedVecinoLat) : null,
+          longitud: (esLocalLamdaEnv && tienePinConfirmado) ? Number(window._savedVecinoLng) : null,
+          gps_origen: (esLocalLamdaEnv && tienePinConfirmado) ? (window._savedVecinoGpsOrigen || 'VECINO_PIN_MAPA') : null
         } : undefined,
         items: res.detalle.map(d => ({
           oferta_id: d.oferta_id,

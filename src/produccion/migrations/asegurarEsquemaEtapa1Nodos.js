@@ -137,6 +137,13 @@ async function esquemaEtapa1YaAplicado(client) {
                 SELECT 1
                 FROM information_schema.columns
                 WHERE table_schema = 'public'
+                  AND table_name = 'nodos_pedidos_envios_postales'
+                  AND column_name = 'cobertura_fiscal_flete'
+            ) AS col_paq_cob_ok,
+            EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
                   AND table_name = 'nodos_maestro'
                   AND column_name = 'cliente_operativo_id'
                   AND is_nullable = 'NO'
@@ -184,6 +191,7 @@ async function esquemaEtapa1YaAplicado(client) {
     const etapa1Ok = Boolean(
         row.tablas_ok
         && row.col_paq_snap_ok
+        && row.col_paq_cob_ok
         && row.col_cli_op_ok
         && row.col_madre_ok
         && row.col_canal_ok
