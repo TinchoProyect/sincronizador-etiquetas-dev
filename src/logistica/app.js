@@ -318,6 +318,12 @@ app.get('/shared/busqueda-articulo-helper.js', (_req, res) => {
 app.get('/shared/api-safe-parser.js', (_req, res) => {
     res.sendFile(path.join(__dirname, '../shared/apiSafeParser.js'));
 });
+app.get('/shared/geo-poligono-helper.js', (_req, res) => {
+    res.sendFile(path.join(__dirname, '../shared/geoPoligonoHelper.js'));
+});
+app.get('/shared/rutas-maestras-calendario-helper.js', (_req, res) => {
+    res.sendFile(path.join(__dirname, '../shared/rutasMaestrasCalendarioHelper.js'));
+});
 app.use(express.static(staticPath));
 app.use('/pages', express.static(path.join(staticPath, 'pages')));
 app.use('/js', express.static(path.join(staticPath, 'js')));

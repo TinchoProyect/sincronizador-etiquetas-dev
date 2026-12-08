@@ -136,7 +136,7 @@ class RutasMaestrasModel {
         return _esquemaListoPromise;
     }
 
-    static async listarRutas({ incluirInactivas = false } = {}) {
+    static async listarRutas({ incluirInactivas = false, incluirZonas = false } = {}) {
         await this.asegurarEsquema();
         const whereSql = incluirInactivas ? '' : 'WHERE rm.activo = true';
         const res = await pool.query(`
@@ -175,13 +175,29 @@ class RutasMaestrasModel {
             ORDER BY rm.activo DESC, rm.dia_semana_entrega ASC, rm.id ASC
         `);
 
+        const zonasPorRuta = new Map();
+        if (incluirZonas && res.rows.length > 0) {
+            const rutaIds = res.rows.map(r => r.id);
+            const zonasRes = await pool.query(`
+                SELECT id, ruta_maestra_id, codigo, nombre, poligono_json, codigos_postales, orden, activo
+                FROM public.logistica_rutas_maestras_zonas
+                WHERE ruta_maestra_id = ANY($1::int[])
+                ORDER BY ruta_maestra_id ASC, orden ASC, id ASC
+            `, [rutaIds]);
+            for (const z of zonasRes.rows) {
+                if (!zonasPorRuta.has(z.ruta_maestra_id)) zonasPorRuta.set(z.ruta_maestra_id, []);
+                zonasPorRuta.get(z.ruta_maestra_id).push(z);
+            }
+        }
+
         return res.rows.map(row => ({
             ...row,
             tarifa_neta_default: Number(row.tarifa_neta_default || 0),
             envio_gratis_desde_default: Number(row.envio_gratis_desde_default || 0),
             dia_entrega_nombre: CalendarioHelper.DIAS_SEMANA_0_A_6[row.dia_semana_entrega] || null,
             cierre_dia_nombre: CalendarioHelper.DIAS_SEMANA_0_A_6[row.cierre_dia_semana] || null,
-            calendario_actual: CalendarioHelper.calcularProximasSalidasRuta(row)
+            calendario_actual: CalendarioHelper.calcularProximasSalidasRuta(row),
+            ...(incluirZonas ? { zonas: zonasPorRuta.get(row.id) || [] } : {})
         }));
     }
 

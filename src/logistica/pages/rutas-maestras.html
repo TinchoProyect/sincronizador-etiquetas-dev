@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <script src="/lamda-cloud-runtime.js"></script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Rutas Maestras y Zonas - Logística LAMDA</title>
+    <link rel="icon" type="image/x-icon" href="../favicon.ico?v=2">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+    <link rel="stylesheet" href="/css/rutas-maestras.css?v=20261208_fase2">
+</head>
+<body>
+<div class="rm-shell">
+    <header class="rm-header">
+        <div class="rm-header-left">
+            <button type="button" class="rm-btn rm-btn-header" id="btn-volver-logistica" title="Volver a Logística y Reparto">
+                ← Logística
+            </button>
+            <div class="rm-title-wrap">
+                <h1 class="rm-title">🗺️ Rutas Maestras y Zonas</h1>
+                <span class="rm-dirty-badge hidden" id="badge-dirty">● Cambios sin guardar</span>
+            </div>
+        </div>
+
+        <div class="rm-header-center">
+            <select id="select-ruta-activa" class="rm-select-ruta-header" title="Seleccionar ruta maestra">
+                <option value="">Cargando rutas maestras...</option>
+            </select>
+            <button type="button" class="rm-btn rm-btn-header" id="btn-nueva-ruta" title="Crear nueva ruta maestra">
+                + Nueva Ruta
+            </button>
+        </div>
+
+        <div class="rm-header-right">
+            <button type="button" class="rm-btn rm-btn-header" id="btn-toggle-superpuestas" title="Mostrar u ocultar todas las demás rutas en el mapa">
+                👁️ Todas las rutas
+            </button>
+            <button type="button" class="rm-btn rm-btn-header" id="btn-toggle-simulador" title="Probar cobertura y vista del comprador haciendo clic en el mapa">
+                🧪 Probar punto
+            </button>
+            <button type="button" class="rm-btn rm-btn-primary" id="btn-guardar-todo" title="Guardar cambios (Ctrl+S)">
+                💾 Guardar
+            </button>
+        </div>
+    </header>
+
+    <div class="rm-workspace">
+        <!-- Panel izquierdo: configuración por pestañas -->
+        <aside class="rm-sidebar">
+            <nav class="rm-tabs" role="tablist">
+                <button type="button" class="rm-tab-btn active" data-tab="zonas" role="tab">📐 Zonas</button>
+                <button type="button" class="rm-tab-btn" data-tab="ruta" role="tab">📅 Ruta/Corte</button>
+                <button type="button" class="rm-tab-btn" data-tab="nodos" role="tab">🏘️ Nodos</button>
+                <button type="button" class="rm-tab-btn" data-tab="vecinos" role="tab">👥 Vecinos</button>
+            </nav>
+
+            <div class="rm-sidebar-scroll">
+                <!-- PESTAÑA 1: ZONAS Y DIBUJO -->
+                <section class="rm-tab-panel active" id="tab-zonas">
+                    <div class="rm-card">
+                        <div class="rm-card-title">
+                            <span>Zonas de la Ruta Seleccionada</span>
+                            <button type="button" class="rm-btn rm-btn-sm rm-btn-primary" id="btn-nueva-zona">+ Nueva Zona</button>
+                        </div>
+                        <div id="lista-zonas" class="rm-list"></div>
+                    </div>
+
+                    <div class="rm-card" id="card-editor-zona">
+                        <div class="rm-card-title">
+                            <span id="titulo-editor-zona">Editando Zona</span>
+                            <span class="rm-badge rm-badge-info" id="badge-vertices-zona">0 vértices</span>
+                        </div>
+
+                        <div class="rm-grid-2">
+                            <div class="rm-field">
+                                <label for="zona-nombre">Nombre de la Zona *</label>
+                                <input type="text" id="zona-nombre" class="rm-input" placeholder="Ej: Corredor 19 y 40 · Ensenada">
+                            </div>
+                            <div class="rm-field">
+                                <label for="zona-codigo">Código *</label>
+                                <input type="text" id="zona-codigo" class="rm-input" placeholder="Ej: ZONA_JUEVES_BASE">
+                            </div>
+                        </div>
+
+                        <div class="rm-grid-2">
+                            <div class="rm-field">
+                                <label for="zona-cps">Códigos Postales (orientativos)</label>
+                                <input type="text" id="zona-cps" class="rm-input" placeholder="1900, 1923, 1925">
+                                <span class="rm-help">Solo cuando falta pin GPS en checkout</span>
+                            </div>
+                            <div class="rm-field">
+                                <label for="zona-orden">Orden</label>
+                                <input type="number" id="zona-orden" class="rm-input" min="1" value="1">
+                            </div>
+                        </div>
+
+                        <div class="rm-grid-2">
+                            <div class="rm-field">
+                                <label for="zona-tarifa-override">Tarifa Override (vacío = hereda ruta)</label>
+                                <input type="number" id="zona-tarifa-override" class="rm-input" min="0" step="0.01" placeholder="Hereda ($0)">
+                            </div>
+                            <div class="rm-field">
+                                <label for="zona-gratis-override">Envío gratis desde Override</label>
+                                <input type="number" id="zona-gratis-override" class="rm-input" min="0" step="0.01" placeholder="Hereda">
+                            </div>
+                        </div>
+
+                        <div class="rm-field">
+                            <label class="rm-checkbox-row">
+                                <input type="checkbox" id="zona-activo" checked>
+                                <span>Zona activa en cobertura</span>
+                            </label>
+                        </div>
+
+                        <div class="rm-card rm-card-soft" style="margin-top: 10px;">
+                            <div class="rm-card-title" style="margin-bottom: 7px;">
+                                <span>🛣️ Corredor Asistido por Waypoints</span>
+                                <span class="rm-badge rm-badge-neutral" id="badge-waypoints-count">0 pts</span>
+                            </div>
+                            <div class="rm-grid-2" style="align-items: end;">
+                                <div class="rm-field">
+                                    <label for="zona-ancho-corredor">Ancho del corredor (metros)</label>
+                                    <input type="number" id="zona-ancho-corredor" class="rm-input" min="50" max="10000" step="50" value="900">
+                                </div>
+                                <div class="rm-field">
+                                    <button type="button" class="rm-btn rm-btn-sm rm-btn-primary" id="btn-generar-corredor" style="width: 100%;">
+                                        ⚡ Generar polígono
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="rm-btn-row" style="margin-top: 4px;">
+                                <button type="button" class="rm-btn rm-btn-sm" id="btn-modo-corredor-desde-panel">📍 Marcar puntos en mapa</button>
+                                <button type="button" class="rm-btn rm-btn-sm" id="btn-limpiar-waypoints">Limpiar puntos</button>
+                            </div>
+                        </div>
+
+                        <div class="rm-btn-row" style="margin-top: 10px;">
+                            <button type="button" class="rm-btn rm-btn-primary" id="btn-guardar-zona">💾 Guardar Zona</button>
+                            <button type="button" class="rm-btn" id="btn-simplificar-zona" title="Reducir cantidad de vértices preservando forma">✨ Simplificar</button>
+                            <button type="button" class="rm-btn rm-btn-danger" id="btn-eliminar-zona">🗑️ Eliminar</button>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- PESTAÑA 2: RUTA, CORTE HORARIO, FERIADOS Y TARIFA -->
+                <section class="rm-tab-panel" id="tab-ruta">
+                    <div class="rm-card">
+                        <div class="rm-card-title">
+                            <span>Configuración de Ruta Maestra</span>
+                            <label class="rm-checkbox-row" style="font-size: 0.78rem;">
+                                <input type="checkbox" id="ruta-activo" checked>
+                                <span>Activa</span>
+                            </label>
+                        </div>
+
+                        <div class="rm-grid-2">
+                            <div class="rm-field">
+                                <label for="ruta-nombre">Nombre interno *</label>
+                                <input type="text" id="ruta-nombre" class="rm-input">
+                            </div>
+                            <div class="rm-field">
+                                <label for="ruta-codigo">Código *</label>
+                                <input type="text" id="ruta-codigo" class="rm-input">
+                            </div>
+                        </div>
+
+                        <div class="rm-field">
+                            <label for="ruta-descripcion">Descripción operativa</label>
+                            <textarea id="ruta-descripcion" class="rm-textarea" placeholder="Recorrido interno de referencia..."></textarea>
+                        </div>
+
+                        <div class="rm-field">
+                            <label>Color de polígono en mapa</label>
+                            <div class="rm-color-row" id="ruta-color-swatches">
+                                <button type="button" class="rm-color-swatch" data-color="#0ea5e9" style="background:#0ea5e9;" title="Celeste"></button>
+                                <button type="button" class="rm-color-swatch" data-color="#10b981" style="background:#10b981;" title="Esmeralda"></button>
+                                <button type="button" class="rm-color-swatch" data-color="#f59e0b" style="background:#f59e0b;" title="Ámbar"></button>
+                                <button type="button" class="rm-color-swatch" data-color="#8b5cf6" style="background:#8b5cf6;" title="Violeta"></button>
+                                <button type="button" class="rm-color-swatch" data-color="#ec4899" style="background:#ec4899;" title="Magenta"></button>
+                                <button type="button" class="rm-color-swatch" data-color="#ef4444" style="background:#ef4444;" title="Rojo"></button>
+                                <input type="color" id="ruta-color" value="#0ea5e9" style="width:32px;height:24px;border:none;background:none;cursor:pointer;">
+                            </div>
+                        </div>
+
+                        <div class="rm-grid-2">
+                            <div class="rm-field">
+                                <label for="ruta-dia-entrega">Día de entrega (0..6) *</label>
+                                <select id="ruta-dia-entrega" class="rm-select"></select>
+                            </div>
+                            <div class="rm-field">
+                                <label for="ruta-franja">Franja horaria visible *</label>
+                                <input type="text" id="ruta-franja" class="rm-input" placeholder="Jueves de 09:00 a 16:00 hs">
+                                <div class="rm-alert-marca-blanca hidden" id="alert-mb-franja">
+                                    Regla Marca Blanca: no incluyas "LAMDA" en la franja visible al comprador.
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="rm-grid-2">
+                            <div class="rm-field">
+                                <label for="ruta-cierre-dia">Día límite de corte (0..6) *</label>
+                                <select id="ruta-cierre-dia" class="rm-select"></select>
+                            </div>
+                            <div class="rm-field">
+                                <label for="ruta-cierre-hora">Hora límite de corte *</label>
+                                <input type="time" id="ruta-cierre-hora" class="rm-input" value="10:00">
+                            </div>
+                        </div>
+
+                        <div class="rm-grid-2">
+                            <div class="rm-field">
+                                <label for="ruta-tarifa">Tarifa por defecto ($0 = Sin cargo)</label>
+                                <input type="number" id="ruta-tarifa" class="rm-input" min="0" step="0.01" value="0">
+                            </div>
+                            <div class="rm-field">
+                                <label for="ruta-envio-gratis">Envío gratis desde monto</label>
+                                <input type="number" id="ruta-envio-gratis" class="rm-input" min="0" step="0.01" value="0">
+                            </div>
+                        </div>
+
+                        <div class="rm-grid-3">
+                            <div class="rm-field">
+                                <label for="ruta-punto-base">Salida Base</label>
+                                <select id="ruta-punto-base" class="rm-select"></select>
+                            </div>
+                            <div class="rm-field">
+                                <label for="ruta-chofer">Chofer sugerido</label>
+                                <select id="ruta-chofer" class="rm-select"></select>
+                            </div>
+                            <div class="rm-field">
+                                <label for="ruta-vehiculo">Vehículo</label>
+                                <input type="text" id="ruta-vehiculo" class="rm-input" placeholder="Patente">
+                            </div>
+                        </div>
+
+                        <div class="rm-btn-row" style="margin-top: 10px;">
+                            <button type="button" class="rm-btn rm-btn-primary" id="btn-guardar-ruta">💾 Guardar Ruta</button>
+                            <button type="button" class="rm-btn" id="btn-archivar-ruta">🗄️ Archivar</button>
+                            <button type="button" class="rm-btn rm-btn-danger" id="btn-eliminar-ruta-hard">🗑️ Eliminar</button>
+                        </div>
+                    </div>
+
+                    <!-- Vista previa Marca Blanca en Vivo -->
+                    <div class="rm-card rm-preview-comprador">
+                        <div class="rm-card-title" style="margin-bottom: 6px;">
+                            <span>👁️ Vista Previa Comprador (Marca Blanca)</span>
+                            <span class="rm-badge rm-badge-success">0 menciones LAMDA</span>
+                        </div>
+                        <div class="rm-cierre-pill-preview" id="preview-cierre-pill">⏳ Calculando próximo corte...</div>
+                        <div id="preview-mensaje-vecino" style="font-size: 0.78rem; color: #1e293b;"></div>
+                        <div id="preview-proximas-salidas" class="rm-preview-salidas"></div>
+                    </div>
+
+                    <!-- Excepciones / Feriados -->
+                    <div class="rm-card">
+                        <div class="rm-card-title">
+                            <span>🗓️ Excepciones y Feriados</span>
+                        </div>
+                        <div class="rm-grid-2">
+                            <div class="rm-field">
+                                <label for="exc-fecha-base">Fecha original de entrega</label>
+                                <input type="date" id="exc-fecha-base" class="rm-input">
+                            </div>
+                            <div class="rm-field">
+                                <label for="exc-tipo">Acción sobre esa fecha</label>
+                                <select id="exc-tipo" class="rm-select">
+                                    <option value="REPROGRAMAR">Reprogramar fecha / cierre</option>
+                                    <option value="CANCELAR">Cancelar salida (sin reparto)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="rm-grid-2" id="exc-reprog-fields">
+                            <div class="rm-field">
+                                <label for="exc-fecha-nueva">Nueva fecha entrega</label>
+                                <input type="date" id="exc-fecha-nueva" class="rm-input">
+                            </div>
+                            <div class="rm-field">
+                                <label for="exc-cierre-nuevo">Nuevo cierre (fecha y hora)</label>
+                                <input type="datetime-local" id="exc-cierre-nuevo" class="rm-input">
+                            </div>
+                        </div>
+                        <div class="rm-field">
+                            <label for="exc-motivo">Motivo visible (Marca Blanca)</label>
+                            <input type="text" id="exc-motivo" class="rm-input" placeholder="Ej: Feriado nacional · pasa al viernes">
+                            <div class="rm-alert-marca-blanca hidden" id="alert-mb-exc">
+                                Regla Marca Blanca: no incluyas "LAMDA" en el motivo visible al comprador.
+                            </div>
+                        </div>
+                        <button type="button" class="rm-btn rm-btn-sm rm-btn-primary" id="btn-agregar-excepcion">+ Agregar Excepción</button>
+                        <div id="lista-excepciones" class="rm-list" style="margin-top: 9px;"></div>
+                    </div>
+                </section>
+
+                <!-- PESTAÑA 3: NODOS HABILITADOS -->
+                <section class="rm-tab-panel" id="tab-nodos">
+                    <div class="rm-card">
+                        <div class="rm-card-title">
+                            <span>Vincular / Configurar Nodo</span>
+                        </div>
+                        <div class="rm-field">
+                            <label for="nodo-select">Nodo Comercial (`nodos_maestro`) *</label>
+                            <select id="nodo-select" class="rm-select"></select>
+                        </div>
+                        <div class="rm-grid-2">
+                            <div class="rm-field">
+                                <label class="rm-checkbox-row">
+                                    <input type="checkbox" id="nodo-autorizado" checked>
+                                    <span>Autorizado central</span>
+                                </label>
+                            </div>
+                            <div class="rm-field">
+                                <label class="rm-checkbox-row">
+                                    <input type="checkbox" id="nodo-activo" checked>
+                                    <span>Activo en tienda</span>
+                                </label>
+                            </div>
+                        </div>
+                        <div class="rm-field">
+                            <label for="nodo-coexistencia">Política frente a envíos postales</label>
+                            <select id="nodo-coexistencia" class="rm-select">
+                                <option value="SOLO_RUTA_LOCAL">SOLO_RUTA_LOCAL — Exclusivo reparto local en zona</option>
+                                <option value="REEMPLAZAR_POSTAL">REEMPLAZAR_POSTAL — Oculta correo nacional dentro de zona</option>
+                                <option value="PRIORIZAR_CON_POSTAL">PRIORIZAR_CON_POSTAL — Muestra ruta local primero + correo</option>
+                            </select>
+                        </div>
+                        <div class="rm-field">
+                            <label for="nodo-titulo-override">Título visible al comprador (Marca Blanca)</label>
+                            <input type="text" id="nodo-titulo-override" class="rm-input" placeholder="Ej: Envío a domicilio · Jueves">
+                            <div class="rm-alert-marca-blanca hidden" id="alert-mb-nodo-titulo">
+                                Regla Marca Blanca: prohibido mencionar "LAMDA" en el título de checkout.
+                            </div>
+                        </div>
+                        <div class="rm-grid-3">
+                            <div class="rm-field">
+                                <label for="nodo-cierre-dia">Cierre día ov.</label>
+                                <select id="nodo-cierre-dia" class="rm-select"></select>
+                            </div>
+                            <div class="rm-field">
+                                <label for="nodo-cierre-hora">Cierre hora</label>
+                                <input type="time" id="nodo-cierre-hora" class="rm-input">
+                            </div>
+                            <div class="rm-field">
+                                <label for="nodo-prioridad">Prioridad</label>
+                                <input type="number" id="nodo-prioridad" class="rm-input" min="1" max="999" value="10">
+                            </div>
+                        </div>
+                        <div class="rm-grid-2">
+                            <div class="rm-field">
+                                <label for="nodo-tarifa-override">Tarifa Override (opcional)</label>
+                                <input type="number" id="nodo-tarifa-override" class="rm-input" min="0" step="0.01" placeholder="Hereda">
+                            </div>
+                            <div class="rm-field">
+                                <label for="nodo-gratis-override">Gratis desde Override</label>
+                                <input type="number" id="nodo-gratis-override" class="rm-input" min="0" step="0.01" placeholder="Hereda">
+                            </div>
+                        </div>
+                        <button type="button" class="rm-btn rm-btn-primary" id="btn-guardar-nodo-link">💾 Guardar Vínculo Nodo</button>
+                    </div>
+
+                    <div class="rm-card">
+                        <div class="rm-card-title">
+                            <span>Nodos Habilitados en esta Ruta</span>
+                        </div>
+                        <div id="lista-nodos-vinculados" class="rm-list"></div>
+                    </div>
+                </section>
+
+                <!-- PESTAÑA 4: VECINOS DE NODOS (EXCEPCIONES EXPLÍCITAS) -->
+                <section class="rm-tab-panel" id="tab-vecinos">
+                    <div class="rm-card rm-card-soft">
+                        <div style="font-size: 0.77rem; color: var(--rm-text-muted);">
+                            Excepciones manuales para compradores registrados de Nodos (<strong>no</strong> incluye clientes mayoristas B2B).
+                        </div>
+                    </div>
+
+                    <div class="rm-card">
+                        <div class="rm-card-title">
+                            <span>Buscar Vecino de Nodo</span>
+                        </div>
+                        <div class="rm-grid-2">
+                            <div class="rm-field">
+                                <label for="vecino-filtro-nodo">Filtrar por Nodo</label>
+                                <select id="vecino-filtro-nodo" class="rm-select"></select>
+                            </div>
+                            <div class="rm-field">
+                                <label for="vecino-buscar-q">Nombre, calle o WhatsApp</label>
+                                <input type="text" id="vecino-buscar-q" class="rm-input" placeholder="Buscar vecino...">
+                            </div>
+                        </div>
+                        <div class="rm-grid-2">
+                            <div class="rm-field">
+                                <label for="vecino-tipo-regla">Regla a aplicar</label>
+                                <select id="vecino-tipo-regla" class="rm-select">
+                                    <option value="INCLUIR">INCLUIR (aunque esté fuera de polígono)</option>
+                                    <option value="EXCLUIR">EXCLUIR (aunque esté dentro de polígono)</option>
+                                </select>
+                            </div>
+                            <div class="rm-field">
+                                <label for="vecino-motivo">Motivo breve</label>
+                                <input type="text" id="vecino-motivo" class="rm-input" placeholder="Ej: Límite sobre diagonal">
+                            </div>
+                        </div>
+                        <div id="lista-vecinos-busqueda" class="rm-list"></div>
+                    </div>
+
+                    <div class="rm-card">
+                        <div class="rm-card-title">
+                            <span>Excepciones Activas en esta Ruta</span>
+                        </div>
+                        <div id="lista-asignaciones-vecinos" class="rm-list"></div>
+                    </div>
+                </section>
+            </div>
+        </aside>
+
+        <!-- Panel derecho: Mapa Leaflet Desktop -->
+        <main class="rm-map-pane">
+            <div class="rm-map-toolbar">
+                <div class="rm-toolbar-pill">
+                    <button type="button" class="rm-btn rm-btn-sm rm-mode-btn active" data-mode="EDIT" id="btn-mode-edit" title="Arrastrar vértices o sumar con +">
+                        ✏️ Editar vértices
+                    </button>
+                    <button type="button" class="rm-btn rm-btn-sm rm-mode-btn" data-mode="DRAW" id="btn-mode-draw" title="Dibujar polígono nuevo clic a clic">
+                        🔷 Dibujar libre
+                    </button>
+                    <button type="button" class="rm-btn rm-btn-sm rm-mode-btn" data-mode="CORRIDOR" id="btn-mode-corridor" title="Marcar recorrido para envolver con ancho configurable">
+                        🛣️ Corredor
+                    </button>
+                    <button type="button" class="rm-btn rm-btn-sm rm-mode-btn" data-mode="SIMULATE" id="btn-mode-simulate" title="Hacer clic en el mapa para probar cobertura">
+                        🧪 Probar punto
+                    </button>
+                    <span class="rm-tool-sep"></span>
+                    <button type="button" class="rm-btn rm-btn-sm" id="btn-undo-poli" title="Deshacer cambio de vértices (Ctrl+Z)">
+                        ↩ Deshacer
+                    </button>
+                    <button type="button" class="rm-btn rm-btn-sm" id="btn-simplificar-mapa" title="Simplificar vértices preservando la silueta">
+                        ✨ Simplificar
+                    </button>
+                    <button type="button" class="rm-btn rm-btn-sm" id="btn-centrar-mapa" title="Encuadrar la zona activa">
+                        🎯 Centrar
+                    </button>
+                    <button type="button" class="rm-btn rm-btn-sm rm-btn-success" id="btn-guardar-zona-rapido" title="Guardar zona actual en base de datos">
+                        💾 Guardar Zona
+                    </button>
+                </div>
+                <div class="rm-hint-banner" id="map-hint-banner">
+                    Modo Editar: arrastrá cualquier vértice blanco, clic o arrastrá los "+" para agregar, clic derecho sobre un vértice para quitarlo.
+                </div>
+            </div>
+
+            <!-- Buscador rápido de dirección / coordenadas -->
+            <div class="rm-map-search-box">
+                <div class="rm-search-row">
+                    <input type="text" id="map-search-input" class="rm-input" placeholder="Buscar calle/localidad o pegar lat, lng...">
+                    <button type="button" class="rm-btn rm-btn-sm rm-btn-primary" id="btn-map-search">Ir</button>
+                </div>
+                <div id="map-search-results" class="rm-search-results hidden"></div>
+            </div>
+
+            <div id="map-rutas-maestras" class="rm-map-canvas"></div>
+
+            <!-- Barra inferior mapa -->
+            <div class="rm-map-footer-bar">
+                <select id="select-capa-base" class="rm-select" style="width: auto; padding: 3px 7px; font-size: 0.74rem;">
+                    <option value="osm">Mapa Calles (OSM)</option>
+                    <option value="carto">Mapa Claro (Carto)</option>
+                </select>
+                <label class="rm-checkbox-row" style="font-size: 0.74rem;">
+                    <input type="checkbox" id="chk-mostrar-depo" checked>
+                    <span>Depósito 19 y 40</span>
+                </label>
+                <span id="cursor-coords-label">Lat/Lng: —</span>
+            </div>
+
+            <!-- Panel flotante Simulador de Cobertura (Vista Interna / Vista Comprador Marca Blanca) -->
+            <div class="rm-simulador-panel hidden" id="panel-simulador">
+                <div class="rm-simulador-head">
+                    <span>🧪 Simulador de Cobertura en Mapa</span>
+                    <button type="button" class="rm-btn rm-btn-sm rm-btn-header" id="btn-cerrar-simulador">✕</button>
+                </div>
+                <div class="rm-simulador-body">
+                    <div class="rm-field">
+                        <label for="sim-alcance">Evaluar contra</label>
+                        <select id="sim-alcance" class="rm-select">
+                            <option value="GLOBAL">Todas las rutas maestras activas</option>
+                        </select>
+                    </div>
+                    <div class="rm-grid-2">
+                        <div class="rm-field">
+                            <label for="sim-subtotal">Subtotal carrito ($)</label>
+                            <input type="number" id="sim-subtotal" class="rm-input" min="0" step="100" value="15000">
+                        </div>
+                        <div class="rm-field">
+                            <label for="sim-fecha-ref">Simular fecha/hora</label>
+                            <input type="datetime-local" id="sim-fecha-ref" class="rm-input">
+                        </div>
+                    </div>
+                    <div id="sim-punto-coords" style="font-size: 0.75rem; color: var(--rm-text-muted);">
+                        Hacé clic en cualquier punto del mapa para simular cobertura.
+                    </div>
+                    <div id="sim-resultados" class="rm-list"></div>
+                </div>
+            </div>
+        </main>
+    </div>
+</div>
+
+<!-- Modal Nueva Ruta Maestra -->
+<div class="rm-modal-backdrop hidden" id="modal-nueva-ruta">
+    <div class="rm-modal">
+        <div class="rm-modal-head">
+            <h2 style="font-size: 0.96rem; font-weight: 700;">+ Nueva Ruta Maestra</h2>
+            <button type="button" class="rm-btn rm-btn-sm" id="btn-cerrar-modal-nueva-ruta">✕</button>
+        </div>
+        <form id="form-nueva-ruta">
+            <div class="rm-modal-body">
+                <div class="rm-grid-2">
+                    <div class="rm-field">
+                        <label for="new-ruta-nombre">Nombre interno *</label>
+                        <input type="text" id="new-ruta-nombre" class="rm-input" required placeholder="Ej: Ruta del Martes — City Bell">
+                    </div>
+                    <div class="rm-field">
+                        <label for="new-ruta-codigo">Código único *</label>
+                        <input type="text" id="new-ruta-codigo" class="rm-input" required placeholder="Ej: RUTA_MARTES_LP">
+                    </div>
+                </div>
+                <div class="rm-grid-2">
+                    <div class="rm-field">
+                        <label for="new-ruta-dia">Día de entrega (0..6) *</label>
+                        <select id="new-ruta-dia" class="rm-select"></select>
+                    </div>
+                    <div class="rm-field">
+                        <label for="new-ruta-franja">Franja horaria visible *</label>
+                        <input type="text" id="new-ruta-franja" class="rm-input" required value="09:00 a 16:00 hs">
+                    </div>
+                </div>
+                <div class="rm-grid-3">
+                    <div class="rm-field">
+                        <label for="new-ruta-cierre-dia">Día de corte *</label>
+                        <select id="new-ruta-cierre-dia" class="rm-select"></select>
+                    </div>
+                    <div class="rm-field">
+                        <label for="new-ruta-cierre-hora">Hora corte *</label>
+                        <input type="time" id="new-ruta-cierre-hora" class="rm-input" required value="10:00">
+                    </div>
+                    <div class="rm-field">
+                        <label for="new-ruta-tarifa">Tarifa ($0 default)</label>
+                        <input type="number" id="new-ruta-tarifa" class="rm-input" min="0" step="0.01" value="0">
+                    </div>
+                </div>
+            </div>
+            <div class="rm-modal-foot">
+                <button type="button" class="rm-btn" id="btn-cancelar-modal-nueva-ruta">Cancelar</button>
+                <button type="submit" class="rm-btn rm-btn-primary">Crear Ruta Maestra</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Modal Confirmación Segura -->
+<div class="rm-modal-backdrop hidden" id="modal-confirmar">
+    <div class="rm-modal" style="max-width: 430px;">
+        <div class="rm-modal-head">
+            <h2 id="confirm-titulo" style="font-size: 0.94rem; font-weight: 700;">Confirmar acción</h2>
+            <button type="button" class="rm-btn rm-btn-sm" id="btn-confirm-cerrar">✕</button>
+        </div>
+        <div class="rm-modal-body">
+            <p id="confirm-mensaje" style="font-size: 0.85rem; color: var(--rm-text);"></p>
+        </div>
+        <div class="rm-modal-foot">
+            <button type="button" class="rm-btn" id="btn-confirm-cancelar">Cancelar</button>
+            <button type="button" class="rm-btn rm-btn-primary" id="btn-confirm-aceptar">Continuar</button>
+        </div>
+    </div>
+</div>
+
+<div class="rm-toast-container" id="rm-toast-container"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script src="/shared/geo-poligono-helper.js"></script>
+<script src="/shared/rutas-maestras-calendario-helper.js"></script>
+<script src="/js/rutas-maestras.js?v=20261208_fase2"></script>
+</body>
+</html>

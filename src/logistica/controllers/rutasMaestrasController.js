@@ -23,7 +23,8 @@ class RutasMaestrasController {
     static async listar(req, res) {
         try {
             const incluirInactivas = req.query.incluir_inactivas === 'true';
-            const data = await RutasMaestrasModel.listarRutas({ incluirInactivas });
+            const incluirZonas = req.query.incluir_zonas === 'true';
+            const data = await RutasMaestrasModel.listarRutas({ incluirInactivas, incluirZonas });
             return res.json({ success: true, data, total: data.length });
         } catch (err) {
             return responderError(res, err, 'Error al listar rutas maestras');
