@@ -320,6 +320,29 @@ pool.query('SELECT NOW()', async (err, res) => {
                     WHERE estado = 'PENDIENTE';
             `);
             console.log('✅ [LOGISTICA] Vista v_presupuestos_detalles_resueltos, índices y migración 44 verificados/creados');
+
+            try {
+                const fs = require('fs');
+                const path = require('path');
+                const migRutasMaestrasPath = path.resolve(__dirname, '../../../migrations/12_logistica_rutas_maestras.sql');
+                if (fs.existsSync(migRutasMaestrasPath)) {
+                    const migClient = await pool.connect();
+                    try {
+                        await migClient.query('BEGIN');
+                        await migClient.query('SELECT pg_advisory_xact_lock(8812012)');
+                        await migClient.query(fs.readFileSync(migRutasMaestrasPath, 'utf8'));
+                        await migClient.query('COMMIT');
+                    } catch (txErr) {
+                        await migClient.query('ROLLBACK').catch(() => {});
+                        throw txErr;
+                    } finally {
+                        migClient.release();
+                    }
+                    console.log('✅ [LOGISTICA] Tablas logistica_rutas_maestras_* y extensiones verificadas/creadas');
+                }
+            } catch (rmErr) {
+                console.error('❌ [LOGISTICA] Error al verificar migración 12_logistica_rutas_maestras.sql:', rmErr.message);
+            }
         } catch (alterErr) {
             console.error('❌ [LOGISTICA] Error al realizar ALTER TABLE o vinculaciones en base de datos:', alterErr.message);
         }

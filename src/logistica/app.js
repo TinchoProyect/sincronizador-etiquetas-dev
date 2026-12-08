@@ -543,6 +543,10 @@ console.log('[LOGISTICA] ✅ Rutas públicas de Autogestión de Domicilios monta
 app.use('/api/logistica/rutas', require('./routes/rutas'));
 console.log('[LOGISTICA] ✅ Rutas de Rutas montadas en /api/logistica/rutas');
 
+// Rutas Maestras de Reparto LAMDA (desacoplado de Contacto Calle)
+app.use('/api/logistica/rutas-maestras', require('./routes/rutasMaestras'));
+console.log('[LOGISTICA] ✅ Rutas de Rutas Maestras montadas en /api/logistica/rutas-maestras');
+
 // Rutas de Configuración
 app.use('/api/logistica/config', require('./routes/config'));
 console.log('[LOGISTICA] ✅ Rutas de Configuración montadas en /api/logistica/config');
