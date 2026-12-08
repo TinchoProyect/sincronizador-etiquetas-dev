@@ -628,6 +628,7 @@ function obtenerConfigPaqueteriaDefault() {
         proveedor_api: 'MANUAL_TARIFARIO',
         logistic_types_permitidos: ['carrier_dropoff'],
         alicuota_cobertura_flete_pct: 2.5,
+        reparto_local_autorizado_lamda: false,
         reparto_local_lamda_activo: false,
         modo_local_reparto_lamda: 'REEMPLAZAR_POSTAL',
         zonas_locales_lamda: [],
@@ -742,7 +743,8 @@ function normalizarConfigPaqueteria(raw = {}) {
         ? Math.min(15, Math.max(0, Number(alicuotaRaw.toFixed(2))))
         : 2.5;
 
-    const repartoLocalLamdaActivo = Boolean(src.reparto_local_lamda_activo);
+    const repartoLocalAutorizadoLamda = src.reparto_local_autorizado_lamda === true;
+    const repartoLocalLamdaActivo = src.reparto_local_lamda_activo === true;
     const modoLocalCand = String(src.modo_local_reparto_lamda || def.modo_local_reparto_lamda || 'REEMPLAZAR_POSTAL').trim().toUpperCase();
     const modoLocalRepartoLamda = ['REEMPLAZAR_POSTAL', 'PRIORIZAR_CON_POSTAL'].includes(modoLocalCand)
         ? modoLocalCand
@@ -795,6 +797,7 @@ function normalizarConfigPaqueteria(raw = {}) {
         proveedor_api: proveedorApi,
         logistic_types_permitidos: logisticTypesPermitidos,
         alicuota_cobertura_flete_pct: alicuotaCoberturaFletePct,
+        reparto_local_autorizado_lamda: repartoLocalAutorizadoLamda,
         reparto_local_lamda_activo: repartoLocalLamdaActivo,
         modo_local_reparto_lamda: modoLocalRepartoLamda,
         zonas_locales_lamda: zonasLocalesLamda,
@@ -13156,7 +13159,14 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
 
     const configPaqActual = normalizarConfigPaqueteria(actual.config_paqueteria);
     const configPaqNueva = (payload.config_paqueteria && typeof payload.config_paqueteria === 'object' && configPaqActual.permitir_editar_gestor !== false)
-        ? normalizarConfigPaqueteria({ ...configPaqActual, ...payload.config_paqueteria })
+        ? normalizarConfigPaqueteria({
+            ...configPaqActual,
+            ...payload.config_paqueteria,
+            // Llaves maestras e ingeniería de costos/zonas reservadas exclusivamente a administración central LAMDA
+            reparto_local_autorizado_lamda: configPaqActual.reparto_local_autorizado_lamda,
+            alicuota_cobertura_flete_pct: configPaqActual.alicuota_cobertura_flete_pct,
+            zonas_locales_lamda: configPaqActual.zonas_locales_lamda
+        })
         : configPaqActual;
 
     const configRetiroPrev = (actual.config_retiro_local && typeof actual.config_retiro_local === 'object' && !Array.isArray(actual.config_retiro_local))
@@ -13468,7 +13478,10 @@ function calcularGrossUpFlete(costoNetoRaw = 0, alicuotaPctRaw = 0) {
 }
 
 function buscarZonaLocalLamdaPorCp(cfgPaq = {}, cpDigits = '') {
-    if (!cfgPaq || !cfgPaq.reparto_local_lamda_activo) return null;
+    // Doble llave de gobernanza LAMDA: solo activa si LAMDA autorizó y además el flag operativo está encendido
+    if (!cfgPaq || cfgPaq.reparto_local_autorizado_lamda !== true || cfgPaq.reparto_local_lamda_activo !== true) {
+        return null;
+    }
     const cp = String(cpDigits || '').replace(/\D+/g, '').slice(0, 4);
     if (cp.length !== 4) return null;
     const zonas = Array.isArray(cfgPaq.zonas_locales_lamda) ? cfgPaq.zonas_locales_lamda : [];

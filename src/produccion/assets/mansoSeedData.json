@@ -103,7 +103,8 @@
       "carrier_dropoff"
     ],
     "alicuota_cobertura_flete_pct": 2.5,
-    "reparto_local_lamda_activo": true,
+    "reparto_local_autorizado_lamda": false,
+    "reparto_local_lamda_activo": false,
     "modo_local_reparto_lamda": "REEMPLAZAR_POSTAL",
     "zonas_locales_lamda": [
       {
