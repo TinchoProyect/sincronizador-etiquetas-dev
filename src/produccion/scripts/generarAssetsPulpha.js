@@ -14,16 +14,16 @@
  * - Normaliza `logo-termico-bn.png` a **1-bit puro 614×128** (#000000 y #FFFFFF únicamente,
  *   cero píxeles grises y cero transparencias) desde `logo-horizontal.svg` para máxima
  *   nitidez térmica en Zebra ZD220 (203 dpi).
- * - Genera el video promocional base `pulpha-bienvenida-master.mp4` (480×854, 14s, AAC)
- *   en `src/produccion/assets/videos/` y `data/nodos-fotos/videos-bienvenida/pulpha/`.
- *   Si ya existe, lo preserva intacto salvo que se pase `--force-video`.
+ * - Genera el video promocional HD `720×1280` (15s, mudo `-an`) delegando en `./generarVideoPulpha`
+ *   hacia `src/produccion/assets/videos/pulpha-bienvenida-mudo.mp4`.
+ *   Si ya existe, preserva los masters existentes salvo que se pase `--force-video`.
  * - 100% Marca Blanca (cero menciones a "LAMDA" en piezas públicas ni og-share/video).
  */
 
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
 const sharp = require('sharp');
+const { generarVideoPulphaMudo, OUT_VIDEO_MUDO_PATH } = require('./generarVideoPulpha');
 
 const ROOT_DIR = path.resolve(__dirname, '..', '..', '..');
 const OUT_IMG_DIR = path.join(ROOT_DIR, 'src', 'produccion', 'img', 'nodos', 'pulpha');
@@ -126,8 +126,8 @@ function buildOgShareSvg(horizontalData, isotipoData) {
   <text x="122" y="332" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="33" fill="${PALETA.texto}">Alimentos Saludables · Envíos en Gran La Plata</text>
   <rect x="122" y="368" width="956" height="148" rx="22" fill="${PALETA.superficie}" stroke="${PALETA.borde}" stroke-width="2"/>
   <rect x="122" y="388" width="10" height="108" rx="5" fill="${PALETA.primario}"/>
-  <text x="160" y="426" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="27" fill="${PALETA.primario}">Entrega programada todos los Jueves · Sin cargo</text>
-  <text x="160" y="472" font-family="Arial, Helvetica, sans-serif" font-weight="600" font-size="23" fill="${PALETA.textoSecundario}">Frutos secos, granolas y mixes · Cierre Miércoles 10:00 hs · Transferencia</text>
+  <text x="160" y="426" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="27" fill="${PALETA.primario}">Envío a domicilio sin cargo en tu zona</text>
+  <text x="160" y="472" font-family="Arial, Helvetica, sans-serif" font-weight="600" font-size="23" fill="${PALETA.textoSecundario}">Frutos secos, granolas y mixes · Entrega programada · Transferencia</text>
   <g opacity="0.10" transform="translate(880, 96) scale(${(wmScale * 18).toFixed(4)})">
     ${isotipoData.inner}
   </g>
@@ -217,225 +217,6 @@ async function svgToPngFile(svgStr, outPath, { width, height, background = null,
     await pipe.png().toFile(outPath);
 }
 
-function easeOutCubic(t) {
-    const x = Math.max(0, Math.min(1, t));
-    return 1 - Math.pow(1 - x, 3);
-}
-
-function clamp01(v) {
-    return Math.max(0, Math.min(1, v));
-}
-
-function buildVideoFrameSvg(frameIdx, totalFrames, principalData, horizontalData, isotipoData, W = 480, H = 854) {
-    const t = frameIdx / 30;
-    const progW = (((W - 72) * clamp01(frameIdx / Math.max(1, totalFrames - 1)))).toFixed(1);
-
-    const [, , pW] = principalData.viewBox.split(/\s+/).map(Number);
-    const [, , hW] = horizontalData.viewBox.split(/\s+/).map(Number);
-    const [, , iW] = isotipoData.viewBox.split(/\s+/).map(Number);
-
-    const pScale = 270 / pW;
-    const pX = ((W - 270) / 2).toFixed(1);
-    const hSmallScale = 178 / hW;
-    const isoScale = 110 / iW;
-
-    const horizontalBlancoInner = horizontalData.inner
-        .replace(/fill="#6E4D8B"/gi, 'fill="#FFFFFF"');
-
-    let body = '';
-    if (t < 3.6) {
-        const p = easeOutCubic(clamp01(t / 0.85));
-        const pSub = easeOutCubic(clamp01((t - 0.75) / 0.75));
-        const logoY = (195 + (1 - p) * 28).toFixed(1);
-
-        body = `
-          <rect x="0" y="0" width="${W}" height="${H}" fill="${PALETA.fondo}"/>
-          <rect x="0" y="0" width="${W}" height="18" fill="${PALETA.primario}"/>
-          <rect x="0" y="${H - 18}" width="${W}" height="18" fill="${PALETA.primario}"/>
-          <rect x="0" y="18" width="${W}" height="6" fill="${PALETA.coral}"/>
-          <g opacity="${p.toFixed(3)}" transform="translate(${pX}, ${logoY}) scale(${pScale.toFixed(4)})">
-            ${principalData.inner}
-          </g>
-          <g opacity="${pSub.toFixed(3)}">
-            <rect x="175" y="424" width="130" height="5" rx="2.5" fill="${PALETA.naranja}"/>
-            <text x="${W / 2}" y="476" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="24" fill="${PALETA.texto}">Alimentos Saludables</text>
-            <text x="${W / 2}" y="510" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="600" font-size="20" fill="${PALETA.textoSecundario}">La Plata · Berisso · Ensenada</text>
-            <rect x="48" y="556" width="${W - 96}" height="60" rx="18" fill="${PALETA.superficie}" stroke="${PALETA.borde}" stroke-width="2"/>
-            <text x="${W / 2}" y="594" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="19" fill="${PALETA.primario}">Frutos secos · Granolas · Mixes</text>
-          </g>
-        `;
-    } else if (t < 7.6) {
-        const lt = t - 3.6;
-        const pH = easeOutCubic(clamp01(lt / 0.55));
-        const p1 = easeOutCubic(clamp01((lt - 0.30) / 0.60));
-        const p2 = easeOutCubic(clamp01((lt - 0.85) / 0.60));
-        const p3 = easeOutCubic(clamp01((lt - 1.40) / 0.60));
-        const cards = [
-            { a: p1, y: 256, badge: 'SURTIDO FRESCO', accent: PALETA.primario, title: 'Frutos secos y mixes reales', sub: 'Fraccionados y listos para disfrutar' },
-            { a: p2, y: 394, badge: 'ENVÍO SIN CARGO', accent: PALETA.coral, title: 'Te llega los Jueves a tu puerta', sub: 'Cierre de pedidos los Miércoles 10:00 hs' },
-            { a: p3, y: 532, badge: '100% SIMPLE', accent: PALETA.naranja, title: 'Pagás fácil por Transferencia', sub: 'Confirmás desde el celu sin efectivo' }
-        ];
-        const cardsSvg = cards.map(c => {
-            const cy = (c.y + (1 - c.a) * 26).toFixed(1);
-            return `
-              <g opacity="${c.a.toFixed(3)}" transform="translate(0, ${cy})">
-                <rect x="34" y="0" width="${W - 68}" height="114" rx="20" fill="#FFFFFF" stroke="${PALETA.borde}" stroke-width="2"/>
-                <rect x="34" y="22" width="8" height="70" rx="4" fill="${c.accent}"/>
-                <text x="58" y="34" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="14" fill="${c.accent}">${c.badge}</text>
-                <text x="58" y="66" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="21" fill="${PALETA.texto}">${c.title}</text>
-                <text x="58" y="94" font-family="Arial, Helvetica, sans-serif" font-weight="400" font-size="16.5" fill="${PALETA.textoSecundario}">${c.sub}</text>
-              </g>
-            `;
-        }).join('');
-
-        body = `
-          <rect x="0" y="0" width="${W}" height="${H}" fill="${PALETA.fondo}"/>
-          <rect x="0" y="0" width="${W}" height="18" fill="${PALETA.primario}"/>
-          <rect x="0" y="${H - 18}" width="${W}" height="18" fill="${PALETA.primario}"/>
-          <rect x="0" y="18" width="${W}" height="6" fill="${PALETA.coral}"/>
-          <g transform="translate(34, 48) scale(${hSmallScale.toFixed(4)})">${horizontalData.inner}</g>
-          <g opacity="${pH.toFixed(3)}">
-            <text x="${W / 2}" y="158" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="17" fill="${PALETA.coral}">COMPRA ONLINE SIN VUELTAS</text>
-            <text x="${W / 2}" y="204" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="32" fill="${PALETA.primario}">1. Elegí tus favoritos</text>
-          </g>
-          ${cardsSvg}
-        `;
-    } else if (t < 11.2) {
-        const lt = t - 7.6;
-        const pH = easeOutCubic(clamp01(lt / 0.55));
-        const pC = easeOutCubic(clamp01((lt - 0.30) / 0.65));
-        const pQ = easeOutCubic(clamp01((lt - 0.85) / 0.65));
-
-        body = `
-          <rect x="0" y="0" width="${W}" height="${H}" fill="${PALETA.fondo}"/>
-          <rect x="0" y="0" width="${W}" height="18" fill="${PALETA.primario}"/>
-          <rect x="0" y="${H - 18}" width="${W}" height="18" fill="${PALETA.primario}"/>
-          <rect x="0" y="18" width="${W}" height="6" fill="${PALETA.naranja}"/>
-          <g transform="translate(34, 48) scale(${hSmallScale.toFixed(4)})">${horizontalData.inner}</g>
-          <g opacity="${pH.toFixed(3)}">
-            <text x="${W / 2}" y="158" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="17" fill="${PALETA.naranja}">REPARTO SEMANAL PROGRAMADO</text>
-            <text x="${W / 2}" y="204" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="31" fill="${PALETA.primario}">2. Recibís en tu casa</text>
-          </g>
-          <g opacity="${pC.toFixed(3)}">
-            <rect x="34" y="252" width="${W - 68}" height="224" rx="24" fill="${PALETA.primario}"/>
-            <text x="${W / 2}" y="298" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="16" fill="#FDE047">ENVÍO LOCAL SIN CARGO</text>
-            <text x="${W / 2}" y="344" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="28" fill="#FFFFFF">Todos los Jueves</text>
-            <text x="${W / 2}" y="378" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="20" fill="#EAE0F2">de 09:00 a 16:00 hs</text>
-            <rect x="96" y="402" width="${W - 192}" height="3" fill="${PALETA.coral}"/>
-            <text x="${W / 2}" y="440" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="19" fill="#FFFFFF">Ensenada · Berisso · Av. 72 y Casco</text>
-          </g>
-          <g opacity="${pQ.toFixed(3)}">
-            <rect x="34" y="510" width="${W - 68}" height="176" rx="22" fill="#FFFFFF" stroke="${PALETA.borde}" stroke-width="2"/>
-            <g transform="translate(58, 548) scale(${(84 / iW).toFixed(4)})">${isotipoData.inner}</g>
-            <text x="166" y="582" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="22" fill="${PALETA.primario}">Seguimiento en vivo</text>
-            <text x="166" y="616" font-family="Arial, Helvetica, sans-serif" font-weight="400" font-size="18" fill="${PALETA.textoSecundario}">Te avisamos cuando salimos</text>
-            <text x="166" y="642" font-family="Arial, Helvetica, sans-serif" font-weight="400" font-size="18" fill="${PALETA.textoSecundario}">para entregarte tu compra fresca</text>
-          </g>
-        `;
-    } else {
-        const lt = t - 11.2;
-        const p = easeOutCubic(clamp01(lt / 0.65));
-        const wScale = 270 / hW;
-        const wX = ((W - 270) / 2).toFixed(1);
-
-        body = `
-          <rect x="0" y="0" width="${W}" height="${H}" fill="${PALETA.primario}"/>
-          <rect x="0" y="0" width="${W}" height="14" fill="${PALETA.coral}"/>
-          <rect x="0" y="${H - 14}" width="${W}" height="14" fill="${PALETA.naranja}"/>
-          <g opacity="${p.toFixed(3)}">
-            <rect x="${((W - 144) / 2).toFixed(1)}" y="156" width="144" height="144" rx="34" fill="${PALETA.fondo}"/>
-            <g transform="translate(${((W - 110) / 2).toFixed(1)}, 181) scale(${isoScale.toFixed(4)})">${isotipoData.inner}</g>
-            <text x="${W / 2}" y="358" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="20" fill="#FDBA74">PEDÍ ONLINE HOY</text>
-            <g transform="translate(${wX}, 386) scale(${wScale.toFixed(4)})">${horizontalBlancoInner}</g>
-            <text x="${W / 2}" y="512" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="20" fill="#F3ECF6">Cierre Miércoles 10:00 hs · Entrega Jueves</text>
-            <rect x="44" y="558" width="${W - 88}" height="74" rx="20" fill="${PALETA.coral}"/>
-            <text x="${W / 2}" y="603" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="23" fill="#FFFFFF">Envío sin cargo en tu zona</text>
-          </g>
-        `;
-    }
-
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" fill-rule="evenodd" clip-rule="evenodd" shape-rendering="geometricPrecision">
-  ${body}
-  <rect x="36" y="${H - 46}" width="${W - 72}" height="6" rx="3" fill="rgba(245, 134, 52, 0.25)"/>
-  <rect x="36" y="${H - 46}" width="${progW}" height="6" rx="3" fill="${PALETA.naranja}"/>
-</svg>`;
-}
-
-async function generarVideoPromocionalMp4(outMp4Path, principalData, horizontalData, isotipoData) {
-    const ffmpeg = require('ffmpeg-static');
-    if (!ffmpeg || !fs.existsSync(ffmpeg)) {
-        throw new Error('Binario ffmpeg-static no disponible para generar video MP4.');
-    }
-    fs.mkdirSync(path.dirname(outMp4Path), { recursive: true });
-    const tmpMp4Path = outMp4Path + '.tmp.mp4';
-    if (fs.existsSync(tmpMp4Path)) fs.unlinkSync(tmpMp4Path);
-
-    const W = 480;
-    const H = 854;
-    const FPS = 30;
-    const DURATION_SEC = 14;
-    const TOTAL_FRAMES = FPS * DURATION_SEC;
-
-    const audioExpr = '0.035*(sin(2*PI*261.63*t)+0.8*sin(2*PI*329.63*t)+0.65*sin(2*PI*392.00*t))*sin(PI*min(t,0.8)/1.6)';
-    const ffArgs = [
-        '-y',
-        '-f', 'rawvideo',
-        '-pix_fmt', 'rgba',
-        '-s', `${W}x${H}`,
-        '-r', String(FPS),
-        '-i', 'pipe:0',
-        '-f', 'lavfi',
-        '-i', `aevalsrc='${audioExpr}|${audioExpr}':s=48000:d=${DURATION_SEC}`,
-        '-filter_complex', `[1:a]afade=t=in:st=0:d=0.6,afade=t=out:st=${DURATION_SEC - 1.0}:d=1.0[aud]`,
-        '-map', '0:v',
-        '-map', '[aud]',
-        '-c:v', 'libx264',
-        '-preset', 'medium',
-        '-profile:v', 'high',
-        '-pix_fmt', 'yuv420p',
-        '-crf', '22',
-        '-maxrate', '1800k',
-        '-bufsize', '3600k',
-        '-c:a', 'aac',
-        '-b:a', '128k',
-        '-ac', '2',
-        '-ar', '48000',
-        '-shortest',
-        '-movflags', '+faststart',
-        tmpMp4Path
-    ];
-
-    await new Promise((resolve, reject) => {
-        const proc = spawn(ffmpeg, ffArgs, { windowsHide: true });
-        let stderr = '';
-        proc.stderr.on('data', d => { stderr += d.toString(); });
-        proc.on('error', reject);
-        proc.on('close', code => {
-            if (code !== 0) {
-                return reject(new Error(`ffmpeg salió con código ${code}: ${stderr.slice(-500)}`));
-            }
-            resolve();
-        });
-
-        (async () => {
-            for (let f = 0; f < TOTAL_FRAMES; f++) {
-                const svg = buildVideoFrameSvg(f, TOTAL_FRAMES, principalData, horizontalData, isotipoData, W, H);
-                const rawBuf = await sharp(Buffer.from(svg)).resize(W, H).ensureAlpha().raw().toBuffer();
-                if (!proc.stdin.write(rawBuf)) {
-                    await new Promise(res => proc.stdin.once('drain', res));
-                }
-            }
-            proc.stdin.end();
-        })().catch(err => {
-            try { proc.kill('SIGKILL'); } catch (_) {}
-            reject(err);
-        });
-    });
-
-    if (fs.existsSync(outMp4Path)) fs.unlinkSync(outMp4Path);
-    fs.renameSync(tmpMp4Path, outMp4Path);
-}
-
 async function main() {
     fs.mkdirSync(OUT_IMG_DIR, { recursive: true });
     fs.mkdirSync(OUT_VIDEO_DIR, { recursive: true });
@@ -476,28 +257,32 @@ async function main() {
         path.join(OUT_IMG_DIR, 'logo-termico-bn.png')
     );
 
-    // Video promocional MP4 base (480x854, 14s, AAC) + copia en carpeta de ingesta
+    // Video promocional MP4 HD (720x1280, 15s, mudo -an) delegado a generarVideoPulpha.js
     const forceVideo = process.argv.includes('--force-video');
-    if (fs.existsSync(OUT_VIDEO_PATH) && !forceVideo) {
-        console.log(`ℹ️ [ASSETS-PULPHA] Video master ya existe y se preserva intacto: ${OUT_VIDEO_PATH} (pasá --force-video para regenerarlo).`);
+    if (fs.existsSync(OUT_VIDEO_MUDO_PATH) && !forceVideo) {
+        console.log(`ℹ️ [ASSETS-PULPHA] Video mudo ya existe y se preserva intacto: ${OUT_VIDEO_MUDO_PATH} (pasá --force-video para regenerarlo).`);
     } else {
-        await generarVideoPromocionalMp4(OUT_VIDEO_PATH, principalData, horizontalData, isotipoData);
+        await generarVideoPulphaMudo({ outMp4Path: OUT_VIDEO_MUDO_PATH });
     }
 
+    if (!fs.existsSync(OUT_VIDEO_PATH) || forceVideo) {
+        fs.copyFileSync(OUT_VIDEO_MUDO_PATH, OUT_VIDEO_PATH);
+    }
     if (!fs.existsSync(INGEST_VIDEO_PATH) || forceVideo) {
-        fs.copyFileSync(OUT_VIDEO_PATH, INGEST_VIDEO_PATH);
+        fs.copyFileSync(OUT_VIDEO_MUDO_PATH, INGEST_VIDEO_PATH);
     }
 
     const imgs = fs.readdirSync(OUT_IMG_DIR).sort().map(f => ({
         file: f,
         bytes: fs.statSync(path.join(OUT_IMG_DIR, f)).size
     }));
-    const vidBytes = fs.statSync(OUT_VIDEO_PATH).size;
+    const vidBytes = fs.statSync(OUT_VIDEO_MUDO_PATH).size;
     console.log(JSON.stringify({
         ok: true,
         imgDir: OUT_IMG_DIR,
         thermalStats,
         imgs,
+        videoMudoPath: OUT_VIDEO_MUDO_PATH,
         videoPath: OUT_VIDEO_PATH,
         ingestVideoPath: INGEST_VIDEO_PATH,
         videoBytes: vidBytes

@@ -256,12 +256,18 @@ async function main() {
         assert.strictEqual(Number(linkJuevesRow.tarifa_neta_override), 0);
         const rutaJuevesId = Number(linkJuevesRow.rm_id);
 
-        // Validar video bienvenida
+        // Validar video bienvenida HD (soporta tanto mudo pre-ingestado para CapCut como master musicalizado AAC)
         assert.strictEqual(pulphaRow.config_video_bienvenida?.tiene_video, true, 'Pulpha debe tener video de bienvenida ingestado');
-        assert.strictEqual(pulphaRow.config_video_bienvenida?.tiene_audio, true, 'Video de Pulpha debe tener pista de audio AAC');
+        assert.strictEqual(typeof pulphaRow.config_video_bienvenida?.tiene_audio, 'boolean', 'tiene_audio debe ser booleano');
+        assert.strictEqual(Number(pulphaRow.config_video_bienvenida?.width), 720, 'Video de Pulpha debe ser HD 720px de ancho');
+        assert.strictEqual(Number(pulphaRow.config_video_bienvenida?.height), 1280, 'Video de Pulpha debe ser 1280px de alto (9:16)');
+        assert(
+            fs.existsSync(path.resolve(__dirname, '../src/produccion/assets/videos/pulpha-bienvenida-mudo.mp4')),
+            'Debe existir archivo mudo para CapCut en src/produccion/assets/videos/pulpha-bienvenida-mudo.mp4'
+        );
         assert(
             fs.existsSync(path.resolve(__dirname, '../src/produccion/assets/videos/pulpha-bienvenida-master.mp4')),
-            'Debe existir master video en src/produccion/assets/videos/pulpha-bienvenida-master.mp4'
+            'Debe existir video base en src/produccion/assets/videos/pulpha-bienvenida-master.mp4'
         );
 
         console.log('✅ Pre-check estructural Pulpha OK (CB-NODO-005 ACTIVA, 0-colisión 441/608/619, thermal 1-bit 614x128, RUTA_JUEVES_LP $0).');
