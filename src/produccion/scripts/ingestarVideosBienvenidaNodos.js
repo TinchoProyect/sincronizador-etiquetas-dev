@@ -8,7 +8,7 @@
  *   node src/produccion/scripts/ingestarVideosBienvenidaNodos.js
  *
  * Opciones CLI:
- *   --slug=paraiso,moro,manso,kiosco-avenida  Lista de slugs a procesar (default: paraiso,moro,manso,kiosco-avenida)
+ *   --slug=paraiso,moro,manso,kiosco-avenida,pulpha  Lista de slugs a procesar (default: paraiso,moro,manso,kiosco-avenida,pulpha)
  *   --source-dir=<ruta>         Carpeta raíz con subcarpetas <slug>/*.mp4
  *   --activo=true|false         Perilla maestra inicial (default: true)
  *   --tienda=true|false         Mostrar acceso discreto en tienda (default: true)
@@ -33,12 +33,13 @@ const ETIQUETAS_DEFAULT_POR_SLUG = {
     paraiso: 'Ver presentación',
     moro: 'Ver presentación',
     manso: 'Ver presentación',
-    'kiosco-avenida': 'Ver presentación'
+    'kiosco-avenida': 'Ver presentación',
+    pulpha: 'Ver presentación'
 };
 
 function parseArgs(argv) {
     const out = {
-        slugs: ['paraiso', 'moro', 'manso', 'kiosco-avenida'],
+        slugs: ['paraiso', 'moro', 'manso', 'kiosco-avenida', 'pulpha'],
         sourceDir: '',
         activo: true,
         tienda: true,

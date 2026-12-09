@@ -1865,6 +1865,7 @@ httpServer.listen(PORT, () => {
     const { provisionarNodoManso } = require('./scripts/provisionarNodoManso');
     const { provisionarNodoMoro } = require('./scripts/provisionarNodoMoro');
     const { provisionarNodoKioscoAvenida } = require('./scripts/provisionarNodoKioscoAvenida');
+    const { provisionarNodoPulpha } = require('./scripts/provisionarNodoPulpha');
     const { migrarPerfilesOperativosNodos } = require('./scripts/migrarPerfilesOperativosNodos');
     const ejecutarBootstrapNodosConReintento = async (intento = 1) => {
         try {
@@ -1872,6 +1873,7 @@ httpServer.listen(PORT, () => {
             await provisionarNodoManso({ log: true });
             await provisionarNodoMoro({ log: true });
             await provisionarNodoKioscoAvenida({ log: true });
+            await provisionarNodoPulpha({ log: true });
             await migrarPerfilesOperativosNodos({ log: true });
         } catch (errManso) {
             if (intento < 3 && (errManso?.code === '40P01' || /deadlock/i.test(String(errManso?.message || '')))) {

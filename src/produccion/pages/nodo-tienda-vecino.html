@@ -364,20 +364,44 @@
         height: 34px;
       }
     }
-    @media (max-width: 385px) {
-      .hero-inner.has-live-cierre .brand-logo.has-principal-logo,
-      .hero-inner.has-live-cierre .brand-logo.has-principal-logo img {
-        max-width: 126px;
+    @media (max-width: 430px) {
+      .hero {
+        padding: 6px 10px;
+      }
+      .hero-inner.has-live-cierre {
+        gap: 8px;
+      }
+      .hero-inner.has-live-cierre .icon-appbar-btn {
+        width: 36px;
+        height: 36px;
+        min-width: 36px;
+        min-height: 36px;
+      }
+      .hero-inner.has-live-cierre .brand-box {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        padding: 0 2px;
       }
       .hero-inner.has-live-cierre .brand-logo.has-principal-logo {
-        height: 42px;
+        max-width: 100%;
+        height: 40px;
       }
-      .hero-inner.has-live-cierre .brand-logo.has-horizontal-logo,
-      .hero-inner.has-live-cierre .brand-logo.has-horizontal-logo img {
-        max-width: 120px;
+      .hero-inner.has-live-cierre .brand-logo.has-principal-logo img {
+        max-width: min(122px, 100%);
+        width: auto;
+        height: auto;
+        max-height: 40px;
       }
       .hero-inner.has-live-cierre .brand-logo.has-horizontal-logo {
-        height: 32px;
+        max-width: 100%;
+        height: 30px;
+      }
+      .hero-inner.has-live-cierre .brand-logo.has-horizontal-logo img {
+        max-width: min(116px, 100%);
+        width: auto;
+        height: auto;
+        max-height: 30px;
       }
       .hero-inner.has-live-cierre .brand-title {
         font-size: 0.96rem;
@@ -385,10 +409,20 @@
       .hero-inner.has-live-cierre .brand-sub {
         display: none;
       }
-      .cierre-live-pill {
+      .hero-inner.has-live-cierre .cierre-live-pill {
+        min-height: 32px;
         padding: 0 8px;
-        font-size: 0.71rem;
+        font-size: 0.70rem;
         gap: 4px;
+      }
+    }
+    @media (max-width: 359px) {
+      .hero-inner.has-live-cierre .brand-logo.has-principal-logo img,
+      .hero-inner.has-live-cierre .brand-logo.has-horizontal-logo img {
+        max-width: 96px;
+      }
+      .hero-inner.has-live-cierre .cierre-live-clock {
+        display: none;
       }
     }
     .icon-appbar-btn {

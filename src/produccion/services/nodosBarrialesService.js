@@ -1240,6 +1240,74 @@ function leerLogoZebraKioscoAvenidaDataUrl() {
     return null;
 }
 
+// Paleta oficial Pulpha extraída de SVG vectoriales (#6E4D8B Púrpura + #ED2F59 Coral + #F58634 Naranja)
+const TEMA_VISUAL_PULPHA_OFICIAL = {
+    paleta: {
+        primario: '#6E4D8B',
+        primario_oscuro: '#4E3466',
+        terracota: '#6E4D8B',
+        terracota_oscuro: '#4E3466',
+        ocre: '#F58634',
+        coral: '#ED2F59',
+        malva: '#A8929E',
+        pistacho: '#2F855A',
+        pistacho_texto: '#22543D',
+        pistacho_suave: '#EDF7F1',
+        amarillo_sol: '#F58634',
+        fondo: '#FAF7FB',
+        fondo_icono_tienda: '#FAF7FB',
+        superficie_calida: '#F3ECF6',
+        tarjeta: '#FFFFFF',
+        texto: '#23192D',
+        texto_secundario: '#5E4E6E',
+        borde: '#E4D9EA'
+    },
+    tipografia: {
+        familia: "'Nunito', sans-serif",
+        google_font: 'Nunito:wght@500;600;700;800;900'
+    },
+    logo_incluye_texto: true,
+    logos: {
+        principal: '/img/nodos/pulpha/logo-principal.svg',
+        principal_png: '/img/nodos/pulpha/logo-principal.png',
+        horizontal: '/img/nodos/pulpha/logo-horizontal.svg',
+        horizontal_png: '/img/nodos/pulpha/logo-horizontal.png',
+        gestor_header: '/img/nodos/pulpha/isotipo.svg',
+        vertical: '/img/nodos/pulpha/logo-cuadrado.svg',
+        vertical_png: '/img/nodos/pulpha/logo-cuadrado.png',
+        isotipo: '/img/nodos/pulpha/isotipo.svg',
+        isotipo_png: '/img/nodos/pulpha/isotipo.png',
+        favicon_svg: '/img/nodos/pulpha/favicon.svg',
+        favicon_32: '/img/nodos/pulpha/favicon-32.png',
+        apple_touch_icon: '/img/nodos/pulpha/apple-touch-icon.png',
+        icon_192: '/img/nodos/pulpha/icon-192.png',
+        icon_512: '/img/nodos/pulpha/icon-512.png',
+        og_share: '/img/nodos/pulpha/og-share.png',
+        zebra_mono: '/img/nodos/pulpha/logo-termico-bn.png'
+    }
+};
+
+const LOGO_ZPL_CONFIG_PULPHA_OFICIAL = {
+    width: 368,
+    height: 58,
+    threshold: 145,
+    mode: 'threshold',
+    padding: 4,
+    invert: false,
+    modo_cabecera: 'banner_completo',
+    iniciales: 'PU'
+};
+
+function leerLogoZebraPulphaDataUrl() {
+    const p = path.join(__dirname, '..', 'img', 'nodos', 'pulpha', 'logo-termico-bn.png');
+    try {
+        if (fs.existsSync(p)) {
+            return `data:image/png;base64,${fs.readFileSync(p).toString('base64')}`;
+        }
+    } catch (_) {}
+    return null;
+}
+
 function leerLogoZebraParaisoDataUrl() {
     const candidatos = [
         path.join(__dirname, '..', 'img', 'nodos', 'paraiso', 'paraiso-zebra-mono.png'),
@@ -28489,6 +28557,9 @@ module.exports = {
     TEMA_VISUAL_KIOSCO_AVENIDA_OFICIAL,
     LOGO_ZPL_CONFIG_KIOSCO_AVENIDA_OFICIAL,
     leerLogoZebraKioscoAvenidaDataUrl,
+    TEMA_VISUAL_PULPHA_OFICIAL,
+    LOGO_ZPL_CONFIG_PULPHA_OFICIAL,
+    leerLogoZebraPulphaDataUrl,
     versionarUrlAssetNodo,
     enriquecerTemaVisualConVersionAssets,
     obtenerFamiliasComercialesBunkerOficiales,
