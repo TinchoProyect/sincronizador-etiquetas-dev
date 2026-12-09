@@ -550,7 +550,54 @@ async function main() {
         const analitica = await obtenerFichaDetalleNodo(pulphaRow.id, { limit: 50 });
         const pedAnalitica = (analitica.pedidos_recientes || []).find(p => Number(p.id) === pedPulId);
         assert(pedAnalitica && Number(pedAnalitica.calificacion_estrellas) === 5, 'Centro Nodos Analítica debe exponer calificación');
-        console.log('✅ [4/6] PILAR 4 OK: Postventa QR cliente via Gateway guarda 5★ y deja parada chofer EN_CAMINO intacta.');
+
+        // Blindaje Gestor: en Pulpha (reparto programado) NO puede marcar ENTREGADO ni usar QR mostrador
+        const blkGestorPulphaEnt = await httpReq(
+            GW_URL,
+            'POST',
+            `/api/produccion/nodos/gestor/${pulphaRow.id}/pedidos/${pedPulId}/estado-entrega`,
+            { accion: 'ENTREGADO' },
+            { 'X-Forwarded-Host': 'tienda.lamdaser.com', 'x-nodo-gestor-token': pulphaGestorToken }
+        );
+        assert.strictEqual(blkGestorPulphaEnt.status, 403, `Gestor Pulpha no puede marcar ENTREGADO (dio ${blkGestorPulphaEnt.status}: ${blkGestorPulphaEnt.text})`);
+        afirmarSinLamda(blkGestorPulphaEnt.text, 'Error bloqueo entrega Gestor Pulpha');
+
+        const blkGestorPulphaQr = await httpReq(
+            GW_URL,
+            'POST',
+            `/api/produccion/nodos/gestor/${pulphaRow.id}/mostrador/validar-qr`,
+            { codigo: `https://tienda.lamdaser.com/tienda/pulpha?seguimiento=${pedPulToken}` },
+            { 'X-Forwarded-Host': 'tienda.lamdaser.com', 'x-nodo-gestor-token': pulphaGestorToken }
+        );
+        assert.strictEqual(blkGestorPulphaQr.status, 403, `Gestor Pulpha no puede validar QR mostrador (dio ${blkGestorPulphaQr.status}: ${blkGestorPulphaQr.text})`);
+        afirmarSinLamda(blkGestorPulphaQr.text, 'Error bloqueo QR mostrador Gestor Pulpha');
+
+        const postBlkState = (await db.query(`SELECT estado_entrega_lamda, hito_tracking_actual FROM public.nodos_pedidos_vecinos WHERE id = $1`, [pedPulId])).rows[0];
+        assert.strictEqual(postBlkState.estado_entrega_lamda, 'EN_CAMINO', 'Bloqueo debe dejar parada chofer EN_CAMINO');
+        assert.strictEqual(Number(postBlkState.hito_tracking_actual), 5, 'Bloqueo debe dejar hito_tracking_actual en 5');
+
+        // También en Manso postal (en Hito 4) el gestor NO puede marcar ENTREGADO ni usar QR mostrador
+        const mansoGestorToken = mansoRow.gestor_token || (await nodosService.generarGestorTokenNodo(mansoRow.id));
+        const pedManTokRow = (await db.query(`SELECT tracking_token, estado_operativo, hito_tracking_actual FROM public.nodos_pedidos_vecinos WHERE id = $1`, [pedManId])).rows[0];
+        await db.query(`UPDATE public.nodos_pedidos_vecinos SET hito_tracking_actual = 4 WHERE id = $1`, [pedManId]);
+        const blkGestorMansoEnt = await httpReq(
+            GW_URL,
+            'POST',
+            `/api/produccion/nodos/gestor/${mansoRow.id}/pedidos/${pedManId}/estado-entrega`,
+            { accion: 'ENTREGADO' },
+            { 'X-Forwarded-Host': 'tienda.lamdaser.com', 'x-nodo-gestor-token': mansoGestorToken }
+        );
+        assert.strictEqual(blkGestorMansoEnt.status, 403, `Gestor Manso postal no puede marcar ENTREGADO (dio ${blkGestorMansoEnt.status})`);
+        const blkGestorMansoQr = await httpReq(
+            GW_URL,
+            'POST',
+            `/api/produccion/nodos/gestor/${mansoRow.id}/mostrador/validar-qr`,
+            { codigo: `https://tienda.lamdaser.com/tienda/manso?seguimiento=${pedManTokRow.tracking_token}` },
+            { 'X-Forwarded-Host': 'tienda.lamdaser.com', 'x-nodo-gestor-token': mansoGestorToken }
+        );
+        assert.strictEqual(blkGestorMansoQr.status, 403, `Gestor Manso postal no puede validar QR mostrador (dio ${blkGestorMansoQr.status})`);
+        await db.query(`UPDATE public.nodos_pedidos_vecinos SET hito_tracking_actual = $2 WHERE id = $1`, [pedManId, Number(pedManTokRow.hito_tracking_actual || 3)]);
+        console.log('✅ [4/6] PILAR 4 OK: Postventa QR cliente guarda 5★ sin cerrar ruta + Blindaje Gestor bloquea entrega/QR en Pulpha y Manso postal (403).');
 
         // =====================================================================
         // PILAR 5: QR Chofer (/api/logistica/movil/entregas/escanear-qr)

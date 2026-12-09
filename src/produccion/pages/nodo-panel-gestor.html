@@ -9928,7 +9928,7 @@
         ${bannersPrepHtml}
 
         <div class="card">
-          ${(esMostrador || (mod.retiro_punto && GSTATE.nodo?.permitir_retiro_nodo !== false)) ? `
+          ${(!esEc && GSTATE.nodo?.permitir_retiro_nodo !== false && (esMostrador || mod.retiro_punto)) ? `
             <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px;">
               ${esMostrador ? `
                 <input type="search" id="input-busqueda-mostrador" data-testid="input-busqueda-mostrador"
@@ -10033,7 +10033,14 @@
               const urlSeg = obtenerUrlSeguimientoPedidoGestor(p);
               const puedeSalirReparto = !esEc && mod.hoja_de_ruta && esEnvio && hito === 4;
               const permiteEfvoActivo = Boolean(!GSTATE.nodo?.solo_transferencia_bancaria && (esEfvo || GSTATE.nodo?.cobro_efectivo_entrega || mod.cobro_efectivo_entrega));
-              const puedeMarcarEntregado = (hito === 4 || hito === 5) && (pagado || (esEfvo && permiteEfvoActivo));
+              const esRutaLocalPed = ['ENVIO_LOCAL_PROGRAMADO', 'LOGISTICA_LOCAL_LAMDA'].includes(String(p.postal_operador || '').toUpperCase()) || Boolean(p.ruta_maestra_id || p.id_ruta_lamda || p.estado_entrega_lamda);
+              const esEntregaPropiaGestor = !esPostal && !esRutaLocalPed && (
+                (modUpper === 'RETIRO_NODO' && GSTATE.nodo?.permitir_retiro_nodo !== false) ||
+                (modUpper === 'ENVIO_BARRIAL' && !esEc) ||
+                Boolean(p.incluido_reparto_manual && !esEc) ||
+                Boolean(p.ausente_pasa_retirar && !esEc)
+              );
+              const puedeMarcarEntregado = esEntregaPropiaGestor && (hito === 4 || hito === 5) && (pagado || (esEfvo && permiteEfvoActivo));
               const reclamoPed = !pagado && Boolean(p.reclamo_pago_no_recibido);
               const declaradoPed = !pagado ? Number(p.monto_declarado_cliente || 0) : 0;
               const acreditadoParcialPed = !pagado ? Number(p.monto_acreditado_banco || 0) : 0;
@@ -10041,7 +10048,6 @@
               const compAvisoPed = avisosPed.find(a => a.tiene_comprobante);
               const titularAvisoPed = avisosPed.find(a => a.titular_emisor)?.titular_emisor || '';
 
-              const esRutaLocalPed = ['ENVIO_LOCAL_PROGRAMADO', 'LOGISTICA_LOCAL_LAMDA'].includes(String(p.postal_operador || '').toUpperCase()) || Boolean(p.ruta_maestra_id);
               const opLbl = esRutaLocalPed ? 'Envío a domicilio' : (p.postal_operador === 'ANDREANI' ? 'Andreani' : 'Correo Argentino');
               const guiaPostal = String(p.postal_numero_tracking || '').trim();
               const urlCarrier = String(p.postal_url_tracking_carrier || '').trim();
@@ -10266,6 +10272,16 @@
     function tocarBotonEntregadoGestor(pedidoId) {
       const p = (GSTATE.pedidos || []).find(x => Number(x.id) === Number(pedidoId));
       if (!p || !GSTATE.nodo) return;
+      const modUp = String(p.modalidad_entrega || '').toUpperCase();
+      const opPostUp = String(p.postal_operador || '').toUpperCase();
+      const esNoPresencial = esPerfilEcommerceGestor() ||
+        ['PAQUETERIA_DOMICILIO', 'PAQUETERIA_SUCURSAL', 'ENCOMIENDA', 'ENVIO_POSTAL', 'ENVIO_LOCAL_PROGRAMADO'].includes(modUp) ||
+        ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(opPostUp) ||
+        Boolean(p.ruta_maestra_id || p.id_ruta_lamda || p.estado_entrega_lamda);
+      if (esNoPresencial) {
+        mostrarAvisoPantallaGestor('Este pedido se gestiona por logística de entrega; solo el repartidor puede confirmar la entrega.', 'error');
+        return;
+      }
       if (p.pago_confirmado) {
         avanzarEstadoEntregaGestor(p.id, 'ENTREGADO', false);
         return;

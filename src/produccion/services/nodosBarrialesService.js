@@ -26136,6 +26136,63 @@ async function confirmarRecepcionLotePorGestor(nodoId, canastoId, payload = {}) 
  *  - Hito 6 ('ENTREGADO' -> ENTREGADO_VECINO, desde Hito 4 o 5), con opción unificada
  *    de registrar el cobro en efectivo en el mismo paso.
  */
+function evaluarPermisoEntregaGestor(ped = {}) {
+    const modUpper = String(ped.modalidad_entrega || '').trim().toUpperCase();
+    const opPostal = String(ped.postal_operador || ped.operador_postal || '').trim().toUpperCase();
+    const esLogisticaLocalLamda = Boolean(
+        ped.ruta_maestra_id ||
+        ped.id_ruta_lamda ||
+        ped.estado_entrega_lamda ||
+        ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(opPostal)
+    );
+    const esPaqueteriaPostal = Boolean(
+        ['PAQUETERIA_DOMICILIO', 'PAQUETERIA_SUCURSAL', 'ENCOMIENDA', 'ENVIO_POSTAL', 'ENVIO_LOCAL_PROGRAMADO'].includes(modUpper) ||
+        (ped.envio_postal_id && !esLogisticaLocalLamda)
+    );
+
+    if (esLogisticaLocalLamda) {
+        return {
+            permitidoEstadoEntrega: false,
+            permitidoMostradorQr: false,
+            motivoBloqueo: 'Este pedido se entrega por reparto a domicilio programado; su entrega se registra exclusivamente desde la hoja de ruta del repartidor.'
+        };
+    }
+
+    if (esPaqueteriaPostal) {
+        return {
+            permitidoEstadoEntrega: false,
+            permitidoMostradorQr: false,
+            motivoBloqueo: 'Este pedido corresponde a envío postal; su entrega se actualiza desde el seguimiento logístico.'
+        };
+    }
+
+    const permiteRetiroLocal = ped.permitir_retiro_nodo !== false;
+    const esRetiroPresencial = (modUpper === 'RETIRO_NODO' && permiteRetiroLocal) || Boolean(ped.ausente_pasa_retirar);
+    const esRepartoBarrialGestor = modUpper === 'ENVIO_BARRIAL' || Boolean(ped.incluido_reparto_manual);
+
+    if (esRetiroPresencial) {
+        return {
+            permitidoEstadoEntrega: true,
+            permitidoMostradorQr: true,
+            motivoBloqueo: ''
+        };
+    }
+
+    if (esRepartoBarrialGestor) {
+        return {
+            permitidoEstadoEntrega: true,
+            permitidoMostradorQr: false,
+            motivoBloqueo: 'El escáner de retiro en mostrador solo aplica a pedidos con retiro presencial en el local.'
+        };
+    }
+
+    return {
+        permitidoEstadoEntrega: false,
+        permitidoMostradorQr: false,
+        motivoBloqueo: 'El retiro presencial en mostrador no está habilitado para este pedido.'
+    };
+}
+
 async function actualizarEstadoEntregaVecinoPorGestor(nodoId, pedidoId, payload = {}) {
     await asegurarEsquemaNodosBarriales();
 
@@ -26152,9 +26209,12 @@ async function actualizarEstadoEntregaVecinoPorGestor(nodoId, pedidoId, payload 
 
     const pedRes = await db.query(
         `SELECT npv.*, nm.nombre_marca, nm.gestor_nombre, nm.slug, nm.activo AS nodo_activo,
-                nm.direccion_retiro AS nodo_direccion_retiro
+                nm.direccion_retiro AS nodo_direccion_retiro,
+                nm.perfil_operativo, nm.permitir_retiro_nodo, nm.permitir_envio_barrial,
+                ep.id AS envio_postal_id, ep.operador_postal AS postal_operador
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+         LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
          WHERE npv.id = $1 AND npv.nodo_id = $2
          LIMIT 1`,
         [pid, nid]
@@ -26172,6 +26232,13 @@ async function actualizarEstadoEntregaVecinoPorGestor(nodoId, pedidoId, payload 
     const estOpActual = String(ped.estado_operativo || '').toUpperCase();
     if (estOpActual === 'ANULADO' || estOpActual === 'DEVUELTO_SIN_ENTREGAR') {
         throw new Error(`No se puede avanzar la entrega de un pedido ${estOpActual === 'ANULADO' ? 'anulado' : 'devuelto'}.`);
+    }
+
+    const permGestor = evaluarPermisoEntregaGestor(ped);
+    if (!permGestor.permitidoEstadoEntrega) {
+        const errPerm = new Error(permGestor.motivoBloqueo);
+        errPerm.statusCode = 403;
+        throw errPerm;
     }
 
     const hitoActual = Number(ped.hito_tracking_actual || resolverHitoDesdeEstadoOperativo(ped.estado_operativo, ped.secuencia_operativa_lamda));
@@ -26405,18 +26472,22 @@ async function validarQrRetiroMostradorGestor(nodoId, payload = {}) {
     let pedRes = { rows: [] };
     if (parsed.tracking_token) {
         pedRes = await db.query(
-            `SELECT npv.*, nm.nombre_marca, nm.cobro_efectivo_entrega, nm.modulos_activos, nm.perfil_operativo
+            `SELECT npv.*, nm.nombre_marca, nm.cobro_efectivo_entrega, nm.modulos_activos, nm.perfil_operativo,
+                    nm.permitir_retiro_nodo, ep.id AS envio_postal_id, ep.operador_postal AS postal_operador
              FROM public.nodos_pedidos_vecinos npv
              JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+             LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
              WHERE npv.tracking_token = $1
              LIMIT 1`,
             [parsed.tracking_token]
         );
     } else if (parsed.codigo_pedido) {
         pedRes = await db.query(
-            `SELECT npv.*, nm.nombre_marca, nm.cobro_efectivo_entrega, nm.modulos_activos, nm.perfil_operativo
+            `SELECT npv.*, nm.nombre_marca, nm.cobro_efectivo_entrega, nm.modulos_activos, nm.perfil_operativo,
+                    nm.permitir_retiro_nodo, ep.id AS envio_postal_id, ep.operador_postal AS postal_operador
              FROM public.nodos_pedidos_vecinos npv
              JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+             LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
              WHERE UPPER(TRIM(npv.codigo_pedido)) = UPPER(TRIM($1))
              LIMIT 1`,
             [parsed.codigo_pedido]
@@ -26434,6 +26505,13 @@ async function validarQrRetiroMostradorGestor(nodoId, payload = {}) {
         const errForb = new Error('Este código QR corresponde a otro punto de entrega y no pertenece a tu tienda.');
         errForb.statusCode = 403;
         throw errForb;
+    }
+
+    const permMostrador = evaluarPermisoEntregaGestor(ped);
+    if (!permMostrador.permitidoMostradorQr) {
+        const errMod = new Error(permMostrador.motivoBloqueo);
+        errMod.statusCode = 403;
+        throw errMod;
     }
 
     if (parsed.token_prefijo) {
