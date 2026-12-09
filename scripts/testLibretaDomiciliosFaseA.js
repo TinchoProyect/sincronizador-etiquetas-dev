@@ -439,12 +439,117 @@ async function main() {
         }
         console.log('✅ [6/7] Mi Cuenta libreta sync + 0 textos nacionales en Pulpha + Toggle Gestor OK.');
 
-        // 9. No-regresión de portales existentes
+        // 9. Gateway :3005 E2E real con host externo (simula tráfico QR Cloudflare / tienda.lamdaser.com)
+        assert.strictEqual(FranjaHelper.formatearDireccionCalleAlturaLegible('139', '4271'), 'Calle 139 Nº 4271');
+        assert.strictEqual(FranjaHelper.formatearDireccionCalleAlturaLegible('35', '152'), 'Calle 35 Nº 152');
+        assert.strictEqual(FranjaHelper.formatearDireccionCalleAlturaLegible('Av. 72', '1200'), 'Av. 72 Nº 1200');
+        assert.strictEqual(FranjaHelper.sanitizarAliasDomicilioLegible('Envío Gran La Plata', 'CASA'), 'Casa');
+
+        const gwUrl = 'http://127.0.0.1:3005';
+        const gwHealth = await fetch(`${gwUrl}/health`).catch(() => null);
+        assert(gwHealth && gwHealth.status === 200, 'El Gateway :3005 debe estar encendido para la verificación E2E de portal público');
+
+        const extCfHeaders = { 'X-Forwarded-Host': 'test-lab.trycloudflare.com' };
+        const extProdHeaders = { 'X-Forwarded-Host': 'tienda.lamdaser.com' };
+
+        const helperGwRes = await fetch(`${gwUrl}/shared/franja-horaria-helper.js`, { headers: extProdHeaders });
+        assert.strictEqual(helperGwRes.status, 200, 'GET /shared/franja-horaria-helper.js por Gateway :3005 con host externo debe devolver 200');
+        const helperJsTxt = await helperGwRes.text();
+        assert(helperJsTxt.includes('formatearDireccionCalleAlturaLegible'), 'Helper servido por Gateway debe incluir formatearDireccionCalleAlturaLegible');
+
+        // CRUD completo /mi-libreta a través del Gateway :3005 con host externo
+        const gwListRes = await apiJson(gwUrl, 'GET', `/api/produccion/nodos/tienda/${SLUG_PULPHA}/mi-libreta`, null, {
+            'x-portal-token': portalToken,
+            ...extCfHeaders
+        });
+        assert.strictEqual(gwListRes.status, 200, `GET /mi-libreta por Gateway :3005 falló: ${JSON.stringify(gwListRes.json)}`);
+
+        const gwPostRes = await apiJson(gwUrl, 'POST', `/api/produccion/nodos/tienda/${SLUG_PULPHA}/mi-libreta`, {
+            ambito: 'LOCAL',
+            alias: 'Casa',
+            icono: 'CASA',
+            calle: '139',
+            altura: '4271',
+            localidad: 'Gran La Plata',
+            latitud: -34.9412,
+            longitud: -57.9912,
+            franja_codigo: 'MANANA',
+            es_predeterminado: false
+        }, { 'x-portal-token': portalToken, ...extCfHeaders });
+        assert.strictEqual(gwPostRes.status, 200, `POST /mi-libreta por Gateway :3005 falló: ${JSON.stringify(gwPostRes.json)}`);
+        const gwDomId = Number(gwPostRes.json.domicilio.id);
+        assert.strictEqual(gwPostRes.json.domicilio.direccion_legible, 'Calle 139 Nº 4271');
+        assert.strictEqual(gwPostRes.json.domicilio.titulo_card, 'Casa — Calle 139 Nº 4271');
+
+        const gwPutRes = await apiJson(gwUrl, 'PUT', `/api/produccion/nodos/tienda/${SLUG_PULPHA}/mi-libreta/${gwDomId}`, {
+            ambito: 'LOCAL',
+            alias: 'Casa',
+            icono: 'CASA',
+            calle: '139',
+            altura: '4271',
+            localidad: 'La Plata',
+            latitud: -34.9412,
+            longitud: -57.9912,
+            franja_codigo: 'TARDE',
+            es_predeterminado: false
+        }, { 'x-portal-token': portalToken, ...extProdHeaders });
+        assert.strictEqual(gwPutRes.status, 200, `PUT /mi-libreta por Gateway :3005 falló: ${JSON.stringify(gwPutRes.json)}`);
+        assert.strictEqual(gwPutRes.json.domicilio.franja_horaria_preferida, 'Tarde (13:00 a 18:00 hs)');
+
+        const gwDefRes = await apiJson(gwUrl, 'POST', `/api/produccion/nodos/tienda/${SLUG_PULPHA}/mi-libreta/${gwDomId}/predeterminado`, {}, {
+            'x-portal-token': portalToken,
+            ...extCfHeaders
+        });
+        assert.strictEqual(gwDefRes.status, 200, `POST /predeterminado por Gateway :3005 falló: ${JSON.stringify(gwDefRes.json)}`);
+        assert.strictEqual(gwDefRes.json.domicilio.es_predeterminado, true);
+
+        // Cambio de dirección y horario sobre pedido pendiente p2 vía Gateway :3005
+        const gwBadEntAuth = await apiJson(gwUrl, 'PUT', `/api/produccion/nodos/tienda/${SLUG_PULPHA}/pedidos/${encodeURIComponent(p2.codigo_pedido)}/entrega`, {
+            domicilio_vecino_id: gwDomId,
+            franja_codigo: 'TARDE'
+        }, { ...extProdHeaders });
+        assert.strictEqual(gwBadEntAuth.status, 403, 'PUT /entrega sin credenciales debe devolver 403');
+
+        const gwBadFranjaEnt = await apiJson(gwUrl, 'PUT', `/api/produccion/nodos/tienda/${SLUG_PULPHA}/pedidos/${encodeURIComponent(p2.tracking_token)}/entrega`, {
+            domicilio_vecino_id: gwDomId,
+            franja_horaria: 'cuando caiga el sol'
+        }, { 'x-portal-token': portalToken, ...extProdHeaders });
+        assert.strictEqual(gwBadFranjaEnt.status, 400, 'PUT /entrega debe rechazar franja texto libre con 400');
+
+        const gwOkEnt = await apiJson(gwUrl, 'PUT', `/api/produccion/nodos/tienda/${SLUG_PULPHA}/pedidos/${encodeURIComponent(p2.tracking_token)}/entrega`, {
+            domicilio_vecino_id: gwDomId,
+            franja_codigo: 'TARDE'
+        }, { 'x-portal-token': portalToken, ...extCfHeaders });
+        assert.strictEqual(gwOkEnt.status, 200, `PUT /pedidos/:ref/entrega por Gateway :3005 falló: ${JSON.stringify(gwOkEnt.json)}`);
+        assert(String(gwOkEnt.json.pedido.direccion_entrega || '').includes('Calle 139 Nº 4271'), 'Debe formatear direccion_entrega legible');
+        assert.strictEqual(gwOkEnt.json.pedido.franja_horaria_cliente, 'Tarde (13:00 a 18:00 hs)');
+
+        const gwSegUpd = await apiJson(gwUrl, 'GET', `/api/produccion/nodos/tienda/${SLUG_PULPHA}/seguimiento/${encodeURIComponent(p2.tracking_token)}`, null, extProdHeaders);
+        assert.strictEqual(gwSegUpd.status, 200);
+        assert.strictEqual(Number(gwSegUpd.json.pedido.domicilio_vecino_id), gwDomId);
+        assert.strictEqual(gwSegUpd.json.pedido.franja_horaria_cliente, 'Tarde (13:00 a 18:00 hs)');
+        afirmarSinMencionLamdaRecursivo(gwSegUpd.json, 'gwSegUpd', new Set(['ruta_referencia_origen']));
+
+        const gwDelRes = await apiJson(gwUrl, 'DELETE', `/api/produccion/nodos/tienda/${SLUG_PULPHA}/mi-libreta/${gwDomId}`, null, {
+            'x-portal-token': portalToken,
+            ...extProdHeaders
+        });
+        assert.strictEqual(gwDelRes.status, 200, `DELETE /mi-libreta por Gateway :3005 falló: ${JSON.stringify(gwDelRes.json)}`);
+
+        // Regresión fail-closed en host público a través de Gateway :3005
+        const gwPriv1 = await apiJson(gwUrl, 'GET', '/api/produccion/nodos/admin/nodos', null, extProdHeaders);
+        assert.strictEqual(gwPriv1.status, 403, 'GET /admin/nodos con host público debe seguir bloqueado con 403');
+        const gwPriv2 = await apiJson(gwUrl, 'PATCH', '/api/produccion/nodos/ofertas-gestor/1', { precio_venta_vecino: 999 }, extCfHeaders);
+        assert.strictEqual(gwPriv2.status, 403, 'PATCH /ofertas-gestor con host público debe seguir bloqueado con 403');
+
+        console.log('✅ [7/8] Gateway :3005 (host externo) CRUD /mi-libreta + PUT /pedidos/:ref/entrega + fail-closed 403 OK.');
+
+        // 10. No-regresión de portales existentes
         for (const s of ['pulpha', 'paraiso', 'manso', 'moro', 'kiosco-avenida']) {
             const r = await apiJson(baseUrl, 'GET', `/api/produccion/nodos/portal/${s}`);
             assert.strictEqual(r.status, 200, `Portal ${s} falló (${r.status})`);
         }
-        console.log('✅ [7/7] No-regresión en 5 portales OK.');
+        console.log('✅ [8/8] No-regresión en 5 portales OK.');
         console.log('🎉 [TEST-LIBRETA-FASE-A] TODAS LAS PRUEBAS PASARON EXITOSAMENTE.');
     } finally {
         console.log('🧹 [TEST-LIBRETA-FASE-A] Limpiando fixtures sintéticos...');

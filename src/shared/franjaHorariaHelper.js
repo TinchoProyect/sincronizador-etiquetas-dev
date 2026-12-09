@@ -218,15 +218,47 @@
         };
     }
 
-    function normalizarIconoAliasDomicilio(aliasRaw, iconoRaw) {
+    function sanitizarAliasDomicilioLegible(aliasRaw, iconoRaw = 'CASA') {
         const icoCand = String(iconoRaw || '').trim().toUpperCase();
         const icono = ICONOS_DOMICILIO.includes(icoCand) ? icoCand : 'CASA';
         const meta = ICONOS_DOMICILIO_META[icono] || ICONOS_DOMICILIO_META.CASA;
-        const aliasClean = String(aliasRaw || '')
+        const limpio = String(aliasRaw || '')
             .replace(/\blamda\b/gi, '')
             .replace(/\s+/g, ' ')
             .trim()
             .slice(0, 50);
+        if (!limpio || /^env[ií]o(\s+a)?\b/i.test(limpio) || /^sin\s+alias$/i.test(limpio)) {
+            return meta.defaultAlias;
+        }
+        return limpio;
+    }
+
+    function formatearDireccionCalleAlturaLegible(calleRaw, alturaRaw, sinNumero = false) {
+        const calleClean = String(calleRaw || '').replace(/\s+/g, ' ').trim();
+        if (!calleClean) return '';
+        const prefijoVialRe = /^(?:calle|av(?:\.|enida)?|diag(?:\.|onal)?|bv(?:\.|oulevar)?|bulevar|pasaje|pje(?:\.)?|ruta|camino|autopista|plaza|manzana|lote|mz)\b/i;
+        const empiezaConDigito = /^\d/.test(calleClean);
+        const calleLegible = (empiezaConDigito && !prefijoVialRe.test(calleClean))
+            ? `Calle ${calleClean}`
+            : calleClean;
+        const altClean = String(alturaRaw || '').replace(/\s+/g, ' ').trim();
+        if (Boolean(sinNumero) || /^s\/?n$/i.test(altClean)) {
+            return `${calleLegible} S/N`;
+        }
+        if (!altClean) {
+            return calleLegible;
+        }
+        if (/^(?:n[°ºo.]?|nro\.?|#)\s*/i.test(altClean)) {
+            return `${calleLegible} ${altClean}`.replace(/\s+/g, ' ').trim();
+        }
+        return `${calleLegible} Nº ${altClean}`;
+    }
+
+    function normalizarIconoAliasDomicilio(aliasRaw, iconoRaw) {
+        const icoCand = String(iconoRaw || '').trim().toUpperCase();
+        const icono = ICONOS_DOMICILIO.includes(icoCand) ? icoCand : 'CASA';
+        const meta = ICONOS_DOMICILIO_META[icono] || ICONOS_DOMICILIO_META.CASA;
+        const aliasClean = sanitizarAliasDomicilioLegible(aliasRaw, icono);
         return {
             icono,
             emoji: meta.emoji,
@@ -256,6 +288,8 @@
         ICONOS_DOMICILIO_META,
         OPCIONES_HORA_30MIN,
         normalizarFranjaHoraria,
+        sanitizarAliasDomicilioLegible,
+        formatearDireccionCalleAlturaLegible,
         normalizarIconoAliasDomicilio,
         formatearFranjaDesdeRegistro
     };

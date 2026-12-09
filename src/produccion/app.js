@@ -74,6 +74,7 @@ app.use((req, res, next) => {
         /^\/seguimiento(\/[^/]+)?\/?$/i.test(p) ||
         /^\/sw-nodo-pwa\.js$/i.test(p) ||
         ((req.method === 'GET' || req.method === 'HEAD') && /^\/vendor\/jsqr\.js$/i.test(p)) ||
+        ((req.method === 'GET' || req.method === 'HEAD') && /^\/shared\/(?:franja-horaria-helper|geo-poligono-helper|rutas-maestras-calendario-helper)\.js$/i.test(p)) ||
         /^\/(favicon\.ico|robots\.txt)$/i.test(p);
 
     const esApiNodoPermitida = esApiPublicaNodoPermitida(req.method, p);

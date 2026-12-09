@@ -4534,6 +4534,24 @@ router.put('/tienda/:slug/pedidos/:codigoOToken/editar', limitarPedidosPublicos,
     }
 });
 
+router.put('/tienda/:slug/pedidos/:codigoOToken/entrega', limitarPedidosPublicos, async (req, res) => {
+    try {
+        const pedAuth = await _resolverPedidoAutorizadoVecino(req.params.slug, req.params.codigoOToken, {
+            ...(req.body || {}),
+            portal_token: req.body?.portal_token || req.headers['x-portal-token'] || req.query?.portal_token || ''
+        });
+        const resultado = await nodosService.cambiarEntregaPedidoPendienteVecino(
+            pedAuth.id,
+            req.body || {},
+            { actorTipo: 'VECINO', actorNombre: pedAuth.vecino_nombre || 'Comprador' }
+        );
+        _dispararTelemetriaAutogestionPedido(req, pedAuth, 'pedido_editado', `Entrega actualizada #${pedAuth.codigo_pedido}`);
+        return res.json(resultado);
+    } catch (error) {
+        return res.status(error.statusCode || 400).json({ ok: false, ...(error.code ? { code: error.code } : {}), error: error.message });
+    }
+});
+
 router.post('/tienda/:slug/pedidos/:codigoOToken/cancelar', limitarPedidosPublicos, async (req, res) => {
     try {
         const pedAuth = await _resolverPedidoAutorizadoVecino(req.params.slug, req.params.codigoOToken, req.body || {});

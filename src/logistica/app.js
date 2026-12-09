@@ -84,7 +84,12 @@ const allowedOrigins = [
 const corsOptions = {
     origin: function (origin, callback) {
         // Permitir requests sin origin (ej. apps móviles nativas, Postman, curl)
-        if (!origin || allowedOrigins.includes(origin) || /^https?:\/\/(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|100\.\d+\.\d+\.\d+)(:\d+)?$/i.test(origin)) {
+        if (
+            !origin ||
+            allowedOrigins.includes(origin) ||
+            /^https?:\/\/(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|100\.\d+\.\d+\.\d+)(:\d+)?$/i.test(origin) ||
+            /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(origin)
+        ) {
             callback(null, true);
         } else {
             console.warn(`[CORS] Origen denegado: ${origin}`);
@@ -92,7 +97,7 @@ const corsOptions = {
         }
     },
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Lamda-Physical-Station', 'X-Lamda-Physical-Token', 'X-Lamda-Print-Token', 'X-Nodo-Gestor-Token', 'X-Nodo-Context-Slug'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Lamda-Physical-Station', 'X-Lamda-Physical-Token', 'X-Lamda-Print-Token', 'X-Nodo-Gestor-Token', 'X-Nodo-Context-Slug', 'X-Portal-Token', 'X-Visitor-Id'],
     credentials: true
 };
 
@@ -408,40 +413,58 @@ app.use('/api/presupuestos', createProxyMiddleware({
     }
 }));
 
+const PRODUCCION_PROXY_TARGET = String(process.env.PRODUCCION_PROXY_TARGET || 'http://127.0.0.1:3002').replace(/\/+$/, '');
+
+function reenviarHostPublicoProxyNodos(proxyReq, req) {
+    const fwdHost = req.headers['x-forwarded-host'] || req.headers.host;
+    if (fwdHost && !/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(String(fwdHost).trim())) {
+        proxyReq.setHeader('x-forwarded-host', fwdHost);
+    }
+}
+
+// Proxy hacia el módulo de Producción (target configurable para tests de Gateway)
 // Proxy para las transacciones API de Supabase (puerto 3002)
 app.use('/api/supabase', createProxyMiddleware({
-    target: 'http://127.0.0.1:3002',
+    target: PRODUCCION_PROXY_TARGET,
     changeOrigin: true,
     pathRewrite: (path, req) => {
         return '/api/supabase' + req.url; 
     },
-    onError: (err, req, res) => {
-        console.error('[LOGISTICA] ❌ Error en Proxy de Supabase (API):', err.message);
-        res.status(503).json({ error: 'Módulo de producción/Supabase fuera de línea.' });
+    on: {
+        error: (err, req, res) => {
+            console.error('[LOGISTICA] ❌ Error en Proxy de Supabase (API):', err.message);
+            if (!res.headersSent) res.status(503).json({ error: 'Módulo de producción/Supabase fuera de línea.' });
+        }
     }
 }));
 
 // Proxy para las transacciones API de Producción (puerto 3002)
 app.use('/api/produccion', createProxyMiddleware({
-    target: 'http://127.0.0.1:3002',
+    target: PRODUCCION_PROXY_TARGET,
     changeOrigin: true,
+    xfwd: true,
     pathRewrite: (path, req) => {
         return '/api/produccion' + req.url; 
     },
-    onError: (err, req, res) => {
-        console.error('[LOGISTICA] ❌ Error en Proxy de Producción (API):', err.message);
-        res.status(503).json({ error: 'Módulo de producción fuera de línea.' });
+    on: {
+        proxyReq: reenviarHostPublicoProxyNodos,
+        error: (err, req, res) => {
+            console.error('[LOGISTICA] ❌ Error en Proxy de Producción (API):', err.message);
+            if (!res.headersSent) res.status(503).json({ error: 'Módulo de producción fuera de línea.' });
+        }
     }
 }));
 
 // Alias espejo para Admin de Imágenes Base Elementales Nodos (:3002)
 app.use('/api/nodos/admin/imagenes-base', createProxyMiddleware({
-    target: 'http://127.0.0.1:3002',
+    target: PRODUCCION_PROXY_TARGET,
     changeOrigin: true,
     pathRewrite: (_p, req) => '/api/produccion/nodos/admin/imagenes-base' + (req.url === '/' ? '' : req.url),
-    onError: (err, _req, res) => {
-        console.error('[LOGISTICA] ❌ Error en Proxy Imágenes Base Nodos:', err.message);
-        res.status(503).json({ ok: false, error: 'Módulo de imágenes base Nodos fuera de línea.' });
+    on: {
+        error: (err, _req, res) => {
+            console.error('[LOGISTICA] ❌ Error en Proxy Imágenes Base Nodos:', err.message);
+            if (!res.headersSent) res.status(503).json({ ok: false, error: 'Módulo de imágenes base Nodos fuera de línea.' });
+        }
     }
 }));
 
@@ -453,30 +476,36 @@ app.use('/api/nodos/admin/imagenes-base', createProxyMiddleware({
         }
         return next();
     }, createProxyMiddleware({
-        target: 'http://127.0.0.1:3002',
+        target: PRODUCCION_PROXY_TARGET,
         changeOrigin: true,
+        xfwd: true,
         pathRewrite: (pathUrl, req) => {
             if (req.url === '/') return nodoPrefix;
             if (req.url.startsWith('/?')) return nodoPrefix + req.url.slice(1);
             return nodoPrefix + req.url;
         },
-        onError: (err, req, res) => {
-            console.error(`[LOGISTICA] ❌ Error en Proxy de Nodos (${nodoPrefix}):`, err.message);
-            res.status(503).send('Módulo de Nodos Barriales fuera de línea.');
+        on: {
+            proxyReq: reenviarHostPublicoProxyNodos,
+            error: (err, req, res) => {
+                console.error(`[LOGISTICA] ❌ Error en Proxy de Nodos (${nodoPrefix}):`, err.message);
+                if (!res.headersSent) res.status(503).send('Módulo de Nodos Barriales fuera de línea.');
+            }
         }
     }));
 });
 
 // Proxy para las transacciones API de Tiempos y Métricas de Producción (puerto 3002)
 app.use('/api/tiempos', createProxyMiddleware({
-    target: 'http://127.0.0.1:3002',
+    target: PRODUCCION_PROXY_TARGET,
     changeOrigin: true,
     pathRewrite: (path, req) => {
         return '/api/tiempos' + req.url; 
     },
-    onError: (err, req, res) => {
-        console.error('[LOGISTICA] ❌ Error en Proxy de Tiempos (API):', err.message);
-        res.status(503).json({ error: 'Módulo de tiempos fuera de línea.' });
+    on: {
+        error: (err, req, res) => {
+            console.error('[LOGISTICA] ❌ Error en Proxy de Tiempos (API):', err.message);
+            if (!res.headersSent) res.status(503).json({ error: 'Módulo de tiempos fuera de línea.' });
+        }
     }
 }));
 

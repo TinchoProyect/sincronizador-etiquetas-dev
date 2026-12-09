@@ -29,9 +29,13 @@ const PUBLIC_NODOS_API_ALLOWLIST = [
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/pedidos\/[^/]+\/(?:aviso-pago|cancelar|cambiar-medio-pago)\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/pedidos\/[^/]+\/editar\/?$/i, scope: 'PUBLIC_TIENDA' },
 
-    // Login público del Panel del Gestor y actualización de libreta de domicilios en Mi Cuenta
+    // Login público del Panel del Gestor y libreta multi-domicilio del comprador
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/[^/]+\/login\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/mi-cuenta\/[^/]+\/domicilios\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['GET', 'POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/mi-libreta\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['PUT', 'DELETE'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/mi-libreta\/\d+\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/mi-libreta\/\d+\/predeterminado\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/pedidos\/[^/]+\/entrega\/?$/i, scope: 'PUBLIC_TIENDA' },
 
     // Panel del Gestor: Ofertas, Álbum de Fotos/Videos y Grupos
     // NOTA DE SEGURIDAD: `PATCH /ofertas-gestor/:id` permanece estrictamente BLOQUEADO (uso exclusivo de Pizarra LAMDA).

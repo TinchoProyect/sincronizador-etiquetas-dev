@@ -4813,9 +4813,19 @@ function evaluarCapacidadesGestionPedidoVecino(ped = {}, ctx = {}) {
         motivoBloqueo = 'El pedido ya posee comprobante/factura asociada.';
     }
 
+    const operadorPostal = String(envioPostal?.operador_postal || ped.operador_postal || '').trim().toUpperCase();
+    const modEntrega = String(ped.modalidad_entrega || '').trim().toUpperCase();
+    const esEntregaDomicilio = modEntrega === 'ENVIO_BARRIAL' || modEntrega === 'PAQUETERIA_DOMICILIO';
+    const cfgPaqCap = nodo ? normalizarConfigPaqueteria(nodo.config_paqueteria) : {};
+    const esLocalDomicilio = modEntrega === 'ENVIO_BARRIAL' ||
+        Boolean(ped.ruta_maestra_id) ||
+        ['ENVIO_LOCAL_PROGRAMADO', 'LOGISTICA_LOCAL_LAMDA'].includes(operadorPostal) ||
+        (esEntregaDomicilio && (cfgPaqCap.cobertura_nacional_activa === false || cfgPaqCap.solo_ruta_local === true));
+
     const estaSuspendido = estOp === 'SUSPENDIDO_NODO';
     const puedeEditarVecino = !bloqueadoOperativamente && !estaSuspendido && !tienePagoAcreditado;
     const puedeCancelarVecino = !bloqueadoOperativamente && !estaSuspendido && !tienePagoAcreditado;
+    const puedeCambiarEntregaVecino = esEntregaDomicilio && !bloqueadoOperativamente && !estaSuspendido && (esLocalDomicilio || !tienePagoAcreditado);
     const puedeCambiarAEfectivoVecino = !bloqueadoOperativamente && !estaSuspendido && !tienePagoAcreditado && medioPago === 'TRANSFERENCIA' && nodoAllowsCash;
 
     const puedeEditarGestor = !bloqueadoOperativamente;
@@ -4827,6 +4837,7 @@ function evaluarCapacidadesGestionPedidoVecino(ped = {}, ctx = {}) {
     return {
         puede_editar_vecino: puedeEditarVecino,
         puede_cancelar_vecino: puedeCancelarVecino,
+        puede_cambiar_entrega_vecino: puedeCambiarEntregaVecino,
         puede_cambiar_a_efectivo_vecino: puedeCambiarAEfectivoVecino,
         puede_editar_gestor: puedeEditarGestor,
         puede_suspender_gestor: puedeSuspenderGestor,
@@ -4836,6 +4847,7 @@ function evaluarCapacidadesGestionPedidoVecino(ped = {}, ctx = {}) {
         vecino: {
             puede_editar: puedeEditarVecino,
             puede_cancelar: puedeCancelarVecino,
+            puede_cambiar_entrega: puedeCambiarEntregaVecino,
             puede_cambiar_a_efectivo: puedeCambiarAEfectivoVecino
         },
         gestor: {
@@ -14645,7 +14657,10 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             if (datosPostalesValidados.modalidad_postal === 'SUCURSAL') {
                 dirPostalFormateada = `${datosPostalesValidados.sucursal_nombre} — ${datosPostalesValidados.localidad_nombre}, ${datosPostalesValidados.provincia_nombre} (CP ${datosPostalesValidados.cp_destino})`;
             } else {
-                const parteCalle = `${datosPostalesValidados.calle} ${datosPostalesValidados.altura}${datosPostalesValidados.piso_depto ? ` (${datosPostalesValidados.piso_depto})` : ''}`;
+                const parteCalleBase = esLogisticaLocalLamda
+                    ? FranjaHelper.formatearDireccionCalleAlturaLegible(datosPostalesValidados.calle, datosPostalesValidados.altura, Boolean(postalRaw?.sin_numero))
+                    : `${datosPostalesValidados.calle} ${datosPostalesValidados.altura}`;
+                const parteCalle = `${parteCalleBase}${datosPostalesValidados.piso_depto ? ` (${datosPostalesValidados.piso_depto})` : ''}`;
                 dirPostalFormateada = `${parteCalle}, ${datosPostalesValidados.localidad_nombre}, ${datosPostalesValidados.provincia_nombre} (CP ${datosPostalesValidados.cp_destino})`;
             }
         }
@@ -15075,12 +15090,12 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 corteCicloPedido.fecha_corte_ciclo_label || null,
                 domEstructurado ? domEstructurado.tipo_domicilio : 'CASA',
                 domEstructurado ? domEstructurado.domicilio_tipo_otro : null,
-                domEstructurado ? domEstructurado.domicilio_calle : null,
-                domEstructurado ? domEstructurado.domicilio_altura : null,
-                domEstructurado ? Boolean(domEstructurado.domicilio_sin_numero) : false,
-                domEstructurado ? domEstructurado.domicilio_piso_depto : null,
+                domEstructurado ? domEstructurado.domicilio_calle : (datosPostalesValidados?.calle || null),
+                domEstructurado ? domEstructurado.domicilio_altura : (datosPostalesValidados?.altura || null),
+                domEstructurado ? Boolean(domEstructurado.domicilio_sin_numero) : Boolean(postalRaw?.sin_numero),
+                domEstructurado ? domEstructurado.domicilio_piso_depto : (datosPostalesValidados?.piso_depto || null),
                 domEstructurado ? domEstructurado.domicilio_entrecalles : null,
-                domEstructurado ? domEstructurado.domicilio_referencia : null,
+                domEstructurado ? domEstructurado.domicilio_referencia : (datosPostalesValidados?.referencias_domicilio || null),
                 rutaMaestraIdPedido,
                 rutaMaestraZonaIdPedido,
                 domicilioVecinoIdPedido,
@@ -23082,6 +23097,327 @@ async function reanudarPedidoVecinoNodo(pedidoId, payload = {}) {
 }
 
 /**
+ * Permite al comprador (o Gestor) cambiar la dirección de entrega y/o franja horaria estructurada
+ * de un pedido pendiente antes del armado/despacho.
+ */
+async function cambiarEntregaPedidoPendienteVecino(pedidoId, payload = {}, opts = {}) {
+    await asegurarEsquemaNodosBarriales();
+    await libretaDomiciliosService.asegurarEsquemaLibretaDomicilios();
+
+    const actorTipo = String(opts.actorTipo || payload.actor_tipo || 'GESTOR').toUpperCase() === 'VECINO' ? 'VECINO' : 'GESTOR';
+    const actorNombre = String(opts.actorNombre || payload.actor_nombre || (actorTipo === 'VECINO' ? 'Comprador' : 'Gestor del Nodo')).trim();
+    const domicilioVecinoIdReq = payload.domicilio_vecino_id ? Number(payload.domicilio_vecino_id) : null;
+    if (payload.domicilio_vecino_id !== undefined && payload.domicilio_vecino_id !== null && payload.domicilio_vecino_id !== '' && (!Number.isInteger(domicilioVecinoIdReq) || domicilioVecinoIdReq <= 0)) {
+        const errDomBad = new Error('Identificador de dirección inválido.');
+        errDomBad.statusCode = 400;
+        throw errDomBad;
+    }
+
+    const tieneFranjaReq = Boolean(
+        payload.franja_horaria !== undefined ||
+        payload.franja_codigo !== undefined ||
+        payload.franja_desde !== undefined ||
+        payload.franja_hasta !== undefined ||
+        payload.franja_horaria_preferida !== undefined ||
+        payload.franja_horaria_cliente !== undefined
+    );
+    const franjaInput = payload.franja_horaria !== undefined
+        ? payload.franja_horaria
+        : (tieneFranjaReq ? {
+            franja_codigo: payload.franja_codigo,
+            franja_desde: payload.franja_desde,
+            franja_hasta: payload.franja_hasta,
+            franja_horaria_preferida: payload.franja_horaria_preferida,
+            franja_horaria_cliente: payload.franja_horaria_cliente
+        } : null);
+    const franjaValidada = tieneFranjaReq
+        ? FranjaHelper.normalizarFranjaHoraria(franjaInput, { obligatorio: false })
+        : null;
+    if (franjaValidada && !franjaValidada.ok) {
+        const errFr = new Error(franjaValidada.error);
+        errFr.statusCode = 400;
+        throw errFr;
+    }
+
+    if (!domicilioVecinoIdReq && !tieneFranjaReq) {
+        const errNada = new Error('Seleccioná una dirección de tu libreta o un rango horario para actualizar el pedido.');
+        errNada.statusCode = 400;
+        throw errNada;
+    }
+
+    const client = await db.connect();
+    let slugNodoOut = '';
+    let trackingTokenOut = '';
+    try {
+        await client.query('BEGIN');
+
+        const pedRes = await client.query(
+            `SELECT npv.*,
+                    nm.slug AS nm_slug, nm.perfil_operativo, nm.modulos_activos, nm.cobro_efectivo_entrega, nm.config_paqueteria,
+                    nle.estado_canasto, nle.debito_cta_cte_registrado, nle.liquidacion_cerrada,
+                    pr.secuencia AS pres_secuencia, pr.factura_id AS pres_factura_id,
+                    npep.id AS postal_row_id, npep.operador_postal AS postal_operador, npep.modalidad_postal AS postal_modalidad,
+                    npep.numero_tracking AS postal_numero_tracking, npep.estado_envio AS postal_estado_envio,
+                    npep.cp_destino AS postal_cp_destino, npep.localidad_nombre AS postal_localidad_nombre,
+                    npep.provincia_codigo AS postal_provincia_codigo, npep.provincia_nombre AS postal_provincia_nombre
+             FROM public.nodos_pedidos_vecinos npv
+             JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+             LEFT JOIN public.nodos_lotes_estacion nle ON nle.id = npv.lote_canasto_id
+             LEFT JOIN public.presupuestos pr ON pr.id = npv.presupuesto_id_local
+             LEFT JOIN public.nodos_pedidos_envios_postales npep ON npep.pedido_id = npv.id
+             WHERE npv.id = $1::int
+             FOR UPDATE OF npv`,
+            [Number(pedidoId)]
+        );
+        if (pedRes.rows.length === 0) {
+            const errNf = new Error('Pedido vecinal no encontrado.');
+            errNf.statusCode = 404;
+            throw errNf;
+        }
+        const ped = pedRes.rows[0];
+        slugNodoOut = ped.nm_slug || '';
+        trackingTokenOut = ped.tracking_token || '';
+
+        const cfgCanalEd = await pagosBancariosService.obtenerConfiguracionBancariaCanalNodos(client);
+        const caps = evaluarCapacidadesGestionPedidoVecino(ped, {
+            nodo: ped,
+            presupuesto: {
+                secuencia: ped.pres_secuencia || ped.secuencia_operativa_lamda,
+                factura_id: ped.pres_factura_id || null
+            },
+            lote: {
+                estado_canasto: ped.estado_canasto,
+                debito_cta_cte_registrado: ped.debito_cta_cte_registrado,
+                liquidacion_cerrada: ped.liquidacion_cerrada
+            },
+            envioPostal: ped.postal_row_id
+                ? {
+                    operador_postal: ped.postal_operador,
+                    numero_tracking: ped.postal_numero_tracking,
+                    estado_envio: ped.postal_estado_envio
+                }
+                : null,
+            soloTransferenciaCanal: Boolean(cfgCanalEd.solo_transferencia_bancaria)
+        });
+
+        if (actorTipo === 'VECINO' && !caps.puede_cambiar_entrega_vecino) {
+            const errCap = new Error(caps.motivo_bloqueo || 'Este pedido ya no admite cambios de dirección u horario desde la tienda.');
+            errCap.statusCode = 409;
+            throw errCap;
+        }
+        if (actorTipo !== 'VECINO' && !caps.puede_editar_gestor) {
+            const errCap = new Error(caps.motivo_bloqueo || 'Este pedido ya no admite modificaciones.');
+            errCap.statusCode = 409;
+            throw errCap;
+        }
+
+        let domRow = null;
+        if (domicilioVecinoIdReq) {
+            if (!ped.vecino_id) {
+                const errNoVec = new Error('Este pedido no tiene una libreta de direcciones asociada.');
+                errNoVec.statusCode = 403;
+                throw errNoVec;
+            }
+            const domRes = await client.query(
+                `SELECT *
+                 FROM public.nodos_vecinos_domicilios
+                 WHERE id = $1::int
+                   AND vecino_id = $2::int
+                   AND nodo_id = $3::int
+                   AND activo = true
+                 LIMIT 1`,
+                [domicilioVecinoIdReq, Number(ped.vecino_id), Number(ped.nodo_id)]
+            );
+            if (domRes.rows.length === 0) {
+                const errDomNf = new Error('La dirección elegida no pertenece a tu libreta personal.');
+                errDomNf.statusCode = 403;
+                throw errDomNf;
+            }
+            domRow = domRes.rows[0];
+        }
+
+        const esPostalDomicilio = Boolean(ped.postal_row_id);
+        const nuevaCalle = domRow ? String(domRow.calle || '').trim() : (ped.domicilio_calle || '');
+        const nuevaAltura = domRow ? (domRow.sin_numero ? 'S/N' : String(domRow.altura || '').trim()) : (ped.domicilio_altura || '');
+        const nuevoSinNumero = domRow ? Boolean(domRow.sin_numero) : Boolean(ped.domicilio_sin_numero);
+        const nuevoPiso = domRow ? (domRow.piso_depto || null) : (ped.domicilio_piso_depto || null);
+        const nuevoEntre = domRow ? (domRow.entrecalles || null) : (ped.domicilio_entrecalles || null);
+        const nuevaRef = domRow ? (domRow.referencia || null) : (ped.domicilio_referencia || null);
+        const nuevaLoc = domRow ? (domRow.localidad || ped.postal_localidad_nombre || 'La Plata') : (ped.postal_localidad_nombre || 'La Plata');
+        const nuevaProvCod = domRow ? (domRow.provincia_codigo || ped.postal_provincia_codigo || 'AR-B') : (ped.postal_provincia_codigo || 'AR-B');
+        const nuevaProvNom = domRow ? (domRow.provincia_nombre || ped.postal_provincia_nombre || 'Buenos Aires') : (ped.postal_provincia_nombre || 'Buenos Aires');
+        const nuevoCp = domRow ? (domRow.cp || ped.postal_cp_destino || '1900') : (ped.postal_cp_destino || '1900');
+
+        let direccionEntregaNueva = ped.direccion_entrega || '';
+        if (domRow) {
+            const calleLegible = FranjaHelper.formatearDireccionCalleAlturaLegible(nuevaCalle, nuevaAltura, nuevoSinNumero);
+            const pisoParte = nuevoPiso ? ` (${nuevoPiso})` : '';
+            const partes = [
+                `${calleLegible}${pisoParte}`.trim(),
+                nuevaLoc || '',
+                esPostalDomicilio ? `${nuevaProvNom} (CP ${nuevoCp})` : ''
+            ].filter(Boolean);
+            direccionEntregaNueva = partes.join(', ').slice(0, 260) || ped.direccion_entrega;
+        }
+
+        let franjaFinalObj = null;
+        if (franjaValidada) {
+            franjaFinalObj = franjaValidada;
+        } else if (domRow && domRow.franja_codigo) {
+            const fDom = FranjaHelper.formatearFranjaDesdeRegistro(domRow);
+            franjaFinalObj = fDom || { vacia: true };
+        } else if (ped.franja_codigo_cliente) {
+            const fPed = FranjaHelper.formatearFranjaDesdeRegistro({
+                franja_codigo: ped.franja_codigo_cliente,
+                franja_desde: ped.franja_desde_cliente,
+                franja_hasta: ped.franja_hasta_cliente
+            });
+            franjaFinalObj = fPed || { vacia: true };
+        } else {
+            franjaFinalObj = { vacia: true };
+        }
+
+        const fCod = franjaFinalObj && !franjaFinalObj.vacia ? franjaFinalObj.franja_codigo : null;
+        const fDes = franjaFinalObj && !franjaFinalObj.vacia ? franjaFinalObj.franja_desde : null;
+        const fHas = franjaFinalObj && !franjaFinalObj.vacia ? franjaFinalObj.franja_hasta : null;
+        const fLbl = franjaFinalObj && !franjaFinalObj.vacia ? franjaFinalObj.franja_label : null;
+
+        const latNueva = domRow && domRow.latitud != null ? Number(domRow.latitud) : (ped.latitud != null ? Number(ped.latitud) : null);
+        const lngNueva = domRow && domRow.longitud != null ? Number(domRow.longitud) : (ped.longitud != null ? Number(ped.longitud) : null);
+        const gpsNueva = domRow && domRow.latitud != null ? (domRow.gps_origen || 'LIBRETA_GUARDADA') : (ped.gps_origen || null);
+
+        const updRes = await client.query(
+            `UPDATE public.nodos_pedidos_vecinos
+             SET domicilio_vecino_id = COALESCE($2::int, domicilio_vecino_id),
+                 direccion_entrega = $3,
+                 domicilio_calle = COALESCE(NULLIF($4::varchar, ''), domicilio_calle),
+                 domicilio_altura = COALESCE(NULLIF($5::varchar, ''), domicilio_altura),
+                 domicilio_sin_numero = $6,
+                 domicilio_piso_depto = $7,
+                 domicilio_entrecalles = $8,
+                 domicilio_referencia = $9,
+                 entrecalles_referencia = COALESCE($10::varchar, entrecalles_referencia),
+                 latitud = COALESCE($11::numeric, latitud),
+                 longitud = COALESCE($12::numeric, longitud),
+                 gps_origen = COALESCE($13::varchar, gps_origen),
+                 franja_codigo_cliente = $14,
+                 franja_desde_cliente = $15::time,
+                 franja_hasta_cliente = $16::time,
+                 franja_horaria_cliente = $17,
+                 editado_at = NOW(),
+                 editado_por = $18,
+                 updated_at = NOW()
+             WHERE id = $1::int
+             RETURNING id, codigo_pedido, domicilio_vecino_id, direccion_entrega, domicilio_calle, domicilio_altura,
+                       domicilio_sin_numero, domicilio_piso_depto, domicilio_referencia, latitud, longitud,
+                       franja_codigo_cliente, franja_desde_cliente, franja_hasta_cliente, franja_horaria_cliente`,
+            [
+                ped.id,
+                domRow ? Number(domRow.id) : null,
+                direccionEntregaNueva,
+                nuevaCalle,
+                nuevaAltura,
+                nuevoSinNumero,
+                nuevoPiso,
+                nuevoEntre,
+                nuevaRef,
+                nuevaRef || nuevoEntre || null,
+                latNueva,
+                lngNueva,
+                gpsNueva,
+                fCod,
+                fDes,
+                fHas,
+                fLbl,
+                actorTipo
+            ]
+        );
+
+        if (domRow) {
+            await client.query(
+                `UPDATE public.nodos_vecinos_domicilios
+                 SET ultimo_uso_at = NOW(), updated_at = NOW()
+                 WHERE id = $1::int`,
+                [Number(domRow.id)]
+            );
+        }
+
+        if (ped.postal_row_id && domRow) {
+            await client.query(
+                `UPDATE public.nodos_pedidos_envios_postales
+                 SET calle = COALESCE(NULLIF($2::varchar, ''), calle),
+                     altura = COALESCE(NULLIF($3::varchar, ''), altura),
+                     piso_depto = $4,
+                     referencias_domicilio = $5,
+                     localidad_nombre = COALESCE(NULLIF($6::varchar, ''), localidad_nombre),
+                     provincia_codigo = COALESCE(NULLIF($7::varchar, ''), provincia_codigo),
+                     provincia_nombre = COALESCE(NULLIF($8::varchar, ''), provincia_nombre),
+                     cp_destino = COALESCE(NULLIF($9::varchar, ''), cp_destino),
+                     updated_at = NOW()
+                 WHERE pedido_id = $1::int
+                   AND COALESCE(estado_envio, 'PENDIENTE_DESPACHO') NOT IN ('DESPACHADO', 'EN_TRANSITO', 'ENTREGADO')`,
+                [
+                    ped.id,
+                    nuevaCalle,
+                    nuevaAltura,
+                    nuevoPiso,
+                    nuevaRef,
+                    nuevaLoc,
+                    nuevaProvCod,
+                    nuevaProvNom,
+                    nuevoCp
+                ]
+            );
+        }
+
+        const partesEvento = [];
+        if (domRow) {
+            const aliasEv = FranjaHelper.sanitizarAliasDomicilioLegible(domRow.alias, domRow.icono);
+            partesEvento.push(`dirección → ${aliasEv} (${FranjaHelper.formatearDireccionCalleAlturaLegible(nuevaCalle, nuevaAltura, nuevoSinNumero)})`);
+        }
+        if (fLbl) {
+            partesEvento.push(`horario → ${fLbl}`);
+        }
+        await client.query(
+            `INSERT INTO public.nodos_pedidos_eventos_tracking (
+                pedido_id, nodo_id, hito_numero, estado_operativo, origen_evento, actor, detalle
+             ) VALUES ($1::int, $2::int, $3::int, $4, $5, $6, $7)`,
+            [
+                ped.id,
+                ped.nodo_id,
+                Math.max(1, Number(ped.hito_tracking_actual || 1)),
+                String(ped.estado_operativo || 'CONFIRMADO_VECINO'),
+                actorTipo === 'VECINO' ? 'EDICION_ENTREGA_VECINO' : 'EDICION_ENTREGA_GESTOR',
+                actorNombre,
+                `Actualización de entrega (#${ped.codigo_pedido}): ${partesEvento.join(' · ')}`
+            ]
+        );
+
+        await client.query('COMMIT');
+        const pedUpd = updRes.rows[0];
+        const trackingActualizado = (slugNodoOut && trackingTokenOut)
+            ? await obtenerSeguimientoPublicoPedidoVecino(slugNodoOut, trackingTokenOut).catch(() => null)
+            : null;
+        return {
+            ok: true,
+            pedido: {
+                ...pedUpd,
+                franja_desde_cliente: pedUpd.franja_desde_cliente ? String(pedUpd.franja_desde_cliente).slice(0, 5) : null,
+                franja_hasta_cliente: pedUpd.franja_hasta_cliente ? String(pedUpd.franja_hasta_cliente).slice(0, 5) : null,
+                latitud: pedUpd.latitud != null ? Number(pedUpd.latitud) : null,
+                longitud: pedUpd.longitud != null ? Number(pedUpd.longitud) : null
+            },
+            tracking_actualizado: trackingActualizado
+        };
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
+/**
  * Permite cambiar un pedido pendiente de TRANSFERENCIA -> EFECTIVO (solo si el Nodo tiene Efectivo activo y sin pago acreditado).
  * Si el corte del ciclo venció, lo reprograma al próximo ciclo abierto y lo promueve desde Standby hacia Armado.
  */
@@ -24471,6 +24807,14 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
         total_vecino: Number(pedidoRow.total_vecino || 0),
         observaciones_vecino: pedidoRow.observaciones_vecino || '',
         created_at: pedidoRow.created_at,
+        domicilio_vecino_id: pedidoRow.domicilio_vecino_id ? Number(pedidoRow.domicilio_vecino_id) : null,
+        domicilio_calle: pedidoRow.domicilio_calle || null,
+        domicilio_altura: pedidoRow.domicilio_altura || null,
+        domicilio_sin_numero: Boolean(pedidoRow.domicilio_sin_numero),
+        franja_codigo_cliente: pedidoRow.franja_codigo_cliente || null,
+        franja_desde_cliente: pedidoRow.franja_desde_cliente ? String(pedidoRow.franja_desde_cliente).slice(0, 5) : null,
+        franja_hasta_cliente: pedidoRow.franja_hasta_cliente ? String(pedidoRow.franja_hasta_cliente).slice(0, 5) : null,
+        franja_horaria_cliente: pedidoRow.franja_horaria_cliente || null,
         envio_postal: envioPostal ? (() => {
             const esLocalEp = Boolean(pedidoRow.ruta_maestra_id) || ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(envioPostal.operador_postal || '').toUpperCase());
             return {
@@ -28720,6 +29064,7 @@ module.exports = {
     reabrirLiquidacionCanastoPrueba,
     anularPedidoVecinoNodo,
     editarItemsPedidoVecinoNodo,
+    cambiarEntregaPedidoPendienteVecino,
     suspenderPedidoVecinoNodo,
     reanudarPedidoVecinoNodo,
     cambiarMedioPagoPedidoVecinoNodo,

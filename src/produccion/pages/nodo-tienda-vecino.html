@@ -3727,7 +3727,17 @@
     <div class="video-bienvenida-sheet" id="modal-video-bienvenida-sheet"></div>
   </div>
 
-  <!-- Modal Editor de Dirección (Mi Cuenta -> Mis direcciones de entrega) -->
+  <!-- Modal Rápido de Libreta: Mis Direcciones y Horarios (acceso 1 toque) -->
+  <div class="modal-backdrop" id="modal-libreta-direcciones-tienda" data-testid="modal-libreta-direcciones-tienda" style="z-index:298;" onclick="if(event.target===this) cerrarModalMisDireccionesTienda()">
+    <div class="modal-card" id="modal-libreta-direcciones-tienda-content" style="max-width:480px; padding:16px; max-height:92dvh; overflow-y:auto;"></div>
+  </div>
+
+  <!-- Modal para Cambiar Dirección u Horario de Entrega en un Pedido Pendiente -->
+  <div class="modal-backdrop" id="modal-cambiar-entrega-pedido" data-testid="modal-cambiar-entrega-pedido" style="z-index:299;" onclick="if(event.target===this) cerrarModalCambiarEntregaPedido()">
+    <div class="modal-card" id="modal-cambiar-entrega-pedido-content" style="max-width:480px; padding:16px; max-height:92dvh; overflow-y:auto;"></div>
+  </div>
+
+  <!-- Modal Editor de Dirección (Mi Cuenta / Libreta -> Mis direcciones de entrega) -->
   <div class="modal-backdrop" id="modal-editor-libreta-mc" data-testid="modal-editor-libreta-mc" style="z-index:305;" onclick="if(event.target===this) cerrarEditorDireccionMiCuenta()">
     <div class="modal-card" id="modal-editor-libreta-mc-content" style="max-width:480px; padding:16px; max-height:92dvh; overflow-y:auto;"></div>
   </div>
@@ -5763,6 +5773,73 @@
       renderCatalogo();
     }
 
+    function formatearTarjetaDomicilioLibretaUi(dom = {}) {
+      const fh = window.FranjaHorariaHelper;
+      const icono = String(dom.icono || 'CASA').toUpperCase();
+      const emoji = dom.emoji || fh?.ICONOS_DOMICILIO_META?.[icono]?.emoji || '🏠';
+      const aliasLimpio = fh?.sanitizarAliasDomicilioLegible
+        ? fh.sanitizarAliasDomicilioLegible(dom.alias, icono)
+        : (String(dom.alias || '').replace(/^env[ií]o(\s+a)?\b.*$/i, '').trim() || 'Casa');
+      const sinNum = Boolean(dom.sin_numero);
+      const calleAltura = dom.direccion_legible || (fh?.formatearDireccionCalleAlturaLegible
+        ? fh.formatearDireccionCalleAlturaLegible(dom.calle || '', dom.altura || '', sinNum)
+        : (() => {
+            const c = String(dom.calle || '').replace(/\s+/g, ' ').trim();
+            if (!c) return '';
+            const cLeg = (/^\d/.test(c) && !/^(?:calle|av|diag|bv|pasaje|ruta|camino)/i.test(c)) ? `Calle ${c}` : c;
+            const a = String(dom.altura || '').trim();
+            if (sinNum || /^s\/?n$/i.test(a)) return `${cLeg} S/N`;
+            return a ? `${cLeg} Nº ${a}` : cLeg;
+          })());
+      const tituloCompleto = calleAltura ? `${emoji} ${aliasLimpio} — ${calleAltura}` : `${emoji} ${aliasLimpio}`;
+      const locRaw = String(dom.localidad || '').replace(/^env[ií]o(\s+a)?\s+/i, '').trim();
+      const subtitulo = [
+        dom.piso_depto ? String(dom.piso_depto).trim() : '',
+        locRaw,
+        dom.referencia ? `Ref: ${String(dom.referencia).trim()}` : ''
+      ].filter(Boolean).join(' · ');
+      const franja = dom.franja_horaria_preferida ? String(dom.franja_horaria_preferida).trim() : '';
+      return { emoji, alias: aliasLimpio, calleAltura, tituloCompleto, subtitulo, franja };
+    }
+
+    function obtenerPortalTokenEfectivoTienda() {
+      const idLoc = obtenerIdentidadVecinoLocal(STATE.slug) || {};
+      const tok = String(STATE.portalToken || idLoc.portal_token || '').trim();
+      return tok.length >= 16 ? tok : '';
+    }
+
+    function compradorTieneSesionOLibretaTienda() {
+      if (obtenerPortalTokenEfectivoTienda()) return true;
+      if (Array.isArray(STATE.domiciliosLibreta) && STATE.domiciliosLibreta.length > 0) return true;
+      if (obtenerPedidosRecientesLocal().length > 0) return true;
+      return false;
+    }
+
+    function renderizarBloqueAccesosCuentaDrawer() {
+      const tok = obtenerPortalTokenEfectivoTienda();
+      const mostrarDirecciones = compradorTieneSesionOLibretaTienda();
+      const cantDirs = Array.isArray(STATE.domiciliosLibreta) ? STATE.domiciliosLibreta.length : 0;
+      return `
+        ${mostrarDirecciones ? `
+          <button type="button" class="drawer-action-btn" id="drawer-btn-mis-direcciones" data-testid="drawer-btn-mis-direcciones"
+            onclick="cerrarDrawerNodoTienda(); abrirModalMisDireccionesTienda();">
+            <span>📍 Mis direcciones y horarios${cantDirs > 0 ? ` (${cantDirs})` : ''}</span>
+            <span style="color:var(--brand-dark); font-weight:900;">›</span>
+          </button>
+        ` : ''}
+        <button type="button" class="drawer-action-btn" id="drawer-btn-seguir-pedido" onclick="cerrarDrawerNodoTienda(); accionBotonSeguirMiPedido();">
+          <span>📦 Seguir estado de mi pedido</span>
+          <span style="color:var(--brand-dark); font-weight:900;">›</span>
+        </button>
+        ${tok ? `
+          <button type="button" class="drawer-action-btn" id="drawer-btn-mi-cuenta" onclick="cerrarDrawerNodoTienda(); activarVistaMiCuenta();">
+            <span>👤 Mi Cuenta y comprobantes</span>
+            <span style="color:var(--brand-dark); font-weight:900;">›</span>
+          </button>
+        ` : ''}
+      `;
+    }
+
     function abrirDrawerNodoTienda() {
       renderizarDrawerNodoTienda();
       const backdrop = document.getElementById('nodo-drawer-backdrop');
@@ -5861,15 +5938,17 @@
             ${renderizarCanalesAdicionalesDrawerTienda(nodo)}
           </div>
 
-          <!-- 3. Seguimiento de Pedido y Mi Cuenta -->
+          <!-- 3. Mis Direcciones, Seguimiento y Mi Cuenta -->
           <div style="display:flex; flex-direction:column; gap:8px;">
             ${renderizarBotonVideoDrawerTienda()}
-            <button type="button" class="drawer-action-btn" id="drawer-btn-seguir-pedido" onclick="cerrarDrawerNodoTienda(); accionBotonSeguirMiPedido();">
-              <span>📦 Seguir estado de mi pedido</span>
-              <span style="color:var(--brand-dark);">→</span>
-            </button>
+            ${renderizarBloqueAccesosCuentaDrawer()}
           </div>
+
+          <div class="drawer-pwa-card" id="drawer-pwa-box" style="display:none;"></div>
+          <div id="drawer-admin-device-box" style="display:none;"></div>
         `;
+        renderizarBarraPwaTienda();
+        renderizarBannerDispositivoAdminTienda();
         return;
       }
 
@@ -5920,19 +5999,10 @@
             ${renderizarCanalesAdicionalesDrawerTienda(nodo)}
           </div>
 
-          <!-- 3. Seguimiento de Pedido y Mi Cuenta -->
+          <!-- 3. Mis Direcciones, Seguimiento y Mi Cuenta -->
           <div style="display:flex; flex-direction:column; gap:8px;">
             ${renderizarBotonVideoDrawerTienda()}
-            <button type="button" class="drawer-action-btn" id="drawer-btn-seguir-pedido" onclick="cerrarDrawerNodoTienda(); accionBotonSeguirMiPedido();">
-              <span>📦 Seguir estado de mi pedido</span>
-              <span style="color:var(--brand); font-weight:900;">›</span>
-            </button>
-            ${STATE.portalToken ? `
-              <button type="button" class="drawer-action-btn" id="drawer-btn-mi-cuenta" onclick="cerrarDrawerNodoTienda(); activarVistaMiCuenta();">
-                <span>👤 Mi Cuenta y comprobantes</span>
-                <span style="color:var(--brand); font-weight:900;">›</span>
-              </button>
-            ` : ''}
+            ${renderizarBloqueAccesosCuentaDrawer()}
           </div>
 
           <!-- 4. Cómo comprar online -->
@@ -6039,19 +6109,10 @@
             ${renderizarCanalesAdicionalesDrawerTienda(nodo)}
           </div>
 
-          <!-- 3. Seguimiento y Mi Cuenta -->
+          <!-- 3. Mis Direcciones, Seguimiento y Mi Cuenta -->
           <div style="display:flex; flex-direction:column; gap:8px;">
             ${renderizarBotonVideoDrawerTienda()}
-            <button type="button" class="drawer-action-btn" id="drawer-btn-seguir-pedido" onclick="cerrarDrawerNodoTienda(); accionBotonSeguirMiPedido();">
-              <span>📦 Seguir estado de mi pedido</span>
-              <span style="color:var(--brand); font-weight:900;">›</span>
-            </button>
-            ${STATE.portalToken ? `
-              <button type="button" class="drawer-action-btn" id="drawer-btn-mi-cuenta" onclick="cerrarDrawerNodoTienda(); activarVistaMiCuenta();">
-                <span>👤 Mi Cuenta y comprobantes</span>
-                <span style="color:var(--brand); font-weight:900;">›</span>
-              </button>
-            ` : ''}
+            ${renderizarBloqueAccesosCuentaDrawer()}
           </div>
 
           <!-- 4. Cómo comprar y retirar -->
@@ -6130,19 +6191,10 @@
           ${renderizarCanalesAdicionalesDrawerTienda(nodo)}
         </div>
 
-        <!-- 3. Seguimiento de Pedido y Mi Cuenta -->
+        <!-- 3. Mis Direcciones, Seguimiento y Mi Cuenta -->
         <div style="display:flex; flex-direction:column; gap:8px;">
           ${renderizarBotonVideoDrawerTienda()}
-          <button type="button" class="drawer-action-btn" id="drawer-btn-seguir-pedido" onclick="cerrarDrawerNodoTienda(); accionBotonSeguirMiPedido();">
-            <span>📦 Seguir estado de mi pedido</span>
-            <span style="color:var(--brand); font-weight:900;">›</span>
-          </button>
-          ${STATE.portalToken ? `
-            <button type="button" class="drawer-action-btn" id="drawer-btn-mi-cuenta" onclick="cerrarDrawerNodoTienda(); activarVistaMiCuenta();">
-              <span>👤 Mi Cuenta y comprobantes</span>
-              <span style="color:var(--brand); font-weight:900;">›</span>
-            </button>
-          ` : ''}
+          ${renderizarBloqueAccesosCuentaDrawer()}
         </div>
 
         <!-- 4. Resumen en 3 Pasos de Compra Comunitaria -->
@@ -9192,7 +9244,8 @@
         opcionEnvioId: '',
         opcionEnvioSeleccionada: null,
         enviandoPedido: false,
-        pedidoConfirmado: false
+        pedidoConfirmado: false,
+        _modoMapaExplicitoUsuario: false
       };
 
       if (soloRutaLocIni && domLocalActivo) {
@@ -9218,7 +9271,7 @@
       cargarLibretaRemotaVecino(STATE.slug).then((remota) => {
         if (!remota || !STATE.checkoutWiz || !soloRutaLocIni) return;
         const locs = obtenerDomiciliosLocalesLibreta();
-        if (locs.length > 0 && !STATE.checkoutWiz.domicilioLocalSeleccionadoId && STATE.checkoutWiz.pasoActualKey === 'mapa' && STATE.checkoutWiz.modoMapaLocal === 'MAPA') {
+        if (locs.length > 0 && !STATE.checkoutWiz._modoMapaExplicitoUsuario && !STATE.checkoutWiz.domicilioLocalSeleccionadoId && STATE.checkoutWiz.pasoActualKey === 'mapa' && STATE.checkoutWiz.modoMapaLocal === 'MAPA') {
           const defL = locs.find(d => d.es_predeterminado) || locs[0];
           STATE.checkoutWiz.modoMapaLocal = 'LISTA';
           aplicarDomicilioLibretaLocalAWizard(defL.id, { cotizar: true });
@@ -10779,6 +10832,7 @@
       const w = STATE.checkoutWiz;
       if (!w) return;
       aplicarDomicilioLibretaLocalAWizard(domId, { cotizar: true });
+      w._modoMapaExplicitoUsuario = true;
       w.editandoDomicilioLocalId = Number(domId);
       w.modoMapaLocal = 'MAPA';
       w.menuAccionesDomId = null;
@@ -10818,6 +10872,7 @@
       const defIco = yaCasa ? 'TRABAJO' : 'CASA';
       const meta = window.FranjaHorariaHelper?.ICONOS_DOMICILIO_META?.[defIco] || { defaultAlias: 'Trabajo' };
 
+      w._modoMapaExplicitoUsuario = true;
       w.modoMapaLocal = 'MAPA';
       w.editandoDomicilioLocalId = null;
       w.domicilioLocalSeleccionadoId = null;
@@ -11004,7 +11059,7 @@
           ${locs.map(dom => {
             const activo = Number(dom.id) === selId;
             const menuAbierto = Number(w.menuAccionesDomId || 0) === Number(dom.id);
-            const dirTexto = [dom.resumen_linea, dom.referencia ? `Ref: ${dom.referencia}` : ''].filter(Boolean).join(' · ');
+            const cardFmt = formatearTarjetaDomicilioLibretaUi(dom);
             return `
               <div class="libreta-dom-card ${activo ? 'active' : ''}"
                 data-testid="chk-libreta-card-${dom.id}"
@@ -11012,14 +11067,16 @@
                 <div class="libreta-dom-head">
                   <div style="min-width:0; flex:1;">
                     <div class="libreta-dom-title">
-                      <span>${esc(dom.emoji || '🏠')} ${esc(dom.alias || 'Casa')}</span>
+                      <span>${esc(cardFmt.tituloCompleto)}</span>
                       ${dom.es_predeterminado ? '<span class="libreta-dom-badge-def">⭐ Predeterminado</span>' : ''}
                     </div>
-                    <div style="font-size:0.84rem; font-weight:700; color:var(--muted); margin-top:4px; line-height:1.35;">
-                      ${esc(dirTexto)}
-                    </div>
-                    ${dom.franja_horaria_preferida ? `
-                      <div class="libreta-dom-franja">🕒 ${esc(dom.franja_horaria_preferida)}</div>
+                    ${cardFmt.subtitulo ? `
+                      <div style="font-size:0.84rem; font-weight:700; color:var(--muted); margin-top:4px; line-height:1.35;">
+                        ${esc(cardFmt.subtitulo)}
+                      </div>
+                    ` : ''}
+                    ${cardFmt.franja ? `
+                      <div class="libreta-dom-franja">🕒 ${esc(cardFmt.franja)}</div>
                     ` : ''}
                   </div>
                   <button type="button" class="libreta-dom-menu-btn"
@@ -12541,10 +12598,15 @@
               `}
 
               ${ped.tracking_token ? `
-                <div style="margin-bottom:12px;">
+                <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:12px;">
                   <button type="button" id="chk-btn-abrir-seguimiento" onclick="cerrarModalCheckout(); abrirSeguimientoPorToken('${esc(ped.tracking_token)}');"
                     style="width:100%; padding:13px 16px; border-radius:12px; border:1.5px solid var(--brand); background:var(--brand-light); color:var(--brand-dark); font-family:inherit; font-weight:900; font-size:0.94rem; cursor:pointer;">
                     📍 Seguir el estado de mi pedido en vivo →
+                  </button>
+                  <button type="button" id="postchk-btn-mis-direcciones" data-testid="postchk-btn-mis-direcciones"
+                    onclick="cerrarModalCheckout(); abrirModalMisDireccionesTienda();"
+                    style="width:100%; padding:11px 14px; border-radius:12px; border:1.5px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-weight:800; font-size:0.86rem; cursor:pointer;">
+                    📍 Mis direcciones (agregar Casa, Trabajo u otro horario)
                   </button>
                 </div>
               ` : ''}
@@ -13154,6 +13216,7 @@
         if (fusion.direccion_calle) window._savedVecinoDir = fusion.direccion_calle;
         if (fusion.entrecalles_referencia) window._savedVecinoRef = fusion.entrecalles_referencia;
         actualizarBotonesCabeceraMiCuenta();
+        try { renderizarDrawerNodoTienda(); } catch (_) {}
       } catch (_) {}
     }
 
@@ -14170,12 +14233,21 @@
         ` : ''}
 
         <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding-top:10px; border-top:1px solid var(--border);">
-          ${STATE.portalToken ? `
-            <button type="button" onclick="cerrarModalSeguimiento(); activarVistaMiCuenta();"
-              style="background:none; border:none; padding:4px 0; color:var(--brand-dark); font-family:inherit; font-size:0.82rem; font-weight:900; cursor:pointer; text-decoration:underline;">
-              👤 Ir al resumen completo de Mi Cuenta
-            </button>
-          ` : '<span></span>'}
+          <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+            ${compradorTieneSesionOLibretaTienda() ? `
+              <button type="button" data-testid="mispedidos-btn-mis-direcciones"
+                onclick="cerrarModalSeguimiento(); abrirModalMisDireccionesTienda();"
+                style="padding:7px 11px; border-radius:9px; border:1.5px solid var(--brand); background:var(--brand-light); color:var(--brand-dark); font-family:inherit; font-size:0.8rem; font-weight:900; cursor:pointer;">
+                📍 Mis direcciones y horarios
+              </button>
+            ` : ''}
+            ${STATE.portalToken ? `
+              <button type="button" onclick="cerrarModalSeguimiento(); activarVistaMiCuenta();"
+                style="background:none; border:none; padding:4px 0; color:var(--brand-dark); font-family:inherit; font-size:0.82rem; font-weight:900; cursor:pointer; text-decoration:underline;">
+                👤 Ir al resumen completo de Mi Cuenta
+              </button>
+            ` : ''}
+          </div>
           <button type="button" onclick="abrirFormularioSoloWhatsapp(true)"
             style="background:none; border:none; padding:4px 0; color:var(--muted); font-family:inherit; font-size:0.8rem; font-weight:800; cursor:pointer; text-decoration:underline;">
             🔄 Consultar otro WhatsApp
@@ -14354,9 +14426,12 @@
         }
         return `https://wa.me/${telWa}?text=${encodeURIComponent(textoBase)}`;
       };
-      const esEcSeg = Boolean(ped.envio_postal || seg.es_ecommerce_postal) || ['PAQUETERIA_DOMICILIO', 'PAQUETERIA_SUCURSAL', 'ENCOMIENDA', 'ENVIO_POSTAL'].includes(String(ped.modalidad_entrega || '').toUpperCase());
       const envPost = ped.envio_postal || seg.envio_postal || null;
-      const opPostalLbl = envPost?.operador_postal_label || formatearOperadorPostalTienda(envPost?.operador_postal || '');
+      const esLocalSeg = Boolean(ped.ruta_maestra_id) ||
+        ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(envPost?.operador_postal || '').toUpperCase()) ||
+        esSoloRutaLocalTienda(nodo);
+      const esEcSeg = !esLocalSeg && (Boolean(ped.envio_postal || seg.es_ecommerce_postal) || ['PAQUETERIA_DOMICILIO', 'PAQUETERIA_SUCURSAL', 'ENCOMIENDA', 'ENVIO_POSTAL'].includes(String(ped.modalidad_entrega || '').toUpperCase()));
+      const opPostalLbl = esLocalSeg ? 'Envío a domicilio' : (envPost?.operador_postal_label || formatearOperadorPostalTienda(envPost?.operador_postal || ''));
       const waGestorHref = armarHrefWaGestor(`Hola ${nodo.gestor_nombre || ''}! Te consulto por mi pedido #${ped.codigo_pedido} en ${nodo.nombre_marca}.`);
       const estOpUpper = String(ped.estado_operativo || '').toUpperCase();
       const permiteAvisoAusenteEnEtapa = ['ARMADO_EN_CANASTO', 'EN_PODER_GESTOR', 'EN_CAMINO_VECINO'].includes(estOpUpper);
@@ -14386,6 +14461,7 @@
       const totalUnidadesSeg = items.reduce((a, b) => a + Number(b.cantidad || 0), 0);
       const caps = ped.capacidades_gestion || {};
       const puedeEditarVec = Boolean(caps.vecino?.puede_editar ?? caps.puede_editar_vecino) && !seg.anulado;
+      const puedeCambiarEntregaVec = Boolean(caps.vecino?.puede_cambiar_entrega ?? caps.puede_cambiar_entrega_vecino ?? (puedeEditarVec && (ped.modalidad_entrega === 'ENVIO_BARRIAL' || ped.modalidad_entrega === 'PAQUETERIA_DOMICILIO'))) && !seg.anulado && !esEnmascarado;
       const puedeCancelarVec = Boolean(caps.vecino?.puede_cancelar ?? caps.puede_cancelar_vecino) && !seg.anulado;
       const puedeEfectivoVec = Boolean(caps.vecino?.puede_cambiar_a_efectivo ?? caps.puede_cambiar_a_efectivo_vecino) && !seg.anulado;
 
@@ -14615,8 +14691,13 @@
               <div style="font-size:0.74rem; color:var(--muted); font-weight:700; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
                 ${esEcSeg
                   ? (ped.modalidad_entrega === 'PAQUETERIA_SUCURSAL' ? `Sucursal (${esc(opPostalLbl)})` : `Envío postal · ${esc(ped.direccion_entrega || '')}`)
-                  : (ped.modalidad_entrega === 'ENVIO_BARRIAL' ? `Envío · ${esc(ped.direccion_entrega || '')}${esEnmascarado ? ' (parcial)' : ''}` : `Retiro · ${esc(nodo.direccion_retiro || nodo.barrio_zona || '')}`)}
+                  : ((ped.modalidad_entrega === 'ENVIO_BARRIAL' || ped.modalidad_entrega === 'PAQUETERIA_DOMICILIO') ? `Envío a domicilio · ${esc(ped.direccion_entrega || '')}${esEnmascarado ? ' (parcial)' : ''}` : `Retiro · ${esc(nodo.direccion_retiro || nodo.barrio_zona || '')}`)}
               </div>
+              ${ped.franja_horaria_cliente ? `
+                <div style="font-size:0.74rem; color:var(--brand-dark); font-weight:800; margin-top:2px;">
+                  🕒 ${esc(ped.franja_horaria_cliente)}
+                </div>
+              ` : ''}
             </div>
             <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
               ${puedeEditarVec ? `
@@ -14670,8 +14751,16 @@
           </div>
         </details>
 
-        <!-- 3. Pie Austero: 1 botón volver + 1 menú colapsado "Más opciones sobre este pedido" -->
+        <!-- 3. Pie Austero: acceso directo a Mis direcciones + volver + Más opciones -->
         <div style="display:flex; flex-direction:column; gap:8px;">
+          ${compradorTieneSesionOLibretaTienda() ? `
+            <button type="button" id="seg-btn-mis-direcciones" data-testid="seg-btn-mis-direcciones"
+              onclick="cerrarModalSeguimiento(); abrirModalMisDireccionesTienda();"
+              style="width:100%; padding:10px 12px; border-radius:10px; border:1.5px solid var(--brand); background:var(--brand-light); color:var(--brand-dark); font-family:inherit; font-weight:900; font-size:0.84rem; cursor:pointer; text-align:left; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <span>📍 Mis direcciones (agregar Casa, Trabajo u otro horario)</span>
+              <span>›</span>
+            </button>
+          ` : ''}
           <button type="button" onclick="cerrarModalSeguimiento()"
             style="width:100%; padding:11px; border-radius:10px; ${esPendTransferencia ? 'border:1.5px solid var(--border); background:#ffffff; color:var(--text);' : 'border:none; background:var(--brand); color:#ffffff;'} font-family:inherit; font-weight:900; font-size:0.88rem; cursor:pointer;">
             ← ${STATE.vistaMiCuentaActiva ? 'Volver a Mi Cuenta' : `Volver a ${esc(nodo.nombre_marca)}`}
@@ -14684,6 +14773,13 @@
               <span>▾</span>
             </summary>
             <div style="margin-top:8px; padding-top:8px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:4px;">
+              ${puedeCambiarEntregaVec ? `
+                <button type="button" id="seg-btn-cambiar-entrega" data-testid="seg-btn-cambiar-entrega"
+                  onclick="abrirModalCambiarEntregaPedido('${esc(ped.tracking_token || ped.codigo_pedido)}')"
+                  style="width:100%; text-align:left; padding:9px 10px; border-radius:8px; border:1px solid var(--brand-border); background:#ffffff; color:var(--brand-dark); font-family:inherit; font-size:0.81rem; font-weight:900; cursor:pointer;">
+                  📍 Cambiar dirección u horario de entrega
+                </button>
+              ` : ''}
               ${puedeEditarVec ? `
                 <button type="button" data-testid="btn-opcion-vecino-editar-pedido-${esc(ped.codigo_pedido)}"
                   onclick="abrirModalEditarPedidoVecino('${esc(ped.tracking_token || ped.codigo_pedido)}')"
@@ -15422,20 +15518,22 @@
           ` : `
             <div class="mc-libreta-list">
               ${lista.map(d => {
-                const dirLin = [d.resumen_linea || `${d.calle || ''} ${d.altura || ''}`.trim(), d.referencia ? `Ref: ${d.referencia}` : ''].filter(Boolean).join(' · ');
+                const cardFmt = formatearTarjetaDomicilioLibretaUi(d);
                 return `
                   <div class="mc-libreta-item ${d.es_predeterminado ? 'is-default' : ''}" data-testid="mc-libreta-card-${d.id}">
                     <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
                       <div style="min-width:0; flex:1;">
                         <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
-                          <span style="font-size:0.96rem; font-weight:900; color:var(--text);">${esc(d.emoji || '🏠')} ${esc(d.alias || 'Casa')}</span>
+                          <span style="font-size:0.96rem; font-weight:900; color:var(--text);">${esc(cardFmt.tituloCompleto)}</span>
                           ${d.es_predeterminado ? '<span class="libreta-dom-badge-def">⭐ Predeterminada</span>' : ''}
                         </div>
-                        <div style="font-size:0.83rem; font-weight:700; color:var(--muted); margin-top:4px; line-height:1.35;">
-                          ${esc(dirLin)}
-                        </div>
-                        ${d.franja_horaria_preferida ? `
-                          <div class="libreta-dom-franja" style="margin-top:6px;">🕒 ${esc(d.franja_horaria_preferida)}</div>
+                        ${cardFmt.subtitulo ? `
+                          <div style="font-size:0.83rem; font-weight:700; color:var(--muted); margin-top:4px; line-height:1.35;">
+                            ${esc(cardFmt.subtitulo)}
+                          </div>
+                        ` : ''}
+                        ${cardFmt.franja ? `
+                          <div class="libreta-dom-franja" style="margin-top:6px;">🕒 ${esc(cardFmt.franja)}</div>
                         ` : ''}
                       </div>
                     </div>
@@ -15463,6 +15561,430 @@
         </div>
       `;
     }
+
+    function _isModalMisDireccionesAbierto() {
+      const m = document.getElementById('modal-libreta-direcciones-tienda');
+      return Boolean(m && m.style.display === 'flex');
+    }
+
+    function _refrescarVistasLibretaAbiertas() {
+      if (STATE.vistaMiCuentaActiva && STATE.miCuentaData) {
+        renderizarPortalMiCuenta(STATE.miCuentaData, { silencioso: true });
+      }
+      if (_isModalMisDireccionesAbierto()) {
+        renderContenidoModalMisDireccionesTienda();
+      }
+      const mCamb = document.getElementById('modal-cambiar-entrega-pedido');
+      if (mCamb && mCamb.style.display === 'flex') {
+        renderContenidoModalCambiarEntregaPedido();
+      }
+      try { renderizarDrawerNodoTienda(); } catch (_) {}
+    }
+
+    function cerrarModalMisDireccionesTienda() {
+      const modal = document.getElementById('modal-libreta-direcciones-tienda');
+      if (modal) {
+        modal.style.display = 'none';
+        modal.classList.remove('open');
+      }
+      const chkOpen = document.getElementById('checkout-modal')?.style.display === 'flex';
+      if (!chkOpen) document.body.style.overflow = '';
+    }
+    window.cerrarModalMisDireccionesTienda = cerrarModalMisDireccionesTienda;
+
+    function renderContenidoModalMisDireccionesTienda({ cargando = false, errorMsg = '' } = {}) {
+      const box = document.getElementById('modal-libreta-direcciones-tienda-content');
+      if (!box) return;
+      const tok = obtenerPortalTokenEfectivoTienda();
+      const lista = Array.isArray(STATE.domiciliosLibreta) ? STATE.domiciliosLibreta : [];
+
+      box.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px;">
+          <div>
+            <h3 style="margin:0; font-size:1.08rem; font-weight:900; color:var(--text);">📍 Mis direcciones y horarios</h3>
+            <div style="font-size:0.79rem; color:var(--muted); font-weight:700; margin-top:2px;">
+              Guardá Casa, Trabajo o un lugar alternativo para pedir en 1 toque.
+            </div>
+          </div>
+          <button type="button" onclick="cerrarModalMisDireccionesTienda()" aria-label="Cerrar"
+            style="width:32px; height:32px; border-radius:999px; border:none; background:var(--surface-warm); color:var(--text); font-weight:900; cursor:pointer;">✕</button>
+        </div>
+
+        ${errorMsg ? `
+          <div style="margin-bottom:10px; padding:9px 11px; border-radius:10px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.81rem; font-weight:800;">
+            ${esc(errorMsg)}
+          </div>
+        ` : ''}
+
+        ${!tok ? `
+          <div style="text-align:center; padding:18px 12px; border:1.5px dashed var(--border); border-radius:12px; color:var(--muted); font-size:0.84rem; font-weight:700;">
+            Tu libreta personal se activa automáticamente al confirmar tu primera compra o al buscar tu pedido con WhatsApp.
+            <div style="margin-top:12px;">
+              <button type="button" onclick="cerrarModalMisDireccionesTienda(); abrirFormularioSoloWhatsapp(false);"
+                style="padding:9px 14px; border-radius:10px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.84rem; cursor:pointer;">
+                📦 Buscar mi pedido por WhatsApp
+              </button>
+            </div>
+          </div>
+        ` : `
+          <button type="button" id="modal-libreta-btn-agregar" data-testid="modal-libreta-btn-agregar"
+            onclick="abrirEditorDireccionMiCuenta(null)"
+            style="width:100%; padding:11px 14px; border-radius:12px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.88rem; cursor:pointer; margin-bottom:12px;">
+            + Agregar otra dirección
+          </button>
+
+          ${cargando && lista.length === 0 ? `
+            <div style="text-align:center; padding:20px; color:var(--muted); font-size:0.84rem; font-weight:700;">Cargando tus direcciones...</div>
+          ` : (lista.length === 0 ? `
+            <div style="text-align:center; padding:18px 12px; border:1.5px dashed var(--border); border-radius:12px; color:var(--muted); font-size:0.84rem; font-weight:700;">
+              Todavía no tenés direcciones guardadas. Tocá <strong>"+ Agregar otra dirección"</strong> para cargar Casa, Trabajo o un punto alternativo.
+            </div>
+          ` : `
+            <div class="mc-libreta-list" data-testid="modal-libreta-lista">
+              ${lista.map(d => {
+                const cardFmt = formatearTarjetaDomicilioLibretaUi(d);
+                return `
+                  <div class="mc-libreta-item ${d.es_predeterminado ? 'is-default' : ''}" data-testid="modal-libreta-card-${d.id}">
+                    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
+                      <div style="min-width:0; flex:1;">
+                        <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+                          <span style="font-size:0.96rem; font-weight:900; color:var(--text);">${esc(cardFmt.tituloCompleto)}</span>
+                          ${d.es_predeterminado ? '<span class="libreta-dom-badge-def">⭐ Predeterminada</span>' : ''}
+                        </div>
+                        ${cardFmt.subtitulo ? `
+                          <div style="font-size:0.83rem; font-weight:700; color:var(--muted); margin-top:4px; line-height:1.35;">
+                            ${esc(cardFmt.subtitulo)}
+                          </div>
+                        ` : ''}
+                        ${cardFmt.franja ? `
+                          <div class="libreta-dom-franja" style="margin-top:6px;">🕒 ${esc(cardFmt.franja)}</div>
+                        ` : ''}
+                      </div>
+                    </div>
+                    <div class="mc-libreta-actions">
+                      ${!d.es_predeterminado ? `
+                        <button type="button" class="mc-libreta-btn" data-testid="modal-libreta-setdef-${d.id}"
+                          onclick="marcarPredeterminadoMiCuenta(${d.id})">
+                          ⭐ Predeterminada
+                        </button>
+                      ` : ''}
+                      <button type="button" class="mc-libreta-btn" data-testid="modal-libreta-edit-${d.id}"
+                        onclick="abrirEditorDireccionMiCuenta(${d.id})">
+                        ✏️ Editar
+                      </button>
+                      <button type="button" class="mc-libreta-btn danger" data-testid="modal-libreta-del-${d.id}"
+                        onclick="eliminarDireccionMiCuenta(${d.id})">
+                        🗑️ Eliminar
+                      </button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `)}
+        `}
+      `;
+    }
+
+    async function abrirModalMisDireccionesTienda() {
+      const modal = document.getElementById('modal-libreta-direcciones-tienda');
+      if (!modal) return;
+      document.body.style.overflow = 'hidden';
+      modal.style.display = 'flex';
+      modal.classList.add('open');
+
+      let tok = obtenerPortalTokenEfectivoTienda();
+      if (!tok) {
+        const recs = obtenerPedidosRecientesLocal();
+        if (recs.length > 0 && recs[0].tracking_token) {
+          renderContenidoModalMisDireccionesTienda({ cargando: true });
+          try {
+            const respSeg = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/seguimiento/${encodeURIComponent(recs[0].tracking_token)}`);
+            const dataSeg = await respSeg.json().catch(() => ({}));
+            if (respSeg.ok && dataSeg.ok && dataSeg.identidad_vecino?.portal_token) {
+              guardarIdentidadVecinoLocal({
+                portal_token: dataSeg.identidad_vecino.portal_token,
+                telefono_normalizado: dataSeg.identidad_vecino.telefono_normalizado || '',
+                telefono_display: dataSeg.identidad_vecino.telefono_whatsapp || '',
+                nombre_completo: dataSeg.identidad_vecino.nombre_completo || '',
+                domicilios_libreta: Array.isArray(dataSeg.identidad_vecino.domicilios_libreta) ? dataSeg.identidad_vecino.domicilios_libreta : undefined
+              });
+              tok = obtenerPortalTokenEfectivoTienda();
+            }
+          } catch (_) {}
+        }
+      }
+
+      if (!tok) {
+        renderContenidoModalMisDireccionesTienda({ cargando: false });
+        return;
+      }
+
+      renderContenidoModalMisDireccionesTienda({ cargando: true });
+      const remota = await cargarLibretaRemotaVecino(STATE.slug, tok);
+      if (remota) {
+        STATE.domiciliosLibreta = remota;
+      }
+      renderContenidoModalMisDireccionesTienda({ cargando: false });
+    }
+    window.abrirModalMisDireccionesTienda = abrirModalMisDireccionesTienda;
+
+    const CAMBIAR_ENTREGA_STATE = {
+      ref: '',
+      domicilioId: null,
+      franjaCodigo: '',
+      franjaDesde: '09:00',
+      franjaHasta: '13:00',
+      guardando: false,
+      errorMsg: ''
+    };
+
+    function cerrarModalCambiarEntregaPedido() {
+      const modal = document.getElementById('modal-cambiar-entrega-pedido');
+      if (modal) {
+        modal.style.display = 'none';
+        modal.classList.remove('open');
+      }
+    }
+    window.cerrarModalCambiarEntregaPedido = cerrarModalCambiarEntregaPedido;
+
+    async function abrirModalCambiarEntregaPedido(ref) {
+      const ped = STATE.seguimientoActivoPayload?.pedido || {};
+      CAMBIAR_ENTREGA_STATE.ref = String(ref || ped.tracking_token || ped.codigo_pedido || '').trim();
+      CAMBIAR_ENTREGA_STATE.franjaCodigo = ped.franja_codigo_cliente || '';
+      CAMBIAR_ENTREGA_STATE.franjaDesde = ped.franja_desde_cliente || '09:00';
+      CAMBIAR_ENTREGA_STATE.franjaHasta = ped.franja_hasta_cliente || '13:00';
+      CAMBIAR_ENTREGA_STATE.guardando = false;
+      CAMBIAR_ENTREGA_STATE.errorMsg = '';
+
+      const listaAct = Array.isArray(STATE.domiciliosLibreta) ? STATE.domiciliosLibreta : [];
+      const domActual = listaAct.find(d => Number(d.id) === Number(ped.domicilio_vecino_id))
+        || listaAct.find(d => d.es_predeterminado)
+        || listaAct[0]
+        || null;
+      CAMBIAR_ENTREGA_STATE.domicilioId = domActual ? Number(domActual.id) : null;
+
+      const modal = document.getElementById('modal-cambiar-entrega-pedido');
+      if (!modal) return;
+      modal.style.display = 'flex';
+      modal.classList.add('open');
+      renderContenidoModalCambiarEntregaPedido();
+
+      const tok = obtenerPortalTokenEfectivoTienda();
+      if (tok) {
+        const remota = await cargarLibretaRemotaVecino(STATE.slug, tok);
+        if (remota && Array.isArray(remota)) {
+          STATE.domiciliosLibreta = remota;
+          if (!CAMBIAR_ENTREGA_STATE.domicilioId && remota.length > 0) {
+            const defD = remota.find(d => Number(d.id) === Number(ped.domicilio_vecino_id)) || remota.find(d => d.es_predeterminado) || remota[0];
+            CAMBIAR_ENTREGA_STATE.domicilioId = defD ? Number(defD.id) : null;
+          }
+          renderContenidoModalCambiarEntregaPedido();
+        }
+      }
+    }
+    window.abrirModalCambiarEntregaPedido = abrirModalCambiarEntregaPedido;
+
+    function seleccionarDomicilioCambiarEntrega(domId) {
+      CAMBIAR_ENTREGA_STATE.domicilioId = Number(domId);
+      const dom = (STATE.domiciliosLibreta || []).find(d => Number(d.id) === Number(domId));
+      if (dom && dom.franja_codigo) {
+        CAMBIAR_ENTREGA_STATE.franjaCodigo = dom.franja_codigo;
+        CAMBIAR_ENTREGA_STATE.franjaDesde = dom.franja_desde || '09:00';
+        CAMBIAR_ENTREGA_STATE.franjaHasta = dom.franja_hasta || '13:00';
+      }
+      renderContenidoModalCambiarEntregaPedido();
+    }
+    window.seleccionarDomicilioCambiarEntrega = seleccionarDomicilioCambiarEntrega;
+
+    function agregarNuevaDireccionParaCambiarEntrega() {
+      window._onDomicilioGuardadoLibretaCb = (nuevoDom) => {
+        if (nuevoDom && nuevoDom.id) {
+          CAMBIAR_ENTREGA_STATE.domicilioId = Number(nuevoDom.id);
+          if (nuevoDom.franja_codigo) {
+            CAMBIAR_ENTREGA_STATE.franjaCodigo = nuevoDom.franja_codigo;
+            CAMBIAR_ENTREGA_STATE.franjaDesde = nuevoDom.franja_desde || '09:00';
+            CAMBIAR_ENTREGA_STATE.franjaHasta = nuevoDom.franja_hasta || '13:00';
+          }
+        }
+      };
+      abrirEditorDireccionMiCuenta(null);
+    }
+    window.agregarNuevaDireccionParaCambiarEntrega = agregarNuevaDireccionParaCambiarEntrega;
+
+    function renderContenidoModalCambiarEntregaPedido() {
+      const box = document.getElementById('modal-cambiar-entrega-pedido-content');
+      if (!box) return;
+      const st = CAMBIAR_ENTREGA_STATE;
+      const ped = STATE.seguimientoActivoPayload?.pedido || {};
+      const lista = Array.isArray(STATE.domiciliosLibreta) ? STATE.domiciliosLibreta : [];
+      const horasOpts = (window.FranjaHorariaHelper && Array.isArray(window.FranjaHorariaHelper.OPCIONES_HORA_30MIN))
+        ? window.FranjaHorariaHelper.OPCIONES_HORA_30MIN
+        : ['08:00', '08:30', '09:00', '09:30', '10:00', '10:30', '11:00', '11:30', '12:00', '12:30', '13:00', '13:30', '14:00', '14:30', '15:00', '15:30', '16:00', '16:30', '17:00', '17:30', '18:00', '18:30', '19:00', '19:30', '20:00'];
+      const franjaChips = [
+        { cod: '', lbl: 'Sin preferencia' },
+        { cod: 'TODO_EL_DIA', lbl: 'Todo el día (08–20 hs)' },
+        { cod: 'MANANA', lbl: 'Mañana (08–13 hs)' },
+        { cod: 'TARDE', lbl: 'Tarde (13–18 hs)' },
+        { cod: 'PERSONALIZADA', lbl: 'Otro rango...' }
+      ];
+
+      box.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px;">
+          <div>
+            <h3 style="margin:0; font-size:1.06rem; font-weight:900; color:var(--text);">📍 Cambiar dirección u horario</h3>
+            <div style="font-size:0.79rem; color:var(--muted); font-weight:700; margin-top:2px;">
+              Pedido #${esc(ped.codigo_pedido || '')} · Actual: ${esc(ped.direccion_entrega || '')}
+            </div>
+          </div>
+          <button type="button" onclick="cerrarModalCambiarEntregaPedido()" aria-label="Cerrar"
+            style="width:32px; height:32px; border-radius:999px; border:none; background:var(--surface-warm); color:var(--text); font-weight:900; cursor:pointer;">✕</button>
+        </div>
+
+        <div style="margin-bottom:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+            <span style="font-size:0.84rem; font-weight:900; color:var(--text);">Elegí dirección de entrega</span>
+            <button type="button" data-testid="modal-cambiar-btn-nueva-dir" onclick="agregarNuevaDireccionParaCambiarEntrega()"
+              style="padding:6px 10px; border-radius:9px; border:1px solid var(--brand); background:var(--brand-light); color:var(--brand-dark); font-family:inherit; font-size:0.77rem; font-weight:900; cursor:pointer;">
+              + Agregar otra
+            </button>
+          </div>
+
+          ${lista.length === 0 ? `
+            <div style="padding:12px; border:1.5px dashed var(--border); border-radius:11px; font-size:0.82rem; color:var(--muted); font-weight:700;">
+              No tenés direcciones en tu libreta todavía. Tocá <strong>"+ Agregar otra"</strong> para cargar una nueva dirección o ajustá solo tu horario abajo.
+            </div>
+          ` : `
+            <div class="libreta-dom-list" data-testid="modal-cambiar-lista">
+              ${lista.map(d => {
+                const act = Number(d.id) === Number(st.domicilioId);
+                const fmtD = formatearTarjetaDomicilioLibretaUi(d);
+                return `
+                  <div class="libreta-dom-card ${act ? 'active' : ''}" data-testid="modal-cambiar-card-${d.id}"
+                    onclick="seleccionarDomicilioCambiarEntrega(${d.id})">
+                    <div class="libreta-dom-title">
+                      <span>${esc(fmtD.tituloCompleto)}</span>
+                      ${d.es_predeterminado ? '<span class="libreta-dom-badge-def">⭐ Predeterminada</span>' : ''}
+                    </div>
+                    ${fmtD.subtitulo ? `<div style="font-size:0.8rem; color:var(--muted); font-weight:700; margin-top:3px;">${esc(fmtD.subtitulo)}</div>` : ''}
+                    ${fmtD.franja ? `<div class="libreta-dom-franja" style="margin-top:5px;">🕒 ${esc(fmtD.franja)}</div>` : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+
+        <div class="chk-field-lg" style="margin-bottom:12px;">
+          <label style="font-size:0.84rem;">Horario de entrega para este pedido</label>
+          <div class="libreta-chip-grid" data-testid="modal-cambiar-franja-pills">
+            ${franjaChips.map(f => `
+              <button type="button" class="libreta-chip-btn ${st.franjaCodigo === f.cod ? 'active' : ''}"
+                data-testid="modal-cambiar-franja-${f.cod ? f.cod.toLowerCase() : 'ninguna'}"
+                onclick="CAMBIAR_ENTREGA_STATE.franjaCodigo='${f.cod}'; renderContenidoModalCambiarEntregaPedido();">${f.lbl}</button>
+            `).join('')}
+          </div>
+          ${st.franjaCodigo === 'PERSONALIZADA' ? `
+            <div class="libreta-franja-custom-row">
+              <div>
+                <label for="camb-franja-desde" style="font-size:0.75rem; margin-bottom:4px;">Desde *</label>
+                <select id="camb-franja-desde" style="min-height:40px; padding:6px 10px; font-size:0.86rem;"
+                  onchange="CAMBIAR_ENTREGA_STATE.franjaDesde=this.value;">
+                  ${horasOpts.map(h => `<option value="${esc(h)}" ${st.franjaDesde === h ? 'selected' : ''}>${esc(h)} hs</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label for="camb-franja-hasta" style="font-size:0.75rem; margin-bottom:4px;">Hasta *</label>
+                <select id="camb-franja-hasta" style="min-height:40px; padding:6px 10px; font-size:0.86rem;"
+                  onchange="CAMBIAR_ENTREGA_STATE.franjaHasta=this.value;">
+                  ${horasOpts.map(h => `<option value="${esc(h)}" ${st.franjaHasta === h ? 'selected' : ''}>${esc(h)} hs</option>`).join('')}
+                </select>
+              </div>
+            </div>
+          ` : ''}
+        </div>
+
+        ${st.errorMsg ? `
+          <div style="margin-bottom:10px; padding:9px 11px; border-radius:10px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.81rem; font-weight:800;">
+            ${esc(st.errorMsg)}
+          </div>
+        ` : ''}
+
+        <div style="display:flex; gap:8px;">
+          <button type="button" onclick="cerrarModalCambiarEntregaPedido()"
+            style="padding:11px 14px; border-radius:11px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-weight:800; font-size:0.86rem; cursor:pointer;">
+            Cancelar
+          </button>
+          <button type="button" id="modal-cambiar-btn-guardar" data-testid="modal-cambiar-btn-guardar"
+            ${st.guardando ? 'disabled' : ''}
+            onclick="guardarCambioEntregaPedidoTienda()"
+            style="flex:1; padding:11px 14px; border-radius:11px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.9rem; cursor:pointer;">
+            ${st.guardando ? 'Guardando...' : 'Guardar dirección y horario'}
+          </button>
+        </div>
+      `;
+    }
+
+    async function guardarCambioEntregaPedidoTienda() {
+      const st = CAMBIAR_ENTREGA_STATE;
+      st.errorMsg = '';
+      if (st.franjaCodigo === 'PERSONALIZADA' && window.FranjaHorariaHelper) {
+        const chk = window.FranjaHorariaHelper.normalizarFranjaHoraria({
+          franja_codigo: 'PERSONALIZADA',
+          franja_desde: st.franjaDesde,
+          franja_hasta: st.franjaHasta
+        });
+        if (!chk.ok) {
+          st.errorMsg = chk.error || 'El horario "Desde" debe ser anterior a "Hasta".';
+          renderContenidoModalCambiarEntregaPedido();
+          return;
+        }
+      }
+      if (!st.domicilioId && !st.franjaCodigo) {
+        st.errorMsg = 'Seleccioná una dirección de tu libreta o un rango horario.';
+        renderContenidoModalCambiarEntregaPedido();
+        return;
+      }
+
+      st.guardando = true;
+      renderContenidoModalCambiarEntregaPedido();
+      try {
+        const cred = _obtenerCredencialesPedidoVecino(st.ref);
+        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/pedidos/${encodeURIComponent(st.ref)}/entrega`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(cred.portal_token ? { 'x-portal-token': cred.portal_token } : {})
+          },
+          body: JSON.stringify({
+            ...cred,
+            domicilio_vecino_id: st.domicilioId || undefined,
+            franja_codigo: st.franjaCodigo || null,
+            franja_desde: st.franjaCodigo === 'PERSONALIZADA' ? st.franjaDesde : undefined,
+            franja_hasta: st.franjaCodigo === 'PERSONALIZADA' ? st.franjaHasta : undefined
+          })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          st.guardando = false;
+          st.errorMsg = data.error || 'No se pudo actualizar la entrega del pedido.';
+          renderContenidoModalCambiarEntregaPedido();
+          return;
+        }
+        st.guardando = false;
+        cerrarModalCambiarEntregaPedido();
+        if (data.tracking_actualizado && STATE.seguimientoActivoPayload) {
+          _activarVistaSeguimientoConDatos(data.tracking_actualizado, { silencioso: false });
+        } else if (st.ref) {
+          await abrirSeguimientoPorToken(st.ref, false);
+        }
+      } catch (_) {
+        st.guardando = false;
+        st.errorMsg = 'Error de conexión al guardar cambios.';
+        renderContenidoModalCambiarEntregaPedido();
+      }
+    }
+    window.guardarCambioEntregaPedidoTienda = guardarCambioEntregaPedidoTienda;
 
     const MC_LIBRETA_EDITOR_STATE = {
       domicilioId: null,
@@ -15958,10 +16480,13 @@
           STATE.miCuentaData.vecino.domicilios_libreta = data.domicilios;
         }
         guardarIdentidadVecinoLocal({ domicilios_libreta: data.domicilios });
-        cerrarEditorDireccionMiCuenta();
-        if (STATE.vistaMiCuentaActiva && STATE.miCuentaData) {
-          renderizarPortalMiCuenta(STATE.miCuentaData, { silencioso: false });
+        if (typeof window._onDomicilioGuardadoLibretaCb === 'function') {
+          const cbTmp = window._onDomicilioGuardadoLibretaCb;
+          window._onDomicilioGuardadoLibretaCb = null;
+          try { cbTmp(data.domicilio || null); } catch (_) {}
         }
+        cerrarEditorDireccionMiCuenta();
+        _refrescarVistasLibretaAbiertas();
       } catch (_) {
         showErr('Error de conexión al guardar la dirección.');
       } finally {
@@ -15989,9 +16514,7 @@
             STATE.miCuentaData.vecino.domicilios_libreta = data.domicilios;
           }
           guardarIdentidadVecinoLocal({ domicilios_libreta: data.domicilios });
-          if (STATE.vistaMiCuentaActiva && STATE.miCuentaData) {
-            renderizarPortalMiCuenta(STATE.miCuentaData, { silencioso: false });
-          }
+          _refrescarVistasLibretaAbiertas();
         }
       } catch (_) {}
     }
@@ -16012,9 +16535,7 @@
             STATE.miCuentaData.vecino.domicilios_libreta = data.domicilios;
           }
           guardarIdentidadVecinoLocal({ domicilios_libreta: data.domicilios });
-          if (STATE.vistaMiCuentaActiva && STATE.miCuentaData) {
-            renderizarPortalMiCuenta(STATE.miCuentaData, { silencioso: false });
-          }
+          _refrescarVistasLibretaAbiertas();
         }
       } catch (_) {}
     }
@@ -16641,6 +17162,9 @@
         await activarVistaMiCuenta();
       } else if (STATE.portalToken) {
         cargarPortalMiCuenta(true);
+        cargarLibretaRemotaVecino(STATE.slug).then((rem) => {
+          if (rem) try { renderizarDrawerNodoTienda(); } catch (_) {}
+        }).catch(() => {});
       }
 
       if (tokInicial) {

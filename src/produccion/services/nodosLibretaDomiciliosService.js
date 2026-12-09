@@ -52,12 +52,15 @@ function formatearDomicilioLibretaPublico(row) {
     const fNorm = (row.franja_codigo && fDesde && fHasta)
         ? FranjaHelper.normalizarFranjaHoraria({ franja_codigo: row.franja_codigo, franja_desde: fDesde, franja_hasta: fHasta })
         : null;
-    const metaIco = FranjaHelper.ICONOS_DOMICILIO_META[String(row.icono || 'CASA').toUpperCase()] || FranjaHelper.ICONOS_DOMICILIO_META.CASA;
-    const dirPrincipal = `${row.calle || ''} ${row.sin_numero ? 'S/N' : (row.altura || '')}`.trim();
+    const iconoNorm = String(row.icono || 'CASA').toUpperCase();
+    const metaIco = FranjaHelper.ICONOS_DOMICILIO_META[iconoNorm] || FranjaHelper.ICONOS_DOMICILIO_META.CASA;
+    const aliasLimpio = FranjaHelper.sanitizarAliasDomicilioLegible(row.alias, iconoNorm);
+    const dirPrincipal = FranjaHelper.formatearDireccionCalleAlturaLegible(row.calle, row.altura, Boolean(row.sin_numero));
+    const localidadLimpia = row.localidad ? String(row.localidad).trim() : '';
     const resumenPartes = [
         dirPrincipal,
         row.piso_depto ? String(row.piso_depto).trim() : '',
-        row.localidad ? String(row.localidad).trim() : ''
+        localidadLimpia
     ].filter(Boolean);
 
     return {
@@ -66,8 +69,8 @@ function formatearDomicilioLibretaPublico(row) {
         nodo_id: Number(row.nodo_id),
         legacy_uid: row.legacy_uid || `dom_${row.id}`,
         ambito: String(row.ambito || 'LOCAL').toUpperCase(),
-        alias: String(row.alias || metaIco.defaultAlias),
-        icono: String(row.icono || 'CASA').toUpperCase(),
+        alias: aliasLimpio,
+        icono: iconoNorm,
         emoji: metaIco.emoji,
         es_predeterminado: Boolean(row.es_predeterminado),
         tipo_domicilio: String(row.tipo_domicilio || 'CASA').toUpperCase(),
@@ -78,7 +81,7 @@ function formatearDomicilioLibretaPublico(row) {
         piso_depto: row.piso_depto || null,
         entrecalles: row.entrecalles || null,
         referencia: row.referencia || null,
-        localidad: row.localidad || null,
+        localidad: localidadLimpia || null,
         provincia_codigo: row.provincia_codigo || null,
         provincia_nombre: row.provincia_nombre || null,
         cp: row.cp || null,
@@ -93,6 +96,8 @@ function formatearDomicilioLibretaPublico(row) {
         persona_autorizada: row.persona_autorizada || null,
         telefono_alternativo: row.telefono_alternativo || null,
         ultimo_uso_at: row.ultimo_uso_at || null,
+        direccion_legible: dirPrincipal,
+        titulo_card: dirPrincipal ? `${aliasLimpio} — ${dirPrincipal}` : aliasLimpio,
         resumen_linea: resumenPartes.join(' · ')
     };
 }
@@ -337,7 +342,12 @@ async function sincronizarEspejoDomiciliosEnVecinoTx(client, vecinoId) {
         || null;
 
     if (defLocalOrBarrial) {
-        const dirResumen = `${defLocalOrBarrial.calle} ${defLocalOrBarrial.sin_numero ? 'S/N' : defLocalOrBarrial.altura}${defLocalOrBarrial.piso_depto ? ` (${defLocalOrBarrial.piso_depto})` : ''}`.trim();
+        const dirLegible = FranjaHelper.formatearDireccionCalleAlturaLegible(
+            defLocalOrBarrial.calle,
+            defLocalOrBarrial.altura,
+            Boolean(defLocalOrBarrial.sin_numero)
+        );
+        const dirResumen = `${dirLegible}${defLocalOrBarrial.piso_depto ? ` (${defLocalOrBarrial.piso_depto})` : ''}`.trim();
         await client.query(
             `UPDATE public.nodos_vecinos
              SET domicilios_guardados = $2::jsonb,
