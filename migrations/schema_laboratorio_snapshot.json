@@ -19416,6 +19416,16 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": null
+      },
+      "validacion_pago_manual_json": {
+        "ordinal_position": 114,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "nodos_propuestas_combos": {

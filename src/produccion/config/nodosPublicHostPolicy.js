@@ -63,7 +63,7 @@ const PUBLIC_NODOS_API_ALLOWLIST = [
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/lotes\/\d+\/confirmar-recepcion\/?$/i, scope: 'GESTOR_TOKEN' },
 
     // Gestión de Pedidos y Reparto del Gestor
-    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/pedidos\/\d+\/(?:estado-entrega|reenviar-recibo-whatsapp|aviso-transferencia-puerta|suspender|reanudar|cancelar|cambiar-medio-pago)\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/pedidos\/\d+\/(?:estado-entrega|reenviar-recibo-whatsapp|aviso-transferencia-puerta|suspender|reanudar|cancelar|cambiar-medio-pago|validar-pago-manual)\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/pedidos\/\d+\/editar\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/reparto\/(?:sugerir-orden|iniciar|radar)\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/reparto\/(?:orden|seleccion|pedidos\/\d+\/coordenadas)\/?$/i, scope: 'GESTOR_TOKEN' },

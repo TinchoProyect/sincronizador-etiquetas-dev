@@ -8340,7 +8340,7 @@
             </div>
           </div>
 
-          <div class="cfg-switch-card" style="background:#ffffff; margin:0;">
+          <div class="cfg-switch-card" style="background:#ffffff; margin:0 0 10px 0;">
             <label class="switch-label" style="cursor:pointer;">
               <input type="checkbox" id="cfg-cobro-efectivo-entrega" data-testid="switch-efectivo-al-entregar" ${efectivoActivo ? 'checked' : ''} />
               <span>💵 Efectivo al entregar</span>
@@ -8351,9 +8351,56 @@
                 : 'Desactivado: tus compradores no verán Efectivo como opción en el checkout.'}
             </div>
           </div>
+
+          <div class="cfg-switch-card" data-testid="card-switch-validacion-pago-manual"
+            style="background:${mod.permitir_validacion_pago_manual ? '#fffbeb' : '#ffffff'}; border:${mod.permitir_validacion_pago_manual ? '1.5px solid #f59e0b' : '1px solid var(--border)'}; margin:0;">
+            <label class="switch-label" style="cursor:pointer;">
+              <input type="checkbox" id="cfg-permitir-validacion-pago-manual" data-testid="switch-validacion-pago-manual"
+                ${mod.permitir_validacion_pago_manual ? 'checked' : ''}
+                onchange="toggleValidacionPagoManualGestor(this.checked)" />
+              <span>🔓 Permitir dar pedidos como pagados manualmente (Efectivo / A cuenta / Excepción)</span>
+            </label>
+            <div id="desc-switch-validacion-pago-manual" style="font-size:0.79rem; color:${mod.permitir_validacion_pago_manual ? '#92400e' : 'var(--muted)'}; font-weight:${mod.permitir_validacion_pago_manual ? '800' : '600'}; padding-left:32px; margin-top:4px; line-height:1.38;">
+              ${mod.permitir_validacion_pago_manual
+                ? '⚠️ Llave ACTIVA: ya ves el botón "✅ Validar pago manual y dar curso" en Pedidos pendientes. Recordá volver a apagarla apenas destrabes el pedido.'
+                : 'Desactivado por seguridad (recomendado): solo se liberan pedidos con transferencia acreditada. Activálo temporalmente si necesitás liberar un pedido en efectivo, a cuenta o excepción.'}
+            </div>
+          </div>
         </div>
       `;
     }
+
+    async function toggleValidacionPagoManualGestor(checked) {
+      if (!GSTATE.nodo?.id) return;
+      const chk = document.getElementById('cfg-permitir-validacion-pago-manual');
+      const activar = Boolean(checked);
+      if (chk) chk.disabled = true;
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/config-logistica`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ permitir_validacion_pago_manual: activar })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || `Error HTTP ${resp.status}`);
+        }
+        GSTATE.compartirKit = null;
+        mostrarAvisoPantallaGestor(
+          activar
+            ? '🔓 Validación manual ACTIVADA temporalmente. Ya podés liberar pedidos pendientes desde Pedidos.'
+            : '🔒 Validación manual DESACTIVADA nuevamente.',
+          'ok'
+        );
+        await cargarPanelGestor();
+      } catch (err) {
+        if (chk) chk.checked = !activar;
+        mostrarAvisoPantallaGestor('No se pudo cambiar la llave de validación manual: ' + (err?.message || 'Error de red'), 'error');
+      } finally {
+        if (chk && document.body.contains(chk)) chk.disabled = false;
+      }
+    }
+    window.toggleValidacionPagoManualGestor = toggleValidacionPagoManualGestor;
 
     function onToggleCoberturaNacionalGestor(activo) {
       const badgeEl = document.getElementById('badge-estado-cobertura-nacional');
@@ -8755,9 +8802,14 @@
       if (esPerfilEcommerceGestor()) {
         const cfgPrev = GSTATE.nodo.config_paqueteria || {};
         // Capa B: jamás pisar overrides de Admin al guardar desde Panel Gestor
+        const chkValManual = document.getElementById('cfg-permitir-validacion-pago-manual');
+        const permitirValManualPayload = chkValManual
+          ? Boolean(chkValManual.checked)
+          : Boolean(modAct.permitir_validacion_pago_manual);
         const payloadEc = {
           cobro_efectivo_entrega: cobroEfectivoSwitch,
           permitir_transferencia: permitirTransferencia,
+          permitir_validacion_pago_manual: permitirValManualPayload,
           mostrar_ingredientes_tienda: Boolean(document.getElementById('cfg-mostrar-ingredientes')?.checked ?? true),
           ...videoPrefPayload,
           config_paqueteria: {
@@ -8811,6 +8863,9 @@
         permitir_envio_barrial: permitirReparto,
         cobro_efectivo_entrega: cobroEfectivoSwitch,
         permitir_transferencia: permitirTransferencia,
+        permitir_validacion_pago_manual: document.getElementById('cfg-permitir-validacion-pago-manual')
+          ? Boolean(document.getElementById('cfg-permitir-validacion-pago-manual').checked)
+          : Boolean(modAct.permitir_validacion_pago_manual),
         mostrar_ingredientes_tienda: Boolean(document.getElementById('cfg-mostrar-ingredientes')?.checked ?? true),
         ...videoPrefPayload,
         ...(document.getElementById('cfg-local-dias') ? (() => {
@@ -9924,6 +9979,14 @@
           </div>
 
           <!-- Filtros rápidos de cobro -->
+          ${mod.permitir_validacion_pago_manual ? `
+            <div data-testid="banner-validacion-manual-activa-pedidos" style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; background:#fffbeb; border:1.5px solid #f59e0b; color:#92400e; border-radius:11px; padding:9px 12px; margin-bottom:10px; font-size:0.8rem; font-weight:800;">
+              <span>🔓 Llave de validación manual ACTIVA: podés destrabar pedidos pendientes.</span>
+              <button type="button" class="btn-soft" style="min-height:32px; padding:4px 10px; font-size:0.76rem; background:#ffffff; border-color:#f59e0b; color:#92400e;" onclick="toggleValidacionPagoManualGestor(false)">
+                🔒 Apagar llave ahora
+              </button>
+            </div>
+          ` : ''}
           <div style="display:flex; gap:6px; flex-wrap:wrap; padding-bottom:10px; margin-bottom:12px; border-bottom:1px solid var(--border);">
             <button type="button" class="btn-soft" onclick="filtrarEstadoPagoPedidosGestor('TODOS')"
               style="min-height:36px; font-size:0.82rem; padding:5px 10px; ${GSTATE.filtroPagoPedidos === 'TODOS' ? 'background:#25130b; color:#fff; border-color:#25130b;' : ''}">
@@ -9948,9 +10011,15 @@
           <div style="display:flex; flex-direction:column; gap:10px;">
             ${listaFiltrada.map(p => {
               const pagado = Boolean(p.pago_confirmado);
+              const valManualPed = (p.validacion_pago_manual && typeof p.validacion_pago_manual === 'object') ? p.validacion_pago_manual : null;
+              const esValManualPed = Boolean(valManualPed && valManualPed.metodo_validacion === 'MANUAL_GESTOR');
+              const esManualEfectivoPed = esValManualPed && String(valManualPed.motivo_codigo || '').toUpperCase() === 'EFECTIVO_DIRECTO';
+              const permiteValManualGestor = Boolean(mod.permitir_validacion_pago_manual);
               const modUpper = String(p.modalidad_entrega || '').toUpperCase();
               const esPostal = esEc || ['PAQUETERIA_DOMICILIO', 'PAQUETERIA_SUCURSAL', 'ENCOMIENDA'].includes(modUpper);
-              const esEfvo = String(p.medio_pago || '').toUpperCase() === 'EFECTIVO' || String(p.estado_pago || '').toUpperCase() === 'COBRADO_EFECTIVO_GESTOR';
+              const esEfvo = !esValManualPed
+                ? (String(p.medio_pago || '').toUpperCase() === 'EFECTIVO' || String(p.estado_pago || '').toUpperCase() === 'COBRADO_EFECTIVO_GESTOR')
+                : esManualEfectivoPed;
               const esEnvio = !esPostal && (modUpper === 'ENVIO_BARRIAL' || Boolean(p.incluido_reparto_manual));
               const hito = Number(p.hito_tracking_actual || 1);
               const metaHito = _obtenerMetaHitoGestor(p);
@@ -10004,7 +10073,9 @@
                       <div style="font-weight:900; font-size:1.05rem; color:var(--text);">${fmt(p.total_vecino)}</div>
                       <span data-testid="badge-estado-pago-pedido-${p.id}" style="font-size:0.8rem; font-weight:800; color:${pagado ? 'var(--ok)' : (reclamoPed ? '#dc2626' : (declaradoPed > 0 ? '#1d4ed8' : 'var(--warn)'))};">
                         ${pagado
-                          ? (esEfvo ? '✅ Pagado en efectivo' : '✅ Transferencia acreditada')
+                          ? (esValManualPed
+                              ? `🔓 Validado manual (${esc(valManualPed.motivo_label || 'Excepción')})`
+                              : (esEfvo ? '✅ Pagado en efectivo' : '✅ Transferencia acreditada'))
                           : (reclamoPed
                               ? '🚨 Pago no recibido · Pedir comprobante'
                               : (acreditadoParcialPed > 0
@@ -10049,6 +10120,13 @@
                         <a href="/api/produccion/nodos/comprobante-pago/${compAvisoPed.id}?t=${encodeURIComponent(GSTATE.gestorToken || '')}" target="_blank" rel="noopener" class="btn-soft" style="min-height:38px; font-size:0.82rem; padding:6px 10px; text-decoration:none;">
                           📎 Ver Comprobante
                         </a>
+                      ` : ''}
+                      ${(!pagado && permiteValManualGestor && !['ANULADO', 'DEVUELTO_SIN_ENTREGAR'].includes(estOpPedUp)) ? `
+                        <button type="button" class="btn-primary" data-testid="btn-validar-pago-manual-${p.id}"
+                          style="min-height:38px; padding:6px 12px; font-size:0.82rem; background:#047857; border-color:#047857; color:#ffffff; font-weight:900;"
+                          onclick="abrirModalValidarPagoManualGestor(${p.id})">
+                          ✅ Validar pago manual y dar curso
+                        </button>
                       ` : ''}
                       ${(!pagado && permiteEfvoActivo && esEfvo) ? `
                         <button type="button" class="btn-primary" data-testid="btn-cobro-efectivo-wa-${p.id}" style="min-height:38px; padding:6px 12px; font-size:0.82rem; background:#15803d; border-color:#15803d;" onclick="confirmarEntregaCobroYEnviarReciboWaGestor(${p.id})">
@@ -10457,7 +10535,11 @@
           return 'Hoy';
         }
       })();
-      const esEfvo = String(p.medio_pago || '').toUpperCase() === 'EFECTIVO' || String(p.estado_pago || '').toUpperCase() === 'COBRADO_EFECTIVO_GESTOR';
+      const valM = (p.validacion_pago_manual && typeof p.validacion_pago_manual === 'object') ? p.validacion_pago_manual : null;
+      const esValM = Boolean(valM && valM.metodo_validacion === 'MANUAL_GESTOR');
+      const esEfvo = esValM
+        ? (String(valM.motivo_codigo || '').toUpperCase() === 'EFECTIVO_DIRECTO')
+        : (String(p.medio_pago || '').toUpperCase() === 'EFECTIVO' || String(p.estado_pago || '').toUpperCase() === 'COBRADO_EFECTIVO_GESTOR');
       const itemsLineas = (p.items || []).map(it =>
         `• ${it.cantidad}x ${formatearItemVecinoGestor(it)} — ${fmt(it.subtotal_vecino)}`
       );
@@ -10547,7 +10629,11 @@
     function abrirModalReciboVecinoGestor(pedidoId) {
       const p = (GSTATE.pedidos || []).find(x => Number(x.id) === Number(pedidoId));
       if (!p || !GSTATE.nodo) return;
-      const esEfvo = String(p.medio_pago || '').toUpperCase() === 'EFECTIVO' || String(p.estado_pago || '').toUpperCase() === 'COBRADO_EFECTIVO_GESTOR';
+      const valM = (p.validacion_pago_manual && typeof p.validacion_pago_manual === 'object') ? p.validacion_pago_manual : null;
+      const esValM = Boolean(valM && valM.metodo_validacion === 'MANUAL_GESTOR');
+      const esEfvo = esValM
+        ? (String(valM.motivo_codigo || '').toUpperCase() === 'EFECTIVO_DIRECTO')
+        : (String(p.medio_pago || '').toUpperCase() === 'EFECTIVO' || String(p.estado_pago || '').toUpperCase() === 'COBRADO_EFECTIVO_GESTOR');
       const nroRecibo = String(p.comprobante_referencia || (esEfvo ? `REC-EFVO-${p.codigo_pedido}` : `REC-PAGO-${p.codigo_pedido}`))
         .replace(/lamda|nodo/gi, '')
         .trim() || `REC-EFVO-${p.codigo_pedido}`;
@@ -15408,6 +15494,100 @@
         if (btnManual) btnManual.disabled = false;
       }
     }
+
+    function abrirModalValidarPagoManualGestor(pedidoId) {
+      const p = (GSTATE.pedidos || []).find(x => Number(x.id) === Number(pedidoId));
+      const modal = document.getElementById('modal-recibo-gestor');
+      const body = document.getElementById('modal-recibo-gestor-body');
+      if (!p || !modal || !body) return;
+
+      const motivos = [
+        { codigo: 'EFECTIVO_DIRECTO', label: '💵 Efectivo / Cobro directo' },
+        { codigo: 'A_CUENTA_CONFIANZA', label: '🤝 A cuenta / Confianza' },
+        { codigo: 'ATENCION_COMERCIAL', label: '🎁 Atención comercial / Prueba' }
+      ];
+
+      body.innerHTML = `
+        <div style="text-align:left;" data-testid="modal-validar-pago-manual-gestor">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+            <strong style="font-size:1.02rem; color:var(--text);">🔓 Validar pago manual y dar curso</strong>
+            <button type="button" class="btn-soft" style="min-height:32px; padding:4px 10px; font-size:0.8rem;" onclick="cerrarModalReciboGestor()">✕</button>
+          </div>
+          <div style="background:#fffbeb; border:1px solid #fcd34d; border-radius:11px; padding:10px 12px; margin-bottom:12px; font-size:0.84rem; color:#78350f;">
+            <div><strong>Pedido:</strong> #${esc(p.codigo_pedido)} · <strong>${esc(p.vecino_nombre)}</strong></div>
+            <div style="margin-top:2px;"><strong>Importe:</strong> ${fmt(p.total_vecino)}</div>
+            <div style="font-size:0.76rem; margin-top:4px; color:#92400e;">Se confirmará el pedido para preparación/armado sin inventar ningún movimiento bancario falso.</div>
+          </div>
+
+          <div style="font-size:0.8rem; font-weight:900; color:var(--text); margin-bottom:6px;">Motivo de la liberación manual *</div>
+          <div style="display:flex; flex-direction:column; gap:7px; margin-bottom:11px;">
+            ${motivos.map((m, idx) => `
+              <label style="display:flex; align-items:center; gap:8px; padding:9px 11px; border-radius:10px; border:1.5px solid var(--border); background:#fffdfb; cursor:pointer; font-size:0.85rem; font-weight:800;">
+                <input type="radio" name="val-manual-motivo-gestor" value="${m.codigo}" ${idx === 0 ? 'checked' : ''} />
+                <span>${esc(m.label)}</span>
+              </label>
+            `).join('')}
+          </div>
+
+          <label for="val-manual-obs-gestor" style="display:block; font-size:0.8rem; font-weight:900; color:var(--text); margin-bottom:4px;">Observación breve (opcional)</label>
+          <input type="text" id="val-manual-obs-gestor" maxlength="200" placeholder="Ej: Amiga - cobra Martín aparte"
+            style="width:100%; padding:9px 11px; border-radius:9px; border:1.5px solid var(--border-strong); font-family:inherit; font-size:0.86rem; margin-bottom:12px;" />
+
+          <div id="val-manual-err-gestor" style="display:none; margin-bottom:10px; padding:8px 10px; border-radius:8px; background:#fef2f2; border:1px solid #fecaca; color:#991b1b; font-size:0.8rem; font-weight:800;"></div>
+
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="btn-soft" style="flex:1; min-height:42px;" onclick="cerrarModalReciboGestor()">Cancelar</button>
+            <button type="button" id="btn-confirmar-val-manual-gestor" data-testid="btn-confirmar-val-manual-gestor"
+              class="btn-primary" style="flex:1.4; min-height:42px; background:#047857; border-color:#047857;"
+              onclick="confirmarValidacionPagoManualGestor(${Number(p.id)})">
+              ✅ Confirmar y liberar pedido
+            </button>
+          </div>
+        </div>
+      `;
+      modal.style.display = 'flex';
+    }
+
+    async function confirmarValidacionPagoManualGestor(pedidoId) {
+      const btn = document.getElementById('btn-confirmar-val-manual-gestor');
+      const errBox = document.getElementById('val-manual-err-gestor');
+      const motivoEl = document.querySelector('input[name="val-manual-motivo-gestor"]:checked');
+      const obsEl = document.getElementById('val-manual-obs-gestor');
+      if (errBox) errBox.style.display = 'none';
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳ Validando y liberando...';
+      }
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/pedidos/${Number(pedidoId)}/validar-pago-manual`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            motivo_codigo: motivoEl ? motivoEl.value : 'EFECTIVO_DIRECTO',
+            observacion: obsEl ? obsEl.value.trim() : '',
+            actor: GSTATE.nodo?.gestor_nombre || 'Gestor del Nodo'
+          })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || `Error HTTP ${resp.status}`);
+        }
+        cerrarModalReciboGestor();
+        mostrarAvisoPantallaGestor(`✅ Pedido #${data.codigo_pedido || pedidoId} liberado manualmente y listo para preparación.`, 'ok');
+        await cargarPanelGestor();
+      } catch (err) {
+        if (errBox) {
+          errBox.textContent = err.message || 'No se pudo validar el pago manualmente.';
+          errBox.style.display = 'block';
+        }
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '✅ Confirmar y liberar pedido';
+        }
+      }
+    }
+    window.abrirModalValidarPagoManualGestor = abrirModalValidarPagoManualGestor;
+    window.confirmarValidacionPagoManualGestor = confirmarValidacionPagoManualGestor;
 
     async function confirmarEntregaDesdeQrMostrador(pedidoId, requiereCobroEfectivo = false) {
       const btn = document.getElementById('btn-confirmar-entrega-qr-mostrador');

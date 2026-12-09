@@ -443,6 +443,9 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
             spanSt.innerHTML = `<strong>🔒 ${etiquetaSt}</strong> · ${cliente.cliente_nombre}${cliente.nodo_marca ? ` (${cliente.nodo_marca})` : ''}${cliente.nodo_fecha_corte_label ? ` · Corte: ${cliente.nodo_fecha_corte_label}` : ''} (${totalArticulos} artículos)`;
             header.appendChild(spanSt);
 
+            const accionesSt = document.createElement('div');
+            accionesSt.style.cssText = 'display:flex; gap:6px; align-items:center; flex-wrap:wrap;';
+
             const btnAvisoSt = document.createElement('button');
             btnAvisoSt.type = 'button';
             btnAvisoSt.textContent = '📢 Avisar Pago (Marca Blanca)';
@@ -454,7 +457,29 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
                     window.abrirModalAvisoPagoVecinoNodo(cliente.nodo_pedido_id);
                 }
             });
-            header.appendChild(btnAvisoSt);
+            accionesSt.appendChild(btnAvisoSt);
+
+            if (cliente.nodo_permitir_validacion_pago_manual) {
+                const btnValManSt = document.createElement('button');
+                btnValManSt.type = 'button';
+                btnValManSt.textContent = '✅ Validar pago manual y dar curso';
+                btnValManSt.className = 'admin-button';
+                btnValManSt.setAttribute('data-testid', `btn-validar-pago-manual-standby-${cliente.nodo_pedido_id}`);
+                btnValManSt.style.cssText = 'padding:4px 10px; font-size:11.5px; background:#047857; color:#fff; font-weight:800;';
+                btnValManSt.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    if (typeof window.abrirModalValidarPagoManualNodo === 'function') {
+                        window.abrirModalValidarPagoManualNodo(cliente.nodo_pedido_id, {
+                            onValidated: async () => {
+                                if (typeof window.cargarPedidosPorCliente === 'function') await window.cargarPedidosPorCliente();
+                                if (typeof window.cargarPedidosArticulos === 'function') await window.cargarPedidosArticulos();
+                            }
+                        });
+                    }
+                });
+                accionesSt.appendChild(btnValManSt);
+            }
+            header.appendChild(accionesSt);
         } else {
             header.textContent = `${cliente.cliente_nombre} [ID: ${cliente.cliente_id}] (${totalArticulos} artículos, ${cliente.total_presupuestos} presupuestos)`;
         }
@@ -2836,6 +2861,7 @@ async function cargarPresupuestosStandBy() {
                     nodo_marca: presup.nodo_marca || null,
                     nodo_fecha_corte_label: presup.nodo_fecha_corte_label || null,
                     nodo_ciclo_vencido: Boolean(presup.nodo_ciclo_vencido),
+                    nodo_permitir_validacion_pago_manual: Boolean(presup.nodo_permitir_validacion_pago_manual),
                     estado_logistico: presup.estado_logistico || null,
                     articulos: []
                 });

@@ -1361,6 +1361,10 @@ function updatePresupuestosTable(data) {
                     <button class="btn-action" onclick="window.abrirModalAvisoPagoVecinoNodo && window.abrirModalAvisoPagoVecinoNodo(${Number(item.nodo_pedido_id)})" title="Enviar aviso de pago Marca Blanca al cliente del Nodo (bloqueado hasta acreditar pago o reanudar)" style="background:#0f766e; border:1px solid #0f766e; border-radius: 4px; cursor:pointer; color: #ffffff; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; font-size:0.78rem; font-weight:700;">
                         📢 Avisar Pago
                     </button>
+                    ${item.nodo_permitir_validacion_pago_manual ? `
+                    <button class="btn-action" data-testid="btn-validar-pago-manual-presu-${Number(item.nodo_pedido_id)}" onclick="window.abrirModalValidarPagoManualNodo && window.abrirModalValidarPagoManualNodo(${Number(item.nodo_pedido_id)}, { onValidated: () => typeof cargarPresupuestos === 'function' ? cargarPresupuestos() : location.reload() })" title="Validar pago manual y liberar pedido del Stand-by" style="background:#047857; border:1px solid #047857; border-radius: 4px; cursor:pointer; color: #ffffff; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; font-size:0.78rem; font-weight:800;">
+                        ✅ Validar pago manual
+                    </button>` : ''}
                 `;
             } else if (esStandby) {
                 standbyButtonHTML = `
@@ -2802,6 +2806,10 @@ function updateStandByAccordion() {
                     <button class="btn-action" onclick="window.abrirModalAvisoPagoVecinoNodo && window.abrirModalAvisoPagoVecinoNodo(${Number(item.nodo_pedido_id)})" style="background:#0f766e; color:#fff; border:none; border-radius:4px; cursor:pointer; padding:4px 10px; font-size:0.82rem; font-weight:700; height:32px;">
                         📢 Avisar Pago
                     </button>
+                    ${item.nodo_permitir_validacion_pago_manual ? `
+                    <button class="btn-action" data-testid="btn-validar-pago-manual-standby-modal-${Number(item.nodo_pedido_id)}" onclick="window.abrirModalValidarPagoManualNodo && window.abrirModalValidarPagoManualNodo(${Number(item.nodo_pedido_id)}, { onValidated: () => typeof cargarPresupuestos === 'function' ? cargarPresupuestos() : location.reload() })" style="background:#047857; color:#fff; border:none; border-radius:4px; cursor:pointer; padding:4px 10px; font-size:0.82rem; font-weight:800; height:32px;">
+                        ✅ Validar pago manual y dar curso
+                    </button>` : ''}
                     ` : `
                     <button class="btn-action btn-confirmar-standby" onclick="cambiarEstadoStandby(${item.id}, false)" title="Confirmar presupuesto (Activar para Producción y Promociones)" style="background:transparent; border:1px solid #28a745; border-radius: 4px; cursor:pointer; color: #28a745; display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; font-size: 0.85rem; height: 32px; gap: 4px;">
                         <span>▶️ Confirmar</span>

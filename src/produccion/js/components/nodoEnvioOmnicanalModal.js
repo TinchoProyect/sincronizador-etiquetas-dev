@@ -1078,6 +1078,187 @@
         }
     }
 
+    async function abrirModalValidarPagoManualNodo(pedidoId, opciones = {}) {
+        const pid = Number(pedidoId || 0);
+        if (!pid) return;
+
+        inyectarEstilosModal();
+        const overlay = asegurarContenedorDom();
+        overlay.classList.add('visible');
+        overlay.innerHTML = `
+            <div class="lomni-dialog" onclick="event.stopPropagation()" style="max-width:540px;">
+                <div class="lomni-header">
+                    <div>
+                        <div style="font-size:11px; text-transform:uppercase; opacity:0.85; font-weight:800;">Llave con Tapa de Seguridad · Depósito LAMDA</div>
+                        <h3 style="margin:3px 0 0 0; font-size:1.05rem; font-weight:800;">🔓 Validar pago manual y dar curso</h3>
+                    </div>
+                    <button type="button" class="lomni-close" onclick="window.cerrarModalEnvioOmnicanalNodo()">&times;</button>
+                </div>
+                <div class="lomni-body" style="padding:32px; text-align:center; color:#475569; font-weight:700;">
+                    ⏳ Consultando estado del pedido y llave del nodo...
+                </div>
+            </div>
+        `;
+
+        try {
+            const resp = await fetch(`/api/produccion/nodos/pedidos/${pid}/validacion-manual-info`);
+            const info = await resp.json().catch(() => ({}));
+            if (!resp.ok || info.ok === false) {
+                throw new Error(info.error || `Error cargando pedido (HTTP ${resp.status})`);
+            }
+
+            if (info.pago_confirmado) {
+                overlay.innerHTML = `
+                    <div class="lomni-dialog" onclick="event.stopPropagation()" style="max-width:500px;">
+                        <div class="lomni-header">
+                            <h3 style="margin:0; font-size:1.05rem; font-weight:800;">✅ Pedido ya confirmado</h3>
+                            <button type="button" class="lomni-close" onclick="window.cerrarModalEnvioOmnicanalNodo()">&times;</button>
+                        </div>
+                        <div class="lomni-body" style="padding:20px; font-size:13.5px; color:#14532d; background:#f0fdf4;">
+                            El pedido <strong>#${esc(info.codigo_pedido)}</strong> ya figura con su pago confirmado.
+                        </div>
+                        <div class="lomni-footer" style="justify-content:flex-end;">
+                            <button type="button" class="lomni-btn-cancel" onclick="window.cerrarModalEnvioOmnicanalNodo()">Cerrar</button>
+                        </div>
+                    </div>
+                `;
+                return;
+            }
+
+            if (!info.permitir_validacion_pago_manual) {
+                overlay.innerHTML = `
+                    <div class="lomni-dialog" onclick="event.stopPropagation()" style="max-width:520px;">
+                        <div class="lomni-header" style="background:#991b1b;">
+                            <h3 style="margin:0; font-size:1.05rem; font-weight:800;">🔒 Llave de Validación Manual Desactivada</h3>
+                            <button type="button" class="lomni-close" onclick="window.cerrarModalEnvioOmnicanalNodo()">&times;</button>
+                        </div>
+                        <div class="lomni-body" style="padding:20px; font-size:13px; color:#7f1d1d;">
+                            El nodo <strong>${esc(info.nombre_marca || '')}</strong> tiene desactivada la validación manual de pagos por seguridad.
+                            Encendé el switch temporal en <strong>Centro de Nodos</strong> o en <strong>/gestor/${esc(info.nodo_slug || '')}</strong> antes de liberar el pedido <strong>#${esc(info.codigo_pedido)}</strong>.
+                        </div>
+                        <div class="lomni-footer" style="justify-content:flex-end;">
+                            <button type="button" class="lomni-btn-cancel" onclick="window.cerrarModalEnvioOmnicanalNodo()">Cerrar</button>
+                        </div>
+                    </div>
+                `;
+                return;
+            }
+
+            const motivos = Array.isArray(info.motivos) && info.motivos.length > 0
+                ? info.motivos
+                : [
+                    { codigo: 'EFECTIVO_DIRECTO', label: '💵 Efectivo / Cobro directo' },
+                    { codigo: 'A_CUENTA_CONFIANZA', label: '🤝 A cuenta / Confianza' },
+                    { codigo: 'ATENCION_COMERCIAL', label: '🎁 Atención comercial / Prueba' }
+                ];
+            const totalFmt = '$' + Math.round(Number(info.total_vecino || 0)).toLocaleString('es-AR');
+
+            overlay.innerHTML = `
+                <div class="lomni-dialog" onclick="event.stopPropagation()" style="max-width:560px;" data-testid="modal-validar-pago-manual-pc">
+                    <div class="lomni-header" style="background:linear-gradient(135deg, #065f46 0%, #047857 100%);">
+                        <div>
+                            <div style="font-size:11px; text-transform:uppercase; opacity:0.9; font-weight:800;">${esc(info.nombre_marca || 'Nodo')} · Validación Excepcional</div>
+                            <h3 style="margin:3px 0 0 0; font-size:1.05rem; font-weight:800;">🔓 Validar pago manual y dar curso</h3>
+                        </div>
+                        <button type="button" class="lomni-close" onclick="window.cerrarModalEnvioOmnicanalNodo()">&times;</button>
+                    </div>
+                    <div class="lomni-body" style="padding:18px 20px; gap:12px;">
+                        <div style="background:#fffbeb; border:1px solid #fcd34d; border-radius:10px; padding:11px 13px; color:#78350f; font-size:13px;">
+                            <div><strong>Pedido:</strong> #${esc(info.codigo_pedido)} · <strong>Cliente:</strong> ${esc(info.vecino_nombre)}</div>
+                            <div style="margin-top:3px;"><strong>Monto:</strong> ${esc(totalFmt)}${info.fecha_corte_ciclo_label ? ` · <strong>Corte:</strong> ${esc(info.fecha_corte_ciclo_label)}` : ''}</div>
+                            <div style="margin-top:4px; font-size:11.5px; color:#92400e;">Pasa el pedido de Stand-by a preparación/armado y libera la cola del depósito sin inventar movimientos en extractos bancarios.</div>
+                        </div>
+
+                        <div>
+                            <div style="font-size:12px; font-weight:800; color:#0f172a; margin-bottom:6px;">Seleccioná el motivo *</div>
+                            <div style="display:flex; flex-direction:column; gap:6px;">
+                                ${motivos.map((m, idx) => `
+                                    <label style="display:flex; align-items:center; gap:9px; padding:9px 11px; border-radius:9px; border:1px solid #cbd5e1; background:#ffffff; cursor:pointer; font-size:13px; font-weight:700;">
+                                        <input type="radio" name="vpm-pc-motivo" value="${esc(m.codigo)}" ${idx === 0 ? 'checked' : ''} />
+                                        <span>${esc(m.label)}</span>
+                                    </label>
+                                `).join('')}
+                            </div>
+                        </div>
+
+                        <div>
+                            <label for="vpm-pc-obs" style="display:block; font-size:12px; font-weight:800; color:#0f172a; margin-bottom:4px;">Observación corta (opcional)</label>
+                            <input type="text" id="vpm-pc-obs" class="lomni-input" maxlength="200" placeholder="Ej: Amiga - cobra Martín aparte" />
+                        </div>
+
+                        <div id="vpm-pc-result" style="display:none;"></div>
+                    </div>
+                    <div class="lomni-footer">
+                        <span style="font-size:11.5px; color:#64748b;">Auditoría inmutable (sin crédito bancario falso)</span>
+                        <div style="display:flex; gap:8px;">
+                            <button type="button" class="lomni-btn-cancel" onclick="window.cerrarModalEnvioOmnicanalNodo()">Cancelar</button>
+                            <button type="button" id="vpm-pc-btn-confirmar" class="lomni-btn-send" style="background:#047857;">✅ Validar pago manual y dar curso</button>
+                        </div>
+                    </div>
+                </div>
+            `;
+
+            document.getElementById('vpm-pc-btn-confirmar')?.addEventListener('click', async () => {
+                const btn = document.getElementById('vpm-pc-btn-confirmar');
+                const resBox = document.getElementById('vpm-pc-result');
+                const motivoEl = document.querySelector('input[name="vpm-pc-motivo"]:checked');
+                const obsEl = document.getElementById('vpm-pc-obs');
+                if (btn) {
+                    btn.disabled = true;
+                    btn.textContent = '⏳ Confirmando y liberando...';
+                }
+                if (resBox) resBox.style.display = 'none';
+                try {
+                    const envResp = await fetch(`/api/produccion/nodos/pedidos/${pid}/validar-pago-manual`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            motivo_codigo: motivoEl ? motivoEl.value : 'EFECTIVO_DIRECTO',
+                            observacion: obsEl ? obsEl.value.trim() : '',
+                            actor: 'Depósito LAMDA'
+                        })
+                    });
+                    const envData = await envResp.json().catch(() => ({}));
+                    if (!envResp.ok || envData.ok === false) {
+                        throw new Error(envData.error || `Error HTTP ${envResp.status}`);
+                    }
+                    if (resBox) {
+                        resBox.style.display = 'block';
+                        resBox.innerHTML = `<div style="background:#f0fdf4; border:1px solid #86efac; color:#166534; padding:10px 12px; border-radius:9px; font-size:12.5px; font-weight:700;">✅ Pedido #${esc(envData.codigo_pedido || pid)} validado manualmente y liberado a preparación.</div>`;
+                    }
+                    setTimeout(() => {
+                        window.cerrarModalEnvioOmnicanalNodo();
+                        if (typeof opciones.onValidated === 'function') {
+                            opciones.onValidated(envData);
+                        }
+                    }, 450);
+                } catch (eSend) {
+                    if (resBox) {
+                        resBox.style.display = 'block';
+                        resBox.innerHTML = `<div style="background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:10px 12px; border-radius:9px; font-size:12.5px; font-weight:700;">❌ ${esc(eSend.message)}</div>`;
+                    }
+                    if (btn) {
+                        btn.disabled = false;
+                        btn.textContent = '✅ Validar pago manual y dar curso';
+                    }
+                }
+            });
+        } catch (err) {
+            overlay.innerHTML = `
+                <div class="lomni-dialog" onclick="event.stopPropagation()" style="max-width:520px;">
+                    <div class="lomni-header" style="background:#991b1b;">
+                        <h3 style="margin:0; font-size:1.05rem; font-weight:800;">❌ Error</h3>
+                        <button type="button" class="lomni-close" onclick="window.cerrarModalEnvioOmnicanalNodo()">&times;</button>
+                    </div>
+                    <div class="lomni-body" style="padding:20px; color:#7f1d1d;">${esc(err.message)}</div>
+                    <div class="lomni-footer" style="justify-content:flex-end;">
+                        <button type="button" class="lomni-btn-cancel" onclick="window.cerrarModalEnvioOmnicanalNodo()">Cerrar</button>
+                    </div>
+                </div>
+            `;
+        }
+    }
+
     window.__LAMDA_OMNI_SYNC_CHANNELS__ = actualizarEstadoVisualCanales;
     window.__LAMDA_OMNI_UPDATE_QR__ = actualizarMiniaturaQr;
     window.__LAMDA_OMNI_SELECT_TPL__ = seleccionarPlantillaModal;
@@ -1085,5 +1266,6 @@
     window.__LAMDA_OMNI_SEND__ = ejecutarDespachoOmnicanalNodo;
     window.abrirModalEnvioOmnicanalNodo = abrirModalEnvioOmnicanalNodo;
     window.abrirModalAvisoPagoVecinoNodo = abrirModalAvisoPagoVecinoNodo;
+    window.abrirModalValidarPagoManualNodo = abrirModalValidarPagoManualNodo;
     window.cerrarModalEnvioOmnicanalNodo = cerrarModalEnvioOmnicanalNodo;
 })();

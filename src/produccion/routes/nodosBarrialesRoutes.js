@@ -3017,6 +3017,62 @@ router.post('/liquidacion/pedidos/:pedidoId/conciliar-pago', autenticarGestorSiP
 });
 
 /**
+ * POST /api/produccion/nodos/gestor/:nodoId/pedidos/:pedidoId/validar-pago-manual
+ * Valida manualmente un pago Stand-by desde Panel Gestor cuando `permitir_validacion_pago_manual === true`.
+ */
+router.post('/gestor/:nodoId/pedidos/:pedidoId/validar-pago-manual', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        await nodosService.asegurarPedidoPerteneceANodo(req.params.pedidoId, req.params.nodoId);
+        const actor = req.gestorAuthCtx?.nombre_completo || req.gestorAuthCtx?.usuario || req.body?.actor || undefined;
+        const resultado = await nodosService.validarPagoManualPedidoVecinoNodo(
+            req.params.pedidoId,
+            req.body || {},
+            {
+                nodoIdEsperado: Number(req.params.nodoId),
+                origen: 'PANEL_GESTOR',
+                actor
+            }
+        );
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /gestor/:nodoId/pedidos/:pedidoId/validar-pago-manual:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * GET /api/produccion/nodos/pedidos/:pedidoId/validacion-manual-info
+ * Devuelve datos de confirmación del pedido + estado de la llave `permitir_validacion_pago_manual` para PC Depósito.
+ */
+router.get('/pedidos/:pedidoId/validacion-manual-info', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const info = await nodosService.obtenerInfoValidacionManualPedidoNodo(req.params.pedidoId);
+        res.json({ ok: true, ...info });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en GET /pedidos/:pedidoId/validacion-manual-info:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * POST /api/produccion/nodos/pedidos/:pedidoId/validar-pago-manual
+ * Valida manualmente un pago Stand-by desde PC Depósito / Presupuestos cuando `permitir_validacion_pago_manual === true`.
+ */
+router.post('/pedidos/:pedidoId/validar-pago-manual', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.validarPagoManualPedidoVecinoNodo(
+            req.params.pedidoId,
+            req.body || {},
+            { origen: 'PC_DEPOSITO' }
+        );
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /pedidos/:pedidoId/validar-pago-manual:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * POST /api/produccion/nodos/liquidacion/canastos/:canastoId/conciliar-todo
  * Concilia todos los cobros pendientes del lote (transferencias + efectivo)
  */

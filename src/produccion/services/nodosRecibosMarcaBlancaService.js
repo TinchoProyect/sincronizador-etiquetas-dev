@@ -226,8 +226,13 @@ async function obtenerDatosReciboMarcaBlanca(pedidoId, runner = null) {
     const nombreMarca = sanitizarTextoMarcaBlancaRecibo(ped.nombre_marca || 'Tienda Oficial');
     const bajadaMarca = sanitizarTextoMarcaBlancaRecibo(ped.bajada_marca || ped.subtitulo_marca || '');
     const medioPagoNorm = String(ped.medio_pago || 'TRANSFERENCIA').toUpperCase();
-    const esEfectivo = medioPagoNorm === 'EFECTIVO' || String(ped.estado_pago || '').toUpperCase() === 'COBRADO_EFECTIVO_GESTOR';
-    const numeroRecibo = sanitizarNumeroRecibo(ped.comprobante_referencia, ped.codigo_pedido, esEfectivo ? 'EFECTIVO' : 'TRANSFERENCIA');
+    const valManual = (ped.validacion_pago_manual_json && typeof ped.validacion_pago_manual_json === 'object')
+        ? ped.validacion_pago_manual_json
+        : null;
+    const esValidacionManual = Boolean(valManual && valManual.metodo_validacion === 'MANUAL_GESTOR');
+    const esManualEfectivo = esValidacionManual && String(valManual.motivo_codigo || '').toUpperCase() === 'EFECTIVO_DIRECTO';
+    const esEfectivo = !esValidacionManual && (medioPagoNorm === 'EFECTIVO' || String(ped.estado_pago || '').toUpperCase() === 'COBRADO_EFECTIVO_GESTOR');
+    const numeroRecibo = sanitizarNumeroRecibo(ped.comprobante_referencia, ped.codigo_pedido, (esEfectivo || esManualEfectivo) ? 'EFECTIVO' : 'TRANSFERENCIA');
     const fechaEmision = ped.fecha_conciliacion_pago || ped.recibo_emitido_at || ped.fecha_entregado_vecino || new Date();
 
     const items = itemsRes.rows.map(it => {
@@ -277,9 +282,11 @@ async function obtenerDatosReciboMarcaBlanca(pedidoId, runner = null) {
         fecha_emision_label: formatearFechaHoraAr(fechaEmision),
         cliente_nombre: sanitizarTextoMarcaBlancaRecibo(ped.vecino_nombre || 'Cliente'),
         cliente_telefono: String(ped.vecino_telefono || '').trim(),
-        medio_pago: esEfectivo ? 'EFECTIVO' : 'TRANSFERENCIA',
-        medio_pago_label: esEfectivo ? 'Efectivo en mano al entregar' : 'Transferencia bancaria acreditada',
-        etiqueta_total: esEfectivo ? 'IMPORTE COBRADO EN EFECTIVO' : 'IMPORTE TOTAL ABONADO',
+        medio_pago: esEfectivo ? 'EFECTIVO' : (esValidacionManual ? (esManualEfectivo ? 'EFECTIVO' : 'CONFIRMADO') : 'TRANSFERENCIA'),
+        medio_pago_label: esEfectivo
+            ? 'Efectivo en mano al entregar'
+            : (esValidacionManual ? (esManualEfectivo ? 'Pago confirmado (Efectivo)' : 'Pago confirmado') : 'Transferencia bancaria acreditada'),
+        etiqueta_total: (esEfectivo || esManualEfectivo) ? 'IMPORTE COBRADO EN EFECTIVO' : 'IMPORTE TOTAL ABONADO',
         subtotal_productos: Number(ped.subtotal_productos_vecino || 0),
         cargo_envio: Number(ped.cargo_envio_barrial || 0),
         cargo_envio_label: esPostal ? 'Envío postal' : 'Envío a domicilio',

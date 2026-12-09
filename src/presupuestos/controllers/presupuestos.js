@@ -222,13 +222,17 @@ const obtenerPresupuestos = async (req, res) => {
                 p.estado_logistico,
                 p.agente,
                 npv.id AS nodo_pedido_id,
+                nm.id AS nodo_id,
                 nm.nombre_marca AS nodo_marca,
+                npv.codigo_pedido AS nodo_codigo_pedido,
                 npv.vecino_nombre AS nodo_vecino_nombre,
+                npv.total_vecino AS nodo_total_vecino,
                 npv.estado_pago AS nodo_estado_pago,
                 npv.estado_operativo AS nodo_estado_operativo,
                 npv.fecha_corte_ciclo_label AS nodo_fecha_corte_label,
                 COALESCE(npv.ciclo_vencido_sin_pago, false) AS nodo_ciclo_vencido,
                 npv.ultimo_aviso_corte_enviado_at AS nodo_ultimo_aviso_at,
+                COALESCE((nm.modulos_activos->>'permitir_validacion_pago_manual')::boolean, false) AS nodo_permitir_validacion_pago_manual,
                 EXISTS (SELECT 1 FROM public.factura_facturas f WHERE f.presupuesto_id = p.id AND f.estado IN ('APROBADA', 'APROBADA_LOCAL')) as esta_facturado,
                 (
                     SELECT CASE 

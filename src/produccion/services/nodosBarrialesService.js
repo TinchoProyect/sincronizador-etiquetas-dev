@@ -153,6 +153,7 @@ function obtenerPresetModulosActivos(perfilRaw = 'VECINOS') {
             mostrar_horarios_comerciales: false,
             ocultar_franja_info_superior: false,
             ruta_local_captura_abierta: false,
+            permitir_validacion_pago_manual: false,
             abastecimiento_modo: 'despacho_correo',
             etiqueta_zpl_formato: 'postal_fulfillment'
         };
@@ -172,6 +173,7 @@ function obtenerPresetModulosActivos(perfilRaw = 'VECINOS') {
             mostrar_horarios_comerciales: true,
             ocultar_franja_info_superior: true,
             ruta_local_captura_abierta: false,
+            permitir_validacion_pago_manual: false,
             abastecimiento_modo: 'camioneta_lamda',
             etiqueta_zpl_formato: 'mostrador_local'
         };
@@ -190,6 +192,7 @@ function obtenerPresetModulosActivos(perfilRaw = 'VECINOS') {
         mostrar_horarios_comerciales: false,
         ocultar_franja_info_superior: false,
         ruta_local_captura_abierta: false,
+        permitir_validacion_pago_manual: false,
         abastecimiento_modo: 'retiro_deposito',
         etiqueta_zpl_formato: 'vecinal'
     };
@@ -12748,6 +12751,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             incluido_reparto_manual: Boolean(p.incluido_reparto_manual),
             hito_tracking_actual: hitoActual,
             pago_confirmado: pagoConfirmado,
+            validacion_pago_manual: (p.validacion_pago_manual_json && typeof p.validacion_pago_manual_json === 'object') ? p.validacion_pago_manual_json : null,
             domicilio_estructurado: migrarDomicilioLegacyALimpio(p),
             capacidades_gestion: capsPedido,
             reintegro_pendiente_monto: Number(p.reintegro_pendiente_monto || 0),
@@ -13098,6 +13102,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             permitir_envio_barrial: puedeRepartoPropio,
             permitir_efectivo: permiteEfectivoNodo,
             permitir_transferencia: nodo.permitir_transferencia !== false,
+            permitir_validacion_pago_manual: Boolean(modulosActivosNodo.permitir_validacion_pago_manual),
             tiene_rutas_locales: tieneRutasLocalesActivas,
             solo_ruta_local: Boolean(rutasLocalesInfo?.solo_ruta_local),
             modo_captura_abierta: capturaAbiertaRutas,
@@ -13329,11 +13334,18 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
         throw errPagoMin;
     }
 
+    const permitirValManualOverride = payload.permitir_validacion_pago_manual !== undefined
+        ? Boolean(payload.permitir_validacion_pago_manual)
+        : (payload.modulos_activos && typeof payload.modulos_activos === 'object' && payload.modulos_activos.permitir_validacion_pago_manual !== undefined
+            ? Boolean(payload.modulos_activos.permitir_validacion_pago_manual)
+            : undefined);
+
     const modulosNuevos = resolverModulosActivosNodo(actual, {
         retiro_punto: permitirRetiro,
         reparto_zonal: permitirReparto,
         envio_paqueteria: permitirEncomienda,
-        cobro_efectivo_entrega: cobroEfectivoEntrega
+        cobro_efectivo_entrega: cobroEfectivoEntrega,
+        ...(permitirValManualOverride !== undefined ? { permitir_validacion_pago_manual: permitirValManualOverride } : {})
     });
 
     const configPaqActual = normalizarConfigPaqueteria(actual.config_paqueteria);
@@ -17884,6 +17896,7 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
 
         const pagoConfirmado = pagosBancariosService.esPedidoPagoConfirmadoNodos(p);
         const habilitadoArmado = pagosBancariosService.esPedidoHabilitadoArmadoDepositoNodos(p);
+        const modulosNodoFul = resolverModulosActivosNodo(nRow);
 
         const estOp = String(p.estado_operativo || '').toUpperCase();
         const estEnvio = String(ep?.estado_envio || '').toUpperCase();
@@ -18025,6 +18038,8 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
             codigo_bunker_cuenta_activa: nRow.codigo_bunker_cuenta_activa || nRow.codigo_bunker_cliente || '',
             pago_confirmado: pagoConfirmado,
             habilitado_armado: habilitadoArmado,
+            permitir_validacion_pago_manual: Boolean(modulosNodoFul.permitir_validacion_pago_manual),
+            validacion_pago_manual: (p.validacion_pago_manual_json && typeof p.validacion_pago_manual_json === 'object') ? p.validacion_pago_manual_json : null,
             es_efectivo_entrega: String(p.medio_pago || '').toUpperCase() === 'EFECTIVO',
             es_destino_misiones: esDestinoMisiones,
             etapa_fulfillment: etapaFulfillment,
@@ -18109,6 +18124,7 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
         })
         .map(p => {
             const nRow = mapaNodosPorId.get(Number(p.nodo_id)) || {};
+            const mn = nRow.id ? resolverModulosActivosNodo(nRow) : null;
             return {
                 id: Number(p.id),
                 codigo_pedido: p.codigo_pedido,
@@ -18117,6 +18133,7 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
                 vecino_nombre: p.vecino_nombre,
                 fecha_entrega_label: p.fecha_entrega_label || '',
                 estado_pago: p.estado_pago || 'PENDIENTE_TRANSFERENCIA',
+                permitir_validacion_pago_manual: Boolean(mn?.permitir_validacion_pago_manual),
                 total_vecino: Number(p.total_vecino || 0),
                 monto_declarado_cliente: Number(p.monto_declarado_cliente || 0),
                 monto_acreditado_banco: Number(p.monto_acreditado_banco || 0),
@@ -19702,6 +19719,295 @@ async function conciliarPagoPedidoVecino(pedidoId, payload = {}) {
         tableroActualizado.ultimo_envio_whatsapp_recibo = envioWhatsappRecibo;
     }
     return tableroActualizado;
+}
+
+const MOTIVOS_VALIDACION_PAGO_MANUAL = Object.freeze([
+    { codigo: 'EFECTIVO_DIRECTO', label: '💵 Efectivo / Cobro directo' },
+    { codigo: 'A_CUENTA_CONFIANZA', label: '🤝 A cuenta / Confianza' },
+    { codigo: 'ATENCION_COMERCIAL', label: '🎁 Atención comercial / Prueba' }
+]);
+
+function resolverMotivoValidacionPagoManual(motivoRaw = '') {
+    const clean = String(motivoRaw || '').trim().toUpperCase();
+    return MOTIVOS_VALIDACION_PAGO_MANUAL.find(m => m.codigo === clean) || null;
+}
+
+/**
+ * Devuelve metadata liviana para abrir el modal de validación manual en PC Depósito / Presupuestos.
+ */
+async function obtenerInfoValidacionManualPedidoNodo(pedidoId) {
+    await asegurarEsquemaNodosBarriales();
+    const pid = Number(pedidoId || 0);
+    if (!pid) {
+        const err = new Error('Identificador de pedido inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const res = await db.query(
+        `SELECT npv.id, npv.codigo_pedido, npv.nodo_id, npv.vecino_nombre, npv.vecino_telefono,
+                npv.total_vecino, npv.medio_pago, npv.estado_pago, npv.estado_operativo,
+                npv.impactado_cta_cte_pago, npv.fecha_corte_ciclo_label, npv.validacion_pago_manual_json,
+                nm.nombre_marca, nm.slug, nm.perfil_operativo, nm.modulos_activos
+         FROM public.nodos_pedidos_vecinos npv
+         JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+         WHERE npv.id = $1::int
+         LIMIT 1`,
+        [pid]
+    );
+    if (res.rows.length === 0) {
+        const err = new Error('Pedido de Nodo no encontrado.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const row = res.rows[0];
+    const modulos = resolverModulosActivosNodo(row);
+    return {
+        pedido_id: Number(row.id),
+        codigo_pedido: row.codigo_pedido,
+        nodo_id: Number(row.nodo_id),
+        nodo_slug: row.slug,
+        nombre_marca: row.nombre_marca,
+        vecino_nombre: row.vecino_nombre,
+        vecino_telefono: row.vecino_telefono || '',
+        total_vecino: Number(row.total_vecino || 0),
+        medio_pago: row.medio_pago || 'TRANSFERENCIA',
+        estado_pago: row.estado_pago || 'PENDIENTE_TRANSFERENCIA',
+        estado_operativo: row.estado_operativo || 'CONFIRMADO_VECINO',
+        fecha_corte_ciclo_label: row.fecha_corte_ciclo_label || null,
+        pago_confirmado: pagosBancariosService.esPedidoPagoConfirmadoNodos(row),
+        permitir_validacion_pago_manual: Boolean(modulos.permitir_validacion_pago_manual),
+        validacion_pago_manual: row.validacion_pago_manual_json || null,
+        motivos: MOTIVOS_VALIDACION_PAGO_MANUAL
+    };
+}
+
+/**
+ * Validación manual excepcional de pago ("Llave con Tapa de Seguridad").
+ * - Bloqueado con HTTP 403 si `permitir_validacion_pago_manual !== true` en el nodo.
+ * - No inventa movimientos bancarios falsos ni ensucia extractos ni toca `CB-0038`.
+ * - Transiciona el pedido a confirmado (`COBRADO_EFECTIVO_GESTOR` + `impactado_cta_cte_pago = true`),
+ *   asegura reserva 1x (`CONFIRMADA`), avanza Hito 2 Marca Blanca cuando aplica y sincroniza el circuito operativo.
+ */
+async function validarPagoManualPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const pid = Number(pedidoId || 0);
+    if (!pid) {
+        const err = new Error('Identificador de pedido inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const motivoObj = resolverMotivoValidacionPagoManual(payload.motivo_codigo || payload.motivo);
+    if (!motivoObj) {
+        const err = new Error('Seleccioná un motivo válido para la validación manual (Efectivo / Cobro directo, A cuenta / Confianza o Atención comercial / Prueba).');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const observacionLimpia = String(payload.observacion || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+    const origen = String(opts.origen || payload.origen || 'PANEL_GESTOR').trim().toUpperCase().slice(0, 40) || 'PANEL_GESTOR';
+
+    const client = await db.connect();
+    let codigoPedidoRes = '';
+    let validacionMeta = null;
+    try {
+        await client.query('BEGIN');
+
+        const pedRes = await client.query(
+            `SELECT npv.*,
+                    nm.id AS nm_id, nm.nombre_marca, nm.slug AS nm_slug,
+                    nm.gestor_nombre, nm.codigo_bunker_cliente,
+                    nm.perfil_operativo, nm.modulos_activos,
+                    npep.id AS envio_postal_id
+             FROM public.nodos_pedidos_vecinos npv
+             JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+             LEFT JOIN public.nodos_pedidos_envios_postales npep ON npep.pedido_id = npv.id
+             WHERE npv.id = $1::int
+             FOR UPDATE OF npv`,
+            [pid]
+        );
+        if (pedRes.rows.length === 0) {
+            const err = new Error('Pedido vecinal no encontrado.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const ped = pedRes.rows[0];
+        codigoPedidoRes = String(ped.codigo_pedido || '').trim();
+
+        if (opts.nodoIdEsperado && Number(ped.nodo_id) !== Number(opts.nodoIdEsperado)) {
+            const err = new Error('El pedido no pertenece a este Nodo.');
+            err.statusCode = 403;
+            throw err;
+        }
+
+        const modPed = resolverModulosActivosNodo(ped);
+        if (!modPed.permitir_validacion_pago_manual) {
+            const err = new Error('La validación manual de pagos está desactivada para este nodo. Activá la llave de seguridad antes de destrabar el pedido.');
+            err.statusCode = 403;
+            throw err;
+        }
+
+        const estOpActual = String(ped.estado_operativo || '').toUpperCase();
+        if (['ANULADO', 'DEVUELTO_SIN_ENTREGAR'].includes(estOpActual)) {
+            const err = new Error(`El pedido #${codigoPedidoRes} se encuentra ${estOpActual} y no admite validación manual de pago.`);
+            err.statusCode = 400;
+            throw err;
+        }
+
+        if (pagosBancariosService.esPedidoPagoConfirmadoNodos(ped)) {
+            const err = new Error(`El pedido #${codigoPedidoRes} ya tiene su pago confirmado.`);
+            err.statusCode = 409;
+            throw err;
+        }
+
+        const actorLimpio = String(
+            opts.actor ||
+            payload.actor ||
+            payload.responsable ||
+            (origen === 'PC_DEPOSITO' ? 'Depósito LAMDA' : (ped.gestor_nombre || 'Gestor del Nodo'))
+        ).replace(/\s+/g, ' ').trim().slice(0, 120);
+
+        const referencia = `VAL-MAN-${codigoPedidoRes}`;
+        validacionMeta = {
+            metodo_validacion: 'MANUAL_GESTOR',
+            motivo_codigo: motivoObj.codigo,
+            motivo_label: motivoObj.label,
+            observacion: observacionLimpia || null,
+            actor: actorLimpio,
+            origen,
+            validado_at: new Date().toISOString()
+        };
+
+        const montoTotalVecino = Number(ped.total_vecino || 0);
+        const destCc = await resolverCuentaContableOperativaNodo(client, ped);
+        const saldoActual = Number(destCc?.saldo || 0);
+
+        // 1) Acreditar la subcuenta del vecino para que su saldo quede en $0 (cero filas en extracto bancario)
+        if (ped.vecino_id && montoTotalVecino > 0) {
+            const conceptoVecino = `Pago validado manualmente (${motivoObj.label}) — Pedido #${codigoPedidoRes}`;
+            await client.query(
+                `INSERT INTO public.nodos_vecinos_movimientos_cc (
+                    nodo_id, vecino_id, pedido_vecino_id, lote_canasto_id,
+                    tipo_movimiento, naturaleza, monto, saldo_resultante,
+                    medio_pago, concepto, referencia_externa
+                 ) VALUES ($1, $2, $3, $4, 'CREDITO_EFECTIVO_GESTOR', 'CREDITO', $5, 0, $6, $7, $8)`,
+                [
+                    ped.nodo_id,
+                    ped.vecino_id,
+                    ped.id,
+                    ped.lote_canasto_id || null,
+                    montoTotalVecino,
+                    motivoObj.codigo === 'EFECTIVO_DIRECTO' ? 'EFECTIVO' : 'MANUAL',
+                    conceptoVecino,
+                    referencia
+                ]
+            );
+            await recalcularSaldoSubcuentaVecino(client, ped.vecino_id);
+        }
+
+        // 2) Auditoría interna en nodos_movimientos_cta_cte con signo = 0 (sin crédito bancario ficticio)
+        const conceptoAudit = [
+            `Validación manual (${motivoObj.label}): #${codigoPedidoRes} (${ped.vecino_nombre})`,
+            observacionLimpia ? `Obs: ${observacionLimpia}` : null,
+            `Actor: ${actorLimpio}`
+        ].filter(Boolean).join(' · ').slice(0, 290);
+
+        await client.query(
+            `INSERT INTO public.nodos_movimientos_cta_cte (
+                nodo_id, lote_canasto_id, pedido_vecino_id, tipo_movimiento, signo,
+                monto, saldo_resultante, concepto, referencia_externa
+             ) VALUES ($1, $2, $3, 'VALIDACION_PAGO_MANUAL_GESTOR', 0, $4, $5, $6, $7)`,
+            [
+                ped.nodo_id,
+                ped.lote_canasto_id || null,
+                ped.id,
+                montoTotalVecino,
+                saldoActual,
+                conceptoAudit,
+                referencia
+            ]
+        );
+
+        // 3) Actualizar pedido (impactado_cta_cte_pago = true, reserva CONFIRMADA, auditoría JSONB)
+        await client.query(
+            `UPDATE public.nodos_pedidos_vecinos
+             SET estado_pago = 'COBRADO_EFECTIVO_GESTOR',
+                 impactado_cta_cte_pago = true,
+                 fecha_conciliacion_pago = NOW(),
+                 comprobante_referencia = $1,
+                 reserva_stock_estado = 'CONFIRMADA',
+                 reserva_stock_expira_at = NULL,
+                 ciclo_vencido_sin_pago = false,
+                 suspendido_at = NULL,
+                 suspendido_motivo = NULL,
+                 estado_operativo = CASE WHEN COALESCE(estado_operativo, '') = 'SUSPENDIDO_NODO' THEN 'CONFIRMADO_VECINO' ELSE estado_operativo END,
+                 validacion_pago_manual_json = $2::jsonb,
+                 updated_at = NOW()
+             WHERE id = $3::int`,
+            [referencia, JSON.stringify(validacionMeta), ped.id]
+        );
+
+        // 4) Transición de hito Marca Blanca 100% + evento inmutable de tracking
+        const esOrdenFulfillment = !ped.lote_canasto_id && (
+            Boolean(ped.envio_postal_id) ||
+            ['PAQUETERIA_DOMICILIO', 'PAQUETERIA_SUCURSAL', 'ENCOMIENDA', 'ENVIO_POSTAL'].includes(String(ped.modalidad_entrega || '').toUpperCase()) ||
+            (Boolean(modPed.despacho_desde_lamda) && !Boolean(modPed.canasto_consolidado))
+        );
+        const hitoActualPre = Number(ped.hito_tracking_actual || 1);
+        let avanzoHito = false;
+        if (esOrdenFulfillment && hitoActualPre < 2) {
+            const trRes = await registrarTransicionHitoPedidoVecino(client, ped.id, 2, {
+                estadoOverride: 'EN_PREPARACION',
+                origen: 'VALIDACION_PAGO_MANUAL_GESTOR',
+                actor: actorLimpio,
+                detalle: `Pago confirmado · Orden #${codigoPedidoRes} ingresada a preparación (${motivoObj.label}${observacionLimpia ? ` — ${observacionLimpia}` : ''})`
+            });
+            avanzoHito = Boolean(trRes?.avanzado);
+        }
+        if (!avanzoHito) {
+            const estParaEv = esOrdenFulfillment && estOpActual === 'SUSPENDIDO_NODO' ? 'EN_PREPARACION' : (estOpActual === 'SUSPENDIDO_NODO' ? 'CONFIRMADO_VECINO' : (ped.estado_operativo || 'CONFIRMADO_VECINO'));
+            if (esOrdenFulfillment && estOpActual === 'SUSPENDIDO_NODO') {
+                await client.query(
+                    `UPDATE public.nodos_pedidos_vecinos
+                     SET estado_operativo = 'EN_PREPARACION',
+                         fecha_en_preparacion = COALESCE(fecha_en_preparacion, NOW()),
+                         updated_at = NOW()
+                     WHERE id = $1::int`,
+                    [ped.id]
+                );
+            }
+            await client.query(
+                `INSERT INTO public.nodos_pedidos_eventos_tracking (
+                    pedido_id, nodo_id, hito_numero, estado_operativo, origen_evento, actor, detalle
+                 ) VALUES ($1::int, $2::int, $3::int, $4, 'VALIDACION_PAGO_MANUAL_GESTOR', $5, $6)`,
+                [
+                    ped.id,
+                    ped.nodo_id,
+                    Math.max(1, hitoActualPre),
+                    estParaEv,
+                    actorLimpio,
+                    `Pago confirmado manualmente (${motivoObj.label}${observacionLimpia ? ` — ${observacionLimpia}` : ''})`
+                ]
+            );
+        }
+
+        await client.query('COMMIT');
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
+
+    await sincronizarNodosConCircuitoOperativoLamda(null, { pedidoId: pid });
+
+    return {
+        pedido_id: pid,
+        codigo_pedido: codigoPedidoRes,
+        pago_confirmado: true,
+        validacion_pago_manual: validacionMeta
+    };
 }
 
 /**
@@ -29136,6 +29442,9 @@ module.exports = {
     calcularCuadroLiquidacionCanasto,
     obtenerTableroLiquidacionCobros,
     conciliarPagoPedidoVecino,
+    validarPagoManualPedidoVecinoNodo,
+    obtenerInfoValidacionManualPedidoNodo,
+    MOTIVOS_VALIDACION_PAGO_MANUAL,
     conciliarTodosLosPagosPendientesCanasto,
     cerrarLiquidacionCanasto,
     reabrirLiquidacionCanastoPrueba,

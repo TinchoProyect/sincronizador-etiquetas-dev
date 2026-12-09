@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Mesa de Armado y Estación de Nodos — Depósito LAMDA</title>
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <script src="/api/produccion/nodos/components/nodoEnvioOmnicanalModal.js?v=1.3.0"></script>
     <style>
         :root {
             --bg-main: #0b1120;
@@ -728,10 +729,19 @@
                     </div>
                     <div style="display:flex; flex-direction:column; gap:4px; margin-bottom:5px;">
                         ${retenidosVec.map(rv => `
-                            <div style="padding:5px 8px; border-radius:6px; background:rgba(15,23,42,0.72); border:1px solid rgba(168,85,247,0.3); display:flex; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+                            <div style="padding:5px 8px; border-radius:6px; background:rgba(15,23,42,0.72); border:1px solid rgba(168,85,247,0.3); display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
                                 <span><strong>#${esc(rv.codigo_pedido)}</strong> · ${esc(rv.nombre_marca)} · 👤 ${esc(rv.vecino_nombre)} (${fmtMoneda(rv.total_vecino)})</span>
-                                <span style="color:${Number(rv.monto_declarado_cliente || 0) > 0 ? '#93c5fd' : '#fcd34d'}; font-weight:800;">
-                                    ${Number(rv.monto_declarado_cliente || 0) > 0 ? '🔔 Pago informado' : '⏳ Pedido confirmado · Pendiente de pago'}
+                                <span style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                    <span style="color:${Number(rv.monto_declarado_cliente || 0) > 0 ? '#93c5fd' : '#fcd34d'}; font-weight:800;">
+                                        ${Number(rv.monto_declarado_cliente || 0) > 0 ? '🔔 Pago informado' : '⏳ Pedido confirmado · Pendiente de pago'}
+                                    </span>
+                                    ${rv.permitir_validacion_pago_manual ? `
+                                        <button type="button" class="btn-action" data-testid="btn-validar-pago-manual-mesa-vec-${Number(rv.id)}"
+                                            style="padding:3px 8px; font-size:0.71rem; background:#047857; color:#fff; border:1px solid #10b981; font-weight:800;"
+                                            onclick="window.abrirModalValidarPagoManualNodo && window.abrirModalValidarPagoManualNodo(${Number(rv.id)}, { onValidated: () => cargarTableroDeposito(false) })">
+                                            ✅ Validar pago manual y dar curso
+                                        </button>
+                                    ` : ''}
                                 </span>
                             </div>
                         `).join('')}
@@ -1735,8 +1745,17 @@
                             </div>
 
                             ${!habArmado ? `
-                                <div style="padding:8px 12px; border-radius:8px; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.45); color:#fde68a; font-size:0.78rem; font-weight:700;">
-                                    🔒 Despacho bloqueado hasta conciliar transferencia en <a href="/liquidacion-nodos" style="color:#38bdf8;">Cobros y Liquidación</a>
+                                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                                    <div style="padding:8px 12px; border-radius:8px; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.45); color:#fde68a; font-size:0.78rem; font-weight:700;">
+                                        🔒 Despacho bloqueado hasta conciliar transferencia en <a href="/liquidacion-nodos" style="color:#38bdf8;">Cobros y Liquidación</a>
+                                    </div>
+                                    ${o.permitir_validacion_pago_manual ? `
+                                        <button type="button" class="btn-action" data-testid="btn-validar-pago-manual-mesa-${Number(o.id)}"
+                                            style="background:#047857; color:#fff; border:1px solid #10b981; font-weight:800;"
+                                            onclick="window.abrirModalValidarPagoManualNodo && window.abrirModalValidarPagoManualNodo(${Number(o.id)}, { onValidated: () => cargarTableroDeposito(false) })">
+                                            ✅ Validar pago manual y dar curso
+                                        </button>
+                                    ` : ''}
                                 </div>
                             ` : (o.despachado_correo ? `
                                 <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
