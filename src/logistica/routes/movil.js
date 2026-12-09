@@ -1698,7 +1698,8 @@ router.post('/entregas/confirmar', async (req, res) => {
             longitud,
             articulos_checklist, // Array de { codigo_barras, confirmado: boolean }
             nuevo_estado,
-            notificar_cliente
+            notificar_cliente,
+            entregado_en_alternativo
         } = req.body;
 
         if (esIdNodoLocal(id_presupuesto)) {
@@ -1713,7 +1714,8 @@ router.post('/entregas/confirmar', async (req, res) => {
                     receptorDni: receptor_dni,
                     observaciones,
                     latitud,
-                    longitud
+                    longitud,
+                    entregadoEnAlternativo: Boolean(entregado_en_alternativo)
                 });
                 await clientNl.query('COMMIT');
             } catch (errNl) {
@@ -1730,7 +1732,9 @@ router.post('/entregas/confirmar', async (req, res) => {
                         const msg = construirMensajeEntregaNodoLocal({
                             nombreMarca: infoEntregaNl.nodo_nombre_marca,
                             codigoPedido: infoEntregaNl.codigo_pedido,
-                            vecinoNombre: infoEntregaNl.vecino_nombre
+                            vecinoNombre: infoEntregaNl.vecino_nombre,
+                            entregadoEnAlternativo: Boolean(infoEntregaNl.entregado_en_alternativo),
+                            aliasAlternativo: infoEntregaNl.entrega_alternativa_alias || ''
                         });
                         await despacharWhatsAppMarcaBlancaNodoLocal({
                             telefono: infoEntregaNl.vecino_telefono,

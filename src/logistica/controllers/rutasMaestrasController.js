@@ -177,6 +177,7 @@ class RutasMaestrasController {
                     longitud,
                     codigoPostal: b.codigo_postal,
                     nodoVecinoId: b.nodo_vecino_id,
+                    nodoVecinoDomicilioId: b.nodo_vecino_domicilio_id || b.domicilio_vecino_id,
                     subtotalProductos: b.subtotal_productos,
                     fechaReferencia: b.fecha_referencia
                 });

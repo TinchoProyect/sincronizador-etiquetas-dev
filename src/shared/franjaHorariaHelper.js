@@ -282,15 +282,106 @@
         return null;
     }
 
+    const CONDICIONES_ENTREGA_ALTERNATIVA = {
+        SI_NO_ESTOY: {
+            codigo: 'SI_NO_ESTOY',
+            label: 'Si no estoy en el domicilio principal'
+        },
+        OTRO_HORARIO: {
+            codigo: 'OTRO_HORARIO',
+            label: 'Si el reparto pasa en otro horario'
+        }
+    };
+
+    function esCalleValidaDomicilio(calleRaw) {
+        const clean = String(calleRaw || '').replace(/\s+/g, ' ').trim();
+        if (!clean) return false;
+        if (clean.length >= 2) return true;
+        return /^[1-9]$/.test(clean);
+    }
+
+    function normalizarCondicionEntregaAlternativa(codRaw) {
+        const cod = String(codRaw || '').trim().toUpperCase();
+        return CONDICIONES_ENTREGA_ALTERNATIVA[cod] || CONDICIONES_ENTREGA_ALTERNATIVA.SI_NO_ESTOY;
+    }
+
+    function formatearFranjaCorta(input) {
+        if (!input) return '';
+        let norm = null;
+        if (typeof input === 'string') {
+            norm = normalizarFranjaHoraria(input);
+        } else if (typeof input === 'object') {
+            norm = formatearFranjaDesdeRegistro(input) || formatearFranjaDesdeRegistro({
+                franja_codigo: input.franja_codigo_cliente || input.franja_codigo,
+                franja_desde: input.franja_desde_cliente || input.franja_desde,
+                franja_hasta: input.franja_hasta_cliente || input.franja_hasta
+            });
+            if ((!norm || norm.vacia) && (input.franja_horaria_preferida || input.franja_horaria_cliente || input.franja_horaria)) {
+                const rawLbl = String(input.franja_horaria_preferida || input.franja_horaria_cliente || input.franja_horaria).trim();
+                return rawLbl.replace(/\s*\(/g, ' ').replace(/\)/g, '').replace(/\s+a\s+/gi, '–').replace(/\s*:00/g, '').trim();
+            }
+        }
+        if (!norm || !norm.ok || norm.vacia) return '';
+        const dShort = String(norm.franja_desde || '').replace(/:00$/, '');
+        const hShort = String(norm.franja_hasta || '').replace(/:00$/, '');
+        if (dShort && hShort) {
+            return `${dShort}–${hShort} hs`;
+        }
+        return norm.franja_label || '';
+    }
+
+    function construirSnapshotEntregaAlternativa(domRow = {}, condicionRaw = 'SI_NO_ESTOY') {
+        if (!domRow || typeof domRow !== 'object') return null;
+        const iconoNorm = String(domRow.icono || 'CASA').toUpperCase();
+        const metaIco = ICONOS_DOMICILIO_META[iconoNorm] || ICONOS_DOMICILIO_META.CASA;
+        const aliasLimpio = sanitizarAliasDomicilioLegible(domRow.alias, iconoNorm);
+        const dirLegible = formatearDireccionCalleAlturaLegible(
+            domRow.calle,
+            domRow.altura,
+            Boolean(domRow.sin_numero)
+        );
+        const frNorm = formatearFranjaDesdeRegistro(domRow);
+        const condObj = normalizarCondicionEntregaAlternativa(condicionRaw);
+        const limpiarMb = (t) => String(t || '').replace(/\blamda\b/gi, '').replace(/\s+/g, ' ').trim();
+        return {
+            domicilio_id: domRow.id ? Number(domRow.id) : null,
+            alias: limpiarMb(aliasLimpio) || metaIco.defaultAlias,
+            icono: iconoNorm,
+            emoji: metaIco.emoji,
+            direccion_legible: limpiarMb(dirLegible),
+            calle: limpiarMb(domRow.calle || ''),
+            altura: domRow.sin_numero ? 'S/N' : limpiarMb(domRow.altura || ''),
+            sin_numero: Boolean(domRow.sin_numero),
+            piso_depto: domRow.piso_depto ? limpiarMb(domRow.piso_depto) : null,
+            referencia: domRow.referencia ? limpiarMb(domRow.referencia) : null,
+            localidad: domRow.localidad ? limpiarMb(domRow.localidad) : null,
+            latitud: domRow.latitud != null ? Number(domRow.latitud) : null,
+            longitud: domRow.longitud != null ? Number(domRow.longitud) : null,
+            franja_codigo: frNorm && !frNorm.vacia ? frNorm.franja_codigo : (domRow.franja_codigo || null),
+            franja_desde: frNorm && !frNorm.vacia ? frNorm.franja_desde : null,
+            franja_hasta: frNorm && !frNorm.vacia ? frNorm.franja_hasta : null,
+            franja_horaria: frNorm && !frNorm.vacia ? frNorm.franja_label : (domRow.franja_horaria_preferida ? limpiarMb(domRow.franja_horaria_preferida) : null),
+            persona_autorizada: domRow.persona_autorizada ? limpiarMb(domRow.persona_autorizada) : null,
+            telefono_alternativo: domRow.telefono_alternativo ? String(domRow.telefono_alternativo).trim() : null,
+            condicion_codigo: condObj.codigo,
+            condicion: condObj.label
+        };
+    }
+
     return {
         FRANJAS_PRESET,
         ICONOS_DOMICILIO,
         ICONOS_DOMICILIO_META,
         OPCIONES_HORA_30MIN,
+        CONDICIONES_ENTREGA_ALTERNATIVA,
         normalizarFranjaHoraria,
         sanitizarAliasDomicilioLegible,
         formatearDireccionCalleAlturaLegible,
         normalizarIconoAliasDomicilio,
-        formatearFranjaDesdeRegistro
+        formatearFranjaDesdeRegistro,
+        esCalleValidaDomicilio,
+        normalizarCondicionEntregaAlternativa,
+        formatearFranjaCorta,
+        construirSnapshotEntregaAlternativa
     };
 }));

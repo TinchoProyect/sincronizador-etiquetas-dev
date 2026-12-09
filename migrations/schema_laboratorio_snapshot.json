@@ -1,6 +1,6 @@
 {
   "tableCount": 192,
-  "uniqueIndexCount": 293,
+  "uniqueIndexCount": 294,
   "tables": {
     "abrir_caja_aprendizaje": {
       "codigo_caja": {
@@ -13502,6 +13502,16 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "now()"
+      },
+      "nodo_vecino_domicilio_id": {
+        "ordinal_position": 9,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "logistica_rutas_maestras_nodos": {
@@ -19381,6 +19391,26 @@
         "ordinal_position": 111,
         "data_type": "jsonb",
         "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "entregado_en_alternativo": {
+        "ordinal_position": 112,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      },
+      "entrega_alternativa_promovida_at": {
+        "ordinal_position": 113,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
         "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
@@ -28143,6 +28173,20 @@
       ],
       "has_expression_key": false,
       "sig": "logistica_rutas_maestras_asignaciones::(ruta_maestra_id, cliente_domicilio_id)[pred=(cliente_domicilio_id is not null)]"
+    },
+    {
+      "table_name": "logistica_rutas_maestras_asignaciones",
+      "index_name": "uq_ruta_maestra_asig_nodo_vecino_domicilio",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX uq_ruta_maestra_asig_nodo_vecino_domicilio ON public.logistica_rutas_maestras_asignaciones USING btree (ruta_maestra_id, nodo_vecino_domicilio_id) WHERE (nodo_vecino_domicilio_id IS NOT NULL)",
+      "index_predicate": "(nodo_vecino_domicilio_id IS NOT NULL)",
+      "key_columns": [
+        "ruta_maestra_id",
+        "nodo_vecino_domicilio_id"
+      ],
+      "has_expression_key": false,
+      "sig": "logistica_rutas_maestras_asignaciones::(ruta_maestra_id, nodo_vecino_domicilio_id)[pred=(nodo_vecino_domicilio_id is not null)]"
     },
     {
       "table_name": "logistica_rutas_maestras_asignaciones",

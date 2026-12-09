@@ -7,6 +7,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const FranjaHelper = require('../../shared/franjaHorariaHelper');
 
 function esIdNodoLocal(id) {
     return /^NL-\d+$/i.test(String(id || '').trim());
@@ -30,12 +31,11 @@ function sanitizarTextoMarcaBlancaLogistica(texto = '', fallback = '') {
 }
 
 function construirDireccionNodoLocal(row) {
-    const calleAlt = [row.ep_calle || row.domicilio_calle, row.ep_altura || row.domicilio_altura]
-        .filter(Boolean)
-        .join(' ')
-        .trim();
-    const piso = row.ep_piso_depto || row.domicilio_piso_depto;
-    if (calleAlt) {
+    const calle = row.ep_calle || row.domicilio_calle;
+    const altura = row.ep_altura || row.domicilio_altura;
+    if (calle) {
+        const calleAlt = FranjaHelper.formatearDireccionCalleAlturaLegible(calle, altura, Boolean(row.domicilio_sin_numero));
+        const piso = row.ep_piso_depto || row.domicilio_piso_depto;
         return piso ? `${calleAlt} (${piso})` : calleAlt;
     }
     return String(row.direccion_entrega || 'Domicilio a confirmar').trim();
@@ -119,6 +119,23 @@ function mapearFilaNodoLocal(row, items = [], incluirEstructuraMovil = false) {
     const ventanaLabel = sanitizarTextoMarcaBlancaLogistica(row.ventana_horaria_label || '', '');
     const estadoEntrega = String(row.estado_entrega_lamda || 'PENDIENTE_ASIGNAR').trim().toUpperCase();
     const tracking = sanitizarTextoMarcaBlancaLogistica(row.ep_numero_tracking || `ENV-${row.codigo_pedido}`, `ENV-${row.codigo_pedido}`);
+    const iconoDom = String(row.dom_icono || 'CASA').toUpperCase();
+    const metaIcono = FranjaHelper.ICONOS_DOMICILIO_META[iconoDom] || FranjaHelper.ICONOS_DOMICILIO_META.CASA;
+    const domAlias = row.dom_alias
+        ? sanitizarTextoMarcaBlancaLogistica(FranjaHelper.sanitizarAliasDomicilioLegible(row.dom_alias, iconoDom), '')
+        : '';
+    const franjaLabel = sanitizarTextoMarcaBlancaLogistica(row.franja_horaria_cliente || row.dom_franja_preferida || '', '');
+    const franjaCorta = sanitizarTextoMarcaBlancaLogistica(FranjaHelper.formatearFranjaCorta({
+        franja_codigo_cliente: row.franja_codigo_cliente,
+        franja_desde_cliente: row.franja_desde_cliente,
+        franja_hasta_cliente: row.franja_hasta_cliente,
+        franja_horaria_cliente: franjaLabel
+    }), '');
+    const entregaAltRaw = (row.entrega_alternativa_json && typeof row.entrega_alternativa_json === 'object')
+        ? row.entrega_alternativa_json
+        : null;
+    const altPromovida = Boolean(entregaAltRaw && entregaAltRaw.promovido_a_principal) || Boolean(row.entrega_alternativa_promovida_at);
+    const tieneAltActivo = Boolean(entregaAltRaw && !altPromovida && (entregaAltRaw.direccion_legible || entregaAltRaw.calle));
 
     const base = {
         id: idHibrido,
@@ -166,6 +183,16 @@ function mapearFilaNodoLocal(row, items = [], incluirEstructuraMovil = false) {
         latitud: lat,
         longitud: lng,
         referencias_domicilio: referencias,
+        domicilio_vecino_id: row.domicilio_vecino_id ? Number(row.domicilio_vecino_id) : null,
+        domicilio_alias: domAlias || null,
+        domicilio_emoji: domAlias ? metaIcono.emoji : null,
+        franja_horaria_cliente: franjaLabel || null,
+        franja_corta: franjaCorta || null,
+        domicilio_alternativo_id: row.domicilio_alternativo_id ? Number(row.domicilio_alternativo_id) : null,
+        entrega_alternativa: entregaAltRaw,
+        tiene_alternativo_activo: tieneAltActivo,
+        alternativa_promovida: altPromovida,
+        entregado_en_alternativo: Boolean(row.entregado_en_alternativo),
         coordenadas_validadas: Boolean(Number.isFinite(lat) && Number.isFinite(lng) && lat !== 0 && lng !== 0),
         items,
         nota: [
@@ -188,9 +215,13 @@ function mapearFilaNodoLocal(row, items = [], incluirEstructuraMovil = false) {
             localidad,
             provincia,
             telefono_contacto: row.vecino_telefono || '',
-            instrucciones_entrega: referencias || ventanaLabel || '',
+            instrucciones_entrega: [franjaCorta ? `Horario: ${franjaCorta}` : '', referencias || ventanaLabel || ''].filter(Boolean).join(' · '),
             latitud: lat,
-            longitud: lng
+            longitud: lng,
+            domicilio_alias: domAlias || null,
+            domicilio_emoji: domAlias ? metaIcono.emoji : null,
+            franja_horaria: franjaLabel || null,
+            franja_corta: franjaCorta || null
         };
     }
 
@@ -212,12 +243,16 @@ const SELECT_NODO_LOCAL_BASE = `
            rm.codigo AS ruta_maestra_codigo,
            rm.nombre AS ruta_maestra_nombre,
            rm.color AS ruta_maestra_color,
-           rmz.nombre AS ruta_maestra_zona_nombre
+           rmz.nombre AS ruta_maestra_zona_nombre,
+           nvd.alias AS dom_alias,
+           nvd.icono AS dom_icono,
+           nvd.franja_horaria_preferida AS dom_franja_preferida
     FROM public.nodos_pedidos_vecinos npv
     JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
     LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
     LEFT JOIN public.logistica_rutas_maestras rm ON rm.id = npv.ruta_maestra_id
     LEFT JOIN public.logistica_rutas_maestras_zonas rmz ON rmz.id = npv.ruta_maestra_zona_id
+    LEFT JOIN public.nodos_vecinos_domicilios nvd ON nvd.id = npv.domicilio_vecino_id
 `;
 
 async function obtenerNodosLocalesDisponibles(db) {
@@ -376,7 +411,7 @@ async function liberarNodosLocalesNoEntregadosDeRuta(db, rutaId) {
     return res.rows.map(r => Number(r.id));
 }
 
-async function confirmarEntregaNodoLocal(client, { pedidoId, receptorNombre = '', receptorDni = '', observaciones = '', latitud = null, longitud = null }) {
+async function confirmarEntregaNodoLocal(client, { pedidoId, receptorNombre = '', receptorDni = '', observaciones = '', latitud = null, longitud = null, entregadoEnAlternativo = false }) {
     const pid = Number(pedidoId || 0);
     const resPed = await client.query(
         `SELECT npv.*, nm.nombre_marca
@@ -402,8 +437,18 @@ async function confirmarEntregaNodoLocal(client, { pedidoId, receptorNombre = ''
     const receptorClean = sanitizarTextoMarcaBlancaLogistica(receptorNombre || ped.vecino_nombre || 'Comprador', 'Comprador');
     const dniClean = sanitizarTextoMarcaBlancaLogistica(receptorDni || '', '');
     const obsClean = sanitizarTextoMarcaBlancaLogistica(observaciones || '', '');
+    const altJson = (ped.entrega_alternativa_json && typeof ped.entrega_alternativa_json === 'object')
+        ? ped.entrega_alternativa_json
+        : null;
+    const usarAlt = Boolean(entregadoEnAlternativo && altJson);
+    const altAliasClean = usarAlt ? sanitizarTextoMarcaBlancaLogistica(altJson.alias || 'Alternativo', 'Alternativo') : '';
+    const altDirClean = usarAlt ? sanitizarTextoMarcaBlancaLogistica(altJson.direccion_legible || '', '') : '';
 
-    const partesDetalle = [`Pedido entregado a ${receptorClean}${dniClean ? ` (DNI ${dniClean})` : ''}.`];
+    const partesDetalle = [
+        usarAlt
+            ? `Pedido entregado en punto alternativo (${altAliasClean}${altDirClean ? ` — ${altDirClean}` : ''}) a ${receptorClean}${dniClean ? ` (DNI ${dniClean})` : ''}.`
+            : `Pedido entregado a ${receptorClean}${dniClean ? ` (DNI ${dniClean})` : ''}.`
+    ];
     if (obsClean) partesDetalle.push(`Notas: ${obsClean}`);
 
     await client.query(
@@ -415,10 +460,11 @@ async function confirmarEntregaNodoLocal(client, { pedidoId, receptorNombre = ''
              fecha_entregado_vecino = NOW(),
              ausente_pasa_retirar = false,
              motivo_ausencia = NULL,
+             entregado_en_alternativo = $2::boolean,
              reserva_stock_estado = CASE WHEN reserva_stock_estado = 'ACTIVA' THEN 'CONFIRMADA' ELSE reserva_stock_estado END,
              updated_at = NOW()
          WHERE id = $1::int`,
-        [pid]
+        [pid, usarAlt]
     );
 
     await client.query(
@@ -433,8 +479,14 @@ async function confirmarEntregaNodoLocal(client, { pedidoId, receptorNombre = ''
     await client.query(
         `INSERT INTO public.nodos_pedidos_eventos_tracking (
             pedido_id, nodo_id, hito_numero, estado_operativo, origen_evento, actor, detalle
-         ) VALUES ($1::int, $2::int, 6, 'ENTREGADO', 'REPARTO_LOCAL_ENTREGADO', $3, $4)`,
-        [pid, Number(ped.nodo_id), actor, partesDetalle.join(' ')]
+         ) VALUES ($1::int, $2::int, 6, 'ENTREGADO', $3, $4, $5)`,
+        [
+            pid,
+            Number(ped.nodo_id),
+            usarAlt ? 'REPARTO_LOCAL_ENTREGADO_ALTERNATIVO' : 'REPARTO_LOCAL_ENTREGADO',
+            actor,
+            partesDetalle.join(' ')
+        ]
     );
 
     if (ped.presupuesto_id_local) {
@@ -456,8 +508,11 @@ async function confirmarEntregaNodoLocal(client, { pedidoId, receptorNombre = ''
         vecino_telefono: ped.vecino_telefono,
         nodo_nombre_marca: ped.nombre_marca,
         receptor_nombre: receptorClean,
-        latitud: latitud ?? ped.latitud ?? null,
-        longitud: longitud ?? ped.longitud ?? null
+        entregado_en_alternativo: usarAlt,
+        entrega_alternativa_alias: usarAlt ? altAliasClean : null,
+        entrega_alternativa_direccion: usarAlt ? altDirClean : null,
+        latitud: usarAlt && altJson?.latitud != null ? Number(altJson.latitud) : (latitud ?? ped.latitud ?? null),
+        longitud: usarAlt && altJson?.longitud != null ? Number(altJson.longitud) : (longitud ?? ped.longitud ?? null)
     };
 }
 
@@ -540,11 +595,13 @@ function construirMensajeInicioRutaNodoLocal({ nombreMarca, codigoPedido, vecino
     return msg;
 }
 
-function construirMensajeEntregaNodoLocal({ nombreMarca, codigoPedido, vecinoNombre }) {
+function construirMensajeEntregaNodoLocal({ nombreMarca, codigoPedido, vecinoNombre, entregadoEnAlternativo = false, aliasAlternativo = '' }) {
     const marca = sanitizarTextoMarcaBlancaLogistica(nombreMarca || 'Nuestra tienda', 'Nuestra tienda');
     const vecino = sanitizarTextoMarcaBlancaLogistica(vecinoNombre || '', '');
+    const aliasClean = sanitizarTextoMarcaBlancaLogistica(aliasAlternativo || 'Alternativo', 'Alternativo');
     const saludo = vecino ? `Hola *${vecino}*, tu` : 'Tu';
-    const msg = `✅ *Pedido Entregado*\n\n${saludo} pedido *#${codigoPedido}* de *${marca}* fue entregado correctamente.\n\n¡Muchas gracias por tu compra!`;
+    const sufijoAlt = entregadoEnAlternativo ? ` en tu punto alternativo (*${aliasClean}*)` : '';
+    const msg = `✅ *Pedido Entregado*\n\n${saludo} pedido *#${codigoPedido}* de *${marca}* fue entregado correctamente${sufijoAlt}.\n\n¡Muchas gracias por tu compra!`;
     if (/\blamda\b/i.test(msg)) {
         throw new Error('Bloqueo Marca Blanca: el mensaje de entrega contiene una mención prohibida.');
     }

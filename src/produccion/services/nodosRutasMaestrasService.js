@@ -460,7 +460,18 @@ async function evaluarOpcionesRutasMaestrasParaCheckout(queryRunner, nodo, param
         };
     }
 
+    const domicilioVecinoId = Number(params.domicilioVecinoId || params.nodoVecinoDomicilioId || 0) || null;
     let vecinoId = Number(params.vecinoId || 0) || null;
+    if (domicilioVecinoId && !vecinoId) {
+        const dOwnerRes = await queryRunner.query(
+            `SELECT vecino_id
+             FROM public.nodos_vecinos_domicilios
+             WHERE id = $1::int AND nodo_id = $2::int AND activo = true
+             LIMIT 1`,
+            [domicilioVecinoId, Number(nodo.id)]
+        );
+        vecinoId = dOwnerRes.rows[0]?.vecino_id ? Number(dOwnerRes.rows[0].vecino_id) : null;
+    }
     if (!vecinoId && params.telefonoVecino) {
         const telDig = String(params.telefonoVecino).replace(/\D+/g, '');
         if (telDig.length >= 8) {
@@ -483,16 +494,24 @@ async function evaluarOpcionesRutasMaestrasParaCheckout(queryRunner, nodo, param
 
     const rutaIds = links.map(l => Number(l.ruta_maestra_id));
     const asigPorRuta = new Map();
-    if (vecinoId) {
+    if (vecinoId || domicilioVecinoId) {
         const asigsRes = await queryRunner.query(
-            `SELECT ruta_maestra_id, tipo_regla
+            `SELECT ruta_maestra_id, nodo_vecino_id, nodo_vecino_domicilio_id, tipo_regla
              FROM public.logistica_rutas_maestras_asignaciones
              WHERE ruta_maestra_id = ANY($1::int[])
-               AND nodo_vecino_id = $2::int`,
-            [rutaIds, vecinoId]
+               AND (
+                   ($2::int IS NOT NULL AND nodo_vecino_domicilio_id = $2::int)
+                   OR ($3::int IS NOT NULL AND nodo_vecino_id = $3::int)
+               )`,
+            [rutaIds, domicilioVecinoId, vecinoId]
         );
         for (const a of asigsRes.rows) {
-            asigPorRuta.set(Number(a.ruta_maestra_id), String(a.tipo_regla || '').toUpperCase());
+            const ridKey = Number(a.ruta_maestra_id);
+            const esDomMatch = Boolean(domicilioVecinoId && a.nodo_vecino_domicilio_id && Number(a.nodo_vecino_domicilio_id) === domicilioVecinoId);
+            // Precedencia determinista: domicilio puntual prevalece sobre regla general del vecino
+            if (!asigPorRuta.has(ridKey) || esDomMatch) {
+                asigPorRuta.set(ridKey, String(a.tipo_regla || '').toUpperCase());
+            }
         }
     }
 

@@ -184,6 +184,38 @@ function renderizarEntregas() {
                 const itemsNlHtml = Array.isArray(entrega.items) && entrega.items.length > 0
                     ? `<ul style="margin: 6px 0 0 0; padding-left: 1.1rem; font-size: 0.78rem; color: #334155;">${entrega.items.map(it => `<li><strong>${it.cantidad}x</strong> ${it.descripcion || it.nombre_oficial_lamda}</li>`).join('')}</ul>`
                     : '';
+                const altNl = (entrega.tiene_alternativo_activo && entrega.entrega_alternativa)
+                    ? entrega.entrega_alternativa
+                    : null;
+                const telAltLimpio = altNl?.telefono_alternativo ? String(altNl.telefono_alternativo).replace(/[^\d+]/g, '') : '';
+                const altNlHtml = altNl ? `
+                    <details class="nl-alt-details" data-testid="nl-alt-details-${entrega.id_presupuesto}"
+                        style="margin-top: 2px; border: 1.5px solid #f59e0b; border-radius: 8px; background: #fffbeb; padding: 7px 9px;">
+                        <summary data-testid="nl-alt-summary-${entrega.id_presupuesto}"
+                            style="cursor: pointer; font-weight: 800; font-size: 0.82rem; color: #92400e; list-style: none;">
+                            🔁 Ver punto alternativo (${altNl.emoji || '📍'} ${altNl.alias || 'Alternativo'})
+                        </summary>
+                        <div style="margin-top: 7px; padding-top: 7px; border-top: 1px dashed #fcd34d; font-size: 0.8rem; color: #78350f; display: flex; flex-direction: column; gap: 4px;">
+                            <div><strong>📍 Dirección:</strong> ${altNl.direccion_legible || ''}${altNl.piso_depto ? ` (${altNl.piso_depto})` : ''}${altNl.localidad ? ` · ${altNl.localidad}` : ''}</div>
+                            ${altNl.franja_horaria ? `<div><strong>🕒 Horario:</strong> ${altNl.franja_horaria}</div>` : ''}
+                            ${altNl.condicion ? `<div><strong>📌 Condición:</strong> ${altNl.condicion}</div>` : ''}
+                            ${altNl.persona_autorizada ? `<div><strong>👤 Recibe:</strong> ${altNl.persona_autorizada}</div>` : ''}
+                            ${altNl.referencia ? `<div><strong>📝 Ref.:</strong> ${altNl.referencia}</div>` : ''}
+                            <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px;">
+                                ${telAltLimpio ? `
+                                    <a href="tel:${telAltLimpio}" style="padding: 6px 10px; border-radius: 6px; background: #ffffff; border: 1px solid #0284c7; color: #0284c7; font-weight: 800; font-size: 0.78rem; text-decoration: none;">
+                                        📞 Llamar (${altNl.telefono_alternativo})
+                                    </a>
+                                ` : ''}
+                                <button type="button" data-testid="nl-alt-maps-${entrega.id_presupuesto}"
+                                    onclick="navegarAEntrega(${altNl.latitud ?? 'null'}, ${altNl.longitud ?? 'null'}, '${encodeURIComponent(altNl.direccion_legible || '')}')"
+                                    style="padding: 6px 11px; border-radius: 6px; background: #f59e0b; color: #ffffff; border: none; font-weight: 800; font-size: 0.78rem; cursor: pointer;">
+                                    📍 Ir al alternativo (Google Maps)
+                                </button>
+                            </div>
+                        </div>
+                    </details>
+                ` : '';
 
                 return `
                     <div class="pedido-item" style="display: flex; flex-direction: column; padding: 0.75rem 0.65rem; margin-top: 0.35rem; border-radius: 8px; background: #ffffff; border: 1px solid #a7f3d0; gap: 8px;">
@@ -196,8 +228,12 @@ function renderizarEntregas() {
                                 ${entrega.estado_logistico}
                             </span>
                         </div>
+                        ${(entrega.domicilio_alias || entrega.franja_corta) ? `<div style="font-size: 0.78rem; font-weight: 800; color: #065f46; background: #d1fae5; padding: 4px 8px; border-radius: 5px; display: inline-block; align-self: flex-start;">${[entrega.domicilio_alias ? `${entrega.domicilio_emoji || '🏠'} ${entrega.domicilio_alias}` : '', entrega.franja_corta ? `🕒 ${entrega.franja_corta}` : ''].filter(Boolean).join(' · ')}</div>` : ''}
+                        ${entrega.alternativa_promovida ? `<div style="font-size: 0.76rem; font-weight: 800; color: #0369a1; background: #e0f2fe; padding: 3px 8px; border-radius: 5px; display: inline-block; align-self: flex-start;">⇄ Destino alternativo promovido</div>` : ''}
+                        ${entrega.entregado_en_alternativo ? `<div style="font-size: 0.76rem; font-weight: 800; color: #15803d; background: #dcfce7; padding: 3px 8px; border-radius: 5px; display: inline-block; align-self: flex-start;">✓ Entregado en punto alternativo</div>` : ''}
                         ${entrega.referencias_domicilio ? `<div style="font-size: 0.8rem; color: #065f46; background: #ecfdf5; padding: 5px 8px; border-radius: 5px; border-left: 3px solid #10b981;">📝 ${entrega.referencias_domicilio}</div>` : ''}
                         ${entrega.cliente?.telefono ? `<div style="font-size: 0.82rem; font-weight: 700;"><a href="tel:${entrega.cliente.telefono}" style="color: #0284c7; text-decoration: none;">📞 Llamar: ${entrega.cliente.telefono}</a></div>` : ''}
+                        ${altNlHtml}
                         ${itemsNlHtml}
                         <div style="display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-top: 4px;">
                             ${!completado ? `
@@ -1115,18 +1151,43 @@ function navegarAEntrega(latitud, longitud, direccion) {
 }
 
 async function confirmarEntregaNodoLocalUi(presupuestoId) {
-    const entregaData = (window.state?.entregas || []).find(e => String(e.id_presupuesto) === String(presupuestoId));
+    const listaEntregas = (typeof state !== 'undefined' && Array.isArray(state?.entregas)) ? state.entregas : (window.state?.entregas || []);
+    const entregaData = listaEntregas.find(e => String(e.id_presupuesto) === String(presupuestoId));
     const nombreVecinoDef = entregaData?.cliente?.nombre || 'Comprador';
     const marcaNodo = entregaData?.nodo_nombre_marca || 'Tienda';
     const codPedido = entregaData?.codigo_pedido || presupuestoId;
+    const altObj = (entregaData?.tiene_alternativo_activo && entregaData?.entrega_alternativa)
+        ? entregaData.entrega_alternativa
+        : null;
+    const escSwalNl = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    const leerDatosFormNl = () => {
+        const receptorNombre = document.getElementById('nl-receptor-nombre')?.value.trim();
+        if (!receptorNombre) {
+            Swal.showValidationMessage('Ingresá quién recibe el paquete');
+            return false;
+        }
+        return {
+            receptor_nombre: receptorNombre,
+            receptor_dni: document.getElementById('nl-receptor-dni')?.value.trim() || null,
+            observaciones: document.getElementById('nl-receptor-obs')?.value.trim() || null,
+            entregado_en_alternativo: Boolean(document.getElementById('nl-entregado-alternativo')?.checked)
+        };
+    };
 
     const { value: formRes, isConfirmed, isDenied } = await Swal.fire({
         title: `🛵 Confirmar Entrega #${codPedido}`,
         html: `
             <div style="text-align: left; font-size: 0.9rem; color: #334155;">
                 <div style="background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; padding: 8px 10px; border-radius: 6px; margin-bottom: 12px; font-weight: 700;">
-                    🏷️ ${marcaNodo} · 👤 ${nombreVecinoDef}
+                    🏷️ ${escSwalNl(marcaNodo)} · 👤 ${escSwalNl(nombreVecinoDef)}
                 </div>
+                ${altObj ? `
+                    <label style="display:flex; align-items:flex-start; gap:8px; background:#fffbeb; border:1.5px solid #f59e0b; padding:9px 10px; border-radius:8px; margin-bottom:12px; cursor:pointer; color:#92400e; font-size:0.84rem; font-weight:800;">
+                        <input type="checkbox" id="nl-entregado-alternativo" style="margin-top:2px; width:17px; height:17px; accent-color:#d97706;">
+                        <span>🔁 Entregado en punto alternativo (${escSwalNl(`${altObj.emoji || '📍'} ${altObj.alias || 'Alternativo'}${altObj.direccion_legible ? ` — ${altObj.direccion_legible}` : ''}`)})</span>
+                    </label>
+                ` : ''}
                 <label style="display:block; font-weight:700; margin-bottom:4px;">Nombre de quien recibe *</label>
                 <input id="nl-receptor-nombre" type="text" value="${nombreVecinoDef.replace(/"/g, '&quot;')}" style="width:100%; padding:8px; border:1px solid #cbd5e1; border-radius:6px; margin-bottom:10px; box-sizing:border-box;">
                 <label style="display:block; font-weight:700; margin-bottom:4px;">DNI (opcional)</label>
@@ -1143,26 +1204,17 @@ async function confirmarEntregaNodoLocalUi(presupuestoId) {
         confirmButtonColor: '#059669',
         denyButtonColor: '#2563eb',
         cancelButtonColor: '#64748b',
-        preConfirm: () => {
-            const receptorNombre = document.getElementById('nl-receptor-nombre')?.value.trim();
-            if (!receptorNombre) {
-                Swal.showValidationMessage('Ingresá quién recibe el paquete');
-                return false;
-            }
-            return {
-                receptor_nombre: receptorNombre,
-                receptor_dni: document.getElementById('nl-receptor-dni')?.value.trim() || null,
-                observaciones: document.getElementById('nl-receptor-obs')?.value.trim() || null
-            };
-        }
+        preConfirm: leerDatosFormNl,
+        preDeny: leerDatosFormNl
     });
 
     if (!isConfirmed && !isDenied) return;
 
     const payloadDatos = formRes || {
-        receptor_nombre: document.getElementById('nl-receptor-nombre')?.value.trim() || nombreVecinoDef,
-        receptor_dni: document.getElementById('nl-receptor-dni')?.value.trim() || null,
-        observaciones: document.getElementById('nl-receptor-obs')?.value.trim() || null
+        receptor_nombre: nombreVecinoDef,
+        receptor_dni: null,
+        observaciones: null,
+        entregado_en_alternativo: false
     };
 
     let latitud = null;
@@ -1189,6 +1241,7 @@ async function confirmarEntregaNodoLocalUi(presupuestoId) {
                 receptor_nombre: payloadDatos.receptor_nombre,
                 receptor_dni: payloadDatos.receptor_dni,
                 observaciones: payloadDatos.observaciones,
+                entregado_en_alternativo: Boolean(payloadDatos.entregado_en_alternativo),
                 latitud,
                 longitud,
                 notificar_cliente: Boolean(isConfirmed)
@@ -1566,6 +1619,15 @@ window.quitarPedido = async (idPresupuesto) => {
 
 window.registrarIncidencia = async (idPresupuesto, esRetiro = false) => {
     const esNodoLocal = /^NL-\d+$/i.test(String(idPresupuesto || ''));
+    const listaEnt = (typeof state !== 'undefined' && Array.isArray(state?.entregas)) ? state.entregas : (window.state?.entregas || []);
+    const entregaObj = esNodoLocal
+        ? listaEnt.find(e => String(e.id_presupuesto) === String(idPresupuesto))
+        : null;
+    const altRescate = (entregaObj?.tiene_alternativo_activo && entregaObj?.entrega_alternativa)
+        ? entregaObj.entrega_alternativa
+        : null;
+    const escInc = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
     const opcionesIncidencia = esNodoLocal
         ? {
             'Ausente en domicilio': 'Ausente en domicilio',
@@ -1587,26 +1649,78 @@ window.registrarIncidencia = async (idPresupuesto, esRetiro = false) => {
             'Reprogramado': 'Reprogramado'
         });
 
-    const { value: motivo } = await Swal.fire({
-        title: esRetiro ? '⚠️ Retiro No Concretado' : '❌ Registrar Incidencia',
-        input: 'select',
-        inputOptions: opcionesIncidencia,
-        inputPlaceholder: 'Seleccione un motivo...',
-        showCancelButton: true,
-        confirmButtonText: 'Registrar Incidencia',
-        cancelButtonText: 'Cancelar',
-        confirmButtonColor: '#ea580c',
-        cancelButtonColor: '#64748b',
-        inputValidator: (value) => {
-            return new Promise((resolve) => {
-                if (value) {
-                    resolve();
-                } else {
-                    resolve('Debe seleccionar un motivo obligatoriamente');
+    let motivo = null;
+    if (altRescate) {
+        const opcionesOptHtml = Object.entries(opcionesIncidencia)
+            .map(([k, v]) => `<option value="${escInc(k)}">${escInc(v)}</option>`)
+            .join('');
+        const { value: motHtml, isConfirmed: incConf } = await Swal.fire({
+            title: '❌ Registrar Incidencia',
+            html: `
+                <div style="text-align: left; font-size: 0.9rem;">
+                    <div data-testid="incidencia-rescate-alt" style="background: #fffbeb; border: 2px solid #f59e0b; border-radius: 10px; padding: 11px; margin-bottom: 14px; color: #78350f;">
+                        <div style="font-weight: 900; color: #92400e; margin-bottom: 4px;">
+                            🔁 ¡Este cliente dejó un punto alternativo!
+                        </div>
+                        <div style="font-size: 0.84rem; margin-bottom: 6px;">
+                            <strong>${escInc(`${altRescate.emoji || '📍'} ${altRescate.alias || 'Alternativo'}`)}:</strong> ${escInc(altRescate.direccion_legible || '')}
+                            ${altRescate.franja_horaria ? ` · 🕒 ${escInc(altRescate.franja_horaria)}` : ''}
+                            ${altRescate.condicion ? `<br><span style="font-size: 0.78rem;">${escInc(altRescate.condicion)}</span>` : ''}
+                        </div>
+                        <button type="button" id="btn-rescate-alt-maps" data-testid="btn-rescate-alt-maps"
+                            onclick="navegarAEntrega(${altRescate.latitud ?? 'null'}, ${altRescate.longitud ?? 'null'}, '${encodeURIComponent(altRescate.direccion_legible || '')}'); Swal.close();"
+                            style="width: 100%; padding: 10px 12px; border-radius: 8px; border: none; background: #d97706; color: #ffffff; font-weight: 900; font-size: 0.9rem; cursor: pointer;">
+                            📍 Navegar al punto alternativo
+                        </button>
+                    </div>
+                    <label for="swal-inc-motivo-sel" style="display: block; font-weight: 800; color: #334155; margin-bottom: 6px;">
+                        Si tampoco podés entregar ahí, seleccioná el motivo:
+                    </label>
+                    <select id="swal-inc-motivo-sel" style="width: 100%; padding: 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 0.92rem; font-weight: 700;">
+                        <option value="">Seleccione un motivo...</option>
+                        ${opcionesOptHtml}
+                    </select>
+                </div>
+            `,
+            showCancelButton: true,
+            confirmButtonText: 'Registrar Incidencia',
+            cancelButtonText: 'Cancelar',
+            confirmButtonColor: '#ea580c',
+            cancelButtonColor: '#64748b',
+            preConfirm: () => {
+                const v = document.getElementById('swal-inc-motivo-sel')?.value || '';
+                if (!v) {
+                    Swal.showValidationMessage('Debe seleccionar un motivo obligatoriamente');
+                    return false;
                 }
-            });
-        }
-    });
+                return v;
+            }
+        });
+        if (!incConf || !motHtml) return;
+        motivo = motHtml;
+    } else {
+        const { value: motSel } = await Swal.fire({
+            title: esRetiro ? '⚠️ Retiro No Concretado' : '❌ Registrar Incidencia',
+            input: 'select',
+            inputOptions: opcionesIncidencia,
+            inputPlaceholder: 'Seleccione un motivo...',
+            showCancelButton: true,
+            confirmButtonText: 'Registrar Incidencia',
+            cancelButtonText: 'Cancelar',
+            confirmButtonColor: '#ea580c',
+            cancelButtonColor: '#64748b',
+            inputValidator: (value) => {
+                return new Promise((resolve) => {
+                    if (value) {
+                        resolve();
+                    } else {
+                        resolve('Debe seleccionar un motivo obligatoriamente');
+                    }
+                });
+            }
+        });
+        motivo = motSel;
+    }
 
     if (!motivo) return;
 

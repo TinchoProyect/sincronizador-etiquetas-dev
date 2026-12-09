@@ -423,8 +423,8 @@ function _validarYNormalizarPayloadDomicilio(payload = {}, ambitoDefault = 'LOCA
     const ambito = AMBITOS_VALIDOS.has(ambitoRaw) ? ambitoRaw : 'LOCAL';
 
     const calle = String(payload.calle || payload.domicilio_calle || '').trim().slice(0, 160);
-    if (!calle || calle.length < 2) {
-        throw crearErrorHttp(400, 'Indicá el nombre de la calle.');
+    if (!FranjaHelper.esCalleValidaDomicilio(calle)) {
+        throw crearErrorHttp(400, 'Indicá el nombre o número de la calle.');
     }
     const sinNumero = Boolean(payload.sin_numero ?? payload.domicilio_sin_numero);
     const altura = sinNumero ? 'S/N' : String(payload.altura || payload.domicilio_altura || '').trim().slice(0, 30);

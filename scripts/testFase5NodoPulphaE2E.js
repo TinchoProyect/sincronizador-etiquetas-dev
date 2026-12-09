@@ -598,12 +598,15 @@ async function main() {
         assert.strictEqual(Number(pedDbPostAsig.ruta_maestra_id), rutaJuevesId, 'ruta_maestra_id debe actualizarse en BD tras asignación');
 
         const reglaVecinoRow = (await db.query(
-            `SELECT id, tipo_regla, motivo FROM public.logistica_rutas_maestras_asignaciones
-             WHERE ruta_maestra_id = $1 AND nodo_vecino_id = $2
+            `SELECT a.id, a.tipo_regla, a.motivo, a.nodo_vecino_id, a.nodo_vecino_domicilio_id
+             FROM public.logistica_rutas_maestras_asignaciones a
+             LEFT JOIN public.nodos_vecinos_domicilios nvd ON nvd.id = a.nodo_vecino_domicilio_id
+             WHERE a.ruta_maestra_id = $1
+               AND (a.nodo_vecino_id = $2 OR nvd.vecino_id = $2)
              LIMIT 1`,
             [rutaJuevesId, vecinoId]
         )).rows[0];
-        assert(reglaVecinoRow && reglaVecinoRow.tipo_regla === 'INCLUIR', 'Debe crear regla INCLUIR para comprador');
+        assert(reglaVecinoRow && reglaVecinoRow.tipo_regla === 'INCLUIR', 'Debe crear regla INCLUIR para comprador (o su domicilio)');
 
         const crearRutaRes = await apiJson(baseUrl, 'POST', '/api/logistica/rutas', {
             nombre_ruta: 'TEST FASE 5 - Pulpha Ruta Jueves',
@@ -787,7 +790,13 @@ async function main() {
                 ).catch(() => {});
             }
             if (vecinoId && !vecinoExistiaAntes) {
-                await db.query(`DELETE FROM public.logistica_rutas_maestras_asignaciones WHERE nodo_vecino_id = $1`, [vecinoId]).catch(() => {});
+                await db.query(
+                    `DELETE FROM public.logistica_rutas_maestras_asignaciones
+                     WHERE nodo_vecino_id = $1
+                        OR nodo_vecino_domicilio_id IN (SELECT id FROM public.nodos_vecinos_domicilios WHERE vecino_id = $1)`,
+                    [vecinoId]
+                ).catch(() => {});
+                await db.query(`DELETE FROM public.nodos_vecinos_domicilios WHERE vecino_id = $1`, [vecinoId]).catch(() => {});
                 await db.query(`DELETE FROM public.nodos_tienda_carritos_activos WHERE vecino_id = $1`, [vecinoId]).catch(() => {});
                 await db.query(`DELETE FROM public.nodos_vecinos WHERE id = $1`, [vecinoId]).catch(() => {});
             }

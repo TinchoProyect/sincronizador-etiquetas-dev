@@ -15,8 +15,11 @@ const path = require('path');
 const { pool, ejecutarTransaccion } = require('../config/database');
 const GeoPoligonoHelper = require('../../shared/geoPoligonoHelper');
 const CalendarioHelper = require('../../shared/rutasMaestrasCalendarioHelper');
+const FranjaHelper = require('../../shared/franjaHorariaHelper');
 
 const MIGRACION_SQL_PATH = path.resolve(__dirname, '../../../migrations/12_logistica_rutas_maestras.sql');
+const MIGRACION_13_SQL_PATH = path.resolve(__dirname, '../../../migrations/13_nodos_vecinos_domicilios.sql');
+const MIGRACION_14_SQL_PATH = path.resolve(__dirname, '../../../migrations/14_rutas_asignaciones_por_domicilio.sql');
 const MODOS_COEXISTENCIA_VALIDOS = new Set(['SOLO_RUTA_LOCAL', 'REEMPLAZAR_POSTAL', 'PRIORIZAR_CON_POSTAL']);
 const TIPOS_REGLA_ASIGNACION = new Set(['INCLUIR', 'EXCLUIR']);
 
@@ -123,10 +126,14 @@ class RutasMaestrasModel {
             return _esquemaListoPromise;
         }
         _esquemaListoPromise = (async () => {
-            const sql = fs.readFileSync(MIGRACION_SQL_PATH, 'utf8');
+            const sql12 = fs.readFileSync(MIGRACION_SQL_PATH, 'utf8');
+            const sql13 = fs.existsSync(MIGRACION_13_SQL_PATH) ? fs.readFileSync(MIGRACION_13_SQL_PATH, 'utf8') : '';
+            const sql14 = fs.existsSync(MIGRACION_14_SQL_PATH) ? fs.readFileSync(MIGRACION_14_SQL_PATH, 'utf8') : '';
             await ejecutarTransaccion(async (client) => {
                 await client.query(`SELECT pg_advisory_xact_lock(8812012)`);
-                await client.query(sql);
+                await client.query(sql12);
+                if (sql13) await client.query(sql13);
+                if (sql14) await client.query(sql14);
             });
             return true;
         })().catch(err => {
@@ -168,7 +175,7 @@ class RutasMaestrasModel {
             LEFT JOIN (
                 SELECT ruta_maestra_id, COUNT(*) AS cnt_asignaciones
                 FROM public.logistica_rutas_maestras_asignaciones
-                WHERE nodo_vecino_id IS NOT NULL
+                WHERE nodo_vecino_id IS NOT NULL OR nodo_vecino_domicilio_id IS NOT NULL
                 GROUP BY ruta_maestra_id
             ) ac ON ac.ruta_maestra_id = rm.id
             ${whereSql}
@@ -253,9 +260,11 @@ class RutasMaestrasModel {
                     a.id,
                     a.ruta_maestra_id,
                     a.nodo_vecino_id,
+                    a.nodo_vecino_domicilio_id,
                     a.tipo_regla,
                     a.motivo,
                     a.creado_en,
+                    nv.id AS vecino_id_real,
                     nv.nodo_id,
                     nm.slug AS nodo_slug,
                     nm.nombre_marca AS nodo_marca,
@@ -263,14 +272,22 @@ class RutasMaestrasModel {
                     nv.telefono_whatsapp,
                     nv.direccion_calle,
                     nv.cp_habitual,
-                    nv.latitud,
-                    nv.longitud
+                    nvd.alias AS domicilio_alias,
+                    nvd.icono AS domicilio_icono,
+                    nvd.calle AS domicilio_calle,
+                    nvd.altura AS domicilio_altura,
+                    nvd.sin_numero AS domicilio_sin_numero,
+                    nvd.localidad AS domicilio_localidad,
+                    nvd.franja_horaria_preferida AS domicilio_franja,
+                    COALESCE(nvd.latitud, nv.latitud) AS latitud,
+                    COALESCE(nvd.longitud, nv.longitud) AS longitud
                 FROM public.logistica_rutas_maestras_asignaciones a
-                JOIN public.nodos_vecinos nv ON nv.id = a.nodo_vecino_id
+                LEFT JOIN public.nodos_vecinos_domicilios nvd ON nvd.id = a.nodo_vecino_domicilio_id
+                JOIN public.nodos_vecinos nv ON nv.id = COALESCE(a.nodo_vecino_id, nvd.vecino_id)
                 JOIN public.nodos_maestro nm ON nm.id = nv.nodo_id
                 WHERE a.ruta_maestra_id = $1
-                  AND a.nodo_vecino_id IS NOT NULL
-                ORDER BY a.tipo_regla ASC, nv.nombre_completo ASC
+                  AND (a.nodo_vecino_id IS NOT NULL OR a.nodo_vecino_domicilio_id IS NOT NULL)
+                ORDER BY a.tipo_regla ASC, nv.nombre_completo ASC, a.id ASC
             `, [id])
         ]);
 
@@ -291,7 +308,20 @@ class RutasMaestrasModel {
                 tarifa_neta_override: n.tarifa_neta_override !== null ? Number(n.tarifa_neta_override) : null,
                 envio_gratis_desde_override: n.envio_gratis_desde_override !== null ? Number(n.envio_gratis_desde_override) : null
             })),
-            asignaciones_vecinos: asigRes.rows
+            asignaciones_vecinos: asigRes.rows.map(a => {
+                const tieneDom = Boolean(a.nodo_vecino_domicilio_id);
+                const icoNorm = String(a.domicilio_icono || 'CASA').toUpperCase();
+                const icoMeta = FranjaHelper.ICONOS_DOMICILIO_META[icoNorm] || FranjaHelper.ICONOS_DOMICILIO_META.CASA;
+                return {
+                    ...a,
+                    alcance: tieneDom ? 'DOMICILIO' : 'VECINO',
+                    domicilio_alias: tieneDom ? FranjaHelper.sanitizarAliasDomicilioLegible(a.domicilio_alias, icoNorm) : null,
+                    domicilio_emoji: tieneDom ? icoMeta.emoji : null,
+                    domicilio_direccion_legible: tieneDom
+                        ? FranjaHelper.formatearDireccionCalleAlturaLegible(a.domicilio_calle, a.domicilio_altura, Boolean(a.domicilio_sin_numero))
+                        : (a.direccion_calle || null)
+                };
+            })
         };
     }
 
@@ -759,13 +789,14 @@ class RutasMaestrasModel {
         if (payload.cliente_domicilio_id || payload.bunker_cliente_id) {
             throw new HttpError(
                 400,
-                'En esta etapa la asignación explícita opera únicamente sobre vecinos de Nodos (nodo_vecino_id), sin clientes mayoristas B2B.'
+                'En esta etapa la asignación explícita opera únicamente sobre vecinos de Nodos y sus domicilios, sin clientes mayoristas B2B.'
             );
         }
 
-        const nodoVecinoId = normalizarEnteroNullable(payload.nodo_vecino_id);
-        if (!nodoVecinoId) {
-            throw new HttpError(400, 'Debe indicar un nodo_vecino_id válido.');
+        const nodoVecinoDomicilioId = normalizarEnteroNullable(payload.nodo_vecino_domicilio_id);
+        const nodoVecinoId = nodoVecinoDomicilioId ? null : normalizarEnteroNullable(payload.nodo_vecino_id);
+        if (!nodoVecinoDomicilioId && !nodoVecinoId) {
+            throw new HttpError(400, 'Debe indicar un nodo_vecino_domicilio_id o nodo_vecino_id válido.');
         }
 
         const tipoRegla = String(payload.tipo_regla || 'INCLUIR').trim().toUpperCase();
@@ -773,12 +804,34 @@ class RutasMaestrasModel {
             throw new HttpError(400, `tipo_regla inválido (${tipoRegla}). Use INCLUIR o EXCLUIR.`);
         }
 
+        const motivo = payload.motivo ? String(payload.motivo).trim().slice(0, 200) : null;
+
+        if (nodoVecinoDomicilioId) {
+            const domCheck = await pool.query(
+                `SELECT id, vecino_id, nodo_id, alias FROM public.nodos_vecinos_domicilios WHERE id = $1 AND activo = true LIMIT 1`,
+                [nodoVecinoDomicilioId]
+            );
+            if (domCheck.rows.length === 0) {
+                throw new HttpError(404, `Domicilio de vecino #${nodoVecinoDomicilioId} no encontrado o inactivo.`);
+            }
+            const res = await pool.query(`
+                INSERT INTO public.logistica_rutas_maestras_asignaciones (
+                    ruta_maestra_id, nodo_vecino_domicilio_id, tipo_regla, motivo
+                ) VALUES ($1, $2, $3, $4)
+                ON CONFLICT (ruta_maestra_id, nodo_vecino_domicilio_id) WHERE nodo_vecino_domicilio_id IS NOT NULL
+                DO UPDATE SET
+                    tipo_regla = EXCLUDED.tipo_regla,
+                    motivo = EXCLUDED.motivo
+                RETURNING *
+            `, [ruta.id, nodoVecinoDomicilioId, tipoRegla, motivo]);
+            return res.rows[0];
+        }
+
         const vecinoCheck = await pool.query(`SELECT id, nodo_id, nombre_completo FROM public.nodos_vecinos WHERE id = $1 LIMIT 1`, [nodoVecinoId]);
         if (vecinoCheck.rows.length === 0) {
             throw new HttpError(404, `Vecino de nodo #${nodoVecinoId} no encontrado.`);
         }
 
-        const motivo = payload.motivo ? String(payload.motivo).trim().slice(0, 200) : null;
         const res = await pool.query(`
             INSERT INTO public.logistica_rutas_maestras_asignaciones (
                 ruta_maestra_id, nodo_vecino_id, tipo_regla, motivo
@@ -820,6 +873,7 @@ class RutasMaestrasModel {
         longitud = null,
         codigoPostal = null,
         nodoVecinoId = null,
+        nodoVecinoDomicilioId = null,
         subtotalProductos = 0,
         fechaReferencia = null
     } = {}) {
@@ -846,7 +900,15 @@ class RutasMaestrasModel {
         const nodo = nodoRes.rows[0];
         const coords = extraerCoordenadas(latitud, longitud);
         const cpNorm = GeoPoligonoHelper.normalizarCodigoPostal(codigoPostal);
-        const vecinoIdNum = normalizarEnteroNullable(nodoVecinoId);
+        const domIdNum = normalizarEnteroNullable(nodoVecinoDomicilioId);
+        let vecinoIdNum = normalizarEnteroNullable(nodoVecinoId);
+        if (domIdNum && !vecinoIdNum) {
+            const domOwner = await pool.query(
+                `SELECT vecino_id FROM public.nodos_vecinos_domicilios WHERE id = $1 AND nodo_id = $2 AND activo = true LIMIT 1`,
+                [domIdNum, nodo.id]
+            );
+            vecinoIdNum = domOwner.rows[0]?.vecino_id ? Number(domOwner.rows[0].vecino_id) : null;
+        }
         const subtotal = Math.max(0, Number(subtotalProductos) || 0);
         const alicuotaCoberturaNodo = Math.max(0, Number(nodo.config_paqueteria?.alicuota_cobertura_flete_pct || 0));
 
@@ -897,13 +959,16 @@ class RutasMaestrasModel {
                   AND activo = true
                 ORDER BY ruta_maestra_id ASC, orden ASC, id ASC
             `, [rutaIds]),
-            vecinoIdNum
+            (vecinoIdNum || domIdNum)
                 ? pool.query(`
-                    SELECT ruta_maestra_id, tipo_regla, motivo
+                    SELECT ruta_maestra_id, nodo_vecino_id, nodo_vecino_domicilio_id, tipo_regla, motivo
                     FROM public.logistica_rutas_maestras_asignaciones
                     WHERE ruta_maestra_id = ANY($1::int[])
-                      AND nodo_vecino_id = $2
-                `, [rutaIds, vecinoIdNum])
+                      AND (
+                          ($2::int IS NOT NULL AND nodo_vecino_domicilio_id = $2::int)
+                          OR ($3::int IS NOT NULL AND nodo_vecino_id = $3::int)
+                      )
+                `, [rutaIds, domIdNum, vecinoIdNum])
                 : Promise.resolve({ rows: [] })
         ]);
 
@@ -915,7 +980,13 @@ class RutasMaestrasModel {
 
         const asigPorRuta = new Map();
         for (const a of asigsRes.rows) {
-            asigPorRuta.set(a.ruta_maestra_id, a);
+            const ridKey = Number(a.ruta_maestra_id);
+            const esDomicilioExacto = Boolean(a.nodo_vecino_domicilio_id && Number(a.nodo_vecino_domicilio_id) === domIdNum);
+            const prev = asigPorRuta.get(ridKey);
+            // Precedencia determinista: domicilio puntual prevalece sobre regla genérica de vecino
+            if (!prev || esDomicilioExacto) {
+                asigPorRuta.set(ridKey, a);
+            }
         }
 
         const calendariosHabilitados = [];
@@ -1161,19 +1232,58 @@ class RutasMaestrasModel {
             ORDER BY nv.nombre_completo ASC
             LIMIT $${params.length}
         `, params);
-        return res.rows;
+
+        const vecinoIds = res.rows.map(r => Number(r.id)).filter(Boolean);
+        const domsPorVecino = new Map();
+        if (vecinoIds.length > 0) {
+            const domsRes = await pool.query(
+                `SELECT id, vecino_id, nodo_id, ambito, alias, icono, es_predeterminado,
+                        calle, altura, sin_numero, piso_depto, localidad,
+                        franja_horaria_preferida, latitud, longitud
+                 FROM public.nodos_vecinos_domicilios
+                 WHERE vecino_id = ANY($1::int[])
+                   AND activo = true
+                 ORDER BY es_predeterminado DESC, ultimo_uso_at DESC NULLS LAST, id DESC`,
+                [vecinoIds]
+            );
+            for (const d of domsRes.rows) {
+                const vid = Number(d.vecino_id);
+                if (!domsPorVecino.has(vid)) domsPorVecino.set(vid, []);
+                const ico = String(d.icono || 'CASA').toUpperCase();
+                const meta = FranjaHelper.ICONOS_DOMICILIO_META[ico] || FranjaHelper.ICONOS_DOMICILIO_META.CASA;
+                domsPorVecino.get(vid).push({
+                    id: Number(d.id),
+                    ambito: d.ambito,
+                    alias: FranjaHelper.sanitizarAliasDomicilioLegible(d.alias, ico),
+                    icono: ico,
+                    emoji: meta.emoji,
+                    es_predeterminado: Boolean(d.es_predeterminado),
+                    direccion_legible: FranjaHelper.formatearDireccionCalleAlturaLegible(d.calle, d.altura, Boolean(d.sin_numero)),
+                    localidad: d.localidad || null,
+                    franja_horaria_preferida: d.franja_horaria_preferida || null,
+                    latitud: d.latitud != null ? Number(d.latitud) : null,
+                    longitud: d.longitud != null ? Number(d.longitud) : null
+                });
+            }
+        }
+
+        return res.rows.map(v => ({
+            ...v,
+            domicilios: domsPorVecino.get(Number(v.id)) || []
+        }));
     }
 
     /**
      * Asigna posteriormente una Ruta Maestra a un pedido de Nodo Local (`nodos_pedidos_vecinos`),
-     * pensado para pedidos ingresados en modo "Captura abierta de punto". Opcionalmente persiste
-     * la regla explícita `INCLUIR` en `logistica_rutas_maestras_asignaciones` para ese vecino.
+     * pensado para pedidos ingresados en modo "Captura abierta de punto". Soporta opcionalmente
+     * promover el punto alternativo como destino de esta entrega y/o guardar regla `INCLUIR` por domicilio.
      */
     static async asignarRutaAPedidoLocal(pedidoIdRaw, payload = {}) {
         await this.asegurarEsquema();
         const pid = normalizarEnteroNullable(String(pedidoIdRaw || '').replace(/^NL-/i, ''));
         const rutaMaestraId = normalizarEnteroNullable(payload.ruta_maestra_id);
         const guardarVecino = Boolean(payload.guardar_asignacion_vecino);
+        const promoverAlternativo = Boolean(payload.promover_alternativo);
 
         if (!pid) {
             throw new HttpError(400, 'Identificador de pedido local inválido.');
@@ -1191,49 +1301,179 @@ class RutasMaestrasModel {
         }
         const rm = rmRes.rows[0];
 
-        const pedRes = await pool.query(
-            `SELECT npv.id, npv.codigo_pedido, npv.vecino_id, npv.fecha_entrega_label, npv.ventana_horaria_label,
-                    nm.nombre_marca
-             FROM public.nodos_pedidos_vecinos npv
-             JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
-             WHERE npv.id = $1
-             LIMIT 1`,
-            [pid]
-        );
-        if (pedRes.rows.length === 0) {
-            throw new HttpError(404, `Pedido local NL-${pid} no encontrado.`);
-        }
-        const ped = pedRes.rows[0];
+        const { ped, nuevaFechaLabel, domicilioEfectivoId } = await ejecutarTransaccion(async (client) => {
+            const pedRes = await client.query(
+                `SELECT npv.*,
+                        nm.nombre_marca
+                 FROM public.nodos_pedidos_vecinos npv
+                 JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+                 WHERE npv.id = $1
+                 LIMIT 1
+                 FOR UPDATE OF npv`,
+                [pid]
+            );
+            if (pedRes.rows.length === 0) {
+                throw new HttpError(404, `Pedido local NL-${pid} no encontrado.`);
+            }
+            const pRow = pedRes.rows[0];
 
-        const cal = CalendarioHelper.calcularProximasSalidasRuta(rm, { nombreMarcaNodo: ped.nombre_marca });
-        const asig = cal?.asignada || null;
-        const limpiarMb = (t) => String(t || '').replace(/\bLAMDA\b/gi, '').replace(/\s{2,}/g, ' ').trim();
-        const nuevaFechaLabel = (asig?.label_completo && (!ped.fecha_entrega_label || /confirmar/i.test(ped.fecha_entrega_label)))
-            ? limpiarMb(asig.label_completo)
-            : ped.fecha_entrega_label;
-        const nuevaVentanaLabel = (asig?.ventana_retiro && (!ped.ventana_horaria_label || /confirmar/i.test(ped.ventana_horaria_label)))
-            ? limpiarMb(asig.ventana_retiro)
-            : ped.ventana_horaria_label;
+            const cal = CalendarioHelper.calcularProximasSalidasRuta(rm, { nombreMarcaNodo: pRow.nombre_marca });
+            const asig = cal?.asignada || null;
+            const limpiarMb = (t) => String(t || '').replace(/\bLAMDA\b/gi, '').replace(/\s{2,}/g, ' ').trim();
+            const fechaLabelCalc = (asig?.label_completo && (!pRow.fecha_entrega_label || /confirmar/i.test(pRow.fecha_entrega_label)))
+                ? limpiarMb(asig.label_completo)
+                : pRow.fecha_entrega_label;
+            const ventanaLabelCalc = (asig?.ventana_retiro && (!pRow.ventana_horaria_label || /confirmar/i.test(pRow.ventana_horaria_label)))
+                ? limpiarMb(asig.ventana_retiro)
+                : pRow.ventana_horaria_label;
 
-        await pool.query(
-            `UPDATE public.nodos_pedidos_vecinos
-             SET ruta_maestra_id = $2::int,
-                 fecha_entrega_comprometida = COALESCE($3::date, fecha_entrega_comprometida),
-                 fecha_entrega_label = COALESCE($4::varchar, fecha_entrega_label),
-                 ventana_horaria_label = COALESCE($5::varchar, ventana_horaria_label),
-                 updated_at = NOW()
-             WHERE id = $1::int`,
-            [pid, rutaMaestraId, asig?.fecha_entrega_iso || null, nuevaFechaLabel || null, nuevaVentanaLabel || null]
-        );
+            let domEfectivoId = pRow.domicilio_vecino_id ? Number(pRow.domicilio_vecino_id) : null;
+
+            if (promoverAlternativo) {
+                const alt = pRow.entrega_alternativa_json;
+                if (!alt || typeof alt !== 'object' || (!alt.direccion_legible && !alt.calle)) {
+                    throw new HttpError(400, `El pedido #${pRow.codigo_pedido} no tiene un punto alternativo válido para promover.`);
+                }
+                const dirAltLegible = FranjaHelper.formatearDireccionCalleAlturaLegible(
+                    alt.calle || '',
+                    alt.altura || '',
+                    Boolean(alt.sin_numero)
+                ) || alt.direccion_legible;
+                const dirAltCompleta = [
+                    `${dirAltLegible}${alt.piso_depto ? ` (${alt.piso_depto})` : ''}`.trim(),
+                    alt.localidad || 'La Plata',
+                    'Buenos Aires'
+                ].filter(Boolean).join(', ').slice(0, 260);
+
+                const jsonConAuditoria = {
+                    ...alt,
+                    promovido_a_principal: true,
+                    promovido_at: new Date().toISOString(),
+                    destino_principal_previo: {
+                        domicilio_vecino_id: pRow.domicilio_vecino_id ? Number(pRow.domicilio_vecino_id) : null,
+                        direccion_entrega: pRow.direccion_entrega || null,
+                        calle: pRow.domicilio_calle || null,
+                        altura: pRow.domicilio_altura || null,
+                        latitud: pRow.latitud != null ? Number(pRow.latitud) : null,
+                        longitud: pRow.longitud != null ? Number(pRow.longitud) : null,
+                        franja_horaria_cliente: pRow.franja_horaria_cliente || null
+                    }
+                };
+                const altDomId = pRow.domicilio_alternativo_id
+                    ? Number(pRow.domicilio_alternativo_id)
+                    : (alt.domicilio_id ? Number(alt.domicilio_id) : null);
+                domEfectivoId = altDomId || domEfectivoId;
+
+                await client.query(
+                    `UPDATE public.nodos_pedidos_vecinos
+                     SET ruta_maestra_id = $2::int,
+                         fecha_entrega_comprometida = COALESCE($3::date, fecha_entrega_comprometida),
+                         fecha_entrega_label = COALESCE($4::varchar, fecha_entrega_label),
+                         ventana_horaria_label = COALESCE($5::varchar, ventana_horaria_label),
+                         domicilio_vecino_id = COALESCE($6::int, domicilio_vecino_id),
+                         domicilio_alternativo_id = NULL,
+                         entrega_alternativa_json = $7::jsonb,
+                         entrega_alternativa_promovida_at = NOW(),
+                         direccion_entrega = $8,
+                         domicilio_calle = COALESCE(NULLIF($9::varchar, ''), domicilio_calle),
+                         domicilio_altura = COALESCE(NULLIF($10::varchar, ''), domicilio_altura),
+                         domicilio_sin_numero = $11,
+                         domicilio_piso_depto = $12,
+                         domicilio_referencia = COALESCE($13::varchar, domicilio_referencia),
+                         latitud = COALESCE($14::numeric, latitud),
+                         longitud = COALESCE($15::numeric, longitud),
+                         franja_codigo_cliente = COALESCE($16::varchar, franja_codigo_cliente),
+                         franja_desde_cliente = COALESCE($17::time, franja_desde_cliente),
+                         franja_hasta_cliente = COALESCE($18::time, franja_hasta_cliente),
+                         franja_horaria_cliente = COALESCE($19::varchar, franja_horaria_cliente),
+                         updated_at = NOW()
+                     WHERE id = $1::int`,
+                    [
+                        pid,
+                        rutaMaestraId,
+                        asig?.fecha_entrega_iso || null,
+                        fechaLabelCalc || null,
+                        ventanaLabelCalc || null,
+                        altDomId,
+                        JSON.stringify(jsonConAuditoria),
+                        dirAltCompleta,
+                        alt.calle || '',
+                        alt.altura || '',
+                        Boolean(alt.sin_numero),
+                        alt.piso_depto || null,
+                        alt.referencia || null,
+                        alt.latitud != null ? Number(alt.latitud) : null,
+                        alt.longitud != null ? Number(alt.longitud) : null,
+                        alt.franja_codigo || null,
+                        alt.franja_desde || null,
+                        alt.franja_hasta || null,
+                        alt.franja_horaria || null
+                    ]
+                );
+
+                await client.query(
+                    `UPDATE public.nodos_pedidos_envios_postales
+                     SET calle = COALESCE(NULLIF($2::varchar, ''), calle),
+                         altura = COALESCE(NULLIF($3::varchar, ''), altura),
+                         piso_depto = $4,
+                         referencias_domicilio = COALESCE($5::varchar, referencias_domicilio),
+                         localidad_nombre = COALESCE(NULLIF($6::varchar, ''), localidad_nombre),
+                         updated_at = NOW()
+                     WHERE pedido_id = $1::int
+                       AND COALESCE(estado_envio, 'PENDIENTE_DESPACHO') NOT IN ('DESPACHADO', 'EN_TRANSITO', 'ENTREGADO')`,
+                    [
+                        pid,
+                        alt.calle || '',
+                        alt.altura || '',
+                        alt.piso_depto || null,
+                        alt.referencia || null,
+                        alt.localidad || null
+                    ]
+                );
+
+                const actorMb = limpiarMb(pRow.nombre_marca || 'Tienda') || 'Tienda';
+                const detalleAltMb = limpiarMb(`Entrega coordinada en tu punto alternativo (${alt.alias || 'Alternativo'} — ${dirAltLegible}) para optimizar el recorrido.`);
+                await client.query(
+                    `INSERT INTO public.nodos_pedidos_eventos_tracking (
+                        pedido_id, nodo_id, hito_numero, estado_operativo, origen_evento, actor, detalle
+                     ) VALUES ($1::int, $2::int, $3::int, $4, 'LOGISTICA_PROMOCION_ALTERNATIVO', $5, $6)`,
+                    [
+                        pid,
+                        Number(pRow.nodo_id),
+                        Math.max(1, Number(pRow.hito_tracking_actual || 1)),
+                        String(pRow.estado_operativo || 'LISTO_RUTA_LAMDA'),
+                        actorMb,
+                        detalleAltMb
+                    ]
+                );
+            } else {
+                await client.query(
+                    `UPDATE public.nodos_pedidos_vecinos
+                     SET ruta_maestra_id = $2::int,
+                         fecha_entrega_comprometida = COALESCE($3::date, fecha_entrega_comprometida),
+                         fecha_entrega_label = COALESCE($4::varchar, fecha_entrega_label),
+                         ventana_horaria_label = COALESCE($5::varchar, ventana_horaria_label),
+                         updated_at = NOW()
+                     WHERE id = $1::int`,
+                    [pid, rutaMaestraId, asig?.fecha_entrega_iso || null, fechaLabelCalc || null, ventanaLabelCalc || null]
+                );
+            }
+
+            return { ped: pRow, nuevaFechaLabel: fechaLabelCalc, domicilioEfectivoId: domEfectivoId };
+        });
 
         let asignacionVecinoGuardada = false;
-        if (guardarVecino && ped.vecino_id) {
+        let asignacionPorDomicilio = false;
+        if (guardarVecino && (domicilioEfectivoId || ped.vecino_id)) {
             await this.guardarAsignacionVecino(rutaMaestraId, {
-                nodo_vecino_id: Number(ped.vecino_id),
+                ...(domicilioEfectivoId
+                    ? { nodo_vecino_domicilio_id: domicilioEfectivoId }
+                    : { nodo_vecino_id: Number(ped.vecino_id) }),
                 tipo_regla: 'INCLUIR',
                 motivo: `Asignado desde Logística PC (Pedido #${ped.codigo_pedido})`
             });
             asignacionVecinoGuardada = true;
+            asignacionPorDomicilio = Boolean(domicilioEfectivoId);
         }
 
         return {
@@ -1242,7 +1482,9 @@ class RutasMaestrasModel {
             ruta_maestra_id: rutaMaestraId,
             ruta_maestra_nombre: rm.nombre,
             fecha_entrega_label: nuevaFechaLabel,
-            asignacion_vecino_guardada: asignacionVecinoGuardada
+            alternativa_promovida: promoverAlternativo,
+            asignacion_vecino_guardada: asignacionVecinoGuardada,
+            asignacion_por_domicilio: asignacionPorDomicilio
         };
     }
 }

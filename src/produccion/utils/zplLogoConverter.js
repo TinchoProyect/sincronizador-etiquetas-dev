@@ -1100,6 +1100,7 @@ function generarEtiquetaZplParFulfillment(params = {}) {
         params.cp_destino ? `CP ${params.cp_destino}` : ''
     ].filter(Boolean).join(', ');
     const localidadProvinciaCp = sanitizarCaraClienteSinLamda(params.localidad_provincia_cp || locFallback || '');
+    const franjaHorarioEtq = sanitizarCaraClienteSinLamda(params.franja_horaria_cliente || '').trim();
     const opFallback = [params.operador_postal, params.modalidad_postal].filter(Boolean).join(' - ');
     const operadorModalidad = sanitizarCaraClienteSinLamda(params.operador_modalidad || opFallback || 'CORREO ARGENTINO - DOMICILIO').toUpperCase();
     const trackingVisible = sanitizarCaraClienteSinLamda(params.numero_tracking || '');
@@ -1141,13 +1142,24 @@ function generarEtiquetaZplParFulfillment(params = {}) {
             ];
 
         const dniSuffix = destinatarioDni ? ` (DNI ${destinatarioDni})` : '';
+        const bloqueDireccionZpl = franjaHorarioEtq
+            ? [
+                `^FO23,77^A0N,18,17^FDRECIBE: ${(destinatarioNombre + dniSuffix).substring(0, 36)}^FS`,
+                `^FO23,97^A0N,16,16^FD${destinoLinea1.substring(0, 40)}^FS`,
+                `^FO23,115^A0N,15,15^FD${localidadProvinciaCp.substring(0, 38)}^FS`,
+                `^FO23,131^A0N,14,14^FDHORARIO: ${franjaHorarioEtq.substring(0, 30)}^FS`,
+                '^FO23,147^GB372,2,2^FS'
+            ]
+            : [
+                `^FO23,79^A0N,19,18^FDRECIBE: ${(destinatarioNombre + dniSuffix).substring(0, 36)}^FS`,
+                `^FO23,102^A0N,16,16^FD${destinoLinea1.substring(0, 40)}^FS`,
+                `^FO23,122^A0N,17,17^FD${localidadProvinciaCp.substring(0, 38)}^FS`,
+                '^FO23,145^GB372,2,2^FS'
+            ];
         const caraClienteLines = [
             ...bloqueCabeceraIzqZpl,
             '^FO23,72^GB372,2,2^FS',
-            `^FO23,79^A0N,19,18^FDRECIBE: ${(destinatarioNombre + dniSuffix).substring(0, 36)}^FS`,
-            `^FO23,102^A0N,16,16^FD${destinoLinea1.substring(0, 40)}^FS`,
-            `^FO23,122^A0N,17,17^FD${localidadProvinciaCp.substring(0, 38)}^FS`,
-            '^FO23,145^GB372,2,2^FS',
+            ...bloqueDireccionZpl,
             `^FO25,153^BQN,2,3^FDQA,${qrSeguimientoUrl}^FS`,
             '^FO132,155^GB262,106,106^FS',
             `^FO142,164^FR^A0N,18,17^FD${operadorModalidad.substring(0, 27)}^FS`,
@@ -1246,6 +1258,7 @@ async function generarPreviewVisualEtiquetaFulfillment(params = {}) {
         params.cp_destino ? `CP ${params.cp_destino}` : ''
     ].filter(Boolean).join(', ');
     const localidadProvinciaCp = sanitizarCaraClienteSinLamda(params.localidad_provincia_cp || locFallbackPv || '');
+    const franjaHorarioEtqPv = sanitizarCaraClienteSinLamda(params.franja_horaria_cliente || '').trim();
     const opFallbackPv = [params.operador_postal, params.modalidad_postal].filter(Boolean).join(' - ');
     const operadorModalidad = sanitizarCaraClienteSinLamda(params.operador_modalidad || opFallbackPv || 'CORREO ARGENTINO - DOMICILIO').toUpperCase();
     const trackingVisiblePv = sanitizarCaraClienteSinLamda(params.numero_tracking || '');
@@ -1296,13 +1309,26 @@ async function generarPreviewVisualEtiquetaFulfillment(params = {}) {
 
         ctx.fillStyle = '#000000';
         ctx.fillRect(leftX + 10, rowY + 68, labelW - 20, 2);
-        ctx.font = 'bold 12px Arial';
         const dniTxt = destinatarioDni ? ` (DNI ${destinatarioDni})` : '';
-        ctx.fillText(`RECIBE: ${(destinatarioNombre + dniTxt).substring(0, 36)}`, leftX + 10, rowY + 76);
-        ctx.font = '11px Arial';
-        ctx.fillText(destinoLinea1.substring(0, 42), leftX + 10, rowY + 96);
-        ctx.font = 'bold 11.5px Arial';
-        ctx.fillText(localidadProvinciaCp.substring(0, 40), leftX + 10, rowY + 116);
+        if (franjaHorarioEtqPv) {
+            ctx.font = 'bold 11.5px Arial';
+            ctx.fillText(`RECIBE: ${(destinatarioNombre + dniTxt).substring(0, 36)}`, leftX + 10, rowY + 73);
+            ctx.font = '10.5px Arial';
+            ctx.fillText(destinoLinea1.substring(0, 42), leftX + 10, rowY + 89);
+            ctx.font = 'bold 10.5px Arial';
+            ctx.fillText(localidadProvinciaCp.substring(0, 40), leftX + 10, rowY + 105);
+            ctx.font = '10px Arial';
+            ctx.fillStyle = '#334155';
+            ctx.fillText(`Horario: ${franjaHorarioEtqPv.substring(0, 32)}`, leftX + 10, rowY + 121);
+            ctx.fillStyle = '#000000';
+        } else {
+            ctx.font = 'bold 12px Arial';
+            ctx.fillText(`RECIBE: ${(destinatarioNombre + dniTxt).substring(0, 36)}`, leftX + 10, rowY + 76);
+            ctx.font = '11px Arial';
+            ctx.fillText(destinoLinea1.substring(0, 42), leftX + 10, rowY + 96);
+            ctx.font = 'bold 11.5px Arial';
+            ctx.fillText(localidadProvinciaCp.substring(0, 40), leftX + 10, rowY + 116);
+        }
         ctx.fillRect(leftX + 10, rowY + 138, labelW - 20, 2);
 
         // QR Seguimiento Marca Blanca

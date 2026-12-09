@@ -619,6 +619,25 @@ function obtenerPedidoHtml(pedido) {
                 <div class="pedido-direccion" style="margin-top: 0.2rem; color: #334155;">
                     📍 ${pedido.domicilio_direccion || 'Sin dirección asignada'}${pedido.domicilio_localidad ? ` • <b>${pedido.domicilio_localidad}</b>` : ''}
                 </div>
+                ${(pedido.domicilio_alias || pedido.franja_corta || pedido.tiene_alternativo_activo || pedido.alternativa_promovida) ? `
+                    <div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:4px;">
+                        ${(pedido.domicilio_alias || pedido.franja_corta) ? `
+                            <span class="pedido-badge" data-testid="nl-badge-franja-${pedido.id}" style="background-color:#d1fae5; color:#065f46; border:1px solid #6ee7b7; font-size:0.7rem; font-weight:800;">
+                                ${[pedido.domicilio_alias ? `${pedido.domicilio_emoji || '🏠'} ${pedido.domicilio_alias}` : '', pedido.franja_corta ? `🕒 ${pedido.franja_corta}` : ''].filter(Boolean).join(' · ')}
+                            </span>
+                        ` : ''}
+                        ${(pedido.tiene_alternativo_activo && pedido.entrega_alternativa) ? `
+                            <span class="pedido-badge" data-testid="nl-badge-alt-${pedido.id}" style="background-color:#fef3c7; color:#92400e; border:1px solid #f59e0b; font-size:0.7rem; font-weight:800;">
+                                🔁 +1 alt. (${pedido.entrega_alternativa.emoji || '📍'} ${pedido.entrega_alternativa.alias || 'Alt.'})
+                            </span>
+                        ` : ''}
+                        ${pedido.alternativa_promovida ? `
+                            <span class="pedido-badge" style="background-color:#e0f2fe; color:#0369a1; border:1px solid #7dd3fc; font-size:0.7rem; font-weight:800;">
+                                ⇄ Destino alt. aplicado
+                            </span>
+                        ` : ''}
+                    </div>
+                ` : ''}
                 ${pedido.referencias_domicilio ? `<div style="margin-top: 0.2rem; font-size: 0.72rem; color: #065f46; background: #ffffff; border: 1px solid #a7f3d0; border-radius: 4px; padding: 2px 6px;">📝 ${pedido.referencias_domicilio}</div>` : ''}
                 ${itemsResumidos ? `<div style="margin-top: 0.2rem; font-size: 0.72rem; color: #475569;">📦 ${itemsResumidos}</div>` : ''}
                 <div class="pedido-footer">
@@ -686,6 +705,25 @@ function obtenerPedidoHtml(pedido) {
                 <div class="pedido-direccion" style="margin-top: 0.2rem; color: #334155;">
                     📍 ${pedido.domicilio_direccion || 'Sin dirección asignada'}${pedido.domicilio_localidad ? ` • <b>${pedido.domicilio_localidad}</b>` : ''}
                 </div>
+                ${(pedido.domicilio_alias || pedido.franja_corta || pedido.tiene_alternativo_activo || pedido.alternativa_promovida) ? `
+                    <div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:4px;">
+                        ${(pedido.domicilio_alias || pedido.franja_corta) ? `
+                            <span class="pedido-badge" data-testid="nl-badge-franja-${pedido.id}" style="background-color:#d1fae5; color:#065f46; border:1px solid #6ee7b7; font-size:0.7rem; font-weight:800;">
+                                ${[pedido.domicilio_alias ? `${pedido.domicilio_emoji || '🏠'} ${pedido.domicilio_alias}` : '', pedido.franja_corta ? `🕒 ${pedido.franja_corta}` : ''].filter(Boolean).join(' · ')}
+                            </span>
+                        ` : ''}
+                        ${(pedido.tiene_alternativo_activo && pedido.entrega_alternativa) ? `
+                            <span class="pedido-badge" data-testid="nl-badge-alt-${pedido.id}" style="background-color:#fef3c7; color:#92400e; border:1px solid #f59e0b; font-size:0.7rem; font-weight:800;">
+                                🔁 +1 alt. (${pedido.entrega_alternativa.emoji || '📍'} ${pedido.entrega_alternativa.alias || 'Alt.'})
+                            </span>
+                        ` : ''}
+                        ${pedido.alternativa_promovida ? `
+                            <span class="pedido-badge" style="background-color:#e0f2fe; color:#0369a1; border:1px solid #7dd3fc; font-size:0.7rem; font-weight:800;">
+                                ⇄ Destino alt. aplicado
+                            </span>
+                        ` : ''}
+                    </div>
+                ` : ''}
                 ${pedido.nota ? `<div style="margin-top: 0.25rem; font-size: 0.73rem; color: #475569; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; padding: 3px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${(pedido.nota || '').replace(/"/g, '&quot;')}">💡 ${pedido.nota}</div>` : ''}
 
                 <div class="pedido-footer">
@@ -2231,16 +2269,7 @@ function agruparPresupuestosEnParadas(presupuestos) {
     // cualquier sobre (o item sin domicilio específico distinto) de ese mismo cliente se acopla a esa parada.
     const domicilioPrincipalPorCliente = new Map();
     presupuestos.forEach(p => {
-        if (esNodoLocalItem(p)) {
-            const key = `NL_${p.pedido_nodo_id || String(p.id).replace(/^NL-/i, '')}`;
-            if (!mapaParadas.has(key)) {
-                const nuevaParada = { key, presupuestos: [] };
-                paradas.push(nuevaParada);
-                mapaParadas.set(key, nuevaParada);
-            }
-            mapaParadas.get(key).presupuestos.push(p);
-            return;
-        }
+        if (esNodoLocalItem(p)) return;
         const cid = normClienteId(p);
         const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
         if (cid && p.id_domicilio_entrega && (!domicilioPrincipalPorCliente.has(cid) || !esSobre)) {
@@ -2252,16 +2281,7 @@ function agruparPresupuestosEnParadas(presupuestos) {
     const mapaParadas = new Map(); // Key: "idClienteNorm_idDomicilio"
 
     presupuestos.forEach(p => {
-        if (esNodoLocalItem(p)) {
-            const key = `NL_${p.pedido_nodo_id || String(p.id).replace(/^NL-/i, '')}`;
-            if (!mapaParadas.has(key)) {
-                const nuevaParada = { key, presupuestos: [] };
-                paradas.push(nuevaParada);
-                mapaParadas.set(key, nuevaParada);
-            }
-            mapaParadas.get(key).presupuestos.push(p);
-            return;
-        }
+        if (esNodoLocalItem(p)) return;
         const cid = normClienteId(p);
         const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
         // Si es un sobre de un cliente que ya tiene parada en la ruta, o si no tiene domicilio propio, unificar con el domicilio del cliente en la ruta
@@ -4512,9 +4532,34 @@ window.abrirModalAsignarRutaNodoLocal = async function(ev, pedidoNodoId, rutaAct
         return;
     }
 
+    const pedidoObj = (Array.isArray(state.pedidos) ? state.pedidos : [])
+        .find(p => Number(p.pedido_nodo_id || String(p.id).replace(/^NL-/i, '')) === Number(pedidoNodoId)) || null;
+    const altObj = (pedidoObj && pedidoObj.tiene_alternativo_activo && pedidoObj.entrega_alternativa)
+        ? pedidoObj.entrega_alternativa
+        : null;
+    const escSwal = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
     const opcionesHtml = rutasDisp.map(rm =>
         `<option value="${rm.id}" ${Number(rutaActualId) === Number(rm.id) ? 'selected' : ''}>${rm.nombre} (${rm.codigo})</option>`
     ).join('');
+
+    const bloqueComparativoAltHtml = altObj ? `
+        <div style="margin-bottom:12px; padding:10px; border-radius:8px; border:1px solid #cbd5e1; background:#f8fafc; font-size:0.82rem;">
+            <div style="margin-bottom:6px;">
+                <span style="font-weight:800; color:#065f46;">Destino principal:</span>
+                <span>${escSwal(pedidoObj.domicilio_alias ? `${pedidoObj.domicilio_emoji || '🏠'} ${pedidoObj.domicilio_alias} — ` : '')}${escSwal(pedidoObj.domicilio_direccion || '')}</span>
+                ${pedidoObj.franja_corta ? `<span style="color:#475569;"> (🕒 ${escSwal(pedidoObj.franja_corta)})</span>` : ''}
+            </div>
+            <div style="padding:7px 9px; border-radius:6px; background:#fffbeb; border:1px solid #fcd34d; color:#92400e; margin-bottom:8px;">
+                <div><strong>🔁 Punto alternativo:</strong> ${escSwal(`${altObj.emoji || '📍'} ${altObj.alias || 'Alternativo'} — ${altObj.direccion_legible || ''}`)}</div>
+                ${(altObj.franja_horaria || altObj.condicion) ? `<div style="font-size:0.76rem; margin-top:2px;">${escSwal([altObj.franja_horaria ? `🕒 ${altObj.franja_horaria}` : '', altObj.condicion || ''].filter(Boolean).join(' · '))}</div>` : ''}
+            </div>
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.83rem; font-weight:800; color:#92400e;">
+                <input type="checkbox" id="swal-rm-promover-alt">
+                <span>⇄ Usar punto alternativo para esta entrega</span>
+            </label>
+        </div>
+    ` : '';
 
     let seleccion = null;
     if (typeof Swal !== 'undefined') {
@@ -4522,6 +4567,7 @@ window.abrirModalAsignarRutaNodoLocal = async function(ev, pedidoNodoId, rutaAct
             title: `Asignar Ruta · #${codigoPedido || ('NL-' + pedidoNodoId)}`,
             html: `
                 <div style="text-align:left; font-size:0.9rem;">
+                    ${bloqueComparativoAltHtml}
                     <label style="display:block; font-weight:700; margin-bottom:6px;">Ruta Maestra de reparto</label>
                     <select id="swal-rm-pedido-sel" class="swal2-select" style="width:100%; margin:0 0 12px 0; display:block;">
                         ${opcionesHtml}
@@ -4537,7 +4583,8 @@ window.abrirModalAsignarRutaNodoLocal = async function(ev, pedidoNodoId, rutaAct
             cancelButtonText: 'Cancelar',
             preConfirm: () => ({
                 ruta_maestra_id: Number(document.getElementById('swal-rm-pedido-sel')?.value || 0),
-                guardar_asignacion_vecino: Boolean(document.getElementById('swal-rm-guardar-vecino')?.checked)
+                guardar_asignacion_vecino: Boolean(document.getElementById('swal-rm-guardar-vecino')?.checked),
+                promover_alternativo: Boolean(document.getElementById('swal-rm-promover-alt')?.checked)
             })
         });
         if (!resSw.isConfirmed || !resSw.value?.ruta_maestra_id) return;
@@ -4545,7 +4592,7 @@ window.abrirModalAsignarRutaNodoLocal = async function(ev, pedidoNodoId, rutaAct
     } else {
         const idIng = window.prompt('ID Ruta Maestra a asignar:', String(rutasDisp[0].id));
         if (!idIng) return;
-        seleccion = { ruta_maestra_id: Number(idIng), guardar_asignacion_vecino: false };
+        seleccion = { ruta_maestra_id: Number(idIng), guardar_asignacion_vecino: false, promover_alternativo: false };
     }
 
     try {

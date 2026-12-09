@@ -637,7 +637,16 @@ async function obtenerMapaImagenesBaseActivas(db) {
     const porSubrama = new Map();
     const porAnclaPrincipal = new Map();
 
+    const mediaRootDir = obtenerDirectorioMediaNodos();
     for (const row of res.rows) {
+        const urlStr = String(row.url || '').trim();
+        if (urlStr.startsWith('/media/nodos/')) {
+            const relMedia = urlStr.replace(/^\/media\/nodos\//, '').split('?')[0].replace(/\.\./g, '');
+            const absMedia = path.join(mediaRootDir, relMedia);
+            if (!fs.existsSync(absMedia)) {
+                continue;
+            }
+        }
         const entry = {
             id: Number(row.id),
             tipo_ancla: row.tipo_ancla,

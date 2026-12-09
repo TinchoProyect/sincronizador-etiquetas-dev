@@ -1205,15 +1205,52 @@
             cont.innerHTML = '<div style="font-size:0.76rem;color:var(--rm-text-subtle);">No se encontraron vecinos con ese filtro.</div>';
             return;
         }
-        cont.innerHTML = vecinos.map(v => `
-            <div class="rm-list-item">
-                <div class="rm-list-item-head">
-                    <span class="rm-list-item-title">${escapeHtml(v.nombre_completo)}</span>
-                    <button type="button" class="rm-btn rm-btn-sm rm-btn-primary" data-asignar-vecino="${v.id}">Aplicar regla</button>
+        cont.innerHTML = vecinos.map(v => {
+            const doms = Array.isArray(v.domicilios) ? v.domicilios : [];
+            const domsHtml = doms.length > 0
+                ? `<div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;">
+                    ${doms.map(d => `
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 7px;border-radius:6px;background:rgba(15,23,42,0.04);border:1px solid rgba(15,23,42,0.08);font-size:0.74rem;">
+                            <div style="min-width:0;flex:1;">
+                                <strong>${escapeHtml(d.emoji || '🏠')} ${escapeHtml(d.alias || 'Domicilio')}</strong> — ${escapeHtml(d.direccion_legible || '')}
+                                ${d.franja_horaria_preferida ? `<span style="color:var(--rm-text-subtle);"> · 🕒 ${escapeHtml(d.franja_horaria_preferida)}</span>` : ''}
+                            </div>
+                            <button type="button" class="rm-btn rm-btn-sm rm-btn-primary" data-asignar-domicilio="${d.id}">Aplicar a ${escapeHtml(d.alias || 'este lugar')}</button>
+                        </div>
+                    `).join('')}
+                   </div>`
+                : '';
+            return `
+                <div class="rm-list-item">
+                    <div class="rm-list-item-head">
+                        <span class="rm-list-item-title">${escapeHtml(v.nombre_completo)}</span>
+                        <button type="button" class="rm-btn rm-btn-sm ${doms.length > 0 ? '' : 'rm-btn-primary'}" data-asignar-vecino="${v.id}" title="Aplicar regla general a todos sus domicilios">${doms.length > 0 ? 'Todo el vecino' : 'Aplicar regla'}</button>
+                    </div>
+                    <div class="rm-list-item-sub">${escapeHtml(v.nodo_marca)} · ${escapeHtml(v.direccion_calle || 'Sin dirección')} · ${escapeHtml(v.telefono_whatsapp || '')}</div>
+                    ${domsHtml}
                 </div>
-                <div class="rm-list-item-sub">${escapeHtml(v.nodo_marca)} · ${escapeHtml(v.direccion_calle || 'Sin dirección')} · ${escapeHtml(v.telefono_whatsapp || '')}</div>
-            </div>
-        `).join('');
+            `;
+        }).join('');
+
+        cont.querySelectorAll('[data-asignar-domicilio]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                if (!state.rutaActual) return;
+                try {
+                    await apiFetch(`/${state.rutaActual.id}/asignaciones`, {
+                        method: 'POST',
+                        body: JSON.stringify({
+                            nodo_vecino_domicilio_id: Number(btn.dataset.asignarDomicilio),
+                            tipo_regla: $('vecino-tipo-regla').value,
+                            motivo: $('vecino-motivo').value.trim() || null
+                        })
+                    });
+                    await seleccionarRuta(state.rutaActual.id, { zonaIdPreferida: state.zonaActualId, omitirCheckDirty: true });
+                    toast('Regla aplicada al domicilio específico.', 'success');
+                } catch (err) {
+                    toast(err.message, 'error');
+                }
+            });
+        });
 
         cont.querySelectorAll('[data-asignar-vecino]').forEach(btn => {
             btn.addEventListener('click', async () => {
@@ -1244,19 +1281,24 @@
         }
         cont.innerHTML = asigs.map(a => {
             const tieneGps = Number.isFinite(Number(a.latitud)) && Number.isFinite(Number(a.longitud));
+            const esDom = Boolean(a.nodo_vecino_domicilio_id);
+            const alcanceBadge = esDom
+                ? `<span class="rm-badge rm-badge-info">${escapeHtml(a.domicilio_emoji || '🏠')} ${escapeHtml(a.domicilio_alias || 'Domicilio')}</span>`
+                : `<span class="rm-badge rm-badge-neutral">Todos sus domicilios</span>`;
             return `
                 <div class="rm-list-item">
                     <div class="rm-list-item-head">
                         <span class="rm-list-item-title">
                             <span class="rm-badge ${a.tipo_regla === 'EXCLUIR' ? 'rm-badge-danger' : 'rm-badge-success'}">${escapeHtml(a.tipo_regla)}</span>
                             ${escapeHtml(a.nombre_completo)}
+                            ${alcanceBadge}
                         </span>
                         <div class="rm-btn-row">
                             ${tieneGps ? `<button type="button" class="rm-btn rm-btn-sm" data-centrar-vecino="${a.latitud},${a.longitud}">📍</button>` : ''}
                             <button type="button" class="rm-btn rm-btn-sm rm-btn-danger" data-del-asig="${a.id}">Quitar</button>
                         </div>
                     </div>
-                    <div class="rm-list-item-sub">${escapeHtml(a.nodo_marca)} · ${escapeHtml(a.direccion_calle || '')} ${a.motivo ? `· ${escapeHtml(a.motivo)}` : ''}</div>
+                    <div class="rm-list-item-sub">${escapeHtml(a.nodo_marca)} · ${escapeHtml(a.domicilio_direccion_legible || a.direccion_calle || '')} ${a.domicilio_franja ? `· 🕒 ${escapeHtml(a.domicilio_franja)}` : ''} ${a.motivo ? `· ${escapeHtml(a.motivo)}` : ''}</div>
                 </div>
             `;
         }).join('');

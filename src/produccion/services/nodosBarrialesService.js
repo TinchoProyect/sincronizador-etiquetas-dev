@@ -4437,7 +4437,7 @@ function normalizarDomicilioEstructuradoVecino(payload = {}, opciones = {}) {
             err.statusCode = 400;
             throw err;
         }
-        if (!calle || calle.length < 2) {
+        if (!FranjaHelper.esCalleValidaDomicilio(calle)) {
             const err = new Error('Por favor ingresá la calle del domicilio de entrega.');
             err.statusCode = 400;
             throw err;
@@ -13825,6 +13825,7 @@ async function cotizarEnvioPostalDinamicoInterno(client, nodo, payload = {}) {
         codigoPostal: cpDigits,
         telefonoVecino: payload.vecino_telefono || payload.telefono || '',
         vecinoId: payload.vecino_id || null,
+        domicilioVecinoId: payload.domicilio_vecino_id || payload.nodo_vecino_domicilio_id || null,
         subtotalProductos,
         cfgPaq,
         calcularGrossUpFleteFn: calcularGrossUpFlete,
@@ -14300,7 +14301,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 (modalidadPostal === 'SUCURSAL' ? `Sucursal ${formatearOperadorPostalLabel(operadorEfectivo)} — ${localidadNombre} (CP ${cpDigits})` : '')
             ).trim();
 
-            if (modalidadPostal === 'DOMICILIO' && (!calle || !altura)) {
+            if (modalidadPostal === 'DOMICILIO' && (!FranjaHelper.esCalleValidaDomicilio(calle) || !altura)) {
                 throw new Error('Por favor completá la calle y la altura del domicilio (o marcá S/N).');
             }
             if (modalidadPostal === 'SUCURSAL' && !sucursalNombre) {
@@ -14514,6 +14515,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 latitud: coordsPostalReq?.lat ?? null,
                 longitud: coordsPostalReq?.lng ?? null,
                 vecino_telefono: telNormVecino,
+                domicilio_vecino_id: payload.domicilio_vecino_id || postalRaw?.domicilio_vecino_id || null,
                 fecha_hora_simulada: payload.fecha_hora_simulada || null,
                 subtotal: subtotalProductosVecino,
                 embalaje: embalajePedido
@@ -14977,6 +14979,50 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
         const franjaHastaPedido = franjaFinalPedido && !franjaFinalPedido.vacia ? franjaFinalPedido.franja_hasta : null;
         const franjaHorariaLabelPedido = franjaFinalPedido && !franjaFinalPedido.vacia ? franjaFinalPedido.franja_label : null;
 
+        let domicilioAlternativoIdPedido = null;
+        let entregaAlternativaSnapshot = null;
+        const domAltReqRaw = payload.domicilio_alternativo_id ?? postalRaw?.domicilio_alternativo_id ?? null;
+        if (domAltReqRaw !== null && domAltReqRaw !== undefined && domAltReqRaw !== '') {
+            const domAltIdNum = Number(domAltReqRaw);
+            if (!Number.isInteger(domAltIdNum) || domAltIdNum <= 0) {
+                const errAltId = new Error('El identificador del punto alternativo de entrega es inválido.');
+                errAltId.statusCode = 400;
+                throw errAltId;
+            }
+            if (domicilioVecinoIdPedido && domAltIdNum === domicilioVecinoIdPedido) {
+                const errAltDup = new Error('El punto alternativo debe ser distinto a la dirección principal elegida.');
+                errAltDup.statusCode = 400;
+                throw errAltDup;
+            }
+            const domAltRes = await client.query(
+                `SELECT *
+                 FROM public.nodos_vecinos_domicilios
+                 WHERE id = $1::int
+                   AND vecino_id = $2::int
+                   AND nodo_id = $3::int
+                   AND activo = true
+                 LIMIT 1`,
+                [domAltIdNum, vecinoId, nodo.id]
+            );
+            if (domAltRes.rows.length === 0) {
+                const errAltNf = new Error('El punto alternativo elegido no pertenece a tu libreta activa.');
+                errAltNf.statusCode = 403;
+                throw errAltNf;
+            }
+            const domAltRow = domAltRes.rows[0];
+            domicilioAlternativoIdPedido = Number(domAltRow.id);
+            const personaAlt = String(payload.entrega_alternativa_persona || postalRaw?.entrega_alternativa_persona || '').trim().slice(0, 120);
+            const telAlt = String(payload.entrega_alternativa_telefono || postalRaw?.entrega_alternativa_telefono || '').trim().slice(0, 40);
+            entregaAlternativaSnapshot = FranjaHelper.construirSnapshotEntregaAlternativa(
+                {
+                    ...domAltRow,
+                    persona_autorizada: personaAlt || domAltRow.persona_autorizada || null,
+                    telefono_alternativo: telAlt || domAltRow.telefono_alternativo || null
+                },
+                payload.entrega_alternativa_condicion || postalRaw?.entrega_alternativa_condicion || 'SI_NO_ESTOY'
+            );
+        }
+
         const seqRes = await client.query(`
             SELECT GREATEST(
                 1000 + COUNT(*)::int,
@@ -15040,7 +15086,8 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 alicuota_iva_margen_pct, alicuota_iibb_margen_pct,
                 retencion_iva_margen, retencion_iibb_margen, retencion_fiscal_margen,
                 ruta_maestra_id, ruta_maestra_zona_id,
-                domicilio_vecino_id, franja_codigo_cliente, franja_desde_cliente, franja_hasta_cliente, franja_horaria_cliente
+                domicilio_vecino_id, franja_codigo_cliente, franja_desde_cliente, franja_hasta_cliente, franja_horaria_cliente,
+                domicilio_alternativo_id, entrega_alternativa_json
              ) VALUES (
                 $1,$2,$3,$4,$5,$26,$27,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'CONFIRMADO_VECINO',
                 $33::varchar, $34::timestamptz,
@@ -15049,7 +15096,8 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 $41::boolean, $42::varchar, $43::varchar, $44::varchar,
                 $18,1,$25,false,$19,$20,$21,$22,$23,$24,$28,$29,$30,$31,$32,
                 $45::int, $46::int,
-                $47::int, $48::varchar, $49::time, $50::time, $51::varchar
+                $47::int, $48::varchar, $49::time, $50::time, $51::varchar,
+                $52::int, $53::jsonb
              ) RETURNING *`,
             [
                 codigoPedido,
@@ -15102,7 +15150,9 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 franjaCodigoPedido,
                 franjaDesdePedido,
                 franjaHastaPedido,
-                franjaHorariaLabelPedido
+                franjaHorariaLabelPedido,
+                domicilioAlternativoIdPedido,
+                entregaAlternativaSnapshot ? JSON.stringify(entregaAlternativaSnapshot) : null
             ]
         );
         const pedidoRow = insPed.rows[0];
@@ -15297,6 +15347,9 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             domicilios_libreta: domiciliosLibretaFinal,
             domicilio_vecino_id: domicilioVecinoIdPedido,
             franja_horaria_cliente: franjaHorariaLabelPedido,
+            domicilio_alternativo_id: domicilioAlternativoIdPedido,
+            entrega_alternativa: entregaAlternativaSnapshot,
+            entregado_en_alternativo: false,
             envio_postal: envioPostalRow ? (() => {
                 const epClean = {
                     ...envioPostalRow,
@@ -15412,13 +15465,29 @@ async function generarEtiquetaFulfillmentMarcaBlanca(pedidoId) {
         ? Number(ped.postal_peso_gramos)
         : pesoCalcGramos;
 
+    const esLocalLabel = Boolean(
+        ped.ruta_maestra_id ||
+        ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(ped.postal_operador || '').toUpperCase())
+    );
     const modPostal = String(ped.postal_modalidad || (ped.modalidad_entrega === 'PAQUETERIA_SUCURSAL' ? 'SUCURSAL' : 'DOMICILIO')).toUpperCase();
     const dirPostalStr = modPostal === 'SUCURSAL'
         ? `Sucursal: ${ped.postal_sucursal_nombre || ped.direccion_entrega || 'A designar'}`
-        : [
-            [ped.postal_calle, ped.postal_altura].filter(Boolean).join(' '),
-            ped.postal_piso_depto ? `(${ped.postal_piso_depto})` : ''
-        ].filter(Boolean).join(' ').trim() || (ped.direccion_entrega || '');
+        : ((esLocalLabel && (ped.postal_calle || ped.domicilio_calle))
+            ? [
+                FranjaHelper.formatearDireccionCalleAlturaLegible(
+                    ped.postal_calle || ped.domicilio_calle,
+                    ped.postal_altura || ped.domicilio_altura,
+                    Boolean(ped.domicilio_sin_numero)
+                ),
+                (ped.postal_piso_depto || ped.domicilio_piso_depto) ? `(${ped.postal_piso_depto || ped.domicilio_piso_depto})` : ''
+            ].filter(Boolean).join(' ').trim()
+            : ([
+                [ped.postal_calle, ped.postal_altura].filter(Boolean).join(' '),
+                ped.postal_piso_depto ? `(${ped.postal_piso_depto})` : ''
+            ].filter(Boolean).join(' ').trim() || (ped.direccion_entrega || '')));
+    const franjaCortaEtq = esLocalLabel && (ped.franja_horaria_cliente || ped.franja_codigo_cliente)
+        ? FranjaHelper.formatearFranjaCorta(ped)
+        : '';
 
     const slugTienda = String(ped.nodo_slug || 'tienda').trim();
     const qrUrl = `https://tienda.lamdaser.com/tienda/${encodeURIComponent(slugTienda)}?seguimiento=${encodeURIComponent(ped.tracking_token || '')}`;
@@ -15426,11 +15495,6 @@ async function generarEtiquetaFulfillmentMarcaBlanca(pedidoId) {
     const tsRef = ped.fecha_armado_bolsa ? new Date(ped.fecha_armado_bolsa) : new Date();
     const pad2 = (n) => String(n).padStart(2, '0');
     const fechaEmpaqueTexto = `${pad2(tsRef.getDate())}/${pad2(tsRef.getMonth() + 1)}/${tsRef.getFullYear()} ${pad2(tsRef.getHours())}:${pad2(tsRef.getMinutes())}`;
-
-    const esLocalLabel = Boolean(
-        ped.ruta_maestra_id ||
-        ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(ped.postal_operador || '').toUpperCase())
-    );
     const fechaEntregaEtq = esLocalLabel
         ? nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(ped.fecha_entrega_label || '')
         : '';
@@ -15460,6 +15524,7 @@ async function generarEtiquetaFulfillmentMarcaBlanca(pedidoId) {
                 : 'ENVIO A DOMICILIO')
             : undefined,
         fecha_entrega_label: fechaEntregaEtq,
+        franja_horaria_cliente: franjaCortaEtq,
         modalidad_postal: modPostal,
         sucursal_nombre: ped.postal_sucursal_nombre || '',
         numero_tracking: trackingCleanEtq,
@@ -23285,6 +23350,9 @@ async function cambiarEntregaPedidoPendienteVecino(pedidoId, payload = {}, opts 
         const latNueva = domRow && domRow.latitud != null ? Number(domRow.latitud) : (ped.latitud != null ? Number(ped.latitud) : null);
         const lngNueva = domRow && domRow.longitud != null ? Number(domRow.longitud) : (ped.longitud != null ? Number(ped.longitud) : null);
         const gpsNueva = domRow && domRow.latitud != null ? (domRow.gps_origen || 'LIBRETA_GUARDADA') : (ped.gps_origen || null);
+        const limpiarAltPorCoincidencia = Boolean(
+            domRow && ped.domicilio_alternativo_id && Number(domRow.id) === Number(ped.domicilio_alternativo_id)
+        );
 
         const updRes = await client.query(
             `UPDATE public.nodos_pedidos_vecinos
@@ -23304,13 +23372,16 @@ async function cambiarEntregaPedidoPendienteVecino(pedidoId, payload = {}, opts 
                  franja_desde_cliente = $15::time,
                  franja_hasta_cliente = $16::time,
                  franja_horaria_cliente = $17,
+                 domicilio_alternativo_id = CASE WHEN $19::boolean THEN NULL ELSE domicilio_alternativo_id END,
+                 entrega_alternativa_json = CASE WHEN $19::boolean THEN NULL ELSE entrega_alternativa_json END,
                  editado_at = NOW(),
                  editado_por = $18,
                  updated_at = NOW()
              WHERE id = $1::int
              RETURNING id, codigo_pedido, domicilio_vecino_id, direccion_entrega, domicilio_calle, domicilio_altura,
                        domicilio_sin_numero, domicilio_piso_depto, domicilio_referencia, latitud, longitud,
-                       franja_codigo_cliente, franja_desde_cliente, franja_hasta_cliente, franja_horaria_cliente`,
+                       franja_codigo_cliente, franja_desde_cliente, franja_hasta_cliente, franja_horaria_cliente,
+                       domicilio_alternativo_id, entrega_alternativa_json`,
             [
                 ped.id,
                 domRow ? Number(domRow.id) : null,
@@ -23329,7 +23400,8 @@ async function cambiarEntregaPedidoPendienteVecino(pedidoId, payload = {}, opts 
                 fDes,
                 fHas,
                 fLbl,
-                actorTipo
+                actorTipo,
+                limpiarAltPorCoincidencia
             ]
         );
 
@@ -24815,6 +24887,11 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
         franja_desde_cliente: pedidoRow.franja_desde_cliente ? String(pedidoRow.franja_desde_cliente).slice(0, 5) : null,
         franja_hasta_cliente: pedidoRow.franja_hasta_cliente ? String(pedidoRow.franja_hasta_cliente).slice(0, 5) : null,
         franja_horaria_cliente: pedidoRow.franja_horaria_cliente || null,
+        domicilio_alternativo_id: pedidoRow.domicilio_alternativo_id ? Number(pedidoRow.domicilio_alternativo_id) : null,
+        entrega_alternativa: (pedidoRow.entrega_alternativa_json && typeof pedidoRow.entrega_alternativa_json === 'object')
+            ? pedidoRow.entrega_alternativa_json
+            : null,
+        entregado_en_alternativo: Boolean(pedidoRow.entregado_en_alternativo),
         envio_postal: envioPostal ? (() => {
             const esLocalEp = Boolean(pedidoRow.ruta_maestra_id) || ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(envioPostal.operador_postal || '').toUpperCase());
             return {
