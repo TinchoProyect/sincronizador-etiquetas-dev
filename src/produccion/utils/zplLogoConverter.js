@@ -140,6 +140,60 @@ function dibujarMonogramaEnCanvas(ctx, width, height, textoMarca = 'NODO', inici
     ctx.fillText(line2, badgeW + 9, Math.floor(height * 0.70));
 }
 
+function calcularCajaRecorteImagen(img, { threshold = 160, padPx = 2, invert = false } = {}) {
+    const w = Math.max(1, Number(img?.width || 1));
+    const h = Math.max(1, Number(img?.height || 1));
+    const tmpCanvas = createCanvas(w, h);
+    const tmpCtx = tmpCanvas.getContext('2d');
+    tmpCtx.fillStyle = invert ? '#000000' : '#FFFFFF';
+    tmpCtx.fillRect(0, 0, w, h);
+    tmpCtx.drawImage(img, 0, 0, w, h);
+    const rgba = tmpCtx.getImageData(0, 0, w, h).data;
+
+    let minX = w;
+    let minY = h;
+    let maxX = -1;
+    let maxY = -1;
+    const thr = Math.min(245, Math.max(15, Number(threshold) || 160));
+
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            const idx = (y * w + x) * 4;
+            const alpha = rgba[idx + 3] / 255;
+            const bg = invert ? 0 : 255;
+            const r = rgba[idx] * alpha + bg * (1 - alpha);
+            const g = rgba[idx + 1] * alpha + bg * (1 - alpha);
+            const b = rgba[idx + 2] * alpha + bg * (1 - alpha);
+            let l = 0.299 * r + 0.587 * g + 0.114 * b;
+            if (invert) l = 255 - l;
+            if (l < thr) {
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+        }
+    }
+
+    if (maxX < minX || maxY < minY) {
+        return { minX: 0, minY: 0, maxX: w - 1, maxY: h - 1, width: w, height: h };
+    }
+
+    const pad = Math.max(0, Math.round(Number(padPx) || 0));
+    const sx = Math.max(0, minX - pad);
+    const sy = Math.max(0, minY - pad);
+    const ex = Math.min(w - 1, maxX + pad);
+    const ey = Math.min(h - 1, maxY + pad);
+    return {
+        minX: sx,
+        minY: sy,
+        maxX: ex,
+        maxY: ey,
+        width: Math.max(1, ex - sx + 1),
+        height: Math.max(1, ey - sy + 1)
+    };
+}
+
 /**
  * Convierte una imagen base64 (o genera un monograma) a formato ZPL ^GFA y
  * devuelve además el PNG monocromático de 1 bit en base64 para previsualización.
@@ -167,12 +221,15 @@ async function convertirLogoAZplGfa(opts = {}) {
         const totalPadding = Number.isFinite(Number(opts.padding))
             ? Math.max(0, Number(opts.padding))
             : (width >= 180 ? 2 : 4);
-        const scale = Math.min((width - totalPadding) / img.width, (height - totalPadding) / img.height);
-        const drawW = Math.max(1, Math.round(img.width * scale));
-        const drawH = Math.max(1, Math.round(img.height * scale));
+        const box = opts.autoTrim
+            ? calcularCajaRecorteImagen(img, { threshold: Math.max(threshold, 180), padPx: 2, invert })
+            : { minX: 0, minY: 0, width: img.width, height: img.height };
+        const scale = Math.min((width - totalPadding) / box.width, (height - totalPadding) / box.height);
+        const drawW = Math.max(1, Math.round(box.width * scale));
+        const drawH = Math.max(1, Math.round(box.height * scale));
         const dx = Math.round((width - drawW) / 2);
         const dy = Math.round((height - drawH) / 2);
-        ctx.drawImage(img, dx, dy, drawW, drawH);
+        ctx.drawImage(img, box.minX, box.minY, box.width, box.height, dx, dy, drawW, drawH);
     } else {
         dibujarMonogramaEnCanvas(ctx, width, height, opts.nombreMarca || 'NODO BARRIAL', opts.iniciales || '');
     }
@@ -1447,19 +1504,63 @@ function envolverTextoDestinatarioZpl(textoRaw = '', maxCharsPorLinea = 16, maxL
     return lineas.length > 0 ? lineas.slice(0, maxLineas) : ['CLIENTE'];
 }
 
+function formatearTelefonoNodoEtiqueta(raw = '') {
+    const limpio = sanitizarCaraClienteSinLamda(String(raw || ''))
+        .replace(/^(tel[:\s]*)/i, '')
+        .trim();
+    if (!limpio) return '';
+    let d = limpio.replace(/\D+/g, '');
+    if (d.startsWith('0054')) d = d.slice(2);
+    if (d.startsWith('549') && d.length >= 12) d = d.slice(3);
+    else if (d.startsWith('54') && d.length >= 12) d = d.slice(2);
+    if (d.startsWith('0') && d.length >= 11) d = d.slice(1);
+    if (d.length === 10) {
+        if (d.startsWith('11')) return `11-${d.slice(2, 6)}-${d.slice(6)}`;
+        return `${d.slice(0, 3)}-${d.slice(3, 6)}-${d.slice(6)}`;
+    }
+    return limpio.replace(/^\+?54\s*9?\s*/, '').trim();
+}
+
 function resolverLayoutDestinatarioAsimetrico(nombreRaw = '') {
     const limpio = sanitizarCaraClienteSinLamda(nombreRaw).toUpperCase().replace(/\s+/g, ' ').trim() || 'CLIENTE';
-    // 1 a 2 líneas medianas-cortas -> tipografía bien grande y legible
+    // 1 o 2 líneas cortas dentro del alto físico real (50×25 mm = ~200 dots)
     if (limpio.length <= 24) {
         const lineas = envolverTextoDestinatarioZpl(limpio, 13, 2);
+        if (lineas.length === 1) {
+            return {
+                lineas,
+                fontZpl: '38,34',
+                lineHeightZpl: 40,
+                startYZpl: 28,
+                telYZpl: 84,
+                telFontZpl: '26,24',
+                sepYZpl: 126,
+                refYZpl: 138,
+                pxCanvasFont: 'bold 21px Arial',
+                pxCanvasLineH: 26,
+                pxCanvasStartY: 26,
+                pxCanvasTelY: 82,
+                pxCanvasTelFont: 'bold 16px Arial',
+                pxCanvasSepY: 126,
+                pxCanvasRefY: 138
+            };
+        }
         return {
             lineas,
-            fontZpl: '38,34',
-            lineHeightZpl: 42,
-            startYZpl: lineas.length === 1 ? 42 : 28,
-            pxCanvasFont: 'bold 21px Arial',
-            pxCanvasLineH: 25,
-            pxCanvasStartY: lineas.length === 1 ? 30 : 20
+            fontZpl: '32,28',
+            lineHeightZpl: 34,
+            startYZpl: 16,
+            telYZpl: 94,
+            telFontZpl: '24,22',
+            sepYZpl: 130,
+            refYZpl: 140,
+            pxCanvasFont: 'bold 18px Arial',
+            pxCanvasLineH: 22,
+            pxCanvasStartY: 16,
+            pxCanvasTelY: 92,
+            pxCanvasTelFont: 'bold 15px Arial',
+            pxCanvasSepY: 130,
+            pxCanvasRefY: 140
         };
     }
     // 2 líneas medianas-largas
@@ -1467,32 +1568,48 @@ function resolverLayoutDestinatarioAsimetrico(nombreRaw = '') {
         const lineas = envolverTextoDestinatarioZpl(limpio, 16, 2);
         return {
             lineas,
-            fontZpl: '32,29',
-            lineHeightZpl: 36,
-            startYZpl: 32,
+            fontZpl: '32,28',
+            lineHeightZpl: 34,
+            startYZpl: 16,
+            telYZpl: 94,
+            telFontZpl: '24,22',
+            sepYZpl: 130,
+            refYZpl: 140,
             pxCanvasFont: 'bold 18px Arial',
             pxCanvasLineH: 22,
-            pxCanvasStartY: 22
+            pxCanvasStartY: 16,
+            pxCanvasTelY: 92,
+            pxCanvasTelFont: 'bold 15px Arial',
+            pxCanvasSepY: 130,
+            pxCanvasRefY: 140
         };
     }
-    // Nombres muy largos: hasta 3 líneas limpias sin truncar apellidos
+    // Nombres muy largos: hasta 3 líneas limpias dentro de 200 dots
     const lineas = envolverTextoDestinatarioZpl(limpio, 20, 3);
     return {
         lineas,
-        fontZpl: '26,24',
-        lineHeightZpl: 30,
-        startYZpl: 24,
-        pxCanvasFont: 'bold 15px Arial',
-        pxCanvasLineH: 19,
-        pxCanvasStartY: 16
+        fontZpl: '24,22',
+        lineHeightZpl: 26,
+        startYZpl: 12,
+        telYZpl: 96,
+        telFontZpl: '24,22',
+        sepYZpl: 130,
+        refYZpl: 140,
+        pxCanvasFont: 'bold 14px Arial',
+        pxCanvasLineH: 18,
+        pxCanvasStartY: 12,
+        pxCanvasTelY: 95,
+        pxCanvasTelFont: 'bold 14px Arial',
+        pxCanvasSepY: 130,
+        pxCanvasRefY: 140
     };
 }
 
 /**
- * Genera el ZPL del Par de Etiquetas Asimétrico Lado a Lado (50×34 mm doble columna ^PW830 × ^LL280):
- * - Columna Izquierda (X=20..405): Logo térmico 1-bit del Nodo (^GFA) centrado al máximo tamaño limpio, SIN textos que lo achiquen.
- * - Columna Derecha  (X=440..815): Nombre y Apellido grande + Teléfono cargado + micro-referencia discreta #NB-XXXX.
- * - CERO QR (^BQ) y CERO menciones a "LAMDA". Soporta múltiples pares (copias 1..20).
+ * Genera el ZPL del Par de Etiquetas Asimétrico Lado a Lado calibrado a 50×25 mm reales (~200 dots, igual que ET-LAMDA):
+ * - Columna Izquierda (X=15..415, centro 215): Logo térmico 1-bit del Nodo (auto-trim) + teléfono público del Nodo abajo (si visible).
+ * - Columna Derecha  (X=425..825, centro 625): Nombre y Apellido grande + Teléfono + separador + #NB-XXXX (todo centrado con ^FB400,1,0,C).
+ * - SIN ^LL280 (respeta el largo físico real del rollo), CERO QR (^BQ) y CERO menciones a "LAMDA".
  */
 function generarEtiquetaZplParSimpleAsimetrico(params = {}) {
     const nombreMarca = sanitizarCaraClienteSinLamda(params.nombre_marca || 'TIENDA').toUpperCase() || 'TIENDA';
@@ -1502,17 +1619,20 @@ function generarEtiquetaZplParSimpleAsimetrico(params = {}) {
     const pedidoCodigo = sanitizarCaraClienteSinLamda(params.pedido_codigo || 'NB-1001').toUpperCase().replace(/^#+/, '');
     const destinatarioNombre = sanitizarCaraClienteSinLamda(params.destinatario_nombre || params.vecino_nombre || 'CLIENTE').toUpperCase() || 'CLIENTE';
     const telefonoClean = sanitizarCaraClienteSinLamda(params.destinatario_telefono || params.vecino_telefono || '').replace(/^tel[:\s]*/i, '').trim();
+    const telefonoNodoClean = formatearTelefonoNodoEtiqueta(params.telefono_nodo || '');
     const copias = Math.min(20, Math.max(1, Math.round(Number(params.copias || 1) || 1)));
 
     const gfaDims = parsearDimensionesGfa(logoGfa);
-    const logoW = gfaDims ? Math.min(385, gfaDims.width) : 0;
-    const logoH = gfaDims ? Math.min(254, gfaDims.height) : 0;
-    const logoPosX = gfaDims ? Math.max(18, 20 + Math.round((385 - logoW) / 2)) : 30;
-    const logoPosY = gfaDims ? Math.max(8, Math.round((276 - logoH) / 2)) : 95;
+    const logoW = gfaDims ? Math.min(384, gfaDims.width) : 0;
+    const logoH = gfaDims ? Math.min(140, gfaDims.height) : 0;
+    const logoPosX = gfaDims ? Math.max(15, 15 + Math.round((400 - logoW) / 2)) : 15;
+    const logoPosY = gfaDims
+        ? (telefonoNodoClean
+            ? Math.max(12, 18 + Math.round((96 - logoH) / 2))
+            : Math.max(14, Math.round((196 - logoH) / 2)))
+        : (telefonoNodoClean ? 34 : 74);
 
     const layoutNombre = resolverLayoutDestinatarioAsimetrico(destinatarioNombre);
-    const ultimoYNombre = layoutNombre.startYZpl + (layoutNombre.lineas.length * layoutNombre.lineHeightZpl);
-    const telPosY = Math.min(182, Math.max(122, ultimoYNombre + 14));
 
     const bloquesIzq = [];
     const bloquesDer = [];
@@ -1520,25 +1640,35 @@ function generarEtiquetaZplParSimpleAsimetrico(params = {}) {
 
     for (let idx = 0; idx < copias; idx++) {
         const numPar = idx + 1;
-        const leftLines = logoGfa
-            ? [`^FO${logoPosX},${logoPosY}${logoGfa}^FS`]
-            : envolverTextoDestinatarioZpl(nombreMarca, 13, 2).map((ln, lIdx, arr) => {
-                const startY = arr.length === 1 ? 112 : 84;
-                return `^FO28,${startY + lIdx * 48}^FB368,1,0,C^A0N,42,38^FD${ln}^FS`;
+        let leftLines = [];
+        if (logoGfa) {
+            leftLines.push(`^FO${logoPosX},${logoPosY}${logoGfa}^FS`);
+        } else {
+            leftLines = envolverTextoDestinatarioZpl(nombreMarca, 13, 2).map((ln, lIdx, arr) => {
+                const startY = telefonoNodoClean
+                    ? (arr.length === 1 ? 44 : 24)
+                    : (arr.length === 1 ? 78 : 54);
+                return `^FO15,${startY + lIdx * 42}^FB400,1,0,C^A0N,42,38^FD${ln}^FS`;
             });
+        }
+        if (telefonoNodoClean) {
+            leftLines.push(`^FO15,134^FB400,1,0,C^A0N,30,24^FD${telefonoNodoClean.substring(0, 22)}^FS`);
+        }
 
         const nombreLinesZpl = layoutNombre.lineas.map((ln, lIdx) => (
-            `^FO442,${layoutNombre.startYZpl + lIdx * layoutNombre.lineHeightZpl}^A0N,${layoutNombre.fontZpl}^FD${ln}^FS`
+            `^FO425,${layoutNombre.startYZpl + lIdx * layoutNombre.lineHeightZpl}^FB400,1,0,C^A0N,${layoutNombre.fontZpl}^FD${ln}^FS`
         ));
         const telLinesZpl = telefonoClean
-            ? [`^FO442,${telPosY}^A0N,27,25^FDTEL: ${telefonoClean.substring(0, 22)}^FS`]
+            ? [`^FO425,${layoutNombre.telYZpl}^FB400,1,0,C^A0N,${layoutNombre.telFontZpl}^FDTEL: ${telefonoClean.substring(0, 22)}^FS`]
             : [];
+        const microRefText = copias > 1
+            ? `#${pedidoCodigo.substring(0, 14)} | BULTO ${numPar}/${copias}`
+            : `#${pedidoCodigo.substring(0, 18)}`;
         const rightLines = [
             ...nombreLinesZpl,
             ...telLinesZpl,
-            '^FO442,222^GB366,2,2^FS',
-            `^FO442,234^A0N,21,20^FD#${pedidoCodigo.substring(0, 18)}^FS`,
-            ...(copias > 1 ? [`^FO676,236^FB132,1,0,R^A0N,18,18^FDBULTO ${numPar}/${copias}^FS`] : [])
+            `^FO475,${layoutNombre.sepYZpl}^GB300,2,2^FS`,
+            `^FO425,${layoutNombre.refYZpl}^FB400,1,0,C^A0N,${copias > 1 ? '20,18' : '22,20'}^FD${microRefText}^FS`
         ];
 
         bloquesIzq.push(leftLines.join('\n'));
@@ -1546,8 +1676,9 @@ function generarEtiquetaZplParSimpleAsimetrico(params = {}) {
         bloquesZpl.push([
             '^XA',
             '^CI28',
+            '^LH0,0',
+            '^LT0',
             '^PW830',
-            '^LL280',
             ...leftLines,
             ...rightLines,
             '^XZ'
@@ -1563,6 +1694,7 @@ function generarEtiquetaZplParSimpleAsimetrico(params = {}) {
         totalHojas: copias,
         pedido_codigo: pedidoCodigo,
         nombre_marca: nombreMarca,
+        telefono_nodo: telefonoNodoClean,
         destinatario_nombre: destinatarioNombre,
         destinatario_telefono: telefonoClean,
         layout_nombre: layoutNombre
@@ -1570,16 +1702,23 @@ function generarEtiquetaZplParSimpleAsimetrico(params = {}) {
 }
 
 /**
- * Renderiza el PNG de previsualización fiel del Par Asimétrico [Logo | Destinatario] (50×34 mm x2) sin QR.
+ * Renderiza el PNG de previsualización fiel del Par Asimétrico [Logo+Tel | Destinatario] (50×25 mm x2 = 400×200 dots c/u).
  */
 async function generarPreviewVisualEtiquetaSimpleAsimetrica(params = {}) {
     const resZpl = generarEtiquetaZplParSimpleAsimetrico(params);
-    const { copias, pedido_codigo: pedidoCodigo, nombre_marca: nombreMarca, destinatario_telefono: telClean, layout_nombre: layoutNombre } = resZpl;
+    const {
+        copias,
+        pedido_codigo: pedidoCodigo,
+        nombre_marca: nombreMarca,
+        telefono_nodo: telefonoNodoClean,
+        destinatario_telefono: telClean,
+        layout_nombre: layoutNombre
+    } = resZpl;
 
-    const labelW = 405;
-    const labelH = 270;
-    const gapX = 20;
-    const gapY = 20;
+    const labelW = 400;
+    const labelH = 200;
+    const gapX = 10;
+    const gapY = 18;
     const padOuter = 16;
 
     const canvasW = padOuter * 2 + labelW * 2 + gapX;
@@ -1618,52 +1757,59 @@ async function generarPreviewVisualEtiquetaSimpleAsimetrica(params = {}) {
             ctx.strokeRect(lx, rowY, labelW, labelH);
         }
 
-        // COLUMNA IZQUIERDA: SOLO LOGO 1-BIT CENTRADO AL MÁXIMO TAMAÑO LIMPIO
+        // COLUMNA IZQUIERDA (centro 200 px): LOGO 1-BIT + TELÉFONO DEL NODO CENTRADOS
         if (logoImg) {
-            const maxW = labelW - 26;
-            const maxH = labelH - 26;
+            const maxW = 336;
+            const maxH = telefonoNodoClean ? 92 : 152;
             const scale = Math.min(maxW / logoImg.width, maxH / logoImg.height);
             const drawW = Math.max(1, Math.round(logoImg.width * scale));
             const drawH = Math.max(1, Math.round(logoImg.height * scale));
             const dx = leftX + Math.round((labelW - drawW) / 2);
-            const dy = rowY + Math.round((labelH - drawH) / 2);
+            const dy = rowY + (telefonoNodoClean
+                ? Math.max(12, 18 + Math.round((96 - drawH) / 2))
+                : Math.max(14, Math.round((labelH - drawH) / 2)));
             ctx.drawImage(logoImg, dx, dy, drawW, drawH);
         } else {
             ctx.fillStyle = '#0f172a';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.font = 'bold 28px Arial';
-            ctx.fillText(nombreMarca.substring(0, 18), leftX + Math.round(labelW / 2), rowY + Math.round(labelH / 2));
+            const fallbackY = telefonoNodoClean ? 66 : Math.round(labelH / 2);
+            ctx.fillText(nombreMarca.substring(0, 18), leftX + Math.round(labelW / 2), rowY + fallbackY);
         }
 
-        // COLUMNA DERECHA: NOMBRE Y APELLIDO GRANDE + TELÉFONO + MICRO-REFERENCIA #NB-XXXX (SIN QR)
+        if (telefonoNodoClean) {
+            ctx.fillStyle = '#0f172a';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'top';
+            ctx.font = 'bold 21px Arial';
+            ctx.fillText(telefonoNodoClean.substring(0, 22), leftX + Math.round(labelW / 2), rowY + 134);
+        }
+
+        // COLUMNA DERECHA (centro 200 px): NOMBRE + TELÉFONO + SEPARADOR + #NB-XXXX CENTRADOS
+        const centerRightX = rightX + Math.round(labelW / 2);
         ctx.fillStyle = '#000000';
-        ctx.textAlign = 'left';
+        ctx.textAlign = 'center';
         ctx.textBaseline = 'top';
         ctx.font = layoutNombre.pxCanvasFont;
         layoutNombre.lineas.forEach((ln, lIdx) => {
-            ctx.fillText(ln, rightX + 18, rowY + layoutNombre.pxCanvasStartY + lIdx * layoutNombre.pxCanvasLineH);
+            ctx.fillText(ln, centerRightX, rowY + layoutNombre.pxCanvasStartY + lIdx * layoutNombre.pxCanvasLineH);
         });
 
-        const ultimoYPx = layoutNombre.pxCanvasStartY + layoutNombre.lineas.length * layoutNombre.pxCanvasLineH;
-        const telYPx = Math.min(176, Math.max(110, ultimoYPx + 16));
         if (telClean) {
             ctx.fillStyle = '#0f172a';
-            ctx.font = 'bold 17px Arial';
-            ctx.fillText(`TEL: ${telClean.substring(0, 22)}`, rightX + 18, rowY + telYPx);
+            ctx.font = layoutNombre.pxCanvasTelFont;
+            ctx.fillText(`TEL: ${telClean.substring(0, 22)}`, centerRightX, rowY + layoutNombre.pxCanvasTelY);
         }
 
-        // Línea separadora inferior + micro-referencia #NB-XXXX
         ctx.fillStyle = '#0f172a';
-        ctx.fillRect(rightX + 16, rowY + 220, labelW - 32, 2);
-        ctx.font = 'bold 13px monospace';
+        ctx.fillRect(rightX + 50, rowY + layoutNombre.pxCanvasSepY, 300, 2);
+        ctx.font = 'bold 14px monospace';
         ctx.fillStyle = '#334155';
-        ctx.fillText(`#${pedidoCodigo}`, rightX + 18, rowY + 232);
-
-        if (copias > 1) {
-            ctx.textAlign = 'right';
-            ctx.fillText(`BULTO ${numPar}/${copias}`, rightX + labelW - 18, rowY + 232);
-        }
+        const microRefCanvas = copias > 1
+            ? `#${pedidoCodigo} | BULTO ${numPar}/${copias}`
+            : `#${pedidoCodigo}`;
+        ctx.fillText(microRefCanvas, centerRightX, rowY + layoutNombre.pxCanvasRefY);
     }
 
     return {
@@ -1671,6 +1817,7 @@ async function generarPreviewVisualEtiquetaSimpleAsimetrica(params = {}) {
         tiene_qr: false,
         pedido_codigo: pedidoCodigo,
         nombre_marca: nombreMarca,
+        telefono_nodo: telefonoNodoClean,
         destinatario_nombre: resZpl.destinatario_nombre,
         destinatario_telefono: telClean,
         zpl: resZpl.zpl,
@@ -1687,6 +1834,9 @@ async function generarPreviewVisualEtiquetaSimpleAsimetrica(params = {}) {
 
 module.exports = {
     convertirLogoAZplGfa,
+    calcularCajaRecorteImagen,
+    parsearDimensionesGfa,
+    formatearTelefonoNodoEtiqueta,
     generarEtiquetaZplParNodo,
     generarPreviewVisualEtiquetaPar,
     generarPreviewVisualCanastoQrMaestro,

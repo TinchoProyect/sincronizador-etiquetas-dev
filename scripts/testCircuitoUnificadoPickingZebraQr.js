@@ -455,7 +455,8 @@ async function main() {
         const zpl1Res = await httpReq(PROD_URL, 'GET', `/api/produccion/nodos/pedidos/${pedPulId}/etiqueta?copias=1`);
         assert.strictEqual(zpl1Res.status, 200, `ZPL endpoint falló: ${zpl1Res.text}`);
         const etq = zpl1Res.json.etiqueta || zpl1Res.json;
-        assert(etq.zpl_cara_cliente.includes('^PW830') && etq.zpl_cara_cliente.includes('^LL280'), 'ZPL debe ser formato doble 830x280');
+        assert(etq.zpl_cara_cliente.includes('^PW830') && etq.zpl_cara_cliente.includes('^LH0,0') && !etq.zpl_cara_cliente.includes('^LL280'), 'ZPL debe ser formato doble 830x200 sin ^LL280');
+        assert(etq.zpl_cara_cliente.includes('^FB400,1,0,C'), 'ZPL debe centrar textos con ^FB400,1,0,C');
         assert(etq.zpl_cara_cliente.includes('^GFA,'), 'Columna izquierda ZPL debe tener logo 1-bit ^GFA');
         assert.strictEqual(etq.zpl_cara_cliente.includes('^BQ'), false, 'Zebra NO debe tener QR (^BQ)');
         assert.strictEqual(etq.zpl_cara_cliente.includes('ENV-'), false, 'Zebra asimétrica simple NO debe llevar ENV-');

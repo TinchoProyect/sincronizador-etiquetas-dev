@@ -19,6 +19,8 @@ const db = require('../config/database');
 const { despacharZplAZebra } = require('../../services/zebraPrintBridgeService');
 const {
     convertirLogoAZplGfa,
+    calcularCajaRecorteImagen,
+    parsearDimensionesGfa,
     generarEtiquetaZplParNodo,
     generarPreviewVisualEtiquetaPar,
     generarPreviewVisualCanastoQrMaestro,
@@ -15713,8 +15715,10 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
 
 const _cacheLogosAsimetricosZpl = new Map();
 
-async function resolverLogoGrandeParaParAsimetrico(ped = {}) {
+async function resolverLogoGrandeParaParAsimetrico(ped = {}, opts = {}) {
     const slug = String(ped.nodo_slug || ped.slug || '').trim().toLowerCase();
+    const maxW = 336;
+    const maxH = Math.max(48, Math.min(156, Number(opts.maxHeight || 92)));
     const candidatosDisco = slug ? [
         path.join(__dirname, '../img/nodos', slug, 'logo-termico-bn.png'),
         path.join(__dirname, '../img/nodos', slug, `${slug}-zebra-mono.png`)
@@ -15723,7 +15727,7 @@ async function resolverLogoGrandeParaParAsimetrico(ped = {}) {
     for (const rutaArchivo of candidatosDisco) {
         if (fs.existsSync(rutaArchivo)) {
             const stat = fs.statSync(rutaArchivo);
-            const cacheKey = `${rutaArchivo}:${stat.mtimeMs}`;
+            const cacheKey = `${rutaArchivo}:${stat.mtimeMs}:v2_trim_${maxW}x${maxH}`;
             if (_cacheLogosAsimetricosZpl.has(cacheKey)) {
                 return _cacheLogosAsimetricosZpl.get(cacheKey);
             }
@@ -15732,22 +15736,22 @@ async function resolverLogoGrandeParaParAsimetrico(ped = {}) {
                 const b64 = fs.readFileSync(rutaArchivo).toString('base64');
                 const dataUrl = `data:image/png;base64,${b64}`;
                 const img = await loadImage(dataUrl);
-                const maxW = 368;
-                const maxH = 220;
-                const scale = Math.min(maxW / img.width, maxH / img.height);
-                const drawW = Math.max(24, Math.ceil((img.width * scale) / 8) * 8);
-                const drawH = Math.max(24, Math.round(img.height * scale));
+                const box = calcularCajaRecorteImagen(img, { threshold: 165, padPx: 2 });
+                const scale = Math.min(maxW / box.width, maxH / box.height);
+                const drawW = Math.min(maxW, Math.max(24, Math.ceil((box.width * scale) / 8) * 8));
+                const drawH = Math.min(maxH, Math.max(24, Math.round(box.height * scale)));
                 const resGfa = await convertirLogoAZplGfa({
                     imageBase64: dataUrl,
-                    width: Math.min(376, drawW),
-                    height: Math.min(230, drawH),
+                    width: drawW,
+                    height: drawH,
                     threshold: 140,
                     mode: 'threshold',
-                    padding: 0
+                    padding: 0,
+                    autoTrim: true
                 });
                 const out = {
                     logo_zpl_gfa: resGfa.logo_zpl_gfa,
-                    logo_mono_preview_base64: dataUrl
+                    logo_mono_preview_base64: resGfa.logo_mono_preview_base64 || dataUrl
                 };
                 _cacheLogosAsimetricosZpl.set(cacheKey, out);
                 return out;
@@ -15757,29 +15761,45 @@ async function resolverLogoGrandeParaParAsimetrico(ped = {}) {
         }
     }
 
+    const srcDbB64 = ped.logo_original_base64 || ped.logo_mono_preview_base64 || '';
+    const gfaDbDims = ped.logo_zpl_gfa ? parsearDimensionesGfa(ped.logo_zpl_gfa) : null;
+    if (ped.logo_zpl_gfa && String(ped.logo_zpl_gfa).startsWith('^GFA') && gfaDbDims && gfaDbDims.width <= 384 && gfaDbDims.height <= maxH + 6) {
+        return {
+            logo_zpl_gfa: ped.logo_zpl_gfa,
+            logo_mono_preview_base64: ped.logo_mono_preview_base64 || srcDbB64
+        };
+    }
+
+    if (srcDbB64) {
+        try {
+            const { loadImage } = require('canvas');
+            const cleanUrl = String(srcDbB64).startsWith('data:image') ? srcDbB64 : `data:image/png;base64,${srcDbB64}`;
+            const img = await loadImage(cleanUrl);
+            const box = calcularCajaRecorteImagen(img, { threshold: 165, padPx: 2 });
+            const scale = Math.min(maxW / box.width, maxH / box.height);
+            const drawW = Math.min(maxW, Math.max(24, Math.ceil((box.width * scale) / 8) * 8));
+            const drawH = Math.min(maxH, Math.max(24, Math.round(box.height * scale)));
+            const resGfa = await convertirLogoAZplGfa({
+                imageBase64: cleanUrl,
+                width: drawW,
+                height: drawH,
+                threshold: 140,
+                mode: 'threshold',
+                padding: 0,
+                autoTrim: true
+            });
+            return {
+                logo_zpl_gfa: resGfa.logo_zpl_gfa,
+                logo_mono_preview_base64: resGfa.logo_mono_preview_base64 || srcDbB64
+            };
+        } catch (_) {}
+    }
+
     if (ped.logo_zpl_gfa && String(ped.logo_zpl_gfa).startsWith('^GFA')) {
         return {
             logo_zpl_gfa: ped.logo_zpl_gfa,
             logo_mono_preview_base64: ped.logo_mono_preview_base64 || ped.logo_original_base64 || ''
         };
-    }
-
-    if (ped.logo_mono_preview_base64 || ped.logo_original_base64) {
-        try {
-            const srcB64 = ped.logo_mono_preview_base64 || ped.logo_original_base64;
-            const resGfa = await convertirLogoAZplGfa({
-                imageBase64: srcB64,
-                width: 320,
-                height: 180,
-                threshold: 140,
-                mode: 'threshold',
-                padding: 4
-            });
-            return {
-                logo_zpl_gfa: resGfa.logo_zpl_gfa,
-                logo_mono_preview_base64: resGfa.logo_mono_preview_base64 || srcB64
-            };
-        } catch (_) {}
     }
 
     return {
@@ -15790,9 +15810,9 @@ async function resolverLogoGrandeParaParAsimetrico(ped = {}) {
 
 /**
  * Genera el preview y el código ZPL 100% Marca Blanca para la caja/bolsa de un Nodo:
- * Par Asimétrico 50×34 mm doble columna:
- * - Izquierda: Logo térmico 1-bit del Nodo centrado al máximo tamaño limpio (sin textos).
- * - Derecha: Nombre y Apellido del comprador + Teléfono + micro-referencia #NB-XXXX (CERO QR, CERO "LAMDA").
+ * Par Asimétrico 50×25 mm reales doble columna (~200 dots alto):
+ * - Izquierda: Logo térmico 1-bit del Nodo (auto-trim) + teléfono público del Nodo abajo (si visible).
+ * - Derecha: Nombre y Apellido del comprador + Teléfono + micro-referencia #NB-XXXX centrados (CERO QR, CERO "LAMDA").
  */
 async function generarEtiquetaFulfillmentMarcaBlanca(pedidoId, opts = {}) {
     await asegurarEsquemaNodosBarriales();
@@ -15800,6 +15820,7 @@ async function generarEtiquetaFulfillmentMarcaBlanca(pedidoId, opts = {}) {
     const pedRes = await db.query(
         `SELECT npv.*,
                 nm.slug AS nodo_slug, nm.nombre_marca, nm.bajada_marca, nm.subtitulo_marca,
+                nm.gestor_nombre, nm.gestor_telefono, nm.config_perfil_publico,
                 nm.logo_zpl_gfa, nm.logo_mono_preview_base64, nm.logo_original_base64, nm.logo_zpl_config,
                 npep.destinatario_nombre AS postal_destinatario
          FROM public.nodos_pedidos_vecinos npv
@@ -15816,11 +15837,18 @@ async function generarEtiquetaFulfillmentMarcaBlanca(pedidoId, opts = {}) {
         `SELECT id FROM public.nodos_pedidos_items WHERE pedido_id = $1`,
         [ped.id]
     );
-    const logoAsimetrico = await resolverLogoGrandeParaParAsimetrico(ped);
+    const perfilContactoNodo = construirPerfilContactoPublicoTienda(ped);
+    const telefonoNodo = perfilContactoNodo.mostrar_whatsapp_tienda
+        ? (perfilContactoNodo.whatsapp_tienda_display || perfilContactoNodo.whatsapp_tienda_efectivo || '')
+        : '';
+    const logoAsimetrico = await resolverLogoGrandeParaParAsimetrico(ped, {
+        maxHeight: telefonoNodo ? 92 : 148
+    });
     const copias = Math.min(20, Math.max(1, Math.round(Number(opts.copias || 1) || 1)));
 
     return generarPreviewVisualEtiquetaSimpleAsimetrica({
         nombre_marca: ped.nombre_marca,
+        telefono_nodo: telefonoNodo,
         logo_zpl_gfa: logoAsimetrico.logo_zpl_gfa,
         logo_mono_preview_base64: logoAsimetrico.logo_mono_preview_base64,
         pedido_codigo: ped.codigo_pedido,
