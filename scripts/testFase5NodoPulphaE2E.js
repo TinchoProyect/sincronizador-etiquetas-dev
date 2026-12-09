@@ -41,7 +41,8 @@ const SLUG_PULPHA = 'pulpha';
 const CODIGO_TITULAR_MADRE = 'CB-0038';
 const CLIENTES_LEGACY_PROHIBIDOS = new Set([441, 608, 619]);
 const PUNTO_DENTRO_JUEVES = { lat: -34.8669, lng: -57.9114 }; // Ensenada (dentro polígono RUTA_JUEVES_LP)
-const PUNTO_FUERA_POLIGONO = { lat: -34.6037, lng: -58.3816 }; // CABA Obelisco (fuera RUTA_JUEVES_LP)
+const PUNTO_LA_PLATA_FUERA_JUEVES = { lat: -34.9388, lng: -57.9680 }; // La Plata / Los Hornos (dentro BBOX Gran La Plata, FUERA polígono RUTA_JUEVES_LP)
+const PUNTO_FUERA_POLIGONO = { lat: -34.6037, lng: -58.3816 }; // CABA Obelisco (fuera Gran La Plata y RUTA_JUEVES_LP)
 
 function afirmarSinMencionLamdaRecursivo(obj, rutaCampo = 'root', clavesIgnorar = new Set()) {
     if (obj === null || obj === undefined) return;
@@ -99,6 +100,7 @@ async function main() {
     let testSku = null;
     let deltaStockRestaurar = 0;
     let vecinoExistiaAntes = false;
+    let modulosActivosOriginal = null;
     const rutasCreadasIds = [];
     const movsCcPulphaIds = [];
     const telVecinoTest = '2215559905';
@@ -146,11 +148,33 @@ async function main() {
         assert.strictEqual(pulphaRow.activo, true);
         assert.strictEqual(pulphaRow.perfil_operativo, 'REDES');
         assert.strictEqual(Number(pulphaRow.lista_precio_bunker_id), 8, 'Pulpha debe usar Lista 8');
-        assert.strictEqual(Number(pulphaRow.margen_gestor_default_pct), 28, 'Margen default 28%');
+        assert.strictEqual(Number(pulphaRow.margen_gestor_default_pct), 35, 'Margen default 35%');
         assert.strictEqual(Number(pulphaRow.alicuota_iva_margen_pct), 21, 'Retención IVA 21%');
         assert.strictEqual(Number(pulphaRow.alicuota_iibb_margen_pct), 4, 'Retención IIBB 4%');
         assert.strictEqual(pulphaRow.cobro_efectivo_entrega, false, 'Sin cobro efectivo en entrega');
         assert.strictEqual(pulphaRow.permitir_transferencia, true, 'Solo transferencia bancaria previa');
+
+        modulosActivosOriginal = pulphaRow.modulos_activos || {};
+        assert.strictEqual(
+            pulphaRow.modulos_activos?.ruta_local_captura_abierta,
+            true,
+            'Pulpha debe tener modulos_activos.ruta_local_captura_abierta = true'
+        );
+        assert(
+            !pulphaRow.tema_visual?.logos?.principal &&
+                String(pulphaRow.tema_visual?.logos?.horizontal || '').includes('logo-horizontal.svg'),
+            'Header de Pulpha debe priorizar logo-horizontal.svg sin principal apilado'
+        );
+        const resumenMargenRes = await db.query(
+            `SELECT COUNT(*)::int AS total,
+                    COUNT(*) FILTER (WHERE ROUND(margen_gestor_pct, 2) = 35.00)::int AS al_35
+             FROM public.nodos_ofertas_gestor
+             WHERE nodo_id = $1`,
+            [pulphaId]
+        );
+        const totalOfertas = Number(resumenMargenRes.rows[0]?.total || 0);
+        const ofertasAl35 = Number(resumenMargenRes.rows[0]?.al_35 || 0);
+        assert(totalOfertas > 0 && totalOfertas === ofertasAl35, `Todas las ofertas de Pulpha deben estar al 35% (${ofertasAl35}/${totalOfertas})`);
 
         // Independencia contable total respecto a CB-0038
         assert.strictEqual(pulphaRow.usar_cuenta_madre_unificada, false, 'Pulpha NO debe unificarse con CB-0038');
@@ -282,7 +306,7 @@ async function main() {
         const tokenMovil = Buffer.from(`${choferId}:${Date.now()}`).toString('base64');
 
         // =========================================================================
-        // 2. Visita pública /tienda/pulpha + Panel Gestor (?vista=gestor)
+        // 2. ESCENARIO A (Modo Captura Abierta ON): /tienda/pulpha + Panel Gestor
         // =========================================================================
         const antesCorteIso = '2026-12-09T09:00:00-03:00'; // Miércoles 09:00 < 10:00 corte Jueves
         const portalRes = await apiJson(
@@ -294,7 +318,18 @@ async function main() {
         assert.strictEqual(portalRes.json.ok, true);
         assert.strictEqual(portalRes.json.nodo.solo_ruta_local, true, 'Pulpha debe exponer solo_ruta_local=true');
         assert.strictEqual(portalRes.json.nodo.tiene_rutas_locales, true);
+        assert.strictEqual(portalRes.json.nodo.modo_captura_abierta, true, 'Pulpha debe exponer modo_captura_abierta=true');
         assert.strictEqual(portalRes.json.nodo.alias_bancario_display, 'PULPHA.LA.PLATA');
+        assert.strictEqual(
+            (portalRes.json.rutas_locales?.poligonos_cobertura || []).length,
+            0,
+            'En modo captura abierta NO se deben enviar ni dibujar polígonos al comprador'
+        );
+        assert.strictEqual(
+            portalRes.json.proxima_entrega?.asignada,
+            null,
+            'En modo captura abierta NO debe prometer día fijo de próxima entrega'
+        );
         afirmarSinMencionLamdaRecursivo(portalRes.json.nodo, 'portal.nodo', new Set(['video_bienvenida']));
         afirmarSinMencionLamdaRecursivo(portalRes.json.proxima_entrega, 'portal.proxima_entrega');
 
@@ -327,22 +362,26 @@ async function main() {
         vecinoExistiaAntes = prevVecino.rows.length > 0;
 
         // =========================================================================
-        // 3. Cotización dentro y fuera del polígono de RUTA_JUEVES_LP ($0 Sin cargo)
+        // 3. Cotización en Captura Abierta: Gran La Plata fuera de polígono Jueves -> $0
         // =========================================================================
         const cotInRes = await apiJson(baseUrl, 'POST', `/api/produccion/nodos/tienda/${SLUG_PULPHA}/cotizar-envio`, {
-            latitud: PUNTO_DENTRO_JUEVES.lat,
-            longitud: PUNTO_DENTRO_JUEVES.lng,
+            latitud: PUNTO_LA_PLATA_FUERA_JUEVES.lat,
+            longitud: PUNTO_LA_PLATA_FUERA_JUEVES.lng,
             fecha_hora_simulada: antesCorteIso,
             items: [{ oferta_id: ofertaPrueba.oferta_id, cantidad: 1 }]
         });
         assert.strictEqual(cotInRes.status, 200);
-        assert.strictEqual(cotInRes.json.opciones.length, 1, 'SOLO_RUTA_LOCAL debe ofrecer 1 única opción local sin Zipnova');
-        const opJueves = cotInRes.json.opciones[0];
-        assert.strictEqual(opJueves.operador_postal, 'ENVIO_LOCAL_PROGRAMADO');
-        assert.strictEqual(opJueves.proveedor_api, 'ENVIO_LOCAL_PROGRAMADO');
-        assert.strictEqual(Number(opJueves.ruta_maestra_id), rutaJuevesId);
-        assert.strictEqual(Number(opJueves.precio_final_cliente), 0, 'Tarifa RUTA_JUEVES_LP de Pulpha debe ser $0');
-        afirmarSinMencionLamdaRecursivo(cotInRes.json, 'cotizar_dentro');
+        assert.strictEqual(cotInRes.json.modo_captura_abierta, true);
+        assert.strictEqual(cotInRes.json.opciones.length, 1, 'Captura abierta en Gran La Plata debe ofrecer 1 única opción local sin Zipnova');
+        const opAbierta = cotInRes.json.opciones[0];
+        assert.strictEqual(opAbierta.opcion_id, 'RUTA_LOCAL_ABIERTA:0');
+        assert.strictEqual(opAbierta.es_captura_abierta, true);
+        assert.strictEqual(opAbierta.operador_postal, 'ENVIO_LOCAL_PROGRAMADO');
+        assert.strictEqual(opAbierta.proveedor_api, 'ENVIO_LOCAL_PROGRAMADO');
+        assert.strictEqual(opAbierta.ruta_maestra_id, null, 'En captura abierta la ruta maestra arranca NULL');
+        assert.strictEqual(Number(opAbierta.precio_final_cliente), 0, 'Tarifa captura abierta Pulpha debe ser $0');
+        assert(String(opAbierta.plazo_label || '').toLowerCase().includes('confirmar'));
+        afirmarSinMencionLamdaRecursivo(cotInRes.json, 'cotizar_captura_abierta');
 
         const cotOutRes = await apiJson(baseUrl, 'POST', `/api/produccion/nodos/tienda/${SLUG_PULPHA}/cotizar-envio`, {
             latitud: PUNTO_FUERA_POLIGONO.lat,
@@ -351,10 +390,11 @@ async function main() {
             items: [{ oferta_id: ofertaPrueba.oferta_id, cantidad: 1 }]
         });
         assert.strictEqual(cotOutRes.status, 200);
-        assert.strictEqual(cotOutRes.json.opciones.length, 0, 'Fuera del polígono NO debe hacer fallback a Zipnova en SOLO_RUTA_LOCAL');
+        assert.strictEqual(cotOutRes.json.opciones.length, 0, 'Fuera de Gran La Plata NO debe hacer fallback a Zipnova en SOLO_RUTA_LOCAL');
+        assert.strictEqual(cotOutRes.json.fuera_de_zona_local, true);
 
         // =========================================================================
-        // 4. Compra en /tienda/pulpha -> Reserva de stock 1x atada al corte real
+        // 4. Compra en /tienda/pulpha (Captura Abierta) -> Reserva 1x y ruta_maestra_id NULL
         // =========================================================================
         const pedCreateRes = await apiJson(baseUrl, 'POST', `/api/produccion/nodos/tienda/${SLUG_PULPHA}/pedido`, {
             vecino_nombre: 'Camila Test Pulpha',
@@ -362,22 +402,22 @@ async function main() {
             modalidad_entrega: 'PAQUETERIA_DOMICILIO',
             medio_pago: 'TRANSFERENCIA',
             fecha_hora_simulada: antesCorteIso,
-            latitud: PUNTO_DENTRO_JUEVES.lat,
-            longitud: PUNTO_DENTRO_JUEVES.lng,
+            latitud: PUNTO_LA_PLATA_FUERA_JUEVES.lat,
+            longitud: PUNTO_LA_PLATA_FUERA_JUEVES.lng,
             gps_origen: 'VECINO_PIN_MAPA',
             postal: {
-                opcion_id: opJueves.opcion_id,
+                opcion_id: opAbierta.opcion_id,
                 operador_postal: 'ENVIO_LOCAL_PROGRAMADO',
                 modalidad_postal: 'DOMICILIO',
                 provincia_codigo: 'AR-B',
                 provincia_nombre: 'Buenos Aires',
-                localidad_nombre: 'Ensenada',
-                calle: 'Horacio Cestino',
-                altura: '512',
+                localidad_nombre: 'La Plata',
+                calle: 'Calle 60',
+                altura: '1420',
                 referencias_domicilio: 'Casa esquina',
                 destinatario_nombre: 'Camila Test Pulpha',
-                latitud: PUNTO_DENTRO_JUEVES.lat,
-                longitud: PUNTO_DENTRO_JUEVES.lng
+                latitud: PUNTO_LA_PLATA_FUERA_JUEVES.lat,
+                longitud: PUNTO_LA_PLATA_FUERA_JUEVES.lng
             },
             items: [{ oferta_id: ofertaPrueba.oferta_id, cantidad: 1 }]
         });
@@ -393,12 +433,15 @@ async function main() {
         vecinoId = Number(pedidoCreado.vecino_id);
         const idHibrido = `NL-${pedidoId}`;
 
+        assert.strictEqual(pedidoCreado.ruta_maestra_id, null, 'Pedido en captura abierta debe nacer con ruta_maestra_id NULL');
+        assert(Math.abs(Number(pedidoCreado.latitud) - PUNTO_LA_PLATA_FUERA_JUEVES.lat) < 0.0005, 'Debe persistir latitud exacta');
+        assert(Math.abs(Number(pedidoCreado.longitud) - PUNTO_LA_PLATA_FUERA_JUEVES.lng) < 0.0005, 'Debe persistir longitud exacta');
         assert.strictEqual(pedidoCreado.reserva_stock_estado, 'ACTIVA', 'Pedido transferencia debe reservar stock 1x activo');
         assert(pedidoCreado.reserva_stock_expira_at, 'Reserva debe quedar atada al vencimiento de ciclo/transferencia');
         afirmarSinMencionLamdaRecursivo(pedCreateRes.json.nodo_pago_info, 'crear_pedido.nodo_pago_info');
         afirmarSinMencionLamdaRecursivo(pedidoCreado, 'crear_pedido.pedido', new Set(['ruta_referencia_origen']));
 
-        console.log(`✅ Pedido #${codigoPedido} (${idHibrido}) creado en Pulpha con reserva ACTIVA y $0 envío.`);
+        console.log(`✅ Pedido #${codigoPedido} (${idHibrido}) creado en Pulpha Captura Abierta (ruta NULL, lat/lng guardados, $0).`);
 
         // =========================================================================
         // 5. Conciliación / Aprobación de transferencia -> Solo CB-NODO-005 (CB-0038 INTACTO)
@@ -507,6 +550,7 @@ async function main() {
         assert.strictEqual(/\blamda\b/i.test(etq.zpl_cara_cliente), false, 'Cara cliente ZPL debe tener 0 menciones a LAMDA');
         assert(etq.zpl_cara_cliente.includes('^GFA,2668,2668,46,'), 'Cara cliente ZPL debe embeber ^GFA térmico real de Pulpha');
         assert(etq.zpl_cara_cliente.includes('ENV-'), 'Cara cliente ZPL debe mostrar tracking ENV-* Marca Blanca');
+        assert(etq.zpl_cara_cliente.includes('ENVIO A DOMICILIO'), 'Sin ruta asignada, ZPL debe mostrar ENVIO A DOMICILIO limpio');
 
         if (process.env.PULPHA_ZPL_PREVIEW_OUT && String(etq.preview_rollo_base64 || '').startsWith('data:image/png;base64,')) {
             const b64 = etq.preview_rollo_base64.replace(/^data:image\/png;base64,/, '');
@@ -517,12 +561,43 @@ async function main() {
         console.log(`✅ Mesa de Armado + ZPL Marca Blanca + Cta Cte ${pulphaCodigoBunker} OK (CB-0038 100% intacto).`);
 
         // =========================================================================
-        // 7. Parada NL- en Logística PC -> PWA Chofer -> Hito 6 ENTREGADO -> Tracking
+        // 7. Parada NL- en Logística PC -> Asignación Posterior a Ruta Jueves -> PWA Chofer -> Hito 6
         // =========================================================================
         const poolPcRes = await apiJson(baseUrl, 'GET', '/api/logistica/rutas/presupuestos-disponibles');
         assert.strictEqual(poolPcRes.status, 200);
-        assert.strictEqual((poolPcRes.json.data || []).filter(x => x.id === idHibrido).length, 1, 'NL- visible en Pool PC');
+        const itemPoolNL = (poolPcRes.json.data || []).find(x => x.id === idHibrido);
+        assert(itemPoolNL, 'NL- visible en Pool PC');
+        assert.strictEqual(itemPoolNL.ruta_maestra_id, null, 'NL- en captura abierta llega al Pool PC con ruta_maestra_id NULL');
         assert.strictEqual((poolPcRes.json.data || []).filter(x => x.id_presupuesto_ext === codigoPedido).length, 0, 'Sin duplicado en presupuestos');
+
+        // Asignación posterior desde Logística PC + regla INCLUIR persistente para comprador
+        const asignarRutaRes = await apiJson(
+            baseUrl,
+            'POST',
+            `/api/logistica/rutas-maestras/pedidos-locales/${pedidoId}/asignar-ruta`,
+            {
+                ruta_maestra_id: rutaJuevesId,
+                guardar_asignacion_vecino: true
+            }
+        );
+        assert.strictEqual(asignarRutaRes.status, 200, `Error asignando ruta posterior: ${JSON.stringify(asignarRutaRes.json)}`);
+        assert.strictEqual(asignarRutaRes.json.success, true);
+        assert.strictEqual(Number(asignarRutaRes.json.data.ruta_maestra_id), rutaJuevesId);
+        assert.strictEqual(asignarRutaRes.json.data.asignacion_vecino_guardada, true);
+
+        const pedDbPostAsig = (await db.query(
+            `SELECT ruta_maestra_id FROM public.nodos_pedidos_vecinos WHERE id = $1`,
+            [pedidoId]
+        )).rows[0];
+        assert.strictEqual(Number(pedDbPostAsig.ruta_maestra_id), rutaJuevesId, 'ruta_maestra_id debe actualizarse en BD tras asignación');
+
+        const reglaVecinoRow = (await db.query(
+            `SELECT id, tipo_regla, motivo FROM public.logistica_rutas_maestras_asignaciones
+             WHERE ruta_maestra_id = $1 AND nodo_vecino_id = $2
+             LIMIT 1`,
+            [rutaJuevesId, vecinoId]
+        )).rows[0];
+        assert(reglaVecinoRow && reglaVecinoRow.tipo_regla === 'INCLUIR', 'Debe crear regla INCLUIR para comprador');
 
         const crearRutaRes = await apiJson(baseUrl, 'POST', '/api/logistica/rutas', {
             nombre_ruta: 'TEST FASE 5 - Pulpha Ruta Jueves',
@@ -562,8 +637,8 @@ async function main() {
             receptor_nombre: 'Camila Test Pulpha',
             receptor_dni: '33444555',
             observaciones: 'Entregado ok E2E Fase 5',
-            latitud: PUNTO_DENTRO_JUEVES.lat,
-            longitud: PUNTO_DENTRO_JUEVES.lng,
+            latitud: PUNTO_LA_PLATA_FUERA_JUEVES.lat,
+            longitud: PUNTO_LA_PLATA_FUERA_JUEVES.lng,
             notificar_cliente: false
         }, tokenMovil);
         assert.strictEqual(confirmarRes.status, 200);
@@ -587,13 +662,70 @@ async function main() {
         assert.strictEqual(segRes.json.seguimiento.hito_actual, 6);
         afirmarSinMencionLamdaRecursivo(segRes.json, 'tracking_publico_final', new Set(['alias_bancario_display', 'alias']));
 
-        console.log('✅ Logística PC + PWA Chofer + Hito 6 ENTREGADO + Tracking público 0-"LAMDA" OK.');
-        console.log('🎉 [TEST-FASE5] SUITE E2E COMPLETA DE PULPHA APROBADA SIN OBSERVACIONES.');
+        console.log('✅ Logística PC + Asignación Posterior + PWA Chofer + Hito 6 ENTREGADO + Tracking público 0-"LAMDA" OK.');
+
+        // =========================================================================
+        // 8. ESCENARIO B (Modo Polígonos Visibles: ruta_local_captura_abierta = false)
+        // =========================================================================
+        await db.query(
+            `UPDATE public.nodos_maestro
+             SET modulos_activos = COALESCE(modulos_activos, '{}'::jsonb) || '{"ruta_local_captura_abierta": false}'::jsonb
+             WHERE id = $1`,
+            [pulphaId]
+        );
+
+        const portalPolyRes = await apiJson(
+            baseUrl,
+            'GET',
+            `/api/produccion/nodos/portal/${SLUG_PULPHA}?fecha_simulada=${encodeURIComponent(antesCorteIso)}`
+        );
+        assert.strictEqual(portalPolyRes.status, 200);
+        assert.strictEqual(portalPolyRes.json.nodo.modo_captura_abierta, false, 'Con switch OFF debe volver a modo polígonos');
+        assert(
+            (portalPolyRes.json.rutas_locales?.poligonos_cobertura || []).length >= 1,
+            'Con switch OFF debe exponer al menos 1 polígono de cobertura'
+        );
+        assert(
+            portalPolyRes.json.proxima_entrega?.asignada,
+            'Con switch OFF debe calcular próxima entrega según calendario de rutas'
+        );
+
+        const cotPolyInRes = await apiJson(baseUrl, 'POST', `/api/produccion/nodos/tienda/${SLUG_PULPHA}/cotizar-envio`, {
+            latitud: PUNTO_DENTRO_JUEVES.lat,
+            longitud: PUNTO_DENTRO_JUEVES.lng,
+            fecha_hora_simulada: antesCorteIso,
+            vecino_telefono: '2215559999',
+            items: [{ oferta_id: ofertaPrueba.oferta_id, cantidad: 1 }]
+        });
+        assert.strictEqual(cotPolyInRes.status, 200);
+        assert.strictEqual(cotPolyInRes.json.modo_captura_abierta, false);
+        assert.strictEqual(cotPolyInRes.json.opciones.length, 1);
+        assert(String(cotPolyInRes.json.opciones[0].opcion_id || '').startsWith(`RUTA_LOCAL:${rutaJuevesId}:`));
+
+        const cotPolyOutRes = await apiJson(baseUrl, 'POST', `/api/produccion/nodos/tienda/${SLUG_PULPHA}/cotizar-envio`, {
+            latitud: PUNTO_LA_PLATA_FUERA_JUEVES.lat,
+            longitud: PUNTO_LA_PLATA_FUERA_JUEVES.lng,
+            fecha_hora_simulada: antesCorteIso,
+            vecino_telefono: '2215559999',
+            items: [{ oferta_id: ofertaPrueba.oferta_id, cantidad: 1 }]
+        });
+        assert.strictEqual(cotPolyOutRes.status, 200);
+        assert.strictEqual(cotPolyOutRes.json.opciones.length, 0, 'Con switch OFF, punto fuera del polígono sin regla INCLUIR debe rechazarse');
+        assert.strictEqual(cotPolyOutRes.json.fuera_de_zona_local, true);
+
+        console.log('✅ Escenario B (Modo Polígonos Visibles con switch OFF) OK.');
+        console.log('🎉 [TEST-FASE5] SUITE E2E DUAL DE PULPHA (CAPTURA ABIERTA + POLÍGONOS) APROBADA SIN OBSERVACIONES.');
     } finally {
         console.log('🧹 [TEST-FASE5] Revirtiendo fixtures transaccionales sintéticos (preservando Pulpha aprovisionado)...');
         try {
             if (server) {
                 await new Promise(resolve => server.close(() => resolve()));
+            }
+            if (pulphaId && modulosActivosOriginal) {
+                await db.query(
+                    `UPDATE public.nodos_maestro SET modulos_activos = $2::jsonb WHERE id = $1`,
+                    [pulphaId, JSON.stringify(modulosActivosOriginal)]
+                ).catch(() => {});
             }
             for (const rid of rutasCreadasIds) {
                 await db.query(`UPDATE public.nodos_pedidos_vecinos SET id_ruta_lamda = NULL WHERE id_ruta_lamda = $1`, [rid]).catch(() => {});

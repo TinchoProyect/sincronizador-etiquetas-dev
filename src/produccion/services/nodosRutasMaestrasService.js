@@ -11,6 +11,39 @@
 const GeoHelper = require('../../shared/geoPoligonoHelper');
 const CalHelper = require('../../shared/rutasMaestrasCalendarioHelper');
 
+// Área general de cobertura para modo "Captura Abierta" (Gran La Plata amplio: La Plata, Berisso, Ensenada, City Bell, Villa Elisa, Los Hornos, Tolosa, Ringuelet, etc.)
+const BBOX_AREA_LOCAL_ABIERTA_DEFAULT = {
+    minLat: -35.22,
+    maxLat: -34.72,
+    minLng: -58.28,
+    maxLng: -57.70
+};
+
+const CENTRO_AREA_LOCAL_ABIERTA_DEFAULT = {
+    lat: -34.9205,
+    lng: -57.9536,
+    bounds: [
+        [-35.02, -58.08],
+        [-34.83, -57.82]
+    ]
+};
+
+function esModoCapturaAbiertaNodo(nodo = {}) {
+    return Boolean(nodo?.modulos_activos?.ruta_local_captura_abierta);
+}
+
+function estaDentroAreaLocalAbierta(lat, lng) {
+    const la = Number(lat);
+    const ln = Number(lng);
+    if (!Number.isFinite(la) || !Number.isFinite(ln)) return false;
+    return (
+        la >= BBOX_AREA_LOCAL_ABIERTA_DEFAULT.minLat &&
+        la <= BBOX_AREA_LOCAL_ABIERTA_DEFAULT.maxLat &&
+        ln >= BBOX_AREA_LOCAL_ABIERTA_DEFAULT.minLng &&
+        ln <= BBOX_AREA_LOCAL_ABIERTA_DEFAULT.maxLng
+    );
+}
+
 function sanitizarTextoPublicoMarcaBlanca(textoRaw = '', reemplazoNeutro = 'Envío a domicilio') {
     let txt = String(textoRaw || '').trim();
     if (!txt) return '';
@@ -166,10 +199,12 @@ async function _cargarRutasYZonasNodo(queryRunner, nodoId) {
  * Resumen Marca Blanca para `/api/produccion/nodos/portal/:slug`
  */
 async function obtenerResumenRutasMaestrasParaNodo(queryRunner, nodo, opciones = {}) {
+    const capturaAbierta = esModoCapturaAbiertaNodo(nodo);
     if (!nodo || !nodo.id) {
         return {
             tiene_rutas_locales: false,
             solo_ruta_local: false,
+            modo_captura_abierta: false,
             cantidad_rutas: 0,
             rutas_resumen: [],
             poligonos_cobertura: [],
@@ -183,10 +218,11 @@ async function obtenerResumenRutasMaestrasParaNodo(queryRunner, nodo, opciones =
         return {
             tiene_rutas_locales: false,
             solo_ruta_local: false,
+            modo_captura_abierta: capturaAbierta,
             cantidad_rutas: 0,
             rutas_resumen: [],
             poligonos_cobertura: [],
-            centro_mapa: null,
+            centro_mapa: capturaAbierta ? CENTRO_AREA_LOCAL_ABIERTA_DEFAULT : null,
             calendario_combinado: null
         };
     }
@@ -201,11 +237,13 @@ async function obtenerResumenRutasMaestrasParaNodo(queryRunner, nodo, opciones =
         const modoCoex = String(link.modo_coexistencia_postal || 'SOLO_RUTA_LOCAL').toUpperCase();
         if (modoCoex !== 'SOLO_RUTA_LOCAL') todasSoloLocal = false;
 
-        const cal = CalHelper.calcularProximasSalidasRuta(link, {
-            fechaReferencia,
-            nombreMarcaNodo: nodo.nombre_marca
-        });
-        calendarios.push(cal);
+        const cal = capturaAbierta
+            ? null
+            : CalHelper.calcularProximasSalidasRuta(link, {
+                fechaReferencia,
+                nombreMarcaNodo: nodo.nombre_marca
+            });
+        if (cal) calendarios.push(cal);
 
         const tarifaBase = link.tarifa_neta_override !== null
             ? Number(link.tarifa_neta_override)
@@ -216,14 +254,20 @@ async function obtenerResumenRutasMaestrasParaNodo(queryRunner, nodo, opciones =
 
         rutasResumen.push({
             ruta_maestra_id: Number(link.ruta_maestra_id),
-            titulo_checkout: sanitizarTextoPublicoMarcaBlanca(cal.titulo_publico, 'Envío a domicilio'),
+            titulo_checkout: capturaAbierta
+                ? 'Envío a domicilio'
+                : sanitizarTextoPublicoMarcaBlanca(cal?.titulo_publico, 'Envío a domicilio'),
             dia_semana_entrega: link.dia_semana_entrega,
             dia_entrega_nombre: CalHelper.DIAS_SEMANA_0_A_6[link.dia_semana_entrega] || '',
-            franja_horaria_entrega: formatearVentanaLimpia(
-                CalHelper.DIAS_SEMANA_0_A_6[link.dia_semana_entrega],
-                link.franja_horaria_entrega
-            ),
-            plazo_label: formatearPlazoEntregaLocal(cal, link.franja_horaria_entrega),
+            franja_horaria_entrega: capturaAbierta
+                ? 'Día y horario a confirmar según tu zona'
+                : formatearVentanaLimpia(
+                    CalHelper.DIAS_SEMANA_0_A_6[link.dia_semana_entrega],
+                    link.franja_horaria_entrega
+                ),
+            plazo_label: capturaAbierta
+                ? 'Día de entrega a confirmar según tu ubicación'
+                : formatearPlazoEntregaLocal(cal, link.franja_horaria_entrega),
             modo_coexistencia_postal: modoCoex,
             tarifa_neta_base: Number(tarifaBase.toFixed(2)),
             envio_gratis_desde: Number(gratisDesde.toFixed(2)),
@@ -231,34 +275,39 @@ async function obtenerResumenRutasMaestrasParaNodo(queryRunner, nodo, opciones =
             calendario: cal
         });
 
-        const zonas = zonasPorRuta.get(Number(link.ruta_maestra_id)) || [];
-        for (const z of zonas) {
-            const poli = GeoHelper.normalizarPoligono(z.poligono_json);
-            if (poli.length >= 3) {
-                poligonosCobertura.push({
-                    ruta_maestra_id: Number(link.ruta_maestra_id),
-                    zona_id: Number(z.id),
-                    zona_nombre: sanitizarTextoPublicoMarcaBlanca(
-                        z.nombre || CalHelper.DIAS_SEMANA_0_A_6[link.dia_semana_entrega] || 'Zona de entrega',
-                        'Zona de entrega'
-                    ),
-                    color: link.ruta_color || '#0ea5e9',
-                    dia_entrega_nombre: CalHelper.DIAS_SEMANA_0_A_6[link.dia_semana_entrega] || '',
-                    poligono_json: poli
-                });
+        if (!capturaAbierta) {
+            const zonas = zonasPorRuta.get(Number(link.ruta_maestra_id)) || [];
+            for (const z of zonas) {
+                const poli = GeoHelper.normalizarPoligono(z.poligono_json);
+                if (poli.length >= 3) {
+                    poligonosCobertura.push({
+                        ruta_maestra_id: Number(link.ruta_maestra_id),
+                        zona_id: Number(z.id),
+                        zona_nombre: sanitizarTextoPublicoMarcaBlanca(
+                            z.nombre || CalHelper.DIAS_SEMANA_0_A_6[link.dia_semana_entrega] || 'Zona de entrega',
+                            'Zona de entrega'
+                        ),
+                        color: link.ruta_color || '#0ea5e9',
+                        dia_entrega_nombre: CalHelper.DIAS_SEMANA_0_A_6[link.dia_semana_entrega] || '',
+                        poligono_json: poli
+                    });
+                }
             }
         }
     }
 
-    const calendarioCombinado = CalHelper.combinarCalendariosMultiRuta(calendarios);
-    const centroMapa = calcularCentroYBoundsZonas(allZonas);
+    const calendarioCombinado = capturaAbierta ? null : CalHelper.combinarCalendariosMultiRuta(calendarios);
+    const centroMapa = capturaAbierta
+        ? CENTRO_AREA_LOCAL_ABIERTA_DEFAULT
+        : calcularCentroYBoundsZonas(allZonas);
 
     return {
         tiene_rutas_locales: true,
         solo_ruta_local: todasSoloLocal,
+        modo_captura_abierta: capturaAbierta,
         cantidad_rutas: links.length,
         rutas_resumen: rutasResumen,
-        poligonos_cobertura: poligonosCobertura,
+        poligonos_cobertura: capturaAbierta ? [] : poligonosCobertura,
         centro_mapa: centroMapa,
         calendario_combinado: calendarioCombinado
     };
@@ -268,14 +317,16 @@ async function obtenerResumenRutasMaestrasParaNodo(queryRunner, nodo, opciones =
  * Evalúa opciones reales de entrega para el checkout del Nodo (100% Marca Blanca).
  */
 async function evaluarOpcionesRutasMaestrasParaCheckout(queryRunner, nodo, params = {}) {
+    const capturaAbierta = esModoCapturaAbiertaNodo(nodo);
     const { links, zonasPorRuta, allZonas } = await _cargarRutasYZonasNodo(queryRunner, nodo.id);
     if (links.length === 0) {
         return {
             tiene_rutas_locales: false,
             solo_ruta_local: false,
+            modo_captura_abierta: capturaAbierta,
             modo_coexistencia_dominante: null,
             poligonos_cobertura: [],
-            centro_mapa: null,
+            centro_mapa: capturaAbierta ? CENTRO_AREA_LOCAL_ABIERTA_DEFAULT : null,
             opciones: []
         };
     }
@@ -292,6 +343,120 @@ async function evaluarOpcionesRutasMaestrasParaCheckout(queryRunner, nodo, param
             cobertura_fiscal_flete: alic > 0 ? Number((Math.ceil(neto / (1 - alic / 100)) - neto).toFixed(2)) : 0,
             alicuota_cobertura_flete_pct: alic
         }));
+
+    if (capturaAbierta) {
+        let todasSoloLocalAb = true;
+        let hayReemplazarPostalAb = false;
+        let linkTarifaRef = links[0];
+        let menorTarifa = Infinity;
+
+        for (const lk of links) {
+            const mCoex = String(lk.modo_coexistencia_postal || 'SOLO_RUTA_LOCAL').toUpperCase();
+            if (mCoex !== 'SOLO_RUTA_LOCAL') todasSoloLocalAb = false;
+            if (mCoex === 'REEMPLAZAR_POSTAL') hayReemplazarPostalAb = true;
+            const tCand = lk.tarifa_neta_override !== null
+                ? Number(lk.tarifa_neta_override)
+                : Number(lk.tarifa_neta_default || 0);
+            if (tCand < menorTarifa) {
+                menorTarifa = tCand;
+                linkTarifaRef = lk;
+            }
+        }
+
+        const modoDominanteAb = todasSoloLocalAb
+            ? 'SOLO_RUTA_LOCAL'
+            : (hayReemplazarPostalAb ? 'REEMPLAZAR_POSTAL' : 'PRIORIZAR_CON_POSTAL');
+
+        if (!coords.valida || !estaDentroAreaLocalAbierta(coords.lat, coords.lng)) {
+            return {
+                tiene_rutas_locales: true,
+                solo_ruta_local: todasSoloLocalAb,
+                modo_captura_abierta: true,
+                modo_coexistencia_dominante: modoDominanteAb,
+                poligonos_cobertura: [],
+                centro_mapa: CENTRO_AREA_LOCAL_ABIERTA_DEFAULT,
+                coordenada_evaluada: coords.valida ? { lat: coords.lat, lng: coords.lng } : null,
+                opciones: []
+            };
+        }
+
+        const tarifaNetaBase = Number.isFinite(menorTarifa) ? Math.max(0, menorTarifa) : 0;
+        const umbralGratis = linkTarifaRef.envio_gratis_desde_override !== null
+            ? Number(linkTarifaRef.envio_gratis_desde_override)
+            : Number(linkTarifaRef.envio_gratis_desde_default || 0);
+        const esGratis = tarifaNetaBase <= 0 || (umbralGratis > 0 && subtotal >= umbralGratis);
+        const alicPct = esGratis ? 0 : Math.max(0, Number(cfgPaq.alicuota_cobertura_flete_pct ?? 2.5));
+        const gu = esGratis
+            ? { costo_flete_real_api: 0, precio_final_cliente: 0, cobertura_fiscal_flete: 0, alicuota_cobertura_flete_pct: 0 }
+            : calcularGrossUpFn(tarifaNetaBase, alicPct);
+        const faltanteGratis = (!esGratis && umbralGratis > subtotal)
+            ? Number((umbralGratis - subtotal).toFixed(2))
+            : 0;
+
+        return {
+            tiene_rutas_locales: true,
+            solo_ruta_local: todasSoloLocalAb,
+            modo_captura_abierta: true,
+            modo_coexistencia_dominante: modoDominanteAb,
+            poligonos_cobertura: [],
+            centro_mapa: CENTRO_AREA_LOCAL_ABIERTA_DEFAULT,
+            coordenada_evaluada: { lat: coords.lat, lng: coords.lng },
+            opciones: [{
+                opcion_id: 'RUTA_LOCAL_ABIERTA:0',
+                ruta_maestra_id: null,
+                ruta_maestra_zona_id: null,
+                es_ruta_local_programada: true,
+                es_captura_abierta: true,
+                proveedor_api: 'ENVIO_LOCAL_PROGRAMADO',
+                operador_postal: 'ENVIO_LOCAL_PROGRAMADO',
+                carrier_id: 'ENVIO_LOCAL',
+                carrier_nombre: 'Envío a domicilio',
+                service_type: 'CAPTURA_ABIERTA',
+                logistic_type: 'reparto_local_programado',
+                modalidad_postal: 'DOMICILIO',
+                modo_coexistencia_postal: modoDominanteAb,
+                origen_cobertura: 'CAPTURA_ABIERTA_LOCAL',
+                pendiente_confirmacion_pin: false,
+                zona_local_codigo: 'CAPTURA_ABIERTA',
+                zona_local_nombre: 'Gran La Plata',
+                dia_semana_entrega: null,
+                dia_entrega_nombre: 'A confirmar',
+                fecha_entrega_iso: new Date().toISOString().slice(0, 10),
+                fecha_entrega_corta: null,
+                franja_horaria_entrega: 'Día y horario a confirmar según tu zona',
+                timestamp_entrega: null,
+                timestamp_corte: null,
+                cierre_dia_nombre: null,
+                cierre_hora: null,
+                label_corte: null,
+                es_excepcion: false,
+                motivo_excepcion: null,
+                plazo_label: 'Día de entrega a confirmar según tu ubicación',
+                fecha_estimada: new Date().toISOString().slice(0, 10),
+                calendario: null,
+                prioridad: Number(linkTarifaRef.prioridad || 10),
+                costo_flete_real_api: gu.costo_flete_real_api,
+                cobertura_fiscal_flete: gu.cobertura_fiscal_flete,
+                alicuota_cobertura_flete_pct: gu.alicuota_cobertura_flete_pct,
+                precio_final_cliente: gu.precio_final_cliente,
+                bonificado: esGratis,
+                bonificado_por_zona: tarifaNetaBase <= 0,
+                bonificado_por_monto: tarifaNetaBase > 0 && esGratis,
+                envio_local_gratis_desde_monto: umbralGratis,
+                faltante_envio_local_gratis: faltanteGratis,
+                desglose_montos: {
+                    price: gu.costo_flete_real_api,
+                    price_insurance: 0,
+                    price_incl_tax: gu.costo_flete_real_api,
+                    cobertura_fiscal_flete: gu.cobertura_fiscal_flete,
+                    alicuota_cobertura_flete_pct: gu.alicuota_cobertura_flete_pct,
+                    precio_final_cliente: gu.precio_final_cliente
+                },
+                tags: esGratis ? ['envio_local_gratis'] : ['envio_local'],
+                pickup_points: []
+            }]
+        };
+    }
 
     let vecinoId = Number(params.vecinoId || 0) || null;
     if (!vecinoId && params.telefonoVecino) {
@@ -499,6 +664,7 @@ async function evaluarOpcionesRutasMaestrasParaCheckout(queryRunner, nodo, param
     return {
         tiene_rutas_locales: true,
         solo_ruta_local: todasSoloLocal,
+        modo_captura_abierta: false,
         modo_coexistencia_dominante: modoDominante,
         poligonos_cobertura: poligonosCobertura,
         centro_mapa: calcularCentroYBoundsZonas(allZonas),
@@ -513,6 +679,8 @@ module.exports = {
     formatearVentanaLimpia,
     formatearPlazoEntregaLocal,
     normalizarCoordenadaCheckout,
+    esModoCapturaAbiertaNodo,
+    estaDentroAreaLocalAbierta,
     obtenerResumenRutasMaestrasParaNodo,
     evaluarOpcionesRutasMaestrasParaCheckout
 };

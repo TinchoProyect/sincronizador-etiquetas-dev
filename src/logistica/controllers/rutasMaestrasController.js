@@ -212,6 +212,15 @@ class RutasMaestrasController {
             return responderError(res, err, 'Error al previsualizar corredor geométrico');
         }
     }
+
+    static async asignarRutaAPedidoLocal(req, res) {
+        try {
+            const data = await RutasMaestrasModel.asignarRutaAPedidoLocal(req.params.pedidoId, req.body || {});
+            return res.json({ success: true, data });
+        } catch (err) {
+            return responderError(res, err, 'Error al asignar ruta maestra al pedido local');
+        }
+    }
 }
 
 module.exports = RutasMaestrasController;

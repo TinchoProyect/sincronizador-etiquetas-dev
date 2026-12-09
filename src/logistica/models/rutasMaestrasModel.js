@@ -1163,6 +1163,88 @@ class RutasMaestrasModel {
         `, params);
         return res.rows;
     }
+
+    /**
+     * Asigna posteriormente una Ruta Maestra a un pedido de Nodo Local (`nodos_pedidos_vecinos`),
+     * pensado para pedidos ingresados en modo "Captura abierta de punto". Opcionalmente persiste
+     * la regla explícita `INCLUIR` en `logistica_rutas_maestras_asignaciones` para ese vecino.
+     */
+    static async asignarRutaAPedidoLocal(pedidoIdRaw, payload = {}) {
+        await this.asegurarEsquema();
+        const pid = normalizarEnteroNullable(String(pedidoIdRaw || '').replace(/^NL-/i, ''));
+        const rutaMaestraId = normalizarEnteroNullable(payload.ruta_maestra_id);
+        const guardarVecino = Boolean(payload.guardar_asignacion_vecino);
+
+        if (!pid) {
+            throw new HttpError(400, 'Identificador de pedido local inválido.');
+        }
+        if (!rutaMaestraId) {
+            throw new HttpError(400, 'Debe seleccionar una ruta_maestra_id válida.');
+        }
+
+        const rmRes = await pool.query(
+            `SELECT * FROM public.logistica_rutas_maestras WHERE id = $1 AND activo = true LIMIT 1`,
+            [rutaMaestraId]
+        );
+        if (rmRes.rows.length === 0) {
+            throw new HttpError(404, `Ruta Maestra #${rutaMaestraId} no encontrada o inactiva.`);
+        }
+        const rm = rmRes.rows[0];
+
+        const pedRes = await pool.query(
+            `SELECT npv.id, npv.codigo_pedido, npv.vecino_id, npv.fecha_entrega_label, npv.ventana_horaria_label,
+                    nm.nombre_marca
+             FROM public.nodos_pedidos_vecinos npv
+             JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+             WHERE npv.id = $1
+             LIMIT 1`,
+            [pid]
+        );
+        if (pedRes.rows.length === 0) {
+            throw new HttpError(404, `Pedido local NL-${pid} no encontrado.`);
+        }
+        const ped = pedRes.rows[0];
+
+        const cal = CalendarioHelper.calcularProximasSalidasRuta(rm, { nombreMarcaNodo: ped.nombre_marca });
+        const asig = cal?.asignada || null;
+        const limpiarMb = (t) => String(t || '').replace(/\bLAMDA\b/gi, '').replace(/\s{2,}/g, ' ').trim();
+        const nuevaFechaLabel = (asig?.label_completo && (!ped.fecha_entrega_label || /confirmar/i.test(ped.fecha_entrega_label)))
+            ? limpiarMb(asig.label_completo)
+            : ped.fecha_entrega_label;
+        const nuevaVentanaLabel = (asig?.ventana_retiro && (!ped.ventana_horaria_label || /confirmar/i.test(ped.ventana_horaria_label)))
+            ? limpiarMb(asig.ventana_retiro)
+            : ped.ventana_horaria_label;
+
+        await pool.query(
+            `UPDATE public.nodos_pedidos_vecinos
+             SET ruta_maestra_id = $2::int,
+                 fecha_entrega_comprometida = COALESCE($3::date, fecha_entrega_comprometida),
+                 fecha_entrega_label = COALESCE($4::varchar, fecha_entrega_label),
+                 ventana_horaria_label = COALESCE($5::varchar, ventana_horaria_label),
+                 updated_at = NOW()
+             WHERE id = $1::int`,
+            [pid, rutaMaestraId, asig?.fecha_entrega_iso || null, nuevaFechaLabel || null, nuevaVentanaLabel || null]
+        );
+
+        let asignacionVecinoGuardada = false;
+        if (guardarVecino && ped.vecino_id) {
+            await this.guardarAsignacionVecino(rutaMaestraId, {
+                nodo_vecino_id: Number(ped.vecino_id),
+                tipo_regla: 'INCLUIR',
+                motivo: `Asignado desde Logística PC (Pedido #${ped.codigo_pedido})`
+            });
+            asignacionVecinoGuardada = true;
+        }
+
+        return {
+            pedido_id: pid,
+            codigo_pedido: ped.codigo_pedido,
+            ruta_maestra_id: rutaMaestraId,
+            ruta_maestra_nombre: rm.nombre,
+            fecha_entrega_label: nuevaFechaLabel,
+            asignacion_vecino_guardada: asignacionVecinoGuardada
+        };
+    }
 }
 
 RutasMaestrasModel.HttpError = HttpError;

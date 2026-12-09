@@ -2638,6 +2638,7 @@
         checkout_omitir_paso_entrega_si_unico: true,
         mostrar_horarios_comerciales: false,
         ocultar_franja_info_superior: false,
+        ruta_local_captura_abierta: false,
         abastecimiento_modo: 'retiro_deposito',
         etiqueta_zpl_formato: 'vecinal'
       },
@@ -2654,6 +2655,7 @@
         checkout_omitir_paso_entrega_si_unico: true,
         mostrar_horarios_comerciales: false,
         ocultar_franja_info_superior: false,
+        ruta_local_captura_abierta: false,
         abastecimiento_modo: 'despacho_correo',
         etiqueta_zpl_formato: 'postal_fulfillment'
       },
@@ -2670,6 +2672,7 @@
         checkout_omitir_paso_entrega_si_unico: true,
         mostrar_horarios_comerciales: true,
         ocultar_franja_info_superior: true,
+        ruta_local_captura_abierta: false,
         abastecimiento_modo: 'camioneta_lamda',
         etiqueta_zpl_formato: 'mostrador_local'
       }
@@ -3171,7 +3174,8 @@
         { key: 'mostrador_entrega_rapida', label: '⚡ Mostrador rápido en Panel', desc: 'Buscador por apellido/#NB y entrega en 1 toque' },
         { key: 'checkout_omitir_paso_entrega_si_unico', label: '⏩ Saltar paso Entrega si es único', desc: 'Arranca en Tus Datos cuando hay 1 sola modalidad' },
         { key: 'mostrar_horarios_comerciales', label: '🕒 Mostrar horario comercial local', desc: 'Exhibe días/horarios de atención del local en tienda y tracking' },
-        { key: 'ocultar_franja_info_superior', label: '✨ Despejar franja superior (mover al menú ☰)', desc: 'Quita los chips Retiro/Pagos de arriba de los rubros y los aloja en el menú ☰' }
+        { key: 'ocultar_franja_info_superior', label: '✨ Despejar franja superior (mover al menú ☰)', desc: 'Quita los chips Retiro/Pagos de arriba de los rubros y los aloja en el menú ☰' },
+        { key: 'ruta_local_captura_abierta', label: '📍 Reparto local: Captura abierta (sin polígonos)', desc: 'El comprador marca su punto en Gran La Plata sin polígonos ni bloqueo por zona y Logística asigna el día luego. Desactivado = zonas visibles y asignación automática.' }
       ];
 
       box.innerHTML = `

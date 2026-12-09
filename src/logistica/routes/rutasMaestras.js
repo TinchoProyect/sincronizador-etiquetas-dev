@@ -32,4 +32,7 @@ router.get('/:id/asignaciones', RutasMaestrasController.listarAsignaciones);
 router.post('/:id/asignaciones', RutasMaestrasController.guardarAsignacion);
 router.delete('/:id/asignaciones/:asignacionId', RutasMaestrasController.eliminarAsignacion);
 
+// Asignación posterior de Ruta Maestra a pedidos de Nodos Locales (captura abierta)
+router.post('/pedidos-locales/:pedidoId/asignar-ruta', RutasMaestrasController.asignarRutaAPedidoLocal);
+
 module.exports = router;

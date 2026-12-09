@@ -116,7 +116,10 @@ async function provisionarNodoPulpha(opciones = {}) {
         const cfgCanal = cfgCanalRes.rows[0] || {};
 
         const zebraDataUrl = nodosService.leerLogoZebraPulphaDataUrl();
-        const modulosRedes = nodosService.obtenerPresetModulosActivos('REDES');
+        const modulosRedes = {
+            ...nodosService.obtenerPresetModulosActivos('REDES'),
+            ruta_local_captura_abierta: true
+        };
         const dicTextosPulpha = {
             ...nodosService.obtenerPresetDiccionarioTextosNodo('REDES'),
             subtitulo_catalogo: 'FRUTOS SECOS Y SALUDABLES'
@@ -131,7 +134,7 @@ async function provisionarNodoPulpha(opciones = {}) {
             slug: 'pulpha',
             nombre_marca: 'Pulpha',
             bajada_marca: 'Alimentos Saludables · Envíos en Gran La Plata',
-            subtitulo_marca: 'Frutos Secos · Granolas · Snacks · Envíos a domicilio los Jueves',
+            subtitulo_marca: 'Frutos Secos · Granolas · Snacks · Envíos a domicilio sin cargo',
             gestor_nombre: 'Martín Serrano',
             gestor_telefono: '5492216615746',
             gestor_email: '',
@@ -165,7 +168,7 @@ async function provisionarNodoPulpha(opciones = {}) {
             cobro_efectivo_entrega: false,
             mostrar_ingredientes_tienda: true,
             cargo_envio_barrial: 0,
-            margen_gestor_default_pct: 28,
+            margen_gestor_default_pct: 35,
             alicuota_iva_margen_pct: 21,
             alicuota_iibb_margen_pct: 4,
             config_ventanas_corte: PULPHA_VENTANAS_CORTE,
@@ -261,7 +264,7 @@ async function provisionarNodoPulpha(opciones = {}) {
                AND COALESCE(precio_base_nodo_final, 0) > 0
              ORDER BY id ASC`
         );
-        const margenInicial = 28.00;
+        const margenInicial = 35.00;
         for (const cat of catRes.rows) {
             const base = Number(cat.precio_base_nodo_final || 0);
             const calcOf = nodosService.calcularPrecioYGananciaNetaOfertaNodo({

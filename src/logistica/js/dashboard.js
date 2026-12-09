@@ -604,7 +604,9 @@ function obtenerPedidoHtml(pedido) {
                         </span>
                     </div>
                     <div class="pedido-header-badges">
-                        ${rutaMaestraNombre ? `<span class="pedido-badge" style="background-color:#0f766e; color:white; font-weight:bold;">🗺️ ${rutaMaestraNombre}</span>` : ''}
+                        ${rutaMaestraNombre
+                            ? `<span class="pedido-badge" style="background-color:#0f766e; color:white; font-weight:bold;">🗺️ ${rutaMaestraNombre}</span>`
+                            : `<span class="pedido-badge" style="background-color:#f59e0b; color:#1e293b; font-weight:bold;">📍 Sin ruta asignada</span>`}
                         <span class="pedido-badge" style="background-color:${esReprogramadoNl ? '#f59e0b' : '#10b981'}; color:white; font-weight:bold;">
                             ${esReprogramadoNl ? '🔄 Reprogramado' : '✅ Listo Ruta'}
                         </span>
@@ -623,8 +625,15 @@ function obtenerPedidoHtml(pedido) {
                     <div style="font-weight: 700; color: #047857; font-size: 0.76rem;">
                         ${pedido.vecino_telefono ? `📱 ${pedido.vecino_telefono}` : ''}${pedido.motivo_no_entrega ? ` · ⚠️ ${pedido.motivo_no_entrega}` : ''}
                     </div>
-                    <div style="font-size: 0.72rem; font-weight: 700; color: #065f46;">
-                        ${pedido.fecha_entrega_label || ''}
+                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                        <span style="font-size: 0.72rem; font-weight: 700; color: #065f46;">
+                            ${pedido.fecha_entrega_label || ''}
+                        </span>
+                        <button type="button"
+                            onclick="abrirModalAsignarRutaNodoLocal(event, ${Number(pedido.pedido_nodo_id || String(pedido.id).replace(/^NL-/i, ''))}, ${pedido.ruta_maestra_id ? Number(pedido.ruta_maestra_id) : 'null'}, '${String(codigoPedidoNl || '').replace(/'/g, '')}')"
+                            style="font-size:0.7rem; font-weight:800; padding:2px 7px; border-radius:6px; border:1px solid #0f766e; background:#ffffff; color:#0f766e; cursor:pointer;">
+                            🗺️ ${rutaMaestraNombre ? 'Cambiar ruta' : 'Asignar ruta'}
+                        </button>
                     </div>
                 </div>
             </div>
@@ -4487,5 +4496,77 @@ window.abrirTramoGoogleMaps = function(index, destinosJson) {
             url += `&waypoints=${waypointsArr.map(p => `${p.lat},${p.lng}`).join('|')}`;
         }
         window.open(url, '_blank');
+    }
+};
+
+window.abrirModalAsignarRutaNodoLocal = async function(ev, pedidoNodoId, rutaActualId, codigoPedido) {
+    if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    if (!Array.isArray(state.rutasMaestras) || state.rutasMaestras.length === 0) {
+        await cargarRutasMaestras();
+    }
+    const rutasDisp = Array.isArray(state.rutasMaestras) ? state.rutasMaestras : [];
+    if (rutasDisp.length === 0) {
+        if (typeof Swal !== 'undefined') {
+            Swal.fire('Sin Rutas Maestras', 'No hay Rutas Maestras activas configuradas.', 'info');
+        }
+        return;
+    }
+
+    const opcionesHtml = rutasDisp.map(rm =>
+        `<option value="${rm.id}" ${Number(rutaActualId) === Number(rm.id) ? 'selected' : ''}>${rm.nombre} (${rm.codigo})</option>`
+    ).join('');
+
+    let seleccion = null;
+    if (typeof Swal !== 'undefined') {
+        const resSw = await Swal.fire({
+            title: `Asignar Ruta · #${codigoPedido || ('NL-' + pedidoNodoId)}`,
+            html: `
+                <div style="text-align:left; font-size:0.9rem;">
+                    <label style="display:block; font-weight:700; margin-bottom:6px;">Ruta Maestra de reparto</label>
+                    <select id="swal-rm-pedido-sel" class="swal2-select" style="width:100%; margin:0 0 12px 0; display:block;">
+                        ${opcionesHtml}
+                    </select>
+                    <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem;">
+                        <input type="checkbox" id="swal-rm-guardar-vecino">
+                        <span>Recordar esta ruta para futuras compras de este cliente</span>
+                    </label>
+                </div>
+            `,
+            showCancelButton: true,
+            confirmButtonText: 'Guardar ruta',
+            cancelButtonText: 'Cancelar',
+            preConfirm: () => ({
+                ruta_maestra_id: Number(document.getElementById('swal-rm-pedido-sel')?.value || 0),
+                guardar_asignacion_vecino: Boolean(document.getElementById('swal-rm-guardar-vecino')?.checked)
+            })
+        });
+        if (!resSw.isConfirmed || !resSw.value?.ruta_maestra_id) return;
+        seleccion = resSw.value;
+    } else {
+        const idIng = window.prompt('ID Ruta Maestra a asignar:', String(rutasDisp[0].id));
+        if (!idIng) return;
+        seleccion = { ruta_maestra_id: Number(idIng), guardar_asignacion_vecino: false };
+    }
+
+    try {
+        const resp = await fetch(`/api/logistica/rutas-maestras/pedidos-locales/${Number(pedidoNodoId)}/asignar-ruta`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(seleccion)
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.success) {
+            throw new Error(data.error || 'No se pudo asignar la ruta.');
+        }
+        if (typeof cargarPedidosDisponibles === 'function') {
+            await cargarPedidosDisponibles();
+        }
+        if (typeof Swal !== 'undefined') {
+            Swal.fire('Ruta asignada', `Pedido #${codigoPedido || pedidoNodoId} → ${data.data?.ruta_maestra_nombre || ''}`, 'success');
+        }
+    } catch (err) {
+        if (typeof Swal !== 'undefined') {
+            Swal.fire('Error', err.message, 'error');
+        }
     }
 };

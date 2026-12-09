@@ -503,7 +503,7 @@ class RutasModel {
 
             // Validar que la ruta existe y está en estado ARMANDO
             const rutaQuery = await client.query(
-                'SELECT id, estado FROM rutas WHERE id = $1 FOR UPDATE',
+                'SELECT id, estado, ruta_maestra_id FROM rutas WHERE id = $1 FOR UPDATE',
                 [id_ruta]
             );
 
@@ -548,6 +548,7 @@ class RutasModel {
                     `SELECT COALESCE(MAX(orden_entrega_lamda), 0) AS max_ord FROM public.nodos_pedidos_vecinos WHERE id_ruta_lamda = $1::int`,
                     [id_ruta]
                 );
+                const rmIdDeRuta = rutaQuery.rows[0].ruta_maestra_id ? Number(rutaQuery.rows[0].ruta_maestra_id) : null;
                 let nextOrd = Number(maxOrdRes.rows[0]?.max_ord || 0);
                 for (const nlId of idsNodosLocales) {
                     nextOrd += 1;
@@ -557,9 +558,10 @@ class RutasModel {
                              orden_entrega_lamda = COALESCE(orden_entrega_lamda, $2::int),
                              estado_entrega_lamda = 'ASIGNADO',
                              en_hoja_ruta = true,
+                             ruta_maestra_id = COALESCE(ruta_maestra_id, $4::int),
                              updated_at = NOW()
                          WHERE id = $3::int`,
-                        [id_ruta, nextOrd, nlId]
+                        [id_ruta, nextOrd, nlId, rmIdDeRuta]
                     );
                 }
                 await client.query(
