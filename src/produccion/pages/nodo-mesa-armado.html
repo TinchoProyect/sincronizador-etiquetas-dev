@@ -1856,43 +1856,54 @@
             }
         }
 
-        async function abrirModalEtiquetaFulfillmentZpl(pedidoId) {
+        async function abrirModalEtiquetaFulfillmentZpl(pedidoId, copias = 1) {
             try {
-                const res = await fetch(`/api/produccion/nodos/deposito/fulfillment/${pedidoId}/etiqueta-zpl`);
+                const cantPares = Math.min(10, Math.max(1, parseInt(copias, 10) || 1));
+                const res = await fetch(`/api/produccion/nodos/deposito/fulfillment/${pedidoId}/etiqueta-zpl?copias=${cantPares}`);
                 const data = await res.json();
                 if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo generar la etiqueta Marca Blanca');
-                mostrarModalEtiquetaFulfillmentData(pedidoId, data);
+                mostrarModalEtiquetaFulfillmentData(pedidoId, data, cantPares);
             } catch (err) {
                 Swal.fire({ icon: 'error', title: 'Error', text: err.message, background: '#151e2e', color: '#f8fafc' });
             }
         }
 
-        function mostrarModalEtiquetaFulfillmentData(pedidoId, etq) {
+        function mostrarModalEtiquetaFulfillmentData(pedidoId, etq, cantPares = 1) {
+            const optsCopias = [1, 2, 3, 4, 5, 6, 8, 10].map(n => `<option value="${n}" ${n === Number(cantPares) ? 'selected' : ''}>${n} ${n === 1 ? 'par (2 etiquetas)' : `pares (${n * 2} etiquetas)`}</option>`).join('');
             Swal.fire({
-                title: `🏷️ Etiqueta Marca Blanca ${esc(etq.nombre_marca || '')} (#${esc(etq.pedido_codigo || '')})`,
+                title: `🏷️ Par Zebra ${esc(etq.nombre_marca || '')} (#${esc(etq.pedido_codigo || '')})`,
                 width: '920px',
                 background: '#151e2e',
                 color: '#f8fafc',
                 html: `
                     <div style="text-align:left; display:flex; flex-direction:column; gap:12px; font-size:0.83rem;">
-                        <div style="padding:9px 12px; border-radius:8px; background:rgba(16,185,129,0.14); border:1px solid #10b981; color:#a7f3d0;">
-                            ✅ <strong>Cara Cliente (Izquierda):</strong> 100% identidad ${esc(etq.nombre_marca)} (0 menciones a LAMDA) + QR de seguimiento <code>${esc(etq.qr_seguimiento_url || '')}</code>.<br>
-                            🏷️ <strong>Talón Interno Depósito LAMDA (Derecha):</strong> SKUs oficiales deterministas, peso controlado y sello horario de armado.
+                        <div style="padding:9px 12px; border-radius:8px; background:rgba(16,185,129,0.14); border:1px solid #10b981; color:#a7f3d0; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                            <div>
+                                ✅ <strong>Izquierda:</strong> Logo térmico 1-bit de ${esc(etq.nombre_marca)} centrado (0-"LAMDA").<br>
+                                👤 <strong>Derecha:</strong> ${esc(etq.destinatario_nombre || '-')}${etq.destinatario_telefono ? ` · Tel: ${esc(etq.destinatario_telefono)}` : ''} · <code>#${esc(etq.pedido_codigo || '')}</code> (Sin QR).
+                            </div>
+                            <div>
+                                <label style="font-size:0.74rem; font-weight:800; color:#e2e8f0;">Bultos / Pares: </label>
+                                <select onchange="abrirModalEtiquetaFulfillmentZpl(${Number(pedidoId)}, this.value)"
+                                    style="padding:5px 8px; border-radius:6px; background:#0f172a; color:#f8fafc; border:1px solid #334155; font-weight:700;">
+                                    ${optsCopias}
+                                </select>
+                            </div>
                         </div>
                         <div style="background:#0f172a; border:1px solid #334155; border-radius:10px; padding:12px; text-align:center;">
-                            <img src="${etq.preview_rollo_base64}" alt="Preview Etiqueta Fulfillment" style="max-width:100%; border-radius:6px;">
+                            <img src="${etq.preview_rollo_base64}" alt="Preview Par Zebra Asimétrico" style="max-width:100%; border-radius:6px;">
                         </div>
                         <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-                            <a href="/api/produccion/nodos/deposito/fulfillment/${pedidoId}/etiqueta-zpl?download=1"
+                            <a href="/api/produccion/nodos/deposito/fulfillment/${pedidoId}/etiqueta-zpl?download=1&copias=${Number(cantPares)}"
                                 class="btn-action" style="background:rgba(56,189,248,0.18); color:#7dd3fc; border:1px solid #38bdf8; text-decoration:none;">
                                 💾 Descargar Archivo .ZPL (Zebra ZD220)
                             </a>
-                            <span style="font-size:0.75rem; color:#94a3b8;">Hojas térmicas: ${etq.total_hojas || 1} · Artículos: ${etq.total_items || 0}</span>
+                            <span style="font-size:0.75rem; color:#94a3b8;">Pares en rollo: ${etq.total_hojas || cantPares}</span>
                         </div>
                     </div>
                 `,
                 showCancelButton: true,
-                confirmButtonText: '🖨️ Imprimir en Zebra',
+                confirmButtonText: `🖨️ Imprimir ${cantPares} ${Number(cantPares) === 1 ? 'par' : 'pares'} en Zebra`,
                 cancelButtonText: 'Cerrar',
                 confirmButtonColor: '#10b981'
             }).then(async (r) => {

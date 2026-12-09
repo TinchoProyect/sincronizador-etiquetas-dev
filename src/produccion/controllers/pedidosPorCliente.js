@@ -1652,13 +1652,14 @@ const actualizarSecuenciaPresupuestos = async (req, res) => {
         
         console.log(`✅ [SECUENCIA] Actualizados: ${result.rowCount} presupuestos`);
         
+        let nodosSyncResumen = null;
         if (result.rowCount > 0) {
             try {
                 const idsSinc = Array.from(new Set([
                     ...presupuestos_ids.map(x => String(x)),
                     ...result.rows.map(r => String(r.id_presupuesto_ext || r.id))
                 ]));
-                await sincronizarCambioSecuenciaDesdeLamda(idsSinc, nueva_secuencia);
+                nodosSyncResumen = await sincronizarCambioSecuenciaDesdeLamda(idsSinc, nueva_secuencia);
             } catch (errNodoSync) {
                 console.warn('⚠️ [SECUENCIA] Advertencia sincronizando secuencia con Nodo Barrial:', errNodoSync.message);
             }
@@ -1688,6 +1689,7 @@ const actualizarSecuenciaPresupuestos = async (req, res) => {
             actualizados: result.rowCount,
             nueva_secuencia: nueva_secuencia,
             presupuestos: result.rows,
+            nodos_sync: nodosSyncResumen,
             message: `${result.rowCount} presupuesto(s) actualizado(s) a secuencia "${nueva_secuencia}"`,
             timestamp: new Date().toISOString()
         });

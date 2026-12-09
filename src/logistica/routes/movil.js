@@ -966,7 +966,7 @@ router.post('/entregas/escanear-qr', async (req, res) => {
                         token = hashSegments[hashSegments.length - 1].trim();
                     }
                 } else {
-                    const queryId = urlObj.searchParams.get('id') || urlObj.searchParams.get('hash') || urlObj.searchParams.get('p');
+                    const queryId = urlObj.searchParams.get('seguimiento') || urlObj.searchParams.get('id') || urlObj.searchParams.get('hash') || urlObj.searchParams.get('p');
                     if (queryId) {
                         token = queryId.trim();
                     } else {
@@ -1007,6 +1007,36 @@ router.post('/entregas/escanear-qr', async (req, res) => {
         const client = await req.db.connect();
         try {
             await client.query('BEGIN');
+
+            // 0. Reconocer QR de Hoja A4 / Parada de Nodo Local (?seguimiento=<tracking_token> / NB-XXXX / NL-id)
+            const nlRes = await client.query(
+                `SELECT npv.id, npv.codigo_pedido, npv.vecino_nombre, npv.estado_operativo, npv.estado_entrega_lamda
+                 FROM public.nodos_pedidos_vecinos npv
+                 WHERE npv.tracking_token = $1
+                    OR UPPER(npv.codigo_pedido) = UPPER($1)
+                    OR ('NL-' || npv.id::text) = UPPER($1)
+                 LIMIT 1`,
+                [token]
+            );
+            if (nlRes.rows.length > 0) {
+                const nlPed = nlRes.rows[0];
+                const notasRaw = req.body.nota || observaciones_chofer || 'Entrega confirmada vía escáner QR en calle';
+                const entregaNl = await confirmarEntregaNodoLocal(client, {
+                    pedidoId: nlPed.id,
+                    receptorNombre: nlPed.vecino_nombre || 'Comprador',
+                    observaciones: notasRaw,
+                    latitud: latitud ?? null,
+                    longitud: longitud ?? null
+                });
+                await client.query('COMMIT');
+                return res.json({
+                    success: true,
+                    es_nodo_local: true,
+                    id_presupuesto: `NL-${nlPed.id}`,
+                    message: `Entrega de pedido #${nlPed.codigo_pedido} registrada mediante QR`,
+                    data: entregaNl
+                });
+            }
 
             // 1. Buscar el presupuesto por UUID en id_presupuesto_ext o en b2b_pedidos_mapeo
             const queryFind = `

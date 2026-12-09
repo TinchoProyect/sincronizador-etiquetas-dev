@@ -554,9 +554,10 @@ async function main() {
         const etq = etqRes.json.etiqueta || etqRes.json;
         assert(etq.zpl_cara_cliente && etq.preview_rollo_base64, 'Debe generar ZPL y preview_rollo_base64');
         assert.strictEqual(/\blamda\b/i.test(etq.zpl_cara_cliente), false, 'Cara cliente ZPL debe tener 0 menciones a LAMDA');
-        assert(etq.zpl_cara_cliente.includes('^GFA,2668,2668,46,'), 'Cara cliente ZPL debe embeber ^GFA térmico real de Pulpha');
-        assert(etq.zpl_cara_cliente.includes('ENV-'), 'Cara cliente ZPL debe mostrar tracking ENV-* Marca Blanca');
-        assert(etq.zpl_cara_cliente.includes('ENVIO A DOMICILIO'), 'Sin ruta asignada, ZPL debe mostrar ENVIO A DOMICILIO limpio');
+        assert.strictEqual(etq.zpl_cara_cliente.includes('^BQ'), false, 'Cara cliente ZPL NO debe incluir QR (^BQ)');
+        assert(etq.zpl_cara_cliente.includes('^GFA,'), 'Cara cliente ZPL debe embeber ^GFA térmico real de Pulpha');
+        assert(/#NB-\d+/i.test(etq.zpl_cara_cliente), `Cara cliente ZPL debe mostrar micro-referencia #NB-*:\n${etq.zpl_cara_cliente}`);
+        assert(etq.zpl_cara_cliente.includes('TEL:'), 'Cara cliente ZPL debe incluir teléfono del destinatario');
 
         if (process.env.PULPHA_ZPL_PREVIEW_OUT && String(etq.preview_rollo_base64 || '').startsWith('data:image/png;base64,')) {
             const b64 = etq.preview_rollo_base64.replace(/^data:image\/png;base64,/, '');

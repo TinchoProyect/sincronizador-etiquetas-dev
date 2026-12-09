@@ -357,16 +357,21 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
             header.style.gap = '8px';
 
             const spanTituloNodo = document.createElement('span');
-            const codCanastoTxt = primerNodoInfo.codigo_canasto ? ` · Canasto ${primerNodoInfo.codigo_canasto}` : '';
-            spanTituloNodo.innerHTML = `<strong>🏘️ ${primerNodoInfo.nombre_marca}</strong> <span style="font-weight:500; font-size:0.92em; color:#166534;">(Nodo · Gestor: ${primerNodoInfo.gestor_nombre || '-'}${codCanastoTxt})</span> — <strong>${presupuestosDistintosSeccion} ${presupuestosDistintosSeccion === 1 ? 'canasto de vecino' : 'canastos de vecinos'}</strong> · ${totalUnidadesSeccion} bolsas/u. (${articulosDistintosSeccion} artículos distintos)`;
+            const esCanastoNodo = Boolean(primerNodoInfo.codigo_canasto);
+            const codCanastoTxt = esCanastoNodo ? ` · Canasto ${primerNodoInfo.codigo_canasto}` : '';
+            const sustantivoPedidos = esCanastoNodo
+                ? (presupuestosDistintosSeccion === 1 ? 'canasto de vecino' : 'canastos de vecinos')
+                : (presupuestosDistintosSeccion === 1 ? 'pedido de cliente' : 'pedidos de clientes');
+            spanTituloNodo.innerHTML = `<strong>🏘️ ${primerNodoInfo.nombre_marca}</strong> <span style="font-weight:500; font-size:0.92em; color:#166534;">(Nodo · Gestor: ${primerNodoInfo.gestor_nombre || '-'}${codCanastoTxt})</span> — <strong>${presupuestosDistintosSeccion} ${sustantivoPedidos}</strong> · ${totalUnidadesSeccion} bolsas/u. (${articulosDistintosSeccion} artículos distintos)`;
             header.appendChild(spanTituloNodo);
 
-            if (primerNodoInfo.codigo_canasto) {
-                const accionesHeaderNodo = document.createElement('div');
-                accionesHeaderNodo.style.display = 'flex';
-                accionesHeaderNodo.style.gap = '6px';
-                accionesHeaderNodo.style.alignItems = 'center';
+            const accionesHeaderNodo = document.createElement('div');
+            accionesHeaderNodo.style.display = 'flex';
+            accionesHeaderNodo.style.gap = '6px';
+            accionesHeaderNodo.style.alignItems = 'center';
+            accionesHeaderNodo.style.flexWrap = 'wrap';
 
+            if (esCanastoNodo) {
                 const btnEtiquetasHeader = document.createElement('button');
                 btnEtiquetasHeader.type = 'button';
                 btnEtiquetasHeader.textContent = '🏷️ Etiquetas Zebra / QR Canasto';
@@ -382,47 +387,73 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
                     }
                 });
                 accionesHeaderNodo.appendChild(btnEtiquetasHeader);
-
-                if (containerId === 'pedidos-armar' || containerId === 'pedidos-listo' || containerId === 'pedidos-retira') {
-                    const btnReimprimirNodoHeader = document.createElement('button');
-                    btnReimprimirNodoHeader.type = 'button';
-                    btnReimprimirNodoHeader.textContent = '🖨️ Reimprimir Hojas Nodo';
-                    btnReimprimirNodoHeader.title = 'Abrir 1 Hoja Resumen LAMDA → Nodo + Hojas Individuales Marca Blanca de los Vecinos';
-                    btnReimprimirNodoHeader.className = 'admin-button';
-                    btnReimprimirNodoHeader.style.padding = '4px 10px';
-                    btnReimprimirNodoHeader.style.fontSize = '11.5px';
-                    btnReimprimirNodoHeader.style.background = '#15803d';
-                    btnReimprimirNodoHeader.style.color = '#ffffff';
-                    btnReimprimirNodoHeader.addEventListener('click', (e) => {
+            } else if (containerId === 'pedidos-armar' || containerId === 'pedidos-listo' || containerId === 'pedidos-retira') {
+                const listaVecinosSeccion = Array.from(new Set((cliente.articulos || []).map(a => a.presupuesto_id).filter(Boolean)))
+                    .map(cod => vecinosClienteObj[cod])
+                    .filter(Boolean);
+                if (listaVecinosSeccion.length > 0) {
+                    const btnZebraDirecto = document.createElement('button');
+                    btnZebraDirecto.type = 'button';
+                    btnZebraDirecto.textContent = '🏷️ Reimprimir Zebra';
+                    btnZebraDirecto.title = 'Vista previa y reimpresión de etiquetas térmicas Zebra [Logo | Cliente + Teléfono]';
+                    btnZebraDirecto.className = 'admin-button';
+                    btnZebraDirecto.style.padding = '4px 10px';
+                    btnZebraDirecto.style.fontSize = '11.5px';
+                    btnZebraDirecto.style.background = '#0f766e';
+                    btnZebraDirecto.style.color = '#ffffff';
+                    btnZebraDirecto.addEventListener('click', (e) => {
                         e.stopPropagation();
-                        const idsSeccion = Array.from(new Set((cliente.articulos || []).map(a => a.presupuesto_id).filter(Boolean)));
-                        if (idsSeccion.length === 0) return;
-                        const fechaCorteInput = document.getElementById('fecha-corte');
-                        const fechaCorte = (fechaCorteInput && fechaCorteInput.value) ? fechaCorteInput.value : new Date().toISOString().slice(0, 10);
-                        const urlReprint = `${base}/impresion-presupuesto?fecha=${fechaCorte}&cliente_id=${cliente.cliente_id}&presupuestos_ext_ids=${encodeURIComponent(idsSeccion.join(','))}&formato=pdf&contexto=produccion`;
-                        window.open(urlReprint, 'lamda_remito_print');
-                    });
-                    accionesHeaderNodo.appendChild(btnReimprimirNodoHeader);
-                }
-
-                if (containerId === 'pedidos-listo' || containerId === 'pedidos-retira') {
-                    const btnEntregaQrHeader = document.createElement('button');
-                    btnEntregaQrHeader.type = 'button';
-                    btnEntregaQrHeader.textContent = '📲 Entregar Canasto QR al Gestor';
-                    btnEntregaQrHeader.className = 'admin-button';
-                    btnEntregaQrHeader.style.padding = '4px 10px';
-                    btnEntregaQrHeader.style.fontSize = '11.5px';
-                    btnEntregaQrHeader.style.background = '#0d9488';
-                    btnEntregaQrHeader.style.color = '#ffffff';
-                    btnEntregaQrHeader.addEventListener('click', (e) => {
-                        e.stopPropagation();
-                        if (typeof window.abrirModalEntregaQrCanastoLamda === 'function') {
-                            window.abrirModalEntregaQrCanastoLamda(primerNodoInfo.codigo_canasto, cliente.cliente_id);
+                        if (typeof window.abrirModalReimprimirZebraPedidosNodo === 'function') {
+                            window.abrirModalReimprimirZebraPedidosNodo(primerNodoInfo.nombre_marca, listaVecinosSeccion);
                         }
                     });
-                    accionesHeaderNodo.appendChild(btnEntregaQrHeader);
+                    accionesHeaderNodo.appendChild(btnZebraDirecto);
                 }
+            }
 
+            if (containerId === 'pedidos-armar' || containerId === 'pedidos-listo' || containerId === 'pedidos-retira') {
+                const btnReimprimirNodoHeader = document.createElement('button');
+                btnReimprimirNodoHeader.type = 'button';
+                btnReimprimirNodoHeader.textContent = esCanastoNodo ? '🖨️ Reimprimir Hojas Nodo' : '🖨️ Reimprimir Hoja A4';
+                btnReimprimirNodoHeader.title = esCanastoNodo
+                    ? 'Abrir Hoja Resumen LAMDA → Nodo + Hojas Individuales Marca Blanca'
+                    : 'Reimprimir Hoja A4 Marca Blanca del pedido';
+                btnReimprimirNodoHeader.className = 'admin-button';
+                btnReimprimirNodoHeader.style.padding = '4px 10px';
+                btnReimprimirNodoHeader.style.fontSize = '11.5px';
+                btnReimprimirNodoHeader.style.background = '#15803d';
+                btnReimprimirNodoHeader.style.color = '#ffffff';
+                btnReimprimirNodoHeader.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    const idsSeccion = Array.from(new Set((cliente.articulos || []).map(a => a.presupuesto_id).filter(Boolean)));
+                    if (idsSeccion.length === 0) return;
+                    const fechaCorteInput = document.getElementById('fecha-corte');
+                    const fechaCorte = (fechaCorteInput && fechaCorteInput.value) ? fechaCorteInput.value : new Date().toISOString().slice(0, 10);
+                    const urlReprint = `${base}/impresion-presupuesto?fecha=${fechaCorte}&cliente_id=${cliente.cliente_id}&presupuestos_ext_ids=${encodeURIComponent(idsSeccion.join(','))}&formato=pdf&contexto=produccion`;
+                    window.open(urlReprint, 'lamda_remito_print');
+                });
+                accionesHeaderNodo.appendChild(btnReimprimirNodoHeader);
+            }
+
+            if (esCanastoNodo && (containerId === 'pedidos-listo' || containerId === 'pedidos-retira')) {
+                const btnEntregaQrHeader = document.createElement('button');
+                btnEntregaQrHeader.type = 'button';
+                btnEntregaQrHeader.textContent = '📲 Entregar Canasto QR al Gestor';
+                btnEntregaQrHeader.className = 'admin-button';
+                btnEntregaQrHeader.style.padding = '4px 10px';
+                btnEntregaQrHeader.style.fontSize = '11.5px';
+                btnEntregaQrHeader.style.background = '#0d9488';
+                btnEntregaQrHeader.style.color = '#ffffff';
+                btnEntregaQrHeader.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    if (typeof window.abrirModalEntregaQrCanastoLamda === 'function') {
+                        window.abrirModalEntregaQrCanastoLamda(primerNodoInfo.codigo_canasto, cliente.cliente_id);
+                    }
+                });
+                accionesHeaderNodo.appendChild(btnEntregaQrHeader);
+            }
+
+            if (accionesHeaderNodo.childElementCount > 0) {
                 header.appendChild(accionesHeaderNodo);
             }
         } else if (containerId === 'pedidos-standby-container' && cliente.nodo_pedido_id) {

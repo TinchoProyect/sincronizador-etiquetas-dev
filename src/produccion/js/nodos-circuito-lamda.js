@@ -567,4 +567,74 @@
     });
 
     window.recargarCircuitoNodosLamda = cargarEstadoCircuitoNodos;
+
+    window.verYReimprimirEtiquetaAsimetricaNodo = async function (pedidoId, copias = 1, listaParaSelector = null, nombreMarca = '') {
+        try {
+            const cantPares = Math.min(10, Math.max(1, parseInt(copias, 10) || 1));
+            const res = await fetch(`/api/produccion/nodos/pedidos/${encodeURIComponent(pedidoId)}/etiqueta?copias=${cantPares}`);
+            const data = await res.json();
+            if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo generar la etiqueta Zebra');
+            window.__ultimaEtiquetaPreviewNodo = {
+                titulo: `Par Zebra ${data.nombre_marca || nombreMarca} — #${data.pedido_codigo || pedidoId} (${cantPares} ${cantPares === 1 ? 'par' : 'pares'})`,
+                previewDataUrl: data.preview_rollo_base64,
+                zplCode: data.zpl
+            };
+            const opcionesPed = Array.isArray(listaParaSelector) && listaParaSelector.length > 1
+                ? `<div style="margin-bottom:8px;">
+                        <label style="font-size:12px; font-weight:700;">Pedido: </label>
+                        <select id="swal-zebra-sel-pedido" style="padding:4px 8px; border-radius:5px; border:1px solid #cbd5e1;"
+                            onchange="window.verYReimprimirEtiquetaAsimetricaNodo(this.value, document.getElementById('swal-zebra-sel-copias')?.value || 1, window.__ultimaListaPedidosZebraNodo, '${String(nombreMarca || '').replace(/'/g, '')}')">
+                            ${listaParaSelector.map(v => `<option value="${v.pedido_id}" ${Number(v.pedido_id) === Number(pedidoId) ? 'selected' : ''}>#${v.codigo_pedido} — ${v.vecino_nombre}</option>`).join('')}
+                        </select>
+                   </div>`
+                : '';
+            if (Array.isArray(listaParaSelector)) {
+                window.__ultimaListaPedidosZebraNodo = listaParaSelector;
+            }
+            const optsCopias = [1, 2, 3, 4, 5, 6, 8, 10].map(n => `<option value="${n}" ${n === cantPares ? 'selected' : ''}>${n} ${n === 1 ? 'par (2 etiquetas)' : `pares (${n * 2} etiquetas)`}</option>`).join('');
+            Swal.fire({
+                title: `🏷️ Par Zebra — #${data.pedido_codigo || pedidoId}`,
+                width: '780px',
+                html: `
+                    <div style="text-align:center;">
+                        <div style="display:flex; justify-content:center; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:10px;">
+                            ${opcionesPed}
+                            <div>
+                                <label style="font-size:12px; font-weight:700;">Cantidad de bultos / pares: </label>
+                                <select id="swal-zebra-sel-copias" style="padding:4px 8px; border-radius:5px; border:1px solid #cbd5e1;"
+                                    onchange="window.verYReimprimirEtiquetaAsimetricaNodo(${Number(pedidoId)}, this.value, window.__ultimaListaPedidosZebraNodo, '${String(nombreMarca || '').replace(/'/g, '')}')">
+                                    ${optsCopias}
+                                </select>
+                            </div>
+                        </div>
+                        <div style="background:#f1f5f9; padding:12px; border-radius:8px; border:1px solid #cbd5e1; margin-bottom:10px;">
+                            <img src="${data.preview_rollo_base64}" alt="Preview Par Asimétrico Zebra" style="max-width:100%; height:auto; border-radius:4px; box-shadow:0 2px 8px rgba(0,0,0,0.12);" />
+                        </div>
+                        <div style="font-size:12px; color:#475569; margin-bottom:10px;">
+                            Izquierda: <strong>${data.nombre_marca}</strong> (1-bit) · Derecha: <strong>${data.destinatario_nombre || '-'}</strong>${data.destinatario_telefono ? ` · Tel: ${data.destinatario_telefono}` : ''} (Sin QR)
+                        </div>
+                        <div style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap;">
+                            <button type="button" onclick="window.__imprimirUltimaEtiquetaPreviewNodo()"
+                                style="background:#0f172a; color:#fff; border:none; border-radius:6px; padding:8px 16px; font-size:13px; font-weight:700; cursor:pointer;">
+                                🖨️ Enviar ${cantPares} ${cantPares === 1 ? 'par' : 'pares'} a Zebra
+                            </button>
+                            <button type="button" onclick="window.__imprimirImagenRespaldoNavegadorNodo()"
+                                style="background:#e2e8f0; color:#334155; border:1px solid #cbd5e1; border-radius:6px; padding:8px 12px; font-size:12px; font-weight:700; cursor:pointer;">
+                                🖼️ Imprimir respaldo navegador
+                            </button>
+                        </div>
+                    </div>
+                `,
+                confirmButtonColor: '#16a34a',
+                confirmButtonText: 'Cerrar'
+            });
+        } catch (err) {
+            alert('Error cargando etiqueta Zebra: ' + err.message);
+        }
+    };
+
+    window.abrirModalReimprimirZebraPedidosNodo = function (nombreMarca, listaVecinos = []) {
+        if (!Array.isArray(listaVecinos) || listaVecinos.length === 0) return;
+        return window.verYReimprimirEtiquetaAsimetricaNodo(listaVecinos[0].pedido_id, 1, listaVecinos, nombreMarca);
+    };
 })();

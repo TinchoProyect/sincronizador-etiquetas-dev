@@ -1889,6 +1889,7 @@ async function obtenerFichaDetalleNodo(idOrSlug, { calcularProximaEntregaFn = nu
                     COALESCE(npv.retencion_fiscal_margen, 0)::numeric(14,2) AS retencion_fiscal_margen,
                     npv.ganancia_total_gestor,
                     npv.tracking_token, npv.hito_tracking_actual, npv.created_at,
+                    npv.cliente_confirmo_recepcion_at, npv.calificacion_estrellas, npv.calificacion_comentario, npv.calificacion_at,
                     nle.codigo_canasto,
                     COALESCE(it.total_unidades, 0)::int AS total_unidades,
                     COALESCE(it.resumen_items, '') AS resumen_items

@@ -357,7 +357,8 @@ async function main() {
         const zplRes = await nodosService.generarEtiquetaDePedidoExistente(ped2Id);
         assert(zplRes && zplRes.zpl_cara_cliente);
         assert.strictEqual(/\blamda\b/i.test(zplRes.zpl_cara_cliente), false, 'ZPL cara cliente 0 LAMDA');
-        assert(/HORARIO:\s*13/i.test(zplRes.zpl_cara_cliente), `ZPL debe incluir micro-línea HORARIO:\n${zplRes.zpl_cara_cliente}`);
+        assert.strictEqual(zplRes.zpl_cara_cliente.includes('^BQ'), false, 'ZPL Zebra simple NO debe incluir QR (^BQ)');
+        assert(zplRes.zpl_cara_cliente.includes('CARLA GOMEZ') && zplRes.zpl_cara_cliente.includes('TEL:'), `ZPL derecha debe incluir destinatario y teléfono:\n${zplRes.zpl_cara_cliente}`);
         assert.strictEqual(zplRes.zpl_cara_cliente.includes('406'), false, 'ZPL NO debe incluir dirección alternativa');
         assert.strictEqual(/trabajo/i.test(zplRes.zpl_cara_cliente), false, 'ZPL NO debe incluir alias alternativo');
         console.log('✅ [4/7] Snapshot alternativo, privacidad tracking y etiqueta ZPL principal-only OK.');

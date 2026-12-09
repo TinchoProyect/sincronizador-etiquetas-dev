@@ -9693,7 +9693,8 @@
       const hito = Number(p.hito_tracking_actual || 1);
 
       if (esPostal) {
-        const opLbl = p.postal_operador === 'ANDREANI' ? 'Andreani' : 'Correo Argentino';
+        const esRutaLocalOp = ['ENVIO_LOCAL_PROGRAMADO', 'LOGISTICA_LOCAL_LAMDA'].includes(String(p.postal_operador || '').toUpperCase()) || Boolean(p.ruta_maestra_id);
+        const opLbl = esRutaLocalOp ? 'Envío a domicilio' : (p.postal_operador === 'ANDREANI' ? 'Andreani' : 'Correo Argentino');
         const guia = String(p.postal_numero_tracking || '').trim();
         const esEfvoMeta = String(p.medio_pago || '').toUpperCase() === 'EFECTIVO';
         if (hito <= 1) {
@@ -9987,7 +9988,13 @@
               </button>
             </div>
           ` : ''}
-          <div style="display:flex; gap:6px; flex-wrap:wrap; padding-bottom:10px; margin-bottom:12px; border-bottom:1px solid var(--border);">
+          <div style="display:flex; gap:6px; flex-wrap:wrap; padding-bottom:10px; margin-bottom:12px; border-bottom:1px solid var(--border); align-items:center;">
+            ${Number(GSTATE.nodo?.total_calificaciones || 0) > 0 ? `
+              <span data-testid="chip-calificacion-promedio-nodo"
+                style="padding:5px 10px; border-radius:999px; background:#fffbeb; border:1px solid #fcd34d; color:#92400e; font-size:0.79rem; font-weight:900;">
+                ⭐ ${Number(GSTATE.nodo.calificacion_promedio).toFixed(1)}/5 (${Number(GSTATE.nodo.total_calificaciones)} ${Number(GSTATE.nodo.total_calificaciones) === 1 ? 'calificación' : 'calificaciones'})
+              </span>
+            ` : ''}
             <button type="button" class="btn-soft" onclick="filtrarEstadoPagoPedidosGestor('TODOS')"
               style="min-height:36px; font-size:0.82rem; padding:5px 10px; ${GSTATE.filtroPagoPedidos === 'TODOS' ? 'background:#25130b; color:#fff; border-color:#25130b;' : ''}">
               Pagos: Todos
@@ -10034,7 +10041,8 @@
               const compAvisoPed = avisosPed.find(a => a.tiene_comprobante);
               const titularAvisoPed = avisosPed.find(a => a.titular_emisor)?.titular_emisor || '';
 
-              const opLbl = p.postal_operador === 'ANDREANI' ? 'Andreani' : 'Correo Argentino';
+              const esRutaLocalPed = ['ENVIO_LOCAL_PROGRAMADO', 'LOGISTICA_LOCAL_LAMDA'].includes(String(p.postal_operador || '').toUpperCase()) || Boolean(p.ruta_maestra_id);
+              const opLbl = esRutaLocalPed ? 'Envío a domicilio' : (p.postal_operador === 'ANDREANI' ? 'Andreani' : 'Correo Argentino');
               const guiaPostal = String(p.postal_numero_tracking || '').trim();
               const urlCarrier = String(p.postal_url_tracking_carrier || '').trim();
               const lineaEntregaHtml = esPostal
@@ -10068,6 +10076,14 @@
                       <div style="font-size:0.84rem; font-weight:700; color:var(--text); margin-top:4px; line-height:1.35;">
                         ${lineaEntregaHtml}
                       </div>
+                      ${(p.cliente_confirmo_recepcion_at || p.calificacion_estrellas != null || p.calificacion_comentario) ? `
+                        <div data-testid="gestor-postventa-pedido-${p.id}"
+                          style="margin-top:6px; padding:6px 9px; border-radius:9px; background:#fffbeb; border:1px solid #fde68a; font-size:0.78rem; color:#78350f; display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+                          ${p.cliente_confirmo_recepcion_at ? `<span style="font-weight:900; color:#15803d;">✓ Cliente confirmó recepción</span>` : ''}
+                          ${p.calificacion_estrellas != null ? `<span style="font-weight:900; color:#b45309;">${'★'.repeat(Number(p.calificacion_estrellas))}${'☆'.repeat(Math.max(0, 5 - Number(p.calificacion_estrellas)))} (${Number(p.calificacion_estrellas)}/5)</span>` : ''}
+                          ${p.calificacion_comentario ? `<span style="font-style:italic; color:#451a03;">“${esc(p.calificacion_comentario)}”</span>` : ''}
+                        </div>
+                      ` : ''}
                     </div>
                     <div style="text-align:right;">
                       <div style="font-weight:900; font-size:1.05rem; color:var(--text);">${fmt(p.total_vecino)}</div>

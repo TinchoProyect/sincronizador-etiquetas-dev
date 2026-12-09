@@ -1764,6 +1764,25 @@ router.get('/tienda/:slug/seguimiento/:token', async (req, res) => {
 });
 
 /**
+ * POST /api/produccion/nodos/tienda/:slug/seguimiento/:token/postventa
+ * Confirmación opcional de recepción del comprador y calificación 1..5 estrellas + comentario Marca Blanca.
+ * Independiente del circuito de entrega del chofer (no modifica ruta ni estado logístico).
+ */
+router.post('/tienda/:slug/seguimiento/:token/postventa', limitarConsultasPublicasSeguimiento, async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const data = await nodosService.registrarPostventaClientePorToken(
+            req.params.slug,
+            req.params.token,
+            req.body || {}
+        );
+        res.json({ ok: true, ...data });
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * GET /api/produccion/nodos/seguimiento/:token
  * Seguimiento directo por token criptográfico sin requerir slug en la URL
  */
@@ -1789,6 +1808,25 @@ router.get('/seguimiento/:token', async (req, res) => {
         res.json({ ok: true, ...data });
     } catch (error) {
         res.status(404).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * POST /api/produccion/nodos/tienda/:slug/seguimiento/:token/postventa
+ * Confirmación opcional de recepción del comprador y calificación 1..5 estrellas + comentario Marca Blanca.
+ * Independiente del circuito de entrega del chofer (no modifica ruta ni estado logístico).
+ */
+router.post('/tienda/:slug/seguimiento/:token/postventa', limitarConsultasPublicasSeguimiento, async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const data = await nodosService.registrarPostventaClientePorToken(
+            req.params.slug,
+            req.params.token,
+            req.body || {}
+        );
+        res.json({ ok: true, ...data });
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
     }
 });
 
@@ -2546,7 +2584,8 @@ router.get('/pedidos/:pedidoId/etiqueta', async (req, res) => {
         const etiqueta = await nodosService.obtenerEtiquetaDePedidoAutorizada(req.params.pedidoId, {
             requerirAutorizacion: esPublico || Boolean(gestorToken) || Boolean(trackingToken),
             gestorToken,
-            trackingToken
+            trackingToken,
+            copias: req.query?.copias
         });
         res.json({ ok: true, ...etiqueta });
     } catch (error) {
@@ -2721,7 +2760,9 @@ router.get('/deposito/fulfillment/preimposicion.csv', bloquearEnHostPublicoTiend
  */
 router.get('/deposito/fulfillment/:pedidoId/etiqueta-zpl', bloquearEnHostPublicoTienda, async (req, res) => {
     try {
-        const etiqueta = await nodosService.generarEtiquetaFulfillmentMarcaBlanca(req.params.pedidoId);
+        const etiqueta = await nodosService.generarEtiquetaFulfillmentMarcaBlanca(req.params.pedidoId, {
+            copias: req.query?.copias
+        });
         if (String(req.query.download || '') === '1') {
             const fname = `Etiqueta_Fulfillment_${String(etiqueta.pedido_codigo || req.params.pedidoId).replace(/[^A-Za-z0-9_-]/g, '')}.zpl`;
             res.setHeader('Content-Type', 'application/x-zpl; charset=utf-8');

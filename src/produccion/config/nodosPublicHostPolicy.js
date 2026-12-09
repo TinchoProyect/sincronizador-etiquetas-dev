@@ -23,6 +23,7 @@ const PUBLIC_NODOS_API_ALLOWLIST = [
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/pedido\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/cotizar-envio\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/(?:cotizar-cp|geocodificar|seguimiento\/[^/]+|mi-cuenta\/[^/]+)\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/seguimiento\/[^/]+\/postventa\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/webhooks\/paqueteria\/[a-z0-9_-]+\/?$/i, scope: 'WEBHOOK_TOKEN' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/(?:seguimiento-whatsapp|buscar-seguimiento|consultar-stock)\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/pedidos\/[^/]+\/estado-pago\/?$/i, scope: 'PUBLIC_TIENDA' },
@@ -62,7 +63,8 @@ const PUBLIC_NODOS_API_ALLOWLIST = [
     { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/(?:compartir-kit|compradores|geocodificar)\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/lotes\/\d+\/confirmar-recepcion\/?$/i, scope: 'GESTOR_TOKEN' },
 
-    // Gestión de Pedidos y Reparto del Gestor
+    // Gestión de Pedidos, Mostrador QR y Reparto del Gestor
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/mostrador\/validar-qr\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/pedidos\/\d+\/(?:estado-entrega|reenviar-recibo-whatsapp|aviso-transferencia-puerta|suspender|reanudar|cancelar|cambiar-medio-pago|validar-pago-manual)\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/pedidos\/\d+\/editar\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/reparto\/(?:sugerir-orden|iniciar|radar)\/?$/i, scope: 'GESTOR_TOKEN' },

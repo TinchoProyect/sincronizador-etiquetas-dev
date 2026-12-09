@@ -807,6 +807,23 @@ function vc_cerrarPedidoAutomáticamente() {
     .then(data => {
         if (data.success) {
             console.log(`[VC] Actualización backend exitosa para pedido ${vc_estado_actual.presupuesto_id_local}`);
+            const sync = data.nodos_sync;
+            if (sync && (sync.zebra_resultados?.length || sync.promovidos_logistica_local?.length)) {
+                const partesMsg = [`¡PEDIDO ${vc_estado_actual.presupuesto_id_local} COMPLETADO AL 100%!`];
+                const zOk = (sync.zebra_resultados || []).filter(z => z.ok);
+                const zErr = (sync.zebra_resultados || []).filter(z => !z.ok);
+                if (zOk.length > 0) {
+                    const modoLab = zOk.some(z => z.mode === 'BLOQUEADA_LABORATORIO');
+                    partesMsg.push(modoLab ? '🏷️ Par Zebra generado (Simulación Lab)' : '🏷️ Par Zebra enviado a impresora');
+                } else if (zErr.length > 0) {
+                    partesMsg.push('⚠️ Par Zebra pendiente (podés reimprimir desde el botón 🏷️)');
+                }
+                const promOk = (sync.promovidos_logistica_local || []).filter(p => p.nl_id);
+                if (promOk.length > 0) {
+                    partesMsg.push(`🛵 En Pool Logística (${promOk.map(p => p.nl_id).join(', ')})`);
+                }
+                vc_mostrarFeedback(partesMsg.join(' · '), 'victory');
+            }
         } else {
             console.error(`[VC] Warning del controlador en /actualizar-secuencia: ${data.error}`);
         }

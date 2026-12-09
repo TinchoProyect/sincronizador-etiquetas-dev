@@ -345,11 +345,13 @@ async function main() {
 
         // Generar Etiqueta ZPL 203dpi y validar 0-"LAMDA" en cara cliente
         const etq = await nodosService.generarEtiquetaFulfillmentMarcaBlanca(pedidoId);
-        assert(etq && etq.zpl_cara_cliente && etq.zpl_talon_interno, 'Escenario 1: debe generar par ZPL completo');
+        assert(etq && etq.zpl_cara_cliente, 'Escenario 1: debe generar par ZPL asimétrico');
         assert.strictEqual(/\blamda\b/i.test(etq.zpl_cara_cliente), false, `ZPL cara cliente no puede mencionar LAMDA:\n${etq.zpl_cara_cliente}`);
         assert.strictEqual(/lamda-lp/i.test(etq.zpl_cara_cliente), false, 'ZPL cara cliente no puede tener prefijo LAMDA-LP');
-        assert(etq.zpl_cara_cliente.includes('MARCA TEST FASE 4'), 'ZPL cara cliente debe imprimir marca del Nodo');
-        assert(etq.zpl_cara_cliente.includes(despachoRes.despacho.numero_tracking), 'ZPL cara cliente debe imprimir código ENV-');
+        assert.strictEqual(etq.zpl_cara_cliente.includes('^BQ'), false, 'ZPL Zebra NO debe incluir QR (^BQ)');
+        assert(etq.zpl_cara_cliente.includes('^PW830') && etq.zpl_cara_cliente.includes('^LL280'), 'ZPL Zebra debe respetar par doble columna 830x280');
+        assert(etq.zpl_cara_cliente.includes('MARCA TEST') || etq.zpl_cara_cliente.includes('^GFA,'), `ZPL izquierda debe imprimir logo o marca del Nodo:\n${etq.zpl_cara_cliente}`);
+        assert(etq.zpl_cara_cliente.includes('ANA VECINA') && etq.zpl_cara_cliente.includes(ped.codigo_pedido), 'ZPL derecha debe imprimir destinatario y código #NB-');
         console.log('✅ Escenario 1 OK: Mesa de Armado 1x + ZPL Marca Blanca verificado.');
 
         // =========================================================================

@@ -14889,6 +14889,66 @@
           </div>
         </details>
 
+        ${(!esEnmascarado && !seg.anulado && ped.tracking_token && (Number(seg.hito_actual ?? seg.hito_tracking_actual ?? ped.hito_tracking_actual ?? 1) >= 4 || Boolean(ped.cliente_confirmo_recepcion_at) || ped.calificacion_estrellas != null)) ? (() => {
+          const pv = ped.postventa || {};
+          const confAt = pv.cliente_confirmo_recepcion_at || ped.cliente_confirmo_recepcion_at || null;
+          const starsSaved = Number(pv.calificacion_estrellas ?? ped.calificacion_estrellas ?? 0) || 0;
+          const commentSaved = String(pv.calificacion_comentario ?? ped.calificacion_comentario ?? '').trim();
+          const curStars = Number(STATE.postventaDraftEstrellas || starsSaved || 0);
+          return `
+            <div id="card-postventa-cliente" data-testid="card-postventa-cliente"
+              style="background:#ffffff; border:1.5px solid ${confAt ? '#86efac' : 'var(--border)'}; border-radius:13px; padding:12px 13px; margin-bottom:12px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+                <div style="font-size:0.86rem; font-weight:900; color:var(--text);">
+                  ⭐ ¿Ya recibiste tu pedido de ${esc(nodo.nombre_marca)}?
+                </div>
+                <span style="font-size:0.72rem; font-weight:800; color:var(--muted);">Opcional</span>
+              </div>
+
+              ${confAt ? `
+                <div data-testid="badge-recepcion-confirmada-cliente"
+                  style="padding:7px 10px; border-radius:9px; background:#f0fdf4; border:1px solid #86efac; color:#166534; font-size:0.79rem; font-weight:800; margin-bottom:9px;">
+                  ✓ Confirmaste la recepción (${esc(formatearFechaHoraHito(confAt))})
+                </div>
+              ` : `
+                <button type="button" id="btn-confirmar-recepcion-cliente" data-testid="btn-confirmar-recepcion-cliente"
+                  onclick="enviarPostventaClienteTienda('${esc(ped.tracking_token)}', { confirmarRecepcion: true })"
+                  style="width:100%; padding:10px 12px; border-radius:10px; border:1.5px solid #16a34a; background:#f0fdf4; color:#15803d; font-family:inherit; font-weight:900; font-size:0.84rem; cursor:pointer; margin-bottom:10px;">
+                  ✅ Confirmar que recibí mi pedido
+                </button>
+              `}
+
+              <div style="font-size:0.77rem; font-weight:800; color:var(--muted); margin-bottom:6px;">
+                Calificá tu experiencia (1 a 5 estrellas):
+              </div>
+              <div style="display:flex; gap:6px; align-items:center; margin-bottom:8px;">
+                ${[1, 2, 3, 4, 5].map(n => `
+                  <button type="button" data-testid="postventa-star-${n}"
+                    onclick="seleccionarEstrellaPostventaTienda(${n})"
+                    style="flex:1; padding:7px 0; border-radius:9px; border:1.5px solid ${curStars >= n ? '#f59e0b' : 'var(--border)'}; background:${curStars >= n ? '#fffbeb' : '#ffffff'}; color:${curStars >= n ? '#b45309' : '#94a3b8'}; font-size:1.15rem; font-weight:900; cursor:pointer; line-height:1;">
+                    ${curStars >= n ? '★' : '☆'}
+                  </button>
+                `).join('')}
+              </div>
+
+              <textarea id="postventa-comentario-input" data-testid="postventa-comentario" rows="2" maxlength="600"
+                placeholder="Contanos qué te pareció el pedido o dejanos cualquier comentario..."
+                style="width:100%; box-sizing:border-box; padding:8px 10px; border-radius:9px; border:1px solid var(--border); font-family:inherit; font-size:0.81rem; resize:vertical; margin-bottom:8px;">${esc(commentSaved)}</textarea>
+
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span id="postventa-feedback-msg" style="font-size:0.76rem; font-weight:800; color:#15803d;">
+                  ${starsSaved > 0 ? `Gracias por tu calificación (${starsSaved}/5)` : ''}
+                </span>
+                <button type="button" id="btn-enviar-postventa" data-testid="btn-enviar-postventa"
+                  onclick="enviarPostventaClienteTienda('${esc(ped.tracking_token)}', { confirmarRecepcion: ${Boolean(confAt)} })"
+                  style="padding:8px 14px; border-radius:9px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.81rem; cursor:pointer;">
+                  ${starsSaved > 0 ? 'Actualizar opinión' : 'Enviar calificación'}
+                </button>
+              </div>
+            </div>
+          `;
+        })() : ''}
+
         <!-- 3. Pie Austero: acceso directo a Mis direcciones + volver + Más opciones -->
         <div style="display:flex; flex-direction:column; gap:8px;">
           ${compradorTieneSesionOLibretaTienda() ? `
@@ -14989,6 +15049,74 @@
         });
       }
       if (prevBoxScroll > 0) box.scrollTop = prevBoxScroll;
+    }
+
+    function seleccionarEstrellaPostventaTienda(estrellas) {
+      const n = Math.max(1, Math.min(5, Number(estrellas || 0)));
+      STATE.postventaDraftEstrellas = n;
+      for (let i = 1; i <= 5; i++) {
+        const btn = document.querySelector(`[data-testid="postventa-star-${i}"]`);
+        if (!btn) continue;
+        const activo = n >= i;
+        btn.textContent = activo ? '★' : '☆';
+        btn.style.borderColor = activo ? '#f59e0b' : 'var(--border)';
+        btn.style.background = activo ? '#fffbeb' : '#ffffff';
+        btn.style.color = activo ? '#b45309' : '#94a3b8';
+      }
+    }
+
+    async function enviarPostventaClienteTienda(trackingToken, opts = {}) {
+      const tok = String(trackingToken || '').trim();
+      if (!tok) return;
+      const confirmarRecepcion = Boolean(opts.confirmarRecepcion);
+      const commentEl = document.getElementById('postventa-comentario-input');
+      const feedbackEl = document.getElementById('postventa-feedback-msg');
+      const btnEnviar = document.getElementById('btn-enviar-postventa');
+      const btnConf = document.getElementById('btn-confirmar-recepcion-cliente');
+      const starsFromState = Number(STATE.postventaDraftEstrellas || STATE.trackingData?.pedido?.calificacion_estrellas || 0) || null;
+      const comentarioVal = commentEl ? String(commentEl.value || '').trim() : '';
+
+      if (!confirmarRecepcion && !starsFromState && !comentarioVal) {
+        if (feedbackEl) {
+          feedbackEl.style.color = '#b91c1c';
+          feedbackEl.textContent = 'Elegí una calificación con estrellas o dejá un comentario.';
+        }
+        return;
+      }
+
+      if (btnEnviar) btnEnviar.disabled = true;
+      if (btnConf) btnConf.disabled = true;
+      try {
+        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/seguimiento/${encodeURIComponent(tok)}/postventa`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            confirmar_recepcion: confirmarRecepcion,
+            calificacion_estrellas: starsFromState,
+            calificacion_comentario: commentEl ? comentarioVal : undefined
+          })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || `Error HTTP ${resp.status}`);
+        }
+        if (STATE.trackingData && STATE.trackingData.pedido) {
+          STATE.trackingData.pedido.postventa = data.postventa;
+          STATE.trackingData.pedido.cliente_confirmo_recepcion_at = data.postventa?.cliente_confirmo_recepcion_at || STATE.trackingData.pedido.cliente_confirmo_recepcion_at;
+          STATE.trackingData.pedido.calificacion_estrellas = data.postventa?.calificacion_estrellas ?? STATE.trackingData.pedido.calificacion_estrellas;
+          STATE.trackingData.pedido.calificacion_comentario = data.postventa?.calificacion_comentario ?? STATE.trackingData.pedido.calificacion_comentario;
+          STATE.trackingData.pedido.calificacion_at = data.postventa?.calificacion_at ?? STATE.trackingData.pedido.calificacion_at;
+          STATE.postventaDraftEstrellas = data.postventa?.calificacion_estrellas || 0;
+          renderizarContenidoTrackingModal(STATE.trackingData);
+        }
+      } catch (err) {
+        if (feedbackEl) {
+          feedbackEl.style.color = '#b91c1c';
+          feedbackEl.textContent = err.message || 'No se pudo guardar tu respuesta.';
+        }
+        if (btnEnviar) btnEnviar.disabled = false;
+        if (btnConf) btnConf.disabled = false;
+      }
     }
 
     // =========================================================================

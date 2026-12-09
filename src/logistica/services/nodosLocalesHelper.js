@@ -143,6 +143,7 @@ function mapearFilaNodoLocal(row, items = [], incluirEstructuraMovil = false) {
         es_nodo_local: true,
         pedido_nodo_id: pid,
         codigo_pedido: row.codigo_pedido,
+        tracking_token: row.tracking_token || null,
         numero_tracking: tracking,
         nodo_id: Number(row.nodo_id),
         nodo_slug: row.nodo_slug || '',

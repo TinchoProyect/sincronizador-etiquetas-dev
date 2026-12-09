@@ -23,7 +23,8 @@ const {
     generarPreviewVisualEtiquetaPar,
     generarPreviewVisualCanastoQrMaestro,
     generarEtiquetaZplParFulfillment,
-    generarPreviewVisualEtiquetaFulfillment
+    generarPreviewVisualEtiquetaFulfillment,
+    generarPreviewVisualEtiquetaSimpleAsimetrica
 } = require('../utils/zplLogoConverter');
 const paqueteriaService = require('./paqueteriaFulfillmentService');
 const {
@@ -7954,7 +7955,28 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
                 ADD COLUMN IF NOT EXISTS alicuota_iibb_margen_pct NUMERIC(5,2) NOT NULL DEFAULT 4.00,
                 ADD COLUMN IF NOT EXISTS retencion_iva_margen NUMERIC(14,2) NOT NULL DEFAULT 0.00,
                 ADD COLUMN IF NOT EXISTS retencion_iibb_margen NUMERIC(14,2) NOT NULL DEFAULT 0.00,
-                ADD COLUMN IF NOT EXISTS retencion_fiscal_margen NUMERIC(14,2) NOT NULL DEFAULT 0.00;
+                ADD COLUMN IF NOT EXISTS retencion_fiscal_margen NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+                ADD COLUMN IF NOT EXISTS cliente_confirmo_recepcion_at TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS calificacion_estrellas SMALLINT,
+                ADD COLUMN IF NOT EXISTS calificacion_comentario TEXT,
+                ADD COLUMN IF NOT EXISTS calificacion_at TIMESTAMPTZ;
+
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_constraint
+                    WHERE conname = 'chk_nodos_pedidos_calificacion_estrellas'
+                      AND conrelid = 'public.nodos_pedidos_vecinos'::regclass
+                ) THEN
+                    ALTER TABLE public.nodos_pedidos_vecinos
+                        ADD CONSTRAINT chk_nodos_pedidos_calificacion_estrellas
+                        CHECK (calificacion_estrellas IS NULL OR (calificacion_estrellas BETWEEN 1 AND 5));
+                END IF;
+            END $$;
+
+            CREATE INDEX IF NOT EXISTS idx_nodos_pedidos_calificacion_nodo
+                ON public.nodos_pedidos_vecinos (nodo_id, calificacion_at DESC)
+                WHERE calificacion_estrellas IS NOT NULL;
 
             ALTER TABLE public.nodos_lotes_estacion
                 ADD COLUMN IF NOT EXISTS total_retencion_iva_margen NUMERIC(14,2) NOT NULL DEFAULT 0.00,
@@ -12755,6 +12777,10 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             domicilio_estructurado: migrarDomicilioLegacyALimpio(p),
             capacidades_gestion: capsPedido,
             reintegro_pendiente_monto: Number(p.reintegro_pendiente_monto || 0),
+            cliente_confirmo_recepcion_at: p.cliente_confirmo_recepcion_at || null,
+            calificacion_estrellas: p.calificacion_estrellas != null ? Number(p.calificacion_estrellas) : null,
+            calificacion_comentario: p.calificacion_comentario || null,
+            calificacion_at: p.calificacion_at || null,
             items: itemsPorPedido.get(Number(p.id)) || []
         };
     });
@@ -13072,10 +13098,18 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             mostrar_en_tienda: false
         };
 
+    const pedidosCalificados = (pedidosConItems || []).filter(px => px.calificacion_estrellas != null && Number(px.calificacion_estrellas) >= 1);
+    const totalCalificacionesNodo = pedidosCalificados.length;
+    const promedioCalificacionNodo = totalCalificacionesNodo > 0
+        ? Number((pedidosCalificados.reduce((acc, px) => acc + Number(px.calificacion_estrellas || 0), 0) / totalCalificacionesNodo).toFixed(2))
+        : null;
+
     const { gestor_token: _omitGestorToken, gestor_password_hash: _omitGestorPasswordHash, ...nodoSinToken } = nodo;
     const nodoPublico = esVistaGestor
         ? {
             ...nodoSinToken,
+            calificacion_promedio: promedioCalificacionNodo,
+            total_calificaciones: totalCalificacionesNodo,
             tiene_password_gestor: Boolean(nodo.gestor_password_hash),
             modo_vidriera_tienda: modoVidrieraNodo,
             banco_display: bancoEfectivo,
@@ -15412,34 +15446,97 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
     }
 }
 
+const _cacheLogosAsimetricosZpl = new Map();
+
+async function resolverLogoGrandeParaParAsimetrico(ped = {}) {
+    const slug = String(ped.nodo_slug || ped.slug || '').trim().toLowerCase();
+    const candidatosDisco = slug ? [
+        path.join(__dirname, '../img/nodos', slug, 'logo-termico-bn.png'),
+        path.join(__dirname, '../img/nodos', slug, `${slug}-zebra-mono.png`)
+    ] : [];
+
+    for (const rutaArchivo of candidatosDisco) {
+        if (fs.existsSync(rutaArchivo)) {
+            const stat = fs.statSync(rutaArchivo);
+            const cacheKey = `${rutaArchivo}:${stat.mtimeMs}`;
+            if (_cacheLogosAsimetricosZpl.has(cacheKey)) {
+                return _cacheLogosAsimetricosZpl.get(cacheKey);
+            }
+            try {
+                const { loadImage } = require('canvas');
+                const b64 = fs.readFileSync(rutaArchivo).toString('base64');
+                const dataUrl = `data:image/png;base64,${b64}`;
+                const img = await loadImage(dataUrl);
+                const maxW = 368;
+                const maxH = 220;
+                const scale = Math.min(maxW / img.width, maxH / img.height);
+                const drawW = Math.max(24, Math.ceil((img.width * scale) / 8) * 8);
+                const drawH = Math.max(24, Math.round(img.height * scale));
+                const resGfa = await convertirLogoAZplGfa({
+                    imageBase64: dataUrl,
+                    width: Math.min(376, drawW),
+                    height: Math.min(230, drawH),
+                    threshold: 140,
+                    mode: 'threshold',
+                    padding: 0
+                });
+                const out = {
+                    logo_zpl_gfa: resGfa.logo_zpl_gfa,
+                    logo_mono_preview_base64: dataUrl
+                };
+                _cacheLogosAsimetricosZpl.set(cacheKey, out);
+                return out;
+            } catch (_) {
+                // fallback a columnas en BD
+            }
+        }
+    }
+
+    if (ped.logo_zpl_gfa && String(ped.logo_zpl_gfa).startsWith('^GFA')) {
+        return {
+            logo_zpl_gfa: ped.logo_zpl_gfa,
+            logo_mono_preview_base64: ped.logo_mono_preview_base64 || ped.logo_original_base64 || ''
+        };
+    }
+
+    if (ped.logo_mono_preview_base64 || ped.logo_original_base64) {
+        try {
+            const srcB64 = ped.logo_mono_preview_base64 || ped.logo_original_base64;
+            const resGfa = await convertirLogoAZplGfa({
+                imageBase64: srcB64,
+                width: 320,
+                height: 180,
+                threshold: 140,
+                mode: 'threshold',
+                padding: 4
+            });
+            return {
+                logo_zpl_gfa: resGfa.logo_zpl_gfa,
+                logo_mono_preview_base64: resGfa.logo_mono_preview_base64 || srcB64
+            };
+        } catch (_) {}
+    }
+
+    return {
+        logo_zpl_gfa: '',
+        logo_mono_preview_base64: ''
+    };
+}
+
 /**
- * Genera el preview y el código ZPL 100% Marca Blanca para la caja de paquetería de un Creador / Tienda Online
- * (Cara Cliente sin mención alguna a LAMDA + QR de seguimiento en tienda.lamdaser.com) acompañado de su
- * Talón Desmontable Interno para Depósito LAMDA con SKUs oficiales, peso y fecha/hora de empaque.
+ * Genera el preview y el código ZPL 100% Marca Blanca para la caja/bolsa de un Nodo:
+ * Par Asimétrico 50×34 mm doble columna:
+ * - Izquierda: Logo térmico 1-bit del Nodo centrado al máximo tamaño limpio (sin textos).
+ * - Derecha: Nombre y Apellido del comprador + Teléfono + micro-referencia #NB-XXXX (CERO QR, CERO "LAMDA").
  */
-async function generarEtiquetaFulfillmentMarcaBlanca(pedidoId) {
+async function generarEtiquetaFulfillmentMarcaBlanca(pedidoId, opts = {}) {
     await asegurarEsquemaNodosBarriales();
 
     const pedRes = await db.query(
         `SELECT npv.*,
                 nm.slug AS nodo_slug, nm.nombre_marca, nm.bajada_marca, nm.subtitulo_marca,
-                nm.perfil_operativo, nm.modulos_activos,
-                nm.logo_zpl_gfa, nm.logo_mono_preview_base64, nm.logo_zpl_config,
-                npep.operador_postal AS postal_operador,
-                npep.modalidad_postal AS postal_modalidad,
-                npep.sucursal_codigo AS postal_sucursal_codigo,
-                npep.sucursal_nombre AS postal_sucursal_nombre,
-                npep.destinatario_nombre AS postal_destinatario,
-                npep.destinatario_dni AS postal_dni,
-                npep.cp_destino AS postal_cp,
-                npep.provincia_nombre AS postal_provincia,
-                npep.localidad_nombre AS postal_localidad,
-                npep.calle AS postal_calle,
-                npep.altura AS postal_altura,
-                npep.piso_depto AS postal_piso_depto,
-                npep.referencias_domicilio AS postal_referencias,
-                npep.peso_gramos AS postal_peso_gramos,
-                npep.numero_tracking AS postal_numero_tracking
+                nm.logo_zpl_gfa, nm.logo_mono_preview_base64, nm.logo_original_base64, nm.logo_zpl_config,
+                npep.destinatario_nombre AS postal_destinatario
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
          LEFT JOIN public.nodos_pedidos_envios_postales npep ON npep.pedido_id = npv.id
@@ -15447,104 +15544,25 @@ async function generarEtiquetaFulfillmentMarcaBlanca(pedidoId) {
         [Number(pedidoId)]
     );
     if (pedRes.rows.length === 0) {
-        throw new Error('Pedido de fulfillment no encontrado.');
+        throw new Error('Pedido no encontrado.');
     }
     const ped = pedRes.rows[0];
-
     const itemsRes = await db.query(
-        `SELECT npi.*,
-                COALESCE(nac.sku_nodo, npi.sku_nodo) AS sku_oficial_lamda,
-                COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, npi.nombre_publico) AS nombre_oficial_lamda,
-                COALESCE(nac.kilos_unidad, 0.30)::numeric(10,3) AS kilos_unidad,
-                COALESCE(npi.es_combo, nac.es_combo, ba.es_combo, false) AS es_combo_item
-         FROM public.nodos_pedidos_items npi
-         LEFT JOIN public.nodos_articulos_catalogo nac ON nac.id = npi.articulo_catalogo_id
-         LEFT JOIN public.bunker_articulos ba ON UPPER(ba.articulo_id) = UPPER(COALESCE(nac.sku_nodo, npi.sku_nodo))
-         WHERE npi.pedido_id = $1
-         ORDER BY npi.id ASC`,
+        `SELECT id FROM public.nodos_pedidos_items WHERE pedido_id = $1`,
         [ped.id]
     );
-    const mapaCombosEtqF = itemsRes.rows.some(r => r.es_combo_item)
-        ? await combosCompuestosService.obtenerMapaCombosYStockArmable(db)
-        : new Map();
+    const logoAsimetrico = await resolverLogoGrandeParaParAsimetrico(ped);
+    const copias = Math.min(20, Math.max(1, Math.round(Number(opts.copias || 1) || 1)));
 
-    let pesoCalcGramos = 0;
-    for (const r of itemsRes.rows) {
-        pesoCalcGramos += Math.round(Number(r.kilos_unidad || 0.30) * 1000 * Number(r.cantidad || 1));
-    }
-    pesoCalcGramos = Math.max(250, pesoCalcGramos + 180);
-    const pesoFinalGramos = Number(ped.postal_peso_gramos || 0) > 0
-        ? Number(ped.postal_peso_gramos)
-        : pesoCalcGramos;
-
-    const esLocalLabel = Boolean(
-        ped.ruta_maestra_id ||
-        ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(ped.postal_operador || '').toUpperCase())
-    );
-    const modPostal = String(ped.postal_modalidad || (ped.modalidad_entrega === 'PAQUETERIA_SUCURSAL' ? 'SUCURSAL' : 'DOMICILIO')).toUpperCase();
-    const dirPostalStr = modPostal === 'SUCURSAL'
-        ? `Sucursal: ${ped.postal_sucursal_nombre || ped.direccion_entrega || 'A designar'}`
-        : ((esLocalLabel && (ped.postal_calle || ped.domicilio_calle))
-            ? [
-                FranjaHelper.formatearDireccionCalleAlturaLegible(
-                    ped.postal_calle || ped.domicilio_calle,
-                    ped.postal_altura || ped.domicilio_altura,
-                    Boolean(ped.domicilio_sin_numero)
-                ),
-                (ped.postal_piso_depto || ped.domicilio_piso_depto) ? `(${ped.postal_piso_depto || ped.domicilio_piso_depto})` : ''
-            ].filter(Boolean).join(' ').trim()
-            : ([
-                [ped.postal_calle, ped.postal_altura].filter(Boolean).join(' '),
-                ped.postal_piso_depto ? `(${ped.postal_piso_depto})` : ''
-            ].filter(Boolean).join(' ').trim() || (ped.direccion_entrega || '')));
-    const franjaCortaEtq = esLocalLabel && (ped.franja_horaria_cliente || ped.franja_codigo_cliente)
-        ? FranjaHelper.formatearFranjaCorta(ped)
-        : '';
-
-    const slugTienda = String(ped.nodo_slug || 'tienda').trim();
-    const qrUrl = `https://tienda.lamdaser.com/tienda/${encodeURIComponent(slugTienda)}?seguimiento=${encodeURIComponent(ped.tracking_token || '')}`;
-
-    const tsRef = ped.fecha_armado_bolsa ? new Date(ped.fecha_armado_bolsa) : new Date();
-    const pad2 = (n) => String(n).padStart(2, '0');
-    const fechaEmpaqueTexto = `${pad2(tsRef.getDate())}/${pad2(tsRef.getMonth() + 1)}/${tsRef.getFullYear()} ${pad2(tsRef.getHours())}:${pad2(tsRef.getMinutes())}`;
-    const fechaEntregaEtq = esLocalLabel
-        ? nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(ped.fecha_entrega_label || '')
-        : '';
-    const trackingCleanEtq = esLocalLabel
-        ? (nodosRutasMaestrasService.sanitizarTrackingPublicoMarcaBlanca(ped.postal_numero_tracking || '') || `ENV-${ped.codigo_pedido}`)
-        : (ped.postal_numero_tracking || '');
-
-    return generarPreviewVisualEtiquetaFulfillment({
+    return generarPreviewVisualEtiquetaSimpleAsimetrica({
         nombre_marca: ped.nombre_marca,
-        bajada_marca: ped.bajada_marca,
-        subtitulo_marca: ped.subtitulo_marca,
-        logo_zpl_gfa: ped.logo_zpl_gfa,
-        logo_mono_preview_base64: ped.logo_mono_preview_base64,
-        logo_zpl_config: ped.logo_zpl_config,
+        logo_zpl_gfa: logoAsimetrico.logo_zpl_gfa,
+        logo_mono_preview_base64: logoAsimetrico.logo_mono_preview_base64,
         pedido_codigo: ped.codigo_pedido,
         destinatario_nombre: ped.postal_destinatario || ped.vecino_nombre,
-        destinatario_dni: ped.postal_dni || '',
         destinatario_telefono: ped.vecino_telefono || '',
-        localidad_nombre: ped.postal_localidad || '',
-        provincia_nombre: ped.postal_provincia || '',
-        cp_destino: ped.postal_cp || '',
-        direccion_postal: dirPostalStr,
-        operador_postal: esLocalLabel ? 'Envío a domicilio' : formatearOperadorPostalLabel(ped.postal_operador || 'CORREO_ARGENTINO'),
-        operador_modalidad: esLocalLabel
-            ? (ped.ruta_maestra_id && fechaEntregaEtq && !/confirmar/i.test(fechaEntregaEtq)
-                ? `ENVIO A DOMICILIO (${fechaEntregaEtq})`
-                : 'ENVIO A DOMICILIO')
-            : undefined,
-        fecha_entrega_label: fechaEntregaEtq,
-        franja_horaria_cliente: franjaCortaEtq,
-        modalidad_postal: modPostal,
-        sucursal_nombre: ped.postal_sucursal_nombre || '',
-        numero_tracking: trackingCleanEtq,
-        qr_seguimiento_url: qrUrl,
-        peso_gramos: pesoFinalGramos,
-        fecha_empaque_texto: fechaEmpaqueTexto,
-        bultos_texto: 'CAJA 1/1',
-        items: expandirItemsChecklistEtiquetaConCombos(itemsRes.rows, mapaCombosEtqF)
+        copias,
+        items: itemsRes.rows
     });
 }
 
@@ -15585,81 +15603,11 @@ function expandirItemsChecklistEtiquetaConCombos(rows = [], mapaCombos = new Map
 }
 
 /**
- * Genera el preview y el código ZPL de la etiqueta térmica de un pedido vecinal real.
- * Si el pedido pertenece a un canal E-Commerce Fulfillment o posee envío postal, delega en
- * generarEtiquetaFulfillmentMarcaBlanca().
+ * Genera el preview y el código ZPL asimétrico [Logo | Destinatario] de la etiqueta térmica
+ * unificada para cualquier pedido de Nodo (individual o dentro de un canasto). CERO QR y CERO "LAMDA".
  */
-async function generarEtiquetaDePedidoExistente(pedidoId) {
-    await asegurarEsquemaNodosBarriales();
-
-    const pedRes = await db.query(
-        `SELECT npv.*,
-                nm.nombre_marca, nm.bajada_marca, nm.subtitulo_marca, nm.direccion_retiro,
-                nm.perfil_operativo, nm.modulos_activos, nm.config_retiro_local,
-                nm.logo_zpl_gfa, nm.logo_mono_preview_base64, nm.logo_zpl_config,
-                npep.id AS envio_postal_id
-         FROM public.nodos_pedidos_vecinos npv
-         JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
-         LEFT JOIN public.nodos_pedidos_envios_postales npep ON npep.pedido_id = npv.id
-         WHERE npv.id = $1 LIMIT 1`,
-        [Number(pedidoId)]
-    );
-    if (pedRes.rows.length === 0) {
-        throw new Error('Pedido vecinal no encontrado.');
-    }
-    const ped = pedRes.rows[0];
-    const modUpperPed = String(ped.modalidad_entrega || '').toUpperCase();
-
-    // Capa B estricta: la etiqueta postal se decide por el pedido real, nunca por perfil_operativo
-    if (
-        ped.envio_postal_id ||
-        ['PAQUETERIA_DOMICILIO', 'PAQUETERIA_SUCURSAL', 'ENCOMIENDA', 'ENVIO_POSTAL'].includes(modUpperPed)
-    ) {
-        return generarEtiquetaFulfillmentMarcaBlanca(pedidoId);
-    }
-
-    const modulosPed = resolverModulosActivosNodo(ped);
-    const cfgLocalPed = normalizarConfigRetiroLocal(ped.config_retiro_local, ped);
-    const formatoZplEfectivo = modulosPed.etiqueta_zpl_formato === 'mostrador_local' ? 'mostrador_local' : 'vecinal';
-
-    const itemsRes = await db.query(
-        `SELECT npi.*,
-                COALESCE(nac.sku_nodo, npi.sku_nodo) AS sku_oficial_lamda,
-                COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, npi.nombre_publico) AS nombre_oficial_lamda,
-                COALESCE(npi.es_combo, nac.es_combo, ba.es_combo, false) AS es_combo_item
-         FROM public.nodos_pedidos_items npi
-         LEFT JOIN public.nodos_articulos_catalogo nac ON nac.id = npi.articulo_catalogo_id
-         LEFT JOIN public.bunker_articulos ba ON UPPER(ba.articulo_id) = UPPER(COALESCE(nac.sku_nodo, npi.sku_nodo))
-         WHERE npi.pedido_id = $1
-         ORDER BY npi.id ASC`,
-        [ped.id]
-    );
-    const mapaCombosEtqV = itemsRes.rows.some(r => r.es_combo_item)
-        ? await combosCompuestosService.obtenerMapaCombosYStockArmable(db)
-        : new Map();
-
-    const esEfectivo = ped.medio_pago === 'EFECTIVO' || String(ped.estado_pago).includes('COBRAR');
-    return generarPreviewVisualEtiquetaPar({
-        formato_etiqueta: formatoZplEfectivo,
-        nombre_marca: ped.nombre_marca,
-        bajada_marca: ped.bajada_marca,
-        subtitulo_marca: ped.subtitulo_marca,
-        logo_zpl_gfa: ped.logo_zpl_gfa,
-        logo_mono_preview_base64: ped.logo_mono_preview_base64,
-        logo_zpl_config: ped.logo_zpl_config,
-        pedido_codigo: ped.codigo_pedido,
-        vecino_nombre: ped.vecino_nombre,
-        vecino_telefono: ped.vecino_telefono,
-        modalidad_entrega: formatoZplEfectivo === 'mostrador_local'
-            ? 'RETIRA EN MOSTRADOR'
-            : `${modUpperPed === 'ENVIO_BARRIAL' ? 'ENVIO BARRIAL' : 'RETIRO EN NODO'} (${ped.ventana_horaria_label || ''})`,
-        direccion_barrial: ped.direccion_entrega || '',
-        punto_retiro_corto: cfgLocalPed.direccion_corta || ped.direccion_retiro || ped.nombre_marca,
-        estado_pago: esEfectivo ? 'COBRAR EFECTIVO' : 'PAGADO (TRANSFERENCIA)',
-        monto_cobrar: esEfectivo ? Number(ped.total_vecino) : 0,
-        bultos_texto: 'BOLSA 1/1',
-        items: expandirItemsChecklistEtiquetaConCombos(itemsRes.rows, mapaCombosEtqV)
-    });
+async function generarEtiquetaDePedidoExistente(pedidoId, opts = {}) {
+    return generarEtiquetaFulfillmentMarcaBlanca(pedidoId, opts);
 }
 
 // ============================================================================
@@ -16919,6 +16867,14 @@ async function sincronizarNodosConCircuitoOperativoLamda(runner = null, opciones
         );
 
         let secuenciaTarget = String(pedido.secuencia_operativa_lamda || '').trim();
+        if (!secuenciaTarget) {
+            secuenciaTarget = String(presCheck.rows[0]?.secuencia || '').trim();
+        }
+        // Si el presupuesto espejo ya avanzó más allá de Standby (ej. impreso en Imprimir -> Armar_Pedido), preservarlo
+        const secPresActual = String(presCheck.rows[0]?.secuencia || '').trim();
+        if (['Armar_Pedido', 'Pedido_Listo'].includes(secPresActual) && (!secuenciaTarget || secuenciaTarget === 'Imprimir' || secuenciaTarget === 'Standby')) {
+            secuenciaTarget = secPresActual;
+        }
         let estadoTarget = 'Presupuesto/Orden';
         let estadoLogisticoTarget = 'PENDIENTE';
 
@@ -16938,8 +16894,8 @@ async function sincronizarNodosConCircuitoOperativoLamda(runner = null, opciones
             estadoTarget = 'Presupuesto/Orden';
             estadoLogisticoTarget = 'PENDIENTE_DESPACHO_POSTAL';
         } else {
-            if (!['Imprimir', 'Imprimir_Modificado', 'Armar_Pedido'].includes(secuenciaTarget)) {
-                secuenciaTarget = 'Armar_Pedido';
+            if (!['Imprimir', 'Imprimir_Modificado', 'Armar_Pedido', 'Pedido_Listo'].includes(secuenciaTarget)) {
+                secuenciaTarget = 'Imprimir';
             }
             estadoTarget = 'Presupuesto/Orden';
             estadoLogisticoTarget = 'PENDIENTE';
@@ -17254,16 +17210,29 @@ async function sincronizarNodosConCircuitoOperativoLamda(runner = null, opciones
  * se cambia la secuencia de uno o varios presupuestos vecinales ('NB-...') o de un Canasto ('CAN-...').
  */
 async function sincronizarCambioSecuenciaDesdeLamda(presupuestosIds = [], nuevaSecuencia = '') {
-    if (!Array.isArray(presupuestosIds) || presupuestosIds.length === 0) return;
+    const resumenSync = {
+        pedidos_procesados: 0,
+        zebra_resultados: [],
+        promovidos_logistica_local: []
+    };
+    if (!Array.isArray(presupuestosIds) || presupuestosIds.length === 0) return resumenSync;
 
     const idsStr = presupuestosIds.map(x => String(x).trim()).filter(Boolean);
-    if (idsStr.length === 0) return;
+    if (idsStr.length === 0) return resumenSync;
 
     // 1. Buscar pedidos vecinales alcanzados directamente (NB-... o presupuesto_id_local) o por código de canasto padre
     const pedRes = await db.query(
-        `SELECT npv.*, nle.codigo_canasto
+        `SELECT npv.*,
+                nle.codigo_canasto,
+                nm.slug AS nodo_slug,
+                nm.nombre_marca,
+                nm.config_paqueteria,
+                ep.operador_postal AS postal_operador,
+                ep.proveedor_api AS postal_proveedor_api
          FROM public.nodos_pedidos_vecinos npv
+         JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
          LEFT JOIN public.nodos_lotes_estacion nle ON nle.id = npv.lote_canasto_id
+         LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
          WHERE npv.codigo_pedido = ANY($1::text[])
             OR npv.presupuesto_id_local::text = ANY($1::text[])
             OR nle.codigo_canasto = ANY($1::text[])
@@ -17271,9 +17240,10 @@ async function sincronizarCambioSecuenciaDesdeLamda(presupuestosIds = [], nuevaS
         [idsStr]
     );
 
-    if (pedRes.rows.length === 0) return;
+    if (pedRes.rows.length === 0) return resumenSync;
 
     const pedidoIds = pedRes.rows.map(r => Number(r.id));
+    resumenSync.pedidos_procesados = pedidoIds.length;
     const canastoIdsSet = new Set(pedRes.rows.map(r => Number(r.lote_canasto_id)).filter(Boolean));
 
     if (nuevaSecuencia === 'Imprimir' || nuevaSecuencia === 'Imprimir_Modificado') {
@@ -17306,7 +17276,16 @@ async function sincronizarCambioSecuenciaDesdeLamda(presupuestosIds = [], nuevaS
     } else if (nuevaSecuencia === 'Pedido_Listo' || nuevaSecuencia === 'Retira_Deposito') {
         await db.query(
             `UPDATE public.nodos_pedidos_vecinos
-             SET ubicacion_deposito = CASE WHEN COALESCE(hito_tracking_actual, 1) < 4 THEN 'ESTACION_NODOS' ELSE ubicacion_deposito END,
+             SET estado_operativo = CASE
+                     WHEN COALESCE(estado_operativo, '') IN ('ANULADO', 'LISTO_RUTA_LAMDA', 'EN_PODER_GESTOR', 'EN_CAMINO_VECINO', 'ENTREGADO_VECINO', 'ENTREGADO', 'DESPACHADO_CORREO') THEN estado_operativo
+                     WHEN lote_canasto_id IS NULL THEN 'EMPAQUETADO_FULFILLMENT'
+                     ELSE 'ARMADO_EN_CANASTO'
+                 END,
+                 ubicacion_deposito = CASE
+                     WHEN COALESCE(hito_tracking_actual, 1) >= 4 THEN ubicacion_deposito
+                     WHEN lote_canasto_id IS NULL THEN 'MESA_FULFILLMENT'
+                     ELSE 'ESTACION_NODOS'
+                 END,
                  etiqueta_impresa = true,
                  fecha_armado_bolsa = COALESCE(fecha_armado_bolsa, NOW()),
                  operario_armado = COALESCE(operario_armado, 'Chequeo Producción LAMDA'),
@@ -17316,12 +17295,82 @@ async function sincronizarCambioSecuenciaDesdeLamda(presupuestosIds = [], nuevaS
                AND COALESCE(estado_operativo, '') <> 'ANULADO'`,
             [nuevaSecuencia, pedidoIds]
         );
-        for (const pid of pedidoIds) {
+        for (const ped of pedRes.rows) {
+            if (String(ped.estado_operativo || '').toUpperCase() === 'ANULADO') continue;
+            const pid = Number(ped.id);
             await registrarTransicionHitoPedidoVecino(db, pid, 3, {
+                estadoOverride: ped.lote_canasto_id ? 'ARMADO_EN_CANASTO' : 'EMPAQUETADO_FULFILLMENT',
                 origen: 'VERIFICACION_LECTOR',
                 actor: 'Verificación Código de Barras',
-                detalle: `Bolsa verificada y controlada (${nuevaSecuencia})`
+                detalle: `Pedido verificado al 100% y empaquetado (${ped.nombre_marca || 'Tienda'})`
             });
+
+            if (nuevaSecuencia === 'Pedido_Listo') {
+                // 1) Disparo automático no bloqueante del par de etiquetas Zebra asimétrico [Logo | Cliente + Teléfono]
+                try {
+                    const etq = await generarEtiquetaDePedidoExistente(pid, { copias: 1 });
+                    if (etq?.zpl) {
+                        const despachoZ = await despacharZplAZebra({
+                            zplContent: etq.zpl,
+                            tipoEtiqueta: 'PAR_ASIMETRICO_NODO',
+                            descripcion: `Par Zebra ${ped.nombre_marca || 'Nodo'} #${ped.codigo_pedido} (${ped.vecino_nombre})`,
+                            nombreImpresora: 'Zebra'
+                        });
+                        resumenSync.zebra_resultados.push({
+                            pedido_id: pid,
+                            codigo_pedido: ped.codigo_pedido,
+                            ok: true,
+                            mode: despachoZ?.mode || 'ENVIADA'
+                        });
+                    }
+                } catch (zebraErr) {
+                    console.warn(`⚠️ [ZEBRA-AUTO] No se pudo despachar etiqueta automática para #${ped.codigo_pedido}:`, zebraErr.message);
+                    resumenSync.zebra_resultados.push({
+                        pedido_id: pid,
+                        codigo_pedido: ped.codigo_pedido,
+                        ok: false,
+                        mode: 'ERROR_IMPRESORA',
+                        error: zebraErr.message
+                    });
+                }
+
+                // 2) En pedidos individuales de Ruta Local (Pulpha, etc.), promover automáticamente a LISTO_RUTA_LAMDA (Pool 🛵 Nodos NL-)
+                if (!ped.lote_canasto_id) {
+                    const opUpper = String(ped.postal_operador || '').toUpperCase();
+                    const provUpper = String(ped.postal_proveedor_api || '').toUpperCase();
+                    const cfgPaq = normalizarConfigPaqueteria(ped.config_paqueteria || {});
+                    const esLocalRoute = Boolean(
+                        ped.ruta_maestra_id ||
+                        ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(opUpper) ||
+                        ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(provUpper) ||
+                        (String(ped.modalidad_entrega || '').toUpperCase() === 'PAQUETERIA_DOMICILIO' && cfgPaq.modo_coexistencia_postal === 'SOLO_RUTA_LOCAL')
+                    );
+                    const yaPromovido = Boolean(ped.debito_cta_cte_registrado) ||
+                        ['LISTO_RUTA_LAMDA', 'EN_CAMINO_VECINO', 'ENTREGADO_VECINO', 'ENTREGADO'].includes(String(ped.estado_operativo || '').toUpperCase());
+
+                    if (esLocalRoute && !yaPromovido && pagosBancariosService.esPedidoHabilitadoArmadoDepositoNodos(ped)) {
+                        try {
+                            const resProm = await confirmarDespachoPostalPedido(pid, {
+                                operador_postal: 'LOGISTICA_LOCAL_LAMDA',
+                                despachado_por: 'Verificación Pistola LAMDA'
+                            });
+                            resumenSync.promovidos_logistica_local.push({
+                                pedido_id: pid,
+                                codigo_pedido: ped.codigo_pedido,
+                                nl_id: `NL-${pid}`,
+                                estado_operativo: resProm?.despacho?.estado_operativo || 'LISTO_RUTA_LAMDA'
+                            });
+                        } catch (promErr) {
+                            console.warn(`⚠️ [AUTO-POOL-NL] No se pudo promover automáticamente #${ped.codigo_pedido}:`, promErr.message);
+                            resumenSync.promovidos_logistica_local.push({
+                                pedido_id: pid,
+                                codigo_pedido: ped.codigo_pedido,
+                                error: promErr.message
+                            });
+                        }
+                    }
+                }
+            }
         }
     } else if (nuevaSecuencia === 'Entregado') {
         await db.query(
@@ -17395,6 +17444,8 @@ async function sincronizarCambioSecuenciaDesdeLamda(presupuestosIds = [], nuevaS
             [nuevoEstCan, armadasP, nuevaSecCan, canastoId]
         );
     }
+
+    return resumenSync;
 }
 
 /**
@@ -22447,6 +22498,15 @@ async function obtenerMetadataPedidosVecinosPorCodigos(codigosPedidos = [], opci
                 nle.total_bolsas AS canasto_total_bolsas,
                 nle.bolsas_armadas AS canasto_bolsas_armadas,
                 nle.fecha_entrega_label AS canasto_fecha_entrega_label,
+                ep.operador_postal AS ep_operador_postal,
+                ep.modalidad_postal AS ep_modalidad_postal,
+                ep.sucursal_nombre AS ep_sucursal_nombre,
+                ep.calle AS ep_calle,
+                ep.altura AS ep_altura,
+                ep.piso_depto AS ep_piso_depto,
+                ep.localidad_nombre AS ep_localidad,
+                ep.provincia_nombre AS ep_provincia,
+                ep.referencias_domicilio AS ep_referencias,
                 nm.codigo_nodo,
                 nm.slug AS nodo_slug,
                 nm.nombre_marca,
@@ -22462,6 +22522,7 @@ async function obtenerMetadataPedidosVecinosPorCodigos(codigosPedidos = [], opci
                 nm.color_primario${logoSelectSql}
          FROM public.nodos_pedidos_vecinos npv
          LEFT JOIN public.nodos_lotes_estacion nle ON nle.id = npv.lote_canasto_id
+         LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
          WHERE npv.codigo_pedido = ANY($1::text[])`,
         [codigos]
@@ -22535,14 +22596,36 @@ async function obtenerMetadataPedidosVecinosPorCodigos(codigosPedidos = [], opci
             fecha_entrega_label: p.canasto_fecha_entrega_label || p.fecha_entrega_label || '',
             vecino_nombre: p.vecino_nombre,
             vecino_telefono: p.vecino_telefono || '',
+            tracking_token: p.tracking_token || '',
+            ruta_maestra_id: p.ruta_maestra_id ? Number(p.ruta_maestra_id) : null,
             modalidad_entrega: p.modalidad_entrega || 'RETIRO_NODO',
             direccion_entrega: p.direccion_entrega || '',
+            domicilio_calle: p.domicilio_calle || p.ep_calle || '',
+            domicilio_altura: p.domicilio_altura || p.ep_altura || '',
+            domicilio_piso_depto: p.domicilio_piso_depto || p.ep_piso_depto || '',
+            domicilio_sin_numero: Boolean(p.domicilio_sin_numero),
+            domicilio_referencia: p.domicilio_referencia || p.ep_referencias || '',
             entrecalles_referencia: p.entrecalles_referencia || '',
             observaciones_vecino: p.observaciones_vecino || '',
+            franja_horaria_cliente: p.franja_horaria_cliente || '',
+            franja_codigo_cliente: p.franja_codigo_cliente || '',
+            franja_desde_cliente: p.franja_desde_cliente || '',
+            franja_hasta_cliente: p.franja_hasta_cliente || '',
+            ep_operador_postal: p.ep_operador_postal || '',
+            ep_modalidad_postal: p.ep_modalidad_postal || '',
+            ep_sucursal_nombre: p.ep_sucursal_nombre || '',
+            ep_localidad: p.ep_localidad || '',
+            ep_provincia: p.ep_provincia || '',
             medio_pago: p.medio_pago || 'TRANSFERENCIA',
             estado_pago: p.estado_pago || 'PENDIENTE',
+            impactado_cta_cte_pago: Boolean(p.impactado_cta_cte_pago),
+            validacion_pago_manual_json: p.validacion_pago_manual_json || null,
             estado_operativo: p.estado_operativo || 'CONFIRMADO_VECINO',
             secuencia_operativa_lamda: p.secuencia_operativa_lamda || 'Imprimir',
+            cliente_confirmo_recepcion_at: p.cliente_confirmo_recepcion_at || null,
+            calificacion_estrellas: p.calificacion_estrellas != null ? Number(p.calificacion_estrellas) : null,
+            calificacion_comentario: p.calificacion_comentario || null,
+            calificacion_at: p.calificacion_at || null,
             bolsa_lista: bolsaLista,
             etiqueta_impresa: Boolean(p.etiqueta_impresa),
             subtotal_productos_vecino: Number(p.subtotal_productos_vecino || p.total_vecino || 0),
@@ -25198,6 +25281,17 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
             ? pedidoRow.entrega_alternativa_json
             : null,
         entregado_en_alternativo: Boolean(pedidoRow.entregado_en_alternativo),
+        cliente_confirmo_recepcion_at: pedidoRow.cliente_confirmo_recepcion_at || null,
+        calificacion_estrellas: pedidoRow.calificacion_estrellas != null ? Number(pedidoRow.calificacion_estrellas) : null,
+        calificacion_comentario: pedidoRow.calificacion_comentario || null,
+        calificacion_at: pedidoRow.calificacion_at || null,
+        postventa: {
+            confirmada_por_cliente: Boolean(pedidoRow.cliente_confirmo_recepcion_at),
+            cliente_confirmo_recepcion_at: pedidoRow.cliente_confirmo_recepcion_at || null,
+            calificacion_estrellas: pedidoRow.calificacion_estrellas != null ? Number(pedidoRow.calificacion_estrellas) : null,
+            calificacion_comentario: pedidoRow.calificacion_comentario || '',
+            calificacion_at: pedidoRow.calificacion_at || null
+        },
         envio_postal: envioPostal ? (() => {
             const esLocalEp = Boolean(pedidoRow.ruta_maestra_id) || ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(envioPostal.operador_postal || '').toUpperCase());
             return {
@@ -25412,6 +25506,118 @@ async function obtenerSeguimientoPublicoPedidoVecino(slug, trackingToken) {
             nombre_completo: row.vec_nombre_real || row.vecino_nombre || '',
             domicilios_guardados: domiciliosVec,
             domicilios_libreta: domiciliosLibretaVec
+        }
+    };
+}
+
+/**
+ * Registra de forma 100% opcional y Marca Blanca la confirmación de recepción del cliente
+ * y/o su calificación con estrellitas (1..5) + comentario postventa usando el `tracking_token` del QR.
+ *
+ * REGLA CRÍTICA DE INDEPENDENCIA DE RUTA:
+ * - Nunca cierra ni altera `estado_entrega_lamda`, `id_ruta_lamda`, `orden_entrega_lamda`,
+ *   `en_hoja_ruta`, `estado_operativo`, stock ni cuenta corriente.
+ */
+async function registrarPostventaClientePorToken(slug, trackingToken, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+
+    const cleanSlug = String(slug || '').trim();
+    const cleanToken = String(trackingToken || '').trim();
+    if (!cleanToken || cleanToken.length < 12) {
+        const err = new Error('Enlace de seguimiento inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const pedRes = await db.query(
+        `SELECT npv.id, npv.nodo_id, npv.codigo_pedido, npv.estado_operativo,
+                npv.cliente_confirmo_recepcion_at, npv.calificacion_estrellas,
+                npv.calificacion_comentario, npv.calificacion_at,
+                nm.slug AS nm_slug, nm.nombre_marca
+         FROM public.nodos_pedidos_vecinos npv
+         JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+         WHERE npv.tracking_token = $1
+           AND ($2 = '' OR LOWER(nm.slug) = LOWER($2) OR LOWER(COALESCE(nm.slug_historico, '')) = LOWER($2))
+           AND COALESCE(nm.activo, true) = true
+         LIMIT 1`,
+        [cleanToken, cleanSlug]
+    );
+    if (pedRes.rows.length === 0) {
+        const err = new Error('No encontramos un pedido asociado a este enlace.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const ped = pedRes.rows[0];
+    if (String(ped.estado_operativo || '').toUpperCase() === 'ANULADO') {
+        const err = new Error('Este pedido figura como anulado.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const confirmarRecepcion = Boolean(payload.confirmar_recepcion);
+    let estrellas = null;
+    if (payload.calificacion_estrellas !== undefined && payload.calificacion_estrellas !== null && payload.calificacion_estrellas !== '') {
+        const n = Number(payload.calificacion_estrellas);
+        if (!Number.isInteger(n) || n < 1 || n > 5) {
+            const err = new Error('La calificación debe ser entre 1 y 5 estrellas.');
+            err.statusCode = 400;
+            throw err;
+        }
+        estrellas = n;
+    }
+
+    let comentario = null;
+    if (payload.calificacion_comentario !== undefined) {
+        const txt = String(payload.calificacion_comentario || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+        comentario = txt || null;
+    }
+
+    if (!confirmarRecepcion && estrellas === null && comentario === null) {
+        const err = new Error('Seleccioná confirmar la recepción o dejá una calificación.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const updRes = await db.query(
+        `UPDATE public.nodos_pedidos_vecinos
+         SET cliente_confirmo_recepcion_at = CASE
+                 WHEN $2::boolean = true THEN COALESCE(cliente_confirmo_recepcion_at, NOW())
+                 ELSE cliente_confirmo_recepcion_at
+             END,
+             calificacion_estrellas = CASE
+                 WHEN $3::smallint IS NOT NULL THEN $3::smallint
+                 ELSE calificacion_estrellas
+             END,
+             calificacion_comentario = CASE
+                 WHEN $4::boolean = true THEN $5::text
+                 ELSE calificacion_comentario
+             END,
+             calificacion_at = CASE
+                 WHEN ($3::smallint IS NOT NULL OR $4::boolean = true) THEN NOW()
+                 ELSE calificacion_at
+             END,
+             updated_at = NOW()
+         WHERE id = $1::int
+         RETURNING cliente_confirmo_recepcion_at, calificacion_estrellas, calificacion_comentario, calificacion_at`,
+        [
+            ped.id,
+            confirmarRecepcion,
+            estrellas,
+            payload.calificacion_comentario !== undefined,
+            comentario
+        ]
+    );
+
+    const rowUpd = updRes.rows[0] || {};
+    return {
+        codigo_pedido: ped.codigo_pedido,
+        nombre_marca: ped.nombre_marca,
+        postventa: {
+            confirmada_por_cliente: Boolean(rowUpd.cliente_confirmo_recepcion_at),
+            cliente_confirmo_recepcion_at: rowUpd.cliente_confirmo_recepcion_at || null,
+            calificacion_estrellas: rowUpd.calificacion_estrellas != null ? Number(rowUpd.calificacion_estrellas) : null,
+            calificacion_comentario: rowUpd.calificacion_comentario || '',
+            calificacion_at: rowUpd.calificacion_at || null
         }
     };
 }
@@ -26155,7 +26361,7 @@ function extraerCodigoPedidoDesdeQrRetiro(rawInput = '') {
         return { codigo_pedido: cod, token_prefijo: pref, tracking_token: null };
     }
 
-    const urlMatch = txt.match(/(?:seguimiento=|\/seguimiento\/)([a-z0-9_-]{12,80})/i);
+    const urlMatch = txt.match(/(?:seguimiento=|\/seguimiento\/)([a-z0-9_-]{8,100})/i);
     if (urlMatch) {
         return { codigo_pedido: '', token_prefijo: null, tracking_token: urlMatch[1] };
     }
@@ -27570,7 +27776,7 @@ async function obtenerEtiquetaDePedidoAutorizada(pedidoId, auth = {}) {
             throw err;
         }
     }
-    return generarEtiquetaDePedidoExistente(pedidoId);
+    return generarEtiquetaDePedidoExistente(pedidoId, { copias: auth?.copias || 1 });
 }
 
 function _sanitizarNumeroReciboMarcaBlanca(refRaw, codigoPedido, medioPago) {
@@ -29471,6 +29677,7 @@ module.exports = {
     obtenerArbolNodoClientesBunker,
     obtenerSubcuentaVecinoDetalle,
     obtenerSeguimientoPublicoPedidoVecino,
+    registrarPostventaClientePorToken,
     consultarSeguimientoPublicoPorWhatsapp,
     buscarSeguimientoPublicoPorTelefonoYPedido,
     confirmarRecepcionLotePorGestor,

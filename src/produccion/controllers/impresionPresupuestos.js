@@ -1,9 +1,118 @@
+const fs = require('fs');
+const path = require('path');
+const QRCode = require('qrcode');
 const pool = require('../config/database');
 const JsBarcode = require('jsbarcode');
 const { createCanvas } = require('canvas');
 const motorCalculadoraFiscal = require('../utils/motorCalculadoraFiscal');
 const inyectorVectorial = require('../utils/inyectorColumnasPDFKit');
+const FranjaHelper = require('../../shared/franjaHorariaHelper');
 const { obtenerArbolCanastosPorCodigos, obtenerMetadataPedidosVecinosPorCodigos } = require('../services/nodosBarrialesService');
+
+const _cacheLogosA4Nodos = new Map();
+
+function sanitizarMarcaBlancaA4(texto = '') {
+    return String(texto || '')
+        .replace(/\blamda\b/gi, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+}
+
+function esPedidoVecinoPagado(vn = {}) {
+    if (!vn || typeof vn !== 'object') return false;
+    if (Boolean(vn.impactado_cta_cte_pago)) return true;
+    if (vn.validacion_pago_manual_json && typeof vn.validacion_pago_manual_json === 'object') return true;
+    const est = String(vn.estado_pago || '').trim().toUpperCase();
+    return ['CONCILIADO', 'PAGADO', 'CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR'].includes(est);
+}
+
+function resolverTextoEntregaHojaVecino(vn = {}) {
+    const modUpper = String(vn?.modalidad_entrega || '').trim().toUpperCase();
+    const nombreMarcaClean = sanitizarMarcaBlancaA4(vn?.nombre_marca || 'Tienda') || 'Tienda';
+
+    if (modUpper === 'PAQUETERIA_SUCURSAL') {
+        const suc = sanitizarMarcaBlancaA4(vn.ep_sucursal_nombre || vn.direccion_entrega || 'A designar');
+        return `Retiro en sucursal: ${suc}`;
+    }
+
+    const esEnvioDomicilio = Boolean(
+        ['ENVIO_BARRIAL', 'PAQUETERIA_DOMICILIO', 'ENVIO_LOCAL_PROGRAMADO', 'ENVIO_POSTAL'].includes(modUpper) ||
+        vn?.ruta_maestra_id ||
+        ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(vn?.ep_operador_postal || '').toUpperCase())
+    );
+
+    if (esEnvioDomicilio) {
+        let dirBase = '';
+        if (vn.domicilio_calle || vn.ep_calle) {
+            dirBase = FranjaHelper.formatearDireccionCalleAlturaLegible(
+                vn.domicilio_calle || vn.ep_calle,
+                vn.domicilio_altura || vn.ep_altura,
+                Boolean(vn.domicilio_sin_numero)
+            );
+            const piso = String(vn.domicilio_piso_depto || vn.ep_piso_depto || '').trim();
+            if (piso) dirBase = `${dirBase} (${piso})`;
+        }
+        if (!dirBase) {
+            dirBase = sanitizarMarcaBlancaA4(vn.direccion_entrega || 'Domicilio acordado');
+        } else if (vn.ep_localidad && !dirBase.toLowerCase().includes(String(vn.ep_localidad).trim().toLowerCase())) {
+            dirBase = `${dirBase}, ${sanitizarMarcaBlancaA4(vn.ep_localidad)}`;
+        }
+        const ref = sanitizarMarcaBlancaA4(vn.domicilio_referencia || vn.entrecalles_referencia || '');
+        const franja = sanitizarMarcaBlancaA4(
+            FranjaHelper.formatearFranjaCorta(vn) || vn.franja_horaria_cliente || vn.fecha_entrega_label || ''
+        );
+        const partes = [`Envío a domicilio: ${dirBase}`];
+        if (ref) partes.push(`Ref: ${ref}`);
+        if (franja) partes.push(`Horario: ${franja}`);
+        return partes.join(' · ');
+    }
+
+    const dirRet = sanitizarMarcaBlancaA4(vn.direccion_retiro || '');
+    return `Retira en ${nombreMarcaClean}${dirRet ? ` (${dirRet})` : ''}`;
+}
+
+function obtenerLogoHorizontalMarcaBlancaImpresion(vn = {}) {
+    const slug = String(vn?.nodo_slug || vn?.slug || '').trim().toLowerCase();
+    if (slug) {
+        if (_cacheLogosA4Nodos.has(slug)) {
+            const cached = _cacheLogosA4Nodos.get(slug);
+            if (cached) return cached;
+        }
+        const dirNodo = path.join(__dirname, '../img/nodos', slug);
+        const candidatos = [
+            path.join(dirNodo, 'logo-horizontal.png'),
+            path.join(dirNodo, `${slug}-horizontal.png`),
+            path.join(dirNodo, 'logo-principal.png'),
+            path.join(dirNodo, `${slug}-vertical.png`)
+        ];
+        for (const archivo of candidatos) {
+            if (fs.existsSync(archivo)) {
+                try {
+                    const buf = fs.readFileSync(archivo);
+                    const out = {
+                        buffer: buf,
+                        dataUrl: `data:image/png;base64,${buf.toString('base64')}`
+                    };
+                    _cacheLogosA4Nodos.set(slug, out);
+                    return out;
+                } catch (_) {}
+            }
+        }
+    }
+    const rawB64 = vn.logo_original_base64 || vn.logo_mono_preview_base64 || '';
+    const buf = extraerBufferLogoBase64(rawB64);
+    if (buf) {
+        return { buffer: buf, dataUrl: rawB64 };
+    }
+    return { buffer: null, dataUrl: '' };
+}
+
+function construirUrlQrSeguimientoHojaVecino(vn = {}) {
+    const tok = String(vn?.tracking_token || '').trim();
+    if (!tok) return '';
+    const slug = String(vn?.nodo_slug || vn?.slug || 'tienda').trim();
+    return `https://tienda.lamdaser.com/tienda/${encodeURIComponent(slug)}?seguimiento=${encodeURIComponent(tok)}`;
+}
 
 /**
  * Calcular el total de artículos sumando las cantidades
@@ -146,15 +255,14 @@ function formatearTelefonoImpresion(tel) {
     return String(tel).trim();
 }
 
-function formatearMedioEstadoPagoVecino(medioPago, estadoPago) {
+function formatearMedioEstadoPagoVecino(medioPago, estadoPago, vn = null) {
     const medio = String(medioPago || 'TRANSFERENCIA').toUpperCase();
-    const estado = String(estadoPago || '').toUpperCase();
+    const pagado = vn ? esPedidoVecinoPagado(vn) : ['CONCILIADO', 'PAGADO', 'CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR'].includes(String(estadoPago || '').toUpperCase());
     if (medio === 'EFECTIVO') {
-        if (estado === 'CONCILIADO' || estado === 'PAGADO') return 'Efectivo (Abonado)';
-        return 'Efectivo al recibir';
+        return pagado ? 'Pagado · Efectivo' : 'Cobrar efectivo al recibir';
     }
-    if (estado === 'CONCILIADO' || estado === 'PAGADO') {
-        return 'Transferencia (Acreditada)';
+    if (pagado) {
+        return vn?.validacion_pago_manual_json ? 'Pagado · Confirmado' : 'Pagado · Transferencia';
     }
     return 'Transferencia (A confirmar)';
 }
@@ -212,7 +320,8 @@ function resolverDetalleComercialVecino(articulo, vn) {
  * consolidando todos los canastos/pedidos individuales de vecinos de la tirada.
  */
 function construirResumenesControlNodoCliente(cliente) {
-    const presupuestosNodo = (cliente?.presupuestos || []).filter(p => Boolean(p && p._vecinoNodo));
+    // Emitir Hoja Resumen únicamente para Nodos de Canasto consolidado (entregas individuales como Pulpha/Manso imprimen 1 sola Hoja A4)
+    const presupuestosNodo = (cliente?.presupuestos || []).filter(p => Boolean(p && p._vecinoNodo && String(p._vecinoNodo.codigo_canasto || '').trim()));
     if (presupuestosNodo.length === 0) return [];
 
     const grupos = new Map();
@@ -270,9 +379,7 @@ function construirResumenesControlNodoCliente(cliente) {
             acum.kilosTotales = Number((acum.kilosTotales + kgLinea).toFixed(3));
         }
 
-        const modTxt = vn.modalidad_entrega === 'ENVIO_BARRIAL'
-            ? `Envío Barrial${vn.direccion_entrega ? ' (' + vn.direccion_entrega + ')' : ''}`
-            : `Retira en ${vn.nombre_marca}`;
+        const modTxt = resolverTextoEntregaHojaVecino(vn);
 
         grupo.canastosIndividuales.push({
             codigoPedido: vn.codigo_pedido || p.id_presupuesto_ext,
@@ -322,7 +429,8 @@ function generarHTMLHojaVecinoMarcaBlanca({
     horaHoy,
     agregarPageBreak = false,
     esContextoProduccion = false,
-    esPendienteCompra = false
+    esPendienteCompra = false,
+    qrDataUrl = ''
 }) {
     const vn = presupuesto._vecinoNodo;
     const fechaPresupuesto = new Date(presupuesto.fecha).toLocaleDateString('es-AR');
@@ -334,63 +442,66 @@ function generarHTMLHojaVecinoMarcaBlanca({
         ? String(vn.color_primario).trim()
         : '#a2553b';
 
-    const logoSrc = vn.logo_original_base64 || vn.logo_mono_preview_base64 || '';
+    const nombreMarca = sanitizarMarcaBlancaA4(vn.nombre_marca || 'Tienda') || 'Tienda';
+    const subtituloMarca = sanitizarMarcaBlancaA4(vn.subtitulo_marca || '');
+    const logoInfo = obtenerLogoHorizontalMarcaBlancaImpresion(vn);
+    const logoSrc = logoInfo.dataUrl || '';
     const telNodo = formatearTelefonoImpresion(vn.gestor_telefono);
-    const modEntregaTxt = vn.modalidad_entrega === 'ENVIO_BARRIAL'
-        ? `Envío a domicilio: ${vn.direccion_entrega || 'Domicilio acordado'}`
-        : `Retira en ${vn.nombre_marca}${vn.direccion_retiro ? ' (' + vn.direccion_retiro + ')' : ''}`;
-    const pagoTxt = formatearMedioEstadoPagoVecino(vn.medio_pago, vn.estado_pago);
+    const slugTienda = String(vn.nodo_slug || vn.slug || '').trim();
+    const urlTiendaPublica = slugTienda ? `tienda.lamdaser.com/tienda/${slugTienda}` : '';
+    const modEntregaTxt = resolverTextoEntregaHojaVecino(vn);
+    const pagoTxt = formatearMedioEstadoPagoVecino(vn.medio_pago, vn.estado_pago, vn);
+    const esEfectivoCanastoPendiente = Boolean(
+        String(vn.codigo_canasto || '').trim() &&
+        String(vn.medio_pago || '').toUpperCase() === 'EFECTIVO' &&
+        !esPedidoVecinoPagado(vn) &&
+        Number(vn.total_vecino || 0) > 0
+    );
 
     const articulosSorted = Array.isArray(presupuesto.articulos)
         ? [...presupuesto.articulos].sort((a, b) => String(a.articulo_numero || '').localeCompare(String(b.articulo_numero || '')))
         : [];
 
-    let sumaSubtotales = 0;
     const filasHtml = articulosSorted.map(art => {
         const det = resolverDetalleComercialVecino(art, vn);
-        sumaSubtotales += Number(det.subtotalVecino || 0);
         return `
                 <tr>
-                    <td class="col-codigo" style="width: 15%; color: #6b5348; background: #fcf9f7;">${escaparHtmlImpresion(det.sku)}</td>
-                    <td class="col-descripcion" style="width: 47%; font-weight: 600; color: #2c1a12; font-size: 11px;">${escaparHtmlImpresion(det.descripcionComercial)}</td>
-                    <td class="col-cantidad" style="width: 10%; font-size: 11.5px; color: #2c1a12;">${det.cantidad}</td>
-                    <td style="width: 14%; text-align: right; padding: 5px 6px; color: #4a352b;">${det.precioUnitarioVecino > 0 ? formatearMonedaImpresion(det.precioUnitarioVecino) : '-'}</td>
-                    <td style="width: 14%; text-align: right; padding: 5px 6px; font-weight: 700; color: #2c1a12;">${det.subtotalVecino > 0 ? formatearMonedaImpresion(det.subtotalVecino) : '-'}</td>
+                    <td class="col-codigo" style="width: 16%; color: #6b5348; background: #fcf9f7;">${escaparHtmlImpresion(det.sku)}</td>
+                    <td class="col-descripcion" style="width: 62%; font-weight: 600; color: #2c1a12; font-size: 11px;">${escaparHtmlImpresion(sanitizarMarcaBlancaA4(det.descripcionComercial))}</td>
+                    <td class="col-cantidad" style="width: 12%; font-size: 12.5px; font-weight: 800; color: #2c1a12;">${det.cantidad}</td>
+                    <td style="width: 10%; text-align: center; padding: 5px; font-size: 12px; color: #6b5348;">☐</td>
                 </tr>`;
     }).join('');
 
-    const subtotalProductos = Number(vn.subtotal_productos_vecino || sumaSubtotales || vn.total_vecino || 0);
-    const cargoEnvio = Number(vn.cargo_envio_barrial || 0);
-    const totalVecino = Number(vn.total_vecino || (subtotalProductos + cargoEnvio));
     const totalBolsas = articulosSorted.reduce((acc, a) => acc + Number(a.cantidad || 0), 0);
 
     const logoHtml = logoSrc
-        ? `<img src="${logoSrc}" alt="${escaparHtmlImpresion(vn.nombre_marca)}" style="max-height: 48px; max-width: 165px; width: auto; display: block;">`
-        : `<div style="font-size: 20px; font-weight: 900; color: ${brandColor}; letter-spacing: 0.3px;">${escaparHtmlImpresion(vn.nombre_marca)}</div>`;
+        ? `<img src="${logoSrc}" alt="${escaparHtmlImpresion(nombreMarca)}" style="max-height: 46px; max-width: 175px; width: auto; display: block;">`
+        : `<div style="font-size: 20px; font-weight: 900; color: ${brandColor}; letter-spacing: 0.3px;">${escaparHtmlImpresion(nombreMarca)}</div>`;
 
     return `
     <div class="remito-container vecino-marca-blanca${agregarPageBreak ? ' page-break' : ''}">
         <div class="header" style="border-bottom: 2px solid ${brandColor}; padding-bottom: 10px; margin-bottom: 12px;">
             <div class="header-left" style="flex-direction: column; align-items: flex-start; gap: 3px;">
                 ${logoHtml}
-                ${vn.subtitulo_marca ? `<div style="font-size: 9px; color: #6b5348; font-weight: 600;">${escaparHtmlImpresion(vn.subtitulo_marca)}</div>` : ''}
+                ${subtituloMarca ? `<div style="font-size: 8.5px; color: #6b5348; font-weight: 600;">${escaparHtmlImpresion(subtituloMarca)}</div>` : ''}
             </div>
             <div class="header-center">
                 <div style="border: 2px solid ${brandColor}; background: #fdf8f5; color: ${brandColor}; border-radius: 6px; padding: 5px 12px; text-align: center;">
-                    <div style="font-size: 8.5px; font-weight: 800; letter-spacing: 0.6px; text-transform: uppercase;">Detalle de Pedido</div>
+                    <div style="font-size: 8.5px; font-weight: 800; letter-spacing: 0.6px; text-transform: uppercase;">Pedido</div>
                     <div style="font-size: 13px; font-weight: 900; margin-top: 1px;">#${escaparHtmlImpresion(vn.codigo_pedido)}</div>
                 </div>
             </div>
             <div class="header-right" style="font-size: 9.5px; color: #4a352b; line-height: 1.35;">
-                <div style="font-weight: 800; font-size: 11.5px; color: #2c1a12;">${escaparHtmlImpresion(vn.nombre_marca)}</div>
+                <div style="font-weight: 800; font-size: 11.5px; color: #2c1a12;">${escaparHtmlImpresion(nombreMarca)}</div>
                 ${telNodo ? `<div><strong>WhatsApp:</strong> ${escaparHtmlImpresion(telNodo)}</div>` : ''}
-                ${vn.alias_bancario_display ? `<div><strong>Alias:</strong> ${escaparHtmlImpresion(vn.alias_bancario_display)}</div>` : `<div><strong>Coordina:</strong> ${escaparHtmlImpresion(vn.gestor_nombre)}</div>`}
-                <div style="color: #7c665a; font-size: 8.5px;">${vn.barrio_zona ? escaparHtmlImpresion(vn.barrio_zona) + ' · ' : ''}${fechaHoy} ${horaHoy}</div>
+                ${urlTiendaPublica ? `<div style="font-size: 8.5px; color: #4a352b;">${escaparHtmlImpresion(urlTiendaPublica)}</div>` : ''}
+                <div style="color: #7c665a; font-size: 8.5px;">${fechaHoy} ${horaHoy}</div>
             </div>
         </div>
 
         <div class="datos-pedido" style="border: 1px solid #e6d5cb; border-left: 5px solid ${brandColor}; background: #fdf8f5; padding: 10px 14px; border-radius: 6px; margin-bottom: 12px;">
-            <div style="max-width: 68%;">
+            <div style="max-width: 70%;">
                 <div style="font-size: 9px; font-weight: 800; color: ${brandColor}; text-transform: uppercase; letter-spacing: 0.5px;">
                     Pedido preparado para
                 </div>
@@ -398,18 +509,18 @@ function generarHTMLHojaVecinoMarcaBlanca({
                     ${escaparHtmlImpresion(vn.vecino_nombre)}${vn.vecino_telefono ? ` <span style="font-size: 10.5px; font-weight: 500; color: #6b5348;">· Tel: ${escaparHtmlImpresion(formatearTelefonoImpresion(vn.vecino_telefono))}</span>` : ''}
                 </div>
                 <div style="font-size: 10.5px; color: #3e2519; margin-top: 5px;">
-                    <strong>Entrega:</strong> ${escaparHtmlImpresion(modEntregaTxt)}${vn.fecha_entrega_label ? ` · <strong>Horario:</strong> ${escaparHtmlImpresion(vn.fecha_entrega_label)}` : ''}
+                    <strong>Entrega:</strong> ${escaparHtmlImpresion(modEntregaTxt)}
                 </div>
                 <div style="font-size: 10.5px; color: #3e2519; margin-top: 2px;">
-                    <strong>Medio / Estado de Pago:</strong> ${escaparHtmlImpresion(pagoTxt)}
+                    <strong>Estado de Pago:</strong> ${escaparHtmlImpresion(pagoTxt)}
                 </div>
-                ${vn.observaciones_vecino ? `<div style="font-size: 9.5px; color: #6b5348; margin-top: 3px;"><strong>Nota:</strong> ${escaparHtmlImpresion(vn.observaciones_vecino)}</div>` : ''}
+                ${vn.observaciones_vecino ? `<div style="font-size: 9.5px; color: #6b5348; margin-top: 3px;"><strong>Nota:</strong> ${escaparHtmlImpresion(sanitizarMarcaBlancaA4(vn.observaciones_vecino))}</div>` : ''}
             </div>
             <div style="text-align: right;">
-                <div style="font-size: 13px; font-weight: 800; color: #2c1a12;">Comprobante #${escaparHtmlImpresion(vn.codigo_pedido)}</div>
+                <div style="font-size: 13px; font-weight: 800; color: #2c1a12;">Orden #${escaparHtmlImpresion(vn.codigo_pedido)}</div>
                 <div style="font-size: 9.5px; color: #6b5348; margin-top: 3px;">Fecha: ${fechaPresupuesto}</div>
                 <div style="font-size: 11px; font-weight: 800; color: ${brandColor}; margin-top: 8px;">
-                    ${totalBolsas} bolsa${totalBolsas === 1 ? '' : 's'} (${articulosSorted.length} producto${articulosSorted.length === 1 ? '' : 's'})
+                    ${totalBolsas} unidad${totalBolsas === 1 ? '' : 'es'} (${articulosSorted.length} ítem${articulosSorted.length === 1 ? '' : 's'})
                 </div>
             </div>
         </div>
@@ -417,59 +528,43 @@ function generarHTMLHojaVecinoMarcaBlanca({
         <table class="articulos-tabla" style="margin-top: 6px;">
             <thead>
                 <tr>
-                    <th style="width: 15%; background: #f7ede7; color: #3e2519;">Ref.</th>
-                    <th style="width: 47%; background: #f7ede7; color: #3e2519;">Producto y Presentación</th>
-                    <th style="width: 10%; text-align: center; background: #f7ede7; color: #3e2519;">Cant.</th>
-                    <th style="width: 14%; text-align: right; background: #f7ede7; color: #3e2519;">Precio Unit.</th>
-                    <th style="width: 14%; text-align: right; background: #f7ede7; color: #3e2519;">Subtotal</th>
+                    <th style="width: 16%; background: #f7ede7; color: #3e2519;">Ref.</th>
+                    <th style="width: 62%; background: #f7ede7; color: #3e2519;">Producto y Presentación</th>
+                    <th style="width: 12%; text-align: center; background: #f7ede7; color: #3e2519;">Cant.</th>
+                    <th style="width: 10%; text-align: center; background: #f7ede7; color: #3e2519;">OK</th>
                 </tr>
             </thead>
             <tbody>
-                ${filasHtml || '<tr><td colspan="5" style="text-align:center; padding:12px;">Sin productos registrados</td></tr>'}
+                ${filasHtml || '<tr><td colspan="4" style="text-align:center; padding:12px;">Sin productos registrados</td></tr>'}
             </tbody>
         </table>
 
-        ${totalVecino > 0 ? `
+        ${esEfectivoCanastoPendiente ? `
         <div style="display: flex; justify-content: flex-end; margin-top: 8px;">
-            <div style="min-width: 240px; background: #fdf8f5; border: 1.5px solid #e6d5cb; border-radius: 6px; padding: 8px 12px;">
-                ${cargoEnvio > 0 ? `
-                <div style="display: flex; justify-content: space-between; font-size: 10px; color: #5c453a; margin-bottom: 3px;">
-                    <span>Subtotal productos:</span>
-                    <strong>${formatearMonedaImpresion(subtotalProductos)}</strong>
-                </div>
-                <div style="display: flex; justify-content: space-between; font-size: 10px; color: #5c453a; margin-bottom: 5px; padding-bottom: 4px; border-bottom: 1px dashed #dcc6b8;">
-                    <span>Envío barrial:</span>
-                    <strong>${formatearMonedaImpresion(cargoEnvio)}</strong>
-                </div>` : ''}
-                <div style="display: flex; justify-content: space-between; font-size: 13px; font-weight: 900; color: #2c1a12;">
-                    <span>TOTAL DEL PEDIDO:</span>
-                    <span style="color: ${brandColor};">${formatearMonedaImpresion(totalVecino)}</span>
-                </div>
+            <div style="background: #fffbeb; border: 1.5px solid #f59e0b; border-radius: 6px; padding: 7px 12px; font-size: 11.5px; font-weight: 800; color: #92400e;">
+                💵 Cobrar efectivo al entregar: ${formatearMonedaImpresion(vn.total_vecino)}
             </div>
         </div>` : ''}
 
-        <div class="control-entrega" style="border-color: #d6bfb2; background: #fcf9f7; margin-top: 18px;">
-            <h4 style="color: #3e2519;">Control de Entrega — ${escaparHtmlImpresion(vn.nombre_marca)}</h4>
-            <div class="campos-control" style="margin-bottom: 4px;">
-                <div class="campo-firma" style="border-bottom-color: #8c6f60;">
-                    <label>Recibí conforme (Nombre)</label>
-                </div>
-                <div class="campo-firma" style="border-bottom-color: #8c6f60;">
-                    <label>Observaciones / Firma</label>
-                </div>
+        ${qrDataUrl ? `
+        <div style="display: flex; align-items: center; gap: 14px; border: 1px solid #e6d5cb; background: #fdf8f5; border-radius: 6px; padding: 10px 14px; margin-top: 14px;">
+            <img src="${qrDataUrl}" alt="QR Confirmación y Calificación" style="width: 78px; height: 78px; display: block;">
+            <div style="flex: 1;">
+                <div style="font-size: 11.5px; font-weight: 800; color: ${brandColor};">Escaneá este QR al recibir tu pedido</div>
+                <div style="font-size: 10px; color: #4a352b; margin-top: 3px;">Confirmá la recepción, calificá tu experiencia con estrellitas y dejanos tus comentarios sobre el servicio de ${escaparHtmlImpresion(nombreMarca)}.</div>
             </div>
-        </div>
+        </div>` : ''}
 
         <div style="text-align: center; margin: 12px 0 8px 0; padding: 8px; background: #f8f9fa; border-radius: 4px;">
             ${svgCodigoBarras}
         </div>
 
         <div class="pie-pagina">
-            ${escaparHtmlImpresion(vn.nombre_marca)}${vn.barrio_zona ? ' · ' + escaparHtmlImpresion(vn.barrio_zona) : ''} — Comprobante #${escaparHtmlImpresion(vn.codigo_pedido)} — Hoja 1 de 1 — ${new Date().toLocaleString('es-AR')}
+            ${escaparHtmlImpresion(nombreMarca)}${urlTiendaPublica ? ' · ' + escaparHtmlImpresion(urlTiendaPublica) : ''} — Pedido #${escaparHtmlImpresion(vn.codigo_pedido)} — Hoja 1 de 1 — ${new Date().toLocaleString('es-AR')}
         </div>
 
         ${esContextoProduccion && !esPendienteCompra ? `
-        <div style="display: flex; justify-content: space-between; padding: 0 40px; margin-top: 12px;">
+        <div style="display: flex; justify-content: space-between; padding: 0 40px; margin-top: 10px;">
             <div style="text-align: center;">
                 <div style="height: 35px; overflow: hidden; display: flex; justify-content: center;">
                     ${generarIMGComando('CMD-ON')}
@@ -488,7 +583,10 @@ function generarHTMLHojaVecinoMarcaBlanca({
 }
 
 /**
- * Renderiza en PDFKit 1 Hoja Individual Marca Blanca pura para el Vecino (cero referencias a LAMDA).
+ * Renderiza en PDFKit 1 Hoja A4 Única Marca Blanca por pedido de Nodo (sirve para armar en depósito y acompañar el paquete):
+ * - Cero precios ni importes (salvo efectivo impago en canastos).
+ * - Cero menciones a LAMDA.
+ * - Incluye CMD-ON, Barcode pedido, CMD-OFF y QR multirrol de entrega/postventa.
  */
 function renderizarPDFHojaVecinoMarcaBlanca(doc, {
     presupuesto,
@@ -510,19 +608,18 @@ function renderizarPDFHojaVecinoMarcaBlanca(doc, {
     const brandColor = /^#[0-9a-fA-F]{6}$/.test(String(vn.color_primario || '').trim())
         ? String(vn.color_primario).trim()
         : '#a2553b';
-    const nombreMarca = limpiarTextoPdf(vn.nombre_marca || 'Tienda Vecinal');
-    const subtituloMarca = limpiarTextoPdf(vn.subtitulo_marca || '');
-    const gestorNombre = limpiarTextoPdf(vn.gestor_nombre || '');
+    const nombreMarca = limpiarTextoPdf(sanitizarMarcaBlancaA4(vn.nombre_marca || 'Tienda')) || 'Tienda';
+    const subtituloMarca = limpiarTextoPdf(sanitizarMarcaBlancaA4(vn.subtitulo_marca || ''));
     const telNodo = limpiarTextoPdf(formatearTelefonoImpresion(vn.gestor_telefono));
-    const barrioZona = limpiarTextoPdf(vn.barrio_zona || '');
-    const aliasCobro = limpiarTextoPdf(vn.alias_bancario_display || '');
-    const codigoPedido = limpiarTextoPdf(vn.codigo_pedido || presupuesto.id_presupuesto_ext || '');
+    const slugTienda = String(vn.nodo_slug || vn.slug || '').trim();
+    const urlTiendaPublica = slugTienda ? `tienda.lamdaser.com/tienda/${slugTienda}` : '';
+    const codigoPedido = limpiarTextoPdf(sanitizarMarcaBlancaA4(vn.codigo_pedido || presupuesto.id_presupuesto_ext || ''));
 
-    // 1. ENCABEZADO MARCA BLANCA DEL NODO (Ej: Lo de Mati)
-    const logoBuffer = extraerBufferLogoBase64(vn.logo_original_base64) || extraerBufferLogoBase64(vn.logo_mono_preview_base64);
-    if (logoBuffer) {
+    // 1. ENCABEZADO MARCA BLANCA DEL NODO (Horizontal preferido)
+    const logoInfo = obtenerLogoHorizontalMarcaBlancaImpresion(vn);
+    if (logoInfo.buffer) {
         try {
-            doc.image(logoBuffer, 50, 34, { fit: [130, 42] });
+            doc.image(logoInfo.buffer, 50, 34, { fit: [155, 42] });
         } catch (_) {
             doc.fontSize(18).font('Helvetica-Bold').fillColor(brandColor)
                .text(nombreMarca, 50, 42, { width: 175, lineBreak: false });
@@ -533,78 +630,82 @@ function renderizarPDFHojaVecinoMarcaBlanca(doc, {
     }
     if (subtituloMarca) {
         doc.fontSize(7.5).font('Helvetica').fillColor('#6b5348')
-           .text(subtituloMarca, 50, 79, { width: 190 });
+           .text(subtituloMarca, 50, 79, { width: 195 });
     }
 
-    // Insignia central de Pedido Vecinal
-    doc.fillColor('#fdf8f5').roundedRect(240, 38, 115, 36, 5).fill();
-    doc.strokeColor(brandColor).lineWidth(1.3).roundedRect(240, 38, 115, 36, 5).stroke();
+    // Insignia central del Pedido
+    doc.fillColor('#fdf8f5').roundedRect(245, 38, 115, 36, 5).fill();
+    doc.strokeColor(brandColor).lineWidth(1.3).roundedRect(245, 38, 115, 36, 5).stroke();
     doc.fontSize(7.5).font('Helvetica-Bold').fillColor(brandColor)
-       .text('DETALLE DE PEDIDO', 240, 44, { width: 115, align: 'center' });
+       .text('PEDIDO', 245, 44, { width: 115, align: 'center' });
     doc.fontSize(11).font('Helvetica-Bold').fillColor('#2c1a12')
-       .text(`#${codigoPedido}`, 240, 56, { width: 115, align: 'center' });
+       .text(`#${codigoPedido}`, 245, 56, { width: 115, align: 'center' });
 
-    // Datos comerciales y contacto del Nodo a la derecha (sin datos de LAMDA)
+    // Datos de contacto y tienda pública del Nodo a la derecha (0-"LAMDA")
     doc.fontSize(10.5).font('Helvetica-Bold').fillColor('#2c1a12')
-       .text(nombreMarca, 365, 36, { width: 180, align: 'right' });
+       .text(nombreMarca, 370, 36, { width: 175, align: 'right' });
     if (telNodo) {
         doc.fontSize(8.5).font('Helvetica').fillColor('#4a352b')
-           .text(`WhatsApp: ${telNodo}`, 365, 50, { width: 180, align: 'right' });
+           .text(`WhatsApp: ${telNodo}`, 370, 50, { width: 175, align: 'right' });
     }
-    doc.fontSize(8.5).font('Helvetica').fillColor('#4a352b')
-       .text(aliasCobro ? `Alias: ${aliasCobro}` : `Coordina: ${gestorNombre}`, 365, 62, { width: 180, align: 'right' });
+    if (urlTiendaPublica) {
+        doc.fontSize(8).font('Helvetica').fillColor('#4a352b')
+           .text(urlTiendaPublica, 370, 62, { width: 175, align: 'right' });
+    }
     doc.fontSize(8).font('Helvetica').fillColor('#7c665a')
-       .text(`${barrioZona ? barrioZona + ' · ' : ''}${fechaHoy} - ${horaHoy}`, 365, 74, { width: 180, align: 'right' });
+       .text(`${fechaHoy} - ${horaHoy}`, 370, 74, { width: 175, align: 'right' });
 
     doc.strokeColor(brandColor).lineWidth(1)
        .moveTo(50, 92).lineTo(545, 92).stroke();
 
-    // 2. BLOQUE DEL VECINO, ENTREGA Y PAGO
-    const vecinoNombre = limpiarTextoPdf(vn.vecino_nombre || 'Cliente');
+    // 2. BLOQUE DEL COMPRADOR, ENTREGA Y PAGO REALES
+    const vecinoNombre = limpiarTextoPdf(sanitizarMarcaBlancaA4(vn.vecino_nombre || 'Cliente'));
     const vecinoTel = limpiarTextoPdf(formatearTelefonoImpresion(vn.vecino_telefono));
-    const modEntregaTxt = limpiarTextoPdf(
-        vn.modalidad_entrega === 'ENVIO_BARRIAL'
-            ? `Envío a domicilio: ${vn.direccion_entrega || 'Domicilio acordado'}`
-            : `Retira en ${nombreMarca}${vn.direccion_retiro ? ' (' + vn.direccion_retiro + ')' : ''}`
+    const modEntregaTxt = limpiarTextoPdf(resolverTextoEntregaHojaVecino(vn));
+    const pagoTxt = limpiarTextoPdf(formatearMedioEstadoPagoVecino(vn.medio_pago, vn.estado_pago, vn));
+    const esEfectivoCanastoPendiente = Boolean(
+        String(vn.codigo_canasto || '').trim() &&
+        String(vn.medio_pago || '').toUpperCase() === 'EFECTIVO' &&
+        !esPedidoVecinoPagado(vn) &&
+        Number(vn.total_vecino || 0) > 0
     );
-    const pagoTxt = limpiarTextoPdf(formatearMedioEstadoPagoVecino(vn.medio_pago, vn.estado_pago));
-    const entregaHorario = limpiarTextoPdf(vn.fecha_entrega_label || '');
 
     const articulosSorted = Array.isArray(presupuesto.articulos)
         ? [...presupuesto.articulos].sort((a, b) => String(a.articulo_numero || '').localeCompare(String(b.articulo_numero || '')))
         : [];
     const totalBolsas = articulosSorted.reduce((acc, a) => acc + Number(a.cantidad || 0), 0);
 
-    doc.fillColor('#fdf8f5').roundedRect(50, 100, 495, 62, 5).fill();
-    doc.strokeColor('#e6d5cb').lineWidth(0.8).roundedRect(50, 100, 495, 62, 5).stroke();
-    doc.fillColor(brandColor).rect(50, 100, 4.5, 62).fill();
+    const alturaBloqueCliente = modEntregaTxt.length > 68 ? 72 : 62;
+    doc.fillColor('#fdf8f5').roundedRect(50, 100, 495, alturaBloqueCliente, 5).fill();
+    doc.strokeColor('#e6d5cb').lineWidth(0.8).roundedRect(50, 100, 495, alturaBloqueCliente, 5).stroke();
+    doc.fillColor(brandColor).rect(50, 100, 4.5, alturaBloqueCliente).fill();
 
     doc.fontSize(7.5).font('Helvetica-Bold').fillColor(brandColor)
-       .text('PEDIDO PREPARADO PARA', 62, 106, { width: 320 });
+       .text('PEDIDO PREPARADO PARA', 62, 106, { width: 325 });
     doc.fontSize(13).font('Helvetica-Bold').fillColor('#2c1a12')
-       .text(`${vecinoNombre}${vecinoTel ? '  ·  Tel: ' + vecinoTel : ''}`, 62, 117, { width: 325 });
+       .text(`${vecinoNombre}${vecinoTel ? '  ·  Tel: ' + vecinoTel : ''}`, 62, 117, { width: 330 });
     doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#3e2519')
-       .text(`Entrega: ${modEntregaTxt}`, 62, 134, { width: 330 });
+       .text(`Entrega: ${modEntregaTxt}`, 62, 134, { width: 335 });
     doc.fontSize(8.5).font('Helvetica').fillColor('#5c453a')
-       .text(`Pago: ${pagoTxt}${entregaHorario ? '  ·  Horario: ' + entregaHorario : ''}`, 62, 147, { width: 335 });
+       .text(`Estado de pago: ${pagoTxt}`, 62, alturaBloqueCliente > 65 ? 156 : 148, { width: 335 });
 
     doc.fontSize(10.5).font('Helvetica-Bold').fillColor('#2c1a12')
-       .text(`Comprobante #${codigoPedido}`, 395, 107, { width: 142, align: 'right' });
+       .text(`Orden #${codigoPedido}`, 400, 107, { width: 137, align: 'right' });
     doc.fontSize(8.5).font('Helvetica').fillColor('#6b5348')
-       .text(`Fecha: ${fechaPresupuesto}`, 395, 122, { width: 142, align: 'right' });
+       .text(`Fecha: ${fechaPresupuesto}`, 400, 122, { width: 137, align: 'right' });
     doc.fontSize(9.5).font('Helvetica-Bold').fillColor(brandColor)
-       .text(`${totalBolsas} bolsa${totalBolsas === 1 ? '' : 's'} (${articulosSorted.length} prod.)`, 395, 139, { width: 142, align: 'right' });
+       .text(`${totalBolsas} u. (${articulosSorted.length} ítem${articulosSorted.length === 1 ? '' : 's'})`, 400, 139, { width: 137, align: 'right' });
 
-    // 3. TABLA DE PRODUCTOS CON NOMBRE COMERCIAL AMIGABLE
-    let tablaY = 172;
-    const colWidths = [68, 242, 45, 70, 70]; // Total = 495
-    const rowHeight = 22;
+    // 3. TABLA DE ARTÍCULOS SIN PRECIOS NI IMPORTES (REF. | PRODUCTO | CANT. | OK)
+    let tablaY = 100 + alturaBloqueCliente + 10;
+    const colWidths = [75, 325, 55, 40]; // Total = 495
+    const rowHeight = 23;
 
     doc.fillColor('#f7ede7').rect(50, tablaY, 495, rowHeight).fill();
     doc.strokeColor('#dcc6b8').lineWidth(0.8);
     let xAcc = 50;
-    const headers = ['REF.', 'PRODUCTO Y PRESENTACIÓN', 'CANT.', 'PRECIO UNIT.', 'SUBTOTAL'];
-    const aligns = ['left', 'left', 'center', 'right', 'right'];
+    const headers = ['REF.', 'PRODUCTO Y PRESENTACIÓN', 'CANT.', 'OK'];
+    const aligns = ['left', 'left', 'center', 'center'];
     headers.forEach((h, idx) => {
         doc.rect(xAcc, tablaY, colWidths[idx], rowHeight).stroke();
         doc.fontSize(8).font('Helvetica-Bold').fillColor('#3e2519')
@@ -613,12 +714,14 @@ function renderizarPDFHojaVecinoMarcaBlanca(doc, {
     });
 
     let currentY = tablaY + rowHeight;
-    let sumaSubtotales = 0;
 
     if (articulosSorted.length > 0) {
         articulosSorted.forEach((art, index) => {
+            if (currentY + rowHeight > 660) {
+                doc.addPage();
+                currentY = 50;
+            }
             const det = resolverDetalleComercialVecino(art, vn);
-            sumaSubtotales += Number(det.subtotalVecino || 0);
 
             if (index % 2 === 1) {
                 doc.fillColor('#fcf9f7').rect(50, currentY, 495, rowHeight).fill();
@@ -631,21 +734,20 @@ function renderizarPDFHojaVecinoMarcaBlanca(doc, {
             });
 
             const skuClean = limpiarTextoPdf(det.sku);
-            const descClean = limpiarTextoPdf(det.descripcionComercial);
-            const descFontSize = descClean.length > 46 ? 8.5 : (descClean.length > 34 ? 9.5 : 10);
+            const descClean = limpiarTextoPdf(sanitizarMarcaBlancaA4(det.descripcionComercial));
+            const descFontSize = descClean.length > 52 ? 8.5 : (descClean.length > 40 ? 9.5 : 10);
 
             doc.fontSize(7.5).font('Helvetica').fillColor('#6b5348')
-               .text(skuClean, 55, currentY + 7, { width: colWidths[0] - 8 });
+               .text(skuClean, 55, currentY + 7.5, { width: colWidths[0] - 8 });
             doc.fontSize(descFontSize).font('Helvetica-Bold').fillColor('#2c1a12')
-               .text(descClean, 55 + colWidths[0], currentY + 6, { width: colWidths[1] - 10 });
-            doc.fontSize(11).font('Helvetica-Bold').fillColor('#2c1a12')
+               .text(descClean, 55 + colWidths[0], currentY + 6.5, { width: colWidths[1] - 10 });
+            doc.fontSize(11.5).font('Helvetica-Bold').fillColor('#2c1a12')
                .text(String(det.cantidad), 50 + colWidths[0] + colWidths[1], currentY + 5, { width: colWidths[2], align: 'center' });
-            doc.fontSize(8.5).font('Helvetica').fillColor('#4a352b')
-               .text(det.precioUnitarioVecino > 0 ? formatearMonedaImpresion(det.precioUnitarioVecino) : '-',
-                     50 + colWidths[0] + colWidths[1] + colWidths[2], currentY + 7, { width: colWidths[3] - 6, align: 'right' });
-            doc.fontSize(9).font('Helvetica-Bold').fillColor('#2c1a12')
-               .text(det.subtotalVecino > 0 ? formatearMonedaImpresion(det.subtotalVecino) : '-',
-                     50 + colWidths[0] + colWidths[1] + colWidths[2] + colWidths[3], currentY + 6.5, { width: colWidths[4] - 6, align: 'right' });
+
+            // Casillero visual [ ] para check en depósito
+            const boxX = 50 + colWidths[0] + colWidths[1] + colWidths[2] + 13;
+            const boxY = currentY + 5.5;
+            doc.strokeColor('#8c6f60').lineWidth(1).rect(boxX, boxY, 12, 12).stroke();
 
             currentY += rowHeight;
         });
@@ -656,63 +758,48 @@ function renderizarPDFHojaVecinoMarcaBlanca(doc, {
         currentY += rowHeight;
     }
 
-    // 4. CUADRO DE TOTALES DEL VECINO
-    const subtotalProductos = Number(vn.subtotal_productos_vecino || sumaSubtotales || vn.total_vecino || 0);
-    const cargoEnvio = Number(vn.cargo_envio_barrial || 0);
-    const totalVecino = Number(vn.total_vecino || (subtotalProductos + cargoEnvio));
-
-    if (totalVecino > 0) {
+    // Única excepción: canasto con cobro de efectivo pendiente en mano
+    if (esEfectivoCanastoPendiente) {
         currentY += 8;
-        const boxH = cargoEnvio > 0 ? 48 : 26;
-        doc.fillColor('#fdf8f5').roundedRect(315, currentY, 230, boxH, 4).fill();
-        doc.strokeColor('#dcc6b8').lineWidth(0.9).roundedRect(315, currentY, 230, boxH, 4).stroke();
-
-        let ty = currentY + 6;
-        if (cargoEnvio > 0) {
-            doc.fontSize(8.5).font('Helvetica').fillColor('#5c453a')
-               .text('Subtotal productos:', 325, ty, { width: 120 });
-            doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#2c1a12')
-               .text(formatearMonedaImpresion(subtotalProductos), 445, ty, { width: 90, align: 'right' });
-            ty += 12;
-            doc.fontSize(8.5).font('Helvetica').fillColor('#5c453a')
-               .text('Envío barrial:', 325, ty, { width: 120 });
-            doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#2c1a12')
-               .text(formatearMonedaImpresion(cargoEnvio), 445, ty, { width: 90, align: 'right' });
-            ty += 13;
-        } else {
-            ty = currentY + 7;
-        }
-        doc.fontSize(10).font('Helvetica-Bold').fillColor('#2c1a12')
-           .text('TOTAL DEL PEDIDO:', 325, ty, { width: 120 });
-        doc.fontSize(11).font('Helvetica-Bold').fillColor(brandColor)
-           .text(formatearMonedaImpresion(totalVecino), 445, ty - 0.5, { width: 90, align: 'right' });
-
-        currentY += boxH + 6;
+        doc.fillColor('#fffbeb').roundedRect(295, currentY, 250, 26, 4).fill();
+        doc.strokeColor('#f59e0b').lineWidth(1.1).roundedRect(295, currentY, 250, 26, 4).stroke();
+        doc.fontSize(10).font('Helvetica-Bold').fillColor('#92400e')
+           .text(`Cobrar efectivo al entregar: ${formatearMonedaImpresion(vn.total_vecino)}`, 303, currentY + 7, { width: 234, align: 'center' });
+        currentY += 30;
     }
 
-    // 5. CONTROL DE ENTREGA Y CÓDIGO DE BARRAS DE VERIFICACIÓN AL PIE
+    // 4. BLOQUE QR MULTIRROL (CHOFER / MOSTRADOR / POSTVENTA CLIENTE) + CÓDIGOS DE PISTOLA AL PIE
     const tieneQr = Boolean(qrBuffer);
-    if (currentY + (tieneQr ? 185 : 105) > 785) {
+    const espacioNecesarioPie = tieneQr ? 172 : 95;
+    if (currentY + espacioNecesarioPie > 790) {
         doc.addPage();
         currentY = 50;
     }
-    const controlY = currentY + 12;
-    const controlHeight = 36;
 
-    doc.strokeColor('#d6bfb2').lineWidth(0.9)
-       .roundedRect(50, controlY, 495, controlHeight, 4).stroke();
-    doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#3e2519')
-       .text(`CONTROL DE ENTREGA — ${nombreMarca}`, 50, controlY + 7, { width: 495, align: 'center' });
+    let bloqueQrBottom = currentY + 8;
+    if (tieneQr) {
+        const boxQrY = currentY + 12;
+        const boxQrH = 82;
+        doc.fillColor('#fdf8f5').roundedRect(50, boxQrY, 495, boxQrH, 5).fill();
+        doc.strokeColor('#e6d5cb').lineWidth(0.9).roundedRect(50, boxQrY, 495, boxQrH, 5).stroke();
+        try {
+            doc.image(qrBuffer, 62, boxQrY + 6, { width: 70, height: 70 });
+        } catch (_) {}
+        doc.fontSize(10.5).font('Helvetica-Bold').fillColor(brandColor)
+           .text('Confirmá tu entrega y contanos cómo llegó tu pedido', 146, boxQrY + 14, { width: 385 });
+        doc.fontSize(8.5).font('Helvetica').fillColor('#4a352b')
+           .text(
+               `Escaneá este código QR con la cámara de tu celular para confirmar la recepción, calificar con estrellitas y dejar comentarios sobre ${nombreMarca}.`,
+               146,
+               boxQrY + 32,
+               { width: 385 }
+           );
+        doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#6b5348')
+           .text(`PEDIDO #${codigoPedido}${urlTiendaPublica ? '  ·  ' + urlTiendaPublica : ''}`, 146, boxQrY + 60, { width: 385 });
+        bloqueQrBottom = boxQrY + boxQrH;
+    }
 
-    const campoY = controlY + 22;
-    doc.fontSize(8).font('Helvetica').fillColor('#6b5348')
-       .text('Recibí conforme:', 60, campoY, { lineBreak: false });
-    doc.strokeColor('#ccb5a7').lineWidth(0.5)
-       .moveTo(130, campoY + 8).lineTo(285, campoY + 8).stroke();
-    doc.text('Observaciones / Firma:', 300, campoY, { lineBreak: false });
-    doc.moveTo(395, campoY + 8).lineTo(530, campoY + 8).stroke();
-
-    const pieY = tieneQr ? Math.min(controlY + controlHeight + 42, 685) : Math.min(controlY + controlHeight + 48, 765);
+    const pieY = Math.max(bloqueQrBottom + 44, 718);
 
     if (bufferCodigoBarras) {
         try {
@@ -723,7 +810,7 @@ function renderizarPDFHojaVecinoMarcaBlanca(doc, {
     }
 
     doc.fontSize(7).font('Helvetica').fillColor('#8c7569')
-       .text(`${nombreMarca}${barrioZona ? ' · ' + barrioZona : ''} — Comprobante #${codigoPedido} — Hoja 1 de 1 — ${new Date().toLocaleString('es-AR')}`,
+       .text(`${nombreMarca}${urlTiendaPublica ? ' · ' + urlTiendaPublica : ''} — Pedido #${codigoPedido} — Hoja 1 de 1 — ${new Date().toLocaleString('es-AR')}`,
              50, pieY + 4, { width: 495, align: 'center', lineBreak: false });
 
     const bottomRelY = pieY - 6;
@@ -739,17 +826,6 @@ function renderizarPDFHojaVecinoMarcaBlanca(doc, {
             doc.image(bufferComandoOFF, 475, bottomRelY, { width: 70, height: 20 });
             doc.fontSize(7).font('Helvetica-Bold').fillColor('#2c1a12')
                .text('OFF', 475, bottomRelY + 22, { width: 70, align: 'center', lineBreak: false });
-        } catch (_) {}
-    }
-
-    if (tieneQr) {
-        try {
-            const qrSize = 72;
-            const qrX = 261.5;
-            const qrY = pieY + 20;
-            doc.image(qrBuffer, qrX, qrY, { width: qrSize, height: qrSize });
-            doc.fontSize(6.5).font('Helvetica-Bold').fillColor(brandColor)
-               .text(`PEDIDO #${codigoPedido}`, 50, qrY + qrSize + 3, { width: 495, align: 'center', lineBreak: false });
         } catch (_) {}
     }
 
@@ -1692,9 +1768,9 @@ const imprimirPresupuestoCliente = async (req, res) => {
             const soloHojaIndividual = Boolean(presupuesto_id) || omitirResumenNodo;
             
             if (formato === 'pdf') {
-                return generarPDF_Rediseñado(res, clienteData, esPendienteCompra, articulosEnFalta, esContextoProduccion, soloHojaIndividual);
+                return await generarPDF_Rediseñado(res, clienteData, esPendienteCompra, articulosEnFalta, esContextoProduccion, soloHojaIndividual);
             } else {
-                return generarHTML_Rediseñado(res, clienteData, esPendienteCompra, articulosEnFalta, esContextoProduccion, soloHojaIndividual);
+                return await generarHTML_Rediseñado(res, clienteData, esPendienteCompra, articulosEnFalta, esContextoProduccion, soloHojaIndividual);
             }
             
         } else if (presupuestos_ext_ids) {
@@ -1930,9 +2006,9 @@ const imprimirPresupuestoCliente = async (req, res) => {
             await enriquecerArbolNodosParaImpresion(clientesData);
             
             if (formato === 'pdf') {
-                return generarPDF_TodosLosClientes(res, clientesData, fecha, esContextoProduccion, omitirResumenNodo);
+                return await generarPDF_TodosLosClientes(res, clientesData, fecha, esContextoProduccion, omitirResumenNodo);
             } else {
-                return generarHTML_TodosLosClientes(res, clientesData, fecha, esContextoProduccion, omitirResumenNodo);
+                return await generarHTML_TodosLosClientes(res, clientesData, fecha, esContextoProduccion, omitirResumenNodo);
             }
             
         } else {
@@ -2160,9 +2236,9 @@ const imprimirPresupuestoCliente = async (req, res) => {
             await enriquecerArbolNodosParaImpresion(clientesData);
             
             if (formato === 'pdf') {
-                return generarPDF_TodosLosClientes(res, clientesData, fecha, esContextoProduccion, omitirResumenNodo);
+                return await generarPDF_TodosLosClientes(res, clientesData, fecha, esContextoProduccion, omitirResumenNodo);
             } else {
-                return generarHTML_TodosLosClientes(res, clientesData, fecha, esContextoProduccion, omitirResumenNodo);
+                return await generarHTML_TodosLosClientes(res, clientesData, fecha, esContextoProduccion, omitirResumenNodo);
             }
         }
         
@@ -2599,7 +2675,8 @@ function generarHTMLPresupuestoUnico({
     paginaActual,
     totalPaginas,
     agregarPageBreak = false,
-    esContextoProduccion = false
+    esContextoProduccion = false,
+    qrDataUrl = ''
 }) {
     // Hoja Individual Marca Blanca pura cuando es pedido de Vecino de un Nodo Barrial
     if (presupuesto && presupuesto._vecinoNodo) {
@@ -2609,7 +2686,8 @@ function generarHTMLPresupuestoUnico({
             horaHoy,
             agregarPageBreak,
             esContextoProduccion,
-            esPendienteCompra
+            esPendienteCompra,
+            qrDataUrl
         });
     }
 
@@ -3753,7 +3831,7 @@ function renderizarPDFPresupuestoUnico(doc, {
  * @param {boolean} esPendienteCompra - Si es true, muestra "ORDEN EN ESPERA" y marca artículos en falta
  * @param {Array} articulosEnFalta - Array de códigos de artículos que están en falta
  */
-function generarHTML_Rediseñado(res, clienteData, esPendienteCompra = false, articulosEnFalta = [], esContextoProduccion = false, soloHojaIndividual = false) {
+async function generarHTML_Rediseñado(res, clienteData, esPendienteCompra = false, articulosEnFalta = [], esContextoProduccion = false, soloHojaIndividual = false) {
     try {
         const fechaHoy = new Date().toLocaleDateString('es-AR', {
             year: 'numeric',
@@ -3782,8 +3860,8 @@ function generarHTML_Rediseñado(res, clienteData, esPendienteCompra = false, ar
         console.log('🛒 [REMITO-R-HTML] articulosEnFalta:', articulosEnFalta);
         console.log('🛒 [REMITO-R-HTML] articulosEnFalta.length:', articulosEnFalta.length);
 
-        // Si el cliente es un Nodo Barrial y no es reimpresión de una sola hoja individual,
-        // emitir primero 1 Hoja Adicional de Control LAMDA -> Nodo (con logo de LAMDA + consolidado + canastos)
+        // Si el cliente es un Nodo Barrial de Canasto y no es reimpresión de una sola hoja individual,
+        // emitir primero 1 Hoja Adicional de Control LAMDA -> Nodo (entregas individuales emiten 1 sola Hoja A4)
         if (!soloHojaIndividual) {
             const resumenesNodo = construirResumenesControlNodoCliente(clienteData);
             resumenesNodo.forEach((resumen) => {
@@ -3796,10 +3874,17 @@ function generarHTML_Rediseñado(res, clienteData, esPendienteCompra = false, ar
         }
         
         // Generar una página por cada presupuesto usando la función compartida
-        clienteData.presupuestos.forEach((presupuesto, presupIndex) => {
-            console.log(`🛒 [REMITO-R-HTML] Presupuesto ${presupIndex}: ${presupuesto.id_presupuesto_ext}`);
-            console.log(`🛒 [REMITO-R-HTML] Aplicando título: ${esPendienteCompra ? 'ORDEN EN ESPERA' : 'R'}`);
-            
+        for (let presupIndex = 0; presupIndex < clienteData.presupuestos.length; presupIndex++) {
+            const presupuesto = clienteData.presupuestos[presupIndex];
+            let qrDataUrl = '';
+            if (presupuesto && presupuesto._vecinoNodo) {
+                const qrUrlVecino = construirUrlQrSeguimientoHojaVecino(presupuesto._vecinoNodo);
+                if (qrUrlVecino) {
+                    try {
+                        qrDataUrl = await QRCode.toDataURL(qrUrlVecino, { margin: 1, width: 110 });
+                    } catch (_) {}
+                }
+            }
             html += generarHTMLPresupuestoUnico({
                 clienteId: clienteData.cliente_id,
                 clienteNombre: clienteData.cliente_nombre,
@@ -3812,9 +3897,10 @@ function generarHTML_Rediseñado(res, clienteData, esPendienteCompra = false, ar
                 paginaActual: presupIndex + 1,
                 totalPaginas: clienteData.presupuestos.length,
                 agregarPageBreak: presupIndex < clienteData.presupuestos.length - 1,
-                esContextoProduccion
+                esContextoProduccion,
+                qrDataUrl
             });
-        });
+        }
         
         html += `
 </body>
@@ -3934,8 +4020,10 @@ async function generarPDF_Rediseñado(res, clienteData, esPendienteCompra = fals
                 const esModoLab = process.env.LAMDA_MODO_LABORATORIO === 'true' || process.env.MODO_LABORATORIO === 'true';
 
                 if (presupuesto._vecinoNodo) {
-                    // Hoja Marca Blanca pura para el vecino: solo lleva el código de barras de verificación abajo
-                    qrBuffer = null;
+                    const qrUrlVecino = construirUrlQrSeguimientoHojaVecino(presupuesto._vecinoNodo);
+                    if (qrUrlVecino) {
+                        qrBuffer = await QRCode.toBuffer(qrUrlVecino, { margin: 1, width: 110 });
+                    }
                 } else if (esCanastoConsolidado) {
                     const qrPayloadNodo = presupuesto._nodoArbol?.qr_maestro_payload || presupuesto.id_presupuesto_ext;
                     const QRCode = require('qrcode');
@@ -4002,7 +4090,7 @@ async function generarPDF_Rediseñado(res, clienteData, esPendienteCompra = fals
  * Genera HTML para TODOS los clientes (impresión general / "Imprimir Todos")
  * Una hoja por cada presupuesto de cada cliente (+ 1 Hoja Resumen LAMDA -> Nodo por cada Nodo Barrial)
  */
-function generarHTML_TodosLosClientes(res, clientesData, fecha, esContextoProduccion = false, omitirResumenNodo = false) {
+async function generarHTML_TodosLosClientes(res, clientesData, fecha, esContextoProduccion = false, omitirResumenNodo = false) {
     try {
         const fechaHoy = new Date().toLocaleDateString('es-AR', {
             year: 'numeric',
@@ -4035,7 +4123,8 @@ function generarHTML_TodosLosClientes(res, clientesData, fecha, esContextoProduc
         let presupuestoGlobalIndex = 0;
         
         // Iterar por cada cliente y cada presupuesto usando la función compartida
-        clientesData.forEach((cliente, clienteIndex) => {
+        for (let clienteIndex = 0; clienteIndex < clientesData.length; clienteIndex++) {
+            const cliente = clientesData[clienteIndex];
             if (!omitirResumenNodo) {
                 const resumenesNodo = construirResumenesControlNodoCliente(cliente);
                 resumenesNodo.forEach((resumen) => {
@@ -4048,9 +4137,19 @@ function generarHTML_TodosLosClientes(res, clientesData, fecha, esContextoProduc
                 });
             }
 
-            cliente.presupuestos.forEach((presupuesto, presupIndex) => {
+            for (let presupIndex = 0; presupIndex < cliente.presupuestos.length; presupIndex++) {
+                const presupuesto = cliente.presupuestos[presupIndex];
                 presupuestoGlobalIndex++;
                 const esUltimo = (clienteIndex === clientesData.length - 1) && (presupIndex === cliente.presupuestos.length - 1);
+                let qrDataUrl = '';
+                if (presupuesto && presupuesto._vecinoNodo) {
+                    const qrUrlVecino = construirUrlQrSeguimientoHojaVecino(presupuesto._vecinoNodo);
+                    if (qrUrlVecino) {
+                        try {
+                            qrDataUrl = await QRCode.toDataURL(qrUrlVecino, { margin: 1, width: 110 });
+                        } catch (_) {}
+                    }
+                }
                 
                 html += generarHTMLPresupuestoUnico({
                     clienteId: cliente.cliente_id,
@@ -4064,10 +4163,11 @@ function generarHTML_TodosLosClientes(res, clientesData, fecha, esContextoProduc
                     paginaActual: presupuestoGlobalIndex,
                     totalPaginas: totalPresupuestos,
                     agregarPageBreak: !esUltimo,
-                    esContextoProduccion
+                    esContextoProduccion,
+                    qrDataUrl
                 });
-            });
-        });
+            }
+        }
         
         html += `
 </body>
@@ -4194,8 +4294,10 @@ async function generarPDF_TodosLosClientes(res, clientesData, fecha, esContextoP
                     const esModoLab = process.env.LAMDA_MODO_LABORATORIO === 'true' || process.env.MODO_LABORATORIO === 'true';
 
                     if (presupuesto._vecinoNodo) {
-                        // Hoja Marca Blanca pura para el vecino: solo lleva el código de barras de verificación abajo
-                        qrBuffer = null;
+                        const qrUrlVecino = construirUrlQrSeguimientoHojaVecino(presupuesto._vecinoNodo);
+                        if (qrUrlVecino) {
+                            qrBuffer = await QRCode.toBuffer(qrUrlVecino, { margin: 1, width: 110 });
+                        }
                     } else if (esCanastoConsolidado) {
                         const qrPayloadNodo = presupuesto._nodoArbol?.qr_maestro_payload || presupuesto.id_presupuesto_ext;
                         const QRCode = require('qrcode');

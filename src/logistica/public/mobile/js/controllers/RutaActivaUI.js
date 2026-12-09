@@ -2711,7 +2711,7 @@ async function onScanSuccess(decodedText, decodedResult) {
     if (!uuidMatch && (token.includes('http://') || token.includes('https://') || token.includes('/') || token.includes('?') || token.includes('='))) {
         try {
             const urlObj = new URL(token);
-            const paramCandidate = urlObj.searchParams.get('id') || urlObj.searchParams.get('token') || urlObj.searchParams.get('hash') || urlObj.searchParams.get('pedido') || urlObj.searchParams.get('qr');
+            const paramCandidate = urlObj.searchParams.get('seguimiento') || urlObj.searchParams.get('id') || urlObj.searchParams.get('token') || urlObj.searchParams.get('hash') || urlObj.searchParams.get('pedido') || urlObj.searchParams.get('qr');
             if (paramCandidate) {
                 token = paramCandidate.trim();
             } else if (urlObj.hash && urlObj.hash.length > 1) {
@@ -2733,17 +2733,32 @@ async function onScanSuccess(decodedText, decodedResult) {
         baseToken = packageMatch[1];
     }
 
-    // Resolver ID local del presupuesto (soportando id_presupuesto, id_presupuesto_ext y supabase_pedido_id de remito QR)
+    // Resolver ID local del presupuesto (soportando id_presupuesto, id_presupuesto_ext, supabase_pedido_id y paradas NL- por tracking_token/codigo_pedido)
     let localBudgetId = null;
     const baseTokenLower = String(baseToken || '').toLowerCase();
     const foundEntrega = state.entregas.find(e => 
         String(e.id_presupuesto) === String(baseToken) || 
         (e.hash && String(e.hash).toLowerCase() === baseTokenLower) || 
+        (e.tracking_token && String(e.tracking_token).toLowerCase() === baseTokenLower) ||
+        (e.codigo_pedido && String(e.codigo_pedido).toLowerCase() === baseTokenLower) ||
         (e.id_presupuesto_ext && String(e.id_presupuesto_ext).toLowerCase() === baseTokenLower) ||
         (e.supabase_pedido_id && String(e.supabase_pedido_id).toLowerCase() === baseTokenLower)
     );
     if (foundEntrega) {
         localBudgetId = foundEntrega.id_presupuesto;
+        if (foundEntrega.es_nodo_local === true || /^NL-\d+$/i.test(String(foundEntrega.id_presupuesto || ''))) {
+            if (foundEntrega.estado_logistico === 'ENTREGADO') {
+                const isConfirmNl = await Swal.fire({
+                    title: '⚠️ Entrega ya Registrada',
+                    html: `El pedido <strong>#${foundEntrega.codigo_pedido || foundEntrega.id_presupuesto}</strong> ya figura como <strong>ENTREGADO</strong>.`,
+                    icon: 'info',
+                    confirmButtonText: 'Entendido',
+                    confirmButtonColor: '#059669'
+                });
+                if (isConfirmNl) return;
+            }
+            return confirmarEntregaNodoLocalUi(foundEntrega.id_presupuesto);
+        }
         if (foundEntrega.estado_logistico === 'ENTREGADO' || foundEntrega.estado_logistico === 'RECHAZADO' || foundEntrega.estado_logistico === 'PENDIENTE_CLIENTE') {
             const isConfirm = await Swal.fire({
                 title: '⚠️ Pedido ya Procesado',

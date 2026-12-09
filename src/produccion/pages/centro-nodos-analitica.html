@@ -1521,6 +1521,13 @@
                                       ? `<span class="badge-pill" style="background:#dbeafe; color:#1d4ed8;">🔔 Pago informado</span>`
                                       : `<span class="badge-pill" style="background:#fef3c7; color:#92400e;">⏳ Pedido confirmado · Pendiente de pago</span>`)))}
                       </div>
+                      ${(p.cliente_confirmo_recepcion_at || p.calificacion_estrellas != null || p.calificacion_comentario) ? `
+                        <div style="margin-top:4px; font-size:0.73rem; color:#78350f; background:#fffbeb; border:1px solid #fde68a; border-radius:7px; padding:3px 7px;">
+                          ${p.cliente_confirmo_recepcion_at ? `<span style="color:#15803d; font-weight:800;">✓ Recibido cliente</span> ` : ''}
+                          ${p.calificacion_estrellas != null ? `<strong style="color:#b45309;">⭐ ${Number(p.calificacion_estrellas)}/5</strong>` : ''}
+                          ${p.calificacion_comentario ? `<div style="color:#451a03; font-style:italic;">“${esc(p.calificacion_comentario)}”</div>` : ''}
+                        </div>
+                      ` : ''}
                     </td>
                     <td style="text-align:right; font-weight:900;">${fmtMoneda(p.total_vecino)}</td>
                   </tr>
