@@ -1167,6 +1167,9 @@ app.use((req, res, next) => {
 app.get('/shared/busqueda-articulo-helper.js', (_req, res) => {
     res.sendFile(path.join(__dirname, '../shared/busquedaArticuloHelper.js'));
 });
+app.get('/shared/franja-horaria-helper.js', (_req, res) => {
+    res.sendFile(path.join(__dirname, '../shared/franjaHorariaHelper.js'));
+});
 app.use(express.static(__dirname));
 app.use('/pages', express.static(path.join(__dirname, 'pages')));
 app.use('/js', express.static(path.join(__dirname, 'js')));

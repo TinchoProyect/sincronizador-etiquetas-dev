@@ -1,0 +1,262 @@
+(function (root, factory) {
+    if (typeof module === 'object' && module.exports) {
+        module.exports = factory();
+    } else {
+        root.FranjaHorariaHelper = factory();
+    }
+}(typeof self !== 'undefined' ? self : this, function () {
+    'use strict';
+
+    const FRANJAS_PRESET = {
+        TODO_EL_DIA: {
+            codigo: 'TODO_EL_DIA',
+            desde: '08:00',
+            hasta: '20:00',
+            label_corto: 'Todo el día',
+            label: 'Todo el día (08:00 a 20:00 hs)'
+        },
+        MANANA: {
+            codigo: 'MANANA',
+            desde: '08:00',
+            hasta: '13:00',
+            label_corto: 'Mañana (08–13 hs)',
+            label: 'Mañana (08:00 a 13:00 hs)'
+        },
+        TARDE: {
+            codigo: 'TARDE',
+            desde: '13:00',
+            hasta: '18:00',
+            label_corto: 'Tarde (13–18 hs)',
+            label: 'Tarde (13:00 a 18:00 hs)'
+        }
+    };
+
+    const ICONOS_DOMICILIO = ['CASA', 'TRABAJO', 'COMERCIO', 'FAMILIA', 'OTRO'];
+
+    const ICONOS_DOMICILIO_META = {
+        CASA: { codigo: 'CASA', emoji: '🏠', defaultAlias: 'Casa' },
+        TRABAJO: { codigo: 'TRABAJO', emoji: '💼', defaultAlias: 'Trabajo' },
+        COMERCIO: { codigo: 'COMERCIO', emoji: '🏪', defaultAlias: 'Comercio/Kiosco' },
+        FAMILIA: { codigo: 'FAMILIA', emoji: '🏡', defaultAlias: 'Casa familiar' },
+        OTRO: { codigo: 'OTRO', emoji: '📍', defaultAlias: 'Otro lugar' }
+    };
+
+    const OPCIONES_HORA_30MIN = [];
+    for (let h = 7; h <= 21; h++) {
+        const hh = String(h).padStart(2, '0');
+        OPCIONES_HORA_30MIN.push(`${hh}:00`);
+        if (h < 21 || h === 21) {
+            OPCIONES_HORA_30MIN.push(`${hh}:30`);
+        }
+    }
+
+    function _normalizarHora30Min(raw) {
+        if (raw === null || raw === undefined || raw === '') return null;
+        const s = String(raw).trim();
+        let hhmm = '';
+        if (/^([01]\d|2[0-3]):(00|30)$/.test(s)) {
+            hhmm = s;
+        } else if (/^([01]\d|2[0-3]):(00|30):00$/.test(s)) {
+            hhmm = s.slice(0, 5);
+        } else {
+            return null;
+        }
+        return hhmm;
+    }
+
+    function _horaAMinutos(hhmm) {
+        const parts = String(hhmm || '').split(':');
+        if (parts.length !== 2) return NaN;
+        return Number(parts[0]) * 60 + Number(parts[1]);
+    }
+
+    function _presetPorRango(desde, hasta) {
+        for (const p of Object.values(FRANJAS_PRESET)) {
+            if (p.desde === desde && p.hasta === hasta) return p;
+        }
+        return null;
+    }
+
+    /**
+     * Normaliza y valida estrictamente una franja horaria estructurada.
+     * Rechaza texto libre, horas fuera de rango, minutos distintos de :00/:30 y rangos desde >= hasta.
+     */
+    function normalizarFranjaHoraria(input, { obligatorio = false } = {}) {
+        const vaciaRes = {
+            ok: true,
+            vacia: true,
+            franja_codigo: null,
+            franja_desde: null,
+            franja_hasta: null,
+            franja_rango: null,
+            franja_label: null
+        };
+
+        if (input === null || input === undefined || input === '') {
+            return obligatorio
+                ? { ok: false, error: 'Seleccioná una franja horaria válida.' }
+                : vaciaRes;
+        }
+
+        // Cadena: puede ser un código preset o exactamente 'HH:MM-HH:MM'
+        if (typeof input === 'string') {
+            const txt = input.trim();
+            if (!txt) {
+                return obligatorio
+                    ? { ok: false, error: 'Seleccioná una franja horaria válida.' }
+                    : vaciaRes;
+            }
+            const upper = txt.toUpperCase();
+            if (FRANJAS_PRESET[upper]) {
+                const p = FRANJAS_PRESET[upper];
+                return {
+                    ok: true,
+                    vacia: false,
+                    franja_codigo: p.codigo,
+                    franja_desde: p.desde,
+                    franja_hasta: p.hasta,
+                    franja_rango: `${p.desde}-${p.hasta}`,
+                    franja_label: p.label
+                };
+            }
+            const mRange = txt.match(/^(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})$/);
+            if (mRange) {
+                return normalizarFranjaHoraria({
+                    franja_codigo: 'PERSONALIZADA',
+                    franja_desde: mRange[1],
+                    franja_hasta: mRange[2]
+                }, { obligatorio });
+            }
+            return {
+                ok: false,
+                error: 'Formato de franja horaria inválido. Elegí una opción rápida o un rango HH:MM a HH:MM (pasos de 30 min).'
+            };
+        }
+
+        if (typeof input !== 'object' || Array.isArray(input)) {
+            return { ok: false, error: 'Franja horaria estructurada inválida.' };
+        }
+
+        const codRaw = String(input.franja_codigo || input.codigo || '').trim().toUpperCase();
+        const desdeRaw = input.franja_desde !== undefined ? input.franja_desde : input.desde;
+        const hastaRaw = input.franja_hasta !== undefined ? input.franja_hasta : input.hasta;
+        const tieneAlgo = Boolean(codRaw || (desdeRaw !== undefined && desdeRaw !== null && desdeRaw !== '') || (hastaRaw !== undefined && hastaRaw !== null && hastaRaw !== ''));
+
+        if (!tieneAlgo) {
+            // Si enviaron texto libre suelto sin campos estructurados, rechazarlo explícitamente
+            const textoSuelto = String(input.franja_horaria_preferida || input.franja_horaria_cliente || input.franja_horaria || '').trim();
+            if (textoSuelto) {
+                return normalizarFranjaHoraria(textoSuelto, { obligatorio });
+            }
+            return obligatorio
+                ? { ok: false, error: 'Seleccioná una franja horaria válida.' }
+                : vaciaRes;
+        }
+
+        if (codRaw && FRANJAS_PRESET[codRaw]) {
+            const p = FRANJAS_PRESET[codRaw];
+            if ((desdeRaw && _normalizarHora30Min(desdeRaw) !== p.desde) || (hastaRaw && _normalizarHora30Min(hastaRaw) !== p.hasta)) {
+                return { ok: false, error: `El rango horario no coincide con la franja ${p.codigo}.` };
+            }
+            return {
+                ok: true,
+                vacia: false,
+                franja_codigo: p.codigo,
+                franja_desde: p.desde,
+                franja_hasta: p.hasta,
+                franja_rango: `${p.desde}-${p.hasta}`,
+                franja_label: p.label
+            };
+        }
+
+        if (codRaw && codRaw !== 'PERSONALIZADA') {
+            return {
+                ok: false,
+                error: 'Código de franja horaria desconocido. Usá TODO_EL_DIA, MANANA, TARDE o PERSONALIZADA.'
+            };
+        }
+
+        const desde = _normalizarHora30Min(desdeRaw);
+        const hasta = _normalizarHora30Min(hastaRaw);
+        if (!desde || !hasta) {
+            return {
+                ok: false,
+                error: 'Completá hora "Desde" y "Hasta" válidas en intervalos de 30 minutos (ej: 09:00 a 14:30).'
+            };
+        }
+
+        const minD = _horaAMinutos(desde);
+        const minH = _horaAMinutos(hasta);
+        if (!Number.isFinite(minD) || !Number.isFinite(minH) || minD >= minH) {
+            return {
+                ok: false,
+                error: 'La hora "Desde" debe ser anterior a la hora "Hasta".'
+            };
+        }
+
+        const matchPreset = _presetPorRango(desde, hasta);
+        if (matchPreset) {
+            return {
+                ok: true,
+                vacia: false,
+                franja_codigo: matchPreset.codigo,
+                franja_desde: matchPreset.desde,
+                franja_hasta: matchPreset.hasta,
+                franja_rango: `${matchPreset.desde}-${matchPreset.hasta}`,
+                franja_label: matchPreset.label
+            };
+        }
+
+        return {
+            ok: true,
+            vacia: false,
+            franja_codigo: 'PERSONALIZADA',
+            franja_desde: desde,
+            franja_hasta: hasta,
+            franja_rango: `${desde}-${hasta}`,
+            franja_label: `${desde} a ${hasta} hs`
+        };
+    }
+
+    function normalizarIconoAliasDomicilio(aliasRaw, iconoRaw) {
+        const icoCand = String(iconoRaw || '').trim().toUpperCase();
+        const icono = ICONOS_DOMICILIO.includes(icoCand) ? icoCand : 'CASA';
+        const meta = ICONOS_DOMICILIO_META[icono] || ICONOS_DOMICILIO_META.CASA;
+        const aliasClean = String(aliasRaw || '')
+            .replace(/\blamda\b/gi, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 50);
+        return {
+            icono,
+            emoji: meta.emoji,
+            alias: aliasClean || meta.defaultAlias
+        };
+    }
+
+    function formatearFranjaDesdeRegistro(row = {}) {
+        if (!row || typeof row !== 'object') return null;
+        if (row.franja_codigo && row.franja_desde && row.franja_hasta) {
+            const norm = normalizarFranjaHoraria({
+                franja_codigo: row.franja_codigo,
+                franja_desde: row.franja_desde,
+                franja_hasta: row.franja_hasta
+            });
+            if (norm.ok && !norm.vacia) return norm;
+        }
+        if (row.franja_codigo && FRANJAS_PRESET[String(row.franja_codigo).toUpperCase()]) {
+            return normalizarFranjaHoraria(String(row.franja_codigo).toUpperCase());
+        }
+        return null;
+    }
+
+    return {
+        FRANJAS_PRESET,
+        ICONOS_DOMICILIO,
+        ICONOS_DOMICILIO_META,
+        OPCIONES_HORA_30MIN,
+        normalizarFranjaHoraria,
+        normalizarIconoAliasDomicilio,
+        formatearFranjaDesdeRegistro
+    };
+}));

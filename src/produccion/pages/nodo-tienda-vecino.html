@@ -69,6 +69,7 @@
   <!-- Leaflet 1.9.4 + OSM (Pin opcional liviano de entrega para el Vecino) -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script src="/shared/franja-horaria-helper.js"></script>
   <style>
     :root {
       --brand: #a2553b;
@@ -2200,6 +2201,131 @@
       background: var(--brand);
       color: #ffffff;
     }
+    .libreta-dom-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .libreta-dom-card {
+      position: relative;
+      border: 2px solid var(--border);
+      background: var(--card);
+      border-radius: 16px;
+      padding: 13px 14px;
+      transition: border-color 0.14s, background 0.14s, box-shadow 0.14s;
+      cursor: pointer;
+    }
+    .libreta-dom-card.active {
+      border-color: var(--brand);
+      background: var(--brand-light);
+      box-shadow: 0 6px 18px rgba(62, 37, 25, 0.08);
+    }
+    .libreta-dom-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .libreta-dom-title {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 0.96rem;
+      font-weight: 900;
+      color: var(--text);
+    }
+    .libreta-dom-badge-def {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #fef3c7;
+      border: 1px solid #f59e0b;
+      color: #92400e;
+      font-size: 0.7rem;
+      font-weight: 900;
+    }
+    .libreta-dom-franja {
+      display: inline-flex;
+      align-items: center;
+      margin-top: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: #f3f4f6;
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 0.75rem;
+      font-weight: 800;
+    }
+    .libreta-dom-menu-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      color: var(--text);
+      font-size: 1rem;
+      font-weight: 900;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .libreta-dom-actions-bar {
+      margin-top: 10px;
+      padding-top: 9px;
+      border-top: 1px dashed var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .libreta-dom-act-btn {
+      padding: 6px 10px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.75rem;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .libreta-dom-act-btn.danger {
+      color: #b91c1c;
+      border-color: #fecaca;
+      background: #fef2f2;
+    }
+    .libreta-chip-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+    .libreta-chip-btn {
+      padding: 8px 12px;
+      border-radius: 999px;
+      border: 1.5px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.81rem;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .libreta-chip-btn.active {
+      border-color: var(--brand);
+      background: var(--brand-light);
+      color: var(--brand-dark);
+    }
+    .libreta-franja-custom-row {
+      margin-top: 10px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      padding: 10px;
+      border-radius: 12px;
+      background: var(--surface-warm);
+      border: 1px solid var(--border);
+    }
     .chk-field-lg {
       margin-bottom: 15px;
     }
@@ -3567,6 +3693,7 @@
       pedidosActivosBanner: [],
       pedidoActivoBannerData: null,
       domiciliosGuardados: [],
+      domiciliosLibreta: [],
       trackingUiState: {
         pedidoKey: '',
         recorridoAbierto: true,
@@ -5255,6 +5382,7 @@
       }
       refrescarBannerPedidosRecientes();
       renderizarBannerDispositivoAdminTienda();
+      cargarLibretaRemotaVecino(STATE.slug).catch(() => {});
 
       if (!fechaSimuladaIso && _telUltimoSlugVistaEnviada !== STATE.slug) {
         _telUltimoSlugVistaEnviada = STATE.slug;
@@ -8694,7 +8822,22 @@
         }
         const calleOk = String(w.callePostal || '').trim().length >= 2;
         const alturaOk = Boolean(w.sinNumeroPostal) || String(w.alturaPostal || '').trim().length >= 1;
-        return calleOk && alturaOk;
+        if (!calleOk || !alturaOk) return false;
+        const esLocalDestVal = esSoloRutaLocalTienda() || esOpcionLogisticaLocalLamda(w);
+        if (esLocalDestVal && w.franjaCodigo === 'PERSONALIZADA') {
+          const frVal = window.FranjaHorariaHelper
+            ? window.FranjaHorariaHelper.normalizarFranjaHoraria({
+                franja_codigo: 'PERSONALIZADA',
+                franja_desde: w.franjaDesde,
+                franja_hasta: w.franjaHasta
+              })
+            : { ok: false };
+          if (!frVal.ok) return false;
+        }
+        if (esLocalDestVal && w.iconoLocal === 'OTRO' && String(w.aliasLocalOtro || '').trim().length < 2) {
+          return false;
+        }
+        return true;
       }
       if (pasoKey === 'destinatario_postal') {
         const nomOk = validarNombreApellidoVecino(w.nombre).ok;
@@ -8763,8 +8906,17 @@
 
       const libretaLocal = normalizarDomiciliosGuardadosLocal(idGuardada.domicilios_guardados, idGuardada);
       STATE.domiciliosGuardados = libretaLocal;
+      const libretaRelacional = Array.isArray(idGuardada.domicilios_libreta) ? idGuardada.domicilios_libreta : [];
+      STATE.domiciliosLibreta = libretaRelacional;
       const barrialesGuardados = libretaLocal.filter(d => d.ambito === 'BARRIAL');
       const domBarrialActivo = barrialesGuardados.find(d => d.es_default) || barrialesGuardados[0] || null;
+      const localesLibreta = libretaRelacional.filter(d =>
+        d.ambito === 'LOCAL' &&
+        Number.isFinite(Number(d.latitud)) &&
+        Number.isFinite(Number(d.longitud)) &&
+        Number(d.latitud) !== 0
+      );
+      const domLocalActivo = localesLibreta.find(d => d.es_predeterminado) || localesLibreta[0] || null;
 
       const callePre = String(domBarrialActivo?.domicilio_calle || idGuardada.domicilio_calle || '').trim();
       const alturaPre = String(domBarrialActivo?.domicilio_altura || idGuardada.domicilio_altura || '').trim();
@@ -8808,15 +8960,22 @@
       const cap = obtenerCapacidadesEntregaTienda(STATE.nodo);
 
       if (soloRutaLocIni) {
-        const postalesGuardados = libretaLocal.filter(d => d.ambito === 'POSTAL');
-        const domPostalAct = postalesGuardados.find(d => d.es_default) || postalesGuardados[0] || null;
-        const latPos = Number(domPostalAct?.latitud ?? idGuardada.latitud);
-        const lngPos = Number(domPostalAct?.longitud ?? idGuardada.longitud);
-        if (Number.isFinite(latPos) && Number.isFinite(lngPos) && latPos !== 0 && lngPos !== 0) {
-          window._savedVecinoLat = Number(latPos.toFixed(7));
-          window._savedVecinoLng = Number(lngPos.toFixed(7));
-          window._savedVecinoGpsOrigen = String(domPostalAct?.gps_origen || idGuardada.gps_origen || 'VECINO_PREVIO');
+        if (domLocalActivo) {
+          window._savedVecinoLat = Number(Number(domLocalActivo.latitud).toFixed(7));
+          window._savedVecinoLng = Number(Number(domLocalActivo.longitud).toFixed(7));
+          window._savedVecinoGpsOrigen = String(domLocalActivo.gps_origen || 'LIBRETA_GUARDADA');
           window._savedVecinoDirPinBase = '';
+        } else {
+          const postalesGuardados = libretaLocal.filter(d => d.ambito === 'POSTAL');
+          const domPostalAct = postalesGuardados.find(d => d.es_default) || postalesGuardados[0] || null;
+          const latPos = Number(domPostalAct?.latitud ?? idGuardada.latitud);
+          const lngPos = Number(domPostalAct?.longitud ?? idGuardada.longitud);
+          if (Number.isFinite(latPos) && Number.isFinite(lngPos) && latPos !== 0 && lngPos !== 0) {
+            window._savedVecinoLat = Number(latPos.toFixed(7));
+            window._savedVecinoLng = Number(lngPos.toFixed(7));
+            window._savedVecinoGpsOrigen = String(domPostalAct?.gps_origen || idGuardada.gps_origen || 'VECINO_PREVIO');
+            window._savedVecinoDirPinBase = '';
+          }
         }
       }
 
@@ -8874,6 +9033,17 @@
         referenciasPostal: String(idGuardada.referencias_postal || '').trim(),
         sucursalCodigo: String(idGuardada.sucursal_codigo || '').trim(),
         sucursalPostal: String(idGuardada.sucursal_postal || '').trim(),
+        modoMapaLocal: (soloRutaLocIni && domLocalActivo) ? 'LISTA' : 'MAPA',
+        domicilioLocalSeleccionadoId: domLocalActivo ? Number(domLocalActivo.id) : null,
+        editandoDomicilioLocalId: null,
+        aliasLocal: domLocalActivo ? (domLocalActivo.alias || 'Casa') : 'Casa',
+        iconoLocal: domLocalActivo ? (domLocalActivo.icono || 'CASA') : 'CASA',
+        aliasLocalOtro: (domLocalActivo && domLocalActivo.icono === 'OTRO') ? (domLocalActivo.alias || '') : '',
+        franjaCodigo: domLocalActivo ? (domLocalActivo.franja_codigo || '') : '',
+        franjaDesde: domLocalActivo?.franja_desde || '09:00',
+        franjaHasta: domLocalActivo?.franja_hasta || '13:00',
+        marcarLocalDefault: domLocalActivo ? Boolean(domLocalActivo.es_predeterminado) : true,
+        menuAccionesDomId: null,
         dniPostal: String(idGuardada.dni_cuil || '').replace(/\D/g, ''),
         emailPostal: String(idGuardada.email_contacto || '').trim(),
         cotizacionPostal: cpPre.length === 4 ? cotizarEnvioPostalLocalTienda(cpPre, res.subtotal) : null,
@@ -8888,10 +9058,36 @@
         pedidoConfirmado: false
       };
 
+      if (soloRutaLocIni && domLocalActivo) {
+        const wIni = STATE.checkoutWiz;
+        wIni.callePostal = domLocalActivo.calle || wIni.callePostal;
+        wIni.alturaPostal = domLocalActivo.altura || wIni.alturaPostal;
+        wIni.sinNumeroPostal = Boolean(domLocalActivo.sin_numero);
+        wIni.pisoDeptoPostal = domLocalActivo.piso_depto || '';
+        wIni.referenciasPostal = domLocalActivo.referencia || '';
+        wIni.localidadPostal = domLocalActivo.localidad || wIni.localidadPostal || 'La Plata';
+        wIni.provinciaCodigo = domLocalActivo.provincia_codigo || 'AR-B';
+        wIni.provinciaNombre = domLocalActivo.provincia_nombre || 'Buenos Aires';
+        wIni.cpPostal = domLocalActivo.cp || wIni.cpPostal || '1900';
+      }
+
       document.body.style.overflow = 'hidden';
       const modal = document.getElementById('checkout-modal');
       modal.style.display = 'flex';
       renderContenidoModalCheckout();
+      if (soloRutaLocIni && domLocalActivo) {
+        cotizarRutaLocalPorPinCheckout(domLocalActivo.latitud, domLocalActivo.longitud);
+      }
+      cargarLibretaRemotaVecino(STATE.slug).then((remota) => {
+        if (!remota || !STATE.checkoutWiz || !soloRutaLocIni) return;
+        const locs = obtenerDomiciliosLocalesLibreta();
+        if (locs.length > 0 && !STATE.checkoutWiz.domicilioLocalSeleccionadoId && STATE.checkoutWiz.pasoActualKey === 'mapa' && STATE.checkoutWiz.modoMapaLocal === 'MAPA') {
+          const defL = locs.find(d => d.es_predeterminado) || locs[0];
+          STATE.checkoutWiz.modoMapaLocal = 'LISTA';
+          aplicarDomicilioLibretaLocalAWizard(defL.id, { cotizar: true });
+          renderContenidoModalCheckout();
+        }
+      }).catch(() => {});
       if (!soloRutaLocIni && cpPre.length === 4 && cap.puedeEncomienda) {
         solicitarCotizacionPostalApiCheckout(cpPre);
       }
@@ -8994,6 +9190,17 @@
       if (inpDni) w.dniPostal = String(inpDni.value || '').replace(/\D+/g, '').slice(0, 11);
       const inpEm = document.getElementById('chk-postal-email');
       if (inpEm) w.emailPostal = inpEm.value;
+      const inpAliasOtro = document.getElementById('chk-local-alias-otro');
+      if (inpAliasOtro) {
+        w.aliasLocalOtro = inpAliasOtro.value;
+        if (w.iconoLocal === 'OTRO') w.aliasLocal = inpAliasOtro.value.trim() || 'Otro lugar';
+      }
+      const chkLocDef = document.getElementById('chk-local-default');
+      if (chkLocDef) w.marcarLocalDefault = Boolean(chkLocDef.checked);
+      const selFDesde = document.getElementById('chk-franja-desde');
+      if (selFDesde) w.franjaDesde = selFDesde.value;
+      const selFHasta = document.getElementById('chk-franja-hasta');
+      if (selFHasta) w.franjaHasta = selFHasta.value;
     }
 
     function hidratarSugerenciasCpEnDestinoPostal() {
@@ -9390,11 +9597,39 @@
         } else if (faltaAltPostal && callePostalOk) {
           reasonEl.style.display = 'block';
           reasonEl.textContent = 'Falta completar el número de altura o marcar S/N.';
+        } else if ((esSoloRutaLocalTienda() || esOpcionLogisticaLocalLamda(w)) && w.franjaCodigo === 'PERSONALIZADA') {
+          const frChk = window.FranjaHorariaHelper
+            ? window.FranjaHorariaHelper.normalizarFranjaHoraria({ franja_codigo: 'PERSONALIZADA', franja_desde: w.franjaDesde, franja_hasta: w.franjaHasta })
+            : { ok: true };
+          reasonEl.style.display = 'block';
+          reasonEl.textContent = !frChk.ok
+            ? (frChk.error || 'El horario "Desde" debe ser anterior al horario "Hasta".')
+            : (w.iconoLocal === 'OTRO' && String(w.aliasLocalOtro || '').trim().length < 2
+                ? 'Escribí un nombre corto para identificar este lugar.'
+                : 'Completá localidad, calle y altura para continuar.');
+        } else if ((esSoloRutaLocalTienda() || esOpcionLogisticaLocalLamda(w)) && w.iconoLocal === 'OTRO' && String(w.aliasLocalOtro || '').trim().length < 2) {
+          reasonEl.style.display = 'block';
+          reasonEl.textContent = 'Escribí un nombre corto para identificar este lugar (ej: Casa mamá).';
         } else {
           reasonEl.style.display = 'block';
           reasonEl.textContent = w.modalidadElegida === 'PAQUETERIA_SUCURSAL'
             ? 'Completá provincia, localidad y sucursal para continuar.'
             : 'Completá localidad, calle y altura para continuar.';
+        }
+      }
+      const errFrEl = document.getElementById('chk-franja-error-msg');
+      if (errFrEl) {
+        if (w.franjaCodigo === 'PERSONALIZADA' && window.FranjaHorariaHelper) {
+          const frRes = window.FranjaHorariaHelper.normalizarFranjaHoraria({
+            franja_codigo: 'PERSONALIZADA',
+            franja_desde: w.franjaDesde,
+            franja_hasta: w.franjaHasta
+          });
+          errFrEl.style.display = frRes.ok ? 'none' : 'block';
+          errFrEl.textContent = frRes.ok ? '' : (frRes.error || 'Elegí un rango horario válido.');
+        } else {
+          errFrEl.style.display = 'none';
+          errFrEl.textContent = '';
         }
       }
     }
@@ -10124,7 +10359,383 @@
       }
       const slot = document.getElementById('chk-mapa-ruta-slot');
       if (slot && w.pasoActualKey === 'mapa') slot.innerHTML = renderBloqueRutaPinMapaCheckout();
+      const slotLib = document.getElementById('chk-libreta-ruta-slot');
+      if (slotLib && w.pasoActualKey === 'mapa') slotLib.innerHTML = renderBloqueRutaPinMapaCheckout();
+      const btnContLib = document.getElementById('chk-btn-continuar');
+      if (btnContLib && w.pasoActualKey === 'mapa') btnContLib.disabled = !validarPasoCheckoutWizard('mapa');
       actualizarEstadoGpsCheckoutUI();
+    }
+
+    function obtenerDomiciliosLocalesLibreta() {
+      const lista = Array.isArray(STATE.domiciliosLibreta) ? STATE.domiciliosLibreta : [];
+      return lista.filter(d =>
+        d && d.ambito === 'LOCAL' &&
+        Number.isFinite(Number(d.latitud)) &&
+        Number.isFinite(Number(d.longitud)) &&
+        Number(d.latitud) !== 0
+      );
+    }
+
+    function aplicarDomicilioLibretaLocalAWizard(domId, { cotizar = true } = {}) {
+      const w = STATE.checkoutWiz;
+      if (!w) return;
+      const lista = obtenerDomiciliosLocalesLibreta();
+      const dom = lista.find(d => Number(d.id) === Number(domId)) || null;
+      if (!dom) return;
+
+      w.domicilioLocalSeleccionadoId = Number(dom.id);
+      w.menuAccionesDomId = null;
+      w.callePostal = dom.calle || '';
+      w.alturaPostal = dom.altura || '';
+      w.sinNumeroPostal = Boolean(dom.sin_numero);
+      w.pisoDeptoPostal = dom.piso_depto || '';
+      w.referenciasPostal = dom.referencia || '';
+      w.localidadPostal = dom.localidad || w.localidadPostal || 'La Plata';
+      w.provinciaCodigo = dom.provincia_codigo || 'AR-B';
+      w.provinciaNombre = dom.provincia_nombre || 'Buenos Aires';
+      w.cpPostal = dom.cp || w.cpPostal || '1900';
+      w.iconoLocal = dom.icono || 'CASA';
+      w.aliasLocal = dom.alias || 'Casa';
+      w.aliasLocalOtro = dom.icono === 'OTRO' ? (dom.alias || '') : '';
+      w.marcarLocalDefault = Boolean(dom.es_predeterminado);
+      w.franjaCodigo = dom.franja_codigo || '';
+      w.franjaDesde = dom.franja_desde || '09:00';
+      w.franjaHasta = dom.franja_hasta || '13:00';
+      w.estadoMapaPin = 'UBICACION_GUARDADA';
+
+      window._savedVecinoLat = Number(Number(dom.latitud).toFixed(7));
+      window._savedVecinoLng = Number(Number(dom.longitud).toFixed(7));
+      window._savedVecinoGpsOrigen = String(dom.gps_origen || 'LIBRETA_GUARDADA');
+      window._savedVecinoDirPinBase = '';
+
+      if (cotizar) {
+        cotizarRutaLocalPorPinCheckout(window._savedVecinoLat, window._savedVecinoLng);
+      }
+    }
+
+    function seleccionarDomicilioLocalLibretaCheckout(domId) {
+      const w = STATE.checkoutWiz;
+      if (!w) return;
+      w.editandoDomicilioLocalId = null;
+      aplicarDomicilioLibretaLocalAWizard(domId, { cotizar: true });
+      renderContenidoModalCheckout();
+    }
+
+    function toggleMenuAccionesLibretaCheckout(domId, ev) {
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      const w = STATE.checkoutWiz;
+      if (!w) return;
+      const cur = Number(w.menuAccionesDomId || 0);
+      w.menuAccionesDomId = (cur === Number(domId)) ? null : Number(domId);
+      renderContenidoModalCheckout();
+    }
+
+    async function marcarPredeterminadoLibretaCheckout(domId, ev) {
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      const tok = String(STATE.portalToken || obtenerIdentidadVecinoLocal(STATE.slug)?.portal_token || '').trim();
+      if (tok.length < 16) return;
+      try {
+        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-libreta/${encodeURIComponent(domId)}/predeterminado`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-portal-token': tok },
+          body: JSON.stringify({})
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.ok && Array.isArray(data.domicilios)) {
+          guardarIdentidadVecinoLocal({ domicilios_libreta: data.domicilios });
+          aplicarDomicilioLibretaLocalAWizard(domId, { cotizar: true });
+          renderContenidoModalCheckout();
+        }
+      } catch (_) {}
+    }
+
+    function editarDomicilioLibretaCheckout(domId, ev) {
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      const w = STATE.checkoutWiz;
+      if (!w) return;
+      aplicarDomicilioLibretaLocalAWizard(domId, { cotizar: true });
+      w.editandoDomicilioLocalId = Number(domId);
+      w.modoMapaLocal = 'MAPA';
+      w.menuAccionesDomId = null;
+      renderContenidoModalCheckout();
+    }
+
+    async function eliminarDomicilioLibretaCheckout(domId, ev) {
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      const tok = String(STATE.portalToken || obtenerIdentidadVecinoLocal(STATE.slug)?.portal_token || '').trim();
+      if (tok.length < 16) return;
+      try {
+        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-libreta/${encodeURIComponent(domId)}`, {
+          method: 'DELETE',
+          headers: { 'x-portal-token': tok }
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.ok && Array.isArray(data.domicilios)) {
+          guardarIdentidadVecinoLocal({ domicilios_libreta: data.domicilios });
+          const locs = obtenerDomiciliosLocalesLibreta();
+          if (locs.length === 0) {
+            abrirMapaNuevoDomicilioLibretaCheckout();
+            return;
+          }
+          const def = locs.find(d => d.es_predeterminado) || locs[0];
+          STATE.checkoutWiz.modoMapaLocal = 'LISTA';
+          aplicarDomicilioLibretaLocalAWizard(def.id, { cotizar: true });
+          renderContenidoModalCheckout();
+        }
+      } catch (_) {}
+    }
+
+    function abrirMapaNuevoDomicilioLibretaCheckout() {
+      const w = STATE.checkoutWiz;
+      if (!w) return;
+      const existentes = obtenerDomiciliosLocalesLibreta();
+      const yaCasa = existentes.some(d => String(d.icono || '').toUpperCase() === 'CASA');
+      const defIco = yaCasa ? 'TRABAJO' : 'CASA';
+      const meta = window.FranjaHorariaHelper?.ICONOS_DOMICILIO_META?.[defIco] || { defaultAlias: 'Trabajo' };
+
+      w.modoMapaLocal = 'MAPA';
+      w.editandoDomicilioLocalId = null;
+      w.domicilioLocalSeleccionadoId = null;
+      w.menuAccionesDomId = null;
+      w.callePostal = '';
+      w.alturaPostal = '';
+      w.sinNumeroPostal = false;
+      w.pisoDeptoPostal = '';
+      w.referenciasPostal = '';
+      w.iconoLocal = defIco;
+      w.aliasLocal = meta.defaultAlias;
+      w.aliasLocalOtro = '';
+      w.franjaCodigo = '';
+      w.franjaDesde = '09:00';
+      w.franjaHasta = '13:00';
+      w.marcarLocalDefault = existentes.length === 0;
+      w.estadoMapaPin = 'SIN_CONFIRMAR';
+      w.opcionEnvioId = '';
+      w.opcionEnvioSeleccionada = null;
+      w.cotizacionRutaPinApi = null;
+      window._savedVecinoLat = null;
+      window._savedVecinoLng = null;
+      window._savedVecinoGpsOrigen = null;
+      renderContenidoModalCheckout();
+    }
+
+    function volverAListaDomiciliosLibretaCheckout() {
+      const w = STATE.checkoutWiz;
+      if (!w) return;
+      const locs = obtenerDomiciliosLocalesLibreta();
+      if (locs.length === 0) return;
+      w.modoMapaLocal = 'LISTA';
+      w.editandoDomicilioLocalId = null;
+      const target = locs.find(d => Number(d.id) === Number(w.domicilioLocalSeleccionadoId))
+        || locs.find(d => d.es_predeterminado)
+        || locs[0];
+      aplicarDomicilioLibretaLocalAWizard(target.id, { cotizar: true });
+      renderContenidoModalCheckout();
+    }
+
+    function seleccionarIconoAliasLocalCheckout(iconoCod) {
+      const w = STATE.checkoutWiz;
+      if (!w) return;
+      const ico = String(iconoCod || 'CASA').toUpperCase();
+      const meta = window.FranjaHorariaHelper?.ICONOS_DOMICILIO_META?.[ico] || { defaultAlias: 'Casa' };
+      w.iconoLocal = ico;
+      if (ico === 'OTRO') {
+        w.aliasLocal = String(w.aliasLocalOtro || '').trim() || 'Otro lugar';
+      } else {
+        w.aliasLocal = meta.defaultAlias;
+        w.aliasLocalOtro = '';
+      }
+      renderContenidoModalCheckout();
+      if (ico === 'OTRO') {
+        setTimeout(() => { try { document.getElementById('chk-local-alias-otro')?.focus(); } catch (_) {} }, 30);
+      }
+    }
+
+    function seleccionarFranjaLocalCheckout(cod) {
+      const w = STATE.checkoutWiz;
+      if (!w) return;
+      const code = String(cod || '').toUpperCase();
+      w.franjaCodigo = code;
+      if (code === 'TODO_EL_DIA') {
+        w.franjaDesde = '08:00';
+        w.franjaHasta = '20:00';
+      } else if (code === 'MANANA') {
+        w.franjaDesde = '08:00';
+        w.franjaHasta = '13:00';
+      } else if (code === 'TARDE') {
+        w.franjaDesde = '13:00';
+        w.franjaHasta = '18:00';
+      } else if (code === 'PERSONALIZADA') {
+        if (!w.franjaDesde) w.franjaDesde = '09:00';
+        if (!w.franjaHasta) w.franjaHasta = '13:00';
+      }
+      renderContenidoModalCheckout();
+    }
+
+    function onCambiarFranjaSelectCheckout() {
+      sincronizarInputsPasoVisibleCheckout();
+      actualizarEstadoValidacionDestinoPostalUI(false);
+    }
+
+    function renderControlesAliasYFranjaLocalCheckout(w) {
+      const fh = window.FranjaHorariaHelper;
+      const opcionesHora = fh?.OPCIONES_HORA_30MIN || ['08:00','09:00','10:00','11:00','12:00','13:00','14:00','15:00','16:00','17:00','18:00','19:00','20:00'];
+      const aliasChips = [
+        { cod: 'CASA', lbl: '🏠 Casa' },
+        { cod: 'TRABAJO', lbl: '💼 Trabajo' },
+        { cod: 'COMERCIO', lbl: '🏪 Comercio/Kiosco' },
+        { cod: 'OTRO', lbl: '✨ Otro' }
+      ];
+      const franjaChips = [
+        { cod: '', lbl: 'Sin preferencia' },
+        { cod: 'TODO_EL_DIA', lbl: 'Todo el día (08–20 hs)' },
+        { cod: 'MANANA', lbl: 'Mañana (08–13 hs)' },
+        { cod: 'TARDE', lbl: 'Tarde (13–18 hs)' },
+        { cod: 'PERSONALIZADA', lbl: 'Otro rango...' }
+      ];
+      const frCodigo = String(w.franjaCodigo || '').toUpperCase();
+      const tieneOtros = obtenerDomiciliosLocalesLibreta().length > 0;
+
+      return `
+        <div style="margin-top:14px; padding-top:14px; border-top:1.5px dashed var(--border);">
+          <div style="font-size:0.84rem; font-weight:900; color:var(--text); margin-bottom:8px;">
+            ¿Cómo guardamos este lugar?
+          </div>
+          <div class="libreta-chip-grid" data-testid="chk-local-alias-pills">
+            ${aliasChips.map(c => `
+              <button type="button" data-testid="chk-alias-${esc(c.cod.toLowerCase())}"
+                class="libreta-chip-btn ${(w.iconoLocal || 'CASA') === c.cod ? 'active' : ''}"
+                onclick="seleccionarIconoAliasLocalCheckout('${esc(c.cod)}')">
+                ${esc(c.lbl)}
+              </button>
+            `).join('')}
+          </div>
+          ${(w.iconoLocal === 'OTRO') ? `
+            <div class="chk-field-lg" style="margin-top:10px; margin-bottom:0;">
+              <label for="chk-local-alias-otro">Nombre corto del lugar *</label>
+              <input type="text" id="chk-local-alias-otro" data-testid="chk-local-alias-otro" maxlength="40"
+                placeholder="Ej: Casa mamá, Estudio, Depto centro"
+                value="${esc(w.aliasLocalOtro || '')}"
+                oninput="onInputDestinoPostalCheckout()">
+            </div>
+          ` : ''}
+        </div>
+
+        <div style="margin-top:14px; padding-top:14px; border-top:1.5px dashed var(--border);">
+          <div style="font-size:0.84rem; font-weight:900; color:var(--text); margin-bottom:4px;">
+            ¿En qué horario solés estar? <span style="color:var(--muted); font-weight:700;">(opcional)</span>
+          </div>
+          <div style="font-size:0.76rem; color:var(--muted); font-weight:700; margin-bottom:8px;">
+            Nos ayuda a organizar la entrega en horarios compatibles.
+          </div>
+          <div class="libreta-chip-grid" data-testid="chk-local-franja-pills">
+            ${franjaChips.map(fc => `
+              <button type="button" data-testid="chk-franja-${esc((fc.cod || 'ninguna').toLowerCase())}"
+                class="libreta-chip-btn ${frCodigo === fc.cod ? 'active' : ''}"
+                onclick="seleccionarFranjaLocalCheckout('${esc(fc.cod)}')">
+                ${esc(fc.lbl)}
+              </button>
+            `).join('')}
+          </div>
+          ${frCodigo === 'PERSONALIZADA' ? `
+            <div class="libreta-franja-custom-row" data-testid="chk-franja-custom-row">
+              <div>
+                <label for="chk-franja-desde" style="display:block; font-size:0.75rem; font-weight:800; color:var(--muted); margin-bottom:4px;">Desde *</label>
+                <select id="chk-franja-desde" data-testid="chk-franja-desde" onchange="onCambiarFranjaSelectCheckout()"
+                  style="width:100%; padding:9px 10px; border-radius:10px; border:1.5px solid var(--border); background:#fff; font-family:inherit; font-size:0.86rem; font-weight:800;">
+                  ${opcionesHora.map(h => `<option value="${esc(h)}" ${(w.franjaDesde || '09:00') === h ? 'selected' : ''}>${esc(h)} hs</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label for="chk-franja-hasta" style="display:block; font-size:0.75rem; font-weight:800; color:var(--muted); margin-bottom:4px;">Hasta *</label>
+                <select id="chk-franja-hasta" data-testid="chk-franja-hasta" onchange="onCambiarFranjaSelectCheckout()"
+                  style="width:100%; padding:9px 10px; border-radius:10px; border:1.5px solid var(--border); background:#fff; font-family:inherit; font-size:0.86rem; font-weight:800;">
+                  ${opcionesHora.map(h => `<option value="${esc(h)}" ${(w.franjaHasta || '13:00') === h ? 'selected' : ''}>${esc(h)} hs</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <div id="chk-franja-error-msg" style="display:none; margin-top:6px; font-size:0.78rem; font-weight:800; color:#b91c1c;"></div>
+          ` : ''}
+        </div>
+
+        <label style="display:flex; align-items:center; gap:9px; margin-top:14px; padding:10px 12px; border-radius:12px; background:var(--surface-warm); border:1px solid var(--border); font-size:0.84rem; font-weight:800; color:var(--text); cursor:pointer;">
+          <input type="checkbox" id="chk-local-default" data-testid="chk-local-default"
+            ${(w.marcarLocalDefault || !tieneOtros) ? 'checked' : ''}
+            onchange="sincronizarInputsPasoVisibleCheckout()"
+            style="width:18px; height:18px; accent-color:var(--brand);">
+          <span>⭐ Usar como dirección predeterminada para próximas compras</span>
+        </label>
+      `;
+    }
+
+    function renderSelectorListaDomiciliosLocalCheckout(w) {
+      const locs = obtenerDomiciliosLocalesLibreta();
+      const selId = Number(w.domicilioLocalSeleccionadoId || (locs.find(d => d.es_predeterminado) || locs[0])?.id || 0);
+      return `
+        <h2 class="chk-wiz-question">¿A cuál de tus direcciones enviamos?</h2>
+        <p class="chk-wiz-lead">Elegí una dirección guardada en 1 toque o agregá otra nueva.</p>
+
+        <div class="libreta-dom-list" data-testid="chk-libreta-lista">
+          ${locs.map(dom => {
+            const activo = Number(dom.id) === selId;
+            const menuAbierto = Number(w.menuAccionesDomId || 0) === Number(dom.id);
+            const dirTexto = [dom.resumen_linea, dom.referencia ? `Ref: ${dom.referencia}` : ''].filter(Boolean).join(' · ');
+            return `
+              <div class="libreta-dom-card ${activo ? 'active' : ''}"
+                data-testid="chk-libreta-card-${dom.id}"
+                onclick="seleccionarDomicilioLocalLibretaCheckout(${dom.id})">
+                <div class="libreta-dom-head">
+                  <div style="min-width:0; flex:1;">
+                    <div class="libreta-dom-title">
+                      <span>${esc(dom.emoji || '🏠')} ${esc(dom.alias || 'Casa')}</span>
+                      ${dom.es_predeterminado ? '<span class="libreta-dom-badge-def">⭐ Predeterminado</span>' : ''}
+                    </div>
+                    <div style="font-size:0.84rem; font-weight:700; color:var(--muted); margin-top:4px; line-height:1.35;">
+                      ${esc(dirTexto)}
+                    </div>
+                    ${dom.franja_horaria_preferida ? `
+                      <div class="libreta-dom-franja">🕒 ${esc(dom.franja_horaria_preferida)}</div>
+                    ` : ''}
+                  </div>
+                  <button type="button" class="libreta-dom-menu-btn"
+                    aria-label="Opciones de dirección"
+                    data-testid="chk-libreta-menu-${dom.id}"
+                    onclick="toggleMenuAccionesLibretaCheckout(${dom.id}, event)">⋯</button>
+                </div>
+                ${menuAbierto ? `
+                  <div class="libreta-dom-actions-bar" data-testid="chk-libreta-actions-${dom.id}">
+                    ${!dom.es_predeterminado ? `
+                      <button type="button" class="libreta-dom-act-btn"
+                        data-testid="chk-libreta-setdef-${dom.id}"
+                        onclick="marcarPredeterminadoLibretaCheckout(${dom.id}, event)">
+                        ⭐ Predeterminado
+                      </button>
+                    ` : ''}
+                    <button type="button" class="libreta-dom-act-btn"
+                      data-testid="chk-libreta-edit-${dom.id}"
+                      onclick="editarDomicilioLibretaCheckout(${dom.id}, event)">
+                      ✏️ Editar
+                    </button>
+                    <button type="button" class="libreta-dom-act-btn danger"
+                      data-testid="chk-libreta-del-${dom.id}"
+                      onclick="eliminarDomicilioLibretaCheckout(${dom.id}, event)">
+                      🗑️ Eliminar
+                    </button>
+                  </div>
+                ` : ''}
+              </div>
+            `;
+          }).join('')}
+        </div>
+
+        <button type="button" id="chk-btn-agregar-ubicacion-libreta" data-testid="chk-btn-agregar-ubicacion"
+          onclick="abrirMapaNuevoDomicilioLibretaCheckout()"
+          style="width:100%; padding:12px 14px; border-radius:14px; border:1.5px dashed var(--brand); background:#ffffff; color:var(--brand-dark); font-family:inherit; font-size:0.88rem; font-weight:900; cursor:pointer; margin-bottom:12px;">
+          + Agregar otra ubicación
+        </button>
+
+        <div id="chk-libreta-ruta-slot">${renderBloqueRutaPinMapaCheckout()}</div>
+      `;
     }
 
     async function buscarCalleEnMapaCheckoutVecino() {
@@ -10591,6 +11202,7 @@
                   oninput="onInputDestinoPostalCheckout()">
               </div>
             </div>
+            ${esLocalDest ? renderControlesAliasYFranjaLocalCheckout(w) : ''}
           `}
         `;
 
@@ -10915,13 +11527,25 @@
         const pinGuardado = w.estadoMapaPin === 'UBICACION_GUARDADA' && tienePinActual;
         const soloRutaMapa = esSoloRutaLocalTienda();
         const esLocalLamdaMapa = soloRutaMapa || esOpcionLogisticaLocalLamda(w);
+        const localesGuardadosMapa = esLocalLamdaMapa ? obtenerDomiciliosLocalesLibreta() : [];
+        const usarListaLibreta = Boolean(esLocalLamdaMapa && w.modoMapaLocal === 'LISTA' && localesGuardadosMapa.length > 0);
         const dirMapaLead = esLocalLamdaMapa
           ? ([w.callePostal ? `${w.callePostal} ${w.sinNumeroPostal ? 'S/N' : (w.alturaPostal || '')}`.trim() : '', w.localidadPostal || '', w.cpPostal ? `CP ${w.cpPostal}` : ''].filter(Boolean).join(' · ') || (esModoCapturaAbiertaTienda()
               ? 'Buscá tu dirección o mové el mapa hasta tu puerta para coordinar tu envío a domicilio.'
               : 'Marcá tu ubicación dentro de la zona sombreada para confirmar entrega y costo.'))
           : construirResumenDomicilioParaResumen(obtenerDomicilioEstructuradoDesdeWizard(w));
 
-        stageHtml = `
+        if (usarListaLibreta) {
+          stageHtml = renderSelectorListaDomiciliosLocalCheckout(w);
+        } else {
+          stageHtml = `
+          ${(esLocalLamdaMapa && localesGuardadosMapa.length > 0) ? `
+            <button type="button" data-testid="chk-btn-volver-libreta"
+              onclick="volverAListaDomiciliosLibretaCheckout()"
+              style="display:inline-flex; align-items:center; gap:6px; margin-bottom:10px; padding:7px 12px; border-radius:10px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.8rem; font-weight:800; cursor:pointer;">
+              ← Volver a mis ubicaciones (${localesGuardadosMapa.length})
+            </button>
+          ` : ''}
           <h2 class="chk-wiz-question">${esLocalLamdaMapa ? '¿Dónde entregamos tu pedido?' : 'Ubicación exacta de entrega'}</h2>
           <p class="chk-wiz-lead">${esc(dirMapaLead)}</p>
 
@@ -10993,6 +11617,7 @@
 
           <div id="chk-mapa-ruta-slot">${renderBloqueRutaPinMapaCheckout()}</div>
         `;
+        }
 
         footerHtml = `
           <div style="display:flex; flex-direction:column; gap:8px; width:100%;">
@@ -11208,7 +11833,15 @@
             `).join('')}
 
             <div style="margin-top:12px; display:flex; flex-direction:column; gap:7px; font-size:0.88rem; line-height:1.4;">
-              <div><span style="color:var(--muted); font-weight:800;">Entrega:</span> <strong>${esc(entregaTexto)}</strong>${(esEnvio || esLocalLamdaRev) && tienePinActual ? ' <span style="display:inline-block; margin-left:4px; padding:1px 7px; border-radius:999px; background:#f0fdf4; border:1px solid #86efac; color:#15803d; font-size:0.75rem; font-weight:800;">📍 Pin en mapa</span>' : ''}</div>
+              <div><span style="color:var(--muted); font-weight:800;">Entrega:</span> <strong>${esc(entregaTexto)}</strong>${esLocalLamdaRev && w.aliasLocal ? ` <span style="display:inline-block; margin-left:4px; padding:1px 8px; border-radius:999px; background:#fef3c7; border:1px solid #f59e0b; color:#92400e; font-size:0.74rem; font-weight:900;">${esc((window.FranjaHorariaHelper?.ICONOS_DOMICILIO_META?.[w.iconoLocal]?.emoji || '🏠') + ' ' + w.aliasLocal)}</span>` : ''}${(esEnvio || esLocalLamdaRev) && tienePinActual ? ' <span style="display:inline-block; margin-left:4px; padding:1px 7px; border-radius:999px; background:#f0fdf4; border:1px solid #86efac; color:#15803d; font-size:0.75rem; font-weight:800;">📍 Pin en mapa</span>' : ''}</div>
+              ${(() => {
+                const fhObj = esLocalLamdaRev && w.franjaCodigo && window.FranjaHorariaHelper
+                  ? window.FranjaHorariaHelper.normalizarFranjaHoraria({ franja_codigo: w.franjaCodigo, franja_desde: w.franjaDesde, franja_hasta: w.franjaHasta })
+                  : null;
+                return (fhObj && fhObj.ok && !fhObj.vacia)
+                  ? `<div><span style="color:var(--muted); font-weight:800;">Tu disponibilidad:</span> <strong>🕒 ${esc(fhObj.franja_label)}</strong></div>`
+                  : '';
+              })()}
               <div><span style="color:var(--muted); font-weight:800;">${esPostal ? 'Despacho:' : (esLocal ? 'Horario de retiro:' : 'Fecha estimada:')}</span> <strong>${esc(plazoTexto)}</strong></div>
               <div><span style="color:var(--muted); font-weight:800;">${esPostal ? 'Recibe:' : `${esc(tMarca(STATE.nodo, 'comprador_singular'))}:`}</span> <strong>${esc(w.nombre)}${esPostal && w.dniPostal ? ` · DNI ${esc(w.dniPostal)}` : ''} · 📱 ${esc(normalizarWhatsAppAr(w.telefono).display || w.telefono)}</strong></div>
               <div><span style="color:var(--muted); font-weight:800;">Abonás con:</span> <strong>${esc(pagoTexto)}</strong></div>
@@ -11265,7 +11898,11 @@
         actualizarEstadoValidacionDestinoPostalUI(false);
       }
       if (w.pasoActualKey === 'mapa') {
-        inicializarMapaCheckoutVecino();
+        const esLocalRender = esSoloRutaLocalTienda() || esOpcionLogisticaLocalLamda(w);
+        const enListaLib = Boolean(esLocalRender && w.modoMapaLocal === 'LISTA' && obtenerDomiciliosLocalesLibreta().length > 0);
+        if (!enListaLib) {
+          inicializarMapaCheckoutVecino();
+        }
       }
     }
 
@@ -11370,6 +12007,15 @@
         destinatario_dni: esPostal ? String(w.dniPostal || '').replace(/\D/g, '') : undefined,
         modalidad_entrega: STATE.modalidadEntrega,
         domicilios_guardados: libretaEnviar,
+        ...(esLocalLamdaEnv ? {
+          domicilio_vecino_id: w.editandoDomicilioLocalId || w.domicilioLocalSeleccionadoId || undefined,
+          domicilio_alias: String(w.iconoLocal === 'OTRO' ? (w.aliasLocalOtro || w.aliasLocal || 'Otro lugar') : (w.aliasLocal || 'Casa')).trim(),
+          domicilio_icono: String(w.iconoLocal || 'CASA').trim(),
+          marcar_domicilio_default: Boolean(w.marcarLocalDefault),
+          franja_codigo: String(w.franjaCodigo || '').trim(),
+          franja_desde: w.franjaCodigo ? String(w.franjaDesde || '').trim() : null,
+          franja_hasta: w.franjaCodigo ? String(w.franjaHasta || '').trim() : null
+        } : {}),
         ...(domEstruct ? {
           tipo_domicilio: domEstruct.tipo_domicilio,
           domicilio_tipo_otro: domEstruct.domicilio_tipo_otro,
@@ -11464,6 +12110,7 @@
             nombre_completo: ped.vecino_nombre || nombre || '',
             ...(domEstruct || {}),
             domicilios_guardados: Array.isArray(ped.domicilios_guardados) ? ped.domicilios_guardados : libretaEnviar,
+            domicilios_libreta: Array.isArray(ped.domicilios_libreta) ? ped.domicilios_libreta : undefined,
             direccion_calle: esPostal ? (ped.direccion_entrega || '') : (ped.direccion_entrega || ''),
             entrecalles_referencia: esPostal ? (w.referenciasPostal || '') : (ped.entrecalles_referencia || ''),
             latitud: latFinalMem,
@@ -11989,6 +12636,27 @@
       return normalizarDomiciliosGuardadosLocal(normalizados, null);
     }
 
+    async function cargarLibretaRemotaVecino(slug = STATE.slug, tokenOverride = '') {
+      const sClean = String(slug || STATE.slug || '').trim();
+      const idLoc = obtenerIdentidadVecinoLocal(sClean);
+      const tok = String(tokenOverride || STATE.portalToken || idLoc?.portal_token || '').trim();
+      if (!sClean || tok.length < 16) return null;
+      try {
+        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(sClean)}/mi-libreta`, {
+          headers: { 'x-portal-token': tok }
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.ok && Array.isArray(data.domicilios)) {
+          guardarIdentidadVecinoLocal({
+            portal_token: tok,
+            domicilios_libreta: data.domicilios
+          }, sClean);
+          return data.domicilios;
+        }
+      } catch (_) {}
+      return null;
+    }
+
     async function sincronizarDomiciliosVecinoRemoto(listaDomicilios = []) {
       const slug = String(STATE.slug || '').trim();
       const idLoc = obtenerIdentidadVecinoLocal(slug);
@@ -12053,6 +12721,7 @@
       if (!base.telefono_display && idRed.telefono_display) base.telefono_display = idRed.telefono_display;
       base.domicilios_guardados = normalizarDomiciliosGuardadosLocal(base.domicilios_guardados, base);
       STATE.domiciliosGuardados = base.domicilios_guardados;
+      STATE.domiciliosLibreta = Array.isArray(base.domicilios_libreta) ? base.domicilios_libreta : [];
       return base;
     }
 
@@ -12103,6 +12772,9 @@
           domicilios_guardados: Array.isArray(parcial.domicilios_guardados)
             ? normalizarDomiciliosGuardadosLocal(parcial.domicilios_guardados, null)
             : normalizarDomiciliosGuardadosLocal(actual.domicilios_guardados, actual),
+          domicilios_libreta: Array.isArray(parcial.domicilios_libreta)
+            ? parcial.domicilios_libreta
+            : (Array.isArray(actual.domicilios_libreta) ? actual.domicilios_libreta : []),
           updated_at: new Date().toISOString()
         };
         const defBar = fusion.domicilios_guardados.find(d => d.ambito === 'BARRIAL' && d.es_default)
@@ -12122,6 +12794,7 @@
           fusion.gps_origen = defBar.gps_origen || fusion.gps_origen || '';
         }
         STATE.domiciliosGuardados = fusion.domicilios_guardados;
+        STATE.domiciliosLibreta = Array.isArray(fusion.domicilios_libreta) ? fusion.domicilios_libreta : [];
         localStorage.setItem(_storageKeyIdentidadVecino(slug), JSON.stringify(fusion));
         _guardarIdentidadRedGlobalLocal({
           nombre_completo: fusion.nombre_completo,
@@ -13212,7 +13885,8 @@
             telefono_normalizado: data.identidad_vecino.telefono_normalizado || '',
             telefono_display: data.identidad_vecino.telefono_whatsapp || '',
             nombre_completo: data.identidad_vecino.nombre_completo || data.pedido?.vecino_nombre || '',
-            domicilios_guardados: Array.isArray(data.identidad_vecino.domicilios_guardados) ? data.identidad_vecino.domicilios_guardados : undefined
+            domicilios_guardados: Array.isArray(data.identidad_vecino.domicilios_guardados) ? data.identidad_vecino.domicilios_guardados : undefined,
+            domicilios_libreta: Array.isArray(data.identidad_vecino.domicilios_libreta) ? data.identidad_vecino.domicilios_libreta : undefined
           });
         }
         if (!silencioso && data.pedido) {

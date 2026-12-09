@@ -57,6 +57,8 @@ const {
 } = require('./nodosFotosService');
 const combosCompuestosService = require('./combosCompuestosService');
 const nodosRutasMaestrasService = require('./nodosRutasMaestrasService');
+const FranjaHelper = require('../../shared/franjaHorariaHelper');
+const libretaDomiciliosService = require('./nodosLibretaDomiciliosService');
 const jerarquiaBunkerHelper = require('../../shared/jerarquiaBunkerHelper');
 const lamdaImagenesBaseService = require('./lamdaImagenesBaseService');
 const {
@@ -8037,6 +8039,9 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
         // Migración idempotente de identidad visual Paraíso para NODO-001 (sin tocar MANSO ni pedidos)
         await migrarNodoLoDeMatiAParaiso(client);
 
+        // Fase A Multi-Domicilio: asegurar nodos_vecinos_domicilios + columnas en nodos_pedidos_vecinos + backfill
+        await libretaDomiciliosService.asegurarEsquemaLibretaDomicilios(client);
+
         if (ownClient) {
             await client.query('COMMIT');
             esquemaInicializado = true;
@@ -14254,6 +14259,40 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             entrecallesBarrialValidada = resumenDom.entrecalles_referencia;
         }
 
+        const franjaReqPayload = (postalRaw && (
+            postalRaw.franja_codigo !== undefined ||
+            postalRaw.franja_desde !== undefined ||
+            postalRaw.franja_hasta !== undefined ||
+            postalRaw.franja_horaria !== undefined ||
+            postalRaw.franja_horaria_preferida !== undefined
+        ))
+            ? {
+                franja_codigo: postalRaw.franja_codigo,
+                franja_desde: postalRaw.franja_desde,
+                franja_hasta: postalRaw.franja_hasta,
+                franja_horaria_preferida: postalRaw.franja_horaria_preferida || postalRaw.franja_horaria
+            }
+            : ((payload.franja_codigo !== undefined ||
+                payload.franja_desde !== undefined ||
+                payload.franja_hasta !== undefined ||
+                payload.franja_horaria !== undefined ||
+                payload.franja_horaria_preferida !== undefined ||
+                payload.franja_horaria_cliente !== undefined)
+                ? {
+                    franja_codigo: payload.franja_codigo,
+                    franja_desde: payload.franja_desde,
+                    franja_hasta: payload.franja_hasta,
+                    franja_horaria_preferida: payload.franja_horaria_preferida || payload.franja_horaria_cliente || payload.franja_horaria
+                }
+                : null);
+
+        const franjaPedidoValidada = FranjaHelper.normalizarFranjaHoraria(franjaReqPayload, { obligatorio: false });
+        if (!franjaPedidoValidada.ok) {
+            const errFranja = new Error(franjaPedidoValidada.error);
+            errFranja.statusCode = 400;
+            throw errFranja;
+        }
+
         const proxima = calcularProximaEntregaNodo(nodo.config_ventanas_corte, payload.fecha_hora_simulada || null);
         const entregaAsignada = proxima.asignada;
 
@@ -14806,6 +14845,58 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             );
         }
 
+        // Registrar / actualizar domicilio relacional en libreta + franja horaria estructurada
+        const tieneDomicilioParaLibreta = Boolean(
+            (modalidad === 'ENVIO_BARRIAL' && domEstructurado && domEstructurado.domicilio_calle) ||
+            (esPedidoPostal && datosPostalesValidados && datosPostalesValidados.modalidad_postal === 'DOMICILIO' && datosPostalesValidados.calle)
+        );
+        let domLibretaPedido = null;
+        let domiciliosLibretaFinal = [];
+        let franjaFinalPedido = franjaPedidoValidada;
+        if (tieneDomicilioParaLibreta) {
+            const ambitoLibretaPedido = esLogisticaLocalLamda
+                ? 'LOCAL'
+                : (modalidad === 'ENVIO_BARRIAL' ? 'BARRIAL' : 'POSTAL');
+            const resLibPed = await libretaDomiciliosService.registrarOActualizarDomicilioDesdePedidoTx(client, {
+                vecinoId,
+                nodoId: nodo.id,
+                ambito: ambitoLibretaPedido,
+                domicilioVecinoId: payload.domicilio_vecino_id || postalRaw?.domicilio_vecino_id || null,
+                alias: String(payload.domicilio_alias || postalRaw?.domicilio_alias || payload.domicilio_etiqueta || '').trim(),
+                icono: String(payload.domicilio_icono || postalRaw?.domicilio_icono || '').trim(),
+                tipoDomicilio: domEstructurado ? domEstructurado.tipo_domicilio : 'CASA',
+                domicilioTipoOtro: domEstructurado ? domEstructurado.domicilio_tipo_otro : null,
+                calle: domEstructurado ? domEstructurado.domicilio_calle : datosPostalesValidados.calle,
+                altura: domEstructurado ? domEstructurado.domicilio_altura : datosPostalesValidados.altura,
+                sinNumero: domEstructurado ? Boolean(domEstructurado.domicilio_sin_numero) : Boolean(postalRaw?.sin_numero),
+                pisoDepto: domEstructurado ? domEstructurado.domicilio_piso_depto : datosPostalesValidados.piso_depto,
+                entrecalles: domEstructurado ? domEstructurado.domicilio_entrecalles : null,
+                referencia: domEstructurado ? domEstructurado.domicilio_referencia : datosPostalesValidados.referencias_domicilio,
+                localidad: esPedidoPostal ? datosPostalesValidados.localidad_nombre : null,
+                provinciaCodigo: esPedidoPostal ? datosPostalesValidados.provincia_codigo : null,
+                provinciaNombre: esPedidoPostal ? datosPostalesValidados.provincia_nombre : null,
+                cp: esPedidoPostal ? datosPostalesValidados.cp_destino : null,
+                latitud: latPedidoFinal,
+                longitud: lngPedidoFinal,
+                gpsOrigen: gpsOrigenPedidoFinal,
+                franjaInput: franjaReqPayload,
+                franjaNormPrecalculada: franjaPedidoValidada,
+                marcarPredeterminado: payload.marcar_domicilio_default !== undefined
+                    ? payload.marcar_domicilio_default === true
+                    : (postalRaw?.marcar_domicilio_default !== undefined ? postalRaw.marcar_domicilio_default === true : undefined)
+            });
+            domLibretaPedido = resLibPed.domicilio;
+            domiciliosLibretaFinal = resLibPed.domicilios_libreta || [];
+            franjaFinalPedido = resLibPed.franja || franjaPedidoValidada;
+        } else {
+            domiciliosLibretaFinal = await libretaDomiciliosService.listarDomiciliosActivosVecinoTx(client, vecinoId);
+        }
+        const domicilioVecinoIdPedido = domLibretaPedido ? Number(domLibretaPedido.id) : null;
+        const franjaCodigoPedido = franjaFinalPedido && !franjaFinalPedido.vacia ? franjaFinalPedido.franja_codigo : null;
+        const franjaDesdePedido = franjaFinalPedido && !franjaFinalPedido.vacia ? franjaFinalPedido.franja_desde : null;
+        const franjaHastaPedido = franjaFinalPedido && !franjaFinalPedido.vacia ? franjaFinalPedido.franja_hasta : null;
+        const franjaHorariaLabelPedido = franjaFinalPedido && !franjaFinalPedido.vacia ? franjaFinalPedido.franja_label : null;
+
         const seqRes = await client.query(`
             SELECT GREATEST(
                 1000 + COUNT(*)::int,
@@ -14868,7 +14959,8 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 total_base_lamda, ganancia_total_gestor, observaciones_vecino,
                 alicuota_iva_margen_pct, alicuota_iibb_margen_pct,
                 retencion_iva_margen, retencion_iibb_margen, retencion_fiscal_margen,
-                ruta_maestra_id, ruta_maestra_zona_id
+                ruta_maestra_id, ruta_maestra_zona_id,
+                domicilio_vecino_id, franja_codigo_cliente, franja_desde_cliente, franja_hasta_cliente, franja_horaria_cliente
              ) VALUES (
                 $1,$2,$3,$4,$5,$26,$27,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'CONFIRMADO_VECINO',
                 $33::varchar, $34::timestamptz,
@@ -14876,7 +14968,8 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 $37::varchar, $38::varchar, $39::varchar, $40::varchar,
                 $41::boolean, $42::varchar, $43::varchar, $44::varchar,
                 $18,1,$25,false,$19,$20,$21,$22,$23,$24,$28,$29,$30,$31,$32,
-                $45::int, $46::int
+                $45::int, $46::int,
+                $47::int, $48::varchar, $49::time, $50::time, $51::varchar
              ) RETURNING *`,
             [
                 codigoPedido,
@@ -14924,7 +15017,12 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 domEstructurado ? domEstructurado.domicilio_entrecalles : null,
                 domEstructurado ? domEstructurado.domicilio_referencia : null,
                 rutaMaestraIdPedido,
-                rutaMaestraZonaIdPedido
+                rutaMaestraZonaIdPedido,
+                domicilioVecinoIdPedido,
+                franjaCodigoPedido,
+                franjaDesdePedido,
+                franjaHastaPedido,
+                franjaHorariaLabelPedido
             ]
         );
         const pedidoRow = insPed.rows[0];
@@ -15116,6 +15214,9 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             telefono_normalizado: telNormVecino,
             saldo_subcuenta_vecino: saldoVecinoActual,
             domicilios_guardados: domiciliosGuardadosFinal,
+            domicilios_libreta: domiciliosLibretaFinal,
+            domicilio_vecino_id: domicilioVecinoIdPedido,
+            franja_horaria_cliente: franjaHorariaLabelPedido,
             envio_postal: envioPostalRow ? (() => {
                 const epClean = {
                     ...envioPostalRow,
@@ -24475,6 +24576,9 @@ async function obtenerSeguimientoPublicoPedidoVecino(slug, trackingToken) {
     }
 
     const basePayload = await _armarRespuestaSeguimientoMarcaBlanca(row, { ...row, slug: row.nm_slug });
+    const domiciliosLibretaVec = row.vec_id_real
+        ? await libretaDomiciliosService.listarDomiciliosActivosVecinoTx(db, Number(row.vec_id_real))
+        : [];
     const domiciliosVec = normalizarDomiciliosGuardadosVecino(row.vec_domicilios_guardados, {
         tipo_domicilio: row.vec_tipo_domicilio,
         domicilio_tipo_otro: row.vec_domicilio_tipo_otro,
@@ -24498,7 +24602,8 @@ async function obtenerSeguimientoPublicoPedidoVecino(slug, trackingToken) {
             telefono_normalizado: row.vec_tel_norm || normalizarTelefonoVecinoNodo(row.vecino_telefono || ''),
             telefono_whatsapp: row.vec_tel_wa || row.vecino_telefono || '',
             nombre_completo: row.vec_nombre_real || row.vecino_nombre || '',
-            domicilios_guardados: domiciliosVec
+            domicilios_guardados: domiciliosVec,
+            domicilios_libreta: domiciliosLibretaVec
         }
     };
 }
@@ -27461,6 +27566,7 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
     const pedidoEnCurso = historialPedidos.find(p => !p.anulado && !esSeguimientoFinalizadoNodo(p.seguimiento)) || null;
     const pedidoDestacado = pedidoEnCurso || historialPedidos.find(p => !p.anulado) || historialPedidos[0] || null;
     const domiciliosVecino = normalizarDomiciliosGuardadosVecino(row.domicilios_guardados, row);
+    const domiciliosLibretaVecino = await libretaDomiciliosService.listarDomiciliosActivosVecinoTx(db, vid);
 
     return {
         nodo: nodoInfo,
@@ -27472,7 +27578,8 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
             direccion_calle: row.direccion_calle || '',
             entrecalles_referencia: row.entrecalles_referencia || '',
             domicilio_estructurado: migrarDomicilioLegacyALimpio(row),
-            domicilios_guardados: domiciliosVecino
+            domicilios_guardados: domiciliosVecino,
+            domicilios_libreta: domiciliosLibretaVecino
         },
         resumen_cuenta: {
             saldo_pendiente: saldoPendiente,

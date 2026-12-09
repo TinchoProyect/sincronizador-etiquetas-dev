@@ -14,6 +14,7 @@ const nodosFotosService = require('../services/nodosFotosService');
 const lamdaImagenesBaseService = require('../services/lamdaImagenesBaseService');
 const costosGrafoService = require('../services/costosGrafoService');
 const nodosCatalogoBaseSeederService = require('../services/nodosCatalogoBaseSeederService');
+const libretaDomiciliosService = require('../services/nodosLibretaDomiciliosService');
 const dbProduccion = require('../config/database');
 
 const uploadFotoNodoMemoria = multer({
@@ -3261,6 +3262,80 @@ router.put('/tienda/:slug/mi-cuenta/:portalToken/domicilios', async (req, res) =
             req.body || {}
         );
         res.json(resultado);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * Libreta Multi-Domicilio Marca Blanca (Fase A):
+ * Autenticación estricta por `portal_token` (header `x-portal-token`, query `portal_token` o body `portal_token`).
+ * Jamás expone direcciones ingresando únicamente un teléfono.
+ */
+router.get('/tienda/:slug/mi-libreta', limitarConsultasPublicasSeguimiento, async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const portalToken = libretaDomiciliosService.extraerPortalTokenRequest(req);
+        const ambito = req.query.ambito ? String(req.query.ambito).trim().toUpperCase() : null;
+        const data = await libretaDomiciliosService.listarLibretaVecinoPorPortalToken(req.params.slug, portalToken, { ambito });
+        res.json(data);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.post('/tienda/:slug/mi-libreta', limitarConsultasPublicasSeguimiento, async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const portalToken = libretaDomiciliosService.extraerPortalTokenRequest(req);
+        const data = await libretaDomiciliosService.guardarDomicilioLibretaPorPortalToken(req.params.slug, portalToken, req.body || {});
+        res.json(data);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.put('/tienda/:slug/mi-libreta/:domicilioId', limitarConsultasPublicasSeguimiento, async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const portalToken = libretaDomiciliosService.extraerPortalTokenRequest(req);
+        const data = await libretaDomiciliosService.guardarDomicilioLibretaPorPortalToken(
+            req.params.slug,
+            portalToken,
+            req.body || {},
+            req.params.domicilioId
+        );
+        res.json(data);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.post('/tienda/:slug/mi-libreta/:domicilioId/predeterminado', limitarConsultasPublicasSeguimiento, async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const portalToken = libretaDomiciliosService.extraerPortalTokenRequest(req);
+        const data = await libretaDomiciliosService.marcarPredeterminadoPorPortalToken(
+            req.params.slug,
+            portalToken,
+            req.params.domicilioId
+        );
+        res.json(data);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.delete('/tienda/:slug/mi-libreta/:domicilioId', limitarConsultasPublicasSeguimiento, async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const portalToken = libretaDomiciliosService.extraerPortalTokenRequest(req);
+        const data = await libretaDomiciliosService.eliminarDomicilioPorPortalToken(
+            req.params.slug,
+            portalToken,
+            req.params.domicilioId
+        );
+        res.json(data);
     } catch (error) {
         res.status(error.statusCode || 400).json({ ok: false, error: error.message });
     }
