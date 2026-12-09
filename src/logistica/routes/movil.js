@@ -3347,6 +3347,10 @@ router.delete('/rutas/:id/pedidos/:presupuestoId', validarTokenMovil, async (req
                  SET id_ruta_lamda = NULL,
                      orden_entrega_lamda = NULL,
                      estado_entrega_lamda = CASE WHEN COALESCE(motivo_ausencia, '') <> '' THEN 'REPROGRAMADO' ELSE 'PENDIENTE_ASIGNAR' END,
+                     secuencia_operativa_lamda = CASE
+                         WHEN COALESCE(estado_operativo, '') IN ('ENTREGADO', 'ENTREGADO_VECINO', 'ANULADO') THEN secuencia_operativa_lamda
+                         ELSE 'Pedido_Listo'
+                     END,
                      en_hoja_ruta = false,
                      updated_at = NOW()
                  WHERE id = $1::int AND id_ruta_lamda = $2::int`,
@@ -3356,6 +3360,21 @@ router.delete('/rutas/:id/pedidos/:presupuestoId', validarTokenMovil, async (req
                 `UPDATE public.nodos_pedidos_envios_postales
                  SET estado_envio = 'LISTO_RUTA_LAMDA', updated_at = NOW()
                  WHERE pedido_id = $1::int AND COALESCE(estado_envio, '') <> 'ENTREGADO'`,
+                [idNl]
+            );
+            await req.db.query(
+                `UPDATE public.presupuestos
+                 SET estado = 'Presupuesto/Orden',
+                     secuencia = 'Pedido_Listo',
+                     estado_logistico = 'EN_RUTA_LOCAL_NODO',
+                     fecha_actualizacion = CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires'
+                 WHERE id IN (
+                     SELECT presupuesto_id_local
+                     FROM public.nodos_pedidos_vecinos
+                     WHERE id = $1::int
+                       AND presupuesto_id_local IS NOT NULL
+                       AND COALESCE(estado_operativo, '') NOT IN ('ENTREGADO', 'ENTREGADO_VECINO', 'ANULADO')
+                 )`,
                 [idNl]
             );
         } else {

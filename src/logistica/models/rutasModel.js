@@ -557,6 +557,7 @@ class RutasModel {
                          SET id_ruta_lamda = $1::int,
                              orden_entrega_lamda = COALESCE(orden_entrega_lamda, $2::int),
                              estado_entrega_lamda = 'ASIGNADO',
+                             secuencia_operativa_lamda = 'Asignado_Ruta',
                              en_hoja_ruta = true,
                              ruta_maestra_id = COALESCE(ruta_maestra_id, $4::int),
                              updated_at = NOW()
@@ -564,6 +565,21 @@ class RutasModel {
                         [id_ruta, nextOrd, nlId, rmIdDeRuta]
                     );
                 }
+                await client.query(
+                    `UPDATE public.presupuestos
+                     SET estado = 'Presupuesto/Orden',
+                         secuencia = 'Asignado_Ruta',
+                         estado_logistico = 'EN_RUTA_LOCAL_NODO',
+                         fecha_actualizacion = CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires'
+                     WHERE id IN (
+                         SELECT presupuesto_id_local
+                         FROM public.nodos_pedidos_vecinos
+                         WHERE id = ANY($1::int[])
+                           AND presupuesto_id_local IS NOT NULL
+                     )
+                       AND COALESCE(estado, '') <> 'Entregado'`,
+                    [idsNodosLocales]
+                );
                 await client.query(
                     `UPDATE public.nodos_pedidos_envios_postales
                      SET estado_envio = 'EN_RUTA_ASIGNADA',

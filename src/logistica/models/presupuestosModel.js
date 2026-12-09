@@ -266,6 +266,7 @@ async function obtenerPresupuestosDisponibles(pool) {
             AND (p.estado_logistico IS NULL OR (p.estado_logistico != 'ESPERANDO_MOSTRADOR' AND p.estado_logistico != 'OMITIDO'))
             -- Filtro 5: Evitar duplicar órdenes Fulfillment (e-commerce o ruta local se gestionan como NL- o en Mesa de Armado)
             AND COALESCE(p.tipo_comprobante, '') <> 'Orden Fulfillment Paquetería'
+            AND COALESCE(p.estado_logistico, '') <> 'EN_RUTA_LOCAL_NODO'
             
             -- NOTA: Ignoramos id_ruta para mostrar todos (incluso los ya asignados)
             

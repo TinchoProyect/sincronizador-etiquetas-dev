@@ -649,6 +649,12 @@ function obtenerPedidoHtml(pedido) {
                             ${pedido.fecha_entrega_label || ''}
                         </span>
                         <button type="button"
+                            onclick="reimprimirEtiquetaZebraNodoDesdeLogistica(event, ${Number(pedido.pedido_nodo_id || String(pedido.id).replace(/^NL-/i, ''))}, '${String(codigoPedidoNl || '').replace(/'/g, '')}', '${String(marcaNl || '').replace(/'/g, '')}', 1)"
+                            title="Vista previa y reimpresión rápida de etiqueta Zebra 50×25 mm"
+                            style="font-size:0.7rem; font-weight:800; padding:2px 7px; border-radius:6px; border:1px solid #047857; background:#ecfdf5; color:#065f46; cursor:pointer;">
+                            🏷️ Zebra
+                        </button>
+                        <button type="button"
                             onclick="abrirModalAsignarRutaNodoLocal(event, ${Number(pedido.pedido_nodo_id || String(pedido.id).replace(/^NL-/i, ''))}, ${pedido.ruta_maestra_id ? Number(pedido.ruta_maestra_id) : 'null'}, '${String(codigoPedidoNl || '').replace(/'/g, '')}')"
                             style="font-size:0.7rem; font-weight:800; padding:2px 7px; border-radius:6px; border:1px solid #0f766e; background:#ffffff; color:#0f766e; cursor:pointer;">
                             🗺️ ${rutaMaestraNombre ? 'Cambiar ruta' : 'Asignar ruta'}
@@ -4614,6 +4620,112 @@ window.abrirModalAsignarRutaNodoLocal = async function(ev, pedidoNodoId, rutaAct
     } catch (err) {
         if (typeof Swal !== 'undefined') {
             Swal.fire('Error', err.message, 'error');
+        }
+    }
+};
+
+window.reimprimirEtiquetaZebraNodoDesdeLogistica = async function (ev, pedidoNodoId, codigoPedido, nombreMarca = '', copias = 1) {
+    if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    const pid = Number(pedidoNodoId || 0);
+    if (!pid) return;
+    const cantPares = Math.min(10, Math.max(1, parseInt(copias, 10) || 1));
+
+    try {
+        const res = await fetch(`/api/produccion/nodos/pedidos/${encodeURIComponent(pid)}/etiqueta?copias=${cantPares}`);
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            throw new Error(data.error || 'No se pudo generar la etiqueta Zebra.');
+        }
+
+        window.__ultimaZebraLogisticaNL = {
+            zpl: data.zpl,
+            titulo: `Par Zebra ${data.nombre_marca || nombreMarca || 'Nodo'} — #${data.pedido_codigo || codigoPedido || pid} (${cantPares} ${cantPares === 1 ? 'par' : 'pares'})`
+        };
+
+        if (typeof Swal === 'undefined') {
+            await fetch('/api/produccion/nodos/deposito/imprimir-zpl', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    zpl: data.zpl,
+                    tipo_etiqueta: 'ETIQUETA_NODO_PRODUCCION',
+                    descripcion: window.__ultimaZebraLogisticaNL.titulo
+                })
+            });
+            alert(`Etiqueta #${data.pedido_codigo || pid} enviada a cola Zebra.`);
+            return;
+        }
+
+        const optsCopias = [1, 2, 3, 4, 5, 6, 8, 10].map(n =>
+            `<option value="${n}" ${n === cantPares ? 'selected' : ''}>${n} ${n === 1 ? 'par (2 etiquetas)' : `pares (${n * 2} etiquetas)`}</option>`
+        ).join('');
+
+        await Swal.fire({
+            title: `🏷️ Reimprimir Zebra · #${data.pedido_codigo || codigoPedido || pid}`,
+            width: '740px',
+            background: '#ffffff',
+            color: '#0f172a',
+            html: `
+                <div style="text-align:center;">
+                    <div style="margin-bottom:10px;">
+                        <label style="font-size:12px; font-weight:700;">Cantidad de bultos / pares: </label>
+                        <select id="swal-log-zebra-copias" style="padding:4px 8px; border-radius:6px; border:1px solid #cbd5e1;"
+                            onchange="window.reimprimirEtiquetaZebraNodoDesdeLogistica(null, ${pid}, '${String(codigoPedido || '').replace(/'/g, '')}', '${String(nombreMarca || '').replace(/'/g, '')}', this.value)">
+                            ${optsCopias}
+                        </select>
+                    </div>
+                    <div style="background:#f1f5f9; padding:12px; border-radius:8px; border:1px solid #cbd5e1; margin-bottom:10px;">
+                        <img src="${data.preview_rollo_base64}" alt="Preview Zebra 50x25mm" style="max-width:100%; height:auto; border-radius:4px; box-shadow:0 2px 8px rgba(0,0,0,0.12);" />
+                    </div>
+                    <div style="font-size:12px; color:#475569; margin-bottom:10px;">
+                        Izquierda: <strong>${data.nombre_marca || nombreMarca}</strong>${data.telefono_nodo ? ` · ${data.telefono_nodo}` : ''} · Derecha: <strong>${data.destinatario_nombre || '-'}</strong>${data.destinatario_telefono ? ` · Tel: ${data.destinatario_telefono}` : ''}
+                    </div>
+                    <button type="button" id="btn-swal-log-enviar-zebra"
+                        style="background:#0f172a; color:#fff; border:none; border-radius:6px; padding:9px 18px; font-size:13px; font-weight:700; cursor:pointer;">
+                        🖨️ Enviar ${cantPares} ${cantPares === 1 ? 'par' : 'pares'} a Zebra
+                    </button>
+                </div>
+            `,
+            confirmButtonText: 'Cerrar',
+            confirmButtonColor: '#64748b',
+            didOpen: () => {
+                const btnEnviar = document.getElementById('btn-swal-log-enviar-zebra');
+                if (btnEnviar) {
+                    btnEnviar.addEventListener('click', async () => {
+                        btnEnviar.disabled = true;
+                        btnEnviar.textContent = '⏳ Enviando...';
+                        try {
+                            const rImp = await fetch('/api/produccion/nodos/deposito/imprimir-zpl', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                    zpl: window.__ultimaZebraLogisticaNL.zpl,
+                                    tipo_etiqueta: 'ETIQUETA_NODO_PRODUCCION',
+                                    descripcion: window.__ultimaZebraLogisticaNL.titulo
+                                })
+                            });
+                            const jImp = await rImp.json();
+                            if (!rImp.ok || !jImp.ok) {
+                                throw new Error(jImp.error || 'Error enviando etiqueta a Zebra');
+                            }
+                            const modo = jImp.despacho?.mode || 'OK';
+                            if (modo === 'BLOQUEADA_LABORATORIO') {
+                                Swal.fire('Simulación en Laboratorio', 'Etiqueta validada y registrada en cola de Laboratorio (sin disparo físico).', 'info');
+                            } else {
+                                Swal.fire('Enviada a Zebra', `Reimpresión de #${data.pedido_codigo || pid} despachada (${cantPares} ${cantPares === 1 ? 'par' : 'pares'}).`, 'success');
+                            }
+                        } catch (errEnv) {
+                            Swal.fire('Error Zebra', errEnv.message, 'error');
+                        }
+                    });
+                }
+            }
+        });
+    } catch (err) {
+        if (typeof Swal !== 'undefined') {
+            Swal.fire('Error', err.message, 'error');
+        } else {
+            alert(err.message);
         }
     }
 };

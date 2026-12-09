@@ -371,6 +371,27 @@ async function revertirNodosLocalesAAsignado(db, rutaId) {
     return res.rowCount || 0;
 }
 
+async function restaurarEspejoPresupuestosNodosListos(runner, pedidoIds = []) {
+    const ids = Array.from(new Set((pedidoIds || []).map(Number).filter(n => Number.isInteger(n) && n > 0)));
+    if (ids.length === 0) return 0;
+    const upd = await runner.query(
+        `UPDATE public.presupuestos
+         SET estado = 'Presupuesto/Orden',
+             secuencia = 'Pedido_Listo',
+             estado_logistico = 'EN_RUTA_LOCAL_NODO',
+             fecha_actualizacion = CURRENT_TIMESTAMP AT TIME ZONE 'America/Argentina/Buenos_Aires'
+         WHERE id IN (
+             SELECT presupuesto_id_local
+             FROM public.nodos_pedidos_vecinos
+             WHERE id = ANY($1::int[])
+               AND presupuesto_id_local IS NOT NULL
+               AND COALESCE(estado_operativo, '') NOT IN ('ENTREGADO', 'ENTREGADO_VECINO', 'ANULADO')
+         )`,
+        [ids]
+    );
+    return upd.rowCount || 0;
+}
+
 async function liberarNodosLocalesNoEntregadosDeRuta(db, rutaId) {
     const rid = parseInt(rutaId, 10);
     if (!Number.isInteger(rid) || rid <= 0) return [];
@@ -387,6 +408,10 @@ async function liberarNodosLocalesNoEntregadosDeRuta(db, rutaId) {
                  WHEN COALESCE(estado_operativo, '') IN ('ENTREGADO', 'ENTREGADO_VECINO', 'ANULADO') THEN estado_operativo
                  ELSE 'LISTO_RUTA_LAMDA'
              END,
+             secuencia_operativa_lamda = CASE
+                 WHEN COALESCE(estado_operativo, '') IN ('ENTREGADO', 'ENTREGADO_VECINO', 'ANULADO') THEN secuencia_operativa_lamda
+                 ELSE 'Pedido_Listo'
+             END,
              hito_tracking_actual = CASE
                  WHEN COALESCE(estado_operativo, '') IN ('ENTREGADO', 'ENTREGADO_VECINO', 'ANULADO') THEN hito_tracking_actual
                  ELSE LEAST(COALESCE(hito_tracking_actual, 4), 4)
@@ -400,14 +425,16 @@ async function liberarNodosLocalesNoEntregadosDeRuta(db, rutaId) {
         [rid]
     );
     if (res.rows.length > 0) {
+        const liberadosIds = res.rows.map(r => Number(r.id));
         await db.query(
             `UPDATE public.nodos_pedidos_envios_postales
              SET estado_envio = 'LISTO_RUTA_LAMDA',
                  updated_at = NOW()
              WHERE pedido_id = ANY($1::int[])
                AND COALESCE(estado_envio, '') <> 'ENTREGADO'`,
-            [res.rows.map(r => Number(r.id))]
+            [liberadosIds]
         );
+        await restaurarEspejoPresupuestosNodosListos(db, liberadosIds);
     }
     return res.rows.map(r => Number(r.id));
 }
@@ -548,6 +575,7 @@ async function registrarIncidenciaAusenteNodoLocal(client, { pedidoId, motivo = 
              orden_entrega_lamda = NULL,
              estado_entrega_lamda = 'REPROGRAMADO',
              estado_operativo = 'LISTO_RUTA_LAMDA',
+             secuencia_operativa_lamda = 'Pedido_Listo',
              hito_tracking_actual = 4,
              en_hoja_ruta = false,
              fecha_ausente_reparto = NOW(),
@@ -556,6 +584,7 @@ async function registrarIncidenciaAusenteNodoLocal(client, { pedidoId, motivo = 
          WHERE id = $1::int`,
         [pid, motivoLimpio]
     );
+    await restaurarEspejoPresupuestosNodosListos(client, [pid]);
 
     await client.query(
         `UPDATE public.nodos_pedidos_envios_postales
@@ -659,6 +688,7 @@ module.exports = {
     marcarNodosLocalesEnCamino,
     revertirNodosLocalesAAsignado,
     liberarNodosLocalesNoEntregadosDeRuta,
+    restaurarEspejoPresupuestosNodosListos,
     confirmarEntregaNodoLocal,
     registrarIncidenciaAusenteNodoLocal,
     construirMensajeInicioRutaNodoLocal,

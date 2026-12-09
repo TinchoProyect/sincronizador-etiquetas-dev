@@ -808,21 +808,61 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
                 presupuestoHeader.title = 'Clic derecho para más opciones';
             }
 
-            // NUEVO: Botón "Retira Depósito" y Rolback QA (solo en acordeón "Pedido Listo")
+            // NUEVO: Botón "Retira Depósito" (no aplica a rutas locales NL-), Reimpresión Zebra/A4 de Nodos y Rolback QA (solo en acordeón "Pedido Listo")
             if (containerId === 'pedidos-listo') {
-                const btnRetiraDeposito = document.createElement('button');
-                btnRetiraDeposito.textContent = '🏪 Retira Depósito';
-                btnRetiraDeposito.className = 'admin-button';
-                btnRetiraDeposito.style.padding = '6px 12px';
-                btnRetiraDeposito.style.fontSize = '12px';
-                btnRetiraDeposito.style.background = '#17a2b8';
-                btnRetiraDeposito.addEventListener('click', async (e) => {
-                    e.stopPropagation();
-                    await marcarComoRetiraDeposito(presupuesto.presupuesto_id, cliente.cliente_id);
-                });
-                botonesPresupuesto.appendChild(btnRetiraDeposito);
+                const esRutaLocalNodo = Boolean(esVecinoNodo && (
+                    String(vecinoNodo?.estado_operativo || '').toUpperCase() === 'LISTO_RUTA_LAMDA' ||
+                    ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(vecinoNodo?.ep_operador_postal || '').toUpperCase()) ||
+                    Boolean(vecinoNodo?.ruta_maestra_id)
+                ));
+                if (!esRutaLocalNodo) {
+                    const btnRetiraDeposito = document.createElement('button');
+                    btnRetiraDeposito.textContent = '🏪 Retira Depósito';
+                    btnRetiraDeposito.className = 'admin-button';
+                    btnRetiraDeposito.style.padding = '6px 12px';
+                    btnRetiraDeposito.style.fontSize = '12px';
+                    btnRetiraDeposito.style.background = '#17a2b8';
+                    btnRetiraDeposito.addEventListener('click', async (e) => {
+                        e.stopPropagation();
+                        await marcarComoRetiraDeposito(presupuesto.presupuesto_id, cliente.cliente_id);
+                    });
+                    botonesPresupuesto.appendChild(btnRetiraDeposito);
+                }
 
-                if (!esVecinoNodo && !esCanastoNodo) {
+                if (esVecinoNodo && vecinoNodo && vecinoNodo.pedido_id) {
+                    const btnZebraFila = document.createElement('button');
+                    btnZebraFila.type = 'button';
+                    btnZebraFila.textContent = '🏷️ Reimprimir Zebra';
+                    btnZebraFila.title = 'Vista previa y reimpresión de etiqueta térmica Zebra 50×25 mm';
+                    btnZebraFila.className = 'admin-button';
+                    btnZebraFila.style.padding = '6px 10px';
+                    btnZebraFila.style.fontSize = '12px';
+                    btnZebraFila.style.background = '#0f766e';
+                    btnZebraFila.style.color = '#ffffff';
+                    btnZebraFila.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        if (typeof window.verYReimprimirEtiquetaAsimetricaNodo === 'function') {
+                            window.verYReimprimirEtiquetaAsimetricaNodo(vecinoNodo.pedido_id, 1, [vecinoNodo], vecinoNodo.nombre_marca || '');
+                        }
+                    });
+                    botonesPresupuesto.appendChild(btnZebraFila);
+
+                    const btnHojaA4Fila = document.createElement('button');
+                    btnHojaA4Fila.type = 'button';
+                    btnHojaA4Fila.textContent = '🖨️ Hoja A4';
+                    btnHojaA4Fila.title = 'Reimprimir Hoja A4 Marca Blanca sin precios';
+                    btnHojaA4Fila.className = 'admin-button';
+                    btnHojaA4Fila.style.padding = '6px 10px';
+                    btnHojaA4Fila.style.fontSize = '12px';
+                    btnHojaA4Fila.style.background = '#15803d';
+                    btnHojaA4Fila.style.color = '#ffffff';
+                    btnHojaA4Fila.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        const urlInd = `${base}/impresion-presupuesto?cliente_id=${cliente.cliente_id}&presupuesto_id=${encodeURIComponent(presupuesto.presupuesto_id)}&formato=pdf&contexto=produccion`;
+                        window.open(urlInd, 'lamda_remito_print');
+                    });
+                    botonesPresupuesto.appendChild(btnHojaA4Fila);
+                } else if (!esCanastoNodo) {
                     const btnEtqLamdaListo = document.createElement('button');
                     btnEtqLamdaListo.type = 'button';
                     btnEtqLamdaListo.textContent = '🏷️ Etiqueta LAMDA';

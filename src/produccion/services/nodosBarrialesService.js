@@ -17171,17 +17171,33 @@ async function sincronizarNodosConCircuitoOperativoLamda(runner = null, opciones
         let estadoTarget = 'Presupuesto/Orden';
         let estadoLogisticoTarget = 'PENDIENTE';
 
-        if (
-            Boolean(pedido.debito_cta_cte_registrado) ||
-            ['LISTO_RUTA_LAMDA', 'DESPACHADO_CORREO', 'EN_CAMINO_VECINO', 'EN_TRANSITO_CORREO', 'ENTREGADO', 'ENTREGADO_VECINO', 'REPROGRAMADO'].includes(estOp)
-        ) {
-            const esLocalSync = Boolean(pedido.ruta_maestra_id) ||
-                ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(String(pedido.postal_operador || '').toUpperCase());
+        const estEntregaUp = String(pedido.estado_entrega_lamda || '').toUpperCase();
+        const opPostalUp = String(pedido.postal_operador || '').toUpperCase();
+        const esLocalSync = Boolean(pedido.ruta_maestra_id) ||
+            ['LOGISTICA_LOCAL_LAMDA', 'ENVIO_LOCAL_PROGRAMADO'].includes(opPostalUp) ||
+            estOp === 'LISTO_RUTA_LAMDA' ||
+            ['PENDIENTE_ASIGNAR', 'ASIGNADO', 'EN_CAMINO', 'REPROGRAMADO'].includes(estEntregaUp);
+
+        if (['ENTREGADO', 'ENTREGADO_VECINO'].includes(estOp) || estEntregaUp === 'ENTREGADO') {
             secuenciaTarget = 'Entregado';
             estadoTarget = 'Entregado';
-            estadoLogisticoTarget = esLocalSync
-                ? (['ENTREGADO', 'ENTREGADO_VECINO'].includes(estOp) ? 'ENTREGADO' : 'EN_RUTA_LOCAL_NODO')
-                : 'DESPACHADO_ENCOMIENDA';
+            estadoLogisticoTarget = esLocalSync ? 'ENTREGADO' : 'DESPACHADO_ENCOMIENDA';
+        } else if (esLocalSync && (Boolean(pedido.debito_cta_cte_registrado) || ['LISTO_RUTA_LAMDA', 'EN_CAMINO_VECINO', 'REPROGRAMADO'].includes(estOp))) {
+            const yaEnRutaLocal = Boolean(pedido.id_ruta_lamda) || ['ASIGNADO', 'EN_CAMINO'].includes(estEntregaUp) || estOp === 'EN_CAMINO_VECINO';
+            if (yaEnRutaLocal) {
+                secuenciaTarget = 'Asignado_Ruta';
+            } else if (!['Imprimir', 'Imprimir_Modificado', 'Armar_Pedido', 'Pedido_Listo'].includes(secuenciaTarget)) {
+                secuenciaTarget = 'Pedido_Listo';
+            }
+            estadoTarget = 'Presupuesto/Orden';
+            estadoLogisticoTarget = 'EN_RUTA_LOCAL_NODO';
+        } else if (
+            Boolean(pedido.debito_cta_cte_registrado) ||
+            ['DESPACHADO_CORREO', 'EN_TRANSITO_CORREO', 'REPROGRAMADO'].includes(estOp)
+        ) {
+            secuenciaTarget = 'Entregado';
+            estadoTarget = 'Entregado';
+            estadoLogisticoTarget = 'DESPACHADO_ENCOMIENDA';
         } else if (estOp === 'EMPAQUETADO_FULFILLMENT') {
             secuenciaTarget = 'Pedido_Listo';
             estadoTarget = 'Presupuesto/Orden';
@@ -20608,6 +20624,21 @@ async function exportarCsvPreimposicionFulfillment(filtros = {}) {
  */
 async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaResuelta, costoFleteLamda, despachadoPor, extraEp = {}) {
     const pid = Number(ped.id);
+    // Guardia contable estricta contra doble débito ante reapertura/re-cierre en Producción
+    if (Boolean(ped.debito_cta_cte_registrado)) {
+        return {
+            idempotente_ya_registrado: true,
+            pedido_id: pid,
+            codigo_pedido: ped.codigo_pedido,
+            operador_postal: guiaResuelta?.operador_postal || epActual?.operador_postal || null,
+            numero_tracking: guiaResuelta?.numero_tracking || epActual?.numero_tracking || null,
+            url_tracking_carrier: guiaResuelta?.url_tracking_carrier || epActual?.url_tracking_carrier || null,
+            costo_flete_lamda: Number(ped.costo_flete_lamda || epActual?.costo_flete_lamda || 0),
+            cobertura_fiscal_flete: Number(epActual?.cobertura_fiscal_flete || 0),
+            costo_empaque_lamda: Number(ped.costo_empaque_lamda || 0),
+            movimiento_cc_id: ped.movimiento_cc_id || null
+        };
+    }
     const costoBaseLamda = Number(Number(ped.total_base_lamda || 0).toFixed(2));
     const ivaOrdPct = normalizarAlicuotaFiscalNodo(ped.alicuota_iva_margen_pct ?? ped.nodo_alicuota_iva_margen_pct, 21);
     const iibbOrdPct = normalizarAlicuotaFiscalNodo(ped.alicuota_iibb_margen_pct ?? ped.nodo_alicuota_iibb_margen_pct, 4);
@@ -20882,8 +20913,8 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
         if (ped.presupuesto_id_local) {
             await client.query(
                 `UPDATE public.presupuestos
-                 SET estado = 'Entregado',
-                     secuencia = 'Entregado',
+                 SET estado = 'Presupuesto/Orden',
+                     secuencia = 'Pedido_Listo',
                      estado_logistico = 'EN_RUTA_LOCAL_NODO'
                  WHERE id = $1::int OR id_presupuesto_ext = $2`,
                 [Number(ped.presupuesto_id_local), ped.codigo_pedido]
