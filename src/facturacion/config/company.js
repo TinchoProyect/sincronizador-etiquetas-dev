@@ -39,6 +39,8 @@ function getCompanyConfig() {
         // Datos básicos
         name: process.env.COMPANY_NAME || '',
         address: process.env.COMPANY_ADDRESS || '',
+        fiscalTitular: process.env.COMPANY_FISCAL_TITULAR || 'Serrano Martín Ignacio',
+        fiscalAddressNodos: process.env.COMPANY_FISCAL_ADDRESS_NODOS || 'Av. 19 Nº 406, La Plata, Buenos Aires',
         
         // CUIT
         cuitRaw: process.env.COMPANY_CUIT || process.env.AFIP_CUIT || '23248921749',

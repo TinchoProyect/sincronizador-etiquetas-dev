@@ -1137,10 +1137,10 @@ async function enviarAFacturacionSeleccionados() {
     if (ids.length === 0) return;
 
     const rawSelected = ids.map(id => (state.pedidos || []).find(p => String(p.id) === String(id)) || { id });
-    const retirosExcluidos = rawSelected.filter(p => esOrdenRetiroItem(p) || esNodoLocalItem(p));
-    const selectedPedidos = rawSelected.filter(p => !esOrdenRetiroItem(p) && !esNodoLocalItem(p));
+    const retirosExcluidos = rawSelected.filter(p => esOrdenRetiroItem(p));
+    const selectedPedidosRaw = rawSelected.filter(p => !esOrdenRetiroItem(p));
 
-    if (selectedPedidos.length === 0) {
+    if (selectedPedidosRaw.length === 0) {
         if (retirosExcluidos.length > 0) {
             Swal.fire({
                 icon: 'warning',
@@ -1151,23 +1151,52 @@ async function enviarAFacturacionSeleccionados() {
         return;
     }
 
+    const nodosSinEspejo = selectedPedidosRaw.filter(p => esNodoLocalItem(p) && !p.presupuesto_id_local);
+    const selectedPedidos = selectedPedidosRaw.filter(p => !esNodoLocalItem(p) || Boolean(p.presupuesto_id_local));
+
+    if (selectedPedidos.length === 0 && nodosSinEspejo.length > 0) {
+        Swal.fire({
+            icon: 'warning',
+            title: 'Pedido de tienda sin espejo de facturación',
+            text: `El pedido ${nodosSinEspejo[0].codigo_pedido || nodosSinEspejo[0].id} aún no tiene presupuesto espejo asociado en depósito. Confirmá su pago/ingreso antes de facturar.`
+        });
+        return;
+    }
+
+    const resolverPayloadFacturacion = (p, dest) => ({
+        id: esNodoLocalItem(p) ? p.presupuesto_id_local : p.id,
+        dest,
+        label: esNodoLocalItem(p) ? (p.codigo_pedido || p.id) : p.id
+    });
+
     // Caso 1: Envío individual
     if (selectedPedidos.length === 1) {
         const p = selectedPedidos[0];
-        const pref = p.preferencia_facturacion || 'PREGUNTAR';
+        const esNodo = esNodoLocalItem(p);
+        const pref = esNodo ? 'PREGUNTAR' : (p.preferencia_facturacion || 'PREGUNTAR');
         const clienteNombre = p.cliente_nombre || 'Cliente';
         const clienteId = p.cliente_id;
 
         if (pref === 'INTERNO') {
-            return procesarEnvioFacturacionLote([{ id: p.id, dest: 'interno' }]);
+            return procesarEnvioFacturacionLote([resolverPayloadFacturacion(p, 'interno')]);
         } else if (pref === 'ARCA') {
-            return procesarEnvioFacturacionLote([{ id: p.id, dest: 'arca' }]);
+            return procesarEnvioFacturacionLote([resolverPayloadFacturacion(p, 'arca')]);
         } else {
+            const subtituloNodo = esNodo
+                ? `<p style="margin-bottom: 10px; font-size: 0.9em; color: #059669; font-weight: 600;">🛍️ Venta B2C Marca Blanca (${p.nodo_nombre_marca || 'Tienda'} · ${p.codigo_pedido || p.id})</p>`
+                : '';
+            const bloqueRecordar = esNodo ? '' : `
+                        <hr style="border: 0; border-top: 1px solid rgba(0,0,0,0.1); margin: 15px 0;">
+                        <div style="display: flex; align-items: center; gap: 8px; margin-top: 10px;">
+                            <input type="checkbox" id="log-fact-remember" style="cursor: pointer; width: 16px; height: 16px;">
+                            <label for="log-fact-remember" style="cursor: pointer; font-size: 0.9em; color: #64748b;">Establecer como opción predeterminada para este cliente</label>
+                        </div>`;
             // Modal de consulta interactiva (idéntico al de Presupuestos)
             Swal.fire({
                 title: '¿Cómo deseas facturar?',
                 html: `
                     <div style="text-align: left; margin-top: 15px;">
+                        ${subtituloNodo}
                         <p style="margin-bottom: 15px; font-size: 1.05em;">Selecciona el destino para el pedido de <strong>${clienteNombre}</strong>:</p>
                         
                         <div style="margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
@@ -1178,13 +1207,7 @@ async function enviarAFacturacionSeleccionados() {
                             <input type="radio" id="log-fact-dest-arca" name="log-fact-dest" value="arca" style="cursor: pointer; width: 18px; height: 18px;">
                             <label for="log-fact-dest-arca" style="cursor: pointer; font-weight: 600; font-size: 1em;">📄 Verificador de ARCA (Oficial)</label>
                         </div>
-                        
-                        <hr style="border: 0; border-top: 1px solid rgba(0,0,0,0.1); margin: 15px 0;">
-                        
-                        <div style="display: flex; align-items: center; gap: 8px; margin-top: 10px;">
-                            <input type="checkbox" id="log-fact-remember" style="cursor: pointer; width: 16px; height: 16px;">
-                            <label for="log-fact-remember" style="cursor: pointer; font-size: 0.9em; color: #64748b;">Establecer como opción predeterminada para este cliente</label>
-                        </div>
+                        ${bloqueRecordar}
                     </div>
                 `,
                 icon: 'question',
@@ -1195,13 +1218,14 @@ async function enviarAFacturacionSeleccionados() {
                 cancelButtonText: 'Cancelar',
                 preConfirm: () => {
                     const selectedDest = document.querySelector('input[name="log-fact-dest"]:checked').value;
-                    const remember = document.getElementById('log-fact-remember').checked;
+                    const rememberEl = document.getElementById('log-fact-remember');
+                    const remember = rememberEl ? rememberEl.checked : false;
                     return { selectedDest, remember };
                 }
             }).then(async (result) => {
                 if (!result.isConfirmed) return;
                 const { selectedDest, remember } = result.value;
-                if (remember && clienteId) {
+                if (!esNodo && remember && clienteId) {
                     try {
                         const prefValue = selectedDest === 'arca' ? 'ARCA' : 'INTERNO';
                         await fetch(`/api/presupuestos/clientes/${clienteId}/preferencia-facturacion`, {
@@ -1214,16 +1238,17 @@ async function enviarAFacturacionSeleccionados() {
                         console.error('Error al guardar preferencia del cliente:', err);
                     }
                 }
-                procesarEnvioFacturacionLote([{ id: p.id, dest: selectedDest }]);
+                procesarEnvioFacturacionLote([resolverPayloadFacturacion(p, selectedDest)]);
             });
             return;
         }
     }
 
     // Caso 2: Múltiples pedidos seleccionados
-    const countInterno = selectedPedidos.filter(p => p.preferencia_facturacion === 'INTERNO').length;
-    const countArca = selectedPedidos.filter(p => p.preferencia_facturacion === 'ARCA').length;
-    const countPreguntar = selectedPedidos.filter(p => !p.preferencia_facturacion || p.preferencia_facturacion === 'PREGUNTAR').length;
+    const esPreguntarBatch = (p) => esNodoLocalItem(p) || !p.preferencia_facturacion || p.preferencia_facturacion === 'PREGUNTAR';
+    const countInterno = selectedPedidos.filter(p => !esNodoLocalItem(p) && p.preferencia_facturacion === 'INTERNO').length;
+    const countArca = selectedPedidos.filter(p => !esNodoLocalItem(p) && p.preferencia_facturacion === 'ARCA').length;
+    const countPreguntar = selectedPedidos.filter(esPreguntarBatch).length;
 
     let desgloseHtml = `<ul style="text-align: left; margin: 12px 0 16px 20px; font-size: 0.95em;">`;
     if (countInterno > 0) desgloseHtml += `<li>🏢 <b>${countInterno}</b> pedido(s) irán a <b>Presupuestos Aprobados (Interno)</b> según su ficha.</li>`;
@@ -1273,10 +1298,14 @@ async function enviarAFacturacionSeleccionados() {
 
     const itemsAProcesar = selectedPedidos.map(p => {
         let dest = 'interno';
-        if (p.preferencia_facturacion === 'ARCA') dest = 'arca';
-        else if (p.preferencia_facturacion === 'INTERNO') dest = 'interno';
-        else dest = defaultParaIndefinidos;
-        return { id: p.id, dest };
+        if (!esNodoLocalItem(p)) {
+            if (p.preferencia_facturacion === 'ARCA') dest = 'arca';
+            else if (p.preferencia_facturacion === 'INTERNO') dest = 'interno';
+            else dest = defaultParaIndefinidos;
+        } else {
+            dest = defaultParaIndefinidos;
+        }
+        return resolverPayloadFacturacion(p, dest);
     });
 
     procesarEnvioFacturacionLote(itemsAProcesar);
@@ -1320,11 +1349,11 @@ async function procesarEnvioFacturacionLote(items) {
                 successCount++;
             } else {
                 failCount++;
-                errors.push(`Pedido #${item.id}: ${data.error || data.message || 'Error desconocido'}`);
+                errors.push(`Pedido #${item.label || item.id}: ${data.error || data.message || 'Error desconocido'}`);
             }
         } catch (err) {
             failCount++;
-            errors.push(`Pedido #${item.id}: ${err.message}`);
+            errors.push(`Pedido #${item.label || item.id}: ${err.message}`);
         }
     }
 

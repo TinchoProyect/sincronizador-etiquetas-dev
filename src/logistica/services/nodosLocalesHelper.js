@@ -142,6 +142,8 @@ function mapearFilaNodoLocal(row, items = [], incluirEstructuraMovil = false) {
         id_presupuesto: idHibrido,
         es_nodo_local: true,
         pedido_nodo_id: pid,
+        presupuesto_id_local: row.presupuesto_id_local ? Number(row.presupuesto_id_local) : null,
+        factura_id: row.factura_id ? Number(row.factura_id) : null,
         codigo_pedido: row.codigo_pedido,
         tracking_token: row.tracking_token || null,
         numero_tracking: tracking,

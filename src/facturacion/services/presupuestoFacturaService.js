@@ -8,6 +8,11 @@ const { fechaActual } = require('../config/timezone');
 const { porcentajeToCodigoAfip, calcularIva } = require('../utils/iva-helper');
 const { PTO_VTA, TOPE_CF_SIN_IDENTIFICAR } = require('../config/afip');
 const { calcularCostoIntegradoArticulo } = require('./costoIntegradoService');
+const {
+    sanitizarSinLamda,
+    construirSnapshotsNodoB2C,
+    descomponerPrecioFinalConIva
+} = require('./nodoB2cFacturaHelper');
 
 console.log('🔍 [PRESUPUESTO-FACTURA] Cargando servicio de conversión...');
 console.log(`🔍 [PRESUPUESTO-FACTURA] Punto de Venta configurado: ${PTO_VTA}`);
@@ -167,14 +172,80 @@ async function obtenerDatosPresupuesto(presupuestoId) {
         const detalles = detallesResult.rows;
         console.log(`✅ [PRESUPUESTO-FACTURA] ${detalles.length} items encontrados`);
 
-        if (detalles.length === 0) {
+        // Detectar si el presupuesto corresponde a un pedido de Nodo B2C (nodos_pedidos_vecinos)
+        const nodoPedidoQuery = `
+            SELECT
+                npv.*,
+                nm.slug AS nodo_slug,
+                nm.codigo_nodo AS nodo_codigo,
+                nm.nombre_marca AS nodo_nombre_marca,
+                nm.subtitulo_marca AS nodo_subtitulo_marca,
+                nm.gestor_nombre AS nodo_gestor_nombre,
+                nm.gestor_telefono AS nodo_gestor_telefono,
+                nm.gestor_email AS nodo_gestor_email,
+                nm.barrio_zona AS nodo_barrio_zona,
+                nm.alias_bancario_display AS nodo_alias_bancario,
+                nm.cbu_display AS nodo_cbu_display,
+                nm.titular_display AS nodo_titular_display,
+                nm.banco_display AS nodo_banco_display,
+                nm.color_primario AS nodo_color_primario,
+                nm.config_perfil_publico AS nodo_config_perfil_publico,
+                nm.lista_precio_bunker_id AS nodo_lista_precio_bunker_id,
+                ep.destinatario_dni AS ep_destinatario_dni,
+                ep.calle AS ep_calle,
+                ep.altura AS ep_altura,
+                ep.piso_depto AS ep_piso_depto,
+                ep.localidad_nombre AS ep_localidad_nombre,
+                ep.provincia_nombre AS ep_provincia_nombre,
+                ep.cp_destino AS ep_cp_destino,
+                ep.costo_envio_cliente AS ep_costo_envio_cliente,
+                ep.email_contacto AS ep_email_contacto
+            FROM public.nodos_pedidos_vecinos npv
+            JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+            LEFT JOIN LATERAL (
+                SELECT *
+                FROM public.nodos_pedidos_envios_postales ep
+                WHERE ep.pedido_id = npv.id
+                ORDER BY ep.id DESC
+                LIMIT 1
+            ) ep ON true
+            WHERE npv.presupuesto_id_local = $1
+            ORDER BY npv.id DESC
+            LIMIT 1
+        `;
+        const nodoPedidoRes = await pool.query(nodoPedidoQuery, [presupuestoId]);
+        const pedidoNodo = nodoPedidoRes.rows[0] || null;
+        let itemsNodo = [];
+        let snapshotsB2C = null;
+
+        if (pedidoNodo) {
+            const itemsNodoRes = await pool.query(
+                `SELECT
+                    npi.*,
+                    ba.porcentaje_iva,
+                    COALESCE(ba.costo_base, 0) AS costo_unitario_base
+                 FROM public.nodos_pedidos_items npi
+                 LEFT JOIN public.bunker_articulos ba ON ba.articulo_id = npi.sku_nodo
+                 WHERE npi.pedido_id = $1
+                 ORDER BY npi.id ASC`,
+                [pedidoNodo.id]
+            );
+            itemsNodo = itemsNodoRes.rows;
+            snapshotsB2C = construirSnapshotsNodoB2C(pedidoNodo);
+            console.log(`🛍️ [PRESUPUESTO-FACTURA] Pedido de Nodo B2C detectado: ${pedidoNodo.codigo_pedido} (${pedidoNodo.nodo_nombre_marca}) | Receptor: ${snapshotsB2C.receptor_snapshot_json.nombre} | Total: $${pedidoNodo.total_vecino}`);
+        }
+
+        if (detalles.length === 0 && itemsNodo.length === 0) {
             throw new Error('El presupuesto no tiene items');
         }
 
         return {
             presupuesto,
             cliente,
-            detalles
+            detalles,
+            pedidoNodo,
+            itemsNodo,
+            snapshotsB2C
         };
 
     } catch (error) {
@@ -520,6 +591,142 @@ async function mapearItems(db, detalles, descuentoFraccional = 0, clienteListaId
 }
 
 /**
+ * Mapear items B2C desde nodos_pedidos_items usando el precio final pagado por el comprador
+ * y descomponiendo el IVA hacia atrás según bunker_articulos.porcentaje_iva (default 21%).
+ */
+async function mapearItemsNodoB2C(db, pedidoNodo, itemsNodo = []) {
+    console.log(`🛍️ [PRESUPUESTO-FACTURA] Mapeando ${itemsNodo.length} items B2C para pedido ${pedidoNodo.codigo_pedido}...`);
+    const listaId = pedidoNodo.nodo_lista_precio_bunker_id ? parseInt(pedidoNodo.nodo_lista_precio_bunker_id, 10) : 1;
+    const items = [];
+    let sumaFinalItems = 0;
+
+    for (let index = 0; index < itemsNodo.length; index++) {
+        const it = itemsNodo[index];
+        const qty = parseFloat(it.cantidad) || 0;
+        const pFinalUnit = parseFloat(it.precio_unitario_vecino) || 0;
+        const subtotalFinal = (it.subtotal_vecino !== null && it.subtotal_vecino !== undefined)
+            ? Math.round(parseFloat(it.subtotal_vecino) * 100) / 100
+            : Math.round((qty * pFinalUnit) * 100) / 100;
+
+        const porcIva = (it.porcentaje_iva !== null && it.porcentaje_iva !== undefined && !Number.isNaN(Number(it.porcentaje_iva)))
+            ? parseFloat(it.porcentaje_iva)
+            : 21;
+        const alicIvaId = mapearAlicuotaIva(porcIva);
+        const { imp_neto, imp_iva, imp_final, p_unit } = descomponerPrecioFinalConIva(subtotalFinal, qty, porcIva);
+        sumaFinalItems = Math.round((sumaFinalItems + imp_final) * 100) / 100;
+
+        const descBase = sanitizarSinLamda(it.nombre_vidriera_vecino || it.nombre_publico || it.sku_nodo, 'Producto');
+
+        let costoUnit = 0;
+        let cMercaderiaUnit = 0;
+        let cManoObraUnit = 0;
+        let cInsumosUnit = 0;
+        const artIdResuelto = it.sku_nodo ? String(it.sku_nodo).trim() : null;
+
+        if (artIdResuelto) {
+            try {
+                const resCosto = await calcularCostoIntegradoArticulo(db, artIdResuelto, listaId);
+                costoUnit = resCosto.costo_unitario || 0;
+                cMercaderiaUnit = resCosto.c_presentacion || 0;
+                cManoObraUnit = resCosto.c_tiempo || 0;
+                cInsumosUnit = resCosto.c_insumos || 0;
+            } catch (_) {
+                costoUnit = parseFloat(it.costo_unitario_base) || 0;
+                cMercaderiaUnit = costoUnit;
+            }
+        }
+
+        const costoTot = Math.round(qty * costoUnit * 100) / 100;
+        const cMercaderiaTot = Math.round(qty * cMercaderiaUnit * 100) / 100;
+        const cManoObraTot = Math.round(qty * cManoObraUnit * 100) / 100;
+        const cInsumosTot = Math.round(qty * cInsumosUnit * 100) / 100;
+
+        items.push({
+            descripcion: descBase,
+            articulo_id: artIdResuelto,
+            qty,
+            p_unit,
+            alic_iva_id: alicIvaId,
+            imp_neto,
+            imp_iva,
+            costo_unitario: costoUnit,
+            costo_total: costoTot,
+            costo_mercaderia_unitario: cMercaderiaUnit,
+            costo_mano_obra_unitario: cManoObraUnit,
+            costo_insumos_unitario: cInsumosUnit,
+            costo_mercaderia_total: cMercaderiaTot,
+            costo_mano_obra_total: cManoObraTot,
+            costo_insumos_total: cInsumosTot,
+            es_saldo_ingrediente: false,
+            ingrediente_id_saldo: null,
+            kilos_saldo: null,
+            orden: items.length + 1
+        });
+    }
+
+    // Agregar envío a domicilio si el comprador pagó cargo de envío
+    const cargoEnvio = Math.max(
+        parseFloat(pedidoNodo.cargo_envio_barrial) || 0,
+        parseFloat(pedidoNodo.ep_costo_envio_cliente) || 0
+    );
+    if (cargoEnvio > 0) {
+        const envioSplit = descomponerPrecioFinalConIva(cargoEnvio, 1, 21);
+        sumaFinalItems = Math.round((sumaFinalItems + envioSplit.imp_final) * 100) / 100;
+        items.push({
+            descripcion: 'Envío a domicilio',
+            articulo_id: null,
+            qty: 1,
+            p_unit: envioSplit.p_unit,
+            alic_iva_id: mapearAlicuotaIva(21),
+            imp_neto: envioSplit.imp_neto,
+            imp_iva: envioSplit.imp_iva,
+            costo_unitario: parseFloat(pedidoNodo.costo_flete_lamda) || 0,
+            costo_total: parseFloat(pedidoNodo.costo_flete_lamda) || 0,
+            costo_mercaderia_unitario: 0,
+            costo_mano_obra_unitario: 0,
+            costo_insumos_unitario: parseFloat(pedidoNodo.costo_flete_lamda) || 0,
+            costo_mercaderia_total: 0,
+            costo_mano_obra_total: 0,
+            costo_insumos_total: parseFloat(pedidoNodo.costo_flete_lamda) || 0,
+            es_saldo_ingrediente: false,
+            ingrediente_id_saldo: null,
+            kilos_saldo: null,
+            orden: items.length + 1
+        });
+    }
+
+    // Cuadre exacto al centavo con total_vecino si existiera diferencia de redondeo/promoción
+    const totalVecino = Math.round((parseFloat(pedidoNodo.total_vecino) || 0) * 100) / 100;
+    const diff = Math.round((totalVecino - sumaFinalItems) * 100) / 100;
+    if (totalVecino > 0 && Math.abs(diff) >= 0.01) {
+        const adjSplit = descomponerPrecioFinalConIva(diff, 1, 21);
+        items.push({
+            descripcion: diff < 0 ? 'Descuento promocional' : 'Ajuste comercial',
+            articulo_id: null,
+            qty: 1,
+            p_unit: adjSplit.p_unit,
+            alic_iva_id: mapearAlicuotaIva(21),
+            imp_neto: adjSplit.imp_neto,
+            imp_iva: adjSplit.imp_iva,
+            costo_unitario: 0,
+            costo_total: 0,
+            costo_mercaderia_unitario: 0,
+            costo_mano_obra_unitario: 0,
+            costo_insumos_unitario: 0,
+            costo_mercaderia_total: 0,
+            costo_mano_obra_total: 0,
+            costo_insumos_total: 0,
+            es_saldo_ingrediente: false,
+            ingrediente_id_saldo: null,
+            kilos_saldo: null,
+            orden: items.length + 1
+        });
+    }
+
+    return items;
+}
+
+/**
  * Calcular totales de la factura congelando la foto contable (unificada con Presupuestos y Artículos Búnker)
  */
 function calcularTotales(items, alicuotaIibb = 4.00) {
@@ -582,8 +789,9 @@ async function facturarPresupuesto(presupuestoId, ptoVta = null, requiereAfip = 
         await client.query('BEGIN');
         console.log('🔄 [PRESUPUESTO-FACTURA] Transacción iniciada');
 
-        // 1. Obtener datos del presupuesto
-        const { presupuesto, cliente, detalles } = await obtenerDatosPresupuesto(presupuestoId);
+        // 1. Obtener datos del presupuesto (y si es venta B2C de Nodo, los snapshots + items del vecino)
+        const { presupuesto, cliente, detalles, pedidoNodo, itemsNodo, snapshotsB2C } = await obtenerDatosPresupuesto(presupuestoId);
+        const esVentaNodoB2C = Boolean(pedidoNodo);
 
         // 2. Verificar si ya existe factura activa para este presupuesto (ignorando anuladas y notas de crédito)
         const existeQuery = `
@@ -608,14 +816,16 @@ async function facturarPresupuesto(presupuestoId, ptoVta = null, requiereAfip = 
             throw new Error(`Ya existe una factura activa para el presupuesto ${presupuestoId} (ID: ${existeResult.rows[0].id})`);
         }
 
-        // 3. Obtener descuento del presupuesto (fracción decimal, ej. 0.05 = 5%)
-        const rawDesc = parseFloat(presupuesto.descuento) || 0;
-        const descuentoFraccional = rawDesc > 1 ? rawDesc / 100 : rawDesc;
+        // 3. Obtener descuento del presupuesto (fracción decimal; 0 para ventas B2C de Nodo porque subtotal_vecino es final)
+        const rawDesc = esVentaNodoB2C ? 0 : (parseFloat(presupuesto.descuento) || 0);
+        const descuentoFraccional = esVentaNodoB2C ? 0 : (rawDesc > 1 ? rawDesc / 100 : rawDesc);
         console.log(`💰 [PRESUPUESTO-FACTURA] Descuento del presupuesto: ${(descuentoFraccional * 100).toFixed(2)}%`);
 
-        // 4. Mapear items aplicando el descuento y calculando costo integrado Búnker
+        // 4. Mapear items aplicando el descuento (o B2C al precio final del vecino)
         const clienteListaId = cliente.lista_precios ? parseInt(cliente.lista_precios) : 1;
-        const items = await mapearItems(client, detalles, descuentoFraccional, clienteListaId);
+        const items = esVentaNodoB2C
+            ? await mapearItemsNodoB2C(client, pedidoNodo, itemsNodo)
+            : await mapearItems(client, detalles, descuentoFraccional, clienteListaId);
 
         // 5. Calcular totales antes de validar tope normativo CF sin identificar
         const totales = calcularTotales(items);
@@ -639,6 +849,19 @@ async function facturarPresupuesto(presupuestoId, ptoVta = null, requiereAfip = 
         }
         if (requiereAfip !== null) {
             cabecera.requiere_afip = requiereAfip;
+        }
+
+        if (esVentaNodoB2C && snapshotsB2C) {
+            const rec = snapshotsB2C.receptor_snapshot_json;
+            cabecera.tipo_cbte = 6; // Siempre Factura B a Consumidor Final
+            cabecera.condicion_iva_id = 5; // Consumidor Final
+            cabecera.doc_tipo = rec.doc_tipo;
+            cabecera.doc_nro = rec.doc_nro;
+            if (cabecera.requiere_afip !== false && cabecera.doc_tipo === 99 && totales.imp_total >= TOPE_CF_SIN_IDENTIFICAR) {
+                throw new Error(
+                    `Para emitir Factura B a Consumidor Final por un importe igual o superior a $${TOPE_CF_SIN_IDENTIFICAR.toLocaleString('es-AR')} (RG 5700/2025 ARCA), el comprador debe tener DNI registrado.`
+                );
+            }
         }
 
         // 8. Trazabilidad Dual: Buscar Factura Asociada si es una Orden de Retiro / Administrativa NC
@@ -687,10 +910,15 @@ async function facturarPresupuesto(presupuestoId, ptoVta = null, requiereAfip = 
             }
         }
 
-        // 8.5. Insertar factura lista para CAE (SIN número todavía)
-        // Blindaje Micro-Etapa 4: Si esRetiro (Orden de Retiro o Administrativa NC), nace con stock_descontado = true
-        // para no sumar stock físico fantasma al emitir la Nota de Crédito.
-        console.log(`📝 [PRESUPUESTO-FACTURA] Creando factura BORRADOR (stock_descontado: ${esRetiro})...`);
+        // 8.5. Insertar factura lista para CAE o aprobación local (siempre BORRADOR sin número todavía)
+        // Blindaje Micro-Etapa 4 + Nodos B2C: Si esRetiro o es un pedido de Nodo con stock ya descontado en fulfillment/depósito,
+        // nace con stock_descontado = true para no volver a mover inventario físico.
+        const stockDescontadoInicial = esRetiro || (esVentaNodoB2C && Boolean(
+            pedidoNodo.stock_descontado_fulfillment ||
+            pedidoNodo.stock_descontado_deposito ||
+            ['Pedido_Listo', 'Asignado_Ruta', 'Entregado'].includes(presupuesto.secuencia)
+        ));
+        console.log(`📝 [PRESUPUESTO-FACTURA] Creando factura BORRADOR (stock_descontado: ${stockDescontadoInicial}, es_venta_nodo_b2c: ${esVentaNodoB2C})...`);
 
         const insertFacturaQuery = `
             INSERT INTO factura_facturas (
@@ -703,6 +931,7 @@ async function facturarPresupuesto(presupuestoId, ptoVta = null, requiereAfip = 
                 alicuota_iibb, imp_iibb, imp_dif_iva, costo_mercaderia_total, costo_mano_obra_total,
                 costo_insumos_total, ganancia_sin_iibb_total, ganancia_real_total, foto_capturada,
                 stock_descontado,
+                pedido_nodo_id, nodo_id, es_venta_nodo_b2c, receptor_snapshot_json, emisor_nodo_snapshot_json,
                 created_at, updated_at
             ) VALUES (
                 $1, $2, $3, $4, $5,
@@ -714,6 +943,7 @@ async function facturarPresupuesto(presupuestoId, ptoVta = null, requiereAfip = 
                 $24, $25, $26, $27, $28,
                 $29, $30, $31, $32,
                 $33,
+                $34, $35, $36, $37, $38,
                 NOW(), NOW()
             ) RETURNING id
         `;
@@ -751,7 +981,12 @@ async function facturarPresupuesto(presupuestoId, ptoVta = null, requiereAfip = 
             totales.ganancia_sin_iibb_total,// $30
             totales.ganancia_real_total,    // $31
             true,                      // $32 (foto_capturada)
-            esRetiro                   // $33 (stock_descontado)
+            stockDescontadoInicial,    // $33 (stock_descontado)
+            esVentaNodoB2C ? Number(pedidoNodo.id) : null, // $34
+            esVentaNodoB2C ? Number(pedidoNodo.nodo_id) : null, // $35
+            esVentaNodoB2C,            // $36
+            esVentaNodoB2C && snapshotsB2C ? JSON.stringify(snapshotsB2C.receptor_snapshot_json) : null, // $37
+            esVentaNodoB2C && snapshotsB2C ? JSON.stringify(snapshotsB2C.emisor_nodo_snapshot_json) : null // $38
         ]);
 
         const facturaId = facturaResult.rows[0].id;
@@ -820,6 +1055,14 @@ async function facturarPresupuesto(presupuestoId, ptoVta = null, requiereAfip = 
         queryParams = [facturaId, presupuestoId];
 
         await client.query(updatePresupuestoQuery, queryParams);
+
+        if (esVentaNodoB2C && pedidoNodo) {
+            await client.query(
+                `UPDATE public.nodos_pedidos_vecinos SET factura_id = $1 WHERE id = $2`,
+                [facturaId, pedidoNodo.id]
+            );
+            console.log(`🛍️ [PRESUPUESTO-FACTURA] Pedido de Nodo #${pedidoNodo.id} (${pedidoNodo.codigo_pedido}) vinculado con factura_id=${facturaId}`);
+        }
         console.log(`✅ [PRESUPUESTO-FACTURA] Vinculación bidireccional y actualización de estado completada`);
 
         await client.query('COMMIT');
@@ -857,8 +1100,9 @@ async function sincronizarBorrador(presupuestoId) {
         await client.query('BEGIN');
         console.log('🔄 [PRESUPUESTO-FACTURA] Transacción de sincronización iniciada');
 
-        // 1. Obtener datos actuales del presupuesto
-        const { presupuesto, cliente, detalles } = await obtenerDatosPresupuesto(presupuestoId);
+        // 1. Obtener datos actuales del presupuesto (y Nodo B2C si aplica)
+        const { presupuesto, cliente, detalles, pedidoNodo, itemsNodo, snapshotsB2C } = await obtenerDatosPresupuesto(presupuestoId);
+        const esVentaNodoB2C = Boolean(pedidoNodo);
 
         // 2. Verificar si existe factura borrador activa para este presupuesto
         const existeQuery = `
@@ -881,14 +1125,16 @@ async function sincronizarBorrador(presupuestoId) {
         const facturaId = factura.id;
         console.log(`✅ [PRESUPUESTO-FACTURA] Factura BORRADOR encontrada: ${facturaId}`);
 
-        // 3. Obtener descuento del presupuesto
-        const rawDesc = parseFloat(presupuesto.descuento) || 0;
-        const descuentoFraccional = rawDesc > 1 ? rawDesc / 100 : rawDesc;
+        // 3. Obtener descuento del presupuesto (0 para B2C de Nodo)
+        const rawDesc = esVentaNodoB2C ? 0 : (parseFloat(presupuesto.descuento) || 0);
+        const descuentoFraccional = esVentaNodoB2C ? 0 : (rawDesc > 1 ? rawDesc / 100 : rawDesc);
         console.log(`💰 [PRESUPUESTO-FACTURA] Descuento a aplicar en sincronización: ${(descuentoFraccional * 100).toFixed(2)}%`);
 
-        // 4. Mapear nuevos items aplicando el descuento y calculando costo integrado Búnker
+        // 4. Mapear nuevos items aplicando el descuento o los items B2C del vecino
         const clienteListaId = cliente.lista_precios ? parseInt(cliente.lista_precios) : 1;
-        const items = await mapearItems(client, detalles, descuentoFraccional, clienteListaId);
+        const items = esVentaNodoB2C
+            ? await mapearItemsNodoB2C(client, pedidoNodo, itemsNodo)
+            : await mapearItems(client, detalles, descuentoFraccional, clienteListaId);
 
         // 5. Calcular nuevos totales
         const totales = calcularTotales(items);
@@ -912,6 +1158,19 @@ async function sincronizarBorrador(presupuestoId) {
         }
         cabecera.requiere_afip = requiereAfipBorrador;
 
+        if (esVentaNodoB2C && snapshotsB2C) {
+            const rec = snapshotsB2C.receptor_snapshot_json;
+            cabecera.tipo_cbte = 6;
+            cabecera.condicion_iva_id = 5;
+            cabecera.doc_tipo = rec.doc_tipo;
+            cabecera.doc_nro = rec.doc_nro;
+            if (cabecera.requiere_afip !== false && cabecera.doc_tipo === 99 && totales.imp_total >= TOPE_CF_SIN_IDENTIFICAR) {
+                throw new Error(
+                    `Para emitir Factura B a Consumidor Final por un importe igual o superior a $${TOPE_CF_SIN_IDENTIFICAR.toLocaleString('es-AR')} (RG 5700/2025 ARCA), el comprador debe tener DNI registrado.`
+                );
+            }
+        }
+
         // 8. Actualizar Factura (Cabecera)
         console.log(`📝 [PRESUPUESTO-FACTURA] Actualizando factura BORRADOR...`);
 
@@ -926,8 +1185,10 @@ async function sincronizarBorrador(presupuestoId) {
                 alicuota_iibb = $19, imp_iibb = $20, imp_dif_iva = $21, costo_mercaderia_total = $22,
                 costo_mano_obra_total = $23, costo_insumos_total = $24,
                 ganancia_sin_iibb_total = $25, ganancia_real_total = $26, foto_capturada = $27,
+                pedido_nodo_id = $28, nodo_id = $29, es_venta_nodo_b2c = $30,
+                receptor_snapshot_json = $31, emisor_nodo_snapshot_json = $32,
                 updated_at = NOW()
-            WHERE id = $28
+            WHERE id = $33
         `;
 
         await client.query(updateFacturaQuery, [
@@ -958,7 +1219,12 @@ async function sincronizarBorrador(presupuestoId) {
             totales.ganancia_sin_iibb_total,// $25
             totales.ganancia_real_total,    // $26
             true,                      // $27
-            facturaId                  // $28
+            esVentaNodoB2C ? Number(pedidoNodo.id) : null, // $28
+            esVentaNodoB2C ? Number(pedidoNodo.nodo_id) : null, // $29
+            esVentaNodoB2C,            // $30
+            esVentaNodoB2C && snapshotsB2C ? JSON.stringify(snapshotsB2C.receptor_snapshot_json) : null, // $31
+            esVentaNodoB2C && snapshotsB2C ? JSON.stringify(snapshotsB2C.emisor_nodo_snapshot_json) : null, // $32
+            facturaId                  // $33
         ]);
 
         console.log(`✅ [PRESUPUESTO-FACTURA] Cabecera de borrador actualizada.`);

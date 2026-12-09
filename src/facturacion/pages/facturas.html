@@ -1595,9 +1595,7 @@
                 }
 
                 const tipo = obtenerTipoComprobante(factura.tipo_cbte, factura.pto_vta);
-                const ptoVtaPad = String(factura.pto_vta || '0').padStart(4, '0');
-                const cbtePad = String(factura.cbte_nro || factura.nro_interno || '0').padStart(8, '0');
-                const numero = `${ptoVtaPad}-${cbtePad}`;
+                const numero = formatearNumeroTablaFactura(factura);
                 const total = formatMoney(factura.imp_total);
                 const estadoClass = factura.estado.toLowerCase().replace('_', '-');
 
@@ -1705,7 +1703,7 @@
                         <td>${fecha}</td>
                         <td>${tipo}${factura.es_servicio_financiacion ? `<br><span style="display:inline-block;margin-top:3px;padding:1px 6px;border-radius:4px;font-size:10.5px;font-weight:700;background:#f3e8ff;color:#6b21a8;border:1px solid #d8b4fe;">Servicio de Financiación</span>` : ''}</td>
                         <td>${numero}</td>
-                        <td>${factura.razon_social || 'Cliente'}${contactsButtonHTML}</td>
+                        <td>${factura.razon_social || 'Cliente'}${contactsButtonHTML}${factura.es_venta_nodo_b2c && factura.emisor_nodo_snapshot_json?.nombre_marca ? `<br><small style="color: #059669; font-weight: 600;">🛍️ ${factura.emisor_nodo_snapshot_json.nombre_marca}${factura.receptor_snapshot_json?.codigo_pedido ? ` · ${factura.receptor_snapshot_json.codigo_pedido}` : ''}</small>` : ''}</td>
                         <td><strong style="${esNC ? 'color: #dc2626;' : ''}">${esNC ? '-' : ''}${total}</strong></td>
                         <td>${margenHTML}</td>
                         <td>
@@ -1762,9 +1760,7 @@
 
                 const esNC = [3, 8, 13].includes(parseInt(factura.tipo_cbte));
                 const tipo = obtenerTipoComprobante(factura.tipo_cbte, factura.pto_vta);
-                const ptoVtaPad = String(factura.pto_vta || '0').padStart(4, '0');
-                const cbtePad = String(factura.cbte_nro || factura.nro_interno || '0').padStart(8, '0');
-                const numero = `${ptoVtaPad}-${cbtePad}`;
+                const numero = formatearNumeroTablaFactura(factura);
                 const total = formatMoney(factura.imp_total);
                 const estadoClass = factura.estado.toLowerCase().replace('_', '-');
                 const puedeEmitirse = (factura.estado === 'BORRADOR' || factura.estado === 'RECHAZADA' || factura.estado === 'PENDIENTE_FACTURACION');
@@ -1825,7 +1821,7 @@
                             ${factura.factura_asociada_id ? `<br><small style="color: #64748b; font-weight: 600;">Asoc. #${factura.factura_asociada_id}</small>` : ''}
                         </td>
                         <td>${numero}</td>
-                        <td>${factura.razon_social || 'Cliente'}${contactsButtonHTML}</td>
+                        <td>${factura.razon_social || 'Cliente'}${contactsButtonHTML}${factura.es_venta_nodo_b2c && factura.emisor_nodo_snapshot_json?.nombre_marca ? `<br><small style="color: #059669; font-weight: 600;">🛍️ ${factura.emisor_nodo_snapshot_json.nombre_marca}${factura.receptor_snapshot_json?.codigo_pedido ? ` · ${factura.receptor_snapshot_json.codigo_pedido}` : ''}</small>` : ''}</td>
                         <td><strong style="${esNC ? 'color: #dc2626;' : ''}">${esNC ? '-' : ''}${total}</strong></td>
                         <td>
                             <span class="badge ${estadoClass}">${factura.estado === 'PENDIENTE_FACTURACION' ? 'DIFERIDA (MES PRÓXIMO)' : factura.estado}</span>
@@ -1838,8 +1834,8 @@
                                     📄 Ver
                                 </button>
                                 ${(factura.estado === 'BORRADOR' || factura.estado === 'RECHAZADA') && !factura.cae ? `
-                                <button class="btn btn-sm" style="background: #10b981; color: white; border: none;" onclick="emitirFacturaDiferida(${factura.id})" title="Solicitar CAE a ARCA / Emitir Comprobante">
-                                    🚀 Obtener CAE
+                                <button class="btn btn-sm" style="background: #10b981; color: white; border: none;" onclick="emitirFacturaDiferida(${factura.id})" title="${(factura.requiere_afip === false || Number(factura.pto_vta) === 90) ? 'Aprobar comprobante interno y asignar numeración' : 'Solicitar CAE a ARCA / Emitir Comprobante'}">
+                                    ${(factura.requiere_afip === false || Number(factura.pto_vta) === 90) ? '✅ Aprobar' : '🚀 Obtener CAE'}
                                 </button>
                                 ` : ''}
                                 ${factura.estado === 'BORRADOR' && !esNC && circuitoSeleccionado === 'oficiales' ? `
@@ -3196,6 +3192,20 @@
             cargarFacturas(1);
         }
 
+        function formatearNumeroTablaFactura(factura) {
+            if (!factura) return '-';
+            if (factura.cbte_nro) {
+                return `${String(factura.pto_vta || '0').padStart(4, '0')}-${String(factura.cbte_nro).padStart(8, '0')}`;
+            }
+            if (factura.nro_interno) {
+                return `${String(factura.pto_vta || 90).padStart(4, '0')}-${String(factura.nro_interno).padStart(8, '0')}`;
+            }
+            if (factura.estado === 'BORRADOR' || !factura.cae) {
+                return `<span style="color:#b45309;font-weight:600;">Borrador #${factura.id}</span> <small style="color:#64748b;">(Pendiente de aprobación)</small>`;
+            }
+            return `#${factura.id}`;
+        }
+
         function obtenerTipoComprobante(tipo, pto_vta) {
             if (pto_vta === 90) {
                 const esNC = [3, 8, 13].includes(parseInt(tipo));
@@ -3488,18 +3498,25 @@
             const fac = (facturasActuales || []).find(f => Number(f.id) === Number(facturaId));
             const esNC = fac && [3, 8, 13].includes(parseInt(fac.tipo_cbte));
             const esDiferida = fac && fac.estado === 'PENDIENTE_FACTURACION';
+            const esInterno = Boolean(fac && (fac.requiere_afip === false || Number(fac.pto_vta) === 90));
             const result = await Swal.fire({
-                title: esNC ? `¿Obtener CAE de Nota de Crédito #${facturaId}?` : (esDiferida ? '¿Obtener CAE de Factura Diferida?' : `¿Obtener CAE del Comprobante #${facturaId}?`),
-                text: esDiferida
-                    ? 'Se solicitará el CAE a ARCA con fecha de emisión actual. Dado que el stock y la cuenta corriente ya fueron procesados, no se duplicará ningún movimiento.'
-                    : (esNC
-                        ? 'Se solicitará el CAE de la Nota de Crédito ante ARCA, acreditando el importe en la Cuenta Corriente del cliente y registrando el movimiento de stock correspondiente.'
-                        : 'Se solicitará el CAE de la Factura ante ARCA, asentando el comprobante en la Cuenta Corriente del cliente y registrando el movimiento de stock correspondiente.'),
+                title: esInterno
+                    ? `¿Aprobar Comprobante Interno #${facturaId}?`
+                    : (esNC ? `¿Obtener CAE de Nota de Crédito #${facturaId}?` : (esDiferida ? '¿Obtener CAE de Factura Diferida?' : `¿Obtener CAE del Comprobante #${facturaId}?`)),
+                text: esInterno
+                    ? (fac?.es_venta_nodo_b2c
+                        ? 'Se aprobará el comprobante interno y se le asignará su numeración correlativa (sin mover stock ni Cuenta Corriente).'
+                        : 'Se aprobará el comprobante interno y se le asignará su numeración correlativa.')
+                    : (esDiferida
+                        ? 'Se solicitará el CAE a ARCA con fecha de emisión actual. Dado que el stock y la cuenta corriente ya fueron procesados, no se duplicará ningún movimiento.'
+                        : (esNC
+                            ? 'Se solicitará el CAE de la Nota de Crédito ante ARCA.'
+                            : 'Se solicitará el CAE de la Factura ante ARCA.')),
                 icon: 'info',
                 showCancelButton: true,
                 confirmButtonColor: '#10b981',
                 cancelButtonColor: '#64748b',
-                confirmButtonText: '🚀 Solicitar CAE a ARCA',
+                confirmButtonText: esInterno ? '✅ Aprobar Comprobante' : '🚀 Solicitar CAE a ARCA',
                 cancelButtonText: 'Cancelar'
             });
 
@@ -3514,11 +3531,22 @@
                 const data = await response.json();
 
                 if (data.success) {
-                    Swal.fire({
-                        title: '¡CAE Obtenido!',
-                        text: `Factura oficial aprobada con CAE: ${data.data.cae}`,
-                        icon: 'success'
-                    });
+                    if (esInterno || !data.data.cae) {
+                        const nroAsignado = data.data?.nro_interno
+                            ? `${String(data.data.pto_vta || 90).padStart(4, '0')} - ${String(data.data.nro_interno).padStart(8, '0')}`
+                            : 'APROBADO';
+                        Swal.fire({
+                            title: '¡Comprobante Aprobado!',
+                            text: `Comprobante interno aprobado con número: ${nroAsignado}`,
+                            icon: 'success'
+                        });
+                    } else {
+                        Swal.fire({
+                            title: '¡CAE Obtenido!',
+                            text: `Factura oficial aprobada con CAE: ${data.data.cae}`,
+                            icon: 'success'
+                        });
+                    }
                     cargarFacturas(currentPage);
                 } else {
                     throw new Error(data.message || data.error || 'Error al solicitar CAE');

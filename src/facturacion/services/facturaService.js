@@ -609,7 +609,12 @@ const emitirAfip = async (factura) => {
             console.log(`✅ [FACTURACION-SERVICE] Factura actualizada - Estado: ${estado}`);
 
             if (estado === 'APROBADA') {
-                await cuentaCorrienteService.registrarFactura(resultado.rows[0], client);
+                const esVentaNodoB2C = Boolean(resultado.rows[0].es_venta_nodo_b2c);
+                if (!esVentaNodoB2C) {
+                    await cuentaCorrienteService.registrarFactura(resultado.rows[0], client);
+                } else {
+                    console.log(`🛍️ [FACTURACION-SERVICE] Venta B2C de Nodo #${resultado.rows[0].id}: se omite movimiento en Cuenta Corriente del Nodo (ya contabilizada por fulfillment).`);
+                }
                 
                 // Si es Nota de Crédito, la factura original conserva su validez fiscal (con CAE) y trazabilidad.
                 // El importe queda compensado (parcial o totalmente) en Cuenta Corriente y Stock por la propia NC.
@@ -617,10 +622,13 @@ const emitirAfip = async (factura) => {
                     console.log(`ℹ️ [FACTURACION-SERVICE] Nota de Crédito #${resultado.rows[0].id} emitida para Factura original #${resultado.rows[0].factura_asociada_id}. Ambas conservan su valor fiscal y estado 'APROBADA'.`);
                 }
 
-                // Si es del puesto 32 o 90, mover stock SOLO SI no fue descontado previamente
-                if ((resultado.rows[0].pto_vta === 32 || resultado.rows[0].pto_vta === 90) && !factura.stock_descontado) {
+                // Si es del puesto 32 o 90, mover stock SOLO SI no fue descontado previamente ni es B2C de Nodo
+                if ((resultado.rows[0].pto_vta === 32 || resultado.rows[0].pto_vta === 90) && !factura.stock_descontado && !esVentaNodoB2C) {
                     await registrarMovimientosStockFactura(resultado.rows[0], client);
                     await client.query(`UPDATE factura_facturas SET stock_descontado = TRUE WHERE id = $1`, [factura.id]);
+                } else if (!factura.stock_descontado && esVentaNodoB2C) {
+                    await client.query(`UPDATE factura_facturas SET stock_descontado = TRUE WHERE id = $1`, [factura.id]);
+                    console.log(`🛍️ [FACTURACION-SERVICE] Venta B2C de Nodo #${factura.id}: stock ya gestionado por fulfillment/depósito. Se omite duplicación.`);
                 } else if (factura.stock_descontado) {
                     console.log(`ℹ️ [FACTURACION-SERVICE] Stock previamente descontado en Facturación Diferida / NC Administrativa. Se omite duplicación.`);
                 }
@@ -702,12 +710,20 @@ const emitirInterna = async (factura) => {
 
             console.log(`✅ [FACTURACION-SERVICE] Factura interna emitida`);
 
-            await cuentaCorrienteService.registrarFactura(resultado.rows[0], client);
+            const esVentaNodoB2C = Boolean(resultado.rows[0].es_venta_nodo_b2c);
+            if (!esVentaNodoB2C) {
+                await cuentaCorrienteService.registrarFactura(resultado.rows[0], client);
+            } else {
+                console.log(`🛍️ [FACTURACION-SERVICE] Comprobante interno B2C de Nodo #${resultado.rows[0].id}: se omite movimiento en Cuenta Corriente del Nodo.`);
+            }
 
-            // Si es del puesto 32 o 90, mover stock SOLO SI no fue descontado previamente
-            if ((resultado.rows[0].pto_vta === 32 || resultado.rows[0].pto_vta === 90) && !factura.stock_descontado) {
+            // Si es del puesto 32 o 90, mover stock SOLO SI no fue descontado previamente ni es B2C de Nodo
+            if ((resultado.rows[0].pto_vta === 32 || resultado.rows[0].pto_vta === 90) && !factura.stock_descontado && !esVentaNodoB2C) {
                 await registrarMovimientosStockFactura(resultado.rows[0], client);
                 await client.query(`UPDATE factura_facturas SET stock_descontado = TRUE WHERE id = $1`, [factura.id]);
+            } else if (!factura.stock_descontado && esVentaNodoB2C) {
+                await client.query(`UPDATE factura_facturas SET stock_descontado = TRUE WHERE id = $1`, [factura.id]);
+                console.log(`🛍️ [FACTURACION-SERVICE] Comprobante interno B2C de Nodo #${factura.id}: stock ya gestionado por fulfillment/depósito. Se omite duplicación.`);
             }
 
             const esNCInterna = [3, 8, 13, 99].includes(parseInt(resultado.rows[0].tipo_cbte));
@@ -911,6 +927,34 @@ const obtenerPorId = async (id) => {
         }
 
         const factura = resultadoFactura.rows[0];
+
+        if (factura.es_venta_nodo_b2c) {
+            const { resolverLogoNodoParaFactura } = require('./nodoB2cFacturaHelper');
+            const rec = (typeof factura.receptor_snapshot_json === 'object' && factura.receptor_snapshot_json)
+                ? factura.receptor_snapshot_json
+                : {};
+            const emi = (typeof factura.emisor_nodo_snapshot_json === 'object' && factura.emisor_nodo_snapshot_json)
+                ? factura.emisor_nodo_snapshot_json
+                : {};
+
+            factura.receptor_snapshot_json = rec;
+            factura.emisor_nodo_snapshot_json = emi;
+            if (rec.nombre) factura.razon_social = rec.nombre;
+            if (rec.dni) {
+                factura.cliente_dni = rec.dni;
+                factura.cliente_cuit = rec.dni;
+            } else {
+                factura.cliente_dni = null;
+                factura.cliente_cuit = null;
+            }
+            if (rec.direccion !== undefined) factura.cliente_domicilio = rec.direccion;
+            factura.cliente_condicion_iva = rec.condicion_iva || 'Consumidor Final';
+            if (rec.telefono) factura.whatsapp_facturas = rec.telefono;
+            if (rec.email) factura.email_facturas = rec.email;
+
+            const logoRes = resolverLogoNodoParaFactura(emi.slug);
+            factura.nodo_logo_data_url = logoRes.dataUrl || null;
+        }
 
         const queryItems = `
             SELECT 
@@ -1577,8 +1621,9 @@ const anular = async (facturaId, usuario, moverStock = true) => {
             }
 
             // 7. Crear cabecera de la Nota de Crédito (Borrador)
-            // Si moverStock es false (anulación administrativa), marcamos stock_descontado = TRUE para que emitir() no mueva stock
-            const stockDescontadoFlag = !moverStock;
+            // Si moverStock es false (anulación administrativa) o es venta B2C de Nodo, marcamos stock_descontado = TRUE
+            // para no mover stock físico fantasma ni afectar CC del Nodo al emitir la Nota de Crédito.
+            const stockDescontadoFlag = (!moverStock) || Boolean(facturaOrig.es_venta_nodo_b2c);
 
             const origNeto = parseFloat(facturaOrig.imp_neto) || 0;
             const origIva = parseFloat(facturaOrig.imp_iva) || 0;
@@ -1607,12 +1652,14 @@ const anular = async (facturaId, usuario, moverStock = true) => {
                     factura_asociada_id, stock_descontado, costo_estimado_total,
                     alicuota_iibb, imp_iibb, imp_dif_iva, costo_mercaderia_total, costo_mano_obra_total,
                     costo_insumos_total, ganancia_sin_iibb_total, ganancia_real_total, foto_capturada,
+                    pedido_nodo_id, nodo_id, es_venta_nodo_b2c, receptor_snapshot_json, emisor_nodo_snapshot_json,
                     emitida_en, created_at, updated_at
                 ) VALUES (
                     $1, $2, $3, CURRENT_TIMESTAMP, $4, $5, $6, $7, $8, $9,
                     $10, $11, $12, $13, 'BORRADOR', $14, $15, $16, $17,
                     $18, $19,
                     $20, $21, $22, $23, $24, $25, $26, $27, $28,
+                    $29, $30, $31, $32, $33,
                     NOW(), NOW(), NOW()
                 )
                 RETURNING id
@@ -1646,7 +1693,12 @@ const anular = async (facturaId, usuario, moverStock = true) => {
                 origIns,
                 origGanSinIibb,
                 origGanReal,
-                facturaOrig.foto_capturada || false
+                facturaOrig.foto_capturada || false,
+                facturaOrig.pedido_nodo_id || null,
+                facturaOrig.nodo_id || null,
+                Boolean(facturaOrig.es_venta_nodo_b2c),
+                facturaOrig.receptor_snapshot_json ? JSON.stringify(facturaOrig.receptor_snapshot_json) : null,
+                facturaOrig.emisor_nodo_snapshot_json ? JSON.stringify(facturaOrig.emisor_nodo_snapshot_json) : null
             ]);
 
             const ncId = resInsertNC.rows[0].id;

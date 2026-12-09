@@ -15,6 +15,7 @@ const { buildBarcodePayload } = require('../utils/afip-barcode');
 const { generateBarcodeImage } = require('../utils/barcode-image');
 const { obtenerAlicuota, formatearPorcentaje, normalizarCodigo } = require('../utils/iva-helper');
 const { sanitizarTextoServicioFinanciacion } = require('../services/trazabilidadFinanciacionPdfService');
+const { resolverLogoNodoParaFactura } = require('../services/nodoB2cFacturaHelper');
 
 const pool = getSharedPool({ defaultMax: 10 });
 
@@ -30,15 +31,28 @@ const generarPDF = async (factura, items) => {
     console.log('📄 [FACTURACION-PDF] Generando PDF para factura ID:', factura.id);
     
     try {
+        const esVentaNodoB2C = Boolean(factura.es_venta_nodo_b2c);
+        const emisorNodoMeta = (esVentaNodoB2C && factura.emisor_nodo_snapshot_json && typeof factura.emisor_nodo_snapshot_json === 'object')
+            ? factura.emisor_nodo_snapshot_json
+            : {};
+        const tituloNumero = factura.cbte_nro || factura.nro_interno || `Borrador-${factura.id}`;
+        const pdfAuthor = esVentaNodoB2C ? (emisorNodoMeta.nombre_marca || 'Comprobante') : COMPANY_CONFIG.name;
+        const pdfTitle = esVentaNodoB2C
+            ? `${emisorNodoMeta.nombre_marca || 'Tienda'} - Comprobante ${tituloNumero}`
+            : `Factura ${tituloNumero}`;
+        const pdfSubject = (esVentaNodoB2C && factura.requiere_afip === false)
+            ? 'Comprobante de Venta'
+            : 'Factura Electrónica';
+
         // Crear documento PDF con márgenes apropiados para A4 y bufferPages habilitado para numerar al final
         const doc = new PDFDocument({
             size: 'A4',
             margin: 40,
             bufferPages: true,
             info: {
-                Title: `Factura ${factura.cbte_nro || factura.nro_interno}`,
-                Author: COMPANY_CONFIG.name,
-                Subject: 'Factura Electrónica'
+                Title: pdfTitle,
+                Author: pdfAuthor,
+                Subject: pdfSubject
             }
         });
         
@@ -119,10 +133,21 @@ const construirPDF = async (doc, factura, items) => {
     // NUEVO: Definición de columnas adaptables para Puesto 90 (sin IVA, con precios finales)
     // NUEVO: Definición de columnas adaptables para Puesto 90 y Puesto 2 (sin IVA, con precios finales)
     const ptoVtaInt = parseInt(factura.pto_vta || 0, 10);
+    const esVentaNodoB2C = Boolean(factura.es_venta_nodo_b2c);
+    const receptorNodo = (esVentaNodoB2C && factura.receptor_snapshot_json && typeof factura.receptor_snapshot_json === 'object')
+        ? factura.receptor_snapshot_json
+        : {};
+    const emisorNodo = (esVentaNodoB2C && factura.emisor_nodo_snapshot_json && typeof factura.emisor_nodo_snapshot_json === 'object')
+        ? factura.emisor_nodo_snapshot_json
+        : {};
+    const accentColor = (esVentaNodoB2C && emisorNodo.color_primario) ? emisorNodo.color_primario : '#8e4785';
+    const fiscalTitular = COMPANY_CONFIG.fiscalTitular || 'Serrano Martín Ignacio';
+    const fiscalAddressNodos = COMPANY_CONFIG.fiscalAddressNodos || 'Av. 19 Nº 406, La Plata, Buenos Aires';
+
     const esTipoE = [19, 20, 21].includes(parseInt(factura.tipo_cbte || 0, 10));
-    // No discriminar IVA si es puesto 2, puesto 90 o tipo E, pero siempre discriminar si es puesto 1
-    const noDiscriminaIva = (ptoVtaInt === 2 || ptoVtaInt === 90 || esTipoE) && ptoVtaInt !== 1;
-    const isPuesto90 = ptoVtaInt === 90;
+    // No discriminar IVA si es venta B2C de Nodo, puesto 2, puesto 90 o tipo E
+    const noDiscriminaIva = esVentaNodoB2C || ((ptoVtaInt === 2 || ptoVtaInt === 90 || esTipoE) && ptoVtaInt !== 1);
+    const isPuesto90 = ptoVtaInt === 90 || factura.requiere_afip === false;
     
     const colDescX = leftColumn + 8;
     const colDescW = noDiscriminaIva ? (middleColumn - leftColumn - 60) : (middleColumn - leftColumn - 100);
@@ -143,25 +168,54 @@ const construirPDF = async (doc, factura, items) => {
     const dibujarHeaderYCliente = async (esPrimera) => {
         let localY = pageMargin;
         
-        // 1. Cargar Logo de la Empresa
-        const logoPath = path.join(__dirname, '../img/logo_LAMDA_grande.png');
+        // 1. Cargar Logo y Datos de Empresa (Marca Blanca B2C vs LAMDA tradicional)
         let hasLogo = false;
-        if (fs.existsSync(logoPath)) {
-            doc.image(logoPath, leftColumn, localY, { width: 90 }); // Ancho reducido de 110 a 90 para compactar
-            hasLogo = true;
+        if (esVentaNodoB2C) {
+            const logoNodo = resolverLogoNodoParaFactura(emisorNodo.slug);
+            if (logoNodo.path && fs.existsSync(logoNodo.path)) {
+                doc.image(logoNodo.path, leftColumn, localY, { fit: [130, 34] });
+                hasLogo = true;
+            } else {
+                doc.fontSize(14).font('Helvetica-Bold').fillColor(accentColor).text(emisorNodo.nombre_marca || 'Tienda', leftColumn, localY + 4);
+            }
+            const companyY = localY + (hasLogo ? 38 : 24);
+            doc.fontSize(8).font('Helvetica').fillColor('#1e293b');
+            if (isPuesto90) {
+                if (hasLogo && emisorNodo.nombre_marca) {
+                    doc.font('Helvetica-Bold').text(emisorNodo.nombre_marca, leftColumn, companyY);
+                    doc.font('Helvetica');
+                }
+                const respY = (hasLogo && emisorNodo.nombre_marca) ? (companyY + 10) : companyY;
+                if (emisorNodo.gestor_nombre) {
+                    doc.text(`Responsable: ${emisorNodo.gestor_nombre}`, leftColumn, respY);
+                }
+                if (emisorNodo.gestor_telefono) {
+                    doc.text(`Tel / WA: ${emisorNodo.gestor_telefono}`, leftColumn, respY + (emisorNodo.gestor_nombre ? 9 : 0));
+                }
+            } else {
+                doc.font('Helvetica-Bold').text(emisorNodo.nombre_marca || 'Tienda', leftColumn, companyY);
+                doc.font('Helvetica');
+                doc.text(`Titular Fiscal: ${fiscalTitular}`, leftColumn, companyY + 10);
+                doc.text(`Condición frente al IVA: Responsable Inscripto`, leftColumn, companyY + 19);
+                if (emisorNodo.gestor_telefono) {
+                    doc.text(`Tel / WA: ${emisorNodo.gestor_telefono}`, leftColumn, companyY + 28);
+                }
+            }
+        } else {
+            const logoPath = path.join(__dirname, '../img/logo_LAMDA_grande.png');
+            if (fs.existsSync(logoPath)) {
+                doc.image(logoPath, leftColumn, localY, { width: 90 });
+                hasLogo = true;
+            }
+            let companyY = localY + (hasLogo ? 38 : 0);
+            doc.fontSize(8).font('Helvetica').fillColor('#1e293b');
+            doc.text(`Dirección: ${COMPANY_CONFIG.address}`, leftColumn, companyY);
+            doc.text(`Condición frente al IVA: Responsable Inscripto`, leftColumn, companyY + 9);
+            const phoneToShow = COMPANY_CONFIG.phone || '221-6615746';
+            let contactLine = `Tel / WA: ${phoneToShow}`;
+            if (COMPANY_CONFIG.email) contactLine += ` | Email: ${COMPANY_CONFIG.email}`;
+            doc.text(contactLine, leftColumn, companyY + 18);
         }
-        
-        // Datos de la empresa debajo del logo (sin el nombre duplicado)
-        let companyY = localY + (hasLogo ? 38 : 0);
-        
-        doc.fontSize(8).font('Helvetica').fillColor('#1e293b');
-        doc.text(`Dirección: ${COMPANY_CONFIG.address}`, leftColumn, companyY);
-        doc.text(`Condición frente al IVA: Responsable Inscripto`, leftColumn, companyY + 9);
-        
-        const phoneToShow = COMPANY_CONFIG.phone || '221-6615746';
-        let contactLine = `Tel / WA: ${phoneToShow}`;
-        if (COMPANY_CONFIG.email) contactLine += ` | Email: ${COMPANY_CONFIG.email}`;
-        doc.text(contactLine, leftColumn, companyY + 18);
         
         // 2. Recuadro del Tipo de Comprobante (Letra Central AFIP)
         const tipoCbte = parseInt(factura.tipo_cbte);
@@ -173,17 +227,16 @@ const construirPDF = async (doc, factura, items) => {
         const boxY = localY;
         
         doc.save();
-        doc.rect(boxX, boxY, boxWidth, boxHeight).fillColor('#8e4785').fill();
+        doc.rect(boxX, boxY, boxWidth, boxHeight).fillColor(accentColor).fill();
         doc.fontSize(18).font('Helvetica-Bold').fillColor('#ffffff').text(letra, boxX, boxY + 6, { width: boxWidth, align: 'center' });
         doc.restore();
         
         // Código del comprobante AFIP debajo del recuadro
         if (isPuesto90) {
-            // Desplazar "DOC. INTERNO" hacia abajo para evitar superposición
-            doc.fontSize(6.5).font('Helvetica-Bold').fillColor('#8e4785').text('DOC. INTERNO', (pageWidth / 2) - 30, boxY + boxHeight + 6, { width: 60, align: 'center' });
+            doc.fontSize(6.5).font('Helvetica-Bold').fillColor(accentColor).text('DOC. INTERNO', (pageWidth / 2) - 30, boxY + boxHeight + 6, { width: 60, align: 'center' });
         } else {
             const codigoCbte = String(tipoCbte).padStart(3, '0');
-            doc.fontSize(7).font('Helvetica-Bold').fillColor('#8e4785').text(`COD. ${codigoCbte}`, (pageWidth / 2) - 30, boxY + boxHeight + 3, { width: 60, align: 'center' });
+            doc.fontSize(7).font('Helvetica-Bold').fillColor(accentColor).text(`COD. ${codigoCbte}`, (pageWidth / 2) - 30, boxY + boxHeight + 3, { width: 60, align: 'center' });
         }
         
         // Línea divisoria vertical
@@ -202,8 +255,7 @@ const construirPDF = async (doc, factura, items) => {
         } else if (factura.estado === 'PENDIENTE_FACTURACION') {
             tipoDesc = `${tipoDesc} (Diferida)`;
         }
-        // Desplazar a middleColumn + 35 para dar más margen y evitar colisiones
-        doc.fontSize(12).font('Helvetica-Bold').fillColor('#8e4785').text(tipoDesc.toUpperCase(), middleColumn + 35, rightY);
+        doc.fontSize(12).font('Helvetica-Bold').fillColor(accentColor).text(tipoDesc.toUpperCase(), middleColumn + 35, rightY);
         
         if (factura.estado === 'PENDIENTE_FACTURACION') {
             doc.fontSize(7).font('Helvetica-Bold').fillColor('#0284c7').text('⏳ PENDIENTE DE FACTURAR ARCA', middleColumn + 35, rightY + 12);
@@ -212,28 +264,38 @@ const construirPDF = async (doc, factura, items) => {
         
         rightY += 15;
         
-        // Número formateado
-        let compNum = '';
-        if (isPuesto90) {
-            compNum = `0090 - ${String(factura.nro_interno || factura.cbte_nro || '0').padStart(8, '0')}`;
+        // Número formateado (jamás 0090 - 00000000 en BORRADOR)
+        let compNumDisplay = '';
+        if (factura.estado === 'BORRADOR' && !factura.cbte_nro && !factura.nro_interno) {
+            compNumDisplay = `Borrador #${factura.id} (Pendiente de aprobación)`;
+        } else if (isPuesto90 && factura.nro_interno) {
+            compNumDisplay = `Nº 0090 - ${String(factura.nro_interno).padStart(8, '0')}`;
         } else if (factura.cbte_nro) {
-            compNum = `${String(factura.pto_vta).padStart(5, '0')} - ${String(factura.cbte_nro).padStart(8, '0')}`;
+            compNumDisplay = `Nº ${String(factura.pto_vta).padStart(5, '0')} - ${String(factura.cbte_nro).padStart(8, '0')}`;
         } else if (factura.nro_interno) {
-            compNum = `${factura.serie_interna || 'B'} - ${String(factura.nro_interno).padStart(8, '0')}`;
+            compNumDisplay = `Nº ${factura.serie_interna || 'B'} - ${String(factura.nro_interno).padStart(8, '0')}`;
+        } else {
+            compNumDisplay = `Nº #${factura.id}`;
         }
         
-        doc.fontSize(9).font('Helvetica-Bold').fillColor('#1e293b').text(`Nº ${compNum}`, middleColumn + 35, rightY);
+        doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#1e293b').text(compNumDisplay, middleColumn + 35, rightY);
         
         rightY += 14;
         doc.fontSize(8).font('Helvetica').fillColor('#475569');
         doc.text(`Fecha de Emisión: ${formatearFecha(factura.fecha_emision)}`, middleColumn + 35, rightY);
-        doc.text(`CUIT: ${COMPANY_CONFIG.cuitFmt}`, middleColumn + 35, rightY + 9);
-        doc.text(`Ingresos Brutos: ${COMPANY_CONFIG.cuitFmt}`, middleColumn + 35, rightY + 18);
-        doc.text(`Inicio de Actividades: ${COMPANY_CONFIG.inicioActividad || '01/01/2026'}`, middleColumn + 35, rightY + 27);
+        if (esVentaNodoB2C && isPuesto90) {
+            if (receptorNodo.codigo_pedido) {
+                doc.text(`Pedido: ${receptorNodo.codigo_pedido}`, middleColumn + 35, rightY + 10);
+            }
+        } else {
+            doc.text(`CUIT: ${COMPANY_CONFIG.cuitFmt}`, middleColumn + 35, rightY + 9);
+            doc.text(`Ingresos Brutos: ${COMPANY_CONFIG.cuitFmt}`, middleColumn + 35, rightY + 18);
+            doc.text(`Inicio de Actividades: ${COMPANY_CONFIG.inicioActividad || '01/01/2026'}`, middleColumn + 35, rightY + 27);
+        }
         
         // Separador de cabecera
         localY = localY + 80;
-        doc.moveTo(leftColumn, localY).lineTo(pageWidth - pageMargin, localY).strokeColor('#8e4785').lineWidth(1.5).stroke();
+        doc.moveTo(leftColumn, localY).lineTo(pageWidth - pageMargin, localY).strokeColor(accentColor).lineWidth(1.5).stroke();
         localY += 6;
         
         // 4. BLOQUE RECEPTOR (CLIENTE)
@@ -242,16 +304,16 @@ const construirPDF = async (doc, factura, items) => {
         doc.roundedRect(leftColumn, localY, contentWidth, 54, 4).strokeColor('#e2e8f0').lineWidth(0.75).stroke();
         doc.restore();
         
-        doc.fontSize(8).font('Helvetica-Bold').fillColor('#8e4785').text('RECEPTOR DEL COMPROBANTE', leftColumn + 10, localY + 5);
+        doc.fontSize(8).font('Helvetica-Bold').fillColor(accentColor).text('RECEPTOR DEL COMPROBANTE', leftColumn + 10, localY + 5);
         
         let clientY = localY + 15;
         doc.fontSize(8).font('Helvetica').fillColor('#1e293b');
         
-        // Razón Social
-        doc.text(`Razón Social: ${factura.razon_social || 'Consumidor Final'}`, leftColumn + 10, clientY, { width: contentWidth / 2 - 20 });
+        // Razón Social / Nombre
+        doc.text(`${esVentaNodoB2C ? 'Nombre' : 'Razón Social'}: ${factura.razon_social || 'Consumidor Final'}`, leftColumn + 10, clientY, { width: contentWidth / 2 - 20 });
         
-        // Domicilio Fiscal (debajo de Razón Social)
-        doc.text(`Domicilio Fiscal: ${factura.cliente_domicilio || 'S/D'}`, leftColumn + 10, clientY + 16, { width: contentWidth / 2 - 20 });
+        // Domicilio
+        doc.text(`${esVentaNodoB2C ? 'Entrega' : 'Domicilio Fiscal'}: ${factura.cliente_domicilio || 'S/D'}`, leftColumn + 10, clientY + 16, { width: contentWidth / 2 - 20 });
         
         // Documento (CUIT / CUIL / DNI / Consumidor Final sin identificar)
         const docTipoNum = Number(factura.doc_tipo);
@@ -278,7 +340,23 @@ const construirPDF = async (doc, factura, items) => {
         doc.text(`${tipoDocLabel}: ${valorDocDisplay}`, middleColumn + 10, clientY);
         
         // Condición IVA
-        if (!isPuesto90) {
+        if (esVentaNodoB2C) {
+            if (!isPuesto90) {
+                doc.text(`Condición IVA: Consumidor Final`, middleColumn + 10, clientY + 12);
+                if (receptorNodo.franja_horaria) {
+                    doc.text(`Franja Horaria: ${receptorNodo.franja_horaria}`, middleColumn + 10, clientY + 24);
+                } else if (receptorNodo.codigo_pedido) {
+                    doc.text(`Pedido: ${receptorNodo.codigo_pedido}`, middleColumn + 10, clientY + 24);
+                }
+            } else {
+                if (receptorNodo.franja_horaria) {
+                    doc.text(`Franja Horaria: ${receptorNodo.franja_horaria}`, middleColumn + 10, clientY + 12);
+                }
+                if (receptorNodo.codigo_pedido) {
+                    doc.text(`Pedido: ${receptorNodo.codigo_pedido}`, middleColumn + 10, clientY + (receptorNodo.franja_horaria ? 24 : 12));
+                }
+            }
+        } else if (!isPuesto90) {
             const condicion = factura.cliente_condicion_iva || CONDICIONES_IVA[factura.condicion_iva_id] || 'Consumidor Final';
             doc.text(`Condición IVA: ${condicion}`, middleColumn + 10, clientY + 12);
             doc.text(`Provincia: ${factura.cliente_provincia || 'S/D'}`, middleColumn + 10, clientY + 24);
@@ -291,7 +369,7 @@ const construirPDF = async (doc, factura, items) => {
         
         // 5. CABECERA DE LA TABLA
         doc.save();
-        doc.rect(leftColumn, localY, contentWidth, 12).fillColor('#8e4785').fill();
+        doc.rect(leftColumn, localY, contentWidth, 12).fillColor(accentColor).fill();
         doc.restore();
         
         doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#ffffff');
@@ -318,11 +396,17 @@ const construirPDF = async (doc, factura, items) => {
         const codigoNormalizado = normalizarCodigo(item.alic_iva_id);
         const ivaLabel = formatearPorcentaje(codigoNormalizado);
         
-        // Si no discrimina IVA, mostrar el precio unitario final (con IVA incluido) y calcular subtotal final
+        // Si no discrimina IVA, mostrar el precio unitario final (con IVA incluido) exacto sin drift de redondeo
+        const qtyItem = parseFloat(item.qty) || 0;
+        const impTotalLinea = (parseFloat(item.imp_neto) || 0) + (parseFloat(item.imp_iva) || 0);
         const alicuota = obtenerAlicuota(codigoNormalizado);
         const ivaFactor = alicuota ? alicuota.factor : 0.21;
-        const pUnitFinal = noDiscriminaIva ? (item.p_unit * (1 + ivaFactor)) : item.p_unit;
-        const subtotalFinal = (item.qty || 0) * pUnitFinal;
+        const pUnitFinal = noDiscriminaIva
+            ? (qtyItem > 0 && impTotalLinea !== 0 ? (impTotalLinea / qtyItem) : ((parseFloat(item.p_unit) || 0) * (1 + ivaFactor)))
+            : (parseFloat(item.p_unit) || 0);
+        const subtotalFinal = (noDiscriminaIva && impTotalLinea !== 0)
+            ? impTotalLinea
+            : (qtyItem * pUnitFinal);
         
         // Escribir contenido del item utilizando columnas dinámicas
         let itemDescRender = item.descripcion || 'Sin descripción';
@@ -488,11 +572,21 @@ const construirPDF = async (doc, factura, items) => {
             ? (subtotalConDescuento + totalIvaSumPdf + (parseFloat(factura.imp_trib) || 0)) 
             : (parseFloat(factura.imp_total) || 0));
 
-    doc.fontSize(9).font('Helvetica-Bold').fillColor('#8e4785');
+    doc.fontSize(9).font('Helvetica-Bold').fillColor(accentColor);
     doc.text('TOTAL:', totalsX, localY);
     doc.text(formatearMoneda(impTotalCalculadoPdf), totalsX + 60, localY, { width: 80, align: 'right' });
     
     yPos = Math.max(yPos + cardHeight + 10, localY + 16);
+
+    if (esVentaNodoB2C && !isPuesto90 && totalIvaSumPdf > 0) {
+        doc.fontSize(7.5).font('Helvetica').fillColor('#475569').text(
+            `Régimen de Transparencia Fiscal al Consumidor (Ley 27.743) — IVA Contenido: ${formatearMoneda(totalIvaSumPdf)}`,
+            leftColumn,
+            yPos - 4,
+            { width: contentWidth, align: 'right' }
+        );
+        yPos += 10;
+    }
     
     // ===========================================
     // PIE DE AUTORIZACIÓN AFIP (CAE / QR / BARCODE)
@@ -574,9 +668,9 @@ const construirPDF = async (doc, factura, items) => {
     doc.moveTo(leftColumn, yPos).lineTo(pageWidth - pageMargin, yPos).strokeColor('#cbd5e1').lineWidth(0.5).stroke();
     yPos += 6;
 
-    // 1. Dibujar QR del Portal B2B (Condicionado a validación fiscal real - factura.cae)
+    // 1. Dibujar QR del Portal B2B (solo circuito tradicional LAMDA, nunca en ventas B2C de Nodos)
     let localMovimientoId = null;
-    if (factura.cae && factura.id) {
+    if (!esVentaNodoB2C && factura.cae && factura.id) {
         try {
             const resMov = await pool.query(
                 `SELECT id FROM public.factura_cuenta_corriente_movimientos 
@@ -592,7 +686,7 @@ const construirPDF = async (doc, factura, items) => {
         }
     }
 
-    if (factura.cae) {
+    if (!esVentaNodoB2C && factura.cae) {
         try {
             const portalBaseUrl = process.env.B2B_PORTAL_URL || 'https://proud-darkness-ac3d.miserrano75.workers.dev';
             const b2bUrl = localMovimientoId 
@@ -616,8 +710,53 @@ const construirPDF = async (doc, factura, items) => {
         }
     }
 
-    // 2. Dibujar Datos Bancarios (Si están configurados)
-    if (COMPANY_CONFIG.bank || COMPANY_CONFIG.cbuFmt) {
+    // 2. Dibujar Pie de Pago / Datos Bancarios (Marca Blanca B2C vs Tradicional LAMDA)
+    if (esVentaNodoB2C) {
+        if (emisorNodo.esta_pagado) {
+            doc.save();
+            doc.roundedRect(leftColumn, yPos, contentWidth, 24, 4).fillColor('#f0fdf4').fill();
+            doc.roundedRect(leftColumn, yPos, contentWidth, 24, 4).strokeColor('#86efac').lineWidth(0.75).stroke();
+            doc.restore();
+            doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#166534').text('PEDIDO PAGADO', leftColumn + 12, yPos + 7);
+            if (emisorNodo.medio_pago) {
+                doc.fontSize(8).font('Helvetica').fillColor('#166534').text(`Medio: ${emisorNodo.medio_pago}`, leftColumn, yPos + 7, { width: contentWidth - 12, align: 'right' });
+            }
+            yPos += 30;
+        } else if (emisorNodo.alias_bancario && !/lamda/i.test(emisorNodo.alias_bancario)) {
+            doc.fontSize(8).font('Helvetica-Bold').fillColor(accentColor).text('MEDIOS DE PAGO / TRANSFERENCIA', leftColumn, yPos);
+            const bankBlockY = yPos + 10;
+            const aliasBoxWidth = 155;
+            const aliasBoxHeight = 28;
+            const aliasBoxX = pageWidth - pageMargin - aliasBoxWidth;
+            const aliasBoxY = bankBlockY - 2;
+            doc.save();
+            doc.roundedRect(aliasBoxX, aliasBoxY, aliasBoxWidth, aliasBoxHeight, 4).fillColor('#fdf6fd').fill();
+            doc.roundedRect(aliasBoxX, aliasBoxY, aliasBoxWidth, aliasBoxHeight, 4).strokeColor(accentColor).lineWidth(0.75).stroke();
+            doc.restore();
+            doc.fontSize(6.5).font('Helvetica-Bold').fillColor(accentColor).text('ALIAS PARA TRANSFERIR', aliasBoxX, aliasBoxY + 5, { width: aliasBoxWidth, align: 'center' });
+            doc.fontSize(10.5).font('Helvetica-Bold').fillColor(accentColor).text(emisorNodo.alias_bancario, aliasBoxX, aliasBoxY + 13, { width: aliasBoxWidth, align: 'center' });
+            doc.fontSize(7.5).font('Helvetica').fillColor('#475569');
+            let textY = bankBlockY;
+            if (emisorNodo.banco) {
+                doc.text(`${emisorNodo.banco}${emisorNodo.titular_cuenta ? ` — Titular: ${emisorNodo.titular_cuenta}` : ''}`, leftColumn, textY);
+                textY += 10;
+            }
+            if (emisorNodo.cbu) {
+                doc.text(`CBU: ${emisorNodo.cbu}`, leftColumn, textY);
+                textY += 10;
+            }
+            yPos = Math.max(textY + 6, aliasBoxY + aliasBoxHeight + 8);
+        }
+
+        if (!isPuesto90) {
+            doc.fontSize(7).font('Helvetica').fillColor('#64748b').text(
+                `Titular Fiscal: ${fiscalTitular} · Domicilio Comercial: ${fiscalAddressNodos}`,
+                leftColumn,
+                yPos + 2,
+                { width: contentWidth, align: 'center' }
+            );
+        }
+    } else if (COMPANY_CONFIG.bank || COMPANY_CONFIG.cbuFmt) {
         doc.fontSize(8).font('Helvetica-Bold').fillColor('#8e4785').text('MEDIOS DE PAGO / TRANSFERENCIA', leftColumn, yPos);
         yPos += 10;
         

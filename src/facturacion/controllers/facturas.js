@@ -327,14 +327,35 @@ const listarFacturas = async (req, res) => {
             SELECT 
                 f.*,
                 bc.id as bunker_cliente_id,
-                COALESCE(NULLIF(TRIM(bc.razon_social), ''), NULLIF(TRIM(bc.cliente_nombre), ''), NULLIF(TRIM(c.apellido), ''), NULLIF(TRIM(c.nombre), '')) as razon_social,
-                COALESCE(NULLIF(TRIM(bc.dni), ''), NULLIF(NULLIF(TRIM(c.dni), '0'), '')) as cliente_dni,
-                COALESCE(NULLIF(TRIM(bc.cuit_cuil), ''), NULLIF(TRIM(c.cuit), ''), NULLIF(TRIM(bc.dni), ''), NULLIF(NULLIF(TRIM(c.dni), '0'), '')) as cliente_cuit,
-                COALESCE(NULLIF(TRIM(bc.domicilio_fiscal), ''), NULLIF(TRIM(c.domicilio), '')) as cliente_domicilio,
+                CASE
+                    WHEN f.es_venta_nodo_b2c = true THEN COALESCE(NULLIF(TRIM(f.receptor_snapshot_json->>'nombre'), ''), 'Consumidor Final')
+                    ELSE COALESCE(NULLIF(TRIM(bc.razon_social), ''), NULLIF(TRIM(bc.cliente_nombre), ''), NULLIF(TRIM(c.apellido), ''), NULLIF(TRIM(c.nombre), ''))
+                END as razon_social,
+                CASE
+                    WHEN f.es_venta_nodo_b2c = true THEN NULLIF(TRIM(f.receptor_snapshot_json->>'dni'), '')
+                    ELSE COALESCE(NULLIF(TRIM(bc.dni), ''), NULLIF(NULLIF(TRIM(c.dni), '0'), ''))
+                END as cliente_dni,
+                CASE
+                    WHEN f.es_venta_nodo_b2c = true THEN NULLIF(TRIM(f.receptor_snapshot_json->>'dni'), '')
+                    ELSE COALESCE(NULLIF(TRIM(bc.cuit_cuil), ''), NULLIF(TRIM(c.cuit), ''), NULLIF(TRIM(bc.dni), ''), NULLIF(NULLIF(TRIM(c.dni), '0'), ''))
+                END as cliente_cuit,
+                CASE
+                    WHEN f.es_venta_nodo_b2c = true THEN NULLIF(TRIM(f.receptor_snapshot_json->>'direccion'), '')
+                    ELSE COALESCE(NULLIF(TRIM(bc.domicilio_fiscal), ''), NULLIF(TRIM(c.domicilio), ''))
+                END as cliente_domicilio,
                 COALESCE(NULLIF(TRIM(bc.provincia), ''), NULLIF(TRIM(c.provincia), '')) as cliente_provincia,
-                COALESCE(NULLIF(TRIM(bc.condicion_iva), ''), NULLIF(TRIM(c.condicion_iva), '')) as cliente_condicion_iva,
-                COALESCE(NULLIF(TRIM(bc.whatsapp_facturas), ''), NULLIF(TRIM(bc_madre.whatsapp_facturas), ''), c.celular, c.telefono) as whatsapp_facturas,
-                COALESCE(NULLIF(TRIM(bc.email_facturas), ''), NULLIF(TRIM(bc_madre.email_facturas), '')) as email_facturas,
+                CASE
+                    WHEN f.es_venta_nodo_b2c = true THEN COALESCE(NULLIF(TRIM(f.receptor_snapshot_json->>'condicion_iva'), ''), 'Consumidor Final')
+                    ELSE COALESCE(NULLIF(TRIM(bc.condicion_iva), ''), NULLIF(TRIM(c.condicion_iva), ''))
+                END as cliente_condicion_iva,
+                CASE
+                    WHEN f.es_venta_nodo_b2c = true THEN NULLIF(TRIM(f.receptor_snapshot_json->>'telefono'), '')
+                    ELSE COALESCE(NULLIF(TRIM(bc.whatsapp_facturas), ''), NULLIF(TRIM(bc_madre.whatsapp_facturas), ''), c.celular, c.telefono)
+                END as whatsapp_facturas,
+                CASE
+                    WHEN f.es_venta_nodo_b2c = true THEN NULLIF(TRIM(f.receptor_snapshot_json->>'email'), '')
+                    ELSE COALESCE(NULLIF(TRIM(bc.email_facturas), ''), NULLIF(TRIM(bc_madre.email_facturas), ''))
+                END as email_facturas,
                 COALESCE(bc.canal_envio_preferido, 'whatsapp') as canal_envio_preferido,
                 ${SQL_ES_SERVICIO_FINANCIACION} as es_servicio_financiacion,
                 COALESCE(
@@ -777,6 +798,8 @@ const eliminarBorrador = async (req, res) => {
 
         // Eliminar items primero por foreign key
         await pool.query('DELETE FROM factura_factura_items WHERE factura_id = $1', [parseInt(id)]);
+        // Desvincular pedido de nodo si existiera referencia directa
+        await pool.query('UPDATE public.nodos_pedidos_vecinos SET factura_id = NULL WHERE factura_id = $1', [parseInt(id)]);
         // Eliminar factura
         await pool.query('DELETE FROM factura_facturas WHERE id = $1', [parseInt(id)]);
 
@@ -846,7 +869,7 @@ const cambiarCircuito = async (req, res) => {
             return res.status(400).json({ success: false, error: "Parámetro 'nuevo_circuito' inválido. Debe ser 'interno' u 'oficial'." });
         }
 
-        const checkQuery = 'SELECT id, estado, cae, pto_vta, requiere_afip FROM factura_facturas WHERE id = $1';
+        const checkQuery = 'SELECT id, estado, cae, pto_vta, requiere_afip, es_venta_nodo_b2c, tipo_cbte, condicion_iva_id FROM factura_facturas WHERE id = $1';
         const checkResult = await pool.query(checkQuery, [parseInt(id)]);
 
         if (checkResult.rows.length === 0) {
@@ -862,16 +885,26 @@ const cambiarCircuito = async (req, res) => {
             return res.status(400).json({ success: false, error: `Solo se pueden reasignar facturas en estado BORRADOR (estado actual: ${f.estado}).` });
         }
 
+        const { PTO_VTA } = require('../config/afip');
         const esInterno = nuevo_circuito.toLowerCase() === 'interno';
-        const nuevoPtoVta = esInterno ? 90 : 1;
+        const nuevoPtoVta = esInterno ? 90 : (PTO_VTA || 32);
         const nuevoRequiereAfip = !esInterno;
 
-        await pool.query(
-            `UPDATE factura_facturas 
-             SET pto_vta = $1, requiere_afip = $2, updated_at = NOW() 
-             WHERE id = $3`,
-            [nuevoPtoVta, nuevoRequiereAfip, parseInt(id)]
-        );
+        if (f.es_venta_nodo_b2c) {
+            await pool.query(
+                `UPDATE factura_facturas 
+                 SET pto_vta = $1, requiere_afip = $2, tipo_cbte = 6, condicion_iva_id = 5, updated_at = NOW() 
+                 WHERE id = $3`,
+                [nuevoPtoVta, nuevoRequiereAfip, parseInt(id)]
+            );
+        } else {
+            await pool.query(
+                `UPDATE factura_facturas 
+                 SET pto_vta = $1, requiere_afip = $2, updated_at = NOW() 
+                 WHERE id = $3`,
+                [nuevoPtoVta, nuevoRequiereAfip, parseInt(id)]
+            );
+        }
 
         console.log(`✅ [FACTURACION-CTRL] Factura #${id} movida a circuito ${nuevo_circuito} (Pto Vta ${nuevoPtoVta}, Requiere AFIP: ${nuevoRequiereAfip})`);
 

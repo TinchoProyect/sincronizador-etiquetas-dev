@@ -9940,6 +9940,56 @@
         "numeric_scale": 2,
         "is_nullable": "YES",
         "column_default": "0.00"
+      },
+      "pedido_nodo_id": {
+        "ordinal_position": 48,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "nodo_id": {
+        "ordinal_position": 49,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "es_venta_nodo_b2c": {
+        "ordinal_position": 50,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      },
+      "receptor_snapshot_json": {
+        "ordinal_position": 51,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "emisor_nodo_snapshot_json": {
+        "ordinal_position": 52,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "factura_iva_alicuotas": {
@@ -19576,6 +19626,16 @@
         "numeric_scale": 2,
         "is_nullable": "NO",
         "column_default": "0.00"
+      },
+      "factura_id": {
+        "ordinal_position": 126,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "nodos_propuestas_combos": {
