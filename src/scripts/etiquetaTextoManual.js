@@ -65,7 +65,7 @@ async function obtenerLogoZpl(targetWidth) {
   }
 }
 
-async function generarParEtiquetas({ textoPrincipal, textoSecundario, textoAdicional }) {
+async function generarParEtiquetas({ textoPrincipal, textoSecundario, textoAdicional, soloIzquierda = false }) {
   const esLogoLamda = textoPrincipal && (textoPrincipal.toUpperCase() === 'LAMDA' || textoPrincipal.toUpperCase() === 'LAMBDA');
 
   if (esLogoLamda) {
@@ -78,14 +78,15 @@ async function generarParEtiquetas({ textoPrincipal, textoSecundario, textoAdici
       const etiqueta1 = `^FO${posX1},30${logoInfo.zpl}^FS
 ^FO15,130^FB400,1,0,C^A0N,32,24^FD${tel}^FS`;
 
-      const etiqueta2 = `^FO${posX2},30${logoInfo.zpl}^FS
+      const etiqueta2 = soloIzquierda
+        ? ''
+        : `\n^FO${posX2},30${logoInfo.zpl}^FS
 ^FO425,130^FB400,1,0,C^A0N,32,24^FD${tel}^FS`;
 
       return `^XA
 ^LH0,0
 ^LT0
-${etiqueta1}
-${etiqueta2}
+${etiqueta1}${etiqueta2}
 ^XZ`;
     }
   }
@@ -114,6 +115,14 @@ ${etiqueta2}
 ^FO15,${posY3}^FB400,1,0,C^FD${textoAdicional}^FS`;
   }
 
+  if (soloIzquierda) {
+    return `^XA
+^LH0,0
+^LT0
+${etiqueta1}
+^XZ`;
+  }
+
   // Generar etiqueta derecha
   let etiqueta2 = `${fuentePrincipal}
 ^FO425,${posY1}^FB400,1,0,C^FD${textoPrincipal}^FS`;
@@ -140,21 +149,94 @@ async function imprimirEtiquetaManual(datos = {}) {
   const textoPrincipal = datos.textoPrincipal || datos.linea1 || '';
   const textoSecundario = datos.textoSecundario || datos.linea2 || '';
   const textoAdicional = datos.textoAdicional || '';
-  const cantidad = parseInt(datos.cantidad, 10) || 2;
-  const cantidadPar = cantidad % 2 === 0 ? cantidad : cantidad + 1;
-  const paresDeEtiquetas = Math.max(1, cantidadPar / 2);
+  const cantidad = Math.max(1, parseInt(datos.cantidad, 10) || 1);
+  const paresCompletos = Math.floor(cantidad / 2);
+  const tieneImpar = (cantidad % 2) === 1;
+  const filasRollo = paresCompletos + (tieneImpar ? 1 : 0);
 
   let contenido = '';
-  for (let i = 0; i < paresDeEtiquetas; i++) {
-    contenido += await generarParEtiquetas({ textoPrincipal, textoSecundario, textoAdicional });
+  for (let i = 0; i < paresCompletos; i++) {
+    contenido += await generarParEtiquetas({ textoPrincipal, textoSecundario, textoAdicional, soloIzquierda: false });
+  }
+  if (tieneImpar) {
+    contenido += await generarParEtiquetas({ textoPrincipal, textoSecundario, textoAdicional, soloIzquierda: true });
   }
 
-  return despacharZplAZebra({
+  const despacho = await despacharZplAZebra({
     zplContent: contenido,
-    tipoEtiqueta: 'ETIQUETA_MANUAL',
-    descripcion: `Manual (${cantidad}x): ${textoPrincipal} ${textoSecundario}`.trim(),
+    tipoEtiqueta: datos.tipoEtiqueta || 'ETIQUETA_MANUAL',
+    descripcion: `Manual (${cantidad}x en ${filasRollo} fila${filasRollo === 1 ? '' : 's'}): ${textoPrincipal} ${textoSecundario}`.trim(),
     nombreImpresora: 'Zebra'
   });
+
+  return {
+    ...despacho,
+    cantidad_etiquetas: cantidad,
+    filas_rollo: filasRollo,
+    zpl: contenido
+  };
+}
+
+function generarZplComandosMesaArmado({ incluirOnOff = true } = {}) {
+  const filas = [
+    {
+      izq: { titulo: 'CON 1 BOLSA', subtitulo: 'Empaque estandar', codigo: 'CMD-BOLSA-1', bcX: 48 },
+      der: { titulo: 'SIN BOLSA', subtitulo: 'No lleva bolsa', codigo: 'CMD-SIN-BOLSA', bcX: 444 }
+    },
+    {
+      izq: { titulo: 'CON 2 BOLSAS', subtitulo: 'Pedido grande (x2)', codigo: 'CMD-BOLSA-2', bcX: 48 },
+      der: { titulo: 'FIN + IMPRIMIR', subtitulo: 'Cerrar manos libres', codigo: 'CMD-OFF', bcX: 500 }
+    }
+  ];
+
+  if (incluirOnOff !== false) {
+    filas.push({
+      izq: { titulo: 'MANOS LIBRES', subtitulo: 'Iniciar verificacion', codigo: 'CMD-ON', bcX: 98 },
+      der: { titulo: 'BOLSA MADERA', subtitulo: 'Insumo 38x25,5 cm', codigo: '98300928', bcX: 502 }
+    });
+  }
+
+  const renderCol = (col, xBase) => {
+    return `^CF0,28
+^FO${xBase},26^FB390,1,0,C^FD${col.titulo}^FS
+^CF0,20
+^FO${xBase},58^FB390,1,0,C^FD${col.subtitulo}^FS
+^BY2,2,65
+^FO${col.bcX},92^BCN,65,Y,N,N^FD${col.codigo}^FS`;
+  };
+
+  let zpl = '';
+  for (const f of filas) {
+    zpl += `^XA
+^CI28
+^LH0,0
+^LT0
+${renderCol(f.izq, 15)}
+${renderCol(f.der, 425)}
+^XZ\n`;
+  }
+
+  return {
+    zpl: zpl.trim(),
+    filas_rollo: filas.length,
+    codigos: filas.flatMap(f => [f.izq.codigo, f.der.codigo])
+  };
+}
+
+async function imprimirStickersComandosMesa(opts = {}) {
+  const generado = generarZplComandosMesaArmado(opts);
+  const despacho = await despacharZplAZebra({
+    zplContent: generado.zpl,
+    tipoEtiqueta: 'COMANDOS_MESA_ARMADO',
+    descripcion: `Stickers Comandos Mesa Armado (${generado.filas_rollo} filas: ${generado.codigos.join(', ')})`,
+    nombreImpresora: 'Zebra'
+  });
+  return {
+    ...despacho,
+    filas_rollo: generado.filas_rollo,
+    codigos: generado.codigos,
+    zpl: generado.zpl
+  };
 }
 
 async function main() {
@@ -226,5 +308,7 @@ if (require.main === module) {
 module.exports = {
   main,
   generarParEtiquetas,
-  imprimirEtiquetaManual
+  imprimirEtiquetaManual,
+  generarZplComandosMesaArmado,
+  imprimirStickersComandosMesa
 };

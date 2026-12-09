@@ -1358,6 +1358,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             nm.alicuota_iva_margen_pct, nm.alicuota_iibb_margen_pct, nm.cobro_efectivo_entrega,
             nm.config_ventanas_corte, nm.mostrar_ingredientes_tienda, nm.color_primario, nm.activo,
             nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local,
+            nm.config_empaque,
             nm.config_video_bienvenida, nm.config_perfil_publico, nm.diccionario_textos, nm.plantilla_origen_id,
             nm.tema_visual,
             (nm.logo_original_base64 IS NOT NULL AND LENGTH(nm.logo_original_base64) > 0) AS tiene_logo_imagen,
@@ -1609,6 +1610,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             config_paqueteria: (r.config_paqueteria && typeof r.config_paqueteria === 'object' && !Array.isArray(r.config_paqueteria))
                 ? r.config_paqueteria
                 : {},
+            config_empaque: require('./nodosBarrialesService').normalizarConfigEmpaqueNodo(r.config_empaque, r.slug),
             config_retiro_local: (r.config_retiro_local && typeof r.config_retiro_local === 'object' && !Array.isArray(r.config_retiro_local))
                 ? r.config_retiro_local
                 : {},
@@ -1887,6 +1889,10 @@ async function obtenerFichaDetalleNodo(idOrSlug, { calcularProximaEntregaFn = nu
                     COALESCE(npv.reclamo_pago_no_recibido, false) AS reclamo_pago_no_recibido,
                     npv.total_vecino, npv.total_base_lamda,
                     COALESCE(npv.retencion_fiscal_margen, 0)::numeric(14,2) AS retencion_fiscal_margen,
+                    COALESCE(npv.empaque_cantidad_usada, 0)::int AS empaque_cantidad_usada,
+                    COALESCE(npv.costo_empaque_neto, 0)::numeric(14,2) AS costo_empaque_neto,
+                    COALESCE(npv.iva_empaque, 0)::numeric(14,2) AS iva_empaque,
+                    COALESCE(npv.costo_empaque_lamda, 0)::numeric(14,2) AS costo_empaque_lamda,
                     npv.ganancia_total_gestor,
                     npv.tracking_token, npv.hito_tracking_actual, npv.created_at,
                     npv.cliente_confirmo_recepcion_at, npv.calificacion_estrellas, npv.calificacion_comentario, npv.calificacion_at,

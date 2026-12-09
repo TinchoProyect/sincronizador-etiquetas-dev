@@ -1,6 +1,16 @@
 const pool = require('../config/database');
 const { reconciliarFaltantesConStock } = require('../services/reconciliacionStock');
-const { asegurarEsquemaNodosBarriales, sincronizarCanastosEstacionNodos, sincronizarCambioSecuenciaDesdeLamda, notificarInicioPreparacionCarroNodo, obtenerArbolCanastosPorCodigos, obtenerMetadataPedidosVecinosPorCodigos } = require('../services/nodosBarrialesService');
+const {
+    asegurarEsquemaNodosBarriales,
+    sincronizarCanastosEstacionNodos,
+    sincronizarCambioSecuenciaDesdeLamda,
+    notificarInicioPreparacionCarroNodo,
+    obtenerArbolCanastosPorCodigos,
+    obtenerMetadataPedidosVecinosPorCodigos,
+    normalizarConfigEmpaqueNodo,
+    calcularImporteEmpaquePedido
+} = require('../services/nodosBarrialesService');
+const { registrarMovimientoIngrediente } = require('./ingredientesMovimientos');
 
 /**
  * Helper para detectar el modo de JOIN entre presupuestos y presupuestos_detalles
@@ -1565,6 +1575,275 @@ const actualizarPackMapping = async (req, res) => {
 };
 
 /**
+ * Descuenta de forma atómica e idempotente los insumos de empaque al completar un pedido ('Pedido_Listo')
+ * e imputa su costo Neto + IVA en `nodos_pedidos_vecinos` si corresponde antes de sincronizar liquidaciones.
+ */
+async function registrarEmpaquesYStockPedidoListo(presupuestosRows = [], opciones = {}) {
+    const lista = Array.isArray(presupuestosRows) ? presupuestosRows : [];
+    if (lista.length === 0) return [];
+
+    const bolsasCantRaw = opciones.empaque_bolsas_cantidad;
+    const tieneBolsasParam = bolsasCantRaw !== undefined && bolsasCantRaw !== null && bolsasCantRaw !== '';
+    const bolsasCant = tieneBolsasParam ? Math.max(0, Math.round(Number(bolsasCantRaw) || 0)) : null;
+    const extrasInput = Array.isArray(opciones.empaque_insumos) ? opciones.empaque_insumos : [];
+    const origen = String(opciones.origen_cierre || 'VERIFICACION_CONTINUA').trim().slice(0, 40) || 'VERIFICACION_CONTINUA';
+
+    const client = await pool.connect();
+    const registrados = [];
+    try {
+        await client.query('BEGIN');
+
+        for (const pRow of lista) {
+            const pId = Number(pRow.id);
+            const pExt = String(pRow.id_presupuesto_ext || '').trim();
+            if (!pId) continue;
+
+            // Idempotencia estricta: no duplicar egresos si ya hay empaques asentados para este presupuesto
+            const yaReg = await client.query(
+                `SELECT id, ingrediente_id, cantidad, movimiento_ingrediente_id
+                 FROM public.presupuestos_empaques_insumos
+                 WHERE presupuesto_id = $1`,
+                [pId]
+            );
+            if (yaReg.rows.length > 0) {
+                registrados.push({ presupuesto_id: pId, idempotente: true, items: yaReg.rows });
+                continue;
+            }
+
+            const npvRes = await client.query(
+                `SELECT npv.id, npv.codigo_pedido, npv.nodo_id, npv.debito_cta_cte_registrado,
+                        nm.slug AS nodo_slug, nm.config_empaque
+                 FROM public.nodos_pedidos_vecinos npv
+                 JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+                 WHERE npv.presupuesto_id_local = $1
+                    OR ($2 <> '' AND npv.codigo_pedido = $2)
+                 LIMIT 1
+                 FOR UPDATE OF npv`,
+                [pId, pExt]
+            );
+            const npv = npvRes.rows[0] || null;
+            const egresosPorIngrediente = new Map();
+            let calcEmpNodo = null;
+
+            if (npv) {
+                const cfgEmp = normalizarConfigEmpaqueNodo(npv.config_empaque, npv.nodo_slug);
+                let cantUsada = 0;
+                if (tieneBolsasParam) {
+                    cantUsada = bolsasCant;
+                } else if (cfgEmp.insumo_id && extrasInput.length > 0) {
+                    const matchEx = extrasInput.find(x => Number(x?.ingrediente_id || 0) === Number(cfgEmp.insumo_id));
+                    cantUsada = matchEx ? Math.max(0, Math.round(Number(matchEx.cantidad || 0))) : 0;
+                }
+                calcEmpNodo = calcularImporteEmpaquePedido(cfgEmp, cantUsada, npv.nodo_slug);
+
+                if (calcEmpNodo.cantidad_usada > 0 && calcEmpNodo.insumo_id) {
+                    egresosPorIngrediente.set(Number(calcEmpNodo.insumo_id), {
+                        cantidad: calcEmpNodo.cantidad_usada,
+                        modalidad: calcEmpNodo.modalidad,
+                        costo_unitario_neto: calcEmpNodo.costo_unitario_neto,
+                        alicuota_iva_pct: calcEmpNodo.alicuota_iva_pct,
+                        iva_monto: calcEmpNodo.iva_empaque,
+                        costo_total_final: calcEmpNodo.costo_empaque_lamda
+                    });
+                }
+
+                await client.query(
+                    `UPDATE public.nodos_pedidos_vecinos
+                     SET empaque_modalidad = $2,
+                         empaque_insumo_id = $3,
+                         empaque_cantidad_usada = $4,
+                         empaque_cantidad_facturada = $5,
+                         costo_empaque_neto = $6,
+                         iva_empaque = $7,
+                         costo_empaque_lamda = $8,
+                         updated_at = NOW()
+                     WHERE id = $1::int`,
+                    [
+                        npv.id,
+                        calcEmpNodo.modalidad,
+                        calcEmpNodo.insumo_id,
+                        calcEmpNodo.cantidad_usada,
+                        calcEmpNodo.cantidad_facturada,
+                        calcEmpNodo.costo_empaque_neto,
+                        calcEmpNodo.iva_empaque,
+                        calcEmpNodo.costo_empaque_lamda
+                    ]
+                );
+            }
+
+            // Sumar insumos extra explícitos (ej. pedidos tradicionales donde se pistoleó un insumo)
+            for (const ex of extrasInput) {
+                const ingId = Number(ex?.ingrediente_id || 0);
+                const cantEx = Number(ex?.cantidad || 0);
+                if (!ingId || !Number.isFinite(cantEx) || cantEx <= 0) continue;
+                if (egresosPorIngrediente.has(ingId)) continue;
+                egresosPorIngrediente.set(ingId, {
+                    cantidad: Number(cantEx.toFixed(3)),
+                    modalidad: npv ? 'EXTRA_MESA' : 'LAMDA_MANUAL',
+                    costo_unitario_neto: null,
+                    alicuota_iva_pct: 21,
+                    iva_monto: null,
+                    costo_total_final: null
+                });
+            }
+
+            const itemsRegistrados = [];
+            for (const [ingId, spec] of egresosPorIngrediente.entries()) {
+                const ingRes = await client.query(
+                    `SELECT id, codigo, nombre, COALESCE(stock_actual, 0) AS stock_actual,
+                            COALESCE(costo_patron, 0) AS costo_patron,
+                            COALESCE(es_insumo, false) AS es_insumo
+                     FROM public.ingredientes
+                     WHERE id = $1
+                     LIMIT 1
+                     FOR UPDATE`,
+                    [ingId]
+                );
+                if (ingRes.rows.length === 0 || !ingRes.rows[0].es_insumo) {
+                    continue;
+                }
+                const ing = ingRes.rows[0];
+                const stockAnt = Number(ing.stock_actual || 0);
+                const costoUnit = spec.costo_unitario_neto !== null
+                    ? Number(spec.costo_unitario_neto)
+                    : Number(ing.costo_patron || 0);
+                const ivaPct = Number(spec.alicuota_iva_pct ?? 21);
+                const ivaMonto = spec.iva_monto !== null
+                    ? Number(spec.iva_monto)
+                    : Number((spec.cantidad * costoUnit * (ivaPct / 100)).toFixed(2));
+                const totalFinal = spec.costo_total_final !== null
+                    ? Number(spec.costo_total_final)
+                    : Number(((spec.cantidad * costoUnit) + ivaMonto).toFixed(2));
+
+                const refLabel = npv?.codigo_pedido || pExt || `Presup #${pId}`;
+                const mov = await registrarMovimientoIngrediente({
+                    ingrediente_id: ing.id,
+                    kilos: -Number(spec.cantidad),
+                    tipo: 'egreso',
+                    carro_id: null,
+                    observaciones: `Empaque pedido ${refLabel} (${ing.nombre})`,
+                    stock_anterior: stockAnt
+                }, client);
+
+                const insEmp = await client.query(
+                    `INSERT INTO public.presupuestos_empaques_insumos (
+                        presupuesto_id, id_presupuesto_ext, pedido_vecino_id, nodo_id,
+                        ingrediente_id, cantidad, modalidad_empaque,
+                        costo_unitario_neto, alicuota_iva_pct, iva_monto, costo_total_final,
+                        movimiento_ingrediente_id, origen
+                     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+                     RETURNING *`,
+                    [
+                        pId,
+                        pExt || null,
+                        npv ? npv.id : null,
+                        npv ? npv.nodo_id : null,
+                        ing.id,
+                        spec.cantidad,
+                        spec.modalidad,
+                        costoUnit,
+                        ivaPct,
+                        ivaMonto,
+                        totalFinal,
+                        mov.id,
+                        origen
+                    ]
+                );
+                itemsRegistrados.push(insEmp.rows[0]);
+            }
+
+            if (npv || itemsRegistrados.length > 0) {
+                registrados.push({
+                    presupuesto_id: pId,
+                    pedido_vecino_id: npv ? npv.id : null,
+                    empaque_nodo: calcEmpNodo,
+                    items: itemsRegistrados
+                });
+            }
+        }
+
+        await client.query('COMMIT');
+        return registrados;
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
+/**
+ * Revierte atómicamente los movimientos de inventario y cargos de empaque no debitados en CC
+ * cuando un pedido retrocede de `Pedido_Listo` hacia `Armar_Pedido` o `Imprimir`.
+ */
+async function revertirEmpaquesAlReabrirPedido(presupuestosRows = []) {
+    const ids = Array.from(new Set((presupuestosRows || []).map(r => Number(r.id)).filter(Boolean)));
+    if (ids.length === 0) return { revertidos: 0, movimientos_eliminados: 0 };
+
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+
+        const regRes = await client.query(
+            `SELECT id, presupuesto_id, pedido_vecino_id, movimiento_ingrediente_id
+             FROM public.presupuestos_empaques_insumos
+             WHERE presupuesto_id = ANY($1::int[])
+             FOR UPDATE`,
+            [ids]
+        );
+        const movIds = regRes.rows
+            .map(r => Number(r.movimiento_ingrediente_id))
+            .filter(n => Number.isInteger(n) && n > 0);
+
+        let movimientosEliminados = 0;
+        if (movIds.length > 0) {
+            // Al eliminar el movimiento, `trigger_actualizar_stock` devuelve automáticamente el stock
+            const delMov = await client.query(
+                `DELETE FROM public.ingredientes_movimientos
+                 WHERE id = ANY($1::int[])
+                 RETURNING id`,
+                [movIds]
+            );
+            movimientosEliminados = delMov.rowCount;
+        }
+
+        if (regRes.rows.length > 0) {
+            await client.query(
+                `DELETE FROM public.presupuestos_empaques_insumos
+                 WHERE presupuesto_id = ANY($1::int[])`,
+                [ids]
+            );
+        }
+
+        await client.query(
+            `UPDATE public.nodos_pedidos_vecinos
+             SET empaque_modalidad = NULL,
+                 empaque_insumo_id = NULL,
+                 empaque_cantidad_usada = 0,
+                 empaque_cantidad_facturada = 0,
+                 costo_empaque_neto = 0.00,
+                 iva_empaque = 0.00,
+                 costo_empaque_lamda = 0.00,
+                 updated_at = NOW()
+             WHERE presupuesto_id_local = ANY($1::int[])
+               AND COALESCE(debito_cta_cte_registrado, false) = false`,
+            [ids]
+        );
+
+        await client.query('COMMIT');
+        return {
+            revertidos: regRes.rowCount,
+            movimientos_eliminados: movimientosEliminados
+        };
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
+/**
  * Actualiza la secuencia de uno o varios presupuestos
  * 🔧 CORRECCIÓN: Cuando se marca como "Retira_Deposito", también actualiza estado y estado_logistico
  */
@@ -1572,7 +1851,13 @@ const actualizarSecuenciaPresupuestos = async (req, res) => {
     try {
         console.log('🔄 [SECUENCIA] Iniciando actualización de secuencia...');
         
-        const { presupuestos_ids, nueva_secuencia } = req.body;
+        const {
+            presupuestos_ids,
+            nueva_secuencia,
+            empaque_bolsas_cantidad,
+            empaque_insumos,
+            origen_cierre
+        } = req.body;
         
         // Validaciones
         if (!presupuestos_ids || !Array.isArray(presupuestos_ids) || presupuestos_ids.length === 0) {
@@ -1692,6 +1977,20 @@ const actualizarSecuenciaPresupuestos = async (req, res) => {
         const result = await pool.query(updateQuery, queryParams);
         
         console.log(`✅ [SECUENCIA] Actualizados: ${result.rowCount} presupuestos`);
+
+        let empaquesRegistrados = [];
+        let empaquesRevertidos = null;
+        if (result.rowCount > 0) {
+            if (nueva_secuencia === 'Pedido_Listo') {
+                empaquesRegistrados = await registrarEmpaquesYStockPedidoListo(result.rows, {
+                    empaque_bolsas_cantidad,
+                    empaque_insumos,
+                    origen_cierre
+                });
+            } else if (['Armar_Pedido', 'Imprimir', 'Imprimir_Modificado'].includes(nueva_secuencia)) {
+                empaquesRevertidos = await revertirEmpaquesAlReabrirPedido(result.rows);
+            }
+        }
         
         let nodosSyncResumen = null;
         if (result.rowCount > 0) {
@@ -1730,6 +2029,8 @@ const actualizarSecuenciaPresupuestos = async (req, res) => {
             actualizados: result.rowCount,
             nueva_secuencia: nueva_secuencia,
             presupuestos: result.rows,
+            empaques_registrados: empaquesRegistrados,
+            empaques_revertidos: empaquesRevertidos,
             nodos_sync: nodosSyncResumen,
             message: `${result.rowCount} presupuesto(s) actualizado(s) a secuencia "${nueva_secuencia}"`,
             timestamp: new Date().toISOString()

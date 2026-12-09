@@ -3180,6 +3180,16 @@
           ? paqRef.tarifario_zonas
           : paqDef.tarifario_zonas
       };
+      const empaqueRef = (baseRef?.empaque_config && typeof baseRef.empaque_config === 'object')
+        ? baseRef.empaque_config
+        : ((baseRef?.config_empaque && typeof baseRef.config_empaque === 'object') ? baseRef.config_empaque : {});
+      const cfgEmpaqueIni = {
+        modalidad: String(empaqueRef.modalidad || 'SIN_EMPAQUE').toUpperCase(),
+        insumo_id: empaqueRef.insumo_id ? Number(empaqueRef.insumo_id) : 199,
+        criterio_cobro: String(empaqueRef.criterio_cobro || 'FIJO_PRUDENCIAL').toUpperCase(),
+        costo_unitario_neto: empaqueRef.costo_unitario_neto != null ? Number(empaqueRef.costo_unitario_neto) : 300,
+        alicuota_iva_pct: empaqueRef.alicuota_iva_pct != null ? Number(empaqueRef.alicuota_iva_pct) : 21
+      };
 
       const zplCfgIni = (brandingCargado?.logo_zpl_config && typeof brandingCargado.logo_zpl_config === 'object')
         ? brandingCargado.logo_zpl_config
@@ -3571,6 +3581,54 @@
             </div>
           </div>
 
+          <div id="abm-empaque-politica-section" style="background:#fffbeb; border:1px solid #fcd34d; border-radius:12px; padding:13px 14px; margin-bottom:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+              <div>
+                <div style="font-size:0.84rem; font-weight:900; color:#92400e;">📦 Política de Empaque (Bolsas en Mesa de Armado)</div>
+                <div style="font-size:0.74rem; color:#78350f;">Define quién provee la bolsa, qué insumo descuenta stock y qué cargo se imputa en liquidación.</div>
+              </div>
+              <span id="abm-empaque-preview-pill" style="font-size:0.76rem; font-weight:900; background:#fef3c7; color:#92400e; border:1px solid #f59e0b; border-radius:999px; padding:4px 10px;">
+                $0,00 / bolsa
+              </span>
+            </div>
+            <div style="display:grid; grid-template-columns:1.2fr 1.4fr 1.1fr; gap:9px; margin-bottom:8px;">
+              <div>
+                <label style="display:block; font-size:0.73rem; font-weight:800; color:#78350f; margin-bottom:3px;">Modalidad</label>
+                <select id="abm-empaque-modalidad" onchange="actualizarPreviewEmpaqueAbmCentro()" style="width:100%; padding:7px 9px; border-radius:8px; border:1px solid #f59e0b; font-size:0.8rem; font-weight:800; background:#fff;">
+                  <option value="LAMDA_ESTANDAR" ${cfgEmpaqueIni.modalidad === 'LAMDA_ESTANDAR' ? 'selected' : ''}>LAMDA Estándar ($300 + IVA)</option>
+                  <option value="PROPIO_GESTOR" ${cfgEmpaqueIni.modalidad === 'PROPIO_GESTOR' ? 'selected' : ''}>Bolsas Propias del Gestor ($0)</option>
+                  <option value="SIN_EMPAQUE" ${cfgEmpaqueIni.modalidad === 'SIN_EMPAQUE' ? 'selected' : ''}>Sin empaque estándar ($0)</option>
+                </select>
+              </div>
+              <div>
+                <label style="display:block; font-size:0.73rem; font-weight:800; color:#78350f; margin-bottom:3px;">Insumo vinculado (stock físico)</label>
+                <select id="abm-empaque-insumo-id" data-initial-val="${cfgEmpaqueIni.insumo_id || ''}" style="width:100%; padding:7px 9px; border-radius:8px; border:1px solid #f59e0b; font-size:0.78rem; font-weight:700; background:#fff;">
+                  <option value="${cfgEmpaqueIni.insumo_id || 199}">Cargando insumos de empaque...</option>
+                </select>
+              </div>
+              <div>
+                <label style="display:block; font-size:0.73rem; font-weight:800; color:#78350f; margin-bottom:3px;">Criterio de cobro</label>
+                <select id="abm-empaque-criterio" onchange="actualizarPreviewEmpaqueAbmCentro()" style="width:100%; padding:7px 9px; border-radius:8px; border:1px solid #f59e0b; font-size:0.78rem; font-weight:700; background:#fff;">
+                  <option value="FIJO_PRUDENCIAL" ${cfgEmpaqueIni.criterio_cobro === 'FIJO_PRUDENCIAL' ? 'selected' : ''}>Prudencial (mín. 1 por entrega)</option>
+                  <option value="CONSUMO_REAL" ${cfgEmpaqueIni.criterio_cobro === 'CONSUMO_REAL' ? 'selected' : ''}>Consumo real en mesa</option>
+                </select>
+              </div>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr 1.6fr; gap:9px; align-items:end;">
+              <div>
+                <label style="display:block; font-size:0.73rem; font-weight:800; color:#78350f; margin-bottom:3px;">Costo neto por bolsa ($)</label>
+                <input type="number" step="1" min="0" id="abm-empaque-costo-neto" oninput="this.dataset.userEdited='1'; actualizarPreviewEmpaqueAbmCentro()" value="${Number(cfgEmpaqueIni.costo_unitario_neto ?? 300)}" style="width:100%; padding:7px 9px; border-radius:8px; border:1px solid #f59e0b; font-size:0.82rem; font-weight:800;" />
+              </div>
+              <div>
+                <label style="display:block; font-size:0.73rem; font-weight:800; color:#78350f; margin-bottom:3px;">Alícuota IVA (%)</label>
+                <input type="number" step="0.5" min="0" id="abm-empaque-iva" oninput="actualizarPreviewEmpaqueAbmCentro()" value="${Number(cfgEmpaqueIni.alicuota_iva_pct ?? 21)}" style="width:100%; padding:7px 9px; border-radius:8px; border:1px solid #f59e0b; font-size:0.82rem; font-weight:800;" />
+              </div>
+              <div id="abm-empaque-nota-preview" style="font-size:0.74rem; color:#78350f; font-weight:700; padding:6px 8px; background:#fff; border:1px dashed #f59e0b; border-radius:8px;">
+                Se imputa en liquidación sin afectar precios del catálogo.
+              </div>
+            </div>
+          </div>
+
           <div id="abm-perfil-publico-section" style="margin-bottom:12px;">
             ${renderizarHtmlSeccionPerfilPublicoAbm(editNodo)}
           </div>
@@ -3639,6 +3697,8 @@
         if (clienteMadrePreId) alSeleccionarClienteMadreAbmCentro(clienteMadrePreId);
         inicializarMapaLeafletAbmCentro(editNodo?.latitud, editNodo?.longitud);
         regenerarLogoZplAbmCentro();
+        cargarSelectInsumosEmpaqueAbmCentro(cfgEmpaqueIni.insumo_id);
+        actualizarPreviewEmpaqueAbmCentro();
       }, 40);
     }
 
@@ -4585,6 +4645,24 @@
           envio_gratis_desde_monto: Math.max(0, Number(document.getElementById('abm-paq-gratis-monto')?.value || 0)),
           tarifario_zonas: tarifarioZonas
         },
+        config_empaque: (() => {
+          const modEmp = document.getElementById('abm-empaque-modalidad')?.value || 'SIN_EMPAQUE';
+          const insIdRaw = Number(document.getElementById('abm-empaque-insumo-id')?.value || 0);
+          const critEmp = document.getElementById('abm-empaque-criterio')?.value || 'FIJO_PRUDENCIAL';
+          const netoEmp = modEmp === 'LAMDA_ESTANDAR'
+            ? Math.max(0, Number(document.getElementById('abm-empaque-costo-neto')?.value ?? 300))
+            : 0;
+          const ivaEmp = modEmp === 'LAMDA_ESTANDAR'
+            ? Math.max(0, Number(document.getElementById('abm-empaque-iva')?.value ?? 21))
+            : 0;
+          return {
+            modalidad: modEmp,
+            insumo_id: modEmp === 'SIN_EMPAQUE' ? null : (insIdRaw > 0 ? insIdRaw : (modEmp === 'LAMDA_ESTANDAR' ? 199 : null)),
+            criterio_cobro: critEmp,
+            costo_unitario_neto: netoEmp,
+            alicuota_iva_pct: ivaEmp
+          };
+        })(),
         ...(CSTATE.abmDraft?.brandingTouched || !editarId ? {
           logo_original_base64: CSTATE.abmDraft?.logoSubidoBase64 || null,
           limpiar_logo_original: Boolean(CSTATE.abmDraft?.limpiarLogoOriginal),
@@ -4628,6 +4706,91 @@
         if (btn) {
           btn.disabled = false;
           btn.textContent = editarId ? '💾 Guardar Cambios del Nodo' : '🚀 Crear Tienda y Configurar Cuenta';
+        }
+      }
+    }
+
+    async function cargarSelectInsumosEmpaqueAbmCentro(insumoSelId = null) {
+      const sel = document.getElementById('abm-empaque-insumo-id');
+      if (!sel) return;
+      try {
+        const resp = await fetch('/api/produccion/insumos-empaque');
+        const data = await resp.json();
+        const items = Array.isArray(data?.data) ? data.data : (Array.isArray(data?.items) ? data.items : []);
+        const selObjId = Number(insumoSelId || sel.getAttribute('data-initial-val') || 199);
+        if (!items.length) {
+          sel.innerHTML = `<option value="199">#199 · Bolsa papel madera 38 x 25,5 cm</option>`;
+          return;
+        }
+        sel.innerHTML = items.map((it) => {
+          const idNum = Number(it.id);
+          const stockNum = Number(it.stock_actual || 0);
+          const cod = it.codigo ? `[${esc(it.codigo)}] ` : '';
+          const nodTag = idNum === 199 ? ' (LAMDA Estándar)' : '';
+          return `<option value="${idNum}" ${idNum === selObjId ? 'selected' : ''}>#${idNum} · ${cod}${esc(it.nombre)} · Stock: ${stockNum}${nodTag}</option>`;
+        }).join('');
+      } catch (_) {}
+    }
+
+    function actualizarPreviewEmpaqueAbmCentro() {
+      const selMod = document.getElementById('abm-empaque-modalidad');
+      const selCrit = document.getElementById('abm-empaque-criterio');
+      const selIns = document.getElementById('abm-empaque-insumo-id');
+      const inpNeto = document.getElementById('abm-empaque-costo-neto');
+      const inpIva = document.getElementById('abm-empaque-iva');
+      const pill = document.getElementById('abm-empaque-preview-pill');
+      const nota = document.getElementById('abm-empaque-nota-preview');
+      if (!selMod || !inpNeto || !inpIva) return;
+
+      const mod = selMod.value || 'SIN_EMPAQUE';
+      const bloquearPrecio = mod !== 'LAMDA_ESTANDAR';
+      if (mod === 'PROPIO_GESTOR' || mod === 'SIN_EMPAQUE') {
+        if (!inpNeto.dataset.prevLamda && Number(inpNeto.value || 0) > 0) inpNeto.dataset.prevLamda = inpNeto.value;
+        inpNeto.value = '0';
+      } else if (Number(inpNeto.value || 0) === 0 && inpNeto.dataset.prevLamda) {
+        inpNeto.value = inpNeto.dataset.prevLamda;
+      } else if (mod === 'LAMDA_ESTANDAR' && Number(inpNeto.value || 0) === 0 && !inpNeto.dataset.userEdited) {
+        inpNeto.value = '300';
+      }
+      inpNeto.disabled = bloquearPrecio;
+      inpIva.disabled = bloquearPrecio;
+      if (selCrit) selCrit.disabled = (mod === 'SIN_EMPAQUE');
+      if (selIns) selIns.disabled = (mod === 'SIN_EMPAQUE');
+
+      const neto = bloquearPrecio ? 0 : Math.max(0, Number(inpNeto.value || 0));
+      const ivaPct = bloquearPrecio ? 0 : Math.max(0, Number(inpIva.value || 0));
+      const total = Math.round(neto * (1 + ivaPct / 100) * 100) / 100;
+      const fmtPrecio = total.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const fmtNeto = neto.toLocaleString('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+
+      if (pill) {
+        if (mod === 'LAMDA_ESTANDAR') {
+          pill.textContent = `$${fmtNeto} + IVA ${ivaPct}% = $${fmtPrecio} / bolsa`;
+          pill.style.background = '#fef3c7';
+          pill.style.color = '#92400e';
+          pill.style.borderColor = '#f59e0b';
+        } else if (mod === 'PROPIO_GESTOR') {
+          pill.textContent = '$0,00 · Bolsas del Gestor';
+          pill.style.background = '#ecfdf5';
+          pill.style.color = '#065f46';
+          pill.style.borderColor = '#10b981';
+        } else {
+          pill.textContent = '$0,00 · Sin empaque';
+          pill.style.background = '#f1f5f9';
+          pill.style.color = '#475569';
+          pill.style.borderColor = '#cbd5e1';
+        }
+      }
+      if (nota) {
+        if (mod === 'LAMDA_ESTANDAR') {
+          const crit = selCrit?.value || 'FIJO_PRUDENCIAL';
+          nota.textContent = crit === 'FIJO_PRUDENCIAL'
+            ? `Cobra mínimo 1 bolsa ($${fmtPrecio}) por entrega (o consumo real si lleva más).`
+            : `Cobra $${fmtPrecio} por cada bolsa efectivamente marcada en mesa de armado.`;
+        } else if (mod === 'PROPIO_GESTOR') {
+          nota.textContent = 'Cargo $0 al gestor. En mesa descuenta únicamente el stock de las bolsas del gestor.';
+        } else {
+          nota.textContent = 'Sin cargo de empaque ni descuento automático obligatorio en mesa.';
         }
       }
     }

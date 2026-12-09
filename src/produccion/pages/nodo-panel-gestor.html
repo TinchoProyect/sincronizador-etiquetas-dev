@@ -10928,6 +10928,25 @@
     function renderSeccionLiquidacion() {
       const esEc = esPerfilEcommerceGestor();
       const canastos = (GSTATE.liquidacionTablero?.lotes || []).filter(c => Number(c.nodo_id) === Number(GSTATE.nodo?.id));
+      const polEmp = GSTATE.nodo?.empaque_politica || null;
+      const cardPoliticaEmpaque = polEmp ? `
+        <div id="gestor-empaque-politica-card" class="card" style="background:${polEmp.modalidad === 'PROPIO_GESTOR' ? '#ecfdf5' : (polEmp.modalidad === 'DEPOSITO_ESTANDAR' ? '#fffbeb' : '#f8fafc')}; border:1px solid ${polEmp.modalidad === 'PROPIO_GESTOR' ? '#a7f3d0' : (polEmp.modalidad === 'DEPOSITO_ESTANDAR' ? '#fde68a' : 'var(--border)')}; margin-bottom:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
+            <div>
+              <div style="font-size:0.72rem; font-weight:800; color:var(--muted); text-transform:uppercase; letter-spacing:0.04em;">Condición de empaque en depósito</div>
+              <div style="font-size:0.95rem; font-weight:900; color:var(--text); margin-top:2px;">📦 ${esc(polEmp.titulo_gestor || 'Sin cargo de empaque en depósito')}</div>
+              <div style="font-size:0.8rem; color:var(--muted); margin-top:4px; line-height:1.4;">${esc(polEmp.descripcion_gestor || '')}</div>
+            </div>
+            <span style="padding:4px 10px; border-radius:999px; font-size:0.74rem; font-weight:900; background:#ffffff; border:1px solid var(--border); color:var(--text);">
+              ${polEmp.modalidad === 'DEPOSITO_ESTANDAR'
+                ? `${fmt(polEmp.costo_unitario_final || 0)} c/u (IVA inc.)`
+                : (polEmp.modalidad === 'PROPIO_GESTOR'
+                    ? `$0 · Stock propio${polEmp.stock_disponible != null ? `: ${polEmp.stock_disponible} u.` : ''}`
+                    : 'Sin cargo')}
+            </span>
+          </div>
+        </div>
+      ` : '';
 
       if (esEc) {
         const peds = (GSTATE.pedidos || []).filter(p => String(p.estado_operativo || '').toUpperCase() !== 'ANULADO');
@@ -10936,19 +10955,22 @@
         const totalBase = peds.reduce((a, p) => a + Number(p.total_base_lamda || 0), 0);
         const totalRetFiscal = peds.reduce((a, p) => a + Number(p.retencion_fiscal_margen || 0), 0);
         const totalFleteReal = peds.reduce((a, p) => a + Number(p.costo_flete_lamda ?? p.postal_costo_flete_lamda ?? 0), 0);
+        const totalEmpaqueReal = peds.reduce((a, p) => a + Number(p.costo_empaque_lamda || 0), 0);
         const totalUtilidadReal = peds.reduce((a, p) => {
           if (p.ganancia_total_gestor !== undefined && p.ganancia_total_gestor !== null) {
             return a + Number(p.ganancia_total_gestor || 0);
           }
           const flete = Number(p.costo_flete_lamda ?? p.postal_costo_flete_lamda ?? 0);
+          const empaque = Number(p.costo_empaque_lamda || 0);
           const retFiscal = Number(p.retencion_fiscal_margen || 0);
-          return a + (Number(p.total_vecino || 0) - Number(p.total_base_lamda || 0) - retFiscal - flete);
+          return a + (Number(p.total_vecino || 0) - Number(p.total_base_lamda || 0) - retFiscal - flete - empaque);
         }, 0);
         const cortesEmitidos = (GSTATE.liquidacionesNodo || []).filter(l =>
           String(l.tipo_liquidacion || '').toUpperCase() === 'CORTE_FULFILLMENT' || !l.lote_canasto_id
         );
 
         return `
+          ${cardPoliticaEmpaque}
           <div class="card">
             <div style="font-size:0.78rem; font-weight:800; color:var(--muted); text-transform:uppercase; margin-bottom:8px;">
               Resumen continuo de Ventas y Ganancias · ${esc(GSTATE.nodo?.nombre_marca || 'Tienda Online')}
@@ -10967,6 +10989,12 @@
                 <div style="font-size:0.72rem; color:var(--muted); font-weight:800; text-transform:uppercase;">Flete Postal Despachado</div>
                 <div style="font-size:1.15rem; font-weight:900; margin-top:3px;">-${fmt(totalFleteReal)}</div>
               </div>
+              ${(totalEmpaqueReal > 0 || polEmp?.modalidad === 'DEPOSITO_ESTANDAR') ? `
+                <div style="background:#fffdfb; border:1px solid var(--border); border-radius:12px; padding:12px;">
+                  <div style="font-size:0.72rem; color:var(--muted); font-weight:800; text-transform:uppercase;">Empaque Despacho</div>
+                  <div style="font-size:1.15rem; font-weight:900; margin-top:3px;">-${fmt(totalEmpaqueReal)}</div>
+                </div>
+              ` : ''}
               <div style="background:var(--ok-soft); border:1px solid rgba(47,111,78,0.25); border-radius:12px; padding:12px;">
                 <div style="font-size:0.72rem; color:var(--ok); font-weight:800; text-transform:uppercase;">Tu Ganancia Limpia</div>
                 <div style="font-size:1.18rem; font-weight:900; color:var(--ok); margin-top:3px;">${totalUtilidadReal >= 0 ? '+' : ''}${fmt(totalUtilidadReal)}</div>
@@ -10988,7 +11016,7 @@
                     <div>
                       <div style="font-weight:900; font-size:0.9rem; color:var(--text);">🧾 ${esc(ct.codigo_liquidacion)} · ${ct.cantidad_ordenes || 0} orden(es)</div>
                       <div style="font-size:0.78rem; color:var(--muted); margin-top:2px;">
-                        Facturado: <strong>${fmt(ct.total_venta_vecinos)}</strong> · Base: -${fmt(ct.total_base_lamda)} · IVA/IIBB s/margen: -${fmt(ct.total_retencion_fiscal_margen || 0)} · Flete postal: -${fmt(ct.total_costo_flete_lamda || 0)}
+                        Facturado: <strong>${fmt(ct.total_venta_vecinos)}</strong> · Base: -${fmt(ct.total_base_lamda)} · IVA/IIBB s/margen: -${fmt(ct.total_retencion_fiscal_margen || 0)} · Flete postal: -${fmt(ct.total_costo_flete_lamda || 0)}${Number(ct.total_costo_empaque_lamda || 0) > 0 ? ` · Empaque: -${fmt(ct.total_costo_empaque_lamda || 0)}` : ''}
                       </div>
                     </div>
                     <div style="text-align:right;">
@@ -11005,13 +11033,14 @@
 
       if (canastos.length === 0) {
         return `
+          ${cardPoliticaEmpaque}
           <div class="card" style="text-align:center; padding:28px 20px; color:var(--muted);">
             Aún no hay lotes de pedidos cerrados para liquidar en tu tienda.
           </div>
         `;
       }
 
-      return canastos.map(c => {
+      return cardPoliticaEmpaque + canastos.map(c => {
         const liq = c.cuadro_liquidacion || {};
         const transfAcreditadas = Number(liq.transferencias_conciliadas_lamda || 0);
         const transfEsperadas = Number(liq.transferencias_esperadas || 0);
@@ -11041,6 +11070,7 @@
                 <div style="font-size:0.72rem; color:var(--muted); font-weight:800; text-transform:uppercase;">Costo Base Lote</div>
                 <div style="font-size:1.18rem; font-weight:900; margin-top:3px;">-${fmt(liq.total_base_lamda)}</div>
                 ${Number(liq.total_retencion_fiscal_margen || 0) > 0 ? `<div style="font-size:0.71rem; color:var(--muted); margin-top:2px;">IVA/IIBB s/margen: -${fmt(liq.total_retencion_fiscal_margen)}</div>` : ''}
+                ${Number(liq.total_costo_empaque_lamda || 0) > 0 ? `<div style="font-size:0.71rem; color:var(--muted); margin-top:2px;">Empaque: -${fmt(liq.total_costo_empaque_lamda)}</div>` : ''}
               </div>
               <div style="background:var(--ok-soft); border:1px solid rgba(47,111,78,0.25); border-radius:12px; padding:12px;">
                 <div style="font-size:0.72rem; color:var(--ok); font-weight:800; text-transform:uppercase;">Tu Ganancia Limpia</div>

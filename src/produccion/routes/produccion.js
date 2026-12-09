@@ -7939,6 +7939,96 @@ router.patch('/listas/:listaId/articulos/:sku/exencion-margen', async (req, res)
     }
 });
 
+// =========================================================================
+// EMPAQUE EN MESA DE ARMADO & ETIQUETAS LAMDA AGRUPADAS
+// =========================================================================
+router.get('/insumos-empaque', async (req, res) => {
+    try {
+        const db = req.db || pool;
+        const r = await db.query(
+            `SELECT i.id, i.codigo, i.nombre, i.descripcion, i.unidad_medida,
+                    COALESCE(i.stock_actual, 0)::numeric(14,2) AS stock_actual,
+                    COALESCE(i.costo_patron, 0)::numeric(14,2) AS costo_patron,
+                    i.sector_id, i.rol_ingrediente, i.es_insumo, i.es_envase_fraccionamiento
+             FROM public.ingredientes i
+             WHERE COALESCE(i.activo, true) = true
+               AND COALESCE(i.es_insumo, false) = true
+               AND COALESCE(i.es_envase_fraccionamiento, false) = false
+             ORDER BY (CASE WHEN i.id = 199 THEN 0 ELSE 1 END), i.nombre ASC`
+        );
+        return res.json({ success: true, data: r.rows, items: r.rows });
+    } catch (err) {
+        console.error('❌ Error en GET /insumos-empaque:', err);
+        return res.status(500).json({ success: false, error: err.message });
+    }
+});
+
+router.post('/etiquetas/lamda-manual', async (req, res) => {
+    try {
+        const {
+            textoPrincipal = 'LAMDA',
+            textoSecundario = '221-6615746',
+            textoAdicional = '',
+            cantidad = 1,
+            origen = 'MANUAL'
+        } = req.body || {};
+
+        const cantInt = parseInt(cantidad, 10);
+        if (!Number.isFinite(cantInt) || cantInt < 1 || cantInt > 200) {
+            return res.status(400).json({
+                success: false,
+                error: 'La cantidad de etiquetas debe ser un entero entre 1 y 200.'
+            });
+        }
+
+        const { imprimirEtiquetaManual } = require('../../scripts/etiquetaTextoManual');
+        const despacho = await imprimirEtiquetaManual({
+            textoPrincipal: String(textoPrincipal || 'LAMDA').trim(),
+            textoSecundario: String(textoSecundario || '221-6615746').trim(),
+            textoAdicional: String(textoAdicional || '').trim(),
+            cantidad: cantInt,
+            tipoEtiqueta: cantInt > 2 ? 'ETIQUETA_LAMDA_LOTE' : 'ETIQUETA_LAMDA_MANUAL'
+        });
+
+        return res.json({
+            success: true,
+            origen,
+            cantidad_etiquetas: despacho.cantidad_etiquetas || cantInt,
+            filas_rollo: despacho.filas_rollo || Math.ceil(cantInt / 2),
+            despacho: {
+                ok: despacho.ok !== false,
+                mode: despacho.mode || 'ENVIADA',
+                queue_id: despacho.queue_id || null
+            }
+        });
+    } catch (err) {
+        console.error('❌ Error en POST /etiquetas/lamda-manual:', err);
+        return res.status(500).json({ success: false, error: err.message });
+    }
+});
+
+router.post('/etiquetas/comandos-mesa', async (req, res) => {
+    try {
+        const incluirOnOff = req.body?.incluir_on_off !== false;
+        const { imprimirStickersComandosMesa } = require('../../scripts/etiquetaTextoManual');
+        const resultado = await imprimirStickersComandosMesa({ incluirOnOff });
+        return res.json({
+            success: true,
+            filas_rollo: resultado.filas_rollo,
+            codigos: resultado.codigos,
+            zpl: resultado.zpl,
+            despacho: {
+                ok: resultado.ok !== false,
+                mode: resultado.mode || 'ENVIADA',
+                queue_id: resultado.queue_id || null
+            }
+        });
+    } catch (err) {
+        console.error('❌ Error en POST /etiquetas/comandos-mesa:', err);
+        return res.status(500).json({ success: false, error: err.message });
+    }
+});
+
 module.exports = router;
 
 

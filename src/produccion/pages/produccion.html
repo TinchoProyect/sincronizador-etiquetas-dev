@@ -2233,6 +2233,12 @@
                                 title="Imprimir Etiquetas LAMDA">
                                 🏷️ Imprimir Etiqueta LAMDA
                             </button>
+                            <button type="button" id="btn-imprimir-stickers-mesa" onclick="if(window.imprimirStickersMesaArmado) window.imprimirStickersMesaArmado()"
+                                class="prod-quick-btn"
+                                style="background:#0f766e; color:#fff; border:none;"
+                                title="Imprimir stickers Code128 de comandos fijos para pegar en la mesa (CON 1 BOLSA, CON 2 BOLSAS, SIN BOLSA, CMD-ON, CMD-OFF)">
+                                🏷️ Stickers de Mesa (Bolsas)
+                            </button>
                             <button type="button" id="btn-abrir-caja-global"
                                 class="prod-quick-btn prod-quick-btn-caja"
                                 title="Abrir Caja Cerrada y desempacar a unidades Búnker">
@@ -2679,6 +2685,18 @@
                                     </tbody>
                                 </table>
                             </div>
+                            <!-- Selector rápido de empaque en mesa -->
+                            <div id="armar-empaque-bar" style="margin-top: 14px; padding: 12px 14px; border: 1.5px solid #cbd5e1; border-radius: 8px; background: #f8fafc;">
+                                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                                    <strong style="font-size: 0.95em; color: #0f172a;">🛍️ Empaque en Mesa de Armado</strong>
+                                    <span id="armar-empaque-info" style="font-size: 0.85em; color: #475569;">Insumo opcional</span>
+                                </div>
+                                <div style="display:flex; gap:8px; flex-wrap:wrap;" id="armar-empaque-chips">
+                                    <button type="button" class="armar-empaque-chip admin-button" data-bolsas="0" onclick="seleccionarEmpaqueManualModal(0)" style="background:#e2e8f0; color:#1e293b; padding:7px 14px; font-weight:700;">🚫 Sin bolsa</button>
+                                    <button type="button" class="armar-empaque-chip admin-button" data-bolsas="1" onclick="seleccionarEmpaqueManualModal(1)" style="background:#e2e8f0; color:#1e293b; padding:7px 14px; font-weight:700;">🛍️ 1 Bolsa</button>
+                                    <button type="button" class="armar-empaque-chip admin-button" data-bolsas="2" onclick="seleccionarEmpaqueManualModal(2)" style="background:#e2e8f0; color:#1e293b; padding:7px 14px; font-weight:700;">🛍️ 2 Bolsas</button>
+                                </div>
+                            </div>
                         </div>
 
                         <div class="modal-footer">
@@ -2695,16 +2713,37 @@
                 <!-- Modal para Verificación Continua ("Manos Libres") -->
                 <div id="modal-verificacion-continua" class="modal-overlay" style="display:none; z-index: 10001;">
                     <div class="modal-content modal-armar-grande" style="max-width: 95vw; width: 1000px; height: 90vh; display: flex; flex-direction: column;">
-                        <div class="modal-header" id="vc-modal-header" style="background-color: #6c757d; color: white; transition: background-color 0.3s ease;">
+                        <div class="modal-header" id="vc-modal-header" style="background-color: #6c757d; color: white; transition: background-color 0.3s ease; display:flex; align-items:center; justify-content:space-between; gap:12px;">
                             <h3 style="color: white; margin: 0; display: flex; align-items: center; gap: 10px;">
                                 <span id="vc-header-icon">🔄</span>
                                 Verificación Continua - <span id="vc-estado-texto" style="font-weight: 800; letter-spacing: 1px;">ESPERANDO PEDIDO</span>
                             </h3>
-                            <button class="modal-close" style="color: white; font-size: 30px;" aria-label="Cerrar modal"
-                                onclick="if(window.cerrarVerificacionContinua) window.cerrarVerificacionContinua()">&times;</button>
+                            <div style="display:flex; align-items:center; gap:10px;">
+                                <button type="button" id="btn-vc-stickers-mesa"
+                                    onclick="if(window.vc_imprimirStickersMesa) window.vc_imprimirStickersMesa()"
+                                    style="background:rgba(255,255,255,0.18); color:#fff; border:1px solid rgba(255,255,255,0.45); border-radius:6px; padding:6px 12px; font-size:12.5px; font-weight:700; cursor:pointer;">
+                                    🏷️ Stickers de Mesa (Bolsas)
+                                </button>
+                                <button class="modal-close" style="color: white; font-size: 30px;" aria-label="Cerrar modal"
+                                    onclick="if(window.cerrarVerificacionContinua) window.cerrarVerificacionContinua()">&times;</button>
+                            </div>
                         </div>
 
                         <div class="modal-body" style="flex: 1; display: flex; flex-direction: column; overflow: hidden; padding: 25px;">
+                            <!-- Barra Acumulador de Etiquetas ET-LAMDA para Pedidos Tradicionales -->
+                            <div id="vc-lote-lamda-bar" style="display: none; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; padding: 10px 16px; border: 2px solid #f59e0b; border-radius: 8px; background: #fffbeb; color: #92400e;">
+                                <div style="font-size: 1.02em; font-weight: 700;">
+                                    🏷️ Etiquetas LAMDA acumuladas para imprimir al finalizar (CMD-OFF):
+                                    <span id="vc-lote-lamda-count" style="display:inline-block; background:#d97706; color:#fff; padding:2px 10px; border-radius:99px; font-weight:800; margin-left:4px;">0</span>
+                                    <span id="vc-lote-lamda-filas" style="font-size:0.88em; font-weight:600; color:#78350f; margin-left:6px;">(0 filas en rollo)</span>
+                                </div>
+                                <button type="button" id="btn-vc-imprimir-lote-ahora"
+                                    onclick="if(window.vc_despacharLoteEtiquetasLamdaSiPendientes) window.vc_despacharLoteEtiquetasLamdaSiPendientes('BOTON_AHORA')"
+                                    style="background:#b45309; color:#fff; border:none; border-radius:6px; padding:7px 14px; font-size:0.9em; font-weight:700; cursor:pointer; white-space:nowrap;">
+                                    🖨️ Imprimir lote ahora
+                                </button>
+                            </div>
+
                             <!-- Campo de escaneo Central (Auto-foco) -->
                             <div class="scanner-section" id="vc-scanner-box" style="border: 3px solid #6c757d; background: #f8f9fa; border-radius: 8px; padding: 20px; transition: border-color 0.3s ease;">
                                 <label for="vc-scanner-input" id="vc-scanner-label" style="color: #6c757d; font-size: 1.2em;">Escanear Hoja de Pedido:</label>
@@ -2712,6 +2751,31 @@
                                     placeholder="Escanee código de barras..." autocomplete="off" 
                                     style="border: 2px solid #ccc; font-size: 24px; padding: 20px; font-weight: bold; background-color: #ffffff; color: #333; text-align: center;">
                                 <div id="vc-scanner-feedback" class="feedback-message" style="font-size: 1.2em; text-align: center; margin-top: 15px;"></div>
+                            </div>
+
+                            <!-- Panel de Confirmación de Empaque en Mesa (Nodos con empaque configurado) -->
+                            <div id="vc-empaque-panel" style="display: none; margin-top: 12px; padding: 16px 20px; border: 2.5px solid #0f766e; border-radius: 10px; background: #f0fdfa;">
+                                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                                    <div>
+                                        <div id="vc-empaque-titulo" style="font-size:1.18em; font-weight:800; color:#115e59;">🛍️ ¿Lleva bolsa de empaque?</div>
+                                        <div id="vc-empaque-subtitulo" style="font-size:0.95em; color:#0f766e; margin-top:2px;">Pistoleá el código fijo pegado en tu mesa o tocá un botón:</div>
+                                    </div>
+                                    <span id="vc-empaque-stock-badge" style="background:#ccfbf1; color:#115e59; border:1px solid #5eead4; border-radius:99px; padding:4px 12px; font-weight:800; font-size:0.92em;">Stock: -</span>
+                                </div>
+                                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:10px;">
+                                    <button type="button" id="btn-vc-empaque-1" onclick="if(window.vc_confirmarEmpaqueMesa) window.vc_confirmarEmpaqueMesa(1)"
+                                        style="background:#0f766e; color:#fff; border:none; border-radius:8px; padding:14px 12px; font-size:1.05em; font-weight:800; cursor:pointer;">
+                                        🛍️ CON 1 BOLSA<br><small style="font-weight:600; opacity:0.9;">Código: CMD-BOLSA-1</small>
+                                    </button>
+                                    <button type="button" id="btn-vc-empaque-2" onclick="if(window.vc_confirmarEmpaqueMesa) window.vc_confirmarEmpaqueMesa(2)"
+                                        style="background:#0369a1; color:#fff; border:none; border-radius:8px; padding:14px 12px; font-size:1.05em; font-weight:800; cursor:pointer;">
+                                        🛍️ CON 2 BOLSAS<br><small style="font-weight:600; opacity:0.9;">Código: CMD-BOLSA-2</small>
+                                    </button>
+                                    <button type="button" id="btn-vc-empaque-0" onclick="if(window.vc_confirmarEmpaqueMesa) window.vc_confirmarEmpaqueMesa(0)"
+                                        style="background:#475569; color:#fff; border:none; border-radius:8px; padding:14px 12px; font-size:1.05em; font-weight:800; cursor:pointer;">
+                                        🚫 SIN BOLSA<br><small style="font-weight:600; opacity:0.9;">Código: CMD-SIN-BOLSA</small>
+                                    </button>
+                                </div>
                             </div>
 
                             <!-- Header Informativo del Pedido Activo -->
@@ -3202,7 +3266,7 @@
         </div>
     </div>
 
-    <script src="/js/produccion.js?v=8.7_nodos_marca_blanca_scanner"></script>
+    <script src="/js/produccion.js?v=8.8_empaque_y_lote_lamda"></script>
     <script src="/js/produccion-resumen-expandible.js?v=18.2"></script>
     <script src="/js/modal-pack-dual-search.js?v=3.0"></script>
     <script src="/js/configurar-carros-ui.js?v=2.6_render_atomico_sin_duplicados"></script>
@@ -3210,7 +3274,7 @@
     <script src="/js/modal-abrir-caja.js?v=5.2_sin_fechas_multilote"></script>
 
     <!-- Script Máquina Estados Verificación Continua -->
-    <script src="/js/verificacion-continua.js?v=1.8_nodos_scanner"></script>
+    <script src="/js/verificacion-continua.js?v=1.9_empaque_y_lote_lamda"></script>
 
     <!-- Script para funcionalidad de secciones colapsables y menú Gestión y Trazabilidad -->
     <script>

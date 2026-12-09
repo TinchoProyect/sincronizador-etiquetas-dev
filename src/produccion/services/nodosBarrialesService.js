@@ -970,6 +970,190 @@ function cotizarEnvioPostalPorCp(configPaqueteriaRaw = {}, cpRaw = '', subtotalP
     };
 }
 
+const MODALIDADES_EMPAQUE_NODO = new Set(['LAMDA_ESTANDAR', 'PROPIO_GESTOR', 'SIN_EMPAQUE']);
+const CRITERIOS_COBRO_EMPAQUE_NODO = new Set(['FIJO_PRUDENCIAL', 'CONSUMO_REAL']);
+
+/**
+ * Normaliza la política de empaque (bolsas de armado) de un Nodo.
+ * - LAMDA_ESTANDAR: bolsa provista por depósito (default id = 199, $300 + IVA = $363).
+ * - PROPIO_GESTOR: bolsas propias entregadas por el Gestor al depósito ($0, descuenta su inventario físico).
+ * - SIN_EMPAQUE: sin bolsa asignada por defecto.
+ */
+function normalizarConfigEmpaqueNodo(raw = {}, slugHint = '') {
+    const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+    const slugLower = String(slugHint || '').trim().toLowerCase();
+    const defMod = slugLower === 'pulpha' ? 'LAMDA_ESTANDAR' : 'SIN_EMPAQUE';
+    const modUpper = String(src.modalidad || defMod).trim().toUpperCase();
+    const modalidad = MODALIDADES_EMPAQUE_NODO.has(modUpper) ? modUpper : defMod;
+
+    const defCrit = (modalidad === 'LAMDA_ESTANDAR' && slugLower === 'pulpha') ? 'FIJO_PRUDENCIAL' : 'CONSUMO_REAL';
+    const critUpper = String(src.criterio_cobro || defCrit).trim().toUpperCase();
+    const criterio_cobro = CRITERIOS_COBRO_EMPAQUE_NODO.has(critUpper) ? critUpper : 'CONSUMO_REAL';
+
+    const insumoRaw = Number(src.insumo_id);
+    let insumo_id = Number.isInteger(insumoRaw) && insumoRaw > 0 ? insumoRaw : null;
+    if (modalidad === 'LAMDA_ESTANDAR' && !insumo_id) {
+        insumo_id = 199;
+    } else if (modalidad === 'SIN_EMPAQUE' && src.insumo_id === undefined) {
+        insumo_id = null;
+    }
+
+    let costo_unitario_neto = 0;
+    let alicuota_iva_pct = normalizarAlicuotaFiscalNodo(src.alicuota_iva_pct, 21);
+    if (modalidad === 'LAMDA_ESTANDAR') {
+        const costoNum = Number(src.costo_unitario_neto !== undefined && src.costo_unitario_neto !== '' ? src.costo_unitario_neto : 300);
+        costo_unitario_neto = Number.isFinite(costoNum) && costoNum >= 0 ? Number(costoNum.toFixed(2)) : 300;
+    } else if (modalidad === 'PROPIO_GESTOR') {
+        costo_unitario_neto = 0;
+        alicuota_iva_pct = 0;
+    } else {
+        costo_unitario_neto = 0;
+    }
+
+    return {
+        modalidad,
+        insumo_id,
+        criterio_cobro,
+        costo_unitario_neto,
+        alicuota_iva_pct
+    };
+}
+
+/**
+ * Calcula las cantidades físicas y facturadas más el desglose Neto + IVA = Total Final
+ * de empaque para un pedido según la configuración vigente del Nodo.
+ */
+function calcularImporteEmpaquePedido(configEmpaqueRaw = {}, cantidadUsadaMesa = 0, slugHint = '') {
+    const cfg = normalizarConfigEmpaqueNodo(configEmpaqueRaw, slugHint);
+    const usada = Math.max(0, Math.round(Number(cantidadUsadaMesa || 0)));
+
+    let facturada = 0;
+    if (cfg.modalidad === 'LAMDA_ESTANDAR') {
+        facturada = cfg.criterio_cobro === 'FIJO_PRUDENCIAL' ? Math.max(1, usada) : usada;
+    } else if (cfg.modalidad === 'PROPIO_GESTOR') {
+        facturada = 0;
+    } else {
+        facturada = 0;
+    }
+
+    const costoUnit = cfg.modalidad === 'LAMDA_ESTANDAR' ? Number(cfg.costo_unitario_neto || 0) : 0;
+    const ivaPct = cfg.modalidad === 'LAMDA_ESTANDAR' ? Number(cfg.alicuota_iva_pct ?? 21) : 0;
+    const neto = Number((facturada * costoUnit).toFixed(2));
+    const iva = Number((neto * (ivaPct / 100)).toFixed(2));
+    const total = Number((neto + iva).toFixed(2));
+
+    return {
+        modalidad: cfg.modalidad,
+        criterio_cobro: cfg.criterio_cobro,
+        insumo_id: cfg.insumo_id,
+        cantidad_usada: usada,
+        cantidad_facturada: facturada,
+        costo_unitario_neto: costoUnit,
+        alicuota_iva_pct: ivaPct,
+        costo_empaque_neto: neto,
+        iva_empaque: iva,
+        costo_empaque_lamda: total
+    };
+}
+
+/**
+ * Proyección estrictamente Marca Blanca (0-"LAMDA") de la política de empaque para el Panel del Gestor.
+ */
+function sanitizarInfoEmpaqueParaGestor(configEmpaqueRaw = {}, insumoRow = null, slugHint = '') {
+    const cfg = normalizarConfigEmpaqueNodo(configEmpaqueRaw, slugHint);
+    const netoUnit = cfg.modalidad === 'LAMDA_ESTANDAR' ? Number(cfg.costo_unitario_neto || 0) : 0;
+    const ivaPct = cfg.modalidad === 'LAMDA_ESTANDAR' ? Number(cfg.alicuota_iva_pct ?? 21) : 0;
+    const finalUnit = Number((netoUnit * (1 + ivaPct / 100)).toFixed(2));
+    const stockActual = insumoRow && insumoRow.stock_actual != null
+        ? Number(Number(insumoRow.stock_actual).toFixed(2))
+        : null;
+    const nombreInsumoLimpio = insumoRow?.nombre
+        ? String(insumoRow.nombre).replace(/lamda/ig, 'depósito').trim()
+        : null;
+
+    let titulo = 'Sin cargo de empaque en depósito';
+    let descripcion = 'Este nodo opera sin cargo adicional por bolsas de despacho.';
+    if (cfg.modalidad === 'LAMDA_ESTANDAR') {
+        titulo = 'Empaque provisto por depósito';
+        const critTxt = cfg.criterio_cobro === 'FIJO_PRUDENCIAL'
+            ? 'Se computa 1 bolsa base por entrega (o consumo real si lleva más)'
+            : 'Se computa únicamente según las bolsas usadas en el armado';
+        descripcion = `$${netoUnit.toLocaleString('es-AR')} + IVA ${ivaPct}% ($${finalUnit.toLocaleString('es-AR')} final c/u). ${critTxt}.`;
+    } else if (cfg.modalidad === 'PROPIO_GESTOR') {
+        titulo = 'Bolsas propias en depósito ($0)';
+        descripcion = `Cargo $0 por bolsa. Se descuenta del stock propio guardado en depósito${stockActual !== null ? `: ${stockActual} u. disponibles` : ''}.`;
+    }
+
+    return {
+        modalidad: cfg.modalidad === 'LAMDA_ESTANDAR' ? 'DEPOSITO_ESTANDAR' : cfg.modalidad,
+        criterio_cobro: cfg.criterio_cobro,
+        titulo_gestor: titulo,
+        descripcion_gestor: descripcion,
+        costo_unitario_neto: netoUnit,
+        alicuota_iva_pct: ivaPct,
+        costo_unitario_final: finalUnit,
+        insumo_nombre: nombreInsumoLimpio,
+        stock_disponible: stockActual
+    };
+}
+
+async function actualizarConfigEmpaqueNodo(nodoId, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const nid = Number(nodoId || 0);
+    if (!nid) throw new Error('ID de Nodo requerido.');
+
+    const exRes = await db.query(
+        'SELECT id, slug, config_empaque FROM public.nodos_maestro WHERE id = $1 LIMIT 1',
+        [nid]
+    );
+    if (exRes.rows.length === 0) {
+        const err = new Error('Nodo no encontrado.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const nodo = exRes.rows[0];
+    const previa = normalizarConfigEmpaqueNodo(nodo.config_empaque, nodo.slug);
+    const nueva = normalizarConfigEmpaqueNodo({
+        ...previa,
+        ...(payload && typeof payload === 'object' ? payload : {})
+    }, nodo.slug);
+
+    if (nueva.modalidad === 'LAMDA_ESTANDAR' && !nueva.insumo_id) {
+        nueva.insumo_id = 199;
+    }
+    if (nueva.modalidad === 'PROPIO_GESTOR' && !nueva.insumo_id) {
+        throw new Error('En modalidad Bolsas Propias del Gestor debés seleccionar el insumo correspondiente.');
+    }
+
+    let insumoRow = null;
+    if (nueva.insumo_id) {
+        const ingRes = await db.query(
+            `SELECT id, codigo, nombre, stock_actual, costo_patron, COALESCE(es_insumo, false) AS es_insumo
+             FROM public.ingredientes WHERE id = $1 LIMIT 1`,
+            [nueva.insumo_id]
+        );
+        if (ingRes.rows.length === 0 || !ingRes.rows[0].es_insumo) {
+            throw new Error(`El insumo seleccionado (#${nueva.insumo_id}) no existe o no está marcado como insumo.`);
+        }
+        insumoRow = ingRes.rows[0];
+    }
+
+    const upd = await db.query(
+        `UPDATE public.nodos_maestro
+         SET config_empaque = $2::jsonb,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING *`,
+        [nid, JSON.stringify(nueva)]
+    );
+
+    return {
+        nodo: upd.rows[0],
+        config_empaque: nueva,
+        insumo: insumoRow
+    };
+}
+
 // Paleta exacta muestreada píxel a píxel desde assets-paraiso/Paraiso Color Horizontal.png
 const TEMA_VISUAL_PARAISO_OFICIAL = {
     paleta: {
@@ -6463,6 +6647,48 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
                   UPPER(COALESCE(portada_modo, 'AUTO')) = 'OCULTA'
                   OR jsonb_array_length(COALESCE(fotos_vidriera, '[]'::jsonb)) > 0
               );
+
+            CREATE TABLE IF NOT EXISTS public.presupuestos_empaques_insumos (
+                id SERIAL PRIMARY KEY,
+                presupuesto_id INTEGER NOT NULL,
+                id_presupuesto_ext VARCHAR(80),
+                pedido_vecino_id INTEGER REFERENCES public.nodos_pedidos_vecinos(id) ON DELETE SET NULL,
+                nodo_id INTEGER REFERENCES public.nodos_maestro(id) ON DELETE SET NULL,
+                ingrediente_id INTEGER NOT NULL REFERENCES public.ingredientes(id) ON DELETE RESTRICT,
+                cantidad NUMERIC(10,3) NOT NULL CHECK (cantidad > 0),
+                modalidad_empaque VARCHAR(30) NOT NULL DEFAULT 'LAMDA_ESTANDAR',
+                costo_unitario_neto NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+                alicuota_iva_pct NUMERIC(5,2) NOT NULL DEFAULT 21.00,
+                iva_monto NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+                costo_total_final NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+                movimiento_ingrediente_id INTEGER REFERENCES public.ingredientes_movimientos(id) ON DELETE SET NULL,
+                origen VARCHAR(40) NOT NULL DEFAULT 'VERIFICACION_CONTINUA',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_presup_empaques_presupuesto_id
+                ON public.presupuestos_empaques_insumos (presupuesto_id);
+            CREATE INDEX IF NOT EXISTS idx_presup_empaques_pedido_vecino_id
+                ON public.presupuestos_empaques_insumos (pedido_vecino_id);
+            CREATE INDEX IF NOT EXISTS idx_presup_empaques_ingrediente_id
+                ON public.presupuestos_empaques_insumos (ingrediente_id);
+
+            ALTER TABLE public.nodos_maestro
+                ADD COLUMN IF NOT EXISTS config_empaque JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+            ALTER TABLE public.nodos_pedidos_vecinos
+                ADD COLUMN IF NOT EXISTS empaque_modalidad VARCHAR(30),
+                ADD COLUMN IF NOT EXISTS empaque_insumo_id INTEGER REFERENCES public.ingredientes(id) ON DELETE SET NULL,
+                ADD COLUMN IF NOT EXISTS empaque_cantidad_usada INTEGER NOT NULL DEFAULT 0,
+                ADD COLUMN IF NOT EXISTS empaque_cantidad_facturada INTEGER NOT NULL DEFAULT 0,
+                ADD COLUMN IF NOT EXISTS costo_empaque_neto NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+                ADD COLUMN IF NOT EXISTS iva_empaque NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+                ADD COLUMN IF NOT EXISTS costo_empaque_lamda NUMERIC(14,2) NOT NULL DEFAULT 0.00;
+
+            ALTER TABLE public.nodos_liquidaciones_lote
+                ADD COLUMN IF NOT EXISTS total_costo_empaque_neto NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+                ADD COLUMN IF NOT EXISTS total_iva_empaque NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+                ADD COLUMN IF NOT EXISTS total_costo_empaque_lamda NUMERIC(14,2) NOT NULL DEFAULT 0.00;
         `);
 
         // Garantizar de forma idempotente todos los índices UNIQUE del módulo Nodos
@@ -8630,6 +8856,7 @@ async function obtenerEstadoCompletoNodos(opciones = {}) {
            nm.alicuota_iva_margen_pct, nm.alicuota_iibb_margen_pct, nm.cobro_efectivo_entrega,
            nm.config_ventanas_corte, nm.mostrar_ingredientes_tienda, nm.color_primario, nm.activo,
            nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local,
+           nm.config_empaque,
            nm.diccionario_textos, nm.plantilla_origen_id, nm.tema_visual, nm.logo_zpl_config,
            (nm.logo_original_base64 IS NOT NULL AND LENGTH(nm.logo_original_base64) > 0) AS tiene_logo_imagen,
            (nm.logo_zpl_gfa IS NOT NULL AND LENGTH(nm.logo_zpl_gfa) > 0) AS tiene_logo_zpl`;
@@ -9195,6 +9422,16 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
             }, { estricto: true })
             : (idExistente ? configPerfilPrevio : normalizarConfigPerfilPublico({}));
 
+        const configEmpaquePrevio = (existenteRow?.config_empaque && typeof existenteRow.config_empaque === 'object' && !Array.isArray(existenteRow.config_empaque))
+            ? existenteRow.config_empaque
+            : {};
+        const configEmpaqueEfectivo = normalizarConfigEmpaqueNodo(
+            (payload.config_empaque && typeof payload.config_empaque === 'object' && !Array.isArray(payload.config_empaque))
+                ? { ...configEmpaquePrevio, ...payload.config_empaque }
+                : configEmpaquePrevio,
+            slugBase
+        );
+
         let nodoGuardado;
         if (idExistente) {
             const upd = await client.query(
@@ -9249,6 +9486,7 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     config_perfil_publico = $49::jsonb,
                     lista_precio_bunker_id = $50,
                     cliente_operativo_id = $51,
+                    config_empaque = $52::jsonb,
                     updated_at = NOW()
                 WHERE id = $32
                 RETURNING *`,
@@ -9312,7 +9550,8 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     JSON.stringify(configRetiroLocalEfectiva),
                     JSON.stringify(configPerfilPublicoEfectivo),
                     listaPrecioBunkerIdEfectiva,
-                    clienteOperativo.cliente_operativo_id
+                    clienteOperativo.cliente_operativo_id,
+                    JSON.stringify(configEmpaqueEfectivo)
                 ]
             );
             nodoGuardado = upd.rows[0];
@@ -9385,9 +9624,9 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     bajada_marca, slug_historico, tema_visual,
                     perfil_operativo, modulos_activos, config_paqueteria, diccionario_textos, plantilla_origen_id,
                     alicuota_iva_margen_pct, alicuota_iibb_margen_pct, cobro_efectivo_entrega, config_retiro_local,
-                    config_perfil_publico, lista_precio_bunker_id, cliente_operativo_id
+                    config_perfil_publico, lista_precio_bunker_id, cliente_operativo_id, config_empaque
                 ) VALUES (
-                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$38,$14,$15,$16,$17,$18,$19,$32,$33,$34,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$35,$36,$37::jsonb,$39,$40::jsonb,$41::jsonb,$42::jsonb,$43,$44,$45,$46,$47::jsonb,$48::jsonb,$49,$50
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$38,$14,$15,$16,$17,$18,$19,$32,$33,$34,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$35,$36,$37::jsonb,$39,$40::jsonb,$41::jsonb,$42::jsonb,$43,$44,$45,$46,$47::jsonb,$48::jsonb,$49,$50,$51::jsonb
                 ) RETURNING *`,
                 [
                     codigoNodo,
@@ -9448,7 +9687,8 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     JSON.stringify(configRetiroLocalEfectiva),
                     JSON.stringify(configPerfilPublicoEfectivo),
                     listaPrecioBunkerIdEfectiva,
-                    clienteOperativo.cliente_operativo_id
+                    clienteOperativo.cliente_operativo_id,
+                    JSON.stringify(configEmpaqueEfectivo)
                 ]
             );
             nodoGuardado = ins.rows[0];
@@ -13104,10 +13344,32 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
         ? Number((pedidosCalificados.reduce((acc, px) => acc + Number(px.calificacion_estrellas || 0), 0) / totalCalificacionesNodo).toFixed(2))
         : null;
 
-    const { gestor_token: _omitGestorToken, gestor_password_hash: _omitGestorPasswordHash, ...nodoSinToken } = nodo;
+    const {
+        gestor_token: _omitGestorToken,
+        gestor_password_hash: _omitGestorPasswordHash,
+        config_empaque: _omitConfigEmpaqueRaw,
+        ...nodoSinToken
+    } = nodo;
+    let insumoEmpaqueRow = null;
+    const cfgEmpaqueNodo = normalizarConfigEmpaqueNodo(nodo.config_empaque, nodo.slug);
+    if (esVistaGestor && cfgEmpaqueNodo.insumo_id) {
+        const empIngRes = await db.query(
+            `SELECT id, codigo, nombre, stock_actual, costo_patron
+             FROM public.ingredientes
+             WHERE id = $1
+             LIMIT 1`,
+            [cfgEmpaqueNodo.insumo_id]
+        ).catch(() => ({ rows: [] }));
+        insumoEmpaqueRow = empIngRes.rows[0] || null;
+    }
+    const empaquePoliticaGestor = esVistaGestor
+        ? sanitizarInfoEmpaqueParaGestor(cfgEmpaqueNodo, insumoEmpaqueRow, nodo.slug)
+        : null;
+
     const nodoPublico = esVistaGestor
         ? {
             ...nodoSinToken,
+            empaque_politica: empaquePoliticaGestor,
             calificacion_promedio: promedioCalificacionNodo,
             total_calificaciones: totalCalificacionesNodo,
             tiene_password_gestor: Boolean(nodo.gestor_password_hash),
@@ -13224,6 +13486,9 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                     total_venta_vecinos, total_base_lamda,
                     COALESCE(total_envio_cobrado_clientes, 0) AS total_envio_cobrado_clientes,
                     COALESCE(total_costo_flete_lamda, 0) AS total_costo_flete_lamda,
+                    COALESCE(total_costo_empaque_neto, 0) AS total_costo_empaque_neto,
+                    COALESCE(total_iva_empaque, 0) AS total_iva_empaque,
+                    COALESCE(total_costo_empaque_lamda, 0) AS total_costo_empaque_lamda,
                     ganancia_neta_gestor, total_transferencias_lamda, total_efectivo_mano_gestor,
                     direccion_compensacion, monto_compensacion_final,
                     saldo_cta_cte_post_cierre, modalidad_cierre, observaciones,
@@ -18564,7 +18829,10 @@ async function confirmarRetiroCanastoPorGestor(canastoId, payload = {}) {
         const origenRetiro = String(payload.origen_evento || 'DESPACHO_LOTE_NODO').trim();
 
         const pedsActivosCanRes = await client.query(
-            `SELECT id, codigo_pedido, COALESCE(stock_descontado_deposito, false) AS stock_descontado_deposito
+            `SELECT id, codigo_pedido, COALESCE(stock_descontado_deposito, false) AS stock_descontado_deposito,
+                    COALESCE(costo_empaque_neto, 0)::numeric(14,2) AS costo_empaque_neto,
+                    COALESCE(iva_empaque, 0)::numeric(14,2) AS iva_empaque,
+                    COALESCE(costo_empaque_lamda, 0)::numeric(14,2) AS costo_empaque_lamda
              FROM public.nodos_pedidos_vecinos
              WHERE lote_canasto_id = $1
                AND COALESCE(estado_operativo, '') <> 'ANULADO'
@@ -18607,7 +18875,10 @@ async function confirmarRetiroCanastoPorGestor(canastoId, payload = {}) {
 
         const costoBaseCanasto = Number(canasto.total_base_lamda || 0);
         const retencionFiscalCanasto = Number(canasto.total_retencion_fiscal_margen || 0);
-        const montoDebitoLamda = Number((costoBaseCanasto + retencionFiscalCanasto).toFixed(2));
+        const costoEmpaqueCanasto = Number(
+            pedsActivosCanRes.rows.reduce((acc, r) => acc + Number(r.costo_empaque_lamda || 0), 0).toFixed(2)
+        );
+        const montoDebitoLamda = Number((costoBaseCanasto + retencionFiscalCanasto + costoEmpaqueCanasto).toFixed(2));
         let saldoResultante = 0;
         let movCcFacturaId = null;
 
@@ -18618,7 +18889,10 @@ async function confirmarRetiroCanastoPorGestor(canastoId, payload = {}) {
             const detFiscalTxt = retencionFiscalCanasto > 0
                 ? `: Base $${costoBaseCanasto.toLocaleString('es-AR')} + Ret. IVA/IIBB s/Margen $${retencionFiscalCanasto.toLocaleString('es-AR')}`
                 : '';
-            const descBase = `Retiro Canasto ${canasto.codigo_canasto} (${canasto.total_bolsas} pedidos vecinales - ${canasto.fecha_entrega_label})${detFiscalTxt}`;
+            const detEmpTxt = costoEmpaqueCanasto > 0
+                ? ` + Empaque $${costoEmpaqueCanasto.toLocaleString('es-AR')}`
+                : '';
+            const descBase = `Retiro Canasto ${canasto.codigo_canasto} (${canasto.total_bolsas} pedidos vecinales - ${canasto.fecha_entrega_label})${detFiscalTxt}${detEmpTxt}`;
             const descMovimiento = destCc.usaCuentaMadreUnificada
                 ? agregarReferenciaNodoADescripcion(descBase, canasto.nombre_marca)
                 : descBase;
@@ -18643,6 +18917,7 @@ async function confirmarRetiroCanastoPorGestor(canastoId, payload = {}) {
                         total_bolsas: canasto.total_bolsas,
                         costo_base_lamda: costoBaseCanasto,
                         retencion_fiscal_margen: retencionFiscalCanasto,
+                        costo_empaque_lamda: costoEmpaqueCanasto,
                         monto_debito_lamda: montoDebitoLamda,
                         total_venta_vecinos: Number(canasto.total_venta_vecinos || 0),
                         ganancia_estimada_gestor: Number(canasto.ganancia_estimada_gestor || 0)
@@ -18654,8 +18929,8 @@ async function confirmarRetiroCanastoPorGestor(canastoId, payload = {}) {
         }
 
         // Registrar también en el libro mayor específico de Nodos (signo = +1 por DEBITO)
-        const conceptoNodo = retencionFiscalCanasto > 0
-            ? `Débito por retiro de Canasto ${canasto.codigo_canasto} (${canasto.total_bolsas} bolsas · Base $${costoBaseCanasto.toLocaleString('es-AR')} + Ret. IVA/IIBB $${retencionFiscalCanasto.toLocaleString('es-AR')})`
+        const conceptoNodo = (retencionFiscalCanasto > 0 || costoEmpaqueCanasto > 0)
+            ? `Débito por retiro de Canasto ${canasto.codigo_canasto} (${canasto.total_bolsas} bolsas · Base $${costoBaseCanasto.toLocaleString('es-AR')}${retencionFiscalCanasto > 0 ? ` + Ret. IVA/IIBB $${retencionFiscalCanasto.toLocaleString('es-AR')}` : ''}${costoEmpaqueCanasto > 0 ? ` + Empaque $${costoEmpaqueCanasto.toLocaleString('es-AR')}` : ''})`
             : `Débito por retiro de Canasto ${canasto.codigo_canasto} (${canasto.total_bolsas} bolsas · ${canasto.fecha_entrega_label})`;
         await client.query(
             `INSERT INTO public.nodos_movimientos_cta_cte (
@@ -18848,6 +19123,9 @@ function calcularCuadroLiquidacionCanasto(canasto, pedidos = []) {
     let totalRetencionIvaMargen = 0;
     let totalRetencionIibbMargen = 0;
     let totalRetencionFiscalMargen = 0;
+    let totalEmpaqueNeto = 0;
+    let totalIvaEmpaque = 0;
+    let totalEmpaqueLamda = 0;
     let gananciaNetaGestor = 0;
 
     const ivaCanastoPct = normalizarAlicuotaFiscalNodo(canasto?.alicuota_iva_margen_pct, 21);
@@ -18879,7 +19157,10 @@ function calcularCuadroLiquidacionCanasto(canasto, pedidos = []) {
         const retFiscalPed = Number(p.retencion_fiscal_margen || 0);
         const retIvaPed = Number(p.retencion_iva_margen || 0);
         const retIibbPed = Number(p.retencion_iibb_margen || 0);
-        const ganGestor = Number(p.ganancia_total_gestor ?? Math.max(0, totVec - totBase - retFiscalPed));
+        const empNetoPed = Number(p.costo_empaque_neto || 0);
+        const empIvaPed = Number(p.iva_empaque || 0);
+        const empTotalPed = Number(p.costo_empaque_lamda || 0);
+        const ganGestor = Number((totVec - totBase - retFiscalPed - empTotalPed).toFixed(2));
 
         totalVentaVecinos += totVec;
         totalSubtotalProductos += subProd;
@@ -18888,6 +19169,9 @@ function calcularCuadroLiquidacionCanasto(canasto, pedidos = []) {
         totalRetencionIvaMargen += retIvaPed;
         totalRetencionIibbMargen += retIibbPed;
         totalRetencionFiscalMargen += retFiscalPed;
+        totalEmpaqueNeto += empNetoPed;
+        totalIvaEmpaque += empIvaPed;
+        totalEmpaqueLamda += empTotalPed;
         gananciaNetaGestor += ganGestor;
 
         const esEfectivo = String(p.medio_pago || '').toUpperCase() === 'EFECTIVO';
@@ -18921,16 +19205,16 @@ function calcularCuadroLiquidacionCanasto(canasto, pedidos = []) {
     const transfEnLamda = todosPagosConfirmados ? transferenciasConciliadasLamda : transferenciasEsperadas;
     const efectivoEnGestor = todosPagosConfirmados ? efectivoCobradoManoGestor : efectivoEsperado;
 
-    // A LAMDA le corresponde cubrir `totalBaseLamda + totalRetencionFiscalMargen` (IVA + IIBB sobre el margen).
+    // A LAMDA le corresponde cubrir `totalBaseLamda + totalRetencionFiscalMargen + totalEmpaqueLamda`.
     // Diferencia algebraica exacta: `transfEnLamda - totalACubrirLamda === gananciaNetaGestor - efectivoEnGestor`.
-    const totalACubrirLamda = Number((totalBaseLamda + totalRetencionFiscalMargen).toFixed(2));
+    const totalACubrirLamda = Number((totalBaseLamda + totalRetencionFiscalMargen + totalEmpaqueLamda).toFixed(2));
     const diferenciaCompensacion = Number((transfEnLamda - totalACubrirLamda).toFixed(2));
 
     let direccionCompensacion = 'SALDADO_EXACTO';
     let montoCompensacionFinal = 0;
     let tituloResultado = 'Cuenta Compensada en $0';
-    const labelObligacionLamda = totalRetencionFiscalMargen > 0
-        ? `$${totalACubrirLamda.toLocaleString('es-AR')} (Costo Base $${totalBaseLamda.toLocaleString('es-AR')} + Ret. IVA/IIBB s/Margen $${totalRetencionFiscalMargen.toLocaleString('es-AR')})`
+    const labelObligacionLamda = (totalRetencionFiscalMargen > 0 || totalEmpaqueLamda > 0)
+        ? `$${totalACubrirLamda.toLocaleString('es-AR')} (Costo Base $${totalBaseLamda.toLocaleString('es-AR')}${totalRetencionFiscalMargen > 0 ? ` + Ret. IVA/IIBB s/Margen $${totalRetencionFiscalMargen.toLocaleString('es-AR')}` : ''}${totalEmpaqueLamda > 0 ? ` + Empaque $${totalEmpaqueLamda.toLocaleString('es-AR')}` : ''})`
         : `$${totalBaseLamda.toLocaleString('es-AR')}`;
     let explicacionCompensacion = `Las transferencias recibidas en LAMDA coinciden exactamente con el total a cubrir (${labelObligacionLamda}).`;
 
@@ -18960,6 +19244,9 @@ function calcularCuadroLiquidacionCanasto(canasto, pedidos = []) {
         total_retencion_iva_margen: Number(totalRetencionIvaMargen.toFixed(2)),
         total_retencion_iibb_margen: Number(totalRetencionIibbMargen.toFixed(2)),
         total_retencion_fiscal_margen: Number(totalRetencionFiscalMargen.toFixed(2)),
+        total_costo_empaque_neto: Number(totalEmpaqueNeto.toFixed(2)),
+        total_iva_empaque: Number(totalIvaEmpaque.toFixed(2)),
+        total_costo_empaque_lamda: Number(totalEmpaqueLamda.toFixed(2)),
         total_a_cubrir_lamda: totalACubrirLamda,
         ganancia_neta_gestor: Number(gananciaNetaGestor.toFixed(2)),
         transferencias_esperadas: Number(transferenciasEsperadas.toFixed(2)),
@@ -18994,7 +19281,7 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
                    nm.gestor_nombre, nm.gestor_telefono, nm.barrio_zona, nm.direccion_retiro,
                    nm.alias_bancario_display, nm.cbu_display, nm.titular_display,
                    nm.color_primario, nm.codigo_bunker_cliente, nm.bunker_cliente_id,
-                   nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria,
+                   nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_empaque,
                    COALESCE(nm.alicuota_iva_margen_pct, 21.00)::numeric(5,2) AS alicuota_iva_margen_pct,
                    COALESCE(nm.alicuota_iibb_margen_pct, 4.00)::numeric(5,2) AS alicuota_iibb_margen_pct,
                    nm.cliente_madre_bunker_id, nm.codigo_bunker_cliente_madre,
@@ -19365,6 +19652,9 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
             let totalRetencionFiscalCorte = 0;
             let totalCostoFleteLamdaCorte = 0;
             let totalCoberturaFiscalFleteCorte = 0;
+            let totalCostoEmpaqueNetoCorte = 0;
+            let totalIvaEmpaqueCorte = 0;
+            let totalCostoEmpaqueLamdaCorte = 0;
             let utilidadNetaCreadorCorte = 0;
 
             const ivaTiendaPct = normalizarAlicuotaFiscalNodo(n.alicuota_iva_margen_pct, 21);
@@ -19380,7 +19670,10 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
                 const retIibb = Number(po.retencion_iibb_margen || 0);
                 const fleteLamda = Number(po.costo_flete_lamda ?? po.postal_costo_flete_lamda ?? 0);
                 const cobFlete = Number(po.postal_cobertura_fiscal_flete || 0);
-                const utilOrden = Number((ingBruto - baseLamda - retFiscal - fleteLamda - cobFlete).toFixed(2));
+                const empNeto = Number(po.costo_empaque_neto || 0);
+                const empIva = Number(po.iva_empaque || 0);
+                const empLamda = Number(po.costo_empaque_lamda || 0);
+                const utilOrden = Number((ingBruto - baseLamda - retFiscal - fleteLamda - cobFlete - empLamda).toFixed(2));
 
                 subtotalProductosCorte += subP;
                 envioCobradoClientesCorte += envCli;
@@ -19391,6 +19684,9 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
                 totalRetencionFiscalCorte += retFiscal;
                 totalCostoFleteLamdaCorte += fleteLamda;
                 totalCoberturaFiscalFleteCorte += cobFlete;
+                totalCostoEmpaqueNetoCorte += empNeto;
+                totalIvaEmpaqueCorte += empIva;
+                totalCostoEmpaqueLamdaCorte += empLamda;
                 utilidadNetaCreadorCorte += utilOrden;
             }
 
@@ -19417,6 +19713,9 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
                     retencion_fiscal_margen: Number(totalRetencionFiscalCorte.toFixed(2)),
                     costo_flete_lamda: Number(totalCostoFleteLamdaCorte.toFixed(2)),
                     cobertura_fiscal_flete: Number(totalCoberturaFiscalFleteCorte.toFixed(2)),
+                    costo_empaque_neto: Number(totalCostoEmpaqueNetoCorte.toFixed(2)),
+                    iva_empaque: Number(totalIvaEmpaqueCorte.toFixed(2)),
+                    costo_empaque_lamda: Number(totalCostoEmpaqueLamdaCorte.toFixed(2)),
                     utilidad_neta_creador: Number(utilidadNetaCreadorCorte.toFixed(2))
                 },
                 cortes_cerrados: cortesPorNodo.get(nid) || []
@@ -20300,7 +20599,22 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
     if (costoFleteLamda <= 0 && envioCobradoCliOrd <= 0) {
         coberturaFiscalFlete = 0;
     }
-    const montoDebitoTotal = Number((costoBaseLamda + retencionFiscalMargen + costoFleteLamda + coberturaFiscalFlete).toFixed(2));
+    let calcEmpaqueOrd = {
+        modalidad: ped.empaque_modalidad || null,
+        insumo_id: ped.empaque_insumo_id ? Number(ped.empaque_insumo_id) : null,
+        cantidad_usada: Number(ped.empaque_cantidad_usada || 0),
+        cantidad_facturada: Number(ped.empaque_cantidad_facturada || 0),
+        costo_empaque_neto: Number(ped.costo_empaque_neto || 0),
+        iva_empaque: Number(ped.iva_empaque || 0),
+        costo_empaque_lamda: Number(ped.costo_empaque_lamda || 0)
+    };
+    if (!calcEmpaqueOrd.modalidad && ped.config_empaque && typeof ped.config_empaque === 'object') {
+        calcEmpaqueOrd = calcularImporteEmpaquePedido(ped.config_empaque, calcEmpaqueOrd.cantidad_usada, ped.nodo_slug || '');
+    }
+    const costoEmpaqueNeto = Number(calcEmpaqueOrd.costo_empaque_neto || 0);
+    const ivaEmpaque = Number(calcEmpaqueOrd.iva_empaque || 0);
+    const costoEmpaqueLamda = Number(calcEmpaqueOrd.costo_empaque_lamda || 0);
+    const montoDebitoTotal = Number((costoBaseLamda + retencionFiscalMargen + costoFleteLamda + coberturaFiscalFlete + costoEmpaqueLamda).toFixed(2));
     const operadorLabel = formatearOperadorPostalLabel(guiaResuelta.operador_postal);
     const modoImposicion = String(extraEp.modo_imposicion || epActual?.modo_imposicion || 'MANUAL').slice(0, 20);
     const proveedorApi = String(extraEp.proveedor_api || epActual?.proveedor_api || 'MANUAL_TARIFARIO').slice(0, 40);
@@ -20421,7 +20735,10 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
         const txtCobFlete = coberturaFiscalFlete > 0
             ? ` + Cobertura Bancaria Flete $${coberturaFiscalFlete.toLocaleString('es-AR')}`
             : '';
-        const descBase = `Despacho Fulfillment #${ped.codigo_pedido} (${ped.vecino_nombre} · ${operadorLabel} #${guiaResuelta.numero_tracking}): Mercadería Base $${costoBaseLamda.toLocaleString('es-AR')}${txtRetFiscal} + Flete $${costoFleteLamda.toLocaleString('es-AR')}${txtCobFlete}`;
+        const txtEmpaque = costoEmpaqueLamda > 0
+            ? ` + Empaque $${costoEmpaqueLamda.toLocaleString('es-AR')} ($${costoEmpaqueNeto.toLocaleString('es-AR')} + IVA $${ivaEmpaque.toLocaleString('es-AR')})`
+            : '';
+        const descBase = `Despacho Fulfillment #${ped.codigo_pedido} (${ped.vecino_nombre} · ${operadorLabel} #${guiaResuelta.numero_tracking}): Mercadería Base $${costoBaseLamda.toLocaleString('es-AR')}${txtRetFiscal} + Flete $${costoFleteLamda.toLocaleString('es-AR')}${txtCobFlete}${txtEmpaque}`;
         const descMovimiento = destCc.usaCuentaMadreUnificada
             ? agregarReferenciaNodoADescripcion(descBase, ped.nombre_marca)
             : descBase;
@@ -20450,6 +20767,9 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
                     retencion_fiscal_margen: retencionFiscalMargen,
                     costo_flete_lamda: costoFleteLamda,
                     cobertura_fiscal_flete: coberturaFiscalFlete,
+                    costo_empaque_neto: costoEmpaqueNeto,
+                    iva_empaque: ivaEmpaque,
+                    costo_empaque_lamda: costoEmpaqueLamda,
                     monto_debito_total: montoDebitoTotal,
                     operador_postal: guiaResuelta.operador_postal,
                     numero_tracking: guiaResuelta.numero_tracking,
@@ -20474,14 +20794,14 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
             ped.id,
             montoDebitoTotal,
             saldoResultante,
-            `Débito Despacho Fulfillment #${ped.codigo_pedido} (${operadorLabel} #${guiaResuelta.numero_tracking}): Base LAMDA $${costoBaseLamda.toLocaleString('es-AR')}${retencionFiscalMargen > 0 ? ` + Ret. IVA/IIBB $${retencionFiscalMargen.toLocaleString('es-AR')}` : ''} + Flete $${costoFleteLamda.toLocaleString('es-AR')}${coberturaFiscalFlete > 0 ? ` + Cob. Bancaria $${coberturaFiscalFlete.toLocaleString('es-AR')}` : ''}`,
+            `Débito Despacho #${ped.codigo_pedido} (${esLocalLamda ? 'Envío local' : operadorLabel} #${trackingClean}): Mercadería $${costoBaseLamda.toLocaleString('es-AR')}${retencionFiscalMargen > 0 ? ` + Ret. IVA/IIBB $${retencionFiscalMargen.toLocaleString('es-AR')}` : ''}${costoFleteLamda > 0 ? ` + Flete $${costoFleteLamda.toLocaleString('es-AR')}` : ''}${coberturaFiscalFlete > 0 ? ` + Cob. Bancaria $${coberturaFiscalFlete.toLocaleString('es-AR')}` : ''}${costoEmpaqueLamda > 0 ? ` + Empaque $${costoEmpaqueLamda.toLocaleString('es-AR')}` : ''}`,
             guiaResuelta.numero_tracking
         ]
     );
 
-    // Recalcular ganancia_total_gestor limpia de la orden contemplando retención fiscal s/margen, costo flete LAMDA y cobertura fiscal s/flete
+    // Recalcular ganancia_total_gestor limpia de la orden contemplando retención fiscal s/margen, flete, cobertura y empaque
     const ingresoBrutoOrden = Number(ped.total_vecino || 0);
-    const utilidadNetaOrden = Number((ingresoBrutoOrden - costoBaseLamda - retencionFiscalMargen - costoFleteLamda - coberturaFiscalFlete).toFixed(2));
+    const utilidadNetaOrden = Number((ingresoBrutoOrden - costoBaseLamda - retencionFiscalMargen - costoFleteLamda - coberturaFiscalFlete - costoEmpaqueLamda).toFixed(2));
 
     if (esLocalLamda) {
         await client.query(
@@ -20495,6 +20815,12 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
                  retencion_iva_margen = $7,
                  retencion_iibb_margen = $8,
                  retencion_fiscal_margen = $9,
+                 empaque_modalidad = COALESCE(empaque_modalidad, $10),
+                 empaque_insumo_id = COALESCE(empaque_insumo_id, $11),
+                 empaque_cantidad_facturada = CASE WHEN COALESCE(empaque_modalidad, '') = '' THEN $12 ELSE empaque_cantidad_facturada END,
+                 costo_empaque_neto = CASE WHEN COALESCE(empaque_modalidad, '') = '' THEN $13 ELSE costo_empaque_neto END,
+                 iva_empaque = CASE WHEN COALESCE(empaque_modalidad, '') = '' THEN $14 ELSE iva_empaque END,
+                 costo_empaque_lamda = CASE WHEN COALESCE(empaque_modalidad, '') = '' THEN $15 ELSE costo_empaque_lamda END,
                  stock_descontado_fulfillment = true,
                  estado_operativo = 'LISTO_RUTA_LAMDA',
                  ubicacion_deposito = 'LISTO_RUTA_LOCAL',
@@ -20516,7 +20842,13 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
                 tramoFiscalOrd.alicuota_iibb_pct,
                 tramoFiscalOrd.iva_excedente,
                 tramoFiscalOrd.iibb_excedente,
-                retencionFiscalMargen
+                retencionFiscalMargen,
+                calcEmpaqueOrd.modalidad,
+                calcEmpaqueOrd.insumo_id,
+                calcEmpaqueOrd.cantidad_facturada,
+                costoEmpaqueNeto,
+                ivaEmpaque,
+                costoEmpaqueLamda
             ]
         );
         if (ped.presupuesto_id_local) {
@@ -20541,6 +20873,12 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
                  retencion_iva_margen = $7,
                  retencion_iibb_margen = $8,
                  retencion_fiscal_margen = $9,
+                 empaque_modalidad = COALESCE(empaque_modalidad, $10),
+                 empaque_insumo_id = COALESCE(empaque_insumo_id, $11),
+                 empaque_cantidad_facturada = CASE WHEN COALESCE(empaque_modalidad, '') = '' THEN $12 ELSE empaque_cantidad_facturada END,
+                 costo_empaque_neto = CASE WHEN COALESCE(empaque_modalidad, '') = '' THEN $13 ELSE costo_empaque_neto END,
+                 iva_empaque = CASE WHEN COALESCE(empaque_modalidad, '') = '' THEN $14 ELSE iva_empaque END,
+                 costo_empaque_lamda = CASE WHEN COALESCE(empaque_modalidad, '') = '' THEN $15 ELSE costo_empaque_lamda END,
                  stock_descontado_fulfillment = true,
                  ubicacion_deposito = 'DESPACHADO_CORREO',
                  secuencia_operativa_lamda = 'Entregado',
@@ -20556,7 +20894,13 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
                 tramoFiscalOrd.alicuota_iibb_pct,
                 tramoFiscalOrd.iva_excedente,
                 tramoFiscalOrd.iibb_excedente,
-                retencionFiscalMargen
+                retencionFiscalMargen,
+                calcEmpaqueOrd.modalidad,
+                calcEmpaqueOrd.insumo_id,
+                calcEmpaqueOrd.cantidad_facturada,
+                costoEmpaqueNeto,
+                ivaEmpaque,
+                costoEmpaqueLamda
             ]
         );
     }
@@ -20579,6 +20923,9 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
         retencion_fiscal_margen: retencionFiscalMargen,
         costo_flete_lamda: costoFleteLamda,
         cobertura_fiscal_flete: coberturaFiscalFlete,
+        costo_empaque_neto: costoEmpaqueNeto,
+        iva_empaque: ivaEmpaque,
+        costo_empaque_lamda: costoEmpaqueLamda,
         monto_debito_total: montoDebitoTotal,
         utilidad_neta_creador_orden: utilidadNetaOrden,
         movimiento_cc_id: movCcFacturaId,
@@ -20605,8 +20952,8 @@ async function confirmarDespachoPostalPedido(pedidoId, payload = {}) {
 
         const pedRes = await client.query(
             `SELECT npv.*,
-                    nm.nombre_marca, nm.gestor_nombre, nm.codigo_bunker_cliente,
-                    nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria,
+                    nm.slug AS nodo_slug, nm.nombre_marca, nm.gestor_nombre, nm.codigo_bunker_cliente,
+                    nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_empaque,
                     COALESCE(nm.alicuota_iva_margen_pct, 21.00) AS nodo_alicuota_iva_margen_pct,
                     COALESCE(nm.alicuota_iibb_margen_pct, 4.00) AS nodo_alicuota_iibb_margen_pct,
                     nm.cliente_madre_bunker_id, nm.codigo_bunker_cliente_madre,
@@ -20857,8 +21204,8 @@ async function imponerEnvioApiFulfillment(pedidoId, payload = {}) {
 
         const pedRes = await client.query(
             `SELECT npv.*,
-                    nm.nombre_marca, nm.gestor_nombre, nm.codigo_bunker_cliente,
-                    nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria,
+                    nm.slug AS nodo_slug, nm.nombre_marca, nm.gestor_nombre, nm.codigo_bunker_cliente,
+                    nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_empaque,
                     COALESCE(nm.alicuota_iva_margen_pct, 21.00) AS nodo_alicuota_iva_margen_pct,
                     COALESCE(nm.alicuota_iibb_margen_pct, 4.00) AS nodo_alicuota_iibb_margen_pct,
                     nm.cliente_madre_bunker_id, nm.codigo_bunker_cliente_madre,
@@ -21453,6 +21800,9 @@ async function generarCorteLiquidacionFulfillment(nodoId, payload = {}) {
         let totalRetencionFiscalMargen = 0;
         let totalCostoFleteLamda = 0;
         let totalCoberturaFiscalFlete = 0;
+        let totalCostoEmpaqueNeto = 0;
+        let totalIvaEmpaque = 0;
+        let totalCostoEmpaqueLamda = 0;
         let totalUtilidadNetaCreador = 0;
 
         const detalleOrdenes = ordenesElegibles.map(po => {
@@ -21466,7 +21816,10 @@ async function generarCorteLiquidacionFulfillment(nodoId, payload = {}) {
             const retFiscal = Number(po.retencion_fiscal_margen || 0);
             const fleteLamda = Number(po.costo_flete_lamda ?? po.postal_costo_flete_lamda ?? 0);
             const cobFlete = Number(po.postal_cobertura_fiscal_flete || 0);
-            const utilidadOrden = Number((ingBruto - baseLamda - retFiscal - fleteLamda - cobFlete).toFixed(2));
+            const empaqueNeto = Number(po.costo_empaque_neto || 0);
+            const empaqueIva = Number(po.iva_empaque || 0);
+            const empaqueLamda = Number(po.costo_empaque_lamda || 0);
+            const utilidadOrden = Number((ingBruto - baseLamda - retFiscal - fleteLamda - cobFlete - empaqueLamda).toFixed(2));
 
             totalSubtotalProductos += subProd;
             totalEnvioCobradoClientes += envCli;
@@ -21477,6 +21830,9 @@ async function generarCorteLiquidacionFulfillment(nodoId, payload = {}) {
             totalRetencionFiscalMargen += retFiscal;
             totalCostoFleteLamda += fleteLamda;
             totalCoberturaFiscalFlete += cobFlete;
+            totalCostoEmpaqueNeto += empaqueNeto;
+            totalIvaEmpaque += empaqueIva;
+            totalCostoEmpaqueLamda += empaqueLamda;
             totalUtilidadNetaCreador += utilidadOrden;
 
             return {
@@ -21495,6 +21851,12 @@ async function generarCorteLiquidacionFulfillment(nodoId, payload = {}) {
                 retencion_fiscal_margen: Number(retFiscal.toFixed(2)),
                 costo_flete_lamda: Number(fleteLamda.toFixed(2)),
                 cobertura_fiscal_flete: Number(cobFlete.toFixed(2)),
+                empaque_cantidad_usada: Number(po.empaque_cantidad_usada || 0),
+                empaque_cantidad_facturada: Number(po.empaque_cantidad_facturada || 0),
+                costo_empaque_neto: Number(empaqueNeto.toFixed(2)),
+                iva_empaque: Number(empaqueIva.toFixed(2)),
+                costo_empaque_total: Number(empaqueLamda.toFixed(2)),
+                costo_empaque_lamda: Number(empaqueLamda.toFixed(2)),
                 utilidad_neta_creador: utilidadOrden,
                 items: itemsMap.get(Number(po.id)) || []
             };
@@ -21509,6 +21871,9 @@ async function generarCorteLiquidacionFulfillment(nodoId, payload = {}) {
         totalRetencionFiscalMargen = Number(totalRetencionFiscalMargen.toFixed(2));
         totalCostoFleteLamda = Number(totalCostoFleteLamda.toFixed(2));
         totalCoberturaFiscalFlete = Number(totalCoberturaFiscalFlete.toFixed(2));
+        totalCostoEmpaqueNeto = Number(totalCostoEmpaqueNeto.toFixed(2));
+        totalIvaEmpaque = Number(totalIvaEmpaque.toFixed(2));
+        totalCostoEmpaqueLamda = Number(totalCostoEmpaqueLamda.toFixed(2));
         totalUtilidadNetaCreador = Number(totalUtilidadNetaCreador.toFixed(2));
 
         let direccionCompensacion = 'SALDADO_EXACTO';
@@ -21612,7 +21977,7 @@ async function generarCorteLiquidacionFulfillment(nodoId, payload = {}) {
         }
 
         const obsTexto = payload.observaciones ||
-            `Corte Fulfillment (${ordenesElegibles.length} órdenes): Productos $${totalSubtotalProductos.toLocaleString('es-AR')} + Envíos cobrados $${totalEnvioCobradoClientes.toLocaleString('es-AR')} − Base LAMDA $${totalCostoBaseLamda.toLocaleString('es-AR')} − Ret. IVA/IIBB s/Margen $${totalRetencionFiscalMargen.toLocaleString('es-AR')} − Flete LAMDA $${totalCostoFleteLamda.toLocaleString('es-AR')}${totalCoberturaFiscalFlete > 0 ? ` − Cob. Bancaria Flete $${totalCoberturaFiscalFlete.toLocaleString('es-AR')}` : ''} = Utilidad Neta Liquidable $${totalUtilidadNetaCreador.toLocaleString('es-AR')}`;
+            `Corte (${ordenesElegibles.length} órdenes): Productos $${totalSubtotalProductos.toLocaleString('es-AR')} + Envíos cobrados $${totalEnvioCobradoClientes.toLocaleString('es-AR')} − Mercadería Base $${totalCostoBaseLamda.toLocaleString('es-AR')} − Ret. IVA/IIBB s/Margen $${totalRetencionFiscalMargen.toLocaleString('es-AR')}${totalCostoFleteLamda > 0 ? ` − Flete $${totalCostoFleteLamda.toLocaleString('es-AR')}` : ''}${totalCoberturaFiscalFlete > 0 ? ` − Cob. Bancaria Flete $${totalCoberturaFiscalFlete.toLocaleString('es-AR')}` : ''}${totalCostoEmpaqueLamda > 0 ? ` − Empaque $${totalCostoEmpaqueLamda.toLocaleString('es-AR')} ($${totalCostoEmpaqueNeto.toLocaleString('es-AR')} + IVA $${totalIvaEmpaque.toLocaleString('es-AR')})` : ''} = Utilidad Neta Liquidable $${totalUtilidadNetaCreador.toLocaleString('es-AR')}`;
 
         const insLiq = await client.query(
             `INSERT INTO public.nodos_liquidaciones_lote (
@@ -21620,12 +21985,13 @@ async function generarCorteLiquidacionFulfillment(nodoId, payload = {}) {
                 total_venta_vecinos, total_base_lamda,
                 total_retencion_iva_margen, total_retencion_iibb_margen, total_retencion_fiscal_margen,
                 total_envio_cobrado_clientes, total_costo_flete_lamda,
+                total_costo_empaque_neto, total_iva_empaque, total_costo_empaque_lamda,
                 ganancia_neta_gestor, total_transferencias_lamda, total_efectivo_mano_gestor,
                 direccion_compensacion, monto_compensacion_final,
                 saldo_cta_cte_post_cierre, movimiento_cc_id,
                 movimiento_cc_madre_id, saldo_cta_cte_madre_post_cierre,
                 modalidad_cierre, observaciones, detalle_ordenes_json
-             ) VALUES ($1,$2,NULL,'CORTE_FULFILLMENT',$3,$4,$5,$19,$20,$21,$6,$7,$8,$9,0,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb)
+             ) VALUES ($1,$2,NULL,'CORTE_FULFILLMENT',$3,$4,$5,$19,$20,$21,$6,$7,$22,$23,$24,$8,$9,0,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb)
              RETURNING *`,
             [
                 codigoLiq,
@@ -21648,7 +22014,10 @@ async function generarCorteLiquidacionFulfillment(nodoId, payload = {}) {
                 JSON.stringify(detalleOrdenes),
                 totalRetencionIvaMargen,
                 totalRetencionIibbMargen,
-                totalRetencionFiscalMargen
+                totalRetencionFiscalMargen,
+                totalCostoEmpaqueNeto,
+                totalIvaEmpaque,
+                totalCostoEmpaqueLamda
             ]
         );
         corteCreado = insLiq.rows[0];
@@ -21901,13 +22270,14 @@ async function cerrarLiquidacionCanasto(canastoId, payload = {}) {
                 codigo_liquidacion, nodo_id, lote_canasto_id,
                 total_venta_vecinos, total_base_lamda,
                 total_retencion_iva_margen, total_retencion_iibb_margen, total_retencion_fiscal_margen,
+                total_costo_empaque_neto, total_iva_empaque, total_costo_empaque_lamda,
                 ganancia_neta_gestor,
                 total_transferencias_lamda, total_efectivo_mano_gestor,
                 direccion_compensacion, monto_compensacion_final,
                 saldo_cta_cte_post_cierre, movimiento_cc_id,
                 movimiento_cc_madre_id, saldo_cta_cte_madre_post_cierre,
                 modalidad_cierre, observaciones
-             ) VALUES ($1,$2,$3,$4,$5,$17,$18,$19,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+             ) VALUES ($1,$2,$3,$4,$5,$17,$18,$19,$20,$21,$22,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
              RETURNING *`,
             [
                 codigoLiq,
@@ -21928,7 +22298,10 @@ async function cerrarLiquidacionCanasto(canastoId, payload = {}) {
                 payload.observaciones || cuadro.explicacion_compensacion,
                 cuadro.total_retencion_iva_margen || 0,
                 cuadro.total_retencion_iibb_margen || 0,
-                cuadro.total_retencion_fiscal_margen || 0
+                cuadro.total_retencion_fiscal_margen || 0,
+                cuadro.total_costo_empaque_neto || 0,
+                cuadro.total_iva_empaque || 0,
+                cuadro.total_costo_empaque_lamda || 0
             ]
         );
         const liqRow = insLiq.rows[0];
@@ -22519,11 +22892,22 @@ async function obtenerMetadataPedidosVecinosPorCodigos(codigosPedidos = [], opci
                 nm.alias_bancario_display,
                 nm.cbu_display,
                 nm.titular_display,
-                nm.color_primario${logoSelectSql}
+                nm.color_primario,
+                nm.config_empaque,
+                ing_emp.id AS empaque_ing_id,
+                ing_emp.codigo AS empaque_ing_codigo,
+                ing_emp.nombre AS empaque_ing_nombre,
+                ing_emp.stock_actual AS empaque_ing_stock_actual${logoSelectSql}
          FROM public.nodos_pedidos_vecinos npv
          LEFT JOIN public.nodos_lotes_estacion nle ON nle.id = npv.lote_canasto_id
          LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+         LEFT JOIN public.ingredientes ing_emp
+           ON ing_emp.id = CASE
+               WHEN COALESCE(nm.config_empaque->>'insumo_id', '') ~ '^\d+$'
+                   THEN (nm.config_empaque->>'insumo_id')::int
+               ELSE NULL
+           END
          WHERE npv.codigo_pedido = ANY($1::text[])`,
         [codigos]
     );
@@ -22569,6 +22953,8 @@ async function obtenerMetadataPedidosVecinosPorCodigos(codigosPedidos = [], opci
         const itemsVecino = itemsPorPedido.get(Number(p.id)) || [];
         const totalUnidadesVecino = itemsVecino.reduce((acc, x) => acc + Number(x.cantidad || 0), 0);
         const bolsaLista = ['ARMADO_EN_CANASTO', 'EN_PODER_GESTOR', 'ENTREGADO_VECINO'].includes(String(p.estado_operativo || ''));
+        const cfgEmpMeta = normalizarConfigEmpaqueNodo(p.config_empaque, p.nodo_slug);
+        const requierePreguntaMesa = ['LAMDA_ESTANDAR', 'PROPIO_GESTOR'].includes(cfgEmpMeta.modalidad);
 
         const entry = {
             pedido_id: Number(p.id),
@@ -22632,6 +23018,22 @@ async function obtenerMetadataPedidosVecinosPorCodigos(codigosPedidos = [], opci
             cargo_envio_barrial: Number(p.cargo_envio_barrial || 0),
             total_vecino: Number(p.total_vecino || 0),
             total_base_lamda: Number(p.total_base_lamda || 0),
+            empaque_cantidad_usada: Number(p.empaque_cantidad_usada || 0),
+            empaque_cantidad_facturada: Number(p.empaque_cantidad_facturada || 0),
+            costo_empaque_neto: Number(p.costo_empaque_neto || 0),
+            iva_empaque: Number(p.iva_empaque || 0),
+            costo_empaque_lamda: Number(p.costo_empaque_lamda || 0),
+            empaque_config: {
+                modalidad: cfgEmpMeta.modalidad,
+                criterio_cobro: cfgEmpMeta.criterio_cobro,
+                insumo_id: p.empaque_ing_id ? Number(p.empaque_ing_id) : cfgEmpMeta.insumo_id,
+                insumo_codigo: p.empaque_ing_codigo != null ? String(p.empaque_ing_codigo) : null,
+                insumo_nombre: p.empaque_ing_nombre || (cfgEmpMeta.modalidad === 'LAMDA_ESTANDAR' ? 'Bolsa papel madera 38 x 25,5 cm' : null),
+                insumo_stock_actual: p.empaque_ing_stock_actual != null ? Number(p.empaque_ing_stock_actual) : null,
+                costo_unitario_neto: cfgEmpMeta.costo_unitario_neto,
+                alicuota_iva_pct: cfgEmpMeta.alicuota_iva_pct,
+                requiere_pregunta_mesa: requierePreguntaMesa
+            },
             total_articulos_distintos: itemsVecino.length,
             total_unidades_vecino: totalUnidadesVecino,
             items: itemsVecino
@@ -29664,6 +30066,10 @@ module.exports = {
     resolverModulosActivosNodo,
     obtenerConfigPaqueteriaDefault,
     normalizarConfigPaqueteria,
+    normalizarConfigEmpaqueNodo,
+    calcularImporteEmpaquePedido,
+    sanitizarInfoEmpaqueParaGestor,
+    actualizarConfigEmpaqueNodo,
     cotizarEnvioPostalPorCp,
     cotizarEnvioPostalTienda,
     cotizarEnvioPostalDinamicoTienda,

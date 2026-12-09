@@ -706,6 +706,24 @@ router.put('/maestro/:id', async (req, res) => {
 });
 
 /**
+ * PUT /api/produccion/nodos/nodos/:id/config-empaque
+ * PUT /api/produccion/nodos/maestro/:id/config-empaque
+ * Configura la política de empaque por Nodo (Estándar LAMDA $300+IVA, Propio Gestor $0, Sin Empaque)
+ */
+router.put(['/:id(\\d+)/config-empaque', '/nodos/:id/config-empaque', '/maestro/:id/config-empaque'], bloquearEnDominioPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const resultado = await nodosService.actualizarConfigEmpaqueNodo(req.params.id, req.body || {});
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error actualizando config-empaque del Nodo:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * GET /api/produccion/nodos/geocodificar-ar
  * Geocodificador interno para ABM Pizarra (GeoRef AR oficial + Nominatim fallback + caché)
  */

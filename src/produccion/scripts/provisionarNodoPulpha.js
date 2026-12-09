@@ -181,7 +181,14 @@ async function provisionarNodoPulpha(opciones = {}) {
             logo_original_base64: zebraDataUrl,
             logo_zpl_config: nodosService.LOGO_ZPL_CONFIG_PULPHA_OFICIAL,
             tema_visual: temaVisualPulpha,
-            gestor_token: tokenPreferido
+            gestor_token: tokenPreferido,
+            config_empaque: {
+                modalidad: 'LAMDA_ESTANDAR',
+                insumo_id: 199,
+                criterio_cobro: 'FIJO_PRUDENCIAL',
+                costo_unitario_neto: 300,
+                alicuota_iva_pct: 21
+            }
         });
 
         // Fijar campos bancarios no cubiertos por INSERT base de guardarNodoMaestro y asegurar independencia total
@@ -192,6 +199,11 @@ async function provisionarNodoPulpha(opciones = {}) {
                  numero_cuenta_display = $4,
                  usar_cuenta_madre_unificada = false,
                  usa_cuenta_compartida = false,
+                 config_empaque = CASE
+                     WHEN config_empaque IS NULL OR config_empaque = '{}'::jsonb
+                         THEN '{"modalidad":"LAMDA_ESTANDAR","insumo_id":199,"criterio_cobro":"FIJO_PRUDENCIAL","costo_unitario_neto":300,"alicuota_iva_pct":21}'::jsonb
+                     ELSE config_empaque
+                 END,
                  updated_at = NOW()
              WHERE id = $1`,
             [
@@ -236,6 +248,16 @@ async function provisionarNodoPulpha(opciones = {}) {
         );
         nodoPulpha = updAct.rows[0];
     }
+
+    // Asegurar default de config_empaque solo si está vacío (preserva configuraciones editadas)
+    await db.query(
+        `UPDATE public.nodos_maestro
+         SET config_empaque = '{"modalidad":"LAMDA_ESTANDAR","insumo_id":199,"criterio_cobro":"FIJO_PRUDENCIAL","costo_unitario_neto":300,"alicuota_iva_pct":21}'::jsonb,
+             updated_at = NOW()
+         WHERE id = $1
+           AND (config_empaque IS NULL OR config_empaque = '{}'::jsonb OR NULLIF(BTRIM(COALESCE(config_empaque->>'modalidad', '')), '') IS NULL)`,
+        [nodoPulpha.id]
+    ).catch(() => {});
 
     // 2. Verificación de seguridad: cliente_operativo_id no debe colisionar jamás con filas legacy 441 / 608 / 619
     if (nodoPulpha.cliente_operativo_id) {

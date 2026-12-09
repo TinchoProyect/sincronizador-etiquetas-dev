@@ -775,6 +775,23 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
                 });
                 botonesPresupuesto.appendChild(btnVerificarPresup);
 
+                if (!esVecinoNodo && !esCanastoNodo) {
+                    const btnEtqLamdaArm = document.createElement('button');
+                    btnEtqLamdaArm.type = 'button';
+                    btnEtqLamdaArm.textContent = '🏷️ Etiqueta LAMDA';
+                    btnEtqLamdaArm.title = 'Imprimir etiqueta tradicional LAMDA para este pedido';
+                    btnEtqLamdaArm.className = 'admin-button';
+                    btnEtqLamdaArm.style.padding = '6px 10px';
+                    btnEtqLamdaArm.style.fontSize = '12px';
+                    btnEtqLamdaArm.style.background = '#0284c7';
+                    btnEtqLamdaArm.style.color = '#ffffff';
+                    btnEtqLamdaArm.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        imprimirEtiquetaLamdaModal(1);
+                    });
+                    botonesPresupuesto.appendChild(btnEtqLamdaArm);
+                }
+
                 // Menú contextual (clic derecho) para reversión de estado
                 presupuestoHeader.addEventListener('contextmenu', (e) => {
                     e.preventDefault();
@@ -804,6 +821,23 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
                     await marcarComoRetiraDeposito(presupuesto.presupuesto_id, cliente.cliente_id);
                 });
                 botonesPresupuesto.appendChild(btnRetiraDeposito);
+
+                if (!esVecinoNodo && !esCanastoNodo) {
+                    const btnEtqLamdaListo = document.createElement('button');
+                    btnEtqLamdaListo.type = 'button';
+                    btnEtqLamdaListo.textContent = '🏷️ Etiqueta LAMDA';
+                    btnEtqLamdaListo.title = 'Reimprimir etiqueta tradicional LAMDA para este pedido';
+                    btnEtqLamdaListo.className = 'admin-button';
+                    btnEtqLamdaListo.style.padding = '6px 10px';
+                    btnEtqLamdaListo.style.fontSize = '12px';
+                    btnEtqLamdaListo.style.background = '#0284c7';
+                    btnEtqLamdaListo.style.color = '#ffffff';
+                    btnEtqLamdaListo.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        imprimirEtiquetaLamdaModal(1);
+                    });
+                    botonesPresupuesto.appendChild(btnEtqLamdaListo);
+                }
 
                 // Menú contextual (clic derecho) de Reversión (QA y Operativa)
                 presupuestoHeader.addEventListener('contextmenu', (e) => {
@@ -2287,8 +2321,27 @@ let estadoVerificacion = {
     cliente_id: null,
     articulos: [],
     articulosConfirmados: 0,
-    totalArticulos: 0
+    totalArticulos: 0,
+    empaque_bolsas_cantidad: 0
 };
+
+function seleccionarEmpaqueManualModal(cant) {
+    const num = Math.max(0, Math.round(Number(cant || 0)));
+    estadoVerificacion.empaque_bolsas_cantidad = num;
+    document.querySelectorAll('#armar-empaque-chips .armar-empaque-chip').forEach(btn => {
+        const val = Number(btn.getAttribute('data-bolsas'));
+        if (val === num) {
+            btn.style.background = '#0f766e';
+            btn.style.color = '#ffffff';
+            btn.style.outline = '2px solid #134e4a';
+        } else {
+            btn.style.background = '#e2e8f0';
+            btn.style.color = '#1e293b';
+            btn.style.outline = 'none';
+        }
+    });
+}
+window.seleccionarEmpaqueManualModal = seleccionarEmpaqueManualModal;
 
 /**
  * Abre el modal de verificación de pedido
@@ -2305,6 +2358,10 @@ function abrirModalArmarPedido(clienteId, presupuestoId) {
     }
 
     // Inicializar estado
+    const cliRefInit = (window.clientesPedidos || []).find(c => String(c.cliente_id) === String(clienteId));
+    const vnInit = cliRefInit && cliRefInit.vecinos_nodos ? cliRefInit.vecinos_nodos[presupuestoId] : null;
+    const defaultBolsas = (vnInit && vnInit.empaque_config && vnInit.empaque_config.requiere_pregunta_mesa) ? 1 : 0;
+
     estadoVerificacion = {
         presupuesto_id: presupuestoId,
         cliente_id: clienteId,
@@ -2317,8 +2374,19 @@ function abrirModalArmarPedido(clienteId, presupuestoId) {
             };
         }),
         articulosConfirmados: articulos.filter(art => art.es_ingrediente === true).length,
-        totalArticulos: articulos.length
+        totalArticulos: articulos.length,
+        empaque_bolsas_cantidad: defaultBolsas
     };
+    seleccionarEmpaqueManualModal(defaultBolsas);
+    const empInfoEl = document.getElementById('armar-empaque-info');
+    if (empInfoEl) {
+        if (vnInit && vnInit.empaque_config && vnInit.empaque_config.requiere_pregunta_mesa) {
+            const ec = vnInit.empaque_config;
+            empInfoEl.textContent = `${ec.insumo_nombre || 'Bolsa papel madera 38 x 25,5 cm'} · Stock: ${ec.insumo_stock_actual != null ? ec.insumo_stock_actual + ' u.' : 'N/D'}`;
+        } else {
+            empInfoEl.textContent = 'Opcional · Bolsas de empaque del pedido';
+        }
+    }
 
     // Actualizar título del modal
     const titulo = document.getElementById('modal-presupuesto-titulo');
@@ -2689,7 +2757,9 @@ async function confirmarPedidoCompleto() {
             },
             body: JSON.stringify({
                 presupuestos_ids: [estadoVerificacion.presupuesto_id],
-                nueva_secuencia: 'Pedido_Listo'
+                nueva_secuencia: 'Pedido_Listo',
+                empaque_bolsas_cantidad: estadoVerificacion.empaque_bolsas_cantidad,
+                origen_cierre: 'MODAL_ARMAR_PEDIDO'
             })
         });
 
@@ -3819,13 +3889,14 @@ window.consultarTrazabilidadLote = consultarTrazabilidadLote;
  * Abre un modal interactivo para solicitar la cantidad de etiquetas LAMDA a imprimir (mínimo 2)
  * y luego envía la orden a la impresora mediante la API de app-etiquetas.
  */
-async function imprimirEtiquetaLamdaModal() {
+async function imprimirEtiquetaLamdaModal(cantidadDefault = 2) {
+    const defVal = Math.max(1, parseInt(cantidadDefault, 10) || 2);
     if (typeof Swal === 'undefined') {
-        const cantStr = prompt('¿Cuántas etiquetas LAMDA desea imprimir? (Mínimo 2):', '2');
+        const cantStr = prompt('¿Cuántas etiquetas LAMDA desea imprimir? (Mínimo 1):', String(defVal));
         if (!cantStr) return;
         const cant = parseInt(cantStr, 10);
-        if (isNaN(cant) || cant < 2) {
-            alert('La cantidad mínima es de 2 etiquetas.');
+        if (isNaN(cant) || cant < 1) {
+            alert('La cantidad mínima es de 1 etiqueta.');
             return;
         }
         return ejecutarImpresionLamda(cant);
@@ -3836,13 +3907,13 @@ async function imprimirEtiquetaLamdaModal() {
         html: `
             <div style="font-size: 0.95em; color: #475569; margin-bottom: 12px; line-height: 1.4;">
                 Ingrese la cantidad de etiquetas a imprimir:<br>
-                <small style="color: #64748b; font-style: italic;">(La etiquetadora imprime en pares, mínimo 2 etiquetas)</small>
+                <small style="color: #64748b; font-style: italic;">(Se optimizan de a pares en el rollo doble; si es impar aprovecha hasta el último hueco)</small>
             </div>
         `,
         input: 'number',
-        inputValue: 2,
+        inputValue: defVal,
         inputAttributes: {
-            min: 2,
+            min: 1,
             step: 1,
             style: 'text-align: center; font-size: 1.3em; font-weight: bold; width: 130px; margin: 10px auto; border: 2px solid #0284c7; border-radius: 6px;'
         },
@@ -3863,8 +3934,8 @@ async function imprimirEtiquetaLamdaModal() {
             if (!value || isNaN(num)) {
                 return 'Por favor ingrese un número válido.';
             }
-            if (num < 2) {
-                return 'La cantidad mínima a imprimir es de 2 etiquetas.';
+            if (num < 1) {
+                return 'La cantidad mínima a imprimir es de 1 etiqueta.';
             }
         }
     });
@@ -3875,39 +3946,44 @@ async function imprimirEtiquetaLamdaModal() {
 }
 
 /**
- * Envía la solicitud de impresión a la API de app-etiquetas (puerto 3000)
+ * Envía la solicitud de impresión al endpoint propio de Producción (funciona tanto en Local como desde Cloud vía puente PcAlmacen:3099)
  */
-async function ejecutarImpresionLamda(cantidad = 2) {
+async function ejecutarImpresionLamda(cantidad = 1) {
+    const cant = Math.max(1, parseInt(cantidad, 10) || 1);
     const datos = {
         textoPrincipal: 'LAMDA',
         textoSecundario: '221-6615746',
-        textoAdicional: ''
+        textoAdicional: '',
+        cantidad: cant,
+        origen: 'MANUAL_UI'
     };
 
     try {
-        const res = await fetch('http://localhost:3000/api/imprimir-personalizada', {
+        const res = await fetch(`${base}/etiquetas/lamda-manual`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ datos, cantidad }),
+            body: JSON.stringify(datos),
         });
         
         const data = await res.json();
-        if (res.ok) {
+        if (res.ok && data.success) {
+            const modoLab = data.despacho?.mode === 'BLOQUEADA_LABORATORIO';
+            const msgTxt = `Se procesaron ${data.cantidad_etiquetas || cant} etiqueta(s) LAMDA en ${data.filas_rollo || Math.ceil(cant / 2)} fila(s)${modoLab ? ' (Simulación Lab)' : ''}.`;
             if (typeof Swal !== 'undefined') {
                 Swal.fire({
                     icon: 'success',
-                    title: '¡Enviado a impresora!',
-                    text: `Se enviaron ${cantidad} etiqueta${cantidad > 1 ? 's' : ''} LAMDA a la impresora.`,
+                    title: modoLab ? '🏷️ Simulado en Laboratorio' : '¡Enviado a impresora!',
+                    text: msgTxt,
                     timer: 2500,
                     showConfirmButton: false
                 });
             } else {
-                alert(`Se enviaron ${cantidad} etiquetas LAMDA a la impresora.`);
+                alert(msgTxt);
             }
         } else {
             console.error('Error al imprimir etiqueta LAMDA:', data.error);
             if (typeof Swal !== 'undefined') {
-                Swal.fire('Error', 'No se pudo contactar al servidor LAMDA Impresiones: ' + (data.error || 'Error desconocido'), 'error');
+                Swal.fire('Error', 'No se pudo imprimir etiqueta LAMDA: ' + (data.error || 'Error desconocido'), 'error');
             } else {
                 alert('Error al imprimir: ' + (data.error || 'Error desconocido'));
             }
@@ -3915,15 +3991,41 @@ async function ejecutarImpresionLamda(cantidad = 2) {
     } catch (error) {
         console.error('Error al pedir impresión de etiqueta LAMDA:', error.message);
         if (typeof Swal !== 'undefined') {
-            Swal.fire('Error', 'Impresora App-Etiquetas fuera de línea: ' + error.message, 'error');
+            Swal.fire('Error', 'Error de comunicación con impresora Zebra: ' + error.message, 'error');
         } else {
             alert('Error al imprimir: ' + error.message);
         }
     }
 }
 
+async function imprimirStickersMesaArmado() {
+    try {
+        const res = await fetch(`${base}/etiquetas/comandos-mesa`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ incluir_on_off: true })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
+        const modoLab = data.despacho?.mode === 'BLOQUEADA_LABORATORIO';
+        const txt = `${data.filas_rollo} filas de stickers de comandos (${data.codigos.join(', ')})${modoLab ? ' [Simulación Lab]' : ' enviadas a Zebra'}.`;
+        if (typeof Swal !== 'undefined') {
+            Swal.fire({ icon: 'success', title: '🏷️ Stickers de Mesa', text: txt, timer: 3000, showConfirmButton: false });
+        } else {
+            alert(txt);
+        }
+    } catch (err) {
+        if (typeof Swal !== 'undefined') {
+            Swal.fire('Error', 'No se pudieron generar los stickers de mesa: ' + err.message, 'error');
+        } else {
+            alert('Error: ' + err.message);
+        }
+    }
+}
+
 window.imprimirEtiquetaLamda = ejecutarImpresionLamda;
 window.imprimirEtiquetaLamdaModal = imprimirEtiquetaLamdaModal;
+window.imprimirStickersMesaArmado = imprimirStickersMesaArmado;
 
 
 window.cargarPedidosPorCliente = cargarPedidosPorCliente;

@@ -9,14 +9,22 @@
 
 const ESTADOS_VC = {
     ESPERANDO_PEDIDO: 'ESPERANDO_PEDIDO',
-    ESPERANDO_ARTICULOS: 'ESPERANDO_ARTICULOS'
+    ESPERANDO_ARTICULOS: 'ESPERANDO_ARTICULOS',
+    ESPERANDO_EMPAQUE: 'ESPERANDO_EMPAQUE'
 };
 
 // Códigos de hardware (comandos del sistema)
 const SYSTEM_COMMANDS = {
     EXIT: 'CMD-OFF',
-    ENTER: 'CMD-ON'
+    ENTER: 'CMD-ON',
+    BOLSA_1: 'CMD-BOLSA-1',
+    BOLSA_2: 'CMD-BOLSA-2',
+    SIN_BOLSA: 'CMD-SIN-BOLSA'
 };
+
+function vc_normalizarComando(raw) {
+    return String(raw || '').toUpperCase().replace(/['`´\-_/\s\r\n]/g, '');
+}
 
 const vc_estado_actual = {
     estado: ESTADOS_VC.ESPERANDO_PEDIDO, // Estado inicial
@@ -24,12 +32,144 @@ const vc_estado_actual = {
     cliente_nombre: '',
     presupuesto_id_local: null,
     presupuesto_id_ext: null,
+    es_nodo_barrial: false,
+    vecino_info: null,
+    empaque_config: null,
+    empaque_bolsas_cantidad: null,
+    empaques_extra: [],
     articulos: [],
     errores: {}, // Contenedor persistente de fallos
     // Contadores
     total_pedidos: 0,
     total_escaneados: 0
 };
+
+const vc_sesion_lamda = {
+    etiquetas_pendientes: 0,
+    pedidos_cerrados: [],
+    enviando_lote: false
+};
+
+let vc_insumosEmpaqueCache = null;
+
+async function vc_cargarInsumosEmpaque() {
+    if (Array.isArray(vc_insumosEmpaqueCache)) return vc_insumosEmpaqueCache;
+    try {
+        const apiBase = typeof base !== 'undefined' ? base : '/api/produccion';
+        const res = await fetch(`${apiBase}/insumos-empaque`);
+        if (res.ok) {
+            const json = await res.json();
+            if (json && Array.isArray(json.data)) {
+                vc_insumosEmpaqueCache = json.data;
+                return vc_insumosEmpaqueCache;
+            }
+        }
+    } catch (_) {}
+    return [];
+}
+
+function vc_buscarInsumoEmpaquePorCodigo(codigoRaw) {
+    if (!Array.isArray(vc_insumosEmpaqueCache)) return null;
+    const norm = String(codigoRaw || '').trim().toUpperCase();
+    if (!norm) return null;
+    return vc_insumosEmpaqueCache.find(i => String(i.codigo || '').trim().toUpperCase() === norm) || null;
+}
+
+function vc_actualizarBarraLoteLamda() {
+    const bar = document.getElementById('vc-lote-lamda-bar');
+    const countEl = document.getElementById('vc-lote-lamda-count');
+    const filasEl = document.getElementById('vc-lote-lamda-filas');
+    if (!bar) return;
+
+    const cant = Number(vc_sesion_lamda.etiquetas_pendientes || 0);
+    if (cant > 0) {
+        const filas = Math.ceil(cant / 2);
+        bar.style.display = 'flex';
+        if (countEl) countEl.textContent = String(cant);
+        if (filasEl) filasEl.textContent = `(${filas} ${filas === 1 ? 'fila' : 'filas'} en rollo doble)`;
+    } else {
+        bar.style.display = 'none';
+        if (countEl) countEl.textContent = '0';
+        if (filasEl) filasEl.textContent = '(0 filas en rollo)';
+    }
+}
+
+async function vc_despacharLoteEtiquetasLamdaSiPendientes(motivo = 'CMD-OFF') {
+    const cant = Number(vc_sesion_lamda.etiquetas_pendientes || 0);
+    if (cant <= 0 || vc_sesion_lamda.enviando_lote) {
+        return { skipped: true, cantidad: 0 };
+    }
+
+    vc_sesion_lamda.enviando_lote = true;
+    vc_sesion_lamda.etiquetas_pendientes = 0;
+    const pedidosCerradosSnapshot = [...vc_sesion_lamda.pedidos_cerrados];
+    vc_sesion_lamda.pedidos_cerrados = [];
+    vc_actualizarBarraLoteLamda();
+
+    try {
+        const apiBase = typeof base !== 'undefined' ? base : '/api/produccion';
+        const res = await fetch(`${apiBase}/etiquetas/lamda-manual`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                textoPrincipal: 'LAMDA',
+                textoSecundario: '221-6615746',
+                cantidad: cant,
+                origen: motivo
+            })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+            throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        const filas = data.filas_rollo || Math.ceil(cant / 2);
+        const modoLab = data.despacho?.mode === 'BLOQUEADA_LABORATORIO';
+        const msg = modoLab
+            ? `🏷️ Lote ET-LAMDA generado (${cant} etiqueta/s en ${filas} fila/s · Simulación Lab)`
+            : `🏷️ Lote ET-LAMDA enviado a Zebra (${cant} etiqueta/s en ${filas} fila/s)`;
+        if (typeof mostrarToast === 'function') {
+            mostrarToast(msg, 'success');
+        }
+        return { ok: true, cantidad: cant, filas_rollo: filas, data };
+    } catch (err) {
+        console.error('❌ [VC-LOTE-LAMDA] Error despachando lote ET-LAMDA:', err);
+        vc_sesion_lamda.etiquetas_pendientes += cant;
+        vc_sesion_lamda.pedidos_cerrados = [...pedidosCerradosSnapshot, ...vc_sesion_lamda.pedidos_cerrados];
+        vc_actualizarBarraLoteLamda();
+        if (typeof mostrarToast === 'function') {
+            mostrarToast(`⚠️ Error enviando lote ET-LAMDA: ${err.message}`, 'error');
+        }
+        return { ok: false, error: err.message };
+    } finally {
+        vc_sesion_lamda.enviando_lote = false;
+    }
+}
+
+async function vc_imprimirStickersMesa() {
+    try {
+        const apiBase = typeof base !== 'undefined' ? base : '/api/produccion';
+        const res = await fetch(`${apiBase}/etiquetas/comandos-mesa`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ incluir_on_off: true })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
+        const modoLab = data.despacho?.mode === 'BLOQUEADA_LABORATORIO';
+        const msg = modoLab
+            ? `🏷️ Stickers de mesa generados (${data.filas_rollo} filas · Simulación Lab)`
+            : `🏷️ Stickers de comandos de mesa enviados a Zebra (${data.filas_rollo} filas)`;
+        if (typeof mostrarToast === 'function') mostrarToast(msg, 'success');
+        else alert(msg);
+    } catch (err) {
+        console.error('❌ Error imprimiendo stickers de mesa:', err);
+        alert('No se pudieron imprimir los stickers de mesa: ' + err.message);
+    }
+}
+
+window.vc_despacharLoteEtiquetasLamdaSiPendientes = vc_despacharLoteEtiquetasLamdaSiPendientes;
+window.vc_imprimirStickersMesa = vc_imprimirStickersMesa;
+window.vc_sesion_lamda = vc_sesion_lamda;
 
 // ==========================================
 // 2. SISTEMA DE AUDIO NATIVO (Beeps sin librerías externas)
@@ -201,16 +341,21 @@ document.addEventListener('keydown', (e) => {
 function vc_abrirModal() {
     // Inicializar Motor de Audio ante primer interacción real de usuario (para saltear políticas de autoplay del navegador)
     initAudioSystem();
+    vc_cargarInsumosEmpaque();
     
     const modal = document.getElementById('modal-verificacion-continua');
     if (modal) {
         modal.style.display = 'flex';
     }
     
+    vc_actualizarBarraLoteLamda();
     vc_resetearMaquinaDeEstados();
 }
 
-window.cerrarVerificacionContinua = function() {
+window.cerrarVerificacionContinua = async function() {
+    if (vc_sesion_lamda.etiquetas_pendientes > 0 && !vc_sesion_lamda.enviando_lote) {
+        await vc_despacharLoteEtiquetasLamdaSiPendientes('CIERRE_MODAL');
+    }
     const modal = document.getElementById('modal-verificacion-continua');
     if (modal) {
         modal.style.display = 'none';
@@ -233,6 +378,7 @@ function vc_actualizarUI_PorEstado() {
     const infoPedidoContainer = document.getElementById('vc-info-pedido');
     const progresoSection = document.getElementById('vc-progress-section');
     const tablaContainer = document.getElementById('vc-articulos-container');
+    const empaquePanel = document.getElementById('vc-empaque-panel');
 
     if (vc_estado_actual.estado === ESTADOS_VC.ESPERANDO_PEDIDO) {
         // Estilos ESPERANDO PEDIDO (Gris, neutro)
@@ -249,6 +395,7 @@ function vc_actualizarUI_PorEstado() {
         infoPedidoContainer.style.display = 'none';
         progresoSection.style.display = 'none';
         tablaContainer.style.display = 'none';
+        if (empaquePanel) empaquePanel.style.display = 'none';
         
         vc_limpiarFeedback();
         
@@ -265,6 +412,7 @@ function vc_actualizarUI_PorEstado() {
         scannerLabel.textContent = 'Escanear Código de Barras de Artículo:';
         scannerLabel.style.color = '#0056b3';
         scannerInput.placeholder = 'Escanee los artículos del pedido...';
+        if (empaquePanel) empaquePanel.style.display = 'none';
 
         // Mostrar zonas activas y mapear info cliente
         document.getElementById('vc-cliente-nombre').textContent = vc_estado_actual.cliente_nombre;
@@ -284,6 +432,43 @@ function vc_actualizarUI_PorEstado() {
         vc_renderizarTablaArticulos();
         vc_actualizarBarraDeProgreso();
         vc_limpiarFeedback();
+    } else if (vc_estado_actual.estado === ESTADOS_VC.ESPERANDO_EMPAQUE) {
+        headerDiv.style.backgroundColor = '#0f766e';
+        headerIcon.textContent = '🛍️';
+        estadoTexto.textContent = 'CONFIRMAR EMPAQUE EN MESA';
+        scannerBox.style.borderColor = '#0f766e';
+        scannerBox.style.backgroundColor = '#f0fdfa';
+        scannerBox.style.padding = '10px';
+        scannerInput.style.padding = '10px';
+        scannerInput.style.fontSize = '18px';
+        scannerLabel.textContent = 'Pistoleá en la mesa: CON 1 BOLSA, CON 2 BOLSAS o SIN BOLSA:';
+        scannerLabel.style.color = '#115e59';
+        scannerInput.placeholder = 'CMD-BOLSA-1 / CMD-BOLSA-2 / CMD-SIN-BOLSA...';
+
+        const cfgEmp = vc_estado_actual.empaque_config || {};
+        const titEl = document.getElementById('vc-empaque-titulo');
+        const subEl = document.getElementById('vc-empaque-subtitulo');
+        const stEl = document.getElementById('vc-empaque-stock-badge');
+        if (titEl) {
+            titEl.textContent = `🛍️ ¿Lleva ${cfgEmp.insumo_nombre || 'Bolsa papel madera 38 x 25,5 cm'}?`;
+        }
+        if (subEl) {
+            const cargoTxt = cfgEmp.modalidad === 'PROPIO_GESTOR'
+                ? 'Bolsas propias del nodo ($0) · Descuenta inventario'
+                : (cfgEmp.criterio_cobro === 'FIJO_PRUDENCIAL'
+                    ? 'Pistoleá CON 1 BOLSA, CON 2 BOLSAS o SIN BOLSA en la mesa'
+                    : 'Se computa según las bolsas confirmadas en mesa');
+            subEl.textContent = cargoTxt;
+        }
+        if (stEl) {
+            stEl.textContent = cfgEmp.insumo_stock_actual != null
+                ? `Stock: ${cfgEmp.insumo_stock_actual} u.`
+                : 'Stock: N/D';
+        }
+        if (empaquePanel) empaquePanel.style.display = 'block';
+        infoPedidoContainer.style.display = 'flex';
+        progresoSection.style.display = 'block';
+        tablaContainer.style.display = 'none';
     }
     
     // Forzar foco en transición
@@ -346,6 +531,11 @@ function vc_resetearMaquinaDeEstados() {
      vc_estado_actual.cliente_nombre = '';
      vc_estado_actual.presupuesto_id_local = null;
      vc_estado_actual.presupuesto_id_ext = null;
+     vc_estado_actual.es_nodo_barrial = false;
+     vc_estado_actual.vecino_info = null;
+     vc_estado_actual.empaque_config = null;
+     vc_estado_actual.empaque_bolsas_cantidad = null;
+     vc_estado_actual.empaques_extra = [];
      vc_estado_actual.articulos = [];
      vc_estado_actual.total_pedidos = 0;
      vc_estado_actual.total_escaneados = 0;
@@ -353,13 +543,14 @@ function vc_resetearMaquinaDeEstados() {
      vc_actualizarUI_PorEstado();
 }
 
-function vc_procesarEscaneo(codigo) {
+async function vc_procesarEscaneo(codigo) {
     // === GUARDA LÓGICA DE HARDWARE ===
-    if (codigo.toUpperCase() === SYSTEM_COMMANDS.EXIT) {
+    const cmdNorm = vc_normalizarComando(codigo);
+    if (cmdNorm === vc_normalizarComando(SYSTEM_COMMANDS.EXIT)) {
         console.warn(`[VC] COMANDO HARDWARE DETECTADO: SALIR (${SYSTEM_COMMANDS.EXIT})`);
-        // Opcional: vc_beepVictory() o algún feedback audible?
-        if (typeof vc_beepSuccess === 'function') vc_beepSuccess(); // Usar beep de exito para salida limpia
-        window.cerrarVerificacionContinua();
+        if (typeof vc_beepSuccess === 'function') vc_beepSuccess();
+        await vc_despacharLoteEtiquetasLamdaSiPendientes('CMD-OFF');
+        await window.cerrarVerificacionContinua();
         return;
     }
 
@@ -367,8 +558,39 @@ function vc_procesarEscaneo(codigo) {
         vc_buscarYActivarPedido(codigo);
     } else if (vc_estado_actual.estado === ESTADOS_VC.ESPERANDO_ARTICULOS) {
         vc_procesarArticuloFisico(codigo);
+    } else if (vc_estado_actual.estado === ESTADOS_VC.ESPERANDO_EMPAQUE) {
+        vc_procesarEscaneoEmpaque(codigo);
     }
 }
+
+function vc_procesarEscaneoEmpaque(codigo) {
+    const cmdNorm = vc_normalizarComando(codigo);
+    if (cmdNorm === vc_normalizarComando(SYSTEM_COMMANDS.BOLSA_1)) {
+        return vc_confirmarEmpaqueMesa(1);
+    }
+    if (cmdNorm === vc_normalizarComando(SYSTEM_COMMANDS.BOLSA_2)) {
+        return vc_confirmarEmpaqueMesa(2);
+    }
+    if (cmdNorm === vc_normalizarComando(SYSTEM_COMMANDS.SIN_BOLSA)) {
+        return vc_confirmarEmpaqueMesa(0);
+    }
+    const cfgEmp = vc_estado_actual.empaque_config || {};
+    const codInsumoCfg = String(cfgEmp.insumo_codigo || '').trim();
+    const ingEncontrado = vc_buscarInsumoEmpaquePorCodigo(codigo);
+    if ((codInsumoCfg && String(codigo || '').trim() === codInsumoCfg) || ingEncontrado) {
+        return vc_confirmarEmpaqueMesa(1);
+    }
+
+    vc_beepError();
+    vc_mostrarFeedback(`⚠️ Código "${codigo}" no reconocido para empaque. Pistoleá CON 1 BOLSA, CON 2 BOLSAS o SIN BOLSA en la mesa.`, 'error');
+}
+
+function vc_confirmarEmpaqueMesa(cantidad) {
+    const cant = Math.max(0, Math.round(Number(cantidad || 0)));
+    vc_estado_actual.empaque_bolsas_cantidad = cant;
+    vc_cerrarPedidoAutomáticamente({ empaque_bolsas_cantidad: cant });
+}
+window.vc_confirmarEmpaqueMesa = vc_confirmarEmpaqueMesa;
 
 function vc_buscarYActivarPedido(codigo_escaneado) {
     console.log(`[VC] Buscando pedido: ${codigo_escaneado}`);
@@ -443,6 +665,11 @@ function vc_buscarYActivarPedido(codigo_escaneado) {
     
     // Inicializar contadores del pedido
     vc_estado_actual.cliente_id = clienteAsociado.cliente_id;
+    vc_estado_actual.es_nodo_barrial = Boolean(vnInfo || clienteAsociado.es_nodo_barrial);
+    vc_estado_actual.vecino_info = vnInfo || null;
+    vc_estado_actual.empaque_config = vnInfo?.empaque_config || null;
+    vc_estado_actual.empaque_bolsas_cantidad = null;
+    vc_estado_actual.empaques_extra = [];
     vc_estado_actual.cliente_nombre = vnInfo
         ? `${vnInfo.nombre_marca} — 👤 ${vnInfo.vecino_nombre} (#${vnInfo.codigo_pedido})`
         : clienteAsociado.cliente_nombre;
@@ -525,6 +752,34 @@ function vc_procesarArticuloFisico(codigo_escaneado) {
     }
 
     if (!itemAsociado) {
+        const cmdNorm = vc_normalizarComando(codigo_escaneado);
+        if (cmdNorm === vc_normalizarComando(SYSTEM_COMMANDS.BOLSA_1) || cmdNorm === vc_normalizarComando(SYSTEM_COMMANDS.BOLSA_2) || cmdNorm === vc_normalizarComando(SYSTEM_COMMANDS.SIN_BOLSA)) {
+            const cBol = cmdNorm === vc_normalizarComando(SYSTEM_COMMANDS.BOLSA_2) ? 2 : (cmdNorm === vc_normalizarComando(SYSTEM_COMMANDS.BOLSA_1) ? 1 : 0);
+            vc_estado_actual.empaque_bolsas_cantidad = cBol;
+            vc_beepSuccess();
+            vc_mostrarFeedback(`🛍️ Empaque pre-registrado: ${cBol === 0 ? 'Sin bolsa' : `${cBol} bolsa(s)`}`, 'success');
+            return;
+        }
+        const ingEsc = vc_buscarInsumoEmpaquePorCodigo(codigo_escaneado);
+        if (ingEsc) {
+            const cfgEmp = vc_estado_actual.empaque_config || {};
+            if (vc_estado_actual.es_nodo_barrial && Number(cfgEmp.insumo_id || 0) === Number(ingEsc.id)) {
+                vc_estado_actual.empaque_bolsas_cantidad = Math.max(0, Number(vc_estado_actual.empaque_bolsas_cantidad || 0)) + 1;
+                vc_beepSuccess();
+                vc_mostrarFeedback(`🛍️ +1 ${ingEsc.nombre} pre-registrado (Total: ${vc_estado_actual.empaque_bolsas_cantidad})`, 'success');
+            } else {
+                const exIdx = vc_estado_actual.empaques_extra.findIndex(x => Number(x.ingrediente_id) === Number(ingEsc.id));
+                if (exIdx >= 0) {
+                    vc_estado_actual.empaques_extra[exIdx].cantidad += 1;
+                } else {
+                    vc_estado_actual.empaques_extra.push({ ingrediente_id: Number(ingEsc.id), codigo: ingEsc.codigo, nombre: ingEsc.nombre, cantidad: 1 });
+                }
+                vc_beepSuccess();
+                vc_mostrarFeedback(`📦 +1 ${ingEsc.nombre} agregado al empaque del pedido`, 'success');
+            }
+            return;
+        }
+
         // EXCEPCIÓN 2: ARTÍCULO FORÁNEO
         vc_beepError();
         
@@ -579,6 +834,18 @@ function vc_procesarArticuloFisico(codigo_escaneado) {
     
     // Comprobación de final de pedido (tolerancia flotante para fracciones ej: 0.36)
     if (Math.abs(vc_estado_actual.total_escaneados - vc_estado_actual.total_pedidos) < 0.001 || vc_estado_actual.total_escaneados >= vc_estado_actual.total_pedidos) {
+        const requiereEmpaqueMesa = Boolean(
+            vc_estado_actual.es_nodo_barrial &&
+            vc_estado_actual.empaque_config?.requiere_pregunta_mesa &&
+            vc_estado_actual.empaque_bolsas_cantidad === null
+        );
+        if (requiereEmpaqueMesa) {
+            vc_playTone(660, 'sine', 0.14);
+            setTimeout(() => vc_playTone(880, 'sine', 0.18), 140);
+            vc_estado_actual.estado = ESTADOS_VC.ESPERANDO_EMPAQUE;
+            vc_actualizarUI_PorEstado();
+            return;
+        }
         vc_cerrarPedidoAutomáticamente();
     }
 }
@@ -785,45 +1052,72 @@ function vc_actualizarBarraDeProgreso() {
 }
 
 
-function vc_cerrarPedidoAutomáticamente() {
+function vc_cerrarPedidoAutomáticamente(opts = {}) {
     console.log(`[VC] Finalizando Pedido local ${vc_estado_actual.presupuesto_id_local}`);
+    const esPedidoNodo = Boolean(vc_estado_actual.es_nodo_barrial);
+    const idLocalCerrado = vc_estado_actual.presupuesto_id_local;
+    const bolsasCantidad = opts.empaque_bolsas_cantidad !== undefined
+        ? opts.empaque_bolsas_cantidad
+        : vc_estado_actual.empaque_bolsas_cantidad;
+    const extrasEmpaque = Array.isArray(vc_estado_actual.empaques_extra) ? [...vc_estado_actual.empaques_extra] : [];
     
     vc_beepVictory();
-    vc_mostrarFeedback(`¡PEDIDO ${vc_estado_actual.presupuesto_id_local} COMPLETADO AL 100%!`, "victory");
+    vc_mostrarFeedback(`¡PEDIDO ${idLocalCerrado} COMPLETADO AL 100%!`, "victory");
     
     // Bloquear inputs temporalmente
     document.getElementById('vc-scanner-input').disabled = true;
+
+    const payloadCierre = {
+        presupuestos_ids: [idLocalCerrado],
+        nueva_secuencia: 'Pedido_Listo',
+        origen_cierre: 'VERIFICACION_CONTINUA'
+    };
+    if (bolsasCantidad !== null && bolsasCantidad !== undefined) {
+        payloadCierre.empaque_bolsas_cantidad = bolsasCantidad;
+    }
+    if (extrasEmpaque.length > 0) {
+        payloadCierre.empaque_insumos = extrasEmpaque;
+    }
 
     // Disparar red endpoint hacia "Pedido_Listo" (Mantiene backend sincronizado)
     fetch(`${base}/actualizar-secuencia`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            presupuestos_ids: [vc_estado_actual.presupuesto_id_local],
-            nueva_secuencia: 'Pedido_Listo'
-        })
+        body: JSON.stringify(payloadCierre)
     })
     .then(r => r.json())
     .then(data => {
         if (data.success) {
-            console.log(`[VC] Actualización backend exitosa para pedido ${vc_estado_actual.presupuesto_id_local}`);
-            const sync = data.nodos_sync;
-            if (sync && (sync.zebra_resultados?.length || sync.promovidos_logistica_local?.length)) {
-                const partesMsg = [`¡PEDIDO ${vc_estado_actual.presupuesto_id_local} COMPLETADO AL 100%!`];
-                const zOk = (sync.zebra_resultados || []).filter(z => z.ok);
-                const zErr = (sync.zebra_resultados || []).filter(z => !z.ok);
-                if (zOk.length > 0) {
-                    const modoLab = zOk.some(z => z.mode === 'BLOQUEADA_LABORATORIO');
-                    partesMsg.push(modoLab ? '🏷️ Par Zebra generado (Simulación Lab)' : '🏷️ Par Zebra enviado a impresora');
-                } else if (zErr.length > 0) {
-                    partesMsg.push('⚠️ Par Zebra pendiente (podés reimprimir desde el botón 🏷️)');
-                }
-                const promOk = (sync.promovidos_logistica_local || []).filter(p => p.nl_id);
-                if (promOk.length > 0) {
-                    partesMsg.push(`🛵 En Pool Logística (${promOk.map(p => p.nl_id).join(', ')})`);
-                }
-                vc_mostrarFeedback(partesMsg.join(' · '), 'victory');
+            console.log(`[VC] Actualización backend exitosa para pedido ${idLocalCerrado}`);
+            const partesMsg = [`¡PEDIDO ${idLocalCerrado} COMPLETADO AL 100%!`];
+            if (Array.isArray(data.empaques_registrados) && data.empaques_registrados.some(e => (e.items || []).length > 0)) {
+                const totalBolsas = data.empaques_registrados.reduce((acc, e) => acc + (e.items || []).reduce((s, x) => s + Number(x.cantidad || 0), 0), 0);
+                if (totalBolsas > 0) partesMsg.push(`🛍️ Stock descontado: -${totalBolsas} empaque`);
             }
+            if (esPedidoNodo) {
+                const sync = data.nodos_sync;
+                if (sync && (sync.zebra_resultados?.length || sync.promovidos_logistica_local?.length)) {
+                    const zOk = (sync.zebra_resultados || []).filter(z => z.ok);
+                    const zErr = (sync.zebra_resultados || []).filter(z => !z.ok);
+                    if (zOk.length > 0) {
+                        const modoLab = zOk.some(z => z.mode === 'BLOQUEADA_LABORATORIO');
+                        partesMsg.push(modoLab ? '🏷️ Par Zebra generado (Simulación Lab)' : '🏷️ Par Zebra enviado a impresora');
+                    } else if (zErr.length > 0) {
+                        partesMsg.push('⚠️ Par Zebra pendiente (podés reimprimir desde el botón 🏷️)');
+                    }
+                    const promOk = (sync.promovidos_logistica_local || []).filter(p => p.nl_id);
+                    if (promOk.length > 0) {
+                        partesMsg.push(`🛵 En Pool Logística (${promOk.map(p => p.nl_id).join(', ')})`);
+                    }
+                }
+            } else {
+                // Pedido tradicional de LAMDA: acumular para impresión agrupada en lote al CMD-OFF (ahorra 50% de etiquetas)
+                vc_sesion_lamda.etiquetas_pendientes += 1;
+                vc_sesion_lamda.pedidos_cerrados.push(idLocalCerrado);
+                vc_actualizarBarraLoteLamda();
+                partesMsg.push(`🏷️ +1 Etiqueta LAMDA acumulada para el lote final (Total: ${vc_sesion_lamda.etiquetas_pendientes})`);
+            }
+            vc_mostrarFeedback(partesMsg.join(' · '), 'victory');
         } else {
             console.error(`[VC] Warning del controlador en /actualizar-secuencia: ${data.error}`);
         }
