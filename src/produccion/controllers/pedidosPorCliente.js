@@ -1116,15 +1116,56 @@ const obtenerPedidosArticulos = async (req, res) => {
                     END, 0
                 ))::numeric, 2) as articulo_sugerido_stock
             FROM valores_redondeados vr
-            LEFT JOIN public.articulos a_hijo ON (a_hijo.codigo_barras = vr.pack_hijo_codigo OR a_hijo.numero = vr.pack_hijo_codigo)
-            LEFT JOIN public.recetas r_hijo ON r_hijo.articulo_numero = a_hijo.numero
-            LEFT JOIN public.recetas r_padre ON r_padre.articulo_numero = vr.articulo_numero_alfanumerico
-            LEFT JOIN public.articulos asug_hijo ON asug_hijo.numero = r_hijo.articulo_sugerido_numero
-            LEFT JOIN public.articulos asug_padre ON asug_padre.numero = r_padre.articulo_sugerido_numero
-            LEFT JOIN public.stock_real_consolidado src_sug_hijo ON (src_sug_hijo.codigo_barras = asug_hijo.codigo_barras OR src_sug_hijo.articulo_numero = asug_hijo.numero)
-            LEFT JOIN public.stock_real_consolidado src_sug_padre ON (src_sug_padre.codigo_barras = asug_padre.codigo_barras OR src_sug_padre.articulo_numero = asug_padre.numero)
-            LEFT JOIN public.stock_real_consolidado hijo_sug_hijo ON (hijo_sug_hijo.codigo_barras = src_sug_hijo.pack_hijo_codigo OR hijo_sug_hijo.articulo_numero = src_sug_hijo.pack_hijo_codigo)
-            LEFT JOIN public.stock_real_consolidado hijo_sug_padre ON (hijo_sug_padre.codigo_barras = src_sug_padre.pack_hijo_codigo OR hijo_sug_padre.articulo_numero = src_sug_padre.pack_hijo_codigo)
+            LEFT JOIN LATERAL (
+                SELECT numero FROM public.articulos
+                WHERE codigo_barras = vr.pack_hijo_codigo OR numero = vr.pack_hijo_codigo
+                ORDER BY (numero = vr.pack_hijo_codigo) DESC
+                LIMIT 1
+            ) a_hijo ON vr.pack_hijo_codigo IS NOT NULL
+            LEFT JOIN LATERAL (
+                SELECT articulo_sugerido_numero FROM public.recetas
+                WHERE articulo_numero = a_hijo.numero
+                LIMIT 1
+            ) r_hijo ON a_hijo.numero IS NOT NULL
+            LEFT JOIN LATERAL (
+                SELECT articulo_sugerido_numero FROM public.recetas
+                WHERE articulo_numero = vr.articulo_numero_alfanumerico
+                LIMIT 1
+            ) r_padre ON true
+            LEFT JOIN LATERAL (
+                SELECT numero, nombre, codigo_barras FROM public.articulos
+                WHERE numero = r_hijo.articulo_sugerido_numero
+                LIMIT 1
+            ) asug_hijo ON r_hijo.articulo_sugerido_numero IS NOT NULL
+            LEFT JOIN LATERAL (
+                SELECT numero, nombre, codigo_barras FROM public.articulos
+                WHERE numero = r_padre.articulo_sugerido_numero
+                LIMIT 1
+            ) asug_padre ON r_padre.articulo_sugerido_numero IS NOT NULL
+            LEFT JOIN LATERAL (
+                SELECT es_pack, pack_hijo_codigo, pack_unidades, stock_consolidado FROM public.stock_real_consolidado
+                WHERE codigo_barras = asug_hijo.codigo_barras OR articulo_numero = asug_hijo.numero
+                ORDER BY (articulo_numero = asug_hijo.numero) DESC
+                LIMIT 1
+            ) src_sug_hijo ON asug_hijo.numero IS NOT NULL
+            LEFT JOIN LATERAL (
+                SELECT es_pack, pack_hijo_codigo, pack_unidades, stock_consolidado FROM public.stock_real_consolidado
+                WHERE codigo_barras = asug_padre.codigo_barras OR articulo_numero = asug_padre.numero
+                ORDER BY (articulo_numero = asug_padre.numero) DESC
+                LIMIT 1
+            ) src_sug_padre ON asug_padre.numero IS NOT NULL
+            LEFT JOIN LATERAL (
+                SELECT stock_consolidado FROM public.stock_real_consolidado
+                WHERE codigo_barras = src_sug_hijo.pack_hijo_codigo OR articulo_numero = src_sug_hijo.pack_hijo_codigo
+                ORDER BY (articulo_numero = src_sug_hijo.pack_hijo_codigo) DESC
+                LIMIT 1
+            ) hijo_sug_hijo ON src_sug_hijo.pack_hijo_codigo IS NOT NULL
+            LEFT JOIN LATERAL (
+                SELECT stock_consolidado FROM public.stock_real_consolidado
+                WHERE codigo_barras = src_sug_padre.pack_hijo_codigo OR articulo_numero = src_sug_padre.pack_hijo_codigo
+                ORDER BY (articulo_numero = src_sug_padre.pack_hijo_codigo) DESC
+                LIMIT 1
+            ) hijo_sug_padre ON src_sug_padre.pack_hijo_codigo IS NOT NULL
             WHERE ($3::boolean = true OR vr.faltante_redondeado > 0)
             ORDER BY (CASE WHEN vr.articulo_numero_alfanumerico LIKE 'NB-%' THEN 0 ELSE 1 END) ASC, vr.articulo_numero_alfanumerico;
         `;

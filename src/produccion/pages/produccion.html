@@ -3205,7 +3205,7 @@
     <script src="/js/produccion.js?v=8.7_nodos_marca_blanca_scanner"></script>
     <script src="/js/produccion-resumen-expandible.js?v=18.2"></script>
     <script src="/js/modal-pack-dual-search.js?v=3.0"></script>
-    <script src="/js/configurar-carros-ui.js?v=2.5_recetas_inline_y_skus_barra"></script>
+    <script src="/js/configurar-carros-ui.js?v=2.6_render_atomico_sin_duplicados"></script>
     <script src="/js/derivar-compras.js?v=1.1"></script>
     <script src="/js/modal-abrir-caja.js?v=5.2_sin_fechas_multilote"></script>
 
@@ -3696,9 +3696,14 @@
             return numero.toFixed(2);
         }
 
+        let resumenInicializado = false;
+        let resumenVersion = 0;
+
         // Función para actualizar el resumen (sincronizada con panel principal)
         async function actualizarResumen() {
-            console.log('[RESUMEN] actualizarResumen() - INICIO');
+            resumenInicializado = true;
+            const miResumenVersion = ++resumenVersion;
+            console.log(`[RESUMEN] actualizarResumen(v=${miResumenVersion}) - INICIO`);
             const loadingEl = document.getElementById('summary-loading');
             const emptyEl = document.getElementById('summary-empty');
             const contentEl = document.getElementById('summary-content');
@@ -3713,6 +3718,11 @@
                 console.log('[RESUMEN] Llamando a obtenerDatosArticulosConFiltros()...');
                 // Obtener datos con los mismos filtros que el panel principal
                 const articulos = await obtenerDatosArticulosConFiltros();
+
+                if (miResumenVersion !== resumenVersion) {
+                    console.log(`[RESUMEN] Respuesta v=${miResumenVersion} descartada (superada por v=${resumenVersion})`);
+                    return;
+                }
 
                 console.log('[RESUMEN] Datos recibidos de obtenerDatosArticulosConFiltros():', articulos);
 
@@ -3896,11 +3906,13 @@
                     tbody: !!tbodyEl
                 });
 
-                // Inicializar después de que se carguen los controles del panel
-                console.log('[RESUMEN] Programando actualización en 2 segundos...');
+                // Inicializar después de que se carguen los controles del panel (solo si cargarPedidosPorCliente aún no disparó resumen)
+                console.log('[RESUMEN] Programando verificación de arranque en 2 segundos...');
                 setTimeout(() => {
-                    console.log('[RESUMEN] Ejecutando actualización programada');
-                    actualizarResumen();
+                    if (!resumenInicializado) {
+                        console.log('[RESUMEN] Ejecutando actualización programada (fallback inicial)');
+                        actualizarResumen();
+                    }
                     sincronizarConInformePrincipal();
                 }, 2000);
 

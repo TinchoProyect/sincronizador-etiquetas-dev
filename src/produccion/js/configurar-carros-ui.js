@@ -20,6 +20,11 @@
         cacheIngredientes: new Map() // Cache para ingredientes consultados
     };
 
+    let timerFallbackResumen = null;
+    let renderListaVersion = 0;
+    let renderSugerenciasVersion = 0;
+    let listenerResumenRegistrado = false;
+
     function inicializarPanelCarros() {
         console.log('[CARROS-UI] Inicializando panel...');
         cargarUsuariosEnSelector();
@@ -152,30 +157,50 @@
     function sincronizarConResumen() {
         console.log('[CARROS-UI] Sincronizando con resumen principal...');
 
+        if (!listenerResumenRegistrado) {
+            listenerResumenRegistrado = true;
+            console.log('[CARROS-UI] Suscribiéndose al evento "resumen:faltantes:listo"...');
+            window.addEventListener('resumen:faltantes:listo', (e) => {
+                if (timerFallbackResumen) {
+                    clearTimeout(timerFallbackResumen);
+                    timerFallbackResumen = null;
+                }
+                console.log('[CARROS-UI] Evento recibido - resumen listo:', e.detail?.datos?.length ?? 0, 'items');
+                if (e.detail && e.detail.datos) {
+                    renderCarrosDesdeResumen(e.detail.datos);
+                }
+            });
+        }
+
         if (window.__resumenFaltantesDatos && window.__resumenFaltantesDatos.length > 0) {
             console.log('[CARROS-UI] Datos encontrados en caché inmediatamente');
+            if (timerFallbackResumen) {
+                clearTimeout(timerFallbackResumen);
+                timerFallbackResumen = null;
+            }
             renderCarrosDesdeResumen(window.__resumenFaltantesDatos);
             return;
         }
 
-        console.log('[CARROS-UI] Suscribiéndose al evento "resumen:faltantes:listo"...');
-        window.addEventListener('resumen:faltantes:listo', (e) => {
-            console.log('[CARROS-UI] Evento recibido - resumen listo:', e.detail?.datos?.length ?? 0, 'items');
-            if (e.detail && e.detail.datos) {
-                renderCarrosDesdeResumen(e.detail.datos);
-            }
-        });
-
-        setTimeout(async () => {
-            if (estadoCarros.articulosDisponibles.length === 0) {
-                console.log('[CARROS-UI] Fallback activado - no se recibieron datos del resumen');
-                await cargarArticulosConFallback();
-            }
-        }, 1500);
+        if (!timerFallbackResumen) {
+            timerFallbackResumen = setTimeout(async () => {
+                timerFallbackResumen = null;
+                if (renderListaVersion === 0 && estadoCarros.articulosDisponibles.length === 0) {
+                    console.log('[CARROS-UI] Fallback activado - no se recibieron datos del resumen');
+                    await cargarArticulosConFallback();
+                }
+            }, 1500);
+        }
     }
 
     async function renderCarrosDesdeResumen(datos) {
-        console.log('[CARROS-UI] renderCarrosDesdeResumen() - Procesando', datos.length, 'items');
+        if (timerFallbackResumen) {
+            clearTimeout(timerFallbackResumen);
+            timerFallbackResumen = null;
+        }
+        const miVersion = ++renderListaVersion;
+        const listaEntrada = Array.isArray(datos) ? datos : [];
+        console.log(`[CARROS-UI] renderCarrosDesdeResumen(v=${miVersion}) - Procesando`, listaEntrada.length, 'items');
         const container = document.getElementById('carros-lista-container');
 
         if (!container) {
@@ -183,40 +208,65 @@
             return;
         }
 
-        const faltantesYParciales = datos.filter(art => {
+        // Deduplicación defensiva por SKU normalizado (garantiza 1 tarjeta única por artículo)
+        const mapaUnicos = new Map();
+        for (const art of listaEntrada) {
+            if (!art || typeof art !== 'object') continue;
             const faltante = parseFloat(art.faltante || 0);
-            return faltante > 0;
-        });
+            if (!(faltante > 0)) continue;
+            const skuNorm = String(art.articulo_numero || art.codigo || art.articulo || '').trim().toUpperCase();
+            if (!skuNorm) continue;
+            if (!mapaUnicos.has(skuNorm)) {
+                mapaUnicos.set(skuNorm, art);
+            } else {
+                const prev = mapaUnicos.get(skuNorm);
+                if (faltante > parseFloat(prev.faltante || 0)) {
+                    mapaUnicos.set(skuNorm, art);
+                }
+            }
+        }
+        const faltantesYParciales = Array.from(mapaUnicos.values());
 
-        console.log(`[CARROS-UI] Faltantes y parciales filtrados: ${faltantesYParciales.length}`);
+        console.log(`[CARROS-UI] Faltantes y parciales únicos (v=${miVersion}): ${faltantesYParciales.length}`);
         estadoCarros.articulosDisponibles = faltantesYParciales;
 
         if (faltantesYParciales.length === 0) {
             container.innerHTML = '<p class="mensaje-info">✅ Sin faltantes ni parciales</p>';
+            await procesarYRenderizarSugerencias();
             return;
         }
 
-        container.innerHTML = `
-            <div style="background: linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%); border: 1.5px solid #7dd3fc; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px;">
-                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
-                    <strong style="color: #075985; font-size: 13.5px;">📦 2° Etapa — Fracciones Comerciales Pedidas (Línea de Negocio 2)</strong>
-                    <span style="background: #ffffff; color: #0369a1; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 10px; border: 1px solid #7dd3fc;">Envasado Final</span>
-                </div>
-                <div style="font-size: 12px; color: #0c4a6e; margin-top: 4px;">
-                    Estos son los artículos fraccionados que pidieron los clientes (ej: x 2kg, x 5kg). Se arman a partir del <strong>ingrediente simple</strong> (que recibe al Artículo Puente del mix). Si primero necesitás preparar la mezcla a granel, armá el carro desde <strong>"Sugerencias de Producción (Línea 3 — 1° Etapa)"</strong> más abajo.
-                </div>
+        const headerDiv = document.createElement('div');
+        headerDiv.style.cssText = 'background: linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%); border: 1.5px solid #7dd3fc; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px;';
+        headerDiv.innerHTML = `
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                <strong style="color: #075985; font-size: 13.5px;">📦 2° Etapa — Fracciones Comerciales Pedidas (Línea de Negocio 2)</strong>
+                <span style="background: #ffffff; color: #0369a1; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 10px; border: 1px solid #7dd3fc;">Envasado Final</span>
+            </div>
+            <div style="font-size: 12px; color: #0c4a6e; margin-top: 4px;">
+                Estos son los artículos fraccionados que pidieron los clientes (ej: x 2kg, x 5kg). Se arman a partir del <strong>ingrediente simple</strong> (que recibe al Artículo Puente del mix). Si primero necesitás preparar la mezcla a granel, armá el carro desde <strong>"Sugerencias de Producción (Línea 3 — 1° Etapa)"</strong> más abajo.
             </div>
         `;
 
-        // Renderizar faltantes y parciales
-        for (const articulo of faltantesYParciales) {
-            const itemDiv = await crearItemArticulo(articulo);
-            container.appendChild(itemDiv);
+        // Render paralelo en memoria y commit atómico para evitar duplicados por carreras async
+        const nodosItems = await Promise.all(
+            faltantesYParciales.map(articulo => crearItemArticulo(articulo))
+        );
+
+        if (miVersion !== renderListaVersion) {
+            console.log(`[CARROS-UI] Render v=${miVersion} descartado (superado por v=${renderListaVersion})`);
+            return;
         }
 
-        console.log(`[CARROS-UI] Datos cargados (items: ${faltantesYParciales.length})`);
+        const fragment = document.createDocumentFragment();
+        for (const itemDiv of nodosItems) {
+            if (itemDiv) fragment.appendChild(itemDiv);
+        }
+        container.replaceChildren(headerDiv, fragment);
 
-        // Procesar y renderizar sugerencias (hace su propia llamada al endpoint)
+        console.log(`[CARROS-UI] Datos cargados atómicamente v=${miVersion} (items: ${faltantesYParciales.length})`);
+
+        // Procesar y renderizar sugerencias con su propio control atómico
         await procesarYRenderizarSugerencias();
     }
 
@@ -2108,6 +2158,8 @@
             }
         }
 
+        const miSugVersion = ++renderSugerenciasVersion;
+
         try {
             // Obtener fecha de corte
             const fechaCorte = document.getElementById('fecha-corte-articulos')?.value || '';
@@ -2117,7 +2169,7 @@
                 url += `?fecha=${fechaCorte}`;
             }
 
-            console.log(`[SUGERENCIAS-RENDER] Consultando endpoint: ${url}`);
+            console.log(`[SUGERENCIAS-RENDER] Consultando endpoint (v=${miSugVersion}): ${url}`);
 
             let articulos = [];
             try {
@@ -2128,17 +2180,31 @@
                 const result = await response.json();
                 articulos = result.data || [];
             } catch (errApi) {
+                if (miSugVersion !== renderSugerenciasVersion) return;
                 console.error('[SUGERENCIAS-RENDER] Error crítico al consultar API de artículos:', errApi);
                 containerSugerencias.innerHTML = `<div class="carros-mensaje error">Error al cargar sugerencias: ${errApi.message}</div>`;
                 return; // Detener solo la carga de sugerencias
             }
 
+            if (miSugVersion !== renderSugerenciasVersion) {
+                console.log(`[SUGERENCIAS-RENDER] Respuesta API v=${miSugVersion} descartada (superada por v=${renderSugerenciasVersion})`);
+                return;
+            }
+
             console.log(`[SUGERENCIAS-RENDER] Artículos recibidos: ${articulos.length}`);
 
-            // Filtrar solo artículos con sugerencia configurada
-            const articulosConSugerencia = articulos.filter(art => art.articulo_sugerido_numero);
+            // Filtrar solo artículos con sugerencia configurada y deduplicar por SKU origen
+            const mapaOrigenUnicos = new Map();
+            for (const art of articulos) {
+                if (!art || !art.articulo_sugerido_numero) continue;
+                const keyOri = String(art.articulo_numero || '').trim().toUpperCase();
+                if (keyOri && !mapaOrigenUnicos.has(keyOri)) {
+                    mapaOrigenUnicos.set(keyOri, art);
+                }
+            }
+            const articulosConSugerencia = Array.from(mapaOrigenUnicos.values());
 
-            console.log(`[SUGERENCIAS-RENDER] Artículos con sugerencia: ${articulosConSugerencia.length}`);
+            console.log(`[SUGERENCIAS-RENDER] Artículos con sugerencia únicos: ${articulosConSugerencia.length}`);
 
             if (articulosConSugerencia.length > 0) {
                 console.log('[SUGERENCIAS-RENDER] Detalles de sugerencias encontradas:');
@@ -2201,6 +2267,11 @@
                     console.log(`[SUGERENCIAS-CALC] Simple ${faltante.articulo_numero}: ${faltante.faltante} × (${factorOrigen} / ${factorSugerido}) = ${faltante.faltante} × ${factorConversion} = ${cantidadCalculada}`);
                 }
 
+                if (miSugVersion !== renderSugerenciasVersion) {
+                    console.log(`[SUGERENCIAS-RENDER] Cálculo v=${miSugVersion} descartado (superado por v=${renderSugerenciasVersion})`);
+                    return;
+                }
+
                 if (sugerenciasMap.has(sugeridoNumero)) {
                     // Si ya existe, sumar la cantidad calculada
                     const existente = sugerenciasMap.get(sugeridoNumero);
@@ -2223,43 +2294,54 @@
 
             const sugerencias = Array.from(sugerenciasMap.values());
 
-            console.log(`[SUGERENCIAS-RENDER] ${sugerencias.length} sugerencias únicas consolidadas`);
+            console.log(`[SUGERENCIAS-RENDER] ${sugerencias.length} sugerencias únicas consolidadas (v=${miSugVersion})`);
 
             if (sugerencias.length === 0) {
+                if (miSugVersion !== renderSugerenciasVersion) return;
                 containerSugerencias.innerHTML = '';
                 containerSugerencias.style.display = 'none';
                 console.log('[SUGERENCIAS-RENDER] No hay sugerencias para mostrar');
                 return;
             }
 
-            // Renderizar sección de sugerencias
-            containerSugerencias.style.display = 'block';
-            containerSugerencias.innerHTML = `
-                <div style="background: linear-gradient(135deg, #15803d 0%, #166534 100%); padding: 12px 16px; border-radius: 8px 8px 0 0; margin-bottom: 0;">
-                    <h3 style="margin: 0; color: white; font-size: 1.05em; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
-                        <span style="display: flex; align-items: center; gap: 8px;">
-                            🥣 1° Etapa — Sugerencias de Artículos Puente / Mixes x Kilo (Línea 3)
-                            <span style="background: rgba(255,255,255,0.25); padding: 2px 8px; border-radius: 12px; font-size: 0.85em;">${sugerencias.length}</span>
-                        </span>
-                        <span style="background: #dcfce7; color: #166534; font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 10px;">Línea de Negocio 3</span>
-                    </h3>
-                    <div style="color: #dcfce7; font-size: 12px; margin-top: 4px; font-weight: 400;">
-                        Elaboración previa de la mezcla a granel combinando ingredientes de los sectores A/B. Se almacena como <strong>Artículo Puente por kilo</strong> (que luego abastece al ingrediente simple para armar las fracciones en la 2° Etapa).
-                    </div>
-                </div>
-                <div id="sugerencias-lista" style="background: #f0fdf4; padding: 12px; border-radius: 0 0 8px 8px; border: 2px solid #16a34a; border-top: none;"></div>
-            `;
+            // Construir tarjetas en memoria y realizar commit atómico único
+            const nodosSug = await Promise.all(
+                sugerencias.map(sugerencia => crearItemSugerencia(sugerencia))
+            );
 
-            const listaSugerencias = document.getElementById('sugerencias-lista');
-
-            // Renderizar cada sugerencia
-            for (const sugerencia of sugerencias) {
-                console.log(`[SUGERENCIAS-RENDER] Renderizando sugerencia: ${sugerencia.articulo_numero}`);
-                const itemDiv = await crearItemSugerencia(sugerencia);
-                listaSugerencias.appendChild(itemDiv);
+            if (miSugVersion !== renderSugerenciasVersion) {
+                console.log(`[SUGERENCIAS-RENDER] Render DOM v=${miSugVersion} descartado (superado por v=${renderSugerenciasVersion})`);
+                return;
             }
 
-            console.log(`[SUGERENCIAS-RENDER] ✅ ${sugerencias.length} sugerencias renderizadas exitosamente`);
+            const headerSugDiv = document.createElement('div');
+            headerSugDiv.style.cssText = 'background: linear-gradient(135deg, #15803d 0%, #166534 100%); padding: 12px 16px; border-radius: 8px 8px 0 0; margin-bottom: 0;';
+            headerSugDiv.innerHTML = `
+                <h3 style="margin: 0; color: white; font-size: 1.05em; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                    <span style="display: flex; align-items: center; gap: 8px;">
+                        🥣 1° Etapa — Sugerencias de Artículos Puente / Mixes x Kilo (Línea 3)
+                        <span style="background: rgba(255,255,255,0.25); padding: 2px 8px; border-radius: 12px; font-size: 0.85em;">${sugerencias.length}</span>
+                    </span>
+                    <span style="background: #dcfce7; color: #166534; font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 10px;">Línea de Negocio 3</span>
+                </h3>
+                <div style="color: #dcfce7; font-size: 12px; margin-top: 4px; font-weight: 400;">
+                    Elaboración previa de la mezcla a granel combinando ingredientes de los sectores A/B. Se almacena como <strong>Artículo Puente por kilo</strong> (que luego abastece al ingrediente simple para armar las fracciones en la 2° Etapa).
+                </div>
+            `;
+
+            const listaSugerenciasDiv = document.createElement('div');
+            listaSugerenciasDiv.id = 'sugerencias-lista';
+            listaSugerenciasDiv.style.cssText = 'background: #f0fdf4; padding: 12px; border-radius: 0 0 8px 8px; border: 2px solid #16a34a; border-top: none;';
+            const fragSug = document.createDocumentFragment();
+            for (const sugDiv of nodosSug) {
+                if (sugDiv) fragSug.appendChild(sugDiv);
+            }
+            listaSugerenciasDiv.appendChild(fragSug);
+
+            containerSugerencias.style.display = 'block';
+            containerSugerencias.replaceChildren(headerSugDiv, listaSugerenciasDiv);
+
+            console.log(`[SUGERENCIAS-RENDER] ✅ ${sugerencias.length} sugerencias renderizadas atómicamente v=${miSugVersion}`);
 
         } catch (error) {
             console.error('[SUGERENCIAS-RENDER] Error al procesar sugerencias:', error);
