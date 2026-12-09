@@ -238,6 +238,12 @@ function renderizarEntregas() {
                         <div style="display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-top: 4px;">
                             ${!completado ? `
                             <button class="btn-confirmar-sm"
+                                    data-testid="nl-movil-btn-pin-${entrega.id_presupuesto}"
+                                    onclick="window.abrirModalPinNodoLocalMovil(${Number(entrega.pedido_nodo_id || String(entrega.id_presupuesto).replace(/^NL-/i, ''))})"
+                                    style="padding: 0.5rem 0.7rem; font-weight: bold; border-radius: 0.5rem; background: #f0f9ff; color: #0369a1; border: 1px solid #7dd3fc;">
+                                📍 Corregir pin
+                            </button>
+                            <button class="btn-confirmar-sm"
                                     onclick="window.quitarPedido('${entrega.id_presupuesto}')"
                                     style="padding: 0.5rem; font-weight: bold; border-radius: 0.5rem; background: #fee2e2; color: #dc2626; border: 1px solid #fca5a5;">
                                 ❌ Quitar
@@ -3199,4 +3205,260 @@ function procesarImagen(file, maxDimension, colorMode) {
 function onScanFailure(error) {
     // Silenciar errores continuos de búsqueda de foco de QR
 }
+
+// =========================================================================
+// Editor táctil de Pin / Ubicación para paradas de Nodos Locales (NL-*)
+// =========================================================================
+window.__leafletMovilPinPromise = null;
+function asegurarLeafletMovilEditorPin() {
+    if (window.L) return Promise.resolve(window.L);
+    if (window.__leafletMovilPinPromise) return window.__leafletMovilPinPromise;
+    window.__leafletMovilPinPromise = new Promise((resolve, reject) => {
+        if (!document.getElementById('leaflet-movil-pin-css')) {
+            const link = document.createElement('link');
+            link.id = 'leaflet-movil-pin-css';
+            link.rel = 'stylesheet';
+            link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+            document.head.appendChild(link);
+        }
+        const script = document.createElement('script');
+        script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+        script.onload = () => resolve(window.L);
+        script.onerror = () => reject(new Error('No se pudo cargar el mapa Leaflet'));
+        document.head.appendChild(script);
+    });
+    return window.__leafletMovilPinPromise;
+}
+
+window.abrirModalPinNodoLocalMovil = async function (pedidoNodoId, opts = {}) {
+    const pid = Number(pedidoNodoId || 0);
+    if (!pid) return;
+
+    const ent = (Array.isArray(state.entregas) ? state.entregas : [])
+        .find(e => Number(e.pedido_nodo_id || String(e.id_presupuesto || '').replace(/^NL-/i, '')) === pid) || null;
+    const latIni = Number.isFinite(Number(ent?.domicilio?.latitud ?? ent?.latitud)) && Number(ent?.domicilio?.latitud ?? ent?.latitud) !== 0
+        ? Number(ent?.domicilio?.latitud ?? ent?.latitud)
+        : -34.9214;
+    const lngIni = Number.isFinite(Number(ent?.domicilio?.longitud ?? ent?.longitud)) && Number(ent?.domicilio?.longitud ?? ent?.longitud) !== 0
+        ? Number(ent?.domicilio?.longitud ?? ent?.longitud)
+        : -57.9545;
+
+    const escMob = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    let modal = document.getElementById('modal-pin-nl-movil');
+    if (modal) modal.remove();
+
+    modal = document.createElement('div');
+    modal.id = 'modal-pin-nl-movil';
+    modal.style.cssText = 'position:fixed; inset:0; z-index:10060; background:#ffffff; display:flex; flex-direction:column;';
+    modal.innerHTML = `
+        <div style="background:#059669; color:#ffffff; padding:12px 14px; display:flex; justify-content:space-between; align-items:center;">
+            <div style="overflow:hidden;">
+                <div style="font-weight:800; font-size:1rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">📍 Corregir pin · #${escMob(ent?.codigo_pedido || ('NL-' + pid))}</div>
+                <div style="font-size:0.76rem; opacity:0.92; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escMob(ent?.cliente?.nombre || '')} · ${escMob(ent?.domicilio?.direccion || ent?.domicilio_direccion || '')}</div>
+            </div>
+            <button type="button" id="btn-cerrar-pin-nl-movil" style="background:none; border:none; color:#fff; font-size:1.6rem; cursor:pointer; padding:0 4px;">✕</button>
+        </div>
+        <div style="padding:10px 12px; display:flex; flex-direction:column; gap:8px; flex:1; overflow-y:auto;">
+            <button type="button" id="nl-movil-btn-gps"
+                style="width:100%; padding:11px; border-radius:10px; border:1px solid #bae6fd; background:#e0f2fe; color:#0369a1; font-weight:800; font-size:0.95rem; cursor:pointer;">
+                🎯 Usar mi GPS actual
+            </button>
+            <div style="display:flex; gap:6px;">
+                <input type="text" id="nl-movil-search" placeholder="Buscar calle y altura (ej: 39 667)"
+                    value="${escMob(ent?.domicilio?.direccion || ent?.domicilio_direccion || '')}"
+                    style="flex:1; padding:9px 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:0.92rem;" />
+                <button type="button" id="nl-movil-btn-search"
+                    style="background:#0284c7; color:#fff; border:none; border-radius:8px; padding:9px 14px; font-weight:800; cursor:pointer;">
+                    🔎
+                </button>
+            </div>
+            <div id="nl-movil-results" style="display:none; flex-direction:column; gap:5px;"></div>
+            <div style="position:relative; flex:1; min-height:240px; border-radius:12px; overflow:hidden; border:1px solid #cbd5e1; background:#f1f5f9;">
+                <div id="nl-movil-map" style="width:100%; height:100%; min-height:240px;"></div>
+                <div style="position:absolute; top:50%; left:50%; transform:translate(-50%, -100%); pointer-events:none; z-index:900; font-size:2.1rem; filter:drop-shadow(0 2px 4px rgba(0,0,0,0.35));">📍</div>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.78rem; color:#475569;">
+                <span>Mové el mapa para centrar la puerta</span>
+                <code id="nl-movil-coords" style="background:#f1f5f9; padding:2px 7px; border-radius:5px; font-weight:700;">${latIni.toFixed(6)}, ${lngIni.toFixed(6)}</code>
+            </div>
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem; font-weight:700; color:#0f172a; background:#f8fafc; padding:9px 10px; border-radius:8px; border:1px solid #e2e8f0;">
+                <input type="checkbox" id="nl-movil-libreta" checked style="width:17px; height:17px;" />
+                <span>Actualizar también la libreta del comprador</span>
+            </label>
+        </div>
+        <div style="padding:10px 12px max(env(safe-area-inset-bottom), 10px); border-top:1px solid #e2e8f0; background:#ffffff; display:flex; gap:8px;">
+            <button type="button" id="nl-movil-cancel" style="flex:1; padding:12px; border-radius:10px; border:1px solid #cbd5e1; background:#ffffff; color:#334155; font-weight:700; font-size:0.95rem;">Cancelar</button>
+            <button type="button" id="nl-movil-save" style="flex:2; padding:12px; border-radius:10px; border:none; background:#059669; color:#ffffff; font-weight:800; font-size:0.98rem;">💾 Guardar Ubicación</button>
+        </div>
+    `;
+    document.body.appendChild(modal);
+
+    let selLat = latIni;
+    let selLng = lngIni;
+    let selGpsOrigen = 'LOGISTICA_MANUAL';
+    let mapInst = null;
+
+    const cerrarModal = () => {
+        try { if (mapInst) mapInst.remove(); } catch (_) {}
+        modal.remove();
+    };
+    document.getElementById('btn-cerrar-pin-nl-movil').onclick = cerrarModal;
+    document.getElementById('nl-movil-cancel').onclick = cerrarModal;
+
+    const actualizarCoords = (la, ln, origen = null) => {
+        selLat = Number(Number(la).toFixed(7));
+        selLng = Number(Number(ln).toFixed(7));
+        if (origen) selGpsOrigen = origen;
+        const el = document.getElementById('nl-movil-coords');
+        if (el) el.textContent = `${selLat.toFixed(6)}, ${selLng.toFixed(6)}`;
+    };
+
+    try {
+        const L = await asegurarLeafletMovilEditorPin();
+        mapInst = L.map('nl-movil-map').setView([latIni, lngIni], 16);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '© OpenStreetMap',
+            maxZoom: 19
+        }).addTo(mapInst);
+        mapInst.on('moveend', () => {
+            const c = mapInst.getCenter();
+            if (c) actualizarCoords(c.lat, c.lng);
+        });
+        mapInst.on('click', (e) => {
+            if (e?.latlng) {
+                mapInst.panTo(e.latlng);
+                actualizarCoords(e.latlng.lat, e.latlng.lng, 'LOGISTICA_MANUAL');
+            }
+        });
+        setTimeout(() => { try { mapInst.invalidateSize(); } catch (_) {} }, 120);
+    } catch (errMap) {
+        const mb = document.getElementById('nl-movil-map');
+        if (mb) mb.innerHTML = `<div style="padding:18px; color:#b91c1c; text-align:center;">${escMob(errMap.message)}</div>`;
+    }
+
+    document.getElementById('nl-movil-btn-gps').onclick = () => {
+        const btnGps = document.getElementById('nl-movil-btn-gps');
+        if (!navigator.geolocation) {
+            alert('GPS no disponible en este dispositivo.');
+            return;
+        }
+        btnGps.disabled = true;
+        btnGps.textContent = '⏳ Obteniendo GPS...';
+        navigator.geolocation.getCurrentPosition(
+            (pos) => {
+                btnGps.disabled = false;
+                btnGps.textContent = '🎯 Usar mi GPS actual';
+                const la = pos.coords.latitude;
+                const ln = pos.coords.longitude;
+                if (mapInst) mapInst.setView([la, ln], 17);
+                actualizarCoords(la, ln, 'CHOFER_GPS');
+            },
+            (err) => {
+                btnGps.disabled = false;
+                btnGps.textContent = '🎯 Usar mi GPS actual';
+                alert('No se pudo obtener GPS: ' + err.message);
+            },
+            { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
+        );
+    };
+
+    const buscarMovil = async () => {
+        const q = String(document.getElementById('nl-movil-search')?.value || '').trim();
+        const resBox = document.getElementById('nl-movil-results');
+        const btnS = document.getElementById('nl-movil-btn-search');
+        if (q.length < 3) return;
+        btnS.disabled = true;
+        try {
+            const resp = await fetch(`${API_BASE_URL}/api/logistica/movil/geocodificar-ar?q=${encodeURIComponent(q)}&partido=La%20Plata`, {
+                headers: { 'Authorization': `Bearer ${state.sesion.token}` }
+            });
+            const data = await resp.json();
+            const lista = Array.isArray(data?.resultados) ? data.resultados : [];
+            if (lista.length === 0) {
+                resBox.style.display = 'flex';
+                resBox.innerHTML = '<div style="font-size:0.78rem; color:#b45309;">Sin coincidencias. Mové el mapa manualmente.</div>';
+                return;
+            }
+            const first = lista[0];
+            if (mapInst) mapInst.setView([Number(first.lat), Number(first.lng)], 17);
+            actualizarCoords(first.lat, first.lng, 'LOGISTICA_MANUAL');
+            resBox.style.display = 'flex';
+            resBox.innerHTML = lista.slice(0, 3).map((it, idx) => `
+                <button type="button" data-idx="${idx}" class="nl-mov-geo-opt"
+                    style="text-align:left; padding:7px 10px; border-radius:8px; border:1px solid #bae6fd; background:#f0f9ff; color:#0c4a6e; font-size:0.8rem; font-weight:700;">
+                    📍 ${escMob(it.display_name)}
+                </button>
+            `).join('');
+            resBox.querySelectorAll('.nl-mov-geo-opt').forEach((b) => {
+                b.onclick = () => {
+                    const ch = lista[Number(b.dataset.idx)];
+                    if (!ch) return;
+                    if (mapInst) mapInst.setView([Number(ch.lat), Number(ch.lng)], 17);
+                    actualizarCoords(ch.lat, ch.lng, 'LOGISTICA_MANUAL');
+                };
+            });
+        } catch (errS) {
+            resBox.style.display = 'flex';
+            resBox.innerHTML = `<div style="font-size:0.78rem; color:#b91c1c;">${escMob(errS.message)}</div>`;
+        } finally {
+            btnS.disabled = false;
+        }
+    };
+
+    document.getElementById('nl-movil-btn-search').onclick = buscarMovil;
+    document.getElementById('nl-movil-search').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); buscarMovil(); }
+    });
+
+    document.getElementById('nl-movil-save').onclick = async () => {
+        const btnSave = document.getElementById('nl-movil-save');
+        btnSave.disabled = true;
+        btnSave.textContent = 'Guardando...';
+        try {
+            const resp = await fetch(`${API_BASE_URL}/api/logistica/movil/rutas/nodo-local/${pid}/ubicacion`, {
+                method: 'PUT',
+                headers: {
+                    'Authorization': `Bearer ${state.sesion.token}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    latitud: selLat,
+                    longitud: selLng,
+                    gps_origen: selGpsOrigen,
+                    actualizar_libreta_vecino: Boolean(document.getElementById('nl-movil-libreta')?.checked)
+                })
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.success) {
+                throw new Error(data.error || 'No se pudo guardar ubicación');
+            }
+            const paradaUpd = data.parada;
+            if (paradaUpd && Array.isArray(state.entregas)) {
+                state.entregas.forEach((e) => {
+                    const eid = Number(e.pedido_nodo_id || String(e.id_presupuesto || '').replace(/^NL-/i, ''));
+                    if (eid === pid) {
+                        e.latitud = paradaUpd.latitud;
+                        e.longitud = paradaUpd.longitud;
+                        e.domicilio_latitud = paradaUpd.latitud;
+                        e.domicilio_longitud = paradaUpd.longitud;
+                        if (e.domicilio) {
+                            e.domicilio.latitud = paradaUpd.latitud;
+                            e.domicilio.longitud = paradaUpd.longitud;
+                        }
+                    }
+                });
+            }
+            cerrarModal();
+            renderizarEntregas();
+            if (opts.desdeAcomodar && typeof window.sincronizarParadaNodoLocalEnAcomodar === 'function') {
+                window.sincronizarParadaNodoLocalEnAcomodar(paradaUpd);
+            }
+        } catch (errSave) {
+            btnSave.disabled = false;
+            btnSave.textContent = '💾 Guardar Ubicación';
+            alert('Error al guardar pin: ' + errSave.message);
+        }
+    };
+};
 

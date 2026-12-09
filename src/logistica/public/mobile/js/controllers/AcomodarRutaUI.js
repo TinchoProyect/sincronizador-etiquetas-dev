@@ -117,6 +117,8 @@ function renderizarListaCompacta() {
     const list = document.getElementById('lista-acomodar');
     list.innerHTML = paradasTemporales.map((parada, index) => {
         const pE = parada.entregas[0];
+        const esNl = Boolean(pE.es_nodo_local || /^NL-\d+$/i.test(String(pE.id_presupuesto || '')));
+        const nlId = esNl ? Number(pE.pedido_nodo_id || String(pE.id_presupuesto || '').replace(/^NL-/i, '')) : 0;
         return `
             <div class="acomodar-item" data-key="${parada.key}" style="display: flex; align-items: center; padding: 14px; border-bottom: 1px solid #cbd5e1; background: white;">
                 <div class="drag-handle" style="cursor: grab; padding-right: 16px; color: #94a3b8; font-size: 1.5rem;">☰</div>
@@ -129,6 +131,12 @@ function renderizarListaCompacta() {
                         📍 ${pE.domicilio.direccion || 'Sin dirección registrada'}
                     </div>
                 </div>
+                ${esNl ? `
+                <button type="button" data-testid="nl-acomodar-btn-pin-${pE.id_presupuesto}"
+                    onclick="event.stopPropagation(); window.abrirModalPinNodoLocalMovil(${nlId}, { desdeAcomodar: true })"
+                    style="margin-left: 8px; flex-shrink: 0; background: #f0f9ff; color: #0369a1; border: 1px solid #7dd3fc; border-radius: 8px; padding: 6px 10px; font-weight: 800; font-size: 0.8rem; cursor: pointer;">
+                    📍 Pin
+                </button>` : ''}
             </div>
         `;
     }).join('');
@@ -241,3 +249,27 @@ async function renderizarBotonesGoogleMaps() {
 
     contenedor.innerHTML = htmlBotones || '<span style="color: #64748b; font-size: 0.9rem;">No hay coordenadas suficientes</span>';
 }
+
+window.sincronizarParadaNodoLocalEnAcomodar = (paradaUpd) => {
+    if (!paradaUpd) return;
+    const pid = Number(paradaUpd.pedido_nodo_id || String(paradaUpd.id || '').replace(/^NL-/i, ''));
+    if (!pid) return;
+    paradasTemporales.forEach((parada) => {
+        (parada.entregas || []).forEach((e) => {
+            const eid = Number(e.pedido_nodo_id || String(e.id_presupuesto || '').replace(/^NL-/i, ''));
+            if (eid === pid) {
+                e.latitud = paradaUpd.latitud;
+                e.longitud = paradaUpd.longitud;
+                e.domicilio_latitud = paradaUpd.latitud;
+                e.domicilio_longitud = paradaUpd.longitud;
+                if (e.domicilio) {
+                    e.domicilio.latitud = paradaUpd.latitud;
+                    e.domicilio.longitud = paradaUpd.longitud;
+                }
+            }
+        });
+    });
+    dibujarMapa();
+    renderizarListaCompacta();
+    renderizarBotonesGoogleMaps();
+};

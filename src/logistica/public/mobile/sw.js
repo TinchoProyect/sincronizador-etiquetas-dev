@@ -1,5 +1,5 @@
 // Service Worker para PWA LAMDA Móvil
-const CACHE_NAME = 'lamda-movil-v1';
+const CACHE_NAME = 'lamda-movil-v2';
 
 self.addEventListener('install', (event) => {
     self.skipWaiting();

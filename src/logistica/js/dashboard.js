@@ -649,6 +649,13 @@ function obtenerPedidoHtml(pedido) {
                             ${pedido.fecha_entrega_label || ''}
                         </span>
                         <button type="button"
+                            data-testid="nl-btn-pin-${pedido.id}"
+                            onclick="abrirModalPinNodoLocal(event, ${Number(pedido.pedido_nodo_id || String(pedido.id).replace(/^NL-/i, ''))})"
+                            title="Corregir pin/ubicación en el mapa"
+                            style="font-size:0.7rem; font-weight:800; padding:2px 7px; border-radius:6px; border:1px solid #0284c7; background:#f0f9ff; color:#0369a1; cursor:pointer;">
+                            📍 Pin
+                        </button>
+                        <button type="button"
                             onclick="reimprimirEtiquetaZebraNodoDesdeLogistica(event, ${Number(pedido.pedido_nodo_id || String(pedido.id).replace(/^NL-/i, ''))}, '${String(codigoPedidoNl || '').replace(/'/g, '')}', '${String(marcaNl || '').replace(/'/g, '')}', 1)"
                             title="Vista previa y reimpresión rápida de etiqueta Zebra 50×25 mm"
                             style="font-size:0.7rem; font-weight:800; padding:2px 7px; border-radius:6px; border:1px solid #047857; background:#ecfdf5; color:#065f46; cursor:pointer;">
@@ -2873,6 +2880,7 @@ async function verDetallesRuta(rutaId) {
 
         if (result.success) {
             const ruta = result.data;
+            state.rutaDetalleActual = ruta;
             const infoDiv = document.getElementById('ruta-info');
             const detallesDiv = document.getElementById('ruta-detalles');
 
@@ -2956,6 +2964,7 @@ async function verDetallesRuta(rutaId) {
                                 <strong style="color: ${esNodoLocalDet ? '#065f46' : (esSobre ? '#6d28d9' : (esContacto ? '#0f766e' : (esOrdenRetiro ? '#c2410c' : '#1e40af')))};">${esNodoLocalDet ? '🛵' : (esSobre ? '💵' : (esContacto ? '🎯' : (esOrdenRetiro ? '🔄' : '👤')))} ${esNodoLocalDet ? `${p.nodo_nombre_marca || 'Nodo'} #${p.codigo_pedido || p.id}` : (esContacto ? `Contacto ${p.codigo_prospecto || clienteId}` : `Cliente #${clienteId}`)}</strong> - ${clienteNombre}
                                 <br><small style="color: #64748b;">${esNodoLocalDet ? `Entrega Domicilio` : (esSobre ? `Sobre #${p.codigo_sobre || p.id}` : (esContacto ? `Visita de Presentación` : (esOrdenRetiro ? `Orden de Retiro #${p.id}` : `Pedido #${p.id}`)))}</small>${badgeFacturacionHTML}
                                 <br><small style="color: #64748b;">📍 ${p.domicilio_direccion || 'Sin dirección'}</small>
+                                ${esNodoLocalDet ? `<button type="button" data-testid="nl-ruta-btn-pin-${p.id}" onclick="abrirModalPinNodoLocal(event, ${Number(p.pedido_nodo_id || String(p.id).replace(/^NL-/i, ''))})" style="margin-left:6px; font-size:0.68rem; font-weight:800; padding:1px 6px; border-radius:5px; border:1px solid #0284c7; background:#f0f9ff; color:#0369a1; cursor:pointer;">📍 Pin</button>` : ''}
                             </li>
                         `;
                     });
@@ -4728,4 +4737,256 @@ window.reimprimirEtiquetaZebraNodoDesdeLogistica = async function (ev, pedidoNod
             alert(err.message);
         }
     }
+};
+
+// =========================================================================
+// Editor de Pin / Ubicación manual para paradas de Nodos Locales (NL-*)
+// =========================================================================
+window.__leafletPinPromise = null;
+function asegurarLeafletEditorPin() {
+    if (window.L) return Promise.resolve(window.L);
+    if (window.__leafletPinPromise) return window.__leafletPinPromise;
+    window.__leafletPinPromise = new Promise((resolve, reject) => {
+        if (!document.getElementById('leaflet-pin-editor-css')) {
+            const link = document.createElement('link');
+            link.id = 'leaflet-pin-editor-css';
+            link.rel = 'stylesheet';
+            link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+            document.head.appendChild(link);
+        }
+        const script = document.createElement('script');
+        script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+        script.onload = () => resolve(window.L);
+        script.onerror = () => reject(new Error('No se pudo cargar el mapa Leaflet'));
+        document.head.appendChild(script);
+    });
+    return window.__leafletPinPromise;
+}
+
+function buscarObjetoPedidoNodoLocal(pedidoNodoId) {
+    const pid = Number(pedidoNodoId);
+    const matchFn = (p) => p && Number(p.pedido_nodo_id || String(p.id || '').replace(/^NL-/i, '')) === pid;
+    const enPool = (Array.isArray(state.pedidos) ? state.pedidos : []).find(matchFn);
+    if (enPool) return enPool;
+    const enDetalle = (Array.isArray(state.rutaDetalleActual?.presupuestos) ? state.rutaDetalleActual.presupuestos : []).find(matchFn);
+    if (enDetalle) return enDetalle;
+    for (const r of (Array.isArray(state.rutas) ? state.rutas : [])) {
+        const found = (Array.isArray(r.presupuestos) ? r.presupuestos : []).find(matchFn);
+        if (found) return found;
+    }
+    return null;
+}
+
+window.abrirModalPinNodoLocal = async function (ev, pedidoNodoId) {
+    if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    const pid = Number(pedidoNodoId || 0);
+    if (!pid) return;
+
+    const pObj = buscarObjetoPedidoNodoLocal(pid) || {};
+    const latIni = Number.isFinite(Number(pObj.latitud ?? pObj.domicilio_latitud)) && Number(pObj.latitud ?? pObj.domicilio_latitud) !== 0
+        ? Number(pObj.latitud ?? pObj.domicilio_latitud)
+        : -34.9214;
+    const lngIni = Number.isFinite(Number(pObj.longitud ?? pObj.domicilio_longitud)) && Number(pObj.longitud ?? pObj.domicilio_longitud) !== 0
+        ? Number(pObj.longitud ?? pObj.domicilio_longitud)
+        : -57.9545;
+
+    const escFn = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    let modal = document.getElementById('modal-pin-nl-pc');
+    if (modal) modal.remove();
+
+    modal = document.createElement('div');
+    modal.id = 'modal-pin-nl-pc';
+    modal.style.cssText = 'position:fixed; inset:0; z-index:10050; background:rgba(15,23,42,0.62); display:flex; align-items:center; justify-content:center; padding:16px;';
+    modal.innerHTML = `
+        <div style="background:#ffffff; width:100%; max-width:680px; border-radius:14px; overflow:hidden; box-shadow:0 24px 48px rgba(15,23,42,0.3); display:flex; flex-direction:column; max-height:92vh;">
+            <div style="background:#0f766e; color:#ffffff; padding:14px 18px; display:flex; justify-content:space-between; align-items:center;">
+                <div>
+                    <div style="font-weight:800; font-size:1rem;">📍 Corregir ubicación · ${escFn(pObj.nodo_nombre_marca || 'Tienda')} #${escFn(pObj.codigo_pedido || ('NL-' + pid))}</div>
+                    <div style="font-size:0.78rem; opacity:0.9;">${escFn(pObj.cliente_nombre || '')} · ${escFn(pObj.domicilio_direccion || '')}</div>
+                </div>
+                <button type="button" id="btn-cerrar-pin-nl-pc" style="background:none; border:none; color:#fff; font-size:1.4rem; cursor:pointer; line-height:1;">✕</button>
+            </div>
+            <div style="padding:14px 18px; overflow-y:auto; display:flex; flex-direction:column; gap:10px;">
+                <div style="display:flex; gap:8px;">
+                    <input type="text" id="nl-pin-pc-search" placeholder="Buscar calle y altura en La Plata (ej: Calle 39 667)"
+                        value="${escFn(pObj.domicilio_direccion || '')}"
+                        style="flex:1; padding:8px 11px; border:1px solid #cbd5e1; border-radius:8px; font-size:0.9rem;" />
+                    <button type="button" id="nl-pin-pc-btn-search"
+                        style="background:#0284c7; color:#fff; border:none; border-radius:8px; padding:8px 14px; font-weight:700; cursor:pointer;">
+                        🔎 Buscar
+                    </button>
+                </div>
+                <div id="nl-pin-pc-results" style="display:none; flex-direction:column; gap:4px;"></div>
+                <div style="position:relative; height:300px; border-radius:10px; overflow:hidden; border:1px solid #cbd5e1; background:#f1f5f9;">
+                    <div id="nl-pin-pc-map" style="width:100%; height:100%;"></div>
+                </div>
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; font-size:0.8rem; color:#334155;">
+                    <span>Arrastrá el marcador o hacé clic en el mapa para ajustar la puerta exacta.</span>
+                    <code id="nl-pin-pc-coords" style="background:#f1f5f9; padding:3px 8px; border-radius:6px; font-weight:700;">${latIni.toFixed(6)}, ${lngIni.toFixed(6)}</code>
+                </div>
+                <div style="display:grid; grid-template-columns:2fr 1fr; gap:8px;">
+                    <div>
+                        <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">Calle (opcional corregir texto)</label>
+                        <input type="text" id="nl-pin-pc-calle" value="${escFn(pObj.domicilio_calle || '')}" placeholder="Ej: 39" style="width:100%; padding:7px 10px; border:1px solid #cbd5e1; border-radius:7px; font-size:0.86rem; box-sizing:border-box;" />
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">Altura</label>
+                        <input type="text" id="nl-pin-pc-altura" value="${escFn(pObj.domicilio_altura || '')}" placeholder="Ej: 667" style="width:100%; padding:7px 10px; border:1px solid #cbd5e1; border-radius:7px; font-size:0.86rem; box-sizing:border-box;" />
+                    </div>
+                </div>
+                <div>
+                    <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">Referencias / entre calles (opcional)</label>
+                    <input type="text" id="nl-pin-pc-ref" value="${escFn(pObj.referencias_domicilio || '')}" placeholder="Ej: entre 8 y 9" style="width:100%; padding:7px 10px; border:1px solid #cbd5e1; border-radius:7px; font-size:0.86rem; box-sizing:border-box;" />
+                </div>
+                <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.85rem; font-weight:700; color:#0f172a; background:#f8fafc; padding:8px 10px; border-radius:8px; border:1px solid #e2e8f0;">
+                    <input type="checkbox" id="nl-pin-pc-libreta" checked style="width:16px; height:16px;" />
+                    <span>Actualizar también la libreta del comprador (para próximas compras)</span>
+                </label>
+            </div>
+            <div style="padding:12px 18px; border-top:1px solid #e2e8f0; display:flex; justify-content:flex-end; gap:8px; background:#f8fafc;">
+                <button type="button" id="nl-pin-pc-cancel" style="padding:8px 14px; border-radius:8px; border:1px solid #cbd5e1; background:#fff; color:#334155; font-weight:700; cursor:pointer;">Cancelar</button>
+                <button type="button" id="nl-pin-pc-save" style="padding:8px 16px; border-radius:8px; border:none; background:#059669; color:#fff; font-weight:800; cursor:pointer;">💾 Guardar ubicación</button>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(modal);
+
+    let selLat = latIni;
+    let selLng = lngIni;
+    let mapInst = null;
+    let markerInst = null;
+
+    const cerrarModal = () => {
+        try { if (mapInst) mapInst.remove(); } catch (_) {}
+        modal.remove();
+    };
+    document.getElementById('btn-cerrar-pin-nl-pc').onclick = cerrarModal;
+    document.getElementById('nl-pin-pc-cancel').onclick = cerrarModal;
+
+    const actualizarCoordsUI = (la, ln) => {
+        selLat = Number(Number(la).toFixed(7));
+        selLng = Number(Number(ln).toFixed(7));
+        const el = document.getElementById('nl-pin-pc-coords');
+        if (el) el.textContent = `${selLat.toFixed(6)}, ${selLng.toFixed(6)}`;
+    };
+
+    try {
+        const L = await asegurarLeafletEditorPin();
+        mapInst = L.map('nl-pin-pc-map').setView([latIni, lngIni], 16);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '© OpenStreetMap',
+            maxZoom: 19
+        }).addTo(mapInst);
+        markerInst = L.marker([latIni, lngIni], { draggable: true }).addTo(mapInst);
+        markerInst.on('dragend', () => {
+            const p = markerInst.getLatLng();
+            actualizarCoordsUI(p.lat, p.lng);
+        });
+        mapInst.on('click', (e) => {
+            markerInst.setLatLng(e.latlng);
+            actualizarCoordsUI(e.latlng.lat, e.latlng.lng);
+        });
+        setTimeout(() => { try { mapInst.invalidateSize(); } catch (_) {} }, 120);
+    } catch (mapErr) {
+        const mapBox = document.getElementById('nl-pin-pc-map');
+        if (mapBox) mapBox.innerHTML = `<div style="padding:20px; text-align:center; color:#b91c1c;">${escFn(mapErr.message)}</div>`;
+    }
+
+    const buscarEnGeocoder = async () => {
+        const q = String(document.getElementById('nl-pin-pc-search')?.value || '').trim();
+        const resBox = document.getElementById('nl-pin-pc-results');
+        const btnS = document.getElementById('nl-pin-pc-btn-search');
+        if (q.length < 3) return;
+        btnS.disabled = true;
+        btnS.textContent = 'Buscando...';
+        try {
+            const r = await fetch(`/api/logistica/rutas/geocodificar-ar?q=${encodeURIComponent(q)}&partido=La%20Plata`);
+            const d = await r.json();
+            const lista = Array.isArray(d?.resultados) ? d.resultados : [];
+            if (lista.length === 0) {
+                resBox.style.display = 'flex';
+                resBox.innerHTML = '<div style="font-size:0.78rem; color:#b45309; padding:4px;">Sin coincidencias exactas. Ajustá el marcador manualmente en el mapa.</div>';
+                return;
+            }
+            const first = lista[0];
+            if (mapInst && markerInst) {
+                markerInst.setLatLng([Number(first.lat), Number(first.lng)]);
+                mapInst.setView([Number(first.lat), Number(first.lng)], 17);
+            }
+            actualizarCoordsUI(first.lat, first.lng);
+            resBox.style.display = 'flex';
+            resBox.innerHTML = lista.slice(0, 4).map((it, idx) => `
+                <button type="button" data-idx="${idx}" class="nl-pin-pc-opt"
+                    style="text-align:left; padding:6px 10px; border:1px solid #bae6fd; background:#f0f9ff; border-radius:7px; font-size:0.8rem; cursor:pointer; color:#0c4a6e; font-weight:600;">
+                    📍 ${escFn(it.display_name)}
+                </button>
+            `).join('');
+            resBox.querySelectorAll('.nl-pin-pc-opt').forEach((btnOpt) => {
+                btnOpt.onclick = () => {
+                    const chosen = lista[Number(btnOpt.dataset.idx)];
+                    if (!chosen) return;
+                    if (mapInst && markerInst) {
+                        markerInst.setLatLng([Number(chosen.lat), Number(chosen.lng)]);
+                        mapInst.setView([Number(chosen.lat), Number(chosen.lng)], 17);
+                    }
+                    actualizarCoordsUI(chosen.lat, chosen.lng);
+                };
+            });
+        } catch (errS) {
+            resBox.style.display = 'flex';
+            resBox.innerHTML = `<div style="font-size:0.78rem; color:#b91c1c;">Error buscando: ${escFn(errS.message)}</div>`;
+        } finally {
+            btnS.disabled = false;
+            btnS.textContent = '🔎 Buscar';
+        }
+    };
+
+    document.getElementById('nl-pin-pc-btn-search').onclick = buscarEnGeocoder;
+    document.getElementById('nl-pin-pc-search').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); buscarEnGeocoder(); }
+    });
+
+    document.getElementById('nl-pin-pc-save').onclick = async () => {
+        const btnSave = document.getElementById('nl-pin-pc-save');
+        btnSave.disabled = true;
+        btnSave.textContent = 'Guardando...';
+        try {
+            const payload = {
+                latitud: selLat,
+                longitud: selLng,
+                gps_origen: 'LOGISTICA_MANUAL',
+                actualizar_libreta_vecino: Boolean(document.getElementById('nl-pin-pc-libreta')?.checked),
+                calle: document.getElementById('nl-pin-pc-calle')?.value?.trim() || undefined,
+                altura: document.getElementById('nl-pin-pc-altura')?.value?.trim() || undefined,
+                referencias_domicilio: document.getElementById('nl-pin-pc-ref')?.value?.trim() || undefined
+            };
+            const resp = await fetch(`/api/logistica/rutas/nodo-local/${pid}/ubicacion`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.success) {
+                throw new Error(data.error || 'No se pudo actualizar la ubicación');
+            }
+            cerrarModal();
+            if (typeof cargarPedidosDisponibles === 'function') await cargarPedidosDisponibles();
+            if (typeof cargarRutas === 'function') await cargarRutas();
+            if (state.rutaSeleccionada && typeof verDetallesRuta === 'function') {
+                await verDetallesRuta(state.rutaSeleccionada);
+            }
+            if (typeof Swal !== 'undefined') {
+                Swal.fire('Ubicación actualizada', `Parada #${pObj.codigo_pedido || ('NL-' + pid)} reubicada correctamente.`, 'success');
+            }
+        } catch (errSave) {
+            btnSave.disabled = false;
+            btnSave.textContent = '💾 Guardar ubicación';
+            if (typeof Swal !== 'undefined') {
+                Swal.fire('Error', errSave.message, 'error');
+            } else {
+                alert(errSave.message);
+            }
+        }
+    };
 };

@@ -7,8 +7,12 @@ const express = require('express');
 const router = express.Router();
 
 const {
-    obtenerNodosLocalesPorRuta
+    obtenerNodosLocalesPorRuta,
+    actualizarUbicacionNodoLocal
 } = require('../services/nodosLocalesHelper');
+const {
+    geocodificarDireccionArgentina
+} = require('../services/geocoderArService');
 
 console.log('🔍 [RUTAS] Configurando rutas del módulo...');
 
@@ -91,6 +95,36 @@ router.get('/presupuestos-disponibles', async (req, res) => {
             error: 'Error interno al obtener presupuestos disponibles',
             message: error.message
         });
+    }
+});
+
+/**
+ * @route GET /api/logistica/rutas/geocodificar-ar
+ * @desc Geocodificador rápido (La Plata / Argentina) para editor de pin NL-* en Logística PC
+ */
+router.get('/geocodificar-ar', async (req, res) => {
+    try {
+        const data = await geocodificarDireccionArgentina(req.query.q || '', {
+            partido_hint: req.query.partido || 'La Plata'
+        });
+        res.json({ success: true, ok: true, ...data });
+    } catch (error) {
+        console.error('❌ [RUTAS] Error en GET /geocodificar-ar:', error.message);
+        res.status(error.statusCode || 400).json({ success: false, ok: false, error: error.message });
+    }
+});
+
+/**
+ * @route PUT /api/logistica/rutas/nodo-local/:pedidoId/ubicacion
+ * @desc Actualizar pin/coordenadas (y opcionalmente dirección) de parada NL-* y su libreta de vecino
+ */
+router.put('/nodo-local/:pedidoId/ubicacion', async (req, res) => {
+    try {
+        const resultado = await actualizarUbicacionNodoLocal(req.db, req.params.pedidoId, req.body || {});
+        res.json({ success: true, ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [RUTAS] Error en PUT /nodo-local/:pedidoId/ubicacion:', error.message);
+        res.status(error.statusCode || 400).json({ success: false, ok: false, error: error.message });
     }
 });
 

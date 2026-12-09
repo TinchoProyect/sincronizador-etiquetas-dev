@@ -10102,12 +10102,150 @@
       }
     }
 
-    function avanzarPasoCheckoutWizard() {
-      if (STATE.checkoutWiz.enviandoPedido) return;
+    function _distanciaMetrosCheckout(lat1, lng1, lat2, lng2) {
+      const toRad = (v) => (Number(v) * Math.PI) / 180;
+      const R = 6371000;
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lng2 - lng1);
+      const a = Math.sin(dLat / 2) ** 2 +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+      return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function _mostrarModalCoherenciaPinCheckout({ calleLabel, locLabel, distM, cand, claveDir, onContinuar }) {
+      const prev = document.getElementById('modal-coherencia-pin-checkout');
+      if (prev) prev.remove();
+      const kmTxt = distM >= 1000 ? `${(distM / 1000).toFixed(1).replace('.', ',')} km` : `${Math.round(distM)} m`;
+      const zonaAntes = window._savedVecinoPinResumenGeo
+        ? ` (hoy marcado en <strong>${esc(window._savedVecinoPinResumenGeo)}</strong>)`
+        : '';
+
+      const wrap = document.createElement('div');
+      wrap.id = 'modal-coherencia-pin-checkout';
+      wrap.setAttribute('data-testid', 'modal-coherencia-pin-checkout');
+      wrap.style.cssText = 'position:fixed; inset:0; z-index:10090; background:rgba(15,23,42,0.62); display:flex; align-items:flex-end; justify-content:center; padding:14px;';
+      wrap.innerHTML = `
+        <div style="width:100%; max-width:460px; background:#ffffff; border-radius:18px; padding:18px 16px max(env(safe-area-inset-bottom), 18px); box-shadow:0 20px 50px rgba(15,23,42,0.3); font-family:inherit; display:flex; flex-direction:column; gap:12px;">
+          <div style="font-size:1.05rem; font-weight:900; color:#0f172a;">📍 ¿Actualizamos tu punto en el mapa?</div>
+          <p style="margin:0; font-size:0.87rem; line-height:1.45; color:#334155;">
+            Escribiste <strong>${esc(calleLabel)}</strong> (${esc(locLabel)}), que queda a unos <strong>${esc(kmTxt)}</strong> del punto del mapa${zonaAntes}.
+          </p>
+          <div style="display:flex; flex-direction:column; gap:8px; margin-top:2px;">
+            <button type="button" id="btn-actualizar-pin-coherencia" data-testid="btn-actualizar-pin-coherencia"
+              class="chk-btn-primary" style="width:100%; text-align:center;">
+              ✅ Sí, mover el pin a ${esc(calleLabel)}
+            </button>
+            <button type="button" id="btn-mantener-pin-coherencia" data-testid="btn-mantener-pin-coherencia"
+              style="width:100%; padding:12px; border-radius:12px; border:1.5px solid var(--border, #cbd5e1); background:#ffffff; color:#334155; font-family:inherit; font-size:0.9rem; font-weight:800; cursor:pointer;">
+              Mantener el pin que marqué
+            </button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(wrap);
+
+      const cerrar = () => { try { wrap.remove(); } catch (_) {} };
+      document.getElementById('btn-actualizar-pin-coherencia').onclick = () => {
+        const w = STATE.checkoutWiz || {};
+        window._savedVecinoLat = Number(Number(cand.lat).toFixed(7));
+        window._savedVecinoLng = Number(Number(cand.lng).toFixed(7));
+        window._savedVecinoDirPinBase = _obtenerClaveDirPinActual(w);
+        window._savedVecinoPinResumenGeo = String([cand.calle, cand.altura].filter(Boolean).join(' ') + (cand.localidad ? `, ${cand.localidad}` : '')).trim() || `${calleLabel}, ${locLabel}`;
+        w._coherenciaPinConfirmadaKey = claveDir;
+        if (esSoloRutaLocalTienda() || esOpcionLogisticaLocalLamda(w)) {
+          cotizarRutaLocalPorPinCheckout(window._savedVecinoLat, window._savedVecinoLng);
+        }
+        cerrar();
+        if (typeof onContinuar === 'function') onContinuar();
+      };
+      document.getElementById('btn-mantener-pin-coherencia').onclick = () => {
+        if (STATE.checkoutWiz) STATE.checkoutWiz._coherenciaPinConfirmadaKey = claveDir;
+        cerrar();
+        if (typeof onContinuar === 'function') onContinuar();
+      };
+    }
+
+    async function avanzarPasoCheckoutWizard() {
+      if (STATE.checkoutWiz.enviandoPedido || STATE.checkoutWiz._chequeandoCoherenciaPin) return;
       sincronizarInputsPasoVisibleCheckout();
       const actual = STATE.checkoutWiz.pasoActualKey;
       if (!validarPasoCheckoutWizard(actual)) return;
       const wAct = STATE.checkoutWiz;
+
+      // Blindaje Paso 2: si la dirección escrita geocodifica a >800 m del pin marcado en mapa, ofrecer ajuste en 1 toque
+      const esLocalCoherencia = esSoloRutaLocalTienda() || esOpcionLogisticaLocalLamda(wAct);
+      const tienePinMapaManual = window._savedVecinoGpsOrigen === 'VECINO_PIN_MAPA' &&
+        Number.isFinite(Number(window._savedVecinoLat)) &&
+        Number.isFinite(Number(window._savedVecinoLng)) &&
+        Number(window._savedVecinoLat) !== 0;
+
+      if (actual === 'destino_postal' && wAct.modalidadElegida !== 'PAQUETERIA_SUCURSAL' && esLocalCoherencia && tienePinMapaManual) {
+        const calleRaw = String(wAct.callePostal || '').trim();
+        const alturaRaw = wAct.sinNumeroPostal ? '' : String(wAct.alturaPostal || '').trim();
+        const locRaw = String(wAct.localidadPostal || 'La Plata').trim();
+        const locLimpia = locRaw.replace(/\bgran\s+la\s+plata\b/gi, 'La Plata').trim() || 'La Plata';
+        const claveDir = `${calleRaw.toLowerCase()}|${alturaRaw.toLowerCase()}|${locLimpia.toLowerCase()}`;
+        if (calleRaw && alturaRaw && wAct._coherenciaPinConfirmadaKey !== claveDir) {
+          const calleLegible = /^\d{1,3}(?:\s+bis)?$/i.test(calleRaw) ? `Calle ${calleRaw}` : calleRaw;
+          const qCheck = `${calleLegible} ${alturaRaw}, ${locLimpia}, Buenos Aires`;
+          const btnCont = document.getElementById('chk-btn-continuar');
+          const btnTxtPrev = btnCont ? btnCont.textContent : 'Continuar';
+          wAct._chequeandoCoherenciaPin = true;
+          if (btnCont) {
+            btnCont.disabled = true;
+            btnCont.textContent = 'Verificando ubicación...';
+          }
+          try {
+            const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const timerId = ctrl ? setTimeout(() => ctrl.abort(), 4000) : null;
+            const respGeo = await fetch(
+              `/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/geocodificar?q=${encodeURIComponent(qCheck)}`,
+              ctrl ? { signal: ctrl.signal } : {}
+            );
+            if (timerId) clearTimeout(timerId);
+            const dataGeo = await respGeo.json().catch(() => ({}));
+            const listaGeo = Array.isArray(dataGeo?.resultados) ? dataGeo.resultados : [];
+            const cand = listaGeo.find(item =>
+              item && String(item.calle || '').trim() &&
+              Number.isFinite(Number(item.lat)) &&
+              Number.isFinite(Number(item.lng))
+            );
+            if (cand) {
+              const distM = _distanciaMetrosCheckout(
+                Number(window._savedVecinoLat),
+                Number(window._savedVecinoLng),
+                Number(cand.lat),
+                Number(cand.lng)
+              );
+              if (Number.isFinite(distM) && distM > 800) {
+                wAct._chequeandoCoherenciaPin = false;
+                if (btnCont) {
+                  btnCont.disabled = false;
+                  btnCont.textContent = btnTxtPrev;
+                }
+                _mostrarModalCoherenciaPinCheckout({
+                  calleLabel: `${calleLegible} ${alturaRaw}`,
+                  locLabel: locLimpia,
+                  distM,
+                  cand,
+                  claveDir,
+                  onContinuar: () => avanzarPasoCheckoutWizard()
+                });
+                return;
+              }
+            }
+          } catch (_) {
+            // Si falla o expira el geocodificador, continuar sin bloquear la compra
+          } finally {
+            wAct._chequeandoCoherenciaPin = false;
+            if (btnCont) {
+              btnCont.disabled = false;
+              btnCont.textContent = btnTxtPrev;
+            }
+          }
+          wAct._coherenciaPinConfirmadaKey = claveDir;
+        }
+      }
       const nomAct = String(wAct.nombre || '').trim();
       const telAct = String(wAct.telefono || '').trim();
       const waAct = telAct ? normalizarWhatsAppAr(telAct) : { ok: false };
@@ -10494,7 +10632,10 @@
       }
       if (chipEl) {
         chipEl.className = pinGuardado ? 'chk-map-hint-chip ok' : 'chk-map-hint-chip';
-        chipEl.textContent = pinGuardado ? 'Ubicación guardada' : 'Mové el mapa hasta tu puerta';
+        const resumenGeo = String(window._savedVecinoPinResumenGeo || '').replace(/\blamda\b/gi, '').trim();
+        chipEl.textContent = pinGuardado
+          ? (resumenGeo ? `📍 ${resumenGeo}` : 'Ubicación guardada')
+          : 'Mové el mapa hasta tu puerta';
       }
       if (dotEl) {
         dotEl.className = pinGuardado ? 'chk-map-crosshair-dot' : 'chk-map-crosshair-dot pendiente';
@@ -10538,11 +10679,31 @@
       window._savedVecinoLng = Number(Number(lng).toFixed(7));
       window._savedVecinoGpsOrigen = origen;
       window._savedVecinoDirPinBase = _obtenerClaveDirPinActual(w);
-      if (STATE.checkoutWiz) STATE.checkoutWiz.estadoMapaPin = 'UBICACION_GUARDADA';
+      window._savedVecinoPinResumenGeo = '';
+      if (STATE.checkoutWiz) {
+        STATE.checkoutWiz.estadoMapaPin = 'UBICACION_GUARDADA';
+        STATE.checkoutWiz._coherenciaPinConfirmadaKey = '';
+      }
       actualizarEstadoGpsCheckoutUI();
       if (esSoloRutaLocalTienda() || esOpcionLogisticaLocalLamda(w)) {
         cotizarRutaLocalPorPinCheckout(window._savedVecinoLat, window._savedVecinoLng);
       }
+
+      // Geocodificación inversa debounced para mostrar calle/barrio en el chip al soltar el pin
+      const revSeq = (window._chkRevGeoSeq || 0) + 1;
+      window._chkRevGeoSeq = revSeq;
+      if (window._chkRevGeoTimer) clearTimeout(window._chkRevGeoTimer);
+      window._chkRevGeoTimer = setTimeout(async () => {
+        try {
+          const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/geocodificar-inverso?lat=${window._savedVecinoLat}&lng=${window._savedVecinoLng}`);
+          const data = await resp.json().catch(() => ({}));
+          if (window._chkRevGeoSeq !== revSeq) return;
+          if (resp.ok && data?.ok && data?.resumen_corto) {
+            window._savedVecinoPinResumenGeo = String(data.resumen_corto || '').replace(/\blamda\b/gi, '').trim();
+            actualizarEstadoGpsCheckoutUI();
+          }
+        } catch (_) {}
+      }, 420);
     }
 
     function seleccionarOpcionRutaMapaCheckout(opcionId) {
@@ -11412,7 +11573,8 @@
       const alturaAuto = esLocalLamdaMap
         ? (wMap.sinNumeroPostal ? '' : (wMap.alturaPostal || ''))
         : (wMap.domicilioSinNumero ? '' : (wMap.domicilioAltura || ''));
-      const locAuto = esLocalLamdaMap ? (wMap.localidadPostal || 'La Plata') : '';
+      const locRawAuto = esLocalLamdaMap ? (wMap.localidadPostal || 'La Plata') : '';
+      const locAuto = String(locRawAuto || '').replace(/\bgran\s+la\s+plata\b/gi, 'La Plata').trim();
       const keyAuto = `${calleAuto}|${alturaAuto}|${locAuto}`.trim();
       if (!tieneSaved && calleAuto && window._chkAutoCenteredKey !== keyAuto) {
         window._chkAutoCenteredKey = keyAuto;
@@ -12101,7 +12263,7 @@
                 <div class="chk-map-canvas-wrap">
                   <div id="chk-leaflet-map"></div>
                   <div id="chk-map-hint-chip" class="${pinGuardado ? 'chk-map-hint-chip ok' : 'chk-map-hint-chip'}">
-                    ${pinGuardado ? 'Ubicación guardada' : 'Mové el mapa hasta tu puerta'}
+                    ${pinGuardado ? (window._savedVecinoPinResumenGeo ? `📍 ${esc(window._savedVecinoPinResumenGeo)}` : 'Ubicación guardada') : 'Mové el mapa hasta tu puerta'}
                   </div>
                   <div id="chk-map-crosshair-dot" class="${pinGuardado ? 'chk-map-crosshair-dot' : 'chk-map-crosshair-dot pendiente'}"></div>
                   <div id="chk-map-crosshair" class="chk-map-crosshair" aria-hidden="true">

@@ -26,9 +26,13 @@ const {
     liberarNodosLocalesNoEntregadosDeRuta,
     confirmarEntregaNodoLocal,
     registrarIncidenciaAusenteNodoLocal,
+    actualizarUbicacionNodoLocal,
     construirMensajeEntregaNodoLocal,
     despacharWhatsAppMarcaBlancaNodoLocal
 } = require('../services/nodosLocalesHelper');
+const {
+    geocodificarDireccionArgentina
+} = require('../services/geocoderArService');
 
 /**
  * Helper: envía un aviso corto por WhatsApp al cliente confirmando que su sobre fue retirado por el chofer.
@@ -3181,6 +3185,40 @@ router.put('/rutas/:id/reordenar', validarTokenMovil, async (req, res) => {
             client.release();
         }
     } catch(err) { res.status(500).json({ success: false, error: err.message }); }
+});
+
+/**
+ * @route GET /api/logistica/movil/geocodificar-ar
+ * @desc Geocodificador rápido (La Plata / Argentina) para corregir pin NL-* desde PWA Móvil
+ */
+router.get('/geocodificar-ar', validarTokenMovil, async (req, res) => {
+    try {
+        const data = await geocodificarDireccionArgentina(req.query.q || '', {
+            partido_hint: req.query.partido || 'La Plata'
+        });
+        res.json({ success: true, ok: true, ...data });
+    } catch (error) {
+        console.error('❌ [MOVIL] Error en GET /geocodificar-ar:', error.message);
+        res.status(error.statusCode || 400).json({ success: false, ok: false, error: error.message });
+    }
+});
+
+/**
+ * @route PUT /api/logistica/movil/rutas/nodo-local/:pedidoId/ubicacion
+ * @desc Actualizar pin/coordenadas de una parada NL-* desde PWA Móvil Chofer
+ */
+router.put('/rutas/nodo-local/:pedidoId/ubicacion', validarTokenMovil, async (req, res) => {
+    try {
+        const payload = { ...(req.body || {}) };
+        if (!payload.gps_origen) {
+            payload.gps_origen = 'LOGISTICA_MANUAL';
+        }
+        const resultado = await actualizarUbicacionNodoLocal(req.db, req.params.pedidoId, payload);
+        res.json({ success: true, ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [MOVIL] Error en PUT /rutas/nodo-local/:pedidoId/ubicacion:', error.message);
+        res.status(error.statusCode || 400).json({ success: false, ok: false, error: error.message });
+    }
 });
 
 /**

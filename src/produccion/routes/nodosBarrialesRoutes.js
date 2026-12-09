@@ -1753,6 +1753,20 @@ router.get('/tienda/:slug/geocodificar', limitarConsultasPublicasSeguimiento, as
 });
 
 /**
+ * GET /api/produccion/nodos/tienda/:slug/geocodificar-inverso?lat=...&lng=...
+ * Geocodificación inversa pública en Marca Blanca para mostrar calle/barrio detectado al mover el pin.
+ */
+router.get('/tienda/:slug/geocodificar-inverso', limitarConsultasPublicasSeguimiento, async (req, res) => {
+    try {
+        const data = await nodosService.geocodificarInversoParaTienda(req.params.slug, req.query.lat, req.query.lng);
+        res.json({ ok: true, ...data });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en GET /tienda/:slug/geocodificar-inverso:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * GET /api/produccion/nodos/tienda/:slug/seguimiento/:token
  * Seguimiento en vivo Marca Blanca por token criptográfico (6 hitos envío / 5 hitos retiro)
  */

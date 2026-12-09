@@ -677,6 +677,214 @@ async function despacharWhatsAppMarcaBlancaNodoLocal({ telefono, mensaje }) {
     };
 }
 
+/**
+ * Actualiza manualmente las coordenadas (y opcionalmente calle/altura/referencias) de una parada `NL-*`
+ * desde Logística PC o Móvil Chofer, sincronizando pedido, envío postal y libreta del vecino si corresponde.
+ */
+async function actualizarUbicacionNodoLocal(dbOrClient, pedidoIdRaw, payload = {}) {
+    const pid = Number.isInteger(Number(pedidoIdRaw)) && Number(pedidoIdRaw) > 0
+        ? parseInt(pedidoIdRaw, 10)
+        : parsearIdNodoLocal(pedidoIdRaw);
+    if (!pid) {
+        const err = new Error('Identificador de pedido local inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const lat = Number(payload.latitud ?? payload.lat);
+    const lng = Number(payload.longitud ?? payload.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat === 0 || lng === 0 || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+        const err = new Error('Coordenadas geográficas inválidas (latitud/longitud).');
+        err.statusCode = 400;
+        throw err;
+    }
+    const latFix = Number(lat.toFixed(7));
+    const lngFix = Number(lng.toFixed(7));
+
+    const actualizarLibreta = payload.actualizar_libreta_vecino !== false;
+    const rawOrigen = String(payload.gps_origen || 'LOGISTICA_MANUAL').trim().toUpperCase();
+    const gpsOrigen = ['LOGISTICA_MANUAL', 'CHOFER_GPS'].includes(rawOrigen) ? rawOrigen : 'LOGISTICA_MANUAL';
+
+    const tieneCalle = typeof payload.calle === 'string' && payload.calle.trim().length > 0;
+    const calleNew = tieneCalle ? sanitizarTextoMarcaBlancaLogistica(payload.calle.trim(), '') : null;
+    const tieneAltura = payload.altura !== undefined && payload.altura !== null && String(payload.altura).trim().length > 0;
+    const alturaNew = tieneAltura ? sanitizarTextoMarcaBlancaLogistica(String(payload.altura).trim(), '') : null;
+    const tieneRef = typeof payload.referencias_domicilio === 'string' || typeof payload.referencia === 'string';
+    const refNew = tieneRef
+        ? sanitizarTextoMarcaBlancaLogistica(String(payload.referencias_domicilio ?? payload.referencia ?? '').trim(), '')
+        : null;
+    const tieneLoc = typeof payload.localidad === 'string' && payload.localidad.trim().length > 0;
+    const locNew = tieneLoc ? sanitizarTextoMarcaBlancaLogistica(payload.localidad.trim(), '') : null;
+
+    const esPool = dbOrClient && typeof dbOrClient.connect === 'function';
+    const client = esPool ? await dbOrClient.connect() : dbOrClient;
+    let enTx = false;
+
+    try {
+        if (esPool) {
+            await client.query('BEGIN');
+            enTx = true;
+        }
+
+        const pedRes = await client.query(
+            `SELECT npv.*,
+                    ep.id AS ep_id,
+                    ep.localidad_nombre AS ep_localidad,
+                    ep.cp_destino AS ep_cp
+             FROM public.nodos_pedidos_vecinos npv
+             LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
+             WHERE npv.id = $1::int
+             FOR UPDATE OF npv`,
+            [pid]
+        );
+        if (pedRes.rows.length === 0) {
+            const err = new Error('Pedido de nodo local no encontrado.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const ped = pedRes.rows[0];
+
+        const calleEff = calleNew !== null ? calleNew : (ped.domicilio_calle || '');
+        const alturaEff = alturaNew !== null ? alturaNew : (ped.domicilio_altura || '');
+        const locEff = locNew !== null ? locNew : (ped.ep_localidad || 'Gran La Plata');
+        let dirEntregaNew = null;
+        if (calleNew !== null || alturaNew !== null || locNew !== null) {
+            const baseLegible = FranjaHelper.formatearDireccionCalleAlturaLegible(
+                calleEff,
+                alturaEff,
+                Boolean(ped.domicilio_sin_numero)
+            );
+            const cpStr = ped.ep_cp ? ` (CP ${ped.ep_cp})` : '';
+            dirEntregaNew = `${baseLegible}${locEff ? `, ${locEff}` : ''}, Buenos Aires${cpStr}`.trim();
+        }
+
+        await client.query(
+            `UPDATE public.nodos_pedidos_vecinos
+             SET latitud = $1,
+                 longitud = $2,
+                 gps_origen = $3,
+                 domicilio_calle = COALESCE($4, domicilio_calle),
+                 domicilio_altura = COALESCE($5, domicilio_altura),
+                 domicilio_referencia = COALESCE($6, domicilio_referencia),
+                 entrecalles_referencia = COALESCE($6, entrecalles_referencia),
+                 direccion_entrega = COALESCE($7, direccion_entrega),
+                 updated_at = NOW()
+             WHERE id = $8::int`,
+            [latFix, lngFix, gpsOrigen, calleNew, alturaNew, refNew, dirEntregaNew, pid]
+        );
+
+        await client.query(
+            `UPDATE public.nodos_pedidos_envios_postales
+             SET cotizacion_snapshot_json = jsonb_set(
+                     jsonb_set(COALESCE(cotizacion_snapshot_json, '{}'::jsonb), '{latitud}', to_jsonb($1::numeric), true),
+                     '{longitud}', to_jsonb($2::numeric), true
+                 ),
+                 calle = COALESCE($3, calle),
+                 altura = COALESCE($4, altura),
+                 referencias_domicilio = COALESCE($5, referencias_domicilio),
+                 localidad_nombre = COALESCE($6, localidad_nombre),
+                 updated_at = NOW()
+             WHERE pedido_id = $7::int`,
+            [latFix, lngFix, calleNew, alturaNew, refNew, locNew, pid]
+        );
+
+        if (actualizarLibreta && ped.vecino_id) {
+            const vid = Number(ped.vecino_id);
+            const domId = ped.domicilio_vecino_id ? Number(ped.domicilio_vecino_id) : null;
+
+            if (domId) {
+                await client.query(
+                    `UPDATE public.nodos_vecinos_domicilios
+                     SET latitud = $1,
+                         longitud = $2,
+                         gps_origen = $3,
+                         calle = COALESCE($4, calle),
+                         altura = COALESCE($5, altura),
+                         referencia = COALESCE($6, referencia),
+                         localidad = COALESCE($7, localidad),
+                         updated_at = NOW()
+                     WHERE id = $8::int AND vecino_id = $9::int`,
+                    [latFix, lngFix, gpsOrigen, calleNew, alturaNew, refNew, locNew, domId, vid]
+                );
+            }
+
+            const vecLockRes = await client.query(
+                `SELECT domicilios_guardados FROM public.nodos_vecinos WHERE id = $1::int FOR UPDATE`,
+                [vid]
+            );
+            if (vecLockRes.rows.length > 0) {
+                const rawArr = vecLockRes.rows[0].domicilios_guardados;
+                const domArr = Array.isArray(rawArr) ? rawArr : [];
+                const nowIso = new Date().toISOString();
+                const domArrUpd = domArr.map((d) => {
+                    if (!d || typeof d !== 'object') return d;
+                    const coincidePorId = domId && Number(d.domicilio_vecino_id) === domId;
+                    const coincideDefault = !domId && Boolean(d.es_default);
+                    if (!coincidePorId && !coincideDefault) return d;
+                    return {
+                        ...d,
+                        latitud: latFix,
+                        longitud: lngFix,
+                        gps_origen: gpsOrigen,
+                        ...(calleNew !== null ? { domicilio_calle: calleNew } : {}),
+                        ...(alturaNew !== null ? { domicilio_altura: alturaNew } : {}),
+                        ...(refNew !== null ? { domicilio_referencia: refNew } : {}),
+                        ...(locNew !== null ? { localidad_postal: locNew } : {}),
+                        updated_at: nowIso
+                    };
+                });
+
+                const dirCalleLegibleVec = (calleNew !== null || alturaNew !== null)
+                    ? FranjaHelper.formatearDireccionCalleAlturaLegible(calleEff, alturaEff, Boolean(ped.domicilio_sin_numero))
+                    : null;
+
+                await client.query(
+                    `UPDATE public.nodos_vecinos
+                     SET latitud = $1,
+                         longitud = $2,
+                         gps_origen = $3,
+                         gps_verificado_gestor = true,
+                         gps_updated_at = NOW(),
+                         domicilio_calle = COALESCE($4, domicilio_calle),
+                         domicilio_altura = COALESCE($5, domicilio_altura),
+                         domicilio_referencia = COALESCE($6, domicilio_referencia),
+                         entrecalles_referencia = COALESCE($6, entrecalles_referencia),
+                         direccion_calle = COALESCE($7, direccion_calle),
+                         localidad_habitual = COALESCE($8, localidad_habitual),
+                         domicilios_guardados = $9::jsonb,
+                         updated_at = NOW()
+                     WHERE id = $10::int`,
+                    [latFix, lngFix, gpsOrigen, calleNew, alturaNew, refNew, dirCalleLegibleVec, locNew, JSON.stringify(domArrUpd), vid]
+                );
+            }
+        }
+
+        const outRes = await client.query(
+            `${SELECT_NODO_LOCAL_BASE} WHERE npv.id = $1::int LIMIT 1`,
+            [pid]
+        );
+        const itemsMap = await obtenerItemsPorPedidosNodos(client, [pid]);
+        const parada = mapearFilaNodoLocal(outRes.rows[0], itemsMap.get(pid) || [], true);
+
+        if (enTx) {
+            await client.query('COMMIT');
+            enTx = false;
+        }
+
+        return {
+            parada,
+            actualizar_libreta_vecino: actualizarLibreta
+        };
+    } catch (err) {
+        if (enTx) {
+            try { await client.query('ROLLBACK'); } catch (_) {}
+        }
+        throw err;
+    } finally {
+        if (esPool && client) client.release();
+    }
+}
+
 module.exports = {
     esIdNodoLocal,
     parsearIdNodoLocal,
@@ -691,6 +899,7 @@ module.exports = {
     restaurarEspejoPresupuestosNodosListos,
     confirmarEntregaNodoLocal,
     registrarIncidenciaAusenteNodoLocal,
+    actualizarUbicacionNodoLocal,
     construirMensajeInicioRutaNodoLocal,
     construirMensajeEntregaNodoLocal,
     despacharWhatsAppMarcaBlancaNodoLocal
