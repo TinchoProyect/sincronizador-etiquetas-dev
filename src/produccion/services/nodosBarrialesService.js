@@ -647,6 +647,7 @@ function obtenerConfigPaqueteriaDefault() {
         permitir_sucursal_correo: true,
         permitir_editar_gestor: true,
         sla_despacho_label: 'Despacho en 24 a 48 hs hábiles',
+        cobertura_nacional_activa: true,
         envio_gratis_activo: true,
         envio_gratis_desde_monto: 45000,
         tarifario_zonas: [
@@ -825,6 +826,9 @@ function normalizarConfigPaqueteria(raw = {}) {
         permitir_sucursal_correo: permitirSuc,
         permitir_editar_gestor: src.permitir_editar_gestor !== false,
         sla_despacho_label: String(src.sla_despacho_label || def.sla_despacho_label).trim() || def.sla_despacho_label,
+        cobertura_nacional_activa: src.cobertura_nacional_activa !== undefined
+            ? Boolean(src.cobertura_nacional_activa)
+            : (def.cobertura_nacional_activa !== false),
         envio_gratis_activo: envioGratisActivo,
         envio_gratis_desde_monto: montoGratis,
         tarifario_zonas: zonas,
@@ -9458,6 +9462,13 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
 
         if (nodoGuardado && nodoGuardado.id) {
             await sincronizarArchivoYConsolidacionSubcuentaNodo(client, nodoGuardado.id);
+            if (payload.config_paqueteria && payload.config_paqueteria.cobertura_nacional_activa !== undefined) {
+                await sincronizarCoberturaNacionalConRutasMaestrasTx(
+                    client,
+                    nodoGuardado.id,
+                    configPaqueteriaEfectiva.cobertura_nacional_activa !== false
+                );
+            }
         }
 
         await client.query('COMMIT');
@@ -13077,7 +13088,8 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             permitir_transferencia: nodo.permitir_transferencia !== false,
             tiene_rutas_locales: tieneRutasLocalesActivas,
             solo_ruta_local: Boolean(rutasLocalesInfo?.solo_ruta_local),
-            modo_captura_abierta: capturaAbiertaRutas
+            modo_captura_abierta: capturaAbiertaRutas,
+            cobertura_nacional_activa: Boolean(modulosActivosNodo.envio_paqueteria && configPaqueteriaNodo.cobertura_nacional_activa !== false && !rutasLocalesInfo?.solo_ruta_local)
         }
         : {
             id: nodo.id,
@@ -13126,6 +13138,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             tiene_rutas_locales: tieneRutasLocalesActivas,
             solo_ruta_local: Boolean(rutasLocalesInfo?.solo_ruta_local),
             modo_captura_abierta: capturaAbiertaRutas,
+            cobertura_nacional_activa: Boolean(modulosActivosNodo.envio_paqueteria && configPaqueteriaNodo.cobertura_nacional_activa !== false && !rutasLocalesInfo?.solo_ruta_local),
             config_ventanas_corte: nodo.config_ventanas_corte,
             color_primario: nodo.color_primario,
             tema_visual: enriquecerTemaVisualConVersionAssets(nodo.tema_visual),
@@ -13232,6 +13245,28 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
  * Permite al Gestor del Nodo actualizar desde su Panel sus ventanas de entrega,
  * puntos de corte, envío barrial (100% para el gestor) y datos de contacto.
  */
+async function sincronizarCoberturaNacionalConRutasMaestrasTx(queryRunner, nodoId, coberturaNacionalActiva) {
+    const chk = await queryRunner.query(`SELECT to_regclass('public.logistica_rutas_maestras_nodos') AS tbl`);
+    if (!chk.rows[0]?.tbl) return;
+    if (coberturaNacionalActiva === false) {
+        await queryRunner.query(
+            `UPDATE public.logistica_rutas_maestras_nodos
+             SET modo_coexistencia_postal = 'SOLO_RUTA_LOCAL'
+             WHERE nodo_id = $1::int AND activo_nodo = true`,
+            [Number(nodoId)]
+        );
+    } else {
+        await queryRunner.query(
+            `UPDATE public.logistica_rutas_maestras_nodos
+             SET modo_coexistencia_postal = 'REEMPLAZAR_POSTAL'
+             WHERE nodo_id = $1::int
+               AND activo_nodo = true
+               AND modo_coexistencia_postal = 'SOLO_RUTA_LOCAL'`,
+            [Number(nodoId)]
+        );
+    }
+}
+
 async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
     await asegurarEsquemaNodosBarriales();
 
@@ -13300,6 +13335,32 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
             zonas_locales_lamda: configPaqActual.zonas_locales_lamda
         })
         : configPaqActual;
+
+    const solicitoCambioCoberturaNac = Boolean(payload.config_paqueteria && payload.config_paqueteria.cobertura_nacional_activa !== undefined);
+    if (solicitoCambioCoberturaNac && configPaqNueva.cobertura_nacional_activa === false && modulosNuevos.envio_paqueteria) {
+        const regRutasCheck = await db.query(`SELECT to_regclass('public.logistica_rutas_maestras_nodos') AS tbl`);
+        let tieneRutasActivas = false;
+        if (regRutasCheck.rows[0]?.tbl) {
+            const rtRes = await db.query(
+                `SELECT 1 FROM public.logistica_rutas_maestras_nodos
+                 WHERE nodo_id = $1::int AND autorizado_lamda = true AND activo_nodo = true
+                 LIMIT 1`,
+                [Number(nodoId)]
+            );
+            tieneRutasActivas = rtRes.rows.length > 0;
+        }
+        const tieneAlternativaLocal = Boolean(
+            tieneRutasActivas ||
+            modulosNuevos.ruta_local_captura_abierta ||
+            permitirRetiro ||
+            permitirReparto
+        );
+        if (!tieneAlternativaLocal) {
+            const errCob = new Error('No podés desactivar los envíos a todo el país sin tener una modalidad de entrega local o retiro habilitada.');
+            errCob.statusCode = 400;
+            throw errCob;
+        }
+    }
 
     const configRetiroPrev = (actual.config_retiro_local && typeof actual.config_retiro_local === 'object' && !Array.isArray(actual.config_retiro_local))
         ? actual.config_retiro_local
@@ -13386,6 +13447,10 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
             permitirTransferencia
         ]
     );
+
+    if (solicitoCambioCoberturaNac) {
+        await sincronizarCoberturaNacionalConRutasMaestrasTx(db, nodoId, configPaqNueva.cobertura_nacional_activa);
+    }
 
     return upd.rows[0];
 }
@@ -24463,13 +24528,23 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
     };
 
     const perfilPubSeg = construirPerfilContactoPublicoTienda(nodoRow);
+    const rutasLocSeg = await nodosRutasMaestrasService.obtenerResumenRutasMaestrasParaNodo(db, {
+        id: nodoRow.id || pedidoRow.nodo_id,
+        nombre_marca: nodoRow.nombre_marca,
+        modulos_activos: modulosOp,
+        config_paqueteria: configPaqOp
+    });
+    const soloRutaLocalSeg = Boolean(rutasLocSeg?.solo_ruta_local || (modulosOp.envio_paqueteria && configPaqOp.cobertura_nacional_activa === false));
+    const cobNacionalSeg = Boolean(modulosOp.envio_paqueteria && configPaqOp.cobertura_nacional_activa !== false && !soloRutaLocalSeg);
     return {
         nodo: {
             slug: nodoRow.slug,
             slug_historico: nodoRow.slug_historico || null,
             nombre_marca: nodoRow.nombre_marca,
             bajada_marca: nodoRow.bajada_marca || null,
-            subtitulo_marca: nodoRow.subtitulo_marca || (perfilOp === 'REDES' ? 'Tienda Oficial · Envíos a Todo el País' : (perfilOp === 'LOCALES' ? 'Retiro en Local · Compra Online' : 'Comunidad Barrial - Entrega Fresca')),
+            subtitulo_marca: nodoRow.subtitulo_marca || (perfilOp === 'REDES'
+                ? (cobNacionalSeg ? 'Tienda Oficial · Envíos a Todo el País' : 'Envíos locales a domicilio')
+                : (perfilOp === 'LOCALES' ? 'Retiro en Local · Compra Online' : 'Comunidad Barrial - Entrega Fresca')),
             gestor_nombre: perfilPubSeg.nombre_contacto_efectivo,
             nombre_contacto_efectivo: perfilPubSeg.nombre_contacto_efectivo,
             gestor_telefono: perfilPubSeg.whatsapp_tienda_efectivo,
@@ -24493,7 +24568,13 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
             modulos_activos: modulosOp,
             config_paqueteria: configPaqOp,
             config_retiro_local: configRetiroLocalOp,
-            diccionario_textos: dicTextosOp
+            diccionario_textos: dicTextosOp,
+            tiene_rutas_locales: Boolean(rutasLocSeg?.tiene_rutas_locales),
+            solo_ruta_local: soloRutaLocalSeg,
+            modo_captura_abierta: Boolean(rutasLocSeg?.modo_captura_abierta),
+            cobertura_nacional_activa: cobNacionalSeg,
+            zona_centro_lat: rutasLocSeg?.centro_mapa?.lat ?? (nodoRow.latitud != null ? Number(nodoRow.latitud) : null),
+            zona_centro_lng: rutasLocSeg?.centro_mapa?.lng ?? (nodoRow.longitud != null ? Number(nodoRow.longitud) : null)
         },
         pedido: pedidoEnriquecido,
         items: itemsRes.rows.map(it => ({
@@ -24790,12 +24871,22 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
     const dfltGalWa = pagosBancariosService.CUENTA_OFICIAL_GALICIA_DEFAULT;
     const cfgBancoWa = await pagosBancariosService.obtenerConfiguracionBancariaCanalNodos();
     const perfilPubWa = construirPerfilContactoPublicoTienda(primera);
+    const rutasLocWa = await nodosRutasMaestrasService.obtenerResumenRutasMaestrasParaNodo(db, {
+        id: primera.nodo_id,
+        nombre_marca: primera.nombre_marca,
+        modulos_activos: modulosOpWa,
+        config_paqueteria: configPaqWa
+    });
+    const soloRutaLocalWa = Boolean(rutasLocWa?.solo_ruta_local || (modulosOpWa.envio_paqueteria && configPaqWa.cobertura_nacional_activa === false));
+    const cobNacionalWa = Boolean(modulosOpWa.envio_paqueteria && configPaqWa.cobertura_nacional_activa !== false && !soloRutaLocalWa);
     const nodoPublico = {
         slug: primera.nm_slug,
         slug_historico: primera.slug_historico || null,
         nombre_marca: primera.nombre_marca,
         bajada_marca: primera.bajada_marca || null,
-        subtitulo_marca: primera.subtitulo_marca || (perfilOpWa === 'REDES' ? 'Tienda Oficial · Envíos a Todo el País' : (perfilOpWa === 'LOCALES' ? 'Retiro en Local · Compra Online' : 'Comunidad Barrial - Entrega Fresca')),
+        subtitulo_marca: primera.subtitulo_marca || (perfilOpWa === 'REDES'
+            ? (cobNacionalWa ? 'Tienda Oficial · Envíos a Todo el País' : 'Envíos locales a domicilio')
+            : (perfilOpWa === 'LOCALES' ? 'Retiro en Local · Compra Online' : 'Comunidad Barrial - Entrega Fresca')),
         gestor_nombre: perfilPubWa.nombre_contacto_efectivo,
         nombre_contacto_efectivo: perfilPubWa.nombre_contacto_efectivo,
         gestor_telefono: perfilPubWa.whatsapp_tienda_efectivo,
@@ -24817,7 +24908,11 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
         modulos_activos: modulosOpWa,
         config_paqueteria: configPaqWa,
         config_retiro_local: configRetiroLocalWa,
-        diccionario_textos: dicTextosWa
+        diccionario_textos: dicTextosWa,
+        tiene_rutas_locales: Boolean(rutasLocWa?.tiene_rutas_locales),
+        solo_ruta_local: soloRutaLocalWa,
+        modo_captura_abierta: Boolean(rutasLocWa?.modo_captura_abierta),
+        cobertura_nacional_activa: cobNacionalWa
     };
 
     const esModoLab = esModoLaboratorioNodos();
@@ -27264,12 +27359,22 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
     const cfgBancoPortal = await pagosBancariosService.obtenerConfiguracionBancariaCanalNodos();
     const dfltGalPortal = pagosBancariosService.CUENTA_OFICIAL_GALICIA_DEFAULT;
     const perfilPubMiCuenta = construirPerfilContactoPublicoTienda(row);
+    const modulosMc = resolverModulosActivosNodo(row);
+    const configPaqMc = normalizarConfigPaqueteria(row.config_paqueteria);
+    const rutasLocMc = await nodosRutasMaestrasService.obtenerResumenRutasMaestrasParaNodo(db, {
+        id: row.nodo_id,
+        nombre_marca: row.nombre_marca,
+        modulos_activos: modulosMc,
+        config_paqueteria: configPaqMc
+    });
+    const soloRutaLocalMc = Boolean(rutasLocMc?.solo_ruta_local || (modulosMc.envio_paqueteria && configPaqMc.cobertura_nacional_activa === false));
+    const cobNacionalMc = Boolean(modulosMc.envio_paqueteria && configPaqMc.cobertura_nacional_activa !== false && !soloRutaLocalMc);
     const nodoInfo = {
         slug: row.nm_slug,
         slug_historico: row.slug_historico || null,
         nombre_marca: row.nombre_marca,
         bajada_marca: row.bajada_marca || null,
-        subtitulo_marca: row.subtitulo_marca || 'Comunidad Barrial - Entrega Fresca',
+        subtitulo_marca: row.subtitulo_marca || (soloRutaLocalMc ? 'Envíos locales a domicilio' : 'Comunidad Barrial - Entrega Fresca'),
         gestor_nombre: perfilPubMiCuenta.nombre_contacto_efectivo,
         nombre_contacto_efectivo: perfilPubMiCuenta.nombre_contacto_efectivo,
         gestor_telefono: perfilPubMiCuenta.whatsapp_tienda_efectivo,
@@ -27295,13 +27400,19 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
         permitir_encomienda: Boolean(row.permitir_encomienda),
         cargo_envio_barrial: Number(row.cargo_envio_barrial || 0),
         perfil_operativo: normalizarPerfilOperativoNodo(row.perfil_operativo),
-        modulos_activos: resolverModulosActivosNodo(row),
-        config_paqueteria: normalizarConfigPaqueteria(row.config_paqueteria),
+        modulos_activos: modulosMc,
+        config_paqueteria: configPaqMc,
         config_retiro_local: normalizarConfigRetiroLocal(row.config_retiro_local, row),
         diccionario_textos: {
             ...obtenerPresetDiccionarioTextosNodo(row.perfil_operativo),
             ...((row.diccionario_textos && typeof row.diccionario_textos === 'object' && !Array.isArray(row.diccionario_textos)) ? row.diccionario_textos : {})
-        }
+        },
+        tiene_rutas_locales: Boolean(rutasLocMc?.tiene_rutas_locales),
+        solo_ruta_local: soloRutaLocalMc,
+        modo_captura_abierta: Boolean(rutasLocMc?.modo_captura_abierta),
+        cobertura_nacional_activa: cobNacionalMc,
+        zona_centro_lat: rutasLocMc?.centro_mapa?.lat ?? (row.latitud != null ? Number(row.latitud) : null),
+        zona_centro_lng: rutasLocMc?.centro_mapa?.lng ?? (row.longitud != null ? Number(row.longitud) : null)
     };
 
     const [pedsRes, itemsRes, evsRes, pagosMovsRes, postalesPortalRes] = await Promise.all([

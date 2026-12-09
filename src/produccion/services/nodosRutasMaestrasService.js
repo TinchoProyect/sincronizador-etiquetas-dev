@@ -200,6 +200,7 @@ async function _cargarRutasYZonasNodo(queryRunner, nodoId) {
  */
 async function obtenerResumenRutasMaestrasParaNodo(queryRunner, nodo, opciones = {}) {
     const capturaAbierta = esModoCapturaAbiertaNodo(nodo);
+    const coberturaNacApagada = nodo?.config_paqueteria?.cobertura_nacional_activa === false;
     if (!nodo || !nodo.id) {
         return {
             tiene_rutas_locales: false,
@@ -217,7 +218,7 @@ async function obtenerResumenRutasMaestrasParaNodo(queryRunner, nodo, opciones =
     if (links.length === 0) {
         return {
             tiene_rutas_locales: false,
-            solo_ruta_local: false,
+            solo_ruta_local: Boolean(capturaAbierta && coberturaNacApagada),
             modo_captura_abierta: capturaAbierta,
             cantidad_rutas: 0,
             rutas_resumen: [],
@@ -303,7 +304,7 @@ async function obtenerResumenRutasMaestrasParaNodo(queryRunner, nodo, opciones =
 
     return {
         tiene_rutas_locales: true,
-        solo_ruta_local: todasSoloLocal,
+        solo_ruta_local: Boolean(todasSoloLocal || coberturaNacApagada),
         modo_captura_abierta: capturaAbierta,
         cantidad_rutas: links.length,
         rutas_resumen: rutasResumen,
@@ -318,13 +319,14 @@ async function obtenerResumenRutasMaestrasParaNodo(queryRunner, nodo, opciones =
  */
 async function evaluarOpcionesRutasMaestrasParaCheckout(queryRunner, nodo, params = {}) {
     const capturaAbierta = esModoCapturaAbiertaNodo(nodo);
+    const coberturaNacApagada = nodo?.config_paqueteria?.cobertura_nacional_activa === false;
     const { links, zonasPorRuta, allZonas } = await _cargarRutasYZonasNodo(queryRunner, nodo.id);
     if (links.length === 0) {
         return {
             tiene_rutas_locales: false,
-            solo_ruta_local: false,
+            solo_ruta_local: Boolean(capturaAbierta && coberturaNacApagada),
             modo_captura_abierta: capturaAbierta,
-            modo_coexistencia_dominante: null,
+            modo_coexistencia_dominante: (capturaAbierta && coberturaNacApagada) ? 'SOLO_RUTA_LOCAL' : null,
             poligonos_cobertura: [],
             centro_mapa: capturaAbierta ? CENTRO_AREA_LOCAL_ABIERTA_DEFAULT : null,
             opciones: []
@@ -363,14 +365,14 @@ async function evaluarOpcionesRutasMaestrasParaCheckout(queryRunner, nodo, param
             }
         }
 
-        const modoDominanteAb = todasSoloLocalAb
+        const modoDominanteAb = (todasSoloLocalAb || coberturaNacApagada)
             ? 'SOLO_RUTA_LOCAL'
             : (hayReemplazarPostalAb ? 'REEMPLAZAR_POSTAL' : 'PRIORIZAR_CON_POSTAL');
 
         if (!coords.valida || !estaDentroAreaLocalAbierta(coords.lat, coords.lng)) {
             return {
                 tiene_rutas_locales: true,
-                solo_ruta_local: todasSoloLocalAb,
+                solo_ruta_local: Boolean(todasSoloLocalAb || coberturaNacApagada),
                 modo_captura_abierta: true,
                 modo_coexistencia_dominante: modoDominanteAb,
                 poligonos_cobertura: [],
@@ -395,7 +397,7 @@ async function evaluarOpcionesRutasMaestrasParaCheckout(queryRunner, nodo, param
 
         return {
             tiene_rutas_locales: true,
-            solo_ruta_local: todasSoloLocalAb,
+            solo_ruta_local: Boolean(todasSoloLocalAb || coberturaNacApagada),
             modo_captura_abierta: true,
             modo_coexistencia_dominante: modoDominanteAb,
             poligonos_cobertura: [],
@@ -657,13 +659,13 @@ async function evaluarOpcionesRutasMaestrasParaCheckout(queryRunner, nodo, param
         return a.ruta_maestra_id - b.ruta_maestra_id;
     });
 
-    const modoDominante = todasSoloLocal
+    const modoDominante = (todasSoloLocal || coberturaNacApagada)
         ? 'SOLO_RUTA_LOCAL'
         : (hayReemplazarPostal ? 'REEMPLAZAR_POSTAL' : 'PRIORIZAR_CON_POSTAL');
 
     return {
         tiene_rutas_locales: true,
-        solo_ruta_local: todasSoloLocal,
+        solo_ruta_local: Boolean(todasSoloLocal || coberturaNacApagada),
         modo_captura_abierta: false,
         modo_coexistencia_dominante: modoDominante,
         poligonos_cobertura: poligonosCobertura,

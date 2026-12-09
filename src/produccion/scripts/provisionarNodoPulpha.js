@@ -154,7 +154,12 @@ async function provisionarNodoPulpha(opciones = {}) {
             lista_precio_bunker_id: listaNodosId,
             perfil_operativo: 'REDES',
             modulos_activos: modulosRedes,
-            config_paqueteria: nodosService.obtenerConfigPaqueteriaDefault(),
+            config_paqueteria: {
+                ...nodosService.obtenerConfigPaqueteriaDefault(),
+                cobertura_nacional_activa: false,
+                envio_gratis_activo: false,
+                envio_gratis_desde_monto: 0
+            },
             diccionario_textos: dicTextosPulpha,
             config_perfil_publico: {
                 nombre_contacto_tienda: 'Equipo Pulpha',

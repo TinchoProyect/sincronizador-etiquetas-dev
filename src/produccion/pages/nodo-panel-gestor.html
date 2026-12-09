@@ -2746,6 +2746,15 @@
       return Boolean(mod.envio_paqueteria && !mod.retiro_punto && !mod.reparto_zonal);
     }
 
+    function esCoberturaNacionalActivaGestor(nodoRef = GSTATE.nodo) {
+      const n = nodoRef || {};
+      if (!esPerfilEcommerceGestor(n)) return false;
+      if (n.cobertura_nacional_activa === false) return false;
+      if (n.solo_ruta_local) return false;
+      if (n.config_paqueteria && n.config_paqueteria.cobertura_nacional_activa === false) return false;
+      return true;
+    }
+
     function tMarca(nodoRef, clave) {
       const n = nodoRef || GSTATE.nodo || {};
       const dic = (n.diccionario_textos && typeof n.diccionario_textos === 'object') ? n.diccionario_textos : {};
@@ -2753,13 +2762,14 @@
         return String(dic[clave]);
       }
       const esEc = esPerfilEcommerceGestor(n);
+      const cobNacEc = esEc && esCoberturaNacionalActivaGestor(n);
       const mod = obtenerModulosActivosGestor(n);
       const esMostrador = Boolean(mod.mostrador_entrega_rapida || mod.mostrar_horarios_comerciales);
       const mapa = esEc ? {
-        subtitulo_cabecera: 'Envíos a todo el país',
+        subtitulo_cabecera: cobNacEc ? 'Envíos a todo el país' : (n.barrio_zona ? `Entregas locales · ${n.barrio_zona}` : 'Entregas locales'),
         btn_copiar_link: 'Compartir link',
-        bloque_3_titulo: 'Envíos nacionales y despachos',
-        bloque_3_heading: 'Envíos nacionales y despachos',
+        bloque_3_titulo: cobNacEc ? 'Envíos nacionales y despachos' : 'Envíos y entregas',
+        bloque_3_heading: cobNacEc ? 'Envíos nacionales y despachos' : 'Envíos, cobertura y medios de pago',
         bloque_4_titulo: 'Ventas y envíos',
         bloque_4_heading: 'Ventas y envíos',
         bloque_5_titulo: 'Estado de cuenta operativo',
@@ -3587,7 +3597,9 @@
       const subEl = document.getElementById('gestor-nodo-subtitle');
       if (subEl) {
         if (esPerfilEcommerceGestor(GSTATE.nodo)) {
-          subEl.textContent = tMarca(GSTATE.nodo, 'subtitulo_cabecera') || 'Envíos a todo el país';
+          subEl.textContent = esCoberturaNacionalActivaGestor(GSTATE.nodo)
+            ? (tMarca(GSTATE.nodo, 'subtitulo_cabecera') || 'Envíos a todo el país')
+            : (GSTATE.nodo.barrio_zona ? `📍 Entregas locales · ${GSTATE.nodo.barrio_zona}` : '📍 Entregas locales');
         } else {
           subEl.textContent = (GSTATE.nodo.barrio_zona || GSTATE.nodo.direccion_retiro)
             ? `📍 ${GSTATE.nodo.barrio_zona || GSTATE.nodo.direccion_retiro}`
@@ -4132,8 +4144,12 @@
         : '';
 
       if (esPerfilEcommerceGestor(nodoKit)) {
-        const slaTxt = nodoKit.config_paqueteria?.sla_despacho_label || 'Despacho en 24 a 48 hs hábiles';
-        const gratisTxt = (nodoKit.config_paqueteria?.envio_gratis_activo && Number(nodoKit.config_paqueteria?.envio_gratis_desde_monto) > 0)
+        const cobNacDif = esCoberturaNacionalActivaGestor(nodoKit);
+        const zonaLocalLbl = nodoKit.barrio_zona || 'Gran La Plata';
+        const slaTxt = cobNacDif
+          ? (nodoKit.config_paqueteria?.sla_despacho_label || 'Despacho en 24 a 48 hs hábiles')
+          : `Envíos a domicilio sin cargo en ${zonaLocalLbl}`;
+        const gratisTxt = (cobNacDif && nodoKit.config_paqueteria?.envio_gratis_activo && Number(nodoKit.config_paqueteria?.envio_gratis_desde_monto) > 0)
           ? `🎁 Envío bonificado desde ${fmt(nodoKit.config_paqueteria.envio_gratis_desde_monto)}`
           : '';
         if (GSTATE.difusionModo === 'oferta') {
@@ -4146,7 +4162,7 @@
               `✨ *${encabezadoMarca}*`,
               `¡Hola! Mirá esta opción disponible en nuestra tienda online: *${of.nombre_publico}${descPres}* a *${fmt(of.precio_venta_vecino)}* 🛒`,
               url,
-              `🚚 Envíos a todo el país (${slaTxt})`,
+              cobNacDif ? `🚚 Envíos a todo el país (${slaTxt})` : `🚚 ${slaTxt}`,
               gratisTxt,
               firmaIgTxt
             ].filter(Boolean).join('\n');
@@ -4154,7 +4170,9 @@
         }
         return [
           `✨ *${encabezadoMarca}*`,
-          `¡Hola! Te comparto nuestra tienda online con envíos a todo el país:`,
+          cobNacDif
+            ? `¡Hola! Te comparto nuestra tienda online con envíos a todo el país:`
+            : `¡Hola! Te comparto nuestra tienda online con entrega a domicilio en ${zonaLocalLbl}:`,
           url,
           `🚚 ${slaTxt}`,
           gratisTxt,
@@ -5194,8 +5212,9 @@
       }
 
       const esEcAfiche = esPerfilEcommerceGestor(nodoInfo);
+      const cobNacAfiche = esCoberturaNacionalActivaGestor(nodoInfo);
       const subPill = esEcAfiche
-        ? (bajadaMarca && logoImg ? `${nombreMarca} · ${bajadaMarca}` : '🚚 Tienda Oficial · Envíos a Todo el País')
+        ? (bajadaMarca && logoImg ? `${nombreMarca} · ${bajadaMarca}` : (cobNacAfiche ? '🚚 Tienda Oficial · Envíos a Todo el País' : `🚚 Tienda Oficial · Envíos en ${barrio || 'Gran La Plata'}`))
         : (bajadaMarca && logoImg
             ? (barrio ? `${nombreMarca} · ${bajadaMarca} · 📍 ${barrio}` : `${nombreMarca} · ${bajadaMarca}`)
             : (barrio ? `📍 ${barrio} · Tienda Barrial Online` : '🛒 Tienda Barrial Online'));
@@ -8336,6 +8355,28 @@
       `;
     }
 
+    function onToggleCoberturaNacionalGestor(activo) {
+      const badgeEl = document.getElementById('badge-estado-cobertura-nacional');
+      const blkNac = document.getElementById('bloque-config-paqueteria-nacional');
+      const blkLoc = document.getElementById('bloque-resumen-solo-local');
+      if (badgeEl) {
+        if (activo) {
+          badgeEl.style.background = '#ecfdf5';
+          badgeEl.style.color = '#047857';
+          badgeEl.style.borderColor = '#a7f3d0';
+          badgeEl.textContent = '🚚 Cobertura Nacional Activa · Venta continua 24/7';
+        } else {
+          badgeEl.style.background = '#f3e8ff';
+          badgeEl.style.color = '#5b21b6';
+          badgeEl.style.borderColor = '#ddd6fe';
+          badgeEl.textContent = '📍 Cobertura nacional desactivada — Solo entregas locales';
+        }
+      }
+      if (blkNac) blkNac.style.display = activo ? 'block' : 'none';
+      if (blkLoc) blkLoc.style.display = activo ? 'none' : 'block';
+    }
+    window.onToggleCoberturaNacionalGestor = onToggleCoberturaNacionalGestor;
+
     function renderSeccionLogistica() {
       if (esPerfilEcommerceGestor()) {
         const cfgPaq = GSTATE.nodo.config_paqueteria || {};
@@ -8344,70 +8385,103 @@
           : ['CORREO_ARGENTINO', 'ANDREANI'];
         const zonas = Array.isArray(cfgPaq.tarifario_zonas) ? cfgPaq.tarifario_zonas : [];
         const puedeEditarPaq = cfgPaq.permitir_editar_gestor !== false;
+        const cobNacActiva = esCoberturaNacionalActivaGestor(GSTATE.nodo);
+        const tieneAlternativaLocal = Boolean(
+          GSTATE.nodo.tiene_rutas_locales ||
+          GSTATE.nodo.modo_captura_abierta ||
+          GSTATE.nodo.modulos_activos?.ruta_local_captura_abierta ||
+          GSTATE.nodo.permitir_retiro_nodo ||
+          GSTATE.nodo.permitir_reparto_propio
+        );
 
         return `
           <div class="card">
-            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
-              <span style="padding:4px 10px; border-radius:999px; background:#ecfdf5; color:#047857; border:1px solid #a7f3d0; font-size:0.78rem; font-weight:900;">
-                🚚 Cobertura Nacional Activa · Venta continua 24/7
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+              <span id="badge-estado-cobertura-nacional" data-testid="badge-estado-cobertura-nacional"
+                style="padding:4px 10px; border-radius:999px; background:${cobNacActiva ? '#ecfdf5' : '#f3e8ff'}; color:${cobNacActiva ? '#047857' : '#5b21b6'}; border:1px solid ${cobNacActiva ? '#a7f3d0' : '#ddd6fe'}; font-size:0.78rem; font-weight:900;">
+                ${cobNacActiva
+                  ? '🚚 Cobertura Nacional Activa · Venta continua 24/7'
+                  : '📍 Cobertura nacional desactivada — Solo entregas locales'}
               </span>
               <span style="padding:4px 10px; border-radius:999px; background:var(--surface-warm); color:var(--text); border:1px solid var(--border); font-size:0.78rem; font-weight:800;">
-                📦 Armado y despacho directo al correo
+                ${cobNacActiva ? '📦 Armado y despacho directo al correo' : `🛵 Entregas locales en ${esc(GSTATE.nodo.barrio_zona || 'Gran La Plata')}`}
               </span>
             </div>
-            <p style="margin:0 0 16px 0; font-size:0.86rem; color:var(--muted); line-height:1.45;">
-              Tus compras ingresan las 24 hs desde cualquier localidad del país. Cada orden verificada se empaqueta con la identidad de <strong>${esc(GSTATE.nodo.nombre_marca || 'tu marca')}</strong> y se despacha directamente por correo con número de seguimiento.
-            </p>
 
-            <div style="margin-bottom:16px;">
-              <div style="font-size:0.88rem; font-weight:900; color:var(--text); margin-bottom:8px;">Operadores postales y modalidades activas</div>
-              <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                ${ops.map(op => `
-                  <span style="padding:7px 12px; border-radius:10px; background:#fffdfb; border:1px solid var(--border); font-size:0.84rem; font-weight:800;">
-                    ${op === 'ANDREANI' ? '🚚 Andreani' : '📮 Correo Argentino'}
-                  </span>
-                `).join('')}
-                ${cfgPaq.permitir_domicilio !== false ? `<span style="padding:7px 12px; border-radius:10px; background:#f8fafc; border:1px solid var(--border); font-size:0.82rem; font-weight:700;">📦 Entrega a Domicilio</span>` : ''}
-                ${cfgPaq.permitir_sucursal_correo !== false ? `<span style="padding:7px 12px; border-radius:10px; background:#f8fafc; border:1px solid var(--border); font-size:0.82rem; font-weight:700;">🏢 Retiro en Sucursal de Correo</span>` : ''}
+            <div class="cfg-switch-card" data-testid="cfg-paq-cobertura-nacional-card" style="margin-bottom:16px; background:${cobNacActiva ? '#fffdfb' : '#faf5ff'}; border:1.5px solid ${cobNacActiva ? 'var(--border)' : '#d8b4fe'};">
+              <label class="switch-label">
+                <input type="checkbox" id="cfg-paq-cobertura-nacional" data-testid="cfg-paq-cobertura-nacional"
+                  ${cobNacActiva ? 'checked' : ''}
+                  ${(!puedeEditarPaq || (cobNacActiva && !tieneAlternativaLocal)) ? 'disabled' : ''}
+                  onchange="onToggleCoberturaNacionalGestor(this.checked)" />
+                <span>🌍 Activar envíos a todo el país (Correo nacional)</span>
+              </label>
+              <div style="font-size:0.79rem; color:var(--muted); margin-top:4px; line-height:1.4;">
+                ${cobNacActiva && !tieneAlternativaLocal
+                  ? 'Para desactivar los envíos nacionales primero debe haber un reparto local o punto de retiro habilitado.'
+                  : 'Si lo desactivás, tu tienda operará exclusivamente con entregas locales, ocultando los carteles de "Envíos a todo el país" y mínimos de correo.'}
               </div>
             </div>
 
-            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(230px, 1fr)); gap:12px; margin-bottom:16px;">
-              <div>
-                <label style="display:block; font-size:0.84rem; font-weight:800; margin-bottom:5px;">Plazo informado en tienda</label>
-                <input type="text" id="cfg-paq-sla" class="input-sm" style="width:100%;" value="${esc(cfgPaq.sla_despacho_label || 'Despacho en 24 a 48 hs hábiles')}" ${puedeEditarPaq ? '' : 'disabled'} />
-              </div>
-              <div style="background:#fffdfb; border:1px solid var(--border); border-radius:12px; padding:10px 12px;">
-                <label style="display:flex; align-items:center; gap:8px; font-size:0.84rem; font-weight:800; cursor:pointer; margin-bottom:6px;">
-                  <input type="checkbox" id="cfg-paq-gratis-activo" ${cfgPaq.envio_gratis_activo ? 'checked' : ''} ${puedeEditarPaq ? '' : 'disabled'} />
-                  <span>🎁 Ofrecer envío bonificado superando monto</span>
-                </label>
-                <div style="display:flex; align-items:center; gap:8px;">
-                  <span style="font-size:0.8rem; font-weight:700; color:var(--muted);">Desde ($):</span>
-                  <input type="number" step="1000" id="cfg-paq-gratis-monto" class="input-sm" style="flex:1;" value="${Number(cfgPaq.envio_gratis_desde_monto ?? 45000)}" ${puedeEditarPaq ? '' : 'disabled'} />
-                </div>
-              </div>
+            <div id="bloque-resumen-solo-local" style="display:${cobNacActiva ? 'none' : 'block'}; margin-bottom:16px; padding:12px 14px; border-radius:12px; background:#f0fdf4; border:1px solid #bbf7d0; font-size:0.84rem; color:#14532d; line-height:1.45;">
+              <strong>Modo Local Activo:</strong> Tu tienda muestra únicamente entregas locales en <strong>${esc(GSTATE.nodo.barrio_zona || 'Gran La Plata')}</strong>, sin carteles de envíos nacionales ni mínimos de correo. Guardá la configuración si cambiaste este interruptor para aplicarlo de inmediato.
             </div>
 
-            ${zonas.length > 0 ? `
+            <div id="bloque-config-paqueteria-nacional" style="display:${cobNacActiva ? 'block' : 'none'};">
+              <p style="margin:0 0 16px 0; font-size:0.86rem; color:var(--muted); line-height:1.45;">
+                Tus compras ingresan las 24 hs desde cualquier localidad del país. Cada orden verificada se empaqueta con la identidad de <strong>${esc(GSTATE.nodo.nombre_marca || 'tu marca')}</strong> y se despacha directamente por correo con número de seguimiento.
+              </p>
+
               <div style="margin-bottom:16px;">
-                <div style="font-size:0.88rem; font-weight:900; color:var(--text); margin-bottom:8px;">Cuadro tarifario nacional por Código Postal</div>
-                <div style="display:flex; flex-direction:column; gap:8px;">
-                  ${zonas.map(z => `
-                    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding:10px 12px; border-radius:11px; background:#fffdfb; border:1px solid var(--border);">
-                      <div>
-                        <div style="font-weight:900; font-size:0.86rem;">${esc(z.nombre || z.codigo)}</div>
-                        <div style="font-size:0.76rem; color:var(--muted);">Plazo estimado: ${esc(z.plazo_dias || '3 a 6 días hábiles')}</div>
-                      </div>
-                      <div style="display:flex; gap:8px; flex-wrap:wrap; font-size:0.8rem; font-weight:800;">
-                        <span style="padding:4px 9px; border-radius:8px; background:var(--surface-warm);">📦 Domicilio: ${fmt(z.domicilio)}</span>
-                        <span style="padding:4px 9px; border-radius:8px; background:#eff6ff; color:#1e40af;">🏢 Sucursal: ${fmt(z.sucursal)}</span>
-                      </div>
-                    </div>
+                <div style="font-size:0.88rem; font-weight:900; color:var(--text); margin-bottom:8px;">Operadores postales y modalidades activas</div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                  ${ops.map(op => `
+                    <span style="padding:7px 12px; border-radius:10px; background:#fffdfb; border:1px solid var(--border); font-size:0.84rem; font-weight:800;">
+                      ${op === 'ANDREANI' ? '🚚 Andreani' : '📮 Correo Argentino'}
+                    </span>
                   `).join('')}
+                  ${cfgPaq.permitir_domicilio !== false ? `<span style="padding:7px 12px; border-radius:10px; background:#f8fafc; border:1px solid var(--border); font-size:0.82rem; font-weight:700;">📦 Entrega a Domicilio</span>` : ''}
+                  ${cfgPaq.permitir_sucursal_correo !== false ? `<span style="padding:7px 12px; border-radius:10px; background:#f8fafc; border:1px solid var(--border); font-size:0.82rem; font-weight:700;">🏢 Retiro en Sucursal de Correo</span>` : ''}
                 </div>
               </div>
-            ` : ''}
+
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(230px, 1fr)); gap:12px; margin-bottom:16px;">
+                <div>
+                  <label style="display:block; font-size:0.84rem; font-weight:800; margin-bottom:5px;">Plazo informado en tienda</label>
+                  <input type="text" id="cfg-paq-sla" class="input-sm" style="width:100%;" value="${esc(cfgPaq.sla_despacho_label || 'Despacho en 24 a 48 hs hábiles')}" ${puedeEditarPaq ? '' : 'disabled'} />
+                </div>
+                <div style="background:#fffdfb; border:1px solid var(--border); border-radius:12px; padding:10px 12px;">
+                  <label style="display:flex; align-items:center; gap:8px; font-size:0.84rem; font-weight:800; cursor:pointer; margin-bottom:6px;">
+                    <input type="checkbox" id="cfg-paq-gratis-activo" ${cfgPaq.envio_gratis_activo ? 'checked' : ''} ${puedeEditarPaq ? '' : 'disabled'} />
+                    <span>🎁 Ofrecer envío bonificado superando monto</span>
+                  </label>
+                  <div style="display:flex; align-items:center; gap:8px;">
+                    <span style="font-size:0.8rem; font-weight:700; color:var(--muted);">Desde ($):</span>
+                    <input type="number" step="1000" id="cfg-paq-gratis-monto" class="input-sm" style="flex:1;" value="${Number(cfgPaq.envio_gratis_desde_monto ?? 45000)}" ${puedeEditarPaq ? '' : 'disabled'} />
+                  </div>
+                </div>
+              </div>
+
+              ${zonas.length > 0 ? `
+                <div style="margin-bottom:16px;">
+                  <div style="font-size:0.88rem; font-weight:900; color:var(--text); margin-bottom:8px;">Cuadro tarifario nacional por Código Postal</div>
+                  <div style="display:flex; flex-direction:column; gap:8px;">
+                    ${zonas.map(z => `
+                      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding:10px 12px; border-radius:11px; background:#fffdfb; border:1px solid var(--border);">
+                        <div>
+                          <div style="font-weight:900; font-size:0.86rem;">${esc(z.nombre || z.codigo)}</div>
+                          <div style="font-size:0.76rem; color:var(--muted);">Plazo estimado: ${esc(z.plazo_dias || '3 a 6 días hábiles')}</div>
+                        </div>
+                        <div style="display:flex; gap:8px; flex-wrap:wrap; font-size:0.8rem; font-weight:800;">
+                          <span style="padding:4px 9px; border-radius:8px; background:var(--surface-warm);">📦 Domicilio: ${fmt(z.domicilio)}</span>
+                          <span style="padding:4px 9px; border-radius:8px; background:#eff6ff; color:#1e40af;">🏢 Sucursal: ${fmt(z.sucursal)}</span>
+                        </div>
+                      </div>
+                    `).join('')}
+                  </div>
+                </div>
+              ` : ''}
+            </div>
 
             ${renderizarBloqueMediosPagoGestor()}
 
@@ -8688,6 +8762,9 @@
           ...videoPrefPayload,
           config_paqueteria: {
             ...cfgPrev,
+            cobertura_nacional_activa: document.getElementById('cfg-paq-cobertura-nacional')
+              ? Boolean(document.getElementById('cfg-paq-cobertura-nacional').checked)
+              : (cfgPrev.cobertura_nacional_activa !== false),
             sla_despacho_label: document.getElementById('cfg-paq-sla')?.value?.trim() || 'Despacho en 24 a 48 hs hábiles',
             envio_gratis_activo: Boolean(document.getElementById('cfg-paq-gratis-activo')?.checked),
             envio_gratis_desde_monto: Math.max(0, Number(document.getElementById('cfg-paq-gratis-monto')?.value || 0))

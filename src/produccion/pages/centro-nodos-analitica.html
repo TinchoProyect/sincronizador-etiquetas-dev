@@ -911,7 +911,7 @@
                   ${esc(n.nombre_marca)}
                 </div>
                 <div style="font-size:0.78rem; color:var(--muted); margin-top:1px;">
-                  👤 ${esc(n.gestor_nombre || 'Sin referente')} · ${esFulfillment ? '🚚 Cobertura Nacional' : (esLocalCard ? `🏪 ${esc(n.config_retiro_local?.direccion_corta || n.barrio_zona || 'Local físico')}` : `📍 ${esc(n.barrio_zona || 'Sin zona')}`)}
+                  👤 ${esc(n.gestor_nombre || 'Sin referente')} · ${esFulfillment ? ((n.config_paqueteria?.cobertura_nacional_activa === false || n.solo_ruta_local) ? '📍 Solo entregas locales' : '🚚 Cobertura Nacional') : (esLocalCard ? `🏪 ${esc(n.config_retiro_local?.direccion_corta || n.barrio_zona || 'Local físico')}` : `📍 ${esc(n.barrio_zona || 'Sin zona')}`)}
                 </div>
               </div>
               <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px;">
@@ -1314,7 +1314,9 @@
                 <div class="kpi-label">${normalizarPerfilCentro(n.perfil_operativo) === 'REDES' ? '🚚 Modalidad Operativa' : (normalizarPerfilCentro(n.perfil_operativo) === 'LOCALES' ? '🏪 Retiro en Local · Camioneta LAMDA' : '📅 Próximo Corte / Entrega')}</div>
                 <div class="kpi-val" style="font-size:1.02rem; line-height:1.25; margin-top:6px;">
                   ${normalizarPerfilCentro(n.perfil_operativo) === 'REDES'
-                    ? esc(n.config_paqueteria?.sla_despacho_label || 'Envíos a todo el país · 24/48 hs')
+                    ? ((n.config_paqueteria?.cobertura_nacional_activa === false || n.solo_ruta_local)
+                        ? `📍 Solo entregas locales · ${esc(n.barrio_zona || 'Gran La Plata')}`
+                        : esc(n.config_paqueteria?.sla_despacho_label || 'Envíos a todo el país · 24/48 hs'))
                     : (normalizarPerfilCentro(n.perfil_operativo) === 'LOCALES'
                         ? esc(n.config_retiro_local?.horario_resumen || [n.config_retiro_local?.dias_atencion || 'Lunes a Viernes', n.config_retiro_local?.horario_atencion || ''].filter(Boolean).join(' · ') || 'Retiro en mostrador')
                         : esc(com.proxima_entrega?.label_completo || 'Sin ventana activa'))}
@@ -3444,6 +3446,10 @@
 
           <div id="abm-centro-paqueteria-box" style="display:${modBase.envio_paqueteria ? 'block' : 'none'}; background:#fffbeb; border:1px solid #fcd34d; border-radius:12px; padding:12px 14px; margin-bottom:12px;">
             <div style="font-size:0.78rem; font-weight:900; color:#92400e; margin-bottom:8px;">📦 Paquetería Nacional y Tarifario CP</div>
+            <label style="display:flex; align-items:center; gap:7px; margin-bottom:9px; font-size:0.82rem; font-weight:900; color:#1e293b; cursor:pointer;">
+              <input type="checkbox" id="abm-paq-cobertura-nacional" ${paqInicial.cobertura_nacional_activa !== false ? 'checked' : ''} />
+              <span>🌍 Cobertura nacional activa (Envíos a todo el país)</span>
+            </label>
             <div style="display:flex; gap:14px; flex-wrap:wrap; margin-bottom:8px; font-size:0.8rem; font-weight:800;">
               <label><input type="checkbox" id="abm-paq-op-ca" ${paqInicial.operadores_habilitados.includes('CORREO_ARGENTINO') ? 'checked' : ''} /> Correo Argentino</label>
               <label><input type="checkbox" id="abm-paq-op-and" ${paqInicial.operadores_habilitados.includes('ANDREANI') ? 'checked' : ''} /> Andreani</label>
@@ -4522,6 +4528,7 @@
         })(),
         clonar_ofertas_margenes: Boolean(document.getElementById('abm-centro-clonar-ofertas')?.checked ?? true),
         config_paqueteria: {
+          cobertura_nacional_activa: Boolean(document.getElementById('abm-paq-cobertura-nacional')?.checked ?? true),
           operadores_habilitados: operadores,
           operador_default: document.getElementById('abm-paq-op-default')?.value || operadores[0],
           permitir_domicilio: Boolean(document.getElementById('abm-paq-domicilio')?.checked ?? true),

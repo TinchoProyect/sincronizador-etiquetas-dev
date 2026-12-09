@@ -372,12 +372,79 @@ async function main() {
 
         console.log('✅ [5/6] Recompra 1-toque reutilizando domicilio_vecino_id + espejo retrocompatible + 0-"LAMDA" OK.');
 
-        // 8. No-regresión de portales existentes
+        // 8. Mi Cuenta: lectura de domicilios_libreta + 0 menciones nacionales/$45.000 en Pulpha + toggle Gestor
+        const portalTextPulpha = JSON.stringify(portalRes.json.nodo || {});
+        assert.strictEqual(portalRes.json.nodo.solo_ruta_local, true, 'Pulpha debe reportar solo_ruta_local=true');
+        assert.strictEqual(portalRes.json.nodo.cobertura_nacional_activa, false, 'Pulpha debe tener cobertura_nacional_activa=false');
+        assert.strictEqual(/todo\s+el\s+pa[ií]s/i.test(portalTextPulpha), false, 'Portal Pulpha no debe mencionar "todo el país"');
+
+        const miCta1Res = await apiJson(baseUrl, 'GET', `/api/produccion/nodos/tienda/${SLUG_PULPHA}/mi-cuenta/${encodeURIComponent(portalToken)}`);
+        assert.strictEqual(miCta1Res.status, 200, 'GET /mi-cuenta Pulpha debe responder 200');
+        assert.strictEqual(miCta1Res.json.nodo.cobertura_nacional_activa, false, 'Mi Cuenta Pulpha debe heredar cobertura_nacional_activa=false');
+        assert.strictEqual(miCta1Res.json.vecino.domicilios_libreta.length, 2, 'Mi Cuenta debe listar las 2 direcciones activas de libreta');
+        assert.strictEqual(/todo\s+el\s+pa[ií]s/i.test(JSON.stringify(miCta1Res.json.nodo)), false, 'Mi Cuenta nodo no debe mencionar "todo el país"');
+
+        // Alta rápida desde /mi-libreta (simulando botón "+ Agregar dirección" de Mi Cuenta) y reflejo en /mi-cuenta
+        const addDesdeMcRes = await apiJson(baseUrl, 'POST', `/api/produccion/nodos/tienda/${SLUG_PULPHA}/mi-libreta`, {
+            ambito: 'LOCAL',
+            alias: 'Casa Mamá',
+            icono: 'OTRO',
+            calle: 'Calle 54',
+            altura: '915',
+            localidad: 'La Plata',
+            latitud: -34.9185,
+            longitud: -57.9511,
+            franja_codigo: 'TODO_EL_DIA',
+            es_predeterminado: false
+        }, { 'x-portal-token': portalToken });
+        assert.strictEqual(addDesdeMcRes.status, 200);
+        const miCta2Res = await apiJson(baseUrl, 'GET', `/api/produccion/nodos/tienda/${SLUG_PULPHA}/mi-cuenta/${encodeURIComponent(portalToken)}`);
+        assert.strictEqual(miCta2Res.status, 200);
+        assert.strictEqual(miCta2Res.json.vecino.domicilios_libreta.length, 3, 'Mi Cuenta debe reflejar al instante la dirección agregada');
+
+        // Toggle Cobertura Nacional desde endpoint del Gestor de Pulpha + validación Manso HTTP 400
+        const pulphaCfgRow = (await db.query(`SELECT id, config_paqueteria FROM public.nodos_maestro WHERE id = $1`, [pulphaId])).rows[0];
+        const cfgOriginalPulpha = { ...(pulphaCfgRow.config_paqueteria || {}) };
+        try {
+            const onRes = await apiJson(baseUrl, 'PUT', `/api/produccion/nodos/gestor/${pulphaId}/config-logistica`, {
+                config_paqueteria: { ...cfgOriginalPulpha, cobertura_nacional_activa: true }
+            });
+            assert.strictEqual(onRes.status, 200, `Toggle ON cobertura nacional falló: ${JSON.stringify(onRes.json)}`);
+            const portalOn = await apiJson(baseUrl, 'GET', `/api/produccion/nodos/portal/${SLUG_PULPHA}`);
+            assert.strictEqual(portalOn.json.nodo.cobertura_nacional_activa, true, 'Al activar cobertura nacional, portal debe reflejar true');
+            const lnkOn = (await db.query(`SELECT modo_coexistencia_postal FROM public.logistica_rutas_maestras_nodos WHERE nodo_id = $1 AND activo_nodo = true LIMIT 1`, [pulphaId])).rows[0];
+            if (lnkOn) assert.strictEqual(lnkOn.modo_coexistencia_postal, 'REEMPLAZAR_POSTAL');
+
+            const offRes = await apiJson(baseUrl, 'PUT', `/api/produccion/nodos/gestor/${pulphaId}/config-logistica`, {
+                config_paqueteria: { ...cfgOriginalPulpha, cobertura_nacional_activa: false, envio_gratis_activo: false, envio_gratis_desde_monto: 0 }
+            });
+            assert.strictEqual(offRes.status, 200);
+            const portalOff = await apiJson(baseUrl, 'GET', `/api/produccion/nodos/portal/${SLUG_PULPHA}`);
+            assert.strictEqual(portalOff.json.nodo.cobertura_nacional_activa, false, 'Al desactivar cobertura nacional, portal debe volver a false');
+            const lnkOff = (await db.query(`SELECT modo_coexistencia_postal FROM public.logistica_rutas_maestras_nodos WHERE nodo_id = $1 AND activo_nodo = true LIMIT 1`, [pulphaId])).rows[0];
+            if (lnkOff) assert.strictEqual(lnkOff.modo_coexistencia_postal, 'SOLO_RUTA_LOCAL');
+
+            // Manso no tiene rutas locales -> debe rechazar apagar cobertura nacional con HTTP 400
+            const mansoRow = (await db.query(`SELECT id, config_paqueteria FROM public.nodos_maestro WHERE slug = 'manso' LIMIT 1`)).rows[0];
+            if (mansoRow) {
+                const mansoBad = await apiJson(baseUrl, 'PUT', `/api/produccion/nodos/gestor/${mansoRow.id}/config-logistica`, {
+                    config_paqueteria: { ...(mansoRow.config_paqueteria || {}), cobertura_nacional_activa: false }
+                });
+                assert.strictEqual(mansoBad.status, 400, 'Manso sin rutas locales debe rechazar cobertura_nacional_activa=false');
+            }
+        } finally {
+            await apiJson(baseUrl, 'PUT', `/api/produccion/nodos/gestor/${pulphaId}/config-logistica`, {
+                config_paqueteria: { ...cfgOriginalPulpha, cobertura_nacional_activa: false, envio_gratis_activo: false, envio_gratis_desde_monto: 0 }
+            }).catch(() => {});
+        }
+        console.log('✅ [6/7] Mi Cuenta libreta sync + 0 textos nacionales en Pulpha + Toggle Gestor OK.');
+
+        // 9. No-regresión de portales existentes
         for (const s of ['pulpha', 'paraiso', 'manso', 'moro', 'kiosco-avenida']) {
             const r = await apiJson(baseUrl, 'GET', `/api/produccion/nodos/portal/${s}`);
             assert.strictEqual(r.status, 200, `Portal ${s} falló (${r.status})`);
         }
-        console.log('✅ [6/6] No-regresión en 5 portales OK.');
+        console.log('✅ [7/7] No-regresión en 5 portales OK.');
         console.log('🎉 [TEST-LIBRETA-FASE-A] TODAS LAS PRUEBAS PASARON EXITOSAMENTE.');
     } finally {
         console.log('🧹 [TEST-LIBRETA-FASE-A] Limpiando fixtures sintéticos...');
