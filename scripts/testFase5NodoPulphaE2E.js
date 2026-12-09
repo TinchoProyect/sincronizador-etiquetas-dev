@@ -256,9 +256,9 @@ async function main() {
         assert.strictEqual(Number(linkJuevesRow.tarifa_neta_override), 0);
         const rutaJuevesId = Number(linkJuevesRow.rm_id);
 
-        // Validar video bienvenida HD (soporta tanto mudo pre-ingestado para CapCut como master musicalizado AAC)
+        // Validar video bienvenida HD con pista de audio AAC activa
         assert.strictEqual(pulphaRow.config_video_bienvenida?.tiene_video, true, 'Pulpha debe tener video de bienvenida ingestado');
-        assert.strictEqual(typeof pulphaRow.config_video_bienvenida?.tiene_audio, 'boolean', 'tiene_audio debe ser booleano');
+        assert.strictEqual(pulphaRow.config_video_bienvenida?.tiene_audio, true, 'Video de Pulpha debe tener pista de audio AAC');
         assert.strictEqual(Number(pulphaRow.config_video_bienvenida?.width), 720, 'Video de Pulpha debe ser HD 720px de ancho');
         assert.strictEqual(Number(pulphaRow.config_video_bienvenida?.height), 1280, 'Video de Pulpha debe ser 1280px de alto (9:16)');
         assert(
