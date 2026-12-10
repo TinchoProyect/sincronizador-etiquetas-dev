@@ -959,7 +959,7 @@
                                 ? `<span class="badge" style="background:rgba(244,63,94,0.18); color:#fda4af; border:1px solid #f43f5e;">🏦 ${ro.pendientes_conciliar_pago} por conciliar</span>`
                                 : `<span class="badge" style="background:rgba(16,185,129,0.18); color:#6ee7b7;">✓ Pagos al día</span>`
                             }
-                            <span style="color:#94a3b8;">Corte pend.: <strong style="color:#34d399;">${ro.despachadas_pendientes_corte || 0} órd. (${fmtMoneda(cc.utilidad_neta_creador || 0)})</strong></span>
+                            <span style="color:#94a3b8;">Saldo Cta: <strong style="color:${Number(t.saldo_cta_cte_operativa || 0) > 0.01 ? '#f87171' : (Number(t.saldo_cta_cte_operativa || 0) < -0.01 ? '#34d399' : '#cbd5e1')};">${Number(t.saldo_cta_cte_operativa || 0) > 0.01 ? `Debe ${fmtMoneda(t.saldo_cta_cte_operativa)}` : (Number(t.saldo_cta_cte_operativa || 0) < -0.01 ? `A favor ${fmtMoneda(Math.abs(t.saldo_cta_cte_operativa))}` : '$ 0,00')}</strong></span>
                         </div>
                     </div>
                 `;
@@ -2001,6 +2001,24 @@
             const cc = tf.cuadro_corte_pendiente || {};
             const cortes = tf.cortes_cerrados || [];
             const puedeCortar = Number(cc.cantidad_ordenes || 0) > 0;
+            const saldoCuentaReal = Number(tf.saldo_cta_cte_operativa ?? cc.saldo_cc_actual_nodo ?? 0);
+            const saldoAbs = Math.abs(saldoCuentaReal);
+            const labelSaldoCta = saldoCuentaReal > 0.01
+                ? `Debe a LAMDA: ${fmtMoneda(saldoCuentaReal)}`
+                : (saldoCuentaReal < -0.01
+                    ? `A favor del Nodo: ${fmtMoneda(saldoAbs)}`
+                    : 'Al día ($ 0,00)');
+            const colorSaldoCta = saldoCuentaReal > 0.01 ? '#f87171' : (saldoCuentaReal < -0.01 ? '#34d399' : '#cbd5e1');
+
+            const badgeEscenario = (escenario) => {
+                if (escenario === 'CORTESIA') {
+                    return `<span class="badge" style="background:rgba(168,85,247,0.2); color:#e9d5ff; border:1px solid #a855f7;">🎁 Cortesía ($0 Nodo)</span>`;
+                }
+                if (escenario === 'EFECTIVO_GESTOR') {
+                    return `<span class="badge" style="background:rgba(245,158,11,0.2); color:#fde68a; border:1px solid #f59e0b;">💵 Efectivo Gestor</span>`;
+                }
+                return `<span class="badge" style="background:rgba(14,165,233,0.2); color:#bae6fd; border:1px solid #0ea5e9;">🏦 Transf. LAMDA</span>`;
+            };
 
             const filasOrdenes = peds.length === 0 ? `
                 <div style="padding:18px; border-radius:10px; background:#0f172a; border:1px dashed #334155; color:#94a3b8; font-size:0.84rem; text-align:center;">
@@ -2008,14 +2026,21 @@
                 </div>
             ` : peds.map(p => {
                 const esAnulado = Boolean(p.anulado);
+                const esCortesia = Boolean(p.es_cortesia) || String(p.estado_pago || '').toUpperCase() === 'CORTESIA_BONIFICADA';
+                const escenarioOrd = p.escenario_liquidacion || (esCortesia ? 'CORTESIA' : (String(p.estado_pago || '').toUpperCase() === 'COBRADO_EFECTIVO_GESTOR' ? 'EFECTIVO_GESTOR' : 'TRANSFERENCIA_LAMDA'));
                 const pagado = !esAnulado && Boolean(p.pago_confirmado);
                 const despachado = !esAnulado && Boolean(p.debito_cta_cte_registrado);
                 const cortado = Boolean(p.liquidacion_id);
                 const subProd = Number(p.subtotal_productos_vecino || 0);
                 const envCli = Number(p.cargo_envio_barrial ?? p.postal_costo_envio_cliente ?? 0);
-                const retFiscal = Number(p.retencion_fiscal_margen || 0);
+                const retFiscal = esCortesia ? 0 : Number(p.retencion_fiscal_margen || 0);
                 const fleteLamda = Number(p.costo_flete_lamda ?? p.postal_costo_flete_lamda ?? 0);
-                const utilOrden = Number((Number(p.total_vecino || 0) - Number(p.total_base_lamda || 0) - retFiscal - fleteLamda).toFixed(2));
+                const empNeto = Number(p.costo_empaque_neto || 0);
+                const empIva = Number(p.iva_empaque || 0);
+                const empTotal = Number(p.costo_empaque_lamda || 0);
+                const utilOrden = esCortesia
+                    ? 0
+                    : Number((Number(p.total_vecino || 0) - Number(p.total_base_lamda || 0) - retFiscal - fleteLamda - empTotal).toFixed(2));
                 const itemsTxt = (p.items || []).map(i => `${i.cantidad}x ${esc(formatearItemLiq(i))}`).join(' · ');
 
                 return `
@@ -2026,6 +2051,7 @@
                                     #${esc(p.codigo_pedido)}
                                 </span>
                                 <strong style="font-size:0.94rem; color:#f8fafc;">👤 ${esc(p.vecino_nombre)}</strong>
+                                ${pagado ? badgeEscenario(escenarioOrd) : ''}
                                 ${p.postal_cp ? `<span style="font-size:0.75rem; color:#94a3b8;">📍 ${esc(p.postal_localidad || '')}, ${esc(p.postal_provincia || '')} (CP ${esc(p.postal_cp)})</span>` : ''}
                                 ${esAnulado
                                     ? `<span class="badge" style="background:rgba(244,63,94,0.2); color:#fda4af;">🚫 ANULADA</span>`
@@ -2034,7 +2060,7 @@
                                         : (despachado
                                             ? `<span class="badge" style="background:rgba(56,189,248,0.2); color:#7dd3fc; border:1px solid #38bdf8;">🚚 Despachada (#${esc(p.postal_numero_tracking || '')}) · Lista p/ Corte</span>`
                                             : (pagado
-                                                ? `<span class="badge" style="background:rgba(16,185,129,0.2); color:#34d399; border:1px solid #10b981;">✅ Pago Conciliado · En Cola Depósito</span>`
+                                                ? `<span class="badge" style="background:rgba(16,185,129,0.2); color:#34d399; border:1px solid #10b981;">✅ Validada · En Cola Depósito</span>`
                                                 : `<span class="badge" style="background:${String(p.medio_pago || '').toUpperCase() === 'EFECTIVO' ? 'rgba(245,158,11,0.2)' : 'rgba(244,63,94,0.18)'}; color:${String(p.medio_pago || '').toUpperCase() === 'EFECTIVO' ? '#fcd34d' : '#fda4af'}; border:1px solid ${String(p.medio_pago || '').toUpperCase() === 'EFECTIVO' ? '#f59e0b' : '#f43f5e'};">
                                                     ${String(p.medio_pago || '').toUpperCase() === 'EFECTIVO' ? '💵 Efectivo al entregar' : (Number(p.monto_declarado_cliente || 0) > 0 ? '🔔 Pago informado · Pendiente banco' : '⏳ Pedido confirmado · Pendiente de pago')}
                                                    </span>`)))
@@ -2043,15 +2069,17 @@
                             </div>
                             <div style="font-size:0.8rem; color:#e2e8f0; font-weight:600;">${itemsTxt}</div>
                             <div style="font-size:0.74rem; color:#94a3b8;">
-                                Prod: <strong>${fmtMoneda(subProd)}</strong> · Envío cliente: <strong>${fmtMoneda(envCli)}</strong> · Base LAMDA: <strong>${fmtMoneda(p.total_base_lamda)}</strong> · Ret. IVA/IIBB s/Margen: <strong style="color:#fcd34d;">-${fmtMoneda(retFiscal)}</strong>
-                                ${despachado ? ` · Flete real LAMDA: <strong style="color:#fb7185;">-${fmtMoneda(fleteLamda)}</strong> · Utilidad Neta Liquidable: <strong style="color:#34d399;">${fmtMoneda(utilOrden)}</strong>` : ''}
+                                ${esCortesia
+                                    ? `🎁 <strong style="color:#e9d5ff;">Cortesía / Prueba comercial</strong> · PVP ref: ${fmtMoneda(p.total_vecino)} · Base LAMDA: ${fmtMoneda(p.total_base_lamda)}${empTotal > 0 ? ` · Empaque absorbido: ${fmtMoneda(empNeto)} neto` : ''} · Impacto Cta. Nodo: <strong style="color:#6ee7b7;">$ 0,00</strong>`
+                                    : `Prod: <strong>${fmtMoneda(subProd)}</strong>${envCli > 0 ? ` · Envío cliente: <strong>${fmtMoneda(envCli)}</strong>` : ''} · Base LAMDA: <strong>${fmtMoneda(p.total_base_lamda)}</strong> · Ret. IVA/IIBB: <strong style="color:#fcd34d;">-${fmtMoneda(retFiscal)}</strong>${empTotal > 0 ? ` · 🛍️ Bolsa: <strong style="color:#fbbf24;">-${fmtMoneda(empTotal)}</strong> (${fmtMoneda(empNeto)} + IVA ${fmtMoneda(empIva)})` : ''}${fleteLamda > 0 ? ` · Flete LAMDA: <strong style="color:#fb7185;">-${fmtMoneda(fleteLamda)}</strong>` : ''}${despachado ? ` · Utilidad Neta Nodo: <strong style="color:#34d399;">${fmtMoneda(utilOrden)}</strong>` : ''}`
+                                }
                             </div>
                         </div>
 
                         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                             <div style="text-align:right; margin-right:6px;">
-                                <div style="font-size:1.05rem; font-weight:900; color:#f8fafc;">${fmtMoneda(p.total_vecino)}</div>
-                                <div style="font-size:0.69rem; color:#94a3b8;">Total transferencia</div>
+                                <div style="font-size:1.05rem; font-weight:900; color:${esCortesia ? '#e9d5ff' : '#f8fafc'};">${esCortesia ? '$ 0,00' : fmtMoneda(p.total_vecino)}</div>
+                                <div style="font-size:0.69rem; color:#94a3b8;">${esCortesia ? `Cortesía (PVP ${fmtMoneda(p.total_vecino)})` : (escenarioOrd === 'EFECTIVO_GESTOR' ? 'Cobrado por Gestor' : 'Transferencia')}</div>
                             </div>
                             ${(!esAnulado && !pagado) ? `
                                 <button type="button" class="btn-top primary"
@@ -2078,25 +2106,41 @@
                 <div style="padding:12px; border-radius:8px; background:#0f172a; border:1px dashed #334155; color:#64748b; font-size:0.78rem;">
                     Aún no se emitieron cortes de liquidación para ${esc(tf.nombre_marca)}.
                 </div>
-            ` : cortes.map(ct => `
+            ` : cortes.map(ct => {
+                const dirCt = String(ct.direccion_compensacion || 'SALDADO_EXACTO').toUpperCase();
+                const labelDirCt = dirCt === 'LAMDA_TRANSFIERE_A_GESTOR'
+                    ? `LAMDA transfiere al Nodo: ${fmtMoneda(ct.monto_compensacion_final)}`
+                    : (dirCt === 'GESTOR_RINDE_A_LAMDA'
+                        ? `Nodo rinde a LAMDA: ${fmtMoneda(ct.monto_compensacion_final)}`
+                        : 'Saldado exacto ($ 0,00)');
+                return `
                 <div style="padding:12px 14px; border-radius:10px; background:#0f172a; border:1px solid rgba(16,185,129,0.4); display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
                     <div>
                         <div style="font-weight:800; color:#f8fafc; font-size:0.86rem;">
-                            🧾 ${esc(ct.codigo_liquidacion)} · <span style="color:#7dd3fc;">${ct.cantidad_ordenes || 0} orden(es) despachada(s)</span>
+                            🧾 ${esc(ct.codigo_liquidacion)} · <span style="color:#7dd3fc;">${ct.cantidad_ordenes || 0} órd.</span>
+                            ${Number(ct.cantidad_ordenes_cortesia || 0) > 0 ? `<span class="badge" style="margin-left:6px; background:rgba(168,85,247,0.2); color:#e9d5ff;">🎁 ${ct.cantidad_ordenes_cortesia} cortesía(s)</span>` : ''}
                         </div>
                         <div style="font-size:0.75rem; color:#94a3b8; margin-top:3px;">
-                            Subtotal Venta: <strong>${fmtMoneda(ct.total_venta_vecinos)}</strong> (Envíos cobrados: ${fmtMoneda(ct.total_envio_cobrado_clientes || 0)})
-                            · Costo Base LAMDA: <strong>${fmtMoneda(ct.total_base_lamda)}</strong>
-                            · Ret. Fiscal s/Margen: <strong style="color:#fcd34d;">-${fmtMoneda(ct.total_retencion_fiscal_margen || 0)}</strong>
-                            · Flete Real LAMDA: <strong style="color:#fb7185;">-${fmtMoneda(ct.total_costo_flete_lamda || 0)}</strong>
+                            Transf. LAMDA: <strong style="color:#7dd3fc;">${fmtMoneda(ct.total_transferencias_lamda || 0)}</strong>
+                            · Efvo. Gestor: <strong style="color:#fde68a;">${fmtMoneda(ct.total_efectivo_mano_gestor || 0)}</strong>
+                            · Base LAMDA: <strong>${fmtMoneda(ct.total_base_lamda)}</strong>
+                            · Ret. Fiscal: <strong style="color:#fcd34d;">-${fmtMoneda(ct.total_retencion_fiscal_margen || 0)}</strong>
+                            ${Number(ct.total_costo_empaque_lamda || 0) > 0 ? `· 🛍️ Bolsa: <strong style="color:#fbbf24;">-${fmtMoneda(ct.total_costo_empaque_lamda)}</strong> (${fmtMoneda(ct.total_costo_empaque_neto || 0)} + IVA ${fmtMoneda(ct.total_iva_empaque || 0)})` : ''}
+                            ${Number(ct.total_costo_flete_lamda || 0) > 0 ? `· Flete: <strong style="color:#fb7185;">-${fmtMoneda(ct.total_costo_flete_lamda)}</strong>` : ''}
                         </div>
                     </div>
                     <div style="text-align:right;">
-                        <div style="font-size:0.7rem; color:#94a3b8; text-transform:uppercase; font-weight:800;">Utilidad Neta Liquidable</div>
-                        <div style="font-size:1.12rem; font-weight:900; color:#34d399;">${fmtMoneda(ct.ganancia_neta_gestor)}</div>
+                        <div style="font-size:0.7rem; color:#94a3b8; text-transform:uppercase; font-weight:800;">${labelDirCt}</div>
+                        <div style="font-size:1.05rem; font-weight:900; color:#34d399;">Utilidad Nodo: ${fmtMoneda(ct.ganancia_neta_gestor)}</div>
                     </div>
                 </div>
-            `).join('');
+            `; }).join('');
+
+            const dirPend = String(cc.direccion_compensacion || 'SALDADO_EXACTO').toUpperCase();
+            const labelDirPend = dirPend === 'LAMDA_TRANSFIERE_A_GESTOR'
+                ? `LAMDA transfiere al Nodo`
+                : (dirPend === 'GESTOR_RINDE_A_LAMDA' ? `Nodo rinde a LAMDA` : `Saldado Exacto`);
+            const colorDirPend = dirPend === 'LAMDA_TRANSFIERE_A_GESTOR' ? '#34d399' : (dirPend === 'GESTOR_RINDE_A_LAMDA' ? '#fb7185' : '#cbd5e1');
 
             ws.innerHTML = `
                 <div class="panel-card">
@@ -2108,11 +2152,19 @@
                             </div>
                             <div style="font-size:0.78rem; color:#94a3b8; margin-top:3px;">
                                 Creador / Referente: <strong>${esc(tf.gestor_nombre)}</strong> · Cuenta Contable Operativa: <code>${esc(tf.codigo_bunker_cuenta_activa)}</code> ${tf.usar_cuenta_madre_unificada ? '(Cuenta Madre Unificada)' : ''}
+                                · Saldo Cta. Cte.: <strong style="color:${colorSaldoCta};">${labelSaldoCta}</strong>
                             </div>
                         </div>
-                        <a href="/deposito-nodos?tab=fulfillment" class="btn-top" style="border-color:#10b981; color:#6ee7b7; text-decoration:none;">
-                            📦 Abrir Mesa Fulfillment Depósito ↗
-                        </a>
+                        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                            <button type="button" class="btn-top"
+                                style="background:rgba(16,185,129,0.18); border-color:#10b981; color:#6ee7b7; font-weight:800;"
+                                onclick="abrirModalRegistrarPagoRendicion(${tf.id}, '${esc(tf.nombre_marca)}', '${esc(tf.codigo_bunker_cuenta_activa)}', ${saldoCuentaReal})">
+                                💸 Registrar Pago / Rendición
+                            </button>
+                            <a href="/deposito-nodos?tab=fulfillment" class="btn-top" style="border-color:#38bdf8; color:#7dd3fc; text-decoration:none;">
+                                📦 Abrir Mesa Fulfillment Depósito ↗
+                            </a>
+                        </div>
                     </div>
 
                     <div style="display:flex; flex-direction:column; gap:10px;">
@@ -2120,13 +2172,13 @@
                     </div>
                 </div>
 
-                <!-- CUADRO DE CORTE DE LIQUIDACIÓN CONTINUA (SIN PAUSAR VENTAS 24/7) -->
+                <!-- CUADRO DE CORTE DE LIQUIDACIÓN CONTINUA (3 ESCENARIOS SEPARADOS) -->
                 <div class="panel-card" style="border-color:rgba(16,185,129,0.5);">
                     <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px;">
                         <div>
-                            <div style="font-weight:900; font-size:1rem; color:#f8fafc;">🧾 Corte de Liquidación de Órdenes Despachadas</div>
+                            <div style="font-weight:900; font-size:1rem; color:#f8fafc;">🧾 Corte de Liquidación de Órdenes Despachadas (3 Escenarios)</div>
                             <div style="font-size:0.76rem; color:#94a3b8;">
-                                Agrupa únicamente órdenes con transferencia conciliada + despacho postal confirmado pendientes de corte, sin interrumpir la venta online 24/7.
+                                Separa Transferencias en banco LAMDA, Efectivo retenido por el Gestor y Cortesías ($0 Nodo), reflejando Bolsa ($363 = $300 + $63 IVA) y saldo exacto.
                             </div>
                         </div>
                         <button type="button" class="btn-top primary"
@@ -2137,30 +2189,41 @@
                     </div>
 
                     <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap:10px; margin-bottom:14px;">
-                        <div style="padding:11px; border-radius:9px; background:#0f172a; border:1px solid #263244;">
-                            <div style="font-size:0.7rem; color:#94a3b8;">1. Subtotal Venta (${cc.cantidad_ordenes || 0} órd.)</div>
-                            <div style="font-size:1.02rem; font-weight:800; color:#f8fafc; margin-top:2px;">${fmtMoneda(cc.subtotal_productos || 0)}</div>
+                        <div style="padding:11px; border-radius:9px; background:#0f172a; border:1px solid #0284c7;">
+                            <div style="font-size:0.7rem; color:#7dd3fc;">🏦 Transf. LAMDA (${cc.cantidad_transferencias_lamda || 0})</div>
+                            <div style="font-size:1.02rem; font-weight:800; color:#f8fafc; margin-top:2px;">${fmtMoneda(cc.total_transferencias_lamda || 0)}</div>
+                        </div>
+                        <div style="padding:11px; border-radius:9px; background:#0f172a; border:1px solid #d97706;">
+                            <div style="font-size:0.7rem; color:#fde68a;">💵 Efectivo Gestor (${cc.cantidad_efectivo_mano_gestor || 0})</div>
+                            <div style="font-size:1.02rem; font-weight:800; color:#f8fafc; margin-top:2px;">${fmtMoneda(cc.total_efectivo_mano_gestor || 0)}</div>
+                        </div>
+                        <div style="padding:11px; border-radius:9px; background:#0f172a; border:1px solid #7e22ce;">
+                            <div style="font-size:0.7rem; color:#e9d5ff;">🎁 Cortesías ($0 Nodo) · ${cc.cantidad_ordenes_cortesia || 0}</div>
+                            <div style="font-size:1.02rem; font-weight:800; color:#e9d5ff; margin-top:2px;">$ 0,00 <small style="font-size:0.68rem; color:#94a3b8;">(PVP ${fmtMoneda(cc.total_cortesias || 0)})</small></div>
                         </div>
                         <div style="padding:11px; border-radius:9px; background:#0f172a; border:1px solid #263244;">
-                            <div style="font-size:0.7rem; color:#94a3b8;">2. + Envío Cobrado Clientes</div>
-                            <div style="font-size:1.02rem; font-weight:800; color:#38bdf8; margin-top:2px;">+${fmtMoneda(cc.envio_cobrado_clientes || 0)}</div>
-                        </div>
-                        <div style="padding:11px; border-radius:9px; background:#0f172a; border:1px solid #263244;">
-                            <div style="font-size:0.7rem; color:#94a3b8;">3. − Costo Base LAMDA</div>
+                            <div style="font-size:0.7rem; color:#94a3b8;">− Costo Base LAMDA</div>
                             <div style="font-size:1.02rem; font-weight:800; color:#fb7185; margin-top:2px;">-${fmtMoneda(cc.costo_base_lamda || 0)}</div>
                         </div>
                         <div style="padding:11px; border-radius:9px; background:#0f172a; border:1px solid rgba(251,191,36,0.35);">
-                            <div style="font-size:0.7rem; color:#fcd34d; font-weight:700;">4. − Retención Fiscal s/Margen (IVA ${Number(cc.alicuota_iva_margen_pct ?? tf.alicuota_iva_margen_pct ?? 21)}% + IIBB ${Number(cc.alicuota_iibb_margen_pct ?? tf.alicuota_iibb_margen_pct ?? 4)}%)</div>
+                            <div style="font-size:0.7rem; color:#fcd34d; font-weight:700;">− Ret. Fiscal s/Margen (${Number(cc.alicuota_iva_margen_pct ?? tf.alicuota_iva_margen_pct ?? 21)}% + ${Number(cc.alicuota_iibb_margen_pct ?? tf.alicuota_iibb_margen_pct ?? 4)}%)</div>
                             <div style="font-size:1.02rem; font-weight:800; color:#fbbf24; margin-top:2px;">-${fmtMoneda(cc.retencion_fiscal_margen || 0)}</div>
                             <div style="font-size:0.66rem; color:#94a3b8; margin-top:2px;">IVA: -${fmtMoneda(cc.retencion_iva_margen || 0)} · IIBB: -${fmtMoneda(cc.retencion_iibb_margen || 0)}</div>
                         </div>
+                        <div style="padding:11px; border-radius:9px; background:#0f172a; border:1px solid rgba(245,158,11,0.35);">
+                            <div style="font-size:0.7rem; color:#fde68a; font-weight:700;">− 🛍️ Bolsa / Empaque</div>
+                            <div style="font-size:1.02rem; font-weight:800; color:#fbbf24; margin-top:2px;">-${fmtMoneda(cc.costo_empaque_lamda || 0)}</div>
+                            <div style="font-size:0.66rem; color:#94a3b8; margin-top:2px;">Neto ${fmtMoneda(cc.costo_empaque_neto || 0)} + IVA ${fmtMoneda(cc.iva_empaque || 0)}</div>
+                        </div>
                         <div style="padding:11px; border-radius:9px; background:#0f172a; border:1px solid #263244;">
-                            <div style="font-size:0.7rem; color:#94a3b8;">5. − Costo Flete LAMDA</div>
+                            <div style="font-size:0.7rem; color:#94a3b8;">− Flete LAMDA / + Envío Cli</div>
                             <div style="font-size:1.02rem; font-weight:800; color:#fb7185; margin-top:2px;">-${fmtMoneda(cc.costo_flete_lamda || 0)}</div>
+                            <div style="font-size:0.66rem; color:#94a3b8; margin-top:2px;">Cobrado cli: +${fmtMoneda(cc.envio_cobrado_clientes || 0)}</div>
                         </div>
                         <div style="padding:11px; border-radius:9px; background:rgba(16,185,129,0.12); border:1px solid #10b981;">
-                            <div style="font-size:0.7rem; color:#6ee7b7; font-weight:800;">= Utilidad Neta Liquidable</div>
-                            <div style="font-size:1.15rem; font-weight:900; color:#34d399; margin-top:2px;">${fmtMoneda(cc.utilidad_neta_creador || 0)}</div>
+                            <div style="font-size:0.7rem; color:#6ee7b7; font-weight:800;">= Compensación Neta (${labelDirPend})</div>
+                            <div style="font-size:1.12rem; font-weight:900; color:${colorDirPend}; margin-top:2px;">${fmtMoneda(cc.monto_compensacion_final || 0)}</div>
+                            <div style="font-size:0.66rem; color:#94a3b8; margin-top:2px;">Utilidad Nodo: ${fmtMoneda(cc.utilidad_neta_creador || 0)}</div>
                         </div>
                     </div>
 
@@ -2170,6 +2233,86 @@
                     </div>
                 </div>
             `;
+        }
+
+        async function abrirModalRegistrarPagoRendicion(nodoId, nombreMarca, codigoCuenta, saldoActual) {
+            const saldoNum = Number(saldoActual || 0);
+            const dirDefault = saldoNum < -0.01 ? 'LAMDA_TRANSFIERE_A_GESTOR' : 'GESTOR_RINDE_A_LAMDA';
+            const montoDefault = saldoNum !== 0 ? Math.abs(saldoNum).toFixed(2) : '';
+
+            const r = await Swal.fire({
+                title: `💸 Registrar Pago / Rendición — ${esc(nombreMarca)}`,
+                background: '#151e2e',
+                color: '#f8fafc',
+                width: '560px',
+                html: `
+                    <div style="text-align:left; font-size:0.85rem; line-height:1.5;">
+                        <div style="padding:10px 12px; border-radius:8px; background:#0f172a; border:1px solid #334155; margin-bottom:12px;">
+                            Cuenta Operativa: <code>${esc(codigoCuenta)}</code><br>
+                            Saldo actual: <strong style="color:${saldoNum > 0.01 ? '#f87171' : (saldoNum < -0.01 ? '#34d399' : '#cbd5e1')};">
+                                ${saldoNum > 0.01 ? `Debe a LAMDA: ${fmtMoneda(saldoNum)}` : (saldoNum < -0.01 ? `A favor del Nodo: ${fmtMoneda(Math.abs(saldoNum))}` : 'Al día ($ 0,00)')}
+                            </strong>
+                        </div>
+                        <label style="display:block; font-size:0.75rem; color:#94a3b8; margin-bottom:4px;">Dirección del movimiento</label>
+                        <select id="swal-pago-dir" style="width:100%; padding:8px; border-radius:6px; background:#0f172a; color:#f8fafc; border:1px solid #475569; margin-bottom:10px;">
+                            <option value="GESTOR_RINDE_A_LAMDA" ${dirDefault === 'GESTOR_RINDE_A_LAMDA' ? 'selected' : ''}>Gestor / Nodo rinde dinero a LAMDA (baja deuda)</option>
+                            <option value="LAMDA_TRANSFIERE_A_GESTOR" ${dirDefault === 'LAMDA_TRANSFIERE_A_GESTOR' ? 'selected' : ''}>LAMDA transfiere ganancia al Nodo (salda saldo a favor)</option>
+                        </select>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+                            <div>
+                                <label style="display:block; font-size:0.75rem; color:#94a3b8; margin-bottom:4px;">Monto ($ ARS)</label>
+                                <input id="swal-pago-monto" type="number" step="0.01" min="0.01" value="${montoDefault}" style="width:100%; padding:8px; border-radius:6px; background:#0f172a; color:#f8fafc; border:1px solid #475569;">
+                            </div>
+                            <div>
+                                <label style="display:block; font-size:0.75rem; color:#94a3b8; margin-bottom:4px;">Medio</label>
+                                <select id="swal-pago-medio" style="width:100%; padding:8px; border-radius:6px; background:#0f172a; color:#f8fafc; border:1px solid #475569;">
+                                    <option value="TRANSFERENCIA">Transferencia Bancaria</option>
+                                    <option value="EFECTIVO">Efectivo en Depósito</option>
+                                </select>
+                            </div>
+                        </div>
+                        <label style="display:block; font-size:0.75rem; color:#94a3b8; margin-bottom:4px;">Referencia / Comprobante</label>
+                        <input id="swal-pago-ref" type="text" placeholder="Ej: TRF-GALICIA-001" style="width:100%; padding:8px; border-radius:6px; background:#0f172a; color:#f8fafc; border:1px solid #475569;">
+                    </div>
+                `,
+                showCancelButton: true,
+                confirmButtonText: '✅ Asentar en Cuenta Corriente',
+                cancelButtonText: 'Cancelar',
+                confirmButtonColor: '#10b981',
+                preConfirm: () => {
+                    const direccion = document.getElementById('swal-pago-dir').value;
+                    const monto = Number(document.getElementById('swal-pago-monto').value || 0);
+                    const medio_pago = document.getElementById('swal-pago-medio').value;
+                    const referencia = document.getElementById('swal-pago-ref').value.trim();
+                    if (!Number.isFinite(monto) || monto <= 0) {
+                        Swal.showValidationMessage('Ingresá un monto mayor a cero.');
+                        return false;
+                    }
+                    return { direccion, monto, medio_pago, referencia };
+                }
+            });
+
+            if (!r.isConfirmed || !r.value) return;
+            try {
+                const res = await fetch(`/api/produccion/nodos/liquidacion/nodos/${nodoId}/registrar-pago-rendicion`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(r.value)
+                });
+                const data = await res.json();
+                if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo registrar el pago/rendición');
+                ESTADO.tablero = data.tablero;
+                renderizarTodo();
+                await Swal.fire({
+                    icon: 'success',
+                    title: '✅ Cuenta Corriente actualizada',
+                    text: `Nuevo saldo de ${nombreMarca}: ${Number(data.saldo_resultante || 0) > 0.01 ? `Debe ${fmtMoneda(data.saldo_resultante)}` : (Number(data.saldo_resultante || 0) < -0.01 ? `A favor ${fmtMoneda(Math.abs(data.saldo_resultante))}` : '$ 0,00 (Al día)')}`,
+                    background: '#151e2e',
+                    color: '#f8fafc'
+                });
+            } catch (err) {
+                Swal.fire({ icon: 'error', title: 'Error', text: err.message, background: '#151e2e', color: '#f8fafc' });
+            }
         }
 
         async function confirmarGenerarCorteFulfillment(nodoId, nombreMarca) {
@@ -2185,17 +2328,20 @@
                 width: '620px',
                 html: `
                     <div style="text-align:left; font-size:0.86rem; line-height:1.55;">
-                        <p>Se consolidarán <strong>${cc.cantidad_ordenes} orden(es) despachada(s)</strong> con pago conciliado:</p>
+                        <p>Se consolidarán <strong>${cc.cantidad_ordenes} orden(es) despachada(s)</strong> (sin alterar movimientos previos de <code>${esc(tf.codigo_bunker_cuenta_activa)}</code>):</p>
                         <div style="margin:10px 0; padding:12px; border-radius:9px; background:#0f172a; border:1px solid #334155;">
-                            <div>• Subtotal Venta Productos: <strong>${fmtMoneda(cc.subtotal_productos)}</strong></div>
-                            <div>• + Flete Cobrado a Clientes: <strong>${fmtMoneda(cc.envio_cobrado_clientes)}</strong></div>
+                            <div>• 🏦 Transferencias LAMDA (${cc.cantidad_transferencias_lamda || 0}): <strong style="color:#7dd3fc;">${fmtMoneda(cc.total_transferencias_lamda || 0)}</strong></div>
+                            <div>• 💵 Efectivo en mano Gestor (${cc.cantidad_efectivo_mano_gestor || 0}): <strong style="color:#fde68a;">${fmtMoneda(cc.total_efectivo_mano_gestor || 0)}</strong></div>
+                            <div>• 🎁 Cortesías ($0 Nodo · ${cc.cantidad_ordenes_cortesia || 0}): <strong style="color:#e9d5ff;">$ 0,00</strong> (PVP ref: ${fmtMoneda(cc.total_cortesias || 0)})</div>
                             <div>• − Costo Base LAMDA: <strong style="color:#fb7185;">-${fmtMoneda(cc.costo_base_lamda)}</strong></div>
-                            <div>• − Retención Fiscal s/Margen (IVA ${Number(cc.alicuota_iva_margen_pct ?? tf.alicuota_iva_margen_pct ?? 21)}% + IIBB ${Number(cc.alicuota_iibb_margen_pct ?? tf.alicuota_iibb_margen_pct ?? 4)}%): <strong style="color:#fbbf24;">-${fmtMoneda(cc.retencion_fiscal_margen || 0)}</strong></div>
-                            <div>• − Costo Flete LAMDA: <strong style="color:#fb7185;">-${fmtMoneda(cc.costo_flete_lamda)}</strong></div>
+                            <div>• − Retención Fiscal s/Margen (${Number(cc.alicuota_iva_margen_pct ?? tf.alicuota_iva_margen_pct ?? 21)}% + ${Number(cc.alicuota_iibb_margen_pct ?? tf.alicuota_iibb_margen_pct ?? 4)}%): <strong style="color:#fbbf24;">-${fmtMoneda(cc.retencion_fiscal_margen || 0)}</strong></div>
+                            <div>• − 🛍️ Bolsa / Empaque: <strong style="color:#fbbf24;">-${fmtMoneda(cc.costo_empaque_lamda || 0)}</strong> (${fmtMoneda(cc.costo_empaque_neto || 0)} + IVA ${fmtMoneda(cc.iva_empaque || 0)})</div>
+                            ${Number(cc.costo_flete_lamda || 0) > 0 ? `<div>• − Costo Flete LAMDA: <strong style="color:#fb7185;">-${fmtMoneda(cc.costo_flete_lamda)}</strong></div>` : ''}
                             <hr style="border:none; border-top:1px solid #334155; margin:8px 0;">
-                            <div style="font-size:1rem;">✨ <strong>Utilidad Neta Liquidable:</strong> <span style="color:#34d399; font-weight:900;">${fmtMoneda(cc.utilidad_neta_creador)}</span></div>
+                            <div style="font-size:0.96rem;">✨ <strong>Compensación Neta (${esc(cc.direccion_compensacion)}):</strong> <span style="color:#34d399; font-weight:900;">${fmtMoneda(cc.monto_compensacion_final || 0)}</span></div>
+                            <div style="font-size:0.8rem; color:#94a3b8;">Utilidad Neta del Nodo sobre órdenes no cortesía: ${fmtMoneda(cc.utilidad_neta_creador)}</div>
                         </div>
-                        <div style="font-size:0.78rem; color:#94a3b8;">La tienda online continúa operando 24/7 sin interrupción.</div>
+                        <div style="font-size:0.78rem; color:#94a3b8;">Luego de emitir el corte podés usar <strong>💸 Registrar Pago / Rendición</strong> para llevar la cuenta corriente a $0,00.</div>
                     </div>
                 `,
                 showCancelButton: true,
@@ -2221,7 +2367,7 @@
                 await Swal.fire({
                     icon: 'success',
                     title: `✅ Corte Emitido: ${esc(data.corte?.codigo_liquidacion || '')}`,
-                    text: `Utilidad Neta Liquidable consolidada: ${fmtMoneda(data.corte?.ganancia_neta_gestor || 0)}`,
+                    text: `${data.corte?.direccion_compensacion || ''}: ${fmtMoneda(data.corte?.monto_compensacion_final || 0)}`,
                     background: '#151e2e',
                     color: '#f8fafc'
                 });

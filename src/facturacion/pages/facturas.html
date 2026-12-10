@@ -563,6 +563,59 @@
         .month-card.collapsed .month-arrow {
             transform: rotate(0deg);
         }
+
+        .subgroup-card {
+            border-bottom: 1px solid #e2e8f0;
+        }
+
+        .subgroup-card:last-child {
+            border-bottom: none;
+        }
+
+        .subgroup-card.collapsed .subgroup-body {
+            display: none;
+        }
+
+        .subgroup-body table th:first-child,
+        .subgroup-body table td:first-child {
+            padding-left: 14px;
+        }
+
+        .subgroup-header {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            padding: 10px 16px;
+            background: #f1f5f9;
+            border-top: 1px solid #e2e8f0;
+            border-bottom: 1px solid #e2e8f0;
+            cursor: pointer;
+            user-select: none;
+        }
+
+        .subgroup-header.is-nodo {
+            background: #ecfdf5;
+            border-left: 4px solid #059669;
+        }
+
+        .subgroup-header.is-directa {
+            background: #f8fafc;
+            border-left: 4px solid #334155;
+        }
+
+        .badge.cortesia-badge {
+            background: #f3e8ff;
+            color: #6b21a8;
+            border: 1px solid #d8b4fe;
+            font-size: 10.5px;
+            font-weight: 700;
+            padding: 2px 6px;
+            border-radius: 4px;
+            display: inline-block;
+            margin-top: 3px;
+        }
         /* ====================================================================
            ETAPA 3: GESTIÓN DE FACTURAS (3004) ADAPTADA A CELULAR VERTICAL
            ==================================================================== */
@@ -778,6 +831,14 @@
                 <div class="filter-group">
                     <label for="filtro-cliente">Cliente</label>
                     <input type="text" id="filtro-cliente" placeholder="Buscar por nombre o DNI/CUIT...">
+                </div>
+                <div class="filter-group">
+                    <label for="filtro-origen-nodo">Origen / Nodo</label>
+                    <select id="filtro-origen-nodo" onchange="cargarFacturas()">
+                        <option value="">Todos los orígenes</option>
+                        <option value="DIRECTA">🏢 Solo Ventas Directas LAMDA</option>
+                        <option value="SOLO_NODOS">🛍️ Todos los Nodos</option>
+                    </select>
                 </div>
             </div>
 
@@ -1068,6 +1129,7 @@
                 const estado = document.getElementById('estado').value;
                 const tipoCbte = document.getElementById('tipo-cbte').value;
                 const filtroCliente = document.getElementById('filtro-cliente').value;
+                const filtroOrigenNodo = document.getElementById('filtro-origen-nodo') ? document.getElementById('filtro-origen-nodo').value : '';
                 const verPruebas = document.getElementById('toggle-pruebas').checked;
 
                 if (fechaDesde) queryParams.append('fecha_desde', fechaDesde);
@@ -1075,6 +1137,7 @@
                 if (estado) queryParams.append('estado', estado);
                 if (tipoCbte) queryParams.append('tipo_cbte', tipoCbte);
                 if (filtroCliente) queryParams.append('cliente', filtroCliente);
+                if (filtroOrigenNodo) queryParams.append('nodo_origen', filtroOrigenNodo);
                 if (verPruebas) queryParams.append('es_prueba', 'true');
 
                 // Store current filters for pagination
@@ -1091,6 +1154,7 @@
                 console.log('✅ Facturas cargadas:', result);
 
                 if (result.success && result.data) {
+                    poblarOpcionesFiltroOrigenNodo(result.data);
                     renderizarFacturas(result.data);
                     actualizarEstadisticas(result.data);
                     actualizarPaginacion(result.pagination || { page: 1, totalPages: 1 });
@@ -1201,6 +1265,229 @@
             actualizarBotonLote();
         }
 
+        function poblarOpcionesFiltroOrigenNodo(facturas = []) {
+            const sel = document.getElementById('filtro-origen-nodo');
+            if (!sel) return;
+            const valActual = sel.value;
+            const nodosMap = new Map();
+            for (const f of (facturas || [])) {
+                if (f.es_venta_nodo_b2c && f.nodo_id) {
+                    const nid = String(f.nodo_id);
+                    const marca = f.nodo_nombre_marca || f.emisor_nodo_snapshot_json?.nombre_marca || `Nodo #${nid}`;
+                    if (!nodosMap.has(nid)) nodosMap.set(nid, marca);
+                }
+            }
+            const baseOptions = [
+                '<option value="">Todos los orígenes</option>',
+                '<option value="DIRECTA">🏢 Solo Ventas Directas LAMDA</option>',
+                '<option value="SOLO_NODOS">🛍️ Todos los Nodos</option>'
+            ];
+            const nodosOrdenados = Array.from(nodosMap.entries()).sort((a, b) => a[1].localeCompare(b[1], 'es'));
+            for (const [nid, marca] of nodosOrdenados) {
+                baseOptions.push(`<option value="${nid}">🛍️ Nodo ${marca}</option>`);
+            }
+            sel.innerHTML = baseOptions.join('');
+            if (valActual && Array.from(sel.options).some(o => o.value === valActual)) {
+                sel.value = valActual;
+            }
+        }
+
+        function extraerMetricasComprobante(f) {
+            const tipoCbte = parseInt(f.tipo_cbte);
+            const esNC = [3, 8, 13].includes(tipoCbte);
+            const signo = esNC ? -1 : 1;
+
+            const rawTotal = parseFloat(f.imp_total) || 0;
+            const rawNeto = (parseFloat(f.imp_neto) > 0) ? parseFloat(f.imp_neto) : (rawTotal / 1.21);
+            const rawIva = (parseFloat(f.imp_iva) > 0) ? parseFloat(f.imp_iva) : (rawTotal - rawNeto);
+            const rawCosto = parseFloat(f.costo_estimado_total) || parseFloat(f.costo_estimado) || 0;
+            const rawMercaderia = (f.costo_mercaderia_total !== undefined && f.costo_mercaderia_total !== null && !isNaN(parseFloat(f.costo_mercaderia_total)) && parseFloat(f.costo_mercaderia_total) > 0)
+                ? parseFloat(f.costo_mercaderia_total)
+                : rawCosto;
+            const rawManoObra = parseFloat(f.costo_mano_obra_total) || 0;
+            const rawInsumos = parseFloat(f.costo_insumos_total) || 0;
+
+            const esCortesia = Boolean(f.es_cortesia);
+            const esNodoB2C = Boolean(f.es_venta_nodo_b2c);
+            const usaFotoB2C = esCortesia || (esNodoB2C && Boolean(f.foto_capturada));
+
+            let rawIibb = 0;
+            let rawDifIva = 0;
+            let rawGanSinIibb = 0;
+            let rawGanReal = 0;
+
+            if (esCortesia) {
+                rawIibb = 0;
+                rawDifIva = 0;
+                rawGanSinIibb = (f.ganancia_sin_iibb_total !== undefined && f.ganancia_sin_iibb_total !== null && !isNaN(parseFloat(f.ganancia_sin_iibb_total)))
+                    ? parseFloat(f.ganancia_sin_iibb_total)
+                    : (Math.round((-rawCosto) * 100) / 100);
+                rawGanReal = (f.ganancia_real_total !== undefined && f.ganancia_real_total !== null && !isNaN(parseFloat(f.ganancia_real_total)))
+                    ? parseFloat(f.ganancia_real_total)
+                    : rawGanSinIibb;
+            } else if (usaFotoB2C) {
+                rawIibb = (f.imp_iibb !== undefined && f.imp_iibb !== null && !isNaN(parseFloat(f.imp_iibb)))
+                    ? parseFloat(f.imp_iibb)
+                    : (Math.round(rawTotal * 0.04 * 100) / 100);
+                rawDifIva = (f.imp_dif_iva !== undefined && f.imp_dif_iva !== null && !isNaN(parseFloat(f.imp_dif_iva)))
+                    ? parseFloat(f.imp_dif_iva)
+                    : 0;
+                rawGanSinIibb = (f.ganancia_sin_iibb_total !== undefined && f.ganancia_sin_iibb_total !== null && !isNaN(parseFloat(f.ganancia_sin_iibb_total)))
+                    ? parseFloat(f.ganancia_sin_iibb_total)
+                    : (Math.round((rawNeto - rawCosto - rawIibb) * 100) / 100);
+                rawGanReal = (f.ganancia_real_total !== undefined && f.ganancia_real_total !== null && !isNaN(parseFloat(f.ganancia_real_total)))
+                    ? parseFloat(f.ganancia_real_total)
+                    : (Math.round((rawGanSinIibb - rawDifIva) * 100) / 100);
+            } else {
+                rawIibb = (parseFloat(f.imp_iibb) > 0)
+                    ? parseFloat(f.imp_iibb)
+                    : (Math.round(rawTotal * 0.04 * 100) / 100);
+                rawDifIva = (f.imp_dif_iva !== undefined && f.imp_dif_iva !== null && !isNaN(parseFloat(f.imp_dif_iva)) && parseFloat(f.imp_dif_iva) > 0)
+                    ? parseFloat(f.imp_dif_iva)
+                    : (Math.round(Math.max(0, rawIva - ((rawMercaderia + rawInsumos) * 0.21)) * 100) / 100);
+                rawGanSinIibb = (f.ganancia_sin_iibb_total !== undefined && f.ganancia_sin_iibb_total !== null && !isNaN(parseFloat(f.ganancia_sin_iibb_total)) && parseFloat(f.ganancia_sin_iibb_total) !== 0)
+                    ? parseFloat(f.ganancia_sin_iibb_total)
+                    : (Math.round((rawNeto - rawCosto - rawIibb) * 100) / 100);
+                rawGanReal = (f.imp_dif_iva !== undefined && f.imp_dif_iva !== null && parseFloat(f.imp_dif_iva) > 0 && f.ganancia_real_total !== null && f.ganancia_real_total !== undefined && !isNaN(parseFloat(f.ganancia_real_total)))
+                    ? parseFloat(f.ganancia_real_total)
+                    : (Math.round((rawGanSinIibb - rawDifIva) * 100) / 100);
+            }
+
+            const rawLiqNodo = esCortesia ? 0 : (parseFloat(f.liquidacion_nodo_monto) || 0);
+            const rawEmpaqueReal = parseFloat(f.costo_empaque_real) || 0;
+
+            return {
+                esNC,
+                signo,
+                esCortesia,
+                esNodoB2C,
+                total: rawTotal * signo,
+                neto: rawNeto * signo,
+                iva: rawIva * signo,
+                costo: rawCosto * signo,
+                mercaderia: rawMercaderia * signo,
+                manoObra: rawManoObra * signo,
+                insumos: rawInsumos * signo,
+                iibb: rawIibb * signo,
+                difIva: rawDifIva * signo,
+                gananciaSinIibb: rawGanSinIibb * signo,
+                ganancia: rawGanReal * signo,
+                liqNodo: rawLiqNodo * signo,
+                empaqueReal: rawEmpaqueReal * signo
+            };
+        }
+
+        function renderizarTablaHistoricoBlock(facturas, mKey) {
+            return `
+                <table>
+                    <thead>
+                        <tr>
+                            <th style="width: 40px;"></th>
+                            <th>ID</th>
+                            <th>Fecha</th>
+                            <th>Tipo</th>
+                            <th>Número</th>
+                            <th>Cliente</th>
+                            <th>Total</th>
+                            <th>Margen Est.</th>
+                            <th>Estado</th>
+                            <th>CAE / Canal</th>
+                            <th>Acciones</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${renderizarFilasHistorico(facturas, mKey)}
+                    </tbody>
+                </table>
+            `;
+        }
+
+        function renderizarSubgruposMesHTML(mesData) {
+            const mKey = mesData.monthKey;
+            const gruposMap = new Map();
+
+            for (const f of mesData.facturas) {
+                const esNodo = Boolean(f.es_venta_nodo_b2c);
+                const sgKey = esNodo ? `nodo_${f.nodo_id || 'sin_id'}` : 'directa';
+                const sgTitle = esNodo
+                    ? `🛍️ Nodo ${f.nodo_nombre_marca || f.emisor_nodo_snapshot_json?.nombre_marca || ('#' + (f.nodo_id || ''))}`
+                    : '🏢 Ventas Directas LAMDA';
+
+                if (!gruposMap.has(sgKey)) {
+                    gruposMap.set(sgKey, {
+                        sgKey,
+                        esNodo,
+                        title: sgTitle,
+                        total_facturado: 0,
+                        total_liq_nodo: 0,
+                        ganancia: 0,
+                        cortesias: 0,
+                        facturas: []
+                    });
+                }
+
+                const g = gruposMap.get(sgKey);
+                const met = extraerMetricasComprobante(f);
+                g.total_facturado += met.total;
+                g.total_liq_nodo += met.liqNodo;
+                g.ganancia += met.ganancia;
+                if (met.esCortesia) g.cortesias++;
+                g.facturas.push(f);
+            }
+
+            const gruposOrdenados = Array.from(gruposMap.values()).sort((a, b) => {
+                if (a.esNodo !== b.esNodo) return a.esNodo ? 1 : -1;
+                return a.title.localeCompare(b.title, 'es');
+            });
+
+            return gruposOrdenados.map(g => {
+                const colorGan = g.ganancia >= 0 ? '#047857' : '#b91c1c';
+                const prefGan = g.ganancia > 0 ? '+' : '';
+                return `
+                    <div class="subgroup-card" id="subgroup-card-${mKey}-${g.sgKey}">
+                        <div class="subgroup-header ${g.esNodo ? 'is-nodo' : 'is-directa'}" onclick="toggleSubgroupAccordion('${mKey}', '${g.sgKey}')">
+                            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                                <span id="arrow-subgroup-${mKey}-${g.sgKey}" style="font-size: 12px; color: #475569; width: 12px;">▼</span>
+                                <strong style="font-size: 13.5px; color: #0f172a;">${g.title}</strong>
+                                <span class="badge" style="background: #e2e8f0; color: #334155; font-size: 11px;">${g.facturas.length} cbtes</span>
+                                ${g.cortesias > 0 ? `<span class="badge cortesia-badge" style="margin-top:0;">🎁 ${g.cortesias} cortesía(s)</span>` : ''}
+                            </div>
+                            <div style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
+                                <div class="stat-pill stat-pill-facturado" style="font-size: 11.5px; padding: 2px 7px;">
+                                    <span class="pill-label">Facturado:</span>
+                                    <span class="pill-value">${formatMoney(g.total_facturado)}</span>
+                                </div>
+                                ${g.esNodo ? `
+                                <div class="stat-pill" style="font-size: 11.5px; padding: 2px 7px; background: #fef3c7; color: #92400e; border: 1px solid #fcd34d;" title="Total liquidación bruta a favor del Nodo por estas ventas">
+                                    <span class="pill-label">Liq. Nodo:</span>
+                                    <span class="pill-value">${formatMoney(g.total_liq_nodo)}</span>
+                                </div>
+                                ` : ''}
+                                <div class="stat-pill" style="font-size: 11.5px; padding: 2px 7px; background: ${g.ganancia >= 0 ? '#ecfdf5' : '#fef2f2'}; color: ${colorGan}; border: 1px solid ${g.ganancia >= 0 ? '#a7f3d0' : '#fecaca'};">
+                                    <span class="pill-label">Ganancia Real LAMDA:</span>
+                                    <span class="pill-value">${prefGan}${formatMoney(g.ganancia)}</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="subgroup-body">
+                            ${renderizarTablaHistoricoBlock(g.facturas, mKey)}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function toggleSubgroupAccordion(monthKey, sgKey) {
+            const card = document.getElementById(`subgroup-card-${monthKey}-${sgKey}`);
+            const arrow = document.getElementById(`arrow-subgroup-${monthKey}-${sgKey}`);
+            if (!card) return;
+            const isCollapsed = card.classList.toggle('collapsed');
+            if (arrow) {
+                arrow.textContent = isCollapsed ? '►' : '▼';
+            }
+        }
+        window.toggleSubgroupAccordion = toggleSubgroupAccordion;
+
         function renderizarHistoricoAgrupado(lista) {
             const container = document.getElementById('body-enviadas');
             if (!container) return;
@@ -1285,73 +1572,36 @@
                     };
                 }
 
-                const tipoCbte = parseInt(f.tipo_cbte);
-                const esNC = [3, 8, 13].includes(tipoCbte);
-                const signo = esNC ? -1 : 1;
-
-                const rawTotal = parseFloat(f.imp_total) || 0;
-                const rawNeto = (parseFloat(f.imp_neto) > 0) ? parseFloat(f.imp_neto) : (rawTotal / 1.21);
-                const rawIva = (parseFloat(f.imp_iva) > 0) ? parseFloat(f.imp_iva) : (rawTotal - rawNeto);
-                const rawCosto = parseFloat(f.costo_estimado_total) || parseFloat(f.costo_estimado) || 0;
-                const rawMercaderia = (f.costo_mercaderia_total !== undefined && f.costo_mercaderia_total !== null && !isNaN(parseFloat(f.costo_mercaderia_total)) && parseFloat(f.costo_mercaderia_total) > 0)
-                    ? parseFloat(f.costo_mercaderia_total)
-                    : rawCosto;
-                const rawManoObra = parseFloat(f.costo_mano_obra_total) || 0;
-                const rawInsumos = parseFloat(f.costo_insumos_total) || 0;
-                const rawIibb = (parseFloat(f.imp_iibb) > 0)
-                    ? parseFloat(f.imp_iibb)
-                    : (Math.round(rawTotal * 0.04 * 100) / 100);
-                const rawDifIva = (f.imp_dif_iva !== undefined && f.imp_dif_iva !== null && !isNaN(parseFloat(f.imp_dif_iva)) && parseFloat(f.imp_dif_iva) > 0)
-                    ? parseFloat(f.imp_dif_iva)
-                    : (Math.round(Math.max(0, rawIva - ((rawMercaderia + rawInsumos) * 0.21)) * 100) / 100);
-                const rawGanSinIibb = (f.ganancia_sin_iibb_total !== undefined && f.ganancia_sin_iibb_total !== null && !isNaN(parseFloat(f.ganancia_sin_iibb_total)) && parseFloat(f.ganancia_sin_iibb_total) !== 0)
-                    ? parseFloat(f.ganancia_sin_iibb_total)
-                    : (Math.round((rawNeto - rawCosto - rawIibb) * 100) / 100);
-                // Si el comprobante ya tiene imp_dif_iva guardado o calculado, Ganancia Real descuenta siempre la Diferencia de IVA (unificado 1 a 1 con Presupuesto y Búnker)
-                const rawGanReal = (f.imp_dif_iva !== undefined && f.imp_dif_iva !== null && parseFloat(f.imp_dif_iva) > 0 && f.ganancia_real_total !== null && f.ganancia_real_total !== undefined && !isNaN(parseFloat(f.ganancia_real_total)))
-                    ? parseFloat(f.ganancia_real_total)
-                    : (Math.round((rawGanSinIibb - rawDifIva) * 100) / 100);
-
-                const total = rawTotal * signo;
-                const neto = rawNeto * signo;
-                const iva = rawIva * signo;
-                const costo = rawCosto * signo;
-                const mercaderia = rawMercaderia * signo;
-                const manoObra = rawManoObra * signo;
-                const insumos = rawInsumos * signo;
-                const iibb = rawIibb * signo;
-                const difIva = rawDifIva * signo;
-                const gananciaSinIibb = rawGanSinIibb * signo;
-                const ganancia = rawGanReal * signo;
+                const met = extraerMetricasComprobante(f);
 
                 // Acumular mes
                 const m = agrupado[year].meses[monthKey];
-                m.total_facturado += total;
-                m.total_neto += neto;
-                m.total_iva += iva;
-                m.total_costo += costo;
-                m.total_mercaderia += mercaderia;
-                m.total_mano_obra += manoObra;
-                m.total_insumos += insumos;
-                m.total_iibb += iibb;
-                m.total_dif_iva += difIva;
-                m.ganancia_sin_iibb += gananciaSinIibb;
-                m.ganancia += ganancia;
+                m.total_facturado += met.total;
+                m.total_neto += met.neto;
+                m.total_iva += met.iva;
+                m.total_costo += met.costo;
+                m.total_mercaderia += met.mercaderia;
+                m.total_mano_obra += met.manoObra;
+                m.total_insumos += met.insumos;
+                m.total_iibb += met.iibb;
+                m.total_dif_iva += met.difIva;
+                m.ganancia_sin_iibb += met.gananciaSinIibb;
+                m.ganancia += met.ganancia;
                 m.facturas.push(f);
 
                 // Acumular año
                 const a = agrupado[year];
-                a.total_facturado += total;
-                a.total_neto += neto;
-                a.total_iva += iva;
-                a.total_costo += costo;
-                a.total_mercaderia += mercaderia;
-                a.total_mano_obra += manoObra;
-                a.total_insumos += insumos;
-                a.total_iibb += iibb;
-                a.total_dif_iva += difIva;
-                a.ganancia_sin_iibb += gananciaSinIibb;
-                a.ganancia += ganancia;
+                a.total_facturado += met.total;
+                a.total_neto += met.neto;
+                a.total_iva += met.iva;
+                a.total_costo += met.costo;
+                a.total_mercaderia += met.mercaderia;
+                a.total_mano_obra += met.manoObra;
+                a.total_insumos += met.insumos;
+                a.total_iibb += met.iibb;
+                a.total_dif_iva += met.difIva;
+                a.ganancia_sin_iibb += met.gananciaSinIibb;
+                a.ganancia += met.ganancia;
                 a.count++;
             });
 
@@ -1507,26 +1757,9 @@
                                 </div>
                             </div>
                             <div class="month-body" id="body-month-${mKey}" style="padding: 0;">
-                                <table>
-                                    <thead>
-                                        <tr>
-                                            <th style="width: 40px;"></th>
-                                            <th>ID</th>
-                                            <th>Fecha</th>
-                                            <th>Tipo</th>
-                                            <th>Número</th>
-                                            <th>Cliente</th>
-                                            <th>Total</th>
-                                            <th>Margen Est.</th>
-                                            <th>Estado</th>
-                                            <th>CAE / Canal</th>
-                                            <th>Acciones</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody id="tbody-month-${mKey}">
-                                        ${renderizarFilasHistorico(mesData.facturas, mKey)}
-                                    </tbody>
-                                </table>
+                                ${mesData.facturas.some(f => Boolean(f.es_venta_nodo_b2c))
+                                    ? renderizarSubgruposMesHTML(mesData)
+                                    : renderizarTablaHistoricoBlock(mesData.facturas, mKey)}
                             </div>
                         </div>
                     `;
@@ -1599,42 +1832,17 @@
                 const total = formatMoney(factura.imp_total);
                 const estadoClass = factura.estado.toLowerCase().replace('_', '-');
 
-                // Cálculo de Margen y Ganancia para el comprobante (idéntico en Oficiales y Validadas)
-                const tipoCbte = parseInt(factura.tipo_cbte);
-                const esNC = [3, 8, 13].includes(tipoCbte);
-                const signo = esNC ? -1 : 1;
-                const rawTot = parseFloat(factura.imp_total) || 0;
-                const rawNet = (parseFloat(factura.imp_neto) > 0) ? parseFloat(factura.imp_neto) : (rawTot / 1.21);
-                const rawIva = (parseFloat(factura.imp_iva) > 0) ? parseFloat(factura.imp_iva) : (rawTot - rawNet);
-                const rawCostoEst = parseFloat(factura.costo_estimado_total) || parseFloat(factura.costo_estimado) || 0;
-                const rawMercaderia = (factura.costo_mercaderia_total !== undefined && factura.costo_mercaderia_total !== null && parseFloat(factura.costo_mercaderia_total) > 0)
-                    ? parseFloat(factura.costo_mercaderia_total)
-                    : rawCostoEst;
-                const rawManoObra = parseFloat(factura.costo_mano_obra_total) || 0;
-                const rawInsumos = parseFloat(factura.costo_insumos_total) || 0;
-                const rawIibb = (parseFloat(factura.imp_iibb) > 0)
-                    ? parseFloat(factura.imp_iibb)
-                    : (Math.round(rawTot * 0.04 * 100) / 100);
-                const rawDifIva = (factura.imp_dif_iva !== undefined && factura.imp_dif_iva !== null && !isNaN(parseFloat(factura.imp_dif_iva)) && parseFloat(factura.imp_dif_iva) > 0)
-                    ? parseFloat(factura.imp_dif_iva)
-                    : (Math.round(Math.max(0, rawIva - ((rawMercaderia + rawInsumos) * 0.21)) * 100) / 100);
-                const rawGanSinIibb = (factura.ganancia_sin_iibb_total !== undefined && factura.ganancia_sin_iibb_total !== null && !isNaN(parseFloat(factura.ganancia_sin_iibb_total)) && parseFloat(factura.ganancia_sin_iibb_total) !== 0)
-                    ? parseFloat(factura.ganancia_sin_iibb_total)
-                    : (Math.round((rawNet - rawCostoEst - rawIibb) * 100) / 100);
-                const rawGanReal = (factura.imp_dif_iva !== undefined && factura.imp_dif_iva !== null && parseFloat(factura.imp_dif_iva) > 0 && factura.ganancia_real_total !== null && factura.ganancia_real_total !== undefined && !isNaN(parseFloat(factura.ganancia_real_total)))
-                    ? parseFloat(factura.ganancia_real_total)
-                    : (Math.round((rawGanSinIibb - rawDifIva) * 100) / 100);
-
-                const impTot = rawTot * signo;
-                const impNet = rawNet * signo;
-                const costoEst = rawCostoEst * signo;
-                const mercaderia = rawMercaderia * signo;
-                const manoObra = rawManoObra * signo;
-                const insumos = rawInsumos * signo;
-                const iibb = rawIibb * signo;
-                const difIva = rawDifIva * signo;
-                const gananciaSinIibb = rawGanSinIibb * signo;
-                const ganancia = rawGanReal * signo;
+                const met = extraerMetricasComprobante(factura);
+                const esNC = met.esNC;
+                const impTot = met.total;
+                const impNet = met.neto;
+                const mercaderia = met.mercaderia;
+                const manoObra = met.manoObra;
+                const insumos = met.insumos;
+                const iibb = met.iibb;
+                const difIva = met.difIva;
+                const gananciaSinIibb = met.gananciaSinIibb;
+                const ganancia = met.ganancia;
                 const baseGan = impNet;
                 const margenPct = Math.abs(baseGan) > 0 ? ((ganancia / Math.abs(baseGan)) * 100).toFixed(1) : 0;
 
@@ -1642,12 +1850,18 @@
                 if ((factura.costo_estimado_total && parseFloat(factura.costo_estimado_total) > 0) || (factura.costo_estimado && parseFloat(factura.costo_estimado) > 0)) {
                     const colorGanancia = ganancia >= 0 ? '#047857' : '#b91c1c';
                     const prefijo = ganancia > 0 ? '+' : '';
-                    const tooltipText = `Neto: ${formatMoney(Math.abs(impNet))} | 📦 Merc.: ${formatMoney(Math.abs(mercaderia))} | ⏱️ MO: ${formatMoney(Math.abs(manoObra))}${Math.abs(insumos) > 0 ? ` | 🛍️ Ins: ${formatMoney(Math.abs(insumos))}` : ''} | 🏛️ IIBB (4%): ${formatMoney(Math.abs(iibb))} | 📊 Gan. s/IIBB: ${formatMoney(gananciaSinIibb)} | ⚖️ Dif. IVA: ${formatMoney(Math.abs(difIva))} | 📈 Ganancia Real: ${formatMoney(ganancia)}`;
+                    const tooltipText = met.esCortesia
+                        ? `🎁 Cortesía / Pérdida asumida | Facturado ref: ${formatMoney(Math.abs(impTot))} | 📦 Merc.: ${formatMoney(Math.abs(mercaderia))} | ⏱️ MO: ${formatMoney(Math.abs(manoObra))}${Math.abs(insumos) > 0 ? ` | 🛍️ Bolsa: ${formatMoney(Math.abs(insumos))}` : ''} | 📈 Pérdida Real LAMDA: ${formatMoney(ganancia)}`
+                        : (met.esNodoB2C
+                            ? `Facturado B2C: ${formatMoney(Math.abs(impTot))} | 🤝 Liq. Nodo: ${formatMoney(Math.abs(met.liqNodo))} | 📦 Merc.: ${formatMoney(Math.abs(mercaderia))} | ⏱️ MO: ${formatMoney(Math.abs(manoObra))}${Math.abs(insumos) > 0 ? ` | 🛍️ Bolsa: ${formatMoney(Math.abs(insumos))}` : ''} | 🏛️ IIBB LAMDA: ${formatMoney(Math.abs(iibb))} | ⚖️ Dif. IVA LAMDA: ${formatMoney(Math.abs(difIva))} | 📈 Ganancia Real LAMDA: ${formatMoney(ganancia)}`
+                            : `Neto: ${formatMoney(Math.abs(impNet))} | 📦 Merc.: ${formatMoney(Math.abs(mercaderia))} | ⏱️ MO: ${formatMoney(Math.abs(manoObra))}${Math.abs(insumos) > 0 ? ` | 🛍️ Ins: ${formatMoney(Math.abs(insumos))}` : ''} | 🏛️ IIBB (4%): ${formatMoney(Math.abs(iibb))} | 📊 Gan. s/IIBB: ${formatMoney(gananciaSinIibb)} | ⚖️ Dif. IVA: ${formatMoney(Math.abs(difIva))} | 📈 Ganancia Real: ${formatMoney(ganancia)}`);
 
                     margenHTML = `
                         <div style="font-size: 13px; font-weight: 700; color: ${colorGanancia};" title="${tooltipText}">
                             ${prefijo}${formatMoney(ganancia)} <small style="font-size: 10px; opacity: 0.85; font-weight: 600;">(${margenPct}% real)</small>
-                            <small style="font-size: 10px; color: #64748b; display: block; font-weight: 600;">s/IIBB: ${formatMoney(gananciaSinIibb)}</small>
+                            ${met.esCortesia
+                                ? `<span class="badge cortesia-badge">🎁 Cortesía / Pérdida asumida</span>`
+                                : `<small style="font-size: 10px; color: #64748b; display: block; font-weight: 600;">${met.esNodoB2C ? `Liq. Nodo: ${formatMoney(met.liqNodo)}` : `s/IIBB: ${formatMoney(gananciaSinIibb)}`}</small>`}
                         </div>
                     `;
                 } else {
@@ -1821,7 +2035,7 @@
                             ${factura.factura_asociada_id ? `<br><small style="color: #64748b; font-weight: 600;">Asoc. #${factura.factura_asociada_id}</small>` : ''}
                         </td>
                         <td>${numero}</td>
-                        <td>${factura.razon_social || 'Cliente'}${contactsButtonHTML}${factura.es_venta_nodo_b2c && factura.emisor_nodo_snapshot_json?.nombre_marca ? `<br><small style="color: #059669; font-weight: 600;">🛍️ ${factura.emisor_nodo_snapshot_json.nombre_marca}${factura.receptor_snapshot_json?.codigo_pedido ? ` · ${factura.receptor_snapshot_json.codigo_pedido}` : ''}</small>` : ''}</td>
+                        <td>${factura.razon_social || 'Cliente'}${contactsButtonHTML}${factura.es_venta_nodo_b2c && factura.emisor_nodo_snapshot_json?.nombre_marca ? `<br><small style="color: #059669; font-weight: 600;">🛍️ ${factura.emisor_nodo_snapshot_json.nombre_marca}${factura.receptor_snapshot_json?.codigo_pedido ? ` · ${factura.receptor_snapshot_json.codigo_pedido}` : ''}</small>` : ''}${factura.es_cortesia ? ` <span class="badge cortesia-badge">🎁 Cortesía / Pérdida asumida</span>` : ''}</td>
                         <td><strong style="${esNC ? 'color: #dc2626;' : ''}">${esNC ? '-' : ''}${total}</strong></td>
                         <td>
                             <span class="badge ${estadoClass}">${factura.estado === 'PENDIENTE_FACTURACION' ? 'DIFERIDA (MES PRÓXIMO)' : factura.estado}</span>
@@ -1949,6 +2163,8 @@
             document.getElementById('estado').value = '';
             document.getElementById('tipo-cbte').value = '';
             document.getElementById('filtro-cliente').value = ''; // Clear new filter
+            const selOrig = document.getElementById('filtro-origen-nodo');
+            if (selOrig) selOrig.value = '';
             document.getElementById('toggle-pruebas').checked = false; // Clear new toggle
             currentFilters = {};
             cargarFacturas(1);

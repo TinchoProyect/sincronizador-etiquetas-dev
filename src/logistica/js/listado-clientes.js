@@ -5736,10 +5736,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const saldoNodo = Number(cuad.saldo_cc_nodo_lamda || 0);
             const txtSaldoNodo = saldoNodo > 0.01
-                ? `<span style="color:#dc2626;">+$ ${fmtMonedaNodo(saldoNodo)}</span> <small style="font-size:11px; color:#dc2626;">(Deudor a LAMDA)</small>`
+                ? `<span style="color:#dc2626;">Debe a LAMDA: $ ${fmtMonedaNodo(saldoNodo)}</span>`
                 : (saldoNodo < -0.01
-                    ? `<span style="color:#16a34a;">$ ${fmtMonedaNodo(Math.abs(saldoNodo))}</span> <small style="font-size:11px; color:#16a34a;">(A favor del Nodo)</small>`
-                    : `<span style="color:#15803d;">$ 0,00</span> <small style="font-size:11px; color:#15803d;">(Al día)</small>`);
+                    ? `<span style="color:#16a34a;">A favor del Nodo: $ ${fmtMonedaNodo(Math.abs(saldoNodo))}</span>`
+                    : `<span style="color:#15803d;">Al día ($ 0,00)</span>`);
 
             const totalVecinosPend = Number(cuad.total_subcuentas_vecinos || 0);
             const efvoGestor = Number(cuad.efectivo_en_mano_gestor_lotes_abiertos || 0);

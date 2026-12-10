@@ -3188,6 +3188,20 @@ router.post('/liquidacion/nodos/:nodoId/corte-fulfillment', bloquearEnHostPublic
 });
 
 /**
+ * POST /api/produccion/nodos/liquidacion/nodos/:nodoId/registrar-pago-rendicion
+ * Registra un pago o rendición real contra la cuenta corriente operativa del Nodo (llevándola hacia $0,00).
+ */
+router.post('/liquidacion/nodos/:nodoId/registrar-pago-rendicion', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.registrarPagoRendicionNodo(req.params.nodoId, req.body || {});
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /liquidacion/nodos/:nodoId/registrar-pago-rendicion:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * POST /api/produccion/nodos/liquidacion/canastos/:canastoId/reabrir-prueba
  * Permite en Modo Laboratorio reabrir los cobros y la liquidación del lote para repetir la prueba
  */

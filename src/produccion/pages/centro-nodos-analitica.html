@@ -925,8 +925,12 @@
 
             <div style="margin-top:10px; padding-left:6px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
               ${badgeContable}
-              <span style="font-size:0.86rem; font-weight:900; color:${n.contabilidad.saldo_cuenta_operativa > 0 ? '#b45309' : '#15803d'};">
-                Saldo: ${fmtMoneda(n.contabilidad.saldo_cuenta_operativa)}
+              <span style="font-size:0.86rem; font-weight:900; color:${Number(n.contabilidad.saldo_cuenta_operativa || 0) > 0.01 ? '#b45309' : '#15803d'};">
+                ${Number(n.contabilidad.saldo_cuenta_operativa || 0) > 0.01
+                  ? `Debe a LAMDA: ${fmtMoneda(n.contabilidad.saldo_cuenta_operativa)}`
+                  : (Number(n.contabilidad.saldo_cuenta_operativa || 0) < -0.01
+                    ? `A favor del Nodo: ${fmtMoneda(Math.abs(Number(n.contabilidad.saldo_cuenta_operativa || 0)))}`
+                    : 'Al día ($ 0,00)')}
               </span>
             </div>
 
@@ -1305,8 +1309,12 @@
                   <div style="font-size:0.72rem; font-weight:800; text-transform:uppercase; color:var(--muted);">
                     Saldo Actual (${esc(cont.codigo_cuenta_operativa)})
                   </div>
-                  <div style="font-size:1.55rem; font-weight:900; color:${cont.saldo_cuenta_operativa > 0 ? '#b45309' : '#15803d'};">
-                    ${fmtMoneda(cont.saldo_cuenta_operativa)}
+                  <div style="font-size:1.35rem; font-weight:900; color:${Number(cont.saldo_cuenta_operativa || 0) > 0.01 ? '#b45309' : '#15803d'};">
+                    ${Number(cont.saldo_cuenta_operativa || 0) > 0.01
+                      ? `Debe a LAMDA: ${fmtMoneda(cont.saldo_cuenta_operativa)}`
+                      : (Number(cont.saldo_cuenta_operativa || 0) < -0.01
+                        ? `A favor del Nodo: ${fmtMoneda(Math.abs(Number(cont.saldo_cuenta_operativa || 0)))}`
+                        : 'Al día ($ 0,00)')}
                   </div>
                   <div style="margin-top:6px; display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap;">
                     <a href="${esc(resolverUrlModuloLamda(3005, '/pages/listado-clientes.html'))}" class="btn" style="padding:5px 10px; font-size:0.74rem;">

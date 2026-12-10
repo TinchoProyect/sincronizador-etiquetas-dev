@@ -1633,14 +1633,22 @@ const anular = async (facturaId, usuario, moverStock = true) => {
             const origMo = parseFloat(facturaOrig.costo_mano_obra_total) || 0;
             const origIns = parseFloat(facturaOrig.costo_insumos_total) || 0;
             const origAlicIibb = parseFloat(facturaOrig.alicuota_iibb) || 4.00;
-            const origIibb = parseFloat(facturaOrig.imp_iibb) || redondear(origTotal * (origAlicIibb / 100), 2);
-            const origDifIva = (facturaOrig.imp_dif_iva !== undefined && facturaOrig.imp_dif_iva !== null && parseFloat(facturaOrig.imp_dif_iva) > 0)
+            const origEsCortesia = Boolean(facturaOrig.es_cortesia);
+            const origUsaFotoB2C = origEsCortesia || (Boolean(facturaOrig.es_venta_nodo_b2c) && Boolean(facturaOrig.foto_capturada));
+            const origIibb = origUsaFotoB2C && facturaOrig.imp_iibb !== undefined && facturaOrig.imp_iibb !== null
+                ? parseFloat(facturaOrig.imp_iibb)
+                : (parseFloat(facturaOrig.imp_iibb) || redondear(origTotal * (origAlicIibb / 100), 2));
+            const origDifIva = origUsaFotoB2C && facturaOrig.imp_dif_iva !== undefined && facturaOrig.imp_dif_iva !== null
                 ? parseFloat(facturaOrig.imp_dif_iva)
-                : redondear(Math.max(0, origIva - ((origMerc + origIns) * 0.21)), 2);
-            const origGanSinIibb = (facturaOrig.ganancia_sin_iibb_total !== undefined && facturaOrig.ganancia_sin_iibb_total !== null && parseFloat(facturaOrig.ganancia_sin_iibb_total) !== 0)
+                : ((facturaOrig.imp_dif_iva !== undefined && facturaOrig.imp_dif_iva !== null && parseFloat(facturaOrig.imp_dif_iva) > 0)
+                    ? parseFloat(facturaOrig.imp_dif_iva)
+                    : redondear(Math.max(0, origIva - ((origMerc + origIns) * 0.21)), 2));
+            const origGanSinIibb = (facturaOrig.ganancia_sin_iibb_total !== undefined && facturaOrig.ganancia_sin_iibb_total !== null && (origUsaFotoB2C || parseFloat(facturaOrig.ganancia_sin_iibb_total) !== 0))
                 ? parseFloat(facturaOrig.ganancia_sin_iibb_total)
                 : redondear(origNeto - origCostoEst - origIibb, 2);
-            const origGanReal = redondear(origGanSinIibb - origDifIva, 2);
+            const origGanReal = (origUsaFotoB2C && facturaOrig.ganancia_real_total !== undefined && facturaOrig.ganancia_real_total !== null)
+                ? parseFloat(facturaOrig.ganancia_real_total)
+                : redondear(origGanSinIibb - origDifIva, 2);
 
             const queryInsertNC = `
                 INSERT INTO factura_facturas (
@@ -1653,6 +1661,7 @@ const anular = async (facturaId, usuario, moverStock = true) => {
                     alicuota_iibb, imp_iibb, imp_dif_iva, costo_mercaderia_total, costo_mano_obra_total,
                     costo_insumos_total, ganancia_sin_iibb_total, ganancia_real_total, foto_capturada,
                     pedido_nodo_id, nodo_id, es_venta_nodo_b2c, receptor_snapshot_json, emisor_nodo_snapshot_json,
+                    es_cortesia, liquidacion_nodo_monto, costo_empaque_real,
                     emitida_en, created_at, updated_at
                 ) VALUES (
                     $1, $2, $3, CURRENT_TIMESTAMP, $4, $5, $6, $7, $8, $9,
@@ -1660,6 +1669,7 @@ const anular = async (facturaId, usuario, moverStock = true) => {
                     $18, $19,
                     $20, $21, $22, $23, $24, $25, $26, $27, $28,
                     $29, $30, $31, $32, $33,
+                    $34, $35, $36,
                     NOW(), NOW(), NOW()
                 )
                 RETURNING id
@@ -1698,7 +1708,10 @@ const anular = async (facturaId, usuario, moverStock = true) => {
                 facturaOrig.nodo_id || null,
                 Boolean(facturaOrig.es_venta_nodo_b2c),
                 facturaOrig.receptor_snapshot_json ? JSON.stringify(facturaOrig.receptor_snapshot_json) : null,
-                facturaOrig.emisor_nodo_snapshot_json ? JSON.stringify(facturaOrig.emisor_nodo_snapshot_json) : null
+                facturaOrig.emisor_nodo_snapshot_json ? JSON.stringify(facturaOrig.emisor_nodo_snapshot_json) : null,
+                origEsCortesia,
+                parseFloat(facturaOrig.liquidacion_nodo_monto) || 0,
+                parseFloat(facturaOrig.costo_empaque_real) || 0
             ]);
 
             const ncId = resInsertNC.rows[0].id;

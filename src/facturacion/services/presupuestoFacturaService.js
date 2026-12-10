@@ -773,7 +773,107 @@ function calcularTotales(items, alicuotaIibb = 4.00) {
         imp_iibb: impIibb,
         imp_dif_iva: impDifIva,
         ganancia_sin_iibb_total: gananciaSinIibbTotal,
-        ganancia_real_total: gananciaRealTotal
+        ganancia_real_total: gananciaRealTotal,
+        es_cortesia: false,
+        liquidacion_nodo_monto: 0,
+        costo_empaque_real: 0
+    };
+}
+
+/**
+ * Calcula la foto contable real de LAMDA para una venta B2C de Nodo:
+ * - Factura al comprador (imp_neto/imp_iva/imp_total) conserva siempre el PVP B2C intacto.
+ * - Rentabilidad de LAMDA se mide exclusivamente sobre su porción mayorista/fulfillment (Base LAMDA + Empaque LAMDA + Flete LAMDA),
+ *   descontando el costo real del empaque ($300 neto) cuando el nodo usa empaque LAMDA.
+ * - Si el pedido es cortesía (es_cortesia / CORTESIA_BONIFICADA), el ingreso real para LAMDA es $0 y absorbe -costoEstimadoTotal.
+ */
+function calcularTotalesNodoB2C(items, pedidoNodo = {}, alicuotaIibb = 4.00) {
+    const r2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+    const baseTotales = calcularTotales(items, alicuotaIibb);
+
+    const modEmpaque = String(pedidoNodo.empaque_modalidad || '').toUpperCase();
+    let costoEmpaqueReal = 0;
+    if (modEmpaque !== 'PROPIO_GESTOR') {
+        if (Number(pedidoNodo.costo_empaque_neto || 0) > 0) {
+            costoEmpaqueReal = r2(pedidoNodo.costo_empaque_neto);
+        } else if (Number(pedidoNodo.empaque_cantidad_usada || 0) > 0) {
+            costoEmpaqueReal = r2(Number(pedidoNodo.empaque_cantidad_usada) * 300);
+        }
+    }
+
+    const costoMercaderiaTotal = r2(baseTotales.costo_mercaderia_total);
+    const costoManoObraTotal = r2(baseTotales.costo_mano_obra_total);
+    const costoInsumosTotal = r2(baseTotales.costo_insumos_total + costoEmpaqueReal);
+    const costoEstimadoTotal = r2(costoMercaderiaTotal + costoManoObraTotal + costoInsumosTotal);
+
+    const esCortesia = Boolean(pedidoNodo.es_cortesia) ||
+        String(pedidoNodo.estado_pago || '').toUpperCase() === 'CORTESIA_BONIFICADA';
+
+    if (esCortesia) {
+        return {
+            ...baseTotales,
+            costo_mercaderia_total: costoMercaderiaTotal,
+            costo_mano_obra_total: costoManoObraTotal,
+            costo_insumos_total: costoInsumosTotal,
+            costo_estimado_total: costoEstimadoTotal,
+            imp_iibb: 0,
+            imp_dif_iva: 0,
+            ganancia_sin_iibb_total: r2(-costoEstimadoTotal),
+            ganancia_real_total: r2(-costoEstimadoTotal),
+            es_cortesia: true,
+            liquidacion_nodo_monto: 0,
+            costo_empaque_real: costoEmpaqueReal
+        };
+    }
+
+    const baseLamda = Number(pedidoNodo.total_base_lamda || 0);
+    const empaqueLamda = Number(pedidoNodo.costo_empaque_lamda || (costoEmpaqueReal > 0 ? r2(costoEmpaqueReal * 1.21) : 0));
+    const fleteLamda = Number(pedidoNodo.costo_flete_lamda || 0);
+    const porcionBrutaLamda = r2(baseLamda + empaqueLamda + fleteLamda);
+
+    // Si por algún dato histórico incompleto total_base_lamda estuviera en 0, fallback al comportamiento estándar
+    if (porcionBrutaLamda <= 0) {
+        return {
+            ...baseTotales,
+            costo_insumos_total: costoInsumosTotal,
+            costo_estimado_total: costoEstimadoTotal,
+            es_cortesia: false,
+            liquidacion_nodo_monto: 0,
+            costo_empaque_real: costoEmpaqueReal
+        };
+    }
+
+    const alicIibb = parseFloat(alicuotaIibb) || 4.00;
+    const netoLamda = r2(porcionBrutaLamda / 1.21);
+    const ivaLamda = r2(porcionBrutaLamda - netoLamda);
+    const impIibbLamda = r2(porcionBrutaLamda * (alicIibb / 100));
+    const ivaCompraLamda = (costoMercaderiaTotal + costoInsumosTotal) * 0.21;
+    const impDifIvaLamda = r2(Math.max(0, ivaLamda - ivaCompraLamda));
+    const gananciaSinIibbLamda = r2(netoLamda - costoEstimadoTotal - impIibbLamda);
+    const gananciaRealLamda = r2(gananciaSinIibbLamda - impDifIvaLamda);
+
+    const ganGestorPersistida = Number(pedidoNodo.ganancia_total_gestor || 0);
+    const retFiscalPersistida = Number(pedidoNodo.retencion_fiscal_margen || 0);
+    const liquidacionNodoMonto = ganGestorPersistida > 0
+        ? r2(ganGestorPersistida)
+        : r2(Math.max(0, baseTotales.imp_total - porcionBrutaLamda - retFiscalPersistida));
+
+    console.log(`🛍️ [PRESUPUESTO-FACTURA] Rentabilidad LAMDA Nodo B2C: BrutoLAMDA=${porcionBrutaLamda.toFixed(2)}, Neto=${netoLamda.toFixed(2)}, Costo=${costoEstimadoTotal.toFixed(2)} (Empaque=${costoEmpaqueReal.toFixed(2)}), IIBB=${impIibbLamda.toFixed(2)}, DifIVA=${impDifIvaLamda.toFixed(2)}, GananciaReal=${gananciaRealLamda.toFixed(2)}, LiqNodo=${liquidacionNodoMonto.toFixed(2)}`);
+
+    return {
+        ...baseTotales,
+        costo_mercaderia_total: costoMercaderiaTotal,
+        costo_mano_obra_total: costoManoObraTotal,
+        costo_insumos_total: costoInsumosTotal,
+        costo_estimado_total: costoEstimadoTotal,
+        alicuota_iibb: alicIibb,
+        imp_iibb: impIibbLamda,
+        imp_dif_iva: impDifIvaLamda,
+        ganancia_sin_iibb_total: gananciaSinIibbLamda,
+        ganancia_real_total: gananciaRealLamda,
+        es_cortesia: false,
+        liquidacion_nodo_monto: liquidacionNodoMonto,
+        costo_empaque_real: costoEmpaqueReal
     };
 }
 
@@ -828,7 +928,9 @@ async function facturarPresupuesto(presupuestoId, ptoVta = null, requiereAfip = 
             : await mapearItems(client, detalles, descuentoFraccional, clienteListaId);
 
         // 5. Calcular totales antes de validar tope normativo CF sin identificar
-        const totales = calcularTotales(items);
+        const totales = esVentaNodoB2C
+            ? calcularTotalesNodoB2C(items, pedidoNodo)
+            : calcularTotales(items);
 
         // 6. Validar totales coherentes
         if (totales.imp_total <= 0) {
@@ -932,6 +1034,7 @@ async function facturarPresupuesto(presupuestoId, ptoVta = null, requiereAfip = 
                 costo_insumos_total, ganancia_sin_iibb_total, ganancia_real_total, foto_capturada,
                 stock_descontado,
                 pedido_nodo_id, nodo_id, es_venta_nodo_b2c, receptor_snapshot_json, emisor_nodo_snapshot_json,
+                es_cortesia, liquidacion_nodo_monto, costo_empaque_real,
                 created_at, updated_at
             ) VALUES (
                 $1, $2, $3, $4, $5,
@@ -944,6 +1047,7 @@ async function facturarPresupuesto(presupuestoId, ptoVta = null, requiereAfip = 
                 $29, $30, $31, $32,
                 $33,
                 $34, $35, $36, $37, $38,
+                $39, $40, $41,
                 NOW(), NOW()
             ) RETURNING id
         `;
@@ -986,7 +1090,10 @@ async function facturarPresupuesto(presupuestoId, ptoVta = null, requiereAfip = 
             esVentaNodoB2C ? Number(pedidoNodo.nodo_id) : null, // $35
             esVentaNodoB2C,            // $36
             esVentaNodoB2C && snapshotsB2C ? JSON.stringify(snapshotsB2C.receptor_snapshot_json) : null, // $37
-            esVentaNodoB2C && snapshotsB2C ? JSON.stringify(snapshotsB2C.emisor_nodo_snapshot_json) : null // $38
+            esVentaNodoB2C && snapshotsB2C ? JSON.stringify(snapshotsB2C.emisor_nodo_snapshot_json) : null, // $38
+            Boolean(totales.es_cortesia), // $39
+            Number(totales.liquidacion_nodo_monto || 0), // $40
+            Number(totales.costo_empaque_real || 0) // $41
         ]);
 
         const facturaId = facturaResult.rows[0].id;
@@ -1137,7 +1244,9 @@ async function sincronizarBorrador(presupuestoId) {
             : await mapearItems(client, detalles, descuentoFraccional, clienteListaId);
 
         // 5. Calcular nuevos totales
-        const totales = calcularTotales(items);
+        const totales = esVentaNodoB2C
+            ? calcularTotalesNodoB2C(items, pedidoNodo)
+            : calcularTotales(items);
 
         // 6. Validar totales coherentes
         if (totales.imp_total <= 0) {
@@ -1187,6 +1296,7 @@ async function sincronizarBorrador(presupuestoId) {
                 ganancia_sin_iibb_total = $25, ganancia_real_total = $26, foto_capturada = $27,
                 pedido_nodo_id = $28, nodo_id = $29, es_venta_nodo_b2c = $30,
                 receptor_snapshot_json = $31, emisor_nodo_snapshot_json = $32,
+                es_cortesia = $34, liquidacion_nodo_monto = $35, costo_empaque_real = $36,
                 updated_at = NOW()
             WHERE id = $33
         `;
@@ -1224,7 +1334,10 @@ async function sincronizarBorrador(presupuestoId) {
             esVentaNodoB2C,            // $30
             esVentaNodoB2C && snapshotsB2C ? JSON.stringify(snapshotsB2C.receptor_snapshot_json) : null, // $31
             esVentaNodoB2C && snapshotsB2C ? JSON.stringify(snapshotsB2C.emisor_nodo_snapshot_json) : null, // $32
-            facturaId                  // $33
+            facturaId,                 // $33
+            Boolean(totales.es_cortesia), // $34
+            Number(totales.liquidacion_nodo_monto || 0), // $35
+            Number(totales.costo_empaque_real || 0) // $36
         ]);
 
         console.log(`✅ [PRESUPUESTO-FACTURA] Cabecera de borrador actualizada.`);
@@ -1307,6 +1420,7 @@ module.exports = {
     mapearCabecera,
     mapearItems,
     calcularTotales,
+    calcularTotalesNodoB2C,
     determinarTipoComprobante,
     determinarDocumento
 };

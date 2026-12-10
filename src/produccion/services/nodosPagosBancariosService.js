@@ -169,7 +169,8 @@ function esPedidoPagoConfirmadoNodos(ped = {}) {
     const estOp = String(ped.estado_operativo || '').toUpperCase();
     if (estOp === 'ANULADO') return false;
     const estPago = String(ped.estado_pago || '').toUpperCase();
-    if (estPago === 'CONCILIADO_BANCO_LAMDA' || estPago === 'COBRADO_EFECTIVO_GESTOR') return true;
+    if (estPago === 'CONCILIADO_BANCO_LAMDA' || estPago === 'COBRADO_EFECTIVO_GESTOR' || estPago === 'CORTESIA_BONIFICADA') return true;
+    if (Boolean(ped.es_cortesia)) return true;
     if (Boolean(ped.impactado_cta_cte_pago)) return true;
     return false;
 }
@@ -460,11 +461,18 @@ async function ejecutarMigracionPagosBancariosNodos(runner = null) {
                 WHERE movimiento_bancario_id IS NOT NULL;
         `);
 
-        // Backfill idempotente: pedidos históricos que ya figuraban conciliados antes de este módulo
+        // Backfill idempotente: pedidos históricos que ya figuraban conciliados antes de este módulo (solo transferencias reales)
         await client.query(`
             UPDATE public.nodos_pedidos_vecinos
             SET monto_acreditado_banco = total_vecino
-            WHERE (COALESCE(impactado_cta_cte_pago, false) = true OR UPPER(COALESCE(estado_pago, '')) = 'CONCILIADO_BANCO_LAMDA')
+            WHERE (
+                    UPPER(COALESCE(estado_pago, '')) = 'CONCILIADO_BANCO_LAMDA'
+                    OR (
+                        COALESCE(impactado_cta_cte_pago, false) = true
+                        AND UPPER(COALESCE(medio_pago, 'TRANSFERENCIA')) = 'TRANSFERENCIA'
+                        AND UPPER(COALESCE(estado_pago, '')) NOT IN ('COBRADO_EFECTIVO_GESTOR', 'CORTESIA_BONIFICADA')
+                    )
+                  )
               AND COALESCE(monto_acreditado_banco, 0) = 0
               AND COALESCE(total_vecino, 0) > 0;
         `);
@@ -1336,7 +1344,7 @@ async function obtenerTableroConciliadorGaliciaNodos(filtros = {}) {
              WHERE COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
                AND COALESCE(npv.impactado_cta_cte_pago, false) = false
                AND UPPER(COALESCE(npv.medio_pago, 'TRANSFERENCIA')) <> 'EFECTIVO'
-               AND UPPER(COALESCE(npv.estado_pago, '')) NOT IN ('CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR')
+               AND UPPER(COALESCE(npv.estado_pago, '')) NOT IN ('CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR', 'CORTESIA_BONIFICADA')
                AND ($1::int = 0 OR npv.nodo_id = $1::int)
              ORDER BY npv.id DESC`,
             [nodoIdFiltro]

@@ -1,6 +1,6 @@
 {
   "tableCount": 193,
-  "uniqueIndexCount": 295,
+  "uniqueIndexCount": 296,
   "tables": {
     "abrir_caja_aprendizaje": {
       "codigo_caja": {
@@ -9990,6 +9990,36 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": null
+      },
+      "es_cortesia": {
+        "ordinal_position": 53,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      },
+      "liquidacion_nodo_monto": {
+        "ordinal_position": 54,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0.00"
+      },
+      "costo_empaque_real": {
+        "ordinal_position": 55,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0.00"
       }
     },
     "factura_iva_alicuotas": {
@@ -16036,6 +16066,36 @@
         "numeric_scale": 2,
         "is_nullable": "NO",
         "column_default": "0.00"
+      },
+      "total_cortesias": {
+        "ordinal_position": 30,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0.00"
+      },
+      "cantidad_ordenes_cortesia": {
+        "ordinal_position": 31,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "total_pago_rendicion_registrado": {
+        "ordinal_position": 32,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0.00"
       }
     },
     "nodos_lotes_estacion": {
@@ -19636,6 +19696,96 @@
         "numeric_scale": 0,
         "is_nullable": "YES",
         "column_default": null
+      },
+      "es_cortesia": {
+        "ordinal_position": 127,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      },
+      "saldo_favor_aplicado_lamda": {
+        "ordinal_position": 128,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0.00"
+      },
+      "saldo_favor_aplicado_gestor": {
+        "ordinal_position": 129,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0.00"
+      },
+      "recaudador_efectivo": {
+        "ordinal_position": 130,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 20,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "monto_cobrado_efectivo_real": {
+        "ordinal_position": 131,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "efectivo_chofer_rendido": {
+        "ordinal_position": 132,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      },
+      "efectivo_chofer_rendido_at": {
+        "ordinal_position": 133,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "pago_efectivo_sobre_id": {
+        "ordinal_position": 134,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "codigo_sobre_efectivo": {
+        "ordinal_position": 135,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 60,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "nodos_propuestas_combos": {
@@ -21404,6 +21554,86 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "'[]'::jsonb"
+      },
+      "politica_efectivo": {
+        "ordinal_position": 35,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 20,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'HEREDAR_NODO'::character varying"
+      },
+      "saldo_custodia_lamda": {
+        "ordinal_position": 36,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0.00"
+      },
+      "saldo_custodia_gestor": {
+        "ordinal_position": 37,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 14,
+        "numeric_scale": 2,
+        "is_nullable": "NO",
+        "column_default": "0.00"
+      },
+      "otp_acceso_hash": {
+        "ordinal_position": 38,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 128,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "otp_acceso_expira_at": {
+        "ordinal_position": 39,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "otp_acceso_intentos": {
+        "ordinal_position": 40,
+        "data_type": "smallint",
+        "udt_name": "int2",
+        "character_maximum_length": null,
+        "numeric_precision": 16,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "0"
+      },
+      "google_sub": {
+        "ordinal_position": 41,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 128,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "auth_provider": {
+        "ordinal_position": 42,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 30,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "nodos_vecinos_domicilios": {
@@ -21868,6 +22098,26 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "now()"
+      },
+      "custodia_origen": {
+        "ordinal_position": 14,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 16,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'NINGUNA'::character varying"
+      },
+      "estado_imputacion": {
+        "ordinal_position": 15,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 20,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'APLICADO'::character varying"
       }
     },
     "ordenes_compra": {
@@ -29507,6 +29757,20 @@
       ],
       "has_expression_key": false,
       "sig": "nodos_vecinos::(id)[pred=]"
+    },
+    {
+      "table_name": "nodos_vecinos",
+      "index_name": "unq_nodos_vecinos_nodo_google_sub",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX unq_nodos_vecinos_nodo_google_sub ON public.nodos_vecinos USING btree (nodo_id, google_sub) WHERE (google_sub IS NOT NULL)",
+      "index_predicate": "(google_sub IS NOT NULL)",
+      "key_columns": [
+        "nodo_id",
+        "google_sub"
+      ],
+      "has_expression_key": false,
+      "sig": "nodos_vecinos::(nodo_id, google_sub)[pred=(google_sub is not null)]"
     },
     {
       "table_name": "nodos_vecinos",

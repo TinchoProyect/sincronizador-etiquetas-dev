@@ -318,6 +318,7 @@ const listarFacturas = async (req, res) => {
             cliente_id,
             cliente,
             tipo_circuito,
+            nodo_origen,
             limit = 50,
             offset = 0
         } = req.query;
@@ -357,6 +358,8 @@ const listarFacturas = async (req, res) => {
                     ELSE COALESCE(NULLIF(TRIM(bc.email_facturas), ''), NULLIF(TRIM(bc_madre.email_facturas), ''))
                 END as email_facturas,
                 COALESCE(bc.canal_envio_preferido, 'whatsapp') as canal_envio_preferido,
+                COALESCE(nm_b2c.nombre_marca, NULLIF(TRIM(f.emisor_nodo_snapshot_json->>'nombre_marca'), '')) as nodo_nombre_marca,
+                COALESCE(nm_b2c.slug, NULLIF(TRIM(f.emisor_nodo_snapshot_json->>'slug'), '')) as nodo_slug,
                 ${SQL_ES_SERVICIO_FINANCIACION} as es_servicio_financiacion,
                 COALESCE(
                     f.costo_estimado_total,
@@ -384,6 +387,7 @@ const listarFacturas = async (req, res) => {
                 LIMIT 1
             ) nm_madre ON true
             LEFT JOIN public.bunker_clientes bc_madre ON bc_madre.id = nm_madre.cliente_madre_bunker_id
+            LEFT JOIN public.nodos_maestro nm_b2c ON nm_b2c.id = f.nodo_id
             WHERE 1=1
         `;
         const params = [];
@@ -456,11 +460,30 @@ const listarFacturas = async (req, res) => {
             console.log(`   - Filtro cliente_id: ${cliente_id}`);
         }
 
-        // Filtro por búsqueda de texto de cliente (Razón social, nombre, CUIT/DNI)
+        // Filtro por origen (Directa LAMDA vs Nodos B2C)
+        if (nodo_origen) {
+            const origNorm = String(nodo_origen).trim().toUpperCase();
+            if (origNorm === 'DIRECTA') {
+                query += ` AND COALESCE(f.es_venta_nodo_b2c, false) = false`;
+            } else if (origNorm === 'SOLO_NODOS') {
+                query += ` AND f.es_venta_nodo_b2c = true`;
+            } else if (/^\d+$/.test(origNorm)) {
+                query += ` AND f.es_venta_nodo_b2c = true AND f.nodo_id = $${paramIndex}`;
+                params.push(parseInt(origNorm, 10));
+                paramIndex++;
+            }
+            console.log(`   - Filtro nodo_origen: ${nodo_origen}`);
+        }
+
+        // Filtro por búsqueda de texto de cliente (Razón social, nombre, receptor B2C, CUIT/DNI)
         if (cliente) {
             query += ` AND (
                 COALESCE(bc.razon_social, bc.cliente_nombre, c.apellido) ILIKE $${paramIndex}
                 OR f.doc_nro::text ILIKE $${paramIndex}
+                OR (f.es_venta_nodo_b2c = true AND (
+                    COALESCE(f.receptor_snapshot_json->>'nombre', '') ILIKE $${paramIndex}
+                    OR COALESCE(f.emisor_nodo_snapshot_json->>'nombre_marca', '') ILIKE $${paramIndex}
+                ))
             )`;
             params.push(`%${cliente}%`);
             paramIndex++;
