@@ -5,7 +5,11 @@
 
 const RutasModel = require('../models/rutasModel');
 const presupuestosModel = require('../models/presupuestosModel');
-const { obtenerDestinatariosInicioRuta, despacharNotificacionesInicioRuta } = require('../services/notificacionInicioRutaService');
+const {
+    obtenerDestinatariosYResumenInicioRuta,
+    persistirVentanasInicioRuta,
+    despacharNotificacionesInicioRuta
+} = require('../services/notificacionInicioRutaService');
 
 /**
  * Obtener todas las rutas con filtros
@@ -396,15 +400,65 @@ async function cambiarEstado(req, res) {
             });
         }
         
+        // Calcular ventanas horarias ETA si se pasa a EN_CAMINO
+        const {
+            notificar_clientes,
+            clientes_ids,
+            margen_salida_min,
+            origen_lat,
+            origen_lng,
+            incluir_horario,
+            incluir_horario_estimado,
+            ventanas_por_cliente
+        } = req.body || {};
+        const incluirHorario = (incluir_horario ?? incluir_horario_estimado) !== false;
+
+        let clientesPrecalculados = null;
+        let resumenEta = null;
+        let ventanasPorPedidoMap = new Map();
+
+        if (estado === 'EN_CAMINO') {
+            try {
+                const etaRes = await obtenerDestinatariosYResumenInicioRuta(id, {
+                    margen_salida_min,
+                    origen_lat,
+                    origen_lng
+                });
+                clientesPrecalculados = etaRes.clientes;
+                resumenEta = etaRes.resumen_eta;
+                const persRes = await persistirVentanasInicioRuta(
+                    req.db,
+                    id,
+                    clientesPrecalculados,
+                    resumenEta,
+                    {
+                        incluirHorario,
+                        ventanasPorCliente: ventanas_por_cliente || {}
+                    }
+                );
+                ventanasPorPedidoMap = persRes.ventanasPorPedidoNodoMap;
+            } catch (errEta) {
+                console.warn(`[RUTAS-PC] ⚠️ Error no bloqueante calculando ETA de inicio para ruta #${id}:`, errEta.message);
+            }
+        }
+
         // Cambiar estado
-        const rutaActualizada = await RutasModel.cambiarEstado(parseInt(id), estado);
+        const rutaActualizada = await RutasModel.cambiarEstado(parseInt(id), estado, {
+            ventanasPorPedidoMap
+        });
         
         // Despachar notificaciones de inicio de ruta en background si fueron solicitadas
-        const { notificar_clientes, clientes_ids } = req.body;
         if (estado === 'EN_CAMINO' && notificar_clientes === true && Array.isArray(clientes_ids) && clientes_ids.length > 0) {
             setImmediate(async () => {
                 try {
-                    await despacharNotificacionesInicioRuta(id, clientes_ids);
+                    await despacharNotificacionesInicioRuta(id, clientes_ids, {
+                        incluir_horario: incluirHorario,
+                        margen_salida_min,
+                        origen_lat,
+                        origen_lng,
+                        ventanas_por_cliente,
+                        clientes_precalculados: clientesPrecalculados
+                    });
                 } catch (errNoti) {
                     console.error(`[RUTAS-PC] ⚠️ Error en background al despachar notificaciones de inicio para ruta #${id}:`, errNoti.message);
                 }
@@ -763,8 +817,13 @@ async function eliminarRuta(req, res) {
 async function obtenerDestinatariosInicio(req, res) {
     try {
         const { id } = req.params;
-        const clientes = await obtenerDestinatariosInicioRuta(id);
-        res.json({ success: true, clientes });
+        const { clientes, resumen_eta } = await obtenerDestinatariosYResumenInicioRuta(id, {
+            margen_salida_min: req.query?.margen_salida_min,
+            origen_lat: req.query?.origen_lat,
+            origen_lng: req.query?.origen_lng,
+            forzarFallbackLocal: req.query?.fallback_local === '1'
+        });
+        res.json({ success: true, clientes, resumen_eta });
     } catch (error) {
         console.error(`[RUTAS-PC] Error obteniendo destinatarios inicio para ruta ${req.params.id}:`, error.message);
         res.status(500).json({ success: false, error: error.message });

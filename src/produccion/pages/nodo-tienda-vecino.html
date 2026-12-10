@@ -14845,6 +14845,33 @@
           ` : ''}
         </div>
 
+        ${(ped.ventana_estimada_label && !seg.anulado && !esEntregado && !esAusenteRetirar) ? `
+          <div data-testid="card-eta-seguimiento" style="background:#eff6ff; border:1.5px solid #93c5fd; border-radius:12px; padding:11px 13px; margin-bottom:12px; display:flex; align-items:center; gap:10px;">
+            <div style="font-size:1.35rem; line-height:1;">🕒</div>
+            <div style="flex:1;">
+              <div style="font-size:0.72rem; font-weight:900; text-transform:uppercase; color:#1d4ed8;">Horario estimado de entrega</div>
+              <div style="font-size:0.92rem; font-weight:900; color:#1e3a8a;">Estimamos pasar hoy entre las ${esc(ped.ventana_estimada_label)}</div>
+            </div>
+          </div>
+        ` : ''}
+
+        ${(esEntregado && !esEnmascarado && ped.entregado_a_tercero && ped.entrega_tercero) ? `
+          <div data-testid="card-entrega-tercero-seguimiento" style="background:#fffbeb; border:1.5px solid #f59e0b; border-radius:12px; padding:11px 13px; margin-bottom:12px; display:flex; align-items:flex-start; gap:10px;">
+            <div style="font-size:1.35rem; line-height:1;">🤝</div>
+            <div style="flex:1;">
+              <div style="font-size:0.72rem; font-weight:900; text-transform:uppercase; color:#b45309;">Pedido entregado a un tercero</div>
+              <div style="font-size:0.88rem; font-weight:800; color:#78350f; margin-top:2px;">
+                Lo recibió ${esc(ped.entrega_tercero.nombre || 'un vecino')} en ${esc(ped.entrega_tercero.lugar_referencia || 'cerca de tu domicilio')}${ped.entrega_tercero.telefono ? ` · Tel: ${esc(ped.entrega_tercero.telefono)}` : ''}
+              </div>
+              ${ped.foto_entrega_url ? `<div style="margin-top:6px;"><a href="${esc(ped.foto_entrega_url)}" target="_blank" rel="noopener" style="display:inline-block; padding:4px 10px; border-radius:8px; background:#fef3c7; border:1px solid #f59e0b; color:#92400e; font-size:0.76rem; font-weight:800; text-decoration:none;">📷 Ver foto de respaldo</a></div>` : ''}
+            </div>
+          </div>
+        ` : ((esEntregado && !esEnmascarado && ped.foto_entrega_url) ? `
+          <div style="margin-bottom:12px;">
+            <a href="${esc(ped.foto_entrega_url)}" target="_blank" rel="noopener" style="display:inline-block; padding:5px 11px; border-radius:9px; background:#ecfdf5; border:1px solid #a7f3d0; color:#047857; font-size:0.78rem; font-weight:800; text-decoration:none;">📷 Ver foto de entrega</a>
+          </div>
+        ` : '')}
+
         ${(radar && radar.disponible && !seg.anulado && !esEntregado && !esAusenteRetirar) ? `
           <div style="background:${radar.es_proxima_parada ? '#ecfdf5' : '#f8fafc'}; border:1.5px solid ${radar.es_proxima_parada ? '#10b981' : '#94a3b8'}; border-radius:12px; padding:11px 13px; margin-bottom:12px; display:flex; align-items:center; gap:10px;">
             <div style="font-size:1.45rem; line-height:1;">${radar.es_proxima_parada ? '🔔' : '🚚'}</div>
@@ -14996,6 +15023,11 @@
                     : (ped.entrega_alternativa.promovido_a_principal
                         ? `🔁 Entrega coordinada en tu punto alternativo (${esc(ped.entrega_alternativa.alias || 'Alternativo')})`
                         : `🔁 Punto alternativo: ${esc(`${ped.entrega_alternativa.emoji || '📍'} ${ped.entrega_alternativa.alias || ''} — ${ped.entrega_alternativa.direccion_legible || ''}`)}`)}
+                </div>
+              ` : ''}
+              ${(!esEnmascarado && ped.entregado_a_tercero && ped.entrega_tercero) ? `
+                <div style="font-size:0.74rem; color:#92400e; font-weight:800; margin-top:2px;">
+                  🤝 Recibió ${esc(ped.entrega_tercero.nombre || 'un tercero')}${ped.entrega_tercero.lugar_referencia ? ` en ${esc(ped.entrega_tercero.lugar_referencia)}` : ''}
                 </div>
               ` : ''}
             </div>

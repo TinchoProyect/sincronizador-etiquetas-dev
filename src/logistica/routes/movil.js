@@ -11,7 +11,16 @@ const router = express.Router();
 const { obtenerPresupuestosDisponibles } = require('../models/presupuestosModel.js');
 const { crearRuta, asignarPresupuestos, eliminarRuta } = require('../controllers/rutasController.js');
 const { obtenerClienteUnificado, resolverDestinatariosAlertaEntrega } = require('../services/clienteResolver.js');
-const { obtenerDestinatariosInicioRuta, despacharNotificacionesInicioRuta } = require('../services/notificacionInicioRutaService.js');
+const {
+    obtenerDestinatariosInicioRuta,
+    obtenerDestinatariosYResumenInicioRuta,
+    persistirVentanasInicioRuta,
+    despacharNotificacionesInicioRuta
+} = require('../services/notificacionInicioRutaService.js');
+const {
+    guardarFotoEntregaNodo,
+    eliminarFotoEntregaNodoPorUrl
+} = require('../services/entregaFotoStorageService.js');
 const PagosEfectivoService = require('../services/pagosEfectivoService.js');
 const { emitirCookieSesionCloud } = require('../../shared/lamdaCloudAuthGuard');
 const { extraerChoferIdDeRequest } = require('../middleware/auth.js');
@@ -534,6 +543,15 @@ router.get('/ruta-activa', async (req, res) => {
                 p.descuento,
                 p.comprobante_lomasoft,
                 p.id_factura_lomasoft,
+                p.ventana_estimada_desde,
+                p.ventana_estimada_hasta,
+                p.ventana_estimada_label,
+                ee.entregado_a_tercero as ee_entregado_a_tercero,
+                ee.receptor_nombre as ee_receptor_nombre,
+                ee.receptor_vinculo as ee_receptor_vinculo,
+                ee.tercero_referencia_lugar as ee_tercero_referencia_lugar,
+                ee.tercero_telefono as ee_tercero_telefono,
+                ee.foto_conformidad_url as ee_foto_conformidad_url,
                 c.cliente_id as cliente_id,
                 COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, c.otros, 'Sin nombre') as cliente_nombre,
                 c.telefono as cliente_telefono,
@@ -560,6 +578,14 @@ router.get('/ruta-activa', async (req, res) => {
             FROM presupuestos p
             INNER JOIN clientes c ON ltrim(p.id_cliente::text, '0') = c.cliente_id::text
             LEFT JOIN clientes_domicilios cd ON p.id_domicilio_entrega = cd.id
+            LEFT JOIN LATERAL (
+                SELECT entregado_a_tercero, receptor_nombre, receptor_vinculo,
+                       tercero_referencia_lugar, tercero_telefono, foto_conformidad_url
+                FROM public.entregas_eventos
+                WHERE id_presupuesto = p.id
+                ORDER BY fecha_entrega DESC NULLS LAST, id DESC
+                LIMIT 1
+            ) ee ON TRUE
             WHERE p.id_ruta = $1
               AND p.activo = true
               AND COALESCE(p.estado, '') NOT IN ('Anulado', 'Anulado por el Cliente', 'ANULADO')
@@ -582,6 +608,19 @@ router.get('/ruta-activa', async (req, res) => {
             estado_logistico: e.estado_logistico,
             comprobante_lomasoft: e.comprobante_lomasoft,
             id_factura_lomasoft: e.id_factura_lomasoft,
+            ventana_estimada_desde: e.ventana_estimada_desde || null,
+            ventana_estimada_hasta: e.ventana_estimada_hasta || null,
+            ventana_estimada_label: e.ventana_estimada_label || null,
+            entregado_a_tercero: e.ee_entregado_a_tercero === true,
+            entrega_tercero: (e.ee_entregado_a_tercero === true) ? {
+                nombre: e.ee_receptor_nombre || null,
+                receptor_nombre: e.ee_receptor_nombre || null,
+                vinculo: e.ee_receptor_vinculo || null,
+                lugar_referencia: e.ee_tercero_referencia_lugar || null,
+                referencia_lugar: e.ee_tercero_referencia_lugar || null,
+                telefono: e.ee_tercero_telefono || null
+            } : null,
+            foto_conformidad_url: e.ee_foto_conformidad_url || null,
             total: e.total,
             factura_estado: e.factura_estado,
             esta_facturado: e.esta_facturado,
@@ -951,7 +990,34 @@ router.post('/entregas/escanear-qr', async (req, res) => {
     const emailService = require('../../facturacion/services/emailService');
     
     try {
-        const { uuid, foto_remito, foto_bulto, latitud, longitud, itemsModificados, observaciones_chofer } = req.body;
+        const {
+            uuid,
+            foto_remito,
+            foto_bulto,
+            foto_entrega,
+            latitud,
+            longitud,
+            itemsModificados,
+            observaciones_chofer,
+            entregado_a_tercero,
+            receptor_nombre,
+            receptor_vinculo,
+            tercero_vinculo,
+            tercero_referencia_lugar,
+            tercero_telefono
+        } = req.body;
+        const esEntregaTercero = entregado_a_tercero === true || entregado_a_tercero === 'true';
+        const receptorNombreNorm = receptor_nombre ? String(receptor_nombre).trim() : '';
+        const terceroRefNorm = tercero_referencia_lugar ? String(tercero_referencia_lugar).trim() : '';
+        const terceroTelNorm = tercero_telefono ? String(tercero_telefono).trim() : '';
+        const terceroVinculoNorm = (tercero_vinculo || receptor_vinculo) ? String(tercero_vinculo || receptor_vinculo).trim() : '';
+
+        if (esEntregaTercero && (!receptorNombreNorm || !terceroRefNorm)) {
+            return res.status(400).json({
+                success: false,
+                error: 'Para registrar entrega a tercero debe indicar nombre de quien recibe y lugar/referencia.'
+            });
+        }
         if (!uuid) {
             return res.status(400).json({ success: false, error: 'Código UUID/Token es requerido.' });
         }
@@ -1014,7 +1080,7 @@ router.post('/entregas/escanear-qr', async (req, res) => {
 
             // 0. Reconocer QR de Hoja A4 / Parada de Nodo Local (?seguimiento=<tracking_token> / NB-XXXX / NL-id)
             const nlRes = await client.query(
-                `SELECT npv.id, npv.codigo_pedido, npv.vecino_nombre, npv.estado_operativo, npv.estado_entrega_lamda
+                `SELECT npv.id, npv.nodo_id, npv.codigo_pedido, npv.vecino_nombre, npv.estado_operativo, npv.estado_entrega_lamda
                  FROM public.nodos_pedidos_vecinos npv
                  WHERE npv.tracking_token = $1
                     OR UPPER(npv.codigo_pedido) = UPPER($1)
@@ -1025,13 +1091,33 @@ router.post('/entregas/escanear-qr', async (req, res) => {
             if (nlRes.rows.length > 0) {
                 const nlPed = nlRes.rows[0];
                 const notasRaw = req.body.nota || observaciones_chofer || 'Entrega confirmada vía escáner QR en calle';
-                const entregaNl = await confirmarEntregaNodoLocal(client, {
-                    pedidoId: nlPed.id,
-                    receptorNombre: nlPed.vecino_nombre || 'Comprador',
-                    observaciones: notasRaw,
-                    latitud: latitud ?? null,
-                    longitud: longitud ?? null
-                });
+                let fotoEntregaUrl = null;
+                if (foto_entrega) {
+                    const saved = await guardarFotoEntregaNodo({
+                        nodoId: nlPed.nodo_id,
+                        pedidoId: nlPed.id,
+                        base64Data: foto_entrega
+                    });
+                    fotoEntregaUrl = saved.foto_url;
+                }
+                let entregaNl;
+                try {
+                    entregaNl = await confirmarEntregaNodoLocal(client, {
+                        pedidoId: nlPed.id,
+                        receptorNombre: receptorNombreNorm || nlPed.vecino_nombre || 'Comprador',
+                        observaciones: notasRaw,
+                        latitud: latitud ?? null,
+                        longitud: longitud ?? null,
+                        entregadoATercero: esEntregaTercero,
+                        terceroVinculo: terceroVinculoNorm || null,
+                        terceroLugarReferencia: terceroRefNorm || null,
+                        terceroTelefono: terceroTelNorm || null,
+                        fotoEntregaUrl
+                    });
+                } catch (errNlQr) {
+                    if (fotoEntregaUrl) await eliminarFotoEntregaNodoPorUrl(fotoEntregaUrl).catch(() => {});
+                    throw errNlQr;
+                }
                 await client.query('COMMIT');
                 return res.json({
                     success: true,
@@ -1161,8 +1247,12 @@ router.post('/entregas/escanear-qr', async (req, res) => {
             }
 
             // Guardar observaciones del chofer en presupuestos.nota si existen
-            if (observaciones_chofer || itemsDevueltosResumen.length > 0) {
+            const notaTerceroResumen = esEntregaTercero
+                ? `[Entrega a tercero]: ${receptorNombreNorm} (${terceroRefNorm}${terceroTelNorm ? ` | Tel: ${terceroTelNorm}` : ''})`
+                : null;
+            if (observaciones_chofer || itemsDevueltosResumen.length > 0 || notaTerceroResumen) {
                 const notasTexto = [
+                    notaTerceroResumen,
                     observaciones_chofer ? `[Chofer]: ${observaciones_chofer}` : null,
                     itemsDevueltosResumen.length > 0 ? `[Devolución en camión]: ${itemsDevueltosResumen.join(', ')}` : null
                 ].filter(Boolean).join(' | ');
@@ -1240,25 +1330,36 @@ router.post('/entregas/escanear-qr', async (req, res) => {
                 observacionesCombined += (observacionesCombined ? ' | ' : '') + `Obs Chofer: ${observaciones_chofer}`;
             }
 
-            const tipoEvento = (itemsModificados && itemsModificados.length > 0) ? 'ENTREGA_PARCIAL' : 'ENTREGA';
+            if (esEntregaTercero) {
+                const descTercero = `Entregado a tercero: ${receptorNombreNorm} en ${terceroRefNorm}${terceroTelNorm ? ` (Tel: ${terceroTelNorm})` : ''}`;
+                observacionesCombined = descTercero + (observacionesCombined ? ' | ' + observacionesCombined : '');
+            }
+
+            const tipoEvento = (itemsModificados && itemsModificados.length > 0)
+                ? 'ENTREGA_PARCIAL'
+                : (esEntregaTercero ? 'ENTREGA_TERCERO' : 'ENTREGA');
 
             await client.query(
                 `INSERT INTO public.entregas_eventos 
                  (id_presupuesto, receptor_nombre, receptor_vinculo, dni_receptor,
                   foto_conformidad_url, latitud_confirmacion, longitud_confirmacion,
-                  firma_digital, fecha_entrega, observaciones, tipo_evento)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), $9, $10)`,
+                  firma_digital, fecha_entrega, observaciones, tipo_evento,
+                  entregado_a_tercero, tercero_referencia_lugar, tercero_telefono)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), $9, $10, $11, $12, $13)`,
                 [
                     p.id,
-                    'Chofer (QR)',
-                    'Chofer',
+                    esEntregaTercero ? receptorNombreNorm : (receptorNombreNorm || 'Chofer (QR)'),
+                    esEntregaTercero ? (terceroVinculoNorm || 'Vecino / Comercio cercano') : 'Chofer',
                     null,
                     foto_remito_url || null,
                     latitud ? parseFloat(latitud) : null,
                     longitud ? parseFloat(longitud) : null,
                     null, // firma_digital
                     observacionesCombined || null,
-                    tipoEvento
+                    tipoEvento,
+                    esEntregaTercero,
+                    esEntregaTercero ? terceroRefNorm : null,
+                    esEntregaTercero && terceroTelNorm ? terceroTelNorm : null
                 ]
             );
             console.log('[MOVIL-SCAN] ✅ Evento de entrega insertado en public.entregas_eventos');
@@ -1360,7 +1461,11 @@ router.post('/entregas/escanear-qr', async (req, res) => {
                     try {
                         const clientName = contactInfo.cliente_nombre || p.cliente_nombre;
                         const notificationMsg = whatsappMensajesService.construirMensajeEntregaConfirmada({
-                            numeroPedido: p.id
+                            numeroPedido: p.id,
+                            entregadoATercero: esEntregaTercero,
+                            receptorNombre: receptorNombreNorm,
+                            terceroLugarReferencia: terceroRefNorm,
+                            terceroTelefono: terceroTelNorm
                         });
 
                         console.log(`[NOTI-BG] 📨 Iniciando envío de notificación para pedido #${p.id}.`);
@@ -1472,7 +1577,12 @@ router.post('/entregas/escanear-qr', async (req, res) => {
                         // 4. Despachar Emails en masa (en paralelo)
                         const emailPromises = emailDestinatarios.map(async (emailDestino) => {
                             try {
-                                await enviarNotificacionEmail(emailDestino, clientName, p.id, itemsRes.rows, foto_remito, foto_bulto, emailService);
+                                await enviarNotificacionEmail(emailDestino, clientName, p.id, itemsRes.rows, foto_remito, foto_bulto, emailService, {
+                                    entregadoATercero: esEntregaTercero,
+                                    receptorNombre: receptorNombreNorm,
+                                    terceroLugarReferencia: terceroRefNorm,
+                                    terceroTelefono: terceroTelNorm
+                                });
                             } catch (mailErr) {
                                 console.error(`[NOTI-BG] ⚠️ Falló Email para ${emailDestino}. Detalle:`, mailErr.message);
                             }
@@ -1669,17 +1779,37 @@ router.post('/entregas/incidencia', async (req, res) => {
 });
 
 
-async function enviarNotificacionEmail(toEmail, clientName, pedidoId, items, base64Remito, base64Bulto, emailService) {
+async function enviarNotificacionEmail(toEmail, clientName, pedidoId, items, base64Remito, base64Bulto, emailService, entregaTerceroInfo = null) {
+    const esTercero = Boolean(entregaTerceroInfo?.entregadoATercero && entregaTerceroInfo?.receptorNombre);
     const datosDetalle = [
         { label: 'Pedido Nro', value: `#${pedidoId}` },
-        { label: 'Estado de Entrega', value: 'Entregado por chofer' },
-        { label: 'Detalle de Productos', value: items.map(item => `• ${parseFloat(item.cantidad)} u. - ${item.descripcion}`).join('<br>') }
+        { label: 'Estado de Entrega', value: esTercero ? 'Entregado a vecino / comercio cercano' : 'Entregado por chofer' }
     ];
+    if (esTercero) {
+        datosDetalle.push({ label: 'Recibió', value: String(entregaTerceroInfo.receptorNombre) });
+        if (entregaTerceroInfo.terceroLugarReferencia) {
+            datosDetalle.push({ label: 'Lugar / Referencia', value: String(entregaTerceroInfo.terceroLugarReferencia) });
+        }
+        if (entregaTerceroInfo.terceroTelefono) {
+            datosDetalle.push({ label: 'Teléfono de contacto', value: String(entregaTerceroInfo.terceroTelefono) });
+        }
+    }
+    datosDetalle.push({
+        label: 'Detalle de Productos',
+        value: items.map(item => `• ${parseFloat(item.cantidad)} u. - ${item.descripcion}`).join('<br>')
+    });
+
+    let mensajePrincipal = `Su pedido #${pedidoId} ha sido entregado exitosamente por nuestro chofer.`;
+    if (esTercero) {
+        const lugarTxt = entregaTerceroInfo.terceroLugarReferencia ? ` en ${entregaTerceroInfo.terceroLugarReferencia}` : '';
+        const telTxt = entregaTerceroInfo.terceroTelefono ? ` (Tel: ${entregaTerceroInfo.terceroTelefono})` : '';
+        mensajePrincipal = `Su pedido #${pedidoId} fue entregado a ${entregaTerceroInfo.receptorNombre}${lugarTxt}${telTxt}.`;
+    }
 
     const htmlBody = emailService.obtenerPlantillaHtml({
         titulo: 'Confirmación de Entrega - LAMDA',
         clienteNombre: clientName,
-        mensajePrincipal: `Su pedido #${pedidoId} ha sido entregado exitosamente por nuestro chofer.`,
+        mensajePrincipal,
         datosDetalle,
         piePagina: 'Este es un mensaje automático enviado por el departamento de logística de LAMDA.',
         mostrarTransferencia: false
@@ -1727,33 +1857,65 @@ router.post('/entregas/confirmar', async (req, res) => {
             observaciones,
             foto_remito_url,
             foto_bulto_url,
+            foto_entrega,
             firma_digital,
             latitud,
             longitud,
             articulos_checklist, // Array de { codigo_barras, confirmado: boolean }
             nuevo_estado,
             notificar_cliente,
-            entregado_en_alternativo
+            entregado_en_alternativo,
+            entregado_a_tercero,
+            tercero_vinculo,
+            tercero_referencia_lugar,
+            tercero_telefono
         } = req.body;
+        const esTerceroConfirm = entregado_a_tercero === true || entregado_a_tercero === 'true';
+        const receptorConfirmNorm = receptor_nombre ? String(receptor_nombre).trim() : '';
+        const terceroRefConfirmNorm = tercero_referencia_lugar ? String(tercero_referencia_lugar).trim() : '';
+        const terceroTelConfirmNorm = tercero_telefono ? String(tercero_telefono).trim() : '';
+        const terceroVinculoConfirmNorm = tercero_vinculo ? String(tercero_vinculo).trim() : '';
 
         if (esIdNodoLocal(id_presupuesto)) {
             const nlId = parsearIdNodoLocal(id_presupuesto);
+            let fotoEntregaUrl = null;
+            if (foto_entrega) {
+                const nodoQ = await req.db.query(
+                    `SELECT nodo_id FROM public.nodos_pedidos_vecinos WHERE id = $1 LIMIT 1`,
+                    [nlId]
+                );
+                if (nodoQ.rowCount === 0) {
+                    return res.status(404).json({ success: false, error: 'Pedido de Nodo Local no encontrado' });
+                }
+                const savedFoto = await guardarFotoEntregaNodo({
+                    nodoId: nodoQ.rows[0].nodo_id,
+                    pedidoId: nlId,
+                    base64Data: foto_entrega
+                });
+                fotoEntregaUrl = savedFoto.foto_url;
+            }
             const clientNl = await req.db.connect();
             let infoEntregaNl = null;
             try {
                 await clientNl.query('BEGIN');
                 infoEntregaNl = await confirmarEntregaNodoLocal(clientNl, {
                     pedidoId: nlId,
-                    receptorNombre: receptor_nombre,
+                    receptorNombre: receptorConfirmNorm || receptor_nombre,
                     receptorDni: receptor_dni,
                     observaciones,
                     latitud,
                     longitud,
-                    entregadoEnAlternativo: Boolean(entregado_en_alternativo)
+                    entregadoEnAlternativo: Boolean(entregado_en_alternativo),
+                    entregadoATercero: esTerceroConfirm,
+                    terceroVinculo: terceroVinculoConfirmNorm || null,
+                    terceroLugarReferencia: terceroRefConfirmNorm || null,
+                    terceroTelefono: terceroTelConfirmNorm || null,
+                    fotoEntregaUrl
                 });
                 await clientNl.query('COMMIT');
             } catch (errNl) {
                 await clientNl.query('ROLLBACK');
+                if (fotoEntregaUrl) await eliminarFotoEntregaNodoPorUrl(fotoEntregaUrl).catch(() => {});
                 const status = errNl.statusCode || 500;
                 return res.status(status).json({ success: false, error: errNl.message });
             } finally {
@@ -1763,12 +1925,17 @@ router.post('/entregas/confirmar', async (req, res) => {
             if (notificar_cliente === true && infoEntregaNl?.vecino_telefono) {
                 setImmediate(async () => {
                     try {
+                        const tInfo = infoEntregaNl.entrega_tercero || null;
                         const msg = construirMensajeEntregaNodoLocal({
                             nombreMarca: infoEntregaNl.nodo_nombre_marca,
                             codigoPedido: infoEntregaNl.codigo_pedido,
                             vecinoNombre: infoEntregaNl.vecino_nombre,
                             entregadoEnAlternativo: Boolean(infoEntregaNl.entregado_en_alternativo),
-                            aliasAlternativo: infoEntregaNl.entrega_alternativa_alias || ''
+                            aliasAlternativo: infoEntregaNl.entrega_alternativa_alias || '',
+                            entregadoATercero: Boolean(infoEntregaNl.entregado_a_tercero),
+                            receptorNombre: tInfo?.nombre || '',
+                            terceroLugarReferencia: tInfo?.lugar_referencia || '',
+                            terceroTelefono: tInfo?.telefono || ''
                         });
                         await despacharWhatsAppMarcaBlancaNodoLocal({
                             telefono: infoEntregaNl.vecino_telefono,
@@ -1840,25 +2007,33 @@ router.post('/entregas/confirmar', async (req, res) => {
             console.log('[MOVIL] ✅ Fecha actualización sincronizada para Google Sheets');
 
             // 2. Insertar evento de entrega/retiro (si es confirmación detallada)
-            if (tipo_confirmacion === 'detallada') {
-                const tipoEventoDetallado = esRechazo ? 'INCIDENCIA' : (estadoFinal === 'RETIRADO' ? 'RETIRO' : 'ENTREGA');
+            if (tipo_confirmacion === 'detallada' || esTerceroConfirm) {
+                const tipoEventoDetallado = esRechazo
+                    ? 'INCIDENCIA'
+                    : (estadoFinal === 'RETIRADO' ? 'RETIRO' : (esTerceroConfirm ? 'ENTREGA_TERCERO' : 'ENTREGA'));
                 await client.query(
                     `INSERT INTO entregas_eventos 
                      (id_presupuesto, receptor_nombre, receptor_vinculo, dni_receptor,
                       foto_conformidad_url, latitud_confirmacion, longitud_confirmacion,
-                      firma_digital, fecha_entrega, observaciones, tipo_evento)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), $9, $10)`,
+                      firma_digital, fecha_entrega, observaciones, tipo_evento,
+                      entregado_a_tercero, tercero_referencia_lugar, tercero_telefono)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), $9, $10, $11, $12, $13)`,
                     [
                         id_presupuesto,
-                        receptor_nombre || null,
-                        estadoFinal === 'RETIRADO' ? 'Retiro en Cliente' : 'Cliente',
+                        receptorConfirmNorm || receptor_nombre || null,
+                        estadoFinal === 'RETIRADO'
+                            ? 'Retiro en Cliente'
+                            : (esTerceroConfirm ? (terceroVinculoConfirmNorm || 'Vecino / Comercio cercano') : 'Cliente'),
                         receptor_dni || null,
                         foto_remito_url || null,
                         latitud || null,
                         longitud || null,
                         firma_digital || null,
-                        foto_bulto_url ? `Foto bulto: ${foto_bulto_url}` : null,
-                        tipoEventoDetallado
+                        foto_bulto_url ? `Foto bulto: ${foto_bulto_url}` : (observaciones || null),
+                        tipoEventoDetallado,
+                        esTerceroConfirm,
+                        esTerceroConfirm ? (terceroRefConfirmNorm || null) : null,
+                        esTerceroConfirm && terceroTelConfirmNorm ? terceroTelConfirmNorm : null
                     ]
                 );
 
@@ -2991,10 +3166,22 @@ router.get('/rutas/:id/detalle-completo', validarTokenMovil, async (req, res) =>
         const queryPresupuestos = `
             SELECT p.id, p.tipo_comprobante, (p.tipo_comprobante = 'Orden de Retiro' OR p.estado = 'Orden de Retiro') as es_orden_retiro,
             p.estado, p.estado_logistico, p.comprobante_lomasoft, p.id_factura_lomasoft, 
+            p.ventana_estimada_label,
+            ee.entregado_a_tercero, ee.receptor_nombre as ee_receptor_nombre,
+            ee.receptor_vinculo as ee_receptor_vinculo, ee.tercero_referencia_lugar as ee_tercero_referencia_lugar,
+            ee.tercero_telefono as ee_tercero_telefono, ee.foto_conformidad_url as ee_foto_conformidad_url,
             COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, c.otros, 'Sin nombre') as cliente_nombre,
             COALESCE( (SELECT SUM(pd.cantidad * pd.precio1) FROM presupuestos_detalles pd WHERE pd.id_presupuesto = p.id), 0) * (1 - (CASE WHEN COALESCE(p.descuento, 0) > 1 THEN p.descuento / 100.0 ELSE COALESCE(p.descuento, 0) END)) as total_monto
             FROM presupuestos p 
             INNER JOIN clientes c ON ltrim(p.id_cliente::text, '0') = c.cliente_id::text 
+            LEFT JOIN LATERAL (
+                SELECT entregado_a_tercero, receptor_nombre, receptor_vinculo,
+                       tercero_referencia_lugar, tercero_telefono, foto_conformidad_url
+                FROM public.entregas_eventos
+                WHERE id_presupuesto = p.id
+                ORDER BY fecha_entrega DESC NULLS LAST, id DESC
+                LIMIT 1
+            ) ee ON TRUE
             WHERE p.id_ruta = $1
             ORDER BY p.orden_entrega ASC NULLS LAST, p.id ASC`;
         const resultPresupuestos = await req.db.query(queryPresupuestos, [id]);
@@ -3019,6 +3206,13 @@ router.get('/rutas/:id/detalle-completo', validarTokenMovil, async (req, res) =>
         // 3. Vincular los items anidados
         const entregasPresupuestos = resultPresupuestos.rows.map(p => ({
             ...p,
+            entregado_a_tercero: p.entregado_a_tercero === true,
+            entrega_tercero: (p.entregado_a_tercero === true) ? {
+                nombre: p.ee_receptor_nombre || null,
+                vinculo: p.ee_receptor_vinculo || null,
+                lugar_referencia: p.ee_tercero_referencia_lugar || null,
+                telefono: p.ee_tercero_telefono || null
+            } : null,
             articulos: items.filter(i => i.id_presupuesto === p.id)
         }));
 
@@ -3086,6 +3280,10 @@ router.get('/rutas/:id/detalle-completo', validarTokenMovil, async (req, res) =>
             total_monto: nl.total,
             orden_entrega: nl.orden_entrega,
             es_nodo_local: true,
+            ventana_estimada_label: nl.ventana_estimada_label || null,
+            entregado_a_tercero: Boolean(nl.entregado_a_tercero),
+            entrega_tercero: nl.entrega_tercero || null,
+            foto_entrega_url: nl.foto_entrega_url || null,
             articulos: (nl.items || []).map(it => ({
                 cantidad: it.cantidad,
                 articulo: it.descripcion || it.nombre_oficial_lamda
@@ -3250,8 +3448,16 @@ router.put('/pedidos/:id/domicilio', validarTokenMovil, async (req, res) => {
 router.get('/rutas/:id/destinatarios-inicio', validarTokenMovil, async (req, res) => {
     try {
         const { id } = req.params;
-        const clientes = await obtenerDestinatariosInicioRuta(id);
-        res.json({ success: true, clientes });
+        const margenSalidaMin = Number(req.query.margen_salida_min);
+        const origenLat = req.query.origen_lat != null ? Number(req.query.origen_lat) : null;
+        const origenLng = req.query.origen_lng != null ? Number(req.query.origen_lng) : null;
+        const { clientes, resumen_eta } = await obtenerDestinatariosYResumenInicioRuta(id, {
+            margen_salida_min: Number.isFinite(margenSalidaMin) ? margenSalidaMin : 0,
+            origen_lat: Number.isFinite(origenLat) ? origenLat : null,
+            origen_lng: Number.isFinite(origenLng) ? origenLng : null,
+            forzarFallbackLocal: req.query?.fallback_local === '1'
+        });
+        res.json({ success: true, clientes, resumen_eta });
     } catch (error) {
         console.error(`❌ [MOVIL] Error obteniendo destinatarios de inicio de ruta ${req.params.id}:`, error.message);
         res.status(500).json({ success: false, error: error.message });
@@ -3264,17 +3470,64 @@ router.get('/rutas/:id/destinatarios-inicio', validarTokenMovil, async (req, res
  */
 router.put('/rutas/:id/estado', validarTokenMovil, async (req, res) => {
     const { id } = req.params;
-    const { estado, notificar_clientes, clientes_ids } = req.body;
+    const {
+        estado,
+        notificar_clientes,
+        clientes_ids,
+        incluir_horario,
+        incluir_horario_estimado,
+        margen_salida_min,
+        origen_lat,
+        origen_lng,
+        ventanas_por_cliente
+    } = req.body;
+    const incluirHorario = (incluir_horario ?? incluir_horario_estimado) !== false;
+    const margenMin = Number.isFinite(Number(margen_salida_min)) ? Number(margen_salida_min) : 0;
+    const oLat = (origen_lat != null && origen_lat !== '' && Number.isFinite(Number(origen_lat))) ? Number(origen_lat) : null;
+    const oLng = (origen_lng != null && origen_lng !== '' && Number.isFinite(Number(origen_lng))) ? Number(origen_lng) : null;
+    const ventanasPorCliente = (ventanas_por_cliente && typeof ventanas_por_cliente === 'object') ? ventanas_por_cliente : {};
+
     try {
+        let resumenEta = null;
         if (estado === 'EN_CAMINO') {
+            let calculoEta = null;
+            let persistRes = { ventanasPorPedidoNodoMap: new Map() };
+            try {
+                calculoEta = await obtenerDestinatariosYResumenInicioRuta(id, {
+                    margen_salida_min: margenMin,
+                    origen_lat: oLat,
+                    origen_lng: oLng
+                });
+                resumenEta = calculoEta.resumen_eta || null;
+                persistRes = await persistirVentanasInicioRuta(
+                    req.db,
+                    id,
+                    calculoEta.clientes,
+                    calculoEta.resumen_eta,
+                    { incluirHorario, ventanasPorCliente }
+                );
+            } catch (errEta) {
+                console.warn(`[MOVIL] ⚠️ Error no bloqueante calculando/persistiendo ETA en ruta #${id}:`, errEta.message);
+            }
+
             await req.db.query(`UPDATE rutas SET estado = $1, fecha_salida = NOW() WHERE id = $2`, [estado, id]);
-            await marcarNodosLocalesEnCamino(req.db, id);
+            await marcarNodosLocalesEnCamino(req.db, id, {
+                ventanasPorPedidoMap: persistRes.ventanasPorPedidoNodoMap
+            });
 
             // Despachar notificaciones asíncronas en background si fueron requeridas
             if (notificar_clientes === true && Array.isArray(clientes_ids) && clientes_ids.length > 0) {
+                const clientesPre = calculoEta?.clientes || null;
                 setImmediate(async () => {
                     try {
-                        await despacharNotificacionesInicioRuta(id, clientes_ids);
+                        await despacharNotificacionesInicioRuta(id, clientes_ids, {
+                            incluir_horario: incluirHorario,
+                            margen_salida_min: margenMin,
+                            origen_lat: oLat,
+                            origen_lng: oLng,
+                            ventanas_por_cliente: ventanasPorCliente,
+                            clientes_precalculados: clientesPre
+                        });
                     } catch (errNoti) {
                         console.error(`[MOVIL] ⚠️ Error en background al despachar notificaciones de inicio para ruta #${id}:`, errNoti.message);
                     }
@@ -3289,7 +3542,8 @@ router.put('/rutas/:id/estado', validarTokenMovil, async (req, res) => {
         res.json({ 
             success: true, 
             message: `Ruta movida a ${estado}`, 
-            notificados: (notificar_clientes && clientes_ids) ? clientes_ids.length : 0 
+            notificados: (notificar_clientes && clientes_ids) ? clientes_ids.length : 0,
+            resumen_eta: resumenEta
         });
     } catch(err) { res.status(500).json({ success: false, error: err.message }); }
 });

@@ -196,6 +196,12 @@ function mapearFilaNodoLocal(row, items = [], incluirEstructuraMovil = false) {
         tiene_alternativo_activo: tieneAltActivo,
         alternativa_promovida: altPromovida,
         entregado_en_alternativo: Boolean(row.entregado_en_alternativo),
+        ventana_estimada_desde: row.ventana_estimada_desde || null,
+        ventana_estimada_hasta: row.ventana_estimada_hasta || null,
+        ventana_estimada_label: sanitizarTextoMarcaBlancaLogistica(row.ventana_estimada_label || '', '') || null,
+        entregado_a_tercero: Boolean(row.entregado_a_tercero),
+        entrega_tercero: (row.entrega_tercero_json && typeof row.entrega_tercero_json === 'object') ? row.entrega_tercero_json : null,
+        foto_entrega_url: row.foto_entrega_url || null,
         coordenadas_validadas: Boolean(Number.isFinite(lat) && Number.isFinite(lng) && lat !== 0 && lng !== 0),
         items,
         nota: [
@@ -292,7 +298,7 @@ async function obtenerDetallesItemsNodoLocal(db, pedidoId) {
     return mapa.get(Number(pedidoId)) || [];
 }
 
-async function marcarNodosLocalesEnCamino(db, rutaId) {
+async function marcarNodosLocalesEnCamino(db, rutaId, opciones = {}) {
     const rid = parseInt(rutaId, 10);
     if (!Number.isInteger(rid) || rid <= 0) return [];
 
@@ -307,6 +313,14 @@ async function marcarNodosLocalesEnCamino(db, rutaId) {
     );
     if (candRes.rows.length === 0) return [];
 
+    const ventanasRaw = opciones?.ventanasPorPedidoMap;
+    const obtenerVentana = (pedidoId) => {
+        if (!ventanasRaw) return null;
+        if (ventanasRaw instanceof Map) return ventanasRaw.get(Number(pedidoId)) || ventanasRaw.get(String(pedidoId)) || null;
+        if (typeof ventanasRaw === 'object') return ventanasRaw[Number(pedidoId)] || ventanasRaw[String(pedidoId)] || null;
+        return null;
+    };
+
     const ids = candRes.rows.map(r => Number(r.id));
     await db.query(
         `UPDATE public.nodos_pedidos_vecinos
@@ -320,6 +334,21 @@ async function marcarNodosLocalesEnCamino(db, rutaId) {
         [ids]
     );
 
+    for (const r of candRes.rows) {
+        const win = obtenerVentana(r.id);
+        if (win && (win.ventana_label || (win.desde_iso && win.hasta_iso))) {
+            const labelLimpia = sanitizarTextoMarcaBlancaLogistica(win.ventana_label || '', '');
+            await db.query(
+                `UPDATE public.nodos_pedidos_vecinos
+                 SET ventana_estimada_desde = $2::timestamptz,
+                     ventana_estimada_hasta = $3::timestamptz,
+                     ventana_estimada_label = $4
+                 WHERE id = $1::int`,
+                [Number(r.id), win.desde_iso || null, win.hasta_iso || null, labelLimpia || null]
+            );
+        }
+    }
+
     await db.query(
         `UPDATE public.nodos_pedidos_envios_postales
          SET estado_envio = 'EN_CAMINO',
@@ -330,6 +359,11 @@ async function marcarNodosLocalesEnCamino(db, rutaId) {
 
     for (const r of candRes.rows) {
         const actor = sanitizarTextoMarcaBlancaLogistica(r.nombre_marca || 'Tienda', 'Tienda');
+        const win = obtenerVentana(r.id);
+        const labelLimpia = win?.ventana_label ? sanitizarTextoMarcaBlancaLogistica(win.ventana_label, '') : '';
+        const detalleMsg = labelLimpia
+            ? `Tu pedido #${r.codigo_pedido} ya salió en reparto y está en camino a tu domicilio. Estimamos pasar entre las ${labelLimpia}.`
+            : `Tu pedido #${r.codigo_pedido} ya salió en reparto y está en camino a tu domicilio.`;
         await db.query(
             `INSERT INTO public.nodos_pedidos_eventos_tracking (
                 pedido_id, nodo_id, hito_numero, estado_operativo, origen_evento, actor, detalle
@@ -338,7 +372,7 @@ async function marcarNodosLocalesEnCamino(db, rutaId) {
                 Number(r.id),
                 Number(r.nodo_id),
                 actor,
-                `Tu pedido #${r.codigo_pedido} ya salió en reparto y está en camino a tu domicilio.`
+                detalleMsg
             ]
         );
     }
@@ -441,7 +475,20 @@ async function liberarNodosLocalesNoEntregadosDeRuta(db, rutaId) {
     return res.rows.map(r => Number(r.id));
 }
 
-async function confirmarEntregaNodoLocal(client, { pedidoId, receptorNombre = '', receptorDni = '', observaciones = '', latitud = null, longitud = null, entregadoEnAlternativo = false }) {
+async function confirmarEntregaNodoLocal(client, {
+    pedidoId,
+    receptorNombre = '',
+    receptorDni = '',
+    observaciones = '',
+    latitud = null,
+    longitud = null,
+    entregadoEnAlternativo = false,
+    entregadoATercero = false,
+    terceroVinculo = '',
+    terceroLugarReferencia = '',
+    terceroTelefono = '',
+    fotoEntregaUrl = null
+}) {
     const pid = Number(pedidoId || 0);
     const resPed = await client.query(
         `SELECT npv.*, nm.nombre_marca
@@ -463,21 +510,53 @@ async function confirmarEntregaNodoLocal(client, { pedidoId, receptorNombre = ''
         throw err;
     }
 
+    const esTercero = Boolean(entregadoATercero);
+    if (esTercero) {
+        if (!String(receptorNombre || '').trim()) {
+            const err = new Error('Ingresá el nombre del vecino o persona que recibe el pedido.');
+            err.statusCode = 400;
+            throw err;
+        }
+        if (!String(terceroLugarReferencia || '').trim()) {
+            const err = new Error('Ingresá el comercio o referencia del lugar donde se dejó el pedido.');
+            err.statusCode = 400;
+            throw err;
+        }
+    }
+
     const actor = sanitizarTextoMarcaBlancaLogistica(ped.nombre_marca || 'Tienda', 'Tienda');
     const receptorClean = sanitizarTextoMarcaBlancaLogistica(receptorNombre || ped.vecino_nombre || 'Comprador', 'Comprador');
     const dniClean = sanitizarTextoMarcaBlancaLogistica(receptorDni || '', '');
     const obsClean = sanitizarTextoMarcaBlancaLogistica(observaciones || '', '');
+    const vinculoClean = esTercero ? sanitizarTextoMarcaBlancaLogistica(terceroVinculo || 'Vecino / Comercio cercano', 'Vecino / Comercio cercano') : '';
+    const lugarClean = esTercero ? sanitizarTextoMarcaBlancaLogistica(terceroLugarReferencia || '', '') : '';
+    const telClean = esTercero ? String(terceroTelefono || '').trim().slice(0, 40) : '';
+    const fotoClean = fotoEntregaUrl ? String(fotoEntregaUrl).trim() : null;
+
     const altJson = (ped.entrega_alternativa_json && typeof ped.entrega_alternativa_json === 'object')
         ? ped.entrega_alternativa_json
         : null;
-    const usarAlt = Boolean(entregadoEnAlternativo && altJson);
+    const usarAlt = Boolean(!esTercero && entregadoEnAlternativo && altJson);
     const altAliasClean = usarAlt ? sanitizarTextoMarcaBlancaLogistica(altJson.alias || 'Alternativo', 'Alternativo') : '';
     const altDirClean = usarAlt ? sanitizarTextoMarcaBlancaLogistica(altJson.direccion_legible || '', '') : '';
 
+    const entregaTerceroJson = esTercero
+        ? {
+            nombre: receptorClean,
+            vinculo: vinculoClean,
+            lugar_referencia: lugarClean,
+            telefono: telClean || null,
+            foto_url: fotoClean || null,
+            registrado_at: new Date().toISOString()
+        }
+        : null;
+
     const partesDetalle = [
-        usarAlt
-            ? `Pedido entregado en punto alternativo (${altAliasClean}${altDirClean ? ` — ${altDirClean}` : ''}) a ${receptorClean}${dniClean ? ` (DNI ${dniClean})` : ''}.`
-            : `Pedido entregado a ${receptorClean}${dniClean ? ` (DNI ${dniClean})` : ''}.`
+        esTercero
+            ? `Pedido entregado a tercero (${vinculoClean}): recibió ${receptorClean} en ${lugarClean}${telClean ? ` (Tel: ${telClean})` : ''}${dniClean ? ` · DNI ${dniClean}` : ''}.`
+            : (usarAlt
+                ? `Pedido entregado en punto alternativo (${altAliasClean}${altDirClean ? ` — ${altDirClean}` : ''}) a ${receptorClean}${dniClean ? ` (DNI ${dniClean})` : ''}.`
+                : `Pedido entregado a ${receptorClean}${dniClean ? ` (DNI ${dniClean})` : ''}.`)
     ];
     if (obsClean) partesDetalle.push(`Notas: ${obsClean}`);
 
@@ -491,10 +570,13 @@ async function confirmarEntregaNodoLocal(client, { pedidoId, receptorNombre = ''
              ausente_pasa_retirar = false,
              motivo_ausencia = NULL,
              entregado_en_alternativo = $2::boolean,
+             entregado_a_tercero = $3::boolean,
+             entrega_tercero_json = $4::jsonb,
+             foto_entrega_url = COALESCE($5, foto_entrega_url),
              reserva_stock_estado = CASE WHEN reserva_stock_estado = 'ACTIVA' THEN 'CONFIRMADA' ELSE reserva_stock_estado END,
              updated_at = NOW()
          WHERE id = $1::int`,
-        [pid, usarAlt]
+        [pid, usarAlt, esTercero, entregaTerceroJson ? JSON.stringify(entregaTerceroJson) : null, fotoClean]
     );
 
     await client.query(
@@ -506,6 +588,10 @@ async function confirmarEntregaNodoLocal(client, { pedidoId, receptorNombre = ''
         [pid]
     );
 
+    const origenEv = esTercero
+        ? 'REPARTO_LOCAL_ENTREGADO_TERCERO'
+        : (usarAlt ? 'REPARTO_LOCAL_ENTREGADO_ALTERNATIVO' : 'REPARTO_LOCAL_ENTREGADO');
+
     await client.query(
         `INSERT INTO public.nodos_pedidos_eventos_tracking (
             pedido_id, nodo_id, hito_numero, estado_operativo, origen_evento, actor, detalle
@@ -513,7 +599,7 @@ async function confirmarEntregaNodoLocal(client, { pedidoId, receptorNombre = ''
         [
             pid,
             Number(ped.nodo_id),
-            usarAlt ? 'REPARTO_LOCAL_ENTREGADO_ALTERNATIVO' : 'REPARTO_LOCAL_ENTREGADO',
+            origenEv,
             actor,
             partesDetalle.join(' ')
         ]
@@ -533,6 +619,7 @@ async function confirmarEntregaNodoLocal(client, { pedidoId, receptorNombre = ''
 
     return {
         pedido_id: pid,
+        nodo_id: Number(ped.nodo_id),
         codigo_pedido: ped.codigo_pedido,
         vecino_nombre: ped.vecino_nombre,
         vecino_telefono: ped.vecino_telefono,
@@ -541,6 +628,11 @@ async function confirmarEntregaNodoLocal(client, { pedidoId, receptorNombre = ''
         entregado_en_alternativo: usarAlt,
         entrega_alternativa_alias: usarAlt ? altAliasClean : null,
         entrega_alternativa_direccion: usarAlt ? altDirClean : null,
+        entregado_a_tercero: esTercero,
+        entrega_tercero: entregaTerceroJson,
+        tercero_lugar_referencia: lugarClean || null,
+        tercero_telefono: telClean || null,
+        foto_entrega_url: fotoClean || ped.foto_entrega_url || null,
         latitud: usarAlt && altJson?.latitud != null ? Number(altJson.latitud) : (latitud ?? ped.latitud ?? null),
         longitud: usarAlt && altJson?.longitud != null ? Number(altJson.longitud) : (longitud ?? ped.longitud ?? null)
     };
@@ -616,24 +708,47 @@ async function registrarIncidenciaAusenteNodoLocal(client, { pedidoId, motivo = 
     };
 }
 
-function construirMensajeInicioRutaNodoLocal({ nombreMarca, codigoPedido, vecinoNombre }) {
+function construirMensajeInicioRutaNodoLocal({ nombreMarca, codigoPedido, vecinoNombre, ventanaHoraria = '' }) {
     const marca = sanitizarTextoMarcaBlancaLogistica(nombreMarca || 'Nuestra tienda', 'Nuestra tienda');
     const vecino = sanitizarTextoMarcaBlancaLogistica(vecinoNombre || '', '');
+    const win = sanitizarTextoMarcaBlancaLogistica(ventanaHoraria || '', '');
     const saludo = vecino ? `Hola *${vecino}*, te` : 'Te';
-    const msg = `🚚 *Pedido en camino*\n\n${saludo} avisamos que tu pedido *#${codigoPedido}* de *${marca}* ya salió en reparto hacia tu domicilio.\n\n¡Muchas gracias!`;
+    const lineaHora = win ? `\n🕒 Estimamos pasar hoy entre las *${win}*.` : '';
+    const msg = `🚚 *Pedido en camino*\n\n${saludo} avisamos que tu pedido *#${codigoPedido}* de *${marca}* ya salió en reparto hacia tu domicilio.${lineaHora}\n\n¡Muchas gracias!`;
     if (/\blamda\b/i.test(msg)) {
         throw new Error('Bloqueo Marca Blanca: el mensaje de inicio de ruta contiene una mención prohibida.');
     }
     return msg;
 }
 
-function construirMensajeEntregaNodoLocal({ nombreMarca, codigoPedido, vecinoNombre, entregadoEnAlternativo = false, aliasAlternativo = '' }) {
+function construirMensajeEntregaNodoLocal({
+    nombreMarca,
+    codigoPedido,
+    vecinoNombre,
+    entregadoEnAlternativo = false,
+    aliasAlternativo = '',
+    entregadoATercero = false,
+    receptorNombre = '',
+    terceroLugarReferencia = '',
+    terceroTelefono = ''
+}) {
     const marca = sanitizarTextoMarcaBlancaLogistica(nombreMarca || 'Nuestra tienda', 'Nuestra tienda');
     const vecino = sanitizarTextoMarcaBlancaLogistica(vecinoNombre || '', '');
     const aliasClean = sanitizarTextoMarcaBlancaLogistica(aliasAlternativo || 'Alternativo', 'Alternativo');
-    const saludo = vecino ? `Hola *${vecino}*, tu` : 'Tu';
-    const sufijoAlt = entregadoEnAlternativo ? ` en tu punto alternativo (*${aliasClean}*)` : '';
-    const msg = `✅ *Pedido Entregado*\n\n${saludo} pedido *#${codigoPedido}* de *${marca}* fue entregado correctamente${sufijoAlt}.\n\n¡Muchas gracias por tu compra!`;
+    const saludo = vecino ? `Hola *${vecino}*, ` : '';
+
+    let msg = '';
+    if (entregadoATercero) {
+        const recClean = sanitizarTextoMarcaBlancaLogistica(receptorNombre || 'un vecino', 'un vecino');
+        const lugClean = sanitizarTextoMarcaBlancaLogistica(terceroLugarReferencia || 'cerca de tu domicilio', 'cerca de tu domicilio');
+        const telClean = String(terceroTelefono || '').trim();
+        const telStr = telClean ? ` (Tel: ${telClean})` : '';
+        msg = `✅ *Pedido Entregado*\n\n${saludo}entregamos tu pedido *#${codigoPedido}* de *${marca}*.\nLo recibió *${recClean}* en *${lugClean}*${telStr}.\n\n¡Muchas gracias por tu compra!`;
+    } else {
+        const inicio = vecino ? `Hola *${vecino}*, tu` : 'Tu';
+        const sufijoAlt = entregadoEnAlternativo ? ` en tu punto alternativo (*${aliasClean}*)` : '';
+        msg = `✅ *Pedido Entregado*\n\n${inicio} pedido *#${codigoPedido}* de *${marca}* fue entregado correctamente${sufijoAlt}.\n\n¡Muchas gracias por tu compra!`;
+    }
     if (/\blamda\b/i.test(msg)) {
         throw new Error('Bloqueo Marca Blanca: el mensaje de entrega contiene una mención prohibida.');
     }

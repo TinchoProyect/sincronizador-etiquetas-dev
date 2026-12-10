@@ -1895,6 +1895,8 @@ async function obtenerFichaDetalleNodo(idOrSlug, { calcularProximaEntregaFn = nu
                     COALESCE(npv.costo_empaque_lamda, 0)::numeric(14,2) AS costo_empaque_lamda,
                     npv.ganancia_total_gestor,
                     npv.tracking_token, npv.hito_tracking_actual, npv.created_at,
+                    npv.ventana_estimada_desde, npv.ventana_estimada_hasta, npv.ventana_estimada_label,
+                    npv.entregado_a_tercero, npv.entrega_tercero_json, npv.foto_entrega_url,
                     npv.cliente_confirmo_recepcion_at, npv.calificacion_estrellas, npv.calificacion_comentario, npv.calificacion_at,
                     nle.codigo_canasto,
                     COALESCE(it.total_unidades, 0)::int AS total_unidades,

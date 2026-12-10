@@ -171,23 +171,52 @@ function construirMensajePresupuesto({ numero = '', esPedido = false } = {}) {
         : `Adjuntamos ${tipo}.\nMuchas gracias.`;
 }
 
-function construirMensajeInicioRuta({ textoPedidos = '', numeroPedido = '' } = {}) {
+function construirMensajeInicioRuta({ textoPedidos = '', numeroPedido = '', ventanaHoraria = '' } = {}) {
     const txt = String(textoPedidos || '').trim();
-    if (txt) {
-        return `LAMDA en camino con su ${txt}.\nMuchas gracias.`;
-    }
     const nro = String(numeroPedido || '').trim();
-    if (nro) {
-        return `LAMDA en camino con su pedido #${nro}.\nMuchas gracias.`;
+    const win = String(ventanaHoraria || '').trim();
+    const sufijoHora = win ? ` Estimamos pasar entre las ${win}.` : '';
+
+    if (txt) {
+        return `LAMDA en camino con su ${txt}.${sufijoHora}\nMuchas gracias.`;
     }
-    return 'LAMDA en camino con su pedido.\nMuchas gracias.';
+    if (nro) {
+        return `LAMDA en camino con su pedido #${nro}.${sufijoHora}\nMuchas gracias.`;
+    }
+    return `LAMDA en camino con su pedido.${sufijoHora}\nMuchas gracias.`;
 }
 
-function construirMensajeEntregaConfirmada({ numeroPedido = '' } = {}) {
+function construirMensajeEntregaConfirmada({
+    numeroPedido = '',
+    entregadoATercero = false,
+    receptorNombre = '',
+    terceroLugarReferencia = '',
+    terceroTelefono = ''
+} = {}) {
     const nro = String(numeroPedido || '').trim();
-    return nro
-        ? `Pedido #${nro} entregado.\nMuchas gracias.`
-        : 'Pedido entregado.\nMuchas gracias.';
+    const prefijo = nro ? `Pedido #${nro} entregado.` : 'Pedido entregado.';
+
+    if (entregadoATercero) {
+        const rec = String(receptorNombre || '').trim();
+        const lug = String(terceroLugarReferencia || '').trim();
+        const tel = String(terceroTelefono || '').trim();
+        const partes = [];
+        if (rec && lug) {
+            partes.push(`Lo recibió ${rec} en ${lug}`);
+        } else if (rec) {
+            partes.push(`Lo recibió ${rec}`);
+        } else if (lug) {
+            partes.push(`Dejado en ${lug}`);
+        }
+        if (tel) {
+            partes.push(`(Tel: ${tel})`);
+        }
+        if (partes.length > 0) {
+            return `${prefijo} ${partes.join(' ')}.\nMuchas gracias.`;
+        }
+    }
+
+    return `${prefijo}\nMuchas gracias.`;
 }
 
 module.exports = {

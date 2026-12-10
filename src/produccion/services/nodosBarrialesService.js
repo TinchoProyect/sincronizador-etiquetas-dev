@@ -8127,7 +8127,13 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
                 ADD COLUMN IF NOT EXISTS cliente_confirmo_recepcion_at TIMESTAMPTZ,
                 ADD COLUMN IF NOT EXISTS calificacion_estrellas SMALLINT,
                 ADD COLUMN IF NOT EXISTS calificacion_comentario TEXT,
-                ADD COLUMN IF NOT EXISTS calificacion_at TIMESTAMPTZ;
+                ADD COLUMN IF NOT EXISTS calificacion_at TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS ventana_estimada_desde TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS ventana_estimada_hasta TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS ventana_estimada_label VARCHAR(80),
+                ADD COLUMN IF NOT EXISTS entregado_a_tercero BOOLEAN NOT NULL DEFAULT false,
+                ADD COLUMN IF NOT EXISTS entrega_tercero_json JSONB,
+                ADD COLUMN IF NOT EXISTS foto_entrega_url TEXT;
 
             DO $$
             BEGIN
@@ -8145,6 +8151,10 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
             CREATE INDEX IF NOT EXISTS idx_nodos_pedidos_calificacion_nodo
                 ON public.nodos_pedidos_vecinos (nodo_id, calificacion_at DESC)
                 WHERE calificacion_estrellas IS NOT NULL;
+
+            CREATE INDEX IF NOT EXISTS idx_nodos_pedidos_entrega_tercero
+                ON public.nodos_pedidos_vecinos (nodo_id, fecha_entregado_vecino DESC)
+                WHERE entregado_a_tercero = true;
 
             ALTER TABLE public.nodos_lotes_estacion
                 ADD COLUMN IF NOT EXISTS total_retencion_iva_margen NUMERIC(14,2) NOT NULL DEFAULT 0.00,
@@ -12968,6 +12978,12 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             domicilio_estructurado: migrarDomicilioLegacyALimpio(p),
             capacidades_gestion: capsPedido,
             reintegro_pendiente_monto: Number(p.reintegro_pendiente_monto || 0),
+            ventana_estimada_desde: p.ventana_estimada_desde || null,
+            ventana_estimada_hasta: p.ventana_estimada_hasta || null,
+            ventana_estimada_label: p.ventana_estimada_label || null,
+            entregado_a_tercero: Boolean(p.entregado_a_tercero),
+            entrega_tercero: (p.entrega_tercero_json && typeof p.entrega_tercero_json === 'object') ? p.entrega_tercero_json : null,
+            foto_entrega_url: p.foto_entrega_url || null,
             cliente_confirmo_recepcion_at: p.cliente_confirmo_recepcion_at || null,
             calificacion_estrellas: p.calificacion_estrellas != null ? Number(p.calificacion_estrellas) : null,
             calificacion_comentario: p.calificacion_comentario || null,
@@ -26916,6 +26932,9 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
         fecha_entrega_comprometida: pedidoRow.fecha_entrega_comprometida || null,
         fecha_entrega_label: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(pedidoRow.fecha_entrega_label || ''),
         ventana_horaria_label: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(pedidoRow.ventana_horaria_label || ''),
+        ventana_estimada_desde: pedidoRow.ventana_estimada_desde || null,
+        ventana_estimada_hasta: pedidoRow.ventana_estimada_hasta || null,
+        ventana_estimada_label: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(pedidoRow.ventana_estimada_label || ''),
         ruta_maestra_id: pedidoRow.ruta_maestra_id ? Number(pedidoRow.ruta_maestra_id) : null,
         medio_pago: pedidoRow.medio_pago,
         estado_pago: pedidoRow.estado_pago,
@@ -26951,6 +26970,11 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
             ? pedidoRow.entrega_alternativa_json
             : null,
         entregado_en_alternativo: Boolean(pedidoRow.entregado_en_alternativo),
+        entregado_a_tercero: Boolean(pedidoRow.entregado_a_tercero),
+        entrega_tercero: (pedidoRow.entrega_tercero_json && typeof pedidoRow.entrega_tercero_json === 'object')
+            ? pedidoRow.entrega_tercero_json
+            : null,
+        foto_entrega_url: pedidoRow.foto_entrega_url || null,
         cliente_confirmo_recepcion_at: pedidoRow.cliente_confirmo_recepcion_at || null,
         calificacion_estrellas: pedidoRow.calificacion_estrellas != null ? Number(pedidoRow.calificacion_estrellas) : null,
         calificacion_comentario: pedidoRow.calificacion_comentario || null,

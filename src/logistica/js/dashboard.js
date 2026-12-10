@@ -2081,8 +2081,20 @@ function renderizarTarjetaRuta(ruta) {
                                 const yaCompletado = p.estado_logistico === 'ENTREGADO' || p.estado_logistico === 'RETIRADO' || p.estado === 'Entregado' || p.estado === 'Retirado' || p.estado_ruta === 'VISITADO' || p.estado_entrega_lamda === 'ENTREGADO';
 
                                 if (esNodoLocalP) {
+                                    const etaNlHtml = p.ventana_estimada_label
+                                        ? `<span style="padding: 0.1rem 0.35rem; font-size: 0.68rem; border-radius: 0.25rem; font-weight: 700; color: #1d4ed8; background: #eff6ff; border: 1px solid #bfdbfe;" title="Ventana horaria estimada">🕒 ${p.ventana_estimada_label}</span>`
+                                        : '';
+                                    const terceroNlHtml = (p.entregado_a_tercero && p.entrega_tercero)
+                                        ? `<span style="padding: 0.1rem 0.35rem; font-size: 0.68rem; border-radius: 0.25rem; font-weight: 700; color: #92400e; background: #fef3c7; border: 1px solid #fcd34d;" title="Recibió tercero: ${p.entrega_tercero.nombre || 'Tercero'} · ${p.entrega_tercero.lugar_referencia || ''}${p.entrega_tercero.telefono ? ` · Tel: ${p.entrega_tercero.telefono}` : ''}">🤝 ${p.entrega_tercero.nombre || 'Tercero'}</span>`
+                                        : '';
+                                    const fotoNlHtml = p.foto_entrega_url
+                                        ? `<a href="${p.foto_entrega_url}" target="_blank" onclick="event.stopPropagation();" style="padding: 0.1rem 0.35rem; font-size: 0.68rem; border-radius: 0.25rem; font-weight: 700; color: #047857; background: #ecfdf5; border: 1px solid #a7f3d0; text-decoration: none;" title="Ver foto de entrega">📷 Foto</a>`
+                                        : '';
                                     return `
-                                    <div style="display:flex; gap:3px; align-items:center; justify-content:flex-end;">
+                                    <div style="display:flex; flex-wrap:wrap; gap:3px; align-items:center; justify-content:flex-end;">
+                                        ${etaNlHtml}
+                                        ${terceroNlHtml}
+                                        ${fotoNlHtml}
                                         ${(esArmando && !yaCompletado) ? `
                                             <button class="btn-icon-danger"
                                                     onclick="event.stopPropagation(); quitarPedidoDeRuta(${rutaId}, '${p.id}')"
@@ -2139,6 +2151,8 @@ function renderizarTarjetaRuta(ruta) {
 
                                 return `
                                 <div style="display:flex; flex-wrap:wrap; gap:3px; align-items:center; justify-content:flex-end;">
+                                    ${p.ventana_estimada_label ? `<span style="padding: 0.1rem 0.35rem; font-size: 0.68rem; border-radius: 0.25rem; font-weight: 700; color: #1d4ed8; background: #eff6ff; border: 1px solid #bfdbfe;" title="Ventana horaria estimada">🕒 ${p.ventana_estimada_label}</span>` : ''}
+                                    ${p.entregado_a_tercero ? `<span style="padding: 0.1rem 0.35rem; font-size: 0.68rem; border-radius: 0.25rem; font-weight: 700; color: #92400e; background: #fef3c7; border: 1px solid #fcd34d;" title="Recibió tercero: ${p.entrega_receptor_nombre || 'Tercero'}${p.entrega_tercero_lugar ? ` · ${p.entrega_tercero_lugar}` : ''}${p.entrega_tercero_telefono ? ` · Tel: ${p.entrega_tercero_telefono}` : ''}">🤝 ${p.entrega_receptor_nombre || 'Tercero'}</span>` : ''}
                                     ${(esArmando && !yaCompletado) ? `
                                         <button class="btn-icon-danger" 
                                                 onclick="event.stopPropagation(); quitarPedidoDeRuta(${rutaId}, '${p.id}')"
@@ -2323,7 +2337,16 @@ function agruparPresupuestosEnParadas(presupuestos) {
     const mapaParadas = new Map(); // Key: "idClienteNorm_idDomicilio"
 
     presupuestos.forEach(p => {
-        if (esNodoLocalItem(p)) return;
+        if (esNodoLocalItem(p)) {
+            const key = `NL_${p.pedido_nodo_id || String(p.id).replace(/^NL-/i, '')}`;
+            if (!mapaParadas.has(key)) {
+                const nuevaParada = { key, presupuestos: [] };
+                paradas.push(nuevaParada);
+                mapaParadas.set(key, nuevaParada);
+            }
+            mapaParadas.get(key).presupuestos.push(p);
+            return;
+        }
         const cid = normClienteId(p);
         const esSobre = String(p.id).startsWith('SOB-') || p.es_sobre_efectivo === true || p.estado === 'Sobre de Efectivo';
         // Si es un sobre de un cliente que ya tiene parada en la ruta, o si no tiene domicilio propio, unificar con el domicilio del cliente en la ruta
@@ -3212,18 +3235,24 @@ async function iniciarRuta(rutaId) {
 
     // 1. Mostrar loader breve y consultar destinatarios
     Swal.fire({
-        title: 'Preparando ruta...',
-        html: '<div style="font-size:0.9rem; color:#64748b;">Obteniendo clientes y datos de contacto...</div>',
+        title: 'Calculando ruta y horarios...',
+        html: '<div style="font-size:0.9rem; color:#64748b;">Obteniendo clientes y calculando ventanas horarias estimadas...</div>',
         allowOutsideClick: false,
         didOpen: () => Swal.showLoading()
     });
 
+    const consultarDestinatariosDesktop = async (margenMin) => {
+        const resp = await fetch(`/api/logistica/rutas/${rutaId}/destinatarios-inicio?margen_salida_min=${encodeURIComponent(margenMin || 0)}`);
+        return resp.json();
+    };
+
     let clientesRuta = [];
+    let resumenEta = null;
     try {
-        const resp = await fetch(`/api/logistica/rutas/${rutaId}/destinatarios-inicio`);
-        const d = await resp.json();
+        const d = await consultarDestinatariosDesktop(0);
         if (d.success && Array.isArray(d.clientes)) {
             clientesRuta = d.clientes;
+            resumenEta = d.resumen_eta || null;
         }
     } catch (e) {
         console.warn('[DASHBOARD] Error consultando destinatarios de inicio:', e.message);
@@ -3259,11 +3288,12 @@ async function iniciarRuta(rutaId) {
         return;
     }
 
-    // 2. Construir listado de clientes
-    const conWhatsApp = clientesRuta.filter(c => c.tiene_whatsapp);
-    let cantSeleccionados = conWhatsApp.length;
+    // 2. Construir listado de clientes + ventanas ETA
+    let margenSalidaDesktop = 0;
+    let incluirHorarioDesktop = true;
+    const escDesktop = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-    const listaHtml = clientesRuta.map((c, idx) => {
+    const generarListaHtmlDesktop = (lista) => lista.map((c, idx) => {
         const partesBadge = [];
         if (c.tipo_parada === 'ENTREGA_NODO_LOCAL') partesBadge.push(`🛵 ${c.nodo_nombre_marca || 'Tienda'} #${c.codigo_pedido || ''}`);
         else if (Array.isArray(c.pedidos) && c.pedidos.length > 0) partesBadge.push(`📦 Pedido #${c.pedidos.join(', #')}`);
@@ -3276,11 +3306,19 @@ async function iniciarRuta(rutaId) {
         else if (c.tipo_parada === 'SOLO_RETIRO') badgeStyle = 'background: #ffedd5; color: #c2410c;';
         else if (partesBadge.length > 1) badgeStyle = 'background: #e0e7ff; color: #3730a3;';
 
-        const badgeTipo = `<span style="${badgeStyle} padding: 2px 6px; border-radius: 4px; font-size: 0.72rem; font-weight: bold;">${partesBadge.join(' + ')}</span>`;
+        const badgeTipo = `<span style="${badgeStyle} padding: 2px 6px; border-radius: 4px; font-size: 0.72rem; font-weight: bold;">${escDesktop(partesBadge.join(' + '))}</span>`;
+
+        const badgeEta = !c.sin_coordenadas && c.ventana_label
+            ? `<span style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:2px 6px; border-radius:4px; font-size:0.71rem; font-weight:800;">🕒 ${escDesktop(c.ventana_label)}${c.eta_puntual_hora ? ` (aprox. ${escDesktop(c.eta_puntual_hora)})` : ''}</span>`
+            : `<span style="background:#fef3c7; color:#92400e; border:1px solid #fcd34d; padding:2px 6px; border-radius:4px; font-size:0.71rem; font-weight:700;">⚠️ Sin GPS${c.ventana_label ? ` · Est. ${escDesktop(c.ventana_label)}` : ''}</span>`;
+
+        const alertaFranja = c.fuera_de_franja_cliente && c.franja_cliente_label
+            ? `<div style="font-size:0.73rem; color:#b45309; background:#fef3c7; border:1px solid #f59e0b; padding:3px 6px; border-radius:4px; margin-top:4px; font-weight:800;">⚠️ Cliente pidió ${escDesktop(c.franja_cliente_label)} (cae fuera de su franja)</div>`
+            : '';
 
         const infoContacto = c.tiene_whatsapp
             ? `<div style="font-size: 0.75rem; color: #059669; font-weight: 600; margin-top: 2px; display: flex; align-items: center; gap: 4px;">
-                 <span>📱</span> <span>${c.destinatarios.map(d => `${d.nombre}: ${d.numero}`).join(' • ')}</span>
+                 <span>📱</span> <span>${escDesktop(c.destinatarios.map(d => `${d.nombre}: ${d.numero}`).join(' • '))}</span>
                </div>`
             : `<div style="font-size: 0.72rem; color: #dc2626; font-weight: bold; margin-top: 2px;">
                  ⚠️ Sin WhatsApp configurado
@@ -3296,24 +3334,82 @@ async function iniciarRuta(rutaId) {
                 <div style="flex: 1; min-width: 0;">
                     <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap;">
                         <span style="font-weight: 700; font-size: 0.88rem; color: #1e293b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                            ${idx + 1}. ${c.nombre}
+                            ${idx + 1}. ${escDesktop(c.nombre)}
                         </span>
-                        ${badgeTipo}
+                        <div style="display:flex; gap:4px; flex-wrap:wrap;">${badgeTipo}${badgeEta}</div>
                     </div>
                     <div style="font-size: 0.76rem; color: #64748b; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                        📍 ${c.direccion}
+                        📍 ${escDesktop(c.direccion)}
                     </div>
+                    ${alertaFranja}
                     ${infoContacto}
                 </div>
             </div>
         `;
     }).join('');
 
+    const generarPreviewHtmlDesktop = (lista, incluirEta) => {
+        const sampleLamda = lista.find(c => c.tipo_parada !== 'ENTREGA_NODO_LOCAL' && c.tipo_parada !== 'VISITA_COMERCIAL');
+        const sampleNodo = lista.find(c => c.tipo_parada === 'ENTREGA_NODO_LOCAL');
+        const partes = [];
+        if (sampleLamda) {
+            const txtPed = (Array.isArray(sampleLamda.pedidos) && sampleLamda.pedidos.length > 0)
+                ? (sampleLamda.pedidos.length > 1 ? `pedidos #${sampleLamda.pedidos.join(', #')}` : `pedido #${sampleLamda.pedidos[0]}`)
+                : 'pedido';
+            const etaL = (incluirEta && sampleLamda.ventana_label)
+                ? ` Estimamos pasar entre las ${sampleLamda.ventana_label}.`
+                : '';
+            partes.push(`<div><strong>LAMDA (sobrio):</strong> <em>"LAMDA en camino con su ${escDesktop(txtPed)}.${escDesktop(etaL)} Muchas gracias."</em></div>`);
+        }
+        if (sampleNodo) {
+            const marca = sampleNodo.nodo_nombre_marca || 'Tienda';
+            const nombreN = sampleNodo.nombre || '';
+            const codN = sampleNodo.codigo_pedido || '';
+            const saludoN = nombreN ? `Hola ${nombreN}, te` : 'Te';
+            const etaN = (incluirEta && sampleNodo.ventana_label)
+                ? ` Estimamos pasar hoy entre las ${sampleNodo.ventana_label}.`
+                : '';
+            partes.push(`<div style="margin-top:6px;"><strong>${escDesktop(marca)} (Marca Blanca):</strong> <em>"${escDesktop(saludoN)} avisamos que tu pedido #${escDesktop(codN)} de ${escDesktop(marca)} ya salió en reparto hacia tu domicilio.${escDesktop(etaN)} ¡Muchas gracias!"</em></div>`);
+        }
+        if (partes.length === 0) {
+            return '<em>Se enviará el aviso correspondiente a cada destinatario seleccionado.</em>';
+        }
+        return partes.join('');
+    };
+
+    const textoOrigenDesktop = (res) => {
+        if (!res) return 'Calculando recorrido...';
+        const origenNom = res.origen_usado?.nombre || 'Base';
+        const motorTxt = res.fuente_calculo === 'GOOGLE_DIRECTIONS' ? 'Tránsito Google' : 'Estimación local';
+        const distTxt = res.distancia_total_km != null ? ` · ${res.distancia_total_km} km` : '';
+        const minTxt = res.tiempo_estimado_min != null ? ` · ~${res.tiempo_estimado_min} min totales` : '';
+        return `Origen: ${origenNom} · ${motorTxt}${distTxt}${minTxt}`;
+    };
+
+    const conWhatsApp = clientesRuta.filter(c => c.tiene_whatsapp);
+    let cantSeleccionados = conWhatsApp.length;
+
     const modalHtml = `
         <div style="font-family: inherit; width: 100%; box-sizing: border-box;">
-            <p style="font-size: 0.88rem; color: #475569; margin: 0 0 12px 0; text-align: center;">
-                Seleccione a qué clientes desea notificar por WhatsApp que la logística está en camino:
+            <p style="font-size: 0.88rem; color: #475569; margin: 0 0 10px 0; text-align: center;">
+                Verificá los horarios estimados y seleccioná a qué clientes notificar por WhatsApp:
             </p>
+
+            <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:8px 10px; margin-bottom:8px; text-align:left;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+                    <span style="font-size:0.78rem; font-weight:800; color:#334155;">🚚 Salida de camioneta:</span>
+                    <div style="display:flex; gap:5px;">
+                        <button type="button" class="btn-margen-eta-desktop" data-margen="0" style="padding:3px 9px; border-radius:5px; font-size:0.74rem; font-weight:800; cursor:pointer; border:1.5px solid #059669; background:#ecfdf5; color:#065f46;">Salgo ahora</button>
+                        <button type="button" class="btn-margen-eta-desktop" data-margen="15" style="padding:3px 9px; border-radius:5px; font-size:0.74rem; font-weight:700; cursor:pointer; border:1px solid #cbd5e1; background:#fff; color:#475569;">+15 min</button>
+                        <button type="button" class="btn-margen-eta-desktop" data-margen="30" style="padding:3px 9px; border-radius:5px; font-size:0.74rem; font-weight:700; cursor:pointer; border:1px solid #cbd5e1; background:#fff; color:#475569;">+30 min</button>
+                    </div>
+                </div>
+                <label style="display:flex; align-items:center; gap:6px; font-size:0.78rem; font-weight:700; color:#1e293b; cursor:pointer;">
+                    <input type="checkbox" id="chk-incluir-eta-desktop" checked style="width:15px; height:15px; accent-color:#059669;">
+                    <span>🕒 Incluir ventana horaria estimada en el WhatsApp</span>
+                </label>
+                <div id="txt-eta-origen-desktop" style="font-size:0.72rem; color:#64748b; margin-top:4px;">${escDesktop(textoOrigenDesktop(resumenEta))}</div>
+            </div>
 
             <div style="display: flex; justify-content: space-between; align-items: center; background: #f1f5f9; padding: 6px 10px; border-radius: 6px; margin-bottom: 8px;">
                 <span id="txt-contador-desktop" style="font-size: 0.8rem; font-weight: bold; color: #334155;">
@@ -3329,13 +3425,12 @@ async function iniciarRuta(rutaId) {
                 </div>
             </div>
 
-            <div style="max-height: 250px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #ffffff;">
-                ${listaHtml}
+            <div id="lista-clientes-inicio-desktop" style="max-height: 240px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #ffffff;">
+                ${generarListaHtmlDesktop(clientesRuta)}
             </div>
 
-            <div style="margin-top: 10px; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 6px; padding: 8px; font-size: 0.75rem; color: #64748b; text-align: left;">
-                💬 <strong>Mensaje corto a enviar:</strong><br>
-                <em>"Hola {Cliente}, le avisamos que nuestro chofer ya inició el recorrido de entregas de hoy y su orden se encuentra en camino. ¡Pronto estaremos allí!"</em>
+            <div id="preview-msg-inicio-desktop" style="margin-top: 10px; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 6px; padding: 8px; font-size: 0.74rem; color: #475569; text-align: left;">
+                ${generarPreviewHtmlDesktop(clientesRuta, incluirHorarioDesktop)}
             </div>
         </div>
     `;
@@ -3343,6 +3438,7 @@ async function iniciarRuta(rutaId) {
     const result = await Swal.fire({
         title: '🚀 Iniciar Hoja de Ruta',
         html: modalHtml,
+        width: 620,
         showCancelButton: true,
         showDenyButton: true,
         confirmButtonText: `🚀 Iniciar y Notificar (${cantSeleccionados})`,
@@ -3369,10 +3465,12 @@ async function iniciarRuta(rutaId) {
                     btnConfirm.innerText = `🚀 Iniciar y Notificar (${cantSeleccionados})`;
                 }
             };
-
-            document.querySelectorAll('.chk-cliente-inicio-desktop').forEach(chk => {
-                chk.addEventListener('change', updateCount);
-            });
+            const bindChkDesktop = () => {
+                document.querySelectorAll('.chk-cliente-inicio-desktop').forEach(chk => {
+                    chk.addEventListener('change', updateCount);
+                });
+            };
+            bindChkDesktop();
 
             document.getElementById('btn-desktop-sel-todos')?.addEventListener('click', () => {
                 getCheckboxes().forEach(c => c.checked = true);
@@ -3382,6 +3480,51 @@ async function iniciarRuta(rutaId) {
             document.getElementById('btn-desktop-des-todos')?.addEventListener('click', () => {
                 getCheckboxes().forEach(c => c.checked = false);
                 updateCount();
+            });
+
+            document.getElementById('chk-incluir-eta-desktop')?.addEventListener('change', (e) => {
+                incluirHorarioDesktop = Boolean(e.target.checked);
+                const prevEl = document.getElementById('preview-msg-inicio-desktop');
+                if (prevEl) prevEl.innerHTML = generarPreviewHtmlDesktop(clientesRuta, incluirHorarioDesktop);
+            });
+
+            document.querySelectorAll('.btn-margen-eta-desktop').forEach((btn) => {
+                btn.addEventListener('click', async () => {
+                    const nuevoMargen = Number(btn.getAttribute('data-margen') || 0);
+                    if (nuevoMargen === margenSalidaDesktop) return;
+                    margenSalidaDesktop = nuevoMargen;
+                    document.querySelectorAll('.btn-margen-eta-desktop').forEach((b) => {
+                        const active = Number(b.getAttribute('data-margen')) === margenSalidaDesktop;
+                        b.style.border = active ? '1.5px solid #059669' : '1px solid #cbd5e1';
+                        b.style.background = active ? '#ecfdf5' : '#ffffff';
+                        b.style.color = active ? '#065f46' : '#475569';
+                        b.style.fontWeight = active ? '800' : '700';
+                    });
+                    const checkedIds = new Set(Array.from(document.querySelectorAll('.chk-cliente-inicio-desktop:checked')).map(el => el.getAttribute('data-id')));
+                    const txtOrig = document.getElementById('txt-eta-origen-desktop');
+                    if (txtOrig) txtOrig.textContent = 'Recalculando ventanas horarias...';
+                    try {
+                        const d = await consultarDestinatariosDesktop(margenSalidaDesktop);
+                        if (d.success && Array.isArray(d.clientes)) {
+                            clientesRuta = d.clientes;
+                            resumenEta = d.resumen_eta || null;
+                            const listaEl = document.getElementById('lista-clientes-inicio-desktop');
+                            if (listaEl) {
+                                listaEl.innerHTML = generarListaHtmlDesktop(clientesRuta);
+                                document.querySelectorAll('.chk-cliente-inicio-desktop:not(:disabled)').forEach((chk) => {
+                                    chk.checked = checkedIds.has(chk.getAttribute('data-id'));
+                                });
+                                bindChkDesktop();
+                                updateCount();
+                            }
+                            const prevEl = document.getElementById('preview-msg-inicio-desktop');
+                            if (prevEl) prevEl.innerHTML = generarPreviewHtmlDesktop(clientesRuta, incluirHorarioDesktop);
+                            if (txtOrig) txtOrig.textContent = textoOrigenDesktop(resumenEta);
+                        }
+                    } catch (errRecalc) {
+                        if (txtOrig) txtOrig.textContent = `⚠️ Error recalculando: ${errRecalc.message}`;
+                    }
+                });
             });
         }
     });
@@ -3409,7 +3552,9 @@ async function iniciarRuta(rutaId) {
             body: JSON.stringify({ 
                 estado: 'EN_CAMINO',
                 notificar_clientes: notificar,
-                clientes_ids: selectedIds
+                clientes_ids: selectedIds,
+                incluir_horario: incluirHorarioDesktop,
+                margen_salida_min: margenSalidaDesktop
             })
         });
 

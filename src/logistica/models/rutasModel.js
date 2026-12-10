@@ -177,8 +177,17 @@ class RutasModel {
                 p.bloqueo_entrega,
                 p.fecha_asignacion_ruta,
                 p.fecha_entrega_real,
+                p.ventana_estimada_desde,
+                p.ventana_estimada_hasta,
+                p.ventana_estimada_label,
                 p.comprobante_lomasoft,
                 p.id_factura_lomasoft,
+                COALESCE(ev.entregado_a_tercero, false) as entregado_a_tercero,
+                ev.receptor_nombre as entrega_receptor_nombre,
+                ev.receptor_vinculo as entrega_receptor_vinculo,
+                ev.tercero_referencia_lugar as entrega_tercero_lugar,
+                ev.tercero_telefono as entrega_tercero_telefono,
+                ev.foto_conformidad_url as entrega_foto_url,
                 COALESCE(
                     (SELECT SUM(pd.cantidad * pd.precio1)
                      FROM presupuestos_detalles pd
@@ -197,6 +206,15 @@ class RutasModel {
             FROM presupuestos p
             INNER JOIN clientes c ON ltrim(p.id_cliente, '0') = c.cliente_id::text
             LEFT JOIN clientes_domicilios cd ON p.id_domicilio_entrega = cd.id
+            LEFT JOIN LATERAL (
+                SELECT e.entregado_a_tercero, e.receptor_nombre, e.receptor_vinculo,
+                       e.tercero_referencia_lugar, e.tercero_telefono, e.foto_conformidad_url
+                FROM public.entregas_eventos e
+                WHERE e.id_presupuesto = p.id
+                  AND e.tipo_evento IN ('ENTREGA', 'ENTREGA_PARCIAL', 'ENTREGA_TERCERO')
+                ORDER BY e.fecha_entrega DESC NULLS LAST, e.id DESC
+                LIMIT 1
+            ) ev ON true
             WHERE p.id_ruta = $1
               AND p.activo = true
               AND COALESCE(p.estado, '') NOT IN ('Anulado', 'Anulado por el Cliente', 'ANULADO')
@@ -772,7 +790,7 @@ class RutasModel {
      * @param {string} nuevoEstado - Nuevo estado
      * @returns {Promise<Object>} Ruta actualizada
      */
-    static async cambiarEstado(id, nuevoEstado) {
+    static async cambiarEstado(id, nuevoEstado, opciones = {}) {
         const client = await pool.connect();
         try {
             await client.query('BEGIN');
@@ -787,7 +805,7 @@ class RutasModel {
 
             const resultado = await client.query(query, [nuevoEstado, id]);
             if (nuevoEstado === 'EN_CAMINO') {
-                await marcarNodosLocalesEnCamino(client, id);
+                await marcarNodosLocalesEnCamino(client, id, opciones);
             } else if (nuevoEstado === 'ARMANDO') {
                 await revertirNodosLocalesAAsignado(client, id);
             } else if (nuevoEstado === 'FINALIZADA') {

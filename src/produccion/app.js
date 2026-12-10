@@ -384,6 +384,7 @@ app.use('/media/nodos', (req, res, next) => {
     const subLower = subPath.toLowerCase();
     const esRutaMediaValida =
         /^\/\d+\/(?:\d+|bienvenida)\/[a-z0-9_-]+\.(?:webp|mp4)$/i.test(subPath) ||
+        /^\/entregas\/\d+\/ent_\d+_[a-f0-9]{16}\.webp$/i.test(subPath) ||
         /^\/catalogo-base\/(?:ancla_principal|ingrediente|producto_base|articulo_sku)\/[a-z0-9_-]+\/[a-z0-9_-]+\.webp$/i.test(subPath) ||
         /^\/biblioteca-lamda\/[a-z0-9_-]+\/[a-z0-9_-]+\.webp$/i.test(subPath) ||
         /^\/grupos\/\d+\/[a-z0-9_-]+\/[a-z0-9_-]+\.webp$/i.test(subPath);

@@ -104,6 +104,16 @@ async function abrirDetalleRutaHistorial(idRuta) {
                         ? `🎯 Visita Preventa (${e.id})`
                         : `${esRetiro ? (esOrdenRetiro ? '🔄 ORDEN DE RETIRO #' : '↩️ Orden de Tratamiento #') : '📦 Pedido #'}${e.id}`));
 
+                const etaBadge = e.ventana_estimada_label
+                    ? `<div style="font-size: 0.76rem; color: #1d4ed8; background: #eff6ff; border: 1px solid #bfdbfe; padding: 2px 7px; border-radius: 4px; display: inline-block; margin-top: 4px; font-weight: 700;">🕒 Ventana estimada: ${e.ventana_estimada_label}</div>`
+                    : '';
+                const terceroBadge = (e.entregado_a_tercero && e.entrega_tercero)
+                    ? `<div style="font-size: 0.78rem; color: #92400e; background: #fef3c7; border-left: 3px solid #d97706; padding: 4px 8px; border-radius: 4px; margin-top: 4px; font-weight: 700;">🤝 Recibió tercero: ${e.entrega_tercero.nombre || 'Tercero'}${e.entrega_tercero.lugar_referencia ? ` · ${e.entrega_tercero.lugar_referencia}` : ''}${e.entrega_tercero.telefono ? ` · Tel: ${e.entrega_tercero.telefono}` : ''}</div>`
+                    : '';
+                const fotoBadge = e.foto_entrega_url
+                    ? `<div style="font-size: 0.76rem; margin-top: 4px;"><a href="${e.foto_entrega_url}" target="_blank" style="color:#047857; font-weight:700; text-decoration:underline;">📷 Ver foto de entrega</a></div>`
+                    : '';
+
                 html += `
                 <div style="border-left: 3px solid ${color}; margin-bottom: 1rem; background: #fff; padding: 12px; border-radius: 0.5rem; box-shadow: 0 1px 3px rgba(0,0,0,0.1);">
                     <div style="font-weight: bold; margin-bottom: 4px; color:#1e293b; display: flex; justify-content: space-between; align-items: center;">
@@ -112,6 +122,9 @@ async function abrirDetalleRutaHistorial(idRuta) {
                     </div>
                     <div style="font-size: 0.95rem; color: #334155; margin-bottom: 4px;">👤 ${e.cliente_nombre}</div>
                     <div style="font-size: 0.8rem; font-weight: bold; color: ${color};">${e.estado_logistico}</div>
+                    ${etaBadge}
+                    ${terceroBadge}
+                    ${fotoBadge}
                     ${articulosHtml}
                 </div>`;
             });

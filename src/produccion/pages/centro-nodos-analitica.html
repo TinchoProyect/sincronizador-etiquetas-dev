@@ -1530,6 +1530,21 @@
                                       ? `<span class="badge-pill" style="background:#dbeafe; color:#1d4ed8;">🔔 Pago informado</span>`
                                       : `<span class="badge-pill" style="background:#fef3c7; color:#92400e;">⏳ Pedido confirmado · Pendiente de pago</span>`)))}
                       </div>
+                      ${p.ventana_estimada_label ? `
+                        <div style="margin-top:4px;">
+                          <span class="badge-pill" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;">🕒 ${esc(p.ventana_estimada_label)}</span>
+                        </div>
+                      ` : ''}
+                      ${(p.entregado_a_tercero && p.entrega_tercero_json) ? `
+                        <div style="margin-top:4px; font-size:0.73rem; color:#92400e; background:#fffbeb; border:1px solid #f59e0b; border-radius:7px; padding:3px 7px; font-weight:700;">
+                          🤝 Tercero: ${esc(p.entrega_tercero_json.nombre || 'Tercero')}${p.entrega_tercero_json.lugar_referencia ? ` · ${esc(p.entrega_tercero_json.lugar_referencia)}` : ''}${p.entrega_tercero_json.telefono ? ` · Tel: ${esc(p.entrega_tercero_json.telefono)}` : ''}
+                          ${p.foto_entrega_url ? ` · <a href="${esc(p.foto_entrega_url)}" target="_blank" rel="noopener" style="color:#b45309; text-decoration:underline;">📷 Ver foto</a>` : ''}
+                        </div>
+                      ` : (p.foto_entrega_url ? `
+                        <div style="margin-top:3px; font-size:0.73rem;">
+                          <a href="${esc(p.foto_entrega_url)}" target="_blank" rel="noopener" style="color:#047857; font-weight:800; text-decoration:underline;">📷 Ver foto</a>
+                        </div>
+                      ` : '')}
                       ${(p.cliente_confirmo_recepcion_at || p.calificacion_estrellas != null || p.calificacion_comentario) ? `
                         <div style="margin-top:4px; font-size:0.73rem; color:#78350f; background:#fffbeb; border:1px solid #fde68a; border-radius:7px; padding:3px 7px;">
                           ${p.cliente_confirmo_recepcion_at ? `<span style="color:#15803d; font-weight:800;">✓ Recibido cliente</span> ` : ''}

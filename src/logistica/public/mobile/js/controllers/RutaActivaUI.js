@@ -229,8 +229,10 @@ function renderizarEntregas() {
                             </span>
                         </div>
                         ${(entrega.domicilio_alias || entrega.franja_corta) ? `<div style="font-size: 0.78rem; font-weight: 800; color: #065f46; background: #d1fae5; padding: 4px 8px; border-radius: 5px; display: inline-block; align-self: flex-start;">${[entrega.domicilio_alias ? `${entrega.domicilio_emoji || '🏠'} ${entrega.domicilio_alias}` : '', entrega.franja_corta ? `🕒 ${entrega.franja_corta}` : ''].filter(Boolean).join(' · ')}</div>` : ''}
+                        ${entrega.ventana_estimada_label ? `<div style="font-size: 0.76rem; font-weight: 800; color: #1d4ed8; background: #eff6ff; padding: 3px 8px; border-radius: 5px; display: inline-block; align-self: flex-start; border: 1px solid #bfdbfe;">🕒 Estimado: ${entrega.ventana_estimada_label}</div>` : ''}
                         ${entrega.alternativa_promovida ? `<div style="font-size: 0.76rem; font-weight: 800; color: #0369a1; background: #e0f2fe; padding: 3px 8px; border-radius: 5px; display: inline-block; align-self: flex-start;">⇄ Destino alternativo promovido</div>` : ''}
                         ${entrega.entregado_en_alternativo ? `<div style="font-size: 0.76rem; font-weight: 800; color: #15803d; background: #dcfce7; padding: 3px 8px; border-radius: 5px; display: inline-block; align-self: flex-start;">✓ Entregado en punto alternativo</div>` : ''}
+                        ${(entrega.entregado_a_tercero && entrega.entrega_tercero) ? `<div style="font-size: 0.78rem; font-weight: 800; color: #92400e; background: #fef3c7; padding: 4px 8px; border-radius: 5px; border-left: 3px solid #d97706;">🤝 Recibió tercero: ${entrega.entrega_tercero.nombre || 'Tercero'}${entrega.entrega_tercero.lugar_referencia ? ` · ${entrega.entrega_tercero.lugar_referencia}` : ''}${entrega.entrega_tercero.telefono ? ` · Tel: ${entrega.entrega_tercero.telefono}` : ''}${entrega.foto_entrega_url ? ` · <a href="${entrega.foto_entrega_url}" target="_blank" style="color:#b45309; text-decoration:underline;">📷 Ver foto</a>` : ''}</div>` : (entrega.foto_entrega_url ? `<div style="font-size: 0.76rem;"><a href="${entrega.foto_entrega_url}" target="_blank" style="color:#047857; font-weight:700;">📷 Ver foto de entrega</a></div>` : '')}
                         ${entrega.referencias_domicilio ? `<div style="font-size: 0.8rem; color: #065f46; background: #ecfdf5; padding: 5px 8px; border-radius: 5px; border-left: 3px solid #10b981;">📝 ${entrega.referencias_domicilio}</div>` : ''}
                         ${entrega.cliente?.telefono ? `<div style="font-size: 0.82rem; font-weight: 700;"><a href="tel:${entrega.cliente.telefono}" style="color: #0284c7; text-decoration: none;">📞 Llamar: ${entrega.cliente.telefono}</a></div>` : ''}
                         ${altNlHtml}
@@ -473,6 +475,8 @@ function renderizarEntregas() {
                         ${entrega.total ? (esOrdenRetiro
                             ? `<div style="font-size: 0.82rem; color: #c2410c; margin-top: 4px; font-weight: 600;">↩️ Valor ref. devolución: $${parseFloat(entrega.total).toFixed(2)}</div>`
                             : `<div style="font-size: 0.85rem; color: #059669; margin-top: 4px;">💰 $${parseFloat(entrega.total).toFixed(2)}</div>`) : ''}
+                        ${entrega.ventana_estimada_label ? `<div style="font-size: 0.74rem; color: #1d4ed8; background: #eff6ff; border: 1px solid #bfdbfe; padding: 2px 7px; border-radius: 4px; display: inline-block; margin-top: 4px; font-weight: 700;">🕒 Estimado: ${entrega.ventana_estimada_label}</div>` : ''}
+                        ${(entrega.entregado_a_tercero && entrega.entrega_tercero) ? `<div style="font-size: 0.76rem; color: #92400e; background: #fef3c7; border-left: 3px solid #d97706; padding: 3px 7px; border-radius: 4px; margin-top: 4px; font-weight: 700;">🤝 Recibió: ${entrega.entrega_tercero.nombre || entrega.entrega_tercero.receptor_nombre || 'Tercero'}${(entrega.entrega_tercero.lugar_referencia || entrega.entrega_tercero.referencia_lugar) ? ` · ${entrega.entrega_tercero.lugar_referencia || entrega.entrega_tercero.referencia_lugar}` : ''}${entrega.entrega_tercero.telefono ? ` · Tel: ${entrega.entrega_tercero.telefono}` : ''}</div>` : ''}
                         ${detalleRetiroHTML}
                     </div>
                     <div style="display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end;">
@@ -1167,17 +1171,32 @@ async function confirmarEntregaNodoLocalUi(presupuestoId) {
         : null;
     const escSwalNl = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+    let nlModoTercero = false;
+    let nlTerceroVinculo = 'Vecino / Comercio cercano';
+    let nlFotoBase64 = null;
+
     const leerDatosFormNl = () => {
         const receptorNombre = document.getElementById('nl-receptor-nombre')?.value.trim();
         if (!receptorNombre) {
             Swal.showValidationMessage('Ingresá quién recibe el paquete');
             return false;
         }
+        const lugarRef = document.getElementById('nl-tercero-lugar')?.value.trim() || '';
+        const telTercero = document.getElementById('nl-tercero-telefono')?.value.trim() || '';
+        if (nlModoTercero && !lugarRef) {
+            Swal.showValidationMessage('Indicá el local, comercio o referencia donde se deja el paquete');
+            return false;
+        }
         return {
             receptor_nombre: receptorNombre,
             receptor_dni: document.getElementById('nl-receptor-dni')?.value.trim() || null,
             observaciones: document.getElementById('nl-receptor-obs')?.value.trim() || null,
-            entregado_en_alternativo: Boolean(document.getElementById('nl-entregado-alternativo')?.checked)
+            entregado_en_alternativo: Boolean(document.getElementById('nl-entregado-alternativo')?.checked),
+            entregado_a_tercero: nlModoTercero,
+            tercero_vinculo: nlModoTercero ? nlTerceroVinculo : null,
+            tercero_referencia_lugar: nlModoTercero ? lugarRef : null,
+            tercero_telefono: nlModoTercero && telTercero ? telTercero : null,
+            foto_entrega: nlFotoBase64 || null
         };
     };
 
@@ -1185,8 +1204,16 @@ async function confirmarEntregaNodoLocalUi(presupuestoId) {
         title: `🛵 Confirmar Entrega #${codPedido}`,
         html: `
             <div style="text-align: left; font-size: 0.9rem; color: #334155;">
-                <div style="background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; padding: 8px 10px; border-radius: 6px; margin-bottom: 12px; font-weight: 700;">
+                <div style="background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; padding: 8px 10px; border-radius: 6px; margin-bottom: 10px; font-weight: 700;">
                     🏷️ ${escSwalNl(marcaNodo)} · 👤 ${escSwalNl(nombreVecinoDef)}
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px;">
+                    <button type="button" id="nl-btn-modo-titular" style="padding: 8px 6px; border-radius: 8px; font-weight: 800; font-size: 0.82rem; cursor: pointer; border: 2px solid #059669; background: #ecfdf5; color: #065f46;">
+                        👤 Recibió titular
+                    </button>
+                    <button type="button" id="nl-btn-modo-tercero" style="padding: 8px 6px; border-radius: 8px; font-weight: 800; font-size: 0.82rem; cursor: pointer; border: 1.5px solid #cbd5e1; background: #f8fafc; color: #475569;">
+                        🏪 Vecino / Comercio
+                    </button>
                 </div>
                 ${altObj ? `
                     <label style="display:flex; align-items:flex-start; gap:8px; background:#fffbeb; border:1.5px solid #f59e0b; padding:9px 10px; border-radius:8px; margin-bottom:12px; cursor:pointer; color:#92400e; font-size:0.84rem; font-weight:800;">
@@ -1194,8 +1221,28 @@ async function confirmarEntregaNodoLocalUi(presupuestoId) {
                         <span>🔁 Entregado en punto alternativo (${escSwalNl(`${altObj.emoji || '📍'} ${altObj.alias || 'Alternativo'}${altObj.direccion_legible ? ` — ${altObj.direccion_legible}` : ''}`)})</span>
                     </label>
                 ` : ''}
-                <label style="display:block; font-weight:700; margin-bottom:4px;">Nombre de quien recibe *</label>
+                <label id="nl-lbl-receptor" style="display:block; font-weight:700; margin-bottom:4px;">Nombre de quien recibe *</label>
                 <input id="nl-receptor-nombre" type="text" value="${nombreVecinoDef.replace(/"/g, '&quot;')}" style="width:100%; padding:8px; border:1px solid #cbd5e1; border-radius:6px; margin-bottom:10px; box-sizing:border-box;">
+                <div id="nl-bloque-tercero" style="display:none; background:#fffbeb; border:1.5px solid #f59e0b; border-radius:8px; padding:10px; margin-bottom:10px;">
+                    <div style="font-size:0.78rem; font-weight:800; color:#92400e; margin-bottom:6px;">📍 ¿Dónde queda guardado el pedido?</div>
+                    <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
+                        <button type="button" class="nl-chip-tercero" data-vinculo="Comercio cercano" data-prefijo="Local cercano: " style="font-size:0.74rem; padding:4px 8px; border-radius:999px; border:1px solid #f59e0b; background:#fef3c7; color:#92400e; font-weight:700; cursor:pointer;">🏪 Local cercano</button>
+                        <button type="button" class="nl-chip-tercero" data-vinculo="Vecino/a" data-prefijo="Vecino/a de " style="font-size:0.74rem; padding:4px 8px; border-radius:999px; border:1px solid #f59e0b; background:#fef3c7; color:#92400e; font-weight:700; cursor:pointer;">🏠 Vecino/a</button>
+                        <button type="button" class="nl-chip-tercero" data-vinculo="Portería / Seguridad" data-prefijo="Portería / Seguridad" style="font-size:0.74rem; padding:4px 8px; border-radius:999px; border:1px solid #f59e0b; background:#fef3c7; color:#92400e; font-weight:700; cursor:pointer;">🛡️ Portería</button>
+                        <button type="button" class="nl-chip-tercero" data-vinculo="Familiar" data-prefijo="Familiar en domicilio" style="font-size:0.74rem; padding:4px 8px; border-radius:999px; border:1px solid #f59e0b; background:#fef3c7; color:#92400e; font-weight:700; cursor:pointer;">👪 Familiar</button>
+                    </div>
+                    <label style="display:block; font-weight:700; font-size:0.82rem; color:#78350f; margin-bottom:4px;">Comercio / lugar / referencia *</label>
+                    <input id="nl-tercero-lugar" type="text" placeholder="Ej: Local de lencería a unos metros, Kiosco esquina..." style="width:100%; padding:8px; border:1px solid #fbbf24; border-radius:6px; margin-bottom:8px; box-sizing:border-box; background:#ffffff;">
+                    <label style="display:block; font-weight:700; font-size:0.82rem; color:#78350f; margin-bottom:4px;">Teléfono de quien recibe (opcional)</label>
+                    <input id="nl-tercero-telefono" type="tel" placeholder="Ej: 221-555-1234" style="width:100%; padding:8px; border:1px solid #fbbf24; border-radius:6px; box-sizing:border-box; background:#ffffff;">
+                </div>
+                <div style="margin-bottom:10px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:8px; padding:8px 10px;">
+                    <input type="file" id="nl-input-foto-entrega" accept="image/*" capture="environment" style="display:none;">
+                    <button type="button" id="nl-btn-foto-entrega" style="background:#ffffff; border:1px solid #94a3b8; color:#334155; padding:6px 10px; border-radius:6px; font-weight:700; font-size:0.8rem; cursor:pointer;">
+                        📷 Foto del local / paquete (opcional)
+                    </button>
+                    <span id="nl-status-foto-entrega" style="font-size:0.76rem; font-weight:700; color:#64748b;">Sin foto</span>
+                </div>
                 <label style="display:block; font-weight:700; margin-bottom:4px;">DNI (opcional)</label>
                 <input id="nl-receptor-dni" type="text" placeholder="Ej: 32123456" style="width:100%; padding:8px; border:1px solid #cbd5e1; border-radius:6px; margin-bottom:10px; box-sizing:border-box;">
                 <label style="display:block; font-weight:700; margin-bottom:4px;">Observaciones de entrega (opcional)</label>
@@ -1210,6 +1257,83 @@ async function confirmarEntregaNodoLocalUi(presupuestoId) {
         confirmButtonColor: '#059669',
         denyButtonColor: '#2563eb',
         cancelButtonColor: '#64748b',
+        didOpen: () => {
+            const btnTitular = document.getElementById('nl-btn-modo-titular');
+            const btnTercero = document.getElementById('nl-btn-modo-tercero');
+            const bloqueTercero = document.getElementById('nl-bloque-tercero');
+            const inputNombre = document.getElementById('nl-receptor-nombre');
+            const lblReceptor = document.getElementById('nl-lbl-receptor');
+            const inputLugar = document.getElementById('nl-tercero-lugar');
+
+            const aplicarModo = (esTercero) => {
+                nlModoTercero = esTercero;
+                if (esTercero) {
+                    btnTercero.style.border = '2px solid #d97706';
+                    btnTercero.style.background = '#fef3c7';
+                    btnTercero.style.color = '#92400e';
+                    btnTitular.style.border = '1.5px solid #cbd5e1';
+                    btnTitular.style.background = '#f8fafc';
+                    btnTitular.style.color = '#475569';
+                    bloqueTercero.style.display = 'block';
+                    lblReceptor.textContent = 'Nombre de quien recibe (vecino/comercio) *';
+                    if (inputNombre && inputNombre.value.trim() === nombreVecinoDef.trim()) {
+                        inputNombre.value = '';
+                        inputNombre.placeholder = 'Ej: Soledad';
+                    }
+                    inputNombre?.focus();
+                } else {
+                    btnTitular.style.border = '2px solid #059669';
+                    btnTitular.style.background = '#ecfdf5';
+                    btnTitular.style.color = '#065f46';
+                    btnTercero.style.border = '1.5px solid #cbd5e1';
+                    btnTercero.style.background = '#f8fafc';
+                    btnTercero.style.color = '#475569';
+                    bloqueTercero.style.display = 'none';
+                    lblReceptor.textContent = 'Nombre de quien recibe *';
+                    if (inputNombre && !inputNombre.value.trim()) {
+                        inputNombre.value = nombreVecinoDef;
+                    }
+                }
+            };
+
+            btnTitular?.addEventListener('click', () => aplicarModo(false));
+            btnTercero?.addEventListener('click', () => aplicarModo(true));
+
+            document.querySelectorAll('.nl-chip-tercero').forEach((chip) => {
+                chip.addEventListener('click', () => {
+                    nlTerceroVinculo = chip.getAttribute('data-vinculo') || 'Vecino / Comercio cercano';
+                    const prefijo = chip.getAttribute('data-prefijo') || '';
+                    if (inputLugar && !inputLugar.value.trim()) {
+                        inputLugar.value = prefijo;
+                    }
+                    inputLugar?.focus();
+                });
+            });
+
+            const btnFoto = document.getElementById('nl-btn-foto-entrega');
+            const inputFoto = document.getElementById('nl-input-foto-entrega');
+            const statusFoto = document.getElementById('nl-status-foto-entrega');
+            btnFoto?.addEventListener('click', () => inputFoto?.click());
+            inputFoto?.addEventListener('change', async (e) => {
+                const file = e.target?.files?.[0];
+                if (!file) return;
+                btnFoto.disabled = true;
+                btnFoto.textContent = '⏳ Procesando...';
+                try {
+                    nlFotoBase64 = await procesarImagen(file, 1000, 'color');
+                    if (statusFoto) {
+                        statusFoto.textContent = '✅ Foto lista';
+                        statusFoto.style.color = '#059669';
+                    }
+                    btnFoto.textContent = '🔄 Cambiar foto';
+                } catch (errFoto) {
+                    Swal.showValidationMessage(`Error procesando foto: ${errFoto.message}`);
+                    btnFoto.textContent = '📷 Foto del local / paquete (opcional)';
+                } finally {
+                    btnFoto.disabled = false;
+                }
+            });
+        },
         preConfirm: leerDatosFormNl,
         preDeny: leerDatosFormNl
     });
@@ -1220,7 +1344,12 @@ async function confirmarEntregaNodoLocalUi(presupuestoId) {
         receptor_nombre: nombreVecinoDef,
         receptor_dni: null,
         observaciones: null,
-        entregado_en_alternativo: false
+        entregado_en_alternativo: false,
+        entregado_a_tercero: false,
+        tercero_vinculo: null,
+        tercero_referencia_lugar: null,
+        tercero_telefono: null,
+        foto_entrega: null
     };
 
     let latitud = null;
@@ -1248,6 +1377,11 @@ async function confirmarEntregaNodoLocalUi(presupuestoId) {
                 receptor_dni: payloadDatos.receptor_dni,
                 observaciones: payloadDatos.observaciones,
                 entregado_en_alternativo: Boolean(payloadDatos.entregado_en_alternativo),
+                entregado_a_tercero: Boolean(payloadDatos.entregado_a_tercero),
+                tercero_vinculo: payloadDatos.tercero_vinculo,
+                tercero_referencia_lugar: payloadDatos.tercero_referencia_lugar,
+                tercero_telefono: payloadDatos.tercero_telefono,
+                foto_entrega: payloadDatos.foto_entrega,
                 latitud,
                 longitud,
                 notificar_cliente: Boolean(isConfirmed)
@@ -1365,22 +1499,49 @@ window.toggleEstadoRuta = async (nuevoEstado) => {
     }
 
     // Caso INICIAR RUTA (nuevoEstado === 'EN_CAMINO'):
-    // 1. Consultar clientes y destinatarios para el modal de inicio
+    // 1. Consultar GPS rápido del chofer (no bloqueante) + destinatarios y ventanas ETA
     Swal.fire({
-        title: 'Preparando ruta...',
-        html: '<div style="font-size:0.9rem; color:#64748b;">Obteniendo clientes y datos de contacto...</div>',
+        title: 'Calculando ruta y horarios...',
+        html: '<div style="font-size:0.9rem; color:#64748b;">Obteniendo clientes y calculando ventanas estimadas de llegada...</div>',
         allowOutsideClick: false,
         didOpen: () => Swal.showLoading()
     });
 
-    let clientesRuta = [];
-    try {
-        const resp = await fetch(`${API_BASE_URL}/api/logistica/movil/rutas/${state.ruta.id}/destinatarios-inicio`, {
+    let origenLatGps = null;
+    let origenLngGps = null;
+    if (navigator.geolocation) {
+        await new Promise((resolve) => {
+            navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                    origenLatGps = pos.coords.latitude;
+                    origenLngGps = pos.coords.longitude;
+                    resolve();
+                },
+                () => resolve(),
+                { timeout: 1200, enableHighAccuracy: false }
+            );
+        });
+    }
+
+    const consultarDestinatariosEta = async (margenMin) => {
+        const qs = new URLSearchParams({ margen_salida_min: String(margenMin || 0) });
+        if (origenLatGps != null && origenLngGps != null) {
+            qs.set('origen_lat', String(origenLatGps));
+            qs.set('origen_lng', String(origenLngGps));
+        }
+        const resp = await fetch(`${API_BASE_URL}/api/logistica/movil/rutas/${state.ruta.id}/destinatarios-inicio?${qs.toString()}`, {
             headers: { 'Authorization': `Bearer ${state.sesion.token}` }
         });
-        const d = await resp.json();
+        return resp.json();
+    };
+
+    let clientesRuta = [];
+    let resumenEta = null;
+    try {
+        const d = await consultarDestinatariosEta(0);
         if (d.success && Array.isArray(d.clientes)) {
             clientesRuta = d.clientes;
+            resumenEta = d.resumen_eta || null;
         }
     } catch (e) {
         console.warn('[INICIAR-RUTA] Error consultando destinatarios de inicio:', e.message);
@@ -1417,11 +1578,12 @@ window.toggleEstadoRuta = async (nuevoEstado) => {
         return;
     }
 
-    // 2. Construir modal interactivo con selección de clientes
-    const conWhatsApp = clientesRuta.filter(c => c.tiene_whatsapp);
-    let cantSeleccionados = conWhatsApp.length;
+    // 2. Construir modal interactivo con selección de clientes + ventanas ETA
+    let margenSalidaMin = 0;
+    let incluirHorarioEstimado = true;
+    const escInicio = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-    const listaHtml = clientesRuta.map((c, idx) => {
+    const generarListaHtmlInicio = (lista) => lista.map((c, idx) => {
         const partesBadge = [];
         if (c.tipo_parada === 'ENTREGA_NODO_LOCAL') partesBadge.push(`🛵 ${c.nodo_nombre_marca || 'Tienda'} #${c.codigo_pedido || ''}`);
         else if (Array.isArray(c.pedidos) && c.pedidos.length > 0) partesBadge.push(`📦 Pedido #${c.pedidos.join(', #')}`);
@@ -1436,19 +1598,24 @@ window.toggleEstadoRuta = async (nuevoEstado) => {
         else if (c.tipo_parada === 'SOLO_RETIRO') badgeStyle = 'background: #ffedd5; color: #c2410c;';
         else if (partesBadge.length > 1) badgeStyle = 'background: #e0e7ff; color: #3730a3;';
 
-        const badgeTipo = `<span style="${badgeStyle} padding: 2px 6px; border-radius: 4px; font-size: 0.7rem; font-weight: bold;">${partesBadge.join(' + ')}</span>`;
+        const badgeTipo = `<span style="${badgeStyle} padding: 2px 6px; border-radius: 4px; font-size: 0.7rem; font-weight: bold;">${escInicio(partesBadge.join(' + '))}</span>`;
 
-        const asuntoMail = c.tipo_parada === 'ENTREGA_NODO_LOCAL' ? '' : encodeURIComponent(`Presentación LAMDA - Distribuidora Mayorista (${c.nombre})`);
-        const cuerpoMail = c.tipo_parada === 'ENTREGA_NODO_LOCAL' ? '' : encodeURIComponent(`Hola equipo de ${c.nombre},\n\nLes escribimos de LAMDA (Elaboradores y Distribuidores Mayoristas de Frutos Secos, Granolas, Barritas y Cereales en Gran La Plata).\n\nHoy vamos a andar recorriendo la zona de ${c.zona || 'su barrio'} y teníamos pensado pasar unos minutos por el local para saludarlos, presentarles brevemente la empresa y acercarles nuestra lista mayorista.\n\n¡Quedamos atentos, muchas gracias!\nEquipo LAMDA`);
+        const badgeEta = !c.sin_coordenadas && c.ventana_label
+            ? `<span style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:2px 6px; border-radius:4px; font-size:0.7rem; font-weight:800;">🕒 ${escInicio(c.ventana_label)}${c.eta_puntual_hora ? ` (aprox. ${escInicio(c.eta_puntual_hora)})` : ''}</span>`
+            : `<span style="background:#fef3c7; color:#92400e; border:1px solid #fcd34d; padding:2px 6px; border-radius:4px; font-size:0.7rem; font-weight:700;">⚠️ Sin GPS${c.ventana_label ? ` · Est. ${escInicio(c.ventana_label)}` : ''}</span>`;
+
+        const alertaFranja = c.fuera_de_franja_cliente && c.franja_cliente_label
+            ? `<div style="font-size:0.72rem; color:#b45309; background:#fef3c7; border:1px solid #f59e0b; padding:3px 6px; border-radius:4px; margin-top:4px; font-weight:800;">⚠️ Cliente pidió ${escInicio(c.franja_cliente_label)} (cae fuera de su franja)</div>`
+            : '';
 
         const infoContacto = c.tiene_whatsapp
             ? `<div style="font-size: 0.75rem; color: #059669; font-weight: 600; margin-top: 2px; display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">
-                 <span>📱</span> <span>${c.destinatarios.map(d => `${d.nombre}: ${d.numero}`).join(' • ')}</span>
-                 ${c.tiene_email && c.tipo_parada !== 'ENTREGA_NODO_LOCAL' ? `<a href="mailto:${c.email}?subject=${asuntoMail}&body=${cuerpoMail}" style="color:#2563eb; text-decoration:underline; margin-left:4px;">✉️ ${c.email}</a>` : ''}
+                 <span>📱</span> <span>${escInicio(c.destinatarios.map(d => `${d.nombre}: ${d.numero}`).join(' • '))}</span>
+                 ${c.tiene_email && c.tipo_parada !== 'ENTREGA_NODO_LOCAL' ? `<span style="color:#475569; margin-left:4px;">✉️ ${escInicio(c.email)}</span>` : ''}
                </div>`
             : (c.tiene_email
-                ? `<div style="font-size: 0.74rem; color: #2563eb; font-weight: bold; margin-top: 2px;">
-                     ✉️ Sin WhatsApp • <a href="mailto:${c.email}?subject=${asuntoMail}&body=${cuerpoMail}" style="color:#2563eb; text-decoration:underline;">Enviar correo a ${c.email}</a>
+                ? `<div style="font-size: 0.74rem; color: #475569; font-weight: bold; margin-top: 2px;">
+                     ✉️ Sin WhatsApp • Correo registrado: ${escInicio(c.email)}
                    </div>`
                 : `<div style="font-size: 0.72rem; color: #dc2626; font-weight: bold; margin-top: 2px;">
                      ⚠️ ${c.tipo_parada === 'VISITA_COMERCIAL' ? 'Visita presencial en frío (sin teléfono aún)' : 'Sin WhatsApp configurado'}
@@ -1464,24 +1631,81 @@ window.toggleEstadoRuta = async (nuevoEstado) => {
                 <div style="flex: 1; min-width: 0;">
                     <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap;">
                         <span style="font-weight: 700; font-size: 0.88rem; color: #1e293b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                            ${idx + 1}. ${c.nombre}
+                            ${idx + 1}. ${escInicio(c.nombre)}
                         </span>
-                        ${badgeTipo}
+                        <div style="display:flex; gap:4px; flex-wrap:wrap;">${badgeTipo}${badgeEta}</div>
                     </div>
                     <div style="font-size: 0.76rem; color: #64748b; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                        📍 ${c.direccion}
+                        📍 ${escInicio(c.direccion)}
                     </div>
+                    ${alertaFranja}
                     ${infoContacto}
                 </div>
             </div>
         `;
     }).join('');
 
+    const generarPreviewHtmlInicio = (lista, incluirEta) => {
+        const sampleLamda = lista.find(c => c.tipo_parada !== 'ENTREGA_NODO_LOCAL' && c.tipo_parada !== 'VISITA_COMERCIAL');
+        const sampleNodo = lista.find(c => c.tipo_parada === 'ENTREGA_NODO_LOCAL');
+        const partes = [];
+        if (sampleLamda) {
+            const txtPed = (Array.isArray(sampleLamda.pedidos) && sampleLamda.pedidos.length > 0)
+                ? (sampleLamda.pedidos.length > 1 ? `pedidos #${sampleLamda.pedidos.join(', #')}` : `pedido #${sampleLamda.pedidos[0]}`)
+                : 'pedido';
+            const etaL = (incluirEta && sampleLamda.ventana_label)
+                ? ` Estimamos pasar entre las ${sampleLamda.ventana_label}.`
+                : '';
+            partes.push(`<div><strong>LAMDA (sobrio):</strong> <em>"LAMDA en camino con su ${escInicio(txtPed)}.${escInicio(etaL)} Muchas gracias."</em></div>`);
+        }
+        if (sampleNodo) {
+            const marca = sampleNodo.nodo_nombre_marca || 'Tienda';
+            const nombreN = sampleNodo.nombre || '';
+            const codN = sampleNodo.codigo_pedido || '';
+            const saludoN = nombreN ? `Hola ${nombreN}, te` : 'Te';
+            const etaN = (incluirEta && sampleNodo.ventana_label)
+                ? ` Estimamos pasar hoy entre las ${sampleNodo.ventana_label}.`
+                : '';
+            partes.push(`<div style="margin-top:6px;"><strong>${escInicio(marca)} (Marca Blanca):</strong> <em>"${escInicio(saludoN)} avisamos que tu pedido #${escInicio(codN)} de ${escInicio(marca)} ya salió en reparto hacia tu domicilio.${escInicio(etaN)} ¡Muchas gracias!"</em></div>`);
+        }
+        if (partes.length === 0) {
+            return '<em>Se enviará el aviso correspondiente a cada destinatario seleccionado.</em>';
+        }
+        return partes.join('');
+    };
+
+    const conWhatsApp = clientesRuta.filter(c => c.tiene_whatsapp);
+    let cantSeleccionados = conWhatsApp.length;
+    const textoOrigenResumen = (res) => {
+        if (!res) return 'Calculando recorrido...';
+        const origenNom = res.origen_usado?.nombre || 'Base';
+        const motorTxt = res.fuente_calculo === 'GOOGLE_DIRECTIONS' ? 'Tránsito Google' : 'Estimación local';
+        const distTxt = res.distancia_total_km != null ? ` · ${res.distancia_total_km} km` : '';
+        const minTxt = res.tiempo_estimado_min != null ? ` · ~${res.tiempo_estimado_min} min totales` : '';
+        return `Origen: ${origenNom} · ${motorTxt}${distTxt}${minTxt}`;
+    };
+
     const modalHtml = `
         <div style="font-family: inherit; width: 100%; box-sizing: border-box;">
-            <p style="font-size: 0.88rem; color: #475569; margin: 0 0 12px 0; text-align: center;">
-                Seleccione a qué clientes desea notificar por WhatsApp que la logística está en camino:
+            <p style="font-size: 0.86rem; color: #475569; margin: 0 0 8px 0; text-align: center;">
+                Verificá los horarios estimados y a qué clientes notificar por WhatsApp:
             </p>
+
+            <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:8px 10px; margin-bottom:8px; text-align:left;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+                    <span style="font-size:0.76rem; font-weight:800; color:#334155;">🚚 Salida de camioneta:</span>
+                    <div style="display:flex; gap:4px;">
+                        <button type="button" class="btn-margen-eta" data-margen="0" style="padding:3px 8px; border-radius:5px; font-size:0.72rem; font-weight:800; cursor:pointer; border:1.5px solid #059669; background:#ecfdf5; color:#065f46;">Salgo ahora</button>
+                        <button type="button" class="btn-margen-eta" data-margen="15" style="padding:3px 8px; border-radius:5px; font-size:0.72rem; font-weight:700; cursor:pointer; border:1px solid #cbd5e1; background:#fff; color:#475569;">+15 min</button>
+                        <button type="button" class="btn-margen-eta" data-margen="30" style="padding:3px 8px; border-radius:5px; font-size:0.72rem; font-weight:700; cursor:pointer; border:1px solid #cbd5e1; background:#fff; color:#475569;">+30 min</button>
+                    </div>
+                </div>
+                <label style="display:flex; align-items:center; gap:6px; font-size:0.76rem; font-weight:700; color:#1e293b; cursor:pointer;">
+                    <input type="checkbox" id="chk-incluir-eta-movil" checked style="width:15px; height:15px; accent-color:#059669;">
+                    <span>🕒 Incluir ventana horaria estimada en el WhatsApp</span>
+                </label>
+                <div id="txt-eta-origen-movil" style="font-size:0.7rem; color:#64748b; margin-top:4px;">${escInicio(textoOrigenResumen(resumenEta))}</div>
+            </div>
 
             <div style="display: flex; justify-content: space-between; align-items: center; background: #f1f5f9; padding: 6px 10px; border-radius: 6px; margin-bottom: 8px;">
                 <span id="txt-contador-modal" style="font-size: 0.8rem; font-weight: bold; color: #334155;">
@@ -1497,13 +1721,12 @@ window.toggleEstadoRuta = async (nuevoEstado) => {
                 </div>
             </div>
 
-            <div style="max-height: 240px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #ffffff;">
-                ${listaHtml}
+            <div id="lista-clientes-inicio-movil" style="max-height: 220px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #ffffff;">
+                ${generarListaHtmlInicio(clientesRuta)}
             </div>
 
-            <div style="margin-top: 10px; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 6px; padding: 8px; font-size: 0.75rem; color: #64748b; text-align: left;">
-                💬 <strong>Mensaje corto a enviar:</strong><br>
-                <em>"Hola {Cliente}, le avisamos que nuestro chofer ya inició el recorrido de entregas de hoy y su orden se encuentra en camino. ¡Pronto estaremos allí!"</em>
+            <div id="preview-msg-inicio-movil" style="margin-top: 8px; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 6px; padding: 8px; font-size: 0.73rem; color: #475569; text-align: left;">
+                ${generarPreviewHtmlInicio(clientesRuta, incluirHorarioEstimado)}
             </div>
         </div>
     `;
@@ -1537,10 +1760,12 @@ window.toggleEstadoRuta = async (nuevoEstado) => {
                     btnConfirm.innerText = `🚀 Iniciar y Notificar (${cantSeleccionados})`;
                 }
             };
-
-            document.querySelectorAll('.chk-cliente-inicio').forEach(chk => {
-                chk.addEventListener('change', updateCount);
-            });
+            const bindCheckboxListeners = () => {
+                document.querySelectorAll('.chk-cliente-inicio').forEach(chk => {
+                    chk.addEventListener('change', updateCount);
+                });
+            };
+            bindCheckboxListeners();
 
             document.getElementById('btn-modal-sel-todos')?.addEventListener('click', () => {
                 getCheckboxes().forEach(c => c.checked = true);
@@ -1550,6 +1775,51 @@ window.toggleEstadoRuta = async (nuevoEstado) => {
             document.getElementById('btn-modal-des-todos')?.addEventListener('click', () => {
                 getCheckboxes().forEach(c => c.checked = false);
                 updateCount();
+            });
+
+            document.getElementById('chk-incluir-eta-movil')?.addEventListener('change', (e) => {
+                incluirHorarioEstimado = Boolean(e.target.checked);
+                const prevEl = document.getElementById('preview-msg-inicio-movil');
+                if (prevEl) prevEl.innerHTML = generarPreviewHtmlInicio(clientesRuta, incluirHorarioEstimado);
+            });
+
+            document.querySelectorAll('.btn-margen-eta').forEach((btn) => {
+                btn.addEventListener('click', async () => {
+                    const nuevoMargen = Number(btn.getAttribute('data-margen') || 0);
+                    if (nuevoMargen === margenSalidaMin) return;
+                    margenSalidaMin = nuevoMargen;
+                    document.querySelectorAll('.btn-margen-eta').forEach((b) => {
+                        const active = Number(b.getAttribute('data-margen')) === margenSalidaMin;
+                        b.style.border = active ? '1.5px solid #059669' : '1px solid #cbd5e1';
+                        b.style.background = active ? '#ecfdf5' : '#ffffff';
+                        b.style.color = active ? '#065f46' : '#475569';
+                        b.style.fontWeight = active ? '800' : '700';
+                    });
+                    const checkedIds = new Set(Array.from(document.querySelectorAll('.chk-cliente-inicio:checked')).map(el => el.getAttribute('data-id')));
+                    const txtOrig = document.getElementById('txt-eta-origen-movil');
+                    if (txtOrig) txtOrig.textContent = 'Recalculando ventanas horarias...';
+                    try {
+                        const d = await consultarDestinatariosEta(margenSalidaMin);
+                        if (d.success && Array.isArray(d.clientes)) {
+                            clientesRuta = d.clientes;
+                            resumenEta = d.resumen_eta || null;
+                            const listaEl = document.getElementById('lista-clientes-inicio-movil');
+                            if (listaEl) {
+                                listaEl.innerHTML = generarListaHtmlInicio(clientesRuta);
+                                document.querySelectorAll('.chk-cliente-inicio:not(:disabled)').forEach((chk) => {
+                                    chk.checked = checkedIds.has(chk.getAttribute('data-id'));
+                                });
+                                bindCheckboxListeners();
+                                updateCount();
+                            }
+                            const prevEl = document.getElementById('preview-msg-inicio-movil');
+                            if (prevEl) prevEl.innerHTML = generarPreviewHtmlInicio(clientesRuta, incluirHorarioEstimado);
+                            if (txtOrig) txtOrig.textContent = textoOrigenResumen(resumenEta);
+                        }
+                    } catch (errRecalc) {
+                        if (txtOrig) txtOrig.textContent = `⚠️ Error recalculando: ${errRecalc.message}`;
+                    }
+                });
             });
         }
     });
@@ -1580,14 +1850,22 @@ window.toggleEstadoRuta = async (nuevoEstado) => {
             body: JSON.stringify({ 
                 estado: 'EN_CAMINO',
                 notificar_clientes: notificar,
-                clientes_ids: selectedIds
+                clientes_ids: selectedIds,
+                incluir_horario: incluirHorarioEstimado,
+                margen_salida_min: margenSalidaMin,
+                origen_lat: origenLatGps,
+                origen_lng: origenLngGps
             })
         });
         const data = await res.json();
         
         if (data.success) {
             state.ruta.estado = 'EN_CAMINO';
-            renderizarEntregas();
+            if (typeof cargarRutaActiva === 'function') {
+                await cargarRutaActiva();
+            } else {
+                renderizarEntregas();
+            }
 
             Swal.fire({
                 icon: 'success',
@@ -2866,18 +3144,68 @@ async function onScanSuccess(decodedText, decodedResult) {
            </div>`
         : '';
 
+    let lamdaModoTercero = false;
+    let lamdaTerceroVinculo = 'Vecino / Comercio cercano';
+
+    const leerDatosTerceroLamda = () => {
+        if (!lamdaModoTercero) {
+            return { entregado_a_tercero: false };
+        }
+        const recNombre = document.getElementById('lamda-receptor-nombre')?.value.trim() || '';
+        const refLugar = document.getElementById('lamda-tercero-lugar')?.value.trim() || '';
+        const telTercero = document.getElementById('lamda-tercero-telefono')?.value.trim() || '';
+        if (!recNombre) {
+            Swal.showValidationMessage('Ingresá el nombre de quien recibe el pedido');
+            return false;
+        }
+        if (!refLugar) {
+            Swal.showValidationMessage('Indicá el comercio, vecino o referencia donde se deja el pedido');
+            return false;
+        }
+        return {
+            entregado_a_tercero: true,
+            receptor_nombre: recNombre,
+            tercero_vinculo: lamdaTerceroVinculo,
+            tercero_referencia_lugar: refLugar,
+            tercero_telefono: telTercero || null
+        };
+    };
+
     const result = await Swal.fire({
         title: '📋 Registro de Conformidad',
         html: `
-            <div style="display: flex; flex-direction: column; gap: 15px; align-items: center; width: 100%; box-sizing: border-box; padding: 5px;">
+            <div style="display: flex; flex-direction: column; gap: 12px; align-items: center; width: 100%; box-sizing: border-box; padding: 5px;">
                 ${headerPedidoHtml}
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%;">
+                    <button type="button" id="lamda-btn-modo-titular" style="padding: 8px 6px; border-radius: 8px; font-weight: 800; font-size: 0.8rem; cursor: pointer; border: 2px solid #2563eb; background: #eff6ff; color: #1e40af;">
+                        👤 Recibió titular / local
+                    </button>
+                    <button type="button" id="lamda-btn-modo-tercero" style="padding: 8px 6px; border-radius: 8px; font-weight: 800; font-size: 0.8rem; cursor: pointer; border: 1.5px solid #cbd5e1; background: #f8fafc; color: #475569;">
+                        🏪 Vecino / Comercio
+                    </button>
+                </div>
+                <div id="lamda-bloque-tercero" style="display:none; width:100%; text-align:left; background:#fffbeb; border:1.5px solid #f59e0b; border-radius:8px; padding:10px; box-sizing:border-box;">
+                    <div style="font-size:0.78rem; font-weight:800; color:#92400e; margin-bottom:6px;">📍 Datos de quien recibe por el cliente</div>
+                    <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
+                        <button type="button" class="lamda-chip-tercero" data-vinculo="Comercio cercano" data-prefijo="Local cercano: " style="font-size:0.73rem; padding:4px 8px; border-radius:999px; border:1px solid #f59e0b; background:#fef3c7; color:#92400e; font-weight:700; cursor:pointer;">🏪 Local cercano</button>
+                        <button type="button" class="lamda-chip-tercero" data-vinculo="Vecino/a" data-prefijo="Vecino/a de " style="font-size:0.73rem; padding:4px 8px; border-radius:999px; border:1px solid #f59e0b; background:#fef3c7; color:#92400e; font-weight:700; cursor:pointer;">🏠 Vecino/a</button>
+                        <button type="button" class="lamda-chip-tercero" data-vinculo="Encargado/a" data-prefijo="Encargado/a" style="font-size:0.73rem; padding:4px 8px; border-radius:999px; border:1px solid #f59e0b; background:#fef3c7; color:#92400e; font-weight:700; cursor:pointer;">🛡️ Encargado/a</button>
+                        <button type="button" class="lamda-chip-tercero" data-vinculo="Familiar" data-prefijo="Familiar" style="font-size:0.73rem; padding:4px 8px; border-radius:999px; border:1px solid #f59e0b; background:#fef3c7; color:#92400e; font-weight:700; cursor:pointer;">👪 Familiar</button>
+                    </div>
+                    <label style="display:block; font-weight:700; font-size:0.8rem; color:#78350f; margin-bottom:3px;">Nombre de quien recibe *</label>
+                    <input id="lamda-receptor-nombre" type="text" placeholder="Ej: Soledad" style="width:100%; padding:7px; border:1px solid #fbbf24; border-radius:6px; margin-bottom:8px; box-sizing:border-box; background:#ffffff;">
+                    <label style="display:block; font-weight:700; font-size:0.8rem; color:#78350f; margin-bottom:3px;">Comercio / lugar / referencia *</label>
+                    <input id="lamda-tercero-lugar" type="text" placeholder="Ej: Local de lencería al lado, Kiosco esquina..." style="width:100%; padding:7px; border:1px solid #fbbf24; border-radius:6px; margin-bottom:8px; box-sizing:border-box; background:#ffffff;">
+                    <label style="display:block; font-weight:700; font-size:0.8rem; color:#78350f; margin-bottom:3px;">Teléfono (opcional)</label>
+                    <input id="lamda-tercero-telefono" type="tel" placeholder="Ej: 221-555-1234" style="width:100%; padding:7px; border:1px solid #fbbf24; border-radius:6px; box-sizing:border-box; background:#ffffff;">
+                </div>
                 <input type="file" id="input-foto-remito" accept="image/*" capture="environment" style="display:none;">
                 <input type="file" id="input-foto-bulto" accept="image/*" capture="environment" style="display:none;">
-                <p style="margin: 0; font-size: 0.95rem; color: #475569; text-align: center;">
+                <p style="margin: 0; font-size: 0.9rem; color: #475569; text-align: center;">
                     Seleccione evidencias fotográficas opcionales para la entrega del pedido.
                 </p>
                 
-                <div style="display: flex; gap: 30px; justify-content: center; width: 100%; margin: 10px 0;">
+                <div style="display: flex; gap: 30px; justify-content: center; width: 100%; margin: 6px 0;">
                     <div id="status-remito" style="display: flex; flex-direction: column; align-items: center; gap: 5px;">
                         <div id="icon-remito" style="font-size: 2rem; opacity: 0.4; transition: all 0.3s ease;">📄</div>
                         <span id="label-remito" style="font-size: 0.75rem; font-weight: bold; color: #64748b;">Sin Remito</span>
@@ -2913,7 +3241,46 @@ async function onScanSuccess(decodedText, decodedResult) {
             denyButton: 'swal2-deny swal2-styled',
             cancelButton: 'swal2-cancel swal2-styled'
         },
+        preConfirm: leerDatosTerceroLamda,
+        preDeny: leerDatosTerceroLamda,
         didOpen: () => {
+            const btnTitularL = document.getElementById('lamda-btn-modo-titular');
+            const btnTerceroL = document.getElementById('lamda-btn-modo-tercero');
+            const bloqueTerceroL = document.getElementById('lamda-bloque-tercero');
+            const inputNombreL = document.getElementById('lamda-receptor-nombre');
+            const inputLugarL = document.getElementById('lamda-tercero-lugar');
+            const toggleModoLamda = (esTerc) => {
+                lamdaModoTercero = esTerc;
+                if (esTerc) {
+                    btnTerceroL.style.border = '2px solid #d97706';
+                    btnTerceroL.style.background = '#fef3c7';
+                    btnTerceroL.style.color = '#92400e';
+                    btnTitularL.style.border = '1.5px solid #cbd5e1';
+                    btnTitularL.style.background = '#f8fafc';
+                    btnTitularL.style.color = '#475569';
+                    bloqueTerceroL.style.display = 'block';
+                    inputNombreL?.focus();
+                } else {
+                    btnTitularL.style.border = '2px solid #2563eb';
+                    btnTitularL.style.background = '#eff6ff';
+                    btnTitularL.style.color = '#1e40af';
+                    btnTerceroL.style.border = '1.5px solid #cbd5e1';
+                    btnTerceroL.style.background = '#f8fafc';
+                    btnTerceroL.style.color = '#475569';
+                    bloqueTerceroL.style.display = 'none';
+                }
+            };
+            btnTitularL?.addEventListener('click', () => toggleModoLamda(false));
+            btnTerceroL?.addEventListener('click', () => toggleModoLamda(true));
+            document.querySelectorAll('.lamda-chip-tercero').forEach((chip) => {
+                chip.addEventListener('click', () => {
+                    lamdaTerceroVinculo = chip.getAttribute('data-vinculo') || 'Vecino / Comercio cercano';
+                    const pref = chip.getAttribute('data-prefijo') || '';
+                    if (inputLugarL && !inputLugarL.value.trim()) inputLugarL.value = pref;
+                    inputLugarL?.focus();
+                });
+            });
+
             const btnRemito = document.getElementById('btn-capture-remito');
             const btnBulto = document.getElementById('btn-capture-bulto');
             const inputRemito = document.getElementById('input-foto-remito');
@@ -2997,6 +3364,7 @@ async function onScanSuccess(decodedText, decodedResult) {
     }
 
     const notificar = result.isConfirmed; // true para Guardar y Notificar, false para Solo Guardar (isDenied)
+    const terceroDataLamda = (result.value && typeof result.value === 'object') ? result.value : { entregado_a_tercero: false };
 
     // Leer modificaciones de cantidades
     const itemsModificados = [];
@@ -3042,7 +3410,12 @@ async function onScanSuccess(decodedText, decodedResult) {
                 longitud: longitud,
                 notificar: notificar,
                 itemsModificados: itemsModificados,
-                observaciones_chofer: obsChoferText
+                observaciones_chofer: obsChoferText,
+                entregado_a_tercero: Boolean(terceroDataLamda.entregado_a_tercero),
+                receptor_nombre: terceroDataLamda.receptor_nombre || null,
+                tercero_vinculo: terceroDataLamda.tercero_vinculo || null,
+                tercero_referencia_lugar: terceroDataLamda.tercero_referencia_lugar || null,
+                tercero_telefono: terceroDataLamda.tercero_telefono || null
             })
         });
         
