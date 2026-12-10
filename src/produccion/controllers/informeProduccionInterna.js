@@ -427,13 +427,11 @@ const {
     obtenerAnalisisPlanificacionLunes,
     obtenerInformeComprasProveedores 
 } = require('../services/planificacionProduccionService');
+const { obtenerPlanTrabajoDeposito } = require('../../app-etiquetas/services/planTrabajoDepositoService');
 
 async function obtenerPlanificacionLunes(req, res) {
     try {
         if (req.query.modo === 'plan_deposito_pizarra') {
-            delete require.cache[require.resolve('../services/planificacionProduccionService')];
-            delete require.cache[require.resolve('../../app-etiquetas/services/planTrabajoDepositoService')];
-            const { obtenerPlanTrabajoDeposito } = require('../../app-etiquetas/services/planTrabajoDepositoService');
             const planDeposito = await obtenerPlanTrabajoDeposito(req.db || pool, {
                 forceRefresh: req.query.force === 'true'
             });
@@ -445,9 +443,6 @@ async function obtenerPlanificacionLunes(req, res) {
         const tandaMixKg = parseInt(req.query.tanda_mix_kg || 10);
 
         console.log(`📊 [INFORME-PROD] GET /planificacion-lunes (Ventana: ${ventanaDias}d, Objetivo: ${diasObjetivo}d, Tanda Mix: ${tandaMixKg}kg)`);
-
-        delete require.cache[require.resolve('../services/planificacionProduccionService')];
-        const { obtenerAnalisisPlanificacionLunes } = require('../services/planificacionProduccionService');
 
         const resultado = await obtenerAnalisisPlanificacionLunes(
             { ventanaDias, diasObjetivo, tandaMixKg },
@@ -477,9 +472,6 @@ async function obtenerInformeCompras(req, res) {
         const soloFaltantes = req.query.solo_faltantes !== 'false';
 
         console.log(`🛒 [INFORME-PROD] GET /compras-proveedores (Demanda: ${diasDemanda}d, Objetivo: ${diasObjetivo}d, SoloFaltantes: ${soloFaltantes})`);
-
-        delete require.cache[require.resolve('../services/planificacionProduccionService')];
-        const { obtenerInformeComprasProveedores } = require('../services/planificacionProduccionService');
 
         const resultado = await obtenerInformeComprasProveedores(
             { diasDemanda, diasObjetivo, soloFaltantes },

@@ -63,8 +63,6 @@ const crearPendienteCompra = async (req, res) => {
  */
 const obtenerPendientesCompra = async (req, res) => {
     try {
-        await reconciliarFaltantesConStock(pool);
-
         const query = `
             SELECT 
                 fpc.id,
@@ -293,8 +291,6 @@ const marcarPendienteObsoleto = async (req, res) => {
  */
 const obtenerPendientesAgrupados = async (req, res) => {
     try {
-        await reconciliarFaltantesConStock(pool);
-
         const query = `
             SELECT 
                 fpc.id,

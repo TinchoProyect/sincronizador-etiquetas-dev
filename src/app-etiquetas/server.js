@@ -7,7 +7,7 @@ const fs = require('fs');
 const { createProxyMiddleware } = require('http-proxy-middleware');
 const cors = require('cors');
 const app = express();
-const port = 3000;
+const port = parseInt(process.env.PORT || '3000', 10);
 
 /**
  * CONFIGURACIÓN CORS — TOPOLOGÍA DE RED
@@ -718,11 +718,9 @@ router.get('/pizarra/mantenimiento_carpas', async (req, res) => {
   }
 });
 
-// Módulo Compras Pendientes (artículos derivados en espera)
+// Módulo Compras Pendientes (artículos derivados en espera) — solo lectura
 router.get('/pizarra/compras_pendientes', async (req, res) => {
   try {
-    await reconciliarFaltantesConStock(pool);
-
     const query = `
       SELECT 
         fpc.articulo_numero,
@@ -762,15 +760,20 @@ const RESUMEN_OPERATIVO_CACHE_TTL_MS = 15 * 1000;
 let cachedResumenOperativo = null;
 let cachedResumenOperativoTs = 0;
 let inFlightResumenOperativo = null;
+let cachedResumenRapido = null;
+let cachedResumenRapidoTs = 0;
+let inFlightResumenRapido = null;
 
 function invalidarCacheResumenOperativo() {
   cachedResumenOperativo = null;
   cachedResumenOperativoTs = 0;
   inFlightResumenOperativo = null;
+  cachedResumenRapido = null;
+  cachedResumenRapidoTs = 0;
+  inFlightResumenRapido = null;
 }
 
-async function calcularResumenOperativoPizarra() {
-    await reconciliarFaltantesConStock(pool);
+async function calcularResumenOperativoPizarra({ incluirPlanYIngresos = true } = {}) {
 
     const activosQuery = `
       WITH todos_presupuestos_activos AS (
@@ -1185,22 +1188,28 @@ async function calcularResumenOperativoPizarra() {
         console.warn('⚠️ Error consultando facturados recientes en /pizarra/resumen_operativo:', err.message);
         return { rows: [] };
       }),
-      obtenerPlanTrabajoDeposito(pool).catch(err => {
-        console.warn('⚠️ Error consultando plan de trabajo de depósito en /pizarra/resumen_operativo:', err.message);
-        return null;
-      }),
+      incluirPlanYIngresos
+        ? obtenerPlanTrabajoDeposito(pool).catch(err => {
+            console.warn('⚠️ Error consultando plan de trabajo de depósito en /pizarra/resumen_operativo:', err.message);
+            return null;
+          })
+        : Promise.resolve(null),
       pool.query(standbyQuery).catch(err => {
         console.warn('⚠️ Error consultando pedidos en standby en /pizarra/resumen_operativo:', err.message);
         return { rows: [] };
       }),
-      obtenerIngresosMercaderiaRecientes(pool, { horas: 6 }).catch(err => {
-        console.warn('⚠️ Error consultando ingresos recientes 6h en /pizarra/resumen_operativo:', err.message);
-        return { horas: 6, items: [], grupos: [], resumen: { total_lotes: 0, total_destinos: 0, pendientes_vincular: 0, subas: 0, bajas: 0, iguales: 0, sin_valorizar: 0, sin_referencia: 0, tiene_alertas: false } };
-      }),
-      contarIngresosVentana24h(pool).catch(err => {
-        console.warn('⚠️ Error contando ingresos 24h en /pizarra/resumen_operativo:', err.message);
-        return 0;
-      })
+      incluirPlanYIngresos
+        ? obtenerIngresosMercaderiaRecientes(pool, { horas: 6 }).catch(err => {
+            console.warn('⚠️ Error consultando ingresos recientes 6h en /pizarra/resumen_operativo:', err.message);
+            return { horas: 6, items: [], grupos: [], resumen: { total_lotes: 0, total_destinos: 0, pendientes_vincular: 0, subas: 0, bajas: 0, iguales: 0, sin_valorizar: 0, sin_referencia: 0, tiene_alertas: false } };
+          })
+        : Promise.resolve(null),
+      incluirPlanYIngresos
+        ? contarIngresosVentana24h(pool).catch(err => {
+            console.warn('⚠️ Error contando ingresos 24h en /pizarra/resumen_operativo:', err.message);
+            return 0;
+          })
+        : Promise.resolve(null)
     ]);
 
     const codigosNodosActivos = (activosRes.rows || [])
@@ -1380,6 +1389,8 @@ async function calcularResumenOperativoPizarra() {
 
     return {
       success: true,
+      modo: incluirPlanYIngresos ? 'completo' : 'rapido',
+      omitio_plan_y_ingresos: !incluirPlanYIngresos,
       pedidos_activos: activosRes.rows,
       pedidos_standby: standbyRes.rows || [],
       pedidos_armados_12h: listosRes.rows,
@@ -1392,18 +1403,47 @@ async function calcularResumenOperativoPizarra() {
       demanda_satisfecha: demandaSatisfecha || [],
       presupuestos_entregados_sin_facturar: entregadosSinFacturarRes.rows || [],
       presupuestos_facturados_12h: facturadosRecientesRes.rows || [],
-      plan_trabajo_deposito: planTrabajoDeposito,
-      ingresos_mercaderia_6h: ingresosMercaderia6h,
-      ingresos_mercaderia_24h_count: Number(ingresosMercaderia24hCount || 0)
+      plan_trabajo_deposito: incluirPlanYIngresos ? planTrabajoDeposito : null,
+      ingresos_mercaderia_6h: incluirPlanYIngresos ? ingresosMercaderia6h : null,
+      ingresos_mercaderia_24h_count: incluirPlanYIngresos ? Number(ingresosMercaderia24hCount || 0) : null
     };
 }
 
-// Resumen Operativo Completo para la Pizarra Inteligente (Pedidos Activos, Armados 12h y Compras en Espera)
+// Resumen Operativo Completo (o rápido sin Plan/Supabase vía ?modo=rapido) para la Pizarra Inteligente.
 // Con caché TTL de 15s + single-flight para proteger el pool de conexiones bajo polling concurrente.
 router.get('/pizarra/resumen_operativo', async (req, res) => {
   try {
     const forceRefresh = req.query.force === 'true' || req.query.force === '1';
+    const modoRapido = String(req.query.modo || '').trim().toLowerCase() === 'rapido';
     const ahora = Date.now();
+
+    if (modoRapido) {
+      if (!forceRefresh && cachedResumenRapido && (ahora - cachedResumenRapidoTs) < RESUMEN_OPERATIVO_CACHE_TTL_MS) {
+        return res.json(cachedResumenRapido);
+      }
+      if (!forceRefresh && inFlightResumenRapido) {
+        const payload = await inFlightResumenRapido;
+        return res.json(payload);
+      }
+
+      const promesaRapida = calcularResumenOperativoPizarra({ incluirPlanYIngresos: false }).then((payload) => {
+        cachedResumenRapido = payload;
+        cachedResumenRapidoTs = Date.now();
+        return payload;
+      }).finally(() => {
+        if (inFlightResumenRapido === promesaRapida) {
+          inFlightResumenRapido = null;
+        }
+      });
+
+      if (!forceRefresh) {
+        inFlightResumenRapido = promesaRapida;
+      }
+
+      const resultadoRapido = await promesaRapida;
+      return res.json(resultadoRapido);
+    }
+
     if (!forceRefresh && cachedResumenOperativo && (ahora - cachedResumenOperativoTs) < RESUMEN_OPERATIVO_CACHE_TTL_MS) {
       return res.json(cachedResumenOperativo);
     }
@@ -1412,7 +1452,7 @@ router.get('/pizarra/resumen_operativo', async (req, res) => {
       return res.json(payload);
     }
 
-    const promesa = calcularResumenOperativoPizarra().then((payload) => {
+    const promesa = calcularResumenOperativoPizarra({ incluirPlanYIngresos: true }).then((payload) => {
       cachedResumenOperativo = payload;
       cachedResumenOperativoTs = Date.now();
       return payload;
@@ -1452,6 +1492,20 @@ router.get('/pizarra/ingresos_mercaderia', async (req, res) => {
     const horasReq = Number(req.query.horas);
     const horas = Number.isFinite(horasReq) ? Math.max(1, Math.min(72, horasReq)) : 24;
     const forzarRefresco = req.query.force === '1' || req.query.force === 'true';
+    const incluirCount24h = req.query.incluir_count_24h === '1' || req.query.incluir_count_24h === 'true';
+
+    if (incluirCount24h) {
+      const [data, count24h] = await Promise.all([
+        obtenerIngresosMercaderiaRecientes(pool, {
+          horas,
+          incluirPendientesSupabase: true,
+          forzarRefrescoSupabase: forzarRefresco
+        }),
+        contarIngresosVentana24h(pool).catch(() => 0)
+      ]);
+      return res.json({ success: true, ...data, count_24h: Number(count24h || 0) });
+    }
+
     const data = await obtenerIngresosMercaderiaRecientes(pool, {
       horas,
       incluirPendientesSupabase: true,

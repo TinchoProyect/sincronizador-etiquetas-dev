@@ -289,7 +289,7 @@ app.use((req, res, next) => {
 
 // 🌐 GATEWAY UNIFICADO CLOUD 24/7 (/gw/3000, /gw/3002, /gw/3003, /gw/3004)
 [
-    { prefix: '/gw/3000', target: 'http://127.0.0.1:3000', name: 'Etiquetas (3000)' },
+    { prefix: '/gw/3000', target: process.env.ETIQUETAS_PROXY_TARGET || 'http://127.0.0.1:3000', name: 'Etiquetas (3000)' },
     { prefix: '/gw/3002', target: 'http://127.0.0.1:3002', name: 'Producción (3002)' },
     { prefix: '/gw/3003', target: 'http://127.0.0.1:3003', name: 'Presupuestos (3003)' },
     { prefix: '/gw/3004', target: 'http://127.0.0.1:3004', name: 'Facturación (3004)' }

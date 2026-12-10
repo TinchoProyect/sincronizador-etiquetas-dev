@@ -12,10 +12,16 @@ const {
 } = require('../services/nodosBarrialesService');
 const { registrarMovimientoIngrediente } = require('./ingredientesMovimientos');
 
+let _cachedModoJoin = null;
+
 /**
  * Helper para detectar el modo de JOIN entre presupuestos y presupuestos_detalles
+ * (cacheado en memoria por proceso para evitar consultar information_schema en cada request)
  */
 async function detectarModoJoin(pool) {
+    if (_cachedModoJoin) {
+        return _cachedModoJoin;
+    }
     try {
         const query = `
             SELECT column_name 
@@ -34,7 +40,11 @@ async function detectarModoJoin(pool) {
         // Micro-Etapa 2: Priorizar siempre id_presupuesto (FK entera) sobre id_presupuesto_ext
         const modo = existeId ? 'id' : (existeExt ? 'ext' : null);
         
-        return { modo, existeExt, existeId };
+        const detected = { modo, existeExt, existeId };
+        if (modo) {
+            _cachedModoJoin = detected;
+        }
+        return detected;
     } catch (error) {
         console.error('[PROD_PED] Error detectando modo JOIN:', error);
         return { modo: 'id', existeExt: true, existeId: true }; // Fallback por FK entera
@@ -46,8 +56,6 @@ async function detectarModoJoin(pool) {
  */
 const obtenerPedidosPorCliente = async (req, res) => {
     try {
-        try { await asegurarEsquemaNodosBarriales(); await sincronizarCanastosEstacionNodos(); } catch (e) { console.warn('[PROD_PED] Nodos sync warn:', e.message); }
-        await reconciliarFaltantesConStock(pool);
         console.log('🔍 [PROD_PED] Iniciando consulta de pedidos por cliente...');
         
         const { 
@@ -826,7 +834,6 @@ const asignarFaltantes = async (req, res) => {
  */
 const obtenerPedidosArticulos = async (req, res) => {
     try {
-        try { await asegurarEsquemaNodosBarriales(); await sincronizarCanastosEstacionNodos(); } catch (e) { console.warn('[PROD_ART] Nodos sync warn:', e.message); }
         console.log('🔍 [PROD_ART] Iniciando consulta de artículos consolidados...');
         
         const { 

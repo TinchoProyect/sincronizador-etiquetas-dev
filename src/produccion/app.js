@@ -1920,6 +1920,26 @@ httpServer.listen(PORT, () => {
         timerHousekeepingNodos.unref();
     }
 
+    // Housekeeping periódico no solapado para reconciliación automática de faltantes con stock (saca writes de los GET)
+    let _housekeepingReconcilEnCurso = false;
+    const { reconciliarFaltantesConStock } = require('./services/reconciliacionStock');
+    const ejecutarHousekeepingReconciliacionStock = async () => {
+        if (_housekeepingReconcilEnCurso) return;
+        _housekeepingReconcilEnCurso = true;
+        try {
+            await reconciliarFaltantesConStock(db);
+        } catch (errRec) {
+            console.warn('⚠️ [HOUSEKEEPING-STOCK] Error reconciliando faltantes:', errRec.message);
+        } finally {
+            _housekeepingReconcilEnCurso = false;
+        }
+    };
+    setTimeout(ejecutarHousekeepingReconciliacionStock, 5000).unref?.();
+    const timerHousekeepingReconcil = setInterval(ejecutarHousekeepingReconciliacionStock, 30000);
+    if (typeof timerHousekeepingReconcil.unref === 'function') {
+        timerHousekeepingReconcil.unref();
+    }
+
     // Warmup asíncrono de Tabla Maestra en memoria para eliminación total de latencia inicial en Conciliación IA
     const conciliacionArticulosService = require('./services/conciliacionArticulosService');
     conciliacionArticulosService.obtenerTablaMaestraSupabase().catch(err => {

@@ -15491,7 +15491,7 @@ async function generarEtiquetaDePedidoExistente(pedidoId, opts = {}) {
  * Sincroniza automáticamente los Canastos/Lotes alojados en ESTACION_NODOS
  * agrupando los pedidos vecinales por Nodo y Ventana de Entrega (excluyendo pedidos ANULADOS de los totales activos).
  */
-async function sincronizarCanastosEstacionNodos(runner = null) {
+async function sincronizarCanastosEstacionNodos(runner = null, opciones = {}) {
     const q = runner || db;
 
     // Compuerta diferenciada en Depósito:
@@ -15715,8 +15715,8 @@ async function sincronizarCanastosEstacionNodos(runner = null) {
           )
     `);
 
-    // Sincronizar automáticamente con las tablas operativas habituales de LAMDA
-    await sincronizarNodosConCircuitoOperativoLamda(q);
+    // Sincronizar automáticamente con las tablas operativas habituales de LAMDA (sin barrido masivo de catálogo)
+    await sincronizarNodosConCircuitoOperativoLamda(q, { incluirCatalogo: false, ...(opciones || {}) });
 }
 
 /**
@@ -24190,6 +24190,14 @@ async function cambiarEntregaPedidoPendienteVecino(pedidoId, payload = {}, opts 
 
         await client.query('COMMIT');
         const pedUpd = updRes.rows[0];
+        // Sincronización puntual de la orden operativa asociada (sin barrido masivo de catálogo)
+        sincronizarNodosConCircuitoOperativoLamda(null, {
+            pedidoId: Number(ped.id),
+            incluirCatalogo: false,
+            omitirLiberacionVencidas: true
+        }).catch((errSync) => {
+            console.warn('⚠️ [NODOS] Sync puntual tras cambio de entrega:', errSync.message);
+        });
         const trackingActualizado = (slugNodoOut && trackingTokenOut)
             ? await obtenerSeguimientoPublicoPedidoVecino(slugNodoOut, trackingTokenOut).catch(() => null)
             : null;

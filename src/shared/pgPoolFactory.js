@@ -36,6 +36,9 @@ function getSharedPool(options = {}) {
     const statementTimeout = Number.isFinite(Number(options.statement_timeout))
         ? Number(options.statement_timeout)
         : (Number.isFinite(statementTimeoutEnv) && statementTimeoutEnv > 0 ? statementTimeoutEnv : 30000);
+    const pgOptions = options.options !== undefined
+        ? options.options
+        : (process.env.DB_PG_OPTIONS !== undefined ? process.env.DB_PG_OPTIONS : '-c jit=off');
 
     const store = getPoolStore();
     const key = `${user}@${host}:${port}/${database}`;
@@ -52,7 +55,8 @@ function getSharedPool(options = {}) {
         max,
         idleTimeoutMillis,
         connectionTimeoutMillis,
-        statement_timeout: statementTimeout
+        statement_timeout: statementTimeout,
+        ...(pgOptions ? { options: pgOptions } : {})
     });
 
     pool.on('error', (err) => {

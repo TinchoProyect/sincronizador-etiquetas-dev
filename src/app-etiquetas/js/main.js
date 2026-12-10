@@ -204,8 +204,44 @@ window.toggleEstacionDeposito = function(estacionId) {
 
 window.cambiarHorizonteDepositoPizarra = function(horizonte) {
   window.pizarraHorizonteDepositoActivo = horizonte;
+  if (window.planTrabajoDepositoCache && document.getElementById('pizarra-slot-plan-deposito')) {
+    window.renderizarSlotPlanDepositoPizarra();
+    return;
+  }
   if (typeof window.actualizarAlertasPizarra === 'function') {
     window.actualizarAlertasPizarra();
+  }
+};
+
+window.renderizarSlotIngresosPizarra = function() {
+  const slot = document.getElementById('pizarra-slot-ingresos-6h');
+  if (!slot) return;
+  const data6h = window.pizarraIngresos6hCache || null;
+  const count24h = Number(window.pizarraIngresos24hCountCache || 0);
+  const total6h = Number(data6h?.resumen?.total_lotes || 0);
+  if (total6h > 0 && typeof window.construirHtmlIngresosMercaderiaPizarra === 'function') {
+    slot.innerHTML = window.construirHtmlIngresosMercaderiaPizarra(data6h, count24h);
+  } else {
+    slot.innerHTML = '';
+  }
+};
+
+window.renderizarSlotPlanDepositoPizarra = function() {
+  const slot = document.getElementById('pizarra-slot-plan-deposito');
+  if (!slot) return;
+  const plan = window.planTrabajoDepositoCache || null;
+  const ctx = window.pizarraUltimoContextoPlan || { pedidosActivos: [], faltantesElaboracion: [] };
+  if (plan && typeof window.construirHtmlPlanTrabajoDeposito === 'function') {
+    slot.innerHTML = window.construirHtmlPlanTrabajoDeposito(plan, ctx.pedidosActivos || [], ctx.faltantesElaboracion || []);
+  } else if (window.pizarraTramo2PlanCargando) {
+    slot.innerHTML = `
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;margin:8px 0;color:#475569;font-size:0.86rem;display:flex;align-items:center;gap:8px;">
+        <span>⏳</span>
+        <span>Calculando Plan de Trabajo de Depósito (7d / 15d / 30d)...</span>
+      </div>
+    `;
+  } else {
+    slot.innerHTML = '';
   }
 };
 
@@ -836,6 +872,13 @@ async function actualizarAlertasPizarra() {
   const btnLimpiar = document.getElementById('btn-limpiar-pizarra');
   if (!container) return;
 
+  window.__pizarraRenderCycleId = (window.__pizarraRenderCycleId || 0) + 1;
+  const cicloId = window.__pizarraRenderCycleId;
+  const esCicloVigente = () => cicloId === window.__pizarraRenderCycleId;
+  const tCycle0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  const markTime = () => ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - tCycle0;
+  window.__PIZARRA_TIMINGS__ = { cicloId, startedAt: Date.now(), tramo1Ms: null, planMs: null, ingresosMs: null };
+
   // Migración / saneamiento: limpiar claves viejas con tareas o estados residuales
   ['pizarra_tasks', 'pizarra_tasks_v2', 'pizarra_tasks_v3'].forEach(k => {
     if (localStorage.getItem(k)) localStorage.removeItem(k);
@@ -857,17 +900,102 @@ async function actualizarAlertasPizarra() {
   } catch (errV4) {}
 
   try {
-    // 1. Consultar resumen_faltantes_parciales del módulo Producción
-    const resProd = await fetch('/api/pizarra/resumen_faltantes_parciales');
-    const dataProd = await resProd.json();
+    const fetchJsonSafe = async (url, { timeoutMs = 8000 } = {}) => {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      try {
+        const res = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
+        const ok = Boolean(res && res.ok);
+        const data = await res.json().catch(() => null);
+        return { ok, status: res.status, data };
+      } catch (err) {
+        return { ok: false, status: 0, data: null, error: err };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    // Lanzar Tramo 2A (Plan de Depósito) y Tramo 2B (Ingresos Supabase 6h + conteo 24h) en t=0 en paralelo sin bloquear Tramo 1
+    window.pizarraTramo2PlanCargando = !window.planTrabajoDepositoCache;
+    let planDepositoResuelto = window.planTrabajoDepositoCache || null;
+    let ingresos6hResuelto = window.pizarraIngresos6hCache || null;
+    let ingresos24hResuelto = Number(window.pizarraIngresos24hCountCache || 0);
+    let tramo1YaPintoDom = false;
+
+    const promesaTramo2Plan = (async () => {
+      try {
+        let rPlan = await fetchJsonSafe('/api/pizarra/plan_trabajo_deposito', { timeoutMs: 12000 });
+        if (!rPlan.ok || !rPlan.data || !rPlan.data.resumen_horizontes) {
+          const fallbackPlan = typeof window.construirPlanDepositoFallbackLive === 'function'
+            ? await window.construirPlanDepositoFallbackLive()
+            : null;
+          if (fallbackPlan && fallbackPlan.resumen_horizontes) {
+            rPlan = { ok: true, data: fallbackPlan };
+          }
+        }
+        if (!esCicloVigente()) return;
+        window.pizarraTramo2PlanCargando = false;
+        window.__PIZARRA_TIMINGS__.planMs = Number(markTime().toFixed(1));
+        if (rPlan.ok && rPlan.data && rPlan.data.resumen_horizontes) {
+          planDepositoResuelto = rPlan.data;
+          window.planTrabajoDepositoCache = rPlan.data;
+          window.planTrabajoDepositoCacheTs = Date.now();
+        }
+        if (tramo1YaPintoDom && typeof window.renderizarSlotPlanDepositoPizarra === 'function') {
+          window.renderizarSlotPlanDepositoPizarra();
+        }
+      } catch (_) {
+        if (!esCicloVigente()) return;
+        window.pizarraTramo2PlanCargando = false;
+        if (tramo1YaPintoDom && typeof window.renderizarSlotPlanDepositoPizarra === 'function') {
+          window.renderizarSlotPlanDepositoPizarra();
+        }
+      }
+    })();
+
+    const promesaTramo2Ingresos = (async () => {
+      try {
+        const rIng = await fetchJsonSafe('/api/pizarra/ingresos_mercaderia?horas=6&incluir_count_24h=1', { timeoutMs: 5500 });
+        if (!esCicloVigente()) return;
+        window.__PIZARRA_TIMINGS__.ingresosMs = Number(markTime().toFixed(1));
+        if (rIng.ok && rIng.data && rIng.data.success) {
+          ingresos6hResuelto = rIng.data;
+          ingresos24hResuelto = Number(rIng.data.count_24h ?? rIng.data.resumen?.total_lotes ?? 0);
+          window.pizarraIngresos6hCache = ingresos6hResuelto;
+          window.pizarraIngresos24hCountCache = ingresos24hResuelto;
+          const totalIng6 = Number(ingresos6hResuelto?.resumen?.total_lotes || 0);
+          if (typeof window.actualizarPillIngresos24hPizarra === 'function') {
+            window.actualizarPillIngresos24hPizarra(totalIng6, ingresos24hResuelto);
+          }
+          if (tramo1YaPintoDom && typeof window.renderizarSlotIngresosPizarra === 'function') {
+            window.renderizarSlotIngresosPizarra();
+          }
+        }
+      } catch (_) {}
+    })();
+
+    // Tramo 1: Todas las lecturas locales rápidas en paralelo en un único RTT
+    const [rProd, rCarpas, rPiz, rWa, rCrm, rMamus] = await Promise.all([
+      fetchJsonSafe('/api/pizarra/resumen_faltantes_parciales'),
+      fetchJsonSafe('/api/pizarra/mantenimiento_carpas'),
+      fetchJsonSafe('/api/pizarra/resumen_operativo?modo=rapido'),
+      typeof window.consultarAlertasWhatsappCrm === 'function'
+        ? window.consultarAlertasWhatsappCrm().catch((errWa) => { console.warn('Error alertas WA:', errWa); return { alertas: [], contadores: {} }; })
+        : Promise.resolve({ alertas: [], contadores: {} }),
+      typeof window.consultarSeguimientosResumen === 'function'
+        ? window.consultarSeguimientosResumen().catch((errCrm) => { console.warn('Error consultando seguimientos CRM:', errCrm); return { hoy: [], proximos: [] }; })
+        : Promise.resolve({ hoy: [], proximos: [] }),
+      fetchJsonSafe('/api/produccion/ingredientes/retiros-mamus')
+    ]);
+
+    if (!esCicloVigente()) return;
+
+    const dataProd = rProd.data || {};
     const rawActiveProd = dataProd.success && Array.isArray(dataProd.data) ? dataProd.data : [];
 
-    // 2. Consultar tratamientos activos (carpas) del módulo Mantenimiento
-    const resCarpas = await fetch('/api/pizarra/mantenimiento_carpas');
-    const dataCarpas = await resCarpas.json();
+    const dataCarpas = rCarpas.data || {};
     const activeCarpas = dataCarpas.success && Array.isArray(dataCarpas.data) ? dataCarpas.data : [];
 
-    // 3. Consultar datos operativos con tolerancia a fallos multi-canal
     let pedidosActivos = [];
     let pedidosStandby = [];
     let pedidosArmados12h = [];
@@ -876,158 +1004,84 @@ async function actualizarAlertasPizarra() {
     let demandaSatisfecha = [];
     let presupuestosEntregadosSinFacturar = [];
     let presupuestosFacturados12h = [];
-    let seguimientosCrmResumen = { hoy: [], proximos: [] };
-    let alertasWaEntrantes = { alertas: [], contadores: {} };
-    if (typeof window.consultarAlertasWhatsappCrm === 'function') {
-      try { alertasWaEntrantes = await window.consultarAlertasWhatsappCrm(); } catch (errWa) { console.warn('Error alertas WA:', errWa); }
-    }
-    let retirosMamusRecientes = [];
-    let ingresosMercaderia6h = null;
-    let ingresosMercaderia24hCount = 0;
-    let planTrabajoDeposito = window.planTrabajoDepositoCache || null;
+    const alertasWaEntrantes = rWa || { alertas: [], contadores: {} };
+    const seguimientosCrmResumen = rCrm || { hoy: [], proximos: [] };
+    const dataMamus = rMamus.data || {};
+    const retirosMamusRecientes = (rMamus.ok && Array.isArray(dataMamus.retiros)) ? dataMamus.retiros : [];
 
-    // 2.b Consultar seguimientos comerciales WhatsApp (CRM)
-    if (typeof window.consultarSeguimientosResumen === 'function') {
-      try {
-        seguimientosCrmResumen = await window.consultarSeguimientosResumen();
-      } catch (errCrm) {
-        console.warn('Error consultando seguimientos CRM:', errCrm);
+    const dataPiz = rPiz.data || {};
+    const canal1Ok = Boolean(rPiz.ok && dataPiz && dataPiz.success);
+    if (canal1Ok) {
+      pedidosActivos = dataPiz.pedidos_activos || [];
+      pedidosStandby = dataPiz.pedidos_standby || [];
+      pedidosArmados12h = dataPiz.pedidos_armados_12h || [];
+      produccionRealizada12h = dataPiz.produccion_realizada_12h || [];
+      comprasEnEspera = dataPiz.compras_en_espera || [];
+      demandaSatisfecha = dataPiz.demanda_satisfecha || [];
+      presupuestosEntregadosSinFacturar = dataPiz.presupuestos_entregados_sin_facturar || [];
+      presupuestosFacturados12h = dataPiz.presupuestos_facturados_12h || [];
+      if (dataPiz.ingresos_mercaderia_6h !== undefined && dataPiz.ingresos_mercaderia_6h !== null) {
+        ingresos6hResuelto = dataPiz.ingresos_mercaderia_6h;
+        window.pizarraIngresos6hCache = ingresos6hResuelto;
+      }
+      if (dataPiz.ingresos_mercaderia_24h_count !== undefined && dataPiz.ingresos_mercaderia_24h_count !== null) {
+        ingresos24hResuelto = Number(dataPiz.ingresos_mercaderia_24h_count || 0);
+        window.pizarraIngresos24hCountCache = ingresos24hResuelto;
+      }
+      if (dataPiz.plan_trabajo_deposito && dataPiz.plan_trabajo_deposito.estaciones_semana_7d?.[0]?.pasos_horizonte) {
+        planDepositoResuelto = dataPiz.plan_trabajo_deposito;
+        window.planTrabajoDepositoCache = planDepositoResuelto;
+        window.planTrabajoDepositoCacheTs = Date.now();
+        window.pizarraTramo2PlanCargando = false;
+      }
+      window.demandaSatisfechaCache = demandaSatisfecha;
+    } else {
+      console.warn('Canal 1 /pizarra/resumen_operativo no disponible, activando fallbacks:', rPiz.status);
+      // Fallbacks ejecutados EXCLUSIVAMENTE si Canal 1 falló (jamás cuando Canal 1 responde éxito con [])
+      const [rCarros, rEsp, rProdAgrup] = await Promise.all([
+        fetchJsonSafe('/api/produccion/usuario/7/carros'),
+        fetchJsonSafe('/api/pizarra/compras_pendientes'),
+        fetchJsonSafe('http://localhost:3002/api/produccion/compras/pendientes-agrupados')
+      ]);
+      if (!esCicloVigente()) return;
+
+      if (rCarros.ok && Array.isArray(rCarros.data)) {
+        const limite12hMs = 12 * 60 * 60 * 1000;
+        const ahoraMs = Date.now();
+        const recientes = rCarros.data.filter(c => c.fecha_confirmacion && (ahoraMs - new Date(c.fecha_confirmacion).getTime()) < limite12hMs);
+        await Promise.all(recientes.slice(0, 5).map(async (c) => {
+          const rArts = await fetchJsonSafe(`/api/produccion/carro/${c.id}/articulos?usuarioId=7`);
+          if (rArts.ok && Array.isArray(rArts.data)) {
+            rArts.data.forEach(a => {
+              produccionRealizada12h.push({
+                id: `${c.id}-${a.numero || a.codigo_barras}`,
+                carro_id: c.id,
+                articulo_numero: a.numero || a.codigo_barras,
+                descripcion: a.descripcion,
+                cantidad: a.cantidad,
+                fecha_confirmacion: c.fecha_confirmacion
+              });
+            });
+          }
+        }));
+      }
+      if (rEsp.ok && rEsp.data && rEsp.data.success && Array.isArray(rEsp.data.data)) {
+        comprasEnEspera = rEsp.data.data;
+      }
+      if (rProdAgrup.ok && rProdAgrup.data && rProdAgrup.data.pizarra_resumen) {
+        pedidosActivos = rProdAgrup.data.pizarra_resumen.pedidos_activos || [];
+        pedidosArmados12h = rProdAgrup.data.pizarra_resumen.pedidos_armados_12h || [];
+        if (comprasEnEspera.length === 0) comprasEnEspera = rProdAgrup.data.pizarra_resumen.compras_en_espera || [];
       }
     }
 
-    // 2.c Consultar retiros recientes de Mamus (últimas 3 horas)
-    try {
-      const resMamus = await fetch('/api/produccion/ingredientes/retiros-mamus');
-      if (resMamus.ok) {
-        const dataMamus = await resMamus.json();
-        if (dataMamus && Array.isArray(dataMamus.retiros)) {
-          retirosMamusRecientes = dataMamus.retiros;
-        }
-      }
-    } catch (errMamus) {
-      console.warn('Error consultando retiros de Mamus para pizarra:', errMamus);
-    }
-
-    // Canal 1: Endpoint unificado de Pizarra (puerto 3000, relativo, cero CORS)
-    try {
-      const resPiz = await fetch('/api/pizarra/resumen_operativo');
-      if (resPiz.ok) {
-        const dataPiz = await resPiz.json();
-        if (dataPiz.success) {
-          pedidosActivos = dataPiz.pedidos_activos || [];
-          pedidosStandby = dataPiz.pedidos_standby || [];
-          pedidosArmados12h = dataPiz.pedidos_armados_12h || [];
-          produccionRealizada12h = dataPiz.produccion_realizada_12h || [];
-          comprasEnEspera = dataPiz.compras_en_espera || [];
-          demandaSatisfecha = dataPiz.demanda_satisfecha || [];
-          presupuestosEntregadosSinFacturar = dataPiz.presupuestos_entregados_sin_facturar || [];
-          presupuestosFacturados12h = dataPiz.presupuestos_facturados_12h || [];
-          if (dataPiz.ingresos_mercaderia_6h !== undefined) {
-            ingresosMercaderia6h = dataPiz.ingresos_mercaderia_6h;
-          }
-          if (dataPiz.ingresos_mercaderia_24h_count !== undefined) {
-            ingresosMercaderia24hCount = Number(dataPiz.ingresos_mercaderia_24h_count || 0);
-          }
-          if (dataPiz.plan_trabajo_deposito && dataPiz.plan_trabajo_deposito.estaciones_semana_7d?.[0]?.pasos_horizonte) {
-            if (!window.planTrabajoDepositoCache || dataPiz.plan_trabajo_deposito.informes_hoy) {
-              planTrabajoDeposito = dataPiz.plan_trabajo_deposito;
-              window.planTrabajoDepositoCache = planTrabajoDeposito;
-            }
-          }
-          window.demandaSatisfechaCache = demandaSatisfecha;
-        }
-      }
-    } catch (e1) {
-      console.warn('Canal 1 /pizarra/resumen_operativo no disponible:', e1);
-    }
-
-    const nowCacheMs = Date.now();
-    if (!planTrabajoDeposito || !window.planTrabajoDepositoCacheTs || (nowCacheMs - window.planTrabajoDepositoCacheTs) > 25000) {
-      try {
-        const resPlanDep = await fetch('/api/produccion/informe/planificacion-lunes?modo=plan_deposito_pizarra');
-        if (resPlanDep.ok) {
-          const dataPlanDep = await resPlanDep.json();
-          if (dataPlanDep && dataPlanDep.success) {
-            planTrabajoDeposito = dataPlanDep;
-            window.planTrabajoDepositoCache = planTrabajoDeposito;
-            window.planTrabajoDepositoCacheTs = nowCacheMs;
-          }
-        } else if (typeof window.construirPlanDepositoFallbackLive === 'function') {
-          const fallbackPlan = await window.construirPlanDepositoFallbackLive(produccionRealizada12h, pedidosActivos);
-          if (fallbackPlan) {
-            planTrabajoDeposito = fallbackPlan;
-            window.planTrabajoDepositoCache = planTrabajoDeposito;
-            window.planTrabajoDepositoCacheTs = nowCacheMs;
-          }
-        }
-      } catch (ePlan) {}
-    }
-
-    // Fallback para producción realizada: Consultar carros finalizados en las últimas 12 horas si Canal 1 no los trajo directamente
-    if (produccionRealizada12h.length === 0) {
-      try {
-        const resCarros = await fetch('/api/produccion/usuario/7/carros');
-        if (resCarros.ok) {
-          const carros = await resCarros.json();
-          const limite12hMs = 12 * 60 * 60 * 1000;
-          const ahoraMs = Date.now();
-          const recientes = (carros || []).filter(c => {
-            if (!c.fecha_confirmacion) return false;
-            return (ahoraMs - new Date(c.fecha_confirmacion).getTime()) < limite12hMs;
-          });
-          for (const c of recientes.slice(0, 5)) {
-            try {
-              const resArts = await fetch(`/api/produccion/carro/${c.id}/articulos?usuarioId=7`);
-              if (resArts.ok) {
-                const arts = await resArts.json();
-                (arts || []).forEach(a => {
-                  produccionRealizada12h.push({
-                    id: `${c.id}-${a.numero || a.codigo_barras}`,
-                    carro_id: c.id,
-                    articulo_numero: a.numero || a.codigo_barras,
-                    descripcion: a.descripcion,
-                    cantidad: a.cantidad,
-                    fecha_confirmacion: c.fecha_confirmacion
-                  });
-                });
-              }
-            } catch (eArts) {}
-          }
-        }
-      } catch (eCarros) {}
-    }
-
-    // Canal 2 (Fallback para compras si Canal 1 no devolvió compras):
-    if (comprasEnEspera.length === 0) {
-      try {
-        const resEsp = await fetch('/api/pizarra/compras_pendientes');
-        if (resEsp.ok) {
-          const dataEsp = await resEsp.json();
-          if (dataEsp.success && Array.isArray(dataEsp.data)) {
-            comprasEnEspera = dataEsp.data;
-          }
-        }
-      } catch (e2) {
-        console.warn('Canal 2 /pizarra/compras_pendientes no disponible:', e2);
-      }
-    }
-
-    // Canal 3 (Fallback directo a producción puerto 3002 si faltan pedidos):
-    if (pedidosActivos.length === 0 && pedidosArmados12h.length === 0) {
-      try {
-        const resProdAgrup = await fetch('http://localhost:3002/api/produccion/compras/pendientes-agrupados');
-        if (resProdAgrup.ok) {
-          const dataProdAgrup = await resProdAgrup.json();
-          if (dataProdAgrup.pizarra_resumen) {
-            if (pedidosActivos.length === 0) pedidosActivos = dataProdAgrup.pizarra_resumen.pedidos_activos || [];
-            if (pedidosArmados12h.length === 0) pedidosArmados12h = dataProdAgrup.pizarra_resumen.pedidos_armados_12h || [];
-            if (comprasEnEspera.length === 0) comprasEnEspera = dataProdAgrup.pizarra_resumen.compras_en_espera || [];
-          }
-        }
-      } catch (e3) {
-        console.warn('Canal 3 producción puerto 3002 no disponible:', e3);
-      }
-    }
+    if (!esCicloVigente()) return;
+    let planTrabajoDeposito = planDepositoResuelto;
+    let ingresosMercaderia6h = ingresos6hResuelto;
+    let ingresosMercaderia24hCount = ingresos24hResuelto;
+    // Mantener promesas referenciadas para evitar warnings
+    void promesaTramo2Plan;
+    void promesaTramo2Ingresos;
 
     // 4. Cargar tareas almacenadas en localStorage para persistencia (v4)
     let storedTasks = [];
@@ -1434,18 +1488,14 @@ async function actualizarAlertasPizarra() {
     const totalCrmCount = (seguimientosCrmResumen.hoy || []).length;
     const totalWaEntrantesCount = (alertasWaEntrantes && Array.isArray(alertasWaEntrantes.alertas)) ? alertasWaEntrantes.alertas.length : 0;
 
+    // Actualizar contexto vivo para hidratación instantánea de slots del Tramo 2
+    window.pizarraUltimoContextoPlan = { pedidosActivos, faltantesElaboracion };
+
     const totalStandbyCount = pedidosStandby.length;
     const totalIngresos6hCount = Number(ingresosMercaderia6h?.resumen?.total_lotes || 0);
 
     if (typeof window.actualizarPillIngresos24hPizarra === 'function') {
       window.actualizarPillIngresos24hPizarra(totalIngresos6hCount, ingresosMercaderia24hCount);
-    }
-
-    // Condición de Pantalla Limpia de Alertas
-    if (totalProdCount === 0 && totalStandbyCount === 0 && totalEsperaCount === 0 && totalMantenimientoCount === 0 && totalDemandaCount === 0 && totalCrmCount === 0 && totalWaEntrantesCount === 0 && totalEntregasSinFacturarCount === 0 && totalMamusCount === 0 && totalIngresos6hCount === 0 && !planTrabajoDeposito) {
-      container.innerHTML = '';
-      actualizarBotonLimpiarPizarra();
-      return;
     }
 
     // Actualizar visibilidad de botón Limpiar Realizados
@@ -1840,15 +1890,26 @@ async function actualizarAlertasPizarra() {
       }
     }
 
-    // Renderizar bloque de Ingresos de Mercadería (últimas 6 hs) debajo de Producción y arriba de Tareas de Depósito
-    if (totalIngresos6hCount > 0 && typeof window.construirHtmlIngresosMercaderiaPizarra === 'function') {
-      html += window.construirHtmlIngresosMercaderiaPizarra(ingresosMercaderia6h, ingresosMercaderia24hCount);
-    }
+    // Slot independiente para Ingresos de Mercadería (últimas 6 hs) — Tramo 2B
+    html += `<div id="pizarra-slot-ingresos-6h">${
+      (totalIngresos6hCount > 0 && typeof window.construirHtmlIngresosMercaderiaPizarra === 'function')
+        ? window.construirHtmlIngresosMercaderiaPizarra(ingresosMercaderia6h, ingresosMercaderia24hCount)
+        : ''
+    }</div>`;
 
-    // Renderizar el Plan de Trabajo Finito de Depósito (Metas por Horizonte Hoy -> 7d -> 15d -> 30d + Mirada Consciente)
+    // Slot independiente para Plan de Trabajo Finito de Depósito (7d/15d/30d) — Tramo 2A
+    let planSlotHtml = '';
     if (planTrabajoDeposito && typeof window.construirHtmlPlanTrabajoDeposito === 'function') {
-      html += window.construirHtmlPlanTrabajoDeposito(planTrabajoDeposito, pedidosActivos, faltantesElaboracion);
+      planSlotHtml = window.construirHtmlPlanTrabajoDeposito(planTrabajoDeposito, pedidosActivos, faltantesElaboracion);
+    } else if (window.pizarraTramo2PlanCargando) {
+      planSlotHtml = `
+        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;margin:8px 0;color:#475569;font-size:0.86rem;display:flex;align-items:center;gap:8px;">
+          <span>⏳</span>
+          <span>Calculando Plan de Trabajo de Depósito (7d / 15d / 30d)...</span>
+        </div>
+      `;
     }
+    html += `<div id="pizarra-slot-plan-deposito">${planSlotHtml}</div>`;
 
     // Renderizar sección de Presupuestos entregados o sin facturar
     if (totalEntregasSinFacturarCount > 0) {
@@ -2041,6 +2102,11 @@ async function actualizarAlertasPizarra() {
     }
 
     container.innerHTML = html;
+    tramo1YaPintoDom = true;
+    window.__PIZARRA_TIMINGS__.tramo1Ms = Number(markTime().toFixed(1));
+    // Hidratar slots si Tramo 2A/2B resolvió mientras armábamos el string HTML
+    if (window.planTrabajoDepositoCache) window.renderizarSlotPlanDepositoPizarra();
+    if (window.pizarraIngresos6hCache) window.renderizarSlotIngresosPizarra();
 
   } catch (error) {
     console.error('Error al actualizar alertas de la pizarra:', error);
@@ -2913,6 +2979,11 @@ async function actualizarWidgetColaboradoresPizarra() {
     html += '</div>';
 
     container.innerHTML = html;
+    tramo1YaPintoDom = true;
+    window.__PIZARRA_TIMINGS__.tramo1Ms = Number(markTime().toFixed(1));
+    // Hidratar slots si Tramo 2A/2B resolvió mientras armábamos el string HTML
+    if (window.planTrabajoDepositoCache) window.renderizarSlotPlanDepositoPizarra();
+    if (window.pizarraIngresos6hCache) window.renderizarSlotIngresosPizarra();
     actualizarCronometrosColaboradoresLocal();
   } catch (error) {
     console.error('Error al actualizar widget de colaboradores:', error);
