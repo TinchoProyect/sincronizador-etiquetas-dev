@@ -8316,11 +8316,13 @@
     function renderizarBloqueMediosPagoGestor() {
       const mod = obtenerModulosActivosGestor();
       const transferenciaActiva = GSTATE.nodo?.permitir_transferencia !== false;
+      const efectivoBloqueado = Boolean(GSTATE.nodo?.bloquear_efectivo_gestor || mod.bloquear_efectivo_gestor);
       const efectivoActivo = Boolean(
+        !efectivoBloqueado &&
         !GSTATE.nodo?.solo_transferencia_bancaria &&
         (GSTATE.nodo?.cobro_efectivo_entrega ?? mod.cobro_efectivo_entrega)
       );
-      const aliasOficial = GSTATE.nodo?.alias_bancario_display || 'LAMDA.SER.MARTIN';
+      const aliasOficial = GSTATE.nodo?.alias_bancario_display || 'Cuenta recaudadora';
       const bancoOficial = GSTATE.nodo?.banco_display || 'Banco Galicia';
 
       return `
@@ -8340,15 +8342,17 @@
             </div>
           </div>
 
-          <div class="cfg-switch-card" style="background:#ffffff; margin:0 0 10px 0;">
-            <label class="switch-label" style="cursor:pointer;">
-              <input type="checkbox" id="cfg-cobro-efectivo-entrega" data-testid="switch-efectivo-al-entregar" ${efectivoActivo ? 'checked' : ''} />
-              <span>💵 Efectivo al entregar</span>
+          <div class="cfg-switch-card" data-testid="card-switch-efectivo" style="background:${efectivoBloqueado ? '#f8fafc' : '#ffffff'}; opacity:${efectivoBloqueado ? '0.78' : '1'}; margin:0 0 10px 0;">
+            <label class="switch-label" style="cursor:${efectivoBloqueado ? 'not-allowed' : 'pointer'};">
+              <input type="checkbox" id="cfg-cobro-efectivo-entrega" data-testid="switch-efectivo-al-entregar" ${efectivoBloqueado ? 'disabled' : (efectivoActivo ? 'checked' : '')} />
+              <span>💵 Efectivo al entregar ${efectivoBloqueado ? '🔒' : ''}</span>
             </label>
-            <div style="font-size:0.8rem; color:var(--muted); font-weight:600; padding-left:32px; margin-top:3px; line-height:1.35;">
-              ${efectivoActivo
-                ? 'Habilitado: el comprador puede elegir Efectivo al recibir (o pasar un pedido pendiente a Efectivo antes del cierre).'
-                : 'Desactivado: tus compradores no verán Efectivo como opción en el checkout.'}
+            <div style="font-size:0.8rem; color:${efectivoBloqueado ? '#64748b' : 'var(--muted)'}; font-weight:${efectivoBloqueado ? '700' : '600'}; padding-left:32px; margin-top:3px; line-height:1.35;">
+              ${efectivoBloqueado
+                ? '🔒 Modalidad activa: solo transferencia bancaria. Para habilitar cobro en efectivo, solicitalo a administración.'
+                : (efectivoActivo
+                  ? 'Habilitado: el comprador puede elegir Efectivo al recibir (o pasar un pedido pendiente a Efectivo antes del cierre).'
+                  : 'Desactivado: tus compradores no verán Efectivo como opción en el checkout.')}
             </div>
           </div>
 
@@ -8368,6 +8372,74 @@
           </div>
         </div>
       `;
+    }
+
+    function renderizarBloqueEmpaqueGestor() {
+      const pol = GSTATE.nodo?.empaque_politica || null;
+      const opciones = Array.isArray(pol?.opciones_disponibles) ? pol.opciones_disponibles : [];
+      if (!pol || opciones.length === 0) return '';
+      const modActiva = String(pol.modalidad || 'SIN_EMPAQUE').toUpperCase();
+      const vivo = pol.catalogo_estandar_vivo || null;
+
+      return `
+        <div data-testid="bloque-empaque-tienda" style="background:var(--surface-warm); border:1.5px solid var(--border); border-radius:14px; padding:14px 15px; margin-bottom:16px;">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+            <div style="font-size:0.94rem; font-weight:900; color:var(--text);">📦 Empaque de pedidos en depósito</div>
+            ${vivo ? `<span style="font-size:0.74rem; font-weight:800; padding:3px 9px; border-radius:999px; background:#fff; border:1px solid var(--border); color:var(--text);">Tarifa estándar vigente: $${Number(vivo.costo_unitario_neto || 0).toLocaleString('es-AR')} + IVA ($${Number(vivo.costo_unitario_final || 0).toLocaleString('es-AR')} final)</span>` : ''}
+          </div>
+          <div style="font-size:0.81rem; color:var(--muted); margin-bottom:10px; line-height:1.4;">
+            Elegí con qué bolsa se preparan los pedidos de <strong>${esc(GSTATE.nodo?.nombre_marca || 'tu tienda')}</strong>. Los cambios se aplican solo sobre pedidos nuevos armados a partir de ahora.
+          </div>
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            ${opciones.map((op) => {
+              const modCode = String(op.modalidad || '').toUpperCase();
+              const checked = modCode === modActiva;
+              const disabled = op.habilitado === false;
+              const badgePrecio = Number(op.costo_unitario_final || 0) > 0
+                ? `$${Number(op.costo_unitario_final).toLocaleString('es-AR')} c/u`
+                : '$0';
+              return `
+                <label data-testid="opcion-empaque-${esc(modCode)}"
+                  style="display:flex; align-items:flex-start; justify-content:space-between; gap:10px; padding:10px 12px; border-radius:11px; border:1.5px solid ${checked ? 'var(--brand)' : 'var(--border)'}; background:${disabled ? '#f8fafc' : (checked ? '#fffbeb' : '#ffffff')}; opacity:${disabled ? '0.65' : '1'}; cursor:${disabled ? 'not-allowed' : 'pointer'};">
+                  <div style="display:flex; align-items:flex-start; gap:9px;">
+                    <input type="radio" name="cfg-empaque-modalidad" value="${esc(modCode)}"
+                      ${checked ? 'checked' : ''}
+                      ${disabled ? 'disabled' : `onchange="cambiarModalidadEmpaqueGestor('${esc(modCode)}')"`}
+                      style="margin-top:3px;" />
+                    <div>
+                      <div style="font-size:0.86rem; font-weight:900; color:var(--text);">${esc(op.titulo)}</div>
+                      <div style="font-size:0.78rem; color:var(--muted); margin-top:2px; line-height:1.35;">${esc(op.subtitulo)}</div>
+                    </div>
+                  </div>
+                  <span style="font-size:0.75rem; font-weight:900; padding:3px 9px; border-radius:999px; background:#fff; border:1px solid var(--border); white-space:nowrap; color:var(--text);">
+                    ${badgePrecio}
+                  </span>
+                </label>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    async function cambiarModalidadEmpaqueGestor(modalidad) {
+      if (!GSTATE.nodo?.id) return;
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/config-empaque`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ modalidad })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || `Error HTTP ${resp.status}`);
+        }
+        mostrarAvisoPantallaGestor('📦 Preferencia de empaque actualizada correctamente.', 'ok');
+        await cargarPanelGestor();
+      } catch (err) {
+        mostrarAvisoPantallaGestor('No se pudo actualizar el empaque: ' + (err.message || 'Error'), 'error');
+        await cargarPanelGestor();
+      }
     }
 
     async function toggleValidacionPagoManualGestor(checked) {
@@ -8532,6 +8604,8 @@
 
             ${renderizarBloqueMediosPagoGestor()}
 
+            ${renderizarBloqueEmpaqueGestor()}
+
             <div class="cfg-switch-card" style="margin-bottom:16px;">
               <label class="switch-label">
                 <input type="checkbox" id="cfg-mostrar-ingredientes" ${GSTATE.nodo.mostrar_ingredientes_tienda !== false ? 'checked' : ''} />
@@ -8694,6 +8768,8 @@
 
           ${renderizarBloqueMediosPagoGestor()}
 
+          ${renderizarBloqueEmpaqueGestor()}
+
           <button type="button" class="btn-primary" id="btn-guardar-config-tienda" style="width:100%; max-width:340px;" onclick="guardarConfigLogisticaGestor()">
             Guardar Configuración
           </button>
@@ -8781,14 +8857,36 @@
     }
 
     async function guardarConfigLogisticaGestor() {
-      const cobroEfectivoSwitch = Boolean(document.getElementById('cfg-cobro-efectivo-entrega')?.checked);
+      const modAct = obtenerModulosActivosGestor();
+      const efectivoBloqueado = Boolean(GSTATE.nodo?.bloquear_efectivo_gestor || modAct.bloquear_efectivo_gestor);
+      const cobroEfectivoSwitch = efectivoBloqueado
+        ? false
+        : Boolean(document.getElementById('cfg-cobro-efectivo-entrega')?.checked);
       const elTrf = document.getElementById('cfg-permitir-transferencia');
       const permitirTransferencia = elTrf ? Boolean(elTrf.checked) : (GSTATE.nodo?.permitir_transferencia !== false);
       if (!cobroEfectivoSwitch && !permitirTransferencia) {
         mostrarAvisoPantallaGestor('Debés dejar activo al menos un medio de pago (Transferencia o Efectivo).', 'error');
         return;
       }
-      const modAct = obtenerModulosActivosGestor();
+      const modEmpSel = document.querySelector('input[name="cfg-empaque-modalidad"]:checked')?.value || null;
+      const modEmpActual = String(GSTATE.nodo?.empaque_politica?.modalidad || '').toUpperCase();
+      if (modEmpSel && modEmpSel !== modEmpActual && GSTATE.nodo?.id) {
+        try {
+          const respEmp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/config-empaque`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ modalidad: modEmpSel })
+          });
+          const dataEmp = await leerRespuestaJsonSegura(respEmp);
+          if (!respEmp.ok || !dataEmp.ok) {
+            mostrarAvisoPantallaGestor('No se pudo actualizar empaque: ' + (dataEmp.error || `Error HTTP ${respEmp.status}`), 'error');
+            return;
+          }
+        } catch (_) {
+          mostrarAvisoPantallaGestor('Error de comunicación al actualizar el empaque.', 'error');
+          return;
+        }
+      }
       const chkVidDif = document.getElementById('cfg-video-difusion');
       const chkVidTie = document.getElementById('cfg-video-tienda');
       const videoPrefPayload = (chkVidDif || chkVidTie)

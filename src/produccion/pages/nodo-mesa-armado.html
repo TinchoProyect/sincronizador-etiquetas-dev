@@ -647,6 +647,14 @@
                 return;
             }
 
+            const empRes = ESTADO.tablero.empaque_reserva_estado;
+            const alertaHtml = (empRes && empRes.alerta_reserva) ? `
+                <div id="mesa-empaque-reserva-pill" style="grid-column: 1 / -1; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.45); border-radius:10px; padding:8px 14px; font-size:0.82rem; color:#fde68a;">
+                    <span>⚠️ <strong>Luz de reserva de empaque:</strong> ${esc(empRes.nombre || 'Bolsa papel madera')} con stock en ${Number(empRes.stock_actual || 0)} u. (umbral ≤ ${Number(empRes.umbral || 30)} u.). No bloquea el armado.</span>
+                    <span style="font-size:0.74rem; color:#fbbf24; font-weight:700;">Costo patrón vivo: $${Number(empRes.costo_patron || 0).toFixed(2)}</span>
+                </div>
+            ` : '';
+
             el.innerHTML = `
                 <div class="kpi-card" style="border-left: 4px solid #f59e0b;">
                     <div>
@@ -676,6 +684,7 @@
                     </div>
                     <div style="font-size:1.7rem;">🚚</div>
                 </div>
+                ${alertaHtml}
             `;
         }
 
@@ -1133,6 +1142,20 @@
                 ESTADO.tablero = data.tablero;
                 renderizarTodo();
 
+                if (!desmarcar && data.empaque_alerta_reserva) {
+                    const empInfo = ESTADO.tablero?.empaque_reserva_estado;
+                    Swal.fire({
+                        toast: true,
+                        position: 'top-end',
+                        icon: 'warning',
+                        title: `Reserva baja de empaque (${empInfo ? empInfo.stock_actual : '≤ 30'} u.)`,
+                        showConfirmButton: false,
+                        timer: 4200,
+                        background: '#1e293b',
+                        color: '#fde68a'
+                    });
+                }
+
                 if (!desmarcar && data.etiqueta) {
                     const c = data.canasto;
                     const progresoTxt = c ? `${c.bolsas_armadas} de ${c.total_bolsas} bolsas listas en Canasto` : 'Bolsa alojada en Canasto';
@@ -1175,6 +1198,20 @@
 
                 ESTADO.tablero = data.tablero;
                 renderizarTodo();
+
+                if (data.empaque_alerta_reserva) {
+                    const empInfo = ESTADO.tablero?.empaque_reserva_estado;
+                    Swal.fire({
+                        toast: true,
+                        position: 'top-end',
+                        icon: 'warning',
+                        title: `Reserva baja de empaque (${empInfo ? empInfo.stock_actual : '≤ 30'} u.)`,
+                        showConfirmButton: false,
+                        timer: 4200,
+                        background: '#1e293b',
+                        color: '#fde68a'
+                    });
+                }
 
                 if (data.etiqueta_canasto) {
                     mostrarModalEtiquetaZebra(
@@ -1847,6 +1884,20 @@
 
                 ESTADO.tablero = data.tablero;
                 renderizarTodo();
+
+                if (!desmarcar && data.empaque_alerta_reserva) {
+                    const empInfo = ESTADO.tablero?.empaque_reserva_estado;
+                    Swal.fire({
+                        toast: true,
+                        position: 'top-end',
+                        icon: 'warning',
+                        title: `Reserva baja de empaque (${empInfo ? empInfo.stock_actual : '≤ 30'} u.)`,
+                        showConfirmButton: false,
+                        timer: 4200,
+                        background: '#1e293b',
+                        color: '#fde68a'
+                    });
+                }
 
                 if (!desmarcar && data.etiqueta) {
                     mostrarModalEtiquetaFulfillmentData(pedidoId, data.etiqueta);

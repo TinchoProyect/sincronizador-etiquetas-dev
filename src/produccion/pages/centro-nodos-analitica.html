@@ -2666,6 +2666,7 @@
         despacho_desde_lamda: false,
         canasto_consolidado: true,
         cobro_efectivo_entrega: true,
+        bloquear_efectivo_gestor: false,
         mostrador_entrega_rapida: false,
         checkout_omitir_paso_entrega_si_unico: true,
         mostrar_horarios_comerciales: false,
@@ -2684,6 +2685,7 @@
         despacho_desde_lamda: true,
         canasto_consolidado: false,
         cobro_efectivo_entrega: false,
+        bloquear_efectivo_gestor: false,
         mostrador_entrega_rapida: false,
         checkout_omitir_paso_entrega_si_unico: true,
         mostrar_horarios_comerciales: false,
@@ -2702,6 +2704,7 @@
         despacho_desde_lamda: false,
         canasto_consolidado: true,
         cobro_efectivo_entrega: false,
+        bloquear_efectivo_gestor: false,
         mostrador_entrega_rapida: true,
         checkout_omitir_paso_entrega_si_unico: true,
         mostrar_horarios_comerciales: true,
@@ -3238,6 +3241,7 @@
         { key: 'despacho_desde_lamda', label: '🏭 Fulfillment directo desde LAMDA', desc: 'Armado y despacho individual al correo desde planta' },
         { key: 'canasto_consolidado', label: '🧺 Consolidar en Canasto / Lote', desc: 'Agrupa bolsas por corte para retiro o camioneta LAMDA' },
         { key: 'cobro_efectivo_entrega', label: '💵 Efectivo al entregar', desc: 'Habilita pago en mano (desactivado = 100% digital)' },
+        { key: 'bloquear_efectivo_gestor', label: '🔒 Bloquear efectivo en Panel Gestor (Solo Transferencia)', desc: 'Impide que el gestor habilite cobro en efectivo desde su panel (canal 100% digital).' },
         { key: 'mostrador_entrega_rapida', label: '⚡ Mostrador rápido en Panel', desc: 'Buscador por apellido/#NB y entrega en 1 toque' },
         { key: 'checkout_omitir_paso_entrega_si_unico', label: '⏩ Saltar paso Entrega si es único', desc: 'Arranca en Tus Datos cuando hay 1 sola modalidad' },
         { key: 'mostrar_horarios_comerciales', label: '🕒 Mostrar horario comercial local', desc: 'Exhibe días/horarios de atención del local en tienda y tracking' },
@@ -3611,7 +3615,7 @@
               </div>
               <div>
                 <label style="display:block; font-size:0.73rem; font-weight:800; color:#78350f; margin-bottom:3px;">Insumo vinculado (stock físico)</label>
-                <select id="abm-empaque-insumo-id" data-initial-val="${cfgEmpaqueIni.insumo_id || ''}" style="width:100%; padding:7px 9px; border-radius:8px; border:1px solid #f59e0b; font-size:0.78rem; font-weight:700; background:#fff;">
+                <select id="abm-empaque-insumo-id" data-initial-val="${cfgEmpaqueIni.insumo_id || ''}" onchange="actualizarPreviewEmpaqueAbmCentro()" style="width:100%; padding:7px 9px; border-radius:8px; border:1px solid #f59e0b; font-size:0.78rem; font-weight:700; background:#fff;">
                   <option value="${cfgEmpaqueIni.insumo_id || 199}">Cargando insumos de empaque...</option>
                 </select>
               </div>
@@ -3623,7 +3627,7 @@
                 </select>
               </div>
             </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr 1.6fr; gap:9px; align-items:end;">
+            <div style="display:grid; grid-template-columns:1fr 1fr 1.6fr; gap:9px; align-items:end; margin-bottom:8px;">
               <div>
                 <label style="display:block; font-size:0.73rem; font-weight:800; color:#78350f; margin-bottom:3px;">Costo neto por bolsa ($)</label>
                 <input type="number" step="1" min="0" id="abm-empaque-costo-neto" oninput="this.dataset.userEdited='1'; actualizarPreviewEmpaqueAbmCentro()" value="${Number(cfgEmpaqueIni.costo_unitario_neto ?? 300)}" style="width:100%; padding:7px 9px; border-radius:8px; border:1px solid #f59e0b; font-size:0.82rem; font-weight:800;" />
@@ -3634,6 +3638,18 @@
               </div>
               <div id="abm-empaque-nota-preview" style="font-size:0.74rem; color:#78350f; font-weight:700; padding:6px 8px; background:#fff; border:1px dashed #f59e0b; border-radius:8px;">
                 Se imputa en liquidación sin afectar precios del catálogo.
+              </div>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:9px; align-items:center;">
+              <label style="display:flex; align-items:center; gap:7px; padding:6px 9px; border-radius:8px; background:#fff; border:1px solid #fcd34d; cursor:pointer; font-size:0.74rem; font-weight:800; color:#78350f;">
+                <input type="checkbox" id="abm-empaque-precio-vivo" ${cfgEmpaqueIni.usar_precio_insumo_vivo !== false ? 'checked' : ''} onchange="actualizarPreviewEmpaqueAbmCentro()" />
+                <span>⚡ Precio vivo sincronizado con costo patrón del insumo</span>
+              </label>
+              <div>
+                <label style="display:block; font-size:0.71rem; font-weight:800; color:#78350f; margin-bottom:2px;">Insumo propio del Gestor (opcional si usa bolsas propias)</label>
+                <select id="abm-empaque-insumo-propio" data-initial-val="${cfgEmpaqueIni.insumo_propio_id || ''}" style="width:100%; padding:6px 9px; border-radius:8px; border:1px solid #fcd34d; font-size:0.76rem; font-weight:700; background:#fff;">
+                  <option value="">— Sin descuento automático de insumo propio —</option>
+                </select>
               </div>
             </div>
           </div>
@@ -3706,8 +3722,9 @@
         if (clienteMadrePreId) alSeleccionarClienteMadreAbmCentro(clienteMadrePreId);
         inicializarMapaLeafletAbmCentro(editNodo?.latitud, editNodo?.longitud);
         regenerarLogoZplAbmCentro();
-        cargarSelectInsumosEmpaqueAbmCentro(cfgEmpaqueIni.insumo_id);
+        cargarSelectInsumosEmpaqueAbmCentro(cfgEmpaqueIni.insumo_id, cfgEmpaqueIni.insumo_propio_id);
         actualizarPreviewEmpaqueAbmCentro();
+        sincronizarVisibilidadPanelesAbmCentro();
       }, 40);
     }
 
@@ -4407,6 +4424,16 @@
       if (barrialBox) barrialBox.style.display = (modRet || modRep) ? 'grid' : 'none';
       if (localBox) localBox.style.display = modRet ? 'block' : 'none';
       if (paqBox) paqBox.style.display = modPaq ? 'block' : 'none';
+      const modBloqEfec = Boolean(document.getElementById('abm-mod-bloquear_efectivo_gestor')?.checked);
+      const chkEfec = document.getElementById('abm-mod-cobro_efectivo_entrega');
+      if (chkEfec) {
+        if (modBloqEfec) {
+          chkEfec.checked = false;
+          chkEfec.disabled = true;
+        } else {
+          chkEfec.disabled = false;
+        }
+      }
     }
 
     function onCambioPerfilOperativoCentro(nuevoPerfil) {
@@ -4657,6 +4684,8 @@
         config_empaque: (() => {
           const modEmp = document.getElementById('abm-empaque-modalidad')?.value || 'SIN_EMPAQUE';
           const insIdRaw = Number(document.getElementById('abm-empaque-insumo-id')?.value || 0);
+          const insPropioRaw = Number(document.getElementById('abm-empaque-insumo-propio')?.value || 0);
+          const usarPrecioVivo = Boolean(document.getElementById('abm-empaque-precio-vivo')?.checked ?? true);
           const critEmp = document.getElementById('abm-empaque-criterio')?.value || 'FIJO_PRUDENCIAL';
           const netoEmp = modEmp === 'LAMDA_ESTANDAR'
             ? Math.max(0, Number(document.getElementById('abm-empaque-costo-neto')?.value ?? 300))
@@ -4667,6 +4696,8 @@
           return {
             modalidad: modEmp,
             insumo_id: modEmp === 'SIN_EMPAQUE' ? null : (insIdRaw > 0 ? insIdRaw : (modEmp === 'LAMDA_ESTANDAR' ? 199 : null)),
+            insumo_propio_id: insPropioRaw > 0 ? insPropioRaw : null,
+            usar_precio_insumo_vivo: usarPrecioVivo,
             criterio_cobro: critEmp,
             costo_unitario_neto: netoEmp,
             alicuota_iva_pct: ivaEmp
@@ -4719,25 +4750,40 @@
       }
     }
 
-    async function cargarSelectInsumosEmpaqueAbmCentro(insumoSelId = null) {
+    async function cargarSelectInsumosEmpaqueAbmCentro(insumoSelId = null, insumoPropioSelId = null) {
       const sel = document.getElementById('abm-empaque-insumo-id');
-      if (!sel) return;
+      const selPropio = document.getElementById('abm-empaque-insumo-propio');
+      if (!sel && !selPropio) return;
       try {
         const resp = await fetch('/api/produccion/insumos-empaque');
         const data = await resp.json();
         const items = Array.isArray(data?.data) ? data.data : (Array.isArray(data?.items) ? data.items : []);
-        const selObjId = Number(insumoSelId || sel.getAttribute('data-initial-val') || 199);
-        if (!items.length) {
-          sel.innerHTML = `<option value="199">#199 · Bolsa papel madera 38 x 25,5 cm</option>`;
-          return;
+        const selObjId = Number(insumoSelId || sel?.getAttribute('data-initial-val') || 199);
+        const selPropioId = Number(insumoPropioSelId || selPropio?.getAttribute('data-initial-val') || 0);
+        if (sel) {
+          if (!items.length) {
+            sel.innerHTML = `<option value="199" data-costo-patron="300">#199 · Bolsa papel madera 38 x 25,5 cm</option>`;
+          } else {
+            sel.innerHTML = items.map((it) => {
+              const idNum = Number(it.id);
+              const stockNum = Number(it.stock_actual || 0);
+              const costoPat = Number(it.costo_patron ?? 0);
+              const cod = it.codigo ? `[${esc(it.codigo)}] ` : '';
+              const nodTag = idNum === 199 ? ' (LAMDA Estándar)' : '';
+              return `<option value="${idNum}" data-costo-patron="${costoPat}" ${idNum === selObjId ? 'selected' : ''}>#${idNum} · ${cod}${esc(it.nombre)} · Stock: ${stockNum} · $${costoPat.toFixed(0)}${nodTag}</option>`;
+            }).join('');
+          }
         }
-        sel.innerHTML = items.map((it) => {
-          const idNum = Number(it.id);
-          const stockNum = Number(it.stock_actual || 0);
-          const cod = it.codigo ? `[${esc(it.codigo)}] ` : '';
-          const nodTag = idNum === 199 ? ' (LAMDA Estándar)' : '';
-          return `<option value="${idNum}" ${idNum === selObjId ? 'selected' : ''}>#${idNum} · ${cod}${esc(it.nombre)} · Stock: ${stockNum}${nodTag}</option>`;
-        }).join('');
+        if (selPropio) {
+          const optsPropio = items.map((it) => {
+            const idNum = Number(it.id);
+            const stockNum = Number(it.stock_actual || 0);
+            const cod = it.codigo ? `[${esc(it.codigo)}] ` : '';
+            return `<option value="${idNum}" ${idNum === selPropioId ? 'selected' : ''}>#${idNum} · ${cod}${esc(it.nombre)} · Stock: ${stockNum}</option>`;
+          }).join('');
+          selPropio.innerHTML = `<option value="">— Sin descuento automático de insumo propio —</option>${optsPropio}`;
+        }
+        actualizarPreviewEmpaqueAbmCentro();
       } catch (_) {}
     }
 
@@ -4745,6 +4791,7 @@
       const selMod = document.getElementById('abm-empaque-modalidad');
       const selCrit = document.getElementById('abm-empaque-criterio');
       const selIns = document.getElementById('abm-empaque-insumo-id');
+      const chkVivo = document.getElementById('abm-empaque-precio-vivo');
       const inpNeto = document.getElementById('abm-empaque-costo-neto');
       const inpIva = document.getElementById('abm-empaque-iva');
       const pill = document.getElementById('abm-empaque-preview-pill');
@@ -4753,15 +4800,28 @@
 
       const mod = selMod.value || 'SIN_EMPAQUE';
       const bloquearPrecio = mod !== 'LAMDA_ESTANDAR';
+      const usarVivo = chkVivo ? Boolean(chkVivo.checked) : true;
+      if (chkVivo) chkVivo.disabled = bloquearPrecio;
+
+      const optInsSel = selIns?.options?.[selIns.selectedIndex];
+      const costoPatronIns = optInsSel?.dataset?.costoPatron !== undefined
+        ? Number(optInsSel.dataset.costoPatron)
+        : NaN;
+
       if (mod === 'PROPIO_GESTOR' || mod === 'SIN_EMPAQUE') {
         if (!inpNeto.dataset.prevLamda && Number(inpNeto.value || 0) > 0) inpNeto.dataset.prevLamda = inpNeto.value;
         inpNeto.value = '0';
+      } else if (usarVivo && Number.isFinite(costoPatronIns) && costoPatronIns > 0) {
+        inpNeto.value = String(costoPatronIns);
       } else if (Number(inpNeto.value || 0) === 0 && inpNeto.dataset.prevLamda) {
         inpNeto.value = inpNeto.dataset.prevLamda;
       } else if (mod === 'LAMDA_ESTANDAR' && Number(inpNeto.value || 0) === 0 && !inpNeto.dataset.userEdited) {
         inpNeto.value = '300';
       }
-      inpNeto.disabled = bloquearPrecio;
+      inpNeto.disabled = bloquearPrecio || (mod === 'LAMDA_ESTANDAR' && usarVivo);
+      inpNeto.title = (mod === 'LAMDA_ESTANDAR' && usarVivo)
+        ? 'Sincronizado automáticamente con el Costo Patrón vivo de Ingredientes'
+        : '';
       inpIva.disabled = bloquearPrecio;
       if (selCrit) selCrit.disabled = (mod === 'SIN_EMPAQUE');
       if (selIns) selIns.disabled = (mod === 'SIN_EMPAQUE');

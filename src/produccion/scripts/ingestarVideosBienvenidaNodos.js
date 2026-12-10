@@ -34,12 +34,13 @@ const ETIQUETAS_DEFAULT_POR_SLUG = {
     moro: 'Ver presentación',
     manso: 'Ver presentación',
     'kiosco-avenida': 'Ver presentación',
-    pulpha: 'Ver presentación'
+    pulpha: 'Ver presentación',
+    agape: 'Ver presentación'
 };
 
 function parseArgs(argv) {
     const out = {
-        slugs: ['paraiso', 'moro', 'manso', 'kiosco-avenida', 'pulpha'],
+        slugs: ['paraiso', 'moro', 'manso', 'kiosco-avenida', 'pulpha', 'agape'],
         sourceDir: '',
         activo: true,
         tienda: true,

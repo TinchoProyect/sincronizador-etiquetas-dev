@@ -1617,7 +1617,12 @@ exports.eliminarMovimiento = async (req, res) => {
         res.json({ success: true, message: 'Movimiento eliminado y saldo recalculado con éxito.' });
     } catch (error) {
         console.error('❌ [CC-CONTROLLER] Error al eliminar movimiento:', error);
-        res.status(500).json({ success: false, error: error.message });
+        const statusCode = Number(error?.statusCode) || 500;
+        res.status(statusCode).json({
+            success: false,
+            error: error.message,
+            ...(error?.details && typeof error.details === 'object' ? error.details : {})
+        });
     }
 };
 

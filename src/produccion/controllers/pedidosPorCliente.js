@@ -1634,6 +1634,16 @@ async function registrarEmpaquesYStockPedidoListo(presupuestosRows = [], opcione
 
             if (npv) {
                 const cfgEmp = normalizarConfigEmpaqueNodo(npv.config_empaque, npv.nodo_slug);
+                if (cfgEmp.modalidad === 'LAMDA_ESTANDAR' && cfgEmp.usar_precio_insumo_vivo !== false && cfgEmp.insumo_id) {
+                    const ingLiveEmp = await client.query(
+                        `SELECT COALESCE(costo_patron, 0)::numeric(14,2) AS costo_patron
+                         FROM public.ingredientes WHERE id = $1 LIMIT 1`,
+                        [cfgEmp.insumo_id]
+                    );
+                    if (ingLiveEmp.rows[0]?.costo_patron != null) {
+                        cfgEmp.costo_unitario_neto = Number(Number(ingLiveEmp.rows[0].costo_patron).toFixed(2));
+                    }
+                }
                 let cantUsada = 0;
                 if (tieneBolsasParam) {
                     cantUsada = bolsasCant;
@@ -1756,7 +1766,20 @@ async function registrarEmpaquesYStockPedidoListo(presupuestosRows = [], opcione
                         origen
                     ]
                 );
-                itemsRegistrados.push(insEmp.rows[0]);
+                const postIngEmp = await client.query(
+                    `SELECT COALESCE(stock_actual, 0)::numeric(14,3) AS stock_actual
+                     FROM public.ingredientes WHERE id = $1 LIMIT 1`,
+                    [ing.id]
+                );
+                const stockRestanteEmp = postIngEmp.rows[0]
+                    ? Number(Number(postIngEmp.rows[0].stock_actual).toFixed(2))
+                    : Number((stockAnt - Number(spec.cantidad)).toFixed(2));
+                itemsRegistrados.push({
+                    ...insEmp.rows[0],
+                    stock_restante: stockRestanteEmp,
+                    alerta_reserva: stockRestanteEmp <= 30,
+                    umbral_reserva: 30
+                });
             }
 
             if (npv || itemsRegistrados.length > 0) {

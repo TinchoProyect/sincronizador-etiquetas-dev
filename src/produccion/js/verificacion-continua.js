@@ -461,9 +461,20 @@ function vc_actualizarUI_PorEstado() {
             subEl.textContent = cargoTxt;
         }
         if (stEl) {
-            stEl.textContent = cfgEmp.insumo_stock_actual != null
-                ? `Stock: ${cfgEmp.insumo_stock_actual} u.`
-                : 'Stock: N/D';
+            const stockEmpNum = cfgEmp.insumo_stock_actual != null ? Number(cfgEmp.insumo_stock_actual) : null;
+            const umbralReserva = Number(cfgEmp.umbral_reserva || 30);
+            const enReserva = stockEmpNum !== null && stockEmpNum <= umbralReserva;
+            if (enReserva) {
+                stEl.textContent = `🟠 Reserva baja: ${stockEmpNum} u. · Avisar reposición`;
+                stEl.style.background = '#fef3c7';
+                stEl.style.color = '#92400e';
+                stEl.style.border = '1px solid #f59e0b';
+            } else {
+                stEl.textContent = stockEmpNum != null ? `Stock: ${stockEmpNum} u.` : 'Stock: N/D';
+                stEl.style.background = '';
+                stEl.style.color = '';
+                stEl.style.border = '';
+            }
         }
         if (empaquePanel) empaquePanel.style.display = 'block';
         infoPedidoContainer.style.display = 'flex';

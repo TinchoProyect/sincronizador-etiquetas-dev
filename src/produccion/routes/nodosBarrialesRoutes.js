@@ -2438,6 +2438,24 @@ router.put('/gestor/:nodoId/config-logistica', autenticarGestorSiPublicoOToken, 
 });
 
 /**
+ * PUT /api/produccion/nodos/gestor/:nodoId/config-empaque
+ * Permite al Gestor alternar su política de empaque en depósito en Marca Blanca
+ * (Bolsa papel madera estándar con precio vivo vs Sin empaque, o Bolsas propias si tiene insumo vinculado).
+ */
+router.put('/gestor/:nodoId/config-empaque', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({ ok: false, error: 'No autorizado para configurar empaque de otra tienda.' });
+        }
+        const resultado = await nodosService.actualizarModalidadEmpaqueGestor(req.params.nodoId, req.body || {});
+        res.json(resultado);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en PUT /gestor/:nodoId/config-empaque:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * PUT /api/produccion/nodos/gestor/:nodoId/perfil-contacto
  * Autogestión segura de "Mi Perfil y Contacto" (WhatsApp comercial de tienda, Email oficial de marca e Instagram).
  * Aislado 100%: actualiza únicamente `config_perfil_publico`, sin alterar jamás el teléfono operativo/contable en LAMDA.
@@ -3198,6 +3216,58 @@ router.post('/liquidacion/nodos/:nodoId/registrar-pago-rendicion', bloquearEnHos
     } catch (error) {
         console.error('❌ [NodosRoutes] Error en POST /liquidacion/nodos/:nodoId/registrar-pago-rendicion:', error);
         res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * GET /api/produccion/nodos/liquidacion/compensaciones/resumen-cliente/:codigoBunker
+ * Devuelve nodos con cuenta separada vinculados al cliente titular (`CB-XXXX`), saldo disponible
+ * a favor en sus subcuentas `CB-NODO-*`, deuda mayorista + simulación Salvavidas e historial de compensaciones.
+ */
+router.get('/liquidacion/compensaciones/resumen-cliente/:codigoBunker', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const resumen = await nodosService.obtenerResumenCompensacionClienteMadre(req.params.codigoBunker);
+        res.json(resumen);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en GET /liquidacion/compensaciones/resumen-cliente/:codigoBunker:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * POST /api/produccion/nodos/liquidacion/nodos/:nodoId/compensar-cuenta-madre
+ * Ejecuta una compensación contable manual atómica y simétrica desde `CB-NODO-*` hacia `CB-XXXX`
+ * con soporte de Salvavidas, idempotency_key y confirmación explícita ante anticipo/excedente.
+ */
+router.post('/liquidacion/nodos/:nodoId/compensar-cuenta-madre', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.compensarSaldoNodoConCuentaMadre(req.params.nodoId, req.body || {});
+        res.json(resultado);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /liquidacion/nodos/:nodoId/compensar-cuenta-madre:', error);
+        res.status(error.statusCode || 400).json({
+            ok: false,
+            error: error.message,
+            ...(error?.details && typeof error.details === 'object' ? error.details : {})
+        });
+    }
+});
+
+/**
+ * POST /api/produccion/nodos/liquidacion/compensaciones/:codigoCompensacion/revertir
+ * Genera el contra-asiento espejo inmutable (`REVERSION_COMPENSACION_NODO`) en ambas cuentas.
+ */
+router.post('/liquidacion/compensaciones/:codigoCompensacion/revertir', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.revertirCompensacionNodoConCuentaMadre(req.params.codigoCompensacion, req.body || {});
+        res.json(resultado);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /liquidacion/compensaciones/:codigoCompensacion/revertir:', error);
+        res.status(error.statusCode || 400).json({
+            ok: false,
+            error: error.message,
+            ...(error?.details && typeof error.details === 'object' ? error.details : {})
+        });
     }
 });
 

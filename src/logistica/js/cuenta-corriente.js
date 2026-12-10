@@ -100,6 +100,267 @@ document.addEventListener('DOMContentLoaded', () => {
     let umbralAjusteMinimo = 50.00;
     let cliente = null;
     let sobresPendientesCliente = [];
+    let resumenCompensacionNodos = null;
+
+    function escCompHtml(str) {
+        return String(str ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    async function cargarCompensacionNodosCliente() {
+        const bannerEl = document.getElementById('cc-banner-compensacion-nodos');
+        if (!bannerEl || !codigoBunkerCliente) return;
+
+        try {
+            const res = await fetch(`/api/produccion/nodos/liquidacion/compensaciones/resumen-cliente/${encodeURIComponent(codigoBunkerCliente)}`);
+            const json = await res.json();
+            if (!res.ok || !json.ok || !Array.isArray(json.nodos_separados)) {
+                resumenCompensacionNodos = null;
+                bannerEl.style.display = 'none';
+                bannerEl.innerHTML = '';
+                return;
+            }
+            resumenCompensacionNodos = json;
+            const conSaldoFavor = json.nodos_separados.filter(n => Number(n.disponible_compensar || 0) > 0.01);
+            if (conSaldoFavor.length === 0) {
+                bannerEl.style.display = 'none';
+                bannerEl.innerHTML = '';
+                return;
+            }
+
+            const deudaMadre = Number(json.cliente_madre?.deuda_actual || 0);
+            bannerEl.style.display = 'block';
+            bannerEl.innerHTML = `
+                <div style="background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%); border: 2px solid #f59e0b; border-radius: 10px; padding: 14px 18px; box-shadow: 0 4px 12px rgba(245, 158, 11, 0.14);">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                        <div style="font-weight:800; color:#92400e; font-size:0.98em; display:flex; align-items:center; gap:8px;">
+                            <span style="font-size:1.25em;">🔁</span>
+                            <span>Saldo a Favor en Nodo(s) Vinculado(s) Disponible para Compensar</span>
+                        </div>
+                        <span style="font-size:0.84em; font-weight:700; color:#78350f;">
+                            Deuda mayorista ${escCompHtml(codigoBunkerCliente)}: <strong>${formatCurrency(deudaMadre)}</strong>
+                        </span>
+                    </div>
+                    <div style="display:flex; flex-direction:column; gap:8px;">
+                        ${conSaldoFavor.map(n => `
+                            <div style="background:#ffffff; border:1px solid #fcd34d; border-radius:8px; padding:10px 14px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                                <div style="font-size:0.9em; color:#1e293b;">
+                                    <strong>${escCompHtml(n.nombre_marca)}</strong>
+                                    (<code style="color:#b45309;">${escCompHtml(n.codigo_bunker_subcuenta)}</code>) ·
+                                    Disponible: <strong style="color:#059669;">${formatCurrency(n.disponible_compensar)}</strong>
+                                    ${deudaMadre > 0.01 ? `<span style="color:#64748b; font-size:0.88em;">· Sugerido: ${formatCurrency(n.monto_sugerido)}</span>` : ''}
+                                </div>
+                                <button type="button" class="btn-premium btn-compensar-nodo-cc" data-nodo-id="${Number(n.nodo_id)}"
+                                    style="background:#d97706; color:#ffffff; border:none; border-radius:6px; padding:7px 14px; font-weight:800; font-size:0.86em; cursor:pointer; box-shadow:0 2px 6px rgba(217,119,6,0.25);">
+                                    🔁 Compensar contra ${escCompHtml(codigoBunkerCliente)}
+                                </button>
+                            </div>
+                        `).join('')}
+                    </div>
+                </div>
+            `;
+
+            bannerEl.querySelectorAll('.btn-compensar-nodo-cc').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const nid = Number(btn.getAttribute('data-nodo-id') || 0);
+                    abrirModalCompensarNodoCC(nid);
+                });
+            });
+        } catch (errComp) {
+            console.warn('[CC-FRONT] No se pudo consultar compensación de nodos:', errComp.message);
+        }
+    }
+
+    async function abrirModalCompensarNodoCC(nodoId) {
+        if (!codigoBunkerCliente) return;
+        try {
+            const res = await fetch(`/api/produccion/nodos/liquidacion/compensaciones/resumen-cliente/${encodeURIComponent(codigoBunkerCliente)}`);
+            const sumData = await res.json();
+            if (!res.ok || !sumData.ok) throw new Error(sumData.error || 'No se pudo cargar el resumen de compensación.');
+            const nodoSep = (sumData.nodos_separados || []).find(x => Number(x.nodo_id) === Number(nodoId));
+            if (!nodoSep || Number(nodoSep.disponible_compensar || 0) <= 0.005) {
+                Swal.fire({ icon: 'info', title: 'Sin saldo disponible', text: 'Este Nodo ya no tiene saldo a favor disponible para compensar.' });
+                return;
+            }
+
+            const disp = Number(nodoSep.disponible_compensar || 0);
+            const deudaMadre = Number(sumData.cliente_madre?.deuda_actual || 0);
+            const sugerido = deudaMadre > 0.005 ? Math.min(disp, deudaMadre) : disp;
+            const salv = sumData.salvavidas || null;
+            const tieneFin = Number(salv?.financiacion_activa_con_iva || 0) > 0.005;
+            const idempKey = `cc-comp-${nodoId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+            const modalRes = await Swal.fire({
+                title: `🔁 Compensar ${escCompHtml(nodoSep.codigo_bunker_subcuenta)} → ${escCompHtml(codigoBunkerCliente)}`,
+                background: '#ffffff',
+                color: '#1e293b',
+                backdrop: 'rgba(15, 23, 42, 0.72)',
+                width: '600px',
+                html: `
+                    <div style="text-align:left; font-size:0.9em; line-height:1.5; color:#1e293b;">
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px;">
+                            <div style="padding:10px; border-radius:8px; background:#ecfdf5; border:1px solid #10b981;">
+                                <div style="font-size:0.75em; color:#065f46; font-weight:700;">DISPONIBLE ${escCompHtml(nodoSep.codigo_bunker_subcuenta)}</div>
+                                <div style="font-size:1.15em; font-weight:900; color:#047857;">${formatCurrency(disp)}</div>
+                            </div>
+                            <div style="padding:10px; border-radius:8px; background:${deudaMadre > 0.01 ? '#fef2f2' : '#f8fafc'}; border:1px solid ${deudaMadre > 0.01 ? '#f87171' : '#cbd5e1'};">
+                                <div style="font-size:0.75em; color:#475569; font-weight:700;">DEUDA ${escCompHtml(codigoBunkerCliente)}</div>
+                                <div style="font-size:1.15em; font-weight:900; color:${deudaMadre > 0.01 ? '#dc2626' : '#334155'};">${formatCurrency(deudaMadre)}</div>
+                            </div>
+                        </div>
+                        <div style="margin-bottom:10px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px; flex-wrap:wrap; gap:6px;">
+                                <label style="font-weight:700; font-size:0.85em;">Monto a compensar ($ ARS)</label>
+                                <div style="display:flex; gap:6px;">
+                                    ${deudaMadre > 0.005 ? `<button type="button" id="cc-btn-comp-saldar" style="padding:3px 8px; font-size:0.75em; border-radius:5px; border:1px solid #cbd5e1; background:#f8fafc; cursor:pointer;">Saldar deuda (${formatCurrency(Math.min(disp, deudaMadre))})</button>` : ''}
+                                    <button type="button" id="cc-btn-comp-todo" style="padding:3px 8px; font-size:0.75em; border-radius:5px; border:1px solid #cbd5e1; background:#f8fafc; cursor:pointer;">Usar todo (${formatCurrency(disp)})</button>
+                                </div>
+                            </div>
+                            <input id="cc-swal-comp-monto" type="number" step="0.01" min="0.01" max="${disp.toFixed(2)}" value="${sugerido.toFixed(2)}"
+                                style="width:100%; padding:9px; border-radius:6px; border:1.5px solid #d97706; font-size:1.05em; font-weight:800; box-sizing:border-box;">
+                        </div>
+                        ${tieneFin ? `
+                            <div style="margin-bottom:10px; padding:10px; border-radius:8px; background:#eff6ff; border:1px solid #93c5fd;">
+                                <div style="font-size:0.8em; font-weight:700; color:#1e40af; margin-bottom:4px;">🛟 Tratamiento Salvavidas (${formatCurrency(salv.financiacion_activa_con_iva)} financiación)</div>
+                                <select id="cc-swal-comp-fin" style="width:100%; padding:7px; border-radius:5px; border:1px solid #93c5fd;">
+                                    <option value="false">100% Capital (bonifica financiación · recomendado)</option>
+                                    <option value="true">Capital + Financiación Salvavidas (est. ${formatCurrency(salv.financiacion_con_iva_cancelada || 0)})</option>
+                                </select>
+                            </div>
+                        ` : `<input type="hidden" id="cc-swal-comp-fin" value="false">`}
+                        <div id="cc-swal-comp-anticipo-box" style="display:none; margin-bottom:10px; padding:10px; border-radius:8px; background:#fffbeb; border:1px solid #f59e0b; color:#92400e;">
+                            <div id="cc-swal-comp-anticipo-msg" style="font-size:0.82em; margin-bottom:6px;"></div>
+                            <label style="display:flex; align-items:center; gap:7px; font-weight:700; font-size:0.82em; cursor:pointer;">
+                                <input type="checkbox" id="cc-swal-comp-anticipo-chk">
+                                <span>Confirmo dejar el excedente como anticipo a favor en ${escCompHtml(codigoBunkerCliente)}</span>
+                            </label>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:0.8em; color:#475569; margin-bottom:4px;">Observaciones (opcional)</label>
+                            <input id="cc-swal-comp-obs" type="text" maxlength="180" placeholder="Ej: Compensación manual acordada"
+                                style="width:100%; padding:8px; border-radius:6px; border:1px solid #cbd5e1; box-sizing:border-box;">
+                        </div>
+                    </div>
+                `,
+                didOpen: () => {
+                    const inpM = document.getElementById('cc-swal-comp-monto');
+                    const syncWarn = () => {
+                        const val = Number(inpM?.value || 0);
+                        const box = document.getElementById('cc-swal-comp-anticipo-box');
+                        const msg = document.getElementById('cc-swal-comp-anticipo-msg');
+                        const exc = val - deudaMadre;
+                        if (box && msg) {
+                            if (exc > 0.01) {
+                                box.style.display = 'block';
+                                msg.innerHTML = `⚠️ Supera la deuda actual (${formatCurrency(deudaMadre)}) y dejará <strong>${formatCurrency(exc)}</strong> como anticipo a favor.`;
+                            } else {
+                                box.style.display = 'none';
+                                const chk = document.getElementById('cc-swal-comp-anticipo-chk');
+                                if (chk) chk.checked = false;
+                            }
+                        }
+                    };
+                    inpM?.addEventListener('input', syncWarn);
+                    document.getElementById('cc-btn-comp-saldar')?.addEventListener('click', () => {
+                        if (inpM) inpM.value = Math.min(disp, deudaMadre).toFixed(2);
+                        syncWarn();
+                    });
+                    document.getElementById('cc-btn-comp-todo')?.addEventListener('click', () => {
+                        if (inpM) inpM.value = disp.toFixed(2);
+                        syncWarn();
+                    });
+                    syncWarn();
+                },
+                showCancelButton: true,
+                confirmButtonText: '🔁 Confirmar Compensación',
+                cancelButtonText: 'Cancelar',
+                confirmButtonColor: '#d97706',
+                preConfirm: () => {
+                    const monto = Number(document.getElementById('cc-swal-comp-monto')?.value || 0);
+                    if (!Number.isFinite(monto) || monto <= 0 || monto > disp + 0.01) {
+                        Swal.showValidationMessage(`Ingresá un monto válido entre $0,01 y ${formatCurrency(disp)}.`);
+                        return false;
+                    }
+                    const exc = monto - deudaMadre;
+                    const permitirAnt = exc > 0.01 ? Boolean(document.getElementById('cc-swal-comp-anticipo-chk')?.checked) : false;
+                    if (exc > 0.01 && !permitirAnt) {
+                        Swal.showValidationMessage('Confirmá explícitamente que el excedente quede como anticipo.');
+                        return false;
+                    }
+                    return {
+                        monto: Number(monto.toFixed(2)),
+                        imputar_con_financiacion: document.getElementById('cc-swal-comp-fin')?.value === 'true',
+                        permitir_excedente_anticipo: permitirAnt,
+                        observaciones: document.getElementById('cc-swal-comp-obs')?.value?.trim() || '',
+                        idempotency_key: idempKey
+                    };
+                }
+            });
+
+            if (!modalRes.isConfirmed || !modalRes.value) return;
+            const postRes = await fetch(`/api/produccion/nodos/liquidacion/nodos/${Number(nodoId)}/compensar-cuenta-madre`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(modalRes.value)
+            });
+            const postData = await postRes.json();
+            if (!postRes.ok || !postData.ok) throw new Error(postData.error || 'No se pudo completar la compensación.');
+
+            await recargarDatosDeCuentaActiva();
+            Swal.fire({
+                icon: 'success',
+                title: `✅ Compensación ${escCompHtml(postData.codigo_compensacion)}`,
+                text: `Se compensaron ${formatCurrency(postData.monto)} desde ${postData.codigo_bunker_subcuenta} hacia ${postData.codigo_bunker_madre}.`,
+                timer: 2600,
+                showConfirmButton: false
+            });
+        } catch (err) {
+            Swal.fire({ icon: 'error', title: 'Error de Compensación', text: err.message });
+        }
+    }
+
+    async function confirmarRevertirCompensacionDesdeCC(codigoCompensacion) {
+        const res = await Swal.fire({
+            title: `↩️ Revertir ${escCompHtml(codigoCompensacion)}`,
+            html: `
+                <div style="text-align:left; font-size:0.9em; color:#334155;">
+                    <p style="margin-bottom:8px;">Se generará un contra-asiento simétrico inmutable (<code>REVERSION_COMPENSACION_NODO</code>) que restaurará el saldo exacto tanto en la Cuenta Madre como en la subcuenta del Nodo.</p>
+                    <input id="cc-swal-rev-motivo" type="text" maxlength="180" placeholder="Motivo de reversión (opcional)"
+                        style="width:100%; padding:8px; border-radius:6px; border:1px solid #cbd5e1; box-sizing:border-box;">
+                </div>
+            `,
+            icon: 'warning',
+            showCancelButton: true,
+            confirmButtonText: '↩️ Confirmar Reversión',
+            cancelButtonText: 'Cancelar',
+            confirmButtonColor: '#e11d48',
+            preConfirm: () => ({ motivo: document.getElementById('cc-swal-rev-motivo')?.value?.trim() || 'Reversión simétrica desde Cuenta Corriente' })
+        });
+        if (!res.isConfirmed) return;
+        try {
+            const resp = await fetch(`/api/produccion/nodos/liquidacion/compensaciones/${encodeURIComponent(codigoCompensacion)}/revertir`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(res.value || {})
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.error || 'No se pudo revertir la compensación.');
+            await recargarDatosDeCuentaActiva();
+            Swal.fire({
+                icon: 'success',
+                title: `✅ Revertida (${escCompHtml(data.codigo_reversion)})`,
+                text: 'El contra-asiento simétrico fue asentado en ambas cuentas.',
+                timer: 2400,
+                showConfirmButton: false
+            });
+        } catch (err) {
+            Swal.fire({ icon: 'error', title: 'No se pudo revertir', text: err.message });
+        }
+    }
 
     async function cargarSobresPendientesCliente() {
         const bannerEl = document.getElementById('cc-banner-sobres-pendientes');
@@ -210,6 +471,7 @@ document.addEventListener('DOMContentLoaded', () => {
             umbralAjusteMinimo = parseFloat(data.umbral_ajuste_minimo) || 50.00;
             actualizarComboCuentas();
             cargarSobresPendientesCliente();
+            cargarCompensacionNodosCliente();
 
 
         } catch (error) {
@@ -1275,6 +1537,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 badgeComprobante = `<a href="javascript:void(0)" onclick="mostrarModalJornadaCredito(${mov.id})" class="badge-comp has-link" style="background-color: #f3e8ff; color: #7e22ce; border-color: #d8b4fe; font-weight: bold;" title="Ver ticket de liquidación de horas">⏱️ Horas Depósito 🔍</a>`;
             } else if (mov.tipo_comprobante === 'CREDITO_RENDIMIENTO') {
                 badgeComprobante = `<a href="javascript:void(0)" onclick="mostrarModalRendimientoCredito(${mov.id})" class="badge-comp has-link" style="background-color: #ecfdf5; color: #047857; border-color: #a7f3d0; font-weight: bold;" title="Ver ticket de rendimiento de producción externa">📦 Rendimiento Carro 🔍</a>`;
+            } else if (mov.tipo_comprobante === 'COMPENSACION_NODO') {
+                badgeComprobante = '<span class="badge-comp" style="background-color: #fef3c7; color: #92400e; border-color: #fcd34d; font-weight: bold;">🔁 Comp. Nodo</span>';
+            } else if (mov.tipo_comprobante === 'REVERSION_COMPENSACION_NODO') {
+                badgeComprobante = '<span class="badge-comp" style="background-color: #ffe4e6; color: #9f1239; border-color: #fecdd3; font-weight: bold;">↩️ Rev. Comp.</span>';
             }
 
 
@@ -1320,24 +1586,67 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             const esApertura = String(mov.id).startsWith('apertura-');
+            let metaMovAccion = {};
+            if (mov.metadatos) {
+                try {
+                    metaMovAccion = typeof mov.metadatos === 'string' ? JSON.parse(mov.metadatos) : mov.metadatos;
+                } catch (_) {
+                    metaMovAccion = {};
+                }
+            }
+            const esCompensacionNodo = mov.tipo_comprobante === 'COMPENSACION_NODO';
+            const esReversionCompNodo = mov.tipo_comprobante === 'REVERSION_COMPENSACION_NODO';
             const btnDesdeAqui = `
                 <button class="btn-premium btn-desde-aqui" data-id="${mov.id}" title="Previsualizar informe desde este movimiento hacia adelante" style="padding: 4px 7px; font-size: 0.8em; margin: 0; background: linear-gradient(135deg, #6b21a8 0%, #7c3aed 100%); box-shadow: none; border: none; border-radius: 4px; color: white; cursor: pointer;">
                     🚩
                 </button>
             `;
-            const celdaAccion = esApertura ? `
-                <div style="display: inline-flex; align-items: center; gap: 4px;">
-                    ${btnDesdeAqui}
-                    <span title="Saldo de apertura virtual (No editable desde la grilla)" style="font-size: 1.1em; color: #94a3b8; cursor: default;">🔒</span>
-                </div>
-            ` : `
-                <div style="display: inline-flex; align-items: center; gap: 4px;">
-                    ${btnDesdeAqui}
-                    <button class="btn-premium btn-red btn-eliminar-mov" data-id="${mov.id}" style="padding: 4px 8px; font-size: 0.8em; margin: 0; background-color: #dc2626; box-shadow: none; border: none; border-radius: 4px; color: white;">
-                        🗑️
-                    </button>
-                </div>
-            `;
+            let celdaAccion = '';
+            if (esApertura || esReversionCompNodo) {
+                const titleLock = esReversionCompNodo
+                    ? 'Contra-asiento inmutable de reversión entre Nodo y Cuenta Madre'
+                    : 'Saldo de apertura virtual (No editable desde la grilla)';
+                celdaAccion = `
+                    <div style="display: inline-flex; align-items: center; gap: 4px;">
+                        ${btnDesdeAqui}
+                        <span title="${titleLock}" style="font-size: 1.1em; color: #94a3b8; cursor: default;">🔒</span>
+                    </div>
+                `;
+            } else if (esCompensacionNodo) {
+                const yaRev = Boolean(metaMovAccion.revertida);
+                const bloqArca = Boolean(metaMovAccion.financiacion_facturada_id);
+                const codCompAcc = metaMovAccion.codigo_compensacion || String(mov.id);
+                if (yaRev || bloqArca) {
+                    const titCompLock = yaRev
+                        ? `Compensación ya revertida (${metaMovAccion.codigo_reversion || 'REV'})`
+                        : 'Financiación Salvavidas ya facturada por ARCA (emitir Nota de Crédito primero)';
+                    celdaAccion = `
+                        <div style="display: inline-flex; align-items: center; gap: 4px;">
+                            ${btnDesdeAqui}
+                            <span title="${escCompHtml(titCompLock)}" style="font-size: 1.1em; color: #94a3b8; cursor: default;">🔒</span>
+                        </div>
+                    `;
+                } else {
+                    celdaAccion = `
+                        <div style="display: inline-flex; align-items: center; gap: 4px;">
+                            ${btnDesdeAqui}
+                            <button class="btn-premium btn-revertir-comp" data-codigo="${escCompHtml(codCompAcc)}" title="Generar contra-asiento simétrico en Nodo y Cuenta Madre"
+                                style="padding: 4px 8px; font-size: 0.78em; margin: 0; background-color: #d97706; box-shadow: none; border: none; border-radius: 4px; color: white; font-weight: 700; cursor: pointer;">
+                                ↩️ Revertir
+                            </button>
+                        </div>
+                    `;
+                }
+            } else {
+                celdaAccion = `
+                    <div style="display: inline-flex; align-items: center; gap: 4px;">
+                        ${btnDesdeAqui}
+                        <button class="btn-premium btn-red btn-eliminar-mov" data-id="${mov.id}" style="padding: 4px 8px; font-size: 0.8em; margin: 0; background-color: #dc2626; box-shadow: none; border: none; border-radius: 4px; color: white;">
+                            🗑️
+                        </button>
+                    </div>
+                `;
+            }
 
             tr.innerHTML = `
                 <td style="text-align: center;"><input type="checkbox" class="chk-mov-select" data-id="${mov.id}" style="cursor: pointer; width: 15px; height: 15px; accent-color: #25d366;"></td>
@@ -1377,6 +1686,14 @@ document.addEventListener('DOMContentLoaded', () => {
             btn.addEventListener('click', () => {
                 const movId = btn.getAttribute('data-id');
                 confirmarEliminarMovimiento(movId);
+            });
+        });
+
+        // Vincular eventos de reversión simétrica para compensaciones Nodo <-> Cuenta Madre
+        cuerpoTablaMovimientos.querySelectorAll('.btn-revertir-comp').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const cod = btn.getAttribute('data-codigo');
+                if (cod) confirmarRevertirCompensacionDesdeCC(cod);
             });
         });
     }
@@ -1973,6 +2290,8 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             // Recargar movimientos y pintar saldo
             cargarDetalleCuenta(cuentaSeleccionada.id);
+            cargarSobresPendientesCliente();
+            cargarCompensacionNodosCliente();
         }
     }
 

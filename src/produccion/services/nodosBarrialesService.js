@@ -63,6 +63,8 @@ const nodosRutasMaestrasService = require('./nodosRutasMaestrasService');
 const FranjaHelper = require('../../shared/franjaHorariaHelper');
 const libretaDomiciliosService = require('./nodosLibretaDomiciliosService');
 const jerarquiaBunkerHelper = require('../../shared/jerarquiaBunkerHelper');
+const { registrarMovimientoIngrediente } = require('../controllers/ingredientesMovimientos');
+const { simularImputacionPago, calcularComposicionSaldo } = require('../../logistica/services/composicionSaldoService');
 const lamdaImagenesBaseService = require('./lamdaImagenesBaseService');
 const {
     calcularCostoYPrecioCanonicoNodo,
@@ -157,6 +159,7 @@ function obtenerPresetModulosActivos(perfilRaw = 'VECINOS') {
             ocultar_franja_info_superior: false,
             ruta_local_captura_abierta: false,
             permitir_validacion_pago_manual: false,
+            bloquear_efectivo_gestor: false,
             abastecimiento_modo: 'despacho_correo',
             etiqueta_zpl_formato: 'postal_fulfillment'
         };
@@ -177,6 +180,7 @@ function obtenerPresetModulosActivos(perfilRaw = 'VECINOS') {
             ocultar_franja_info_superior: true,
             ruta_local_captura_abierta: false,
             permitir_validacion_pago_manual: false,
+            bloquear_efectivo_gestor: false,
             abastecimiento_modo: 'camioneta_lamda',
             etiqueta_zpl_formato: 'mostrador_local'
         };
@@ -196,6 +200,7 @@ function obtenerPresetModulosActivos(perfilRaw = 'VECINOS') {
         ocultar_franja_info_superior: false,
         ruta_local_captura_abierta: false,
         permitir_validacion_pago_manual: false,
+        bloquear_efectivo_gestor: false,
         abastecimiento_modo: 'retiro_deposito',
         etiqueta_zpl_formato: 'vecinal'
     };
@@ -632,6 +637,9 @@ function resolverModulosActivosNodo(nodoLike = {}, overridesRaw = null) {
             resultado[k] = Boolean(merged[k]);
         }
     }
+    if (resultado.bloquear_efectivo_gestor === true) {
+        resultado.cobro_efectivo_entrega = false;
+    }
     return resultado;
 }
 
@@ -974,31 +982,51 @@ function cotizarEnvioPostalPorCp(configPaqueteriaRaw = {}, cpRaw = '', subtotalP
 
 const MODALIDADES_EMPAQUE_NODO = new Set(['LAMDA_ESTANDAR', 'PROPIO_GESTOR', 'SIN_EMPAQUE']);
 const CRITERIOS_COBRO_EMPAQUE_NODO = new Set(['FIJO_PRUDENCIAL', 'CONSUMO_REAL']);
+const UMBRAL_RESERVA_EMPAQUE = 30;
+const INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID = 199;
 
 /**
  * Normaliza la política de empaque (bolsas de armado) de un Nodo.
- * - LAMDA_ESTANDAR: bolsa provista por depósito (default id = 199, $300 + IVA = $363).
- * - PROPIO_GESTOR: bolsas propias entregadas por el Gestor al depósito ($0, descuenta su inventario físico).
+ * - LAMDA_ESTANDAR: bolsa provista por depósito (default id = 199, lee `costo_patron` vivo si `usar_precio_insumo_vivo !== false`).
+ * - PROPIO_GESTOR: bolsas propias entregadas por el Gestor al depósito ($0, descuenta su inventario físico `insumo_propio_id`).
  * - SIN_EMPAQUE: sin bolsa asignada por defecto.
  */
 function normalizarConfigEmpaqueNodo(raw = {}, slugHint = '') {
     const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
     const slugLower = String(slugHint || '').trim().toLowerCase();
     const defMod = slugLower === 'pulpha' ? 'LAMDA_ESTANDAR' : 'SIN_EMPAQUE';
-    const modUpper = String(src.modalidad || defMod).trim().toUpperCase();
+    const modRaw = String(src.modalidad || defMod).trim().toUpperCase();
+    const modUpper = modRaw === 'DEPOSITO_ESTANDAR' ? 'LAMDA_ESTANDAR' : modRaw;
     const modalidad = MODALIDADES_EMPAQUE_NODO.has(modUpper) ? modUpper : defMod;
 
-    const defCrit = (modalidad === 'LAMDA_ESTANDAR' && slugLower === 'pulpha') ? 'FIJO_PRUDENCIAL' : 'CONSUMO_REAL';
+    const defCrit = (modalidad === 'LAMDA_ESTANDAR') ? 'FIJO_PRUDENCIAL' : 'CONSUMO_REAL';
     const critUpper = String(src.criterio_cobro || defCrit).trim().toUpperCase();
     const criterio_cobro = CRITERIOS_COBRO_EMPAQUE_NODO.has(critUpper) ? critUpper : 'CONSUMO_REAL';
 
+    const propioRaw = Number(src.insumo_propio_id);
+    let insumo_propio_id = Number.isInteger(propioRaw) && propioRaw > 0 ? propioRaw : null;
+
     const insumoRaw = Number(src.insumo_id);
     let insumo_id = Number.isInteger(insumoRaw) && insumoRaw > 0 ? insumoRaw : null;
-    if (modalidad === 'LAMDA_ESTANDAR' && !insumo_id) {
-        insumo_id = 199;
-    } else if (modalidad === 'SIN_EMPAQUE' && src.insumo_id === undefined) {
+
+    if (modalidad === 'PROPIO_GESTOR') {
+        if (!insumo_propio_id && insumo_id && insumo_id !== INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID) {
+            insumo_propio_id = insumo_id;
+        }
+        if (!insumo_id && insumo_propio_id) {
+            insumo_id = insumo_propio_id;
+        }
+    } else if (modalidad === 'LAMDA_ESTANDAR') {
+        if (!insumo_id || (insumo_propio_id && insumo_id === insumo_propio_id)) {
+            insumo_id = INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID;
+        }
+    } else if (src.insumo_id === undefined) {
         insumo_id = null;
     }
+
+    const usar_precio_insumo_vivo = src.usar_precio_insumo_vivo !== undefined
+        ? Boolean(src.usar_precio_insumo_vivo)
+        : true;
 
     let costo_unitario_neto = 0;
     let alicuota_iva_pct = normalizarAlicuotaFiscalNodo(src.alicuota_iva_pct, 21);
@@ -1015,9 +1043,96 @@ function normalizarConfigEmpaqueNodo(raw = {}, slugHint = '') {
     return {
         modalidad,
         insumo_id,
+        insumo_propio_id,
+        usar_precio_insumo_vivo,
         criterio_cobro,
         costo_unitario_neto,
         alicuota_iva_pct
+    };
+}
+
+/**
+ * Obtiene filas vivas de `public.ingredientes` para IDs de insumos de empaque (`stock_actual`, `costo_patron`).
+ */
+async function obtenerInsumosEmpaqueVivosMapa(runner = db, idsExtra = []) {
+    const q = runner || db;
+    const ids = Array.from(new Set([
+        INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID,
+        ...(Array.isArray(idsExtra) ? idsExtra : [])
+    ].map(x => Number(x)).filter(n => Number.isInteger(n) && n > 0)));
+
+    if (ids.length === 0) return new Map();
+    const res = await q.query(
+        `SELECT id, codigo, nombre, COALESCE(stock_actual, 0)::numeric(14,3) AS stock_actual,
+                COALESCE(costo_patron, 0)::numeric(14,2) AS costo_patron,
+                COALESCE(es_insumo, false) AS es_insumo
+         FROM public.ingredientes
+         WHERE id = ANY($1::int[])`,
+        [ids]
+    ).catch(() => ({ rows: [] }));
+
+    return new Map(res.rows.map(r => [Number(r.id), r]));
+}
+
+/**
+ * Resuelve la configuración de empaque del Nodo con precio vivo (`ingredientes.costo_patron`)
+ * e inventario actualizado, preservando intactos los snapshots históricos en pedidos ya armados.
+ */
+async function resolverConfigEmpaqueVivaNodo(runner = db, nodoLike = {}) {
+    const cfg = normalizarConfigEmpaqueNodo(nodoLike?.config_empaque, nodoLike?.slug || nodoLike?.nodo_slug || '');
+    const idsLookup = [INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID, cfg.insumo_id, cfg.insumo_propio_id].filter(Boolean);
+    const mapa = await obtenerInsumosEmpaqueVivosMapa(runner, idsLookup);
+
+    const ingEstandar = mapa.get(Number(cfg.modalidad === 'LAMDA_ESTANDAR' && cfg.insumo_id ? cfg.insumo_id : INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID))
+        || mapa.get(INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID)
+        || null;
+    const ingPropio = cfg.insumo_propio_id ? (mapa.get(Number(cfg.insumo_propio_id)) || null) : null;
+    const ingActivo = cfg.insumo_id ? (mapa.get(Number(cfg.insumo_id)) || null) : (cfg.modalidad === 'LAMDA_ESTANDAR' ? ingEstandar : null);
+
+    let costoUnitarioVivo = Number(cfg.costo_unitario_neto || 0);
+    if (cfg.modalidad === 'LAMDA_ESTANDAR' && cfg.usar_precio_insumo_vivo !== false && ingActivo && ingActivo.costo_patron != null) {
+        const cp = Number(ingActivo.costo_patron);
+        if (Number.isFinite(cp) && cp >= 0) {
+            costoUnitarioVivo = Number(cp.toFixed(2));
+        }
+    }
+
+    const costoEstandarVivoNeto = ingEstandar && ingEstandar.costo_patron != null
+        ? Number(Number(ingEstandar.costo_patron).toFixed(2))
+        : (cfg.modalidad === 'LAMDA_ESTANDAR' ? costoUnitarioVivo : 300);
+    const ivaEstandarPct = normalizarAlicuotaFiscalNodo(cfg.alicuota_iva_pct, 21);
+    const costoEstandarVivoFinal = Number((costoEstandarVivoNeto * (1 + ivaEstandarPct / 100)).toFixed(2));
+
+    const stockActivo = ingActivo && ingActivo.stock_actual != null ? Number(Number(ingActivo.stock_actual).toFixed(2)) : null;
+    const stockEstandar = ingEstandar && ingEstandar.stock_actual != null ? Number(Number(ingEstandar.stock_actual).toFixed(2)) : null;
+    const stockPropio = ingPropio && ingPropio.stock_actual != null ? Number(Number(ingPropio.stock_actual).toFixed(2)) : null;
+
+    return {
+        ...cfg,
+        costo_unitario_neto: cfg.modalidad === 'LAMDA_ESTANDAR' ? costoUnitarioVivo : 0,
+        insumo_activo: ingActivo,
+        insumo_estandar: ingEstandar,
+        insumo_propio: ingPropio,
+        stock_actual: stockActivo,
+        alerta_reserva: stockActivo !== null && stockActivo <= UMBRAL_RESERVA_EMPAQUE,
+        umbral_reserva: UMBRAL_RESERVA_EMPAQUE,
+        catalogo_estandar_vivo: {
+            insumo_id: ingEstandar ? Number(ingEstandar.id) : INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID,
+            nombre_bolsa: ingEstandar?.nombre
+                ? String(ingEstandar.nombre).replace(/lamda/ig, 'depósito').trim()
+                : 'Bolsa papel madera 38 x 25,5 cm',
+            costo_unitario_neto: costoEstandarVivoNeto,
+            alicuota_iva_pct: ivaEstandarPct,
+            costo_unitario_final: costoEstandarVivoFinal,
+            stock_actual: stockEstandar,
+            alerta_reserva: stockEstandar !== null && stockEstandar <= UMBRAL_RESERVA_EMPAQUE
+        },
+        propio_vinculado: ingPropio ? {
+            insumo_id: Number(ingPropio.id),
+            nombre_bolsa: String(ingPropio.nombre || '').replace(/lamda/ig, 'depósito').trim(),
+            stock_actual: stockPropio,
+            alerta_reserva: stockPropio !== null && stockPropio <= UMBRAL_RESERVA_EMPAQUE
+        } : null
     };
 }
 
@@ -1061,41 +1176,206 @@ function calcularImporteEmpaquePedido(configEmpaqueRaw = {}, cantidadUsadaMesa =
 /**
  * Proyección estrictamente Marca Blanca (0-"LAMDA") de la política de empaque para el Panel del Gestor.
  */
-function sanitizarInfoEmpaqueParaGestor(configEmpaqueRaw = {}, insumoRow = null, slugHint = '') {
+function sanitizarInfoEmpaqueParaGestor(configEmpaqueRaw = {}, insumoRow = null, slugHint = '', contextoVivo = null) {
     const cfg = normalizarConfigEmpaqueNodo(configEmpaqueRaw, slugHint);
-    const netoUnit = cfg.modalidad === 'LAMDA_ESTANDAR' ? Number(cfg.costo_unitario_neto || 0) : 0;
+    const costoVivoOverride = (cfg.modalidad === 'LAMDA_ESTANDAR' && cfg.usar_precio_insumo_vivo !== false && insumoRow?.costo_patron != null)
+        ? Number(Number(insumoRow.costo_patron).toFixed(2))
+        : null;
+    const netoUnit = cfg.modalidad === 'LAMDA_ESTANDAR'
+        ? Number((costoVivoOverride ?? cfg.costo_unitario_neto ?? 0))
+        : 0;
     const ivaPct = cfg.modalidad === 'LAMDA_ESTANDAR' ? Number(cfg.alicuota_iva_pct ?? 21) : 0;
     const finalUnit = Number((netoUnit * (1 + ivaPct / 100)).toFixed(2));
     const stockActual = insumoRow && insumoRow.stock_actual != null
         ? Number(Number(insumoRow.stock_actual).toFixed(2))
-        : null;
+        : (contextoVivo?.stock_actual ?? null);
     const nombreInsumoLimpio = insumoRow?.nombre
         ? String(insumoRow.nombre).replace(/lamda/ig, 'depósito').trim()
-        : null;
+        : (contextoVivo?.catalogo_estandar_vivo?.nombre_bolsa || null);
+
+    const estandarVivo = contextoVivo?.catalogo_estandar_vivo || {
+        insumo_id: INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID,
+        nombre_bolsa: 'Bolsa papel madera 38 x 25,5 cm',
+        costo_unitario_neto: netoUnit > 0 ? netoUnit : 300,
+        alicuota_iva_pct: 21,
+        costo_unitario_final: netoUnit > 0 ? finalUnit : 363,
+        stock_actual: stockActual,
+        alerta_reserva: stockActual !== null && stockActual <= UMBRAL_RESERVA_EMPAQUE
+    };
+    const propioVinculado = contextoVivo?.propio_vinculado || (
+        cfg.modalidad === 'PROPIO_GESTOR' && cfg.insumo_propio_id
+            ? {
+                insumo_id: cfg.insumo_propio_id,
+                nombre_bolsa: nombreInsumoLimpio || 'Bolsas propias en depósito',
+                stock_actual: stockActual,
+                alerta_reserva: stockActual !== null && stockActual <= UMBRAL_RESERVA_EMPAQUE
+            }
+            : null
+    );
 
     let titulo = 'Sin cargo de empaque en depósito';
-    let descripcion = 'Este nodo opera sin cargo adicional por bolsas de despacho.';
+    let descripcion = 'Tus pedidos se preparan sin bolsa adicional de presentación ($0).';
     if (cfg.modalidad === 'LAMDA_ESTANDAR') {
-        titulo = 'Empaque provisto por depósito';
+        titulo = 'Bolsa papel madera estándar provista por depósito';
         const critTxt = cfg.criterio_cobro === 'FIJO_PRUDENCIAL'
             ? 'Se computa 1 bolsa base por entrega (o consumo real si lleva más)'
             : 'Se computa únicamente según las bolsas usadas en el armado';
         descripcion = `$${netoUnit.toLocaleString('es-AR')} + IVA ${ivaPct}% ($${finalUnit.toLocaleString('es-AR')} final c/u). ${critTxt}.`;
     } else if (cfg.modalidad === 'PROPIO_GESTOR') {
         titulo = 'Bolsas propias en depósito ($0)';
-        descripcion = `Cargo $0 por bolsa. Se descuenta del stock propio guardado en depósito${stockActual !== null ? `: ${stockActual} u. disponibles` : ''}.`;
+        const stockTxt = propioVinculado?.stock_actual != null
+            ? `: ${propioVinculado.stock_actual} u. disponibles`
+            : (stockActual !== null ? `: ${stockActual} u. disponibles` : '');
+        descripcion = `Cargo $0 por bolsa. Se descuenta de tu stock propio guardado en depósito${stockTxt}.`;
     }
+
+    const opciones_disponibles = [
+        {
+            modalidad: 'DEPOSITO_ESTANDAR',
+            titulo: 'Bolsa papel madera estándar',
+            subtitulo: `${estandarVivo.nombre_bolsa} · $${Number(estandarVivo.costo_unitario_neto).toLocaleString('es-AR')} + IVA ${estandarVivo.alicuota_iva_pct}% ($${Number(estandarVivo.costo_unitario_final).toLocaleString('es-AR')} final c/u)`,
+            costo_unitario_neto: estandarVivo.costo_unitario_neto,
+            alicuota_iva_pct: estandarVivo.alicuota_iva_pct,
+            costo_unitario_final: estandarVivo.costo_unitario_final,
+            habilitado: true
+        },
+        {
+            modalidad: 'SIN_EMPAQUE',
+            titulo: 'Sin empaque adicional ($0)',
+            subtitulo: 'Preparación estándar sin cargo de bolsa en depósito ($0).',
+            costo_unitario_neto: 0,
+            alicuota_iva_pct: 0,
+            costo_unitario_final: 0,
+            habilitado: true
+        },
+        {
+            modalidad: 'PROPIO_GESTOR',
+            titulo: 'Bolsas propias del gestor ($0)',
+            subtitulo: propioVinculado
+                ? `${propioVinculado.nombre_bolsa} · $0 (stock actual: ${propioVinculado.stock_actual ?? 'N/D'} u.)`
+                : 'Requiere entrega previa de tus bolsas para vincular inventario en depósito ($0).',
+            costo_unitario_neto: 0,
+            alicuota_iva_pct: 0,
+            costo_unitario_final: 0,
+            habilitado: Boolean(propioVinculado),
+            stock_disponible: propioVinculado?.stock_actual ?? null
+        }
+    ];
 
     return {
         modalidad: cfg.modalidad === 'LAMDA_ESTANDAR' ? 'DEPOSITO_ESTANDAR' : cfg.modalidad,
         criterio_cobro: cfg.criterio_cobro,
+        usar_precio_insumo_vivo: cfg.usar_precio_insumo_vivo,
         titulo_gestor: titulo,
         descripcion_gestor: descripcion,
         costo_unitario_neto: netoUnit,
         alicuota_iva_pct: ivaPct,
         costo_unitario_final: finalUnit,
         insumo_nombre: nombreInsumoLimpio,
-        stock_disponible: stockActual
+        stock_disponible: stockActual,
+        catalogo_estandar_vivo: estandarVivo,
+        propio_disponible: Boolean(propioVinculado),
+        propio_vinculado: propioVinculado,
+        opciones_disponibles
+    };
+}
+
+/**
+ * Construye la configuración normalizada de empaque para guardar desde Panel Gestor,
+ * conservando `insumo_propio_id`, leyendo precio vivo y bloqueando mensajes de marca interna.
+ */
+async function construirConfigEmpaqueParaCambioGestor(runner, nodoRow, modalidadRaw) {
+    const modInput = String(modalidadRaw || '').trim().toUpperCase();
+    const modNorm = modInput === 'DEPOSITO_ESTANDAR' ? 'LAMDA_ESTANDAR' : modInput;
+    if (!MODALIDADES_EMPAQUE_NODO.has(modNorm)) {
+        const errMod = new Error('Modalidad de empaque inválida.');
+        errMod.statusCode = 400;
+        throw errMod;
+    }
+
+    const previa = normalizarConfigEmpaqueNodo(nodoRow?.config_empaque, nodoRow?.slug || '');
+    const viva = await resolverConfigEmpaqueVivaNodo(runner, nodoRow || {});
+
+    if (modNorm === 'PROPIO_GESTOR') {
+        if (!previa.insumo_propio_id || !viva.propio_vinculado) {
+            const errPropio = new Error('Para usar bolsas propias primero debés coordinar la recepción y vinculación de tu stock en depósito.');
+            errPropio.statusCode = 400;
+            throw errPropio;
+        }
+        return normalizarConfigEmpaqueNodo({
+            ...previa,
+            modalidad: 'PROPIO_GESTOR',
+            insumo_id: previa.insumo_propio_id,
+            criterio_cobro: 'CONSUMO_REAL',
+            costo_unitario_neto: 0,
+            alicuota_iva_pct: 0
+        }, nodoRow?.slug || '');
+    }
+
+    if (modNorm === 'SIN_EMPAQUE') {
+        return normalizarConfigEmpaqueNodo({
+            ...previa,
+            modalidad: 'SIN_EMPAQUE',
+            insumo_id: null,
+            criterio_cobro: 'CONSUMO_REAL',
+            costo_unitario_neto: 0,
+            alicuota_iva_pct: 0
+        }, nodoRow?.slug || '');
+    }
+
+    return normalizarConfigEmpaqueNodo({
+        ...previa,
+        modalidad: 'LAMDA_ESTANDAR',
+        insumo_id: INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID,
+        usar_precio_insumo_vivo: true,
+        criterio_cobro: 'FIJO_PRUDENCIAL',
+        costo_unitario_neto: viva.catalogo_estandar_vivo.costo_unitario_neto,
+        alicuota_iva_pct: 21
+    }, nodoRow?.slug || '');
+}
+
+async function actualizarModalidadEmpaqueGestor(nodoId, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const nid = Number(nodoId || 0);
+    if (!nid) throw new Error('ID de Tienda requerido.');
+
+    const exRes = await db.query(
+        'SELECT id, slug, activo, config_empaque FROM public.nodos_maestro WHERE id = $1 LIMIT 1',
+        [nid]
+    );
+    if (exRes.rows.length === 0) {
+        const err = new Error('Tienda no encontrada.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const nodo = exRes.rows[0];
+    if (nodo.activo === false) {
+        const err = new Error('Esta tienda se encuentra archivada.');
+        err.statusCode = 403;
+        throw err;
+    }
+
+    const nueva = await construirConfigEmpaqueParaCambioGestor(
+        db,
+        nodo,
+        payload?.modalidad || payload?.empaque_modalidad
+    );
+
+    const upd = await db.query(
+        `UPDATE public.nodos_maestro
+         SET config_empaque = $2::jsonb,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING *`,
+        [nid, JSON.stringify(nueva)]
+    );
+
+    const vivaPost = await resolverConfigEmpaqueVivaNodo(db, upd.rows[0]);
+    const infoGestor = sanitizarInfoEmpaqueParaGestor(vivaPost, vivaPost.insumo_activo, upd.rows[0].slug, vivaPost);
+
+    return {
+        ok: true,
+        empaque_politica: infoGestor
     };
 }
 
@@ -1121,7 +1401,7 @@ async function actualizarConfigEmpaqueNodo(nodoId, payload = {}) {
     }, nodo.slug);
 
     if (nueva.modalidad === 'LAMDA_ESTANDAR' && !nueva.insumo_id) {
-        nueva.insumo_id = 199;
+        nueva.insumo_id = INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID;
     }
     if (nueva.modalidad === 'PROPIO_GESTOR' && !nueva.insumo_id) {
         throw new Error('En modalidad Bolsas Propias del Gestor debés seleccionar el insumo correspondiente.');
@@ -1138,6 +1418,18 @@ async function actualizarConfigEmpaqueNodo(nodoId, payload = {}) {
             throw new Error(`El insumo seleccionado (#${nueva.insumo_id}) no existe o no está marcado como insumo.`);
         }
         insumoRow = ingRes.rows[0];
+        if (nueva.modalidad === 'LAMDA_ESTANDAR' && nueva.usar_precio_insumo_vivo !== false && insumoRow.costo_patron != null) {
+            nueva.costo_unitario_neto = Number(Number(insumoRow.costo_patron).toFixed(2));
+        }
+    }
+    if (nueva.insumo_propio_id) {
+        const propRes = await db.query(
+            `SELECT id, COALESCE(es_insumo, false) AS es_insumo FROM public.ingredientes WHERE id = $1 LIMIT 1`,
+            [nueva.insumo_propio_id]
+        );
+        if (propRes.rows.length === 0 || !propRes.rows[0].es_insumo) {
+            throw new Error(`El insumo propio vinculado (#${nueva.insumo_propio_id}) no existe o no está marcado como insumo.`);
+        }
     }
 
     const upd = await db.query(
@@ -1499,6 +1791,74 @@ const LOGO_ZPL_CONFIG_PULPHA_OFICIAL = {
 
 function leerLogoZebraPulphaDataUrl() {
     const p = path.join(__dirname, '..', 'img', 'nodos', 'pulpha', 'logo-termico-bn.png');
+    try {
+        if (fs.existsSync(p)) {
+            return `data:image/png;base64,${fs.readFileSync(p).toString('base64')}`;
+        }
+    } catch (_) {}
+    return null;
+}
+
+// Paleta oficial Ágape muestreada de paleta-referencia (#74958A Salvia + #F9EBE0 Crema + #373435 Tinta + #B57442 Madera)
+const TEMA_VISUAL_AGAPE_OFICIAL = {
+    paleta: {
+        primario: '#74958A',
+        primario_oscuro: '#5B7A70',
+        terracota: '#74958A',
+        terracota_oscuro: '#5B7A70',
+        ocre: '#B57442',
+        coral: '#B57442',
+        malva: '#94A69E',
+        pistacho: '#5B7A70',
+        pistacho_texto: '#2C423B',
+        pistacho_suave: '#E4EFEA',
+        amarillo_sol: '#B57442',
+        fondo: '#F9EBE0',
+        fondo_icono_tienda: '#F9EBE0',
+        superficie_calida: '#F2DFD0',
+        tarjeta: '#FFFDFB',
+        texto: '#373435',
+        texto_secundario: '#5F5A5B',
+        borde: '#E3D4C7'
+    },
+    tipografia: {
+        familia: "'Plus Jakarta Sans', 'Nunito', sans-serif",
+        google_font: 'Plus+Jakarta+Sans:wght@500;600;700;800'
+    },
+    logo_incluye_texto: true,
+    logos: {
+        horizontal: '/img/nodos/agape/logo-horizontal.svg',
+        horizontal_png: '/img/nodos/agape/logo-horizontal.png',
+        gestor_header: '/img/nodos/agape/isotipo.svg',
+        vertical: '/img/nodos/agape/logo-horizontal.svg',
+        vertical_png: '/img/nodos/agape/logo-horizontal.png',
+        cuadrado: '/img/nodos/agape/logo-cuadrado.svg',
+        cuadrado_png: '/img/nodos/agape/logo-cuadrado.png',
+        isotipo: '/img/nodos/agape/isotipo.svg',
+        isotipo_png: '/img/nodos/agape/isotipo.png',
+        favicon_svg: '/img/nodos/agape/favicon.svg',
+        favicon_32: '/img/nodos/agape/favicon-32.png',
+        apple_touch_icon: '/img/nodos/agape/apple-touch-icon.png',
+        icon_192: '/img/nodos/agape/icon-192.png',
+        icon_512: '/img/nodos/agape/icon-512.png',
+        og_share: '/img/nodos/agape/og-share.png',
+        zebra_mono: '/img/nodos/agape/logo-termico-bn.png'
+    }
+};
+
+const LOGO_ZPL_CONFIG_AGAPE_OFICIAL = {
+    width: 368,
+    height: 76,
+    threshold: 145,
+    mode: 'threshold',
+    padding: 4,
+    invert: false,
+    modo_cabecera: 'banner_completo',
+    iniciales: 'AG'
+};
+
+function leerLogoZebraAgapeDataUrl() {
+    const p = path.join(__dirname, '..', 'img', 'nodos', 'agape', 'logo-termico-bn.png');
     try {
         if (fs.existsSync(p)) {
             return `data:image/png;base64,${fs.readFileSync(p).toString('base64')}`;
@@ -9013,6 +9373,15 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                 : configEmpaquePrevio,
             slugBase
         );
+        if (configEmpaqueEfectivo.modalidad === 'LAMDA_ESTANDAR' && configEmpaqueEfectivo.usar_precio_insumo_vivo !== false && configEmpaqueEfectivo.insumo_id) {
+            const ingVivoRes = await client.query(
+                `SELECT COALESCE(costo_patron, 0)::numeric(14,2) AS costo_patron FROM public.ingredientes WHERE id = $1 LIMIT 1`,
+                [configEmpaqueEfectivo.insumo_id]
+            );
+            if (ingVivoRes.rows[0]?.costo_patron != null) {
+                configEmpaqueEfectivo.costo_unitario_neto = Number(Number(ingVivoRes.rows[0].costo_patron).toFixed(2));
+            }
+        }
 
         let nodoGuardado;
         if (idExistente) {
@@ -12885,9 +13254,11 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
     const puedeRetiroNodo = Boolean(modulosActivosNodo.retiro_punto && nodo.permitir_retiro_nodo !== false);
     const puedeRepartoPropio = Boolean(modulosActivosNodo.reparto_zonal && (nodo.permitir_reparto_propio ?? nodo.permitir_envio_barrial ?? false));
     const puedeEncomiendaNodo = Boolean(modulosActivosNodo.envio_paqueteria || nodo.permitir_encomienda);
-    const cobroEfectivoNodo = Boolean(nodo.cobro_efectivo_entrega ?? modulosActivosNodo.cobro_efectivo_entrega);
-    modulosActivosNodo.cobro_efectivo_entrega = cobroEfectivoNodo;
-    const permiteEfectivoNodo = Boolean(!cfgCanalActiva.solo_transferencia_bancaria && cobroEfectivoNodo);
+        const cobroEfectivoNodo = modulosActivosNodo.bloquear_efectivo_gestor
+            ? false
+            : Boolean(nodo.cobro_efectivo_entrega ?? modulosActivosNodo.cobro_efectivo_entrega);
+        modulosActivosNodo.cobro_efectivo_entrega = cobroEfectivoNodo;
+        const permiteEfectivoNodo = Boolean(!cfgCanalActiva.solo_transferencia_bancaria && cobroEfectivoNodo);
 
     const bancoEfectivo = nodo.banco_display || cfgCanalActiva.banco_recaudador;
     const aliasEfectivo = nodo.alias_bancario_display || cfgCanalActiva.alias_recaudador;
@@ -12932,21 +13303,11 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
         config_empaque: _omitConfigEmpaqueRaw,
         ...nodoSinToken
     } = nodo;
-    let insumoEmpaqueRow = null;
-    const cfgEmpaqueNodo = normalizarConfigEmpaqueNodo(nodo.config_empaque, nodo.slug);
-    if (esVistaGestor && cfgEmpaqueNodo.insumo_id) {
-        const empIngRes = await db.query(
-            `SELECT id, codigo, nombre, stock_actual, costo_patron
-             FROM public.ingredientes
-             WHERE id = $1
-             LIMIT 1`,
-            [cfgEmpaqueNodo.insumo_id]
-        ).catch(() => ({ rows: [] }));
-        insumoEmpaqueRow = empIngRes.rows[0] || null;
+    let empaquePoliticaGestor = null;
+    if (esVistaGestor) {
+        const cfgViva = await resolverConfigEmpaqueVivaNodo(db, nodo);
+        empaquePoliticaGestor = sanitizarInfoEmpaqueParaGestor(cfgViva, cfgViva.insumo_activo, nodo.slug, cfgViva);
     }
-    const empaquePoliticaGestor = esVistaGestor
-        ? sanitizarInfoEmpaqueParaGestor(cfgEmpaqueNodo, insumoEmpaqueRow, nodo.slug)
-        : null;
 
     const nodoPublico = esVistaGestor
         ? {
@@ -12963,6 +13324,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             cuil_display: cuilEfectivo,
             numero_cuenta_display: nroCuentaEfectivo,
             solo_transferencia_bancaria: Boolean(cfgCanalActiva.solo_transferencia_bancaria),
+            bloquear_efectivo_gestor: Boolean(modulosActivosNodo.bloquear_efectivo_gestor),
             cobro_efectivo_entrega: cobroEfectivoNodo,
             perfil_operativo: perfilOperativoNodo,
             modulos_activos: modulosActivosNodo,
@@ -13200,11 +13562,25 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
         throw new Error('Debés mantener habilitada al menos una modalidad activa de entrega.');
     }
 
-    const cobroEfectivoEntrega = payload.cobro_efectivo_entrega !== undefined
-        ? Boolean(payload.cobro_efectivo_entrega)
-        : (payload.permitir_efectivo !== undefined
-            ? Boolean(payload.permitir_efectivo)
-            : Boolean(actual.cobro_efectivo_entrega ?? modulosActuales.cobro_efectivo_entrega));
+    const bloqueoEfectivoGestor = Boolean(modulosActuales.bloquear_efectivo_gestor);
+    const intentoActivarEfectivo = Boolean(
+        payload.cobro_efectivo_entrega === true ||
+        payload.permitir_efectivo === true ||
+        payload.modulos_activos?.cobro_efectivo_entrega === true
+    );
+    if (bloqueoEfectivoGestor && intentoActivarEfectivo) {
+        const errBloqEfvo = new Error('El cobro en efectivo no está habilitado para esta tienda. Consultá con administración para activarlo.');
+        errBloqEfvo.statusCode = 400;
+        throw errBloqEfvo;
+    }
+
+    const cobroEfectivoEntrega = bloqueoEfectivoGestor
+        ? false
+        : (payload.cobro_efectivo_entrega !== undefined
+            ? Boolean(payload.cobro_efectivo_entrega)
+            : (payload.permitir_efectivo !== undefined
+                ? Boolean(payload.permitir_efectivo)
+                : Boolean(actual.cobro_efectivo_entrega ?? modulosActuales.cobro_efectivo_entrega)));
     const permitirTransferencia = payload.permitir_transferencia !== undefined
         ? Boolean(payload.permitir_transferencia)
         : (actual.permitir_transferencia !== false);
@@ -13214,6 +13590,13 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
         errPagoMin.statusCode = 400;
         throw errPagoMin;
     }
+
+    const modalidadEmpaqueSolicitada = payload.empaque_modalidad !== undefined
+        ? payload.empaque_modalidad
+        : payload.config_empaque?.modalidad;
+    const configEmpaqueNueva = modalidadEmpaqueSolicitada !== undefined
+        ? await construirConfigEmpaqueParaCambioGestor(db, actual, modalidadEmpaqueSolicitada)
+        : normalizarConfigEmpaqueNodo(actual.config_empaque, actual.slug);
 
     const permitirValManualOverride = payload.permitir_validacion_pago_manual !== undefined
         ? Boolean(payload.permitir_validacion_pago_manual)
@@ -13322,6 +13705,7 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
             modo_vidriera_tienda = $21,
             config_retiro_local = $22::jsonb,
             config_video_bienvenida = $23::jsonb,
+            config_empaque = $25::jsonb,
             updated_at = NOW()
          WHERE id = $13
          RETURNING *`,
@@ -13349,7 +13733,8 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
             modoVidrieraTienda,
             JSON.stringify(configRetiroNueva),
             JSON.stringify(configVideoNueva),
-            permitirTransferencia
+            permitirTransferencia,
+            JSON.stringify(configEmpaqueNueva)
         ]
     );
 
@@ -14504,7 +14889,9 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             : (gananciaProductosGestor + cargoEnvioBarrial);
 
         const cfgCanalPedido = await pagosBancariosService.obtenerConfiguracionBancariaCanalNodos(client);
-        const cobroEfectivoHabilitadoTienda = Boolean(nodo.cobro_efectivo_entrega ?? modulosNodo.cobro_efectivo_entrega);
+        const cobroEfectivoHabilitadoTienda = modulosNodo.bloquear_efectivo_gestor
+            ? false
+            : Boolean(nodo.cobro_efectivo_entrega ?? modulosNodo.cobro_efectivo_entrega);
         const efectivoPermitidoEnPedido = Boolean(!cfgCanalPedido.solo_transferencia_bancaria && cobroEfectivoHabilitadoTienda);
         const transferenciaPermitidaEnPedido = nodo.permitir_transferencia !== false;
         const medioPagoSolicitado = String(payload.medio_pago || '').trim().toUpperCase();
@@ -17509,7 +17896,7 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
             SELECT nm.id, nm.codigo_nodo, nm.slug, nm.nombre_marca, nm.bajada_marca, nm.subtitulo_marca,
                    nm.gestor_nombre, nm.gestor_telefono, nm.barrio_zona, nm.direccion_retiro,
                    nm.color_primario, nm.codigo_bunker_cliente,
-                   nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local,
+                   nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local, nm.config_empaque,
                    COALESCE(nm.usar_cuenta_madre_unificada, false) AS usar_cuenta_madre_unificada,
                    nm.cliente_madre_bunker_id, nm.codigo_bunker_cliente_madre,
                    CASE WHEN COALESCE(nm.usar_cuenta_madre_unificada, false) AND nm.codigo_bunker_cliente_madre IS NOT NULL
@@ -17543,6 +17930,7 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
                    nm.perfil_operativo,
                    nm.modulos_activos,
                    nm.config_retiro_local,
+                   nm.config_empaque,
                    COALESCE(nm.usar_cuenta_madre_unificada, false) AS usar_cuenta_madre_unificada,
                    nm.cliente_madre_bunker_id,
                    nm.codigo_bunker_cliente_madre,
@@ -18081,7 +18469,26 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
             };
         });
 
+    const mapaInsumosEmpaqueTablero = await obtenerInsumosEmpaqueVivosMapa(
+        db,
+        nodosRes.rows.flatMap(n => {
+            const c = normalizarConfigEmpaqueNodo(n.config_empaque, n.slug);
+            return [c.insumo_id, c.insumo_propio_id].filter(Boolean);
+        })
+    );
+    const ingEstandarTablero = mapaInsumosEmpaqueTablero.get(INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID) || null;
+    const stockEstandarTablero = ingEstandarTablero ? Number(Number(ingEstandarTablero.stock_actual || 0).toFixed(2)) : null;
+
     return {
+        empaque_reserva_estado: {
+            insumo_id: INSUMO_EMPAQUE_ESTANDAR_DEFAULT_ID,
+            insumo_codigo: ingEstandarTablero?.codigo || null,
+            insumo_nombre: ingEstandarTablero?.nombre || 'Bolsa papel madera 38 x 25,5 cm',
+            stock_actual: stockEstandarTablero,
+            costo_patron: ingEstandarTablero ? Number(Number(ingEstandarTablero.costo_patron || 0).toFixed(2)) : 300,
+            alerta_reserva: stockEstandarTablero !== null && stockEstandarTablero <= UMBRAL_RESERVA_EMPAQUE,
+            umbral_reserva: UMBRAL_RESERVA_EMPAQUE
+        },
         resumen_deposito: {
             ubicacion_virtual: 'ESTACION_NODOS',
             total_pedidos: totalPedidos,
@@ -18120,6 +18527,133 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
 }
 
 /**
+ * Aplica de forma atómica, idempotente y NO BLOQUEANTE (incluso con stock <= 0)
+ * el consumo y snapshot de empaque al armar una bolsa individual de canasto consolidado,
+ * o reintegra el insumo si se desarma antes del retiro del canasto.
+ */
+async function aplicarEmpaqueCanastoPedidoTx(client, pedRow, opts = {}) {
+    const desmarcar = Boolean(opts.desmarcar);
+    if (desmarcar) {
+        const cantUsadaPrev = Number(pedRow.empaque_cantidad_usada || 0);
+        const insIdPrev = pedRow.empaque_insumo_id ? Number(pedRow.empaque_insumo_id) : null;
+        if (!pedRow.debito_cta_cte_registrado && cantUsadaPrev > 0 && insIdPrev) {
+            const ingPrevRes = await client.query(
+                `SELECT id, nombre, COALESCE(stock_actual, 0)::numeric(14,3) AS stock_actual
+                 FROM public.ingredientes WHERE id = $1 LIMIT 1 FOR UPDATE`,
+                [insIdPrev]
+            );
+            if (ingPrevRes.rows.length > 0) {
+                const ingPrev = ingPrevRes.rows[0];
+                const stockAnt = Number(ingPrev.stock_actual || 0);
+                await registrarMovimientoIngrediente({
+                    ingrediente_id: insIdPrev,
+                    kilos: cantUsadaPrev,
+                    tipo: 'ingreso',
+                    carro_id: null,
+                    observaciones: `Reintegro empaque al desarmar bolsa ${pedRow.codigo_pedido} (${ingPrev.nombre})`,
+                    stock_anterior: stockAnt
+                }, client);
+            }
+        }
+        await client.query(
+            `UPDATE public.nodos_pedidos_vecinos
+             SET empaque_modalidad = NULL,
+                 empaque_insumo_id = NULL,
+                 empaque_cantidad_usada = 0,
+                 empaque_cantidad_facturada = 0,
+                 costo_empaque_neto = 0.00,
+                 iva_empaque = 0.00,
+                 costo_empaque_lamda = 0.00,
+                 updated_at = NOW()
+             WHERE id = $1::int`,
+            [Number(pedRow.id)]
+        );
+        return { accion: 'REINTEGRADO', stock_restante: null, alerta_reserva: false };
+    }
+
+    // Idempotencia: si ya tiene snapshot de empaque o ya había sido armado previamente, no duplicar descuento
+    if (pedRow.empaque_modalidad || pedRow.fecha_armado_bolsa) {
+        return {
+            accion: 'IDEMPOTENTE',
+            modalidad: pedRow.empaque_modalidad || null,
+            stock_restante: null,
+            alerta_reserva: false
+        };
+    }
+
+    const cfgViva = await resolverConfigEmpaqueVivaNodo(client, {
+        slug: pedRow.nodo_slug || '',
+        config_empaque: pedRow.config_empaque
+    });
+    const hasCantParam = opts.empaque_cantidad !== undefined && opts.empaque_cantidad !== null && opts.empaque_cantidad !== '';
+    const cantUsada = hasCantParam
+        ? Math.max(0, Math.round(Number(opts.empaque_cantidad) || 0))
+        : (cfgViva.modalidad === 'SIN_EMPAQUE' ? 0 : 1);
+
+    const calc = calcularImporteEmpaquePedido(cfgViva, cantUsada, pedRow.nodo_slug || '');
+
+    await client.query(
+        `UPDATE public.nodos_pedidos_vecinos
+         SET empaque_modalidad = $2,
+             empaque_insumo_id = $3,
+             empaque_cantidad_usada = $4,
+             empaque_cantidad_facturada = $5,
+             costo_empaque_neto = $6,
+             iva_empaque = $7,
+             costo_empaque_lamda = $8,
+             updated_at = NOW()
+         WHERE id = $1::int`,
+        [
+            Number(pedRow.id),
+            calc.modalidad,
+            calc.insumo_id,
+            calc.cantidad_usada,
+            calc.cantidad_facturada,
+            calc.costo_empaque_neto,
+            calc.iva_empaque,
+            calc.costo_empaque_lamda
+        ]
+    );
+
+    let stockRestante = null;
+    let alertaReserva = false;
+    if (calc.cantidad_usada > 0 && calc.insumo_id) {
+        const ingRes = await client.query(
+            `SELECT id, nombre, COALESCE(stock_actual, 0)::numeric(14,3) AS stock_actual
+             FROM public.ingredientes WHERE id = $1 LIMIT 1 FOR UPDATE`,
+            [calc.insumo_id]
+        );
+        if (ingRes.rows.length > 0) {
+            const ing = ingRes.rows[0];
+            const stockAnt = Number(ing.stock_actual || 0);
+            // Trigger `trigger_actualizar_stock` actualiza `ingredientes.stock_actual` automáticamente (permite stock <= 0 sin bloquear)
+            await registrarMovimientoIngrediente({
+                ingrediente_id: ing.id,
+                kilos: -Number(calc.cantidad_usada),
+                tipo: 'egreso',
+                carro_id: null,
+                observaciones: `Empaque canasto ${pedRow.codigo_pedido} (${ing.nombre})`,
+                stock_anterior: stockAnt
+            }, client);
+            const postIng = await client.query(
+                `SELECT COALESCE(stock_actual, 0)::numeric(14,3) AS stock_actual FROM public.ingredientes WHERE id = $1 LIMIT 1`,
+                [ing.id]
+            );
+            stockRestante = postIng.rows[0] ? Number(Number(postIng.rows[0].stock_actual).toFixed(2)) : Number((stockAnt - calc.cantidad_usada).toFixed(2));
+            alertaReserva = stockRestante <= UMBRAL_RESERVA_EMPAQUE;
+        }
+    }
+
+    return {
+        accion: 'APLICADO',
+        calc,
+        stock_restante: stockRestante,
+        alerta_reserva: alertaReserva,
+        umbral_reserva: UMBRAL_RESERVA_EMPAQUE
+    };
+}
+
+/**
  * Marca (o desmarca) como preparado el pedido individual de un vecino,
  * lo aloja en el Canasto dentro de ESTACION_NODOS y devuelve su par gemelo de etiquetas Zebra.
  */
@@ -18129,67 +18663,88 @@ async function armarBolsaPedidoVecino(pedidoId, payload = {}) {
     const desmarcar = Boolean(payload.desmarcar);
     const operario = String(payload.operario || 'Equipo Depósito').trim();
 
-    const pedRes = await db.query(
-        `SELECT npv.*, nm.perfil_operativo, nm.modulos_activos
-         FROM public.nodos_pedidos_vecinos npv
-         JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
-         WHERE npv.id = $1 LIMIT 1`,
-        [Number(pedidoId)]
-    );
-    if (pedRes.rows.length === 0) {
-        throw new Error('Pedido vecinal no encontrado.');
-    }
-    const ped = pedRes.rows[0];
-    const modPed = resolverModulosActivosNodo(ped);
-    const secuenciaListoAbastecimiento = modPed.abastecimiento_modo === 'camioneta_lamda'
-        ? 'Pedido_Listo'
-        : 'Retira_Deposito';
+    let ped = null;
+    let nuevoEstado = desmarcar ? 'CONFIRMADO_VECINO' : 'ARMADO_EN_CANASTO';
+    let nuevaUbicacion = desmarcar ? 'PENDIENTE_TALLER' : 'ESTACION_NODOS';
+    let secuenciaListoAbastecimiento = 'Retira_Deposito';
+    let empaqueResultado = null;
 
-    if (['EN_PODER_GESTOR', 'EN_CAMINO_VECINO', 'ENTREGADO_VECINO'].includes(String(ped.estado_operativo || '').toUpperCase())) {
-        throw new Error('Este pedido ya fue retirado por el Gestor del Nodo.');
-    }
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
 
-    if (!desmarcar && !pagosBancariosService.esPedidoHabilitadoArmadoDepositoNodos(ped)) {
-        throw new Error(`Bloqueo operativo: el pedido #${ped.codigo_pedido} aún no cuenta con pago acreditado en Banco Galicia.`);
-    }
-
-    const nuevoEstado = desmarcar ? 'CONFIRMADO_VECINO' : 'ARMADO_EN_CANASTO';
-    const nuevaUbicacion = desmarcar ? 'PENDIENTE_TALLER' : 'ESTACION_NODOS';
-
-    if (desmarcar) {
-        await db.query(
-            `UPDATE public.nodos_pedidos_vecinos
-             SET estado_operativo = 'CONFIRMADO_VECINO',
-                 hito_tracking_actual = 1,
-                 ubicacion_deposito = 'PENDIENTE_TALLER',
-                 secuencia_operativa_lamda = 'Armar_Pedido',
-                 fecha_armado_bolsa = NULL,
-                 operario_armado = NULL,
-                 updated_at = NOW()
-             WHERE id = $1::int`,
+        const pedRes = await client.query(
+            `SELECT npv.*, nm.slug AS nodo_slug, nm.perfil_operativo, nm.modulos_activos, nm.config_empaque
+             FROM public.nodos_pedidos_vecinos npv
+             JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+             WHERE npv.id = $1 LIMIT 1
+             FOR UPDATE OF npv`,
             [Number(pedidoId)]
         );
-        await db.query(
-            'DELETE FROM public.nodos_pedidos_eventos_tracking WHERE pedido_id = $1 AND hito_numero >= 3',
-            [Number(pedidoId)]
-        );
-    } else {
-        await db.query(
-            `UPDATE public.nodos_pedidos_vecinos
-             SET ubicacion_deposito = 'ESTACION_NODOS',
-                 secuencia_operativa_lamda = $3::varchar,
-                 etiqueta_impresa = true,
-                 fecha_armado_bolsa = COALESCE(fecha_armado_bolsa, NOW()),
-                 operario_armado = $1::varchar,
-                 updated_at = NOW()
-             WHERE id = $2::int`,
-            [operario, Number(pedidoId), secuenciaListoAbastecimiento]
-        );
-        await registrarTransicionHitoPedidoVecino(db, Number(pedidoId), 3, {
-            origen: 'MESA_ARMADO_DEPOSITO',
-            actor: operario,
-            detalle: `Bolsa controlada y alojada en Canasto por ${operario} (${secuenciaListoAbastecimiento})`
+        if (pedRes.rows.length === 0) {
+            throw new Error('Pedido vecinal no encontrado.');
+        }
+        ped = pedRes.rows[0];
+        const modPed = resolverModulosActivosNodo(ped);
+        secuenciaListoAbastecimiento = modPed.abastecimiento_modo === 'camioneta_lamda'
+            ? 'Pedido_Listo'
+            : 'Retira_Deposito';
+
+        if (['EN_PODER_GESTOR', 'EN_CAMINO_VECINO', 'ENTREGADO_VECINO'].includes(String(ped.estado_operativo || '').toUpperCase())) {
+            throw new Error('Este pedido ya fue retirado por el Gestor del Nodo.');
+        }
+
+        if (!desmarcar && !pagosBancariosService.esPedidoHabilitadoArmadoDepositoNodos(ped)) {
+            throw new Error(`Bloqueo operativo: el pedido #${ped.codigo_pedido} aún no cuenta con pago acreditado en Banco Galicia.`);
+        }
+
+        empaqueResultado = await aplicarEmpaqueCanastoPedidoTx(client, ped, {
+            desmarcar,
+            empaque_cantidad: payload.empaque_cantidad ?? payload.empaque_bolsas_cantidad
         });
+
+        if (desmarcar) {
+            await client.query(
+                `UPDATE public.nodos_pedidos_vecinos
+                 SET estado_operativo = 'CONFIRMADO_VECINO',
+                     hito_tracking_actual = 1,
+                     ubicacion_deposito = 'PENDIENTE_TALLER',
+                     secuencia_operativa_lamda = 'Armar_Pedido',
+                     fecha_armado_bolsa = NULL,
+                     operario_armado = NULL,
+                     updated_at = NOW()
+                 WHERE id = $1::int`,
+                [Number(pedidoId)]
+            );
+            await client.query(
+                'DELETE FROM public.nodos_pedidos_eventos_tracking WHERE pedido_id = $1 AND hito_numero >= 3',
+                [Number(pedidoId)]
+            );
+        } else {
+            await client.query(
+                `UPDATE public.nodos_pedidos_vecinos
+                 SET ubicacion_deposito = 'ESTACION_NODOS',
+                     secuencia_operativa_lamda = $3::varchar,
+                     etiqueta_impresa = true,
+                     fecha_armado_bolsa = COALESCE(fecha_armado_bolsa, NOW()),
+                     operario_armado = $1::varchar,
+                     updated_at = NOW()
+                 WHERE id = $2::int`,
+                [operario, Number(pedidoId), secuenciaListoAbastecimiento]
+            );
+            await registrarTransicionHitoPedidoVecino(client, Number(pedidoId), 3, {
+                origen: 'MESA_ARMADO_DEPOSITO',
+                actor: operario,
+                detalle: `Bolsa controlada y alojada en Canasto por ${operario} (${secuenciaListoAbastecimiento})`
+            });
+        }
+
+        await client.query('COMMIT');
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
     }
 
     await sincronizarCanastosEstacionNodos();
@@ -18207,6 +18762,9 @@ async function armarBolsaPedidoVecino(pedidoId, payload = {}) {
         estado_operativo: nuevoEstado,
         ubicacion_deposito: nuevaUbicacion,
         secuencia_operativa_lamda: desmarcar ? 'Armar_Pedido' : secuenciaListoAbastecimiento,
+        empaque_resultado: empaqueResultado,
+        empaque_alerta_reserva: Boolean(empaqueResultado?.alerta_reserva ?? tablero.empaque_reserva_estado?.alerta_reserva),
+        empaque_stock_restante: empaqueResultado?.stock_restante ?? tablero.empaque_reserva_estado?.stock_actual ?? null,
         etiqueta,
         canasto: canastoActualizado,
         tablero
@@ -18222,47 +18780,74 @@ async function armarTodasBolsasDeCanasto(canastoId, payload = {}) {
     await sincronizarCanastosEstacionNodos();
 
     const operario = String(payload.operario || 'Equipo Depósito').trim();
+    const empaqueResultados = [];
 
-    const canNodoRes = await db.query(
-        `SELECT nle.id, nm.perfil_operativo, nm.modulos_activos
-         FROM public.nodos_lotes_estacion nle
-         JOIN public.nodos_maestro nm ON nm.id = nle.nodo_id
-         WHERE nle.id = $1::int LIMIT 1`,
-        [Number(canastoId)]
-    );
-    const modCan = resolverModulosActivosNodo(canNodoRes.rows[0] || {});
-    const secuenciaListoCanasto = modCan.abastecimiento_modo === 'camioneta_lamda'
-        ? 'Pedido_Listo'
-        : 'Retira_Deposito';
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
 
-    const pedsPendArmar = await db.query(
-        `SELECT id FROM public.nodos_pedidos_vecinos
-         WHERE lote_canasto_id = $1
-           AND COALESCE(estado_operativo, '') <> 'ANULADO'
-           AND COALESCE(hito_tracking_actual, 1) < 3`,
-        [Number(canastoId)]
-    );
+        const canNodoRes = await client.query(
+            `SELECT nle.id, nm.slug AS nodo_slug, nm.perfil_operativo, nm.modulos_activos, nm.config_empaque
+             FROM public.nodos_lotes_estacion nle
+             JOIN public.nodos_maestro nm ON nm.id = nle.nodo_id
+             WHERE nle.id = $1::int LIMIT 1`,
+            [Number(canastoId)]
+        );
+        const modCan = resolverModulosActivosNodo(canNodoRes.rows[0] || {});
+        const secuenciaListoCanasto = modCan.abastecimiento_modo === 'camioneta_lamda'
+            ? 'Pedido_Listo'
+            : 'Retira_Deposito';
 
-    await db.query(
-        `UPDATE public.nodos_pedidos_vecinos
-         SET ubicacion_deposito = 'ESTACION_NODOS',
-             secuencia_operativa_lamda = $3::varchar,
-             etiqueta_impresa = true,
-             fecha_armado_bolsa = COALESCE(fecha_armado_bolsa, NOW()),
-             operario_armado = COALESCE(operario_armado, $1),
-             updated_at = NOW()
-         WHERE lote_canasto_id = $2
-           AND COALESCE(estado_operativo, '') <> 'ANULADO'
-           AND COALESCE(hito_tracking_actual, 1) < 4`,
-        [operario, Number(canastoId), secuenciaListoCanasto]
-    );
+        const pedsPendArmar = await client.query(
+            `SELECT npv.*, nm.slug AS nodo_slug, nm.config_empaque
+             FROM public.nodos_pedidos_vecinos npv
+             JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+             WHERE npv.lote_canasto_id = $1
+               AND COALESCE(npv.estado_operativo, '') <> 'ANULADO'
+               AND COALESCE(npv.hito_tracking_actual, 1) < 4
+             ORDER BY npv.id ASC
+             FOR UPDATE OF npv`,
+            [Number(canastoId)]
+        );
 
-    for (const r of pedsPendArmar.rows) {
-        await registrarTransicionHitoPedidoVecino(db, r.id, 3, {
-            origen: 'MESA_ARMADO_LOTE',
-            actor: operario,
-            detalle: `Bolsa controlada en cierre de Canasto por ${operario} (${secuenciaListoCanasto})`
-        });
+        for (const pRow of pedsPendArmar.rows) {
+            const empRes = await aplicarEmpaqueCanastoPedidoTx(client, pRow, {
+                desmarcar: false,
+                empaque_cantidad: payload.empaque_cantidad ?? payload.empaque_bolsas_cantidad
+            });
+            empaqueResultados.push({ pedido_id: Number(pRow.id), ...empRes });
+        }
+
+        await client.query(
+            `UPDATE public.nodos_pedidos_vecinos
+             SET ubicacion_deposito = 'ESTACION_NODOS',
+                 secuencia_operativa_lamda = $3::varchar,
+                 etiqueta_impresa = true,
+                 fecha_armado_bolsa = COALESCE(fecha_armado_bolsa, NOW()),
+                 operario_armado = COALESCE(operario_armado, $1),
+                 updated_at = NOW()
+             WHERE lote_canasto_id = $2
+               AND COALESCE(estado_operativo, '') <> 'ANULADO'
+               AND COALESCE(hito_tracking_actual, 1) < 4`,
+            [operario, Number(canastoId), secuenciaListoCanasto]
+        );
+
+        for (const r of pedsPendArmar.rows) {
+            if (Number(r.hito_tracking_actual || 1) < 3) {
+                await registrarTransicionHitoPedidoVecino(client, r.id, 3, {
+                    origen: 'MESA_ARMADO_LOTE',
+                    actor: operario,
+                    detalle: `Bolsa controlada en cierre de Canasto por ${operario} (${secuenciaListoCanasto})`
+                });
+            }
+        }
+
+        await client.query('COMMIT');
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
     }
 
     await sincronizarCanastosEstacionNodos();
@@ -18270,9 +18855,13 @@ async function armarTodasBolsasDeCanasto(canastoId, payload = {}) {
     const etiquetaCanasto = await generarEtiquetaQrMaestroCanasto(canastoId);
     await sincronizarCanastosEstacionNodos();
     const tablero = await obtenerTableroMesaArmadoDeposito();
+    const ultimoConAlerta = empaqueResultados.find(x => x.alerta_reserva) || empaqueResultados[empaqueResultados.length - 1] || null;
 
     return {
         etiqueta_canasto: etiquetaCanasto,
+        empaque_resultados: empaqueResultados,
+        empaque_alerta_reserva: Boolean(ultimoConAlerta?.alerta_reserva ?? tablero.empaque_reserva_estado?.alerta_reserva),
+        empaque_stock_restante: ultimoConAlerta?.stock_restante ?? tablero.empaque_reserva_estado?.stock_actual ?? null,
         tablero
     };
 }
@@ -19242,11 +19831,22 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
         });
     }
 
-    const [mapaPagosLiquidacion, conciliadorGalicia] = await Promise.all([
+    const [mapaPagosLiquidacion, conciliadorGalicia, compRecRes] = await Promise.all([
         pedidosRes.rows.length > 0
             ? pagosBancariosService.obtenerResumenPagosPorPedidosIds(pedidosRes.rows.map(r => Number(r.id)))
             : Promise.resolve(new Map()),
-        pagosBancariosService.obtenerTableroConciliadorGaliciaNodos({ nodo_id: nodoIdFiltro }).catch(() => null)
+        pagosBancariosService.obtenerTableroConciliadorGaliciaNodos({ nodo_id: nodoIdFiltro }).catch(() => null),
+        db.query(`
+            SELECT m.id, m.cuenta_corriente_id, m.tipo_movimiento, m.monto, m.saldo_resultante,
+                   m.tipo_comprobante, m.descripcion, m.fecha_movimiento, m.creado_en, m.metadatos,
+                   cc.codigo_bunker_cliente
+            FROM public.factura_cuenta_corriente_movimientos m
+            JOIN public.factura_cuentas_corrientes cc ON cc.id = m.cuenta_corriente_id
+            WHERE m.tipo_comprobante IN ('COMPENSACION_NODO', 'REVERSION_COMPENSACION_NODO')
+              AND ($1::int = 0 OR (COALESCE(m.metadatos->>'nodo_id', '') ~ '^\\d+$' AND (m.metadatos->>'nodo_id')::int = $1::int))
+            ORDER BY m.id DESC
+            LIMIT 80
+        `, [nodoIdFiltro]).catch(() => ({ rows: [] }))
     ]);
 
     const mapaNodosLiq = new Map(nodosRes.rows.map(n => [Number(n.id), n]));
@@ -19481,6 +20081,33 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
             };
         });
 
+    const compensacionesPorNodoMap = new Map();
+    const compensacionesVistasCod = new Set();
+    for (const cm of (compRecRes?.rows || [])) {
+        if (cm.tipo_comprobante !== 'COMPENSACION_NODO') continue;
+        const meta = (cm.metadatos && typeof cm.metadatos === 'object') ? cm.metadatos : {};
+        const codComp = String(meta.codigo_compensacion || '').trim();
+        const nidComp = Number(meta.nodo_id || 0);
+        if (!codComp || !nidComp || compensacionesVistasCod.has(codComp)) continue;
+        compensacionesVistasCod.add(codComp);
+        if (!compensacionesPorNodoMap.has(nidComp)) compensacionesPorNodoMap.set(nidComp, []);
+        compensacionesPorNodoMap.get(nidComp).push({
+            codigo_compensacion: codComp,
+            nodo_id: nidComp,
+            nodo_marca: meta.nodo_marca || null,
+            codigo_bunker_subcuenta: meta.codigo_bunker_subcuenta_nodo || null,
+            codigo_bunker_madre: meta.codigo_bunker_cliente_madre || null,
+            monto: Number(cm.monto || 0),
+            imputar_con_financiacion: Boolean(meta.imputar_con_financiacion),
+            excedente_anticipo: Number(meta.excedente_anticipo || 0),
+            revertida: Boolean(meta.revertida),
+            codigo_reversion: meta.codigo_reversion || null,
+            financiacion_facturada_id: meta.financiacion_facturada_id || null,
+            actor: meta.actor || null,
+            fecha_movimiento: cm.fecha_movimiento || cm.creado_en
+        });
+    }
+
     return {
         nodos: nodosRes.rows,
         lotes,
@@ -19490,6 +20117,8 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
         vecinos_padron: vecinosPadron,
         alias_aprendidos: aliasRes.rows,
         movimientos_cta_cte: movsRes.rows,
+        compensaciones_por_nodo: Object.fromEntries(compensacionesPorNodoMap.entries()),
+        compensaciones_recientes: Array.from(compensacionesPorNodoMap.values()).flat().sort((a, b) => new Date(b.fecha_movimiento) - new Date(a.fecha_movimiento)).slice(0, 30),
         telefono_whatsapp_pruebas: '5492216615746',
         telefono_whatsapp_pruebas_display: '221 661 5746'
     };
@@ -20409,7 +21038,8 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
         costo_empaque_lamda: Number(ped.costo_empaque_lamda || 0)
     };
     if (!calcEmpaqueOrd.modalidad && ped.config_empaque && typeof ped.config_empaque === 'object') {
-        calcEmpaqueOrd = calcularImporteEmpaquePedido(ped.config_empaque, calcEmpaqueOrd.cantidad_usada, ped.nodo_slug || '');
+        const cfgEmpVivaOrd = await resolverConfigEmpaqueVivaNodo(client, { slug: ped.nodo_slug || '', config_empaque: ped.config_empaque });
+        calcEmpaqueOrd = calcularImporteEmpaquePedido(cfgEmpVivaOrd, calcEmpaqueOrd.cantidad_usada, ped.nodo_slug || '');
     }
     const costoEmpaqueNeto = Number(calcEmpaqueOrd.costo_empaque_neto || 0);
     const ivaEmpaque = Number(calcEmpaqueOrd.iva_empaque || 0);
@@ -21994,6 +22624,692 @@ async function registrarPagoRendicionNodo(nodoId, payload = {}) {
 }
 
 /**
+ * Obtiene el resumen de compensación manual disponible desde Nodos con cuenta separada hacia
+ * una ficha titular en Cuenta Corriente (ej. `CB-0026`), incluyendo simulación FIFO / Salvavidas.
+ */
+async function obtenerResumenCompensacionClienteMadre(codigoBunkerRaw = '') {
+    await asegurarEsquemaNodosBarriales();
+    const codigoMadre = String(codigoBunkerRaw || '').trim().toUpperCase();
+    if (!codigoMadre) {
+        const err = new Error('Código Búnker de cliente requerido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const [madreRes, nodosSepRes] = await Promise.all([
+        db.query(
+            `SELECT bc.id, bc.codigo_bunker_cliente, bc.cliente_nombre, bc.razon_social,
+                    bc.lomas_soft_id, bc.salvavidas_modo, bc.preferencia_facturacion,
+                    cc.id AS cc_id, COALESCE(cc.saldo, 0)::numeric(14,2) AS cc_saldo
+             FROM public.bunker_clientes bc
+             LEFT JOIN LATERAL (
+                 SELECT id, saldo
+                 FROM public.factura_cuentas_corrientes ccm
+                 WHERE UPPER(TRIM(ccm.codigo_bunker_cliente)) = UPPER(TRIM(bc.codigo_bunker_cliente))
+                 ORDER BY
+                     CASE WHEN COALESCE(ccm.estado, 'ACTIVA') <> 'ARCHIVADA_UNIFICADA' THEN 0 ELSE 1 END,
+                     CASE WHEN ccm.nombre_cuenta = 'Cuenta Principal' THEN 0 ELSE 1 END,
+                     ccm.id ASC
+                 LIMIT 1
+             ) cc ON true
+             WHERE UPPER(TRIM(bc.codigo_bunker_cliente)) = $1
+             LIMIT 1`,
+            [codigoMadre]
+        ),
+        db.query(
+            `SELECT nm.id, nm.codigo_nodo, nm.slug, nm.nombre_marca, nm.codigo_bunker_cliente,
+                    nm.usar_cuenta_madre_unificada,
+                    cc.id AS cc_id, cc.estado AS cc_estado,
+                    COALESCE(cc.saldo, 0)::numeric(14,2) AS cc_saldo
+             FROM public.nodos_maestro nm
+             LEFT JOIN LATERAL (
+                 SELECT id, estado, saldo
+                 FROM public.factura_cuentas_corrientes ccn
+                 WHERE UPPER(TRIM(ccn.codigo_bunker_cliente)) = UPPER(TRIM(nm.codigo_bunker_cliente))
+                 ORDER BY
+                     CASE WHEN COALESCE(ccn.estado, 'ACTIVA') <> 'ARCHIVADA_UNIFICADA' THEN 0 ELSE 1 END,
+                     CASE WHEN ccn.nombre_cuenta = 'Cuenta Principal' THEN 0 ELSE 1 END,
+                     ccn.id ASC
+                 LIMIT 1
+             ) cc ON true
+             WHERE nm.activo = true
+               AND UPPER(TRIM(COALESCE(nm.codigo_bunker_cliente_madre, ''))) = $1
+               AND COALESCE(nm.usar_cuenta_madre_unificada, false) = false
+             ORDER BY nm.id ASC`,
+            [codigoMadre]
+        )
+    ]);
+
+    if (madreRes.rows.length === 0) {
+        const err = new Error(`Cliente Búnker '${codigoMadre}' no encontrado.`);
+        err.statusCode = 404;
+        throw err;
+    }
+    const madre = madreRes.rows[0];
+    const saldoMadre = Number(madre.cc_saldo || 0);
+    const deudaMadre = Number(Math.max(0, saldoMadre).toFixed(2));
+
+    let salvavidasComp = null;
+    if (madre.cc_id) {
+        try {
+            salvavidasComp = deudaMadre > 0.005
+                ? await simularImputacionPago(Number(madre.cc_id), deudaMadre, db)
+                : await calcularComposicionSaldo(Number(madre.cc_id), db);
+        } catch (_) {}
+    }
+
+    const compRecRes = madre.cc_id ? await db.query(
+        `SELECT m.id, m.tipo_movimiento, m.monto, m.saldo_resultante, m.descripcion,
+                m.fecha_movimiento, m.creado_en, m.metadatos
+         FROM public.factura_cuenta_corriente_movimientos m
+         WHERE m.cuenta_corriente_id = $1::int
+           AND m.tipo_comprobante = 'COMPENSACION_NODO'
+         ORDER BY m.id DESC
+         LIMIT 25`,
+        [Number(madre.cc_id)]
+    ) : { rows: [] };
+
+    const nodosSeparados = nodosSepRes.rows.map(n => {
+        const saldoNodo = Number(n.cc_saldo || 0);
+        const disponibleCompensar = saldoNodo < -0.005 ? Number(Math.abs(saldoNodo).toFixed(2)) : 0;
+        const montoSugerido = Number(Math.min(disponibleCompensar, deudaMadre).toFixed(2));
+        return {
+            nodo_id: Number(n.id),
+            codigo_nodo: n.codigo_nodo,
+            slug: n.slug,
+            nombre_marca: n.nombre_marca,
+            codigo_bunker_subcuenta: n.codigo_bunker_cliente,
+            cc_id: n.cc_id ? Number(n.cc_id) : null,
+            cc_estado: n.cc_estado || 'ACTIVA',
+            saldo_nodo: saldoNodo,
+            disponible_compensar: disponibleCompensar,
+            monto_sugerido: montoSugerido
+        };
+    });
+
+    const compensaciones = compRecRes.rows.map(r => {
+        const meta = (r.metadatos && typeof r.metadatos === 'object') ? r.metadatos : {};
+        return {
+            movimiento_madre_id: Number(r.id),
+            codigo_compensacion: meta.codigo_compensacion || `MOV-${r.id}`,
+            nodo_id: meta.nodo_id ? Number(meta.nodo_id) : null,
+            nodo_marca: meta.nodo_marca || null,
+            codigo_bunker_subcuenta: meta.codigo_bunker_subcuenta_nodo || null,
+            monto: Number(r.monto || 0),
+            imputar_con_financiacion: Boolean(meta.imputar_con_financiacion),
+            excedente_anticipo: Number(meta.excedente_anticipo || 0),
+            revertida: Boolean(meta.revertida),
+            codigo_reversion: meta.codigo_reversion || null,
+            financiacion_facturada_id: meta.financiacion_facturada_id || null,
+            fecha_movimiento: r.fecha_movimiento || r.creado_en
+        };
+    });
+
+    return {
+        ok: true,
+        cliente_madre: {
+            bunker_cliente_id: Number(madre.id),
+            codigo_bunker_cliente: madre.codigo_bunker_cliente,
+            cliente_nombre: madre.cliente_nombre,
+            razon_social: madre.razon_social,
+            lomas_soft_id: madre.lomas_soft_id,
+            salvavidas_modo: madre.salvavidas_modo,
+            preferencia_facturacion: madre.preferencia_facturacion,
+            cc_id: madre.cc_id ? Number(madre.cc_id) : null,
+            saldo_actual: saldoMadre,
+            deuda_actual: deudaMadre
+        },
+        salvavidas: salvavidasComp,
+        nodos_separados: nodosSeparados,
+        total_disponible_nodos: Number(nodosSeparados.reduce((acc, x) => acc + x.disponible_compensar, 0).toFixed(2)),
+        compensaciones
+    };
+}
+
+/**
+ * Ejecuta una compensación contable atómica y simétrica desde la subcuenta independiente del Nodo
+ * (`CB-NODO-xxx`, saldo a favor `< 0`) hacia la Cuenta Principal de su titular (`CB-XXXX`):
+ * - DEBITO (`+monto`) en `CB-NODO-xxx`
+ * - CREDITO (`-monto`) en `CB-XXXX` con opción Salvavidas (`imputar_con_financiacion: false|true`)
+ * - Locking determinista `ORDER BY id ASC FOR UPDATE` + idempotencia + guardia excedente/anticipo.
+ */
+async function compensarSaldoNodoConCuentaMadre(nodoId, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const nid = Number(nodoId || 0);
+    if (!nid) {
+        const err = new Error('ID de Nodo requerido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    let montoSolicitado = Number(Number(payload.monto || 0).toFixed(2));
+    if (!Number.isFinite(montoSolicitado) || montoSolicitado <= 0) {
+        const err = new Error('El monto a compensar debe ser mayor a cero.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const idempotencyKey = String(payload.idempotency_key || '').trim().slice(0, 120) || null;
+    const imputarConFinanciacion = payload.imputar_con_financiacion === true;
+    const permitirExcedenteAnticipo = payload.permitir_excedente_anticipo === true;
+    const actor = String(payload.actor || 'Administración LAMDA').trim().slice(0, 100);
+    const observaciones = String(payload.observaciones || '').trim().slice(0, 200);
+    const liquidacionId = payload.liquidacion_id ? Number(payload.liquidacion_id) : null;
+
+    const client = await db.connect();
+    let resultadoComp = null;
+
+    try {
+        await client.query('BEGIN');
+
+        const nodoRes = await client.query(
+            `SELECT id, codigo_nodo, slug, nombre_marca, gestor_nombre,
+                    codigo_bunker_cliente, cliente_madre_bunker_id, codigo_bunker_cliente_madre,
+                    COALESCE(usar_cuenta_madre_unificada, false) AS usar_cuenta_madre_unificada
+             FROM public.nodos_maestro
+             WHERE id = $1::int
+             LIMIT 1
+             FOR UPDATE`,
+            [nid]
+        );
+        if (nodoRes.rows.length === 0) {
+            const err = new Error('Nodo no encontrado.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const nodo = nodoRes.rows[0];
+
+        if (nodo.usar_cuenta_madre_unificada) {
+            const err = new Error(`El Nodo ${nodo.nombre_marca} opera con Cuenta Madre Unificada; sus movimientos ya impactan directamente en ${nodo.codigo_bunker_cliente_madre}.`);
+            err.statusCode = 400;
+            throw err;
+        }
+        if (!nodo.codigo_bunker_cliente || !nodo.codigo_bunker_cliente_madre) {
+            const err = new Error(`El Nodo ${nodo.nombre_marca} debe tener subcuenta propia (${nodo.codigo_bunker_cliente || 'S/C'}) y Cuenta Titular Madre vinculada.`);
+            err.statusCode = 400;
+            throw err;
+        }
+
+        const ccNodoBase = await obtenerOCrearCuentaPrincipalBunker(client, nodo.codigo_bunker_cliente, {
+            forUpdate: false,
+            crearSiNoExiste: true
+        });
+        const ccMadreBase = await obtenerOCrearCuentaPrincipalBunker(client, nodo.codigo_bunker_cliente_madre, {
+            forUpdate: false,
+            crearSiNoExiste: true
+        });
+        if (!ccNodoBase?.id || !ccMadreBase?.id) {
+            throw new Error('No se pudieron resolver las cuentas corrientes del Nodo y del Titular.');
+        }
+        if (Number(ccNodoBase.id) === Number(ccMadreBase.id)) {
+            const err = new Error('La subcuenta del Nodo y la Cuenta Madre apuntan a la misma cuenta corriente.');
+            err.statusCode = 400;
+            throw err;
+        }
+
+        // Bloqueo determinista ordenado por ID ascendente (cero deadlocks)
+        const lockedRes = await client.query(
+            `SELECT id, codigo_bunker_cliente, nombre_cuenta, saldo, estado
+             FROM public.factura_cuentas_corrientes
+             WHERE id = ANY($1::int[])
+             ORDER BY id ASC
+             FOR UPDATE`,
+            [[Number(ccNodoBase.id), Number(ccMadreBase.id)]]
+        );
+        const ccNodoLocked = lockedRes.rows.find(r => Number(r.id) === Number(ccNodoBase.id));
+        const ccMadreLocked = lockedRes.rows.find(r => Number(r.id) === Number(ccMadreBase.id));
+        if (!ccNodoLocked || !ccMadreLocked) {
+            throw new Error('No fue posible bloquear ambas cuentas corrientes.');
+        }
+
+        if (idempotencyKey) {
+            const dupRes = await client.query(
+                `SELECT id, cuenta_corriente_id, monto, metadatos
+                 FROM public.factura_cuenta_corriente_movimientos
+                 WHERE cuenta_corriente_id = $1::int
+                   AND tipo_comprobante = 'COMPENSACION_NODO'
+                   AND metadatos->>'idempotency_key' = $2
+                 ORDER BY id DESC
+                 LIMIT 1`,
+                [Number(ccNodoLocked.id), idempotencyKey]
+            );
+            if (dupRes.rows.length > 0) {
+                const dup = dupRes.rows[0];
+                const metaDup = (dup.metadatos && typeof dup.metadatos === 'object') ? dup.metadatos : {};
+                await client.query('COMMIT');
+                return {
+                    ok: true,
+                    idempotente: true,
+                    codigo_compensacion: metaDup.codigo_compensacion || null,
+                    movimiento_nodo_id: Number(dup.id),
+                    movimiento_madre_id: metaDup.movimiento_espejo_id ? Number(metaDup.movimiento_espejo_id) : null,
+                    monto: Number(dup.monto || 0),
+                    saldo_nodo_post: Number(ccNodoLocked.saldo || 0),
+                    saldo_madre_post: Number(ccMadreLocked.saldo || 0)
+                };
+            }
+        }
+
+        const saldoNodoAntes = Number(Number(ccNodoLocked.saldo || 0).toFixed(2));
+        const disponibleNodo = saldoNodoAntes < -0.005 ? Number(Math.abs(saldoNodoAntes).toFixed(2)) : 0;
+        if (disponibleNodo <= 0.005) {
+            const err = new Error(`La subcuenta ${nodo.codigo_bunker_cliente} no tiene saldo a favor disponible para compensar (Saldo actual: $${saldoNodoAntes.toLocaleString('es-AR')}).`);
+            err.statusCode = 400;
+            err.details = { code: 'SIN_SALDO_DISPONIBLE_NODO', saldo_nodo: saldoNodoAntes, disponible_nodo: 0 };
+            throw err;
+        }
+        if (montoSolicitado > disponibleNodo + 0.01) {
+            const err = new Error(`El monto ($${montoSolicitado.toLocaleString('es-AR')}) supera el saldo a favor disponible en ${nodo.codigo_bunker_cliente} ($${disponibleNodo.toLocaleString('es-AR')}).`);
+            err.statusCode = 400;
+            err.details = { code: 'MONTO_EXCEDE_DISPONIBLE_NODO', disponible_nodo: disponibleNodo, monto_solicitado: montoSolicitado };
+            throw err;
+        }
+        if (montoSolicitado > disponibleNodo) {
+            montoSolicitado = disponibleNodo;
+        }
+
+        const saldoMadreAntes = Number(Number(ccMadreLocked.saldo || 0).toFixed(2));
+        const deudaMadreAntes = Number(Math.max(0, saldoMadreAntes).toFixed(2));
+        const excedenteAnticipo = Number(Math.max(0, montoSolicitado - deudaMadreAntes).toFixed(2));
+        if (excedenteAnticipo > 0.01 && !permitirExcedenteAnticipo) {
+            const err = new Error(`El monto ($${montoSolicitado.toLocaleString('es-AR')}) excede la deuda mayorista actual de ${nodo.codigo_bunker_cliente_madre} ($${deudaMadreAntes.toLocaleString('es-AR')}) y dejaría un anticipo a favor de $${excedenteAnticipo.toLocaleString('es-AR')}. Confirmá explícitamente para continuar.`);
+            err.statusCode = 400;
+            err.details = {
+                code: 'REQUIERE_CONFIRMACION_ANTICIPO',
+                deuda_madre: deudaMadreAntes,
+                monto_solicitado: montoSolicitado,
+                excedente_anticipo: excedenteAnticipo
+            };
+            throw err;
+        }
+
+        let simSalvavidas = null;
+        try {
+            simSalvavidas = await simularImputacionPago(Number(ccMadreLocked.id), montoSolicitado, client);
+        } catch (_) {}
+
+        const hoyAr = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).replace(/-/g, '');
+        const tagNodo = String(nodo.codigo_nodo || `N${nid}`).replace(/[^A-Z0-9]/gi, '').slice(-4).toUpperCase();
+        const codigoCompensacion = `COMP-${tagNodo}-${hoyAr}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+        const finConIvaSim = Number(simSalvavidas?.financiacion_con_iva_cancelada || 0);
+        const capSim = Number(simSalvavidas?.capital_cancelado_total ?? montoSolicitado);
+        const obsSuffix = observaciones ? ` · ${observaciones}` : '';
+        const modeLabel = imputarConFinanciacion && finConIvaSim > 0.005
+            ? 'Capital + Financiación Salvavidas'
+            : (simSalvavidas?.financiacion_activa_con_iva > 0.005 ? '100% Capital (Financiación bonificada)' : 'Imputación FIFO');
+
+        const descNodo = `Compensación Manual ${codigoCompensacion}: Traspaso de saldo a favor de ${nodo.nombre_marca} (${nodo.codigo_bunker_cliente}) hacia Cuenta Madre ${nodo.codigo_bunker_cliente_madre}${obsSuffix}`;
+        const descMadre = `Compensación Manual ${codigoCompensacion} desde Nodo ${nodo.nombre_marca} (${nodo.codigo_bunker_cliente} · ${modeLabel})${obsSuffix}`;
+
+        const metaBase = {
+            codigo_compensacion: codigoCompensacion,
+            idempotency_key: idempotencyKey,
+            nodo_id: nid,
+            nodo_codigo: nodo.codigo_nodo,
+            nodo_marca: nodo.nombre_marca,
+            codigo_bunker_subcuenta_nodo: nodo.codigo_bunker_cliente,
+            codigo_bunker_cliente_madre: nodo.codigo_bunker_cliente_madre,
+            imputar_con_financiacion: imputarConFinanciacion,
+            salvavidas_modo_cuenta: simSalvavidas?.salvavidas_modo || null,
+            capital_cancelado_simulado: capSim,
+            financiacion_neta_simulada: Number(simSalvavidas?.financiacion_neta_cancelada || 0),
+            financiacion_iva_simulada: Number(simSalvavidas?.financiacion_iva_cancelada || 0),
+            financiacion_con_iva_simulada: finConIvaSim,
+            deuda_madre_antes: deudaMadreAntes,
+            excedente_anticipo: excedenteAnticipo,
+            liquidacion_id: liquidacionId,
+            actor,
+            observaciones: observaciones || null,
+            revertida: false
+        };
+
+        const insNodo = await client.query(
+            `INSERT INTO public.factura_cuenta_corriente_movimientos (
+                cuenta_corriente_id, tipo_movimiento, monto, saldo_resultante,
+                tipo_comprobante, comprobante_id, descripcion, fecha_movimiento,
+                creado_en, metadatos
+             ) VALUES ($1, 'DEBITO', $2, 0, 'COMPENSACION_NODO', NULL, $3, NOW(), NOW(), $4)
+             RETURNING id`,
+            [
+                Number(ccNodoLocked.id),
+                montoSolicitado,
+                descNodo,
+                JSON.stringify({ ...metaBase, lado: 'NODO_DEBITO' })
+            ]
+        );
+        const movNodoId = Number(insNodo.rows[0].id);
+
+        const insMadre = await client.query(
+            `INSERT INTO public.factura_cuenta_corriente_movimientos (
+                cuenta_corriente_id, tipo_movimiento, monto, saldo_resultante,
+                tipo_comprobante, comprobante_id, descripcion, fecha_movimiento,
+                creado_en, metadatos
+             ) VALUES ($1, 'CREDITO', $2, 0, 'COMPENSACION_NODO', NULL, $3, NOW(), NOW(), $4)
+             RETURNING id`,
+            [
+                Number(ccMadreLocked.id),
+                montoSolicitado,
+                descMadre,
+                JSON.stringify({
+                    ...metaBase,
+                    lado: 'MADRE_CREDITO',
+                    movimiento_espejo_id: movNodoId
+                })
+            ]
+        );
+        const movMadreId = Number(insMadre.rows[0].id);
+
+        await client.query(
+            `UPDATE public.factura_cuenta_corriente_movimientos
+             SET metadatos = COALESCE(metadatos, '{}'::jsonb) || $1::jsonb
+             WHERE id = $2::bigint`,
+            [JSON.stringify({ movimiento_espejo_id: movMadreId }), movNodoId]
+        );
+
+        const saldoNodoPost = await recalcularSaldosCuentaMadreBunker(client, Number(ccNodoLocked.id));
+        const saldoMadrePost = await recalcularSaldosCuentaMadreBunker(client, Number(ccMadreLocked.id));
+
+        await client.query(
+            `INSERT INTO public.nodos_movimientos_cta_cte (
+                nodo_id, lote_canasto_id, tipo_movimiento, signo, monto,
+                saldo_resultante, concepto, referencia_externa
+             ) VALUES ($1, NULL, 'COMPENSACION_CUENTA_MADRE', 1, $2, $3, $4, $5)`,
+            [
+                nid,
+                montoSolicitado,
+                saldoNodoPost,
+                descNodo.slice(0, 240),
+                codigoCompensacion.slice(0, 100)
+            ]
+        );
+
+        if (liquidacionId) {
+            await client.query(
+                `UPDATE public.nodos_liquidaciones_lote
+                 SET movimiento_cc_madre_id = COALESCE(movimiento_cc_madre_id, $1),
+                     saldo_cta_cte_madre_post_cierre = COALESCE(saldo_cta_cte_madre_post_cierre, $2)
+                 WHERE id = $3::int AND nodo_id = $4::int`,
+                [movMadreId, saldoMadrePost, liquidacionId, nid]
+            );
+        }
+
+        await client.query('COMMIT');
+        resultadoComp = {
+            ok: true,
+            idempotente: false,
+            codigo_compensacion: codigoCompensacion,
+            nodo_id: nid,
+            nodo_marca: nodo.nombre_marca,
+            codigo_bunker_subcuenta: nodo.codigo_bunker_cliente,
+            codigo_bunker_madre: nodo.codigo_bunker_cliente_madre,
+            movimiento_nodo_id: movNodoId,
+            movimiento_madre_id: movMadreId,
+            monto: montoSolicitado,
+            imputar_con_financiacion: imputarConFinanciacion,
+            excedente_anticipo: excedenteAnticipo,
+            saldo_nodo_antes: saldoNodoAntes,
+            saldo_nodo_post: saldoNodoPost,
+            saldo_madre_antes: saldoMadreAntes,
+            saldo_madre_post: saldoMadrePost
+        };
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
+
+    return resultadoComp;
+}
+
+/**
+ * Revierte de forma simétrica e inmutable una compensación manual entre `CB-NODO-xxx` y `CB-XXXX`:
+ * - Bloquea ambas cuentas `ORDER BY id ASC FOR UPDATE` y ambos movimientos `COMPENSACION_NODO`.
+ * - Impide doble reversión (HTTP 409) y bloquea reversión si el leg en Cuenta Madre tiene
+ *   financiación Salvavidas ya facturada por ARCA (`financiacion_facturada_id`).
+ * - Inserta contra-asiento espejo `REVERSION_COMPENSACION_NODO`:
+ *   CREDITO (`-monto`) en `CB-NODO-xxx` + DEBITO (`+monto`) en `CB-XXXX`, dejando saldos restaurados al centavo.
+ */
+async function revertirCompensacionNodoConCuentaMadre(identificadorRaw = '', payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const ident = String(identificadorRaw || '').trim();
+    if (!ident) {
+        const err = new Error('Código de compensación o ID de movimiento requerido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const motivo = String(payload.motivo || 'Reversión simétrica solicitada desde administración').trim().slice(0, 200);
+    const actor = String(payload.actor || 'Administración LAMDA').trim().slice(0, 100);
+    const movIdNum = /^\d+$/.test(ident) ? Number(ident) : null;
+
+    const client = await db.connect();
+    let resultadoRev = null;
+
+    try {
+        await client.query('BEGIN');
+
+        const seedRes = await client.query(
+            `SELECT id, cuenta_corriente_id, tipo_comprobante, metadatos
+             FROM public.factura_cuenta_corriente_movimientos
+             WHERE tipo_comprobante = 'COMPENSACION_NODO'
+               AND (
+                   UPPER(COALESCE(metadatos->>'codigo_compensacion', '')) = UPPER($1)
+                   OR ($2::bigint IS NOT NULL AND id = $2::bigint)
+               )
+             ORDER BY id ASC
+             LIMIT 1`,
+            [ident, movIdNum]
+        );
+        if (seedRes.rows.length === 0) {
+            const err = new Error(`Compensación '${ident}' no encontrada.`);
+            err.statusCode = 404;
+            throw err;
+        }
+        const seedMeta = (seedRes.rows[0].metadatos && typeof seedRes.rows[0].metadatos === 'object') ? seedRes.rows[0].metadatos : {};
+        const codigoComp = String(seedMeta.codigo_compensacion || '').trim();
+
+        const paresPre = await client.query(
+            `SELECT id, cuenta_corriente_id, tipo_movimiento, monto, metadatos
+             FROM public.factura_cuenta_corriente_movimientos
+             WHERE tipo_comprobante = 'COMPENSACION_NODO'
+               AND (
+                   ($1 <> '' AND metadatos->>'codigo_compensacion' = $1)
+                   OR ($2::bigint IS NOT NULL AND (id = $2::bigint OR NULLIF(metadatos->>'movimiento_espejo_id', '') = $2::text))
+               )
+             ORDER BY id ASC`,
+            [codigoComp, Number(seedRes.rows[0].id)]
+        );
+        if (paresPre.rows.length < 2) {
+            const err = new Error(`La compensación '${codigoComp || ident}' no posee su par espejo completo y no puede revertirse automáticamente.`);
+            err.statusCode = 409;
+            throw err;
+        }
+
+        const ccIds = Array.from(new Set(paresPre.rows.map(r => Number(r.cuenta_corriente_id)))).sort((a, b) => a - b);
+        const lockedCcsRes = await client.query(
+            `SELECT id, codigo_bunker_cliente, saldo
+             FROM public.factura_cuentas_corrientes
+             WHERE id = ANY($1::int[])
+             ORDER BY id ASC
+             FOR UPDATE`,
+            [ccIds]
+        );
+        const mapaCcs = new Map(lockedCcsRes.rows.map(c => [Number(c.id), c]));
+
+        const movIdsOrdenados = paresPre.rows.map(r => Number(r.id)).sort((a, b) => a - b);
+        const lockedMovsRes = await client.query(
+            `SELECT *
+             FROM public.factura_cuenta_corriente_movimientos
+             WHERE id = ANY($1::bigint[])
+             ORDER BY id ASC
+             FOR UPDATE`,
+            [movIdsOrdenados]
+        );
+        const legNodo = lockedMovsRes.rows.find(r => String(r.tipo_movimiento).toUpperCase() === 'DEBITO');
+        const legMadre = lockedMovsRes.rows.find(r => String(r.tipo_movimiento).toUpperCase() === 'CREDITO');
+        if (!legNodo || !legMadre) {
+            const err = new Error(`Estructura contable inválida en la compensación '${codigoComp || ident}'.`);
+            err.statusCode = 409;
+            throw err;
+        }
+
+        const metaNodo = (legNodo.metadatos && typeof legNodo.metadatos === 'object') ? legNodo.metadatos : {};
+        const metaMadre = (legMadre.metadatos && typeof legMadre.metadatos === 'object') ? legMadre.metadatos : {};
+        const codigoCompensacionReal = String(metaMadre.codigo_compensacion || metaNodo.codigo_compensacion || codigoComp || `COMP-${legMadre.id}`);
+
+        if (metaNodo.revertida === true || metaMadre.revertida === true) {
+            const err = new Error(`La compensación ${codigoCompensacionReal} ya fue revertida previamente (${metaMadre.codigo_reversion || metaNodo.codigo_reversion || 'REV'}).`);
+            err.statusCode = 409;
+            err.details = { code: 'COMPENSACION_YA_REVERTIDA', codigo_compensacion: codigoCompensacionReal };
+            throw err;
+        }
+
+        // Guardia fiscal ARCA: si el crédito en Cuenta Madre ya tuvo financiación facturada, impedir reversión automática
+        const finCargoRes = await client.query(
+            `SELECT id, comprobante_id, descripcion
+             FROM public.factura_cuenta_corriente_movimientos
+             WHERE cuenta_corriente_id = $1::int
+               AND tipo_comprobante = 'CARGO_FINANCIACION'
+               AND (
+                   metadatos->>'pago_mov_id' = $2::text
+                   OR metadatos->>'pago_mov_origen_id' = $2::text
+               )
+             LIMIT 1`,
+            [Number(legMadre.cuenta_corriente_id), String(legMadre.id)]
+        );
+        if (metaMadre.financiacion_facturada_id || finCargoRes.rows.length > 0) {
+            const refFac = metaMadre.financiacion_facturada_nro || finCargoRes.rows[0]?.descripcion || `ID ${metaMadre.financiacion_facturada_id}`;
+            const err = new Error(`No se puede revertir automáticamente ${codigoCompensacionReal} porque la Cuenta Madre ya emitió facturación por financiación asociada (${refFac}). Emití Nota de Crédito primero.`);
+            err.statusCode = 409;
+            err.details = { code: 'FINANCIACION_YA_FACTURADA', codigo_compensacion: codigoCompensacionReal };
+            throw err;
+        }
+
+        const montoRev = Number(Number(legMadre.monto || legNodo.monto || 0).toFixed(2));
+        const codigoReversion = `REV-${codigoCompensacionReal}`;
+        const ccNodo = mapaCcs.get(Number(legNodo.cuenta_corriente_id));
+        const ccMadre = mapaCcs.get(Number(legMadre.cuenta_corriente_id));
+        const nid = Number(metaNodo.nodo_id || metaMadre.nodo_id || 0);
+        const nodoMarca = metaNodo.nodo_marca || metaMadre.nodo_marca || 'Nodo';
+
+        const descRevNodo = `Reversión Compensación ${codigoCompensacionReal} (${codigoReversion}): Reintegro a subcuenta ${ccNodo?.codigo_bunker_cliente || ''} · ${motivo}`;
+        const descRevMadre = `Reversión Compensación ${codigoCompensacionReal} (${codigoReversion}) desde Nodo ${nodoMarca} · ${motivo}`;
+
+        const metaRevBase = {
+            codigo_compensacion: codigoCompensacionReal,
+            codigo_reversion: codigoReversion,
+            original_mov_nodo_id: Number(legNodo.id),
+            original_mov_madre_id: Number(legMadre.id),
+            nodo_id: nid || null,
+            nodo_marca: nodoMarca,
+            codigo_bunker_subcuenta_nodo: ccNodo?.codigo_bunker_cliente || metaNodo.codigo_bunker_subcuenta_nodo || null,
+            codigo_bunker_cliente_madre: ccMadre?.codigo_bunker_cliente || metaMadre.codigo_bunker_cliente_madre || null,
+            motivo_reversion: motivo,
+            actor
+        };
+
+        const insRevNodo = await client.query(
+            `INSERT INTO public.factura_cuenta_corriente_movimientos (
+                cuenta_corriente_id, tipo_movimiento, monto, saldo_resultante,
+                tipo_comprobante, comprobante_id, descripcion, fecha_movimiento,
+                creado_en, metadatos
+             ) VALUES ($1, 'CREDITO', $2, 0, 'REVERSION_COMPENSACION_NODO', NULL, $3, NOW(), NOW(), $4)
+             RETURNING id`,
+            [
+                Number(legNodo.cuenta_corriente_id),
+                montoRev,
+                descRevNodo,
+                JSON.stringify({ ...metaRevBase, lado: 'NODO_CREDITO_REVERSION' })
+            ]
+        );
+        const revNodoId = Number(insRevNodo.rows[0].id);
+
+        const insRevMadre = await client.query(
+            `INSERT INTO public.factura_cuenta_corriente_movimientos (
+                cuenta_corriente_id, tipo_movimiento, monto, saldo_resultante,
+                tipo_comprobante, comprobante_id, descripcion, fecha_movimiento,
+                creado_en, metadatos
+             ) VALUES ($1, 'DEBITO', $2, 0, 'REVERSION_COMPENSACION_NODO', NULL, $3, NOW(), NOW(), $4)
+             RETURNING id`,
+            [
+                Number(legMadre.cuenta_corriente_id),
+                montoRev,
+                descRevMadre,
+                JSON.stringify({
+                    ...metaRevBase,
+                    lado: 'MADRE_DEBITO_REVERSION',
+                    movimiento_espejo_id: revNodoId
+                })
+            ]
+        );
+        const revMadreId = Number(insRevMadre.rows[0].id);
+
+        await client.query(
+            `UPDATE public.factura_cuenta_corriente_movimientos
+             SET metadatos = COALESCE(metadatos, '{}'::jsonb) || $1::jsonb
+             WHERE id = $2::bigint`,
+            [JSON.stringify({ movimiento_espejo_id: revMadreId }), revNodoId]
+        );
+
+        const flagRevertida = JSON.stringify({
+            revertida: true,
+            codigo_reversion: codigoReversion,
+            reversion_mov_nodo_id: revNodoId,
+            reversion_mov_madre_id: revMadreId,
+            revertida_en: new Date().toISOString(),
+            revertida_por: actor,
+            motivo_reversion: motivo
+        });
+        await client.query(
+            `UPDATE public.factura_cuenta_corriente_movimientos
+             SET metadatos = COALESCE(metadatos, '{}'::jsonb) || $1::jsonb
+             WHERE id = ANY($2::bigint[])`,
+            [flagRevertida, [Number(legNodo.id), Number(legMadre.id)]]
+        );
+
+        const saldoNodoPost = await recalcularSaldosCuentaMadreBunker(client, Number(legNodo.cuenta_corriente_id));
+        const saldoMadrePost = await recalcularSaldosCuentaMadreBunker(client, Number(legMadre.cuenta_corriente_id));
+
+        if (nid) {
+            await client.query(
+                `INSERT INTO public.nodos_movimientos_cta_cte (
+                    nodo_id, lote_canasto_id, tipo_movimiento, signo, monto,
+                    saldo_resultante, concepto, referencia_externa
+                 ) VALUES ($1, NULL, 'REVERSION_COMPENSACION_MADRE', -1, $2, $3, $4, $5)`,
+                [
+                    nid,
+                    montoRev,
+                    saldoNodoPost,
+                    descRevNodo.slice(0, 240),
+                    codigoReversion.slice(0, 100)
+                ]
+            );
+        }
+
+        await client.query('COMMIT');
+        resultadoRev = {
+            ok: true,
+            codigo_compensacion: codigoCompensacionReal,
+            codigo_reversion: codigoReversion,
+            monto: montoRev,
+            reversion_nodo_mov_id: revNodoId,
+            reversion_madre_mov_id: revMadreId,
+            saldo_nodo_post: saldoNodoPost,
+            saldo_madre_post: saldoMadrePost
+        };
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
+
+    return resultadoRev;
+}
+
+/**
  * Ejecuta la Liquidación Final del Lote/Canasto con soporte bidireccional determinista:
  * - Opción A (`impactar_en_cuenta_madre: false`, default): Rendición / transferencia directa sobre `CB-NODO-xxx`
  *   dejando el lote en $0,00 y manteniendo aislada la Cuenta Personal del Gestor (`CB-0006`).
@@ -22825,7 +24141,8 @@ async function obtenerMetadataPedidosVecinosPorCodigos(codigosPedidos = [], opci
                 ing_emp.id AS empaque_ing_id,
                 ing_emp.codigo AS empaque_ing_codigo,
                 ing_emp.nombre AS empaque_ing_nombre,
-                ing_emp.stock_actual AS empaque_ing_stock_actual${logoSelectSql}
+                ing_emp.stock_actual AS empaque_ing_stock_actual,
+                ing_emp.costo_patron AS empaque_ing_costo_patron${logoSelectSql}
          FROM public.nodos_pedidos_vecinos npv
          LEFT JOIN public.nodos_lotes_estacion nle ON nle.id = npv.lote_canasto_id
          LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
@@ -22882,6 +24199,10 @@ async function obtenerMetadataPedidosVecinosPorCodigos(codigosPedidos = [], opci
         const totalUnidadesVecino = itemsVecino.reduce((acc, x) => acc + Number(x.cantidad || 0), 0);
         const bolsaLista = ['ARMADO_EN_CANASTO', 'EN_PODER_GESTOR', 'ENTREGADO_VECINO'].includes(String(p.estado_operativo || ''));
         const cfgEmpMeta = normalizarConfigEmpaqueNodo(p.config_empaque, p.nodo_slug);
+        if (cfgEmpMeta.modalidad === 'LAMDA_ESTANDAR' && cfgEmpMeta.usar_precio_insumo_vivo !== false && p.empaque_ing_costo_patron != null) {
+            cfgEmpMeta.costo_unitario_neto = Number(Number(p.empaque_ing_costo_patron).toFixed(2));
+        }
+        const stockEmpMeta = p.empaque_ing_stock_actual != null ? Number(p.empaque_ing_stock_actual) : null;
         const requierePreguntaMesa = ['LAMDA_ESTANDAR', 'PROPIO_GESTOR'].includes(cfgEmpMeta.modalidad);
 
         const entry = {
@@ -22957,7 +24278,9 @@ async function obtenerMetadataPedidosVecinosPorCodigos(codigosPedidos = [], opci
                 insumo_id: p.empaque_ing_id ? Number(p.empaque_ing_id) : cfgEmpMeta.insumo_id,
                 insumo_codigo: p.empaque_ing_codigo != null ? String(p.empaque_ing_codigo) : null,
                 insumo_nombre: p.empaque_ing_nombre || (cfgEmpMeta.modalidad === 'LAMDA_ESTANDAR' ? 'Bolsa papel madera 38 x 25,5 cm' : null),
-                insumo_stock_actual: p.empaque_ing_stock_actual != null ? Number(p.empaque_ing_stock_actual) : null,
+                insumo_stock_actual: stockEmpMeta,
+                insumo_alerta_reserva: stockEmpMeta !== null && stockEmpMeta <= UMBRAL_RESERVA_EMPAQUE,
+                umbral_reserva: UMBRAL_RESERVA_EMPAQUE,
                 costo_unitario_neto: cfgEmpMeta.costo_unitario_neto,
                 alicuota_iva_pct: cfgEmpMeta.alicuota_iva_pct,
                 requiere_pregunta_mesa: requierePreguntaMesa
@@ -30602,9 +31925,16 @@ module.exports = {
     obtenerConfigPaqueteriaDefault,
     normalizarConfigPaqueteria,
     normalizarConfigEmpaqueNodo,
+    UMBRAL_RESERVA_EMPAQUE,
+    obtenerInsumosEmpaqueVivosMapa,
+    resolverConfigEmpaqueVivaNodo,
     calcularImporteEmpaquePedido,
     sanitizarInfoEmpaqueParaGestor,
     actualizarConfigEmpaqueNodo,
+    actualizarModalidadEmpaqueGestor,
+    obtenerResumenCompensacionClienteMadre,
+    compensarSaldoNodoConCuentaMadre,
+    revertirCompensacionNodoConCuentaMadre,
     cotizarEnvioPostalPorCp,
     cotizarEnvioPostalTienda,
     cotizarEnvioPostalDinamicoTienda,
@@ -30778,6 +32108,12 @@ module.exports = {
     TEMA_VISUAL_PULPHA_OFICIAL,
     LOGO_ZPL_CONFIG_PULPHA_OFICIAL,
     leerLogoZebraPulphaDataUrl,
+    TEMA_VISUAL_AGAPE_OFICIAL,
+    LOGO_ZPL_CONFIG_AGAPE_OFICIAL,
+    leerLogoZebraAgapeDataUrl,
+    TEMA_VISUAL_AGAPE_OFICIAL,
+    LOGO_ZPL_CONFIG_AGAPE_OFICIAL,
+    leerLogoZebraAgapeDataUrl,
     versionarUrlAssetNodo,
     enriquecerTemaVisualConVersionAssets,
     obtenerFamiliasComercialesBunkerOficiales,

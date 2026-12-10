@@ -1279,21 +1279,30 @@
                             `) : ''}
                         </div>
 
-                        ${!cerrado ? `
-                            <button type="button" class="btn-action"
-                                onclick="confirmarCierreLiquidacionLote(${lote.id})"
-                                style="background:linear-gradient(135deg, #10b981, #059669); color:#052e16; padding:12px 20px; font-size:0.88rem;">
-                                ${lote.usar_cuenta_madre_unificada && lote.codigo_bunker_cliente_madre
-                                    ? `✅ Cerrar Liquidación de Lote (Cuenta Unificada ${esc(lote.codigo_bunker_cliente_madre)})`
-                                    : `✅ Cerrar Liquidación (${fmtMoneda(c.monto_compensacion_final)}) y Saldar ${esc(lote.codigo_bunker_cliente)} en $0`}
-                            </button>
-                        ` : `
-                            <div style="padding:10px 16px; border-radius:9px; background:rgba(16,185,129,0.18); border:1px solid #10b981; color:#6ee7b7; font-weight:800; font-size:0.82rem;">
-                                ${lote.liquidacion_oficial?.modalidad_cierre === 'CUENTA_MADRE_UNIFICADA'
-                                    ? `🏁 Liquidación Cerrada (${esc(lote.liquidacion_oficial?.codigo_liquidacion || 'OK')} · Cuenta Unificada ${esc(lote.codigo_bunker_cliente_madre || '')}) · Saldo Titular: ${fmtMoneda(lote.saldo_cuenta_corriente_madre)}`
-                                    : `🏁 Liquidación Cerrada (${esc(lote.liquidacion_oficial?.codigo_liquidacion || 'OK')} · ${lote.liquidacion_oficial?.modalidad_cierre === 'COMPENSACION_CUENTA_MADRE' ? `Compensada en ${esc(lote.codigo_bunker_cliente_madre)}` : `Rendición Directa en ${esc(lote.codigo_bunker_cliente)}`}) · Subcuenta Nodo: ${fmtMoneda(lote.saldo_cuenta_corriente)}`}
-                            </div>
-                        `}
+                        <div style="display:flex; gap:9px; flex-wrap:wrap; align-items:center;">
+                            ${(!lote.usar_cuenta_madre_unificada && lote.codigo_bunker_cliente_madre && Number(lote.saldo_cuenta_corriente) < -0.01) ? `
+                                <button type="button" class="btn-action"
+                                    onclick="abrirModalCompensarCuentaMadre(${lote.nodo_id}, '${esc(lote.codigo_bunker_cliente_madre)}', ${lote.liquidacion_oficial?.id ? Number(lote.liquidacion_oficial.id) : 'null'})"
+                                    style="background:rgba(245,158,11,0.18); border:1px solid #f59e0b; color:#fde68a; padding:11px 16px; font-size:0.84rem;">
+                                    🔁 Compensar contra ${esc(lote.codigo_bunker_cliente_madre)}
+                                </button>
+                            ` : ''}
+                            ${!cerrado ? `
+                                <button type="button" class="btn-action"
+                                    onclick="confirmarCierreLiquidacionLote(${lote.id})"
+                                    style="background:linear-gradient(135deg, #10b981, #059669); color:#052e16; padding:12px 20px; font-size:0.88rem;">
+                                    ${lote.usar_cuenta_madre_unificada && lote.codigo_bunker_cliente_madre
+                                        ? `✅ Cerrar Liquidación de Lote (Cuenta Unificada ${esc(lote.codigo_bunker_cliente_madre)})`
+                                        : `✅ Cerrar Liquidación (${fmtMoneda(c.monto_compensacion_final)}) y Saldar ${esc(lote.codigo_bunker_cliente)} en $0`}
+                                </button>
+                            ` : `
+                                <div style="padding:10px 16px; border-radius:9px; background:rgba(16,185,129,0.18); border:1px solid #10b981; color:#6ee7b7; font-weight:800; font-size:0.82rem;">
+                                    ${lote.liquidacion_oficial?.modalidad_cierre === 'CUENTA_MADRE_UNIFICADA'
+                                        ? `🏁 Liquidación Cerrada (${esc(lote.liquidacion_oficial?.codigo_liquidacion || 'OK')} · Cuenta Unificada ${esc(lote.codigo_bunker_cliente_madre || '')}) · Saldo Titular: ${fmtMoneda(lote.saldo_cuenta_corriente_madre)}`
+                                        : `🏁 Liquidación Cerrada (${esc(lote.liquidacion_oficial?.codigo_liquidacion || 'OK')} · ${lote.liquidacion_oficial?.modalidad_cierre === 'COMPENSACION_CUENTA_MADRE' ? `Compensada en ${esc(lote.codigo_bunker_cliente_madre)}` : `Rendición Directa en ${esc(lote.codigo_bunker_cliente)}`}) · Subcuenta Nodo: ${fmtMoneda(lote.saldo_cuenta_corriente)}`}
+                                </div>
+                            `}
+                        </div>
                     </div>
                 </div>
             `;
@@ -1892,14 +1901,23 @@
                                                 <td style="font-size:0.78rem; color:#6ee7b7; font-weight:700;">${esc(n.lista_precio_nombre || 'Lista Base Nodos')}</td>
                                                 <td style="font-family:monospace; font-size:0.78rem; color:#fcd34d;">${esc(n.alias_bancario_display || 'S/A')}</td>
                                                 <td style="font-weight:900; color:${Number(n.usar_cuenta_madre_unificada && n.codigo_bunker_cliente_madre ? n.saldo_cuenta_corriente_madre : n.saldo_cuenta_corriente) > 0.01 ? '#fb7185' : '#34d399'};">
-                                                    ${(() => {
-                                                        const saldoMostrar = (n.usar_cuenta_madre_unificada && n.codigo_bunker_cliente_madre)
-                                                            ? n.saldo_cuenta_corriente_madre
-                                                            : n.saldo_cuenta_corriente;
-                                                        return Number(saldoMostrar) < -0.01
-                                                            ? fmtMoneda(Math.abs(Number(saldoMostrar))) + ' a favor'
-                                                            : fmtMoneda(saldoMostrar);
-                                                    })()}
+                                                    <div>
+                                                        ${(() => {
+                                                            const saldoMostrar = (n.usar_cuenta_madre_unificada && n.codigo_bunker_cliente_madre)
+                                                                ? n.saldo_cuenta_corriente_madre
+                                                                : n.saldo_cuenta_corriente;
+                                                            return Number(saldoMostrar) < -0.01
+                                                                ? fmtMoneda(Math.abs(Number(saldoMostrar))) + ' a favor'
+                                                                : fmtMoneda(saldoMostrar);
+                                                        })()}
+                                                    </div>
+                                                    ${(!n.usar_cuenta_madre_unificada && n.codigo_bunker_cliente_madre && Number(n.saldo_cuenta_corriente) < -0.01) ? `
+                                                        <button type="button" class="btn-top"
+                                                            style="margin-top:6px; padding:4px 9px; font-size:0.72rem; border-color:#f59e0b; color:#fde68a; background:rgba(245,158,11,0.15);"
+                                                            onclick="abrirModalCompensarCuentaMadre(${n.id}, '${esc(n.codigo_bunker_cliente_madre)}')">
+                                                            🔁 Compensar contra ${esc(n.codigo_bunker_cliente_madre)}
+                                                        </button>
+                                                    ` : ''}
                                                 </td>
                                             </tr>
                                         `).join('')}
@@ -1908,6 +1926,60 @@
                             </div>
                         `}
                     </div>
+
+                    ${(() => {
+                        const comps = ESTADO.tablero?.compensaciones_recientes || [];
+                        if (!comps.length) return '';
+                        return `
+                            <div style="margin-bottom:18px; padding:12px 14px; border-radius:10px; background:#0f172a; border:1px solid #334155;">
+                                <div style="font-size:0.78rem; font-weight:900; color:#fde68a; text-transform:uppercase; margin-bottom:8px;">
+                                    🔁 Historial Reciente de Compensaciones Manuales (CB-NODO ↔ Cuenta Madre)
+                                </div>
+                                <div style="overflow-x:auto;">
+                                    <table class="tbl">
+                                        <thead>
+                                            <tr>
+                                                <th>Código</th>
+                                                <th>Nodo → Cuenta Madre</th>
+                                                <th>Monto</th>
+                                                <th>Modo</th>
+                                                <th>Estado / Acción</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            ${comps.map(cm => `
+                                                <tr>
+                                                    <td style="font-family:monospace; font-size:0.77rem; color:#fde68a;">${esc(cm.codigo_compensacion)}</td>
+                                                    <td style="font-size:0.78rem;">
+                                                        <strong>${esc(cm.nodo_marca || '')}</strong>
+                                                        <code>${esc(cm.codigo_bunker_subcuenta || '')}</code> → <code>${esc(cm.codigo_bunker_madre || '')}</code>
+                                                    </td>
+                                                    <td style="font-weight:900; color:#34d399;">${fmtMoneda(cm.monto)}</td>
+                                                    <td style="font-size:0.74rem; color:#cbd5e1;">
+                                                        ${cm.imputar_con_financiacion ? 'Capital + Financiación' : '100% Capital'}
+                                                        ${Number(cm.excedente_anticipo || 0) > 0.01 ? `<span class="badge" style="margin-left:4px; background:rgba(245,158,11,0.2); color:#fde68a;">Anticipo ${fmtMoneda(cm.excedente_anticipo)}</span>` : ''}
+                                                    </td>
+                                                    <td>
+                                                        ${cm.revertida ? `
+                                                            <span class="badge" style="background:rgba(148,163,184,0.2); color:#cbd5e1;">🔒 Revertida (${esc(cm.codigo_reversion || 'REV')})</span>
+                                                        ` : (cm.financiacion_facturada_id ? `
+                                                            <span class="badge" style="background:rgba(245,158,11,0.18); color:#fde68a;" title="Financiación ya facturada por ARCA">🔒 Bloq. ARCA</span>
+                                                        ` : `
+                                                            <button type="button" class="btn-top"
+                                                                style="padding:3px 9px; font-size:0.72rem; border-color:#fb7185; color:#fecdd3; background:rgba(244,63,94,0.14);"
+                                                                onclick="confirmarRevertirCompensacionNodo('${esc(cm.codigo_compensacion)}')">
+                                                                ↩️ Revertir
+                                                            </button>
+                                                        `)}
+                                                    </td>
+                                                </tr>
+                                            `).join('')}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        `;
+                    })()}
 
                     <!-- 2. PADRÓN SEPARADO DE CLIENTES PARTICULARES (VECINOS) VINCULADOS AL NODO -->
                     <div>
@@ -2156,6 +2228,13 @@
                             </div>
                         </div>
                         <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                            ${(!tf.usar_cuenta_madre_unificada && tf.codigo_bunker_cliente_madre && saldoCuentaReal < -0.01) ? `
+                                <button type="button" class="btn-top"
+                                    style="background:rgba(245,158,11,0.18); border-color:#f59e0b; color:#fde68a; font-weight:800;"
+                                    onclick="abrirModalCompensarCuentaMadre(${tf.id}, '${esc(tf.codigo_bunker_cliente_madre)}')">
+                                    🔁 Compensar contra ${esc(tf.codigo_bunker_cliente_madre)}
+                                </button>
+                            ` : ''}
                             <button type="button" class="btn-top"
                                 style="background:rgba(16,185,129,0.18); border-color:#10b981; color:#6ee7b7; font-weight:800;"
                                 onclick="abrirModalRegistrarPagoRendicion(${tf.id}, '${esc(tf.nombre_marca)}', '${esc(tf.codigo_bunker_cuenta_activa)}', ${saldoCuentaReal})">
@@ -2373,6 +2452,200 @@
                 });
             } catch (err) {
                 Swal.fire({ icon: 'error', title: 'Error', text: err.message, background: '#151e2e', color: '#f8fafc' });
+            }
+        }
+
+        async function abrirModalCompensarCuentaMadre(nodoId, codigoMadreHint = '', liquidacionId = null) {
+            const listaNodos = ESTADO.tablero?.nodos || ESTADO.tablero?.padron_nodos_clientes?.nodos || [];
+            const nodoObj = listaNodos.find(x => Number(x.id) === Number(nodoId)) || null;
+            const codigoMadre = String(codigoMadreHint || nodoObj?.codigo_bunker_cliente_madre || '').trim();
+            if (!codigoMadre) {
+                Swal.fire({ icon: 'warning', title: 'Sin Cuenta Madre', text: 'Este Nodo no tiene una Cuenta Madre vinculada.', background: '#151e2e', color: '#f8fafc' });
+                return;
+            }
+            try {
+                const resSum = await fetch(`/api/produccion/nodos/liquidacion/compensaciones/resumen-cliente/${encodeURIComponent(codigoMadre)}`);
+                const sumData = await resSum.json();
+                if (!resSum.ok || !sumData.ok) throw new Error(sumData.error || 'No se pudo obtener el resumen de compensación');
+
+                const nodoSep = (sumData.nodos_separados || []).find(n => Number(n.nodo_id) === Number(nodoId));
+                if (!nodoSep || Number(nodoSep.disponible_compensar || 0) <= 0.005) {
+                    Swal.fire({ icon: 'info', title: 'Sin saldo disponible', text: `La subcuenta de ${nodoObj?.nombre_marca || 'este Nodo'} no tiene saldo a favor disponible para compensar.`, background: '#151e2e', color: '#f8fafc' });
+                    return;
+                }
+
+                const disp = Number(nodoSep.disponible_compensar || 0);
+                const deudaMadre = Number(sumData.cliente_madre?.deuda_actual || 0);
+                const sugerido = deudaMadre > 0.005 ? Math.min(disp, deudaMadre) : disp;
+                const salv = sumData.salvavidas || null;
+                const tieneFin = Number(salv?.financiacion_activa_con_iva || 0) > 0.005;
+                const idempKey = `comp-${nodoId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+                const resModal = await Swal.fire({
+                    title: `🔁 Compensar ${esc(nodoSep.codigo_bunker_subcuenta)} → ${esc(codigoMadre)}`,
+                    background: '#151e2e',
+                    color: '#f8fafc',
+                    backdrop: 'rgba(2, 6, 23, 0.80)',
+                    width: '620px',
+                    html: `
+                        <div style="text-align:left; font-size:0.84rem; line-height:1.5;">
+                            <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px;">
+                                <div style="padding:10px 12px; border-radius:9px; background:#0f172a; border:1px solid #10b981;">
+                                    <div style="font-size:0.72rem; color:#94a3b8; font-weight:700;">SALDO A FAVOR EN ${esc(nodoSep.codigo_bunker_subcuenta)}</div>
+                                    <div style="font-size:1.15rem; font-weight:900; color:#34d399;">${fmtMoneda(disp)}</div>
+                                    <div style="font-size:0.72rem; color:#cbd5e1;">Nodo ${esc(nodoSep.nombre_marca)}</div>
+                                </div>
+                                <div style="padding:10px 12px; border-radius:9px; background:#0f172a; border:1px solid ${deudaMadre > 0.01 ? '#f87171' : '#334155'};">
+                                    <div style="font-size:0.72rem; color:#94a3b8; font-weight:700;">DEUDA ACTUAL EN ${esc(codigoMadre)}</div>
+                                    <div style="font-size:1.15rem; font-weight:900; color:${deudaMadre > 0.01 ? '#fb7185' : '#cbd5e1'};">${fmtMoneda(deudaMadre)}</div>
+                                    <div style="font-size:0.72rem; color:#cbd5e1;">${esc(sumData.cliente_madre?.razon_social || sumData.cliente_madre?.cliente_nombre || '')}</div>
+                                </div>
+                            </div>
+
+                            <div style="margin-bottom:10px;">
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:5px; flex-wrap:wrap;">
+                                    <label style="font-size:0.75rem; color:#cbd5e1; font-weight:800;">Monto a compensar ($ ARS)</label>
+                                    <div style="display:flex; gap:6px;">
+                                        ${deudaMadre > 0.005 ? `<button type="button" class="btn-top" style="padding:3px 8px; font-size:0.7rem;" onclick="document.getElementById('swal-comp-monto').value='${Math.min(disp, deudaMadre).toFixed(2)}'; window._syncCompWarn();">Saldar deuda (${fmtMoneda(Math.min(disp, deudaMadre))})</button>` : ''}
+                                        <button type="button" class="btn-top" style="padding:3px 8px; font-size:0.7rem;" onclick="document.getElementById('swal-comp-monto').value='${disp.toFixed(2)}'; window._syncCompWarn();">Usar todo disponible (${fmtMoneda(disp)})</button>
+                                    </div>
+                                </div>
+                                <input id="swal-comp-monto" type="number" step="0.01" min="0.01" max="${disp.toFixed(2)}" value="${sugerido.toFixed(2)}"
+                                    oninput="window._syncCompWarn()"
+                                    style="width:100%; padding:9px 11px; border-radius:7px; border:1px solid #f59e0b; background:#0f172a; color:#fde68a; font-size:1rem; font-weight:900;">
+                            </div>
+
+                            ${tieneFin ? `
+                                <div style="margin-bottom:10px; padding:10px 12px; border-radius:8px; background:rgba(56,189,248,0.12); border:1px solid #38bdf8;">
+                                    <div style="font-size:0.75rem; font-weight:800; color:#bae6fd; margin-bottom:4px;">🛟 Tratamiento Salvavidas / Financiación activa (${fmtMoneda(salv.financiacion_activa_con_iva)})</div>
+                                    <select id="swal-comp-fin" style="width:100%; padding:7px; border-radius:6px; background:#0f172a; color:#f8fafc; border:1px solid #38bdf8;">
+                                        <option value="false">100% Capital (bonifica financiación · recomendado)</option>
+                                        <option value="true">Imputar Capital + Financiación Salvavidas (est. ${fmtMoneda(salv.financiacion_con_iva_cancelada || 0)} fin.)</option>
+                                    </select>
+                                </div>
+                            ` : `<input type="hidden" id="swal-comp-fin" value="false">`}
+
+                            <div id="swal-comp-anticipo-box" style="display:${sugerido > deudaMadre + 0.01 ? 'block' : 'none'}; margin-bottom:10px; padding:10px 12px; border-radius:8px; background:rgba(245,158,11,0.16); border:1px solid #f59e0b; color:#fde68a;">
+                                <div id="swal-comp-anticipo-msg" style="font-size:0.78rem; margin-bottom:6px;"></div>
+                                <label style="display:flex; align-items:center; gap:7px; cursor:pointer; font-size:0.78rem; font-weight:800;">
+                                    <input type="checkbox" id="swal-comp-anticipo-chk">
+                                    <span>Confirmo que el excedente quede como anticipo a favor en ${esc(codigoMadre)}</span>
+                                </label>
+                            </div>
+
+                            <div>
+                                <label style="display:block; font-size:0.74rem; color:#94a3b8; margin-bottom:4px;">Observaciones (opcional)</label>
+                                <input id="swal-comp-obs" type="text" maxlength="180" placeholder="Ej: Compensación semanal acordada con el gestor"
+                                    style="width:100%; padding:8px; border-radius:6px; background:#0f172a; color:#f8fafc; border:1px solid #475569;">
+                            </div>
+                        </div>
+                    `,
+                    didOpen: () => {
+                        window._syncCompWarn = () => {
+                            const val = Number(document.getElementById('swal-comp-monto')?.value || 0);
+                            const box = document.getElementById('swal-comp-anticipo-box');
+                            const msg = document.getElementById('swal-comp-anticipo-msg');
+                            const exc = val - deudaMadre;
+                            if (box && msg) {
+                                if (exc > 0.01) {
+                                    box.style.display = 'block';
+                                    msg.innerHTML = `⚠️ El monto supera la deuda mayorista actual de <strong>${esc(codigoMadre)}</strong> (${fmtMoneda(deudaMadre)}) y dejará un anticipo a favor de <strong>${fmtMoneda(exc)}</strong>.`;
+                                } else {
+                                    box.style.display = 'none';
+                                    const chk = document.getElementById('swal-comp-anticipo-chk');
+                                    if (chk) chk.checked = false;
+                                }
+                            }
+                        };
+                        window._syncCompWarn();
+                    },
+                    showCancelButton: true,
+                    confirmButtonText: '🔁 Ejecutar Compensación Simétrica',
+                    cancelButtonText: 'Cancelar',
+                    confirmButtonColor: '#f59e0b',
+                    preConfirm: () => {
+                        const monto = Number(document.getElementById('swal-comp-monto')?.value || 0);
+                        if (!Number.isFinite(monto) || monto <= 0 || monto > disp + 0.01) {
+                            Swal.showValidationMessage(`Ingresá un monto válido entre $0,01 y ${fmtMoneda(disp)}.`);
+                            return false;
+                        }
+                        const exc = monto - deudaMadre;
+                        const permitirAnt = exc > 0.01 ? Boolean(document.getElementById('swal-comp-anticipo-chk')?.checked) : false;
+                        if (exc > 0.01 && !permitirAnt) {
+                            Swal.showValidationMessage('Marcá la confirmación explícita de anticipo a favor para superar la deuda.');
+                            return false;
+                        }
+                        return {
+                            monto: Number(monto.toFixed(2)),
+                            imputar_con_financiacion: document.getElementById('swal-comp-fin')?.value === 'true',
+                            permitir_excedente_anticipo: permitirAnt,
+                            observaciones: document.getElementById('swal-comp-obs')?.value?.trim() || '',
+                            idempotency_key: idempKey,
+                            liquidacion_id: liquidacionId || undefined
+                        };
+                    }
+                });
+
+                if (!resModal.isConfirmed || !resModal.value) return;
+
+                const respPost = await fetch(`/api/produccion/nodos/liquidacion/nodos/${Number(nodoId)}/compensar-cuenta-madre`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(resModal.value)
+                });
+                const dataPost = await respPost.json();
+                if (!respPost.ok || !dataPost.ok) throw new Error(dataPost.error || 'No se pudo completar la compensación');
+
+                await cargarTableroLiquidacion(false);
+                await Swal.fire({
+                    icon: 'success',
+                    title: `✅ Compensación ${esc(dataPost.codigo_compensacion)}`,
+                    html: `Transferido <strong>${fmtMoneda(dataPost.monto)}</strong> desde <code>${esc(dataPost.codigo_bunker_subcuenta)}</code> hacia <code>${esc(dataPost.codigo_bunker_madre)}</code>.<br>Nuevo saldo Nodo: <strong>${fmtMoneda(dataPost.saldo_nodo_post)}</strong> · Cuenta Madre: <strong>${fmtMoneda(dataPost.saldo_madre_post)}</strong>`,
+                    background: '#151e2e',
+                    color: '#f8fafc'
+                });
+            } catch (err) {
+                Swal.fire({ icon: 'error', title: 'Error al compensar', text: err.message, background: '#151e2e', color: '#f8fafc' });
+            }
+        }
+
+        async function confirmarRevertirCompensacionNodo(codigoCompensacion) {
+            const r = await Swal.fire({
+                title: `↩️ Revertir ${esc(codigoCompensacion)}`,
+                background: '#151e2e',
+                color: '#f8fafc',
+                html: `
+                    <div style="text-align:left; font-size:0.84rem;">
+                        <p style="margin-bottom:8px;">Se generará un contra-asiento simétrico inmutable (<code>REVERSION_COMPENSACION_NODO</code>) restaurando el saldo exacto en ambas cuentas.</p>
+                        <input id="swal-rev-motivo" type="text" maxlength="180" placeholder="Motivo de reversión (opcional)"
+                            style="width:100%; padding:8px; border-radius:6px; background:#0f172a; color:#f8fafc; border:1px solid #475569;">
+                    </div>
+                `,
+                showCancelButton: true,
+                confirmButtonText: '↩️ Confirmar Reversión',
+                cancelButtonText: 'Cancelar',
+                confirmButtonColor: '#e11d48',
+                preConfirm: () => ({ motivo: document.getElementById('swal-rev-motivo')?.value?.trim() || 'Reversión manual desde Liquidación de Nodos' })
+            });
+            if (!r.isConfirmed) return;
+            try {
+                const resp = await fetch(`/api/produccion/nodos/liquidacion/compensaciones/${encodeURIComponent(codigoCompensacion)}/revertir`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(r.value || {})
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw new Error(data.error || 'No se pudo revertir la compensación');
+                await cargarTableroLiquidacion(false);
+                await Swal.fire({
+                    icon: 'success',
+                    title: `✅ Revertida (${esc(data.codigo_reversion)})`,
+                    text: `Saldos restaurados: Subcuenta ${fmtMoneda(data.saldo_nodo_post)} · Cuenta Madre ${fmtMoneda(data.saldo_madre_post)}`,
+                    background: '#151e2e',
+                    color: '#f8fafc'
+                });
+            } catch (err) {
+                Swal.fire({ icon: 'error', title: 'No se pudo revertir', text: err.message, background: '#151e2e', color: '#f8fafc' });
             }
         }
 
