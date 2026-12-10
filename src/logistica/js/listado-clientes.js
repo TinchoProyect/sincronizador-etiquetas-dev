@@ -5810,7 +5810,9 @@ document.addEventListener('DOMContentLoaded', () => {
                                         Último: <strong style="font-family:monospace; color:#0369a1;">#${escHtmlNodo(ult.codigo_pedido)}</strong>
                                         ${ult.anulado
                                             ? `<span style="color:#e11d48; font-weight:700;">(Anulado)</span>`
-                                            : (ult.pago_confirmado ? `<span style="color:#16a34a; font-weight:700;">(Pagado)</span>` : `<span style="color:#d97706; font-weight:700;">(Pendiente)</span>`)
+                                            : ((Boolean(ult.es_cortesia) || String(ult.estado_pago || '').toUpperCase() === 'CORTESIA_BONIFICADA')
+                                                ? `<span style="color:#9d174d; font-weight:700;">(🎁 Cortesía)</span>`
+                                                : (ult.pago_confirmado ? `<span style="color:#16a34a; font-weight:700;">(Pagado)</span>` : `<span style="color:#d97706; font-weight:700;">(Pendiente)</span>`))
                                         }
                                     </div>
                                 ` : ''}
@@ -6350,9 +6352,11 @@ document.addEventListener('DOMContentLoaded', () => {
                             <td>
                                 ${esAnulado
                                     ? `<span class="badge" style="background:#ffe4e6; color:#be123c; border:1px solid #fda4af; font-size:10.5px; font-weight:800;">🚫 ANULADO</span><div style="font-size:10px; color:#be123c; margin-top:2px;">${escHtmlNodo(p.motivo_anulacion_ajuste || '')}</div>`
-                                    : (p.pago_confirmado
-                                        ? `<span class="badge" style="background:#dcfce7; color:#166534; border:1px solid #86efac; font-size:10.5px; font-weight:800;">✅ Pagado</span>`
-                                        : `<span class="badge" style="background:#fef9c3; color:#854d0e; border:1px solid #fde047; font-size:10.5px; font-weight:800;">⏳ Pendiente</span>`)
+                                    : ((Boolean(p.es_cortesia) || String(p.estado_pago || '').toUpperCase() === 'CORTESIA_BONIFICADA')
+                                        ? `<span class="badge" style="background:#fdf2f8; color:#9d174d; border:1px solid #fbcfe8; font-size:10.5px; font-weight:800;">🎁 Cortesía</span>`
+                                        : (p.pago_confirmado
+                                            ? `<span class="badge" style="background:#dcfce7; color:#166534; border:1px solid #86efac; font-size:10.5px; font-weight:800;">✅ Pagado</span>`
+                                            : `<span class="badge" style="background:#fef9c3; color:#854d0e; border:1px solid #fde047; font-size:10.5px; font-weight:800;">⏳ Pendiente</span>`))
                                 }
                                 ${!esAnulado && ajusteCred > 0 ? `<div style="font-size:10px; color:#6d28d9; font-weight:700; margin-top:2px;">➖ Nota Crédito: -$ ${fmtMonedaNodo(ajusteCred)}</div>` : ''}
                             </td>

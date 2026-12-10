@@ -29326,7 +29326,9 @@ async function obtenerCompradoresRegistradosNodo(nodoId) {
                     telefono_whatsapp, telefono_normalizado,
                     direccion_calle, entrecalles_referencia, notas_entrega,
                     dni_cuil, email_contacto, cp_habitual, provincia_habitual, localidad_habitual,
-                    saldo_actual, created_at, updated_at
+                    saldo_actual, COALESCE(saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda,
+                    COALESCE(saldo_custodia_gestor, 0)::numeric(14,2) AS saldo_custodia_gestor,
+                    created_at, updated_at
              FROM public.nodos_vecinos
              WHERE nodo_id = $1::int
                AND COALESCE(activo, true) = true
@@ -29338,6 +29340,7 @@ async function obtenerCompradoresRegistradosNodo(nodoId) {
                     modalidad_entrega, direccion_entrega, entrecalles_referencia,
                     fecha_entrega_label, ventana_horaria_label,
                     medio_pago, estado_pago, estado_operativo,
+                    COALESCE(es_cortesia, false) AS es_cortesia,
                     total_vecino, impactado_cta_cte_pago,
                     secuencia_operativa_lamda, tracking_token,
                     hito_tracking_actual, created_at
@@ -29414,9 +29417,13 @@ async function obtenerCompradoresRegistradosNodo(nodoId) {
         let ultimoPedido = null;
         if (ult) {
             const ultAnulado = String(ult.estado_operativo || '').toUpperCase() === 'ANULADO';
+            const ultCortesia = Boolean(ult.es_cortesia) || String(ult.estado_pago || '').toUpperCase() === 'CORTESIA_BONIFICADA';
+            const ultPagado = !ultAnulado && (
+                ultCortesia ||
+                Boolean(ult.impactado_cta_cte_pago) ||
+                ['CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR'].includes(String(ult.estado_pago || '').toUpperCase())
+            );
             const ultHito = Number(ult.hito_tracking_actual || resolverHitoDesdeEstadoOperativo(ult.estado_operativo, ult.secuencia_operativa_lamda));
-            const ultPagado = Boolean(ult.impactado_cta_cte_pago) ||
-                ['CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR'].includes(String(ult.estado_pago || '').toUpperCase());
             ultimoPedido = {
                 id: Number(ult.id),
                 codigo_pedido: ult.codigo_pedido,
@@ -29425,6 +29432,8 @@ async function obtenerCompradoresRegistradosNodo(nodoId) {
                 modalidad_entrega: ult.modalidad_entrega || 'RETIRO_NODO',
                 total_vecino: Number(ult.total_vecino || 0),
                 estado_operativo: ult.estado_operativo || 'RECIBIDO',
+                estado_pago: ult.estado_pago || 'PENDIENTE',
+                es_cortesia: ultCortesia,
                 hito_tracking_actual: ultHito,
                 anulado: ultAnulado,
                 pago_confirmado: ultPagado,
@@ -29448,6 +29457,8 @@ async function obtenerCompradoresRegistradosNodo(nodoId) {
             provincia_habitual: v.provincia_habitual || '',
             localidad_habitual: v.localidad_habitual || '',
             saldo_actual: Number(Number(v.saldo_actual || 0).toFixed(2)),
+            saldo_custodia_lamda: Number(Number(v.saldo_custodia_lamda || 0).toFixed(2)),
+            saldo_custodia_gestor: Number(Number(v.saldo_custodia_gestor || 0).toFixed(2)),
             cantidad_pedidos_activos: cantidadActivos,
             cantidad_pedidos_entregados: cantidadEntregados,
             tiene_pedido_en_curso: tienePedidoEnCurso,
@@ -30005,6 +30016,547 @@ async function registrarConsultaStockTiendaPublica(slug, payload = {}, reqMeta =
     };
 }
 
+/**
+ * Base Dedicada de Clientes Finales de Nodos (/clientes-nodos)
+ * Paginación SQL real, búsqueda universal acumulativa (espacios = AND),
+ * modos FICHA_NODO y PERSONA_360 con estricto aislamiento contable por Nodo.
+ */
+async function listarClientesFinalesNodos(filtros = {}) {
+    await asegurarEsquemaNodosBarriales();
+
+    const modo = String(filtros.modo || 'FICHA_NODO').trim().toUpperCase() === 'PERSONA_360'
+        ? 'PERSONA_360'
+        : 'FICHA_NODO';
+    const nodoIdNum = filtros.nodo_id && /^\d+$/.test(String(filtros.nodo_id).trim())
+        ? parseInt(String(filtros.nodo_id).trim(), 10)
+        : null;
+    const estadoFin = String(filtros.estado_financiero || 'TODOS').trim().toUpperCase();
+    const sortBy = String(filtros.sort || 'ultima_compra').trim().toLowerCase();
+    const page = Math.max(1, parseInt(filtros.page || 1, 10) || 1);
+    const limit = Math.min(200, Math.max(5, parseInt(filtros.limit || 50, 10) || 50));
+    const offset = (page - 1) * limit;
+    const terminosSearch = String(filtros.search || '')
+        .trim()
+        .toLowerCase()
+        .split(/\s+/)
+        .map((t) => t.trim())
+        .filter(Boolean);
+
+    const params = [];
+    let paramIdx = 0;
+
+    const whereClauses = ['1=1'];
+    if (nodoIdNum) {
+        paramIdx++;
+        params.push(nodoIdNum);
+        whereClauses.push(`f.nodo_id = $${paramIdx}`);
+    }
+
+    if (estadoFin === 'CON_SALDO_FAVOR') {
+        whereClauses.push(`(f.saldo_actual > 0.009 OR f.saldo_custodia_lamda > 0.009 OR f.saldo_custodia_gestor > 0.009)`);
+    } else if (estadoFin === 'CON_DEUDA') {
+        whereClauses.push(`(f.saldo_actual < -0.009 OR f.pedidos_pendientes > 0)`);
+    } else if (estadoFin === 'CON_CORTESIAS') {
+        whereClauses.push(`f.pedidos_cortesia > 0`);
+    } else if (estadoFin === 'MULTI_NODO') {
+        whereClauses.push(`f.cantidad_nodos_persona > 1`);
+    }
+
+    for (const term of terminosSearch) {
+        paramIdx++;
+        params.push(`%${term}%`);
+        whereClauses.push(`f.search_bag LIKE $${paramIdx}`);
+    }
+
+    const baseCteSql = `
+        WITH vecinos_enrich AS (
+            SELECT
+                v.id AS vecino_id,
+                v.nodo_id,
+                COALESCE(NULLIF(TRIM(v.codigo_vecino), ''), 'VEC-' || LPAD(v.nodo_id::text, 2, '0') || '-' || LPAD(v.id::text, 4, '0')) AS codigo_vecino,
+                v.nombre_completo,
+                COALESCE(v.telefono_whatsapp, '') AS telefono_whatsapp,
+                COALESCE(v.telefono_normalizado, '') AS telefono_normalizado,
+                COALESCE(v.dni_cuil, '') AS dni_cuil,
+                COALESCE(v.email_contacto, '') AS email_contacto,
+                COALESCE(v.direccion_calle, '') AS direccion_calle,
+                COALESCE(v.entrecalles_referencia, '') AS entrecalles_referencia,
+                COALESCE(v.localidad_habitual, '') AS localidad_habitual,
+                COALESCE(v.provincia_habitual, '') AS provincia_habitual,
+                COALESCE(v.saldo_actual, 0)::numeric(14,2) AS saldo_actual,
+                COALESCE(v.saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda,
+                COALESCE(v.saldo_custodia_gestor, 0)::numeric(14,2) AS saldo_custodia_gestor,
+                v.created_at,
+                v.updated_at,
+                nm.slug AS nodo_slug,
+                nm.nombre_marca AS nodo_nombre_marca,
+                COALESCE(nm.color_primario, '#4f46e5') AS nodo_color_primario,
+                COALESCE(
+                    NULLIF(RIGHT(REGEXP_REPLACE(COALESCE(NULLIF(v.telefono_normalizado, ''), v.telefono_whatsapp, ''), '[^0-9]', '', 'g'), 10), ''),
+                    NULLIF(REGEXP_REPLACE(COALESCE(v.dni_cuil, ''), '[^0-9]', '', 'g'), ''),
+                    'VEC-' || v.id::text
+                ) AS persona_key,
+                COALESCE(ped.pedidos_pagados, 0)::int AS pedidos_pagados,
+                COALESCE(ped.pedidos_cortesia, 0)::int AS pedidos_cortesia,
+                COALESCE(ped.pedidos_pendientes, 0)::int AS pedidos_pendientes,
+                COALESCE(ped.pedidos_anulados, 0)::int AS pedidos_anulados,
+                COALESCE(ped.total_pedidos_activos, 0)::int AS total_pedidos_activos,
+                COALESCE(ped.volumen_pvp_confirmado, 0)::numeric(14,2) AS volumen_pvp_confirmado,
+                ped.ultimo_pedido_at,
+                ped.ultimo_pedido_codigo,
+                ped.ultimo_pedido_estado_pago,
+                COALESCE(ped.ultimo_pedido_es_cortesia, false) AS ultimo_pedido_es_cortesia,
+                COALESCE(ped.pedidos_codigos_txt, '') AS pedidos_codigos_txt,
+                COALESCE(dom.cantidad_domicilios, 0)::int AS cantidad_domicilios,
+                dom.dom_pred_alias,
+                dom.dom_pred_tipo,
+                dom.dom_pred_direccion,
+                dom.dom_pred_localidad,
+                dom.dom_pred_franja,
+                COALESCE(dom.domicilios_search_txt, '') AS domicilios_search_txt
+            FROM public.nodos_vecinos v
+            JOIN public.nodos_maestro nm ON nm.id = v.nodo_id
+            LEFT JOIN LATERAL (
+                SELECT
+                    COUNT(*) FILTER (
+                        WHERE COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
+                          AND NOT (COALESCE(npv.es_cortesia, false) OR UPPER(COALESCE(npv.estado_pago, '')) = 'CORTESIA_BONIFICADA')
+                          AND (COALESCE(npv.impactado_cta_cte_pago, false) OR UPPER(COALESCE(npv.estado_pago, '')) IN ('CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR'))
+                    ) AS pedidos_pagados,
+                    COUNT(*) FILTER (
+                        WHERE COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
+                          AND (COALESCE(npv.es_cortesia, false) OR UPPER(COALESCE(npv.estado_pago, '')) = 'CORTESIA_BONIFICADA')
+                    ) AS pedidos_cortesia,
+                    COUNT(*) FILTER (
+                        WHERE COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
+                          AND NOT (COALESCE(npv.es_cortesia, false) OR UPPER(COALESCE(npv.estado_pago, '')) = 'CORTESIA_BONIFICADA')
+                          AND NOT (COALESCE(npv.impactado_cta_cte_pago, false) OR UPPER(COALESCE(npv.estado_pago, '')) IN ('CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR'))
+                    ) AS pedidos_pendientes,
+                    COUNT(*) FILTER (
+                        WHERE COALESCE(npv.estado_operativo, '') IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
+                    ) AS pedidos_anulados,
+                    COUNT(*) FILTER (
+                        WHERE COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
+                    ) AS total_pedidos_activos,
+                    COALESCE(SUM(npv.total_vecino) FILTER (
+                        WHERE COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
+                          AND NOT (COALESCE(npv.es_cortesia, false) OR UPPER(COALESCE(npv.estado_pago, '')) = 'CORTESIA_BONIFICADA')
+                          AND (COALESCE(npv.impactado_cta_cte_pago, false) OR UPPER(COALESCE(npv.estado_pago, '')) IN ('CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR'))
+                    ), 0) AS volumen_pvp_confirmado,
+                    MAX(npv.created_at) FILTER (WHERE COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')) AS ultimo_pedido_at,
+                    (ARRAY_AGG(npv.codigo_pedido ORDER BY npv.id DESC) FILTER (WHERE COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')))[1] AS ultimo_pedido_codigo,
+                    (ARRAY_AGG(npv.estado_pago ORDER BY npv.id DESC) FILTER (WHERE COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')))[1] AS ultimo_pedido_estado_pago,
+                    (ARRAY_AGG((COALESCE(npv.es_cortesia, false) OR UPPER(COALESCE(npv.estado_pago, '')) = 'CORTESIA_BONIFICADA') ORDER BY npv.id DESC) FILTER (WHERE COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')))[1] AS ultimo_pedido_es_cortesia,
+                    STRING_AGG(DISTINCT COALESCE(npv.codigo_pedido, ''), ' ') AS pedidos_codigos_txt
+                FROM public.nodos_pedidos_vecinos npv
+                WHERE npv.nodo_id = v.nodo_id
+                  AND npv.vecino_id = v.id
+            ) ped ON true
+            LEFT JOIN LATERAL (
+                SELECT
+                    COUNT(*)::int AS cantidad_domicilios,
+                    (ARRAY_AGG(d.alias ORDER BY d.es_predeterminado DESC, d.id DESC))[1] AS dom_pred_alias,
+                    (ARRAY_AGG(d.tipo_domicilio ORDER BY d.es_predeterminado DESC, d.id DESC))[1] AS dom_pred_tipo,
+                    (ARRAY_AGG(TRIM(CONCAT_WS(' ', d.calle, CASE WHEN d.sin_numero THEN 'S/N' ELSE NULLIF(TRIM(d.altura), '') END)) ORDER BY d.es_predeterminado DESC, d.id DESC))[1] AS dom_pred_direccion,
+                    (ARRAY_AGG(d.localidad ORDER BY d.es_predeterminado DESC, d.id DESC))[1] AS dom_pred_localidad,
+                    (ARRAY_AGG(COALESCE(NULLIF(TRIM(d.franja_horaria_preferida), ''), d.franja_codigo) ORDER BY d.es_predeterminado DESC, d.id DESC))[1] AS dom_pred_franja,
+                    STRING_AGG(CONCAT_WS(' ', d.alias, d.calle, d.altura, d.localidad, d.referencia), ' ') AS domicilios_search_txt
+                FROM public.nodos_vecinos_domicilios d
+                WHERE d.vecino_id = v.id
+                  AND COALESCE(d.activo, true) = true
+            ) dom ON true
+            WHERE COALESCE(v.activo, true) = true
+              AND COALESCE(nm.activo, true) = true
+        ),
+        vecinos_multi AS (
+            SELECT
+                ve.*,
+                COUNT(*) OVER (PARTITION BY ve.persona_key)::int AS cantidad_nodos_persona,
+                COALESCE((
+                    SELECT jsonb_agg(jsonb_build_object(
+                        'vecino_id', v2.vecino_id,
+                        'nodo_id', v2.nodo_id,
+                        'slug', v2.nodo_slug,
+                        'nombre_marca', v2.nodo_nombre_marca,
+                        'color_primario', v2.nodo_color_primario
+                    ) ORDER BY v2.nodo_id ASC)
+                    FROM vecinos_enrich v2
+                    WHERE v2.persona_key = ve.persona_key
+                      AND v2.vecino_id <> ve.vecino_id
+                ), '[]'::jsonb) AS otros_nodos,
+                LOWER(CONCAT_WS(' ',
+                    ve.nombre_completo,
+                    ve.codigo_vecino,
+                    ve.telefono_whatsapp,
+                    ve.telefono_normalizado,
+                    ve.dni_cuil,
+                    ve.email_contacto,
+                    ve.direccion_calle,
+                    ve.entrecalles_referencia,
+                    ve.localidad_habitual,
+                    ve.dom_pred_alias,
+                    ve.dom_pred_direccion,
+                    ve.dom_pred_localidad,
+                    ve.domicilios_search_txt,
+                    ve.pedidos_codigos_txt,
+                    ve.nodo_nombre_marca
+                )) AS search_bag
+            FROM vecinos_enrich ve
+        ),
+        filtrados AS (
+            SELECT f.*
+            FROM vecinos_multi f
+            WHERE ${whereClauses.join(' AND ')}
+        )
+    `;
+
+    const kpisPromise = db.query(`
+        ${baseCteSql}
+        SELECT
+            COUNT(DISTINCT persona_key)::int AS personas_unicas,
+            COUNT(*)::int AS fichas_activas,
+            COUNT(*) FILTER (WHERE saldo_actual > 0.009 OR saldo_custodia_lamda > 0.009 OR saldo_custodia_gestor > 0.009)::int AS con_saldo_favor,
+            COALESCE(SUM(saldo_custodia_lamda), 0)::numeric(14,2) AS total_saldo_custodia_lamda,
+            COALESCE(SUM(saldo_custodia_gestor), 0)::numeric(14,2) AS total_saldo_custodia_gestor,
+            COALESCE(SUM(pedidos_pagados), 0)::int AS total_compras_confirmadas,
+            COALESCE(SUM(pedidos_cortesia), 0)::int AS total_cortesias,
+            COALESCE(SUM(volumen_pvp_confirmado), 0)::numeric(14,2) AS volumen_pvp_total
+        FROM filtrados
+    `, params);
+
+    const nodosPromise = db.query(`
+        SELECT nm.id, nm.slug, nm.nombre_marca, COALESCE(nm.color_primario, '#4f46e5') AS color_primario,
+               COUNT(v.id)::int AS cantidad_vecinos
+        FROM public.nodos_maestro nm
+        LEFT JOIN public.nodos_vecinos v ON v.nodo_id = nm.id AND COALESCE(v.activo, true) = true
+        WHERE COALESCE(nm.activo, true) = true
+        GROUP BY nm.id
+        ORDER BY cantidad_vecinos DESC, nm.nombre_marca ASC
+    `);
+
+    const paramsPage = [...params, limit, offset];
+    const limitPh = `$${params.length + 1}`;
+    const offsetPh = `$${params.length + 2}`;
+
+    let rowsQuery = '';
+    if (modo === 'FICHA_NODO') {
+        let orderSql = 'f.ultimo_pedido_at DESC NULLS LAST, f.updated_at DESC, f.vecino_id DESC';
+        if (sortBy === 'volumen_pvp') orderSql = 'f.volumen_pvp_confirmado DESC, f.vecino_id DESC';
+        else if (sortBy === 'saldo') orderSql = '(f.saldo_custodia_lamda + f.saldo_custodia_gestor) DESC, f.saldo_actual DESC, f.vecino_id DESC';
+        else if (sortBy === 'nombre') orderSql = 'LOWER(f.nombre_completo) ASC, f.vecino_id ASC';
+
+        rowsQuery = `
+            ${baseCteSql}
+            SELECT f.*, COUNT(*) OVER()::int AS total_rows
+            FROM filtrados f
+            ORDER BY ${orderSql}
+            LIMIT ${limitPh} OFFSET ${offsetPh}
+        `;
+    } else {
+        // En PERSONA_360, cuando no se filtra un nodo puntual, incluimos todas las fichas de las personas que coinciden
+        // para exponer la visión 360° multi-nodo completa (con saldos estrictamente aislados por Nodo).
+        const sourcePersona360 = nodoIdNum
+            ? 'filtrados f'
+            : 'vecinos_multi f\n                WHERE f.persona_key IN (SELECT persona_key FROM filtrados)';
+
+        // Nota: usamos aliases directos en personas_360 para sortBy seguro
+        let orderSqlClean = 'p.ultimo_pedido_at DESC NULLS LAST';
+        if (sortBy === 'volumen_pvp') orderSqlClean = 'p.volumen_pvp_acumulado_ref DESC';
+        else if (sortBy === 'saldo') orderSqlClean = 'p.cantidad_fichas DESC, p.ultimo_pedido_at DESC NULLS LAST';
+        else if (sortBy === 'nombre') orderSqlClean = 'LOWER(p.nombre_completo) ASC';
+
+        rowsQuery = `
+            ${baseCteSql},
+            personas_360 AS (
+                SELECT
+                    f.persona_key,
+                    (ARRAY_AGG(f.nombre_completo ORDER BY f.ultimo_pedido_at DESC NULLS LAST, f.vecino_id DESC))[1] AS nombre_completo,
+                    (ARRAY_AGG(f.telefono_whatsapp ORDER BY f.ultimo_pedido_at DESC NULLS LAST, f.vecino_id DESC))[1] AS telefono_whatsapp,
+                    (ARRAY_AGG(NULLIF(f.dni_cuil, '') ORDER BY f.ultimo_pedido_at DESC NULLS LAST, f.vecino_id DESC))[1] AS dni_cuil,
+                    (ARRAY_AGG(NULLIF(f.email_contacto, '') ORDER BY f.ultimo_pedido_at DESC NULLS LAST, f.vecino_id DESC))[1] AS email_contacto,
+                    COUNT(*)::int AS cantidad_fichas,
+                    SUM(f.pedidos_pagados)::int AS total_pagados,
+                    SUM(f.pedidos_cortesia)::int AS total_cortesias,
+                    SUM(f.pedidos_pendientes)::int AS total_pendientes,
+                    SUM(f.volumen_pvp_confirmado)::numeric(14,2) AS volumen_pvp_acumulado_ref,
+                    MAX(f.ultimo_pedido_at) AS ultimo_pedido_at,
+                    jsonb_agg(jsonb_build_object(
+                        'vecino_id', f.vecino_id,
+                        'codigo_vecino', f.codigo_vecino,
+                        'nodo_id', f.nodo_id,
+                        'nodo_slug', f.nodo_slug,
+                        'nodo_nombre_marca', f.nodo_nombre_marca,
+                        'nodo_color_primario', f.nodo_color_primario,
+                        'saldo_actual', f.saldo_actual,
+                        'saldo_custodia_lamda', f.saldo_custodia_lamda,
+                        'saldo_custodia_gestor', f.saldo_custodia_gestor,
+                        'pedidos_pagados', f.pedidos_pagados,
+                        'pedidos_cortesia', f.pedidos_cortesia,
+                        'pedidos_pendientes', f.pedidos_pendientes,
+                        'volumen_pvp_confirmado', f.volumen_pvp_confirmado,
+                        'ultimo_pedido_codigo', f.ultimo_pedido_codigo,
+                        'ultimo_pedido_at', f.ultimo_pedido_at,
+                        'ultimo_pedido_es_cortesia', f.ultimo_pedido_es_cortesia,
+                        'dom_pred_alias', f.dom_pred_alias,
+                        'dom_pred_direccion', f.dom_pred_direccion,
+                        'dom_pred_localidad', f.dom_pred_localidad,
+                        'dom_pred_franja', f.dom_pred_franja,
+                        'cantidad_domicilios', f.cantidad_domicilios
+                    ) ORDER BY f.nodo_id ASC) AS fichas_por_nodo
+                FROM ${sourcePersona360}
+                GROUP BY f.persona_key
+            )
+            SELECT p.*, COUNT(*) OVER()::int AS total_rows
+            FROM personas_360 p
+            ORDER BY ${orderSqlClean}
+            LIMIT ${limitPh} OFFSET ${offsetPh}
+        `;
+    }
+
+    const [kpisRes, nodosRes, rowsRes] = await Promise.all([
+        kpisPromise,
+        nodosPromise,
+        db.query(rowsQuery, paramsPage)
+    ]);
+
+    const totalRows = rowsRes.rows.length > 0 ? Number(rowsRes.rows[0].total_rows || 0) : 0;
+    const totalPages = Math.max(1, Math.ceil(totalRows / limit));
+
+    return {
+        ok: true,
+        modo,
+        kpis: kpisRes.rows[0] || {},
+        nodos: nodosRes.rows || [],
+        pagination: {
+            page,
+            limit,
+            total: totalRows,
+            total_pages: totalPages
+        },
+        rows: rowsRes.rows.map(({ total_rows, search_bag, ...rest }) => rest)
+    };
+}
+
+/**
+ * Ficha completa de un Comprador Final de Nodo para /clientes-nodos
+ * Conecta directamente a public.nodos_vecinos, public.nodos_vecinos_domicilios,
+ * public.nodos_pedidos_vecinos y public.nodos_vecinos_movimientos_cc.
+ */
+async function obtenerFichaClienteFinalNodo(vecinoId) {
+    await asegurarEsquemaNodosBarriales();
+
+    const vid = parseInt(String(vecinoId || '').trim(), 10);
+    if (!Number.isFinite(vid) || vid <= 0) {
+        const err = new Error('Identificador de cliente inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const vecRes = await db.query(
+        `SELECT v.id AS vecino_id,
+                v.nodo_id,
+                COALESCE(NULLIF(TRIM(v.codigo_vecino), ''), 'VEC-' || LPAD(v.nodo_id::text, 2, '0') || '-' || LPAD(v.id::text, 4, '0')) AS codigo_vecino,
+                v.nombre_completo,
+                v.telefono_whatsapp,
+                v.telefono_normalizado,
+                v.dni_cuil,
+                v.email_contacto,
+                v.direccion_calle,
+                v.entrecalles_referencia,
+                v.notas_entrega,
+                v.cp_habitual,
+                v.provincia_habitual,
+                v.localidad_habitual,
+                COALESCE(v.saldo_actual, 0)::numeric(14,2) AS saldo_actual,
+                COALESCE(v.saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda,
+                COALESCE(v.saldo_custodia_gestor, 0)::numeric(14,2) AS saldo_custodia_gestor,
+                COALESCE(v.politica_efectivo, 'HEREDAR_NODO') AS politica_efectivo,
+                v.created_at,
+                v.updated_at,
+                nm.slug AS nodo_slug,
+                nm.codigo_nodo,
+                nm.nombre_marca AS nodo_nombre_marca,
+                COALESCE(nm.color_primario, '#4f46e5') AS nodo_color_primario,
+                COALESCE(
+                    NULLIF(RIGHT(REGEXP_REPLACE(COALESCE(NULLIF(v.telefono_normalizado, ''), v.telefono_whatsapp, ''), '[^0-9]', '', 'g'), 10), ''),
+                    NULLIF(REGEXP_REPLACE(COALESCE(v.dni_cuil, ''), '[^0-9]', '', 'g'), ''),
+                    'VEC-' || v.id::text
+                ) AS persona_key
+         FROM public.nodos_vecinos v
+         JOIN public.nodos_maestro nm ON nm.id = v.nodo_id
+         WHERE v.id = $1::int
+         LIMIT 1`,
+        [vid]
+    );
+
+    if (vecRes.rows.length === 0) {
+        const err = new Error('Cliente final no encontrado.');
+        err.statusCode = 404;
+        throw err;
+    }
+
+    const cliente = vecRes.rows[0];
+
+    const [domRes, pedRes, movRes, hermanasRes] = await Promise.all([
+        db.query(
+            `SELECT id, alias, tipo_domicilio,
+                    TRIM(CONCAT_WS(' ', calle, CASE WHEN sin_numero THEN 'S/N' ELSE NULLIF(TRIM(altura), '') END)) AS direccion_legible,
+                    calle, altura,
+                    sin_numero, piso_depto, entrecalles, localidad AS localidad_barrio, referencia AS referencia_entrega,
+                    latitud, longitud, gps_origen, franja_codigo, franja_desde, franja_hasta,
+                    COALESCE(
+                        NULLIF(TRIM(franja_horaria_preferida), ''),
+                        CASE franja_codigo
+                            WHEN 'TODO_EL_DIA' THEN 'Todo el día'
+                            WHEN 'MANANA' THEN 'Mañana'
+                            WHEN 'TARDE' THEN 'Tarde'
+                            WHEN 'PERSONALIZADA' THEN CONCAT(TO_CHAR(franja_desde, 'HH24:MI'), ' a ', TO_CHAR(franja_hasta, 'HH24:MI'))
+                            ELSE NULL
+                        END
+                    ) AS franja_label,
+                    persona_autorizada, telefono_alternativo, es_predeterminado,
+                    created_at, updated_at
+             FROM public.nodos_vecinos_domicilios
+             WHERE vecino_id = $1::int
+               AND COALESCE(activo, true) = true
+             ORDER BY es_predeterminado DESC, id DESC`,
+            [vid]
+        ),
+        db.query(
+            `SELECT id, codigo_pedido, presupuesto_id_local, modalidad_entrega,
+                    direccion_entrega, fecha_entrega_label, ventana_horaria_label,
+                    medio_pago, estado_pago, estado_operativo,
+                    COALESCE(es_cortesia, false) AS es_cortesia,
+                    subtotal_productos_vecino, cargo_envio_barrial, monto_ajuste_credito,
+                    total_vecino, saldo_favor_aplicado_lamda, saldo_favor_aplicado_gestor,
+                    recaudador_efectivo, monto_cobrado_efectivo_real,
+                    impactado_cta_cte_pago, hito_tracking_actual, created_at
+             FROM public.nodos_pedidos_vecinos
+             WHERE nodo_id = $1::int
+               AND vecino_id = $2::int
+             ORDER BY id DESC
+             LIMIT 100`,
+            [cliente.nodo_id, vid]
+        ),
+        db.query(
+            `SELECT id, pedido_vecino_id, lote_canasto_id, tipo_movimiento, naturaleza,
+                    monto, saldo_resultante, medio_pago, concepto, referencia_externa,
+                    COALESCE(custodia_origen, 'NINGUNA') AS custodia_origen,
+                    COALESCE(estado_imputacion, 'APLICADO') AS estado_imputacion,
+                    created_at
+             FROM public.nodos_vecinos_movimientos_cc
+             WHERE nodo_id = $1::int
+               AND vecino_id = $2::int
+             ORDER BY created_at DESC, id DESC
+             LIMIT 100`,
+            [cliente.nodo_id, vid]
+        ),
+        db.query(
+            `SELECT v2.id AS vecino_id,
+                    v2.nodo_id,
+                    COALESCE(NULLIF(TRIM(v2.codigo_vecino), ''), 'VEC-' || LPAD(v2.nodo_id::text, 2, '0') || '-' || LPAD(v2.id::text, 4, '0')) AS codigo_vecino,
+                    COALESCE(v2.saldo_actual, 0)::numeric(14,2) AS saldo_actual,
+                    COALESCE(v2.saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda,
+                    COALESCE(v2.saldo_custodia_gestor, 0)::numeric(14,2) AS saldo_custodia_gestor,
+                    nm2.slug AS nodo_slug,
+                    nm2.nombre_marca AS nodo_nombre_marca,
+                    COALESCE(nm2.color_primario, '#4f46e5') AS nodo_color_primario
+             FROM public.nodos_vecinos v2
+             JOIN public.nodos_maestro nm2 ON nm2.id = v2.nodo_id
+             WHERE v2.id <> $1::int
+               AND COALESCE(v2.activo, true) = true
+               AND COALESCE(nm2.activo, true) = true
+               AND COALESCE(
+                    NULLIF(RIGHT(REGEXP_REPLACE(COALESCE(NULLIF(v2.telefono_normalizado, ''), v2.telefono_whatsapp, ''), '[^0-9]', '', 'g'), 10), ''),
+                    NULLIF(REGEXP_REPLACE(COALESCE(v2.dni_cuil, ''), '[^0-9]', '', 'g'), ''),
+                    'VEC-' || v2.id::text
+               ) = $2`,
+            [vid, cliente.persona_key]
+        )
+    ]);
+
+    return {
+        ok: true,
+        cliente,
+        domicilios: domRes.rows || [],
+        pedidos: (pedRes.rows || []).map((p) => {
+            const esAnulado = ['ANULADO', 'DEVUELTO_SIN_ENTREGAR'].includes(String(p.estado_operativo || '').toUpperCase());
+            const esCortesia = Boolean(p.es_cortesia) || String(p.estado_pago || '').toUpperCase() === 'CORTESIA_BONIFICADA';
+            const pagado = !esAnulado && !esCortesia && (
+                Boolean(p.impactado_cta_cte_pago) ||
+                ['CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR'].includes(String(p.estado_pago || '').toUpperCase())
+            );
+            return {
+                ...p,
+                es_anulado: esAnulado,
+                es_cortesia: esCortesia,
+                pago_confirmado: pagado
+            };
+        }),
+        movimientos_cc: movRes.rows || [],
+        fichas_hermanas_otros_nodos: hermanasRes.rows || []
+    };
+}
+
+/**
+ * Edición administrativa segura de datos de contacto de un Cliente Final (sin alterar saldos ni portal_token)
+ */
+async function actualizarDatosAdminClienteFinalNodo(vecinoId, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+
+    const vid = parseInt(String(vecinoId || '').trim(), 10);
+    if (!Number.isFinite(vid) || vid <= 0) {
+        const err = new Error('Identificador de cliente inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const nombre = String(payload.nombre_completo || '').trim();
+    const telefono = String(payload.telefono_whatsapp || '').trim();
+    const dni = String(payload.dni_cuil || '').replace(/\D/g, '').slice(0, 20);
+    const email = String(payload.email_contacto || '').trim();
+    const notas = String(payload.notas_entrega || '').trim();
+
+    if (!nombre || nombre.length < 2) {
+        const err = new Error('El nombre completo es obligatorio.');
+        err.statusCode = 400;
+        throw err;
+    }
+    const telNorm = normalizarTelefonoVecinoNodo(telefono);
+    if (telefono && (!telNorm || telNorm.length < 8)) {
+        const err = new Error('El teléfono WhatsApp ingresado no es válido.');
+        err.statusCode = 400;
+        throw err;
+    }
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        const err = new Error('El formato del email no es válido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const upd = await db.query(
+        `UPDATE public.nodos_vecinos
+         SET nombre_completo = $2,
+             telefono_whatsapp = COALESCE(NULLIF($3, ''), telefono_whatsapp),
+             telefono_normalizado = COALESCE(NULLIF($4, ''), telefono_normalizado),
+             dni_cuil = $5,
+             email_contacto = $6,
+             notas_entrega = $7,
+             updated_at = NOW()
+         WHERE id = $1::int
+         RETURNING id, nodo_id, codigo_vecino, nombre_completo, telefono_whatsapp, telefono_normalizado, dni_cuil, email_contacto, notas_entrega`,
+        [vid, nombre, telefono, telNorm || '', dni, email, notas]
+    );
+
+    if (upd.rows.length === 0) {
+        const err = new Error('Cliente final no encontrado.');
+        err.statusCode = 404;
+        throw err;
+    }
+
+    return { ok: true, cliente: upd.rows[0] };
+}
+
 module.exports = {
     esModoLaboratorioNodos,
     registrarConsultaStockTiendaPublica,
@@ -30163,6 +30715,9 @@ module.exports = {
     obtenerContactosOmnicanalNodo,
     obtenerKitCompartirNodo,
     obtenerCompradoresRegistradosNodo,
+    listarClientesFinalesNodos,
+    obtenerFichaClienteFinalNodo,
+    actualizarDatosAdminClienteFinalNodo,
     rotarGestorTokenNodo,
     generarGestorTokenNodo,
     resolverNodoPorTokenGestor,

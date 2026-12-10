@@ -1,0 +1,903 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Base de Clientes Finales (Nodos) — Sistema LAMDA</title>
+  <script src="/lamda-cloud-runtime.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #1e40af;
+      --emerald: #15803d;
+      --amber: #b45309;
+      --danger: #b91c1c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .topbar {
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+      color: #f8fafc;
+      padding: 14px 22px;
+      border-bottom: 1px solid #334155;
+      position: sticky;
+      top: 0;
+      z-index: 80;
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.14);
+    }
+    .topbar-inner {
+      max-width: 1460px;
+      margin: 0 auto;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .topbar-title { display: flex; align-items: center; gap: 12px; }
+    .topbar-title h1 { margin: 0; font-size: 1.18rem; font-weight: 800; }
+    .topbar-sub { font-size: 0.78rem; color: #94a3b8; margin-top: 2px; }
+    .topbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .btn-top {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 7px 12px; border-radius: 8px; border: 1px solid #334155;
+      background: rgba(255,255,255,0.06); color: #f8fafc; text-decoration: none;
+      font-size: 0.8rem; font-weight: 700; cursor: pointer;
+    }
+    .btn-top:hover { background: rgba(255,255,255,0.14); }
+    .btn-top.primary { background: #2563eb; border-color: #1d4ed8; }
+
+    .container { max-width: 1460px; margin: 18px auto; padding: 0 18px 40px; }
+
+    .kpis-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(205px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .kpi-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      box-shadow: 0 1px 3px rgba(15,23,42,0.04);
+    }
+    .kpi-lbl { font-size: 0.74rem; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; }
+    .kpi-val { font-size: 1.35rem; font-weight: 800; color: var(--text); margin-top: 4px; }
+    .kpi-sub { font-size: 0.75rem; color: var(--muted); margin-top: 2px; }
+
+    .toolbar-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .toolbar-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .mode-switch {
+      display: inline-flex;
+      background: #f1f5f9;
+      padding: 4px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      gap: 4px;
+    }
+    .mode-btn {
+      border: none;
+      background: transparent;
+      color: #475569;
+      padding: 7px 14px;
+      border-radius: 6px;
+      font-size: 0.82rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .mode-btn.active {
+      background: #0f172a;
+      color: #ffffff;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.12);
+    }
+    .filters-grid {
+      display: grid;
+      grid-template-columns: 2fr repeat(3, minmax(160px, 1fr)) auto;
+      gap: 10px;
+      align-items: end;
+    }
+    @media (max-width: 1024px) {
+      .filters-grid { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 640px) {
+      .filters-grid { grid-template-columns: 1fr; }
+    }
+    .field-grp label {
+      display: block;
+      font-size: 0.74rem;
+      font-weight: 700;
+      color: #475569;
+      margin-bottom: 4px;
+    }
+    .field-grp input, .field-grp select {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      font-size: 0.84rem;
+      background: #f8fafc;
+      color: var(--text);
+    }
+    .field-grp input:focus, .field-grp select:focus {
+      outline: none;
+      border-color: #2563eb;
+      background: #fff;
+    }
+
+    .table-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: 0 1px 3px rgba(15,23,42,0.05);
+    }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+    th {
+      background: #f8fafc;
+      color: #475569;
+      font-size: 0.75rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    td {
+      padding: 11px 12px;
+      border-bottom: 1px solid #f1f5f9;
+      vertical-align: top;
+    }
+    tr:hover td { background: #f8fafc; }
+
+    .nodo-badge {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 2px 9px; border-radius: 999px; font-size: 0.75rem; font-weight: 700;
+    }
+    .multi-badge {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 7px; border-radius: 5px; font-size: 0.72rem; font-weight: 700;
+      background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe;
+      margin-top: 4px;
+    }
+    .pill-stat {
+      display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 0.73rem; font-weight: 700;
+    }
+    .btn-ficha {
+      background: #0f172a; color: #fff; border: none; border-radius: 6px;
+      padding: 6px 11px; font-size: 0.78rem; font-weight: 700; cursor: pointer; white-space: nowrap;
+    }
+    .btn-ficha:hover { background: #1e293b; }
+
+    .pagination-bar {
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+      gap: 10px; padding: 11px 14px; background: #f8fafc; border-top: 1px solid var(--border);
+      font-size: 0.82rem; color: #475569;
+    }
+    .btn-pag {
+      padding: 6px 12px; border: 1px solid var(--border-strong); background: #fff;
+      color: var(--text); border-radius: 6px; font-weight: 700; font-size: 0.8rem; cursor: pointer;
+    }
+    .btn-pag:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .drawer-backdrop {
+      position: fixed; inset: 0; background: rgba(15, 23, 42, 0.48);
+      z-index: 200; display: none; justify-content: flex-end;
+    }
+    .drawer-backdrop.open { display: flex; }
+    .drawer-panel {
+      width: 100%; max-width: 760px; height: 100%; background: #ffffff;
+      box-shadow: -8px 0 32px rgba(15, 23, 42, 0.25);
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .drawer-header {
+      padding: 16px 20px; background: #0f172a; color: #ffffff;
+      display: flex; justify-content: space-between; align-items: center; gap: 12px;
+    }
+    .drawer-body {
+      flex: 1; overflow-y: auto; padding: 18px 20px; display: flex; flex-direction: column; gap: 16px;
+    }
+    .drawer-sec {
+      border: 1px solid var(--border); border-radius: 9px; padding: 14px; background: #fff;
+    }
+    .drawer-sec h3 {
+      margin: 0 0 10px; font-size: 0.9rem; color: #0f172a;
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    }
+    .saldos-3col {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
+    }
+    @media (max-width: 600px) { .saldos-3col { grid-template-columns: 1fr; } }
+    .saldo-box {
+      padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: #f8fafc;
+    }
+    .saldo-box .lbl { font-size: 0.72rem; color: var(--muted); font-weight: 700; text-transform: uppercase; }
+    .saldo-box .val { font-size: 1.15rem; font-weight: 800; margin-top: 2px; }
+    .dom-card {
+      padding: 10px 12px; border: 1px solid var(--border); border-radius: 7px;
+      background: #f8fafc; margin-bottom: 8px; font-size: 0.82rem;
+    }
+    .dom-card.pred { border-color: #93c5fd; background: #eff6ff; }
+    .mini-btn {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 4px 8px; border-radius: 5px; border: 1px solid var(--border-strong);
+      background: #fff; color: #1e293b; font-size: 0.74rem; font-weight: 700;
+      text-decoration: none; cursor: pointer;
+    }
+    .mini-btn:hover { background: #f1f5f9; }
+    .subficha-card {
+      background: #f8fafc; border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px 12px; margin-top: 6px;
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-title">
+        <div style="font-size:1.65rem;">👥</div>
+        <div>
+          <h1>Base de Clientes Finales (Nodos)</h1>
+          <div class="topbar-sub">Padrón B2C dedicado · Libreta de domicilios, historial de pedidos y custodia en nodos_vecinos_movimientos_cc (saldos aislados por Nodo)</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <a href="/" class="btn-top">← Menú Principal</a>
+        <a href="/centro-nodos" class="btn-top">🌐 Centro de Nodos</a>
+        <a href="#" id="btn-link-presupuestos" class="btn-top">📊 Presupuestos</a>
+        <a href="/liquidacion-nodos" class="btn-top">💰 Liquidación y Cobros</a>
+        <a href="/pages/listado-clientes.html" class="btn-top">📒 Clientes Búnker</a>
+        <button type="button" class="btn-top primary" onclick="cargarListado()">🔄 Actualizar</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="kpis-grid" id="kpis-grid">
+      <div class="kpi-card"><div class="kpi-lbl">Personas únicas</div><div class="kpi-val" id="kpi-personas">-</div><div class="kpi-sub">Identidad por teléfono / DNI</div></div>
+      <div class="kpi-card"><div class="kpi-lbl">Fichas activas en Nodos</div><div class="kpi-val" id="kpi-fichas">-</div><div class="kpi-sub">Cuentas aisladas por Nodo</div></div>
+      <div class="kpi-card"><div class="kpi-lbl">Con saldo a favor</div><div class="kpi-val" id="kpi-saldo-favor">-</div><div class="kpi-sub" id="kpi-saldo-desglose">LAMDA $0 · Gestor $0</div></div>
+      <div class="kpi-card"><div class="kpi-lbl">Compras confirmadas</div><div class="kpi-val" id="kpi-pagados">-</div><div class="kpi-sub" id="kpi-cortesias">0 cortesías</div></div>
+      <div class="kpi-card"><div class="kpi-lbl">Volumen PVP</div><div class="kpi-val" id="kpi-volumen">-</div><div class="kpi-sub">Ventas confirmadas</div></div>
+    </section>
+
+    <section class="toolbar-card">
+      <div class="toolbar-row">
+        <div class="mode-switch">
+          <button type="button" id="btn-modo-ficha" class="mode-btn active" onclick="cambiarModo('FICHA_NODO')">📋 Por Ficha de Nodo</button>
+          <button type="button" id="btn-modo-persona" class="mode-btn" onclick="cambiarModo('PERSONA_360')">🧭 Por Persona 360° (Saldos Aislados)</button>
+        </div>
+        <div style="font-size:0.78rem; color:#64748b; font-weight:600;">
+          Los saldos de cada Nodo permanecen estrictamente separados incluso si una persona compró en más de un Nodo.
+        </div>
+      </div>
+
+      <div class="filters-grid">
+        <div class="field-grp">
+          <label for="inp-search">🔍 Buscador Universal (términos separados por espacio = AND):</label>
+          <input type="text" id="inp-search" placeholder="Nombre, teléfono, DNI, email, calle, localidad o #NB-..." autocomplete="off">
+        </div>
+        <div class="field-grp">
+          <label for="sel-nodo">🛍️ Nodo:</label>
+          <select id="sel-nodo" onchange="onFiltroChange()">
+            <option value="">Todos los Nodos</option>
+          </select>
+        </div>
+        <div class="field-grp">
+          <label for="sel-estado-fin">💳 Estado Financiero:</label>
+          <select id="sel-estado-fin" onchange="onFiltroChange()">
+            <option value="TODOS">Todos</option>
+            <option value="CON_SALDO_FAVOR">Con saldo a favor</option>
+            <option value="CON_DEUDA">Con pendiente / saldo deudor</option>
+            <option value="CON_CORTESIAS">Con cortesías</option>
+            <option value="MULTI_NODO">Multi-Nodo (2+ tiendas)</option>
+          </select>
+        </div>
+        <div class="field-grp">
+          <label for="sel-sort">↕️ Ordenar por:</label>
+          <select id="sel-sort" onchange="onFiltroChange()">
+            <option value="ultima_compra">Última compra</option>
+            <option value="volumen_pvp">Mayor volumen PVP</option>
+            <option value="saldo">Mayor saldo</option>
+            <option value="nombre">Alfabético</option>
+          </select>
+        </div>
+        <div>
+          <button type="button" class="btn-pag" onclick="limpiarFiltros()" style="height:35px;">🔄 Limpiar</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="table-card">
+      <div class="table-wrap">
+        <table>
+          <thead id="thead-clientes">
+            <tr>
+              <th>Cliente</th>
+              <th>Nodo</th>
+              <th>Contacto</th>
+              <th>Domicilio Predeterminado</th>
+              <th>Actividad</th>
+              <th style="text-align:right;">Saldos (Aislados)</th>
+              <th style="text-align:center;">Acción</th>
+            </tr>
+          </thead>
+          <tbody id="tbody-clientes">
+            <tr><td colspan="7" style="text-align:center; padding:30px; color:#64748b;">Cargando base de clientes finales...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="pagination-bar">
+        <div id="pag-info">Mostrando 0 de 0</div>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <select id="sel-limit" onchange="onLimitChange()" style="padding:5px 8px; border:1px solid #cbd5e1; border-radius:6px; font-size:0.8rem;">
+            <option value="25">25 / pág.</option>
+            <option value="50" selected>50 / pág.</option>
+            <option value="100">100 / pág.</option>
+          </select>
+          <button type="button" class="btn-pag" id="btn-prev" onclick="irPagina(-1)" disabled>← Anterior</button>
+          <span id="pag-num" style="font-weight:700;">Página 1</span>
+          <button type="button" class="btn-pag" id="btn-next" onclick="irPagina(1)" disabled>Siguiente →</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="drawer-backdrop" id="drawer-ficha" onclick="if(event.target === this) cerrarDrawer()">
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <div>
+          <div style="font-size:0.74rem; color:#94a3b8; font-weight:700;" id="drw-nodo-tag">NODO</div>
+          <h2 style="margin:2px 0 0; font-size:1.1rem;" id="drw-nombre">Ficha del Comprador</h2>
+        </div>
+        <button type="button" onclick="cerrarDrawer()" style="background:rgba(255,255,255,0.12); color:#fff; border:none; border-radius:7px; padding:6px 11px; font-weight:700; cursor:pointer;">✕ Cerrar</button>
+      </div>
+      <div class="drawer-body" id="drw-body">
+        <div style="text-align:center; padding:30px; color:#64748b;">Cargando ficha...</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      modo: 'FICHA_NODO',
+      page: 1,
+      limit: 50,
+      totalPages: 1,
+      nodoId: '',
+      nodoSlugUrl: '',
+      search: '',
+      estadoFinanciero: 'TODOS',
+      sort: 'ultima_compra',
+      nodosCatalogo: [],
+      fichaActual: null
+    };
+
+    function resolveModuleUrl(localUrl, fallbackPath) {
+      if (typeof window.LAMDA_RESOLVE_URL === 'function') {
+        try { return window.LAMDA_RESOLVE_URL(localUrl); } catch (_) {}
+      }
+      return fallbackPath;
+    }
+
+    function esc(s) {
+      const d = document.createElement('div');
+      d.textContent = s == null ? '' : String(s);
+      return d.innerHTML;
+    }
+
+    function fmtMoney(v) {
+      const n = Number(v || 0);
+      return '$ ' + new Intl.NumberFormat('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
+    }
+
+    function fmtFecha(v) {
+      if (!v) return '—';
+      try {
+        return new Date(v).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' });
+      } catch (_) { return String(v); }
+    }
+
+    let searchTimer = null;
+    document.addEventListener('DOMContentLoaded', () => {
+      const btnPresu = document.getElementById('btn-link-presupuestos');
+      if (btnPresu) {
+        btnPresu.href = resolveModuleUrl('http://localhost:3003/pages/presupuestos.html', '/gw/3003/pages/presupuestos.html');
+      }
+      const pathParts = window.location.pathname.replace(/\/+$/, '').split('/').filter(Boolean);
+      if (pathParts[0] === 'clientes-nodos' && pathParts[1]) {
+        state.nodoSlugUrl = decodeURIComponent(pathParts[1]).toLowerCase();
+      }
+      const inp = document.getElementById('inp-search');
+      if (inp) {
+        inp.addEventListener('input', () => {
+          clearTimeout(searchTimer);
+          searchTimer = setTimeout(() => {
+            state.search = inp.value.trim();
+            state.page = 1;
+            cargarListado();
+          }, 280);
+        });
+      }
+      cargarListado();
+    });
+
+    function cambiarModo(nuevoModo) {
+      if (state.modo === nuevoModo) return;
+      state.modo = nuevoModo;
+      state.page = 1;
+      document.getElementById('btn-modo-ficha').classList.toggle('active', nuevoModo === 'FICHA_NODO');
+      document.getElementById('btn-modo-persona').classList.toggle('active', nuevoModo === 'PERSONA_360');
+      cargarListado();
+    }
+
+    function onFiltroChange() {
+      state.nodoId = document.getElementById('sel-nodo').value;
+      state.estadoFinanciero = document.getElementById('sel-estado-fin').value;
+      state.sort = document.getElementById('sel-sort').value;
+      state.page = 1;
+      cargarListado();
+    }
+
+    function onLimitChange() {
+      state.limit = parseInt(document.getElementById('sel-limit').value, 10) || 50;
+      state.page = 1;
+      cargarListado();
+    }
+
+    function irPagina(delta) {
+      const next = state.page + delta;
+      if (next < 1 || next > state.totalPages) return;
+      state.page = next;
+      cargarListado();
+    }
+
+    function limpiarFiltros() {
+      state.search = '';
+      state.nodoId = '';
+      state.nodoSlugUrl = '';
+      state.estadoFinanciero = 'TODOS';
+      state.sort = 'ultima_compra';
+      state.page = 1;
+      document.getElementById('inp-search').value = '';
+      document.getElementById('sel-nodo').value = '';
+      document.getElementById('sel-estado-fin').value = 'TODOS';
+      document.getElementById('sel-sort').value = 'ultima_compra';
+      cargarListado();
+    }
+
+    async function cargarListado() {
+      const tbody = document.getElementById('tbody-clientes');
+      try {
+        const qs = new URLSearchParams({
+          modo: state.modo,
+          page: String(state.page),
+          limit: String(state.limit),
+          estado_financiero: state.estadoFinanciero,
+          sort: state.sort
+        });
+        if (state.nodoId) qs.set('nodo_id', state.nodoId);
+        if (state.search) qs.set('search', state.search);
+
+        const res = await fetch(`/api/produccion/nodos/clientes-finales?${qs.toString()}`);
+        const json = await res.json();
+        if (!res.ok || !json.ok) {
+          throw new Error(json.error || 'Error cargando clientes finales');
+        }
+
+        if (Array.isArray(json.nodos) && state.nodosCatalogo.length === 0) {
+          state.nodosCatalogo = json.nodos;
+          const sel = document.getElementById('sel-nodo');
+          sel.innerHTML = '<option value="">Todos los Nodos</option>' + json.nodos.map(n =>
+            `<option value="${n.id}">${esc(n.nombre_marca)} (${Number(n.cantidad_vecinos || 0)})</option>`
+          ).join('');
+          if (state.nodoSlugUrl) {
+            const matchNodo = json.nodos.find(n => String(n.slug || '').toLowerCase() === state.nodoSlugUrl);
+            if (matchNodo) {
+              state.nodoId = String(matchNodo.id);
+              state.nodoSlugUrl = '';
+              sel.value = state.nodoId;
+              return cargarListado();
+            }
+          }
+        }
+
+        const k = json.kpis || {};
+        document.getElementById('kpi-personas').textContent = String(k.personas_unicas ?? 0);
+        document.getElementById('kpi-fichas').textContent = String(k.fichas_activas ?? 0);
+        document.getElementById('kpi-saldo-favor').textContent = String(k.con_saldo_favor ?? 0);
+        document.getElementById('kpi-saldo-desglose').textContent =
+          `LAMDA ${fmtMoney(k.total_saldo_custodia_lamda)} · Gestor ${fmtMoney(k.total_saldo_custodia_gestor)}`;
+        document.getElementById('kpi-pagados').textContent = String(k.total_compras_confirmadas ?? 0);
+        document.getElementById('kpi-cortesias').textContent = `${Number(k.total_cortesias || 0)} cortesías`;
+        document.getElementById('kpi-volumen').textContent = fmtMoney(k.volumen_pvp_total);
+
+        const pag = json.pagination || { page: 1, total: 0, total_pages: 1 };
+        state.page = pag.page || 1;
+        state.totalPages = pag.total_pages || 1;
+        document.getElementById('pag-info').textContent = `Mostrando ${json.rows.length} de ${pag.total} registro${pag.total === 1 ? '' : 's'}`;
+        document.getElementById('pag-num').textContent = `Página ${state.page} de ${state.totalPages}`;
+        document.getElementById('btn-prev').disabled = state.page <= 1;
+        document.getElementById('btn-next').disabled = state.page >= state.totalPages;
+
+        renderTabla(json.rows || []);
+      } catch (err) {
+        console.error(err);
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:24px; color:#b91c1c;">❌ ${esc(err.message)}</td></tr>`;
+      }
+    }
+
+    function renderTabla(rows) {
+      const thead = document.getElementById('thead-clientes');
+      const tbody = document.getElementById('tbody-clientes');
+
+      if (state.modo === 'PERSONA_360') {
+        thead.innerHTML = `
+          <tr>
+            <th>Persona (Identidad Interna)</th>
+            <th>Contacto</th>
+            <th>Fichas por Nodo (Saldos Estrictamente Aislados)</th>
+            <th style="text-align:center;">Actividad Total</th>
+          </tr>
+        `;
+        if (rows.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; padding:28px; color:#64748b;">No hay personas para los filtros seleccionados.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = rows.map(p => {
+          const fichas = Array.isArray(p.fichas_por_nodo) ? p.fichas_por_nodo : [];
+          return `
+            <tr>
+              <td>
+                <div style="font-weight:800; color:#0f172a;">${esc(p.nombre_completo)}</div>
+                <div style="font-size:0.74rem; color:#64748b; margin-top:2px;">
+                  ${p.cantidad_fichas > 1 ? `<span class="multi-badge">🔗 Presente en ${p.cantidad_fichas} Nodos</span>` : '1 Nodo registrado'}
+                </div>
+              </td>
+              <td>
+                <div>📱 ${esc(p.telefono_whatsapp || '—')}</div>
+                ${p.email_contacto ? `<div style="font-size:0.76rem; color:#475569;">📧 ${esc(p.email_contacto)}</div>` : ''}
+                ${p.dni_cuil ? `<div style="font-size:0.76rem; color:#64748b;">DNI/CUIT: ${esc(p.dni_cuil)}</div>` : ''}
+              </td>
+              <td>
+                ${fichas.map(f => {
+                  const col = f.nodo_color_primario || '#4f46e5';
+                  return `
+                    <div class="subficha-card" style="border-left:3px solid ${esc(col)};">
+                      <div>
+                        <span class="nodo-badge" style="background:${esc(col)}18; color:${esc(col)}; border:1px solid ${esc(col)}40;">
+                          🛍️ ${esc(f.nodo_nombre_marca)}
+                        </span>
+                        <span style="font-size:0.76rem; color:#475569; margin-left:6px;">
+                          ${f.pedidos_pagados} pag. · ${f.pedidos_cortesia} cort. · PVP ${fmtMoney(f.volumen_pvp_confirmado)}
+                        </span>
+                        <div style="font-size:0.74rem; color:#64748b; margin-top:3px;">
+                          Cust. LAMDA: <strong>${fmtMoney(f.saldo_custodia_lamda)}</strong> ·
+                          Cust. Gestor: <strong>${fmtMoney(f.saldo_custodia_gestor)}</strong> ·
+                          Neto Nodo: <strong>${fmtMoney(f.saldo_actual)}</strong>
+                        </div>
+                      </div>
+                      <button type="button" class="btn-ficha" onclick="abrirFicha(${Number(f.vecino_id)})">Ver ficha (${esc(f.nodo_nombre_marca)})</button>
+                    </div>
+                  `;
+                }).join('')}
+              </td>
+              <td style="text-align:center;">
+                <div style="font-weight:800;">${Number(p.total_pagados || 0)} compras</div>
+                ${Number(p.total_cortesias || 0) > 0 ? `<div style="font-size:0.75rem; color:#9d174d; font-weight:700;">🎁 ${p.total_cortesias} cortesía(s)</div>` : ''}
+                ${Number(p.total_pendientes || 0) > 0 ? `<div style="font-size:0.75rem; color:#b45309; font-weight:700;">⏳ ${p.total_pendientes} pend.</div>` : ''}
+                <div style="font-size:0.74rem; color:#64748b; margin-top:3px;">Última: ${fmtFecha(p.ultimo_pedido_at)}</div>
+              </td>
+            </tr>
+          `;
+        }).join('');
+        return;
+      }
+
+      thead.innerHTML = `
+        <tr>
+          <th>Cliente</th>
+          <th>Nodo</th>
+          <th>Contacto</th>
+          <th>Domicilio Predeterminado</th>
+          <th>Actividad</th>
+          <th style="text-align:right;">Saldos (Aislados)</th>
+          <th style="text-align:center;">Acción</th>
+        </tr>
+      `;
+      if (rows.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:28px; color:#64748b;">No se encontraron clientes finales para los filtros aplicados.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = rows.map(r => {
+        const col = r.nodo_color_primario || '#4f46e5';
+        const otros = Array.isArray(r.otros_nodos) ? r.otros_nodos : [];
+        const domTxt = r.dom_pred_direccion || r.direccion_calle || 'Sin domicilio cargado';
+        return `
+          <tr>
+            <td>
+              <div style="font-weight:800; color:#0f172a;">${esc(r.nombre_completo)}</div>
+              <div style="font-size:0.75rem; color:#64748b;">${esc(r.codigo_vecino)}</div>
+              ${otros.length > 0 ? `
+                <div class="multi-badge">🔗 También en: ${otros.map(o => esc(o.nombre_marca)).join(', ')}</div>
+              ` : ''}
+            </td>
+            <td>
+              <span class="nodo-badge" style="background:${esc(col)}18; color:${esc(col)}; border:1px solid ${esc(col)}44;">
+                🛍️ ${esc(r.nodo_nombre_marca)}
+              </span>
+            </td>
+            <td>
+              <div>📱 ${esc(r.telefono_whatsapp || '—')}</div>
+              ${r.email_contacto ? `<div style="font-size:0.76rem; color:#475569;">📧 ${esc(r.email_contacto)}</div>` : ''}
+              ${r.dni_cuil ? `<div style="font-size:0.75rem; color:#64748b;">DNI/CUIT: ${esc(r.dni_cuil)}</div>` : ''}
+            </td>
+            <td style="max-width:250px;">
+              <div style="font-weight:600; color:#1e293b;">
+                ${r.dom_pred_alias ? `<span style="color:#1d4ed8;">[${esc(r.dom_pred_alias)}]</span> ` : ''}${esc(domTxt)}
+              </div>
+              <div style="font-size:0.75rem; color:#64748b;">
+                ${r.dom_pred_localidad ? esc(r.dom_pred_localidad) + ' · ' : ''}
+                ${r.dom_pred_franja ? '🕒 ' + esc(r.dom_pred_franja) : ''}
+                ${Number(r.cantidad_domicilios || 0) > 1 ? ` <span style="color:#4f46e5; font-weight:700;">(+${Number(r.cantidad_domicilios) - 1} alt.)</span>` : ''}
+              </div>
+            </td>
+            <td>
+              <div style="display:flex; gap:5px; flex-wrap:wrap;">
+                <span class="pill-stat" style="background:#dcfce7; color:#166534;">✅ ${r.pedidos_pagados} pag.</span>
+                ${r.pedidos_cortesia > 0 ? `<span class="pill-stat" style="background:#fdf2f8; color:#9d174d;">🎁 ${r.pedidos_cortesia} cort.</span>` : ''}
+                ${r.pedidos_pendientes > 0 ? `<span class="pill-stat" style="background:#fef3c7; color:#92400e;">⏳ ${r.pedidos_pendientes} pend.</span>` : ''}
+              </div>
+              <div style="font-size:0.76rem; color:#475569; margin-top:4px;">
+                PVP: <strong>${fmtMoney(r.volumen_pvp_confirmado)}</strong>
+                ${r.ultimo_pedido_codigo ? ` · Últ: <strong>${esc(r.ultimo_pedido_codigo)}</strong>` : ''}
+              </div>
+            </td>
+            <td style="text-align:right; white-space:nowrap;">
+              <div style="font-weight:800; color:${Number(r.saldo_actual) > 0 ? '#15803d' : (Number(r.saldo_actual) < 0 ? '#b91c1c' : '#475569')};">
+                ${fmtMoney(r.saldo_actual)}
+              </div>
+              <div style="font-size:0.73rem; color:#64748b;">LAMDA: ${fmtMoney(r.saldo_custodia_lamda)}</div>
+              <div style="font-size:0.73rem; color:#64748b;">Gestor: ${fmtMoney(r.saldo_custodia_gestor)}</div>
+            </td>
+            <td style="text-align:center;">
+              <button type="button" class="btn-ficha" onclick="abrirFicha(${Number(r.vecino_id)})">Ver ficha</button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function cerrarDrawer() {
+      document.getElementById('drawer-ficha').classList.remove('open');
+    }
+
+    async function abrirFicha(vecinoId) {
+      const drawer = document.getElementById('drawer-ficha');
+      const body = document.getElementById('drw-body');
+      drawer.classList.add('open');
+      body.innerHTML = '<div style="text-align:center; padding:30px; color:#64748b;">Cargando ficha del comprador...</div>';
+      try {
+        const res = await fetch(`/api/produccion/nodos/clientes-finales/${vecinoId}/ficha`);
+        const json = await res.json();
+        if (!res.ok || !json.ok) throw new Error(json.error || 'Error cargando ficha');
+        state.fichaActual = json;
+        renderDrawerFicha(json);
+      } catch (err) {
+        body.innerHTML = `<div style="padding:20px; color:#b91c1c;">❌ ${esc(err.message)}</div>`;
+      }
+    }
+
+    function renderDrawerFicha(data) {
+      const c = data.cliente;
+      const doms = data.domicilios || [];
+      const peds = data.pedidos || [];
+      const movs = data.movimientos_cc || [];
+      const hermanas = data.fichas_hermanas_otros_nodos || [];
+
+      document.getElementById('drw-nodo-tag').textContent = `${c.nodo_nombre_marca} (${c.codigo_nodo}) · ${c.codigo_vecino}`;
+      document.getElementById('drw-nombre').textContent = c.nombre_completo;
+
+      const body = document.getElementById('drw-body');
+      body.innerHTML = `
+        <div class="drawer-sec">
+          <h3>
+            <span>👤 Datos de Contacto</span>
+            <button type="button" class="mini-btn" onclick="abrirEdicionContacto()">✏️ Editar datos</button>
+          </h3>
+          <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:8px; font-size:0.84rem;">
+            <div><strong>WhatsApp:</strong> ${esc(c.telefono_whatsapp || '—')}</div>
+            <div><strong>DNI / CUIT:</strong> ${esc(c.dni_cuil || '—')}</div>
+            <div><strong>Email:</strong> ${esc(c.email_contacto || '—')}</div>
+            <div><strong>Notas:</strong> ${esc(c.notas_entrega || '—')}</div>
+          </div>
+          ${hermanas.length > 0 ? `
+            <div style="margin-top:12px; padding-top:10px; border-top:1px dashed #cbd5e1;">
+              <div style="font-size:0.76rem; font-weight:700; color:#1d4ed8; margin-bottom:6px;">🔗 Otras fichas de esta persona (cuentas estrictamente aisladas por Nodo):</div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                ${hermanas.map(h => `
+                  <button type="button" class="mini-btn" onclick="abrirFicha(${Number(h.vecino_id)})" style="border-color:${esc(h.nodo_color_primario || '#4f46e5')};">
+                    🛍️ ${esc(h.nodo_nombre_marca)} (Saldo: ${fmtMoney(h.saldo_actual)})
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+        </div>
+
+        <div class="drawer-sec">
+          <h3><span>💳 Saldos en ${esc(c.nodo_nombre_marca)}</span></h3>
+          <div class="saldos-3col">
+            <div class="saldo-box">
+              <div class="lbl">Custodia LAMDA</div>
+              <div class="val">${fmtMoney(c.saldo_custodia_lamda)}</div>
+            </div>
+            <div class="saldo-box">
+              <div class="lbl">Custodia Gestor</div>
+              <div class="val">${fmtMoney(c.saldo_custodia_gestor)}</div>
+            </div>
+            <div class="saldo-box" style="background:#eff6ff; border-color:#bfdbfe;">
+              <div class="lbl">Saldo Neto del Nodo</div>
+              <div class="val" style="color:${Number(c.saldo_actual) > 0 ? '#15803d' : (Number(c.saldo_actual) < 0 ? '#b91c1c' : '#0f172a')};">${fmtMoney(c.saldo_actual)}</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="drawer-sec">
+          <h3><span>📍 Libreta de Domicilios (${doms.length})</span></h3>
+          ${doms.length === 0
+            ? `<div style="font-size:0.82rem; color:#64748b;">Domicilio legacy: ${esc(c.direccion_calle || 'Sin domicilios registrados')}</div>`
+            : doms.map(d => {
+                const mapsHref = (d.latitud && d.longitud) ? `https://maps.google.com/?q=${d.latitud},${d.longitud}` : '';
+                return `
+                  <div class="dom-card ${d.es_predeterminado ? 'pred' : ''}">
+                    <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                      <strong>${d.es_predeterminado ? '⭐ ' : ''}${esc(d.alias || d.tipo_domicilio || 'Domicilio')}</strong>
+                      ${d.franja_label ? `<span style="color:#1e40af; font-weight:700;">🕒 ${esc(d.franja_label)}</span>` : ''}
+                    </div>
+                    <div style="margin-top:3px;">${esc(d.direccion_legible || [d.calle, d.altura].filter(Boolean).join(' '))}${d.piso_depto ? ` (${esc(d.piso_depto)})` : ''}${d.localidad_barrio ? ` · ${esc(d.localidad_barrio)}` : ''}</div>
+                    ${d.referencia_entrega ? `<div style="color:#64748b; font-size:0.76rem; margin-top:2px;">Ref: ${esc(d.referencia_entrega)}</div>` : ''}
+                    ${mapsHref ? `<div style="margin-top:5px;"><a href="${mapsHref}" target="_blank" class="mini-btn">🗺️ Ver GPS en mapa</a></div>` : ''}
+                  </div>
+                `;
+              }).join('')
+          }
+        </div>
+
+        <div class="drawer-sec">
+          <h3><span>🛍️ Historial de Pedidos (${peds.length})</span></h3>
+          ${peds.length === 0
+            ? '<div style="font-size:0.82rem; color:#64748b;">Sin pedidos registrados en este Nodo.</div>'
+            : `<div class="table-wrap"><table style="font-size:0.79rem;">
+                <thead><tr><th>Pedido</th><th>Fecha</th><th>Estado</th><th style="text-align:right;">PVP</th><th>Acciones</th></tr></thead>
+                <tbody>
+                  ${peds.map(p => {
+                    const stBadge = p.es_anulado
+                      ? '<span style="color:#b91c1c;font-weight:700;">🚫 Anulado</span>'
+                      : (p.es_cortesia
+                          ? '<span style="color:#9d174d;font-weight:700;">🎁 Cortesía</span>'
+                          : (p.pago_confirmado ? '<span style="color:#15803d;font-weight:700;">✅ Pagado</span>' : '<span style="color:#b45309;font-weight:700;">⏳ Pendiente</span>'));
+                    const pid = p.presupuesto_id_local;
+                    const urlPresu = pid ? resolveModuleUrl(`http://localhost:3003/pages/presupuestos.html?presupuestoId=${pid}`, `/gw/3003/pages/presupuestos.html?presupuestoId=${pid}`) : '';
+                    const urlPdfB2c = pid ? resolveModuleUrl(`http://localhost:3003/pages/imprimir-presupuesto.html?id=${pid}&vista=nodo_vecino_b2c`, `/gw/3003/pages/imprimir-presupuesto.html?id=${pid}&vista=nodo_vecino_b2c`) : '';
+                    return `
+                      <tr>
+                        <td><strong>${esc(p.codigo_pedido)}</strong><div style="font-size:0.72rem;color:#64748b;">${esc(p.modalidad_entrega)}</div></td>
+                        <td>${fmtFecha(p.created_at)}</td>
+                        <td>${stBadge}<div style="font-size:0.72rem;color:#64748b;">${esc(p.estado_operativo)}</div></td>
+                        <td style="text-align:right;font-weight:700;">${fmtMoney(p.total_vecino)}</td>
+                        <td>
+                          ${pid ? `
+                            <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                              <a href="${urlPresu}" target="_blank" class="mini-btn">📄 Presu</a>
+                              <a href="${urlPdfB2c}" target="_blank" class="mini-btn">🛍️ B2C</a>
+                            </div>` : '<span style="color:#94a3b8;">—</span>'}
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table></div>`
+          }
+        </div>
+
+        <div class="drawer-sec">
+          <h3><span>📒 Libro Mayor de Saldos (nodos_vecinos_movimientos_cc · ${movs.length})</span></h3>
+          ${movs.length === 0
+            ? '<div style="font-size:0.82rem; color:#64748b;">Sin movimientos registrados aún en nodos_vecinos_movimientos_cc.</div>'
+            : `<div class="table-wrap"><table style="font-size:0.78rem;">
+                <thead><tr><th>Fecha</th><th>Tipo / Concepto</th><th>Custodia</th><th>Estado</th><th style="text-align:right;">Monto</th><th style="text-align:right;">Saldo</th></tr></thead>
+                <tbody>
+                  ${movs.map(m => `
+                    <tr>
+                      <td>${fmtFecha(m.created_at)}</td>
+                      <td><strong>${esc(m.tipo_movimiento)}</strong><div style="color:#64748b;">${esc(m.concepto || m.referencia_externa || '')}</div></td>
+                      <td><span class="pill-stat" style="background:#f1f5f9;color:#334155;">${esc(m.custodia_origen)}</span></td>
+                      <td>${esc(m.estado_imputacion)}</td>
+                      <td style="text-align:right;font-weight:700;color:${String(m.naturaleza || '').toUpperCase() === 'CREDITO' ? '#15803d' : '#b91c1c'};">${fmtMoney(m.monto)}</td>
+                      <td style="text-align:right;font-weight:700;">${fmtMoney(m.saldo_resultante)}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table></div>`
+          }
+        </div>
+      `;
+    }
+
+    async function abrirEdicionContacto() {
+      const c = state.fichaActual?.cliente;
+      if (!c) return;
+      const { value: formVals } = await Swal.fire({
+        title: `Editar datos de ${c.nombre_completo}`,
+        html: `
+          <div style="text-align:left; display:flex; flex-direction:column; gap:10px; font-size:0.86rem;">
+            <div><label style="font-weight:700;">Nombre completo *</label><input id="ed-nom" class="swal2-input" style="margin:4px 0 0;width:100%;" value="${esc(c.nombre_completo)}"></div>
+            <div><label style="font-weight:700;">WhatsApp</label><input id="ed-tel" class="swal2-input" style="margin:4px 0 0;width:100%;" value="${esc(c.telefono_whatsapp || '')}"></div>
+            <div><label style="font-weight:700;">DNI / CUIL</label><input id="ed-dni" class="swal2-input" style="margin:4px 0 0;width:100%;" value="${esc(c.dni_cuil || '')}"></div>
+            <div><label style="font-weight:700;">Email</label><input id="ed-email" class="swal2-input" style="margin:4px 0 0;width:100%;" value="${esc(c.email_contacto || '')}"></div>
+            <div><label style="font-weight:700;">Notas de entrega</label><input id="ed-notas" class="swal2-input" style="margin:4px 0 0;width:100%;" value="${esc(c.notas_entrega || '')}"></div>
+          </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: '💾 Guardar cambios',
+        cancelButtonText: 'Cancelar',
+        preConfirm: () => ({
+          nombre_completo: document.getElementById('ed-nom').value,
+          telefono_whatsapp: document.getElementById('ed-tel').value,
+          dni_cuil: document.getElementById('ed-dni').value,
+          email_contacto: document.getElementById('ed-email').value,
+          notas_entrega: document.getElementById('ed-notas').value
+        })
+      });
+      if (!formVals) return;
+      try {
+        const res = await fetch(`/api/produccion/nodos/clientes-finales/${c.vecino_id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(formVals)
+        });
+        const json = await res.json();
+        if (!res.ok || !json.ok) throw new Error(json.error || 'Error actualizando datos');
+        await abrirFicha(c.vecino_id);
+        cargarListado();
+        Swal.fire({ icon: 'success', title: 'Datos actualizados', timer: 1400, showConfirmButton: false });
+      } catch (err) {
+        Swal.fire({ icon: 'error', title: 'Error', text: err.message });
+      }
+    }
+  </script>
+</body>
+</html>

@@ -15,6 +15,15 @@ let presupuestoData = null;
 let presupuestoId = null;
 let formatoActual = null; // 'IVA_DISCRIMINADO' | 'IVA_INCLUIDO'
 let extrasData = null;
+let vistaActual = null; // null | 'lamda_nodo' | 'nodo_vecino_b2c' | 'consolidado_nodo'
+let discriminarIvaNodoPrint = false;
+let consolidadoData = null;
+let consolidadoIdsParam = '';
+let consolidadoNodoIdParam = '';
+let _originalEmpresaHeaderHTML = null;
+let _originalFooterInfoHTML = null;
+let _originalInfoClienteHTML = null;
+let _abrirEnvioAutoPendiente = false;
 
 /**
  * Inicialización al cargar el DOM
@@ -22,9 +31,35 @@ let extrasData = null;
 document.addEventListener('DOMContentLoaded', function () {
     console.log('📋 [IMPRIMIR-PRESUPUESTO] DOM cargado, inicializando...');
 
-    // Obtener ID del presupuesto desde URL
+    const eh = document.querySelector('.empresa-header');
+    const fi = document.querySelector('.footer-info');
+    const ic = document.querySelector('.info-cliente');
+    if (eh) _originalEmpresaHeaderHTML = eh.innerHTML;
+    if (fi) _originalFooterInfoHTML = fi.innerHTML;
+    if (ic) _originalInfoClienteHTML = ic.innerHTML;
+
     const urlParams = new URLSearchParams(window.location.search);
     presupuestoId = urlParams.get('id');
+    const vistaUrl = urlParams.get('vista');
+    if (vistaUrl && ['lamda_nodo', 'nodo_vecino_b2c', 'consolidado_nodo'].includes(vistaUrl)) {
+        vistaActual = vistaUrl;
+    }
+    discriminarIvaNodoPrint = urlParams.get('discriminar_iva') === 'true';
+    consolidadoIdsParam = urlParams.get('ids') || '';
+    consolidadoNodoIdParam = urlParams.get('nodo_id') || '';
+    _abrirEnvioAutoPendiente = urlParams.get('abrir_envio') === '1' && urlParams.get('headless_pdf') !== '1';
+
+    const chkDisc = document.getElementById('chk-discriminar-iva-nodo');
+    if (chkDisc) chkDisc.checked = discriminarIvaNodoPrint;
+
+    if (vistaActual === 'consolidado_nodo') {
+        if (!consolidadoIdsParam) {
+            mostrarError('No se especificaron los presupuestos a consolidar.');
+            return;
+        }
+        cargarConsolidadoNodo(consolidadoIdsParam, consolidadoNodoIdParam);
+        return;
+    }
 
     if (!presupuestoId) {
         console.error('❌ [IMPRIMIR-PRESUPUESTO] No se proporcionó ID de presupuesto');
@@ -92,8 +127,17 @@ async function cargarPresupuesto(id) {
             presupuesto: dataPresupuesto.data,
             detalles: dataDetalles.data.detalles || [],
             detalles_sin_stock: dataDetalles.data.detalles_sin_stock || [],
-            totales: dataDetalles.data.totales || {}
+            totales: dataDetalles.data.totales || {},
+            nodo_resumen: dataDetalles.data.nodo_resumen || null
         };
+
+        if (presupuestoData.nodo_resumen?.es_pedido_nodo) {
+            if (!vistaActual || vistaActual === 'consolidado_nodo') {
+                vistaActual = 'lamda_nodo';
+            }
+        } else {
+            vistaActual = null;
+        }
 
         console.log('✅ [IMPRIMIR-PRESUPUESTO] Datos cargados:', presupuestoData);
 
@@ -202,6 +246,11 @@ async function cargarPresupuesto(id) {
 
         // Renderizar presupuesto con el formato determinado
         renderizarPresupuesto(presupuestoData);
+
+        if (_abrirEnvioAutoPendiente) {
+            _abrirEnvioAutoPendiente = false;
+            setTimeout(() => { enviarPresupuestoOmnicanal(); }, 250);
+        }
 
         // PWA Override: Modo Solo Lista Automático
         if (urlParamsOverride.get('sololista') === 'true') {
@@ -771,11 +820,535 @@ function actualizarTituloDocumento(presupuesto) {
     console.log(`   document.title = "${document.title}"`);
 }
 
+function restaurarCabeceraYPieLamda() {
+    const eh = document.querySelector('.empresa-header');
+    const fi = document.querySelector('.footer-info');
+    const ic = document.querySelector('.info-cliente');
+    if (eh && _originalEmpresaHeaderHTML !== null) eh.innerHTML = _originalEmpresaHeaderHTML;
+    if (fi && _originalFooterInfoHTML !== null) fi.innerHTML = _originalFooterInfoHTML;
+    if (ic && _originalInfoClienteHTML !== null) ic.innerHTML = _originalInfoClienteHTML;
+
+    const grpFmt = document.querySelector('.actions-group-format');
+    const rowExtras = document.querySelector('.actions-row-extras');
+    const bcLeft = document.querySelector('.barcode-left');
+    if (grpFmt) grpFmt.style.display = '';
+    if (rowExtras) rowExtras.style.display = '';
+    if (bcLeft) bcLeft.style.display = '';
+}
+
+function actualizarControlesVistaNodoUI() {
+    const selector = document.getElementById('vista-nodo-selector');
+    const btnLamda = document.getElementById('btn-vista-lamda-nodo');
+    const btnB2c = document.getElementById('btn-vista-nodo-b2c');
+    const wrapDisc = document.getElementById('toggle-discriminar-iva-nodo-wrap');
+    const chkDisc = document.getElementById('chk-discriminar-iva-nodo');
+
+    const esPedidoVecino = Boolean(presupuestoData?.nodo_resumen?.es_pedido_nodo);
+    const esConsolidado = vistaActual === 'consolidado_nodo';
+
+    if (selector) {
+        selector.style.display = (esPedidoVecino && !esConsolidado) ? 'inline-flex' : 'none';
+    }
+    if (btnLamda) btnLamda.classList.toggle('active', vistaActual === 'lamda_nodo');
+    if (btnB2c) btnB2c.classList.toggle('active', vistaActual === 'nodo_vecino_b2c');
+    if (wrapDisc) {
+        wrapDisc.style.display = (vistaActual === 'lamda_nodo' || esConsolidado) ? 'inline-flex' : 'none';
+    }
+    if (chkDisc) chkDisc.checked = Boolean(discriminarIvaNodoPrint);
+}
+
+function cambiarVistaNodo(nuevaVista) {
+    if (!presupuestoData?.nodo_resumen?.es_pedido_nodo) return;
+    vistaActual = nuevaVista === 'nodo_vecino_b2c' ? 'nodo_vecino_b2c' : 'lamda_nodo';
+    renderizarPresupuesto(presupuestoData);
+}
+window.cambiarVistaNodo = cambiarVistaNodo;
+
+function toggleDiscriminarIvaNodoPrint(checked) {
+    discriminarIvaNodoPrint = Boolean(checked);
+    if (vistaActual === 'consolidado_nodo' && consolidadoData) {
+        renderizarVistaConsolidadoNodo(consolidadoData);
+    } else if (presupuestoData) {
+        renderizarPresupuesto(presupuestoData);
+    }
+}
+window.toggleDiscriminarIvaNodoPrint = toggleDiscriminarIvaNodoPrint;
+
+async function cargarConsolidadoNodo(ids, nodoId) {
+    try {
+        mostrarLoading();
+        const url = `${CONFIG.API_BASE_URL}/nodos/consolidado?ids=${encodeURIComponent(ids)}${nodoId ? `&nodo_id=${encodeURIComponent(nodoId)}` : ''}`;
+        const res = await fetch(url);
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+            throw new Error(json.error || 'No se pudo cargar el consolidado del Nodo');
+        }
+        consolidadoData = json.data;
+        vistaActual = 'consolidado_nodo';
+        ocultarLoading();
+        renderizarVistaConsolidadoNodo(consolidadoData);
+        if (_abrirEnvioAutoPendiente) {
+            _abrirEnvioAutoPendiente = false;
+            setTimeout(() => { enviarPresupuestoOmnicanal(); }, 250);
+        }
+    } catch (err) {
+        console.error('❌ [CONSOLIDADO] Error cargando consolidado:', err);
+        mostrarError(err.message || 'Error cargando consolidado');
+    }
+}
+
+function renderizarTablaItemsAlicuotasNodo(items = [], discriminar = false, alicuotas = [], {
+    colTituloNombre = 'Artículo Oficial LAMDA',
+    totalFinalDocumento = 0,
+    esCortesia = false,
+    subTotalMercaderia = 0
+} = {}) {
+    const tablaDiscriminado = document.getElementById('tabla-discriminado');
+    const tablaIncluido = document.getElementById('tabla-incluido');
+    const tbodyDiscriminado = document.getElementById('articulos-tbody-discriminado');
+    const tbodyIncluido = document.getElementById('articulos-tbody-incluido');
+
+    if (discriminar) {
+        tablaDiscriminado.style.display = 'table';
+        tablaIncluido.style.display = 'none';
+        const thArt = tablaDiscriminado.querySelector('th.col-articulo');
+        const thPre = tablaDiscriminado.querySelector('th.col-precio');
+        const thIva = tablaDiscriminado.querySelector('th.col-iva');
+        if (thArt) thArt.textContent = colTituloNombre;
+        if (thPre) thPre.textContent = 'Precio Neto';
+        if (thIva) thIva.textContent = 'Alíc. IVA';
+
+        tbodyDiscriminado.innerHTML = items.map(it => {
+            const alicNum = Number(it.porcentaje_iva ?? 21);
+            const alicStr = `${alicNum % 1 === 0 ? alicNum.toFixed(0) : formatearNumero(alicNum)}%`;
+            const badgeCort = it.es_cortesia ? ` <span class="consolidado-badge" style="background:#fdf2f8;color:#9d174d;border:1px solid #fbcfe8;">🎁 Cortesía</span>` : '';
+            const badgeOrigen = it.tiene_mayorista && !it.tiene_vecino
+                ? ` <span class="consolidado-badge" style="background:#eff6ff;color:#1d4ed8;">📦 Mayorista</span>`
+                : (it.tiene_mayorista && it.tiene_vecino ? ` <span class="consolidado-badge" style="background:#f3e8ff;color:#6b21a8;">🛍️+📦 Mixto</span>` : '');
+            return `
+                <tr>
+                    <td>
+                        <span class="articulo-descripcion">${escapeHtml(it.descripcion_oficial_lamda || it.descripcion || '')}</span>
+                        ${it.sku ? `<small style="color:#64748b;display:block;">[${escapeHtml(it.sku)}]</small>` : ''}
+                        ${badgeCort}${badgeOrigen}
+                    </td>
+                    <td class="text-center">${formatearNumero(it.cantidad)}</td>
+                    <td class="text-right">$ ${formatearNumero(it.p_unit_neto)}</td>
+                    <td class="text-center">${alicStr}</td>
+                    <td class="text-right">${it.es_cortesia ? '$ 0,00 (Bonif.)' : '$ ' + formatearNumero(it.subtotal_final)}</td>
+                </tr>
+            `;
+        }).join('');
+    } else {
+        tablaDiscriminado.style.display = 'none';
+        tablaIncluido.style.display = 'table';
+        const thArt = tablaIncluido.querySelector('th.col-articulo');
+        const thPre = tablaIncluido.querySelector('th.col-precio');
+        if (thArt) thArt.textContent = colTituloNombre;
+        if (thPre) thPre.textContent = 'Precio Unit.';
+
+        tbodyIncluido.innerHTML = items.map(it => {
+            const badgeCort = it.es_cortesia ? ` <span class="consolidado-badge" style="background:#fdf2f8;color:#9d174d;border:1px solid #fbcfe8;">🎁 Cortesía</span>` : '';
+            const badgeOrigen = it.tiene_mayorista && !it.tiene_vecino
+                ? ` <span class="consolidado-badge" style="background:#eff6ff;color:#1d4ed8;">📦 Mayorista</span>`
+                : (it.tiene_mayorista && it.tiene_vecino ? ` <span class="consolidado-badge" style="background:#f3e8ff;color:#6b21a8;">🛍️+📦 Mixto</span>` : '');
+            return `
+                <tr>
+                    <td>
+                        <span class="articulo-descripcion">${escapeHtml(it.descripcion_oficial_lamda || it.descripcion || '')}</span>
+                        ${it.sku ? `<small style="color:#64748b;display:block;">[${escapeHtml(it.sku)}]</small>` : ''}
+                        ${badgeCort}${badgeOrigen}
+                    </td>
+                    <td class="text-center">${formatearNumero(it.cantidad)}</td>
+                    <td class="text-right">$ ${formatearNumero(it.precio_unitario_final)}</td>
+                    <td class="text-right">${it.es_cortesia ? '$ 0,00 (Bonif.)' : '$ ' + formatearNumero(it.subtotal_final)}</td>
+                </tr>
+            `;
+        }).join('');
+    }
+
+    // Poblar totales-section-container dinámicamente según alícuotas reales
+    const grid = document.querySelector('#totales-section-container .totales-grid');
+    if (grid) {
+        if (discriminar && Array.isArray(alicuotas) && alicuotas.length > 0) {
+            const sumNeto = alicuotas.reduce((acc, a) => acc + Number(a.imp_neto || 0), 0);
+            const alicHtml = alicuotas.map(a => `
+                <div class="total-row">
+                    <span class="total-label">${escapeHtml(a.etiqueta)} (s/ Neto $ ${formatearNumero(a.imp_neto)}):</span>
+                    <span class="total-value">$ ${formatearNumero(a.imp_iva)}</span>
+                </div>
+            `).join('');
+            grid.innerHTML = `
+                <div class="total-row">
+                    <span class="total-label">Subtotal Neto Mercadería:</span>
+                    <span class="total-value">$ ${formatearNumero(sumNeto)}</span>
+                </div>
+                ${alicHtml}
+                <div class="total-row">
+                    <span class="total-label">Subtotal Mercadería c/IVA:</span>
+                    <span class="total-value">$ ${formatearNumero(subTotalMercaderia)}</span>
+                </div>
+                <div class="total-row total-final">
+                    <span class="total-label">${esCortesia ? 'CARGO AL NODO (CORTESÍA):' : 'CARGO TOTAL AL NODO:'}</span>
+                    <span class="total-value">$ ${formatearNumero(totalFinalDocumento)}</span>
+                </div>
+            `;
+        } else {
+            grid.innerHTML = `
+                <div class="total-row">
+                    <span class="total-label">Subtotal Mercadería (Lista 8 c/IVA):</span>
+                    <span class="total-value">$ ${formatearNumero(subTotalMercaderia)}</span>
+                </div>
+                <div class="total-row total-final">
+                    <span class="total-label">${esCortesia ? 'CARGO AL NODO (CORTESÍA):' : 'CARGO TOTAL AL NODO:'}</span>
+                    <span class="total-value">$ ${formatearNumero(totalFinalDocumento)}</span>
+                </div>
+            `;
+        }
+    }
+}
+
+function renderizarBloqueLiquidacionLamdaNodo(boxEl, {
+    nombreMarca,
+    totalMercaderia,
+    empaqueNeto,
+    empaqueIva,
+    empaqueTotal,
+    empaqueModalidad,
+    retencionIva,
+    retencionIibb,
+    retencionTotal,
+    costoFlete,
+    cargoTotal,
+    esCortesia
+}) {
+    if (!boxEl) return;
+    boxEl.style.display = 'block';
+    const modTxt = empaqueModalidad === 'INSUMO_PROPIO'
+        ? 'Insumo propio del Nodo'
+        : (esCortesia ? 'Incluida LAMDA (Bonificada)' : 'Incluida LAMDA');
+    boxEl.innerHTML = `
+        <strong style="color:#1e1b4b; text-transform:uppercase; font-size:0.86em;">Desglose de Liquidación LAMDA → ${escapeHtml(nombreMarca)}</strong>
+        <div class="nodo-print-liq-grid">
+            <div class="nodo-print-liq-cell">
+                <span class="nodo-print-liq-lbl">Mercadería Lista 8 (c/IVA)</span>
+                <span class="nodo-print-liq-val">$ ${formatearNumero(totalMercaderia)}</span>
+            </div>
+            <div class="nodo-print-liq-cell">
+                <span class="nodo-print-liq-lbl">Empaque (${escapeHtml(modTxt)})</span>
+                <span class="nodo-print-liq-val">$ ${formatearNumero(empaqueNeto)} + $ ${formatearNumero(empaqueIva)} IVA = $ ${formatearNumero(empaqueTotal)}</span>
+            </div>
+            <div class="nodo-print-liq-cell">
+                <span class="nodo-print-liq-lbl">Retención Fiscal Margen (IVA + IIBB)</span>
+                <span class="nodo-print-liq-val">$ ${formatearNumero(retencionIva)} + $ ${formatearNumero(retencionIibb)} = $ ${formatearNumero(retencionTotal)}</span>
+            </div>
+            ${Number(costoFlete || 0) > 0 ? `
+            <div class="nodo-print-liq-cell">
+                <span class="nodo-print-liq-lbl">Logística / Flete LAMDA</span>
+                <span class="nodo-print-liq-val">$ ${formatearNumero(costoFlete)}</span>
+            </div>` : ''}
+            <div class="nodo-print-liq-cell" style="background:${esCortesia ? '#fdf2f8' : '#eef2ff'}; border-color:${esCortesia ? '#fbcfe8' : '#c7d2fe'};">
+                <span class="nodo-print-liq-lbl">Cargo Total al Nodo</span>
+                <span class="nodo-print-liq-val" style="color:${esCortesia ? '#9d174d' : '#312e81'};">
+                    ${esCortesia ? '$ 0,00 (🎁 Cortesía bonificada)' : '$ ' + formatearNumero(cargoTotal)}
+                </span>
+            </div>
+        </div>
+    `;
+}
+
+function renderizarVistaLamdaNodo(data) {
+    restaurarCabeceraYPieLamda();
+    actualizarControlesVistaNodoUI();
+    const { presupuesto, nodo_resumen: nr } = data;
+    const liq = nr.liquidacion_lamda_nodo || {};
+    const nodo = nr.nodo || {};
+    const vec = nr.vecino || {};
+
+    const docTipoEl = document.getElementById('documento-tipo');
+    const cabTitEl = document.getElementById('cabecera-titulo');
+    if (docTipoEl) docTipoEl.textContent = `OPERACIÓN NODO (${nodo.nombre_marca || 'Nodo'})`;
+    if (cabTitEl) cabTitEl.textContent = 'PRESUPUESTO B2B NODO';
+    document.getElementById('presupuesto-numero').textContent = `${presupuesto.id} (${nr.codigo_pedido || ''})`;
+    document.getElementById('presupuesto-fecha').textContent = formatearFecha(presupuesto.fecha) || '-';
+    document.getElementById('cliente-numero').textContent = nodo.codigo_bunker_cliente || presupuesto.id_cliente || '-';
+    document.getElementById('cliente-nombre').textContent = `${nodo.nombre_marca || 'Nodo'} — Ref. Comprador: ${vec.nombre || 'Consumidor Final'} (${nr.codigo_pedido || ''})`;
+    document.title = `LAMDA-Nodo-${nodo.slug || 'Nodo'}-${nr.codigo_pedido || presupuesto.id}`;
+
+    const consBox = document.getElementById('consolidado-pedidos-print-box');
+    if (consBox) consBox.style.display = 'none';
+    const faltSec = document.getElementById('faltantes-section');
+    if (faltSec) faltSec.style.display = 'none';
+
+    const itemsCalc = (nr.items_lamda_nodo || []).map(it => ({ ...it, es_cortesia: liq.es_cortesia }));
+    renderizarTablaItemsAlicuotasNodo(itemsCalc, discriminarIvaNodoPrint, nr.alicuotas_lamda_nodo || [], {
+        colTituloNombre: 'Artículo Oficial LAMDA',
+        totalFinalDocumento: liq.cargo_total_nodo,
+        esCortesia: liq.es_cortesia,
+        subTotalMercaderia: liq.es_cortesia ? 0 : liq.total_base_lamda
+    });
+
+    const liqBox = document.getElementById('nodo-liquidacion-print-box');
+    renderizarBloqueLiquidacionLamdaNodo(liqBox, {
+        nombreMarca: nodo.nombre_marca || 'Nodo',
+        totalMercaderia: liq.total_base_lamda,
+        empaqueNeto: liq.costo_empaque_neto,
+        empaqueIva: liq.iva_empaque,
+        empaqueTotal: liq.costo_empaque_lamda,
+        empaqueModalidad: liq.empaque_modalidad,
+        retencionIva: liq.retencion_iva_margen,
+        retencionIibb: liq.retencion_iibb_margen,
+        retencionTotal: liq.retencion_fiscal_margen,
+        costoFlete: Number(liq.costo_flete_lamda || 0) + Number(liq.cobertura_fiscal_flete || 0),
+        cargoTotal: liq.cargo_total_nodo,
+        esCortesia: liq.es_cortesia
+    });
+
+    generarCodigoBarras(presupuesto.id);
+    const fechaGen = document.getElementById('fecha-generacion');
+    if (fechaGen) fechaGen.textContent = new Date().toLocaleDateString('es-AR', { year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const grpFmt = document.querySelector('.actions-group-format');
+    if (grpFmt) grpFmt.style.display = 'none';
+}
+
+function renderizarVistaMarcaBlancaB2C(data) {
+    const { presupuesto, nodo_resumen: nr } = data;
+    const em = nr.emisor_marca_blanca || nr.nodo || {};
+    const vec = nr.vecino || {};
+    const liq = nr.liquidacion_lamda_nodo || {};
+    const marca = (em.nombre_marca || 'Tienda').replace(/lamda/gi, '').trim() || 'Tienda';
+    const subtitulo = (em.subtitulo_marca || '').replace(/lamda/gi, '').trim();
+    const codigoPed = (nr.codigo_pedido || String(presupuesto.id || '')).replace(/lamda/gi, '').trim();
+    const colorBrand = em.color_primario || '#4f46e5';
+
+    actualizarControlesVistaNodoUI();
+    document.title = `${marca} - Resumen de Pedido ${codigoPed}`;
+
+    // Ocultar controles y secciones exclusivas B2B LAMDA
+    const grpFmt = document.querySelector('.actions-group-format');
+    const rowExtras = document.querySelector('.actions-row-extras');
+    const bcLeft = document.querySelector('.barcode-left');
+    const promosSec = document.getElementById('promos-section');
+    const pagosSec = document.getElementById('formas-pago-section');
+    const intSec = document.getElementById('politica-intereses-section');
+    const condSec = document.getElementById('condicion-comercial-section');
+    const faltSec = document.getElementById('faltantes-section');
+    const consBox = document.getElementById('consolidado-pedidos-print-box');
+    const liqBox = document.getElementById('nodo-liquidacion-print-box');
+    const obsSec = document.getElementById('observaciones-section');
+    [grpFmt, rowExtras, bcLeft, promosSec, pagosSec, intSec, condSec, faltSec, consBox, liqBox, obsSec].forEach(el => {
+        if (el) el.style.display = 'none';
+    });
+
+    // Cabecera 100% Marca Blanca del Nodo
+    const eh = document.querySelector('.empresa-header');
+    if (eh) {
+        eh.innerHTML = `
+            <div class="empresa-principal" style="display:flex; align-items:center; gap:12px;">
+                ${em.logo_data_url ? `<img src="${em.logo_data_url}" alt="${escapeHtml(marca)}" style="max-height:54px; max-width:190px; object-fit:contain;">` : ''}
+                <div>
+                    <h1 id="cabecera-titulo" style="margin:0; color:${escapeHtml(colorBrand)};">${escapeHtml(marca)}</h1>
+                    ${subtitulo ? `<div style="font-size:0.85em; color:#64748b;">${escapeHtml(subtitulo)}</div>` : ''}
+                </div>
+            </div>
+            <div class="empresa-datos-grupo-nuevo">
+                <div class="empresa-datos-texto">
+                    ${em.gestor_telefono ? `<p class="empresa-dato">WhatsApp: ${escapeHtml(em.gestor_telefono)}</p>` : ''}
+                    ${em.tienda_url ? `<p class="empresa-dato">${escapeHtml(em.tienda_url)}</p>` : ''}
+                    <p class="empresa-fecha">Fecha: <span id="presupuesto-fecha">${escapeHtml(formatearFecha(presupuesto.fecha) || '-')}</span></p>
+                </div>
+            </div>
+        `;
+    }
+
+    const docTipoEl = document.getElementById('documento-tipo');
+    if (docTipoEl) {
+        docTipoEl.textContent = 'RESUMEN DE PEDIDO';
+        docTipoEl.style.color = colorBrand;
+    }
+    const numEl = document.getElementById('presupuesto-numero');
+    if (numEl) numEl.textContent = codigoPed;
+
+    const ic = document.querySelector('.info-cliente');
+    if (ic) {
+        ic.innerHTML = `
+            <span><strong>Cliente:</strong> ${escapeHtml(vec.nombre || 'Consumidor Final')}</span>
+            ${vec.dni ? `<span class="separador">|</span><span><strong>DNI/CUIT:</strong> ${escapeHtml(vec.dni)}</span>` : ''}
+            ${vec.telefono ? `<span class="separador">|</span><span><strong>Tel:</strong> ${escapeHtml(vec.telefono)}</span>` : ''}
+            ${vec.direccion ? `<span class="separador">|</span><span><strong>Entrega:</strong> ${escapeHtml(vec.direccion)}</span>` : ''}
+        `;
+    }
+
+    const tablaDisc = document.getElementById('tabla-discriminado');
+    const tablaInc = document.getElementById('tabla-incluido');
+    const tbodyInc = document.getElementById('articulos-tbody-incluido');
+    if (tablaDisc) tablaDisc.style.display = 'none';
+    if (tablaInc) {
+        tablaInc.style.display = 'table';
+        const thArt = tablaInc.querySelector('th.col-articulo');
+        const thPre = tablaInc.querySelector('th.col-precio');
+        if (thArt) thArt.textContent = 'Producto';
+        if (thPre) thPre.textContent = 'Precio Unit.';
+    }
+
+    const itemsB2c = nr.items_nodo_vecino_b2c || [];
+    if (new URLSearchParams(window.location.search).get('headless_pdf') === '1') {
+        const actionsToolbar = document.querySelector('.print-actions');
+        if (actionsToolbar) actionsToolbar.remove();
+    }
+    if (tbodyInc) {
+        tbodyInc.innerHTML = itemsB2c.map(it => `
+            <tr>
+                <td><span class="articulo-descripcion">${escapeHtml((it.nombre_vidriera || 'Producto').replace(/lamda/gi, '').trim())}</span></td>
+                <td class="text-center">${formatearNumero(it.cantidad)}</td>
+                <td class="text-right">$ ${formatearNumero(it.precio_unitario_vecino)}</td>
+                <td class="text-right">$ ${formatearNumero(it.subtotal_vecino)}</td>
+            </tr>
+        `).join('');
+    }
+
+    const grid = document.querySelector('#totales-section-container .totales-grid');
+    if (grid) {
+        const subProd = itemsB2c.reduce((a, b) => a + Number(b.subtotal_vecino || 0), 0);
+        grid.innerHTML = `
+            <div class="total-row">
+                <span class="total-label">Subtotal Productos:</span>
+                <span class="total-value">$ ${formatearNumero(subProd)}</span>
+            </div>
+            ${Number(liq.cargo_envio_vecino || 0) > 0 ? `
+            <div class="total-row">
+                <span class="total-label">Envío a domicilio:</span>
+                <span class="total-value">$ ${formatearNumero(liq.cargo_envio_vecino)}</span>
+            </div>` : ''}
+            <div class="total-row total-final" style="border-color:${escapeHtml(colorBrand)};">
+                <span class="total-label">${liq.es_cortesia ? 'VALOR DE REFERENCIA (Bonificado):' : 'TOTAL:'}</span>
+                <span class="total-value">$ ${formatearNumero(liq.total_vecino)}</span>
+            </div>
+        `;
+    }
+
+    const fi = document.querySelector('.footer-info');
+    if (fi) {
+        fi.innerHTML = `
+            <p class="footer-text" style="font-weight:700; color:${escapeHtml(colorBrand)};">${escapeHtml(marca)}${em.gestor_telefono ? ` · WhatsApp: ${escapeHtml(em.gestor_telefono)}` : ''}</p>
+            <p class="footer-text">¡Gracias por tu compra!</p>
+            <p class="footer-date">Documento emitido el <span id="fecha-generacion">${new Date().toLocaleDateString('es-AR', { year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span></p>
+        `;
+    }
+}
+
+function renderizarVistaConsolidadoNodo(consData) {
+    restaurarCabeceraYPieLamda();
+    actualizarControlesVistaNodoUI();
+    const nodo = consData.nodo || {};
+    const tot = consData.totales_consolidado || {};
+    const pedidos = consData.pedidos || [];
+
+    const docTipoEl = document.getElementById('documento-tipo');
+    const cabTitEl = document.getElementById('cabecera-titulo');
+    if (docTipoEl) docTipoEl.textContent = `CONSOLIDADO NODO — ${nodo.nombre_marca || 'Nodo'}`;
+    if (cabTitEl) cabTitEl.textContent = 'RESUMEN CONSOLIDADO';
+    document.getElementById('presupuesto-numero').textContent = `${tot.cantidad_pedidos || pedidos.length} ops.`;
+    document.getElementById('presupuesto-fecha').textContent = formatearFecha(new Date().toISOString());
+    document.getElementById('cliente-numero').textContent = nodo.codigo_bunker_cliente || '-';
+    document.getElementById('cliente-nombre').textContent = `${nodo.nombre_marca || 'Nodo'} (${tot.cantidad_vecinos || 0} vecinos · ${tot.cantidad_mayoristas || 0} mayoristas${tot.cantidad_cortesias ? ` · ${tot.cantidad_cortesias} cortesías` : ''})`;
+    document.title = `LAMDA-Consolidado-${nodo.slug || 'Nodo'}-${pedidos.map(p => p.presupuesto_id).join('_')}`;
+
+    const grpFmt = document.querySelector('.actions-group-format');
+    const bcLeft = document.querySelector('.barcode-left');
+    const faltSec = document.getElementById('faltantes-section');
+    if (grpFmt) grpFmt.style.display = 'none';
+    if (bcLeft) bcLeft.style.display = 'none';
+    if (faltSec) faltSec.style.display = 'none';
+
+    const consBox = document.getElementById('consolidado-pedidos-print-box');
+    if (consBox) {
+        consBox.style.display = 'block';
+        consBox.innerHTML = `
+            <h3>Detalle de Operaciones Incluidas (${pedidos.length})</h3>
+            <table class="articulos-table" style="margin:0; font-size:0.86em;">
+                <thead>
+                    <tr>
+                        <th>Origen</th>
+                        <th>Referencia / Comprador</th>
+                        <th>Mercadería</th>
+                        <th>Empaque</th>
+                        <th>Ret. Fiscal</th>
+                        <th style="text-align:right;">Cargo Nodo</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${pedidos.map(p => {
+                        const badge = p.tipo_origen === 'MAYORISTA_DIRECTO'
+                            ? `<span class="consolidado-badge" style="background:#eff6ff;color:#1d4ed8;">📦 Mayorista Directo</span>`
+                            : (p.es_cortesia
+                                ? `<span class="consolidado-badge" style="background:#fdf2f8;color:#9d174d;">🎁 Pedido Vecino (Cortesía)</span>`
+                                : `<span class="consolidado-badge" style="background:#eef2ff;color:#4338ca;">🛍️ Pedido Vecino</span>`);
+                        return `
+                            <tr>
+                                <td>${badge} <strong>${escapeHtml(p.codigo_visible)}</strong> <small>(#${p.presupuesto_id})</small></td>
+                                <td>${escapeHtml(p.comprador_o_referencia)}</td>
+                                <td class="text-right">${p.es_cortesia ? '$ 0,00 (Bonif.)' : '$ ' + formatearNumero(p.subtotal_mercaderia)}</td>
+                                <td class="text-right">${p.es_cortesia ? '$ 0,00 (Bonif.)' : '$ ' + formatearNumero(p.costo_empaque_lamda)}</td>
+                                <td class="text-right">$ ${formatearNumero(p.retencion_fiscal_margen)}</td>
+                                <td class="text-right"><strong>${p.es_cortesia ? '$ 0,00' : '$ ' + formatearNumero(p.cargo_total_nodo)}</strong></td>
+                            </tr>
+                        `;
+                    }).join('')}
+                </tbody>
+            </table>
+        `;
+    }
+
+    renderizarTablaItemsAlicuotasNodo(consData.items_consolidados || [], discriminarIvaNodoPrint, consData.alicuotas_consolidado || [], {
+        colTituloNombre: 'Artículo Consolidado (Oficial LAMDA)',
+        totalFinalDocumento: tot.gran_total_lamda_nodo,
+        esCortesia: Number(tot.gran_total_lamda_nodo || 0) === 0 && Number(tot.cantidad_cortesias || 0) > 0,
+        subTotalMercaderia: tot.total_mercaderia_cobrable
+    });
+
+    const liqBox = document.getElementById('nodo-liquidacion-print-box');
+    renderizarBloqueLiquidacionLamdaNodo(liqBox, {
+        nombreMarca: nodo.nombre_marca || 'Nodo',
+        totalMercaderia: tot.total_mercaderia_cobrable,
+        empaqueNeto: tot.total_empaque_neto,
+        empaqueIva: tot.total_empaque_iva,
+        empaqueTotal: tot.total_empaque_lamda,
+        empaqueModalidad: 'INCLUIDA_LAMDA',
+        retencionIva: tot.total_retencion_iva,
+        retencionIibb: tot.total_retencion_iibb,
+        retencionTotal: tot.total_retencion_fiscal,
+        costoFlete: Number(tot.total_flete_lamda || 0) + Number(tot.total_cobertura_fiscal_flete || 0),
+        cargoTotal: tot.gran_total_lamda_nodo,
+        esCortesia: Number(tot.gran_total_lamda_nodo || 0) === 0 && Number(tot.cantidad_cortesias || 0) > 0
+    });
+
+    const fechaGen = document.getElementById('fecha-generacion');
+    if (fechaGen) fechaGen.textContent = new Date().toLocaleDateString('es-AR', { year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
 /**
  * Renderizar presupuesto en la vista
  */
 function renderizarPresupuesto(data) {
     console.log('🎨 [IMPRIMIR-PRESUPUESTO] Renderizando presupuesto...');
+
+    if (data?.nodo_resumen?.es_pedido_nodo && (vistaActual === 'lamda_nodo' || vistaActual === 'nodo_vecino_b2c')) {
+        ocultarLoading();
+        if (vistaActual === 'nodo_vecino_b2c') {
+            renderizarVistaMarcaBlancaB2C(data);
+        } else {
+            renderizarVistaLamdaNodo(data);
+        }
+        return;
+    }
+
+    restaurarCabeceraYPieLamda();
+    actualizarControlesVistaNodoUI();
+    const consBox = document.getElementById('consolidado-pedidos-print-box');
+    const liqBox = document.getElementById('nodo-liquidacion-print-box');
+    if (consBox) consBox.style.display = 'none';
+    if (liqBox) liqBox.style.display = 'none';
 
     const { presupuesto, detalles, totales } = data;
 
@@ -1724,7 +2297,15 @@ function resolverTelefonoCliente(presupuesto) {
 async function enviarPresupuestoOmnicanal() {
     console.log('📤 [OMNICANAL-FRONT] Iniciando flujo de despacho omnicanal...');
 
-    if (!presupuestoData || !presupuestoData.presupuesto) {
+    const esConsolidado = vistaActual === 'consolidado_nodo';
+    const esMarcaBlanca = vistaActual === 'nodo_vecino_b2c';
+
+    if (esConsolidado) {
+        if (!consolidadoData || !consolidadoData.nodo) {
+            Swal.fire({ icon: 'error', title: 'Error', text: 'No hay datos del consolidado cargados' });
+            return;
+        }
+    } else if (!presupuestoData || !presupuestoData.presupuesto) {
         Swal.fire({
             icon: 'error',
             title: 'Error',
@@ -1733,54 +2314,87 @@ async function enviarPresupuestoOmnicanal() {
         return;
     }
 
-    const presupuesto = presupuestoData.presupuesto;
+    const nr = presupuestoData?.nodo_resumen || null;
+    const presupuesto = esConsolidado
+        ? {
+            id: consolidadoIdsParam,
+            nombre_cliente: consolidadoData.nodo.nombre_marca || 'Nodo',
+            concepto: consolidadoData.nodo.nombre_marca || 'Nodo',
+            whatsapp_bunker: consolidadoData.nodo.whatsapp_bunker || '',
+            email_bunker: consolidadoData.nodo.email_bunker || '',
+            canal_envio_preferido: consolidadoData.nodo.canal_envio_preferido || 'ambos',
+            bunker_cliente_id: null
+        }
+        : presupuestoData.presupuesto;
 
-    // Generar mensaje por defecto sobrio (el Alias va en cabecera y pie del PDF, sin emojis ni bloque bancario)
+    // Generar mensaje por defecto sobrio o Marca Blanca según corresponda
     const isSoloLista = document.getElementById('chk-solo-lista')?.checked || false;
     const isPromos = document.getElementById('chk-promos')?.checked || false;
     const isPagos = document.getElementById('chk-pagos')?.checked || false;
     const isIntereses = document.getElementById('chk-intereses')?.checked || false;
 
-    const esPedidoPresu = String(presupuesto.estado || '').trim().toLowerCase() === 'pedido';
-    const esOrdenRetiro = presupuesto.estado === 'Orden de Retiro' || presupuesto.tipo_comprobante === 'Orden de Retiro';
-    const defaultMensaje = esOrdenRetiro
-        ? `Adjuntamos Orden de Retiro Nº ${presupuestoId}.\nMuchas gracias.`
-        : `Adjuntamos ${esPedidoPresu ? 'Pedido' : 'Presupuesto'} Nº ${presupuestoId}.\nMuchas gracias.`;
+    let defaultMensaje = '';
+    if (esConsolidado) {
+        const marcaCons = consolidadoData.nodo?.nombre_marca || 'el Nodo';
+        const cantOps = consolidadoData.totales_consolidado?.cantidad_pedidos || (consolidadoData.pedidos || []).length;
+        defaultMensaje = `Adjuntamos el resumen consolidado LAMDA → ${marcaCons} (${cantOps} operaciones).\nMuchas gracias.`;
+    } else if (esMarcaBlanca && nr) {
+        const em = nr.emisor_marca_blanca || nr.nodo || {};
+        const vec = nr.vecino || {};
+        const marcaClean = String(em.nombre_marca || 'nuestra tienda').replace(/lamda/gi, '').trim() || 'nuestra tienda';
+        const codPedClean = String(nr.codigo_pedido || presupuestoId || '').replace(/lamda/gi, '').trim();
+        const vecClean = String(vec.nombre || '').replace(/lamda/gi, '').trim();
+        defaultMensaje = `Hola${vecClean ? ' ' + vecClean : ''}, te adjuntamos el resumen de tu pedido ${codPedClean} de ${marcaClean}.\nMuchas gracias.`;
+    } else if (vistaActual === 'lamda_nodo' && nr) {
+        defaultMensaje = `Adjuntamos el detalle B2B del pedido ${nr.codigo_pedido || ('#' + presupuestoId)} para ${nr.nodo?.nombre_marca || 'el Nodo'}.\nMuchas gracias.`;
+    } else {
+        const esPedidoPresu = String(presupuesto.estado || '').trim().toLowerCase() === 'pedido';
+        const esOrdenRetiro = presupuesto.estado === 'Orden de Retiro' || presupuesto.tipo_comprobante === 'Orden de Retiro';
+        defaultMensaje = esOrdenRetiro
+            ? `Adjuntamos Orden de Retiro Nº ${presupuestoId}.\nMuchas gracias.`
+            : `Adjuntamos ${esPedidoPresu ? 'Pedido' : 'Presupuesto'} Nº ${presupuestoId}.\nMuchas gracias.`;
+    }
 
     // 1. Recuperar y parsear contactos de WhatsApp
     let contacts = [];
-    const rawWp = (presupuesto.whatsapp_bunker || '').trim();
-    if (rawWp.startsWith('[')) {
-        try {
-            contacts = JSON.parse(rawWp);
-        } catch(e) {}
-    }
-    if (!Array.isArray(contacts) || contacts.length === 0) {
-        const rawPhone = rawWp || presupuesto.celular || presupuesto.telefono || '';
-        contacts = rawPhone.split(',').map(num => ({
-            numero: num.trim(),
-            nombre: '',
-            cargo: ''
-        })).filter(c => c.numero);
+    let emails = [];
+    if (esMarcaBlanca && nr && nr.vecino) {
+        const telVec = String(nr.vecino.telefono || '').trim();
+        const emailVec = String(nr.vecino.email || '').trim();
+        if (telVec) {
+            contacts = [{ numero: telVec, nombre: nr.vecino.nombre || 'Cliente', cargo: 'Comprador', default_presupuesto: true }];
+        }
+        if (emailVec && emailVec.includes('@')) {
+            emails = [{ email: emailVec, nombre: nr.vecino.nombre || 'Cliente', cargo: 'Comprador', default_presupuesto: true }];
+        }
+    } else {
+        const rawWp = (presupuesto.whatsapp_bunker || '').trim();
+        if (rawWp.startsWith('[')) {
+            try { contacts = JSON.parse(rawWp); } catch(e) {}
+        }
+        if (!Array.isArray(contacts) || contacts.length === 0) {
+            const rawPhone = rawWp || presupuesto.celular || presupuesto.telefono || '';
+            contacts = rawPhone.split(',').map(num => ({
+                numero: num.trim(),
+                nombre: '',
+                cargo: ''
+            })).filter(c => c.numero);
+        }
+
+        const rawEmail = (presupuesto.email_bunker || '').trim();
+        if (rawEmail.startsWith('[')) {
+            try { emails = JSON.parse(rawEmail); } catch(e) {}
+        }
+        if (!Array.isArray(emails) || emails.length === 0) {
+            const rawEmailStr = rawEmail || presupuesto.email || '';
+            emails = rawEmailStr.split(',').map(em => ({
+                email: em.trim(),
+                nombre: '',
+                cargo: ''
+            })).filter(e => e.email);
+        }
     }
     contacts = contacts.filter(c => c && c.numero && typeof c.numero === 'string' && c.numero.replace(/\D/g, '').length >= 6);
-
-    // 2. Recuperar y parsear contactos de Email
-    let emails = [];
-    const rawEmail = (presupuesto.email_bunker || '').trim();
-    if (rawEmail.startsWith('[')) {
-        try {
-            emails = JSON.parse(rawEmail);
-        } catch(e) {}
-    }
-    if (!Array.isArray(emails) || emails.length === 0) {
-        const rawEmailStr = rawEmail || presupuesto.email || '';
-        emails = rawEmailStr.split(',').map(em => ({
-            email: em.trim(),
-            nombre: '',
-            cargo: ''
-        })).filter(e => e.email);
-    }
     emails = emails.filter(e => e && e.email && typeof e.email === 'string' && e.email.includes('@') && e.email !== '[]' && e.email.trim().length > 0);
 
     // 3. Evaluar destinatarios predeterminados para el tildado inicial
@@ -1922,6 +2536,7 @@ async function enviarPresupuestoOmnicanal() {
                 </div>
             </div>
 
+            ${esMarcaBlanca || esConsolidado ? '' : `
             <!-- Sección: Cargar Nuevo Contacto Directo a la Ficha -->
             <div style="margin-top: 14px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;">
                 <div id="toggle-nuevo-contacto-presupuesto" style="padding: 9px 12px; background: #f1f5f9; cursor: pointer; display: flex; justify-content: space-between; align-items: center; user-select: none;">
@@ -1959,14 +2574,15 @@ async function enviarPresupuestoOmnicanal() {
                     <div id="swal-presupuesto-nuevo-feedback" style="display: none; font-size: 11.5px; font-weight: 600; padding: 6px 10px; border-radius: 4px; text-align: center; margin-top: 4px;"></div>
                 </div>
             </div>
+            `}
             
-            <!-- Previsualizador y Editor de Mensaje de WhatsApp -->
+            <!-- Previsualizador y Editor de Mensaje -->
             <div style="margin-top: 15px; padding-top: 10px; border-top: 1px dashed #cbd5e1; text-align: left;">
                 <label for="swal-mensaje-texto" style="display: block; font-size: 12px; font-weight: 600; color: #4b5563; margin-bottom: 6px;">
-                    📝 Mensaje de WhatsApp (Editable):
+                    📝 Mensaje (Editable${esMarcaBlanca ? ' — 100% Marca Blanca' : ''}):
                 </label>
                 <textarea id="swal-mensaje-texto" style="width: 100%; height: 90px; padding: 8px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 12px; font-family: inherit; box-sizing: border-box; resize: vertical; line-height: 1.4;">${defaultMensaje}</textarea>
-                <span style="font-size: 10px; color: #94a3b8; margin-top: 4px; display: block;">* Puede modificar este texto para personalizar el mensaje de WhatsApp.</span>
+                <span style="font-size: 10px; color: #94a3b8; margin-top: 4px; display: block;">${esMarcaBlanca ? '* Estrictamente Marca Blanca: no incluya menciones internas en el mensaje al comprador.' : '* Puede modificar este texto para personalizar el mensaje.'}</span>
             </div>
             
             <p style="margin-top: 12px; font-size: 10.5px; color: #94a3b8; font-style: italic; line-height: 1.2; margin-bottom: 0;">
@@ -1974,7 +2590,7 @@ async function enviarPresupuestoOmnicanal() {
             </p>
     `;
 
-    if (presupuesto && presupuesto.bunker_cliente_id) {
+    if (!esMarcaBlanca && !esConsolidado && presupuesto && presupuesto.bunker_cliente_id) {
         htmlContent += `
             <div style="margin-top: 15px; padding-top: 12px; border-top: 1px dashed #cbd5e1; display: flex; flex-direction: column; gap: 8px;">
                 <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
@@ -2497,6 +3113,10 @@ async function enviarPresupuestoOmnicanal() {
             }
 
             const mensajeTexto = popup.querySelector('#swal-mensaje-texto')?.value || '';
+            if (esMarcaBlanca && /lamda/i.test(mensajeTexto)) {
+                Swal.showValidationMessage('El mensaje hacia el comprador final en Marca Blanca no puede mencionar LAMDA.');
+                return false;
+            }
 
             return {
                 destinatariosWp: finalWp,
@@ -2568,21 +3188,36 @@ async function enviarPresupuestoOmnicanal() {
     if (wpAttempted) {
         try {
             console.log(`📱 [OMNICANAL-FRONT] Despachando WhatsApp a: ${destinatariosWpStr}`);
-            const response = await fetch(`/api/presupuestos/${presupuestoId}/whatsapp`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
+            const endpointWp = esConsolidado
+                ? '/api/presupuestos/nodos/consolidado/whatsapp'
+                : `/api/presupuestos/${presupuestoId}/whatsapp`;
+            const bodyWp = esConsolidado
+                ? {
+                    ids: consolidadoIdsParam,
+                    nodo_id: consolidadoNodoIdParam || consolidadoData.nodo?.id,
+                    discriminar_iva: discriminarIvaNodoPrint,
+                    destinatarios: destinatariosWpStr,
+                    nombreNodo: consolidadoData.nodo?.nombre_marca || 'Nodo',
+                    mensajeTexto
+                }
+                : {
                     destinatarios: destinatariosWpStr,
                     formato: formatoActual,
-                    sololista: sololista,
-                    faltantes: faltantes,
-                    promos: promos,
-                    pagos: pagos,
-                    intereses: intereses,
+                    sololista,
+                    faltantes,
+                    promos,
+                    pagos,
+                    intereses,
+                    vista: vistaActual || undefined,
+                    discriminar_iva: vistaActual === 'lamda_nodo' ? discriminarIvaNodoPrint : undefined,
                     nombreCliente: presupuesto.nombre_cliente || presupuesto.concepto || '',
                     estado: presupuesto.estado,
-                    mensajeTexto: mensajeTexto
-                })
+                    mensajeTexto
+                };
+            const response = await fetch(endpointWp, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(bodyWp)
             });
             const data = await response.json();
             if (response.ok && data.success) {
@@ -2600,18 +3235,35 @@ async function enviarPresupuestoOmnicanal() {
     if (emailAttempted) {
         try {
             console.log(`📧 [OMNICANAL-FRONT] Despachando Email a: ${destinatariosEmailStr}`);
-            const response = await fetch(`/api/presupuestos/${presupuestoId}/email`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
+            const endpointEm = esConsolidado
+                ? '/api/presupuestos/nodos/consolidado/email'
+                : `/api/presupuestos/${presupuestoId}/email`;
+            const bodyEm = esConsolidado
+                ? {
+                    ids: consolidadoIdsParam,
+                    nodo_id: consolidadoNodoIdParam || consolidadoData.nodo?.id,
+                    discriminar_iva: discriminarIvaNodoPrint,
+                    destinatarios: destinatariosEmailStr,
+                    nombreNodo: consolidadoData.nodo?.nombre_marca || 'Nodo',
+                    codigoBunker: consolidadoData.nodo?.codigo_bunker_cliente || '',
+                    mensajeTexto
+                }
+                : {
                     destinatarios: destinatariosEmailStr,
                     formato: formatoActual,
-                    sololista: sololista,
-                    faltantes: faltantes,
-                    promos: promos,
-                    pagos: pagos,
-                    intereses: intereses
-                })
+                    sololista,
+                    faltantes,
+                    promos,
+                    pagos,
+                    intereses,
+                    vista: vistaActual || undefined,
+                    discriminar_iva: vistaActual === 'lamda_nodo' ? discriminarIvaNodoPrint : undefined,
+                    mensajeTexto
+                };
+            const response = await fetch(endpointEm, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(bodyEm)
             });
             const data = await response.json();
             if (response.ok && data.success) {

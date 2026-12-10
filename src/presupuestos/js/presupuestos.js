@@ -100,6 +100,19 @@ let appState = {
         }
     },
 
+    nodosOrigenes: [],
+    agruparPorNodo: false,
+    gruposColapsados: {},
+    consolidadoSeleccion: {
+        nodoId: null,
+        nodoMarca: '',
+        nodoColor: '#4f46e5',
+        ids: []
+    },
+    detallesCachePorId: {},
+    nodoDetalleTabPorId: {},
+    nodoDiscriminarIvaPorId: {},
+
     pagination: {
         currentPage: 1,
         pageSize: 100,
@@ -137,6 +150,7 @@ document.addEventListener('DOMContentLoaded', function () {
     checkModuleHealth();
     checkAuthStatus();
     loadEstados();
+    cargarNodosOrigenes();
 });
 
 /**
@@ -208,6 +222,16 @@ function initializeApp() {
 
     // Restaurar filtros guardados si existen
     restoreFiltersFromStorage();
+
+    // Permitir salto directo desde /clientes-nodos con ?presupuestoId=...
+    const urlParamsInit = new URLSearchParams(window.location.search);
+    const pidUrl = urlParamsInit.get('presupuestoId');
+    if (pidUrl && /^\d+$/.test(pidUrl.trim())) {
+        appState.filtros.presupuestoId = pidUrl.trim();
+        const inputBuscar = document.getElementById('buscar-cliente');
+        if (inputBuscar) inputBuscar.value = pidUrl.trim();
+        saveFiltersToStorage();
+    }
 
     // Cargar estadísticas iniciales
     loadEstadisticas();
@@ -1006,15 +1030,183 @@ function handleFiltroCategoria(event) {
 }
 
 /**
- * Handler: Filtro por Canal / Origen (Portal B2B vs Local)
+ * Handler: Filtro por Canal / Origen (Portal B2B, Local, Directos LAMDA, Nodos)
  */
 function handleFiltroCanalOrigen(event) {
     const origen = event.target.value;
     console.log(`🔍 [PRESUPUESTOS-JS] Filtrando por origen/canal: ${origen || 'todos'}`);
     appState.filtros.canal_origen = origen;
+    if (origen === 'nodos') {
+        appState.agruparPorNodo = true;
+        const chkGrp = document.getElementById('chk-agrupar-por-nodo');
+        if (chkGrp) chkGrp.checked = true;
+    }
+    actualizarChipsOrigenUI();
     saveFiltersToStorage();
     applyFilters();
 }
+
+async function cargarNodosOrigenes() {
+    try {
+        const res = await fetchWithRetry(`${API_BASE}/nodos/origenes`);
+        const json = await res.json();
+        if (!json.success || !Array.isArray(json.data)) return;
+        appState.nodosOrigenes = json.data;
+
+        const chipsContainer = document.getElementById('chips-nodos-dinamicos');
+        if (chipsContainer) {
+            const conActividad = json.data.filter(n => Number(n.cant_total || 0) > 0);
+            chipsContainer.innerHTML = conActividad.map(n => {
+                const color = escapeHtml(n.color_primario || '#4f46e5');
+                const val = `nodo:${Number(n.id)}`;
+                return `
+                    <button type="button" class="origen-chip" data-origen="${val}" onclick="seleccionarChipOrigen('${val}')">
+                        <span class="origen-chip-dot" style="background:${color};"></span>
+                        <span>${escapeHtml(n.nombre_marca)}</span>
+                        <span style="opacity:0.75;font-size:0.75rem;">(${Number(n.cant_total || 0)})</span>
+                    </button>
+                `;
+            }).join('');
+        }
+
+        const optgroup = document.getElementById('optgroup-nodos-canal');
+        if (optgroup) {
+            optgroup.innerHTML = json.data.map(n =>
+                `<option value="nodo:${Number(n.id)}">🛍️ ${escapeHtml(n.nombre_marca)}${Number(n.cant_total || 0) > 0 ? ` (${Number(n.cant_total)})` : ''}</option>`
+            ).join('');
+            const selectOrigen = document.getElementById('filtro-canal-origen');
+            if (selectOrigen && appState.filtros.canal_origen) {
+                selectOrigen.value = appState.filtros.canal_origen;
+            }
+        }
+        actualizarChipsOrigenUI();
+    } catch (err) {
+        console.warn('⚠️ [PRESUPUESTOS-JS] No se pudo cargar catálogo de Nodos:', err.message);
+    }
+}
+
+function actualizarChipsOrigenUI() {
+    const actual = String(appState.filtros.canal_origen || '');
+    document.querySelectorAll('.origen-chip').forEach(btn => {
+        btn.classList.toggle('active', String(btn.dataset.origen || '') === actual);
+    });
+}
+
+function seleccionarChipOrigen(origen) {
+    appState.filtros.canal_origen = origen || '';
+    const selectOrigen = document.getElementById('filtro-canal-origen');
+    if (selectOrigen) selectOrigen.value = appState.filtros.canal_origen;
+
+    if (origen === 'nodos') {
+        appState.agruparPorNodo = true;
+    } else if (origen === 'directos_lamda') {
+        appState.agruparPorNodo = false;
+    }
+    const chkGrp = document.getElementById('chk-agrupar-por-nodo');
+    if (chkGrp) chkGrp.checked = Boolean(appState.agruparPorNodo);
+
+    actualizarChipsOrigenUI();
+    saveFiltersToStorage();
+    applyFilters();
+}
+window.seleccionarChipOrigen = seleccionarChipOrigen;
+
+function toggleAgruparPorNodo(activo) {
+    appState.agruparPorNodo = Boolean(activo);
+    updatePresupuestosTable(appState.presupuestos || []);
+}
+window.toggleAgruparPorNodo = toggleAgruparPorNodo;
+
+function toggleColapsarGrupoNodo(groupKey) {
+    appState.gruposColapsados[groupKey] = !appState.gruposColapsados[groupKey];
+    updatePresupuestosTable(appState.presupuestos || []);
+}
+window.toggleColapsarGrupoNodo = toggleColapsarGrupoNodo;
+
+function actualizarBarraConsolidadoUI() {
+    const barra = document.getElementById('barra-consolidado-nodo');
+    if (!barra) return;
+    const sel = appState.consolidadoSeleccion;
+    if (!sel.nodoId || !sel.ids || sel.ids.length === 0) {
+        barra.style.display = 'none';
+        return;
+    }
+    barra.style.display = 'flex';
+    const badge = document.getElementById('consolidado-nodo-badge');
+    const resumen = document.getElementById('consolidado-seleccion-resumen');
+    if (badge) {
+        badge.textContent = `🛍️ ${sel.nodoMarca || 'Nodo'}`;
+        badge.style.background = sel.nodoColor || '#4f46e5';
+    }
+    if (resumen) {
+        resumen.textContent = `${sel.ids.length} presupuesto${sel.ids.length !== 1 ? 's' : ''} seleccionado${sel.ids.length !== 1 ? 's' : ''} (IDs: ${sel.ids.map(x => '#' + x).join(', ')})`;
+    }
+}
+
+function toggleSeleccionConsolidado(presupuestoId, nodoId, nodoMarca, nodoColor, checked) {
+    const pid = Number(presupuestoId);
+    const nid = Number(nodoId);
+    const sel = appState.consolidadoSeleccion;
+
+    if (checked) {
+        if (sel.nodoId && Number(sel.nodoId) !== nid && sel.ids.length > 0) {
+            const chk = document.querySelector(`.chk-consolidado-nodo[data-presupuesto-id="${pid}"]`);
+            if (chk) chk.checked = false;
+            showMessage(`El consolidado agrupa presupuestos de un mismo Nodo (ya seleccionaste ${sel.nodoMarca}).`, 'warning');
+            return;
+        }
+        sel.nodoId = nid;
+        sel.nodoMarca = nodoMarca || 'Nodo';
+        sel.nodoColor = nodoColor || '#4f46e5';
+        if (!sel.ids.includes(pid)) sel.ids.push(pid);
+    } else {
+        sel.ids = sel.ids.filter(id => id !== pid);
+        if (sel.ids.length === 0) {
+            sel.nodoId = null;
+            sel.nodoMarca = '';
+        }
+    }
+    actualizarBarraConsolidadoUI();
+}
+window.toggleSeleccionConsolidado = toggleSeleccionConsolidado;
+
+function seleccionarGrupoNodoParaConsolidado(nodoId, nodoMarca, nodoColor, idsCsv) {
+    const ids = String(idsCsv || '').split(',').map(x => parseInt(x, 10)).filter(n => Number.isFinite(n) && n > 0);
+    if (ids.length === 0) return;
+    appState.consolidadoSeleccion = {
+        nodoId: Number(nodoId),
+        nodoMarca: nodoMarca || 'Nodo',
+        nodoColor: nodoColor || '#4f46e5',
+        ids
+    };
+    document.querySelectorAll('.chk-consolidado-nodo').forEach(chk => {
+        const pid = Number(chk.dataset.presupuestoId || 0);
+        chk.checked = ids.includes(pid);
+    });
+    actualizarBarraConsolidadoUI();
+}
+window.seleccionarGrupoNodoParaConsolidado = seleccionarGrupoNodoParaConsolidado;
+
+function limpiarSeleccionConsolidado() {
+    appState.consolidadoSeleccion = { nodoId: null, nodoMarca: '', nodoColor: '#4f46e5', ids: [] };
+    document.querySelectorAll('.chk-consolidado-nodo').forEach(chk => { chk.checked = false; });
+    actualizarBarraConsolidadoUI();
+}
+window.limpiarSeleccionConsolidado = limpiarSeleccionConsolidado;
+
+function abrirConsolidadoPorIds(nodoId, ids, abrirEnvio = false) {
+    if (!Array.isArray(ids) || ids.length === 0) return;
+    const url = `/pages/imprimir-presupuesto.html?vista=consolidado_nodo&ids=${encodeURIComponent(ids.join(','))}&nodo_id=${encodeURIComponent(String(nodoId || ''))}${abrirEnvio ? '&abrir_envio=1' : ''}`;
+    window.location.href = url;
+}
+window.abrirConsolidadoPorIds = abrirConsolidadoPorIds;
+
+function abrirConsolidadoSeleccionado(abrirEnvio = false) {
+    const sel = appState.consolidadoSeleccion;
+    if (!sel.ids || sel.ids.length === 0) return;
+    abrirConsolidadoPorIds(sel.nodoId, sel.ids, abrirEnvio);
+}
+window.abrirConsolidadoSeleccionado = abrirConsolidadoSeleccionado;
 
 /**
  * Handler: Filtro por Canal de Facturación (ARCA, Local, Pendiente, Lomasoft)
@@ -1051,6 +1243,7 @@ function handleLimpiarFiltros() {
 
     const selectOrigen = document.getElementById('filtro-canal-origen');
     if (selectOrigen) selectOrigen.value = '';
+    actualizarChipsOrigenUI();
 
     const selectFacturacion = document.getElementById('filtro-canal-facturacion');
     if (selectFacturacion) selectFacturacion.value = '';
@@ -1232,21 +1425,241 @@ function applyFilters() {
     console.log(`✅ [PRESUPUESTOS-JS] Filtros aplicados - recargando desde servidor`);
 }
 
+function renderFilaPresupuestoHTML(item, opciones = {}) {
+    const esStandbyContext = Boolean(opciones.esStandbyContext);
+    const esPedidoVecino = item.nodo_origen_tipo === 'PEDIDO_VECINO';
+    const esMayoristaNodo = item.nodo_origen_tipo === 'MAYORISTA_DIRECTO';
+    const esNodoCualquiera = esPedidoVecino || esMayoristaNodo;
+    const nodoColor = item.nodo_color_primario || '#4f46e5';
+    const nodoMarca = item.nodo_marca || 'Nodo';
+
+    let categoriaDisplay = escapeHtml(item.categoria || 'Sin tipo');
+    if (categoriaDisplay.toLowerCase() === 'factura') {
+        categoriaDisplay += (item.condicion_iva === 'Responsable Inscripto') ? ' A' : ' B';
+    }
+
+    let origenCellHTML = categoriaDisplay;
+    if (esPedidoVecino) {
+        origenCellHTML = `
+            <div style="display:flex; flex-direction:column; gap:3px;">
+                <span class="badge-origen-nodo" style="background:${escapeHtml(nodoColor)}18; color:${escapeHtml(nodoColor)}; border:1px solid ${escapeHtml(nodoColor)}44;">
+                    🛍️ Pedido Vecino · ${escapeHtml(nodoMarca)}
+                </span>
+                <span style="font-size:0.78rem; color:#475569; font-weight:700;">
+                    ${escapeHtml(item.nodo_codigo_pedido || ('#' + item.id))} <small style="color:#94a3b8; font-weight:500;">(Pres. #${item.id})</small>
+                </span>
+            </div>
+        `;
+    } else if (esMayoristaNodo) {
+        origenCellHTML = `
+            <div style="display:flex; flex-direction:column; gap:3px;">
+                <span>${categoriaDisplay}</span>
+                <span class="badge-origen-nodo" style="background:${escapeHtml(nodoColor)}14; color:${escapeHtml(nodoColor)}; border:1px solid ${escapeHtml(nodoColor)}40;">
+                    📦 Mayorista Directo · ${escapeHtml(nodoMarca)}
+                </span>
+            </div>
+        `;
+    }
+
+    let clienteCellHTML = `${escapeHtml(item.concepto || 'Sin cliente')} ${item.cliente_id ? `- ${escapeHtml(String(item.cliente_id))}` : ''}`;
+    if (esPedidoVecino) {
+        const vecinoLimpio = (item.nodo_vecino_nombre || 'Consumidor Final').replace(/lamda/gi, '').trim() || 'Consumidor Final';
+        clienteCellHTML = `
+            <div style="display:flex; flex-direction:column; gap:2px;">
+                <strong style="color:#0f172a;">${escapeHtml(nodoMarca)}</strong>
+                <span style="font-size:0.8rem; color:#475569;">Cliente final: <strong>${escapeHtml(vecinoLimpio)}</strong></span>
+            </div>
+        `;
+    }
+
+    let totalCellHTML = `<strong>$${formatNumber(item.total_final !== undefined ? item.total_final : (item.monto || 0))}</strong>`;
+    if (esPedidoVecino) {
+        const esCortesia = Boolean(item.nodo_es_cortesia);
+        const cargoNodo = item.nodo_cargo_lamda_real !== undefined ? Number(item.nodo_cargo_lamda_real) : Number(item.total_final || 0);
+        const pvpRef = Number(item.nodo_total_vecino || 0);
+        if (esCortesia) {
+            totalCellHTML = `
+                <div>
+                    <strong style="color:#9d174d;">$0,00</strong>
+                    <span class="badge-cortesia-presu">🎁 Cortesía</span>
+                </div>
+                <div style="font-size:0.74rem; color:#64748b; margin-top:2px;">Ref. PVP: $${formatNumber(pvpRef)}</div>
+            `;
+        } else {
+            totalCellHTML = `
+                <div>
+                    <strong>$${formatNumber(cargoNodo)}</strong>
+                    <span style="font-size:0.72rem; color:#64748b; font-weight:600;">Cargo Nodo</span>
+                </div>
+                <div style="font-size:0.74rem; color:#64748b; margin-top:2px;">PVP: $${formatNumber(pvpRef)}</div>
+            `;
+        }
+    }
+
+    const esAnuladoCliente = item.estado === 'Anulado por el Cliente';
+    const esStandby = item.estado === 'Sin Confirmar' || item.estado === 'Standby' || item.estado === 'Muestra de Fraccionados' || item.secuencia === 'Standby';
+    const esStandbyBloqueadoNodo = Boolean(item.nodo_pedido_id) && ['ESPERANDO_TRANSFERENCIA', 'CORTE_VENCIDO_SIN_PAGO', 'SUSPENDIDO_NODO'].includes(String(item.estado_logistico || '').toUpperCase());
+
+    const isSelectedCons = Boolean(appState.consolidadoSeleccion.ids && appState.consolidadoSeleccion.ids.includes(Number(item.id)));
+    const checkboxConsolidadoHTML = (esNodoCualquiera && item.nodo_id && !esAnuladoCliente && item.estado !== 'Anulado')
+        ? `<input type="checkbox" class="chk-consolidado-nodo" data-presupuesto-id="${item.id}" data-nodo-id="${item.nodo_id}" ${isSelectedCons ? 'checked' : ''} onchange="toggleSeleccionConsolidado(${item.id}, ${item.nodo_id}, '${escapeHtml(nodoMarca).replace(/'/g, "\\'")}', '${escapeHtml(nodoColor).replace(/'/g, "\\'")}', this.checked)" title="Seleccionar para Consolidado LAMDA → ${escapeHtml(nodoMarca)}">`
+        : '';
+
+    let rowStyle = '';
+    if (esAnuladoCliente) {
+        rowStyle = 'opacity: 0.55; background-color: rgba(239, 68, 68, 0.05); border-left: 4px solid #ef4444;';
+    } else if (esNodoCualquiera) {
+        rowStyle = `border-left: 4px solid ${escapeHtml(nodoColor)};`;
+    } else if (esStandby || esStandbyContext) {
+        rowStyle = 'border-left: 4px solid #ff9800;';
+    }
+
+    let accionesHTML = '';
+    if (esStandbyContext) {
+        accionesHTML = `
+            <div class="action-buttons" style="display: flex; gap: 8px; justify-content: center; align-items: center;">
+                ${(item.estado === 'Anulado por el Cliente' || item.estado === 'Anulado') ? `
+                <button class="btn-action btn-archive" onclick="archivarPresupuesto(${item.id})" title="Archivar presupuesto" style="background-color: transparent; border: 1px solid #e67e22; border-radius: 4px; cursor: pointer; color: #e67e22; display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; font-size: 0.85rem; height: 32px; gap: 4px;">
+                    <span>🗂️ Archivar</span>
+                </button>
+                ` : (esStandbyBloqueadoNodo ? `
+                <span class="estado-badge" style="background:${item.estado_logistico === 'CORTE_VENCIDO_SIN_PAGO' ? '#fee2e2;color:#991b1b;' : '#fef3c7;color:#92400e;'} padding:4px 8px; border-radius:4px; font-size:0.78rem; font-weight:700;">
+                    🔒 ${item.estado_logistico === 'SUSPENDIDO_NODO' ? 'Pausado por Nodo' : (item.estado_logistico === 'CORTE_VENCIDO_SIN_PAGO' ? 'Corte Vencido' : 'Esperando Pago')}${item.nodo_fecha_corte_label ? ` · ${escapeHtml(item.nodo_fecha_corte_label)}` : ''}
+                </span>
+                <button class="btn-action" onclick="window.abrirModalAvisoPagoVecinoNodo && window.abrirModalAvisoPagoVecinoNodo(${Number(item.nodo_pedido_id)})" style="background:#0f766e; color:#fff; border:none; border-radius:4px; cursor:pointer; padding:4px 10px; font-size:0.82rem; font-weight:700; height:32px;">
+                    📢 Avisar Pago
+                </button>
+                ${item.nodo_permitir_validacion_pago_manual ? `
+                <button class="btn-action" data-testid="btn-validar-pago-manual-standby-modal-${Number(item.nodo_pedido_id)}" onclick="window.abrirModalValidarPagoManualNodo && window.abrirModalValidarPagoManualNodo(${Number(item.nodo_pedido_id)}, { onValidated: () => typeof cargarPresupuestos === 'function' ? cargarPresupuestos() : location.reload() })" style="background:#047857; color:#fff; border:none; border-radius:4px; cursor:pointer; padding:4px 10px; font-size:0.82rem; font-weight:800; height:32px;">
+                    ✅ Validar pago manual y dar curso
+                </button>` : ''}
+                ` : `
+                <button class="btn-action btn-confirmar-standby" onclick="cambiarEstadoStandby(${item.id}, false)" title="Confirmar presupuesto (Activar para Producción y Promociones)" style="background:transparent; border:1px solid #28a745; border-radius: 4px; cursor:pointer; color: #28a745; display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; font-size: 0.85rem; height: 32px; gap: 4px;">
+                    <span>▶️ Confirmar</span>
+                </button>
+                <button class="btn-action btn-print" onclick="imprimirPresupuestoDesdeTabla(${item.id})" title="Imprimir presupuesto">
+                    Imprimir
+                </button>
+                <button class="btn-action btn-edit" onclick="editarPresupuesto(${item.id})" title="Editar presupuesto">
+                    Editar
+                </button>
+                <button class="btn-action btn-delete" onclick="anularPresupuesto(${item.id})" title="Anular presupuesto">
+                    Eliminar
+                </button>
+                `)}
+            </div>
+        `;
+    } else {
+        let syncButtonHTML = '';
+        let editButtonHTML = '';
+        let deleteButtonHTML = '';
+        const esRetiro = item.categoria === 'Orden de Retiro';
+        const retiroProcesado = esRetiro && (item.esta_facturado || item.estado === 'Conciliado' || item.comprobante_lomasoft != null);
+
+        if (retiroProcesado) {
+            editButtonHTML = `<button class="btn-action btn-disabled" title="Bloqueado (Ya fue recibido en Mantenimiento o tiene NC)" disabled style="cursor: not-allowed; opacity: 0.5; filter: grayscale(100%);">🔒</button>`;
+        } else if (!item.esta_facturado) {
+            editButtonHTML = `<button class="btn-action btn-edit" onclick="editarPresupuesto(${item.id})" title="Editar presupuesto">✏️</button>`;
+            deleteButtonHTML = `<button class="btn-action btn-delete" onclick="anularPresupuesto(${item.id})" title="Anular presupuesto">🗑️</button>`;
+            if (item.tiene_borrador && item.id_borrador) {
+                const styleExtra = item.borrador_desincronizado
+                    ? 'box-shadow: 0 0 8px rgba(243,156,18,0.8); border: 2px solid #f39c12; color: #f39c12;'
+                    : 'border: 1px solid #ccc; color: #777; filter: grayscale(100%); opacity: 0.7;';
+                const titleSync = item.borrador_desincronizado ? 'Actualizar Borrador (Hay Cambios)' : 'Borrador Actualizado';
+                syncButtonHTML = `<button class="btn-action btn-sync-update" onclick="sincronizarBorrador(${item.id}, ${item.id_borrador})" title="${titleSync}" style="background-color: transparent; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 4px; min-width: 32px; height: 32px; transition: all 0.3s ease; ${styleExtra}"><span style="font-size: 1.2em;">🔄</span></button>`;
+            } else {
+                syncButtonHTML = `<button class="btn-action btn-sync-create" onclick="crearFacturaBorrador(${item.id})" title="Enviar a Factura" style="background-color: transparent; border: 1px solid #3498db; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 4px; min-width: 32px; height: 32px;"><span style="font-size: 1.2em;">🛒</span></button>`;
+            }
+        } else {
+            editButtonHTML = `<button class="btn-action btn-disabled" title="Edición Bloqueada (Tiene CAE)" disabled style="cursor: not-allowed; opacity: 0.5; filter: grayscale(100%);">🔒</button>`;
+        }
+
+        if (item.comprobante_lomasoft || item.estado === 'Anulado por el Cliente') {
+            editButtonHTML = '';
+            deleteButtonHTML = '';
+            syncButtonHTML = '';
+        }
+
+        let standbyButtonHTML = '';
+        if (!item.esta_facturado && !retiroProcesado && item.estado !== 'Anulado por el Cliente' && item.estado !== 'Anulado') {
+            if (esStandbyBloqueadoNodo) {
+                standbyButtonHTML = `
+                    <button class="btn-action" onclick="window.abrirModalAvisoPagoVecinoNodo && window.abrirModalAvisoPagoVecinoNodo(${Number(item.nodo_pedido_id)})" title="Enviar aviso de pago Marca Blanca al cliente del Nodo (bloqueado hasta acreditar pago o reanudar)" style="background:#0f766e; border:1px solid #0f766e; border-radius: 4px; cursor:pointer; color: #ffffff; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; font-size:0.78rem; font-weight:700;">📢 Avisar Pago</button>
+                    ${item.nodo_permitir_validacion_pago_manual ? `<button class="btn-action" data-testid="btn-validar-pago-manual-presu-${Number(item.nodo_pedido_id)}" onclick="window.abrirModalValidarPagoManualNodo && window.abrirModalValidarPagoManualNodo(${Number(item.nodo_pedido_id)}, { onValidated: () => typeof cargarPresupuestos === 'function' ? cargarPresupuestos() : location.reload() })" title="Validar pago manual y liberar pedido del Stand-by" style="background:#047857; border:1px solid #047857; border-radius: 4px; cursor:pointer; color: #ffffff; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; font-size:0.78rem; font-weight:800;">✅ Validar pago manual</button>` : ''}
+                `;
+            } else if (esStandby) {
+                standbyButtonHTML = `<button class="btn-action btn-confirmar-standby" onclick="cambiarEstadoStandby(${item.id}, false)" title="Confirmar presupuesto (Activar para Producción y Promociones)" style="background:transparent; border:1px solid #28a745; border-radius: 4px; cursor:pointer; color: #28a745; min-width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px;"><span style="font-size: 1.1rem;">▶️</span></button>`;
+            } else {
+                standbyButtonHTML = `<button class="btn-action btn-standby" onclick="cambiarEstadoStandby(${item.id}, true)" title="Poner en Standby / Sin Confirmar (Pausar Producción y Promociones)" style="background:transparent; border:1px solid #ff9800; border-radius: 4px; cursor:pointer; color: #ff9800; min-width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px;"><span style="font-size: 1.1rem;">⏳</span></button>`;
+            }
+        }
+
+        accionesHTML = `
+            <div class="action-buttons-compact" style="display: flex; gap: 8px; flex-wrap: nowrap; align-items: center; justify-content: center;">
+                <button class="btn-action btn-print" onclick="imprimirPresupuestoDesdeTabla(${item.id})" title="${esPedidoVecino ? 'Imprimir / Enviar (LAMDA → Nodo o Marca Blanca)' : 'Imprimir presupuesto'}">🖨️</button>
+                ${!item.comprobante_lomasoft ? `<button class="btn-action btn-lomasoft" onclick="buscarCandidatasLomasoft(${item.id})" title="Conciliar Lomasoft" style="background:transparent; border:1px solid #9b59b6; border-radius: 4px; cursor:pointer; color: #8e44ad; min-width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px;"><span style="font-size: 1.2rem;">🔗</span></button>` : `<button class="btn-action btn-desconciliar" onclick="desconciliarLomasoft(${item.id})" title="Desconciliar Lomasoft" style="background:transparent; border:1px solid #e74c3c; border-radius: 4px; cursor:pointer; color: #e74c3c; min-width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px;"><span style="font-size: 1.2rem;">🔓</span></button>`}
+                ${item.estado === 'Administrativa NC' && !item.comprobante_lomasoft ? `<button class="btn-action btn-facturar" onclick="enviarAFacturador(${item.id})" title="Emitir NC Local" style="background:transparent; border:1px solid #28a745; border-radius: 4px; cursor:pointer; color: #28a745; min-width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px;"><span style="font-size: 1.2rem;">🧾</span></button>` : ''}
+                ${standbyButtonHTML}
+                ${editButtonHTML}
+                ${deleteButtonHTML}
+                ${(item.estado === 'Anulado por el Cliente' || item.estado === 'Anulado') ? `<button class="btn-action btn-archive" onclick="archivarPresupuesto(${item.id})" title="Archivar presupuesto" style="background-color: transparent; border: 1px solid #e67e22; border-radius: 4px; cursor: pointer; color: #e67e22; display: inline-flex; align-items: center; justify-content: center; padding: 4px; min-width: 32px; height: 32px;"><span style="font-size: 1.1em;">🗂️</span></button>` : ''}
+                ${syncButtonHTML ? `<span class="separator" style="border-left: 1px solid #ccc; height: 20px; margin: 0 2px;"></span>${syncButtonHTML}` : ''}
+            </div>
+        `;
+    }
+
+    const rowIdAttr = esStandbyContext ? `detalles-standby-${item.id}` : `detalles-${item.id}`;
+    const expandClickAttr = esStandbyContext ? `toggleDetalles(${item.id}, 'standby')` : `toggleDetalles(${item.id})`;
+    return `
+        <tr class="slide-up ${esStandby ? 'fila-standby' : ''}" data-presupuesto-id="${item.id}" style="${rowStyle}">
+            <td class="text-center">
+                <div style="display:inline-flex; align-items:center; gap:6px;">
+                    ${checkboxConsolidadoHTML}
+                    <button class="btn-expand" onclick="${expandClickAttr}" title="Ver detalles de artículos">
+                        <span class="expand-icon">+</span>
+                    </button>
+                </div>
+            </td>
+            <td>${origenCellHTML}</td>
+            <td>${clienteCellHTML}</td>
+            <td>${formatDateDDMMYYYYWithTime(item.fecha_registro)}</td>
+            <td class="text-right">${totalCellHTML}</td>
+            <td class="text-center">
+                <span class="estado-badge estado-${(item.estado || 'sin-estado').toLowerCase().replace(/\s+/g, '-')}"
+                      style="${esAnuladoCliente ? 'background-color: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; font-weight: bold; padding: 0.25rem 0.6rem; border-radius: 4px; display: inline-block;' : ''}">
+                    ${item.estado === 'Sin Confirmar' ? '⏳ Sin Confirmar' : escapeHtml(item.estado || 'Sin estado')}
+                </span>
+                ${item.secuencia === 'Standby' && item.estado !== 'Sin Confirmar' ? `<span class="estado-badge estado-sin-confirmar" style="display:block; margin-top:5px; background-color: #fff3e0; color: #e65100; border: 1px solid #ffe0b2; font-weight: bold; font-size: 0.75rem;">⏳ En Standby</span>` : ''}
+                ${item.agente === 'Portal B2B' ? `<span class="estado-badge" style="display:block; margin-top:5px; background-color: ${esStandby ? '#fffbeb' : '#e8f0fe'}; color: ${esStandby ? '#b45309' : '#1a73e8'}; border: 1px solid ${esStandby ? '#fcd34d' : '#d2e3fc'}; font-weight: bold; font-size: 0.75rem;">${esStandby ? (String(item.nota || '').startsWith('[Archivado por cliente]') ? '🗂️ Archivado por Cliente (Portal)' : '⏳ Standby Cliente (Portal)') : '🌐 Creado en Portal'}</span>` : ''}
+                ${item.modificado_portal ? `<span class="estado-badge" style="display:block; margin-top:5px; background-color: #fff3cd; color: #856404; border: 1px solid #ffeeba; font-weight: bold; font-size: 0.75rem;">🌐 Modificado en Portal</span>` : ''}
+                ${item.esta_facturado ? (item.origen_factura_canal === 'ARCA' ? `<span class="estado-badge" style="display:block; margin-top:5px; background-color: #d1ecf1; color: #0c5460; border: 1px solid #bee5eb;">🧾 Facturado ARCA</span>` : `<span class="estado-badge" style="display:block; margin-top:5px; background-color: #d4edda; color: #155724; border: 1px solid #c3e6cb;">🧾 Facturado Local</span>`) : (item.origen_facturacion === 'DIFERIDO' ? `<span class="estado-badge" style="display:block; margin-top:5px; background-color: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; font-weight: bold;">⏳ Factura Diferida</span>` : '')}
+                ${item.comprobante_lomasoft ? `<span class="estado-badge" style="background-color: #d4edda; color: #155724; border: 1px solid #c3e6cb; display:block; margin-top:5px;">✅ Conciliado: ${escapeHtml(item.comprobante_lomasoft)}</span>` : ''}
+                ${item.estado === 'Orden de Retiro' ? `<span class="estado-badge" style="display:block; margin-top:5px; background-color: ${['ESPERANDO_MOSTRADOR', 'INGRESADO_LOCAL'].includes(item.estado_logistico) ? '#e2f0d9; color: #38761d' : '#fff2cc; color: #b45f06'}; border: 1px solid ${['ESPERANDO_MOSTRADOR', 'INGRESADO_LOCAL'].includes(item.estado_logistico) ? '#6aa84f' : '#f1c232'}">${item.estado_logistico === 'ESPERANDO_MOSTRADOR' ? '🏪 Trae Cliente' : item.estado_logistico === 'INGRESADO_LOCAL' ? '🔧 En Mantenimiento' : '🚚 Retira Chofer'}</span>` : ''}
+                ${item.nodo_pedido_id && ['ESPERANDO_TRANSFERENCIA', 'CORTE_VENCIDO_SIN_PAGO', 'SUSPENDIDO_NODO'].includes(String(item.estado_logistico || '').toUpperCase()) ? `<span class="estado-badge" style="display:block; margin-top:5px; background-color: ${item.estado_logistico === 'CORTE_VENCIDO_SIN_PAGO' ? '#fee2e2; color: #991b1b; border: 1px solid #fca5a5;' : '#fffbeb; color: #b45309; border: 1px solid #fcd34d;'} font-weight: bold; font-size: 0.75rem;">${item.estado_logistico === 'SUSPENDIDO_NODO' ? '⏸️ Pausado por Nodo' : (item.estado_logistico === 'CORTE_VENCIDO_SIN_PAGO' ? '⚠️ Corte Vencido sin Pago' : '⏳ Esperando Transferencia')}${item.nodo_fecha_corte_label ? ` · Corte: ${escapeHtml(item.nodo_fecha_corte_label)}` : ''}</span>` : ''}
+                ${item.estado === 'Administrativa NC' ? `<span class="estado-badge badge-purple" style="display:block; margin-top:5px; background-color: #f3e5f5; color: #6a1b9a; border: 1px solid #ce93d8;">📁 Admin (Solo NC)</span>` : ''}
+                ${item.estado === 'Administrativa NC' && item.tiene_borrador && item.id_borrador ? `<span class="estado-badge" style="display:block; margin-top:5px; background-color: #ffe8cc; color: #d9480f; border: 1px solid #ffd8a8;">📝 Borrador NC</span>` : ''}
+            </td>
+            <td class="text-center">${accionesHTML}</td>
+        </tr>
+        <tr class="detalles-row" id="${rowIdAttr}" style="display: none;">
+            <td colspan="7" class="detalles-container">
+                <div class="loading-detalles">Cargando detalles...</div>
+            </td>
+        </tr>
+    `;
+}
+
 /**
  * Actualizar tabla de presupuestos
  */
 function updatePresupuestosTable(data) {
-    // FILTRO DE SEGURIDAD CLIENT-SIDE (HARD FILTER)
-    // Asegura que no se muestren registros cruzados incluso si el backend los enviara
     if (appState.activeTab === 'ventas') {
-        // En ventas, NO mostrar nada que sea de retiro basado estrictamente en el TIPO, no en su estado temporal
         data = data.filter(item => item.categoria !== 'Orden de Retiro');
     } else if (appState.activeTab === 'retiros') {
-        // En retiros, SOLO mostrar lo que sea de retiro (Orden de Retiro original)
         data = data.filter(item => item.categoria === 'Orden de Retiro');
     }
 
-    console.log(`🔍 [PRESUPUESTOS-JS] Actualizando tabla con ${data.length} registros...`);
+    console.log(`🔍 [PRESUPUESTOS-JS] Actualizando tabla con ${data.length} registros (agrupar=${appState.agruparPorNodo})...`);
 
     const tbody = document.getElementById('tbody-presupuestos');
     if (!tbody) {
@@ -1257,230 +1670,111 @@ function updatePresupuestosTable(data) {
     if (data.length === 0) {
         tbody.innerHTML = `
             <tr>
-                <td colspan="6" class="no-data">
+                <td colspan="7" class="no-data">
                     No se encontraron registros con los filtros aplicados
                 </td>
             </tr>
         `;
+        actualizarBarraConsolidadoUI();
         return;
     }
 
-    tbody.innerHTML = data.map(item => {
-        let categoriaDisplay = escapeHtml(item.categoria || 'Sin tipo');
-        if (categoriaDisplay.toLowerCase() === 'factura') {
-            categoriaDisplay += (item.condicion_iva === 'Responsable Inscripto') ? ' A' : ' B';
-        }
+    if (!appState.agruparPorNodo) {
+        tbody.innerHTML = data.map(item => renderFilaPresupuestoHTML(item, { esStandbyContext: false })).join('');
+        actualizarBarraConsolidadoUI();
+        return;
+    }
 
-        // Smart Sync UI Logic (Phase 2 - Compact)
-        let syncButtonHTML = '';
-        let editButtonHTML = '';
-        let deleteButtonHTML = '';
-
-        // BLINDAJE VISUAL: Órdenes de Retiro Procesadas
-        const esRetiro = item.categoria === 'Orden de Retiro';
-        // [TICKET 19] Modificación: Las órdenes de retiro SÍ deben exponer herramientas operativas si no están conciliadas/facturadas.
-        // Solo bloqueamos si ya se facturó (NC emitida) o ya tiene comprobante Lomasoft.
-        const retiroProcesado = esRetiro && (
-            item.esta_facturado ||
-            item.estado === 'Conciliado' ||
-            item.comprobante_lomasoft != null
-        );
-
-        if (retiroProcesado) {
-            // Candado Logístico/Fiscal
-            editButtonHTML = `
-                <button class="btn-action btn-disabled" title="Bloqueado (Ya fue recibido en Mantenimiento o tiene NC)" disabled style="cursor: not-allowed; opacity: 0.5; filter: grayscale(100%);">
-                    🔒
-                </button>
-            `;
-            syncButtonHTML = '';
-            deleteButtonHTML = ''; // Ocultar botón de eliminar
-        } else if (!item.esta_facturado) {
-            editButtonHTML = `
-                <button class="btn-action btn-edit" onclick="editarPresupuesto(${item.id})" title="Editar presupuesto">
-                    ✏️
-                </button>
-            `;
-            deleteButtonHTML = `
-                <button class="btn-action btn-delete" onclick="anularPresupuesto(${item.id})" title="Anular presupuesto">
-                    🗑️
-                </button>
-            `;
-
-            if (item.tiene_borrador && item.id_borrador) {
-                // Caso B: Hay un borrador sin CAE
-                const styleExtra = item.borrador_desincronizado
-                    ? 'box-shadow: 0 0 8px rgba(243,156,18,0.8); border: 2px solid #f39c12; color: #f39c12;'
-                    : 'border: 1px solid #ccc; color: #777; filter: grayscale(100%); opacity: 0.7;';
-                const titleSync = item.borrador_desincronizado
-                    ? 'Actualizar Borrador (Hay Cambios)'
-                    : 'Borrador Actualizado';
-                syncButtonHTML = `
-                    <button class="btn-action btn-sync-update" onclick="sincronizarBorrador(${item.id}, ${item.id_borrador})" title="${titleSync}" style="background-color: transparent; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 4px; min-width: 32px; height: 32px; transition: all 0.3s ease; ${styleExtra}">
-                        <span style="font-size: 1.2em;">🔄</span>
-                    </button>
-                `;
-            } else {
-                // Caso A: No hay factura de ningún tipo
-                // [TICKET 19] Se remueve el bloqueo de Enviar a Factura para órdenes de retiro, 
-                // permitiendo su uso como segundo vector de prueba.
-                syncButtonHTML = `
-                    <button class="btn-action btn-sync-create" onclick="crearFacturaBorrador(${item.id})" title="Enviar a Factura" style="background-color: transparent; border: 1px solid #3498db; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 4px; min-width: 32px; height: 32px;">
-                        <span style="font-size: 1.2em;">🛒</span>
-                    </button>
-                `;
+    const gruposMap = new Map();
+    const directos = [];
+    for (const item of data) {
+        if ((item.nodo_origen_tipo === 'PEDIDO_VECINO' || item.nodo_origen_tipo === 'MAYORISTA_DIRECTO') && item.nodo_id) {
+            const key = `nodo_${item.nodo_id}`;
+            if (!gruposMap.has(key)) {
+                gruposMap.set(key, {
+                    key,
+                    nodoId: Number(item.nodo_id),
+                    marca: item.nodo_marca || 'Nodo',
+                    color: item.nodo_color_primario || '#4f46e5',
+                    items: [],
+                    vecinosCount: 0,
+                    mayoristasCount: 0,
+                    totalCargoNodo: 0
+                });
             }
-        } else if (!retiroProcesado) { // Si ya fue procesado como retiro, este Else if se ignora porque el candado está arriba.
-            // Tiene CAE (Bloqueo Fiscal) para presupuestos normales
-            editButtonHTML = `
-                <button class="btn-action btn-disabled" title="Edición Bloqueada (Tiene CAE)" disabled style="cursor: not-allowed; opacity: 0.5; filter: grayscale(100%);">
-                    🔒
-                </button>
-            `;
-            deleteButtonHTML = ''; // No se puede eliminar algo facturado
-            // El botón de sync/facturar desaparece
-            syncButtonHTML = '';
-        }
-
-        // Bloqueo estricto para registros ya conciliados en Lomasoft o anulados por el cliente
-        if (item.comprobante_lomasoft || item.estado === 'Anulado por el Cliente') {
-            editButtonHTML = '';
-            deleteButtonHTML = '';
-            syncButtonHTML = '';
-        }
-
-        const esAnuladoCliente = item.estado === 'Anulado por el Cliente';
-        const esStandby = item.estado === 'Sin Confirmar' || item.estado === 'Standby' || item.estado === 'Muestra de Fraccionados' || item.secuencia === 'Standby';
-        const esStandbyBloqueadoNodo = Boolean(item.nodo_pedido_id) && ['ESPERANDO_TRANSFERENCIA', 'CORTE_VENCIDO_SIN_PAGO', 'SUSPENDIDO_NODO'].includes(String(item.estado_logistico || '').toUpperCase());
-
-        // Botón 1-Click para Standby / Confirmar
-        let standbyButtonHTML = '';
-        if (!item.esta_facturado && !retiroProcesado && item.estado !== 'Anulado por el Cliente' && item.estado !== 'Anulado') {
-            if (esStandbyBloqueadoNodo) {
-                standbyButtonHTML = `
-                    <button class="btn-action" onclick="window.abrirModalAvisoPagoVecinoNodo && window.abrirModalAvisoPagoVecinoNodo(${Number(item.nodo_pedido_id)})" title="Enviar aviso de pago Marca Blanca al cliente del Nodo (bloqueado hasta acreditar pago o reanudar)" style="background:#0f766e; border:1px solid #0f766e; border-radius: 4px; cursor:pointer; color: #ffffff; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; font-size:0.78rem; font-weight:700;">
-                        📢 Avisar Pago
-                    </button>
-                    ${item.nodo_permitir_validacion_pago_manual ? `
-                    <button class="btn-action" data-testid="btn-validar-pago-manual-presu-${Number(item.nodo_pedido_id)}" onclick="window.abrirModalValidarPagoManualNodo && window.abrirModalValidarPagoManualNodo(${Number(item.nodo_pedido_id)}, { onValidated: () => typeof cargarPresupuestos === 'function' ? cargarPresupuestos() : location.reload() })" title="Validar pago manual y liberar pedido del Stand-by" style="background:#047857; border:1px solid #047857; border-radius: 4px; cursor:pointer; color: #ffffff; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; font-size:0.78rem; font-weight:800;">
-                        ✅ Validar pago manual
-                    </button>` : ''}
-                `;
-            } else if (esStandby) {
-                standbyButtonHTML = `
-                    <button class="btn-action btn-confirmar-standby" onclick="cambiarEstadoStandby(${item.id}, false)" title="Confirmar presupuesto (Activar para Producción y Promociones)" style="background:transparent; border:1px solid #28a745; border-radius: 4px; cursor:pointer; color: #28a745; min-width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px;">
-                        <span style="font-size: 1.1rem;">▶️</span>
-                    </button>
-                `;
+            const g = gruposMap.get(key);
+            g.items.push(item);
+            if (item.nodo_origen_tipo === 'PEDIDO_VECINO') {
+                g.vecinosCount++;
+                g.totalCargoNodo += Number(item.nodo_cargo_lamda_real || 0);
             } else {
-                standbyButtonHTML = `
-                    <button class="btn-action btn-standby" onclick="cambiarEstadoStandby(${item.id}, true)" title="Poner en Standby / Sin Confirmar (Pausar Producción y Promociones)" style="background:transparent; border:1px solid #ff9800; border-radius: 4px; cursor:pointer; color: #ff9800; min-width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px;">
-                        <span style="font-size: 1.1rem;">⏳</span>
-                    </button>
-                `;
+                g.mayoristasCount++;
+                g.totalCargoNodo += Number(item.total_final || 0);
             }
+        } else {
+            directos.push(item);
         }
+    }
 
-        return `
-        <tr class="slide-up ${esStandby ? 'fila-standby' : ''}" data-presupuesto-id="${item.id}" style="${esAnuladoCliente ? 'opacity: 0.55; background-color: rgba(239, 68, 68, 0.05); border-left: 4px solid #ef4444;' : (esStandby ? 'border-left: 4px solid #ff9800;' : '')}">
-            <td class="text-center">
-                <button class="btn-expand" onclick="toggleDetalles(${item.id})" title="Ver detalles de artículos">
-                    <span class="expand-icon">+</span>
-                </button>
-            </td>
-            <td>${categoriaDisplay}</td>
-            <td>${escapeHtml(item.concepto || 'Sin cliente')} ${item.cliente_id ? `- ${item.cliente_id}` : ''}</td>
-            <td>${formatDateDDMMYYYYWithTime(item.fecha_registro)}</td>
-            <td class="text-right"><strong>$${formatNumber(item.total_final !== undefined ? item.total_final : (item.monto || 0))}</strong></td>
-            <td class="text-center">
-                <span class="estado-badge estado-${(item.estado || 'sin-estado').toLowerCase().replace(/\s+/g, '-')}"
-                      style="${esAnuladoCliente ? 'background-color: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; font-weight: bold; padding: 0.25rem 0.6rem; border-radius: 4px; display: inline-block;' : ''}">
-                    ${item.estado === 'Sin Confirmar' ? '⏳ Sin Confirmar' : escapeHtml(item.estado || 'Sin estado')}
-                </span>
-                ${item.secuencia === 'Standby' && item.estado !== 'Sin Confirmar' ? `
-                <span class="estado-badge estado-sin-confirmar" style="display:block; margin-top:5px; background-color: #fff3e0; color: #e65100; border: 1px solid #ffe0b2; font-weight: bold; font-size: 0.75rem;">
-                    ⏳ En Standby
-                </span>` : ''}
-                ${item.agente === 'Portal B2B' ?
-                `<span class="estado-badge" style="display:block; margin-top:5px; background-color: ${esStandby ? '#fffbeb' : '#e8f0fe'}; color: ${esStandby ? '#b45309' : '#1a73e8'}; border: 1px solid ${esStandby ? '#fcd34d' : '#d2e3fc'}; font-weight: bold; font-size: 0.75rem;">
-                    ${esStandby ? (String(item.nota || '').startsWith('[Archivado por cliente]') ? '🗂️ Archivado por Cliente (Portal)' : '⏳ Standby Cliente (Portal)') : '🌐 Creado en Portal'}
-                </span>` : ''}
-                ${item.modificado_portal ?
-                `<span class="estado-badge" style="display:block; margin-top:5px; background-color: #fff3cd; color: #856404; border: 1px solid #ffeeba; font-weight: bold; font-size: 0.75rem;">
-                    🌐 Modificado en Portal
-                </span>` : ''}
-                ${item.esta_facturado ?
-                (item.origen_factura_canal === 'ARCA' ?
-                    `<span class="estado-badge" style="display:block; margin-top:5px; background-color: #d1ecf1; color: #0c5460; border: 1px solid #bee5eb;">
-                        🧾 Facturado ARCA
-                    </span>` :
-                    `<span class="estado-badge" style="display:block; margin-top:5px; background-color: #d4edda; color: #155724; border: 1px solid #c3e6cb;">
-                        🧾 Facturado Local
-                    </span>`
-                ) : (item.origen_facturacion === 'DIFERIDO' ?
-                    `<span class="estado-badge" style="display:block; margin-top:5px; background-color: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; font-weight: bold;">
-                        ⏳ Factura Diferida
-                    </span>` : ''
-                )}
-                ${item.comprobante_lomasoft ?
-                `<span class="estado-badge" style="background-color: #d4edda; color: #155724; border: 1px solid #c3e6cb; display:block; margin-top:5px;">
-                    ✅ Conciliado: ${escapeHtml(item.comprobante_lomasoft)}
-                </span>` : ''}
-                ${item.estado === 'Orden de Retiro' ?
-                `<span class="estado-badge" style="display:block; margin-top:5px; background-color: ${['ESPERANDO_MOSTRADOR', 'INGRESADO_LOCAL'].includes(item.estado_logistico) ? '#e2f0d9; color: #38761d' : '#fff2cc; color: #b45f06'}; border: 1px solid ${['ESPERANDO_MOSTRADOR', 'INGRESADO_LOCAL'].includes(item.estado_logistico) ? '#6aa84f' : '#f1c232'}">
-                ${item.estado_logistico === 'ESPERANDO_MOSTRADOR' ? '🏪 Trae Cliente' : item.estado_logistico === 'INGRESADO_LOCAL' ? '🔧 En Mantenimiento' : '🚚 Retira Chofer'}
-            </span>` : ''}
-                ${item.nodo_pedido_id && ['ESPERANDO_TRANSFERENCIA', 'CORTE_VENCIDO_SIN_PAGO', 'SUSPENDIDO_NODO'].includes(String(item.estado_logistico || '').toUpperCase()) ? `
-                <span class="estado-badge" style="display:block; margin-top:5px; background-color: ${item.estado_logistico === 'CORTE_VENCIDO_SIN_PAGO' ? '#fee2e2; color: #991b1b; border: 1px solid #fca5a5;' : '#fffbeb; color: #b45309; border: 1px solid #fcd34d;'} font-weight: bold; font-size: 0.75rem;">
-                    ${item.estado_logistico === 'SUSPENDIDO_NODO' ? '⏸️ Pausado por Nodo' : (item.estado_logistico === 'CORTE_VENCIDO_SIN_PAGO' ? '⚠️ Corte Vencido sin Pago' : '⏳ Esperando Transferencia')}
-                    ${item.nodo_fecha_corte_label ? ` · Corte: ${escapeHtml(item.nodo_fecha_corte_label)}` : ''}
-                </span>` : ''}
-                ${item.estado === 'Administrativa NC' ?
-                `<span class="estado-badge badge-purple" style="display:block; margin-top:5px; background-color: #f3e5f5; color: #6a1b9a; border: 1px solid #ce93d8;">
-                📁 Admin (Solo NC)
-            </span>` : ''}
-                ${item.estado === 'Administrativa NC' && item.tiene_borrador && item.id_borrador ?
-                `<span class="estado-badge" style="display:block; margin-top:5px; background-color: #ffe8cc; color: #d9480f; border: 1px solid #ffd8a8;">
-                📝 Borrador NC
-            </span>` : ''}
-            </td>
-            <td class="text-center">
-                <div class="action-buttons-compact" style="display: flex; gap: 8px; flex-wrap: nowrap; align-items: center; justify-content: center;">
-                    <button class="btn-action btn-print" onclick="imprimirPresupuestoDesdeTabla(${item.id})" title="Imprimir presupuesto">
-                        🖨️
-                    </button>
-                    ${!item.comprobante_lomasoft ? `
-                    <button class="btn-action btn-lomasoft" onclick="buscarCandidatasLomasoft(${item.id})" title="Conciliar Lomasoft" style="background:transparent; border:1px solid #9b59b6; border-radius: 4px; cursor:pointer; color: #8e44ad; min-width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px;">
-                        <span style="font-size: 1.2rem;">🔗</span>
-                    </button>` : `
-                    <button class="btn-action btn-desconciliar" onclick="desconciliarLomasoft(${item.id})" title="Desconciliar Lomasoft" style="background:transparent; border:1px solid #e74c3c; border-radius: 4px; cursor:pointer; color: #e74c3c; min-width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px;">
-                        <span style="font-size: 1.2rem;">🔓</span>
-                    </button>`}
-                    ${item.estado === 'Administrativa NC' && !item.comprobante_lomasoft ? `
-                    <button class="btn-action btn-facturar" onclick="enviarAFacturador(${item.id})" title="Emitir NC Local" style="background:transparent; border:1px solid #28a745; border-radius: 4px; cursor:pointer; color: #28a745; min-width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 4px;">
-                        <span style="font-size: 1.2rem;">🧾</span>
-                    </button>` : ''}
-                    ${standbyButtonHTML}
-                    ${editButtonHTML}
-                    ${deleteButtonHTML}
-                    ${(item.estado === 'Anulado por el Cliente' || item.estado === 'Anulado') ? `
-                    <button class="btn-action btn-archive" onclick="archivarPresupuesto(${item.id})" title="Archivar presupuesto" style="background-color: transparent; border: 1px solid #e67e22; border-radius: 4px; cursor: pointer; color: #e67e22; display: inline-flex; align-items: center; justify-content: center; padding: 4px; min-width: 32px; height: 32px;">
-                        <span style="font-size: 1.1em;">🗂️</span>
-                    </button>
-                    ` : ''}
-                    ${syncButtonHTML ? `<span class="separator" style="border-left: 1px solid #ccc; height: 20px; margin: 0 2px;"></span>${syncButtonHTML}` : ''}
-                </div>
-            </td>
-        </tr>
-        <tr class="detalles-row" id="detalles-${item.id}" style="display: none;">
-            <td colspan="7" class="detalles-container">
-                <div class="loading-detalles">Cargando detalles...</div>
-            </td>
-        </tr>
+    let html = '';
+    for (const g of gruposMap.values()) {
+        const colapsado = Boolean(appState.gruposColapsados[g.key]);
+        const idsGrupo = g.items.map(x => Number(x.id));
+        const marcaEsc = escapeHtml(g.marca).replace(/'/g, "\\'");
+        const colorEsc = escapeHtml(g.color).replace(/'/g, "\\'");
+        html += `
+            <tr class="nodo-group-header-row">
+                <td colspan="7" style="border-left: 4px solid ${escapeHtml(g.color)};">
+                    <div class="nodo-group-header-bar">
+                        <div class="nodo-group-left" onclick="toggleColapsarGrupoNodo('${g.key}')">
+                            <span>${colapsado ? '▶' : '▼'}</span>
+                            <span class="nodo-pill-badge" style="background:${escapeHtml(g.color)};">🛍️ ${escapeHtml(g.marca)}</span>
+                            <span class="nodo-group-meta">
+                                ${g.items.length} registro${g.items.length !== 1 ? 's' : ''}
+                                (${g.vecinosCount} vecino${g.vecinosCount !== 1 ? 's' : ''} · ${g.mayoristasCount} mayorista${g.mayoristasCount !== 1 ? 's' : ''})
+                                · Cargo total LAMDA → Nodo: <strong>$${formatNumber(g.totalCargoNodo)}</strong>
+                            </span>
+                        </div>
+                        <div class="nodo-group-actions">
+                            <button type="button" class="btn-group-mini" onclick="seleccionarGrupoNodoParaConsolidado(${g.nodoId}, '${marcaEsc}', '${colorEsc}', '${idsGrupo.join(',')}')">
+                                ☑️ Seleccionar grupo
+                            </button>
+                            <button type="button" class="btn-consolidado-primary" style="padding:4px 10px;font-size:0.76rem;" onclick="abrirConsolidadoPorIds(${g.nodoId}, [${idsGrupo.join(',')}], false)">
+                                📊 Consolidado
+                            </button>
+                        </div>
+                    </div>
+                </td>
+            </tr>
         `;
-    }).join('');
+        if (!colapsado) {
+            html += g.items.map(it => renderFilaPresupuestoHTML(it, { esStandbyContext: false })).join('');
+        }
+    }
 
-    console.log('✅ [PRESUPUESTOS-JS] Tabla actualizada con botones de expansión');
+    if (directos.length > 0) {
+        const colapsadoDir = Boolean(appState.gruposColapsados['directos_lamda']);
+        html += `
+            <tr class="nodo-group-header-row">
+                <td colspan="7" style="border-left: 4px solid #334155;">
+                    <div class="nodo-group-header-bar">
+                        <div class="nodo-group-left" onclick="toggleColapsarGrupoNodo('directos_lamda')">
+                            <span>${colapsadoDir ? '▶' : '▼'}</span>
+                            <span class="nodo-pill-badge" style="background:#334155;">🏢 Directos LAMDA</span>
+                            <span class="nodo-group-meta">${directos.length} presupuesto${directos.length !== 1 ? 's' : ''} directos</span>
+                        </div>
+                    </div>
+                </td>
+            </tr>
+        `;
+        if (!colapsadoDir) {
+            html += directos.map(it => renderFilaPresupuestoHTML(it, { esStandbyContext: false })).join('');
+        }
+    }
+
+    tbody.innerHTML = html;
+    actualizarBarraConsolidadoUI();
+    console.log('✅ [PRESUPUESTOS-JS] Tabla actualizada');
 }
 
 /**
@@ -1831,11 +2125,15 @@ function formatDateDDMMYYYYWithTime(dateString) {
 /**
  * Toggle detalles de un presupuesto
  */
-async function toggleDetalles(presupuestoId) {
-    console.log(`🔍 [PRESUPUESTOS-JS] Expandiendo detalles para presupuesto ID: ${presupuestoId}`);
+async function toggleDetalles(presupuestoId, context = '') {
+    console.log(`🔍 [PRESUPUESTOS-JS] Expandiendo detalles para presupuesto ID: ${presupuestoId} (${context || 'main'})`);
 
-    const detallesRow = document.getElementById(`detalles-${presupuestoId}`);
-    const expandButton = document.querySelector(`[onclick="toggleDetalles(${presupuestoId})"]`);
+    const isStandby = context === 'standby';
+    const detallesRow = document.getElementById(isStandby ? `detalles-standby-${presupuestoId}` : `detalles-${presupuestoId}`);
+    const selectorBtn = isStandby
+        ? `[onclick="toggleDetalles(${presupuestoId}, 'standby')"]`
+        : `[onclick="toggleDetalles(${presupuestoId})"]`;
+    const expandButton = document.querySelector(selectorBtn);
     const expandIcon = expandButton?.querySelector('.expand-icon');
 
     if (!detallesRow) {
@@ -1917,13 +2215,253 @@ async function toggleDetalles(presupuestoId) {
     }
 }
 
+function cambiarTabDetalleNodo(presupuestoId, tab) {
+    appState.nodoDetalleTabPorId[presupuestoId] = tab === 'nodo_vecino_b2c' ? 'nodo_vecino_b2c' : 'lamda_nodo';
+    const data = appState.detallesCachePorId[presupuestoId];
+    if (!data) return;
+    [`detalles-${presupuestoId}`, `detalles-standby-${presupuestoId}`].forEach(rowId => {
+        const container = document.getElementById(rowId)?.querySelector('.detalles-container');
+        if (container && container.dataset.loaded === 'true') {
+            container.innerHTML = renderDetallesArticulos(data);
+        }
+    });
+}
+window.cambiarTabDetalleNodo = cambiarTabDetalleNodo;
+
+function toggleDiscriminarIvaNodo(presupuestoId, checked) {
+    appState.nodoDiscriminarIvaPorId[presupuestoId] = Boolean(checked);
+    const data = appState.detallesCachePorId[presupuestoId];
+    if (!data) return;
+    [`detalles-${presupuestoId}`, `detalles-standby-${presupuestoId}`].forEach(rowId => {
+        const container = document.getElementById(rowId)?.querySelector('.detalles-container');
+        if (container && container.dataset.loaded === 'true') {
+            container.innerHTML = renderDetallesArticulos(data);
+        }
+    });
+}
+window.toggleDiscriminarIvaNodo = toggleDiscriminarIvaNodo;
+
+function abrirImpresionVistaNodo(presupuestoId, vista, abrirEnvio = false) {
+    const disc = Boolean(appState.nodoDiscriminarIvaPorId[presupuestoId]);
+    let url = `/pages/imprimir-presupuesto.html?id=${presupuestoId}&vista=${encodeURIComponent(vista)}`;
+    if (vista === 'lamda_nodo') {
+        url += `&discriminar_iva=${disc ? 'true' : 'false'}`;
+    }
+    if (abrirEnvio) {
+        url += '&abrir_envio=1';
+    }
+    window.location.href = url;
+}
+window.abrirImpresionVistaNodo = abrirImpresionVistaNodo;
+
+function renderNodoDualPanel(data) {
+    const { presupuesto, nodo_resumen: nr } = data;
+    const pid = Number(presupuesto.id);
+    const tabActivo = appState.nodoDetalleTabPorId[pid] || 'lamda_nodo';
+    const discriminar = Boolean(appState.nodoDiscriminarIvaPorId[pid]);
+    const liq = nr.liquidacion_lamda_nodo || {};
+    const nodo = nr.nodo || {};
+    const vec = nr.vecino || {};
+    const colorMarca = nodo.color_primario || '#4f46e5';
+
+    let cuerpoHTML = '';
+    if (tabActivo === 'lamda_nodo') {
+        const items = nr.items_lamda_nodo || [];
+        const headers = discriminar
+            ? `<tr><th>Artículo Oficial LAMDA</th><th>Cant.</th><th>Precio Neto</th><th>Alíc. IVA</th><th>IVA</th><th>Subtotal Final</th></tr>`
+            : `<tr><th colspan="2">Artículo Oficial LAMDA</th><th>Cant.</th><th>Precio Lista 8 (c/IVA)</th><th>Subtotal</th></tr>`;
+
+        const rows = items.map(it => {
+            const alicTxt = `${Number(it.porcentaje_iva || 21) % 1 === 0 ? Number(it.porcentaje_iva).toFixed(0) : formatNumber(it.porcentaje_iva)}%`;
+            if (discriminar) {
+                return `
+                    <tr>
+                        <td class="articulo-cell">
+                            <span class="articulo-descripcion">${escapeHtml(it.descripcion_oficial_lamda)}</span>
+                            <small class="articulo-codigo">(${escapeHtml(it.sku)})</small>
+                        </td>
+                        <td class="text-center">${formatNumber(it.cantidad)}</td>
+                        <td class="text-right">$${formatNumber(it.p_unit_neto)}</td>
+                        <td class="text-center">${alicTxt}</td>
+                        <td class="text-right">$${formatNumber(it.imp_iva)}</td>
+                        <td class="text-right total-cell">$${formatNumber(it.subtotal_final)}</td>
+                    </tr>
+                `;
+            }
+            return `
+                <tr>
+                    <td class="articulo-cell" colspan="2">
+                        <span class="articulo-descripcion">${escapeHtml(it.descripcion_oficial_lamda)}</span>
+                        <small class="articulo-codigo">(${escapeHtml(it.sku)})</small>
+                    </td>
+                    <td class="text-center">${formatNumber(it.cantidad)}</td>
+                    <td class="text-right">$${formatNumber(it.precio_unitario_final)}</td>
+                    <td class="text-right total-cell">$${formatNumber(it.subtotal_final)}</td>
+                </tr>
+            `;
+        }).join('');
+
+        const alicuotasRows = discriminar && Array.isArray(nr.alicuotas_lamda_nodo) && nr.alicuotas_lamda_nodo.length > 0
+            ? nr.alicuotas_lamda_nodo.map(al => `
+                <tr class="totales-row">
+                    <td colspan="${discriminar ? 5 : 4}" class="text-right"><strong>Base Neto ${escapeHtml(al.etiqueta.replace('IVA ', ''))} + ${escapeHtml(al.etiqueta)}:</strong></td>
+                    <td class="text-right">$${formatNumber(al.imp_neto)} + $${formatNumber(al.imp_iva)}</td>
+                </tr>
+            `).join('')
+            : '';
+
+        const modalEmpaqueTxt = liq.empaque_modalidad === 'INSUMO_PROPIO'
+            ? 'Insumo propio del Nodo'
+            : (liq.es_cortesia ? 'Incluida LAMDA (Bonificada)' : 'Incluida LAMDA');
+
+        cuerpoHTML = `
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                <div style="font-size:0.84rem; color:#334155;">
+                    <strong>Receptor B2B:</strong> ${escapeHtml(nodo.nombre_marca || 'Nodo')} ${nodo.codigo_bunker_cliente ? `(${escapeHtml(nodo.codigo_bunker_cliente)})` : ''} · Lista 8 oficial LAMDA
+                </div>
+                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <label style="display:inline-flex; align-items:center; gap:6px; font-size:0.82rem; font-weight:700; color:#1e293b; cursor:pointer; background:#f8fafc; padding:4px 10px; border:1px solid #cbd5e1; border-radius:6px;">
+                        <input type="checkbox" ${discriminar ? 'checked' : ''} onchange="toggleDiscriminarIvaNodo(${pid}, this.checked)">
+                        <span>Discriminar IVA por alícuota</span>
+                    </label>
+                    <button type="button" class="btn-consolidado-primary" style="padding:5px 10px; font-size:0.8rem;" onclick="abrirImpresionVistaNodo(${pid}, 'lamda_nodo', false)">
+                        🖨️ Imprimir / PDF LAMDA → Nodo
+                    </button>
+                    <button type="button" class="btn-consolidado-send" style="padding:5px 10px; font-size:0.8rem;" onclick="abrirImpresionVistaNodo(${pid}, 'lamda_nodo', true)">
+                        📨 Enviar al Gestor
+                    </button>
+                </div>
+            </div>
+            <div class="detalles-table-container">
+                <table class="detalles-table">
+                    <thead>${headers}</thead>
+                    <tbody>${rows}</tbody>
+                    <tfoot>
+                        ${discriminar ? `
+                        <tr class="totales-row">
+                            <td colspan="5" class="text-right"><strong>Subtotal Mercadería Neto + IVA (Lista 8):</strong></td>
+                            <td class="text-right">$${formatNumber(nr.subtotal_neto_mercaderia)} + $${formatNumber(nr.subtotal_iva_mercaderia)} = <strong>$${formatNumber(nr.subtotal_final_mercaderia)}</strong></td>
+                        </tr>` : ''}
+                        ${alicuotasRows}
+                    </tfoot>
+                </table>
+            </div>
+            <div class="nodo-liq-grid">
+                <div class="nodo-liq-item">
+                    <span class="nodo-liq-label">Mercadería Lista 8 (c/IVA)</span>
+                    <span class="nodo-liq-val">$${formatNumber(liq.total_base_lamda)}</span>
+                </div>
+                <div class="nodo-liq-item">
+                    <span class="nodo-liq-label">Empaque (${escapeHtml(modalEmpaqueTxt)})</span>
+                    <span class="nodo-liq-val">$${formatNumber(liq.costo_empaque_neto)} + $${formatNumber(liq.iva_empaque)} IVA = $${formatNumber(liq.costo_empaque_lamda)}</span>
+                </div>
+                <div class="nodo-liq-item">
+                    <span class="nodo-liq-label">Retención Fiscal Margen (IVA + IIBB)</span>
+                    <span class="nodo-liq-val">$${formatNumber(liq.retencion_iva_margen)} + $${formatNumber(liq.retencion_iibb_margen)} = $${formatNumber(liq.retencion_fiscal_margen)}</span>
+                </div>
+                ${(Number(liq.costo_flete_lamda || 0) > 0 || Number(liq.cobertura_fiscal_flete || 0) > 0) ? `
+                <div class="nodo-liq-item">
+                    <span class="nodo-liq-label">Logística / Flete LAMDA</span>
+                    <span class="nodo-liq-val">$${formatNumber(Number(liq.costo_flete_lamda || 0) + Number(liq.cobertura_fiscal_flete || 0))}</span>
+                </div>` : ''}
+                <div class="nodo-liq-item" style="background:${liq.es_cortesia ? '#fdf2f8' : '#eef2ff'}; padding:6px 10px; border-radius:6px;">
+                    <span class="nodo-liq-label">Cargo Total LAMDA → ${escapeHtml(nodo.nombre_marca || 'Nodo')}</span>
+                    <span class="nodo-liq-val" style="color:${liq.es_cortesia ? '#9d174d' : '#312e81'}; font-size:1rem;">
+                        ${liq.es_cortesia ? '$0,00 · 🎁 Cortesía bonificada' : '$' + formatNumber(liq.cargo_total_nodo)}
+                    </span>
+                </div>
+            </div>
+        `;
+    } else {
+        const itemsB2c = nr.items_nodo_vecino_b2c || [];
+        const rowsB2c = itemsB2c.map(it => `
+            <tr>
+                <td class="articulo-cell" colspan="2"><span class="articulo-descripcion">${escapeHtml(it.nombre_vidriera)}</span></td>
+                <td class="text-center">${formatNumber(it.cantidad)}</td>
+                <td class="text-right">$${formatNumber(it.precio_unitario_vecino)}</td>
+                <td class="text-right total-cell">$${formatNumber(it.subtotal_vecino)}</td>
+            </tr>
+        `).join('');
+
+        cuerpoHTML = `
+            <div class="nodo-mb-preview-head" style="border-left-color:${escapeHtml(colorMarca)};">
+                <div>
+                    <strong style="color:${escapeHtml(colorMarca)}; font-size:0.95rem;">${escapeHtml(nodo.nombre_marca || 'Tienda')}</strong>
+                    <span style="color:#64748b; margin-left:6px;">Pedido ${escapeHtml(nr.codigo_pedido || ('#' + pid))}</span>
+                    <div style="font-size:0.82rem; color:#334155; margin-top:3px;">
+                        <strong>Cliente final:</strong> ${escapeHtml(vec.nombre || 'Consumidor Final')}
+                        ${vec.telefono ? ` · 📱 ${escapeHtml(vec.telefono)}` : ''}
+                        ${vec.direccion ? ` · 📍 ${escapeHtml(vec.direccion)}` : ''}
+                    </div>
+                </div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <button type="button" class="btn-consolidado-primary" style="background:${escapeHtml(colorMarca)}; padding:5px 10px; font-size:0.8rem;" onclick="abrirImpresionVistaNodo(${pid}, 'nodo_vecino_b2c', false)">
+                        🖨️ Imprimir / PDF Marca Blanca
+                    </button>
+                    <button type="button" class="btn-consolidado-send" style="padding:5px 10px; font-size:0.8rem;" onclick="abrirImpresionVistaNodo(${pid}, 'nodo_vecino_b2c', true)">
+                        📨 Enviar al Comprador
+                    </button>
+                </div>
+            </div>
+            <div class="detalles-table-container">
+                <table class="detalles-table">
+                    <thead>
+                        <tr>
+                            <th colspan="2">Producto</th>
+                            <th>Cantidad</th>
+                            <th>Precio Unit.</th>
+                            <th>Subtotal</th>
+                        </tr>
+                    </thead>
+                    <tbody>${rowsB2c}</tbody>
+                    <tfoot>
+                        ${Number(liq.cargo_envio_vecino || 0) > 0 ? `
+                        <tr class="totales-row">
+                            <td colspan="4" class="text-right"><strong>Envío a domicilio:</strong></td>
+                            <td class="text-right">$${formatNumber(liq.cargo_envio_vecino)}</td>
+                        </tr>` : ''}
+                        <tr class="totales-row" style="background:#f1f5f9;">
+                            <td colspan="4" class="text-right"><strong>${liq.es_cortesia ? 'VALOR DE REFERENCIA (Pedido bonificado / Sin cargo):' : 'TOTAL CLIENTE FINAL:'}</strong></td>
+                            <td class="text-right total-cell"><strong>$${formatNumber(liq.total_vecino)}</strong></td>
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
+        `;
+    }
+
+    return `
+        <div class="nodo-dual-panel">
+            <div class="nodo-dual-topbar">
+                <div class="nodo-dual-tabs">
+                    <button type="button" class="nodo-dual-tab-btn ${tabActivo === 'lamda_nodo' ? 'active' : ''}" onclick="cambiarTabDetalleNodo(${pid}, 'lamda_nodo')">
+                        🏭 LAMDA → ${escapeHtml(nodo.nombre_marca || 'Nodo')} (B2B)
+                    </button>
+                    <button type="button" class="nodo-dual-tab-btn ${tabActivo === 'nodo_vecino_b2c' ? 'active' : ''}" onclick="cambiarTabDetalleNodo(${pid}, 'nodo_vecino_b2c')">
+                        🛍️ ${escapeHtml(nodo.nombre_marca || 'Nodo')} → Cliente Final (Marca Blanca)
+                    </button>
+                </div>
+                <span style="font-size:0.78rem; color:#64748b; font-weight:600;">
+                    Presupuesto espejo #${pid} · ${escapeHtml(nr.codigo_pedido || '')}
+                </span>
+            </div>
+            ${cuerpoHTML}
+        </div>
+    `;
+}
+
 /**
  * Renderizar detalles de artículos
  */
 function renderDetallesArticulos(data) {
     console.log('🔍 [PRESUPUESTOS-JS] Renderizando detalles de artículos...');
 
-    const { presupuesto, detalles, total_articulos } = data;
+    const { presupuesto, detalles, total_articulos, nodo_resumen } = data;
+    appState.detallesCachePorId[presupuesto.id] = data;
+
+    if (nodo_resumen && nodo_resumen.es_pedido_nodo) {
+        return renderNodoDualPanel(data);
+    }
 
     if (!detalles || detalles.length === 0) {
         return `
@@ -2643,6 +3181,7 @@ function restoreFilterControls(filtros) {
     const selectOrigen = document.getElementById('filtro-canal-origen');
     if (selectOrigen && filtros.canal_origen !== undefined) {
         selectOrigen.value = filtros.canal_origen;
+        actualizarChipsOrigenUI();
         console.log(`✅ [FILTROS-PERSIST] Canal origen restaurado: ${filtros.canal_origen}`);
     }
 
@@ -2748,7 +3287,7 @@ function updateStandByAccordion() {
     if (standByPresupuestos.length === 0) {
         tbody.innerHTML = `
             <tr>
-                <td colspan="6" class="no-data">
+                <td colspan="7" class="no-data">
                     No hay presupuestos sin confirmar
                 </td>
             </tr>
@@ -2756,84 +3295,8 @@ function updateStandByAccordion() {
         return;
     }
 
-    // Renderizar filas reutilizando la misma lógica que la tabla principal
-    tbody.innerHTML = standByPresupuestos.map(item => {
-        let categoriaDisplay = escapeHtml(item.categoria || 'Sin tipo');
-        if (categoriaDisplay.toLowerCase() === 'factura') {
-            categoriaDisplay += (item.condicion_iva === 'Responsable Inscripto') ? ' A' : ' B';
-        }
-        const esAnuladoCliente = item.estado === 'Anulado por el Cliente';
-        const esStandby = true;
-        return `
-        <tr class="slide-up fila-standby" data-presupuesto-id="${item.id}" style="${esAnuladoCliente ? 'opacity: 0.55; background-color: rgba(239, 68, 68, 0.05); border-left: 4px solid #ef4444;' : 'border-left: 4px solid #ff9800;'}">
-            <td class="text-center">
-                <button class="btn-expand" onclick="toggleDetalles(${item.id})" title="Ver detalles de artículos">
-                    <span class="expand-icon">+</span>
-                </button>
-            </td>
-            <td>${categoriaDisplay}</td>
-            <td>${escapeHtml(item.concepto || 'Sin cliente')} ${item.cliente_id ? `- ${item.cliente_id}` : ''}</td>
-            <td>${formatDateDDMMYYYYWithTime(item.fecha_registro)}</td>
-            <td class="text-right"><strong>$${formatNumber(item.total_final !== undefined ? item.total_final : (item.monto || 0))}</strong></td>
-            <td class="text-center">
-                <span class="estado-badge estado-${(item.estado || 'sin-estado').toLowerCase().replace(/\s+/g, '-')}"
-                      style="${esAnuladoCliente ? 'background-color: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; font-weight: bold; padding: 0.25rem 0.6rem; border-radius: 4px; display: inline-block;' : ''}">
-                    ${item.estado === 'Sin Confirmar' ? '⏳ Sin Confirmar' : escapeHtml(item.estado || 'Sin estado')}
-                </span>
-                ${item.secuencia === 'Standby' && item.estado !== 'Sin Confirmar' ? `
-                <span class="estado-badge estado-sin-confirmar" style="display:block; margin-top:5px; background-color: #fff3e0; color: #e65100; border: 1px solid #ffe0b2; font-weight: bold; font-size: 0.75rem;">
-                    ⏳ En Standby
-                </span>` : ''}
-                ${item.agente === 'Portal B2B' ?
-                `<span class="estado-badge" style="display:block; margin-top:5px; background-color: ${esStandby ? '#fffbeb' : '#e8f0fe'}; color: ${esStandby ? '#b45309' : '#1a73e8'}; border: 1px solid ${esStandby ? '#fcd34d' : '#d2e3fc'}; font-weight: bold; font-size: 0.75rem;">
-                    ${esStandby ? (String(item.nota || '').startsWith('[Archivado por cliente]') ? '🗂️ Archivado por Cliente (Portal)' : '⏳ Standby Cliente (Portal)') : '🌐 Creado en Portal'}
-                </span>` : ''}
-                ${item.modificado_portal ?
-                `<span class="estado-badge" style="display:block; margin-top:5px; background-color: #fff3cd; color: #856404; border: 1px solid #ffeeba; font-weight: bold; font-size: 0.75rem;">
-                    🌐 Modificado en Portal
-                </span>` : ''}
-            </td>
-            <td class="text-center">
-                <div class="action-buttons" style="display: flex; gap: 8px; justify-content: center; align-items: center;">
-                    ${(item.estado === 'Anulado por el Cliente' || item.estado === 'Anulado') ? `
-                    <button class="btn-action btn-archive" onclick="archivarPresupuesto(${item.id})" title="Archivar presupuesto" style="background-color: transparent; border: 1px solid #e67e22; border-radius: 4px; cursor: pointer; color: #e67e22; display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; font-size: 0.85rem; height: 32px; gap: 4px;">
-                        <span>🗂️ Archivar</span>
-                    </button>
-                    ` : (Boolean(item.nodo_pedido_id) && ['ESPERANDO_TRANSFERENCIA', 'CORTE_VENCIDO_SIN_PAGO', 'SUSPENDIDO_NODO'].includes(String(item.estado_logistico || '').toUpperCase()) ? `
-                    <span class="estado-badge" style="background:${item.estado_logistico === 'CORTE_VENCIDO_SIN_PAGO' ? '#fee2e2;color:#991b1b;' : '#fef3c7;color:#92400e;'} padding:4px 8px; border-radius:4px; font-size:0.78rem; font-weight:700;">
-                        🔒 ${item.estado_logistico === 'SUSPENDIDO_NODO' ? 'Pausado por Nodo' : (item.estado_logistico === 'CORTE_VENCIDO_SIN_PAGO' ? 'Corte Vencido' : 'Esperando Pago')}${item.nodo_fecha_corte_label ? ` · ${escapeHtml(item.nodo_fecha_corte_label)}` : ''}
-                    </span>
-                    <button class="btn-action" onclick="window.abrirModalAvisoPagoVecinoNodo && window.abrirModalAvisoPagoVecinoNodo(${Number(item.nodo_pedido_id)})" style="background:#0f766e; color:#fff; border:none; border-radius:4px; cursor:pointer; padding:4px 10px; font-size:0.82rem; font-weight:700; height:32px;">
-                        📢 Avisar Pago
-                    </button>
-                    ${item.nodo_permitir_validacion_pago_manual ? `
-                    <button class="btn-action" data-testid="btn-validar-pago-manual-standby-modal-${Number(item.nodo_pedido_id)}" onclick="window.abrirModalValidarPagoManualNodo && window.abrirModalValidarPagoManualNodo(${Number(item.nodo_pedido_id)}, { onValidated: () => typeof cargarPresupuestos === 'function' ? cargarPresupuestos() : location.reload() })" style="background:#047857; color:#fff; border:none; border-radius:4px; cursor:pointer; padding:4px 10px; font-size:0.82rem; font-weight:800; height:32px;">
-                        ✅ Validar pago manual y dar curso
-                    </button>` : ''}
-                    ` : `
-                    <button class="btn-action btn-confirmar-standby" onclick="cambiarEstadoStandby(${item.id}, false)" title="Confirmar presupuesto (Activar para Producción y Promociones)" style="background:transparent; border:1px solid #28a745; border-radius: 4px; cursor:pointer; color: #28a745; display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; font-size: 0.85rem; height: 32px; gap: 4px;">
-                        <span>▶️ Confirmar</span>
-                    </button>
-                    <button class="btn-action btn-print" onclick="imprimirPresupuestoDesdeTabla(${item.id})" title="Imprimir presupuesto">
-                        Imprimir
-                    </button>
-                    <button class="btn-action btn-edit" onclick="editarPresupuesto(${item.id})" title="Editar presupuesto">
-                        Editar
-                    </button>
-                    <button class="btn-action btn-delete" onclick="anularPresupuesto(${item.id})" title="Anular presupuesto">
-                        Eliminar
-                    </button>
-                    `)}
-                </div>
-            </td>
-        </tr>
-        <tr class="detalles-row" id="detalles-${item.id}" style="display: none;">
-            <td colspan="7" class="detalles-container">
-                <div class="loading-detalles">Cargando detalles...</div>
-            </td>
-        </tr>
-        `;
-    }).join('');
+    // Renderizar filas reutilizando el renderizador unificado
+    tbody.innerHTML = standByPresupuestos.map(item => renderFilaPresupuestoHTML(item, { esStandbyContext: true })).join('');
 
     console.log('✅ [ACCORDION] Acordeón actualizado con presupuestos sin confirmar');
 }

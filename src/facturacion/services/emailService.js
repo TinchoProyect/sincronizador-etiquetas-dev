@@ -35,8 +35,11 @@ function esModoPruebaNubeEmail() {
     return false;
 }
 
-const enviarEmail = async ({ to, subject, htmlBody, attachments = [] }) => {
+const enviarEmail = async ({ to, subject, htmlBody, attachments = [], fromName = null, omitirLogoLamda = false }) => {
     console.log(`✉️ [EMAIL-SERVICE] Intentando enviar correo a: ${to} | Asunto: "${subject}"`);
+    const displayFromName = (fromName && String(fromName).trim())
+        ? String(fromName).trim().replace(/"/g, '')
+        : 'Sistema LAMDA';
     
     if (!to || !to.trim()) {
         throw new Error('No se especificaron destinatarios de correo electrónico.');
@@ -62,6 +65,8 @@ const enviarEmail = async ({ to, subject, htmlBody, attachments = [] }) => {
             recipients,
             subject,
             htmlBody,
+            fromDisplay: displayFromName,
+            omitirLogoLamda: Boolean(omitirLogoLamda),
             attachmentsCount: docAttachments.length,
             attachmentFilenames: docAttachments.map(a => a.filename)
         };
@@ -88,22 +93,24 @@ const enviarEmail = async ({ to, subject, htmlBody, attachments = [] }) => {
     }
 
     // Inyectar el logotipo corporativo como adjunto CID de forma automática si no está ya
-    const fs = require('fs');
-    const path = require('path');
-    const pathLogo = path.join(__dirname, '../../app-etiquetas/img/logo_LAMDA.png');
-    if (fs.existsSync(pathLogo) && !attachments.some(a => a.cid === 'logo-lamda')) {
-        attachments.push({
-            filename: 'logo_LAMDA.png',
-            path: pathLogo,
-            cid: 'logo-lamda'
-        });
+    if (!omitirLogoLamda) {
+        const fs = require('fs');
+        const path = require('path');
+        const pathLogo = path.join(__dirname, '../../app-etiquetas/img/logo_LAMDA.png');
+        if (fs.existsSync(pathLogo) && !attachments.some(a => a.cid === 'logo-lamda')) {
+            attachments.push({
+                filename: 'logo_LAMDA.png',
+                path: pathLogo,
+                cid: 'logo-lamda'
+            });
+        }
     }
 
     const transporter = getTransporter();
     const fromUser = process.env.GMAIL_USER || 'miserrano75@gmail.com';
 
     const mailOptions = {
-        from: `"Sistema LAMDA" <${fromUser}>`,
+        from: `"${displayFromName}" <${fromUser}>`,
         to: finalRecipients.join(', '),
         subject: finalSubject,
         html: finalHtmlBody,
@@ -487,11 +494,83 @@ const enviarResumenCuentaPdf = async (cliente, pdfBuffer, destinatarios, fechaCo
  * @param {string} destinatarios - Emails separados por comas
  * @param {string} nroComprobante - Número del presupuesto
  */
-const enviarPresupuestoPdf = async (cliente, pdfBuffer, destinatarios, nroComprobante) => {
-    const clienteNombre = cliente.cliente_nombre || cliente.razon_social || 'Cliente';
+const enviarPresupuestoPdf = async (cliente, pdfBuffer, destinatarios, nroComprobante, opciones = {}) => {
+    const {
+        mensajeTexto = '',
+        filenameOverride = null,
+        marcaBlancaNodo = null
+    } = opciones || {};
+
+    const escHtml = (str) => String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+
+    const clienteNombre = cliente?.cliente_nombre || cliente?.razon_social || 'Cliente';
+
+    if (marcaBlancaNodo && typeof marcaBlancaNodo === 'object') {
+        const cleanMarca = String(marcaBlancaNodo.nombre_marca || 'Tienda').replace(/lamda/gi, '').replace(/\s{2,}/g, ' ').trim() || 'Tienda';
+        const colorBrand = /^#[0-9a-fA-F]{3,8}$/.test(String(marcaBlancaNodo.color_primario || '')) ? marcaBlancaNodo.color_primario : '#4f46e5';
+        const codPed = String(marcaBlancaNodo.codigo_pedido || nroComprobante || '').replace(/lamda/gi, '').trim();
+        const telNodo = String(marcaBlancaNodo.gestor_telefono || '').replace(/lamda/gi, '').trim();
+        const clientClean = String(clienteNombre).replace(/lamda/gi, '').trim() || 'Cliente';
+        const bodyMsgClean = String(mensajeTexto || `Te enviamos el resumen de tu pedido ${codPed} de ${cleanMarca}. ¡Muchas gracias!`)
+            .replace(/lamda/gi, '')
+            .replace(/\s{2,}/g, ' ')
+            .trim();
+
+        const subjectMb = `${cleanMarca} - Resumen de Pedido ${codPed}`;
+        const htmlMb = `
+        <!DOCTYPE html>
+        <html lang="es">
+        <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+        <body style="font-family:'Segoe UI',Arial,sans-serif;background:#f8fafc;color:#1e293b;margin:0;padding:24px;">
+            <div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:12px;border:1px solid #e2e8f0;overflow:hidden;">
+                <div style="background:${colorBrand};color:#ffffff;padding:22px 24px;text-align:center;">
+                    <h1 style="margin:0;font-size:21px;font-weight:700;">${escHtml(cleanMarca)}</h1>
+                    <p style="margin:6px 0 0;font-size:13px;opacity:0.92;">Resumen de Pedido ${escHtml(codPed)}</p>
+                </div>
+                <div style="padding:24px;">
+                    <p style="margin:0 0 12px;font-size:15px;">Hola <strong>${escHtml(clientClean)}</strong>,</p>
+                    <p style="margin:0 0 16px;font-size:14px;line-height:1.55;color:#334155;">${escHtml(bodyMsgClean).replace(/\n/g, '<br>')}</p>
+                    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px;font-size:13px;">
+                        <div><strong>Tienda:</strong> ${escHtml(cleanMarca)}</div>
+                        <div style="margin-top:4px;"><strong>Pedido N°:</strong> ${escHtml(codPed)}</div>
+                    </div>
+                </div>
+                <div style="background:#f1f5f9;color:#64748b;padding:14px 24px;text-align:center;font-size:12px;border-top:1px solid #e2e8f0;">
+                    <p style="margin:0;">${escHtml(cleanMarca)}${telNodo ? ` · WhatsApp: ${escHtml(telNodo)}` : ''}</p>
+                </div>
+            </div>
+        </body>
+        </html>`;
+
+        if (/lamda/i.test(subjectMb) || /lamda/i.test(htmlMb)) {
+            throw new Error('Violación de Marca Blanca detectada al componer email B2C.');
+        }
+
+        const safeFileMb = (filenameOverride && !/lamda/i.test(filenameOverride))
+            ? filenameOverride
+            : `Resumen_${codPed.replace(/\s+/g, '_')}.pdf`;
+
+        return await enviarEmail({
+            to: destinatarios,
+            subject: subjectMb,
+            htmlBody: htmlMb,
+            fromName: cleanMarca,
+            omitirLogoLamda: true,
+            attachments: [{
+                filename: safeFileMb,
+                content: pdfBuffer,
+                contentType: 'application/pdf'
+            }]
+        });
+    }
+
     const subject = `LAMDA - Envío de Presupuesto N° ${nroComprobante}`;
-    
-    const mensajePrincipal = `Le hacemos llegar el presupuesto solicitado para sus operaciones comerciales.`;
+    const mensajePrincipal = (mensajeTexto && String(mensajeTexto).trim())
+        ? escHtml(String(mensajeTexto).trim()).replace(/\n/g, '<br>')
+        : `Le hacemos llegar el presupuesto solicitado para sus operaciones comerciales.`;
     
     const datosDetalle = [
         { label: 'Cliente', value: clienteNombre },
@@ -507,7 +586,7 @@ const enviarPresupuestoPdf = async (cliente, pdfBuffer, destinatarios, nroCompro
         piePagina: 'LAMDA Presupuestos | Av. 19 Nº 406 | Tel: 221-6615746'
     });
 
-    const safeFilename = `Presupuesto_${nroComprobante}_${clienteNombre.replace(/\s+/g, '_')}.pdf`;
+    const safeFilename = filenameOverride || `Presupuesto_${nroComprobante}_${clienteNombre.replace(/\s+/g, '_')}.pdf`;
 
     const attachments = [{
         filename: safeFilename,

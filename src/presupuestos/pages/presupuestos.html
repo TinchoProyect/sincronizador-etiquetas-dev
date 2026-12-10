@@ -5,7 +5,7 @@
     <script src="/lamda-cloud-runtime.js?v=20261130_estacion_deposito"></script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="stylesheet" href="/css/presupuestos.css?v=032_etapa3_mobile">
+    <link rel="stylesheet" href="/css/presupuestos.css?v=20261210_nodos_doble_relacion">
     <link rel="stylesheet" href="../css/action-buttons.css">
     <link rel="icon" type="image/x-icon" href="/favicon.ico?v=2">
 </head>
@@ -72,12 +72,34 @@
                 </button>
             </div>
 
+            <!-- Barra Rápida de Origen (Directos LAMDA vs Nodos) -->
+            <div class="origen-nodos-strip" id="origen-nodos-strip">
+                <div class="origen-chips-left" id="origen-chips-container">
+                    <button type="button" class="origen-chip active" data-origen="" onclick="seleccionarChipOrigen('')">
+                        Todos
+                    </button>
+                    <button type="button" class="origen-chip" data-origen="directos_lamda" onclick="seleccionarChipOrigen('directos_lamda')">
+                        🏢 Directos LAMDA
+                    </button>
+                    <button type="button" class="origen-chip" data-origen="nodos" onclick="seleccionarChipOrigen('nodos')">
+                        🛍️ Todos los Nodos
+                    </button>
+                    <span id="chips-nodos-dinamicos" style="display:inline-flex; gap:6px; flex-wrap:wrap; align-items:center;"></span>
+                </div>
+                <div class="origen-actions-right">
+                    <label class="toggle-agrupar-nodo" title="Sub-agrupar las filas por Nodo con subtotal y acceso directo a Consolidado">
+                        <input type="checkbox" id="chk-agrupar-por-nodo" onchange="toggleAgruparPorNodo(this.checked)">
+                        <span>📂 Agrupar por Nodo</span>
+                    </label>
+                </div>
+            </div>
+
             <!-- Filtros Modernos Dinámicos LAMDA -->
             <div class="filters-section-compact">
                 <div class="filters-primary-row">
                     <div class="filter-item filter-item-search">
                         <label for="buscar-cliente">🔍 Buscar Cliente / Pedido:</label>
-                        <input type="text" id="buscar-cliente" placeholder="ID (ej: 621), pedido (ej: 8234798) o nombre..." autocomplete="off">
+                        <input type="text" id="buscar-cliente" placeholder="ID (ej: 621), pedido (ej: 8234798), vecino o #NB..." autocomplete="off">
                     </div>
                     <div class="filter-item filter-item-search">
                         <label for="buscar-articulo">📦 Buscar por Artículo (Universal):</label>
@@ -93,8 +115,11 @@
                         <label for="filtro-canal-origen">🌐 Canal / Origen:</label>
                         <select id="filtro-canal-origen">
                             <option value="">Todos los orígenes</option>
+                            <option value="directos_lamda">🏢 Directos LAMDA</option>
+                            <option value="nodos">🛍️ Todos los Nodos</option>
                             <option value="portal">🌐 Involucra Portal B2B</option>
                             <option value="local">🏢 Local / Taller (Manual)</option>
+                            <optgroup id="optgroup-nodos-canal" label="Nodos Individuales"></optgroup>
                         </select>
                     </div>
                     <div class="filter-item">
@@ -124,23 +149,42 @@
                 </div>
             </div>
 
+            <!-- Barra Contextual de Consolidado LAMDA -> Nodo -->
+            <div id="barra-consolidado-nodo" class="barra-consolidado-nodo" style="display: none;">
+                <div class="barra-consolidado-info">
+                    <span id="consolidado-nodo-badge" class="nodo-pill-badge">🛍️ Nodo</span>
+                    <span id="consolidado-seleccion-resumen">0 presupuestos seleccionados</span>
+                </div>
+                <div class="barra-consolidado-actions">
+                    <button type="button" class="btn-consolidado-primary" onclick="abrirConsolidadoSeleccionado(false)">
+                        📊 Ver / Imprimir Consolidado LAMDA → Nodo
+                    </button>
+                    <button type="button" class="btn-consolidado-send" onclick="abrirConsolidadoSeleccionado(true)">
+                        📨 Enviar Consolidado al Gestor
+                    </button>
+                    <button type="button" class="btn-consolidado-clear" onclick="limpiarSeleccionConsolidado()">
+                        ✖ Limpiar selección
+                    </button>
+                </div>
+            </div>
+
             <!-- Tabla de presupuestos -->
             <div class="table-container">
                 <table id="tabla-presupuestos" class="presupuestos-table">
                     <thead>
                         <tr>
-                            <th width="60">Detalles</th>
-                            <th>Tipo de Comprobante</th>
-                            <th>Cliente</th>
+                            <th width="82">Detalles</th>
+                            <th>Tipo / Origen</th>
+                            <th>Cliente / Nodo</th>
                             <th>Fecha Registro</th>
-                            <th>Total Final</th>
+                            <th>Total</th>
                             <th>Estado</th>
-                            <th width="120">Acciones</th>
+                            <th width="140">Acciones</th>
                         </tr>
                     </thead>
                     <tbody id="tbody-presupuestos">
                         <tr>
-                            <td colspan="6" class="no-data">
+                            <td colspan="7" class="no-data">
                                 Haga clic en "Cargar Presupuestos" para ver los datos
                             </td>
                         </tr>
@@ -557,7 +601,7 @@
 
     <!-- Scripts -->
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
-    <script src="/js/presupuestos.js?v=033_standby_b2b"></script>
+    <script src="/js/presupuestos.js?v=20261210_nodos_doble_relacion"></script>
     <script src="/js/sync_config_modal.js?v=030_desc_esp_fix"></script>
     <script src="/js/politicasComercialesModal.js?v=031_politicas_max"></script>
     <script src="/api/produccion/nodos/components/nodoEnvioOmnicanalModal.js?v=1.3.0"></script>

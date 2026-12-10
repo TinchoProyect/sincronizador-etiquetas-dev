@@ -4750,6 +4750,39 @@ router.post('/comunicaciones/pedido/:pedidoId/aviso-pago-enviar', bloquearEnDomi
     }
 });
 
+// ==========================================
+// 👥 BASE DEDICADA DE CLIENTES FINALES DE NODOS (/clientes-nodos)
+// ==========================================
+router.get('/clientes-finales', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const data = await nodosService.listarClientesFinalesNodos(req.query || {});
+        return res.json(data);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en GET /clientes-finales:', error);
+        return res.status(error.statusCode || 500).json({ ok: false, error: error.message });
+    }
+});
+
+router.get('/clientes-finales/:vecinoId/ficha', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const data = await nodosService.obtenerFichaClienteFinalNodo(req.params.vecinoId);
+        return res.json(data);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en GET /clientes-finales/:vecinoId/ficha:', error);
+        return res.status(error.statusCode || 500).json({ ok: false, error: error.message });
+    }
+});
+
+router.patch('/clientes-finales/:vecinoId', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const data = await nodosService.actualizarDatosAdminClienteFinalNodo(req.params.vecinoId, req.body || {});
+        return res.json(data);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en PATCH /clientes-finales/:vecinoId:', error);
+        return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
 // Sirve el componente modal omnicanal compartido para :3000, :3002 y :3003
 router.get('/components/nodoEnvioOmnicanalModal.js', (_req, res) => {
     res.type('application/javascript');

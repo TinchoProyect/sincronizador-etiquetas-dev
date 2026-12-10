@@ -6,6 +6,147 @@ const {
     construirClausulasSqlBusquedaLamda,
     sqlSinTildes
 } = require('../../shared/busquedaArticuloHelper');
+const {
+    descomponerPrecioFinalConIva,
+    sanitizarSinLamda,
+    resolverLogoNodoParaFactura,
+    formatearTelefonoPublicoNodo,
+    construirDireccionReceptorNodo
+} = require('../../facturacion/services/nodoB2cFacturaHelper');
+
+const round2Presu = (v) => Math.round((Number(v) || 0) * 100) / 100;
+
+function construirLiquidacionLamdaNodoDesdeRow(row = {}) {
+    const estadoPago = String(row.nodo_estado_pago ?? row.estado_pago ?? '').trim().toUpperCase();
+    const esCortesia = Boolean(row.nodo_es_cortesia ?? row.es_cortesia) || estadoPago === 'CORTESIA_BONIFICADA';
+    const totalBaseLamda = round2Presu(row.nodo_total_base_lamda ?? row.total_base_lamda);
+    const retencionIvaMargen = esCortesia ? 0 : round2Presu(row.nodo_retencion_iva_margen ?? row.retencion_iva_margen);
+    const retencionIibbMargen = esCortesia ? 0 : round2Presu(row.nodo_retencion_iibb_margen ?? row.retencion_iibb_margen);
+    const retencionFiscalMargen = esCortesia ? 0 : round2Presu(row.nodo_retencion_fiscal_margen ?? row.retencion_fiscal_margen);
+    const costoEmpaqueNeto = round2Presu(row.nodo_costo_empaque_neto ?? row.costo_empaque_neto);
+    const ivaEmpaque = round2Presu(row.nodo_iva_empaque ?? row.iva_empaque);
+    const costoEmpaqueLamda = round2Presu(row.nodo_costo_empaque_lamda ?? row.costo_empaque_lamda);
+    const empaqueModalidad = String(row.nodo_empaque_modalidad ?? row.empaque_modalidad ?? 'INCLUIDA_LAMDA').trim().toUpperCase() || 'INCLUIDA_LAMDA';
+    const costoFleteLamda = round2Presu(row.nodo_costo_flete_lamda ?? row.costo_flete_lamda);
+    const coberturaFiscalFlete = esCortesia ? 0 : round2Presu(row.nodo_cobertura_fiscal_flete ?? row.cobertura_fiscal_flete);
+    const gananciaTotalGestor = esCortesia ? 0 : round2Presu(row.nodo_ganancia_total_gestor ?? row.ganancia_total_gestor);
+    const cargoEnvioVecino = round2Presu(row.nodo_cargo_envio_barrial ?? row.cargo_envio_barrial);
+    const montoAjusteCredito = round2Presu(row.nodo_monto_ajuste_credito ?? row.monto_ajuste_credito);
+    const totalVecino = round2Presu(row.nodo_total_vecino ?? row.total_vecino);
+
+    const cargoTotalNodo = esCortesia
+        ? 0
+        : round2Presu(totalBaseLamda + retencionFiscalMargen + costoFleteLamda + coberturaFiscalFlete + costoEmpaqueLamda);
+
+    return {
+        es_cortesia: esCortesia,
+        estado_pago: estadoPago || 'PENDIENTE',
+        medio_pago: String(row.nodo_medio_pago ?? row.medio_pago ?? '').trim(),
+        modalidad_entrega: String(row.nodo_modalidad_entrega ?? row.modalidad_entrega ?? '').trim(),
+        total_base_lamda: totalBaseLamda,
+        retencion_iva_margen: retencionIvaMargen,
+        retencion_iibb_margen: retencionIibbMargen,
+        retencion_fiscal_margen: retencionFiscalMargen,
+        costo_empaque_neto: costoEmpaqueNeto,
+        iva_empaque: ivaEmpaque,
+        costo_empaque_lamda: costoEmpaqueLamda,
+        empaque_modalidad: empaqueModalidad,
+        costo_flete_lamda: costoFleteLamda,
+        cobertura_fiscal_flete: coberturaFiscalFlete,
+        ganancia_total_gestor: gananciaTotalGestor,
+        cargo_envio_vecino: cargoEnvioVecino,
+        monto_ajuste_credito: montoAjusteCredito,
+        total_vecino: totalVecino,
+        cargo_total_nodo: cargoTotalNodo
+    };
+}
+
+function descomponerItemsConAlicuotasReales(items = [], { campoSubtotal = 'subtotal_final', campoCantidad = 'cantidad', omitirEnAlicuotas = null } = {}) {
+    const porAlicuota = new Map();
+    let subtotalNetoTotal = 0;
+    let subtotalIvaTotal = 0;
+    let subtotalFinalTotal = 0;
+
+    const itemsDescompuestos = items.map((it) => {
+        const qty = Number(it[campoCantidad] || 0);
+        const subtotalFinal = round2Presu(it[campoSubtotal]);
+        const porcRaw = it.porcentaje_iva !== undefined && it.porcentaje_iva !== null && it.porcentaje_iva !== ''
+            ? Number(it.porcentaje_iva)
+            : 21;
+        const porcIva = Number.isFinite(porcRaw) && porcRaw >= 0 ? round2Presu(porcRaw) : 21;
+        const descomp = descomponerPrecioFinalConIva(subtotalFinal, qty > 0 ? qty : 1, porcIva);
+        const pUnitFinal = qty > 0 ? round2Presu(subtotalFinal / qty) : subtotalFinal;
+
+        const saltarAlicuota = typeof omitirEnAlicuotas === 'function' ? omitirEnAlicuotas(it) : false;
+        if (!saltarAlicuota && subtotalFinal !== 0) {
+            const key = porcIva.toFixed(2);
+            const prev = porAlicuota.get(key) || {
+                porcentaje_iva: porcIva,
+                etiqueta: `IVA ${porcIva % 1 === 0 ? porcIva.toFixed(0) : String(porcIva).replace('.', ',')}%`,
+                imp_neto: 0,
+                imp_iva: 0,
+                imp_final: 0
+            };
+            prev.imp_neto = round2Presu(prev.imp_neto + descomp.imp_neto);
+            prev.imp_iva = round2Presu(prev.imp_iva + descomp.imp_iva);
+            prev.imp_final = round2Presu(prev.imp_final + descomp.imp_final);
+            porAlicuota.set(key, prev);
+
+            subtotalNetoTotal = round2Presu(subtotalNetoTotal + descomp.imp_neto);
+            subtotalIvaTotal = round2Presu(subtotalIvaTotal + descomp.imp_iva);
+            subtotalFinalTotal = round2Presu(subtotalFinalTotal + descomp.imp_final);
+        }
+
+        return {
+            ...it,
+            porcentaje_iva: porcIva,
+            precio_unitario_final: pUnitFinal,
+            p_unit_neto: descomp.p_unit,
+            imp_neto: descomp.imp_neto,
+            imp_iva: descomp.imp_iva,
+            imp_final: descomp.imp_final
+        };
+    });
+
+    const alicuotasResumen = Array.from(porAlicuota.values())
+        .sort((a, b) => Number(b.porcentaje_iva) - Number(a.porcentaje_iva));
+
+    return {
+        items: itemsDescompuestos,
+        alicuotas_resumen: alicuotasResumen,
+        subtotal_neto_mercaderia: subtotalNetoTotal,
+        subtotal_iva_mercaderia: subtotalIvaTotal,
+        subtotal_final_mercaderia: subtotalFinalTotal
+    };
+}
+
+function construirEmisorMarcaBlancaNodo(row = {}) {
+    const slug = String(row.nodo_slug || row.slug || '').trim();
+    const logoInfo = resolverLogoNodoParaFactura(slug);
+    const telPublico = formatearTelefonoPublicoNodo({
+        nodo_config_perfil_publico: row.nodo_config_perfil_publico || row.config_perfil_publico,
+        nodo_gestor_telefono: row.nodo_gestor_telefono || row.gestor_telefono
+    });
+    const cfg = (row.nodo_config_perfil_publico && typeof row.nodo_config_perfil_publico === 'object')
+        ? row.nodo_config_perfil_publico
+        : ((row.config_perfil_publico && typeof row.config_perfil_publico === 'object') ? row.config_perfil_publico : {});
+    const nombreMarca = sanitizarSinLamda(row.nodo_marca || row.nombre_marca, 'Tienda');
+    const subtituloMarca = sanitizarSinLamda(row.nodo_subtitulo_marca || row.subtitulo_marca || '', '');
+    const emailTienda = (cfg.mostrar_email_tienda && cfg.email_tienda) ? sanitizarSinLamda(cfg.email_tienda, '') : '';
+    return {
+        nodo_id: Number(row.nodo_id_resuelto || row.nodo_id || 0) || null,
+        slug,
+        codigo_nodo: String(row.nodo_codigo || row.codigo_nodo || '').trim(),
+        nombre_marca: nombreMarca,
+        subtitulo_marca: subtituloMarca,
+        color_primario: row.nodo_color_primario || row.color_primario || '#4f46e5',
+        gestor_nombre: sanitizarSinLamda(cfg.nombre_contacto_tienda || row.nodo_gestor_nombre || nombreMarca, nombreMarca),
+        gestor_telefono: sanitizarSinLamda(telPublico || '', ''),
+        gestor_email: emailTienda,
+        logo_data_url: logoInfo.dataUrl || null,
+        tienda_url: slug ? `/tienda/${slug}` : ''
+    };
+}
 
 let _jerarquiaB2BCache = { map: null, expiresAt: 0 };
 
@@ -143,8 +284,9 @@ const obtenerPresupuestos = async (req, res) => {
             articulo_search,
             // Nuevo parámetro de filtro por estado
             estado,
-            // Nuevos filtros modernos: Canal Origen (Portal B2B vs Local) y Canal Facturación
+            // Nuevos filtros modernos: Canal Origen (Portal B2B vs Local vs Nodos) y Canal Facturación
             canal_origen,
+            nodo_id,
             canal_facturacion,
             // Parámetros de paginación nuevos
             page = 1,
@@ -222,17 +364,44 @@ const obtenerPresupuestos = async (req, res) => {
                 p.estado_logistico,
                 p.agente,
                 npv.id AS nodo_pedido_id,
-                nm.id AS nodo_id,
-                nm.nombre_marca AS nodo_marca,
+                CASE
+                    WHEN npv.id IS NOT NULL THEN 'PEDIDO_VECINO'
+                    WHEN nm_directo.id IS NOT NULL THEN 'MAYORISTA_DIRECTO'
+                    ELSE 'DIRECTO_LAMDA'
+                END AS nodo_origen_tipo,
+                COALESCE(nm.id, nm_directo.id) AS nodo_id,
+                COALESCE(nm.slug, nm_directo.slug) AS nodo_slug,
+                COALESCE(nm.nombre_marca, nm_directo.nombre_marca) AS nodo_marca,
+                COALESCE(nm.color_primario, nm_directo.color_primario) AS nodo_color_primario,
+                COALESCE(nm.codigo_bunker_cliente, nm_directo.codigo_bunker_cliente) AS nodo_codigo_bunker,
                 npv.codigo_pedido AS nodo_codigo_pedido,
+                npv.vecino_id AS nodo_vecino_id,
                 npv.vecino_nombre AS nodo_vecino_nombre,
+                npv.vecino_telefono AS nodo_vecino_telefono,
+                npv.vecino_email AS nodo_vecino_email,
+                npv.modalidad_entrega AS nodo_modalidad_entrega,
+                npv.medio_pago AS nodo_medio_pago,
+                COALESCE(npv.es_cortesia, false) AS nodo_es_cortesia,
+                COALESCE(npv.total_base_lamda, 0) AS nodo_total_base_lamda,
+                COALESCE(npv.retencion_iva_margen, 0) AS nodo_retencion_iva_margen,
+                COALESCE(npv.retencion_iibb_margen, 0) AS nodo_retencion_iibb_margen,
+                COALESCE(npv.retencion_fiscal_margen, 0) AS nodo_retencion_fiscal_margen,
+                COALESCE(npv.costo_empaque_neto, 0) AS nodo_costo_empaque_neto,
+                COALESCE(npv.iva_empaque, 0) AS nodo_iva_empaque,
+                COALESCE(npv.costo_empaque_lamda, 0) AS nodo_costo_empaque_lamda,
+                COALESCE(npv.empaque_modalidad, 'INCLUIDA_LAMDA') AS nodo_empaque_modalidad,
+                COALESCE(npv.costo_flete_lamda, ep.costo_flete_lamda, 0) AS nodo_costo_flete_lamda,
+                COALESCE(ep.cobertura_fiscal_flete, 0) AS nodo_cobertura_fiscal_flete,
+                COALESCE(npv.ganancia_total_gestor, 0) AS nodo_ganancia_total_gestor,
+                COALESCE(npv.cargo_envio_barrial, 0) AS nodo_cargo_envio_barrial,
+                COALESCE(npv.monto_ajuste_credito, 0) AS nodo_monto_ajuste_credito,
                 npv.total_vecino AS nodo_total_vecino,
                 npv.estado_pago AS nodo_estado_pago,
                 npv.estado_operativo AS nodo_estado_operativo,
                 npv.fecha_corte_ciclo_label AS nodo_fecha_corte_label,
                 COALESCE(npv.ciclo_vencido_sin_pago, false) AS nodo_ciclo_vencido,
                 npv.ultimo_aviso_corte_enviado_at AS nodo_ultimo_aviso_at,
-                COALESCE((nm.modulos_activos->>'permitir_validacion_pago_manual')::boolean, false) AS nodo_permitir_validacion_pago_manual,
+                COALESCE((COALESCE(nm.modulos_activos, nm_directo.modulos_activos)->>'permitir_validacion_pago_manual')::boolean, false) AS nodo_permitir_validacion_pago_manual,
                 EXISTS (SELECT 1 FROM public.factura_facturas f WHERE f.presupuesto_id = p.id AND f.estado IN ('APROBADA', 'APROBADA_LOCAL')) as esta_facturado,
                 (
                     SELECT CASE 
@@ -281,18 +450,22 @@ const obtenerPresupuestos = async (req, res) => {
                      THEN TRIM(p.id_cliente)::integer
                      ELSE NULL END
             )
-            LEFT JOIN public.bunker_clientes bc ON (
-                (
-                    CASE WHEN bc.lomas_soft_id ~ '^[0-9]+$' AND LENGTH(bc.lomas_soft_id) < 10
-                         THEN bc.lomas_soft_id::integer
+            LEFT JOIN LATERAL (
+                SELECT bc_inner.*
+                FROM public.bunker_clientes bc_inner
+                WHERE (
+                    CASE WHEN bc_inner.lomas_soft_id ~ '^[0-9]+$' AND LENGTH(bc_inner.lomas_soft_id) < 10
+                         THEN bc_inner.lomas_soft_id::integer
                          ELSE NULL END
                 ) = (
                     CASE WHEN TRIM(p.id_cliente) ~ '^[0-9]+$' AND LENGTH(TRIM(p.id_cliente)) < 10
                          THEN TRIM(p.id_cliente)::integer
                          ELSE NULL END
                 )
-                OR bc.codigo_bunker_cliente = TRIM(p.id_cliente)
-            )
+                OR bc_inner.codigo_bunker_cliente = TRIM(p.id_cliente)
+                ORDER BY (bc_inner.codigo_bunker_cliente = TRIM(p.id_cliente)) DESC, bc_inner.id ASC
+                LIMIT 1
+            ) bc ON true
             LEFT JOIN (
                 SELECT presupuesto_id, MAX(id) as last_draft_id, MAX(COALESCE(updated_at, created_at)) as draft_date
                 FROM public.factura_facturas
@@ -300,7 +473,24 @@ const obtenerPresupuestos = async (req, res) => {
                 GROUP BY presupuesto_id
             ) draft ON draft.presupuesto_id = p.id
             LEFT JOIN public.nodos_pedidos_vecinos npv ON (npv.presupuesto_id_local = p.id OR npv.codigo_pedido = p.id_presupuesto_ext)
+            LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
             LEFT JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+            LEFT JOIN LATERAL (
+                SELECT nm2.id, nm2.slug, nm2.nombre_marca, nm2.color_primario,
+                       nm2.codigo_bunker_cliente, nm2.modulos_activos
+                FROM public.nodos_maestro nm2
+                WHERE COALESCE(nm2.activo, true) = true
+                  AND bc.id IS NOT NULL
+                  AND (
+                      nm2.bunker_cliente_id = bc.id
+                      OR nm2.codigo_bunker_cliente = bc.codigo_bunker_cliente
+                      OR (COALESCE(nm2.usar_cuenta_madre_unificada, false) = true AND nm2.cliente_madre_bunker_id = bc.id)
+                  )
+                ORDER BY
+                    CASE WHEN nm2.bunker_cliente_id = bc.id OR nm2.codigo_bunker_cliente = bc.codigo_bunker_cliente THEN 0 ELSE 1 END ASC,
+                    nm2.id ASC
+                LIMIT 1
+            ) nm_directo ON npv.id IS NULL
             WHERE p.activo = true AND (p.archivado IS NULL OR p.archivado = false)
         `;
 
@@ -335,14 +525,14 @@ const obtenerPresupuestos = async (req, res) => {
             query += ` AND (c.cliente_id = $${paramCount} OR (CASE WHEN TRIM(p.id_cliente) ~ '^[0-9]+$' AND LENGTH(TRIM(p.id_cliente)) < 10 THEN TRIM(p.id_cliente)::integer ELSE NULL END) = $${paramCount})`;
             params.push(parseInt(finalClienteId));
         } else if (clienteName) {
-            // Filtro por nombre/apellido/razon_social del cliente (clientes + bunker_clientes)
+            // Filtro por nombre/apellido/razon_social del cliente (clientes + bunker_clientes + vecino/marca del Nodo)
             paramCount++;
-            query += ` AND LOWER(COALESCE(c.nombre, '') || ' ' || COALESCE(c.apellido, '') || ' ' || COALESCE(c.otros, '') || ' ' || COALESCE(bc.cliente_nombre, '') || ' ' || COALESCE(bc.razon_social, '')) LIKE LOWER($${paramCount})`;
+            query += ` AND LOWER(COALESCE(c.nombre, '') || ' ' || COALESCE(c.apellido, '') || ' ' || COALESCE(c.otros, '') || ' ' || COALESCE(bc.cliente_nombre, '') || ' ' || COALESCE(bc.razon_social, '') || ' ' || COALESCE(npv.vecino_nombre, '') || ' ' || COALESCE(npv.codigo_pedido, '') || ' ' || COALESCE(nm.nombre_marca, '') || ' ' || COALESCE(nm_directo.nombre_marca, '')) LIKE LOWER($${paramCount})`;
             params.push(`%${clienteName}%`);
         } else if (concepto) {
             // Filtro legacy por concepto (mantener compatibilidad)
             paramCount++;
-            query += ` AND (LOWER(COALESCE(c.nombre, '')) LIKE LOWER($${paramCount}) OR LOWER(COALESCE(c.apellido, '')) LIKE LOWER($${paramCount}) OR LOWER(COALESCE(c.otros, '')) LIKE LOWER($${paramCount}) OR LOWER(COALESCE(bc.cliente_nombre, '')) LIKE LOWER($${paramCount}) OR LOWER(COALESCE(bc.razon_social, '')) LIKE LOWER($${paramCount}))`;
+            query += ` AND (LOWER(COALESCE(c.nombre, '')) LIKE LOWER($${paramCount}) OR LOWER(COALESCE(c.apellido, '')) LIKE LOWER($${paramCount}) OR LOWER(COALESCE(c.otros, '')) LIKE LOWER($${paramCount}) OR LOWER(COALESCE(bc.cliente_nombre, '')) LIKE LOWER($${paramCount}) OR LOWER(COALESCE(bc.razon_social, '')) LIKE LOWER($${paramCount}) OR LOWER(COALESCE(npv.vecino_nombre, '')) LIKE LOWER($${paramCount}) OR LOWER(COALESCE(npv.codigo_pedido, '')) LIKE LOWER($${paramCount}) OR LOWER(COALESCE(nm.nombre_marca, nm_directo.nombre_marca, '')) LIKE LOWER($${paramCount}))`;
             params.push(`%${concepto}%`);
         }
 
@@ -382,13 +572,27 @@ const obtenerPresupuestos = async (req, res) => {
             params.push(parseInt(presupuestoId));
         }
 
-        // Filtro por Canal / Origen (Portal B2B vs Local)
+        // Filtro por Canal / Origen (Portal B2B vs Local vs Directos LAMDA vs Nodos)
         if (canal_origen) {
             if (canal_origen === 'portal') {
                 query += ` AND (p.agente = 'Portal B2B' OR p.modificado_portal = true)`;
             } else if (canal_origen === 'local') {
                 query += ` AND (COALESCE(p.agente, '') != 'Portal B2B' AND (p.modificado_portal IS NULL OR p.modificado_portal = false))`;
+            } else if (canal_origen === 'directos_lamda') {
+                query += ` AND npv.id IS NULL AND nm_directo.id IS NULL`;
+            } else if (canal_origen === 'nodos') {
+                query += ` AND (npv.id IS NOT NULL OR nm_directo.id IS NOT NULL)`;
+            } else if (/^nodo:\d+$/i.test(String(canal_origen).trim())) {
+                const nidParam = parseInt(String(canal_origen).split(':')[1], 10);
+                paramCount++;
+                query += ` AND COALESCE(nm.id, nm_directo.id) = $${paramCount}`;
+                params.push(nidParam);
             }
+        }
+        if (nodo_id && /^\d+$/.test(String(nodo_id).trim())) {
+            paramCount++;
+            query += ` AND COALESCE(nm.id, nm_directo.id) = $${paramCount}`;
+            params.push(parseInt(String(nodo_id).trim(), 10));
         }
 
         // Filtro por Estado / Canal de Facturación
@@ -653,20 +857,39 @@ const obtenerPresupuestos = async (req, res) => {
                      THEN TRIM(p.id_cliente)::integer
                      ELSE NULL END
             )
-            LEFT JOIN public.bunker_clientes bc ON (
-                (
-                    CASE WHEN bc.lomas_soft_id ~ '^[0-9]+$' AND LENGTH(bc.lomas_soft_id) < 10
-                         THEN bc.lomas_soft_id::integer
+            LEFT JOIN LATERAL (
+                SELECT bc_inner.*
+                FROM public.bunker_clientes bc_inner
+                WHERE (
+                    CASE WHEN bc_inner.lomas_soft_id ~ '^[0-9]+$' AND LENGTH(bc_inner.lomas_soft_id) < 10
+                         THEN bc_inner.lomas_soft_id::integer
                          ELSE NULL END
                 ) = (
                     CASE WHEN TRIM(p.id_cliente) ~ '^[0-9]+$' AND LENGTH(TRIM(p.id_cliente)) < 10
                          THEN TRIM(p.id_cliente)::integer
                          ELSE NULL END
                 )
-                OR bc.codigo_bunker_cliente = TRIM(p.id_cliente)
-            )
+                OR bc_inner.codigo_bunker_cliente = TRIM(p.id_cliente)
+                ORDER BY (bc_inner.codigo_bunker_cliente = TRIM(p.id_cliente)) DESC, bc_inner.id ASC
+                LIMIT 1
+            ) bc ON true
             LEFT JOIN public.nodos_pedidos_vecinos npv ON (npv.presupuesto_id_local = p.id OR npv.codigo_pedido = p.id_presupuesto_ext)
             LEFT JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+            LEFT JOIN LATERAL (
+                SELECT nm2.id, nm2.nombre_marca
+                FROM public.nodos_maestro nm2
+                WHERE COALESCE(nm2.activo, true) = true
+                  AND bc.id IS NOT NULL
+                  AND (
+                      nm2.bunker_cliente_id = bc.id
+                      OR nm2.codigo_bunker_cliente = bc.codigo_bunker_cliente
+                      OR (COALESCE(nm2.usar_cuenta_madre_unificada, false) = true AND nm2.cliente_madre_bunker_id = bc.id)
+                  )
+                ORDER BY
+                    CASE WHEN nm2.bunker_cliente_id = bc.id OR nm2.codigo_bunker_cliente = bc.codigo_bunker_cliente THEN 0 ELSE 1 END ASC,
+                    nm2.id ASC
+                LIMIT 1
+            ) nm_directo ON npv.id IS NULL
             WHERE p.activo = true AND (p.archivado IS NULL OR p.archivado = false)
         `;
 
@@ -701,11 +924,11 @@ const obtenerPresupuestos = async (req, res) => {
             countParams.push(parseInt(finalClienteId));
         } else if (clienteName) {
             countParamCount++;
-            countQuery += ` AND LOWER(COALESCE(c.nombre, '') || ' ' || COALESCE(c.apellido, '') || ' ' || COALESCE(c.otros, '') || ' ' || COALESCE(bc.cliente_nombre, '') || ' ' || COALESCE(bc.razon_social, '')) LIKE LOWER($${countParamCount})`;
+            countQuery += ` AND LOWER(COALESCE(c.nombre, '') || ' ' || COALESCE(c.apellido, '') || ' ' || COALESCE(c.otros, '') || ' ' || COALESCE(bc.cliente_nombre, '') || ' ' || COALESCE(bc.razon_social, '') || ' ' || COALESCE(npv.vecino_nombre, '') || ' ' || COALESCE(npv.codigo_pedido, '') || ' ' || COALESCE(nm.nombre_marca, '') || ' ' || COALESCE(nm_directo.nombre_marca, '')) LIKE LOWER($${countParamCount})`;
             countParams.push(`%${clienteName}%`);
         } else if (concepto) {
             countParamCount++;
-            countQuery += ` AND (LOWER(COALESCE(c.nombre, '')) LIKE LOWER($${countParamCount}) OR LOWER(COALESCE(c.apellido, '')) LIKE LOWER($${countParamCount}) OR LOWER(COALESCE(c.otros, '')) LIKE LOWER($${countParamCount}) OR LOWER(COALESCE(bc.cliente_nombre, '')) LIKE LOWER($${countParamCount}) OR LOWER(COALESCE(bc.razon_social, '')) LIKE LOWER($${countParamCount}))`;
+            countQuery += ` AND (LOWER(COALESCE(c.nombre, '')) LIKE LOWER($${countParamCount}) OR LOWER(COALESCE(c.apellido, '')) LIKE LOWER($${countParamCount}) OR LOWER(COALESCE(c.otros, '')) LIKE LOWER($${countParamCount}) OR LOWER(COALESCE(bc.cliente_nombre, '')) LIKE LOWER($${countParamCount}) OR LOWER(COALESCE(bc.razon_social, '')) LIKE LOWER($${countParamCount}) OR LOWER(COALESCE(npv.vecino_nombre, '')) LIKE LOWER($${countParamCount}) OR LOWER(COALESCE(npv.codigo_pedido, '')) LIKE LOWER($${countParamCount}) OR LOWER(COALESCE(nm.nombre_marca, nm_directo.nombre_marca, '')) LIKE LOWER($${countParamCount}))`;
             countParams.push(`%${concepto}%`);
         }
 
@@ -745,13 +968,27 @@ const obtenerPresupuestos = async (req, res) => {
             countParams.push(parseInt(presupuestoId));
         }
 
-        // Filtro por Canal / Origen (Portal B2B vs Local) para el conteo
+        // Filtro por Canal / Origen (Portal B2B vs Local vs Directos LAMDA vs Nodos) para el conteo
         if (canal_origen) {
             if (canal_origen === 'portal') {
                 countQuery += ` AND (p.agente = 'Portal B2B' OR p.modificado_portal = true)`;
             } else if (canal_origen === 'local') {
                 countQuery += ` AND (COALESCE(p.agente, '') != 'Portal B2B' AND (p.modificado_portal IS NULL OR p.modificado_portal = false))`;
+            } else if (canal_origen === 'directos_lamda') {
+                countQuery += ` AND npv.id IS NULL AND nm_directo.id IS NULL`;
+            } else if (canal_origen === 'nodos') {
+                countQuery += ` AND (npv.id IS NOT NULL OR nm_directo.id IS NOT NULL)`;
+            } else if (/^nodo:\d+$/i.test(String(canal_origen).trim())) {
+                const nidParam = parseInt(String(canal_origen).split(':')[1], 10);
+                countParamCount++;
+                countQuery += ` AND COALESCE(nm.id, nm_directo.id) = $${countParamCount}`;
+                countParams.push(nidParam);
             }
+        }
+        if (nodo_id && /^\d+$/.test(String(nodo_id).trim())) {
+            countParamCount++;
+            countQuery += ` AND COALESCE(nm.id, nm_directo.id) = $${countParamCount}`;
+            countParams.push(parseInt(String(nodo_id).trim(), 10));
         }
 
         // Filtro por Estado / Canal de Facturación para el conteo
@@ -995,14 +1232,33 @@ const obtenerPresupuestos = async (req, res) => {
             }
         }
 
+        const filasEnriquecidas = result.rows.map((row) => {
+            if (row.nodo_origen_tipo === 'PEDIDO_VECINO') {
+                const liq = construirLiquidacionLamdaNodoDesdeRow(row);
+                return {
+                    ...row,
+                    nodo_es_cortesia: liq.es_cortesia,
+                    nodo_cargo_lamda_real: liq.cargo_total_nodo,
+                    nodo_total_vecino: liq.total_vecino,
+                    nodo_liquidacion: liq
+                };
+            }
+            return {
+                ...row,
+                nodo_es_cortesia: false,
+                nodo_cargo_lamda_real: round2Presu(row.total_final),
+                nodo_liquidacion: null
+            };
+        });
+
         // Respuesta con formato de paginación mejorado - Orden por fecha DESC + paginación – 2024-12-19
         res.json({
             success: true,
-            data: result.rows,
+            data: filasEnriquecidas,
             total: totalRecords,
             page: currentPage,
             pageSize: itemsPerPage,
-            items: result.rows, // Alias para compatibilidad
+            items: filasEnriquecidas, // Alias para compatibilidad
             pagination: {
                 total: totalRecords,
                 page: currentPage,
@@ -2323,19 +2579,89 @@ const obtenerPresupuestoPorId = async (req, res) => {
                     LIMIT 1
                 ) AS factura_asociada_id,
                 bc.id AS bunker_cliente_id,
-                COALESCE(bc.whatsapp_facturas, '') AS whatsapp_bunker,
-                COALESCE(bc.email_facturas, '') AS email_bunker,
-                COALESCE(bc.canal_envio_preferido, 'ambos') AS canal_envio_preferido
+                COALESCE(
+                    NULLIF(TRIM(bc.whatsapp_facturas), ''),
+                    CASE WHEN COALESCE(COALESCE(nm.usar_cuenta_madre_unificada, nm_directo.usar_cuenta_madre_unificada), false) = true
+                         THEN NULLIF(TRIM(bcm.whatsapp_facturas), '') ELSE NULL END,
+                    NULLIF(TRIM(COALESCE(nm.gestor_telefono, nm_directo.gestor_telefono)), ''),
+                    ''
+                ) AS whatsapp_bunker,
+                COALESCE(
+                    NULLIF(TRIM(bc.email_facturas), ''),
+                    CASE WHEN COALESCE(COALESCE(nm.usar_cuenta_madre_unificada, nm_directo.usar_cuenta_madre_unificada), false) = true
+                         THEN NULLIF(TRIM(bcm.email_facturas), '') ELSE NULL END,
+                    NULLIF(TRIM(COALESCE(nm.gestor_email, nm_directo.gestor_email)), ''),
+                    ''
+                ) AS email_bunker,
+                COALESCE(bc.canal_envio_preferido, 'ambos') AS canal_envio_preferido,
+                npv.id AS nodo_pedido_id,
+                CASE
+                    WHEN npv.id IS NOT NULL THEN 'PEDIDO_VECINO'
+                    WHEN nm_directo.id IS NOT NULL THEN 'MAYORISTA_DIRECTO'
+                    ELSE 'DIRECTO_LAMDA'
+                END AS nodo_origen_tipo,
+                COALESCE(nm.id, nm_directo.id) AS nodo_id_resuelto,
+                COALESCE(nm.slug, nm_directo.slug) AS nodo_slug,
+                COALESCE(nm.codigo_nodo, nm_directo.codigo_nodo) AS nodo_codigo,
+                COALESCE(nm.nombre_marca, nm_directo.nombre_marca) AS nodo_marca,
+                COALESCE(nm.subtitulo_marca, nm_directo.subtitulo_marca) AS nodo_subtitulo_marca,
+                COALESCE(nm.color_primario, nm_directo.color_primario) AS nodo_color_primario,
+                COALESCE(nm.codigo_bunker_cliente, nm_directo.codigo_bunker_cliente) AS nodo_codigo_bunker,
+                COALESCE(nm.gestor_nombre, nm_directo.gestor_nombre) AS nodo_gestor_nombre,
+                COALESCE(nm.gestor_telefono, nm_directo.gestor_telefono) AS nodo_gestor_telefono,
+                COALESCE(nm.gestor_email, nm_directo.gestor_email) AS nodo_gestor_email,
+                COALESCE(nm.config_perfil_publico, nm_directo.config_perfil_publico) AS nodo_config_perfil_publico,
+                npv.codigo_pedido AS nodo_codigo_pedido,
+                npv.vecino_id AS nodo_vecino_id,
+                npv.vecino_nombre AS nodo_vecino_nombre,
+                npv.vecino_telefono AS nodo_vecino_telefono,
+                npv.vecino_email AS nodo_vecino_email,
+                npv.destinatario_dni AS nodo_destinatario_dni,
+                npv.modalidad_entrega AS nodo_modalidad_entrega,
+                npv.direccion_entrega AS nodo_direccion_entrega,
+                npv.domicilio_calle AS nodo_domicilio_calle,
+                npv.domicilio_altura AS nodo_domicilio_altura,
+                npv.domicilio_piso_depto AS nodo_domicilio_piso_depto,
+                npv.fecha_entrega_label AS nodo_fecha_entrega_label,
+                npv.ventana_horaria_label AS nodo_ventana_horaria_label,
+                npv.franja_horaria_cliente AS nodo_franja_horaria_cliente,
+                npv.medio_pago AS nodo_medio_pago,
+                npv.estado_pago AS nodo_estado_pago,
+                npv.estado_operativo AS nodo_estado_operativo,
+                COALESCE(npv.es_cortesia, false) AS nodo_es_cortesia,
+                COALESCE(npv.total_base_lamda, 0) AS nodo_total_base_lamda,
+                COALESCE(npv.retencion_iva_margen, 0) AS nodo_retencion_iva_margen,
+                COALESCE(npv.retencion_iibb_margen, 0) AS nodo_retencion_iibb_margen,
+                COALESCE(npv.retencion_fiscal_margen, 0) AS nodo_retencion_fiscal_margen,
+                COALESCE(npv.costo_empaque_neto, 0) AS nodo_costo_empaque_neto,
+                COALESCE(npv.iva_empaque, 0) AS nodo_iva_empaque,
+                COALESCE(npv.costo_empaque_lamda, 0) AS nodo_costo_empaque_lamda,
+                COALESCE(npv.empaque_modalidad, 'INCLUIDA_LAMDA') AS nodo_empaque_modalidad,
+                COALESCE(npv.costo_flete_lamda, ep.costo_flete_lamda, 0) AS nodo_costo_flete_lamda,
+                COALESCE(ep.cobertura_fiscal_flete, 0) AS nodo_cobertura_fiscal_flete,
+                COALESCE(npv.ganancia_total_gestor, 0) AS nodo_ganancia_total_gestor,
+                COALESCE(npv.cargo_envio_barrial, ep.costo_envio_cliente, 0) AS nodo_cargo_envio_barrial,
+                COALESCE(npv.monto_ajuste_credito, 0) AS nodo_monto_ajuste_credito,
+                COALESCE(npv.total_vecino, 0) AS nodo_total_vecino,
+                ep.destinatario_dni AS ep_destinatario_dni,
+                ep.email_contacto AS ep_email_contacto,
+                ep.calle AS ep_calle,
+                ep.altura AS ep_altura,
+                ep.piso_depto AS ep_piso_depto,
+                ep.localidad_nombre AS ep_localidad_nombre,
+                ep.provincia_nombre AS ep_provincia_nombre
             FROM public.presupuestos p
             LEFT JOIN public.clientes c ON (
                 CASE WHEN TRIM(p.id_cliente) ~ '^[0-9]+$' AND LENGTH(TRIM(p.id_cliente)) < 10
                      THEN c.cliente_id = TRIM(p.id_cliente)::integer
                      ELSE false END
             )
-            LEFT JOIN public.bunker_clientes bc ON (
-                (
-                    CASE WHEN bc.lomas_soft_id ~ '^[0-9]+$' AND LENGTH(bc.lomas_soft_id) < 10
-                         THEN bc.lomas_soft_id::integer
+            LEFT JOIN LATERAL (
+                SELECT bc_inner.*
+                FROM public.bunker_clientes bc_inner
+                WHERE (
+                    CASE WHEN bc_inner.lomas_soft_id ~ '^[0-9]+$' AND LENGTH(bc_inner.lomas_soft_id) < 10
+                         THEN bc_inner.lomas_soft_id::integer
                          ELSE NULL END
                 ) = COALESCE(
                     c.cliente_id,
@@ -2343,8 +2669,29 @@ const obtenerPresupuestoPorId = async (req, res) => {
                          THEN TRIM(p.id_cliente)::integer
                          ELSE NULL END
                 )
-                OR bc.codigo_bunker_cliente = TRIM(p.id_cliente)
-            )
+                OR bc_inner.codigo_bunker_cliente = TRIM(p.id_cliente)
+                ORDER BY (bc_inner.codigo_bunker_cliente = TRIM(p.id_cliente)) DESC, bc_inner.id ASC
+                LIMIT 1
+            ) bc ON true
+            LEFT JOIN public.nodos_pedidos_vecinos npv ON (npv.presupuesto_id_local = p.id OR npv.codigo_pedido = p.id_presupuesto_ext)
+            LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
+            LEFT JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+            LEFT JOIN LATERAL (
+                SELECT nm2.*
+                FROM public.nodos_maestro nm2
+                WHERE COALESCE(nm2.activo, true) = true
+                  AND bc.id IS NOT NULL
+                  AND (
+                      nm2.bunker_cliente_id = bc.id
+                      OR nm2.codigo_bunker_cliente = bc.codigo_bunker_cliente
+                      OR (COALESCE(nm2.usar_cuenta_madre_unificada, false) = true AND nm2.cliente_madre_bunker_id = bc.id)
+                  )
+                ORDER BY
+                    CASE WHEN nm2.bunker_cliente_id = bc.id OR nm2.codigo_bunker_cliente = bc.codigo_bunker_cliente THEN 0 ELSE 1 END ASC,
+                    nm2.id ASC
+                LIMIT 1
+            ) nm_directo ON npv.id IS NULL
+            LEFT JOIN public.bunker_clientes bcm ON bcm.id = COALESCE(nm.cliente_madre_bunker_id, nm_directo.cliente_madre_bunker_id)
             WHERE p.id = $1 AND p.activo = true
         `;
 
@@ -2359,7 +2706,55 @@ const obtenerPresupuestoPorId = async (req, res) => {
             });
         }
 
-        const presupuesto = result.rows[0];
+        const rawRow = result.rows[0];
+        let presupuesto = rawRow;
+        if (rawRow.nodo_origen_tipo === 'PEDIDO_VECINO') {
+            const liq = construirLiquidacionLamdaNodoDesdeRow(rawRow);
+            const emisorMb = construirEmisorMarcaBlancaNodo(rawRow);
+            const direccionVecino = construirDireccionReceptorNodo({
+                modalidad_entrega: rawRow.nodo_modalidad_entrega,
+                direccion_entrega: rawRow.nodo_direccion_entrega,
+                domicilio_calle: rawRow.nodo_domicilio_calle,
+                domicilio_altura: rawRow.nodo_domicilio_altura,
+                domicilio_piso_depto: rawRow.nodo_domicilio_piso_depto,
+                ep_calle: rawRow.ep_calle,
+                ep_altura: rawRow.ep_altura,
+                ep_piso_depto: rawRow.ep_piso_depto,
+                ep_localidad_nombre: rawRow.ep_localidad_nombre,
+                ep_provincia_nombre: rawRow.ep_provincia_nombre
+            });
+            presupuesto = {
+                ...rawRow,
+                nodo_es_cortesia: liq.es_cortesia,
+                nodo_cargo_lamda_real: liq.cargo_total_nodo,
+                nodo_liquidacion: liq,
+                emisor_marca_blanca: emisorMb,
+                vecino_resumen: {
+                    id: rawRow.nodo_vecino_id || null,
+                    nombre: sanitizarSinLamda(rawRow.nodo_vecino_nombre, 'Consumidor Final'),
+                    telefono: sanitizarSinLamda(rawRow.nodo_vecino_telefono || '', ''),
+                    email: sanitizarSinLamda(rawRow.nodo_vecino_email || rawRow.ep_email_contacto || '', ''),
+                    dni: String(rawRow.nodo_destinatario_dni || rawRow.ep_destinatario_dni || '').trim(),
+                    direccion: direccionVecino,
+                    modalidad_entrega: rawRow.nodo_modalidad_entrega || '',
+                    fecha_entrega_label: sanitizarSinLamda(rawRow.nodo_fecha_entrega_label || '', ''),
+                    ventana_horaria_label: sanitizarSinLamda(rawRow.nodo_franja_horaria_cliente || rawRow.nodo_ventana_horaria_label || '', '')
+                }
+            };
+        } else if (rawRow.nodo_origen_tipo === 'MAYORISTA_DIRECTO') {
+            presupuesto = {
+                ...rawRow,
+                nodo_es_cortesia: false,
+                nodo_cargo_lamda_real: round2Presu(rawRow.total_final),
+                emisor_marca_blanca: construirEmisorMarcaBlancaNodo(rawRow)
+            };
+        } else {
+            presupuesto = {
+                ...rawRow,
+                nodo_es_cortesia: false,
+                nodo_cargo_lamda_real: round2Presu(rawRow.total_final)
+            };
+        }
         console.log(`[GET/:id] resp`, {
             id: presupuesto.id,
             descuento: presupuesto.descuento,
@@ -2860,31 +3255,125 @@ const obtenerDetallesPresupuesto = async (req, res) => {
                     'Sin cliente'
                 ) as cliente_nombre,
                 COALESCE(NULLIF(TRIM(bc.condicion_iva), ''), NULLIF(TRIM(c.condicion_iva), ''), 'Consumidor Final') as condicion_iva,
-                f.pto_vta
+                f.pto_vta,
+                COALESCE(
+                    NULLIF(TRIM(bc.whatsapp_facturas), ''),
+                    CASE WHEN COALESCE(COALESCE(nm.usar_cuenta_madre_unificada, nm_directo.usar_cuenta_madre_unificada), false) = true
+                         THEN NULLIF(TRIM(bcm.whatsapp_facturas), '') ELSE NULL END,
+                    NULLIF(TRIM(COALESCE(nm.gestor_telefono, nm_directo.gestor_telefono)), ''),
+                    ''
+                ) AS whatsapp_bunker,
+                COALESCE(
+                    NULLIF(TRIM(bc.email_facturas), ''),
+                    CASE WHEN COALESCE(COALESCE(nm.usar_cuenta_madre_unificada, nm_directo.usar_cuenta_madre_unificada), false) = true
+                         THEN NULLIF(TRIM(bcm.email_facturas), '') ELSE NULL END,
+                    NULLIF(TRIM(COALESCE(nm.gestor_email, nm_directo.gestor_email)), ''),
+                    ''
+                ) AS email_bunker,
+                COALESCE(bc.canal_envio_preferido, 'ambos') AS canal_envio_preferido,
+                npv.id AS nodo_pedido_id,
+                CASE
+                    WHEN npv.id IS NOT NULL THEN 'PEDIDO_VECINO'
+                    WHEN nm_directo.id IS NOT NULL THEN 'MAYORISTA_DIRECTO'
+                    ELSE 'DIRECTO_LAMDA'
+                END AS nodo_origen_tipo,
+                COALESCE(nm.id, nm_directo.id) AS nodo_id_resuelto,
+                COALESCE(nm.slug, nm_directo.slug) AS nodo_slug,
+                COALESCE(nm.codigo_nodo, nm_directo.codigo_nodo) AS nodo_codigo,
+                COALESCE(nm.nombre_marca, nm_directo.nombre_marca) AS nodo_marca,
+                COALESCE(nm.subtitulo_marca, nm_directo.subtitulo_marca) AS nodo_subtitulo_marca,
+                COALESCE(nm.color_primario, nm_directo.color_primario) AS nodo_color_primario,
+                COALESCE(nm.codigo_bunker_cliente, nm_directo.codigo_bunker_cliente) AS nodo_codigo_bunker,
+                COALESCE(nm.gestor_nombre, nm_directo.gestor_nombre) AS nodo_gestor_nombre,
+                COALESCE(nm.gestor_telefono, nm_directo.gestor_telefono) AS nodo_gestor_telefono,
+                COALESCE(nm.gestor_email, nm_directo.gestor_email) AS nodo_gestor_email,
+                COALESCE(nm.config_perfil_publico, nm_directo.config_perfil_publico) AS nodo_config_perfil_publico,
+                npv.codigo_pedido AS nodo_codigo_pedido,
+                npv.vecino_id AS nodo_vecino_id,
+                npv.vecino_nombre AS nodo_vecino_nombre,
+                npv.vecino_telefono AS nodo_vecino_telefono,
+                npv.vecino_email AS nodo_vecino_email,
+                npv.destinatario_dni AS nodo_destinatario_dni,
+                npv.modalidad_entrega AS nodo_modalidad_entrega,
+                npv.direccion_entrega AS nodo_direccion_entrega,
+                npv.domicilio_calle AS nodo_domicilio_calle,
+                npv.domicilio_altura AS nodo_domicilio_altura,
+                npv.domicilio_piso_depto AS nodo_domicilio_piso_depto,
+                npv.fecha_entrega_label AS nodo_fecha_entrega_label,
+                npv.ventana_horaria_label AS nodo_ventana_horaria_label,
+                npv.franja_horaria_cliente AS nodo_franja_horaria_cliente,
+                npv.medio_pago AS nodo_medio_pago,
+                npv.estado_pago AS nodo_estado_pago,
+                npv.estado_operativo AS nodo_estado_operativo,
+                COALESCE(npv.es_cortesia, false) AS nodo_es_cortesia,
+                COALESCE(npv.total_base_lamda, 0) AS nodo_total_base_lamda,
+                COALESCE(npv.retencion_iva_margen, 0) AS nodo_retencion_iva_margen,
+                COALESCE(npv.retencion_iibb_margen, 0) AS nodo_retencion_iibb_margen,
+                COALESCE(npv.retencion_fiscal_margen, 0) AS nodo_retencion_fiscal_margen,
+                COALESCE(npv.costo_empaque_neto, 0) AS nodo_costo_empaque_neto,
+                COALESCE(npv.iva_empaque, 0) AS nodo_iva_empaque,
+                COALESCE(npv.costo_empaque_lamda, 0) AS nodo_costo_empaque_lamda,
+                COALESCE(npv.empaque_modalidad, 'INCLUIDA_LAMDA') AS nodo_empaque_modalidad,
+                COALESCE(npv.costo_flete_lamda, ep.costo_flete_lamda, 0) AS nodo_costo_flete_lamda,
+                COALESCE(ep.cobertura_fiscal_flete, 0) AS nodo_cobertura_fiscal_flete,
+                COALESCE(npv.ganancia_total_gestor, 0) AS nodo_ganancia_total_gestor,
+                COALESCE(npv.cargo_envio_barrial, ep.costo_envio_cliente, 0) AS nodo_cargo_envio_barrial,
+                COALESCE(npv.monto_ajuste_credito, 0) AS nodo_monto_ajuste_credito,
+                COALESCE(npv.total_vecino, 0) AS nodo_total_vecino,
+                ep.destinatario_dni AS ep_destinatario_dni,
+                ep.email_contacto AS ep_email_contacto,
+                ep.calle AS ep_calle,
+                ep.altura AS ep_altura,
+                ep.piso_depto AS ep_piso_depto,
+                ep.localidad_nombre AS ep_localidad_nombre,
+                ep.provincia_nombre AS ep_provincia_nombre
             FROM public.presupuestos p
             LEFT JOIN public.clientes c ON c.cliente_id = (
                 CASE WHEN TRIM(p.id_cliente) ~ '^[0-9]+$' AND LENGTH(TRIM(p.id_cliente)) < 10
                      THEN TRIM(p.id_cliente)::integer
                      ELSE NULL END
             )
-            LEFT JOIN public.bunker_clientes bc ON (
-                (
-                    CASE WHEN bc.lomas_soft_id ~ '^[0-9]+$' AND LENGTH(bc.lomas_soft_id) < 10
-                         THEN bc.lomas_soft_id::integer
+            LEFT JOIN LATERAL (
+                SELECT bc_inner.*
+                FROM public.bunker_clientes bc_inner
+                WHERE (
+                    CASE WHEN bc_inner.lomas_soft_id ~ '^[0-9]+$' AND LENGTH(bc_inner.lomas_soft_id) < 10
+                         THEN bc_inner.lomas_soft_id::integer
                          ELSE NULL END
                 ) = (
                     CASE WHEN TRIM(p.id_cliente) ~ '^[0-9]+$' AND LENGTH(TRIM(p.id_cliente)) < 10
                          THEN TRIM(p.id_cliente)::integer
                          ELSE NULL END
                 )
-                OR bc.codigo_bunker_cliente = TRIM(p.id_cliente)
-            )
+                OR bc_inner.codigo_bunker_cliente = TRIM(p.id_cliente)
+                ORDER BY (bc_inner.codigo_bunker_cliente = TRIM(p.id_cliente)) DESC, bc_inner.id ASC
+                LIMIT 1
+            ) bc ON true
             LEFT JOIN (
                 SELECT presupuesto_id, pto_vta,
                        ROW_NUMBER() OVER(PARTITION BY presupuesto_id ORDER BY id DESC) as rn
                 FROM public.factura_facturas 
                 WHERE estado IN ('APROBADA', 'APROBADA_LOCAL')
             ) f ON f.presupuesto_id = p.id AND f.rn = 1
+            LEFT JOIN public.nodos_pedidos_vecinos npv ON (npv.presupuesto_id_local = p.id OR npv.codigo_pedido = p.id_presupuesto_ext)
+            LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
+            LEFT JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+            LEFT JOIN LATERAL (
+                SELECT nm2.*
+                FROM public.nodos_maestro nm2
+                WHERE COALESCE(nm2.activo, true) = true
+                  AND bc.id IS NOT NULL
+                  AND (
+                      nm2.bunker_cliente_id = bc.id
+                      OR nm2.codigo_bunker_cliente = bc.codigo_bunker_cliente
+                      OR (COALESCE(nm2.usar_cuenta_madre_unificada, false) = true AND nm2.cliente_madre_bunker_id = bc.id)
+                  )
+                ORDER BY
+                    CASE WHEN nm2.bunker_cliente_id = bc.id OR nm2.codigo_bunker_cliente = bc.codigo_bunker_cliente THEN 0 ELSE 1 END ASC,
+                    nm2.id ASC
+                LIMIT 1
+            ) nm_directo ON npv.id IS NULL
+            LEFT JOIN public.bunker_clientes bcm ON bcm.id = COALESCE(nm.cliente_madre_bunker_id, nm_directo.cliente_madre_bunker_id)
             WHERE (${isNumericId ? 'p.id = $1 OR p.id_presupuesto_ext = $2' : 'p.id_presupuesto_ext = $1'})
               AND p.activo = true
             ORDER BY p.id DESC
@@ -2944,6 +3433,7 @@ const obtenerDetallesPresupuesto = async (req, res) => {
                 pd.ingrediente_id_saldo,
                 pd.kilos_saldo,
                 ing_saldo.nombre as ingrediente_saldo_nombre,
+                COALESCE(ba.porcentaje_iva, NULLIF(pd.camp2 * 100, 0), 21.00) as porcentaje_iva_bunker,
                 -- NETO = cantidad * valor1 (neto unitario)
                 ROUND(pd.cantidad * COALESCE(pd.valor1, 0), 2) as neto_linea,
                 -- IVA = cantidad * iva1 (IVA unitario directo de BD)
@@ -2959,7 +3449,7 @@ const obtenerDetallesPresupuesto = async (req, res) => {
                 LIMIT 1
             ) a ON true
             LEFT JOIN LATERAL (
-                SELECT ba_inner.articulo_id, ba_inner.codigo_barras, ba_inner.descripcion_generada, ba_inner.descripcion
+                SELECT ba_inner.articulo_id, ba_inner.codigo_barras, ba_inner.descripcion_generada, ba_inner.descripcion, ba_inner.porcentaje_iva
                 FROM public.bunker_articulos ba_inner
                 WHERE ba_inner.articulo_id::text = pd.articulo
                    OR ba_inner.codigo_barras::text = pd.articulo
@@ -3021,6 +3511,7 @@ const obtenerDetallesPresupuesto = async (req, res) => {
             kilos_saldo: item.kilos_saldo !== null && item.kilos_saldo !== undefined ? parseFloat(item.kilos_saldo) : null,
             ingrediente_saldo_nombre: item.ingrediente_saldo_nombre || null,
             // VALORES TOTALES (para resumen/totales)
+            porcentaje_iva: parseFloat(item.porcentaje_iva_bunker || 21),
             neto: parseFloat(item.neto_linea || 0),
             iva: parseFloat(item.iva_linea || 0),
             total: parseFloat(item.total_linea || 0)
@@ -3077,6 +3568,170 @@ const obtenerDetallesPresupuesto = async (req, res) => {
 
         console.log('📊 [PRESUPUESTOS] Totales calculados:', totales);
 
+        let nodoResumen = null;
+        if (presupuesto.nodo_origen_tipo === 'PEDIDO_VECINO' && presupuesto.nodo_pedido_id) {
+            const liquidacion = construirLiquidacionLamdaNodoDesdeRow(presupuesto);
+            const emisorMarcaBlanca = construirEmisorMarcaBlancaNodo(presupuesto);
+            const itemsNodoRes = await req.db.query(`
+                SELECT i.id,
+                       i.sku_nodo,
+                       i.nombre_publico,
+                       i.nombre_vidriera_vecino,
+                       i.cantidad,
+                       i.precio_unitario_base_lamda,
+                       i.subtotal_base_lamda,
+                       i.precio_unitario_vecino,
+                       i.subtotal_vecino,
+                       ba.descripcion_generada,
+                       COALESCE(ba.porcentaje_iva, 21.00) AS porcentaje_iva
+                FROM public.nodos_pedidos_items i
+                LEFT JOIN LATERAL (
+                    SELECT ba2.descripcion_generada, ba2.porcentaje_iva
+                    FROM public.bunker_articulos ba2
+                    WHERE UPPER(TRIM(ba2.articulo_id::text)) = UPPER(TRIM(i.sku_nodo))
+                       OR TRIM(ba2.codigo_barras::text) = TRIM(i.sku_nodo)
+                    LIMIT 1
+                ) ba ON true
+                WHERE i.pedido_id = $1
+                ORDER BY i.id ASC
+            `, [presupuesto.nodo_pedido_id]);
+
+            const rawLamdaItems = (itemsNodoRes.rows.length > 0 ? itemsNodoRes.rows : detallesConCalculos.map((d) => ({
+                sku_nodo: d.articulo_numero || d.articulo,
+                descripcion_generada: d.descripcion_articulo,
+                nombre_publico: d.descripcion_articulo,
+                nombre_vidriera_vecino: d.descripcion_articulo,
+                cantidad: d.cantidad,
+                precio_unitario_base_lamda: d.precio1 || d.valor1,
+                subtotal_base_lamda: d.total,
+                precio_unitario_vecino: d.precio1 || d.valor1,
+                subtotal_vecino: d.total,
+                porcentaje_iva: d.porcentaje_iva
+            }))).map((it) => {
+                const qty = Number(it.cantidad || 0);
+                const subLamda = round2Presu(it.subtotal_base_lamda !== undefined && it.subtotal_base_lamda !== null
+                    ? it.subtotal_base_lamda
+                    : (qty * Number(it.precio_unitario_base_lamda || 0)));
+                return {
+                    sku: String(it.sku_nodo || '').trim(),
+                    descripcion_oficial_lamda: String(it.descripcion_generada || it.nombre_publico || it.sku_nodo || '').trim(),
+                    cantidad: qty,
+                    subtotal_final: subLamda,
+                    porcentaje_iva: Number(it.porcentaje_iva ?? 21)
+                };
+            });
+
+            const descLamda = descomponerItemsConAlicuotasReales(rawLamdaItems, {
+                campoSubtotal: 'subtotal_final',
+                campoCantidad: 'cantidad'
+            });
+
+            const itemsB2C = (itemsNodoRes.rows.length > 0 ? itemsNodoRes.rows : rawLamdaItems.map((x) => ({
+                sku_nodo: x.sku,
+                nombre_vidriera_vecino: x.descripcion_oficial_lamda,
+                nombre_publico: x.descripcion_oficial_lamda,
+                cantidad: x.cantidad,
+                precio_unitario_vecino: x.precio_unitario_final,
+                subtotal_vecino: x.subtotal_final,
+                porcentaje_iva: x.porcentaje_iva
+            }))).map((it) => {
+                const qty = Number(it.cantidad || 0);
+                const subVec = round2Presu(it.subtotal_vecino !== undefined && it.subtotal_vecino !== null
+                    ? it.subtotal_vecino
+                    : (qty * Number(it.precio_unitario_vecino || 0)));
+                const pUnitVec = qty > 0 ? round2Presu(subVec / qty) : round2Presu(it.precio_unitario_vecino || 0);
+                return {
+                    nombre_vidriera: sanitizarSinLamda(it.nombre_vidriera_vecino || it.nombre_publico || it.sku_nodo, 'Producto'),
+                    cantidad: qty,
+                    precio_unitario_vecino: pUnitVec,
+                    subtotal_vecino: subVec,
+                    porcentaje_iva: Number(it.porcentaje_iva ?? 21)
+                };
+            });
+
+            const direccionVecino = construirDireccionReceptorNodo({
+                modalidad_entrega: presupuesto.nodo_modalidad_entrega,
+                direccion_entrega: presupuesto.nodo_direccion_entrega,
+                domicilio_calle: presupuesto.nodo_domicilio_calle,
+                domicilio_altura: presupuesto.nodo_domicilio_altura,
+                domicilio_piso_depto: presupuesto.nodo_domicilio_piso_depto,
+                ep_calle: presupuesto.ep_calle,
+                ep_altura: presupuesto.ep_altura,
+                ep_piso_depto: presupuesto.ep_piso_depto,
+                ep_localidad_nombre: presupuesto.ep_localidad_nombre,
+                ep_provincia_nombre: presupuesto.ep_provincia_nombre
+            });
+
+            nodoResumen = {
+                es_pedido_nodo: true,
+                nodo_origen_tipo: 'PEDIDO_VECINO',
+                codigo_pedido: presupuesto.nodo_codigo_pedido,
+                nodo: {
+                    ...emisorMarcaBlanca,
+                    codigo_bunker_cliente: presupuesto.nodo_codigo_bunker || '',
+                    whatsapp_bunker: presupuesto.whatsapp_bunker || '',
+                    email_bunker: presupuesto.email_bunker || '',
+                    canal_envio_preferido: presupuesto.canal_envio_preferido || 'ambos'
+                },
+                emisor_marca_blanca: emisorMarcaBlanca,
+                vecino: {
+                    id: presupuesto.nodo_vecino_id || null,
+                    nombre: sanitizarSinLamda(presupuesto.nodo_vecino_nombre, 'Consumidor Final'),
+                    telefono: sanitizarSinLamda(presupuesto.nodo_vecino_telefono || '', ''),
+                    email: sanitizarSinLamda(presupuesto.nodo_vecino_email || presupuesto.ep_email_contacto || '', ''),
+                    dni: String(presupuesto.nodo_destinatario_dni || presupuesto.ep_destinatario_dni || '').trim(),
+                    direccion: direccionVecino,
+                    modalidad_entrega: presupuesto.nodo_modalidad_entrega || '',
+                    fecha_entrega_label: sanitizarSinLamda(presupuesto.nodo_fecha_entrega_label || '', ''),
+                    ventana_horaria_label: sanitizarSinLamda(presupuesto.nodo_franja_horaria_cliente || presupuesto.nodo_ventana_horaria_label || '', '')
+                },
+                liquidacion_lamda_nodo: liquidacion,
+                items_lamda_nodo: descLamda.items,
+                alicuotas_lamda_nodo: descLamda.alicuotas_resumen,
+                subtotal_neto_mercaderia: descLamda.subtotal_neto_mercaderia,
+                subtotal_iva_mercaderia: descLamda.subtotal_iva_mercaderia,
+                subtotal_final_mercaderia: descLamda.subtotal_final_mercaderia,
+                items_nodo_vecino_b2c: itemsB2C
+            };
+        } else if (presupuesto.nodo_origen_tipo === 'MAYORISTA_DIRECTO') {
+            const emisorMarcaBlanca = construirEmisorMarcaBlancaNodo(presupuesto);
+            const descGenDec = parseFloat(presupuesto.descuento || 0) > 1 ? parseFloat(presupuesto.descuento) / 100 : parseFloat(presupuesto.descuento || 0);
+            const rawMayItems = detallesConCalculos.map((d) => {
+                const descEspDec = (parseFloat(d.descuento_adicional || 0) || 0) / 100;
+                const factorDesc = Math.max(0, 1 - descGenDec - descEspDec);
+                const unitFinal = d.precio1 || (d.valor1 * (1 + (d.camp2 || 0)));
+                const subFinal = round2Presu((d.cantidad * unitFinal) * factorDesc);
+                return {
+                    sku: d.articulo_numero || d.articulo,
+                    descripcion_oficial_lamda: d.descripcion_articulo,
+                    cantidad: d.cantidad,
+                    subtotal_final: subFinal,
+                    porcentaje_iva: d.porcentaje_iva
+                };
+            });
+            const descMay = descomponerItemsConAlicuotasReales(rawMayItems, {
+                campoSubtotal: 'subtotal_final',
+                campoCantidad: 'cantidad'
+            });
+            nodoResumen = {
+                es_pedido_nodo: false,
+                nodo_origen_tipo: 'MAYORISTA_DIRECTO',
+                nodo: {
+                    ...emisorMarcaBlanca,
+                    codigo_bunker_cliente: presupuesto.nodo_codigo_bunker || '',
+                    whatsapp_bunker: presupuesto.whatsapp_bunker || '',
+                    email_bunker: presupuesto.email_bunker || '',
+                    canal_envio_preferido: presupuesto.canal_envio_preferido || 'ambos'
+                },
+                emisor_marca_blanca: emisorMarcaBlanca,
+                items_lamda_nodo: descMay.items,
+                alicuotas_lamda_nodo: descMay.alicuotas_resumen,
+                subtotal_neto_mercaderia: descMay.subtotal_neto_mercaderia,
+                subtotal_iva_mercaderia: descMay.subtotal_iva_mercaderia,
+                subtotal_final_mercaderia: descMay.subtotal_final_mercaderia
+            };
+        }
+
         res.json({
             success: true,
             data: {
@@ -3090,12 +3745,14 @@ const obtenerDetallesPresupuesto = async (req, res) => {
                     nota: presupuesto.nota || '',
                     estado: presupuesto.estado || '',
                     id_cliente: presupuesto.id_cliente || '',
-                    cliente_nombre: presupuesto.cliente_nombre || ''
+                    cliente_nombre: presupuesto.cliente_nombre || '',
+                    nodo_origen_tipo: presupuesto.nodo_origen_tipo || 'DIRECTO_LAMDA'
                 },
                 detalles: detallesConCalculos,
                 detalles_sin_stock: detallesSinStock,
                 totales: totales,
-                total_articulos: detallesConCalculos.length
+                total_articulos: detallesConCalculos.length,
+                nodo_resumen: nodoResumen
             },
             timestamp: new Date().toISOString()
         });
@@ -5155,12 +5812,585 @@ const obtenerAuditoriaRentabilidadBunker = async (req, res) => {
     }
 };
 
+/**
+ * Obtener catálogo de Nodos activos y cantidad de presupuestos vinculados (Pedido Vecino + Mayorista Directo)
+ */
+const obtenerNodosOrigenes = async (req, res) => {
+    try {
+        const result = await req.db.query(`
+            WITH nodos_presu AS (
+                SELECT
+                    COALESCE(nm.id, nm_directo.id) AS nodo_id,
+                    COUNT(*) FILTER (WHERE npv.id IS NOT NULL)::int AS cant_vecinos,
+                    COUNT(*) FILTER (WHERE npv.id IS NULL AND nm_directo.id IS NOT NULL)::int AS cant_mayoristas,
+                    COUNT(*)::int AS cant_total
+                FROM public.presupuestos p
+                LEFT JOIN LATERAL (
+                    SELECT bc_inner.id, bc_inner.codigo_bunker_cliente
+                    FROM public.bunker_clientes bc_inner
+                    WHERE (
+                        CASE WHEN bc_inner.lomas_soft_id ~ '^[0-9]+$' AND LENGTH(bc_inner.lomas_soft_id) < 10
+                             THEN bc_inner.lomas_soft_id::integer
+                             ELSE NULL END
+                    ) = (
+                        CASE WHEN TRIM(p.id_cliente) ~ '^[0-9]+$' AND LENGTH(TRIM(p.id_cliente)) < 10
+                             THEN TRIM(p.id_cliente)::integer
+                             ELSE NULL END
+                    )
+                    OR bc_inner.codigo_bunker_cliente = TRIM(p.id_cliente)
+                    ORDER BY (bc_inner.codigo_bunker_cliente = TRIM(p.id_cliente)) DESC, bc_inner.id ASC
+                    LIMIT 1
+                ) bc ON true
+                LEFT JOIN public.nodos_pedidos_vecinos npv ON (npv.presupuesto_id_local = p.id OR npv.codigo_pedido = p.id_presupuesto_ext)
+                LEFT JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+                LEFT JOIN LATERAL (
+                    SELECT nm2.id
+                    FROM public.nodos_maestro nm2
+                    WHERE COALESCE(nm2.activo, true) = true
+                      AND bc.id IS NOT NULL
+                      AND (
+                          nm2.bunker_cliente_id = bc.id
+                          OR nm2.codigo_bunker_cliente = bc.codigo_bunker_cliente
+                          OR (COALESCE(nm2.usar_cuenta_madre_unificada, false) = true AND nm2.cliente_madre_bunker_id = bc.id)
+                      )
+                    ORDER BY
+                        CASE WHEN nm2.bunker_cliente_id = bc.id OR nm2.codigo_bunker_cliente = bc.codigo_bunker_cliente THEN 0 ELSE 1 END ASC,
+                        nm2.id ASC
+                    LIMIT 1
+                ) nm_directo ON npv.id IS NULL
+                WHERE p.activo = true
+                  AND (p.archivado IS NULL OR p.archivado = false)
+                  AND COALESCE(nm.id, nm_directo.id) IS NOT NULL
+                GROUP BY COALESCE(nm.id, nm_directo.id)
+            )
+            SELECT
+                nm.id,
+                nm.slug,
+                nm.codigo_nodo,
+                nm.nombre_marca,
+                nm.color_primario,
+                nm.codigo_bunker_cliente,
+                COALESCE(np.cant_vecinos, 0) AS cant_vecinos,
+                COALESCE(np.cant_mayoristas, 0) AS cant_mayoristas,
+                COALESCE(np.cant_total, 0) AS cant_total
+            FROM public.nodos_maestro nm
+            LEFT JOIN nodos_presu np ON np.nodo_id = nm.id
+            WHERE COALESCE(nm.activo, true) = true
+            ORDER BY COALESCE(np.cant_total, 0) DESC, nm.nombre_marca ASC
+        `);
+
+        return res.json({
+            success: true,
+            data: result.rows,
+            timestamp: new Date().toISOString()
+        });
+    } catch (error) {
+        console.error('❌ [PRESUPUESTOS] Error en obtenerNodosOrigenes:', error);
+        return res.status(500).json({
+            success: false,
+            error: 'Error al obtener orígenes de Nodos',
+            message: error.message
+        });
+    }
+};
+
+/**
+ * Construye el payload determinista de Consolidado LAMDA -> Nodo (individuales + mayoristas directos)
+ */
+async function construirDatosConsolidadoNodo(db, { ids, nodoId = null } = {}) {
+    const idsLimpias = Array.from(new Set(
+        (Array.isArray(ids) ? ids : String(ids || '').split(','))
+            .map((x) => parseInt(String(x || '').trim(), 10))
+            .filter((n) => Number.isFinite(n) && n > 0)
+    ));
+
+    if (idsLimpias.length === 0) {
+        const err = new Error('Debe indicar al menos un ID de presupuesto válido para consolidar.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const cabecerasRes = await db.query(`
+        SELECT
+            p.id,
+            p.id_presupuesto_ext,
+            p.id_cliente,
+            p.fecha,
+            p.tipo_comprobante,
+            p.estado,
+            p.secuencia,
+            COALESCE(p.descuento, 0) AS descuento,
+            p.nota,
+            COALESCE(
+                NULLIF(TRIM(CONCAT_WS(' ', NULLIF(TRIM(c.nombre), ''), NULLIF(TRIM(c.apellido), ''))), ''),
+                NULLIF(TRIM(bc.cliente_nombre), ''),
+                NULLIF(TRIM(bc.razon_social), ''),
+                NULLIF(TRIM(c.otros), ''),
+                'Sin cliente'
+            ) AS concepto,
+            COALESCE((
+                SELECT ROUND(SUM(
+                    (d.cantidad * COALESCE(d.precio1, d.valor1 * (1 + COALESCE(d.camp2, 0.21)), 0))
+                    * (1 - (CASE WHEN COALESCE(p.descuento, 0) > 1 THEN p.descuento / 100.0 ELSE COALESCE(p.descuento, 0) END) - (COALESCE(d.descuento_adicional, 0) / 100.0))
+                ), 2)
+                FROM public.presupuestos_detalles d
+                WHERE d.id_presupuesto = p.id
+            ), 0) AS total_final,
+            bc.id AS bunker_cliente_id,
+            COALESCE(bc.whatsapp_facturas, '') AS bc_whatsapp_facturas,
+            COALESCE(bc.email_facturas, '') AS bc_email_facturas,
+            COALESCE(bc.canal_envio_preferido, 'ambos') AS canal_envio_preferido,
+            COALESCE(bcm.whatsapp_facturas, '') AS bcm_whatsapp_facturas,
+            COALESCE(bcm.email_facturas, '') AS bcm_email_facturas,
+            npv.id AS nodo_pedido_id,
+            CASE
+                WHEN npv.id IS NOT NULL THEN 'PEDIDO_VECINO'
+                WHEN nm_directo.id IS NOT NULL THEN 'MAYORISTA_DIRECTO'
+                ELSE 'DIRECTO_LAMDA'
+            END AS nodo_origen_tipo,
+            COALESCE(nm.id, nm_directo.id) AS nodo_id_resuelto,
+            COALESCE(nm.slug, nm_directo.slug) AS nodo_slug,
+            COALESCE(nm.codigo_nodo, nm_directo.codigo_nodo) AS nodo_codigo,
+            COALESCE(nm.nombre_marca, nm_directo.nombre_marca) AS nodo_marca,
+            COALESCE(nm.subtitulo_marca, nm_directo.subtitulo_marca) AS nodo_subtitulo_marca,
+            COALESCE(nm.color_primario, nm_directo.color_primario) AS nodo_color_primario,
+            COALESCE(nm.codigo_bunker_cliente, nm_directo.codigo_bunker_cliente) AS nodo_codigo_bunker,
+            COALESCE(nm.usar_cuenta_madre_unificada, nm_directo.usar_cuenta_madre_unificada, false) AS nodo_usar_cuenta_madre,
+            COALESCE(nm.gestor_nombre, nm_directo.gestor_nombre) AS nodo_gestor_nombre,
+            COALESCE(nm.gestor_telefono, nm_directo.gestor_telefono) AS nodo_gestor_telefono,
+            COALESCE(nm.gestor_email, nm_directo.gestor_email) AS nodo_gestor_email,
+            COALESCE(nm.config_perfil_publico, nm_directo.config_perfil_publico) AS nodo_config_perfil_publico,
+            npv.codigo_pedido AS nodo_codigo_pedido,
+            npv.vecino_nombre AS nodo_vecino_nombre,
+            npv.estado_pago AS nodo_estado_pago,
+            COALESCE(npv.es_cortesia, false) AS nodo_es_cortesia,
+            COALESCE(npv.total_base_lamda, 0) AS nodo_total_base_lamda,
+            COALESCE(npv.retencion_iva_margen, 0) AS nodo_retencion_iva_margen,
+            COALESCE(npv.retencion_iibb_margen, 0) AS nodo_retencion_iibb_margen,
+            COALESCE(npv.retencion_fiscal_margen, 0) AS nodo_retencion_fiscal_margen,
+            COALESCE(npv.costo_empaque_neto, 0) AS nodo_costo_empaque_neto,
+            COALESCE(npv.iva_empaque, 0) AS nodo_iva_empaque,
+            COALESCE(npv.costo_empaque_lamda, 0) AS nodo_costo_empaque_lamda,
+            COALESCE(npv.empaque_modalidad, 'INCLUIDA_LAMDA') AS nodo_empaque_modalidad,
+            COALESCE(npv.costo_flete_lamda, ep.costo_flete_lamda, 0) AS nodo_costo_flete_lamda,
+            COALESCE(ep.cobertura_fiscal_flete, 0) AS nodo_cobertura_fiscal_flete,
+            COALESCE(npv.ganancia_total_gestor, 0) AS nodo_ganancia_total_gestor,
+            COALESCE(npv.cargo_envio_barrial, ep.costo_envio_cliente, 0) AS nodo_cargo_envio_barrial,
+            COALESCE(npv.monto_ajuste_credito, 0) AS nodo_monto_ajuste_credito,
+            COALESCE(npv.total_vecino, 0) AS nodo_total_vecino
+        FROM public.presupuestos p
+        LEFT JOIN public.clientes c ON (
+            CASE WHEN TRIM(p.id_cliente) ~ '^[0-9]+$' AND LENGTH(TRIM(p.id_cliente)) < 10
+                 THEN c.cliente_id = TRIM(p.id_cliente)::integer
+                 ELSE false END
+        )
+        LEFT JOIN LATERAL (
+            SELECT bc_inner.*
+            FROM public.bunker_clientes bc_inner
+            WHERE (
+                CASE WHEN bc_inner.lomas_soft_id ~ '^[0-9]+$' AND LENGTH(bc_inner.lomas_soft_id) < 10
+                     THEN bc_inner.lomas_soft_id::integer
+                     ELSE NULL END
+            ) = COALESCE(
+                c.cliente_id,
+                CASE WHEN TRIM(p.id_cliente) ~ '^[0-9]+$' AND LENGTH(TRIM(p.id_cliente)) < 10
+                     THEN TRIM(p.id_cliente)::integer
+                     ELSE NULL END
+            )
+            OR bc_inner.codigo_bunker_cliente = TRIM(p.id_cliente)
+            ORDER BY (bc_inner.codigo_bunker_cliente = TRIM(p.id_cliente)) DESC, bc_inner.id ASC
+            LIMIT 1
+        ) bc ON true
+        LEFT JOIN public.nodos_pedidos_vecinos npv ON (npv.presupuesto_id_local = p.id OR npv.codigo_pedido = p.id_presupuesto_ext)
+        LEFT JOIN public.nodos_pedidos_envios_postales ep ON ep.pedido_id = npv.id
+        LEFT JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+        LEFT JOIN LATERAL (
+            SELECT nm2.*
+            FROM public.nodos_maestro nm2
+            WHERE COALESCE(nm2.activo, true) = true
+              AND bc.id IS NOT NULL
+              AND (
+                  nm2.bunker_cliente_id = bc.id
+                  OR nm2.codigo_bunker_cliente = bc.codigo_bunker_cliente
+                  OR (COALESCE(nm2.usar_cuenta_madre_unificada, false) = true AND nm2.cliente_madre_bunker_id = bc.id)
+              )
+            ORDER BY
+                CASE WHEN nm2.bunker_cliente_id = bc.id OR nm2.codigo_bunker_cliente = bc.codigo_bunker_cliente THEN 0 ELSE 1 END ASC,
+                nm2.id ASC
+            LIMIT 1
+        ) nm_directo ON npv.id IS NULL
+        LEFT JOIN public.bunker_clientes bcm ON bcm.id = COALESCE(nm.cliente_madre_bunker_id, nm_directo.cliente_madre_bunker_id)
+        WHERE p.id = ANY($1::int[])
+          AND p.activo = true
+          AND (p.archivado IS NULL OR p.archivado = false)
+        ORDER BY p.fecha ASC NULLS LAST, p.id ASC
+    `, [idsLimpias]);
+
+    if (cabecerasRes.rows.length !== idsLimpias.length) {
+        const encontrados = new Set(cabecerasRes.rows.map((r) => Number(r.id)));
+        const faltantes = idsLimpias.filter((x) => !encontrados.has(x));
+        const err = new Error(`No se encontraron presupuestos activos para los IDs: ${faltantes.join(', ')}`);
+        err.statusCode = 404;
+        throw err;
+    }
+
+    const noPertenecen = cabecerasRes.rows.filter((r) => !r.nodo_id_resuelto || r.nodo_origen_tipo === 'DIRECTO_LAMDA');
+    if (noPertenecen.length > 0) {
+        const err = new Error(`Solo se pueden consolidar presupuestos pertenecientes a un Nodo (excluidos: ${noPertenecen.map((r) => '#' + r.id).join(', ')}).`);
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const nodosDistintos = Array.from(new Set(cabecerasRes.rows.map((r) => Number(r.nodo_id_resuelto))));
+    if (nodosDistintos.length > 1) {
+        const err = new Error('Todos los presupuestos seleccionados para el consolidado deben pertenecer al mismo Nodo.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const nodoIdUnico = nodosDistintos[0];
+    if (nodoId !== null && nodoId !== undefined && String(nodoId).trim() !== '' && Number(nodoId) !== nodoIdUnico) {
+        const err = new Error('El parámetro nodo_id no coincide con los presupuestos seleccionados.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const pedidoIdsVecinos = cabecerasRes.rows
+        .filter((r) => r.nodo_origen_tipo === 'PEDIDO_VECINO' && r.nodo_pedido_id)
+        .map((r) => Number(r.nodo_pedido_id));
+
+    const itemsVecinosPorPedido = new Map();
+    if (pedidoIdsVecinos.length > 0) {
+        const itemsNodoRes = await db.query(`
+            SELECT i.pedido_id,
+                   i.sku_nodo,
+                   i.nombre_publico,
+                   i.cantidad,
+                   i.precio_unitario_base_lamda,
+                   i.subtotal_base_lamda,
+                   ba.descripcion_generada,
+                   COALESCE(ba.porcentaje_iva, 21.00) AS porcentaje_iva
+            FROM public.nodos_pedidos_items i
+            LEFT JOIN LATERAL (
+                SELECT ba2.descripcion_generada, ba2.porcentaje_iva
+                FROM public.bunker_articulos ba2
+                WHERE UPPER(TRIM(ba2.articulo_id::text)) = UPPER(TRIM(i.sku_nodo))
+                   OR TRIM(ba2.codigo_barras::text) = TRIM(i.sku_nodo)
+                LIMIT 1
+            ) ba ON true
+            WHERE i.pedido_id = ANY($1::int[])
+            ORDER BY i.pedido_id ASC, i.id ASC
+        `, [pedidoIdsVecinos]);
+
+        for (const it of itemsNodoRes.rows) {
+            const key = Number(it.pedido_id);
+            if (!itemsVecinosPorPedido.has(key)) itemsVecinosPorPedido.set(key, []);
+            itemsVecinosPorPedido.get(key).push(it);
+        }
+    }
+
+    const detallesPresuRes = await db.query(`
+        SELECT pd.id_presupuesto,
+               pd.articulo,
+               COALESCE(ba.articulo_id::text, a.numero::text, src.articulo_numero::text, pd.articulo) AS sku_resuelto,
+               COALESCE(
+                   NULLIF(TRIM(ba.descripcion_generada), ''),
+                   NULLIF(TRIM(ba.descripcion), ''),
+                   NULLIF(TRIM(a.nombre), ''),
+                   NULLIF(TRIM(src.descripcion), ''),
+                   pd.articulo
+               ) AS descripcion_oficial,
+               pd.cantidad,
+               pd.valor1,
+               pd.precio1,
+               pd.camp2,
+               COALESCE(pd.descuento_adicional, 0) AS descuento_adicional,
+               COALESCE(ba.porcentaje_iva, NULLIF(pd.camp2 * 100, 0), 21.00) AS porcentaje_iva
+        FROM public.presupuestos_detalles pd
+        LEFT JOIN LATERAL (
+            SELECT a_inner.numero, a_inner.nombre
+            FROM public.articulos a_inner
+            WHERE a_inner.codigo_barras = pd.articulo OR a_inner.numero = pd.articulo
+            ORDER BY (a_inner.codigo_barras = pd.articulo) DESC
+            LIMIT 1
+        ) a ON true
+        LEFT JOIN LATERAL (
+            SELECT ba_inner.articulo_id, ba_inner.descripcion_generada, ba_inner.descripcion, ba_inner.porcentaje_iva
+            FROM public.bunker_articulos ba_inner
+            WHERE ba_inner.articulo_id::text = pd.articulo
+               OR ba_inner.codigo_barras::text = pd.articulo
+               OR (a.numero IS NOT NULL AND ba_inner.articulo_id::text = a.numero)
+            ORDER BY
+               (ba_inner.articulo_id::text = pd.articulo) DESC,
+               (ba_inner.codigo_barras::text = pd.articulo) DESC
+            LIMIT 1
+        ) ba ON true
+        LEFT JOIN LATERAL (
+            SELECT src_inner.articulo_numero, src_inner.descripcion
+            FROM public.stock_real_consolidado src_inner
+            WHERE src_inner.codigo_barras = pd.articulo
+               OR src_inner.articulo_numero = pd.articulo
+               OR (a.numero IS NOT NULL AND src_inner.articulo_numero = a.numero)
+               OR (ba.articulo_id IS NOT NULL AND src_inner.articulo_numero = ba.articulo_id::text)
+            ORDER BY (src_inner.codigo_barras = pd.articulo) DESC
+            LIMIT 1
+        ) src ON true
+        WHERE pd.id_presupuesto = ANY($1::int[])
+        ORDER BY pd.id_presupuesto ASC, pd.id ASC
+    `, [idsLimpias]);
+
+    const detallesPorPresupuesto = new Map();
+    for (const d of detallesPresuRes.rows) {
+        const key = Number(d.id_presupuesto);
+        if (!detallesPorPresupuesto.has(key)) detallesPorPresupuesto.set(key, []);
+        detallesPorPresupuesto.get(key).push(d);
+    }
+
+    const itemsCrudos = [];
+    const pedidosResumen = [];
+    const totales = {
+        cantidad_pedidos: cabecerasRes.rows.length,
+        cantidad_vecinos: 0,
+        cantidad_mayoristas: 0,
+        cantidad_cortesias: 0,
+        total_mercaderia_cobrable: 0,
+        total_empaque_neto: 0,
+        total_empaque_iva: 0,
+        total_empaque_lamda: 0,
+        total_empaque_bonificado_lamda: 0,
+        total_retencion_iva: 0,
+        total_retencion_iibb: 0,
+        total_retencion_fiscal: 0,
+        total_flete_lamda: 0,
+        total_cobertura_fiscal_flete: 0,
+        gran_total_lamda_nodo: 0
+    };
+
+    for (const row of cabecerasRes.rows) {
+        if (row.nodo_origen_tipo === 'PEDIDO_VECINO') {
+            totales.cantidad_vecinos++;
+            const liq = construirLiquidacionLamdaNodoDesdeRow(row);
+            if (liq.es_cortesia) {
+                totales.cantidad_cortesias++;
+                totales.total_empaque_bonificado_lamda = round2Presu(totales.total_empaque_bonificado_lamda + liq.costo_empaque_lamda);
+            } else {
+                totales.total_mercaderia_cobrable = round2Presu(totales.total_mercaderia_cobrable + liq.total_base_lamda);
+                totales.total_empaque_neto = round2Presu(totales.total_empaque_neto + liq.costo_empaque_neto);
+                totales.total_empaque_iva = round2Presu(totales.total_empaque_iva + liq.iva_empaque);
+                totales.total_empaque_lamda = round2Presu(totales.total_empaque_lamda + liq.costo_empaque_lamda);
+                totales.total_retencion_iva = round2Presu(totales.total_retencion_iva + liq.retencion_iva_margen);
+                totales.total_retencion_iibb = round2Presu(totales.total_retencion_iibb + liq.retencion_iibb_margen);
+                totales.total_retencion_fiscal = round2Presu(totales.total_retencion_fiscal + liq.retencion_fiscal_margen);
+                totales.total_flete_lamda = round2Presu(totales.total_flete_lamda + liq.costo_flete_lamda);
+                totales.total_cobertura_fiscal_flete = round2Presu(totales.total_cobertura_fiscal_flete + liq.cobertura_fiscal_flete);
+                totales.gran_total_lamda_nodo = round2Presu(totales.gran_total_lamda_nodo + liq.cargo_total_nodo);
+            }
+
+            pedidosResumen.push({
+                presupuesto_id: Number(row.id),
+                codigo_visible: row.nodo_codigo_pedido || `#${row.id}`,
+                tipo_origen: 'PEDIDO_VECINO',
+                fecha: row.fecha,
+                comprador_o_referencia: sanitizarSinLamda(row.nodo_vecino_nombre, 'Consumidor Final'),
+                es_cortesia: liq.es_cortesia,
+                subtotal_mercaderia: liq.total_base_lamda,
+                costo_empaque_neto: liq.costo_empaque_neto,
+                iva_empaque: liq.iva_empaque,
+                costo_empaque_lamda: liq.costo_empaque_lamda,
+                empaque_modalidad: liq.empaque_modalidad,
+                retencion_iva_margen: liq.retencion_iva_margen,
+                retencion_iibb_margen: liq.retencion_iibb_margen,
+                retencion_fiscal_margen: liq.retencion_fiscal_margen,
+                costo_flete_lamda: liq.costo_flete_lamda,
+                cobertura_fiscal_flete: liq.cobertura_fiscal_flete,
+                cargo_total_nodo: liq.cargo_total_nodo,
+                total_vecino_ref: liq.total_vecino
+            });
+
+            const itemsPed = itemsVecinosPorPedido.get(Number(row.nodo_pedido_id)) || [];
+            if (itemsPed.length > 0) {
+                for (const it of itemsPed) {
+                    const qty = Number(it.cantidad || 0);
+                    const sub = round2Presu(it.subtotal_base_lamda !== undefined && it.subtotal_base_lamda !== null
+                        ? it.subtotal_base_lamda
+                        : (qty * Number(it.precio_unitario_base_lamda || 0)));
+                    itemsCrudos.push({
+                        sku: String(it.sku_nodo || '').trim(),
+                        descripcion_oficial_lamda: String(it.descripcion_generada || it.nombre_publico || it.sku_nodo || '').trim(),
+                        cantidad: qty,
+                        subtotal_final: sub,
+                        porcentaje_iva: Number(it.porcentaje_iva ?? 21),
+                        es_cortesia: liq.es_cortesia,
+                        tipo_origen: 'PEDIDO_VECINO'
+                    });
+                }
+            } else {
+                const dets = detallesPorPresupuesto.get(Number(row.id)) || [];
+                for (const d of dets) {
+                    const qty = Number(d.cantidad || 0);
+                    const pUnit = Number(d.precio1 || (Number(d.valor1 || 0) * (1 + Number(d.camp2 || 0))));
+                    itemsCrudos.push({
+                        sku: String(d.sku_resuelto || d.articulo || '').trim(),
+                        descripcion_oficial_lamda: String(d.descripcion_oficial || d.articulo || '').trim(),
+                        cantidad: qty,
+                        subtotal_final: round2Presu(qty * pUnit),
+                        porcentaje_iva: Number(d.porcentaje_iva ?? 21),
+                        es_cortesia: liq.es_cortesia,
+                        tipo_origen: 'PEDIDO_VECINO'
+                    });
+                }
+            }
+        } else {
+            totales.cantidad_mayoristas++;
+            const dets = detallesPorPresupuesto.get(Number(row.id)) || [];
+            const descGenDec = parseFloat(row.descuento || 0) > 1 ? parseFloat(row.descuento) / 100 : parseFloat(row.descuento || 0);
+            let sumMay = 0;
+            for (const d of dets) {
+                const qty = Number(d.cantidad || 0);
+                const pUnitRaw = Number(d.precio1 || (Number(d.valor1 || 0) * (1 + Number(d.camp2 || 0))));
+                const descEspDec = (parseFloat(d.descuento_adicional || 0) || 0) / 100;
+                const factorDesc = Math.max(0, 1 - descGenDec - descEspDec);
+                const subFinal = round2Presu(qty * pUnitRaw * factorDesc);
+                sumMay = round2Presu(sumMay + subFinal);
+                itemsCrudos.push({
+                    sku: String(d.sku_resuelto || d.articulo || '').trim(),
+                    descripcion_oficial_lamda: String(d.descripcion_oficial || d.articulo || '').trim(),
+                    cantidad: qty,
+                    subtotal_final: subFinal,
+                    porcentaje_iva: Number(d.porcentaje_iva ?? 21),
+                    es_cortesia: false,
+                    tipo_origen: 'MAYORISTA_DIRECTO'
+                });
+            }
+            const cargoMay = dets.length > 0 ? sumMay : round2Presu(row.total_final);
+            totales.total_mercaderia_cobrable = round2Presu(totales.total_mercaderia_cobrable + cargoMay);
+            totales.gran_total_lamda_nodo = round2Presu(totales.gran_total_lamda_nodo + cargoMay);
+
+            pedidosResumen.push({
+                presupuesto_id: Number(row.id),
+                codigo_visible: `#${row.id}`,
+                tipo_origen: 'MAYORISTA_DIRECTO',
+                fecha: row.fecha,
+                comprador_o_referencia: `${row.tipo_comprobante || 'Presupuesto'} (${row.concepto || 'Mayorista Directo'})`,
+                es_cortesia: false,
+                subtotal_mercaderia: cargoMay,
+                costo_empaque_neto: 0,
+                iva_empaque: 0,
+                costo_empaque_lamda: 0,
+                empaque_modalidad: 'NO_APLICA',
+                retencion_iva_margen: 0,
+                retencion_iibb_margen: 0,
+                retencion_fiscal_margen: 0,
+                costo_flete_lamda: 0,
+                cobertura_fiscal_flete: 0,
+                cargo_total_nodo: cargoMay,
+                total_vecino_ref: 0
+            });
+        }
+    }
+
+    // Consolidar artículos por (sku, p_unit_final, porcentaje_iva, es_cortesia)
+    const mapaItems = new Map();
+    for (const it of itemsCrudos) {
+        const qty = Number(it.cantidad || 0);
+        const pUnit = qty > 0 ? round2Presu(it.subtotal_final / qty) : round2Presu(it.subtotal_final);
+        const key = `${String(it.sku || '').toUpperCase()}__${pUnit.toFixed(2)}__${Number(it.porcentaje_iva || 21).toFixed(2)}__${it.es_cortesia ? 'C' : 'N'}`;
+        const prev = mapaItems.get(key) || {
+            sku: it.sku,
+            descripcion_oficial_lamda: it.descripcion_oficial_lamda,
+            cantidad: 0,
+            subtotal_final: 0,
+            porcentaje_iva: Number(it.porcentaje_iva ?? 21),
+            es_cortesia: Boolean(it.es_cortesia),
+            tiene_vecino: false,
+            tiene_mayorista: false
+        };
+        prev.cantidad = round2Presu(prev.cantidad + qty);
+        prev.subtotal_final = round2Presu(prev.subtotal_final + it.subtotal_final);
+        if (it.tipo_origen === 'PEDIDO_VECINO') prev.tiene_vecino = true;
+        if (it.tipo_origen === 'MAYORISTA_DIRECTO') prev.tiene_mayorista = true;
+        mapaItems.set(key, prev);
+    }
+
+    const itemsAgrupados = Array.from(mapaItems.values()).sort((a, b) => {
+        if (a.es_cortesia !== b.es_cortesia) return a.es_cortesia ? 1 : -1;
+        return String(a.descripcion_oficial_lamda).localeCompare(String(b.descripcion_oficial_lamda), 'es');
+    });
+
+    const descCons = descomponerItemsConAlicuotasReales(itemsAgrupados, {
+        campoSubtotal: 'subtotal_final',
+        campoCantidad: 'cantidad',
+        omitirEnAlicuotas: (it) => Boolean(it.es_cortesia)
+    });
+
+    const repRow = cabecerasRes.rows.find((r) => !r.nodo_usar_cuenta_madre || r.bc_whatsapp_facturas || r.bc_email_facturas) || cabecerasRes.rows[0];
+    const emisorNodo = construirEmisorMarcaBlancaNodo(repRow);
+
+    const wpNodo = (repRow.bc_whatsapp_facturas && String(repRow.bc_whatsapp_facturas).trim())
+        || (repRow.nodo_usar_cuenta_madre && repRow.bcm_whatsapp_facturas && String(repRow.bcm_whatsapp_facturas).trim())
+        || (repRow.nodo_gestor_telefono && String(repRow.nodo_gestor_telefono).trim())
+        || '';
+    const emailNodo = (repRow.bc_email_facturas && String(repRow.bc_email_facturas).trim())
+        || (repRow.nodo_usar_cuenta_madre && repRow.bcm_email_facturas && String(repRow.bcm_email_facturas).trim())
+        || (repRow.nodo_gestor_email && String(repRow.nodo_gestor_email).trim())
+        || '';
+
+    return {
+        nodo: {
+            ...emisorNodo,
+            id: nodoIdUnico,
+            codigo_bunker_cliente: repRow.nodo_codigo_bunker || '',
+            id_cliente: repRow.id_cliente || '',
+            whatsapp_bunker: wpNodo,
+            email_bunker: emailNodo,
+            canal_envio_preferido: repRow.canal_envio_preferido || 'ambos'
+        },
+        ids: cabecerasRes.rows.map((r) => Number(r.id)),
+        pedidos: pedidosResumen,
+        items_consolidados: descCons.items,
+        alicuotas_consolidado: descCons.alicuotas_resumen,
+        subtotal_neto_mercaderia: descCons.subtotal_neto_mercaderia,
+        subtotal_iva_mercaderia: descCons.subtotal_iva_mercaderia,
+        subtotal_final_mercaderia: descCons.subtotal_final_mercaderia,
+        totales_consolidado: totales
+    };
+}
+
+/**
+ * GET /api/presupuestos/nodos/consolidado?ids=1,2,3&nodo_id=5
+ */
+const obtenerConsolidadoNodo = async (req, res) => {
+    try {
+        const data = await construirDatosConsolidadoNodo(req.db, {
+            ids: req.query.ids,
+            nodoId: req.query.nodo_id
+        });
+        return res.json({
+            success: true,
+            data,
+            timestamp: new Date().toISOString()
+        });
+    } catch (error) {
+        const status = error.statusCode || 500;
+        if (status >= 500) {
+            console.error('❌ [PRESUPUESTOS] Error en obtenerConsolidadoNodo:', error);
+        }
+        return res.status(status).json({
+            success: false,
+            error: error.message || 'Error al construir consolidado del Nodo'
+        });
+    }
+};
+
 module.exports = {
     obtenerHistorialArticuloCliente, // Nuevo
     obtenerArticulosHabitualesCliente, // Artículos habituales del cliente
     obtenerAuditoriaRentabilidadBunker, // Auditoría y trazabilidad de rentabilidad Búnker
 
     obtenerPresupuestos,
+    obtenerNodosOrigenes,
+    obtenerConsolidadoNodo,
+    construirDatosConsolidadoNodo,
     obtenerSugerenciasClientes,
     obtenerSugerenciasArticulos,
     obtenerPresupuestoPorId,

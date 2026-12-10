@@ -224,6 +224,7 @@ app.use((req, res, next) => {
         reqPath.startsWith('/api/tiempos') ||
         reqPath.startsWith('/api/facturacion') ||
         reqPath.startsWith('/centro-nodos') ||
+        reqPath.startsWith('/clientes-nodos') ||
         reqPath.startsWith('/deposito-nodos') ||
         reqPath.startsWith('/liquidacion-nodos') ||
         reqPath.startsWith('/tienda') ||
@@ -469,7 +470,7 @@ app.use('/api/nodos/admin/imagenes-base', createProxyMiddleware({
 }));
 
 // Proxy para vistas móviles y operativas de Nodos (puerto 3002)
-['/tienda', '/gestor', '/gestor-nodo', '/seguimiento', '/sw-nodo-pwa.js', '/vendor/jsQR.js', '/img/nodos', '/media/nodos', '/deposito-nodos', '/liquidacion-nodos', '/centro-nodos'].forEach((nodoPrefix) => {
+['/tienda', '/gestor', '/gestor-nodo', '/seguimiento', '/sw-nodo-pwa.js', '/vendor/jsQR.js', '/img/nodos', '/media/nodos', '/deposito-nodos', '/liquidacion-nodos', '/centro-nodos', '/clientes-nodos'].forEach((nodoPrefix) => {
     app.use(nodoPrefix, (req, res, next) => {
         if ((nodoPrefix === '/img/nodos' || nodoPrefix === '/media/nodos' || nodoPrefix === '/vendor/jsQR.js') && req.method !== 'GET' && req.method !== 'HEAD') {
             return res.status(405).end();

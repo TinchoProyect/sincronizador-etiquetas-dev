@@ -2753,6 +2753,287 @@ tr.fila-standby:hover {
     width: 320px !important;
 }
 
+/* ===================================================
+   NODOS EN PRESUPUESTOS: CHIPS, SUB-GRUPOS Y DETALLE DUAL
+   =================================================== */
+.origen-nodos-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 8px 12px;
+    margin-bottom: 10px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+.origen-chips-left {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.origen-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    border: 1px solid #cbd5e1;
+    background: #f8fafc;
+    color: #334155;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+.origen-chip:hover {
+    background: #eff6ff;
+    border-color: #93c5fd;
+    color: #1e3a8a;
+}
+.origen-chip.active {
+    background: #1e293b;
+    border-color: #1e293b;
+    color: #ffffff;
+}
+.origen-chip-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+}
+.toggle-agrupar-nodo {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: #334155;
+    cursor: pointer;
+    padding: 4px 10px;
+    background: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+}
+.barra-consolidado-nodo {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    background: linear-gradient(135deg, #eef2ff 0%, #f5f3ff 100%);
+    border: 1px solid #c7d2fe;
+    border-left: 4px solid #4f46e5;
+    border-radius: 8px;
+    padding: 10px 14px;
+    margin-bottom: 10px;
+}
+.barra-consolidado-info {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: #1e1b4b;
+}
+.nodo-pill-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: #ffffff;
+    background: #4f46e5;
+}
+.barra-consolidado-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.btn-consolidado-primary {
+    background: #4f46e5;
+    color: #ffffff;
+    border: none;
+    border-radius: 6px;
+    padding: 7px 12px;
+    font-size: 0.82rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+.btn-consolidado-primary:hover { background: #4338ca; }
+.btn-consolidado-send {
+    background: #0f766e;
+    color: #ffffff;
+    border: none;
+    border-radius: 6px;
+    padding: 7px 12px;
+    font-size: 0.82rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+.btn-consolidado-send:hover { background: #0d6960; }
+.btn-consolidado-clear {
+    background: #ffffff;
+    color: #475569;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 7px 10px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+.nodo-group-header-row td {
+    background: #f1f5f9 !important;
+    border-top: 2px solid #cbd5e1;
+    border-bottom: 1px solid #cbd5e1;
+    padding: 8px 12px !important;
+}
+.nodo-group-header-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+.nodo-group-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+    color: #0f172a;
+    cursor: pointer;
+}
+.nodo-group-meta {
+    font-size: 0.8rem;
+    color: #475569;
+    font-weight: 600;
+}
+.nodo-group-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.btn-group-mini {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    color: #1e293b;
+    border-radius: 5px;
+    padding: 4px 8px;
+    font-size: 0.76rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+.btn-group-mini:hover { background: #e2e8f0; }
+.chk-consolidado-nodo {
+    width: 16px;
+    height: 16px;
+    cursor: pointer;
+    accent-color: #4f46e5;
+    vertical-align: middle;
+}
+.badge-origen-nodo {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 5px;
+    font-size: 0.76rem;
+    font-weight: 700;
+}
+.badge-cortesia-presu {
+    display: inline-block;
+    background: #fdf2f8;
+    color: #9d174d;
+    border: 1px solid #fbcfe8;
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-size: 0.73rem;
+    font-weight: 800;
+    margin-left: 4px;
+}
+.nodo-dual-panel {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 12px 14px;
+}
+.nodo-dual-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid #e2e8f0;
+    margin-bottom: 12px;
+}
+.nodo-dual-tabs {
+    display: inline-flex;
+    gap: 6px;
+    background: #f1f5f9;
+    padding: 4px;
+    border-radius: 8px;
+}
+.nodo-dual-tab-btn {
+    border: none;
+    background: transparent;
+    color: #475569;
+    padding: 6px 12px;
+    border-radius: 6px;
+    font-size: 0.82rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+.nodo-dual-tab-btn.active {
+    background: #1e293b;
+    color: #ffffff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.nodo-dual-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.nodo-liq-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 8px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    padding: 10px 12px;
+    margin-top: 10px;
+    font-size: 0.84rem;
+}
+.nodo-liq-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.nodo-liq-label { color: #64748b; font-size: 0.76rem; font-weight: 600; }
+.nodo-liq-val { color: #0f172a; font-weight: 800; font-size: 0.92rem; }
+.nodo-mb-preview-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    background: #f8fafc;
+    border-left: 4px solid #4f46e5;
+    margin-bottom: 10px;
+    font-size: 0.84rem;
+}
+
+
 /* ============================================================================
    ETAPA 3: MÓDULO PRESUPUESTOS (3003) ADAPTADO A CELULAR VERTICAL (<= 768px)
    ============================================================================ */

@@ -482,6 +482,12 @@ app.get(['/centro-nodos', '/centro-nodos/:nodoSlug'], (req, res) => {
     }
     return res.sendFile(path.join(__dirname, 'pages', 'centro-nodos-analitica.html'));
 });
+app.get(['/clientes-nodos', '/clientes-nodos/:nodoSlug'], (req, res) => {
+    if (esAccesoExternoNodos(req)) {
+        return res.status(403).send('Acceso restringido al entorno interno de LAMDA.');
+    }
+    return res.sendFile(path.join(__dirname, 'pages', 'nodos-clientes-finales.html'));
+});
 
 // ✅ PROXY A SUPABASE (BYPASS DE CORS)
 // Para que el frontend pueda leer los datos sin que Supabase rechace la key de servicio

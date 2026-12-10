@@ -23,7 +23,9 @@ const {
     obtenerArticulosExcluidos,
     excluirArticulo,
     reincluirArticulo,
-    obtenerAuditoriaRentabilidadBunker
+    obtenerAuditoriaRentabilidadBunker,
+    obtenerNodosOrigenes,
+    obtenerConsolidadoNodo
 } = require('../controllers/presupuestos');
 
 
@@ -105,6 +107,24 @@ const {
 
 // Aplicar middleware de autenticación a todas las rutas
 router.use(validateSession);
+
+// ==========================================
+// 🏘️ RUTAS DE NODOS EN PRESUPUESTOS (DEBEN IR ANTES DE /:id)
+// ==========================================
+router.get('/nodos/origenes', validatePermissions('presupuestos.read'), obtenerNodosOrigenes);
+router.get('/nodos/consolidado', validatePermissions('presupuestos.read'), obtenerConsolidadoNodo);
+router.get('/nodos/consolidado/pdf', validatePermissions('presupuestos.read'), async (req, res) => {
+    const { generarPDFConsolidadoNodo } = require('../controllers/pdfGenerator');
+    await generarPDFConsolidadoNodo(req, res);
+});
+router.post('/nodos/consolidado/whatsapp', validatePermissions('presupuestos.read'), async (req, res) => {
+    const { enviarPDFConsolidadoNodoWhatsApp } = require('../controllers/pdfGenerator');
+    await enviarPDFConsolidadoNodoWhatsApp(req, res);
+});
+router.post('/nodos/consolidado/email', validatePermissions('presupuestos.read'), async (req, res) => {
+    const { enviarPDFConsolidadoNodoEmail } = require('../controllers/pdfGenerator');
+    await enviarPDFConsolidadoNodoEmail(req, res);
+});
 
 // ==========================================
 // 📄 GENERACIÓN DE PDF HEADLESS (PUPPETEER)

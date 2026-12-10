@@ -218,6 +218,7 @@ module.exports = {
     sanitizarAliasBancario,
     resolverLogoNodoParaFactura,
     formatearTelefonoPublicoNodo,
+    construirDireccionReceptorNodo,
     construirSnapshotsNodoB2C,
     descomponerPrecioFinalConIva
 };

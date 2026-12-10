@@ -1,5 +1,49 @@
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
 const puppeteer = require('puppeteer');
 const whatsappMensajesService = require('../../shared/whatsappMensajesService');
+const { sanitizarSinLamda, formatearTelefonoPublicoNodo } = require('../../facturacion/services/nodoB2cFacturaHelper');
+
+function resolverChromeExecutableFallback() {
+    try {
+        const defaultExec = typeof puppeteer.executablePath === 'function' ? puppeteer.executablePath() : '';
+        if (defaultExec && fs.existsSync(defaultExec)) {
+            return undefined;
+        }
+    } catch (_) {}
+
+    const candidatos = [
+        process.env.PUPPETEER_EXECUTABLE_PATH,
+        process.env.CHROME_PATH,
+        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+        '/usr/bin/google-chrome',
+        '/usr/bin/chromium',
+        '/usr/bin/chromium-browser'
+    ].filter(Boolean);
+
+    for (const c of candidatos) {
+        if (fs.existsSync(c)) return c;
+    }
+
+    // Buscar cualquier chrome.exe previamente cacheado por otra versión de Puppeteer
+    try {
+        const cacheDir = path.join(os.homedir(), '.cache', 'puppeteer', 'chrome');
+        if (fs.existsSync(cacheDir)) {
+            const dirs = fs.readdirSync(cacheDir).sort().reverse();
+            for (const d of dirs) {
+                const winBin = path.join(cacheDir, d, 'chrome-win64', 'chrome.exe');
+                if (fs.existsSync(winBin)) return winBin;
+                const linuxBin = path.join(cacheDir, d, 'chrome-linux64', 'chrome');
+                if (fs.existsSync(linuxBin)) return linuxBin;
+            }
+        }
+    } catch (_) {}
+
+    return undefined;
+}
 
 /**
  * Genera un PDF de un presupuesto usando Puppeteer y retorna el buffer
@@ -7,26 +51,53 @@ const whatsappMensajesService = require('../../shared/whatsappMensajesService');
  * @param {Object} queryParams 
  * @returns {Promise<Buffer>}
  */
-async function generarPDFPresupuestoBuffer(id, queryParams) {
-    const { formato, sololista, faltantes, promos, pagos, intereses } = queryParams;
+async function generarPDFPresupuestoBuffer(id, queryParams = {}) {
+    const {
+        formato,
+        sololista,
+        faltantes,
+        promos,
+        pagos,
+        intereses,
+        vista,
+        discriminar_iva,
+        ids,
+        nodo_id
+    } = queryParams || {};
     let browser;
     try {
-        console.log(`📄 [PDF-BUFFER] Generando buffer para Presupuesto #${id}. Opciones: formato=${formato}, sololista=${sololista}, faltantes=${faltantes}, promos=${promos}, pagos=${pagos}, intereses=${intereses}`);
+        console.log(`📄 [PDF-BUFFER] Generando buffer para Presupuesto #${id || 'CONSOLIDADO'}. Opciones: vista=${vista || ''}, formato=${formato}, discriminar_iva=${discriminar_iva}, sololista=${sololista}`);
 
-        browser = await puppeteer.launch({
+        const execFallback = resolverChromeExecutableFallback();
+        const launchOpts = {
             headless: 'new',
             args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
-        });
+        };
+        if (execFallback) {
+            launchOpts.executablePath = execFallback;
+            console.log(`🌐 [PDF-BUFFER] Usando Chromium/Chrome local detectado: ${execFallback}`);
+        }
+        browser = await puppeteer.launch(launchOpts);
 
         const page = await browser.newPage();
         await page.setExtraHTTPHeaders({ 'X-Lamda-Pdf-Render': '1' });
 
         // Construir la URL local del servidor central (3003) para renderizar la plantilla HTML
-        let pdfUrl = `http://localhost:3003/pages/imprimir-presupuesto.html?id=${id}&formato=${formato || ''}${(sololista === 'true' || sololista === true) ? '&sololista=true' : ''}${(faltantes === 'false' || faltantes === false) ? '&faltantes=false' : ''}${(promos === 'true' || promos === true) ? '&promos=true' : ''}${(pagos === 'true' || pagos === true) ? '&pagos=true' : ''}${(intereses === 'true' || intereses === true) ? '&intereses=true' : ''}&headless_pdf=1`;
+        let pdfUrl;
+        if (vista === 'consolidado_nodo') {
+            pdfUrl = `http://localhost:3003/pages/imprimir-presupuesto.html?vista=consolidado_nodo&ids=${encodeURIComponent(String(ids || ''))}&nodo_id=${encodeURIComponent(String(nodo_id || ''))}&discriminar_iva=${(discriminar_iva === 'true' || discriminar_iva === true) ? 'true' : 'false'}&headless_pdf=1`;
+        } else {
+            pdfUrl = `http://localhost:3003/pages/imprimir-presupuesto.html?id=${id}&formato=${formato || ''}${vista ? `&vista=${encodeURIComponent(vista)}` : ''}${(discriminar_iva === 'true' || discriminar_iva === true) ? '&discriminar_iva=true' : ''}${(sololista === 'true' || sololista === true) ? '&sololista=true' : ''}${(faltantes === 'false' || faltantes === false) ? '&faltantes=false' : ''}${(promos === 'true' || promos === true) ? '&promos=true' : ''}${(pagos === 'true' || pagos === true) ? '&pagos=true' : ''}${(intereses === 'true' || intereses === true) ? '&intereses=true' : ''}&headless_pdf=1`;
+        }
 
         console.log(`📄 [PDF-BUFFER] Navegando (Headless) a: ${pdfUrl}`);
 
         await page.goto(pdfUrl, { waitUntil: 'networkidle0', timeout: 35000 });
+        await page.waitForFunction(() => {
+            const content = document.getElementById('presupuesto-content');
+            const err = document.getElementById('error-container');
+            return (content && content.style.display !== 'none') || (err && err.style.display !== 'none');
+        }, { timeout: 15000 }).catch(() => {});
         await page.emulateMediaType('print');
 
         await page.evaluate(() => {
@@ -45,6 +116,19 @@ async function generarPDFPresupuestoBuffer(id, queryParams) {
                 document.body.style.paddingTop = '';
             }
         });
+
+        if (vista === 'nodo_vecino_b2c') {
+            const checkMb = await page.evaluate(() => {
+                const fullText = `${document.title || ''}\n${document.body ? document.body.innerText : ''}`;
+                const m = fullText.match(/lamda/i);
+                return m ? m[0] : null;
+            });
+            if (checkMb) {
+                const err = new Error(`Violación de Marca Blanca en PDF Marca Blanca (${checkMb}).`);
+                err.statusCode = 400;
+                throw err;
+            }
+        }
 
         const pdfBuffer = await page.pdf({
             format: 'A4',
@@ -67,6 +151,22 @@ async function generarPDFPresupuestoBuffer(id, queryParams) {
     }
 }
 
+async function resolverMetaNodoPresupuesto(id) {
+    const { pool } = require('../config/database');
+    const r = await pool.query(`
+        SELECT p.id, p.id_presupuesto_ext, p.id_cliente, p.estado,
+               npv.codigo_pedido, npv.vecino_nombre,
+               nm.id AS nodo_id, nm.slug, nm.nombre_marca, nm.color_primario,
+               nm.gestor_telefono, nm.config_perfil_publico, nm.codigo_bunker_cliente
+        FROM public.presupuestos p
+        JOIN public.nodos_pedidos_vecinos npv ON (npv.presupuesto_id_local = p.id OR npv.codigo_pedido = p.id_presupuesto_ext)
+        JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+        WHERE p.id = $1
+        LIMIT 1
+    `, [parseInt(id, 10)]);
+    return r.rows[0] || null;
+}
+
 /**
  * Genera un PDF de un presupuesto y lo envía como respuesta HTTP
  */
@@ -79,16 +179,24 @@ async function generarPDFPresupuesto(req, res) {
 
     try {
         const pdfBuffer = await generarPDFPresupuestoBuffer(id, req.query);
+        const vista = String(req.query.vista || '').trim();
+        let filename = `Presupuesto_${id}.pdf`;
+        if (vista === 'nodo_vecino_b2c') {
+            const meta = await resolverMetaNodoPresupuesto(id);
+            const marcaSafe = sanitizarSinLamda(meta?.nombre_marca || 'Tienda', 'Tienda').replace(/[^a-zA-Z0-9_-]+/g, '_');
+            const codSafe = sanitizarSinLamda(meta?.codigo_pedido || String(id), String(id)).replace(/[^a-zA-Z0-9_-]+/g, '_');
+            filename = `Resumen_${codSafe}_${marcaSafe}.pdf`;
+        }
 
         res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', `attachment; filename=Presupuesto_${id}.pdf`);
+        res.setHeader('Content-Disposition', `attachment; filename=${filename}`);
         res.setHeader('Content-Length', pdfBuffer.length);
         
         res.end(pdfBuffer);
 
     } catch (error) {
         console.error('❌ [PDF ERROR]:', error);
-        res.status(500).json({ success: false, error: 'Fallo interno al generar el PDF', details: error.message });
+        res.status(error.statusCode || 500).json({ success: false, error: error.statusCode === 400 ? error.message : 'Fallo interno al generar el PDF', details: error.message });
     }
 }
 
@@ -97,7 +205,7 @@ async function generarPDFPresupuesto(req, res) {
  */
 async function enviarPDFPresupuestoWhatsApp(req, res) {
     const { id } = req.params;
-    const { destinatarios, formato, sololista, faltantes, nombreCliente, estado, promos, pagos, intereses } = req.body;
+    const { destinatarios, formato, sololista, faltantes, nombreCliente, estado, promos, pagos, intereses, vista, discriminar_iva } = req.body;
 
     if (!id) {
         return res.status(400).json({ success: false, error: 'ID de presupuesto requerido' });
@@ -108,31 +216,54 @@ async function enviarPDFPresupuestoWhatsApp(req, res) {
     }
 
     try {
-        console.log(`📱 [WHATSAPP-BACK] Iniciando flujo de WhatsApp para Presupuesto #${id}`);
-        
+        console.log(`📱 [WHATSAPP-BACK] Iniciando flujo de WhatsApp para Presupuesto #${id} (vista=${vista || 'default'})`);
+
+        const esMarcaBlanca = vista === 'nodo_vecino_b2c';
+        let metaNodo = null;
+        if (esMarcaBlanca) {
+            if (req.body.mensajeTexto && /lamda/i.test(String(req.body.mensajeTexto))) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'El mensaje Marca Blanca hacia el comprador final no puede mencionar LAMDA.'
+                });
+            }
+            metaNodo = await resolverMetaNodoPresupuesto(id);
+        }
+
         // 1. Generar el PDF buffer
-        const pdfBuffer = await generarPDFPresupuestoBuffer(id, { formato, sololista, faltantes, promos, pagos, intereses });
+        const pdfBuffer = await generarPDFPresupuestoBuffer(id, { formato, sololista, faltantes, promos, pagos, intereses, vista, discriminar_iva });
         
         // 2. Convertir buffer a Base64
         const pdfBase64 = pdfBuffer.toString('base64');
         
-        // 3. Normalizar nombre de archivo
-        const cleanNombre = nombreCliente 
-            ? String(nombreCliente).trim().replace(/[\/\\:*?"<>|]/g, '-').replace(/\s+/g, '-') 
-            : 'Cliente';
+        // 3. Normalizar nombre de archivo y mensaje (con Marca Blanca estricta si es B2C)
         const fechaHoy = new Date().toISOString().split('T')[0];
-        const filename = `${id}-Presu-${cleanNombre}-${fechaHoy}.pdf`;
-        
-        // 4. Determinar mensaje sobrio (usar el enviado por el cliente o generar por defecto, sin emojis ni datos bancarios)
-        const defaultMensaje = whatsappMensajesService.construirMensajePresupuesto({
-            numero: id,
-            esPedido: String(estado || '').trim().toLowerCase() === 'pedido'
-        });
-        const mensajeTexto = (req.body.mensajeTexto && String(req.body.mensajeTexto).trim())
-            ? String(req.body.mensajeTexto).trim()
-            : (estado === 'Orden de Retiro'
-                ? `Adjuntamos Orden de Retiro Nº ${id}.\nMuchas gracias.`
-                : defaultMensaje);
+        let filename;
+        let mensajeTexto;
+        if (esMarcaBlanca) {
+            const marca = sanitizarSinLamda(metaNodo?.nombre_marca || 'Tienda', 'Tienda');
+            const codigoPed = sanitizarSinLamda(metaNodo?.codigo_pedido || String(id), String(id));
+            const vecinoNombre = sanitizarSinLamda(metaNodo?.vecino_nombre || nombreCliente || 'Cliente', 'Cliente');
+            const cleanMarca = marca.replace(/[\/\\:*?"<>|]/g, '-').replace(/\s+/g, '-');
+            filename = `Resumen-${codigoPed}-${cleanMarca}-${fechaHoy}.pdf`;
+            mensajeTexto = (req.body.mensajeTexto && String(req.body.mensajeTexto).trim())
+                ? sanitizarSinLamda(req.body.mensajeTexto, '')
+                : `Hola ${vecinoNombre}, te adjuntamos el resumen de tu pedido ${codigoPed} de ${marca}. Muchas gracias.`;
+        } else {
+            const cleanNombre = nombreCliente 
+                ? String(nombreCliente).trim().replace(/[\/\\:*?"<>|]/g, '-').replace(/\s+/g, '-') 
+                : 'Cliente';
+            filename = `${id}-Presu-${cleanNombre}-${fechaHoy}.pdf`;
+            const defaultMensaje = whatsappMensajesService.construirMensajePresupuesto({
+                numero: id,
+                esPedido: String(estado || '').trim().toLowerCase() === 'pedido'
+            });
+            mensajeTexto = (req.body.mensajeTexto && String(req.body.mensajeTexto).trim())
+                ? String(req.body.mensajeTexto).trim()
+                : (estado === 'Orden de Retiro'
+                    ? `Adjuntamos Orden de Retiro Nº ${id}.\nMuchas gracias.`
+                    : defaultMensaje);
+        }
 
         console.log(`📱 [WHATSAPP-BACK] Despachando PDF por WhatsApp a destinatarios: "${destinatarios}"`);
 
@@ -172,7 +303,7 @@ async function enviarPDFPresupuestoWhatsApp(req, res) {
 
     } catch (error) {
         console.error('❌ [WHATSAPP-BACK-ERROR]:', error);
-        res.status(500).json({ success: false, error: 'Fallo interno al despachar por WhatsApp', details: error.message });
+        res.status(error.statusCode || 500).json({ success: false, error: error.statusCode === 400 ? error.message : 'Fallo interno al despachar por WhatsApp', details: error.message });
     }
 }
 
@@ -181,7 +312,7 @@ async function enviarPDFPresupuestoWhatsApp(req, res) {
  */
 async function enviarPDFPresupuestoEmail(req, res) {
     const { id } = req.params;
-    const { destinatarios, formato, sololista, faltantes, promos, pagos, intereses } = req.body;
+    const { destinatarios, formato, sololista, faltantes, promos, pagos, intereses, vista, discriminar_iva, mensajeTexto } = req.body;
 
     if (!id) {
         return res.status(400).json({ success: false, error: 'ID de presupuesto requerido' });
@@ -192,10 +323,22 @@ async function enviarPDFPresupuestoEmail(req, res) {
     }
 
     try {
-        console.log(`📧 [EMAIL-BACK] Iniciando flujo de Email para Presupuesto #${id}`);
+        console.log(`📧 [EMAIL-BACK] Iniciando flujo de Email para Presupuesto #${id} (vista=${vista || 'default'})`);
+
+        const esMarcaBlanca = vista === 'nodo_vecino_b2c';
+        let metaNodo = null;
+        if (esMarcaBlanca) {
+            if (mensajeTexto && /lamda/i.test(String(mensajeTexto))) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'El correo Marca Blanca hacia el comprador final no puede mencionar LAMDA.'
+                });
+            }
+            metaNodo = await resolverMetaNodoPresupuesto(id);
+        }
         
         // 1. Generar el PDF buffer
-        const pdfBuffer = await generarPDFPresupuestoBuffer(id, { formato, sololista, faltantes, promos, pagos, intereses });
+        const pdfBuffer = await generarPDFPresupuestoBuffer(id, { formato, sololista, faltantes, promos, pagos, intereses, vista, discriminar_iva });
         const pdfBase64 = pdfBuffer.toString('base64');
         
         // 2. Obtener datos del cliente de la base de datos
@@ -222,6 +365,48 @@ async function enviarPDFPresupuestoEmail(req, res) {
         }
         
         const row = resQuery.rows[0];
+        let payloadEmail = {
+            cliente: {
+                cliente_nombre: row.cliente_nombre,
+                razon_social: row.razon_social,
+                codigo_bunker_cliente: row.codigo_bunker_cliente
+            },
+            destinatarios,
+            pdfBase64,
+            nroComprobante: String(id),
+            mensajeTexto: mensajeTexto ? String(mensajeTexto).trim() : ''
+        };
+
+        if (esMarcaBlanca && metaNodo) {
+            const marca = sanitizarSinLamda(metaNodo.nombre_marca, 'Tienda');
+            const codigoPed = sanitizarSinLamda(metaNodo.codigo_pedido || String(id), String(id));
+            const vecinoNombre = sanitizarSinLamda(metaNodo.vecino_nombre, 'Cliente');
+            const telNodo = formatearTelefonoPublicoNodo({
+                nodo_config_perfil_publico: metaNodo.config_perfil_publico,
+                nodo_gestor_telefono: metaNodo.gestor_telefono
+            });
+            payloadEmail = {
+                cliente: {
+                    cliente_nombre: vecinoNombre,
+                    razon_social: vecinoNombre,
+                    codigo_bunker_cliente: null
+                },
+                destinatarios,
+                pdfBase64,
+                nroComprobante: codigoPed,
+                mensajeTexto: payloadEmail.mensajeTexto
+                    ? sanitizarSinLamda(payloadEmail.mensajeTexto, '')
+                    : `Hola ${vecinoNombre}, te adjuntamos el resumen de tu pedido ${codigoPed} de ${marca}. Muchas gracias.`,
+                filenameOverride: `Resumen_${codigoPed}_${marca.replace(/[^a-zA-Z0-9_-]+/g, '_')}.pdf`,
+                marcaBlancaNodo: {
+                    nombre_marca: marca,
+                    color_primario: metaNodo.color_primario || '#4f46e5',
+                    slug: metaNodo.slug || '',
+                    gestor_telefono: sanitizarSinLamda(telNodo || '', ''),
+                    codigo_pedido: codigoPed
+                }
+            };
+        }
         
         // 3. Enviar POST al microservicio de facturación (puerto 3004)
         console.log(`📧 [EMAIL-BACK] Despachando PDF por Email a destinatarios: "${destinatarios}"`);
@@ -230,16 +415,7 @@ async function enviarPDFPresupuestoEmail(req, res) {
             headers: {
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({
-                cliente: {
-                    cliente_nombre: row.cliente_nombre,
-                    razon_social: row.razon_social,
-                    codigo_bunker_cliente: row.codigo_bunker_cliente
-                },
-                destinatarios,
-                pdfBase64,
-                nroComprobante: String(id)
-            })
+            body: JSON.stringify(payloadEmail)
         });
 
         const data = await response.json();
@@ -262,13 +438,125 @@ async function enviarPDFPresupuestoEmail(req, res) {
 
     } catch (error) {
         console.error('❌ [EMAIL-BACK-ERROR]:', error);
-        res.status(500).json({ success: false, error: 'Fallo interno al despachar por Correo Electrónico', details: error.message });
+        res.status(error.statusCode || 500).json({ success: false, error: error.statusCode === 400 ? error.message : 'Fallo interno al despachar por Correo Electrónico', details: error.message });
     }
+}
+
+async function generarPDFConsolidadoNodo(req, res) {
+    const { ids, nodo_id, discriminar_iva } = req.query;
+    if (!ids || !String(ids).trim()) {
+        return res.status(400).json({ success: false, error: 'Parámetro ids requerido' });
+    }
+    try {
+        const pdfBuffer = await generarPDFPresupuestoBuffer(null, {
+            vista: 'consolidado_nodo',
+            ids,
+            nodo_id,
+            discriminar_iva
+        });
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename=Consolidado_Nodo_${nodo_id || 'Lote'}.pdf`);
+        res.setHeader('Content-Length', pdfBuffer.length);
+        res.end(pdfBuffer);
+    } catch (error) {
+        console.error('❌ [PDF-CONSOLIDADO ERROR]:', error);
+        res.status(error.statusCode || 500).json({ success: false, error: 'Error al generar PDF consolidado del Nodo', details: error.message });
+    }
+}
+
+async function enviarPDFConsolidadoNodoWhatsApp(req, res) {
+    const { ids, nodo_id, discriminar_iva, destinatarios, nombreNodo, mensajeTexto } = req.body || {};
+    if (!ids || !String(ids).trim()) {
+        return res.status(400).json({ success: false, error: 'Parámetro ids requerido' });
+    }
+    if (!destinatarios || !String(destinatarios).trim()) {
+        return res.status(400).json({ success: false, error: 'Faltan destinatarios' });
+    }
+    try {
+        const pdfBuffer = await generarPDFPresupuestoBuffer(null, {
+            vista: 'consolidado_nodo',
+            ids,
+            nodo_id,
+            discriminar_iva
+        });
+        const pdfBase64 = pdfBuffer.toString('base64');
+        const cleanMarca = (nombreNodo || 'Nodo').trim().replace(/[^a-zA-Z0-9_-]+/g, '-');
+        const fechaHoy = new Date().toISOString().split('T')[0];
+        const filename = `Consolidado-${cleanMarca}-${fechaHoy}.pdf`;
+        const textoFinal = (mensajeTexto && String(mensajeTexto).trim())
+            ? String(mensajeTexto).trim()
+            : `Adjuntamos el resumen consolidado de operaciones para ${nombreNodo || 'el Nodo'}.\nMuchas gracias.`;
+
+        const response = await fetch('http://localhost:3004/facturacion/whatsapp/enviar-documento', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ destinatarios, pdfBase64, filename, mensajeTexto: textoFinal })
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+            return res.status(response.status || 502).json({ success: false, error: data.error || 'Error enviando WhatsApp', message: data.message });
+        }
+        res.json({ success: true, message: 'Consolidado enviado por WhatsApp.', data: data.data });
+    } catch (error) {
+        console.error('❌ [WA-CONSOLIDADO ERROR]:', error);
+        res.status(500).json({ success: false, error: 'Error enviando consolidado por WhatsApp', details: error.message });
+    }
+}
+
+async function enviarPDFConsolidadoNodoEmail(req, res) {
+    const { ids, nodo_id, discriminar_iva, destinatarios, nombreNodo, codigoBunker, mensajeTexto } = req.body || {};
+    if (!ids || !String(ids).trim()) {
+        return res.status(400).json({ success: false, error: 'Parámetro ids requerido' });
+    }
+    if (!destinatarios || !String(destinatarios).trim()) {
+        return res.status(400).json({ success: false, error: 'Faltan destinatarios' });
+    }
+    try {
+        const pdfBuffer = await generarPDFPresupuestoBuffer(null, {
+            vista: 'consolidado_nodo',
+            ids,
+            nodo_id,
+            discriminar_iva
+        });
+        const pdfBase64 = pdfBuffer.toString('base64');
+        const response = await fetch('http://localhost:3004/facturacion/email/presupuestos/enviar', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                cliente: {
+                    cliente_nombre: nombreNodo || 'Nodo',
+                    razon_social: nombreNodo || 'Nodo',
+                    codigo_bunker_cliente: codigoBunker || ''
+                },
+                destinatarios,
+                pdfBase64,
+                nroComprobante: `Consolidado_${cleanSlugSafe(nombreNodo || 'Nodo')}`,
+                mensajeTexto: (mensajeTexto && String(mensajeTexto).trim())
+                    ? String(mensajeTexto).trim()
+                    : `Adjuntamos el resumen consolidado de operaciones LAMDA -> ${nombreNodo || 'Nodo'}.`
+            })
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+            return res.status(response.status || 502).json({ success: false, error: data.error || 'Error enviando Email', message: data.message });
+        }
+        res.json({ success: true, message: 'Consolidado enviado por Email.', data: data.data });
+    } catch (error) {
+        console.error('❌ [EMAIL-CONSOLIDADO ERROR]:', error);
+        res.status(500).json({ success: false, error: 'Error enviando consolidado por Email', details: error.message });
+    }
+}
+
+function cleanSlugSafe(str) {
+    return String(str || '').trim().replace(/[^a-zA-Z0-9_-]+/g, '_') || 'Nodo';
 }
 
 module.exports = {
     generarPDFPresupuesto,
     enviarPDFPresupuestoWhatsApp,
     enviarPDFPresupuestoEmail,
-    generarPDFPresupuestoBuffer
+    generarPDFPresupuestoBuffer,
+    generarPDFConsolidadoNodo,
+    enviarPDFConsolidadoNodoWhatsApp,
+    enviarPDFConsolidadoNodoEmail
 };

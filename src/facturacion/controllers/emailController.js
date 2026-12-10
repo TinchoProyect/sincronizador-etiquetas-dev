@@ -261,7 +261,7 @@ const enviarPresupuesto = async (req, res) => {
     console.log(`📧 [EMAIL-CTRL] Petición de envío de presupuesto por Email`);
 
     try {
-        const { cliente, destinatarios, pdfBase64, nroComprobante } = req.body;
+        const { cliente, destinatarios, pdfBase64, nroComprobante, mensajeTexto, filenameOverride, marcaBlancaNodo } = req.body;
 
         if (!destinatarios || !destinatarios.trim()) {
             return res.status(400).json({
@@ -279,8 +279,22 @@ const enviarPresupuesto = async (req, res) => {
             });
         }
 
+        if (marcaBlancaNodo && mensajeTexto && /lamda/i.test(String(mensajeTexto))) {
+            return res.status(400).json({
+                success: false,
+                error: 'Violación de Marca Blanca',
+                message: 'El mensaje hacia el comprador final no puede mencionar LAMDA.'
+            });
+        }
+
         const pdfBuffer = Buffer.from(pdfBase64, 'base64');
-        const resultado = await emailService.enviarPresupuestoPdf(cliente, pdfBuffer, destinatarios, nroComprobante);
+        const resultado = await emailService.enviarPresupuestoPdf(
+            cliente,
+            pdfBuffer,
+            destinatarios,
+            nroComprobante,
+            { mensajeTexto, filenameOverride, marcaBlancaNodo }
+        );
 
         res.json({
             success: true,
