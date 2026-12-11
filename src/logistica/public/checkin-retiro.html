@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover">
+    <meta name="theme-color" content="#c2410c">
+    <title>Aviso de Retiro de Mercadería — LAMDA</title>
+    <link rel="icon" type="image/png" href="/img/isotipo_L_LAMDA.png">
+    <link rel="apple-touch-icon" href="/img/isotipo_L_LAMDA.png">
+    <link rel="stylesheet" href="/css/checkin-retiro-publico.css?v=20261211_retiros_v1">
+</head>
+<body>
+    <div id="app-shell" class="ret-shell">
+        <header id="wizard-header" class="ret-header">
+            <div class="ret-header-row">
+                <button type="button" id="btn-step-back" class="ret-btn-back hidden" aria-label="Volver al paso anterior">
+                    ← Volver
+                </button>
+                <div class="ret-brand-wrap">
+                    <img src="/img/isotipo_L_LAMDA.png" alt="LAMDA" class="ret-brand-logo">
+                    <div class="ret-brand-text">
+                        <span class="ret-brand-name">LAMDA Logística</span>
+                        <span id="header-subtitulo" class="ret-brand-sub">Aviso de Retiro</span>
+                    </div>
+                </div>
+                <span id="step-badge" class="ret-step-badge hidden">Paso 1 de 5</span>
+            </div>
+            <div id="progress-track" class="ret-progress-track hidden" aria-hidden="true">
+                <div id="progress-fill" class="ret-progress-fill" style="width: 20%;"></div>
+            </div>
+        </header>
+
+        <!-- LOADING -->
+        <main id="view-loading" class="ret-main ret-center-card">
+            <div class="ret-spinner"></div>
+            <p class="ret-muted">Cargando tu aviso de retiro...</p>
+        </main>
+
+        <!-- BLOQUEADO / EXPIRADO -->
+        <main id="view-bloqueado" class="ret-main ret-center-card hidden">
+            <div class="ret-status-card">
+                <div id="bloqueado-icon" class="ret-status-emoji">⚠️</div>
+                <h1 id="bloqueado-titulo" class="ret-status-title">Enlace no disponible</h1>
+                <p id="bloqueado-desc" class="ret-status-desc"></p>
+            </div>
+        </main>
+
+        <!-- COMPLETADO / ÉXITO -->
+        <main id="view-completada" class="ret-main ret-center-card hidden">
+            <div class="ret-status-card ret-status-ok">
+                <div class="ret-status-emoji">✅</div>
+                <h1 class="ret-status-title">¡Pre-retiro registrado!</h1>
+                <p id="comp-saludo" class="ret-status-desc">
+                    Nuestro equipo y el chofer ya tienen los datos listos para retirar tu mercadería.
+                </p>
+                <div id="comp-resumen-box" class="ret-receipt-box"></div>
+                <button type="button" id="btn-modificar-enviado" class="ret-btn-secondary hidden">
+                    ✏️ Modificar algún dato
+                </button>
+            </div>
+        </main>
+
+        <!-- WIZARD 5 PASOS -->
+        <main id="view-wizard" class="ret-main hidden">
+            <div id="cliente-pill" class="ret-client-pill hidden"></div>
+
+            <!-- PASO 1: CONTACTO -->
+            <section id="step-1" class="ret-step-panel">
+                <div class="ret-step-head">
+                    <h1 class="ret-title">¿Quién entrega la mercadería?</h1>
+                    <p class="ret-subtitle">Así el chofer sabe a quién pedirle los envases al llegar.</p>
+                </div>
+
+                <div class="ret-field-group">
+                    <label class="ret-label" for="inp-nombre">Nombre <span class="req">*</span></label>
+                    <input type="text" id="inp-nombre" class="ret-input" placeholder="Ej: Paula" autocomplete="given-name">
+                </div>
+
+                <div class="ret-field-group">
+                    <label class="ret-label" for="inp-apellido">Apellido <span class="opt">(opcional)</span></label>
+                    <input type="text" id="inp-apellido" class="ret-input" placeholder="Ej: Gómez" autocomplete="family-name">
+                </div>
+
+                <div class="ret-field-group">
+                    <label class="ret-label">Cargo o rol en el local <span class="req">*</span></label>
+                    <div id="cargo-chips" class="ret-chips-grid"></div>
+                    <input type="text" id="inp-cargo-otro" class="ret-input hidden" style="margin-top: 8px;" placeholder="Escribí tu cargo o rol">
+                </div>
+
+                <div class="ret-field-group">
+                    <label class="ret-label" for="inp-celular">Celular / WhatsApp <span class="req">*</span></label>
+                    <input type="tel" id="inp-celular" class="ret-input" placeholder="Ej: 221 555-1234" inputmode="tel" autocomplete="tel">
+                    <div class="ret-help">Si falta algún dato, te contactamos por este número.</div>
+                </div>
+            </section>
+
+            <!-- PASO 2: PRODUCTO Y MOTIVO -->
+            <section id="step-2" class="ret-step-panel hidden">
+                <div class="ret-step-head">
+                    <h1 class="ret-title">¿Qué producto devolvés y por qué?</h1>
+                    <p class="ret-subtitle">Podés escribirlo con tus palabras o elegir una sugerencia.</p>
+                </div>
+
+                <div class="ret-field-group ret-autocomplete-wrap">
+                    <label class="ret-label" for="inp-producto">Producto <span class="req">*</span></label>
+                    <input type="text" id="inp-producto" class="ret-input" placeholder="Ej: Nuez Mariposa Extra Light" autocomplete="off">
+                    <div id="catalogo-dropdown" class="ret-dropdown hidden"></div>
+                    <div class="ret-help">No hace falta saber el código exacto aquí; podés escribir el nombre tal como figura en la etiqueta o factura.</div>
+                </div>
+
+                <div class="ret-field-group">
+                    <label class="ret-label">Motivo de la devolución o retiro <span class="req">*</span></label>
+                    <div id="motivo-chips" class="ret-chips-grid"></div>
+                    <input type="text" id="inp-motivo-detalle" class="ret-input" style="margin-top: 8px;" placeholder="Aclaración breve (opcional, ej: bolsa abierta con gorgojos)">
+                </div>
+            </section>
+
+            <!-- PASO 3: ENVASES Y PESO -->
+            <section id="step-3" class="ret-step-panel hidden">
+                <div class="ret-step-head">
+                    <h1 class="ret-title">¿Cuántos envases y cuánto pesan?</h1>
+                    <p class="ret-subtitle">Separamos cantidad de bultos de los kilos para evitar errores.</p>
+                </div>
+
+                <div class="ret-box-section">
+                    <div class="ret-box-title">1) Cantidad física que va a cargar el chofer</div>
+                    <div id="tipo-bulto-chips" class="ret-chips-row"></div>
+                    <div class="ret-stepper-row">
+                        <button type="button" id="btn-bultos-menos" class="ret-stepper-btn" aria-label="Restar envase">−</button>
+                        <div class="ret-stepper-center">
+                            <input type="number" id="inp-bultos" class="ret-stepper-input" min="1" step="1" value="1" inputmode="numeric">
+                            <span id="lbl-bultos-unidad" class="ret-stepper-unit">bolsa</span>
+                        </div>
+                        <button type="button" id="btn-bultos-mas" class="ret-stepper-btn" aria-label="Sumar envase">+</button>
+                    </div>
+                </div>
+
+                <div class="ret-box-section">
+                    <div id="lbl-peso-titulo" class="ret-box-title">2) ¿Cuánto pesa esa bolsa (en kg)?</div>
+                    <div id="modo-peso-wrap" class="ret-toggle-2 hidden">
+                        <button type="button" id="btn-modo-cada" class="ret-toggle-opt active">Peso de CADA envase</button>
+                        <button type="button" id="btn-modo-total" class="ret-toggle-opt">Peso TOTAL juntos</button>
+                    </div>
+                    <div id="peso-rapido-chips" class="ret-chips-row" style="margin-bottom: 10px;"></div>
+                    <div class="ret-kg-input-wrap">
+                        <input type="text" inputmode="decimal" id="inp-kilos" class="ret-input ret-input-big" placeholder="Ej: 5">
+                        <span class="ret-kg-suffix">kg</span>
+                    </div>
+                </div>
+
+                <div id="guardia-inversion-box" class="ret-warn-box hidden">
+                    <div id="guardia-inversion-texto" class="ret-warn-text"></div>
+                    <button type="button" id="btn-intercambiar-bultos-kg" class="ret-btn-swap">⇄ Intercambiar</button>
+                </div>
+
+                <div id="resumen-envases-live" class="ret-live-summary">
+                    Completá envases y kilos para ver el resumen.
+                </div>
+            </section>
+
+            <!-- PASO 4: ARTÍCULO Y LOTE -->
+            <section id="step-4" class="ret-step-panel hidden">
+                <div class="ret-step-head">
+                    <h1 class="ret-title">Código de Artículo y Nº de Lote</h1>
+                    <p class="ret-subtitle">Están impresos en las etiquetas del envase. Si no los tenés, podés avisarnos por qué.</p>
+                </div>
+
+                <div class="ret-etiqueta-guia">
+                    <div class="ret-etiqueta-mock">
+                        <div class="ret-mock-head">ETIQUETA LAMDA</div>
+                        <div class="ret-mock-line"><span>Art. / Cód:</span> <strong>NMELx5</strong></div>
+                        <div class="ret-mock-line"><span>Nº de Lote:</span> <strong>L-2026-0412</strong></div>
+                    </div>
+                    <div class="ret-mock-tip">
+                        Buscá estos dos datos en la etiqueta blanca o en el rótulo pegado al envase.
+                    </div>
+                </div>
+
+                <div id="box-inputs-etiqueta">
+                    <div class="ret-field-group">
+                        <label class="ret-label" for="inp-cod-articulo">Código / Nº de Artículo</label>
+                        <input type="text" id="inp-cod-articulo" class="ret-input" placeholder="Ej: NMELx5 o 98300...">
+                    </div>
+                    <div class="ret-field-group">
+                        <label class="ret-label" for="inp-num-lote">Nº de Lote</label>
+                        <input type="text" id="inp-num-lote" class="ret-input" placeholder="Ej: L-2026-0412 o 12345">
+                    </div>
+                </div>
+
+                <button type="button" id="btn-toggle-sin-etiqueta" class="ret-btn-no-label">
+                    ❓ No tengo o no encuentro estos códigos
+                </button>
+
+                <div id="box-sin-etiqueta" class="ret-no-label-box hidden">
+                    <div class="ret-label">Contanos brevemente el motivo para poder avanzar: <span class="req">*</span></div>
+                    <div id="motivo-sin-etiqueta-chips" class="ret-chips-grid"></div>
+                    <textarea id="inp-motivo-sin-etiqueta" rows="2" class="ret-input" style="margin-top: 8px;" placeholder="Ej: Se borró la etiqueta / ya trasvasamos la mercadería..."></textarea>
+                </div>
+            </section>
+
+            <!-- PASO 5: CONFIRMAR -->
+            <section id="step-5" class="ret-step-panel hidden">
+                <div class="ret-step-head">
+                    <h1 class="ret-title">Revisá y Confirmá</h1>
+                    <p class="ret-subtitle">Verificá que esté todo bien antes de enviarlo al chofer.</p>
+                </div>
+
+                <div id="resumen-final-card" class="ret-final-card"></div>
+            </section>
+
+            <div id="wizard-error-inline" class="ret-inline-err hidden"></div>
+        </main>
+
+        <footer id="wizard-footer" class="ret-footer hidden">
+            <button type="button" id="btn-next" class="ret-btn-primary" disabled>
+                Continuar →
+            </button>
+        </footer>
+    </div>
+
+    <script src="/js/checkin-retiro-publico.js?v=20261211_retiros_v1"></script>
+</body>
+</html>

@@ -3,8 +3,15 @@ const router = express.Router();
 
 // Middleware base y Controlador
 const auth = require('../middleware/auth');
-const { validatePermissions } = require('../middleware/auth');
+const { validatePermissions, extraerChoferIdDeRequest } = require('../middleware/auth');
 const tratamientosController = require('../controllers/tratamientosController');
+
+function validateSessionOChofer(req, res, next) {
+    if (extraerChoferIdDeRequest(req)) {
+        return next();
+    }
+    return auth.validateSession(req, res, next);
+}
 
 /**
  * ====================================================
@@ -20,6 +27,10 @@ router.post('/generar-qr', tratamientosController.generarQR);
 
 // 1. Chofer: Generar QR anclando de inmediato su id_ruta 
 router.post('/generar-qr-chofer', tratamientosController.generarQRChofer);
+
+// 1b. Info y Despacho Omnicanal de Link Check-in (Dashboard PC o Chofer)
+router.get('/:id/info-envio', validateSessionOChofer, tratamientosController.obtenerInfoEnvio);
+router.post('/:id/enviar-link-checkin', validateSessionOChofer, tratamientosController.enviarLinkCheckinOmnicanal);
 
 // 2. WebApp Ligera: Validación inicial (Mostrar Nombre Cliente)
 router.get('/sesion/:hash', tratamientosController.obtenerSesion);

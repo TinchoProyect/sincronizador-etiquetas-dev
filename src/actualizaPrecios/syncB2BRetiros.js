@@ -5,6 +5,7 @@ if (!globalThis.WebSocket) { try { globalThis.WebSocket = require('ws'); } catch
 const path = require('path');
 require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 const { Pool } = require('pg');
+const { vincularContactoRetiroEnClienteBunker } = require('../logistica/services/retirosCheckinService');
 
 // ===== 1) Conexión a la Base de Datos Local =====
 const localPool = new Pool({
@@ -51,8 +52,14 @@ async function fetchWithRetry(url, options = {}, retries = 3, delay = 1000) {
       
       const errorText = await response.text();
       console.warn(`⚠️ [Supabase REST] Intento ${attempt}/${retries} falló: HTTP ${response.status} - ${errorText}`);
+      if ((response.status === 400 || response.status === 404) && errorText.includes('PGRST204')) {
+        const errCol = new Error(`COLUMNA_NO_EXISTE: ${errorText}`);
+        errCol.code = 'PGRST204';
+        throw errCol;
+      }
     } catch (err) {
       clearTimeout(timeoutId);
+      if (err.code === 'PGRST204') throw err;
       const isTimeout = err.name === 'AbortError';
       console.error(`❌ [Supabase Conn] Intento ${attempt}/${retries} error: ${isTimeout ? 'TIMEOUT' : err.message}`);
     }
@@ -111,12 +118,15 @@ async function sincronizarRetiros() {
               estado_logistico = 'PENDIENTE_VALIDACION',
               responsable_nombre = $1,
               responsable_apellido = $2,
-              responsable_celular = $3
-            WHERE id = $4
+              responsable_cargo = COALESCE(NULLIF($3, ''), responsable_cargo),
+              responsable_celular = $4
+            WHERE id = $5
+            RETURNING id_cliente
           `;
-          await localClient.query(sqlUpdateCabecera, [
+          const updCabRes = await localClient.query(sqlUpdateCabecera, [
             ret.responsable_nombre,
             ret.responsable_apellido,
+            ret.responsable_cargo || '',
             ret.responsable_celular,
             ret.id
           ]);
@@ -126,17 +136,35 @@ async function sincronizarRetiros() {
           
           const sqlInsertDetalle = `
             INSERT INTO public.ordenes_tratamiento_detalles (
-              id_orden_tratamiento, articulo_numero, descripcion_externa, kilos, bultos, motivo
-            ) VALUES ($1, $2, $3, $4, $5, $6)
+              id_orden_tratamiento, articulo_numero, descripcion_externa, kilos, bultos, tipo_bulto, motivo,
+              codigo_articulo_informado, numero_lote_informado, sin_datos_etiqueta, motivo_sin_etiqueta
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
           `;
+          const codArt = ret.codigo_articulo_informado || ret.articulo_numero || null;
           await localClient.query(sqlInsertDetalle, [
             ret.id,
-            ret.articulo_numero || null,
+            codArt,
             ret.descripcion_externa || null,
             ret.kilos ? parseFloat(ret.kilos) : null,
-            ret.bultos ? parseInt(ret.bultos) : null,
-            ret.motivo || null
+            ret.bultos ? parseInt(ret.bultos, 10) : null,
+            ret.tipo_bulto || 'Bolsa',
+            ret.motivo || null,
+            ret.codigo_articulo_informado || null,
+            ret.numero_lote_informado || null,
+            Boolean(ret.sin_datos_etiqueta),
+            ret.motivo_sin_etiqueta || null
           ]);
+
+          if (ret.responsable_celular && updCabRes.rows[0]?.id_cliente) {
+            await vincularContactoRetiroEnClienteBunker(localClient, {
+              idCliente: updCabRes.rows[0].id_cliente,
+              nombre: ret.responsable_nombre,
+              apellido: ret.responsable_apellido,
+              cargo: ret.responsable_cargo,
+              celular: ret.responsable_celular,
+              origen: 'CHECKIN_B2B'
+            });
+          }
           
           await localClient.query('COMMIT');
         } else {
@@ -186,6 +214,7 @@ async function sincronizarRetiros() {
         o.fecha_creacion,
         o.responsable_nombre,
         o.responsable_apellido,
+        o.responsable_cargo,
         o.responsable_celular,
         o.chofer_nombre,
         o.fecha_validacion_chofer,
@@ -195,7 +224,12 @@ async function sincronizarRetiros() {
         d.descripcion_externa,
         d.kilos,
         d.bultos,
+        d.tipo_bulto,
         d.motivo,
+        d.codigo_articulo_informado,
+        d.numero_lote_informado,
+        d.sin_datos_etiqueta,
+        d.motivo_sin_etiqueta,
         bc.codigo_bunker_cliente as bunker_cliente_id
       FROM public.ordenes_tratamiento o
       LEFT JOIN public.ordenes_tratamiento_detalles d ON d.id_orden_tratamiento = o.id
@@ -214,7 +248,7 @@ async function sincronizarRetiros() {
         continue;
       }
       
-      const payload = {
+      const payloadLegacy = {
         id: parseInt(row.id),
         cliente_id: row.bunker_cliente_id,
         codigo_qr_hash: row.codigo_qr_hash,
@@ -234,8 +268,18 @@ async function sincronizarRetiros() {
         id_ruta: row.id_ruta ? parseInt(row.id_ruta) : null
       };
 
+      const payloadCompleto = {
+        ...payloadLegacy,
+        responsable_cargo: row.responsable_cargo || null,
+        tipo_bulto: row.tipo_bulto || 'Bolsa',
+        codigo_articulo_informado: row.codigo_articulo_informado || null,
+        numero_lote_informado: row.numero_lote_informado || null,
+        sin_datos_etiqueta: Boolean(row.sin_datos_etiqueta),
+        motivo_sin_etiqueta: row.motivo_sin_etiqueta || null
+      };
+
       const urlUpsert = `${SUPABASE_URL}/rest/v1/clientes_b2b_retiros`;
-      const optionsUpsert = {
+      const buildUpsertOpts = (bodyObj) => ({
         method: 'POST',
         headers: {
           'apikey': SUPABASE_KEY,
@@ -243,11 +287,19 @@ async function sincronizarRetiros() {
           'Content-Type': 'application/json',
           'Prefer': 'resolution=merge-duplicates'
         },
-        body: JSON.stringify(payload)
-      };
+        body: JSON.stringify(bodyObj)
+      });
 
       try {
-        await fetchWithRetry(urlUpsert, optionsUpsert);
+        try {
+          await fetchWithRetry(urlUpsert, buildUpsertOpts(payloadCompleto));
+        } catch (errCols) {
+          if (errCols.code === 'PGRST204') {
+            await fetchWithRetry(urlUpsert, buildUpsertOpts(payloadLegacy));
+          } else {
+            throw errCols;
+          }
+        }
         subidosCount++;
       } catch (upsertErr) {
         console.error(`❌ Error al subir orden local #${row.id} a Supabase:`, upsertErr.message);

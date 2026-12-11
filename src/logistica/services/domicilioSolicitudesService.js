@@ -782,6 +782,8 @@ class DomicilioSolicitudesService {
 module.exports = {
     DomicilioSolicitudesService,
     construirUrlPublicaDomicilio,
+    resolverBaseUrlPublica,
+    parsearListaContactosJson,
     esTokenValidoFormato,
     VIGENCIA_DIAS_DEFAULT,
     MAX_PENDIENTES_POR_CLIENTE

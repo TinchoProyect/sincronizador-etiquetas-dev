@@ -216,7 +216,9 @@ function esRutaPublicaAllowlist(reqOrPath) {
         '/api/system/cloud-reachability',
         '/api/admin/db-snapshot-pruebas',
         '/js/mi-domicilio-publico.js',
-        '/css/mi-domicilio-publico.css'
+        '/css/mi-domicilio-publico.css',
+        '/js/checkin-retiro-publico.js',
+        '/css/checkin-retiro-publico.css'
     ]);
 
     if (exactPublicPaths.has(reqPathLower)) {
@@ -237,6 +239,15 @@ function esRutaPublicaAllowlist(reqOrPath) {
         (reqMethod === 'GET' && /^\/mi-domicilio\/[a-z0-9_-]{8,80}$/i.test(reqPathLower)) ||
         (reqMethod === 'GET' && /^\/api\/public\/domicilio\/[a-z0-9_-]{8,80}(?:\/geocodificar(?:-inverso)?)?$/i.test(reqPathLower)) ||
         (reqMethod === 'POST' && /^\/api\/public\/domicilio\/[a-z0-9_-]{8,80}\/confirmar$/i.test(reqPathLower))
+    ) {
+        return true;
+    }
+
+    // 3A-bis. Check-in / Pre-retiro Público de Mercadería por hash único (strict allowlist)
+    if (
+        (reqMethod === 'GET' && /^\/checkin-retiro\/[a-z0-9_-]{16,128}$/i.test(reqPathLower)) ||
+        (reqMethod === 'GET' && /^\/api\/public\/retiro\/[a-z0-9_-]{16,128}(?:\/catalogo)?$/i.test(reqPathLower)) ||
+        (reqMethod === 'POST' && /^\/api\/public\/retiro\/[a-z0-9_-]{16,128}\/confirmar$/i.test(reqPathLower))
     ) {
         return true;
     }

@@ -1,0 +1,662 @@
+'use strict';
+
+(function () {
+    const TOTAL_STEPS = 5;
+    const STORAGE_CONTACTO_KEY = 'lamda_retiro_contacto_v1';
+
+    const CARGOS = [
+        'Titular / Dueño',
+        'Encargado/a',
+        'Depósito / Recepción',
+        'Empleado/a',
+        'Administración',
+        'Otro'
+    ];
+
+    const MOTIVOS = [
+        { id: 'plaga', label: '🐛 Plaga / Bichos', valor: 'Mal estado / Plaga' },
+        { id: 'mal_estado', label: '⚠️ Mal estado / Calidad', valor: 'Mal estado / Calidad' },
+        { id: 'humedad', label: '💧 Humedad u Olor', valor: 'Humedad u Olor' },
+        { id: 'excedente', label: '📦 Excedente de pedido', valor: 'Excedente de pedido' },
+        { id: 'error_despacho', label: '🔄 Error en despacho', valor: 'Error en despacho' },
+        { id: 'vencimiento', label: '⏳ Próximo a vencer', valor: 'Próximo a vencer' },
+        { id: 'otro', label: '✏️ Otro motivo', valor: 'Otro motivo' }
+    ];
+
+    const TIPOS_BULTO = ['Bolsa', 'Caja', 'Paquete', 'Balde'];
+
+    const MOTIVOS_SIN_ETIQUETA = [
+        'Se borró o rompió la etiqueta',
+        'Ya se abrió / trasvasó la mercadería',
+        'No tiene etiqueta visible',
+        'No logro identificar el número',
+        'Otro motivo'
+    ];
+
+    const pathMatch = /\/checkin-retiro\/([^/?#]+)/i.exec(window.location.pathname || '');
+    const hashParam = new URLSearchParams(window.location.search).get('hash');
+    const HASH = (pathMatch ? pathMatch[1] : (hashParam || '')).trim();
+
+    const state = {
+        step: 1,
+        editable: true,
+        orden: null,
+        cargoPreset: '',
+        cargoOtro: '',
+        motivoBase: '',
+        motivoDetalle: '',
+        bultos: 1,
+        tipoBulto: 'Bolsa',
+        modoPeso: 'TOTAL', // 'CADA' | 'TOTAL'
+        kilosInput: '',
+        sinDatosEtiqueta: false,
+        motivoSinEtiqChip: '',
+        submitting: false,
+        catalogoTimer: null
+    };
+
+    function $(id) { return document.getElementById(id); }
+
+    function esc(s) {
+        return String(s ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function formatCelularArg(raw) {
+        const digits = String(raw || '').replace(/\D/g, '').slice(0, 13);
+        if (!digits) return '';
+        let d = digits;
+        if (d.startsWith('549') && d.length > 3) d = d.slice(3);
+        else if (d.startsWith('54') && d.length > 2) d = d.slice(2);
+        if (d.startsWith('0') && d.length > 1) d = d.slice(1);
+        d = d.slice(0, 11);
+        if (d.startsWith('11')) {
+            if (d.length <= 2) return d;
+            if (d.length <= 6) return `${d.slice(0, 2)} ${d.slice(2)}`;
+            return `${d.slice(0, 2)} ${d.slice(2, 6)}-${d.slice(6)}`;
+        }
+        if (d.length <= 3) return d;
+        if (d.length <= 6) return `${d.slice(0, 3)} ${d.slice(3)}`;
+        return `${d.slice(0, 3)} ${d.slice(3, 6)}-${d.slice(6)}`;
+    }
+
+    function parseNum(val) {
+        const n = parseFloat(String(val || '').replace(',', '.').trim());
+        return Number.isFinite(n) ? n : NaN;
+    }
+
+    function pluralUnidad(tipo, cant) {
+        const t = String(tipo || 'Bolsa').toLowerCase();
+        if (Number(cant) === 1) return t;
+        return t.endsWith('s') ? t : `${t}s`;
+    }
+
+    function calcularKilosTotales() {
+        const n = parseNum(state.kilosInput);
+        if (!(n > 0)) return 0;
+        const raw = (state.bultos >= 2 && state.modoPeso === 'CADA') ? (n * state.bultos) : n;
+        return Math.round(raw * 100) / 100;
+    }
+
+    function getCargoFinal() {
+        if (state.cargoPreset === 'Otro') {
+            return String($('inp-cargo-otro')?.value || '').trim();
+        }
+        return state.cargoPreset;
+    }
+
+    function getMotivoFinal() {
+        const det = String($('inp-motivo-detalle')?.value || '').trim();
+        if (!state.motivoBase) return '';
+        if (state.motivoBase === 'Otro motivo') return det;
+        return det ? `${state.motivoBase} — ${det}` : state.motivoBase;
+    }
+
+    function detectarSospechaInversion() {
+        const b = Number(state.bultos || 1);
+        const kgRaw = parseNum(state.kilosInput);
+        const kTot = calcularKilosTotales();
+        if (!(b > 1 && kgRaw > 0)) return false;
+        if (state.modoPeso === 'TOTAL') {
+            return (b >= 4 && kgRaw <= 2) || (b >= 5 && kgRaw < b * 0.35);
+        }
+        return (b >= 4 && kgRaw <= 1) || (b >= 5 && kgRaw <= 1.5 && kTot <= b * 1.5);
+    }
+
+    function validarPasoActual() {
+        if (state.step === 1) {
+            const nom = String($('inp-nombre')?.value || '').trim();
+            const cargo = getCargoFinal();
+            const celDigits = String($('inp-celular')?.value || '').replace(/\D/g, '');
+            return nom.length >= 2 && cargo.length >= 2 && celDigits.length >= 8;
+        }
+        if (state.step === 2) {
+            const prod = String($('inp-producto')?.value || '').trim();
+            const mot = getMotivoFinal();
+            return prod.length >= 2 && mot.length >= 3;
+        }
+        if (state.step === 3) {
+            return Number(state.bultos) >= 1 && calcularKilosTotales() > 0;
+        }
+        if (state.step === 4) {
+            const cod = String($('inp-cod-articulo')?.value || '').trim();
+            const lote = String($('inp-num-lote')?.value || '').trim();
+            if (!state.sinDatosEtiqueta && cod.length >= 1 && lote.length >= 1) return true;
+            if (!state.sinDatosEtiqueta) return false;
+            const motSin = String($('inp-motivo-sin-etiqueta')?.value || '').trim();
+            return motSin.length >= 3;
+        }
+        if (state.step === 5) {
+            return !state.submitting;
+        }
+        return false;
+    }
+
+    function renderChipsCargos() {
+        const box = $('cargo-chips');
+        if (!box) return;
+        box.innerHTML = CARGOS.map(c => `
+            <button type="button" class="ret-chip ${state.cargoPreset === c ? 'active' : ''}" data-cargo="${esc(c)}">${esc(c)}</button>
+        `).join('');
+        box.querySelectorAll('button').forEach(btn => {
+            btn.onclick = () => {
+                state.cargoPreset = btn.getAttribute('data-cargo');
+                $('inp-cargo-otro').classList.toggle('hidden', state.cargoPreset !== 'Otro');
+                if (state.cargoPreset === 'Otro') $('inp-cargo-otro').focus();
+                renderChipsCargos();
+                actualizarUI();
+            };
+        });
+    }
+
+    function renderChipsMotivos() {
+        const box = $('motivo-chips');
+        if (!box) return;
+        box.innerHTML = MOTIVOS.map(m => `
+            <button type="button" class="ret-chip ${state.motivoBase === m.valor ? 'active' : ''}" data-motivo="${esc(m.valor)}">${esc(m.label)}</button>
+        `).join('');
+        box.querySelectorAll('button').forEach(btn => {
+            btn.onclick = () => {
+                state.motivoBase = btn.getAttribute('data-motivo');
+                if (state.motivoBase === 'Otro motivo') $('inp-motivo-detalle').focus();
+                renderChipsMotivos();
+                actualizarUI();
+            };
+        });
+    }
+
+    function renderPaso3() {
+        const boxTipos = $('tipo-bulto-chips');
+        if (boxTipos) {
+            boxTipos.innerHTML = TIPOS_BULTO.map(tb => `
+                <button type="button" class="ret-chip ${state.tipoBulto === tb ? 'active' : ''}" data-tb="${esc(tb)}">${esc(tb)}</button>
+            `).join('');
+            boxTipos.querySelectorAll('button').forEach(btn => {
+                btn.onclick = () => {
+                    state.tipoBulto = btn.getAttribute('data-tb');
+                    renderPaso3();
+                    actualizarUI();
+                };
+            });
+        }
+
+        $('inp-bultos').value = String(state.bultos);
+        $('lbl-bultos-unidad').textContent = pluralUnidad(state.tipoBulto, state.bultos);
+
+        const multi = state.bultos >= 2;
+        $('modo-peso-wrap').classList.toggle('hidden', !multi);
+        $('btn-modo-cada').classList.toggle('active', state.modoPeso === 'CADA');
+        $('btn-modo-total').classList.toggle('active', state.modoPeso === 'TOTAL');
+
+        const uni = state.tipoBulto.toLowerCase();
+        $('lbl-peso-titulo').textContent = !multi
+            ? `2) ¿Cuánto pesa esa ${uni} (en kg)?`
+            : (state.modoPeso === 'CADA'
+                ? `2) ¿Cuánto pesa CADA ${uni} (en kg)?`
+                : `2) ¿Cuánto pesan los ${state.bultos} envases EN TOTAL (en kg)?`);
+
+        const pesosComunes = [1, 2, 5, 10, 20];
+        const boxPesos = $('peso-rapido-chips');
+        boxPesos.innerHTML = pesosComunes.map(p => `
+            <button type="button" class="ret-chip ${parseNum(state.kilosInput) === p ? 'active' : ''}" data-kg="${p}">${p} kg</button>
+        `).join('');
+        boxPesos.querySelectorAll('button').forEach(btn => {
+            btn.onclick = () => {
+                state.kilosInput = btn.getAttribute('data-kg');
+                $('inp-kilos').value = state.kilosInput;
+                renderPaso3();
+                actualizarUI();
+            };
+        });
+
+        const totalKg = calcularKilosTotales();
+        const prod = String($('inp-producto')?.value || '').trim() || 'mercadería';
+        const resumenEl = $('resumen-envases-live');
+        if (totalKg > 0) {
+            const detalleModo = (multi && state.modoPeso === 'CADA')
+                ? ` (${parseNum(state.kilosInput)} kg c/u)`
+                : '';
+            resumenEl.innerHTML = `El chofer va a retirar: <strong>${state.bultos} ${esc(pluralUnidad(state.tipoBulto, state.bultos))}</strong> de <strong>${esc(prod)}</strong> — <strong>${totalKg} kg totales</strong>${esc(detalleModo)}.`;
+        } else {
+            resumenEl.textContent = `Indicá cuántos kilos pesa para completar este paso.`;
+        }
+
+        const sospecha = detectarSospechaInversion();
+        const warnBox = $('guardia-inversion-box');
+        warnBox.classList.toggle('hidden', !sospecha);
+        if (sospecha) {
+            const kgRaw = parseNum(state.kilosInput);
+            const invBultos = Math.max(1, Math.round(kgRaw));
+            const invUni = pluralUnidad(state.tipoBulto, invBultos);
+            const curUni = pluralUnidad(state.tipoBulto, state.bultos);
+            $('guardia-inversion-texto').textContent = state.modoPeso === 'TOTAL'
+                ? `¿Seguro son ${state.bultos} ${curUni} que pesan ${kgRaw} kg en total, o es ${invBultos} ${invUni} de ${state.bultos} kg?`
+                : `Cargaste ${state.bultos} ${curUni} de ${kgRaw} kg c/u (${totalKg} kg totales). ¿Seguro no es ${invBultos} ${invUni} de ${state.bultos} kg?`;
+        }
+    }
+
+    function renderChipsSinEtiqueta() {
+        const box = $('motivo-sin-etiqueta-chips');
+        if (!box) return;
+        box.innerHTML = MOTIVOS_SIN_ETIQUETA.map(m => `
+            <button type="button" class="ret-chip ${state.motivoSinEtiqChip === m ? 'active' : ''}" data-ms="${esc(m)}">${esc(m)}</button>
+        `).join('');
+        box.querySelectorAll('button').forEach(btn => {
+            btn.onclick = () => {
+                const v = btn.getAttribute('data-ms');
+                state.motivoSinEtiqChip = v;
+                if (v !== 'Otro motivo') {
+                    $('inp-motivo-sin-etiqueta').value = v;
+                } else {
+                    $('inp-motivo-sin-etiqueta').value = '';
+                    $('inp-motivo-sin-etiqueta').focus();
+                }
+                renderChipsSinEtiqueta();
+                actualizarUI();
+            };
+        });
+    }
+
+    function renderResumenFinal(targetEl) {
+        if (!targetEl) return;
+        const nomCompleto = [
+            String($('inp-nombre')?.value || '').trim(),
+            String($('inp-apellido')?.value || '').trim()
+        ].filter(Boolean).join(' ');
+        const cargo = getCargoFinal();
+        const cel = String($('inp-celular')?.value || '').trim();
+        const prod = String($('inp-producto')?.value || '').trim();
+        const mot = getMotivoFinal();
+        const totalKg = calcularKilosTotales();
+        const envaseTxt = `${state.bultos} ${pluralUnidad(state.tipoBulto, state.bultos)} · ${totalKg} kg totales`;
+        const cod = String($('inp-cod-articulo')?.value || '').trim();
+        const lote = String($('inp-num-lote')?.value || '').trim();
+        const motSin = String($('inp-motivo-sin-etiqueta')?.value || '').trim();
+        let etiqTxt = '';
+        if (!state.sinDatosEtiqueta && cod && lote) {
+            etiqTxt = `Art. ${cod} · Lote ${lote}`;
+        } else if (cod || lote) {
+            const partes = [cod ? `Art. ${cod}` : null, lote ? `Lote ${lote}` : null].filter(Boolean).join(' · ');
+            etiqTxt = `${partes} (Incompleto: ${motSin || 'Sin dato'})`;
+        } else {
+            etiqTxt = `Sin etiqueta completa (${motSin || 'No especificado'})`;
+        }
+
+        targetEl.innerHTML = `
+            <div class="ret-summary-row"><span class="ret-summary-k">Entrega</span><span class="ret-summary-v">${esc(nomCompleto)} (${esc(cargo)})</span></div>
+            <div class="ret-summary-row"><span class="ret-summary-k">Celular</span><span class="ret-summary-v">${esc(cel)}</span></div>
+            <div class="ret-summary-row"><span class="ret-summary-k">Producto</span><span class="ret-summary-v">${esc(prod)}</span></div>
+            <div class="ret-summary-row"><span class="ret-summary-k">Motivo</span><span class="ret-summary-v">${esc(mot)}</span></div>
+            <div class="ret-summary-row"><span class="ret-summary-k">Cantidad</span><span class="ret-summary-v">${esc(envaseTxt)}</span></div>
+            <div class="ret-summary-row"><span class="ret-summary-k">Art. y Lote</span><span class="ret-summary-v">${esc(etiqTxt)}</span></div>
+        `;
+    }
+
+    function actualizarUI() {
+        for (let i = 1; i <= TOTAL_STEPS; i++) {
+            const sec = $(`step-${i}`);
+            if (sec) sec.classList.toggle('hidden', i !== state.step);
+        }
+        $('step-badge').textContent = `Paso ${state.step} de ${TOTAL_STEPS}`;
+        $('progress-fill').style.width = `${(state.step / TOTAL_STEPS) * 100}%`;
+        $('btn-step-back').classList.toggle('hidden', state.step === 1);
+
+        if (state.step === 3) renderPaso3();
+        if (state.step === 4) {
+            $('box-sin-etiqueta').classList.toggle('hidden', !state.sinDatosEtiqueta);
+            $('btn-toggle-sin-etiqueta').classList.toggle('active', state.sinDatosEtiqueta);
+            $('box-inputs-etiqueta').classList.remove('hidden');
+        }
+        if (state.step === 5) renderResumenFinal($('resumen-final-card'));
+
+        const btnNext = $('btn-next');
+        btnNext.disabled = !validarPasoActual();
+        if (state.step === TOTAL_STEPS) {
+            btnNext.classList.add('confirm');
+            btnNext.textContent = state.submitting ? 'Guardando...' : '✅ Confirmar Pre-retiro';
+        } else {
+            btnNext.classList.remove('confirm');
+            btnNext.textContent = 'Continuar →';
+        }
+        $('wizard-error-inline').classList.add('hidden');
+    }
+
+    function showErrorView(titulo, desc) {
+        $('view-loading').classList.add('hidden');
+        $('view-wizard').classList.add('hidden');
+        $('wizard-footer').classList.add('hidden');
+        $('step-badge').classList.add('hidden');
+        $('progress-track').classList.add('hidden');
+        $('btn-step-back').classList.add('hidden');
+        $('bloqueado-titulo').textContent = titulo;
+        $('bloqueado-desc').textContent = desc;
+        $('view-bloqueado').classList.remove('hidden');
+    }
+
+    function showCompletedView(editable) {
+        $('view-loading').classList.add('hidden');
+        $('view-wizard').classList.add('hidden');
+        $('wizard-footer').classList.add('hidden');
+        $('step-badge').classList.add('hidden');
+        $('progress-track').classList.add('hidden');
+        $('btn-step-back').classList.add('hidden');
+        renderResumenFinal($('comp-resumen-box'));
+        $('btn-modificar-enviado').classList.toggle('hidden', !editable);
+        $('view-completada').classList.remove('hidden');
+    }
+
+    async function buscarCatalogo(q) {
+        const dd = $('catalogo-dropdown');
+        if (!q || q.trim().length < 2) {
+            dd.classList.add('hidden');
+            return;
+        }
+        try {
+            const res = await fetch(`/api/public/retiro/${encodeURIComponent(HASH)}/catalogo?q=${encodeURIComponent(q.trim())}`);
+            const data = await res.json();
+            if (!data.success || !Array.isArray(data.items) || data.items.length === 0) {
+                dd.classList.add('hidden');
+                return;
+            }
+            dd.innerHTML = data.items.map(it => `
+                <div class="ret-dropdown-item" data-nombre="${esc(it.nombre)}" data-cod="${esc(it.codigo)}">
+                    ${esc(it.nombre)} <span style="color:#64748b; font-size:0.78rem;">[${esc(it.codigo)}]</span>
+                </div>
+            `).join('');
+            dd.classList.remove('hidden');
+            dd.querySelectorAll('.ret-dropdown-item').forEach(el => {
+                el.onclick = () => {
+                    $('inp-producto').value = el.getAttribute('data-nombre');
+                    const codEl = $('inp-cod-articulo');
+                    if (codEl && !codEl.value.trim()) {
+                        codEl.value = el.getAttribute('data-cod') || '';
+                    }
+                    dd.classList.add('hidden');
+                    actualizarUI();
+                };
+            });
+        } catch (_) {
+            dd.classList.add('hidden');
+        }
+    }
+
+    async function enviarConfirmacion() {
+        state.submitting = true;
+        actualizarUI();
+
+        const cod = String($('inp-cod-articulo')?.value || '').trim();
+        const lote = String($('inp-num-lote')?.value || '').trim();
+        const sinEtiq = state.sinDatosEtiqueta || !cod || !lote;
+        const payload = {
+            responsable_nombre: String($('inp-nombre')?.value || '').trim(),
+            responsable_apellido: String($('inp-apellido')?.value || '').trim(),
+            responsable_cargo: getCargoFinal(),
+            responsable_celular: String($('inp-celular')?.value || '').trim(),
+            descripcion_externa: String($('inp-producto')?.value || '').trim(),
+            motivo: getMotivoFinal(),
+            bultos: Number(state.bultos),
+            tipo_bulto: state.tipoBulto,
+            kilos: calcularKilosTotales(),
+            codigo_articulo_informado: cod || null,
+            numero_lote_informado: lote || null,
+            sin_datos_etiqueta: sinEtiq,
+            motivo_sin_etiqueta: sinEtiq ? String($('inp-motivo-sin-etiqueta')?.value || '').trim() : null
+        };
+
+        try {
+            const res = await fetch(`/api/public/retiro/${encodeURIComponent(HASH)}/confirmar`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) {
+                throw new Error(data.error || 'No se pudo guardar el pre-retiro.');
+            }
+
+            try {
+                localStorage.setItem(STORAGE_CONTACTO_KEY, JSON.stringify({
+                    nombre: payload.responsable_nombre,
+                    apellido: payload.responsable_apellido,
+                    cargo: payload.responsable_cargo,
+                    celular: payload.responsable_celular
+                }));
+            } catch (_) {}
+
+            showCompletedView(true);
+        } catch (err) {
+            const errBox = $('wizard-error-inline');
+            errBox.textContent = err.message;
+            errBox.classList.remove('hidden');
+        } finally {
+            state.submitting = false;
+            if (!$('view-wizard').classList.contains('hidden')) {
+                actualizarUI();
+            }
+        }
+    }
+
+    function precargarDatos(d) {
+        if (d.cliente_nombre) {
+            const pill = $('cliente-pill');
+            pill.textContent = `🏪 ${d.cliente_nombre} · Ticket #RT-${d.id_orden}`;
+            pill.classList.remove('hidden');
+        }
+
+        let lsData = null;
+        try {
+            lsData = JSON.parse(localStorage.getItem(STORAGE_CONTACTO_KEY) || 'null');
+        } catch (_) {}
+
+        $('inp-nombre').value = d.responsable_nombre || lsData?.nombre || '';
+        $('inp-apellido').value = d.responsable_apellido || lsData?.apellido || '';
+        $('inp-celular').value = formatCelularArg(d.responsable_celular || lsData?.celular || '');
+
+        const cargoInit = d.responsable_cargo || lsData?.cargo || '';
+        if (cargoInit) {
+            if (CARGOS.includes(cargoInit) && cargoInit !== 'Otro') {
+                state.cargoPreset = cargoInit;
+            } else {
+                state.cargoPreset = 'Otro';
+                $('inp-cargo-otro').value = cargoInit;
+                $('inp-cargo-otro').classList.remove('hidden');
+            }
+        }
+
+        const det = d.detalles || {};
+        if (det.descripcion_externa) $('inp-producto').value = det.descripcion_externa;
+        if (det.motivo) {
+            const matchMot = MOTIVOS.find(m => det.motivo.startsWith(m.valor));
+            if (matchMot) {
+                state.motivoBase = matchMot.valor;
+                const resto = det.motivo.slice(matchMot.valor.length).replace(/^\s*[—-]\s*/, '').trim();
+                $('inp-motivo-detalle').value = resto;
+            } else {
+                state.motivoBase = 'Otro motivo';
+                $('inp-motivo-detalle').value = det.motivo;
+            }
+        }
+        if (det.bultos) state.bultos = Math.max(1, parseInt(det.bultos, 10) || 1);
+        if (det.tipo_bulto && TIPOS_BULTO.includes(det.tipo_bulto)) state.tipoBulto = det.tipo_bulto;
+        if (det.kilos) {
+            state.modoPeso = 'TOTAL';
+            state.kilosInput = String(det.kilos);
+            $('inp-kilos').value = state.kilosInput;
+        }
+        if (det.codigo_articulo_informado) $('inp-cod-articulo').value = det.codigo_articulo_informado;
+        if (det.numero_lote_informado) $('inp-num-lote').value = det.numero_lote_informado;
+        if (det.sin_datos_etiqueta) {
+            state.sinDatosEtiqueta = Boolean(det.sin_datos_etiqueta);
+            $('inp-motivo-sin-etiqueta').value = det.motivo_sin_etiqueta || '';
+            if (MOTIVOS_SIN_ETIQUETA.includes(det.motivo_sin_etiqueta)) {
+                state.motivoSinEtiqChip = det.motivo_sin_etiqueta;
+            }
+        }
+    }
+
+    function bindEvents() {
+        $('btn-step-back').onclick = () => {
+            if (state.step > 1) {
+                state.step -= 1;
+                actualizarUI();
+            }
+        };
+
+        $('btn-next').onclick = () => {
+            if (!validarPasoActual()) return;
+            if (state.step < TOTAL_STEPS) {
+                state.step += 1;
+                actualizarUI();
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            } else {
+                enviarConfirmacion();
+            }
+        };
+
+        $('btn-modificar-enviado').onclick = () => {
+            $('view-completada').classList.add('hidden');
+            $('view-wizard').classList.remove('hidden');
+            $('wizard-footer').classList.remove('hidden');
+            $('step-badge').classList.remove('hidden');
+            $('progress-track').classList.remove('hidden');
+            state.step = 1;
+            actualizarUI();
+        };
+
+        $('inp-nombre').addEventListener('input', actualizarUI);
+        $('inp-apellido').addEventListener('input', actualizarUI);
+        $('inp-cargo-otro').addEventListener('input', actualizarUI);
+        $('inp-celular').addEventListener('input', (e) => {
+            e.target.value = formatCelularArg(e.target.value);
+            actualizarUI();
+        });
+
+        $('inp-producto').addEventListener('input', (e) => {
+            actualizarUI();
+            clearTimeout(state.catalogoTimer);
+            state.catalogoTimer = setTimeout(() => buscarCatalogo(e.target.value), 250);
+        });
+        document.addEventListener('click', (e) => {
+            if (!e.target.closest('.ret-autocomplete-wrap')) {
+                $('catalogo-dropdown').classList.add('hidden');
+            }
+        });
+        $('inp-motivo-detalle').addEventListener('input', actualizarUI);
+
+        $('btn-bultos-menos').onclick = () => {
+            state.bultos = Math.max(1, state.bultos - 1);
+            if (state.bultos === 1) state.modoPeso = 'TOTAL';
+            actualizarUI();
+        };
+        $('btn-bultos-mas').onclick = () => {
+            state.bultos += 1;
+            actualizarUI();
+        };
+        $('inp-bultos').addEventListener('input', (e) => {
+            const val = parseInt(e.target.value, 10);
+            state.bultos = Number.isFinite(val) && val >= 1 ? val : 1;
+            if (state.bultos === 1) state.modoPeso = 'TOTAL';
+            actualizarUI();
+        });
+        $('btn-modo-cada').onclick = () => {
+            state.modoPeso = 'CADA';
+            actualizarUI();
+        };
+        $('btn-modo-total').onclick = () => {
+            state.modoPeso = 'TOTAL';
+            actualizarUI();
+        };
+        $('inp-kilos').addEventListener('input', (e) => {
+            state.kilosInput = e.target.value;
+            actualizarUI();
+        });
+        $('btn-intercambiar-bultos-kg').onclick = () => {
+            const actualBultos = Number(state.bultos || 1);
+            const actualKilos = parseNum(state.kilosInput);
+            if (actualKilos > 0) {
+                state.bultos = Math.max(1, Math.round(actualKilos));
+                state.kilosInput = String(actualBultos);
+                state.modoPeso = 'TOTAL';
+                $('inp-kilos').value = state.kilosInput;
+                actualizarUI();
+            }
+        };
+
+        $('inp-cod-articulo').addEventListener('input', actualizarUI);
+        $('inp-num-lote').addEventListener('input', actualizarUI);
+        $('btn-toggle-sin-etiqueta').onclick = () => {
+            state.sinDatosEtiqueta = !state.sinDatosEtiqueta;
+            actualizarUI();
+        };
+        $('inp-motivo-sin-etiqueta').addEventListener('input', actualizarUI);
+    }
+
+    async function init() {
+        if (!HASH) {
+            showErrorView('Enlace incompleto', 'Falta el código identificador del retiro en la URL.');
+            return;
+        }
+        bindEvents();
+        renderChipsCargos();
+        renderChipsMotivos();
+        renderChipsSinEtiqueta();
+
+        try {
+            const res = await fetch(`/api/public/retiro/${encodeURIComponent(HASH)}`);
+            const json = await res.json();
+            if (!res.ok || !json.success || !json.data) {
+                throw new Error(json.error || 'No se encontró el aviso de retiro.');
+            }
+            const d = json.data;
+            state.orden = d;
+            precargarDatos(d);
+            renderChipsCargos();
+            renderChipsMotivos();
+            renderChipsSinEtiqueta();
+
+            if (!d.editable) {
+                if (d.detalles && d.detalles.descripcion_externa) {
+                    showCompletedView(false);
+                } else {
+                    showErrorView('Retiro ya procesado', 'Este retiro ya fue retirado o cerrado por logística.');
+                }
+                return;
+            }
+
+            $('view-loading').classList.add('hidden');
+            $('view-wizard').classList.remove('hidden');
+            $('wizard-footer').classList.remove('hidden');
+            $('step-badge').classList.remove('hidden');
+            $('progress-track').classList.remove('hidden');
+            actualizarUI();
+        } catch (err) {
+            showErrorView('Enlace no disponible', err.message || 'Solicitá un nuevo enlace a logística.');
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', init);
+})();

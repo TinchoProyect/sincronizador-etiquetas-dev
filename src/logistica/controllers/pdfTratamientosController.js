@@ -80,12 +80,16 @@ async function imprimirPDF(req, res) {
 
         const det = data.detalles;
         const fRetiro = data.fecha_validacion_chofer ? new Date(data.fecha_validacion_chofer).toLocaleString('es-AR') : 'No ingresada';
+        const tipoBultoTxt = det.tipo_bulto ? `${det.bultos} (${det.tipo_bulto})` : `${det.bultos}`;
+        const artLoteTxt = det.sin_datos_etiqueta
+            ? `Sin datos de etiqueta (${det.motivo_sin_etiqueta || 'Motivo no especificado'})`
+            : `${det.codigo_articulo_informado || det.articulo_numero || 'S/N'} | Lote: ${det.numero_lote_informado || 'S/N'}`;
         
         doc.fontSize(12).font('Helvetica');
         doc.font('Helvetica-Bold').text('Fecha de Check-in:', { continued: true }).font('Helvetica').text(` ${fRetiro}`);
         doc.font('Helvetica-Bold').text('Kilos Reportados:', { continued: true }).font('Helvetica').text(` ${det.kilos} Kg`);
-        doc.font('Helvetica-Bold').text('Cantidad de Bultos:', { continued: true }).font('Helvetica').text(` ${det.bultos}`);
-        doc.font('Helvetica-Bold').text('Art. Número:', { continued: true }).font('Helvetica').text(` ${det.articulo_numero || 'S/N'}`);
+        doc.font('Helvetica-Bold').text('Cantidad / Envase:', { continued: true }).font('Helvetica').text(` ${tipoBultoTxt}`);
+        doc.font('Helvetica-Bold').text('Art. / Lote:', { continued: true }).font('Helvetica').text(` ${artLoteTxt}`);
         doc.font('Helvetica-Bold').text('Motivo/Estado:', { continued: true }).font('Helvetica').text(` ${det.motivo}`);
         doc.font('Helvetica-Bold').text('Contenido / Obs:', { continued: true }).font('Helvetica').text(` ${det.descripcion_externa || '-'}`);
 
@@ -119,6 +123,7 @@ async function imprimirPDF(req, res) {
         doc.fontSize(11).font('Helvetica-Bold').text('RESPONSABLE CARGA', 50, finalY);
         doc.font('Helvetica').text(`Nombre: ${data.responsable_nombre || 'No provisto'}`);
         doc.font('Helvetica').text(`Apellido: ${data.responsable_apellido || 'No provisto'}`);
+        doc.font('Helvetica').text(`Cargo / Rol: ${data.responsable_cargo || 'No especificado'}`);
         doc.font('Helvetica').text(`Contacto: ${data.responsable_celular || 'No provisto'}`);
 
         // Chofer (Derecha) -> Ahora Responsable de Registro

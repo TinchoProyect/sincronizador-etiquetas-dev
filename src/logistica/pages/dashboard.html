@@ -425,64 +425,114 @@
 
     <!-- Modal Contingencia Check-in -->
     <div id="modal-contingencia-checkin" class="modal">
-        <div class="modal-content" style="max-width: 500px; padding: 0;">
+        <div class="modal-content" style="max-width: 540px; padding: 0;">
             <div class="modal-header" style="background: #1e3a8a; color: white;">
                 <h2>📋 Carga Contingente (Check-in)</h2>
                 <button class="modal-close" onclick="cerrarModal('modal-contingencia-checkin')" style="color: white;">&times;</button>
             </div>
-            <div style="padding: 1.5rem;">
+            <div style="padding: 1.35rem; max-height: 82vh; overflow-y: auto;">
                 <form id="form-contingencia-checkin" onsubmit="window.guardarCheckinContingencia(event)">
                     <input type="hidden" id="checkin-hash" value="">
-                    
-                    
-                    <div style="display: flex; gap: 1rem; margin-bottom: 1rem;">
-                        <div class="form-group" style="flex: 1; margin-bottom: 15px;">
-                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 5px;">Nombre Responsable <span class="required" style="color:red">*</span></label>
-                            <input type="text" id="checkin-responsable-nombre" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 4px;" required placeholder="Quien entrega">
-                        </div>
-                        <div class="form-group" style="flex: 1; margin-bottom: 15px;">
-                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 5px;">Apellido Responsable</label>
-                            <input type="text" id="checkin-responsable-apellido" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 4px;" placeholder="Opcional">
-                        </div>
-                    </div>
-                    
-                    <div class="form-group" style="margin-bottom: 1rem;">
-                        <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 5px;">Celular Contacto Responsable</label>
-                        <input type="tel" id="checkin-responsable-celular" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 4px;" placeholder="Opcional">
-                    </div>
 
-                    <div style="display: flex; gap: 1rem; margin-bottom: 1rem;">
-                        <div class="form-group" style="flex: 1;">
-                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 5px;">Kilos Brutos <span class="required" style="color:red">*</span></label>
-                            <input type="text" inputmode="decimal" id="checkin-kilos" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 4px;" required placeholder="0.00">
+                    <div style="display: flex; gap: 0.75rem; margin-bottom: 0.85rem;">
+                        <div class="form-group" style="flex: 1; margin-bottom: 0;">
+                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.85rem;">Nombre Responsable <span class="required" style="color:red">*</span></label>
+                            <input type="text" id="checkin-responsable-nombre" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" required placeholder="Quien entrega">
                         </div>
-                        <div class="form-group" style="flex: 1;">
-                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 5px;">Bultos <span class="required" style="color:red">*</span></label>
-                            <input type="number" id="checkin-bultos" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 4px;" required placeholder="0" min="1">
+                        <div class="form-group" style="flex: 1; margin-bottom: 0;">
+                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.85rem;">Apellido</label>
+                            <input type="text" id="checkin-responsable-apellido" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" placeholder="Opcional">
                         </div>
                     </div>
 
-                    <div class="form-group" style="margin-bottom: 1rem;">
-                        <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 5px;">Descripción del artículo <span class="required" style="color:red">*</span></label>
-                        <input type="text" id="checkin-descripcion" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 4px;" required placeholder="Ej: semilla, dátil, harina">
-                    </div>
-                    
-                    <div class="form-group" style="margin-bottom: 1.5rem;">
-                        <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 5px;">Motivo a Tratar <span class="required" style="color:red">*</span></label>
-                        <textarea id="checkin-motivo" rows="3" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 4px;" required placeholder="Describa el servicio requerido..."></textarea>
+                    <div style="display: flex; gap: 0.75rem; margin-bottom: 0.9rem;">
+                        <div class="form-group" style="flex: 1; margin-bottom: 0;">
+                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.85rem;">Cargo / Rol</label>
+                            <input type="text" id="checkin-responsable-cargo" list="checkin-cargos-list" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" placeholder="Ej: Encargado, Depósito">
+                            <datalist id="checkin-cargos-list">
+                                <option value="Titular / Dueño"></option>
+                                <option value="Encargado"></option>
+                                <option value="Empleado"></option>
+                                <option value="Depósito / Recepción"></option>
+                                <option value="Administración"></option>
+                            </datalist>
+                        </div>
+                        <div class="form-group" style="flex: 1; margin-bottom: 0;">
+                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.85rem;">Celular Contacto</label>
+                            <input type="tel" id="checkin-responsable-celular" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" placeholder="Ej: 221 555-1234">
+                        </div>
                     </div>
 
-                    <div style="display: flex; gap: 1rem; margin-bottom: 1.5rem;">
-                        <div class="form-group" style="flex: 1;">
-                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 5px;">Nombre Chofer LAMDA <span class="required" style="color:red">*</span></label>
-                            <select id="checkin-chofer-nombre" style="width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px;" required><option value="">Seleccione Chofer</option></select>
+                    <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 0.75rem; margin-bottom: 0.9rem;">
+                        <div style="display: flex; gap: 0.65rem; margin-bottom: 0.55rem;">
+                            <div class="form-group" style="flex: 1; margin-bottom: 0;">
+                                <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.82rem;">Envases físicos <span class="required" style="color:red">*</span></label>
+                                <input type="number" id="checkin-bultos" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" required placeholder="1" min="1" value="1">
+                            </div>
+                            <div class="form-group" style="flex: 1; margin-bottom: 0;">
+                                <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.82rem;">Tipo de envase</label>
+                                <select id="checkin-tipo-bulto" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; background: #fff;">
+                                    <option value="Bolsa">Bolsa</option>
+                                    <option value="Caja">Caja</option>
+                                    <option value="Paquete">Paquete</option>
+                                    <option value="Balde">Balde</option>
+                                    <option value="Otro">Otro</option>
+                                </select>
+                            </div>
+                            <div class="form-group" style="flex: 1; margin-bottom: 0;">
+                                <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.82rem;">Peso TOTAL (kg) <span class="required" style="color:red">*</span></label>
+                                <input type="text" inputmode="decimal" id="checkin-kilos" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" required placeholder="Ej: 5">
+                            </div>
                         </div>
-                        <div class="form-group" style="flex: 1;">
-                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 5px;">Fecha y Hora <span class="required" style="color:red">*</span></label>
-                            <input type="datetime-local" id="checkin-fecha" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 4px;" required>
+                        <div id="checkin-live-resumen" style="font-size: 0.8rem; color: #1e40af; font-weight: 600;">Indicá envases y kilos totales.</div>
+                        <div id="checkin-inversion-warn" style="display: none; margin-top: 6px; background: #fef3c7; border: 1px solid #f59e0b; border-radius: 6px; padding: 6px 8px; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.78rem; color: #92400e;">
+                            <span id="checkin-inversion-msg"></span>
+                            <button type="button" id="btn-checkin-swap" style="background: #d97706; color: #fff; border: none; border-radius: 5px; padding: 4px 8px; font-weight: 700; cursor: pointer; white-space: nowrap;">⇄ Intercambiar</button>
                         </div>
                     </div>
-                    
+
+                    <div class="form-group" style="margin-bottom: 0.85rem;">
+                        <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.85rem;">Descripción del artículo <span class="required" style="color:red">*</span></label>
+                        <input type="text" id="checkin-descripcion" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" required placeholder="Ej: Nuez Mariposa Extra Light">
+                    </div>
+
+                    <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 0.75rem; margin-bottom: 0.85rem;">
+                        <div style="font-size: 0.8rem; font-weight: 800; color: #334155; margin-bottom: 6px;">🏷️ Trazabilidad de Etiqueta (Artículo y Lote)</div>
+                        <div style="display: flex; gap: 0.65rem; margin-bottom: 6px;">
+                            <div class="form-group" style="flex: 1; margin-bottom: 0;">
+                                <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 3px; font-size: 0.8rem;">Cód. / Nº Artículo</label>
+                                <input type="text" id="checkin-codigo-articulo" style="width: 100%; padding: 0.45rem; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" placeholder="Ej: NMELx5">
+                            </div>
+                            <div class="form-group" style="flex: 1; margin-bottom: 0;">
+                                <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 3px; font-size: 0.8rem;">Nº de Lote</label>
+                                <input type="text" id="checkin-numero-lote" style="width: 100%; padding: 0.45rem; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" placeholder="Ej: L-2026-0412">
+                            </div>
+                        </div>
+                        <label style="display: flex; align-items: center; gap: 6px; font-size: 0.8rem; color: #475569; cursor: pointer; font-weight: 600;">
+                            <input type="checkbox" id="checkin-sin-etiqueta">
+                            No tiene o no se encuentra código/lote
+                        </label>
+                        <div id="box-checkin-motivo-sin-etiqueta" style="display: none; margin-top: 6px;">
+                            <input type="text" id="checkin-motivo-sin-etiqueta" style="width: 100%; padding: 0.45rem; border: 1px solid #f59e0b; border-radius: 6px; box-sizing: border-box; background: #fffbeb;" placeholder="Motivo obligatorio: ej. se borró la etiqueta / trasvasado">
+                        </div>
+                    </div>
+
+                    <div class="form-group" style="margin-bottom: 0.9rem;">
+                        <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.85rem;">Motivo a Tratar <span class="required" style="color:red">*</span></label>
+                        <textarea id="checkin-motivo" rows="2" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" required placeholder="Describa el motivo / problema..."></textarea>
+                    </div>
+
+                    <div style="display: flex; gap: 0.75rem; margin-bottom: 1.1rem;">
+                        <div class="form-group" style="flex: 1; margin-bottom: 0;">
+                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.85rem;">Nombre Chofer LAMDA <span class="required" style="color:red">*</span></label>
+                            <select id="checkin-chofer-nombre" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" required><option value="">Seleccione Chofer</option></select>
+                        </div>
+                        <div class="form-group" style="flex: 1; margin-bottom: 0;">
+                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.85rem;">Fecha y Hora <span class="required" style="color:red">*</span></label>
+                            <input type="datetime-local" id="checkin-fecha" style="width: 100%; padding: 0.5rem; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" required>
+                        </div>
+                    </div>
+
                     <div class="modal-footer" style="padding: 0; border: none; display: flex; justify-content: flex-end; gap: 0.5rem;">
                         <button type="button" class="btn-secondary" onclick="cerrarModal('modal-contingencia-checkin')">Cancelar</button>
                         <button type="submit" id="btn-submit-contingencia" class="btn-primary" style="background: #2563eb;">Confirmar Check-in</button>
@@ -500,7 +550,8 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
     
     <script src="../js/modules/mapaInteractivo.js"></script>
-    <script src="../js/dashboard.js?v=13_eta_tercero"></script>
+    <script src="../js/modules/envioCheckinRetiroModal.js?v=20261211_retiros_v1"></script>
+    <script src="../js/dashboard.js?v=20261211_retiros_v1"></script>
     <script src="../js/config.js"></script>
     <script>
         // Inicializar cuando el DOM esté listo

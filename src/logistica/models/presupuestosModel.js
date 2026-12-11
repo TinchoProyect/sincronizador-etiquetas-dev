@@ -145,11 +145,62 @@ async function autoAsignarDomicilios(pool) {
             RETURNING fpe.id, fpe.codigo_sobre, ds.domicilio_id, ds.alias
         `;
         const resSobres = await pool.query(querySobres);
-        if (resSobres.rowCount > 0) {
-            console.log(`[AUTO-HEALING] 💵 ${resSobres.rowCount} sobre(s) de efectivo auto-asignado(s) con domicilio.`);
+
+        // Auto-asignar domicilios a Órdenes de Tratamiento / Retiros huérfanos sin domicilio
+        const queryTratamientosHuerfanos = `
+            WITH tratamientos_huerfanos AS (
+                SELECT 
+                    o.id AS orden_id,
+                    o.id_cliente,
+                    bc.id AS bc_id,
+                    c.id AS c_id,
+                    bc.lomas_soft_id
+                FROM public.ordenes_tratamiento o
+                LEFT JOIN public.clientes c ON c.cliente_id = o.id_cliente
+                LEFT JOIN public.bunker_clientes bc ON (
+                    (bc.lomas_soft_id ~ '^[0-9]+$' AND bc.lomas_soft_id::integer = o.id_cliente)
+                    OR bc.lomas_soft_id = o.id_cliente::text
+                )
+                WHERE o.id_domicilio_entrega IS NULL
+                  AND o.estado_logistico IN ('PENDIENTE_CLIENTE', 'PENDIENTE_VALIDACION', 'EN_CAMINO', 'PENDIENTE_DEVOLUCION_CLIENTE')
+            ),
+            domicilios_tratamientos AS (
+                SELECT DISTINCT ON (th.orden_id)
+                    th.orden_id,
+                    cd.id AS domicilio_id
+                FROM tratamientos_huerfanos th
+                INNER JOIN public.clientes_domicilios cd ON (
+                    (th.bc_id IS NOT NULL AND cd.bunker_cliente_id = th.bc_id)
+                    OR (
+                        cd.bunker_cliente_id IS NULL
+                        AND (
+                            cd.id_cliente = th.c_id
+                            OR (th.bc_id IS NOT NULL AND cd.id_cliente = th.bc_id)
+                            OR cd.id_cliente = th.id_cliente
+                            OR cd.id_cliente::text = th.lomas_soft_id
+                        )
+                    )
+                )
+                WHERE cd.activo = true
+                ORDER BY
+                    th.orden_id,
+                    (th.bc_id IS NOT NULL AND cd.bunker_cliente_id = th.bc_id) DESC,
+                    cd.es_predeterminado DESC,
+                    cd.fecha_creacion ASC,
+                    cd.id ASC
+            )
+            UPDATE public.ordenes_tratamiento o
+            SET id_domicilio_entrega = dt.domicilio_id
+            FROM domicilios_tratamientos dt
+            WHERE o.id = dt.orden_id AND dt.domicilio_id IS NOT NULL
+            RETURNING o.id
+        `;
+        const resTratHuerf = await pool.query(queryTratamientosHuerfanos);
+        if (resTratHuerf.rowCount > 0) {
+            console.log(`[AUTO-HEALING] 🔙 ${resTratHuerf.rowCount} retiro(s) de tratamiento auto-asignado(s) con domicilio.`);
         }
 
-        return result.rowCount + (resSobres.rowCount || 0);
+        return result.rowCount + (resSobres.rowCount || 0) + (resTratHuerf.rowCount || 0);
 
     } catch (error) {
         console.error('[AUTO-HEALING] ❌ Error en auto-asignación:', error);
@@ -288,37 +339,77 @@ async function obtenerPresupuestosDisponibles(pool) {
             'Orden de Tratamiento' as estado,
             p.estado_logistico,
             'Pedido_Listo' as secuencia,
-            p.id_domicilio_entrega,
+            COALESCE(p.id_domicilio_entrega, cd.id) as id_domicilio_entrega,
             false as bloqueo_entrega,
             p.id_cliente,
             NULL as agente,
             'Retiro de Mantenimiento' as nota,
             p.estado_tratamiento,
             c.cliente_id,
-            COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, c.otros, 'Sin nombre') as cliente_nombre,
-            c.telefono as cliente_telefono,
+            COALESCE(NULLIF(TRIM(bc.cliente_nombre), ''), NULLIF(TRIM(c.nombre || ' ' || COALESCE(c.apellido, '')), ''), c.otros, 'Sin nombre') as cliente_nombre,
+            COALESCE(c.telefono, c.celular) as cliente_telefono,
             COALESCE(cd.direccion, 'Retiro Mantenimiento') as domicilio_direccion,
             COALESCE(cd.localidad, c.localidad) as domicilio_localidad,
-            '' as domicilio_provincia,
+            COALESCE(cd.provincia, bc.provincia, '') as domicilio_provincia,
             cd.latitud as domicilio_latitud,
             cd.longitud as domicilio_longitud,
-            false as coordenadas_validadas,
+            (cd.latitud IS NOT NULL AND cd.longitud IS NOT NULL) as coordenadas_validadas,
             0 as subtotal_bruto,
             0 as descuento_aplicado,
             0 as total,
             NULL as comprobante_lomasoft,
             NULL as id_factura_lomasoft,
             p.codigo_qr_hash as hash,
-            EXISTS(SELECT 1 FROM ordenes_tratamiento_detalles otd WHERE otd.id_orden_tratamiento = p.id) as tiene_checkin
+            p.responsable_nombre,
+            p.responsable_apellido,
+            p.responsable_cargo,
+            p.responsable_celular,
+            p.ultimo_envio_checkin_at,
+            p.ultimo_envio_checkin_info,
+            bc.id as bunker_cliente_id,
+            bc.codigo_bunker_cliente,
+            EXISTS(SELECT 1 FROM ordenes_tratamiento_detalles otd WHERE otd.id_orden_tratamiento = p.id) as tiene_checkin,
+            (
+                SELECT json_build_object(
+                    'descripcion_externa', otd.descripcion_externa,
+                    'kilos', otd.kilos,
+                    'bultos', otd.bultos,
+                    'tipo_bulto', COALESCE(otd.tipo_bulto, 'Bolsa'),
+                    'motivo', otd.motivo,
+                    'codigo_articulo_informado', otd.codigo_articulo_informado,
+                    'numero_lote_informado', otd.numero_lote_informado,
+                    'sin_datos_etiqueta', COALESCE(otd.sin_datos_etiqueta, false),
+                    'motivo_sin_etiqueta', otd.motivo_sin_etiqueta
+                )
+                FROM ordenes_tratamiento_detalles otd
+                WHERE otd.id_orden_tratamiento = p.id
+                ORDER BY otd.id DESC
+                LIMIT 1
+            ) as detalle_checkin
         FROM ordenes_tratamiento p
         LEFT JOIN clientes c ON p.id_cliente = c.cliente_id
+        LEFT JOIN public.bunker_clientes bc ON (
+            (bc.lomas_soft_id ~ '^[0-9]+$' AND bc.lomas_soft_id::integer = p.id_cliente)
+            OR bc.lomas_soft_id = p.id_cliente::text
+        )
         LEFT JOIN clientes_domicilios cd ON cd.id = COALESCE(
             p.id_domicilio_entrega,
             (
-                SELECT id 
-                FROM clientes_domicilios 
-                WHERE id_cliente = c.id AND activo = true
-                ORDER BY es_predeterminado DESC, id ASC
+                SELECT cd_sub.id 
+                FROM clientes_domicilios cd_sub
+                WHERE (
+                    (bc.id IS NOT NULL AND cd_sub.bunker_cliente_id = bc.id)
+                    OR (
+                        cd_sub.bunker_cliente_id IS NULL
+                        AND (
+                            cd_sub.id_cliente = bc.id
+                            OR cd_sub.id_cliente = c.id
+                            OR cd_sub.id_cliente = p.id_cliente
+                            OR cd_sub.id_cliente::text = bc.lomas_soft_id
+                        )
+                    )
+                ) AND cd_sub.activo = true
+                ORDER BY (bc.id IS NOT NULL AND cd_sub.bunker_cliente_id = bc.id) DESC, cd_sub.es_predeterminado DESC, cd_sub.id ASC
                 LIMIT 1
             )
         )
@@ -543,23 +634,63 @@ async function obtenerPresupuestosPorRuta(pool, rutaId) {
             NULL as id_factura_lomasoft,
             p.estado_tratamiento,
             c.cliente_id,
-            COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, c.otros, 'Sin nombre') as cliente_nombre,
-            c.telefono as cliente_telefono,
+            COALESCE(NULLIF(TRIM(bc.cliente_nombre), ''), NULLIF(TRIM(c.nombre || ' ' || COALESCE(c.apellido, '')), ''), c.otros, 'Sin nombre') as cliente_nombre,
+            COALESCE(c.telefono, c.celular) as cliente_telefono,
             COALESCE(cd.direccion, 'Retiro Mantenimiento') as domicilio_direccion,
             COALESCE(cd.localidad, c.localidad) as domicilio_localidad,
-            '' as domicilio_provincia,
+            COALESCE(cd.provincia, bc.provincia, '') as domicilio_provincia,
             cd.latitud as domicilio_latitud,
             cd.longitud as domicilio_longitud,
-            p.id_domicilio_entrega
+            COALESCE(p.id_domicilio_entrega, cd.id) as id_domicilio_entrega,
+            p.codigo_qr_hash as hash,
+            p.responsable_nombre,
+            p.responsable_apellido,
+            p.responsable_cargo,
+            p.responsable_celular,
+            p.ultimo_envio_checkin_at,
+            p.ultimo_envio_checkin_info,
+            EXISTS(SELECT 1 FROM ordenes_tratamiento_detalles otd WHERE otd.id_orden_tratamiento = p.id) as tiene_checkin,
+            (
+                SELECT json_build_object(
+                    'descripcion_externa', otd.descripcion_externa,
+                    'kilos', otd.kilos,
+                    'bultos', otd.bultos,
+                    'tipo_bulto', COALESCE(otd.tipo_bulto, 'Bolsa'),
+                    'motivo', otd.motivo,
+                    'codigo_articulo_informado', otd.codigo_articulo_informado,
+                    'numero_lote_informado', otd.numero_lote_informado,
+                    'sin_datos_etiqueta', COALESCE(otd.sin_datos_etiqueta, false),
+                    'motivo_sin_etiqueta', otd.motivo_sin_etiqueta
+                )
+                FROM ordenes_tratamiento_detalles otd
+                WHERE otd.id_orden_tratamiento = p.id
+                ORDER BY otd.id DESC
+                LIMIT 1
+            ) as detalle_checkin
         FROM ordenes_tratamiento p
         LEFT JOIN clientes c ON p.id_cliente = c.cliente_id
+        LEFT JOIN public.bunker_clientes bc ON (
+            (bc.lomas_soft_id ~ '^[0-9]+$' AND bc.lomas_soft_id::integer = p.id_cliente)
+            OR bc.lomas_soft_id = p.id_cliente::text
+        )
         LEFT JOIN clientes_domicilios cd ON cd.id = COALESCE(
             p.id_domicilio_entrega,
             (
-                SELECT id 
-                FROM clientes_domicilios 
-                WHERE id_cliente = c.id AND activo = true
-                ORDER BY es_predeterminado DESC, id ASC
+                SELECT cd_sub.id 
+                FROM clientes_domicilios cd_sub
+                WHERE (
+                    (bc.id IS NOT NULL AND cd_sub.bunker_cliente_id = bc.id)
+                    OR (
+                        cd_sub.bunker_cliente_id IS NULL
+                        AND (
+                            cd_sub.id_cliente = bc.id
+                            OR cd_sub.id_cliente = c.id
+                            OR cd_sub.id_cliente = p.id_cliente
+                            OR cd_sub.id_cliente::text = bc.lomas_soft_id
+                        )
+                    )
+                ) AND cd_sub.activo = true
+                ORDER BY (bc.id IS NOT NULL AND cd_sub.bunker_cliente_id = bc.id) DESC, cd_sub.es_predeterminado DESC, cd_sub.id ASC
                 LIMIT 1
             )
         )

@@ -1,0 +1,384 @@
+'use strict';
+
+const QRCode = require('qrcode');
+const { pool } = require('../config/database');
+const DomiciliosModel = require('../models/domiciliosModel');
+const {
+    DomicilioSolicitudesService,
+    resolverBaseUrlPublica,
+    parsearListaContactosJson
+} = require('./domicilioSolicitudesService');
+
+function esHashCheckinValido(hash) {
+    return /^[a-z0-9_-]{16,128}$/i.test(String(hash || '').trim());
+}
+
+function construirUrlPublicaCheckinRetiro(hash, req = null) {
+    const cleanHash = String(hash || '').trim();
+    if (!cleanHash) return '';
+    return `${resolverBaseUrlPublica(req)}/checkin-retiro/${cleanHash}`;
+}
+
+function normalizarTelefonoArgentinoCanon(raw) {
+    const digits = String(raw || '').replace(/\D/g, '');
+    if (digits.length < 8) return '';
+    let canon = digits;
+    if (canon.length === 10) {
+        canon = `549${canon}`;
+    } else if (canon.startsWith('0') && canon.length === 11) {
+        canon = `549${canon.slice(1)}`;
+    } else if (canon.startsWith('54') && !canon.startsWith('549') && canon.length === 12) {
+        canon = `549${canon.slice(2)}`;
+    }
+    return canon;
+}
+
+function validarDatosEtiqueta(body = {}) {
+    const codigo = String(body.codigo_articulo_informado ?? body.articulo_numero ?? '').trim().slice(0, 80);
+    const lote = String(body.numero_lote_informado ?? '').trim().slice(0, 80);
+    const sinDatosExplicito = body.sin_datos_etiqueta === true || body.sin_datos_etiqueta === 'true';
+    const motivoSin = String(body.motivo_sin_etiqueta ?? '').trim().slice(0, 400);
+
+    const tieneAmbos = Boolean(codigo && lote);
+    if (!sinDatosExplicito && tieneAmbos) {
+        return {
+            ok: true,
+            codigo_articulo_informado: codigo,
+            numero_lote_informado: lote,
+            sin_datos_etiqueta: false,
+            motivo_sin_etiqueta: null
+        };
+    }
+
+    if (motivoSin.length < 3) {
+        return {
+            ok: false,
+            error: 'Indicá el Código de Artículo y Nº de Lote, o bien explicá el motivo por el cual no contás con esos datos (mínimo 3 caracteres).'
+        };
+    }
+
+    return {
+        ok: true,
+        codigo_articulo_informado: codigo || null,
+        numero_lote_informado: lote || null,
+        sin_datos_etiqueta: true,
+        motivo_sin_etiqueta: motivoSin
+    };
+}
+
+async function obtenerDomicilioPredeterminadoCliente(dbClient, idCliente) {
+    const db = dbClient || pool;
+    try {
+        const ident = await DomiciliosModel.resolverIdentidadCliente(idCliente);
+        const filtro = DomiciliosModel._construirFiltroClienteSql(ident, 1);
+        if (filtro.clause === '1=0') return null;
+
+        const orderPrioridad = ident.bunkerClienteId
+            ? `CASE WHEN cd.bunker_cliente_id = ${Number(ident.bunkerClienteId)} THEN 0 ELSE 1 END ASC,`
+            : '';
+
+        const res = await db.query(
+            `SELECT cd.id, cd.alias, cd.direccion, cd.localidad, cd.provincia, cd.latitud, cd.longitud
+             FROM public.clientes_domicilios cd
+             WHERE ${filtro.clause}
+               AND cd.activo = true
+             ORDER BY ${orderPrioridad} cd.es_predeterminado DESC, cd.id ASC
+             LIMIT 1`,
+            filtro.params
+        );
+        return res.rows[0] || null;
+    } catch (err) {
+        console.warn('[RETIROS-CHECKIN] No se pudo resolver domicilio predeterminado:', err.message);
+        return null;
+    }
+}
+
+function esNombreGenerico(nom) {
+    const s = String(nom || '').trim();
+    return !s || /^(cliente(\s+b2b)?|recepci[oó]n|sin nombre)$/i.test(s);
+}
+
+/**
+ * Registra o enriquece en public.bunker_clientes.whatsapp_facturas al contacto que
+ * realiza el check-in (con deduplicación por últimos 10 dígitos).
+ * Los contactos nuevos se crean con enviar_alerta/default_factura/default_resumen = false.
+ */
+async function vincularContactoRetiroEnClienteBunker(dbClient, {
+    idCliente,
+    nombre,
+    apellido = '',
+    cargo = '',
+    celular = '',
+    origen = 'CHECKIN_RETIRO'
+}) {
+    const tieneTxExterna = Boolean(dbClient && typeof dbClient.release === 'function');
+    const canon = normalizarTelefonoArgentinoCanon(celular);
+    if (!canon || !idCliente) {
+        return { linked: false, reason: !canon ? 'celular_invalido' : 'cliente_faltante' };
+    }
+
+    const ownClient = tieneTxExterna ? null : await pool.connect();
+    const db = tieneTxExterna ? dbClient : ownClient;
+
+    try {
+        if (!tieneTxExterna) {
+            await db.query('BEGIN');
+        }
+
+        const ident = await DomiciliosModel.resolverIdentidadCliente(idCliente);
+        if (!ident.bunkerClienteId) {
+            if (!tieneTxExterna) await db.query('ROLLBACK');
+            return { linked: false, reason: 'sin_ficha_bunker' };
+        }
+
+        const resCli = await db.query(
+            `SELECT id, cliente_nombre, codigo_bunker_cliente, whatsapp_facturas
+             FROM public.bunker_clientes
+             WHERE id = $1
+             LIMIT 1
+             FOR UPDATE`,
+            [ident.bunkerClienteId]
+        );
+        if (resCli.rowCount === 0) {
+            if (!tieneTxExterna) await db.query('ROLLBACK');
+            return { linked: false, reason: 'bunker_no_encontrado' };
+        }
+
+    const row = resCli.rows[0];
+    const actuales = parsearListaContactosJson(row.whatsapp_facturas, 'whatsapp');
+    const last10 = canon.slice(-10);
+    const nombreCompleto = [nombre, apellido].map(v => String(v || '').trim()).filter(Boolean).join(' ').slice(0, 120);
+    const cargoLimpio = String(cargo || '').trim().slice(0, 80);
+
+    let accion = 'created';
+    let modificado = false;
+    const idxExistente = actuales.findIndex(c => {
+        const d = String(c.numero || '').replace(/\D/g, '');
+        return d.length >= 8 && d.slice(-10) === last10;
+    });
+
+    const listaFinal = [...actuales];
+    if (idxExistente >= 0) {
+        accion = 'existing';
+        const actual = { ...listaFinal[idxExistente] };
+        if (esNombreGenerico(actual.nombre) && nombreCompleto) {
+            actual.nombre = nombreCompleto;
+            modificado = true;
+        }
+        if (!String(actual.cargo || '').trim() && cargoLimpio) {
+            actual.cargo = cargoLimpio;
+            modificado = true;
+        }
+        if (!actual.id) {
+            actual.id = `cont_${Date.now().toString(36)}_${idxExistente}`;
+            modificado = true;
+        }
+        listaFinal[idxExistente] = actual;
+    } else {
+        listaFinal.push({
+            id: `cont_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            numero: canon,
+            nombre: nombreCompleto || row.cliente_nombre || 'Contacto Retiro',
+            cargo: cargoLimpio || 'Contacto',
+            enviar_alerta: false,
+            default: false,
+            default_factura: false,
+            default_resumen: false,
+            default_difusion: false,
+            origen
+        });
+        modificado = true;
+    }
+
+    if (modificado) {
+        await db.query(
+            `UPDATE public.bunker_clientes
+             SET whatsapp_facturas = $1,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = $2`,
+            [JSON.stringify(listaFinal), ident.bunkerClienteId]
+        );
+    }
+
+    // Best-effort no bloqueante para vincular historial CRM WhatsApp usando SAVEPOINT
+    try {
+        await db.query('SAVEPOINT sp_crm_wa_link');
+        await db.query(
+            `UPDATE public.crm_whatsapp_chats
+             SET bunker_cliente_id = COALESCE(bunker_cliente_id, $1),
+                 codigo_bunker_cliente = COALESCE(NULLIF(TRIM(codigo_bunker_cliente), ''), $2),
+                 cliente_nombre = COALESCE(NULLIF(TRIM(cliente_nombre), ''), $3),
+                 contacto_nombre = CASE WHEN COALESCE(TRIM(contacto_nombre), '') = '' THEN COALESCE(NULLIF($4, ''), contacto_nombre) ELSE contacto_nombre END,
+                 contacto_cargo = CASE WHEN COALESCE(TRIM(contacto_cargo), '') = '' THEN COALESCE(NULLIF($5, ''), contacto_cargo) ELSE contacto_cargo END,
+                 es_cliente_bunker = true,
+                 updated_at = NOW()
+             WHERE RIGHT(REGEXP_REPLACE(COALESCE(telefono_normalizado, ultimos_digitos, ''), '\\D', '', 'g'), 10) = $6
+               AND (bunker_cliente_id IS NULL OR bunker_cliente_id = $1)`,
+            [
+                ident.bunkerClienteId,
+                row.codigo_bunker_cliente || null,
+                row.cliente_nombre || null,
+                nombreCompleto || null,
+                cargoLimpio || null,
+                last10
+            ]
+        );
+        await db.query('RELEASE SAVEPOINT sp_crm_wa_link');
+    } catch (_) {
+        try { await db.query('ROLLBACK TO SAVEPOINT sp_crm_wa_link'); } catch (__) {}
+    }
+
+        if (!tieneTxExterna) {
+            await db.query('COMMIT');
+        }
+
+        return {
+            linked: true,
+            action: accion,
+            modified: modificado,
+            bunker_cliente_id: ident.bunkerClienteId,
+            codigo_bunker_cliente: row.codigo_bunker_cliente || null,
+            numero: canon
+        };
+    } catch (err) {
+        if (!tieneTxExterna && ownClient) {
+            try { await ownClient.query('ROLLBACK'); } catch (_) {}
+        }
+        throw err;
+    } finally {
+        if (ownClient) {
+            ownClient.release();
+        }
+    }
+}
+
+async function obtenerInfoEnvioOrden(dbClient, idOrdenRaw, req = null) {
+    const db = dbClient || pool;
+    const rawStr = String(idOrdenRaw || '').trim();
+    const isInt = /^\d+$/.test(rawStr);
+    const idInt = isInt ? parseInt(rawStr, 10) : null;
+
+    const res = await db.query(
+        `SELECT o.id, o.id_cliente, o.id_ruta, o.id_domicilio_entrega, o.estado_logistico,
+                o.estado_tratamiento, o.codigo_qr_hash, o.fecha_creacion,
+                o.responsable_nombre, o.responsable_apellido, o.responsable_cargo, o.responsable_celular,
+                o.ultimo_envio_checkin_at, o.ultimo_envio_checkin_info,
+                c.cliente_id AS legacy_cliente_id, c.nombre AS legacy_nombre, c.apellido AS legacy_apellido,
+                c.telefono AS legacy_telefono, c.telefono_2 AS legacy_telefono_2, c.celular AS legacy_celular,
+                c.email AS legacy_email,
+                bc.id AS bunker_id, bc.codigo_bunker_cliente, bc.cliente_nombre AS bunker_nombre,
+                bc.razon_social AS bunker_razon_social
+         FROM public.ordenes_tratamiento o
+         LEFT JOIN public.clientes c ON o.id_cliente = c.cliente_id
+         LEFT JOIN public.bunker_clientes bc ON (
+             (bc.lomas_soft_id ~ '^[0-9]+$' AND bc.lomas_soft_id::integer = o.id_cliente)
+             OR bc.lomas_soft_id = o.id_cliente::text
+         )
+         WHERE ($1::integer IS NOT NULL AND o.id = $1)
+            OR o.codigo_qr_hash = $2
+         LIMIT 1`,
+        [idInt, rawStr]
+    );
+
+    if (res.rowCount === 0) return null;
+    const ord = res.rows[0];
+
+    let contactosWa = [];
+    let contactosEmail = [];
+    if (ord.bunker_id) {
+        const cont = await DomicilioSolicitudesService.obtenerContactosCliente(ord.bunker_id, db);
+        contactosWa = cont.contactos_whatsapp || [];
+        contactosEmail = cont.contactos_email || [];
+    }
+
+    // Fallback no intrusivo a teléfonos/emails de tabla legacy si no aparecen aún
+    const seenLast10 = new Set(
+        contactosWa
+            .map(w => String(w.numero || '').replace(/\D/g, '').slice(-10))
+            .filter(d => d.length >= 8)
+    );
+    for (const rawTel of [ord.legacy_celular, ord.legacy_telefono, ord.legacy_telefono_2]) {
+        const canon = normalizarTelefonoArgentinoCanon(rawTel);
+        const l10 = canon ? canon.slice(-10) : '';
+        if (canon && !seenLast10.has(l10)) {
+            seenLast10.add(l10);
+            contactosWa.push({
+                numero: canon,
+                nombre: [ord.legacy_nombre, ord.legacy_apellido].filter(Boolean).join(' ').trim() || 'Ficha Cliente',
+                cargo: 'Legacy'
+            });
+        }
+    }
+
+    const legacyMail = String(ord.legacy_email || '').trim().toLowerCase();
+    if (legacyMail && legacyMail.includes('@') && !contactosEmail.some(e => e.email === legacyMail)) {
+        contactosEmail.push({
+            email: legacyMail,
+            nombre: ord.bunker_nombre || ord.legacy_nombre || 'Cliente',
+            cargo: 'Ficha Legacy'
+        });
+    }
+
+    const urlPublica = construirUrlPublicaCheckinRetiro(ord.codigo_qr_hash, req);
+    let qrDataUrl = null;
+    try {
+        qrDataUrl = await QRCode.toDataURL(urlPublica, {
+            margin: 1,
+            width: 240,
+            color: { dark: '#0f172a', light: '#ffffff' }
+        });
+    } catch (_) {}
+
+    const nombreComercial = ord.bunker_nombre
+        || [ord.legacy_nombre, ord.legacy_apellido].filter(Boolean).join(' ').trim()
+        || `Cliente #${ord.id_cliente}`;
+
+    return {
+        orden: {
+            id: ord.id,
+            id_cliente: ord.id_cliente,
+            id_ruta: ord.id_ruta,
+            id_domicilio_entrega: ord.id_domicilio_entrega,
+            estado_logistico: ord.estado_logistico,
+            estado_tratamiento: ord.estado_tratamiento,
+            hash: ord.codigo_qr_hash,
+            ultimo_envio_checkin_at: ord.ultimo_envio_checkin_at,
+            ultimo_envio_checkin_info: ord.ultimo_envio_checkin_info
+        },
+        cliente: {
+            bunker_cliente_id: ord.bunker_id || null,
+            codigo_bunker_cliente: ord.codigo_bunker_cliente || null,
+            legacy_cliente_id: ord.legacy_cliente_id || ord.id_cliente,
+            cliente_nombre: nombreComercial,
+            razon_social: ord.bunker_razon_social || null,
+            contactos_whatsapp: contactosWa,
+            contactos_email: contactosEmail
+        },
+        url_publica: urlPublica,
+        qr_data_url: qrDataUrl
+    };
+}
+
+async function registrarEnvioLinkCheckin(dbClient, idOrden, infoEnvio = {}) {
+    const db = dbClient || pool;
+    const res = await db.query(
+        `UPDATE public.ordenes_tratamiento
+         SET ultimo_envio_checkin_at = NOW(),
+             ultimo_envio_checkin_info = $2::jsonb
+         WHERE id = $1
+         RETURNING id, ultimo_envio_checkin_at, ultimo_envio_checkin_info`,
+        [parseInt(idOrden, 10), JSON.stringify(infoEnvio || {})]
+    );
+    return res.rows[0] || null;
+}
+
+module.exports = {
+    esHashCheckinValido,
+    construirUrlPublicaCheckinRetiro,
+    normalizarTelefonoArgentinoCanon,
+    validarDatosEtiqueta,
+    obtenerDomicilioPredeterminadoCliente,
+    vincularContactoRetiroEnClienteBunker,
+    obtenerInfoEnvioOrden,
+    registrarEnvioLinkCheckin
+};

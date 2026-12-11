@@ -42,6 +42,10 @@ const {
 const {
     geocodificarDireccionArgentina
 } = require('../services/geocoderArService');
+const {
+    validarDatosEtiqueta,
+    vincularContactoRetiroEnClienteBunker
+} = require('../services/retirosCheckinService');
 
 /**
  * Helper: envía un aviso corto por WhatsApp al cliente confirmando que su sobre fue retirado por el chofer.
@@ -654,9 +658,14 @@ router.get('/ruta-activa', async (req, res) => {
                 o.estado_tratamiento,
                 o.codigo_qr_hash,
                 o.fecha_creacion,
+                o.responsable_nombre,
+                o.responsable_apellido,
+                o.responsable_cargo,
+                o.responsable_celular,
+                o.ultimo_envio_checkin_at,
                 c.cliente_id,
-                COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, c.otros, 'Sin nombre') as cliente_nombre,
-                c.telefono as cliente_telefono,
+                COALESCE(NULLIF(TRIM(bc.cliente_nombre), ''), NULLIF(TRIM(c.nombre || ' ' || COALESCE(c.apellido, '')), ''), c.otros, 'Sin nombre') as cliente_nombre,
+                COALESCE(c.telefono, c.celular) as cliente_telefono,
                 cd.id as domicilio_id,
                 COALESCE(cd.direccion, 'Retiro en Cliente') as domicilio_direccion,
                 COALESCE(cd.localidad, c.localidad) as domicilio_localidad,
@@ -666,17 +675,38 @@ router.get('/ruta-activa', async (req, res) => {
                     'articulo_numero', d.articulo_numero,
                     'descripcion_externa', d.descripcion_externa,
                     'kilos', d.kilos,
-                    'bultos', d.bultos
+                    'bultos', d.bultos,
+                    'tipo_bulto', COALESCE(d.tipo_bulto, 'Bolsa'),
+                    'motivo', d.motivo,
+                    'codigo_articulo_informado', d.codigo_articulo_informado,
+                    'numero_lote_informado', d.numero_lote_informado,
+                    'sin_datos_etiqueta', COALESCE(d.sin_datos_etiqueta, false),
+                    'motivo_sin_etiqueta', d.motivo_sin_etiqueta
                 )) FROM ordenes_tratamiento_detalles d WHERE d.id_orden_tratamiento = o.id) as detalles
             FROM ordenes_tratamiento o
             LEFT JOIN clientes c ON o.id_cliente = c.cliente_id
+            LEFT JOIN public.bunker_clientes bc ON (
+                (bc.lomas_soft_id ~ '^[0-9]+$' AND bc.lomas_soft_id::integer = o.id_cliente)
+                OR bc.lomas_soft_id = o.id_cliente::text
+            )
             LEFT JOIN clientes_domicilios cd ON cd.id = COALESCE(
                 o.id_domicilio_entrega,
                 (
-                    SELECT id 
-                    FROM clientes_domicilios 
-                    WHERE id_cliente = c.id AND activo = true
-                    ORDER BY es_predeterminado DESC, id ASC
+                    SELECT cd_sub.id 
+                    FROM clientes_domicilios cd_sub
+                    WHERE (
+                        (bc.id IS NOT NULL AND cd_sub.bunker_cliente_id = bc.id)
+                        OR (
+                            cd_sub.bunker_cliente_id IS NULL
+                            AND (
+                                cd_sub.id_cliente = bc.id
+                                OR cd_sub.id_cliente = c.id
+                                OR cd_sub.id_cliente = o.id_cliente
+                                OR cd_sub.id_cliente::text = bc.lomas_soft_id
+                            )
+                        )
+                    ) AND cd_sub.activo = true
+                    ORDER BY (bc.id IS NOT NULL AND cd_sub.bunker_cliente_id = bc.id) DESC, cd_sub.es_predeterminado DESC, cd_sub.id ASC
                     LIMIT 1
                 )
             )
@@ -694,6 +724,11 @@ router.get('/ruta-activa', async (req, res) => {
             estado_tratamiento: r.estado_tratamiento,
             hash: r.codigo_qr_hash,
             fecha_creacion: r.fecha_creacion,
+            responsable_nombre: r.responsable_nombre || null,
+            responsable_apellido: r.responsable_apellido || null,
+            responsable_cargo: r.responsable_cargo || null,
+            responsable_celular: r.responsable_celular || null,
+            ultimo_envio_checkin_at: r.ultimo_envio_checkin_at || null,
             cliente: {
                 id: r.cliente_id,
                 nombre: r.cliente_nombre,
@@ -1373,11 +1408,21 @@ router.post('/entregas/escanear-qr', async (req, res) => {
                     o.estado_tratamiento,
                     o.codigo_qr_hash,
                     o.fecha_creacion,
+                    o.responsable_nombre,
+                    o.responsable_apellido,
+                    o.responsable_cargo,
+                    o.responsable_celular,
                     (SELECT json_agg(json_build_object(
                         'articulo_numero', d.articulo_numero,
                         'descripcion_externa', d.descripcion_externa,
                         'kilos', d.kilos,
-                        'bultos', d.bultos
+                        'bultos', d.bultos,
+                        'tipo_bulto', COALESCE(d.tipo_bulto, 'Bolsa'),
+                        'motivo', d.motivo,
+                        'codigo_articulo_informado', d.codigo_articulo_informado,
+                        'numero_lote_informado', d.numero_lote_informado,
+                        'sin_datos_etiqueta', COALESCE(d.sin_datos_etiqueta, false),
+                        'motivo_sin_etiqueta', d.motivo_sin_etiqueta
                     )) FROM public.ordenes_tratamiento_detalles d WHERE d.id_orden_tratamiento = o.id) as detalles
                 FROM public.ordenes_tratamiento o
                 LEFT JOIN public.rutas r ON r.id = o.id_ruta
@@ -1396,6 +1441,10 @@ router.post('/entregas/escanear-qr', async (req, res) => {
                 estado_tratamiento: r.estado_tratamiento,
                 codigo_qr_hash: r.codigo_qr_hash,
                 fecha_creacion: r.fecha_creacion,
+                responsable_nombre: r.responsable_nombre || null,
+                responsable_apellido: r.responsable_apellido || null,
+                responsable_cargo: r.responsable_cargo || null,
+                responsable_celular: r.responsable_celular || null,
                 cliente_nombre: p.cliente_nombre,
                 cliente_id: clientQueryId,
                 detalles: r.detalles || []
@@ -2153,13 +2202,20 @@ router.post('/retiros/en-ruta', async (req, res) => {
             descripcion_externa,
             kilos,
             bultos,
+            tipo_bulto,
             motivo,
             responsable_nombre,
             responsable_apellido,
+            responsable_cargo,
             responsable_celular,
             chofer_nombre,
             fecha_evento
         } = req.body || {};
+
+        const valEtiq = validarDatosEtiqueta(req.body || {});
+        if (!valEtiq.ok) {
+            return res.status(400).json({ success: false, error: valEtiq.error });
+        }
 
         const rutaIdNum = parseInt(id_ruta, 10);
         const clienteIdNum = parseInt(id_cliente, 10);
@@ -2260,10 +2316,11 @@ router.post('/retiros/en-ruta', async (req, res) => {
                     orden_entrega,
                     responsable_nombre,
                     responsable_apellido,
+                    responsable_cargo,
                     responsable_celular,
                     chofer_nombre
                 ) VALUES (
-                    $1, $2, $3, $4, $5, 'EN_CAMINO', NOW(), COALESCE($6::timestamp, NOW()), $7, $8, $9, $10, $11
+                    $1, $2, $3, $4, $5, 'EN_CAMINO', NOW(), COALESCE($6::timestamp, NOW()), $7, $8, $9, $10, $11, $12
                 )
                 RETURNING id, codigo_qr_hash, estado_logistico
             `, [
@@ -2276,6 +2333,7 @@ router.post('/retiros/en-ruta', async (req, res) => {
                 ordenEntregaCalc,
                 respNombre,
                 String(responsable_apellido || '').trim() || null,
+                String(responsable_cargo || '').trim() || null,
                 String(responsable_celular || '').trim() || null,
                 choferNombreFinal
             ]);
@@ -2285,18 +2343,41 @@ router.post('/retiros/en-ruta', async (req, res) => {
             await client.query(`
                 INSERT INTO ordenes_tratamiento_detalles (
                     id_orden_tratamiento,
+                    articulo_numero,
                     descripcion_externa,
                     kilos,
                     bultos,
-                    motivo
-                ) VALUES ($1, $2, $3, $4, $5)
+                    tipo_bulto,
+                    motivo,
+                    codigo_articulo_informado,
+                    numero_lote_informado,
+                    sin_datos_etiqueta,
+                    motivo_sin_etiqueta
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             `, [
                 nuevaOrden.id,
+                valEtiq.codigo_articulo_informado || null,
                 descLimpia,
                 kilosVal,
                 bultosVal,
-                motivoLimpio
+                String(tipo_bulto || 'Bolsa').trim() || 'Bolsa',
+                motivoLimpio,
+                valEtiq.codigo_articulo_informado,
+                valEtiq.numero_lote_informado,
+                valEtiq.sin_datos_etiqueta,
+                valEtiq.motivo_sin_etiqueta
             ]);
+
+            if (responsable_celular) {
+                await vincularContactoRetiroEnClienteBunker(client, {
+                    idCliente: clienteIdNum,
+                    nombre: respNombre,
+                    apellido: responsable_apellido,
+                    cargo: responsable_cargo,
+                    celular: responsable_celular,
+                    origen: 'CHECKIN_CHOFER_RUTA'
+                });
+            }
 
             await client.query('COMMIT');
             console.log(`📦 [MOVIL] Retiro en ruta RT-${nuevaOrden.id} creado en EN_CAMINO | Ruta #${rutaIdNum} | Cliente #${clienteIdNum} | ${kilosVal} kg / ${bultosVal} bulto(s)`);
@@ -2329,25 +2410,64 @@ router.post('/retiros/en-ruta', async (req, res) => {
 router.post('/retiros/:id/contingencia', async (req, res) => {
     try {
         const { id } = req.params;
-        const { descripcion_externa, kilos, bultos, motivo } = req.body;
+        const {
+            descripcion_externa, kilos, bultos, tipo_bulto, motivo,
+            responsable_nombre, responsable_apellido, responsable_cargo, responsable_celular
+        } = req.body;
         if (!kilos || !bultos) return res.status(400).json({ success: false, error: 'Kilos y Bultos son obligatorios' });
+        const valEtiq = validarDatosEtiqueta(req.body || {});
 
         const client = await req.db.connect();
         try {
             await client.query('BEGIN');
-            // Agregamos detalle (Contingencia)
+            await client.query('DELETE FROM public.ordenes_tratamiento_detalles WHERE id_orden_tratamiento = $1', [id]);
             await client.query(`
                 INSERT INTO ordenes_tratamiento_detalles (
-                    id_orden_tratamiento, descripcion_externa, kilos, bultos, motivo
-                ) VALUES ($1, $2, $3, $4, $5)
-            `, [id, descripcion_externa, kilos, bultos, motivo || 'Retiro Mantenimiento (Carga Manual)'] );
+                    id_orden_tratamiento, articulo_numero, descripcion_externa, kilos, bultos, tipo_bulto, motivo,
+                    codigo_articulo_informado, numero_lote_informado, sin_datos_etiqueta, motivo_sin_etiqueta
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            `, [
+                id,
+                valEtiq.ok ? valEtiq.codigo_articulo_informado : null,
+                descripcion_externa,
+                kilos,
+                bultos,
+                String(tipo_bulto || 'Bolsa').trim() || 'Bolsa',
+                motivo || 'Retiro Mantenimiento (Carga Manual)',
+                valEtiq.ok ? valEtiq.codigo_articulo_informado : null,
+                valEtiq.ok ? valEtiq.numero_lote_informado : null,
+                valEtiq.ok ? valEtiq.sin_datos_etiqueta : false,
+                valEtiq.ok ? valEtiq.motivo_sin_etiqueta : null
+            ]);
 
-            // Validamos salto
-            await client.query(`
+            const ordUpd = await client.query(`
                 UPDATE ordenes_tratamiento 
-                SET estado_logistico = 'EN_CAMINO', fecha_validacion_chofer = NOW()
+                SET estado_logistico = 'EN_CAMINO',
+                    fecha_validacion_chofer = NOW(),
+                    responsable_nombre = COALESCE(NULLIF($2, ''), responsable_nombre),
+                    responsable_apellido = COALESCE(NULLIF($3, ''), responsable_apellido),
+                    responsable_cargo = COALESCE(NULLIF($4, ''), responsable_cargo),
+                    responsable_celular = COALESCE(NULLIF($5, ''), responsable_celular)
                 WHERE id = $1
-            `, [id]);
+                RETURNING id_cliente
+            `, [
+                id,
+                String(responsable_nombre || '').trim(),
+                String(responsable_apellido || '').trim(),
+                String(responsable_cargo || '').trim(),
+                String(responsable_celular || '').trim()
+            ]);
+
+            if (responsable_celular && ordUpd.rows[0]?.id_cliente) {
+                await vincularContactoRetiroEnClienteBunker(client, {
+                    idCliente: ordUpd.rows[0].id_cliente,
+                    nombre: responsable_nombre,
+                    apellido: responsable_apellido,
+                    cargo: responsable_cargo,
+                    celular: responsable_celular,
+                    origen: 'CHECKIN_CHOFER'
+                });
+            }
             
             await client.query('COMMIT');
             res.json({ success: true, message: 'Carga manual de contingencia exitosa' });

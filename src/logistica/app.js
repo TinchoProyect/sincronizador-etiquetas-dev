@@ -81,6 +81,13 @@ const allowedOrigins = [
     'http://lamda-logistica.tplinkdns.com'
 ];
 
+if (!allowedOrigins.includes(`http://localhost:${PORT}`)) {
+    allowedOrigins.push(`http://localhost:${PORT}`);
+}
+if (!allowedOrigins.includes(`http://127.0.0.1:${PORT}`)) {
+    allowedOrigins.push(`http://127.0.0.1:${PORT}`);
+}
+
 const corsOptions = {
     origin: function (origin, callback) {
         // Permitir requests sin origin (ej. apps móviles nativas, Postman, curl)
@@ -580,6 +587,18 @@ app.get('/mi-domicilio/:token', (req, res) => {
 });
 app.use('/api/public/domicilio', require('./routes/domicilioPublico'));
 console.log('[LOGISTICA] ✅ Rutas públicas de Autogestión de Domicilios montadas en /mi-domicilio/:token y /api/public/domicilio');
+
+// Rutas públicas tokenizadas de Pre-retiro / Check-in de Mercadería
+app.get('/checkin-retiro/:hash', (req, res) => {
+    const cleanHash = String(req.params.hash || '').trim();
+    if (!/^[a-z0-9_-]{16,128}$/i.test(cleanHash)) {
+        return res.status(404).send('Enlace de pre-retiro inválido.');
+    }
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    return res.sendFile(path.join(staticPath, 'public', 'checkin-retiro.html'));
+});
+app.use('/api/public/retiro', require('./routes/retiroPublico'));
+console.log('[LOGISTICA] ✅ Rutas públicas de Pre-retiro montadas en /checkin-retiro/:hash y /api/public/retiro');
 
 // Rutas de Rutas
 app.use('/api/logistica/rutas', require('./routes/rutas'));

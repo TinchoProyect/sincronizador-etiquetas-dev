@@ -230,9 +230,9 @@ class RutasModel {
                 'Orden de Tratamiento' as estado,
                 p.id_cliente::text as id_cliente,
                 c.cliente_id,
-                COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, c.otros, 'Sin nombre') as cliente_nombre,
+                COALESCE(NULLIF(TRIM(bc.cliente_nombre), ''), NULLIF(TRIM(c.nombre || ' ' || COALESCE(c.apellido, '')), ''), c.otros, 'Sin nombre') as cliente_nombre,
                 cd.id as id_domicilio_entrega,
-                'Domicilio Cliente' as domicilio_alias,
+                COALESCE(cd.alias, 'Domicilio Cliente') as domicilio_alias,
                 COALESCE(cd.direccion, 'Retiro Mantenimiento') as domicilio_direccion,
                 cd.latitud,
                 cd.longitud,
@@ -247,21 +247,59 @@ class RutasModel {
                 0 as descuento_aplicado,
                 0 as total,
                 p.codigo_qr_hash as hash,
-                EXISTS(SELECT 1 FROM ordenes_tratamiento_detalles otd WHERE otd.id_orden_tratamiento = p.id) as tiene_checkin
+                p.responsable_nombre,
+                p.responsable_apellido,
+                p.responsable_cargo,
+                p.responsable_celular,
+                p.ultimo_envio_checkin_at,
+                p.ultimo_envio_checkin_info,
+                EXISTS(SELECT 1 FROM ordenes_tratamiento_detalles otd WHERE otd.id_orden_tratamiento = p.id) as tiene_checkin,
+                (
+                    SELECT json_build_object(
+                        'descripcion_externa', otd.descripcion_externa,
+                        'kilos', otd.kilos,
+                        'bultos', otd.bultos,
+                        'tipo_bulto', COALESCE(otd.tipo_bulto, 'Bolsa'),
+                        'motivo', otd.motivo,
+                        'codigo_articulo_informado', otd.codigo_articulo_informado,
+                        'numero_lote_informado', otd.numero_lote_informado,
+                        'sin_datos_etiqueta', COALESCE(otd.sin_datos_etiqueta, false),
+                        'motivo_sin_etiqueta', otd.motivo_sin_etiqueta
+                    )
+                    FROM ordenes_tratamiento_detalles otd
+                    WHERE otd.id_orden_tratamiento = p.id
+                    ORDER BY otd.id DESC
+                    LIMIT 1
+                ) as detalle_checkin
             FROM ordenes_tratamiento p
             LEFT JOIN clientes c ON p.id_cliente = c.cliente_id
+            LEFT JOIN public.bunker_clientes bc ON (
+                (bc.lomas_soft_id ~ '^[0-9]+$' AND bc.lomas_soft_id::integer = p.id_cliente)
+                OR bc.lomas_soft_id = p.id_cliente::text
+            )
             LEFT JOIN clientes_domicilios cd ON cd.id = COALESCE(
                 p.id_domicilio_entrega,
                 (
-                    SELECT id 
-                    FROM clientes_domicilios 
-                    WHERE id_cliente = c.id AND activo = true
-                    ORDER BY es_predeterminado DESC, id ASC
+                    SELECT cd_sub.id 
+                    FROM clientes_domicilios cd_sub
+                    WHERE (
+                        (bc.id IS NOT NULL AND cd_sub.bunker_cliente_id = bc.id)
+                        OR (
+                            cd_sub.bunker_cliente_id IS NULL
+                            AND (
+                                cd_sub.id_cliente = bc.id
+                                OR cd_sub.id_cliente = c.id
+                                OR cd_sub.id_cliente = p.id_cliente
+                                OR cd_sub.id_cliente::text = bc.lomas_soft_id
+                            )
+                        )
+                    ) AND cd_sub.activo = true
+                    ORDER BY (bc.id IS NOT NULL AND cd_sub.bunker_cliente_id = bc.id) DESC, cd_sub.es_predeterminado DESC, cd_sub.id ASC
                     LIMIT 1
                 )
             )
             WHERE p.id_ruta = $1
-            ORDER BY id ASC
+            ORDER BY p.id ASC
         `;
 
         const resultadoTratamientos = await pool.query(queryTratamientos, [id]);

@@ -348,14 +348,14 @@ window.revertirEnvioTratamiento = async (idOrden) => {
 window.abrirAsistenteInmunizacionOficina = () => {
     let htmlContent = `
         <div style="text-align: left;">
-            <p style="font-size: 0.9rem; color: #64748b; margin-bottom: 1rem;">Busque al cliente para crear el registro de tratamiento/retiro y asignar a la cola.</p>
-            <input id="swal-cliente-search" class="swal2-input" placeholder="Nombre del Cliente, ID..." style="width: 100%; box-sizing: border-box; margin: 0 auto 10px auto;" autocomplete="off">
-            <div id="swal-cliente-results" style="max-height: 150px; overflow-y: auto; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; text-align: left; position: relative;"></div>
+            <p style="font-size: 0.9rem; color: #64748b; margin-bottom: 1rem;">Busque al cliente por nombre comercial, razón social o número para crear el ticket de retiro y enviar el link de Check-in.</p>
+            <input id="swal-cliente-search" class="swal2-input" placeholder="Ej: Nuts, 504, Florencia..." style="width: 100%; box-sizing: border-box; margin: 0 auto 10px auto;" autocomplete="off">
+            <div id="swal-cliente-results" style="max-height: 220px; overflow-y: auto; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; text-align: left; position: relative;"></div>
         </div>
     `;
 
     Swal.fire({
-        title: '🦠 Generar QR Tratamiento',
+        title: '🦠 Registro de Tratamiento / Retiro',
         html: htmlContent,
         showCancelButton: true,
         showConfirmButton: false,
@@ -363,10 +363,12 @@ window.abrirAsistenteInmunizacionOficina = () => {
         didOpen: () => {
             const inputElement = document.getElementById('swal-cliente-search');
             let timeoutToken;
+            setTimeout(() => inputElement?.focus(), 60);
             inputElement.addEventListener('input', (e) => {
                 clearTimeout(timeoutToken);
                 const query = e.target.value.trim();
-                if (query.length < 3) {
+                const esNum = /^\d+$/.test(query);
+                if (query.length < (esNum ? 1 : 2)) {
                     document.getElementById('swal-cliente-results').innerHTML = '';
                     return;
                 }
@@ -377,18 +379,23 @@ window.abrirAsistenteInmunizacionOficina = () => {
                         const res = await fetch(`/api/logistica/tratamientos/clientes?q=${encodeURIComponent(query)}`);
                         const data = await res.json();
                         if (data.success && data.data.length > 0) {
-                            resultsBox.innerHTML = data.data.map(c => `
-                                <div onclick="window.generarQROficinaPayload(${c.id}, '${c.nombre.replace(/'/g, "\\'")}')" style="padding: 10px; border-bottom: 1px solid #e2e8f0; cursor: pointer; color:#1e293b; font-weight: bold;">
-                                    ${c.nombre} ${c.apellido || ''} <span style="font-size: 0.75rem; color:#64748b; font-weight: normal;">[#${c.id}]</span>
-                                </div>
-                            `).join('');
+                            resultsBox.innerHTML = data.data.map(c => {
+                                const nomDisp = (c.nombre_display || `${c.nombre || ''} ${c.apellido || ''}`.trim() || `Cliente #${c.id}`);
+                                const legacySub = (c.cliente_nombre_comercial && c.nombre) ? `${c.nombre} ${c.apellido || ''}`.trim() : (c.bunker_razon_social || '');
+                                const domTxt = c.domicilio_direccion ? `📍 ${c.domicilio_direccion}` : '';
+                                return `
+                                <div onclick="window.generarQROficinaPayload(${c.id}, '${nomDisp.replace(/'/g, "\\'")}')" style="padding: 10px; border-bottom: 1px solid #e2e8f0; cursor: pointer; color:#1e293b;">
+                                    <div style="font-weight: 800;">${nomDisp} <span style="font-size: 0.75rem; color:#64748b; font-weight: 600;">[#${c.id}${c.codigo_bunker_cliente ? ` · ${c.codigo_bunker_cliente}` : ''}]</span></div>
+                                    ${(legacySub || domTxt) ? `<div style="font-size: 0.76rem; color:#64748b; margin-top:2px;">${[legacySub, domTxt].filter(Boolean).join(' · ')}</div>` : ''}
+                                </div>`;
+                            }).join('');
                         } else {
                             resultsBox.innerHTML = '<div style="padding: 10px; color:#64748b;">Sin resultados</div>';
                         }
                     } catch(err) {
                         resultsBox.innerHTML = '<div style="padding: 10px; color:#ef4444;">Error de red</div>';
                     }
-                }, 400);
+                }, 300);
             });
         }
     });
@@ -405,14 +412,16 @@ window.generarQROficinaPayload = async (idCliente, nombreCliente) => {
         });
         const data = await response.json();
         
-        if (data.success) {
-            Swal.fire({
-                title: 'Exito',
-                text: 'Orden de Tratamiento Creada',
-                icon: 'success'
-            }).then(() => {
-                if (window.cargarPedidos) window.cargarPedidos();
-            });
+        if (data.success && data.data) {
+            if (window.cargarPedidos) await window.cargarPedidos();
+            if (window.EnvioCheckinRetiroModal) {
+                await window.EnvioCheckinRetiroModal.abrirParaOrden(data.data.id_orden, {
+                    mostrarBotonDejarEnPool: true,
+                    onDone: () => { if (window.cargarPedidos) window.cargarPedidos(); }
+                });
+            } else {
+                Swal.fire('Éxito', `Orden de Tratamiento #RT-${data.data.id_orden} creada para ${nombreCliente}`, 'success');
+            }
         } else {
             Swal.fire('Error', data.error || 'Ocurrió un error', 'error');
         }
@@ -859,7 +868,36 @@ function obtenerPedidoHtml(pedido) {
     const rawEstadoLog = pedido.estado_logistico || 'PENDIENTE';
     const labelEstadoLog = rawEstadoLog === 'PENDIENTE_ASIGNAR'
         ? 'Pte. Asignar'
-        : (rawEstadoLog === 'BLOQUEADO_PAGO' ? 'Bloqueado Pago' : rawEstadoLog);
+        : (rawEstadoLog === 'PENDIENTE_CLIENTE'
+            ? 'Pte. Check-in'
+            : (rawEstadoLog === 'PENDIENTE_VALIDACION'
+                ? 'Listo p/ Retiro'
+                : (rawEstadoLog === 'BLOQUEADO_PAGO' ? 'Bloqueado Pago' : rawEstadoLog)));
+
+    const detCheckin = pedido.detalle_checkin || null;
+    const resumenTratamientoHTML = (esTratamiento && detCheckin && !esDevolucion) ? (() => {
+        const tb = String(detCheckin.tipo_bulto || 'Bolsa').toLowerCase();
+        const uTxt = Number(detCheckin.bultos) === 1 ? tb : (tb.endsWith('s') ? tb : `${tb}s`);
+        const artTxt = detCheckin.sin_datos_etiqueta
+            ? `Sin etiqueta: ${detCheckin.motivo_sin_etiqueta || 'S/D'}`
+            : [detCheckin.codigo_articulo_informado ? `Art. ${detCheckin.codigo_articulo_informado}` : '', detCheckin.numero_lote_informado ? `Lote ${detCheckin.numero_lote_informado}` : ''].filter(Boolean).join(' · ');
+        const respTxt = pedido.responsable_nombre
+            ? `👤 ${pedido.responsable_nombre}${pedido.responsable_apellido ? ' ' + pedido.responsable_apellido : ''}${pedido.responsable_cargo ? ` (${pedido.responsable_cargo})` : ''}${pedido.responsable_celular ? ` · ${pedido.responsable_celular}` : ''}`
+            : '';
+        return `
+            <div style="margin-top: 0.3rem; background: #ffffff; border: 1px solid #fed7aa; border-radius: 6px; padding: 5px 8px; font-size: 0.74rem; color: #334155; line-height: 1.35;">
+                <div><strong>${detCheckin.bultos || 1} ${uTxt} · ${detCheckin.kilos || 0} kg</strong> — ${detCheckin.descripcion_externa || 'Sin descripción'}</div>
+                ${detCheckin.motivo ? `<div style="color:#9a3412;">🏷️ Motivo: ${detCheckin.motivo}</div>` : ''}
+                ${artTxt ? `<div style="color:#475569;">🔖 ${artTxt}</div>` : ''}
+                ${respTxt ? `<div style="color:#0f766e; font-weight:600;">${respTxt}</div>` : ''}
+            </div>
+        `;
+    })() : '';
+    const notaSinCheckinHTML = (esTratamiento && !pedido.tiene_checkin && !esDevolucion)
+        ? `<div style="margin-top: 0.25rem; font-size: 0.73rem; color: #9a3412; background: #fff7ed; border: 1px dashed #fdba74; border-radius: 5px; padding: 4px 7px;">
+               ⏳ Pendiente de check-in del cliente (podés asignarlo igual a la ruta${pedido.ultimo_envio_checkin_at ? ' · 📲 Link ya enviado' : ''})
+           </div>`
+        : '';
 
     const indicatorHTML = !esRetiro
         ? `<span class="pedido-domicilio-indicator ${tieneDomicilio ? 'tiene-domicilio' : ''}" title="${tieneDomicilio ? 'Tiene domicilio asignado' : 'Sin domicilio asignado'}"></span>`
@@ -889,7 +927,7 @@ function obtenerPedidoHtml(pedido) {
                 <div class="pedido-header-badges">
                     ${badgeFacturacionHTML}
                     ${!esTratamiento && !esOrdenRetiro ? (pedido.comprobante_lomasoft ? `<span title="Lomasoft: ${pedido.comprobante_lomasoft}" class="pedido-badge" style="background-color:#10b981; color:white;">✅ Lomasoft</span>` : `<span title="Pendiente de Facturación" class="pedido-badge" style="background-color:#475569; color:white;">⏳ Pte. Fact.</span>`) : ''}
-                    ${esTratamiento ? (pedido.tiene_checkin ? `<span title="Check-in Completado" class="pedido-badge" style="background-color:#10b981; color:white;">✅ Check-in Listo</span>` : `<span title="Check-in Pendiente" class="pedido-badge" style="background-color:#f59e0b; color:white;">⏳ Check-in Pte.</span>`) : ''}
+                    ${esTratamiento ? (pedido.tiene_checkin ? `<span title="Pre-retiro completado por el cliente" class="pedido-badge" style="background-color:#10b981; color:white;">✅ Pre-retiro Listo</span>` : `<span title="Pendiente de check-in del cliente" class="pedido-badge" style="background-color:#f59e0b; color:white;">⏳ Check-in Pte.</span>`) : ''}
                     <span class="pedido-badge badge-${rawEstadoLog.toLowerCase()}" title="${rawEstadoLog}">
                         ${labelEstadoLog}
                     </span>
@@ -909,11 +947,14 @@ function obtenerPedidoHtml(pedido) {
             <div class="pedido-direccion" style="margin-top: 0.15rem;">
                 📍 ${pedido.domicilio_direccion || 'Sin dirección asignada'}
             </div>
+            ${resumenTratamientoHTML}
+            ${notaSinCheckinHTML}
             <div class="pedido-footer">
                 ${pedido.total ? `<div class="pedido-monto">💰 $${parseFloat(pedido.total).toFixed(2)}</div>` : '<div></div>'}
                 <div class="pedido-footer-actions">
                     ${!pedido.comprobante_lomasoft && !esTratamiento && !esOrdenRetiro ? `<button type="button" onclick="event.stopPropagation(); window.buscarCandidatasLomasoft('${pedido.id}')" class="btn-card-action" style="background-color: #8b5cf6; color:white;" title="Vincular con sistema externo">Conciliar / Facturar</button>` : ''}
-                    ${esTratamiento && !esDevolucion ? `<button type="button" onclick="event.stopPropagation(); window.abrirModalContingencia('${pedido.hash}', ${pedido.tiene_checkin})" class="btn-card-action" style="background-color: #f59e0b; color:white;" title="Consultar o Completar Datos del Tratamiento">✏️ ${pedido.tiene_checkin ? 'Modificar' : 'Check-in'}</button>` : ''}
+                    ${esTratamiento && !esDevolucion ? `<button type="button" onclick="event.stopPropagation(); window.EnvioCheckinRetiroModal?.abrirParaOrden('${pedido.id}', { onDone: () => cargarPedidos() })" class="btn-card-action" style="background-color: #059669; color:white; font-weight:700;" title="Enviar o reenviar link de Pre-retiro por WhatsApp/Email">${pedido.ultimo_envio_checkin_at ? '🔁 Reenviar Link' : '📲 Link Check-in'}</button>` : ''}
+                    ${esTratamiento && !esDevolucion ? `<button type="button" onclick="event.stopPropagation(); window.abrirModalContingencia('${pedido.hash}', ${pedido.tiene_checkin})" class="btn-card-action" style="background-color: #f59e0b; color:white;" title="Consultar o Completar Datos del Retiro">✏️ ${pedido.tiene_checkin ? 'Modificar' : 'Check-in'}</button>` : ''}
                     ${esTratamiento && pedido.tiene_checkin && !esDevolucion ? `<button type="button" onclick="event.stopPropagation(); window.open(\`/api/logistica/tratamientos/print/${pedido.hash}\`, '_blank')" class="btn-card-action" style="background-color: #2563eb; color:white;" title="Ver Reporte PDF">🖨️ PDF</button>` : ''}
                     ${esTratamiento && !esDevolucion ? `<button type="button" onclick="event.stopPropagation(); window.descartarRetiro('${pedido.id}')" class="btn-card-action" style="background-color: #ef4444; color:white;" title="Descartar Orden de Tratamiento Atómicamente">🗑️ Descartar</button>` : ''}
                     ${esDevolucion ? `<button type="button" onclick="event.stopPropagation(); window.revertirEnvioTratamiento('${pedido.id}')" class="btn-card-action" style="background-color: #ea580c; color:white;" title="Retrotraer Envío al Almacén de Mantenimiento">↩️ Devolver a Mant.</button>` : ''}
@@ -2162,6 +2203,8 @@ function renderizarTarjetaRuta(ruta) {
                                         </button>
                                     ` : ''}
                                     ${esRetP ? `<span style="padding: 0.1rem 0.35rem; font-size: 0.7rem; border-radius: 0.25rem; font-weight: 700; color: ${yaCompletado ? '#166534' : '#c2410c'}; background: ${yaCompletado ? '#dcfce7' : '#ffedd5'}; border: 1px solid ${yaCompletado ? '#bbf7d0' : '#fdba74'}; white-space: nowrap;">${yaCompletado ? '✅ Retirado' : '🔄 Retiro'}</span>` : ''}
+                                    ${esTratP && !yaCompletado ? `<span style="padding: 0.1rem 0.35rem; font-size: 0.68rem; border-radius: 0.25rem; font-weight: 700; color: ${p.tiene_checkin ? '#065f46' : '#92400e'}; background: ${p.tiene_checkin ? '#d1fae5' : '#fef3c7'}; white-space: nowrap;">${p.tiene_checkin ? '✅ Pre-retiro' : '⏳ Pte. Check-in'}</span>` : ''}
+                                    ${esTratP && !yaCompletado && p.estado_tratamiento !== 'COMPLETADO' ? `<button type="button" onclick="event.stopPropagation(); window.EnvioCheckinRetiroModal?.abrirParaOrden('${p.id}', { onDone: () => cargarRutas() })" title="Enviar o reenviar link de pre-retiro por WhatsApp" style="padding: 0.1rem 0.35rem; font-size: 0.68rem; background: #059669; color: white; border: none; border-radius: 0.25rem; cursor: pointer; font-weight: 700; white-space: nowrap;">📲 Link</button>` : ''}
                                     ${(!esTratP && !esRetP) ? (() => {
                                         const esFacturado = p.esta_facturado || p.comprobante_lomasoft || p.factura_estado === 'APROBADA' || p.factura_estado === 'APROBADA_LOCAL';
                                         const esEnviado = p.factura_estado === 'BORRADOR' || p.estado === 'Enviado a Facturación';
@@ -2620,7 +2663,11 @@ function filtrarPedidos() {
 
         const matchEstado = !estadoFilter || (esNodoLocal
             ? (estadoFilter === 'PENDIENTE_ASIGNAR' ? ['PENDIENTE_ASIGNAR', 'REPROGRAMADO'].includes(String(pedido.estado_entrega_lamda || '').toUpperCase()) : pedido.estado_entrega_lamda === estadoFilter)
-            : pedido.estado_logistico === estadoFilter);
+            : (esTratamiento
+                ? (estadoFilter === 'PENDIENTE_ASIGNAR'
+                    ? ['PENDIENTE_CLIENTE', 'PENDIENTE_VALIDACION'].includes(String(pedido.estado_logistico || '').toUpperCase())
+                    : pedido.estado_logistico === estadoFilter)
+                : pedido.estado_logistico === estadoFilter));
 
         let matchZona = !zonaFilter;
         if (zonaFilter && zonaFilter.startsWith('RM:')) {
@@ -4508,6 +4555,31 @@ window.seleccionarCandidataLomasoft = async function(presupuestoId, candidataInd
 // MÓDULO CHECK-IN CONTINGENTE (PC Dashboard) - FASE 3
 // =====================================================================
 
+function actualizarLiveContingenciaPc() {
+    const bultos = parseInt(document.getElementById('checkin-bultos')?.value || '1', 10) || 1;
+    const tipo = document.getElementById('checkin-tipo-bulto')?.value || 'Bolsa';
+    const kgRaw = String(document.getElementById('checkin-kilos')?.value || '').replace(',', '.');
+    const kilos = parseFloat(kgRaw);
+    const prod = (document.getElementById('checkin-descripcion')?.value || '').trim() || 'mercadería';
+    const warnBox = document.getElementById('checkin-inversion-warn');
+    const warnMsg = document.getElementById('checkin-inversion-msg');
+    const resEl = document.getElementById('checkin-live-resumen');
+
+    const uni = bultos === 1 ? tipo.toLowerCase() : (tipo.toLowerCase().endsWith('s') ? tipo.toLowerCase() : `${tipo.toLowerCase()}s`);
+    if (resEl) {
+        resEl.textContent = (kilos > 0)
+            ? `Resumen: ${bultos} ${uni} (${kilos} kg totales) de ${prod}`
+            : `Indicá cuántos envases y kilos pesa en total.`;
+    }
+    if (warnBox && warnMsg) {
+        const sospecha = (bultos >= 4 && kilos > 0 && kilos <= 2) || (bultos >= 5 && kilos > 0 && kilos < bultos * 0.35);
+        warnBox.style.display = sospecha ? 'flex' : 'none';
+        if (sospecha) {
+            warnMsg.textContent = `⚠️ ¿Seguro son ${bultos} ${uni} que pesan ${kilos} kg, o es ${Math.max(1, Math.round(kilos))} envase de ${bultos} kg?`;
+        }
+    }
+}
+
 window.abrirModalContingencia = async function(hash, esEdicion) {
     const modal = document.getElementById('modal-contingencia-checkin');
     if (!modal) { console.error('[DASHBOARD] No existe modal-contingencia-checkin en el DOM'); return; }
@@ -4515,20 +4587,47 @@ window.abrirModalContingencia = async function(hash, esEdicion) {
     const form = document.getElementById('form-contingencia-checkin');
     form.reset();
     document.getElementById('checkin-hash').value = hash;
+    const bultosEl = document.getElementById('checkin-bultos');
+    const kilosEl = document.getElementById('checkin-kilos');
+    const tipoEl = document.getElementById('checkin-tipo-bulto');
+    const chkSinEtiq = document.getElementById('checkin-sin-etiqueta');
+    const boxSinEtiq = document.getElementById('box-checkin-motivo-sin-etiqueta');
+    if (bultosEl) bultosEl.value = '1';
+    if (tipoEl) tipoEl.value = 'Bolsa';
+    if (chkSinEtiq && boxSinEtiq) {
+        chkSinEtiq.checked = false;
+        boxSinEtiq.style.display = 'none';
+        chkSinEtiq.onchange = () => { boxSinEtiq.style.display = chkSinEtiq.checked ? 'block' : 'none'; };
+    }
+    ['checkin-bultos', 'checkin-kilos', 'checkin-tipo-bulto', 'checkin-descripcion'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el && !el.dataset.boundLiveRetiro) {
+            el.addEventListener('input', actualizarLiveContingenciaPc);
+            el.addEventListener('change', actualizarLiveContingenciaPc);
+            el.dataset.boundLiveRetiro = '1';
+        }
+    });
+    const btnSwap = document.getElementById('btn-checkin-swap');
+    if (btnSwap) {
+        btnSwap.onclick = () => {
+            const b = parseInt(bultosEl.value, 10) || 1;
+            const k = parseFloat(String(kilosEl.value || '').replace(',', '.')) || 1;
+            bultosEl.value = String(Math.max(1, Math.round(k)));
+            kilosEl.value = String(b);
+            actualizarLiveContingenciaPc();
+        };
+    }
 
-    // Set default datetime to now
     const ahora = new Date();
     ahora.setMinutes(ahora.getMinutes() - ahora.getTimezoneOffset());
     document.getElementById('checkin-fecha').value = ahora.toISOString().slice(0,16);
 
-    // Populate chofer dropdown from already-loaded state
     const selectChofer = document.getElementById('checkin-chofer-nombre');
     if (state.choferes && state.choferes.length > 0) {
         selectChofer.innerHTML = '<option value="">Seleccione Chofer</option>' +
             state.choferes.map(c => `<option value="${c.nombre_completo}">${c.nombre_completo}</option>`).join('');
     }
 
-    // If editing an existing check-in, prefill with saved data
     if (esEdicion) {
         try {
             const res = await fetch(`/api/logistica/tratamientos/sesion/${hash}`);
@@ -4538,14 +4637,25 @@ window.abrirModalContingencia = async function(hash, esEdicion) {
                 const det = d.detalles || {};
                 document.getElementById('checkin-descripcion').value = det.descripcion_externa || '';
                 document.getElementById('checkin-kilos').value = det.kilos || '';
-                document.getElementById('checkin-bultos').value = det.bultos || '';
+                document.getElementById('checkin-bultos').value = det.bultos || '1';
+                if (tipoEl && det.tipo_bulto) tipoEl.value = det.tipo_bulto;
                 document.getElementById('checkin-motivo').value = det.motivo || '';
                 document.getElementById('checkin-responsable-nombre').value = d.responsable_nombre || '';
                 document.getElementById('checkin-responsable-apellido').value = d.responsable_apellido || '';
+                const cargoEl = document.getElementById('checkin-responsable-cargo');
+                if (cargoEl) cargoEl.value = d.responsable_cargo || '';
                 document.getElementById('checkin-responsable-celular').value = d.responsable_celular || '';
-                // Set chofer in dropdown
+                const codEl = document.getElementById('checkin-codigo-articulo');
+                const lotEl = document.getElementById('checkin-numero-lote');
+                const motSinEl = document.getElementById('checkin-motivo-sin-etiqueta');
+                if (codEl) codEl.value = det.codigo_articulo_informado || det.articulo_numero || '';
+                if (lotEl) lotEl.value = det.numero_lote_informado || '';
+                if (chkSinEtiq && boxSinEtiq) {
+                    chkSinEtiq.checked = Boolean(det.sin_datos_etiqueta);
+                    boxSinEtiq.style.display = chkSinEtiq.checked ? 'block' : 'none';
+                }
+                if (motSinEl) motSinEl.value = det.motivo_sin_etiqueta || '';
                 if (d.chofer_nombre) selectChofer.value = d.chofer_nombre;
-                // Set datetime
                 if (d.fecha_validacion_chofer) {
                     const fd = new Date(d.fecha_validacion_chofer);
                     fd.setMinutes(fd.getMinutes() - fd.getTimezoneOffset());
@@ -4557,6 +4667,7 @@ window.abrirModalContingencia = async function(hash, esEdicion) {
         }
     }
 
+    actualizarLiveContingenciaPc();
     modal.style.display = 'flex';
 };
 
@@ -4572,10 +4683,9 @@ window.guardarCheckinContingencia = async function(event) {
     btnSubmit.textContent = 'Guardando...';
 
     const hash = document.getElementById('checkin-hash').value;
-
     const kilosRaw = document.getElementById('checkin-kilos').value.trim();
     const kilosVal = parseFloat(kilosRaw.replace(',', '.'));
-    const bultosVal = parseInt(document.getElementById('checkin-bultos').value);
+    const bultosVal = parseInt(document.getElementById('checkin-bultos').value, 10);
     const responsableNombre = document.getElementById('checkin-responsable-nombre').value.trim();
 
     if (!responsableNombre) {
@@ -4591,14 +4701,36 @@ window.guardarCheckinContingencia = async function(event) {
         return;
     }
 
+    const codArt = (document.getElementById('checkin-codigo-articulo')?.value || '').trim();
+    const numLote = (document.getElementById('checkin-numero-lote')?.value || '').trim();
+    const sinEtiq = Boolean(document.getElementById('checkin-sin-etiqueta')?.checked) || !codArt || !numLote;
+    const motSinEtiq = (document.getElementById('checkin-motivo-sin-etiqueta')?.value || '').trim();
+
+    if (sinEtiq && motSinEtiq.length < 3) {
+        const boxSinEtiq = document.getElementById('box-checkin-motivo-sin-etiqueta');
+        const chkSinEtiq = document.getElementById('checkin-sin-etiqueta');
+        if (chkSinEtiq) chkSinEtiq.checked = true;
+        if (boxSinEtiq) boxSinEtiq.style.display = 'block';
+        Swal.fire('Faltan datos de etiqueta', 'Ingresá Código de Artículo y Nº de Lote, o explicá brevemente por qué no están disponibles.', 'warning');
+        btnSubmit.disabled = false;
+        btnSubmit.textContent = 'Confirmar Check-in';
+        return;
+    }
+
     const payload = {
         descripcion_externa: document.getElementById('checkin-descripcion').value.trim(),
         kilos: kilosVal,
         bultos: bultosVal,
+        tipo_bulto: document.getElementById('checkin-tipo-bulto')?.value || 'Bolsa',
         motivo: document.getElementById('checkin-motivo').value.trim(),
         responsable_nombre: responsableNombre,
         responsable_apellido: document.getElementById('checkin-responsable-apellido').value.trim(),
+        responsable_cargo: (document.getElementById('checkin-responsable-cargo')?.value || '').trim(),
         responsable_celular: document.getElementById('checkin-responsable-celular').value.trim(),
+        codigo_articulo_informado: codArt || null,
+        numero_lote_informado: numLote || null,
+        sin_datos_etiqueta: sinEtiq,
+        motivo_sin_etiqueta: sinEtiq ? motSinEtiq : null,
         chofer_nombre: document.getElementById('checkin-chofer-nombre').value.trim(),
         fecha_evento: document.getElementById('checkin-fecha').value
     };

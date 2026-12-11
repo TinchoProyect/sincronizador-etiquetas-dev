@@ -47,9 +47,19 @@ pool.query('SELECT NOW()', async (err, res) => {
 
             await pool.query(`
                 ALTER TABLE public.ordenes_tratamiento 
-                ADD COLUMN IF NOT EXISTS id_domicilio_entrega INTEGER REFERENCES public.clientes_domicilios(id);
+                ADD COLUMN IF NOT EXISTS id_domicilio_entrega INTEGER REFERENCES public.clientes_domicilios(id),
+                ADD COLUMN IF NOT EXISTS responsable_cargo VARCHAR(80) DEFAULT NULL,
+                ADD COLUMN IF NOT EXISTS ultimo_envio_checkin_at TIMESTAMPTZ DEFAULT NULL,
+                ADD COLUMN IF NOT EXISTS ultimo_envio_checkin_info JSONB DEFAULT NULL;
+
+                ALTER TABLE public.ordenes_tratamiento_detalles
+                ADD COLUMN IF NOT EXISTS tipo_bulto VARCHAR(40) DEFAULT 'Bolsa',
+                ADD COLUMN IF NOT EXISTS codigo_articulo_informado VARCHAR(80) DEFAULT NULL,
+                ADD COLUMN IF NOT EXISTS numero_lote_informado VARCHAR(80) DEFAULT NULL,
+                ADD COLUMN IF NOT EXISTS sin_datos_etiqueta BOOLEAN NOT NULL DEFAULT FALSE,
+                ADD COLUMN IF NOT EXISTS motivo_sin_etiqueta TEXT DEFAULT NULL;
             `);
-            console.log('✅ [LOGISTICA] Columna id_domicilio_entrega verificada/agregada a ordenes_tratamiento');
+            console.log('✅ [LOGISTICA] Columnas de domicilio, cargo, envío y trazabilidad Art/Lote verificadas/agregadas en ordenes_tratamiento');
 
             await pool.query(`
                 ALTER TABLE public.factura_pagos_efectivo 

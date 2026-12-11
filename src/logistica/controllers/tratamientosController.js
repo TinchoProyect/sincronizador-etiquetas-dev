@@ -1,8 +1,41 @@
+'use strict';
+
 const TratamientosModel = require('../models/tratamientosModel');
 const { fork } = require('child_process');
 const path = require('path');
+const { pool } = require('../config/database');
+const { esModoLaboratorioOSinCredencialesB2B } = require('../../actualizaPrecios/b2bAutoSyncTrigger');
+const {
+    esHashCheckinValido,
+    construirUrlPublicaCheckinRetiro,
+    normalizarTelefonoArgentinoCanon,
+    validarDatosEtiqueta,
+    obtenerDomicilioPredeterminadoCliente,
+    vincularContactoRetiroEnClienteBunker,
+    obtenerInfoEnvioOrden,
+    registrarEnvioLinkCheckin
+} = require('../services/retirosCheckinService');
+
+const _rateBucketsPublico = new Map();
+function verificarRateLimitPublico(req, limitePorMinuto = 60) {
+    const ip = String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.ip || 'local').split(',')[0].trim();
+    const hashKey = String(req.params?.hash || '').slice(0, 24);
+    const key = `${ip}|${hashKey}`;
+    const ahora = Date.now();
+    let b = _rateBucketsPublico.get(key);
+    if (!b || (ahora - b.ts) > 60000) {
+        b = { ts: ahora, count: 0 };
+        if (_rateBucketsPublico.size > 1500) _rateBucketsPublico.clear();
+        _rateBucketsPublico.set(key, b);
+    }
+    b.count += 1;
+    return b.count <= limitePorMinuto;
+}
 
 function dispararSyncRetirosBackground() {
+    if (esModoLaboratorioOSinCredencialesB2B()) {
+        return;
+    }
     try {
         const scriptPath = path.join(__dirname, '../../actualizaPrecios/syncB2BRetiros.js');
         const child = fork(scriptPath, [], { detached: true, stdio: 'ignore' });
@@ -12,8 +45,19 @@ function dispararSyncRetirosBackground() {
     }
 }
 
+function limpiarDescripcionCatalogo(raw) {
+    if (!raw) return '';
+    return String(raw)
+        .replace(/\s*x\s*\d+(\.\d+)?\s*(kg|g|gr|kilo|kilos|un|uni|u|l|lt|cc)?\b/gi, '')
+        .replace(/\s*\d+\s*x\s*\d+\b/gi, '')
+        .replace(/\s*\(\s*.*?\s*\)/g, '')
+        .replace(/\s*-\s*\d+(\.\d+)?\s*(kg|g|gr)\b/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
 /**
- * Controller: Tratamientos y Devoluciones Especiales (Inmunización)
+ * Controller: Tratamientos y Devoluciones Especiales / Pre-retiros
  */
 
 async function generarQR(req, res) {
@@ -24,17 +68,19 @@ async function generarQR(req, res) {
             return res.status(400).json({ success: false, error: 'El id_cliente debe ser un valor numérico obligatorio' });
         }
 
-        const orden = await TratamientosModel.crearQRPreCheckIn(id_cliente);
-        
-        // Disparar sincronización inmediata a Supabase en background
+        const domPred = await obtenerDomicilioPredeterminadoCliente(pool, id_cliente);
+        const orden = await TratamientosModel.crearQRPreCheckIn(id_cliente, domPred?.id || null);
+
         dispararSyncRetirosBackground();
-        
+
+        const urlPublica = construirUrlPublicaCheckinRetiro(orden.codigo_qr_hash, req);
         res.status(201).json({
             success: true,
             data: {
                 id_orden: orden.id,
                 hash: orden.codigo_qr_hash,
-                // El frontend Mobile app consumirá esta URL para dibujar el QR
+                id_domicilio_entrega: orden.id_domicilio_entrega || null,
+                url: urlPublica,
                 url_scan: `/tratamientos/scan/${orden.codigo_qr_hash}`
             }
         });
@@ -50,32 +96,60 @@ async function buscarClientes(req, res) {
         if (busqueda.length < 1) return res.json({ success: true, data: [] });
 
         const searchWildcard = `%${busqueda}%`;
-        
-        // Determinar si la búsqueda es puramente numérica para priorización
         const esNumerico = /^\d+$/.test(busqueda);
         const parsedInt = esNumerico ? parseInt(busqueda, 10) : null;
         const cleanNumString = esNumerico ? parsedInt.toString() : '';
         const prefixMatch = esNumerico ? `${cleanNumString}%` : '';
 
         const query = `
-            SELECT cliente_id as id, nombre, apellido, otros, telefono 
-            FROM clientes 
-            WHERE nombre ILIKE $1 
-               OR apellido ILIKE $1 
-               OR otros ILIKE $1 
-               OR CAST(cliente_id AS TEXT) ILIKE $1
-               OR ($2::integer IS NOT NULL AND cliente_id = $2)
+            SELECT
+                c.cliente_id AS id,
+                c.nombre,
+                c.apellido,
+                c.otros,
+                c.telefono,
+                bc.id AS bunker_cliente_id,
+                bc.codigo_bunker_cliente,
+                bc.cliente_nombre AS cliente_nombre_comercial,
+                bc.razon_social AS bunker_razon_social,
+                COALESCE(NULLIF(TRIM(bc.cliente_nombre), ''), NULLIF(TRIM(c.nombre || ' ' || COALESCE(c.apellido, '')), ''), c.otros) AS nombre_display,
+                dom.direccion AS domicilio_direccion,
+                dom.localidad AS domicilio_localidad
+            FROM public.clientes c
+            LEFT JOIN public.bunker_clientes bc ON (
+                (bc.lomas_soft_id ~ '^[0-9]+$' AND bc.lomas_soft_id::integer = c.cliente_id)
+                OR bc.lomas_soft_id = c.cliente_id::text
+            )
+            LEFT JOIN LATERAL (
+                SELECT cd.direccion, cd.localidad
+                FROM public.clientes_domicilios cd
+                WHERE cd.activo = true
+                  AND (
+                      (bc.id IS NOT NULL AND cd.bunker_cliente_id = bc.id)
+                      OR (cd.bunker_cliente_id IS NULL AND (cd.id_cliente = c.id OR cd.id_cliente = c.cliente_id OR (bc.id IS NOT NULL AND cd.id_cliente = bc.id)))
+                  )
+                ORDER BY (bc.id IS NOT NULL AND cd.bunker_cliente_id = bc.id) DESC, cd.es_predeterminado DESC, cd.id ASC
+                LIMIT 1
+            ) dom ON true
+            WHERE c.nombre ILIKE $1
+               OR c.apellido ILIKE $1
+               OR c.otros ILIKE $1
+               OR CAST(c.cliente_id AS TEXT) ILIKE $1
+               OR bc.cliente_nombre ILIKE $1
+               OR bc.razon_social ILIKE $1
+               OR bc.codigo_bunker_cliente ILIKE $1
+               OR ($2::integer IS NOT NULL AND c.cliente_id = $2)
             ORDER BY
-               CASE 
-                   WHEN $2::integer IS NOT NULL AND cliente_id = $2 THEN 0
-                   WHEN $2::integer IS NOT NULL AND CAST(cliente_id AS TEXT) LIKE $3 THEN 1
-                   ELSE 2
+               CASE
+                   WHEN $2::integer IS NOT NULL AND c.cliente_id = $2 THEN 0
+                   WHEN $2::integer IS NOT NULL AND CAST(c.cliente_id AS TEXT) LIKE $3 THEN 1
+                   WHEN bc.cliente_nombre ILIKE $1 THEN 2
+                   ELSE 3
                END ASC,
-               apellido ASC, 
-               nombre ASC
+               COALESCE(NULLIF(TRIM(bc.cliente_nombre), ''), c.apellido, c.nombre) ASC,
+               c.nombre ASC
             LIMIT 20
         `;
-        const { pool } = require('../config/database');
         const result = await pool.query(query, [searchWildcard, parsedInt, prefixMatch]);
         res.json({ success: true, data: result.rows });
     } catch (err) {
@@ -91,31 +165,251 @@ async function generarQRChofer(req, res) {
             return res.status(400).json({ success: false, error: 'ID Cliente es requerido' });
         }
 
-        // Generamos la orden y le insertamos la ruta si existe (puede ser unalta de retiro suelta/pendiente)
-        const orden = await TratamientosModel.crearQRPreCheckIn(id_cliente);
-        
-        const { pool } = require('../config/database');
+        const domPred = await obtenerDomicilioPredeterminadoCliente(pool, id_cliente);
+        const orden = await TratamientosModel.crearQRPreCheckIn(id_cliente, domPred?.id || null);
+
         if (id_ruta) {
-            await pool.query('UPDATE ordenes_tratamiento SET id_ruta = $1 WHERE id = $2', [id_ruta, orden.id]);
+            await pool.query('UPDATE public.ordenes_tratamiento SET id_ruta = $1 WHERE id = $2', [id_ruta, orden.id]);
         }
 
-        const publicBaseUrl = process.env.PUBLIC_BASE_URL || `http://${req.headers.host}`;
-        const generatedLink = `${publicBaseUrl}/pages/tratamiento-checkin.html?hash=${orden.codigo_qr_hash}`;
+        const generatedLink = construirUrlPublicaCheckinRetiro(orden.codigo_qr_hash, req);
 
-        // Disparar sincronización inmediata a Supabase en background
         dispararSyncRetirosBackground();
 
-        res.status(200).json({ 
-            success: true, 
+        res.status(200).json({
+            success: true,
             data: {
                 id_orden: orden.id,
                 hash: orden.codigo_qr_hash,
+                id_domicilio_entrega: orden.id_domicilio_entrega || null,
                 url: generatedLink
             }
         });
-    } catch(err) {
+    } catch (err) {
         console.error('[TRATAMIENTOS] Error generarQRChofer:', err);
         res.status(500).json({ success: false, error: 'Error al forjar orden de chofer.' });
+    }
+}
+
+async function obtenerInfoEnvio(req, res) {
+    try {
+        const info = await obtenerInfoEnvioOrden(pool, req.params.id, req);
+        if (!info) {
+            return res.status(404).json({ success: false, error: 'Orden de Tratamiento no encontrada.' });
+        }
+        return res.json({ success: true, ...info });
+    } catch (err) {
+        console.error('[TRATAMIENTOS] Error obtenerInfoEnvio:', err);
+        return res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+async function enviarLinkCheckinOmnicanal(req, res) {
+    try {
+        const info = await obtenerInfoEnvioOrden(pool, req.params.id, req);
+        if (!info) {
+            return res.status(404).json({ success: false, error: 'Orden de Tratamiento no encontrada.' });
+        }
+
+        const {
+            canales = {},
+            destinatarios_whatsapp = [],
+            destinatarios_email = [],
+            asunto_email,
+            mensaje_whatsapp,
+            mensaje_email,
+            adjuntar_qr_wa = false,
+            qr_data_url,
+            guardar_wa_manual_numero = '',
+            guardar_wa_manual_nombre = '',
+            guardar_wa_manual_cargo = ''
+        } = req.body || {};
+
+        const usarWa = Boolean(canales.whatsapp);
+        const usarEmail = Boolean(canales.email);
+        if (!usarWa && !usarEmail) {
+            return res.status(400).json({ success: false, error: 'Seleccioná al menos un canal de envío (WhatsApp o Email).' });
+        }
+
+        const waList = (Array.isArray(destinatarios_whatsapp) ? destinatarios_whatsapp : String(destinatarios_whatsapp || '').split(','))
+            .map(v => String(v || '').trim())
+            .filter(v => v.replace(/\D/g, '').length >= 8);
+
+        const emailList = (Array.isArray(destinatarios_email) ? destinatarios_email : String(destinatarios_email || '').split(','))
+            .map(v => String(v || '').trim())
+            .filter(v => v.includes('@'));
+
+        if (usarWa && waList.length === 0) {
+            return res.status(400).json({ success: false, error: 'Seleccioná o ingresá al menos un número de WhatsApp válido.' });
+        }
+        if (usarEmail && emailList.length === 0) {
+            return res.status(400).json({ success: false, error: 'Seleccioná o ingresá al menos un Email válido.' });
+        }
+
+        const urlPublica = info.url_publica;
+        const nombreCli = info.cliente.cliente_nombre || 'Cliente';
+        const resultados = { whatsapp: null, email: null };
+
+        if (usarWa) {
+            const factBaseUrl = (process.env.FACTURACION_API_URL || `http://127.0.0.1:${process.env.FACTURACION_PORT || 3004}`).replace(/\/+$/, '');
+            const cleanQrBase64 = String(qr_data_url || info.qr_data_url || '').replace(/^data:image\/png;base64,/i, '').trim();
+            const textoWa = String(mensaje_whatsapp || '').trim() ||
+                `📦 *AVISO DE RETIRO DE MERCADERÍA - LAMDA*\n` +
+                `Hola *${nombreCli}*! Generamos el ticket de retiro *#RT-${info.orden.id}*.\n\n` +
+                `Para agilizar cuando pase nuestro chofer, completá en 1 minuto qué mercadería tenemos que retirar y quién la entrega desde este enlace directo (sin usuario ni contraseña):\n` +
+                `👉 ${urlPublica}`;
+
+            try {
+                const endpoint = (adjuntar_qr_wa && cleanQrBase64)
+                    ? `${factBaseUrl}/facturacion/whatsapp/enviar-imagen`
+                    : `${factBaseUrl}/facturacion/whatsapp/enviar-mensaje`;
+                const payload = (adjuntar_qr_wa && cleanQrBase64)
+                    ? {
+                        destinatarios: waList.join(', '),
+                        base64Data: cleanQrBase64,
+                        mimeType: 'image/png',
+                        filename: `QR_Retiro_RT-${info.orden.id}.png`,
+                        mensajeTexto: textoWa
+                    }
+                    : {
+                        destinatarios: waList.join(', '),
+                        mensajeTexto: textoWa
+                    };
+
+                const waRes = await fetch(endpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const waData = await waRes.json().catch(() => ({}));
+                if (!waRes.ok || !waData.success) {
+                    throw new Error(waData.message || waData.error || `HTTP ${waRes.status}`);
+                }
+                const arrResp = Array.isArray(waData.data?.resultados)
+                    ? waData.data.resultados
+                    : (Array.isArray(waData.data) ? waData.data : []);
+                const simulated = arrResp.some(x => x && x.simulated);
+                resultados.whatsapp = {
+                    success: true,
+                    simulated,
+                    destinatarios: waList,
+                    data: waData.data || waData
+                };
+            } catch (waErr) {
+                resultados.whatsapp = {
+                    success: false,
+                    destinatarios: waList,
+                    error: waErr.message
+                };
+            }
+        }
+
+        if (usarEmail) {
+            try {
+                const emailService = require('../../facturacion/services/emailService');
+                const subject = String(asunto_email || '').trim() || `📦 Completá los datos de tu retiro en LAMDA (#RT-${info.orden.id} · ${nombreCli})`;
+                const cuerpoTexto = String(mensaje_email || '').trim();
+                const cuerpoHtml = cuerpoTexto
+                    ? cuerpoTexto.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>')
+                    : `Hola <strong>${nombreCli}</strong>,<br><br>Generamos tu aviso de retiro <strong>#RT-${info.orden.id}</strong>. Completá en un minuto el producto, cantidad de envases, peso y datos de lote desde el siguiente enlace:`;
+
+                const cleanQrBase64 = String(qr_data_url || info.qr_data_url || '').replace(/^data:image\/png;base64,/i, '').trim();
+                const attachments = cleanQrBase64
+                    ? [{
+                        filename: `QR_Retiro_RT-${info.orden.id}.png`,
+                        content: Buffer.from(cleanQrBase64, 'base64'),
+                        cid: 'qr_retiro_lamda'
+                    }]
+                    : [];
+
+                const htmlBody = `
+                    <!DOCTYPE html>
+                    <html lang="es">
+                    <head><meta charset="UTF-8"></head>
+                    <body style="font-family:'Segoe UI',sans-serif; background:#f1f5f9; color:#0f172a; padding:20px;">
+                        <div style="max-width:580px; margin:0 auto; background:#ffffff; border-radius:12px; overflow:hidden; border-top:6px solid #ea580c; box-shadow:0 4px 12px rgba(0,0,0,0.06);">
+                            <div style="padding:20px 24px; background:#fff7ed; border-bottom:1px solid #fed7aa;">
+                                <h2 style="margin:0; color:#9a3412; font-size:19px;">📦 Aviso de Retiro — LAMDA</h2>
+                                <div style="font-size:12px; color:#64748b; margin-top:4px;">${nombreCli} • Ticket #RT-${info.orden.id}</div>
+                            </div>
+                            <div style="padding:22px 24px; font-size:14px; line-height:1.55; color:#334155;">
+                                <p style="margin-top:0;">${cuerpoHtml}</p>
+                                <div style="text-align:center; margin:18px 0;">
+                                    <a href="${urlPublica}" target="_blank" style="display:inline-block; background:#ea580c; color:#ffffff; text-decoration:none; padding:12px 22px; border-radius:8px; font-weight:700;">
+                                        👉 Completar Pre-retiro Ahora
+                                    </a>
+                                </div>
+                                ${cleanQrBase64 ? `
+                                <div style="text-align:center; margin:14px 0;">
+                                    <img src="cid:qr_retiro_lamda" alt="QR Pre-retiro" style="width:160px; height:160px; border:1px solid #e2e8f0; border-radius:8px; padding:6px; background:#ffffff;" />
+                                </div>` : ''}
+                                <p style="font-size:12px; color:#64748b; word-break:break-all;">Enlace directo (sin usuario ni contraseña): ${urlPublica}</p>
+                            </div>
+                        </div>
+                    </body>
+                    </html>
+                `;
+
+                const emailRes = await emailService.enviarEmail({
+                    to: emailList.join(', '),
+                    subject,
+                    htmlBody,
+                    attachments
+                });
+
+                resultados.email = {
+                    success: true,
+                    destinatarios: emailList,
+                    simulated: Boolean(emailRes.simulated),
+                    messageId: emailRes.messageId || null
+                };
+            } catch (emailErr) {
+                resultados.email = {
+                    success: false,
+                    destinatarios: emailList,
+                    error: emailErr.message
+                };
+            }
+        }
+
+        const waOk = resultados.whatsapp ? resultados.whatsapp.success : false;
+        const emOk = resultados.email ? resultados.email.success : false;
+
+        let waManualGuardado = false;
+        if (guardar_wa_manual_numero && info.cliente.bunker_cliente_id) {
+            try {
+                const resVinc = await vincularContactoRetiroEnClienteBunker(pool, {
+                    idCliente: info.orden.id_cliente,
+                    nombre: guardar_wa_manual_nombre || info.cliente.cliente_nombre,
+                    cargo: guardar_wa_manual_cargo || 'Retiro / Entrega',
+                    celular: guardar_wa_manual_numero,
+                    origen: 'ENVIO_CHECKIN_MANUAL'
+                });
+                waManualGuardado = Boolean(resVinc.linked && resVinc.action === 'created');
+            } catch (_) {}
+        }
+
+        let registroEnvio = null;
+        if (waOk || emOk) {
+            registroEnvio = await registrarEnvioLinkCheckin(pool, info.orden.id, {
+                whatsapp: waOk ? waList : [],
+                email: emOk ? emailList : [],
+                url_publica: urlPublica
+            });
+        }
+
+        const successGeneral = (!usarWa || waOk) && (!usarEmail || emOk);
+        return res.status(waOk || emOk ? 200 : 502).json({
+            success: successGeneral,
+            parcial: (waOk || emOk) && !successGeneral,
+            wa_manual_guardado: waManualGuardado,
+            ultimo_envio_checkin_at: registroEnvio?.ultimo_envio_checkin_at || null,
+            url_publica: urlPublica,
+            resultados
+        });
+    } catch (err) {
+        console.error('[TRATAMIENTOS] Error enviarLinkCheckinOmnicanal:', err);
+        return res.status(500).json({ success: false, error: err.message });
     }
 }
 
@@ -125,13 +419,12 @@ async function obtenerSesion(req, res) {
         if (!hash) return res.status(400).json({ success: false, error: 'Falta proveer el parámetro hash' });
 
         let sesion = await TratamientosModel.obtenerInfoSesion(hash);
-        
         if (!sesion) {
             return res.status(404).json({ success: false, error: 'Sesión no encontrada o QR expirado' });
         }
 
-        // 🚀 Verificación y sincronización On-Demand con Supabase si el cliente completó el check-in en el Portal B2B
-        if (sesion.estado_logistico === 'PENDIENTE_CLIENTE' || !sesion.detalles || !sesion.detalles.descripcion_externa) {
+        // Sincronización on-demand con Supabase solo si está activo en Producción
+        if (!esModoLaboratorioOSinCredencialesB2B() && (sesion.estado_logistico === 'PENDIENTE_CLIENTE' || !sesion.detalles || !sesion.detalles.descripcion_externa)) {
             try {
                 const SUPABASE_URL = process.env.SUPABASE_B2B_URL;
                 const SUPABASE_KEY = process.env.SUPABASE_B2B_SERVICE_KEY;
@@ -144,56 +437,230 @@ async function obtenerSesion(req, res) {
                         const supaData = await supaRes.json();
                         if (supaData && supaData.length > 0 && supaData[0].estado_logistico === 'PENDIENTE_VALIDACION') {
                             const ret = supaData[0];
-                            const { pool } = require('../config/database');
-                            await pool.query(`
-                                UPDATE public.ordenes_tratamiento
-                                SET estado_logistico = 'PENDIENTE_VALIDACION', responsable_nombre = $1, responsable_apellido = $2, responsable_celular = $3
-                                WHERE id = $4
-                            `, [ret.responsable_nombre, ret.responsable_apellido, ret.responsable_celular, sesion.id]);
-                            
-                            await pool.query('DELETE FROM public.ordenes_tratamiento_detalles WHERE id_orden_tratamiento = $1', [sesion.id]);
-                            await pool.query(`
-                                INSERT INTO public.ordenes_tratamiento_detalles (id_orden_tratamiento, articulo_numero, descripcion_externa, kilos, bultos, motivo)
-                                VALUES ($1, $2, $3, $4, $5, $6)
-                            `, [sesion.id, ret.articulo_numero || null, ret.descripcion_externa || null, ret.kilos ? parseFloat(ret.kilos) : null, ret.bultos ? parseInt(ret.bultos) : null, ret.motivo || null]);
-                            
-                            // Actualizar objeto sesión en memoria
-                            sesion.estado_logistico = 'PENDIENTE_VALIDACION';
-                            sesion.responsable_nombre = ret.responsable_nombre;
-                            sesion.responsable_apellido = ret.responsable_apellido;
-                            sesion.responsable_celular = ret.responsable_celular;
-                            sesion.detalles = {
-                                articulo_numero: ret.articulo_numero,
-                                descripcion_externa: ret.descripcion_externa,
-                                kilos: ret.kilos,
-                                bultos: ret.bultos,
-                                motivo: ret.motivo
-                            };
+                            await TratamientosModel.guardarCheckinPublico(hash, {
+                                articulo_numero: ret.articulo_numero || null,
+                                descripcion_externa: ret.descripcion_externa || null,
+                                kilos: ret.kilos ? parseFloat(ret.kilos) : 1,
+                                bultos: ret.bultos ? parseInt(ret.bultos, 10) : 1,
+                                tipo_bulto: ret.tipo_bulto || 'Bolsa',
+                                motivo: ret.motivo || 'Revisión / Retiro',
+                                responsable_nombre: ret.responsable_nombre,
+                                responsable_apellido: ret.responsable_apellido,
+                                responsable_cargo: ret.responsable_cargo || null,
+                                responsable_celular: ret.responsable_celular,
+                                codigo_articulo_informado: ret.codigo_articulo_informado || null,
+                                numero_lote_informado: ret.numero_lote_informado || null,
+                                sin_datos_etiqueta: Boolean(ret.sin_datos_etiqueta),
+                                motivo_sin_etiqueta: ret.motivo_sin_etiqueta || null
+                            });
+                            sesion = await TratamientosModel.obtenerInfoSesion(hash);
                         }
                     }
                 }
-            } catch(e) {
+            } catch (e) {
                 console.warn('[TRATAMIENTOS] No se pudo verificar check-in en Supabase on-demand:', e.message);
             }
         }
 
+        const clienteNombreVisible = sesion.cliente_nombre_comercial
+            || (sesion.nombre ? `${sesion.nombre} ${sesion.apellido || ''}`.trim() : 'Cliente Anónimo');
+
         res.status(200).json({
             success: true,
             data: {
+                id_orden: sesion.id,
                 estado: sesion.estado_logistico,
-                cliente_nombre: sesion.nombre ? `${sesion.nombre} ${sesion.apellido || ''}`.trim() : 'Cliente Anónimo',
+                cliente_nombre: clienteNombreVisible,
+                cliente_razon_social: sesion.cliente_razon_social || null,
+                codigo_bunker_cliente: sesion.codigo_bunker_cliente || null,
                 detalles: sesion.detalles,
-                // Campos de trazabilidad del chofer (requeridos para pre-populación del modal de edición)
                 responsable_nombre: sesion.responsable_nombre || null,
                 responsable_apellido: sesion.responsable_apellido || null,
+                responsable_cargo: sesion.responsable_cargo || null,
                 responsable_celular: sesion.responsable_celular || null,
                 chofer_nombre: sesion.chofer_nombre || null,
                 fecha_validacion_chofer: sesion.fecha_validacion_chofer || null
             }
         });
-    } catch(err) {
+    } catch (err) {
         console.error('[TRATAMIENTOS] Error al validar sesión frontend:', err);
         res.status(500).json({ success: false, error: 'Falla al validar el Hash en el servidor.' });
+    }
+}
+
+async function obtenerRetiroPublico(req, res) {
+    try {
+        if (!verificarRateLimitPublico(req, 90)) {
+            return res.status(429).json({ success: false, error: 'Demasiadas consultas seguidas. Aguardá unos segundos.' });
+        }
+        const { hash } = req.params;
+        if (!esHashCheckinValido(hash)) {
+            return res.status(404).json({ success: false, error: 'El enlace de retiro no es válido.' });
+        }
+
+        const sesion = await TratamientosModel.obtenerInfoSesion(hash);
+        if (!sesion) {
+            return res.status(404).json({ success: false, error: 'Este aviso de retiro no existe o expiró.' });
+        }
+
+        const editable = ['PENDIENTE_CLIENTE', 'PENDIENTE_VALIDACION'].includes(sesion.estado_logistico);
+        const clienteNombreVisible = sesion.cliente_nombre_comercial
+            || [sesion.nombre, sesion.apellido].filter(Boolean).join(' ').trim()
+            || 'Cliente LAMDA';
+
+        return res.json({
+            success: true,
+            data: {
+                id_orden: sesion.id,
+                estado_logistico: sesion.estado_logistico,
+                editable,
+                cliente_nombre: clienteNombreVisible,
+                responsable_nombre: sesion.responsable_nombre || '',
+                responsable_apellido: sesion.responsable_apellido || '',
+                responsable_cargo: sesion.responsable_cargo || '',
+                responsable_celular: sesion.responsable_celular || '',
+                detalles: sesion.detalles || null
+            }
+        });
+    } catch (err) {
+        console.error('[RETIRO-PUBLICO] Error obtenerRetiroPublico:', err);
+        return res.status(500).json({ success: false, error: 'No se pudo cargar el aviso de retiro.' });
+    }
+}
+
+async function buscarCatalogoPublicoRetiro(req, res) {
+    try {
+        if (!verificarRateLimitPublico(req, 120)) {
+            return res.status(429).json({ success: false, error: 'Demasiadas búsquedas seguidas.' });
+        }
+        const { hash } = req.params;
+        if (!esHashCheckinValido(hash)) {
+            return res.status(404).json({ success: false, items: [] });
+        }
+        const existe = await pool.query('SELECT id FROM public.ordenes_tratamiento WHERE codigo_qr_hash = $1 LIMIT 1', [hash]);
+        if (existe.rowCount === 0) {
+            return res.status(404).json({ success: false, items: [] });
+        }
+
+        const q = String(req.query.q || '').trim();
+        const terms = q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
+        const conds = [];
+        const params = [];
+        terms.forEach((t, i) => {
+            params.push(`%${t}%`);
+            const p = `$${i + 1}`;
+            conds.push(`(LOWER(COALESCE(descripcion_generada, descripcion, '')) LIKE ${p} OR LOWER(articulo_id) LIKE ${p})`);
+        });
+        const whereSql = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
+
+        const resArts = await pool.query(
+            `SELECT articulo_id, COALESCE(NULLIF(TRIM(descripcion_generada), ''), descripcion) AS nombre
+             FROM public.bunker_articulos
+             ${whereSql}
+             ORDER BY COALESCE(NULLIF(TRIM(descripcion_generada), ''), descripcion) ASC
+             LIMIT 40`,
+            params
+        );
+
+        const seen = new Set();
+        const items = [];
+        for (const r of resArts.rows) {
+            const limpia = limpiarDescripcionCatalogo(r.nombre) || String(r.nombre || '').trim();
+            if (!limpia) continue;
+            const key = limpia.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            items.push({
+                codigo: r.articulo_id,
+                nombre: limpia,
+                nombre_completo: r.nombre
+            });
+            if (items.length >= 15) break;
+        }
+
+        return res.json({ success: true, items });
+    } catch (err) {
+        console.error('[RETIRO-PUBLICO] Error buscarCatalogoPublicoRetiro:', err);
+        return res.status(500).json({ success: false, items: [] });
+    }
+}
+
+async function confirmarRetiroPublico(req, res) {
+    try {
+        if (!verificarRateLimitPublico(req, 40)) {
+            return res.status(429).json({ success: false, error: 'Demasiados intentos seguidos. Esperá unos segundos.' });
+        }
+        const { hash } = req.params;
+        if (!esHashCheckinValido(hash)) {
+            return res.status(404).json({ success: false, error: 'El enlace no es válido.' });
+        }
+
+        const body = req.body || {};
+        const respNombre = String(body.responsable_nombre || '').trim();
+        const respApellido = String(body.responsable_apellido || '').trim();
+        const respCargo = String(body.responsable_cargo || '').trim();
+        const respCel = String(body.responsable_celular || '').trim();
+        const desc = String(body.descripcion_externa || '').trim();
+        const motivo = String(body.motivo || '').trim();
+        const tipoBulto = String(body.tipo_bulto || 'Bolsa').trim() || 'Bolsa';
+        const kilos = parseFloat(String(body.kilos ?? '').replace(',', '.'));
+        const bultos = parseInt(body.bultos, 10);
+
+        if (!respNombre) {
+            return res.status(400).json({ success: false, error: 'Ingresá el nombre de quien entrega la mercadería.' });
+        }
+        if (!respCargo) {
+            return res.status(400).json({ success: false, error: 'Indicá el cargo o rol dentro de la empresa.' });
+        }
+        if (!normalizarTelefonoArgentinoCanon(respCel)) {
+            return res.status(400).json({ success: false, error: 'Ingresá un número de celular / WhatsApp válido (con código de área).' });
+        }
+        if (!desc) {
+            return res.status(400).json({ success: false, error: 'Indicá qué producto se va a retirar.' });
+        }
+        if (!motivo) {
+            return res.status(400).json({ success: false, error: 'Indicá el motivo de la devolución o retiro.' });
+        }
+        if (isNaN(bultos) || bultos < 1) {
+            return res.status(400).json({ success: false, error: 'La cantidad de envases físicos debe ser al menos 1.' });
+        }
+        if (isNaN(kilos) || kilos <= 0) {
+            return res.status(400).json({ success: false, error: 'Indicá los kilos totales aproximados (mayor a 0).' });
+        }
+
+        const valEtiq = validarDatosEtiqueta(body);
+        if (!valEtiq.ok) {
+            return res.status(400).json({ success: false, error: valEtiq.error });
+        }
+
+        const resSave = await TratamientosModel.guardarCheckinPublico(hash, {
+            articulo_numero: valEtiq.codigo_articulo_informado || null,
+            descripcion_externa: desc,
+            kilos,
+            bultos,
+            tipo_bulto: tipoBulto,
+            motivo,
+            responsable_nombre: respNombre,
+            responsable_apellido: respApellido || null,
+            responsable_cargo: respCargo,
+            responsable_celular: normalizarTelefonoArgentinoCanon(respCel) || respCel,
+            codigo_articulo_informado: valEtiq.codigo_articulo_informado,
+            numero_lote_informado: valEtiq.numero_lote_informado,
+            sin_datos_etiqueta: valEtiq.sin_datos_etiqueta,
+            motivo_sin_etiqueta: valEtiq.motivo_sin_etiqueta
+        }, { soloPrimeraVez: false });
+
+        dispararSyncRetirosBackground();
+
+        return res.status(200).json({
+            success: true,
+            message: '¡Pre-retiro registrado! El equipo de logística y el chofer ya recibieron los datos.',
+            data: resSave
+        });
+    } catch (err) {
+        console.error('[RETIRO-PUBLICO] Error confirmarRetiroPublico:', err);
+        const status = /inv[aá]lido|inexistente|retirada|procesada/i.test(err.message) ? 409 : 500;
+        return res.status(status).json({ success: false, error: err.message });
     }
 }
 
@@ -205,10 +672,14 @@ async function procesarPreCheckin(req, res) {
             descripcion_externa,
             kilos,
             bultos,
-            motivo
+            tipo_bulto,
+            motivo,
+            responsable_nombre,
+            responsable_apellido,
+            responsable_cargo,
+            responsable_celular
         } = req.body;
 
-        // Validaciones estrictas
         if (!hash) return res.status(400).json({ success: false, error: 'Proporción de Hash inválida o faltante' });
         if (!kilos || !bultos || !motivo) {
             return res.status(400).json({ success: false, error: 'Faltan campos obligatorios en el formulario: kilos, bultos y/o motivo' });
@@ -217,67 +688,98 @@ async function procesarPreCheckin(req, res) {
             return res.status(400).json({ success: false, error: 'Exigencia de Trazabilidad: Debe proveer id de articulo interno o una descripción de producto de terceros' });
         }
 
-        // Sanitización tipada
+        const valEtiq = validarDatosEtiqueta(req.body);
         const payload = {
-            articulo_numero: articulo_numero ? String(articulo_numero).trim() : null,
+            articulo_numero: articulo_numero ? String(articulo_numero).trim() : (valEtiq.codigo_articulo_informado || null),
             descripcion_externa: descripcion_externa ? String(descripcion_externa).trim() : null,
-            kilos: parseFloat(kilos),
-            bultos: parseInt(bultos),
-            motivo: String(motivo).trim()
+            kilos: parseFloat(String(kilos).replace(',', '.')),
+            bultos: parseInt(bultos, 10),
+            tipo_bulto: String(tipo_bulto || 'Bolsa').trim() || 'Bolsa',
+            motivo: String(motivo).trim(),
+            responsable_nombre: responsable_nombre || null,
+            responsable_apellido: responsable_apellido || null,
+            responsable_cargo: responsable_cargo || null,
+            responsable_celular: responsable_celular || null,
+            codigo_articulo_informado: valEtiq.ok ? valEtiq.codigo_articulo_informado : null,
+            numero_lote_informado: valEtiq.ok ? valEtiq.numero_lote_informado : null,
+            sin_datos_etiqueta: valEtiq.ok ? valEtiq.sin_datos_etiqueta : false,
+            motivo_sin_etiqueta: valEtiq.ok ? valEtiq.motivo_sin_etiqueta : null
         };
 
         if (isNaN(payload.kilos) || isNaN(payload.bultos)) {
-            return res.status(400).json({ success: false, error: 'Los valores de Kilos y Bultos deben ser matemáticamente operables (Números enteros/decimales)' });
+            return res.status(400).json({ success: false, error: 'Los valores de Kilos y Bultos deben ser matemáticamente operables' });
         }
 
         await TratamientosModel.recibirDatosCliente(hash, payload);
+        dispararSyncRetirosBackground();
 
         res.status(200).json({
             success: true,
             message: 'Información registrada y auditada correctamente. Aguarde la validación física del chofer presente.'
         });
-
     } catch (error) {
         console.error('[TRATAMIENTOS] Excepción en Pre-Checkin Frontal:', error);
-        
-        // Manejo de Negocio determinista
         if (error.message.includes('QR Inválido') || error.message.includes('completada')) {
             return res.status(400).json({ success: false, error: error.message });
         }
-
         res.status(500).json({ success: false, error: 'Falla al procesar y persistir los datos de tratamiento', message: error.message });
     }
 }
 
 /**
- * 4. Completar o Editar Check-in desde la App Móvil del Chofer
+ * 4. Completar o Editar Check-in desde la App Móvil del Chofer o Dashboard PC
  */
 async function checkInChofer(req, res) {
     try {
         const { hash } = req.params;
-        const formData = req.body;
+        const formData = req.body || {};
 
         if (!hash) {
             return res.status(400).json({ success: false, error: 'Faltan parámetros' });
         }
 
-        // Validate minimal data
-        if (!formData.responsable_nombre || formData.responsable_nombre.trim() === '') {
+        if (!formData.responsable_nombre || String(formData.responsable_nombre).trim() === '') {
             return res.status(400).json({ success: false, error: 'El Nombre del Responsable es obligatorio para la trazabilidad.' });
         }
-        if (!formData.kilos || formData.kilos <= 0) return res.status(400).json({ success: false, error: 'Kilos invalidos' });
-        if (!formData.bultos || formData.bultos < 1) return res.status(400).json({ success: false, error: 'Bultos invalidos' });
-        if (!formData.descripcion_externa) return res.status(400).json({ success: false, error: 'Descripción obligatoria' });
-        if (!formData.motivo) return res.status(400).json({ success: false, error: 'Motivo obligatorio' });
+        const kilosVal = parseFloat(String(formData.kilos ?? '').replace(',', '.'));
+        const bultosVal = parseInt(formData.bultos, 10);
+        if (isNaN(kilosVal) || kilosVal <= 0) return res.status(400).json({ success: false, error: 'Kilos inválidos' });
+        if (isNaN(bultosVal) || bultosVal < 1) return res.status(400).json({ success: false, error: 'Envases/bultos inválidos' });
+        if (!formData.descripcion_externa || !String(formData.descripcion_externa).trim()) {
+            return res.status(400).json({ success: false, error: 'Descripción obligatoria' });
+        }
+        if (!formData.motivo || !String(formData.motivo).trim()) {
+            return res.status(400).json({ success: false, error: 'Motivo obligatorio' });
+        }
 
-        const localData = await TratamientosModel.guardarCheckinChofer(hash, formData);
-        
-        res.status(200).json({ 
-            success: true, 
-            message: 'Carga contingente registrada',
-            data: localData 
+        const valEtiq = validarDatosEtiqueta(formData);
+        if (!valEtiq.ok) {
+            return res.status(400).json({ success: false, error: valEtiq.error });
+        }
+
+        const localData = await TratamientosModel.guardarCheckinChofer(hash, {
+            ...formData,
+            kilos: kilosVal,
+            bultos: bultosVal,
+            tipo_bulto: String(formData.tipo_bulto || 'Bolsa').trim() || 'Bolsa',
+            responsable_nombre: String(formData.responsable_nombre).trim(),
+            responsable_apellido: String(formData.responsable_apellido || '').trim() || null,
+            responsable_cargo: String(formData.responsable_cargo || '').trim() || null,
+            responsable_celular: String(formData.responsable_celular || '').trim() || null,
+            codigo_articulo_informado: valEtiq.codigo_articulo_informado,
+            numero_lote_informado: valEtiq.numero_lote_informado,
+            sin_datos_etiqueta: valEtiq.sin_datos_etiqueta,
+            motivo_sin_etiqueta: valEtiq.motivo_sin_etiqueta,
+            marcar_retirado_ahora: formData.marcar_retirado_ahora === true || formData.marcar_retirado_ahora === 'true'
         });
 
+        dispararSyncRetirosBackground();
+
+        res.status(200).json({
+            success: true,
+            message: localData.estado_logistico === 'EN_CAMINO' ? 'Retiro relevado y subido al camión' : 'Carga contingente registrada',
+            data: localData
+        });
     } catch (err) {
         console.error('[TRATAMIENTOS] Error en checkInChofer:', err);
         res.status(500).json({ success: false, error: err.message || 'Error registrando contingencia' });
@@ -289,8 +791,6 @@ async function asignarDomicilio(req, res) {
         const { id } = req.params;
         const { id_domicilio_entrega } = req.body;
 
-        console.log(`[TRATAMIENTOS-LOG] Asignando domicilio ${id_domicilio_entrega} a orden de tratamiento ${id}`);
-
         if (!id_domicilio_entrega) {
             return res.status(400).json({
                 success: false,
@@ -298,8 +798,6 @@ async function asignarDomicilio(req, res) {
             });
         }
 
-        // Validar que el domicilio existe y está activo
-        const { pool } = require('../config/database');
         const domicilioCheck = await pool.query(
             'SELECT id FROM clientes_domicilios WHERE id = $1 AND activo = true',
             [id_domicilio_entrega]
@@ -312,9 +810,7 @@ async function asignarDomicilio(req, res) {
             });
         }
 
-        // Actualizar orden de tratamiento
         const result = await TratamientosModel.asignarDomicilio(id, id_domicilio_entrega);
-
         if (!result) {
             return res.status(404).json({
                 success: false,
@@ -322,14 +818,11 @@ async function asignarDomicilio(req, res) {
             });
         }
 
-        console.log(`[TRATAMIENTOS-LOG] ✅ Domicilio asignado correctamente`);
-
         res.json({
             success: true,
             message: 'Domicilio asignado correctamente',
             data: result
         });
-
     } catch (error) {
         console.error('[TRATAMIENTOS-LOG] Error:', error);
         res.status(500).json({
@@ -340,64 +833,44 @@ async function asignarDomicilio(req, res) {
 }
 
 async function revertirEnvio(req, res) {
-    const { pool } = require('../config/database');
     const client = await pool.connect();
     try {
-        const { id } = req.params; // ID de la orden de tratamiento (ej. 21)
+        const { id } = req.params;
         if (!id || isNaN(id)) {
             return res.status(400).json({ success: false, error: 'ID de orden de tratamiento inválido o no provisto' });
         }
 
         await client.query('BEGIN');
 
-        // 1. Validar que la orden existe y está en estado PENDIENTE_CLIENTE con estado_tratamiento = COMPLETADO (ya devuelta a logística)
-        const checkQuery = `
-            SELECT id, estado_logistico, estado_tratamiento 
-            FROM public.ordenes_tratamiento 
-            WHERE id = $1 FOR UPDATE
-        `;
-        const checkRes = await client.query(checkQuery, [id]);
+        const checkRes = await client.query(
+            `SELECT id, estado_logistico, estado_tratamiento FROM public.ordenes_tratamiento WHERE id = $1 FOR UPDATE`,
+            [id]
+        );
         if (checkRes.rows.length === 0) {
             throw new Error(`La Orden de Tratamiento #${id} no existe.`);
         }
-        
-        // 2. Buscar el último movimiento de RETORNO_TRATAMIENTO que esté FINALIZADO para esta orden
-        const movQuery = `
-            SELECT id, observaciones 
-            FROM public.mantenimiento_movimientos 
-            WHERE id_orden_tratamiento = $1 AND tipo_movimiento = 'RETORNO_TRATAMIENTO' AND estado = 'FINALIZADO'
-            ORDER BY id DESC LIMIT 1 FOR UPDATE
-        `;
-        const movRes = await client.query(movQuery, [id]);
+
+        const movRes = await client.query(
+            `SELECT id, observaciones FROM public.mantenimiento_movimientos WHERE id_orden_tratamiento = $1 AND tipo_movimiento = 'RETORNO_TRATAMIENTO' AND estado = 'FINALIZADO' ORDER BY id DESC LIMIT 1 FOR UPDATE`,
+            [id]
+        );
         if (movRes.rows.length === 0) {
             throw new Error(`No se encontró un movimiento de retorno finalizado para la Orden de Tratamiento #${id}.`);
         }
-        
-        const mov = movRes.rows[0];
-        
-        // 3. Retrotraer el movimiento en Mantenimiento: volverlo a PENDIENTE y quitar el sufijo " -> [Devuelto a Logística]"
-        const cleanObs = mov.observaciones.replace(' -> [Devuelto a Logística]', '');
-        await client.query(`
-            UPDATE public.mantenimiento_movimientos
-            SET estado = 'PENDIENTE',
-                observaciones = $1
-            WHERE id = $2
-        `, [cleanObs, mov.id]);
 
-        // 4. Retrotraer el estado de la Orden de Tratamiento en Logística
-        // Debe reestablecerse en el almacén de mantenimiento (estado_logistico = 'INGRESADO_LOCAL', estado_tratamiento = 'RETIRO_PENDIENTE')
-        await client.query(`
-            UPDATE public.ordenes_tratamiento
-            SET estado_logistico = 'INGRESADO_LOCAL',
-                estado_tratamiento = 'RETIRO_PENDIENTE',
-                id_ruta = NULL,
-                orden_entrega = 999
-            WHERE id = $1
-        `, [id]);
+        const mov = movRes.rows[0];
+        const cleanObs = mov.observaciones.replace(' -> [Devuelto a Logística]', '');
+        await client.query(
+            `UPDATE public.mantenimiento_movimientos SET estado = 'PENDIENTE', observaciones = $1 WHERE id = $2`,
+            [cleanObs, mov.id]
+        );
+
+        await client.query(
+            `UPDATE public.ordenes_tratamiento SET estado_logistico = 'INGRESADO_LOCAL', estado_tratamiento = 'RETIRO_PENDIENTE', id_ruta = NULL, orden_entrega = 999 WHERE id = $1`,
+            [id]
+        );
 
         await client.query('COMMIT');
-        
-        console.log(`[TRATAMIENTOS-LOG] ✅ Envío de Orden de Tratamiento #${id} revertido con éxito.`);
         res.json({
             success: true,
             message: `El envío de la orden RT-${id} ha sido revertido con éxito, retornando al almacén de mantenimiento.`
@@ -418,7 +891,12 @@ module.exports = {
     generarQR,
     buscarClientes,
     generarQRChofer,
+    obtenerInfoEnvio,
+    enviarLinkCheckinOmnicanal,
     obtenerSesion,
+    obtenerRetiroPublico,
+    buscarCatalogoPublicoRetiro,
+    confirmarRetiroPublico,
     procesarPreCheckin,
     checkInChofer,
     asignarDomicilio,

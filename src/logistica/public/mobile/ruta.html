@@ -166,57 +166,109 @@
                     <input type="hidden" id="checkin-hash" value="">
                     <input type="hidden" id="checkin-cliente-id" value="">
                     <input type="hidden" id="checkin-domicilio-id" value="">
+                    <input type="hidden" id="checkin-marcar-retirado" value="0">
                     <div id="checkin-cliente-banner" style="display: none; margin-bottom: 14px; padding: 10px 12px; background: #eff6ff; border-left: 4px solid #2563eb; border-radius: 6px; font-size: 0.92rem; color: #1e3a8a; font-weight: 700;"></div>
                     
-                    <div style="display: flex; gap: 10px; margin-bottom: 15px;">
+                    <div style="display: flex; gap: 10px; margin-bottom: 12px;">
                         <div style="flex: 1;">
-                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 5px;">Nombre Resp. <span style="color:red">*</span></label>
-                            <input type="text" id="checkin-responsable-nombre" style="width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px;" required placeholder="Entregado por">
+                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.85rem;">Nombre Resp. <span style="color:red">*</span></label>
+                            <input type="text" id="checkin-responsable-nombre" style="width: 100%; padding: 9px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" required placeholder="Entregado por">
                         </div>
                         <div style="flex: 1;">
-                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 5px;">Apellido Resp.</label>
-                            <input type="text" id="checkin-responsable-apellido" style="width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px;" placeholder="Opcional">
-                        </div>
-                    </div>
-
-                    <div style="margin-bottom: 15px;">
-                        <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 5px;">Celular Contacto Responsable</label>
-                        <input type="tel" id="checkin-responsable-celular" style="width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px;" placeholder="Opcional">
-                    </div>
-
-                    <div style="display: flex; gap: 10px; margin-bottom: 15px;">
-                        <div style="flex: 1;">
-                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 5px;">Kilos Brutos <span style="color:red">*</span></label>
-                            <input type="text" inputmode="decimal" id="checkin-kilos" style="width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px;" required placeholder="0.00">
-                        </div>
-                        <div style="flex: 1;">
-                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 5px;">Bultos <span style="color:red">*</span></label>
-                            <input type="number" id="checkin-bultos" style="width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px;" required placeholder="0" min="1">
+                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.85rem;">Apellido Resp.</label>
+                            <input type="text" id="checkin-responsable-apellido" style="width: 100%; padding: 9px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" placeholder="Opcional">
                         </div>
                     </div>
 
-                    <div style="margin-bottom: 15px;">
-                        <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 5px;">Descripción del artículo <span style="color:red">*</span></label>
-                        <input type="text" id="checkin-descripcion" style="width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px;" required placeholder="Ej: semilla, dátil, harina">
+                    <div style="display: flex; gap: 10px; margin-bottom: 12px;">
+                        <div style="flex: 1;">
+                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.85rem;">Cargo / Rol</label>
+                            <input type="text" id="checkin-responsable-cargo" list="checkin-cargos-list" style="width: 100%; padding: 9px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" placeholder="Ej: Encargado, Depósito">
+                            <datalist id="checkin-cargos-list">
+                                <option value="Titular / Dueño"></option>
+                                <option value="Encargado"></option>
+                                <option value="Empleado"></option>
+                                <option value="Depósito / Recepción"></option>
+                                <option value="Administración"></option>
+                            </datalist>
+                        </div>
+                        <div style="flex: 1;">
+                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.85rem;">Celular Contacto</label>
+                            <input type="tel" id="checkin-responsable-celular" style="width: 100%; padding: 9px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" placeholder="221 555-1234">
+                        </div>
+                    </div>
+
+                    <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; margin-bottom: 12px;">
+                        <div style="display: flex; gap: 8px; margin-bottom: 6px;">
+                            <div style="flex: 1;">
+                                <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.8rem;">Envases <span style="color:red">*</span></label>
+                                <input type="number" id="checkin-bultos" style="width: 100%; padding: 9px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" required placeholder="1" min="1" value="1">
+                            </div>
+                            <div style="flex: 1;">
+                                <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.8rem;">Tipo envase</label>
+                                <select id="checkin-tipo-bulto" style="width: 100%; padding: 9px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; background: #fff;">
+                                    <option value="Bolsa">Bolsa</option>
+                                    <option value="Caja">Caja</option>
+                                    <option value="Paquete">Paquete</option>
+                                    <option value="Balde">Balde</option>
+                                    <option value="Otro">Otro</option>
+                                </select>
+                            </div>
+                            <div style="flex: 1;">
+                                <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.8rem;">Peso TOTAL (kg) <span style="color:red">*</span></label>
+                                <input type="text" inputmode="decimal" id="checkin-kilos" style="width: 100%; padding: 9px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" required placeholder="Ej: 5">
+                            </div>
+                        </div>
+                        <div id="checkin-live-resumen" style="font-size: 0.78rem; color: #1e40af; font-weight: 700;">Indicá envases y kilos totales.</div>
+                        <div id="checkin-inversion-warn" style="display: none; margin-top: 6px; background: #fef3c7; border: 1px solid #f59e0b; border-radius: 6px; padding: 6px 8px; align-items: center; justify-content: space-between; gap: 6px; font-size: 0.76rem; color: #92400e;">
+                            <span id="checkin-inversion-msg"></span>
+                            <button type="button" id="btn-checkin-swap" style="background: #d97706; color: #fff; border: none; border-radius: 5px; padding: 4px 8px; font-weight: 700; cursor: pointer; white-space: nowrap;">⇄ Intercambiar</button>
+                        </div>
+                    </div>
+
+                    <div style="margin-bottom: 12px;">
+                        <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.85rem;">Descripción del artículo <span style="color:red">*</span></label>
+                        <input type="text" id="checkin-descripcion" style="width: 100%; padding: 9px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" required placeholder="Ej: Nuez Mariposa Extra Light">
+                    </div>
+
+                    <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; margin-bottom: 12px;">
+                        <div style="font-size: 0.78rem; font-weight: 800; color: #334155; margin-bottom: 6px;">🏷️ Trazabilidad de Etiqueta</div>
+                        <div style="display: flex; gap: 8px; margin-bottom: 6px;">
+                            <div style="flex: 1;">
+                                <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 3px; font-size: 0.78rem;">Cód. Artículo</label>
+                                <input type="text" id="checkin-codigo-articulo" style="width: 100%; padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" placeholder="Ej: NMELx5">
+                            </div>
+                            <div style="flex: 1;">
+                                <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 3px; font-size: 0.78rem;">Nº de Lote</label>
+                                <input type="text" id="checkin-numero-lote" style="width: 100%; padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" placeholder="Ej: L-2026-0412">
+                            </div>
+                        </div>
+                        <label style="display: flex; align-items: center; gap: 6px; font-size: 0.78rem; color: #475569; cursor: pointer; font-weight: 600;">
+                            <input type="checkbox" id="checkin-sin-etiqueta">
+                            No tiene o no se encuentra código/lote
+                        </label>
+                        <div id="box-checkin-motivo-sin-etiqueta" style="display: none; margin-top: 6px;">
+                            <input type="text" id="checkin-motivo-sin-etiqueta" style="width: 100%; padding: 8px; border: 1px solid #f59e0b; border-radius: 6px; box-sizing: border-box; background: #fffbeb;" placeholder="Motivo obligatorio: ej. se borró la etiqueta / trasvasado">
+                        </div>
+                    </div>
+
+                    <div style="margin-bottom: 12px;">
+                        <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.85rem;">Motivo a Tratar <span style="color:red">*</span></label>
+                        <textarea id="checkin-motivo" rows="2" style="width: 100%; padding: 9px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" required placeholder="Describa el servicio o motivo requerido..."></textarea>
+                    </div>
+
+                    <div style="display: flex; gap: 10px; margin-bottom: 18px;">
+                        <div style="flex: 1;">
+                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.85rem;">Chofer <span style="color:red">*</span></label>
+                            <select id="checkin-chofer-nombre" style="width: 100%; padding: 9px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" required><option value="">Seleccione Chofer</option></select>
+                        </div>
+                        <div style="flex: 1;">
+                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 4px; font-size: 0.85rem;">Fecha/Hora <span style="color:red">*</span></label>
+                            <input type="datetime-local" id="checkin-fecha" style="width: 100%; padding: 9px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box;" required>
+                        </div>
                     </div>
                     
-                    <div style="margin-bottom: 15px;">
-                        <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 5px;">Motivo a Tratar <span style="color:red">*</span></label>
-                        <textarea id="checkin-motivo" rows="3" style="width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px;" required placeholder="Describa el servicio requerido..."></textarea>
-                    </div>
-
-                    <div style="display: flex; gap: 10px; margin-bottom: 20px;">
-                        <div style="flex: 1;">
-                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 5px;">Chofer <span style="color:red">*</span></label>
-                            <select id="checkin-chofer-nombre" style="width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px;" required><option value="">Seleccione Chofer</option></select>
-                        </div>
-                        <div style="flex: 1;">
-                            <label style="display: block; font-weight: bold; color: #475569; margin-bottom: 5px;">Fecha/Hora <span style="color:red">*</span></label>
-                            <input type="datetime-local" id="checkin-fecha" style="width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px;" required>
-                        </div>
-                    </div>
-                    
-                    <button type="submit" id="btn-submit-contingencia" style="width: 100%; padding: 12px; background: #2563eb; color: white; border: none; border-radius: 6px; font-weight: bold; font-size: 1.1rem;">
+                    <button type="submit" id="btn-submit-contingencia" style="width: 100%; padding: 12px; background: #2563eb; color: white; border: none; border-radius: 6px; font-weight: bold; font-size: 1.05rem;">
                         Confirmar Check-in
                     </button>
                 </form>
@@ -245,12 +297,13 @@
     <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.0/Sortable.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
-    <script src="js/mobile.js?v=21"></script>
+    <script src="/js/modules/envioCheckinRetiroModal.js?v=20261211_retiros_v1"></script>
+    <script src="js/mobile.js?v=22_retiros_v1"></script>
     <script src="js/controllers/DomiciliosUI.js?v=5"></script>
     <script src="js/controllers/AcomodarRutaUI.js?v=18"></script>
     <script src="js/controllers/SelectorRutaUI.js?v=3"></script>
     <script src="js/controllers/PendientesUI.js?v=22"></script>
-    <script src="js/controllers/RutaActivaUI.js?v=26"></script>
+    <script src="js/controllers/RutaActivaUI.js?v=27_retiros_v1"></script>
     <script src="js/controllers/HistorialUI.js?v=19"></script>
     <script>
         document.addEventListener('DOMContentLoaded', () => {

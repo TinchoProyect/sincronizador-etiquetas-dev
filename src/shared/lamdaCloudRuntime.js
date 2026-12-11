@@ -180,6 +180,7 @@ const CLIENT_RUNTIME_SCRIPT = `
                 p.indexOf('/gestor') === 0 ||
                 p.indexOf('/seguimiento') === 0 ||
                 p.indexOf('/mi-domicilio') === 0 ||
+                p.indexOf('/checkin-retiro') === 0 ||
                 p === '/institucional.html' ||
                 p === '/login' ||
                 p === '/login.html'
@@ -2749,6 +2750,7 @@ function attachLamdaCloudRuntime(app, servicePort = 3000) {
             reqPathClean.startsWith('/tienda') ||
             reqPathClean.startsWith('/gestor') ||
             reqPathClean.startsWith('/seguimiento') ||
+            reqPathClean.startsWith('/checkin-retiro') ||
             reqPathClean.startsWith('/img/nodos') ||
             (rawHostHeader && (rawHostHeader === publicNodosHost || rawHostHeader === 'tienda.lamdaser.com' || rawHostHeader.startsWith('tienda.') || rawHostHeader.includes('.trycloudflare.com')))
         ) {
