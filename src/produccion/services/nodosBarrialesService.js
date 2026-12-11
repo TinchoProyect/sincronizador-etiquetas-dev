@@ -43,6 +43,7 @@ const {
     registrarEventoTelemetriaTienda
 } = require('./nodosAnaliticaService');
 const nodosStockRespaldoService = require('./nodosStockRespaldoService');
+const nodosPostventaService = require('./nodosPostventaService');
 const {
     construirTextoBusquedaArticulo,
     construirSqlLateralLexicoBunker
@@ -8165,6 +8166,37 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
                 ADD COLUMN IF NOT EXISTS total_retencion_iva_margen NUMERIC(14,2) NOT NULL DEFAULT 0.00,
                 ADD COLUMN IF NOT EXISTS total_retencion_iibb_margen NUMERIC(14,2) NOT NULL DEFAULT 0.00,
                 ADD COLUMN IF NOT EXISTS total_retencion_fiscal_margen NUMERIC(14,2) NOT NULL DEFAULT 0.00;
+
+            CREATE TABLE IF NOT EXISTS public.nodos_postventa_feedback (
+                id BIGSERIAL PRIMARY KEY,
+                nodo_id INTEGER NOT NULL REFERENCES public.nodos_maestro(id) ON DELETE CASCADE,
+                pedido_vecino_id BIGINT NOT NULL REFERENCES public.nodos_pedidos_vecinos(id) ON DELETE CASCADE,
+                tipo VARCHAR(30) NOT NULL DEFAULT 'COMENTARIO',
+                motivo VARCHAR(80),
+                calificacion SMALLINT CHECK (calificacion IS NULL OR (calificacion BETWEEN 1 AND 5)),
+                comentario TEXT,
+                foto_url TEXT,
+                estado VARCHAR(30) NOT NULL DEFAULT 'PENDIENTE',
+                nota_resolucion TEXT,
+                resuelto_por VARCHAR(120),
+                resuelto_at TIMESTAMPTZ,
+                visto_gestor_at TIMESTAMPTZ,
+                visto_lamda_at TIMESTAMPTZ,
+                alerta_gestor_wa_enviada BOOLEAN NOT NULL DEFAULT FALSE,
+                alerta_gestor_wa_estado VARCHAR(40),
+                alerta_gestor_wa_at TIMESTAMPTZ,
+                creado_en TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                actualizado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_nodos_postventa_nodo_estado
+                ON public.nodos_postventa_feedback (nodo_id, estado, creado_en DESC);
+
+            CREATE INDEX IF NOT EXISTS idx_nodos_postventa_pedido
+                ON public.nodos_postventa_feedback (pedido_vecino_id, creado_en DESC);
+
+            CREATE INDEX IF NOT EXISTS idx_nodos_postventa_tipo_estado
+                ON public.nodos_postventa_feedback (tipo, estado, creado_en DESC);
         `);
 
         // Backfill idempotente de ganancia limpia en nodos_ofertas_gestor (sin alterar precios de venta publicados)
@@ -13509,6 +13541,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
         movimientos_cta_cte: esVistaGestor ? movsRes.rows : [],
         liquidaciones_nodo: esVistaGestor ? liquidacionesNodo : [],
         radar_reparto: esVistaGestor ? radarReparto : { activo: false },
+        postventa_resumen: esVistaGestor ? await nodosPostventaService.obtenerResumenPostventaPorNodo(nodo.id) : null,
         telefono_whatsapp_pruebas: '5492216615746',
         telefono_whatsapp_pruebas_display: '221 661 5746',
         modo_laboratorio: esModoLaboratorioNodos(),
@@ -27022,13 +27055,20 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
             : null
     } : null;
 
-    const qrRetiroSeg = await construirQrRetiroPedidoVecino(pedidoRow, timeline);
+    const [qrRetiroSeg, postventaHistorialSeg] = await Promise.all([
+        construirQrRetiroPedidoVecino(pedidoRow, timeline),
+        nodosPostventaService.listarFeedbackPublicoPorPedido(pedidoRow.id)
+    ]);
     const pedidoEnriquecido = {
         ...pedidoBase,
         ...pagosBancariosService.enriquecerPedidoConResumenPago(
             pedidoBase,
             resumenPagosMap.get(Number(pedidoRow.id))
         ),
+        postventa: {
+            ...pedidoBase.postventa,
+            historial: postventaHistorialSeg
+        },
         estado_operativo: pedidoRow.estado_operativo || 'CONFIRMADO_VECINO',
         fecha_corte_ciclo_at: pedidoRow.fecha_corte_ciclo_at || null,
         fecha_corte_ciclo_label: pedidoRow.fecha_corte_ciclo_label || '',
@@ -27225,9 +27265,11 @@ async function registrarPostventaClientePorToken(slug, trackingToken, payload = 
 
     const pedRes = await db.query(
         `SELECT npv.id, npv.nodo_id, npv.codigo_pedido, npv.estado_operativo,
+                npv.vecino_nombre, npv.vecino_telefono,
                 npv.cliente_confirmo_recepcion_at, npv.calificacion_estrellas,
                 npv.calificacion_comentario, npv.calificacion_at,
-                nm.slug AS nm_slug, nm.nombre_marca
+                nm.slug, nm.slug AS nm_slug, nm.nombre_marca,
+                nm.gestor_nombre, nm.gestor_telefono
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
          WHERE npv.tracking_token = $1
@@ -27248,70 +27290,38 @@ async function registrarPostventaClientePorToken(slug, trackingToken, payload = 
         throw err;
     }
 
-    const confirmarRecepcion = Boolean(payload.confirmar_recepcion);
-    let estrellas = null;
-    if (payload.calificacion_estrellas !== undefined && payload.calificacion_estrellas !== null && payload.calificacion_estrellas !== '') {
-        const n = Number(payload.calificacion_estrellas);
-        if (!Number.isInteger(n) || n < 1 || n > 5) {
-            const err = new Error('La calificación debe ser entre 1 y 5 estrellas.');
-            err.statusCode = 400;
-            throw err;
+    const resPv = await nodosPostventaService.registrarFeedbackPostventa({
+        pedidoRow: ped,
+        payload: {
+            confirmar_recepcion: Boolean(payload.confirmar_recepcion),
+            calificacion: payload.calificacion ?? payload.estrellas ?? payload.calificacion_estrellas,
+            comentario: payload.comentario ?? payload.calificacion_comentario,
+            tipo: payload.tipo,
+            motivo: payload.motivo,
+            foto_data_url: payload.foto_data_url || payload.foto_base64
         }
-        estrellas = n;
-    }
-
-    let comentario = null;
-    if (payload.calificacion_comentario !== undefined) {
-        const txt = String(payload.calificacion_comentario || '').replace(/\s+/g, ' ').trim().slice(0, 600);
-        comentario = txt || null;
-    }
-
-    if (!confirmarRecepcion && estrellas === null && comentario === null) {
-        const err = new Error('Seleccioná confirmar la recepción o dejá una calificación.');
-        err.statusCode = 400;
-        throw err;
-    }
+    });
 
     const updRes = await db.query(
-        `UPDATE public.nodos_pedidos_vecinos
-         SET cliente_confirmo_recepcion_at = CASE
-                 WHEN $2::boolean = true THEN COALESCE(cliente_confirmo_recepcion_at, NOW())
-                 ELSE cliente_confirmo_recepcion_at
-             END,
-             calificacion_estrellas = CASE
-                 WHEN $3::smallint IS NOT NULL THEN $3::smallint
-                 ELSE calificacion_estrellas
-             END,
-             calificacion_comentario = CASE
-                 WHEN $4::boolean = true THEN $5::text
-                 ELSE calificacion_comentario
-             END,
-             calificacion_at = CASE
-                 WHEN ($3::smallint IS NOT NULL OR $4::boolean = true) THEN NOW()
-                 ELSE calificacion_at
-             END,
-             updated_at = NOW()
-         WHERE id = $1::int
-         RETURNING cliente_confirmo_recepcion_at, calificacion_estrellas, calificacion_comentario, calificacion_at`,
-        [
-            ped.id,
-            confirmarRecepcion,
-            estrellas,
-            payload.calificacion_comentario !== undefined,
-            comentario
-        ]
+        `SELECT cliente_confirmo_recepcion_at, calificacion_estrellas, calificacion_comentario, calificacion_at
+         FROM public.nodos_pedidos_vecinos
+         WHERE id = $1::int`,
+        [ped.id]
     );
 
     const rowUpd = updRes.rows[0] || {};
     return {
         codigo_pedido: ped.codigo_pedido,
         nombre_marca: ped.nombre_marca,
+        feedback: resPv.feedback,
+        alerta_gestor_wa: resPv.alerta_gestor_wa,
         postventa: {
             confirmada_por_cliente: Boolean(rowUpd.cliente_confirmo_recepcion_at),
             cliente_confirmo_recepcion_at: rowUpd.cliente_confirmo_recepcion_at || null,
             calificacion_estrellas: rowUpd.calificacion_estrellas != null ? Number(rowUpd.calificacion_estrellas) : null,
             calificacion_comentario: rowUpd.calificacion_comentario || '',
-            calificacion_at: rowUpd.calificacion_at || null
+            calificacion_at: rowUpd.calificacion_at || null,
+            historial: resPv.historial || []
         }
     };
 }
@@ -32161,5 +32171,9 @@ module.exports = {
     obtenerPresentacionesPlantaNodosEscalable: (...args) => require('./nodosGobernanzaEscalableService').obtenerPresentacionesPlantaNodosEscalable(...args),
     obtenerSolicitudesNodosEscalable: (...args) => require('./nodosGobernanzaEscalableService').obtenerSolicitudesNodosEscalable(...args),
     buscarClientesBunkerNodos: (...args) => require('./nodosGobernanzaEscalableService').buscarClientesBunkerNodos(...args),
-    obtenerBrandingNodoPorId: (...args) => require('./nodosGobernanzaEscalableService').obtenerBrandingNodoPorId(...args)
+    obtenerBrandingNodoPorId: (...args) => require('./nodosGobernanzaEscalableService').obtenerBrandingNodoPorId(...args),
+    listarBandejaPostventaGestor: (...args) => nodosPostventaService.listarBandejaPostventaGestor(...args),
+    listarBandejaPostventaAdmin: (...args) => nodosPostventaService.listarBandejaPostventaAdmin(...args),
+    actualizarEstadoPostventa: (...args) => nodosPostventaService.actualizarEstadoPostventa(...args),
+    obtenerResumenPostventaPorNodo: (...args) => nodosPostventaService.obtenerResumenPostventaPorNodo(...args)
 };

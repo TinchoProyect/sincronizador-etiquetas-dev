@@ -28,7 +28,9 @@ const TIPOS_EVENTO_TIENDA_PERMITIDOS = new Set([
     'pedido_editado',
     'consulta_seguimiento_whatsapp',
     'consulta_stock_producto',
-    'marcar_admin_gestor'
+    'marcar_admin_gestor',
+    'recomendacion_wa_clic',
+    'recomendacion_link_copiado'
 ]);
 
 const ROLES_TRAFICO_PERMITIDOS = new Set(['CLIENTE', 'NODO_GESTOR', 'LAMDA_SUPERADMIN', 'BOT']);
@@ -437,6 +439,9 @@ function detectarOrigenTraficoNodo({
 
     if (/\b(qr|afiche|cartel|folleto|flyer|impreso|vidriera|mostrador)\b/.test(bolsaExplicita)) {
         return 'QR Afiche';
+    }
+    if (ref === 'recomendacion_cliente' || med === 'recomendacion' || camp === 'boca_a_boca' || bolsaExplicita.includes('recomendacion_cliente')) {
+        return 'Recomendación Cliente';
     }
     if (/\b(whatsapp|wsp|wa)\b/.test(bolsaExplicita) || docRef.includes('whatsapp.com') || docRef.includes('wa.me')) {
         return 'WhatsApp';
@@ -2087,6 +2092,9 @@ async function obtenerRadarAnaliticaNodos({
         db.query(
             `SELECT
                 COUNT(*)::int AS total_eventos,
+                COUNT(*) FILTER (WHERE e.tipo_evento = 'recomendacion_wa_clic')::int AS recomendacion_wa_clics,
+                COUNT(*) FILTER (WHERE e.tipo_evento = 'recomendacion_link_copiado')::int AS recomendacion_copiados,
+                COUNT(DISTINCT e.visitor_id) FILTER (WHERE e.origen_trafico = 'Recomendación Cliente' AND e.es_ia_bot = false)::int AS visitantes_recomendados,
                 COUNT(DISTINCT e.visitor_id) FILTER (WHERE e.es_ia_bot = false)::int AS visitantes_totales,
                 COUNT(DISTINCT e.visitor_id) FILTER (WHERE e.es_admin_gestor = false AND e.es_ia_bot = false)::int AS visitantes_reales,
                 COUNT(DISTINCT e.visitor_id) FILTER (WHERE e.es_admin_gestor = true AND e.es_ia_bot = false)::int AS visitantes_admin_gestor,
@@ -2738,6 +2746,9 @@ async function obtenerRadarAnaliticaNodos({
             pedidos_confirmados: Number(k.eventos_pedido_confirmado || 0),
             pedidos_cancelados: Number(k.eventos_pedido_cancelado || 0),
             consultas_stock: Number(k.consultas_stock || 0),
+            recomendacion_wa_clics: Number(k.recomendacion_wa_clics || 0),
+            recomendacion_copiados: Number(k.recomendacion_copiados || 0),
+            visitantes_recomendados: Number(k.visitantes_recomendados || 0),
             compradores_unicos_reales: Number(k.compradores_unicos_reales || 0),
             tasa_conversion_pct: tasaConversionPct,
             carritos_sin_cerrar_total: carritosSinCerrar.length,

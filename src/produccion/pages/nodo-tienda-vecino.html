@@ -15083,7 +15083,7 @@
           </div>
         </details>
 
-        ${(!esEnmascarado && !seg.anulado && ped.tracking_token && (Number(seg.hito_actual ?? seg.hito_tracking_actual ?? ped.hito_tracking_actual ?? 1) >= 4 || Boolean(ped.cliente_confirmo_recepcion_at) || ped.calificacion_estrellas != null)) ? (() => {
+        ${(!esEnmascarado && !seg.anulado && ped.tracking_token && (Number(seg.hito_actual ?? seg.hito_tracking_actual ?? ped.hito_tracking_actual ?? 1) >= 4 || Boolean(ped.cliente_confirmo_recepcion_at) || ped.calificacion_estrellas != null || (Array.isArray(ped.postventa?.historial) && ped.postventa.historial.length > 0))) ? (() => {
           const pv = ped.postventa || {};
           const confAt = pv.cliente_confirmo_recepcion_at || ped.cliente_confirmo_recepcion_at || null;
           const starsSaved = Number(pv.calificacion_estrellas ?? ped.calificacion_estrellas ?? 0) || 0;
@@ -15241,6 +15241,9 @@
         elOpc.addEventListener('toggle', () => {
           STATE.trackingUiState.opcionesAbierto = Boolean(elOpc.open);
         });
+      }
+      if (typeof inicializarPostventaAvanzadaSeguimiento === 'function') {
+        inicializarPostventaAvanzadaSeguimiento(ped, nodo);
       }
       if (prevBoxScroll > 0) box.scrollTop = prevBoxScroll;
     }
@@ -18328,6 +18331,441 @@
           });
         }
       }
+    }
+
+    // =========================================================================
+    // FASE B (PUNTO 3): POSTVENTA CON ESCUCHA ACTIVA, FOTO .WEBP Y RECOMENDACIÓN WA
+    // 100% Marca Blanca (0 menciones a LAMDA)
+    // =========================================================================
+    const _pvState = {
+      token: '',
+      slug: '',
+      nombreMarca: '',
+      tipo: 'COMENTARIO', // 'COMENTARIO' | 'SUGERENCIA' | 'RECLAMO' | 'ELOGIO'
+      estrellas: null,
+      motivo: '',
+      fotoDataUrl: null,
+      enviando: false,
+      confirmada: false,
+      historial: []
+    };
+
+    const _PV_MOTIVOS = [
+      { id: 'PRODUCTO_DANADO', label: 'Producto dañado / abierto' },
+      { id: 'FALTANTE', label: 'Faltó un producto' },
+      { id: 'DEMORA', label: 'Demora en entrega' },
+      { id: 'CALIDAD', label: 'Calidad del producto' },
+      { id: 'PRESENTACION', label: 'Error de presentación / peso' },
+      { id: 'OTRO', label: 'Otro motivo' }
+    ];
+
+    function _tieneInconvenienteONegativaPostventa(pvObj, historial) {
+      const lista = Array.isArray(historial) ? historial : [];
+      if (lista.some(x => x && (x.tipo === 'RECLAMO' || (x.calificacion !== null && x.calificacion !== undefined && Number(x.calificacion) <= 3)))) {
+        return true;
+      }
+      if (pvObj && pvObj.calificacion_estrellas !== null && pvObj.calificacion_estrellas !== undefined && Number(pvObj.calificacion_estrellas) <= 3) {
+        return true;
+      }
+      if (_pvState.tipo === 'RECLAMO') return true;
+      if (_pvState.estrellas !== null && _pvState.estrellas !== undefined && Number(_pvState.estrellas) <= 3) return true;
+      return false;
+    }
+
+    function _construirLinkRecomendacionMarcaBlanca(slug) {
+      const s = String(slug || _pvState.slug || STATE?.nodo?.slug || '').trim();
+      const base = `${window.location.origin}/tienda/${encodeURIComponent(s)}`;
+      return `${base}?utm_source=whatsapp&utm_medium=recomendacion&utm_campaign=boca_a_boca&ref=recomendacion_cliente`;
+    }
+
+    async function _comprimirImagenPostventaCanvas(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('No pudimos leer la imagen seleccionada.'));
+        reader.onload = () => {
+          const img = new Image();
+          img.onerror = () => reject(new Error('El archivo seleccionado no es una imagen válida.'));
+          img.onload = () => {
+            const maxDim = 1280;
+            let w = img.naturalWidth || img.width || 800;
+            let h = img.naturalHeight || img.height || 800;
+            if (w > maxDim || h > maxDim) {
+              if (w >= h) {
+                h = Math.round((h * maxDim) / w);
+                w = maxDim;
+              } else {
+                w = Math.round((w * maxDim) / h);
+                h = maxDim;
+              }
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, w, h);
+            let dataUrl = canvas.toDataURL('image/webp', 0.8);
+            if (!dataUrl || !dataUrl.startsWith('data:image/webp')) {
+              dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+            }
+            resolve(dataUrl);
+          };
+          img.src = reader.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function _renderBloqueRecomendacionViral() {
+      let card = document.getElementById('card-recomendacion-viral');
+      const cardPv = document.getElementById('card-postventa-cliente');
+      if (!cardPv) return;
+
+      const ocultar = _tieneInconvenienteONegativaPostventa(STATE?.seguimientoActivoPayload?.pedido?.postventa, _pvState.historial);
+      const positivaOConfirmada = _pvState.confirmada ||
+        (_pvState.estrellas !== null && Number(_pvState.estrellas) >= 4) ||
+        _pvState.historial.some(x => x && x.tipo !== 'RECLAMO' && (x.calificacion === null || Number(x.calificacion) >= 4));
+
+      if (ocultar || !positivaOConfirmada) {
+        if (card) card.style.display = 'none';
+        return;
+      }
+
+      if (!card) {
+        card = document.createElement('div');
+        card.id = 'card-recomendacion-viral';
+        card.setAttribute('data-testid', 'card-recomendacion-viral');
+        cardPv.insertAdjacentElement('afterend', card);
+      }
+      card.style.display = 'block';
+      const marca = (_pvState.nombreMarca || 'Nuestra tienda').replace(/\blamda\b/gi, 'Tienda');
+      const linkRec = _construirLinkRecomendacionMarcaBlanca(_pvState.slug);
+      const textoWa = `¡Hola! Quería recomendarte *${marca}*, acabo de recibir mi pedido y estuvo buenísimo. Podés ver los productos y pedir desde acá:\n${linkRec}`;
+      const hrefWa = `https://wa.me/?text=${encodeURIComponent(textoWa)}`;
+
+      card.innerHTML = `
+        <div style="margin:12px 0; padding:14px; border-radius:14px; border:1px solid #86efac; background:linear-gradient(135deg,#f0fdf4 0%,#ecfdf5 100%); box-shadow:0 2px 8px rgba(22,163,74,0.08);">
+          <div style="display:flex; align-items:flex-start; gap:10px; margin-bottom:10px;">
+            <span style="font-size:1.45rem; line-height:1;">💚</span>
+            <div>
+              <div style="font-weight:900; font-size:0.95rem; color:#14532d;">¿Te gustó tu pedido de ${esc(marca)}?</div>
+              <div style="font-size:0.81rem; color:#166534; margin-top:2px; line-height:1.35;">Compartí la tienda con quien quieras por WhatsApp en un toque.</div>
+            </div>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <a id="btn-recomendar-wa" data-testid="btn-recomendar-wa" href="${esc(hrefWa)}" target="_blank" rel="noopener"
+              onclick="if(typeof enviarTelemetriaTienda==='function'){enviarTelemetriaTienda('recomendacion_wa_clic',{detalle:'postventa_qr'});}"
+              style="flex:1; min-width:190px; display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:10px 12px; border-radius:10px; background:#16a34a; color:#ffffff; text-decoration:none; font-weight:900; font-size:0.86rem;">
+              Recomendar por WhatsApp
+            </a>
+            <button type="button" id="btn-copiar-recomendacion" data-testid="btn-copiar-recomendacion"
+              onclick="copiarLinkRecomendacionPostventa(this)"
+              style="padding:10px 12px; border-radius:10px; border:1px solid #86efac; background:#ffffff; color:#166534; font-family:inherit; font-weight:800; font-size:0.82rem; cursor:pointer;">
+              Copiar link
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    async function copiarLinkRecomendacionPostventa(btnEl) {
+      const url = _construirLinkRecomendacionMarcaBlanca(_pvState.slug);
+      try {
+        if (navigator.share) {
+          const marca = (_pvState.nombreMarca || 'Nuestra tienda').replace(/\blamda\b/gi, 'Tienda');
+          await navigator.share({ title: marca, text: `Te recomiendo ${marca}`, url });
+        } else if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(url);
+        }
+      } catch (_) {
+        try { await navigator.clipboard.writeText(url); } catch (__) {}
+      }
+      if (typeof enviarTelemetriaTienda === 'function') {
+        enviarTelemetriaTienda('recomendacion_link_copiado', { detalle: 'postventa_qr' });
+      }
+      if (btnEl) {
+        const prev = btnEl.textContent;
+        btnEl.textContent = '¡Link copiado!';
+        setTimeout(() => { if (btnEl.isConnected) btnEl.textContent = prev; }, 2200);
+      }
+    }
+
+    function seleccionarModoPostventaAvanzado(modo) {
+      _pvState.tipo = modo === 'RECLAMO' ? 'RECLAMO' : 'COMENTARIO';
+      _renderContenidoPostventaAvanzado();
+    }
+
+    function seleccionarEstrellaPostventaAvanzado(estrellas) {
+      _pvState.estrellas = Number(estrellas);
+      if (_pvState.estrellas <= 3) {
+        _pvState.tipo = 'RECLAMO';
+      } else if (_pvState.tipo === 'RECLAMO') {
+        _pvState.tipo = 'COMENTARIO';
+      }
+      _renderContenidoPostventaAvanzado();
+    }
+
+    function seleccionarMotivoPostventaAvanzado(motivoId) {
+      _pvState.motivo = _pvState.motivo === motivoId ? '' : motivoId;
+      _renderContenidoPostventaAvanzado();
+    }
+
+    async function onSeleccionFotoPostventa(inputEl) {
+      const file = inputEl?.files?.[0];
+      if (!file) return;
+      const msgEl = document.getElementById('postventa-feedback-msg');
+      try {
+        if (msgEl) {
+          msgEl.style.color = '#475569';
+          msgEl.textContent = 'Optimizando imagen...';
+        }
+        _pvState.fotoDataUrl = await _comprimirImagenPostventaCanvas(file);
+        if (msgEl) msgEl.textContent = '';
+        _renderContenidoPostventaAvanzado();
+      } catch (err) {
+        _pvState.fotoDataUrl = null;
+        if (msgEl) {
+          msgEl.style.color = '#b91c1c';
+          msgEl.textContent = err.message || 'No pudimos adjuntar esa imagen.';
+        }
+      }
+    }
+
+    function quitarFotoPostventa() {
+      _pvState.fotoDataUrl = null;
+      _renderContenidoPostventaAvanzado();
+    }
+
+    function _renderContenidoPostventaAvanzado() {
+      const card = document.getElementById('card-postventa-cliente');
+      if (!card) return;
+      const esReclamo = _pvState.tipo === 'RECLAMO';
+      const borderCol = esReclamo ? '#f59e0b' : 'var(--border, #e2e8f0)';
+      const bgCard = esReclamo ? '#fffbeb' : '#ffffff';
+      const stars = _pvState.estrellas || 0;
+
+      const historialHtml = _pvState.historial.length > 0
+        ? `
+          <div id="pv-historial-lista" style="margin-top:12px; padding-top:10px; border-top:1px dashed var(--border, #cbd5e1); display:flex; flex-direction:column; gap:8px;">
+            <div style="font-size:0.75rem; font-weight:800; color:var(--muted, #64748b); text-transform:uppercase;">Tus mensajes enviados (${_pvState.historial.length})</div>
+            ${_pvState.historial.map(h => {
+              const esR = h.tipo === 'RECLAMO';
+              const badgeEstado = h.estado === 'RESUELTO'
+                ? '<span style="background:#dcfce7; color:#166534; padding:2px 7px; border-radius:999px; font-size:0.7rem; font-weight:800;">Resuelto</span>'
+                : (h.estado === 'EN_GESTION'
+                    ? '<span style="background:#fef3c7; color:#92400e; padding:2px 7px; border-radius:999px; font-size:0.7rem; font-weight:800;">En revisión</span>'
+                    : '<span style="background:#f1f5f9; color:#334155; padding:2px 7px; border-radius:999px; font-size:0.7rem; font-weight:800;">Recibido</span>');
+              return `
+                <div style="padding:8px 10px; border-radius:10px; background:${esR ? '#fff7ed' : '#f8fafc'}; border:1px solid ${esR ? '#fed7aa' : '#e2e8f0'}; font-size:0.8rem;">
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:4px;">
+                    <span style="font-weight:900; color:${esR ? '#c2410c' : '#0f172a'};">
+                      ${esR ? '⚠️ Inconveniente' : '💬 Comentario'}${h.calificacion ? ` · ${'★'.repeat(Number(h.calificacion))}` : ''}${h.motivo_label ? ` · ${esc(h.motivo_label)}` : ''}
+                    </span>
+                    ${badgeEstado}
+                  </div>
+                  ${h.comentario ? `<div style="color:#1e293b; line-height:1.35;">${esc(h.comentario)}</div>` : ''}
+                  ${h.foto_url ? `<div style="margin-top:6px;"><a href="${esc(h.foto_url)}" target="_blank" rel="noopener"><img src="${esc(h.foto_url)}" alt="Foto adjunta" style="max-height:76px; border-radius:8px; border:1px solid #cbd5e1;" /></a></div>` : ''}
+                  ${h.nota_resolucion ? `<div style="margin-top:6px; padding:6px 8px; border-radius:7px; background:#ecfdf5; color:#166534; font-size:0.76rem;"><strong>Respuesta de la tienda:</strong> ${esc(h.nota_resolucion)}</div>` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `
+        : '';
+
+      card.innerHTML = `
+        <div style="padding:14px; border-radius:14px; border:1.5px solid ${borderCol}; background:${bgCard}; transition:all .2s ease;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+            <div>
+              <div style="font-weight:900; font-size:0.95rem; color:var(--text, #0f172a);">¿Cómo llegó tu pedido?</div>
+              <div style="font-size:0.78rem; color:var(--muted, #64748b);">Tu opinión nos ayuda a mejorar cada entrega.</div>
+            </div>
+            ${_pvState.confirmada
+              ? `<span data-testid="badge-recepcion-confirmada" style="background:#dcfce7; color:#166534; padding:4px 10px; border-radius:999px; font-size:0.75rem; font-weight:900;">✅ Recepción confirmada</span>`
+              : `<button type="button" id="btn-confirmar-recepcion-cliente" data-testid="btn-confirmar-recepcion-cliente"
+                   onclick="enviarPostventaAvanzado({ confirmarRecepcion: true, soloConfirmar: true })"
+                   style="padding:7px 11px; border-radius:9px; border:none; background:#16a34a; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.78rem; cursor:pointer;">
+                   ✅ Confirmar que lo recibí
+                 </button>`}
+          </div>
+
+          <div style="display:flex; align-items:center; gap:6px; margin-bottom:10px;">
+            <span style="font-size:0.79rem; font-weight:800; color:var(--muted, #64748b); margin-right:4px;">Calificación:</span>
+            ${[1, 2, 3, 4, 5].map(n => `
+              <button type="button" id="postventa-star-${n}" data-testid="postventa-star-${n}"
+                onclick="seleccionarEstrellaPostventaAvanzado(${n})"
+                style="width:36px; height:36px; border-radius:9px; border:1px solid ${n <= stars ? '#f59e0b' : '#cbd5e1'}; background:${n <= stars ? '#fef3c7' : '#ffffff'}; color:${n <= stars ? '#d97706' : '#94a3b8'}; font-size:1.15rem; cursor:pointer; display:inline-flex; align-items:center; justify-content:center;">
+                ★
+              </button>
+            `).join('')}
+          </div>
+
+          <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">
+            <button type="button" id="btn-modo-comentario" data-testid="btn-modo-comentario"
+              onclick="seleccionarModoPostventaAvanzado('COMENTARIO')"
+              style="flex:1; min-width:140px; padding:8px 10px; border-radius:9px; border:1.5px solid ${!esReclamo ? 'var(--brand, #16a34a)' : '#cbd5e1'}; background:${!esReclamo ? '#f0fdf4' : '#ffffff'}; color:${!esReclamo ? '#14532d' : '#475569'}; font-family:inherit; font-weight:800; font-size:0.8rem; cursor:pointer;">
+              💬 Comentario o sugerencia
+            </button>
+            <button type="button" id="btn-modo-reclamo" data-testid="btn-modo-reclamo"
+              onclick="seleccionarModoPostventaAvanzado('RECLAMO')"
+              style="flex:1; min-width:140px; padding:8px 10px; border-radius:9px; border:1.5px solid ${esReclamo ? '#d97706' : '#cbd5e1'}; background:${esReclamo ? '#fef3c7' : '#ffffff'}; color:${esReclamo ? '#92400e' : '#475569'}; font-family:inherit; font-weight:800; font-size:0.8rem; cursor:pointer;">
+              ⚠️ Reportar inconveniente
+            </button>
+          </div>
+
+          ${esReclamo ? `
+            <div style="margin-bottom:10px;">
+              <div style="font-size:0.76rem; font-weight:800; color:#92400e; margin-bottom:6px;">¿Qué pasó con tu pedido? (opcional)</div>
+              <div style="display:flex; gap:5px; flex-wrap:wrap;">
+                ${_PV_MOTIVOS.map(m => {
+                  const act = _pvState.motivo === m.id;
+                  return `
+                    <button type="button" data-testid="pv-motivo-${m.id}"
+                      onclick="seleccionarMotivoPostventaAvanzado('${m.id}')"
+                      style="padding:5px 9px; border-radius:999px; border:1px solid ${act ? '#b45309' : '#fcd34d'}; background:${act ? '#b45309' : '#ffffff'}; color:${act ? '#ffffff' : '#92400e'}; font-family:inherit; font-size:0.74rem; font-weight:800; cursor:pointer;">
+                      ${esc(m.label)}
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+            <div style="margin-bottom:10px;">
+              <label style="display:inline-flex; align-items:center; gap:6px; padding:7px 11px; border-radius:9px; border:1px dashed #d97706; background:#ffffff; color:#92400e; font-size:0.79rem; font-weight:800; cursor:pointer;">
+                📷 ${_pvState.fotoDataUrl ? 'Cambiar foto' : 'Adjuntar foto del paquete (opcional)'}
+                <input type="file" id="pv-foto-input" data-testid="pv-foto-input" accept="image/*" capture="environment" style="display:none;" onchange="onSeleccionFotoPostventa(this)" />
+              </label>
+              ${_pvState.fotoDataUrl ? `
+                <div style="margin-top:8px; display:flex; align-items:center; gap:8px;">
+                  <img src="${_pvState.fotoDataUrl}" alt="Vista previa" style="max-height:68px; border-radius:8px; border:1px solid #fcd34d;" />
+                  <button type="button" onclick="quitarFotoPostventa()" style="padding:5px 9px; border-radius:7px; border:none; background:#fee2e2; color:#991b1b; font-size:0.74rem; font-weight:800; cursor:pointer;">Quitar foto</button>
+                </div>
+              ` : ''}
+            </div>
+          ` : ''}
+
+          <textarea id="postventa-comentario-input" data-testid="postventa-comentario-input" rows="2"
+            placeholder="${esReclamo ? 'Contanos qué inconveniente tuviste para poder resolverlo rápido...' : 'Contanos qué te pareció el pedido o dejanos una sugerencia...'}"
+            style="width:100%; box-sizing:border-box; padding:9px 10px; border-radius:10px; border:1px solid #cbd5e1; font-family:inherit; font-size:0.84rem; resize:vertical; margin-bottom:8px; background:#ffffff;"></textarea>
+
+          <div id="postventa-feedback-msg" style="font-size:0.78rem; font-weight:700; min-height:16px; margin-bottom:6px;"></div>
+
+          <button type="button" id="btn-enviar-postventa" data-testid="btn-enviar-postventa"
+            onclick="enviarPostventaAvanzado({ confirmarRecepcion: ${_pvState.confirmada ? 'false' : (esReclamo ? 'false' : 'true')} })"
+            style="width:100%; padding:10px 14px; border-radius:10px; border:none; background:${esReclamo ? '#d97706' : 'var(--brand, #16a34a)'}; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.88rem; cursor:pointer;">
+            ${esReclamo ? 'Enviar reclamo a la tienda' : 'Enviar opinión'}
+          </button>
+
+          ${historialHtml}
+        </div>
+      `;
+      _renderBloqueRecomendacionViral();
+    }
+
+    async function enviarPostventaAvanzado(opts = {}) {
+      if (_pvState.enviando || !_pvState.token) return;
+      const inputEl = document.getElementById('postventa-comentario-input');
+      const msgEl = document.getElementById('postventa-feedback-msg');
+      const btnEl = document.getElementById('btn-enviar-postventa');
+      const btnConfEl = document.getElementById('btn-confirmar-recepcion-cliente');
+      const soloConfirmar = Boolean(opts.soloConfirmar);
+      const comentario = inputEl ? inputEl.value.trim() : '';
+      const confirmarRecepcion = Boolean(opts.confirmarRecepcion);
+
+      if (!soloConfirmar && _pvState.tipo === 'RECLAMO' && !comentario && !_pvState.motivo && !_pvState.estrellas && !_pvState.fotoDataUrl) {
+        if (msgEl) {
+          msgEl.style.color = '#b91c1c';
+          msgEl.textContent = 'Elegí un motivo o contanos brevemente qué pasó.';
+        }
+        return;
+      }
+      if (!soloConfirmar && !confirmarRecepcion && !_pvState.estrellas && !comentario && !_pvState.motivo && !_pvState.fotoDataUrl) {
+        if (msgEl) {
+          msgEl.style.color = '#b91c1c';
+          msgEl.textContent = 'Elegí una calificación en estrellas o escribí tu comentario antes de enviar.';
+        }
+        return;
+      }
+
+      _pvState.enviando = true;
+      if (btnEl) btnEl.disabled = true;
+      if (btnConfEl) btnConfEl.disabled = true;
+      if (msgEl) {
+        msgEl.style.color = '#475569';
+        msgEl.textContent = 'Enviando...';
+      }
+
+      try {
+        const slugUrl = encodeURIComponent(_pvState.slug || '');
+        const tokUrl = encodeURIComponent(_pvState.token);
+        const url = slugUrl
+          ? `/api/produccion/nodos/tienda/${slugUrl}/seguimiento/${tokUrl}/postventa`
+          : `/api/produccion/nodos/seguimiento/${tokUrl}/postventa`;
+
+        const payload = soloConfirmar
+          ? { confirmar_recepcion: true }
+          : {
+              confirmar_recepcion: confirmarRecepcion,
+              tipo: _pvState.tipo,
+              calificacion: _pvState.estrellas,
+              motivo: _pvState.tipo === 'RECLAMO' ? (_pvState.motivo || 'OTRO') : null,
+              comentario: comentario || null,
+              foto_data_url: _pvState.fotoDataUrl || null
+            };
+
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || 'No pudimos registrar tu mensaje.');
+        }
+
+        if (confirmarRecepcion || data.postventa?.confirmada_por_cliente) {
+          _pvState.confirmada = true;
+        }
+        _pvState.historial = Array.isArray(data.postventa?.historial) ? data.postventa.historial : _pvState.historial;
+        _pvState.fotoDataUrl = null;
+        _pvState.motivo = '';
+        if (STATE?.seguimientoActivoPayload?.pedido) {
+          STATE.seguimientoActivoPayload.pedido.postventa = data.postventa;
+        }
+        _renderContenidoPostventaAvanzado();
+        const postMsg = document.getElementById('postventa-feedback-msg');
+        if (postMsg) {
+          postMsg.style.color = '#15803d';
+          postMsg.textContent = data.feedback?.tipo === 'RECLAMO'
+            ? '¡Gracias por avisarnos! Ya recibimos tu reporte y te respondemos a la brevedad.'
+            : '¡Muchas gracias! Tu respuesta fue guardada.';
+        }
+      } catch (err) {
+        if (msgEl) {
+          msgEl.style.color = '#b91c1c';
+          msgEl.textContent = err.message || 'Error al enviar.';
+        }
+      } finally {
+        _pvState.enviando = false;
+        const b = document.getElementById('btn-enviar-postventa');
+        if (b) b.disabled = false;
+      }
+    }
+
+    function inicializarPostventaAvanzadaSeguimiento(ped, nodo) {
+      if (!ped || !ped.tracking_token) return;
+      const pv = ped.postventa || {};
+      const cambiado = _pvState.token !== ped.tracking_token;
+      _pvState.token = ped.tracking_token;
+      _pvState.slug = nodo?.slug || STATE?.nodo?.slug || '';
+      _pvState.nombreMarca = nodo?.nombre_marca || STATE?.nodo?.nombre_marca || '';
+      _pvState.confirmada = Boolean(pv.confirmada_por_cliente || ped.cliente_confirmo_recepcion_at);
+      _pvState.historial = Array.isArray(pv.historial) ? pv.historial : [];
+      if (cambiado) {
+        _pvState.estrellas = pv.calificacion_estrellas ? Number(pv.calificacion_estrellas) : null;
+        _pvState.tipo = (_pvState.estrellas && _pvState.estrellas <= 3) ? 'RECLAMO' : 'COMENTARIO';
+        _pvState.motivo = '';
+        _pvState.fotoDataUrl = null;
+      }
+      _renderContenidoPostventaAvanzado();
     }
   </script>
 </body>

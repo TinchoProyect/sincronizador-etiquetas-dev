@@ -533,6 +533,10 @@
           Radar Multi-Nodo
           <span id="badge-radar-live" class="badge-pill" style="background:#dcfce7; color:#166534;">EN VIVO</span>
         </button>
+        <button type="button" id="tab-btn-postventa" class="main-tab-btn" onclick="cambiarTabPrincipal('postventa')">
+          💬 Postventa y Reclamos
+          <span id="badge-postventa-pendientes-global" class="badge-pill" style="display:none; background:#dc2626; color:#ffffff;">0</span>
+        </button>
       </div>
       <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
         <button type="button" class="btn" style="padding:5px 10px; font-size:0.76rem;" onclick="abrirModalTelefonosInternosCentro()">
@@ -551,6 +555,13 @@
       </div>
 
       <div id="ficha-integral-container"></div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- VISTA C: POSTVENTA MULTI-NODO Y RECLAMOS                              -->
+    <!-- ===================================================================== -->
+    <section id="vista-postventa" style="display:none;">
+      <div id="postventa-global-body"></div>
     </section>
 
     <!-- ===================================================================== -->
@@ -793,11 +804,15 @@
     // NAVEGACIÓN PRINCIPAL
     // =========================================================================
     function cambiarTabPrincipal(tab) {
-      CSTATE.tabActiva = tab === 'radar' ? 'radar' : 'fichas';
+      CSTATE.tabActiva = tab === 'radar' ? 'radar' : (tab === 'postventa' ? 'postventa' : 'fichas');
       document.getElementById('tab-btn-fichas').classList.toggle('active', CSTATE.tabActiva === 'fichas');
       document.getElementById('tab-btn-radar').classList.toggle('active', CSTATE.tabActiva === 'radar');
+      const tabPv = document.getElementById('tab-btn-postventa');
+      if (tabPv) tabPv.classList.toggle('active', CSTATE.tabActiva === 'postventa');
       document.getElementById('vista-fichas').style.display = CSTATE.tabActiva === 'fichas' ? 'block' : 'none';
       document.getElementById('vista-radar').style.display = CSTATE.tabActiva === 'radar' ? 'block' : 'none';
+      const vistaPv = document.getElementById('vista-postventa');
+      if (vistaPv) vistaPv.style.display = CSTATE.tabActiva === 'postventa' ? 'block' : 'none';
 
       try {
         const u = new URL(window.location.href);
@@ -810,15 +825,21 @@
         configurarAutoRefreshRadar();
       } else {
         detenerAutoRefreshRadar();
+        if (CSTATE.tabActiva === 'postventa') {
+          cargarBandejaPostventaAdmin();
+        }
       }
     }
 
     async function recargarVistaActiva() {
       await cargarResumenNodos(false);
+      await cargarPostventaCentroBadge();
       if (CSTATE.tabActiva === 'fichas' && CSTATE.nodoSeleccionadoId) {
         await seleccionarNodoFicha(CSTATE.nodoSeleccionadoId, true);
       } else if (CSTATE.tabActiva === 'radar') {
         await cargarRadarAnalitica();
+      } else if (CSTATE.tabActiva === 'postventa') {
+        await cargarBandejaPostventaAdmin();
       }
     }
 
@@ -1396,6 +1417,10 @@
                         ? `<span class="badge-pill" style="background:#dcfce7; color:#166534; margin-left:4px;">${Number(com.visitantes_reales_hoy)} hoy</span>`
                         : '')}
                 </button>
+                <button type="button" id="btn-subtab-postventa-nodo" class="subtab-btn ${CSTATE.subtabFicha === 'postventa' ? 'active' : ''}"
+                  onclick="CSTATE.subtabFicha='postventa'; renderizarTablaSubtabFicha();">
+                  💬 Postventa y Reclamos
+                </button>
               </div>
               <div id="subtab-ficha-body"></div>
             </div>
@@ -1413,6 +1438,10 @@
       const n = f.nodo;
       const usaMadre = n.contabilidad.usar_cuenta_madre_unificada;
 
+      if (CSTATE.subtabFicha === 'postventa') {
+        renderizarSubtabPostventaFicha(container, n.id);
+        return;
+      }
       if (CSTATE.subtabFicha === 'contable') {
         const lista = (usaMadre && CSTATE.verMovimientosMadreGlobal)
           ? (f.movimientos_generales_madre || [])
@@ -1766,6 +1795,10 @@
           return `Consultó detalle ingredientes: ${ev.producto_nombre || ev.sku_nodo || ''}`;
         case 'consulta_stock_producto':
           return `Consultó producto sin stock: ${ev.producto_nombre || ev.sku_nodo || ''}${String(ev.detalle || '').toUpperCase().includes('SOLICITO_AVISO') ? ' (pidió aviso de ingreso)' : ''}`;
+        case 'recomendacion_wa_clic':
+          return 'Tocó recomendar la tienda por WhatsApp (QR postventa)';
+        case 'recomendacion_link_copiado':
+          return 'Copió/compartió link de recomendación boca en boca';
         case 'clic_coordinar_gestor':
           return `Abrió contacto con anfitrión${ev.detalle ? ' (' + ev.detalle + ')' : ''}`;
         case 'video_bienvenida_apertura':
@@ -2108,6 +2141,8 @@
           <div class="kpi-box">
             <div class="kpi-label">Dispositivos</div>
             <div class="kpi-val" style="font-size:1.1rem; margin-top:4px;">${Number(k.dispositivos?.celulares || 0)} cel · ${Number(k.dispositivos?.pcs || 0)} PC</div>
+            <div class="kpi-sub">Boca a boca: <strong>${Number(k.recomendacion_wa_clics || 0)} WA</strong> · ${Number(k.recomendacion_copiados || 0)} link · ${Number(k.visitantes_recomendados || 0)} referidos</div>
+          </div>
             <div class="kpi-sub">
               ${(data.origenes_trafico || []).slice(0, 3).map(o => `${esc(o.origen)}: ${o.visitantes}`).join(' · ') || 'Sin tráfico'}
             </div>
@@ -4903,10 +4938,13 @@
       const subtabInicial = (params.get('subtab') || '').trim().toLowerCase();
       if (subtabInicial === 'actividad') {
         CSTATE.subtabFicha = 'actividad';
+      } else if (subtabInicial === 'postventa') {
+        CSTATE.subtabFicha = 'postventa';
       }
       const nodoQuery = (params.get('nodo') || '').trim();
 
       await cargarResumenNodos(true);
+      await cargarPostventaCentroBadge();
       if (nodoQuery) {
         const matchN = CSTATE.nodos.find(n =>
           n.slug.toLowerCase() === nodoQuery.toLowerCase() ||
@@ -4918,8 +4956,226 @@
       }
       if (tabInicial === 'radar') {
         cambiarTabPrincipal('radar');
+      } else if (tabInicial === 'postventa') {
+        cambiarTabPrincipal('postventa');
       }
     });
+
+    // =========================================================================
+    // BANDEJA POSTVENTA MULTI-NODO (SOLO MODAL OMNICANAL + SKU LAMDA)
+    // =========================================================================
+    CSTATE.postventa = {
+      estado: 'ABIERTOS',
+      nodoId: '',
+      soloReclamos: false,
+      datos: null
+    };
+
+    async function cargarPostventaCentroBadge() {
+      try {
+        const resp = await fetch('/api/produccion/nodos/centro-analitica/postventa?marcar_visto=false&estado=ABIERTOS');
+        const data = await resp.json();
+        const badge = document.getElementById('badge-postventa-pendientes-global');
+        if (!badge) return;
+        const cnt = Number(data?.resumen?.pendientes_total || 0);
+        badge.textContent = String(cnt);
+        badge.style.display = cnt > 0 ? 'inline-block' : 'none';
+      } catch (_) {}
+    }
+
+    async function cargarBandejaPostventaAdmin() {
+      const box = document.getElementById('postventa-global-body');
+      if (!box) return;
+      box.innerHTML = `<div class="panel-card" style="padding:20px; text-align:center; color:var(--muted);">Cargando opiniones y reclamos...</div>`;
+      try {
+        const qs = new URLSearchParams();
+        if (CSTATE.postventa.estado) qs.set('estado', CSTATE.postventa.estado);
+        if (CSTATE.postventa.nodoId) qs.set('nodo_id', CSTATE.postventa.nodoId);
+        if (CSTATE.postventa.soloReclamos) qs.set('solo_reclamos', 'true');
+        const resp = await fetch(`/api/produccion/nodos/centro-analitica/postventa?${qs.toString()}`);
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.error || 'Error al cargar postventa.');
+        CSTATE.postventa.datos = data;
+        const badge = document.getElementById('badge-postventa-pendientes-global');
+        if (badge) {
+          const cnt = Number(data?.resumen?.pendientes_total || 0);
+          badge.textContent = String(cnt);
+          badge.style.display = cnt > 0 ? 'inline-block' : 'none';
+        }
+        renderizarBandejaPostventaAdmin(box, data, null);
+      } catch (err) {
+        box.innerHTML = `<div class="panel-card" style="padding:18px; color:#b91c1c;">${esc(err.message)}</div>`;
+      }
+    }
+
+    async function renderizarSubtabPostventaFicha(container, nodoId) {
+      container.innerHTML = `<div style="padding:16px; color:var(--muted);">Cargando postventa del nodo...</div>`;
+      try {
+        const qs = new URLSearchParams({ nodo_id: String(nodoId) });
+        if (CSTATE.postventa.estado) qs.set('estado', CSTATE.postventa.estado);
+        if (CSTATE.postventa.soloReclamos) qs.set('solo_reclamos', 'true');
+        const resp = await fetch(`/api/produccion/nodos/centro-analitica/postventa?${qs.toString()}`);
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.error || 'Error cargando postventa.');
+        renderizarBandejaPostventaAdmin(container, data, Number(nodoId));
+      } catch (err) {
+        container.innerHTML = `<div style="padding:16px; color:#b91c1c;">${esc(err.message)}</div>`;
+      }
+    }
+
+    function renderizarBandejaPostventaAdmin(box, data, nodoFijoId) {
+      const r = data.resumen || {};
+      const items = data.items || [];
+      const nodosSel = CSTATE.nodos || [];
+      const recargarFn = nodoFijoId
+        ? `renderizarSubtabPostventaFicha(document.getElementById('subtab-ficha-body'), ${Number(nodoFijoId)})`
+        : `cargarBandejaPostventaAdmin()`;
+
+      box.innerHTML = `
+        <div class="kpi-grid-5" style="margin-bottom:12px;">
+          <div class="kpi-box" style="${Number(r.reclamos_pendientes || 0) > 0 ? 'border-color:#fca5a5; background:#fef2f2;' : ''}">
+            <div class="kpi-label">Reclamos abiertos</div>
+            <div class="kpi-val" style="color:#b91c1c;">${Number(r.reclamos_pendientes || 0)}</div>
+            <div class="kpi-sub">Total reclamos históricos: ${Number(r.total_reclamos || 0)}</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">Casos pendientes</div>
+            <div class="kpi-val">${Number(r.pendientes_total || 0)}</div>
+            <div class="kpi-sub">Sin leer admin: ${Number(r.sin_leer_lamda || 0)}</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">Total feedback</div>
+            <div class="kpi-val">${Number(r.total || 0)}</div>
+            <div class="kpi-sub">Promedio: ${r.promedio_calificacion !== null && r.promedio_calificacion !== undefined ? r.promedio_calificacion + ' ★' : 'Sin votos'}</div>
+          </div>
+        </div>
+
+        <div class="panel-card" style="margin-bottom:12px;">
+          <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between;">
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <select class="btn" onchange="CSTATE.postventa.estado=this.value; ${recargarFn};">
+                <option value="ABIERTOS" ${CSTATE.postventa.estado==='ABIERTOS'?'selected':''}>Pendientes y en gestión</option>
+                <option value="TODOS" ${CSTATE.postventa.estado==='TODOS'?'selected':''}>Todos los estados</option>
+                <option value="PENDIENTE" ${CSTATE.postventa.estado==='PENDIENTE'?'selected':''}>Solo PENDIENTE</option>
+                <option value="EN_GESTION" ${CSTATE.postventa.estado==='EN_GESTION'?'selected':''}>Solo EN_GESTION</option>
+                <option value="RESUELTO" ${CSTATE.postventa.estado==='RESUELTO'?'selected':''}>Solo RESUELTO</option>
+              </select>
+              ${!nodoFijoId ? `
+                <select class="btn" onchange="CSTATE.postventa.nodoId=this.value; cargarBandejaPostventaAdmin();">
+                  <option value="">Todos los Nodos</option>
+                  ${nodosSel.map(n => `<option value="${Number(n.id)}" ${String(CSTATE.postventa.nodoId)===String(n.id)?'selected':''}>${esc(n.nombre_marca)}</option>`).join('')}
+                </select>
+              ` : ''}
+              <label style="display:inline-flex; align-items:center; gap:5px; font-size:0.8rem; font-weight:700; cursor:pointer;">
+                <input type="checkbox" ${CSTATE.postventa.soloReclamos ? 'checked' : ''} onchange="CSTATE.postventa.soloReclamos=this.checked; ${recargarFn};" />
+                Solo reclamos / ≤3★
+              </label>
+            </div>
+            <button type="button" class="btn" onclick="${recargarFn}">🔄 Actualizar</button>
+          </div>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          ${items.length === 0
+            ? `<div class="panel-card" style="padding:20px; text-align:center; color:var(--muted);">No hay opiniones ni reclamos para este filtro.</div>`
+            : items.map(it => {
+                const esReclamo = it.tipo === 'RECLAMO' || (it.calificacion !== null && Number(it.calificacion) <= 3);
+                return `
+                  <div class="panel-card" data-testid="admin-postventa-card-${it.id}" style="border-left:4px solid ${esReclamo ? '#dc2626' : '#16a34a'};">
+                    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
+                      <div>
+                        <span class="badge-pill" style="background:#f1f5f9; color:#0f172a; font-weight:800;">${esc(it.nodo_nombre)}</span>
+                        <span class="badge-pill" style="background:${esReclamo ? '#fee2e2' : '#dcfce7'}; color:${esReclamo ? '#991b1b' : '#166534'}; font-weight:800;">
+                          ${esc(it.tipo)}${it.calificacion ? ` · ${'★'.repeat(Number(it.calificacion))}` : ''}
+                        </span>
+                        ${it.motivo_label ? `<span class="badge-pill" style="background:#fef3c7; color:#92400e;">${esc(it.motivo_label)}</span>` : ''}
+                        <strong style="margin-left:6px;">#${esc(it.codigo_pedido)}</strong> · ${esc(it.vecino_nombre)}${it.vecino_telefono ? ` (${esc(it.vecino_telefono)})` : ''}
+                      </div>
+                      <div style="font-size:0.75rem; color:var(--muted);">
+                        ${fmtFechaHora(it.creado_en)} ·
+                        WA Gestor: <strong>${esc(it.alerta_gestor_wa_estado || (esReclamo ? 'PENDIENTE' : 'N/A'))}</strong> ·
+                        Gestor vio: <strong>${it.visto_gestor_at ? 'Sí' : 'No'}</strong>
+                      </div>
+                    </div>
+
+                    <div style="font-size:0.8rem; color:#334155; margin-bottom:6px;">
+                      <strong>Artículos LAMDA:</strong>
+                      ${(it.productos_lamda || []).map(p => `<span class="badge-pill" style="background:#eff6ff; color:#1e3a8a; margin:2px;">${Number(p.cantidad)}x ${esc(p.etiqueta)}</span>`).join('') || '—'}
+                    </div>
+
+                    ${it.comentario ? `<div style="padding:8px 10px; background:#f8fafc; border-radius:8px; margin-bottom:8px; font-size:0.85rem;">"${esc(it.comentario)}"</div>` : ''}
+                    ${it.foto_url ? `<div style="margin-bottom:8px;"><a href="${esc(it.foto_url)}" target="_blank" rel="noopener"><img src="${esc(it.foto_url)}" alt="Evidencia" style="max-height:110px; border-radius:8px; border:1px solid var(--border);" /></a></div>` : ''}
+
+                    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; border-top:1px solid var(--border); padding-top:8px;">
+                      <select id="admin-pv-estado-${it.id}" class="btn" style="font-size:0.78rem;">
+                        <option value="PENDIENTE" ${it.estado==='PENDIENTE'?'selected':''}>PENDIENTE</option>
+                        <option value="EN_GESTION" ${it.estado==='EN_GESTION'?'selected':''}>EN_GESTION</option>
+                        <option value="RESUELTO" ${it.estado==='RESUELTO'?'selected':''}>RESUELTO</option>
+                      </select>
+                      <input type="text" id="admin-pv-nota-${it.id}" value="${esc(it.nota_resolucion || '')}" placeholder="Nota de resolución visible para cliente y gestor..."
+                        style="flex:1; min-width:220px; padding:6px 9px; border-radius:8px; border:1px solid var(--border); font-size:0.8rem;" />
+                      <button type="button" class="btn solid-dark" data-testid="btn-admin-guardar-pv-${it.id}"
+                        onclick="guardarPostventaDesdeCentro(${it.id}, ${nodoFijoId ? Number(nodoFijoId) : 'null'})">
+                        💾 Guardar estado
+                      </button>
+                      <button type="button" class="btn solid-blue"
+                        onclick="contactarOmnicanalPostventaAdmin(${Number(it.nodo_id)}, '${esc(it.vecino_telefono || '')}', '${esc(it.vecino_nombre || '')}', '${esc(it.codigo_pedido || '')}', '${esc(it.nodo_nombre || '')}')">
+                        📨 Contactar (Modal Omnicanal)
+                      </button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+        </div>
+      `;
+    }
+
+    async function guardarPostventaDesdeCentro(feedbackId, nodoFijoId) {
+      const sel = document.getElementById(`admin-pv-estado-${feedbackId}`);
+      const inp = document.getElementById(`admin-pv-nota-${feedbackId}`);
+      const resp = await fetch(`/api/produccion/nodos/centro-analitica/postventa/${Number(feedbackId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          estado: sel ? sel.value : 'EN_GESTION',
+          nota_resolucion: inp ? inp.value : '',
+          resuelto_por: 'ADMIN_LAMDA'
+        })
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        alert(data.error || 'No se pudo actualizar el estado.');
+        return;
+      }
+      await cargarPostventaCentroBadge();
+      if (nodoFijoId) {
+        await renderizarSubtabPostventaFicha(document.getElementById('subtab-ficha-body'), Number(nodoFijoId));
+      } else {
+        await cargarBandejaPostventaAdmin();
+      }
+    }
+
+    async function contactarOmnicanalPostventaAdmin(nodoId, tel, nombre, codPedido, nodoNombre) {
+      if (typeof asegurarModalOmnicanalCargado === 'function') {
+        await asegurarModalOmnicanalCargado();
+      }
+      if (typeof window.abrirModalEnvioOmnicanalNodo !== 'function') {
+        alert('El Modal Omnicanal aún no está disponible.');
+        return;
+      }
+      const marca = (nodoNombre || 'nuestra tienda').split('·')[0].trim();
+      await window.abrirModalEnvioOmnicanalNodo({
+        nodoId: Number(nodoId),
+        telefonoManualInicial: tel || '',
+        nombreDestinatarioInicial: nombre || 'Comprador',
+        desmarcarContactosPrecargados: true,
+        adjuntarQrInicial: false,
+        qrTipoInicial: 'tienda_limpio',
+        tituloPlantillaPersonalizada: 'Seguimiento postventa',
+        asuntoPersonalizadoInicial: `Seguimiento pedido #${codPedido} — ${marca}`,
+        mensajePersonalizadoInicial: `Hola ${nombre || ''}! Te escribimos de *${marca}* por tu comentario sobre el pedido #${codPedido}.`.trim()
+      });
+    }
   </script>
   <script src="/api/produccion/nodos/comunicaciones-modal.js?v=1.2.1"></script>
 </body>

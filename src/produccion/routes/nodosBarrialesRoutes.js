@@ -1797,8 +1797,7 @@ router.get('/tienda/:slug/seguimiento/:token', async (req, res) => {
 
 /**
  * POST /api/produccion/nodos/tienda/:slug/seguimiento/:token/postventa
- * Confirmación opcional de recepción del comprador y calificación 1..5 estrellas + comentario Marca Blanca.
- * Independiente del circuito de entrega del chofer (no modifica ruta ni estado logístico).
+ * Confirmación opcional de recepción, calificación 1..5 estrellas y comentarios/reclamos con foto (Marca Blanca).
  */
 router.post('/tienda/:slug/seguimiento/:token/postventa', limitarConsultasPublicasSeguimiento, async (req, res) => {
     try {
@@ -1844,15 +1843,14 @@ router.get('/seguimiento/:token', async (req, res) => {
 });
 
 /**
- * POST /api/produccion/nodos/tienda/:slug/seguimiento/:token/postventa
- * Confirmación opcional de recepción del comprador y calificación 1..5 estrellas + comentario Marca Blanca.
- * Independiente del circuito de entrega del chofer (no modifica ruta ni estado logístico).
+ * POST /api/produccion/nodos/seguimiento/:token/postventa
+ * Alias público sin slug en URL para confirmación de recepción, calificación, comentario o reclamo con foto.
  */
-router.post('/tienda/:slug/seguimiento/:token/postventa', limitarConsultasPublicasSeguimiento, async (req, res) => {
+router.post('/seguimiento/:token/postventa', limitarConsultasPublicasSeguimiento, async (req, res) => {
     try {
         res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
         const data = await nodosService.registrarPostventaClientePorToken(
-            req.params.slug,
+            '',
             req.params.token,
             req.body || {}
         );
@@ -2118,6 +2116,46 @@ router.post('/gestor/:nodoId/pedidos/:pedidoId/estado-entrega', autenticarGestor
         res.json({ ok: true, ...resultado });
     } catch (error) {
         console.error('❌ [NodosRoutes] Error en estado-entrega de pedido vecinal:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * GET /api/produccion/nodos/gestor/:nodoId/postventa
+ * Bandeja Marca Blanca de comentarios, calificaciones y reclamos con foto para el Gestor del Nodo.
+ */
+router.get('/gestor/:nodoId/postventa', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({ ok: false, error: 'No autorizado para ver opiniones de otro Nodo.' });
+        }
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const resultado = await nodosService.listarBandejaPostventaGestor(req.params.nodoId, req.query || {});
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * PATCH /api/produccion/nodos/gestor/:nodoId/postventa/:feedbackId
+ * Actualiza estado de gestión y nota de resolución desde el Panel del Gestor (Marca Blanca).
+ */
+router.patch('/gestor/:nodoId/postventa/:feedbackId', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({ ok: false, error: 'No autorizado para gestionar opiniones de otro Nodo.' });
+        }
+        const feedback = await nodosService.actualizarEstadoPostventa({
+            feedbackId: req.params.feedbackId,
+            nodoId: req.params.nodoId,
+            estado: req.body?.estado,
+            notaResolucion: req.body?.nota_resolucion,
+            actor: req.body?.resuelto_por || 'GESTOR_NODO',
+            esGestor: true
+        });
+        res.json({ ok: true, feedback });
+    } catch (error) {
         res.status(error.statusCode || 400).json({ ok: false, error: error.message });
     }
 });
@@ -4003,6 +4041,39 @@ router.post('/centro-analitica/visitante/:visitorId/clasificar', bloquearEnDomin
     try {
         const r = await nodosAnaliticaService.clasificarVisitanteManualDesdeCentro(req.params.visitorId, req.body || {});
         res.json(r);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * GET /api/produccion/nodos/centro-analitica/postventa
+ * Bandeja transversal Multi-Nodo de opiniones y reclamos con nomenclatura oficial LAMDA.
+ */
+router.get('/centro-analitica/postventa', bloquearEnDominioPublicoTienda, async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const resultado = await nodosService.listarBandejaPostventaAdmin(req.query || {});
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * PATCH /api/produccion/nodos/centro-analitica/postventa/:feedbackId
+ * Actualiza estado y nota de resolución desde Centro de Nodos LAMDA.
+ */
+router.patch('/centro-analitica/postventa/:feedbackId', bloquearEnDominioPublicoTienda, async (req, res) => {
+    try {
+        const feedback = await nodosService.actualizarEstadoPostventa({
+            feedbackId: req.params.feedbackId,
+            estado: req.body?.estado,
+            notaResolucion: req.body?.nota_resolucion,
+            actor: req.body?.resuelto_por || 'ADMIN_LAMDA',
+            esGestor: false
+        });
+        res.json({ ok: true, feedback });
     } catch (error) {
         res.status(error.statusCode || 400).json({ ok: false, error: error.message });
     }
