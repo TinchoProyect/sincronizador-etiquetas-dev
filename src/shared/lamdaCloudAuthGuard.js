@@ -246,7 +246,7 @@ function esRutaPublicaAllowlist(reqOrPath) {
     // 3A-bis. Check-in / Pre-retiro Público de Mercadería por hash único (strict allowlist)
     if (
         (reqMethod === 'GET' && /^\/checkin-retiro\/[a-z0-9_-]{16,128}$/i.test(reqPathLower)) ||
-        (reqMethod === 'GET' && /^\/api\/public\/retiro\/[a-z0-9_-]{16,128}(?:\/catalogo)?$/i.test(reqPathLower)) ||
+        (reqMethod === 'GET' && /^\/api\/public\/retiro\/[a-z0-9_-]{16,128}(?:\/(?:catalogo|buscar-articulo|qr|rotulo-pdf))?$/i.test(reqPathLower)) ||
         (reqMethod === 'POST' && /^\/api\/public\/retiro\/[a-z0-9_-]{16,128}\/confirmar$/i.test(reqPathLower))
     ) {
         return true;

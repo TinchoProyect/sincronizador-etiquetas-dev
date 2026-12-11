@@ -2238,22 +2238,33 @@
             window._usoPiezasSueltas = false;
             window._bultosAsignarInicial = 0;
 
+            let movItemAsignarActual = null;
             if (window.mantenimientoStockData && idMovimiento) {
-                const movItem = window.mantenimientoStockData.find(a => a.id === idMovimiento);
-                if (movItem) {
-                    const parsedObs = robustParseObservations(movItem.observaciones);
+                movItemAsignarActual = window.mantenimientoStockData.find(a => a.id === idMovimiento) || null;
+                if (movItemAsignarActual) {
+                    const parsedObs = robustParseObservations(movItemAsignarActual.observaciones);
                     if (Array.isArray(parsedObs) && parsedObs.length > 0) {
                         const bSum = parsedObs.reduce((s, d) => s + (parseInt(d.bultos, 10) || 0), 0);
                         if (bSum > 0) window._bultosAsignarInicial = bSum;
                     }
                 }
             }
-            
+
+            const tieneSugeridoCheckin = Boolean(!articuloActual && movItemAsignarActual && movItemAsignarActual.articulo_sugerido_numero);
+            const sugeridoBannerHtml = tieneSugeridoCheckin
+                ? `<div id="asignar-banner-sugerido" style="margin-bottom: 12px; padding: 10px 12px; background: #fffbeb; border: 1px solid #f59e0b; border-left: 4px solid #d97706; border-radius: 6px; font-size: 0.86em; color: #92400e;">
+                       <strong>💡 Pre-vinculado desde Check-in del cliente:</strong>
+                       [${escapeHtmlMant(movItemAsignarActual.articulo_sugerido_numero)}] ${escapeHtmlMant(movItemAsignarActual.articulo_sugerido_descripcion || '')}
+                       <div style="margin-top: 3px; font-size: 0.92em; color: #78350f;">Dato sujeto a confirmación administrativa: verificá el bulto físico o buscá otro artículo abajo para corregirlo.</div>
+                   </div>`
+                : '';
+
             Swal.fire({
-                title: articuloActual ? '✏️ Reasignar Artículo Oficial' : 'Asignar Artículo Oficial',
+                title: articuloActual ? '✏️ Reasignar Artículo Oficial' : (tieneSugeridoCheckin ? '✅ Confirmar o Editar Artículo Sugerido' : 'Asignar Artículo Oficial'),
                 width: '620px',
                 html: `
                     <div style="text-align: left;">
+                        ${sugeridoBannerHtml}
                         <p style="margin-bottom: 12px; color: #555; font-size: 0.92em;">${articuloActual ? 'Reasigne el artículo maestro del catálogo para corregir la clasificación de este bulto.' : 'Seleccione el artículo maestro y la cantidad real para vincular a este bulto logístico.'}</p>
                         
                         <div style="display: flex; gap: 10px; margin-bottom: 12px;">
@@ -2339,6 +2350,12 @@
                         if (inputDesc) {
                             setTimeout(() => { if (!articuloAsignarSeleccionado) inputDesc.focus(); }, 100);
                         }
+                    } else if (tieneSugeridoCheckin) {
+                        window.seleccionarArticuloAsignar(
+                            movItemAsignarActual.articulo_sugerido_numero,
+                            movItemAsignarActual.articulo_sugerido_descripcion || movItemAsignarActual.articulo_sugerido_numero,
+                            movItemAsignarActual.articulo_sugerido_kilos_unidad || 0
+                        );
                     } else if (inputCodigo) {
                         setTimeout(() => { if (!articuloAsignarSeleccionado) inputCodigo.focus(); }, 100);
                     }
@@ -3759,13 +3776,24 @@
                 if (parsedRT.length > 0) {
                     const p0 = parsedRT[0];
                     if (item.articulo_numero && p0.desc) {
-                        subLineaHtml = `<div class="mant-item-sub">📦 Retiro: ${escapeHtmlMant(p0.desc)}${p0.bultos ? ` (${p0.bultos} bultos)` : ''}</div>`;
+                        subLineaHtml = `<div class="mant-item-sub">📦 Retiro: ${escapeHtmlMant(p0.desc)}${p0.bultos ? ` (${p0.bultos} ${escapeHtmlMant(p0.tipo_bulto || item.tipo_bulto || 'bultos')})` : ''}</div>`;
                     } else if (parsedRT.length > 1) {
                         subLineaHtml = `<div class="mant-item-sub">${parsedRT.map(d => `${escapeHtmlMant(d.desc)} (${d.kilos}kg · ${d.bultos}b)`).join(' · ')}</div>`;
                     }
+                    if (!item.articulo_numero && item.articulo_sugerido_numero) {
+                        subLineaHtml += `<div class="mant-item-sub" style="margin-top:4px; padding:4px 8px; background:#fffbeb; border:1px solid #f59e0b; border-left:3px solid #d97706; border-radius:4px; color:#92400e; font-size:0.78rem; font-weight:700;">💡 Pre-vinculado (Check-in): [${escapeHtmlMant(item.articulo_sugerido_numero)}] ${escapeHtmlMant(item.articulo_sugerido_descripcion || '')} · Sujeto a confirmación</div>`;
+                    }
+                    if (item.numero_lote_informado || p0.numero_lote_informado) {
+                        chips.push(`<span class="mant-chip">🏷️ Lote: ${escapeHtmlMant(item.numero_lote_informado || p0.numero_lote_informado)}</span>`);
+                    }
+                    if (item.codigo_articulo_informado || p0.codigo_articulo_informado) {
+                        chips.push(`<span class="mant-chip">🔖 Cód: ${escapeHtmlMant(item.codigo_articulo_informado || p0.codigo_articulo_informado)}</span>`);
+                    } else if (item.sin_datos_etiqueta || p0.sin_datos_etiqueta) {
+                        chips.push(`<span class="mant-chip mant-chip-obs">⚠️ Sin etiqueta: ${escapeHtmlMant(item.motivo_sin_etiqueta || p0.motivo_sin_etiqueta || 'S/D')}</span>`);
+                    }
                     if (p0.motivo) chips.push(`<span class="mant-chip mant-chip-obs" title="${escapeHtmlMant(p0.motivo)}">💬 ${escapeHtmlMant(p0.motivo)}</span>`);
                     if (p0.chofer && p0.chofer !== 'N/A') chips.push(`<span class="mant-chip">👤 Chofer: ${escapeHtmlMant(p0.chofer)}</span>`);
-                    if (p0.responsable && p0.responsable !== 'N/A') chips.push(`<span class="mant-chip">🤝 Resp: ${escapeHtmlMant(p0.responsable)}</span>`);
+                    if (p0.responsable && p0.responsable !== 'N/A') chips.push(`<span class="mant-chip">🤝 Resp: ${escapeHtmlMant(p0.responsable)}${p0.responsable_cargo ? ` (${escapeHtmlMant(p0.responsable_cargo)})` : ''}</span>`);
                 } else if (item.observaciones && item.tipo_movimiento !== 'RETIRO_TRATAMIENTO') {
                     chips.push(`<span class="mant-chip mant-chip-obs" title="${escapeHtmlMant(item.observaciones)}">📝 ${escapeHtmlMant(item.observaciones)}</span>`);
                 }
@@ -3882,10 +3910,13 @@
                     `;
 
                     if (!item.articulo_numero) {
-                        stageHtml = `<span class="mant-stage-pill stage-danger">1 · Falta Artículo</span>`;
+                        const haySug = Boolean(item.articulo_sugerido_numero);
+                        stageHtml = haySug
+                            ? `<span class="mant-stage-pill stage-amber">1 · Confirmar Artículo (Sugerido)</span>`
+                            : `<span class="mant-stage-pill stage-danger">1 · Falta Artículo</span>`;
                         primaryCtaHtml = `
-                            <button type="button" class="mant-cta-btn" style="background: #ea580c;" onclick="abrirModalAsignarArticulo(${item.id}, '', ${realKilos || 0})">
-                                🔗 Asignar Artículo
+                            <button type="button" class="mant-cta-btn" style="background: ${haySug ? '#d97706' : '#ea580c'};" onclick="abrirModalAsignarArticulo(${item.id}, '', ${realKilos || 0})">
+                                ${haySug ? '✅ Confirmar / Editar Artículo' : '🔗 Asignar Artículo'}
                             </button>`;
                         secondaryMenuItems = commonRtTools + dangerRtTools;
                     } else if (!item.id_presupuesto_origen) {

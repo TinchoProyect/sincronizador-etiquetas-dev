@@ -7,7 +7,7 @@
     <title>Aviso de Retiro de Mercadería — LAMDA</title>
     <link rel="icon" type="image/png" href="/img/isotipo_L_LAMDA.png">
     <link rel="apple-touch-icon" href="/img/isotipo_L_LAMDA.png">
-    <link rel="stylesheet" href="/css/checkin-retiro-publico.css?v=20261211_retiros_v1">
+    <link rel="stylesheet" href="/css/checkin-retiro-publico.css?v=20261211_retiros_v2">
 </head>
 <body>
     <div id="app-shell" class="ret-shell">
@@ -23,7 +23,12 @@
                         <span id="header-subtitulo" class="ret-brand-sub">Aviso de Retiro</span>
                     </div>
                 </div>
-                <span id="step-badge" class="ret-step-badge hidden">Paso 1 de 5</span>
+                <div class="ret-header-actions">
+                    <button type="button" id="btn-abrir-qr-movil" class="ret-btn-qr-hdr hidden" title="Seguir desde otro celular con QR">
+                        📱 QR Celular
+                    </button>
+                    <span id="step-badge" class="ret-step-badge hidden">Paso 1 de 5</span>
+                </div>
             </div>
             <div id="progress-track" class="ret-progress-track hidden" aria-hidden="true">
                 <div id="progress-fill" class="ret-progress-fill" style="width: 20%;"></div>
@@ -54,6 +59,25 @@
                     Nuestro equipo y el chofer ya tienen los datos listos para retirar tu mercadería.
                 </p>
                 <div id="comp-resumen-box" class="ret-receipt-box"></div>
+
+                <div class="ret-prep-card">
+                    <div class="ret-prep-title">📋 Antes de que pase el chofer</div>
+                    <ul class="ret-prep-list">
+                        <li><strong>Cerralo o sellalo bien:</strong> usá cinta o una bolsa cerrada para evitar derrames o contaminación.</li>
+                        <li><strong>Separalo de la venta:</strong> apartalo e identificalo para que cualquier turno del local sepa qué entregar.</li>
+                    </ul>
+                </div>
+
+                <div class="ret-comp-actions">
+                    <a id="btn-descargar-rotulo" href="#" target="_blank" rel="noopener" class="ret-btn-rotulo">
+                        🖨️ Descargar / Imprimir PDF Rótulo
+                    </a>
+                    <div class="ret-comp-hint">Imprimilo y pegalo con cinta en el bulto separado.</div>
+                    <a id="btn-avisar-wa-lamda" href="#" target="_blank" rel="noopener" class="ret-btn-wa-opt">
+                        💬 Avisar a LAMDA por WhatsApp (opcional)
+                    </a>
+                </div>
+
                 <button type="button" id="btn-modificar-enviado" class="ret-btn-secondary hidden">
                     ✏️ Modificar algún dato
                 </button>
@@ -62,7 +86,12 @@
 
         <!-- WIZARD 5 PASOS -->
         <main id="view-wizard" class="ret-main hidden">
-            <div id="cliente-pill" class="ret-client-pill hidden"></div>
+            <div id="cliente-pill-row" class="ret-pill-row hidden">
+                <div id="cliente-pill" class="ret-client-pill"></div>
+                <button type="button" id="btn-pc-qr-banner" class="ret-pc-qr-pill" title="Abrir código QR para seguir desde el celular del depósito">
+                    📱 ¿Estás en la PC? Pasar al celular
+                </button>
+            </div>
 
             <!-- PASO 1: CONTACTO -->
             <section id="step-1" class="ret-step-panel">
@@ -179,7 +208,8 @@
                 <div id="box-inputs-etiqueta">
                     <div class="ret-field-group">
                         <label class="ret-label" for="inp-cod-articulo">Código / Nº de Artículo</label>
-                        <input type="text" id="inp-cod-articulo" class="ret-input" placeholder="Ej: NMELx5 o 98300...">
+                        <input type="text" id="inp-cod-articulo" class="ret-input" placeholder="Ej: NMELx5 o código de barras 1111..." autocomplete="off">
+                        <div id="box-lookup-articulo" class="ret-lookup-box hidden"></div>
                     </div>
                     <div class="ret-field-group">
                         <label class="ret-label" for="inp-num-lote">Nº de Lote</label>
@@ -218,6 +248,30 @@
         </footer>
     </div>
 
-    <script src="/js/checkin-retiro-publico.js?v=20261211_retiros_v1"></script>
+    <!-- MODAL QR PARA CONTINUAR DESDE OTRO CELULAR -->
+    <div id="modal-qr-handoff" class="ret-qr-modal hidden" role="dialog" aria-modal="true" aria-labelledby="qr-modal-title">
+        <div class="ret-qr-dialog">
+            <div class="ret-qr-head">
+                <h2 id="qr-modal-title" class="ret-qr-title">📱 Continuar desde otro celular</h2>
+                <button type="button" id="btn-qr-cerrar-x" class="ret-qr-close" aria-label="Cerrar">&times;</button>
+            </div>
+            <p class="ret-qr-desc">
+                Escaneá este QR con la cámara del celular de quien está pesando o preparando la mercadería en el depósito.
+            </p>
+            <div id="qr-handoff-stage" class="ret-qr-stage">
+                <div class="ret-spinner"></div>
+            </div>
+            <div class="ret-qr-actions">
+                <button type="button" id="btn-qr-copy-link" class="ret-btn-secondary" style="margin-top:0;">
+                    📋 Copiar enlace
+                </button>
+                <button type="button" id="btn-qr-cerrar" class="ret-btn-primary" style="padding:12px;">
+                    Cerrar
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script src="/js/checkin-retiro-publico.js?v=20261211_retiros_v2"></script>
 </body>
 </html>

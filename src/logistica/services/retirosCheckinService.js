@@ -19,6 +19,107 @@ function construirUrlPublicaCheckinRetiro(hash, req = null) {
     return `${resolverBaseUrlPublica(req)}/checkin-retiro/${cleanHash}`;
 }
 
+function construirMensajeCortoWhatsappRetiro({ idOrden, clienteNombre, urlPublica }) {
+    const cliTxt = String(clienteNombre || '').trim();
+    const head = cliTxt ? `📦 Retiro #RT-${idOrden} (${cliTxt})` : `📦 Retiro #RT-${idOrden}`;
+    return (
+        `${head}\n` +
+        `Cargá los datos acá para agilizar el retiro:\n` +
+        `${urlPublica}\n\n` +
+        `⏱️ Tiempo estimado: 1 a 2 min.`
+    );
+}
+
+/**
+ * Resuelve de forma determinista y sin exponer precios ni costos un código
+ * de artículo ingresado por el cliente (código de barras o SKU / número de artículo).
+ * Prioridad: coincidencia exacta por código de barras -> exacta case-insensitive por SKU/número.
+ */
+async function buscarArticuloPorCodigoCanonico(dbClient, codigoRaw) {
+    const db = dbClient || pool;
+    const clean = String(codigoRaw || '').trim();
+    if (clean.length < 2) {
+        return { found: false, codigo_buscado: clean };
+    }
+
+    try {
+        const res = await db.query(
+            `WITH candidatos AS (
+                SELECT
+                    1 AS prioridad,
+                    'CHECKIN_CODIGO_BARRAS'::text AS origen,
+                    COALESCE(NULLIF(BTRIM(ba.articulo_id), ''), NULLIF(BTRIM(a.numero), '')) AS articulo_numero,
+                    COALESCE(
+                        NULLIF(BTRIM(ba.descripcion_generada), ''),
+                        NULLIF(BTRIM(ba.descripcion), ''),
+                        NULLIF(BTRIM(a.nombre), ''),
+                        NULLIF(BTRIM(a.numero), ''),
+                        NULLIF(BTRIM(ba.articulo_id), '')
+                    ) AS descripcion,
+                    COALESCE(
+                        NULLIF(BTRIM(a.codigo_barras), ''),
+                        NULLIF(BTRIM(ba.codigo_barras), ''),
+                        NULLIF(BTRIM(ba.propiedades_dinamicas->>'codigo_barras_local'), '')
+                    ) AS codigo_barras,
+                    ba.kilos_unidad
+                FROM public.articulos a
+                FULL OUTER JOIN public.bunker_articulos ba
+                    ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(a.numero))
+                WHERE BTRIM(COALESCE(a.codigo_barras, '')) = $1
+                   OR BTRIM(COALESCE(ba.codigo_barras, '')) = $1
+                   OR BTRIM(COALESCE(ba.propiedades_dinamicas->>'codigo_barras_local', '')) = $1
+
+                UNION ALL
+
+                SELECT
+                    2 AS prioridad,
+                    'CHECKIN_SKU'::text AS origen,
+                    COALESCE(NULLIF(BTRIM(ba.articulo_id), ''), NULLIF(BTRIM(a.numero), '')) AS articulo_numero,
+                    COALESCE(
+                        NULLIF(BTRIM(ba.descripcion_generada), ''),
+                        NULLIF(BTRIM(ba.descripcion), ''),
+                        NULLIF(BTRIM(a.nombre), ''),
+                        NULLIF(BTRIM(a.numero), ''),
+                        NULLIF(BTRIM(ba.articulo_id), '')
+                    ) AS descripcion,
+                    COALESCE(
+                        NULLIF(BTRIM(a.codigo_barras), ''),
+                        NULLIF(BTRIM(ba.codigo_barras), ''),
+                        NULLIF(BTRIM(ba.propiedades_dinamicas->>'codigo_barras_local'), '')
+                    ) AS codigo_barras,
+                    ba.kilos_unidad
+                FROM public.articulos a
+                FULL OUTER JOIN public.bunker_articulos ba
+                    ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(a.numero))
+                WHERE UPPER(BTRIM(COALESCE(a.numero, ''))) = UPPER($1)
+                   OR UPPER(BTRIM(COALESCE(ba.articulo_id, ''))) = UPPER($1)
+            )
+            SELECT origen, articulo_numero, descripcion, codigo_barras, kilos_unidad
+            FROM candidatos
+            WHERE articulo_numero IS NOT NULL AND descripcion IS NOT NULL
+            ORDER BY prioridad ASC, CHAR_LENGTH(descripcion) DESC
+            LIMIT 1`,
+            [clean]
+        );
+
+        if (res.rowCount === 0) {
+            return { found: false, codigo_buscado: clean };
+        }
+        const row = res.rows[0];
+        return {
+            found: true,
+            articulo_numero: String(row.articulo_numero).trim(),
+            descripcion: String(row.descripcion).trim(),
+            codigo_barras: row.codigo_barras ? String(row.codigo_barras).trim() : null,
+            kilos_unidad: row.kilos_unidad !== null && row.kilos_unidad !== undefined ? Number(row.kilos_unidad) : null,
+            origen: row.origen
+        };
+    } catch (err) {
+        console.warn('[RETIROS-CHECKIN] Error en lookup canónico de artículo:', err.message);
+        return { found: false, codigo_buscado: clean };
+    }
+}
+
 function normalizarTelefonoArgentinoCanon(raw) {
     const digits = String(raw || '').replace(/\D/g, '');
     if (digits.length < 8) return '';
@@ -375,6 +476,8 @@ async function registrarEnvioLinkCheckin(dbClient, idOrden, infoEnvio = {}) {
 module.exports = {
     esHashCheckinValido,
     construirUrlPublicaCheckinRetiro,
+    construirMensajeCortoWhatsappRetiro,
+    buscarArticuloPorCodigoCanonico,
     normalizarTelefonoArgentinoCanon,
     validarDatosEtiqueta,
     obtenerDomicilioPredeterminadoCliente,

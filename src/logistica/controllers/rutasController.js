@@ -503,9 +503,17 @@ async function cambiarEstado(req, res) {
                                 'desc', d.descripcion_externa,
                                 'kilos', d.kilos,
                                 'bultos', d.bultos,
+                                'tipo_bulto', COALESCE(d.tipo_bulto, 'Bolsa'),
                                 'motivo', d.motivo,
+                                'codigo_articulo_informado', d.codigo_articulo_informado,
+                                'numero_lote_informado', d.numero_lote_informado,
+                                'sin_datos_etiqueta', COALESCE(d.sin_datos_etiqueta, false),
+                                'motivo_sin_etiqueta', d.motivo_sin_etiqueta,
+                                'articulo_sugerido', d.articulo_numero_sugerido,
+                                'articulo_sugerido_desc', d.articulo_descripcion_sugerida,
                                 'chofer', COALESCE(ot.chofer_nombre, (SELECT u.nombre_completo FROM rutas r JOIN usuarios u ON r.id_chofer = u.id WHERE r.id = ot.id_ruta), 'Chofer'),
-                                'responsable', NULLIF(TRIM(COALESCE(ot.responsable_nombre, '') || ' ' || COALESCE(ot.responsable_apellido, '')), '')
+                                'responsable', NULLIF(TRIM(COALESCE(ot.responsable_nombre, '') || ' ' || COALESCE(ot.responsable_apellido, '')), ''),
+                                'responsable_cargo', ot.responsable_cargo
                             ))::text FROM ordenes_tratamiento_detalles d WHERE d.id_orden_tratamiento = ot.id), '[]'),
                             NOW(),
                             'PENDIENTE'

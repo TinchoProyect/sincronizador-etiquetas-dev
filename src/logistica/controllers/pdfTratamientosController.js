@@ -1,5 +1,10 @@
 const PDFDocument = require('pdfkit');
+const QRCode = require('qrcode');
 const TratamientosModel = require('../models/tratamientosModel');
+const {
+    esHashCheckinValido,
+    construirUrlPublicaCheckinRetiro
+} = require('../services/retirosCheckinService');
 const path = require('path');
 const fs = require('fs');
 
@@ -199,6 +204,129 @@ async function imprimirPDF(req, res) {
     }
 }
 
+async function imprimirRotuloBultoPDF(req, res) {
+    try {
+        const { hash } = req.params;
+        if (!esHashCheckinValido(hash)) {
+            return res.status(404).send('Enlace de retiro inválido.');
+        }
+
+        const data = await TratamientosModel.obtenerInfoSesion(hash);
+        if (!data || !data.detalles) {
+            return res.status(404).send('Este retiro todavía no tiene datos cargados para generar el rótulo.');
+        }
+
+        const det = data.detalles || {};
+        const clienteNombre = String(
+            data.cliente_nombre_comercial
+            || [data.nombre, data.apellido].filter(Boolean).join(' ').trim()
+            || `Cliente #${data.cliente_id || ''}`
+        ).trim();
+        const filename = `Rotulo_Retiro_RT-${data.id}.pdf`;
+        const disposition = String(req.query.download || '') === '1' ? 'attachment' : 'inline';
+
+        const doc = new PDFDocument({ margin: 36, size: 'A4', info: { Title: `Rótulo Retiro #RT-${data.id}` } });
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"`);
+        doc.pipe(res);
+
+        // Marco exterior punteado para recortar / pegar con cinta
+        doc.save();
+        doc.lineWidth(2).dash(8, { space: 5 }).strokeColor('#c2410c').roundedRect(24, 24, 547, 794, 12).stroke();
+        doc.restore();
+
+        // Banda superior de advertencia
+        doc.roundedRect(38, 38, 519, 54, 8).fill('#c2410c');
+        doc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(18)
+            .text('MERCADERÍA PARA RETIRO — NO VENDER', 48, 55, { width: 499, align: 'center' });
+
+        // Encabezado secundario: Logo + Nº de Retiro + QR
+        const logoPath = path.join(__dirname, '../img/logo_LAMDA_grande.png');
+        if (fs.existsSync(logoPath)) {
+            doc.image(logoPath, 42, 108, { width: 108 });
+        } else {
+            doc.font('Helvetica-Bold').fontSize(22).fillColor('#8e4785').text('LAMDA', 42, 114);
+        }
+
+        doc.font('Helvetica-Bold').fontSize(30).fillColor('#0f172a')
+            .text(`#RT-${data.id}`, 42, 152);
+
+        const fechaTxt = new Date().toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' });
+        doc.font('Helvetica').fontSize(10.5).fillColor('#475569')
+            .text(`Emitido: ${fechaTxt}`, 42, 190);
+
+        const urlPublica = construirUrlPublicaCheckinRetiro(hash, req);
+        try {
+            const qrBuf = await QRCode.toBuffer(urlPublica, { margin: 1, width: 112 });
+            doc.roundedRect(435, 104, 112, 118, 6).lineWidth(1).strokeColor('#cbd5e1').stroke();
+            doc.image(qrBuf, 443, 108, { width: 96, height: 96 });
+            doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#475569')
+                .text('Escaneá para ver/editar', 435, 206, { width: 112, align: 'center' });
+        } catch (_) {}
+
+        doc.moveTo(42, 232).lineTo(553, 232).lineWidth(1.2).strokeColor('#cbd5e1').stroke();
+
+        // Caja destacada: Cantidad + Kilos
+        const tipoBultoTxt = det.tipo_bulto || 'Bolsa';
+        const unidadTxt = Number(det.bultos || 1) === 1
+            ? tipoBultoTxt
+            : (tipoBultoTxt.endsWith('s') ? tipoBultoTxt : `${tipoBultoTxt}s`);
+        doc.roundedRect(42, 246, 511, 74, 8).fillAndStroke('#fff7ed', '#fdba74');
+        doc.fillColor('#9a3412').font('Helvetica-Bold').fontSize(11)
+            .text('CANTIDAD FÍSICA A RETIRAR', 56, 257);
+        doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(26)
+            .text(`${det.bultos || 1} ${unidadTxt}   •   ${det.kilos || 0} kg totales`, 56, 278, { width: 485 });
+
+        let curY = 340;
+        const drawField = (label, value, bold = false) => {
+            doc.fillColor('#64748b').font('Helvetica-Bold').fontSize(10).text(label.toUpperCase(), 44, curY);
+            curY += 14;
+            doc.fillColor('#0f172a').font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(14)
+                .text(String(value || '—'), 44, curY, { width: 505 });
+            curY = doc.y + 12;
+            doc.moveTo(44, curY - 4).lineTo(551, curY - 4).lineWidth(0.6).strokeColor('#e2e8f0').stroke();
+            curY += 4;
+        };
+
+        drawField('Cliente / Local', `${clienteNombre}${data.cliente_id ? ` (#${data.cliente_id})` : ''}`, true);
+        const prodSub = det.articulo_numero_sugerido
+            ? `${det.descripcion_externa || '-'}  (Ref. [${det.articulo_numero_sugerido}] ${det.articulo_descripcion_sugerida || ''})`
+            : (det.descripcion_externa || '-');
+        drawField('Mercadería Declarada', prodSub, true);
+        drawField('Motivo del Retiro', det.motivo || 'No especificado', false);
+
+        const artLoteRotulo = (!det.sin_datos_etiqueta && det.codigo_articulo_informado && det.numero_lote_informado)
+            ? `Art. ${det.codigo_articulo_informado}   |   Lote: ${det.numero_lote_informado}`
+            : ([
+                det.codigo_articulo_informado ? `Art. ${det.codigo_articulo_informado}` : null,
+                det.numero_lote_informado ? `Lote ${det.numero_lote_informado}` : null
+            ].filter(Boolean).join(' · ') + ` (${det.sin_datos_etiqueta ? `Sin etiqueta completa: ${det.motivo_sin_etiqueta || 'No informado'}` : 'Sin dato'})`).trim();
+        drawField('Artículo y Lote', artLoteRotulo, false);
+
+        const respFull = [
+            [data.responsable_nombre, data.responsable_apellido].filter(Boolean).join(' ').trim() || 'No especificado',
+            data.responsable_cargo ? `(${data.responsable_cargo})` : null,
+            data.responsable_celular ? `Tel: ${data.responsable_celular}` : null
+        ].filter(Boolean).join('  ·  ');
+        drawField('Responsable de Entrega en Local', respFull, false);
+
+        // Caja final de preparación física
+        const prepY = Math.max(curY + 8, 695);
+        doc.roundedRect(42, prepY, 511, 96, 8).fillAndStroke('#fef3c7', '#f59e0b');
+        doc.fillColor('#92400e').font('Helvetica-Bold').fontSize(12)
+            .text('INSTRUCCIONES ANTES DE QUE PASE EL CHOFER:', 56, prepY + 12);
+        doc.fillColor('#78350f').font('Helvetica').fontSize(11)
+            .text('1. Cerrá o sellá bien el envase (con cinta o dentro de una bolsa cerrada) para evitar derrames o contaminación.', 56, prepY + 32, { width: 484 })
+            .text('2. Pegá este rótulo en lugar visible y dejá el bulto separado de la mercadería en venta.', 56, prepY + 62, { width: 484 });
+
+        doc.end();
+    } catch (error) {
+        console.error('[PDF-TRATAMIENTOS] Error generando rótulo:', error);
+        res.status(500).send('Falló la generación del PDF rótulo.');
+    }
+}
+
 module.exports = {
-    imprimirPDF
+    imprimirPDF,
+    imprimirRotuloBultoPDF
 };

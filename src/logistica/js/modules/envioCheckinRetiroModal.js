@@ -60,10 +60,10 @@
             : `<div style="font-size:0.76rem; color:#64748b; margin-bottom:0.35rem;">Sin correos en ficha. Podés ingresar uno manual abajo.</div>`;
 
         const mensajeDefault =
-            `📦 *AVISO DE RETIRO DE MERCADERÍA - LAMDA*\n` +
-            `Hola *${nombreCli}*! Generamos el ticket de retiro *#RT-${orden.id}*.\n\n` +
-            `Para agilizar cuando pase nuestro chofer, completá en 1 minuto qué mercadería retiramos y quién la entrega desde este enlace directo (sin usuario ni contraseña):\n` +
-            `👉 ${urlPublica}`;
+            `📦 Retiro #RT-${orden.id} (${nombreCli})\n` +
+            `Cargá los datos acá para agilizar el retiro:\n` +
+            `${urlPublica}\n\n` +
+            `⏱️ Tiempo estimado: 1 a 2 min.`;
 
         const asuntoDefault = `📦 Completá los datos de tu retiro en LAMDA (#RT-${orden.id} · ${nombreCli})`;
         const defaultCheckWa = contactosWa.length > 0;

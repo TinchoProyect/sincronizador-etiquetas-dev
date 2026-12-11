@@ -5,7 +5,11 @@ if (!globalThis.WebSocket) { try { globalThis.WebSocket = require('ws'); } catch
 const path = require('path');
 require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 const { Pool } = require('pg');
-const { vincularContactoRetiroEnClienteBunker } = require('../logistica/services/retirosCheckinService');
+const {
+  vincularContactoRetiroEnClienteBunker,
+  obtenerDomicilioPredeterminadoCliente,
+  buscarArticuloPorCodigoCanonico
+} = require('../logistica/services/retirosCheckinService');
 
 // ===== 1) Conexión a la Base de Datos Local =====
 const localPool = new Pool({
@@ -27,11 +31,6 @@ console.log('══════════════════════�
 // ===== 2) Configuración de API Supabase =====
 const SUPABASE_URL = process.env.SUPABASE_B2B_URL;
 const SUPABASE_KEY = process.env.SUPABASE_B2B_SERVICE_KEY;
-
-if (!SUPABASE_URL || !SUPABASE_KEY) {
-  console.error('💥 ERROR CRÍTICO: Variables de Supabase B2B faltantes en .env');
-  process.exit(1);
-}
 
 // Helper para realizar llamadas HTTP con reintentos
 async function fetchWithRetry(url, options = {}, retries = 3, delay = 1000) {
@@ -73,7 +72,197 @@ async function fetchWithRetry(url, options = {}, retries = 3, delay = 1000) {
   throw new Error(`Agotados los ${retries} reintentos de conexión con Supabase.`);
 }
 
+async function resolverIdClienteLegacyDesdeB2B(localClient, clienteIdRaw) {
+  const txt = String(clienteIdRaw || '').trim();
+  if (!txt) return null;
+
+  const resBc = await localClient.query(
+    `SELECT lomas_soft_id
+     FROM public.bunker_clientes
+     WHERE UPPER(BTRIM(codigo_bunker_cliente)) = UPPER($1)
+        OR lomas_soft_id = $1
+     LIMIT 1`,
+    [txt]
+  );
+  if (resBc.rowCount > 0 && resBc.rows[0].lomas_soft_id) {
+    const parsed = parseInt(String(resBc.rows[0].lomas_soft_id).replace(/\D/g, ''), 10);
+    if (Number.isInteger(parsed) && parsed > 0) return parsed;
+  }
+  if (/^\d+$/.test(txt)) {
+    const parsedDirect = parseInt(txt, 10);
+    if (Number.isInteger(parsedDirect) && parsedDirect > 0) return parsedDirect;
+  }
+  return null;
+}
+
+async function insertarDetalleOrdenTratamiento(localClient, idOrden, ret) {
+  await localClient.query('DELETE FROM public.ordenes_tratamiento_detalles WHERE id_orden_tratamiento = $1', [idOrden]);
+  const codRaw = ret.codigo_articulo_informado || ret.articulo_numero || null;
+  const artMatch = codRaw ? await buscarArticuloPorCodigoCanonico(localClient, codRaw) : { found: false };
+  const sugNum = artMatch.found ? artMatch.articulo_numero : (ret.articulo_numero_sugerido || null);
+  const sugDesc = artMatch.found ? artMatch.descripcion : (ret.articulo_descripcion_sugerida || null);
+  const sugOrig = artMatch.found ? artMatch.origen : (ret.articulo_origen_sugerencia || null);
+
+  await localClient.query(
+    `INSERT INTO public.ordenes_tratamiento_detalles (
+      id_orden_tratamiento, articulo_numero, descripcion_externa, kilos, bultos, tipo_bulto, motivo,
+      codigo_articulo_informado, numero_lote_informado, sin_datos_etiqueta, motivo_sin_etiqueta,
+      articulo_numero_sugerido, articulo_descripcion_sugerida, articulo_origen_sugerencia
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+    [
+      idOrden,
+      codRaw,
+      ret.descripcion_externa || null,
+      ret.kilos ? parseFloat(ret.kilos) : null,
+      ret.bultos ? parseInt(ret.bultos, 10) : null,
+      ret.tipo_bulto || 'Bolsa',
+      ret.motivo || null,
+      ret.codigo_articulo_informado || null,
+      ret.numero_lote_informado || null,
+      Boolean(ret.sin_datos_etiqueta),
+      ret.motivo_sin_etiqueta || null,
+      sugNum,
+      sugDesc,
+      sugOrig
+    ]
+  );
+
+  return { sugNum, sugDesc, sugOrig };
+}
+
+/**
+ * Procesa dentro de una transacción un registro de clientes_b2b_retiros hacia PostgreSQL local.
+ * Soporta tanto check-ins de órdenes originadas en ERP como devoluciones autónomas iniciadas desde el Portal B2B.
+ */
+async function procesarRetiroDesdeSupabase(localClient, ret) {
+  if (!ret) return { action: 'skipped', reason: 'empty' };
+  const hash = String(ret.codigo_qr_hash || '').trim();
+  const idCandRaw = Number(ret.id_orden_local || ret.id);
+  const idCandInt = (Number.isInteger(idCandRaw) && idCandRaw > 0 && idCandRaw <= 2147483647) ? idCandRaw : null;
+
+  const findRes = await localClient.query(
+    `SELECT id, id_cliente, estado_logistico
+     FROM public.ordenes_tratamiento
+     WHERE ($1 <> '' AND codigo_qr_hash = $1)
+        OR ($2::integer IS NOT NULL AND id = $2)
+     ORDER BY (CASE WHEN $1 <> '' AND codigo_qr_hash = $1 THEN 0 ELSE 1 END) ASC
+     LIMIT 1
+     FOR UPDATE`,
+    [hash, idCandInt]
+  );
+  const existing = findRes.rows[0] || null;
+
+  if (ret.estado_logistico === 'CANCELADO') {
+    if (!existing) return { action: 'skipped', reason: 'cancel_not_found' };
+    await localClient.query('UPDATE public.ordenes_tratamiento SET estado_logistico = $1 WHERE id = $2', ['CANCELADO', existing.id]);
+    return { action: 'cancelled', id_orden_local: existing.id };
+  }
+
+  if (!['PENDIENTE_VALIDACION', 'PENDIENTE_CLIENTE'].includes(ret.estado_logistico)) {
+    return { action: 'skipped', reason: `estado_${ret.estado_logistico}` };
+  }
+
+  if (existing) {
+    if (ret.estado_logistico === 'PENDIENTE_VALIDACION') {
+      await localClient.query(
+        `UPDATE public.ordenes_tratamiento
+         SET estado_logistico = CASE WHEN estado_logistico IN ('PENDIENTE_CLIENTE', 'PENDIENTE_VALIDACION') THEN 'PENDIENTE_VALIDACION' ELSE estado_logistico END,
+             responsable_nombre = COALESCE(NULLIF($1, ''), responsable_nombre),
+             responsable_apellido = COALESCE(NULLIF($2, ''), responsable_apellido),
+             responsable_cargo = COALESCE(NULLIF($3, ''), responsable_cargo),
+             responsable_celular = COALESCE(NULLIF($4, ''), responsable_celular)
+         WHERE id = $5`,
+        [
+          ret.responsable_nombre || '',
+          ret.responsable_apellido || '',
+          ret.responsable_cargo || '',
+          ret.responsable_celular || '',
+          existing.id
+        ]
+      );
+      const sug = await insertarDetalleOrdenTratamiento(localClient, existing.id, ret);
+      if (ret.responsable_celular && existing.id_cliente) {
+        await vincularContactoRetiroEnClienteBunker(localClient, {
+          idCliente: existing.id_cliente,
+          nombre: ret.responsable_nombre,
+          apellido: ret.responsable_apellido,
+          cargo: ret.responsable_cargo,
+          celular: ret.responsable_celular,
+          origen: 'CHECKIN_B2B'
+        });
+      }
+      return { action: 'updated', id_orden_local: existing.id, articulo_sugerido: sug.sugNum || null };
+    }
+    return { action: 'unchanged', id_orden_local: existing.id };
+  }
+
+  // Alta autónoma iniciada por cliente en Portal B2B -> insertar en ordenes_tratamiento para que aparezca en Pool
+  const idClienteLegacy = await resolverIdClienteLegacyDesdeB2B(localClient, ret.cliente_id);
+  if (!idClienteLegacy) {
+    return { action: 'skipped', reason: `cliente_no_mapeado:${ret.cliente_id}` };
+  }
+  const domPred = await obtenerDomicilioPredeterminadoCliente(localClient, idClienteLegacy);
+  const hashFinal = hash || require('crypto').randomBytes(32).toString('hex');
+
+  const insOrd = await localClient.query(
+    `INSERT INTO public.ordenes_tratamiento (
+      id_cliente, id_domicilio_entrega, estado_logistico, codigo_qr_hash, fecha_creacion,
+      responsable_nombre, responsable_apellido, responsable_cargo, responsable_celular, estado_tratamiento
+    ) VALUES ($1, $2, $3, $4, COALESCE($5::timestamp, NOW()), $6, $7, $8, $9, 'RETIRO_PENDIENTE')
+    RETURNING id, id_domicilio_entrega`,
+    [
+      idClienteLegacy,
+      domPred?.id || null,
+      ret.estado_logistico || 'PENDIENTE_VALIDACION',
+      hashFinal,
+      ret.fecha_creacion || null,
+      ret.responsable_nombre || null,
+      ret.responsable_apellido || null,
+      ret.responsable_cargo || null,
+      ret.responsable_celular || null
+    ]
+  );
+
+  const nuevoId = insOrd.rows[0].id;
+  let sug = { sugNum: null };
+  if (ret.descripcion_externa || ret.kilos) {
+    sug = await insertarDetalleOrdenTratamiento(localClient, nuevoId, ret);
+  }
+  if (ret.responsable_celular) {
+    await vincularContactoRetiroEnClienteBunker(localClient, {
+      idCliente: idClienteLegacy,
+      nombre: ret.responsable_nombre,
+      apellido: ret.responsable_apellido,
+      cargo: ret.responsable_cargo,
+      celular: ret.responsable_celular,
+      origen: 'B2B_AUTONOMO'
+    });
+  }
+
+  return {
+    action: 'inserted_autonomous',
+    id_orden_local: nuevoId,
+    id_cliente: idClienteLegacy,
+    id_domicilio_entrega: insOrd.rows[0].id_domicilio_entrega || null,
+    articulo_sugerido: sug.sugNum || null
+  };
+}
+
 async function sincronizarRetiros() {
+  if (
+    process.env.LAMDA_MODO_LABORATORIO === 'true' ||
+    String(process.env.DB_NAME || '').trim() === 'etiquetas_pruebas'
+  ) {
+    console.warn('🧪 [SYNC-B2B-RETIROS] Modo Laboratorio detectado (etiquetas_pruebas). Sincronización con Supabase Producción omitida.');
+    return { skipped: true, reason: 'modo_laboratorio' };
+  }
+
+  if (!SUPABASE_URL || !SUPABASE_KEY) {
+    console.error('💥 ERROR CRÍTICO: Variables de Supabase B2B faltantes en .env');
+    if (require.main === module) process.exit(1);
+    return { skipped: true, reason: 'missing_credentials' };
+  }
+
   let localClient;
   
   try {
@@ -105,89 +294,38 @@ async function sincronizarRetiros() {
       
       try {
         await localClient.query('BEGIN');
-        
-        if (ret.estado_logistico === 'CANCELADO') {
-          // Marcar como cancelado localmente
-          await localClient.query('UPDATE public.ordenes_tratamiento SET estado_logistico = $1 WHERE id = $2', ['CANCELADO', ret.id]);
-          await localClient.query('COMMIT');
-        } else if (ret.estado_logistico === 'PENDIENTE_VALIDACION') {
-          // 1. Actualizar cabecera en ordenes_tratamiento
-          const sqlUpdateCabecera = `
-            UPDATE public.ordenes_tratamiento
-            SET 
-              estado_logistico = 'PENDIENTE_VALIDACION',
-              responsable_nombre = $1,
-              responsable_apellido = $2,
-              responsable_cargo = COALESCE(NULLIF($3, ''), responsable_cargo),
-              responsable_celular = $4
-            WHERE id = $5
-            RETURNING id_cliente
-          `;
-          const updCabRes = await localClient.query(sqlUpdateCabecera, [
-            ret.responsable_nombre,
-            ret.responsable_apellido,
-            ret.responsable_cargo || '',
-            ret.responsable_celular,
-            ret.id
-          ]);
-          
-          // 2. Actualizar detalles en ordenes_tratamiento_detalles
-          await localClient.query('DELETE FROM public.ordenes_tratamiento_detalles WHERE id_orden_tratamiento = $1', [ret.id]);
-          
-          const sqlInsertDetalle = `
-            INSERT INTO public.ordenes_tratamiento_detalles (
-              id_orden_tratamiento, articulo_numero, descripcion_externa, kilos, bultos, tipo_bulto, motivo,
-              codigo_articulo_informado, numero_lote_informado, sin_datos_etiqueta, motivo_sin_etiqueta
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-          `;
-          const codArt = ret.codigo_articulo_informado || ret.articulo_numero || null;
-          await localClient.query(sqlInsertDetalle, [
-            ret.id,
-            codArt,
-            ret.descripcion_externa || null,
-            ret.kilos ? parseFloat(ret.kilos) : null,
-            ret.bultos ? parseInt(ret.bultos, 10) : null,
-            ret.tipo_bulto || 'Bolsa',
-            ret.motivo || null,
-            ret.codigo_articulo_informado || null,
-            ret.numero_lote_informado || null,
-            Boolean(ret.sin_datos_etiqueta),
-            ret.motivo_sin_etiqueta || null
-          ]);
-
-          if (ret.responsable_celular && updCabRes.rows[0]?.id_cliente) {
-            await vincularContactoRetiroEnClienteBunker(localClient, {
-              idCliente: updCabRes.rows[0].id_cliente,
-              nombre: ret.responsable_nombre,
-              apellido: ret.responsable_apellido,
-              cargo: ret.responsable_cargo,
-              celular: ret.responsable_celular,
-              origen: 'CHECKIN_B2B'
-            });
-          }
-          
-          await localClient.query('COMMIT');
-        } else {
-          await localClient.query('ROLLBACK');
-        }
+        const resProc = await procesarRetiroDesdeSupabase(localClient, ret);
+        await localClient.query('COMMIT');
         
         // 3. Confirmar a Supabase que ya se bajó localmente
         const urlPatch = `${SUPABASE_URL}/rest/v1/clientes_b2b_retiros?id=eq.${ret.id}`;
-        const optionsPatch = {
+        const patchLegacy = {
+          sincronizado_local: true,
+          fecha_sincronizacion_local: new Date().toISOString()
+        };
+        const patchFull = resProc.id_orden_local
+          ? { ...patchLegacy, id_orden_local: resProc.id_orden_local }
+          : patchLegacy;
+        const buildPatchOpts = (bodyObj) => ({
           method: 'PATCH',
           headers: {
             'apikey': SUPABASE_KEY,
             'Authorization': `Bearer ${SUPABASE_KEY}`,
             'Content-Type': 'application/json'
           },
-          body: JSON.stringify({
-            sincronizado_local: true,
-            fecha_sincronizacion_local: new Date().toISOString()
-          })
-        };
-        await fetchWithRetry(urlPatch, optionsPatch);
+          body: JSON.stringify(bodyObj)
+        });
+        try {
+          await fetchWithRetry(urlPatch, buildPatchOpts(patchFull));
+        } catch (errPatch) {
+          if (errPatch.code === 'PGRST204') {
+            await fetchWithRetry(urlPatch, buildPatchOpts(patchLegacy));
+          } else {
+            throw errPatch;
+          }
+        }
         
-        console.log(`✅ Retiro #${ret.id} sincronizado localmente con éxito.`);
+        console.log(`✅ Retiro #${ret.id} sincronizado localmente (${resProc.action}${resProc.id_orden_local ? ` -> RT-${resProc.id_orden_local}` : ''}).`);
         bajadosCount++;
         
       } catch (txErr) {
@@ -230,6 +368,9 @@ async function sincronizarRetiros() {
         d.numero_lote_informado,
         d.sin_datos_etiqueta,
         d.motivo_sin_etiqueta,
+        d.articulo_numero_sugerido,
+        d.articulo_descripcion_sugerida,
+        d.articulo_origen_sugerencia,
         bc.codigo_bunker_cliente as bunker_cliente_id
       FROM public.ordenes_tratamiento o
       LEFT JOIN public.ordenes_tratamiento_detalles d ON d.id_orden_tratamiento = o.id
@@ -275,7 +416,10 @@ async function sincronizarRetiros() {
         codigo_articulo_informado: row.codigo_articulo_informado || null,
         numero_lote_informado: row.numero_lote_informado || null,
         sin_datos_etiqueta: Boolean(row.sin_datos_etiqueta),
-        motivo_sin_etiqueta: row.motivo_sin_etiqueta || null
+        motivo_sin_etiqueta: row.motivo_sin_etiqueta || null,
+        articulo_numero_sugerido: row.articulo_numero_sugerido || null,
+        articulo_descripcion_sugerida: row.articulo_descripcion_sugerida || null,
+        articulo_origen_sugerencia: row.articulo_origen_sugerencia || null
       };
 
       const urlUpsert = `${SUPABASE_URL}/rest/v1/clientes_b2b_retiros`;
@@ -321,4 +465,4 @@ if (require.main === module) {
   sincronizarRetiros();
 }
 
-module.exports = { sincronizarRetiros };
+module.exports = { sincronizarRetiros, procesarRetiroDesdeSupabase };

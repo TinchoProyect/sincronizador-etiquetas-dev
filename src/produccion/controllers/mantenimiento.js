@@ -87,11 +87,13 @@ async function getStockMantenimiento(req, res) {
         const artUpperSet = new Set();
         const artRawSet = new Set();
         const origNumsSet = new Set();
+        const otIdsSet = new Set();
 
         for (const r of baseRows) {
             movIds.push(Number(r.id));
             if (r.id_presupuesto_origen) presupIdsSet.add(Number(r.id_presupuesto_origen));
             if (r.presup_factura_id) presupFacturaIdsSet.add(Number(r.presup_factura_id));
+            if (r.id_orden_tratamiento) otIdsSet.add(Number(r.id_orden_tratamiento));
             if (r.articulo_numero && String(r.articulo_numero).trim() !== '') {
                 const raw = String(r.articulo_numero).trim();
                 artRawSet.add(raw);
@@ -109,6 +111,7 @@ async function getStockMantenimiento(req, res) {
         const artUppers = Array.from(artUpperSet);
         const artRaws = Array.from(artRawSet);
         const origNums = Array.from(origNumsSet);
+        const otIds = Array.from(otIdsSet);
 
         const emptyPromise = Promise.resolve({ rows: [] });
 
@@ -120,7 +123,8 @@ async function getStockMantenimiento(req, res) {
             emisionNcRes,
             orRetiroRes,
             origPresRes,
-            origFacRes
+            origFacRes,
+            otDetallesRes
         ] = await Promise.all([
             artUppers.length > 0
                 ? pool.query(
@@ -208,8 +212,38 @@ async function getStockMantenimiento(req, res) {
                      ORDER BY p_orig.id DESC`,
                     [origNums]
                 )
+                : emptyPromise,
+            otIds.length > 0
+                ? pool.query(
+                    `SELECT d.id_orden_tratamiento,
+                            d.articulo_numero_sugerido,
+                            d.articulo_descripcion_sugerida,
+                            d.articulo_origen_sugerencia,
+                            d.codigo_articulo_informado,
+                            d.numero_lote_informado,
+                            COALESCE(d.sin_datos_etiqueta, false) AS sin_datos_etiqueta,
+                            d.motivo_sin_etiqueta,
+                            COALESCE(d.tipo_bulto, 'Bolsa') AS tipo_bulto,
+                            COALESCE(ba.kilos_unidad, src.kilos_unidad) AS sugerido_kilos_unidad
+                     FROM public.ordenes_tratamiento_detalles d
+                     LEFT JOIN public.bunker_articulos ba
+                         ON d.articulo_numero_sugerido IS NOT NULL
+                        AND UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(d.articulo_numero_sugerido))
+                     LEFT JOIN public.stock_real_consolidado src
+                         ON d.articulo_numero_sugerido IS NOT NULL
+                        AND UPPER(BTRIM(src.articulo_numero)) = UPPER(BTRIM(d.articulo_numero_sugerido))
+                     WHERE d.id_orden_tratamiento = ANY($1::int[])
+                     ORDER BY d.id DESC`,
+                    [otIds]
+                )
                 : emptyPromise
         ]);
+
+        const otDetalleByOrdenId = new Map();
+        for (const otd of otDetallesRes.rows) {
+            const oid = Number(otd.id_orden_tratamiento);
+            if (!otDetalleByOrdenId.has(oid)) otDetalleByOrdenId.set(oid, otd);
+        }
 
         // Indexar Artículos y Stock
         const artByUpper = new Map();
@@ -484,12 +518,22 @@ async function getStockMantenimiento(req, res) {
             }) || null;
 
             const usuarioClean = r.usuario_raw && String(r.usuario_raw).trim() !== '' ? String(r.usuario_raw).trim() : null;
+            const otDet = r.id_orden_tratamiento ? (otDetalleByOrdenId.get(Number(r.id_orden_tratamiento)) || null) : null;
 
             return {
                 id: movId,
                 id_presupuesto_origen: r.id_presupuesto_origen,
                 origen_facturacion: origenFacturacion,
                 articulo_numero: r.articulo_numero,
+                articulo_sugerido_numero: otDet ? (otDet.articulo_numero_sugerido || null) : null,
+                articulo_sugerido_descripcion: otDet ? (otDet.articulo_descripcion_sugerida || null) : null,
+                articulo_sugerido_origen: otDet ? (otDet.articulo_origen_sugerencia || null) : null,
+                articulo_sugerido_kilos_unidad: (otDet && otDet.sugerido_kilos_unidad !== null && otDet.sugerido_kilos_unidad !== undefined) ? Number(otDet.sugerido_kilos_unidad) : null,
+                codigo_articulo_informado: otDet ? (otDet.codigo_articulo_informado || null) : null,
+                numero_lote_informado: otDet ? (otDet.numero_lote_informado || null) : null,
+                sin_datos_etiqueta: otDet ? Boolean(otDet.sin_datos_etiqueta) : false,
+                motivo_sin_etiqueta: otDet ? (otDet.motivo_sin_etiqueta || null) : null,
+                tipo_bulto: otDet ? (otDet.tipo_bulto || 'Bolsa') : null,
                 ingrediente_id: r.ingrediente_id,
                 id_orden_tratamiento: r.id_orden_tratamiento,
                 hash: r.hash,

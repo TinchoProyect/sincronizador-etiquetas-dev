@@ -1,5 +1,6 @@
 'use strict';
 
+const QRCode = require('qrcode');
 const TratamientosModel = require('../models/tratamientosModel');
 const { fork } = require('child_process');
 const path = require('path');
@@ -8,6 +9,8 @@ const { esModoLaboratorioOSinCredencialesB2B } = require('../../actualizaPrecios
 const {
     esHashCheckinValido,
     construirUrlPublicaCheckinRetiro,
+    construirMensajeCortoWhatsappRetiro,
+    buscarArticuloPorCodigoCanonico,
     normalizarTelefonoArgentinoCanon,
     validarDatosEtiqueta,
     obtenerDomicilioPredeterminadoCliente,
@@ -254,10 +257,11 @@ async function enviarLinkCheckinOmnicanal(req, res) {
             const factBaseUrl = (process.env.FACTURACION_API_URL || `http://127.0.0.1:${process.env.FACTURACION_PORT || 3004}`).replace(/\/+$/, '');
             const cleanQrBase64 = String(qr_data_url || info.qr_data_url || '').replace(/^data:image\/png;base64,/i, '').trim();
             const textoWa = String(mensaje_whatsapp || '').trim() ||
-                `📦 *AVISO DE RETIRO DE MERCADERÍA - LAMDA*\n` +
-                `Hola *${nombreCli}*! Generamos el ticket de retiro *#RT-${info.orden.id}*.\n\n` +
-                `Para agilizar cuando pase nuestro chofer, completá en 1 minuto qué mercadería tenemos que retirar y quién la entrega desde este enlace directo (sin usuario ni contraseña):\n` +
-                `👉 ${urlPublica}`;
+                construirMensajeCortoWhatsappRetiro({
+                    idOrden: info.orden.id,
+                    clienteNombre: nombreCli,
+                    urlPublica
+                });
 
             try {
                 const endpoint = (adjuntar_qr_wa && cleanQrBase64)
@@ -519,12 +523,79 @@ async function obtenerRetiroPublico(req, res) {
                 responsable_apellido: sesion.responsable_apellido || '',
                 responsable_cargo: sesion.responsable_cargo || '',
                 responsable_celular: sesion.responsable_celular || '',
-                detalles: sesion.detalles || null
+                detalles: sesion.detalles || null,
+                whatsapp_empresa: String(process.env.LAMDA_WHATSAPP_CONTACTO || '5492216615746').replace(/\D/g, ''),
+                rotulo_pdf_url: `/api/public/retiro/${encodeURIComponent(hash)}/rotulo-pdf`
             }
         });
     } catch (err) {
         console.error('[RETIRO-PUBLICO] Error obtenerRetiroPublico:', err);
         return res.status(500).json({ success: false, error: 'No se pudo cargar el aviso de retiro.' });
+    }
+}
+
+async function buscarArticuloPublicoRetiro(req, res) {
+    try {
+        if (!verificarRateLimitPublico(req, 120)) {
+            return res.status(429).json({ success: false, found: false, error: 'Demasiadas consultas seguidas.' });
+        }
+        const { hash } = req.params;
+        if (!esHashCheckinValido(hash)) {
+            return res.status(404).json({ success: false, found: false });
+        }
+        const existe = await pool.query('SELECT id FROM public.ordenes_tratamiento WHERE codigo_qr_hash = $1 LIMIT 1', [hash]);
+        if (existe.rowCount === 0) {
+            return res.status(404).json({ success: false, found: false });
+        }
+
+        const codigo = String(req.query.codigo || '').trim();
+        const match = await buscarArticuloPorCodigoCanonico(pool, codigo);
+        if (!match.found) {
+            return res.json({ success: true, found: false, codigo_buscado: codigo });
+        }
+        return res.json({
+            success: true,
+            found: true,
+            articulo_numero: match.articulo_numero,
+            descripcion: match.descripcion,
+            codigo_barras: match.codigo_barras,
+            origen: match.origen
+        });
+    } catch (err) {
+        console.error('[RETIRO-PUBLICO] Error buscarArticuloPublicoRetiro:', err);
+        return res.status(500).json({ success: false, found: false });
+    }
+}
+
+async function obtenerQrPublicoRetiro(req, res) {
+    try {
+        if (!verificarRateLimitPublico(req, 90)) {
+            return res.status(429).json({ success: false, error: 'Demasiadas consultas seguidas.' });
+        }
+        const { hash } = req.params;
+        if (!esHashCheckinValido(hash)) {
+            return res.status(404).json({ success: false, error: 'Enlace inválido.' });
+        }
+        const existe = await pool.query('SELECT id FROM public.ordenes_tratamiento WHERE codigo_qr_hash = $1 LIMIT 1', [hash]);
+        if (existe.rowCount === 0) {
+            return res.status(404).json({ success: false, error: 'Retiro no encontrado.' });
+        }
+
+        const urlPublica = construirUrlPublicaCheckinRetiro(hash, req);
+        const qrDataUrl = await QRCode.toDataURL(urlPublica, {
+            margin: 2,
+            width: 280,
+            color: { dark: '#0f172a', light: '#ffffff' }
+        });
+        return res.json({
+            success: true,
+            id_orden: existe.rows[0].id,
+            url_publica: urlPublica,
+            qr_data_url: qrDataUrl
+        });
+    } catch (err) {
+        console.error('[RETIRO-PUBLICO] Error obtenerQrPublicoRetiro:', err);
+        return res.status(500).json({ success: false, error: 'No se pudo generar el código QR.' });
     }
 }
 
@@ -896,6 +967,8 @@ module.exports = {
     obtenerSesion,
     obtenerRetiroPublico,
     buscarCatalogoPublicoRetiro,
+    buscarArticuloPublicoRetiro,
+    obtenerQrPublicoRetiro,
     confirmarRetiroPublico,
     procesarPreCheckin,
     checkInChofer,

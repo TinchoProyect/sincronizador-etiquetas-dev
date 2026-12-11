@@ -57,7 +57,10 @@ pool.query('SELECT NOW()', async (err, res) => {
                 ADD COLUMN IF NOT EXISTS codigo_articulo_informado VARCHAR(80) DEFAULT NULL,
                 ADD COLUMN IF NOT EXISTS numero_lote_informado VARCHAR(80) DEFAULT NULL,
                 ADD COLUMN IF NOT EXISTS sin_datos_etiqueta BOOLEAN NOT NULL DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS motivo_sin_etiqueta TEXT DEFAULT NULL;
+                ADD COLUMN IF NOT EXISTS motivo_sin_etiqueta TEXT DEFAULT NULL,
+                ADD COLUMN IF NOT EXISTS articulo_numero_sugerido VARCHAR(100) DEFAULT NULL,
+                ADD COLUMN IF NOT EXISTS articulo_descripcion_sugerida TEXT DEFAULT NULL,
+                ADD COLUMN IF NOT EXISTS articulo_origen_sugerencia VARCHAR(40) DEFAULT NULL;
             `);
             console.log('✅ [LOGISTICA] Columnas de domicilio, cargo, envío y trazabilidad Art/Lote verificadas/agregadas en ordenes_tratamiento');
 

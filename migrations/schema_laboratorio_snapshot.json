@@ -22806,6 +22806,36 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": null
+      },
+      "articulo_numero_sugerido": {
+        "ordinal_position": 14,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 100,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": "NULL::character varying"
+      },
+      "articulo_descripcion_sugerida": {
+        "ordinal_position": 15,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "articulo_origen_sugerencia": {
+        "ordinal_position": 16,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 40,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": "NULL::character varying"
       }
     },
     "pagos_sobres": {

@@ -2,7 +2,8 @@ const { pool } = require('../config/database');
 const crypto = require('crypto');
 const {
     vincularContactoRetiroEnClienteBunker,
-    obtenerDomicilioPredeterminadoCliente
+    obtenerDomicilioPredeterminadoCliente,
+    buscarArticuloPorCodigoCanonico
 } = require('../services/retirosCheckinService');
 
 class TratamientosModel {
@@ -55,7 +56,10 @@ class TratamientosModel {
                     'codigo_articulo_informado', d.codigo_articulo_informado,
                     'numero_lote_informado', d.numero_lote_informado,
                     'sin_datos_etiqueta', COALESCE(d.sin_datos_etiqueta, false),
-                    'motivo_sin_etiqueta', d.motivo_sin_etiqueta
+                    'motivo_sin_etiqueta', d.motivo_sin_etiqueta,
+                    'articulo_numero_sugerido', d.articulo_numero_sugerido,
+                    'articulo_descripcion_sugerida', d.articulo_descripcion_sugerida,
+                    'articulo_origen_sugerencia', d.articulo_origen_sugerencia
                 ) FROM ordenes_tratamiento_detalles d WHERE d.id_orden_tratamiento = o.id ORDER BY d.id DESC LIMIT 1) as detalles,
                 
                 (SELECT json_build_object(
@@ -148,6 +152,13 @@ class TratamientosModel {
             await client.query('DELETE FROM public.ordenes_tratamiento_detalles WHERE id_orden_tratamiento = $1', [orden.id]);
 
             const artNumeroFinal = String(codigo_articulo_informado || articulo_numero || '').trim() || null;
+            const artMatch = artNumeroFinal
+                ? await buscarArticuloPorCodigoCanonico(client, artNumeroFinal)
+                : { found: false };
+            const sugNum = artMatch.found ? artMatch.articulo_numero : null;
+            const sugDesc = artMatch.found ? artMatch.descripcion : null;
+            const sugOrig = artMatch.found ? artMatch.origen : null;
+
             await client.query(
                 `INSERT INTO public.ordenes_tratamiento_detalles (
                     id_orden_tratamiento,
@@ -160,8 +171,11 @@ class TratamientosModel {
                     codigo_articulo_informado,
                     numero_lote_informado,
                     sin_datos_etiqueta,
-                    motivo_sin_etiqueta
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+                    motivo_sin_etiqueta,
+                    articulo_numero_sugerido,
+                    articulo_descripcion_sugerida,
+                    articulo_origen_sugerencia
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
                 [
                     orden.id,
                     artNumeroFinal,
@@ -173,7 +187,10 @@ class TratamientosModel {
                     codigo_articulo_informado || null,
                     numero_lote_informado || null,
                     Boolean(sin_datos_etiqueta),
-                    motivo_sin_etiqueta || null
+                    motivo_sin_etiqueta || null,
+                    sugNum,
+                    sugDesc,
+                    sugOrig
                 ]
             );
 
@@ -213,7 +230,12 @@ class TratamientosModel {
                 success: true,
                 id_orden: orden.id,
                 estado_logistico: 'PENDIENTE_VALIDACION',
-                contacto_vinculado: contactoVinculado
+                contacto_vinculado: contactoVinculado,
+                articulo_sugerido: sugNum ? {
+                    articulo_numero: sugNum,
+                    descripcion: sugDesc,
+                    origen: sugOrig
+                } : null
             };
         } catch (error) {
             await client.query('ROLLBACK');
@@ -263,6 +285,13 @@ class TratamientosModel {
             await client.query('DELETE FROM public.ordenes_tratamiento_detalles WHERE id_orden_tratamiento = $1', [orden.id]);
 
             const artNumeroFinal = String(codigo_articulo_informado || articulo_numero || '').trim() || null;
+            const artMatch = artNumeroFinal
+                ? await buscarArticuloPorCodigoCanonico(client, artNumeroFinal)
+                : { found: false };
+            const sugNum = artMatch.found ? artMatch.articulo_numero : null;
+            const sugDesc = artMatch.found ? artMatch.descripcion : null;
+            const sugOrig = artMatch.found ? artMatch.origen : null;
+
             const queryDetalle = `
                 INSERT INTO public.ordenes_tratamiento_detalles (
                     id_orden_tratamiento,
@@ -275,8 +304,11 @@ class TratamientosModel {
                     codigo_articulo_informado,
                     numero_lote_informado,
                     sin_datos_etiqueta,
-                    motivo_sin_etiqueta
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                    motivo_sin_etiqueta,
+                    articulo_numero_sugerido,
+                    articulo_descripcion_sugerida,
+                    articulo_origen_sugerencia
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
                 RETURNING *
             `;
             const detalleReal = await client.query(queryDetalle, [
@@ -290,7 +322,10 @@ class TratamientosModel {
                 codigo_articulo_informado || null,
                 numero_lote_informado || null,
                 Boolean(sin_datos_etiqueta),
-                motivo_sin_etiqueta || null
+                motivo_sin_etiqueta || null,
+                sugNum,
+                sugDesc,
+                sugOrig
             ]);
 
             const estadoObjetivo = marcar_retirado_ahora ? 'EN_CAMINO' : 'PENDIENTE_VALIDACION';
