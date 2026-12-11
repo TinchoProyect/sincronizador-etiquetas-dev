@@ -95,7 +95,9 @@ const corsOptions = {
             !origin ||
             allowedOrigins.includes(origin) ||
             /^https?:\/\/(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|100\.\d+\.\d+\.\d+)(:\d+)?$/i.test(origin) ||
-            /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(origin)
+            /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(origin) ||
+            /^https:\/\/[a-z0-9-]+\.pages\.dev$/i.test(origin) ||
+            (process.env.LAMDA_MODO_LABORATORIO === 'true' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin))
         ) {
             callback(null, true);
         } else {
@@ -342,6 +344,9 @@ app.get('/shared/rutas-maestras-calendario-helper.js', (_req, res) => {
 });
 app.get('/shared/franja-horaria-helper.js', (_req, res) => {
     res.sendFile(path.join(__dirname, '../shared/franjaHorariaHelper.js'));
+});
+app.get('/shared/retiros-evidencias-lightbox.js', (_req, res) => {
+    res.sendFile(path.join(__dirname, '../shared/retirosEvidenciasLightbox.js'));
 });
 app.use(express.static(staticPath));
 app.use('/pages', express.static(path.join(staticPath, 'pages')));

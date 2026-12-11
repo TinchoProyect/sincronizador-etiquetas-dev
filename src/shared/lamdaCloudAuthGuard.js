@@ -243,11 +243,14 @@ function esRutaPublicaAllowlist(reqOrPath) {
         return true;
     }
 
-    // 3A-bis. Check-in / Pre-retiro Público de Mercadería por hash único (strict allowlist)
+    // 3A-bis. Check-in / Pre-retiro Público de Mercadería por hash único + staging B2B autenticado por JWT Supabase
     if (
         (reqMethod === 'GET' && /^\/checkin-retiro\/[a-z0-9_-]{16,128}$/i.test(reqPathLower)) ||
-        (reqMethod === 'GET' && /^\/api\/public\/retiro\/[a-z0-9_-]{16,128}(?:\/(?:catalogo|buscar-articulo|qr|rotulo-pdf))?$/i.test(reqPathLower)) ||
-        (reqMethod === 'POST' && /^\/api\/public\/retiro\/[a-z0-9_-]{16,128}\/confirmar$/i.test(reqPathLower))
+        (reqMethod === 'GET' && /^\/api\/public\/retiro\/[a-z0-9_-]{16,128}(?:\/(?:catalogo|buscar-articulo|qr|rotulo-pdf|evidencias|evidencia\/ev_[a-f0-9]{16,32}(?:\/poster)?))?$/i.test(reqPathLower)) ||
+        (reqMethod === 'POST' && /^\/api\/public\/retiro\/[a-z0-9_-]{16,128}\/(?:confirmar|evidencia)$/i.test(reqPathLower)) ||
+        (reqMethod === 'DELETE' && /^\/api\/public\/retiro\/[a-z0-9_-]{16,128}\/evidencia\/ev_[a-f0-9]{16,32}$/i.test(reqPathLower)) ||
+        (reqMethod === 'POST' && reqPathLower === '/api/public/retiro/b2b-evidencia') ||
+        (reqMethod === 'DELETE' && /^\/api\/public\/retiro\/b2b-evidencia\/[a-z0-9_-]{16,128}\/ev_[a-f0-9]{16,32}$/i.test(reqPathLower))
     ) {
         return true;
     }

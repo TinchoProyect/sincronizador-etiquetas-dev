@@ -56,7 +56,10 @@
         lookupTimer: null,
         lookupResult: null,
         lookupCodigoLast: '',
-        qrDataCache: null
+        qrDataCache: null,
+        evidencias: [],
+        evCategoria: 'defecto',
+        uploadingEvidencias: 0
     };
 
     function $(id) { return document.getElementById(id); }
@@ -155,7 +158,7 @@
             return motSin.length >= 3;
         }
         if (state.step === 5) {
-            return !state.submitting;
+            return !state.submitting && state.uploadingEvidencias === 0;
         }
         return false;
     }
@@ -319,7 +322,177 @@
             <div class="ret-summary-row"><span class="ret-summary-k">Motivo</span><span class="ret-summary-v">${esc(mot)}</span></div>
             <div class="ret-summary-row"><span class="ret-summary-k">Cantidad</span><span class="ret-summary-v">${esc(envaseTxt)}</span></div>
             <div class="ret-summary-row"><span class="ret-summary-k">Art. y Lote</span><span class="ret-summary-v">${esc(etiqTxt)}</span></div>
+            ${state.evidencias.length > 0 ? `<div class="ret-summary-row"><span class="ret-summary-k">Evidencia</span><span class="ret-summary-v">📎 ${state.evidencias.filter(e => e.tipo_media === 'foto').length} foto(s) · ${state.evidencias.filter(e => e.tipo_media === 'video').length} video</span></div>` : ''}
         `;
+    }
+
+    const EV_CATEGORIAS = [
+        { id: 'defecto', label: '🐛 Defecto / Producto' },
+        { id: 'etiqueta_lote', label: '🏷️ Etiqueta / Lote' },
+        { id: 'envase', label: '📦 Envase' }
+    ];
+
+    function renderEvidenciasStep5() {
+        const catsEl = $('ev-cat-chips');
+        if (catsEl) {
+            catsEl.innerHTML = EV_CATEGORIAS.map(c => `
+                <button type="button" class="ret-ev-cat-chip ${state.evCategoria === c.id ? 'active' : ''}" data-cat="${c.id}">${esc(c.label)}</button>
+            `).join('');
+            catsEl.querySelectorAll('button').forEach(btn => {
+                btn.onclick = () => {
+                    state.evCategoria = btn.getAttribute('data-cat');
+                    renderEvidenciasStep5();
+                };
+            });
+        }
+
+        const fotos = state.evidencias.filter(e => e.tipo_media === 'foto');
+        const videos = state.evidencias.filter(e => e.tipo_media === 'video');
+        if ($('ev-cnt-fotos')) $('ev-cnt-fotos').textContent = String(fotos.length);
+        if ($('ev-cnt-videos')) $('ev-cnt-videos').textContent = String(videos.length);
+        $('lbl-btn-ev-fotos')?.classList.toggle('disabled', fotos.length >= 4 || state.uploadingEvidencias > 0);
+        $('lbl-btn-ev-video')?.classList.toggle('disabled', videos.length >= 1 || state.uploadingEvidencias > 0);
+
+        const tipEl = $('ev-sub-tip');
+        if (tipEl) {
+            const motTxt = `${state.motivoBase || ''} ${$('inp-motivo-detalle')?.value || ''}`.toLowerCase();
+            if (/plaga|bicho|mal estado|humedad|olor|envase/.test(motTxt)) {
+                tipEl.textContent = 'Recomendado si lo tenés a mano: 1 foto del producto/bulto, 1 foto de la etiqueta del lote y opcional 1 video corto de hasta 15 seg.';
+            } else {
+                tipEl.textContent = 'Sumá fotos del producto o etiqueta, o un video corto de hasta 15 seg para agilizar la revisión.';
+            }
+        }
+
+        const gal = $('ev-gallery-list');
+        if (!gal) return;
+        gal.innerHTML = state.evidencias.map(ev => {
+            const urlFile = `/api/public/retiro/${encodeURIComponent(HASH)}/evidencia/${encodeURIComponent(ev.evidencia_uid)}`;
+            const urlPoster = `/api/public/retiro/${encodeURIComponent(HASH)}/evidencia/${encodeURIComponent(ev.evidencia_uid)}/poster`;
+            const mediaHtml = ev.tipo_media === 'video'
+                ? `<video controls playsinline preload="metadata" poster="${esc(urlPoster)}" src="${esc(urlFile)}"></video>`
+                : `<img src="${esc(urlFile)}" alt="Foto evidencia">`;
+            const metaTxt = ev.tipo_media === 'video'
+                ? `🎥 ${ev.duration_sec || 0}s${ev.recortado_max_sec ? ' (15s)' : ''}`
+                : `📷 ${ev.categoria === 'etiqueta_lote' ? 'Etiqueta' : (ev.categoria === 'envase' ? 'Envase' : 'Producto')}`;
+            return `
+                <div class="ret-ev-item">
+                    ${mediaHtml}
+                    <button type="button" class="ret-ev-del" data-del-uid="${esc(ev.evidencia_uid)}" title="Quitar">✕</button>
+                    <div class="ret-ev-item-meta">${esc(metaTxt)}</div>
+                </div>
+            `;
+        }).join('');
+
+        gal.querySelectorAll('[data-del-uid]').forEach(btn => {
+            btn.onclick = async () => {
+                const uid = btn.getAttribute('data-del-uid');
+                try {
+                    const res = await fetch(`/api/public/retiro/${encodeURIComponent(HASH)}/evidencia/${encodeURIComponent(uid)}`, { method: 'DELETE' });
+                    if (res.ok) {
+                        state.evidencias = state.evidencias.filter(x => x.evidencia_uid !== uid);
+                        renderEvidenciasStep5();
+                        renderResumenFinal($('resumen-final-card'));
+                    }
+                } catch (_) {}
+            };
+        });
+    }
+
+    function leerDuracionVideoLocal(file) {
+        return new Promise((resolve) => {
+            try {
+                const url = URL.createObjectURL(file);
+                const v = document.createElement('video');
+                v.preload = 'metadata';
+                v.onloadedmetadata = () => {
+                    const d = Number(v.duration || 0);
+                    URL.revokeObjectURL(url);
+                    resolve(Number.isFinite(d) ? d : 0);
+                };
+                v.onerror = () => {
+                    URL.revokeObjectURL(url);
+                    resolve(0);
+                };
+                v.src = url;
+            } catch (_) {
+                resolve(0);
+            }
+        });
+    }
+
+    function mostrarAvisoEvidencia(msg) {
+        const box = $('ev-notice-inline');
+        if (!box) return;
+        if (!msg) {
+            box.classList.add('hidden');
+            box.textContent = '';
+            return;
+        }
+        box.textContent = msg;
+        box.classList.remove('hidden');
+    }
+
+    function subirArchivoEvidenciaPublica(file) {
+        return new Promise((resolve) => {
+            state.uploadingEvidencias += 1;
+            const progBox = $('ev-upload-status');
+            const progTxt = $('ev-upload-text');
+            const progBar = $('ev-upload-bar');
+            progBox?.classList.remove('hidden');
+            if (progTxt) progTxt.textContent = `Subiendo ${file.name}...`;
+            if (progBar) progBar.style.width = '5%';
+            renderEvidenciasStep5();
+            actualizarUI();
+
+            const fd = new FormData();
+            fd.append('archivo', file);
+            fd.append('categoria', state.evCategoria || 'defecto');
+            const artSug = state.lookupResult?.found ? state.lookupResult.articulo_numero : '';
+            const codInf = String($('inp-cod-articulo')?.value || '').trim();
+            const loteInf = String($('inp-num-lote')?.value || '').trim();
+            if (artSug || codInf) fd.append('articulo_numero', artSug || codInf);
+            if (loteInf) fd.append('numero_lote', loteInf);
+
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', `/api/public/retiro/${encodeURIComponent(HASH)}/evidencia`, true);
+            xhr.upload.onprogress = (ev) => {
+                if (ev.lengthComputable && progBar) {
+                    const pct = Math.min(95, Math.max(8, Math.round((ev.loaded / ev.total) * 100)));
+                    progBar.style.width = `${pct}%`;
+                    if (progTxt) progTxt.textContent = pct >= 95 ? 'Procesando archivo en servidor...' : `Subiendo... ${pct}%`;
+                }
+            };
+            xhr.onload = () => {
+                state.uploadingEvidencias = Math.max(0, state.uploadingEvidencias - 1);
+                if (state.uploadingEvidencias === 0) progBox?.classList.add('hidden');
+                try {
+                    const json = JSON.parse(xhr.responseText || '{}');
+                    if (xhr.status >= 200 && xhr.status < 300 && json.success && json.evidencia) {
+                        state.evidencias.push(json.evidencia);
+                        if (json.evidencia.recortado_max_sec) {
+                            mostrarAvisoEvidencia('El video superaba los 15 seg y fue recortado automáticamente a los primeros 15 segundos.');
+                        }
+                    } else {
+                        mostrarAvisoEvidencia(json.error || 'No se pudo subir el archivo.');
+                    }
+                } catch (_) {
+                    mostrarAvisoEvidencia('Error procesando respuesta del servidor.');
+                }
+                renderEvidenciasStep5();
+                renderResumenFinal($('resumen-final-card'));
+                actualizarUI();
+                resolve();
+            };
+            xhr.onerror = () => {
+                state.uploadingEvidencias = Math.max(0, state.uploadingEvidencias - 1);
+                if (state.uploadingEvidencias === 0) progBox?.classList.add('hidden');
+                mostrarAvisoEvidencia('Error de conexión al subir la evidencia. Podés reintentar o confirmar igual sin subir archivos.');
+                renderEvidenciasStep5();
+                actualizarUI();
+                resolve();
+            };
+            xhr.send(fd);
+        });
     }
 
     async function buscarArticuloPorCodigo(codigoRaw) {
@@ -430,13 +603,18 @@
             $('btn-toggle-sin-etiqueta').classList.toggle('active', state.sinDatosEtiqueta);
             $('box-inputs-etiqueta').classList.remove('hidden');
         }
-        if (state.step === 5) renderResumenFinal($('resumen-final-card'));
+        if (state.step === 5) {
+            renderResumenFinal($('resumen-final-card'));
+            renderEvidenciasStep5();
+        }
 
         const btnNext = $('btn-next');
         btnNext.disabled = !validarPasoActual();
         if (state.step === TOTAL_STEPS) {
             btnNext.classList.add('confirm');
-            btnNext.textContent = state.submitting ? 'Guardando...' : '✅ Confirmar Pre-retiro';
+            btnNext.textContent = state.uploadingEvidencias > 0
+                ? 'Subiendo evidencia...'
+                : (state.submitting ? 'Guardando...' : '✅ Confirmar Pre-retiro');
         } else {
             btnNext.classList.remove('confirm');
             btnNext.textContent = 'Continuar →';
@@ -631,6 +809,7 @@
                 state.motivoSinEtiqChip = det.motivo_sin_etiqueta;
             }
         }
+        state.evidencias = Array.isArray(d.evidencias) ? d.evidencias.slice() : [];
     }
 
     function bindEvents() {
@@ -754,6 +933,48 @@
                     setTimeout(() => { $('btn-qr-copy-link').textContent = '📋 Copiar enlace'; }, 2000);
                 } catch (_) {}
             };
+        }
+
+        if ($('inp-ev-fotos')) {
+            $('inp-ev-fotos').addEventListener('change', async (e) => {
+                const files = Array.from(e.target.files || []);
+                e.target.value = '';
+                mostrarAvisoEvidencia('');
+                for (const file of files) {
+                    const actuales = state.evidencias.filter(x => x.tipo_media === 'foto').length;
+                    if (actuales >= 4) {
+                        mostrarAvisoEvidencia('Máximo 4 fotos por retiro alcanzado.');
+                        break;
+                    }
+                    if (file.size > 12 * 1024 * 1024) {
+                        mostrarAvisoEvidencia(`La foto "${file.name}" supera los 12 MB permitidos.`);
+                        continue;
+                    }
+                    await subirArchivoEvidenciaPublica(file);
+                }
+            });
+        }
+
+        if ($('inp-ev-video')) {
+            $('inp-ev-video').addEventListener('change', async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                mostrarAvisoEvidencia('');
+                if (!file) return;
+                if (state.evidencias.some(x => x.tipo_media === 'video')) {
+                    mostrarAvisoEvidencia('Ya cargaste 1 video. Eliminá el actual si querés subir otro.');
+                    return;
+                }
+                if (file.size > 35 * 1024 * 1024) {
+                    mostrarAvisoEvidencia('El video supera los 35 MB permitidos.');
+                    return;
+                }
+                const dur = await leerDuracionVideoLocal(file);
+                if (dur > 15.4) {
+                    mostrarAvisoEvidencia(`El video dura ${Math.round(dur)}s: se conservarán automáticamente los primeros 15 segundos.`);
+                }
+                await subirArchivoEvidenciaPublica(file);
+            });
         }
     }
 

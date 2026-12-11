@@ -66,4 +66,13 @@ router.post('/:id/revertir-envio',
     tratamientosController.revertirEnvio
 );
 
+// 8. Evidencias multimedia protegidas (Admin / Chofer) y Descarga Anónima para Proveedor
+router.get('/:id/evidencias', validateSessionOChofer, tratamientosController.listarEvidenciasInterno);
+router.post('/:id/evidencias', validateSessionOChofer, tratamientosController.middlewareUploadEvidencia, tratamientosController.subirEvidenciaInterno);
+router.patch('/evidencias/:uid', auth.validateSession, tratamientosController.actualizarEvidenciaInterno);
+router.delete('/evidencias/:uid', auth.validateSession, tratamientosController.eliminarEvidenciaInterno);
+router.get('/evidencias/:uid/archivo', validateSessionOChofer, tratamientosController.verArchivoEvidenciaInterno);
+router.get('/evidencias/:uid/poster', validateSessionOChofer, tratamientosController.verPosterEvidenciaInterno);
+router.get('/evidencias/:uid/descarga-anonima', auth.validateSession, tratamientosController.descargarEvidenciaAnonimaInterno);
+
 module.exports = router;

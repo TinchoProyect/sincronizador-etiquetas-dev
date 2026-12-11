@@ -1,10 +1,27 @@
 const pool = require('../config/database');
+const os = require('os');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const multer = require('multer');
 const { asegurarCheckDescarteMantenimiento } = require('../migrations/asegurarCheckDescarteMantenimiento');
 const {
     asegurarEsquemaDescartesMantenimiento,
     normalizarMotivoDescarte,
     calcularCostoDescarteParaMovimiento
 } = require('../migrations/asegurarEsquemaDescartesMantenimiento');
+const {
+    MAX_VIDEO_UPLOAD_BYTES,
+    agregarFotoEvidencia,
+    agregarVideoEvidencia,
+    listarEvidencias,
+    obtenerEvidenciaPorUid,
+    actualizarEvidencia,
+    eliminarEvidencia,
+    resolverRutaAbsolutaSegura,
+    servirArchivoConRange,
+    enviarDescargaAnonimaProveedor
+} = require('../../logistica/services/retirosEvidenciasService');
 
 /**
  * Servicio modular de Higiene Visual para registros en Mantenimiento.
@@ -124,7 +141,8 @@ async function getStockMantenimiento(req, res) {
             orRetiroRes,
             origPresRes,
             origFacRes,
-            otDetallesRes
+            otDetallesRes,
+            evCountRes
         ] = await Promise.all([
             artUppers.length > 0
                 ? pool.query(
@@ -236,8 +254,29 @@ async function getStockMantenimiento(req, res) {
                      ORDER BY d.id DESC`,
                     [otIds]
                 )
+                : emptyPromise,
+            otIds.length > 0
+                ? pool.query(
+                    `SELECT id_orden_tratamiento,
+                            COUNT(*) FILTER (WHERE tipo_media = 'foto')::int AS fotos,
+                            COUNT(*) FILTER (WHERE tipo_media = 'video')::int AS videos,
+                            COUNT(*)::int AS total
+                     FROM public.retiros_evidencias
+                     WHERE activo = true AND id_orden_tratamiento = ANY($1::int[])
+                     GROUP BY id_orden_tratamiento`,
+                    [otIds]
+                )
                 : emptyPromise
         ]);
+
+        const evCountByOrdenId = new Map();
+        for (const evc of evCountRes.rows) {
+            evCountByOrdenId.set(Number(evc.id_orden_tratamiento), {
+                fotos: Number(evc.fotos || 0),
+                videos: Number(evc.videos || 0),
+                total: Number(evc.total || 0)
+            });
+        }
 
         const otDetalleByOrdenId = new Map();
         for (const otd of otDetallesRes.rows) {
@@ -519,6 +558,7 @@ async function getStockMantenimiento(req, res) {
 
             const usuarioClean = r.usuario_raw && String(r.usuario_raw).trim() !== '' ? String(r.usuario_raw).trim() : null;
             const otDet = r.id_orden_tratamiento ? (otDetalleByOrdenId.get(Number(r.id_orden_tratamiento)) || null) : null;
+            const evCounts = r.id_orden_tratamiento ? (evCountByOrdenId.get(Number(r.id_orden_tratamiento)) || null) : null;
 
             return {
                 id: movId,
@@ -534,6 +574,9 @@ async function getStockMantenimiento(req, res) {
                 sin_datos_etiqueta: otDet ? Boolean(otDet.sin_datos_etiqueta) : false,
                 motivo_sin_etiqueta: otDet ? (otDet.motivo_sin_etiqueta || null) : null,
                 tipo_bulto: otDet ? (otDet.tipo_bulto || 'Bolsa') : null,
+                evidencias_fotos_count: evCounts ? evCounts.fotos : 0,
+                evidencias_videos_count: evCounts ? evCounts.videos : 0,
+                evidencias_count: evCounts ? evCounts.total : 0,
                 ingrediente_id: r.ingrediente_id,
                 id_orden_tratamiento: r.id_orden_tratamiento,
                 hash: r.hash,
@@ -4325,6 +4368,14 @@ const asignarArticuloOficial = async (req, res) => {
                     WHERE id_orden_tratamiento = $2
                 `, [skuOficial, id_orden_tratamiento]);
             }
+
+            await client.query(`
+                UPDATE public.retiros_evidencias
+                SET articulo_numero = $1,
+                    id_mantenimiento_movimiento = COALESCE(id_mantenimiento_movimiento, $2)
+                WHERE id_orden_tratamiento = $3
+                  AND activo = true
+            `, [skuOficial, movimiento_id, id_orden_tratamiento]);
         }
 
         await client.query('COMMIT');
@@ -5248,5 +5299,127 @@ module.exports = {
     generarReporteTrazabilidadDatos,
     transformarConIngrediente,
     corregirRecepcionRT,
-    desasignarArticuloOficial
+    desasignarArticuloOficial,
+    middlewareUploadEvidenciaMant: multer({
+        storage: multer.diskStorage({
+            destination: (_req, _file, cb) => cb(null, os.tmpdir()),
+            filename: (_req, file, cb) => {
+                const rawExt = path.extname(String(file.originalname || '')).replace(/[^a-zA-Z0-9.]/g, '').slice(0, 10) || '.bin';
+                cb(null, `lamda_mant_ev_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${rawExt}`);
+            }
+        }),
+        limits: { fileSize: MAX_VIDEO_UPLOAD_BYTES, files: 1 }
+    }).single('archivo'),
+    listarEvidenciasRetiroMant: async (req, res) => {
+        try {
+            const ordenId = parseInt(req.params.ordenId, 10);
+            if (!Number.isInteger(ordenId) || ordenId <= 0) {
+                return res.status(400).json({ success: false, error: 'ID de orden inválido.' });
+            }
+            const ord = await pool.query('SELECT id, codigo_qr_hash FROM public.ordenes_tratamiento WHERE id = $1 LIMIT 1', [ordenId]);
+            const hash = ord.rows[0]?.codigo_qr_hash || '';
+            const items = await listarEvidencias(pool, { idOrden: ordenId, codigoQrHash: hash });
+            return res.json({ success: true, items });
+        } catch (err) {
+            return res.status(500).json({ success: false, error: err.message });
+        }
+    },
+    subirEvidenciaRetiroMant: async (req, res) => {
+        try {
+            const ordenId = parseInt(req.params.ordenId, 10);
+            if (!Number.isInteger(ordenId) || ordenId <= 0) {
+                if (req.file?.path && fs.existsSync(req.file.path)) fs.promises.unlink(req.file.path).catch(() => {});
+                return res.status(400).json({ success: false, error: 'ID de orden inválido.' });
+            }
+            if (!req.file || !req.file.path) {
+                return res.status(400).json({ success: false, error: 'No se recibió archivo en el campo "archivo".' });
+            }
+            const ordRes = await pool.query(
+                `SELECT o.id, o.codigo_qr_hash, d.articulo_numero, d.articulo_numero_sugerido, d.codigo_articulo_informado, d.numero_lote_informado, d.motivo,
+                        (SELECT mm.id FROM public.mantenimiento_movimientos mm WHERE mm.id_orden_tratamiento = o.id ORDER BY mm.id DESC LIMIT 1) AS mov_id
+                 FROM public.ordenes_tratamiento o
+                 LEFT JOIN public.ordenes_tratamiento_detalles d ON d.id_orden_tratamiento = o.id
+                 WHERE o.id = $1
+                 ORDER BY d.id DESC
+                 LIMIT 1`,
+                [ordenId]
+            );
+            if (ordRes.rowCount === 0) {
+                if (fs.existsSync(req.file.path)) fs.promises.unlink(req.file.path).catch(() => {});
+                return res.status(404).json({ success: false, error: 'Orden de retiro no encontrada.' });
+            }
+            const ord = ordRes.rows[0];
+            const mime = String(req.file.mimetype || '').toLowerCase();
+            const ext = path.extname(String(req.file.originalname || '')).toLowerCase();
+            const isImg = mime.startsWith('image/') || ['.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'].includes(ext);
+            const isVid = mime.startsWith('video/') || ['.mp4', '.mov', '.webm', '.m4v', '.3gp', '.mkv'].includes(ext);
+            if (!isImg && !isVid) {
+                if (fs.existsSync(req.file.path)) fs.promises.unlink(req.file.path).catch(() => {});
+                return res.status(400).json({ success: false, error: 'Formato no soportado.' });
+            }
+            const payload = {
+                idOrden: ord.id,
+                codigoQrHash: ord.codigo_qr_hash || `ord_${ord.id}`,
+                idMantenimientoMovimiento: ord.mov_id || null,
+                categoria: req.body?.categoria || 'planta_mantenimiento',
+                origenCarga: 'MANTENIMIENTO',
+                articuloNumero: ord.articulo_numero || ord.articulo_numero_sugerido || ord.codigo_articulo_informado || null,
+                numeroLote: ord.numero_lote_informado || null,
+                motivoTecnico: ord.motivo || null
+            };
+            const evidencia = isImg
+                ? await agregarFotoEvidencia(pool, { ...payload, filePath: req.file.path })
+                : await agregarVideoEvidencia(pool, { ...payload, tempFilePath: req.file.path });
+            return res.status(201).json({ success: true, evidencia });
+        } catch (err) {
+            if (req.file?.path && fs.existsSync(req.file.path)) fs.promises.unlink(req.file.path).catch(() => {});
+            return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+        }
+    },
+    actualizarEvidenciaMant: async (req, res) => {
+        try {
+            const updated = await actualizarEvidencia(pool, req.params.uid, {
+                apto_proveedor: req.body?.apto_proveedor,
+                categoria: req.body?.categoria
+            });
+            return res.json({ success: true, evidencia: updated });
+        } catch (err) {
+            return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+        }
+    },
+    eliminarEvidenciaMant: async (req, res) => {
+        try {
+            const del = await eliminarEvidencia(pool, req.params.uid);
+            return res.json({ success: true, ...del });
+        } catch (err) {
+            return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+        }
+    },
+    verArchivoEvidenciaMant: async (req, res) => {
+        try {
+            const ev = await obtenerEvidenciaPorUid(pool, req.params.uid);
+            if (!ev) return res.status(404).json({ success: false, error: 'Evidencia no encontrada.' });
+            return servirArchivoConRange(req, res, resolverRutaAbsolutaSegura(ev.ruta_relativa), ev.mime_type || 'application/octet-stream');
+        } catch (err) {
+            return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+        }
+    },
+    verPosterEvidenciaMant: async (req, res) => {
+        try {
+            const ev = await obtenerEvidenciaPorUid(pool, req.params.uid);
+            if (!ev || !ev.poster_ruta_relativa) return res.status(404).json({ success: false, error: 'Poster no encontrado.' });
+            return servirArchivoConRange(req, res, resolverRutaAbsolutaSegura(ev.poster_ruta_relativa), 'image/webp');
+        } catch (err) {
+            return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+        }
+    },
+    descargarEvidenciaAnonimaMant: async (req, res) => {
+        try {
+            const ev = await obtenerEvidenciaPorUid(pool, req.params.uid);
+            if (!ev) return res.status(404).json({ success: false, error: 'Evidencia no encontrada.' });
+            return await enviarDescargaAnonimaProveedor(req, res, ev);
+        } catch (err) {
+            return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+        }
+    }
 };

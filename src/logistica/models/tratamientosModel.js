@@ -5,6 +5,7 @@ const {
     obtenerDomicilioPredeterminadoCliente,
     buscarArticuloPorCodigoCanonico
 } = require('../services/retirosCheckinService');
+const { sincronizarMetadatosEvidenciasOrden } = require('../services/retirosEvidenciasService');
 
 class TratamientosModel {
     /**
@@ -225,6 +226,14 @@ class TratamientosModel {
                 });
             }
 
+            await sincronizarMetadatosEvidenciasOrden(client, {
+                idOrden: orden.id,
+                codigoQrHash: hash,
+                articuloNumero: sugNum || artNumeroFinal || null,
+                numeroLote: numero_lote_informado || null,
+                motivoTecnico: motivo || null
+            });
+
             await client.query('COMMIT');
             return {
                 success: true,
@@ -365,6 +374,14 @@ class TratamientosModel {
                     origen: 'CHECKIN_CHOFER'
                 });
             }
+
+            await sincronizarMetadatosEvidenciasOrden(client, {
+                idOrden: orden.id,
+                codigoQrHash: hash,
+                articuloNumero: sugNum || artNumeroFinal || null,
+                numeroLote: numero_lote_informado || null,
+                motivoTecnico: motivo || null
+            });
 
             await client.query('COMMIT');
             return {

@@ -3791,6 +3791,11 @@
                     } else if (item.sin_datos_etiqueta || p0.sin_datos_etiqueta) {
                         chips.push(`<span class="mant-chip mant-chip-obs">⚠️ Sin etiqueta: ${escapeHtmlMant(item.motivo_sin_etiqueta || p0.motivo_sin_etiqueta || 'S/D')}</span>`);
                     }
+                    if (item.id_orden_tratamiento && Number(item.evidencias_count || 0) > 0) {
+                        const fCnt = Number(item.evidencias_fotos_count || 0);
+                        const vCnt = Number(item.evidencias_videos_count || 0);
+                        chips.push(`<button type="button" class="mant-chip" onclick="window.RetirosEvidenciasLightbox?.abrir({ ordenId: ${Number(item.id_orden_tratamiento)}, titulo: '${escapeHtmlMant(item.cliente_nombre || '')} · ${escapeHtmlMant(item.articulo_numero || item.articulo_sugerido_numero || 'Sin SKU')}', modo: 'mantenimiento', permitirSubirPlanta: true, onChange: () => cargarStockMantenimiento() })" style="cursor:pointer; background:#e0f2fe; border-color:#38bdf8; color:#0369a1; font-weight:700;" title="Abrir galería de evidencia y descarga anónima para proveedor">📎 Evidencia (${fCnt} fotos · ${vCnt} video)</button>`);
+                    }
                     if (p0.motivo) chips.push(`<span class="mant-chip mant-chip-obs" title="${escapeHtmlMant(p0.motivo)}">💬 ${escapeHtmlMant(p0.motivo)}</span>`);
                     if (p0.chofer && p0.chofer !== 'N/A') chips.push(`<span class="mant-chip">👤 Chofer: ${escapeHtmlMant(p0.chofer)}</span>`);
                     if (p0.responsable && p0.responsable !== 'N/A') chips.push(`<span class="mant-chip">🤝 Resp: ${escapeHtmlMant(p0.responsable)}${p0.responsable_cargo ? ` (${escapeHtmlMant(p0.responsable_cargo)})` : ''}</span>`);
@@ -3892,6 +3897,9 @@
                     }
                 } else if (item.tipo_movimiento === 'RETIRO_TRATAMIENTO') {
                     const commonRtTools = `
+                        <button type="button" onclick="cerrarMenusAccion(); window.RetirosEvidenciasLightbox?.abrir({ ordenId: ${item.id_orden_tratamiento || 'null'}, titulo: '${escapeHtmlMant(item.cliente_nombre || '')} · ${escapeHtmlMant(item.articulo_numero || item.articulo_sugerido_numero || 'Sin SKU')}', modo: 'mantenimiento', permitirSubirPlanta: true, onChange: () => cargarStockMantenimiento() })" style="color: #0369a1; font-weight:700;" ${item.id_orden_tratamiento ? '' : 'disabled'}>
+                            📷 Evidencias / Fotos Planta (${Number(item.evidencias_count || 0)})
+                        </button>
                         <button type="button" onclick="cerrarMenusAccion(); descargarReporteArribo(${item.id})" style="color: #4f46e5;">
                             📄 Comprobante de Arribo
                         </button>
@@ -6966,6 +6974,7 @@
             }
         });
     </script>
+    <script src="/shared/retiros-evidencias-lightbox.js?v=20261211_retiros_v3"></script>
 </body>
 
 </html>

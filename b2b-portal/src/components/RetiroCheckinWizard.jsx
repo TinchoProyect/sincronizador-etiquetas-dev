@@ -1,9 +1,9 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import QRCode from 'qrcode';
 import {
   Package, User, Phone, CheckCircle2, ArrowLeft, ArrowRight,
   RotateCcw, Tag, AlertTriangle, ArrowLeftRight, QrCode,
-  Printer, MessageCircle, Copy, X
+  Printer, MessageCircle, Copy, X, Camera, Video, Trash2
 } from 'lucide-react';
 import { abrirRotuloRetiroImprimible } from '../utils/rotuloRetiroPrint';
 
@@ -112,6 +112,7 @@ export default function RetiroCheckinWizard({
   clienteNombre = '',
   qrUrl = '',
   apiBaseUrl = '',
+  authToken = '',
   esCreacionAutonoma = false,
   onSave,
   onClose,
@@ -122,10 +123,21 @@ export default function RetiroCheckinWizard({
   const [completado, setCompletado] = useState(false);
   const [savedRecord, setSavedRecord] = useState(retiro);
 
+  const [evidencias, setEvidencias] = useState(() => Array.isArray(retiro?.evidencias) ? retiro.evidencias : []);
+  const [evCategoria, setEvCategoria] = useState('defecto');
+  const [uploadingCount, setUploadingCount] = useState(0);
+  const [uploadPct, setUploadPct] = useState(0);
+  const [uploadNotice, setUploadNotice] = useState('');
+
   const [showQrModal, setShowQrModal] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [qrUrlActivo, setQrUrlActivo] = useState(qrUrl || '');
   const [copiedQr, setCopiedQr] = useState(false);
+
+  const prevRetiroIdRef = useRef(retiro?.id ?? null);
+  const prevRetiroHashRef = useRef(retiro?.codigo_qr_hash ?? '');
+  const stagingHashRef = useRef(retiro?.codigo_qr_hash || `b2b${Date.now().toString(16)}${Math.random().toString(16).slice(2, 14)}`);
+  const activeHash = savedRecord?.codigo_qr_hash || retiro?.codigo_qr_hash || stagingHashRef.current;
 
   const [searchCatalogo, setSearchCatalogo] = useState(retiro.descripcion_externa || '');
   const [showCatalogoDropdown, setShowCatalogoDropdown] = useState(false);
@@ -191,12 +203,48 @@ export default function RetiroCheckinWizard({
   const [formData, setFormData] = useState(() => buildInitialForm(retiro));
 
   useEffect(() => {
-    setFormData(buildInitialForm(retiro));
-    setSearchCatalogo(retiro?.descripcion_externa || '');
-    setQrUrlActivo(qrUrl || '');
-    setQrDataUrl('');
-    setSavedRecord(retiro);
+    const prevId = prevRetiroIdRef.current;
+    const prevHash = prevRetiroHashRef.current;
+    const nextId = retiro?.id ?? null;
+    const nextHash = retiro?.codigo_qr_hash ?? '';
+
+    if (qrUrl) setQrUrlActivo(qrUrl);
+    setSavedRecord(prev => ({ ...prev, ...retiro }));
+
+    // Bonus fix: si pasó de nueva devolución autónoma (id null) a borrador QR (id generado),
+    // NO pisar los campos tipeados por el usuario ni resetear al Paso 1.
+    const esTransicionBorradorQr = (prevId === null && nextId !== null);
+    if (esTransicionBorradorQr) {
+      prevRetiroIdRef.current = nextId;
+      prevRetiroHashRef.current = nextHash;
+      return;
+    }
+
+    if (prevId !== nextId || prevHash !== nextHash) {
+      prevRetiroIdRef.current = nextId;
+      prevRetiroHashRef.current = nextHash;
+      setFormData(buildInitialForm(retiro));
+      setSearchCatalogo(retiro?.descripcion_externa || '');
+      setQrDataUrl('');
+      setEvidencias(Array.isArray(retiro?.evidencias) ? retiro.evidencias : []);
+    }
   }, [retiro?.id, retiro?.codigo_qr_hash, qrUrl]);
+
+  useEffect(() => {
+    const cleanApi = String(apiBaseUrl || '').replace(/\/+$/, '');
+    if (!cleanApi || !activeHash) return;
+    let cancelado = false;
+    (async () => {
+      try {
+        const res = await fetch(`${cleanApi}/api/public/retiro/${encodeURIComponent(activeHash)}/evidencias`);
+        const json = await res.json();
+        if (!cancelado && res.ok && json.success && Array.isArray(json.items)) {
+          setEvidencias(prev => (prev.length > 0 ? prev : json.items));
+        }
+      } catch (_) {}
+    })();
+    return () => { cancelado = true; };
+  }, [apiBaseUrl, activeHash]);
 
   // Live lookup en Paso 4: catálogo local -> fallback API pública si disponible
   useEffect(() => {
@@ -287,9 +335,160 @@ export default function RetiroCheckinWizard({
       if (!formData.sinDatosEtiqueta) return false;
       return formData.motivoSinEtiqueta.trim().length >= 3;
     }
-    if (step === 5) return !submitting;
+    if (step === 5) return !submitting && uploadingCount === 0;
     return false;
   })();
+
+  const leerDuracionVideo = (file) => new Promise((resolve) => {
+    try {
+      const objUrl = URL.createObjectURL(file);
+      const vid = document.createElement('video');
+      vid.preload = 'metadata';
+      vid.onloadedmetadata = () => {
+        const d = Number(vid.duration || 0);
+        URL.revokeObjectURL(objUrl);
+        resolve(Number.isFinite(d) ? d : 0);
+      };
+      vid.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(0);
+      };
+      vid.src = objUrl;
+    } catch (_) {
+      resolve(0);
+    }
+  });
+
+  const subirArchivoEvidencia = (file) => new Promise((resolve) => {
+    const cleanApi = String(apiBaseUrl || '').replace(/\/+$/, '');
+    if (!cleanApi) {
+      setUploadNotice('No hay URL de servidor configurada para subir archivos.');
+      resolve();
+      return;
+    }
+
+    const enviarXhr = (url, conJwt) => new Promise((resXhr) => {
+      const fd = new FormData();
+      fd.append('archivo', file);
+      fd.append('categoria', evCategoria || 'defecto');
+      if (esCreacionAutonoma || conJwt) {
+        fd.append('codigo_qr_hash', activeHash);
+      }
+      if (lookupResult?.found || formData.codigoArticulo.trim()) {
+        fd.append('articulo_numero', lookupResult?.found ? lookupResult.articulo_numero : formData.codigoArticulo.trim());
+      }
+      if (formData.numeroLote.trim()) {
+        fd.append('numero_lote', formData.numeroLote.trim());
+      }
+      if (motivoFinal) {
+        fd.append('motivo_tecnico', motivoFinal);
+      }
+
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', url, true);
+      if (conJwt && authToken) {
+        xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
+      }
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) {
+          setUploadPct(Math.min(95, Math.max(8, Math.round((ev.loaded / ev.total) * 100))));
+        }
+      };
+      xhr.onload = () => {
+        let json = {};
+        try { json = JSON.parse(xhr.responseText || '{}'); } catch (_) {}
+        resXhr({ status: xhr.status, json });
+      };
+      xhr.onerror = () => resXhr({ status: 0, json: { error: 'Error de red al subir evidencia.' } });
+      xhr.send(fd);
+    });
+
+    (async () => {
+      setUploadingCount(c => c + 1);
+      setUploadPct(6);
+      try {
+        let resp;
+        if (esCreacionAutonoma && authToken) {
+          resp = await enviarXhr(`${cleanApi}/api/public/retiro/b2b-evidencia`, true);
+        } else {
+          resp = await enviarXhr(`${cleanApi}/api/public/retiro/${encodeURIComponent(activeHash)}/evidencia`, false);
+          if (resp.status === 404 && authToken) {
+            resp = await enviarXhr(`${cleanApi}/api/public/retiro/b2b-evidencia`, true);
+          }
+        }
+
+        if (resp.status >= 200 && resp.status < 300 && resp.json?.success && resp.json?.evidencia) {
+          setEvidencias(prev => [...prev, resp.json.evidencia]);
+          if (resp.json.evidencia.recortado_max_sec) {
+            setUploadNotice('El video superaba los 15 seg y fue recortado automáticamente a los primeros 15 segundos.');
+          }
+        } else {
+          setUploadNotice(resp.json?.error || 'No se pudo subir la evidencia.');
+        }
+      } finally {
+        setUploadingCount(c => Math.max(0, c - 1));
+        setUploadPct(0);
+        resolve();
+      }
+    })();
+  });
+
+  const handleSeleccionarFotos = async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    setUploadNotice('');
+    let fotosCount = evidencias.filter(ev => ev.tipo_media === 'foto').length;
+    for (const file of files) {
+      if (fotosCount >= 4) {
+        setUploadNotice('Máximo 4 fotos por retiro alcanzado.');
+        break;
+      }
+      if (file.size > 12 * 1024 * 1024) {
+        setUploadNotice(`La foto "${file.name}" supera los 12 MB permitidos.`);
+        continue;
+      }
+      fotosCount += 1;
+      await subirArchivoEvidencia(file);
+    }
+  };
+
+  const handleSeleccionarVideo = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    setUploadNotice('');
+    if (!file) return;
+    if (evidencias.some(ev => ev.tipo_media === 'video')) {
+      setUploadNotice('Ya cargaste 1 video. Eliminá el actual si querés subir otro.');
+      return;
+    }
+    if (file.size > 35 * 1024 * 1024) {
+      setUploadNotice('El video supera los 35 MB permitidos.');
+      return;
+    }
+    const dur = await leerDuracionVideo(file);
+    if (dur > 15.4) {
+      setUploadNotice(`El video dura ${Math.round(dur)}s: se conservarán automáticamente los primeros 15 segundos.`);
+    }
+    await subirArchivoEvidencia(file);
+  };
+
+  const handleEliminarEvidencia = async (uid) => {
+    const cleanApi = String(apiBaseUrl || '').replace(/\/+$/, '');
+    try {
+      let res = await fetch(`${cleanApi}/api/public/retiro/${encodeURIComponent(activeHash)}/evidencia/${encodeURIComponent(uid)}`, {
+        method: 'DELETE'
+      });
+      if ((res.status === 404 || res.status === 403) && authToken) {
+        res = await fetch(`${cleanApi}/api/public/retiro/b2b-evidencia/${encodeURIComponent(activeHash)}/${encodeURIComponent(uid)}`, {
+          method: 'DELETE',
+          headers: { 'Authorization': `Bearer ${authToken}` }
+        });
+      }
+      if (res.ok) {
+        setEvidencias(prev => prev.filter(ev => ev.evidencia_uid !== uid));
+      }
+    } catch (_) {}
+  };
 
   const catalogoFiltrado = catalogo.filter(item => {
     if (!searchCatalogo.trim()) return false;
@@ -315,7 +514,7 @@ export default function RetiroCheckinWizard({
   const handleOpenQrHandoff = async () => {
     let urlToShow = qrUrlActivo;
     if (!urlToShow && esCreacionAutonoma && typeof onPrepararQrAutonomo === 'function') {
-      const creado = await onPrepararQrAutonomo();
+      const creado = await onPrepararQrAutonomo(activeHash);
       if (creado?.url) {
         urlToShow = creado.url;
         setQrUrlActivo(urlToShow);
@@ -363,7 +562,8 @@ export default function RetiroCheckinWizard({
         motivo_sin_etiqueta: motSin,
         articulo_numero_sugerido: artSug?.articulo_numero || null,
         articulo_descripcion_sugerida: artSug?.descripcion || null,
-        articulo_origen_sugerencia: artSug?.origen || null
+        articulo_origen_sugerencia: artSug?.origen || null,
+        codigo_qr_hash: activeHash
       });
       if (result) {
         setSavedRecord(prev => ({ ...prev, ...result }));
@@ -971,6 +1171,138 @@ export default function RetiroCheckinWizard({
             <div><span style={{ color: '#64748b' }}>Motivo:</span> <strong>{motivoFinal}</strong></div>
             <div><span style={{ color: '#64748b' }}>Cantidad:</span> <strong>{formData.bultos} {pluralUnidad(formData.tipoBulto, formData.bultos)} · {kilosTotales} kg totales</strong></div>
             <div><span style={{ color: '#64748b' }}>Art. y Lote:</span> <strong>{etiquetaResumen}</strong></div>
+            {evidencias.length > 0 && (
+              <div><span style={{ color: '#64748b' }}>Evidencia adjunta:</span> <strong style={{ color: '#38bdf8' }}>📎 {evidencias.filter(e => e.tipo_media === 'foto').length} foto(s) · {evidencias.filter(e => e.tipo_media === 'video').length} video</strong></div>
+            )}
+          </div>
+
+          {/* Bloque 100% opcional: Evidencia Visual (Fotos + Video Corto) */}
+          <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '0.85rem', padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.4rem' }}>
+              <div style={{ fontSize: '0.88rem', fontWeight: '800', color: '#f8fafc' }}>
+                📸 Evidencia visual <span style={{ fontSize: '0.72rem', color: '#34d399', background: 'rgba(16, 185, 129, 0.14)', padding: '2px 7px', borderRadius: '999px', marginLeft: '4px' }}>100% opcional</span>
+              </div>
+            </div>
+            <p style={{ margin: 0, fontSize: '0.76rem', color: '#94a3b8', lineHeight: 1.35 }}>
+              Podés sacar o elegir fotos del producto/etiqueta y hasta 1 video corto de 15 seg para acelerar el análisis.
+            </p>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+              {[
+                { id: 'defecto', label: '🐛 Defecto / Producto' },
+                { id: 'etiqueta_lote', label: '🏷️ Etiqueta / Lote' },
+                { id: 'envase', label: '📦 Envase' }
+              ].map(cat => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setEvCategoria(cat.id)}
+                  style={{
+                    padding: '0.3rem 0.6rem',
+                    borderRadius: '999px',
+                    border: '1px solid',
+                    borderColor: evCategoria === cat.id ? '#38bdf8' : '#334155',
+                    background: evCategoria === cat.id ? 'rgba(56, 189, 248, 0.16)' : '#1e293b',
+                    color: evCategoria === cat.id ? '#e0f2fe' : '#94a3b8',
+                    fontSize: '0.72rem',
+                    fontWeight: '700',
+                    cursor: 'pointer'
+                  }}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+              <label
+                style={{
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem',
+                  padding: '0.68rem 0.5rem', borderRadius: '0.65rem',
+                  background: 'rgba(56, 189, 248, 0.14)', border: '1px solid rgba(56, 189, 248, 0.45)',
+                  color: '#7dd3fc', fontSize: '0.8rem', fontWeight: '800',
+                  cursor: (evidencias.filter(e => e.tipo_media === 'foto').length >= 4 || uploadingCount > 0) ? 'not-allowed' : 'pointer',
+                  opacity: (evidencias.filter(e => e.tipo_media === 'foto').length >= 4 || uploadingCount > 0) ? 0.45 : 1
+                }}
+              >
+                <Camera size={16} /> Fotos ({evidencias.filter(e => e.tipo_media === 'foto').length}/4)
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  disabled={evidencias.filter(e => e.tipo_media === 'foto').length >= 4 || uploadingCount > 0}
+                  onChange={handleSeleccionarFotos}
+                  style={{ display: 'none' }}
+                />
+              </label>
+
+              <label
+                style={{
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem',
+                  padding: '0.68rem 0.5rem', borderRadius: '0.65rem',
+                  background: 'rgba(139, 92, 246, 0.16)', border: '1px solid rgba(167, 139, 250, 0.45)',
+                  color: '#ddd6fe', fontSize: '0.8rem', fontWeight: '800',
+                  cursor: (evidencias.some(e => e.tipo_media === 'video') || uploadingCount > 0) ? 'not-allowed' : 'pointer',
+                  opacity: (evidencias.some(e => e.tipo_media === 'video') || uploadingCount > 0) ? 0.45 : 1
+                }}
+              >
+                <Video size={16} /> Video ({evidencias.filter(e => e.tipo_media === 'video').length}/1 · 15s)
+                <input
+                  type="file"
+                  accept="video/*"
+                  disabled={evidencias.some(e => e.tipo_media === 'video') || uploadingCount > 0}
+                  onChange={handleSeleccionarVideo}
+                  style={{ display: 'none' }}
+                />
+              </label>
+            </div>
+
+            {uploadingCount > 0 && (
+              <div style={{ background: 'rgba(37, 99, 235, 0.16)', border: '1px solid #3b82f6', borderRadius: '0.6rem', padding: '0.5rem 0.7rem' }}>
+                <div style={{ fontSize: '0.74rem', fontWeight: '700', color: '#93c5fd', marginBottom: '0.3rem' }}>
+                  {uploadPct >= 95 ? 'Procesando archivo en servidor...' : `Subiendo evidencia... ${uploadPct}%`}
+                </div>
+                <div style={{ height: '6px', background: '#1e293b', borderRadius: '999px', overflow: 'hidden' }}>
+                  <div style={{ width: `${uploadPct}%`, height: '100%', background: '#38bdf8', transition: 'width 0.2s ease' }} />
+                </div>
+              </div>
+            )}
+
+            {uploadNotice && (
+              <div style={{ background: 'rgba(245, 158, 11, 0.14)', border: '1px solid #f59e0b', borderRadius: '0.6rem', padding: '0.5rem 0.65rem', fontSize: '0.75rem', color: '#fde68a', fontWeight: '600' }}>
+                {uploadNotice}
+              </div>
+            )}
+
+            {evidencias.length > 0 && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))', gap: '0.5rem' }}>
+                {evidencias.map(ev => {
+                  const cleanApi = String(apiBaseUrl || '').replace(/\/+$/, '');
+                  const mediaSrc = `${cleanApi}/api/public/retiro/${encodeURIComponent(activeHash)}/evidencia/${encodeURIComponent(ev.evidencia_uid)}`;
+                  const posterSrc = `${cleanApi}/api/public/retiro/${encodeURIComponent(activeHash)}/evidencia/${encodeURIComponent(ev.evidencia_uid)}/poster`;
+                  return (
+                    <div key={ev.evidencia_uid} style={{ position: 'relative', borderRadius: '0.6rem', overflow: 'hidden', border: '1px solid #334155', background: '#1e293b' }}>
+                      {ev.tipo_media === 'video' ? (
+                        <video controls playsInline preload="metadata" poster={posterSrc} src={mediaSrc} style={{ width: '100%', height: '76px', objectFit: 'cover', display: 'block' }} />
+                      ) : (
+                        <img src={mediaSrc} alt="Evidencia" style={{ width: '100%', height: '76px', objectFit: 'cover', display: 'block' }} />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleEliminarEvidencia(ev.evidencia_uid)}
+                        title="Quitar evidencia"
+                        style={{ position: 'absolute', top: '4px', right: '4px', width: '22px', height: '22px', borderRadius: '999px', border: 'none', background: 'rgba(15, 23, 42, 0.85)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                      >
+                        <Trash2 size={11} />
+                      </button>
+                      <div style={{ padding: '0.22rem 0.38rem', fontSize: '0.66rem', color: '#cbd5e1', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {ev.tipo_media === 'video' ? `🎥 ${ev.duration_sec || 0}s` : `📷 ${ev.categoria === 'etiqueta_lote' ? 'Etiqueta' : 'Producto'}`}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1004,7 +1336,7 @@ export default function RetiroCheckinWizard({
           gap: '0.45rem'
         }}
       >
-        {step === TOTAL_STEPS ? (submitting ? 'Guardando...' : '✅ Confirmar Pre-retiro') : (<>Continuar <ArrowRight size={17} /></>)}
+        {step === TOTAL_STEPS ? (uploadingCount > 0 ? 'Subiendo evidencia...' : (submitting ? 'Guardando...' : '✅ Confirmar Pre-retiro')) : (<>Continuar <ArrowRight size={17} /></>)}
       </button>
 
       {/* Modal QR Handoff */}

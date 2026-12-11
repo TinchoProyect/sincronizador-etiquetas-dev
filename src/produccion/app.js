@@ -116,7 +116,7 @@ app.use('/api/presupuestos', createProxyMiddleware({
 
 // Proxy hacia el módulo de logística
 app.use('/api/logistica', createProxyMiddleware({
-    target: 'http://127.0.0.1:3005/api/logistica',
+    target: `http://127.0.0.1:${process.env.LOGISTICA_PORT || 3005}/api/logistica`,
     changeOrigin: true,
     logLevel: 'debug'
 }));
@@ -1180,6 +1180,9 @@ app.get('/shared/busqueda-articulo-helper.js', (_req, res) => {
 });
 app.get('/shared/franja-horaria-helper.js', (_req, res) => {
     res.sendFile(path.join(__dirname, '../shared/franjaHorariaHelper.js'));
+});
+app.get('/shared/retiros-evidencias-lightbox.js', (_req, res) => {
+    res.sendFile(path.join(__dirname, '../shared/retirosEvidenciasLightbox.js'));
 });
 app.use(express.static(__dirname));
 app.use('/pages', express.static(path.join(__dirname, 'pages')));

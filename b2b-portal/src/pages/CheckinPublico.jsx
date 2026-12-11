@@ -82,7 +82,8 @@ export default function CheckinPublico({ path }) {
           motivo_sin_etiqueta: det.motivo_sin_etiqueta || '',
           articulo_numero_sugerido: det.articulo_numero_sugerido || null,
           articulo_descripcion_sugerida: det.articulo_descripcion_sugerida || null,
-          articulo_origen_sugerencia: det.articulo_origen_sugerencia || null
+          articulo_origen_sugerencia: det.articulo_origen_sugerencia || null,
+          evidencias: Array.isArray(d.evidencias) ? d.evidencias : []
         });
 
         try {

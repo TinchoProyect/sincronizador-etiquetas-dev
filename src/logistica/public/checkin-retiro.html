@@ -7,7 +7,7 @@
     <title>Aviso de Retiro de Mercadería — LAMDA</title>
     <link rel="icon" type="image/png" href="/img/isotipo_L_LAMDA.png">
     <link rel="apple-touch-icon" href="/img/isotipo_L_LAMDA.png">
-    <link rel="stylesheet" href="/css/checkin-retiro-publico.css?v=20261211_retiros_v2">
+    <link rel="stylesheet" href="/css/checkin-retiro-publico.css?v=20261211_retiros_v3">
 </head>
 <body>
     <div id="app-shell" class="ret-shell">
@@ -236,6 +236,42 @@
                 </div>
 
                 <div id="resumen-final-card" class="ret-final-card"></div>
+
+                <!-- Evidencia multimedia 100% opcional (Paso 5) -->
+                <div id="evidencias-step5-card" class="ret-ev-card">
+                    <div class="ret-ev-head">
+                        <div>
+                            <div class="ret-ev-title">📸 Evidencia visual <span class="ret-ev-opt">(100% opcional)</span></div>
+                            <div id="ev-sub-tip" class="ret-ev-sub">
+                                Sumá fotos del producto o etiqueta, o un video corto de hasta 15 seg para agilizar la revisión.
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="ret-ev-cat-row">
+                        <span class="ret-ev-cat-lbl">Qué vas a mostrar:</span>
+                        <div id="ev-cat-chips" class="ret-ev-cat-chips"></div>
+                    </div>
+
+                    <div class="ret-ev-btns">
+                        <label id="lbl-btn-ev-fotos" class="ret-ev-pick-btn">
+                            <span>📷 Fotos (<span id="ev-cnt-fotos">0</span>/4)</span>
+                            <input type="file" id="inp-ev-fotos" accept="image/*" multiple style="display:none;">
+                        </label>
+                        <label id="lbl-btn-ev-video" class="ret-ev-pick-btn vid">
+                            <span>🎥 Video (<span id="ev-cnt-videos">0</span>/1 · máx. 15s)</span>
+                            <input type="file" id="inp-ev-video" accept="video/*" style="display:none;">
+                        </label>
+                    </div>
+
+                    <div id="ev-upload-status" class="ret-ev-progress hidden">
+                        <div id="ev-upload-text" class="ret-ev-progress-txt">Subiendo evidencia...</div>
+                        <div class="ret-ev-bar-track"><div id="ev-upload-bar" class="ret-ev-bar-fill" style="width:0%;"></div></div>
+                    </div>
+
+                    <div id="ev-notice-inline" class="ret-ev-notice hidden"></div>
+                    <div id="ev-gallery-list" class="ret-ev-gallery"></div>
+                </div>
             </section>
 
             <div id="wizard-error-inline" class="ret-inline-err hidden"></div>
@@ -272,6 +308,6 @@
         </div>
     </div>
 
-    <script src="/js/checkin-retiro-publico.js?v=20261211_retiros_v2"></script>
+    <script src="/js/checkin-retiro-publico.js?v=20261211_retiros_v3"></script>
 </body>
 </html>

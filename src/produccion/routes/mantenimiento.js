@@ -63,4 +63,25 @@ router.post('/vincular-presupuesto', mantenimientoCtrl.vincularPresupuesto);
 router.post('/desvincular-presupuesto', mantenimientoCtrl.desvincularPresupuesto);
 router.post('/corregir-recepcion-rt', mantenimientoCtrl.corregirRecepcionRT);
 
+// ---- EVIDENCIAS MULTIMEDIA DE RETIROS EN PLANTA (LEGAJO PROVEEDOR) ----
+router.get('/retiro/:ordenId/evidencias', mantenimientoCtrl.listarEvidenciasRetiroMant);
+router.post('/retiro/:ordenId/evidencias', (req, res, next) => {
+    mantenimientoCtrl.middlewareUploadEvidenciaMant(req, res, (err) => {
+        if (err) {
+            return res.status(400).json({
+                success: false,
+                error: err.code === 'LIMIT_FILE_SIZE'
+                    ? 'El archivo supera el tamaño máximo permitido (35 MB video / 12 MB foto).'
+                    : err.message
+            });
+        }
+        return next();
+    });
+}, mantenimientoCtrl.subirEvidenciaRetiroMant);
+router.patch('/evidencias/:uid', mantenimientoCtrl.actualizarEvidenciaMant);
+router.delete('/evidencias/:uid', mantenimientoCtrl.eliminarEvidenciaMant);
+router.get('/evidencias/:uid/archivo', mantenimientoCtrl.verArchivoEvidenciaMant);
+router.get('/evidencias/:uid/poster', mantenimientoCtrl.verPosterEvidenciaMant);
+router.get('/evidencias/:uid/descarga-anonima', mantenimientoCtrl.descargarEvidenciaAnonimaMant);
+
 module.exports = router;

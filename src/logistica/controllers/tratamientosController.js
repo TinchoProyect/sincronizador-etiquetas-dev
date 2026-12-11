@@ -4,6 +4,10 @@ const QRCode = require('qrcode');
 const TratamientosModel = require('../models/tratamientosModel');
 const { fork } = require('child_process');
 const path = require('path');
+const os = require('os');
+const fs = require('fs');
+const crypto = require('crypto');
+const multer = require('multer');
 const { pool } = require('../config/database');
 const { esModoLaboratorioOSinCredencialesB2B } = require('../../actualizaPrecios/b2bAutoSyncTrigger');
 const {
@@ -18,6 +22,90 @@ const {
     obtenerInfoEnvioOrden,
     registrarEnvioLinkCheckin
 } = require('../services/retirosCheckinService');
+const {
+    MAX_VIDEO_UPLOAD_BYTES,
+    agregarFotoEvidencia,
+    agregarVideoEvidencia,
+    listarEvidencias,
+    obtenerEvidenciaPorUid,
+    actualizarEvidencia,
+    eliminarEvidencia,
+    sincronizarMetadatosEvidenciasOrden,
+    resolverRutaAbsolutaSegura,
+    servirArchivoConRange,
+    enviarDescargaAnonimaProveedor,
+    verificarJwtUsuarioSupabase
+} = require('../services/retirosEvidenciasService');
+
+const _uploadEvidenciaDisco = multer({
+    storage: multer.diskStorage({
+        destination: (_req, _file, cb) => cb(null, os.tmpdir()),
+        filename: (_req, file, cb) => {
+            const rawExt = path.extname(String(file.originalname || '')).replace(/[^a-zA-Z0-9.]/g, '').slice(0, 10) || '.bin';
+            cb(null, `lamda_ret_ev_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${rawExt}`);
+        }
+    }),
+    limits: {
+        fileSize: MAX_VIDEO_UPLOAD_BYTES,
+        files: 1
+    }
+});
+
+function middlewareUploadEvidencia(req, res, next) {
+    return _uploadEvidenciaDisco.single('archivo')(req, res, (err) => {
+        if (err) {
+            if (req.file?.path && fs.existsSync(req.file.path)) {
+                fs.promises.unlink(req.file.path).catch(() => {});
+            }
+            const msg = err.code === 'LIMIT_FILE_SIZE'
+                ? 'El archivo supera el tamaño máximo permitido (35 MB para video / 12 MB para fotos).'
+                : `Error al recibir archivo: ${err.message}`;
+            return res.status(400).json({ success: false, error: msg });
+        }
+        return next();
+    });
+}
+
+function clasificarTipoArchivoSubido(file) {
+    const mime = String(file?.mimetype || '').toLowerCase();
+    const ext = path.extname(String(file?.originalname || '')).toLowerCase();
+    const imgExts = new Set(['.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif', '.avif']);
+    const vidExts = new Set(['.mp4', '.mov', '.webm', '.m4v', '.3gp', '.mkv', '.avi']);
+
+    if (mime.startsWith('image/') || imgExts.has(ext)) return 'foto';
+    if (mime.startsWith('video/') || vidExts.has(ext)) return 'video';
+    return null;
+}
+
+async function despacharEvidenciaSegunTipo({ db, idOrden, codigoQrHash, idMantenimientoMovimiento, categoria, origenCarga, file, articuloNumero, numeroLote, motivoTecnico }) {
+    if (!file || !file.path) {
+        const err = new Error('No se recibió ningún archivo en el campo "archivo".');
+        err.statusCode = 400;
+        throw err;
+    }
+    const tipo = clasificarTipoArchivoSubido(file);
+    if (!tipo) {
+        if (fs.existsSync(file.path)) fs.promises.unlink(file.path).catch(() => {});
+        const err = new Error('Formato no soportado. Subí una foto (JPG, PNG, WebP, HEIC) o un video corto (MP4, MOV, WebM).');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const common = {
+        idOrden,
+        codigoQrHash,
+        idMantenimientoMovimiento,
+        categoria,
+        origenCarga,
+        articuloNumero,
+        numeroLote,
+        motivoTecnico
+    };
+    if (tipo === 'foto') {
+        return agregarFotoEvidencia(db, { ...common, filePath: file.path });
+    }
+    return agregarVideoEvidencia(db, { ...common, tempFilePath: file.path });
+}
 
 const _rateBucketsPublico = new Map();
 function verificarRateLimitPublico(req, limitePorMinuto = 60) {
@@ -511,6 +599,9 @@ async function obtenerRetiroPublico(req, res) {
         const clienteNombreVisible = sesion.cliente_nombre_comercial
             || [sesion.nombre, sesion.apellido].filter(Boolean).join(' ').trim()
             || 'Cliente LAMDA';
+        const evidencias = editable
+            ? await listarEvidencias(pool, { idOrden: sesion.id, codigoQrHash: hash })
+            : [];
 
         return res.json({
             success: true,
@@ -524,6 +615,7 @@ async function obtenerRetiroPublico(req, res) {
                 responsable_cargo: sesion.responsable_cargo || '',
                 responsable_celular: sesion.responsable_celular || '',
                 detalles: sesion.detalles || null,
+                evidencias,
                 whatsapp_empresa: String(process.env.LAMDA_WHATSAPP_CONTACTO || '5492216615746').replace(/\D/g, ''),
                 rotulo_pdf_url: `/api/public/retiro/${encodeURIComponent(hash)}/rotulo-pdf`
             }
@@ -958,7 +1050,306 @@ async function revertirEnvio(req, res) {
     }
 }
 
+async function listarEvidenciasPublico(req, res) {
+    try {
+        const { hash } = req.params;
+        if (!esHashCheckinValido(hash)) {
+            return res.status(404).json({ success: false, error: 'Enlace inválido.' });
+        }
+        const ordRes = await pool.query(
+            'SELECT id, estado_logistico FROM public.ordenes_tratamiento WHERE codigo_qr_hash = $1 LIMIT 1',
+            [hash]
+        );
+        if (ordRes.rowCount > 0) {
+            const ord = ordRes.rows[0];
+            if (!['PENDIENTE_CLIENTE', 'PENDIENTE_VALIDACION'].includes(ord.estado_logistico)) {
+                return res.status(403).json({ success: false, error: 'El retiro ya fue procesado; la evidencia quedó bajo resguardo interno.' });
+            }
+            const items = await listarEvidencias(pool, { idOrden: ord.id, codigoQrHash: hash });
+            return res.json({ success: true, items });
+        }
+        const items = await listarEvidencias(pool, { idOrden: null, codigoQrHash: hash });
+        return res.json({ success: true, items });
+    } catch (err) {
+        console.error('[EVIDENCIA-PUBLICA] Error listando:', err);
+        return res.status(500).json({ success: false, error: 'No se pudieron listar las evidencias.' });
+    }
+}
+
+async function subirEvidenciaPublico(req, res) {
+    try {
+        if (!verificarRateLimitPublico(req, 40)) {
+            if (req.file?.path && fs.existsSync(req.file.path)) fs.promises.unlink(req.file.path).catch(() => {});
+            return res.status(429).json({ success: false, error: 'Demasiadas subidas seguidas. Aguardá unos segundos.' });
+        }
+        const { hash } = req.params;
+        if (!esHashCheckinValido(hash)) {
+            if (req.file?.path && fs.existsSync(req.file.path)) fs.promises.unlink(req.file.path).catch(() => {});
+            return res.status(404).json({ success: false, error: 'Enlace inválido.' });
+        }
+
+        const ordRes = await pool.query(
+            `SELECT o.id, o.estado_logistico, d.articulo_numero_sugerido, d.codigo_articulo_informado, d.numero_lote_informado, d.motivo
+             FROM public.ordenes_tratamiento o
+             LEFT JOIN public.ordenes_tratamiento_detalles d ON d.id_orden_tratamiento = o.id
+             WHERE o.codigo_qr_hash = $1
+             ORDER BY d.id DESC
+             LIMIT 1`,
+            [hash]
+        );
+        if (ordRes.rowCount === 0) {
+            if (req.file?.path && fs.existsSync(req.file.path)) fs.promises.unlink(req.file.path).catch(() => {});
+            return res.status(404).json({ success: false, error: 'Aviso de retiro no encontrado.' });
+        }
+        const ord = ordRes.rows[0];
+        if (!['PENDIENTE_CLIENTE', 'PENDIENTE_VALIDACION'].includes(ord.estado_logistico)) {
+            if (req.file?.path && fs.existsSync(req.file.path)) fs.promises.unlink(req.file.path).catch(() => {});
+            return res.status(403).json({ success: false, error: 'No se puede agregar evidencia pública porque el retiro ya fue procesado.' });
+        }
+
+        const evidencia = await despacharEvidenciaSegunTipo({
+            db: pool,
+            idOrden: ord.id,
+            codigoQrHash: hash,
+            idMantenimientoMovimiento: null,
+            categoria: req.body?.categoria || 'defecto',
+            origenCarga: req.body?.origen_carga || 'CHECKIN_PUBLICO',
+            file: req.file,
+            articuloNumero: req.body?.articulo_numero || ord.articulo_numero_sugerido || ord.codigo_articulo_informado || null,
+            numeroLote: req.body?.numero_lote || ord.numero_lote_informado || null,
+            motivoTecnico: req.body?.motivo_tecnico || ord.motivo || null
+        });
+
+        return res.status(201).json({ success: true, evidencia });
+    } catch (err) {
+        console.error('[EVIDENCIA-PUBLICA] Error subiendo:', err.message);
+        return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+    }
+}
+
+async function verificarAccesoEvidenciaPublica(hash, uid) {
+    if (!esHashCheckinValido(hash)) return { ok: false, status: 404, error: 'Enlace inválido.' };
+    const ev = await obtenerEvidenciaPorUid(pool, uid);
+    if (!ev || String(ev.codigo_qr_hash) !== String(hash)) {
+        return { ok: false, status: 404, error: 'Evidencia no encontrada.' };
+    }
+    const ordRes = await pool.query(
+        'SELECT id, estado_logistico FROM public.ordenes_tratamiento WHERE codigo_qr_hash = $1 LIMIT 1',
+        [hash]
+    );
+    if (ordRes.rowCount > 0 && !['PENDIENTE_CLIENTE', 'PENDIENTE_VALIDACION'].includes(ordRes.rows[0].estado_logistico)) {
+        return { ok: false, status: 403, error: 'Acceso público restringido luego de retirado o ingresado.' };
+    }
+    if (ordRes.rowCount === 0 && ev.id_orden_tratamiento !== null) {
+        return { ok: false, status: 403, error: 'Acceso denegado.' };
+    }
+    return { ok: true, evidencia: ev };
+}
+
+async function verArchivoEvidenciaPublico(req, res) {
+    try {
+        const chk = await verificarAccesoEvidenciaPublica(req.params.hash, req.params.uid);
+        if (!chk.ok) return res.status(chk.status).json({ success: false, error: chk.error });
+        const abs = resolverRutaAbsolutaSegura(chk.evidencia.ruta_relativa);
+        return servirArchivoConRange(req, res, abs, chk.evidencia.mime_type || 'application/octet-stream');
+    } catch (err) {
+        return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+    }
+}
+
+async function verPosterEvidenciaPublico(req, res) {
+    try {
+        const chk = await verificarAccesoEvidenciaPublica(req.params.hash, req.params.uid);
+        if (!chk.ok) return res.status(chk.status).json({ success: false, error: chk.error });
+        if (!chk.evidencia.poster_ruta_relativa) {
+            return res.status(404).json({ success: false, error: 'La evidencia no posee poster.' });
+        }
+        const abs = resolverRutaAbsolutaSegura(chk.evidencia.poster_ruta_relativa);
+        return servirArchivoConRange(req, res, abs, 'image/webp');
+    } catch (err) {
+        return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+    }
+}
+
+async function eliminarEvidenciaPublico(req, res) {
+    try {
+        const chk = await verificarAccesoEvidenciaPublica(req.params.hash, req.params.uid);
+        if (!chk.ok) return res.status(chk.status).json({ success: false, error: chk.error });
+        const del = await eliminarEvidencia(pool, req.params.uid, { codigoQrHashRestringido: req.params.hash });
+        return res.json({ success: true, ...del });
+    } catch (err) {
+        return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+    }
+}
+
+async function subirEvidenciaB2BStaging(req, res) {
+    try {
+        await verificarJwtUsuarioSupabase(req.headers.authorization);
+        const hash = String(req.body?.codigo_qr_hash || '').trim();
+        if (!esHashCheckinValido(hash)) {
+            if (req.file?.path && fs.existsSync(req.file.path)) fs.promises.unlink(req.file.path).catch(() => {});
+            return res.status(400).json({ success: false, error: 'codigo_qr_hash inválido para adjuntar evidencia B2B.' });
+        }
+
+        const ordRes = await pool.query(
+            'SELECT id, estado_logistico FROM public.ordenes_tratamiento WHERE codigo_qr_hash = $1 LIMIT 1',
+            [hash]
+        );
+        const ord = ordRes.rows[0] || null;
+        if (ord && !['PENDIENTE_CLIENTE', 'PENDIENTE_VALIDACION'].includes(ord.estado_logistico)) {
+            if (req.file?.path && fs.existsSync(req.file.path)) fs.promises.unlink(req.file.path).catch(() => {});
+            return res.status(409).json({ success: false, error: 'El retiro ya fue despachado y no admite nueva evidencia desde el portal.' });
+        }
+
+        const evidencia = await despacharEvidenciaSegunTipo({
+            db: pool,
+            idOrden: ord ? ord.id : null,
+            codigoQrHash: hash,
+            idMantenimientoMovimiento: null,
+            categoria: req.body?.categoria || 'defecto',
+            origenCarga: 'PORTAL_B2B',
+            file: req.file,
+            articuloNumero: req.body?.articulo_numero || null,
+            numeroLote: req.body?.numero_lote || null,
+            motivoTecnico: req.body?.motivo_tecnico || null
+        });
+
+        return res.status(201).json({ success: true, evidencia });
+    } catch (err) {
+        if (req.file?.path && fs.existsSync(req.file.path)) fs.promises.unlink(req.file.path).catch(() => {});
+        return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+    }
+}
+
+async function eliminarEvidenciaB2BStaging(req, res) {
+    try {
+        await verificarJwtUsuarioSupabase(req.headers.authorization);
+        const chk = await verificarAccesoEvidenciaPublica(req.params.hash, req.params.uid);
+        if (!chk.ok) return res.status(chk.status).json({ success: false, error: chk.error });
+        const del = await eliminarEvidencia(pool, req.params.uid, { codigoQrHashRestringido: req.params.hash });
+        return res.json({ success: true, ...del });
+    } catch (err) {
+        return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+    }
+}
+
+async function listarEvidenciasInterno(req, res) {
+    try {
+        const idOrden = parseInt(req.params.id, 10);
+        if (!Number.isInteger(idOrden) || idOrden <= 0) {
+            return res.status(400).json({ success: false, error: 'ID de orden inválido.' });
+        }
+        const ordRes = await pool.query(
+            'SELECT id, codigo_qr_hash FROM public.ordenes_tratamiento WHERE id = $1 LIMIT 1',
+            [idOrden]
+        );
+        const hash = ordRes.rows[0]?.codigo_qr_hash || '';
+        const items = await listarEvidencias(pool, { idOrden, codigoQrHash: hash });
+        return res.json({ success: true, items });
+    } catch (err) {
+        return res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+async function subirEvidenciaInterno(req, res) {
+    try {
+        const idOrden = parseInt(req.params.id, 10);
+        if (!Number.isInteger(idOrden) || idOrden <= 0) {
+            if (req.file?.path && fs.existsSync(req.file.path)) fs.promises.unlink(req.file.path).catch(() => {});
+            return res.status(400).json({ success: false, error: 'ID de orden inválido.' });
+        }
+        const ordRes = await pool.query(
+            `SELECT o.id, o.codigo_qr_hash, d.articulo_numero, d.articulo_numero_sugerido, d.codigo_articulo_informado, d.numero_lote_informado, d.motivo
+             FROM public.ordenes_tratamiento o
+             LEFT JOIN public.ordenes_tratamiento_detalles d ON d.id_orden_tratamiento = o.id
+             WHERE o.id = $1
+             ORDER BY d.id DESC
+             LIMIT 1`,
+            [idOrden]
+        );
+        if (ordRes.rowCount === 0) {
+            if (req.file?.path && fs.existsSync(req.file.path)) fs.promises.unlink(req.file.path).catch(() => {});
+            return res.status(404).json({ success: false, error: 'Orden de tratamiento no encontrada.' });
+        }
+        const ord = ordRes.rows[0];
+        const esChofer = Boolean(req.chofer || req.headers['x-chofer-id'] || String(req.headers.authorization || '').startsWith('Bearer '));
+        const origenDefault = req.body?.origen_carga || (esChofer ? 'CHOFER' : 'ADMIN');
+
+        const evidencia = await despacharEvidenciaSegunTipo({
+            db: pool,
+            idOrden: ord.id,
+            codigoQrHash: ord.codigo_qr_hash || `ord_${ord.id}`,
+            idMantenimientoMovimiento: req.body?.id_mantenimiento_movimiento || null,
+            categoria: req.body?.categoria || 'defecto',
+            origenCarga: origenDefault,
+            file: req.file,
+            articuloNumero: ord.articulo_numero || ord.articulo_numero_sugerido || ord.codigo_articulo_informado || null,
+            numeroLote: ord.numero_lote_informado || null,
+            motivoTecnico: ord.motivo || null
+        });
+
+        return res.status(201).json({ success: true, evidencia });
+    } catch (err) {
+        if (req.file?.path && fs.existsSync(req.file.path)) fs.promises.unlink(req.file.path).catch(() => {});
+        return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+    }
+}
+
+async function actualizarEvidenciaInterno(req, res) {
+    try {
+        const updated = await actualizarEvidencia(pool, req.params.uid, {
+            apto_proveedor: req.body?.apto_proveedor,
+            categoria: req.body?.categoria
+        });
+        return res.json({ success: true, evidencia: updated });
+    } catch (err) {
+        return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+    }
+}
+
+async function eliminarEvidenciaInterno(req, res) {
+    try {
+        const del = await eliminarEvidencia(pool, req.params.uid);
+        return res.json({ success: true, ...del });
+    } catch (err) {
+        return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+    }
+}
+
+async function verArchivoEvidenciaInterno(req, res) {
+    try {
+        const ev = await obtenerEvidenciaPorUid(pool, req.params.uid);
+        if (!ev) return res.status(404).json({ success: false, error: 'Evidencia no encontrada.' });
+        const abs = resolverRutaAbsolutaSegura(ev.ruta_relativa);
+        return servirArchivoConRange(req, res, abs, ev.mime_type || 'application/octet-stream');
+    } catch (err) {
+        return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+    }
+}
+
+async function verPosterEvidenciaInterno(req, res) {
+    try {
+        const ev = await obtenerEvidenciaPorUid(pool, req.params.uid);
+        if (!ev || !ev.poster_ruta_relativa) return res.status(404).json({ success: false, error: 'Poster no encontrado.' });
+        const abs = resolverRutaAbsolutaSegura(ev.poster_ruta_relativa);
+        return servirArchivoConRange(req, res, abs, 'image/webp');
+    } catch (err) {
+        return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+    }
+}
+
+async function descargarEvidenciaAnonimaInterno(req, res) {
+    try {
+        const ev = await obtenerEvidenciaPorUid(pool, req.params.uid);
+        if (!ev) return res.status(404).json({ success: false, error: 'Evidencia no encontrada.' });
+        return await enviarDescargaAnonimaProveedor(req, res, ev);
+    } catch (err) {
+        return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+    }
+}
+
 module.exports = {
+    middlewareUploadEvidencia,
     generarQR,
     buscarClientes,
     generarQRChofer,
@@ -973,5 +1364,19 @@ module.exports = {
     procesarPreCheckin,
     checkInChofer,
     asignarDomicilio,
-    revertirEnvio
+    revertirEnvio,
+    listarEvidenciasPublico,
+    subirEvidenciaPublico,
+    verArchivoEvidenciaPublico,
+    verPosterEvidenciaPublico,
+    eliminarEvidenciaPublico,
+    subirEvidenciaB2BStaging,
+    eliminarEvidenciaB2BStaging,
+    listarEvidenciasInterno,
+    subirEvidenciaInterno,
+    actualizarEvidenciaInterno,
+    eliminarEvidenciaInterno,
+    verArchivoEvidenciaInterno,
+    verPosterEvidenciaInterno,
+    descargarEvidenciaAnonimaInterno
 };

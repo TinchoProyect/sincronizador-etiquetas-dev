@@ -369,6 +369,9 @@ async function obtenerPresupuestosDisponibles(pool) {
             bc.id as bunker_cliente_id,
             bc.codigo_bunker_cliente,
             EXISTS(SELECT 1 FROM ordenes_tratamiento_detalles otd WHERE otd.id_orden_tratamiento = p.id) as tiene_checkin,
+            COALESCE((SELECT COUNT(*)::int FROM public.retiros_evidencias re WHERE re.id_orden_tratamiento = p.id AND re.activo = true AND re.tipo_media = 'foto'), 0) AS evidencias_fotos_count,
+            COALESCE((SELECT COUNT(*)::int FROM public.retiros_evidencias re WHERE re.id_orden_tratamiento = p.id AND re.activo = true AND re.tipo_media = 'video'), 0) AS evidencias_videos_count,
+            COALESCE((SELECT COUNT(*)::int FROM public.retiros_evidencias re WHERE re.id_orden_tratamiento = p.id AND re.activo = true), 0) AS evidencias_count,
             (
                 SELECT json_build_object(
                     'descripcion_externa', otd.descripcion_externa,
@@ -650,6 +653,9 @@ async function obtenerPresupuestosPorRuta(pool, rutaId) {
             p.ultimo_envio_checkin_at,
             p.ultimo_envio_checkin_info,
             EXISTS(SELECT 1 FROM ordenes_tratamiento_detalles otd WHERE otd.id_orden_tratamiento = p.id) as tiene_checkin,
+            COALESCE((SELECT COUNT(*)::int FROM public.retiros_evidencias re WHERE re.id_orden_tratamiento = p.id AND re.activo = true AND re.tipo_media = 'foto'), 0) AS evidencias_fotos_count,
+            COALESCE((SELECT COUNT(*)::int FROM public.retiros_evidencias re WHERE re.id_orden_tratamiento = p.id AND re.activo = true AND re.tipo_media = 'video'), 0) AS evidencias_videos_count,
+            COALESCE((SELECT COUNT(*)::int FROM public.retiros_evidencias re WHERE re.id_orden_tratamiento = p.id AND re.activo = true), 0) AS evidencias_count,
             (
                 SELECT json_build_object(
                     'descripcion_externa', otd.descripcion_externa,

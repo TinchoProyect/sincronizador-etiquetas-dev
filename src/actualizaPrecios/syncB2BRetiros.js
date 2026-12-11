@@ -10,6 +10,10 @@ const {
   obtenerDomicilioPredeterminadoCliente,
   buscarArticuloPorCodigoCanonico
 } = require('../logistica/services/retirosCheckinService');
+const {
+  sincronizarMetadatosEvidenciasOrden,
+  limpiarEvidenciasHuerfanasStaging
+} = require('../logistica/services/retirosEvidenciasService');
 
 // ===== 1) Conexión a la Base de Datos Local =====
 const localPool = new Pool({
@@ -181,6 +185,13 @@ async function procesarRetiroDesdeSupabase(localClient, ret) {
         ]
       );
       const sug = await insertarDetalleOrdenTratamiento(localClient, existing.id, ret);
+      await sincronizarMetadatosEvidenciasOrden(localClient, {
+        idOrden: existing.id,
+        codigoQrHash: hash,
+        articuloNumero: sug.sugNum || ret.codigo_articulo_informado || null,
+        numeroLote: ret.numero_lote_informado || null,
+        motivoTecnico: ret.motivo || null
+      });
       if (ret.responsable_celular && existing.id_cliente) {
         await vincularContactoRetiroEnClienteBunker(localClient, {
           idCliente: existing.id_cliente,
@@ -228,6 +239,13 @@ async function procesarRetiroDesdeSupabase(localClient, ret) {
   if (ret.descripcion_externa || ret.kilos) {
     sug = await insertarDetalleOrdenTratamiento(localClient, nuevoId, ret);
   }
+  await sincronizarMetadatosEvidenciasOrden(localClient, {
+    idOrden: nuevoId,
+    codigoQrHash: hashFinal,
+    articuloNumero: sug.sugNum || ret.codigo_articulo_informado || null,
+    numeroLote: ret.numero_lote_informado || null,
+    motivoTecnico: ret.motivo || null
+  });
   if (ret.responsable_celular) {
     await vincularContactoRetiroEnClienteBunker(localClient, {
       idCliente: idClienteLegacy,
@@ -267,6 +285,7 @@ async function sincronizarRetiros() {
   
   try {
     localClient = await localPool.connect();
+    await limpiarEvidenciasHuerfanasStaging(localClient, 24);
 
     // =================================================================
     // PASO 1: Sincronización Inversa (Supabase ➔ Local)

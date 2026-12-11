@@ -2345,6 +2345,80 @@ window.descargarYCompartirPDF = async (hash, isShareContext = false) => {
     }
 };
 
+window.montarBloqueEvidenciaChofer = (idOrden) => {
+    const box = document.getElementById('chofer-retiro-ev-box');
+    if (!box || !idOrden) return;
+
+    const renderList = (items = [], msg = '') => {
+        const listEl = document.getElementById('chofer-ev-list');
+        const msgEl = document.getElementById('chofer-ev-msg');
+        if (msgEl) msgEl.textContent = msg || '';
+        if (!listEl) return;
+        const fotos = items.filter(i => i.tipo_media === 'foto').length;
+        const videos = items.filter(i => i.tipo_media === 'video').length;
+        listEl.innerHTML = items.length > 0
+            ? `<div style="font-size:0.78rem; color:#065f46; font-weight:700;">📎 ${fotos} foto(s) · ${videos} video cargado(s)</div>`
+            : `<div style="font-size:0.76rem; color:#64748b;">Sin evidencia multimedia adjunta aún.</div>`;
+    };
+
+    const cargar = async () => {
+        try {
+            const res = await fetch(`${API_BASE_URL}/api/logistica/tratamientos/${idOrden}/evidencias`, {
+                headers: { 'Authorization': `Bearer ${state.sesion.token}` }
+            });
+            const json = await res.json();
+            if (res.ok && json.success) renderList(json.items || []);
+        } catch (_) {}
+    };
+
+    const subir = async (file) => {
+        if (!file) return;
+        const msgEl = document.getElementById('chofer-ev-msg');
+        if (msgEl) msgEl.textContent = `Subiendo ${file.name}...`;
+        try {
+            const fd = new FormData();
+            fd.append('archivo', file);
+            fd.append('categoria', 'defecto');
+            fd.append('origen_carga', 'CHOFER');
+            const res = await fetch(`${API_BASE_URL}/api/logistica/tratamientos/${idOrden}/evidencias`, {
+                method: 'POST',
+                headers: { 'Authorization': `Bearer ${state.sesion.token}` },
+                body: fd
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) throw new Error(json.error || 'Error subiendo archivo');
+            await cargar();
+            if (msgEl) msgEl.textContent = '✅ Evidencia guardada.';
+        } catch (err) {
+            if (msgEl) msgEl.textContent = `⚠️ ${err.message}`;
+        }
+    };
+
+    const inpFoto = document.getElementById('chofer-ev-foto');
+    const inpVid = document.getElementById('chofer-ev-video');
+    if (inpFoto) inpFoto.onchange = (e) => { if (e.target.files?.[0]) subir(e.target.files[0]); e.target.value = ''; };
+    if (inpVid) inpVid.onchange = (e) => { if (e.target.files?.[0]) subir(e.target.files[0]); e.target.value = ''; };
+    cargar();
+};
+
+const htmlBloqueEvidenciaChofer = () => `
+    <div id="chofer-retiro-ev-box" style="margin-top:12px; padding:10px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; text-align:left;">
+        <div style="font-size:0.82rem; font-weight:700; color:#1e293b; margin-bottom:4px;">📸 Evidencia visual (opcional)</div>
+        <div id="chofer-ev-list" style="margin-bottom:8px;"></div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+            <label style="display:flex; align-items:center; justify-content:center; padding:8px 6px; border-radius:6px; background:#e0f2fe; border:1px solid #0284c7; color:#0369a1; font-size:0.78rem; font-weight:700; cursor:pointer;">
+                📷 Sumar Foto
+                <input id="chofer-ev-foto" type="file" accept="image/*" style="display:none;">
+            </label>
+            <label style="display:flex; align-items:center; justify-content:center; padding:8px 6px; border-radius:6px; background:#f3e8ff; border:1px solid #7c3aed; color:#6d28d9; font-size:0.78rem; font-weight:700; cursor:pointer;">
+                🎥 Video 15s
+                <input id="chofer-ev-video" type="file" accept="video/*" style="display:none;">
+            </label>
+        </div>
+        <div id="chofer-ev-msg" style="margin-top:5px; font-size:0.75rem; color:#0369a1; font-weight:600;"></div>
+    </div>
+`;
+
 window.abrirValidarRetiro = (idOrden, ordenData) => {
     let htmlDetalles = '<div style="margin-bottom: 1rem; color: #64748b; font-size: 0.9rem;">No hay detalles pre-cargados por el cliente. Deberá usar contingencia.</div>';
     
@@ -2378,6 +2452,7 @@ window.abrirValidarRetiro = (idOrden, ordenData) => {
                     <strong style="color: #475569; display: block; margin-bottom: 8px;">Mercadería a Retirar:</strong>
                     ${htmlDetalles}
                 </div>
+                ${htmlBloqueEvidenciaChofer()}
             </div>
         `,
         icon: 'info',
@@ -2385,7 +2460,8 @@ window.abrirValidarRetiro = (idOrden, ordenData) => {
         confirmButtonColor: '#059669',
         cancelButtonColor: '#64748b',
         confirmButtonText: 'Validar y Retirar',
-        cancelButtonText: 'Cancelar'
+        cancelButtonText: 'Cancelar',
+        didOpen: () => window.montarBloqueEvidenciaChofer(idOrden)
     }).then((result) => {
         if (result.isConfirmed) {
             window.ejecutarValidacionRetiro(idOrden, ordenData.hash);
@@ -2432,16 +2508,18 @@ window.abrirContingenciaRetiro = (idOrden, ordenData) => {
             <div style="text-align: left;">
                 <p style="font-size: 0.9rem; color: #64748b; margin-bottom: 1rem;">El cliente no completó el Pre-Checkin. Ingrese los bultos percibidos.</p>
                 <input id="swal-desc" class="swal2-input" placeholder="Descripción de la mercancía" style="width: 80%; display: flex; box-sizing: border-box; margin: 0 auto 10px auto;">
-                <div style="display: flex; gap: 10px; justify-content: center; margin-bottom: 15px;">
+                <div style="display: flex; gap: 10px; justify-content: center; margin-bottom: 10px;">
                     <input id="swal-kilos" type="number" class="swal2-input" placeholder="Kilos (Ej: 21.5)" step="0.1" style="width: 45%; margin:0;">
                     <input id="swal-bultos" type="number" class="swal2-input" placeholder="Bultos" style="width: 45%; margin:0;">
                 </div>
+                ${htmlBloqueEvidenciaChofer()}
             </div>
         `,
         focusConfirm: false,
         showCancelButton: true,
         confirmButtonText: 'Guardar y Retirar',
         cancelButtonText: 'Cancelar',
+        didOpen: () => window.montarBloqueEvidenciaChofer(idOrden),
         preConfirm: () => {
             return {
                 desc: document.getElementById('swal-desc').value,

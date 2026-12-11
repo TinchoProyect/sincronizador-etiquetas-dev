@@ -131,8 +131,21 @@ export default function Retiros({ profile }) {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedRetiro, setSelectedRetiro] = useState(null);
   const [esCreacionAutonoma, setEsCreacionAutonoma] = useState(false);
+  const [authToken, setAuthToken] = useState(isSupabaseOfflineLab ? 'LAB-OFFLINE-TOKEN' : '');
 
   const [qrModalData, setQrModalData] = useState(null);
+
+  useEffect(() => {
+    if (isSupabaseOfflineLab) {
+      setAuthToken('LAB-OFFLINE-TOKEN');
+      return;
+    }
+    supabase.auth.getSession().then(({ data }) => {
+      if (data?.session?.access_token) {
+        setAuthToken(data.session.access_token);
+      }
+    }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (profile) {
@@ -287,8 +300,8 @@ export default function Retiros({ profile }) {
     setEsCreacionAutonoma(false);
   };
 
-  const handlePrepararQrAutonomo = async () => {
-    if (selectedRetiro?.codigo_qr_hash) {
+  const handlePrepararQrAutonomo = async (hashSugerido = '') => {
+    if (selectedRetiro?.id && selectedRetiro?.codigo_qr_hash) {
       return {
         url: `${window.location.origin}/#/checkin/${selectedRetiro.codigo_qr_hash}`,
         retiro: selectedRetiro
@@ -296,7 +309,7 @@ export default function Retiros({ profile }) {
     }
 
     const newId = Date.now();
-    const newHash = generarHashAleatorio();
+    const newHash = String(hashSugerido || '').trim() || generarHashAleatorio();
     const draftLegacy = {
       id: newId,
       cliente_id: String(profile?.cliente_id || ''),
@@ -382,7 +395,7 @@ export default function Retiros({ profile }) {
         saved = {
           id: Date.now(),
           cliente_id: String(profile?.cliente_id || 'LAB-DEMO'),
-          codigo_qr_hash: generarHashAleatorio(),
+          codigo_qr_hash: payload.codigo_qr_hash || selectedRetiro?.codigo_qr_hash || generarHashAleatorio(),
           fecha_creacion: new Date().toISOString(),
           origen_creacion: 'PORTAL_B2B',
           ...fullFields
@@ -417,7 +430,7 @@ export default function Retiros({ profile }) {
       savedRecord = { ...selectedRetiro, ...fullFields };
     } else {
       const newId = Date.now();
-      const newHash = selectedRetiro?.codigo_qr_hash || generarHashAleatorio();
+      const newHash = payload.codigo_qr_hash || selectedRetiro?.codigo_qr_hash || generarHashAleatorio();
       const insertLegacy = {
         id: newId,
         cliente_id: String(profile?.cliente_id || ''),
@@ -1005,6 +1018,7 @@ export default function Retiros({ profile }) {
               clienteNombre={clienteNombreVisible}
               qrUrl={selectedRetiro?.codigo_qr_hash ? `${window.location.origin}/#/checkin/${selectedRetiro.codigo_qr_hash}` : ''}
               apiBaseUrl={API_BASE_URL}
+              authToken={authToken}
               esCreacionAutonoma={esCreacionAutonoma}
               onSave={handleGuardarWizard}
               onClose={handleCloseCheckin}
