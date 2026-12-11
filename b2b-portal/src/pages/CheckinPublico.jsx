@@ -255,6 +255,13 @@ export default function CheckinPublico({ path }) {
   return (
     <div style={{ minHeight: '100dvh', background: '#0f172a', color: '#f8fafc', padding: '1rem', fontFamily: 'system-ui, sans-serif', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
       <div style={{ maxWidth: '500px', width: '100%' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', marginBottom: '0.85rem', padding: '0.65rem 0.9rem', background: '#1e293b', border: '1px solid #334155', borderRadius: '0.9rem' }}>
+          <img src="/isotipo_L_LAMDA.png?v=5" alt="LAMDA" style={{ width: '28px', height: '28px', objectFit: 'contain' }} />
+          <div>
+            <div style={{ fontSize: '0.92rem', fontWeight: '800', color: '#f8fafc', lineHeight: 1.15 }}>LAMDA · Retiros</div>
+            <div style={{ fontSize: '0.73rem', fontWeight: '600', color: '#38bdf8' }}>Aviso de Retiro</div>
+          </div>
+        </div>
         <RetiroCheckinWizard
           retiro={retiro}
           catalogo={catalogo}

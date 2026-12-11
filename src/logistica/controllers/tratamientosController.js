@@ -770,7 +770,10 @@ async function confirmarRetiroPublico(req, res) {
         const bultos = parseInt(body.bultos, 10);
 
         if (!respNombre) {
-            return res.status(400).json({ success: false, error: 'Ingresá el nombre de quien entrega la mercadería.' });
+            return res.status(400).json({ success: false, error: 'Ingresá el nombre de quien prepara la devolución.' });
+        }
+        if (!respApellido || respApellido.length < 2) {
+            return res.status(400).json({ success: false, error: 'Ingresá el apellido de quien prepara la devolución.' });
         }
         if (!respCargo) {
             return res.status(400).json({ success: false, error: 'Indicá el cargo o rol dentro de la empresa.' });
@@ -804,7 +807,7 @@ async function confirmarRetiroPublico(req, res) {
             tipo_bulto: tipoBulto,
             motivo,
             responsable_nombre: respNombre,
-            responsable_apellido: respApellido || null,
+            responsable_apellido: respApellido,
             responsable_cargo: respCargo,
             responsable_celular: normalizarTelefonoArgentinoCanon(respCel) || respCel,
             codigo_articulo_informado: valEtiq.codigo_articulo_informado,

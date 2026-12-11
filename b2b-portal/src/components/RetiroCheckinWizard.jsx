@@ -15,6 +15,7 @@ const CARGOS = [
   'Depósito / Recepción',
   'Empleado/a',
   'Administración',
+  'Mostrador',
   'Otro'
 ];
 
@@ -133,6 +134,21 @@ export default function RetiroCheckinWizard({
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [qrUrlActivo, setQrUrlActivo] = useState(qrUrl || '');
   const [copiedQr, setCopiedQr] = useState(false);
+  const [esMovilViewport, setEsMovilViewport] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    return window.innerWidth < 768 || (coarse && window.innerWidth < 1024);
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => {
+      const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+      setEsMovilViewport(window.innerWidth < 768 || (coarse && window.innerWidth < 1024));
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const prevRetiroIdRef = useRef(retiro?.id ?? null);
   const prevRetiroHashRef = useRef(retiro?.codigo_qr_hash ?? '');
@@ -320,7 +336,7 @@ export default function RetiroCheckinWizard({
   const pasoActualValido = (() => {
     if (step === 1) {
       const celDigits = formData.celular.replace(/\D/g, '');
-      return formData.nombre.trim().length >= 2 && cargoFinal.length >= 2 && celDigits.length >= 8;
+      return formData.nombre.trim().length >= 2 && formData.apellido.trim().length >= 2 && cargoFinal.length >= 2 && celDigits.length >= 8;
     }
     if (step === 2) {
       return formData.descripcionExterna.trim().length >= 2 && motivoFinal.length >= 3;
@@ -712,7 +728,7 @@ export default function RetiroCheckinWizard({
             onClick={handleOpenQrHandoff}
             style={{ background: '#1e293b', border: '1px solid #475569', color: '#e2e8f0', borderRadius: '999px', padding: '0.35rem 0.7rem', fontSize: '0.74rem', fontWeight: '700', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.3rem' }}
           >
-            <QrCode size={14} /> Seguir en otro celular
+            <QrCode size={14} /> {esMovilViewport ? 'Abrir en otro celular (QR)' : '¿Estás en la PC? Pasar al celular (QR)'}
           </button>
         </div>
 
@@ -726,10 +742,10 @@ export default function RetiroCheckinWizard({
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
           <div>
             <h3 style={{ fontSize: '1.1rem', fontWeight: '800', color: '#f8fafc', margin: '0 0 0.2rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-              <User size={18} color="#38bdf8" /> ¿Quién entrega la mercadería?
+              <User size={18} color="#38bdf8" /> ¿Quién prepara la devolución?
             </h3>
             <p style={{ fontSize: '0.8rem', color: '#94a3b8', margin: 0 }}>
-              Así el chofer sabe a quién pedirle los envases al llegar.
+              Para dejar identificada la devolución y registrar tu contacto ante cualquier consulta.
             </p>
           </div>
 
@@ -767,7 +783,7 @@ export default function RetiroCheckinWizard({
           </div>
 
           <div>
-            <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '700', color: '#cbd5e1', marginBottom: '0.28rem' }}>Apellido (opcional)</label>
+            <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '700', color: '#cbd5e1', marginBottom: '0.28rem' }}>Apellido *</label>
             <input
               type="text"
               placeholder="Ej: Gómez"

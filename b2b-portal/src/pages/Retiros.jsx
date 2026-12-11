@@ -356,9 +356,13 @@ export default function Retiros({ profile }) {
   };
 
   const handleGuardarWizard = async (payload) => {
+    const respApe = String(payload.responsable_apellido || '').trim();
+    if (respApe.length < 2) {
+      throw new Error('Ingresá el apellido de quien prepara la devolución.');
+    }
     const legacyFields = {
       responsable_nombre: payload.responsable_nombre,
-      responsable_apellido: payload.responsable_apellido || null,
+      responsable_apellido: respApe,
       responsable_celular: payload.responsable_celular || null,
       articulo_numero: null,
       descripcion_externa: payload.descripcion_externa,

@@ -10,6 +10,7 @@
         'Depósito / Recepción',
         'Empleado/a',
         'Administración',
+        'Mostrador',
         'Otro'
     ];
 
@@ -134,12 +135,29 @@
         return (b >= 4 && kgRaw <= 1) || (b >= 5 && kgRaw <= 1.5 && kTot <= b * 1.5);
     }
 
+    function esDispositivoMovilUi() {
+        if (typeof window === 'undefined') return false;
+        const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+        return window.innerWidth < 768 || (coarse && window.innerWidth < 1024);
+    }
+
+    function actualizarLabelQrDispositivo() {
+        const esMovil = esDispositivoMovilUi();
+        const bannerBtn = $('btn-pc-qr-banner');
+        if (bannerBtn) {
+            bannerBtn.textContent = esMovil
+                ? '📱 Abrir en otro celular (QR)'
+                : '📱 ¿Estás en la PC? Pasar al celular (QR)';
+        }
+    }
+
     function validarPasoActual() {
         if (state.step === 1) {
             const nom = String($('inp-nombre')?.value || '').trim();
+            const ape = String($('inp-apellido')?.value || '').trim();
             const cargo = getCargoFinal();
             const celDigits = String($('inp-celular')?.value || '').replace(/\D/g, '');
-            return nom.length >= 2 && cargo.length >= 2 && celDigits.length >= 8;
+            return nom.length >= 2 && ape.length >= 2 && cargo.length >= 2 && celDigits.length >= 8;
         }
         if (state.step === 2) {
             const prod = String($('inp-producto')?.value || '').trim();
@@ -983,6 +1001,8 @@
             showErrorView('Enlace incompleto', 'Falta el código identificador del retiro en la URL.');
             return;
         }
+        actualizarLabelQrDispositivo();
+        window.addEventListener('resize', actualizarLabelQrDispositivo);
         bindEvents();
         renderChipsCargos();
         renderChipsMotivos();

@@ -7,7 +7,7 @@
     <title>Aviso de Retiro de Mercadería — LAMDA</title>
     <link rel="icon" type="image/png" href="/img/isotipo_L_LAMDA.png">
     <link rel="apple-touch-icon" href="/img/isotipo_L_LAMDA.png">
-    <link rel="stylesheet" href="/css/checkin-retiro-publico.css?v=20261211_retiros_v3">
+    <link rel="stylesheet" href="/css/checkin-retiro-publico.css?v=20261211_retiros_v5">
 </head>
 <body>
     <div id="app-shell" class="ret-shell">
@@ -19,7 +19,7 @@
                 <div class="ret-brand-wrap">
                     <img src="/img/isotipo_L_LAMDA.png" alt="LAMDA" class="ret-brand-logo">
                     <div class="ret-brand-text">
-                        <span class="ret-brand-name">LAMDA Logística</span>
+                        <span class="ret-brand-name">LAMDA · Retiros</span>
                         <span id="header-subtitulo" class="ret-brand-sub">Aviso de Retiro</span>
                     </div>
                 </div>
@@ -88,16 +88,16 @@
         <main id="view-wizard" class="ret-main hidden">
             <div id="cliente-pill-row" class="ret-pill-row hidden">
                 <div id="cliente-pill" class="ret-client-pill"></div>
-                <button type="button" id="btn-pc-qr-banner" class="ret-pc-qr-pill" title="Abrir código QR para seguir desde el celular del depósito">
-                    📱 ¿Estás en la PC? Pasar al celular
+                <button type="button" id="btn-pc-qr-banner" class="ret-pc-qr-pill" title="Abrir código QR para seguir desde otro celular">
+                    📱 ¿Estás en la PC? Pasar al celular (QR)
                 </button>
             </div>
 
             <!-- PASO 1: CONTACTO -->
             <section id="step-1" class="ret-step-panel">
                 <div class="ret-step-head">
-                    <h1 class="ret-title">¿Quién entrega la mercadería?</h1>
-                    <p class="ret-subtitle">Así el chofer sabe a quién pedirle los envases al llegar.</p>
+                    <h1 class="ret-title">¿Quién prepara la devolución?</h1>
+                    <p class="ret-subtitle">Para dejar identificada la devolución y registrar tu contacto ante cualquier consulta.</p>
                 </div>
 
                 <div class="ret-field-group">
@@ -106,7 +106,7 @@
                 </div>
 
                 <div class="ret-field-group">
-                    <label class="ret-label" for="inp-apellido">Apellido <span class="opt">(opcional)</span></label>
+                    <label class="ret-label" for="inp-apellido">Apellido <span class="req">*</span></label>
                     <input type="text" id="inp-apellido" class="ret-input" placeholder="Ej: Gómez" autocomplete="family-name">
                 </div>
 
@@ -308,6 +308,6 @@
         </div>
     </div>
 
-    <script src="/js/checkin-retiro-publico.js?v=20261211_retiros_v3"></script>
+    <script src="/js/checkin-retiro-publico.js?v=20261211_retiros_v5"></script>
 </body>
 </html>
