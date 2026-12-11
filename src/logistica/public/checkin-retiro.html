@@ -5,9 +5,22 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover">
     <meta name="theme-color" content="#c2410c">
     <title>Aviso de Retiro de Mercadería — LAMDA</title>
+    <meta name="description" content="Completá los datos de la devolución en 1 a 2 minutos.">
+    <meta property="og:title" content="LAMDA · Aviso de Retiro">
+    <meta property="og:description" content="Completá los datos de la devolución en 1 a 2 minutos.">
+    <meta property="og:type" content="website">
+    <meta property="og:image" content="https://logistica.lamdaser.com/img/og-retiro-lamda.png?v=1">
+    <meta property="og:image:secure_url" content="https://logistica.lamdaser.com/img/og-retiro-lamda.png?v=1">
+    <meta property="og:image:type" content="image/png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="LAMDA · Aviso de Retiro">
+    <meta name="twitter:description" content="Completá los datos de la devolución en 1 a 2 minutos.">
+    <meta name="twitter:image" content="https://logistica.lamdaser.com/img/og-retiro-lamda.png?v=1">
     <link rel="icon" type="image/png" href="/img/isotipo_L_LAMDA.png">
     <link rel="apple-touch-icon" href="/img/isotipo_L_LAMDA.png">
-    <link rel="stylesheet" href="/css/checkin-retiro-publico.css?v=20261211_retiros_v5">
+    <link rel="stylesheet" href="/css/checkin-retiro-publico.css?v=20261211_retiros_v6">
 </head>
 <body>
     <div id="app-shell" class="ret-shell">
@@ -64,7 +77,7 @@
                     <div class="ret-prep-title">📋 Antes de que pase el chofer</div>
                     <ul class="ret-prep-list">
                         <li><strong>Cerralo o sellalo bien:</strong> usá cinta o una bolsa cerrada para evitar derrames o contaminación.</li>
-                        <li><strong>Separalo de la venta:</strong> apartalo e identificalo para que cualquier turno del local sepa qué entregar.</li>
+                        <li><strong>Separalo de la venta:</strong> apartalo e identificalo para que cualquier turno del local ubique rápido la devolución.</li>
                     </ul>
                 </div>
 
@@ -100,9 +113,18 @@
                     <p class="ret-subtitle">Para dejar identificada la devolución y registrar tu contacto ante cualquier consulta.</p>
                 </div>
 
-                <div class="ret-field-group">
+                <div id="contactos-conocidos-box" class="ret-contacts-box hidden">
+                    <div class="ret-contacts-lbl">¿Ya cargaste alguna vez? Elegite en 1 toque:</div>
+                    <div id="contactos-conocidos-chips" class="ret-chips-grid"></div>
+                    <div id="contacto-enriquecer-hint" class="ret-enriquecer-hint hidden">
+                        Completá los datos faltantes por única vez y quedarán guardados para la próxima.
+                    </div>
+                </div>
+
+                <div class="ret-field-group ret-autocomplete-wrap">
                     <label class="ret-label" for="inp-nombre">Nombre <span class="req">*</span></label>
                     <input type="text" id="inp-nombre" class="ret-input" placeholder="Ej: Paula" autocomplete="given-name">
+                    <div id="contactos-nombre-dropdown" class="ret-dropdown hidden"></div>
                 </div>
 
                 <div class="ret-field-group">
@@ -118,6 +140,13 @@
 
                 <div class="ret-field-group">
                     <label class="ret-label" for="inp-celular">Celular / WhatsApp <span class="req">*</span></label>
+                    <div id="celular-registrado-box" class="ret-cel-locked-box hidden">
+                        <div>
+                            <div class="ret-cel-locked-lbl">📱 Celular registrado</div>
+                            <strong id="lbl-celular-mascara" class="ret-cel-locked-val">••• 0000</strong>
+                        </div>
+                        <button type="button" id="btn-cambiar-celular" class="ret-btn-swap-cel">✏️ Cambiar número</button>
+                    </div>
                     <input type="tel" id="inp-celular" class="ret-input" placeholder="Ej: 221 555-1234" inputmode="tel" autocomplete="tel">
                     <div class="ret-help">Si falta algún dato, te contactamos por este número.</div>
                 </div>
@@ -232,7 +261,7 @@
             <section id="step-5" class="ret-step-panel hidden">
                 <div class="ret-step-head">
                     <h1 class="ret-title">Revisá y Confirmá</h1>
-                    <p class="ret-subtitle">Verificá que esté todo bien antes de enviarlo al chofer.</p>
+                    <p class="ret-subtitle">Verificá que los datos estén bien antes de confirmar el retiro.</p>
                 </div>
 
                 <div id="resumen-final-card" class="ret-final-card"></div>
@@ -308,6 +337,6 @@
         </div>
     </div>
 
-    <script src="/js/checkin-retiro-publico.js?v=20261211_retiros_v5"></script>
+    <script src="/js/checkin-retiro-publico.js?v=20261211_retiros_v6"></script>
 </body>
 </html>

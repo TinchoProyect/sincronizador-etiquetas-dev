@@ -308,7 +308,7 @@ async function imprimirRotuloBultoPDF(req, res) {
             data.responsable_cargo ? `(${data.responsable_cargo})` : null,
             data.responsable_celular ? `Tel: ${data.responsable_celular}` : null
         ].filter(Boolean).join('  ·  ');
-        drawField('Responsable de Entrega en Local', respFull, false);
+        drawField('Preparado en local por', respFull, false);
 
         // Caja final de preparación física
         const prepY = Math.max(curY + 8, 695);

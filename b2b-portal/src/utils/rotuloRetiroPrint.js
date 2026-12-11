@@ -113,7 +113,7 @@ export async function abrirRotuloRetiroImprimible({
     <div class="row"><div class="k">Mercadería declarada</div><div class="v">${escHtml(producto)}${escHtml(sugTxt)}</div></div>
     <div class="row"><div class="k">Motivo</div><div class="v" style="font-weight:600;">${escHtml(motivo || 'No especificado')}</div></div>
     <div class="row"><div class="k">Artículo y Lote</div><div class="v" style="font-weight:600;">${escHtml(artLoteTxt)}</div></div>
-    <div class="row" style="border-bottom:none;"><div class="k">Responsable de entrega</div><div class="v" style="font-weight:600;">${escHtml(respFull)}</div></div>
+    <div class="row" style="border-bottom:none;"><div class="k">Preparado en local por</div><div class="v" style="font-weight:600;">${escHtml(respFull)}</div></div>
 
     <div class="prep">
       <strong>INSTRUCCIONES ANTES DE QUE PASE EL CHOFER:</strong><br />

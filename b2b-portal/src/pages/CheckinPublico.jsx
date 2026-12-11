@@ -38,6 +38,7 @@ export default function CheckinPublico({ path }) {
   const [loading, setLoading] = useState(true);
   const [retiro, setRetiro] = useState(null);
   const [catalogo, setCatalogo] = useState([]);
+  const [contactosConocidos, setContactosConocidos] = useState([]);
   const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
@@ -62,6 +63,19 @@ export default function CheckinPublico({ path }) {
         }
         const d = json.data;
         const det = d.detalles || {};
+        const conocidos = Array.isArray(d.contactos_conocidos) ? d.contactos_conocidos : [];
+        setContactosConocidos(conocidos.map(c => ({
+          contacto_ref: c.contacto_ref,
+          nombre: c.nombre || '',
+          apellido: c.apellido || '',
+          cargo: c.cargo || '',
+          cargo_display: c.cargo_display || '',
+          celular: '',
+          celular_mascara: c.celular_mascara || '',
+          es_linea_empresa: Boolean(c.es_linea_empresa),
+          incompleto: Boolean(c.incompleto),
+          label: `${c.label} · ${c.celular_mascara}`
+        })));
         setRetiro({
           id: d.id_orden,
           codigo_qr_hash: targetHash,
@@ -71,6 +85,8 @@ export default function CheckinPublico({ path }) {
           responsable_apellido: d.responsable_apellido || '',
           responsable_cargo: d.responsable_cargo || '',
           responsable_celular: d.responsable_celular || '',
+          responsable_contacto_ref: d.responsable_contacto_ref || '',
+          responsable_celular_mascara: d.responsable_celular_mascara || '',
           descripcion_externa: det.descripcion_externa || '',
           motivo: det.motivo || '',
           bultos: det.bultos || 1,
@@ -265,7 +281,7 @@ export default function CheckinPublico({ path }) {
         <RetiroCheckinWizard
           retiro={retiro}
           catalogo={catalogo}
-          responsablesFrecuentes={[]}
+          responsablesFrecuentes={contactosConocidos}
           clienteNombre={retiro.cliente_nombre || 'Cliente'}
           qrUrl={typeof window !== 'undefined' ? window.location.href : ''}
           apiBaseUrl={API_BASE_URL}

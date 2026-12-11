@@ -1,6 +1,7 @@
 'use strict';
 
 const QRCode = require('qrcode');
+const crypto = require('crypto');
 const { pool } = require('../config/database');
 const DomiciliosModel = require('../models/domiciliosModel');
 const {
@@ -199,6 +200,189 @@ function esNombreGenerico(nom) {
     return !s || /^(cliente(\s+b2b)?|recepci[oó]n|sin nombre)$/i.test(s);
 }
 
+function esCargoGenerico(cargoRaw) {
+    const c = String(cargoRaw || '').trim();
+    return !c || /^(empresa|legacy|ficha\s*cliente|ficha\s*legacy|contacto|sin\s*cargo)$/i.test(c);
+}
+
+function normalizarCargoPreset(cargoRaw) {
+    const c = String(cargoRaw || '').trim();
+    if (esCargoGenerico(c)) return '';
+    if (/^(titular|due[nñ]o|due[nñ]a|titular\s*\/\s*due[nñ]o)$/i.test(c)) return 'Titular / Dueño';
+    if (/^(encargado|encargada|encargado\/a)$/i.test(c)) return 'Encargado/a';
+    if (/^(dep[oó]sito|recepci[oó]n|dep[oó]sito\s*\/\s*recepci[oó]n)$/i.test(c)) return 'Depósito / Recepción';
+    if (/^(empleado|empleada|empleado\/a)$/i.test(c)) return 'Empleado/a';
+    if (/^(administraci[oó]n|admin|administrativo|administrativa)$/i.test(c)) return 'Administración';
+    if (/^mostrador$/i.test(c)) return 'Mostrador';
+    return c;
+}
+
+function generarContactoRef(idCliente, last10) {
+    const secret = process.env.JWT_SECRET || 'lamda_retiros_ref';
+    const cli = String(idCliente ?? '').trim().replace(/^0+/, '');
+    const dig = String(last10 || '').replace(/\D/g, '').slice(-10);
+    const h = crypto.createHmac('sha256', secret).update(`${cli}:${dig}`).digest('hex');
+    return `cref_${h.slice(0, 16)}`;
+}
+
+function separarNombreApellidoContacto(c, clienteNombre = '') {
+    const cliLower = String(clienteNombre || '').trim().toLowerCase();
+    const nomPila = String(c?.nombre_pila || '').trim();
+    const apeGuardado = String(c?.apellido || '').trim();
+    if (nomPila) {
+        return { nombre: nomPila, apellido: apeGuardado, esLineaEmpresa: false };
+    }
+    const rawNom = String(c?.nombre || '').trim();
+    if (!rawNom || esNombreGenerico(rawNom) || (cliLower && rawNom.toLowerCase() === cliLower)) {
+        return { nombre: '', apellido: '', esLineaEmpresa: true };
+    }
+    const partes = rawNom.split(/\s+/).filter(Boolean);
+    if (partes.length === 1) {
+        return { nombre: partes[0], apellido: apeGuardado, esLineaEmpresa: false };
+    }
+    return {
+        nombre: partes.slice(0, -1).join(' '),
+        apellido: apeGuardado || partes[partes.length - 1],
+        esLineaEmpresa: false
+    };
+}
+
+async function listarContactosInternosCliente(dbClient, idCliente) {
+    const db = dbClient || pool;
+    const ident = await DomiciliosModel.resolverIdentidadCliente(idCliente);
+    let bcRow = null;
+    if (ident.bunkerClienteId) {
+        const resBc = await db.query(
+            `SELECT id, cliente_nombre, whatsapp_facturas
+             FROM public.bunker_clientes
+             WHERE id = $1
+             LIMIT 1`,
+            [ident.bunkerClienteId]
+        );
+        bcRow = resBc.rows[0] || null;
+    }
+
+    const legacyNum = String(ident.legacyClienteId || idCliente || '').trim().replace(/^0+/, '');
+    let legRow = null;
+    if (legacyNum) {
+        const resLeg = await db.query(
+            `SELECT cliente_id, nombre, apellido, telefono, telefono_2, celular
+             FROM public.clientes
+             WHERE ltrim(cliente_id::text, '0') = $1
+             LIMIT 1`,
+            [legacyNum]
+        );
+        legRow = resLeg.rows[0] || null;
+    }
+
+    const cliNombre = bcRow?.cliente_nombre
+        || [legRow?.nombre, legRow?.apellido].filter(Boolean).join(' ').trim()
+        || '';
+
+    const lista = [];
+    const seenLast10 = new Set();
+
+    if (bcRow) {
+        const waList = parsearListaContactosJson(bcRow.whatsapp_facturas, 'whatsapp');
+        for (const c of waList) {
+            const canon = normalizarTelefonoArgentinoCanon(c.numero);
+            const last10 = canon ? canon.slice(-10) : '';
+            if (!canon || seenLast10.has(last10)) continue;
+            seenLast10.add(last10);
+            lista.push({
+                ...c,
+                numero: canon,
+                last10,
+                origen_fuente: 'BUNKER'
+            });
+        }
+    }
+
+    if (legRow) {
+        const legacyFullNom = [legRow.nombre, legRow.apellido].filter(Boolean).join(' ').trim();
+        for (const rawTel of [legRow.celular, legRow.telefono, legRow.telefono_2]) {
+            const canon = normalizarTelefonoArgentinoCanon(rawTel);
+            const last10 = canon ? canon.slice(-10) : '';
+            if (!canon || seenLast10.has(last10)) continue;
+            seenLast10.add(last10);
+            lista.push({
+                nombre: legacyFullNom || cliNombre || 'Ficha Cliente',
+                cargo: 'Legacy',
+                numero: canon,
+                last10,
+                origen_fuente: 'LEGACY'
+            });
+        }
+    }
+
+    return { clienteNombre: cliNombre, contactos: lista };
+}
+
+/**
+ * Devuelve contactos conocidos del cliente con teléfonos estrictamente enmascarados
+ * (últimos 4 dígitos) + referencia opaca HMAC para que el check-in público pueda
+ * seleccionar o enriquecer un contacto sin exponer números completos.
+ */
+async function obtenerContactosConocidosClientePublico(dbClient, idCliente) {
+    if (!idCliente) return [];
+    try {
+        const { clienteNombre, contactos } = await listarContactosInternosCliente(dbClient, idCliente);
+        const mapped = contactos.map(c => {
+            const parsed = separarNombreApellidoContacto(c, clienteNombre);
+            const cargoNorm = normalizarCargoPreset(c.cargo);
+            const cargoMostrar = parsed.esLineaEmpresa
+                ? (esCargoGenerico(c.cargo) ? 'Empresa / Local' : cargoNorm)
+                : cargoNorm;
+            const labelBase = parsed.esLineaEmpresa
+                ? (clienteNombre || String(c.nombre || '').trim() || 'Línea del local')
+                : [parsed.nombre, parsed.apellido].filter(Boolean).join(' ').trim();
+
+            return {
+                contacto_ref: generarContactoRef(idCliente, c.last10),
+                label: labelBase || 'Contacto local',
+                nombre: parsed.nombre,
+                apellido: parsed.apellido,
+                cargo: cargoNorm,
+                cargo_display: cargoMostrar,
+                celular_mascara: `••• ${c.last10.slice(-4)}`,
+                es_linea_empresa: parsed.esLineaEmpresa,
+                incompleto: !parsed.nombre || !parsed.apellido || !cargoNorm
+            };
+        });
+
+        mapped.sort((a, b) => {
+            if (a.es_linea_empresa !== b.es_linea_empresa) return a.es_linea_empresa ? 1 : -1;
+            if (a.incompleto !== b.incompleto) return a.incompleto ? 1 : -1;
+            return a.label.localeCompare(b.label, 'es');
+        });
+        return mapped;
+    } catch (err) {
+        console.warn('[RETIROS-CHECKIN] No se pudieron cargar contactos conocidos:', err.message);
+        return [];
+    }
+}
+
+async function resolverContactoPorRef(dbClient, idCliente, contactoRef) {
+    const refClean = String(contactoRef || '').trim();
+    if (!refClean || !refClean.startsWith('cref_') || !idCliente) return null;
+    try {
+        const { contactos } = await listarContactosInternosCliente(dbClient, idCliente);
+        for (const c of contactos) {
+            if (generarContactoRef(idCliente, c.last10) === refClean) {
+                return {
+                    numero: c.numero,
+                    last10: c.last10,
+                    contacto: c
+                };
+            }
+        }
+        return null;
+    } catch (err) {
+        console.warn('[RETIROS-CHECKIN] Error resolviendo contacto_ref:', err.message);
+        return null;
+    }
+}
+
 /**
  * Registra o enriquece en public.bunker_clientes.whatsapp_facturas al contacto que
  * realiza el check-in (con deduplicación por últimos 10 dígitos).
@@ -248,7 +432,9 @@ async function vincularContactoRetiroEnClienteBunker(dbClient, {
     const row = resCli.rows[0];
     const actuales = parsearListaContactosJson(row.whatsapp_facturas, 'whatsapp');
     const last10 = canon.slice(-10);
-    const nombreCompleto = [nombre, apellido].map(v => String(v || '').trim()).filter(Boolean).join(' ').slice(0, 120);
+    const nombreLimpio = String(nombre || '').trim().slice(0, 80);
+    const apellidoLimpio = String(apellido || '').trim().slice(0, 80);
+    const nombreCompleto = [nombreLimpio, apellidoLimpio].filter(Boolean).join(' ').slice(0, 120);
     const cargoLimpio = String(cargo || '').trim().slice(0, 80);
 
     let accion = 'created';
@@ -262,11 +448,31 @@ async function vincularContactoRetiroEnClienteBunker(dbClient, {
     if (idxExistente >= 0) {
         accion = 'existing';
         const actual = { ...listaFinal[idxExistente] };
-        if (esNombreGenerico(actual.nombre) && nombreCompleto) {
+        const nomActualStr = String(actual.nombre || '').trim();
+        const esNomActualGenerico = esNombreGenerico(nomActualStr)
+            || (row.cliente_nombre && nomActualStr.toLowerCase() === String(row.cliente_nombre).trim().toLowerCase());
+        const nomActualPalabras = nomActualStr.split(/\s+/).filter(Boolean).length;
+        const faltaApellidoActual = !String(actual.apellido || '').trim() && nomActualPalabras <= 1;
+        const cargoActualStr = String(actual.cargo || '').trim();
+        const cargoActualEsGenerico = esCargoGenerico(cargoActualStr);
+        const necesitabaEnriquecer = esNomActualGenerico || faltaApellidoActual || cargoActualEsGenerico;
+
+        if ((esNomActualGenerico || faltaApellidoActual) && nombreCompleto) {
             actual.nombre = nombreCompleto;
+            if (nombreLimpio) actual.nombre_pila = nombreLimpio;
+            if (apellidoLimpio) actual.apellido = apellidoLimpio;
             modificado = true;
+        } else {
+            if (!String(actual.nombre_pila || '').trim() && nombreLimpio) {
+                actual.nombre_pila = nombreLimpio;
+                modificado = true;
+            }
+            if (!String(actual.apellido || '').trim() && apellidoLimpio) {
+                actual.apellido = apellidoLimpio;
+                modificado = true;
+            }
         }
-        if (!String(actual.cargo || '').trim() && cargoLimpio) {
+        if (cargoLimpio && (cargoActualEsGenerico || (necesitabaEnriquecer && cargoLimpio !== cargoActualStr))) {
             actual.cargo = cargoLimpio;
             modificado = true;
         }
@@ -280,6 +486,8 @@ async function vincularContactoRetiroEnClienteBunker(dbClient, {
             id: `cont_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
             numero: canon,
             nombre: nombreCompleto || row.cliente_nombre || 'Contacto Retiro',
+            ...(nombreLimpio ? { nombre_pila: nombreLimpio } : {}),
+            ...(apellidoLimpio ? { apellido: apellidoLimpio } : {}),
             cargo: cargoLimpio || 'Contacto',
             enviar_alerta: false,
             default: false,
@@ -479,6 +687,9 @@ module.exports = {
     construirMensajeCortoWhatsappRetiro,
     buscarArticuloPorCodigoCanonico,
     normalizarTelefonoArgentinoCanon,
+    generarContactoRef,
+    obtenerContactosConocidosClientePublico,
+    resolverContactoPorRef,
     validarDatosEtiqueta,
     obtenerDomicilioPredeterminadoCliente,
     vincularContactoRetiroEnClienteBunker,

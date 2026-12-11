@@ -157,6 +157,9 @@ export default function RetiroCheckinWizard({
 
   const [searchCatalogo, setSearchCatalogo] = useState(retiro.descripcion_externa || '');
   const [showCatalogoDropdown, setShowCatalogoDropdown] = useState(false);
+  const [showNombreDropdown, setShowNombreDropdown] = useState(false);
+  const [modoNuevoContacto, setModoNuevoContacto] = useState(false);
+  const [enriquecerContactoHint, setEnriquecerContactoHint] = useState(false);
   const [lookupResult, setLookupResult] = useState(() => {
     if (retiro.articulo_numero_sugerido) {
       return {
@@ -195,12 +198,18 @@ export default function RetiroCheckinWizard({
     }
 
     const kilosInit = r?.kilos ? String(r.kilos) : '';
+    const refInit = r?.responsable_contacto_ref || '';
+    const maskInit = r?.responsable_celular_mascara || '';
+    const rawCelInit = formatCelularArg(r?.responsable_celular || '');
     return {
       nombre: r?.responsable_nombre || '',
       apellido: r?.responsable_apellido || '',
       cargoPreset,
       cargoOtro,
-      celular: formatCelularArg(r?.responsable_celular || ''),
+      celular: refInit ? '' : rawCelInit,
+      contactoRef: refInit,
+      celularMascara: maskInit,
+      editandoCelular: !refInit,
       descripcionExterna: r?.descripcion_externa || '',
       motivoBase,
       motivoDetalle,
@@ -336,7 +345,8 @@ export default function RetiroCheckinWizard({
   const pasoActualValido = (() => {
     if (step === 1) {
       const celDigits = formData.celular.replace(/\D/g, '');
-      return formData.nombre.trim().length >= 2 && formData.apellido.trim().length >= 2 && cargoFinal.length >= 2 && celDigits.length >= 8;
+      const celOk = (Boolean(formData.contactoRef) && !formData.editandoCelular) || celDigits.length >= 8;
+      return formData.nombre.trim().length >= 2 && formData.apellido.trim().length >= 2 && cargoFinal.length >= 2 && celOk;
     }
     if (step === 2) {
       return formData.descripcionExterna.trim().length >= 2 && motivoFinal.length >= 3;
@@ -562,11 +572,13 @@ export default function RetiroCheckinWizard({
     try {
       setSubmitting(true);
       const artSug = lookupResult && lookupResult.found ? lookupResult : null;
+      const usarRef = Boolean(formData.contactoRef) && !formData.editandoCelular;
       const result = await onSave({
         responsable_nombre: formData.nombre.trim(),
         responsable_apellido: formData.apellido.trim(),
         responsable_cargo: cargoFinal,
-        responsable_celular: formData.celular.trim(),
+        responsable_celular: usarRef ? '' : formData.celular.trim(),
+        contacto_ref: usarRef ? formData.contactoRef : null,
         descripcion_externa: formData.descripcionExterna.trim(),
         motivo: motivoFinal || 'Excedente de pedido',
         bultos: Number(formData.bultos || 1),
@@ -643,8 +655,8 @@ export default function RetiroCheckinWizard({
         </div>
 
         <div style={{ background: '#0f172a', borderRadius: '0.85rem', padding: '1rem', border: '1px solid #334155', display: 'flex', flexDirection: 'column', gap: '0.45rem', fontSize: '0.86rem' }}>
-          <div><span style={{ color: '#64748b' }}>Entrega:</span> <strong style={{ color: '#f8fafc' }}>{formData.nombre} {formData.apellido} ({cargoFinal})</strong></div>
-          <div><span style={{ color: '#64748b' }}>Celular:</span> <strong style={{ color: '#f8fafc' }}>{formData.celular}</strong></div>
+          <div><span style={{ color: '#64748b' }}>Preparó:</span> <strong style={{ color: '#f8fafc' }}>{formData.nombre} {formData.apellido} ({cargoFinal})</strong></div>
+          <div><span style={{ color: '#64748b' }}>Celular:</span> <strong style={{ color: '#f8fafc' }}>{(!formData.editandoCelular && formData.contactoRef && formData.celularMascara) ? formData.celularMascara : formData.celular}</strong></div>
           <div><span style={{ color: '#64748b' }}>Producto:</span> <strong style={{ color: '#38bdf8' }}>{formData.descripcionExterna}</strong></div>
           {lookupResult?.found && (
             <div><span style={{ color: '#64748b' }}>Art. detectado:</span> <strong style={{ color: '#34d399' }}>[{lookupResult.articulo_numero}] {lookupResult.descripcion}</strong></div>
@@ -658,7 +670,7 @@ export default function RetiroCheckinWizard({
           <div style={{ fontWeight: '800', marginBottom: '0.35rem' }}>📋 Antes de que pase el chofer</div>
           <ul style={{ margin: 0, paddingLeft: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
             <li><strong>Cerralo o sellalo bien:</strong> usá cinta o una bolsa cerrada para evitar derrames o contaminación.</li>
-            <li><strong>Separalo de la venta:</strong> apartalo e identificalo para que cualquier turno del local sepa qué entregar.</li>
+            <li><strong>Separalo de la venta:</strong> apartalo e identificalo para que cualquier turno del local ubique rápido la devolución.</li>
           </ul>
         </div>
 
@@ -750,24 +762,91 @@ export default function RetiroCheckinWizard({
           </div>
 
           {responsablesFrecuentes.length > 0 && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.38rem' }}>
-              {responsablesFrecuentes.map((resp, idx) => (
+            <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '0.75rem', padding: '0.7rem' }}>
+              <div style={{ fontSize: '0.75rem', fontWeight: '700', color: '#94a3b8', marginBottom: '0.45rem' }}>
+                ¿Ya cargaste alguna vez? Elegite en 1 toque:
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.38rem' }}>
+                {responsablesFrecuentes.map((resp, idx) => {
+                  const activo = Boolean(
+                    !modoNuevoContacto && (
+                      (resp.contacto_ref && formData.contactoRef === resp.contacto_ref) ||
+                      (!resp.contacto_ref && formData.nombre && formData.nombre === resp.nombre && formData.apellido === (resp.apellido || ''))
+                    )
+                  );
+                  return (
+                    <button
+                      key={resp.contacto_ref || idx}
+                      type="button"
+                      onClick={() => {
+                        setModoNuevoContacto(false);
+                        setShowNombreDropdown(false);
+                        setEnriquecerContactoHint(Boolean(resp.incompleto || !resp.nombre || !resp.apellido || !resp.cargo));
+                        setFormData(p => ({
+                          ...p,
+                          nombre: resp.nombre || '',
+                          apellido: resp.apellido || '',
+                          cargoPreset: resp.cargo ? (CARGOS.includes(resp.cargo) && resp.cargo !== 'Otro' ? resp.cargo : 'Otro') : '',
+                          cargoOtro: resp.cargo && !CARGOS.includes(resp.cargo) ? resp.cargo : '',
+                          celular: resp.contacto_ref ? '' : (resp.celular || p.celular),
+                          contactoRef: resp.contacto_ref || '',
+                          celularMascara: resp.celular_mascara || '',
+                          editandoCelular: !resp.contacto_ref
+                        }));
+                      }}
+                      style={{
+                        padding: '0.36rem 0.68rem',
+                        borderRadius: '999px',
+                        border: '1px solid',
+                        borderColor: activo ? '#38bdf8' : 'rgba(56, 189, 248, 0.35)',
+                        background: activo ? 'rgba(56, 189, 248, 0.25)' : 'rgba(56, 189, 248, 0.1)',
+                        color: activo ? '#e0f2fe' : '#7dd3fc',
+                        fontSize: '0.75rem',
+                        fontWeight: '700',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {resp.es_linea_empresa ? '🏪' : '⚡'} {resp.label}
+                    </button>
+                  );
+                })}
                 <button
-                  key={idx}
                   type="button"
-                  onClick={() => setFormData(p => ({
-                    ...p,
-                    nombre: resp.nombre || p.nombre,
-                    apellido: resp.apellido || '',
-                    cargoPreset: CARGOS.includes(resp.cargo) ? resp.cargo : (resp.cargo ? 'Otro' : p.cargoPreset),
-                    cargoOtro: resp.cargo && !CARGOS.includes(resp.cargo) ? resp.cargo : '',
-                    celular: resp.celular || p.celular
-                  }))}
-                  style={{ padding: '0.35rem 0.65rem', borderRadius: '999px', border: '1px solid rgba(56, 189, 248, 0.35)', background: 'rgba(56, 189, 248, 0.12)', color: '#7dd3fc', fontSize: '0.75rem', fontWeight: '700', cursor: 'pointer' }}
+                  onClick={() => {
+                    setModoNuevoContacto(true);
+                    setEnriquecerContactoHint(false);
+                    setShowNombreDropdown(false);
+                    setFormData(p => ({
+                      ...p,
+                      nombre: '',
+                      apellido: '',
+                      cargoPreset: '',
+                      cargoOtro: '',
+                      celular: '',
+                      contactoRef: '',
+                      celularMascara: '',
+                      editandoCelular: true
+                    }));
+                  }}
+                  style={{
+                    padding: '0.36rem 0.68rem',
+                    borderRadius: '999px',
+                    border: '1px dashed #64748b',
+                    background: modoNuevoContacto ? 'rgba(14, 165, 233, 0.22)' : '#1e293b',
+                    color: '#e2e8f0',
+                    fontSize: '0.75rem',
+                    fontWeight: '700',
+                    cursor: 'pointer'
+                  }}
                 >
-                  ⚡ {resp.label}
+                  ➕ Otra persona / Nuevo
                 </button>
-              ))}
+              </div>
+              {enriquecerContactoHint && (
+                <div style={{ marginTop: '0.5rem', background: 'rgba(245, 158, 11, 0.14)', border: '1px solid #f59e0b', borderRadius: '0.55rem', padding: '0.45rem 0.65rem', fontSize: '0.74rem', color: '#fde68a' }}>
+                  Completá los datos faltantes por única vez y quedarán guardados para la próxima.
+                </div>
+              )}
             </div>
           )}
 
@@ -777,9 +856,52 @@ export default function RetiroCheckinWizard({
               type="text"
               placeholder="Ej: Paula"
               value={formData.nombre}
-              onChange={(e) => setFormData(p => ({ ...p, nombre: e.target.value }))}
+              onChange={(e) => {
+                const v = e.target.value;
+                setFormData(p => ({ ...p, nombre: v }));
+                setShowNombreDropdown(v.trim().length >= 2 && responsablesFrecuentes.length > 0 && !modoNuevoContacto);
+              }}
               style={{ width: '100%', padding: '0.7rem 0.85rem', background: '#0f172a', border: '1px solid #334155', borderRadius: '0.65rem', color: '#fff', fontSize: '0.94rem', boxSizing: 'border-box' }}
             />
+            {showNombreDropdown && (() => {
+              const q = formData.nombre.trim().toLowerCase();
+              const matches = responsablesFrecuentes.filter(r =>
+                (`${r.nombre || ''} ${r.apellido || ''} ${r.label || ''}`).toLowerCase().includes(q) &&
+                r.contacto_ref !== formData.contactoRef
+              );
+              if (matches.length === 0) return null;
+              return (
+                <div style={{ marginTop: '6px', background: '#1e293b', border: '1px solid #475569', borderRadius: '0.65rem', overflow: 'hidden' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.35rem 0.7rem', background: '#0f172a', borderBottom: '1px solid #334155', fontSize: '0.72rem', color: '#94a3b8', fontWeight: '700' }}>
+                    <span>Contactos guardados del local</span>
+                    <button type="button" onClick={() => setShowNombreDropdown(false)} style={{ background: 'transparent', border: 'none', color: '#cbd5e1', cursor: 'pointer', fontWeight: '800' }}>✕</button>
+                  </div>
+                  {matches.map((r, i) => (
+                    <div
+                      key={r.contacto_ref || i}
+                      onClick={() => {
+                        setShowNombreDropdown(false);
+                        setEnriquecerContactoHint(Boolean(r.incompleto || !r.nombre || !r.apellido || !r.cargo));
+                        setFormData(p => ({
+                          ...p,
+                          nombre: r.nombre || '',
+                          apellido: r.apellido || '',
+                          cargoPreset: r.cargo ? (CARGOS.includes(r.cargo) && r.cargo !== 'Otro' ? r.cargo : 'Otro') : '',
+                          cargoOtro: r.cargo && !CARGOS.includes(r.cargo) ? r.cargo : '',
+                          celular: r.contacto_ref ? '' : (r.celular || p.celular),
+                          contactoRef: r.contacto_ref || '',
+                          celularMascara: r.celular_mascara || '',
+                          editandoCelular: !r.contacto_ref
+                        }));
+                      }}
+                      style={{ padding: '0.55rem 0.8rem', borderBottom: '1px solid #334155', cursor: 'pointer', fontSize: '0.84rem', color: '#f8fafc' }}
+                    >
+                      {r.label}
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
           </div>
 
           <div>
@@ -830,16 +952,32 @@ export default function RetiroCheckinWizard({
 
           <div>
             <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '700', color: '#cbd5e1', marginBottom: '0.28rem' }}>Celular / WhatsApp *</label>
-            <div style={{ position: 'relative' }}>
-              <Phone size={16} color="#64748b" style={{ position: 'absolute', left: '0.85rem', top: '50%', transform: 'translateY(-50%)' }} />
-              <input
-                type="tel"
-                placeholder="Ej: 221 555-1234"
-                value={formData.celular}
-                onChange={(e) => setFormData(p => ({ ...p, celular: formatCelularArg(e.target.value) }))}
-                style={{ width: '100%', padding: '0.7rem 0.85rem 0.7rem 2.4rem', background: '#0f172a', border: '1px solid #334155', borderRadius: '0.65rem', color: '#fff', fontSize: '0.94rem', boxSizing: 'border-box' }}
-              />
-            </div>
+            {formData.contactoRef && !formData.editandoCelular ? (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.6rem', padding: '0.65rem 0.85rem', borderRadius: '0.65rem', border: '1px solid #10b981', background: 'rgba(16, 185, 129, 0.12)', color: '#a7f3d0' }}>
+                <div>
+                  <div style={{ fontSize: '0.7rem', color: '#6ee7b7' }}>📱 Celular registrado</div>
+                  <strong style={{ fontSize: '0.94rem' }}>{formData.celularMascara || '••• ****'}</strong>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFormData(p => ({ ...p, editandoCelular: true, contactoRef: '', celularMascara: '', celular: '' }))}
+                  style={{ padding: '0.35rem 0.6rem', borderRadius: '0.45rem', border: '1px solid #10b981', background: '#0f172a', color: '#6ee7b7', fontSize: '0.75rem', fontWeight: '700', cursor: 'pointer' }}
+                >
+                  ✏️ Cambiar número
+                </button>
+              </div>
+            ) : (
+              <div style={{ position: 'relative' }}>
+                <Phone size={16} color="#64748b" style={{ position: 'absolute', left: '0.85rem', top: '50%', transform: 'translateY(-50%)' }} />
+                <input
+                  type="tel"
+                  placeholder="Ej: 221 555-1234"
+                  value={formData.celular}
+                  onChange={(e) => setFormData(p => ({ ...p, celular: formatCelularArg(e.target.value) }))}
+                  style={{ width: '100%', padding: '0.7rem 0.85rem 0.7rem 2.4rem', background: '#0f172a', border: '1px solid #334155', borderRadius: '0.65rem', color: '#fff', fontSize: '0.94rem', boxSizing: 'border-box' }}
+                />
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -871,7 +1009,11 @@ export default function RetiroCheckinWizard({
               style={{ width: '100%', padding: '0.7rem 0.85rem', background: '#0f172a', border: '1px solid #334155', borderRadius: '0.65rem', color: '#fff', fontSize: '0.94rem', boxSizing: 'border-box' }}
             />
             {showCatalogoDropdown && catalogoFiltrado.length > 0 && (
-              <div style={{ position: 'absolute', top: '100%', left: 0, right: 0, background: '#1e293b', border: '1px solid #475569', borderRadius: '0.65rem', marginTop: '4px', maxHeight: '170px', overflowY: 'auto', zIndex: 100 }}>
+              <div style={{ background: '#1e293b', border: '1px solid #475569', borderRadius: '0.65rem', marginTop: '6px', maxHeight: '170px', overflowY: 'auto' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.35rem 0.75rem', background: '#0f172a', borderBottom: '1px solid #334155', fontSize: '0.72rem', color: '#94a3b8', fontWeight: '700' }}>
+                  <span>Sugerencias del catálogo</span>
+                  <button type="button" onClick={() => setShowCatalogoDropdown(false)} style={{ background: 'transparent', border: 'none', color: '#cbd5e1', cursor: 'pointer', fontWeight: '800' }}>✕</button>
+                </div>
                 {catalogoFiltrado.slice(0, 10).map((prod, idx) => (
                   <div
                     key={idx}
@@ -900,7 +1042,7 @@ export default function RetiroCheckinWizard({
                 <button
                   key={m.id}
                   type="button"
-                  onClick={() => setFormData(p => ({ ...p, motivoBase: m.valor }))}
+                  onClick={() => { setShowCatalogoDropdown(false); setFormData(p => ({ ...p, motivoBase: m.valor })); }}
                   style={{
                     padding: '0.4rem 0.7rem',
                     borderRadius: '999px',
@@ -921,6 +1063,7 @@ export default function RetiroCheckinWizard({
               type="text"
               placeholder="Aclaración breve (opcional)"
               value={formData.motivoDetalle}
+              onFocus={() => setShowCatalogoDropdown(false)}
               onChange={(e) => setFormData(p => ({ ...p, motivoDetalle: e.target.value }))}
               style={{ width: '100%', marginTop: '0.5rem', padding: '0.65rem 0.85rem', background: '#0f172a', border: '1px solid #334155', borderRadius: '0.65rem', color: '#fff', fontSize: '0.88rem', boxSizing: 'border-box' }}
             />
@@ -1174,12 +1317,12 @@ export default function RetiroCheckinWizard({
           <div>
             <h3 style={{ fontSize: '1.1rem', fontWeight: '800', color: '#f8fafc', margin: '0 0 0.2rem' }}>Revisá y Confirmá</h3>
             <p style={{ fontSize: '0.8rem', color: '#94a3b8', margin: 0 }}>
-              Verificá que esté todo bien antes de enviarlo al chofer.
+              Verificá que los datos estén bien antes de confirmar el retiro.
             </p>
           </div>
           <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '0.85rem', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem', fontSize: '0.86rem' }}>
-            <div><span style={{ color: '#64748b' }}>Entrega:</span> <strong>{formData.nombre} {formData.apellido} ({cargoFinal})</strong></div>
-            <div><span style={{ color: '#64748b' }}>Celular:</span> <strong>{formData.celular}</strong></div>
+            <div><span style={{ color: '#64748b' }}>Preparó:</span> <strong>{formData.nombre} {formData.apellido} ({cargoFinal})</strong></div>
+            <div><span style={{ color: '#64748b' }}>Celular:</span> <strong>{(!formData.editandoCelular && formData.contactoRef && formData.celularMascara) ? formData.celularMascara : formData.celular}</strong></div>
             <div><span style={{ color: '#64748b' }}>Producto:</span> <strong style={{ color: '#38bdf8' }}>{formData.descripcionExterna}</strong></div>
             {lookupResult?.found && (
               <div><span style={{ color: '#64748b' }}>Art. detectado:</span> <strong style={{ color: '#34d399' }}>[{lookupResult.articulo_numero}] {lookupResult.descripcion}</strong></div>

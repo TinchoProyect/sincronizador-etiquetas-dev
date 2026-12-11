@@ -16,6 +16,9 @@ const {
     construirMensajeCortoWhatsappRetiro,
     buscarArticuloPorCodigoCanonico,
     normalizarTelefonoArgentinoCanon,
+    generarContactoRef,
+    obtenerContactosConocidosClientePublico,
+    resolverContactoPorRef,
     validarDatosEtiqueta,
     obtenerDomicilioPredeterminadoCliente,
     vincularContactoRetiroEnClienteBunker,
@@ -602,6 +605,15 @@ async function obtenerRetiroPublico(req, res) {
         const evidencias = editable
             ? await listarEvidencias(pool, { idOrden: sesion.id, codigoQrHash: hash })
             : [];
+        const contactosConocidos = editable
+            ? await obtenerContactosConocidosClientePublico(pool, sesion.id_cliente)
+            : [];
+
+        const canonSavedCel = sesion.responsable_celular ? normalizarTelefonoArgentinoCanon(sesion.responsable_celular) : '';
+        const savedRef = (canonSavedCel && sesion.id_cliente)
+            ? generarContactoRef(sesion.id_cliente, canonSavedCel.slice(-10))
+            : '';
+        const matchedKnown = savedRef ? contactosConocidos.find(c => c.contacto_ref === savedRef) : null;
 
         return res.json({
             success: true,
@@ -613,7 +625,12 @@ async function obtenerRetiroPublico(req, res) {
                 responsable_nombre: sesion.responsable_nombre || '',
                 responsable_apellido: sesion.responsable_apellido || '',
                 responsable_cargo: sesion.responsable_cargo || '',
-                responsable_celular: sesion.responsable_celular || '',
+                responsable_celular: matchedKnown ? '' : (sesion.responsable_celular || ''),
+                responsable_contacto_ref: matchedKnown ? matchedKnown.contacto_ref : '',
+                responsable_celular_mascara: matchedKnown
+                    ? matchedKnown.celular_mascara
+                    : (canonSavedCel ? `••• ${canonSavedCel.slice(-4)}` : ''),
+                contactos_conocidos: contactosConocidos,
                 detalles: sesion.detalles || null,
                 evidencias,
                 whatsapp_empresa: String(process.env.LAMDA_WHATSAPP_CONTACTO || '5492216615746').replace(/\D/g, ''),
@@ -762,7 +779,8 @@ async function confirmarRetiroPublico(req, res) {
         const respNombre = String(body.responsable_nombre || '').trim();
         const respApellido = String(body.responsable_apellido || '').trim();
         const respCargo = String(body.responsable_cargo || '').trim();
-        const respCel = String(body.responsable_celular || '').trim();
+        let respCel = String(body.responsable_celular || '').trim();
+        const contactoRef = String(body.contacto_ref || '').trim();
         const desc = String(body.descripcion_externa || '').trim();
         const motivo = String(body.motivo || '').trim();
         const tipoBulto = String(body.tipo_bulto || 'Bolsa').trim() || 'Bolsa';
@@ -777,6 +795,16 @@ async function confirmarRetiroPublico(req, res) {
         }
         if (!respCargo) {
             return res.status(400).json({ success: false, error: 'Indicá el cargo o rol dentro de la empresa.' });
+        }
+        if ((!respCel || respCel.includes('•')) && contactoRef) {
+            const ordCliRes = await pool.query('SELECT id_cliente FROM public.ordenes_tratamiento WHERE codigo_qr_hash = $1 LIMIT 1', [hash]);
+            const idCliOrd = ordCliRes.rows[0]?.id_cliente;
+            if (idCliOrd) {
+                const resolved = await resolverContactoPorRef(pool, idCliOrd, contactoRef);
+                if (resolved?.numero) {
+                    respCel = resolved.numero;
+                }
+            }
         }
         if (!normalizarTelefonoArgentinoCanon(respCel)) {
             return res.status(400).json({ success: false, error: 'Ingresá un número de celular / WhatsApp válido (con código de área).' });

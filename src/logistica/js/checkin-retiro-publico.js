@@ -42,6 +42,11 @@
         step: 1,
         editable: true,
         orden: null,
+        contactosConocidos: [],
+        contactoRef: '',
+        celularMascara: '',
+        editandoCelular: true,
+        modoNuevoContacto: false,
         cargoPreset: '',
         cargoOtro: '',
         motivoBase: '',
@@ -157,7 +162,8 @@
             const ape = String($('inp-apellido')?.value || '').trim();
             const cargo = getCargoFinal();
             const celDigits = String($('inp-celular')?.value || '').replace(/\D/g, '');
-            return nom.length >= 2 && ape.length >= 2 && cargo.length >= 2 && celDigits.length >= 8;
+            const celOk = (Boolean(state.contactoRef) && !state.editandoCelular) || celDigits.length >= 8;
+            return nom.length >= 2 && ape.length >= 2 && cargo.length >= 2 && celOk;
         }
         if (state.step === 2) {
             const prod = String($('inp-producto')?.value || '').trim();
@@ -179,6 +185,171 @@
             return !state.submitting && state.uploadingEvidencias === 0;
         }
         return false;
+    }
+
+    function renderCelularPaso1() {
+        const lockedBox = $('celular-registrado-box');
+        const inpCel = $('inp-celular');
+        const lblMask = $('lbl-celular-mascara');
+        if (!lockedBox || !inpCel) return;
+
+        const usarLocked = Boolean(state.contactoRef) && !state.editandoCelular;
+        lockedBox.classList.toggle('hidden', !usarLocked);
+        inpCel.classList.toggle('hidden', usarLocked);
+        if (usarLocked && lblMask) {
+            lblMask.textContent = state.celularMascara || '••• ****';
+        }
+    }
+
+    function aplicarContactoConocido(c, { enfocarFaltante = true } = {}) {
+        if (!c) return;
+        state.contactoRef = c.contacto_ref || '';
+        state.celularMascara = c.celular_mascara || '';
+        state.editandoCelular = !state.contactoRef;
+        state.modoNuevoContacto = false;
+
+        if ($('inp-nombre')) $('inp-nombre').value = c.nombre || '';
+        if ($('inp-apellido')) $('inp-apellido').value = c.apellido || '';
+        if ($('inp-celular')) $('inp-celular').value = '';
+
+        const cargoInit = c.cargo || '';
+        if (cargoInit) {
+            if (CARGOS.includes(cargoInit) && cargoInit !== 'Otro') {
+                state.cargoPreset = cargoInit;
+                if ($('inp-cargo-otro')) {
+                    $('inp-cargo-otro').value = '';
+                    $('inp-cargo-otro').classList.add('hidden');
+                }
+            } else {
+                state.cargoPreset = 'Otro';
+                if ($('inp-cargo-otro')) {
+                    $('inp-cargo-otro').value = cargoInit;
+                    $('inp-cargo-otro').classList.remove('hidden');
+                }
+            }
+        } else {
+            state.cargoPreset = '';
+            if ($('inp-cargo-otro')) {
+                $('inp-cargo-otro').value = '';
+                $('inp-cargo-otro').classList.add('hidden');
+            }
+        }
+
+        const hintEl = $('contacto-enriquecer-hint');
+        if (hintEl) {
+            hintEl.classList.toggle('hidden', !(c.incompleto || !c.nombre || !c.apellido || !cargoInit));
+        }
+        $('contactos-nombre-dropdown')?.classList.add('hidden');
+
+        renderContactosConocidos();
+        renderChipsCargos();
+        renderCelularPaso1();
+        actualizarUI();
+
+        if (enfocarFaltante) {
+            if (!c.nombre) $('inp-nombre')?.focus();
+            else if (!c.apellido) $('inp-apellido')?.focus();
+        }
+    }
+
+    function activarModoNuevoContacto({ limpiarNombre = true } = {}) {
+        state.contactoRef = '';
+        state.celularMascara = '';
+        state.editandoCelular = true;
+        state.modoNuevoContacto = true;
+
+        if (limpiarNombre && $('inp-nombre')) $('inp-nombre').value = '';
+        if ($('inp-apellido')) $('inp-apellido').value = '';
+        if ($('inp-celular')) $('inp-celular').value = '';
+        state.cargoPreset = '';
+        if ($('inp-cargo-otro')) {
+            $('inp-cargo-otro').value = '';
+            $('inp-cargo-otro').classList.add('hidden');
+        }
+        $('contacto-enriquecer-hint')?.classList.add('hidden');
+        $('contactos-nombre-dropdown')?.classList.add('hidden');
+
+        renderContactosConocidos();
+        renderChipsCargos();
+        renderCelularPaso1();
+        actualizarUI();
+        if (limpiarNombre) $('inp-nombre')?.focus();
+    }
+
+    function renderContactosConocidos() {
+        const box = $('contactos-conocidos-box');
+        const chipsEl = $('contactos-conocidos-chips');
+        if (!box || !chipsEl) return;
+
+        const lista = Array.isArray(state.contactosConocidos) ? state.contactosConocidos : [];
+        if (lista.length === 0) {
+            box.classList.add('hidden');
+            return;
+        }
+
+        box.classList.remove('hidden');
+        const chipsHtml = lista.map(c => {
+            const activo = state.contactoRef && state.contactoRef === c.contacto_ref && !state.modoNuevoContacto;
+            const ico = c.es_linea_empresa ? '🏪' : '👤';
+            return `<button type="button" class="ret-contact-chip ${activo ? 'active' : ''}" data-cref="${esc(c.contacto_ref)}">${ico} ${esc(c.label)} <span class="ret-chip-mask">· ${esc(c.celular_mascara)}</span></button>`;
+        }).join('');
+        const nuevoBtnHtml = `<button type="button" id="btn-contacto-nuevo" class="ret-contact-chip new-btn ${state.modoNuevoContacto ? 'active' : ''}">➕ Otra persona / Nuevo</button>`;
+        chipsEl.innerHTML = chipsHtml + nuevoBtnHtml;
+
+        chipsEl.querySelectorAll('[data-cref]').forEach(btn => {
+            btn.onclick = () => {
+                const ref = btn.getAttribute('data-cref');
+                const found = lista.find(x => x.contacto_ref === ref);
+                if (found) aplicarContactoConocido(found);
+            };
+        });
+        const btnNuevo = $('btn-contacto-nuevo');
+        if (btnNuevo) {
+            btnNuevo.onclick = () => activarModoNuevoContacto({ limpiarNombre: true });
+        }
+    }
+
+    function mostrarDropdownNombresContacto(queryRaw) {
+        const dd = $('contactos-nombre-dropdown');
+        if (!dd) return;
+        const q = String(queryRaw || '').trim().toLowerCase();
+        const lista = Array.isArray(state.contactosConocidos) ? state.contactosConocidos : [];
+        if (q.length < 2 || lista.length === 0 || state.modoNuevoContacto) {
+            dd.classList.add('hidden');
+            return;
+        }
+        const matches = lista.filter(c => {
+            const hay = `${c.nombre} ${c.apellido} ${c.label}`.toLowerCase();
+            return hay.includes(q) && c.contacto_ref !== state.contactoRef;
+        });
+        if (matches.length === 0) {
+            dd.classList.add('hidden');
+            return;
+        }
+        dd.innerHTML = `
+            <div class="ret-dropdown-head">
+                <span>Contactos guardados del local</span>
+                <button type="button" id="btn-close-contact-dd" class="ret-dropdown-close" aria-label="Cerrar">✕</button>
+            </div>
+            ${matches.map(c => `
+                <div class="ret-dropdown-item" data-dd-cref="${esc(c.contacto_ref)}">
+                    ${c.es_linea_empresa ? '🏪' : '👤'} ${esc(c.label)}
+                    <span style="color:#64748b; font-size:0.78rem;">${c.cargo_display ? `· ${esc(c.cargo_display)}` : ''} · ${esc(c.celular_mascara)}</span>
+                </div>
+            `).join('')}
+        `;
+        dd.classList.remove('hidden');
+        $('btn-close-contact-dd')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            dd.classList.add('hidden');
+        });
+        dd.querySelectorAll('[data-dd-cref]').forEach(el => {
+            el.onclick = () => {
+                const ref = el.getAttribute('data-dd-cref');
+                const found = lista.find(x => x.contacto_ref === ref);
+                if (found) aplicarContactoConocido(found);
+            };
+        });
     }
 
     function renderChipsCargos() {
@@ -313,7 +484,9 @@
             String($('inp-apellido')?.value || '').trim()
         ].filter(Boolean).join(' ');
         const cargo = getCargoFinal();
-        const cel = String($('inp-celular')?.value || '').trim();
+        const celMostrar = (!state.editandoCelular && state.contactoRef && state.celularMascara)
+            ? state.celularMascara
+            : String($('inp-celular')?.value || '').trim();
         const prod = String($('inp-producto')?.value || '').trim();
         const mot = getMotivoFinal();
         const totalKg = calcularKilosTotales();
@@ -333,8 +506,8 @@
         const artMatch = state.lookupResult && state.lookupResult.found ? state.lookupResult : null;
 
         targetEl.innerHTML = `
-            <div class="ret-summary-row"><span class="ret-summary-k">Entrega</span><span class="ret-summary-v">${esc(nomCompleto)} (${esc(cargo)})</span></div>
-            <div class="ret-summary-row"><span class="ret-summary-k">Celular</span><span class="ret-summary-v">${esc(cel)}</span></div>
+            <div class="ret-summary-row"><span class="ret-summary-k">Preparó</span><span class="ret-summary-v">${esc(nomCompleto)} (${esc(cargo)})</span></div>
+            <div class="ret-summary-row"><span class="ret-summary-k">Celular</span><span class="ret-summary-v">${esc(celMostrar)}</span></div>
             <div class="ret-summary-row"><span class="ret-summary-k">Producto</span><span class="ret-summary-v">${esc(prod)}</span></div>
             ${artMatch ? `<div class="ret-summary-row"><span class="ret-summary-k">Art. detectado</span><span class="ret-summary-v" style="color:#065f46;">[${esc(artMatch.articulo_numero)}] ${esc(artMatch.descripcion)}</span></div>` : ''}
             <div class="ret-summary-row"><span class="ret-summary-k">Motivo</span><span class="ret-summary-v">${esc(mot)}</span></div>
@@ -680,12 +853,22 @@
                 dd.classList.add('hidden');
                 return;
             }
-            dd.innerHTML = data.items.map(it => `
-                <div class="ret-dropdown-item" data-nombre="${esc(it.nombre)}" data-cod="${esc(it.codigo)}">
-                    ${esc(it.nombre)} <span style="color:#64748b; font-size:0.78rem;">[${esc(it.codigo)}]</span>
+            dd.innerHTML = `
+                <div class="ret-dropdown-head">
+                    <span>Sugerencias del catálogo</span>
+                    <button type="button" id="btn-close-cat-dd" class="ret-dropdown-close" aria-label="Cerrar sugerencias">✕</button>
                 </div>
-            `).join('');
+                ${data.items.map(it => `
+                    <div class="ret-dropdown-item" data-nombre="${esc(it.nombre)}" data-cod="${esc(it.codigo)}">
+                        ${esc(it.nombre)} <span style="color:#64748b; font-size:0.78rem;">[${esc(it.codigo)}]</span>
+                    </div>
+                `).join('')}
+            `;
             dd.classList.remove('hidden');
+            $('btn-close-cat-dd')?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                dd.classList.add('hidden');
+            });
             dd.querySelectorAll('.ret-dropdown-item').forEach(el => {
                 el.onclick = () => {
                     $('inp-producto').value = el.getAttribute('data-nombre');
@@ -709,11 +892,13 @@
         const cod = String($('inp-cod-articulo')?.value || '').trim();
         const lote = String($('inp-num-lote')?.value || '').trim();
         const sinEtiq = state.sinDatosEtiqueta || !cod || !lote;
+        const usarRef = Boolean(state.contactoRef) && !state.editandoCelular;
         const payload = {
             responsable_nombre: String($('inp-nombre')?.value || '').trim(),
             responsable_apellido: String($('inp-apellido')?.value || '').trim(),
             responsable_cargo: getCargoFinal(),
-            responsable_celular: String($('inp-celular')?.value || '').trim(),
+            responsable_celular: usarRef ? '' : String($('inp-celular')?.value || '').trim(),
+            contacto_ref: usarRef ? state.contactoRef : null,
             descripcion_externa: String($('inp-producto')?.value || '').trim(),
             motivo: getMotivoFinal(),
             bultos: Number(state.bultos),
@@ -737,11 +922,14 @@
             }
 
             try {
+                const lsPrev = JSON.parse(localStorage.getItem(STORAGE_CONTACTO_KEY) || 'null') || {};
                 localStorage.setItem(STORAGE_CONTACTO_KEY, JSON.stringify({
                     nombre: payload.responsable_nombre,
                     apellido: payload.responsable_apellido,
                     cargo: payload.responsable_cargo,
-                    celular: payload.responsable_celular
+                    celular: payload.responsable_celular || (usarRef ? (lsPrev.celular || '') : ''),
+                    contacto_ref: payload.contacto_ref || '',
+                    celular_mascara: state.celularMascara || ''
                 }));
             } catch (_) {}
 
@@ -766,6 +954,8 @@
             pillRow.classList.remove('hidden');
         }
 
+        state.contactosConocidos = Array.isArray(d.contactos_conocidos) ? d.contactos_conocidos : [];
+
         let lsData = null;
         try {
             lsData = JSON.parse(localStorage.getItem(STORAGE_CONTACTO_KEY) || 'null');
@@ -773,7 +963,26 @@
 
         $('inp-nombre').value = d.responsable_nombre || lsData?.nombre || '';
         $('inp-apellido').value = d.responsable_apellido || lsData?.apellido || '';
-        $('inp-celular').value = formatCelularArg(d.responsable_celular || lsData?.celular || '');
+
+        const lsRefValido = lsData?.contacto_ref
+            ? state.contactosConocidos.find(c => c.contacto_ref === lsData.contacto_ref)
+            : null;
+        if (d.responsable_contacto_ref) {
+            state.contactoRef = d.responsable_contacto_ref;
+            state.celularMascara = d.responsable_celular_mascara || '';
+            state.editandoCelular = false;
+            $('inp-celular').value = '';
+        } else if (!d.responsable_celular && lsRefValido) {
+            state.contactoRef = lsRefValido.contacto_ref;
+            state.celularMascara = lsRefValido.celular_mascara || '';
+            state.editandoCelular = false;
+            $('inp-celular').value = '';
+        } else {
+            state.contactoRef = '';
+            state.celularMascara = '';
+            state.editandoCelular = true;
+            $('inp-celular').value = formatCelularArg(d.responsable_celular || lsData?.celular || '');
+        }
 
         const cargoInit = d.responsable_cargo || lsData?.cargo || '';
         if (cargoInit) {
@@ -785,6 +994,7 @@
                 $('inp-cargo-otro').classList.remove('hidden');
             }
         }
+        renderCelularPaso1();
 
         const det = d.detalles || {};
         if (det.descripcion_externa) $('inp-producto').value = det.descripcion_externa;
@@ -860,11 +1070,30 @@
             actualizarUI();
         };
 
-        $('inp-nombre').addEventListener('input', actualizarUI);
+        $('inp-nombre').addEventListener('input', (e) => {
+            mostrarDropdownNombresContacto(e.target.value);
+            actualizarUI();
+        });
         $('inp-apellido').addEventListener('input', actualizarUI);
         $('inp-cargo-otro').addEventListener('input', actualizarUI);
         $('inp-celular').addEventListener('input', (e) => {
             e.target.value = formatCelularArg(e.target.value);
+            if (state.editandoCelular && String(e.target.value || '').replace(/\D/g, '').length > 0) {
+                state.contactoRef = '';
+                state.celularMascara = '';
+            }
+            actualizarUI();
+        });
+        $('btn-cambiar-celular')?.addEventListener('click', () => {
+            state.editandoCelular = true;
+            state.contactoRef = '';
+            state.celularMascara = '';
+            renderCelularPaso1();
+            if ($('inp-celular')) {
+                $('inp-celular').value = '';
+                $('inp-celular').focus();
+            }
+            renderContactosConocidos();
             actualizarUI();
         });
 
@@ -876,8 +1105,11 @@
         document.addEventListener('click', (e) => {
             if (!e.target.closest('.ret-autocomplete-wrap')) {
                 $('catalogo-dropdown').classList.add('hidden');
+                $('contactos-nombre-dropdown')?.classList.add('hidden');
             }
         });
+        $('motivo-chips')?.addEventListener('click', () => $('catalogo-dropdown').classList.add('hidden'));
+        $('inp-motivo-detalle').addEventListener('focus', () => $('catalogo-dropdown').classList.add('hidden'));
         $('inp-motivo-detalle').addEventListener('input', actualizarUI);
 
         $('btn-bultos-menos').onclick = () => {
@@ -1017,6 +1249,7 @@
             const d = json.data;
             state.orden = d;
             precargarDatos(d);
+            renderContactosConocidos();
             renderChipsCargos();
             renderChipsMotivos();
             renderChipsSinEtiqueta();
