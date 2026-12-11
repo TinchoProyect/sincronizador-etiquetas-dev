@@ -269,10 +269,22 @@ function renderizarListaPendientesMovil() {
                 </div>
                 <div style="flex: 1;">
                     <div class="entrega-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
-                        <div style="font-weight: bold; color: #1e293b; font-size: 1.1rem;">${esIngreso ? (esOrdenRetiro ? '🔄 ORDEN DE RETIRO #' : '↩️ Orden de Tratamiento #') : '📦 Pedido #'}${p.id}</div>
+                        <div style="font-weight: bold; color: #1e293b; font-size: 1.1rem;">${(() => {
+                            const idStr = String(p.id || '');
+                            if (esTratamiento) {
+                                const idRt = idStr.toUpperCase().startsWith('RT-') ? idStr : `RT-${idStr}`;
+                                return p.estado_tratamiento === 'COMPLETADO' ? `📦 Entrega Mant. #${idRt}` : `↩️ Retiro #${idRt}`;
+                            }
+                            if (esOrdenRetiro) return `🔄 Retiro #${idStr}`;
+                            return `📦 Pedido #${idStr}`;
+                        })()}</div>
                         <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; justify-content: flex-end;">
                             ${!esIngreso ? `<span style="font-weight: 900; color: #15803d; font-size: 0.95rem; background: #dcfce7; padding: 0.15rem 0.4rem; border-radius: 0.375rem;">$ ${parseFloat(p.total || 0).toLocaleString('es-AR', {minimumFractionDigits:2, maximumFractionDigits:2})}</span>` : ''}
-                            <div class="entrega-badge badge-pendiente" style="background:${borderColor}; color:${iconColor}; margin: 0;">${p.estado_logistico || 'Pendiente'}</div>
+                            ${(esTratamiento && p.estado_tratamiento !== 'COMPLETADO')
+                                ? (p.tiene_checkin || p.estado_logistico === 'PENDIENTE_VALIDACION'
+                                    ? `<div class="entrega-badge" style="background:#dcfce7; color:#166534; margin: 0;">✅ Pre-retiro Listo</div>`
+                                    : `<div class="entrega-badge" style="background:#fef3c7; color:#92400e; margin: 0;">⏳ Check-in Pte.</div>`)
+                                : `<div class="entrega-badge badge-pendiente" style="background:${borderColor}; color:${iconColor}; margin: 0;">${p.estado_logistico || 'Pendiente'}</div>`}
                             ${p.motivo_no_entrega ? `<div class="entrega-badge" style="background:#ffedd5; color:#ea580c; border: 1px solid #fed7aa; margin: 0; font-size: 0.75rem;">⚠️ ${p.motivo_no_entrega}</div>` : ''}
                         </div>
                     </div>

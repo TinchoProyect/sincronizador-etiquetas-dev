@@ -561,12 +561,15 @@ router.get('/:id/manifiesto', async (req, res) => {
             }
             const ruta = resRuta.rows[0];
 
-            // 2. Obtener entregas comerciales de la ruta
+            // 2. Obtener entregas comerciales (y órdenes de retiro) de la ruta
             const queryEntregas = `
                 SELECT 
                     p.id as id_presupuesto,
                     p.id_presupuesto_ext,
+                    p.tipo_comprobante,
+                    p.estado,
                     p.estado_logistico,
+                    p.orden_entrega,
                     p.id_cliente,
                     COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, c.otros, 'Sin nombre') as cliente_nombre,
                     cd.direccion as domicilio_direccion,
@@ -581,24 +584,61 @@ router.get('/:id/manifiesto', async (req, res) => {
                 INNER JOIN public.clientes c ON ltrim(p.id_cliente::text, '0') = c.cliente_id::text
                 LEFT JOIN public.clientes_domicilios cd ON p.id_domicilio_entrega = cd.id
                 WHERE p.id_ruta = $1
-                ORDER BY COALESCE(p.orden_entrega, 999) ASC
+                ORDER BY COALESCE(p.orden_entrega, 999) ASC, p.id ASC
             `;
             const resEntregas = await client.query(queryEntregas, [id]);
 
-            // 3. Obtener retiros de mantenimiento de la ruta
+            // 3. Obtener retiros/devoluciones de mantenimiento de la ruta
             const queryRetiros = `
                 SELECT 
                     o.id as id_orden,
                     o.estado_logistico,
+                    o.estado_tratamiento,
+                    o.orden_entrega,
                     o.id_cliente,
-                    COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, c.otros, 'Sin nombre') as cliente_nombre,
+                    COALESCE(NULLIF(TRIM(bc.cliente_nombre), ''), NULLIF(TRIM(c.nombre || ' ' || COALESCE(c.apellido, '')), ''), c.otros, 'Sin nombre') as cliente_nombre,
                     cd.direccion as domicilio_direccion,
-                    cd.localidad as domicilio_localidad
+                    cd.localidad as domicilio_localidad,
+                    EXISTS(SELECT 1 FROM public.ordenes_tratamiento_detalles otd WHERE otd.id_orden_tratamiento = o.id) as tiene_checkin,
+                    det.bultos as det_bultos,
+                    det.tipo_bulto as det_tipo_bulto,
+                    det.kilos as det_kilos
                 FROM public.ordenes_tratamiento o
-                LEFT JOIN public.clientes c ON o.id_cliente = c.cliente_id
-                LEFT JOIN public.clientes_domicilios cd ON o.id_domicilio_entrega = cd.id
+                LEFT JOIN public.clientes c ON ltrim(o.id_cliente::text, '0') = c.cliente_id::text
+                LEFT JOIN public.bunker_clientes bc ON (
+                    (bc.lomas_soft_id ~ '^[0-9]+$' AND bc.lomas_soft_id::integer = o.id_cliente)
+                    OR bc.lomas_soft_id = o.id_cliente::text
+                )
+                LEFT JOIN public.clientes_domicilios cd ON cd.id = COALESCE(
+                    o.id_domicilio_entrega,
+                    (
+                        SELECT cd_sub.id
+                        FROM public.clientes_domicilios cd_sub
+                        WHERE (
+                            (bc.id IS NOT NULL AND cd_sub.bunker_cliente_id = bc.id)
+                            OR (
+                                cd_sub.bunker_cliente_id IS NULL
+                                AND (
+                                    cd_sub.id_cliente = bc.id
+                                    OR cd_sub.id_cliente = c.id
+                                    OR cd_sub.id_cliente = o.id_cliente
+                                    OR cd_sub.id_cliente::text = bc.lomas_soft_id
+                                )
+                            )
+                        ) AND cd_sub.activo = true
+                        ORDER BY (bc.id IS NOT NULL AND cd_sub.bunker_cliente_id = bc.id) DESC, cd_sub.es_predeterminado DESC, cd_sub.id ASC
+                        LIMIT 1
+                    )
+                )
+                LEFT JOIN LATERAL (
+                    SELECT otd.bultos, COALESCE(otd.tipo_bulto, 'Bolsa') as tipo_bulto, otd.kilos
+                    FROM public.ordenes_tratamiento_detalles otd
+                    WHERE otd.id_orden_tratamiento = o.id
+                    ORDER BY otd.id DESC
+                    LIMIT 1
+                ) det ON true
                 WHERE o.id_ruta = $1
-                ORDER BY COALESCE(o.orden_entrega, 999) ASC
+                ORDER BY COALESCE(o.orden_entrega, 999) ASC, o.id ASC
             `;
             const resRetiros = await client.query(queryRetiros, [id]);
 
@@ -608,6 +648,7 @@ router.get('/:id/manifiesto', async (req, res) => {
                     p.id as id_sobre,
                     p.codigo_sobre,
                     p.estado,
+                    p.orden_entrega,
                     p.monto_declarado,
                     COALESCE(c.cliente_id::text, NULLIF(LTRIM(TRIM(bc.lomas_soft_id), '0'), ''), p.cliente_id) as id_cliente,
                     COALESCE(c.nombre, bc.cliente_nombre, bc.razon_social, p.cliente_id) as cliente_nombre,
@@ -619,45 +660,65 @@ router.get('/:id/manifiesto', async (req, res) => {
                                             OR (bc.id IS NULL AND c.cliente_id::text = ltrim(p.cliente_id, '0'))
                 LEFT JOIN public.clientes_domicilios cd ON p.id_domicilio_entrega = cd.id
                 WHERE p.id_ruta = $1
-                ORDER BY COALESCE(p.orden_entrega, 999) ASC
+                ORDER BY COALESCE(p.orden_entrega, 999) ASC, p.id ASC
             `;
             const resSobres = await client.query(querySobres, [id]);
 
-            // 4. Agrupar y unificar por paradas (clientes en común) o listado secuencial
+            // 4. Unificar paradas preservando orden_entrega real
             const paradas = [];
-            
+            const parseOrdenEntrega = (val) => {
+                const n = Number(val);
+                return Number.isFinite(n) && val !== null && val !== undefined ? n : 999;
+            };
+
             resEntregas.rows.forEach(e => {
+                const esOrdRet = e.tipo_comprobante === 'Orden de Retiro' || e.estado === 'Orden de Retiro';
                 paradas.push({
-                    tipo: 'ENTREGA',
-                    referencia: `#${e.id_presupuesto}`,
+                    orden_entrega: parseOrdenEntrega(e.orden_entrega),
+                    seq: paradas.length,
+                    tipo: esOrdRet ? 'RETIRO' : 'ENTREGA',
+                    referencia: esOrdRet ? `Retiro #${e.id_presupuesto}` : `#${e.id_presupuesto}`,
+                    detalle_ref: esOrdRet ? 'Orden de Retiro' : `$${parseFloat(e.total || 0).toFixed(2)}`,
                     cliente_id: e.id_cliente,
                     cliente_nombre: e.cliente_nombre,
                     direccion: `${e.domicilio_direccion || 'S/D'}, ${e.domicilio_localidad || 'S/L'}`,
-                    total: `$${parseFloat(e.total || 0).toFixed(2)}`,
                     estado: e.estado_logistico
                 });
             });
 
             resRetiros.rows.forEach(r => {
+                const esDevMant = r.estado_tratamiento === 'COMPLETADO';
+                let detalleCheck = 'Check-in Pte.';
+                if (r.tiene_checkin) {
+                    const bultosNum = Number(r.det_bultos || 1);
+                    const tb = String(r.det_tipo_bulto || 'Bolsa').toLowerCase();
+                    const uTxt = bultosNum === 1 ? tb : (tb.endsWith('s') ? tb : `${tb}s`);
+                    const kgTxt = r.det_kilos !== null && r.det_kilos !== undefined ? `${parseFloat(r.det_kilos)} kg` : '0 kg';
+                    detalleCheck = `${bultosNum} ${uTxt} · ${kgTxt}`;
+                }
                 paradas.push({
-                    tipo: 'RETIRO',
-                    referencia: `RT-${r.id_orden}`,
+                    orden_entrega: parseOrdenEntrega(r.orden_entrega),
+                    seq: paradas.length,
+                    tipo: esDevMant ? 'ENT. MANT.' : 'RETIRO',
+                    referencia: esDevMant ? `Ent. Mant. #RT-${r.id_orden}` : `Retiro #RT-${r.id_orden}`,
+                    detalle_ref: detalleCheck,
                     cliente_id: r.id_cliente,
                     cliente_nombre: r.cliente_nombre,
                     direccion: `${r.domicilio_direccion || 'S/D'}, ${r.domicilio_localidad || 'S/L'}`,
-                    total: 'N/A (Retiro)',
                     estado: r.estado_logistico
                 });
             });
 
             resSobres.rows.forEach(s => {
                 paradas.push({
+                    orden_entrega: parseOrdenEntrega(s.orden_entrega),
+                    seq: paradas.length,
                     tipo: 'SOBRE',
-                    referencia: s.codigo_sobre,
+                    referencia: `Sobre #${s.codigo_sobre}`,
+                    detalle_ref: 'Retiro Sobre',
                     cliente_id: s.id_cliente,
                     cliente_nombre: s.cliente_nombre,
                     direccion: `${s.domicilio_direccion || 'S/D'}, ${s.domicilio_localidad || 'S/L'}`,
-                    total: 'Retiro Sobre',
                     estado: s.estado
                 });
             });
@@ -665,14 +726,21 @@ router.get('/:id/manifiesto', async (req, res) => {
             const nodosLocalesMan = await obtenerNodosLocalesPorRuta(client, id, { incluirEstructuraMovil: false });
             nodosLocalesMan.forEach(nl => {
                 paradas.push({
+                    orden_entrega: parseOrdenEntrega(nl.orden_entrega),
+                    seq: paradas.length,
                     tipo: 'NODO LOCAL',
-                    referencia: nl.codigo_pedido || nl.id,
+                    referencia: `#${nl.codigo_pedido || nl.id}`,
+                    detalle_ref: nl.numero_tracking || 'Pagado',
                     cliente_id: nl.id,
                     cliente_nombre: `[${nl.nodo_nombre_marca || 'Nodo'}] ${nl.cliente_nombre || 'Comprador'}`,
                     direccion: `${nl.domicilio_direccion || 'S/D'}, ${nl.domicilio_localidad || 'S/L'}`,
-                    total: nl.numero_tracking || 'Pagado',
                     estado: nl.estado_entrega_lamda || 'ASIGNADO'
                 });
+            });
+
+            paradas.sort((a, b) => {
+                if (a.orden_entrega !== b.orden_entrega) return a.orden_entrega - b.orden_entrega;
+                return a.seq - b.seq;
             });
 
             // 5. Iniciar la generación del PDF con PDFKit
@@ -756,8 +824,12 @@ router.get('/:id/manifiesto', async (req, res) => {
                 // Tipo de parada
                 if (parada.tipo === 'RETIRO') {
                     doc.fillColor('#d35400').font('Helvetica-Bold').text('RETIRO', 75, rowY, { width: 55 });
+                } else if (parada.tipo === 'ENT. MANT.') {
+                    doc.fillColor('#2563eb').font('Helvetica-Bold').text('ENT. MANT.', 75, rowY, { width: 55 });
                 } else if (parada.tipo === 'SOBRE') {
                     doc.fillColor('#7c3aed').font('Helvetica-Bold').text('SOBRE', 75, rowY, { width: 55 });
+                } else if (parada.tipo === 'NODO LOCAL') {
+                    doc.fillColor('#059669').font('Helvetica-Bold').text('NODO LOCAL', 75, rowY, { width: 55 });
                 } else {
                     doc.fillColor('#059669').font('Helvetica-Bold').text('ENTREGA', 75, rowY, { width: 55 });
                 }
@@ -770,9 +842,10 @@ router.get('/:id/manifiesto', async (req, res) => {
                 // Dirección
                 doc.text(parada.direccion.slice(0, 28), 270, rowY, { width: 135 });
 
-                // Referencia e importe
-                const refLabel = `${parada.referencia} (${parada.total})`;
-                doc.text(refLabel, 410, rowY, { width: 75 });
+                // Referencia y resumen/importe (2 líneas limpias)
+                doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(7.5).text(String(parada.referencia || ''), 410, rowY, { width: 75 });
+                doc.fillColor('#475569').font('Helvetica').fontSize(7).text(String(parada.detalle_ref || ''), 410, rowY + 9, { width: 75 });
+                doc.fillColor('#000000').font('Helvetica').fontSize(8);
 
                 // Línea de firma / casillero de control
                 doc.moveTo(490, rowY + 8).lineTo(550, rowY + 8).strokeColor('#cbd5e1').stroke();

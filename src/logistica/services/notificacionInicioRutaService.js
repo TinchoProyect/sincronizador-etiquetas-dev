@@ -59,14 +59,38 @@ async function obtenerDestinatariosInicioRuta(rutaId, opciones = {}) {
                 ot.id, 
                 ot.id_cliente, 
                 ot.orden_entrega,
-                COALESCE(c.nombre || ' ' || c.apellido, c.nombre, c.apellido, c.otros, 'Sin nombre') as cliente_nombre,
+                COALESCE(NULLIF(TRIM(bc.cliente_nombre), ''), NULLIF(TRIM(c.nombre || ' ' || COALESCE(c.apellido, '')), ''), c.otros, 'Sin nombre') as cliente_nombre,
                 cd.direccion as domicilio_direccion,
                 cd.localidad as domicilio_localidad,
                 cd.latitud as domicilio_latitud,
                 cd.longitud as domicilio_longitud
             FROM public.ordenes_tratamiento ot
             LEFT JOIN public.clientes c ON ltrim(ot.id_cliente::text, '0') = c.cliente_id::text
-            LEFT JOIN public.clientes_domicilios cd ON ot.id_domicilio_entrega = cd.id
+            LEFT JOIN public.bunker_clientes bc ON (
+                (bc.lomas_soft_id ~ '^[0-9]+$' AND bc.lomas_soft_id::integer = ot.id_cliente)
+                OR bc.lomas_soft_id = ot.id_cliente::text
+            )
+            LEFT JOIN public.clientes_domicilios cd ON cd.id = COALESCE(
+                ot.id_domicilio_entrega,
+                (
+                    SELECT cd_sub.id
+                    FROM public.clientes_domicilios cd_sub
+                    WHERE (
+                        (bc.id IS NOT NULL AND cd_sub.bunker_cliente_id = bc.id)
+                        OR (
+                            cd_sub.bunker_cliente_id IS NULL
+                            AND (
+                                cd_sub.id_cliente = bc.id
+                                OR cd_sub.id_cliente = c.id
+                                OR cd_sub.id_cliente = ot.id_cliente
+                                OR cd_sub.id_cliente::text = bc.lomas_soft_id
+                            )
+                        )
+                    ) AND cd_sub.activo = true
+                    ORDER BY (bc.id IS NOT NULL AND cd_sub.bunker_cliente_id = bc.id) DESC, cd_sub.es_predeterminado DESC, cd_sub.id ASC
+                    LIMIT 1
+                )
+            )
             WHERE ot.id_ruta = $1
             ORDER BY ot.orden_entrega ASC NULLS LAST, ot.id ASC
         `, [idNum]);
@@ -179,8 +203,9 @@ async function obtenerDestinatariosInicioRuta(rutaId, opciones = {}) {
                 }
             }
             const item = clientesMap.get(cId);
-            if (!item.retiros.includes(r.id)) {
-                item.retiros.push(r.id);
+            const rtLabel = `RT-${r.id}`;
+            if (!item.retiros.includes(rtLabel)) {
+                item.retiros.push(rtLabel);
             }
             if (r.orden_entrega !== null && r.orden_entrega < item.orden_entrega) {
                 item.orden_entrega = r.orden_entrega;

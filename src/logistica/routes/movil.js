@@ -3396,6 +3396,62 @@ router.get('/rutas/:id/detalle-completo', validarTokenMovil, async (req, res) =>
             articulos: [{ cantidad: 1, articulo: `${v.direccion || 'Visita Preventa'}${v.notas ? ' — ' + v.notas : ''}` }]
         }));
 
+        // 5b. Obtener Órdenes de Tratamiento (Retiros / Entregas Mant.) de la ruta para auditoría de historial
+        const resTratHist = await req.db.query(`
+            SELECT
+                o.id as id_orden,
+                o.estado_logistico,
+                o.estado_tratamiento,
+                o.orden_entrega,
+                COALESCE(NULLIF(TRIM(bc.cliente_nombre), ''), NULLIF(TRIM(c.nombre || ' ' || COALESCE(c.apellido, '')), ''), c.otros, 'Sin nombre') as cliente_nombre,
+                COALESCE(
+                    (
+                        SELECT json_agg(
+                            json_build_object(
+                                'cantidad', GREATEST(COALESCE(otd.bultos, 1), 1),
+                                'articulo', CONCAT(
+                                    COALESCE(otd.kilos::text || ' kg · ', ''),
+                                    COALESCE(otd.descripcion_externa, 'Mercadería para retiro'),
+                                    CASE WHEN NULLIF(TRIM(otd.numero_lote_informado), '') IS NOT NULL
+                                         THEN ' (Lote ' || TRIM(otd.numero_lote_informado) || ')'
+                                         ELSE '' END
+                                )
+                            )
+                            ORDER BY otd.id ASC
+                        )
+                        FROM public.ordenes_tratamiento_detalles otd
+                        WHERE otd.id_orden_tratamiento = o.id
+                    ),
+                    '[]'::json
+                ) as articulos
+            FROM public.ordenes_tratamiento o
+            LEFT JOIN public.clientes c ON ltrim(o.id_cliente::text, '0') = c.cliente_id::text
+            LEFT JOIN public.bunker_clientes bc ON (
+                (bc.lomas_soft_id ~ '^[0-9]+$' AND bc.lomas_soft_id::integer = o.id_cliente)
+                OR bc.lomas_soft_id = o.id_cliente::text
+            )
+            WHERE o.id_ruta = $1
+            ORDER BY o.orden_entrega ASC NULLS LAST, o.id ASC
+        `, [id]);
+
+        const entregasTratamientos = resTratHist.rows.map(r => {
+            const arts = Array.isArray(r.articulos) && r.articulos.length > 0
+                ? r.articulos
+                : [{ cantidad: 1, articulo: 'Sin check-in cargado' }];
+            return {
+                id: `RT-${r.id_orden}`,
+                id_orden_real: r.id_orden,
+                estado: 'Orden de Tratamiento',
+                estado_tratamiento: r.estado_tratamiento,
+                estado_logistico: r.estado_logistico === 'EN_CAMINO' ? 'RETIRADO' : r.estado_logistico,
+                cliente_nombre: r.cliente_nombre,
+                total_monto: 0,
+                orden_entrega: r.orden_entrega,
+                es_retiro_tratamiento: r.estado_tratamiento !== 'COMPLETADO',
+                articulos: arts
+            };
+        });
+
         // 6. Obtener Entregas Nodos Locales (NL-) de la ruta para auditoría de historial
         const nlHistRows = await obtenerNodosLocalesPorRuta(req.db, id, { incluirEstructuraMovil: false });
         const entregasNodosLocales = nlHistRows.map(nl => ({
@@ -3418,7 +3474,8 @@ router.get('/rutas/:id/detalle-completo', validarTokenMovil, async (req, res) =>
             }))
         }));
 
-        ruta.entregas = [...entregasPresupuestos, ...entregasSobres, ...entregasVisitas, ...entregasNodosLocales];
+        ruta.entregas = [...entregasPresupuestos, ...entregasTratamientos, ...entregasSobres, ...entregasVisitas, ...entregasNodosLocales]
+            .sort((a, b) => (a.orden_entrega ?? 999) - (b.orden_entrega ?? 999));
 
         res.json({ success: true, data: ruta });
     } catch(e) {

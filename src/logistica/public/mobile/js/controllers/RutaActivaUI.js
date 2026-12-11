@@ -496,7 +496,15 @@ function renderizarEntregas() {
                 <div class="pedido-item" style="${estiloFilaItem}">
                     <div style="flex: 1; min-width: 140px;">
                         <div style="font-weight: 700; color: ${esOrdenRetiro ? '#9a3412' : '#475569'}; display: flex; align-items: center; flex-wrap: wrap; gap: 6px;">
-                            <span>${esOrdenTratamiento ? (esEntregaTratamiento ? '📦 Entrega de Tratamiento #' : '↩️ Orden de Tratamiento #') : (esOrdenRetiro ? '🔄 ORDEN DE RETIRO #' : '📦 Pedido #')}${entrega.id_presupuesto.toString().replace('RT-', '')}</span>
+                            <span>${(() => {
+                                const idStr = String(entrega.id_presupuesto || '');
+                                if (esOrdenTratamiento) {
+                                    const idRt = idStr.toUpperCase().startsWith('RT-') ? idStr : `RT-${idStr}`;
+                                    return `${esEntregaTratamiento ? '📦 Entrega Mant.' : '↩️ Retiro'} #${idRt}`;
+                                }
+                                if (esOrdenRetiro) return `🔄 Retiro #${idStr}`;
+                                return `📦 Pedido #${idStr}`;
+                            })()}</span>
                             ${badgeLomasoft}
                         </div>
                         ${entrega.total ? (esOrdenRetiro
@@ -1673,17 +1681,37 @@ window.toggleEstadoRuta = async (nuevoEstado) => {
     }).join('');
 
     const generarPreviewHtmlInicio = (lista, incluirEta) => {
-        const sampleLamda = lista.find(c => c.tipo_parada !== 'ENTREGA_NODO_LOCAL' && c.tipo_parada !== 'VISITA_COMERCIAL');
+        const sampleEntrega = lista.find(c => c.tipo_parada === 'ENTREGA' || c.tipo_parada === 'ENTREGA_Y_RETIRO');
+        const sampleRetiro = lista.find(c => c.tipo_parada === 'SOLO_RETIRO');
+        const sampleSobre = lista.find(c => c.tipo_parada === 'SOLO_SOBRE');
         const sampleNodo = lista.find(c => c.tipo_parada === 'ENTREGA_NODO_LOCAL');
         const partes = [];
-        if (sampleLamda) {
-            const txtPed = (Array.isArray(sampleLamda.pedidos) && sampleLamda.pedidos.length > 0)
-                ? (sampleLamda.pedidos.length > 1 ? `pedidos #${sampleLamda.pedidos.join(', #')}` : `pedido #${sampleLamda.pedidos[0]}`)
+        if (sampleEntrega) {
+            const txtPed = (Array.isArray(sampleEntrega.pedidos) && sampleEntrega.pedidos.length > 0)
+                ? (sampleEntrega.pedidos.length > 1 ? `pedidos #${sampleEntrega.pedidos.join(', #')}` : `pedido #${sampleEntrega.pedidos[0]}`)
                 : 'pedido';
-            const etaL = (incluirEta && sampleLamda.ventana_label)
-                ? ` Estimamos pasar entre las ${sampleLamda.ventana_label}.`
+            const etaL = (incluirEta && sampleEntrega.ventana_label)
+                ? ` Estimamos pasar entre las ${sampleEntrega.ventana_label}.`
                 : '';
-            partes.push(`<div><strong>LAMDA (sobrio):</strong> <em>"LAMDA en camino con su ${escInicio(txtPed)}.${escInicio(etaL)} Muchas gracias."</em></div>`);
+            partes.push(`<div><strong>LAMDA (Entrega):</strong> <em>"LAMDA en camino con su ${escInicio(txtPed)}.${escInicio(etaL)} Muchas gracias."</em></div>`);
+        }
+        if (sampleRetiro) {
+            const txtRet = (Array.isArray(sampleRetiro.retiros) && sampleRetiro.retiros.length > 0)
+                ? (sampleRetiro.retiros.length > 1 ? `retiros #${sampleRetiro.retiros.join(', #')}` : `retiro #${sampleRetiro.retiros[0]}`)
+                : 'retiro';
+            const etaR = (incluirEta && sampleRetiro.ventana_label)
+                ? ` Estimamos pasar entre las ${sampleRetiro.ventana_label}.`
+                : '';
+            partes.push(`<div${partes.length > 0 ? ' style="margin-top:6px;"' : ''}><strong>LAMDA (Retiro):</strong> <em>"LAMDA en camino para ${escInicio(txtRet)}.${escInicio(etaR)} Muchas gracias."</em></div>`);
+        }
+        if (sampleSobre) {
+            const txtSob = (Array.isArray(sampleSobre.sobres) && sampleSobre.sobres.length > 0)
+                ? (sampleSobre.sobres.length > 1 ? `los sobres #${sampleSobre.sobres.join(', #')}` : `el sobre #${sampleSobre.sobres[0]}`)
+                : 'el sobre';
+            const etaS = (incluirEta && sampleSobre.ventana_label)
+                ? ` Estimamos pasar entre las ${sampleSobre.ventana_label}.`
+                : '';
+            partes.push(`<div${partes.length > 0 ? ' style="margin-top:6px;"' : ''}><strong>LAMDA (Sobre):</strong> <em>"LAMDA en camino para retirar ${escInicio(txtSob)}.${escInicio(etaS)} Muchas gracias."</em></div>`);
         }
         if (sampleNodo) {
             const marca = sampleNodo.nodo_nombre_marca || 'Tienda';
@@ -1693,7 +1721,7 @@ window.toggleEstadoRuta = async (nuevoEstado) => {
             const etaN = (incluirEta && sampleNodo.ventana_label)
                 ? ` Estimamos pasar hoy entre las ${sampleNodo.ventana_label}.`
                 : '';
-            partes.push(`<div style="margin-top:6px;"><strong>${escInicio(marca)} (Marca Blanca):</strong> <em>"${escInicio(saludoN)} avisamos que tu pedido #${escInicio(codN)} de ${escInicio(marca)} ya salió en reparto hacia tu domicilio.${escInicio(etaN)} ¡Muchas gracias!"</em></div>`);
+            partes.push(`<div${partes.length > 0 ? ' style="margin-top:6px;"' : ''}><strong>${escInicio(marca)} (Marca Blanca):</strong> <em>"${escInicio(saludoN)} avisamos que tu pedido #${escInicio(codN)} de ${escInicio(marca)} ya salió en reparto hacia tu domicilio.${escInicio(etaN)} ¡Muchas gracias!"</em></div>`);
         }
         if (partes.length === 0) {
             return '<em>Se enviará el aviso correspondiente a cada destinatario seleccionado.</em>';
@@ -1913,7 +1941,8 @@ window.toggleEstadoRuta = async (nuevoEstado) => {
 };
 
 window.quitarPedido = async (idPresupuesto) => {
-    if (!confirm("¿Está seguro que desea devolver este pedido a PENDIENTES? (Se desvinculará de la hoja de ruta)")) return;
+    const esRet = String(idPresupuesto || '').toUpperCase().startsWith('RT-');
+    if (!confirm(`¿Está seguro que desea devolver este ${esRet ? 'retiro' : 'pedido'} a PENDIENTES? (Se desvinculará de la hoja de ruta)`)) return;
     try {
         const res = await fetch(`${API_BASE_URL}/api/logistica/movil/rutas/${state.ruta.id}/pedidos/${idPresupuesto}`, {
             method: 'DELETE',
@@ -2190,18 +2219,25 @@ window.abrirModalAgregarPedidos = async () => {
                 const esIngreso = !esSobre && !esVisita && !esNodoLocal && (p.estado === 'Orden de Tratamiento' || esRetCom);
                 const iconColor = esNodoLocal ? '#059669' : (esVisita ? '#ea580c' : (esSobre ? '#7c3aed' : (esIngreso ? '#dc2626' : '#2563eb')));
                 const bgRow = esNodoLocal ? 'background: #ecfdf5;' : (esVisita ? 'background: #fff7ed;' : (esSobre ? 'background: #faf5ff;' : ''));
+                const esTratP = String(p.id || '').toUpperCase().startsWith('RT-') || p.estado === 'Orden de Tratamiento';
+                const esDevMantP = esTratP && p.estado_tratamiento === 'COMPLETADO';
+                const badgeCheckinModal = (esTratP && !esDevMantP)
+                    ? `<span style="margin-left:6px; font-size:0.7rem; padding:2px 6px; border-radius:4px; font-weight:700; background:${p.tiene_checkin ? '#dcfce7' : '#fef3c7'}; color:${p.tiene_checkin ? '#166534' : '#92400e'};">${p.tiene_checkin ? '✅ Pre-retiro' : '⏳ Check-in Pte.'}</span>`
+                    : '';
                 const labelTitulo = esNodoLocal
                     ? `🛵 ${p.nodo_nombre_marca || 'Tienda'} · #${p.codigo_pedido || p.id}`
                     : (esVisita
                     ? `🎯 VISITA COMERCIAL (${p.codigo_prospecto || p.id}) • ${p.rubro || 'Comercio'}`
                     : (esSobre
                         ? `💵 SOBRE #${p.codigo_sobre || String(p.id).replace('SOB-', '')} ($${parseFloat(p.monto_declarado || p.total || 0).toLocaleString('es-AR', { minimumFractionDigits: 2 })})`
-                        : `${esIngreso ? (esRetCom ? '🔄 ORDEN DE RETIRO #' : '↩️ Orden de Tratamiento #') : '📦 Pedido #'}${p.id}`));
+                        : (esTratP
+                            ? `${esDevMantP ? '📦 Entrega Mant.' : '↩️ Retiro'} #${String(p.id).toUpperCase().startsWith('RT-') ? p.id : `RT-${p.id}`}`
+                            : `${esRetCom ? '🔄 Retiro #' : '📦 Pedido #'}${p.id}`)));
                 return `
                 <div style="display: flex; align-items: center; gap: 0.75rem; padding: 0.75rem; border-bottom: 1px solid #f1f5f9; ${bgRow}">
                     <input type="checkbox" class="chk-agregar-pedido" value="${p.id}" onchange="window.actualizarBtnAgregar()" style="width: 22px; height: 22px; accent-color: #8b5cf6; flex-shrink: 0;">
                     <div style="flex: 1; min-width: 0;">
-                        <div style="font-weight: 700; color: ${iconColor}; font-size: 0.95rem;">${labelTitulo}</div>
+                        <div style="font-weight: 700; color: ${iconColor}; font-size: 0.95rem;">${labelTitulo}${badgeCheckinModal}</div>
                         <div style="font-size: 0.9rem; color: #334155; margin-top: 2px;">👤 <strong>[${p.cliente_id || p.id_cliente || 'S/N'}]</strong> ${p.cliente_nombre}</div>
                         <div style="font-size: 0.8rem; color: #64748b; margin-top: 2px;">📍 ${p.domicilio_direccion || 'Sin domicilio'}</div>
                     </div>
@@ -3309,10 +3345,11 @@ async function onScanSuccess(decodedText, decodedResult) {
             }
             return confirmarEntregaNodoLocalUi(foundEntrega.id_presupuesto);
         }
+        const esRetiroScan = String(foundEntrega.id_presupuesto || '').toUpperCase().startsWith('RT-') || foundEntrega.estado === 'Orden de Tratamiento' || esOrdenRetiroComercial(foundEntrega);
         if (foundEntrega.estado_logistico === 'ENTREGADO' || foundEntrega.estado_logistico === 'RECHAZADO' || foundEntrega.estado_logistico === 'PENDIENTE_CLIENTE') {
             const isConfirm = await Swal.fire({
-                title: '⚠️ Pedido ya Procesado',
-                html: `Este pedido ya fue registrado como <strong>${foundEntrega.estado_logistico}</strong>.<br>¿Desea volver a capturar las evidencias y editar el registro de entrega?`,
+                title: esRetiroScan ? '⚠️ Retiro ya Procesado' : '⚠️ Pedido ya Procesado',
+                html: `Este ${esRetiroScan ? 'retiro' : 'pedido'} ya fue registrado como <strong>${foundEntrega.estado_logistico}</strong>.<br>¿Desea volver a capturar las evidencias y editar el registro?`,
                 icon: 'warning',
                 showCancelButton: true,
                 confirmButtonText: 'Sí, Editar',
@@ -3404,9 +3441,10 @@ async function onScanSuccess(decodedText, decodedResult) {
     }
     
     // Mostrar modal interactivo "Registro de Conformidad"
+    const esRetiroHeader = foundEntrega && (String(foundEntrega.id_presupuesto || '').toUpperCase().startsWith('RT-') || foundEntrega.estado === 'Orden de Tratamiento' || esOrdenRetiroComercial(foundEntrega));
     const headerPedidoHtml = foundEntrega
-        ? `<div style="width: 100%; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 8px 10px; font-size: 0.85rem; color: #1e40af; font-weight: 700; text-align: center;">
-               📦 Pedido #${foundEntrega.id_presupuesto} — ${foundEntrega.cliente?.nombre || 'Cliente'}
+        ? `<div style="width: 100%; background: ${esRetiroHeader ? '#fff7ed' : '#eff6ff'}; border: 1px solid ${esRetiroHeader ? '#fdba74' : '#bfdbfe'}; border-radius: 6px; padding: 8px 10px; font-size: 0.85rem; color: ${esRetiroHeader ? '#9a3412' : '#1e40af'}; font-weight: 700; text-align: center;">
+               ${esRetiroHeader ? '↩️ Retiro' : '📦 Pedido'} #${foundEntrega.id_presupuesto} — ${foundEntrega.cliente?.nombre || 'Cliente'}
            </div>`
         : '';
 
