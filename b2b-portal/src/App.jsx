@@ -331,6 +331,8 @@ export default function App() {
     setCart(prev => {
       const idx = prev.findIndex(item => (item.producto_codigo || '').trim() === cleanCode);
       const unitPrice = parseFloat(product.precio_final ?? product.precio_unitario ?? 0);
+      const ivaValRaw = parseFloat(product.iva_porcentaje);
+      const hasExplicitIva = product.iva_porcentaje !== undefined && product.iva_porcentaje !== null && Number.isFinite(ivaValRaw);
 
       if (idx > -1) {
         if (quantity <= 0) {
@@ -339,8 +341,18 @@ export default function App() {
         }
         const newCart = [...prev];
         const prevQty = newCart[idx].cantidad;
-        newCart[idx].cantidad = quantity;
-        newCart[idx].subtotal = quantity * (unitPrice > 0 ? unitPrice : (newCart[idx].precio_unitario || 0));
+        const unitEffective = unitPrice > 0 ? unitPrice : (newCart[idx].precio_unitario || 0);
+        newCart[idx] = {
+          ...newCart[idx],
+          cantidad: quantity,
+          precio_unitario: unitEffective,
+          subtotal: quantity * unitEffective,
+          iva_porcentaje: hasExplicitIva ? ivaValRaw : (Number.isFinite(parseFloat(newCart[idx].iva_porcentaje)) ? parseFloat(newCart[idx].iva_porcentaje) : 21),
+          es_oferta: product.es_oferta !== undefined ? Boolean(product.es_oferta) : Boolean(newCart[idx].es_oferta),
+          oferta_id: product.oferta_id !== undefined ? (product.oferta_id || null) : (newCart[idx].oferta_id || null),
+          oferta_titulo: product.oferta_titulo !== undefined ? (product.oferta_titulo || null) : (newCart[idx].oferta_titulo || null),
+          descuento_porcentaje: product.descuento_porcentaje !== undefined ? (parseFloat(product.descuento_porcentaje) || 0) : (parseFloat(newCart[idx].descuento_porcentaje) || 0)
+        };
 
         // Si el artículo padre tiene insumos de kit vinculados, escalar sus cantidades proporcionalmente
         if (prevQty > 0 && prevQty !== quantity) {
@@ -360,7 +372,12 @@ export default function App() {
           producto_descripcion: product.producto_descripcion,
           cantidad: quantity,
           precio_unitario: unitPrice,
-          subtotal: quantity * unitPrice
+          subtotal: quantity * unitPrice,
+          iva_porcentaje: hasExplicitIva ? ivaValRaw : 21,
+          es_oferta: Boolean(product.es_oferta),
+          oferta_id: product.oferta_id || null,
+          oferta_titulo: product.oferta_titulo || null,
+          descuento_porcentaje: parseFloat(product.descuento_porcentaje) || 0
         }];
 
         // Si se agregó con kit activado
@@ -368,12 +385,15 @@ export default function App() {
           product.kit_items.forEach(k => {
             const kQty = Math.round(quantity * parseFloat(k.cantidad_ratio) * 100) / 100;
             const kPrice = parseFloat(k.precio_unitario);
+            const kIvaRaw = parseFloat(k.iva_porcentaje);
             newItems.push({
               producto_codigo: String(k.ingrediente_codigo || k.ingrediente_id),
               producto_descripcion: `${k.descripcion} (Kit Insumos)`,
               cantidad: kQty,
               precio_unitario: kPrice,
               subtotal: Math.round(kQty * kPrice * 100) / 100,
+              iva_porcentaje: Number.isFinite(kIvaRaw) ? kIvaRaw : 21,
+              es_oferta: false,
               kit_parent: cleanCode,
               is_kit_item: true
             });

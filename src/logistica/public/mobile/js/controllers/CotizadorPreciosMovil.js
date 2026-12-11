@@ -1460,6 +1460,16 @@ window.CotizadorPreciosMovil = {
                 this.listaActiva = found;
                 const lbl = document.getElementById('lbl-lista-activa');
                 if (lbl) lbl.innerText = found.nombre;
+                try {
+                    const lidNum = parseInt(found.id || found.lista_id, 10);
+                    const resPol = await fetch(`/api/presupuestos/politicas/lista/${lidNum}`);
+                    const jsonPol = await resPol.json().catch(() => null);
+                    if (jsonPol && jsonPol.success) {
+                        this.politicaCliente = jsonPol.data
+                            ? { tiene_politica: true, lista_id: lidNum, lista_nombre: found.nombre, politica: jsonPol.data, excepcion: null }
+                            : { tiene_politica: false, lista_id: lidNum, lista_nombre: found.nombre, politica: null, excepcion: null };
+                    }
+                } catch (_) {}
                 await this.cargarArticulosCatalogo();
             }
         }
@@ -1692,19 +1702,19 @@ window.CotizadorPreciosMovil = {
     async abrirEtapa2Despacho(countSel) {
         const { phoneContacts, emailContacts } = this.extraerContactos();
 
-        let textoPoliticaWp = '';
-        if (this.politicaCliente && this.politicaCliente.tiene_politica && !this.politicaCliente.excepcion) {
-            const tramos = this.politicaCliente.politica?.tramos || [];
-            if (tramos.length > 0) {
-                const tramoDesc = tramos.map(t => {
-                    const montoMinFmt = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 }).format(parseFloat(t.monto_minimo));
-                    return `Superando ${montoMinFmt}: ${parseFloat(t.descuento_porcentaje).toFixed(1)}% de bonificación automática`;
-                }).join(' / ');
-                textoPoliticaWp = `\n🎉 Condiciones comerciales especiales: ${tramoDesc}`;
-            }
-        } else {
-            textoPoliticaWp = `\n💡 Consulte por bonificaciones y escalas de descuento comercial por volumen.`;
-        }
+        const helperPol = window.PoliticaComercialTextoHelper;
+        const leyendaPolWp = helperPol
+            ? helperPol.formatearLeyendaComercial(this.politicaCliente, {
+                modoIva: this.modoIVA === 'sin_iva' ? 'sin_iva' : 'con_iva',
+                formato: 'whatsapp_corto',
+                incluirCondiciones: true,
+                incluirFallbackGenerico: true
+            })
+            : null;
+        const tienePolActivaWp = helperPol ? helperPol.tienePoliticaVolumenActiva(this.politicaCliente) : false;
+        const textoPoliticaWp = leyendaPolWp
+            ? (tienePolActivaWp ? `\n🎉 Condiciones comerciales: ${leyendaPolWp}` : `\n💡 ${leyendaPolWp}`)
+            : '';
 
         const esModoNeto = (this.modoIVA === 'sin_iva');
         const leyendaIvaTexto = this.ocultarColumnaIVA
@@ -1994,24 +2004,25 @@ window.CotizadorPreciosMovil = {
             }
         });
 
-        let textoPoliticaPdf = '';
-        if (this.politicaCliente && this.politicaCliente.tiene_politica && !this.politicaCliente.excepcion) {
-            const tramos = this.politicaCliente.politica?.tramos || [];
-            if (tramos.length > 0) {
-                const tramoDesc = tramos.map(t => {
-                    const montoMinFmt = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 }).format(parseFloat(t.monto_minimo));
-                    return `Superando ${montoMinFmt}: ${parseFloat(t.descuento_porcentaje).toFixed(1)}% de bonificación automática`;
-                }).join(' | ');
-                textoPoliticaPdf = `Condición Comercial: ${tramoDesc}`;
-            }
-        } else {
-            textoPoliticaPdf = 'Consulte por bonificaciones y escalas de descuento comercial por volumen.';
-        }
+        const helperPolPdf = window.PoliticaComercialTextoHelper;
+        const tienePolActivaPdf = helperPolPdf
+            ? helperPolPdf.tienePoliticaVolumenActiva(this.politicaCliente)
+            : Boolean(this.politicaCliente?.tiene_politica && !this.politicaCliente?.excepcion && this.politicaCliente?.politica?.tramos?.length);
+        const textoPoliticaPdf = helperPolPdf
+            ? (helperPolPdf.formatearLeyendaComercial(this.politicaCliente, {
+                modoIva: (modoIva || this.modoIVA) === 'sin_iva' ? 'sin_iva' : 'con_iva',
+                formato: 'pdf_pie',
+                incluirCondiciones: true,
+                incluirFallbackGenerico: true
+            }) || '')
+            : 'Consulte por bonificaciones y escalas de descuento comercial por volumen.';
 
         return {
             cliente_nombre: this.cliente.nombre,
             cliente_id: this.cliente.id,
+            lista_id: this.listaActiva?.id || this.listaActiva?.lista_id || null,
             politica_texto: textoPoliticaPdf,
+            bonificacion_volumen: tienePolActivaPdf,
             whatsapp: '',
             lista_nombre: this.listaActiva.nombre,
             titulo_informe: titulo || this.tituloInforme,

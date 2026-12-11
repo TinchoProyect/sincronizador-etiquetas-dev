@@ -201,6 +201,10 @@ async function cargarPresupuesto(id) {
                             lista_id: dataPol.data.lista_id,
                             tipo_calculo: dataPol.data.politica.tipo_calculo,
                             aplica_sobre: dataPol.data.politica.aplica_sobre,
+                            exige_saldo_cero: dataPol.data.politica.exige_saldo_cero,
+                            tolerancia_saldo: dataPol.data.politica.tolerancia_saldo,
+                            no_acumulable: dataPol.data.politica.no_acumulable,
+                            saldo_cuenta_corriente: dataPol.data.saldo_cuenta_corriente,
                             tramos: dataPol.data.politica.tramos,
                             excepcion: dataPol.data.excepcion
                         };
@@ -535,8 +539,13 @@ function renderizarContenidoPromos(promos, politicaComercial, totales = {}) {
         totales = presupuestoData.totales;
     }
 
+    const helperPol = (typeof window !== 'undefined' && window.PoliticaComercialTextoHelper) ? window.PoliticaComercialTextoHelper : null;
+    const modoIvaPrint = formatoActual === 'IVA_DISCRIMINADO' ? 'sin_iva' : 'con_iva';
     const tienePromos = Array.isArray(promos) && promos.length > 0;
-    const tienePolitica = politicaComercial && politicaComercial.tramos && politicaComercial.tramos.length > 0;
+    const polActivaReal = helperPol
+        ? helperPol.tienePoliticaVolumenActiva(politicaComercial)
+        : Boolean(politicaComercial && politicaComercial.tramos && politicaComercial.tramos.length > 0 && politicaComercial.excepcion?.tipo_excepcion !== 'EXCLUIDO');
+    const tienePolitica = polActivaReal;
 
     if (!tienePromos && !tienePolitica) {
         container.innerHTML = `
@@ -613,7 +622,7 @@ function renderizarContenidoPromos(promos, politicaComercial, totales = {}) {
                             <span>ℹ️</span> Condiciones comerciales:
                         </strong>
                         <div style="margin-top: 3px; line-height: 1.35; color: #854d0e;">
-                            • <strong>No acumulable:</strong> No acumulable con la bonificación por volumen (5% en pedidos superiores a $300.000).<br>
+                            • <strong>No acumulable:</strong> ${tienePolitica && helperPol ? escapeHtml(helperPol.formatearLeyendaComercial(politicaComercial, { modoIva: modoIvaPrint, formato: 'pdf_corto', incluirCondiciones: false })) + ' — no acumulable con ofertas.' : 'No acumulable con otras bonificaciones comerciales por volumen.'}<br>
                             • <strong>Cuenta al día:</strong> Beneficio comercial exclusivo para pedidos con cuenta al día (saldo $0 / no aplica ante saldos vencidos o deudas pendientes).
                         </div>
                     </div>
@@ -626,24 +635,33 @@ function renderizarContenidoPromos(promos, politicaComercial, totales = {}) {
     if (tienePolitica) {
         const pol = politicaComercial;
         const listaNombre = pol.lista_nombre || 'General';
-        const primerTramo = pol.tramos[0];
-        const montoMinimo = parseFloat(primerTramo.monto_minimo) || 300000;
-        const pctDesc = parseFloat(primerTramo.descuento_porcentaje) || 5;
+        const tramosOrdenados = [...pol.tramos].sort((a, b) => parseFloat(a.monto_minimo) - parseFloat(b.monto_minimo));
+        const primerTramo = tramosOrdenados[0];
+        const montoMinimo = parseFloat(primerTramo.monto_minimo) || 0;
+        const pctDesc = parseFloat(primerTramo.descuento_porcentaje) || 0;
+        const aplicaSobre = String(pol.aplica_sobre || 'NETO').toUpperCase();
 
-        // Subtotal neto actual del presupuesto para contextualizar al cliente
-        const subtotalActual = (totales && totales.neto_total) ? parseFloat(totales.neto_total) : 0;
-        const calificaPorMonto = subtotalActual >= montoMinimo;
-        const montoMinFmt = montoMinimo.toLocaleString('es-AR');
-        const subtotalActualFmt = subtotalActual.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        // Subtotal actual según base de evaluación
+        const subtotalNetoActual = (totales && totales.neto_total) ? parseFloat(totales.neto_total) : 0;
+        const subtotalBrutoActual = (totales && (totales.final_total || totales.total_bruto)) ? parseFloat(totales.final_total || totales.total_bruto) : subtotalNetoActual;
+        const subtotalEval = aplicaSobre === 'BRUTO' ? subtotalBrutoActual : subtotalNetoActual;
+        const calificaPorMonto = subtotalEval >= montoMinimo;
+        const montoMinFmt = helperPol ? helperPol.formatearMonedaEntera(montoMinimo) : `$${montoMinimo.toLocaleString('es-AR')}`;
+        const subtotalNetoFmt = helperPol ? helperPol.formatearMonedaDec(subtotalNetoActual) : `$${subtotalNetoActual.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
         const exigeSaldoCero = pol.exige_saldo_cero !== false;
-        const toleranciaSaldo = parseFloat(pol.tolerancia_saldo) != null && !isNaN(parseFloat(pol.tolerancia_saldo)) ? parseFloat(pol.tolerancia_saldo) : 150.00;
+        const tolRaw = parseFloat(pol.tolerancia_saldo);
+        const toleranciaSaldo = Number.isFinite(tolRaw) ? tolRaw : 500.00;
         const saldoCC = parseFloat(pol.saldo_cuenta_corriente) || 0;
         const bloqueadoPorSaldo = exigeSaldoCero && (saldoCC > toleranciaSaldo);
         const saldoFmt = Math.abs(saldoCC).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+        const leyendaHtml = helperPol
+            ? helperPol.formatearLeyendaComercial(pol, { modoIva: modoIvaPrint, formato: 'html_banner', incluirCondiciones: false })
+            : `Los pedidos que superen <strong>${montoMinFmt} netos</strong> acceden al <strong>${pctDesc}% OFF</strong>.`;
+
         let estadoCalificacionHtml = '';
-        if (subtotalActual > 0) {
+        if (subtotalEval > 0) {
             if (bloqueadoPorSaldo) {
                 estadoCalificacionHtml = `
                     <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 4px; padding: 5px 8px; margin-top: 6px; font-size: 0.76em; color: #991b1b; display: flex; align-items: center; justify-content: space-between;">
@@ -652,18 +670,38 @@ function renderizarContenidoPromos(promos, politicaComercial, totales = {}) {
                     </div>
                 `;
             } else if (calificaPorMonto) {
+                const etiquetaMeta = aplicaSobre === 'BRUTO' ? `${montoMinFmt} finales` : `${montoMinFmt} netos`;
                 estadoCalificacionHtml = `
                     <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 4px; padding: 5px 8px; margin-top: 6px; font-size: 0.76em; color: #166534; display: flex; align-items: center; justify-content: space-between;">
-                        <span>✅ <strong>¡Este pedido califica para la bonificación!</strong> (Subtotal neto: $${subtotalActualFmt} > $${montoMinFmt}) — Cuenta al día</span>
+                        <span>✅ <strong>¡Este pedido califica para la bonificación!</strong> (Subtotal neto: ${subtotalNetoFmt} ≥ ${etiquetaMeta}) — Cuenta al día</span>
                         <span style="font-weight: 700; color: #15803d; background: white; padding: 1px 6px; border-radius: 10px; border: 1px solid #86efac;">${pctDesc}% APLICADO</span>
                     </div>
                 `;
             } else {
-                const restante = (montoMinimo - subtotalActual).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                const restante = Math.max(0, montoMinimo - subtotalEval);
+                const avance = helperPol
+                    ? helperPol.formatearAvanceVolumen({
+                        subtotalNeto: subtotalNetoActual,
+                        subtotalBruto: subtotalBrutoActual,
+                        faltaParaProximo: restante,
+                        montoMinimo,
+                        proximoPorcentaje: pctDesc,
+                        aplicaSobre,
+                        modoVistaIva: modoIvaPrint
+                    })
+                    : null;
+                const faltaTexto = avance
+                    ? (aplicaSobre === 'BRUTO'
+                        ? `Faltan ${avance.faltaNetoFmt} finales`
+                        : (modoIvaPrint === 'con_iva'
+                            ? `Faltan ${avance.faltaNetoFmt} netos (~${avance.faltaFinalRefFmt} final c/IVA 21%)`
+                            : `Faltan ${avance.faltaNetoFmt} netos`))
+                    : `Superando ${montoMinFmt} netos`;
+                const metaTag = aplicaSobre === 'BRUTO' ? `${montoMinFmt} c/IVA` : `${montoMinFmt} netos`;
                 estadoCalificacionHtml = `
                     <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 4px; padding: 5px 8px; margin-top: 6px; font-size: 0.76em; color: #475569; display: flex; align-items: center; justify-content: space-between;">
-                        <span>💡 <em>Subtotal neto actual: $${subtotalActualFmt}</em> — Superando los $${montoMinFmt} accede automáticamente al <strong>${pctDesc}% OFF</strong></span>
-                        <span style="font-weight: 600; color: #64748b; font-size: 0.9em;">Escala $${montoMinFmt}</span>
+                        <span>💡 <em>Subtotal neto actual: ${subtotalNetoFmt}</em> — ${faltaTexto} para acceder automáticamente al <strong>${pctDesc}% OFF</strong></span>
+                        <span style="font-weight: 600; color: #64748b; font-size: 0.9em;">Meta ${metaTag}</span>
                     </div>
                 `;
             }
@@ -679,7 +717,7 @@ function renderizarContenidoPromos(promos, politicaComercial, totales = {}) {
                             </strong>
                         </div>
                         <p style="font-size: 0.84em; color: #1e3a8a; margin: 3px 0 0 0; line-height: 1.35;">
-                            Escala comercial automática: Los pedidos que superen los <strong>$${montoMinFmt}</strong> (neto) acceden a una bonificación directa del <strong>${pctDesc}%</strong> sobre productos a precio de lista.
+                            Escala comercial automática: ${leyendaHtml}
                         </p>
                     </div>
                     <span style="background: linear-gradient(135deg, #2563eb, #1d4ed8); color: white; padding: 3px 10px; border-radius: 12px; font-size: 0.78em; font-weight: 800; white-space: nowrap; box-shadow: 0 1px 3px rgba(37, 99, 235, 0.25);">
@@ -704,6 +742,26 @@ function renderizarContenidoPromos(promos, politicaComercial, totales = {}) {
     }
 
     container.innerHTML = html;
+
+    // Actualizar texto de Ventana 4 (Política de Intereses) según tenga o no política de volumen activa
+    actualizarVentana4Beneficios(tienePolitica ? politicaComercial : null);
+}
+
+function actualizarVentana4Beneficios(politicaComercial) {
+    const spanV4 = document.getElementById('ventana4-beneficios-texto');
+    if (!spanV4) return;
+    const helperPol = (typeof window !== 'undefined' && window.PoliticaComercialTextoHelper) ? window.PoliticaComercialTextoHelper : null;
+    const modoIvaPrint = formatoActual === 'IVA_DISCRIMINADO' ? 'sin_iva' : 'con_iva';
+    if (helperPol && helperPol.tienePoliticaVolumenActiva(politicaComercial)) {
+        const leyenda = helperPol.formatearLeyendaComercial(politicaComercial, {
+            modoIva: modoIvaPrint,
+            formato: 'whatsapp_corto',
+            incluirCondiciones: false
+        });
+        spanV4.innerHTML = `Al volver el saldo a <strong>$0,00 (Cuenta al Día)</strong> se reactivan las ofertas vigentes y la bonificación por volumen (${escapeHtml(leyenda)}).`;
+    } else {
+        spanV4.innerHTML = `Al volver el saldo a <strong>$0,00 (Cuenta al Día)</strong> se reactivan las condiciones comerciales y ofertas vigentes de su lista.`;
+    }
 }
 
 /**
@@ -1415,8 +1473,11 @@ function renderizarPresupuesto(data) {
     // Renderizar totales
     renderizarTotales(presupuesto, totales);
 
-    // Renderizar condición comercial
+    // Renderizar condición comercial y actualizar bloque promos/Ventana 4 acorde al formatoActual
     cargarCondicionComercial(presupuesto);
+    if (extrasData && typeof renderizarContenidoPromos === 'function') {
+        renderizarContenidoPromos(extrasData.promos, extrasData.politica_comercial, totales);
+    }
 
     // Observaciones (si existen)
     if (presupuesto.nota && presupuesto.nota.trim()) {
@@ -1470,19 +1531,28 @@ async function cargarCondicionComercial(presupuesto) {
     }
 
     try {
+        const helperPol = (typeof window !== 'undefined' && window.PoliticaComercialTextoHelper) ? window.PoliticaComercialTextoHelper : null;
+        const modoIvaPrint = formatoActual === 'IVA_DISCRIMINADO' ? 'sin_iva' : 'con_iva';
         const res = await fetch(`/api/presupuestos/politicas/cliente/${clienteId}`);
         if (res.ok) {
             const data = await res.json();
-            if (data.success && data.data && data.data.tiene_politica && !data.data.excepcion) {
-                const tramos = data.data.politica?.tramos || [];
-                if (tramos.length > 0) {
-                    const desc = tramos.map(t => {
-                        const min = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 }).format(parseFloat(t.monto_minimo));
-                        return `Superando ${min}: ${parseFloat(t.descuento_porcentaje).toFixed(1)}% de bonificación automática`;
-                    }).join(' | ');
-                    txt.textContent = desc;
-                    sec.style.display = 'block';
-                    return;
+            const polData = data?.data || null;
+            if (data.success && polData) {
+                const tieneActiva = helperPol
+                    ? helperPol.tienePoliticaVolumenActiva(polData)
+                    : Boolean(polData.tiene_politica && !polData.excepcion && polData.politica?.tramos?.length);
+                if (tieneActiva) {
+                    const leyenda = helperPol
+                        ? helperPol.formatearLeyendaComercial(polData, { modoIva: modoIvaPrint, formato: 'solo_lista', incluirCondiciones: true })
+                        : (polData.politica?.tramos || []).map(t => {
+                            const min = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 }).format(parseFloat(t.monto_minimo));
+                            return `Superando ${min} netos: ${parseFloat(t.descuento_porcentaje).toFixed(1)}% de bonificación automática`;
+                        }).join(' | ');
+                    if (leyenda) {
+                        txt.textContent = leyenda;
+                        sec.style.display = 'block';
+                        return;
+                    }
                 }
             }
         }
@@ -1490,7 +1560,7 @@ async function cargarCondicionComercial(presupuesto) {
         console.warn('Error al cargar condición comercial en impresión:', e);
     }
 
-    txt.textContent = 'Consulte por bonificaciones y escalas de descuento comercial por volumen.';
+    txt.textContent = 'Consulte con administración por condiciones comerciales vigentes de su lista.';
     sec.style.display = 'block';
 }
 

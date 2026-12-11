@@ -1790,6 +1790,8 @@ exports.generarPDFCotizacionBuffer = async (params = {}, db = null) => {
                 db = require('../config/database').pool;
             }
             let {
+                cliente_id,
+                clienteId,
                 cliente_nombre,
                 politica_texto,
                 whatsapp,
@@ -1812,6 +1814,28 @@ exports.generarPDFCotizacionBuffer = async (params = {}, db = null) => {
             const path = require('path');
             const fs = require('fs');
             const PDFDocument = require('pdfkit');
+            const PoliticasDescuentoService = require('../../presupuestos/services/politicasDescuentoService');
+            const PoliticaComercialTextoHelper = require('../../shared/politicaComercialTextoHelper');
+
+            // Resolver política comercial real desde BD según cliente / lista (cero hardcodes)
+            const targetListaIdNum = parseInt(lista_id || listaId, 10);
+            const targetClienteId = cliente_id || clienteId || null;
+            let politicaInfoResuelta = null;
+            try {
+                if (targetClienteId) {
+                    politicaInfoResuelta = await PoliticasDescuentoService.obtenerPoliticaPorCliente(targetClienteId, db);
+                }
+                const listaDifiere = !isNaN(targetListaIdNum) && targetListaIdNum > 0
+                    && (!politicaInfoResuelta || Number(politicaInfoResuelta.lista_id) !== targetListaIdNum);
+                if (listaDifiere) {
+                    const polLista = await PoliticasDescuentoService.obtenerPoliticaPorLista(targetListaIdNum, db);
+                    politicaInfoResuelta = polLista
+                        ? { tiene_politica: true, lista_id: targetListaIdNum, lista_nombre: lista_nombre || polLista.lista_nombre || null, politica: polLista, excepcion: null }
+                        : { tiene_politica: false, lista_id: targetListaIdNum, lista_nombre: lista_nombre || null, politica: null, excepcion: null };
+                }
+            } catch (ePolPdf) {
+                console.warn('[BUNKER-PDF] Advertencia al resolver política comercial:', ePolPdf.message);
+            }
 
             // Si no se proporcionaron artículos manualmente, resolver automáticamente a partir de lista_id
             if (!articulos || !Array.isArray(articulos) || articulos.length === 0) {
@@ -2560,43 +2584,68 @@ exports.generarPDFCotizacionBuffer = async (params = {}, db = null) => {
             });
         }
 
-        // Nota aclaratoria al pie
+        // Nota aclaratoria al pie (altura dinámica sin superposición ni hardcodes)
         yCurrent += 15;
-        if (yCurrent > 700) {
+
+        const mostrarBonif = (bonificacion_volumen !== false && bonificacion_volumen !== 'false');
+        const mostrarPromoPie = (destacar_ofertas !== false && destacar_ofertas !== 'false');
+        const modoIvaNorm = modo_iva === 'sin_iva' ? 'sin_iva' : 'con_iva';
+        const textoPreciosPie = hideIvaColumn 
+            ? (modo_iva === 'sin_iva' ? 'NETOS' : 'FINALES')
+            : (modo_iva === 'sin_iva' ? 'NETOS (sin IVA)' : 'FINALES (IVA incluido)');
+
+        const leyendaBonif = mostrarBonif
+            ? PoliticaComercialTextoHelper.formatearLeyendaComercial(politicaInfoResuelta, {
+                modoIva: modoIvaNorm,
+                formato: 'pdf_pie',
+                incluirCondiciones: true,
+                incluirFallbackGenerico: false
+            })
+            : null;
+
+        const lineaPolFallback = (!leyendaBonif && !mostrarBonif && politica_texto && String(politica_texto).trim())
+            ? String(politica_texto).trim()
+            : null;
+
+        const footerTextWidth = 495;
+        const textoBonifLine = leyendaBonif ? `• ${leyendaBonif}` : null;
+        const textoPromoLine = mostrarPromoPie
+            ? `• Promociones Vigentes: Artículos en oferta aplican con descuento hasta agotar stock asignado a la cuota.`
+            : null;
+        const textoPolFallbackLine = lineaPolFallback ? `• ${lineaPolFallback}` : null;
+
+        let extraHeight = 0;
+        doc.fontSize(7.5).font('Helvetica-Bold');
+        if (textoBonifLine) extraHeight += doc.heightOfString(textoBonifLine, { width: footerTextWidth }) + 3;
+        if (textoPromoLine) extraHeight += doc.heightOfString(textoPromoLine, { width: footerTextWidth }) + 3;
+        if (textoPolFallbackLine) extraHeight += doc.heightOfString(textoPolFallbackLine, { width: footerTextWidth }) + 3;
+
+        const boxHeight = 44 + extraHeight;
+        if (yCurrent + boxHeight > 760) {
             doc.addPage();
             yCurrent = 40;
         }
 
-        const mostrarBonif = (bonificacion_volumen !== false && bonificacion_volumen !== 'false');
-        const mostrarPromoPie = (destacar_ofertas !== false && destacar_ofertas !== 'false');
-        const boxHeight = 52 + (mostrarBonif ? 10 : 0) + (mostrarPromoPie ? 10 : 0);
-
         doc.rect(40, yCurrent, 515, boxHeight).fillAndStroke('#faf5ff', '#e9d5ff');
         doc.fontSize(8).font('Helvetica-Bold').fillColor('#7e22ce').text('INFORMACIÓN DE COTIZACIÓN Y CONDICIONES COMERCIALES', 50, yCurrent + 6);
-        const textoPreciosPie = hideIvaColumn 
-            ? (modo_iva === 'sin_iva' ? 'NETOS' : 'FINALES')
-            : (modo_iva === 'sin_iva' ? 'NETOS (sin IVA)' : 'FINALES (IVA incluido)');
         doc.fontSize(7.5).font('Helvetica').fillColor('#4b5563')
            .text(`• Los precios expuestos son ${textoPreciosPie}.`, 50, yCurrent + 18)
            .text(`• Cotización válida por 48 horas sujetas a disponibilidad de stock y variaciones del mercado.`, 50, yCurrent + 28);
         
         let yFooterLine = yCurrent + 38;
-        if (mostrarBonif) {
+        if (textoBonifLine) {
             doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#2563eb')
-               .text(`• Bonificación Comercial: 5% de descuento adicional en compras superiores a $300.000.`, 50, yFooterLine);
-            yFooterLine += 10;
+               .text(textoBonifLine, 50, yFooterLine, { width: footerTextWidth });
+            yFooterLine += doc.heightOfString(textoBonifLine, { width: footerTextWidth }) + 3;
         }
-        if (mostrarPromoPie) {
+        if (textoPromoLine) {
             doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#dc2626')
-               .text(`• Promociones Vigentes: Artículos en oferta aplican con descuento hasta agotar stock asignado a la cuota.`, 50, yFooterLine);
-            yFooterLine += 10;
+               .text(textoPromoLine, 50, yFooterLine, { width: footerTextWidth });
+            yFooterLine += doc.heightOfString(textoPromoLine, { width: footerTextWidth }) + 3;
         }
-        const lineaPol = (politica_texto && String(politica_texto).trim())
-           ? String(politica_texto).trim()
-           : 'Consulte por bonificaciones y escalas de descuento comercial por volumen.';
-        if (!mostrarBonif) {
+        if (textoPolFallbackLine) {
             doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#4338ca')
-               .text(`• ${lineaPol}`, 50, yFooterLine);
+               .text(textoPolFallbackLine, 50, yFooterLine, { width: footerTextWidth });
         }
 
         // Numeración de páginas (Sin gatillar saltos automáticos de página)

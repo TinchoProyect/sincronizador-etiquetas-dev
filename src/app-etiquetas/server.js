@@ -164,6 +164,12 @@ const staticNoCacheOpts = {
   }
 };
 
+// Servir archivos compartidos (/shared)
+app.get('/shared/politica-comercial-texto-helper.js', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.sendFile(path.join(__dirname, '../shared/politicaComercialTextoHelper.js'));
+});
+
 // Servir archivos estáticos desde la raíz del proyecto
 app.use(express.static(staticPath, staticNoCacheOpts));
 
@@ -1998,6 +2004,12 @@ if (esModoLaboratorioB2B) {
     target: 'http://127.0.0.1:3002',
     changeOrigin: true,
     pathRewrite: (p, req) => '/api/produccion' + req.url
+  }));
+
+  b2bApp.use('/api/presupuestos', createProxyMiddleware({
+    target: 'http://127.0.0.1:3003',
+    changeOrigin: true,
+    pathRewrite: (p, req) => '/api/presupuestos' + req.url
   }));
 
   b2bApp.use('/api', createProxyMiddleware({

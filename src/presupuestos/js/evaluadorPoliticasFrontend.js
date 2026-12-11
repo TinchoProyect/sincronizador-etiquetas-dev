@@ -38,10 +38,15 @@ window.EvaluadorPoliticas = (function () {
         return false;
     }
 
+    function resolverToleranciaSaldo(pol) {
+        const raw = parseFloat(pol?.tolerancia_saldo);
+        return Number.isFinite(raw) ? raw : 500.00;
+    }
+
     function estaBloqueadoPorSaldo() {
         if (!politicaActual) return false;
         const exigeSaldo = politicaActual.exige_saldo_cero !== false;
-        const tolerancia = parseFloat(politicaActual.tolerancia_saldo) || 150.00;
+        const tolerancia = resolverToleranciaSaldo(politicaActual);
         return exigeSaldo && saldoClienteActual > tolerancia;
     }
 
@@ -93,7 +98,7 @@ window.EvaluadorPoliticas = (function () {
         }
 
         const pct = parseFloat(porcentajeDeseado) || obtenerPorcentajeSugerido(ultimoSubtotalNeto, ultimoSubtotalBruto) || 5;
-        const tolerancia = parseFloat(politicaActual?.tolerancia_saldo) || 150.00;
+        const tolerancia = resolverToleranciaSaldo(politicaActual);
         const saldoFmt = saldoClienteActual.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
         const tolFmt = tolerancia.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -379,7 +384,7 @@ window.EvaluadorPoliticas = (function () {
 
             // Caso 0: Bloqueo comercial informativo si el cliente tiene saldo activo (mayor a la tolerancia configurada)
             const exigeSaldo = politicaActual.exige_saldo_cero !== false;
-            const tolerancia = parseFloat(politicaActual.tolerancia_saldo) || 150.00;
+            const tolerancia = resolverToleranciaSaldo(politicaActual);
             if (exigeSaldo && saldoClienteActual > tolerancia) {
                 const descActual = parseFloat(inputDesc?.value) || 0;
                 if ((manualOverride || desbloqueoPorOperador) && descActual > 0) {
@@ -615,6 +620,14 @@ window.EvaluadorPoliticas = (function () {
         }
     }
 
+    function obtenerModoVistaPreciosPresupuesto() {
+        const tipoComp = String(document.getElementById('tipo_comprobante')?.value || '').trim().toUpperCase();
+        if (tipoComp === 'FACTURA A' || tipoComp === 'PRESUPUESTO A') return 'sin_iva';
+        const fmt = String(document.getElementById('formato_impresion')?.value || '').trim().toUpperCase();
+        if (fmt === 'IVA_DISCRIMINADO') return 'sin_iva';
+        return 'con_iva';
+    }
+
     function mostrarBannerAlcanzado(tramo, descPct, proximoTramo, faltaProximo, override) {
         const el = getOrCreateBannerContainer();
         if (!el) return;
@@ -624,9 +637,36 @@ window.EvaluadorPoliticas = (function () {
         el.style.border = '1px solid #86efac';
         el.style.color = '#15803d';
 
+        const helper = (typeof window !== 'undefined' && window.PoliticaComercialTextoHelper) ? window.PoliticaComercialTextoHelper : null;
+        const aplicaSobre = String(politicaActual?.aplica_sobre || 'NETO').toUpperCase();
+        const modoVista = obtenerModoVistaPreciosPresupuesto();
+        const metaMin = parseFloat(tramo?.monto_minimo) || 0;
+        const metaFmt = helper ? helper.formatearMonedaEntera(metaMin) : `$${metaMin.toLocaleString('es-AR', { maximumFractionDigits: 0 })}`;
+        const subNetoFmt = helper ? helper.formatearMonedaDec(ultimoSubtotalNeto) : `$${ultimoSubtotalNeto.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        const baseTag = aplicaSobre === 'BRUTO'
+            ? `(Subtotal c/IVA: $${ultimoSubtotalBruto.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / Meta: ${metaFmt} finales)`
+            : `(Subtotal neto: ${subNetoFmt} / Meta: ${metaFmt} netos)`;
+
         let textoProximo = '';
         if (proximoTramo) {
-            textoProximo = ` <span style="display:block; font-size:0.85em; color:#166534; margin-top:2px;">↳ Faltan <b>$${faltaProximo.toLocaleString('es-AR', {minimumFractionDigits:2, maximumFractionDigits:2})}</b> para el próximo escalón del <b>${proximoTramo.descuento_porcentaje}%</b></span>`;
+            const proxMin = parseFloat(proximoTramo.monto_minimo) || 0;
+            const avProx = helper
+                ? helper.formatearAvanceVolumen({
+                    subtotalNeto: ultimoSubtotalNeto,
+                    subtotalBruto: ultimoSubtotalBruto,
+                    faltaParaProximo: faltaProximo,
+                    montoMinimo: proxMin,
+                    proximoPorcentaje: proximoTramo.descuento_porcentaje,
+                    aplicaSobre,
+                    modoVistaIva: modoVista
+                })
+                : null;
+            const faltaDesc = avProx
+                ? (aplicaSobre === 'BRUTO'
+                    ? `${avProx.faltaNetoFmt} finales`
+                    : `${avProx.faltaNetoFmt} netos (~${avProx.faltaFinalRefFmt} final c/IVA 21%)`)
+                : `$${faltaProximo.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} netos`;
+            textoProximo = ` <span style="display:block; font-size:0.85em; color:#166534; margin-top:2px;">↳ Faltan <b>${faltaDesc}</b> para el próximo escalón del <b>${proximoTramo.descuento_porcentaje}%</b></span>`;
         }
 
         let textoOverride = '';
@@ -638,7 +678,7 @@ window.EvaluadorPoliticas = (function () {
             <div style="display:flex; align-items:flex-start; gap:6px;">
                 <span>🎉</span>
                 <div style="flex:1;">
-                    <b>Bonificación comercial: ${descPct}%</b> (${escapeHtml(tramo.etiqueta || politicaActual.nombre)})${textoOverride}
+                    <b>Bonificación comercial: ${descPct}%</b> (${escapeHtml(tramo.etiqueta || politicaActual.nombre)}) <span style="font-size:0.85em; color:#166534;">${baseTag}</span>${textoOverride}
                     ${textoProximo}
                 </div>
             </div>
@@ -654,12 +694,35 @@ window.EvaluadorPoliticas = (function () {
         el.style.border = '1px solid #fde047';
         el.style.color = '#854d0e';
 
+        const helper = (typeof window !== 'undefined' && window.PoliticaComercialTextoHelper) ? window.PoliticaComercialTextoHelper : null;
+        const aplicaSobre = String(politicaActual?.aplica_sobre || 'NETO').toUpperCase();
+        const montoMin = parseFloat(primerTramo?.monto_minimo) || 0;
+        const pct = parseFloat(primerTramo?.descuento_porcentaje) || 0;
+        const av = helper
+            ? helper.formatearAvanceVolumen({
+                subtotalNeto: ultimoSubtotalNeto,
+                subtotalBruto: ultimoSubtotalBruto,
+                faltaParaProximo: falta,
+                montoMinimo: montoMin,
+                proximoPorcentaje: pct,
+                aplicaSobre,
+                modoVistaIva: 'con_iva'
+            })
+            : null;
+
+        let textoHtml = '';
+        if (av && aplicaSobre === 'NETO') {
+            textoHtml = `<b>Subtotal neto actual: ${av.subtotalNetoFmt}</b> · Faltan <b>${av.faltaNetoFmt} netos</b> (~${av.faltaFinalRefFmt} final c/IVA 21%) para alcanzar el <b>${pct}% de descuento</b> por volumen (meta: ${av.umbralNetoFmt} netos antes de IVA).`;
+        } else if (av && aplicaSobre === 'BRUTO') {
+            textoHtml = `Faltan <b>${av.faltaNetoFmt} finales</b> para alcanzar el <b>${pct}% de descuento</b> por volumen (meta: ${av.umbralNetoFmt} c/IVA).`;
+        } else {
+            textoHtml = `Subtotal neto actual: <b>$${ultimoSubtotalNeto.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b> · Faltan <b>$${falta.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} netos</b> para alcanzar el <b>${pct}% de descuento</b> por volumen.`;
+        }
+
         el.innerHTML = `
             <div style="display:flex; align-items:center; gap:6px;">
                 <span>💡</span>
-                <div>
-                    Faltan <b>$${falta.toLocaleString('es-AR', {minimumFractionDigits:2, maximumFractionDigits:2})}</b> para alcanzar el <b>${primerTramo ? primerTramo.descuento_porcentaje : 5}% de descuento</b> por volumen.
-                </div>
+                <div>${textoHtml}</div>
             </div>
         `;
     }

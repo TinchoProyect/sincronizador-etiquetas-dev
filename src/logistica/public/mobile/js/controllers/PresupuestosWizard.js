@@ -1440,22 +1440,29 @@ const WizardController = {
         let totalBase = esModoNeto ? totalNetoBase : totalBrutoBase;
 
         // Evaluar política comercial de volumen en tiempo real
-        const tienePolitica = this.politicaCliente && this.politicaCliente.tiene_politica && !this.politicaCliente.excepcion;
+        const helperPol = (typeof window !== 'undefined' && window.PoliticaComercialTextoHelper) ? window.PoliticaComercialTextoHelper : null;
+        const excCart = this.politicaCliente?.excepcion || null;
+        const esExcluidoCart = excCart?.tipo_excepcion === 'EXCLUIDO';
+        const esFijoCart = excCart?.tipo_excepcion === 'PORCENTAJE_FIJO';
+        const tienePolitica = Boolean(this.politicaCliente && this.politicaCliente.tiene_politica && !esExcluidoCart);
         let tramoAplicado = null;
         let proximoTramo = null;
         let faltaMonto = 0;
         let bloqueadoPorSaldo = false;
         let saldoCC = 0;
-        let tolerancia = 150;
+        let tolerancia = 500;
+        let aplicaSobreCart = 'NETO';
 
-        if (tienePolitica && this.politicaCliente.politica && itemsCount > 0) {
+        if (tienePolitica && this.politicaCliente.politica && itemsCount > 0 && !esFijoCart) {
             const pol = this.politicaCliente.politica;
+            aplicaSobreCart = String(pol.aplica_sobre || 'NETO').toUpperCase();
             saldoCC = parseFloat(this.politicaCliente.saldo_cuenta_corriente ?? pol.saldo_cuenta_corriente) || 0;
-            tolerancia = parseFloat(pol.tolerancia_saldo) || 150;
+            const tolRaw = parseFloat(pol.tolerancia_saldo);
+            tolerancia = Number.isFinite(tolRaw) ? tolRaw : 500;
             const exigeSaldoCero = pol.exige_saldo_cero !== false;
             bloqueadoPorSaldo = exigeSaldoCero && (saldoCC > tolerancia);
 
-            const baseEval = pol.aplica_sobre === 'BRUTO' ? totalBrutoBase : totalNetoBase;
+            const baseEval = aplicaSobreCart === 'BRUTO' ? totalBrutoBase : totalNetoBase;
             const tramos = (pol.tramos || []).slice().sort((a, b) => parseFloat(a.monto_minimo) - parseFloat(b.monto_minimo));
 
             if (!bloqueadoPorSaldo) {
@@ -1490,10 +1497,11 @@ const WizardController = {
             if (!this.descuentoManual) {
                 this.descuentoPct = 0;
             }
+            const pctPot = parseFloat(this.politicaCliente?.politica?.tramos?.[0]?.descuento_porcentaje) || 0;
             if (totEl) totEl.innerText = `$ ${totalBase.toLocaleString('es-AR', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
             if (totOrigEl) totOrigEl.style.display = 'none';
             if (badgePolicyEl) {
-                badgePolicyEl.innerHTML = `⛔ 5% RETENIDO`;
+                badgePolicyEl.innerHTML = pctPot > 0 ? `⛔ ${pctPot}% RETENIDO` : `⛔ RETENIDO`;
                 badgePolicyEl.style.display = 'inline-flex';
                 badgePolicyEl.style.background = '#ef4444';
             }
@@ -1501,6 +1509,26 @@ const WizardController = {
                 hintPolicyEl.innerHTML = `⛔ Bonificación retenida: Saldo deudor $${saldoCC.toLocaleString('es-AR', {minimumFractionDigits:2, maximumFractionDigits:2})} (tolerancia $${tolerancia})`;
                 hintPolicyEl.style.display = 'block';
                 hintPolicyEl.style.color = '#f87171';
+            }
+        } else if (esFijoCart && itemsCount > 0) {
+            const pctFijo = parseFloat(excCart.descuento_fijo) || 0;
+            if (!this.descuentoManual) this.descuentoPct = pctFijo;
+            const descuentoMonto = totalBase * (pctFijo / 100);
+            const totalFinal = totalBase - descuentoMonto;
+            if (totEl) totEl.innerText = `$ ${totalFinal.toLocaleString('es-AR', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
+            if (totOrigEl) {
+                totOrigEl.innerText = `$ ${totalBase.toLocaleString('es-AR', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
+                totOrigEl.style.display = pctFijo > 0 ? 'inline' : 'none';
+            }
+            if (badgePolicyEl) {
+                badgePolicyEl.innerHTML = `⭐ ${pctFijo}% FIJO`;
+                badgePolicyEl.style.display = pctFijo > 0 ? 'inline-flex' : 'none';
+                badgePolicyEl.style.background = '';
+            }
+            if (hintPolicyEl) {
+                hintPolicyEl.innerHTML = `⭐ Bonificación fija acordada del ${pctFijo}%`;
+                hintPolicyEl.style.display = pctFijo > 0 ? 'block' : 'none';
+                hintPolicyEl.style.color = '#34d399';
             }
         } else if (tramoAplicado) {
             const pct = parseFloat(tramoAplicado.descuento_porcentaje);
@@ -1521,7 +1549,8 @@ const WizardController = {
                 badgePolicyEl.style.background = '';
             }
             if (hintPolicyEl) {
-                hintPolicyEl.innerHTML = `🎉 Superó $${Number(tramoAplicado.monto_minimo).toLocaleString('es-AR')} (-$${descuentoMonto.toLocaleString('es-AR', {maximumFractionDigits:0})})`;
+                const sufBase = aplicaSobreCart === 'BRUTO' ? 'finales' : 'netos';
+                hintPolicyEl.innerHTML = `🎉 Superó $${Number(tramoAplicado.monto_minimo).toLocaleString('es-AR')} ${sufBase} (-$${descuentoMonto.toLocaleString('es-AR', {maximumFractionDigits:0})})`;
                 hintPolicyEl.style.display = 'block';
                 hintPolicyEl.style.color = '#34d399';
             }
@@ -1533,7 +1562,20 @@ const WizardController = {
             if (totOrigEl) totOrigEl.style.display = 'none';
             if (badgePolicyEl) badgePolicyEl.style.display = 'none';
             if (hintPolicyEl) {
-                hintPolicyEl.innerHTML = `💡 Faltan $${Math.ceil(faltaMonto).toLocaleString('es-AR')} para ${proximoTramo.descuento_porcentaje}% OFF`;
+                const avMov = helperPol
+                    ? helperPol.formatearAvanceVolumen({
+                        subtotalNeto: totalNetoBase,
+                        subtotalBruto: totalBrutoBase,
+                        faltaParaProximo: faltaMonto,
+                        montoMinimo: parseFloat(proximoTramo.monto_minimo) || 0,
+                        proximoPorcentaje: proximoTramo.descuento_porcentaje,
+                        aplicaSobre: aplicaSobreCart,
+                        modoVistaIva: esModoNeto ? 'sin_iva' : 'con_iva'
+                    })
+                    : null;
+                hintPolicyEl.innerHTML = avMov
+                    ? `💡 ${avMov.textoCorto}`
+                    : `💡 Faltan $${Math.ceil(faltaMonto).toLocaleString('es-AR')} ${aplicaSobreCart === 'BRUTO' ? 'finales' : 'netos'} para ${proximoTramo.descuento_porcentaje}% OFF`;
                 hintPolicyEl.style.display = 'block';
                 hintPolicyEl.style.color = '#93c5fd';
             }
@@ -1556,21 +1598,25 @@ const WizardController = {
         const input = document.getElementById('descuento-input');
         const actual = parseFloat((input.value || '0').replace(',', '.')) || 0;
 
-        let targetPct = 5;
+        let targetPct = 0;
         let bloqueadoPorSaldo = false;
         let saldoCC = 0;
-        let tolerancia = 150;
+        let tolerancia = 500;
 
-        if (this.politicaCliente && this.politicaCliente.politica) {
+        if (this.politicaCliente && this.politicaCliente.excepcion?.tipo_excepcion === 'PORCENTAJE_FIJO') {
+            targetPct = parseFloat(this.politicaCliente.excepcion.descuento_fijo) || 0;
+        } else if (this.politicaCliente && this.politicaCliente.politica) {
             const pol = this.politicaCliente.politica;
             saldoCC = parseFloat(this.politicaCliente.saldo_cuenta_corriente ?? pol.saldo_cuenta_corriente) || 0;
-            tolerancia = parseFloat(pol.tolerancia_saldo) || 150;
+            const tolRaw = parseFloat(pol.tolerancia_saldo);
+            tolerancia = Number.isFinite(tolRaw) ? tolRaw : 500;
             const exigeSaldoCero = pol.exige_saldo_cero !== false;
             bloqueadoPorSaldo = exigeSaldoCero && (saldoCC > tolerancia);
             if (pol.tramos?.length > 0) {
-                targetPct = parseFloat(pol.tramos[0].descuento_porcentaje) || 5;
+                targetPct = parseFloat(pol.tramos[0].descuento_porcentaje) || 0;
             }
         }
+        if (!(targetPct > 0)) return;
 
         if (actual > 0) {
             input.value = '0';
@@ -1647,40 +1693,73 @@ const WizardController = {
         const btnQuick = document.getElementById('btn-quick-discount');
         const inputDesc = document.getElementById('descuento-input');
         const badgePol = document.getElementById('badge-politica-movil');
+        const helperPolCk = (typeof window !== 'undefined' && window.PoliticaComercialTextoHelper) ? window.PoliticaComercialTextoHelper : null;
+        const esModoNetoCk = (this.modoIVA === 'sin_iva');
 
         if (this.politicaCliente && this.politicaCliente.tiene_politica) {
-            if (this.politicaCliente.excepcion) {
+            const exc = this.politicaCliente.excepcion || null;
+            if (exc && exc.tipo_excepcion === 'EXCLUIDO') {
                 // Cliente excluido
+                if (!this.descuentoManual && inputDesc) {
+                    inputDesc.value = '0';
+                }
                 if (badgePol) {
                     badgePol.style.display = 'block';
                     badgePol.style.background = 'rgba(239, 68, 68, 0.15)';
                     badgePol.style.border = '1px solid rgba(239, 68, 68, 0.4)';
                     badgePol.style.color = '#fca5a5';
-                    badgePol.innerHTML = '🚫 Cliente excluido de bonificaciones por volumen';
+                    badgePol.innerHTML = `🚫 Cliente excluido de bonificaciones por volumen${exc.motivo ? ' (' + exc.motivo + ')' : ''}`;
                 }
-                if (btnQuick) btnQuick.innerHTML = '⚡ 5% OFF';
+                if (btnQuick) {
+                    btnQuick.style.display = 'none';
+                    btnQuick.classList.remove('active');
+                }
+            } else if (exc && exc.tipo_excepcion === 'PORCENTAJE_FIJO') {
+                const pctFijo = parseFloat(exc.descuento_fijo) || 0;
+                if (!this.descuentoManual && inputDesc) {
+                    inputDesc.value = pctFijo.toString();
+                    if (btnQuick) btnQuick.classList.toggle('active', pctFijo > 0);
+                }
+                if (btnQuick) {
+                    btnQuick.style.display = pctFijo > 0 ? '' : 'none';
+                    btnQuick.innerHTML = `⭐ ${pctFijo}% Fijo`;
+                }
+                if (badgePol) {
+                    badgePol.style.display = 'block';
+                    badgePol.style.background = 'rgba(99, 102, 241, 0.18)';
+                    badgePol.style.border = '1px solid rgba(129, 140, 248, 0.45)';
+                    badgePol.style.color = '#c7d2fe';
+                    badgePol.innerHTML = `⭐ <strong>Bonificación fija acordada: ${pctFijo}%</strong>${exc.motivo ? ' (' + exc.motivo + ')' : ''}`;
+                }
             } else if (this.politicaCliente.politica) {
                 const pol = this.politicaCliente.politica;
                 const saldoCC = parseFloat(this.politicaCliente.saldo_cuenta_corriente ?? pol.saldo_cuenta_corriente) || 0;
-                const tolerancia = parseFloat(pol.tolerancia_saldo) || 150;
+                const tolRaw = parseFloat(pol.tolerancia_saldo);
+                const tolerancia = Number.isFinite(tolRaw) ? tolRaw : 500;
                 const exigeSaldoCero = pol.exige_saldo_cero !== false;
                 const bloqueadoPorSaldo = exigeSaldoCero && (saldoCC > tolerancia);
 
-                const baseEval = pol.aplica_sobre === 'BRUTO' ? totalBrutoBaseOriginal : totalNetoBase;
+                const aplicaSobre = String(pol.aplica_sobre || 'NETO').toUpperCase();
+                const baseEval = aplicaSobre === 'BRUTO' ? totalBrutoBaseOriginal : totalNetoBase;
                 const tramos = (pol.tramos || []).slice().sort((a, b) => parseFloat(a.monto_minimo) - parseFloat(b.monto_minimo));
+                const primerTramoRef = tramos[0] || null;
+                const pctPrincipal = primerTramoRef ? parseFloat(primerTramoRef.descuento_porcentaje) : 0;
 
                 if (bloqueadoPorSaldo) {
                     if (!this.descuentoManual && inputDesc) {
                         inputDesc.value = '0';
                         if (btnQuick) btnQuick.classList.remove('active');
                     }
-                    if (btnQuick) btnQuick.innerHTML = '⚡ 5% (Retenido)';
+                    if (btnQuick) {
+                        btnQuick.style.display = pctPrincipal > 0 ? '' : 'none';
+                        btnQuick.innerHTML = pctPrincipal > 0 ? `⚡ ${pctPrincipal}% (Retenido)` : '⚡ Retenido';
+                    }
                     if (badgePol) {
                         badgePol.style.display = 'block';
                         badgePol.style.background = 'rgba(239, 68, 68, 0.15)';
                         badgePol.style.border = '1px solid rgba(239, 68, 68, 0.4)';
                         badgePol.style.color = '#fca5a5';
-                        badgePol.innerHTML = `⛔ <strong>Bonificación retenida por saldo pendiente:</strong> El cliente registra un saldo deudor de $${saldoCC.toLocaleString('es-AR', {minimumFractionDigits:2, maximumFractionDigits:2})} (tolerancia $${tolerancia}). Regularice el saldo para aplicar el 5% OFF.`;
+                        badgePol.innerHTML = `⛔ <strong>Bonificación retenida por saldo pendiente:</strong> El cliente registra un saldo deudor de $${saldoCC.toLocaleString('es-AR', {minimumFractionDigits:2, maximumFractionDigits:2})} (tolerancia $${tolerancia}). Regularice el saldo para aplicar${pctPrincipal > 0 ? ` el ${pctPrincipal}% OFF` : ' bonificaciones'}.`;
                     }
                 } else {
                     let tramoAplicado = null;
@@ -1705,35 +1784,59 @@ const WizardController = {
                             inputDesc.value = pctTramo.toString();
                             if (btnQuick) btnQuick.classList.add('active');
                         }
-                        if (btnQuick) btnQuick.innerHTML = `⚡ ${pctTramo}% OFF`;
+                        if (btnQuick) {
+                            btnQuick.style.display = '';
+                            btnQuick.innerHTML = `⚡ ${pctTramo}% OFF`;
+                        }
                         if (badgePol) {
+                            const suf = aplicaSobre === 'BRUTO' ? 'finales' : 'netos';
                             badgePol.style.display = 'block';
                             badgePol.style.background = 'rgba(16, 185, 129, 0.15)';
                             badgePol.style.border = '1px solid rgba(16, 185, 129, 0.4)';
                             badgePol.style.color = '#6ee7b7';
-                            badgePol.innerHTML = `🎉 ¡Bonificación ${pctTramo}% aplicada por superar $${Number(tramoAplicado.monto_minimo).toLocaleString('es-AR')}!`;
+                            badgePol.innerHTML = `🎉 ¡Bonificación ${pctTramo}% aplicada! (Subtotal neto: $${totalNetoBase.toLocaleString('es-AR', {minimumFractionDigits:2, maximumFractionDigits:2})} ≥ $${Number(tramoAplicado.monto_minimo).toLocaleString('es-AR')} ${suf})`;
                         }
                     } else if (proximoTramo) {
                         const falta = parseFloat(proximoTramo.monto_minimo) - baseEval;
                         const pctProx = parseFloat(proximoTramo.descuento_porcentaje);
+                        const sufMin = aplicaSobre === 'BRUTO' ? 'c/IVA' : 'netos';
                         if (!this.descuentoManual && inputDesc) {
                             inputDesc.value = '0';
                             if (btnQuick) btnQuick.classList.remove('active');
                         }
-                        if (btnQuick) btnQuick.innerHTML = `⚡ ${pctProx}% > $${Number(proximoTramo.monto_minimo).toLocaleString('es-AR', { maximumFractionDigits: 0 })}`;
+                        if (btnQuick) {
+                            btnQuick.style.display = '';
+                            btnQuick.innerHTML = `⚡ ${pctProx}% > $${Number(proximoTramo.monto_minimo).toLocaleString('es-AR', { maximumFractionDigits: 0 })} ${sufMin}`;
+                        }
                         if (badgePol) {
+                            const avCk = helperPolCk
+                                ? helperPolCk.formatearAvanceVolumen({
+                                    subtotalNeto: totalNetoBase,
+                                    subtotalBruto: totalBrutoBaseOriginal,
+                                    faltaParaProximo: falta,
+                                    montoMinimo: parseFloat(proximoTramo.monto_minimo) || 0,
+                                    proximoPorcentaje: pctProx,
+                                    aplicaSobre,
+                                    modoVistaIva: esModoNetoCk ? 'sin_iva' : 'con_iva'
+                                })
+                                : null;
                             badgePol.style.display = 'block';
                             badgePol.style.background = 'rgba(59, 130, 246, 0.15)';
                             badgePol.style.border = '1px solid rgba(59, 130, 246, 0.4)';
                             badgePol.style.color = '#93c5fd';
-                            badgePol.innerHTML = `💡 Faltan $${Number(falta).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} para el ${pctProx}% de bonificación`;
+                            badgePol.innerHTML = avCk
+                                ? `💡 ${avCk.textoBarra}`
+                                : `💡 Faltan $${Number(falta).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${sufMin} para el ${pctProx}% de bonificación`;
                         }
                     } else {
                         if (!this.descuentoManual && inputDesc) {
                             inputDesc.value = '0';
                             if (btnQuick) btnQuick.classList.remove('active');
                         }
-                        if (btnQuick) btnQuick.innerHTML = '⚡ 5% OFF';
+                        if (btnQuick) {
+                            btnQuick.style.display = pctPrincipal > 0 ? '' : 'none';
+                            if (pctPrincipal > 0) btnQuick.innerHTML = `⚡ ${pctPrincipal}% OFF`;
+                        }
                         if (badgePol) {
                             badgePol.style.display = 'none';
                         }
@@ -1741,10 +1844,14 @@ const WizardController = {
                 }
             }
         } else {
+            if (btnQuick) {
+                btnQuick.style.display = 'none';
+                btnQuick.classList.remove('active');
+            }
             if (badgePol) {
                 badgePol.style.display = 'none';
+                badgePol.innerHTML = '';
             }
-            if (btnQuick) btnQuick.innerHTML = '⚡ 5% OFF';
         }
 
         // 3. Cálculos fiscales finales con el descuento activo

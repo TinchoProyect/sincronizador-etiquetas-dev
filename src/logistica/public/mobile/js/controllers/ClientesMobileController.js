@@ -1748,15 +1748,23 @@ const ClientesMobileController = {
     construirBloquePoliticaListaWAMobile(politicaInfo, c) {
         const listaNombre = politicaInfo?.lista_nombre || (Array.isArray(c?.listas_precios) && c.listas_precios[0]?.nombre) || 'Mayorista Asignada';
         const listaId = politicaInfo?.lista_id || (Array.isArray(c?.listas_precios) && c.listas_precios[0]?.id) || null;
-        const tramos = Array.isArray(politicaInfo?.politica?.tramos) ? politicaInfo.politica.tramos : [];
-        const primerTramo = tramos[0] || { monto_minimo: 250000, porcentaje_descuento: 5 };
-        const pctDto = Number(primerTramo.porcentaje_descuento || 5).toLocaleString('es-AR', { maximumFractionDigits: 1 });
-        const montoMin = this.formatearMonedaMobile(primerTramo.monto_minimo || 250000);
+        const helperPol = (typeof window !== 'undefined' && window.PoliticaComercialTextoHelper) ? window.PoliticaComercialTextoHelper : null;
+        const tieneVolumen = helperPol
+            ? helperPol.tienePoliticaVolumenActiva(politicaInfo)
+            : Boolean(politicaInfo?.tiene_politica && !politicaInfo?.excepcion && politicaInfo?.politica?.tramos?.length);
+
+        let lineaVolumen = '';
+        if (tieneVolumen) {
+            const leyendaWa = helperPol
+                ? helperPol.formatearLeyendaComercial(politicaInfo, { modoIva: 'con_iva', formato: 'whatsapp', incluirCondiciones: true })
+                : `• *Bonificación por Volumen (${Number((politicaInfo.politica.tramos[0].descuento_porcentaje ?? politicaInfo.politica.tramos[0].porcentaje_descuento) || 0).toLocaleString('es-AR', { maximumFractionDigits: 1 })}% OFF):* En compras superiores a *${this.formatearMonedaMobile(politicaInfo.politica.tramos[0].monto_minimo)} netos antes de IVA*, con cuenta al día (Saldo $ 0,00) y no acumulable con ofertas.`;
+            if (leyendaWa) lineaVolumen = `\n${leyendaWa}`;
+        }
 
         return (
             `\n\n🏷️ *POLÍTICA COMERCIAL DE TU LISTA (${listaId ? `Lista #${listaId} - ` : ''}${listaNombre}):*\n` +
-            `• *Precio Mayorista Mantenido:* Conservás tu lista asignada sin exigencia de compra mínima mensual.\n` +
-            `• *Bonificación por Volumen (${pctDto}% OFF):* En compras superiores a *${montoMin}*, requisito excluyente tener la *Cuenta Corriente al día (Saldo $ 0,00)*.\n` +
+            `• *Precio Mayorista Mantenido:* Conservás tu lista asignada sin exigencia de compra mínima mensual.` +
+            `${lineaVolumen}\n` +
             `• *Ofertas Promocionales:* Exclusivas para cuentas sin deuda vencida (Saldo $ 0,00).\n` +
             `• *Medios de Pago:* Transferencia Galicia (*Alias: LAMDA.SER.MARTIN* | *CBU: 0070373230004007844141*), Depósito Efectivo 24hs Cajeros Galicia (*CTA: 4007844-1 373-4*) o Efectivo Ensobrado.`
         );
@@ -2109,10 +2117,13 @@ const ClientesMobileController = {
             // Datos de Lista de Precios asignada y su Política Comercial
             const listaNombre = politicaInfo?.lista_nombre || (Array.isArray(c.listas_precios) && c.listas_precios[0]?.nombre) || 'Mayorista Asignada';
             const listaId = politicaInfo?.lista_id || (Array.isArray(c.listas_precios) && c.listas_precios[0]?.id) || null;
-            const tramos = Array.isArray(politicaInfo?.politica?.tramos) ? politicaInfo.politica.tramos : [];
-            const primerTramo = tramos[0] || { monto_minimo: 250000, porcentaje_descuento: 5 };
-            const pctDto = Number(primerTramo.porcentaje_descuento || 5).toLocaleString('es-AR', { maximumFractionDigits: 1 });
-            const montoMin = this.formatearMonedaMobile(primerTramo.monto_minimo || 250000);
+            const helperPolModal = (typeof window !== 'undefined' && window.PoliticaComercialTextoHelper) ? window.PoliticaComercialTextoHelper : null;
+            const tieneVolumenModal = helperPolModal
+                ? helperPolModal.tienePoliticaVolumenActiva(politicaInfo)
+                : Boolean(politicaInfo?.tiene_politica && !politicaInfo?.excepcion && politicaInfo?.politica?.tramos?.length);
+            const htmlVolumenModal = tieneVolumenModal
+                ? `<div style="margin-bottom:0.25rem;">• ${helperPolModal ? helperPolModal.formatearLeyendaComercial(politicaInfo, { modoIva: 'con_iva', formato: 'html_banner', incluirCondiciones: true }) : ''}</div>`
+                : '';
 
             // Parsear contactos WhatsApp existentes
             let wpContacts = [];
@@ -2376,7 +2387,7 @@ const ClientesMobileController = {
                             <div style="background:#0f172a; border-left:4px solid #c084fc; padding:0.65rem 0.75rem; border-radius:0.5rem;">
                                 <div style="font-weight:900; color:#f8fafc; margin-bottom:0.35rem; font-size:0.95rem;">🏷️ Política de su Lista (${listaId ? `Lista #${listaId} - ` : ''}${listaNombre}):</div>
                                 <div style="margin-bottom:0.25rem;">• <strong>Precio Mayorista Mantenido:</strong> Conserva su lista sin exigencia de compra mínima mensual.</div>
-                                <div style="margin-bottom:0.25rem;">• <strong>Bonificación por Volumen (${pctDto}% OFF):</strong> En compras superiores a <strong>${montoMin}</strong>, requisito excluyente tener la <strong>Cuenta al Día (Saldo $ 0,00)</strong>.</div>
+                                ${htmlVolumenModal}
                                 <div>• <strong>Ofertas Promocionales:</strong> Exclusivas para cuentas al día (Saldo $ 0,00).</div>
                             </div>
 

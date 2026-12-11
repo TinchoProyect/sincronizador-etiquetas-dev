@@ -10339,6 +10339,7 @@ window.esArticuloActivoParaLista = function(art, targetListaId) {
         mostrarHijos: savedCotizPrefs.mostrarHijos !== undefined ? Boolean(savedCotizPrefs.mostrarHijos) : true,
         destacarOfertas: savedCotizPrefs.destacarOfertas !== undefined ? Boolean(savedCotizPrefs.destacarOfertas) : true,
         bonificacionVolumen: savedCotizPrefs.bonificacionVolumen !== undefined ? Boolean(savedCotizPrefs.bonificacionVolumen) : true,
+        politicaInfo: null,
         mostrarComposicionMixes: savedCotizPrefs.mostrarComposicionMixes === true,
         ofertasActivas: ofertasActivas,
         mixesComposicion: mixesComposicionMap,
@@ -10529,7 +10530,7 @@ window.esArticuloActivoParaLista = function(art, targetListaId) {
                         <!-- Toggle Bonificación por Volumen -->
                         <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;">
                             <input type="checkbox" id="cotiz-chk-bonificacion-volumen" ${window.cotizadorState.bonificacionVolumen ? 'checked' : ''} style="width: 16px; height: 16px; cursor: pointer; accent-color: #2563eb;" onchange="window.onCotizToggleBonificacionVolumenChanged(this.checked)">
-                            <span style="font-size: 0.82em; font-weight: 600; color: #1e293b;">🛡️ Bonificación Comercial (> $300.000: 5% OFF)</span>
+                            <span id="cotiz-lbl-bonificacion-volumen" style="font-size: 0.82em; font-weight: 600; color: #1e293b;">🛡️ Bonificación Comercial por Volumen</span>
                         </label>
 
                         <!-- Toggle Mostrar Composición de Mixes -->
@@ -10572,6 +10573,10 @@ window.esArticuloActivoParaLista = function(art, targetListaId) {
         didOpen: () => {
             window.renderCotizadorLivePreview();
             window.renderPanelItemsEdit();
+            window.cargarPoliticaCotizadorBunker(
+                window.cotizadorState.clienteSeleccionado ? window.cotizadorState.clienteSeleccionado.id : null,
+                window.cotizadorState.listaId
+            );
         }
     });
 };
@@ -10795,6 +10800,61 @@ window.onCotizClienteChanged = function(clienteId) {
     });
 
     window.renderCotizadorLivePreview();
+    window.cargarPoliticaCotizadorBunker(c ? c.id : null, targetLista);
+};
+
+window.cargarPoliticaCotizadorBunker = async function(clienteId, listaId) {
+    if (!window.cotizadorState) return;
+    const seq = (window.cotizadorState._polFetchSeq = (window.cotizadorState._polFetchSeq || 0) + 1);
+    let politicaInfo = null;
+    const lidNum = parseInt(listaId, 10);
+
+    try {
+        if (clienteId) {
+            const res = await fetch(`/api/presupuestos/politicas/cliente/${encodeURIComponent(clienteId)}`);
+            const json = await res.json().catch(() => null);
+            if (json && json.success && json.data) {
+                politicaInfo = json.data;
+            }
+        }
+        if ((!politicaInfo || (!isNaN(lidNum) && lidNum > 0 && Number(politicaInfo.lista_id) !== lidNum)) && !isNaN(lidNum) && lidNum > 0) {
+            const resL = await fetch(`/api/presupuestos/politicas/lista/${lidNum}`);
+            const jsonL = await resL.json().catch(() => null);
+            if (jsonL && jsonL.success) {
+                politicaInfo = jsonL.data
+                    ? { tiene_politica: true, lista_id: lidNum, lista_nombre: jsonL.data.lista_nombre || null, politica: jsonL.data, excepcion: null }
+                    : { tiene_politica: false, lista_id: lidNum, politica: null, excepcion: null };
+            }
+        }
+    } catch (ePol) {
+        console.warn('[COTIZADOR] Error consultando política comercial:', ePol.message);
+    }
+
+    if (!window.cotizadorState || window.cotizadorState._polFetchSeq !== seq) return;
+    window.cotizadorState.politicaInfo = politicaInfo;
+
+    const helper = window.PoliticaComercialTextoHelper;
+    const tieneActiva = helper ? helper.tienePoliticaVolumenActiva(politicaInfo) : Boolean(politicaInfo?.tiene_politica && politicaInfo?.politica?.tramos?.length);
+    const chk = document.getElementById('cotiz-chk-bonificacion-volumen');
+    const lbl = document.getElementById('cotiz-lbl-bonificacion-volumen');
+    if (chk && lbl) {
+        if (tieneActiva) {
+            chk.disabled = false;
+            chk.checked = window.cotizadorState.bonificacionVolumen !== false;
+            const corto = helper
+                ? helper.formatearLeyendaComercial(politicaInfo, { modoIva: window.cotizadorState.modoIVA, formato: 'pdf_corto', incluirCondiciones: false })
+                : 'Bonificación activa';
+            lbl.textContent = `🛡️ ${corto}`;
+            lbl.style.color = '#1e293b';
+        } else {
+            chk.checked = false;
+            chk.disabled = true;
+            lbl.textContent = '🛡️ Sin bonificación por volumen en esta lista';
+            lbl.style.color = '#94a3b8';
+        }
+    }
+
+    window.renderCotizadorLivePreview();
 };
 
 window.onCotizListaChanged = function(listaId) {
@@ -10837,6 +10897,10 @@ window.onCotizListaChanged = function(listaId) {
 
     window.renderCotizadorLivePreview();
     window.renderPanelItemsEdit();
+    window.cargarPoliticaCotizadorBunker(
+        window.cotizadorState.clienteSeleccionado ? window.cotizadorState.clienteSeleccionado.id : null,
+        listaId
+    );
 };
 
 window.onCotizTituloChanged = function(val) {
@@ -10866,6 +10930,12 @@ window.onCotizModoIVAChanged = function(val) {
     if (!window.cotizadorState) return;
     window.cotizadorState.modoIVA = val;
     guardarPreferenciasCotizador();
+    const helper = window.PoliticaComercialTextoHelper;
+    const lbl = document.getElementById('cotiz-lbl-bonificacion-volumen');
+    if (lbl && helper && helper.tienePoliticaVolumenActiva(window.cotizadorState.politicaInfo)) {
+        const corto = helper.formatearLeyendaComercial(window.cotizadorState.politicaInfo, { modoIva: val, formato: 'pdf_corto', incluirCondiciones: false });
+        lbl.textContent = `🛡️ ${corto}`;
+    }
     window.renderCotizadorLivePreview();
 };
 
@@ -11315,9 +11385,12 @@ window.renderCotizadorLivePreview = function() {
             <ul style="margin: 4px 0 0 0; padding-left: 16px; line-height: 1.4;">
                 <li>Los precios expuestos son <strong>${hideIva ? (modoIva === 'sin_iva' ? 'NETOS' : 'FINALES') : (modoIva === 'sin_iva' ? 'NETOS (sin IVA)' : 'FINALES (con IVA)')}</strong>.</li>
                 <li>Cotización válida por 48 horas sujetas a disponibilidad de stock y variaciones de mercado.</li>
-                ${window.cotizadorState && window.cotizadorState.bonificacionVolumen !== false ? `
-                    <li style="color: #2563eb; font-weight: 700;">🛡️ Bonificación Comercial: 5% de descuento adicional en compras superiores a $300.000.</li>
-                ` : ''}
+                ${(() => {
+                    if (!window.cotizadorState || window.cotizadorState.bonificacionVolumen === false) return '';
+                    const h = window.PoliticaComercialTextoHelper;
+                    const txt = h ? h.formatearLeyendaComercial(window.cotizadorState.politicaInfo, { modoIva: modoIva === 'sin_iva' ? 'sin_iva' : 'con_iva', formato: 'pdf_pie', incluirCondiciones: true, incluirFallbackGenerico: false }) : null;
+                    return txt ? `<li style="color: #2563eb; font-weight: 700;">🛡️ ${txt}</li>` : '';
+                })()}
                 ${window.cotizadorState && window.cotizadorState.destacarOfertas !== false && window.cotizadorState.articulos && window.cotizadorState.articulos.some(a => a.oferta_activa) ? `
                     <li style="color: #dc2626; font-weight: 700;">🔥 Ofertas y Promociones: Artículos señalados con descuento promocional aplican hasta agotar stock asignado a la cuota o fin de vigencia.</li>
                 ` : ''}
@@ -11852,8 +11925,10 @@ window.ejecutarDespachoCotizacionAction = async function(modalResult) {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
+                cliente_id: window.cotizadorState.clienteSeleccionado ? window.cotizadorState.clienteSeleccionado.id : null,
                 cliente_nombre: clienteNombreStr,
                 whatsapp: selectedWps.join(', '),
+                lista_id: window.cotizadorState.listaId || null,
                 lista_nombre: listaNombreStr,
                 titulo_informe: window.cotizadorState.tituloInforme,
                 modo_iva: window.cotizadorState.modoIVA,
@@ -12002,8 +12077,10 @@ window.generarPDFCotizacionAction = async function() {
     const nivelesArr = Array.from(window.cotizadorState.nivelesAgrupar || []);
 
     const payload = {
+        cliente_id: window.cotizadorState.clienteSeleccionado ? window.cotizadorState.clienteSeleccionado.id : null,
         cliente_nombre: clienteNombre,
         whatsapp: window.cotizadorState.clienteSeleccionado ? (window.cotizadorState.clienteSeleccionado.whatsapp_facturas || window.cotizadorState.clienteSeleccionado.telefono || '') : '',
+        lista_id: window.cotizadorState.listaId || null,
         lista_nombre: listaNombre,
         titulo_informe: window.cotizadorState.tituloInforme || 'Consulta de Precios',
         modo_iva: window.cotizadorState.modoIVA,

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '../supabaseClient';
 import Swal from 'sweetalert2';
-import { fetchPoliticaB2B, evaluarPoliticaB2B } from '../utils/politicasB2B';
+import { fetchPoliticaB2B, evaluarPoliticaB2B, tienePoliticaVolumenActivaB2B, formatearAvancePoliticaB2B } from '../utils/politicasB2B';
 import { registrarAccesoTelemetria } from '../utils/telemetria';
 import { 
   ClipboardList, 
@@ -128,6 +128,10 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
 
   useEffect(() => {
     if (profile?.cliente_id) {
+      if (profile.cliente_id === 'LAB-DEMO') {
+        setLoading(false);
+        return;
+      }
       fetchPedidos();
       fetchPrepedidos();
       fetchDelegaciones();
@@ -136,7 +140,7 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
 
   // Auto-reparar ítems del carrito con precio en 0 (ej: pre-pedidos antiguos cargados en el carrito)
   useEffect(() => {
-    if (!profile?.cliente_id || !Array.isArray(cart) || cart.length === 0) return;
+    if (!profile?.cliente_id || profile.cliente_id === 'LAB-DEMO' || !Array.isArray(cart) || cart.length === 0) return;
 
     const zeroPriceItems = cart.filter(it => !it.precio_unitario || parseFloat(it.precio_unitario) <= 0);
     if (zeroPriceItems.length === 0) return;
@@ -148,7 +152,7 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
       try {
         let query = supabase
           .from('clientes_b2b_catalogo_precios')
-          .select('producto_codigo, producto_descripcion, precio_final')
+          .select('producto_codigo, producto_descripcion, precio_final, iva_porcentaje')
           .in('producto_codigo', codigos);
 
         if (listasIds.length > 0) {
@@ -166,7 +170,12 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
                 addToCart({
                   producto_codigo: cleanCod,
                   producto_descripcion: currentItem.producto_descripcion || p.producto_descripcion,
-                  precio_final: precioReal
+                  precio_final: precioReal,
+                  iva_porcentaje: p.iva_porcentaje ?? currentItem.iva_porcentaje ?? 21,
+                  es_oferta: currentItem.es_oferta,
+                  oferta_id: currentItem.oferta_id,
+                  oferta_titulo: currentItem.oferta_titulo,
+                  descuento_porcentaje: currentItem.descuento_porcentaje
                 }, currentItem.cantidad);
               }
             }
@@ -339,7 +348,7 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
       const listasIds = Array.isArray(profile.listas_precios) ? profile.listas_precios : [];
       let query = supabase
         .from('clientes_b2b_catalogo_precios')
-        .select('producto_codigo, producto_descripcion, precio_final')
+        .select('producto_codigo, producto_descripcion, precio_final, iva_porcentaje')
         .in('producto_codigo', codigos);
 
       if (listasIds.length > 0) {
@@ -353,7 +362,8 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
           if (!preciosMap.has(cleanCod) || parseFloat(p.precio_final || 0) > 0) {
             preciosMap.set(cleanCod, {
               precio_final: parseFloat(p.precio_final || 0),
-              producto_descripcion: p.producto_descripcion
+              producto_descripcion: p.producto_descripcion,
+              iva_porcentaje: p.iva_porcentaje
             });
           }
         }
@@ -379,7 +389,12 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
       addToCart({
         producto_codigo: cleanCod,
         producto_descripcion: descripcion,
-        precio_final: precioUnitario
+        precio_final: precioUnitario,
+        iva_porcentaje: infoCat?.iva_porcentaje ?? it.iva_porcentaje ?? 21,
+        es_oferta: Boolean(it.es_oferta),
+        oferta_id: it.oferta_id || null,
+        oferta_titulo: it.oferta_titulo || null,
+        descuento_porcentaje: it.descuento_porcentaje || 0
       }, cant);
       totalCargados += cant;
     }
@@ -920,7 +935,7 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
           if (listIds.length > 0 && codigos.length > 0) {
             const { data: catalogPrices, error: catalogError } = await supabase
               .from('clientes_b2b_catalogo_precios')
-              .select('producto_codigo, precio_final, lista_id')
+              .select('producto_codigo, precio_final, iva_porcentaje, lista_id')
               .in('lista_id', listIds)
               .in('producto_codigo', codigos);
 
@@ -965,7 +980,12 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
             await addToCart({
               producto_codigo: cleanCode,
               producto_descripcion: item.producto_descripcion,
-              precio_final: livePrice
+              precio_final: livePrice,
+              iva_porcentaje: livePriceObj?.iva_porcentaje ?? item.iva_porcentaje ?? 21,
+              es_oferta: Boolean(item.es_oferta),
+              oferta_id: item.oferta_id || null,
+              oferta_titulo: item.oferta_titulo || null,
+              descuento_porcentaje: item.descuento_porcentaje || 0
             }, item.cantidad);
           }
 
@@ -1935,7 +1955,16 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
                             <div className="quantity-controls" style={{ display: 'inline-flex', background: 'rgba(255,255,255,0.02)', padding: '0.2rem', borderRadius: '6px', border: '1px solid var(--border-glass)' }}>
                               <button 
                                 className="qty-btn"
-                                onClick={() => addToCart({ producto_codigo: item.producto_codigo, producto_descripcion: item.producto_descripcion, precio_final: item.precio_unitario }, item.cantidad - 1)}
+                                onClick={() => addToCart({
+                                  producto_codigo: item.producto_codigo,
+                                  producto_descripcion: item.producto_descripcion,
+                                  precio_final: item.precio_unitario,
+                                  iva_porcentaje: item.iva_porcentaje,
+                                  es_oferta: item.es_oferta,
+                                  oferta_id: item.oferta_id,
+                                  oferta_titulo: item.oferta_titulo,
+                                  descuento_porcentaje: item.descuento_porcentaje
+                                }, item.cantidad - 1)}
                                 style={{ width: '22px', height: '22px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'none', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer' }}
                               >
                                 <Minus size={12} />
@@ -1943,7 +1972,16 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
                               <span style={{ minWidth: '24px', display: 'inline-block', fontWeight: '600', color: 'var(--text-primary)', fontSize: '0.85rem' }}>{item.cantidad}</span>
                               <button 
                                 className="qty-btn"
-                                onClick={() => addToCart({ producto_codigo: item.producto_codigo, producto_descripcion: item.producto_descripcion, precio_final: item.precio_unitario }, item.cantidad + 1)}
+                                onClick={() => addToCart({
+                                  producto_codigo: item.producto_codigo,
+                                  producto_descripcion: item.producto_descripcion,
+                                  precio_final: item.precio_unitario,
+                                  iva_porcentaje: item.iva_porcentaje,
+                                  es_oferta: item.es_oferta,
+                                  oferta_id: item.oferta_id,
+                                  oferta_titulo: item.oferta_titulo,
+                                  descuento_porcentaje: item.descuento_porcentaje
+                                }, item.cantidad + 1)}
                                 style={{ width: '22px', height: '22px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'none', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer' }}
                               >
                                 <Plus size={12} />
@@ -1993,65 +2031,76 @@ export default function Pedidos({ profile, cart = [], addToCart, removeFromCart,
               </div>
 
               {/* Banner dinámico de política comercial */}
-              {politicaComercial && (
-                <div style={{
-                  borderRadius: '10px',
-                  padding: '0.75rem 0.95rem',
-                  fontSize: '0.82rem',
-                  lineHeight: '1.35',
-                  background: politicaEval.bloqueadoPorSaldo
-                    ? 'rgba(239, 68, 68, 0.12)'
-                    : (politicaEval.aplica ? 'rgba(16, 185, 129, 0.12)' : 'rgba(245, 158, 11, 0.12)'),
-                  border: `1px solid ${politicaEval.bloqueadoPorSaldo
-                    ? 'rgba(239, 68, 68, 0.35)'
-                    : (politicaEval.aplica ? 'rgba(16, 185, 129, 0.35)' : 'rgba(245, 158, 11, 0.35)')}`,
-                  color: politicaEval.bloqueadoPorSaldo
-                    ? '#f87171'
-                    : (politicaEval.aplica ? '#34d399' : '#fbbf24'),
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  gap: '0.6rem'
-                }}>
-                  <span style={{ fontSize: '1.15rem', lineHeight: '1' }}>
-                    {politicaEval.bloqueadoPorSaldo ? '⛔' : (politicaEval.aplica ? '🎉' : '💡')}
-                  </span>
-                  <div style={{ flex: 1 }}>
-                    {politicaEval.bloqueadoPorSaldo ? (
-                      <div>
-                        <strong style={{ display: 'block', marginBottom: '2px', color: '#f87171' }}>Bonificación por volumen retenida</strong>
-                        <div>{politicaEval.mensaje}</div>
-                      </div>
-                    ) : politicaEval.aplica ? (
-                      <div>
-                        <strong>¡Bonificación del {politicaEval.porcentaje}% aplicada!</strong> ({politicaEval.etiqueta})
-                        {politicaEval.proximoTramo && (
-                          <div style={{ fontSize: '0.75rem', marginTop: '3px', opacity: 0.9 }}>
-                            ↳ Faltan {formatCurrency(politicaEval.faltaParaProximo)} para el próximo tramo del {politicaEval.proximoPorcentaje}%
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <div>
-                        Faltan <strong>{formatCurrency(politicaEval.faltaParaProximo)}</strong> para alcanzar el <strong>{politicaEval.proximoPorcentaje}% de descuento</strong> por volumen.
-                      </div>
-                    )}
+              {tienePoliticaVolumenActivaB2B(politicaComercial, profile) && (() => {
+                const avPed = formatearAvancePoliticaB2B(politicaEval, { mostrarSinIva: false });
+                return (
+                  <div style={{
+                    borderRadius: '10px',
+                    padding: '0.75rem 0.95rem',
+                    fontSize: '0.82rem',
+                    lineHeight: '1.35',
+                    background: politicaEval.bloqueadoPorSaldo
+                      ? 'rgba(239, 68, 68, 0.12)'
+                      : (politicaEval.aplica ? 'rgba(16, 185, 129, 0.12)' : 'rgba(245, 158, 11, 0.12)'),
+                    border: `1px solid ${politicaEval.bloqueadoPorSaldo
+                      ? 'rgba(239, 68, 68, 0.35)'
+                      : (politicaEval.aplica ? 'rgba(16, 185, 129, 0.35)' : 'rgba(245, 158, 11, 0.35)')}`,
+                    color: politicaEval.bloqueadoPorSaldo
+                      ? '#f87171'
+                      : (politicaEval.aplica ? '#34d399' : '#fbbf24'),
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '0.6rem'
+                  }}>
+                    <span style={{ fontSize: '1.15rem', lineHeight: '1' }}>
+                      {politicaEval.bloqueadoPorSaldo ? '⛔' : (politicaEval.aplica ? '🎉' : '💡')}
+                    </span>
+                    <div style={{ flex: 1 }}>
+                      {politicaEval.bloqueadoPorSaldo ? (
+                        <div>
+                          <strong style={{ display: 'block', marginBottom: '2px', color: '#f87171' }}>Bonificación por volumen retenida</strong>
+                          <div>{politicaEval.mensaje}</div>
+                        </div>
+                      ) : politicaEval.aplica ? (
+                        <div>
+                          <strong>¡Bonificación del {politicaEval.porcentaje}% aplicada!</strong> ({politicaEval.etiqueta})
+                          <div style={{ fontSize: '0.75rem', marginTop: '2px', opacity: 0.92 }}>{avPed.aplicadoTxt}</div>
+                          {politicaEval.proximoTramo && (
+                            <div style={{ fontSize: '0.75rem', marginTop: '3px', opacity: 0.9 }}>
+                              ↳ {avPed.faltaTxt}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div>
+                          <div style={{ fontSize: '0.76rem', opacity: 0.92, marginBottom: '2px' }}>{avPed.progresoTxt}</div>
+                          <div>{avPed.faltaTxt}</div>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Total final y desglose */}
               <div style={{ borderTop: '1px solid var(--border-glass)', paddingTop: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                {politicaEval.aplica && (
+                {(politicaEval.aplica || tienePoliticaVolumenActivaB2B(politicaComercial, profile)) && (
                   <>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
-                      <span>Subtotal {politicaEval.aplicaSobre === 'NETO' ? 'Neto' : ''}:</span>
+                      <span>Subtotal (IVA incluido):</span>
                       <span>{formatCurrency(politicaEval.subtotalBruto)}</span>
                     </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.9rem', color: '#34d399', fontWeight: 600 }}>
-                      <span>Bonificación ({politicaEval.porcentaje}%):</span>
-                      <span>-{formatCurrency(politicaEval.montoDescuento)}</span>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                      <span>Subtotal Neto (sin IVA — base bonif.):</span>
+                      <span>{formatCurrency(politicaEval.subtotalNeto)}</span>
                     </div>
                   </>
+                )}
+                {politicaEval.aplica && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.9rem', color: '#34d399', fontWeight: 600 }}>
+                    <span>Bonificación ({politicaEval.porcentaje}%):</span>
+                    <span>-{formatCurrency(politicaEval.montoDescuento)}</span>
+                  </div>
                 )}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ fontSize: '1.05rem', fontWeight: '600', color: 'var(--text-secondary)' }}>Total Estimado <span style={{ fontSize: '0.75rem', opacity: 0.8 }}>(IVA Incluido)</span>:</span>

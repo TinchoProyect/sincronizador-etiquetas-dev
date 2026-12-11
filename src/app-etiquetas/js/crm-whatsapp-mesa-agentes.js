@@ -372,8 +372,19 @@
         const compTxt = ag3?.comprobantePrincipalTxt ? ` — ${ag3.comprobantePrincipalTxt}` : '';
         const idx = Math.abs(Number(st?.varianteSaludoIdx || 0) + Number(offsetVariante || 0));
 
+        const helperPol = typeof window !== 'undefined' ? window.PoliticaComercialTextoHelper : null;
+        const polInfo = st?.politicaInfo || null;
+        const tienePolVol = helperPol
+            ? helperPol.tienePoliticaVolumenActiva(polInfo)
+            : Boolean(polInfo?.tiene_politica && !polInfo?.excepcion && Array.isArray(polInfo?.politica?.tramos) && polInfo.politica.tramos.length > 0);
+        const leyendaBeneficioCorto = (tienePolVol && helperPol)
+            ? helperPol.formatearLeyendaComercial(polInfo, { modoIva: 'con_iva', formato: 'whatsapp_corto', incluirCondiciones: false })
+            : null;
+
         if (!tieneSaldo) {
-            const txt = `Como tenés la cuenta corriente al día ($0), recordá que tenés habilitado el 5% de bonificación en pedidos mayores a $300.000 y acceso a ofertas.`;
+            const txt = leyendaBeneficioCorto
+                ? `Como tenés la cuenta corriente al día ($0), recordá que tenés habilitado el ${leyendaBeneficioCorto} y acceso a ofertas.`
+                : `Como tenés la cuenta corriente al día ($0), recordá que tenés habilitado el acceso a ofertas y tus condiciones mayoristas vigentes.`;
             return {
                 mencionCortaInline: limpiarSignosAperturaWa(txt),
                 mencionCortaBurbuja: limpiarSignosAperturaWa(`${txt} Cualquier cosa estamos atentos.`),
@@ -399,10 +410,14 @@
             bloqueCondicion = `Los primeros 7 días corridos son 100% bonificados (ventana de cortesía hasta el día 14 sin cargo, y desde el día 15 servicio de financiación de 0,1% diario sobre saldo).`;
         }
 
+        const lineaBeneficioDetalle = leyendaBeneficioCorto
+            ? `• *Beneficio:* manteniendo la cuenta en *$0*, se activa el *${leyendaBeneficioCorto}* y acceso a ofertas.`
+            : `• *Beneficio:* manteniendo la cuenta en *$0*, seguís con acceso a ofertas vigentes y tus condiciones comerciales al día.`;
+
         const detallePoliticas = [
             `Te dejo el detalle de tu cuenta corriente: figura un saldo pendiente de *${saldoFmt}*${desgloseParentesis}${compTxt}.`,
             `• *Plazos:* ${bloqueCondicion}`,
-            `• *Beneficio:* manteniendo la cuenta en *$0*, se activa el *5% de bonificación* en compras mayores a $300.000 y acceso a ofertas.`,
+            lineaBeneficioDetalle,
             `Avisame cómo te queda cómodo organizarlo.`
         ].join('\n');
 

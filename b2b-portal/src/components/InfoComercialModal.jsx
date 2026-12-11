@@ -1,5 +1,6 @@
 // filepath: b2b-portal/src/components/InfoComercialModal.jsx
 import React, { useState, useEffect } from 'react';
+import { calcularReferenciaConIvaB2B, tienePoliticaVolumenActivaB2B } from '../utils/politicasB2B';
 import { 
   X, 
   Flame, 
@@ -31,7 +32,8 @@ export default function InfoComercialModal({
   const politica = data?.politica_comercial || null;
   const formasPago = data?.formas_pago || {};
   const intereses = data?.politica_intereses || {};
-  const hasPromosOrPolitica = (promos && promos.length > 0) || !!politica;
+  const politicaActivaVol = tienePoliticaVolumenActivaB2B(politica, profile) ? politica : null;
+  const hasPromosOrPolitica = (promos && promos.length > 0) || !!politicaActivaVol;
 
   const [activeTab, setActiveTab] = useState(() => {
     if (!hasPromosOrPolitica && initialTab === 'promos') return 'pagos';
@@ -55,18 +57,29 @@ export default function InfoComercialModal({
     setTimeout(() => setCopiedKey(null), 2000);
   };
 
-  const primerTramo = politica?.tramos?.[0];
-  const montoMinimoVolumen = primerTramo ? parseFloat(primerTramo.monto_minimo) : 300000;
-  const pctDescVolumen = primerTramo ? parseFloat(primerTramo.descuento_porcentaje) : 5;
+  const tramosValidados = Array.isArray(politicaActivaVol?.tramos)
+    ? [...politicaActivaVol.tramos]
+        .filter(t => (parseFloat(t.monto_minimo) || 0) > 0 && (parseFloat(t.descuento_porcentaje ?? t.porcentaje_descuento) || 0) > 0)
+        .sort((a, b) => parseFloat(a.monto_minimo) - parseFloat(b.monto_minimo))
+    : [];
+  const primerTramo = tramosValidados[0] || null;
+  const montoMinimoVolumen = primerTramo ? parseFloat(primerTramo.monto_minimo) : 0;
+  const pctDescVolumen = primerTramo ? parseFloat(primerTramo.descuento_porcentaje ?? primerTramo.porcentaje_descuento) : 0;
+  const esBaseNetoVol = String(politicaActivaVol?.aplica_sobre || 'NETO').toUpperCase() !== 'BRUTO';
   const montoMinFmt = montoMinimoVolumen.toLocaleString('es-AR');
+  const montoRefConIvaFmt = calcularReferenciaConIvaB2B(montoMinimoVolumen, 21).toLocaleString('es-AR');
+  const umbralExplicitoHtml = esBaseNetoVol
+    ? `$${montoMinFmt} netos antes de IVA (equiv. aprox. $${montoRefConIvaFmt} final c/IVA 21%; varía según alícuota 10,5%/21%)`
+    : `$${montoMinFmt} finales (IVA incluido)`;
 
-  const saldoCC = typeof politica?.saldo_cuenta_corriente === 'number' 
-    ? politica.saldo_cuenta_corriente 
+  const saldoCC = typeof politicaActivaVol?.saldo_cuenta_corriente === 'number'
+    ? politicaActivaVol.saldo_cuenta_corriente
     : (parseFloat(profile?.saldo || 0) || 0);
 
-  const tolerancia = parseFloat(politica?.tolerancia_saldo) || 500.00;
-  const exigeSaldoCero = politica?.exige_saldo_cero !== false;
-  const retenidoPorSaldo = exigeSaldoCero && (saldoCC > tolerancia);
+  const tolRaw = parseFloat(politicaActivaVol?.tolerancia_saldo);
+  const tolerancia = Number.isFinite(tolRaw) ? tolRaw : 500.00;
+  const exigeSaldoCero = politicaActivaVol?.exige_saldo_cero !== false;
+  const retenidoPorSaldo = Boolean(politicaActivaVol) && exigeSaldoCero && (saldoCC > tolerancia);
   const saldoFmt = Math.abs(saldoCC).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const tolFmt = tolerancia.toLocaleString('es-AR');
 
@@ -256,8 +269,8 @@ export default function InfoComercialModal({
           {activeTab === 'promos' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
               
-              {/* 1. Tarjeta Destacada: Bonificación por Volumen ($300k) - SOLO SI POSEE POLÍTICA COMERCIAL */}
-              {politica && (
+              {/* 1. Tarjeta Destacada: Bonificación por Volumen - SOLO SI POSEE POLÍTICA COMERCIAL ACTIVA */}
+              {politicaActivaVol && primerTramo && (
                 <div style={{
                   background: 'linear-gradient(135deg, rgba(124, 58, 237, 0.12) 0%, rgba(30, 27, 75, 0.25) 100%)',
                   border: '1px solid rgba(139, 92, 246, 0.35)',
@@ -274,7 +287,7 @@ export default function InfoComercialModal({
                           Bonificación Comercial por Volumen
                         </span>
                         <span style={{ fontSize: '0.72rem', color: '#cbd5e1' }}>
-                          Superando ${montoMinFmt} netos de compra
+                          Superando {esBaseNetoVol ? `$${montoMinFmt} netos antes de IVA (aprox. $${montoRefConIvaFmt} c/IVA 21%)` : `$${montoMinFmt} finales (c/IVA)`}
                         </span>
                       </div>
                     </div>
@@ -293,7 +306,7 @@ export default function InfoComercialModal({
                   </div>
 
                   <p style={{ fontSize: '0.75rem', color: '#cbd5e1', lineHeight: '1.4', margin: '0 0 0.65rem 0' }}>
-                    Aplica un <strong>{pctDescVolumen}% de descuento directo</strong> sobre artículos a precio estándar al superar ${montoMinFmt} netos en su pedido.
+                    Aplica un <strong>{pctDescVolumen}% de descuento directo</strong> sobre artículos a precio estándar al superar {umbralExplicitoHtml} en su pedido.
                   </p>
 
                   {/* Estado en Tiempo Real de la Cuenta Corriente para este beneficio */}
@@ -314,7 +327,7 @@ export default function InfoComercialModal({
                       </div>
                       <p style={{ fontSize: '0.72rem', color: '#fecaca', lineHeight: '1.35', margin: 0 }}>
                         Su cuenta corriente registra un saldo pendiente de <strong>${saldoFmt}</strong> (Tolerancia: ${tolFmt}). 
-                        Para activar el {pctDescVolumen}% de bonificación en compras mayores a ${montoMinFmt}, regularice su saldo pendiente.
+                        Para activar el {pctDescVolumen}% de bonificación en compras mayores a {esBaseNetoVol ? `$${montoMinFmt} netos antes de IVA (aprox. $${montoRefConIvaFmt} c/IVA 21%)` : `$${montoMinFmt} finales`}, regularice su saldo pendiente.
                       </p>
                       {onNavigateToTab && (
                         <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.55rem' }}>
@@ -363,14 +376,14 @@ export default function InfoComercialModal({
                     }}>
                       <CheckCircle2 size={15} style={{ color: '#34d399', flexShrink: 0 }} />
                       <span style={{ fontSize: '0.73rem', color: '#a7f3d0', lineHeight: '1.3' }}>
-                        <strong>Cuenta al día:</strong> Al superar los ${montoMinFmt} netos en su borrador de pedido, el beneficio del {pctDescVolumen}% se aplicará de forma automática.
+                        <strong>Cuenta al día:</strong> Al superar {umbralExplicitoHtml} en su borrador de pedido, el beneficio del {pctDescVolumen}% se aplicará de forma automática.
                       </span>
                     </div>
                   )}
 
                   {/* Letra Chica Comercial */}
                   <div style={{ marginTop: '0.5rem', fontSize: '0.68rem', color: '#94a3b8', lineHeight: '1.3' }}>
-                    • <strong>No acumulable:</strong> No duplica descuento sobre artículos que ya posean oferta de precio especial activa.
+                    • <strong>No acumulable:</strong> {politicaActivaVol.no_acumulable !== false ? 'No duplica descuento sobre artículos que ya posean oferta de precio especial activa.' : 'Acumulable con ofertas activas según condiciones vigentes.'}
                   </div>
                 </div>
               )}
@@ -398,9 +411,9 @@ export default function InfoComercialModal({
                     <p style={{ fontSize: '0.8rem', margin: 0 }}>
                       No se registran ofertas puntuales de artículos para su lista de precios en este momento.
                     </p>
-                    {politica && (
+                    {politicaActivaVol && primerTramo && (
                       <p style={{ fontSize: '0.72rem', color: '#64748b', margin: '0.35rem 0 0 0' }}>
-                        Las compras estándar aplican con el beneficio de volumen al superar los ${montoMinFmt}.
+                        Las compras estándar aplican con el beneficio del {pctDescVolumen}% al superar {umbralExplicitoHtml}.
                       </p>
                     )}
                   </div>
@@ -769,7 +782,7 @@ export default function InfoComercialModal({
                     </span>
                   </div>
                   <p style={{ fontSize: '0.72rem', color: '#cbd5e1', margin: 0, lineHeight: '1.3' }}>
-                    Podés realizar <strong>pagos parciales</strong> en cualquier momento: cada pago achica capital en el acto y reduce el interés diario futuro. Al regresar el saldo a <strong>$0,00 (Cuenta al Día)</strong>, se reactivan automáticamente el <strong>{pctDescVolumen}% OFF por volumen</strong> y las ofertas especiales.
+                    Podés realizar <strong>pagos parciales</strong> en cualquier momento: cada pago achica capital en el acto y reduce el interés diario futuro. Al regresar el saldo a <strong>$0,00 (Cuenta al Día)</strong>, se reactivan automáticamente {politicaActivaVol && primerTramo ? (<>el <strong>{pctDescVolumen}% OFF por volumen (&gt; {esBaseNetoVol ? `$${montoMinFmt} netos antes de IVA` : `$${montoMinFmt} finales`})</strong> y </>) : null}las ofertas especiales vigentes de su lista.
                   </p>
                 </div>
 

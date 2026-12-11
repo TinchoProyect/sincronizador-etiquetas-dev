@@ -2,6 +2,7 @@
 'use strict';
 
 const { pool } = require('../config/database');
+const PoliticaComercialTextoHelper = require('../../shared/politicaComercialTextoHelper');
 
 /**
  * Servicio Centralizado de Políticas Comerciales y Descuentos Escalonados (LAMDA)
@@ -349,7 +350,7 @@ class PoliticasDescuentoService {
                 tipo_calculo: politica.tipo_calculo,
                 aplica_sobre: politica.aplica_sobre,
                 exige_saldo_cero: politica.exige_saldo_cero !== false,
-                tolerancia_saldo: parseFloat(politica.tolerancia_saldo) || 150.00,
+                tolerancia_saldo: Number.isFinite(parseFloat(politica.tolerancia_saldo)) ? parseFloat(politica.tolerancia_saldo) : 500.00,
                 no_acumulable: politica.no_acumulable !== false,
                 tramos: politica.tramos
             },
@@ -376,7 +377,7 @@ class PoliticasDescuentoService {
                 tipo_calculo = 'ESCALA_DIRECTA',
                 aplica_sobre = 'NETO',
                 exige_saldo_cero = true,
-                tolerancia_saldo = 150.00,
+                tolerancia_saldo = 500.00,
                 no_acumulable = true,
                 tramos = [],
                 excepciones = []
@@ -421,7 +422,7 @@ class PoliticasDescuentoService {
                     tipo_calculo,
                     aplica_sobre,
                     exige_saldo_cero,
-                    parseFloat(tolerancia_saldo) || 150.00,
+                    Number.isFinite(parseFloat(tolerancia_saldo)) ? parseFloat(tolerancia_saldo) : 500.00,
                     no_acumulable,
                     isAplicaATodas,
                     politicaId
@@ -444,7 +445,7 @@ class PoliticasDescuentoService {
                     tipo_calculo,
                     aplica_sobre,
                     exige_saldo_cero,
-                    parseFloat(tolerancia_saldo) || 150.00,
+                    Number.isFinite(parseFloat(tolerancia_saldo)) ? parseFloat(tolerancia_saldo) : 500.00,
                     no_acumulable,
                     isAplicaATodas
                 ]);
@@ -471,7 +472,8 @@ class PoliticasDescuentoService {
                 const max = (t.monto_maximo !== null && t.monto_maximo !== undefined && t.monto_maximo !== '')
                     ? parseFloat(t.monto_maximo) : null;
                 const desc = parseFloat(t.descuento_porcentaje) || 0;
-                const etiqueta = t.etiqueta ? t.etiqueta.trim() : `Escala >= $${min.toLocaleString('es-AR')}`;
+                const sufijoBase = String(aplica_sobre || 'NETO').toUpperCase() === 'BRUTO' ? 'finales' : 'netos';
+                const etiqueta = t.etiqueta ? t.etiqueta.trim() : `Escala >= $${min.toLocaleString('es-AR')} ${sufijoBase}`;
                 const orden = t.orden ? parseInt(t.orden, 10) : (i + 1);
 
                 await client.query(`
@@ -599,10 +601,11 @@ class PoliticasDescuentoService {
             }
         }
 
-        // Condición Comercial: Exige cuenta al día (saldo cero o inferior a la tolerancia de $150)
+        // Condición Comercial: Exige cuenta al día (saldo cero o inferior a la tolerancia configurada, default $500)
         // En notas de crédito u órdenes de retiro (esRetiro=true) NO aplica el bloqueo por saldo.
         const exigeSaldoCero = politica.exige_saldo_cero !== false;
-        const toleranciaSaldo = parseFloat(politica.tolerancia_saldo) || 150.00;
+        const tolParsed = parseFloat(politica.tolerancia_saldo);
+        const toleranciaSaldo = Number.isFinite(tolParsed) ? tolParsed : 500.00;
         const saldoCliente = parseFloat(infoCliente?.saldo_cuenta_corriente) || 0;
 
         if (!esRetiro && exigeSaldoCero && saldoCliente > toleranciaSaldo) {
@@ -724,6 +727,20 @@ class PoliticasDescuentoService {
                 es_excepcion: false
             };
         }
+    }
+
+    /**
+     * Formatea la leyenda comercial oficial usando el helper isomórfico único
+     */
+    static formatearLeyendaComercial(politicaInfoOrPolitica, opts = {}) {
+        return PoliticaComercialTextoHelper.formatearLeyendaComercial(politicaInfoOrPolitica, opts);
+    }
+
+    /**
+     * Construye resumen determinista para inyección en el Agente IA de WhatsApp
+     */
+    static construirResumenDeterministaIA(politicaInfo) {
+        return PoliticaComercialTextoHelper.construirResumenDeterministaIA(politicaInfo);
     }
 }
 

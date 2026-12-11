@@ -375,7 +375,7 @@ function renderOfertas(ofertas, queryBusqueda = '') {
                     </span>
                     ${o.no_acumulable_con_politica ? `
                         <span class="meta-pill" style="background: #f0fdf4; border-color: #bbf7d0; color: #166534;" title="Protección de margen comercial">
-                            🛡️ No suma a la bonif. de $300.000
+                            🛡️ No suma a bonif. por volumen
                         </span>
                     ` : ''}
                     ${(o.excepciones && o.excepciones.length > 0) ? `

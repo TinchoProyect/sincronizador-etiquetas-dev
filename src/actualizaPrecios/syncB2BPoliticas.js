@@ -53,9 +53,14 @@ async function fetchWithRetry(url, options = {}, retries = 3, delay = 1000) {
       if (response.status === 404 && errorText.includes('PGRST205')) {
         throw new Error('TABLA_NO_EXISTE');
       }
+      if ((response.status === 400 || response.status === 404) && errorText.includes('PGRST204')) {
+        const errCol = new Error(`COLUMNA_NO_EXISTE: ${errorText}`);
+        errCol.code = 'PGRST204';
+        throw errCol;
+      }
     } catch (err) {
       clearTimeout(timeoutId);
-      if (err.message === 'TABLA_NO_EXISTE') throw err;
+      if (err.message === 'TABLA_NO_EXISTE' || err.code === 'PGRST204') throw err;
       const isTimeout = err.name === 'AbortError';
       console.error(`❌ [Supabase Conn] Intento ${attempt}/${retries} error: ${isTimeout ? 'TIMEOUT' : err.message}`);
     }
@@ -99,17 +104,20 @@ async function sincronizarPoliticasComerciales() {
       }
     }
 
-    // 3. Preparar payloads para Supabase
-    const payloads = politicas.map(p => {
+    // 3. Preparar payloads para Supabase (esquema completo + fallback retrocompatible)
+    const payloadsLegacy = politicas.map(p => {
       const excepcionesEnriquecidas = (p.excepciones || []).map(exc => ({
         ...exc,
         codigo_bunker_cliente: clienteMap.get(String(exc.cliente_id)) || null
       }));
+      const listasIds = Array.isArray(p.listas_ids) && p.listas_ids.length > 0
+        ? p.listas_ids
+        : (p.bunker_lista_precio_id ? [p.bunker_lista_precio_id] : []);
 
       return {
         politica_id: p.id,
-        lista_id: p.bunker_lista_precio_id,
-        lista_nombre: p.bunker_lista_nombre,
+        lista_id: p.bunker_lista_precio_id || (listasIds[0] ?? 0),
+        lista_nombre: p.lista_nombre || p.bunker_lista_nombre || null,
         nombre: p.nombre,
         descripcion: p.descripcion,
         tipo_calculo: p.tipo_calculo || 'ESCALA_DIRECTA',
@@ -121,10 +129,26 @@ async function sincronizarPoliticasComerciales() {
       };
     });
 
-    // 4. Enviar Upsert a Supabase
-    console.log(`🚀 Enviando ${payloads.length} políticas comerciales a Supabase Cloud...`);
+    const payloadsCompletos = politicas.map((p, idx) => {
+      const base = payloadsLegacy[idx];
+      const tolParsed = parseFloat(p.tolerancia_saldo);
+      const listasIds = Array.isArray(p.listas_ids) && p.listas_ids.length > 0
+        ? p.listas_ids
+        : (p.bunker_lista_precio_id ? [p.bunker_lista_precio_id] : []);
+      return {
+        ...base,
+        exige_saldo_cero: p.exige_saldo_cero !== false,
+        tolerancia_saldo: Number.isFinite(tolParsed) ? tolParsed : 500.00,
+        no_acumulable: p.no_acumulable !== false,
+        listas_ids: listasIds,
+        aplica_a_todas: Boolean(p.aplica_a_todas)
+      };
+    });
+
+    // 4. Enviar Upsert a Supabase (con fallback automático si aún falta migración 42 en Supabase)
+    console.log(`🚀 Enviando ${payloadsCompletos.length} políticas comerciales a Supabase Cloud...`);
     const url = `${SUPABASE_URL}/rest/v1/clientes_b2b_politicas_comerciales?on_conflict=politica_id`;
-    const options = {
+    const buildOptions = (bodyPayload) => ({
       method: 'POST',
       headers: {
         'apikey': SUPABASE_KEY,
@@ -132,11 +156,22 @@ async function sincronizarPoliticasComerciales() {
         'Content-Type': 'application/json',
         'Prefer': 'resolution=merge-duplicates'
       },
-      body: JSON.stringify(payloads)
-    };
+      body: JSON.stringify(bodyPayload)
+    });
 
-    await fetchWithRetry(url, options);
-    console.log('✅ Políticas comerciales sincronizadas exitosamente en Supabase Cloud.');
+    try {
+      await fetchWithRetry(url, buildOptions(payloadsCompletos));
+      console.log('✅ Políticas comerciales (esquema completo) sincronizadas exitosamente en Supabase Cloud.');
+    } catch (errCols) {
+      if (errCols.code === 'PGRST204') {
+        console.warn('⚠️ [SYNC-B2B-POLITICAS] Columnas nuevas aún no migradas en Supabase (PGRST204). Reintentando con esquema retrocompatible.');
+        console.warn('👉 Ejecute supabase_migration/42_b2b_politicas_comerciales_campos_completos.sql en el SQL Editor de Supabase.');
+        await fetchWithRetry(url, buildOptions(payloadsLegacy));
+        console.log('✅ Políticas comerciales sincronizadas en modo retrocompatible.');
+      } else {
+        throw errCols;
+      }
+    }
 
     // 5. Limpiar políticas obsoletas que ya no existen localmente
     const activeIds = politicas.map(p => p.id);

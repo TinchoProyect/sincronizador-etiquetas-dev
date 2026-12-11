@@ -16,6 +16,8 @@ const nodosCaptacionCrm = require('../../services/nodosCaptacionCrmService');
 const { calcularComposicionSaldo } = require('../../logistica/services/composicionSaldoService');
 const salvavidasService = require('../../logistica/services/salvavidasService');
 const historialPreciosService = require('../../produccion/services/historialPreciosService');
+const PoliticasDescuentoService = require('../../presupuestos/services/politicasDescuentoService');
+const PoliticaComercialTextoHelper = require('../../shared/politicaComercialTextoHelper');
 const {
     parsearContactoWhatsapp,
     sincronizarListasClienteEnNube
@@ -913,12 +915,16 @@ async function enriquecerContextoDeterministaRazonamientoWa({
     let outDiasSinCompra = (diasSinCompraBase !== null && diasSinCompraBase !== undefined)
         ? Number(diasSinCompraBase)
         : null;
+    let outPoliticaInfo = null;
+    let outPoliticaVolumen = PoliticaComercialTextoHelper.construirResumenDeterministaIA(null);
 
     if (!clienteId || Number(clienteId) <= 0) {
         return {
             estadoCuentaDeterminista: outCuenta,
             contextoLogistico: outLogistica || { estado_normalizado: 'SIN_PEDIDO_ACTIVO', ultimo_pedido: null, ultimo_entregado: null },
-            diasSinCompra: outDiasSinCompra
+            diasSinCompra: outDiasSinCompra,
+            politicaInfo: null,
+            politicaVolumenDeterminista: outPoliticaVolumen
         };
     }
 
@@ -1042,7 +1048,17 @@ async function enriquecerContextoDeterministaRazonamientoWa({
                 }
             };
 
-            await Promise.all([tareaCc(), tareaLogistica(), tareaDiasSinCompra()]);
+            const tareaPoliticaVolumen = async () => {
+                const clavePol = cli.codigo_bunker_cliente || cli.id || cli.lomas_soft_id;
+                if (!clavePol) return;
+                try {
+                    const polInfo = await PoliticasDescuentoService.obtenerPoliticaPorCliente(clavePol, pool);
+                    outPoliticaInfo = polInfo || null;
+                    outPoliticaVolumen = PoliticaComercialTextoHelper.construirResumenDeterministaIA(polInfo);
+                } catch (_) {}
+            };
+
+            await Promise.all([tareaCc(), tareaLogistica(), tareaDiasSinCompra(), tareaPoliticaVolumen()]);
         }
     } catch (err) {
         console.warn('⚠️ [CRM-WA-RAZONAR] Error en enriquecimiento determinista:', err.message);
@@ -1051,7 +1067,9 @@ async function enriquecerContextoDeterministaRazonamientoWa({
     return {
         estadoCuentaDeterminista: outCuenta,
         contextoLogistico: outLogistica || { estado_normalizado: 'SIN_PEDIDO_ACTIVO', ultimo_pedido: null, ultimo_entregado: null },
-        diasSinCompra: outDiasSinCompra
+        diasSinCompra: outDiasSinCompra,
+        politicaInfo: outPoliticaInfo,
+        politicaVolumenDeterminista: outPoliticaVolumen
     };
 }
 
@@ -5229,6 +5247,7 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
             habitualesCliente: esExternoOFueraB2B ? [] : (Array.isArray(body.habitualesCliente) ? body.habitualesCliente : []),
             estadoCuentaDeterminista: esExternoOFueraB2B ? {} : enriquecido.estadoCuentaDeterminista,
             contextoLogistico: esExternoOFueraB2B ? {} : enriquecido.contextoLogistico,
+            politicaVolumenDeterminista: esExternoOFueraB2B ? null : enriquecido.politicaVolumenDeterminista,
             comprobanteLeido: body.comprobanteLeido || null,
             diasSinCompra: esExternoOFueraB2B ? null : enriquecido.diasSinCompra,
             linkPortalCliente: linkPortalEfectivo,
@@ -5308,7 +5327,9 @@ router.post('/crm/whatsapp/asistente-hibrido/razonar', async (req, res) => {
                 logistica_estado: esExternoOFueraB2B ? 'NO_APLICA_NODO' : (enriquecido.contextoLogistico?.estado_normalizado || 'SIN_PEDIDO_ACTIVO'),
                 dias_sin_compra: esExternoOFueraB2B ? null : enriquecido.diasSinCompra,
                 tipo_acceso_portal: tipoAccesoPortal,
-                frente_efectivo: resultado?.frente_utilizado || (correEspecialistaNodos ? 'NODOS' : 'MAYORISTA')
+                frente_efectivo: resultado?.frente_utilizado || (correEspecialistaNodos ? 'NODOS' : 'MAYORISTA'),
+                politica_volumen: esExternoOFueraB2B ? null : (enriquecido.politicaVolumenDeterminista || null),
+                politica_info: esExternoOFueraB2B ? null : (enriquecido.politicaInfo || null)
             }
         });
     } catch (error) {

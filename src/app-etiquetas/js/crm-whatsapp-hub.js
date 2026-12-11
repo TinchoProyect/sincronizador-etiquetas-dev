@@ -6159,12 +6159,16 @@
 
         const listaId = ctx.politicaInfo?.lista_id || ctx.cli?.lista_asignada_id || null;
         const listaNombre = ctx.politicaInfo?.lista_nombre || reglas.lista_nombre || ctx.cli?.lista_asignada_nombre || 'Mayorista LAMDA';
+        const helperPol = window.PoliticaComercialTextoHelper;
         const pol = ctx.politicaInfo?.politica || null;
-        const tramos = Array.isArray(pol?.tramos) && pol.tramos.length > 0 ? pol.tramos : [{ monto_minimo: 300000, descuento_porcentaje: 5 }];
-        const tramoPrincipal = tramos[0];
-        const montoMinimoDesc = formatearMonedaArs(tramoPrincipal.monto_minimo || 300000, 0);
-        const pctDesc = Number(tramoPrincipal.descuento_porcentaje || 5).toLocaleString('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 1 });
-        const aplicaSobreTxt = String(pol?.aplica_sobre || 'NETO').toUpperCase() === 'NETO' ? 'neto antes de impuestos' : 'total';
+        const tienePolVolumen = helperPol
+            ? helperPol.tienePoliticaVolumenActiva(ctx.politicaInfo)
+            : Boolean(pol && Array.isArray(pol.tramos) && pol.tramos.length > 0 && Number(pol.tramos[0]?.descuento_porcentaje) > 0);
+        const tramos = tienePolVolumen && Array.isArray(pol?.tramos) ? pol.tramos : [];
+        const tramoPrincipal = tramos[0] || null;
+        const pctDesc = tramoPrincipal
+            ? Number(tramoPrincipal.descuento_porcentaje || 0).toLocaleString('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 1 })
+            : '';
 
         const saldoCapital = Number(ctx.salvavidas?.saldo_contable_real ?? ctx.cc?.saldo_actual ?? 0);
         const montoFin = Number(ctx.salvavidas?.financiacion_total_con_iva ?? 0);
@@ -6252,17 +6256,21 @@
         const partesB2 = [];
 
         if (config.chkPoliticaLista) {
-            let textoTramos = `• *Bonificación por Volumen (${pctDesc}% OFF):* Tu Lista de Precios cuenta con un *${pctDesc}% de descuento directo* en pedidos que superen los *${montoMinimoDesc}* (${aplicaSobreTxt}) sobre los artículos de lista regular.`;
-            if (tramos.length > 1) {
-                const detalleEscalas = tramos.map(t => `${Number(t.descuento_porcentaje)}% OFF desde ${formatearMonedaArs(t.monto_minimo, 0)}`).join(' | ');
-                textoTramos = `• *Bonificación por Volumen:* Tu Lista de Precios cuenta con descuentos automáticos por tramo (${detalleEscalas}, sobre ${aplicaSobreTxt}).`;
-            }
+            const textoTramos = tienePolVolumen
+                ? (helperPol
+                    ? helperPol.formatearLeyendaComercial(ctx.politicaInfo, { modoIva: 'con_iva', formato: 'whatsapp', incluirCondiciones: false })
+                    : `• *Bonificación por Volumen (${pctDesc}% OFF):* Descuento directo en compras superiores al mínimo de tu lista.`)
+                : '';
+
+            const condicionCuentaTxt = tienePolVolumen
+                ? `Tanto la bonificación del *${pctDesc}% por volumen* como las *ofertas promocionales especiales* se activan automáticamente cuando la cuenta corriente se encuentra al día (*Saldo $ 0,00*). A medida que completes los pagos parciales y el saldo llegue a cero, el sistema vuelve a habilitar todas las bonificaciones de forma inmediata.`
+                : `Las *ofertas promocionales especiales* de tu lista se activan automáticamente cuando la cuenta corriente se encuentra al día (*Saldo $ 0,00*).`;
 
             partesB2.push(
                 `🏷️ *Política Comercial de tu Lista de Precios:*\n` +
                 `• Mientras utilices pagos parciales o el Servicio de Asistencia Financiera, tu cuenta sigue operando con normalidad con los precios mayoristas de tu *Lista de Precios*.\n` +
-                `${textoTramos}\n` +
-                `• *Condición de Cuenta al Día (Saldo $ 0,00):* Tanto la bonificación del *${pctDesc}% por volumen* como las *ofertas promocionales especiales* se activan automáticamente cuando la cuenta corriente se encuentra al día (*Saldo $ 0,00*). A medida que completes los pagos parciales y el saldo llegue a cero, el sistema vuelve a habilitar todas las bonificaciones de forma inmediata.`
+                (textoTramos ? `${textoTramos}\n` : '') +
+                `• *Condición de Cuenta al Día (Saldo $ 0,00):* ${condicionCuentaTxt}`
             );
         }
 
@@ -6670,7 +6678,7 @@
 
             const [resSalv, resPol, resOf] = await Promise.all(promesas);
             if (resSalv?.ok && resSalv?.data) salvavidas = resSalv.data;
-            if (resPol?.success) politicaInfo = resPol;
+            if (resPol?.success) politicaInfo = resPol.data || resPol;
 
             const listaIdCliente = Number(politicaInfo?.lista_id || cli?.lista_asignada_id || 0);
             const rawOfertas = Array.isArray(resOf?.data) ? resOf.data : (Array.isArray(resOf) ? resOf : []);
@@ -6701,8 +6709,15 @@
         const reglas = salvavidas?.reglas_aplicadas || {};
         const listaId = politicaInfo?.lista_id || cli?.lista_asignada_id || '-';
         const listaNombre = politicaInfo?.lista_nombre || reglas.lista_nombre || cli?.lista_asignada_nombre || 'Sin lista asignada';
+        const helperPolModal = window.PoliticaComercialTextoHelper;
         const pol = politicaInfo?.politica || null;
-        const tramo0 = (Array.isArray(pol?.tramos) && pol.tramos[0]) ? pol.tramos[0] : { monto_minimo: 300000, descuento_porcentaje: 5 };
+        const tienePolVolModal = helperPolModal
+            ? helperPolModal.tienePoliticaVolumenActiva(politicaInfo)
+            : Boolean(pol && Array.isArray(pol.tramos) && pol.tramos.length > 0 && Number(pol.tramos[0]?.descuento_porcentaje) > 0);
+        const tramo0 = (tienePolVolModal && Array.isArray(pol?.tramos) && pol.tramos[0]) ? pol.tramos[0] : null;
+        const leyendaBadgeModal = tienePolVolModal && helperPolModal
+            ? helperPolModal.formatearLeyendaComercial(politicaInfo, { modoIva: 'con_iva', formato: 'pdf_corto', incluirCondiciones: false })
+            : (tramo0 ? `${Number(tramo0.descuento_porcentaje)}% OFF > ${formatearMonedaArs(tramo0.monto_minimo, 0)}` : '');
         const saldoCapital = Number(salvavidas?.saldo_contable_real ?? cc?.saldo_actual ?? 0);
         const montoFinModal = Number(salvavidas?.financiacion_total_con_iva ?? 0);
         const saldoReal = montoFinModal > 0 ? Number(salvavidas?.saldo_total_proyectado_con_iva || (saldoCapital + montoFinModal)) : saldoCapital;
@@ -6751,7 +6766,7 @@
                         <div>
                             <div style="font-size: 0.7rem; font-weight: 800; color: #0f766e; text-transform: uppercase;">🏷️ Lista y Bonificación Asignada</div>
                             <div style="font-weight: 800; color: #0f766e; font-size: 0.86rem;">Lista #${escaparHtml(listaId)} (${escaparHtml(listaNombre)})</div>
-                            <div style="font-size: 0.74rem; color: #115e59;"><strong>${Number(tramo0.descuento_porcentaje || 5)}% OFF</strong> &gt; ${formatearMonedaArs(tramo0.monto_minimo || 300000, 0)} <em>(Exige Saldo $ 0,00)</em></div>
+                            <div style="font-size: 0.74rem; color: #115e59;">${tienePolVolModal ? `<strong>${escaparHtml(leyendaBadgeModal)}</strong> <em>(Exige Saldo $ 0,00)</em>` : '<em>Sin bonificación por volumen asignada</em>'}</div>
                         </div>
                         <div>
                             <div style="font-size: 0.7rem; font-weight: 800; color: #b91c1c; text-transform: uppercase;">💰 Saldo Total + Financiación</div>
@@ -8894,6 +8909,19 @@
         }
 
         let estadoPortalVivo = sintesisMemoria?.estado_portal_b2b || null;
+        let politicaInfoCliente = null;
+        const promPoliticaWa = (codigoBunker || clienteId)
+            ? fetch(`/api/presupuestos/politicas/cliente/${encodeURIComponent(codigoBunker || clienteId)}`)
+                .then(r => r.json())
+                .then(j => (j?.success && j?.data ? j.data : null))
+                .catch(() => null)
+            : (listaId
+                ? fetch(`/api/presupuestos/politicas/lista/${encodeURIComponent(listaId)}`)
+                    .then(r => r.json())
+                    .then(j => (j?.success ? { tiene_politica: Boolean(j.data), lista_id: listaId, lista_nombre: listaNombreInterna, politica: j.data || null, excepcion: null } : null))
+                    .catch(() => null)
+                : Promise.resolve(null));
+
         if (!estadoPortalVivo && (clienteId || codigoBunker)) {
             try {
                 const rInvVivo = await fetch(`/api/crm/whatsapp/clientes/${encodeURIComponent(clienteId || codigoBunker)}/preparar-invitacion-portal`, {
@@ -8907,6 +8935,7 @@
                 }
             } catch (_) {}
         }
+        politicaInfoCliente = await promPoliticaWa;
 
         const rolChatParaPortal = String(chatObj?.rol_operativo || estadoConsola.detalleActivo?.chat?.rol_operativo || '').trim().toUpperCase();
         const esRolEmpleadoPortal = rolChatParaPortal === 'COMPRAS_PEDIDOS' || rolChatParaPortal === 'RECEPCION_LOCAL';
@@ -9287,6 +9316,9 @@
                     if (respIa.contexto_nodos) {
                         contextoNodos = respIa.contexto_nodos;
                     }
+                    if (!politicaInfoCliente && respIa.contexto_determinista?.politica_info) {
+                        politicaInfoCliente = respIa.contexto_determinista.politica_info;
+                    }
                 } else {
                     errorCriticoIa = respIa?.error || respIa?.razonamiento?.motivo_fallback || 'El servicio de IA no respondió. Podés reintentar o redactar directo.';
                     if (razGuardadoCandidato) {
@@ -9396,6 +9428,7 @@
             telefonoCliente,
             chatsDelMismoCliente,
             tieneListaAsignada,
+            politicaInfo: politicaInfoCliente,
             listasDisponibles: Array.isArray(catalogoData.listas) ? catalogoData.listas : [],
             listaId,
             listaNombre: listaNombreInterna,
@@ -13364,7 +13397,7 @@
         mostrarPorcentajeVariacion = false,
         mostrarAlternativasStock = false,
         destacarOfertas = true,
-        bonificacionConfig = { activa: true, umbral: 300000, porcentaje: 5 }
+        bonificacionConfig = null
     }) {
         const st = estadoAsistenteComercialWa;
         const lid = Number(listaId || st?.listaId) || 1;
@@ -13469,10 +13502,16 @@
                 : (alcance === 'HABITUALES' ? 'Lista de Precios Habituales' : 'Lista de Precios')
         );
 
+        const helperPolPdf = window.PoliticaComercialTextoHelper;
+        const tienePolPdf = helperPolPdf
+            ? helperPolPdf.tienePoliticaVolumenActiva(st?.politicaInfo)
+            : Boolean(st?.politicaInfo?.tiene_politica && !st?.politicaInfo?.excepcion && st?.politicaInfo?.politica?.tramos?.length);
+
         const resPdf = await fetch('/api/logistica/bunker/cotizaciones/exportar-pdf', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
+                cliente_id: st?.clienteId || st?.codigoBunker || null,
                 cliente_nombre: nombreClienteFinal,
                 whatsapp: String(telefonoCliente || st?.telefonoCliente || ''),
                 titulo_informe: tituloFinal,
@@ -13487,8 +13526,8 @@
                 ocultar_columna_iva: true,
                 mostrar_composicion_mixes: Boolean(mostrarComposicionMixes || (incluirComparativaYAlternativas && tieneNotasComparativas)),
                 destacar_ofertas: Boolean(destacarOfertas),
-                bonificacion_volumen: Boolean(bonificacionConfig?.activa),
-                bonificacion_config: bonificacionConfig
+                bonificacion_volumen: Boolean((bonificacionConfig ? bonificacionConfig.activa : true) && tienePolPdf),
+                bonificacion_config: bonificacionConfig || { activa: tienePolPdf }
             })
         });
 
@@ -13625,8 +13664,6 @@
             mostrarAlternativasStock: false,
             destacarOfertas: destacarOfertasGuardado,
             bonificacionActiva: bonifGuardada,
-            bonificacionUmbral: 300000,
-            bonificacionPorcentaje: 5,
             mensajeAdjunto: '',
             filtroBusqueda: String(cfgGuardada?.filtro_busqueda_bunker || ''),
             filtroTipoPadre: String(cfgGuardada?.filtro_tipo_padre_bunker || 'TODOS'),
@@ -13689,7 +13726,7 @@
         mostrarPorcentajeVariacion = false,
         mostrarAlternativasStock = false,
         destacarOfertas = true,
-        bonificacionConfig = { activa: true, umbral: 300000, porcentaje: 5 },
+        bonificacionConfig = { activa: true },
         nombreArchivoBase = 'Lista_de_Precios_LAMDA'
     }) {
         const st = estadoAsistenteComercialWa;
@@ -13898,8 +13935,6 @@
             mostrarAlternativasStock: mostrarAltGuardado,
             destacarOfertas: prevCfg.destacarOfertas !== undefined ? Boolean(prevCfg.destacarOfertas) : destacarOfertasGuardado,
             bonificacionActiva: prevCfg.bonificacionActiva !== undefined ? Boolean(prevCfg.bonificacionActiva) : bonifGuardada,
-            bonificacionUmbral: 300000,
-            bonificacionPorcentaje: 5,
             mensajeAdjunto: construirMensajePorAlcance(alcanceResuelto),
             filtroBusqueda: prevCfg.filtroBusqueda !== undefined ? prevCfg.filtroBusqueda : String(cfgGuardadaCliente?.filtro_busqueda_bunker || ''),
             filtroTipoPadre: prevCfg.filtroTipoPadre || String(cfgGuardadaCliente?.filtro_tipo_padre_bunker || 'TODOS'),
@@ -14020,10 +14055,19 @@
                                     <input type="checkbox" id="chk-crm-pdf-ofertas" ${st.configModalPdfBunker.destacarOfertas ? 'checked' : ''} onchange="window.actualizarConfigModalPdfBunkerWa()">
                                     <span>🔥 Destacar Ofertas Activas (% OFF)</span>
                                 </label>
-                                <label style="display: flex; align-items: center; gap: 6px; font-size: 0.72rem; font-weight: 700; color: #334155; cursor: pointer; margin-bottom: 4px;">
-                                    <input type="checkbox" id="chk-crm-pdf-bonif" ${st.configModalPdfBunker.bonificacionActiva ? 'checked' : ''} onchange="window.actualizarConfigModalPdfBunkerWa()">
-                                    <span>🛡️ Pie de Bonificación (&gt;$300.000 → 5% OFF)</span>
-                                </label>
+                                ${(() => {
+                                    const helperPie = window.PoliticaComercialTextoHelper;
+                                    const tienePolPie = helperPie ? helperPie.tienePoliticaVolumenActiva(st.politicaInfo) : false;
+                                    const lblPie = tienePolPie
+                                        ? `🛡️ Pie de Bonificación (${escaparHtml(helperPie.formatearLeyendaComercial(st.politicaInfo, { modoIva: 'con_iva', formato: 'pdf_corto', incluirCondiciones: false }))})`
+                                        : '🛡️ Sin bonificación por volumen en esta lista';
+                                    return `
+                                        <label style="display: flex; align-items: center; gap: 6px; font-size: 0.72rem; font-weight: 700; color: ${tienePolPie ? '#334155' : '#94a3b8'}; cursor: ${tienePolPie ? 'pointer' : 'not-allowed'}; margin-bottom: 4px;">
+                                            <input type="checkbox" id="chk-crm-pdf-bonif" ${tienePolPie && st.configModalPdfBunker.bonificacionActiva ? 'checked' : ''} ${tienePolPie ? '' : 'disabled'} onchange="window.actualizarConfigModalPdfBunkerWa()">
+                                            <span>${lblPie}</span>
+                                        </label>
+                                    `;
+                                })()}
                                 <label style="display: flex; align-items: center; gap: 6px; font-size: 0.71rem; font-weight: 700; color: #b45309; cursor: pointer; margin-bottom: 3px;">
                                     <input type="checkbox" id="chk-crm-pdf-precio-ant" ${st.configModalPdfBunker.mostrarPrecioAnterior ? 'checked' : ''} onchange="window.actualizarConfigModalPdfBunkerWa()">
                                     <span>⏮️ Mostrar Últ. Compra del cliente ($/kg abonado)</span>
@@ -14844,13 +14888,20 @@
                 </tbody>
             </table>
             ${notaMasArticulos}
-            ${cfg.bonificacionActiva ? `
-                <div style="margin-top: 8px; padding: 6px 10px; background: #faf5ff; border: 1px solid #e9d5ff; border-radius: 6px; font-size: 0.68rem; font-weight: 700; color: #4b5563;">
-                    <div style="color: #7e22ce; font-weight: 800; margin-bottom: 2px;">INFORMACIÓN DE COTIZACIÓN Y CONDICIONES COMERCIALES</div>
-                    <div>• Los precios expuestos son FINALES.</div>
-                    <div style="color: #2563eb; font-weight: 800;">• Bonificación Comercial: 5% de descuento adicional en compras superiores a $300.000.</div>
-                </div>
-            ` : ''}
+            ${(() => {
+                const helperPrev = window.PoliticaComercialTextoHelper;
+                const leyendaPrev = (cfg.bonificacionActiva && helperPrev)
+                    ? helperPrev.formatearLeyendaComercial(st.politicaInfo, { modoIva: 'con_iva', formato: 'pdf_pie', incluirCondiciones: true, incluirFallbackGenerico: false })
+                    : null;
+                if (!leyendaPrev) return '';
+                return `
+                    <div style="margin-top: 8px; padding: 6px 10px; background: #faf5ff; border: 1px solid #e9d5ff; border-radius: 6px; font-size: 0.68rem; font-weight: 700; color: #4b5563;">
+                        <div style="color: #7e22ce; font-weight: 800; margin-bottom: 2px;">INFORMACIÓN DE COTIZACIÓN Y CONDICIONES COMERCIALES</div>
+                        <div>• Los precios expuestos son FINALES (IVA incluido).</div>
+                        <div style="color: #2563eb; font-weight: 800;">• ${escaparHtml(leyendaPrev)}</div>
+                    </div>
+                `;
+            })()}
         `;
     };
 
@@ -14885,9 +14936,7 @@
                 mostrarAlternativasStock: false,
                 destacarOfertas: cfg.destacarOfertas,
                 bonificacionConfig: {
-                    activa: cfg.bonificacionActiva,
-                    umbral: 300000,
-                    porcentaje: 5
+                    activa: cfg.bonificacionActiva
                 }
             });
             const url = URL.createObjectURL(blob);
@@ -14969,9 +15018,7 @@
                 mostrarAlternativasStock: false,
                 destacarOfertas: cfg.destacarOfertas,
                 bonificacionConfig: {
-                    activa: cfg.bonificacionActiva,
-                    umbral: 300000,
-                    porcentaje: 5
+                    activa: cfg.bonificacionActiva
                 },
                 nombreArchivoBase: cfg.alcance === 'ACTUALIZACIONES' ? 'Actualizacion_Precios_LAMDA' : 'Lista_de_Precios_LAMDA'
             });
@@ -15087,9 +15134,7 @@
                     mostrarAlternativasStock: false,
                     destacarOfertas: cfgPdf.destacarOfertas !== undefined ? cfgPdf.destacarOfertas : true,
                     bonificacionConfig: {
-                        activa: cfgPdf.bonificacionActiva !== undefined ? cfgPdf.bonificacionActiva : true,
-                        umbral: 300000,
-                        porcentaje: 5
+                        activa: cfgPdf.bonificacionActiva !== undefined ? cfgPdf.bonificacionActiva : true
                     },
                     nombreArchivoBase: alcPdf === 'ACTUALIZACIONES' ? 'Actualizacion_Precios_LAMDA' : 'Lista_de_Precios_LAMDA'
                 });
@@ -15340,9 +15385,7 @@
                     mostrarAlternativasStock: false,
                     destacarOfertas: cfgPdf.destacarOfertas !== undefined ? cfgPdf.destacarOfertas : true,
                     bonificacionConfig: {
-                        activa: cfgPdf.bonificacionActiva !== undefined ? cfgPdf.bonificacionActiva : true,
-                        umbral: 300000,
-                        porcentaje: 5
+                        activa: cfgPdf.bonificacionActiva !== undefined ? cfgPdf.bonificacionActiva : true
                     },
                     nombreArchivoBase: alcPdf === 'ACTUALIZACIONES' ? 'Actualizacion_Precios_LAMDA' : 'Lista_de_Precios_LAMDA'
                 });

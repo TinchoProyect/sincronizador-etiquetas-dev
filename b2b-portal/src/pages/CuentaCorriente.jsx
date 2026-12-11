@@ -4,6 +4,7 @@ import Swal from 'sweetalert2';
 import { supabase } from '../supabaseClient';
 import { getCache, setCache } from '../utils/cacheStore';
 import { registrarAccesoTelemetria } from '../utils/telemetria';
+import { fetchPoliticaB2B, tienePoliticaVolumenActivaB2B, formatearLeyendaPoliticaB2B } from '../utils/politicasB2B';
 
 export default function CuentaCorriente({ profile, highlightDocId, onClearHighlight }) {
   const [movements, setMovements] = useState([]);
@@ -13,9 +14,13 @@ export default function CuentaCorriente({ profile, highlightDocId, onClearHighli
   const [diagnosticoAbierto, setDiagnosticoAbierto] = useState(false);
   const [diasSimulados, setDiasSimulados] = useState(null);
   const [pagoParcialSimulado, setPagoParcialSimulado] = useState('');
+  const [politicaComercial, setPoliticaComercial] = useState(null);
 
   useEffect(() => {
     fetchMovements();
+    if (profile?.cliente_id) {
+      fetchPoliticaB2B(profile).then(pol => setPoliticaComercial(pol)).catch(() => {});
+    }
     const clientIdent = profile?.nombre_empresa || profile?.nombre_completo || profile?.email || (profile?.cliente_id ? `Cliente ${profile.cliente_id}` : null);
     registrarAccesoTelemetria('Consulta de Cuentas Corrientes', clientIdent, { dedupeMs: 15000 });
   }, [profile?.cliente_id]);
@@ -994,7 +999,11 @@ export default function CuentaCorriente({ profile, highlightDocId, onClearHighli
                 </div>
               ) : (
                 <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                  {saldoConsolidado > 0 ? 'Pendiente de pago (admite pagos parciales sin cargo en término)' : 'Cuenta al día — Beneficios 5% OFF por volumen activos'}
+                  {saldoConsolidado > 0
+                    ? 'Pendiente de pago (admite pagos parciales sin cargo en término)'
+                    : (tienePoliticaVolumenActivaB2B(politicaComercial, profile)
+                      ? `Cuenta al día — Activo: ${formatearLeyendaPoliticaB2B(politicaComercial, { mostrarSinIva: false, incluirCondiciones: false })} y ofertas`
+                      : 'Cuenta al día — Acceso a ofertas promocionales activo')}
                 </span>
               )}
             </div>

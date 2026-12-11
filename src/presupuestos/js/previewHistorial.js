@@ -1152,7 +1152,7 @@ function renderizarInforme() {
     // ✅ APLICAR FILTROS
     estructuraAgrupacion = aplicarFiltros(estructuraAgrupacion, config);
     
-    let html = generarHeaderInforme();
+    let html = generarHeaderInforme(columnasActivas);
     
     // ✅ NUEVO: Agregar glosario dinámico de referencias
     html += generarGlosarioReferencias(columnasActivas);
@@ -1509,7 +1509,7 @@ function generarGlosarioReferencias(columnasActivas) {
     `;
 }
 
-function generarHeaderInforme() {
+function generarHeaderInforme(columnasActivas = []) {
     const fechaActual = new Date().toLocaleDateString('es-AR', { 
         day: '2-digit', 
         month: '2-digit', 
@@ -1528,27 +1528,23 @@ function generarHeaderInforme() {
     
     console.log('📋 [HEADER] Nombre a mostrar:', nombreMostrar);
     
+    const muestraConIva = Array.isArray(columnasActivas) && columnasActivas.some(col =>
+        col.id === 'precioConIva' || col.id === 'precioKgConIva' || col.id === 'descuento5Kg'
+    );
+    const helperPol = window.PoliticaComercialTextoHelper;
     let bannerPoliticaHtml = '';
-    if (politicaClienteActual && politicaClienteActual.tiene_politica && !politicaClienteActual.excepcion) {
-        const tramos = politicaClienteActual.politica?.tramos || [];
-        let textoTramos = '';
-        if (tramos.length === 1) {
-            const t = tramos[0];
-            const montoMinFmt = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 }).format(parseFloat(t.monto_minimo));
-            textoTramos = `Superando <strong>${montoMinFmt}</strong> accedés a una <strong>bonificación automática del ${parseFloat(t.descuento_porcentaje).toFixed(1)}%</strong> en tu pedido.`;
-        } else if (tramos.length > 1) {
-            const items = tramos.map(t => {
-                const montoMinFmt = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 }).format(parseFloat(t.monto_minimo));
-                return `A partir de <strong>${montoMinFmt}</strong>: <strong>${parseFloat(t.descuento_porcentaje).toFixed(1)}% OFF</strong>`;
-            }).join(' &nbsp;|&nbsp; ');
-            textoTramos = `Escala por volumen: ${items}`;
-        }
-        
-        if (textoTramos) {
+    if (helperPol && helperPol.tienePoliticaVolumenActiva(politicaClienteActual)) {
+        const textoBanner = helperPol.formatearLeyendaComercial(politicaClienteActual, {
+            modoIva: muestraConIva ? 'con_iva' : 'sin_iva',
+            formato: 'html_banner',
+            incluirCondiciones: true,
+            incluirFallbackGenerico: false
+        });
+        if (textoBanner) {
             bannerPoliticaHtml = `
                 <div style="background: #f0f4ff; border: 1px solid #c7d2fe; border-left: 4px solid #4f46e5; border-radius: 6px; padding: 8px 12px; margin: 10px 0 14px 0;">
                     <p style="margin: 0; font-size: 0.82em; color: #3730a3; font-weight: 600; line-height: 1.4;">
-                        🎉 <strong>Condición Comercial:</strong> ${textoTramos}
+                        🎉 <strong>Condición Comercial:</strong> ${textoBanner}
                     </p>
                 </div>
             `;

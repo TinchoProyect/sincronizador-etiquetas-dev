@@ -82,6 +82,9 @@ const staticPath = path.join(__dirname);
 app.get('/shared/busqueda-articulo-helper.js', (_req, res) => {
     res.sendFile(path.join(__dirname, '../shared/busquedaArticuloHelper.js'));
 });
+app.get('/shared/politica-comercial-texto-helper.js', (_req, res) => {
+    res.sendFile(path.join(__dirname, '../shared/politicaComercialTextoHelper.js'));
+});
 app.use(express.static(staticPath));
 app.use('/pages', express.static(path.join(staticPath, 'pages')));
 app.use('/js', express.static(path.join(staticPath, 'js')));

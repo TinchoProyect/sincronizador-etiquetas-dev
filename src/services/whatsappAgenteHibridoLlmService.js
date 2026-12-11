@@ -690,7 +690,8 @@ function construirPromptEspecialistaWa({
     requiereValidacion4Digitos = false,
     yaHablamosHoy,
     nodosReferencia = null,
-    esProspectoSinFicha = false
+    esProspectoSinFicha = false,
+    politicaVolumenDeterminista = null
 }) {
     if (agente === 'PROVEEDOR_COMPRAS') {
         const reglasProveedor = [
@@ -793,12 +794,18 @@ function construirPromptEspecialistaWa({
                 ? `- ACCESO PORTAL DE ESTE CONTACTO (ENCARGADO_ARMADOR_PENDIENTE): Esta persona es empleado/encargado y todavía NO tiene habilitado su link especial de Armador de Pedido. PROHIBIDO prometerle un link abajo, PROHIBIDO pasar link o código de activación del Portal Titular y PROHIBIDO mencionar Cuenta Corriente. Dejá tipo_burbuja2_determinista="VACIA" (o "PRECIOS_SELECCIONADOS" si cotizás artículos puntuales).`
                 : '- Respetá "tipo_acceso_portal" y "ya_ingreso_portal_anteriormente": si es TITULAR_INVITACION_INICIAL (false), hablá de "invitación para activar tu cuenta por primera vez en el portal"; si es TITULAR_ACTIVO (true), del "link del portal".'));
 
+    const tieneVolDet = Boolean(politicaVolumenDeterminista?.tiene_politica_volumen);
+    const reglaVolumenPrompt = tieneVolDet
+        ? `- BONIFICACIÓN POR VOLUMEN ACTIVA (DETERMINISTA): ${politicaVolumenDeterminista.leyenda_oficial}. ACLARÁ SIEMPRE que el umbral es NETO antes de IVA (y al mencionar precios finales con IVA incluido, citá también la referencia aproximada c/IVA 21%, aclarando que varía según alícuotas 10,5%/21%). No acumulable con ofertas; exige cuenta al día (saldo $0).`
+        : '- BONIFICACIÓN POR VOLUMEN (DETERMINISTA): Este cliente/lista NO posee descuento por volumen activo (o es prospecto sin lista bonificada / excluido). PROHIBIDO mencionar, sugerir o prometer el 5% de descuento por volumen ni el umbral de $300.000.';
+
     const reglasBase = [
         'Sos el copiloto comercial de Martín en el WhatsApp mayorista B2B de LAMDA (frutos secos, disecados, semillas, cereales, mixes, granolas y barritas).',
         'REGLAS INNEGOCIABLES:',
         '- Tono real de Martín: argentino rioplatense cercano, claro, humano y breve. CERO signos de apertura "¿" ni "¡".',
         '- PROHIBIDO usar la palabra "interés" o "intereses": siempre decir "financiación".',
         '- JAMÁS inventes precios de artículos ni montos de saldo: la Capa Determinista de LAMDA estampa precios exactos y links en Burbuja 2.',
+        reglaVolumenPrompt,
         yaHablamosHoy
             ? '- YA HABLAMOS HOY con este cliente: NO vuelvas a saludar con "Hola X, buen día". Continuá directo al pie.'
             : '- Si abrís conversación hoy, usá el saludo acorde a la franja horaria de Argentina indicada.',
@@ -870,7 +877,9 @@ function construirPromptEspecialistaWa({
         CUENTA_CORRIENTE: [
             'ESPECIALISTA ACTIVO: 📤 SALIENTE · CUENTA_CORRIENTE.',
             '- Adaptá el tono exactamente al "tramo_real" de "cuenta_corriente_determinista":',
-            '  * EN_TERMINO (<=7d): toque muy cordial y breve, recordando beneficio 5% (> $300k) y cuenta al día.',
+            tieneVolDet
+                ? `  * EN_TERMINO (<=7d): toque muy cordial y breve, recordando cuenta al día y beneficio real de volumen (${politicaVolumenDeterminista.leyenda_oficial}).`
+                : '  * EN_TERMINO (<=7d): toque muy cordial y breve destacando que tiene cuenta al día y acceso a ofertas vigentes de su lista (SIN mencionar 5% ni $300.000).',
             '  * GRACIA_NATURAL (8-14d): recordatorio amable mencionando que está cerrando el plazo habitual de cuenta corriente.',
             '  * COMODIN (15-21d): mensaje cercano pero claro detallando las facturas abiertas y consultando cómo prefieren organizarse para achicar el saldo.',
             '  * SALVAVIDAS_FINANCIADO (>21d): mensaje respetuoso, transparente y ordenado sobre el saldo pendiente y las condiciones de financiación (NUNCA digas "interés").',
@@ -939,6 +948,7 @@ async function razonarAsistenciaHibridaClienteWa({
     nodosReferencia = null,
     nodoExistenteContacto = null,
     contextoNodosPrecalculado = null,
+    politicaVolumenDeterminista = null,
     forzarRecalculo = false
 }) {
     const cred = obtenerModoCredencialGemini();
@@ -1062,7 +1072,8 @@ async function razonarAsistenciaHibridaClienteWa({
         requiereValidacion4Digitos: Boolean(requiereValidacion4Digitos),
         yaHablamosHoy,
         nodosReferencia: refsNodos,
-        esProspectoSinFicha: !tieneFichaBunker && !esAgenteNodos && !esAgenteExternoLibre
+        esProspectoSinFicha: !tieneFichaBunker && !esAgenteNodos && !esAgenteExternoLibre,
+        politicaVolumenDeterminista
     });
 
     const historialFormateado = mensajesRecientes.slice(-12).map(m => {
@@ -1226,6 +1237,7 @@ async function razonarAsistenciaHibridaClienteWa({
                 },
                 cuenta_corriente_determinista: incluirCuentaCorrientePayload ? estadoCuentaDeterminista : undefined,
                 contexto_logistico_determinista: incluirLogisticaPayload ? (contextoLogistico || {}) : undefined,
+                politica_volumen_determinista: politicaVolumenDeterminista || { tiene_politica_volumen: false, leyenda_oficial: null },
                 comprobante_leido: comprobanteLeido || undefined,
                 datos_bancarios_lamda: incluirDatosBancariosPayload
                     ? { ...DATOS_BANCARIOS_LAMDA, echeq_habilitado: echeqHabilitado }

@@ -1061,14 +1061,14 @@
           </div>
         </div>
 
-        <!-- Regla de Conflicto 300k -->
+        <!-- Regla de Conflicto por Volumen -->
         <div class="form-group" style="background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 8px; padding: 12px;">
           <label class="checkbox-label" style="font-weight: 600; color: #3730a3;">
             <input type="checkbox" id="oferta-no-acumulable-check" checked>
-            🛡️ Blindaje Comercial: No sumar al 5% de pedidos superiores a $300.000
+            🛡️ Blindaje Comercial: No acumular con bonificación por volumen de la lista (ej. > $300.000 netos)
           </label>
           <p style="margin: 4px 0 0 24px; font-size: 0.78rem; color: #4338ca;">
-            El importe en oferta sumará al volumen de compra del cliente para alcanzar el umbral de $300.000, pero no recibirá bonificación duplicada (evita llegar a un 10% indebido).
+            El importe en oferta sumará al volumen de compra neto para alcanzar el umbral vigente de la lista, pero no recibirá descuento duplicado sobre el mismo artículo.
           </p>
         </div>
 
@@ -1211,6 +1211,7 @@
       window.location.href = `${protocol}//${host}:3003/pages/presupuestos.html?politicas=true`;
     }
   </script>
-  <script src="../js/ofertas-dinamicas.js?v=1.5_omnicanal_grupos_predet"></script>
+  <script src="/shared/politica-comercial-texto-helper.js?v=20261211_politica_neta_v1"></script>
+  <script src="../js/ofertas-dinamicas.js?v=20261211_politica_neta_v1"></script>
 </body>
 </html>

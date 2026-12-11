@@ -10,6 +10,8 @@ const QRCode = require('qrcode');
 const { PDFDocument: PDFLibDoc } = require('pdf-lib');
 const { unirPdfsBuffers } = require('../../shared/pdfMergeUtil');
 const whatsappMensajesService = require('../../shared/whatsappMensajesService');
+const PoliticasDescuentoService = require('../../presupuestos/services/politicasDescuentoService');
+const PoliticaComercialTextoHelper = require('../../shared/politicaComercialTextoHelper');
 
 /**
  * Formatea una fecha a YYYYMMDD en huso horario de Argentina (`America/Argentina/Buenos_Aires`),
@@ -1825,6 +1827,14 @@ const generarPdfBuffer = async (cuentaObj, movimientosOrdenados, clienteObj, det
         ? opcionesPdf.portalQrBuffer
         : await generarPortalQrBuffer(portalInfo);
 
+    let politicaInfo = (opcionesPdf && opcionesPdf.politicaInfo !== undefined) ? opcionesPdf.politicaInfo : null;
+    if (!politicaInfo) {
+        const cliKeyPol = clienteObj?.codigo_bunker_cliente || cuentaObj?.codigo_bunker_cliente || clienteObj?.lomas_soft_id || null;
+        if (cliKeyPol) {
+            politicaInfo = await PoliticasDescuentoService.obtenerPoliticaPorCliente(cliKeyPol, pool).catch(() => null);
+        }
+    }
+
     return new Promise((resolve, reject) => {
         try {
             const doc = new PDFDocument({ size: 'A4', margins: { top: 40, bottom: 25, left: 40, right: 40 } });
@@ -1838,7 +1848,8 @@ const generarPdfBuffer = async (cuentaObj, movimientosOrdenados, clienteObj, det
             
             construirDocumentoPdf(doc, cuentaObj, movimientosOrdenados, clienteObj, detallado, composicionInfo, detallarBalance, salvavidasInfo, {
                 portalInfo,
-                portalQrBuffer
+                portalQrBuffer,
+                politicaInfo
             });
             doc.end();
         } catch (e) {
@@ -2189,12 +2200,24 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
         const comodinesUsados = reglas.cortesias_usadas_anio ?? 0;
         const histComodines = Array.isArray(salvavidasInfo.comodines_historial) ? salvavidasInfo.comodines_historial : [];
 
+        // Preparar texto dinámico del pie según política comercial real del cliente (cero hardcodes)
+        const polInfoDiag = extrasPortal?.politicaInfo || null;
+        const tieneVolDiag = PoliticaComercialTextoHelper.tienePoliticaVolumenActiva(polInfoDiag);
+        const leyendaVolDiag = tieneVolDiag
+            ? PoliticaComercialTextoHelper.formatearLeyendaComercial(polInfoDiag, { modoIva: 'con_iva', formato: 'pdf_corto', incluirCondiciones: false })
+            : null;
+        const textoBeneficiosLista = leyendaVolDiag
+            ? `Podés realizar entregas parciales a tu ritmo (descuentan capital en el acto sobre el comprobante más antiguo y mantienen tu cuenta habilitada). Con Cuenta al Día (Saldo $ 0,00) se activa el beneficio por volumen (${leyendaVolDiag}) y el acceso a ofertas.`
+            : 'Podés realizar entregas parciales a tu ritmo (descuentan capital en el acto sobre el comprobante más antiguo y mantienen tu cuenta habilitada). Con Cuenta al Día (Saldo $ 0,00) mantenés habilitado el acceso a ofertas promocionales de tu Lista de Precios.';
+        doc.fontSize(6.1).font('Helvetica');
+        const benefListaH = doc.heightOfString(`• Pagos Parciales y Beneficios de Lista: ${textoBeneficiosLista}`, { width: contentWidth - 16 });
+
         // Calcular altura dinámica del panel de Diagnóstico y Política LAMDA
         const headerDiagH = 16;
         const stagesGridH = 42;
         const capasBlockH = capasSim.length > 0 ? (15 + (capasSim.length * 29)) : 0;
         const histBlockH = histComodines.length > 0 ? 14 : 0;
-        const politicasFooterH = 26;
+        const politicasFooterH = Math.max(26, Math.ceil(benefListaH) + 16);
         const totalDiagH = headerDiagH + stagesGridH + capasBlockH + histBlockH + politicasFooterH + 8;
 
         if (yPos + totalDiagH > doc.page.height - 70) {
@@ -2365,14 +2388,14 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
             yInner += 14;
         }
 
-        // Bloque sintético dentro del PDF con Pagos Parciales, Beneficio de Lista (5% OFF con Saldo $0) y Medios de Pago
+        // Bloque sintético dentro del PDF con Pagos Parciales, Beneficio Real de Lista y Medios de Pago
         doc.moveTo(leftColumn + 8, yInner).lineTo(leftColumn + contentWidth - 8, yInner).strokeColor('#cbd5e1').lineWidth(0.5).stroke();
         doc.fontSize(6.1).font('Helvetica-Bold').fillColor('#0f766e')
            .text('• Pagos Parciales y Beneficios de Lista: ', leftColumn + 8, yInner + 3, { continued: true })
            .font('Helvetica').fillColor('#334155')
-           .text('Podés realizar entregas parciales a tu ritmo (descuentan capital en el acto sobre el comprobante más antiguo y mantienen tu cuenta habilitada). Con Cuenta al Día (Saldo $ 0,00) se activa el 5% OFF por volumen (> $300.000 neto) y el acceso a ofertas.', { width: contentWidth - 16 });
+           .text(textoBeneficiosLista, { width: contentWidth - 16 });
         doc.fontSize(6.0).font('Helvetica-Bold').fillColor('#475569')
-           .text('• Medios de Pago: ', leftColumn + 8, yInner + 16.5, { continued: true })
+           .text('• Medios de Pago: ', leftColumn + 8, yInner + 3 + benefListaH + 2.5, { continued: true })
            .font('Helvetica').fillColor('#334155')
            .text('1) Transferencia Galicia (Alias: LAMDA.SER.MARTIN | CBU: 0070373230004007844141)   ·   2) Depósito Efectivo 24 hs s/sobre en Cajeros Galicia (CTA Pesos 4007844-1 373-4)   ·   3) Efectivo ensobrado con reparto.', { width: contentWidth - 16, lineBreak: false });
 
@@ -4598,12 +4621,19 @@ async function obtenerPoliticasFinanciacionPdfBuffer({ cuentaId = null, movimien
 
     const comp = await composicionSaldoService.calcularComposicionSaldo(targetCuentaId, pool);
     const salv = await salvavidasService.calcularSimulacionCuenta(targetCuentaId, { persistir_sombra: false }, pool);
+    const politicaInfoFin = cc?.codigo_bunker_cliente
+        ? await PoliticasDescuentoService.obtenerPoliticaPorCliente(cc.codigo_bunker_cliente, pool).catch(() => null)
+        : null;
+    const leyendaVolFin = PoliticaComercialTextoHelper.tienePoliticaVolumenActiva(politicaInfoFin)
+        ? PoliticaComercialTextoHelper.formatearLeyendaComercial(politicaInfoFin, { modoIva: 'con_iva', formato: 'pdf_corto', incluirCondiciones: false })
+        : null;
 
     const ctx = {
         cc,
         movActual,
         comp,
-        salv
+        salv,
+        leyendaVolFin
     };
 
     return new Promise((resolve, reject) => {
@@ -4763,7 +4793,9 @@ function dibujarPoliticasFinanciacionPDF(doc, ctx) {
                 },
                 {
                     sub: 'Pagos parciales y Beneficios de Lista',
-                    txt: 'Puede realizar pagos parciales en cualquier momento para achicar capital en el acto. Al dejar la cuenta al día en $ 0,00, se reactivan automáticamente el 5% de descuento por volumen (> $ 300.000) y las ofertas de su Lista de Precios.'
+                    txt: ctx.leyendaVolFin
+                        ? `Puede realizar pagos parciales en cualquier momento para achicar capital en el acto. Al dejar la cuenta al día en $ 0,00, se reactivan automáticamente la bonificación por volumen (${ctx.leyendaVolFin}) y las ofertas de su Lista de Precios.`
+                        : 'Puede realizar pagos parciales en cualquier momento para achicar capital en el acto. Al dejar la cuenta al día en $ 0,00, se reactivan automáticamente las ofertas promocionales vigentes de su Lista de Precios.'
                 }
             ]
         }
@@ -6071,6 +6103,7 @@ exports._testHelpers = {
     despacharItemLoteSaldo,
     formatearFechaArchivoArgentina,
     generarPdfBuffer,
+    obtenerPoliticasFinanciacionPdfBuffer,
     generarPortalQrBuffer,
     dibujarReciboPDF,
     dibujarPoliticasFinanciacionPDF

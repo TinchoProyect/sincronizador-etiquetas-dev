@@ -4867,10 +4867,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const listaId = politicaInfo?.lista_id || cliente?.lista_asignada_id || null;
         const listaNombre = politicaInfo?.lista_nombre || reglas.lista_nombre || 'Mayorista LAMDA';
-        const pol = politicaInfo?.politica || null;
-        const tramo0 = (Array.isArray(pol?.tramos) && pol.tramos[0]) ? pol.tramos[0] : { monto_minimo: 300000, descuento_porcentaje: 5 };
-        const montoMinTxt = Number(tramo0.monto_minimo || 300000).toLocaleString('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 });
-        const pctTxt = Number(tramo0.descuento_porcentaje || 5).toLocaleString('es-AR', { maximumFractionDigits: 1 });
+        const helperPolCC = (typeof window !== 'undefined' && window.PoliticaComercialTextoHelper) ? window.PoliticaComercialTextoHelper : null;
+        const tieneVolCC = helperPolCC
+            ? helperPolCC.tienePoliticaVolumenActiva(politicaInfo)
+            : Boolean(politicaInfo?.tiene_politica && !politicaInfo?.excepcion && politicaInfo?.politica?.tramos?.length);
 
         const bloques = [];
         if (opts.financiacion) {
@@ -4889,11 +4889,17 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         if (opts.politicaLista) {
             const tituloLista = listaId ? `Lista #${listaId} (${listaNombre})` : `Lista ${listaNombre}`;
+            const lineaVolWa = tieneVolCC && helperPolCC
+                ? `\n${helperPolCC.formatearLeyendaComercial(politicaInfo, { modoIva: 'con_iva', formato: 'whatsapp', incluirCondiciones: true })}`
+                : '';
+            const textoReactivacion = tieneVolCC
+                ? 'Tanto la bonificación por volumen como las *ofertas promocionales especiales* se activan automáticamente cuando la cuenta corriente se encuentra al día (*Saldo $ 0,00*).'
+                : 'Las *ofertas promocionales especiales* de tu lista se activan automáticamente cuando la cuenta corriente se encuentra al día (*Saldo $ 0,00*).';
             bloques.push(
                 `🏷️ *Política Comercial de tu ${tituloLista}:*\n` +
-                `• Mientras utilices pagos parciales o el Servicio de Asistencia Financiera, seguís operando normalmente con los precios mayoristas de tu *${tituloLista}*.\n` +
-                `• *Bonificación por Volumen (${pctTxt}% OFF):* Tu lista cuenta con un *${pctTxt}% de descuento directo* en compras superiores a *${montoMinTxt}* (neto).\n` +
-                `• *Condición de Cuenta al Día (Saldo $ 0,00):* Tanto la bonificación del *${pctTxt}% por volumen* como las *ofertas promocionales especiales* se activan automáticamente cuando la cuenta corriente se encuentra al día (*Saldo $ 0,00*). Al completar los pagos parciales y quedar el saldo en cero, el sistema vuelve a habilitar todas las bonificaciones.`
+                `• Mientras utilices pagos parciales o el Servicio de Asistencia Financiera, seguís operando normalmente con los precios mayoristas de tu *${tituloLista}*.` +
+                `${lineaVolWa}\n` +
+                `• *Condición de Cuenta al Día (Saldo $ 0,00):* ${textoReactivacion} Al completar los pagos parciales y quedar el saldo en cero, el sistema vuelve a habilitar todos los beneficios.`
             );
         }
         if (opts.mediosPago) {

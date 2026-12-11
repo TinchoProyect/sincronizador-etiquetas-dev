@@ -19,7 +19,7 @@ import Swal from 'sweetalert2';
 import { supabase } from '../supabaseClient';
 import { getCache, setCache } from '../utils/cacheStore';
 import { registrarAccesoTelemetria } from '../utils/telemetria';
-import { fetchPoliticaB2B, evaluarPoliticaB2B, fetchOfertasB2B } from '../utils/politicasB2B';
+import { fetchPoliticaB2B, evaluarPoliticaB2B, fetchOfertasB2B, tienePoliticaVolumenActivaB2B, formatearAvancePoliticaB2B } from '../utils/politicasB2B';
 import { InspeccionPartidaModal, fetchMapaFotosLotesB2B } from '../components/InspeccionPartidaModal';
 import {
   DesgloseIngredientesModal,
@@ -94,9 +94,11 @@ export default function Articulos({
   useEffect(() => {
     fetchMapaFotosLotesB2B().then(mapa => setMapaFotosLotes(mapa || {}));
     fetchMapaIngredientesComercialesB2B().then(mapa => setMapaIngredientesComerciales(mapa || {}));
-    if (profile?.cliente_id && profile.cliente_id !== 'LAB-DEMO') {
+    if (profile?.cliente_id) {
       fetchPoliticaB2B(profile).then(pol => setPoliticaComercial(pol));
-      fetchOfertasB2B(profile).then(ofrs => setOfertasActivas(ofrs || {}));
+      if (profile.cliente_id !== 'LAB-DEMO') {
+        fetchOfertasB2B(profile).then(ofrs => setOfertasActivas(ofrs || {}));
+      }
     }
   }, [profile]);
 
@@ -1754,7 +1756,7 @@ export default function Articulos({
                           {item.cantidad} u.
                         </span>
                         <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginLeft: '4px' }}>
-                          x {formatCurrency(item.precio_unitario)} <span style={{ fontSize: '0.65rem', opacity: 0.8 }}>(c/IVA)</span>
+                          x {formatCurrency(mostrarSinIva ? (item.precio_unitario / (1 + ((parseFloat(item.iva_porcentaje) || 21) / 100))) : item.precio_unitario)} <span style={{ fontSize: '0.65rem', opacity: 0.8 }}>{mostrarSinIva ? '(s/IVA)' : '(c/IVA)'}</span>
                         </span>
                       </div>
                     ) : (
@@ -1766,6 +1768,7 @@ export default function Articulos({
                             producto_codigo: item.producto_codigo,
                             producto_descripcion: item.producto_descripcion,
                             precio_final: item.precio_unitario,
+                            iva_porcentaje: item.iva_porcentaje,
                             es_oferta: item.es_oferta,
                             oferta_id: item.oferta_id,
                             descuento_porcentaje: item.descuento_porcentaje,
@@ -1782,6 +1785,7 @@ export default function Articulos({
                             producto_codigo: item.producto_codigo,
                             producto_descripcion: item.producto_descripcion,
                             precio_final: item.precio_unitario,
+                            iva_porcentaje: item.iva_porcentaje,
                             es_oferta: item.es_oferta,
                             oferta_id: item.oferta_id,
                             descuento_porcentaje: item.descuento_porcentaje,
@@ -1791,14 +1795,14 @@ export default function Articulos({
                           <Plus size={10} />
                         </button>
                         <span style={{ fontSize: '0.75rem', color: item.es_oferta ? '#10b981' : 'var(--text-muted)', marginLeft: '4px' }}>
-                          x {formatCurrency(item.precio_unitario)} <span style={{ fontSize: '0.65rem', opacity: 0.8 }}>(c/IVA)</span>
+                          x {formatCurrency(mostrarSinIva ? (item.precio_unitario / (1 + ((parseFloat(item.iva_porcentaje) || 21) / 100))) : item.precio_unitario)} <span style={{ fontSize: '0.65rem', opacity: 0.8 }}>{mostrarSinIva ? '(s/IVA)' : '(c/IVA)'}</span>
                         </span>
                       </div>
                     )}
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.25rem' }}>
                     <span style={{ fontSize: '0.9rem', fontWeight: '700', color: 'var(--text-primary)' }}>
-                      {formatCurrency(item.subtotal)}
+                      {formatCurrency(mostrarSinIva ? ((Math.round((item.precio_unitario / (1 + ((parseFloat(item.iva_porcentaje) || 21) / 100))) * 100) / 100) * item.cantidad) : item.subtotal)}
                     </span>
                     <button 
                       onClick={() => removeFromCart(item.producto_codigo)}
@@ -1815,72 +1819,112 @@ export default function Articulos({
             </div>
 
             {/* Banner Dinámico de Política Comercial */}
-            {politicaComercial && (
-              <div style={{
-                borderRadius: '8px',
-                padding: '0.65rem 0.85rem',
-                fontSize: '0.8rem',
-                lineHeight: '1.35',
-                background: politicaEval.bloqueadoPorSaldo
-                  ? 'rgba(239, 68, 68, 0.12)'
-                  : (politicaEval.aplica ? 'rgba(16, 185, 129, 0.12)' : 'rgba(245, 158, 11, 0.12)'),
-                border: `1px solid ${politicaEval.bloqueadoPorSaldo
-                  ? 'rgba(239, 68, 68, 0.35)'
-                  : (politicaEval.aplica ? 'rgba(16, 185, 129, 0.35)' : 'rgba(245, 158, 11, 0.35)')}`,
-                color: politicaEval.bloqueadoPorSaldo
-                  ? '#f87171'
-                  : (politicaEval.aplica ? '#34d399' : '#fbbf24'),
-                display: 'flex',
-                alignItems: 'flex-start',
-                gap: '0.5rem'
-              }}>
-                <span style={{ fontSize: '1rem', lineHeight: '1' }}>
-                  {politicaEval.bloqueadoPorSaldo ? '⛔' : (politicaEval.aplica ? '🎉' : '💡')}
-                </span>
-                <div style={{ flex: 1 }}>
-                  {politicaEval.bloqueadoPorSaldo ? (
-                    <div>
-                      <strong style={{ display: 'block', marginBottom: '2px', color: '#f87171' }}>Bonificación retenida por saldo</strong>
-                      <div>{politicaEval.mensaje}</div>
-                    </div>
-                  ) : politicaEval.aplica ? (
-                    <div>
-                      <strong>¡Bonificación del {politicaEval.porcentaje}% aplicada!</strong> ({politicaEval.etiqueta})
-                      {politicaEval.proximoTramo && (
-                        <div style={{ fontSize: '0.72rem', marginTop: '3px', opacity: 0.9 }}>
-                          ↳ Faltan {formatCurrency(politicaEval.faltaParaProximo)} para el escalón del {politicaEval.proximoPorcentaje}%
+            {tienePoliticaVolumenActivaB2B(politicaComercial, profile) && (() => {
+              const avPol = formatearAvancePoliticaB2B(politicaEval, { mostrarSinIva });
+              return (
+                <div style={{
+                  borderRadius: '8px',
+                  padding: '0.65rem 0.85rem',
+                  fontSize: '0.8rem',
+                  lineHeight: '1.35',
+                  background: politicaEval.bloqueadoPorSaldo
+                    ? 'rgba(239, 68, 68, 0.12)'
+                    : (politicaEval.aplica ? 'rgba(16, 185, 129, 0.12)' : 'rgba(245, 158, 11, 0.12)'),
+                  border: `1px solid ${politicaEval.bloqueadoPorSaldo
+                    ? 'rgba(239, 68, 68, 0.35)'
+                    : (politicaEval.aplica ? 'rgba(16, 185, 129, 0.35)' : 'rgba(245, 158, 11, 0.35)')}`,
+                  color: politicaEval.bloqueadoPorSaldo
+                    ? '#f87171'
+                    : (politicaEval.aplica ? '#34d399' : '#fbbf24'),
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '0.5rem'
+                }}>
+                  <span style={{ fontSize: '1rem', lineHeight: '1' }}>
+                    {politicaEval.bloqueadoPorSaldo ? '⛔' : (politicaEval.aplica ? '🎉' : '💡')}
+                  </span>
+                  <div style={{ flex: 1 }}>
+                    {politicaEval.bloqueadoPorSaldo ? (
+                      <div>
+                        <strong style={{ display: 'block', marginBottom: '2px', color: '#f87171' }}>Bonificación retenida por saldo</strong>
+                        <div>{politicaEval.mensaje}</div>
+                      </div>
+                    ) : politicaEval.aplica ? (
+                      <div>
+                        <strong>¡Bonificación del {politicaEval.porcentaje}% aplicada!</strong> ({politicaEval.etiqueta})
+                        <div style={{ fontSize: '0.73rem', marginTop: '2px', opacity: 0.92 }}>
+                          {avPol.aplicadoTxt}
                         </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div>
-                      Agregá <strong>{formatCurrency(politicaEval.faltaParaProximo)}</strong> más para acceder al <strong>{politicaEval.proximoPorcentaje}% de descuento</strong> por volumen.
-                    </div>
-                  )}
+                        {politicaEval.proximoTramo && (
+                          <div style={{ fontSize: '0.72rem', marginTop: '3px', opacity: 0.9 }}>
+                            ↳ {avPol.faltaTxt}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div>
+                        <div style={{ fontSize: '0.75rem', opacity: 0.92, marginBottom: '2px' }}>{avPol.progresoTxt}</div>
+                        <div>{avPol.faltaTxt}</div>
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* Total */}
             <div style={{ borderTop: '1px solid var(--border-glass)', paddingTop: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-              {politicaEval.aplica && (
+              {mostrarSinIva ? (
                 <>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                    <span>Subtotal:</span>
-                    <span>{formatCurrency(politicaEval.subtotalBruto)}</span>
+                    <span>Subtotal Neto (sin IVA):</span>
+                    <span>{formatCurrency(politicaEval.subtotalNeto)}</span>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.85rem', color: '#34d399', fontWeight: 600 }}>
-                    <span>Bonificación ({politicaEval.porcentaje}%):</span>
-                    <span>-{formatCurrency(politicaEval.montoDescuento)}</span>
+                  {politicaEval.aplica && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.85rem', color: '#34d399', fontWeight: 600 }}>
+                      <span>Bonificación ({politicaEval.porcentaje}% s/neto):</span>
+                      <span>-{formatCurrency(politicaEval.montoDescuentoNeto)}</span>
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: '1rem', fontWeight: '600', color: 'var(--text-secondary)' }}>Total Estimado <span style={{ fontSize: '0.72rem', opacity: 0.8 }}>(Neto sin IVA)</span>:</span>
+                    <span style={{ fontSize: '1.5rem', fontWeight: '800', color: politicaEval.aplica ? '#34d399' : 'var(--text-primary)' }}>
+                      {formatCurrency(politicaEval.totalEstimadoNeto)}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                    <span>Ref. Total Final (IVA Incluido):</span>
+                    <span>{formatCurrency(politicaEval.totalEstimado)}</span>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {(politicaEval.aplica || tienePoliticaVolumenActivaB2B(politicaComercial, profile)) && (
+                    <>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+                        <span>Subtotal (IVA incluido):</span>
+                        <span>{formatCurrency(politicaEval.subtotalBruto)}</span>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                        <span>Subtotal Neto (base bonificación):</span>
+                        <span>{formatCurrency(politicaEval.subtotalNeto)}</span>
+                      </div>
+                    </>
+                  )}
+                  {politicaEval.aplica && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.85rem', color: '#34d399', fontWeight: 600 }}>
+                      <span>Bonificación ({politicaEval.porcentaje}%):</span>
+                      <span>-{formatCurrency(politicaEval.montoDescuento)}</span>
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: '1rem', fontWeight: '600', color: 'var(--text-secondary)' }}>Total Estimado <span style={{ fontSize: '0.72rem', opacity: 0.8 }}>(c/IVA)</span>:</span>
+                    <span style={{ fontSize: '1.5rem', fontWeight: '800', color: politicaEval.aplica ? '#34d399' : 'var(--text-primary)' }}>
+                      {formatCurrency(politicaEval.totalEstimado)}
+                    </span>
                   </div>
                 </>
               )}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '1rem', fontWeight: '600', color: 'var(--text-secondary)' }}>Total Estimado:</span>
-                <span style={{ fontSize: '1.5rem', fontWeight: '800', color: politicaEval.aplica ? '#34d399' : 'var(--text-primary)' }}>
-                  {formatCurrency(politicaEval.totalEstimado)}
-                </span>
-              </div>
             </div>
 
             {/* Confirmar botón */}
@@ -1932,38 +1976,41 @@ export default function Articulos({
                 </div>
 
                 {/* Banner de Política Comercial en Drawer Móvil */}
-                {politicaComercial && (
-                  <div style={{
-                    margin: '0.5rem 1rem 0',
-                    borderRadius: '8px',
-                    padding: '0.55rem 0.75rem',
-                    fontSize: '0.78rem',
-                    lineHeight: '1.3',
-                    background: politicaEval.bloqueadoPorSaldo
-                      ? 'rgba(239, 68, 68, 0.12)'
-                      : (politicaEval.aplica ? 'rgba(16, 185, 129, 0.12)' : 'rgba(245, 158, 11, 0.12)'),
-                    border: `1px solid ${politicaEval.bloqueadoPorSaldo
-                      ? 'rgba(239, 68, 68, 0.35)'
-                      : (politicaEval.aplica ? 'rgba(16, 185, 129, 0.35)' : 'rgba(245, 158, 11, 0.35)')}`,
-                    color: politicaEval.bloqueadoPorSaldo
-                      ? '#f87171'
-                      : (politicaEval.aplica ? '#34d399' : '#fbbf24'),
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '0.45rem'
-                  }}>
-                    <span>{politicaEval.bloqueadoPorSaldo ? '⛔' : (politicaEval.aplica ? '🎉' : '💡')}</span>
-                    <div style={{ flex: 1 }}>
-                      {politicaEval.bloqueadoPorSaldo ? (
-                        <span><strong style={{ color: '#f87171' }}>Retenido por saldo:</strong> {politicaEval.motivo}</span>
-                      ) : politicaEval.aplica ? (
-                        <span><strong>¡{politicaEval.porcentaje}% OFF aplicado!</strong> ({politicaEval.etiqueta})</span>
-                      ) : (
-                        <span>Faltan <strong>{formatCurrency(politicaEval.faltaParaProximo)}</strong> para el {politicaEval.proximoPorcentaje}% OFF</span>
-                      )}
+                {tienePoliticaVolumenActivaB2B(politicaComercial, profile) && (() => {
+                  const avMob = formatearAvancePoliticaB2B(politicaEval, { mostrarSinIva });
+                  return (
+                    <div style={{
+                      margin: '0.5rem 1rem 0',
+                      borderRadius: '8px',
+                      padding: '0.55rem 0.75rem',
+                      fontSize: '0.78rem',
+                      lineHeight: '1.3',
+                      background: politicaEval.bloqueadoPorSaldo
+                        ? 'rgba(239, 68, 68, 0.12)'
+                        : (politicaEval.aplica ? 'rgba(16, 185, 129, 0.12)' : 'rgba(245, 158, 11, 0.12)'),
+                      border: `1px solid ${politicaEval.bloqueadoPorSaldo
+                        ? 'rgba(239, 68, 68, 0.35)'
+                        : (politicaEval.aplica ? 'rgba(16, 185, 129, 0.35)' : 'rgba(245, 158, 11, 0.35)')}`,
+                      color: politicaEval.bloqueadoPorSaldo
+                        ? '#f87171'
+                        : (politicaEval.aplica ? '#34d399' : '#fbbf24'),
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.45rem'
+                    }}>
+                      <span>{politicaEval.bloqueadoPorSaldo ? '⛔' : (politicaEval.aplica ? '🎉' : '💡')}</span>
+                      <div style={{ flex: 1 }}>
+                        {politicaEval.bloqueadoPorSaldo ? (
+                          <span><strong style={{ color: '#f87171' }}>Retenido por saldo:</strong> {politicaEval.motivo}</span>
+                        ) : politicaEval.aplica ? (
+                          <span><strong>¡{politicaEval.porcentaje}% OFF aplicado!</strong> ({avMob.aplicadoTxt})</span>
+                        ) : (
+                          <span>{avMob.progresoTxt} · {avMob.faltaTxt}</span>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 <div className="mobile-cart-drawer-items">
                   {cart.map(item => (
@@ -2014,6 +2061,7 @@ export default function Articulos({
                                   producto_codigo: item.producto_codigo,
                                   producto_descripcion: item.producto_descripcion,
                                   precio_final: item.precio_unitario,
+                                  iva_porcentaje: item.iva_porcentaje,
                                   es_oferta: item.es_oferta,
                                   oferta_id: item.oferta_id,
                                   descuento_porcentaje: item.descuento_porcentaje,
@@ -2031,6 +2079,7 @@ export default function Articulos({
                                   producto_codigo: item.producto_codigo,
                                   producto_descripcion: item.producto_descripcion,
                                   precio_final: item.precio_unitario,
+                                  iva_porcentaje: item.iva_porcentaje,
                                   es_oferta: item.es_oferta,
                                   oferta_id: item.oferta_id,
                                   descuento_porcentaje: item.descuento_porcentaje,
@@ -2042,7 +2091,7 @@ export default function Articulos({
                               </button>
                             </div>
                             <span style={{ fontSize: '0.78rem', color: item.es_oferta ? '#10b981' : 'var(--text-muted)' }}>
-                              x {formatCurrency(item.precio_unitario)}
+                              x {formatCurrency(mostrarSinIva ? (item.precio_unitario / (1 + ((parseFloat(item.iva_porcentaje) || 21) / 100))) : item.precio_unitario)} <span style={{ fontSize: '0.65rem', opacity: 0.8 }}>{mostrarSinIva ? '(s/IVA)' : ''}</span>
                             </span>
                           </div>
                         )}
@@ -2050,7 +2099,7 @@ export default function Articulos({
 
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.25rem' }}>
                         <span style={{ fontSize: '0.9rem', fontWeight: '700', color: 'var(--text-primary)' }}>
-                          {formatCurrency(item.subtotal)}
+                          {formatCurrency(mostrarSinIva ? ((Math.round((item.precio_unitario / (1 + ((parseFloat(item.iva_porcentaje) || 21) / 100))) * 100) / 100) * item.cantidad) : item.subtotal)}
                         </span>
                         <button 
                           onClick={() => removeFromCart(item.producto_codigo)}
@@ -2099,7 +2148,10 @@ export default function Articulos({
                     {showMobileCartSheet ? 'Tocá para cerrar lista' : 'Tocá para ver pedido'}
                   </p>
                   <p style={{ margin: 0, fontSize: '1rem', fontWeight: '800', color: politicaEval.aplica ? '#34d399' : 'var(--text-primary)' }}>
-                    {formatCurrency(politicaEval.totalEstimado)}
+                    {formatCurrency(mostrarSinIva ? politicaEval.totalEstimadoNeto : politicaEval.totalEstimado)}
+                    <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginLeft: '4px', fontWeight: 500 }}>
+                      ({mostrarSinIva ? 'Neto' : 'c/IVA'})
+                    </span>
                     {politicaEval.aplica && <span style={{ fontSize: '0.68rem', color: '#34d399', marginLeft: '4px' }}>({politicaEval.porcentaje}% OFF)</span>}
                   </p>
                 </div>

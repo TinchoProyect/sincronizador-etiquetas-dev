@@ -208,10 +208,10 @@
             tipo_calculo: 'ESCALA_DIRECTA',
             aplica_sobre: 'NETO',
             exige_saldo_cero: true,
-            tolerancia_saldo: 150.00,
+            tolerancia_saldo: 500.00,
             no_acumulable: true,
             tramos: [
-                { monto_minimo: 300000, monto_maximo: null, descuento_porcentaje: 5.0, etiqueta: 'Supera $300.000', orden: 1 }
+                { monto_minimo: 300000, monto_maximo: null, descuento_porcentaje: 5.0, etiqueta: 'Supera $300.000 netos', orden: 1 }
             ],
             excepciones: []
         };
@@ -232,7 +232,8 @@
         const chkSaldo = document.getElementById('pol-exige-saldo-cero');
         if (chkSaldo) chkSaldo.checked = p.exige_saldo_cero !== false;
         const inputTol = document.getElementById('pol-tolerancia-saldo');
-        if (inputTol) inputTol.value = (p.tolerancia_saldo !== undefined && p.tolerancia_saldo !== null) ? parseFloat(p.tolerancia_saldo) : 150;
+        const tolParsed = parseFloat(p.tolerancia_saldo);
+        if (inputTol) inputTol.value = Number.isFinite(tolParsed) ? tolParsed : 500;
         const chkNoAcum = document.getElementById('pol-no-acumulable');
         if (chkNoAcum) chkNoAcum.checked = p.no_acumulable !== false;
 
@@ -343,7 +344,7 @@
                     </div>
                 </td>
                 <td style="padding:6px;">
-                    <input type="text" class="form-input tramo-etiqueta" value="${escapeHtml(t.etiqueta || '')}" placeholder="Ej: Mayor a $300k" style="width:100%; padding:4px 6px; font-size:0.9em;" oninput="window.onPoliticaChanged()">
+                    <input type="text" class="form-input tramo-etiqueta" value="${escapeHtml(t.etiqueta || '')}" placeholder="Ej: Supera $300.000 netos" style="width:100%; padding:4px 6px; font-size:0.9em;" oninput="window.onPoliticaChanged()">
                 </td>
                 <td style="padding:6px; text-align:center;">
                     <button type="button" class="btn-icon" onclick="window.eliminarTramo(${idx})" title="Eliminar tramo" style="background:none; border:none; color:#ef4444; cursor:pointer; font-size:1.1em;">🗑️</button>
@@ -360,12 +361,14 @@
         const tramos = recolectarTramos();
         const ultimoMin = tramos.length > 0 ? (tramos[tramos.length - 1].monto_minimo || 0) : 0;
         const nuevoMin = ultimoMin > 0 ? ultimoMin + 150000 : 300000;
+        const aplicaSobre = document.getElementById('pol-aplica-sobre')?.value || 'NETO';
+        const sufijoBase = aplicaSobre === 'BRUTO' ? 'finales' : 'netos';
 
         tramos.push({
             monto_minimo: nuevoMin,
             monto_maximo: null,
             descuento_porcentaje: 5.0,
-            etiqueta: `Supera $${nuevoMin.toLocaleString('es-AR')}`,
+            etiqueta: `Supera $${nuevoMin.toLocaleString('es-AR')} ${sufijoBase}`,
             orden: tramos.length + 1
         });
 
@@ -402,12 +405,14 @@
             const max = maxVal !== '' ? parseFloat(maxVal) : null;
             const desc = parseFloat(descInput.value) || 0;
             const etiqueta = etiquetaInput.value.trim();
+            const aplicaSobre = document.getElementById('pol-aplica-sobre')?.value || 'NETO';
+            const sufijoBase = aplicaSobre === 'BRUTO' ? 'finales' : 'netos';
 
             tramos.push({
                 monto_minimo: min,
                 monto_maximo: max,
                 descuento_porcentaje: desc,
-                etiqueta: etiqueta || `Supera $${min.toLocaleString('es-AR')}`,
+                etiqueta: etiqueta || `Supera $${min.toLocaleString('es-AR')} ${sufijoBase}`,
                 orden: i + 1
             });
         });
@@ -691,7 +696,8 @@
         const tipoCalculo = document.getElementById('pol-tipo-calculo').value;
         const aplicaSobre = document.getElementById('pol-aplica-sobre').value;
         const exigeSaldoCero = document.getElementById('pol-exige-saldo-cero')?.checked ?? true;
-        const toleranciaSaldo = parseFloat(document.getElementById('pol-tolerancia-saldo')?.value) || 150.00;
+        const tolRaw = parseFloat(document.getElementById('pol-tolerancia-saldo')?.value);
+        const toleranciaSaldo = Number.isFinite(tolRaw) ? tolRaw : 500.00;
         const noAcumulable = document.getElementById('pol-no-acumulable')?.checked ?? true;
 
         if (!nombre) {

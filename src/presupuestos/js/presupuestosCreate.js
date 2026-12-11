@@ -644,14 +644,14 @@ function recalcTotales() {
     }
 
     let subtotalGeneralNeto = 0;
+    let subtotalGeneralBruto = 0;
     let montoDescEspeciales = 0;
     let iva21Total = 0;
     let iva105Total = 0;
     let gananciaTotal = 0;
     let tieneGananciaBunker = false;
-    const [pct] = getDescuentoPorcentaje();
 
-    // Calcular Subtotal Neto Inicial, Descuentos Especiales y Ganancia Real (Búnker)
+    // 1. Calcular Subtotal Neto, Subtotal Bruto real por línea y Descuentos Especiales
     tbody.querySelectorAll('tr').forEach(row => {
         if (row.classList.contains('out-of-stock-row')) return;
         
@@ -664,9 +664,44 @@ function recalcTotales() {
 
         const subtotalLineaNeto = cant * netoUnitario;
         subtotalGeneralNeto += subtotalLineaNeto;
+        subtotalGeneralBruto += cant * pvu;
         if (descEsp > 0) {
             montoDescEspeciales += subtotalLineaNeto * (descEsp / 100);
         }
+    });
+
+    // 🏷️ Evaluación reactiva de Política Comercial por Volumen (con bruto real por alícuota)
+    if (window.EvaluadorPoliticas && typeof window.EvaluadorPoliticas.evaluarYActualizarUI === 'function') {
+        window.EvaluadorPoliticas.evaluarYActualizarUI(subtotalGeneralNeto, subtotalGeneralBruto);
+    }
+
+    // Re-leer porcentaje inmediatamente después de evaluar la política comercial
+    const [pct] = getDescuentoPorcentaje();
+
+    // Descuentos
+    const descuentoDecimal = pct / 100;
+    const montoDesc = subtotalGeneralNeto * descuentoDecimal;
+    const baseConDescuento = subtotalGeneralNeto - montoDesc - montoDescEspeciales;
+
+    // 2. Calcular IVA y Ganancia Real (Rentabilidad Estimada Búnker) con el porcentaje actualizado
+    tbody.querySelectorAll('tr').forEach(row => {
+        if (row.classList.contains('out-of-stock-row')) return;
+
+        const cant = parseFloat(row.querySelector('input[name*="[cantidad]"]')?.value) || 0;
+        const netoUnitario = parseFloat(row.querySelector('input[name*="[valor1]"]')?.value) || 0;
+        const ivaPorcentaje = parseFloat(row.querySelector('input[name*="[iva1]"]')?.value) || 0;
+        const ivaDecimal = ivaPorcentaje / 100;
+        const pvuInput = parseFloat(row.querySelector('input[name*="[precio1]"]')?.value) || 0;
+        const pvu = pvuInput > 0 ? pvuInput : (netoUnitario * (1 + ivaDecimal));
+        const descEsp = parseFloat(row.querySelector('input[name*="[descuento_adicional]"]')?.value) || 0;
+
+        const subtotalLineaNeto = cant * netoUnitario;
+        const descTotalLineaDecimal = (pct + descEsp) / 100;
+        const baseLinea = descTotalLineaDecimal > 0 ? subtotalLineaNeto * (1 - descTotalLineaDecimal) : subtotalLineaNeto;
+        const ivaLinea = baseLinea * ivaDecimal;
+
+        if (Math.abs(ivaDecimal - 0.210) < 0.001) iva21Total += ivaLinea;
+        else if (Math.abs(ivaDecimal - 0.105) < 0.001) iva105Total += ivaLinea;
 
         // Cálculo en vivo de Ganancia Real (Rentabilidad Estimada Búnker) — idéntico a Editar Presupuesto y Artículos Búnker
         const gananciaUnitBase = parseFloat(row.dataset.gananciaBunker) || 0;
@@ -676,10 +711,10 @@ function recalcTotales() {
 
         if (costoOperativoUnit > 0 && cant > 0) {
             const pvuConDesc = pvu * (1 - (pct + descEsp) / 100);
-            const netoConDesc = pvuConDesc / (1 + (ivaPorcentaje / 100));
+            const netoConDesc = pvuConDesc / (1 + ivaDecimal);
 
             const iibb = pvuConDesc * 0.04;
-            const ivaVenta = netoConDesc * (ivaPorcentaje / 100);
+            const ivaVenta = netoConDesc * ivaDecimal;
             const ivaCompra = costoBultoUnit * 0.21;
             const diferenciaIva = Math.max(0, ivaVenta - ivaCompra);
 
@@ -692,40 +727,11 @@ function recalcTotales() {
             const ganFila = gananciaUnitBase * cant;
             const subFilaBruto = cant * pvu;
             const descFilaBruto = subFilaBruto * ((pct + descEsp) / 100);
-            const descFilaNeto = descFilaBruto / (1 + (ivaPorcentaje / 100));
+            const descFilaNeto = descFilaBruto / (1 + ivaDecimal);
 
             gananciaTotal += (ganFila - descFilaNeto);
             tieneGananciaBunker = true;
         }
-    });
-
-    // 🏷️ Evaluación reactiva de Política Comercial por Volumen
-    if (window.EvaluadorPoliticas && typeof window.EvaluadorPoliticas.evaluarYActualizarUI === 'function') {
-        window.EvaluadorPoliticas.evaluarYActualizarUI(subtotalGeneralNeto, subtotalGeneralNeto * 1.21);
-    }
-
-    // Descuentos
-    const descuentoDecimal = pct / 100;
-    const montoDesc = subtotalGeneralNeto * descuentoDecimal;
-    const baseConDescuento = subtotalGeneralNeto - montoDesc - montoDescEspeciales;
-
-    // Calcular IVA sobre base con descuento aditivo (general + especial de línea)
-    tbody.querySelectorAll('tr').forEach(row => {
-        if (row.classList.contains('out-of-stock-row')) return;
-
-        const cant = parseFloat(row.querySelector('input[name*="[cantidad]"]')?.value) || 0;
-        const netoUnitario = parseFloat(row.querySelector('input[name*="[valor1]"]')?.value) || 0;
-        const ivaPorcentaje = parseFloat(row.querySelector('input[name*="[iva1]"]')?.value) || 0;
-        const ivaDecimal = ivaPorcentaje / 100;
-        const descEsp = parseFloat(row.querySelector('input[name*="[descuento_adicional]"]')?.value) || 0;
-
-        const subtotalLineaNeto = cant * netoUnitario;
-        const descTotalLineaDecimal = (pct + descEsp) / 100;
-        const baseLinea = descTotalLineaDecimal > 0 ? subtotalLineaNeto * (1 - descTotalLineaDecimal) : subtotalLineaNeto;
-        const ivaLinea = baseLinea * ivaDecimal;
-
-        if (Math.abs(ivaDecimal - 0.210) < 0.001) iva21Total += ivaLinea;
-        else if (Math.abs(ivaDecimal - 0.105) < 0.001) iva105Total += ivaLinea;
     });
 
     const totalFinal = baseConDescuento + iva21Total + iva105Total;

@@ -1,6 +1,6 @@
 // filepath: b2b-portal/src/utils/infoComercialB2B.js
 import { supabase } from '../supabaseClient';
-import { fetchPoliticaB2B, fetchOfertasB2B } from './politicasB2B';
+import { fetchPoliticaB2B, fetchOfertasB2B, tienePoliticaVolumenActivaB2B } from './politicasB2B';
 
 let cachedInfoComercial = null;
 let cachedClienteKey = null;
@@ -51,20 +51,26 @@ export async function fetchInfoComercialCliente(profile) {
       fetchOfertasB2B(profile)
     ]);
 
-    if (polRes) {
-      const primerTramo = polRes.tramos?.[0];
-      politicaCloud = {
-        nombre: polRes.nombre || 'Bonificación por Volumen',
-        aplica_sobre: polRes.aplica_sobre || 'NETO',
-        exige_saldo_cero: polRes.exige_saldo_cero !== false,
-        tolerancia_saldo: parseFloat(polRes.tolerancia_saldo || primerTramo?.tolerancia_saldo) || 500.00,
-        saldo_cuenta_corriente: parseFloat(polRes.saldo_cliente || profile.saldo || 0),
-        tramos: (polRes.tramos || []).map(t => ({
-          monto_minimo: String(t.monto_minimo || '300000.00'),
-          descuento_porcentaje: String(t.descuento_porcentaje || '5.00'),
-          etiqueta: t.etiqueta || `Supera $${parseFloat(t.monto_minimo || 300000).toLocaleString('es-AR')}`
-        }))
-      };
+    if (polRes && tienePoliticaVolumenActivaB2B(polRes, profile)) {
+      const tramosValidos = (polRes.tramos || [])
+        .filter(t => (parseFloat(t.monto_minimo) || 0) > 0 && (parseFloat(t.descuento_porcentaje ?? t.porcentaje_descuento) || 0) > 0)
+        .map(t => ({
+          monto_minimo: String(t.monto_minimo),
+          descuento_porcentaje: String(t.descuento_porcentaje ?? t.porcentaje_descuento),
+          etiqueta: t.etiqueta || `Supera $${parseFloat(t.monto_minimo).toLocaleString('es-AR')} netos`
+        }));
+      if (tramosValidos.length > 0) {
+        const tolRaw = parseFloat(polRes.tolerancia_saldo ?? tramosValidos[0]?.tolerancia_saldo);
+        politicaCloud = {
+          nombre: polRes.nombre || 'Bonificación por Volumen',
+          aplica_sobre: polRes.aplica_sobre || 'NETO',
+          exige_saldo_cero: polRes.exige_saldo_cero !== false,
+          tolerancia_saldo: Number.isFinite(tolRaw) ? tolRaw : 500.00,
+          no_acumulable: polRes.no_acumulable !== false,
+          saldo_cuenta_corriente: parseFloat(polRes.saldo_cliente || profile.saldo || 0),
+          tramos: tramosValidos
+        };
+      }
     }
 
     if (ofrRes && Object.keys(ofrRes).length > 0) {
