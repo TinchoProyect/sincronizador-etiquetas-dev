@@ -18,11 +18,12 @@ const PUBLIC_NODOS_API_ALLOWLIST = [
     { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/comprobante-pago\/\d+\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/pedidos\/\d+\/(?:etiqueta|recibo-marca-blanca\.png)\/?$/i, scope: 'PUBLIC_TIENDA' },
 
-    // Tienda Vecino (Compras, Cotización CP, Seguimiento, Mi Cuenta, Telemetría y Gestión de Pedidos del Vecino)
+    // Tienda Vecino (Compras, Auth OTP WhatsApp, Cotización CP, Seguimiento, Mi Cuenta, Telemetría y Gestión de Pedidos del Vecino)
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/auth\/(?:solicitar-codigo|verificar-codigo|solicitar-cambio-telefono)\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/telemetria\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/pedido\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/cotizar-envio\/?$/i, scope: 'PUBLIC_TIENDA' },
-    { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/(?:cotizar-cp|geocodificar(?:-inverso)?|seguimiento\/[^/]+|mi-cuenta\/[^/]+)\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/(?:cotizar-cp|geocodificar(?:-inverso)?|seguimiento\/[^/]+|mi-cuenta(?:\/[^/]+)?)\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/seguimiento\/[^/]+\/postventa\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/seguimiento\/[^/]+\/postventa\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/webhooks\/paqueteria\/[a-z0-9_-]+\/?$/i, scope: 'WEBHOOK_TOKEN' },
@@ -33,7 +34,7 @@ const PUBLIC_NODOS_API_ALLOWLIST = [
 
     // Login público del Panel del Gestor y libreta multi-domicilio del comprador
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/[^/]+\/login\/?$/i, scope: 'PUBLIC_TIENDA' },
-    { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/mi-cuenta\/[^/]+\/domicilios\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/mi-cuenta\/(?:[^/]+\/)?domicilios\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['GET', 'POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/mi-libreta\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['PUT', 'DELETE'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/mi-libreta\/\d+\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/mi-libreta\/\d+\/predeterminado\/?$/i, scope: 'PUBLIC_TIENDA' },

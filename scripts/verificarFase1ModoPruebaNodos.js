@@ -87,6 +87,10 @@ async function run() {
     try {
         // Limpieza preventiva por si quedara algún fixture viejo con estos teléfonos de test
         await db.query(
+            'DELETE FROM public.nodos_auth_otp WHERE nodo_id = $1::int AND telefono_normalizado = ANY($2::text[])',
+            [NODO_ID, [TEL_NO_VERIF, TEL_VERIF]]
+        );
+        await db.query(
             'DELETE FROM public.nodos_vecinos WHERE nodo_id = $1::int AND telefono_normalizado = ANY($2::text[])',
             [NODO_ID, [TEL_NO_VERIF, TEL_VERIF]]
         );
@@ -114,7 +118,7 @@ async function run() {
         assert.strictEqual(ofertaSinStock.sin_stock_real_modo_prueba, true, 'sin_stock_real_modo_prueba debe ser true');
         console.log('✅ 2. Catálogo en MODO_PRUEBA libera compra sin stock real.');
 
-        // 3. Crear pedido simulado comprando artículo sin stock real
+        // 3. Crear pedido simulado comprando artículo sin stock real (vía fallback WA offline para conservar teléfono no verificado y validar purga en paso 9)
         const creado = await nodosService.crearPedidoVecinoTienda(NODO_SLUG, {
             vecino_nombre: 'Test Sandbox Vecino',
             vecino_telefono: TEL_NO_VERIF,
@@ -123,7 +127,8 @@ async function run() {
             domicilio_altura: '750',
             domicilio_entrecalles: 'e/ 9 y 10',
             medio_pago: 'TRANSFERENCIA',
-            items: [{ oferta_id: OFERTA_ID, cantidad: 2 }]
+            items: [{ oferta_id: OFERTA_ID, cantidad: 2 }],
+            _otp_test_opts: { simularWaOfflineSegundos: 120 }
         });
         const ped = creado.pedido;
         pedidoSimId = Number(ped.id);
@@ -338,6 +343,10 @@ async function run() {
         assert.strictEqual(finalBase.catalogo_cnt, base.catalogo_cnt, 'Delta nodos_articulos_catalogo !== 0 (catálogo debe preservarse intacto)');
         console.log('✅ 9. Reset atómico y paridad matemática 100% verificados (0% fuga hacia LAMDA real).');
     } finally {
+        await db.query(
+            'DELETE FROM public.nodos_auth_otp WHERE nodo_id = $1::int AND telefono_normalizado = ANY($2::text[])',
+            [NODO_ID, [TEL_NO_VERIF, TEL_VERIF]]
+        ).catch(() => {});
         if (vecinoVerifIdTemp) {
             await db.query('DELETE FROM public.nodos_vecinos WHERE id = $1::int', [vecinoVerifIdTemp]).catch(() => {});
         }

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Base de Clientes Finales (Nodos) — Sistema LAMDA</title>
-  <script src="/lamda-cloud-runtime.js"></script>
+  <script src="/lamda-cloud-runtime.js?v=fase2_otp"></script>
   <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
   <style>
     :root {
@@ -278,6 +278,9 @@
         <a href="#" id="btn-link-presupuestos" class="btn-top">📊 Presupuestos</a>
         <a href="/liquidacion-nodos" class="btn-top">💰 Liquidación y Cobros</a>
         <a href="/pages/listado-clientes.html" class="btn-top">📒 Clientes Búnker</a>
+        <button type="button" id="btn-top-cambios-tel" class="btn-top" onclick="abrirModalSolicitudesCambioTelefono()" style="display:none; background:#7c2d12; border-color:#ea580c; color:#ffedd5;">
+          📱 Solicitudes cambio tel. (<span id="badge-top-cambios-tel">0</span>)
+        </button>
         <button type="button" class="btn-top primary" onclick="cargarListado()">🔄 Actualizar</button>
       </div>
     </div>
@@ -290,6 +293,11 @@
       <div class="kpi-card"><div class="kpi-lbl">Con saldo a favor</div><div class="kpi-val" id="kpi-saldo-favor">-</div><div class="kpi-sub" id="kpi-saldo-desglose">LAMDA $0 · Gestor $0</div></div>
       <div class="kpi-card"><div class="kpi-lbl">Compras confirmadas</div><div class="kpi-val" id="kpi-pagados">-</div><div class="kpi-sub" id="kpi-cortesias">0 cortesías</div></div>
       <div class="kpi-card"><div class="kpi-lbl">Volumen PVP</div><div class="kpi-val" id="kpi-volumen">-</div><div class="kpi-sub">Ventas confirmadas</div></div>
+      <div class="kpi-card" id="card-kpi-cambios-tel" onclick="abrirModalSolicitudesCambioTelefono()" style="cursor:pointer; border-color:#cbd5e1;" title="Ver solicitudes de cambio de celular">
+        <div class="kpi-lbl">📱 Cambios de teléfono</div>
+        <div class="kpi-val" id="kpi-cambios-tel">0</div>
+        <div class="kpi-sub" id="kpi-cambios-tel-sub">Sin solicitudes pendientes</div>
+      </div>
     </section>
 
     <section class="toolbar-card">
@@ -542,6 +550,22 @@
         document.getElementById('kpi-pagados').textContent = String(k.total_compras_confirmadas ?? 0);
         document.getElementById('kpi-cortesias').textContent = `${Number(k.total_cortesias || 0)} cortesías`;
         document.getElementById('kpi-volumen').textContent = fmtMoney(k.volumen_pvp_total);
+        const pendCambios = Number(k.cambios_telefono_pendientes || 0);
+        const kpiCamb = document.getElementById('kpi-cambios-tel');
+        const kpiCambSub = document.getElementById('kpi-cambios-tel-sub');
+        const cardCamb = document.getElementById('card-kpi-cambios-tel');
+        const btnTopCamb = document.getElementById('btn-top-cambios-tel');
+        const badgeTopCamb = document.getElementById('badge-top-cambios-tel');
+        if (kpiCamb) kpiCamb.textContent = String(pendCambios);
+        if (kpiCambSub) kpiCambSub.textContent = pendCambios > 0 ? 'Clic para migrar / fusionar →' : 'Sin solicitudes pendientes';
+        if (cardCamb) {
+          cardCamb.style.borderColor = pendCambios > 0 ? '#ea580c' : '#e2e8f0';
+          cardCamb.style.background = pendCambios > 0 ? '#fff7ed' : '#ffffff';
+        }
+        if (btnTopCamb && badgeTopCamb) {
+          badgeTopCamb.textContent = String(pendCambios);
+          btnTopCamb.style.display = pendCambios > 0 ? 'inline-flex' : 'none';
+        }
 
         const pag = json.pagination || { page: 1, total: 0, total_pages: 1 };
         state.page = pag.page || 1;
@@ -660,7 +684,9 @@
               </span>
             </td>
             <td>
-              <div>📱 ${esc(r.telefono_whatsapp || '—')}</div>
+              <div>📱 ${esc(r.telefono_whatsapp || '—')}
+                ${r.telefono_verificado_at ? '<span class="pill-stat" style="background:#dcfce7;color:#166534;margin-left:4px;">✅ WA verificado</span>' : (r.pendiente_verificacion_otp ? '<span class="pill-stat" style="background:#fef3c7;color:#92400e;margin-left:4px;">⏳ Pend. OTP</span>' : '')}
+              </div>
               ${r.email_contacto ? `<div style="font-size:0.76rem; color:#475569;">📧 ${esc(r.email_contacto)}</div>` : ''}
               ${r.dni_cuil ? `<div style="font-size:0.75rem; color:#64748b;">DNI/CUIT: ${esc(r.dni_cuil)}</div>` : ''}
             </td>
@@ -726,6 +752,7 @@
       const peds = data.pedidos || [];
       const movs = data.movimientos_cc || [];
       const hermanas = data.fichas_hermanas_otros_nodos || [];
+      const cambiosTelHist = Array.isArray(data.cambios_telefono_historial) ? data.cambios_telefono_historial : [];
 
       document.getElementById('drw-nodo-tag').textContent = `${c.nodo_nombre_marca} (${c.codigo_nodo}) · ${c.codigo_vecino}`;
       document.getElementById('drw-nombre').textContent = c.nombre_completo;
@@ -735,14 +762,34 @@
         <div class="drawer-sec">
           <h3>
             <span>👤 Datos de Contacto</span>
-            <button type="button" class="mini-btn" onclick="abrirEdicionContacto()">✏️ Editar datos</button>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="mini-btn" data-testid="btn-migrar-whatsapp" onclick="abrirModalMigrarTelefono(${Number(c.vecino_id)})" style="border-color:#93c5fd; background:#eff6ff; color:#1d4ed8;">🔄 Cambiar / Migrar WhatsApp</button>
+              <button type="button" class="mini-btn" onclick="abrirEdicionContacto()">✏️ Editar datos</button>
+            </div>
           </h3>
           <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:8px; font-size:0.84rem;">
-            <div><strong>WhatsApp:</strong> ${esc(c.telefono_whatsapp || '—')}</div>
+            <div>
+              <strong>WhatsApp:</strong> ${esc(c.telefono_whatsapp || '—')}
+              <div style="margin-top:3px;">
+                ${c.telefono_verificado_at ? `<span class="pill-stat" style="background:#dcfce7;color:#166534;">✅ WA verificado (${esc(fmtFecha(c.telefono_verificado_at))})</span>` : (c.pendiente_verificacion_otp ? '<span class="pill-stat" style="background:#fef3c7;color:#92400e;">⏳ Pendiente OTP (fallback)</span>' : '<span class="pill-stat" style="background:#f1f5f9;color:#475569;">Sin OTP verificado aún</span>')}
+              </div>
+            </div>
             <div><strong>DNI / CUIT:</strong> ${esc(c.dni_cuil || '—')}</div>
             <div><strong>Email:</strong> ${esc(c.email_contacto || '—')}</div>
             <div><strong>Notas:</strong> ${esc(c.notas_entrega || '—')}</div>
           </div>
+          ${cambiosTelHist.length > 0 ? `
+            <div style="margin-top:10px; padding-top:8px; border-top:1px dashed #cbd5e1; font-size:0.77rem;">
+              <div style="font-weight:800; color:#334155; margin-bottom:4px;">📱 Historial de cambios / migraciones de línea (${cambiosTelHist.length}):</div>
+              ${cambiosTelHist.slice(0, 5).map(ch => `
+                <div style="padding:4px 0; color:#475569;">
+                  <span class="pill-stat" style="background:#f1f5f9;color:#1e293b;">${esc(ch.tipo_registro)} · ${esc(ch.estado)}</span>
+                  ${esc(ch.telefono_anterior || '—')} → <strong>${esc(ch.telefono_nuevo)}</strong>
+                  ${ch.actor_admin ? ` · por ${esc(ch.actor_admin)}` : ''} · ${esc(fmtFecha(ch.resuelto_at || ch.created_at))}
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
           ${hermanas.length > 0 ? `
             <div style="margin-top:12px; padding-top:10px; border-top:1px dashed #cbd5e1;">
               <div style="font-size:0.76rem; font-weight:700; color:#1d4ed8; margin-bottom:6px;">🔗 Otras fichas de esta persona (cuentas estrictamente aisladas por Nodo):</div>
@@ -865,7 +912,11 @@
         html: `
           <div style="text-align:left; display:flex; flex-direction:column; gap:10px; font-size:0.86rem;">
             <div><label style="font-weight:700;">Nombre completo *</label><input id="ed-nom" class="swal2-input" style="margin:4px 0 0;width:100%;" value="${esc(c.nombre_completo)}"></div>
-            <div><label style="font-weight:700;">WhatsApp</label><input id="ed-tel" class="swal2-input" style="margin:4px 0 0;width:100%;" value="${esc(c.telefono_whatsapp || '')}"></div>
+            <div>
+              <label style="font-weight:700;">WhatsApp (solo mediante Migración / Fusión)</label>
+              <input id="ed-tel" class="swal2-input" style="margin:4px 0 0;width:100%;background:#f1f5f9;color:#64748b;" value="${esc(c.telefono_whatsapp || '')}" disabled>
+              <div style="font-size:0.72rem; color:#64748b; margin-top:2px;">Para cambiar de número usá el botón «🔄 Cambiar / Migrar WhatsApp» de la ficha.</div>
+            </div>
             <div><label style="font-weight:700;">DNI / CUIL</label><input id="ed-dni" class="swal2-input" style="margin:4px 0 0;width:100%;" value="${esc(c.dni_cuil || '')}"></div>
             <div><label style="font-weight:700;">Email</label><input id="ed-email" class="swal2-input" style="margin:4px 0 0;width:100%;" value="${esc(c.email_contacto || '')}"></div>
             <div><label style="font-weight:700;">Notas de entrega</label><input id="ed-notas" class="swal2-input" style="margin:4px 0 0;width:100%;" value="${esc(c.notas_entrega || '')}"></div>
@@ -876,7 +927,6 @@
         cancelButtonText: 'Cancelar',
         preConfirm: () => ({
           nombre_completo: document.getElementById('ed-nom').value,
-          telefono_whatsapp: document.getElementById('ed-tel').value,
           dni_cuil: document.getElementById('ed-dni').value,
           email_contacto: document.getElementById('ed-email').value,
           notas_entrega: document.getElementById('ed-notas').value
@@ -894,6 +944,188 @@
         await abrirFicha(c.vecino_id);
         cargarListado();
         Swal.fire({ icon: 'success', title: 'Datos actualizados', timer: 1400, showConfirmButton: false });
+      } catch (err) {
+        Swal.fire({ icon: 'error', title: 'Error', text: err.message });
+      }
+    }
+
+    async function abrirModalSolicitudesCambioTelefono() {
+      try {
+        const res = await fetch('/api/produccion/nodos/clientes-finales/cambios-telefono?estado=PENDIENTE');
+        const json = await res.json();
+        if (!res.ok || !json.ok) throw new Error(json.error || 'Error cargando solicitudes');
+        const rows = Array.isArray(json.rows) ? json.rows : [];
+        if (rows.length === 0) {
+          return Swal.fire({
+            icon: 'info',
+            title: 'Solicitudes de cambio de teléfono',
+            text: 'No hay solicitudes pendientes en este momento.'
+          });
+        }
+
+        const htmlLista = rows.map(s => {
+          const btnMigrar = s.vecino_existente_id
+            ? `<button type="button" class="mini-btn" style="background:#1d4ed8;color:#fff;border-color:#1d4ed8;" onclick="Swal.close(); abrirModalMigrarTelefono(${Number(s.vecino_existente_id)}, '${esc(s.telefono_nuevo)}', ${Number(s.id)})">🔄 Migrar ahora</button>`
+            : '<span style="font-size:0.74rem; color:#b45309; font-weight:700;">⚠️ Número anterior sin ficha exacta en el Nodo</span>';
+          return `
+            <div style="border:1px solid #cbd5e1; border-radius:8px; padding:10px 12px; margin-bottom:8px; text-align:left; background:#f8fafc;">
+              <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; align-items:center;">
+                <strong>${esc(s.nombre_informado || s.vecino_nombre_actual || 'Comprador')}</strong>
+                <span class="pill-stat" style="background:#e2e8f0;color:#0f172a;">🛍️ ${esc(s.nodo_nombre_marca)}</span>
+              </div>
+              <div style="font-size:0.83rem; margin-top:4px;">
+                📱 <strong>${esc(s.telefono_anterior || '—')}</strong> → <strong style="color:#15803d;">${esc(s.telefono_nuevo)}</strong>
+              </div>
+              ${s.colision_vecino_id ? `<div style="font-size:0.76rem; color:#b45309; margin-top:3px; font-weight:700;">⚠️ El número nuevo ya existe en «${esc(s.colision_nombre_completo)}» (se ofrecerá fusión en 1 transacción).</div>` : ''}
+              ${s.motivo_o_nota ? `<div style="font-size:0.76rem; color:#475569; margin-top:3px;">Nota: ${esc(s.motivo_o_nota)}</div>` : ''}
+              <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;">
+                ${btnMigrar}
+                <button type="button" class="mini-btn" onclick="descartarSolicitudCambioTelDesdeModal(${Number(s.id)})">🗑️ Descartar</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        await Swal.fire({
+          title: `📱 Solicitudes de cambio de teléfono (${rows.length})`,
+          width: 660,
+          html: `<div style="max-height:62vh; overflow-y:auto;">${htmlLista}</div>`,
+          showConfirmButton: true,
+          confirmButtonText: 'Cerrar'
+        });
+      } catch (err) {
+        Swal.fire({ icon: 'error', title: 'Error', text: err.message });
+      }
+    }
+
+    async function descartarSolicitudCambioTelDesdeModal(solicitudId) {
+      try {
+        const res = await fetch(`/api/produccion/nodos/clientes-finales/cambios-telefono/${solicitudId}/descartar`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ motivo: 'Descartada desde /clientes-nodos' })
+        });
+        const json = await res.json();
+        if (!res.ok || !json.ok) throw new Error(json.error || 'No se pudo descartar');
+        cargarListado();
+        abrirModalSolicitudesCambioTelefono();
+      } catch (err) {
+        Swal.fire({ icon: 'error', title: 'Error', text: err.message });
+      }
+    }
+
+    async function abrirModalMigrarTelefono(vecinoId, prefillNuevo = '', solicitudId = null) {
+      let cliente = (state.fichaActual?.cliente && Number(state.fichaActual.cliente.vecino_id) === Number(vecinoId))
+        ? state.fichaActual.cliente
+        : null;
+      if (!cliente) {
+        try {
+          const rf = await fetch(`/api/produccion/nodos/clientes-finales/${vecinoId}/ficha`);
+          const jf = await rf.json();
+          if (rf.ok && jf.ok) cliente = jf.cliente;
+        } catch (_) {}
+      }
+      const nombreCli = cliente?.nombre_completo || `Ficha #${vecinoId}`;
+      const telActual = cliente?.telefono_whatsapp || cliente?.telefono_normalizado || '';
+
+      const { value: formMig } = await Swal.fire({
+        title: `🔄 Cambiar / Migrar WhatsApp`,
+        html: `
+          <div style="text-align:left; font-size:0.85rem; display:flex; flex-direction:column; gap:10px;">
+            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:9px 11px;">
+              <div><strong>Cliente:</strong> ${esc(nombreCli)}</div>
+              <div><strong>WhatsApp actual:</strong> ${esc(telActual)}</div>
+            </div>
+            <div>
+              <label style="font-weight:700;">Nuevo número de WhatsApp (10 dígitos sin 0 ni 15) *</label>
+              <input id="mig-tel-nuevo" class="swal2-input" style="margin:4px 0 0;width:100%;" placeholder="Ej: 221 555 8899" value="${esc(prefillNuevo || '')}">
+            </div>
+            <div>
+              <label style="font-weight:700;">Motivo / referencia administrativa (opcional)</label>
+              <input id="mig-motivo" class="swal2-input" style="margin:4px 0 0;width:100%;" placeholder="Ej: Cliente cambió de línea celular">
+            </div>
+            <div style="font-size:0.75rem; color:#475569;">
+              Se rotará el enlace de sesión anterior de inmediato y si el número nuevo ya tiene ficha en este Nodo se ofrecerá fusionarlas de forma segura.
+            </div>
+          </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: '🔄 Migrar línea',
+        cancelButtonText: 'Cancelar',
+        preConfirm: () => {
+          const tel = String(document.getElementById('mig-tel-nuevo').value || '').trim();
+          if (!tel) {
+            Swal.showValidationMessage('Ingresá el nuevo número de WhatsApp.');
+            return false;
+          }
+          return {
+            telefono_nuevo: tel,
+            motivo: String(document.getElementById('mig-motivo').value || '').trim()
+          };
+        }
+      });
+      if (!formMig) return;
+
+      await ejecutarMigracionOFusionTelefono(vecinoId, {
+        telefono_nuevo: formMig.telefono_nuevo,
+        modo: 'MIGRAR',
+        solicitud_id: solicitudId,
+        motivo: formMig.motivo
+      });
+    }
+
+    async function ejecutarMigracionOFusionTelefono(vecinoId, payload) {
+      try {
+        const res = await fetch(`/api/produccion/nodos/clientes-finales/${vecinoId}/migrar-telefono`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const json = await res.json();
+
+        if (res.status === 409 && json.code === 'COLISION_TELEFONO_VECINO' && json.colision) {
+          const col = json.colision;
+          const conf = await Swal.fire({
+            icon: 'warning',
+            title: '⚠️ El nuevo número ya existe en este Nodo',
+            width: 580,
+            html: `
+              <div style="text-align:left; font-size:0.85rem; display:flex; flex-direction:column; gap:10px;">
+                <p style="margin:0;">${esc(json.error)}</p>
+                <div style="background:#fff7ed; border:1px solid #fdba74; border-radius:8px; padding:10px 12px;">
+                  <div><strong>Ficha duplicada encontrada:</strong> ${esc(col.nombre_completo)} (${esc(col.codigo_vecino || ('ID ' + col.vecino_id))})</div>
+                  <div>Pedidos: <strong>${Number(col.cantidad_pedidos || 0)}</strong> · Domicilios: <strong>${Number(col.cantidad_domicilios || 0)}</strong> · Saldo: <strong>${fmtMoney(col.saldo_actual)}</strong></div>
+                </div>
+                <div style="font-size:0.78rem; color:#334155;">
+                  Si elegís <strong>Fusionar fichas</strong>, se moverán todos sus pedidos, domicilios, movimientos de saldo, avisos y alias hacia la ficha principal en 1 sola transacción, recalculando el saldo final y archivando la duplicada.
+                </div>
+              </div>
+            `,
+            showCancelButton: true,
+            confirmButtonText: '🔗 Fusionar fichas en 1 transacción',
+            cancelButtonText: 'Cancelar',
+            confirmButtonColor: '#1d4ed8'
+          });
+          if (conf.isConfirmed) {
+            return ejecutarMigracionOFusionTelefono(vecinoId, {
+              ...payload,
+              modo: 'FUSIONAR'
+            });
+          }
+          return;
+        }
+
+        if (!res.ok || !json.ok) {
+          throw new Error(json.error || 'No se pudo completar el cambio de teléfono');
+        }
+
+        await abrirFicha(vecinoId);
+        cargarListado();
+        Swal.fire({
+          icon: 'success',
+          title: json.modo === 'FUSIONAR' ? '🔗 Fichas fusionadas con éxito' : '🔄 WhatsApp migrado',
+          text: `Nuevo WhatsApp activo: ${json.telefono_nuevo}. Sesión anterior revocada.`
+        });
       } catch (err) {
         Swal.fire({ icon: 'error', title: 'Error', text: err.message });
       }

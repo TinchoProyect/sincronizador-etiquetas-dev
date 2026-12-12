@@ -69,7 +69,7 @@
   <!-- Leaflet 1.9.4 + OSM (Pin opcional liviano de entrega para el Vecino) -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script src="/shared/franja-horaria-helper.js"></script>
+  <script src="/shared/franja-horaria-helper.js?v=fase2_otp"></script>
   <style>
     :root {
       --brand: #a2553b;
@@ -3545,6 +3545,9 @@
           </svg>
         </button>
         <div class="desktop-nav-actions" id="desktop-nav-actions">
+          <button type="button" id="btn-ingresar-whatsapp" data-testid="btn-ingresar-whatsapp" class="desk-nav-pill" onclick="abrirModalLoginWhatsappOtp()">
+            👤 Ingresar
+          </button>
           <button type="button" id="btn-toggle-mi-cuenta" class="desk-nav-pill" style="display:none;" onclick="alternarVistaMiCuenta()">
             👤 Mi Cuenta
           </button>
@@ -3692,6 +3695,11 @@
     <div class="modal-card" id="tracking-card-content"></div>
   </div>
 
+  <!-- Modal Marca Blanca de Ingreso por WhatsApp + Código OTP -->
+  <div class="modal-backdrop" id="auth-otp-modal" data-testid="auth-otp-modal" style="z-index:285;" onclick="if(event.target===this) cerrarModalLoginWhatsappOtp()">
+    <div class="modal-card" id="auth-otp-modal-content" style="max-width:440px; width:calc(100vw - 24px);"></div>
+  </div>
+
   <!-- Modal Marca Blanca de Contenido / Ingredientes -->
   <div class="modal-backdrop" id="ingredientes-modal" style="z-index:260;" onclick="if(event.target===this) cerrarModalIngredientesProducto()">
     <div class="modal-card" id="ingredientes-card-content" style="max-width:480px;"></div>
@@ -3758,6 +3766,8 @@
       medioPago: 'TRANSFERENCIA',
       simularDespuesDeCorte: false,
       portalToken: '',
+      authChallenge: '',
+      authConfig: { otp_requerido_alta: true, ttl_segundos: 300, cooldown_segundos: 60 },
       vistaMiCuentaActiva: false,
       miCuentaData: null,
       ofertaIngredientesModalId: null,
@@ -3805,7 +3815,16 @@
         emailPostal: '',
         cotizacionPostal: null,
         teniaDatosGuardados: false,
-        enviandoPedido: false
+        enviandoPedido: false,
+        otpCodigo: '',
+        otpSolicitadoParaTel: '',
+        otpSolicitando: false,
+        otpVerificando: false,
+        otpVerificadoTel: '',
+        otpCooldownSec: 0,
+        otpFallbackWaOffline: false,
+        otpError: '',
+        otpDebugLab: ''
       }
     };
 
@@ -5404,6 +5423,8 @@
       STATE.proximaEntrega = data.proxima_entrega;
       STATE.rutasLocales = data.rutas_locales || null;
       STATE.productos = data.ofertas_publicadas || [];
+      if (data.auth_challenge) STATE.authChallenge = data.auth_challenge;
+      if (data.auth_config) STATE.authConfig = data.auth_config;
       depurarCarritoPorDisponibilidadStock();
       asegurarModalidadEntregaValida();
 
@@ -5824,6 +5845,13 @@
           <button type="button" class="drawer-action-btn" id="drawer-btn-mis-direcciones" data-testid="drawer-btn-mis-direcciones"
             onclick="cerrarDrawerNodoTienda(); abrirModalMisDireccionesTienda();">
             <span>📍 Mis direcciones y horarios${cantDirs > 0 ? ` (${cantDirs})` : ''}</span>
+            <span style="color:var(--brand-dark); font-weight:900;">›</span>
+          </button>
+        ` : ''}
+        ${!tok ? `
+          <button type="button" class="drawer-action-btn" id="drawer-btn-ingresar-wa" data-testid="drawer-btn-ingresar-wa"
+            onclick="cerrarDrawerNodoTienda(); abrirModalLoginWhatsappOtp();">
+            <span>👤 Ingresar con mi WhatsApp</span>
             <span style="color:var(--brand-dark); font-weight:900;">›</span>
           </button>
         ` : ''}
@@ -8748,32 +8776,70 @@
       return [-34.9214, -57.9545];
     }
 
+    function requiereVerificacionOtpEnCheckout(w = STATE.checkoutWiz) {
+      const wiz = w || {};
+      if (wiz.otpFallbackWaOffline === true) return false;
+      const telWiz = normalizarWhatsAppAr(wiz.telefono || '').local10;
+      const tok = obtenerPortalTokenEfectivoTienda();
+      const idLoc = obtenerIdentidadVecinoLocal(STATE.slug) || {};
+      const telSes = normalizarWhatsAppAr(
+        idLoc.telefono_normalizado || idLoc.telefono_display || STATE.miCuentaData?.vecino?.telefono_normalizado || ''
+      ).local10;
+      if (tok.length >= 16 && telWiz && telSes && telWiz === telSes) {
+        return false;
+      }
+      if (tok.length >= 16 && telWiz && wiz.otpVerificadoTel && wiz.otpVerificadoTel === telWiz) {
+        return false;
+      }
+      return true;
+    }
+
     function obtenerPasosCheckoutWizard() {
       const cap = obtenerCapacidadesEntregaTienda();
       const w = STATE.checkoutWiz || {};
       const soloRutaLoc = esSoloRutaLocalTienda();
       const esLocalLamda = soloRutaLoc || esOpcionLogisticaLocalLamda(w);
+      const reqOtp = requiereVerificacionOtpEnCheckout(w) || w.pasoActualKey === 'verificar_whatsapp';
+      let pasos = [];
       if (cap.esPostalExclusivo) {
         if (soloRutaLoc) {
-          return ['mapa', 'destino_postal', 'destinatario_postal', 'pago', 'revision'];
+          pasos = ['mapa', 'destino_postal', 'destinatario_postal', 'pago', 'revision'];
+        } else {
+          pasos = esLocalLamda
+            ? ['cp_modalidad', 'destino_postal', 'mapa', 'destinatario_postal', 'pago', 'revision']
+            : ['cp_modalidad', 'destino_postal', 'destinatario_postal', 'pago', 'revision'];
         }
-        return esLocalLamda
-          ? ['cp_modalidad', 'destino_postal', 'mapa', 'destinatario_postal', 'pago', 'revision']
-          : ['cp_modalidad', 'destino_postal', 'destinatario_postal', 'pago', 'revision'];
+        if (reqOtp) {
+          const idxDest = pasos.indexOf('destinatario_postal');
+          if (idxDest >= 0) pasos.splice(idxDest + 1, 0, 'verificar_whatsapp');
+        }
+        return pasos;
       }
       if (esModalidadPostalActivaWizard()) {
         if (soloRutaLoc) {
-          return ['datos_entrega', 'mapa', 'destino_postal', 'destinatario_postal', 'pago', 'revision'];
+          pasos = ['datos_entrega', 'mapa', 'destino_postal', 'destinatario_postal', 'pago', 'revision'];
+        } else {
+          pasos = esLocalLamda
+            ? ['datos_entrega', 'cp_modalidad', 'destino_postal', 'mapa', 'destinatario_postal', 'pago', 'revision']
+            : ['datos_entrega', 'cp_modalidad', 'destino_postal', 'destinatario_postal', 'pago', 'revision'];
         }
-        return esLocalLamda
-          ? ['datos_entrega', 'cp_modalidad', 'destino_postal', 'mapa', 'destinatario_postal', 'pago', 'revision']
-          : ['datos_entrega', 'cp_modalidad', 'destino_postal', 'destinatario_postal', 'pago', 'revision'];
+        if (reqOtp) {
+          const idxDest = pasos.indexOf('destinatario_postal');
+          if (idxDest >= 0) pasos.splice(idxDest + 1, 0, 'verificar_whatsapp');
+        }
+        return pasos;
       }
       const modSel = w.modalidadElegida || STATE.modalidadEntrega || (cap.puedeRetiro ? 'RETIRO_NODO' : 'ENVIO_BARRIAL');
       if (modSel === 'ENVIO_BARRIAL' && cap.puedeReparto) {
-        return ['datos_entrega', 'mapa', 'pago_confirmar'];
+        pasos = ['datos_entrega', 'mapa', 'pago_confirmar'];
+      } else {
+        pasos = ['datos_entrega', 'pago_confirmar'];
       }
-      return ['datos_entrega', 'pago_confirmar'];
+      if (reqOtp) {
+        const idxDatos = pasos.indexOf('datos_entrega');
+        if (idxDatos >= 0) pasos.splice(idxDatos + 1, 0, 'verificar_whatsapp');
+      }
+      return pasos;
     }
 
     const CONECTORES_NOMBRE_VECINO_TIENDA = new Set([
@@ -9070,6 +9136,10 @@
         }
         return true;
       }
+      if (pasoKey === 'verificar_whatsapp') {
+        if (w.otpFallbackWaOffline) return true;
+        return /^\d{6}$/.test(String(w.otpCodigo || '').replace(/\D+/g, '')) && !w.otpVerificando;
+      }
       if (pasoKey === 'pago' || pasoKey === 'pago_confirmar') {
         const codsHab = obtenerMediosPagoHabilitadosTienda(STATE.nodo).map(m => m.codigo);
         return Boolean(w.medioPagoElegido) && codsHab.includes(w.medioPagoElegido);
@@ -9256,7 +9326,16 @@
         opcionEnvioSeleccionada: null,
         enviandoPedido: false,
         pedidoConfirmado: false,
-        _modoMapaExplicitoUsuario: false
+        _modoMapaExplicitoUsuario: false,
+        otpCodigo: '',
+        otpSolicitadoParaTel: '',
+        otpSolicitando: false,
+        otpVerificando: false,
+        otpVerificadoTel: '',
+        otpCooldownSec: 0,
+        otpFallbackWaOffline: false,
+        otpError: '',
+        otpDebugLab: ''
       };
 
       if (soloRutaLocIni && domLocalActivo) {
@@ -9402,6 +9481,8 @@
       if (selFDesde) w.franjaDesde = selFDesde.value;
       const selFHasta = document.getElementById('chk-franja-hasta');
       if (selFHasta) w.franjaHasta = selFHasta.value;
+      const inpChkOtp = document.getElementById('chk-otp-codigo');
+      if (inpChkOtp) w.otpCodigo = String(inpChkOtp.value || '').replace(/\D+/g, '').slice(0, 6);
     }
 
     function hidratarSugerenciasCpEnDestinoPostal() {
@@ -9989,6 +10070,10 @@
         else motivo = 'Seleccioná tu ubicación o recorrido disponible para continuar.';
       } else if (key === 'pago' || key === 'pago_confirmar') {
         motivo = 'Elegí un medio de pago para continuar.';
+      } else if (key === 'verificar_whatsapp') {
+        motivo = w.otpSolicitando
+          ? 'Enviando código de 6 dígitos a tu WhatsApp...'
+          : 'Ingresá el código de 6 dígitos que enviamos a tu WhatsApp.';
       }
       reasonEl.style.display = motivo ? 'block' : 'none';
       reasonEl.textContent = motivo;
@@ -10262,6 +10347,28 @@
       }
       const pasos = obtenerPasosCheckoutWizard();
       const idx = pasos.indexOf(actual);
+      if (actual === 'verificar_whatsapp') {
+        const nextStepAfterOtp = (idx >= 0 && idx < pasos.length - 1) ? pasos[idx + 1] : '';
+        if (wAct.otpFallbackWaOffline) {
+          if (nextStepAfterOtp) {
+            STATE.checkoutWiz.pasoActualKey = nextStepAfterOtp;
+            renderContenidoModalCheckout();
+          }
+          return;
+        }
+        const okOtp = await verificarCodigoOtpCheckout();
+        if (!okOtp) return;
+        if (nextStepAfterOtp) {
+          STATE.checkoutWiz.pasoActualKey = nextStepAfterOtp;
+          enviarTelemetriaTienda('checkout_paso', {
+            detalle: `verificar_whatsapp → ${nextStepAfterOtp}`,
+            ultimo_paso_checkout: nextStepAfterOtp,
+            ...construirSnapshotCarritoTelemetria()
+          }, 300);
+          renderContenidoModalCheckout();
+        }
+        return;
+      }
       if (idx >= 0 && idx < pasos.length - 1) {
         const siguiente = pasos[idx + 1];
         STATE.checkoutWiz.pasoActualKey = siguiente;
@@ -11928,6 +12035,85 @@
             Continuar
           </button>
         `;
+      } else if (w.pasoActualKey === 'verificar_whatsapp') {
+        const waObjChk = normalizarWhatsAppAr(w.telefono || '');
+        const telDisplayChk = waObjChk.display || w.telefono || '';
+        const telLocalChk = waObjChk.local10 || '';
+        const pasoValido = validarPasoCheckoutWizard('verificar_whatsapp');
+        const esModoPruebaTienda = Boolean(STATE.nodo?.modo_prueba);
+        stageHtml = `
+          <h2 class="chk-wiz-question">Verificá tu WhatsApp</h2>
+          <p class="chk-wiz-lead">
+            ${w.otpFallbackWaOffline
+              ? 'Nuestro envío de códigos está demorado momentáneamente. Podés continuar tu compra sin demoras.'
+              : `Te enviamos un código de 6 dígitos por WhatsApp al <strong>${esc(telDisplayChk)}</strong>.`
+            }
+          </p>
+
+          ${esModoPruebaTienda ? `
+            <div style="margin-bottom:12px; padding:9px 12px; border-radius:11px; background:#fffbeb; border:1px solid #fcd34d; color:#92400e; font-size:0.8rem; font-weight:800;">
+              🧪 Estás en Modo Prueba de ${esc(STATE.nodo?.nombre_marca || 'la tienda')}: validamos tu celular real para guardar tu experiencia de prueba.
+            </div>
+          ` : ''}
+
+          ${w.otpFallbackWaOffline ? `
+            <div data-testid="chk-otp-fallback-banner" style="padding:14px 15px; border-radius:14px; background:#eff6ff; border:1.5px solid #93c5fd; color:#1e3a8a; font-size:0.86rem; font-weight:800; line-height:1.45;">
+              ⏳ Mensajería momentáneamente demorada. Tocá <strong>Continuar</strong> para finalizar tu pedido; validaremos tu número luego.
+            </div>
+          ` : `
+            <div class="chk-field-lg">
+              <label for="chk-otp-codigo">Código de 6 dígitos *</label>
+              <input type="text" id="chk-otp-codigo" data-testid="chk-otp-codigo"
+                inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]*"
+                placeholder="• • • • • •"
+                style="font-size:1.55rem; font-weight:900; text-align:center; letter-spacing:0.35em;"
+                value="${esc(w.otpCodigo || '')}"
+                oninput="onInputOtpCheckoutWizard(this.value)"
+                onkeydown="if(event.key==='Enter'){ event.preventDefault(); avanzarPasoCheckoutWizard(); }">
+            </div>
+
+            ${w.otpDebugLab ? `
+              <div data-testid="chk-otp-lab-chip" style="margin:6px 0 10px 0; padding:8px 12px; border-radius:10px; background:#ecfdf5; border:1px dashed #34d399; color:#065f46; font-size:0.82rem; font-weight:900; text-align:center;">
+                🧪 Código en Modo Laboratorio: <span style="letter-spacing:0.15em;">${esc(w.otpDebugLab)}</span>
+              </div>
+            ` : ''}
+
+            ${w.otpError ? `
+              <div id="chk-otp-error-box" style="margin:6px 0 10px 0; padding:10px 12px; border-radius:11px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.83rem; font-weight:800;">
+                ${esc(w.otpError)}
+              </div>
+            ` : '<div id="chk-otp-error-box" style="display:none;"></div>'}
+
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-top:8px;">
+              <button type="button" id="chk-btn-reenviar-otp"
+                ${(w.otpCooldownSec > 0 || w.otpSolicitando) ? 'disabled' : ''}
+                onclick="solicitarCodigoOtpCheckout(true)"
+                style="padding:8px 12px; border-radius:10px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.8rem; font-weight:800; cursor:pointer;">
+                ${w.otpSolicitando ? 'Enviando...' : (w.otpCooldownSec > 0 ? `Reenviar código en ${w.otpCooldownSec}s` : '🔄 Reenviar código')}
+              </button>
+              <button type="button" onclick="retrocederPasoCheckoutWizard()"
+                style="padding:8px 12px; border-radius:10px; border:none; background:transparent; color:var(--brand-dark); font-family:inherit; font-size:0.8rem; font-weight:800; text-decoration:underline; cursor:pointer;">
+                Cambiar número
+              </button>
+            </div>
+          `}
+        `;
+
+        footerHtml = `
+          <button type="button" id="chk-btn-continuar" data-testid="chk-btn-continuar-otp" class="chk-btn-primary"
+            ${pasoValido ? '' : 'disabled'}
+            onclick="avanzarPasoCheckoutWizard()">
+            ${w.otpVerificando ? 'Verificando...' : 'Continuar'}
+          </button>
+        `;
+
+        if (!w.otpSolicitando && !w.otpFallbackWaOffline && telLocalChk && w.otpSolicitadoParaTel !== telLocalChk) {
+          setTimeout(() => {
+            if (STATE.checkoutWiz?.pasoActualKey === 'verificar_whatsapp') {
+              solicitarCodigoOtpCheckout(false);
+            }
+          }, 20);
+        }
       } else if (w.pasoActualKey === 'datos_entrega') {
         const cargoEnvioNum = Number(STATE.nodo?.cargo_envio_barrial || 0);
         const costoEnvioBadge = cargoEnvioNum > 0 ? `Costo de envío: +${fmt(cargoEnvioNum)}` : 'Envío sin cargo en el barrio';
@@ -12746,14 +12932,28 @@
       };
 
       try {
+        const hdrsPed = { 'Content-Type': 'application/json' };
+        const tokPed = obtenerPortalTokenEfectivoTienda();
+        if (tokPed) hdrsPed['x-portal-token'] = tokPed;
         const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/pedido`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: hdrsPed,
           body: JSON.stringify(payload)
         });
         const data = await resp.json();
         if (!resp.ok || !data.ok) {
           w.enviandoPedido = false;
+          if (resp.status === 401 && ['OTP_REQUERIDO_CUENTA_EXISTENTE', 'OTP_REQUERIDO_ALTA', 'SESION_EXPIRADA_OTP_REQUERIDO'].includes(String(data.code || ''))) {
+            STATE.portalToken = '';
+            try { localStorage.removeItem(_storageKeyMiCuentaToken(STATE.slug)); } catch (_) {}
+            w.otpVerificadoTel = '';
+            w.otpSolicitadoParaTel = '';
+            w.otpCodigo = '';
+            w.otpError = data.error || 'Validá tu WhatsApp con el código de 6 dígitos para confirmar tu pedido.';
+            w.pasoActualKey = 'verificar_whatsapp';
+            renderContenidoModalCheckout();
+            return;
+          }
           alert(data.error || 'No se pudo registrar el pedido.');
           if (resp.status === 409) {
             cargarTienda('').catch(() => {});
@@ -13357,9 +13557,12 @@
       const portalTok = String(STATE.portalToken || idLoc.portal_token || '').trim();
       if (!slug || portalTok.length < 16) return null;
       try {
-        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(slug)}/mi-cuenta/${encodeURIComponent(portalTok)}/domicilios`, {
+        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(slug)}/mi-cuenta/domicilios`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-portal-token': portalTok
+          },
           body: JSON.stringify({ domicilios_guardados: listaDomicilios })
         });
         const data = await resp.json().catch(() => ({}));
@@ -13744,7 +13947,10 @@
       if (portalTok.length >= 16) {
         STATE.portalToken = portalTok;
         try {
-          const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta/${encodeURIComponent(portalTok)}`, { cache: 'no-store' });
+          const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta`, {
+            headers: { 'x-portal-token': portalTok },
+            cache: 'no-store'
+          });
           const data = await resp.json();
           if (resp.ok && data.ok) {
             STATE.miCuentaData = data;
@@ -13808,7 +14014,10 @@
       // Si descubrimos un portal_token que no estaba guardado y puede haber pedidos previos, hidratar todos
       if (portalTokDescubierto.length >= 16) {
         try {
-          const rMiCta = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta/${encodeURIComponent(portalTokDescubierto)}`, { cache: 'no-store' });
+          const rMiCta = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta`, {
+            headers: { 'x-portal-token': portalTokDescubierto },
+            cache: 'no-store'
+          });
           const dMiCta = await rMiCta.json();
           if (rMiCta.ok && dMiCta.ok) {
             STATE.miCuentaData = dMiCta;
@@ -13914,8 +14123,8 @@
 
         try {
           const resp = await fetch(
-            `/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta/${encodeURIComponent(portalTok)}`,
-            { cache: 'no-store' }
+            `/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta`,
+            { headers: { 'x-portal-token': portalTok }, cache: 'no-store' }
           );
           const data = await resp.json();
           if (resp.ok && data.ok) {
@@ -13987,14 +14196,8 @@
         return;
       }
 
-      // Caso 1C: Celular donde ya consultó antes con su WhatsApp (sin token) -> salto directo sin volver a tipear
-      if (telGuardado && String(telGuardado).replace(/\D+/g, '').length >= 8) {
-        await ejecutarConsultaPorWhatsapp(telGuardado, { desdeMemoriaAutomatica: true });
-        return;
-      }
-
-      // Caso 2: Navegador limpio -> pedir únicamente el número de WhatsApp
-      abrirFormularioSoloWhatsapp(false);
+      // Caso 2: Navegador sin sesión -> iniciar ingreso voluntario con WhatsApp + código OTP
+      abrirModalLoginWhatsappOtp();
     }
 
     // Alias de compatibilidad
@@ -14420,8 +14623,8 @@
         if (!STATE.miCuentaData) {
           try {
             const resp = await fetch(
-              `/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta/${encodeURIComponent(STATE.portalToken)}`,
-              { cache: 'no-store' }
+              `/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta`,
+              { headers: { 'x-portal-token': STATE.portalToken }, cache: 'no-store' }
             );
             const data = await resp.json();
             if (resp.ok && data.ok) {
@@ -15329,15 +15532,31 @@
       const params = new URLSearchParams(window.location.search);
       const qTok = (params.get('mi_cuenta') || '').trim();
       if (qTok.length >= 16) {
+        try {
+          localStorage.setItem(_storageKeyMiCuentaToken(STATE.slug), qTok);
+          window.history.replaceState({}, '', `/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta`);
+        } catch (_) {}
         return { token: qTok, abrirDirecto: true };
       }
       const parts = window.location.pathname.split('/').filter(Boolean);
       const idx = parts.indexOf('tienda');
-      if (idx !== -1 && parts[idx + 2] && parts[idx + 2].toLowerCase() === 'mi-cuenta' && parts[idx + 3]) {
-        const pTok = decodeURIComponent(parts[idx + 3]).trim();
-        if (pTok.length >= 16) {
-          return { token: pTok, abrirDirecto: true };
+      if (idx !== -1 && parts[idx + 2] && parts[idx + 2].toLowerCase() === 'mi-cuenta') {
+        if (parts[idx + 3]) {
+          const pTok = decodeURIComponent(parts[idx + 3]).trim();
+          if (pTok.length >= 16) {
+            try {
+              localStorage.setItem(_storageKeyMiCuentaToken(STATE.slug), pTok);
+              window.history.replaceState({}, '', `/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta`);
+            } catch (_) {}
+            return { token: pTok, abrirDirecto: true };
+          }
         }
+        try {
+          const savedPath = (localStorage.getItem(_storageKeyMiCuentaToken(STATE.slug)) || '').trim();
+          if (savedPath.length >= 16) {
+            return { token: savedPath, abrirDirecto: true };
+          }
+        } catch (_) {}
       }
       try {
         const saved = (localStorage.getItem(_storageKeyMiCuentaToken(STATE.slug)) || '').trim();
@@ -15354,16 +15573,19 @@
       if (bnavTienda) bnavTienda.classList.toggle('active', !STATE.vistaMiCuentaActiva);
       if (bnavPedido) bnavPedido.classList.toggle('active', Boolean(STATE.vistaMiCuentaActiva));
 
+      const btnIngresar = document.getElementById('btn-ingresar-whatsapp');
       const btnToggle = document.getElementById('btn-toggle-mi-cuenta');
       const btnSeguir = document.getElementById('btn-seguir-pedido-header');
       if (!btnToggle) return;
 
       if (!STATE.portalToken) {
+        if (btnIngresar) btnIngresar.style.display = 'inline-flex';
         btnToggle.style.display = 'none';
         if (btnSeguir) btnSeguir.style.display = 'inline-flex';
         return;
       }
 
+      if (btnIngresar) btnIngresar.style.display = 'none';
       btnToggle.style.display = 'inline-flex';
       if (STATE.vistaMiCuentaActiva) {
         btnToggle.innerHTML = '🛒 Ir al Catálogo';
@@ -15395,7 +15617,7 @@
       if (cartBar) cartBar.style.display = 'none';
 
       try {
-        window.history.replaceState({}, '', `/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta/${encodeURIComponent(STATE.portalToken)}`);
+        window.history.replaceState({}, '', `/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta`);
       } catch (_) {}
 
       actualizarBotonesCabeceraMiCuenta();
@@ -15451,21 +15673,33 @@
       try {
         const vidParam = encodeURIComponent(obtenerVisitorIdTienda());
         const resp = await fetch(
-          `/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta/${encodeURIComponent(STATE.portalToken)}?vid=${vidParam}`,
-          { cache: 'no-store' }
+          `/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta?vid=${vidParam}`,
+          { headers: { 'x-portal-token': STATE.portalToken }, cache: 'no-store' }
         );
         const data = await resp.json();
         if (!resp.ok || !data.ok) {
+          const sesExpirada = resp.status === 401 || String(data.code || '') === 'SESION_EXPIRADA_OTP_REQUERIDO';
+          if (sesExpirada) {
+            STATE.portalToken = '';
+            try { localStorage.removeItem(_storageKeyMiCuentaToken(STATE.slug)); } catch (_) {}
+            actualizarBotonesCabeceraMiCuenta();
+          }
           if (!silencioso && mcView) {
             mcView.innerHTML = `
               <div class="mc-card" style="text-align:center; padding:28px 18px;">
-                <div style="font-size:2rem; margin-bottom:6px;">🔎</div>
-                <h3 style="margin:0 0 6px 0;">Enlace personal no disponible</h3>
-                <p style="font-size:0.88rem; color:var(--muted); margin:0 0 14px 0;">${esc(data.error || 'Verificá el código QR con el coordinador de tu barrio.')}</p>
-                <button type="button" onclick="STATE.portalToken=''; irACatalogoDesdeMiCuenta();"
-                  style="padding:10px 18px; border-radius:10px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; cursor:pointer;">
-                  🛒 Ir al catálogo de la tienda
-                </button>
+                <div style="font-size:2rem; margin-bottom:6px;">${sesExpirada ? '🔐' : '🔎'}</div>
+                <h3 style="margin:0 0 6px 0;">${sesExpirada ? 'Sesión finalizada' : 'Cuenta no disponible'}</h3>
+                <p style="font-size:0.88rem; color:var(--muted); margin:0 0 14px 0;">${esc(data.error || 'Ingresá nuevamente con tu WhatsApp para ver tu cuenta.')}</p>
+                <div style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap;">
+                  <button type="button" onclick="abrirModalLoginWhatsappOtp()"
+                    style="padding:10px 18px; border-radius:10px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; cursor:pointer;">
+                    📱 Ingresar con WhatsApp
+                  </button>
+                  <button type="button" onclick="STATE.portalToken=''; irACatalogoDesdeMiCuenta();"
+                    style="padding:10px 18px; border-radius:10px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-weight:800; cursor:pointer;">
+                    🛒 Ir al catálogo
+                  </button>
+                </div>
               </div>
             `;
           }
@@ -15800,8 +16034,16 @@
               <h2 style="margin:3px 0 2px 0; font-size:1.34rem; font-weight:900; color:#0f172a;">
                 Hola, ${esc(vec.nombre_completo)}
               </h2>
-              <div style="font-size:0.82rem; color:#475569; font-weight:700;">
-                📱 ${esc(vec.telefono_whatsapp)}${vec.direccion_calle ? ` · 📍 ${esc(vec.direccion_calle)}` : ''}
+              <div style="font-size:0.82rem; color:#475569; font-weight:700; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span>📱 ${esc(vec.telefono_whatsapp)}${vec.direccion_calle ? ` · 📍 ${esc(vec.direccion_calle)}` : ''}</span>
+                ${vec.telefono_verificado ? '<span style="padding:2px 8px; border-radius:999px; background:#dcfce7; color:#15803d; font-size:0.72rem; font-weight:900;">✓ WhatsApp verificado</span>' : ''}
+              </div>
+              <div style="margin-top:8px;">
+                <button type="button" id="mc-btn-cerrar-sesion" data-testid="mc-btn-cerrar-sesion"
+                  onclick="cerrarSesionCelularTienda()"
+                  style="padding:6px 12px; border-radius:9px; border:1px solid var(--border); background:#ffffff; color:#64748b; font-family:inherit; font-size:0.76rem; font-weight:800; cursor:pointer;">
+                  🚪 Cerrar sesión en este celular
+                </button>
               </div>
             </div>
 
@@ -18766,6 +19008,677 @@
         _pvState.fotoDataUrl = null;
       }
       _renderContenidoPostventaAvanzado();
+    }
+
+    // =========================================================================
+    // IDENTIDAD POR WHATSAPP + CÓDIGO OTP MARCA BLANCA (LOGIN + CHECKOUT)
+    // =========================================================================
+    let _chkOtpTimer = null;
+    let _authOtpModalTimer = null;
+
+    const _AUTH_OTP_MODAL_STATE = {
+      abierto: false,
+      paso: 'PASO_TEL', // PASO_TEL | PASO_OTP | PASO_NOMBRE | PASO_CAMBIO_TEL | PASO_CAMBIO_OK
+      telefonoRaw: '',
+      telefonoNorm: '',
+      telefonoDisplay: '',
+      codigo: '',
+      registroToken: '',
+      nombreCompleto: '',
+      cooldownSec: 0,
+      cargando: false,
+      error: '',
+      debugLab: '',
+      telAnterior: '',
+      telNuevo: '',
+      cambioNombre: '',
+      cambioMotivo: ''
+    };
+
+    function _limpiarTimerOtpCheckout() {
+      if (_chkOtpTimer) {
+        clearInterval(_chkOtpTimer);
+        _chkOtpTimer = null;
+      }
+    }
+
+    function _iniciarCooldownOtpCheckout(segundos = 60) {
+      _limpiarTimerOtpCheckout();
+      const w = STATE.checkoutWiz;
+      if (!w) return;
+      w.otpCooldownSec = Math.max(0, Math.round(Number(segundos) || 60));
+      _chkOtpTimer = setInterval(() => {
+        if (!STATE.checkoutWiz || STATE.checkoutWiz.otpCooldownSec <= 0) {
+          _limpiarTimerOtpCheckout();
+          return;
+        }
+        STATE.checkoutWiz.otpCooldownSec -= 1;
+        const btnRe = document.getElementById('chk-btn-reenviar-otp');
+        if (btnRe && !STATE.checkoutWiz.otpSolicitando) {
+          if (STATE.checkoutWiz.otpCooldownSec > 0) {
+            btnRe.disabled = true;
+            btnRe.textContent = `Reenviar código en ${STATE.checkoutWiz.otpCooldownSec}s`;
+          } else {
+            btnRe.disabled = false;
+            btnRe.textContent = '🔄 Reenviar código';
+          }
+        }
+      }, 1000);
+    }
+
+    function onInputOtpCheckoutWizard(val) {
+      const w = STATE.checkoutWiz;
+      if (!w) return;
+      const clean = String(val || '').replace(/\D+/g, '').slice(0, 6);
+      w.otpCodigo = clean;
+      const inp = document.getElementById('chk-otp-codigo');
+      if (inp && inp.value !== clean) inp.value = clean;
+      w.otpError = '';
+      const errBox = document.getElementById('chk-otp-error-box');
+      if (errBox) {
+        errBox.style.display = 'none';
+        errBox.textContent = '';
+      }
+      const btnCont = document.getElementById('chk-btn-continuar');
+      const valido = validarPasoCheckoutWizard('verificar_whatsapp');
+      if (btnCont) btnCont.disabled = !valido;
+      actualizarMotivoFooterPasoCheckout('verificar_whatsapp', false);
+    }
+
+    async function solicitarCodigoOtpCheckout(esReenvio = false) {
+      const w = STATE.checkoutWiz;
+      if (!w || w.otpSolicitando) return;
+      const waObj = normalizarWhatsAppAr(w.telefono || '');
+      if (!waObj.ok) {
+        w.otpError = waObj.error || 'Revisá tu número de WhatsApp.';
+        if (w.pasoActualKey === 'verificar_whatsapp') renderContenidoModalCheckout();
+        return;
+      }
+      if (!esReenvio && w.otpSolicitadoParaTel === waObj.local10) return;
+
+      w.otpSolicitando = true;
+      w.otpSolicitadoParaTel = waObj.local10;
+      w.otpError = '';
+      w.otpFallbackWaOffline = false;
+      if (w.pasoActualKey === 'verificar_whatsapp') renderContenidoModalCheckout();
+
+      try {
+        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/solicitar-codigo`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            telefono: waObj.local10,
+            auth_challenge: STATE.authChallenge || '',
+            visitor_id: obtenerVisitorIdTienda()
+          })
+        });
+        const data = await resp.json().catch(() => ({}));
+        w.otpSolicitando = false;
+
+        if (!resp.ok || !data.ok) {
+          w.otpError = data.error || 'No pudimos enviar el código por WhatsApp.';
+          if (data.retry_after_sec) _iniciarCooldownOtpCheckout(Number(data.retry_after_sec));
+          if (!esReenvio && resp.status >= 500) w.otpSolicitadoParaTel = '';
+          if (w.pasoActualKey === 'verificar_whatsapp') renderContenidoModalCheckout();
+          return;
+        }
+
+        if (data.fallback_alta_permitido) {
+          w.otpFallbackWaOffline = true;
+          w.otpDebugLab = '';
+        } else {
+          w.otpDebugLab = data.debug_otp_laboratorio ? String(data.debug_otp_laboratorio) : '';
+          _iniciarCooldownOtpCheckout(Number(data.cooldown_segundos || 60));
+        }
+        if (w.pasoActualKey === 'verificar_whatsapp') {
+          renderContenidoModalCheckout();
+          setTimeout(() => {
+            const inp = document.getElementById('chk-otp-codigo');
+            if (inp) inp.focus();
+          }, 40);
+        }
+      } catch (_) {
+        w.otpSolicitando = false;
+        w.otpSolicitadoParaTel = '';
+        w.otpError = 'Error de conexión al solicitar el código de verificación.';
+        if (w.pasoActualKey === 'verificar_whatsapp') renderContenidoModalCheckout();
+      }
+    }
+
+    async function verificarCodigoOtpCheckout() {
+      const w = STATE.checkoutWiz;
+      if (!w || w.otpVerificando) return false;
+      const waObj = normalizarWhatsAppAr(w.telefono || '');
+      const cleanCode = String(w.otpCodigo || '').replace(/\D+/g, '').slice(0, 6);
+      if (!waObj.ok || !/^\d{6}$/.test(cleanCode)) {
+        w.otpError = 'Ingresá los 6 dígitos que enviamos a tu WhatsApp.';
+        renderContenidoModalCheckout();
+        return false;
+      }
+
+      w.otpVerificando = true;
+      w.otpError = '';
+      renderContenidoModalCheckout();
+
+      try {
+        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/verificar-codigo`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            telefono: waObj.local10,
+            codigo: cleanCode,
+            nombre_completo: String(w.nombre || '').trim(),
+            visitor_id: obtenerVisitorIdTienda()
+          })
+        });
+        const data = await resp.json().catch(() => ({}));
+        w.otpVerificando = false;
+
+        if (!resp.ok || !data.ok || !data.portal_token) {
+          w.otpError = data.error || 'El código no coincide o venció. Intentá nuevamente.';
+          renderContenidoModalCheckout();
+          return false;
+        }
+
+        STATE.portalToken = String(data.portal_token).trim();
+        w.otpVerificadoTel = waObj.local10;
+        w.otpDebugLab = '';
+        _limpiarTimerOtpCheckout();
+
+        const vec = data.vecino || {};
+        if (vec.nombre_completo && !String(w.nombre || '').trim()) {
+          w.nombre = vec.nombre_completo;
+        }
+        guardarIdentidadVecinoLocal({
+          portal_token: STATE.portalToken,
+          telefono_normalizado: vec.telefono_normalizado || waObj.local10,
+          telefono_display: vec.telefono_display || waObj.display || waObj.local10,
+          nombre_completo: vec.nombre_completo || String(w.nombre || '').trim(),
+          domicilios_libreta: Array.isArray(data.domicilios_libreta) ? data.domicilios_libreta : undefined
+        }, STATE.slug);
+        cargarLibretaRemotaVecino(STATE.slug, STATE.portalToken).catch(() => {});
+        return true;
+      } catch (_) {
+        w.otpVerificando = false;
+        w.otpError = 'Error de conexión al validar el código.';
+        renderContenidoModalCheckout();
+        return false;
+      }
+    }
+
+    function _limpiarTimerAuthOtpModal() {
+      if (_authOtpModalTimer) {
+        clearInterval(_authOtpModalTimer);
+        _authOtpModalTimer = null;
+      }
+    }
+
+    function _iniciarCooldownAuthOtpModal(segundos = 60) {
+      _limpiarTimerAuthOtpModal();
+      _AUTH_OTP_MODAL_STATE.cooldownSec = Math.max(0, Math.round(Number(segundos) || 60));
+      _authOtpModalTimer = setInterval(() => {
+        if (!_AUTH_OTP_MODAL_STATE.abierto || _AUTH_OTP_MODAL_STATE.cooldownSec <= 0) {
+          _limpiarTimerAuthOtpModal();
+          return;
+        }
+        _AUTH_OTP_MODAL_STATE.cooldownSec -= 1;
+        const btnRe = document.getElementById('auth-otp-btn-reenviar');
+        if (btnRe && !_AUTH_OTP_MODAL_STATE.cargando) {
+          if (_AUTH_OTP_MODAL_STATE.cooldownSec > 0) {
+            btnRe.disabled = true;
+            btnRe.textContent = `Reenviar código en ${_AUTH_OTP_MODAL_STATE.cooldownSec}s`;
+          } else {
+            btnRe.disabled = false;
+            btnRe.textContent = '🔄 Reenviar código';
+          }
+        }
+      }, 1000);
+    }
+
+    function abrirModalLoginWhatsappOtp(opciones = {}) {
+      const idLoc = obtenerIdentidadVecinoLocal(STATE.slug) || {};
+      _AUTH_OTP_MODAL_STATE.abierto = true;
+      _AUTH_OTP_MODAL_STATE.paso = 'PASO_TEL';
+      _AUTH_OTP_MODAL_STATE.telefonoRaw = String(opciones.telefono || idLoc.telefono_display || idLoc.telefono_normalizado || '').trim();
+      _AUTH_OTP_MODAL_STATE.telefonoNorm = '';
+      _AUTH_OTP_MODAL_STATE.telefonoDisplay = '';
+      _AUTH_OTP_MODAL_STATE.codigo = '';
+      _AUTH_OTP_MODAL_STATE.registroToken = '';
+      _AUTH_OTP_MODAL_STATE.nombreCompleto = String(idLoc.nombre_completo || '').trim();
+      _AUTH_OTP_MODAL_STATE.error = '';
+      _AUTH_OTP_MODAL_STATE.debugLab = '';
+      _AUTH_OTP_MODAL_STATE.cargando = false;
+      _AUTH_OTP_MODAL_STATE.telAnterior = '';
+      _AUTH_OTP_MODAL_STATE.telNuevo = '';
+      _AUTH_OTP_MODAL_STATE.cambioNombre = '';
+      _AUTH_OTP_MODAL_STATE.cambioMotivo = '';
+
+      const modal = document.getElementById('auth-otp-modal');
+      if (modal) modal.style.display = 'flex';
+      renderModalLoginWhatsappOtp();
+      setTimeout(() => {
+        const inp = document.getElementById('auth-otp-tel-input');
+        if (inp) inp.focus();
+      }, 60);
+    }
+
+    function cerrarModalLoginWhatsappOtp() {
+      if (_AUTH_OTP_MODAL_STATE.cargando) return;
+      _limpiarTimerAuthOtpModal();
+      _AUTH_OTP_MODAL_STATE.abierto = false;
+      const modal = document.getElementById('auth-otp-modal');
+      if (modal) modal.style.display = 'none';
+    }
+
+    function onInputAuthOtpTelModal(val) {
+      _AUTH_OTP_MODAL_STATE.telefonoRaw = val;
+      _AUTH_OTP_MODAL_STATE.error = '';
+      const wa = normalizarWhatsAppAr(val);
+      const btn = document.getElementById('auth-otp-btn-enviar');
+      if (btn) btn.disabled = !wa.ok;
+    }
+
+    function onInputAuthOtpCodigoModal(val) {
+      const clean = String(val || '').replace(/\D+/g, '').slice(0, 6);
+      _AUTH_OTP_MODAL_STATE.codigo = clean;
+      const inp = document.getElementById('auth-otp-code-input');
+      if (inp && inp.value !== clean) inp.value = clean;
+      _AUTH_OTP_MODAL_STATE.error = '';
+      const btn = document.getElementById('auth-otp-btn-verificar');
+      if (btn) btn.disabled = !/^\d{6}$/.test(clean);
+    }
+
+    function renderModalLoginWhatsappOtp() {
+      const box = document.getElementById('auth-otp-modal-content');
+      if (!box) return;
+      const s = _AUTH_OTP_MODAL_STATE;
+      const nombreMarca = STATE.nodo?.nombre_marca || 'nuestra tienda';
+      const waObj = normalizarWhatsAppAr(s.telefonoRaw || '');
+
+      let bodyHtml = '';
+      if (s.paso === 'PASO_TEL') {
+        bodyHtml = `
+          <div style="margin-bottom:12px;">
+            <div style="font-size:0.74rem; font-weight:900; color:var(--brand-dark); text-transform:uppercase;">Paso 1 de 2</div>
+            <h2 style="margin:3px 0 4px 0; font-size:1.22rem; font-weight:900; color:var(--text);">Ingresá con tu WhatsApp</h2>
+            <p style="margin:0; font-size:0.84rem; color:var(--muted); font-weight:700; line-height:1.4;">
+              Te enviamos un código de un solo uso para ver tus pedidos, domicilios y saldo en <strong>${esc(nombreMarca)}</strong>.
+            </p>
+          </div>
+          <div class="form-group" style="margin-bottom:12px;">
+            <label for="auth-otp-tel-input">📱 Tu número de WhatsApp (10 dígitos sin 0 ni 15)</label>
+            <input type="tel" inputmode="tel" id="auth-otp-tel-input" data-testid="auth-otp-tel-input"
+              placeholder="Ej: 221 501 1102"
+              value="${esc(s.telefonoRaw)}"
+              style="font-size:1.05rem; font-weight:800; padding:12px 14px;"
+              oninput="onInputAuthOtpTelModal(this.value)"
+              onkeydown="if(event.key==='Enter'){ event.preventDefault(); onSubmitTelAuthOtp(); }">
+          </div>
+          ${s.error ? `<div style="margin-bottom:10px; padding:9px 12px; border-radius:10px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.82rem; font-weight:800;">${esc(s.error)}</div>` : ''}
+          <button type="button" id="auth-otp-btn-enviar" data-testid="auth-otp-btn-enviar"
+            ${(waObj.ok && !s.cargando) ? '' : 'disabled'}
+            onclick="onSubmitTelAuthOtp()"
+            style="width:100%; padding:13px; border-radius:12px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.95rem; cursor:pointer;">
+            ${s.cargando ? 'Enviando código...' : 'Enviar código por WhatsApp →'}
+          </button>
+          <div style="margin-top:14px; text-align:center;">
+            <button type="button" id="auth-otp-link-cambio-tel" data-testid="auth-otp-link-cambio-tel"
+              onclick="_AUTH_OTP_MODAL_STATE.paso='PASO_CAMBIO_TEL'; _AUTH_OTP_MODAL_STATE.error=''; renderModalLoginWhatsappOtp();"
+              style="background:none; border:none; color:var(--brand-dark); font-family:inherit; font-size:0.82rem; font-weight:800; text-decoration:underline; cursor:pointer;">
+              ¿Cambiaste tu número de celular?
+            </button>
+          </div>
+        `;
+      } else if (s.paso === 'PASO_OTP') {
+        const codigoValido = /^\d{6}$/.test(String(s.codigo || ''));
+        bodyHtml = `
+          <div style="margin-bottom:12px;">
+            <div style="font-size:0.74rem; font-weight:900; color:var(--brand-dark); text-transform:uppercase;">Paso 2 de 2</div>
+            <h2 style="margin:3px 0 4px 0; font-size:1.22rem; font-weight:900; color:var(--text);">Escribí el código de 6 dígitos</h2>
+            <p style="margin:0; font-size:0.84rem; color:var(--muted); font-weight:700; line-height:1.4;">
+              Enviado por WhatsApp al <strong>${esc(s.telefonoDisplay || s.telefonoNorm)}</strong>. Vence en 5 minutos.
+            </p>
+          </div>
+          <div class="form-group" style="margin-bottom:10px;">
+            <label for="auth-otp-code-input">Código de verificación</label>
+            <input type="text" id="auth-otp-code-input" data-testid="auth-otp-code-input"
+              inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]*"
+              placeholder="• • • • • •"
+              value="${esc(s.codigo)}"
+              style="font-size:1.55rem; font-weight:900; text-align:center; letter-spacing:0.35em; padding:12px;"
+              oninput="onInputAuthOtpCodigoModal(this.value)"
+              onkeydown="if(event.key==='Enter'){ event.preventDefault(); onVerifyCodeAuthOtp(); }">
+          </div>
+          ${s.debugLab ? `
+            <div data-testid="auth-otp-modal-lab-chip" style="margin-bottom:10px; padding:8px 12px; border-radius:10px; background:#ecfdf5; border:1px dashed #34d399; color:#065f46; font-size:0.82rem; font-weight:900; text-align:center;">
+              🧪 Código en Modo Laboratorio: <span style="letter-spacing:0.15em;">${esc(s.debugLab)}</span>
+            </div>
+          ` : ''}
+          ${s.error ? `<div style="margin-bottom:10px; padding:9px 12px; border-radius:10px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.82rem; font-weight:800;">${esc(s.error)}</div>` : ''}
+          <button type="button" id="auth-otp-btn-verificar" data-testid="auth-otp-btn-verificar"
+            ${(codigoValido && !s.cargando) ? '' : 'disabled'}
+            onclick="onVerifyCodeAuthOtp()"
+            style="width:100%; padding:13px; border-radius:12px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.95rem; cursor:pointer;">
+            ${s.cargando ? 'Verificando...' : 'Verificar e ingresar ✓'}
+          </button>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-top:12px;">
+            <button type="button" id="auth-otp-btn-reenviar"
+              ${(s.cooldownSec > 0 || s.cargando) ? 'disabled' : ''}
+              onclick="onSubmitTelAuthOtp(true)"
+              style="padding:7px 11px; border-radius:9px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.79rem; font-weight:800; cursor:pointer;">
+              ${s.cooldownSec > 0 ? `Reenviar código en ${s.cooldownSec}s` : '🔄 Reenviar código'}
+            </button>
+            <button type="button" onclick="_AUTH_OTP_MODAL_STATE.paso='PASO_TEL'; _AUTH_OTP_MODAL_STATE.error=''; renderModalLoginWhatsappOtp();"
+              style="background:none; border:none; color:var(--brand-dark); font-family:inherit; font-size:0.8rem; font-weight:800; cursor:pointer;">
+              ← Cambiar número
+            </button>
+          </div>
+        `;
+      } else if (s.paso === 'PASO_NOMBRE') {
+        const nomValido = validarNombreApellidoVecino(s.nombreCompleto).ok;
+        bodyHtml = `
+          <div style="margin-bottom:12px;">
+            <div style="font-size:0.74rem; font-weight:900; color:#15803d; text-transform:uppercase;">✓ WhatsApp verificado</div>
+            <h2 style="margin:3px 0 4px 0; font-size:1.2rem; font-weight:900; color:var(--text);">¿Cómo te llamás?</h2>
+            <p style="margin:0; font-size:0.84rem; color:var(--muted); font-weight:700;">
+              Es tu primera vez en <strong>${esc(nombreMarca)}</strong>. Indicá tu nombre y apellido para crear tu cuenta.
+            </p>
+          </div>
+          <div class="form-group" style="margin-bottom:12px;">
+            <label for="auth-otp-nombre-input">Nombre y apellido *</label>
+            <input type="text" id="auth-otp-nombre-input" data-testid="auth-otp-nombre-input" autocomplete="name"
+              placeholder="Ej: Sofía Fernández"
+              value="${esc(s.nombreCompleto)}"
+              style="font-size:1.02rem; font-weight:800; padding:12px 14px;"
+              oninput="_AUTH_OTP_MODAL_STATE.nombreCompleto=this.value; document.getElementById('auth-otp-btn-completar').disabled=!validarNombreApellidoVecino(this.value).ok;"
+              onkeydown="if(event.key==='Enter'){ event.preventDefault(); onCompleteNombreAuthOtp(); }">
+          </div>
+          ${s.error ? `<div style="margin-bottom:10px; padding:9px 12px; border-radius:10px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.82rem; font-weight:800;">${esc(s.error)}</div>` : ''}
+          <button type="button" id="auth-otp-btn-completar" data-testid="auth-otp-btn-completar"
+            ${(nomValido && !s.cargando) ? '' : 'disabled'}
+            onclick="onCompleteNombreAuthOtp()"
+            style="width:100%; padding:13px; border-radius:12px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.95rem; cursor:pointer;">
+            ${s.cargando ? 'Creando tu cuenta...' : 'Crear mi cuenta e ingresar ✓'}
+          </button>
+        `;
+      } else if (s.paso === 'PASO_CAMBIO_TEL') {
+        bodyHtml = `
+          <div style="margin-bottom:12px;">
+            <h2 style="margin:0 0 4px 0; font-size:1.15rem; font-weight:900; color:var(--text);">📱 ¿Cambiaste tu celular?</h2>
+            <p style="margin:0; font-size:0.82rem; color:var(--muted); font-weight:700; line-height:1.4;">
+              Avisanos tu número anterior y el nuevo. El equipo de <strong>${esc(nombreMarca)}</strong> lo verificará y actualizará tu historial.
+            </p>
+          </div>
+          <div class="form-group" style="margin-bottom:9px;">
+            <label>Número anterior (10 dígitos) *</label>
+            <input type="tel" id="auth-cambio-tel-ant" placeholder="Ej: 221 400 1111" value="${esc(s.telAnterior)}"
+              oninput="_AUTH_OTP_MODAL_STATE.telAnterior=this.value;">
+          </div>
+          <div class="form-group" style="margin-bottom:9px;">
+            <label>Número nuevo (10 dígitos) *</label>
+            <input type="tel" id="auth-cambio-tel-nue" placeholder="Ej: 221 655 2222" value="${esc(s.telNuevo)}"
+              oninput="_AUTH_OTP_MODAL_STATE.telNuevo=this.value;">
+          </div>
+          <div class="form-group" style="margin-bottom:9px;">
+            <label>Tu nombre y apellido *</label>
+            <input type="text" id="auth-cambio-nombre" placeholder="Ej: Laura Martínez" value="${esc(s.cambioNombre)}"
+              oninput="_AUTH_OTP_MODAL_STATE.cambioNombre=this.value;">
+          </div>
+          <div class="form-group" style="margin-bottom:11px;">
+            <label>Nota adicional (opcional)</label>
+            <input type="text" id="auth-cambio-motivo" placeholder="Ej: Cambié la línea hace unos días" value="${esc(s.cambioMotivo)}"
+              oninput="_AUTH_OTP_MODAL_STATE.cambioMotivo=this.value;">
+          </div>
+          ${s.error ? `<div style="margin-bottom:10px; padding:9px 12px; border-radius:10px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.82rem; font-weight:800;">${esc(s.error)}</div>` : ''}
+          <button type="button" ${s.cargando ? 'disabled' : ''} onclick="onSubmitCambioTelefonoOtp()"
+            style="width:100%; padding:12px; border-radius:12px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.92rem; cursor:pointer;">
+            ${s.cargando ? 'Enviando solicitud...' : 'Enviar solicitud de cambio →'}
+          </button>
+          <div style="margin-top:10px; text-align:center;">
+            <button type="button" onclick="_AUTH_OTP_MODAL_STATE.paso='PASO_TEL'; _AUTH_OTP_MODAL_STATE.error=''; renderModalLoginWhatsappOtp();"
+              style="background:none; border:none; color:var(--brand-dark); font-family:inherit; font-size:0.82rem; font-weight:800; cursor:pointer;">
+              ← Volver al ingreso
+            </button>
+          </div>
+        `;
+      } else if (s.paso === 'PASO_CAMBIO_OK') {
+        bodyHtml = `
+          <div style="text-align:center; padding:12px 6px;">
+            <div style="font-size:2.3rem; margin-bottom:8px;">✅</div>
+            <h2 style="margin:0 0 6px 0; font-size:1.18rem; font-weight:900; color:#15803d;">Solicitud recibida</h2>
+            <p style="margin:0 0 16px 0; font-size:0.86rem; color:var(--muted); font-weight:700; line-height:1.45;">
+              El equipo de <strong>${esc(nombreMarca)}</strong> revisará tu pedido de cambio de número y actualizará tu cuenta a la brevedad.
+            </p>
+            <button type="button" onclick="cerrarModalLoginWhatsappOtp()"
+              style="width:100%; padding:12px; border-radius:12px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; cursor:pointer;">
+              Entendido
+            </button>
+          </div>
+        `;
+      }
+
+      box.innerHTML = `
+        <div style="display:flex; justify-content:flex-end; margin-bottom:2px;">
+          <button type="button" onclick="cerrarModalLoginWhatsappOtp()" aria-label="Cerrar"
+            style="width:32px; height:32px; border-radius:8px; border:none; background:var(--surface-warm); color:var(--muted); font-size:1.25rem; line-height:1; cursor:pointer;">&times;</button>
+        </div>
+        ${bodyHtml}
+      `;
+    }
+
+    async function onSubmitTelAuthOtp(esReenvio = false) {
+      const s = _AUTH_OTP_MODAL_STATE;
+      if (s.cargando) return;
+      const wa = normalizarWhatsAppAr(s.telefonoRaw || '');
+      if (!wa.ok) {
+        s.error = wa.error;
+        renderModalLoginWhatsappOtp();
+        return;
+      }
+      s.cargando = true;
+      s.error = '';
+      renderModalLoginWhatsappOtp();
+
+      try {
+        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/solicitar-codigo`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            telefono: wa.local10,
+            auth_challenge: STATE.authChallenge || '',
+            visitor_id: obtenerVisitorIdTienda()
+          })
+        });
+        const data = await resp.json().catch(() => ({}));
+        s.cargando = false;
+        if (!resp.ok || !data.ok) {
+          s.error = data.error || 'No pudimos enviar el código por WhatsApp.';
+          if (data.retry_after_sec) _iniciarCooldownAuthOtpModal(Number(data.retry_after_sec));
+          renderModalLoginWhatsappOtp();
+          return;
+        }
+        if (data.fallback_alta_permitido) {
+          s.error = data.mensaje || 'Nuestro envío de WhatsApp está momentáneamente demorado. Podés iniciar tu compra desde el carrito sin esperar el código.';
+          renderModalLoginWhatsappOtp();
+          return;
+        }
+        s.telefonoNorm = wa.local10;
+        s.telefonoDisplay = data.telefono_display || wa.display;
+        if (!esReenvio) s.codigo = '';
+        s.debugLab = data.debug_otp_laboratorio ? String(data.debug_otp_laboratorio) : '';
+        s.paso = 'PASO_OTP';
+        _iniciarCooldownAuthOtpModal(Number(data.cooldown_segundos || 60));
+        renderModalLoginWhatsappOtp();
+        setTimeout(() => {
+          const inp = document.getElementById('auth-otp-code-input');
+          if (inp) inp.focus();
+        }, 60);
+      } catch (_) {
+        s.cargando = false;
+        s.error = 'Error de conexión al enviar el código.';
+        renderModalLoginWhatsappOtp();
+      }
+    }
+
+    async function _finalizarIngresoVecinoOtp(data) {
+      STATE.portalToken = String(data.portal_token || '').trim();
+      const vec = data.vecino || {};
+      guardarIdentidadVecinoLocal({
+        portal_token: STATE.portalToken,
+        telefono_normalizado: vec.telefono_normalizado || _AUTH_OTP_MODAL_STATE.telefonoNorm || '',
+        telefono_display: vec.telefono_display || _AUTH_OTP_MODAL_STATE.telefonoDisplay || '',
+        nombre_completo: vec.nombre_completo || '',
+        domicilios_libreta: Array.isArray(data.domicilios_libreta) ? data.domicilios_libreta : []
+      }, STATE.slug);
+      _limpiarTimerAuthOtpModal();
+      _AUTH_OTP_MODAL_STATE.abierto = false;
+      const modal = document.getElementById('auth-otp-modal');
+      if (modal) modal.style.display = 'none';
+      cargarLibretaRemotaVecino(STATE.slug, STATE.portalToken).catch(() => {});
+      await activarVistaMiCuenta();
+    }
+
+    async function onVerifyCodeAuthOtp() {
+      const s = _AUTH_OTP_MODAL_STATE;
+      if (s.cargando) return;
+      const clean = String(s.codigo || '').replace(/\D+/g, '').slice(0, 6);
+      if (!/^\d{6}$/.test(clean)) {
+        s.error = 'Ingresá los 6 dígitos que recibiste por WhatsApp.';
+        renderModalLoginWhatsappOtp();
+        return;
+      }
+      s.cargando = true;
+      s.error = '';
+      renderModalLoginWhatsappOtp();
+
+      try {
+        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/verificar-codigo`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            telefono: s.telefonoNorm || normalizarWhatsAppAr(s.telefonoRaw).local10,
+            codigo: clean,
+            visitor_id: obtenerVisitorIdTienda()
+          })
+        });
+        const data = await resp.json().catch(() => ({}));
+        s.cargando = false;
+        if (!resp.ok || !data.ok) {
+          s.error = data.error || 'Código incorrecto o expirado.';
+          renderModalLoginWhatsappOtp();
+          return;
+        }
+        if (data.requiere_nombre && data.registro_token) {
+          s.registroToken = data.registro_token;
+          s.paso = 'PASO_NOMBRE';
+          renderModalLoginWhatsappOtp();
+          setTimeout(() => {
+            const inp = document.getElementById('auth-otp-nombre-input');
+            if (inp) inp.focus();
+          }, 60);
+          return;
+        }
+        await _finalizarIngresoVecinoOtp(data);
+      } catch (_) {
+        s.cargando = false;
+        s.error = 'Error de conexión al verificar el código.';
+        renderModalLoginWhatsappOtp();
+      }
+    }
+
+    async function onCompleteNombreAuthOtp() {
+      const s = _AUTH_OTP_MODAL_STATE;
+      if (s.cargando) return;
+      const valNom = validarNombreApellidoVecino(s.nombreCompleto);
+      if (!valNom.ok) {
+        s.error = valNom.error;
+        renderModalLoginWhatsappOtp();
+        return;
+      }
+      s.cargando = true;
+      s.error = '';
+      renderModalLoginWhatsappOtp();
+
+      try {
+        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/verificar-codigo`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            registro_token: s.registroToken,
+            nombre_completo: valNom.nombreLimpio,
+            visitor_id: obtenerVisitorIdTienda()
+          })
+        });
+        const data = await resp.json().catch(() => ({}));
+        s.cargando = false;
+        if (!resp.ok || !data.ok || !data.portal_token) {
+          s.error = data.error || 'No se pudo completar tu registro.';
+          renderModalLoginWhatsappOtp();
+          return;
+        }
+        await _finalizarIngresoVecinoOtp(data);
+      } catch (_) {
+        s.cargando = false;
+        s.error = 'Error de conexión al crear tu cuenta.';
+        renderModalLoginWhatsappOtp();
+      }
+    }
+
+    async function onSubmitCambioTelefonoOtp() {
+      const s = _AUTH_OTP_MODAL_STATE;
+      if (s.cargando) return;
+      s.cargando = true;
+      s.error = '';
+      renderModalLoginWhatsappOtp();
+
+      try {
+        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/solicitar-cambio-telefono`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            telefono_anterior: s.telAnterior,
+            telefono_nuevo: s.telNuevo,
+            nombre_informado: s.cambioNombre,
+            motivo: s.cambioMotivo,
+            visitor_id: obtenerVisitorIdTienda()
+          })
+        });
+        const data = await resp.json().catch(() => ({}));
+        s.cargando = false;
+        if (!resp.ok || !data.ok) {
+          s.error = data.error || 'Revisá los datos ingresados.';
+          renderModalLoginWhatsappOtp();
+          return;
+        }
+        s.paso = 'PASO_CAMBIO_OK';
+        renderModalLoginWhatsappOtp();
+      } catch (_) {
+        s.cargando = false;
+        s.error = 'Error de conexión al enviar la solicitud.';
+        renderModalLoginWhatsappOtp();
+      }
+    }
+
+    function cerrarSesionCelularTienda() {
+      detenerPollingMiCuenta();
+      STATE.portalToken = '';
+      STATE.miCuentaData = null;
+      STATE.miCuentaLastFingerprint = '';
+      STATE.domiciliosGuardados = [];
+      STATE.domiciliosLibreta = [];
+      window._savedVecinoNombre = '';
+      window._savedVecinoTel = '';
+      window._savedVecinoDir = '';
+      window._savedVecinoRef = '';
+      try {
+        localStorage.removeItem(_storageKeyMiCuentaToken(STATE.slug));
+        localStorage.removeItem(_storageKeyIdentidadVecino(STATE.slug));
+        localStorage.removeItem(_storageKeyPedidosVecino());
+      } catch (_) {}
+      irACatalogoDesdeMiCuenta();
+      actualizarBotonesCabeceraMiCuenta();
+      refrescarBannerPedidosRecientes();
+      try { renderizarDrawerNodoTienda(); } catch (_) {}
     }
   </script>
 </body>

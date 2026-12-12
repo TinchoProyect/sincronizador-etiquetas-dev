@@ -15,7 +15,14 @@ const lamdaImagenesBaseService = require('../services/lamdaImagenesBaseService')
 const costosGrafoService = require('../services/costosGrafoService');
 const nodosCatalogoBaseSeederService = require('../services/nodosCatalogoBaseSeederService');
 const libretaDomiciliosService = require('../services/nodosLibretaDomiciliosService');
+const nodosAuthOtpService = require('../services/nodosAuthOtpService');
 const dbProduccion = require('../config/database');
+
+function extraerIpClienteNodos(req) {
+    const cf = req?.headers?.['cf-connecting-ip'];
+    const xff = req?.headers?.['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',')[0] : '';
+    return String(cf || xff || req?.ip || 'unknown').trim().slice(0, 80) || 'unknown';
+}
 
 const uploadFotoNodoMemoria = multer({
     storage: multer.memoryStorage(),
@@ -1736,6 +1743,17 @@ router.get('/portal/:slug', async (req, res, next) => {
                 nombre_completo: req.gestorAuthCtx.nombre_completo || null
             };
         }
+        if (data && data.nodo && data.nodo.id) {
+            data.auth_challenge = nodosAuthOtpService.emitirChallengeAuthTienda({
+                nodoId: data.nodo.id,
+                slug: data.nodo.slug
+            });
+            data.auth_config = {
+                otp_requerido_alta: data.nodo.otp_requerido_alta !== false,
+                ttl_segundos: nodosAuthOtpService.OTP_TTL_SEGUNDOS,
+                cooldown_segundos: nodosAuthOtpService.OTP_COOLDOWN_SEGUNDOS
+            };
+        }
         res.json({ ok: true, ...data });
     } catch (error) {
         console.error('❌ [NodosRoutes] Error en GET /portal/:slug:', error);
@@ -2615,12 +2633,79 @@ router.get('/gestor/:nodoId/compradores', autenticarGestorSiPublicoOToken, async
 });
 
 /**
+ * Autenticación pública Marca Blanca por WhatsApp + OTP (solicitar código, verificar código, cambio de número)
+ */
+router.post('/tienda/:slug/auth/solicitar-codigo', async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const data = await nodosAuthOtpService.solicitarCodigoOtpTienda(req.params.slug, req.body || {}, {
+            ip_origen: extraerIpClienteNodos(req),
+            visitor_id: req.body?.visitor_id || req.headers['x-visitor-id'] || ''
+        });
+        res.json(data);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /tienda/:slug/auth/solicitar-codigo:', error.message);
+        const bodyErr = { ok: false, error: error.message };
+        if (error.code) bodyErr.code = error.code;
+        if (error.retry_after_sec) bodyErr.retry_after_sec = error.retry_after_sec;
+        res.status(error.statusCode || 400).json(bodyErr);
+    }
+});
+
+router.post('/tienda/:slug/auth/verificar-codigo', async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const data = await nodosAuthOtpService.verificarCodigoOtpTienda(req.params.slug, req.body || {});
+        const vid = String(req.body?.visitor_id || req.headers['x-visitor-id'] || '').trim();
+        if (vid && data?.vecino?.id) {
+            nodosAnaliticaService.vincularVisitanteConVecino({
+                visitorId: vid,
+                nodoId: null,
+                vecinoId: data.vecino.id,
+                vecinoNombre: data.vecino.nombre_completo,
+                vecinoTelefono: data.vecino.telefono_whatsapp,
+                identificadoVia: 'WHATSAPP_OTP',
+                ipOrigen: extraerIpClienteNodos(req),
+                userAgent: req.headers['user-agent'] || ''
+            }).catch(() => {});
+        }
+        res.json(data);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /tienda/:slug/auth/verificar-codigo:', error.message);
+        const bodyErr = { ok: false, error: error.message };
+        if (error.code) bodyErr.code = error.code;
+        if (error.intentos_restantes !== undefined) bodyErr.intentos_restantes = error.intentos_restantes;
+        res.status(error.statusCode || 400).json(bodyErr);
+    }
+});
+
+router.post('/tienda/:slug/auth/solicitar-cambio-telefono', limitarConsultasPublicasSeguimiento, async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const data = await nodosAuthOtpService.solicitarCambioTelefonoTienda(req.params.slug, req.body || {}, {
+            ip_origen: extraerIpClienteNodos(req),
+            visitor_id: req.body?.visitor_id || req.headers['x-visitor-id'] || ''
+        });
+        res.json(data);
+    } catch (error) {
+        const bodyErr = { ok: false, error: error.message };
+        if (error.code) bodyErr.code = error.code;
+        res.status(error.statusCode || 400).json(bodyErr);
+    }
+});
+
+/**
  * POST /api/produccion/nodos/tienda/:slug/pedido
  * Registra el pedido de un vecino desde la Tienda Marca Blanca
  */
 router.post('/tienda/:slug/pedido', limitarPedidosPublicos, async (req, res) => {
     try {
-        const resultado = await nodosService.crearPedidoVecinoTienda(req.params.slug, req.body || {});
+        const portalTokenHdr = libretaDomiciliosService.extraerPortalTokenRequest(req);
+        const payloadPed = {
+            ...(req.body || {}),
+            ...(portalTokenHdr ? { portal_token: portalTokenHdr } : {})
+        };
+        const resultado = await nodosService.crearPedidoVecinoTienda(req.params.slug, payloadPed);
         res.json({ ok: true, ...resultado });
     } catch (error) {
         console.error('❌ [NodosRoutes] Error en POST /tienda/:slug/pedido:', error);
@@ -3510,6 +3595,52 @@ async function construirPayloadQrNodo(nodo, baseMovil, req = null) {
 }
 
 /**
+ * GET /api/produccion/nodos/tienda/:slug/mi-cuenta
+ * PUT /api/produccion/nodos/tienda/:slug/mi-cuenta/domicilios
+ * Endpoints modernos por header `x-portal-token` (sin exponer portal_token en URL).
+ */
+router.get('/tienda/:slug/mi-cuenta', async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const portalToken = libretaDomiciliosService.extraerPortalTokenRequest(req);
+        const data = await nodosService.obtenerPortalCuentaVecinoMarcaBlanca(req.params.slug, portalToken);
+        const vid = String(req.query.vid || '').trim();
+        if (vid && data?.vecino) {
+            nodosAnaliticaService.vincularVisitanteConVecino({
+                visitorId: vid,
+                nodoId: data.nodo?.id || null,
+                vecinoId: data.vecino.id,
+                vecinoNombre: data.vecino.nombre_completo,
+                vecinoTelefono: data.vecino.telefono_whatsapp,
+                identificadoVia: 'MI_CUENTA',
+                ipOrigen: extraerIpClienteNodos(req),
+                userAgent: req.headers['user-agent'] || ''
+            }).catch(() => {});
+        }
+        res.json({ ok: true, ...data });
+    } catch (error) {
+        const bodyErr = { ok: false, error: error.message };
+        if (error.code) bodyErr.code = error.code;
+        res.status(error.statusCode || 400).json(bodyErr);
+    }
+});
+
+router.put('/tienda/:slug/mi-cuenta/domicilios', async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const portalToken = libretaDomiciliosService.extraerPortalTokenRequest(req);
+        const resultado = await nodosService.actualizarDomiciliosGuardadosVecino(
+            req.params.slug,
+            portalToken,
+            req.body || {}
+        );
+        res.json(resultado);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, ...(error.code ? { code: error.code } : {}), error: error.message });
+    }
+});
+
+/**
  * GET /api/produccion/nodos/tienda/:slug/mi-cuenta/:portalToken
  * Portal personal 100% Marca Blanca del Vecino ("Mi Cuenta / Mis Pedidos"):
  * saldo al día / pendiente, pedido en curso con seguimiento en vivo, recibos digitales e historial.
@@ -3536,7 +3667,9 @@ router.get('/tienda/:slug/mi-cuenta/:portalToken', async (req, res) => {
         }
         res.json({ ok: true, ...data });
     } catch (error) {
-        res.status(400).json({ ok: false, error: error.message });
+        const bodyErr = { ok: false, error: error.message };
+        if (error.code) bodyErr.code = error.code;
+        res.status(error.statusCode || 400).json(bodyErr);
     }
 });
 
@@ -4935,6 +5068,9 @@ router.post('/comunicaciones/pedido/:pedidoId/aviso-pago-enviar', bloquearEnDomi
 // ==========================================
 router.get('/clientes-finales', bloquearEnHostPublicoTienda, async (req, res) => {
     try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
         const data = await nodosService.listarClientesFinalesNodos(req.query || {});
         return res.json(data);
     } catch (error) {
@@ -4943,8 +5079,37 @@ router.get('/clientes-finales', bloquearEnHostPublicoTienda, async (req, res) =>
     }
 });
 
+router.get('/clientes-finales/cambios-telefono', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const data = await nodosService.listarSolicitudesCambioTelefonoNodos(req.query || {});
+        return res.json(data);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en GET /clientes-finales/cambios-telefono:', error);
+        return res.status(error.statusCode || 500).json({ ok: false, error: error.message });
+    }
+});
+
+router.post('/clientes-finales/cambios-telefono/:id/descartar', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const data = await nodosService.descartarSolicitudCambioTelefonoNodo(req.params.id, req.body || {});
+        return res.json(data);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /clientes-finales/cambios-telefono/:id/descartar:', error);
+        return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
 router.get('/clientes-finales/:vecinoId/ficha', bloquearEnHostPublicoTienda, async (req, res) => {
     try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
         const data = await nodosService.obtenerFichaClienteFinalNodo(req.params.vecinoId);
         return res.json(data);
     } catch (error) {
@@ -4955,11 +5120,30 @@ router.get('/clientes-finales/:vecinoId/ficha', bloquearEnHostPublicoTienda, asy
 
 router.patch('/clientes-finales/:vecinoId', bloquearEnHostPublicoTienda, async (req, res) => {
     try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
         const data = await nodosService.actualizarDatosAdminClienteFinalNodo(req.params.vecinoId, req.body || {});
         return res.json(data);
     } catch (error) {
         console.error('❌ [NodosRoutes] Error en PATCH /clientes-finales/:vecinoId:', error);
-        return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+        return res.status(error.statusCode || 400).json({ ok: false, ...(error.code ? { code: error.code } : {}), error: error.message });
+    }
+});
+
+router.post('/clientes-finales/:vecinoId/migrar-telefono', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const data = await nodosService.migrarOFusionarTelefonoClienteFinalNodo(req.params.vecinoId, req.body || {});
+        return res.json(data);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /clientes-finales/:vecinoId/migrar-telefono:', error);
+        const bodyErr = { ok: false, error: error.message };
+        if (error.code) bodyErr.code = error.code;
+        if (error.colision) bodyErr.colision = error.colision;
+        return res.status(error.statusCode || 400).json(bodyErr);
     }
 });
 

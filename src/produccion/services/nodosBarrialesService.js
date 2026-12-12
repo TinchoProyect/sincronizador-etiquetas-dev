@@ -44,6 +44,16 @@ const {
 } = require('./nodosAnaliticaService');
 const nodosStockRespaldoService = require('./nodosStockRespaldoService');
 const nodosPostventaService = require('./nodosPostventaService');
+const nodosAuthOtpService = require('./nodosAuthOtpService');
+const {
+    normalizarWhatsappArgentina,
+    normalizarTelefonoVecinoNodo,
+    validarWhatsappArgentino10,
+    validarNombreApellidoVecino,
+    formatearCodigoVecinoNodo,
+    generarPortalTokenVecinoNodo,
+    esSesionPortalTokenVigente
+} = require('../utils/nodosIdentidadHelpers');
 const {
     construirTextoBusquedaArticulo,
     construirSqlLateralLexicoBunker
@@ -316,51 +326,6 @@ function normalizarConfigRetiroLocal(raw = {}, nodoFallback = {}) {
  * - Acepta entradas con `+54 9`, `0` inicial de área, `15` pegado después del código de área (2, 3 o 4 dígitos), guiones o espacios.
  * - Si el valor viene vacío devuelve `{ ok: true, valor: '', display: '' }` (100% opcional).
  */
-function normalizarWhatsappArgentina(raw = '') {
-    const txt = String(raw ?? '').trim();
-    if (!txt) {
-        return { ok: true, valor: '', display: '', local10: '' };
-    }
-    let d = txt.replace(/\D+/g, '');
-    if (d.startsWith('0054')) d = d.slice(2);
-    if (d.startsWith('549') && d.length >= 12) {
-        d = d.slice(3);
-    } else if (d.startsWith('54') && d.length >= 12) {
-        d = d.slice(2);
-    }
-    if (d.startsWith('0')) {
-        d = d.slice(1);
-    }
-    // Quitar prefijo móvil `15` pegado después del código de área (2, 3 o 4 dígitos -> total 12 dígitos)
-    if (d.length === 12) {
-        if (d.startsWith('1115')) {
-            d = '11' + d.slice(4);
-        } else if (d.slice(3, 5) === '15') {
-            d = d.slice(0, 3) + d.slice(5);
-        } else if (d.slice(4, 6) === '15') {
-            d = d.slice(0, 4) + d.slice(6);
-        }
-    }
-    // Caso `9` suelto adelante de los 10 dígitos
-    if (d.length === 11 && d.startsWith('9')) {
-        d = d.slice(1);
-    }
-    if (!/^[1-9]\d{9}$/.test(d) || d.startsWith('15')) {
-        return {
-            ok: false,
-            valor: '',
-            display: '',
-            local10: '',
-            error: 'Ingresá un celular argentino válido de 10 dígitos (código de área + número, sin 0 ni 15). Ej: 221 670-2981 o 11 5555-4444.'
-        };
-    }
-    const valor = `549${d}`;
-    const display = d.startsWith('11')
-        ? `+54 9 11 ${d.slice(2, 6)}-${d.slice(6)}`
-        : `+54 9 ${d.slice(0, 3)} ${d.slice(3, 6)}-${d.slice(6)}`;
-    return { ok: true, valor, display, local10: d };
-}
-
 /**
  * Normaliza y valida una casilla de correo electrónico oficial de marca (100% opcional).
  */
@@ -4322,101 +4287,6 @@ async function activarCuentaMadreUnificadaNodo(runnerOrNull = null, opciones = {
     }
 }
 
-/**
- * Normaliza en forma canónica un número telefónico móvil/fijo argentino de 10 dígitos
- * (ej: "+54 9 221 501-1101", "0221-15-5011101" y "221 501-1101" convergen todos en "2215011101").
- */
-function normalizarTelefonoVecinoNodo(rawTel = '') {
-    let d = String(rawTel || '').replace(/\D+/g, '');
-    if (!d) return '';
-
-    const estandar = normalizarWhatsappArgentina(d);
-    if (estandar.ok && estandar.local10) {
-        return estandar.local10;
-    }
-
-    if (d.startsWith('00549') && d.length >= 14) {
-        d = d.slice(5);
-    } else if (d.startsWith('0054') && d.length >= 13) {
-        d = d.slice(4);
-    } else if (d.startsWith('549') && d.length >= 12) {
-        d = d.slice(3);
-    } else if (d.startsWith('54') && d.length >= 11) {
-        d = d.slice(2);
-    }
-
-    if (d.startsWith('0') && d.length >= 11) {
-        d = d.slice(1);
-    }
-
-    if (d.length === 12) {
-        if (d.startsWith('1115')) {
-            d = '11' + d.slice(4);
-        } else if (/^[23]\d{2}15\d{7}$/.test(d)) {
-            d = d.slice(0, 3) + d.slice(5);
-        } else if (/^[23]\d{3}15\d{6}$/.test(d)) {
-            d = d.slice(0, 4) + d.slice(6);
-        }
-    }
-
-    if (d.length === 11 && d.startsWith('9')) {
-        d = d.slice(1);
-    }
-
-    return d;
-}
-
-function validarWhatsappArgentino10(rawTel = '') {
-    const d = normalizarTelefonoVecinoNodo(rawTel);
-    if (!/^[1-9]\d{9}$/.test(d) || d.startsWith('15')) {
-        return {
-            ok: false,
-            local10: '',
-            wa549: '',
-            error: 'Ingresá un número de WhatsApp argentino válido de 10 dígitos con código de área sin 0 ni 15 (ej: 221 456 7890).'
-        };
-    }
-    return {
-        ok: true,
-        local10: d,
-        wa549: `549${d}`,
-        error: ''
-    };
-}
-
-const CONECTORES_NOMBRE_VECINO = new Set([
-    'de', 'del', 'la', 'las', 'los', 'y', 'e', 'da', 'di', 'do', 'dos', 'san', 'santa', 'van', 'von'
-]);
-
-function validarNombreApellidoVecino(rawNombre = '') {
-    const limpio = String(rawNombre || '').trim().replace(/\s+/g, ' ');
-    if (!limpio) {
-        return { ok: false, nombreLimpio: '', error: 'Sumá nombre y apellido para identificar tu pedido.' };
-    }
-    const tokens = limpio.split(' ').filter(Boolean);
-    const significativos = [];
-    for (const tok of tokens) {
-        const cleanTok = tok.replace(/^['’.-]+|['’.-]+$/g, '');
-        if (!cleanTok) continue;
-        if (/\d/.test(cleanTok) || !/^[\p{L}'’.-]+$/u.test(cleanTok)) {
-            return { ok: false, nombreLimpio: limpio, error: 'Ingresá nombre y apellido reales sin números ni símbolos extraños.' };
-        }
-        const letras = (cleanTok.match(/\p{L}/gu) || []).length;
-        const lower = cleanTok.toLowerCase();
-        if (CONECTORES_NOMBRE_VECINO.has(lower)) {
-            continue;
-        }
-        if (letras < 2) {
-            return { ok: false, nombreLimpio: limpio, error: 'Sumá tu nombre y apellido completos (sin iniciales sueltas).' };
-        }
-        significativos.push(cleanTok);
-    }
-    if (significativos.length < 2) {
-        return { ok: false, nombreLimpio: limpio, error: 'Sumá nombre y apellido para identificar tu pedido.' };
-    }
-    return { ok: true, nombreLimpio: limpio, error: '' };
-}
-
 function validarDireccionBarrialVecino(rawDir = '', sinNumero = false) {
     let dir = String(rawDir || '').trim().replace(/\s+/g, ' ');
     if (sinNumero && dir.length >= 2 && !/\b(s\s*\/\s*n|sin\s+n[uú]mero)\b/i.test(dir)) {
@@ -4441,12 +4311,6 @@ function validarDireccionBarrialVecino(rawDir = '', sinNumero = false) {
         };
     }
     return { ok: true, direccionNormalizada: dir, error: '' };
-}
-
-function formatearCodigoVecinoNodo(nodoId, vecinoId) {
-    const nPad = String(Number(nodoId || 1)).padStart(2, '0');
-    const vPad = String(Number(vecinoId || 1)).padStart(4, '0');
-    return `VEC-N${nPad}-${vPad}`;
 }
 
 /**
@@ -13449,6 +13313,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             modo_vidriera_tienda: modoVidrieraNodo,
             modo_prueba: Boolean(nodo.modo_prueba),
             modo_prueba_activado_at: nodo.modo_prueba_activado_at || null,
+            otp_requerido_alta: nodo.otp_requerido_alta !== false,
             gestor_nombre: perfilPublicoTienda.nombre_contacto_efectivo,
             nombre_contacto_efectivo: perfilPublicoTienda.nombre_contacto_efectivo,
             gestor_telefono: perfilPublicoTienda.whatsapp_tienda_efectivo,
@@ -15064,10 +14929,13 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             ? String(payload.gps_origen || postalRaw?.gps_origen || 'VECINO_GPS').trim().slice(0, 30)
             : null;
 
+        const portalTokenReq = String(payload.portal_token || '').trim();
         const vecPrevRes = await client.query(
             `SELECT id, direccion_calle, entrecalles_referencia, latitud, longitud, gps_origen, gps_verificado_gestor,
                     tipo_domicilio, domicilio_tipo_otro, domicilio_calle, domicilio_altura, domicilio_sin_numero,
-                    domicilio_piso_depto, domicilio_entrecalles, domicilio_referencia, domicilios_guardados
+                    domicilio_piso_depto, domicilio_entrecalles, domicilio_referencia, domicilios_guardados,
+                    portal_token, portal_token_emitido_at, ultimo_acceso_at, telefono_verificado_at,
+                    pendiente_verificacion_otp, auth_provider, updated_at, created_at
              FROM public.nodos_vecinos
              WHERE nodo_id = $1::int AND telefono_normalizado = $2
              LIMIT 1
@@ -15075,6 +14943,36 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             [nodo.id, telNormVecino]
         );
         const vecPrevio = vecPrevRes.rows[0] || null;
+
+        let altaPorFallbackWaOffline = false;
+        if (vecPrevio) {
+            const tokenCoincide = Boolean(
+                portalTokenReq &&
+                vecPrevio.portal_token &&
+                portalTokenReq === String(vecPrevio.portal_token).trim()
+            );
+            const sesionVigente = tokenCoincide && esSesionPortalTokenVigente(vecPrevio);
+            if (!sesionVigente) {
+                const errAuth = new Error(
+                    tokenCoincide
+                        ? 'Tu sesión venció por inactividad. Validá tu WhatsApp con un código de 6 dígitos para continuar.'
+                        : 'Ese WhatsApp ya tiene una cuenta en esta tienda. Ingresá el código de 6 dígitos que enviamos a tu celular para proteger tus datos.'
+                );
+                errAuth.statusCode = 401;
+                errAuth.code = tokenCoincide ? 'SESION_EXPIRADA_OTP_REQUERIDO' : 'OTP_REQUERIDO_CUENTA_EXISTENTE';
+                throw errAuth;
+            }
+        } else if (nodo.otp_requerido_alta !== false) {
+            const dispWa = await nodosAuthOtpService.consultarDisponibilidadWhatsappOtp(payload._otp_test_opts || {});
+            if (dispWa && dispWa.fallback_permitido) {
+                altaPorFallbackWaOffline = true;
+            } else {
+                const errOtpAlta = new Error('Validá tu WhatsApp con el código de 6 dígitos para confirmar tu pedido.');
+                errOtpAlta.statusCode = 401;
+                errOtpAlta.code = 'OTP_REQUERIDO_ALTA';
+                throw errOtpAlta;
+            }
+        }
         const normNuevaDir = _normalizarTextoDirCoordenadas(dirVecino);
         const normPrevDir = _normalizarTextoDirCoordenadas(vecPrevio?.direccion_calle || '');
         const cambioDireccionEnvio = modalidad === 'ENVIO_BARRIAL' && Boolean(vecPrevio) && (
@@ -15206,6 +15104,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                     domicilio_entrecalles = CASE WHEN $10::boolean THEN $18::varchar ELSE domicilio_entrecalles END,
                     domicilio_referencia = CASE WHEN $10::boolean THEN $19::varchar ELSE domicilio_referencia END,
                     domicilios_guardados = $20::jsonb,
+                    ultimo_acceso_at = NOW(),
                     activo = true,
                     updated_at = NOW()
                  WHERE id = $1
@@ -15234,6 +15133,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 ]
             );
         } else {
+            const tokenNuevoFallback = generarPortalTokenVecinoNodo();
             upVec = await client.query(
                 `INSERT INTO public.nodos_vecinos (
                     nodo_id, nombre_completo, telefono_whatsapp, telefono_normalizado,
@@ -15241,13 +15141,17 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                     latitud, longitud, gps_origen, gps_verificado_gestor, gps_updated_at,
                     tipo_domicilio, domicilio_tipo_otro, domicilio_calle, domicilio_altura,
                     domicilio_sin_numero, domicilio_piso_depto, domicilio_entrecalles, domicilio_referencia,
-                    domicilios_guardados, activo, es_simulacion
+                    domicilios_guardados, activo, es_simulacion,
+                    portal_token, portal_token_emitido_at, ultimo_acceso_at,
+                    pendiente_verificacion_otp, auth_provider
                  ) VALUES (
                     $1, $2, $3, $4,
                     $5, $6, $7,
                     $8::numeric, $9::numeric, $10::varchar, false, CASE WHEN $8::numeric IS NOT NULL THEN NOW() ELSE NULL END,
                     $11, $12, $13, $14, $15, $16, $17, $18,
-                    $19::jsonb, true, $20::boolean
+                    $19::jsonb, true, $20::boolean,
+                    $21, NOW(), NOW(),
+                    $22::boolean, CASE WHEN $22::boolean THEN 'FALLBACK_WA_OFFLINE' ELSE 'TIENDA_ALTA' END
                  )
                  RETURNING id, codigo_vecino, portal_token`,
                 [
@@ -15270,7 +15174,9 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                     domEspejoBarrial ? domEspejoBarrial.domicilio_entrecalles : null,
                     domEspejoBarrial ? domEspejoBarrial.domicilio_referencia : null,
                     JSON.stringify(domiciliosGuardadosFinal),
-                    esSimulacion
+                    esSimulacion,
+                    tokenNuevoFallback,
+                    altaPorFallbackWaOffline
                 ]
             );
         }
@@ -15780,6 +15686,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
         delete pedidoPublicoRet.estado_delivery_lamda;
 
         return {
+            fallback_wa_offline: altaPorFallbackWaOffline,
             pedido: pedidoPublicoRet,
             nodo_pago_info: {
                 nombre_marca: nodo.nombre_marca,
@@ -29434,10 +29341,6 @@ async function actualizarRadarRepartoGestor(nodoId, payload = {}) {
 // PORTAL PERSONAL MARCA BLANCA ("MI CUENTA / MIS PEDIDOS") Y ACCESOS QR
 // ============================================================================
 
-function generarPortalTokenVecinoNodo() {
-    return crypto.randomBytes(14).toString('hex');
-}
-
 function generarGestorTokenNodo() {
     return 'ngt_' + crypto.randomBytes(20).toString('hex');
 }
@@ -30331,6 +30234,9 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
                 nv.domicilio_sin_numero, nv.domicilio_piso_depto, nv.domicilio_entrecalles, nv.domicilio_referencia,
                 nv.domicilios_guardados, nv.latitud, nv.longitud, nv.gps_origen,
                 nv.saldo_actual,
+                nv.portal_token, nv.portal_token_emitido_at, nv.ultimo_acceso_at,
+                nv.telefono_verificado_at, nv.pendiente_verificacion_otp, nv.auth_provider,
+                nv.created_at, nv.updated_at,
                 nm.slug AS nm_slug, nm.slug_historico, nm.nombre_marca, nm.bajada_marca, nm.subtitulo_marca,
                 nm.gestor_nombre, nm.gestor_telefono, nm.barrio_zona, nm.direccion_retiro,
                 nm.color_primario, nm.tema_visual, nm.logo_original_base64,
@@ -30351,11 +30257,20 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
     );
 
     if (vecRes.rows.length === 0) {
-        throw new Error('No encontramos una cuenta vecinal asociada a este enlace.');
+        const errNotFound = new Error('No encontramos una cuenta vecinal asociada a este enlace.');
+        errNotFound.statusCode = 404;
+        throw errNotFound;
     }
 
     const row = vecRes.rows[0];
+    if (!esSesionPortalTokenVigente(row)) {
+        const errExp = new Error('Tu sesión venció por inactividad. Validá tu WhatsApp para volver a ingresar.');
+        errExp.statusCode = 401;
+        errExp.code = 'SESION_EXPIRADA_OTP_REQUERIDO';
+        throw errExp;
+    }
     const vid = Number(row.id);
+    await nodosAuthOtpService.tocarUltimoAccesoVecino(db, vid, row.ultimo_acceso_at);
     const cfgBancoPortal = await pagosBancariosService.obtenerConfiguracionBancariaCanalNodos();
     const dfltGalPortal = pagosBancariosService.CUENTA_OFICIAL_GALICIA_DEFAULT;
     const perfilPubMiCuenta = construirPerfilContactoPublicoTienda(row);
@@ -30686,6 +30601,10 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
             nombre_completo: row.nombre_completo,
             telefono_whatsapp: row.telefono_whatsapp || '',
             telefono_normalizado: row.telefono_normalizado || normalizarTelefonoVecinoNodo(row.telefono_whatsapp || ''),
+            telefono_verificado: Boolean(row.telefono_verificado_at),
+            telefono_verificado_at: row.telefono_verificado_at || null,
+            pendiente_verificacion_otp: Boolean(row.pendiente_verificacion_otp),
+            auth_provider: row.auth_provider || null,
             direccion_calle: row.direccion_calle || '',
             entrecalles_referencia: row.entrecalles_referencia || '',
             domicilio_estructurado: migrarDomicilioLegacyALimpio(row),
@@ -31178,6 +31097,7 @@ async function obtenerResumenPurgaModoPruebaNodo(nodoId, runner = db) {
         cartRes,
         visRes,
         vecRes,
+        otpRes,
         archCompRes,
         archPvRes
     ] = await Promise.all([
@@ -31198,6 +31118,7 @@ async function obtenerResumenPurgaModoPruebaNodo(nodoId, runner = db) {
              ORDER BY telefono_verificado_at DESC NULLS LAST, id ASC`,
             [nid]
         ),
+        runner.query('SELECT COUNT(*)::int AS cnt FROM public.nodos_auth_otp WHERE nodo_id = $1::int AND es_simulacion = true', [nid]),
         runner.query(
             `SELECT COUNT(*)::int AS cnt
              FROM public.nodos_pedidos_avisos_pago av
@@ -31252,6 +31173,7 @@ async function obtenerResumenPurgaModoPruebaNodo(nodoId, runner = db) {
             visitantes_simulados: Number(visRes.rows[0]?.cnt || 0),
             vecinos_verificados: vecinosVerificados.length,
             vecinos_no_verificados: vecinosNoVerificados.length,
+            codigos_otp: Number(otpRes.rows[0]?.cnt || 0),
             archivos_comprobantes: Number(archCompRes.rows[0]?.cnt || 0),
             fotos_postventa: Number(archPvRes.rows[0]?.cnt || 0)
         },
@@ -31518,8 +31440,20 @@ async function cambiarModoPruebaNodo(nodoId, payload = {}) {
 
         const delEv = await client.query('DELETE FROM public.nodos_tienda_eventos WHERE nodo_id = $1::int AND es_simulacion = true', [nid]);
         const delCart = await client.query('DELETE FROM public.nodos_tienda_carritos_activos WHERE nodo_id = $1::int AND es_simulacion = true', [nid]);
+        const delOtp = await client.query('DELETE FROM public.nodos_auth_otp WHERE nodo_id = $1::int AND es_simulacion = true', [nid]);
 
         if (vecinosAConservarIds.length > 0) {
+            const faltaTokRes = await client.query(
+                `SELECT id FROM public.nodos_vecinos
+                 WHERE id = ANY($1::int[]) AND (portal_token IS NULL OR LENGTH(TRIM(portal_token)) < 16)`,
+                [vecinosAConservarIds]
+            );
+            for (const fRow of faltaTokRes.rows) {
+                await client.query(
+                    'UPDATE public.nodos_vecinos SET portal_token = $2, portal_token_emitido_at = NOW() WHERE id = $1::int',
+                    [Number(fRow.id), generarPortalTokenVecinoNodo()]
+                );
+            }
             await client.query(
                 `UPDATE public.nodos_vecinos
                  SET es_simulacion = false,
@@ -31584,6 +31518,7 @@ async function cambiarModoPruebaNodo(nodoId, payload = {}) {
             propuestas_combos_purgadas: delPropCombos.rowCount || 0,
             eventos_telemetria_purgados: delEv.rowCount || 0,
             carritos_activos_purgados: delCart.rowCount || 0,
+            codigos_otp_purgados: delOtp.rowCount || 0,
             visitantes_simulados_purgados: delVis.rowCount || 0,
             vecinos_simulados_purgados: vecinosPurgadosCount,
             vecinos_verificados_conservados: vecinosAConservarIds.length
@@ -32203,6 +32138,9 @@ async function listarClientesFinalesNodos(filtros = {}) {
                 COALESCE(v.saldo_actual, 0)::numeric(14,2) AS saldo_actual,
                 COALESCE(v.saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda,
                 COALESCE(v.saldo_custodia_gestor, 0)::numeric(14,2) AS saldo_custodia_gestor,
+                v.telefono_verificado_at,
+                COALESCE(v.pendiente_verificacion_otp, false) AS pendiente_verificacion_otp,
+                v.ultimo_acceso_at,
                 v.created_at,
                 v.updated_at,
                 nm.slug AS nodo_slug,
@@ -32432,10 +32370,19 @@ async function listarClientesFinalesNodos(filtros = {}) {
         `;
     }
 
-    const [kpisRes, nodosRes, rowsRes] = await Promise.all([
+    const cambiosPendientesPromise = db.query(
+        `SELECT COUNT(*)::int AS cnt
+         FROM public.nodos_vecinos_cambios_telefono
+         WHERE estado = 'PENDIENTE'
+           AND ($1::int IS NULL OR nodo_id = $1::int)`,
+        [nodoIdNum]
+    );
+
+    const [kpisRes, nodosRes, rowsRes, cambiosPendRes] = await Promise.all([
         kpisPromise,
         nodosPromise,
-        db.query(rowsQuery, paramsPage)
+        db.query(rowsQuery, paramsPage),
+        cambiosPendientesPromise
     ]);
 
     const totalRows = rowsRes.rows.length > 0 ? Number(rowsRes.rows[0].total_rows || 0) : 0;
@@ -32444,7 +32391,10 @@ async function listarClientesFinalesNodos(filtros = {}) {
     return {
         ok: true,
         modo,
-        kpis: kpisRes.rows[0] || {},
+        kpis: {
+            ...(kpisRes.rows[0] || {}),
+            cambios_telefono_pendientes: Number(cambiosPendRes.rows[0]?.cnt || 0)
+        },
         nodos: nodosRes.rows || [],
         pagination: {
             page,
@@ -32490,6 +32440,11 @@ async function obtenerFichaClienteFinalNodo(vecinoId) {
                 COALESCE(v.saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda,
                 COALESCE(v.saldo_custodia_gestor, 0)::numeric(14,2) AS saldo_custodia_gestor,
                 COALESCE(v.politica_efectivo, 'HEREDAR_NODO') AS politica_efectivo,
+                v.telefono_verificado_at,
+                COALESCE(v.pendiente_verificacion_otp, false) AS pendiente_verificacion_otp,
+                v.auth_provider,
+                v.portal_token_emitido_at,
+                v.ultimo_acceso_at,
                 v.created_at,
                 v.updated_at,
                 nm.slug AS nodo_slug,
@@ -32516,7 +32471,7 @@ async function obtenerFichaClienteFinalNodo(vecinoId) {
 
     const cliente = vecRes.rows[0];
 
-    const [domRes, pedRes, movRes, hermanasRes] = await Promise.all([
+    const [domRes, pedRes, movRes, hermanasRes, cambiosHistRes] = await Promise.all([
         db.query(
             `SELECT id, alias, tipo_domicilio,
                     TRIM(CONCAT_WS(' ', calle, CASE WHEN sin_numero THEN 'S/N' ELSE NULLIF(TRIM(altura), '') END)) AS direccion_legible,
@@ -32591,6 +32546,15 @@ async function obtenerFichaClienteFinalNodo(vecinoId) {
                     'VEC-' || v2.id::text
                ) = $2`,
             [vid, cliente.persona_key]
+        ),
+        db.query(
+            `SELECT id, tipo_registro, estado, nombre_informado, telefono_anterior, telefono_nuevo,
+                    vecino_absorbido_id, motivo_o_nota, actor_admin, detalle_auditoria_json, resuelto_at, created_at
+             FROM public.nodos_vecinos_cambios_telefono
+             WHERE vecino_id = $1::int OR vecino_absorbido_id = $1::int
+             ORDER BY id DESC
+             LIMIT 25`,
+            [vid]
         )
     ]);
 
@@ -32613,7 +32577,8 @@ async function obtenerFichaClienteFinalNodo(vecinoId) {
             };
         }),
         movimientos_cc: movRes.rows || [],
-        fichas_hermanas_otros_nodos: hermanasRes.rows || []
+        fichas_hermanas_otros_nodos: hermanasRes.rows || [],
+        cambios_telefono_historial: cambiosHistRes.rows || []
     };
 }
 
@@ -32653,18 +32618,35 @@ async function actualizarDatosAdminClienteFinalNodo(vecinoId, payload = {}) {
         throw err;
     }
 
+    if (telNorm) {
+        const prevTelRes = await db.query(
+            'SELECT telefono_normalizado FROM public.nodos_vecinos WHERE id = $1::int LIMIT 1',
+            [vid]
+        );
+        if (prevTelRes.rows.length === 0) {
+            const err = new Error('Cliente final no encontrado.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const prevTelNorm = String(prevTelRes.rows[0].telefono_normalizado || '').trim();
+        if (prevTelNorm && prevTelNorm !== telNorm) {
+            const err = new Error('Para cambiar el WhatsApp de un cliente usá la acción transaccional "Cambiar / Migrar WhatsApp" (rota sesión OTP y gestiona colisiones).');
+            err.statusCode = 400;
+            err.code = 'USAR_MIGRAR_TELEFONO';
+            throw err;
+        }
+    }
+
     const upd = await db.query(
         `UPDATE public.nodos_vecinos
          SET nombre_completo = $2,
-             telefono_whatsapp = COALESCE(NULLIF($3, ''), telefono_whatsapp),
-             telefono_normalizado = COALESCE(NULLIF($4, ''), telefono_normalizado),
-             dni_cuil = $5,
-             email_contacto = $6,
-             notas_entrega = $7,
+             dni_cuil = $3,
+             email_contacto = $4,
+             notas_entrega = $5,
              updated_at = NOW()
          WHERE id = $1::int
          RETURNING id, nodo_id, codigo_vecino, nombre_completo, telefono_whatsapp, telefono_normalizado, dni_cuil, email_contacto, notas_entrega`,
-        [vid, nombre, telefono, telNorm || '', dni, email, notas]
+        [vid, nombre, dni, email, notas]
     );
 
     if (upd.rows.length === 0) {
@@ -32674,6 +32656,413 @@ async function actualizarDatosAdminClienteFinalNodo(vecinoId, payload = {}) {
     }
 
     return { ok: true, cliente: upd.rows[0] };
+}
+
+/**
+ * Lista solicitudes de cambio de teléfono y eventos administrativos de migración/fusión.
+ */
+async function listarSolicitudesCambioTelefonoNodos(filtros = {}) {
+    await asegurarEsquemaNodosBarriales();
+
+    const estadoRaw = String(filtros.estado || 'PENDIENTE').trim().toUpperCase();
+    const filtroEstado = estadoRaw === 'TODOS' ? null : estadoRaw;
+    const nodoIdNum = filtros.nodo_id && /^\d+$/.test(String(filtros.nodo_id).trim())
+        ? parseInt(String(filtros.nodo_id).trim(), 10)
+        : null;
+
+    const res = await db.query(
+        `SELECT s.*,
+                nm.slug AS nodo_slug,
+                nm.nombre_marca AS nodo_nombre_marca,
+                COALESCE(nm.color_primario, '#4f46e5') AS nodo_color_primario,
+                v.id AS vecino_existente_id,
+                v.codigo_vecino AS vecino_codigo,
+                v.nombre_completo AS vecino_nombre_actual,
+                v.telefono_whatsapp AS vecino_telefono_actual,
+                v.saldo_actual AS vecino_saldo_actual,
+                vc.id AS colision_vecino_id,
+                vc.codigo_vecino AS colision_codigo_vecino,
+                vc.nombre_completo AS colision_nombre_completo,
+                vc.saldo_actual AS colision_saldo_actual
+         FROM public.nodos_vecinos_cambios_telefono s
+         JOIN public.nodos_maestro nm ON nm.id = s.nodo_id
+         LEFT JOIN public.nodos_vecinos v ON v.id = s.vecino_id AND COALESCE(v.activo, true) = true
+         LEFT JOIN public.nodos_vecinos vc
+           ON vc.nodo_id = s.nodo_id
+          AND vc.telefono_normalizado = s.telefono_nuevo
+          AND COALESCE(vc.activo, true) = true
+          AND (s.vecino_id IS NULL OR vc.id <> s.vecino_id)
+         WHERE ($1::varchar IS NULL OR UPPER(s.estado) = UPPER($1::varchar))
+           AND ($2::int IS NULL OR s.nodo_id = $2::int)
+         ORDER BY CASE WHEN s.estado = 'PENDIENTE' THEN 0 ELSE 1 END, s.id DESC
+         LIMIT 100`,
+        [filtroEstado, nodoIdNum]
+    );
+
+    return { ok: true, rows: res.rows || [] };
+}
+
+/**
+ * Descarta administrativamente una solicitud de cambio de teléfono con nota de auditoría.
+ */
+async function descartarSolicitudCambioTelefonoNodo(solicitudId, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const sid = parseInt(String(solicitudId || '').trim(), 10);
+    if (!Number.isFinite(sid) || sid <= 0) {
+        const err = new Error('Identificador de solicitud inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+    const actor = String(payload.actor || 'Administración LAMDA').trim().slice(0, 120) || 'Administración LAMDA';
+    const motivo = String(payload.motivo || 'Descartada administrativamente').trim().slice(0, 500);
+
+    const upd = await db.query(
+        `UPDATE public.nodos_vecinos_cambios_telefono
+         SET estado = 'DESCARTADA',
+             actor_admin = $2,
+             motivo_o_nota = CASE WHEN COALESCE(motivo_o_nota, '') <> '' THEN motivo_o_nota || ' · ' || $3 ELSE $3 END,
+             resuelto_at = NOW()
+         WHERE id = $1::int
+         RETURNING *`,
+        [sid, actor, motivo]
+    );
+    if (upd.rows.length === 0) {
+        const err = new Error('Solicitud de cambio de teléfono no encontrada.');
+        err.statusCode = 404;
+        throw err;
+    }
+    return { ok: true, solicitud: upd.rows[0] };
+}
+
+/**
+ * Migración o Fusión transaccional de WhatsApp de un Comprador Final en /clientes-nodos:
+ * - Caso A (número nuevo libre en el Nodo): actualiza teléfono, rota `portal_token` (revoca sesión vieja),
+ *   limpia OTPs previos, actualiza pedidos no cerrados y registra auditoría.
+ * - Caso B (colisión en `unq_nodos_vecinos_nodo_tel`): si `modo !== 'FUSIONAR'` retorna HTTP 409 con el
+ *   detalle comparativo; si `modo === 'FUSIONAR'`, reasigna todos los hijos, evita conflictos de índice único,
+ *   archiva la ficha absorbida, recalcula saldos, espeja libreta y rota `portal_token`.
+ */
+async function migrarOFusionarTelefonoClienteFinalNodo(vecinoId, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+
+    const vid = parseInt(String(vecinoId || '').trim(), 10);
+    if (!Number.isFinite(vid) || vid <= 0) {
+        const err = new Error('Identificador de cliente inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+    const valTelNuevo = validarWhatsappArgentino10(payload.telefono_nuevo || '');
+    if (!valTelNuevo.ok) {
+        const err = new Error(valTelNuevo.error);
+        err.statusCode = 400;
+        throw err;
+    }
+    const telNuevoNorm = valTelNuevo.local10;
+    const modo = String(payload.modo || 'MIGRAR').trim().toUpperCase() === 'FUSIONAR' ? 'FUSIONAR' : 'MIGRAR';
+    const solicitudId = (payload.solicitud_id && /^\d+$/.test(String(payload.solicitud_id).trim()))
+        ? parseInt(String(payload.solicitud_id).trim(), 10)
+        : null;
+    const actor = String(payload.actor || 'Administración LAMDA').trim().slice(0, 120) || 'Administración LAMDA';
+    const motivo = String(payload.motivo || '').trim().slice(0, 500) || null;
+
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+
+        const priRes = await client.query(
+            `SELECT nv.*, nm.slug AS nodo_slug, nm.nombre_marca AS nodo_nombre_marca
+             FROM public.nodos_vecinos nv
+             JOIN public.nodos_maestro nm ON nm.id = nv.nodo_id
+             WHERE nv.id = $1::int
+             LIMIT 1
+             FOR UPDATE OF nv`,
+            [vid]
+        );
+        if (priRes.rows.length === 0) {
+            const err = new Error('Cliente final no encontrado.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const principal = priRes.rows[0];
+        if (principal.activo === false) {
+            const err = new Error('La ficha seleccionada está archivada/fusionada y no puede migrarse.');
+            err.statusCode = 409;
+            throw err;
+        }
+        const telAnteriorNorm = String(principal.telefono_normalizado || normalizarTelefonoVecinoNodo(principal.telefono_whatsapp || '')).trim();
+        if (telAnteriorNorm === telNuevoNorm) {
+            const err = new Error('El WhatsApp nuevo coincide con el número actual de esta ficha.');
+            err.statusCode = 400;
+            throw err;
+        }
+
+        // Buscar posible colisión sobre (nodo_id, telefono_normalizado)
+        const colRes = await client.query(
+            `SELECT * FROM public.nodos_vecinos
+             WHERE nodo_id = $1::int
+               AND telefono_normalizado = $2
+               AND id <> $3::int
+             LIMIT 1
+             FOR UPDATE`,
+            [principal.nodo_id, telNuevoNorm, vid]
+        );
+        const colision = colRes.rows[0] || null;
+
+        if (colision && modo !== 'FUSIONAR') {
+            const [cntPedColRes, cntDomColRes] = await Promise.all([
+                client.query('SELECT COUNT(*)::int AS cnt FROM public.nodos_pedidos_vecinos WHERE vecino_id = $1::int', [colision.id]),
+                client.query('SELECT COUNT(*)::int AS cnt FROM public.nodos_vecinos_domicilios WHERE vecino_id = $1::int AND COALESCE(activo, true) = true', [colision.id])
+            ]);
+            await client.query('ROLLBACK');
+            const errCol = new Error(`El WhatsApp ${valTelNuevo.display} ya pertenece a "${colision.nombre_completo}" en ${principal.nodo_nombre_marca}. Podés fusionar ambas fichas en una sola transacción.`);
+            errCol.statusCode = 409;
+            errCol.code = 'COLISION_TELEFONO_VECINO';
+            errCol.colision = {
+                vecino_id: Number(colision.id),
+                codigo_vecino: colision.codigo_vecino,
+                nombre_completo: colision.nombre_completo,
+                telefono_whatsapp: colision.telefono_whatsapp,
+                telefono_normalizado: colision.telefono_normalizado,
+                saldo_actual: Number(colision.saldo_actual || 0),
+                saldo_custodia_lamda: Number(colision.saldo_custodia_lamda || 0),
+                saldo_custodia_gestor: Number(colision.saldo_custodia_gestor || 0),
+                cantidad_pedidos: Number(cntPedColRes.rows[0]?.cnt || 0),
+                cantidad_domicilios: Number(cntDomColRes.rows[0]?.cnt || 0)
+            };
+            throw errCol;
+        }
+
+        const nuevoPortalToken = generarPortalTokenVecinoNodo();
+        let auditDetalles = {};
+        let vecinoAbsorbidoId = null;
+
+        if (colision && modo === 'FUSIONAR') {
+            vecinoAbsorbidoId = Number(colision.id);
+
+            // 1. Resolver conflictos previos de índice único en domicilios predeterminados y rutas maestras
+            await client.query(
+                `UPDATE public.nodos_vecinos_domicilios d_col
+                 SET es_predeterminado = false
+                 WHERE d_col.vecino_id = $2::int
+                   AND d_col.es_predeterminado = true
+                   AND COALESCE(d_col.activo, true) = true
+                   AND EXISTS (
+                       SELECT 1 FROM public.nodos_vecinos_domicilios d_pri
+                       WHERE d_pri.vecino_id = $1::int
+                         AND d_pri.ambito = d_col.ambito
+                         AND d_pri.es_predeterminado = true
+                         AND COALESCE(d_pri.activo, true) = true
+                   )`,
+                [vid, vecinoAbsorbidoId]
+            );
+            await client.query(
+                `DELETE FROM public.logistica_rutas_maestras_asignaciones a_col
+                 WHERE a_col.nodo_vecino_id = $2::int
+                   AND EXISTS (
+                       SELECT 1 FROM public.logistica_rutas_maestras_asignaciones a_pri
+                       WHERE a_pri.ruta_maestra_id = a_col.ruta_maestra_id
+                         AND a_pri.nodo_vecino_id = $1::int
+                   )`,
+                [vid, vecinoAbsorbidoId]
+            );
+
+            // 2. Reasignar todas las tablas referenciales hacia la ficha principal sobreviviente
+            const [rPed, rMov, rDom, rAv, rCb, rAl, rAsig, rEv, rCar, rVis] = await Promise.all([
+                client.query('UPDATE public.nodos_pedidos_vecinos SET vecino_id = $1::int WHERE vecino_id = $2::int', [vid, vecinoAbsorbidoId]),
+                client.query('UPDATE public.nodos_vecinos_movimientos_cc SET vecino_id = $1::int WHERE vecino_id = $2::int', [vid, vecinoAbsorbidoId]),
+                client.query('UPDATE public.nodos_vecinos_domicilios SET vecino_id = $1::int WHERE vecino_id = $2::int', [vid, vecinoAbsorbidoId]),
+                client.query('UPDATE public.nodos_pedidos_avisos_pago SET vecino_id = $1::int WHERE vecino_id = $2::int', [vid, vecinoAbsorbidoId]),
+                client.query('UPDATE public.nodos_pedidos_cobros_banco SET vecino_id = $1::int WHERE vecino_id = $2::int', [vid, vecinoAbsorbidoId]),
+                client.query('UPDATE public.nodos_alias_vecinos_aprendidos SET vecino_id = $1::int, vecino_nombre = $3 WHERE vecino_id = $2::int', [vid, vecinoAbsorbidoId, principal.nombre_completo]),
+                client.query('UPDATE public.logistica_rutas_maestras_asignaciones SET nodo_vecino_id = $1::int WHERE nodo_vecino_id = $2::int', [vid, vecinoAbsorbidoId]),
+                client.query('UPDATE public.nodos_tienda_eventos SET vecino_id = $1::int WHERE vecino_id = $2::int', [vid, vecinoAbsorbidoId]),
+                client.query('UPDATE public.nodos_tienda_carritos_activos SET vecino_id = $1::int, vecino_telefono = $3 WHERE vecino_id = $2::int', [vid, vecinoAbsorbidoId, telNuevoNorm]),
+                client.query('UPDATE public.nodos_tienda_visitantes SET vecino_id = $1::int, vecino_telefono = $3 WHERE vecino_id = $2::int', [vid, vecinoAbsorbidoId, telNuevoNorm])
+            ]);
+
+            await client.query(
+                `UPDATE public.nodos_vecinos_cambios_telefono
+                 SET vecino_id = $1::int
+                 WHERE vecino_id = $2::int`,
+                [vid, vecinoAbsorbidoId]
+            );
+
+            // 3. Archivar ficha absorbida liberando `(nodo_id, telefono_normalizado)`, `portal_token` y `google_sub` ANTES de actualizar principal
+            const telArchivado = `FUSIONADO_${vecinoAbsorbidoId}_${telNuevoNorm}`.slice(0, 20);
+            await client.query(
+                `UPDATE public.nodos_vecinos
+                 SET activo = false,
+                     portal_token = NULL,
+                     google_sub = NULL,
+                     telefono_normalizado = $2,
+                     saldo_actual = 0,
+                     saldo_custodia_lamda = 0,
+                     saldo_custodia_gestor = 0,
+                     notas_entrega = TRIM(CONCAT_WS(' · ', NULLIF(notas_entrega, ''), $3::text)),
+                     updated_at = NOW()
+                 WHERE id = $1::int`,
+                [vecinoAbsorbidoId, telArchivado, `Fusionada en ${principal.codigo_vecino || ('ID ' + vid)} por ${actor}`]
+            );
+
+            const custLamdaTotal = Number((Number(principal.saldo_custodia_lamda || 0) + Number(colision.saldo_custodia_lamda || 0)).toFixed(2));
+            const custGestorTotal = Number((Number(principal.saldo_custodia_gestor || 0) + Number(colision.saldo_custodia_gestor || 0)).toFixed(2));
+            await client.query(
+                `UPDATE public.nodos_vecinos
+                 SET telefono_whatsapp = $2,
+                     telefono_normalizado = $2,
+                     portal_token = $3,
+                     portal_token_emitido_at = NOW(),
+                     ultimo_acceso_at = NULL,
+                     telefono_verificado_at = NULL,
+                     pendiente_verificacion_otp = false,
+                     saldo_custodia_lamda = $4,
+                     saldo_custodia_gestor = $5,
+                     dni_cuil = COALESCE(NULLIF(TRIM(dni_cuil), ''), NULLIF(TRIM($6::varchar), '')),
+                     email_contacto = COALESCE(NULLIF(TRIM(email_contacto), ''), NULLIF(TRIM($7::varchar), '')),
+                     updated_at = NOW()
+                 WHERE id = $1::int`,
+                [
+                    vid,
+                    telNuevoNorm,
+                    nuevoPortalToken,
+                    custLamdaTotal,
+                    custGestorTotal,
+                    colision.dni_cuil || '',
+                    colision.email_contacto || ''
+                ]
+            );
+
+            await recalcularSaldoSubcuentaVecino(client, vid);
+            await libretaDomiciliosService.sincronizarEspejoDomiciliosEnVecinoTx(client, vid);
+
+            auditDetalles = {
+                modo: 'FUSIONAR',
+                vecino_absorbido_id: vecinoAbsorbidoId,
+                vecino_absorbido_codigo: colision.codigo_vecino,
+                vecino_absorbido_nombre: colision.nombre_completo,
+                reasignados: {
+                    pedidos: rPed.rowCount || 0,
+                    movimientos_cc: rMov.rowCount || 0,
+                    domicilios: rDom.rowCount || 0,
+                    avisos_pago: rAv.rowCount || 0,
+                    cobros_banco: rCb.rowCount || 0,
+                    alias_aprendidos: rAl.rowCount || 0,
+                    rutas_asignaciones: rAsig.rowCount || 0,
+                    eventos: rEv.rowCount || 0,
+                    carritos: rCar.rowCount || 0,
+                    visitantes: rVis.rowCount || 0
+                }
+            };
+        } else {
+            // Caso A: número nuevo libre en este Nodo -> actualizar y rotar portal_token
+            await client.query(
+                `UPDATE public.nodos_vecinos
+                 SET telefono_whatsapp = $2,
+                     telefono_normalizado = $2,
+                     portal_token = $3,
+                     portal_token_emitido_at = NOW(),
+                     ultimo_acceso_at = NULL,
+                     telefono_verificado_at = NULL,
+                     pendiente_verificacion_otp = false,
+                     updated_at = NOW()
+                 WHERE id = $1::int`,
+                [vid, telNuevoNorm, nuevoPortalToken]
+            );
+            auditDetalles = { modo: 'MIGRAR' };
+        }
+
+        // Actualizar teléfono en pedidos no finalizados/no anulados del cliente y limpiar OTPs viejos del nodo
+        const pedUpdTel = await client.query(
+            `UPDATE public.nodos_pedidos_vecinos
+             SET vecino_telefono = $2,
+                 updated_at = NOW()
+             WHERE nodo_id = $3::int
+               AND vecino_id = $1::int
+               AND COALESCE(estado_operativo, '') NOT IN ('ANULADO', 'ENTREGADO', 'ENTREGADO_VECINO', 'DEVUELTO_SIN_ENTREGAR')`,
+            [vid, telNuevoNorm, principal.nodo_id]
+        );
+        await client.query(
+            `UPDATE public.nodos_tienda_carritos_activos
+             SET vecino_telefono = $2
+             WHERE nodo_id = $3::int AND vecino_id = $1::int`,
+            [vid, telNuevoNorm, principal.nodo_id]
+        );
+        await client.query(
+            `UPDATE public.nodos_tienda_visitantes
+             SET vecino_telefono = $2
+             WHERE vecino_id = $1::int`,
+            [vid, telNuevoNorm]
+        );
+        await client.query(
+            `DELETE FROM public.nodos_auth_otp
+             WHERE nodo_id = $1::int
+               AND telefono_normalizado = ANY($2::text[])`,
+            [principal.nodo_id, [telAnteriorNorm, telNuevoNorm].filter(Boolean)]
+        );
+
+        auditDetalles.pedidos_activos_actualizados = pedUpdTel.rowCount || 0;
+        auditDetalles.portal_token_rotado = true;
+
+        if (solicitudId) {
+            await client.query(
+                `UPDATE public.nodos_vecinos_cambios_telefono
+                 SET estado = 'RESUELTA',
+                     vecino_id = $2::int,
+                     vecino_absorbido_id = $3::int,
+                     actor_admin = $4,
+                     detalle_auditoria_json = $5::jsonb,
+                     resuelto_at = NOW()
+                 WHERE id = $1::int`,
+                [solicitudId, vid, vecinoAbsorbidoId, actor, JSON.stringify(auditDetalles)]
+            );
+        } else {
+            await client.query(
+                `INSERT INTO public.nodos_vecinos_cambios_telefono (
+                    nodo_id, vecino_id, vecino_absorbido_id, tipo_registro, estado,
+                    nombre_informado, telefono_anterior, telefono_nuevo, motivo_o_nota,
+                    actor_admin, detalle_auditoria_json, resuelto_at
+                 ) VALUES (
+                    $1::int, $2::int, $3::int, $4, 'RESUELTA',
+                    $5, $6, $7, $8,
+                    $9, $10::jsonb, NOW()
+                 )`,
+                [
+                    principal.nodo_id,
+                    vid,
+                    vecinoAbsorbidoId,
+                    vecinoAbsorbidoId ? 'FUSION_ADMIN' : 'MIGRACION_ADMIN',
+                    principal.nombre_completo,
+                    telAnteriorNorm,
+                    telNuevoNorm,
+                    motivo,
+                    actor,
+                    JSON.stringify(auditDetalles)
+                ]
+            );
+        }
+
+        const cliFinalRes = await client.query(
+            'SELECT * FROM public.nodos_vecinos WHERE id = $1::int LIMIT 1',
+            [vid]
+        );
+        await client.query('COMMIT');
+
+        return {
+            ok: true,
+            modo: vecinoAbsorbidoId ? 'FUSIONAR' : 'MIGRAR',
+            telefono_anterior: telAnteriorNorm,
+            telefono_nuevo: telNuevoNorm,
+            portal_token_rotado: true,
+            vecino_absorbido_id: vecinoAbsorbidoId,
+            auditoria: auditDetalles,
+            cliente: cliFinalRes.rows[0]
+        };
+    } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+    } finally {
+        client.release();
+    }
 }
 
 module.exports = {
@@ -32846,6 +33235,9 @@ module.exports = {
     listarClientesFinalesNodos,
     obtenerFichaClienteFinalNodo,
     actualizarDatosAdminClienteFinalNodo,
+    listarSolicitudesCambioTelefonoNodos,
+    descartarSolicitudCambioTelefonoNodo,
+    migrarOFusionarTelefonoClienteFinalNodo,
     rotarGestorTokenNodo,
     generarGestorTokenNodo,
     resolverNodoPorTokenGestor,

@@ -72,7 +72,7 @@ app.use((req, res, next) => {
     const esVistaPermitida =
         esMediaFotoPublicaNodo ||
         esImagenMarcaPublicaNodo ||
-        /^\/(gestor|gestor-nodo|tienda)(\/[^/]+)?(\/mi-cuenta\/[^/]+)?\/?$/i.test(p) ||
+        /^\/(gestor|gestor-nodo|tienda)(\/[^/]+)?(\/mi-cuenta(\/[^/]+)?)?\/?$/i.test(p) ||
         /^\/seguimiento(\/[^/]+)?\/?$/i.test(p) ||
         /^\/sw-nodo-pwa\.js$/i.test(p) ||
         ((req.method === 'GET' || req.method === 'HEAD') && /^\/vendor\/jsqr\.js$/i.test(p)) ||
@@ -468,7 +468,7 @@ app.get('/seguimiento/:trackingToken', async (req, res) => {
 });
 
 // 🏘️ Rutas amigables Etapas 2, 3 y 4: Tienda Vecino, Mi Cuenta Vecino, Panel Gestor, Mesa de Armado y Liquidación Cta. Cte.
-app.get(['/tienda', '/tienda/:nodoSlug', '/tienda/:nodoSlug/mi-cuenta/:portalToken'], (req, res) => {
+app.get(['/tienda', '/tienda/:nodoSlug', '/tienda/:nodoSlug/mi-cuenta', '/tienda/:nodoSlug/mi-cuenta/:portalToken'], (req, res) => {
     return validarYServirVistaNodoPublica(req, res, 'nodo-tienda-vecino.html');
 });
 app.get(['/gestor', '/gestor/:nodoSlug', '/gestor-nodo', '/gestor-nodo/:nodoSlug'], (req, res) => {

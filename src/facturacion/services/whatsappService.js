@@ -97,6 +97,7 @@ function interceptarEnvioEnModoSeguro(numeros, tipoEnvio, detalle = '') {
 let client = null;
 let qrCodeDataUrl = null;
 let connectionStatus = 'DESCONECTADO'; // 'DESCONECTADO', 'ESPERANDO_QR', 'CONECTADO', 'CONECTANDO'
+let disconnectedSinceMs = Date.now();
 let connectionStep = 0;
 let connectionStepText = '';
 let lastError = null;
@@ -360,6 +361,7 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
         console.log('🔒 [WHATSAPP-SERVICE] MODO LABORATORIO ACTIVO (DB=etiquetas_pruebas + LAMDA_MODO_LABORATORIO=true): Sin Chromium local (no consume cupo QR ni desloguea Producción). Envíos salientes reales redirigidos exclusivamente a +' + obtenerNumeroRedireccionSeguraWa() + '.');
         await killZombieChrome();
         connectionStatus = 'CONECTADO';
+        disconnectedSinceMs = null;
         connectionStep = 4;
         connectionStepText = 'Modo Laboratorio (Envío Real Protegido → 221 661 5746)';
         return { success: true, status: 'CONECTADO', simulated: false, message: 'Modo Laboratorio (Envío Real Protegido → 221 661 5746)' };
@@ -488,6 +490,7 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
             console.log('📱 [WHATSAPP-SERVICE] Nuevo código QR recibido. Generando Data URL...');
             clearInitTimeout();
             connectionStatus = 'ESPERANDO_QR';
+            if (disconnectedSinceMs === null) disconnectedSinceMs = Date.now();
             connectionStep = 4;
             connectionStepText = '[Paso 4/4] ¡Listo! Renderizando QR en pantalla.';
             try {
@@ -501,6 +504,7 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
             clearInitTimeout();
             _reintentosArranqueConsecutivos = 0;
             connectionStatus = 'CONECTADO';
+            disconnectedSinceMs = null;
             connectionStep = 4;
             connectionStepText = '¡Listo! Dispositivo conectado.';
             qrCodeDataUrl = null;
@@ -657,6 +661,7 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
             clearInitTimeout();
             guardiaReady.resetearSesion();
             connectionStatus = 'DESCONECTADO';
+            if (disconnectedSinceMs === null) disconnectedSinceMs = Date.now();
             connectionStep = 0;
             connectionStepText = `Fallo de autenticación: ${msg}`;
             lastError = msg;
@@ -669,6 +674,7 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
             clearInitTimeout();
             guardiaReady.resetearSesion();
             connectionStatus = 'DESCONECTADO';
+            if (disconnectedSinceMs === null) disconnectedSinceMs = Date.now();
             connectionStep = 0;
             connectionStepText = 'Dispositivo desconectado.';
             qrCodeDataUrl = null;
@@ -693,12 +699,14 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
                 if (sessionExistsAfterForce && !isFallback) {
                     console.log('🔄 [WHATSAPP-SERVICE] Detectada lentitud al restaurar la sesión previa. Reintentando iniciar conexión...');
                     connectionStatus = 'DESCONECTADO'; // Forzar reseteo de estado para re-inicializar
+                    if (disconnectedSinceMs === null) disconnectedSinceMs = Date.now();
                     connectionStepText = 'Tiempo de espera agotado. Reintentando conectar...';
                     await shutdown();
                     
                     inicializarWhatsApp(false, true);
                 } else {
                     connectionStatus = 'DESCONECTADO';
+                    if (disconnectedSinceMs === null) disconnectedSinceMs = Date.now();
                     connectionStep = 0;
                     connectionStepText = `Error: Tiempo de espera agotado (${initTimeoutMs / 1000}s).`;
                     lastError = `Tiempo de espera de inicialización agotado (${initTimeoutMs / 1000}s). Por favor reintente la conexión.`;
@@ -725,6 +733,7 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
             console.error('❌ [WHATSAPP-SERVICE] Error en initialize():', msgErr);
             clearInitTimeout();
             connectionStatus = 'DESCONECTADO';
+            if (disconnectedSinceMs === null) disconnectedSinceMs = Date.now();
             connectionStep = 0;
             connectionStepText = `Error al inicializar: ${msgErr}`;
             lastError = msgErr;
@@ -751,6 +760,7 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
         console.error('❌ [WHATSAPP-SERVICE] Error inicializando WhatsApp:', error.message);
         clearInitTimeout();
         connectionStatus = 'DESCONECTADO';
+        if (disconnectedSinceMs === null) disconnectedSinceMs = Date.now();
         connectionStep = 0;
         connectionStepText = `Error: ${error.message}`;
         lastError = error.message;
@@ -761,12 +771,17 @@ async function inicializarWhatsApp(force = false, isFallback = false) {
  * Obtener estado de la conexión y QR activo
  */
 const obtenerEstado = () => {
+    const offlineSec = connectionStatus === 'CONECTADO'
+        ? 0
+        : (disconnectedSinceMs ? Math.max(0, Math.floor((Date.now() - disconnectedSinceMs) / 1000)) : 0);
     return {
         status: connectionStatus,
         qr: qrCodeDataUrl,
         step: connectionStep,
         stepText: connectionStepText,
-        error: lastError
+        error: lastError,
+        disconnected_since: (connectionStatus !== 'CONECTADO' && disconnectedSinceMs) ? new Date(disconnectedSinceMs).toISOString() : null,
+        offline_seconds: offlineSec
     };
 };
 
@@ -795,6 +810,7 @@ const cerrarSesion = async () => {
     }
 
     connectionStatus = 'DESCONECTADO';
+    if (disconnectedSinceMs === null) disconnectedSinceMs = Date.now();
     qrCodeDataUrl = null;
     connectionStep = 0;
     connectionStepText = 'Sesión cerrada y limpiada.';

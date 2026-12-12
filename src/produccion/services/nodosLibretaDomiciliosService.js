@@ -15,6 +15,7 @@ const path = require('path');
 const crypto = require('crypto');
 const db = require('../config/database');
 const FranjaHelper = require('../../shared/franjaHorariaHelper');
+const { esSesionPortalTokenVigente } = require('../utils/nodosIdentidadHelpers');
 
 const MIGRATION_13_PATH = path.resolve(__dirname, '../../../migrations/13_nodos_vecinos_domicilios.sql');
 const AMBITOS_VALIDOS = new Set(['LOCAL', 'BARRIAL', 'POSTAL']);
@@ -258,6 +259,7 @@ async function resolverVecinoPorPortalTokenTx(client, slug, portalToken, { forUp
     const lockSql = forUpdate ? 'FOR UPDATE OF nv' : '';
     const res = await client.query(
         `SELECT nv.id, nv.nodo_id, nv.nombre_completo, nv.telefono_whatsapp, nv.telefono_normalizado, nv.portal_token,
+                nv.portal_token_emitido_at, nv.ultimo_acceso_at, nv.updated_at, nv.created_at,
                 nm.slug AS nodo_slug, nm.nombre_marca
          FROM public.nodos_vecinos nv
          JOIN public.nodos_maestro nm ON nm.id = nv.nodo_id
@@ -272,7 +274,17 @@ async function resolverVecinoPorPortalTokenTx(client, slug, portalToken, { forUp
     if (res.rows.length === 0) {
         throw crearErrorHttp(404, 'Cuenta de comprador no encontrada para esta tienda.');
     }
-    return res.rows[0];
+    const vecRow = res.rows[0];
+    if (!esSesionPortalTokenVigente(vecRow)) {
+        const errExp = crearErrorHttp(401, 'Tu sesión venció por inactividad. Validá tu WhatsApp para continuar.');
+        errExp.code = 'SESION_EXPIRADA_OTP_REQUERIDO';
+        throw errExp;
+    }
+    const lastMs = vecRow.ultimo_acceso_at ? new Date(vecRow.ultimo_acceso_at).getTime() : 0;
+    if (!Number.isFinite(lastMs) || !lastMs || (Date.now() - lastMs) >= 60 * 60 * 1000) {
+        await client.query('UPDATE public.nodos_vecinos SET ultimo_acceso_at = NOW() WHERE id = $1::int', [vecRow.id]).catch(() => {});
+    }
+    return vecRow;
 }
 
 async function listarDomiciliosActivosVecinoTx(client, vecinoId, { ambito = null } = {}) {
