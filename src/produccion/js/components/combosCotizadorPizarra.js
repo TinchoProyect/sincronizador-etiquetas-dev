@@ -24,17 +24,21 @@
         catalogoEditandoId: null,
         skuEditando: '',
         definicionCombo: '',
-        abreviaturaDefinicion: '',
         modoPrecioCombo: 'COSTO_MAS_MARGEN', // 'COSTO_MAS_MARGEN' | 'SUMA_BASES_HIJOS_AJUSTADA'
         margenLamdaPct: 25,
         ajusteComercialPct: -5,
         cargoPackCombo: 0,
         insumoEnvaseId: '',
-        segundosArmado: 25,
+        segundosArmado: 60,
         tarifaColaboradorId: '',
         ivaPct: 21,
         iibbLamdaPct: 4,
         precioManualOverride: '',
+        precioObjetivoInput: '',
+        aliasVidrieraSugeridoPropuesta: '',
+        nodoSolicitantePropuestaNombre: '',
+        coincidenciaExistentePropuesta: null,
+        avanzadosAbierto: false,
         notasTecnicas: '',
         respuestaLamda: '',
         nodosHabilitadosIds: [],
@@ -186,9 +190,6 @@
         if (!ESTADO_COMBOS.tarifaColaboradorId && ESTADO_COMBOS.tarifas_colaboradores[0]) {
             ESTADO_COMBOS.tarifaColaboradorId = String(ESTADO_COMBOS.tarifas_colaboradores[0].id);
         }
-        if (ESTADO_COMBOS.nodosHabilitadosIds.length === 0 && ESTADO_COMBOS.nodos_activos.length > 0) {
-            ESTADO_COMBOS.nodosHabilitadosIds = ESTADO_COMBOS.nodos_activos.map(n => Number(n.id));
-        }
         ESTADO_COMBOS.inicializado = true;
     }
 
@@ -277,9 +278,7 @@
         );
         const gramos = Math.round(Math.max(0.001, kilosTotales) * 1000);
         const pesoTxt = (gramos >= 1000 && gramos % 1000 === 0) ? `${gramos / 1000}kg` : `${gramos}g`;
-        const abDef = (String(ESTADO_COMBOS.abreviaturaDefinicion || '').trim() ||
-            defBase.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9\s]/g, ' ').split(/\s+/).filter(Boolean).slice(0, 3).map(w => w.slice(0, 2)).join('')
-        ).replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 5) || 'SEL';
+        const abDef = defBase.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9\s]/g, ' ').split(/\s+/).filter(Boolean).slice(0, 3).map(w => w.slice(0, 2)).join('').replace(/[^A-Z0-9]/gi, '').slice(0, 5) || 'SEL';
         const skuSugerido = ESTADO_COMBOS.skuEditando || `CMB${abDef}x${(gramos >= 1000 && gramos % 1000 === 0) ? `${gramos / 1000}kg` : gramos}`;
         const descSugerida = `Combo ${defBase.replace(/^combo\s+/i, '')} x ${pesoTxt}`;
 
@@ -352,15 +351,39 @@
             sku: it.componente_articulo_id,
             cantidad: Number(it.cantidad || 1)
         }));
-        ESTADO_COMBOS.definicionCombo = pr.alias_vidriera_sugerido
-            ? String(pr.alias_vidriera_sugerido).replace(/^combo\s+/i, '').trim()
-            : '';
-        ESTADO_COMBOS.abreviaturaDefinicion = '';
+        // Nunca contaminar el Nombre Oficial LAMDA con el alias de vidriera del Nodo (ej. emojis).
+        ESTADO_COMBOS.definicionCombo = '';
+        ESTADO_COMBOS.aliasVidrieraSugeridoPropuesta = pr.alias_vidriera_sugerido || '';
+        ESTADO_COMBOS.nodoSolicitantePropuestaNombre = pr.nodo_solicitante_nombre || '';
+        ESTADO_COMBOS.segundosArmado = 60;
+        ESTADO_COMBOS.modoPrecioCombo = 'COSTO_MAS_MARGEN';
+        ESTADO_COMBOS.margenLamdaPct = 25;
         ESTADO_COMBOS.precioManualOverride = '';
+        ESTADO_COMBOS.precioObjetivoInput = '';
         ESTADO_COMBOS.notasTecnicas = pr.comentario_gestor || '';
-        ESTADO_COMBOS.nodosHabilitadosIds = pr.nodo_solicitante_id
-            ? [Number(pr.nodo_solicitante_id)]
-            : [];
+
+        const matchCombo = pr.coincidencia_catalogo_existente || (() => {
+            const c = (ESTADO_COMBOS.combos || []).find(x => x.firma_combo && x.firma_combo === pr.firma_composicion);
+            return c ? {
+                catalogo_id: Number(c.catalogo_id),
+                sku_nodo: c.sku_combo,
+                nombre_oficial_lamda: c.nombre_oficial_lamda,
+                precio_base_nodo_final: Number(c.precio_base_nodo_final || 0),
+                nodos_habilitados: Array.isArray(c.tiendas_vinculadas) ? c.tiendas_vinculadas : []
+            } : null;
+        })();
+        ESTADO_COMBOS.coincidenciaExistentePropuesta = matchCombo;
+
+        const habSet = new Set();
+        if (matchCombo && Array.isArray(matchCombo.nodos_habilitados)) {
+            matchCombo.nodos_habilitados.forEach(t => {
+                if (t.habilitado_lamda !== false && Number(t.nodo_id) > 0) habSet.add(Number(t.nodo_id));
+            });
+        }
+        if (pr.nodo_solicitante_id) {
+            habSet.add(Number(pr.nodo_solicitante_id));
+        }
+        ESTADO_COMBOS.nodosHabilitadosIds = Array.from(habSet);
         renderizarEnContenedor(ESTADO_COMBOS.ultimoTargetId);
     }
 
@@ -370,6 +393,9 @@
         ESTADO_COMBOS.propuestaActivaId = null;
         ESTADO_COMBOS.catalogoEditandoId = c.catalogo_id ? Number(c.catalogo_id) : null;
         ESTADO_COMBOS.skuEditando = c.sku_combo;
+        ESTADO_COMBOS.aliasVidrieraSugeridoPropuesta = '';
+        ESTADO_COMBOS.nodoSolicitantePropuestaNombre = '';
+        ESTADO_COMBOS.coincidenciaExistentePropuesta = null;
         ESTADO_COMBOS.componentesSeleccionados = (c.componentes || []).map(it => ({
             sku: it.sku,
             cantidad: Number(it.cantidad || 1)
@@ -383,16 +409,17 @@
         ESTADO_COMBOS.ajusteComercialPct = Number(c.ajuste_comercial_combo_pct ?? -5);
         ESTADO_COMBOS.cargoPackCombo = Number(c.cargo_pack_combo ?? 0);
         ESTADO_COMBOS.insumoEnvaseId = c.insumo_envase_id ? String(c.insumo_envase_id) : '';
-        ESTADO_COMBOS.segundosArmado = Number(c.segundos_fraccionamiento ?? 25);
+        ESTADO_COMBOS.segundosArmado = Number(c.segundos_fraccionamiento ?? 60);
         ESTADO_COMBOS.tarifaColaboradorId = c.tarifa_colaborador_id ? String(c.tarifa_colaborador_id) : ESTADO_COMBOS.tarifaColaboradorId;
         ESTADO_COMBOS.ivaPct = Number(c.porcentaje_iva ?? 21);
         ESTADO_COMBOS.precioManualOverride = c.precio_manual_override ? String(Math.round(Number(c.precio_manual_override))) : '';
+        ESTADO_COMBOS.precioObjetivoInput = '';
         ESTADO_COMBOS.listasMayoristasIds = Array.isArray(c.listas_mayoristas_compartidas)
             ? c.listas_mayoristas_compartidas.map(Number)
             : [];
-        ESTADO_COMBOS.nodosHabilitadosIds = Array.isArray(c.tiendas_vinculadas) && c.tiendas_vinculadas.length > 0
-            ? c.tiendas_vinculadas.map(t => Number(t.nodo_id))
-            : ESTADO_COMBOS.nodos_activos.map(n => Number(n.id));
+        ESTADO_COMBOS.nodosHabilitadosIds = Array.isArray(c.tiendas_vinculadas)
+            ? c.tiendas_vinculadas.filter(t => t.habilitado_lamda !== false).map(t => Number(t.nodo_id))
+            : [];
         renderizarEnContenedor(ESTADO_COMBOS.ultimoTargetId);
     }
 
@@ -400,20 +427,88 @@
         ESTADO_COMBOS.propuestaActivaId = null;
         ESTADO_COMBOS.catalogoEditandoId = null;
         ESTADO_COMBOS.skuEditando = '';
+        ESTADO_COMBOS.aliasVidrieraSugeridoPropuesta = '';
+        ESTADO_COMBOS.nodoSolicitantePropuestaNombre = '';
+        ESTADO_COMBOS.coincidenciaExistentePropuesta = null;
         ESTADO_COMBOS.componentesSeleccionados = [];
         ESTADO_COMBOS.definicionCombo = '';
-        ESTADO_COMBOS.abreviaturaDefinicion = '';
         ESTADO_COMBOS.modoPrecioCombo = 'COSTO_MAS_MARGEN';
         ESTADO_COMBOS.margenLamdaPct = 25;
         ESTADO_COMBOS.ajusteComercialPct = -5;
         ESTADO_COMBOS.cargoPackCombo = 0;
         ESTADO_COMBOS.insumoEnvaseId = '';
-        ESTADO_COMBOS.segundosArmado = 25;
+        ESTADO_COMBOS.segundosArmado = 60;
         ESTADO_COMBOS.precioManualOverride = '';
+        ESTADO_COMBOS.precioObjetivoInput = '';
         ESTADO_COMBOS.notasTecnicas = '';
         ESTADO_COMBOS.listasMayoristasIds = [];
-        ESTADO_COMBOS.nodosHabilitadosIds = ESTADO_COMBOS.nodos_activos.map(n => Number(n.id));
+        ESTADO_COMBOS.nodosHabilitadosIds = [];
         renderizarEnContenedor(ESTADO_COMBOS.ultimoTargetId);
+    }
+
+    function aplicarPrecioObjetivoDinamico(valorRaw) {
+        ESTADO_COMBOS.precioObjetivoInput = String(valorRaw ?? '');
+        const objetivo = Math.round(Number(String(valorRaw ?? '').trim()));
+        if (!Number.isFinite(objetivo) || objetivo <= 0) {
+            ESTADO_COMBOS.precioManualOverride = '';
+            actualizarPanelRadiografiaComboDom();
+            return;
+        }
+        const calc = calcularPreviewLocalDeterminista();
+        if (!calc.valido) return;
+        if (ESTADO_COMBOS.modoPrecioCombo === 'SUMA_BASES_HIJOS_AJUSTADA') {
+            const base = Number(calc.sumaBasesHijos || 0) + Math.max(0, Number(ESTADO_COMBOS.cargoPackCombo || 0));
+            if (base > 0) {
+                ESTADO_COMBOS.ajusteComercialPct = Number((((objetivo / base) - 1) * 100).toFixed(2));
+                const inp = document.getElementById('combos-ajuste-comercial-input');
+                if (inp) inp.value = String(ESTADO_COMBOS.ajusteComercialPct);
+            }
+        } else if (calc.costoPuroTotal > 0) {
+            const iva = Math.max(0, Number(ESTADO_COMBOS.ivaPct ?? 21));
+            const netoDeseado = objetivo / (1 + iva / 100);
+            ESTADO_COMBOS.margenLamdaPct = Number((((netoDeseado / calc.costoPuroTotal) - 1) * 100).toFixed(2));
+            const inp = document.getElementById('combos-margen-lamda-input');
+            if (inp) inp.value = String(ESTADO_COMBOS.margenLamdaPct);
+        }
+        // Nunca congelar precio: el parámetro vivo es siempre el % dinámico
+        ESTADO_COMBOS.precioManualOverride = '';
+        actualizarPanelRadiografiaComboDom();
+    }
+
+    async function habilitarComboExistenteDesdeMesa(propId) {
+        const id = Number(propId || ESTADO_COMBOS.propuestaActivaId || 0);
+        if (!id) return;
+        try {
+            const resp = await fetch(`/api/produccion/nodos/propuestas-combos/${id}/habilitar-existente`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) {
+                throw new Error(data.error || 'No se pudo habilitar el Combo existente');
+            }
+            if (typeof Swal !== 'undefined') {
+                await Swal.fire({
+                    icon: 'success',
+                    title: `SKU [${data.sku_oficial}] habilitado sin duplicar`,
+                    text: 'Se conservó el artículo canónico existente y se habilitó únicamente para la tienda solicitante.',
+                    background: '#1e293b',
+                    color: '#f8fafc'
+                });
+            }
+            limpiarMesaCombo();
+            await inicializar(ESTADO_COMBOS.ultimoTargetId, true);
+            if (window.NodosPizarra && typeof window.NodosPizarra.inicializar === 'function') {
+                await window.NodosPizarra.inicializar(true);
+            }
+        } catch (err) {
+            if (typeof Swal !== 'undefined') {
+                Swal.fire({ icon: 'error', title: 'Error', text: err.message, background: '#1e293b', color: '#f8fafc' });
+            } else {
+                alert(err.message);
+            }
+        }
     }
 
     async function descartarPropuestaCombo(propId) {
@@ -468,7 +563,6 @@
             catalogo_id: ESTADO_COMBOS.catalogoEditandoId || null,
             sku_solicitud: ESTADO_COMBOS.skuEditando || '',
             definicion_combo: ESTADO_COMBOS.definicionCombo || '',
-            abreviatura_definicion: ESTADO_COMBOS.abreviaturaDefinicion || '',
             componentes: ESTADO_COMBOS.componentesSeleccionados.map((c, idx) => ({
                 componente_articulo_id: c.sku,
                 cantidad: Number(c.cantidad || 1),
@@ -483,11 +577,10 @@
             tarifa_colaborador_id: ESTADO_COMBOS.tarifaColaboradorId ? Number(ESTADO_COMBOS.tarifaColaboradorId) : null,
             iva_pct: Number(ESTADO_COMBOS.ivaPct ?? 21),
             alicuota_iibb_lamda_pct: Number(ESTADO_COMBOS.iibbLamdaPct ?? 4),
-            precio_manual_override: String(ESTADO_COMBOS.precioManualOverride || '').trim() !== ''
-                ? Number(ESTADO_COMBOS.precioManualOverride)
-                : null,
+            precio_manual_override: null,
             notas_tecnicas: ESTADO_COMBOS.notasTecnicas || '',
             nodos_habilitados_ids: ESTADO_COMBOS.nodosHabilitadosIds,
+            permitir_revocar_nodos: Boolean(ESTADO_COMBOS.catalogoEditandoId && !ESTADO_COMBOS.propuestaActivaId),
             compartido_mayorista: ESTADO_COMBOS.listasMayoristasIds.length > 0,
             listas_mayoristas_compartidas: ESTADO_COMBOS.listasMayoristasIds
         };
@@ -538,35 +631,41 @@
             `;
         }
         const utilPositiva = calc.utilidadNetaReal >= 0;
+        const margenBajo = calc.margenNetoRealPostIibb < 15;
+        const utilBg = !utilPositiva ? 'rgba(239,68,68,0.14)' : (margenBajo ? 'rgba(245,158,11,0.14)' : 'rgba(56,189,248,0.1)');
+        const utilBorder = !utilPositiva ? '#ef4444' : (margenBajo ? '#f59e0b' : 'rgba(56,189,248,0.4)');
+        const utilColor = !utilPositiva ? '#f87171' : (margenBajo ? '#fbbf24' : '#38bdf8');
         const difSigno = calc.difVsHijosPct > 0 ? `+${calc.difVsHijosPct}%` : `${calc.difVsHijosPct}%`;
         return `
             <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap:10px;">
                 <div style="padding:10px 12px; border-radius:8px; background:#0f172a; border:1px solid #334155;">
-                    <div style="font-size:0.7rem; color:#94a3b8; text-transform:uppercase; font-weight:700;">SKU / Nomenclatura FAM-COMBOS</div>
-                    <div style="font-family:monospace; font-size:0.9rem; font-weight:900; color:#c4b5fd; margin-top:2px;">[${esc(calc.skuSugerido)}]</div>
+                    <div style="font-size:0.7rem; color:#94a3b8; text-transform:uppercase; font-weight:700;">Nombre Oficial LAMDA (Auto)</div>
+                    <div style="font-family:monospace; font-size:0.86rem; font-weight:900; color:#c4b5fd; margin-top:2px;">[${esc(calc.skuSugerido)}]</div>
                     <div style="font-size:0.78rem; color:#f8fafc; font-weight:700;">${esc(calc.descSugerida)}</div>
-                    <div style="font-size:0.71rem; color:#94a3b8; margin-top:2px;">Peso postal: <strong>${fmtKg(calc.kilosTotales)}</strong> · Stock armable: <strong style="color:${calc.stockArmable > 0 ? '#34d399' : '#fbbf24'};">${calc.stockArmable} u.</strong></div>
+                    <div style="font-size:0.71rem; color:#94a3b8; margin-top:2px;">Peso: <strong>${fmtKg(calc.kilosTotales)}</strong> · Armables: <strong style="color:${calc.stockArmable > 0 ? '#34d399' : '#fbbf24'};">${calc.stockArmable} u.</strong></div>
                 </div>
 
                 <div style="padding:10px 12px; border-radius:8px; background:#0f172a; border:1px solid #334155;">
-                    <div style="font-size:0.7rem; color:#94a3b8; text-transform:uppercase; font-weight:700;">Costo Elaborado Total LAMDA</div>
+                    <div style="font-size:0.7rem; color:#94a3b8; text-transform:uppercase; font-weight:700;">Costo Real Total LAMDA</div>
                     <div style="font-size:1.05rem; font-weight:900; color:#f8fafc; margin-top:2px;">${fmt(calc.costoPuroTotal, 2)}</div>
                     <div style="font-size:0.71rem; color:#94a3b8; margin-top:2px;">
-                        Hijos: ${fmt(calc.costoComponentes)} + Empaque: ${fmt(calc.costoEnvase)} + MO: ${fmt(calc.costoMo)}
+                        Hijos: ${fmt(calc.costoComponentes)} + Armado: ${fmt(calc.costoMo)} + Empaque: ${fmt(calc.costoEnvase)}
                     </div>
                 </div>
 
                 <div style="padding:10px 12px; border-radius:8px; background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.45);">
-                    <div style="font-size:0.7rem; color:#6ee7b7; text-transform:uppercase; font-weight:800;">Precio Base Final (c/IVA ${ESTADO_COMBOS.ivaPct}%)</div>
+                    <div style="font-size:0.7rem; color:#6ee7b7; text-transform:uppercase; font-weight:800;">Precio Base al Nodo (c/IVA ${ESTADO_COMBOS.ivaPct}%)</div>
                     <div style="font-size:1.22rem; font-weight:900; color:#34d399; margin-top:2px;">${fmt(calc.precioBaseFinal)}</div>
                     <div style="font-size:0.71rem; color:#cbd5e1; margin-top:2px;">
-                        Suma bases individuales: <strong>${fmt(calc.sumaBasesHijos)}</strong> (${difSigno})
+                        vs. suma hijos sueltos: <strong>${fmt(calc.sumaBasesHijos)}</strong> (${difSigno})
                     </div>
                 </div>
 
-                <div style="padding:10px 12px; border-radius:8px; background:${utilPositiva ? 'rgba(56,189,248,0.1)' : 'rgba(239,68,68,0.14)'}; border:1px solid ${utilPositiva ? 'rgba(56,189,248,0.4)' : '#ef4444'};">
-                    <div style="font-size:0.7rem; color:${utilPositiva ? '#7dd3fc' : '#fca5a5'}; text-transform:uppercase; font-weight:800;">Utilidad Neta Real LAMDA (post IIBB ${ESTADO_COMBOS.iibbLamdaPct}%)</div>
-                    <div style="font-size:1.08rem; font-weight:900; color:${utilPositiva ? '#38bdf8' : '#f87171'}; margin-top:2px;">
+                <div style="padding:10px 12px; border-radius:8px; background:${utilBg}; border:1px solid ${utilBorder};">
+                    <div style="font-size:0.7rem; color:${utilColor}; text-transform:uppercase; font-weight:800;">
+                        ${margenBajo ? '⚠️ Ganancia Neta Baja (<15%)' : `Ganancia Neta LAMDA (post IIBB ${ESTADO_COMBOS.iibbLamdaPct}%)`}
+                    </div>
+                    <div style="font-size:1.08rem; font-weight:900; color:${utilColor}; margin-top:2px;">
                         ${fmt(calc.utilidadNetaReal)} (${calc.margenNetoRealPostIibb}%)
                     </div>
                     <div style="font-size:0.71rem; color:#94a3b8; margin-top:2px;">
@@ -622,6 +721,22 @@
 
         const calc = calcularPreviewLocalDeterminista();
         const pendientes = ESTADO_COMBOS.propuestas_combos.filter(p => p.estado === 'PENDIENTE_COTIZACION');
+        const matchPorFirma = (!ESTADO_COMBOS.catalogoEditandoId && calc.firma)
+            ? ESTADO_COMBOS.combos.find(c => c.firma_combo && c.firma_combo === calc.firma)
+            : null;
+        const coincidenciaExistente = ESTADO_COMBOS.coincidenciaExistentePropuesta || (matchPorFirma ? {
+            catalogo_id: Number(matchPorFirma.catalogo_id),
+            sku_nodo: matchPorFirma.sku_combo,
+            nombre_oficial_lamda: matchPorFirma.nombre_oficial_lamda,
+            precio_base_nodo_final: Number(matchPorFirma.precio_base_nodo_final || 0),
+            nodos_habilitados: Array.isArray(matchPorFirma.tiendas_vinculadas)
+                ? matchPorFirma.tiendas_vinculadas.filter(t => t.habilitado_lamda !== false)
+                : []
+        } : null);
+        const nodosHabActualesStr = (coincidenciaExistente?.nodos_habilitados || [])
+            .map(t => t.nombre_marca)
+            .filter(Boolean)
+            .join(', ') || 'Ninguna aún';
 
         const envasesOpts = [
             `<option value="">Sin empaque extra ($0 — bolsas individuales ya costeadas)</option>`,
@@ -721,7 +836,7 @@
                         </div>
                     </div>
 
-                    <!-- COLUMNA DERECHA: CONSTRUCTOR Y COTIZADOR DETERMINISTA -->
+                    <!-- COLUMNA DERECHA: CONSTRUCTOR Y COTIZADOR SIMPLIFICADO (4 BLOQUES LIMPIOS) -->
                     <div style="display:flex; flex-direction:column; gap:14px;">
                         <div style="background:#1e293b; border:1px solid #334155; border-radius:12px; padding:16px;">
                             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
@@ -729,16 +844,39 @@
                                     ${ESTADO_COMBOS.catalogoEditandoId
                                         ? `✏️ Editando Combo Oficial [${esc(ESTADO_COMBOS.skuEditando)}]`
                                         : ESTADO_COMBOS.propuestaActivaId
-                                            ? `🧮 Cotizando Solicitud #${ESTADO_COMBOS.propuestaActivaId}`
-                                            : `🧮 Constructor y Cotizador Determinista de Combo`}
+                                            ? `🧮 Cotizando Solicitud #${ESTADO_COMBOS.propuestaActivaId}${ESTADO_COMBOS.nodoSolicitantePropuestaNombre ? ` (${esc(ESTADO_COMBOS.nodoSolicitantePropuestaNombre)})` : ''}`
+                                            : `🧮 Constructor de Combo Oficial LAMDA`}
                                 </div>
                                 ${calc.firma ? `<code style="font-size:0.72rem; padding:3px 8px; border-radius:6px; background:#0f172a; color:#c4b5fd; border:1px solid #334155;">Firma: ${esc(calc.firma)}</code>` : ''}
                             </div>
 
-                            <!-- 1. TABLA DE COMPONENTES SELECCIONADOS -->
-                            <div style="margin-bottom:14px;">
-                                <div style="font-size:0.76rem; font-weight:800; color:#cbd5e1; margin-bottom:6px;">
-                                    1. Composición Oficial del Combo (${calc.componentes.length} SKUs hijos):
+                            ${coincidenciaExistente && ESTADO_COMBOS.propuestaActivaId ? `
+                                <div data-testid="banner-combo-duplicado-existente" style="padding:11px 13px; border-radius:10px; background:rgba(16,185,129,0.14); border:1px solid rgba(16,185,129,0.5); margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                                    <div style="font-size:0.79rem; color:#d1fae5; line-height:1.45;">
+                                        <strong>🔗 Ya existe en Catálogo Oficial:</strong>
+                                        <code>[${esc(coincidenciaExistente.sku_nodo)}]</code> ${esc(coincidenciaExistente.nombre_oficial_lamda)}
+                                        · Base <strong>${fmt(coincidenciaExistente.precio_base_nodo_final)}</strong><br>
+                                        <span style="font-size:0.73rem; color:#a7f3d0;">Habilitado hoy en: <strong>${esc(nodosHabActualesStr)}</strong> (no se creará otro SKU gemelo).</span>
+                                    </div>
+                                    <button type="button" data-testid="btn-habilitar-combo-existente"
+                                        onclick="window.CombosPizarra.habilitarComboExistenteDesdeMesa(${ESTADO_COMBOS.propuestaActivaId})"
+                                        style="padding:8px 13px; border-radius:8px; border:none; background:#10b981; color:#052e16; font-weight:900; font-size:0.79rem; cursor:pointer; flex-shrink:0;">
+                                        ✅ Habilitar SKU existente${ESTADO_COMBOS.nodoSolicitantePropuestaNombre ? ` a ${esc(ESTADO_COMBOS.nodoSolicitantePropuestaNombre)}` : ''}
+                                    </button>
+                                </div>
+                            ` : ''}
+
+                            <!-- BLOQUE 1: COMPOSICIÓN DEL COMBO -->
+                            <div style="margin-bottom:12px;">
+                                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+                                    <span style="font-size:0.77rem; font-weight:800; color:#cbd5e1;">
+                                        1. Componentes (${calc.componentes.length} SKUs · ${fmtKg(calc.kilosTotales)} · Armables: ${calc.stockArmable} u.)
+                                    </span>
+                                    ${ESTADO_COMBOS.aliasVidrieraSugeridoPropuesta ? `
+                                        <span data-testid="badge-alias-vidriera-propuesta-combo" style="font-size:0.73rem; padding:3px 9px; border-radius:999px; background:rgba(56,189,248,0.14); border:1px solid rgba(56,189,248,0.35); color:#bae6fd; font-weight:700;">
+                                            🏪 Alias vidriera (${esc(ESTADO_COMBOS.nodoSolicitantePropuestaNombre || 'Nodo')}): "${esc(ESTADO_COMBOS.aliasVidrieraSugeridoPropuesta)}"
+                                        </span>
+                                    ` : ''}
                                 </div>
                                 ${calc.componentes.length === 0 ? `
                                     <div style="padding:14px; border-radius:9px; background:#0f172a; border:1px dashed #475569; color:#94a3b8; font-size:0.8rem;">
@@ -751,8 +889,8 @@
                                                 <div style="min-width:0; flex:1;">
                                                     <div style="font-size:0.82rem; font-weight:800; color:#f8fafc;">${esc(c.etiqueta_oficial_lamda)}</div>
                                                     <div style="font-size:0.71rem; color:#94a3b8;">
-                                                        Costo elab. unit.: ${fmt(c.costo_unitario)} (sub: <strong>${fmt(c.costo_subtotal)}</strong>)
-                                                        · Base Tienda unit.: ${fmt(c.precio_base_unitario)} (sub: <strong>${fmt(c.precio_base_subtotal)}</strong>)
+                                                        Costo elab.: ${fmt(c.costo_unitario)} (sub: <strong>${fmt(c.costo_subtotal)}</strong>)
+                                                        · Base Tienda: ${fmt(c.precio_base_unitario)} (sub: <strong>${fmt(c.precio_base_subtotal)}</strong>)
                                                         · Peso: ${fmtKg(c.kilos_subtotal)}
                                                     </div>
                                                 </div>
@@ -774,152 +912,152 @@
                                 `}
                             </div>
 
-                            <!-- 2. IDENTIDAD OFICIAL DICCIONARIO BÚNKER (FAM-COMBOS) -->
-                            <div style="display:grid; grid-template-columns: 1.5fr 0.7fr; gap:10px; margin-bottom:12px;">
-                                <div>
-                                    <label style="display:block; font-size:0.74rem; color:#cbd5e1; font-weight:700; margin-bottom:4px;">2. Definición Oficial en Diccionario Búnker (FAM-COMBOS)</label>
-                                    <input type="text" id="combo-definicion-input"
-                                        value="${esc(ESTADO_COMBOS.definicionCombo)}"
-                                        placeholder="Ej: Desayuno Energético (genera 'Combo Desayuno Energético x ...')"
-                                        oninput="window.CombosPizarra.actualizarCampo('definicionCombo', this.value)"
-                                        style="width:100%; padding:8px 10px; border-radius:7px; border:1px solid #475569; background:#0f172a; color:#f8fafc; font-size:0.82rem;">
-                                </div>
-                                <div>
-                                    <label style="display:block; font-size:0.74rem; color:#cbd5e1; font-weight:700; margin-bottom:4px;">Sigla SKU (opc.)</label>
-                                    <input type="text" id="combo-abrev-input" maxlength="5"
-                                        value="${esc(ESTADO_COMBOS.abreviaturaDefinicion)}"
-                                        placeholder="Auto (ej. DE)"
-                                        oninput="window.CombosPizarra.actualizarCampo('abreviaturaDefinicion', this.value)"
-                                        style="width:100%; padding:8px 10px; border-radius:7px; border:1px solid #475569; background:#0f172a; color:#c4b5fd; font-family:monospace; font-size:0.82rem; text-transform:uppercase;">
-                                </div>
-                            </div>
-
-                            <!-- 3. EMPAQUE ADICIONAL Y MANO DE OBRA DE ARMADO -->
-                            <div style="display:grid; grid-template-columns: 1.4fr 0.7fr 1fr; gap:10px; margin-bottom:12px;">
-                                <div>
-                                    <label style="display:block; font-size:0.74rem; color:#cbd5e1; margin-bottom:4px;">Insumo Contenedor / Presentación Extra</label>
-                                    <select onchange="window.CombosPizarra.actualizarCampo('insumoEnvaseId', this.value)"
-                                        style="width:100%; padding:8px; border-radius:7px; border:1px solid #334155; background:#0f172a; color:#f8fafc; font-size:0.8rem;">
-                                        ${envasesOpts}
-                                    </select>
-                                </div>
-                                <div>
-                                    <label style="display:block; font-size:0.74rem; color:#cbd5e1; margin-bottom:4px;">Segundos Armado</label>
-                                    <input type="number" min="0" step="5" value="${ESTADO_COMBOS.segundosArmado}"
-                                        oninput="window.CombosPizarra.actualizarCampo('segundosArmado', this.value)"
-                                        style="width:100%; padding:8px; border-radius:7px; border:1px solid #334155; background:#0f172a; color:#f8fafc; font-size:0.82rem;">
-                                </div>
-                                <div>
-                                    <label style="display:block; font-size:0.74rem; color:#cbd5e1; margin-bottom:4px;">Tarifa Operario</label>
-                                    <select onchange="window.CombosPizarra.actualizarCampo('tarifaColaboradorId', this.value)"
-                                        style="width:100%; padding:8px; border-radius:7px; border:1px solid #334155; background:#0f172a; color:#f8fafc; font-size:0.8rem;">
-                                        ${tarifasOpts}
-                                    </select>
-                                </div>
-                            </div>
-
-                            <!-- 4. MODO DE CÁLCULO DE COSTO_BASE_LAMDA -->
+                            <!-- BLOQUE 2: ARMADO (60s) + RENTABILIDAD + RADIOGRAFÍA EN VIVO -->
                             <div style="padding:11px 12px; border-radius:10px; background:rgba(15,23,42,0.85); border:1px solid #334155; margin-bottom:12px;">
-                                <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
-                                    <button type="button" onclick="window.CombosPizarra.cambiarModoPrecio('COSTO_MAS_MARGEN')"
-                                        style="flex:1; min-width:210px; padding:8px 12px; border-radius:8px; font-size:0.79rem; font-weight:800; cursor:pointer; border:1px solid ${ESTADO_COMBOS.modoPrecioCombo === 'COSTO_MAS_MARGEN' ? '#10b981' : '#334155'}; background:${ESTADO_COMBOS.modoPrecioCombo === 'COSTO_MAS_MARGEN' ? 'rgba(16,185,129,0.2)' : '#1e293b'}; color:${ESTADO_COMBOS.modoPrecioCombo === 'COSTO_MAS_MARGEN' ? '#6ee7b7' : '#cbd5e1'};">
-                                        🧮 Modo 1: Costo Elaborado Hijos + Margen LAMDA % (Recomendado)
-                                    </button>
-                                    <button type="button" onclick="window.CombosPizarra.cambiarModoPrecio('SUMA_BASES_HIJOS_AJUSTADA')"
-                                        style="flex:1; min-width:210px; padding:8px 12px; border-radius:8px; font-size:0.79rem; font-weight:800; cursor:pointer; border:1px solid ${ESTADO_COMBOS.modoPrecioCombo === 'SUMA_BASES_HIJOS_AJUSTADA' ? '#38bdf8' : '#334155'}; background:${ESTADO_COMBOS.modoPrecioCombo === 'SUMA_BASES_HIJOS_AJUSTADA' ? 'rgba(56,189,248,0.2)' : '#1e293b'}; color:${ESTADO_COMBOS.modoPrecioCombo === 'SUMA_BASES_HIJOS_AJUSTADA' ? '#bae6fd' : '#cbd5e1'};">
-                                        🏷️ Modo 2: Suma de Precios Base Hijos ± Ajuste % / Cargo Pack
-                                    </button>
+                                <div style="font-size:0.76rem; font-weight:800; color:#cbd5e1; margin-bottom:8px;">
+                                    2. Armado y Rentabilidad LAMDA (${ESTADO_COMBOS.modoPrecioCombo === 'SUMA_BASES_HIJOS_AJUSTADA' ? 'Modo 2 · Ajuste sobre hijos' : 'Modo 1 · Costo + Margen'}):
                                 </div>
-
-                                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap:10px;">
+                                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap:10px; margin-bottom:10px;">
+                                    <div>
+                                        <label style="display:block; font-size:0.72rem; color:#cbd5e1; font-weight:700; margin-bottom:3px;">Segundos Armado</label>
+                                        <input type="number" id="combos-segundos-armado-input" min="0" step="5" value="${ESTADO_COMBOS.segundosArmado}"
+                                            oninput="window.CombosPizarra.actualizarCampo('segundosArmado', this.value)"
+                                            style="width:100%; padding:7px 9px; border-radius:7px; border:1px solid #334155; background:#0f172a; color:#f8fafc; font-weight:800; font-size:0.84rem;">
+                                    </div>
                                     ${ESTADO_COMBOS.modoPrecioCombo === 'COSTO_MAS_MARGEN' ? `
                                         <div>
                                             <label style="display:block; font-size:0.72rem; color:#34d399; font-weight:800; margin-bottom:3px;">Margen LAMDA (%)</label>
-                                            <input type="number" step="0.5" value="${ESTADO_COMBOS.margenLamdaPct}"
+                                            <input type="number" id="combos-margen-lamda-input" step="0.5" value="${ESTADO_COMBOS.margenLamdaPct}"
                                                 oninput="window.CombosPizarra.actualizarCampo('margenLamdaPct', this.value)"
-                                                style="width:100%; padding:7px; border-radius:7px; border:1px solid #10b981; background:#0f172a; color:#34d399; font-weight:800;">
+                                                style="width:100%; padding:7px 9px; border-radius:7px; border:1px solid #10b981; background:#0f172a; color:#34d399; font-weight:900; font-size:0.84rem;">
                                         </div>
                                     ` : `
                                         <div>
-                                            <label style="display:block; font-size:0.72rem; color:#7dd3fc; font-weight:800; margin-bottom:3px;">Ajuste Comercial (%)</label>
-                                            <input type="number" step="0.5" value="${ESTADO_COMBOS.ajusteComercialPct}"
+                                            <label style="display:block; font-size:0.72rem; color:#7dd3fc; font-weight:800; margin-bottom:3px;">Ajuste vs. Hijos (%)</label>
+                                            <input type="number" id="combos-ajuste-comercial-input" step="0.5" value="${ESTADO_COMBOS.ajusteComercialPct}"
                                                 oninput="window.CombosPizarra.actualizarCampo('ajusteComercialPct', this.value)"
-                                                style="width:100%; padding:7px; border-radius:7px; border:1px solid #38bdf8; background:#0f172a; color:#7dd3fc; font-weight:800;">
-                                        </div>
-                                        <div>
-                                            <label style="display:block; font-size:0.72rem; color:#cbd5e1; font-weight:700; margin-bottom:3px;">Cargo Pack ($)</label>
-                                            <input type="number" step="10" min="0" value="${ESTADO_COMBOS.cargoPackCombo}"
-                                                oninput="window.CombosPizarra.actualizarCampo('cargoPackCombo', this.value)"
-                                                style="width:100%; padding:7px; border-radius:7px; border:1px solid #334155; background:#0f172a; color:#f8fafc;">
+                                                style="width:100%; padding:7px 9px; border-radius:7px; border:1px solid #38bdf8; background:#0f172a; color:#7dd3fc; font-weight:900; font-size:0.84rem;">
                                         </div>
                                     `}
                                     <div>
-                                        <label style="display:block; font-size:0.72rem; color:#cbd5e1; margin-bottom:3px;">IVA (%)</label>
-                                        <select onchange="window.CombosPizarra.actualizarCampo('ivaPct', this.value)"
-                                            style="width:100%; padding:7px; border-radius:7px; border:1px solid #334155; background:#0f172a; color:#f8fafc;">
-                                            <option value="21" ${Number(ESTADO_COMBOS.ivaPct) === 21 ? 'selected' : ''}>21%</option>
-                                            <option value="10.5" ${Number(ESTADO_COMBOS.ivaPct) === 10.5 ? 'selected' : ''}>10.5%</option>
-                                            <option value="0" ${Number(ESTADO_COMBOS.ivaPct) === 0 ? 'selected' : ''}>0%</option>
-                                        </select>
+                                        <label style="display:block; font-size:0.72rem; color:#fcd34d; font-weight:700; margin-bottom:3px;">Precio Redondo ($ → calcula % vivo)</label>
+                                        <input type="number" id="combos-precio-objetivo-input" step="10" min="0" value="${esc(ESTADO_COMBOS.precioObjetivoInput)}"
+                                            placeholder="Ej: ${Math.max(100, Math.round((calc.precioBaseFinal || 0) / 100) * 100) || 12000}"
+                                            oninput="window.CombosPizarra.aplicarPrecioObjetivoDinamico(this.value)"
+                                            style="width:100%; padding:7px 9px; border-radius:7px; border:1px solid rgba(245,158,11,0.45); background:#0f172a; color:#fcd34d; font-weight:800; font-size:0.84rem;">
+                                    </div>
+                                </div>
+                                <div id="combos-radiografia-live-box">
+                                    ${renderizarRadiografiaComboHtml(calc)}
+                                </div>
+                            </div>
+
+                            <!-- BLOQUE 3: DESTINO NIVEL 2 (EXCLUSIVO SOLICITANTE POR DEFECTO) -->
+                            <div style="padding:10px 12px; border-radius:9px; background:#0f172a; border:1px solid #334155; margin-bottom:12px;">
+                                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+                                    <span style="font-size:0.75rem; font-weight:800; color:#6ee7b7;">3. Habilitar en Tiendas (Nivel 2):</span>
+                                    <span style="font-size:0.7rem; color:#94a3b8;">Solo la tienda solicitante viene tildada por defecto; nunca habilita otras tiendas sin tu marca.</span>
+                                </div>
+                                <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                                    ${ESTADO_COMBOS.nodos_activos.map(n => {
+                                        const chk = ESTADO_COMBOS.nodosHabilitadosIds.includes(Number(n.id));
+                                        return `
+                                            <label style="display:inline-flex; align-items:center; gap:5px; font-size:0.78rem; color:#f8fafc; cursor:pointer; padding:3px 8px; border-radius:6px; background:${chk ? 'rgba(16,185,129,0.14)' : 'transparent'}; border:1px solid ${chk ? 'rgba(16,185,129,0.4)' : 'transparent'};">
+                                                <input type="checkbox" data-testid="chk-combo-nodo-${n.id}" ${chk ? 'checked' : ''} onchange="window.CombosPizarra.toggleNodoDestino(${n.id}, this.checked)">
+                                                <span>${esc(n.nombre_marca)}</span>
+                                            </label>
+                                        `;
+                                    }).join('')}
+                                </div>
+                            </div>
+
+                            <!-- BLOQUE 4: PARÁMETROS AVANZADOS (COLAPSADO POR DEFECTO) -->
+                            <details data-testid="combos-parametros-avanzados" ${ESTADO_COMBOS.avanzadosAbierto ? 'open' : ''}
+                                ontoggle="window.CombosPizarra.actualizarCampo('avanzadosAbierto', this.open)"
+                                style="margin-bottom:12px; border-radius:9px; background:#0f172a; border:1px solid #334155; padding:8px 12px;">
+                                <summary style="cursor:pointer; font-size:0.78rem; font-weight:800; color:#cbd5e1; user-select:none;">
+                                    ⚙️ Parámetros avanzados (modo alternativo, empaque, operario, IVA/IIBB, listas B2B y nombre oficial)
+                                </summary>
+                                <div style="margin-top:10px; display:flex; flex-direction:column; gap:10px;">
+                                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                                        <button type="button" onclick="window.CombosPizarra.cambiarModoPrecio('COSTO_MAS_MARGEN')"
+                                            style="flex:1; min-width:210px; padding:7px 10px; border-radius:8px; font-size:0.76rem; font-weight:800; cursor:pointer; border:1px solid ${ESTADO_COMBOS.modoPrecioCombo === 'COSTO_MAS_MARGEN' ? '#10b981' : '#334155'}; background:${ESTADO_COMBOS.modoPrecioCombo === 'COSTO_MAS_MARGEN' ? 'rgba(16,185,129,0.2)' : '#1e293b'}; color:${ESTADO_COMBOS.modoPrecioCombo === 'COSTO_MAS_MARGEN' ? '#6ee7b7' : '#cbd5e1'};">
+                                            🧮 Modo 1: Costo Elaborado + Margen % (Recomendado)
+                                        </button>
+                                        <button type="button" onclick="window.CombosPizarra.cambiarModoPrecio('SUMA_BASES_HIJOS_AJUSTADA')"
+                                            style="flex:1; min-width:210px; padding:7px 10px; border-radius:8px; font-size:0.76rem; font-weight:800; cursor:pointer; border:1px solid ${ESTADO_COMBOS.modoPrecioCombo === 'SUMA_BASES_HIJOS_AJUSTADA' ? '#38bdf8' : '#334155'}; background:${ESTADO_COMBOS.modoPrecioCombo === 'SUMA_BASES_HIJOS_AJUSTADA' ? 'rgba(56,189,248,0.2)' : '#1e293b'}; color:${ESTADO_COMBOS.modoPrecioCombo === 'SUMA_BASES_HIJOS_AJUSTADA' ? '#bae6fd' : '#cbd5e1'};">
+                                            🏷️ Modo 2: Suma Bases Hijos ± % / Cargo Pack
+                                        </button>
+                                    </div>
+                                    <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap:8px;">
+                                        <div>
+                                            <label style="display:block; font-size:0.71rem; color:#94a3b8; margin-bottom:2px;">Insumo Empaque Extra</label>
+                                            <select onchange="window.CombosPizarra.actualizarCampo('insumoEnvaseId', this.value)"
+                                                style="width:100%; padding:6px; border-radius:6px; border:1px solid #334155; background:#1e293b; color:#f8fafc; font-size:0.76rem;">
+                                                ${envasesOpts}
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label style="display:block; font-size:0.71rem; color:#94a3b8; margin-bottom:2px;">Tarifa Operario</label>
+                                            <select onchange="window.CombosPizarra.actualizarCampo('tarifaColaboradorId', this.value)"
+                                                style="width:100%; padding:6px; border-radius:6px; border:1px solid #334155; background:#1e293b; color:#f8fafc; font-size:0.76rem;">
+                                                ${tarifasOpts}
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label style="display:block; font-size:0.71rem; color:#94a3b8; margin-bottom:2px;">IVA (%)</label>
+                                            <select onchange="window.CombosPizarra.actualizarCampo('ivaPct', this.value)"
+                                                style="width:100%; padding:6px; border-radius:6px; border:1px solid #334155; background:#1e293b; color:#f8fafc; font-size:0.76rem;">
+                                                <option value="21" ${Number(ESTADO_COMBOS.ivaPct) === 21 ? 'selected' : ''}>21%</option>
+                                                <option value="10.5" ${Number(ESTADO_COMBOS.ivaPct) === 10.5 ? 'selected' : ''}>10.5%</option>
+                                                <option value="0" ${Number(ESTADO_COMBOS.ivaPct) === 0 ? 'selected' : ''}>0%</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label style="display:block; font-size:0.71rem; color:#94a3b8; margin-bottom:2px;">IIBB LAMDA (%)</label>
+                                            <input type="number" step="0.1" value="${ESTADO_COMBOS.iibbLamdaPct}"
+                                                oninput="window.CombosPizarra.actualizarCampo('iibbLamdaPct', this.value)"
+                                                style="width:100%; padding:6px; border-radius:6px; border:1px solid #334155; background:#1e293b; color:#f8fafc; font-size:0.76rem;">
+                                        </div>
+                                        ${ESTADO_COMBOS.modoPrecioCombo === 'SUMA_BASES_HIJOS_AJUSTADA' ? `
+                                            <div>
+                                                <label style="display:block; font-size:0.71rem; color:#94a3b8; margin-bottom:2px;">Cargo Pack ($)</label>
+                                                <input type="number" step="10" min="0" value="${ESTADO_COMBOS.cargoPackCombo}"
+                                                    oninput="window.CombosPizarra.actualizarCampo('cargoPackCombo', this.value)"
+                                                    style="width:100%; padding:6px; border-radius:6px; border:1px solid #334155; background:#1e293b; color:#f8fafc; font-size:0.76rem;">
+                                            </div>
+                                        ` : ''}
                                     </div>
                                     <div>
-                                        <label style="display:block; font-size:0.72rem; color:#cbd5e1; margin-bottom:3px;">IIBB LAMDA (%)</label>
-                                        <input type="number" step="0.1" value="${ESTADO_COMBOS.iibbLamdaPct}"
-                                            oninput="window.CombosPizarra.actualizarCampo('iibbLamdaPct', this.value)"
-                                            style="width:100%; padding:7px; border-radius:7px; border:1px solid #334155; background:#0f172a; color:#f8fafc;">
+                                        <label style="display:block; font-size:0.71rem; color:#94a3b8; margin-bottom:2px;">Definición Oficial Búnker (opcional — vacío se autogenera sin emojis)</label>
+                                        <input type="text" id="combo-definicion-input"
+                                            value="${esc(ESTADO_COMBOS.definicionCombo)}"
+                                            placeholder="Auto desde los artículos hijos (sin emojis ni alias de vidriera)"
+                                            oninput="window.CombosPizarra.actualizarCampo('definicionCombo', this.value)"
+                                            style="width:100%; padding:6px 9px; border-radius:6px; border:1px solid #334155; background:#1e293b; color:#f8fafc; font-size:0.78rem;">
                                     </div>
                                     <div>
-                                        <label style="display:block; font-size:0.72rem; color:#fcd34d; font-weight:700; margin-bottom:3px;">Precio Base Manual ($ opc.)</label>
-                                        <input type="number" step="10" min="0" value="${esc(ESTADO_COMBOS.precioManualOverride)}"
-                                            placeholder="Auto (${fmt(calc.precioSugerido)})"
-                                            oninput="window.CombosPizarra.actualizarCampo('precioManualOverride', this.value)"
-                                            style="width:100%; padding:7px; border-radius:7px; border:1px solid rgba(245,158,11,0.5); background:#0f172a; color:#fcd34d; font-weight:800;">
+                                        <div style="font-size:0.71rem; font-weight:700; color:#93c5fd; margin-bottom:4px;">🏢 Compartir en Listas Mayoristas B2B (opc.):</div>
+                                        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                                            ${ESTADO_COMBOS.listas_mayoristas.map(l => {
+                                                const chk = ESTADO_COMBOS.listasMayoristasIds.includes(Number(l.id));
+                                                return `
+                                                    <label style="display:inline-flex; align-items:center; gap:4px; font-size:0.73rem; color:#cbd5e1; cursor:pointer;">
+                                                        <input type="checkbox" ${chk ? 'checked' : ''} onchange="window.CombosPizarra.toggleListaMayorista(${l.id}, this.checked)">
+                                                        <span>${esc(l.nombre)}</span>
+                                                    </label>
+                                                `;
+                                            }).join('')}
+                                        </div>
                                     </div>
+                                    <input type="text" value="${esc(ESTADO_COMBOS.notasTecnicas)}"
+                                        placeholder="Nota técnica interna o indicación de armado..."
+                                        oninput="window.CombosPizarra.actualizarCampo('notasTecnicas', this.value)"
+                                        style="width:100%; padding:7px 9px; border-radius:6px; border:1px solid #334155; background:#1e293b; color:#e2e8f0; font-size:0.77rem;">
                                 </div>
-                            </div>
+                            </details>
 
-                            <!-- 5. DESTINOS COMERCIALES: TIENDAS (LISTA 8) + LISTAS MAYORISTAS B2B (1..7) -->
-                            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px; margin-bottom:12px;">
-                                <div style="padding:9px 11px; border-radius:8px; background:#0f172a; border:1px solid #334155;">
-                                    <div style="font-size:0.73rem; font-weight:800; color:#6ee7b7; margin-bottom:6px;">🏪 Habilitar en Tiendas (Lista 8):</div>
-                                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                                        ${ESTADO_COMBOS.nodos_activos.map(n => {
-                                            const chk = ESTADO_COMBOS.nodosHabilitadosIds.includes(Number(n.id));
-                                            return `
-                                                <label style="display:inline-flex; align-items:center; gap:5px; font-size:0.77rem; color:#f8fafc; cursor:pointer;">
-                                                    <input type="checkbox" ${chk ? 'checked' : ''} onchange="window.CombosPizarra.toggleNodoDestino(${n.id}, this.checked)">
-                                                    <span>${esc(n.nombre_marca)}</span>
-                                                </label>
-                                            `;
-                                        }).join('')}
-                                    </div>
-                                </div>
-                                <div style="padding:9px 11px; border-radius:8px; background:#0f172a; border:1px solid #334155;">
-                                    <div style="font-size:0.73rem; font-weight:800; color:#93c5fd; margin-bottom:6px;">🏢 Compartir en Listas Mayoristas B2B (opc.):</div>
-                                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                                        ${ESTADO_COMBOS.listas_mayoristas.map(l => {
-                                            const chk = ESTADO_COMBOS.listasMayoristasIds.includes(Number(l.id));
-                                            return `
-                                                <label style="display:inline-flex; align-items:center; gap:4px; font-size:0.74rem; color:#cbd5e1; cursor:pointer;">
-                                                    <input type="checkbox" ${chk ? 'checked' : ''} onchange="window.CombosPizarra.toggleListaMayorista(${l.id}, this.checked)">
-                                                    <span>${esc(l.nombre)}</span>
-                                                </label>
-                                            `;
-                                        }).join('')}
-                                    </div>
-                                </div>
-                            </div>
-
-                            <!-- 6. RADIOGRAFÍA EN VIVO -->
-                            <div id="combos-radiografia-live-box" style="margin-bottom:12px;">
-                                ${renderizarRadiografiaComboHtml(calc)}
-                            </div>
-
-                            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-                                <input type="text" value="${esc(ESTADO_COMBOS.notasTecnicas)}"
-                                    placeholder="Nota técnica interna o indicación de armado..."
-                                    oninput="window.CombosPizarra.actualizarCampo('notasTecnicas', this.value)"
-                                    style="flex:1; min-width:220px; padding:9px 12px; border-radius:8px; border:1px solid #334155; background:#0f172a; color:#e2e8f0; font-size:0.8rem;">
+                            <div style="display:flex; justify-content:flex-end; align-items:center; gap:10px; flex-wrap:wrap;">
                                 <button type="button" data-testid="btn-aprobar-combo-lamda"
                                     onclick="window.CombosPizarra.guardarYAprobarCombo()"
                                     style="padding:10px 18px; border-radius:8px; font-weight:900; font-size:0.86rem; cursor:pointer; border:none; background:linear-gradient(135deg, #a855f7, #059669); color:#ffffff; box-shadow:0 4px 14px rgba(168,85,247,0.32);">
@@ -986,6 +1124,8 @@
         limpiarMesaCombo,
         descartarPropuestaCombo,
         guardarYAprobarCombo,
+        aplicarPrecioObjetivoDinamico,
+        habilitarComboExistenteDesdeMesa,
         cambiarModoPrecio: (modo) => {
             ESTADO_COMBOS.modoPrecioCombo = modo;
             renderizarEnContenedor(ESTADO_COMBOS.ultimoTargetId);

@@ -740,7 +740,9 @@ class ConciliacionController {
                     console.warn('[LDN1->NODOS] Aviso sincronizando catálogo Nodos:', nodoErr.message);
                 }
             }
-            if (costo_kilo_manual !== undefined && costo_kilo_manual !== null && parseFloat(costo_kilo_manual) > 0) {
+            // Si no se modificó ingrediente (solo costo manual de artículo), propagar combos síncronamente;
+            // cuando sí cambió ingrediente, dispararCascadaNodosPostCommitAsync recalcula hijos y combos en el mismo grafo.
+            if (!ingActualizado && costo_kilo_manual !== undefined && costo_kilo_manual !== null && parseFloat(costo_kilo_manual) > 0) {
                 try {
                     const combosCompuestosService = require('../services/combosCompuestosService');
                     await combosCompuestosService.recalcularCombosAfectadosPorCambio(pool, { skusModificados: [skuOficial] });
@@ -1369,16 +1371,19 @@ class ConciliacionController {
                     await nodosBarrialesService.sincronizarCatalogoNodoDesdeBunker(artId);
                 }
             }
-            try {
-                const combosCompuestosService = require('../services/combosCompuestosService');
-                const skusProp = Array.isArray(articulosActualizados)
-                    ? articulosActualizados.map(x => String(x?.articulo_id || x?.sku || x || '').trim()).filter(Boolean)
-                    : [];
-                if (skusProp.length > 0) {
-                    await combosCompuestosService.recalcularCombosAfectadosPorCambio(pool, { skusModificados: skusProp });
+            const cascadaAsyncDisparada = Boolean(huboCambioIngredienteOAp && Number(costoKiloIngrediente) > 0 && parseInt(ingrediente_id, 10) > 0);
+            if (!cascadaAsyncDisparada) {
+                try {
+                    const combosCompuestosService = require('../services/combosCompuestosService');
+                    const skusProp = Array.isArray(articulosActualizados)
+                        ? articulosActualizados.map(x => String(x?.articulo_id || x?.sku || x || '').trim()).filter(Boolean)
+                        : [];
+                    if (skusProp.length > 0) {
+                        await combosCompuestosService.recalcularCombosAfectadosPorCambio(pool, { skusModificados: skusProp });
+                    }
+                } catch (comboErr) {
+                    console.warn('[CONCILIACION->COMBOS] Aviso recalculando combos en cascada:', comboErr.message);
                 }
-            } catch (comboErr) {
-                console.warn('[CONCILIACION->COMBOS] Aviso recalculando combos en cascada:', comboErr.message);
             }
 
             const sufijoOmitidos = omitidos.length > 0

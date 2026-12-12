@@ -6776,18 +6776,21 @@
         return { tipo: 'EN_OFERTA_NODO', oferta: enOfertaNodo };
       }
 
-      const presLamda = (ingObj?.presentaciones_lamda || []).find(
-        p => Math.abs(Number(p.kilos_unidad) - kgNum) < 0.003
-      );
-      if (presLamda && presLamda.en_catalogo_nodos) {
-        return { tipo: 'EN_CATALOGO_NODOS', pres: presLamda };
-      }
-
       const yaPendiente = (GSTATE.propuestas || []).find(
         p => p.estado === 'PENDIENTE_COTIZACION' &&
              Number(p.ingrediente_sugerido_id) === idNum &&
              Math.abs(Number(p.kilos_sugeridos) - kgNum) < 0.003
       );
+
+      const presLamda = (ingObj?.presentaciones_lamda || []).find(
+        p => Math.abs(Number(p.kilos_unidad) - kgNum) < 0.003
+      );
+      if (presLamda && presLamda.en_catalogo_nodos) {
+        if (presLamda.habilitado_en_mi_nodo === false) {
+          return { tipo: 'HABILITACION_CATALOGO_REQUERIDA', pres: presLamda, propuestaPendiente: yaPendiente || null };
+        }
+        return { tipo: 'EN_CATALOGO_NODOS', pres: presLamda };
+      }
 
       if (presLamda && presLamda.ya_produce_lamda) {
         return { tipo: 'YA_EXISTE_LAMDA', pres: presLamda, propuestaPendiente: yaPendiente || null };
@@ -6904,6 +6907,39 @@
             <div style="margin-top:8px;">
               <button type="button" class="btn-soft" style="font-size:0.76rem; padding:5px 11px;" onclick="abrirSeccionGestor('ofertas')">
                 Ir a Mi Oferta y Márgenes →
+              </button>
+            </div>
+          </div>
+        `;
+      }
+
+      if (est.tipo === 'HABILITACION_CATALOGO_REQUERIDA') {
+        const pres = est.pres;
+        if (est.propuestaPendiente) {
+          return `
+            <div style="padding:11px 12px; border-radius:11px; background:var(--warn-soft); border:1px solid rgba(180,83,9,0.28); color:var(--warn); font-size:0.8rem; line-height:1.45;">
+              <strong>⏳ Habilitación ya solicitada (${esc(est.propuestaPendiente.codigo_propuesta)})</strong><br>
+              Ya pediste habilitar esta presentación (${esc(pres.label_oficial || pres.sku)}) en tu tienda.
+              <div style="margin-top:8px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                <span style="font-size:0.74rem;">¿La enviaste por error?</span>
+                <button type="button" class="btn-soft"
+                  style="font-size:0.75rem; padding:5px 10px; border-color:rgba(185,28,28,0.35); color:#b91c1c; background:#fff5f5;"
+                  onclick="anularPropuestaGestor(${Number(est.propuestaPendiente.id)})">
+                  ✕ Anular solicitud
+                </button>
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <div style="padding:11px 12px; border-radius:11px; background:#f4faf6; border:1px solid rgba(31,111,74,0.28); color:var(--text); font-size:0.8rem; line-height:1.45;">
+            <strong style="color:var(--ok);">✓ Presentación ya cotizada por LAMDA (${esc(pres.label_oficial || pres.sku)})</strong><br>
+            Aún no está habilitada para tu tienda. Podés pedir que la habiliten sin crear un artículo nuevo:
+            <div style="margin-top:8px;">
+              <button type="button" class="btn-primary" data-testid="btn-gestor-pedir-habilitacion-existente"
+                style="font-size:0.78rem; padding:6px 12px;"
+                onclick="enviarNuevaPropuestaGestor({ solicitarHabilitacionExistente: true })">
+                Pedir que la habiliten en mi tienda →
               </button>
             </div>
           </div>
@@ -8249,14 +8285,14 @@
 
       const est = evaluarEstadoGramajeParaGestor(ingSel, kilos);
       if (est.tipo === 'EN_OFERTA_NODO' || est.tipo === 'EN_CATALOGO_NODOS') {
-        mostrarAvisoPantallaGestor('Esta presentación ya está cotizada; podés verla o sumarla desde Mi Oferta y Márgenes.', 'error');
+        mostrarAvisoPantallaGestor('Esta presentación ya está habilitada; podés verla o editarla desde Mi Oferta y Márgenes.', 'error');
         return;
       }
-      if (est.tipo === 'YA_EXISTE_LAMDA' && !solicitarHabilitacionExistente) {
-        mostrarAvisoPantallaGestor('LAMDA ya produce esta presentación. Elegí otro gramaje nuevo o usá la opción para pedir que la habiliten en tu tienda.', 'error');
+      if ((est.tipo === 'YA_EXISTE_LAMDA' || est.tipo === 'HABILITACION_CATALOGO_REQUERIDA') && !solicitarHabilitacionExistente) {
+        mostrarAvisoPantallaGestor('Esta presentación ya existe. Usá el botón para pedir que la habiliten en tu tienda o elegí otro gramaje.', 'error');
         return;
       }
-      if (est.tipo === 'YA_SOLICITADA' || (est.tipo === 'YA_EXISTE_LAMDA' && est.propuestaPendiente)) {
+      if (est.tipo === 'YA_SOLICITADA' || ((est.tipo === 'YA_EXISTE_LAMDA' || est.tipo === 'HABILITACION_CATALOGO_REQUERIDA') && est.propuestaPendiente)) {
         mostrarAvisoPantallaGestor('Esta presentación ya fue solicitada y se encuentra en cotización.', 'error');
         return;
       }
@@ -8278,7 +8314,7 @@
       const targetNum = Number((document.getElementById('prop-target')?.value ?? GSTATE.propPrecioObjetivoTexto) || 0);
 
       const articuloSugeridoCodigo = solicitarHabilitacionExistente
-        ? (est.articuloLamda?.sku || est.articuloLamda?.codigo || est.articuloLamda?.articulo_id || null)
+        ? (est.pres?.sku || est.articuloLamda?.sku || est.articuloLamda?.codigo || est.articuloLamda?.articulo_id || null)
         : null;
 
       const payload = {

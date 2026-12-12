@@ -28,6 +28,18 @@ function normalizarSku(sku) {
     return String(sku || '').trim().toUpperCase();
 }
 
+/**
+ * Sanitiza nomenclatura oficial para Búnker y Diccionario Búnker:
+ * remueve emojis/pictogramas Unicode y caracteres fuera de texto técnico oficial.
+ */
+function sanitizarTextoOficialCombo(str) {
+    return String(str || '')
+        .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE00}-\u{FE0F}\u{200D}]/gu, ' ')
+        .replace(/[^\p{L}\p{N}\s+\-.,/()&]/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
 function normalizarAlicuota(val, def = 21) {
     const n = Number(val);
     return Number.isFinite(n) && n >= 0 ? Number(n.toFixed(2)) : def;
@@ -343,10 +355,11 @@ async function asegurarEsquemaCombosCompuestos() {
 async function resolverAsegurarTerminoDefinicionCombo(runner, textoDefinicionRaw, abrevSugeridaRaw = '') {
     const q = runner || db;
     const tax = await asegurarTaxonomiaOficialCombosBunker(q);
-    const limpio = String(textoDefinicionRaw || 'Selección')
-        .replace(/^combo\s+/i, '')
-        .replace(/\s+x\s*\d+(?:[.,]\d+)?\s*(?:kg|g|grs?)\s*$/i, '')
-        .trim() || 'Selección';
+    const limpio = sanitizarTextoOficialCombo(
+        String(textoDefinicionRaw || 'Selección')
+            .replace(/^combo\s+/i, '')
+            .replace(/\s+x\s*\d+(?:[.,]\d+)?\s*(?:kg|g|grs?)\s*$/i, '')
+    ) || 'Selección';
 
     const palabras = limpio
         .normalize('NFD')
@@ -724,17 +737,19 @@ function calcularEstructuraCostosCombo(params = {}) {
 }
 
 function construirDefinicionSugeridaDesdeHijos(componentes = [], definicionManual = '') {
-    const manual = String(definicionManual || '')
-        .replace(/^combo\s+/i, '')
-        .replace(/\s+x\s*\d+(?:[.,]\d+)?\s*(?:kg|g|grs?)\s*$/i, '')
-        .trim();
+    const manual = sanitizarTextoOficialCombo(
+        String(definicionManual || '')
+            .replace(/^combo\s+/i, '')
+            .replace(/\s+x\s*\d+(?:[.,]\d+)?\s*(?:kg|g|grs?)\s*$/i, '')
+    );
     if (manual) return manual;
 
     const cortos = componentes.slice(0, 3).map(c => {
-        const limpio = String(c.nombre_oficial_lamda || c.componente_articulo_id)
-            .replace(/\s+x\s*\d+.*$/i, '')
-            .replace(/\s+\d+\s*x\s*\d+.*$/i, '')
-            .trim();
+        const limpio = sanitizarTextoOficialCombo(
+            String(c.nombre_oficial_lamda || c.componente_articulo_id)
+                .replace(/\s+x\s*\d+.*$/i, '')
+                .replace(/\s+\d+\s*x\s*\d+.*$/i, '')
+        );
         return limpio.split(/\s+/).slice(0, 2).join(' ');
     }).filter(Boolean);
 
@@ -748,11 +763,9 @@ function construirPropiedadesDinamicasCombo(tax, termInfo, unidadesTotales, sufi
         familia_id: tax.familia_id,
         incluir_familia: false,
         abreviatura_familia: tax.familia_abreviatura || 'CMB',
-        articulo_principal: {
-            id: tax.articulo_principal_id,
-            valor: tax.articulo_principal_termino || 'Combo',
-            abreviatura: tax.articulo_principal_abreviatura || 'CMB'
-        },
+        articulo_principal_id: tax.articulo_principal_id,
+        articulo_principal: tax.articulo_principal_termino || 'Combo',
+        articulo_principal_abreviatura: tax.articulo_principal_abreviatura || 'CMB',
         posiciones: {
             pos_1: {
                 eje: 'definicion',
@@ -784,7 +797,8 @@ async function generarSkuYNomenclaturaOficialCombo(runner, {
     firmaComposicion = '',
     definicionCombo = '',
     abreviaturaDefinicion = '',
-    skuSolicitado = ''
+    skuSolicitado = '',
+    permitirRenombrarOficial = false
 } = {}) {
     const q = runner || db;
     const defLimpia = construirDefinicionSugeridaDesdeHijos(componentes, definicionCombo);
@@ -807,16 +821,17 @@ async function generarSkuYNomenclaturaOficialCombo(runner, {
             const rowEx = exFirma.rows[0];
             const descNueva = `Combo ${termInfo.termino} x ${sufijoPesoNombre}`;
             const propsCanonica = construirPropiedadesDinamicasCombo(tax, termInfo, unidadesTotales, sufijoPesoNombre);
+            const conservarOficial = !permitirRenombrarOficial && Boolean(rowEx.descripcion_generada);
             return {
                 sku_oficial: rowEx.articulo_id,
                 codigo_barras_existente: rowEx.codigo_barras || null,
-                descripcion_generada: definicionCombo ? descNueva : (rowEx.descripcion_generada || descNueva),
+                descripcion_generada: conservarOficial ? rowEx.descripcion_generada : (definicionCombo ? descNueva : (rowEx.descripcion_generada || descNueva)),
                 articulo_principal: tax.articulo_principal_termino || 'Combo',
                 presentacion_etiqueta: `Combo ${unidadesTotales} prod. (${sufijoPesoNombre})`,
                 familia_id: tax.familia_id,
                 familia_nombre: tax.familia_nombre,
                 rubro: 'COMBOS Y PACKS',
-                propiedades_dinamicas: propsCanonica,
+                propiedades_dinamicas: (conservarOficial && rowEx.propiedades_dinamicas) ? rowEx.propiedades_dinamicas : propsCanonica,
                 ya_existia_por_firma: true
             };
         }
@@ -925,7 +940,7 @@ async function previsualizarCotizacionCombo(payload = {}) {
         componentes: validado.componentes,
         modo_precio_combo: payload.modo_precio_combo || 'COSTO_MAS_MARGEN',
         costo_envase_aplicado: costoEnvase,
-        segundos_armado: payload.segundos_fraccionamiento ?? payload.segundos_armado ?? payload.segundos_fraccionado ?? 0,
+        segundos_armado: payload.segundos_fraccionamiento ?? payload.segundos_armado ?? payload.segundos_fraccionado ?? 60,
         valor_hora_aplicado: valorHora,
         margen_lamda_pct: payload.margen_lamda_pct ?? 25,
         ajuste_comercial_combo_pct: payload.ajuste_comercial_combo_pct ?? 0,
@@ -990,8 +1005,10 @@ async function crearPropuestaComboGestor(payload = {}) {
                nac.precio_base_nodo_final,
                EXISTS (
                    SELECT 1 FROM public.nodos_ofertas_gestor nog
-                   WHERE nog.nodo_id = $1 AND nog.articulo_catalogo_id = nac.id
-               ) AS ya_en_mi_oferta
+                   WHERE nog.nodo_id = $1
+                     AND nog.articulo_catalogo_id = nac.id
+                     AND COALESCE(nog.habilitado_lamda, true) = true
+               ) AS habilitado_en_mi_nodo
         FROM public.nodos_articulos_catalogo nac
         LEFT JOIN public.bunker_articulos ba ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(nac.sku_nodo))
         WHERE nac.activo = true
@@ -1000,16 +1017,18 @@ async function crearPropuestaComboGestor(payload = {}) {
         LIMIT 1
     `, [nodoId, validado.firma_composicion]);
 
+    let catalogoExistenteParaHabilitar = null;
     if (exCatRes.rowCount > 0) {
         const comboEx = exCatRes.rows[0];
-        const err = new Error(
-            comboEx.ya_en_mi_oferta
-                ? `Este combo ([${comboEx.sku_nodo}] ${comboEx.nombre_oficial_lamda}) ya está cargado en tu sección Mi Oferta y Márgenes.`
-                : `Esta combinación exacta ([${comboEx.sku_nodo}] ${comboEx.nombre_oficial_lamda}) ya está cotizada por LAMDA ($${Number(comboEx.precio_base_nodo_final).toLocaleString('es-AR')}). Podés sumarla directo en un toque.`
-        );
-        err.statusCode = 409;
-        err.combo_existente = comboEx;
-        throw err;
+        if (comboEx.habilitado_en_mi_nodo) {
+            const err = new Error(
+                `Este combo ([${comboEx.sku_nodo}] ${comboEx.nombre_oficial_lamda}) ya está habilitado en tu sección Mi Oferta y Márgenes.`
+            );
+            err.statusCode = 409;
+            err.combo_existente = comboEx;
+            throw err;
+        }
+        catalogoExistenteParaHabilitar = comboEx;
     }
 
     const exPendRes = await db.query(`
@@ -1055,8 +1074,9 @@ async function crearPropuestaComboGestor(payload = {}) {
             INSERT INTO public.nodos_propuestas_combos (
                 codigo_propuesta, nodo_solicitante_id, firma_composicion,
                 alias_vidriera_sugerido, categoria_vidriera_sugerida,
-                precio_objetivo_vecino, comentario_gestor, estado, es_simulacion, created_at, updated_at
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDIENTE_COTIZACION', $8, NOW(), NOW())
+                precio_objetivo_vecino, comentario_gestor, estado,
+                articulo_catalogo_id, combo_sku_creado, es_simulacion, created_at, updated_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDIENTE_COTIZACION', $8, $9, $10, NOW(), NOW())
             RETURNING *
         `, [
             codigoPropuesta,
@@ -1066,6 +1086,8 @@ async function crearPropuestaComboGestor(payload = {}) {
             catVidriera,
             precioObj,
             comentario,
+            catalogoExistenteParaHabilitar ? Number(catalogoExistenteParaHabilitar.catalogo_id) : null,
+            catalogoExistenteParaHabilitar ? catalogoExistenteParaHabilitar.sku_nodo : null,
             esSimulacion
         ]);
         const propRow = insCab.rows[0];
@@ -1212,43 +1234,97 @@ async function cotizarYAprobarCombo(payload = {}) {
             }
         }
 
-        let tarifaColaboradorId = payload.tarifa_colaborador_id ? Number(payload.tarifa_colaborador_id) : null;
+        let tarifaColaboradorId = payload.tarifa_colaborador_id
+            ? Number(payload.tarifa_colaborador_id)
+            : (catalogoExistente?.tarifa_colaborador_id ? Number(catalogoExistente.tarifa_colaborador_id) : null);
         let valorHora = Number(payload.valor_hora_aplicado || 0);
         if (tarifaColaboradorId && !valorHora) {
             const tRes = await client.query('SELECT id, valor_hora FROM public.colaboradores_tarifas WHERE id = $1 LIMIT 1', [tarifaColaboradorId]);
             valorHora = Number(tRes.rows[0]?.valor_hora || 0);
         }
-        if (!valorHora) {
+        if (!valorHora || !tarifaColaboradorId) {
             const tDef = await client.query('SELECT id, valor_hora FROM public.colaboradores_tarifas ORDER BY id ASC LIMIT 1');
             if (tDef.rowCount > 0) {
                 tarifaColaboradorId = tarifaColaboradorId || Number(tDef.rows[0].id);
-                valorHora = Number(tDef.rows[0].valor_hora || 4500);
-            } else {
+                if (!valorHora) valorHora = Number(tDef.rows[0].valor_hora || 4500);
+            } else if (!valorHora) {
                 valorHora = 4500;
             }
         }
 
+        const congelarManual = Boolean(payload.congelar_precio_manual === true);
+        const modoPrecioEff = String(payload.modo_precio_combo || catalogoExistente?.modo_precio_combo || 'COSTO_MAS_MARGEN').toUpperCase() === 'SUMA_BASES_HIJOS_AJUSTADA'
+            ? 'SUMA_BASES_HIJOS_AJUSTADA'
+            : 'COSTO_MAS_MARGEN';
+        const segundosArmadoEff = payload.segundos_fraccionamiento ?? payload.segundos_armado ?? payload.segundos_fraccionado ?? catalogoExistente?.segundos_fraccionamiento ?? 60;
+        let margenLamdaEff = payload.margen_lamda_pct ?? catalogoExistente?.margen_lamda_pct ?? 25;
+        let ajusteComercialEff = payload.ajuste_comercial_combo_pct ?? catalogoExistente?.ajuste_comercial_combo_pct ?? 0;
+        const cargoPackEff = Number(payload.cargo_pack_combo ?? catalogoExistente?.cargo_pack_combo ?? 0);
+        const ivaPctEff = normalizarAlicuota(payload.iva_pct ?? catalogoExistente?.iva_pct ?? validado.iva_sugerido_pct, 21);
+
+        let overrideParaCalc = congelarManual && payload.precio_manual_override !== undefined
+            ? payload.precio_manual_override
+            : null;
+
+        const precioObjRaw = payload.precio_objetivo_lamda !== undefined && payload.precio_objetivo_lamda !== null && payload.precio_objetivo_lamda !== ''
+            ? payload.precio_objetivo_lamda
+            : (!congelarManual && payload.precio_manual_override !== undefined && payload.precio_manual_override !== null && payload.precio_manual_override !== ''
+                ? payload.precio_manual_override
+                : null);
+        const precioObjNum = precioObjRaw !== null && Number(precioObjRaw) > 0
+            ? Math.round(Number(precioObjRaw))
+            : null;
+
+        if (precioObjNum !== null && !congelarManual) {
+            const preEst = calcularEstructuraCostosCombo({
+                componentes: validado.componentes,
+                modo_precio_combo: modoPrecioEff,
+                costo_envase_aplicado: costoEnvase,
+                segundos_armado: segundosArmadoEff,
+                valor_hora_aplicado: valorHora,
+                margen_lamda_pct: margenLamdaEff,
+                ajuste_comercial_combo_pct: ajusteComercialEff,
+                cargo_pack_combo: cargoPackEff,
+                iva_pct: ivaPctEff,
+                alicuota_iibb_lamda_pct: payload.alicuota_iibb_lamda_pct ?? 4,
+                precio_manual_override: null
+            });
+            if (modoPrecioEff === 'SUMA_BASES_HIJOS_AJUSTADA') {
+                const baseHijosPack = Number(preEst.suma_bases_hijos || 0) + Math.max(0, cargoPackEff);
+                if (baseHijosPack > 0) {
+                    ajusteComercialEff = Number((((precioObjNum / baseHijosPack) - 1) * 100).toFixed(2));
+                }
+            } else if (preEst.costo_puro_total > 0) {
+                const netoDeseado = precioObjNum / (1 + ivaPctEff / 100);
+                margenLamdaEff = Number((((netoDeseado / preEst.costo_puro_total) - 1) * 100).toFixed(2));
+            }
+            overrideParaCalc = null;
+        }
+
         const estructura = calcularEstructuraCostosCombo({
             componentes: validado.componentes,
-            modo_precio_combo: payload.modo_precio_combo || catalogoExistente?.modo_precio_combo || 'COSTO_MAS_MARGEN',
+            modo_precio_combo: modoPrecioEff,
             costo_envase_aplicado: costoEnvase,
-            segundos_armado: payload.segundos_fraccionamiento ?? payload.segundos_armado ?? payload.segundos_fraccionado ?? catalogoExistente?.segundos_fraccionamiento ?? 0,
+            segundos_armado: segundosArmadoEff,
             valor_hora_aplicado: valorHora,
-            margen_lamda_pct: payload.margen_lamda_pct ?? catalogoExistente?.margen_lamda_pct ?? 25,
-            ajuste_comercial_combo_pct: payload.ajuste_comercial_combo_pct ?? catalogoExistente?.ajuste_comercial_combo_pct ?? 0,
-            cargo_pack_combo: payload.cargo_pack_combo ?? catalogoExistente?.cargo_pack_combo ?? 0,
-            iva_pct: payload.iva_pct ?? catalogoExistente?.iva_pct ?? validado.iva_sugerido_pct,
+            margen_lamda_pct: margenLamdaEff,
+            ajuste_comercial_combo_pct: ajusteComercialEff,
+            cargo_pack_combo: cargoPackEff,
+            iva_pct: ivaPctEff,
             alicuota_iibb_lamda_pct: payload.alicuota_iibb_lamda_pct ?? 4,
-            precio_manual_override: payload.precio_manual_override !== undefined ? payload.precio_manual_override : null
+            precio_manual_override: overrideParaCalc
         });
 
         const anatomia = await generarSkuYNomenclaturaOficialCombo(client, {
             componentes: validado.componentes,
             kilosUnidadTotal: validado.kilos_unidad_total,
             firmaComposicion: validado.firma_composicion,
-            definicionCombo: payload.definicion_combo || payload.nombre_oficial_definicion || '',
+            definicionCombo: (!propuestaOrigen || Boolean(payload.definicion_combo))
+                ? (payload.definicion_combo || payload.nombre_oficial_definicion || '')
+                : '',
             abreviaturaDefinicion: payload.abreviatura_definicion || '',
-            skuSolicitado: catalogoExistente?.sku_nodo || payload.sku_solicitud || payload.sku_nodo || ''
+            skuSolicitado: catalogoExistente?.sku_nodo || payload.sku_solicitud || payload.sku_nodo || '',
+            permitirRenombrarOficial: Boolean(catalogoExistente && !propuestaOrigen && payload.definicion_combo)
         });
 
         const skuOficial = anatomia.sku_oficial;
@@ -1288,8 +1364,8 @@ async function cotizarYAprobarCombo(payload = {}) {
             solo_produccion_externa: false,
             costo_base: estructura.costo_puro_total,
             porcentaje_iva: estructura.iva_pct,
-            minutos_mano_obra: estructura.minutos_armado_mo ?? null,
-            tarifa_colaborador_id: estructura.tarifa_colaborador_id || null,
+            minutos_mano_obra: Number((Number(estructura.segundos_fraccionamiento || 0) / 60).toFixed(4)),
+            tarifa_colaborador_id: tarifaColaboradorId || null,
             actualizar_si_existe: true
         });
 
@@ -1508,8 +1584,10 @@ async function cotizarYAprobarCombo(payload = {}) {
         ]);
 
         // 8. Habilitar en tiendas según nodos_habilitados_ids / nodos_publicados_ids (Nivel 2 y Nivel 3).
-        // Por defecto (si no se envía nodos_habilitados_ids), TODOS los nodos activos reciben habilitado_lamda = true
-        // y publicado_tienda = false (salvo los nodos incluidos en nodos_publicados_ids).
+        // Regla "1 SKU Canónico, N Habilitaciones":
+        //  - Si proviene de una propuesta y no se envía nodos_habilitados_ids, habilita por defecto solo al nodo solicitante.
+        //  - Si el combo ya existía (anatomia.ya_existia_por_firma) y no viene permitir_revocar_nodos === true,
+        //    JAMÁS apaga habilitado_lamda / publicado_tienda de los nodos que ya lo tenían activo (UNION segura).
         const propsMetaPorNodo = new Map();
         for (const pr of propsCoincidentesRes.rows) {
             propsMetaPorNodo.set(Number(pr.nodo_solicitante_id), {
@@ -1517,9 +1595,13 @@ async function cotizarYAprobarCombo(payload = {}) {
                 categoria_vidriera: pr.categoria_vidriera_sugerida || null
             });
         }
-        const tieneFiltroHabilitados = Array.isArray(payload.nodos_habilitados_ids);
+        const permitirRevocarNodos = Boolean(payload.permitir_revocar_nodos === true) || (Boolean(catalogoExistente) && !propuestaOrigen);
+        const tieneFiltroHabilitados = Array.isArray(payload.nodos_habilitados_ids) || Boolean(propuestaOrigen);
+        const idsHabBase = Array.isArray(payload.nodos_habilitados_ids)
+            ? payload.nodos_habilitados_ids
+            : (propuestaOrigen ? [Number(propuestaOrigen.nodo_solicitante_id)] : []);
         const setHabilitados = new Set(
-            (tieneFiltroHabilitados ? payload.nodos_habilitados_ids : [])
+            idsHabBase
                 .map(Number)
                 .filter(id => Number.isFinite(id) && id > 0)
         );
@@ -1569,7 +1651,10 @@ async function cotizarYAprobarCombo(payload = {}) {
                     nf.iibb_margen
                 );
                 const cambioCosto = Math.abs(Number(ofActual.precio_base_nodo_snapshot || 0) - Number(estructura.precio_base_nodo_final)) >= 1;
-                const habFinal = tieneFiltroHabilitados ? habilitadoLamda : (ofActual.habilitado_lamda !== false);
+                let habFinal = tieneFiltroHabilitados ? habilitadoLamda : (ofActual.habilitado_lamda !== false);
+                if (!permitirRevocarNodos && ofActual.habilitado_lamda === true) {
+                    habFinal = true;
+                }
                 const pubFinal = !habFinal
                     ? false
                     : (tieneListaPublicados && setPublicados.has(nid) ? true : Boolean(ofActual.publicado_tienda));
@@ -1645,6 +1730,164 @@ async function cotizarYAprobarCombo(payload = {}) {
             componentes: validado.componentes,
             estructura_costos: estructura,
             propuestas_aprobadas: propsCoincidentesRes.rows
+        };
+    } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+    } finally {
+        client.release();
+    }
+}
+
+/**
+ * Resolución 1-clic anti-duplicados:
+ * Habilita un Combo canónico ya existente en nodos_articulos_catalogo únicamente para el nodo solicitante
+ * (conservando intactos a todos los nodos que ya lo tenían, su alias propio y sin tocar Búnker).
+ */
+async function habilitarComboExistenteParaPropuesta(propuestaComboId, opciones = {}) {
+    await asegurarEsquemaCombosCompuestos();
+    const pid = Number(propuestaComboId || 0);
+    if (!pid) {
+        const err = new Error('Identificador de solicitud de combo inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+
+        const propRes = await client.query(`
+            SELECT * FROM public.nodos_propuestas_combos
+            WHERE id = $1
+            FOR UPDATE
+        `, [pid]);
+        if (propRes.rowCount === 0) {
+            const err = new Error('La solicitud de combo indicada no existe.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const prop = propRes.rows[0];
+        if (Boolean(prop.es_simulacion)) {
+            const err = new Error('Esta solicitud pertenece al Modo Prueba (Sandbox) histórico y no admite habilitación sobre el catálogo real.');
+            err.statusCode = 400;
+            throw err;
+        }
+        if (String(prop.estado || '').toUpperCase() === 'APROBADA') {
+            const err = new Error('Esta solicitud de combo ya fue resuelta anteriormente.');
+            err.statusCode = 409;
+            throw err;
+        }
+
+        const catRes = await client.query(`
+            SELECT nac.*, COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, nac.nombre_publico) AS nombre_oficial_lamda
+            FROM public.nodos_articulos_catalogo nac
+            LEFT JOIN public.bunker_articulos ba ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(nac.sku_nodo))
+            WHERE nac.activo = true
+              AND COALESCE(nac.es_combo, false) = true
+              AND (nac.id = COALESCE($1, -1) OR nac.firma_combo = $2)
+            ORDER BY CASE WHEN nac.id = COALESCE($1, -1) THEN 0 ELSE 1 END, nac.id ASC
+            LIMIT 1
+            FOR UPDATE OF nac
+        `, [prop.articulo_catalogo_id ? Number(prop.articulo_catalogo_id) : null, prop.firma_composicion]);
+
+        if (catRes.rowCount === 0) {
+            const err = new Error('No se encontró un Combo canónico activo coincidente en el catálogo para habilitar.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const cat = catRes.rows[0];
+
+        const nodoRes = await client.query(`
+            SELECT id, nombre_marca, slug,
+                   COALESCE(margen_gestor_default_pct, 25.00)::numeric(6,2) AS margen_def,
+                   COALESCE(alicuota_iva_margen_pct, 21.00)::numeric(5,2) AS iva_margen,
+                   COALESCE(alicuota_iibb_margen_pct, 4.00)::numeric(5,2) AS iibb_margen
+            FROM public.nodos_maestro
+            WHERE id = $1
+            LIMIT 1
+        `, [Number(prop.nodo_solicitante_id)]);
+        if (nodoRes.rowCount === 0) {
+            const err = new Error('El nodo solicitante no existe.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const nodo = nodoRes.rows[0];
+
+        const precioBase = Number(cat.precio_base_nodo_final || 0);
+        const aliasSolicitado = String(opciones.alias_vidriera || prop.alias_vidriera_sugerido || '').trim() || null;
+        const catSolicitada = String(opciones.categoria_vidriera || prop.categoria_vidriera_sugerida || '').trim() || null;
+
+        const ofExRes = await client.query(`
+            SELECT * FROM public.nodos_ofertas_gestor
+            WHERE nodo_id = $1 AND articulo_catalogo_id = $2
+            LIMIT 1 FOR UPDATE
+        `, [nodo.id, cat.id]);
+
+        let ofertaFinal;
+        if (ofExRes.rowCount > 0) {
+            const ofPrev = ofExRes.rows[0];
+            const calcPrecio = calcularPrecioYGananciaNetaTienda(
+                precioBase,
+                ofPrev.margen_gestor_pct,
+                nodo.iva_margen,
+                nodo.iibb_margen
+            );
+            const updOf = await client.query(`
+                UPDATE public.nodos_ofertas_gestor
+                SET habilitado_lamda = true,
+                    precio_base_nodo_snapshot = $1,
+                    precio_venta_vecino = $2,
+                    ganancia_unitaria_gestor = $3,
+                    nombre_vidriera_personalizado = COALESCE(NULLIF(BTRIM(nombre_vidriera_personalizado), ''), $4),
+                    categoria_vidriera_personalizada = COALESCE(NULLIF(BTRIM(categoria_vidriera_personalizada), ''), $5),
+                    updated_at = NOW()
+                WHERE id = $6
+                RETURNING *
+            `, [precioBase, calcPrecio.precio_venta_vecino, calcPrecio.ganancia_unitaria_gestor, aliasSolicitado, catSolicitada, ofPrev.id]);
+            ofertaFinal = updOf.rows[0];
+        } else {
+            const margenIni = Number(nodo.margen_def || 25);
+            const calcPrecio = calcularPrecioYGananciaNetaTienda(
+                precioBase,
+                margenIni,
+                nodo.iva_margen,
+                nodo.iibb_margen
+            );
+            const insOf = await client.query(`
+                INSERT INTO public.nodos_ofertas_gestor (
+                    nodo_id, articulo_catalogo_id, habilitado_lamda, publicado_tienda, destacado_tienda,
+                    margen_gestor_pct, precio_venta_vecino, ganancia_unitaria_gestor,
+                    precio_base_nodo_snapshot, alerta_cambio_costo,
+                    nombre_vidriera_personalizado, categoria_vidriera_personalizada,
+                    mostrar_ingredientes, updated_at
+                ) VALUES ($1, $2, true, false, false, $3, $4, $5, $6, false, $7, $8, true, NOW())
+                RETURNING *
+            `, [nodo.id, cat.id, margenIni, calcPrecio.precio_venta_vecino, calcPrecio.ganancia_unitaria_gestor, precioBase, aliasSolicitado, catSolicitada]);
+            ofertaFinal = insOf.rows[0];
+        }
+
+        const respTexto = String(opciones.respuesta_lamda || '').trim()
+            || `Habilitado SKU oficial existente [${cat.sku_nodo}] ${cat.nombre_oficial_lamda} (Base $${Math.round(precioBase).toLocaleString('es-AR')}) para ${nodo.nombre_marca}.`;
+
+        const updProp = await client.query(`
+            UPDATE public.nodos_propuestas_combos
+            SET estado = 'APROBADA',
+                articulo_catalogo_id = $1,
+                combo_sku_creado = $2,
+                respuesta_lamda = $3,
+                updated_at = NOW()
+            WHERE id = $4
+            RETURNING *
+        `, [cat.id, cat.sku_nodo, respTexto, prop.id]);
+
+        await client.query('COMMIT');
+        return {
+            propuesta: updProp.rows[0],
+            catalogo: cat,
+            oferta: ofertaFinal,
+            sku_oficial: cat.sku_nodo,
+            reutilizo_sku_existente: true
         };
     } catch (error) {
         await client.query('ROLLBACK');
@@ -1837,7 +2080,7 @@ async function recalcularCombosAfectadosPorCambio(runner = null, {
             SELECT ba.articulo_id, COALESCE(ba.porcentaje_iva, 21) AS porcentaje_iva,
                    nac.id AS catalogo_id, nac.modo_precio_combo, nac.margen_lamda_pct,
                    nac.ajuste_comercial_combo_pct, nac.cargo_pack_combo, nac.precio_manual_override,
-                   nac.margen_sugerido_gestor_pct,
+                   nac.margen_sugerido_gestor_pct, nac.tarifa_colaborador_id,
                    nac.insumo_envase_id, COALESCE(env.costo_patron, nac.costo_envase_aplicado, 0)::numeric(14,2) AS costo_envase_vivo,
                    nac.segundos_fraccionamiento, COALESCE(ct.valor_hora, nac.valor_hora_aplicado, 4500)::numeric(14,2) AS valor_hora_vivo
             FROM public.bunker_articulos ba
@@ -1873,9 +2116,17 @@ async function recalcularCombosAfectadosPorCambio(runner = null, {
             UPDATE public.bunker_articulos
             SET kilos_unidad = $1,
                 costo_base = $2,
+                minutos_mano_obra = COALESCE($4, minutos_mano_obra),
+                tarifa_colaborador_id = COALESCE($5, tarifa_colaborador_id),
                 updated_at = NOW()
             WHERE articulo_id = $3
-        `, [kilosTotales, estructura.costo_puro_total, comboSku]);
+        `, [
+            kilosTotales,
+            estructura.costo_puro_total,
+            comboSku,
+            Number((Number(estructura.segundos_fraccionamiento || 0) / 60).toFixed(4)),
+            m.tarifa_colaborador_id ? Number(m.tarifa_colaborador_id) : null
+        ]);
 
         // Recalcular bunker_lista_articulos en todas las listas donde participe el combo
         const listasComboRes = await q.query(`
@@ -2043,13 +2294,16 @@ async function obtenerEstadoCombosPizarra(opciones = {}) {
                     (SELECT json_agg(json_build_object(
                         'nodo_id', nog.nodo_id,
                         'nombre_marca', nm.nombre_marca,
+                        'slug', nm.slug,
+                        'habilitado_lamda', true,
                         'publicado_tienda', nog.publicado_tienda,
                         'nombre_vidriera', COALESCE(NULLIF(BTRIM(nog.nombre_vidriera_personalizado), ''), ba.descripcion_generada),
                         'precio_venta_vecino', nog.precio_venta_vecino
                     ) ORDER BY nog.nodo_id ASC)
                     FROM public.nodos_ofertas_gestor nog
                     JOIN public.nodos_maestro nm ON nm.id = nog.nodo_id
-                    WHERE nog.articulo_catalogo_id = nac.id),
+                    WHERE nog.articulo_catalogo_id = nac.id
+                      AND COALESCE(nog.habilitado_lamda, true) = true),
                     '[]'::json
                 ) AS tiendas_vinculadas
             FROM public.bunker_articulos ba
@@ -2146,16 +2400,6 @@ async function obtenerEstadoCombosPizarra(opciones = {}) {
         });
     }
 
-    const propuestas = propuestasRes.rows.map(pr => {
-        const items = itemsPorPropId.get(Number(pr.id)) || [];
-        const kilosTot = Number(items.reduce((acc, x) => acc + Number(x.kilos_unidad || 0) * Number(x.cantidad || 1), 0).toFixed(3));
-        return {
-            ...pr,
-            kilos_totales: kilosTot,
-            items
-        };
-    });
-
     const combos = combosCatRes.rows.map(c => {
         const key = normalizarSku(c.sku_combo);
         const infoMapa = mapaCombos.get(key) || { componentes: [], stock_armable: 0 };
@@ -2168,20 +2412,49 @@ async function obtenerEstadoCombosPizarra(opciones = {}) {
             componentes: compsParaCalc,
             modo_precio_combo: c.modo_precio_combo || 'COSTO_MAS_MARGEN',
             costo_envase_aplicado: Number(c.costo_envase_vivo || 0),
-            segundos_armado: Number(c.segundos_fraccionamiento || 0),
+            segundos_armado: Number(c.segundos_fraccionamiento ?? 60),
             valor_hora_aplicado: Number(c.valor_hora_vivo || 0),
             margen_lamda_pct: Number(c.margen_lamda_pct ?? 25),
             ajuste_comercial_combo_pct: Number(c.ajuste_comercial_combo_pct || 0),
             cargo_pack_combo: Number(c.cargo_pack_combo || 0),
             iva_pct: Number(c.porcentaje_iva || 21),
             alicuota_iibb_lamda_pct: 4,
-            precio_manual_override: c.precio_manual_override ?? c.precio_base_nodo_final
+            precio_manual_override: c.precio_manual_override
         });
         return {
             ...c,
             stock_armable: infoMapa.stock_armable,
             componentes: infoMapa.componentes,
             estructura_viva: estructura
+        };
+    });
+
+    const combosPorFirmaMap = new Map();
+    for (const c of combos) {
+        if (c.firma_combo) combosPorFirmaMap.set(String(c.firma_combo), c);
+    }
+
+    const propuestas = propuestasRes.rows.map(pr => {
+        const items = itemsPorPropId.get(Number(pr.id)) || [];
+        const kilosTot = Number(items.reduce((acc, x) => acc + Number(x.kilos_unidad || 0) * Number(x.cantidad || 1), 0).toFixed(3));
+        const matchCombo = pr.firma_composicion ? combosPorFirmaMap.get(String(pr.firma_composicion)) : null;
+        return {
+            ...pr,
+            kilos_totales: kilosTot,
+            items,
+            coincidencia_catalogo_existente: matchCombo ? {
+                catalogo_id: Number(matchCombo.catalogo_id),
+                sku_nodo: matchCombo.sku_combo,
+                nombre_oficial_lamda: matchCombo.nombre_oficial_lamda,
+                precio_base_nodo_final: Number(matchCombo.precio_base_nodo_final || 0),
+                nodos_habilitados: Array.isArray(matchCombo.tiendas_vinculadas)
+                    ? matchCombo.tiendas_vinculadas.map(t => ({
+                        nodo_id: Number(t.nodo_id),
+                        nombre_marca: t.nombre_marca,
+                        slug: t.slug || null
+                    }))
+                    : []
+            } : null
         };
     });
 
@@ -2505,6 +2778,7 @@ async function revertirEgresoStockCanastoLaboratorio(client, { codigoCanasto }) 
 
 module.exports = {
     normalizarSku,
+    sanitizarTextoOficialCombo,
     construirFirmaComposicionCombo,
     ejecutarMigracionCombosCompuestos,
     marcarEsquemaCombosListo,
@@ -2517,6 +2791,7 @@ module.exports = {
     crearPropuestaComboGestor,
     anularODescartarPropuestaCombo,
     cotizarYAprobarCombo,
+    habilitarComboExistenteParaPropuesta,
     obtenerEstadoCombosPizarra,
     obtenerMapaCombosYStockArmable,
     recalcularCombosAfectadosPorCambio,

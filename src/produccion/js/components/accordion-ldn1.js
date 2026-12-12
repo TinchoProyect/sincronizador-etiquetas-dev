@@ -729,7 +729,9 @@ function renderizarArticulosBunkerLDN1() {
         // Clasificar en mapa jerárquico Nivel 1 & Nivel 2
         const famName = obtenerPizarraFamiliaNombre(art);
         const famIdKey = art.familia_id ? String(art.familia_id) : famName.toLowerCase().replace(/\s+/g, '_');
-        const subfamName = (art.propiedades_dinamicas?.articulo_principal || art.descripcion || 'Sin Atributo Principal').trim();
+        const apRaw = art.propiedades_dinamicas?.articulo_principal;
+        const apTxt = (apRaw && typeof apRaw === 'object') ? (apRaw.valor || apRaw.termino || '') : apRaw;
+        const subfamName = String(apTxt || art.descripcion || 'Sin Atributo Principal').trim();
         const subfamKey = `${famIdKey}___${subfamName.toLowerCase()}`;
 
         if (!familiasMap.has(famIdKey)) {

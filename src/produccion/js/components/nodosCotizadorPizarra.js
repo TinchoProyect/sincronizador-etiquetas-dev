@@ -1403,7 +1403,7 @@
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
                     <div>
                         <div style="font-size:0.9rem; font-weight:800; color:#f8fafc;">3️⃣ Paso 3 · Nodos Destino (Nivel 2 LAMDA y Nivel 3 Tienda)</div>
-                        <div style="font-size:0.72rem; color:#94a3b8;">Por defecto todos los Nodos activos reciben disponibilidad en <code>/gestor</code> (<code>habilitado_lamda=true</code>) sin autopublicarse en <code>/tienda</code> salvo marca expresa.</div>
+                        <div style="font-size:0.72rem; color:#94a3b8;">En solicitudes nuevas se pre-tilda únicamente al nodo solicitante (<code>habilitado_lamda=true</code>) sin auto-publicarse ni habilitar otras tiendas salvo marca expresa.</div>
                     </div>
                     ${!p1Ok ? `<span style="font-size:0.74rem; color:#fcd34d; font-weight:700;">🔒 Completá el paso anterior</span>` : `
                         <div style="display:flex; gap:5px; flex-wrap:wrap;">
@@ -1961,6 +1961,16 @@
                                     ✅ Al aprobar se crea en catálogo real (pre-tildando solo este nodo) y persiste al pasar a ACTIVO. Si fue un ensayo, podés descartarla.
                                 </div>
                             ` : ''}
+                            ${p.coincidencia_catalogo_existente && pend && !esSim ? (() => {
+                                const cx = p.coincidencia_catalogo_existente;
+                                const habTxt = (cx.nodos_habilitados || []).map(n => n.nombre_marca).filter(Boolean).join(', ') || 'Catálogo LAMDA';
+                                return `
+                                    <div data-testid="banner-prop-existente-fraccion-${p.id}" style="margin-top:6px; padding:7px 9px; border-radius:7px; background:rgba(16,185,129,0.14); border:1px solid rgba(16,185,129,0.45); font-size:0.71rem; color:#d1fae5; line-height:1.4;">
+                                        <strong>🔗 Ya existe en Catálogo Oficial:</strong> <code>[${escaparHtml(cx.sku_nodo)}]</code> ${escaparHtml(cx.nombre_oficial_lamda)} · Base <strong>${fmtMoneda(cx.precio_base_nodo_final)}</strong><br>
+                                        <span>Habilitado hoy en: <strong>${escaparHtml(habTxt)}</strong></span>
+                                    </div>
+                                `;
+                            })() : ''}
                             <div style="display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap; margin-top:10px;">
                                 ${esSim ? (pend ? `
                                     <button type="button" data-testid="btn-pizarra-rechazar-sim-fraccion-${p.id}"
@@ -1975,10 +1985,18 @@
                                     </button>
                                 ` : '') : `
                                     ${pend ? `<button type="button" data-testid="btn-pizarra-descartar-fraccion-${p.id}" onclick="window.NodosPizarra.descartarPropuestaAdmin(${p.id})" style="padding:5px 9px; border-radius:6px; border:1px solid rgba(248,113,113,0.45); background:rgba(248,113,113,0.12); color:#fca5a5; cursor:pointer; font-size:0.73rem;">Descartar</button>` : ''}
-                                    <button type="button" data-testid="btn-pizarra-cotizar-fraccion-${p.id}" onclick="window.NodosPizarra.cargarPropuestaEnMesa(${p.id})"
-                                        style="padding:5px 11px; border-radius:6px; border:none; background:#10b981; color:#052e16; font-weight:800; cursor:pointer; font-size:0.75rem;">
-                                        🧮 Cotizar / Aprobar →
-                                    </button>
+                                    ${pend && p.coincidencia_catalogo_existente ? `
+                                        <button type="button" data-testid="btn-habilitar-existente-fraccion-${p.id}"
+                                            onclick="window.NodosPizarra.habilitarSkuExistenteDesdeSolicitud('fraccion', ${p.id})"
+                                            style="padding:5px 11px; border-radius:6px; border:none; background:#10b981; color:#052e16; font-weight:900; cursor:pointer; font-size:0.75rem;">
+                                            ✅ Habilitar SKU existente a ${escaparHtml(p.nodo_solicitante_nombre || 'Nodo')}
+                                        </button>
+                                    ` : `
+                                        <button type="button" data-testid="btn-pizarra-cotizar-fraccion-${p.id}" onclick="window.NodosPizarra.cargarPropuestaEnMesa(${p.id})"
+                                            style="padding:5px 11px; border-radius:6px; border:none; background:#10b981; color:#052e16; font-weight:800; cursor:pointer; font-size:0.75rem;">
+                                            🧮 Cotizar / Aprobar →
+                                        </button>
+                                    `}
                                 `}
                             </div>
                         </div>
@@ -2015,6 +2033,16 @@
                                     ✅ Al aprobar se crea el combo real (pre-tildando solo este nodo) y persiste al pasar a ACTIVO. Si fue un ensayo, podés descartarlo.
                                 </div>
                             ` : ''}
+                            ${pc.coincidencia_catalogo_existente && pend && !esSim ? (() => {
+                                const cx = pc.coincidencia_catalogo_existente;
+                                const habTxt = (cx.nodos_habilitados || []).map(n => n.nombre_marca).filter(Boolean).join(', ') || 'Catálogo LAMDA';
+                                return `
+                                    <div data-testid="banner-prop-existente-combo-${pc.id}" style="margin-top:6px; padding:7px 9px; border-radius:7px; background:rgba(16,185,129,0.14); border:1px solid rgba(16,185,129,0.45); font-size:0.71rem; color:#d1fae5; line-height:1.4;">
+                                        <strong>🔗 Ya existe en Catálogo Oficial:</strong> <code>[${escaparHtml(cx.sku_nodo)}]</code> ${escaparHtml(cx.nombre_oficial_lamda)} · Base <strong>${fmtMoneda(cx.precio_base_nodo_final)}</strong><br>
+                                        <span>Habilitado hoy en: <strong>${escaparHtml(habTxt)}</strong></span>
+                                    </div>
+                                `;
+                            })() : ''}
                             <div style="display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap; margin-top:10px;">
                                 ${esSim ? (pend ? `
                                     <button type="button" data-testid="btn-pizarra-rechazar-sim-combo-${pc.id}"
@@ -2029,10 +2057,18 @@
                                     </button>
                                 ` : '') : `
                                     ${pend ? `<button type="button" data-testid="btn-pizarra-descartar-combo-${pc.id}" onclick="window.NodosPizarra.descartarPropuestaComboAdmin(${pc.id})" style="padding:5px 9px; border-radius:6px; border:1px solid rgba(248,113,113,0.45); background:rgba(248,113,113,0.12); color:#fca5a5; cursor:pointer; font-size:0.73rem;">Descartar</button>` : ''}
-                                    <button type="button" data-testid="btn-pizarra-cotizar-combo-${pc.id}" onclick="window.NodosPizarra.abrirComboSolicitudEnEntradaA(${pc.id})"
-                                        style="padding:5px 11px; border-radius:6px; border:none; background:#a855f7; color:#fff; font-weight:800; cursor:pointer; font-size:0.75rem;">
-                                        🎁 Cotizar Combo →
-                                    </button>
+                                    ${pend && pc.coincidencia_catalogo_existente ? `
+                                        <button type="button" data-testid="btn-habilitar-existente-combo-${pc.id}"
+                                            onclick="window.NodosPizarra.habilitarSkuExistenteDesdeSolicitud('combo', ${pc.id})"
+                                            style="padding:5px 11px; border-radius:6px; border:none; background:#10b981; color:#052e16; font-weight:900; cursor:pointer; font-size:0.75rem;">
+                                            ✅ Habilitar SKU existente a ${escaparHtml(pc.nodo_solicitante_nombre || 'Nodo')}
+                                        </button>
+                                    ` : `
+                                        <button type="button" data-testid="btn-pizarra-cotizar-combo-${pc.id}" onclick="window.NodosPizarra.abrirComboSolicitudEnEntradaA(${pc.id})"
+                                            style="padding:5px 11px; border-radius:6px; border:none; background:#a855f7; color:#fff; font-weight:800; cursor:pointer; font-size:0.75rem;">
+                                            🎁 Cotizar Combo →
+                                        </button>
+                                    `}
                                 `}
                             </div>
                         </div>
@@ -2126,17 +2162,50 @@
         ea.formDraft.subtituloContexto = labelPropSinPeso
             ? `${labelPropSinPeso} · ${pesoPropTxt}`
             : String(prop.nombre_sugerido || '');
-        if (prop.nodo_solicitante_id) {
-            if (prop.nodo_modo_prueba) {
-                ea.nodosHabilitadosIds = new Set([Number(prop.nodo_solicitante_id)]);
-                ea.nodosPublicadosIds = new Set();
-            } else {
-                ea.nodosHabilitadosIds.add(Number(prop.nodo_solicitante_id));
-            }
+        const cx = prop.coincidencia_catalogo_existente;
+        if (cx && Array.isArray(cx.nodos_habilitados)) {
+            ea.nodosHabilitadosIds = new Set(cx.nodos_habilitados.map(n => Number(n.nodo_id)).filter(id => id > 0));
+            if (prop.nodo_solicitante_id) ea.nodosHabilitadosIds.add(Number(prop.nodo_solicitante_id));
+            ea.nodosPublicadosIds = new Set();
+        } else if (prop.nodo_solicitante_id) {
+            // Regla universal (ACTIVO y MODO_PRUEBA): toda solicitud nueva pre-tilda únicamente al solicitante.
+            ea.nodosHabilitadosIds = new Set([Number(prop.nodo_solicitante_id)]);
+            ea.nodosPublicadosIds = new Set();
         }
         if (prop.insumo_envase_sugerido_id) ea.formDraft.insumoEnvaseId = String(prop.insumo_envase_sugerido_id);
         renderizarVistaNodosCompleta();
         await sincronizarAnatomiaMesaConBackend();
+    }
+
+    async function habilitarSkuExistenteDesdeSolicitud(tipo = 'fraccion', propId = 0) {
+        const id = Number(propId || 0);
+        if (!id) return;
+        const url = tipo === 'combo'
+            ? `/api/produccion/nodos/propuestas-combos/${id}/habilitar-existente`
+            : `/api/produccion/nodos/propuestas/${id}/habilitar-existente`;
+        const resp = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({})
+        });
+        const data = await resp.json().catch(() => null);
+        if (!resp.ok || !data?.ok) {
+            return alert(data?.error || 'No se pudo habilitar el SKU existente.');
+        }
+        if (window.Swal) {
+            await Swal.fire({
+                icon: 'success',
+                title: `✅ SKU [${data.sku_oficial}] habilitado sin duplicar`,
+                text: 'Se reutilizó el artículo canónico existente sin crear gemelos y manteniendo intactas las demás tiendas.',
+                background: '#151e2e',
+                color: '#f8fafc'
+            });
+        }
+        await Promise.all([cargarSolicitudesModular(), cargarCatalogoModular()]);
+        if (window.CombosPizarra && typeof window.CombosPizarra.inicializar === 'function') {
+            await window.CombosPizarra.inicializar(undefined, true);
+        }
+        renderizarSubTabActiva();
     }
 
     async function editarArticuloCatalogoEnMesa(catalogoId) {
@@ -2747,6 +2816,7 @@
         },
         cargarPresentacionPlantaEnMesa,
         cargarPropuestaEnMesa,
+        habilitarSkuExistenteDesdeSolicitud,
         resolverPropuestaSimuladaAdmin,
         editarArticuloCatalogoEnMesa,
         limpiarMesaCotizacion,

@@ -1119,7 +1119,7 @@ async function obtenerSolicitudesNodosEscalable(filtros = {}, runner = null) {
         whereCombo.push(`npc.nodo_solicitante_id = $${paramsCombo.length}`);
     }
 
-    const [fraccRes, comboRes, comboItemsRes, cntRes] = await Promise.all([
+    const [fraccRes, comboRes, comboItemsRes, cntRes, catExistRes] = await Promise.all([
         q.query(`
             SELECT npf.*,
                    bf.nombre AS familia_bunker_nombre,
@@ -1171,8 +1171,69 @@ async function obtenerSolicitudesNodosEscalable(filtros = {}, runner = null) {
                 (SELECT COUNT(*)::int FROM public.nodos_propuestas_combos WHERE estado = 'PENDIENTE_COTIZACION' AND COALESCE(es_simulacion, false) = false) AS pendientes_combos,
                 (SELECT COUNT(*)::int FROM public.nodos_propuestas_fracciones WHERE estado = 'PENDIENTE_COTIZACION' AND COALESCE(es_simulacion, false) = true) AS pendientes_simulacion_fracciones,
                 (SELECT COUNT(*)::int FROM public.nodos_propuestas_combos WHERE estado = 'PENDIENTE_COTIZACION' AND COALESCE(es_simulacion, false) = true) AS pendientes_simulacion_combos
+        `),
+        q.query(`
+            SELECT nac.id AS catalogo_id,
+                   nac.sku_nodo,
+                   COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, nac.nombre_publico) AS nombre_oficial_lamda,
+                   nac.precio_base_nodo_final,
+                   nac.ingrediente_origen_id,
+                   nac.kilos_unidad,
+                   COALESCE(ba.es_pack, false) AS es_pack,
+                   COALESCE(nac.es_combo, false) AS es_combo,
+                   nac.firma_combo,
+                   COALESCE(
+                       (SELECT json_agg(json_build_object(
+                           'nodo_id', nog.nodo_id,
+                           'nombre_marca', nm.nombre_marca,
+                           'slug', nm.slug
+                       ) ORDER BY nog.nodo_id ASC)
+                       FROM public.nodos_ofertas_gestor nog
+                       JOIN public.nodos_maestro nm ON nm.id = nog.nodo_id
+                       WHERE nog.articulo_catalogo_id = nac.id
+                         AND COALESCE(nog.habilitado_lamda, true) = true),
+                       '[]'::json
+                   ) AS nodos_habilitados
+            FROM public.nodos_articulos_catalogo nac
+            LEFT JOIN public.bunker_articulos ba ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(nac.sku_nodo))
+            WHERE nac.activo = true
         `)
     ]);
+
+    const catByIdMap = new Map();
+    const catBySkuMap = new Map();
+    const comboByFirmaMap = new Map();
+    const fraccByIngMap = new Map();
+    for (const c of catExistRes.rows) {
+        const entry = {
+            catalogo_id: Number(c.catalogo_id),
+            sku_nodo: c.sku_nodo,
+            nombre_oficial_lamda: c.nombre_oficial_lamda,
+            precio_base_nodo_final: Number(c.precio_base_nodo_final || 0),
+            ingrediente_origen_id: c.ingrediente_origen_id ? Number(c.ingrediente_origen_id) : null,
+            kilos_unidad: Number(c.kilos_unidad || 0),
+            es_pack: Boolean(c.es_pack),
+            es_combo: Boolean(c.es_combo),
+            firma_combo: c.firma_combo || null,
+            nodos_habilitados: Array.isArray(c.nodos_habilitados) ? c.nodos_habilitados : []
+        };
+        catByIdMap.set(entry.catalogo_id, entry);
+        if (entry.sku_nodo) catBySkuMap.set(String(entry.sku_nodo).trim().toUpperCase(), entry);
+        if (entry.es_combo && entry.firma_combo) {
+            comboByFirmaMap.set(String(entry.firma_combo), entry);
+        } else if (!entry.es_combo && entry.ingrediente_origen_id) {
+            if (!fraccByIngMap.has(entry.ingrediente_origen_id)) fraccByIngMap.set(entry.ingrediente_origen_id, []);
+            fraccByIngMap.get(entry.ingrediente_origen_id).push(entry);
+        }
+    }
+
+    const toCoincidencia = (entry) => entry ? {
+        catalogo_id: entry.catalogo_id,
+        sku_nodo: entry.sku_nodo,
+        nombre_oficial_lamda: entry.nombre_oficial_lamda,
+        precio_base_nodo_final: entry.precio_base_nodo_final,
+        nodos_habilitados: entry.nodos_habilitados
+    } : null;
 
     const itemsPorCombo = new Map();
     for (const it of comboItemsRes.rows) {
@@ -1187,10 +1248,17 @@ async function obtenerSolicitudesNodosEscalable(filtros = {}, runner = null) {
     const propuestasCombos = comboRes.rows.map(c => {
         const items = itemsPorCombo.get(Number(c.id)) || [];
         const kilosTot = Number(items.reduce((acc, x) => acc + Number(x.kilos_unidad || 0) * Number(x.cantidad || 1), 0).toFixed(3));
+        const match = (!Boolean(c.es_simulacion))
+            ? (
+                (c.articulo_catalogo_id ? catByIdMap.get(Number(c.articulo_catalogo_id)) : null)
+                || (c.firma_composicion ? comboByFirmaMap.get(String(c.firma_composicion)) : null)
+            )
+            : null;
         return {
             ...c,
             kilos_totales: kilosTot,
-            items
+            items,
+            coincidencia_catalogo_existente: toCoincidencia(match)
         };
     });
 
@@ -1200,12 +1268,25 @@ async function obtenerSolicitudesNodosEscalable(filtros = {}, runner = null) {
             ? String(r.ingrediente_sugerido_codigo).trim()
             : (r.ingrediente_sugerido_id ? `#${r.ingrediente_sugerido_id}` : '');
         const nomIng = String(r.ingrediente_sugerido_nombre || '').trim();
+        let match = null;
+        if (!Boolean(r.es_simulacion)) {
+            if (r.articulo_catalogo_id) match = catByIdMap.get(Number(r.articulo_catalogo_id)) || null;
+            if (!match && r.articulo_bunker_sugerido_codigo) {
+                match = catBySkuMap.get(String(r.articulo_bunker_sugerido_codigo).trim().toUpperCase()) || null;
+            }
+            if (!match && r.ingrediente_sugerido_id && r.kilos_sugeridos) {
+                const esPackReq = String(r.tipo_solicitud || '').toUpperCase() === 'NUEVO_PACK';
+                const cands = fraccByIngMap.get(Number(r.ingrediente_sugerido_id)) || [];
+                match = cands.find(x => Math.abs(x.kilos_unidad - Number(r.kilos_sugeridos)) < 0.003 && Boolean(x.es_pack) === esPackReq) || null;
+            }
+        }
         return {
             ...r,
             ingrediente_label_oficial: r.ingrediente_sugerido_id && nomIng
                 ? `[${codIng}] ${nomIng}`
                 : null,
-            peso_sugerido_label: nodosBarrialesService.formatearPesoCortoLdn(r.kilos_sugeridos)
+            peso_sugerido_label: nodosBarrialesService.formatearPesoCortoLdn(r.kilos_sugeridos),
+            coincidencia_catalogo_existente: toCoincidencia(match)
         };
     });
 

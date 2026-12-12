@@ -1234,6 +1234,26 @@ router.post('/propuestas-combos/:id/descartar', bloquearEnHostPublicoTienda, asy
     }
 });
 
+router.post('/propuestas/:id/habilitar-existente', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.habilitarFraccionExistenteParaPropuesta(req.params.id, req.body || {});
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error habilitando fracción existente en 1 clic:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.post('/propuestas-combos/:id/habilitar-existente', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.habilitarComboExistenteParaPropuesta(req.params.id, req.body || {});
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error habilitando combo existente en 1 clic:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
 /**
  * POST /api/produccion/nodos/recalcular-cascada
  * Sincroniza todo el catálogo de Nodos con los costos vivos de los 6 Flujos de la Pizarra

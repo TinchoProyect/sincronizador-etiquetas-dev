@@ -8457,9 +8457,10 @@ async function obtenerFuentesCostoSeisFlujos() {
  * en Planta / Búnker (public.bunker_articulos + public.recetas + public.receta_ingredientes),
  * cruzadas con public.nodos_articulos_catalogo (Lista Base Nodos Barriales).
  */
-async function obtenerPresentacionesPlantaLamda(runner = null) {
+async function obtenerPresentacionesPlantaLamda(runner = null, nodoId = null) {
     const q = runner || db;
-    const [plantaRes, catNodosRes, ctxClasif, upTandaRes] = await Promise.all([
+    const nodoIdNum = nodoId ? Number(nodoId) : null;
+    const [plantaRes, catNodosRes, ctxClasif, upTandaRes, ofertasNodoRes] = await Promise.all([
         q.query(`
             SELECT
                 ba.articulo_id,
@@ -8545,8 +8546,20 @@ async function obtenerPresentacionesPlantaLamda(runner = null) {
             FROM public.articulos_produccion_externa_relacion
             WHERE modo_rendimiento = 'UNIDADES_POR_TANDA'
               AND ingrediente_espejo_id IS NOT NULL
-        `)
+        `),
+        nodoIdNum
+            ? q.query(
+                `SELECT articulo_catalogo_id, COALESCE(habilitado_lamda, true) AS habilitado_lamda
+                 FROM public.nodos_ofertas_gestor
+                 WHERE nodo_id = $1`,
+                [nodoIdNum]
+            )
+            : Promise.resolve({ rows: [] })
     ]);
+
+    const habilitadoEnNodoMap = new Map(
+        (ofertasNodoRes?.rows || []).map(r => [Number(r.articulo_catalogo_id), Boolean(r.habilitado_lamda)])
+    );
 
     const { idsCompuestosSet, ctxRelaciones } = ctxClasif;
     const upTandaPesoPorIngMap = new Map(
@@ -8594,6 +8607,7 @@ async function obtenerPresentacionesPlantaLamda(runner = null) {
         const descOficial = row.descripcion_generada || row.articulo_id;
 
         // Metadatos técnicos oficiales para el Gestor (SKU + descripción Búnker, CERO costos internos ni stocks)
+        const catIdPlanta = enCatalogo ? Number(row.catalogo_nodo_id) : null;
         registrarEnMapaGestor(ingId, {
             sku: row.articulo_id,
             descripcion_generada: descOficial,
@@ -8604,7 +8618,8 @@ async function obtenerPresentacionesPlantaLamda(runner = null) {
             etiqueta,
             ya_produce_lamda: true,
             en_catalogo_nodos: enCatalogo,
-            catalogo_id: enCatalogo ? Number(row.catalogo_nodo_id) : null,
+            catalogo_id: catIdPlanta,
+            habilitado_en_mi_nodo: catIdPlanta ? (nodoIdNum ? Boolean(habilitadoEnNodoMap.get(catIdPlanta) === true) : true) : false,
             precio_base_nodo_final: enCatalogo ? Number(row.precio_base_nodo_final) : null
         });
 
@@ -8666,6 +8681,7 @@ async function obtenerPresentacionesPlantaLamda(runner = null) {
             ya_produce_lamda: true,
             en_catalogo_nodos: true,
             catalogo_id: Number(cat.id),
+            habilitado_en_mi_nodo: nodoIdNum ? Boolean(habilitadoEnNodoMap.get(Number(cat.id)) === true) : true,
             precio_base_nodo_final: Number(cat.precio_base_nodo_final)
         });
     }
@@ -9556,11 +9572,13 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
             );
             nodoGuardado = ins.rows[0];
 
-            // Vincular automáticamente el catálogo activo al nuevo Nodo con su margen por defecto y ganancia limpia post-impuestos
-            const catActivos = await client.query('SELECT id, precio_base_nodo_final FROM public.nodos_articulos_catalogo WHERE activo = true');
+            // Vincular automáticamente el catálogo base activo (no-combo) al nuevo Nodo.
+            // Los Combos exclusivos de otros nodos quedan con habilitado_lamda = false salvo habilitación explícita.
+            const catActivos = await client.query('SELECT id, precio_base_nodo_final, COALESCE(es_combo, false) AS es_combo FROM public.nodos_articulos_catalogo WHERE activo = true');
             const margenDef = Number(nodoGuardado.margen_gestor_default_pct || 28);
             for (const c of catActivos.rows) {
                 const base = Number(c.precio_base_nodo_final || 0);
+                const habInicial = !Boolean(c.es_combo);
                 const calcNuevo = calcularPrecioYGananciaNetaOfertaNodo({
                     costoBaseLamda: base,
                     margenPct: margenDef,
@@ -9578,8 +9596,8 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                             nodo_id, articulo_catalogo_id, precio_base_nodo_snapshot,
                             margen_gestor_pct, precio_venta_vecino, ganancia_unitaria_gestor,
                             habilitado_lamda, publicado_tienda
-                        ) VALUES ($1,$2,$3,$4,$5,$6,true,false)`,
-                        [nodoGuardado.id, c.id, base, calcNuevo.margen_pct, calcNuevo.precio_tienda, calcNuevo.ganancia_neta_nodo]
+                        ) VALUES ($1,$2,$3,$4,$5,$6,$7,false)`,
+                        [nodoGuardado.id, c.id, base, calcNuevo.margen_pct, calcNuevo.precio_tienda, calcNuevo.ganancia_neta_nodo, habInicial]
                     );
                 }
             }
@@ -9794,8 +9812,11 @@ async function clonarNodoMaestro(origenId, payload = {}) {
                     nac.precio_base_nodo_final
              FROM public.nodos_ofertas_gestor nog
              JOIN public.nodos_articulos_catalogo nac ON nac.id = nog.articulo_catalogo_id
-             WHERE nog.nodo_id = $1 AND nac.activo = true`,
-            [origen.id]
+             WHERE nog.nodo_id = $1
+               AND nac.activo = true
+               AND COALESCE(nog.habilitado_lamda, true) = true
+               AND (COALESCE(nac.es_combo, false) = false OR $2::boolean = true)`,
+            [origen.id, Boolean(payload.clonar_combos_exclusivos === true)]
         );
         const mapaOrigen = new Map(ofOrigenRes.rows.map(r => [Number(r.articulo_catalogo_id), r]));
 
@@ -9972,7 +9993,7 @@ async function crearPropuestaFraccion(payload = {}) {
             ? 'HABILITAR_SKU_EXISTENTE'
             : (Number(payload.pack_unidades || 1) > 1 ? 'NUEVO_PACK' : 'NUEVA_FRACCION');
     }
-    const esHabilitacionExistente = tipoSolicitud === 'HABILITAR_SKU_EXISTENTE' || Boolean(payload.solicitar_habilitacion_existente === true);
+    let esHabilitacionExistente = tipoSolicitud === 'HABILITAR_SKU_EXISTENTE' || Boolean(payload.solicitar_habilitacion_existente === true);
     const aliasVidrieraSugerido = String(payload.alias_vidriera_sugerido || '').trim() || null;
 
     if (!ingId && !payload.articulo_bunker_sugerido_codigo) {
@@ -10030,19 +10051,38 @@ async function crearPropuestaFraccion(payload = {}) {
         throw new Error('No se pudo determinar la identidad técnica de la fracción solicitada.');
     }
 
+    let catalogoExistenteParaHabilitar = null;
     if (ingId) {
         // 1. Verificar si ya está cotizada en el Catálogo Base de Nodos
+        const esPackSolicitud = tipoSolicitud === 'NUEVO_PACK';
         const catExistRes = await db.query(
-            `SELECT id, sku_nodo, nombre_publico, precio_base_nodo_final
-             FROM public.nodos_articulos_catalogo
-             WHERE activo = true
-               AND ingrediente_origen_id = $1
-               AND ABS(COALESCE(kilos_unidad, 0) - $2) < 0.003
+            `SELECT nac.id, nac.sku_nodo, nac.nombre_publico, nac.precio_base_nodo_final,
+                    EXISTS (
+                        SELECT 1 FROM public.nodos_ofertas_gestor nog
+                        WHERE nog.nodo_id = COALESCE($3, -1)
+                          AND nog.articulo_catalogo_id = nac.id
+                          AND COALESCE(nog.habilitado_lamda, true) = true
+                    ) AS habilitado_en_mi_nodo
+             FROM public.nodos_articulos_catalogo nac
+             LEFT JOIN public.bunker_articulos ba ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(nac.sku_nodo))
+             WHERE nac.activo = true
+               AND COALESCE(nac.es_combo, false) = false
+               AND nac.ingrediente_origen_id = $1
+               AND ABS(COALESCE(nac.kilos_unidad, 0) - $2) < 0.003
+               AND COALESCE(ba.es_pack, false) = $4
              LIMIT 1`,
-            [ingId, kilos]
+            [ingId, kilos, nodoId, esPackSolicitud]
         );
         if (catExistRes.rows.length > 0) {
-            throw new Error(`Esta presentación ya está cotizada en el Catálogo Base de Nodos ([${catExistRes.rows[0].sku_nodo}] ${catExistRes.rows[0].nombre_publico}). Podés incorporarla o editarla desde Mi Oferta y Márgenes.`);
+            const catEx = catExistRes.rows[0];
+            if (!nodoId || catEx.habilitado_en_mi_nodo) {
+                throw new Error(`Esta presentación ya está habilitada en tu tienda ([${catEx.sku_nodo}] ${catEx.nombre_publico}). Podés configurarla o publicarla desde Mi Oferta y Márgenes.`);
+            }
+            // Regla "1 SKU Canónico, N Habilitaciones": existe en catálogo pero este nodo no lo tiene habilitado.
+            catalogoExistenteParaHabilitar = catEx;
+            tipoSolicitud = 'HABILITAR_SKU_EXISTENTE';
+            esHabilitacionExistente = true;
+            payload.articulo_bunker_sugerido_codigo = catEx.sku_nodo;
         }
 
         // 2. Verificar si ya existe una solicitud pendiente para el mismo Nodo, producto y gramaje
@@ -10130,9 +10170,10 @@ async function crearPropuestaFraccion(payload = {}) {
             codigo_propuesta, nodo_solicitante_id, nombre_sugerido, alias_vidriera_sugerido,
             categoria_sugerida, familia_bunker_id, articulo_principal_bunker,
             flujo_sugerido, ingrediente_sugerido_id, articulo_bunker_sugerido_codigo,
+            articulo_catalogo_id,
             kilos_sugeridos, insumo_envase_sugerido_id, segundos_estimados,
             precio_objetivo_vecino, comentario_gestor, tipo_solicitud, estado, es_simulacion
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'PENDIENTE_COTIZACION',$17)
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'PENDIENTE_COTIZACION',$18)
         RETURNING *`,
         [
             codigoPropuesta,
@@ -10145,6 +10186,7 @@ async function crearPropuestaFraccion(payload = {}) {
             flujoAutoritativo,
             ingId,
             payload.articulo_bunker_sugerido_codigo || null,
+            catalogoExistenteParaHabilitar ? Number(catalogoExistenteParaHabilitar.id) : null,
             kilos,
             payload.insumo_envase_sugerido_id ? Number(payload.insumo_envase_sugerido_id) : null,
             Number(payload.segundos_estimados || 300),
@@ -10382,6 +10424,35 @@ async function cotizarYAprobarArticuloNodo(payload = {}) {
         const ingredienteOrigenFinalId = (ingComercial && ingComercial.id)
             ? ingComercial.id
             : (payload.ingrediente_origen_id ? Number(payload.ingrediente_origen_id) : null);
+
+        // 1b. Candado Canónico Anti-Duplicados ("1 SKU Canónico, N Habilitaciones"):
+        // Si no llegó catalogo_id pero ya existe un artículo activo no-combo por (ingrediente_origen_id, kilos_unidad, es_pack, pack_unidades),
+        // reutilizar el SKU/catálogo existente en lugar de fabricar un gemelo en Búnker.
+        let reutilizadoPorClaveCanonica = null;
+        if (!payload.catalogo_id && ingredienteOrigenFinalId) {
+            const kilosChk = Math.max(0.001, Number(payload.kilos_unidad || 0.25));
+            const esPackChk = String(payload.modo_presentacion || '').toUpperCase() === 'PACK' || Number(payload.pack_unidades || 1) > 1;
+            const packUnidChk = esPackChk ? Math.max(2, Math.round(Number(payload.pack_unidades || 1))) : 1;
+            const dupRes = await client.query(
+                `SELECT nac.id, nac.sku_nodo, nac.nombre_publico, nac.nomenclatura_bunker
+                 FROM public.nodos_articulos_catalogo nac
+                 LEFT JOIN public.bunker_articulos ba ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(nac.sku_nodo))
+                 WHERE nac.activo = true
+                   AND COALESCE(nac.es_combo, false) = false
+                   AND nac.ingrediente_origen_id = $1
+                   AND ABS(COALESCE(nac.kilos_unidad, 0) - $2) < 0.003
+                   AND COALESCE(ba.es_pack, false) = $3
+                   AND (CASE WHEN COALESCE(ba.es_pack, false) THEN GREATEST(1, COALESCE(ba.pack_unidades, 1)) ELSE 1 END) = $4
+                 ORDER BY nac.id ASC
+                 LIMIT 1`,
+                [ingredienteOrigenFinalId, kilosChk, esPackChk, packUnidChk]
+            );
+            if (dupRes.rows.length > 0) {
+                reutilizadoPorClaveCanonica = dupRes.rows[0];
+                payload.catalogo_id = Number(reutilizadoPorClaveCanonica.id);
+                payload.sku_nodo = reutilizadoPorClaveCanonica.sku_nodo;
+            }
+        }
 
         // 2. Resolver Anatomía Nativa LAMDA (Caso 0 SKU-First, Caso A: clon hermano Búnker, Caso B: Diccionario PK Búnker)
         const anatomia = await resolverAnatomiaNativaArticuloNodo(client, {
@@ -10860,12 +10931,18 @@ async function cotizarYAprobarArticuloNodo(payload = {}) {
         }
 
         // Propagar / actualizar en nodos_ofertas_gestor respetando los 3 Niveles de Disponibilidad:
-        // - Nivel 2 (`habilitado_lamda`): por defecto true en todos los nodos activos salvo que venga `nodos_habilitados_ids` explícito.
+        // - Nivel 2 (`habilitado_lamda`): si viene de una propuesta sin nodos_habilitados_ids, habilita por defecto solo al solicitante.
+        //   Si proviene de propuesta (o reutilizó SKU existente) y no viene `permitir_revocar_nodos`, preserva `UNION` sin apagar nodos que ya lo tenían.
         // - Nivel 3 (`publicado_tienda`): por defecto false (soberano del gestor) salvo los IDs indicados en `nodos_publicados_ids`
         //   o `publicar_inmediato_tienda === true` (retrocompatibilidad).
-        const tieneFiltroHabilitados = Array.isArray(payload.nodos_habilitados_ids);
+        const permitirRevocarNodos = Boolean(payload.permitir_revocar_nodos === true)
+            || (Boolean(payload.catalogo_id) && !payload.propuesta_id && !reutilizadoPorClaveCanonica);
+        const tieneFiltroHabilitados = Array.isArray(payload.nodos_habilitados_ids) || Boolean(nodoSolicitantePropId);
+        const idsHabBase = Array.isArray(payload.nodos_habilitados_ids)
+            ? payload.nodos_habilitados_ids
+            : (nodoSolicitantePropId ? [nodoSolicitantePropId] : []);
         const setHabilitados = new Set(
-            (tieneFiltroHabilitados ? payload.nodos_habilitados_ids : [])
+            idsHabBase
                 .map(Number)
                 .filter(id => Number.isFinite(id) && id > 0)
         );
@@ -10925,7 +11002,10 @@ async function cotizarYAprobarArticuloNodo(payload = {}) {
                 const nuevoPVecino = calcOf.precio_tienda;
                 const nuevaGan = calcOf.ganancia_neta_nodo;
                 const cambioCosto = Number(ofPrev.precio_base_nodo_snapshot || 0) !== Number(calc.precio_base_nodo_final || 0);
-                const habFinal = tieneFiltroHabilitados ? habilitadoLamda : (ofPrev.habilitado_lamda !== false);
+                let habFinal = tieneFiltroHabilitados ? habilitadoLamda : (ofPrev.habilitado_lamda !== false);
+                if (!permitirRevocarNodos && ofPrev.habilitado_lamda === true) {
+                    habFinal = true;
+                }
                 const pubFinal = !habFinal
                     ? false
                     : (tieneListaPublicados && setPublicados.has(nid) ? true : Boolean(ofPrev.publicado_tienda));
@@ -10966,7 +11046,187 @@ async function cotizarYAprobarArticuloNodo(payload = {}) {
         await client.query('COMMIT');
         articuloRow.bunker_descripcion_generada = articuloRow.nomenclatura_bunker;
         articuloRow.bunker_familia_nombre = articuloRow.familia_bunker_nombre;
-        return { articulo: articuloRow, calculo: calc };
+        return { articulo: articuloRow, calculo: calc, reutilizo_sku_existente: Boolean(reutilizadoPorClaveCanonica) };
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
+/**
+ * Resolución 1-clic anti-duplicados para Fracciones / SKUs individuales:
+ * Habilita un artículo canónico ya existente en nodos_articulos_catalogo únicamente para el nodo solicitante
+ * (conservando intactos a todos los nodos que ya lo tenían, su alias propio y sin crear SKUs gemelos en Búnker).
+ */
+async function habilitarFraccionExistenteParaPropuesta(propuestaId, opciones = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const pid = Number(propuestaId || 0);
+    if (!pid) {
+        const err = new Error('Identificador de solicitud inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+
+        const propRes = await client.query(
+            `SELECT * FROM public.nodos_propuestas_fracciones WHERE id = $1 FOR UPDATE`,
+            [pid]
+        );
+        if (propRes.rowCount === 0) {
+            const err = new Error('La solicitud indicada no existe.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const prop = propRes.rows[0];
+        if (Boolean(prop.es_simulacion)) {
+            const err = new Error('Esta solicitud pertenece al Modo Prueba (Sandbox) histórico y no admite habilitación sobre el catálogo real.');
+            err.statusCode = 400;
+            throw err;
+        }
+        if (String(prop.estado || '').toUpperCase() === 'APROBADA') {
+            const err = new Error('Esta solicitud ya fue aprobada anteriormente.');
+            err.statusCode = 409;
+            throw err;
+        }
+
+        const catRes = await client.query(
+            `SELECT nac.*,
+                    COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, nac.nombre_publico) AS nombre_oficial_lamda
+             FROM public.nodos_articulos_catalogo nac
+             LEFT JOIN public.bunker_articulos ba ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(nac.sku_nodo))
+             WHERE nac.activo = true
+               AND COALESCE(nac.es_combo, false) = false
+               AND (
+                   ($1::int IS NOT NULL AND nac.id = $1::int)
+                   OR ($2::text IS NOT NULL AND UPPER(BTRIM(nac.sku_nodo)) = UPPER(BTRIM($2::text)))
+                   OR (
+                       $3::int IS NOT NULL
+                       AND nac.ingrediente_origen_id = $3::int
+                       AND ABS(COALESCE(nac.kilos_unidad, 0) - COALESCE($4::numeric, 0)) < 0.003
+                       AND COALESCE(ba.es_pack, false) = (UPPER(COALESCE($5::text, '')) = 'NUEVO_PACK')
+                   )
+               )
+             ORDER BY
+               CASE WHEN $1::int IS NOT NULL AND nac.id = $1::int THEN 0 ELSE 1 END,
+               CASE WHEN $2::text IS NOT NULL AND UPPER(BTRIM(nac.sku_nodo)) = UPPER(BTRIM($2::text)) THEN 0 ELSE 1 END,
+               nac.id ASC
+             LIMIT 1
+             FOR UPDATE OF nac`,
+            [
+                prop.articulo_catalogo_id ? Number(prop.articulo_catalogo_id) : null,
+                prop.articulo_bunker_sugerido_codigo ? String(prop.articulo_bunker_sugerido_codigo).trim() : null,
+                prop.ingrediente_sugerido_id ? Number(prop.ingrediente_sugerido_id) : null,
+                prop.kilos_sugeridos !== null && prop.kilos_sugeridos !== undefined ? Number(prop.kilos_sugeridos) : null,
+                prop.tipo_solicitud || ''
+            ]
+        );
+        if (catRes.rowCount === 0) {
+            const err = new Error('No se encontró una presentación canónica activa en Catálogo Base para habilitar en 1 clic.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const cat = catRes.rows[0];
+
+        const nodoRes = await client.query(
+            `SELECT id, nombre_marca, slug,
+                    COALESCE(margen_gestor_default_pct, 28.00) AS margen_gestor_default_pct,
+                    COALESCE(alicuota_iva_margen_pct, 21.00) AS alicuota_iva_margen_pct,
+                    COALESCE(alicuota_iibb_margen_pct, 4.00) AS alicuota_iibb_margen_pct
+             FROM public.nodos_maestro
+             WHERE id = $1
+             LIMIT 1`,
+            [Number(prop.nodo_solicitante_id)]
+        );
+        if (nodoRes.rowCount === 0) {
+            const err = new Error('El nodo solicitante no existe.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const nodo = nodoRes.rows[0];
+
+        const precioBase = Number(cat.precio_base_nodo_final || 0);
+        const rawAlias = String(opciones.alias_vidriera || prop.alias_vidriera_sugerido || '').trim();
+        const aliasSolicitado = (rawAlias && rawAlias !== String(cat.nombre_oficial_lamda || '').trim()) ? rawAlias : null;
+
+        const exOfRes = await client.query(
+            `SELECT * FROM public.nodos_ofertas_gestor
+             WHERE nodo_id = $1 AND articulo_catalogo_id = $2
+             LIMIT 1 FOR UPDATE`,
+            [nodo.id, cat.id]
+        );
+
+        let ofertaFinal;
+        if (exOfRes.rowCount > 0) {
+            const ofPrev = exOfRes.rows[0];
+            const calcOf = calcularPrecioYGananciaNetaOfertaNodo({
+                costoBaseLamda: precioBase,
+                margenPct: Number(ofPrev.margen_gestor_pct ?? nodo.margen_gestor_default_pct ?? 28),
+                ivaPct: nodo.alicuota_iva_margen_pct,
+                iibbPct: nodo.alicuota_iibb_margen_pct,
+                modo: 'margen'
+            });
+            const updOf = await client.query(
+                `UPDATE public.nodos_ofertas_gestor
+                 SET habilitado_lamda = true,
+                     precio_base_nodo_snapshot = $1,
+                     precio_venta_vecino = $2,
+                     ganancia_unitaria_gestor = $3,
+                     nombre_vidriera_personalizado = COALESCE(NULLIF(BTRIM(nombre_vidriera_personalizado), ''), $4),
+                     updated_at = NOW()
+                 WHERE id = $5
+                 RETURNING *`,
+                [precioBase, calcOf.precio_tienda, calcOf.ganancia_neta_nodo, aliasSolicitado, ofPrev.id]
+            );
+            ofertaFinal = updOf.rows[0];
+        } else {
+            const margenDef = Number(nodo.margen_gestor_default_pct || cat.margen_sugerido_gestor_pct || 28);
+            const calcDef = calcularPrecioYGananciaNetaOfertaNodo({
+                costoBaseLamda: precioBase,
+                margenPct: margenDef,
+                ivaPct: nodo.alicuota_iva_margen_pct,
+                iibbPct: nodo.alicuota_iibb_margen_pct,
+                modo: 'margen'
+            });
+            const insOf = await client.query(
+                `INSERT INTO public.nodos_ofertas_gestor (
+                    nodo_id, articulo_catalogo_id, precio_base_nodo_snapshot,
+                    margen_gestor_pct, precio_venta_vecino, ganancia_unitaria_gestor,
+                    habilitado_lamda, publicado_tienda, nombre_vidriera_personalizado
+                 ) VALUES ($1,$2,$3,$4,$5,$6,true,false,$7)
+                 RETURNING *`,
+                [nodo.id, cat.id, precioBase, margenDef, calcDef.precio_tienda, calcDef.ganancia_neta_nodo, aliasSolicitado]
+            );
+            ofertaFinal = insOf.rows[0];
+        }
+
+        const respTexto = String(opciones.respuesta_lamda || '').trim()
+            || `Habilitado SKU oficial existente [${cat.sku_nodo}] ${cat.nombre_oficial_lamda} (Base $${Math.round(precioBase).toLocaleString('es-AR')}) para ${nodo.nombre_marca}.`;
+
+        const updProp = await client.query(
+            `UPDATE public.nodos_propuestas_fracciones
+             SET estado = 'APROBADA',
+                 articulo_catalogo_id = $1,
+                 articulo_bunker_sugerido_codigo = COALESCE(articulo_bunker_sugerido_codigo, $2),
+                 respuesta_lamda = $3,
+                 updated_at = NOW()
+             WHERE id = $4
+             RETURNING *`,
+            [cat.id, cat.sku_nodo, respTexto, prop.id]
+        );
+
+        await client.query('COMMIT');
+        return {
+            propuesta: updProp.rows[0],
+            catalogo: cat,
+            oferta: ofertaFinal,
+            sku_oficial: cat.sku_nodo,
+            reutilizo_sku_existente: true
+        };
     } catch (err) {
         await client.query('ROLLBACK');
         throw err;
@@ -11342,18 +11602,11 @@ async function sincronizarCatalogoNodoDesdeBunker(articuloId, runnerOpt = null) 
             if (row && row.activo === false) {
                 await q.query(`UPDATE public.nodos_articulos_catalogo SET activo = true, updated_at = NOW() WHERE id = $1`, [row.id]);
             }
-            const precioListaCombo = Math.round(Number(laNodos.precio_final || 0));
-            if (row && precioListaCombo > 0 && Math.abs(precioListaCombo - Number(row.precio_base_nodo_final || 0)) >= 1) {
-                await q.query(
-                    `UPDATE public.nodos_articulos_catalogo
-                     SET precio_manual_override = $1, precio_base_nodo_final = $1, updated_at = NOW()
-                     WHERE id = $2`,
-                    [precioListaCombo, row.id]
-                );
-            }
-            await combosCompuestosService.recalcularCombosAfectadosPorCambio(q, { skusModificados: [skuExacto] });
+            const resRecalcCombo = await combosCompuestosService.recalcularCombosAfectadosPorCambio(q, { skusModificados: [skuExacto] });
+            const precioVivoCombo = resRecalcCombo?.detalles?.[0]?.precio_base_nodo_final
+                ?? Number(row?.precio_base_nodo_final || laNodos.precio_final || 0);
             if (ownClient) await q.query('COMMIT');
-            return { sincronizado: true, es_combo: true, sku_nodo: skuExacto, precio_base_nodo_final: precioListaCombo };
+            return { sincronizado: true, es_combo: true, sku_nodo: skuExacto, precio_base_nodo_final: Math.round(precioVivoCombo) };
         }
 
         const listasMayoristasDispRes = await q.query(
@@ -12339,7 +12592,7 @@ function calcularProximaEntregaNodo(configVentanas = [], fechaReferenciaInput = 
  * oficial de LAMDA ([codigo] nombre real de public.ingredientes y familias reales de Búnker/Ingredientes),
  * sin diccionarios intermedios y sin exponer costos ni fórmulas internas.
  */
-async function obtenerCatalogoIngredientesSolicitablesGestor() {
+async function obtenerCatalogoIngredientesSolicitablesGestor(nodoId = null) {
     const [ingRes, ctxClasif, taxonomiaBunkerMap, plantaInfo] = await Promise.all([
         db.query(`
             SELECT i.id, i.codigo, i.nombre, i.articulo_vinculado_numero,
@@ -12356,7 +12609,7 @@ async function obtenerCatalogoIngredientesSolicitablesGestor() {
         `),
         cargarContextoClasificacionIngredientes(db),
         resolverTaxonomiaOficialIngredienteBunker(db),
-        obtenerPresentacionesPlantaLamda()
+        obtenerPresentacionesPlantaLamda(db, nodoId)
     ]);
 
     const { idsCompuestosSet, ctxRelaciones } = ctxClasif;
@@ -12655,7 +12908,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                 [nodo.id]
             )
             : Promise.resolve({ rows: [] }),
-        esVistaGestor ? obtenerCatalogoIngredientesSolicitablesGestor() : Promise.resolve([]),
+        esVistaGestor ? obtenerCatalogoIngredientesSolicitablesGestor(nodo.id) : Promise.resolve([]),
         esVistaGestor ? obtenerFamiliasComercialesBunkerOficiales(db, { incluirCombos: true }) : Promise.resolve([]),
         esVistaGestor
             ? db.query(
@@ -33203,8 +33456,10 @@ module.exports = {
     actualizarEscalaMargenLamdaPeso,
     crearPropuestaFraccion,
     anularODescartarPropuestaFraccion,
+    habilitarFraccionExistenteParaPropuesta,
     crearPropuestaComboGestor: combosCompuestosService.crearPropuestaComboGestor,
     anularODescartarPropuestaCombo: combosCompuestosService.anularODescartarPropuestaCombo,
+    habilitarComboExistenteParaPropuesta: combosCompuestosService.habilitarComboExistenteParaPropuesta,
     previsualizarCotizacionCombo: combosCompuestosService.previsualizarCotizacionCombo,
     cotizarYAprobarCombo: combosCompuestosService.cotizarYAprobarCombo,
     obtenerEstadoCombosPizarra: combosCompuestosService.obtenerEstadoCombosPizarra,
