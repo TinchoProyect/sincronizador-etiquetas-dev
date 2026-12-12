@@ -115,6 +115,8 @@ function construirCteReservasUnificadas(opciones = {}) {
               )
           )
           AND COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'SUSPENDIDO_NODO', 'ENTREGADO', 'ENTREGADO_VECINO')
+          AND COALESCE(npv.es_simulacion, false) = false
+          AND COALESCE(npv.reserva_stock_estado, '') <> 'SIMULADA'
           AND COALESCE(npv.stock_descontado_deposito, false) = false
           AND COALESCE(npv.stock_descontado_fulfillment, false) = false${clausulaExcluirPedidoNodo}
       ),

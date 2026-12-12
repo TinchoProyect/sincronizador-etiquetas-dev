@@ -1342,6 +1342,7 @@ async function obtenerTableroConciliadorGaliciaNodos(filtros = {}) {
              JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
              LEFT JOIN public.nodos_vecinos nv ON nv.id = npv.vecino_id
              WHERE COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
+               AND COALESCE(npv.es_simulacion, false) = false
                AND COALESCE(npv.impactado_cta_cte_pago, false) = false
                AND UPPER(COALESCE(npv.medio_pago, 'TRANSFERENCIA')) <> 'EFECTIVO'
                AND UPPER(COALESCE(npv.estado_pago, '')) NOT IN ('CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR', 'CORTESIA_BONIFICADA')
@@ -1354,6 +1355,7 @@ async function obtenerTableroConciliadorGaliciaNodos(filtros = {}) {
              FROM public.nodos_pedidos_avisos_pago av
              JOIN public.nodos_pedidos_vecinos npv ON npv.id = av.pedido_id
              WHERE COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
+               AND COALESCE(npv.es_simulacion, false) = false
                AND COALESCE(npv.impactado_cta_cte_pago, false) = false
                AND ($1::int = 0 OR av.nodo_id = $1::int)
              ORDER BY av.id ASC`,
@@ -1991,6 +1993,12 @@ async function conciliarCreditosBancariosNodos(payload = {}, helpers = {}) {
                 throw new Error(`Pedido #${pid} no encontrado.`);
             }
             const ped = pedRes.rows[0];
+            const esSimulacionPed = Boolean(ped.es_simulacion);
+            if (esSimulacionPed && movBancoId) {
+                const errSimMov = new Error(`Bloqueo Sandbox: no se puede vincular un crédito bancario real de Banco Galicia al pedido simulado #${ped.codigo_pedido}.`);
+                errSimMov.statusCode = 400;
+                throw errSimMov;
+            }
             const estPedConc = String(ped.estado_operativo || '').toUpperCase();
             if (estPedConc === 'ANULADO' || estPedConc === 'DEVUELTO_SIN_ENTREGAR') {
                 throw new Error(`El pedido #${ped.codigo_pedido} está ${estPedConc === 'ANULADO' ? 'ANULADO' : 'DEVUELTO'} y no admite imputación.`);
@@ -2084,10 +2092,10 @@ async function conciliarCreditosBancariosNodos(payload = {}, helpers = {}) {
             const nuevoAcreditado = Number((yaAcreditadoPedido + montoAplicar).toFixed(2));
             const quedaCompleto = nuevoAcreditado >= totalPedido - 0.50;
 
-            // 1. Impactar asiento CREDITO exacto por `montoAplicar` en Cuenta Corriente operativa del Nodo
+            // 1. Impactar asiento CREDITO exacto por `montoAplicar` en Cuenta Corriente operativa del Nodo (omitido en Modo Prueba)
             let movCcFacturaId = null;
             let saldoResultanteCc = 0;
-            if (helpers.resolverCuentaContableOperativaNodo && helpers.recalcularSaldosCuentaMadreBunker) {
+            if (!esSimulacionPed && helpers.resolverCuentaContableOperativaNodo && helpers.recalcularSaldosCuentaMadreBunker) {
                 const destCc = await helpers.resolverCuentaContableOperativaNodo(client, ped);
                 if (destCc.ccId) {
                     const etiquetaTramo = (!quedaCompleto || yaAcreditadoPedido > 0)
@@ -2133,32 +2141,34 @@ async function conciliarCreditosBancariosNodos(payload = {}, helpers = {}) {
                 }
             }
 
-            // 2. Insertar fila en nodos_pedidos_cobros_banco
-            await client.query(
-                `INSERT INTO public.nodos_pedidos_cobros_banco (
-                    pedido_id, nodo_id, vecino_id, movimiento_bancario_id, aviso_pago_id,
-                    monto_aplicado, fecha_banco, cuit_origen, cbu_origen, titular_banco,
-                    referencia_banco, movimiento_pago_cc_id, conciliado_por, created_at
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())`,
-                [
-                    pid,
-                    Number(ped.nodo_id),
-                    ped.vecino_id ? Number(ped.vecino_id) : null,
-                    movBancoId,
-                    imp.aviso_pago_id ? Number(imp.aviso_pago_id) : null,
-                    montoAplicar,
-                    fechaBanco,
-                    cuitOrigen,
-                    cbuOrigen,
-                    titularBanco,
-                    referenciaBanco,
-                    movCcFacturaId,
-                    responsable
-                ]
-            );
+            // 2. Insertar fila en nodos_pedidos_cobros_banco (omitido en Modo Prueba)
+            if (!esSimulacionPed) {
+                await client.query(
+                    `INSERT INTO public.nodos_pedidos_cobros_banco (
+                        pedido_id, nodo_id, vecino_id, movimiento_bancario_id, aviso_pago_id,
+                        monto_aplicado, fecha_banco, cuit_origen, cbu_origen, titular_banco,
+                        referencia_banco, movimiento_pago_cc_id, conciliado_por, created_at
+                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())`,
+                    [
+                        pid,
+                        Number(ped.nodo_id),
+                        ped.vecino_id ? Number(ped.vecino_id) : null,
+                        movBancoId,
+                        imp.aviso_pago_id ? Number(imp.aviso_pago_id) : null,
+                        montoAplicar,
+                        fechaBanco,
+                        cuitOrigen,
+                        cbuOrigen,
+                        titularBanco,
+                        referenciaBanco,
+                        movCcFacturaId,
+                        responsable
+                    ]
+                );
+            }
 
             // 3. Actualizar metadata en fin_movimientos_bancarios para trazabilidad cruzada con Cuentas Bancarias (:3004)
-            if (movBancoId && movBanco) {
+            if (!esSimulacionPed && movBancoId && movBanco) {
                 const metaPrev = (movBanco.metadata_adicional && typeof movBanco.metadata_adicional === 'object')
                     ? movBanco.metadata_adicional
                     : {};
@@ -2177,8 +2187,8 @@ async function conciliarCreditosBancariosNodos(payload = {}, helpers = {}) {
                 );
             }
 
-            // 4. Aprender titular / CUIT / CBU del emisor en nodos_alias_vecinos_aprendidos
-            if (titularBanco) {
+            // 4. Aprender titular / CUIT / CBU del emisor en nodos_alias_vecinos_aprendidos (omitido en Modo Prueba)
+            if (!esSimulacionPed && titularBanco) {
                 const exAl = await client.query(
                     `SELECT id FROM public.nodos_alias_vecinos_aprendidos
                      WHERE nodo_id = $1 AND titular_normalizado = $2
@@ -2212,19 +2222,21 @@ async function conciliarCreditosBancariosNodos(payload = {}, helpers = {}) {
 
             // 5. Subcuenta del vecino y libro auxiliar de Nodos por el tramo acreditado
             if (ped.vecino_id && helpers.recalcularSaldoSubcuentaVecino) {
-                await client.query(
-                    `UPDATE public.nodos_vecinos
-                     SET titular_transferencia_habitual = COALESCE($1, titular_transferencia_habitual),
-                         updated_at = NOW()
-                     WHERE id = $2`,
-                    [titularBanco || null, ped.vecino_id]
-                );
+                if (!esSimulacionPed) {
+                    await client.query(
+                        `UPDATE public.nodos_vecinos
+                         SET titular_transferencia_habitual = COALESCE($1, titular_transferencia_habitual),
+                             updated_at = NOW()
+                         WHERE id = $2`,
+                        [titularBanco || null, ped.vecino_id]
+                    );
+                }
                 await client.query(
                     `INSERT INTO public.nodos_vecinos_movimientos_cc (
                         nodo_id, vecino_id, pedido_vecino_id, lote_canasto_id,
                         tipo_movimiento, naturaleza, monto, saldo_resultante,
-                        medio_pago, concepto, referencia_externa
-                     ) VALUES ($1, $2, $3, $4, 'CREDITO_TRANSFERENCIA_LAMDA', 'CREDITO', $5, 0, 'TRANSFERENCIA', $6, $7)`,
+                        medio_pago, concepto, referencia_externa, es_simulacion
+                     ) VALUES ($1, $2, $3, $4, 'CREDITO_TRANSFERENCIA_LAMDA', 'CREDITO', $5, 0, 'TRANSFERENCIA', $6, $7, $8)`,
                     [
                         ped.nodo_id,
                         ped.vecino_id,
@@ -2232,7 +2244,8 @@ async function conciliarCreditosBancariosNodos(payload = {}, helpers = {}) {
                         ped.lote_canasto_id || null,
                         montoAplicar,
                         `Transferencia acreditada (${titularBanco}) — Pedido #${ped.codigo_pedido}`,
-                        referenciaBanco
+                        referenciaBanco,
+                        esSimulacionPed
                     ]
                 );
                 await helpers.recalcularSaldoSubcuentaVecino(client, ped.vecino_id);
@@ -2241,8 +2254,8 @@ async function conciliarCreditosBancariosNodos(payload = {}, helpers = {}) {
             await client.query(
                 `INSERT INTO public.nodos_movimientos_cta_cte (
                     nodo_id, lote_canasto_id, pedido_vecino_id, tipo_movimiento, signo,
-                    monto, saldo_resultante, concepto, referencia_externa
-                 ) VALUES ($1, $2, $3, 'CREDITO_TRANSFERENCIA_VECINO', -1, $4, $5, $6, $7)`,
+                    monto, saldo_resultante, concepto, referencia_externa, es_simulacion
+                 ) VALUES ($1, $2, $3, 'CREDITO_TRANSFERENCIA_VECINO', -1, $4, $5, $6, $7, $8)`,
                 [
                     ped.nodo_id,
                     ped.lote_canasto_id || null,
@@ -2250,7 +2263,8 @@ async function conciliarCreditosBancariosNodos(payload = {}, helpers = {}) {
                     montoAplicar,
                     saldoResultanteCc,
                     `Transferencia conciliada en Banco Galicia: #${ped.codigo_pedido} (${ped.vecino_nombre} · Titular: ${titularBanco})`,
-                    referenciaBanco
+                    referenciaBanco,
+                    esSimulacionPed
                 ]
             );
 
@@ -2299,10 +2313,10 @@ async function conciliarCreditosBancariosNodos(payload = {}, helpers = {}) {
                      comprobante_referencia = $4,
                      fecha_conciliacion_pago = CASE WHEN $5 THEN NOW() ELSE fecha_conciliacion_pago END,
                      impactado_cta_cte_pago = $5,
-                     reserva_stock_estado = CASE WHEN $5 THEN 'CONFIRMADA' ELSE reserva_stock_estado END,
-                     reserva_stock_expira_at = CASE WHEN $5 THEN NULL ELSE reserva_stock_expira_at END,
+                     reserva_stock_estado = CASE WHEN $8::boolean THEN 'SIMULADA' WHEN $5 THEN 'CONFIRMADA' ELSE reserva_stock_estado END,
+                     reserva_stock_expira_at = CASE WHEN ($5 OR $8::boolean) THEN NULL ELSE reserva_stock_expira_at END,
                      ciclo_vencido_sin_pago = CASE WHEN $5 THEN false ELSE ciclo_vencido_sin_pago END,
-                     movimiento_pago_cc_id = COALESCE($6, movimiento_pago_cc_id),
+                     movimiento_pago_cc_id = CASE WHEN $8::boolean THEN NULL ELSE COALESCE($6, movimiento_pago_cc_id) END,
                      reclamo_pago_no_recibido = false,
                      reclamo_pago_motivo = NULL,
                      updated_at = NOW()
@@ -2314,12 +2328,15 @@ async function conciliarCreditosBancariosNodos(payload = {}, helpers = {}) {
                     referenciaBanco,
                     quedaCompleto,
                     movCcFacturaId,
-                    pid
+                    pid,
+                    esSimulacionPed
                 ]
             );
 
             if (quedaCompleto) {
-                pedidosCompletadosIds.push(pid);
+                if (!esSimulacionPed) {
+                    pedidosCompletadosIds.push(pid);
+                }
                 await _asegurarVentanaCanastoVigenteAlConciliarVecinal(client, ped, helpers);
 
                 if (helpers.registrarTransicionHitoPedidoVecino && Number(ped.hito_tracking_actual || 1) < 2) {
@@ -2353,7 +2370,7 @@ async function conciliarCreditosBancariosNodos(payload = {}, helpers = {}) {
 
     if (helpers.sincronizarCanastosEstacionNodos) {
         await helpers.sincronizarCanastosEstacionNodos();
-    } else if (helpers.sincronizarNodosConCircuitoOperativoLamda) {
+    } else if (helpers.sincronizarNodosConCircuitoOperativoLamda && pedidosCompletadosIds.length > 0) {
         if (pedidosCompletadosIds.length === 1) {
             await helpers.sincronizarNodosConCircuitoOperativoLamda(null, { pedidoId: pedidosCompletadosIds[0] });
         } else {

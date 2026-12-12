@@ -921,6 +921,7 @@ async function calcularMonitorVivoCapital(db, options = {}) {
             INNER JOIN public.bunker_articulos ba
                 ON UPPER(BTRIM(ba.articulo_id)) = UPPER(BTRIM(COALESCE(NULLIF(BTRIM(npi.sku_nodo), ''), nac.sku_nodo)))
             WHERE (COALESCE(npv.stock_descontado_deposito, false) = true OR COALESCE(npv.stock_descontado_fulfillment, false) = true)
+              AND COALESCE(npv.es_simulacion, false) = false
               AND COALESCE(UPPER(npv.estado_operativo), '') NOT IN ('ENTREGADO', 'ANULADO', 'CANCELADO')
             ORDER BY npv.id DESC
         `),

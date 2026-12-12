@@ -5,6 +5,10 @@ const http = require('http');
 const sharp = require('sharp');
 const db = require('../config/database');
 const { obtenerDirectorioMediaNodos } = require('./nodosFotosService');
+const {
+    CANALES_COMUNICACION_NODOS,
+    debeInterceptarComunicacionSandbox
+} = require('../utils/nodosSandboxPolicy');
 
 const TIPOS_FEEDBACK = new Set(['RECLAMO', 'COMENTARIO', 'SUGERENCIA', 'ELOGIO']);
 const ESTADOS_FEEDBACK = new Set(['PENDIENTE', 'EN_GESTION', 'RESUELTO']);
@@ -364,40 +368,56 @@ async function registrarFeedbackPostventa({ pedidoRow, payload = {} }) {
 
     // Disparo automático fuera de la transacción para no bloquear la confirmación si :3004 está lento
     if (feedbackCreado && (feedbackCreado.tipo === 'RECLAMO' || (feedbackCreado.calificacion !== null && Number(feedbackCreado.calificacion) <= 3))) {
-        const telefonoGestor = normalizarWhatsappAr(pedidoRow.gestor_telefono);
-        if (!telefonoGestor) {
+        if (debeInterceptarComunicacionSandbox({
+            esSimulacion: pedidoRow.es_simulacion,
+            modoPruebaNodo: pedidoRow.nodo_modo_prueba,
+            canal: CANALES_COMUNICACION_NODOS.OPERATIVO_POSTVENTA
+        })) {
             await db.query(
                 `UPDATE public.nodos_postventa_feedback
                  SET alerta_gestor_wa_enviada = FALSE,
-                     alerta_gestor_wa_estado = 'SIN_TELEFONO_GESTOR',
+                     alerta_gestor_wa_estado = 'SIMULADO_SANDBOX',
                      alerta_gestor_wa_at = NOW()
                  WHERE id = $1`,
                 [feedbackCreado.id]
             );
-            alertaWaInfo = { enviada: false, estado: 'SIN_TELEFONO_GESTOR' };
+            alertaWaInfo = { enviada: false, simulado: true, simulated_sandbox: true, estado: 'SIMULADO_SANDBOX' };
         } else {
-            const mensaje = construirMensajeAlertaGestorMarcaBlanca({
-                pedido: pedidoRow,
-                feedback: feedbackCreado
-            });
-            const waRes = await enviarWhatsappViaFacturacion(telefonoGestor, mensaje);
-            const estadoWa = waRes.ok
-                ? (waRes.simulado ? 'SIMULADO_LAB' : (waRes.redirigidoLab ? 'REDIRIGIDO_LAB' : 'ENVIADO'))
-                : `ERROR_${String(waRes.error || 'ENVIO').slice(0, 30)}`;
-            await db.query(
-                `UPDATE public.nodos_postventa_feedback
-                 SET alerta_gestor_wa_enviada = $2,
-                     alerta_gestor_wa_estado = $3,
-                     alerta_gestor_wa_at = NOW()
-                 WHERE id = $1`,
-                [feedbackCreado.id, Boolean(waRes.ok), estadoWa]
-            );
-            alertaWaInfo = {
-                enviada: Boolean(waRes.ok),
-                simulado: Boolean(waRes.simulado),
-                redirigido_lab: Boolean(waRes.redirigidoLab),
-                estado: estadoWa
-            };
+            const telefonoGestor = normalizarWhatsappAr(pedidoRow.gestor_telefono);
+            if (!telefonoGestor) {
+                await db.query(
+                    `UPDATE public.nodos_postventa_feedback
+                     SET alerta_gestor_wa_enviada = FALSE,
+                         alerta_gestor_wa_estado = 'SIN_TELEFONO_GESTOR',
+                         alerta_gestor_wa_at = NOW()
+                     WHERE id = $1`,
+                    [feedbackCreado.id]
+                );
+                alertaWaInfo = { enviada: false, estado: 'SIN_TELEFONO_GESTOR' };
+            } else {
+                const mensaje = construirMensajeAlertaGestorMarcaBlanca({
+                    pedido: pedidoRow,
+                    feedback: feedbackCreado
+                });
+                const waRes = await enviarWhatsappViaFacturacion(telefonoGestor, mensaje);
+                const estadoWa = waRes.ok
+                    ? (waRes.simulado ? 'SIMULADO_LAB' : (waRes.redirigidoLab ? 'REDIRIGIDO_LAB' : 'ENVIADO'))
+                    : `ERROR_${String(waRes.error || 'ENVIO').slice(0, 30)}`;
+                await db.query(
+                    `UPDATE public.nodos_postventa_feedback
+                     SET alerta_gestor_wa_enviada = $2,
+                         alerta_gestor_wa_estado = $3,
+                         alerta_gestor_wa_at = NOW()
+                     WHERE id = $1`,
+                    [feedbackCreado.id, Boolean(waRes.ok), estadoWa]
+                );
+                alertaWaInfo = {
+                    enviada: Boolean(waRes.ok),
+                    simulado: Boolean(waRes.simulado),
+                    redirigido_lab: Boolean(waRes.redirigidoLab),
+                    estado: estadoWa
+                };
+            }
         }
     }
 

@@ -403,7 +403,7 @@ router.get('/mis-rutas', async (req, res) => {
                 (SELECT COUNT(*) FROM ordenes_tratamiento t WHERE t.id_ruta = r.id) +
                 (SELECT COUNT(*) FROM public.factura_pagos_efectivo s WHERE s.id_ruta = r.id) +
                 (SELECT COUNT(*) FROM public.bunker_prospectos pr WHERE pr.id_ruta = r.id AND pr.activo = true) +
-                (SELECT COUNT(*) FROM public.nodos_pedidos_vecinos nl WHERE nl.id_ruta_lamda = r.id AND COALESCE(nl.estado_operativo, '') <> 'ANULADO') as total_entregas,
+                (SELECT COUNT(*) FROM public.nodos_pedidos_vecinos nl WHERE nl.id_ruta_lamda = r.id AND COALESCE(nl.es_simulacion, false) = false AND COALESCE(nl.estado_operativo, '') <> 'ANULADO') as total_entregas,
                 r.ruta_maestra_id,
                 r.fecha_operativa
             FROM rutas r

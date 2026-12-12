@@ -617,7 +617,8 @@ async function resolverNodoBasico(slugOrId, runner = db) {
     const idNum = /^\d+$/.test(raw) ? Number(raw) : -1;
     const res = await runner.query(
         `SELECT id, codigo_nodo, slug, slug_historico, nombre_marca, activo,
-                gestor_telefono, COALESCE(config_perfil_publico, '{}'::jsonb) AS config_perfil_publico
+                gestor_telefono, COALESCE(modo_prueba, false) AS modo_prueba,
+                COALESCE(config_perfil_publico, '{}'::jsonb) AS config_perfil_publico
          FROM public.nodos_maestro
          WHERE ($1::int > 0 AND id = $1::int)
             OR LOWER(slug) = LOWER($2)
@@ -1124,7 +1125,7 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
                 es_admin_gestor, rol_trafico, etiqueta_dispositivo, dispositivo_modo, sistema_operativo, ultimo_origen_trafico,
                 total_sesiones, total_eventos, total_pedidos_confirmados,
                 carrito_actual_json, carrito_actual_unidades, carrito_actual_subtotal, carrito_actual_nodo_id, carrito_actualizado_at,
-                ultimo_pedido_at, ultima_ip, user_agent
+                ultimo_pedido_at, ultima_ip, user_agent, es_simulacion
             )
             SELECT
                 $1::varchar, $2::int, $2::int,
@@ -1137,13 +1138,15 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
                 CASE WHEN $17::boolean THEN $2::int ELSE NULL::int END,
                 CASE WHEN $17::boolean THEN NOW() ELSE NULL::timestamptz END,
                 CASE WHEN $13::boolean THEN NOW() ELSE NULL::timestamptz END,
-                $18::varchar, $19::text
+                $18::varchar, $19::text, $21::boolean
             WHERE NOT EXISTS (
                 SELECT 1 FROM public.nodos_tienda_visitantes WHERE visitor_id = $1::varchar
             )`,
-            paramsTelemetria.slice(0, 20)
+            [...paramsTelemetria.slice(0, 20), Boolean(nodo.modo_prueba)]
         );
     }
+
+    const esSimulacionNodo = Boolean(nodo.modo_prueba);
 
     const pedidoId = payload.pedido_id && /^\d+$/.test(String(payload.pedido_id)) ? Number(payload.pedido_id) : null;
     const ofertaId = payload.oferta_id && /^\d+$/.test(String(payload.oferta_id)) ? Number(payload.oferta_id) : null;
@@ -1160,7 +1163,7 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
             categoria_nombre, termino_busqueda,
             oferta_id, sku_nodo, producto_nombre, cantidad,
             carrito_unidades, carrito_subtotal, carrito_snapshot,
-            pedido_id, codigo_pedido, detalle, ip_origen, user_agent
+            pedido_id, codigo_pedido, detalle, ip_origen, user_agent, es_simulacion
         ) VALUES (
             $1, $2, $3, $4, $5,
             $6, $7, $8, $9,
@@ -1169,7 +1172,7 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
             $17, $18,
             $19, $20, $21, $22,
             $23, $24, $25::jsonb,
-            $26, $27, $28, $29, $30
+            $26, $27, $28, $29, $30, $31
         )`,
         [
             nodo.id,
@@ -1201,7 +1204,8 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
             limpiarTextoCorto(payload.codigo_pedido, 50),
             limpiarTextoCorto(payload.detalle, 300),
             ipOrigen,
-            userAgent || null
+            userAgent || null,
+            esSimulacionNodo
         ]
     );
 
@@ -1218,12 +1222,12 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
                 visitor_id, nodo_id, vecino_id, vecino_nombre, vecino_telefono, telefono_normalizado,
                 rol_trafico, es_admin_gestor, estado, unidades, subtotal, items_json,
                 ultimo_paso_checkout, origen_trafico, dispositivo_modo, sistema_operativo,
-                pedido_id_convertido, abierto_at, actualizado_at
+                pedido_id_convertido, es_simulacion, abierto_at, actualizado_at
              ) VALUES (
                 $1, $2, $3, $4, $5, $6,
                 $7, $8, 'CONVERTIDO', 0, 0.00, '[]'::jsonb,
                 'Pedido confirmado', $9, $10, $11,
-                $12, NOW(), NOW()
+                $12, $13, NOW(), NOW()
              )
              ON CONFLICT (visitor_id, nodo_id) DO UPDATE SET
                 vecino_id = COALESCE(EXCLUDED.vecino_id, public.nodos_tienda_carritos_activos.vecino_id),
@@ -1238,10 +1242,11 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
                 items_json = '[]'::jsonb,
                 ultimo_paso_checkout = 'Pedido confirmado',
                 pedido_id_convertido = COALESCE(EXCLUDED.pedido_id_convertido, public.nodos_tienda_carritos_activos.pedido_id_convertido),
+                es_simulacion = EXCLUDED.es_simulacion,
                 actualizado_at = NOW()`,
             [
                 visitorId, nodo.id, vecinoId, vecinoNombre, vecinoTelefono, telNorm,
-                rolTrafico, esAdminGestor, origenPersistir, uaInfo.modo, uaInfo.sistema, pedidoId
+                rolTrafico, esAdminGestor, origenPersistir, uaInfo.modo, uaInfo.sistema, pedidoId, esSimulacionNodo
             ]
         );
     } else if (esCarritoVaciar || (esEventoCarrito && Number(carritoUnidades || 0) === 0)) {
@@ -1268,12 +1273,12 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
                 visitor_id, nodo_id, vecino_id, vecino_nombre, vecino_telefono, telefono_normalizado,
                 rol_trafico, es_admin_gestor, estado, unidades, subtotal, items_json,
                 ultimo_paso_checkout, origen_trafico, dispositivo_modo, sistema_operativo,
-                abierto_at, actualizado_at
+                es_simulacion, abierto_at, actualizado_at
              ) VALUES (
                 $1, $2, $3, $4, $5, $6,
                 $7, $8, $9, $10, $11, $12::jsonb,
                 $13, $14, $15, $16,
-                NOW(), NOW()
+                $17, NOW(), NOW()
              )
              ON CONFLICT (visitor_id, nodo_id) DO UPDATE SET
                 vecino_id = COALESCE(EXCLUDED.vecino_id, public.nodos_tienda_carritos_activos.vecino_id),
@@ -1290,6 +1295,7 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
                 origen_trafico = COALESCE(EXCLUDED.origen_trafico, public.nodos_tienda_carritos_activos.origen_trafico),
                 dispositivo_modo = COALESCE(EXCLUDED.dispositivo_modo, public.nodos_tienda_carritos_activos.dispositivo_modo),
                 sistema_operativo = COALESCE(EXCLUDED.sistema_operativo, public.nodos_tienda_carritos_activos.sistema_operativo),
+                es_simulacion = EXCLUDED.es_simulacion,
                 abierto_at = CASE
                     WHEN public.nodos_tienda_carritos_activos.estado IN ('CONVERTIDO', 'VACIADO') THEN NOW()
                     ELSE public.nodos_tienda_carritos_activos.abierto_at
@@ -1300,7 +1306,7 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
                 rolTrafico, esAdminGestor, estadoCart, Number(carritoUnidades || 0), Number(carritoSubtotal || 0),
                 JSON.stringify(snapshotLimpio),
                 pasoCheckout || (tipoEvento === 'inicio_checkout' ? 'Inicio Checkout' : 'En catálogo'),
-                origenPersistir, uaInfo.modo, uaInfo.sistema
+                origenPersistir, uaInfo.modo, uaInfo.sistema, esSimulacionNodo
             ]
         );
     } else if (vecinoId || vecinoNombre || telNorm || rolTrafico !== 'CLIENTE') {
@@ -1366,6 +1372,9 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             nm.config_empaque,
             nm.config_video_bienvenida, nm.config_perfil_publico, nm.diccionario_textos, nm.plantilla_origen_id,
             nm.tema_visual,
+            COALESCE(nm.modo_prueba, false) AS modo_prueba,
+            nm.modo_prueba_activado_at,
+            nm.modo_prueba_activado_por,
             (nm.logo_original_base64 IS NOT NULL AND LENGTH(nm.logo_original_base64) > 0) AS tiene_logo_imagen,
             (nm.logo_zpl_gfa IS NOT NULL AND LENGTH(nm.logo_zpl_gfa) > 0) AS tiene_logo_zpl,
             bc_propia.codigo_bunker_cliente AS propia_codigo_bc,
@@ -1401,7 +1410,9 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             tel_stats.ultimo_evento_arg AS ultimo_evento_arg,
             COALESCE(tel_stats.consultas_stock_7d, 0)::int AS consultas_stock_7d,
             COALESCE(cart_stats.carritos_activos, 0)::int AS carritos_sin_cerrar,
-            COALESCE(cart_stats.carritos_activos_admin, 0)::int AS carritos_sin_cerrar_admin
+            COALESCE(cart_stats.carritos_activos_admin, 0)::int AS carritos_sin_cerrar_admin,
+            COALESCE(sim_stats.pedidos_simulados, 0)::int AS pedidos_simulados,
+            COALESCE(sim_stats.propuestas_simuladas, 0)::int AS propuestas_simuladas
         FROM public.nodos_maestro nm
         LEFT JOIN public.bunker_clientes bc_propia ON bc_propia.id = nm.bunker_cliente_id
         LEFT JOIN LATERAL (
@@ -1435,6 +1446,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
                 ) AS pedidos_hoy
             FROM public.nodos_pedidos_vecinos
             WHERE nodo_id = nm.id
+              AND COALESCE(es_simulacion, false) = false
         ) ped_stats ON true
         LEFT JOIN LATERAL (
             SELECT
@@ -1442,6 +1454,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
                 COUNT(*) AS canastos_totales
             FROM public.nodos_lotes_estacion
             WHERE nodo_id = nm.id
+              AND COALESCE(es_simulacion, false) = false
         ) lote_stats ON true
         LEFT JOIN LATERAL (
             SELECT COUNT(*) FILTER (WHERE publicado_tienda = true) AS ofertas_publicadas
@@ -1452,6 +1465,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             SELECT COUNT(*) FILTER (WHERE COALESCE(activo, true) = true) AS vecinos_registrados
             FROM public.nodos_vecinos
             WHERE nodo_id = nm.id
+              AND COALESCE(es_simulacion, false) = false
         ) vec_stats ON true
         LEFT JOIN LATERAL (
             SELECT
@@ -1499,6 +1513,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
                 )::int AS consultas_stock_7d
             FROM public.nodos_tienda_eventos
             WHERE nodo_id = nm.id
+              AND COALESCE(es_simulacion, false) = false
         ) tel_stats ON true
         LEFT JOIN LATERAL (
             SELECT
@@ -1506,14 +1521,23 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
                 COUNT(*) FILTER (WHERE COALESCE(c.es_admin_gestor, false) = true) AS carritos_activos_admin
             FROM public.nodos_tienda_carritos_activos c
             WHERE c.nodo_id = nm.id
+              AND COALESCE(c.es_simulacion, false) = false
               AND c.estado IN ('EN_TIENDA', 'ABANDONADO')
               AND c.unidades > 0
         ) cart_stats ON true
+        LEFT JOIN LATERAL (
+            SELECT
+                (SELECT COUNT(*) FROM public.nodos_pedidos_vecinos sp WHERE sp.nodo_id = nm.id AND sp.es_simulacion = true) AS pedidos_simulados,
+                (
+                    (SELECT COUNT(*) FROM public.nodos_propuestas_fracciones sf WHERE sf.nodo_solicitante_id = nm.id AND sf.es_simulacion = true)
+                    + (SELECT COUNT(*) FROM public.nodos_propuestas_combos sc WHERE sc.nodo_solicitante_id = nm.id AND sc.es_simulacion = true)
+                ) AS propuestas_simuladas
+        ) sim_stats ON true
         ORDER BY nm.activo DESC, nm.id ASC
     `),
-        db.query(`SELECT COUNT(*)::int AS cnt FROM public.nodos_propuestas_fracciones WHERE estado = 'PENDIENTE_COTIZACION'`)
+        db.query(`SELECT COUNT(*)::int AS cnt FROM public.nodos_propuestas_fracciones WHERE estado = 'PENDIENTE_COTIZACION' AND COALESCE(es_simulacion, false) = false`)
             .catch(() => ({ rows: [{ cnt: 0 }] })),
-        db.query(`SELECT COUNT(*)::int AS cnt FROM public.nodos_propuestas_combos WHERE estado = 'PENDIENTE_COTIZACION'`)
+        db.query(`SELECT COUNT(*)::int AS cnt FROM public.nodos_propuestas_combos WHERE estado = 'PENDIENTE_COTIZACION' AND COALESCE(es_simulacion, false) = false`)
             .catch(() => ({ rows: [{ cnt: 0 }] })),
         db.query(`SELECT id, nombre, descripcion, activa, COALESCE(canal_comercial, 'MAYORISTA') AS canal_comercial FROM public.bunker_listas_precios WHERE UPPER(COALESCE(canal_comercial, '')) = 'NODOS' ORDER BY id ASC`)
             .catch(() => ({ rows: [] })),
@@ -1605,6 +1629,11 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
                 return limpio;
             })(),
             activo: r.activo !== false,
+            modo_prueba: Boolean(r.modo_prueba),
+            modo_prueba_activado_at: r.modo_prueba_activado_at || null,
+            modo_prueba_activado_por: r.modo_prueba_activado_por || null,
+            pedidos_simulados: Number(r.pedidos_simulados || 0),
+            propuestas_simuladas: Number(r.propuestas_simuladas || 0),
             perfil_operativo: perfilCanon,
             cobro_efectivo_entrega: cobroEfvoVal,
             modulos_activos: {
@@ -1962,10 +1991,12 @@ async function obtenerRadarAnaliticaNodos({
     rango = '7d',
     fecha = null,
     audiencia = 'clientes',
-    limiteEventos = 400
+    limiteEventos = 400,
+    incluirSimulacion = false
 } = {}) {
     await asegurarEsquemaAnaliticaNodos();
 
+    const incluirSimulacionRadar = incluirSimulacion === true || String(incluirSimulacion || '').toLowerCase() === 'true';
     let filtroNodoId = null;
     if (nodoId && String(nodoId).toLowerCase() !== 'todos') {
         const nObj = await resolverNodoBasico(nodoId);
@@ -1986,6 +2017,9 @@ async function obtenerRadarAnaliticaNodos({
     // y cláusula completa (agregando filtro de audiencia).
     const params = [];
     const baseConds = [];
+    if (!incluirSimulacionRadar) {
+        baseConds.push(`COALESCE(e.es_simulacion, false) = false`);
+    }
 
     if (filtroNodoId) {
         params.push(filtroNodoId);
@@ -2020,12 +2054,16 @@ async function obtenerRadarAnaliticaNodos({
 
     // Fechas recientes con actividad + contexto global del nodo (sin recorte de audiencia)
     const paramsFechas = [];
-    let whereFechas = `WHERE es_ia_bot = false`;
-    let whereNodoOnly = '';
+    let whereFechas = incluirSimulacionRadar
+        ? `WHERE es_ia_bot = false`
+        : `WHERE es_ia_bot = false AND COALESCE(es_simulacion, false) = false`;
+    let whereNodoOnly = incluirSimulacionRadar ? '' : `WHERE COALESCE(es_simulacion, false) = false`;
     if (filtroNodoId) {
         paramsFechas.push(filtroNodoId);
         whereFechas += ` AND nodo_id = $1::int`;
-        whereNodoOnly = `WHERE nodo_id = $1::int`;
+        whereNodoOnly = incluirSimulacionRadar
+            ? `WHERE nodo_id = $1::int`
+            : `WHERE nodo_id = $1::int AND COALESCE(es_simulacion, false) = false`;
     }
 
     const lim = Math.min(800, Math.max(50, Number(limiteEventos) || 400));
@@ -2321,6 +2359,9 @@ async function obtenerRadarAnaliticaNodos({
     // Consultar Carritos en Curso / Abandonados por (visitor_id, nodo_id) desde nodos_tienda_carritos_activos
     const cartParams = [];
     const cartBaseConds = [`c.estado IN ('EN_TIENDA', 'ABANDONADO')`, `c.unidades > 0`];
+    if (!incluirSimulacionRadar) {
+        cartBaseConds.push(`COALESCE(c.es_simulacion, false) = false`);
+    }
     if (filtroNodoId) {
         cartParams.push(filtroNodoId);
         cartBaseConds.push(`c.nodo_id = $${cartParams.length}::int`);

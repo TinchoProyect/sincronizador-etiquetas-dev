@@ -530,6 +530,24 @@ const zipnovaV2Adapter = {
     },
 
     async imponerEnvio(orden = {}) {
+        if (Boolean(orden?.es_simulacion)) {
+            const pidNum = Number(orden.pedido_id || Date.now());
+            const opNorm = normalizarCodigoOperador(orden.operador_postal || orden.carrier_id_externo || 'CORREO_ARGENTINO');
+            return {
+                ok: true,
+                simulated: true,
+                simulated_sandbox: true,
+                modo_imposicion: 'SIMULADO_SANDBOX',
+                proveedor_api: 'ZIPNOVA',
+                id_externo_carrier: `SIM-CARRIER-ZN-${pidNum}`,
+                operador_postal: opNorm,
+                numero_tracking: `SIMPAQ${String(pidNum).padStart(7, '0')}AR`,
+                url_tracking_carrier: null,
+                costo_flete_lamda: Number(orden.costo_flete_esperado || orden.costo_envio_cotizado_api || 0),
+                estado_envio: 'DESPACHADO_SIMULADO',
+                contenido_declarado: sanitizarDescripcionContenidoPostal(orden.contenido_declarado)
+            };
+        }
         if (!this.estaApiConfigurada()) {
             return {
                 ok: false,
@@ -943,6 +961,22 @@ const correoArgentinoPaqarAdapter = {
     },
 
     async crearPreimposicion(orden = {}) {
+        if (Boolean(orden?.es_simulacion)) {
+            const pidNum = Number(orden.pedido_id || Date.now());
+            return {
+                ok: true,
+                simulated: true,
+                simulated_sandbox: true,
+                modo_imposicion: 'SIMULADO_SANDBOX',
+                proveedor_api: 'PAQAR_DIRECTO',
+                id_externo_carrier: `SIM-CARRIER-PAQ-${pidNum}`,
+                operador_postal: 'CORREO_ARGENTINO',
+                numero_tracking: `SIMPAQ${String(pidNum).padStart(7, '0')}AR`,
+                url_tracking_carrier: null,
+                costo_flete_lamda: Number(orden.costo_flete_esperado || orden.costo_envio_cotizado_api || 0),
+                estado_envio: 'DESPACHADO_SIMULADO'
+            };
+        }
         if (!this.estaApiConfigurada()) {
             return {
                 ok: false,
@@ -1140,6 +1174,22 @@ const andreaniAdapter = {
     },
 
     async crearEnvio(orden = {}) {
+        if (Boolean(orden?.es_simulacion)) {
+            const pidNum = Number(orden.pedido_id || Date.now());
+            return {
+                ok: true,
+                simulated: true,
+                simulated_sandbox: true,
+                modo_imposicion: 'SIMULADO_SANDBOX',
+                proveedor_api: 'ANDREANI_DIRECTO',
+                id_externo_carrier: `SIM-CARRIER-AND-${pidNum}`,
+                operador_postal: 'ANDREANI',
+                numero_tracking: `SIMPAQ${String(pidNum).padStart(7, '0')}AR`,
+                url_tracking_carrier: null,
+                costo_flete_lamda: Number(orden.costo_flete_esperado || orden.costo_envio_cotizado_api || 0),
+                estado_envio: 'DESPACHADO_SIMULADO'
+            };
+        }
         if (!this.estaApiConfigurada()) {
             return {
                 ok: false,
@@ -1366,6 +1416,24 @@ async function listarPuntosRetiro(ctx = {}) {
 }
 
 async function imponerEnvio(proveedorApiRaw = 'ZIPNOVA', orden = {}) {
+    if (Boolean(orden?.es_simulacion)) {
+        const pidNum = Number(orden.pedido_id || Date.now());
+        const provUp = String(proveedorApiRaw || 'SANDBOX').trim().toUpperCase();
+        const opNorm = normalizarCodigoOperador(orden.operador_postal || (provUp.includes('ANDREANI') ? 'ANDREANI' : 'CORREO_ARGENTINO'));
+        return {
+            ok: true,
+            simulated: true,
+            simulated_sandbox: true,
+            modo_imposicion: 'SIMULADO_SANDBOX',
+            proveedor_api: provUp,
+            id_externo_carrier: `SIM-CARRIER-${pidNum}`,
+            operador_postal: opNorm,
+            numero_tracking: `SIMPAQ${String(pidNum).padStart(7, '0')}AR`,
+            url_tracking_carrier: null,
+            costo_flete_lamda: Number(orden.costo_flete_esperado || orden.costo_envio_cotizado_api || 0),
+            estado_envio: 'DESPACHADO_SIMULADO'
+        };
+    }
     const adapter = obtenerAdapterProveedorApi(proveedorApiRaw);
     if (typeof adapter.imponerEnvio !== 'function') {
         throw new Error(`El proveedor ${proveedorApiRaw} no soporta imposición automática por API.`);

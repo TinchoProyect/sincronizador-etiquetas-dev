@@ -268,6 +268,7 @@ async function obtenerNodosLocalesDisponibles(db) {
     const res = await db.query(`
         ${SELECT_NODO_LOCAL_BASE}
         WHERE npv.id_ruta_lamda IS NULL
+          AND COALESCE(npv.es_simulacion, false) = false
           AND npv.estado_entrega_lamda IN ('PENDIENTE_ASIGNAR', 'REPROGRAMADO')
           AND COALESCE(npv.debito_cta_cte_registrado, false) = true
           AND COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'ENTREGADO', 'ENTREGADO_VECINO')
@@ -284,6 +285,7 @@ async function obtenerNodosLocalesPorRuta(db, rutaId, { incluirEstructuraMovil =
         `
         ${SELECT_NODO_LOCAL_BASE}
         WHERE npv.id_ruta_lamda = $1::int
+          AND COALESCE(npv.es_simulacion, false) = false
           AND COALESCE(npv.estado_operativo, '') <> 'ANULADO'
         ORDER BY COALESCE(npv.orden_entrega_lamda, 999) ASC, npv.id ASC
         `,
@@ -307,6 +309,7 @@ async function marcarNodosLocalesEnCamino(db, rutaId, opciones = {}) {
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
          WHERE npv.id_ruta_lamda = $1::int
+           AND COALESCE(npv.es_simulacion, false) = false
            AND COALESCE(npv.estado_operativo, '') NOT IN ('ANULADO', 'ENTREGADO', 'ENTREGADO_VECINO')
            AND COALESCE(npv.estado_entrega_lamda, '') <> 'ENTREGADO'`,
         [rid]

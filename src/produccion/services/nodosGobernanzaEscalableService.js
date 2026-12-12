@@ -98,6 +98,9 @@ async function obtenerResumenNodosEscalable(runner = null) {
                 nm.longitud,
                 nm.perfil_operativo,
                 COALESCE(nm.activo, true) AS activo,
+                COALESCE(nm.modo_prueba, false) AS modo_prueba,
+                nm.modo_prueba_activado_at,
+                nm.modo_prueba_activado_por,
                 nm.color_primario,
                 COALESCE(nm.margen_gestor_default_pct, 28.00)::numeric(6,2) AS margen_gestor_default_pct,
                 COALESCE(nm.alicuota_iva_margen_pct, 21.00)::numeric(5,2) AS alicuota_iva_margen_pct,
@@ -150,8 +153,8 @@ async function obtenerResumenNodosEscalable(runner = null) {
                 (SELECT COUNT(*)::int FROM public.nodos_articulos_catalogo) AS catalogo_total,
                 (SELECT COUNT(*) FILTER (WHERE activo = true)::int FROM public.nodos_articulos_catalogo) AS catalogo_activos,
                 (SELECT COUNT(*) FILTER (WHERE activo = false)::int FROM public.nodos_articulos_catalogo) AS catalogo_inactivos,
-                (SELECT COUNT(*)::int FROM public.nodos_propuestas_fracciones WHERE estado = 'PENDIENTE_COTIZACION') AS pendientes_fracciones,
-                (SELECT COUNT(*)::int FROM public.nodos_propuestas_combos WHERE estado = 'PENDIENTE_COTIZACION') AS pendientes_combos
+                (SELECT COUNT(*)::int FROM public.nodos_propuestas_fracciones WHERE estado = 'PENDIENTE_COTIZACION' AND COALESCE(es_simulacion, false) = false) AS pendientes_fracciones,
+                (SELECT COUNT(*)::int FROM public.nodos_propuestas_combos WHERE estado = 'PENDIENTE_COTIZACION' AND COALESCE(es_simulacion, false) = false) AS pendientes_combos
         `),
         q.query(`
             SELECT id, nombre, descripcion, activa, COALESCE(canal_comercial, 'MAYORISTA') AS canal_comercial,
@@ -189,6 +192,9 @@ async function obtenerResumenNodosEscalable(runner = null) {
         nodos: nodosRes.rows.map(r => ({
             ...r,
             id: Number(r.id),
+            modo_prueba: Boolean(r.modo_prueba),
+            modo_prueba_activado_at: r.modo_prueba_activado_at || null,
+            modo_prueba_activado_por: r.modo_prueba_activado_por || null,
             perfil_operativo: normalizarPerfilCanonico(r.perfil_operativo) || 'VECINOS',
             latitud: r.latitud != null ? Number(r.latitud) : null,
             longitud: r.longitud != null ? Number(r.longitud) : null,
@@ -1159,8 +1165,8 @@ async function obtenerSolicitudesNodosEscalable(filtros = {}, runner = null) {
         `),
         q.query(`
             SELECT
-                (SELECT COUNT(*)::int FROM public.nodos_propuestas_fracciones WHERE estado = 'PENDIENTE_COTIZACION') AS pendientes_fracciones,
-                (SELECT COUNT(*)::int FROM public.nodos_propuestas_combos WHERE estado = 'PENDIENTE_COTIZACION') AS pendientes_combos
+                (SELECT COUNT(*)::int FROM public.nodos_propuestas_fracciones WHERE estado = 'PENDIENTE_COTIZACION' AND COALESCE(es_simulacion, false) = false) AS pendientes_fracciones,
+                (SELECT COUNT(*)::int FROM public.nodos_propuestas_combos WHERE estado = 'PENDIENTE_COTIZACION' AND COALESCE(es_simulacion, false) = false) AS pendientes_combos
         `)
     ]);
 

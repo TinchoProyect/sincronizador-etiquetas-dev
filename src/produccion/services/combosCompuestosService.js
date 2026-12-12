@@ -969,12 +969,13 @@ async function crearPropuestaComboGestor(payload = {}) {
         throw err;
     }
 
-    const nodoRes = await db.query('SELECT id, nombre_marca, slug FROM public.nodos_maestro WHERE id = $1 LIMIT 1', [nodoId]);
+    const nodoRes = await db.query('SELECT id, nombre_marca, slug, COALESCE(modo_prueba, false) AS modo_prueba FROM public.nodos_maestro WHERE id = $1 LIMIT 1', [nodoId]);
     if (nodoRes.rowCount === 0) {
         const err = new Error('La tienda solicitante no existe.');
         err.statusCode = 404;
         throw err;
     }
+    const esSimulacion = Boolean(nodoRes.rows[0].modo_prueba);
 
     const validado = await validarYEnriquecerComponentesCombo(db, payload.items || payload.componentes || []);
 
@@ -1030,9 +1031,16 @@ async function crearPropuestaComboGestor(payload = {}) {
     try {
         await client.query('BEGIN');
 
-        const seqRes = await client.query(`SELECT COALESCE(MAX(id), 0) + 1 AS prox FROM public.nodos_propuestas_combos`);
+        const seqRes = await client.query(
+            `SELECT COALESCE(MAX(NULLIF(REGEXP_REPLACE(codigo_propuesta, '[^0-9]', '', 'g'), '')::int), 0) + 1 AS prox
+             FROM public.nodos_propuestas_combos
+             WHERE COALESCE(es_simulacion, false) = $1::boolean`,
+            [esSimulacion]
+        );
         const proxNum = Number(seqRes.rows[0]?.prox || 1);
-        const codigoPropuesta = `PROP-CMB-${String(proxNum).padStart(3, '0')}`;
+        const codigoPropuesta = esSimulacion
+            ? `SIM-CMB-${String(proxNum).padStart(3, '0')}`
+            : `PROP-CMB-${String(proxNum).padStart(3, '0')}`;
 
         const aliasVidriera = String(payload.alias_vidriera_sugerido || '').trim().slice(0, 180) || null;
         const catVidriera = String(payload.categoria_vidriera_sugerida || '').trim().slice(0, 120) || null;
@@ -1045,8 +1053,8 @@ async function crearPropuestaComboGestor(payload = {}) {
             INSERT INTO public.nodos_propuestas_combos (
                 codigo_propuesta, nodo_solicitante_id, firma_composicion,
                 alias_vidriera_sugerido, categoria_vidriera_sugerida,
-                precio_objetivo_vecino, comentario_gestor, estado, created_at, updated_at
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDIENTE_COTIZACION', NOW(), NOW())
+                precio_objetivo_vecino, comentario_gestor, estado, es_simulacion, created_at, updated_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDIENTE_COTIZACION', $8, NOW(), NOW())
             RETURNING *
         `, [
             codigoPropuesta,
@@ -1055,7 +1063,8 @@ async function crearPropuestaComboGestor(payload = {}) {
             aliasVidriera,
             catVidriera,
             precioObj,
-            comentario
+            comentario,
+            esSimulacion
         ]);
         const propRow = insCab.rows[0];
 
@@ -1158,6 +1167,11 @@ async function cotizarYAprobarCombo(payload = {}) {
                 throw err;
             }
             propuestaOrigen = propRes.rows[0];
+            if (Boolean(propuestaOrigen.es_simulacion)) {
+                const errSim = new Error('Esta solicitud de combo pertenece al Modo Prueba (Sandbox) y no puede crear ni modificar artículos reales en el Catálogo Maestro LAMDA.');
+                errSim.statusCode = 400;
+                throw errSim;
+            }
             if (itemsEntrada.length === 0) {
                 const itemsPropRes = await client.query(`
                     SELECT componente_articulo_id, cantidad, orden

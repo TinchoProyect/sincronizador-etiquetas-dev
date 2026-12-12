@@ -49,6 +49,11 @@ const {
     construirSqlLateralLexicoBunker
 } = require('../../shared/busquedaArticuloHelper');
 const { obtenerMapaStockDisponibleNetoPorSku } = require('../utils/reservasStockSqlHelper');
+const {
+    CANALES_COMUNICACION_NODOS,
+    debeInterceptarComunicacionSandbox,
+    construirResultadoSandboxInterceptado
+} = require('../utils/nodosSandboxPolicy');
 const BunkerService = require('../../logistica/services/bunkerService');
 const pagosBancariosService = require('./nodosPagosBancariosService');
 const recibosMarcaBlancaService = require('./nodosRecibosMarcaBlancaService');
@@ -6110,9 +6115,10 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
                 retirado_por_gestor VARCHAR(120),
                 fecha_listo_estacion TIMESTAMP,
                 fecha_retiro_gestor TIMESTAMP,
+                es_simulacion BOOLEAN NOT NULL DEFAULT false,
                 created_at TIMESTAMP DEFAULT NOW(),
                 updated_at TIMESTAMP DEFAULT NOW(),
-                CONSTRAINT unq_nodo_ventana_canasto UNIQUE (nodo_id, fecha_entrega_label)
+                CONSTRAINT unq_nodo_ventana_canasto UNIQUE (nodo_id, fecha_entrega_label, es_simulacion)
             );
 
             CREATE TABLE IF NOT EXISTS public.nodos_movimientos_cta_cte (
@@ -6640,7 +6646,7 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
             { table: 'nodos_vecinos', index: 'unq_nodos_vecinos_nodo_tel', cols: ['nodo_id', 'telefono_normalizado'] },
             { table: 'nodos_pedidos_vecinos', index: 'nodos_pedidos_vecinos_codigo_pedido_key', cols: ['codigo_pedido'] },
             { table: 'nodos_lotes_estacion', index: 'nodos_lotes_estacion_codigo_canasto_key', cols: ['codigo_canasto'] },
-            { table: 'nodos_lotes_estacion', index: 'unq_nodo_ventana_canasto', cols: ['nodo_id', 'fecha_entrega_label'] },
+            { table: 'nodos_lotes_estacion', index: 'unq_nodo_ventana_canasto', cols: ['nodo_id', 'fecha_entrega_label', 'es_simulacion'] },
             { table: 'nodos_alias_vecinos_aprendidos', index: 'unq_nodo_titular_vecino', cols: ['nodo_id', 'titular_normalizado'] },
             { table: 'nodos_liquidaciones_lote', index: 'nodos_liquidaciones_lote_codigo_liquidacion_key', cols: ['codigo_liquidacion'] },
             { table: 'nodos_reparto_radar', index: 'unq_nodos_reparto_radar_nodo', cols: ['nodo_id'] },
@@ -10210,11 +10216,24 @@ async function crearPropuestaFraccion(payload = {}) {
         }
     }
 
-    const maxRes = await db.query(`
-        SELECT COALESCE(MAX(NULLIF(REGEXP_REPLACE(codigo_propuesta, '[^0-9]', '', 'g'), '')::int), 0) AS max_num
-        FROM public.nodos_propuestas_fracciones
-    `);
-    const codigoPropuesta = `PROP-NB-${String(Number(maxRes.rows[0].max_num || 0) + 1).padStart(3, '0')}`;
+    let esSimulacionProp = false;
+    if (nodoId) {
+        const nmModoRes = await db.query(
+            'SELECT COALESCE(modo_prueba, false) AS modo_prueba FROM public.nodos_maestro WHERE id = $1::int LIMIT 1',
+            [nodoId]
+        );
+        esSimulacionProp = Boolean(nmModoRes.rows[0]?.modo_prueba);
+    }
+
+    const maxRes = await db.query(
+        `SELECT COALESCE(MAX(NULLIF(REGEXP_REPLACE(codigo_propuesta, '[^0-9]', '', 'g'), '')::int), 0) AS max_num
+         FROM public.nodos_propuestas_fracciones
+         WHERE COALESCE(es_simulacion, false) = $1::boolean`,
+        [esSimulacionProp]
+    );
+    const codigoPropuesta = esSimulacionProp
+        ? `SIM-PROP-${String(Number(maxRes.rows[0].max_num || 0) + 1).padStart(3, '0')}`
+        : `PROP-NB-${String(Number(maxRes.rows[0].max_num || 0) + 1).padStart(3, '0')}`;
 
     let familiaBunkerId = taxonomiaOficial?.familia_bunker_id || null;
     let familiaBunkerNombre = taxonomiaOficial?.familia_bunker_nombre || null;
@@ -10253,8 +10272,8 @@ async function crearPropuestaFraccion(payload = {}) {
             categoria_sugerida, familia_bunker_id, articulo_principal_bunker,
             flujo_sugerido, ingrediente_sugerido_id, articulo_bunker_sugerido_codigo,
             kilos_sugeridos, insumo_envase_sugerido_id, segundos_estimados,
-            precio_objetivo_vecino, comentario_gestor, tipo_solicitud, estado
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'PENDIENTE_COTIZACION')
+            precio_objetivo_vecino, comentario_gestor, tipo_solicitud, estado, es_simulacion
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'PENDIENTE_COTIZACION',$17)
         RETURNING *`,
         [
             codigoPropuesta,
@@ -10272,7 +10291,8 @@ async function crearPropuestaFraccion(payload = {}) {
             Number(payload.segundos_estimados || 300),
             payload.precio_objetivo_vecino ? Number(payload.precio_objetivo_vecino) : null,
             payload.comentario_gestor || '',
-            tipoSolicitud
+            tipoSolicitud,
+            esSimulacionProp
         ]
     );
 
@@ -10484,6 +10504,19 @@ async function cotizarYAprobarArticuloNodo(payload = {}) {
     const client = await db.connect();
     try {
         await client.query('BEGIN');
+
+        if (payload.propuesta_id) {
+            const chkSimProp = await client.query(
+                `SELECT id, codigo_propuesta, COALESCE(es_simulacion, false) AS es_simulacion
+                 FROM public.nodos_propuestas_fracciones
+                 WHERE id = $1::int
+                 LIMIT 1`,
+                [Number(payload.propuesta_id)]
+            );
+            if (chkSimProp.rows[0]?.es_simulacion) {
+                throw throwBadReq('Esta solicitud pertenece al Modo Prueba (Sandbox) y no puede crear ni modificar artículos reales en el Catálogo Maestro LAMDA.');
+            }
+        }
 
         // 1. Resolver por rol en 1 salto acotado ÚNICAMENTE si es FORMULA_INTERNA (jamás secuestra MATERIA_PRIMA)
         const ingComercial = await resolverIngredientePorRolDeterminista(client, payload.ingrediente_origen_id);
@@ -10960,6 +10993,7 @@ async function cotizarYAprobarArticuloNodo(payload = {}) {
                     respuesta_lamda = $2,
                     updated_at = NOW()
                 WHERE estado = 'PENDIENTE_COTIZACION'
+                  AND COALESCE(es_simulacion, false) = false
                   AND ingrediente_sugerido_id = ANY($3::int[])
                   AND ABS(COALESCE(kilos_sugeridos, 0) - $4) < 0.003`,
                 [articuloRow.id, textoRespuestaAprobada, idsEquiv, calc.kilos_unidad]
@@ -13125,16 +13159,18 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                 }
             }
 
+            const esModoPruebaNodo = Boolean(nodo.modo_prueba);
             const respaldoStockRow = mapaRespaldoStock.get(Number(o.articulo_catalogo_id)) || null;
             const modoDispStock = nodosStockRespaldoService.normalizarModoDisponibilidadStock(
                 respaldoStockRow?.disponibilidad_stock_modo || o.disponibilidad_stock_modo
             );
-            const requiereConsultarCalc = respaldoStockRow
+            const requiereConsultarReal = respaldoStockRow
                 ? Boolean(respaldoStockRow.requiere_consultar)
                 : (modoDispStock === 'FORZAR_CONSULTAR');
+            const requiereConsultarCalc = esModoPruebaNodo ? false : requiereConsultarReal;
             const estadoDispCalc = respaldoStockRow
                 ? respaldoStockRow.estado_disponibilidad
-                : (requiereConsultarCalc ? 'FORZADO_CONSULTAR' : 'DISPONIBLE');
+                : (requiereConsultarReal ? 'FORZADO_CONSULTAR' : 'DISPONIBLE');
             const respaldoKgCalc = respaldoStockRow ? Number(respaldoStockRow.respaldo_kg || 0) : 0;
             const unidadesDispRespaldo = respaldoStockRow
                 ? Number(respaldoStockRow.unidades_disponibles || 0)
@@ -13157,6 +13193,8 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                 stock_reservado: stockNetoRow ? Number(stockNetoRow.stock_reservado || 0) : 0,
                 disponibilidad_stock_modo: modoDispStock,
                 requiere_consultar: requiereConsultarCalc,
+                requiere_consultar_real: requiereConsultarReal,
+                sin_stock_real_modo_prueba: Boolean(esModoPruebaNodo && requiereConsultarReal),
                 estado_disponibilidad: estadoDispCalc,
                 respaldo_kg: respaldoKgCalc,
                 unidades_disponibles_respaldo: unidadesDispRespaldo,
@@ -13269,6 +13307,8 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                 stock_disponible: Number(o.stock_disponible || 0),
                 disponibilidad_stock_modo: o.disponibilidad_stock_modo || 'AUTO',
                 requiere_consultar: Boolean(o.requiere_consultar),
+                requiere_consultar_real: Boolean(o.requiere_consultar_real),
+                sin_stock_real_modo_prueba: Boolean(o.sin_stock_real_modo_prueba),
                 estado_disponibilidad: o.estado_disponibilidad || (o.requiere_consultar ? 'CONSULTAR' : 'DISPONIBLE'),
                 unidades_disponibles: Number(o.unidades_disponibles_respaldo ?? o.stock_disponible ?? 0),
                 respaldo_kg: Number(o.respaldo_kg || 0),
@@ -13394,7 +13434,9 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             tiene_rutas_locales: tieneRutasLocalesActivas,
             solo_ruta_local: Boolean(rutasLocalesInfo?.solo_ruta_local),
             modo_captura_abierta: capturaAbiertaRutas,
-            cobertura_nacional_activa: Boolean(modulosActivosNodo.envio_paqueteria && configPaqueteriaNodo.cobertura_nacional_activa !== false && !rutasLocalesInfo?.solo_ruta_local)
+            cobertura_nacional_activa: Boolean(modulosActivosNodo.envio_paqueteria && configPaqueteriaNodo.cobertura_nacional_activa !== false && !rutasLocalesInfo?.solo_ruta_local),
+            modo_prueba: Boolean(nodo.modo_prueba),
+            modo_prueba_activado_at: nodo.modo_prueba_activado_at || null
         }
         : {
             id: nodo.id,
@@ -13405,6 +13447,8 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             bajada_marca: nodo.bajada_marca || null,
             subtitulo_marca: nodo.subtitulo_marca,
             modo_vidriera_tienda: modoVidrieraNodo,
+            modo_prueba: Boolean(nodo.modo_prueba),
+            modo_prueba_activado_at: nodo.modo_prueba_activado_at || null,
             gestor_nombre: perfilPublicoTienda.nombre_contacto_efectivo,
             nombre_contacto_efectivo: perfilPublicoTienda.nombre_contacto_efectivo,
             gestor_telefono: perfilPublicoTienda.whatsapp_tienda_efectivo,
@@ -14508,6 +14552,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
         if (nodo.activo === false) {
             throw new Error('Esta tienda se encuentra temporalmente pausada o archivada y no recibe pedidos.');
         }
+        const esSimulacion = Boolean(nodo.modo_prueba);
 
         const modulosNodo = resolverModulosActivosNodo(nodo);
         const configPaqNodo = normalizarConfigPaqueteria(nodo.config_paqueteria);
@@ -14741,6 +14786,7 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
 
         let subtotalProductosVecino = 0;
         let totalBaseLamda = 0;
+        let huboItemsSinStockRealModoPrueba = false;
         const ivaMargenPedidoPct = normalizarAlicuotaFiscalNodo(nodo.alicuota_iva_margen_pct, 21);
         const iibbMargenPedidoPct = normalizarAlicuotaFiscalNodo(nodo.alicuota_iibb_margen_pct, 4);
         const factorNetoPedido = obtenerFactorNetoMargenNodo(ivaMargenPedidoPct, iibbMargenPedidoPct);
@@ -14761,10 +14807,13 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             }
             const respaldoItem = mapaRespaldoPedido.get(Number(of.articulo_catalogo_id));
             if (respaldoItem && respaldoItem.requiere_consultar) {
-                const errSinStock = new Error(`El producto [${of.sku_nodo}] ${of.nombre_oficial_lamda || of.nombre_publico} se encuentra sin stock momentáneo (disponible únicamente bajo consulta).`);
-                errSinStock.statusCode = 409;
-                errSinStock.code = 'SIN_STOCK_CONSULTAR';
-                throw errSinStock;
+                if (!esSimulacion) {
+                    const errSinStock = new Error(`El producto [${of.sku_nodo}] ${of.nombre_oficial_lamda || of.nombre_publico} se encuentra sin stock momentáneo (disponible únicamente bajo consulta).`);
+                    errSinStock.statusCode = 409;
+                    errSinStock.code = 'SIN_STOCK_CONSULTAR';
+                    throw errSinStock;
+                }
+                huboItemsSinStockRealModoPrueba = true;
             }
 
             const pUnitVecino = Number(of.precio_venta_vecino);
@@ -14973,14 +15022,18 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
              ORDER BY id ASC LIMIT 1`
         );
         const horasTtlReserva = Math.max(1, Number(cfgHorasRes.rows[0]?.horas_ttl || 24));
-        const reservaStockEstadoInicial = estadoPago === 'PENDIENTE_TRANSFERENCIA' ? 'ACTIVA' : 'CONFIRMADA';
+        const reservaStockEstadoInicial = esSimulacion
+            ? 'SIMULADA'
+            : (estadoPago === 'PENDIENTE_TRANSFERENCIA' ? 'ACTIVA' : 'CONFIRMADA');
         const proximaEfectivaPedido = (esRutaMaestraLocal && opcionPostalElegida?.calendario?.asignada)
             ? opcionPostalElegida.calendario
             : proxima;
         const corteCicloPedido = resolverCorteCicloParaPedido(nodo, proximaEfectivaPedido, horasTtlReserva, {
             forzarCorteRutaMaestra: esRutaMaestraLocal
         });
-        const reservaExpiraAt = estadoPago === 'PENDIENTE_TRANSFERENCIA' ? corteCicloPedido.fecha_corte_ciclo_at : null;
+        const reservaExpiraAt = (!esSimulacion && estadoPago === 'PENDIENTE_TRANSFERENCIA')
+            ? corteCicloPedido.fecha_corte_ciclo_at
+            : null;
 
         // Registrar o actualizar el comprador de forma determinista por clave única (nodo_id, telefono_normalizado)
         let dirPostalFormateada = '';
@@ -15188,13 +15241,13 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                     latitud, longitud, gps_origen, gps_verificado_gestor, gps_updated_at,
                     tipo_domicilio, domicilio_tipo_otro, domicilio_calle, domicilio_altura,
                     domicilio_sin_numero, domicilio_piso_depto, domicilio_entrecalles, domicilio_referencia,
-                    domicilios_guardados, activo
+                    domicilios_guardados, activo, es_simulacion
                  ) VALUES (
                     $1, $2, $3, $4,
                     $5, $6, $7,
                     $8::numeric, $9::numeric, $10::varchar, false, CASE WHEN $8::numeric IS NOT NULL THEN NOW() ELSE NULL END,
                     $11, $12, $13, $14, $15, $16, $17, $18,
-                    $19::jsonb, true
+                    $19::jsonb, true, $20::boolean
                  )
                  RETURNING id, codigo_vecino, portal_token`,
                 [
@@ -15216,7 +15269,8 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                     domEspejoBarrial ? domEspejoBarrial.domicilio_piso_depto : null,
                     domEspejoBarrial ? domEspejoBarrial.domicilio_entrecalles : null,
                     domEspejoBarrial ? domEspejoBarrial.domicilio_referencia : null,
-                    JSON.stringify(domiciliosGuardadosFinal)
+                    JSON.stringify(domiciliosGuardadosFinal),
+                    esSimulacion
                 ]
             );
         }
@@ -15352,14 +15406,25 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             );
         }
 
-        const seqRes = await client.query(`
-            SELECT GREATEST(
-                1000 + COUNT(*)::int,
-                COALESCE(MAX(CASE WHEN codigo_pedido ~ '^NB-[0-9]+$' THEN CAST(SUBSTRING(codigo_pedido FROM 4) AS INTEGER) ELSE 1000 END), 1000)
-            ) AS base_num
-            FROM public.nodos_pedidos_vecinos
-        `);
-        const codigoPedido = `NB-${Number(seqRes.rows[0].base_num || 1000) + 1}`;
+        let codigoPedido;
+        if (esSimulacion) {
+            const seqSimRes = await client.query(`
+                SELECT COALESCE(MAX(CASE WHEN codigo_pedido ~ '^SIM-NB-[0-9]+$' THEN CAST(SUBSTRING(codigo_pedido FROM 8) AS INTEGER) ELSE 1000 END), 1000) AS base_num
+                FROM public.nodos_pedidos_vecinos
+                WHERE es_simulacion = true
+            `);
+            codigoPedido = `SIM-NB-${Number(seqSimRes.rows[0].base_num || 1000) + 1}`;
+        } else {
+            const seqRes = await client.query(`
+                SELECT GREATEST(
+                    1000 + COUNT(*)::int,
+                    COALESCE(MAX(CASE WHEN codigo_pedido ~ '^NB-[0-9]+$' THEN CAST(SUBSTRING(codigo_pedido FROM 4) AS INTEGER) ELSE 1000 END), 1000)
+                ) AS base_num
+                FROM public.nodos_pedidos_vecinos
+                WHERE COALESCE(es_simulacion, false) = false
+            `);
+            codigoPedido = `NB-${Number(seqRes.rows[0].base_num || 1000) + 1}`;
+        }
 
         const direccionFinal = esPedidoPostal
             ? dirPostalFormateada
@@ -15416,7 +15481,8 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 retencion_iva_margen, retencion_iibb_margen, retencion_fiscal_margen,
                 ruta_maestra_id, ruta_maestra_zona_id,
                 domicilio_vecino_id, franja_codigo_cliente, franja_desde_cliente, franja_hasta_cliente, franja_horaria_cliente,
-                domicilio_alternativo_id, entrega_alternativa_json
+                domicilio_alternativo_id, entrega_alternativa_json,
+                es_simulacion
              ) VALUES (
                 $1,$2,$3,$4,$5,$26,$27,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'CONFIRMADO_VECINO',
                 $33::varchar, $34::timestamptz,
@@ -15426,7 +15492,8 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 $18,1,$25,false,$19,$20,$21,$22,$23,$24,$28,$29,$30,$31,$32,
                 $45::int, $46::int,
                 $47::int, $48::varchar, $49::time, $50::time, $51::varchar,
-                $52::int, $53::jsonb
+                $52::int, $53::jsonb,
+                $54::boolean
              ) RETURNING *`,
             [
                 codigoPedido,
@@ -15481,7 +15548,8 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 franjaHastaPedido,
                 franjaHorariaLabelPedido,
                 domicilioAlternativoIdPedido,
-                entregaAlternativaSnapshot ? JSON.stringify(entregaAlternativaSnapshot) : null
+                entregaAlternativaSnapshot ? JSON.stringify(entregaAlternativaSnapshot) : null,
+                esSimulacion
             ]
         );
         const pedidoRow = insPed.rows[0];
@@ -15629,8 +15697,8 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             `INSERT INTO public.nodos_vecinos_movimientos_cc (
                 nodo_id, vecino_id, pedido_vecino_id, lote_canasto_id,
                 tipo_movimiento, naturaleza, monto, saldo_resultante,
-                medio_pago, concepto, referencia_externa
-             ) VALUES ($1, $2, $3, $4, 'DEBITO_PEDIDO', 'DEBITO', $5, 0, $6, $7, $8)`,
+                medio_pago, concepto, referencia_externa, es_simulacion
+             ) VALUES ($1, $2, $3, $4, 'DEBITO_PEDIDO', 'DEBITO', $5, 0, $6, $7, $8, $9)`,
             [
                 nodo.id,
                 vecinoId,
@@ -15639,7 +15707,8 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 totalVecino,
                 medioPago,
                 `Compra Pedido #${codigoPedido} (${itemsValidados.length} art. · ${fechaEntregaLabelEfectiva})`,
-                codigoPedido
+                codigoPedido,
+                esSimulacion
             ]
         );
         const saldoVecinoActual = await recalcularSaldoSubcuentaVecino(client, vecinoId);
@@ -15661,10 +15730,14 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
 
         await client.query('COMMIT');
 
-        await sincronizarNodosConCircuitoOperativoLamda(null, { pedidoId: Number(pedidoRow.id) }).catch(() => {});
+        if (!esSimulacion) {
+            await sincronizarNodosConCircuitoOperativoLamda(null, { pedidoId: Number(pedidoRow.id) }).catch(() => {});
+        }
 
         const pedidoPublicoRet = {
             ...pedidoRow,
+            es_simulacion: esSimulacion,
+            sin_stock_real_modo_prueba: Boolean(esSimulacion && huboItemsSinStockRealModoPrueba),
             fecha_entrega_label: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(pedidoRow.fecha_entrega_label || ''),
             ventana_horaria_label: nodosRutasMaestrasService.sanitizarTextoPublicoMarcaBlanca(pedidoRow.ventana_horaria_label || ''),
             lote_canasto_id: loteCanastoId,
@@ -15963,6 +16036,7 @@ async function sincronizarCanastosEstacionNodos(runner = null, opciones = {}) {
         SELECT npv.nodo_id,
                nm.codigo_nodo,
                npv.fecha_entrega_label,
+               COALESCE(npv.es_simulacion, false) AS es_simulacion,
                MAX(npv.ventana_horaria_label) AS ventana_horaria_label,
                MIN(npv.fecha_entrega_comprometida) AS fecha_entrega_iso,
                COUNT(*) FILTER (WHERE ${condElegibleArmadoSql})::int AS total_bolsas,
@@ -15988,13 +16062,14 @@ async function sincronizarCanastosEstacionNodos(runner = null, opciones = {}) {
           AND ep_excl.id IS NULL
           AND UPPER(COALESCE(npv.modalidad_entrega, '')) NOT IN ('PAQUETERIA_DOMICILIO', 'PAQUETERIA_SUCURSAL', 'ENCOMIENDA', 'ENVIO_POSTAL')
           AND (${condElegibleArmadoSql})
-        GROUP BY npv.nodo_id, nm.codigo_nodo, npv.fecha_entrega_label
-        ORDER BY MIN(npv.fecha_entrega_comprometida) ASC, npv.nodo_id ASC
+        GROUP BY npv.nodo_id, nm.codigo_nodo, npv.fecha_entrega_label, COALESCE(npv.es_simulacion, false)
+        ORDER BY MIN(npv.fecha_entrega_comprometida) ASC, npv.nodo_id ASC, COALESCE(npv.es_simulacion, false) ASC
     `);
 
     const kilosPorGrupoRes = await q.query(`
         SELECT npv.nodo_id,
                npv.fecha_entrega_label,
+               COALESCE(npv.es_simulacion, false) AS es_simulacion,
                COALESCE(SUM(npi.cantidad * COALESCE(nac.kilos_unidad, 0.25)) FILTER (
                    WHERE ${condElegibleArmadoSql}
                ), 0)::numeric(12,3) AS total_kilos
@@ -16002,19 +16077,20 @@ async function sincronizarCanastosEstacionNodos(runner = null, opciones = {}) {
         JOIN public.nodos_pedidos_items npi ON npi.pedido_id = npv.id
         LEFT JOIN public.nodos_articulos_catalogo nac ON nac.id = npi.articulo_catalogo_id
         WHERE (${condElegibleArmadoSql})
-        GROUP BY npv.nodo_id, npv.fecha_entrega_label
+        GROUP BY npv.nodo_id, npv.fecha_entrega_label, COALESCE(npv.es_simulacion, false)
     `);
 
     const mapaKilos = new Map(
-        kilosPorGrupoRes.rows.map(r => [`${r.nodo_id}::${r.fecha_entrega_label}`, Number(r.total_kilos || 0)])
+        kilosPorGrupoRes.rows.map(r => [`${r.nodo_id}::${r.fecha_entrega_label}::${Boolean(r.es_simulacion)}`, Number(r.total_kilos || 0)])
     );
 
     let seqIndex = 1;
     for (const g of gruposRes.rows) {
-        const keyKilos = `${g.nodo_id}::${g.fecha_entrega_label}`;
+        const esSimGrupo = Boolean(g.es_simulacion);
+        const keyKilos = `${g.nodo_id}::${g.fecha_entrega_label}::${esSimGrupo}`;
         const totalKilos = mapaKilos.get(keyKilos) || 0;
 
-        // Generar código limpio para el canasto
+        // Generar código limpio para el canasto (prefijo SIM- separado para sandbox)
         const matchFecha = String(g.fecha_entrega_label || '').match(/(\d{2})\/(\d{2})/);
         const sufijoFecha = matchFecha ? `${matchFecha[1]}${matchFecha[2]}` : `L${seqIndex}`;
         const labelNormCan = String(g.fecha_entrega_label || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
@@ -16025,15 +16101,15 @@ async function sincronizarCanastosEstacionNodos(runner = null, opciones = {}) {
             : labelNormCan.startsWith('MAR') ? 'MAR'
             : labelNormCan.startsWith('DOM') ? 'DOM'
             : 'MIE';
-        const codigoCanasto = `CAN-N${String(g.nodo_id).padStart(2, '0')}-${prefijoDia}${sufijoFecha}`;
-        const qrPayload = `LAMDA-CANASTO|${codigoCanasto}|NODO-${g.nodo_id}`;
+        const codigoCanasto = `${esSimGrupo ? 'SIM-' : ''}CAN-N${String(g.nodo_id).padStart(2, '0')}-${prefijoDia}${sufijoFecha}`;
+        const qrPayload = `${esSimGrupo ? 'LAMDA-SIM-CANASTO|' : 'LAMDA-CANASTO|'}${codigoCanasto}|NODO-${g.nodo_id}`;
         seqIndex++;
 
         const exRes = await q.query(
             `SELECT * FROM public.nodos_lotes_estacion
-             WHERE nodo_id = $1 AND fecha_entrega_label = $2
+             WHERE nodo_id = $1 AND fecha_entrega_label = $2 AND COALESCE(es_simulacion, false) = $3::boolean
              LIMIT 1`,
-            [g.nodo_id, g.fecha_entrega_label]
+            [g.nodo_id, g.fecha_entrega_label, esSimGrupo]
         );
 
         const totalBolsas = Number(g.total_bolsas || 0);
@@ -16059,8 +16135,8 @@ async function sincronizarCanastosEstacionNodos(runner = null, opciones = {}) {
                     total_bolsas, bolsas_armadas, total_kilos_lote,
                     total_base_lamda, total_retencion_iva_margen, total_retencion_iibb_margen, total_retencion_fiscal_margen,
                     total_venta_vecinos, ganancia_estimada_gestor,
-                    fecha_listo_estacion
-                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$16,$17,$18,$13,$14,$15)
+                    fecha_listo_estacion, es_simulacion
+                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$16,$17,$18,$13,$14,$15,$19)
                  RETURNING id`,
                 [
                     codigoCanasto,
@@ -16080,7 +16156,8 @@ async function sincronizarCanastosEstacionNodos(runner = null, opciones = {}) {
                     estadoCalculado === 'LISTO_ESTACION_NODOS' ? new Date() : null,
                     Number(g.total_retencion_iva_margen || 0),
                     Number(g.total_retencion_iibb_margen || 0),
-                    Number(g.total_retencion_fiscal_margen || 0)
+                    Number(g.total_retencion_fiscal_margen || 0),
+                    esSimGrupo
                 ]
             );
             canastoId = ins.rows[0].id;
@@ -16133,9 +16210,10 @@ async function sincronizarCanastosEstacionNodos(runner = null, opciones = {}) {
              SET lote_canasto_id = $1::int
              WHERE npv.nodo_id = $2::int
                AND npv.fecha_entrega_label = $3::varchar
+               AND COALESCE(npv.es_simulacion, false) = $4::boolean
                AND (${condElegibleArmadoSql})
                AND (npv.lote_canasto_id IS NULL OR npv.lote_canasto_id <> $1::int)`,
-            [canastoId, g.nodo_id, g.fecha_entrega_label]
+            [canastoId, g.nodo_id, g.fecha_entrega_label, esSimGrupo]
         );
     }
 
@@ -16184,6 +16262,7 @@ async function liberarReservasVencidasNodos(runner = null) {
           AND UPPER(COALESCE(estado_pago, '')) NOT IN ('CONCILIADO_BANCO_LAMDA', 'COBRADO_EFECTIVO_GESTOR', 'CORTESIA_BONIFICADA')
           AND COALESCE(fecha_corte_ciclo_at, reserva_stock_expira_at) IS NOT NULL
           AND COALESCE(fecha_corte_ciclo_at, reserva_stock_expira_at) <= NOW()
+          AND COALESCE(es_simulacion, false) = false
           AND COALESCE(reserva_stock_estado, '') <> 'CONFIRMADA'
           AND (reserva_stock_estado = 'ACTIVA' OR COALESCE(ciclo_vencido_sin_pago, false) = false)
         RETURNING id, codigo_pedido, nodo_id, presupuesto_id_local, estado_operativo
@@ -16222,7 +16301,8 @@ async function sincronizarPedidosStandbyExistentes(runner = null) {
         SELECT npv.*, nm.config_ventanas_corte, nm.perfil_operativo, nm.modulos_activos
         FROM public.nodos_pedidos_vecinos npv
         JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
-        WHERE COALESCE(npv.estado_operativo, '') NOT IN (
+        WHERE COALESCE(npv.es_simulacion, false) = false
+          AND COALESCE(npv.estado_operativo, '') NOT IN (
             'ANULADO', 'DEVUELTO_SIN_ENTREGAR',
             'ARMADO_EN_CANASTO', 'EMPAQUETADO_FULFILLMENT',
             'EN_PODER_GESTOR', 'EN_CAMINO_VECINO',
@@ -16833,6 +16913,7 @@ async function sincronizarNodosConCircuitoOperativoLamda(runner = null, opciones
                 FROM public.nodos_lotes_estacion nle
                 JOIN public.nodos_maestro nm ON nm.id = nle.nodo_id
                 WHERE nle.id = $1::int
+                  AND COALESCE(nle.es_simulacion, false) = false
                 ORDER BY nle.id ASC
             `, [canastoTargetId])
             : (nodoFiltroId
@@ -16841,22 +16922,26 @@ async function sincronizarNodosConCircuitoOperativoLamda(runner = null, opciones
                     FROM public.nodos_lotes_estacion nle
                     JOIN public.nodos_maestro nm ON nm.id = nle.nodo_id
                     WHERE nle.nodo_id = $1::int
+                      AND COALESCE(nle.es_simulacion, false) = false
                     ORDER BY nle.id ASC
                 `, [nodoFiltroId])
                 : await q.query(`
                     SELECT nle.*, nm.nombre_marca, nm.gestor_nombre
                     FROM public.nodos_lotes_estacion nle
                     JOIN public.nodos_maestro nm ON nm.id = nle.nodo_id
+                    WHERE COALESCE(nle.es_simulacion, false) = false
                     ORDER BY nle.id ASC
                 `)));
 
     for (const canasto of canastosRes.rows) {
+        if (canasto.es_simulacion) continue;
         const infoCli = mapaClienteDomicilio.get(Number(canasto.nodo_id));
         if (!infoCli) continue;
 
         const pedidosCanastoRes = await q.query(
             `SELECT * FROM public.nodos_pedidos_vecinos
              WHERE lote_canasto_id = $1
+               AND COALESCE(es_simulacion, false) = false
              ORDER BY id ASC`,
             [canasto.id]
         );
@@ -17118,6 +17203,7 @@ async function sincronizarNodosConCircuitoOperativoLamda(runner = null, opciones
             JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
             LEFT JOIN public.nodos_pedidos_envios_postales npep ON npep.pedido_id = npv.id
             WHERE npv.lote_canasto_id IS NULL
+              AND COALESCE(npv.es_simulacion, false) = false
               ${filtroFulfillmentSql}
               AND (
                   npep.id IS NOT NULL
@@ -17343,6 +17429,7 @@ async function sincronizarNodosConCircuitoOperativoLamda(runner = null, opciones
                  secuencia = 'Cancelado'
              FROM public.nodos_pedidos_vecinos npv
              WHERE npv.id = $1::int
+               AND COALESCE(npv.es_simulacion, false) = false
                AND COALESCE(npv.estado_operativo, '') = 'ANULADO'
                AND (p.id_presupuesto_ext = npv.codigo_pedido OR (npv.presupuesto_id_local IS NOT NULL AND p.id = npv.presupuesto_id_local))`,
             [pedidoFiltroId]
@@ -17362,7 +17449,8 @@ async function sincronizarNodosConCircuitoOperativoLamda(runner = null, opciones
             FROM public.nodos_pedidos_vecinos npv
             JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
             LEFT JOIN public.nodos_pedidos_envios_postales npep ON npep.pedido_id = npv.id
-            WHERE COALESCE(npv.estado_operativo, '') NOT IN (
+            WHERE COALESCE(npv.es_simulacion, false) = false
+              AND COALESCE(npv.estado_operativo, '') NOT IN (
                 'ANULADO', 'DEVUELTO_SIN_ENTREGAR',
                 'ARMADO_EN_CANASTO', 'EMPAQUETADO_FULFILLMENT',
                 'EN_PODER_GESTOR', 'LISTO_RUTA_LAMDA', 'EN_CAMINO_VECINO', 'REPROGRAMADO',
@@ -17798,6 +17886,7 @@ async function notificarInicioPreparacionCarroNodo({ cliente_id = null, articulo
              FROM public.nodos_pedidos_vecinos npv
              JOIN public.nodos_pedidos_items npi ON npi.pedido_id = npv.id
              WHERE COALESCE(npv.estado_operativo, '') <> 'ANULADO'
+               AND COALESCE(npv.es_simulacion, false) = false
                AND COALESCE(npv.hito_tracking_actual, 1) < 2
                AND UPPER(TRIM(npi.sku_nodo)) = ANY($1::text[])
                ${filtroNodoSql}`,
@@ -18582,10 +18671,11 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
  */
 async function aplicarEmpaqueCanastoPedidoTx(client, pedRow, opts = {}) {
     const desmarcar = Boolean(opts.desmarcar);
+    const esSimulacionPed = Boolean(pedRow.es_simulacion);
     if (desmarcar) {
         const cantUsadaPrev = Number(pedRow.empaque_cantidad_usada || 0);
         const insIdPrev = pedRow.empaque_insumo_id ? Number(pedRow.empaque_insumo_id) : null;
-        if (!pedRow.debito_cta_cte_registrado && cantUsadaPrev > 0 && insIdPrev) {
+        if (!esSimulacionPed && !pedRow.debito_cta_cte_registrado && cantUsadaPrev > 0 && insIdPrev) {
             const ingPrevRes = await client.query(
                 `SELECT id, nombre, COALESCE(stock_actual, 0)::numeric(14,3) AS stock_actual
                  FROM public.ingredientes WHERE id = $1 LIMIT 1 FOR UPDATE`,
@@ -18666,7 +18756,7 @@ async function aplicarEmpaqueCanastoPedidoTx(client, pedRow, opts = {}) {
 
     let stockRestante = null;
     let alertaReserva = false;
-    if (calc.cantidad_usada > 0 && calc.insumo_id) {
+    if (!esSimulacionPed && calc.cantidad_usada > 0 && calc.insumo_id) {
         const ingRes = await client.query(
             `SELECT id, nombre, COALESCE(stock_actual, 0)::numeric(14,3) AS stock_actual
              FROM public.ingredientes WHERE id = $1 LIMIT 1 FOR UPDATE`,
@@ -18797,7 +18887,9 @@ async function armarBolsaPedidoVecino(pedidoId, payload = {}) {
     }
 
     await sincronizarCanastosEstacionNodos();
-    await sincronizarNodosConCircuitoOperativoLamda(null, { pedidoId: Number(pedidoId) });
+    if (!Boolean(ped?.es_simulacion)) {
+        await sincronizarNodosConCircuitoOperativoLamda(null, { pedidoId: Number(pedidoId) });
+    }
 
     const etiqueta = !desmarcar ? await generarEtiquetaDePedidoExistente(pedidoId) : null;
     await sincronizarCanastosEstacionNodos();
@@ -18972,11 +19064,18 @@ async function generarEtiquetaQrMaestroCanasto(canastoId) {
 async function imprimirZplNodosEnZebra({
     zpl = '',
     tipoEtiqueta = 'ETIQUETA_NODO_ZPL',
-    descripcion = ''
+    descripcion = '',
+    esSimulacion = false
 } = {}) {
     const zplClean = String(zpl || '').trim();
     if (!zplClean || !zplClean.includes('^XA')) {
         throw new Error('Código ZPL inválido o vacío para impresión térmica Zebra.');
+    }
+    const esSandboxZpl = Boolean(esSimulacion) || /\bSIM-(NB|CAN|LIQ)-/i.test(zplClean) || /\bSIM-(NB|CAN|LIQ)-/i.test(String(descripcion || ''));
+    if (debeInterceptarComunicacionSandbox({ esSimulacion: esSandboxZpl, canal: CANALES_COMUNICACION_NODOS.OPERATIVO_ZEBRA })) {
+        return construirResultadoSandboxInterceptado(CANALES_COMUNICACION_NODOS.OPERATIVO_ZEBRA, {
+            tipo_etiqueta: String(tipoEtiqueta || 'ETIQUETA_NODO_ZPL').trim().slice(0, 60)
+        });
     }
     return despacharZplAZebra({
         zplContent: zplClean,
@@ -18993,6 +19092,11 @@ async function imprimirZplNodosEnZebra({
  */
 async function imprimirTodoElCanastoEnZebra(canastoId) {
     await asegurarEsquemaNodosBarriales();
+    const canSimRes = await db.query(
+        'SELECT COALESCE(es_simulacion, false) AS es_simulacion, codigo_canasto FROM public.nodos_lotes_estacion WHERE id = $1::int LIMIT 1',
+        [Number(canastoId)]
+    );
+    const esSimulacionCanasto = Boolean(canSimRes.rows[0]?.es_simulacion) || String(canSimRes.rows[0]?.codigo_canasto || '').startsWith('SIM-');
     const etiquetaCanasto = await generarEtiquetaQrMaestroCanasto(canastoId);
 
     const pedidosRes = await db.query(
@@ -19023,12 +19127,19 @@ async function imprimirTodoElCanastoEnZebra(canastoId) {
     }
 
     const descripcion = `Canasto ${etiquetaCanasto.codigo_canasto} (Manifiesto ${totalParesManifiesto}p + ${etiquetasBolsas.length} bolsas / ${totalParesBolsas}p)`;
-    const despachoZebra = await despacharZplAZebra({
-        zplContent: zplCompleto,
-        tipoEtiqueta: 'CANASTO_COMPLETO_NODOS',
-        descripcion,
-        nombreImpresora: 'Zebra'
-    });
+    const despachoZebra = debeInterceptarComunicacionSandbox({
+        esSimulacion: esSimulacionCanasto,
+        canal: CANALES_COMUNICACION_NODOS.OPERATIVO_ZEBRA
+    })
+        ? construirResultadoSandboxInterceptado(CANALES_COMUNICACION_NODOS.OPERATIVO_ZEBRA, {
+            codigo_canasto: etiquetaCanasto.codigo_canasto
+        })
+        : await despacharZplAZebra({
+            zplContent: zplCompleto,
+            tipoEtiqueta: 'CANASTO_COMPLETO_NODOS',
+            descripcion,
+            nombreImpresora: 'Zebra'
+        });
 
     return {
         codigo_canasto: etiquetaCanasto.codigo_canasto,
@@ -19104,27 +19215,30 @@ async function confirmarRetiroCanastoPorGestor(canastoId, payload = {}) {
         );
 
         const pedsSinDescontarCanasto = pedsActivosCanRes.rows.filter(r => !r.stock_descontado_deposito);
+        const esSimulacionCanasto = Boolean(canasto.es_simulacion);
 
-        for (const pedSinDesc of pedsSinDescontarCanasto) {
-            await combosCompuestosService.registrarEgresoStockConExplosionCombo(client, {
-                pedidoIds: [Number(pedSinDesc.id)],
-                referenciaPedidoCodigo: pedSinDesc.codigo_pedido,
-                origenIngreso: 'canasto_nodo_barrial',
-                observacionBase: `Despacho Canasto ${canasto.codigo_canasto} (${canasto.nombre_marca}) · #${pedSinDesc.codigo_pedido}`
-            });
+        if (!esSimulacionCanasto) {
+            for (const pedSinDesc of pedsSinDescontarCanasto) {
+                await combosCompuestosService.registrarEgresoStockConExplosionCombo(client, {
+                    pedidoIds: [Number(pedSinDesc.id)],
+                    referenciaPedidoCodigo: pedSinDesc.codigo_pedido,
+                    origenIngreso: 'canasto_nodo_barrial',
+                    observacionBase: `Despacho Canasto ${canasto.codigo_canasto} (${canasto.nombre_marca}) · #${pedSinDesc.codigo_pedido}`
+                });
+            }
         }
 
         await client.query(
             `UPDATE public.nodos_pedidos_vecinos
              SET ubicacion_deposito = 'DESPACHADO_NODO',
                  etiqueta_impresa = true,
-                 stock_descontado_deposito = true,
+                 stock_descontado_deposito = CASE WHEN $2::boolean THEN false ELSE true END,
                  fecha_armado_bolsa = COALESCE(fecha_armado_bolsa, NOW()),
                  fecha_entrega_gestor = COALESCE(fecha_entrega_gestor, NOW()),
                  updated_at = NOW()
              WHERE lote_canasto_id = $1
                AND COALESCE(estado_operativo, '') <> 'ANULADO'`,
-            [canasto.id]
+            [canasto.id, esSimulacionCanasto]
         );
 
         for (const pRow of pedsActivosCanRes.rows) {
@@ -19144,10 +19258,11 @@ async function confirmarRetiroCanastoPorGestor(canastoId, payload = {}) {
         let saldoResultante = 0;
         let movCcFacturaId = null;
 
-        // Impactar en Cuenta Corriente operativa del Nodo (Cuenta Madre Unificada si aplica, caso contrario subcuenta CB-NODO-xxx)
-        // Convención única LAMDA: DEBITO suma +monto (Costo Base LAMDA + Retención Fiscal IVA/IIBB sobre margen)
-        const destCc = await resolverCuentaContableOperativaNodo(client, canasto);
-        if (destCc.ccId) {
+        // Impactar en Cuenta Corriente operativa del Nodo (omitido por completo en MODO_PRUEBA)
+        const destCc = !esSimulacionCanasto
+            ? await resolverCuentaContableOperativaNodo(client, canasto)
+            : { ccId: null, saldo: 0 };
+        if (!esSimulacionCanasto && destCc.ccId) {
             const detFiscalTxt = retencionFiscalCanasto > 0
                 ? `: Base $${costoBaseCanasto.toLocaleString('es-AR')} + Ret. IVA/IIBB s/Margen $${retencionFiscalCanasto.toLocaleString('es-AR')}`
                 : '';
@@ -19197,15 +19312,16 @@ async function confirmarRetiroCanastoPorGestor(canastoId, payload = {}) {
         await client.query(
             `INSERT INTO public.nodos_movimientos_cta_cte (
                 nodo_id, lote_canasto_id, tipo_movimiento, signo, monto,
-                saldo_resultante, concepto, referencia_externa
-             ) VALUES ($1, $2, 'DEBITO_RETIRO_LOTE', 1, $3, $4, $5, $6)`,
+                saldo_resultante, concepto, referencia_externa, es_simulacion
+             ) VALUES ($1, $2, 'DEBITO_RETIRO_LOTE', 1, $3, $4, $5, $6, $7)`,
             [
                 canasto.nodo_id,
                 canasto.id,
                 montoDebitoLamda,
                 saldoResultante,
                 conceptoNodo,
-                canasto.codigo_canasto
+                canasto.codigo_canasto,
+                esSimulacionCanasto
             ]
         );
 
@@ -20229,6 +20345,7 @@ async function conciliarPagoPedidoVecino(pedidoId, payload = {}) {
 
     const client = await db.connect();
     let despachoReciboEfectivoId = null;
+    let esSimulacionPedRef = false;
     try {
         await client.query('BEGIN');
 
@@ -20264,11 +20381,15 @@ async function conciliarPagoPedidoVecino(pedidoId, payload = {}) {
 
         const montoTotalVecino = Number(ped.total_vecino || 0);
         const esEfectivo = forzarEfectivo || String(ped.medio_pago || '').toUpperCase() === 'EFECTIVO';
+        const esSimulacionPed = Boolean(ped.es_simulacion);
+        esSimulacionPedRef = esSimulacionPed;
 
         let saldoResultante = 0;
         let movCcFacturaId = null;
 
-        const destCc = await resolverCuentaContableOperativaNodo(client, ped);
+        const destCc = !esSimulacionPed
+            ? await resolverCuentaContableOperativaNodo(client, ped)
+            : { ccId: null, saldo: 0 };
         const ccRes = destCc.ccId
             ? { rows: [{ id: destCc.ccId, saldo: destCc.saldo }] }
             : { rows: [] };
@@ -20276,13 +20397,13 @@ async function conciliarPagoPedidoVecino(pedidoId, payload = {}) {
         const saldoActual = ccRes.rows.length > 0 ? Number(ccRes.rows[0].saldo || 0) : 0;
 
         if (!esEfectivo) {
-            // 1. TRANSFERENCIA BANCARIA RECIBIDA EN CUENTA DE LAMDA -> CREDITO (-montoTotalVecino) A FAVOR DEL NODO
+            // 1. TRANSFERENCIA BANCARIA RECIBIDA EN CUENTA DE LAMDA -> CREDITO (-montoTotalVecino) A FAVOR DEL NODO (omitido en MODO_PRUEBA)
             const titularInput = payload.titular_transferencia || ped.titular_transferencia || normalizarTitularBancario(ped.vecino_nombre);
             const titularNorm = normalizarTitularBancario(titularInput);
             const referencia = String(payload.comprobante_referencia || `TRF-${ped.codigo_pedido}`).trim();
             const billetera = String(payload.billetera_origen || 'Mercado Pago / Transferencia').trim();
 
-            if (ccRes.rows.length > 0) {
+            if (!esSimulacionPed && ccRes.rows.length > 0) {
                 const ccId = ccRes.rows[0].id;
                 const descBaseCc = `Transferencia Vecino #${ped.codigo_pedido} (${ped.vecino_nombre} · Titular: ${titularNorm}) acreditada en cuenta LAMDA`;
                 const descCc = destCc.usaCuentaMadreUnificada
@@ -20314,52 +20435,56 @@ async function conciliarPagoPedidoVecino(pedidoId, payload = {}) {
                 );
                 movCcFacturaId = insMov.rows[0].id;
                 saldoResultante = await recalcularSaldosCuentaMadreBunker(client, ccId);
-            } else {
+            } else if (!esSimulacionPed) {
                 saldoResultante = Number((saldoActual - montoTotalVecino).toFixed(2));
             }
 
-            // Aprendizaje automático del titular para futuras transferencias del vecino
-            const exAliasVec = await client.query(
-                `SELECT id FROM public.nodos_alias_vecinos_aprendidos
-                 WHERE nodo_id = $1 AND titular_normalizado = $2
-                 LIMIT 1 FOR UPDATE`,
-                [ped.nodo_id, titularNorm]
-            );
-            if (exAliasVec.rows.length > 0) {
-                await client.query(
-                    `UPDATE public.nodos_alias_vecinos_aprendidos SET
-                        vecino_id = COALESCE($2, vecino_id),
-                        vecino_nombre = $3,
-                        billetera_banco_origen = $4,
-                        usos_confirmados = usos_confirmados + 1,
-                        updated_at = NOW()
-                     WHERE id = $1`,
-                    [exAliasVec.rows[0].id, ped.vecino_id, ped.vecino_nombre, billetera]
+            // Aprendizaje automático del titular para futuras transferencias del vecino (omitido en MODO_PRUEBA)
+            if (!esSimulacionPed) {
+                const exAliasVec = await client.query(
+                    `SELECT id FROM public.nodos_alias_vecinos_aprendidos
+                     WHERE nodo_id = $1 AND titular_normalizado = $2
+                     LIMIT 1 FOR UPDATE`,
+                    [ped.nodo_id, titularNorm]
                 );
-            } else {
-                await client.query(
-                    `INSERT INTO public.nodos_alias_vecinos_aprendidos (
-                        nodo_id, vecino_id, vecino_nombre, titular_normalizado, billetera_banco_origen, usos_confirmados, updated_at
-                     ) VALUES ($1, $2, $3, $4, $5, 1, NOW())`,
-                    [ped.nodo_id, ped.vecino_id, ped.vecino_nombre, titularNorm, billetera]
-                );
+                if (exAliasVec.rows.length > 0) {
+                    await client.query(
+                        `UPDATE public.nodos_alias_vecinos_aprendidos SET
+                            vecino_id = COALESCE($2, vecino_id),
+                            vecino_nombre = $3,
+                            billetera_banco_origen = $4,
+                            usos_confirmados = usos_confirmados + 1,
+                            updated_at = NOW()
+                         WHERE id = $1`,
+                        [exAliasVec.rows[0].id, ped.vecino_id, ped.vecino_nombre, billetera]
+                    );
+                } else {
+                    await client.query(
+                        `INSERT INTO public.nodos_alias_vecinos_aprendidos (
+                            nodo_id, vecino_id, vecino_nombre, titular_normalizado, billetera_banco_origen, usos_confirmados, updated_at
+                         ) VALUES ($1, $2, $3, $4, $5, 1, NOW())`,
+                        [ped.nodo_id, ped.vecino_id, ped.vecino_nombre, titularNorm, billetera]
+                    );
+                }
             }
 
             if (ped.vecino_id) {
-                await client.query(
-                    `UPDATE public.nodos_vecinos
-                     SET titular_transferencia_habitual = $1,
-                         updated_at = NOW()
-                     WHERE id = $2`,
-                    [titularNorm, ped.vecino_id]
-                );
+                if (!esSimulacionPed) {
+                    await client.query(
+                        `UPDATE public.nodos_vecinos
+                         SET titular_transferencia_habitual = $1,
+                             updated_at = NOW()
+                         WHERE id = $2`,
+                        [titularNorm, ped.vecino_id]
+                    );
+                }
 
                 await client.query(
                     `INSERT INTO public.nodos_vecinos_movimientos_cc (
                         nodo_id, vecino_id, pedido_vecino_id, lote_canasto_id,
                         tipo_movimiento, naturaleza, monto, saldo_resultante,
-                        medio_pago, concepto, referencia_externa
-                     ) VALUES ($1, $2, $3, $4, 'CREDITO_TRANSFERENCIA_LAMDA', 'CREDITO', $5, 0, 'TRANSFERENCIA', $6, $7)`,
+                        medio_pago, concepto, referencia_externa, es_simulacion
+                     ) VALUES ($1, $2, $3, $4, 'CREDITO_TRANSFERENCIA_LAMDA', 'CREDITO', $5, 0, 'TRANSFERENCIA', $6, $7, $8)`,
                     [
                         ped.nodo_id,
                         ped.vecino_id,
@@ -20367,7 +20492,8 @@ async function conciliarPagoPedidoVecino(pedidoId, payload = {}) {
                         ped.lote_canasto_id || null,
                         montoTotalVecino,
                         `Pago por Transferencia acreditado (${titularNorm}) — Pedido #${ped.codigo_pedido}`,
-                        referencia
+                        referencia,
+                        esSimulacionPed
                     ]
                 );
                 await recalcularSaldoSubcuentaVecino(client, ped.vecino_id);
@@ -20376,8 +20502,8 @@ async function conciliarPagoPedidoVecino(pedidoId, payload = {}) {
             await client.query(
                 `INSERT INTO public.nodos_movimientos_cta_cte (
                     nodo_id, lote_canasto_id, pedido_vecino_id, tipo_movimiento, signo,
-                    monto, saldo_resultante, concepto, referencia_externa
-                 ) VALUES ($1, $2, $3, 'CREDITO_TRANSFERENCIA_VECINO', -1, $4, $5, $6, $7)`,
+                    monto, saldo_resultante, concepto, referencia_externa, es_simulacion
+                 ) VALUES ($1, $2, $3, 'CREDITO_TRANSFERENCIA_VECINO', -1, $4, $5, $6, $7, $8)`,
                 [
                     ped.nodo_id,
                     ped.lote_canasto_id,
@@ -20385,7 +20511,8 @@ async function conciliarPagoPedidoVecino(pedidoId, payload = {}) {
                     montoTotalVecino,
                     saldoResultante,
                     `Transferencia conciliada en Banco LAMDA: #${ped.codigo_pedido} (${ped.vecino_nombre} · Titular: ${titularNorm})`,
-                    referencia
+                    referencia,
+                    esSimulacionPed
                 ]
             );
 
@@ -20397,12 +20524,12 @@ async function conciliarPagoPedidoVecino(pedidoId, payload = {}) {
                      comprobante_referencia = $2,
                      fecha_conciliacion_pago = NOW(),
                      impactado_cta_cte_pago = true,
-                     reserva_stock_estado = 'CONFIRMADA',
+                     reserva_stock_estado = CASE WHEN $5::boolean THEN 'SIMULADA' ELSE 'CONFIRMADA' END,
                      reserva_stock_expira_at = NULL,
-                     movimiento_pago_cc_id = $3,
+                     movimiento_pago_cc_id = CASE WHEN $5::boolean THEN NULL ELSE $3 END,
                      updated_at = NOW()
                  WHERE id = $4`,
-                [titularNorm, referencia, movCcFacturaId, ped.id]
+                [titularNorm, referencia, movCcFacturaId, ped.id, esSimulacionPed]
             );
         } else {
             // 2. EFECTIVO COBRADO EN MANO POR EL GESTOR AL ENTREGAR AL VECINO
@@ -20414,8 +20541,8 @@ async function conciliarPagoPedidoVecino(pedidoId, payload = {}) {
                     `INSERT INTO public.nodos_vecinos_movimientos_cc (
                         nodo_id, vecino_id, pedido_vecino_id, lote_canasto_id,
                         tipo_movimiento, naturaleza, monto, saldo_resultante,
-                        medio_pago, concepto, referencia_externa
-                     ) VALUES ($1, $2, $3, $4, 'CREDITO_EFECTIVO_GESTOR', 'CREDITO', $5, 0, 'EFECTIVO', $6, $7)`,
+                        medio_pago, concepto, referencia_externa, es_simulacion
+                     ) VALUES ($1, $2, $3, $4, 'CREDITO_EFECTIVO_GESTOR', 'CREDITO', $5, 0, 'EFECTIVO', $6, $7, $8)`,
                     [
                         ped.nodo_id,
                         ped.vecino_id,
@@ -20423,7 +20550,8 @@ async function conciliarPagoPedidoVecino(pedidoId, payload = {}) {
                         ped.lote_canasto_id || null,
                         montoTotalVecino,
                         `Pago en Efectivo abonado a ${ped.gestor_nombre} — Pedido #${ped.codigo_pedido}`,
-                        referencia
+                        referencia,
+                        esSimulacionPed
                     ]
                 );
                 await recalcularSaldoSubcuentaVecino(client, ped.vecino_id);
@@ -20432,8 +20560,8 @@ async function conciliarPagoPedidoVecino(pedidoId, payload = {}) {
             await client.query(
                 `INSERT INTO public.nodos_movimientos_cta_cte (
                     nodo_id, lote_canasto_id, pedido_vecino_id, tipo_movimiento, signo,
-                    monto, saldo_resultante, concepto, referencia_externa
-                 ) VALUES ($1, $2, $3, 'COBRO_EFECTIVO_MANO_GESTOR', 0, $4, $5, $6, $7)`,
+                    monto, saldo_resultante, concepto, referencia_externa, es_simulacion
+                 ) VALUES ($1, $2, $3, 'COBRO_EFECTIVO_MANO_GESTOR', 0, $4, $5, $6, $7, $8)`,
                 [
                     ped.nodo_id,
                     ped.lote_canasto_id,
@@ -20441,7 +20569,8 @@ async function conciliarPagoPedidoVecino(pedidoId, payload = {}) {
                     montoTotalVecino,
                     saldoResultante,
                     `Cobro en Efectivo en mano del Gestor: #${ped.codigo_pedido} (${ped.vecino_nombre}) — Retenido por ${ped.gestor_nombre} a cuenta de comisión y liquidación`,
-                    referencia
+                    referencia,
+                    esSimulacionPed
                 ]
             );
 
@@ -20453,11 +20582,11 @@ async function conciliarPagoPedidoVecino(pedidoId, payload = {}) {
                      comprobante_referencia = $1,
                      fecha_conciliacion_pago = NOW(),
                      impactado_cta_cte_pago = true,
-                     reserva_stock_estado = 'CONFIRMADA',
+                     reserva_stock_estado = CASE WHEN $3::boolean THEN 'SIMULADA' ELSE 'CONFIRMADA' END,
                      reserva_stock_expira_at = NULL,
                      updated_at = NOW()
                  WHERE id = $2`,
-                [referencia, ped.id]
+                [referencia, ped.id, esSimulacionPed]
             );
             despachoReciboEfectivoId = Number(ped.id);
         }
@@ -20487,7 +20616,11 @@ async function conciliarPagoPedidoVecino(pedidoId, payload = {}) {
         client.release();
     }
 
-    await sincronizarNodosConCircuitoOperativoLamda(null, { pedidoId: Number(pedidoId) });
+    if (!esSimulacionPedRef) {
+        await sincronizarNodosConCircuitoOperativoLamda(null, { pedidoId: Number(pedidoId) });
+    } else {
+        await sincronizarCanastosEstacionNodos();
+    }
 
     let envioWhatsappRecibo = null;
     if (despachoReciboEfectivoId && payload.omitir_whatsapp_automatico !== true) {
@@ -20598,6 +20731,7 @@ async function validarPagoManualPedidoVecinoNodo(pedidoId, payload = {}, opts = 
     const client = await db.connect();
     let codigoPedidoRes = '';
     let validacionMeta = null;
+    let esSimulacionManual = false;
     try {
         await client.query('BEGIN');
 
@@ -20668,8 +20802,11 @@ async function validarPagoManualPedidoVecinoNodo(pedidoId, payload = {}, opts = 
             validado_at: new Date().toISOString()
         };
 
+        esSimulacionManual = Boolean(ped.es_simulacion);
         const montoTotalVecino = Number(ped.total_vecino || 0);
-        const destCc = await resolverCuentaContableOperativaNodo(client, ped);
+        const destCc = !esSimulacionManual
+            ? await resolverCuentaContableOperativaNodo(client, ped)
+            : { ccId: null, saldo: 0 };
         const saldoActual = Number(destCc?.saldo || 0);
 
         // 1) Acreditar la subcuenta del vecino para que su saldo quede en $0 (cero filas en extracto bancario)
@@ -20681,8 +20818,8 @@ async function validarPagoManualPedidoVecinoNodo(pedidoId, payload = {}, opts = 
                 `INSERT INTO public.nodos_vecinos_movimientos_cc (
                     nodo_id, vecino_id, pedido_vecino_id, lote_canasto_id,
                     tipo_movimiento, naturaleza, monto, saldo_resultante,
-                    medio_pago, custodia_origen, estado_imputacion, concepto, referencia_externa
-                 ) VALUES ($1, $2, $3, $4, $5, 'CREDITO', $6, 0, $7, $8, 'APLICADO', $9, $10)`,
+                    medio_pago, custodia_origen, estado_imputacion, concepto, referencia_externa, es_simulacion
+                 ) VALUES ($1, $2, $3, $4, $5, 'CREDITO', $6, 0, $7, $8, 'APLICADO', $9, $10, $11)`,
                 [
                     ped.nodo_id,
                     ped.vecino_id,
@@ -20693,7 +20830,8 @@ async function validarPagoManualPedidoVecinoNodo(pedidoId, payload = {}, opts = 
                     esCortesia ? 'CORTESIA' : (motivoObj.codigo === 'EFECTIVO_DIRECTO' ? 'EFECTIVO' : 'MANUAL'),
                     esCortesia ? 'NINGUNA' : 'GESTOR',
                     conceptoVecino,
-                    referencia
+                    referencia,
+                    esSimulacionManual
                 ]
             );
             await recalcularSaldoSubcuentaVecino(client, ped.vecino_id);
@@ -20709,8 +20847,8 @@ async function validarPagoManualPedidoVecinoNodo(pedidoId, payload = {}, opts = 
         await client.query(
             `INSERT INTO public.nodos_movimientos_cta_cte (
                 nodo_id, lote_canasto_id, pedido_vecino_id, tipo_movimiento, signo,
-                monto, saldo_resultante, concepto, referencia_externa
-             ) VALUES ($1, $2, $3, $4, 0, $5, $6, $7, $8)`,
+                monto, saldo_resultante, concepto, referencia_externa, es_simulacion
+             ) VALUES ($1, $2, $3, $4, 0, $5, $6, $7, $8, $9)`,
             [
                 ped.nodo_id,
                 ped.lote_canasto_id || null,
@@ -20719,7 +20857,8 @@ async function validarPagoManualPedidoVecinoNodo(pedidoId, payload = {}, opts = 
                 esCortesia ? 0 : montoTotalVecino,
                 saldoActual,
                 conceptoAudit,
-                referencia
+                referencia,
+                esSimulacionManual
             ]
         );
 
@@ -20740,7 +20879,7 @@ async function validarPagoManualPedidoVecinoNodo(pedidoId, payload = {}, opts = 
                  impactado_cta_cte_pago = true,
                  fecha_conciliacion_pago = NOW(),
                  comprobante_referencia = $1,
-                 reserva_stock_estado = 'CONFIRMADA',
+                 reserva_stock_estado = CASE WHEN $8::boolean THEN 'SIMULADA' ELSE 'CONFIRMADA' END,
                  reserva_stock_expira_at = NULL,
                  ciclo_vencido_sin_pago = false,
                  suspendido_at = NULL,
@@ -20749,7 +20888,7 @@ async function validarPagoManualPedidoVecinoNodo(pedidoId, payload = {}, opts = 
                  validacion_pago_manual_json = $2::jsonb,
                  updated_at = NOW()
              WHERE id = $3::int`,
-            [referencia, JSON.stringify(validacionMeta), ped.id, estadoPagoDestino, esCortesia, recaudadorEfvo, montoCobradoEfvo]
+            [referencia, JSON.stringify(validacionMeta), ped.id, estadoPagoDestino, esCortesia, recaudadorEfvo, montoCobradoEfvo, esSimulacionManual]
         );
 
         // 4) Transición de hito Marca Blanca 100% + evento inmutable de tracking
@@ -20804,7 +20943,11 @@ async function validarPagoManualPedidoVecinoNodo(pedidoId, payload = {}, opts = 
         client.release();
     }
 
-    await sincronizarNodosConCircuitoOperativoLamda(null, { pedidoId: pid });
+    if (!esSimulacionManual) {
+        await sincronizarNodosConCircuitoOperativoLamda(null, { pedidoId: pid });
+    } else {
+        await sincronizarCanastosEstacionNodos();
+    }
 
     return {
         pedido_id: pid,
@@ -20976,6 +21119,7 @@ async function exportarCsvPreimposicionFulfillment(filtros = {}) {
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
          LEFT JOIN public.nodos_pedidos_envios_postales npep ON npep.pedido_id = npv.id
          WHERE npv.lote_canasto_id IS NULL
+           AND COALESCE(npv.es_simulacion, false) = false
            AND COALESCE(npv.estado_operativo, '') <> 'ANULADO'
            AND (
                COALESCE(npv.impactado_cta_cte_pago, false) = true
@@ -21034,6 +21178,7 @@ async function exportarCsvPreimposicionFulfillment(filtros = {}) {
  */
 async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaResuelta, costoFleteLamda, despachadoPor, extraEp = {}) {
     const pid = Number(ped.id);
+    const esSimulacionFul = Boolean(ped.es_simulacion);
     // Guardia contable estricta contra doble débito ante reapertura/re-cierre en Producción
     if (Boolean(ped.debito_cta_cte_registrado)) {
         return {
@@ -21194,8 +21339,8 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
             : `Despachado por ${operadorLabel} · Seguimiento #${trackingClean}`
     });
 
-    // c) Descontar stock real consolidado de los SKUs despachados (1 sola vez por orden, explotando Combos en sus SKUs hijos)
-    if (!ped.stock_descontado_fulfillment) {
+    // c) Descontar stock real consolidado de los SKUs despachados (omitido 100% en MODO_PRUEBA)
+    if (!esSimulacionFul && !ped.stock_descontado_fulfillment) {
         await combosCompuestosService.registrarEgresoStockConExplosionCombo(client, {
             pedidoIds: [pid],
             referenciaPedidoCodigo: ped.codigo_pedido,
@@ -21204,12 +21349,14 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
         });
     }
 
-    // d) Registrar DEBITO automático en Cuenta Corriente operativa (omitido en CORTESIA_BONIFICADA = $0,00 al Nodo)
+    // d) Registrar DEBITO automático en Cuenta Corriente operativa (omitido en cortesía o MODO_PRUEBA)
     let saldoResultante = 0;
     let movCcFacturaId = null;
-    const destCc = await resolverCuentaContableOperativaNodo(client, ped);
+    const destCc = !esSimulacionFul
+        ? await resolverCuentaContableOperativaNodo(client, ped)
+        : { ccId: null, saldo: 0 };
 
-    if (!esCortesia && destCc.ccId && montoDebitoTotal > 0) {
+    if (!esSimulacionFul && !esCortesia && destCc.ccId && montoDebitoTotal > 0) {
         const txtRetFiscal = retencionFiscalMargen > 0
             ? ` + Ret. IVA/IIBB s/Margen $${retencionFiscalMargen.toLocaleString('es-AR')}`
             : '';
@@ -21268,8 +21415,8 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
     await client.query(
         `INSERT INTO public.nodos_movimientos_cta_cte (
             nodo_id, lote_canasto_id, pedido_vecino_id, tipo_movimiento, signo, monto,
-            saldo_resultante, concepto, referencia_externa
-         ) VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8)`,
+            saldo_resultante, concepto, referencia_externa, es_simulacion
+         ) VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8, $9)`,
         [
             ped.nodo_id,
             ped.id,
@@ -21280,7 +21427,8 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
             esCortesia
                 ? `Despacho Cortesía Bonificada #${ped.codigo_pedido} (${ped.vecino_nombre}): stock y empaque descontados sin débito en cuenta del Nodo ($0,00)`
                 : `Débito Despacho #${ped.codigo_pedido} (${esLocalLamda ? 'Envío local' : operadorLabel} #${trackingClean}): Mercadería $${costoBaseLamda.toLocaleString('es-AR')}${retencionFiscalMargen > 0 ? ` + Ret. IVA/IIBB $${retencionFiscalMargen.toLocaleString('es-AR')}` : ''}${costoFleteLamda > 0 ? ` + Flete $${costoFleteLamda.toLocaleString('es-AR')}` : ''}${coberturaFiscalFlete > 0 ? ` + Cob. Bancaria $${coberturaFiscalFlete.toLocaleString('es-AR')}` : ''}${costoEmpaqueLamda > 0 ? ` + Empaque $${costoEmpaqueLamda.toLocaleString('es-AR')}` : ''}`,
-            guiaResuelta.numero_tracking
+            guiaResuelta.numero_tracking,
+            esSimulacionFul
         ]
     );
 
@@ -21294,7 +21442,7 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
         await client.query(
             `UPDATE public.nodos_pedidos_vecinos
              SET debito_cta_cte_registrado = true,
-                 movimiento_cc_id = $1,
+                 movimiento_cc_id = CASE WHEN $17::boolean THEN NULL ELSE $1 END,
                  costo_flete_lamda = $2,
                  ganancia_total_gestor = $3,
                  alicuota_iva_margen_pct = $5,
@@ -21309,11 +21457,11 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
                  costo_empaque_neto = CASE WHEN COALESCE(empaque_modalidad, '') = '' THEN $13 ELSE costo_empaque_neto END,
                  iva_empaque = CASE WHEN COALESCE(empaque_modalidad, '') = '' THEN $14 ELSE iva_empaque END,
                  costo_empaque_lamda = CASE WHEN COALESCE(empaque_modalidad, '') = '' THEN $15 ELSE costo_empaque_lamda END,
-                 stock_descontado_fulfillment = true,
+                 stock_descontado_fulfillment = CASE WHEN $17::boolean THEN false ELSE true END,
                  estado_operativo = 'LISTO_RUTA_LAMDA',
                  ubicacion_deposito = 'LISTO_RUTA_LOCAL',
                  secuencia_operativa_lamda = 'Pedido_Listo',
-                 estado_entrega_lamda = 'PENDIENTE_ASIGNAR',
+                 estado_entrega_lamda = CASE WHEN $17::boolean THEN NULL ELSE 'PENDIENTE_ASIGNAR' END,
                  id_ruta_lamda = NULL,
                  orden_entrega_lamda = NULL,
                  en_hoja_ruta = false,
@@ -21337,10 +21485,11 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
                 costoEmpaqueNeto,
                 ivaEmpaque,
                 costoEmpaqueLamda,
-                esCortesia
+                esCortesia,
+                esSimulacionFul
             ]
         );
-        if (ped.presupuesto_id_local) {
+        if (!esSimulacionFul && ped.presupuesto_id_local) {
             await client.query(
                 `UPDATE public.presupuestos
                  SET estado = 'Presupuesto/Orden',
@@ -21354,7 +21503,7 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
         await client.query(
             `UPDATE public.nodos_pedidos_vecinos
              SET debito_cta_cte_registrado = true,
-                 movimiento_cc_id = $1,
+                 movimiento_cc_id = CASE WHEN $17::boolean THEN NULL ELSE $1 END,
                  costo_flete_lamda = $2,
                  ganancia_total_gestor = $3,
                  alicuota_iva_margen_pct = $5,
@@ -21369,7 +21518,7 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
                  costo_empaque_neto = CASE WHEN COALESCE(empaque_modalidad, '') = '' THEN $13 ELSE costo_empaque_neto END,
                  iva_empaque = CASE WHEN COALESCE(empaque_modalidad, '') = '' THEN $14 ELSE iva_empaque END,
                  costo_empaque_lamda = CASE WHEN COALESCE(empaque_modalidad, '') = '' THEN $15 ELSE costo_empaque_lamda END,
-                 stock_descontado_fulfillment = true,
+                 stock_descontado_fulfillment = CASE WHEN $17::boolean THEN false ELSE true END,
                  ubicacion_deposito = 'DESPACHADO_CORREO',
                  secuencia_operativa_lamda = 'Entregado',
                  etiqueta_impresa = true,
@@ -21391,7 +21540,8 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
                 costoEmpaqueNeto,
                 ivaEmpaque,
                 costoEmpaqueLamda,
-                esCortesia
+                esCortesia,
+                esSimulacionFul
             ]
         );
     }
@@ -21409,7 +21559,7 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
         modo_imposicion: modoImposicion,
         es_reparto_local_lamda: esLocalLamda,
         estado_operativo: esLocalLamda ? 'LISTO_RUTA_LAMDA' : 'DESPACHADO_CORREO',
-        estado_entrega_lamda: esLocalLamda ? 'PENDIENTE_ASIGNAR' : null,
+        estado_entrega_lamda: (esLocalLamda && !esSimulacionFul) ? 'PENDIENTE_ASIGNAR' : null,
         costo_base_lamda: costoBaseLamda,
         retencion_fiscal_margen: retencionFiscalMargen,
         costo_flete_lamda: costoFleteLamda,
@@ -21761,13 +21911,14 @@ async function imponerEnvioApiFulfillment(pedidoId, payload = {}) {
         }
 
         const cfgPaq = normalizarConfigPaqueteria(ped.config_paqueteria);
+        const esSimulacionImp = Boolean(ped.es_simulacion);
         const proveedorApi = String(ep.proveedor_api && ep.proveedor_api !== 'MANUAL_TARIFARIO' ? ep.proveedor_api : cfgPaq.proveedor_api).toUpperCase();
         if (proveedorApi === 'LOGISTICA_LOCAL_LAMDA' || String(ep.operador_postal || '').toUpperCase() === 'LOGISTICA_LOCAL_LAMDA') {
             const err = new Error('Este pedido corresponde a Ruta Local LAMDA (Gran La Plata) y no se impone ante Zipnova/Correo. Confirmalo desde el botón de Despacho Local LAMDA en Mesa de Armado.');
             err.statusCode = 400;
             throw err;
         }
-        if (proveedorApi === 'MANUAL_TARIFARIO') {
+        if (!esSimulacionImp && proveedorApi === 'MANUAL_TARIFARIO') {
             const err = new Error('Este nodo está configurado en modo MANUAL_TARIFARIO y no tiene proveedor API activo.');
             err.statusCode = 400;
             throw err;
@@ -21778,6 +21929,7 @@ async function imponerEnvioApiFulfillment(pedidoId, payload = {}) {
             : Number(ep.costo_envio_cliente || ped.cargo_envio_barrial || 0);
 
         const resImp = await paqueteriaService.imponerEnvio(proveedorApi, {
+            es_simulacion: esSimulacionImp,
             pedido_id: pid,
             codigo_pedido: ped.codigo_pedido,
             operador_postal: ep.operador_postal,
@@ -22211,6 +22363,7 @@ async function generarCorteLiquidacionFulfillment(nodoId, payload = {}) {
             throw err;
         }
         const nodo = nodoRes.rows[0];
+        const esSimulacionCorte = Boolean(nodo.modo_prueba);
 
         const pedsRes = await client.query(
             `SELECT npv.*,
@@ -22224,6 +22377,7 @@ async function generarCorteLiquidacionFulfillment(nodoId, payload = {}) {
              LEFT JOIN public.nodos_pedidos_envios_postales npep ON npep.pedido_id = npv.id
              WHERE npv.nodo_id = $1::int
                AND npv.lote_canasto_id IS NULL
+               AND COALESCE(npv.es_simulacion, false) = $2::boolean
                AND COALESCE(npv.estado_operativo, '') <> 'ANULADO'
                AND (
                    COALESCE(npv.impactado_cta_cte_pago, false) = true
@@ -22234,7 +22388,7 @@ async function generarCorteLiquidacionFulfillment(nodoId, payload = {}) {
                AND npv.liquidacion_id IS NULL
              ORDER BY npv.id ASC
              FOR UPDATE OF npv`,
-            [nid]
+            [nid, esSimulacionCorte]
         );
 
         let ordenesElegibles = pedsRes.rows;
@@ -22343,21 +22497,21 @@ async function generarCorteLiquidacionFulfillment(nodoId, payload = {}) {
             : (impactarEnCuentaMadre ? 'COMPENSACION_CUENTA_MADRE' : 'RENDICION_DIRECTA_NODO');
 
         const hoyIso = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-        const codigoLiq = `LIQ-FUL-N${String(nid).padStart(2, '0')}-${hoyIso}-${Date.now().toString().slice(-4)}`;
+        const codigoLiq = `${esSimulacionCorte ? 'SIM-' : ''}LIQ-FUL-N${String(nid).padStart(2, '0')}-${hoyIso}-${Date.now().toString().slice(-4)}`;
 
         let saldoResultante = 0;
         let movCcFacturaId = null;
         let movCcMadreId = null;
         let saldoMadrePostCierre = null;
 
-        if (usaCuentaMadreUnificada) {
+        if (!esSimulacionCorte && usaCuentaMadreUnificada) {
             const ccMadreUnif = await obtenerOCrearCuentaPrincipalBunker(client, nodo.codigo_bunker_cliente_madre, {
                 forUpdate: true,
                 crearSiNoExiste: true
             });
             saldoResultante = Number(ccMadreUnif?.saldo || 0);
             saldoMadrePostCierre = saldoResultante;
-        } else if (nodo.codigo_bunker_cliente) {
+        } else if (!esSimulacionCorte && nodo.codigo_bunker_cliente) {
             const ccRes = await client.query(
                 `SELECT id, saldo FROM public.factura_cuentas_corrientes
                  WHERE codigo_bunker_cliente = $1
@@ -22444,8 +22598,8 @@ async function generarCorteLiquidacionFulfillment(nodoId, payload = {}) {
                 direccion_compensacion, monto_compensacion_final,
                 saldo_cta_cte_post_cierre, movimiento_cc_id,
                 movimiento_cc_madre_id, saldo_cta_cte_madre_post_cierre,
-                modalidad_cierre, observaciones, detalle_ordenes_json
-             ) VALUES ($1,$2,NULL,'CORTE_FULFILLMENT',$3,$4,$5,$19,$20,$21,$6,$7,$22,$23,$24,$8,$9,$25,$26,$27,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb)
+                modalidad_cierre, observaciones, detalle_ordenes_json, es_simulacion
+             ) VALUES ($1,$2,NULL,'CORTE_FULFILLMENT',$3,$4,$5,$19,$20,$21,$6,$7,$22,$23,$24,$8,$9,$25,$26,$27,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$28)
              RETURNING *`,
             [
                 codigoLiq,
@@ -22474,7 +22628,8 @@ async function generarCorteLiquidacionFulfillment(nodoId, payload = {}) {
                 totalCostoEmpaqueLamda,
                 totalEfectivoManoGestor,
                 totalCortesias,
-                cantidadOrdenesCortesia
+                cantidadOrdenesCortesia,
+                esSimulacionCorte
             ]
         );
         corteCreado = insLiq.rows[0];
@@ -22546,6 +22701,11 @@ async function registrarPagoRendicionNodo(nodoId, payload = {}) {
             throw err;
         }
         const nodo = nodoRes.rows[0];
+        if (Boolean(nodo.modo_prueba)) {
+            const errSimPago = new Error('El Nodo se encuentra en Modo Prueba (Sandbox). Desactivá el Modo Prueba antes de registrar rendiciones reales en Cuenta Corriente.');
+            errSimPago.statusCode = 400;
+            throw errSimPago;
+        }
         const destCc = await resolverCuentaContableOperativaNodo(client, nodo);
         if (!destCc.ccId) {
             const err = new Error(`El nodo ${nodo.nombre_marca} no tiene Cuenta Corriente operativa configurada.`);
@@ -23402,6 +23562,7 @@ async function cerrarLiquidacionCanasto(canastoId, payload = {}) {
         if (canasto.liquidacion_cerrada) {
             throw new Error(`La liquidación del canasto ${canasto.codigo_canasto} ya se encuentra cerrada y saldada.`);
         }
+        const esSimulacionCan = Boolean(canasto.es_simulacion);
 
         const usaCuentaMadreUnificada = Boolean(canasto.usar_cuenta_madre_unificada && canasto.codigo_bunker_cliente_madre);
         const impactarEnCuentaMadre = !usaCuentaMadreUnificada && Boolean(payload.impactar_en_cuenta_madre === true);
@@ -23420,13 +23581,13 @@ async function cerrarLiquidacionCanasto(canastoId, payload = {}) {
         );
         const cuadro = calcularCuadroLiquidacionCanasto(canasto, pedsRes.rows);
 
-        const codigoLiq = `LIQ-${canasto.codigo_canasto}-${Date.now().toString().slice(-4)}`;
+        const codigoLiq = `${esSimulacionCan ? 'SIM-' : ''}LIQ-${canasto.codigo_canasto}-${Date.now().toString().slice(-4)}`;
         let saldoResultante = 0;
         let movCcFacturaId = null;
         let movCcMadreId = null;
         let saldoMadrePostCierre = null;
 
-        if (usaCuentaMadreUnificada) {
+        if (!esSimulacionCan && usaCuentaMadreUnificada) {
             // En modo Cuenta Madre Unificada, tanto el débito base al retiro como los créditos por transferencias
             // ya impactaron directamente sobre la Cuenta Principal de la ficha madre (ej. CB-0006),
             // por lo que el cierre consolida el cuadro financiero sin generar asientos duplicados ni de traspaso.
@@ -23436,7 +23597,7 @@ async function cerrarLiquidacionCanasto(canastoId, payload = {}) {
             });
             saldoResultante = Number(ccMadreUnif?.saldo || 0);
             saldoMadrePostCierre = saldoResultante;
-        } else {
+        } else if (!esSimulacionCan) {
             if (canasto.codigo_bunker_cliente) {
                 const ccRes = await client.query(
                     `SELECT id, saldo FROM public.factura_cuentas_corrientes
@@ -23569,8 +23730,8 @@ async function cerrarLiquidacionCanasto(canastoId, payload = {}) {
                 direccion_compensacion, monto_compensacion_final,
                 saldo_cta_cte_post_cierre, movimiento_cc_id,
                 movimiento_cc_madre_id, saldo_cta_cte_madre_post_cierre,
-                modalidad_cierre, observaciones
-             ) VALUES ($1,$2,$3,$4,$5,$17,$18,$19,$20,$21,$22,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+                modalidad_cierre, observaciones, es_simulacion
+             ) VALUES ($1,$2,$3,$4,$5,$17,$18,$19,$20,$21,$22,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$23)
              RETURNING *`,
             [
                 codigoLiq,
@@ -23594,7 +23755,8 @@ async function cerrarLiquidacionCanasto(canastoId, payload = {}) {
                 cuadro.total_retencion_fiscal_margen || 0,
                 cuadro.total_costo_empaque_neto || 0,
                 cuadro.total_iva_empaque || 0,
-                cuadro.total_costo_empaque_lamda || 0
+                cuadro.total_costo_empaque_lamda || 0,
+                esSimulacionCan
             ]
         );
         const liqRow = insLiq.rows[0];
@@ -23609,8 +23771,8 @@ async function cerrarLiquidacionCanasto(canastoId, payload = {}) {
         await client.query(
             `INSERT INTO public.nodos_movimientos_cta_cte (
                 nodo_id, lote_canasto_id, tipo_movimiento, signo, monto,
-                saldo_resultante, concepto, referencia_externa
-             ) VALUES ($1, $2, 'LIQUIDACION_CIERRE_LOTE', $3, $4, $5, $6, $7)`,
+                saldo_resultante, concepto, referencia_externa, es_simulacion
+             ) VALUES ($1, $2, 'LIQUIDACION_CIERRE_LOTE', $3, $4, $5, $6, $7, $8)`,
             [
                 canasto.nodo_id,
                 canasto.id,
@@ -23618,7 +23780,8 @@ async function cerrarLiquidacionCanasto(canastoId, payload = {}) {
                 cuadro.monto_compensacion_final,
                 saldoResultante,
                 `Cierre de Liquidación ${codigoLiq} (${canasto.codigo_canasto} · ${etiquetaModo}): Ganancia Gestor $${cuadro.ganancia_neta_gestor.toLocaleString('es-AR')} cubierta · ${cuadro.titulo_resultado} · Cta. Cte. Nodo Saldada`,
-                codigoLiq
+                codigoLiq,
+                esSimulacionCan
             ]
         );
 
@@ -24424,6 +24587,7 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
         }
 
         const montoVigente = Number(ped.total_vecino || 0);
+        const esSimulacionAnul = Boolean(ped.es_simulacion);
         const montoAcreditado = Number(ped.monto_acreditado_banco || 0);
         const esCortesiaAnul = Boolean(ped.es_cortesia) || String(ped.estado_pago || '').toUpperCase() === 'CORTESIA_BONIFICADA';
         const estabaPagado = Boolean(ped.impactado_cta_cte_pago) ||
@@ -24445,8 +24609,8 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
                 `INSERT INTO public.nodos_vecinos_movimientos_cc (
                     nodo_id, vecino_id, pedido_vecino_id, lote_canasto_id,
                     tipo_movimiento, naturaleza, monto, saldo_resultante,
-                    medio_pago, concepto, referencia_externa
-                 ) VALUES ($1, $2, $3, $4, 'CREDITO_ANULACION_PEDIDO', 'CREDITO', $5, 0, $6, $7, $8)`,
+                    medio_pago, concepto, referencia_externa, es_simulacion
+                 ) VALUES ($1, $2, $3, $4, 'CREDITO_ANULACION_PEDIDO', 'CREDITO', $5, 0, $6, $7, $8, $9)`,
                 [
                     ped.nodo_id,
                     vecinoIdRef,
@@ -24455,7 +24619,8 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
                     montoVigente,
                     ped.medio_pago || 'TRANSFERENCIA',
                     `Anulación Pedido #${ped.codigo_pedido}: ${motivo}`,
-                    ped.codigo_pedido
+                    ped.codigo_pedido,
+                    esSimulacionAnul
                 ]
             );
 
@@ -24464,8 +24629,8 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
                     `INSERT INTO public.nodos_vecinos_movimientos_cc (
                         nodo_id, vecino_id, pedido_vecino_id, lote_canasto_id,
                         tipo_movimiento, naturaleza, monto, saldo_resultante,
-                        medio_pago, concepto, referencia_externa
-                     ) VALUES ($1, $2, $3, $4, 'DEBITO_REINTEGRO_PAGO_ANULADO', 'DEBITO', $5, 0, $6, $7, $8)`,
+                        medio_pago, concepto, referencia_externa, es_simulacion
+                     ) VALUES ($1, $2, $3, $4, 'DEBITO_REINTEGRO_PAGO_ANULADO', 'DEBITO', $5, 0, $6, $7, $8, $9)`,
                     [
                         ped.nodo_id,
                         vecinoIdRef,
@@ -24474,7 +24639,8 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
                         montoReversionBanco,
                         ped.medio_pago || 'TRANSFERENCIA',
                         `Reintegro efectivizado por anulación de Pedido #${ped.codigo_pedido}`,
-                        ped.codigo_pedido
+                        ped.codigo_pedido,
+                        esSimulacionAnul
                     ]
                 );
             }
@@ -24482,9 +24648,11 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
             await recalcularSaldoSubcuentaVecino(client, vecinoIdRef);
         }
 
-        // 2) Si tenía transferencia acreditada en Banco LAMDA, revertir únicamente `montoReversionBanco` en Cuenta Operativa
-        const destCc = await resolverCuentaContableOperativaNodo(client, ped);
-        if (montoReversionBanco > 0.01 && destCc.ccId) {
+        // 2) Si tenía transferencia acreditada en Banco LAMDA, revertir únicamente `montoReversionBanco` en Cuenta Operativa (omitido en MODO_PRUEBA)
+        const destCc = !esSimulacionAnul
+            ? await resolverCuentaContableOperativaNodo(client, ped)
+            : { ccId: null };
+        if (!esSimulacionAnul && montoReversionBanco > 0.01 && destCc.ccId) {
             const ccId = destCc.ccId;
             let saldoNodoPost = 0;
             const descBaseRev = `Reversión de transferencia por anulación de Pedido #${ped.codigo_pedido} (${ped.vecino_nombre}) — ${motivo}`;
@@ -24517,8 +24685,8 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
             await client.query(
                 `INSERT INTO public.nodos_movimientos_cta_cte (
                     nodo_id, lote_canasto_id, pedido_vecino_id, tipo_movimiento, signo,
-                    monto, saldo_resultante, concepto, referencia_externa
-                 ) VALUES ($1, $2, $3, 'DEBITO_REVERSION_PAGO_ANULADO', 1, $4, $5, $6, $7)`,
+                    monto, saldo_resultante, concepto, referencia_externa, es_simulacion
+                 ) VALUES ($1, $2, $3, 'DEBITO_REVERSION_PAGO_ANULADO', 1, $4, $5, $6, $7, $8)`,
                 [
                     ped.nodo_id,
                     ped.lote_canasto_id || null,
@@ -24526,6 +24694,22 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
                     montoReversionBanco,
                     saldoNodoPost,
                     `Reversión de transferencia acreditada por anulación de #${ped.codigo_pedido} (${ped.vecino_nombre})`,
+                    ped.codigo_pedido,
+                    false
+                ]
+            );
+        } else if (esSimulacionAnul && montoReversionBanco > 0.01) {
+            await client.query(
+                `INSERT INTO public.nodos_movimientos_cta_cte (
+                    nodo_id, lote_canasto_id, pedido_vecino_id, tipo_movimiento, signo,
+                    monto, saldo_resultante, concepto, referencia_externa, es_simulacion
+                 ) VALUES ($1, $2, $3, 'DEBITO_REVERSION_PAGO_ANULADO', 1, $4, 0, $5, $6, true)`,
+                [
+                    ped.nodo_id,
+                    ped.lote_canasto_id || null,
+                    ped.id,
+                    montoReversionBanco,
+                    `Reversión de transferencia simulada por anulación de #${ped.codigo_pedido} (${ped.vecino_nombre})`,
                     ped.codigo_pedido
                 ]
             );
@@ -24533,15 +24717,16 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
             await client.query(
                 `INSERT INTO public.nodos_movimientos_cta_cte (
                     nodo_id, lote_canasto_id, pedido_vecino_id, tipo_movimiento, signo,
-                    monto, saldo_resultante, concepto, referencia_externa
-                 ) VALUES ($1, $2, $3, 'ANULACION_COBRO_EFECTIVO', 0, $4, 0, $5, $6)`,
+                    monto, saldo_resultante, concepto, referencia_externa, es_simulacion
+                 ) VALUES ($1, $2, $3, 'ANULACION_COBRO_EFECTIVO', 0, $4, 0, $5, $6, $7)`,
                 [
                     ped.nodo_id,
                     ped.lote_canasto_id || null,
                     ped.id,
                     montoVigente,
                     `Baja de cobro efectivo por anulación de Pedido #${ped.codigo_pedido} (${ped.vecino_nombre})`,
-                    ped.codigo_pedido
+                    ped.codigo_pedido,
+                    esSimulacionAnul
                 ]
             );
         }
@@ -24552,7 +24737,7 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
              SET estado_operativo = 'ANULADO',
                  estado_pago = $1,
                  impactado_cta_cte_pago = false,
-                 reserva_stock_estado = 'LIBERADA',
+                 reserva_stock_estado = CASE WHEN $5::boolean THEN 'SIMULADA' ELSE 'LIBERADA' END,
                  reserva_stock_expira_at = NULL,
                  lote_canasto_id = NULL,
                  secuencia_operativa_lamda = 'Cancelado',
@@ -24561,7 +24746,7 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
                  fecha_anulacion = NOW(),
                  updated_at = NOW()
              WHERE id = $3::int`,
-            [estabaPagado ? 'ANULADO_REVERTIDO' : 'ANULADO', motivo, ped.id, reintegroPendiente]
+            [estabaPagado ? 'ANULADO_REVERTIDO' : 'ANULADO', motivo, ped.id, reintegroPendiente, esSimulacionAnul]
         );
 
         await client.query(
@@ -24578,15 +24763,17 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
         );
 
         reintegroRef = Number(reintegroPendiente || 0);
-        await client.query(
-            `UPDATE public.presupuestos
-             SET activo = false,
-                 archivado = true,
-                 estado = 'Anulado',
-                 secuencia = 'Cancelado'
-             WHERE id_presupuesto_ext = $1 OR ($2::int IS NOT NULL AND id = $2::int)`,
-            [ped.codigo_pedido, ped.presupuesto_id_local || null]
-        );
+        if (!esSimulacionAnul) {
+            await client.query(
+                `UPDATE public.presupuestos
+                 SET activo = false,
+                     archivado = true,
+                     estado = 'Anulado',
+                     secuencia = 'Cancelado'
+                 WHERE id_presupuesto_ext = $1 OR ($2::int IS NOT NULL AND id = $2::int)`,
+                [ped.codigo_pedido, ped.presupuesto_id_local || null]
+            );
+        }
 
         await client.query(
             `UPDATE public.nodos_pedidos_envios_postales
@@ -24642,6 +24829,7 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
             `SELECT npv.*,
                     nm.id AS nm_id, nm.alicuota_iva_margen_pct AS nodo_iva_pct, nm.alicuota_iibb_margen_pct AS nodo_iibb_pct,
                     nm.perfil_operativo, nm.modulos_activos, nm.cobro_efectivo_entrega, nm.config_paqueteria,
+                    COALESCE(nm.modo_prueba, false) AS nodo_modo_prueba,
                     nle.estado_canasto, nle.debito_cta_cte_registrado, nle.liquidacion_cerrada,
                     pr.secuencia AS pres_secuencia, pr.factura_id AS pres_factura_id,
                     npep.id AS postal_row_id, npep.cp_destino AS postal_cp_destino,
@@ -24794,7 +24982,7 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
                 throw errPub;
             }
             const respaldoEd = mapaRespaldoEd.get(kCat);
-            if (!conservaOReduce && respaldoEd && respaldoEd.requiere_consultar) {
+            if (!Boolean(ped.es_simulacion || ped.nodo_modo_prueba) && !conservaOReduce && respaldoEd && respaldoEd.requiere_consultar) {
                 const errEdStock = new Error(`El producto [${of.sku_nodo}] ${of.nombre_oficial_lamda || of.nombre_publico} está sin stock momentáneo; podés mantener o reducir tu cantidad previa, pero no sumar más unidades.`);
                 errEdStock.statusCode = 409;
                 errEdStock.code = 'SIN_STOCK_CONSULTAR';
@@ -24907,8 +25095,8 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
                 `INSERT INTO public.nodos_vecinos_movimientos_cc (
                     nodo_id, vecino_id, pedido_vecino_id, lote_canasto_id,
                     tipo_movimiento, naturaleza, monto, saldo_resultante,
-                    medio_pago, concepto, referencia_externa
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8, $9, $10)`,
+                    medio_pago, concepto, referencia_externa, es_simulacion
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8, $9, $10, $11)`,
                 [
                     ped.nodo_id,
                     ped.vecino_id,
@@ -24919,18 +25107,20 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
                     Math.abs(delta),
                     ped.medio_pago || 'TRANSFERENCIA',
                     `Edición de ítems Pedido #${ped.codigo_pedido} por ${actorTipo} (Total $${totalAnterior.toFixed(0)} → $${totalVecinoNuevo.toFixed(0)})`,
-                    ped.codigo_pedido
+                    ped.codigo_pedido,
+                    Boolean(ped.es_simulacion)
                 ]
             );
             await recalcularSaldoSubcuentaVecino(client, ped.vecino_id);
         }
 
+        const esSimulacionEd = Boolean(ped.es_simulacion);
         const montoAcreditado = Number(ped.monto_acreditado_banco || 0);
         let estadoPagoNuevo = ped.estado_pago;
         let impactadoNuevo = Boolean(ped.impactado_cta_cte_pago);
         let loteCanastoNuevo = ped.lote_canasto_id || null;
-        let reservaEstadoNuevo = ped.reserva_stock_estado;
-        let reservaExpiraNuevo = ped.reserva_stock_expira_at;
+        let reservaEstadoNuevo = esSimulacionEd ? 'SIMULADA' : ped.reserva_stock_estado;
+        let reservaExpiraNuevo = esSimulacionEd ? null : ped.reserva_stock_expira_at;
         let reintegroPendienteNuevo = Number(ped.reintegro_pendiente_monto || 0);
 
         if (montoAcreditado > 0.01) {
@@ -24938,13 +25128,13 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
                 estadoPagoNuevo = 'PAGO_PARCIAL_ACREDITADO';
                 impactadoNuevo = false;
                 loteCanastoNuevo = null;
-                reservaEstadoNuevo = 'ACTIVA';
-                reservaExpiraNuevo = ped.fecha_corte_ciclo_at || new Date(Date.now() + 24 * 3600000);
+                reservaEstadoNuevo = esSimulacionEd ? 'SIMULADA' : 'ACTIVA';
+                reservaExpiraNuevo = esSimulacionEd ? null : (ped.fecha_corte_ciclo_at || new Date(Date.now() + 24 * 3600000));
                 reintegroPendienteNuevo = 0;
             } else {
                 estadoPagoNuevo = 'CONCILIADO_BANCO_LAMDA';
                 impactadoNuevo = true;
-                reservaEstadoNuevo = 'CONFIRMADA';
+                reservaEstadoNuevo = esSimulacionEd ? 'SIMULADA' : 'CONFIRMADA';
                 reservaExpiraNuevo = null;
                 reintegroPendienteNuevo = montoAcreditado > totalVecinoNuevo + 0.01
                     ? Number((montoAcreditado - totalVecinoNuevo).toFixed(2))
@@ -25028,7 +25218,9 @@ async function editarItemsPedidoVecinoNodo(pedidoId, payload = {}, opts = {}) {
         );
 
         await sincronizarCanastosEstacionNodos(client);
-        await sincronizarNodosConCircuitoOperativoLamda(client, { pedidoId: ped.id, omitirLiberacionVencidas: true });
+        if (!esSimulacionEd) {
+            await sincronizarNodosConCircuitoOperativoLamda(client, { pedidoId: ped.id, omitirLiberacionVencidas: true });
+        }
 
         await client.query('COMMIT');
         return {
@@ -25746,6 +25938,7 @@ async function obtenerContextoAvisoPagoPedidoNodo(pedidoId) {
                 nm.nombre_marca, nm.slug, nm.color_primario,
                 nm.banco_display, nm.alias_bancario_display, nm.cbu_display, nm.titular_display,
                 nm.config_perfil_publico,
+                COALESCE(nm.modo_prueba, false) AS nodo_modo_prueba,
                 nv.telefono_normalizado AS vecino_tel_norm
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
@@ -25799,6 +25992,8 @@ async function obtenerContextoAvisoPagoPedidoNodo(pedidoId) {
         pedido: {
             id: Number(p.id),
             codigo_pedido: p.codigo_pedido,
+            es_simulacion: Boolean(p.es_simulacion),
+            nodo_modo_prueba: Boolean(p.nodo_modo_prueba),
             vecino_nombre: p.vecino_nombre,
             total_vecino: Number(p.total_vecino || 0),
             monto_pendiente: totalPendiente,
@@ -25851,6 +26046,51 @@ async function enviarAvisoPagoPedidoNodo(pedidoId, payload = {}) {
 
     const resultados = { whatsapp: null, email: null };
     const canalesOk = [];
+
+    if (debeInterceptarComunicacionSandbox({
+        esSimulacion: ctx.pedido?.es_simulacion,
+        modoPruebaNodo: ctx.pedido?.nodo_modo_prueba,
+        canal: CANALES_COMUNICACION_NODOS.OPERATIVO_AVISO_PAGO
+    })) {
+        if (enviarWa) {
+            if (telefonos.length === 0) {
+                const err = new Error('Indicá al menos un número de WhatsApp destino.');
+                err.statusCode = 400;
+                throw err;
+            }
+            resultados.whatsapp = construirResultadoSandboxInterceptado(CANALES_COMUNICACION_NODOS.OPERATIVO_AVISO_PAGO, {
+                destinatarios: telefonos
+            });
+            canalesOk.push('WHATSAPP');
+        }
+        if (enviarEmail) {
+            if (emails.length === 0) {
+                const err = new Error('Indicá al menos una dirección de email destino.');
+                err.statusCode = 400;
+                throw err;
+            }
+            resultados.email = construirResultadoSandboxInterceptado(CANALES_COMUNICACION_NODOS.OPERATIVO_AVISO_PAGO, {
+                destinatarios: emails
+            });
+            canalesOk.push('EMAIL');
+        }
+        const canalLabelSim = canalesOk.join('+');
+        await db.query(
+            `UPDATE public.nodos_pedidos_vecinos
+             SET ultimo_aviso_corte_enviado_at = NOW(),
+                 ultimo_aviso_corte_canal = $2,
+                 updated_at = NOW()
+             WHERE id = $1::int`,
+            [Number(pedidoId), canalLabelSim]
+        );
+        return {
+            ok: true,
+            simulated: true,
+            simulated_sandbox: true,
+            canal: canalLabelSim,
+            resultados
+        };
+    }
 
     if (enviarWa) {
         if (telefonos.length === 0) {
@@ -25964,6 +26204,7 @@ async function aplicarNotaCreditoPedidoVecino(pedidoId, payload = {}) {
             throw new Error('Pedido vecinal no encontrado.');
         }
         const ped = pedRes.rows[0];
+        const esSimulacionNc = Boolean(ped.es_simulacion);
         nodoIdRef = Number(ped.nodo_id);
         vecinoIdRef = ped.vecino_id ? Number(ped.vecino_id) : null;
         codigoPedidoRef = String(ped.codigo_pedido || '');
@@ -26042,8 +26283,8 @@ async function aplicarNotaCreditoPedidoVecino(pedidoId, payload = {}) {
                 `INSERT INTO public.nodos_vecinos_movimientos_cc (
                     nodo_id, vecino_id, pedido_vecino_id, lote_canasto_id,
                     tipo_movimiento, naturaleza, monto, saldo_resultante,
-                    medio_pago, concepto, referencia_externa
-                 ) VALUES ($1, $2, $3, $4, 'CREDITO_NOTA_CREDITO', 'CREDITO', $5, 0, $6, $7, $8)`,
+                    medio_pago, concepto, referencia_externa, es_simulacion
+                 ) VALUES ($1, $2, $3, $4, 'CREDITO_NOTA_CREDITO', 'CREDITO', $5, 0, $6, $7, $8, $9)`,
                 [
                     ped.nodo_id,
                     vecinoIdRef,
@@ -26052,7 +26293,8 @@ async function aplicarNotaCreditoPedidoVecino(pedidoId, payload = {}) {
                     montoCredito,
                     ped.medio_pago || 'TRANSFERENCIA',
                     `Nota de Crédito Pedido #${ped.codigo_pedido}: ${motivo}`,
-                    ped.codigo_pedido
+                    ped.codigo_pedido,
+                    esSimulacionNc
                 ]
             );
 
@@ -26061,8 +26303,8 @@ async function aplicarNotaCreditoPedidoVecino(pedidoId, payload = {}) {
                     `INSERT INTO public.nodos_vecinos_movimientos_cc (
                         nodo_id, vecino_id, pedido_vecino_id, lote_canasto_id,
                         tipo_movimiento, naturaleza, monto, saldo_resultante,
-                        medio_pago, concepto, referencia_externa
-                     ) VALUES ($1, $2, $3, $4, 'DEBITO_REINTEGRO_NOTA_CREDITO', 'DEBITO', $5, 0, $6, $7, $8)`,
+                        medio_pago, concepto, referencia_externa, es_simulacion
+                     ) VALUES ($1, $2, $3, $4, 'DEBITO_REINTEGRO_NOTA_CREDITO', 'DEBITO', $5, 0, $6, $7, $8, $9)`,
                     [
                         ped.nodo_id,
                         vecinoIdRef,
@@ -26071,16 +26313,19 @@ async function aplicarNotaCreditoPedidoVecino(pedidoId, payload = {}) {
                         montoCredito,
                         ped.medio_pago || 'TRANSFERENCIA',
                         `Reintegro de diferencia abonada al vecino por Nota de Crédito #${ped.codigo_pedido}`,
-                        ped.codigo_pedido
+                        ped.codigo_pedido,
+                        esSimulacionNc
                     ]
                 );
             }
             await recalcularSaldoSubcuentaVecino(client, vecinoIdRef);
         }
 
-        // 2) Ajustes en Cuenta Operativa del Nodo (Cuenta Madre Unificada o subcuenta CB-NODO-xxx)
-        const destCc = await resolverCuentaContableOperativaNodo(client, ped);
-        if (destCc.ccId) {
+        // 2) Ajustes en Cuenta Operativa del Nodo (omitido por completo en MODO_PRUEBA)
+        const destCc = !esSimulacionNc
+            ? await resolverCuentaContableOperativaNodo(client, ped)
+            : { ccId: null };
+        if (!esSimulacionNc && destCc.ccId) {
             const ccId = destCc.ccId;
 
             if (estabaPagado && eraTransferencia && payload.dejar_saldo_a_favor_vecino !== true) {
@@ -27265,11 +27510,13 @@ async function registrarPostventaClientePorToken(slug, trackingToken, payload = 
 
     const pedRes = await db.query(
         `SELECT npv.id, npv.nodo_id, npv.codigo_pedido, npv.estado_operativo,
+                COALESCE(npv.es_simulacion, false) AS es_simulacion,
                 npv.vecino_nombre, npv.vecino_telefono,
                 npv.cliente_confirmo_recepcion_at, npv.calificacion_estrellas,
                 npv.calificacion_comentario, npv.calificacion_at,
                 nm.slug, nm.slug AS nm_slug, nm.nombre_marca,
-                nm.gestor_nombre, nm.gestor_telefono
+                nm.gestor_nombre, nm.gestor_telefono,
+                COALESCE(nm.modo_prueba, false) AS nodo_modo_prueba
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
          WHERE npv.tracking_token = $1
@@ -30893,6 +31140,507 @@ async function archivarOActivarNodoMaestro(nodoId, activo = false) {
 }
 
 /**
+ * Lee el resumen actual de registros simulados en MODO_PRUEBA para un Nodo (100% solo lectura).
+ */
+async function obtenerResumenPurgaModoPruebaNodo(nodoId, runner = db) {
+    await asegurarEsquemaNodosBarriales();
+    const nid = Number(nodoId || 0);
+    if (!Number.isInteger(nid) || nid <= 0) {
+        const err = new Error('Identificador de Nodo inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const nodoRes = await runner.query(
+        `SELECT id, codigo_nodo, slug, nombre_marca, COALESCE(modo_prueba, false) AS modo_prueba,
+                modo_prueba_activado_at, modo_prueba_activado_por
+         FROM public.nodos_maestro
+         WHERE id = $1::int
+         LIMIT 1`,
+        [nid]
+    );
+    if (nodoRes.rows.length === 0) {
+        const err = new Error('Nodo no encontrado.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const nodo = nodoRes.rows[0];
+
+    const [
+        pedRes,
+        canRes,
+        liqRes,
+        movCcRes,
+        movVecRes,
+        propFraccRes,
+        propCombosRes,
+        evRes,
+        cartRes,
+        visRes,
+        vecRes,
+        archCompRes,
+        archPvRes
+    ] = await Promise.all([
+        runner.query('SELECT COUNT(*)::int AS cnt FROM public.nodos_pedidos_vecinos WHERE nodo_id = $1::int AND es_simulacion = true', [nid]),
+        runner.query('SELECT COUNT(*)::int AS cnt FROM public.nodos_lotes_estacion WHERE nodo_id = $1::int AND es_simulacion = true', [nid]),
+        runner.query('SELECT COUNT(*)::int AS cnt FROM public.nodos_liquidaciones_lote WHERE nodo_id = $1::int AND es_simulacion = true', [nid]),
+        runner.query('SELECT COUNT(*)::int AS cnt FROM public.nodos_movimientos_cta_cte WHERE nodo_id = $1::int AND es_simulacion = true', [nid]),
+        runner.query('SELECT COUNT(*)::int AS cnt FROM public.nodos_vecinos_movimientos_cc WHERE nodo_id = $1::int AND es_simulacion = true', [nid]),
+        runner.query('SELECT COUNT(*)::int AS cnt FROM public.nodos_propuestas_fracciones WHERE nodo_solicitante_id = $1::int AND es_simulacion = true', [nid]),
+        runner.query('SELECT COUNT(*)::int AS cnt FROM public.nodos_propuestas_combos WHERE nodo_solicitante_id = $1::int AND es_simulacion = true', [nid]),
+        runner.query('SELECT COUNT(*)::int AS cnt FROM public.nodos_tienda_eventos WHERE nodo_id = $1::int AND es_simulacion = true', [nid]),
+        runner.query('SELECT COUNT(*)::int AS cnt FROM public.nodos_tienda_carritos_activos WHERE nodo_id = $1::int AND es_simulacion = true', [nid]),
+        runner.query('SELECT COUNT(*)::int AS cnt FROM public.nodos_tienda_visitantes WHERE es_simulacion = true AND primer_nodo_id = $1::int AND ultimo_nodo_id = $1::int', [nid]),
+        runner.query(
+            `SELECT id, nombre_completo, telefono_whatsapp, telefono_normalizado, telefono_verificado_at
+             FROM public.nodos_vecinos
+             WHERE nodo_id = $1::int AND es_simulacion = true
+             ORDER BY telefono_verificado_at DESC NULLS LAST, id ASC`,
+            [nid]
+        ),
+        runner.query(
+            `SELECT COUNT(*)::int AS cnt
+             FROM public.nodos_pedidos_avisos_pago av
+             JOIN public.nodos_pedidos_vecinos npv ON npv.id = av.pedido_id
+             WHERE npv.nodo_id = $1::int AND npv.es_simulacion = true AND av.comprobante_filename IS NOT NULL`,
+            [nid]
+        ),
+        runner.query(
+            `SELECT COUNT(*)::int AS cnt
+             FROM public.nodos_postventa_feedback pv
+             JOIN public.nodos_pedidos_vecinos npv ON npv.id = pv.pedido_vecino_id
+             WHERE npv.nodo_id = $1::int AND npv.es_simulacion = true AND pv.foto_url IS NOT NULL`,
+            [nid]
+        )
+    ]);
+
+    const vecinosVerificados = [];
+    const vecinosNoVerificados = [];
+    for (const v of vecRes.rows) {
+        const item = {
+            id: Number(v.id),
+            nombre_completo: v.nombre_completo,
+            telefono_whatsapp: v.telefono_whatsapp || '',
+            telefono_normalizado: v.telefono_normalizado || '',
+            telefono_verificado_at: v.telefono_verificado_at || null
+        };
+        if (v.telefono_verificado_at) {
+            vecinosVerificados.push(item);
+        } else {
+            vecinosNoVerificados.push(item);
+        }
+    }
+
+    return {
+        nodo_id: Number(nodo.id),
+        codigo_nodo: nodo.codigo_nodo,
+        slug: nodo.slug,
+        nombre_marca: nodo.nombre_marca,
+        modo_prueba: Boolean(nodo.modo_prueba),
+        modo_prueba_activado_at: nodo.modo_prueba_activado_at || null,
+        modo_prueba_activado_por: nodo.modo_prueba_activado_por || null,
+        conteos: {
+            pedidos: Number(pedRes.rows[0]?.cnt || 0),
+            canastos: Number(canRes.rows[0]?.cnt || 0),
+            liquidaciones: Number(liqRes.rows[0]?.cnt || 0),
+            movimientos_cta_cte: Number(movCcRes.rows[0]?.cnt || 0),
+            movimientos_vecinos_cc: Number(movVecRes.rows[0]?.cnt || 0),
+            propuestas_fracciones: Number(propFraccRes.rows[0]?.cnt || 0),
+            propuestas_combos: Number(propCombosRes.rows[0]?.cnt || 0),
+            eventos_telemetria: Number(evRes.rows[0]?.cnt || 0),
+            carritos_activos: Number(cartRes.rows[0]?.cnt || 0),
+            visitantes_simulados: Number(visRes.rows[0]?.cnt || 0),
+            vecinos_verificados: vecinosVerificados.length,
+            vecinos_no_verificados: vecinosNoVerificados.length,
+            archivos_comprobantes: Number(archCompRes.rows[0]?.cnt || 0),
+            fotos_postventa: Number(archPvRes.rows[0]?.cnt || 0)
+        },
+        vecinos_verificados: vecinosVerificados,
+        vecinos_no_verificados: vecinosNoVerificados
+    };
+}
+
+/**
+ * Cambia el estado de MODO_PRUEBA (Sandbox) de un Nodo:
+ * - `activar: true` -> activa Modo Prueba de forma segura y auditable.
+ * - `activar: false` -> exige `confirmar_purga: true`, valida 0 vínculos externos reales (fail-safe),
+ *   purga atómicamente todas las entidades simuladas preservando catálogo/ofertas/branding,
+ *   con opción `conservar_vecinos_verificados` (default true) para conservar amigos cómplices/operadores
+ *   ya verificados por WhatsApp con saldo en $0,00.
+ */
+async function cambiarModoPruebaNodo(nodoId, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const nid = Number(nodoId || 0);
+    if (!Number.isInteger(nid) || nid <= 0) {
+        const err = new Error('Identificador de Nodo inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const activar = payload.activar === true || String(payload.activar).toLowerCase() === 'true';
+    const conservarVecinosVerificados = payload.conservar_vecinos_verificados !== false;
+    const actor = String(payload.actor || 'Administración LAMDA').trim().slice(0, 120) || 'Administración LAMDA';
+
+    if (activar) {
+        const client = await db.connect();
+        try {
+            await client.query('BEGIN');
+            const nRes = await client.query(
+                `SELECT id, codigo_nodo, slug, nombre_marca, COALESCE(modo_prueba, false) AS modo_prueba,
+                        modo_prueba_activado_at, modo_prueba_activado_por
+                 FROM public.nodos_maestro
+                 WHERE id = $1::int
+                 FOR UPDATE`,
+                [nid]
+            );
+            if (nRes.rows.length === 0) {
+                const err = new Error('Nodo no encontrado.');
+                err.statusCode = 404;
+                throw err;
+            }
+            const yaEstaba = Boolean(nRes.rows[0].modo_prueba);
+            const upd = await client.query(
+                `UPDATE public.nodos_maestro
+                 SET modo_prueba = true,
+                     modo_prueba_activado_at = COALESCE(modo_prueba_activado_at, NOW()),
+                     modo_prueba_activado_por = COALESCE(NULLIF($2::varchar, ''), modo_prueba_activado_por),
+                     updated_at = NOW()
+                 WHERE id = $1::int
+                 RETURNING id, codigo_nodo, slug, nombre_marca, modo_prueba, modo_prueba_activado_at, modo_prueba_activado_por`,
+                [nid, actor]
+            );
+            await client.query('COMMIT');
+            return {
+                ok: true,
+                nodo_id: nid,
+                ya_estaba_activo: yaEstaba,
+                ...upd.rows[0]
+            };
+        } catch (err) {
+            await client.query('ROLLBACK').catch(() => {});
+            throw err;
+        } finally {
+            client.release();
+        }
+    }
+
+    if (payload.confirmar_purga !== true) {
+        const resumenPre = await obtenerResumenPurgaModoPruebaNodo(nid);
+        const err = new Error('Para pasar el Nodo a ACTIVO debes confirmar explícitamente la purga de datos simulados (confirmar_purga: true).');
+        err.statusCode = 400;
+        err.code = 'CONFIRMACION_PURGA_REQUERIDA';
+        err.resumen_purga = resumenPre;
+        throw err;
+    }
+
+    const client = await db.connect();
+    let resumenFinalPurga = null;
+    let archivosComprobantesABorrar = [];
+    let fotosPostventaABorrar = [];
+    try {
+        await client.query('BEGIN');
+
+        const nRes = await client.query(
+            `SELECT id, codigo_nodo, slug, nombre_marca, COALESCE(modo_prueba, false) AS modo_prueba
+             FROM public.nodos_maestro
+             WHERE id = $1::int
+             FOR UPDATE`,
+            [nid]
+        );
+        if (nRes.rows.length === 0) {
+            const err = new Error('Nodo no encontrado.');
+            err.statusCode = 404;
+            throw err;
+        }
+
+        // 1. Chequeo Fail-Safe de invariantes ANTES de borrar una sola fila
+        const [invPedRes, invCanRes, invLiqRes, invBancoRes] = await Promise.all([
+            client.query(
+                `SELECT id, codigo_pedido
+                 FROM public.nodos_pedidos_vecinos
+                 WHERE nodo_id = $1::int
+                   AND es_simulacion = true
+                   AND (
+                       presupuesto_id_local IS NOT NULL
+                       OR factura_id IS NOT NULL
+                       OR movimiento_cc_id IS NOT NULL
+                       OR movimiento_pago_cc_id IS NOT NULL
+                       OR id_ruta_lamda IS NOT NULL
+                       OR COALESCE(stock_descontado_deposito, false) = true
+                       OR COALESCE(stock_descontado_fulfillment, false) = true
+                   )`,
+                [nid]
+            ),
+            client.query(
+                `SELECT id, codigo_canasto
+                 FROM public.nodos_lotes_estacion
+                 WHERE nodo_id = $1::int
+                   AND es_simulacion = true
+                   AND (presupuesto_id_local IS NOT NULL OR movimiento_cc_id IS NOT NULL)`,
+                [nid]
+            ),
+            client.query(
+                `SELECT id, codigo_liquidacion
+                 FROM public.nodos_liquidaciones_lote
+                 WHERE nodo_id = $1::int
+                   AND es_simulacion = true
+                   AND (movimiento_cc_id IS NOT NULL OR movimiento_cc_madre_id IS NOT NULL)`,
+                [nid]
+            ),
+            client.query(
+                `SELECT cb.id, cb.pedido_id
+                 FROM public.nodos_pedidos_cobros_banco cb
+                 JOIN public.nodos_pedidos_vecinos npv ON npv.id = cb.pedido_id
+                 WHERE npv.nodo_id = $1::int AND npv.es_simulacion = true`,
+                [nid]
+            )
+        ]);
+
+        if (invPedRes.rowCount > 0 || invCanRes.rowCount > 0 || invLiqRes.rowCount > 0 || invBancoRes.rowCount > 0) {
+            const err = new Error('Abortado: se detectó un vínculo externo real sobre registros marcados como simulación en este Nodo.');
+            err.statusCode = 409;
+            err.code = 'INVARIANTE_SANDBOX_VIOLADO';
+            err.details = {
+                pedidos: invPedRes.rows,
+                canastos: invCanRes.rows,
+                liquidaciones: invLiqRes.rows,
+                cobros_banco: invBancoRes.rows
+            };
+            throw err;
+        }
+
+        // 2. Recolectar IDs y rutas de archivos efímeros antes de borrar
+        const [simPedsRes, simCansRes, vecRealesAfRes, vecSimRes] = await Promise.all([
+            client.query('SELECT id FROM public.nodos_pedidos_vecinos WHERE nodo_id = $1::int AND es_simulacion = true', [nid]),
+            client.query('SELECT id FROM public.nodos_lotes_estacion WHERE nodo_id = $1::int AND es_simulacion = true', [nid]),
+            client.query(
+                `SELECT DISTINCT m.vecino_id
+                 FROM public.nodos_vecinos_movimientos_cc m
+                 JOIN public.nodos_vecinos v ON v.id = m.vecino_id
+                 WHERE m.nodo_id = $1::int
+                   AND COALESCE(v.es_simulacion, false) = false
+                   AND (
+                       m.es_simulacion = true
+                       OR m.pedido_vecino_id IN (SELECT id FROM public.nodos_pedidos_vecinos WHERE nodo_id = $1::int AND es_simulacion = true)
+                   )`,
+                [nid]
+            ),
+            client.query(
+                `SELECT id, (telefono_verificado_at IS NOT NULL) AS verificado
+                 FROM public.nodos_vecinos
+                 WHERE nodo_id = $1::int AND es_simulacion = true`,
+                [nid]
+            )
+        ]);
+
+        const simPedIds = simPedsRes.rows.map(r => Number(r.id));
+        const simCanIds = simCansRes.rows.map(r => Number(r.id));
+        const vecinosRealesAfectadosIds = vecRealesAfRes.rows.map(r => Number(r.vecino_id));
+        const vecinosVerificadosIds = vecSimRes.rows.filter(r => Boolean(r.verificado)).map(r => Number(r.id));
+        const vecinosNoVerificadosIds = vecSimRes.rows.filter(r => !r.verificado).map(r => Number(r.id));
+        const vecinosAConservarIds = conservarVecinosVerificados ? vecinosVerificadosIds : [];
+        const vecinosAPurgarIds = conservarVecinosVerificados
+            ? vecinosNoVerificadosIds
+            : vecSimRes.rows.map(r => Number(r.id));
+
+        if (simPedIds.length > 0) {
+            const [compRes, pvRes] = await Promise.all([
+                client.query(
+                    `SELECT pedido_id, comprobante_filename
+                     FROM public.nodos_pedidos_avisos_pago
+                     WHERE pedido_id = ANY($1::int[]) AND comprobante_filename IS NOT NULL`,
+                    [simPedIds]
+                ),
+                client.query(
+                    `SELECT foto_url
+                     FROM public.nodos_postventa_feedback
+                     WHERE pedido_vecino_id = ANY($1::int[]) AND foto_url IS NOT NULL`,
+                    [simPedIds]
+                )
+            ]);
+            archivosComprobantesABorrar = compRes.rows.map(r => ({
+                pedido_id: Number(r.pedido_id),
+                filename: String(r.comprobante_filename)
+            }));
+            fotosPostventaABorrar = pvRes.rows.map(r => String(r.foto_url));
+        }
+
+        // 3. Purga topológica explícita (hijos -> padres, cubriendo las 3 tablas sin ON DELETE CASCADE)
+        if (simPedIds.length > 0) {
+            await client.query('DELETE FROM public.nodos_pedidos_avisos_pago WHERE pedido_id = ANY($1::int[])', [simPedIds]);
+            await client.query('DELETE FROM public.nodos_pedidos_envios_postales WHERE pedido_id = ANY($1::int[])', [simPedIds]);
+            await client.query('DELETE FROM public.nodos_pedidos_eventos_tracking WHERE pedido_id = ANY($1::int[])', [simPedIds]);
+            await client.query('DELETE FROM public.nodos_postventa_feedback WHERE pedido_vecino_id = ANY($1::int[])', [simPedIds]);
+            await client.query('DELETE FROM public.nodos_pedidos_items WHERE pedido_id = ANY($1::int[])', [simPedIds]);
+        }
+
+        await client.query(
+            `DELETE FROM public.nodos_vecinos_movimientos_cc
+             WHERE nodo_id = $1::int
+               AND (
+                   es_simulacion = true
+                   OR ($2::int[] <> '{}' AND pedido_vecino_id = ANY($2::int[]))
+                   OR ($3::int[] <> '{}' AND lote_canasto_id = ANY($3::int[]))
+               )`,
+            [nid, simPedIds, simCanIds]
+        );
+        await client.query(
+            `DELETE FROM public.nodos_movimientos_cta_cte
+             WHERE nodo_id = $1::int
+               AND (
+                   es_simulacion = true
+                   OR ($2::int[] <> '{}' AND pedido_vecino_id = ANY($2::int[]))
+                   OR ($3::int[] <> '{}' AND lote_canasto_id = ANY($3::int[]))
+               )`,
+            [nid, simPedIds, simCanIds]
+        );
+
+        await client.query(
+            `UPDATE public.nodos_reparto_radar
+             SET activo = false, pedido_actual_id = NULL, updated_at = NOW()
+             WHERE nodo_id = $1::int`,
+            [nid]
+        );
+
+        const delPeds = await client.query('DELETE FROM public.nodos_pedidos_vecinos WHERE nodo_id = $1::int AND es_simulacion = true', [nid]);
+        const delLiqs = await client.query('DELETE FROM public.nodos_liquidaciones_lote WHERE nodo_id = $1::int AND es_simulacion = true', [nid]);
+        const delCans = await client.query('DELETE FROM public.nodos_lotes_estacion WHERE nodo_id = $1::int AND es_simulacion = true', [nid]);
+
+        await client.query(
+            `DELETE FROM public.nodos_propuestas_combos_items
+             WHERE propuesta_combo_id IN (
+                 SELECT id FROM public.nodos_propuestas_combos WHERE nodo_solicitante_id = $1::int AND es_simulacion = true
+             )`,
+            [nid]
+        );
+        const delPropCombos = await client.query('DELETE FROM public.nodos_propuestas_combos WHERE nodo_solicitante_id = $1::int AND es_simulacion = true', [nid]);
+        const delPropFracc = await client.query('DELETE FROM public.nodos_propuestas_fracciones WHERE nodo_solicitante_id = $1::int AND es_simulacion = true', [nid]);
+
+        const delEv = await client.query('DELETE FROM public.nodos_tienda_eventos WHERE nodo_id = $1::int AND es_simulacion = true', [nid]);
+        const delCart = await client.query('DELETE FROM public.nodos_tienda_carritos_activos WHERE nodo_id = $1::int AND es_simulacion = true', [nid]);
+
+        if (vecinosAConservarIds.length > 0) {
+            await client.query(
+                `UPDATE public.nodos_vecinos
+                 SET es_simulacion = false,
+                     saldo_actual = 0,
+                     saldo_custodia_lamda = 0,
+                     saldo_custodia_gestor = 0,
+                     updated_at = NOW()
+                 WHERE id = ANY($1::int[])`,
+                [vecinosAConservarIds]
+            );
+        }
+
+        let vecinosPurgadosCount = 0;
+        if (vecinosAPurgarIds.length > 0) {
+            await client.query(
+                `UPDATE public.nodos_tienda_visitantes
+                 SET vecino_id = NULL
+                 WHERE vecino_id = ANY($1::int[])`,
+                [vecinosAPurgarIds]
+            );
+            await client.query('DELETE FROM public.nodos_vecinos_domicilios WHERE vecino_id = ANY($1::int[])', [vecinosAPurgarIds]);
+            await client.query('DELETE FROM public.nodos_vecinos_movimientos_cc WHERE vecino_id = ANY($1::int[])', [vecinosAPurgarIds]);
+            const delVec = await client.query(
+                'DELETE FROM public.nodos_vecinos WHERE id = ANY($1::int[]) AND es_simulacion = true',
+                [vecinosAPurgarIds]
+            );
+            vecinosPurgadosCount = delVec.rowCount || 0;
+        }
+
+        const delVis = await client.query(
+            `DELETE FROM public.nodos_tienda_visitantes ntv
+             WHERE ntv.es_simulacion = true
+               AND ntv.primer_nodo_id = $1::int
+               AND ntv.ultimo_nodo_id = $1::int
+               AND NOT EXISTS (
+                   SELECT 1 FROM public.nodos_tienda_eventos e
+                   WHERE e.visitor_id = ntv.visitor_id
+                     AND COALESCE(e.es_simulacion, false) = false
+               )`,
+            [nid]
+        );
+
+        for (const vidReal of vecinosRealesAfectadosIds) {
+            await recalcularSaldoSubcuentaVecino(client, vidReal);
+        }
+
+        await client.query(
+            `UPDATE public.nodos_maestro
+             SET modo_prueba = false,
+                 updated_at = NOW()
+             WHERE id = $1::int`,
+            [nid]
+        );
+
+        await client.query('COMMIT');
+
+        resumenFinalPurga = {
+            pedidos_purgados: delPeds.rowCount || 0,
+            canastos_purgados: delCans.rowCount || 0,
+            liquidaciones_purgadas: delLiqs.rowCount || 0,
+            propuestas_fracciones_purgadas: delPropFracc.rowCount || 0,
+            propuestas_combos_purgadas: delPropCombos.rowCount || 0,
+            eventos_telemetria_purgados: delEv.rowCount || 0,
+            carritos_activos_purgados: delCart.rowCount || 0,
+            visitantes_simulados_purgados: delVis.rowCount || 0,
+            vecinos_simulados_purgados: vecinosPurgadosCount,
+            vecinos_verificados_conservados: vecinosAConservarIds.length
+        };
+    } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+    } finally {
+        client.release();
+    }
+
+    // 4. Post-commit best-effort cleanup de archivos efímeros en disco
+    let comprobantesEliminados = 0;
+    const baseCompDir = typeof pagosBancariosService.obtenerDirectorioComprobantesNodos === 'function'
+        ? pagosBancariosService.obtenerDirectorioComprobantesNodos()
+        : null;
+    if (baseCompDir && archivosComprobantesABorrar.length > 0) {
+        for (const item of archivosComprobantesABorrar) {
+            try {
+                const pedDir = path.join(baseCompDir, String(nid), String(item.pedido_id));
+                const fullPath = path.join(pedDir, item.filename);
+                if (fs.existsSync(fullPath)) {
+                    fs.unlinkSync(fullPath);
+                    comprobantesEliminados++;
+                }
+                if (fs.existsSync(pedDir) && fs.readdirSync(pedDir).length === 0) {
+                    fs.rmdirSync(pedDir);
+                }
+            } catch (_) {}
+        }
+    }
+
+    let fotosPostventaEliminadas = 0;
+    if (typeof nodosPostventaService.eliminarFotoPostventaNodoPorUrl === 'function') {
+        for (const url of fotosPostventaABorrar) {
+            try {
+                await nodosPostventaService.eliminarFotoPostventaNodoPorUrl(url);
+                fotosPostventaEliminadas++;
+            } catch (_) {}
+        }
+    }
+
+    return {
+        ok: true,
+        nodo_id: nid,
+        modo_prueba: false,
+        conservar_vecinos_verificados: conservarVecinosVerificados,
+        actor,
+        resumen_purga: {
+            ...resumenFinalPurga,
+            comprobantes_eliminados_disco: comprobantesEliminados,
+            fotos_postventa_eliminadas_disco: fotosPostventaEliminadas
+        }
+    };
+}
+
+/**
  * Eliminación transaccional segura de un único Nodo de Prueba,
  * habilitada EXCLUSIVAMENTE cuando LAMDA_MODO_LABORATORIO === 'true' y DB_NAME === 'etiquetas_pruebas'.
  * Protege estrictamente el Cliente Titular Madre y no altera otros Nodos ni clientes mayoristas.
@@ -31389,6 +32137,10 @@ async function registrarConsultaStockTiendaPublica(slug, payload = {}, reqMeta =
 async function listarClientesFinalesNodos(filtros = {}) {
     await asegurarEsquemaNodosBarriales();
 
+    const incluirSimulacion = filtros.incluir_simulacion === true || String(filtros.incluir_simulacion || '').toLowerCase() === 'true';
+    const whereVecinoSimSql = incluirSimulacion ? '' : 'AND COALESCE(v.es_simulacion, false) = false';
+    const wherePedidoSimSql = incluirSimulacion ? '' : 'AND COALESCE(npv.es_simulacion, false) = false';
+
     const modo = String(filtros.modo || 'FICHA_NODO').trim().toUpperCase() === 'PERSONA_360'
         ? 'PERSONA_360'
         : 'FICHA_NODO';
@@ -31516,6 +32268,7 @@ async function listarClientesFinalesNodos(filtros = {}) {
                 FROM public.nodos_pedidos_vecinos npv
                 WHERE npv.nodo_id = v.nodo_id
                   AND npv.vecino_id = v.id
+                  ${wherePedidoSimSql}
             ) ped ON true
             LEFT JOIN LATERAL (
                 SELECT
@@ -31532,6 +32285,7 @@ async function listarClientesFinalesNodos(filtros = {}) {
             ) dom ON true
             WHERE COALESCE(v.activo, true) = true
               AND COALESCE(nm.activo, true) = true
+              ${whereVecinoSimSql}
         ),
         vecinos_multi AS (
             SELECT
@@ -31593,7 +32347,7 @@ async function listarClientesFinalesNodos(filtros = {}) {
         SELECT nm.id, nm.slug, nm.nombre_marca, COALESCE(nm.color_primario, '#4f46e5') AS color_primario,
                COUNT(v.id)::int AS cantidad_vecinos
         FROM public.nodos_maestro nm
-        LEFT JOIN public.nodos_vecinos v ON v.nodo_id = nm.id AND COALESCE(v.activo, true) = true
+        LEFT JOIN public.nodos_vecinos v ON v.nodo_id = nm.id AND COALESCE(v.activo, true) = true ${whereVecinoSimSql}
         WHERE COALESCE(nm.activo, true) = true
         GROUP BY nm.id
         ORDER BY cantidad_vecinos DESC, nm.nombre_marca ASC
@@ -31933,6 +32687,8 @@ module.exports = {
     geocodificarDireccionArgentina,
     geocodificarInversoArgentina,
     archivarOActivarNodoMaestro,
+    obtenerResumenPurgaModoPruebaNodo,
+    cambiarModoPruebaNodo,
     eliminarNodoPruebaLaboratorio,
     asegurarEsquemaNodosBarriales,
     sincronizarHerenciaFiscalDesdeMadrePorId,

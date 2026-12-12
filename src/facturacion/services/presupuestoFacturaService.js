@@ -215,6 +215,9 @@ async function obtenerDatosPresupuesto(presupuestoId) {
         `;
         const nodoPedidoRes = await pool.query(nodoPedidoQuery, [presupuestoId]);
         const pedidoNodo = nodoPedidoRes.rows[0] || null;
+        if (pedidoNodo && Boolean(pedidoNodo.es_simulacion)) {
+            throw new Error(`Bloqueo Sandbox: el pedido #${pedidoNodo.codigo_pedido} pertenece a un Nodo en MODO_PRUEBA (es_simulacion = true) y no puede generar borradores ni comprobantes fiscales ARCA.`);
+        }
         let itemsNodo = [];
         let snapshotsB2C = null;
 

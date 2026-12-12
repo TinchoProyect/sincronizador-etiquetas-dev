@@ -16126,6 +16126,16 @@
         "numeric_scale": 2,
         "is_nullable": "NO",
         "column_default": "0.00"
+      },
+      "es_simulacion": {
+        "ordinal_position": 33,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
       }
     },
     "nodos_lotes_estacion": {
@@ -16448,6 +16458,16 @@
         "numeric_scale": 2,
         "is_nullable": "YES",
         "column_default": "0.00"
+      },
+      "es_simulacion": {
+        "ordinal_position": 33,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
       }
     },
     "nodos_maestro": {
@@ -17090,6 +17110,36 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "'{}'::jsonb"
+      },
+      "modo_prueba": {
+        "ordinal_position": 65,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      },
+      "modo_prueba_activado_at": {
+        "ordinal_position": 66,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "modo_prueba_activado_por": {
+        "ordinal_position": 67,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 120,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "nodos_movimientos_cta_cte": {
@@ -17202,6 +17252,16 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": "now()"
+      },
+      "es_simulacion": {
+        "ordinal_position": 12,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
       }
     },
     "nodos_ofertas_gestor": {
@@ -19876,6 +19936,16 @@
         "numeric_scale": null,
         "is_nullable": "YES",
         "column_default": null
+      },
+      "es_simulacion": {
+        "ordinal_position": 142,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
       }
     },
     "nodos_postventa_feedback": {
@@ -20210,6 +20280,26 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "now()"
+      },
+      "es_simulacion": {
+        "ordinal_position": 15,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      },
+      "simulacion_cotizacion_json": {
+        "ordinal_position": 16,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "nodos_propuestas_combos_items": {
@@ -20494,6 +20584,26 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "'NUEVA_FRACCION'::character varying"
+      },
+      "es_simulacion": {
+        "ordinal_position": 23,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      },
+      "simulacion_cotizacion_json": {
+        "ordinal_position": 24,
+        "data_type": "jsonb",
+        "udt_name": "jsonb",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "nodos_reglas_incidencias": {
@@ -20890,6 +21000,16 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "now()"
+      },
+      "es_simulacion": {
+        "ordinal_position": 21,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
       }
     },
     "nodos_tienda_eventos": {
@@ -21212,6 +21332,16 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "'CLIENTE'::character varying"
+      },
+      "es_simulacion": {
+        "ordinal_position": 33,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
       }
     },
     "nodos_tienda_visitantes": {
@@ -21494,6 +21624,16 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "'CLIENTE'::character varying"
+      },
+      "es_simulacion": {
+        "ordinal_position": 29,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
       }
     },
     "nodos_vecinos": {
@@ -21912,6 +22052,26 @@
         "data_type": "character varying",
         "udt_name": "varchar",
         "character_maximum_length": 30,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "es_simulacion": {
+        "ordinal_position": 43,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
+      },
+      "telefono_verificado_at": {
+        "ordinal_position": 44,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
         "numeric_precision": null,
         "numeric_scale": null,
         "is_nullable": "YES",
@@ -22400,6 +22560,16 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "'APLICADO'::character varying"
+      },
+      "es_simulacion": {
+        "ordinal_position": 16,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
       }
     },
     "ordenes_compra": {
@@ -29917,14 +30087,15 @@
       "index_name": "unq_nodo_ventana_canasto",
       "is_primary": false,
       "is_unique": true,
-      "index_def": "CREATE UNIQUE INDEX unq_nodo_ventana_canasto ON public.nodos_lotes_estacion USING btree (nodo_id, fecha_entrega_label)",
+      "index_def": "CREATE UNIQUE INDEX unq_nodo_ventana_canasto ON public.nodos_lotes_estacion USING btree (nodo_id, fecha_entrega_label, es_simulacion)",
       "index_predicate": "",
       "key_columns": [
         "nodo_id",
-        "fecha_entrega_label"
+        "fecha_entrega_label",
+        "es_simulacion"
       ],
       "has_expression_key": false,
-      "sig": "nodos_lotes_estacion::(nodo_id, fecha_entrega_label)[pred=]"
+      "sig": "nodos_lotes_estacion::(nodo_id, fecha_entrega_label, es_simulacion)[pred=]"
     },
     {
       "table_name": "nodos_maestro",

@@ -18,6 +18,10 @@ const fs = require('fs');
 const path = require('path');
 const { createCanvas, loadImage } = require('canvas');
 const db = require('../config/database');
+const {
+    CANALES_COMUNICACION_NODOS,
+    debeInterceptarComunicacionSandbox
+} = require('../utils/nodosSandboxPolicy');
 
 const _logoImageCache = new Map();
 
@@ -190,7 +194,8 @@ async function obtenerDatosReciboMarcaBlanca(pedidoId, runner = null) {
                 nm.logo_original_base64,
                 nm.perfil_operativo,
                 nm.modulos_activos,
-                nm.config_retiro_local
+                nm.config_retiro_local,
+                COALESCE(nm.modo_prueba, false) AS nodo_modo_prueba
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
          WHERE npv.id = $1::int
@@ -274,6 +279,8 @@ async function obtenerDatosReciboMarcaBlanca(pedidoId, runner = null) {
     return {
         pedido_id: Number(ped.id),
         nodo_id: Number(ped.nodo_id),
+        es_simulacion: Boolean(ped.es_simulacion),
+        nodo_modo_prueba: Boolean(ped.nodo_modo_prueba),
         nodo_slug: ped.nodo_slug || '',
         codigo_pedido: String(ped.codigo_pedido || '').trim(),
         tracking_token: ped.tracking_token || null,
@@ -669,6 +676,7 @@ async function despacharReciboMarcaBlancaWhatsApp(pedidoId, opciones = {}) {
         attempted: true,
         ok: false,
         simulated: false,
+        simulated_sandbox: false,
         modo_laboratorio: esModoLaboratorioRecibos(),
         numero_recibo: datos.numero_recibo,
         codigo_pedido: datos.codigo_pedido,
@@ -685,7 +693,16 @@ async function despacharReciboMarcaBlancaWhatsApp(pedidoId, opciones = {}) {
         error: null
     };
 
-    if (!telefonoNorm || telefonoNorm.replace(/\D/g, '').length < 10) {
+    if (debeInterceptarComunicacionSandbox({
+        esSimulacion: datos.es_simulacion,
+        modoPruebaNodo: datos.nodo_modo_prueba,
+        canal: CANALES_COMUNICACION_NODOS.OPERATIVO_RECIBO
+    })) {
+        detalleEnvio.attempted = false;
+        detalleEnvio.ok = true;
+        detalleEnvio.simulated = true;
+        detalleEnvio.simulated_sandbox = true;
+    } else if (!telefonoNorm || telefonoNorm.replace(/\D/g, '').length < 10) {
         detalleEnvio.attempted = false;
         detalleEnvio.error = 'El cliente no registra un número móvil válido para envío por WhatsApp.';
     } else {

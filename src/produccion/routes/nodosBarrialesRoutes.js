@@ -777,6 +777,44 @@ router.put('/maestro/:id/estado', async (req, res) => {
 });
 
 /**
+ * GET /api/produccion/nodos/maestro/:id/modo-prueba/resumen-purga
+ * Consulta en solo lectura del estado MODO_PRUEBA y conteo de entidades simuladas antes de activar el Nodo.
+ */
+router.get('/maestro/:id/modo-prueba/resumen-purga', bloquearEnDominioPublicoTienda, bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const resumen = await nodosService.obtenerResumenPurgaModoPruebaNodo(req.params.id);
+        res.json({ ok: true, ...resumen });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error consultando resumen de purga MODO_PRUEBA:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * POST /api/produccion/nodos/maestro/:id/modo-prueba
+ * Activa MODO_PRUEBA o pasa el Nodo a ACTIVO con purga atómica transaccional.
+ */
+router.post('/maestro/:id/modo-prueba', bloquearEnDominioPublicoTienda, bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const resultado = await nodosService.cambiarModoPruebaNodo(req.params.id, req.body || {});
+        res.json(resultado);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error cambiando estado MODO_PRUEBA del Nodo:', error);
+        const bodyErr = { ok: false, error: error.message };
+        if (error.code) bodyErr.code = error.code;
+        if (error.resumen_purga) bodyErr.resumen_purga = error.resumen_purga;
+        if (error.details) bodyErr.details = error.details;
+        res.status(error.statusCode || 400).json(bodyErr);
+    }
+});
+
+/**
  * DELETE /api/produccion/nodos/maestro/:id
  * Eliminación transaccional segura de un Nodo de Prueba (EXCLUSIVA DE MODO LABORATORIO)
  */
@@ -2755,7 +2793,8 @@ router.post('/deposito/imprimir-zpl', bloquearEnHostPublicoTienda, async (req, r
         const resultado = await nodosService.imprimirZplNodosEnZebra({
             zpl: req.body?.zpl,
             tipoEtiqueta: req.body?.tipo_etiqueta || 'ETIQUETA_NODO_ZPL',
-            descripcion: req.body?.descripcion || ''
+            descripcion: req.body?.descripcion || '',
+            esSimulacion: Boolean(req.body?.es_simulacion)
         });
         res.json({ ok: true, despacho: resultado });
     } catch (error) {
