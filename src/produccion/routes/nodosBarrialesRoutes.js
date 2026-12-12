@@ -821,6 +821,196 @@ router.post('/maestro/:id/modo-prueba', bloquearEnDominioPublicoTienda, bloquear
     }
 });
 
+// ============================================================================
+// MOTOR DE SIMULACIÓN 1-CLIC Y PROPUESTAS SIMULADAS (EXCLUSIVO MODO_PRUEBA)
+// ============================================================================
+
+function responderErrorSimulacionNodo(res, tag, error) {
+    console.error(`❌ [NodosRoutes] ${tag}:`, error);
+    const body = { ok: false, error: error.message };
+    if (error.code) body.code = error.code;
+    return res.status(error.statusCode || 400).json(body);
+}
+
+// --- Rutas Internas de Administración LAMDA (bloqueadas en host público) ---
+router.post('/simulacion/pedidos/:id/accion', bloquearEnDominioPublicoTienda, bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const resultado = await nodosService.ejecutarAccionSimuladaPedido(req.params.id, req.body?.accion, {
+            ...(req.body || {}),
+            origen: 'ADMIN'
+        });
+        res.json(resultado);
+    } catch (error) {
+        responderErrorSimulacionNodo(res, 'POST /simulacion/pedidos/:id/accion', error);
+    }
+});
+
+router.post('/simulacion/canastos/:id/accion', bloquearEnDominioPublicoTienda, bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const resultado = await nodosService.ejecutarAccionSimuladaCanasto(req.params.id, req.body?.accion, {
+            ...(req.body || {}),
+            origen: 'ADMIN'
+        });
+        res.json(resultado);
+    } catch (error) {
+        responderErrorSimulacionNodo(res, 'POST /simulacion/canastos/:id/accion', error);
+    }
+});
+
+router.post('/simulacion/nodos/:nodoId/liquidar', bloquearEnDominioPublicoTienda, bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const resultado = await nodosService.ejecutarCierreLiquidacionSimuladaNodo(req.params.nodoId, {
+            ...(req.body || {}),
+            origen: 'ADMIN'
+        });
+        res.json(resultado);
+    } catch (error) {
+        responderErrorSimulacionNodo(res, 'POST /simulacion/nodos/:nodoId/liquidar', error);
+    }
+});
+
+router.get('/simulacion/nodos/:nodoId/ganancias', bloquearEnDominioPublicoTienda, bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const resultado = await nodosService.obtenerSimuladorGananciasModoPrueba(req.params.nodoId, { origen: 'ADMIN' });
+        res.json(resultado);
+    } catch (error) {
+        responderErrorSimulacionNodo(res, 'GET /simulacion/nodos/:nodoId/ganancias', error);
+    }
+});
+
+router.post('/simulacion/propuestas/:id/resolver', bloquearEnDominioPublicoTienda, bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const resultado = await nodosService.cotizarYAprobarPropuestaFraccionSimulada(req.params.id, req.body || {}, {
+            origen: 'ADMIN'
+        });
+        res.json(resultado);
+    } catch (error) {
+        responderErrorSimulacionNodo(res, 'POST /simulacion/propuestas/:id/resolver', error);
+    }
+});
+
+router.post('/simulacion/propuestas-combos/:id/resolver', bloquearEnDominioPublicoTienda, bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const resultado = await nodosService.cotizarYAprobarPropuestaComboSimulada(req.params.id, req.body || {}, {
+            origen: 'ADMIN'
+        });
+        res.json(resultado);
+    } catch (error) {
+        responderErrorSimulacionNodo(res, 'POST /simulacion/propuestas-combos/:id/resolver', error);
+    }
+});
+
+// --- Rutas de Auto-Simulación del Gestor (estrictamente MODO_PRUEBA = true -> 403 si ACTIVO) ---
+function validarNodoGestorSimulacion(req, res) {
+    if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+        res.status(403).json({ ok: false, code: 'NODO_NO_AUTORIZADO', error: 'No autorizado para simular operaciones de otro Nodo.' });
+        return false;
+    }
+    return true;
+}
+
+router.post('/gestor/:nodoId/simulacion/pedidos/:pedidoId/accion', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (!validarNodoGestorSimulacion(req, res)) return;
+        const resultado = await nodosService.ejecutarAccionSimuladaPedido(req.params.pedidoId, req.body?.accion, {
+            ...(req.body || {}),
+            origen: 'GESTOR',
+            nodo_id_restringido: Number(req.params.nodoId),
+            actor: req.body?.actor || req.gestorAuthCtx?.nombre_completo || req.nodoAuth?.gestor_nombre || 'Auto-simulación Gestor'
+        });
+        res.json(resultado);
+    } catch (error) {
+        responderErrorSimulacionNodo(res, 'POST /gestor/:nodoId/simulacion/pedidos/:pedidoId/accion', error);
+    }
+});
+
+router.post('/gestor/:nodoId/simulacion/canastos/:canastoId/accion', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (!validarNodoGestorSimulacion(req, res)) return;
+        const resultado = await nodosService.ejecutarAccionSimuladaCanasto(req.params.canastoId, req.body?.accion, {
+            ...(req.body || {}),
+            origen: 'GESTOR',
+            nodo_id_restringido: Number(req.params.nodoId),
+            actor: req.body?.actor || req.gestorAuthCtx?.nombre_completo || req.nodoAuth?.gestor_nombre || 'Auto-simulación Gestor'
+        });
+        res.json(resultado);
+    } catch (error) {
+        responderErrorSimulacionNodo(res, 'POST /gestor/:nodoId/simulacion/canastos/:canastoId/accion', error);
+    }
+});
+
+router.post('/gestor/:nodoId/simulacion/liquidar', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (!validarNodoGestorSimulacion(req, res)) return;
+        const resultado = await nodosService.ejecutarCierreLiquidacionSimuladaNodo(req.params.nodoId, {
+            ...(req.body || {}),
+            origen: 'GESTOR',
+            nodo_id_restringido: Number(req.params.nodoId),
+            actor: req.body?.actor || req.gestorAuthCtx?.nombre_completo || req.nodoAuth?.gestor_nombre || 'Auto-simulación Gestor'
+        });
+        res.json(resultado);
+    } catch (error) {
+        responderErrorSimulacionNodo(res, 'POST /gestor/:nodoId/simulacion/liquidar', error);
+    }
+});
+
+router.get('/gestor/:nodoId/simulacion/ganancias', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (!validarNodoGestorSimulacion(req, res)) return;
+        const resultado = await nodosService.obtenerSimuladorGananciasModoPrueba(req.params.nodoId, {
+            origen: 'GESTOR',
+            nodo_id_restringido: Number(req.params.nodoId)
+        });
+        res.json(resultado);
+    } catch (error) {
+        responderErrorSimulacionNodo(res, 'GET /gestor/:nodoId/simulacion/ganancias', error);
+    }
+});
+
+router.post('/gestor/:nodoId/simulacion/propuestas/:id/resolver', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (!validarNodoGestorSimulacion(req, res)) return;
+        const resultado = await nodosService.cotizarYAprobarPropuestaFraccionSimulada(req.params.id, req.body || {}, {
+            origen: 'GESTOR',
+            nodo_id_restringido: Number(req.params.nodoId)
+        });
+        res.json(resultado);
+    } catch (error) {
+        responderErrorSimulacionNodo(res, 'POST /gestor/:nodoId/simulacion/propuestas/:id/resolver', error);
+    }
+});
+
+router.post('/gestor/:nodoId/simulacion/propuestas-combos/:id/resolver', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (!validarNodoGestorSimulacion(req, res)) return;
+        const resultado = await nodosService.cotizarYAprobarPropuestaComboSimulada(req.params.id, req.body || {}, {
+            origen: 'GESTOR',
+            nodo_id_restringido: Number(req.params.nodoId)
+        });
+        res.json(resultado);
+    } catch (error) {
+        responderErrorSimulacionNodo(res, 'POST /gestor/:nodoId/simulacion/propuestas-combos/:id/resolver', error);
+    }
+});
+
 /**
  * DELETE /api/produccion/nodos/maestro/:id
  * Eliminación transaccional segura de un Nodo de Prueba (EXCLUSIVA DE MODO LABORATORIO)

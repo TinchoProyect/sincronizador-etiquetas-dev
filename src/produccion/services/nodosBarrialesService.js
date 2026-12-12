@@ -12580,6 +12580,8 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
                     npf.ingrediente_sugerido_id, npf.flujo_sugerido,
                     npf.articulo_bunker_sugerido_codigo, npf.kilos_sugeridos, npf.precio_objetivo_vecino,
                     npf.comentario_gestor, npf.estado, npf.respuesta_lamda, npf.created_at,
+                    COALESCE(npf.es_simulacion, false) AS es_simulacion,
+                    npf.simulacion_cotizacion_json,
                     ing.codigo AS ingrediente_codigo, ing.nombre AS ingrediente_nombre
              FROM public.nodos_propuestas_fracciones npf
              LEFT JOIN public.bunker_familias bf ON bf.id = npf.familia_bunker_id
@@ -18829,18 +18831,21 @@ async function armarTodasBolsasDeCanasto(canastoId, payload = {}) {
 
     const operario = String(payload.operario || 'Equipo Depósito').trim();
     const empaqueResultados = [];
+    let esSimulacionCanastoArm = false;
 
     const client = await db.connect();
     try {
         await client.query('BEGIN');
 
         const canNodoRes = await client.query(
-            `SELECT nle.id, nm.slug AS nodo_slug, nm.perfil_operativo, nm.modulos_activos, nm.config_empaque
+            `SELECT nle.id, COALESCE(nle.es_simulacion, false) AS es_simulacion,
+                    nm.slug AS nodo_slug, nm.perfil_operativo, nm.modulos_activos, nm.config_empaque
              FROM public.nodos_lotes_estacion nle
              JOIN public.nodos_maestro nm ON nm.id = nle.nodo_id
              WHERE nle.id = $1::int LIMIT 1`,
             [Number(canastoId)]
         );
+        esSimulacionCanastoArm = Boolean(canNodoRes.rows[0]?.es_simulacion);
         const modCan = resolverModulosActivosNodo(canNodoRes.rows[0] || {});
         const secuenciaListoCanasto = modCan.abastecimiento_modo === 'camioneta_lamda'
             ? 'Pedido_Listo'
@@ -18899,7 +18904,9 @@ async function armarTodasBolsasDeCanasto(canastoId, payload = {}) {
     }
 
     await sincronizarCanastosEstacionNodos();
-    await sincronizarNodosConCircuitoOperativoLamda(null, { canastoId: Number(canastoId) });
+    if (!esSimulacionCanastoArm) {
+        await sincronizarNodosConCircuitoOperativoLamda(null, { canastoId: Number(canastoId) });
+    }
     const etiquetaCanasto = await generarEtiquetaQrMaestroCanasto(canastoId);
     await sincronizarCanastosEstacionNodos();
     const tablero = await obtenerTableroMesaArmadoDeposito();
@@ -20231,9 +20238,13 @@ async function conciliarPagoPedidoVecino(pedidoId, payload = {}) {
 
     const forzarEfectivo = String(payload.medio_pago || '').toUpperCase() === 'EFECTIVO';
     if (!forzarEfectivo) {
-        const chkMedio = await db.query('SELECT medio_pago FROM public.nodos_pedidos_vecinos WHERE id = $1 LIMIT 1', [Number(pedidoId)]);
+        const chkMedio = await db.query(
+            'SELECT medio_pago, COALESCE(es_simulacion, false) AS es_simulacion FROM public.nodos_pedidos_vecinos WHERE id = $1 LIMIT 1',
+            [Number(pedidoId)]
+        );
         const esPedEfectivo = String(chkMedio.rows[0]?.medio_pago || '').toUpperCase() === 'EFECTIVO';
-        if (!esPedEfectivo) {
+        const esPedSimulacion = Boolean(chkMedio.rows[0]?.es_simulacion);
+        if (!esPedEfectivo && (!esPedSimulacion || Boolean(payload.movimiento_bancario_id))) {
             await pagosBancariosService.conciliarCreditosBancariosNodos(
                 {
                     pedido_id: Number(pedidoId),
@@ -20433,11 +20444,21 @@ async function conciliarPagoPedidoVecino(pedidoId, payload = {}) {
                      impactado_cta_cte_pago = true,
                      reserva_stock_estado = CASE WHEN $5::boolean THEN 'SIMULADA' ELSE 'CONFIRMADA' END,
                      reserva_stock_expira_at = NULL,
-                     movimiento_pago_cc_id = CASE WHEN $5::boolean THEN NULL ELSE $3 END,
+                     movimiento_pago_cc_id = CASE WHEN $5::boolean THEN NULL::bigint ELSE $3::bigint END,
                      updated_at = NOW()
                  WHERE id = $4`,
                 [titularNorm, referencia, movCcFacturaId, ped.id, esSimulacionPed]
             );
+            if (esSimulacionPed) {
+                await client.query(
+                    `UPDATE public.nodos_pedidos_avisos_pago
+                     SET estado_aviso = 'CONCILIADO_SIMULADO',
+                         updated_at = NOW()
+                     WHERE pedido_id = $1::int
+                       AND UPPER(COALESCE(estado_aviso, '')) IN ('PENDIENTE_REVISION', 'PENDIENTE', '')`,
+                    [ped.id]
+                );
+            }
         } else {
             // 2. EFECTIVO COBRADO EN MANO POR EL GESTOR AL ENTREGAR AL VECINO
             const referencia = String(payload.comprobante_referencia || `REC-EFVO-${ped.codigo_pedido}`).trim();
@@ -20903,6 +20924,7 @@ async function marcarEmpaqueFulfillmentPedido(pedidoId, payload = {}) {
 
     const desmarcar = Boolean(payload.desmarcar);
     const operario = String(payload.operario || 'Mesa Fulfillment LAMDA').trim();
+    let esSimulacionEmpaque = false;
 
     const client = await db.connect();
     try {
@@ -20922,6 +20944,7 @@ async function marcarEmpaqueFulfillmentPedido(pedidoId, payload = {}) {
             throw err;
         }
         const ped = pedRes.rows[0];
+        esSimulacionEmpaque = Boolean(ped.es_simulacion);
         const estOp = String(ped.estado_operativo || '').toUpperCase();
 
         if (estOp === 'ANULADO') {
@@ -20991,7 +21014,9 @@ async function marcarEmpaqueFulfillmentPedido(pedidoId, payload = {}) {
         client.release();
     }
 
-    await sincronizarNodosConCircuitoOperativoLamda(null, { pedidoId: pid });
+    if (!esSimulacionEmpaque) {
+        await sincronizarNodosConCircuitoOperativoLamda(null, { pedidoId: pid });
+    }
     const etiqueta = desmarcar ? null : await generarEtiquetaFulfillmentMarcaBlanca(pid);
     const tablero = await obtenerTableroMesaArmadoDeposito();
     return { etiqueta, tablero };
@@ -21349,7 +21374,7 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
         await client.query(
             `UPDATE public.nodos_pedidos_vecinos
              SET debito_cta_cte_registrado = true,
-                 movimiento_cc_id = CASE WHEN $17::boolean THEN NULL ELSE $1 END,
+                 movimiento_cc_id = CASE WHEN $17::boolean THEN NULL::bigint ELSE $1::bigint END,
                  costo_flete_lamda = $2,
                  ganancia_total_gestor = $3,
                  alicuota_iva_margen_pct = $5,
@@ -21410,7 +21435,7 @@ async function ejecutarAsientoDespachoFulfillment(client, ped, epActual, guiaRes
         await client.query(
             `UPDATE public.nodos_pedidos_vecinos
              SET debito_cta_cte_registrado = true,
-                 movimiento_cc_id = CASE WHEN $17::boolean THEN NULL ELSE $1 END,
+                 movimiento_cc_id = CASE WHEN $17::boolean THEN NULL::bigint ELSE $1::bigint END,
                  costo_flete_lamda = $2,
                  ganancia_total_gestor = $3,
                  alicuota_iva_margen_pct = $5,
@@ -21929,7 +21954,7 @@ async function obtenerRotuloCarrierFulfillment(pedidoId, opts = {}) {
     }
 
     const epRes = await db.query(
-        `SELECT ep.*, npv.codigo_pedido, nm.nombre_marca
+        `SELECT ep.*, npv.codigo_pedido, COALESCE(npv.es_simulacion, false) AS es_simulacion, nm.nombre_marca
          FROM public.nodos_pedidos_envios_postales ep
          JOIN public.nodos_pedidos_vecinos npv ON npv.id = ep.pedido_id
          JOIN public.nodos_maestro nm ON nm.id = ep.nodo_id
@@ -21960,7 +21985,42 @@ async function obtenerRotuloCarrierFulfillment(pedidoId, opts = {}) {
             numero_tracking: ep.numero_tracking,
             formato: fmt,
             mime: fmt === 'PDF' ? 'application/pdf' : 'application/x-zpl',
-            ...(fmt === 'PDF' ? { pdf_base64: ep.rotulo_contenido } : { zpl: ep.rotulo_contenido })
+            ...(fmt === 'PDF' ? { pdf_base64: ep.rotulo_contenido } : { zpl: ep.rotulo_contenido }),
+            simulado_sandbox: Boolean(ep.es_simulacion)
+        };
+    }
+
+    if (Boolean(ep.es_simulacion)) {
+        const zplSample = [
+            '^XA',
+            '^CI28',
+            '^FO30,30^GB750,560,3^FS',
+            `^FO50,55^A0N,34,34^FDMODO PRUEBA - SIN VALIDEZ POSTAL^FS`,
+            `^FO50,105^A0N,28,28^FDTienda: ${String(ep.nombre_marca || 'Tienda').replace(/[^\x20-\x7E]/g, '')}^FS`,
+            `^FO50,145^A0N,26,26^FDPedido: ${String(ep.codigo_pedido || '')} | Guia: ${String(ep.numero_tracking || '')}^FS`,
+            `^FO50,185^A0N,24,24^FDDestinatario: ${String(ep.destinatario_nombre || '').replace(/[^\x20-\x7E]/g, '')}^FS`,
+            `^FO50,220^A0N,24,24^FDDestino: ${String(ep.localidad_nombre || '').replace(/[^\x20-\x7E]/g, '')} (CP ${String(ep.cp_destino || '')})^FS`,
+            '^XZ'
+        ].join('\n');
+        await db.query(
+            `UPDATE public.nodos_pedidos_envios_postales
+             SET rotulo_formato = 'ZPL',
+                 rotulo_contenido = $1,
+                 updated_at = NOW()
+             WHERE id = $2::int`,
+            [zplSample, ep.id]
+        );
+        return {
+            ok: true,
+            desde_cache: false,
+            pedido_id: pid,
+            codigo_pedido: ep.codigo_pedido,
+            numero_tracking: ep.numero_tracking,
+            formato: 'ZPL',
+            mime: 'application/x-zpl',
+            zpl: zplSample,
+            simulado_lab: true,
+            simulado_sandbox: true
         };
     }
 
@@ -28291,8 +28351,8 @@ function extraerCodigoPedidoDesdeQrRetiro(rawInput = '') {
         return { codigo_pedido: '', token_prefijo: null, tracking_token: urlMatch[1] };
     }
 
-    // Etiqueta ZPL de mostrador: NB-1024-H1
-    const zplMatch = txt.replace(/^#+/, '').match(/^([A-Z]{2,5}-\d+(?:-\d+)?)-H\d+$/i);
+    // Etiqueta ZPL de mostrador: NB-1024-H1 o SIM-NB-1001-H1
+    const zplMatch = txt.replace(/^#+/, '').match(/^((?:SIM-)?[A-Z]{2,5}-\d+(?:-\d+)?)-H\d+$/i);
     if (zplMatch) {
         return { codigo_pedido: zplMatch[1].toUpperCase(), token_prefijo: null, tracking_token: null };
     }
@@ -33312,6 +33372,22 @@ module.exports = {
     esComboHabilitadoParaNodo,
     calcularPrecioYGananciaNetaOfertaNodo,
     normalizarAlicuotaFiscalNodo,
+    asegurarEsquemaNodosBarriales,
+    registrarTransicionHitoPedidoVecino,
+    calcularEstructuraCostosNodo,
+    previsualizarAnatomiaCotizacionNodo,
+    desglosarRetencionFiscalExcedente,
+    resolverModulosActivosNodo,
+    resolverIngredientePorRolDeterminista,
+    obtenerEscalaMargenLamdaPeso,
+    resolverMargenLamdaPorPeso,
+    ejecutarAsientoDespachoFulfillment,
+    ejecutarAccionSimuladaPedido: (...args) => require('./nodosSimulacionService').ejecutarAccionSimuladaPedido(...args),
+    ejecutarAccionSimuladaCanasto: (...args) => require('./nodosSimulacionService').ejecutarAccionSimuladaCanasto(...args),
+    ejecutarCierreLiquidacionSimuladaNodo: (...args) => require('./nodosSimulacionService').ejecutarCierreLiquidacionSimuladaNodo(...args),
+    cotizarYAprobarPropuestaFraccionSimulada: (...args) => require('./nodosSimulacionService').cotizarYAprobarPropuestaFraccionSimulada(...args),
+    cotizarYAprobarPropuestaComboSimulada: (...args) => require('./nodosSimulacionService').cotizarYAprobarPropuestaComboSimulada(...args),
+    obtenerSimuladorGananciasModoPrueba: (...args) => require('./nodosSimulacionService').obtenerSimuladorGananciasModoPrueba(...args),
     obtenerResumenNodosEscalable: (...args) => require('./nodosGobernanzaEscalableService').obtenerResumenNodosEscalable(...args),
     obtenerCatalogoNodosEscalable: (...args) => require('./nodosGobernanzaEscalableService').obtenerCatalogoNodosEscalable(...args),
     cambiarEstadoActivoCatalogoNodo: (...args) => require('./nodosGobernanzaEscalableService').cambiarEstadoActivoCatalogoNodo(...args),

@@ -76,7 +76,11 @@ const PUBLIC_NODOS_API_ALLOWLIST = [
 
     // Liquidación del Gestor (autenticado por token en backend; conciliación Galicia interna sigue bloqueada)
     { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/liquidacion\/tablero\/?$/i, scope: 'GESTOR_TOKEN' },
-    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/liquidacion\/pedidos\/\d+\/conciliar-pago\/?$/i, scope: 'GESTOR_TOKEN' }
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/liquidacion\/pedidos\/\d+\/conciliar-pago\/?$/i, scope: 'GESTOR_TOKEN' },
+
+    // Auto-Simulación en MODO_PRUEBA del Gestor (servicio valida estrictamente modo_prueba === true -> 403 si ACTIVO)
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/simulacion\/(?:pedidos\/\d+\/accion|canastos\/\d+\/accion|liquidar|propuestas(?:-combos)?\/\d+\/resolver)\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/simulacion\/ganancias\/?$/i, scope: 'GESTOR_TOKEN' }
 ];
 
 function esApiPublicaNodoPermitida(method = 'GET', pathStr = '') {
