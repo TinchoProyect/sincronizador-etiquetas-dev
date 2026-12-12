@@ -1862,7 +1862,8 @@ async function obtenerFichaDetalleNodo(idOrSlug, { calcularProximaEntregaFn = nu
     const [movInternosRes, canastosRes, liquidacionesRes, remitosRes, pedidosRes] = await Promise.all([
         db.query(
             `SELECT id, lote_canasto_id, pedido_vecino_id, tipo_movimiento, signo,
-                    monto, saldo_resultante, concepto, referencia_externa, created_at
+                    monto, saldo_resultante, concepto, referencia_externa,
+                    COALESCE(es_simulacion, false) AS es_simulacion, created_at
              FROM public.nodos_movimientos_cta_cte
              WHERE nodo_id = $1::int
              ORDER BY id DESC
@@ -1875,7 +1876,7 @@ async function obtenerFichaDetalleNodo(idOrSlug, { calcularProximaEntregaFn = nu
                     total_base_lamda, total_venta_vecinos, ganancia_estimada_gestor,
                     debito_cta_cte_registrado, movimiento_cc_id, liquidacion_cerrada,
                     liquidacion_id, presupuesto_id_local, id_presupuesto_ext,
-                    secuencia_operativa_lamda, created_at
+                    secuencia_operativa_lamda, COALESCE(es_simulacion, false) AS es_simulacion, created_at
              FROM public.nodos_lotes_estacion
              WHERE nodo_id = $1::int
              ORDER BY id DESC
@@ -1883,7 +1884,8 @@ async function obtenerFichaDetalleNodo(idOrSlug, { calcularProximaEntregaFn = nu
             [nodoId]
         ),
         db.query(
-            `SELECT nll.*, nle.codigo_canasto, nle.fecha_entrega_label
+            `SELECT nll.*, COALESCE(nll.es_simulacion, false) AS es_simulacion,
+                    nle.codigo_canasto, nle.fecha_entrega_label
              FROM public.nodos_liquidaciones_lote nll
              LEFT JOIN public.nodos_lotes_estacion nle ON nle.id = nll.lote_canasto_id
              WHERE nll.nodo_id = $1::int
@@ -1932,6 +1934,7 @@ async function obtenerFichaDetalleNodo(idOrSlug, { calcularProximaEntregaFn = nu
                     npv.ventana_estimada_desde, npv.ventana_estimada_hasta, npv.ventana_estimada_label,
                     npv.entregado_a_tercero, npv.entrega_tercero_json, npv.foto_entrega_url,
                     npv.cliente_confirmo_recepcion_at, npv.calificacion_estrellas, npv.calificacion_comentario, npv.calificacion_at,
+                    COALESCE(npv.es_simulacion, false) AS es_simulacion,
                     nle.codigo_canasto,
                     COALESCE(it.total_unidades, 0)::int AS total_unidades,
                     COALESCE(it.resumen_items, '') AS resumen_items

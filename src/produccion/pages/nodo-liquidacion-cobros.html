@@ -909,8 +909,8 @@
 
                 return `
                     <div class="lote-item ${sel ? 'selected' : ''}" onclick="seleccionarLote(${l.id})">
-                        <div style="display:flex; justify-content:space-between; align-items:center;">
-                            <strong style="font-size:0.9rem; color:#f8fafc;">${esc(l.nombre_marca)}</strong>
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                            <strong style="font-size:0.9rem; color:#f8fafc;">${esc(l.nombre_marca)} ${l.es_simulacion ? `<span class="badge" style="background:rgba(245,158,11,0.22); color:#fcd34d; border:1px solid #f59e0b; font-size:0.68rem;">🧪 SIMULACIÓN</span>` : ''}</strong>
                             <span style="font-family:monospace; font-size:0.72rem; background:#1e293b; color:#7dd3fc; padding:2px 7px; border-radius:5px;">
                                 ${esc(l.codigo_canasto)}
                             </span>
@@ -946,7 +946,7 @@
                 return `
                     <div class="lote-item ${sel ? 'selected' : ''}" onclick="seleccionarTiendaFulfillment(${t.id})">
                         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-                            <strong style="font-size:0.9rem; color:#f8fafc;">🏷️ ${esc(t.nombre_marca)}</strong>
+                            <strong style="font-size:0.9rem; color:#f8fafc;">🏷️ ${esc(t.nombre_marca)} ${t.modo_prueba ? `<span class="badge" style="background:rgba(245,158,11,0.22); color:#fcd34d; border:1px solid #f59e0b; font-size:0.68rem;">🧪 MODO PRUEBA</span>` : ''}</strong>
                             <span style="font-family:monospace; font-size:0.71rem; background:rgba(56,189,248,0.16); color:#7dd3fc; padding:2px 7px; border-radius:5px;">
                                 24/7 ONLINE
                             </span>
@@ -1042,9 +1042,10 @@
                 const esEfectivo = String(p.medio_pago).toUpperCase() === 'EFECTIVO';
                 const confirmado = !esAnulado && Boolean(p.pago_confirmado);
                 const estOp = String(p.estado_operativo || '').toUpperCase();
-                const puedeAnular = !esAnulado && !cerrado && !lote.debito_cta_cte_registrado &&
+                const esSimPed = Boolean(p.es_simulacion);
+                const puedeAnular = !esSimPed && !esAnulado && !cerrado && !lote.debito_cta_cte_registrado &&
                     !['EN_PODER_GESTOR', 'EN_CAMINO_VECINO', 'ENTREGADO_VECINO'].includes(estOp);
-                const puedeNotaCredito = !esAnulado && !cerrado && Number(p.total_vecino || 0) > 0;
+                const puedeNotaCredito = !esSimPed && !esAnulado && !cerrado && Number(p.total_vecino || 0) > 0;
                 const montoAjuste = Number(p.monto_ajuste_credito || 0);
                 const itemsTxt = (p.items || []).map(i => `${i.cantidad}x ${esc(formatearItemLiq(i))}`).join(' · ');
 
@@ -1055,6 +1056,7 @@
                                 <span style="font-family:monospace; font-weight:900; font-size:0.84rem; background:#1e293b; color:${esAnulado ? '#94a3b8' : '#38bdf8'}; padding:3px 8px; border-radius:6px; ${esAnulado ? 'text-decoration:line-through;' : ''}">
                                     #${esc(p.codigo_pedido)}
                                 </span>
+                                ${esSimPed ? `<span class="badge" data-testid="badge-sim-liq-pedido-${p.id}" style="background:rgba(245,158,11,0.22); color:#fcd34d; border:1px solid #f59e0b;">🧪 SIMULACIÓN</span>` : ''}
                                 <strong style="font-size:0.96rem; color:${esAnulado ? '#94a3b8' : '#f8fafc'};">👤 ${esc(p.vecino_nombre)}</strong>
                                 ${esAnulado
                                     ? `<span class="badge" style="background:rgba(244,63,94,0.2); color:#fda4af; border:1px solid #f43f5e;">🚫 PEDIDO ANULADO</span>`
@@ -1093,7 +1095,20 @@
                         </div>
 
                         <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
-                            ${esAnulado ? '' : (!confirmado ? `
+                            ${esSimPed ? `
+                                ${(!esAnulado && !confirmado && !esEfectivo) ? `
+                                    <button type="button" class="btn-action" data-testid="btn-liq-sim-aprobar-pago-${p.id}"
+                                        onclick="ejecutarSimulacionPedidoLiq(${p.id}, 'APROBAR_PAGO_SIMULADO')"
+                                        style="background:#d97706; color:#ffffff; border:1px solid #f59e0b;">
+                                        🧪 Aprobar pago simulado
+                                    </button>
+                                ` : ''}
+                                <button type="button" class="btn-action"
+                                    onclick="verReciboVecinoMarcaBlanca(${p.id})"
+                                    style="background:#1e293b; color:#cbd5e1; border:1px solid #334155;">
+                                    🧾 Ver Recibo
+                                </button>
+                            ` : (esAnulado ? '' : (!confirmado ? `
                                 ${!esEfectivo ? `
                                     <button type="button" class="btn-action"
                                         onclick="abrirModalConciliarTransferencia(${p.id}, '${esc(p.codigo_pedido)}', '${esc(p.vecino_nombre)}', '${esc(p.titular_sugerido)}', ${Number(p.saldo_pendiente_acreditar ?? p.total_vecino)})"
@@ -1118,7 +1133,7 @@
                                     style="background:#1e293b; color:#cbd5e1; border:1px solid #334155;">
                                     🧾 Ver Recibo
                                 </button>
-                            `)}
+                            `))}
                             ${puedeNotaCredito ? `
                                 <button type="button" class="btn-action"
                                     onclick="abrirModalNotaCreditoPedido(${p.id}, '${esc(p.codigo_pedido)}', '${esc(p.vecino_nombre)}', ${Number(p.total_vecino)})"
@@ -1147,6 +1162,7 @@
                         <div>
                             <div style="font-size:1rem; font-weight:800; color:#f8fafc;">
                                 1️⃣ Conciliación de Transferencias Vecinales y Cobros en Efectivo (${esc(lote.codigo_canasto)})
+                                ${lote.es_simulacion ? `<span class="badge" data-testid="badge-sim-liq-lote-${lote.id}" style="margin-left:8px; background:rgba(245,158,11,0.22); color:#fcd34d; border:1px solid #f59e0b;">🧪 SIMULACIÓN (0% Banco / ARCA / Cta. Cte.)</span>` : ''}
                             </div>
                             <div style="font-size:0.77rem; color:#94a3b8; margin-top:2px;">
                                 Las transferencias entran al banco de LAMDA (acreditándose a favor del Nodo) y el efectivo queda en mano de <strong>${esc(lote.gestor_nombre)}</strong> a cuenta de su comisión.
@@ -1154,13 +1170,13 @@
                         </div>
 
                         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                            ${!c.todos_pagos_confirmados && !cerrado ? `
+                            ${!lote.es_simulacion && !c.todos_pagos_confirmados && !cerrado ? `
                                 <button type="button" class="btn-action" onclick="conciliarTodosLosPagos(${lote.id})"
                                     style="background:rgba(16,185,129,0.2); color:#6ee7b7; border:1px solid #10b981;">
                                     ⚡ Confirmar los ${c.total_pedidos - c.pedidos_pagos_confirmados} cobros pendientes en 1 clic
                                 </button>
                             ` : ''}
-                            ${(c.pedidos_pagos_confirmados > 0 || cerrado) ? `
+                            ${!lote.es_simulacion && (c.pedidos_pagos_confirmados > 0 || cerrado) ? `
                                 <button type="button" class="btn-action" onclick="reabrirLiquidacionPrueba(${lote.id})"
                                     style="background:rgba(245,158,11,0.16); color:#fcd34d; border:1px solid rgba(245,158,11,0.45);">
                                     🔄 Reiniciar Cobros y Liquidación (Repetir prueba Lab)
@@ -1280,27 +1296,41 @@
                         </div>
 
                         <div style="display:flex; gap:9px; flex-wrap:wrap; align-items:center;">
-                            ${(!lote.usar_cuenta_madre_unificada && lote.codigo_bunker_cliente_madre && Number(lote.saldo_cuenta_corriente) < -0.01) ? `
-                                <button type="button" class="btn-action"
-                                    onclick="abrirModalCompensarCuentaMadre(${lote.nodo_id}, '${esc(lote.codigo_bunker_cliente_madre)}', ${lote.liquidacion_oficial?.id ? Number(lote.liquidacion_oficial.id) : 'null'})"
-                                    style="background:rgba(245,158,11,0.18); border:1px solid #f59e0b; color:#fde68a; padding:11px 16px; font-size:0.84rem;">
-                                    🔁 Compensar contra ${esc(lote.codigo_bunker_cliente_madre)}
-                                </button>
-                            ` : ''}
-                            ${!cerrado ? `
-                                <button type="button" class="btn-action"
-                                    onclick="confirmarCierreLiquidacionLote(${lote.id})"
-                                    style="background:linear-gradient(135deg, #10b981, #059669); color:#052e16; padding:12px 20px; font-size:0.88rem;">
-                                    ${lote.usar_cuenta_madre_unificada && lote.codigo_bunker_cliente_madre
-                                        ? `✅ Cerrar Liquidación de Lote (Cuenta Unificada ${esc(lote.codigo_bunker_cliente_madre)})`
-                                        : `✅ Cerrar Liquidación (${fmtMoneda(c.monto_compensacion_final)}) y Saldar ${esc(lote.codigo_bunker_cliente)} en $0`}
-                                </button>
+                            ${lote.es_simulacion ? `
+                                ${!cerrado ? `
+                                    <button type="button" class="btn-action" data-testid="btn-liq-sim-cerrar-canasto-${lote.id}"
+                                        onclick="ejecutarSimulacionCanastoLiq(${lote.id}, 'SIMULAR_CIERRE_LIQUIDACION')"
+                                        style="background:#d97706; color:#ffffff; border:1px solid #f59e0b; padding:12px 18px; font-size:0.86rem;">
+                                        🧪 Simular Cierre de Liquidación (SIM-LIQ · 0% Cta. Cte. real)
+                                    </button>
+                                ` : `
+                                    <div style="padding:10px 16px; border-radius:9px; background:rgba(245,158,11,0.18); border:1px solid #f59e0b; color:#fde68a; font-weight:800; font-size:0.82rem;">
+                                        🧪 Liquidación Simulada (${esc(lote.liquidacion_oficial?.codigo_liquidacion || 'SIM-LIQ')}) · Sin impacto en Cuenta Madre ni Banco
+                                    </div>
+                                `}
                             ` : `
-                                <div style="padding:10px 16px; border-radius:9px; background:rgba(16,185,129,0.18); border:1px solid #10b981; color:#6ee7b7; font-weight:800; font-size:0.82rem;">
-                                    ${lote.liquidacion_oficial?.modalidad_cierre === 'CUENTA_MADRE_UNIFICADA'
-                                        ? `🏁 Liquidación Cerrada (${esc(lote.liquidacion_oficial?.codigo_liquidacion || 'OK')} · Cuenta Unificada ${esc(lote.codigo_bunker_cliente_madre || '')}) · Saldo Titular: ${fmtMoneda(lote.saldo_cuenta_corriente_madre)}`
-                                        : `🏁 Liquidación Cerrada (${esc(lote.liquidacion_oficial?.codigo_liquidacion || 'OK')} · ${lote.liquidacion_oficial?.modalidad_cierre === 'COMPENSACION_CUENTA_MADRE' ? `Compensada en ${esc(lote.codigo_bunker_cliente_madre)}` : `Rendición Directa en ${esc(lote.codigo_bunker_cliente)}`}) · Subcuenta Nodo: ${fmtMoneda(lote.saldo_cuenta_corriente)}`}
-                                </div>
+                                ${(!lote.usar_cuenta_madre_unificada && lote.codigo_bunker_cliente_madre && Number(lote.saldo_cuenta_corriente) < -0.01) ? `
+                                    <button type="button" class="btn-action"
+                                        onclick="abrirModalCompensarCuentaMadre(${lote.nodo_id}, '${esc(lote.codigo_bunker_cliente_madre)}', ${lote.liquidacion_oficial?.id ? Number(lote.liquidacion_oficial.id) : 'null'})"
+                                        style="background:rgba(245,158,11,0.18); border:1px solid #f59e0b; color:#fde68a; padding:11px 16px; font-size:0.84rem;">
+                                        🔁 Compensar contra ${esc(lote.codigo_bunker_cliente_madre)}
+                                    </button>
+                                ` : ''}
+                                ${!cerrado ? `
+                                    <button type="button" class="btn-action"
+                                        onclick="confirmarCierreLiquidacionLote(${lote.id})"
+                                        style="background:linear-gradient(135deg, #10b981, #059669); color:#052e16; padding:12px 20px; font-size:0.88rem;">
+                                        ${lote.usar_cuenta_madre_unificada && lote.codigo_bunker_cliente_madre
+                                            ? `✅ Cerrar Liquidación de Lote (Cuenta Unificada ${esc(lote.codigo_bunker_cliente_madre)})`
+                                            : `✅ Cerrar Liquidación (${fmtMoneda(c.monto_compensacion_final)}) y Saldar ${esc(lote.codigo_bunker_cliente)} en $0`}
+                                    </button>
+                                ` : `
+                                    <div style="padding:10px 16px; border-radius:9px; background:rgba(16,185,129,0.18); border:1px solid #10b981; color:#6ee7b7; font-weight:800; font-size:0.82rem;">
+                                        ${lote.liquidacion_oficial?.modalidad_cierre === 'CUENTA_MADRE_UNIFICADA'
+                                            ? `🏁 Liquidación Cerrada (${esc(lote.liquidacion_oficial?.codigo_liquidacion || 'OK')} · Cuenta Unificada ${esc(lote.codigo_bunker_cliente_madre || '')}) · Saldo Titular: ${fmtMoneda(lote.saldo_cuenta_corriente_madre)}`
+                                            : `🏁 Liquidación Cerrada (${esc(lote.liquidacion_oficial?.codigo_liquidacion || 'OK')} · ${lote.liquidacion_oficial?.modalidad_cierre === 'COMPENSACION_CUENTA_MADRE' ? `Compensada en ${esc(lote.codigo_bunker_cliente_madre)}` : `Rendición Directa en ${esc(lote.codigo_bunker_cliente)}`}) · Subcuenta Nodo: ${fmtMoneda(lote.saldo_cuenta_corriente)}`}
+                                    </div>
+                                `}
                             `}
                         </div>
                     </div>
@@ -2153,7 +2183,13 @@
                                 <div style="font-size:1.05rem; font-weight:900; color:${esCortesia ? '#e9d5ff' : '#f8fafc'};">${esCortesia ? '$ 0,00' : fmtMoneda(p.total_vecino)}</div>
                                 <div style="font-size:0.69rem; color:#94a3b8;">${esCortesia ? `Cortesía (PVP ${fmtMoneda(p.total_vecino)})` : (escenarioOrd === 'EFECTIVO_GESTOR' ? 'Cobrado por Gestor' : 'Transferencia')}</div>
                             </div>
-                            ${(!esAnulado && !pagado) ? `
+                            ${(!esAnulado && !pagado) ? (p.es_simulacion ? `
+                                <button type="button" class="btn-top primary" data-testid="btn-liq-sim-aprobar-pago-${p.id}"
+                                    style="background:#d97706; border-color:#f59e0b; color:#ffffff;"
+                                    onclick="ejecutarSimulacionPedidoLiq(${p.id}, 'APROBAR_PAGO_SIMULADO')">
+                                    🧪 Aprobar pago simulado
+                                </button>
+                            ` : `
                                 <button type="button" class="btn-top primary"
                                     onclick="abrirModalConciliarTransferencia(${p.id}, '${esc(p.codigo_pedido)}', '${esc(p.vecino_nombre)}', '${esc(p.titular_sugerido)}', ${Number(p.saldo_pendiente_acreditar ?? p.total_vecino ?? 0)})">
                                     🏦 Conciliar (${fmtMoneda(p.saldo_pendiente_acreditar ?? p.total_vecino ?? 0)})
@@ -2163,7 +2199,7 @@
                                     style="border-color:${p.reclamo_pago_no_recibido ? '#475569' : '#ef4444'}; color:${p.reclamo_pago_no_recibido ? '#cbd5e1' : '#fecaca'};">
                                     ${p.reclamo_pago_no_recibido ? '↩️ Quitar reclamo' : '⚠️ Pago no recibido'}
                                 </button>
-                            ` : ''}
+                            `) : ''}
                             ${(!esAnulado && pagado && !despachado) ? `
                                 <a href="/deposito-nodos?tab=fulfillment" class="btn-top" style="border-color:#38bdf8; color:#7dd3fc; text-decoration:none;">
                                     📦 Ir a Empaque y Guía ↗
@@ -2221,6 +2257,7 @@
                             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                                 <h2 style="font-size:1.12rem; font-weight:900; color:#f8fafc;">📦 ${esc(tf.nombre_marca)} — Conciliación y Liquidación Continua 24/7</h2>
                                 <span class="badge" style="background:rgba(56,189,248,0.18); color:#7dd3fc; border:1px solid #38bdf8;">E-Commerce Fulfillment</span>
+                                ${tf.modo_prueba ? `<span class="badge" data-testid="badge-sim-liq-ful-${tf.id}" style="background:rgba(245,158,11,0.22); color:#fcd34d; border:1px solid #f59e0b;">🧪 MODO PRUEBA · 0% Banco / Cta. Cte. / ARCA</span>` : ''}
                             </div>
                             <div style="font-size:0.78rem; color:#94a3b8; margin-top:3px;">
                                 Creador / Referente: <strong>${esc(tf.gestor_nombre)}</strong> · Cuenta Contable Operativa: <code>${esc(tf.codigo_bunker_cuenta_activa)}</code> ${tf.usar_cuenta_madre_unificada ? '(Cuenta Madre Unificada)' : ''}
@@ -2228,18 +2265,20 @@
                             </div>
                         </div>
                         <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-                            ${(!tf.usar_cuenta_madre_unificada && tf.codigo_bunker_cliente_madre && saldoCuentaReal < -0.01) ? `
+                            ${!tf.modo_prueba && (!tf.usar_cuenta_madre_unificada && tf.codigo_bunker_cliente_madre && saldoCuentaReal < -0.01) ? `
                                 <button type="button" class="btn-top"
                                     style="background:rgba(245,158,11,0.18); border-color:#f59e0b; color:#fde68a; font-weight:800;"
                                     onclick="abrirModalCompensarCuentaMadre(${tf.id}, '${esc(tf.codigo_bunker_cliente_madre)}')">
                                     🔁 Compensar contra ${esc(tf.codigo_bunker_cliente_madre)}
                                 </button>
                             ` : ''}
-                            <button type="button" class="btn-top"
-                                style="background:rgba(16,185,129,0.18); border-color:#10b981; color:#6ee7b7; font-weight:800;"
-                                onclick="abrirModalRegistrarPagoRendicion(${tf.id}, '${esc(tf.nombre_marca)}', '${esc(tf.codigo_bunker_cuenta_activa)}', ${saldoCuentaReal})">
-                                💸 Registrar Pago / Rendición
-                            </button>
+                            ${!tf.modo_prueba ? `
+                                <button type="button" class="btn-top"
+                                    style="background:rgba(16,185,129,0.18); border-color:#10b981; color:#6ee7b7; font-weight:800;"
+                                    onclick="abrirModalRegistrarPagoRendicion(${tf.id}, '${esc(tf.nombre_marca)}', '${esc(tf.codigo_bunker_cuenta_activa)}', ${saldoCuentaReal})">
+                                    💸 Registrar Pago / Rendición
+                                </button>
+                            ` : ''}
                             <a href="/deposito-nodos?tab=fulfillment" class="btn-top" style="border-color:#38bdf8; color:#7dd3fc; text-decoration:none;">
                                 📦 Abrir Mesa Fulfillment Depósito ↗
                             </a>
@@ -2260,11 +2299,19 @@
                                 Separa Transferencias en banco LAMDA, Efectivo retenido por el Gestor y Cortesías ($0 Nodo), reflejando Bolsa ($363 = $300 + $63 IVA) y saldo exacto.
                             </div>
                         </div>
-                        <button type="button" class="btn-top primary"
-                            ${puedeCortar ? 'style="background:#10b981; color:#052e16; border-color:#10b981; font-weight:900; padding:10px 16px;"' : 'disabled style="opacity:0.45; cursor:not-allowed;"'}
-                            onclick="confirmarGenerarCorteFulfillment(${tf.id}, '${esc(tf.nombre_marca)}')">
-                            🧾 Generar Corte de Liquidación (Órdenes Despachadas)
-                        </button>
+                        ${tf.modo_prueba ? `
+                            <button type="button" class="btn-top primary" data-testid="btn-liq-sim-corte-nodo-${tf.id}"
+                                style="background:#d97706; color:#ffffff; border-color:#f59e0b; font-weight:900; padding:10px 16px;"
+                                onclick="ejecutarSimulacionCorteNodoLiq(${tf.id})">
+                                🧪 Simular Corte de Liquidación (SIM-LIQ · 0% Cta. Cte. real)
+                            </button>
+                        ` : `
+                            <button type="button" class="btn-top primary"
+                                ${puedeCortar ? 'style="background:#10b981; color:#052e16; border-color:#10b981; font-weight:900; padding:10px 16px;"' : 'disabled style="opacity:0.45; cursor:not-allowed;"'}
+                                onclick="confirmarGenerarCorteFulfillment(${tf.id}, '${esc(tf.nombre_marca)}')">
+                                🧾 Generar Corte de Liquidación (Órdenes Despachadas)
+                            </button>
+                        `}
                     </div>
 
                     <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap:10px; margin-bottom:14px;">
@@ -2646,6 +2693,51 @@
                 });
             } catch (err) {
                 Swal.fire({ icon: 'error', title: 'No se pudo revertir', text: err.message, background: '#151e2e', color: '#f8fafc' });
+            }
+        }
+
+        async function ejecutarSimulacionPedidoLiq(pedidoId, accion) {
+            try {
+                const res = await fetch(`/api/produccion/nodos/simulacion/pedidos/${Number(pedidoId)}/accion`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ accion, actor: 'Liquidación Nodos Admin' })
+                });
+                const data = await res.json();
+                if (!res.ok || !data?.ok) throw new Error(data?.error || 'Error ejecutando simulación en liquidación');
+                await cargarTableroLiquidacion(false);
+            } catch (err) {
+                Swal.fire({ icon: 'error', title: 'Error simulación', text: err.message, background: '#151e2e', color: '#f8fafc' });
+            }
+        }
+
+        async function ejecutarSimulacionCanastoLiq(canastoId, accion) {
+            try {
+                const res = await fetch(`/api/produccion/nodos/simulacion/canastos/${Number(canastoId)}/accion`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ accion, actor: 'Liquidación Nodos Admin' })
+                });
+                const data = await res.json();
+                if (!res.ok || !data?.ok) throw new Error(data?.error || 'Error simulando liquidación de canasto');
+                await cargarTableroLiquidacion(false);
+            } catch (err) {
+                Swal.fire({ icon: 'error', title: 'Error simulación', text: err.message, background: '#151e2e', color: '#f8fafc' });
+            }
+        }
+
+        async function ejecutarSimulacionCorteNodoLiq(nodoId) {
+            try {
+                const res = await fetch(`/api/produccion/nodos/simulacion/nodos/${Number(nodoId)}/liquidar`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ actor: 'Liquidación Nodos Admin' })
+                });
+                const data = await res.json();
+                if (!res.ok || !data?.ok) throw new Error(data?.error || 'Error simulando corte de liquidación');
+                await cargarTableroLiquidacion(false);
+            } catch (err) {
+                Swal.fire({ icon: 'error', title: 'Error simulación', text: err.message, background: '#151e2e', color: '#f8fafc' });
             }
         }
 

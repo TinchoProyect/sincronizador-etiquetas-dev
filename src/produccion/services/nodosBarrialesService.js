@@ -17944,6 +17944,7 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
                    nm.gestor_nombre, nm.gestor_telefono, nm.barrio_zona, nm.direccion_retiro,
                    nm.color_primario, nm.codigo_bunker_cliente,
                    nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local, nm.config_empaque,
+                   COALESCE(nm.modo_prueba, false) AS modo_prueba,
                    COALESCE(nm.usar_cuenta_madre_unificada, false) AS usar_cuenta_madre_unificada,
                    nm.cliente_madre_bunker_id, nm.codigo_bunker_cliente_madre,
                    CASE WHEN COALESCE(nm.usar_cuenta_madre_unificada, false) AND nm.codigo_bunker_cliente_madre IS NOT NULL
@@ -17978,6 +17979,7 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
                    nm.modulos_activos,
                    nm.config_retiro_local,
                    nm.config_empaque,
+                   COALESCE(nm.modo_prueba, false) AS modo_prueba,
                    COALESCE(nm.usar_cuenta_madre_unificada, false) AS usar_cuenta_madre_unificada,
                    nm.cliente_madre_bunker_id,
                    nm.codigo_bunker_cliente_madre,
@@ -18207,6 +18209,8 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
         const cfgLocCan = normalizarConfigRetiroLocal(c.config_retiro_local, c);
         return {
             ...c,
+            es_simulacion: Boolean(c.es_simulacion),
+            modo_prueba: Boolean(c.modo_prueba),
             perfil_operativo: normalizarPerfilOperativoNodo(c.perfil_operativo),
             modulos_activos: modCan,
             abastecimiento_modo: modCan.abastecimiento_modo,
@@ -18308,8 +18312,8 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
             const kgU = Number(it.kilos_unidad || 0.30);
             pesoEstimadoGramos += Math.round(kgU * 1000 * cant);
 
-            // Alimentar el consolidado de SKUs hacia Carros de Producción para órdenes habilitadas aún no despachadas (explotando Combos en sus SKUs hijos)
-            if (habilitadoArmado && !yaDespachado) {
+            // Alimentar el consolidado de SKUs hacia Carros de Producción para órdenes reales habilitadas aún no despachadas (excluye simulación MODO_PRUEBA)
+            if (habilitadoArmado && !yaDespachado && !Boolean(p.es_simulacion)) {
                 const acumularConsolidadoFulfillment = (skuF, nomF, presF, catF, flujoF, modalidadF, esOrigenF, kgF, cantF, catIdF, notaComboF) => {
                     const skuKey = String(skuF || nomF).trim().toUpperCase();
                     if (!mapaConsolidadoFulfillment.has(skuKey)) {
@@ -19758,6 +19762,7 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
                    nm.alias_bancario_display, nm.cbu_display, nm.titular_display,
                    nm.color_primario, nm.codigo_bunker_cliente, nm.bunker_cliente_id,
                    nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_empaque,
+                   COALESCE(nm.modo_prueba, false) AS modo_prueba,
                    COALESCE(nm.alicuota_iva_margen_pct, 21.00)::numeric(5,2) AS alicuota_iva_margen_pct,
                    COALESCE(nm.alicuota_iibb_margen_pct, 4.00)::numeric(5,2) AS alicuota_iibb_margen_pct,
                    nm.cliente_madre_bunker_id, nm.codigo_bunker_cliente_madre,
@@ -19798,6 +19803,7 @@ async function obtenerTableroLiquidacionCobros(filtros = {}) {
                    nm.cbu_display,
                    nm.titular_display,
                    nm.codigo_bunker_cliente,
+                   COALESCE(nm.modo_prueba, false) AS modo_prueba,
                    COALESCE(nm.alicuota_iva_margen_pct, 21.00)::numeric(5,2) AS alicuota_iva_margen_pct,
                    COALESCE(nm.alicuota_iibb_margen_pct, 4.00)::numeric(5,2) AS alicuota_iibb_margen_pct,
                    nm.cliente_madre_bunker_id,

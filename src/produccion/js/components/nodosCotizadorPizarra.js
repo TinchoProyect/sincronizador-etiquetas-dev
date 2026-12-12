@@ -1872,6 +1872,32 @@
     // =========================================================================
     // VISTA 3 — ENTRADA B (BANDEJA DE SOLICITUDES DE NODOS)
     // =========================================================================
+    function renderBloqueCotizacionSimuladaPizarra(item, tipo = 'fraccion') {
+        const sim = (item?.simulacion_cotizacion_json && typeof item.simulacion_cotizacion_json === 'object')
+            ? item.simulacion_cotizacion_json
+            : null;
+        if (!sim) {
+            return item?.respuesta_lamda
+                ? `<div style="margin-top:6px; padding:6px 8px; border-radius:7px; background:#0f172a; border:1px solid #334155; font-size:0.72rem; color:#cbd5e1;">${escaparHtml(item.respuesta_lamda)}</div>`
+                : '';
+        }
+        const estUp = String(item.estado || '').toUpperCase();
+        const esRech = estUp === 'RECHAZADA_SIMULADA';
+        return `
+            <div data-testid="desglose-pizarra-sim-${escaparHtml(tipo)}-${Number(item.id)}"
+                style="margin-top:7px; padding:8px 10px; border-radius:8px; background:#0f172a; border:1px solid ${esRech ? '#ef4444' : '#f59e0b'}; font-size:0.73rem; color:#e2e8f0;">
+                ${!esRech ? `
+                    <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:4px;">
+                        <span>Base Nodo: <strong>${fmtMoneda(sim.precio_base_nodo_final || 0)}</strong></span>
+                        <span>Sugerido Tienda: <strong>${fmtMoneda(sim.precio_sugerido_vecino || 0)}</strong></span>
+                        <span style="color:#34d399;">Ganancia Gestor: <strong>${fmtMoneda(sim.ganancia_neta_estimada_unidad || 0)}</strong> (${Number(sim.margen_sugerido_gestor_pct || 0).toFixed(1)}%)</span>
+                    </div>
+                ` : ''}
+                ${item.respuesta_lamda ? `<div style="color:#cbd5e1;">${escaparHtml(item.respuesta_lamda)}</div>` : ''}
+            </div>
+        `;
+    }
+
     function renderizarVistaEntradaB() {
         const fracc = (ESTADO_NODOS.propuestas || []).filter(p => ESTADO_NODOS.filtroSolicitudesTipo === 'TODAS' || ESTADO_NODOS.filtroSolicitudesTipo === 'FRACCIONES');
         const combos = (ESTADO_NODOS.propuestas_combos || []).filter(c => ESTADO_NODOS.filtroSolicitudesTipo === 'TODAS' || ESTADO_NODOS.filtroSolicitudesTipo === 'COMBOS');
@@ -1883,6 +1909,8 @@
                     <option value="PENDIENTE_COTIZACION" ${ESTADO_NODOS.filtroSolicitudesEstado === 'PENDIENTE_COTIZACION' ? 'selected' : ''}>⏳ Pendientes de Cotización</option>
                     <option value="TODAS" ${ESTADO_NODOS.filtroSolicitudesEstado === 'TODAS' ? 'selected' : ''}>📋 Todas (activas)</option>
                     <option value="APROBADA" ${ESTADO_NODOS.filtroSolicitudesEstado === 'APROBADA' ? 'selected' : ''}>✅ Aprobadas</option>
+                    <option value="APROBADA_SIMULADA" ${ESTADO_NODOS.filtroSolicitudesEstado === 'APROBADA_SIMULADA' ? 'selected' : ''}>🧪 Aprobadas Simuladas</option>
+                    <option value="RECHAZADA_SIMULADA" ${ESTADO_NODOS.filtroSolicitudesEstado === 'RECHAZADA_SIMULADA' ? 'selected' : ''}>🧪 Rechazadas Simuladas</option>
                     <option value="DESCARTADA" ${ESTADO_NODOS.filtroSolicitudesEstado === 'DESCARTADA' ? 'selected' : ''}>🗑️ Descartadas</option>
                 </select>
                 <select onchange="window.NodosPizarra.cambiarFiltroSolicitudes('filtroSolicitudesNodoId', Number(this.value))" style="padding:7px 10px; border-radius:8px; border:1px solid #334155; background:#0f172a; color:#f8fafc; font-size:0.79rem;">
@@ -1898,18 +1926,21 @@
 
             <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(340px, 1fr)); gap:10px;">
                 ${fracc.map(p => {
-                    const pend = p.estado === 'PENDIENTE_COTIZACION';
+                    const estP = String(p.estado || '').toUpperCase();
+                    const pend = estP === 'PENDIENTE_COTIZACION';
+                    const esSim = Boolean(p.es_simulacion || p.nodo_modo_prueba);
                     const esHab = p.tipo_solicitud === 'HABILITAR_SKU_EXISTENTE';
                     const pesoCardTxt = p.peso_sugerido_label || ((Number(p.kilos_sugeridos || 0) >= 1) ? `${Number(Number(p.kilos_sugeridos).toFixed(2))}kg` : `${Math.round(Number(p.kilos_sugeridos || 0) * 1000)}g`);
                     const tituloCard = p.ingrediente_label_oficial || p.nombre_sugerido;
                     return `
-                        <div class="card" style="padding:12px 14px; background:#151e2e; border:1px solid ${pend ? '#f59e0b' : '#334155'}; border-radius:11px;">
+                        <div class="card" data-testid="card-pizarra-fraccion-${p.id}" style="padding:12px 14px; background:#151e2e; border:1px solid ${esSim ? '#f59e0b' : (pend ? '#f59e0b' : '#334155')}; border-radius:11px;">
                             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
-                                <div>
+                                <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                                    ${esSim ? `<span data-testid="badge-pizarra-sim-fraccion-${p.id}" style="font-size:0.69rem; padding:2px 7px; border-radius:5px; background:rgba(245,158,11,0.22); color:#fcd34d; border:1px solid #f59e0b; font-weight:900;">🧪 MODO PRUEBA</span>` : ''}
                                     <span style="font-size:0.69rem; padding:2px 7px; border-radius:5px; background:rgba(56,189,248,0.16); color:#bae6fd; font-weight:800;">${escaparHtml(p.codigo_propuesta)}</span>
                                     <span style="font-size:0.69rem; padding:2px 7px; border-radius:5px; background:rgba(167,139,250,0.16); color:#ddd6fe; font-weight:700;">${esHab ? 'Habilitar SKU' : (p.tipo_solicitud || 'Nueva Fracción')}</span>
                                 </div>
-                                <span style="font-size:0.7rem; font-weight:800; color:${pend ? '#fbbf24' : '#34d399'};">${escaparHtml(p.estado)}</span>
+                                <span style="font-size:0.7rem; font-weight:800; color:${pend ? '#fbbf24' : (estP === 'RECHAZADA_SIMULADA' ? '#fca5a5' : '#34d399')};">${escaparHtml(p.estado)}</span>
                             </div>
                             <div style="font-weight:800; font-size:0.86rem; color:#f8fafc; margin-top:6px;">${escaparHtml(tituloCard)}</div>
                             <div style="font-size:0.73rem; color:#94a3b8; margin-top:3px;">
@@ -1918,35 +1949,78 @@
                             </div>
                             ${p.alias_vidriera_sugerido ? `<div style="font-size:0.72rem; color:#38bdf8; margin-top:3px;">Alias vidriera: "${escaparHtml(p.alias_vidriera_sugerido)}"</div>` : ''}
                             ${p.comentario_gestor ? `<div style="font-size:0.72rem; color:#cbd5e1; margin-top:4px;">💬 ${escaparHtml(p.comentario_gestor)}</div>` : ''}
-                            <div style="display:flex; gap:6px; justify-content:flex-end; margin-top:10px;">
-                                ${pend ? `<button type="button" onclick="window.NodosPizarra.descartarPropuestaAdmin(${p.id})" style="padding:5px 9px; border-radius:6px; border:1px solid rgba(248,113,113,0.45); background:rgba(248,113,113,0.12); color:#fca5a5; cursor:pointer; font-size:0.73rem;">Descartar</button>` : ''}
-                                <button type="button" onclick="window.NodosPizarra.cargarPropuestaEnMesa(${p.id})"
-                                    style="padding:5px 11px; border-radius:6px; border:none; background:#10b981; color:#052e16; font-weight:800; cursor:pointer; font-size:0.75rem;">
-                                    🧮 Cotizar / Aprobar →
-                                </button>
+                            ${esSim ? `
+                                <div style="margin-top:6px; padding:6px 8px; border-radius:7px; background:rgba(245,158,11,0.12); border:1px dashed #f59e0b; font-size:0.71rem; color:#fde68a; font-weight:700;">
+                                    🛡️ Solicitud en Modo Prueba: cotizar/aprobar NO crea SKUs en Búnker ni propaga a otros nodos.
+                                </div>
+                                ${!pend ? renderBloqueCotizacionSimuladaPizarra(p, 'fraccion') : ''}
+                            ` : ''}
+                            <div style="display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap; margin-top:10px;">
+                                ${esSim ? (pend ? `
+                                    <button type="button" data-testid="btn-pizarra-rechazar-sim-fraccion-${p.id}"
+                                        onclick="window.NodosPizarra.resolverPropuestaSimuladaAdmin(${p.id}, 'fraccion', 'RECHAZAR')"
+                                        style="padding:5px 9px; border-radius:6px; border:1px solid rgba(248,113,113,0.45); background:rgba(248,113,113,0.12); color:#fca5a5; cursor:pointer; font-size:0.73rem;">
+                                        🧪 Rechazar (Simulado)
+                                    </button>
+                                    <button type="button" data-testid="btn-pizarra-aprobar-sim-fraccion-${p.id}"
+                                        onclick="window.NodosPizarra.resolverPropuestaSimuladaAdmin(${p.id}, 'fraccion', 'APROBAR')"
+                                        style="padding:5px 11px; border-radius:6px; border:none; background:#d97706; color:#ffffff; font-weight:800; cursor:pointer; font-size:0.75rem;">
+                                        🧪 Cotizar y Aprobar (Simulado) →
+                                    </button>
+                                ` : '') : `
+                                    ${pend ? `<button type="button" onclick="window.NodosPizarra.descartarPropuestaAdmin(${p.id})" style="padding:5px 9px; border-radius:6px; border:1px solid rgba(248,113,113,0.45); background:rgba(248,113,113,0.12); color:#fca5a5; cursor:pointer; font-size:0.73rem;">Descartar</button>` : ''}
+                                    <button type="button" onclick="window.NodosPizarra.cargarPropuestaEnMesa(${p.id})"
+                                        style="padding:5px 11px; border-radius:6px; border:none; background:#10b981; color:#052e16; font-weight:800; cursor:pointer; font-size:0.75rem;">
+                                        🧮 Cotizar / Aprobar →
+                                    </button>
+                                `}
                             </div>
                         </div>
                     `;
                 }).join('')}
 
                 ${combos.map(pc => {
-                    const pend = pc.estado === 'PENDIENTE_COTIZACION';
+                    const estPc = String(pc.estado || '').toUpperCase();
+                    const pend = estPc === 'PENDIENTE_COTIZACION';
+                    const esSim = Boolean(pc.es_simulacion || pc.nodo_modo_prueba);
                     return `
-                        <div class="card" style="padding:12px 14px; background:#151e2e; border:1px solid ${pend ? '#a855f7' : '#334155'}; border-radius:11px;">
-                            <div style="display:flex; justify-content:space-between; align-items:center;">
-                                <span style="font-size:0.69rem; padding:2px 7px; border-radius:5px; background:rgba(168,85,247,0.22); color:#e9d5ff; font-weight:800;">🎁 COMBO · ${escaparHtml(pc.codigo_propuesta)}</span>
-                                <span style="font-size:0.7rem; font-weight:800; color:${pend ? '#fbbf24' : '#34d399'};">${escaparHtml(pc.estado)}</span>
+                        <div class="card" data-testid="card-pizarra-combo-${pc.id}" style="padding:12px 14px; background:#151e2e; border:1px solid ${esSim ? '#f59e0b' : (pend ? '#a855f7' : '#334155')}; border-radius:11px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+                                <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                                    ${esSim ? `<span data-testid="badge-pizarra-sim-combo-${pc.id}" style="font-size:0.69rem; padding:2px 7px; border-radius:5px; background:rgba(245,158,11,0.22); color:#fcd34d; border:1px solid #f59e0b; font-weight:900;">🧪 MODO PRUEBA</span>` : ''}
+                                    <span style="font-size:0.69rem; padding:2px 7px; border-radius:5px; background:rgba(168,85,247,0.22); color:#e9d5ff; font-weight:800;">🎁 COMBO · ${escaparHtml(pc.codigo_propuesta)}</span>
+                                </div>
+                                <span style="font-size:0.7rem; font-weight:800; color:${pend ? '#fbbf24' : (estPc === 'RECHAZADA_SIMULADA' ? '#fca5a5' : '#34d399')};">${escaparHtml(pc.estado)}</span>
                             </div>
                             <div style="font-weight:800; font-size:0.85rem; color:#f8fafc; margin-top:6px;">${escaparHtml(pc.alias_vidriera_sugerido || 'Combo Solicitado')}</div>
                             <div style="font-size:0.72rem; color:#cbd5e1; margin-top:4px;">
                                 ${(pc.items || []).map(it => `• ${it.cantidad}x ${escaparHtml(it.etiqueta_oficial_lamda || it.componente_articulo_id)}`).join('<br>')}
                             </div>
                             <div style="font-size:0.71rem; color:#94a3b8; margin-top:4px;">Nodo: <strong>${escaparHtml(pc.nodo_solicitante_nombre || '')}</strong> · Peso: ${Number(pc.kilos_totales || 0).toFixed(2)}kg</div>
-                            <div style="display:flex; gap:6px; justify-content:flex-end; margin-top:10px;">
-                                <button type="button" onclick="window.NodosPizarra.abrirComboSolicitudEnEntradaA(${pc.id})"
-                                    style="padding:5px 11px; border-radius:6px; border:none; background:#a855f7; color:#fff; font-weight:800; cursor:pointer; font-size:0.75rem;">
-                                    🎁 Cotizar Combo →
-                                </button>
+                            ${esSim ? `
+                                <div style="margin-top:6px; padding:6px 8px; border-radius:7px; background:rgba(245,158,11,0.12); border:1px dashed #f59e0b; font-size:0.71rem; color:#fde68a; font-weight:700;">
+                                    🛡️ Combo en Modo Prueba: cotizar/aprobar NO crea SKUs en Búnker ni propaga a otros nodos.
+                                </div>
+                                ${!pend ? renderBloqueCotizacionSimuladaPizarra(pc, 'combo') : ''}
+                            ` : ''}
+                            <div style="display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap; margin-top:10px;">
+                                ${esSim ? (pend ? `
+                                    <button type="button" data-testid="btn-pizarra-rechazar-sim-combo-${pc.id}"
+                                        onclick="window.NodosPizarra.resolverPropuestaSimuladaAdmin(${pc.id}, 'combo', 'RECHAZAR')"
+                                        style="padding:5px 9px; border-radius:6px; border:1px solid rgba(248,113,113,0.45); background:rgba(248,113,113,0.12); color:#fca5a5; cursor:pointer; font-size:0.73rem;">
+                                        🧪 Rechazar (Simulado)
+                                    </button>
+                                    <button type="button" data-testid="btn-pizarra-aprobar-sim-combo-${pc.id}"
+                                        onclick="window.NodosPizarra.resolverPropuestaSimuladaAdmin(${pc.id}, 'combo', 'APROBAR')"
+                                        style="padding:5px 11px; border-radius:6px; border:none; background:#d97706; color:#ffffff; font-weight:800; cursor:pointer; font-size:0.75rem;">
+                                        🧪 Cotizar y Aprobar Combo (Simulado) →
+                                    </button>
+                                ` : '') : `
+                                    <button type="button" onclick="window.NodosPizarra.abrirComboSolicitudEnEntradaA(${pc.id})"
+                                        style="padding:5px 11px; border-radius:6px; border:none; background:#a855f7; color:#fff; font-weight:800; cursor:pointer; font-size:0.75rem;">
+                                        🎁 Cotizar Combo →
+                                    </button>
+                                `}
                             </div>
                         </div>
                     `;
@@ -2015,6 +2089,9 @@
         await Promise.all([cargarSolicitudesModular(), cargarPresentacionesPlantaModular(false)]);
         const prop = ESTADO_NODOS.propuestas.find(p => Number(p.id) === Number(propuestaId));
         if (!prop) return;
+        if (prop.es_simulacion || prop.nodo_modo_prueba) {
+            return resolverPropuestaSimuladaAdmin(prop.id, 'fraccion', 'APROBAR');
+        }
         const itemIng = prop.ingrediente_sugerido_id
             ? ESTADO_NODOS.fuentes.ingredientes_por_flujo.find(i => Number(i.id) === Number(prop.ingrediente_sugerido_id))
             : null;
@@ -2090,6 +2167,10 @@
     }
 
     async function abrirComboSolicitudEnEntradaA(propuestaComboId) {
+        const propC = (ESTADO_NODOS.propuestas_combos || []).find(c => Number(c.id) === Number(propuestaComboId));
+        if (propC && (propC.es_simulacion || propC.nodo_modo_prueba)) {
+            return resolverPropuestaSimuladaAdmin(propC.id, 'combo', 'APROBAR');
+        }
         ESTADO_NODOS.subTabActiva = 'entrada_a';
         ESTADO_NODOS.entradaA.modoOrigen = 'combo';
         renderizarVistaNodosCompleta();
@@ -2098,6 +2179,81 @@
                 window.CombosPizarra.cargarPropuestaComboEnMesa(Number(propuestaComboId));
             }
         }, 180);
+    }
+
+    async function resolverPropuestaSimuladaAdmin(propId, tipo = 'fraccion', accion = 'APROBAR') {
+        const esCombo = String(tipo) === 'combo';
+        const esRechazo = String(accion).toUpperCase() === 'RECHAZAR';
+        const item = esCombo
+            ? (ESTADO_NODOS.propuestas_combos || []).find(c => Number(c.id) === Number(propId))
+            : (ESTADO_NODOS.propuestas || []).find(p => Number(p.id) === Number(propId));
+
+        let payload = { actor: 'Pizarra Nodos Admin' };
+        if (window.Swal) {
+            const titulo = esRechazo
+                ? `🧪 Rechazar ${esCombo ? 'Combo' : 'Fracción'} Simulado`
+                : `🧪 Cotizar y Aprobar ${esCombo ? 'Combo' : 'Fracción'} (Modo Prueba)`;
+            const swalRes = await Swal.fire({
+                title: titulo,
+                background: '#151e2e',
+                color: '#f8fafc',
+                html: `
+                    <div style="text-align:left; font-size:0.83rem; display:flex; flex-direction:column; gap:10px;">
+                        <div style="padding:8px 10px; border-radius:8px; background:rgba(245,158,11,0.16); border:1px solid #f59e0b; color:#fde68a; font-weight:700;">
+                            🛡️ Operación exclusiva de MODO PRUEBA: NO crea SKUs en Búnker ni propaga a otros nodos.
+                        </div>
+                        ${item ? `<div><strong>${escaparHtml(item.codigo_propuesta || '')}</strong> · ${escaparHtml(item.nodo_solicitante_nombre || '')}</div>` : ''}
+                        ${esRechazo ? `
+                            <div>
+                                <label style="display:block; font-size:0.75rem; color:#94a3b8; margin-bottom:4px;">Motivo simulado</label>
+                                <input id="swal-sim-motivo" type="text" value="Práctica descartada en Modo Prueba" style="width:100%; padding:8px; border-radius:7px; border:1px solid #334155; background:#0f172a; color:#f8fafc;">
+                            </div>
+                        ` : `
+                            <div>
+                                <label style="display:block; font-size:0.75rem; color:#94a3b8; margin-bottom:4px;">Margen sugerido para el Nodo (%)</label>
+                                <input id="swal-sim-margen" type="number" min="1" max="200" step="0.5" value="30" style="width:100%; padding:8px; border-radius:7px; border:1px solid #334155; background:#0f172a; color:#f8fafc; font-weight:800;">
+                            </div>
+                        `}
+                    </div>
+                `,
+                showCancelButton: true,
+                confirmButtonText: esRechazo ? '🧪 Confirmar Rechazo Simulado' : '🧪 Simular Cotización y Aprobar',
+                cancelButtonText: 'Cancelar',
+                confirmButtonColor: esRechazo ? '#dc2626' : '#d97706',
+                preConfirm: () => {
+                    if (esRechazo) {
+                        return { accion: 'RECHAZAR', motivo: document.getElementById('swal-sim-motivo')?.value?.trim() || 'Práctica descartada' };
+                    }
+                    return { margen_gestor_pct: Number(document.getElementById('swal-sim-margen')?.value || 30) };
+                }
+            });
+            if (!swalRes.isConfirmed) return;
+            payload = { ...payload, ...(swalRes.value || {}) };
+        } else if (esRechazo) {
+            payload.accion = 'RECHAZAR';
+            payload.motivo = 'Práctica descartada en Modo Prueba';
+        } else {
+            payload.margen_gestor_pct = 30;
+        }
+
+        const endpoint = esCombo
+            ? `/api/produccion/nodos/simulacion/propuestas-combos/${Number(propId)}/resolver`
+            : `/api/produccion/nodos/simulacion/propuestas/${Number(propId)}/resolver`;
+        const resp = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const data = await resp.json().catch(() => null);
+        if (!resp.ok || !data?.ok) {
+            const msg = data?.error || 'Error resolviendo solicitud simulada';
+            if (window.Swal) Swal.fire({ icon: 'error', title: 'Error', text: msg, background: '#151e2e', color: '#f8fafc' });
+            else alert(msg);
+            return;
+        }
+        ESTADO_NODOS.filtroSolicitudesEstado = esRechazo ? 'RECHAZADA_SIMULADA' : 'APROBADA_SIMULADA';
+        await cargarSolicitudesModular();
+        renderizarSubTabActiva();
     }
 
     async function sincronizarCascadaSeisFlujos() {
@@ -2530,6 +2686,7 @@
         },
         cargarPresentacionPlantaEnMesa,
         cargarPropuestaEnMesa,
+        resolverPropuestaSimuladaAdmin,
         editarArticuloCatalogoEnMesa,
         limpiarMesaCotizacion,
         descartarPropuestaAdmin,

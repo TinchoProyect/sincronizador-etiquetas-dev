@@ -621,6 +621,11 @@
     <div class="modal-box" id="abm-tienda-centro-content" style="max-width:840px; width:96%; max-height:92vh; overflow-y:auto; text-align:left; padding:22px 24px;"></div>
   </div>
 
+  <!-- Modal Switch MODO_PRUEBA y Lanzamiento a ACTIVO -->
+  <div id="modo-prueba-modal" class="modal-backdrop" onclick="if(event.target===this) cerrarModalModoPruebaCentro()">
+    <div class="modal-box" id="modo-prueba-modal-content" data-testid="modal-lanzamiento-activo" style="max-width:600px; width:96%; max-height:92vh; overflow-y:auto; text-align:left; padding:22px 24px;"></div>
+  </div>
+
   <script>
     const CSTATE = {
       tabActiva: 'fichas',
@@ -629,6 +634,8 @@
       fichaActual: null,
       subtabFicha: 'contable',
       verMovimientosMadreGlobal: false,
+      mostrarSimulacionFicha: true,
+      modoPruebaBusy: false,
       qrCachePorNodo: {},
       modoQrTienda: 'directo', // 'directo' | 'afiche'
       solicitudesPendientes: { fracciones: 0, combos: 0, total: 0 },
@@ -937,10 +944,11 @@
                 </div>
               </div>
               <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px;">
-                ${n.activo
-                  ? `<span class="badge-pill" style="background:#dcfce7; color:#166534;">ACTIVO</span>`
-                  : `<span class="badge-pill" style="background:#f1f5f9; color:#64748b;">ARCHIVADO</span>`
-                }
+                ${n.modo_prueba
+                  ? `<span class="badge-pill" data-testid="badge-modo-prueba-card-${Number(n.id)}" style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b;">🧪 MODO PRUEBA</span>`
+                  : (n.activo
+                      ? `<span class="badge-pill" style="background:#dcfce7; color:#166534;">ACTIVO</span>`
+                      : `<span class="badge-pill" style="background:#f1f5f9; color:#64748b;">ARCHIVADO</span>`)}
                 ${badgePerfil}
               </div>
             </div>
@@ -962,6 +970,9 @@
               <span>${esFulfillment ? '🚚 Fulfillment 24/7' : (esLocalCard ? `🚐 ${n.comercial.canastos_en_curso} lotes a local` : `🧺 ${n.comercial.canastos_en_curso} canastos`)}</span>
               <span>·</span>
               <span>📡 ${Number(n.comercial.visitantes_reales_7d || 0)} clientes (7d)${Number(n.comercial.visitantes_reales_hoy || 0) > 0 ? ` · ${n.comercial.visitantes_reales_hoy} hoy` : ''}</span>
+              ${(n.modo_prueba || Number(n.pedidos_simulados || 0) > 0 || Number(n.propuestas_simuladas || 0) > 0)
+                ? `<span data-testid="badge-sim-contadores-card-${Number(n.id)}" style="color:#92400e; background:#fef3c7; padding:1px 6px; border-radius:999px;">🧪 ${Number(n.pedidos_simulados || 0)} ped. / ${Number(n.propuestas_simuladas || 0)} prop. sim.</span>`
+                : ''}
               ${Number(n.comercial.visitantes_admin_7d || 0) > 0 ? `<span style="color:#64748b;">· 🛠️ ${n.comercial.visitantes_admin_7d} gestor/adm</span>` : ''}
               ${Number(n.comercial.carritos_sin_cerrar || 0) > 0 ? `<span style="color:#b45309;">· 🛒 ${n.comercial.carritos_sin_cerrar} en carrito</span>` : ''}
             </div>
@@ -1169,6 +1180,34 @@
                   </button>
                 ` : ''}
               </div>
+              <div data-testid="panel-modo-prueba-ficha-${Number(n.id)}"
+                style="padding:10px 11px; border-radius:10px; border:1.5px solid ${n.modo_prueba ? '#f59e0b' : 'var(--border)'}; background:${n.modo_prueba ? 'linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%)' : '#f8fafc'}; display:flex; flex-direction:column; gap:7px;">
+                ${n.modo_prueba ? `
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <span class="badge-pill" data-testid="badge-modo-prueba-ficha-${Number(n.id)}" style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b;">🧪 MODO PRUEBA ACTIVO</span>
+                    <span style="font-size:0.71rem; font-weight:700; color:#78350f;">KPIs reales globales protegidos</span>
+                  </div>
+                  <div style="font-size:0.74rem; color:#78350f; line-height:1.35;">
+                    El operador y sus cómplices pueden entrenar sin descontar stock ni impactar Cuenta Corriente o ARCA (${Number(n.pedidos_simulados || 0)} pedidos · ${Number(n.propuestas_simuladas || 0)} propuestas sim.).
+                  </div>
+                  <button type="button" class="btn" data-testid="btn-abrir-lanzamiento-activo-${Number(n.id)}"
+                    style="width:100%; justify-content:center; padding:9px 12px; font-size:0.8rem; background:#059669; border-color:#047857; color:#ffffff; font-weight:900;"
+                    onclick="abrirModalLanzamientoActivoCentro(${Number(n.id)})">
+                    🚀 Pasar a ACTIVO (Salir de Modo Prueba)
+                  </button>
+                ` : `
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                    <span style="font-size:0.76rem; font-weight:800; color:#334155;">🧪 Entorno de Entrenamiento (Sandbox)</span>
+                    <span class="badge-pill" style="background:#dcfce7; color:#166534;">En Producción Real</span>
+                  </div>
+                  <button type="button" class="btn" data-testid="btn-activar-modo-prueba-${Number(n.id)}"
+                    style="width:100%; justify-content:center; padding:8px 10px; font-size:0.78rem; background:#fffbeb; border-color:#f59e0b; color:#92400e; font-weight:800;"
+                    onclick="abrirModalActivarModoPruebaCentro(${Number(n.id)})">
+                    🧪 Activar MODO PRUEBA (Entrenamiento)
+                  </button>
+                `}
+              </div>
+
               <label data-testid="ficha-switch-validacion-pago-manual"
                 style="display:flex; align-items:flex-start; gap:8px; padding:8px 10px; border-radius:9px; border:1.5px solid ${n.modulos_activos?.permitir_validacion_pago_manual ? '#f59e0b' : 'var(--border)'}; background:${n.modulos_activos?.permitir_validacion_pago_manual ? '#fffbeb' : '#f8fafc'}; cursor:pointer; font-size:0.76rem; font-weight:800; color:${n.modulos_activos?.permitir_validacion_pago_manual ? '#92400e' : '#334155'};">
                 <input type="checkbox" id="chk-ficha-validacion-pago-manual-${Number(n.id)}"
@@ -1511,12 +1550,24 @@
       }
 
       if (CSTATE.subtabFicha === 'pedidos') {
-        const peds = f.pedidos_recientes || [];
+        const pedsTodos = f.pedidos_recientes || [];
+        const haySimPeds = pedsTodos.some(p => Boolean(p.es_simulacion));
+        const peds = CSTATE.mostrarSimulacionFicha ? pedsTodos : pedsTodos.filter(p => !p.es_simulacion);
+        const esFulNode = normalizarPerfilCentro(n.perfil_operativo) === 'REDES';
+        const barraSimPeds = (haySimPeds || n.modo_prueba) ? `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px; padding:8px 12px; background:#fffbeb; border:1px solid #fcd34d; border-radius:9px; font-size:0.78rem; color:#92400e;">
+            <span>🧪 Mostrando actividad simulada en este Nodo junto al historial (excluida de KPIs reales).</span>
+            <label style="display:inline-flex; align-items:center; gap:6px; font-weight:800; cursor:pointer;">
+              <input type="checkbox" data-testid="toggle-ver-simulacion-ficha" ${CSTATE.mostrarSimulacionFicha ? 'checked' : ''} onchange="CSTATE.mostrarSimulacionFicha=Boolean(this.checked); renderizarTablaSubtabFicha();" />
+              <span>Ver operaciones 🧪 MODO PRUEBA</span>
+            </label>
+          </div>
+        ` : '';
         if (!peds.length) {
-          container.innerHTML = `<div style="padding:24px; text-align:center; color:var(--muted);">Sin pedidos vecinales registrados en este Nodo.</div>`;
+          container.innerHTML = barraSimPeds + `<div style="padding:24px; text-align:center; color:var(--muted);">Sin pedidos vecinales registrados en este Nodo.</div>`;
           return;
         }
-        container.innerHTML = `
+        container.innerHTML = barraSimPeds + `
           <div class="table-wrap">
             <table>
               <thead>
@@ -1531,9 +1582,36 @@
                 </tr>
               </thead>
               <tbody>
-                ${peds.map(p => `
-                  <tr>
-                    <td><strong>${esc(p.codigo_pedido)}</strong>${p.codigo_canasto ? `<div style="font-size:0.7rem; color:var(--muted);">${esc(p.codigo_canasto)}</div>` : ''}</td>
+                ${peds.map(p => {
+                  const esSim = Boolean(p.es_simulacion);
+                  const hito = Number(p.hito_tracking_actual || 1);
+                  const esEfvoPed = String(p.medio_pago || '').toUpperCase() === 'EFECTIVO';
+                  const accionesSimBtns = [];
+                  if (esSim) {
+                    if (!p.pago_confirmado && !esEfvoPed) {
+                      accionesSimBtns.push(`<button type="button" class="btn" data-testid="btn-centro-autosim-APROBAR_PAGO_SIMULADO-${p.id}" style="padding:3px 7px; font-size:0.7rem; background:#fffbeb; border-color:#f59e0b; color:#92400e;" onclick="ejecutarSimulacionPedidoCentro(${Number(p.id)}, 'APROBAR_PAGO_SIMULADO')">💳 Aprobar pago sim.</button>`);
+                    }
+                    if (hito < 3) {
+                      accionesSimBtns.push(`<button type="button" class="btn" data-testid="btn-centro-autosim-PREPARADO_EN_LAMDA-${p.id}" style="padding:3px 7px; font-size:0.7rem; background:#fffbeb; border-color:#f59e0b; color:#92400e;" onclick="ejecutarSimulacionPedidoCentro(${Number(p.id)}, 'PREPARADO_EN_LAMDA')">📦 Preparado</button>`);
+                    }
+                    if (esFulNode) {
+                      if (hito < 4) accionesSimBtns.push(`<button type="button" class="btn" data-testid="btn-centro-autosim-DESPACHADO_SIMULADO-${p.id}" style="padding:3px 7px; font-size:0.7rem; background:#fffbeb; border-color:#f59e0b; color:#92400e;" onclick="ejecutarSimulacionPedidoCentro(${Number(p.id)}, 'DESPACHADO_SIMULADO')">📮 Despachado sim.</button>`);
+                      if (hito >= 4 && hito < 6) accionesSimBtns.push(`<button type="button" class="btn" data-testid="btn-centro-autosim-ENTREGADO_SIMULADO-${p.id}" style="padding:3px 7px; font-size:0.7rem; background:#ecfdf5; border-color:#10b981; color:#047857;" onclick="ejecutarSimulacionPedidoCentro(${Number(p.id)}, 'ENTREGADO_SIMULADO')">✅ Entregado sim.</button>`);
+                    } else if (hito === 3) {
+                      accionesSimBtns.push(`<button type="button" class="btn" data-testid="btn-centro-autosim-EN_CAMINO_AL_NODO-${p.id}" style="padding:3px 7px; font-size:0.7rem; background:#fffbeb; border-color:#f59e0b; color:#92400e;" onclick="ejecutarSimulacionPedidoCentro(${Number(p.id)}, 'EN_CAMINO_AL_NODO')">🚐 En camino</button>`);
+                      accionesSimBtns.push(`<button type="button" class="btn" data-testid="btn-centro-autosim-RECIBIDO_EN_NODO-${p.id}" style="padding:3px 7px; font-size:0.7rem; background:#ecfdf5; border-color:#10b981; color:#047857;" onclick="ejecutarSimulacionPedidoCentro(${Number(p.id)}, 'RECIBIDO_EN_NODO')">🏠 Recibido Nodo</button>`);
+                    }
+                    if (hito >= 4 || esFulNode) {
+                      accionesSimBtns.push(`<button type="button" class="btn" data-testid="btn-centro-autosim-SIMULAR_CIERRE_LIQUIDACION-${p.id}" style="padding:3px 7px; font-size:0.7rem; background:#fef3c7; border-color:#d97706; color:#92400e;" onclick="ejecutarSimulacionPedidoCentro(${Number(p.id)}, 'SIMULAR_CIERRE_LIQUIDACION')">🧾 Simular Liq.</button>`);
+                    }
+                  }
+                  return `
+                  <tr style="${esSim ? 'background:#fffdf5;' : ''}">
+                    <td>
+                      <strong>${esc(p.codigo_pedido)}</strong>
+                      ${esSim ? `<div><span class="badge-pill" data-testid="badge-sim-ficha-pedido-${p.id}" style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b;">🧪 SIMULACIÓN</span></div>` : ''}
+                      ${p.codigo_canasto ? `<div style="font-size:0.7rem; color:var(--muted);">${esc(p.codigo_canasto)}</div>` : ''}
+                    </td>
                     <td style="white-space:nowrap;">${fmtFechaHora(p.created_at)}</td>
                     <td>
                       <strong>${esc(p.vecino_nombre)}</strong>
@@ -1552,13 +1630,14 @@
                         ${p.estado_operativo === 'ANULADO'
                           ? ''
                           : (p.pago_confirmado
-                              ? `<span class="badge-pill" style="background:#dcfce7; color:#15803d;">✅ ${String(p.medio_pago || '').toUpperCase() === 'EFECTIVO' ? 'Efectivo cobrado' : 'Pagado'}</span>`
-                              : (String(p.medio_pago || '').toUpperCase() === 'EFECTIVO'
+                              ? `<span class="badge-pill" style="background:#dcfce7; color:#15803d;">✅ ${esEfvoPed ? 'Efectivo cobrado' : 'Pagado'}</span>`
+                              : (esEfvoPed
                                   ? `<span class="badge-pill" style="background:#fef3c7; color:#92400e;">💵 Efectivo al entregar</span>`
                                   : (Number(p.monto_declarado_cliente || 0) > 0
                                       ? `<span class="badge-pill" style="background:#dbeafe; color:#1d4ed8;">🔔 Pago informado</span>`
                                       : `<span class="badge-pill" style="background:#fef3c7; color:#92400e;">⏳ Pedido confirmado · Pendiente de pago</span>`)))}
                       </div>
+                      ${accionesSimBtns.length ? `<div style="margin-top:6px; display:flex; gap:4px; flex-wrap:wrap;">${accionesSimBtns.join('')}</div>` : ''}
                       ${p.ventana_estimada_label ? `
                         <div style="margin-top:4px;">
                           <span class="badge-pill" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;">🕒 ${esc(p.ventana_estimada_label)}</span>
@@ -1584,7 +1663,8 @@
                     </td>
                     <td style="text-align:right; font-weight:900;">${fmtMoneda(p.total_vecino)}</td>
                   </tr>
-                `).join('')}
+                `;
+                }).join('')}
               </tbody>
             </table>
           </div>
@@ -1593,7 +1673,8 @@
       }
 
       if (CSTATE.subtabFicha === 'canastos') {
-        const lotes = f.canastos || [];
+        const lotesTodos = f.canastos || [];
+        const lotes = CSTATE.mostrarSimulacionFicha ? lotesTodos : lotesTodos.filter(l => !l.es_simulacion);
         if (!lotes.length) {
           container.innerHTML = `<div style="padding:24px; text-align:center; color:var(--muted);">No hay canastos / lotes generados para este Nodo.</div>`;
           return;
@@ -1614,11 +1695,24 @@
               </thead>
               <tbody>
                 ${lotes.map(l => `
-                  <tr>
-                    <td><strong>${esc(l.codigo_canasto)}</strong>${l.id_presupuesto_ext ? `<div style="font-size:0.71rem; color:var(--muted);">Remito: ${esc(l.id_presupuesto_ext)}</div>` : ''}</td>
+                  <tr style="${l.es_simulacion ? 'background:#fffdf5;' : ''}">
+                    <td>
+                      <strong>${esc(l.codigo_canasto)}</strong>
+                      ${l.es_simulacion ? `<div><span class="badge-pill" data-testid="badge-sim-ficha-canasto-${l.id}" style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b;">🧪 SIMULACIÓN</span></div>` : ''}
+                      ${l.id_presupuesto_ext ? `<div style="font-size:0.71rem; color:var(--muted);">Remito: ${esc(l.id_presupuesto_ext)}</div>` : ''}
+                    </td>
                     <td>${esc(l.fecha_entrega_label || l.fecha_entrega_iso || '—')}</td>
                     <td>${Number(l.bolsas_armadas || 0)} / ${Number(l.total_bolsas || 0)} (${Number(l.total_kilos_lote || 0).toFixed(2)} kg)</td>
-                    <td><span class="badge-pill" style="background:#eff6ff; color:#1e40af;">${esc(l.estado_canasto || l.secuencia_operativa_lamda || '—')}</span></td>
+                    <td>
+                      <span class="badge-pill" style="background:#eff6ff; color:#1e40af;">${esc(l.estado_canasto || l.secuencia_operativa_lamda || '—')}</span>
+                      ${l.es_simulacion ? `
+                        <div style="margin-top:5px; display:flex; gap:4px; flex-wrap:wrap;">
+                          <button type="button" class="btn" data-testid="btn-centro-canasto-sim-PREPARADO_EN_LAMDA-${l.id}" style="padding:3px 7px; font-size:0.69rem; background:#fffbeb; border-color:#f59e0b; color:#92400e;" onclick="ejecutarSimulacionCanastoCentro(${Number(l.id)}, 'PREPARADO_EN_LAMDA')">📦 Preparado</button>
+                          <button type="button" class="btn" data-testid="btn-centro-canasto-sim-RECIBIDO_EN_NODO-${l.id}" style="padding:3px 7px; font-size:0.69rem; background:#ecfdf5; border-color:#10b981; color:#047857;" onclick="ejecutarSimulacionCanastoCentro(${Number(l.id)}, 'RECIBIDO_EN_NODO')">🏠 Recibido Nodo</button>
+                          ${!l.liquidacion_cerrada ? `<button type="button" class="btn" data-testid="btn-centro-canasto-sim-SIMULAR_CIERRE_LIQUIDACION-${l.id}" style="padding:3px 7px; font-size:0.69rem; background:#fef3c7; border-color:#d97706; color:#92400e;" onclick="ejecutarSimulacionCanastoCentro(${Number(l.id)}, 'SIMULAR_CIERRE_LIQUIDACION')">🧾 Simular Liq.</button>` : ''}
+                        </div>
+                      ` : ''}
+                    </td>
                     <td style="text-align:right; font-weight:700;">${fmtMoneda(l.total_base_lamda)}</td>
                     <td style="text-align:right; font-weight:800;">${fmtMoneda(l.total_venta_vecinos)}</td>
                     <td>${l.liquidacion_cerrada ? '<span class="badge-pill" style="background:#dcfce7; color:#166534;">CERRADA</span>' : '<span class="badge-pill" style="background:#fef3c7; color:#92400e;">ABIERTA</span>'}</td>
@@ -1674,7 +1768,8 @@
       }
 
       if (CSTATE.subtabFicha === 'liquidaciones') {
-        const liqs = f.liquidaciones || [];
+        const liqsTodas = f.liquidaciones || [];
+        const liqs = CSTATE.mostrarSimulacionFicha ? liqsTodas : liqsTodas.filter(lq => !lq.es_simulacion);
         if (!liqs.length) {
           container.innerHTML = `<div style="padding:24px; text-align:center; color:var(--muted);">Sin liquidaciones cerradas para este Nodo.</div>`;
           return;
@@ -1695,8 +1790,8 @@
               </thead>
               <tbody>
                 ${liqs.map(lq => `
-                  <tr>
-                    <td><strong>${esc(lq.codigo_liquidacion)}</strong></td>
+                  <tr style="${lq.es_simulacion ? 'background:#fffdf5;' : ''}">
+                    <td><strong>${esc(lq.codigo_liquidacion)}</strong>${lq.es_simulacion ? `<div><span class="badge-pill" style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b;">🧪 SIMULACIÓN</span></div>` : ''}</td>
                     <td>${esc(lq.codigo_canasto || '—')}</td>
                     <td>${fmtFechaHora(lq.created_at)}</td>
                     <td style="text-align:right;">${fmtMoneda(lq.total_venta_vecinos)}</td>
@@ -5155,6 +5250,191 @@
       }
     }
 
+    function cerrarModalModoPruebaCentro() {
+      const m = document.getElementById('modo-prueba-modal');
+      if (m) m.style.display = 'none';
+    }
+
+    async function ejecutarSimulacionPedidoCentro(pedidoId, accion) {
+      if (CSTATE.modoPruebaBusy) return;
+      CSTATE.modoPruebaBusy = true;
+      try {
+        const resp = await fetch(`/api/produccion/nodos/simulacion/pedidos/${Number(pedidoId)}/accion`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ accion, actor: 'Centro de Nodos Admin' })
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data?.ok) throw new Error(data?.error || `HTTP ${resp.status}`);
+        if (CSTATE.nodoSeleccionadoId) await seleccionarNodoFicha(CSTATE.nodoSeleccionadoId, false);
+      } catch (err) {
+        alert(err.message || 'No se pudo ejecutar la simulación del pedido.');
+      } finally {
+        CSTATE.modoPruebaBusy = false;
+      }
+    }
+
+    async function ejecutarSimulacionCanastoCentro(canastoId, accion) {
+      if (CSTATE.modoPruebaBusy) return;
+      CSTATE.modoPruebaBusy = true;
+      try {
+        const resp = await fetch(`/api/produccion/nodos/simulacion/canastos/${Number(canastoId)}/accion`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ accion, actor: 'Centro de Nodos Admin' })
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data?.ok) throw new Error(data?.error || `HTTP ${resp.status}`);
+        if (CSTATE.nodoSeleccionadoId) await seleccionarNodoFicha(CSTATE.nodoSeleccionadoId, false);
+      } catch (err) {
+        alert(err.message || 'No se pudo ejecutar la simulación del canasto.');
+      } finally {
+        CSTATE.modoPruebaBusy = false;
+      }
+    }
+
+    function abrirModalActivarModoPruebaCentro(nodoId) {
+      const nodo = CSTATE.nodos.find(x => Number(x.id) === Number(nodoId)) || CSTATE.fichaActual?.nodo;
+      if (!nodo) return;
+      const modal = document.getElementById('modo-prueba-modal');
+      const box = document.getElementById('modo-prueba-modal-content');
+      if (!modal || !box) return;
+      const tieneHist = Number(nodo.comercial?.pedidos_historicos || 0) > 0 || Number(nodo.comercial?.pedidos_activos || 0) > 0;
+      box.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:12px;">
+          <div>
+            <div style="font-size:0.74rem; font-weight:900; color:#b45309; text-transform:uppercase;">Entrenamiento Seguro (Sandbox)</div>
+            <h3 style="margin:2px 0 0; font-size:1.12rem; font-weight:900; color:#0f172a;">🧪 Activar MODO PRUEBA en ${esc(nodo.nombre_marca)}</h3>
+          </div>
+          <button type="button" class="btn" onclick="cerrarModalModoPruebaCentro()">✕</button>
+        </div>
+        ${tieneHist ? `
+          <div data-testid="alerta-ventas-historicas-sandbox" style="padding:10px 12px; border-radius:9px; background:#fffbeb; border:1.5px solid #f59e0b; color:#92400e; font-size:0.82rem; font-weight:700; margin-bottom:12px; line-height:1.4;">
+            ⚠️ <strong>Aviso preventivo:</strong> este Nodo ya registra ventas históricas reales (${Number(nodo.comercial?.pedidos_historicos || 0)} históricas / ${Number(nodo.comercial?.pedidos_activos || 0)} activas). Podés activar MODO PRUEBA tranquilo: al volver a ACTIVO se purgarán <strong>únicamente</strong> los datos simulados (<code>es_simulacion = true</code>), sin tocar ninguna operación real.
+          </div>
+        ` : ''}
+        <div style="font-size:0.84rem; color:#334155; line-height:1.45; margin-bottom:14px;">
+          Al encender <strong>MODO PRUEBA</strong>:
+          <ul style="margin:6px 0 0 18px; padding:0;">
+            <li>La tienda libera stock sin descontar inventario ni generar reservas reales.</li>
+            <li>Todas las ventas, canastos y propuestas llevan prefijo <code>SIM-*</code> con <strong>0% impacto</strong> en Stock, Banco Galicia, Cuenta Corriente, Pool Logístico, Zebra física ni ARCA.</li>
+            <li>Los amigos cómplices autenticados por OTP WhatsApp podrán probar y luego conservarse reconocidos en <code>$0,00</code>.</li>
+          </ul>
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn" onclick="cerrarModalModoPruebaCentro()">Cancelar</button>
+          <button type="button" class="btn" id="btn-confirmar-activar-modo-prueba" data-testid="btn-confirmar-activar-modo-prueba"
+            style="background:#d97706; border-color:#b45309; color:#ffffff; font-weight:900;"
+            onclick="confirmarCambioModoPruebaCentro(${Number(nodo.id)}, true)">
+            🧪 Confirmar activación MODO PRUEBA
+          </button>
+        </div>
+      `;
+      modal.style.display = 'flex';
+    }
+
+    async function abrirModalLanzamientoActivoCentro(nodoId) {
+      const modal = document.getElementById('modo-prueba-modal');
+      const box = document.getElementById('modo-prueba-modal-content');
+      if (!modal || !box) return;
+      box.innerHTML = `<div style="padding:20px; text-align:center; font-weight:700; color:var(--muted);">⏳ Auditando datos simulados de entrenamiento...</div>`;
+      modal.style.display = 'flex';
+      try {
+        const resp = await fetch(`/api/produccion/nodos/maestro/${Number(nodoId)}/modo-prueba/resumen-purga`, { cache: 'no-store' });
+        const res = await resp.json();
+        if (!resp.ok || !res?.ok) throw new Error(res?.error || `HTTP ${resp.status}`);
+        const c = res.conteos || {};
+        const compl = Array.isArray(res.vecinos_verificados) ? res.vecinos_verificados : [];
+        const totalMovCc = Number(c.movimientos_cta_cte || 0) + Number(c.movimientos_vecinos_cc || 0);
+        const totalProps = Number(c.propuestas_fracciones || 0) + Number(c.propuestas_combos || 0);
+        const totalArch = Number(c.archivos_comprobantes || 0) + Number(c.fotos_postventa || 0);
+
+        box.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:12px;">
+            <div>
+              <div style="font-size:0.74rem; font-weight:900; color:#047857; text-transform:uppercase;">Lanzamiento Limpio a Producción</div>
+              <h3 style="margin:2px 0 0; font-size:1.15rem; font-weight:900; color:#0f172a;">🚀 Pasar a ACTIVO · ${esc(res.nombre_marca || '')}</h3>
+            </div>
+            <button type="button" class="btn" onclick="cerrarModalModoPruebaCentro()">✕</button>
+          </div>
+
+          <div style="padding:11px 13px; border-radius:10px; background:#f8fafc; border:1px solid var(--border); font-size:0.82rem; color:#334155; margin-bottom:12px;">
+            <div style="font-weight:900; color:#0f172a; margin-bottom:6px;">Se purgará de forma atómica todo el volumen simulado:</div>
+            <div style="display:grid; grid-template-columns:repeat(2, minmax(150px, 1fr)); gap:5px 12px;">
+              <div>• Pedidos <code>SIM-NB-*</code>: <strong data-testid="resumen-purga-pedidos">${Number(c.pedidos || 0)}</strong></div>
+              <div>• Canastos <code>SIM-CAN-*</code>: <strong>${Number(c.canastos || 0)}</strong></div>
+              <div>• Liquidaciones <code>SIM-LIQ-*</code>: <strong>${Number(c.liquidaciones || 0)}</strong></div>
+              <div>• Movimientos Cta. Cte.: <strong>${totalMovCc}</strong></div>
+              <div>• Propuestas simuladas: <strong>${totalProps}</strong></div>
+              <div>• Archivos/comprobantes sim.: <strong>${totalArch}</strong></div>
+              <div>• Telemetría / carritos sim.: <strong>${Number(c.eventos_telemetria || 0)} / ${Number(c.carritos_activos || 0)}</strong></div>
+              <div>• Códigos OTP de prueba: <strong>${Number(c.codigos_otp || 0)}</strong></div>
+            </div>
+            <div style="margin-top:8px; padding-top:7px; border-top:1px dashed #cbd5e1; color:#047857; font-weight:800;">
+              ✓ El Nodo queda en <strong>$0,00</strong> con su catálogo, precios, márgenes, ventanas y branding 100% intactos.
+            </div>
+          </div>
+
+          <div style="padding:11px 13px; border-radius:10px; background:#ecfdf5; border:1.5px solid #86efac; margin-bottom:14px;">
+            <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; font-size:0.84rem; font-weight:800; color:#065f46;">
+              <input type="checkbox" id="chk-conservar-vecinos-verificados" data-testid="chk-conservar-vecinos-verificados" checked style="margin-top:3px;" />
+              <span>
+                Conservar los ${compl.length} contacto${compl.length === 1 ? '' : 's'} verificado${compl.length === 1 ? '' : 's'} por WhatsApp (operador / amigos cómplices)
+                <span style="display:block; font-size:0.75rem; font-weight:600; color:#047857; margin-top:2px;">
+                  Entran reconocidos con su sesión WhatsApp y saldo en $0,00 el día del lanzamiento. Los ${Number(c.vecinos_no_verificados || 0)} contactos no verificados se eliminan.
+                </span>
+              </span>
+            </label>
+            ${compl.length > 0 ? `
+              <div data-testid="lista-complices-verificados" style="margin-top:8px; padding:7px 9px; border-radius:8px; background:#ffffff; border:1px solid #bbf7d0; max-height:140px; overflow-y:auto; font-size:0.77rem; color:#1f2937;">
+                ${compl.map(v => `<div style="padding:2px 0; border-bottom:1px dashed #e2e8f0;">✓ <strong>${esc(v.nombre_completo || 'Sin nombre')}</strong> · 📱 ${esc(v.telefono_whatsapp || v.telefono_normalizado || '')}</div>`).join('')}
+              </div>
+            ` : ''}
+          </div>
+
+          <div style="display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="btn" onclick="cerrarModalModoPruebaCentro()">Cancelar</button>
+            <button type="button" class="btn" id="btn-confirmar-lanzamiento-activo" data-testid="btn-confirmar-lanzamiento-activo"
+              style="background:#059669; border-color:#047857; color:#ffffff; font-weight:900;"
+              onclick="confirmarCambioModoPruebaCentro(${Number(nodoId)}, false)">
+              🚀 Confirmar Lanzamiento a ACTIVO
+            </button>
+          </div>
+        `;
+      } catch (err) {
+        box.innerHTML = `<div style="padding:16px; color:var(--danger); font-weight:700;">❌ ${esc(err.message || 'No se pudo cargar el resumen de purga.')}</div><div style="text-align:right;"><button type="button" class="btn" onclick="cerrarModalModoPruebaCentro()">Cerrar</button></div>`;
+      }
+    }
+
+    async function confirmarCambioModoPruebaCentro(nodoId, activar) {
+      if (CSTATE.modoPruebaBusy) return;
+      CSTATE.modoPruebaBusy = true;
+      const btn = document.getElementById(activar ? 'btn-confirmar-activar-modo-prueba' : 'btn-confirmar-lanzamiento-activo');
+      if (btn) btn.disabled = true;
+      try {
+        const chkCons = document.getElementById('chk-conservar-vecinos-verificados');
+        const conservarVecinos = chkCons ? Boolean(chkCons.checked) : true;
+        const body = activar
+          ? { activar: true, actor: 'Centro de Nodos Admin' }
+          : { activar: false, confirmar_purga: true, conservar_vecinos_verificados: conservarVecinos, actor: 'Centro de Nodos Admin' };
+        const resp = await fetch(`/api/produccion/nodos/maestro/${Number(nodoId)}/modo-prueba`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data?.ok) throw new Error(data?.error || `HTTP ${resp.status}`);
+        cerrarModalModoPruebaCentro();
+        await cargarResumenNodos(false);
+        await seleccionarNodoFicha(Number(nodoId), false);
+      } catch (err) {
+        if (btn) btn.disabled = false;
+        alert(err.message || 'No se pudo actualizar el modo del Nodo.');
+      } finally {
+        CSTATE.modoPruebaBusy = false;
+      }
+    }
+
     async function contactarOmnicanalPostventaAdmin(nodoId, tel, nombre, codPedido, nodoNombre) {
       if (typeof asegurarModalOmnicanalCargado === 'function') {
         await asegurarModalOmnicanalCargado();
@@ -5177,6 +5457,6 @@
       });
     }
   </script>
-  <script src="/api/produccion/nodos/comunicaciones-modal.js?v=1.2.1"></script>
+  <script src="/api/produccion/nodos/comunicaciones-modal.js?v=fase5_sandbox"></script>
 </body>
 </html>

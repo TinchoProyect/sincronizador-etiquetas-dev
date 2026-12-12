@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Mesa de Armado y Estación de Nodos — Depósito LAMDA</title>
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
-    <script src="/api/produccion/nodos/components/nodoEnvioOmnicanalModal.js?v=1.3.0"></script>
+    <script src="/api/produccion/nodos/components/nodoEnvioOmnicanalModal.js?v=fase5_sandbox"></script>
     <style>
         :root {
             --bg-main: #0b1120;
@@ -739,18 +739,24 @@
                     <div style="display:flex; flex-direction:column; gap:4px; margin-bottom:5px;">
                         ${retenidosVec.map(rv => `
                             <div style="padding:5px 8px; border-radius:6px; background:rgba(15,23,42,0.72); border:1px solid rgba(168,85,247,0.3); display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
-                                <span><strong>#${esc(rv.codigo_pedido)}</strong> · ${esc(rv.nombre_marca)} · 👤 ${esc(rv.vecino_nombre)} (${fmtMoneda(rv.total_vecino)})</span>
+                                <span><strong>#${esc(rv.codigo_pedido)}</strong> · ${esc(rv.nombre_marca)} · 👤 ${esc(rv.vecino_nombre)} (${fmtMoneda(rv.total_vecino)}) ${rv.es_simulacion ? `<span class="badge" style="background:rgba(245,158,11,0.22); color:#fcd34d; border:1px solid #f59e0b;">🧪 SIMULACIÓN</span>` : ''}</span>
                                 <span style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                                     <span style="color:${Number(rv.monto_declarado_cliente || 0) > 0 ? '#93c5fd' : '#fcd34d'}; font-weight:800;">
                                         ${Number(rv.monto_declarado_cliente || 0) > 0 ? '🔔 Pago informado' : '⏳ Pedido confirmado · Pendiente de pago'}
                                     </span>
-                                    ${rv.permitir_validacion_pago_manual ? `
+                                    ${rv.es_simulacion ? `
+                                        <button type="button" class="btn-action" data-testid="btn-dep-sim-aprobar-pago-vec-${Number(rv.id)}"
+                                            style="padding:3px 8px; font-size:0.71rem; background:#d97706; color:#fff; border:1px solid #f59e0b; font-weight:800;"
+                                            onclick="ejecutarSimulacionPedidoDeposito(${Number(rv.id)}, 'APROBAR_PAGO_SIMULADO')">
+                                            🧪 Aprobar pago simulado
+                                        </button>
+                                    ` : (rv.permitir_validacion_pago_manual ? `
                                         <button type="button" class="btn-action" data-testid="btn-validar-pago-manual-mesa-vec-${Number(rv.id)}"
                                             style="padding:3px 8px; font-size:0.71rem; background:#047857; color:#fff; border:1px solid #10b981; font-weight:800;"
                                             onclick="window.abrirModalValidarPagoManualNodo && window.abrirModalValidarPagoManualNodo(${Number(rv.id)}, { onValidated: () => cargarTableroDeposito(false) })">
                                             ✅ Validar pago manual y dar curso
                                         </button>
-                                    ` : ''}
+                                    ` : '')}
                                 </span>
                             </div>
                         `).join('')}
@@ -782,6 +788,7 @@
                         </div>
 
                         <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+                            ${c.es_simulacion ? `<span class="badge" data-testid="badge-sim-deposito-canasto-${c.id}" style="background:rgba(245,158,11,0.22); color:#fcd34d; border:1px solid #f59e0b;">🧪 SIMULACIÓN</span>` : ''}
                             ${obtenerBadgeAbastecimientoCanasto(c)}
                         </div>
 
@@ -938,6 +945,7 @@
                                 <span style="font-weight:800; font-size:0.98rem; color:#f8fafc;">
                                     👤 ${esc(p.vecino_nombre)}
                                 </span>
+                                ${p.es_simulacion ? `<span class="badge" data-testid="badge-sim-deposito-pedido-${p.id}" style="background:rgba(245,158,11,0.22); color:#fcd34d; border:1px solid #f59e0b;">🧪 SIMULACIÓN</span>` : ''}
                                 ${badgeUbicacion}
                                 <span data-testid="badge-medio-pago-deposito-${p.id}" class="badge" style="background:${esEfectivo ? 'rgba(245,158,11,0.22)' : 'rgba(16,185,129,0.16)'}; color:${esEfectivo ? '#fcd34d' : '#6ee7b7'}; border:${esEfectivo ? '1px solid rgba(245,158,11,0.5)' : 'none'};">
                                     ${esEfectivo ? `💵 Efectivo al entregar (${fmtMoneda(p.total_vecino)})` : `🏦 Transferencia acreditada (${fmtMoneda(p.total_vecino)})`}
@@ -956,7 +964,19 @@
                         </div>
 
                         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                            ${!p.bolsa_lista && !yaEntregado ? `
+                            ${p.es_simulacion ? `
+                                ${!p.bolsa_lista && !yaEntregado ? `
+                                    <button type="button" class="btn-action" data-testid="btn-dep-sim-PREPARADO_EN_LAMDA-${p.id}"
+                                        onclick="ejecutarSimulacionPedidoDeposito(${p.id}, 'PREPARADO_EN_LAMDA')"
+                                        style="background:#d97706; color:#ffffff; border:1px solid #f59e0b;">
+                                        🧪 Simular Preparado en LAMDA (sin Zebra física)
+                                    </button>
+                                ` : `
+                                    <span class="badge" style="background:rgba(245,158,11,0.16); color:#fcd34d; border:1px solid rgba(245,158,11,0.45);">
+                                        🧪 Bolsa simulada (Zebra física bloqueada)
+                                    </span>
+                                `}
+                            ` : (!p.bolsa_lista && !yaEntregado ? `
                                 <button type="button" class="btn-action"
                                     onclick="armarBolsaIndividual(${p.id}, false)"
                                     style="background:linear-gradient(135deg, #10b981, #059669); color:#052e16;">
@@ -976,7 +996,7 @@
                                         ↩️ Reabrir
                                     </button>
                                 ` : ''}
-                            `}
+                            `)}
                         </div>
                     </div>
                 `;
@@ -991,6 +1011,7 @@
                                 <span style="font-size:1.18rem; font-weight:900; color:#f8fafc;">
                                     🧺 Canasto ${esc(canasto.codigo_canasto)} — ${esc(canasto.nombre_marca)}
                                 </span>
+                                ${canasto.es_simulacion ? `<span class="badge" style="background:rgba(245,158,11,0.22); color:#fcd34d; border:1px solid #f59e0b; font-size:0.76rem;">🧪 SIMULACIÓN (0% Stock / Zebra / Cta. Cte.)</span>` : ''}
                                 <span class="badge" style="background:${meta.bg}; color:${meta.color}; border:1px solid ${meta.border}; font-size:0.76rem;">
                                     ${meta.texto}
                                 </span>
@@ -1004,24 +1025,44 @@
                         </div>
 
                         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                            <button type="button" class="btn-action" onclick="verEtiquetaQrMaestroCanasto(${canasto.id})"
-                                style="background:rgba(139,92,246,0.18); color:#ddd6fe; border:1px solid rgba(139,92,246,0.5);">
-                                🏷️ Etiqueta y QR Maestro del Canasto
-                            </button>
-                            <button type="button" class="btn-action" onclick="imprimirTodoElCanastoZebra(${canasto.id}, '${esc(canasto.codigo_canasto)}')"
-                                style="background:rgba(16,185,129,0.18); color:#6ee7b7; border:1px solid #10b981;">
-                                🖨️ Imprimir Todo el Canasto en Zebra (1 clic)
-                            </button>
-                            ${!yaEntregado ? `
-                                <button type="button" class="btn-action" onclick="abrirModalRetiroGestorQr(${canasto.id})"
-                                    style="background:linear-gradient(135deg, #38bdf8, #0284c7); color:#082f49;">
-                                    📲 Entregar Canasto al Gestor (QR Maestro)
+                            ${canasto.es_simulacion ? `
+                                <button type="button" class="btn-action" data-testid="btn-dep-sim-canasto-PREPARADO_EN_LAMDA-${canasto.id}"
+                                    onclick="ejecutarSimulacionCanastoDeposito(${canasto.id}, 'PREPARADO_EN_LAMDA')"
+                                    style="background:#d97706; color:#ffffff; border:1px solid #f59e0b;">
+                                    📦 Simular Preparado en LAMDA
                                 </button>
+                                <button type="button" class="btn-action" data-testid="btn-dep-sim-canasto-EN_CAMINO_AL_NODO-${canasto.id}"
+                                    onclick="ejecutarSimulacionCanastoDeposito(${canasto.id}, 'EN_CAMINO_AL_NODO')"
+                                    style="background:rgba(245,158,11,0.18); color:#fcd34d; border:1px solid #f59e0b;">
+                                    🚐 Simular En camino al Nodo
+                                </button>
+                                ${!yaEntregado ? `
+                                    <button type="button" class="btn-action" data-testid="btn-dep-sim-canasto-RECIBIDO_EN_NODO-${canasto.id}"
+                                        onclick="ejecutarSimulacionCanastoDeposito(${canasto.id}, 'RECIBIDO_EN_NODO')"
+                                        style="background:#059669; color:#ffffff; border:1px solid #10b981;">
+                                        🏠 Simular Recibido en Nodo
+                                    </button>
+                                ` : ''}
                             ` : `
-                                <button type="button" class="btn-action" onclick="reabrirCanastoPrueba(${canasto.id})"
-                                    style="background:rgba(245,158,11,0.16); color:#fcd34d; border:1px solid rgba(245,158,11,0.45);">
-                                    🔄 Reabrir Canasto (Repetir prueba Lab)
+                                <button type="button" class="btn-action" onclick="verEtiquetaQrMaestroCanasto(${canasto.id})"
+                                    style="background:rgba(139,92,246,0.18); color:#ddd6fe; border:1px solid rgba(139,92,246,0.5);">
+                                    🏷️ Etiqueta y QR Maestro del Canasto
                                 </button>
+                                <button type="button" class="btn-action" onclick="imprimirTodoElCanastoZebra(${canasto.id}, '${esc(canasto.codigo_canasto)}')"
+                                    style="background:rgba(16,185,129,0.18); color:#6ee7b7; border:1px solid #10b981;">
+                                    🖨️ Imprimir Todo el Canasto en Zebra (1 clic)
+                                </button>
+                                ${!yaEntregado ? `
+                                    <button type="button" class="btn-action" onclick="abrirModalRetiroGestorQr(${canasto.id})"
+                                        style="background:linear-gradient(135deg, #38bdf8, #0284c7); color:#082f49;">
+                                        📲 Entregar Canasto al Gestor (QR Maestro)
+                                    </button>
+                                ` : `
+                                    <button type="button" class="btn-action" onclick="reabrirCanastoPrueba(${canasto.id})"
+                                        style="background:rgba(245,158,11,0.16); color:#fcd34d; border:1px solid rgba(245,158,11,0.45);">
+                                        🔄 Reabrir Canasto (Repetir prueba Lab)
+                                    </button>
+                                `}
                             `}
                         </div>
                     </div>
@@ -1082,7 +1123,7 @@
                                 Al marcar cada pedido como preparado se imprime su etiqueta en doble columna (Portada con logo del Nodo + Checklist) y la bolsa ingresa al Canasto.
                             </div>
                         </div>
-                        ${!todasListas && !yaEntregado ? `
+                        ${(!canasto.es_simulacion && !todasListas && !yaEntregado) ? `
                             <button type="button" class="btn-action" onclick="armarTodasLasBolsas(${canasto.id})"
                                 style="background:rgba(16,185,129,0.18); color:#6ee7b7; border:1px solid #10b981;">
                                 ⚡ Marcar las ${canasto.total_bolsas - canasto.bolsas_armadas} bolsas restantes como listas
@@ -1563,9 +1604,16 @@
                     <div style="display:flex; flex-direction:column; gap:5px;">
                         ${retenidasFulfillment.map(rf => `
                             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; padding:6px 10px; border-radius:8px; background:rgba(15,23,42,0.78); border:1px solid rgba(168,85,247,0.3);">
-                                <span><strong>#${esc(rf.codigo_pedido)}</strong> · <strong>${esc(rf.nombre_marca)}</strong> · 👤 ${esc(rf.vecino_nombre)} · <strong>${fmtMoneda(rf.total_vecino)}</strong></span>
-                                <span style="font-weight:800; color:${Number(rf.monto_declarado_cliente || 0) > 0 ? '#93c5fd' : '#fcd34d'};">
-                                    ${Number(rf.monto_declarado_cliente || 0) > 0 ? `🔔 Pago informado (${fmtMoneda(rf.monto_declarado_cliente)})` : '⏳ Pedido confirmado · Pendiente de pago'}
+                                <span><strong>#${esc(rf.codigo_pedido)}</strong> · <strong>${esc(rf.nombre_marca)}</strong> · 👤 ${esc(rf.vecino_nombre)} · <strong>${fmtMoneda(rf.total_vecino)}</strong> ${rf.es_simulacion ? `<span class="badge" style="background:rgba(245,158,11,0.22); color:#fcd34d; border:1px solid #f59e0b;">🧪 SIMULACIÓN</span>` : ''}</span>
+                                <span style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-weight:800; color:${Number(rf.monto_declarado_cliente || 0) > 0 ? '#93c5fd' : '#fcd34d'};">
+                                    <span>${Number(rf.monto_declarado_cliente || 0) > 0 ? `🔔 Pago informado (${fmtMoneda(rf.monto_declarado_cliente)})` : '⏳ Pedido confirmado · Pendiente de pago'}</span>
+                                    ${rf.es_simulacion ? `
+                                        <button type="button" class="btn-action" data-testid="btn-dep-sim-APROBAR_PAGO_SIMULADO-${Number(rf.id)}"
+                                            style="padding:4px 9px; font-size:0.74rem; background:#d97706; color:#ffffff; border:1px solid #f59e0b;"
+                                            onclick="ejecutarSimulacionPedidoDeposito(${Number(rf.id)}, 'APROBAR_PAGO_SIMULADO')">
+                                            🧪 Aprobar pago simulado
+                                        </button>
+                                    ` : ''}
                                 </span>
                             </div>
                         `).join('')}
@@ -1692,6 +1740,7 @@
                                     🏷️ ${esc(o.nombre_marca)}
                                 </span>
                                 <span style="font-family:monospace; font-weight:900; font-size:0.95rem; color:#f8fafc;">#${esc(o.codigo_pedido)}</span>
+                                ${o.es_simulacion ? `<span class="badge" data-testid="badge-sim-fulfillment-${o.id}" style="background:rgba(245,158,11,0.22); color:#fcd34d; border:1px solid #f59e0b;">🧪 SIMULACIÓN</span>` : ''}
                                 ${esLocalLamda ? `<span class="badge" style="background:rgba(16,185,129,0.2); color:#6ee7b7; border:1px solid #10b981;">🛵 Ruta Local LAMDA${ep.zona_local_nombre ? ' · ' + esc(ep.zona_local_nombre) : ''}</span>` : ''}
                                 ${badgeEtapa}
                                 <span style="font-size:0.75rem; color:#94a3b8;">⚖️ Peso est.: <strong>${o.peso_gramos_efectivo || 500} g</strong> · Cta: <code>${esc(o.codigo_bunker_cuenta_activa)}</code></span>
@@ -1723,7 +1772,7 @@
                             </div>
                         ` : ''}
 
-                        ${(!esLocalLamda && !o.despachado_correo && !ep.id_externo_carrier) ? `
+                        ${(!o.es_simulacion && !esLocalLamda && !o.despachado_correo && !ep.id_externo_carrier) ? `
                             <div style="display:flex; align-items:flex-end; gap:8px; flex-wrap:wrap; padding:9px 11px; border-radius:9px; background:#0f172a; border:1px solid #263244; font-size:0.77rem;">
                                 <div>
                                     <label style="display:block; font-size:0.67rem; color:#94a3b8; font-weight:800; margin-bottom:2px;">Caja Estándar</label>
@@ -1760,6 +1809,43 @@
 
                         <!-- BARRA DE ACCIONES: EMPAQUE + ZPL MARCA BLANCA + ESCÁNER DE GUÍA Y DESPACHO -->
                         <div style="display:flex; justify-content:space-between; align-items:flex-end; gap:12px; flex-wrap:wrap; padding-top:8px; border-top:1px solid rgba(51,65,85,0.65);">
+                            ${o.es_simulacion ? `
+                                <div data-testid="sandbox-shield-fulfillment-${o.id}" style="width:100%; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding:9px 12px; border-radius:9px; background:rgba(245,158,11,0.12); border:1px dashed #f59e0b;">
+                                    <div style="font-size:0.77rem; color:#fde68a; font-weight:700;">
+                                        🛡️ <strong>Modo Prueba:</strong> Zipnova / Paq.ar / Andreani, Pool :3005, Zebra física y facturación ARCA bloqueados.
+                                    </div>
+                                    <div style="display:flex; gap:7px; flex-wrap:wrap;">
+                                        ${!habArmado ? `
+                                            <button type="button" class="btn-action" data-testid="btn-dep-sim-APROBAR_PAGO_SIMULADO-${o.id}"
+                                                style="background:#d97706; color:#ffffff; border:1px solid #f59e0b;"
+                                                onclick="ejecutarSimulacionPedidoDeposito(${o.id}, 'APROBAR_PAGO_SIMULADO')">
+                                                💳 Aprobar pago simulado
+                                            </button>
+                                        ` : ''}
+                                        ${!o.empaquetado_listo && !o.despachado_correo ? `
+                                            <button type="button" class="btn-action" data-testid="btn-dep-sim-PREPARADO_EN_LAMDA-${o.id}"
+                                                style="background:rgba(245,158,11,0.22); color:#fde68a; border:1px solid #f59e0b;"
+                                                onclick="ejecutarSimulacionPedidoDeposito(${o.id}, 'PREPARADO_EN_LAMDA')">
+                                                📦 Simular Preparado en LAMDA
+                                            </button>
+                                        ` : ''}
+                                        ${!o.despachado_correo ? `
+                                            <button type="button" class="btn-action" data-testid="btn-dep-sim-DESPACHADO_SIMULADO-${o.id}"
+                                                style="background:#0284c7; color:#ffffff; border:1px solid #38bdf8;"
+                                                onclick="ejecutarSimulacionPedidoDeposito(${o.id}, 'DESPACHADO_SIMULADO')">
+                                                📮 Simular Despachado c/guía SIM-PAQ
+                                            </button>
+                                        ` : ''}
+                                        ${o.despachado_correo && !o.entregado_final ? `
+                                            <button type="button" class="btn-action" data-testid="btn-dep-sim-ENTREGADO_SIMULADO-${o.id}"
+                                                style="background:#059669; color:#ffffff; border:1px solid #10b981;"
+                                                onclick="ejecutarSimulacionPedidoDeposito(${o.id}, 'ENTREGADO_SIMULADO')">
+                                                ✅ Simular Entregado
+                                            </button>
+                                        ` : ''}
+                                    </div>
+                                </div>
+                            ` : `
                             <div style="display:flex; gap:8px; flex-wrap:wrap;">
                                 <button type="button" class="btn-action"
                                     ${(!habArmado || o.despachado_correo) ? 'disabled style="opacity:0.45; cursor:not-allowed; background:#1e293b; color:#94a3b8;"' : `style="background:${o.empaquetado_listo ? 'rgba(16,185,129,0.2)' : '#10b981'}; color:${o.empaquetado_listo ? '#6ee7b7' : '#052e16'}; border:1px solid #10b981;"`}
@@ -1866,6 +1952,7 @@
                                     </button>
                                 </div>
                             `))}
+                            `}
                         </div>
                     </div>
                 `;
@@ -2272,6 +2359,38 @@
             }
             params.set('solo_pendientes', ESTADO.fulfillmentEstado === 'DESPACHADO_CORREO' || ESTADO.fulfillmentEstado === 'TODAS' ? '0' : '1');
             window.location.href = `/api/produccion/nodos/deposito/fulfillment/preimposicion.csv?${params.toString()}`;
+        }
+
+        async function ejecutarSimulacionPedidoDeposito(pedidoId, accion) {
+            try {
+                const res = await fetch(`/api/produccion/nodos/simulacion/pedidos/${Number(pedidoId)}/accion`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ accion, actor: 'Depósito Nodos Admin' })
+                });
+                const data = await res.json();
+                if (!res.ok || !data?.ok) throw new Error(data?.error || 'Error ejecutando simulación en depósito');
+                await cargarTableroDeposito(false);
+            } catch (err) {
+                if (window.Swal) Swal.fire({ icon: 'error', title: 'Error simulación', text: err.message, background: '#151e2e', color: '#f8fafc' });
+                else alert(err.message);
+            }
+        }
+
+        async function ejecutarSimulacionCanastoDeposito(canastoId, accion) {
+            try {
+                const res = await fetch(`/api/produccion/nodos/simulacion/canastos/${Number(canastoId)}/accion`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ accion, actor: 'Depósito Nodos Admin' })
+                });
+                const data = await res.json();
+                if (!res.ok || !data?.ok) throw new Error(data?.error || 'Error ejecutando simulación de canasto');
+                await cargarTableroDeposito(false);
+            } catch (err) {
+                if (window.Swal) Swal.fire({ icon: 'error', title: 'Error simulación', text: err.message, background: '#151e2e', color: '#f8fafc' });
+                else alert(err.message);
+            }
         }
 
         document.addEventListener('DOMContentLoaded', () => {

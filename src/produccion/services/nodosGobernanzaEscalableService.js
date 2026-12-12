@@ -1126,6 +1126,7 @@ async function obtenerSolicitudesNodosEscalable(filtros = {}, runner = null) {
                    nm.nombre_marca AS nodo_solicitante_nombre,
                    nm.gestor_nombre AS nodo_gestor_nombre,
                    nm.color_primario AS nodo_color,
+                   COALESCE(nm.modo_prueba, false) AS nodo_modo_prueba,
                    ing.codigo AS ingrediente_sugerido_codigo,
                    ing.nombre AS ingrediente_sugerido_nombre,
                    ing.articulo_vinculado_numero AS ingrediente_sugerido_puente,
@@ -1146,7 +1147,8 @@ async function obtenerSolicitudesNodosEscalable(filtros = {}, runner = null) {
             SELECT npc.*,
                    nm.nombre_marca AS nodo_solicitante_nombre,
                    nm.gestor_nombre AS nodo_gestor_nombre,
-                   nm.color_primario AS nodo_color
+                   nm.color_primario AS nodo_color,
+                   COALESCE(nm.modo_prueba, false) AS nodo_modo_prueba
             FROM public.nodos_propuestas_combos npc
             LEFT JOIN public.nodos_maestro nm ON nm.id = npc.nodo_solicitante_id
             WHERE ${whereCombo.join(' AND ')}
@@ -1166,7 +1168,9 @@ async function obtenerSolicitudesNodosEscalable(filtros = {}, runner = null) {
         q.query(`
             SELECT
                 (SELECT COUNT(*)::int FROM public.nodos_propuestas_fracciones WHERE estado = 'PENDIENTE_COTIZACION' AND COALESCE(es_simulacion, false) = false) AS pendientes_fracciones,
-                (SELECT COUNT(*)::int FROM public.nodos_propuestas_combos WHERE estado = 'PENDIENTE_COTIZACION' AND COALESCE(es_simulacion, false) = false) AS pendientes_combos
+                (SELECT COUNT(*)::int FROM public.nodos_propuestas_combos WHERE estado = 'PENDIENTE_COTIZACION' AND COALESCE(es_simulacion, false) = false) AS pendientes_combos,
+                (SELECT COUNT(*)::int FROM public.nodos_propuestas_fracciones WHERE estado = 'PENDIENTE_COTIZACION' AND COALESCE(es_simulacion, false) = true) AS pendientes_simulacion_fracciones,
+                (SELECT COUNT(*)::int FROM public.nodos_propuestas_combos WHERE estado = 'PENDIENTE_COTIZACION' AND COALESCE(es_simulacion, false) = true) AS pendientes_simulacion_combos
         `)
     ]);
 
@@ -1216,7 +1220,9 @@ async function obtenerSolicitudesNodosEscalable(filtros = {}, runner = null) {
         contadores: {
             pendientes_fracciones: pendF,
             pendientes_combos: pendC,
-            pendientes_total: pendF + pendC
+            pendientes_total: pendF + pendC,
+            pendientes_simulacion_fracciones: Number(cntRow.pendientes_simulacion_fracciones || 0),
+            pendientes_simulacion_combos: Number(cntRow.pendientes_simulacion_combos || 0)
         }
     };
 }
