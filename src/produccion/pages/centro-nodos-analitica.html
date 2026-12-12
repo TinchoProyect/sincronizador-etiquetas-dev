@@ -1223,6 +1223,7 @@
                 </span>
               </label>
               <button type="button" class="btn solid-green"
+                data-testid="btn-enviar-invitacion-gestor-${Number(n.id)}"
                 style="width:100%; justify-content:center; padding:9px 12px; font-size:0.82rem; background:linear-gradient(135deg, #0f172a 0%, #15803d 100%); border:none;"
                 onclick="abrirEnvioInternoCentroNodos(${Number(n.id)}, 'gestor_y_tienda', '${esQrAfiche ? 'tienda_afiche' : 'tienda_limpio'}')">
                 📤 Enviar Invitación / Links y QR (WA / Email)
@@ -2732,7 +2733,7 @@
       if (typeof window.abrirModalEnvioOmnicanalNodo === 'function') return;
       await new Promise((resolve, reject) => {
         const sc = document.createElement('script');
-        sc.src = '/api/produccion/nodos/comunicaciones-modal.js?v=1.2.1';
+        sc.src = '/api/produccion/nodos/comunicaciones-modal.js?v=fase5_invitacion_sandbox';
         sc.onload = resolve;
         sc.onerror = () => reject(new Error('No se pudo cargar el modal interno de envío omnicanal.'));
         document.head.appendChild(sc);
@@ -5457,6 +5458,6 @@
       });
     }
   </script>
-  <script src="/api/produccion/nodos/comunicaciones-modal.js?v=fase5_sandbox"></script>
+  <script src="/api/produccion/nodos/comunicaciones-modal.js?v=fase5_invitacion_sandbox"></script>
 </body>
 </html>

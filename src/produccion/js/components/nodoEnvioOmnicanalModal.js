@@ -629,7 +629,9 @@
         overlay.classList.add('visible');
 
         try {
-            const resp = await fetch(`/api/produccion/nodos/comunicaciones/nodo/${encodeURIComponent(identificador)}/contexto`);
+            const resp = await fetch(`/api/produccion/nodos/comunicaciones/nodo/${encodeURIComponent(identificador)}/contexto?_ts=${Date.now()}`, {
+                cache: 'no-store'
+            });
             const data = await resp.json().catch(() => ({}));
             if (!resp.ok || !data.ok) {
                 throw new Error(data.error || `Error HTTP ${resp.status} obteniendo contexto del Nodo.`);
@@ -705,6 +707,7 @@
                                 <span style="background:rgba(255,255,255,0.18); padding:2px 8px; border-radius:999px;">
                                     ${cli.es_cuenta_madre_unificada ? '🔗 Cuenta Madre: ' : '🏢 Ficha Búnker: '}${esc(cli.codigo_bunker_cliente || '-')} · ${esc(cli.cliente_nombre || '')}
                                 </span>
+                                ${n.modo_prueba ? `<span data-testid="lomni-badge-modo-prueba" style="background:#fef3c7; color:#92400e; padding:2px 8px; border-radius:999px; font-weight:900;">🧪 MODO PRUEBA</span>` : ''}
                             </div>
                             <h3 style="margin:4px 0 0 0; font-size:1.12rem; font-weight:900;">
                                 📤 Envío Interno de Invitación, Links y Código QR (WhatsApp :3004 / Email)
@@ -726,6 +729,11 @@
                                 🌐 Base QR: ${esc(data.accesos_qr?.base_url_movil || '')}
                             </span>
                         </div>
+                        ${n.modo_prueba ? `
+                        <div data-testid="lomni-banner-modo-prueba" style="padding:8px 12px; border-radius:10px; background:#fef3c7; border:1px solid #f59e0b; color:#92400e; font-size:12px; font-weight:700;">
+                            🧪 <strong>Nodo en MODO PRUEBA (Entrenamiento activo):</strong> la plantilla ya incluye el aviso y luz verde para probar pedidos ficticios con amigos cómplices, sin mover stock ni dinero real.
+                        </div>
+                        ` : ''}
 
                         <!-- 1. Selección de Canales y Contactos -->
                         <div class="lomni-grid-2">

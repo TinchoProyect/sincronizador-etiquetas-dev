@@ -4453,38 +4453,67 @@ function construirPlantillasOmnicanalNodo(nodoDet, qrPayload) {
     const aliasLinea = nodoDet.alias_bancario_display
         ? `🏦 Alias recaudador vecinos: ${nodoDet.alias_bancario_display}\n`
         : '';
+    const enModoPrueba = Boolean(nodoDet.modo_prueba);
+
+    const bloqueModoPruebaGestor = enModoPrueba
+        ? [
+            ``,
+            `🧪 *Estado actual: MODO PRUEBA (Entrenamiento activo)*`,
+            `Tenés *luz verde total para probar sin miedo* tanto la tienda como tu panel móvil de gestor: podés cargar pedidos ficticios (incluso de productos sin stock real), compartirle el link de la tienda a algunos amigos de confianza ("cómplices") para que entren con su WhatsApp y prueben comprar, simular etapas y ver en vivo cómo se calculan tus ganancias y comisiones. *No mueve stock ni dinero real*; antes del lanzamiento real limpiamos todo a $0,00 conservando tu configuración.`
+        ].join('\n')
+        : null;
+
+    const bloqueModoPruebaTienda = enModoPrueba
+        ? [
+            ``,
+            `🧪 *Estado actual: MODO PRUEBA (Entrenamiento activo)*`,
+            `Esta tienda está en modo entrenamiento para probar compras sin miedo: no mueve stock ni dinero real.`
+        ].join('\n')
+        : null;
 
     return {
         gestor_y_tienda: {
             id: 'gestor_y_tienda',
-            titulo: 'Invitación Gestor + Tienda Pública',
+            titulo: enModoPrueba
+                ? '🧪 Invitación Gestor + Tienda (MODO PRUEBA)'
+                : 'Invitación Gestor + Tienda Pública',
             qr_tipo_sugerido: 'tienda_afiche',
-            asunto: `🌱 Accesos y Código QR de tu Nodo — ${marca}`,
+            asunto: enModoPrueba
+                ? `🧪 [MODO PRUEBA] Accesos y Código QR de tu Nodo — ${marca}`
+                : `🌱 Accesos y Código QR de tu Nodo — ${marca}`,
             mensaje_texto: [
                 `🌱 *Bienvenido/a a ${marcaCompleta}*`,
                 `👤 Gestor/a: ${gestor}`,
                 `📍 Punto de retiro: ${retiro}`,
                 aliasLinea ? aliasLinea.trimEnd() : null,
+                bloqueModoPruebaGestor,
                 ``,
                 `🎛️ *1. Tu Panel Móvil de Gestor (uso privado — canastos, márgenes, cobros y reparto):*`,
                 qrPayload.url_movil_gestor,
                 ``,
-                `🛒 *2. Tu Tienda Pública Vecinal (para compartir con tus vecinos):*`,
+                enModoPrueba
+                    ? `🛒 *2. Tu Tienda Pública Vecinal (para probar vos o compartir con tus amigos de confianza "cómplices"):*`
+                    : `🛒 *2. Tu Tienda Pública Vecinal (para compartir con tus vecinos):*`,
                 qrPayload.url_movil_tienda
             ].filter(v => v !== null).join('\n')
         },
         solo_tienda: {
             id: 'solo_tienda',
-            titulo: 'Solo Tienda Pública Vecinal',
+            titulo: enModoPrueba
+                ? '🧪 Solo Tienda Pública (MODO PRUEBA)'
+                : 'Solo Tienda Pública Vecinal',
             qr_tipo_sugerido: 'tienda_afiche',
-            asunto: `🛒 Tienda Online y Código QR — ${marca}`,
+            asunto: enModoPrueba
+                ? `🧪 [MODO PRUEBA] Tienda Online y Código QR — ${marca}`
+                : `🛒 Tienda Online y Código QR — ${marca}`,
             mensaje_texto: [
                 `🛒 *Tienda Online — ${marcaCompleta}*`,
                 `📍 Retiro / Zona: ${retiro}`,
+                bloqueModoPruebaTienda,
                 ``,
                 `Hacé tu pedido directo desde el celular entrando en este enlace o escaneando el Código QR adjunto:`,
                 qrPayload.url_movil_tienda
-            ].join('\n')
+            ].filter(v => v !== null).join('\n')
         },
         admin_prueba: {
             id: 'admin_prueba',

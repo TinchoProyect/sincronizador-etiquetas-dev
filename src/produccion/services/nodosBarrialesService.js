@@ -29989,6 +29989,8 @@ async function obtenerContactosOmnicanalNodo(idOrSlug) {
                 COALESCE(usar_cuenta_madre_unificada, false) AS usar_cuenta_madre_unificada,
                 COALESCE(config_video_bienvenida, '{}'::jsonb) AS config_video_bienvenida,
                 COALESCE(config_perfil_publico, '{}'::jsonb) AS config_perfil_publico,
+                COALESCE(modo_prueba, false) AS modo_prueba,
+                modo_prueba_activado_at,
                 activo
          FROM public.nodos_maestro
          WHERE id = $1::int
@@ -30204,7 +30206,9 @@ async function obtenerContactosOmnicanalNodo(idOrSlug) {
             config_video_bienvenida: normalizarConfigVideoBienvenida(nm.config_video_bienvenida),
             config_perfil_publico: perfilPublicoOmni,
             bunker_cliente_id: nm.bunker_cliente_id ? Number(nm.bunker_cliente_id) : null,
-            codigo_bunker_cliente: nm.codigo_bunker_cliente || null
+            codigo_bunker_cliente: nm.codigo_bunker_cliente || null,
+            modo_prueba: Boolean(nm.modo_prueba),
+            modo_prueba_activado_at: nm.modo_prueba_activado_at || null
         },
         cliente_operativo: fichaOperativa ? {
             id: Number(fichaOperativa.id),
