@@ -119,9 +119,12 @@ export default function RetiroCheckinWizard({
   onClose,
   onPrepararQrAutonomo
 }) {
+  const rootRef = useRef(null);
   const [step, setStep] = useState(1);
   const [submitting, setSubmitting] = useState(false);
   const [completado, setCompletado] = useState(false);
+  const [modoEdicionRapida, setModoEdicionRapida] = useState(() => !esCreacionAutonoma && Boolean(retiro?.descripcion_externa));
+  const [seccionesAbiertas, setSeccionesAbiertas] = useState({ 1: true, 2: true, 3: true, 4: true, 5: true });
   const [savedRecord, setSavedRecord] = useState(retiro);
 
   const [evidencias, setEvidencias] = useState(() => Array.isArray(retiro?.evidencias) ? retiro.evidencias : []);
@@ -155,13 +158,11 @@ export default function RetiroCheckinWizard({
   const stagingHashRef = useRef(retiro?.codigo_qr_hash || `b2b${Date.now().toString(16)}${Math.random().toString(16).slice(2, 14)}`);
   const activeHash = savedRecord?.codigo_qr_hash || retiro?.codigo_qr_hash || stagingHashRef.current;
 
-  const [searchCatalogo, setSearchCatalogo] = useState(retiro.descripcion_externa || '');
-  const [showCatalogoDropdown, setShowCatalogoDropdown] = useState(false);
   const [showNombreDropdown, setShowNombreDropdown] = useState(false);
   const [modoNuevoContacto, setModoNuevoContacto] = useState(false);
   const [enriquecerContactoHint, setEnriquecerContactoHint] = useState(false);
   const [lookupResult, setLookupResult] = useState(() => {
-    if (retiro.articulo_numero_sugerido) {
+    if (!retiro?.sin_datos_etiqueta && retiro.articulo_numero_sugerido) {
       return {
         found: true,
         articulo_numero: retiro.articulo_numero_sugerido,
@@ -228,6 +229,7 @@ export default function RetiroCheckinWizard({
   const [formData, setFormData] = useState(() => buildInitialForm(retiro));
 
   useEffect(() => {
+    if (completado) return;
     const prevId = prevRetiroIdRef.current;
     const prevHash = prevRetiroHashRef.current;
     const nextId = retiro?.id ?? null;
@@ -249,11 +251,12 @@ export default function RetiroCheckinWizard({
       prevRetiroIdRef.current = nextId;
       prevRetiroHashRef.current = nextHash;
       setFormData(buildInitialForm(retiro));
-      setSearchCatalogo(retiro?.descripcion_externa || '');
+      setModoEdicionRapida(!esCreacionAutonoma && Boolean(retiro?.descripcion_externa));
+      setSeccionesAbiertas({ 1: true, 2: true, 3: true, 4: true, 5: true });
       setQrDataUrl('');
       setEvidencias(Array.isArray(retiro?.evidencias) ? retiro.evidencias : []);
     }
-  }, [retiro?.id, retiro?.codigo_qr_hash, qrUrl]);
+  }, [retiro?.id, retiro?.codigo_qr_hash, qrUrl, completado]);
 
   useEffect(() => {
     const cleanApi = String(apiBaseUrl || '').replace(/\/+$/, '');
@@ -342,28 +345,31 @@ export default function RetiroCheckinWizard({
     return (b >= 4 && kgRaw <= 1) || (b >= 5 && kgRaw <= 1.5 && kilosTotales <= b * 1.5);
   }, [formData.bultos, formData.modoPeso, formData.kilosInput, kilosTotales]);
 
-  const pasoActualValido = (() => {
-    if (step === 1) {
+  const pasoValido = (num) => {
+    if (num === 1) {
       const celDigits = formData.celular.replace(/\D/g, '');
       const celOk = (Boolean(formData.contactoRef) && !formData.editandoCelular) || celDigits.length >= 8;
       return formData.nombre.trim().length >= 2 && formData.apellido.trim().length >= 2 && cargoFinal.length >= 2 && celOk;
     }
-    if (step === 2) {
+    if (num === 2) {
       return formData.descripcionExterna.trim().length >= 2 && motivoFinal.length >= 3;
     }
-    if (step === 3) {
+    if (num === 3) {
       return Number(formData.bultos) >= 1 && kilosTotales > 0;
     }
-    if (step === 4) {
+    if (num === 4) {
       const cod = formData.codigoArticulo.trim();
       const lote = formData.numeroLote.trim();
       if (!formData.sinDatosEtiqueta && cod.length >= 1 && lote.length >= 1) return true;
       if (!formData.sinDatosEtiqueta) return false;
       return formData.motivoSinEtiqueta.trim().length >= 3;
     }
-    if (step === 5) return !submitting && uploadingCount === 0;
+    if (num === 5) return !submitting && uploadingCount === 0;
     return false;
-  })();
+  };
+
+  const todosLosPasosValidos = pasoValido(1) && pasoValido(2) && pasoValido(3) && pasoValido(4) && pasoValido(5);
+  const pasoActualValido = modoEdicionRapida ? todosLosPasosValidos : pasoValido(step);
 
   const leerDuracionVideo = (file) => new Promise((resolve) => {
     try {
@@ -516,13 +522,9 @@ export default function RetiroCheckinWizard({
     } catch (_) {}
   };
 
-  const catalogoFiltrado = catalogo.filter(item => {
-    if (!searchCatalogo.trim()) return false;
-    const terminos = searchCatalogo.toLowerCase().split(/\s+/).filter(Boolean);
-    const desc = `${item.producto_descripcion || ''} ${item.producto_descripcion_completa || ''} ${item.busqueda_metadata || ''}`.toLowerCase();
-    const cod = (item.producto_codigo || '').toLowerCase();
-    return terminos.every(t => desc.includes(t) || cod.includes(t));
-  });
+  const toggleSeccion = (num) => {
+    setSeccionesAbiertas(prev => ({ ...prev, [num]: !prev[num] }));
+  };
 
   const handleIntercambiarBultosKilos = () => {
     const bActual = Number(formData.bultos || 1);
@@ -560,18 +562,23 @@ export default function RetiroCheckinWizard({
   const handleConfirmar = async () => {
     if (!pasoActualValido || typeof onSave !== 'function') return;
 
-    const cod = formData.codigoArticulo.trim();
-    const lote = formData.numeroLote.trim();
-    const sinEtiq = formData.sinDatosEtiqueta || !cod || !lote;
+    const sinEtiqExplicit = Boolean(formData.sinDatosEtiqueta);
+    const cod = sinEtiqExplicit ? '' : formData.codigoArticulo.trim();
+    const lote = sinEtiqExplicit ? '' : formData.numeroLote.trim();
+    const sinEtiq = sinEtiqExplicit || !cod || !lote;
     const motSin = sinEtiq ? formData.motivoSinEtiqueta.trim() : null;
     if (sinEtiq && (!motSin || motSin.length < 3)) {
-      setStep(4);
+      if (modoEdicionRapida) {
+        setSeccionesAbiertas(p => ({ ...p, 4: true }));
+      } else {
+        setStep(4);
+      }
       return;
     }
 
     try {
       setSubmitting(true);
-      const artSug = lookupResult && lookupResult.found ? lookupResult : null;
+      const artSug = (!sinEtiq && lookupResult && lookupResult.found) ? lookupResult : null;
       const usarRef = Boolean(formData.contactoRef) && !formData.editandoCelular;
       const result = await onSave({
         responsable_nombre: formData.nombre.trim(),
@@ -584,8 +591,8 @@ export default function RetiroCheckinWizard({
         bultos: Number(formData.bultos || 1),
         tipo_bulto: formData.tipoBulto,
         kilos: kilosTotales,
-        codigo_articulo_informado: cod || null,
-        numero_lote_informado: lote || null,
+        codigo_articulo_informado: sinEtiq ? null : (cod || null),
+        numero_lote_informado: sinEtiq ? null : (lote || null),
         sin_datos_etiqueta: sinEtiq,
         motivo_sin_etiqueta: motSin,
         articulo_numero_sugerido: artSug?.articulo_numero || null,
@@ -597,7 +604,12 @@ export default function RetiroCheckinWizard({
         setSavedRecord(prev => ({ ...prev, ...result }));
         if (result.qrUrl) setQrUrlActivo(result.qrUrl);
       }
+      setModoEdicionRapida(false);
       setCompletado(true);
+      try {
+        rootRef.current?.closest('[data-retiro-modal-scroll]')?.scrollTo({ top: 0, behavior: 'smooth' });
+        if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch (_) {}
     } finally {
       setSubmitting(false);
     }
@@ -695,7 +707,11 @@ export default function RetiroCheckinWizard({
           <div style={{ display: 'flex', gap: '0.55rem' }}>
             <button
               type="button"
-              onClick={() => { setCompletado(false); setStep(1); }}
+              onClick={() => {
+                setCompletado(false);
+                setModoEdicionRapida(true);
+                setSeccionesAbiertas({ 1: true, 2: true, 3: true, 4: true, 5: true });
+              }}
               style={{ flex: 1, padding: '0.75rem', background: '#334155', color: '#f8fafc', border: 'none', borderRadius: '0.75rem', fontWeight: '600', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}
             >
               <RotateCcw size={15} /> Modificar dato
@@ -715,13 +731,271 @@ export default function RetiroCheckinWizard({
     );
   }
 
+  const fotosCount = evidencias.filter(e => e.tipo_media === 'foto').length;
+  const videosCount = evidencias.filter(e => e.tipo_media === 'video').length;
+  const resumenS1 = formData.nombre.trim() ? `${formData.nombre.trim()} ${formData.apellido.trim()}`.trim() + (cargoFinal ? ` (${cargoFinal})` : '') : 'Sin completar';
+  const resumenS2 = formData.descripcionExterna.trim() ? `${formData.descripcionExterna.trim()}${motivoFinal ? ` · ${motivoFinal}` : ''}` : 'Sin completar';
+  const resumenS3 = kilosTotales > 0 ? `${formData.bultos} ${pluralUnidad(formData.tipoBulto, formData.bultos)} · ${kilosTotales} kg` : 'Sin completar';
+  const resumenS4 = (!formData.sinDatosEtiqueta && formData.codigoArticulo.trim() && formData.numeroLote.trim())
+    ? `Art. ${formData.codigoArticulo.trim()} · Lote ${formData.numeroLote.trim()}`
+    : (formData.sinDatosEtiqueta ? `Sin códigos (${formData.motivoSinEtiqueta.trim() || 'pendiente'})` : 'Sin completar');
+  const resumenS5 = (fotosCount + videosCount) > 0 ? `${fotosCount} foto(s) · ${videosCount} video` : 'Sin archivos adjuntos';
+
+  const renderBloqueEvidencia = () => (
+    <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '0.85rem', padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.4rem' }}>
+        <div style={{ fontSize: '0.88rem', fontWeight: '800', color: '#f8fafc' }}>
+          📸 Evidencia visual <span style={{ fontSize: '0.72rem', color: '#34d399', background: 'rgba(16, 185, 129, 0.14)', padding: '2px 7px', borderRadius: '999px', marginLeft: '4px' }}>100% opcional</span>
+        </div>
+      </div>
+      <p style={{ margin: 0, fontSize: '0.76rem', color: '#94a3b8', lineHeight: 1.35 }}>
+        Podés sacar o elegir fotos del producto/etiqueta y hasta 1 video corto de 15 seg para acelerar el análisis.
+      </p>
+
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+        {[
+          { id: 'defecto', label: '🐛 Defecto / Producto' },
+          { id: 'etiqueta_lote', label: '🏷️ Etiqueta / Lote' },
+          { id: 'envase', label: '📦 Envase' }
+        ].map(cat => (
+          <button
+            key={cat.id}
+            type="button"
+            onClick={() => setEvCategoria(cat.id)}
+            style={{
+              padding: '0.3rem 0.6rem',
+              borderRadius: '999px',
+              border: '1px solid',
+              borderColor: evCategoria === cat.id ? '#38bdf8' : '#334155',
+              background: evCategoria === cat.id ? 'rgba(56, 189, 248, 0.16)' : '#1e293b',
+              color: evCategoria === cat.id ? '#e0f2fe' : '#94a3b8',
+              fontSize: '0.72rem',
+              fontWeight: '700',
+              cursor: 'pointer'
+            }}
+          >
+            {cat.label}
+          </button>
+        ))}
+      </div>
+
+      {esMovilViewport ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1.65fr 1fr', gap: '0.5rem' }}>
+            <label
+              style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem',
+                padding: '0.72rem 0.5rem', borderRadius: '0.65rem',
+                background: 'rgba(56, 189, 248, 0.16)', border: '1px solid rgba(56, 189, 248, 0.5)',
+                color: '#7dd3fc', fontSize: '0.8rem', fontWeight: '800',
+                cursor: (fotosCount >= 4 || uploadingCount > 0) ? 'not-allowed' : 'pointer',
+                opacity: (fotosCount >= 4 || uploadingCount > 0) ? 0.45 : 1
+              }}
+            >
+              <Camera size={16} /> 📸 Sacar foto ({fotosCount}/4)
+              <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                disabled={fotosCount >= 4 || uploadingCount > 0}
+                onChange={handleSeleccionarFotos}
+                style={{ display: 'none' }}
+              />
+            </label>
+            <label
+              style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.3rem',
+                padding: '0.72rem 0.45rem', borderRadius: '0.65rem',
+                background: '#1e293b', border: '1px solid #475569',
+                color: '#cbd5e1', fontSize: '0.77rem', fontWeight: '700',
+                cursor: (fotosCount >= 4 || uploadingCount > 0) ? 'not-allowed' : 'pointer',
+                opacity: (fotosCount >= 4 || uploadingCount > 0) ? 0.45 : 1
+              }}
+            >
+              🖼️ Galería
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                disabled={fotosCount >= 4 || uploadingCount > 0}
+                onChange={handleSeleccionarFotos}
+                style={{ display: 'none' }}
+              />
+            </label>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1.65fr 1fr', gap: '0.5rem' }}>
+            <label
+              style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem',
+                padding: '0.72rem 0.5rem', borderRadius: '0.65rem',
+                background: 'rgba(139, 92, 246, 0.18)', border: '1px solid rgba(167, 139, 250, 0.5)',
+                color: '#ddd6fe', fontSize: '0.8rem', fontWeight: '800',
+                cursor: (videosCount >= 1 || uploadingCount > 0) ? 'not-allowed' : 'pointer',
+                opacity: (videosCount >= 1 || uploadingCount > 0) ? 0.45 : 1
+              }}
+            >
+              <Video size={16} /> 🎥 Grabar video ({videosCount}/1 · 15s)
+              <input
+                type="file"
+                accept="video/*"
+                capture="environment"
+                disabled={videosCount >= 1 || uploadingCount > 0}
+                onChange={handleSeleccionarVideo}
+                style={{ display: 'none' }}
+              />
+            </label>
+            <label
+              style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.3rem',
+                padding: '0.72rem 0.45rem', borderRadius: '0.65rem',
+                background: '#1e293b', border: '1px solid #475569',
+                color: '#cbd5e1', fontSize: '0.77rem', fontWeight: '700',
+                cursor: (videosCount >= 1 || uploadingCount > 0) ? 'not-allowed' : 'pointer',
+                opacity: (videosCount >= 1 || uploadingCount > 0) ? 0.45 : 1
+              }}
+            >
+              📁 Galería
+              <input
+                type="file"
+                accept="video/*"
+                disabled={videosCount >= 1 || uploadingCount > 0}
+                onChange={handleSeleccionarVideo}
+                style={{ display: 'none' }}
+              />
+            </label>
+          </div>
+        </div>
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+          <label
+            style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem',
+              padding: '0.68rem 0.5rem', borderRadius: '0.65rem',
+              background: 'rgba(56, 189, 248, 0.14)', border: '1px solid rgba(56, 189, 248, 0.45)',
+              color: '#7dd3fc', fontSize: '0.8rem', fontWeight: '800',
+              cursor: (fotosCount >= 4 || uploadingCount > 0) ? 'not-allowed' : 'pointer',
+              opacity: (fotosCount >= 4 || uploadingCount > 0) ? 0.45 : 1
+            }}
+          >
+            <Camera size={16} /> Subir fotos ({fotosCount}/4)
+            <input
+              type="file"
+              accept="image/*"
+              multiple
+              disabled={fotosCount >= 4 || uploadingCount > 0}
+              onChange={handleSeleccionarFotos}
+              style={{ display: 'none' }}
+            />
+          </label>
+
+          <label
+            style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem',
+              padding: '0.68rem 0.5rem', borderRadius: '0.65rem',
+              background: 'rgba(139, 92, 246, 0.16)', border: '1px solid rgba(167, 139, 250, 0.45)',
+              color: '#ddd6fe', fontSize: '0.8rem', fontWeight: '800',
+              cursor: (videosCount >= 1 || uploadingCount > 0) ? 'not-allowed' : 'pointer',
+              opacity: (videosCount >= 1 || uploadingCount > 0) ? 0.45 : 1
+            }}
+          >
+            <Video size={16} /> Subir video ({videosCount}/1 · 15s)
+            <input
+              type="file"
+              accept="video/*"
+              disabled={videosCount >= 1 || uploadingCount > 0}
+              onChange={handleSeleccionarVideo}
+              style={{ display: 'none' }}
+            />
+          </label>
+        </div>
+      )}
+
+      {uploadingCount > 0 && (
+        <div style={{ background: 'rgba(37, 99, 235, 0.16)', border: '1px solid #3b82f6', borderRadius: '0.6rem', padding: '0.5rem 0.7rem' }}>
+          <div style={{ fontSize: '0.74rem', fontWeight: '700', color: '#93c5fd', marginBottom: '0.3rem' }}>
+            {uploadPct >= 95 ? 'Procesando archivo en servidor...' : `Subiendo evidencia... ${uploadPct}%`}
+          </div>
+          <div style={{ height: '6px', background: '#1e293b', borderRadius: '999px', overflow: 'hidden' }}>
+            <div style={{ width: `${uploadPct}%`, height: '100%', background: '#38bdf8', transition: 'width 0.2s ease' }} />
+          </div>
+        </div>
+      )}
+
+      {uploadNotice && (
+        <div style={{ background: 'rgba(245, 158, 11, 0.14)', border: '1px solid #f59e0b', borderRadius: '0.6rem', padding: '0.5rem 0.65rem', fontSize: '0.75rem', color: '#fde68a', fontWeight: '600' }}>
+          {uploadNotice}
+        </div>
+      )}
+
+      {evidencias.length > 0 && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))', gap: '0.5rem' }}>
+          {evidencias.map(ev => {
+            const cleanApi = String(apiBaseUrl || '').replace(/\/+$/, '');
+            const mediaSrc = `${cleanApi}/api/public/retiro/${encodeURIComponent(activeHash)}/evidencia/${encodeURIComponent(ev.evidencia_uid)}`;
+            const posterSrc = `${cleanApi}/api/public/retiro/${encodeURIComponent(activeHash)}/evidencia/${encodeURIComponent(ev.evidencia_uid)}/poster`;
+            return (
+              <div key={ev.evidencia_uid} style={{ position: 'relative', borderRadius: '0.6rem', overflow: 'hidden', border: '1px solid #334155', background: '#1e293b' }}>
+                {ev.tipo_media === 'video' ? (
+                  <video controls playsInline preload="metadata" poster={posterSrc} src={mediaSrc} style={{ width: '100%', height: '76px', objectFit: 'cover', display: 'block' }} />
+                ) : (
+                  <img src={mediaSrc} alt="Evidencia" style={{ width: '100%', height: '76px', objectFit: 'cover', display: 'block' }} />
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleEliminarEvidencia(ev.evidencia_uid)}
+                  title="Quitar evidencia"
+                  style={{ position: 'absolute', top: '4px', right: '4px', width: '22px', height: '22px', borderRadius: '999px', border: 'none', background: 'rgba(15, 23, 42, 0.85)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                >
+                  <Trash2 size={11} />
+                </button>
+                <div style={{ padding: '0.22rem 0.38rem', fontSize: '0.66rem', color: '#cbd5e1', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {ev.tipo_media === 'video' ? `🎥 ${ev.duration_sec || 0}s` : `📷 ${ev.categoria === 'etiqueta_lote' ? 'Etiqueta' : 'Producto'}`}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
+  const renderAccSection = (num, titulo, resumen, contenido) => {
+    const abierta = Boolean(seccionesAbiertas[num]);
+    return (
+      <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '0.85rem', overflow: 'hidden' }}>
+        <button
+          type="button"
+          onClick={() => toggleSeccion(num)}
+          style={{
+            width: '100%', padding: '0.75rem 0.9rem', background: '#172554', border: 'none',
+            borderBottom: abierta ? '1px solid #334155' : 'none', color: '#f8fafc',
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem',
+            cursor: 'pointer', textAlign: 'left'
+          }}
+        >
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: '0.88rem', fontWeight: '800', color: '#f8fafc' }}>{titulo}</div>
+            <div style={{ fontSize: '0.73rem', color: '#94a3b8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{resumen}</div>
+          </div>
+          <span style={{ fontSize: '0.9rem', color: '#cbd5e1', flexShrink: 0 }}>{abierta ? '▾' : '▸'}</span>
+        </button>
+        {abierta && (
+          <div style={{ padding: '0.85rem' }}>
+            {contenido}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
-      {/* Header Paso X de 5 + QR Celular */}
+    <div ref={rootRef} style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+      {/* Header Paso X de 5 / Edición rápida + QR Celular */}
       <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '0.9rem', padding: '0.8rem 0.95rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', marginBottom: '0.55rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', marginBottom: modoEdicionRapida ? 0 : '0.55rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            {step > 1 && (
+            {!modoEdicionRapida && step > 1 && (
               <button
                 type="button"
                 onClick={() => setStep(s => Math.max(1, s - 1))}
@@ -730,8 +1004,8 @@ export default function RetiroCheckinWizard({
                 <ArrowLeft size={14} /> Volver
               </button>
             )}
-            <span style={{ fontSize: '0.78rem', color: '#38bdf8', fontWeight: '800' }}>
-              Paso {step} de {TOTAL_STEPS}
+            <span style={{ fontSize: '0.78rem', color: modoEdicionRapida ? '#fbbf24' : '#38bdf8', fontWeight: '800' }}>
+              {modoEdicionRapida ? '✏️ Edición rápida' : `Paso ${step} de ${TOTAL_STEPS}`}
             </span>
           </div>
 
@@ -744,14 +1018,18 @@ export default function RetiroCheckinWizard({
           </button>
         </div>
 
-        <div style={{ height: '6px', background: '#1e293b', borderRadius: '999px', overflow: 'hidden' }}>
-          <div style={{ width: `${(step / TOTAL_STEPS) * 100}%`, height: '100%', background: '#38bdf8', transition: 'width 0.25s ease' }} />
-        </div>
+        {!modoEdicionRapida && (
+          <div style={{ height: '6px', background: '#1e293b', borderRadius: '999px', overflow: 'hidden' }}>
+            <div style={{ width: `${(step / TOTAL_STEPS) * 100}%`, height: '100%', background: '#38bdf8', transition: 'width 0.25s ease' }} />
+          </div>
+        )}
       </div>
 
-      {/* PASO 1 */}
-      {step === 1 && (
+      {/* CONTENIDO DE PASOS (1..5), reutilizable en wizard secuencial o acordeón único */}
+      {(modoEdicionRapida || step === 1) && (() => {
+        const s1Body = (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+          {!modoEdicionRapida && (
           <div>
             <h3 style={{ fontSize: '1.1rem', fontWeight: '800', color: '#f8fafc', margin: '0 0 0.2rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
               <User size={18} color="#38bdf8" /> ¿Quién prepara la devolución?
@@ -760,6 +1038,7 @@ export default function RetiroCheckinWizard({
               Para dejar identificada la devolución y registrar tu contacto ante cualquier consulta.
             </p>
           </div>
+          )}
 
           {responsablesFrecuentes.length > 0 && (
             <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '0.75rem', padding: '0.7rem' }}>
@@ -980,59 +1259,39 @@ export default function RetiroCheckinWizard({
             )}
           </div>
         </div>
-      )}
+        );
+        return modoEdicionRapida ? renderAccSection(1, '1. Quién prepara la devolución', resumenS1, s1Body) : s1Body;
+      })()}
 
       {/* PASO 2 */}
-      {step === 2 && (
+      {(modoEdicionRapida || step === 2) && (() => {
+        const s2Body = (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+          {!modoEdicionRapida && (
           <div>
             <h3 style={{ fontSize: '1.1rem', fontWeight: '800', color: '#f8fafc', margin: '0 0 0.2rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
               <Package size={18} color="#38bdf8" /> ¿Qué producto devolvés y por qué?
             </h3>
             <p style={{ fontSize: '0.8rem', color: '#94a3b8', margin: 0 }}>
-              Podés buscarlo o escribirlo con tus palabras.
+              Escribilo con tus palabras. Si tenés la etiqueta del envase, el código exacto te lo pedimos en el Paso 4.
             </p>
           </div>
+          )}
 
-          <div style={{ position: 'relative' }}>
+          <div>
             <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '700', color: '#cbd5e1', marginBottom: '0.28rem' }}>Producto *</label>
             <input
               type="text"
-              placeholder="Ej: Nuez Mariposa Extra Light"
-              value={searchCatalogo}
+              placeholder="Ej: Nuez mariposa extra light, Almendra pelada, Mix frutos secos..."
+              value={formData.descripcionExterna}
               onChange={(e) => {
-                setSearchCatalogo(e.target.value);
                 setFormData(p => ({ ...p, descripcionExterna: e.target.value }));
-                setShowCatalogoDropdown(true);
               }}
-              onFocus={() => setShowCatalogoDropdown(true)}
               style={{ width: '100%', padding: '0.7rem 0.85rem', background: '#0f172a', border: '1px solid #334155', borderRadius: '0.65rem', color: '#fff', fontSize: '0.94rem', boxSizing: 'border-box' }}
             />
-            {showCatalogoDropdown && catalogoFiltrado.length > 0 && (
-              <div style={{ background: '#1e293b', border: '1px solid #475569', borderRadius: '0.65rem', marginTop: '6px', maxHeight: '170px', overflowY: 'auto' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.35rem 0.75rem', background: '#0f172a', borderBottom: '1px solid #334155', fontSize: '0.72rem', color: '#94a3b8', fontWeight: '700' }}>
-                  <span>Sugerencias del catálogo</span>
-                  <button type="button" onClick={() => setShowCatalogoDropdown(false)} style={{ background: 'transparent', border: 'none', color: '#cbd5e1', cursor: 'pointer', fontWeight: '800' }}>✕</button>
-                </div>
-                {catalogoFiltrado.slice(0, 10).map((prod, idx) => (
-                  <div
-                    key={idx}
-                    onClick={() => {
-                      setSearchCatalogo(prod.producto_descripcion);
-                      setFormData(p => ({
-                        ...p,
-                        descripcionExterna: prod.producto_descripcion,
-                        codigoArticulo: p.codigoArticulo || prod.producto_codigo || ''
-                      }));
-                      setShowCatalogoDropdown(false);
-                    }}
-                    style={{ padding: '0.6rem 0.85rem', borderBottom: '1px solid #334155', cursor: 'pointer', fontSize: '0.86rem', color: '#f8fafc' }}
-                  >
-                    {prod.producto_descripcion} <span style={{ color: '#94a3b8', fontSize: '0.74rem' }}>[{prod.producto_codigo}]</span>
-                  </div>
-                ))}
-              </div>
-            )}
+            <div style={{ fontSize: '0.72rem', color: '#94a3b8', marginTop: '0.28rem' }}>
+              No hace falta buscar códigos ni gramajes acá; contanos qué mercadería es.
+            </div>
           </div>
 
           <div>
@@ -1042,7 +1301,7 @@ export default function RetiroCheckinWizard({
                 <button
                   key={m.id}
                   type="button"
-                  onClick={() => { setShowCatalogoDropdown(false); setFormData(p => ({ ...p, motivoBase: m.valor })); }}
+                  onClick={() => setFormData(p => ({ ...p, motivoBase: m.valor }))}
                   style={{
                     padding: '0.4rem 0.7rem',
                     borderRadius: '999px',
@@ -1063,17 +1322,20 @@ export default function RetiroCheckinWizard({
               type="text"
               placeholder="Aclaración breve (opcional)"
               value={formData.motivoDetalle}
-              onFocus={() => setShowCatalogoDropdown(false)}
               onChange={(e) => setFormData(p => ({ ...p, motivoDetalle: e.target.value }))}
               style={{ width: '100%', marginTop: '0.5rem', padding: '0.65rem 0.85rem', background: '#0f172a', border: '1px solid #334155', borderRadius: '0.65rem', color: '#fff', fontSize: '0.88rem', boxSizing: 'border-box' }}
             />
           </div>
         </div>
-      )}
+        );
+        return modoEdicionRapida ? renderAccSection(2, '2. Producto y Motivo', resumenS2, s2Body) : s2Body;
+      })()}
 
       {/* PASO 3 */}
-      {step === 3 && (
+      {(modoEdicionRapida || step === 3) && (() => {
+        const s3Body = (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+          {!modoEdicionRapida && (
           <div>
             <h3 style={{ fontSize: '1.1rem', fontWeight: '800', color: '#f8fafc', margin: '0 0 0.2rem' }}>
               ¿Cuántos envases y cuánto pesan?
@@ -1082,6 +1344,7 @@ export default function RetiroCheckinWizard({
               Separamos envases físicos de los kilos para evitar errores.
             </p>
           </div>
+          )}
 
           <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '0.75rem', padding: '0.85rem' }}>
             <div style={{ fontSize: '0.79rem', fontWeight: '700', color: '#cbd5e1', marginBottom: '0.45rem' }}>1) Cantidad física que carga el chofer</div>
@@ -1178,11 +1441,15 @@ export default function RetiroCheckinWizard({
               : 'Indicá cuántos kilos pesa para completar este paso.'}
           </div>
         </div>
-      )}
+        );
+        return modoEdicionRapida ? renderAccSection(3, '3. Envases y Peso', resumenS3, s3Body) : s3Body;
+      })()}
 
       {/* PASO 4 */}
-      {step === 4 && (
+      {(modoEdicionRapida || step === 4) && (() => {
+        const s4Body = (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+          {!modoEdicionRapida && (
           <div>
             <h3 style={{ fontSize: '1.1rem', fontWeight: '800', color: '#f8fafc', margin: '0 0 0.2rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
               <Tag size={18} color="#38bdf8" /> Código de Artículo y Nº de Lote
@@ -1191,69 +1458,81 @@ export default function RetiroCheckinWizard({
               Al escribir el código te mostramos el producto que corresponde para evitar errores.
             </p>
           </div>
+          )}
 
-          <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '0.75rem', padding: '0.75rem', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', alignItems: 'center' }}>
-            <div style={{ background: '#f8fafc', color: '#0f172a', borderRadius: '0.5rem', padding: '0.5rem', fontSize: '0.72rem' }}>
-              <div style={{ fontWeight: '900', borderBottom: '1px solid #cbd5e1', paddingBottom: '2px', marginBottom: '4px', fontSize: '0.66rem' }}>ETIQUETA LAMDA</div>
-              <div>Art. / Cód: <strong>NCECAMX5</strong></div>
-              <div>Nº de Lote: <strong>L-2026-0412</strong></div>
-            </div>
-            <div style={{ fontSize: '0.75rem', color: '#94a3b8', lineHeight: 1.35 }}>
-              Buscá estos dos datos en las etiquetas térmicas pegadas al envase.
-            </div>
-          </div>
-
-          <div>
-            <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '700', color: '#cbd5e1', marginBottom: '0.28rem' }}>Código / Nº de Artículo</label>
-            <input
-              type="text"
-              placeholder="Ej: NCECAMX5 o 1111631478"
-              value={formData.codigoArticulo}
-              onChange={(e) => setFormData(p => ({ ...p, codigoArticulo: e.target.value }))}
-              style={{ width: '100%', padding: '0.7rem 0.85rem', background: '#0f172a', border: '1px solid #334155', borderRadius: '0.65rem', color: '#fff', fontSize: '0.92rem', boxSizing: 'border-box' }}
-            />
-            {formData.codigoArticulo.trim().length >= 2 && lookupResult && (
-              lookupResult.found ? (
-                <div style={{ marginTop: '0.45rem', background: 'rgba(16, 185, 129, 0.14)', border: '1px solid #10b981', borderRadius: '0.65rem', padding: '0.65rem 0.8rem', fontSize: '0.8rem', color: '#a7f3d0' }}>
-                  <div style={{ fontWeight: '800' }}>✅ Artículo encontrado: [{lookupResult.articulo_numero}] {lookupResult.descripcion}</div>
-                  <div style={{ fontSize: '0.76rem', color: '#d1fae5', marginTop: '2px' }}>Verificá que coincida con lo que devolvés.</div>
-                  {formData.descripcionExterna.trim().toLowerCase() !== String(lookupResult.descripcion || '').trim().toLowerCase() && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSearchCatalogo(lookupResult.descripcion);
-                        setFormData(p => ({ ...p, descripcionExterna: lookupResult.descripcion }));
-                      }}
-                      style={{ marginTop: '0.4rem', background: '#0f172a', border: '1px solid #10b981', color: '#6ee7b7', borderRadius: '0.45rem', padding: '0.3rem 0.6rem', fontSize: '0.74rem', fontWeight: '700', cursor: 'pointer' }}
-                    >
-                      Usar "{lookupResult.descripcion}"
-                    </button>
-                  )}
+          {!formData.sinDatosEtiqueta && (
+            <>
+              <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '0.75rem', padding: '0.75rem', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', alignItems: 'center' }}>
+                <div style={{ background: '#f8fafc', color: '#0f172a', borderRadius: '0.5rem', padding: '0.5rem', fontSize: '0.72rem' }}>
+                  <div style={{ fontWeight: '900', borderBottom: '1px solid #cbd5e1', paddingBottom: '2px', marginBottom: '4px', fontSize: '0.66rem' }}>ETIQUETA LAMDA</div>
+                  <div>Art. / Cód: <strong>NCECAMX5</strong></div>
+                  <div>Nº de Lote: <strong>L-2026-0412</strong></div>
                 </div>
-              ) : (
-                formData.codigoArticulo.trim().length >= 3 && (
-                  <div style={{ marginTop: '0.45rem', background: 'rgba(245, 158, 11, 0.12)', border: '1px solid #f59e0b', borderRadius: '0.65rem', padding: '0.6rem 0.8rem', fontSize: '0.78rem', color: '#fde68a' }}>
-                    <strong>ℹ️ No encontramos un artículo exacto con "{formData.codigoArticulo.trim()}"</strong>. Revisá si hay algún número mal tipeado; si así figura en tu envase, podés seguir igual.
-                  </div>
-                )
-              )
-            )}
-          </div>
+                <div style={{ fontSize: '0.75rem', color: '#94a3b8', lineHeight: 1.35 }}>
+                  Buscá estos dos datos en las etiquetas térmicas pegadas al envase.
+                </div>
+              </div>
 
-          <div>
-            <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '700', color: '#cbd5e1', marginBottom: '0.28rem' }}>Nº de Lote</label>
-            <input
-              type="text"
-              placeholder="Ej: L-2026-0412 o 12345"
-              value={formData.numeroLote}
-              onChange={(e) => setFormData(p => ({ ...p, numeroLote: e.target.value }))}
-              style={{ width: '100%', padding: '0.7rem 0.85rem', background: '#0f172a', border: '1px solid #334155', borderRadius: '0.65rem', color: '#fff', fontSize: '0.92rem', boxSizing: 'border-box' }}
-            />
-          </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '700', color: '#cbd5e1', marginBottom: '0.28rem' }}>Código / Nº de Artículo</label>
+                <input
+                  type="text"
+                  placeholder="Ej: NCECAMX5 o 1111631478"
+                  value={formData.codigoArticulo}
+                  onChange={(e) => setFormData(p => ({ ...p, codigoArticulo: e.target.value }))}
+                  style={{ width: '100%', padding: '0.7rem 0.85rem', background: '#0f172a', border: '1px solid #334155', borderRadius: '0.65rem', color: '#fff', fontSize: '0.92rem', boxSizing: 'border-box' }}
+                />
+                {formData.codigoArticulo.trim().length >= 2 && lookupResult && (
+                  lookupResult.found ? (
+                    <div style={{ marginTop: '0.45rem', background: 'rgba(16, 185, 129, 0.14)', border: '1px solid #10b981', borderRadius: '0.65rem', padding: '0.65rem 0.8rem', fontSize: '0.8rem', color: '#a7f3d0' }}>
+                      <div style={{ fontWeight: '800' }}>✅ Artículo encontrado: [{lookupResult.articulo_numero}] {lookupResult.descripcion}</div>
+                      <div style={{ fontSize: '0.76rem', color: '#d1fae5', marginTop: '2px' }}>Verificá que coincida con lo que devolvés.</div>
+                      {formData.descripcionExterna.trim().toLowerCase() !== String(lookupResult.descripcion || '').trim().toLowerCase() && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFormData(p => ({ ...p, descripcionExterna: lookupResult.descripcion }));
+                          }}
+                          style={{ marginTop: '0.4rem', background: '#0f172a', border: '1px solid #10b981', color: '#6ee7b7', borderRadius: '0.45rem', padding: '0.3rem 0.6rem', fontSize: '0.74rem', fontWeight: '700', cursor: 'pointer' }}
+                        >
+                          Usar "{lookupResult.descripcion}"
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    formData.codigoArticulo.trim().length >= 3 && (
+                      <div style={{ marginTop: '0.45rem', background: 'rgba(245, 158, 11, 0.12)', border: '1px solid #f59e0b', borderRadius: '0.65rem', padding: '0.6rem 0.8rem', fontSize: '0.78rem', color: '#fde68a' }}>
+                        <strong>ℹ️ No encontramos un artículo exacto con "{formData.codigoArticulo.trim()}"</strong>. Revisá si hay algún número mal tipeado; si así figura en tu envase, podés seguir igual.
+                      </div>
+                    )
+                  )
+                )}
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '700', color: '#cbd5e1', marginBottom: '0.28rem' }}>Nº de Lote</label>
+                <input
+                  type="text"
+                  placeholder="Ej: L-2026-0412 o 12345"
+                  value={formData.numeroLote}
+                  onChange={(e) => setFormData(p => ({ ...p, numeroLote: e.target.value }))}
+                  style={{ width: '100%', padding: '0.7rem 0.85rem', background: '#0f172a', border: '1px solid #334155', borderRadius: '0.65rem', color: '#fff', fontSize: '0.92rem', boxSizing: 'border-box' }}
+                />
+              </div>
+            </>
+          )}
 
           <button
             type="button"
-            onClick={() => setFormData(p => ({ ...p, sinDatosEtiqueta: !p.sinDatosEtiqueta }))}
+            onClick={() => {
+              const nextVal = !formData.sinDatosEtiqueta;
+              if (nextVal) setLookupResult(null);
+              setFormData(p => ({
+                ...p,
+                sinDatosEtiqueta: nextVal,
+                ...(nextVal ? { codigoArticulo: '', numeroLote: '' } : {})
+              }));
+            }}
             style={{
               padding: '0.62rem 0.85rem',
               borderRadius: '0.65rem',
@@ -1266,7 +1545,7 @@ export default function RetiroCheckinWizard({
               cursor: 'pointer'
             }}
           >
-            ❓ No tengo o no encuentro estos códigos
+            {formData.sinDatosEtiqueta ? '🏷️ Tengo los códigos de la etiqueta' : '❓ No tengo o no encuentro estos códigos'}
           </button>
 
           {formData.sinDatosEtiqueta && (
@@ -1309,161 +1588,40 @@ export default function RetiroCheckinWizard({
             </div>
           )}
         </div>
-      )}
+        );
+        return modoEdicionRapida ? renderAccSection(4, '4. Código de Artículo y Lote', resumenS4, s4Body) : s4Body;
+      })()}
 
-      {/* PASO 5 */}
-      {step === 5 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
-          <div>
-            <h3 style={{ fontSize: '1.1rem', fontWeight: '800', color: '#f8fafc', margin: '0 0 0.2rem' }}>Revisá y Confirmá</h3>
-            <p style={{ fontSize: '0.8rem', color: '#94a3b8', margin: 0 }}>
-              Verificá que los datos estén bien antes de confirmar el retiro.
-            </p>
-          </div>
-          <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '0.85rem', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem', fontSize: '0.86rem' }}>
-            <div><span style={{ color: '#64748b' }}>Preparó:</span> <strong>{formData.nombre} {formData.apellido} ({cargoFinal})</strong></div>
-            <div><span style={{ color: '#64748b' }}>Celular:</span> <strong>{(!formData.editandoCelular && formData.contactoRef && formData.celularMascara) ? formData.celularMascara : formData.celular}</strong></div>
-            <div><span style={{ color: '#64748b' }}>Producto:</span> <strong style={{ color: '#38bdf8' }}>{formData.descripcionExterna}</strong></div>
-            {lookupResult?.found && (
-              <div><span style={{ color: '#64748b' }}>Art. detectado:</span> <strong style={{ color: '#34d399' }}>[{lookupResult.articulo_numero}] {lookupResult.descripcion}</strong></div>
-            )}
-            <div><span style={{ color: '#64748b' }}>Motivo:</span> <strong>{motivoFinal}</strong></div>
-            <div><span style={{ color: '#64748b' }}>Cantidad:</span> <strong>{formData.bultos} {pluralUnidad(formData.tipoBulto, formData.bultos)} · {kilosTotales} kg totales</strong></div>
-            <div><span style={{ color: '#64748b' }}>Art. y Lote:</span> <strong>{etiquetaResumen}</strong></div>
-            {evidencias.length > 0 && (
-              <div><span style={{ color: '#64748b' }}>Evidencia adjunta:</span> <strong style={{ color: '#38bdf8' }}>📎 {evidencias.filter(e => e.tipo_media === 'foto').length} foto(s) · {evidencias.filter(e => e.tipo_media === 'video').length} video</strong></div>
-            )}
-          </div>
-
-          {/* Bloque 100% opcional: Evidencia Visual (Fotos + Video Corto) */}
-          <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '0.85rem', padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.4rem' }}>
-              <div style={{ fontSize: '0.88rem', fontWeight: '800', color: '#f8fafc' }}>
-                📸 Evidencia visual <span style={{ fontSize: '0.72rem', color: '#34d399', background: 'rgba(16, 185, 129, 0.14)', padding: '2px 7px', borderRadius: '999px', marginLeft: '4px' }}>100% opcional</span>
+      {/* PASO 5 / SECCIÓN 5 */}
+      {(modoEdicionRapida || step === 5) && (
+        modoEdicionRapida
+          ? renderAccSection(5, '5. Fotos y Video (opcional)', resumenS5, renderBloqueEvidencia())
+          : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
+              <div>
+                <h3 style={{ fontSize: '1.1rem', fontWeight: '800', color: '#f8fafc', margin: '0 0 0.2rem' }}>Revisá y Confirmá</h3>
+                <p style={{ fontSize: '0.8rem', color: '#94a3b8', margin: 0 }}>
+                  Verificá que los datos estén bien antes de confirmar el retiro.
+                </p>
               </div>
+              <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '0.85rem', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem', fontSize: '0.86rem' }}>
+                <div><span style={{ color: '#64748b' }}>Preparó:</span> <strong>{formData.nombre} {formData.apellido} ({cargoFinal})</strong></div>
+                <div><span style={{ color: '#64748b' }}>Celular:</span> <strong>{(!formData.editandoCelular && formData.contactoRef && formData.celularMascara) ? formData.celularMascara : formData.celular}</strong></div>
+                <div><span style={{ color: '#64748b' }}>Producto:</span> <strong style={{ color: '#38bdf8' }}>{formData.descripcionExterna}</strong></div>
+                {lookupResult?.found && (
+                  <div><span style={{ color: '#64748b' }}>Art. detectado:</span> <strong style={{ color: '#34d399' }}>[{lookupResult.articulo_numero}] {lookupResult.descripcion}</strong></div>
+                )}
+                <div><span style={{ color: '#64748b' }}>Motivo:</span> <strong>{motivoFinal}</strong></div>
+                <div><span style={{ color: '#64748b' }}>Cantidad:</span> <strong>{formData.bultos} {pluralUnidad(formData.tipoBulto, formData.bultos)} · {kilosTotales} kg totales</strong></div>
+                <div><span style={{ color: '#64748b' }}>Art. y Lote:</span> <strong>{etiquetaResumen}</strong></div>
+                {evidencias.length > 0 && (
+                  <div><span style={{ color: '#64748b' }}>Evidencia adjunta:</span> <strong style={{ color: '#38bdf8' }}>📎 {fotosCount} foto(s) · {videosCount} video</strong></div>
+                )}
+              </div>
+
+              {renderBloqueEvidencia()}
             </div>
-            <p style={{ margin: 0, fontSize: '0.76rem', color: '#94a3b8', lineHeight: 1.35 }}>
-              Podés sacar o elegir fotos del producto/etiqueta y hasta 1 video corto de 15 seg para acelerar el análisis.
-            </p>
-
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
-              {[
-                { id: 'defecto', label: '🐛 Defecto / Producto' },
-                { id: 'etiqueta_lote', label: '🏷️ Etiqueta / Lote' },
-                { id: 'envase', label: '📦 Envase' }
-              ].map(cat => (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setEvCategoria(cat.id)}
-                  style={{
-                    padding: '0.3rem 0.6rem',
-                    borderRadius: '999px',
-                    border: '1px solid',
-                    borderColor: evCategoria === cat.id ? '#38bdf8' : '#334155',
-                    background: evCategoria === cat.id ? 'rgba(56, 189, 248, 0.16)' : '#1e293b',
-                    color: evCategoria === cat.id ? '#e0f2fe' : '#94a3b8',
-                    fontSize: '0.72rem',
-                    fontWeight: '700',
-                    cursor: 'pointer'
-                  }}
-                >
-                  {cat.label}
-                </button>
-              ))}
-            </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
-              <label
-                style={{
-                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem',
-                  padding: '0.68rem 0.5rem', borderRadius: '0.65rem',
-                  background: 'rgba(56, 189, 248, 0.14)', border: '1px solid rgba(56, 189, 248, 0.45)',
-                  color: '#7dd3fc', fontSize: '0.8rem', fontWeight: '800',
-                  cursor: (evidencias.filter(e => e.tipo_media === 'foto').length >= 4 || uploadingCount > 0) ? 'not-allowed' : 'pointer',
-                  opacity: (evidencias.filter(e => e.tipo_media === 'foto').length >= 4 || uploadingCount > 0) ? 0.45 : 1
-                }}
-              >
-                <Camera size={16} /> Fotos ({evidencias.filter(e => e.tipo_media === 'foto').length}/4)
-                <input
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  disabled={evidencias.filter(e => e.tipo_media === 'foto').length >= 4 || uploadingCount > 0}
-                  onChange={handleSeleccionarFotos}
-                  style={{ display: 'none' }}
-                />
-              </label>
-
-              <label
-                style={{
-                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem',
-                  padding: '0.68rem 0.5rem', borderRadius: '0.65rem',
-                  background: 'rgba(139, 92, 246, 0.16)', border: '1px solid rgba(167, 139, 250, 0.45)',
-                  color: '#ddd6fe', fontSize: '0.8rem', fontWeight: '800',
-                  cursor: (evidencias.some(e => e.tipo_media === 'video') || uploadingCount > 0) ? 'not-allowed' : 'pointer',
-                  opacity: (evidencias.some(e => e.tipo_media === 'video') || uploadingCount > 0) ? 0.45 : 1
-                }}
-              >
-                <Video size={16} /> Video ({evidencias.filter(e => e.tipo_media === 'video').length}/1 · 15s)
-                <input
-                  type="file"
-                  accept="video/*"
-                  disabled={evidencias.some(e => e.tipo_media === 'video') || uploadingCount > 0}
-                  onChange={handleSeleccionarVideo}
-                  style={{ display: 'none' }}
-                />
-              </label>
-            </div>
-
-            {uploadingCount > 0 && (
-              <div style={{ background: 'rgba(37, 99, 235, 0.16)', border: '1px solid #3b82f6', borderRadius: '0.6rem', padding: '0.5rem 0.7rem' }}>
-                <div style={{ fontSize: '0.74rem', fontWeight: '700', color: '#93c5fd', marginBottom: '0.3rem' }}>
-                  {uploadPct >= 95 ? 'Procesando archivo en servidor...' : `Subiendo evidencia... ${uploadPct}%`}
-                </div>
-                <div style={{ height: '6px', background: '#1e293b', borderRadius: '999px', overflow: 'hidden' }}>
-                  <div style={{ width: `${uploadPct}%`, height: '100%', background: '#38bdf8', transition: 'width 0.2s ease' }} />
-                </div>
-              </div>
-            )}
-
-            {uploadNotice && (
-              <div style={{ background: 'rgba(245, 158, 11, 0.14)', border: '1px solid #f59e0b', borderRadius: '0.6rem', padding: '0.5rem 0.65rem', fontSize: '0.75rem', color: '#fde68a', fontWeight: '600' }}>
-                {uploadNotice}
-              </div>
-            )}
-
-            {evidencias.length > 0 && (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))', gap: '0.5rem' }}>
-                {evidencias.map(ev => {
-                  const cleanApi = String(apiBaseUrl || '').replace(/\/+$/, '');
-                  const mediaSrc = `${cleanApi}/api/public/retiro/${encodeURIComponent(activeHash)}/evidencia/${encodeURIComponent(ev.evidencia_uid)}`;
-                  const posterSrc = `${cleanApi}/api/public/retiro/${encodeURIComponent(activeHash)}/evidencia/${encodeURIComponent(ev.evidencia_uid)}/poster`;
-                  return (
-                    <div key={ev.evidencia_uid} style={{ position: 'relative', borderRadius: '0.6rem', overflow: 'hidden', border: '1px solid #334155', background: '#1e293b' }}>
-                      {ev.tipo_media === 'video' ? (
-                        <video controls playsInline preload="metadata" poster={posterSrc} src={mediaSrc} style={{ width: '100%', height: '76px', objectFit: 'cover', display: 'block' }} />
-                      ) : (
-                        <img src={mediaSrc} alt="Evidencia" style={{ width: '100%', height: '76px', objectFit: 'cover', display: 'block' }} />
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => handleEliminarEvidencia(ev.evidencia_uid)}
-                        title="Quitar evidencia"
-                        style={{ position: 'absolute', top: '4px', right: '4px', width: '22px', height: '22px', borderRadius: '999px', border: 'none', background: 'rgba(15, 23, 42, 0.85)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-                      >
-                        <Trash2 size={11} />
-                      </button>
-                      <div style={{ padding: '0.22rem 0.38rem', fontSize: '0.66rem', color: '#cbd5e1', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {ev.tipo_media === 'video' ? `🎥 ${ev.duration_sec || 0}s` : `📷 ${ev.categoria === 'etiqueta_lote' ? 'Etiqueta' : 'Producto'}`}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
+          )
       )}
 
       {/* Footer CTA */}
@@ -1472,17 +1630,17 @@ export default function RetiroCheckinWizard({
         disabled={!pasoActualValido}
         onClick={() => {
           if (!pasoActualValido) return;
-          if (step < TOTAL_STEPS) {
-            setStep(s => s + 1);
-          } else {
+          if (modoEdicionRapida || step >= TOTAL_STEPS) {
             handleConfirmar();
+          } else {
+            setStep(s => s + 1);
           }
         }}
         style={{
           width: '100%',
           marginTop: '0.35rem',
           padding: '0.88rem',
-          background: !pasoActualValido ? '#334155' : (step === TOTAL_STEPS ? '#10b981' : '#2563eb'),
+          background: !pasoActualValido ? '#334155' : ((modoEdicionRapida || step === TOTAL_STEPS) ? '#10b981' : '#2563eb'),
           color: !pasoActualValido ? '#64748b' : '#fff',
           border: 'none',
           borderRadius: '0.75rem',
@@ -1495,7 +1653,9 @@ export default function RetiroCheckinWizard({
           gap: '0.45rem'
         }}
       >
-        {step === TOTAL_STEPS ? (uploadingCount > 0 ? 'Subiendo evidencia...' : (submitting ? 'Guardando...' : '✅ Confirmar Pre-retiro')) : (<>Continuar <ArrowRight size={17} /></>)}
+        {modoEdicionRapida
+          ? (uploadingCount > 0 ? 'Subiendo evidencia...' : (submitting ? 'Guardando cambios...' : '💾 Guardar cambios'))
+          : (step === TOTAL_STEPS ? (uploadingCount > 0 ? 'Subiendo evidencia...' : (submitting ? 'Guardando...' : '✅ Confirmar Pre-retiro')) : (<>Continuar <ArrowRight size={17} /></>))}
       </button>
 
       {/* Modal QR Handoff */}

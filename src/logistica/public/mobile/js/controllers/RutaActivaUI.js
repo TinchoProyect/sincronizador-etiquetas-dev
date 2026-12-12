@@ -2430,30 +2430,63 @@ window.montarBloqueEvidenciaChofer = (idOrden) => {
         }
     };
 
-    const inpFoto = document.getElementById('chofer-ev-foto');
-    const inpVid = document.getElementById('chofer-ev-video');
-    if (inpFoto) inpFoto.onchange = (e) => { if (e.target.files?.[0]) subir(e.target.files[0]); e.target.value = ''; };
-    if (inpVid) inpVid.onchange = (e) => { if (e.target.files?.[0]) subir(e.target.files[0]); e.target.value = ''; };
+    ['chofer-ev-foto', 'chofer-ev-foto-cam', 'chofer-ev-foto-gal', 'chofer-ev-video', 'chofer-ev-video-cam', 'chofer-ev-video-gal'].forEach(inpId => {
+        const inp = document.getElementById(inpId);
+        if (inp) inp.onchange = (e) => { if (e.target.files?.[0]) subir(e.target.files[0]); e.target.value = ''; };
+    });
     cargar();
 };
 
-const htmlBloqueEvidenciaChofer = () => `
-    <div id="chofer-retiro-ev-box" style="margin-top:12px; padding:10px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; text-align:left;">
-        <div style="font-size:0.82rem; font-weight:700; color:#1e293b; margin-bottom:4px;">📸 Evidencia visual (opcional)</div>
-        <div id="chofer-ev-list" style="margin-bottom:8px;"></div>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
-            <label style="display:flex; align-items:center; justify-content:center; padding:8px 6px; border-radius:6px; background:#e0f2fe; border:1px solid #0284c7; color:#0369a1; font-size:0.78rem; font-weight:700; cursor:pointer;">
-                📷 Sumar Foto
-                <input id="chofer-ev-foto" type="file" accept="image/*" style="display:none;">
-            </label>
-            <label style="display:flex; align-items:center; justify-content:center; padding:8px 6px; border-radius:6px; background:#f3e8ff; border:1px solid #7c3aed; color:#6d28d9; font-size:0.78rem; font-weight:700; cursor:pointer;">
-                🎥 Video 15s
-                <input id="chofer-ev-video" type="file" accept="video/*" style="display:none;">
-            </label>
+const htmlBloqueEvidenciaChofer = () => {
+    const esMovil = (typeof window !== 'undefined') && (
+        window.innerWidth < 768 || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
+    );
+    const controlesHtml = esMovil
+        ? `
+            <div style="display:flex; flex-direction:column; gap:6px;">
+                <div style="display:grid; grid-template-columns:1.6fr 1fr; gap:6px;">
+                    <label style="display:flex; align-items:center; justify-content:center; padding:9px 6px; border-radius:6px; background:#e0f2fe; border:1px solid #0284c7; color:#0369a1; font-size:0.78rem; font-weight:800; cursor:pointer;">
+                        📸 Sacar foto
+                        <input id="chofer-ev-foto-cam" type="file" accept="image/*" capture="environment" style="display:none;">
+                    </label>
+                    <label style="display:flex; align-items:center; justify-content:center; padding:9px 6px; border-radius:6px; background:#ffffff; border:1px solid #cbd5e1; color:#334155; font-size:0.76rem; font-weight:700; cursor:pointer;">
+                        🖼️ Galería
+                        <input id="chofer-ev-foto-gal" type="file" accept="image/*" style="display:none;">
+                    </label>
+                </div>
+                <div style="display:grid; grid-template-columns:1.6fr 1fr; gap:6px;">
+                    <label style="display:flex; align-items:center; justify-content:center; padding:9px 6px; border-radius:6px; background:#f3e8ff; border:1px solid #7c3aed; color:#6d28d9; font-size:0.78rem; font-weight:800; cursor:pointer;">
+                        🎥 Grabar video
+                        <input id="chofer-ev-video-cam" type="file" accept="video/*" capture="environment" style="display:none;">
+                    </label>
+                    <label style="display:flex; align-items:center; justify-content:center; padding:9px 6px; border-radius:6px; background:#ffffff; border:1px solid #cbd5e1; color:#334155; font-size:0.76rem; font-weight:700; cursor:pointer;">
+                        📁 Galería
+                        <input id="chofer-ev-video-gal" type="file" accept="video/*" style="display:none;">
+                    </label>
+                </div>
+            </div>
+        `
+        : `
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+                <label style="display:flex; align-items:center; justify-content:center; padding:8px 6px; border-radius:6px; background:#e0f2fe; border:1px solid #0284c7; color:#0369a1; font-size:0.78rem; font-weight:700; cursor:pointer;">
+                    📷 Sumar Foto
+                    <input id="chofer-ev-foto" type="file" accept="image/*" style="display:none;">
+                </label>
+                <label style="display:flex; align-items:center; justify-content:center; padding:8px 6px; border-radius:6px; background:#f3e8ff; border:1px solid #7c3aed; color:#6d28d9; font-size:0.78rem; font-weight:700; cursor:pointer;">
+                    🎥 Video 15s
+                    <input id="chofer-ev-video" type="file" accept="video/*" style="display:none;">
+                </label>
+            </div>
+        `;
+    return `
+        <div id="chofer-retiro-ev-box" style="margin-top:12px; padding:10px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; text-align:left;">
+            <div style="font-size:0.82rem; font-weight:700; color:#1e293b; margin-bottom:4px;">📸 Evidencia visual (opcional)</div>
+            <div id="chofer-ev-list" style="margin-bottom:8px;"></div>
+            ${controlesHtml}
+            <div id="chofer-ev-msg" style="margin-top:5px; font-size:0.75rem; color:#0369a1; font-weight:600;"></div>
         </div>
-        <div id="chofer-ev-msg" style="margin-top:5px; font-size:0.75rem; color:#0369a1; font-weight:600;"></div>
-    </div>
-`;
+    `;
+};
 
 window.abrirValidarRetiro = (idOrden, ordenData) => {
     let htmlDetalles = '<div style="margin-bottom: 1rem; color: #64748b; font-size: 0.9rem;">No hay detalles pre-cargados por el cliente. Deberá usar contingencia.</div>';

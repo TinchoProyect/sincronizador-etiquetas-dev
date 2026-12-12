@@ -20,7 +20,7 @@
     <meta name="twitter:image" content="https://logistica.lamdaser.com/img/og-retiro-lamda.png?v=1">
     <link rel="icon" type="image/png" href="/img/isotipo_L_LAMDA.png">
     <link rel="apple-touch-icon" href="/img/isotipo_L_LAMDA.png">
-    <link rel="stylesheet" href="/css/checkin-retiro-publico.css?v=20261211_retiros_v6">
+    <link rel="stylesheet" href="/css/checkin-retiro-publico.css?v=20261212_retiros_v7">
 </head>
 <body>
     <div id="app-shell" class="ret-shell">
@@ -106,8 +106,24 @@
                 </button>
             </div>
 
+            <div id="edit-mode-banner" class="ret-edit-banner hidden">
+                <div class="ret-edit-banner-txt">
+                    <strong>✏️ Edición rápida</strong>
+                    <span>Modificá directo el dato que necesites y guardá al final.</span>
+                </div>
+                <button type="button" id="btn-edit-ver-resumen" class="ret-edit-res-btn">🖨️ Ver Rótulo</button>
+            </div>
+
             <!-- PASO 1: CONTACTO -->
             <section id="step-1" class="ret-step-panel">
+                <button type="button" class="ret-acc-head" data-acc="1" aria-expanded="true">
+                    <span class="ret-acc-title-wrap">
+                        <span class="ret-acc-title">1. Quién prepara la devolución</span>
+                        <span id="acc-sum-1" class="ret-acc-sum"></span>
+                    </span>
+                    <span class="ret-acc-chev">▾</span>
+                </button>
+                <div class="ret-acc-body">
                 <div class="ret-step-head">
                     <h1 class="ret-title">¿Quién prepara la devolución?</h1>
                     <p class="ret-subtitle">Para dejar identificada la devolución y registrar tu contacto ante cualquier consulta.</p>
@@ -150,20 +166,28 @@
                     <input type="tel" id="inp-celular" class="ret-input" placeholder="Ej: 221 555-1234" inputmode="tel" autocomplete="tel">
                     <div class="ret-help">Si falta algún dato, te contactamos por este número.</div>
                 </div>
+                </div>
             </section>
 
             <!-- PASO 2: PRODUCTO Y MOTIVO -->
             <section id="step-2" class="ret-step-panel hidden">
+                <button type="button" class="ret-acc-head" data-acc="2" aria-expanded="true">
+                    <span class="ret-acc-title-wrap">
+                        <span class="ret-acc-title">2. Producto y Motivo</span>
+                        <span id="acc-sum-2" class="ret-acc-sum"></span>
+                    </span>
+                    <span class="ret-acc-chev">▾</span>
+                </button>
+                <div class="ret-acc-body">
                 <div class="ret-step-head">
                     <h1 class="ret-title">¿Qué producto devolvés y por qué?</h1>
-                    <p class="ret-subtitle">Podés escribirlo con tus palabras o elegir una sugerencia.</p>
+                    <p class="ret-subtitle">Escribilo con tus palabras. Si tenés la etiqueta del envase, el código exacto te lo pedimos en el Paso 4.</p>
                 </div>
 
-                <div class="ret-field-group ret-autocomplete-wrap">
+                <div class="ret-field-group">
                     <label class="ret-label" for="inp-producto">Producto <span class="req">*</span></label>
-                    <input type="text" id="inp-producto" class="ret-input" placeholder="Ej: Nuez Mariposa Extra Light" autocomplete="off">
-                    <div id="catalogo-dropdown" class="ret-dropdown hidden"></div>
-                    <div class="ret-help">No hace falta saber el código exacto aquí; podés escribir el nombre tal como figura en la etiqueta o factura.</div>
+                    <input type="text" id="inp-producto" class="ret-input" placeholder="Ej: Nuez mariposa extra light, Almendra pelada, Mix frutos secos..." autocomplete="off">
+                    <div class="ret-help">No hace falta buscar códigos ni gramajes acá; contanos qué mercadería es.</div>
                 </div>
 
                 <div class="ret-field-group">
@@ -171,10 +195,19 @@
                     <div id="motivo-chips" class="ret-chips-grid"></div>
                     <input type="text" id="inp-motivo-detalle" class="ret-input" style="margin-top: 8px;" placeholder="Aclaración breve (opcional, ej: bolsa abierta con gorgojos)">
                 </div>
+                </div>
             </section>
 
             <!-- PASO 3: ENVASES Y PESO -->
             <section id="step-3" class="ret-step-panel hidden">
+                <button type="button" class="ret-acc-head" data-acc="3" aria-expanded="true">
+                    <span class="ret-acc-title-wrap">
+                        <span class="ret-acc-title">3. Envases y Peso</span>
+                        <span id="acc-sum-3" class="ret-acc-sum"></span>
+                    </span>
+                    <span class="ret-acc-chev">▾</span>
+                </button>
+                <div class="ret-acc-body">
                 <div class="ret-step-head">
                     <h1 class="ret-title">¿Cuántos envases y cuánto pesan?</h1>
                     <p class="ret-subtitle">Separamos cantidad de bultos de los kilos para evitar errores.</p>
@@ -214,10 +247,19 @@
                 <div id="resumen-envases-live" class="ret-live-summary">
                     Completá envases y kilos para ver el resumen.
                 </div>
+                </div>
             </section>
 
             <!-- PASO 4: ARTÍCULO Y LOTE -->
             <section id="step-4" class="ret-step-panel hidden">
+                <button type="button" class="ret-acc-head" data-acc="4" aria-expanded="true">
+                    <span class="ret-acc-title-wrap">
+                        <span class="ret-acc-title">4. Código de Artículo y Lote</span>
+                        <span id="acc-sum-4" class="ret-acc-sum"></span>
+                    </span>
+                    <span class="ret-acc-chev">▾</span>
+                </button>
+                <div class="ret-acc-body">
                 <div class="ret-step-head">
                     <h1 class="ret-title">Código de Artículo y Nº de Lote</h1>
                     <p class="ret-subtitle">Están impresos en las etiquetas del envase. Si no los tenés, podés avisarnos por qué.</p>
@@ -255,10 +297,19 @@
                     <div id="motivo-sin-etiqueta-chips" class="ret-chips-grid"></div>
                     <textarea id="inp-motivo-sin-etiqueta" rows="2" class="ret-input" style="margin-top: 8px;" placeholder="Ej: Se borró la etiqueta / ya trasvasamos la mercadería..."></textarea>
                 </div>
+                </div>
             </section>
 
             <!-- PASO 5: CONFIRMAR -->
             <section id="step-5" class="ret-step-panel hidden">
+                <button type="button" class="ret-acc-head" data-acc="5" aria-expanded="true">
+                    <span class="ret-acc-title-wrap">
+                        <span class="ret-acc-title">5. Fotos y Video (opcional)</span>
+                        <span id="acc-sum-5" class="ret-acc-sum"></span>
+                    </span>
+                    <span class="ret-acc-chev">▾</span>
+                </button>
+                <div class="ret-acc-body">
                 <div class="ret-step-head">
                     <h1 class="ret-title">Revisá y Confirmá</h1>
                     <p class="ret-subtitle">Verificá que los datos estén bien antes de confirmar el retiro.</p>
@@ -282,15 +333,30 @@
                         <div id="ev-cat-chips" class="ret-ev-cat-chips"></div>
                     </div>
 
-                    <div class="ret-ev-btns">
-                        <label id="lbl-btn-ev-fotos" class="ret-ev-pick-btn">
-                            <span>📷 Fotos (<span id="ev-cnt-fotos">0</span>/4)</span>
-                            <input type="file" id="inp-ev-fotos" accept="image/*" multiple style="display:none;">
-                        </label>
-                        <label id="lbl-btn-ev-video" class="ret-ev-pick-btn vid">
-                            <span>🎥 Video (<span id="ev-cnt-videos">0</span>/1 · máx. 15s)</span>
-                            <input type="file" id="inp-ev-video" accept="video/*" style="display:none;">
-                        </label>
+                    <div class="ret-ev-groups-stack">
+                        <div class="ret-ev-group">
+                            <label id="lbl-btn-ev-foto-cam" class="ret-ev-pick-btn ret-ev-cam-only">
+                                <span>📸 Sacar foto (<span id="ev-cnt-fotos">0</span>/4)</span>
+                                <input type="file" id="inp-ev-foto-cam" accept="image/*" capture="environment" style="display:none;">
+                            </label>
+                            <label id="lbl-btn-ev-foto-gal" class="ret-ev-pick-btn ret-ev-gal-btn">
+                                <span class="ret-lbl-mob">🖼️ Galería</span>
+                                <span class="ret-lbl-desk">📷 Subir fotos (<span id="ev-cnt-fotos-desk">0</span>/4)</span>
+                                <input type="file" id="inp-ev-foto-gal" accept="image/*" multiple style="display:none;">
+                            </label>
+                        </div>
+
+                        <div class="ret-ev-group">
+                            <label id="lbl-btn-ev-video-cam" class="ret-ev-pick-btn vid ret-ev-cam-only">
+                                <span>🎥 Grabar video (<span id="ev-cnt-videos">0</span>/1 · 15s)</span>
+                                <input type="file" id="inp-ev-video-cam" accept="video/*" capture="environment" style="display:none;">
+                            </label>
+                            <label id="lbl-btn-ev-video-gal" class="ret-ev-pick-btn vid ret-ev-gal-btn">
+                                <span class="ret-lbl-mob">📁 Galería</span>
+                                <span class="ret-lbl-desk">🎥 Subir video (<span id="ev-cnt-videos-desk">0</span>/1 · 15s)</span>
+                                <input type="file" id="inp-ev-video-gal" accept="video/*" style="display:none;">
+                            </label>
+                        </div>
                     </div>
 
                     <div id="ev-upload-status" class="ret-ev-progress hidden">
@@ -300,6 +366,7 @@
 
                     <div id="ev-notice-inline" class="ret-ev-notice hidden"></div>
                     <div id="ev-gallery-list" class="ret-ev-gallery"></div>
+                </div>
                 </div>
             </section>
 
@@ -337,6 +404,6 @@
         </div>
     </div>
 
-    <script src="/js/checkin-retiro-publico.js?v=20261211_retiros_v6"></script>
+    <script src="/js/checkin-retiro-publico.js?v=20261212_retiros_v7"></script>
 </body>
 </html>

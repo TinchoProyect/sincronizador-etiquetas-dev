@@ -33,6 +33,7 @@ const {
     obtenerEvidenciaPorUid,
     actualizarEvidencia,
     eliminarEvidencia,
+    eliminarEvidenciasDeOrden,
     sincronizarMetadatosEvidenciasOrden,
     resolverRutaAbsolutaSegura,
     servirArchivoConRange,
@@ -1264,6 +1265,97 @@ async function eliminarEvidenciaB2BStaging(req, res) {
     }
 }
 
+async function anularRetiroB2B(req, res) {
+    let client;
+    try {
+        const b2bUser = await verificarJwtUsuarioSupabase(req.headers.authorization);
+        const hash = String(req.body?.codigo_qr_hash || '').trim();
+        const idOrdenLocalRaw = parseInt(req.body?.id_orden_local, 10);
+        const idOrdenLocal = Number.isInteger(idOrdenLocalRaw) && idOrdenLocalRaw > 0 ? idOrdenLocalRaw : null;
+
+        if (!esHashCheckinValido(hash) && !idOrdenLocal) {
+            return res.status(400).json({ success: false, error: 'Se requiere codigo_qr_hash o id_orden_local válido.' });
+        }
+
+        client = await pool.connect();
+        await client.query('BEGIN');
+
+        const findRes = await client.query(
+            `SELECT id, id_cliente, estado_logistico, codigo_qr_hash
+             FROM public.ordenes_tratamiento
+             WHERE ($1 <> '' AND codigo_qr_hash = $1)
+                OR ($2::integer IS NOT NULL AND id = $2)
+             ORDER BY (CASE WHEN $1 <> '' AND codigo_qr_hash = $1 THEN 0 ELSE 1 END) ASC
+             LIMIT 1
+             FOR UPDATE`,
+            [hash, idOrdenLocal]
+        );
+
+        const existing = findRes.rows[0] || null;
+        if (!existing) {
+            const evDel = hash ? await eliminarEvidenciasDeOrden(client, { idOrden: null, codigoQrHash: hash }) : { deletedCount: 0 };
+            await client.query('COMMIT');
+            return res.status(200).json({
+                success: true,
+                action: 'staging_cleaned',
+                evidencias_eliminadas: evDel.deletedCount
+            });
+        }
+
+        const cliB2b = String(b2bUser?.app_metadata?.cliente_id || b2bUser?.user_metadata?.cliente_id || '').trim();
+        if (!b2bUser?.es_lab && cliB2b) {
+            const ownRes = await client.query(
+                `SELECT 1
+                 FROM public.bunker_clientes
+                 WHERE (UPPER(BTRIM(codigo_bunker_cliente)) = UPPER($1) OR lomas_soft_id = $1)
+                   AND ((lomas_soft_id ~ '^[0-9]+$' AND lomas_soft_id::integer = $2) OR lomas_soft_id = $2::text)
+                 LIMIT 1`,
+                [cliB2b, existing.id_cliente]
+            );
+            if (ownRes.rowCount === 0) {
+                await client.query('ROLLBACK');
+                return res.status(403).json({ success: false, error: 'No autorizado para anular este retiro.' });
+            }
+        }
+
+        if (!['PENDIENTE_CLIENTE', 'PENDIENTE_VALIDACION'].includes(existing.estado_logistico)) {
+            await client.query('ROLLBACK');
+            return res.status(409).json({
+                success: false,
+                error: 'Este retiro ya fue despachado o retirado y no puede anularse.'
+            });
+        }
+
+        await client.query(
+            `UPDATE public.ordenes_tratamiento
+             SET estado_logistico = 'CANCELADO',
+                 estado_tratamiento = 'ANULADO',
+                 id_ruta = NULL
+             WHERE id = $1`,
+            [existing.id]
+        );
+        const evDel = await eliminarEvidenciasDeOrden(client, {
+            idOrden: existing.id,
+            codigoQrHash: existing.codigo_qr_hash || hash
+        });
+
+        await client.query('COMMIT');
+        return res.status(200).json({
+            success: true,
+            action: 'cancelled',
+            id_orden_local: existing.id,
+            evidencias_eliminadas: evDel.deletedCount
+        });
+    } catch (err) {
+        if (client) {
+            try { await client.query('ROLLBACK'); } catch (_) {}
+        }
+        return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+    } finally {
+        if (client) client.release();
+    }
+}
+
 async function listarEvidenciasInterno(req, res) {
     try {
         const idOrden = parseInt(req.params.id, 10);
@@ -1403,6 +1495,7 @@ module.exports = {
     eliminarEvidenciaPublico,
     subirEvidenciaB2BStaging,
     eliminarEvidenciaB2BStaging,
+    anularRetiroB2B,
     listarEvidenciasInterno,
     subirEvidenciaInterno,
     actualizarEvidenciaInterno,

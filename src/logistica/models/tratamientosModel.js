@@ -152,13 +152,16 @@ class TratamientosModel {
 
             await client.query('DELETE FROM public.ordenes_tratamiento_detalles WHERE id_orden_tratamiento = $1', [orden.id]);
 
-            const artNumeroFinal = String(codigo_articulo_informado || articulo_numero || '').trim() || null;
+            const sinEtiqBool = Boolean(sin_datos_etiqueta);
+            const artNumeroFinal = sinEtiqBool ? null : (String(codigo_articulo_informado || articulo_numero || '').trim() || null);
+            const codArtFinal = sinEtiqBool ? null : (codigo_articulo_informado || null);
+            const loteFinal = sinEtiqBool ? null : (numero_lote_informado || null);
             const artMatch = artNumeroFinal
                 ? await buscarArticuloPorCodigoCanonico(client, artNumeroFinal)
                 : { found: false };
-            const sugNum = artMatch.found ? artMatch.articulo_numero : null;
-            const sugDesc = artMatch.found ? artMatch.descripcion : null;
-            const sugOrig = artMatch.found ? artMatch.origen : null;
+            const sugNum = (!sinEtiqBool && artMatch.found) ? artMatch.articulo_numero : null;
+            const sugDesc = (!sinEtiqBool && artMatch.found) ? artMatch.descripcion : null;
+            const sugOrig = (!sinEtiqBool && artMatch.found) ? artMatch.origen : null;
 
             await client.query(
                 `INSERT INTO public.ordenes_tratamiento_detalles (
@@ -185,9 +188,9 @@ class TratamientosModel {
                     bultos,
                     String(tipo_bulto || 'Bolsa').trim() || 'Bolsa',
                     motivo,
-                    codigo_articulo_informado || null,
-                    numero_lote_informado || null,
-                    Boolean(sin_datos_etiqueta),
+                    codArtFinal,
+                    loteFinal,
+                    sinEtiqBool,
                     motivo_sin_etiqueta || null,
                     sugNum,
                     sugDesc,
@@ -293,13 +296,16 @@ class TratamientosModel {
 
             await client.query('DELETE FROM public.ordenes_tratamiento_detalles WHERE id_orden_tratamiento = $1', [orden.id]);
 
-            const artNumeroFinal = String(codigo_articulo_informado || articulo_numero || '').trim() || null;
+            const sinEtiqBool = Boolean(sin_datos_etiqueta);
+            const artNumeroFinal = sinEtiqBool ? null : (String(codigo_articulo_informado || articulo_numero || '').trim() || null);
+            const codArtFinal = sinEtiqBool ? null : (codigo_articulo_informado || null);
+            const loteFinal = sinEtiqBool ? null : (numero_lote_informado || null);
             const artMatch = artNumeroFinal
                 ? await buscarArticuloPorCodigoCanonico(client, artNumeroFinal)
                 : { found: false };
-            const sugNum = artMatch.found ? artMatch.articulo_numero : null;
-            const sugDesc = artMatch.found ? artMatch.descripcion : null;
-            const sugOrig = artMatch.found ? artMatch.origen : null;
+            const sugNum = (!sinEtiqBool && artMatch.found) ? artMatch.articulo_numero : null;
+            const sugDesc = (!sinEtiqBool && artMatch.found) ? artMatch.descripcion : null;
+            const sugOrig = (!sinEtiqBool && artMatch.found) ? artMatch.origen : null;
 
             const queryDetalle = `
                 INSERT INTO public.ordenes_tratamiento_detalles (
@@ -328,9 +334,9 @@ class TratamientosModel {
                 bultos,
                 String(tipo_bulto || 'Bolsa').trim() || 'Bolsa',
                 motivo,
-                codigo_articulo_informado || null,
-                numero_lote_informado || null,
-                Boolean(sin_datos_etiqueta),
+                codArtFinal,
+                loteFinal,
+                sinEtiqBool,
                 motivo_sin_etiqueta || null,
                 sugNum,
                 sugDesc,

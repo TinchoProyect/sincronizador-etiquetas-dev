@@ -16,13 +16,15 @@ const {
     verPosterEvidenciaPublico,
     eliminarEvidenciaPublico,
     subirEvidenciaB2BStaging,
-    eliminarEvidenciaB2BStaging
+    eliminarEvidenciaB2BStaging,
+    anularRetiroB2B
 } = require('../controllers/tratamientosController');
 const { imprimirRotuloBultoPDF } = require('../controllers/pdfTratamientosController');
 
 // Rutas B2B staging autenticadas por JWT Supabase (deben ir antes de /:hash)
 router.post('/b2b-evidencia', middlewareUploadEvidencia, subirEvidenciaB2BStaging);
 router.delete('/b2b-evidencia/:hash/:uid', eliminarEvidenciaB2BStaging);
+router.post('/b2b-anular', anularRetiroB2B);
 
 router.get('/:hash', obtenerRetiroPublico);
 router.get('/:hash/catalogo', buscarCatalogoPublicoRetiro);

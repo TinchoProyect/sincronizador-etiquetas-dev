@@ -250,7 +250,8 @@ function esRutaPublicaAllowlist(reqOrPath) {
         (reqMethod === 'POST' && /^\/api\/public\/retiro\/[a-z0-9_-]{16,128}\/(?:confirmar|evidencia)$/i.test(reqPathLower)) ||
         (reqMethod === 'DELETE' && /^\/api\/public\/retiro\/[a-z0-9_-]{16,128}\/evidencia\/ev_[a-f0-9]{16,32}$/i.test(reqPathLower)) ||
         (reqMethod === 'POST' && reqPathLower === '/api/public/retiro/b2b-evidencia') ||
-        (reqMethod === 'DELETE' && /^\/api\/public\/retiro\/b2b-evidencia\/[a-z0-9_-]{16,128}\/ev_[a-f0-9]{16,32}$/i.test(reqPathLower))
+        (reqMethod === 'DELETE' && /^\/api\/public\/retiro\/b2b-evidencia\/[a-z0-9_-]{16,128}\/ev_[a-f0-9]{16,32}$/i.test(reqPathLower)) ||
+        (reqMethod === 'POST' && reqPathLower === '/api/public/retiro/b2b-anular')
     ) {
         return true;
     }

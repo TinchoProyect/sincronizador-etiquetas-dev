@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { supabaseAnonimaPublica, isSupabaseOfflineLab } from '../supabaseClient';
 import { AlertCircle } from 'lucide-react';
-import Swal from 'sweetalert2';
 import RetiroCheckinWizard from '../components/RetiroCheckinWizard';
 
 const API_BASE_URL = (
@@ -180,12 +179,6 @@ export default function CheckinPublico({ path }) {
       }
       const updated = { ...retiro, ...payload, estado_logistico: 'PENDIENTE_VALIDACION' };
       setRetiro(updated);
-      Swal.fire({
-        icon: 'success',
-        title: '¡Pre-retiro registrado!',
-        text: 'Nuestro equipo y el chofer ya tienen los datos listos para retirar tu mercadería.',
-        confirmButtonColor: '#2563eb'
-      });
       return updated;
     }
 
@@ -231,12 +224,6 @@ export default function CheckinPublico({ path }) {
 
     const updated = { ...retiro, ...fullPayload };
     setRetiro(updated);
-    Swal.fire({
-      icon: 'success',
-      title: '¡Pre-retiro registrado!',
-      text: 'Nuestro equipo y el chofer ya tienen los datos listos para retirar tu mercadería.',
-      confirmButtonColor: '#2563eb'
-    });
     return updated;
   };
 

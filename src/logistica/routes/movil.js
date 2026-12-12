@@ -46,6 +46,8 @@ const {
     validarDatosEtiqueta,
     vincularContactoRetiroEnClienteBunker
 } = require('../services/retirosCheckinService');
+const { eliminarEvidenciasDeOrden } = require('../services/retirosEvidenciasService');
+const { marcarRetiroCanceladoEnSupabaseB2B } = require('../../actualizaPrecios/syncB2BRetiros');
 
 /**
  * Helper: envía un aviso corto por WhatsApp al cliente confirmando que su sobre fue retirado por el chofer.
@@ -3040,7 +3042,7 @@ router.delete('/retiros/:id', async (req, res) => {
             await client.query('BEGIN');
             
             const verify = await client.query(`
-                SELECT ot.estado_logistico, ot.id_ruta, r.estado AS ruta_estado
+                SELECT ot.estado_logistico, ot.id_ruta, ot.codigo_qr_hash, r.estado AS ruta_estado
                 FROM ordenes_tratamiento ot
                 LEFT JOIN rutas r ON r.id = ot.id_ruta
                 WHERE ot.id = $1
@@ -3049,20 +3051,23 @@ router.delete('/retiros/:id', async (req, res) => {
             if (verify.rowCount === 0) throw new Error('Orden no encontrada');
             const estOrden = verify.rows[0].estado_logistico;
             const estRuta = verify.rows[0].ruta_estado;
+            const qrHash = verify.rows[0].codigo_qr_hash || '';
             const puedeAnularEnCamino = (estOrden === 'EN_CAMINO' && (!verify.rows[0].id_ruta || ['EN_CAMINO', 'ARMANDO'].includes(estRuta)));
             if (!['PENDIENTE_CLIENTE', 'PENDIENTE_VALIDACION'].includes(estOrden) && !puedeAnularEnCamino) {
                 throw new Error('Solo se pueden anular órdenes pendientes o retiros de una Hoja de Ruta aún abierta.');
             }
+
+            await eliminarEvidenciasDeOrden(client, { idOrden: id, codigoQrHash: qrHash });
             
             // Evaluamos si usamos Soft Delete basado en la integridad histórica (Hijos en Mantenimiento)
             const historialCheck = await client.query('SELECT 1 FROM mantenimiento_movimientos WHERE id_orden_tratamiento = $1 LIMIT 1', [id]);
             
             if (historialCheck.rowCount > 0) {
-                // Existe historial. Usar Soft Delete (ANULADO) para no quebrar la llave foránea
-                console.log(`[MOVIL] ⚠️ Orden #${id} tiene historial en mantenimiento. Aplicando Soft Delete (ANULADO).`);
+                // Existe historial. Usar Soft Delete (CANCELADO) para no quebrar la llave foránea ni dejar ticket en Pool
+                console.log(`[MOVIL] ⚠️ Orden #${id} tiene historial en mantenimiento. Aplicando Soft Delete (CANCELADO).`);
                 await client.query(`
                     UPDATE ordenes_tratamiento 
-                    SET estado_logistico = 'ANULADO', 
+                    SET estado_logistico = 'CANCELADO', 
                         estado_tratamiento = 'ANULADO',
                         id_ruta = NULL
                     WHERE id = $1
@@ -3079,7 +3084,13 @@ router.delete('/retiros/:id', async (req, res) => {
             }
             
             await client.query('COMMIT');
-            res.json({ success: true, message: 'Orden descartada exitosamente.' });
+            let b2bSync = { synced: false };
+            try {
+                b2bSync = await marcarRetiroCanceladoEnSupabaseB2B({ idOrden: id, codigoQrHash: qrHash });
+            } catch (syncErr) {
+                b2bSync = { synced: false, error: syncErr.message };
+            }
+            res.json({ success: true, message: 'Orden descartada exitosamente.', b2b_sync: b2bSync });
         } catch (err) {
             await client.query('ROLLBACK');
             throw err;

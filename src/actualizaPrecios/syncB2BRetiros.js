@@ -12,25 +12,19 @@ const {
 } = require('../logistica/services/retirosCheckinService');
 const {
   sincronizarMetadatosEvidenciasOrden,
-  limpiarEvidenciasHuerfanasStaging
+  limpiarEvidenciasHuerfanasStaging,
+  eliminarEvidenciasDeOrden
 } = require('../logistica/services/retirosEvidenciasService');
 
-// ===== 1) Conexión a la Base de Datos Local =====
-const localPool = new Pool({
-  user: process.env.DB_USER || 'postgres',
-  host: process.env.DB_HOST || 'localhost',
-  database: process.env.DB_NAME || 'etiquetas',
-  password: process.env.DB_PASSWORD || 'ta3Mionga',
-  port: parseInt(process.env.DB_PORT || '5432'),
-});
-
-console.log('═══════════════════════════════════════════════════════');
-console.log('📡 [SYNC-B2B-RETIROS] SINCRONIZADOR DE TICKETS DE RETIRO B2B');
-console.log('═══════════════════════════════════════════════════════');
-console.log(`🔌 Conectado a BD Local: ${process.env.DB_NAME || 'etiquetas'}`);
-console.log(`🌍 Entorno: ${process.env.NODE_ENV || 'production'}`);
-console.log(`☁️  Supabase URL: ${process.env.SUPABASE_B2B_URL}`);
-console.log('═══════════════════════════════════════════════════════');
+function crearPoolLocalSync() {
+  return new Pool({
+    user: process.env.DB_USER || 'postgres',
+    host: process.env.DB_HOST || 'localhost',
+    database: process.env.DB_NAME || 'etiquetas',
+    password: process.env.DB_PASSWORD || 'ta3Mionga',
+    port: parseInt(process.env.DB_PORT || '5432'),
+  });
+}
 
 // ===== 2) Configuración de API Supabase =====
 const SUPABASE_URL = process.env.SUPABASE_B2B_URL;
@@ -101,11 +95,12 @@ async function resolverIdClienteLegacyDesdeB2B(localClient, clienteIdRaw) {
 
 async function insertarDetalleOrdenTratamiento(localClient, idOrden, ret) {
   await localClient.query('DELETE FROM public.ordenes_tratamiento_detalles WHERE id_orden_tratamiento = $1', [idOrden]);
-  const codRaw = ret.codigo_articulo_informado || ret.articulo_numero || null;
+  const sinEtiq = Boolean(ret.sin_datos_etiqueta);
+  const codRaw = sinEtiq ? null : (ret.codigo_articulo_informado || ret.articulo_numero || null);
   const artMatch = codRaw ? await buscarArticuloPorCodigoCanonico(localClient, codRaw) : { found: false };
-  const sugNum = artMatch.found ? artMatch.articulo_numero : (ret.articulo_numero_sugerido || null);
-  const sugDesc = artMatch.found ? artMatch.descripcion : (ret.articulo_descripcion_sugerida || null);
-  const sugOrig = artMatch.found ? artMatch.origen : (ret.articulo_origen_sugerencia || null);
+  const sugNum = (!sinEtiq && artMatch.found) ? artMatch.articulo_numero : (sinEtiq ? null : (ret.articulo_numero_sugerido || null));
+  const sugDesc = (!sinEtiq && artMatch.found) ? artMatch.descripcion : (sinEtiq ? null : (ret.articulo_descripcion_sugerida || null));
+  const sugOrig = (!sinEtiq && artMatch.found) ? artMatch.origen : (sinEtiq ? null : (ret.articulo_origen_sugerencia || null));
 
   await localClient.query(
     `INSERT INTO public.ordenes_tratamiento_detalles (
@@ -121,9 +116,9 @@ async function insertarDetalleOrdenTratamiento(localClient, idOrden, ret) {
       ret.bultos ? parseInt(ret.bultos, 10) : null,
       ret.tipo_bulto || 'Bolsa',
       ret.motivo || null,
-      ret.codigo_articulo_informado || null,
-      ret.numero_lote_informado || null,
-      Boolean(ret.sin_datos_etiqueta),
+      sinEtiq ? null : (ret.codigo_articulo_informado || null),
+      sinEtiq ? null : (ret.numero_lote_informado || null),
+      sinEtiq,
       ret.motivo_sin_etiqueta || null,
       sugNum,
       sugDesc,
@@ -157,9 +152,23 @@ async function procesarRetiroDesdeSupabase(localClient, ret) {
   const existing = findRes.rows[0] || null;
 
   if (ret.estado_logistico === 'CANCELADO') {
-    if (!existing) return { action: 'skipped', reason: 'cancel_not_found' };
-    await localClient.query('UPDATE public.ordenes_tratamiento SET estado_logistico = $1 WHERE id = $2', ['CANCELADO', existing.id]);
-    return { action: 'cancelled', id_orden_local: existing.id };
+    if (!existing) {
+      const evDel = await eliminarEvidenciasDeOrden(localClient, { idOrden: null, codigoQrHash: hash });
+      return { action: 'cancelled_staging', evidencias_eliminadas: evDel.deletedCount };
+    }
+    if (!['PENDIENTE_CLIENTE', 'PENDIENTE_VALIDACION'].includes(existing.estado_logistico)) {
+      return { action: 'skipped', reason: 'ya_despachado', id_orden_local: existing.id };
+    }
+    await localClient.query(
+      `UPDATE public.ordenes_tratamiento
+       SET estado_logistico = 'CANCELADO',
+           estado_tratamiento = 'ANULADO',
+           id_ruta = NULL
+       WHERE id = $1`,
+      [existing.id]
+    );
+    const evDel = await eliminarEvidenciasDeOrden(localClient, { idOrden: existing.id, codigoQrHash: hash });
+    return { action: 'cancelled', id_orden_local: existing.id, evidencias_eliminadas: evDel.deletedCount };
   }
 
   if (!['PENDIENTE_VALIDACION', 'PENDIENTE_CLIENTE'].includes(ret.estado_logistico)) {
@@ -281,9 +290,19 @@ async function sincronizarRetiros() {
     return { skipped: true, reason: 'missing_credentials' };
   }
 
+  let localPool;
   let localClient;
-  
+
   try {
+    console.log('═══════════════════════════════════════════════════════');
+    console.log('📡 [SYNC-B2B-RETIROS] SINCRONIZADOR DE TICKETS DE RETIRO B2B');
+    console.log('═══════════════════════════════════════════════════════');
+    console.log(`🔌 Conectado a BD Local: ${process.env.DB_NAME || 'etiquetas'}`);
+    console.log(`🌍 Entorno: ${process.env.NODE_ENV || 'production'}`);
+    console.log(`☁️  Supabase URL: ${process.env.SUPABASE_B2B_URL}`);
+    console.log('═══════════════════════════════════════════════════════');
+
+    localPool = crearPoolLocalSync();
     localClient = await localPool.connect();
     await limpiarEvidenciasHuerfanasStaging(localClient, 24);
 
@@ -442,6 +461,22 @@ async function sincronizarRetiros() {
       };
 
       const urlUpsert = `${SUPABASE_URL}/rest/v1/clientes_b2b_retiros`;
+      const payloadPatchCompleto = { ...payloadCompleto, id_orden_local: parseInt(row.id, 10) };
+      delete payloadPatchCompleto.id;
+      const payloadPatchLegacy = { ...payloadLegacy };
+      delete payloadPatchLegacy.id;
+
+      const buildPatchHashOpts = (bodyObj) => ({
+        method: 'PATCH',
+        headers: {
+          'apikey': SUPABASE_KEY,
+          'Authorization': `Bearer ${SUPABASE_KEY}`,
+          'Content-Type': 'application/json',
+          'Prefer': 'return=representation'
+        },
+        body: JSON.stringify(bodyObj)
+      });
+
       const buildUpsertOpts = (bodyObj) => ({
         method: 'POST',
         headers: {
@@ -454,13 +489,32 @@ async function sincronizarRetiros() {
       });
 
       try {
-        try {
-          await fetchWithRetry(urlUpsert, buildUpsertOpts(payloadCompleto));
-        } catch (errCols) {
-          if (errCols.code === 'PGRST204') {
-            await fetchWithRetry(urlUpsert, buildUpsertOpts(payloadLegacy));
-          } else {
-            throw errCols;
+        let patchedCount = 0;
+        if (row.codigo_qr_hash) {
+          const urlPatchHash = `${urlUpsert}?codigo_qr_hash=eq.${encodeURIComponent(row.codigo_qr_hash)}`;
+          let patchRes;
+          try {
+            patchRes = await fetchWithRetry(urlPatchHash, buildPatchHashOpts(payloadPatchCompleto));
+          } catch (errCols) {
+            if (errCols.code === 'PGRST204') {
+              patchRes = await fetchWithRetry(urlPatchHash, buildPatchHashOpts(payloadPatchLegacy));
+            } else {
+              throw errCols;
+            }
+          }
+          const patchedRows = await patchRes.json().catch(() => []);
+          patchedCount = Array.isArray(patchedRows) ? patchedRows.length : 0;
+        }
+
+        if (patchedCount === 0) {
+          try {
+            await fetchWithRetry(urlUpsert, buildUpsertOpts(payloadCompleto));
+          } catch (errCols) {
+            if (errCols.code === 'PGRST204') {
+              await fetchWithRetry(urlUpsert, buildUpsertOpts(payloadLegacy));
+            } else {
+              throw errCols;
+            }
           }
         }
         subidosCount++;
@@ -475,8 +529,62 @@ async function sincronizarRetiros() {
     console.error('💥 Excepción general en el Sincronizador de Retiros B2B:', err.message);
   } finally {
     if (localClient) localClient.release();
-    await localPool.end();
+    if (localPool) await localPool.end();
   }
+}
+
+/**
+ * Refleja en Supabase (Portal B2B) cuando administración descarta un retiro pendiente
+ * desde el Pool de Logística, respetando aislamiento absoluto en Modo Laboratorio.
+ */
+async function marcarRetiroCanceladoEnSupabaseB2B({ idOrden = null, codigoQrHash = '' } = {}) {
+  if (
+    process.env.LAMDA_MODO_LABORATORIO === 'true' ||
+    String(process.env.DB_NAME || '').trim() === 'etiquetas_pruebas' ||
+    !SUPABASE_URL ||
+    !SUPABASE_KEY
+  ) {
+    return { synced: false, reason: 'modo_laboratorio' };
+  }
+
+  const hash = String(codigoQrHash || '').trim();
+  const idNum = parseInt(idOrden, 10);
+  const body = JSON.stringify({
+    estado_logistico: 'CANCELADO',
+    sincronizado_local: true,
+    fecha_sincronizacion_local: new Date().toISOString()
+  });
+  const opts = {
+    method: 'PATCH',
+    headers: {
+      'apikey': SUPABASE_KEY,
+      'Authorization': `Bearer ${SUPABASE_KEY}`,
+      'Content-Type': 'application/json',
+      'Prefer': 'return=representation'
+    },
+    body
+  };
+
+  const filtros = [];
+  if (hash) filtros.push(`codigo_qr_hash=eq.${encodeURIComponent(hash)}`);
+  if (Number.isInteger(idNum) && idNum > 0) {
+    filtros.push(`id_orden_local=eq.${idNum}`);
+    filtros.push(`id=eq.${idNum}`);
+  }
+
+  for (const f of filtros) {
+    try {
+      const res = await fetchWithRetry(`${SUPABASE_URL}/rest/v1/clientes_b2b_retiros?${f}`, opts, 2, 500);
+      const rows = await res.json().catch(() => []);
+      if (Array.isArray(rows) && rows.length > 0) {
+        return { synced: true, updated: rows.length, filter: f };
+      }
+    } catch (err) {
+      if (err.code === 'PGRST204') continue;
+      return { synced: false, error: err.message };
+    }
+  }
+  return { synced: true, updated: 0 };
 }
 
 // Ejecutar si se llama directamente por CLI o fork child process
@@ -484,4 +592,8 @@ if (require.main === module) {
   sincronizarRetiros();
 }
 
-module.exports = { sincronizarRetiros, procesarRetiroDesdeSupabase };
+module.exports = {
+  sincronizarRetiros,
+  procesarRetiroDesdeSupabase,
+  marcarRetiroCanceladoEnSupabaseB2B
+};

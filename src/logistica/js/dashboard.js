@@ -270,7 +270,7 @@ async function cargarPedidos() {
  */
 window.descartarRetiro = async (idOrden) => {
     const idReal = String(idOrden).replace('RT-', '');
-    if (!confirm(`⚠️ ¿Está seguro que desea DESCARTAR la Orden de Tratamiento #${idReal}? Esta acción no se puede deshacer y eliminará permanentemente la recepción de mantenimiento.`)) return;
+    if (!confirm(`⚠️ ¿Está seguro que desea DESCARTAR el Retiro #RT-${idReal}? Se quitará del Pool de Logística, eliminará sus archivos de evidencia y figurará anulado en el Portal B2B.`)) return;
     
     try {
         const response = await fetch(`/api/logistica/movil/retiros/${idReal}`, {
@@ -279,14 +279,14 @@ window.descartarRetiro = async (idOrden) => {
         const data = await response.json();
         
         if (response.ok && data.success) {
-            mostrarExito('Orden de Tratamiento descartada exitosamente.');
+            mostrarExito(`Retiro #RT-${idReal} descartado exitosamente.`);
             await cargarPedidos(); // Recargar la columna de asignación
         } else {
-            throw new Error(data.error || 'Error al descartar la orden');
+            throw new Error(data.error || 'Error al descartar el retiro');
         }
     } catch (error) {
         console.error('[DASHBOARD] Error descartarRetiro:', error);
-        mostrarError('Error descartando la orden: ' + error.message);
+        mostrarError('Error descartando el retiro: ' + error.message);
     }
 }
 
@@ -4824,8 +4824,8 @@ window.guardarCheckinContingencia = async function(event) {
         responsable_apellido: document.getElementById('checkin-responsable-apellido').value.trim(),
         responsable_cargo: (document.getElementById('checkin-responsable-cargo')?.value || '').trim(),
         responsable_celular: document.getElementById('checkin-responsable-celular').value.trim(),
-        codigo_articulo_informado: codArt || null,
-        numero_lote_informado: numLote || null,
+        codigo_articulo_informado: sinEtiq ? null : (codArt || null),
+        numero_lote_informado: sinEtiq ? null : (numLote || null),
         sin_datos_etiqueta: sinEtiq,
         motivo_sin_etiqueta: sinEtiq ? motSinEtiq : null,
         chofer_nombre: document.getElementById('checkin-chofer-nombre').value.trim(),

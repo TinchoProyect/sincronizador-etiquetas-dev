@@ -985,11 +985,17 @@ html, body {
     color: var(--brand-dark);
 }
 
-.ret-ev-btns {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
+.ret-ev-groups-stack {
+    display: flex;
+    flex-direction: column;
     gap: 8px;
     margin-top: 12px;
+}
+
+.ret-ev-group {
+    display: grid;
+    grid-template-columns: 1.65fr 1fr;
+    gap: 8px;
 }
 
 .ret-ev-pick-btn {
@@ -1011,6 +1017,53 @@ html, body {
     border-color: #7c3aed;
     background: #f3e8ff;
     color: #6d28d9;
+}
+
+.ret-ev-gal-btn {
+    border-color: #cbd5e1;
+    background: #f8fafc;
+    color: #334155;
+}
+
+.ret-ev-gal-btn.vid {
+    border-color: #cbd5e1;
+    background: #f8fafc;
+    color: #334155;
+}
+
+.ret-lbl-desk {
+    display: none;
+}
+
+@media (min-width: 768px) and (pointer: fine) {
+    .ret-ev-groups-stack {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+    }
+    .ret-ev-group {
+        grid-template-columns: 1fr;
+        gap: 0;
+    }
+    .ret-ev-cam-only {
+        display: none !important;
+    }
+    .ret-lbl-mob {
+        display: none !important;
+    }
+    .ret-lbl-desk {
+        display: inline !important;
+    }
+    .ret-ev-gal-btn {
+        border-color: #0284c7;
+        background: #e0f2fe;
+        color: #0369a1;
+    }
+    .ret-ev-gal-btn.vid {
+        border-color: #7c3aed;
+        background: #f3e8ff;
+        color: #6d28d9;
+    }
 }
 
 .ret-ev-pick-btn.disabled {
@@ -1222,4 +1275,124 @@ html, body {
     .ret-brand-name {
         font-size: 0.86rem;
     }
+}
+
+/* Modo Edición Rápida (Vista Única en Acordeones) */
+.ret-edit-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: #eff6ff;
+    border: 1.5px solid #93c5fd;
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+}
+
+.ret-edit-banner-txt {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.ret-edit-banner-txt strong {
+    font-size: 0.86rem;
+    color: #1e3a8a;
+}
+
+.ret-edit-banner-txt span {
+    font-size: 0.74rem;
+    color: #3b82f6;
+}
+
+.ret-edit-res-btn {
+    border: 1px solid #2563eb;
+    background: #ffffff;
+    color: #1d4ed8;
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 0.76rem;
+    font-weight: 800;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.ret-acc-head {
+    display: none;
+}
+
+.ret-edit-all-mode .ret-step-panel {
+    background: #ffffff;
+    border: 1.5px solid var(--border);
+    border-radius: 14px;
+    margin-bottom: 12px;
+    overflow: hidden;
+}
+
+.ret-edit-all-mode .ret-step-head {
+    display: none;
+}
+
+.ret-edit-all-mode #resumen-final-card {
+    display: none;
+}
+
+.ret-edit-all-mode .ret-acc-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 12px 14px;
+    background: #f8fafc;
+    border: none;
+    border-bottom: 1px solid #e2e8f0;
+    text-align: left;
+    cursor: pointer;
+}
+
+.ret-edit-all-mode .ret-step-panel.collapsed .ret-acc-head {
+    border-bottom: none;
+}
+
+.ret-acc-title-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.ret-acc-title {
+    font-size: 0.9rem;
+    font-weight: 800;
+    color: var(--ink);
+}
+
+.ret-acc-sum {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ret-acc-chev {
+    font-size: 0.95rem;
+    color: var(--muted);
+    transition: transform 0.15s ease;
+    flex-shrink: 0;
+}
+
+.ret-edit-all-mode .ret-step-panel.collapsed .ret-acc-chev {
+    transform: rotate(-90deg);
+}
+
+.ret-edit-all-mode .ret-acc-body {
+    padding: 12px 14px 14px;
+}
+
+.ret-edit-all-mode .ret-step-panel.collapsed .ret-acc-body {
+    display: none;
 }

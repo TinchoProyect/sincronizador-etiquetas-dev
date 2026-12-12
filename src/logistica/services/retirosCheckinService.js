@@ -136,13 +136,29 @@ function normalizarTelefonoArgentinoCanon(raw) {
 }
 
 function validarDatosEtiqueta(body = {}) {
-    const codigo = String(body.codigo_articulo_informado ?? body.articulo_numero ?? '').trim().slice(0, 80);
-    const lote = String(body.numero_lote_informado ?? '').trim().slice(0, 80);
     const sinDatosExplicito = body.sin_datos_etiqueta === true || body.sin_datos_etiqueta === 'true';
     const motivoSin = String(body.motivo_sin_etiqueta ?? '').trim().slice(0, 400);
 
-    const tieneAmbos = Boolean(codigo && lote);
-    if (!sinDatosExplicito && tieneAmbos) {
+    if (sinDatosExplicito) {
+        if (motivoSin.length < 3) {
+            return {
+                ok: false,
+                error: 'Indicá el Código de Artículo y Nº de Lote, o bien explicá el motivo por el cual no contás con esos datos (mínimo 3 caracteres).'
+            };
+        }
+        return {
+            ok: true,
+            codigo_articulo_informado: null,
+            numero_lote_informado: null,
+            sin_datos_etiqueta: true,
+            motivo_sin_etiqueta: motivoSin
+        };
+    }
+
+    const codigo = String(body.codigo_articulo_informado ?? body.articulo_numero ?? '').trim().slice(0, 80);
+    const lote = String(body.numero_lote_informado ?? '').trim().slice(0, 80);
+
+    if (codigo && lote) {
         return {
             ok: true,
             codigo_articulo_informado: codigo,

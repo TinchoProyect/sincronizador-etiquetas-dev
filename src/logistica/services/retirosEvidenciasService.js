@@ -682,6 +682,39 @@ async function eliminarEvidencia(db, uid, { codigoQrHashRestringido = null } = {
     return { deleted: true, evidencia_uid: row.evidencia_uid };
 }
 
+/**
+ * Elimina de BD y de disco todas las evidencias asociadas a una orden o hash de staging
+ * (ej. cuando el cliente anula su devolución B2B o administración la descarta).
+ */
+async function eliminarEvidenciasDeOrden(db, { idOrden = null, codigoQrHash = '' } = {}) {
+    const ordNum = idOrden ? Number(idOrden) : null;
+    const cleanHash = String(codigoQrHash || '').trim();
+    if (!ordNum && !cleanHash) return { deletedCount: 0 };
+
+    const res = await db.query(
+        `SELECT id, ruta_relativa, poster_ruta_relativa
+         FROM public.retiros_evidencias
+         WHERE ($1::integer IS NOT NULL AND id_orden_tratamiento = $1::integer)
+            OR ($2 <> '' AND codigo_qr_hash = $2)`,
+        [ordNum, cleanHash]
+    );
+    if (res.rowCount === 0) return { deletedCount: 0 };
+
+    const ids = res.rows.map(r => Number(r.id));
+    await db.query('DELETE FROM public.retiros_evidencias WHERE id = ANY($1::bigint[])', [ids]);
+
+    for (const r of res.rows) {
+        for (const rel of [r.ruta_relativa, r.poster_ruta_relativa]) {
+            if (!rel) continue;
+            try {
+                const abs = resolverRutaAbsolutaSegura(rel);
+                if (fs.existsSync(abs)) await fs.promises.unlink(abs);
+            } catch (_) {}
+        }
+    }
+    return { deletedCount: ids.length };
+}
+
 async function sincronizarMetadatosEvidenciasOrden(db, {
     idOrden,
     codigoQrHash = '',
@@ -925,6 +958,7 @@ module.exports = {
     obtenerEvidenciaPorUid,
     actualizarEvidencia,
     eliminarEvidencia,
+    eliminarEvidenciasDeOrden,
     sincronizarMetadatosEvidenciasOrden,
     limpiarEvidenciasHuerfanasStaging,
     construirNombreAnonimoProveedor,

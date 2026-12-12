@@ -58,7 +58,8 @@
         sinDatosEtiqueta: false,
         motivoSinEtiqChip: '',
         submitting: false,
-        catalogoTimer: null,
+        modoEdicionRapida: false,
+        tieneCheckinPrevio: false,
         lookupTimer: null,
         lookupResult: null,
         lookupCodigoLast: '',
@@ -156,8 +157,8 @@
         }
     }
 
-    function validarPasoActual() {
-        if (state.step === 1) {
+    function validarPaso(num) {
+        if (num === 1) {
             const nom = String($('inp-nombre')?.value || '').trim();
             const ape = String($('inp-apellido')?.value || '').trim();
             const cargo = getCargoFinal();
@@ -165,15 +166,15 @@
             const celOk = (Boolean(state.contactoRef) && !state.editandoCelular) || celDigits.length >= 8;
             return nom.length >= 2 && ape.length >= 2 && cargo.length >= 2 && celOk;
         }
-        if (state.step === 2) {
+        if (num === 2) {
             const prod = String($('inp-producto')?.value || '').trim();
             const mot = getMotivoFinal();
             return prod.length >= 2 && mot.length >= 3;
         }
-        if (state.step === 3) {
+        if (num === 3) {
             return Number(state.bultos) >= 1 && calcularKilosTotales() > 0;
         }
-        if (state.step === 4) {
+        if (num === 4) {
             const cod = String($('inp-cod-articulo')?.value || '').trim();
             const lote = String($('inp-num-lote')?.value || '').trim();
             if (!state.sinDatosEtiqueta && cod.length >= 1 && lote.length >= 1) return true;
@@ -181,10 +182,18 @@
             const motSin = String($('inp-motivo-sin-etiqueta')?.value || '').trim();
             return motSin.length >= 3;
         }
-        if (state.step === 5) {
+        if (num === 5) {
             return !state.submitting && state.uploadingEvidencias === 0;
         }
         return false;
+    }
+
+    function validarTodosLosPasos() {
+        return validarPaso(1) && validarPaso(2) && validarPaso(3) && validarPaso(4) && validarPaso(5);
+    }
+
+    function validarPasoActual() {
+        return state.modoEdicionRapida ? validarTodosLosPasos() : validarPaso(state.step);
     }
 
     function renderCelularPaso1() {
@@ -540,9 +549,15 @@
         const fotos = state.evidencias.filter(e => e.tipo_media === 'foto');
         const videos = state.evidencias.filter(e => e.tipo_media === 'video');
         if ($('ev-cnt-fotos')) $('ev-cnt-fotos').textContent = String(fotos.length);
+        if ($('ev-cnt-fotos-desk')) $('ev-cnt-fotos-desk').textContent = String(fotos.length);
         if ($('ev-cnt-videos')) $('ev-cnt-videos').textContent = String(videos.length);
-        $('lbl-btn-ev-fotos')?.classList.toggle('disabled', fotos.length >= 4 || state.uploadingEvidencias > 0);
-        $('lbl-btn-ev-video')?.classList.toggle('disabled', videos.length >= 1 || state.uploadingEvidencias > 0);
+        if ($('ev-cnt-videos-desk')) $('ev-cnt-videos-desk').textContent = String(videos.length);
+        const fotoDisabled = fotos.length >= 4 || state.uploadingEvidencias > 0;
+        const vidDisabled = videos.length >= 1 || state.uploadingEvidencias > 0;
+        $('lbl-btn-ev-foto-cam')?.classList.toggle('disabled', fotoDisabled);
+        $('lbl-btn-ev-foto-gal')?.classList.toggle('disabled', fotoDisabled);
+        $('lbl-btn-ev-video-cam')?.classList.toggle('disabled', vidDisabled);
+        $('lbl-btn-ev-video-gal')?.classList.toggle('disabled', vidDisabled);
 
         const tipEl = $('ev-sub-tip');
         if (tipEl) {
@@ -779,29 +794,97 @@
         }
     }
 
-    function actualizarUI() {
-        for (let i = 1; i <= TOTAL_STEPS; i++) {
-            const sec = $(`step-${i}`);
-            if (sec) sec.classList.toggle('hidden', i !== state.step);
-        }
-        $('step-badge').textContent = `Paso ${state.step} de ${TOTAL_STEPS}`;
-        $('progress-fill').style.width = `${(state.step / TOTAL_STEPS) * 100}%`;
-        $('btn-step-back').classList.toggle('hidden', state.step === 1);
+    function actualizarResumenesAcordeon() {
+        const nomCompleto = [
+            String($('inp-nombre')?.value || '').trim(),
+            String($('inp-apellido')?.value || '').trim()
+        ].filter(Boolean).join(' ');
+        const cargo = getCargoFinal();
+        const prod = String($('inp-producto')?.value || '').trim();
+        const mot = getMotivoFinal();
+        const totalKg = calcularKilosTotales();
+        const cod = String($('inp-cod-articulo')?.value || '').trim();
+        const lote = String($('inp-num-lote')?.value || '').trim();
+        const motSin = String($('inp-motivo-sin-etiqueta')?.value || '').trim();
 
-        if (state.step === 3) renderPaso3();
-        if (state.step === 4) {
+        if ($('acc-sum-1')) $('acc-sum-1').textContent = nomCompleto ? `${nomCompleto}${cargo ? ` (${cargo})` : ''}` : 'Sin completar';
+        if ($('acc-sum-2')) $('acc-sum-2').textContent = prod ? `${prod}${mot ? ` · ${mot}` : ''}` : 'Sin completar';
+        if ($('acc-sum-3')) $('acc-sum-3').textContent = totalKg > 0 ? `${state.bultos} ${pluralUnidad(state.tipoBulto, state.bultos)} · ${totalKg} kg` : 'Sin completar';
+        if ($('acc-sum-4')) {
+            $('acc-sum-4').textContent = (!state.sinDatosEtiqueta && cod && lote)
+                ? `Art. ${cod} · Lote ${lote}`
+                : (state.sinDatosEtiqueta ? `Sin códigos (${motSin || 'pendiente'})` : 'Sin completar');
+        }
+        if ($('acc-sum-5')) {
+            const nf = state.evidencias.filter(e => e.tipo_media === 'foto').length;
+            const nv = state.evidencias.filter(e => e.tipo_media === 'video').length;
+            $('acc-sum-5').textContent = (nf + nv) > 0 ? `${nf} foto(s) · ${nv} video` : 'Sin archivos adjuntos';
+        }
+    }
+
+    function activarModoEdicionRapida() {
+        state.modoEdicionRapida = true;
+        $('view-loading').classList.add('hidden');
+        $('view-completada').classList.add('hidden');
+        $('view-wizard').classList.remove('hidden');
+        $('view-wizard').classList.add('ret-edit-all-mode');
+        $('wizard-footer').classList.remove('hidden');
+        $('step-badge').classList.remove('hidden');
+        $('btn-abrir-qr-movil')?.classList.remove('hidden');
+        document.querySelectorAll('.ret-step-panel').forEach(sec => sec.classList.remove('collapsed'));
+        actualizarUI();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function actualizarUI() {
+        const viewWiz = $('view-wizard');
+        if (viewWiz) viewWiz.classList.toggle('ret-edit-all-mode', state.modoEdicionRapida);
+        $('edit-mode-banner')?.classList.toggle('hidden', !state.modoEdicionRapida);
+
+        if (state.modoEdicionRapida) {
+            for (let i = 1; i <= TOTAL_STEPS; i++) {
+                const sec = $(`step-${i}`);
+                if (sec) sec.classList.remove('hidden');
+            }
+            $('step-badge').textContent = '✏️ Edición rápida';
+            $('progress-track').classList.add('hidden');
+            $('btn-step-back').classList.toggle('hidden', !state.tieneCheckinPrevio);
+            renderPaso3();
             $('box-sin-etiqueta').classList.toggle('hidden', !state.sinDatosEtiqueta);
             $('btn-toggle-sin-etiqueta').classList.toggle('active', state.sinDatosEtiqueta);
-            $('box-inputs-etiqueta').classList.remove('hidden');
-        }
-        if (state.step === 5) {
-            renderResumenFinal($('resumen-final-card'));
+            $('box-inputs-etiqueta').classList.toggle('hidden', state.sinDatosEtiqueta);
             renderEvidenciasStep5();
+            actualizarResumenesAcordeon();
+        } else {
+            for (let i = 1; i <= TOTAL_STEPS; i++) {
+                const sec = $(`step-${i}`);
+                if (sec) sec.classList.toggle('hidden', i !== state.step);
+            }
+            $('step-badge').textContent = `Paso ${state.step} de ${TOTAL_STEPS}`;
+            $('progress-track').classList.remove('hidden');
+            $('progress-fill').style.width = `${(state.step / TOTAL_STEPS) * 100}%`;
+            $('btn-step-back').classList.toggle('hidden', state.step === 1);
+
+            if (state.step === 3) renderPaso3();
+            if (state.step === 4) {
+                $('box-sin-etiqueta').classList.toggle('hidden', !state.sinDatosEtiqueta);
+                $('btn-toggle-sin-etiqueta').classList.toggle('active', state.sinDatosEtiqueta);
+                $('box-inputs-etiqueta').classList.toggle('hidden', state.sinDatosEtiqueta);
+            }
+            if (state.step === 5) {
+                renderResumenFinal($('resumen-final-card'));
+                renderEvidenciasStep5();
+            }
         }
 
         const btnNext = $('btn-next');
         btnNext.disabled = !validarPasoActual();
-        if (state.step === TOTAL_STEPS) {
+        if (state.modoEdicionRapida) {
+            btnNext.classList.add('confirm');
+            btnNext.textContent = state.uploadingEvidencias > 0
+                ? 'Subiendo evidencia...'
+                : (state.submitting ? 'Guardando cambios...' : '💾 Guardar cambios');
+        } else if (state.step === TOTAL_STEPS) {
             btnNext.classList.add('confirm');
             btnNext.textContent = state.uploadingEvidencias > 0
                 ? 'Subiendo evidencia...'
@@ -814,8 +897,10 @@
     }
 
     function showErrorView(titulo, desc) {
+        state.modoEdicionRapida = false;
         $('view-loading').classList.add('hidden');
         $('view-wizard').classList.add('hidden');
+        $('view-wizard').classList.remove('ret-edit-all-mode');
         $('wizard-footer').classList.add('hidden');
         $('step-badge').classList.add('hidden');
         $('btn-abrir-qr-movil')?.classList.add('hidden');
@@ -827,8 +912,10 @@
     }
 
     function showCompletedView(editable) {
+        state.modoEdicionRapida = false;
         $('view-loading').classList.add('hidden');
         $('view-wizard').classList.add('hidden');
+        $('view-wizard').classList.remove('ret-edit-all-mode');
         $('wizard-footer').classList.add('hidden');
         $('step-badge').classList.add('hidden');
         $('btn-abrir-qr-movil')?.classList.add('hidden');
@@ -838,60 +925,17 @@
         actualizarAccionesCompletada();
         $('btn-modificar-enviado').classList.toggle('hidden', !editable);
         $('view-completada').classList.remove('hidden');
-    }
-
-    async function buscarCatalogo(q) {
-        const dd = $('catalogo-dropdown');
-        if (!q || q.trim().length < 2) {
-            dd.classList.add('hidden');
-            return;
-        }
-        try {
-            const res = await fetch(`/api/public/retiro/${encodeURIComponent(HASH)}/catalogo?q=${encodeURIComponent(q.trim())}`);
-            const data = await res.json();
-            if (!data.success || !Array.isArray(data.items) || data.items.length === 0) {
-                dd.classList.add('hidden');
-                return;
-            }
-            dd.innerHTML = `
-                <div class="ret-dropdown-head">
-                    <span>Sugerencias del catálogo</span>
-                    <button type="button" id="btn-close-cat-dd" class="ret-dropdown-close" aria-label="Cerrar sugerencias">✕</button>
-                </div>
-                ${data.items.map(it => `
-                    <div class="ret-dropdown-item" data-nombre="${esc(it.nombre)}" data-cod="${esc(it.codigo)}">
-                        ${esc(it.nombre)} <span style="color:#64748b; font-size:0.78rem;">[${esc(it.codigo)}]</span>
-                    </div>
-                `).join('')}
-            `;
-            dd.classList.remove('hidden');
-            $('btn-close-cat-dd')?.addEventListener('click', (e) => {
-                e.stopPropagation();
-                dd.classList.add('hidden');
-            });
-            dd.querySelectorAll('.ret-dropdown-item').forEach(el => {
-                el.onclick = () => {
-                    $('inp-producto').value = el.getAttribute('data-nombre');
-                    const codEl = $('inp-cod-articulo');
-                    if (codEl && !codEl.value.trim()) {
-                        codEl.value = el.getAttribute('data-cod') || '';
-                    }
-                    dd.classList.add('hidden');
-                    actualizarUI();
-                };
-            });
-        } catch (_) {
-            dd.classList.add('hidden');
-        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
     async function enviarConfirmacion() {
         state.submitting = true;
         actualizarUI();
 
-        const cod = String($('inp-cod-articulo')?.value || '').trim();
-        const lote = String($('inp-num-lote')?.value || '').trim();
-        const sinEtiq = state.sinDatosEtiqueta || !cod || !lote;
+        const sinEtiqExplicito = Boolean(state.sinDatosEtiqueta);
+        const cod = sinEtiqExplicito ? '' : String($('inp-cod-articulo')?.value || '').trim();
+        const lote = sinEtiqExplicito ? '' : String($('inp-num-lote')?.value || '').trim();
+        const sinEtiq = sinEtiqExplicito || !cod || !lote;
         const usarRef = Boolean(state.contactoRef) && !state.editandoCelular;
         const payload = {
             responsable_nombre: String($('inp-nombre')?.value || '').trim(),
@@ -904,8 +948,8 @@
             bultos: Number(state.bultos),
             tipo_bulto: state.tipoBulto,
             kilos: calcularKilosTotales(),
-            codigo_articulo_informado: cod || null,
-            numero_lote_informado: lote || null,
+            codigo_articulo_informado: sinEtiq ? null : (cod || null),
+            numero_lote_informado: sinEtiq ? null : (lote || null),
             sin_datos_etiqueta: sinEtiq,
             motivo_sin_etiqueta: sinEtiq ? String($('inp-motivo-sin-etiqueta')?.value || '').trim() : null
         };
@@ -933,6 +977,7 @@
                 }));
             } catch (_) {}
 
+            state.tieneCheckinPrevio = true;
             showCompletedView(true);
         } catch (err) {
             const errBox = $('wizard-error-inline');
@@ -1040,8 +1085,47 @@
         state.evidencias = Array.isArray(d.evidencias) ? d.evidencias.slice() : [];
     }
 
+    async function procesarFotosSeleccionadas(fileList) {
+        const files = Array.from(fileList || []);
+        mostrarAvisoEvidencia('');
+        for (const file of files) {
+            const actuales = state.evidencias.filter(x => x.tipo_media === 'foto').length;
+            if (actuales >= 4) {
+                mostrarAvisoEvidencia('Máximo 4 fotos por retiro alcanzado.');
+                break;
+            }
+            if (file.size > 12 * 1024 * 1024) {
+                mostrarAvisoEvidencia(`La foto "${file.name}" supera los 12 MB permitidos.`);
+                continue;
+            }
+            await subirArchivoEvidenciaPublica(file);
+        }
+    }
+
+    async function procesarVideoSeleccionado(file) {
+        mostrarAvisoEvidencia('');
+        if (!file) return;
+        if (state.evidencias.some(x => x.tipo_media === 'video')) {
+            mostrarAvisoEvidencia('Ya cargaste 1 video. Eliminá el actual si querés subir otro.');
+            return;
+        }
+        if (file.size > 35 * 1024 * 1024) {
+            mostrarAvisoEvidencia('El video supera los 35 MB permitidos.');
+            return;
+        }
+        const dur = await leerDuracionVideoLocal(file);
+        if (dur > 15.4) {
+            mostrarAvisoEvidencia(`El video dura ${Math.round(dur)}s: se conservarán automáticamente los primeros 15 segundos.`);
+        }
+        await subirArchivoEvidenciaPublica(file);
+    }
+
     function bindEvents() {
         $('btn-step-back').onclick = () => {
+            if (state.modoEdicionRapida) {
+                if (state.tieneCheckinPrevio) showCompletedView(true);
+                return;
+            }
             if (state.step > 1) {
                 state.step -= 1;
                 actualizarUI();
@@ -1050,6 +1134,10 @@
 
         $('btn-next').onclick = () => {
             if (!validarPasoActual()) return;
+            if (state.modoEdicionRapida) {
+                enviarConfirmacion();
+                return;
+            }
             if (state.step < TOTAL_STEPS) {
                 state.step += 1;
                 actualizarUI();
@@ -1060,15 +1148,24 @@
         };
 
         $('btn-modificar-enviado').onclick = () => {
-            $('view-completada').classList.add('hidden');
-            $('view-wizard').classList.remove('hidden');
-            $('wizard-footer').classList.remove('hidden');
-            $('step-badge').classList.remove('hidden');
-            $('btn-abrir-qr-movil')?.classList.remove('hidden');
-            $('progress-track').classList.remove('hidden');
-            state.step = 1;
-            actualizarUI();
+            state.tieneCheckinPrevio = true;
+            activarModoEdicionRapida();
         };
+
+        $('btn-edit-ver-resumen')?.addEventListener('click', () => {
+            state.tieneCheckinPrevio = true;
+            showCompletedView(true);
+        });
+
+        document.querySelectorAll('.ret-acc-head').forEach(btn => {
+            btn.addEventListener('click', () => {
+                if (!state.modoEdicionRapida) return;
+                const panel = btn.closest('.ret-step-panel');
+                if (!panel) return;
+                const isCollapsed = panel.classList.toggle('collapsed');
+                btn.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
+            });
+        });
 
         $('inp-nombre').addEventListener('input', (e) => {
             mostrarDropdownNombresContacto(e.target.value);
@@ -1097,19 +1194,12 @@
             actualizarUI();
         });
 
-        $('inp-producto').addEventListener('input', (e) => {
-            actualizarUI();
-            clearTimeout(state.catalogoTimer);
-            state.catalogoTimer = setTimeout(() => buscarCatalogo(e.target.value), 250);
-        });
+        $('inp-producto').addEventListener('input', actualizarUI);
         document.addEventListener('click', (e) => {
             if (!e.target.closest('.ret-autocomplete-wrap')) {
-                $('catalogo-dropdown').classList.add('hidden');
                 $('contactos-nombre-dropdown')?.classList.add('hidden');
             }
         });
-        $('motivo-chips')?.addEventListener('click', () => $('catalogo-dropdown').classList.add('hidden'));
-        $('inp-motivo-detalle').addEventListener('focus', () => $('catalogo-dropdown').classList.add('hidden'));
         $('inp-motivo-detalle').addEventListener('input', actualizarUI);
 
         $('btn-bultos-menos').onclick = () => {
@@ -1160,6 +1250,17 @@
         $('inp-num-lote').addEventListener('input', actualizarUI);
         $('btn-toggle-sin-etiqueta').onclick = () => {
             state.sinDatosEtiqueta = !state.sinDatosEtiqueta;
+            if (state.sinDatosEtiqueta) {
+                if ($('inp-cod-articulo')) $('inp-cod-articulo').value = '';
+                if ($('inp-num-lote')) $('inp-num-lote').value = '';
+                state.lookupResult = null;
+                state.lookupCodigoLast = '';
+                const lkBox = $('box-lookup-articulo');
+                if (lkBox) {
+                    lkBox.classList.add('hidden');
+                    lkBox.innerHTML = '';
+                }
+            }
             actualizarUI();
         };
         $('inp-motivo-sin-etiqueta').addEventListener('input', actualizarUI);
@@ -1185,47 +1286,26 @@
             };
         }
 
-        if ($('inp-ev-fotos')) {
-            $('inp-ev-fotos').addEventListener('change', async (e) => {
-                const files = Array.from(e.target.files || []);
-                e.target.value = '';
-                mostrarAvisoEvidencia('');
-                for (const file of files) {
-                    const actuales = state.evidencias.filter(x => x.tipo_media === 'foto').length;
-                    if (actuales >= 4) {
-                        mostrarAvisoEvidencia('Máximo 4 fotos por retiro alcanzado.');
-                        break;
-                    }
-                    if (file.size > 12 * 1024 * 1024) {
-                        mostrarAvisoEvidencia(`La foto "${file.name}" supera los 12 MB permitidos.`);
-                        continue;
-                    }
-                    await subirArchivoEvidenciaPublica(file);
-                }
-            });
-        }
-
-        if ($('inp-ev-video')) {
-            $('inp-ev-video').addEventListener('change', async (e) => {
-                const file = e.target.files?.[0];
-                e.target.value = '';
-                mostrarAvisoEvidencia('');
-                if (!file) return;
-                if (state.evidencias.some(x => x.tipo_media === 'video')) {
-                    mostrarAvisoEvidencia('Ya cargaste 1 video. Eliminá el actual si querés subir otro.');
-                    return;
-                }
-                if (file.size > 35 * 1024 * 1024) {
-                    mostrarAvisoEvidencia('El video supera los 35 MB permitidos.');
-                    return;
-                }
-                const dur = await leerDuracionVideoLocal(file);
-                if (dur > 15.4) {
-                    mostrarAvisoEvidencia(`El video dura ${Math.round(dur)}s: se conservarán automáticamente los primeros 15 segundos.`);
-                }
-                await subirArchivoEvidenciaPublica(file);
-            });
-        }
+        $('inp-ev-foto-cam')?.addEventListener('change', async (e) => {
+            const files = Array.from(e.target.files || []);
+            e.target.value = '';
+            await procesarFotosSeleccionadas(files);
+        });
+        $('inp-ev-foto-gal')?.addEventListener('change', async (e) => {
+            const files = Array.from(e.target.files || []);
+            e.target.value = '';
+            await procesarFotosSeleccionadas(files);
+        });
+        $('inp-ev-video-cam')?.addEventListener('change', async (e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            await procesarVideoSeleccionado(file);
+        });
+        $('inp-ev-video-gal')?.addEventListener('change', async (e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            await procesarVideoSeleccionado(file);
+        });
     }
 
     async function init() {
@@ -1260,6 +1340,12 @@
                 } else {
                     showErrorView('Retiro ya procesado', 'Este retiro ya fue retirado o cerrado por logística.');
                 }
+                return;
+            }
+
+            if (d.estado_logistico === 'PENDIENTE_VALIDACION' && d.detalles && d.detalles.descripcion_externa) {
+                state.tieneCheckinPrevio = true;
+                activarModoEdicionRapida();
                 return;
             }
 

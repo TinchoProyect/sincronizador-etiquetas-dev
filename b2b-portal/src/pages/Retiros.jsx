@@ -154,8 +154,10 @@ export default function Retiros({ profile }) {
     }
   }, [profile]);
 
-  const fetchRetiros = async () => {
-    setLoading(true);
+  const fetchRetiros = async ({ silent = false } = {}) => {
+    if (!silent) {
+      setLoading(true);
+    }
     setError(null);
     try {
       if (isSupabaseOfflineLab) {
@@ -180,7 +182,9 @@ export default function Retiros({ profile }) {
       console.error('Error al cargar retiros:', err.message);
       setError(err.message);
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   };
 
@@ -348,7 +352,7 @@ export default function Retiros({ profile }) {
     }
 
     setSelectedRetiro(draftFull);
-    fetchRetiros();
+    fetchRetiros({ silent: true });
     return {
       url: `${window.location.origin}/#/checkin/${newHash}`,
       retiro: draftFull
@@ -464,7 +468,7 @@ export default function Retiros({ profile }) {
     }
 
     setSelectedRetiro(savedRecord);
-    fetchRetiros();
+    fetchRetiros({ silent: true });
     return {
       ...savedRecord,
       qrUrl: `${window.location.origin}/#/checkin/${savedRecord.codigo_qr_hash}`
@@ -549,28 +553,46 @@ export default function Retiros({ profile }) {
           const next = leerRetirosLab().map(r => (r.id === retiro.id ? { ...r, estado_logistico: 'CANCELADO' } : r));
           guardarRetirosLab(next);
           setRetiros(next);
-          return;
+        } else {
+          const { error: cancelError } = await supabase
+            .from('clientes_b2b_retiros')
+            .update({
+              estado_logistico: 'CANCELADO',
+              sincronizado_local: false
+            })
+            .eq('id', retiro.id);
+
+          if (cancelError) throw cancelError;
         }
 
-        const { error: cancelError } = await supabase
-          .from('clientes_b2b_retiros')
-          .update({
-            estado_logistico: 'CANCELADO',
-            sincronizado_local: false
-          })
-          .eq('id', retiro.id);
-
-        if (cancelError) throw cancelError;
+        // Notificar de inmediato al backend local de Logística para quitar del Pool y limpiar evidencias
+        if (API_BASE_URL && authToken && (retiro.codigo_qr_hash || retiro.id_orden_local)) {
+          try {
+            await fetch(`${API_BASE_URL}/api/public/retiro/b2b-anular`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${authToken}`
+              },
+              body: JSON.stringify({
+                codigo_qr_hash: retiro.codigo_qr_hash || null,
+                id_orden_local: retiro.id_orden_local || null
+              })
+            });
+          } catch (syncErr) {
+            console.warn('No se pudo avisar anulación inmediata al pool de logística:', syncErr.message);
+          }
+        }
 
         Swal.fire({
           icon: 'success',
           title: 'Retiro Anulado',
-          text: `La solicitud #${retiro.id} fue anulada correctamente.`,
+          text: `La solicitud #${retiro.id} fue anulada y quitada del circuito de retiro.`,
           timer: 2500,
           showConfirmButton: false
         });
 
-        fetchRetiros();
+        fetchRetiros({ silent: true });
       } catch (err) {
         console.error('Error al anular retiro:', err.message);
         Swal.fire('Error', err.message || 'No se pudo anular la solicitud.', 'error');
@@ -977,6 +999,7 @@ export default function Retiros({ profile }) {
           }}
         >
           <div
+            data-retiro-modal-scroll="1"
             style={{
               width: '100%',
               maxWidth: '540px',
@@ -991,7 +1014,9 @@ export default function Retiros({ profile }) {
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', marginBottom: '0.85rem', paddingBottom: '0.65rem', borderBottom: '1px solid #334155' }}>
               <div style={{ fontSize: '0.98rem', fontWeight: '800', color: '#f8fafc' }}>
-                {esCreacionAutonoma ? 'Nueva Devolución' : `Check-in Retiro #${selectedRetiro.id}`}
+                {selectedRetiro?.id
+                  ? (esCreacionAutonoma ? `Retiro #${selectedRetiro.id}` : `Editar Retiro #${selectedRetiro.id}`)
+                  : 'Nueva Devolución'}
               </div>
               <button
                 type="button"
