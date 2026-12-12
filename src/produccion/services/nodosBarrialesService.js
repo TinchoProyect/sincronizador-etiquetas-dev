@@ -27289,6 +27289,7 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
         suspendido_motivo: pedidoRow.suspendido_motivo || '',
         reintegro_pendiente_monto: Number(pedidoRow.reintegro_pendiente_monto || 0),
         domicilio_estructurado: migrarDomicilioLegacyALimpio(pedidoRow),
+        es_simulacion: Boolean(pedidoRow.es_simulacion),
         capacidades_gestion: capsSeguimiento,
         comprobante_digital: comprobanteDigitalSeg,
         qr_retiro: qrRetiroSeg
@@ -27341,7 +27342,8 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
             modo_captura_abierta: Boolean(rutasLocSeg?.modo_captura_abierta),
             cobertura_nacional_activa: cobNacionalSeg,
             zona_centro_lat: rutasLocSeg?.centro_mapa?.lat ?? (nodoRow.latitud != null ? Number(nodoRow.latitud) : null),
-            zona_centro_lng: rutasLocSeg?.centro_mapa?.lng ?? (nodoRow.longitud != null ? Number(nodoRow.longitud) : null)
+            zona_centro_lng: rutasLocSeg?.centro_mapa?.lng ?? (nodoRow.longitud != null ? Number(nodoRow.longitud) : null),
+            modo_prueba: Boolean(nodoRow.modo_prueba)
         },
         pedido: pedidoEnriquecido,
         items: itemsRes.rows.map(it => ({
@@ -27398,6 +27400,7 @@ async function obtenerSeguimientoPublicoPedidoVecino(slug, trackingToken) {
                 nm.cuil_display, nm.numero_cuenta_display,
                 nm.cobro_efectivo_entrega, nm.permitir_transferencia,
                 nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local, nm.diccionario_textos,
+                COALESCE(nm.modo_prueba, false) AS modo_prueba,
                 COALESCE(nm.config_perfil_publico, '{}'::jsonb) AS config_perfil_publico
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
@@ -27612,6 +27615,7 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
                 nm.cuil_display, nm.numero_cuenta_display,
                 nm.cobro_efectivo_entrega, nm.permitir_transferencia,
                 nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local, nm.diccionario_textos,
+                COALESCE(nm.modo_prueba, false) AS modo_prueba,
                 COALESCE(nm.config_perfil_publico, '{}'::jsonb) AS config_perfil_publico
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
@@ -27943,6 +27947,7 @@ async function buscarSeguimientoPublicoPorTelefonoYPedido(slug, payload = {}) {
                 nm.cuil_display, nm.numero_cuenta_display,
                 nm.cobro_efectivo_entrega, nm.permitir_transferencia,
                 nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local, nm.diccionario_textos,
+                COALESCE(nm.modo_prueba, false) AS modo_prueba,
                 COALESCE(nm.config_perfil_publico, '{}'::jsonb) AS config_perfil_publico
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
@@ -30305,6 +30310,7 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
                 nm.permitir_envio_barrial, nm.permitir_retiro_nodo, nm.permitir_reparto_propio, nm.permitir_encomienda, nm.cargo_envio_barrial,
                 nm.cobro_efectivo_entrega, nm.permitir_transferencia,
                 nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local, nm.diccionario_textos,
+                COALESCE(nm.modo_prueba, false) AS modo_prueba,
                 COALESCE(nm.config_perfil_publico, '{}'::jsonb) AS config_perfil_publico
          FROM public.nodos_vecinos nv
          JOIN public.nodos_maestro nm ON nm.id = nv.nodo_id
@@ -30807,6 +30813,7 @@ async function obtenerKitCompartirNodo(nodoId) {
                     color_primario, tema_visual, config_ventanas_corte,
                     COALESCE(config_video_bienvenida, '{}'::jsonb) AS config_video_bienvenida,
                     COALESCE(config_perfil_publico, '{}'::jsonb) AS config_perfil_publico,
+                    COALESCE(modo_prueba, false) AS modo_prueba,
                     activo
              FROM public.nodos_maestro
              WHERE id = $1::int
@@ -30874,7 +30881,8 @@ async function obtenerKitCompartirNodo(nodoId) {
             color_primario: n.color_primario || '#a2553b',
             tema_visual: enriquecerTemaVisualConVersionAssets(n.tema_visual),
             config_video_bienvenida: normalizarConfigVideoBienvenida(n.config_video_bienvenida),
-            config_perfil_publico: normalizarConfigPerfilPublico(n.config_perfil_publico)
+            config_perfil_publico: normalizarConfigPerfilPublico(n.config_perfil_publico),
+            modo_prueba: Boolean(n.modo_prueba)
         },
         proxima_entrega: proximaEntrega,
         ofertas_publicadas: ofertasRes.rows.map(o => ({

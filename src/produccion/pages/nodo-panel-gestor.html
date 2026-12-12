@@ -69,7 +69,7 @@
   <!-- Leaflet 1.9.4 + OSM (Hoja de Ruta y Pin de Casa del Vecino) -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script src="/vendor/jsQR.js" defer></script>
+  <script src="/vendor/jsQR.js?v=fase4_sandbox" defer></script>
   <style>
     :root {
       --brand: #a2553b;
@@ -2544,6 +2544,12 @@
 </head>
 <body class="is-home-portada">
 
+  <!-- Banner de MODO PRUEBA (visible exclusivamente cuando GSTATE.nodo.modo_prueba === true) -->
+  <div id="gestor-modo-prueba-bar" data-testid="banner-modo-prueba-gestor"
+    style="display:none; background:#fef3c7; border-bottom:1.5px solid #f59e0b; color:#78350f; font-size:0.78rem; font-weight:800; padding:7px 12px; text-align:center; line-height:1.3;" role="status">
+    🧪 <strong>MODO PRUEBA ACTIVO</strong> — Entrenamiento seguro sin cargos reales; al lanzar la tienda todo volverá a $0.
+  </div>
+
   <header class="top-bar" data-testid="gestor-header-minimal">
     <div class="top-inner">
       <div class="brand-identity" onclick="volverAlTableroGestor()" title="Volver al inicio">
@@ -2647,6 +2653,9 @@
       sesionGestor: null,
       modoLaboratorio: false,
       telefonoPruebas: '5492216615746',
+      simuladorGanancias: null,
+      simuladorCargando: false,
+      simuladorAccionBusy: '',
       proximaEntrega: null,
       ofertas: [],
       catalogoBaseDisponible: [],
@@ -3573,6 +3582,16 @@
       // Precargar kit de difusión público en segundo plano (sin bloquear UI)
       cargarKitCompartirGestor(false).catch(() => {});
 
+      const bannerMpGestor = document.getElementById('gestor-modo-prueba-bar');
+      if (bannerMpGestor) {
+        bannerMpGestor.style.display = Boolean(GSTATE.nodo?.modo_prueba) ? 'block' : 'none';
+      }
+      if (Boolean(GSTATE.nodo?.modo_prueba)) {
+        await cargarSimuladorGananciasGestor({ silencioso: true });
+      } else {
+        GSTATE.simuladorGanancias = null;
+      }
+
       if (opciones.resetPropuesta) {
         reiniciarFormularioPropuestaGestor({ conservarConfirmacion: true });
       } else if (GSTATE.ingredientesDisponibles.length > 0 && GSTATE.propCategoriaSel) {
@@ -3960,8 +3979,8 @@
       const publicadas = GSTATE.ofertas.filter(o => o.publicado_tienda).length;
       const totalOfertas = GSTATE.ofertas.length;
       const porPublicar = Math.max(0, totalOfertas - publicadas);
-      const propPendientes = GSTATE.propuestas.filter(p => p.estado !== 'APROBADA').length +
-        (GSTATE.propuestasCombos || []).filter(p => p.estado !== 'APROBADA').length;
+      const propPendientes = GSTATE.propuestas.filter(p => !['APROBADA', 'APROBADA_SIMULADA', 'RECHAZADA_SIMULADA', 'DESCARTADA', 'ANULADA'].includes(String(p.estado || '').toUpperCase())).length +
+        (GSTATE.propuestasCombos || []).filter(p => !['APROBADA', 'APROBADA_SIMULADA', 'RECHAZADA_SIMULADA', 'DESCARTADA', 'ANULADA'].includes(String(p.estado || '').toUpperCase())).length;
 
       const pedidosActivos = (GSTATE.pedidos || []).filter(p => String(p.estado_operativo || '').toUpperCase() !== 'ANULADO');
       const totalPedidos = pedidosActivos.length;
@@ -4047,7 +4066,11 @@
         }
       ];
 
+      const enModoPrueba = Boolean(GSTATE.nodo?.modo_prueba);
+      const simuladorHtml = enModoPrueba ? renderTarjetaSimuladorGananciasGestor() : '';
+
       return `
+        ${simuladorHtml}
         <div class="gestor-home-grid-2x2" data-testid="gestor-home-grid-2x2">
           ${tarjetas2x2.map(c => `
             <button type="button" class="gestor-square-card${c.alerta ? ' has-alert' : ''}" data-testid="gestor-card-${esc(c.id)}" onclick="abrirSeccionGestor('${esc(c.id)}')">
@@ -4065,8 +4088,8 @@
         <button type="button" data-testid="btn-portada-difundir-tienda" onclick="abrirModalDifusionTienda(0)"
           style="width:100%; margin-top:12px; padding:13px 16px; border-radius:14px; border:1px solid var(--brand); background:var(--brand); color:#ffffff; text-align:left; cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:12px; font-family:inherit; box-shadow:0 2px 8px rgba(15,23,42,0.06);">
           <div style="min-width:0;">
-            <div style="font-size:0.95rem; font-weight:800; line-height:1.2;">Invitar vecinos y compartir tienda</div>
-            <div style="font-size:0.77rem; font-weight:600; opacity:0.92; margin-top:2px;">Enviar invitación por WhatsApp, copiar enlace o abrir QR</div>
+            <div style="font-size:0.95rem; font-weight:800; line-height:1.2;">${enModoPrueba ? '🧪 Invitar amigos cómplices a probar la tienda' : 'Invitar vecinos y compartir tienda'}</div>
+            <div style="font-size:0.77rem; font-weight:600; opacity:0.92; margin-top:2px;">${enModoPrueba ? 'Mensaje precargado de Modo Prueba para WhatsApp, copiar enlace o abrir QR' : 'Enviar invitación por WhatsApp, copiar enlace o abrir QR'}</div>
           </div>
           <span style="font-size:1.15rem; font-weight:800; flex-shrink:0;" aria-hidden="true">›</span>
         </button>
@@ -4170,6 +4193,10 @@
       const firmaIgTxt = (perfilDif.instagram_usuario && perfilDif.incluir_instagram_en_difusion)
         ? `📸 Seguinos en Instagram: @${perfilDif.instagram_usuario}`
         : '';
+      const esModoPruebaDif = Boolean(nodoKit.modo_prueba || GSTATE.nodo?.modo_prueba);
+      const avisoAmigosComplices = esModoPruebaDif
+        ? `🧪 *[MODO PRUEBA · Entrenamiento]* Estamos probando nuestra tienda *${nombreMarca}* antes del lanzamiento. Podés entrar, armar tu carrito y confirmar un pedido ficticio para probar cómo funciona (sin compras ni cargos reales). ¡Cualquier feedback suma!`
+        : '';
 
       if (esPerfilEcommerceGestor(nodoKit)) {
         const cobNacDif = esCoberturaNacionalActivaGestor(nodoKit);
@@ -4187,6 +4214,7 @@
             const pres = String(of.presentacion_etiqueta || '').trim();
             const descPres = pres && !String(of.nombre_publico || '').toLowerCase().includes(pres.toLowerCase()) ? ` (${pres})` : '';
             return [
+              avisoAmigosComplices,
               `✨ *${encabezadoMarca}*`,
               `¡Hola! Mirá esta opción disponible en nuestra tienda online: *${of.nombre_publico}${descPres}* a *${fmt(of.precio_venta_vecino)}* 🛒`,
               url,
@@ -4197,6 +4225,7 @@
           }
         }
         return [
+          avisoAmigosComplices,
           `✨ *${encabezadoMarca}*`,
           cobNacDif
             ? `¡Hola! Te comparto nuestra tienda online con envíos a todo el país:`
@@ -4217,6 +4246,7 @@
             ? ` (${pres})`
             : '';
           return [
+            avisoAmigosComplices,
             `✨ *${encabezadoMarca}*`,
             `¡Hola! Te comparto esta opción disponible hoy: *${of.nombre_publico}${descPres}* a *${fmt(of.precio_venta_vecino)}* 🛒`,
             `Podés ver detalles y pedirlo directo acá:`,
@@ -4228,6 +4258,7 @@
       }
 
       return [
+        avisoAmigosComplices,
         `✨ *${encabezadoMarca}*`,
         `¡Hola! Te comparto el link de nuestra tienda para ver los productos disponibles y hacer tu pedido online:`,
         url,
@@ -8048,11 +8079,15 @@
                 </div>
               ` : ''}
               ${(GSTATE.propuestasCombos || []).map(pc => {
-                const esAp = pc.estado === 'APROBADA';
-                const esDesc = pc.estado === 'DESCARTADA';
-                const bBg = esAp ? 'var(--ok-soft)' : esDesc ? '#f3f4f6' : 'var(--warn-soft)';
-                const bCol = esAp ? 'var(--ok)' : esDesc ? 'var(--muted)' : 'var(--warn)';
-                const bLbl = esAp ? 'Cotizado' : esDesc ? 'Descartado' : 'En cotización';
+                const estPcUp = String(pc.estado || '').toUpperCase();
+                const esAp = estPcUp === 'APROBADA';
+                const esApSim = estPcUp === 'APROBADA_SIMULADA';
+                const esRechSim = estPcUp === 'RECHAZADA_SIMULADA';
+                const esDesc = estPcUp === 'DESCARTADA';
+                const bBg = esAp ? 'var(--ok-soft)' : esApSim ? '#fef3c7' : esRechSim ? '#fee2e2' : esDesc ? '#f3f4f6' : 'var(--warn-soft)';
+                const bCol = esAp ? 'var(--ok)' : esApSim ? '#92400e' : esRechSim ? '#991b1b' : esDesc ? 'var(--muted)' : 'var(--warn)';
+                const bLbl = esAp ? 'Cotizado' : esApSim ? '🧪 Cotización Simulada' : esRechSim ? '🧪 Rechazada (Sim.)' : esDesc ? 'Descartado' : 'En cotización';
+                const puedeAutoCotizarCmb = Boolean(GSTATE.nodo?.modo_prueba) && Boolean(pc.es_simulacion) && estPcUp === 'PENDIENTE_COTIZACION';
                 return `
                   <div data-testid="card-gestor-solicitud-combo-${pc.id}" style="padding:12px; border-radius:12px; border:1px solid #d8b4fe; background:#fdfaff; min-width:0; max-width:100%; overflow-wrap:anywhere;">
                     <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; min-width:0;">
@@ -8060,7 +8095,7 @@
                         <span style="font-size:0.7rem; font-weight:900; padding:2px 7px; border-radius:999px; background:#f3e8ff; color:#6b21a8; flex-shrink:0;">🎁 Combo</span>
                         <strong style="font-size:0.9rem; min-width:0; overflow-wrap:anywhere;">${esc(pc.alias_vidriera_sugerido || pc.codigo_propuesta)}</strong>
                       </div>
-                      <span style="font-size:0.72rem; font-weight:800; padding:3px 9px; border-radius:999px; background:${bBg}; color:${bCol}; flex-shrink:0; white-space:nowrap;">
+                      <span ${esApSim ? `data-testid="badge-propuesta-simulada-combo-${pc.id}"` : ''} style="font-size:0.72rem; font-weight:800; padding:3px 9px; border-radius:999px; background:${bBg}; color:${bCol}; flex-shrink:0; white-space:nowrap;">
                         ${bLbl}
                       </span>
                     </div>
@@ -8072,13 +8107,20 @@
                       ${pc.combo_sku_creado ? ` · SKU aprobado: <strong>[${esc(pc.combo_sku_creado)}]</strong>` : ''}
                     </div>
                     ${pc.comentario_gestor ? `<div style="margin-top:4px; font-size:0.75rem; color:var(--muted);">${esc(pc.comentario_gestor)}</div>` : ''}
-                    ${pc.respuesta_lamda ? `<div style="margin-top:5px; padding:6px 8px; border-radius:8px; background:#f8f7f5; font-size:0.75rem; color:var(--muted);">${esc(pc.respuesta_lamda)}</div>` : ''}
-                    <div style="margin-top:8px; display:flex; justify-content:flex-end; gap:8px;">
+                    ${(esApSim || esRechSim) ? renderBloqueCotizacionSimuladaPropuestaHtml(pc, 'combo') : (pc.respuesta_lamda ? `<div style="margin-top:5px; padding:6px 8px; border-radius:8px; background:#f8f7f5; font-size:0.75rem; color:var(--muted);">${esc(pc.respuesta_lamda)}</div>` : '')}
+                    <div style="margin-top:8px; display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap;">
+                      ${puedeAutoCotizarCmb ? `
+                        <button type="button" data-testid="btn-autosim-propuesta-combo-${Number(pc.id)}" class="btn-soft"
+                          style="font-size:0.75rem; padding:5px 10px; border-color:#f59e0b; background:#fffbeb; color:#92400e; font-weight:800;"
+                          onclick="ejecutarAutoSimulacionPropuestaGestor(${Number(pc.id)}, 'combo')">
+                          🧪 Simular cotización
+                        </button>
+                      ` : ''}
                       ${esAp ? `
                         <button type="button" class="btn-soft" style="font-size:0.75rem; padding:5px 10px;" onclick="abrirSeccionGestor('ofertas')">
                           Ver en Mi Oferta y Márgenes →
                         </button>
-                      ` : !esDesc ? `
+                      ` : (!esDesc && !esApSim && !esRechSim) ? `
                         <button type="button" class="btn-soft"
                           style="font-size:0.75rem; padding:5px 10px; border-color:rgba(185,28,28,0.35); color:#b91c1c; background:#fff5f5;"
                           onclick="anularPropuestaComboGestor(${Number(pc.id)})">
@@ -8092,19 +8134,23 @@
               ${GSTATE.propuestas.map(p => {
                 const gramosTxt = formatearPesoCortoGestor(p.kilos_sugeridos || 0.25);
                 const esHabilitacion = Boolean(p.articulo_bunker_sugerido_codigo);
-                const esAprobada = p.estado === 'APROBADA';
-                const esDescartada = p.estado === 'DESCARTADA';
-                const badgeBg = esAprobada ? 'var(--ok-soft)' : esDescartada ? '#f3f4f6' : 'var(--warn-soft)';
-                const badgeColor = esAprobada ? 'var(--ok)' : esDescartada ? 'var(--muted)' : 'var(--warn)';
-                const badgeLabel = esAprobada ? 'Cotizada' : esDescartada ? 'Descartada' : 'En cotización';
+                const estPUp = String(p.estado || '').toUpperCase();
+                const esAprobada = estPUp === 'APROBADA';
+                const esAprobadaSim = estPUp === 'APROBADA_SIMULADA';
+                const esRechazadaSim = estPUp === 'RECHAZADA_SIMULADA';
+                const esDescartada = estPUp === 'DESCARTADA';
+                const badgeBg = esAprobada ? 'var(--ok-soft)' : esAprobadaSim ? '#fef3c7' : esRechazadaSim ? '#fee2e2' : esDescartada ? '#f3f4f6' : 'var(--warn-soft)';
+                const badgeColor = esAprobada ? 'var(--ok)' : esAprobadaSim ? '#92400e' : esRechazadaSim ? '#991b1b' : esDescartada ? 'var(--muted)' : 'var(--warn)';
+                const badgeLabel = esAprobada ? 'Cotizada' : esAprobadaSim ? '🧪 Cotización Simulada' : esRechazadaSim ? '🧪 Rechazada (Sim.)' : esDescartada ? 'Descartada' : 'En cotización';
                 const tituloTecnico = p.ingrediente_label_oficial || p.nombre_sugerido;
                 const pesoMostrar = p.peso_sugerido_label || gramosTxt;
+                const puedeAutoCotizarFracc = Boolean(GSTATE.nodo?.modo_prueba) && Boolean(p.es_simulacion) && estPUp === 'PENDIENTE_COTIZACION';
 
                 return `
-                  <div style="padding:12px; border-radius:12px; border:1px solid var(--border); background:#fffdfb; min-width:0; max-width:100%; overflow-wrap:anywhere;">
+                  <div data-testid="card-gestor-solicitud-fraccion-${p.id}" style="padding:12px; border-radius:12px; border:1px solid var(--border); background:#fffdfb; min-width:0; max-width:100%; overflow-wrap:anywhere;">
                     <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; min-width:0;">
                       <strong style="font-size:0.9rem; min-width:0; flex:1; overflow-wrap:anywhere;">${esc(tituloTecnico)}</strong>
-                      <span style="font-size:0.72rem; font-weight:800; padding:3px 9px; border-radius:999px; background:${badgeBg}; color:${badgeColor}; flex-shrink:0; white-space:nowrap;">
+                      <span ${esAprobadaSim ? `data-testid="badge-propuesta-simulada-fraccion-${p.id}"` : ''} style="font-size:0.72rem; font-weight:800; padding:3px 9px; border-radius:999px; background:${badgeBg}; color:${badgeColor}; flex-shrink:0; white-space:nowrap;">
                         ${badgeLabel}
                       </span>
                     </div>
@@ -8115,8 +8161,15 @@
                     </div>
                     ${p.alias_vidriera_sugerido ? `<div style="margin-top:4px; font-size:0.75rem; color:var(--brand-dark);">🏪 Alias pensado para mi vidriera: <strong>"${esc(p.alias_vidriera_sugerido)}"</strong></div>` : ''}
                     ${p.comentario_gestor ? `<div style="margin-top:4px; font-size:0.76rem; color:var(--muted);">${esc(p.comentario_gestor)}</div>` : ''}
-                    ${esDescartada && p.respuesta_lamda ? `<div style="margin-top:5px; padding:6px 8px; border-radius:8px; background:#f8f7f5; font-size:0.75rem; color:var(--muted);">${esc(p.respuesta_lamda)}</div>` : ''}
+                    ${(esAprobadaSim || esRechazadaSim) ? renderBloqueCotizacionSimuladaPropuestaHtml(p, 'fraccion') : (esDescartada && p.respuesta_lamda ? `<div style="margin-top:5px; padding:6px 8px; border-radius:8px; background:#f8f7f5; font-size:0.75rem; color:var(--muted);">${esc(p.respuesta_lamda)}</div>` : '')}
                     <div style="margin-top:8px; display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap;">
+                      ${puedeAutoCotizarFracc ? `
+                        <button type="button" data-testid="btn-autosim-propuesta-fraccion-${Number(p.id)}" class="btn-soft"
+                          style="font-size:0.75rem; padding:5px 10px; border-color:#f59e0b; background:#fffbeb; color:#92400e; font-weight:800;"
+                          onclick="ejecutarAutoSimulacionPropuestaGestor(${Number(p.id)}, 'fraccion')">
+                          🧪 Simular cotización
+                        </button>
+                      ` : ''}
                       ${esAprobada ? `
                         <button type="button" class="btn-soft" style="font-size:0.75rem; padding:5px 10px;" onclick="abrirSeccionGestor('ofertas')">
                           Ver en Mi Oferta y Márgenes →
@@ -8125,13 +8178,13 @@
                         <button type="button" class="btn-soft" style="font-size:0.74rem; padding:4px 10px;" onclick="anularPropuestaGestor(${Number(p.id)}, true)">
                           Quitar del listado
                         </button>
-                      ` : `
+                      ` : (!esAprobadaSim && !esRechazadaSim) ? `
                         <button type="button" class="btn-soft"
                           style="font-size:0.75rem; padding:5px 10px; border-color:rgba(185,28,28,0.35); color:#b91c1c; background:#fff5f5;"
                           onclick="anularPropuestaGestor(${Number(p.id)})">
                           ✕ Anular solicitud
                         </button>
-                      `}
+                      ` : ''}
                     </div>
                   </div>
                 `;
@@ -10045,7 +10098,12 @@
         </div>
       ` : '';
 
+      const simuladorPedidosHtml = Boolean(GSTATE.nodo?.modo_prueba)
+        ? renderTarjetaSimuladorGananciasGestor({ compacto: true })
+        : '';
+
       return `
+        ${simuladorPedidosHtml}
         ${accesoRapidoRepartoHtml}
         ${alertaReclamoSecHtml}
         ${alertaInformadosSecHtml}
@@ -10253,6 +10311,8 @@
                   <div style="font-size:0.84rem; color:var(--text); margin-bottom:8px; line-height:1.38;">
                     ${(p.items || []).map(it => `<span style="display:inline-block; background:var(--surface-warm); padding:3px 8px; border-radius:7px; margin:2px 4px 2px 0; font-weight:700;"><strong>${it.cantidad}x</strong> ${esc(formatearItemGestor(it))}</span>`).join('')}
                   </div>
+
+                  ${renderBloqueAutoSimulacionPedidoGestor(p, { pagado, esEfvo, esEc, hito })}
 
                   ${(puedeSalirReparto || puedeMarcarEntregado) ? `
                     <div style="display:flex; gap:8px; flex-wrap:wrap; padding:8px; margin-bottom:8px; border-radius:10px; background:var(--surface-warm); border:1px solid var(--border);">
@@ -15975,6 +16035,349 @@
         await cargarBandejaPostventaGestor();
       } catch (err) {
         alert(err.message || 'No se pudo actualizar.');
+      }
+    }
+
+    // ─── Fase 4: Simulador de Ganancias, Auto-Simulación 1-Clic y Cotización Simulada (exclusivo MODO_PRUEBA) ───
+    async function cargarSimuladorGananciasGestor({ silencioso = false } = {}) {
+      if (!GSTATE.nodo?.id || !GSTATE.nodo?.modo_prueba) {
+        GSTATE.simuladorGanancias = null;
+        return null;
+      }
+      GSTATE.simuladorCargando = true;
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${Number(GSTATE.nodo.id)}/simulacion/ganancias`, {
+          cache: 'no-store'
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data?.ok) {
+          throw new Error(data?.error || `HTTP ${resp.status}`);
+        }
+        GSTATE.simuladorGanancias = data;
+        return data;
+      } catch (err) {
+        if (!silencioso) {
+          mostrarAvisoPantallaGestor(err.message || 'No se pudo actualizar el simulador de ganancias.', 'error');
+        }
+        return null;
+      } finally {
+        GSTATE.simuladorCargando = false;
+      }
+    }
+
+    function renderTarjetaSimuladorGananciasGestor(opciones = {}) {
+      if (!Boolean(GSTATE.nodo?.modo_prueba)) return '';
+      const compacto = Boolean(opciones.compacto);
+      const sim = GSTATE.simuladorGanancias || {};
+      const esEc = esPerfilEcommerceGestor();
+      const gananciaNeta = Number(sim.ganancia_neta_gestor || 0);
+      const gananciaEnCurso = Number(sim.ganancia_en_curso || 0);
+      const gananciaLiquidada = Number(sim.ganancia_liquidada || 0);
+      const margenPct = Number(sim.margen_neto_efectivo_pct || 0);
+      const totalVecino = Number(sim.total_vecino || 0);
+      const totalBase = Number(sim.total_base_lamda || 0);
+      const retFiscal = Number(sim.retencion_fiscal_margen || 0);
+      const retIva = Number(sim.retencion_iva_margen || 0);
+      const retIibb = Number(sim.retencion_iibb_margen || 0);
+      const empaque = Number(sim.costo_empaque_lamda || 0);
+      const fleteTotal = Number(sim.costo_flete_lamda || 0) + Number(sim.cobertura_fiscal_flete || 0);
+      const cantOrdenes = Number(sim.cantidad_ordenes || 0);
+      const cantCurso = Number(sim.cantidad_en_curso || 0);
+      const cantLiq = Number(sim.cantidad_liquidadas || 0);
+      const busyLiq = GSTATE.simuladorAccionBusy === 'liquidar-nodo';
+
+      return `
+        <div class="card" data-testid="card-simulador-ganancias-gestor"
+          style="border:1.5px solid #f59e0b; background:linear-gradient(135deg, #fffbeb 0%, #ffffff 70%); margin-bottom:16px;">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap;">
+            <div>
+              <div style="display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:999px; background:#fef3c7; border:1px solid #f59e0b; color:#92400e; font-size:0.74rem; font-weight:900; letter-spacing:0.03em; margin-bottom:6px;">
+                🧪 SIMULADOR DE GANANCIAS EN VIVO · MODO PRUEBA
+              </div>
+              <h3 style="margin:0; font-size:${compacto ? '1.05rem' : '1.15rem'}; font-weight:900; color:#1f2937;">
+                Tu Ganancia Neta estimada en bolsillo:
+                <span data-testid="simulador-ganancia-neta" style="color:${gananciaNeta >= 0 ? '#15803d' : '#b91c1c'};">${fmt(gananciaNeta)}</span>
+              </h3>
+              <p class="muted" style="margin:4px 0 0; font-size:0.8rem; color:#78350f;">
+                ${cantOrdenes} pedido${cantOrdenes === 1 ? '' : 's'} simulado${cantOrdenes === 1 ? '' : 's'} · Rentabilidad neta efectiva: <strong>${margenPct.toFixed(1)}%</strong> sobre ventas (sin impacto contable real).
+              </p>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              ${cantCurso > 0 ? `
+                <button type="button" class="btn-primary" data-testid="btn-simular-liquidacion-nodo"
+                  style="padding:9px 14px; font-size:0.8rem; background:#b45309; border-color:#92400e;"
+                  ${busyLiq ? 'disabled' : ''}
+                  onclick="ejecutarAutoSimulacionLiquidarNodoGestor()">
+                  ${busyLiq ? '⏳ Simulando cierre...' : '🧾 Simular cierre de liquidación'}
+                </button>
+              ` : ''}
+            </div>
+          </div>
+
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin-top:12px;">
+            <div style="padding:10px 12px; border-radius:10px; background:#fff; border:1px solid #fde68a;">
+              <div style="font-size:0.72rem; font-weight:800; color:#78350f; text-transform:uppercase;">Ventas simuladas</div>
+              <div style="font-size:1.05rem; font-weight:900; color:#111827;">${fmt(totalVecino)}</div>
+              <div style="font-size:0.72rem; color:#6b7280;">Base mayorista: ${fmt(totalBase)}</div>
+            </div>
+            <div style="padding:10px 12px; border-radius:10px; background:#fff; border:1px solid #fde68a;">
+              <div style="font-size:0.72rem; font-weight:800; color:#78350f; text-transform:uppercase;">Deducciones reales</div>
+              <div style="font-size:0.86rem; font-weight:800; color:#991b1b;">Ret. s/margen: −${fmt(retFiscal)}</div>
+              <div style="font-size:0.72rem; color:#6b7280;">IVA ${fmt(retIva)} · IIBB ${fmt(retIibb)}</div>
+              ${(empaque > 0 || esEc || fleteTotal > 0) ? `
+                <div style="font-size:0.72rem; color:#6b7280; margin-top:2px;">
+                  ${empaque > 0 ? `Empaque: −${fmt(empaque)}` : ''}${empaque > 0 && fleteTotal > 0 ? ' · ' : ''}${fleteTotal > 0 ? `Flete+cob: −${fmt(fleteTotal)}` : ''}
+                </div>
+              ` : ''}
+            </div>
+            <div style="padding:10px 12px; border-radius:10px; background:#fff; border:1px solid #bbf7d0;">
+              <div style="font-size:0.72rem; font-weight:800; color:#166534; text-transform:uppercase;">En curso (${cantCurso})</div>
+              <div style="font-size:1.02rem; font-weight:900; color:#15803d;">${fmt(gananciaEnCurso)}</div>
+              <div style="font-size:0.72rem; color:#6b7280;">Pendiente de corte</div>
+            </div>
+            <div style="padding:10px 12px; border-radius:10px; background:#fff; border:1px solid #a7f3d0;">
+              <div style="font-size:0.72rem; font-weight:800; color:#065f46; text-transform:uppercase;">Liquidado SIM-LIQ (${cantLiq})</div>
+              <div style="font-size:1.02rem; font-weight:900; color:#047857;">${fmt(gananciaLiquidada)}</div>
+              <div style="font-size:0.72rem; color:#6b7280;">${Number(sim.liquidaciones_simuladas?.length || 0)} cierre(s) SIM-LIQ</div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderBloqueAutoSimulacionPedidoGestor(p, ctx = {}) {
+      if (!Boolean(GSTATE.nodo?.modo_prueba) || !Boolean(p?.es_simulacion)) return '';
+      const pid = Number(p.id);
+      const pagado = Boolean(ctx.pagado);
+      const esEfvo = Boolean(ctx.esEfvo);
+      const esEc = Boolean(ctx.esEc);
+      const hito = Number(ctx.hito || p.hito_tracking_actual || 1);
+      const busy = GSTATE.simuladorAccionBusy;
+
+      const btns = [];
+      if (!pagado && !esEfvo) {
+        btns.push(`
+          <button type="button" class="btn-soft" data-testid="btn-autosim-aprobar-pago-${pid}"
+            style="background:#fff; border-color:#f59e0b; color:#92400e; font-size:0.76rem; padding:6px 10px;"
+            ${busy ? 'disabled' : ''}
+            onclick="ejecutarAutoSimulacionPedidoGestor(${pid}, 'APROBAR_PAGO_SIMULADO')">
+            ${busy === `${pid}:APROBAR_PAGO_SIMULADO` ? '⏳...' : '💳 Aprobar pago simulado'}
+          </button>
+        `);
+      }
+      if (hito < 3) {
+        btns.push(`
+          <button type="button" class="btn-soft" data-testid="btn-autosim-preparado-${pid}"
+            style="background:#fff; border-color:#f59e0b; color:#92400e; font-size:0.76rem; padding:6px 10px;"
+            ${busy ? 'disabled' : ''}
+            onclick="ejecutarAutoSimulacionPedidoGestor(${pid}, 'PREPARADO_EN_LAMDA')">
+            ${busy === `${pid}:PREPARADO_EN_LAMDA` ? '⏳...' : '📦 Preparado en LAMDA'}
+          </button>
+        `);
+      }
+      if (esEc) {
+        if (hito < 4) {
+          btns.push(`
+            <button type="button" class="btn-soft" data-testid="btn-autosim-despachar-${pid}"
+              style="background:#fff; border-color:#f59e0b; color:#92400e; font-size:0.76rem; padding:6px 10px;"
+              ${busy ? 'disabled' : ''}
+              onclick="ejecutarAutoSimulacionPedidoGestor(${pid}, 'DESPACHADO_SIMULADO')">
+              ${busy === `${pid}:DESPACHADO_SIMULADO` ? '⏳...' : '📮 Despachado c/guía SIM-PAQ'}
+            </button>
+          `);
+        }
+        if (hito === 4) {
+          btns.push(`
+            <button type="button" class="btn-soft" data-testid="btn-autosim-transito-${pid}"
+              style="background:#fff; border-color:#f59e0b; color:#92400e; font-size:0.76rem; padding:6px 10px;"
+              ${busy ? 'disabled' : ''}
+              onclick="ejecutarAutoSimulacionPedidoGestor(${pid}, 'RECIBIDO_EN_NODO')">
+              ${busy === `${pid}:RECIBIDO_EN_NODO` ? '⏳...' : '🚚 En tránsito postal'}
+            </button>
+          `);
+        }
+        if (hito >= 4 && hito < 6) {
+          btns.push(`
+            <button type="button" class="btn-soft" data-testid="btn-autosim-entregado-${pid}"
+              style="background:#fff; border-color:#15803d; color:#166534; font-size:0.76rem; padding:6px 10px;"
+              ${busy ? 'disabled' : ''}
+              onclick="ejecutarAutoSimulacionPedidoGestor(${pid}, 'ENTREGADO_SIMULADO')">
+              ${busy === `${pid}:ENTREGADO_SIMULADO` ? '⏳...' : '✅ Entregado al comprador'}
+            </button>
+          `);
+        }
+      } else if (hito === 3) {
+        btns.push(`
+          <button type="button" class="btn-soft" data-testid="btn-autosim-encamino-${pid}"
+            style="background:#fff; border-color:#f59e0b; color:#92400e; font-size:0.76rem; padding:6px 10px;"
+            ${busy ? 'disabled' : ''}
+            onclick="ejecutarAutoSimulacionPedidoGestor(${pid}, 'EN_CAMINO_AL_NODO')">
+            ${busy === `${pid}:EN_CAMINO_AL_NODO` ? '⏳...' : '🚐 En camino al Nodo'}
+          </button>
+        `);
+        btns.push(`
+          <button type="button" class="btn-soft" data-testid="btn-autosim-recibido-${pid}"
+            style="background:#fff; border-color:#15803d; color:#166534; font-size:0.76rem; padding:6px 10px;"
+            ${busy ? 'disabled' : ''}
+            onclick="ejecutarAutoSimulacionPedidoGestor(${pid}, 'RECIBIDO_EN_NODO')">
+            ${busy === `${pid}:RECIBIDO_EN_NODO` ? '⏳...' : '🏠 Recibido en Nodo'}
+          </button>
+        `);
+      }
+
+      if (!p.liquidacion_id && !p.lote_liquidacion_cerrada && (hito >= 4 || (esEc && p.debito_cta_cte_registrado))) {
+        btns.push(`
+          <button type="button" class="btn-soft" data-testid="btn-autosim-liquidar-${pid}"
+            style="background:#fef3c7; border-color:#d97706; color:#92400e; font-size:0.76rem; padding:6px 10px;"
+            ${busy ? 'disabled' : ''}
+            onclick="ejecutarAutoSimulacionPedidoGestor(${pid}, 'SIMULAR_CIERRE_LIQUIDACION')">
+            ${busy === `${pid}:SIMULAR_CIERRE_LIQUIDACION` ? '⏳...' : '🧾 Simular cierre liquidación'}
+          </button>
+        `);
+      }
+
+      if (btns.length === 0) return '';
+
+      return `
+        <div data-testid="bloque-autosim-pedido-${pid}"
+          style="margin-top:10px; padding:10px 12px; border-radius:10px; background:#fffbeb; border:1px dashed #f59e0b;">
+          <div style="font-size:0.74rem; font-weight:900; color:#92400e; margin-bottom:7px; text-transform:uppercase; letter-spacing:0.03em;">
+            🧪 Auto-simular avance de distribución (solo Modo Prueba)
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            ${btns.join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderBloqueCotizacionSimuladaPropuestaHtml(prop, tipo = 'fraccion') {
+      const sim = prop?.simulacion_cotizacion_json && typeof prop.simulacion_cotizacion_json === 'object'
+        ? prop.simulacion_cotizacion_json
+        : null;
+      if (!sim) return '';
+      const pid = Number(prop.id || 0);
+      const estado = String(prop.estado || '').toUpperCase();
+      const esRechazada = estado === 'RECHAZADA_SIMULADA';
+      const costoBase = Number(sim.precio_base_nodo_final || 0);
+      const precioSug = Number(sim.precio_sugerido_vecino || 0);
+      const gananciaEst = Number(sim.ganancia_neta_estimada_unidad || 0);
+      const margenPct = Number(sim.margen_sugerido_gestor_pct || 0);
+      const retFiscal = Number(sim.retencion_fiscal_unitaria || 0);
+
+      return `
+        <div data-testid="desglose-propuesta-simulada-${esc(tipo)}-${pid}"
+          style="margin-top:10px; padding:10px 12px; border-radius:10px; background:${esRechazada ? '#fef2f2' : '#fffbeb'}; border:1px solid ${esRechazada ? '#fecaca' : '#fcd34d'}; font-size:0.82rem;">
+          <div style="font-weight:900; color:${esRechazada ? '#991b1b' : '#92400e'}; margin-bottom:6px;">
+            🧪 Cotización Simulada (${esRechazada ? 'Rechazada en práctica' : 'Entrenamiento'})
+          </div>
+          ${!esRechazada ? `
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:8px; margin-bottom:6px;">
+              <div><span class="muted" style="font-size:0.72rem;">Costo base LAMDA:</span><br><strong>${fmt(costoBase)}</strong></div>
+              <div><span class="muted" style="font-size:0.72rem;">Precio sugerido tienda:</span><br><strong>${fmt(precioSug)}</strong></div>
+              <div><span class="muted" style="font-size:0.72rem;">Ganancia neta est. (${margenPct.toFixed(1)}%):</span><br><strong style="color:#15803d;">${fmt(gananciaEst)}</strong></div>
+              <div><span class="muted" style="font-size:0.72rem;">Retención fiscal est.:</span><br><strong>${fmt(retFiscal)}</strong></div>
+            </div>
+          ` : ''}
+          ${prop.respuesta_lamda ? `<div style="color:#374151; margin-bottom:4px;">${esc(prop.respuesta_lamda)}</div>` : ''}
+          <div class="muted" style="font-size:0.74rem;">
+            Cotización de entrenamiento guardada solo en tu historial — no modifica ni publica artículos en el catálogo real.
+          </div>
+        </div>
+      `;
+    }
+
+    async function ejecutarAutoSimulacionPedidoGestor(pedidoId, accion) {
+      if (!GSTATE.nodo?.id || !GSTATE.nodo?.modo_prueba || GSTATE.simuladorAccionBusy) return;
+      GSTATE.simuladorAccionBusy = `${Number(pedidoId)}:${String(accion)}`;
+      renderVistaGestor();
+      let recargado = false;
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${Number(GSTATE.nodo.id)}/simulacion/pedidos/${Number(pedidoId)}/accion`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ accion })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data?.ok) {
+          throw new Error(data?.error || `No se pudo simular la acción (${resp.status}).`);
+        }
+        if (data.simulador_ganancias) {
+          GSTATE.simuladorGanancias = data.simulador_ganancias;
+        }
+        GSTATE.simuladorAccionBusy = '';
+        mostrarAvisoPantallaGestor(`🧪 Hito simulado (${accion.replace(/_/g, ' ').toLowerCase()}) aplicado correctamente.`, 'ok');
+        await cargarPanelGestor();
+        recargado = true;
+      } catch (err) {
+        mostrarAvisoPantallaGestor(err.message || 'Error al ejecutar auto-simulación.', 'error');
+      } finally {
+        GSTATE.simuladorAccionBusy = '';
+        if (!recargado) renderVistaGestor();
+      }
+    }
+
+    async function ejecutarAutoSimulacionLiquidarNodoGestor() {
+      if (!GSTATE.nodo?.id || !GSTATE.nodo?.modo_prueba || GSTATE.simuladorAccionBusy) return;
+      GSTATE.simuladorAccionBusy = 'liquidar-nodo';
+      renderVistaGestor();
+      let recargado = false;
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${Number(GSTATE.nodo.id)}/simulacion/liquidar`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({})
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data?.ok) {
+          throw new Error(data?.error || `No se pudo simular el cierre de liquidación (${resp.status}).`);
+        }
+        if (data.simulador_ganancias) {
+          GSTATE.simuladorGanancias = data.simulador_ganancias;
+        }
+        GSTATE.simuladorAccionBusy = '';
+        const codLiq = data.liquidacion?.codigo_liquidacion || data.liquidaciones?.[0]?.codigo_liquidacion || 'SIM-LIQ';
+        mostrarAvisoPantallaGestor(`🧪 Cierre de liquidación simulado (${codLiq}) calculado con éxito.`, 'ok');
+        await cargarPanelGestor();
+        recargado = true;
+      } catch (err) {
+        mostrarAvisoPantallaGestor(err.message || 'Error al simular el cierre de liquidación.', 'error');
+      } finally {
+        GSTATE.simuladorAccionBusy = '';
+        if (!recargado) renderVistaGestor();
+      }
+    }
+
+    async function ejecutarAutoSimulacionPropuestaGestor(propId, tipo = 'fraccion') {
+      if (!GSTATE.nodo?.id || !GSTATE.nodo?.modo_prueba || GSTATE.simuladorAccionBusy) return;
+      const esCombo = String(tipo) === 'combo';
+      GSTATE.simuladorAccionBusy = `prop:${esCombo ? 'combo' : 'fraccion'}:${Number(propId)}`;
+      renderVistaGestor();
+      let recargado = false;
+      try {
+        const endpoint = esCombo
+          ? `/api/produccion/nodos/gestor/${Number(GSTATE.nodo.id)}/simulacion/propuestas-combos/${Number(propId)}/resolver`
+          : `/api/produccion/nodos/gestor/${Number(GSTATE.nodo.id)}/simulacion/propuestas/${Number(propId)}/resolver`;
+        const resp = await fetchGestor(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            margen_gestor_pct: Number(GSTATE.nodo?.margen_gestor_default_pct || 30)
+          })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data?.ok) {
+          throw new Error(data?.error || `No se pudo simular la cotización (${resp.status}).`);
+        }
+        GSTATE.simuladorAccionBusy = '';
+        mostrarAvisoPantallaGestor('🧪 Cotización simulada generada en tu historial de práctica (sin cambios en el catálogo real).', 'ok');
+        await cargarPanelGestor();
+        recargado = true;
+      } catch (err) {
+        mostrarAvisoPantallaGestor(err.message || 'Error al simular la cotización.', 'error');
+      } finally {
+        GSTATE.simuladorAccionBusy = '';
+        if (!recargado) renderVistaGestor();
       }
     }
   </script>

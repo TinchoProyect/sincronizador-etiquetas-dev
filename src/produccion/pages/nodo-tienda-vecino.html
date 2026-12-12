@@ -69,7 +69,7 @@
   <!-- Leaflet 1.9.4 + OSM (Pin opcional liviano de entrega para el Vecino) -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script src="/shared/franja-horaria-helper.js?v=fase2_otp"></script>
+  <script src="/shared/franja-horaria-helper.js?v=fase4_sandbox"></script>
   <style>
     :root {
       --brand: #a2553b;
@@ -1324,6 +1324,30 @@
       font-weight: 800;
       white-space: nowrap;
       line-height: 1.25;
+    }
+    .sandbox-mode-bar {
+      background: #fef3c7;
+      border-bottom: 1.5px solid #f59e0b;
+      color: #78350f;
+      font-size: 0.78rem;
+      font-weight: 800;
+      padding: 7px 12px;
+      text-align: center;
+      line-height: 1.3;
+    }
+    .badge-sandbox-stock {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #fffbeb;
+      border: 1px dashed #f59e0b;
+      color: #92400e;
+      font-size: 0.68rem;
+      font-weight: 800;
+      line-height: 1.25;
+      max-width: 100%;
     }
     .btn-consultar-stock {
       display: inline-flex;
@@ -3509,6 +3533,11 @@
     </div>
   </div>
 
+  <!-- Banner sutil Marca Blanca cuando la tienda está en MODO PRUEBA (Entrenamiento) -->
+  <div id="tienda-modo-prueba-bar" data-testid="banner-modo-prueba-tienda" class="sandbox-mode-bar" style="display:none;" role="status">
+    🧪 <strong>MODO PRUEBA</strong> — Entrenamiento sin compras ni cargos reales
+  </div>
+
   <!-- Top App Bar Minimalista con Protagonismo de Marca -->
   <header class="hero">
     <div class="hero-inner">
@@ -4002,7 +4031,8 @@
     function esSoloRutaLocalTienda(nodoObj = STATE.nodo) {
       const n = nodoObj || STATE.nodo || {};
       if (n.solo_ruta_local || STATE.rutasLocales?.solo_ruta_local) return true;
-      if (n.cobertura_nacional_activa === false) return true;
+      const mod = obtenerModulosActivosTienda(n);
+      if (mod.envio_paqueteria && n.cobertura_nacional_activa === false) return true;
       if (n.config_paqueteria?.cobertura_nacional_activa === false && (
         n.tiene_rutas_locales || n.modo_captura_abierta || n.modulos_activos?.ruta_local_captura_abierta || STATE.rutasLocales?.tiene_rutas_locales
       )) {
@@ -5418,6 +5448,10 @@
 
       STATE.nodo = data.nodo;
       STATE.slug = data.nodo.slug;
+      const sandboxBarEl = document.getElementById('tienda-modo-prueba-bar');
+      if (sandboxBarEl) {
+        sandboxBarEl.style.display = Boolean(STATE.nodo?.modo_prueba) ? 'block' : 'none';
+      }
       guardarUltimoSlugTienda(STATE.slug);
       STATE.nodosDisponibles = data.nodos_disponibles || [];
       STATE.proximaEntrega = data.proxima_entrega;
@@ -7785,6 +7819,7 @@
         const cant = Number(STATE.carrito[p.oferta_id] || 0);
         const pres = obtenerPresentacionItem(p) || 'Unidad';
         const sinStock = esOfertaSinStockConsultar(p);
+        const sinStockSandbox = esOfertaSinStockRealModoPrueba(p);
         const esPresEnfocada = Boolean(
           (STATE.ofertaEnfocadaId && Number(p.oferta_id) === Number(STATE.ofertaEnfocadaId)) ||
           (STATE.skuEnfocado && String(p.sku_nodo || '').trim().toLowerCase() === String(STATE.skuEnfocado || '').trim().toLowerCase())
@@ -7794,6 +7829,7 @@
             <div class="prod-pres-label-wrap" style="flex-wrap:wrap; row-gap:3px;">
               <div class="prod-pres-label">${esc(pres)}</div>
               ${sinStock ? `<span class="badge-sin-stock-tienda">Sin stock momentáneo</span>` : ''}
+              ${sinStockSandbox ? `<span class="badge-sandbox-stock" data-testid="badge-sin-stock-modo-prueba">🧪 Sin stock real · Habilitado por Modo Prueba</span>` : ''}
             </div>
             <div class="prod-pres-actions">
               <span class="prod-pres-price">${fmt(p.precio_venta_vecino)}</span>
@@ -7952,6 +7988,7 @@
                 <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
                   ${presChips.map(ch => `<span class="tienda-pres-chip">${esc(ch)}</span>`).join('')}
                   ${todasSinStock ? `<span class="badge-sin-stock-tienda">Sin stock momentáneo</span>` : ''}
+                  ${(!todasSinStock && g.presentaciones.some(esOfertaSinStockRealModoPrueba)) ? `<span class="badge-sandbox-stock" data-testid="badge-sin-stock-modo-prueba">🧪 Sin stock real · Modo Prueba</span>` : ''}
                   ${cantEnCarrito > 0 ? `<span class="tienda-cart-pill">🛒 ${cantEnCarrito}</span>` : ''}
                 </div>
               </div>
@@ -8285,6 +8322,7 @@
               <div style="font-size:1.18rem; font-weight:900; color:var(--text);">${fmt(p.precio_venta_vecino)}</div>
             </div>
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              ${esOfertaSinStockRealModoPrueba(p) ? `<span class="badge-sandbox-stock" data-testid="badge-sin-stock-modo-prueba">🧪 Sin stock real · Habilitado por Modo Prueba</span>` : ''}
               ${esOfertaSinStockConsultar(p)
                 ? `<span class="badge-sin-stock-tienda">Sin stock momentáneo</span>
                    <button type="button" class="btn-consultar-stock" data-testid="ing-btn-consultar-${Number(p.oferta_id)}" onclick="cerrarModalIngredientesProducto(); abrirModalConsultarStock(${Number(p.oferta_id)})">Consultar</button>`
@@ -8313,11 +8351,13 @@
                 const ch = Number(STATE.carrito[h.oferta_id] || 0);
                 const presH = obtenerPresentacionItem(h) || 'Unidad';
                 const sinStockH = esOfertaSinStockConsultar(h);
+                const sinStockSandboxH = esOfertaSinStockRealModoPrueba(h);
                 return `
                   <div class="prod-pres-row">
                     <div class="prod-pres-label-wrap" style="flex-wrap:wrap; row-gap:3px;">
                       <div class="prod-pres-label">${esc(presH)}</div>
                       ${sinStockH ? `<span class="badge-sin-stock-tienda">Sin stock momentáneo</span>` : ''}
+                      ${sinStockSandboxH ? `<span class="badge-sandbox-stock" data-testid="badge-sin-stock-modo-prueba">🧪 Sin stock real · Habilitado por Modo Prueba</span>` : ''}
                     </div>
                     <div class="prod-pres-actions">
                       <span class="prod-pres-price">${fmt(h.precio_venta_vecino)}</span>
@@ -8349,7 +8389,12 @@
     }
 
     function esOfertaSinStockConsultar(item) {
+      if (Boolean(STATE.nodo?.modo_prueba)) return false;
       return Boolean(item && item.requiere_consultar === true);
+    }
+
+    function esOfertaSinStockRealModoPrueba(item) {
+      return Boolean(STATE.nodo?.modo_prueba && item && item.sin_stock_real_modo_prueba === true);
     }
 
     function depurarCarritoPorDisponibilidadStock() {
@@ -11793,6 +11838,11 @@
 
       return `
         <header class="chk-wiz-header">
+          ${Boolean(STATE.nodo?.modo_prueba) ? `
+            <div data-testid="banner-modo-prueba-checkout" class="sandbox-mode-bar">
+              🧪 <strong>MODO PRUEBA</strong> — Entrenamiento sin compras ni cargos reales
+            </div>
+          ` : ''}
           <div class="chk-wiz-header-inner">
             <div class="chk-wiz-nav-row">
               <button type="button" id="chk-btn-volver" class="chk-btn-volver"
@@ -14972,7 +15022,13 @@
         (esPendTransferencia && ped.fecha_corte_ciclo_label && !ped.ciclo_vencido_sin_pago) ? `Pago antes de ${ped.fecha_corte_ciclo_label}` : ''
       ].filter(Boolean).join(' · ');
 
+      const esSandboxSeg = Boolean(nodo.modo_prueba || ped.es_simulacion || STATE.nodo?.modo_prueba);
       box.innerHTML = `
+        ${esSandboxSeg ? `
+          <div data-testid="banner-modo-prueba-seguimiento" style="margin:0 0 10px 0; padding:7px 11px; border-radius:10px; background:#fef3c7; border:1px solid #f59e0b; color:#78350f; font-size:0.78rem; font-weight:800; text-align:center;">
+            🧪 <strong>MODO PRUEBA</strong> — Seguimiento de entrenamiento sin compras ni cargos reales
+          </div>
+        ` : ''}
         <!-- Cabecera Austera 1 fila -->
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; border-bottom:1px solid var(--border); padding-bottom:10px; margin-bottom:12px;">
           <div style="display:flex; align-items:center; gap:8px; min-width:0;">
@@ -17698,11 +17754,13 @@
               const ch = Number(STATE.carrito[h.oferta_id] || 0);
               const presLbl = obtenerPresentacionItem(h) || 'Unidad';
               const sinStockH = esOfertaSinStockConsultar(h);
+              const sinStockSandboxH = esOfertaSinStockRealModoPrueba(h);
               return `
                 <div class="prod-pres-row">
                   <div class="prod-pres-label-wrap" style="flex-wrap:wrap; row-gap:3px;">
                     <div class="prod-pres-label">${esc(presLbl)}</div>
                     ${sinStockH ? `<span class="badge-sin-stock-tienda">Sin stock momentáneo</span>` : ''}
+                    ${sinStockSandboxH ? `<span class="badge-sandbox-stock" data-testid="badge-sin-stock-modo-prueba">🧪 Sin stock real · Habilitado por Modo Prueba</span>` : ''}
                   </div>
                   <div class="prod-pres-actions">
                     <span class="prod-pres-price">${fmt(h.precio_venta_vecino)}</span>
@@ -18681,7 +18739,10 @@
       card.style.display = 'block';
       const marca = (_pvState.nombreMarca || 'Nuestra tienda').replace(/\blamda\b/gi, 'Tienda');
       const linkRec = _construirLinkRecomendacionMarcaBlanca(_pvState.slug);
-      const textoWa = `¡Hola! Quería recomendarte *${marca}*, acabo de recibir mi pedido y estuvo buenísimo. Podés ver los productos y pedir desde acá:\n${linkRec}`;
+      const esModoPruebaShare = Boolean(STATE.nodo?.modo_prueba);
+      const textoWa = esModoPruebaShare
+        ? `🧪 Te paso *${marca}* en *Modo Prueba* (entrenamiento sin compras ni cargos reales) para que pruebes hacer un pedido ficticio y me cuentes qué tal:\n${linkRec}`
+        : `¡Hola! Quería recomendarte *${marca}*, acabo de recibir mi pedido y estuvo buenísimo. Podés ver los productos y pedir desde acá:\n${linkRec}`;
       const hrefWa = `https://wa.me/?text=${encodeURIComponent(textoWa)}`;
 
       card.innerHTML = `
@@ -18714,7 +18775,10 @@
       try {
         if (navigator.share) {
           const marca = (_pvState.nombreMarca || 'Nuestra tienda').replace(/\blamda\b/gi, 'Tienda');
-          await navigator.share({ title: marca, text: `Te recomiendo ${marca}`, url });
+          const txtShare = Boolean(STATE.nodo?.modo_prueba)
+            ? `🧪 Probá ${marca} en Modo Prueba (sin compras reales)`
+            : `Te recomiendo ${marca}`;
+          await navigator.share({ title: marca, text: txtShare, url });
         } else if (navigator.clipboard && navigator.clipboard.writeText) {
           await navigator.clipboard.writeText(url);
         }
