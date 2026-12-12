@@ -3815,10 +3815,10 @@
 
             <button type="button" class="gdrawer-item" data-testid="menu-item-difundir" onclick="cerrarMenuGestor(); abrirModalDifusionTienda();">
               <div class="gdrawer-item-left">
-                <span class="gdrawer-item-icon">📣</span>
+                <span class="gdrawer-item-icon">${Boolean(GSTATE.nodo?.modo_prueba) ? '🧪' : '📣'}</span>
                 <div style="min-width:0;">
-                  <div class="gdrawer-item-title">Difundir tienda</div>
-                  <div class="gdrawer-item-sub">QR de vidriera y mensajes listos</div>
+                  <div class="gdrawer-item-title">${Boolean(GSTATE.nodo?.modo_prueba) ? 'Invitar amigos a probar' : 'Difundir tienda'}</div>
+                  <div class="gdrawer-item-sub">${Boolean(GSTATE.nodo?.modo_prueba) ? 'Mensaje de Modo Prueba + QR' : 'QR de vidriera y mensajes listos'}</div>
                 </div>
               </div>
               <span class="gdrawer-item-chevron">›</span>
@@ -3828,8 +3828,8 @@
               <div class="gdrawer-item-left">
                 <span class="gdrawer-item-icon">🔗</span>
                 <div style="min-width:0;">
-                  <div class="gdrawer-item-title">Compartir link</div>
-                  <div class="gdrawer-item-sub">Copiar enlace directo de tu tienda</div>
+                  <div class="gdrawer-item-title">${Boolean(GSTATE.nodo?.modo_prueba) ? 'Copiar invitación de prueba' : 'Compartir link'}</div>
+                  <div class="gdrawer-item-sub">${Boolean(GSTATE.nodo?.modo_prueba) ? 'Copia mensaje de Modo Prueba + link' : 'Copiar enlace directo de tu tienda'}</div>
                 </div>
               </div>
               <span class="gdrawer-item-chevron">📋</span>
@@ -4193,10 +4193,44 @@
       const firmaIgTxt = (perfilDif.instagram_usuario && perfilDif.incluir_instagram_en_difusion)
         ? `📸 Seguinos en Instagram: @${perfilDif.instagram_usuario}`
         : '';
-      const esModoPruebaDif = Boolean(nodoKit.modo_prueba || GSTATE.nodo?.modo_prueba);
-      const avisoAmigosComplices = esModoPruebaDif
-        ? `🧪 *[MODO PRUEBA · Entrenamiento]* Estamos probando nuestra tienda *${nombreMarca}* antes del lanzamiento. Podés entrar, armar tu carrito y confirmar un pedido ficticio para probar cómo funciona (sin compras ni cargos reales). ¡Cualquier feedback suma!`
-        : '';
+      const esModoPruebaDif = GSTATE.nodo ? Boolean(GSTATE.nodo.modo_prueba) : Boolean(nodoKit.modo_prueba);
+      if (esModoPruebaDif) {
+        if (GSTATE.difusionModo === 'oferta') {
+          const ofertas = obtenerOfertasPublicadasDifusion();
+          const of = ofertas.find(o => Number(o.oferta_id) === Number(GSTATE.difusionOfertaId)) || ofertas[0];
+          if (of) {
+            const pres = String(of.presentacion_etiqueta || '').trim();
+            const descPres = pres && !String(of.nombre_publico || '').toLowerCase().includes(pres.toLowerCase()) ? ` (${pres})` : '';
+            return [
+              `🧪 *${encabezadoMarca} — Modo Prueba*`,
+              ``,
+              `¡Hola! Antes del lanzamiento oficial estamos probando nuestra tienda *${nombreMarca}* y te paso este producto de muestra (*${of.nombre_publico}${descPres}* · ${fmt(of.precio_venta_vecino)}) para que pruebes en confianza cómo se ve y se compra 🙌`,
+              ``,
+              `Podés entrar con tu WhatsApp y confirmar cualquier pedido de prueba sin ningún problema (incluso probar opciones de entrega o aviso de pago). *Quedate tranqui: es todo 100% simulado ("queda en la nada"), no genera compra real, ni cargos ni compromiso*; nos sirve un montón para verificar que todo funcione bien.`,
+              ``,
+              `👉 Probalo acá:`,
+              url,
+              ``,
+              `💬 Cualquier comentario o detalle que notes, avisame por acá. ¡Gracias!`,
+              firmaIgTxt
+            ].filter(v => v !== '').join('\n');
+          }
+        }
+        return [
+          `🧪 *${encabezadoMarca} — Modo Prueba*`,
+          ``,
+          `¡Hola! Antes del lanzamiento oficial estamos probando nuestra tienda *${nombreMarca}* y te la comparto en confianza para que nos des una mano probándola 🙌`,
+          ``,
+          `Podés entrar con tu WhatsApp, recorrer el catálogo, armar un carrito y confirmar cualquier pedido de prueba sin ningún problema (incluso probar opciones de entrega o aviso de pago). *Quedate tranqui: es todo 100% simulado ("queda en la nada"), no genera compra real, ni cargos ni compromiso*; nos sirve un montón para verificar que todo funcione bien.`,
+          ``,
+          `👉 Entrá acá a probarla:`,
+          url,
+          ``,
+          `💬 Cualquier comentario o detalle que notes, avisame por acá. ¡Gracias!`,
+          firmaIgTxt
+        ].filter(v => v !== '').join('\n');
+      }
+      const avisoAmigosComplices = '';
 
       if (esPerfilEcommerceGestor(nodoKit)) {
         const cobNacDif = esCoberturaNacionalActivaGestor(nodoKit);
@@ -4270,6 +4304,17 @@
     }
 
     function copiarLinkTiendaVecinos() {
+      const enModoPrueba = Boolean(GSTATE.nodo?.modo_prueba || GSTATE.compartirKit?.nodo?.modo_prueba);
+      if (enModoPrueba) {
+        const modoPrev = GSTATE.difusionModo;
+        GSTATE.difusionModo = 'tienda';
+        const textoPrueba = generarTextoSugeridoDifusion();
+        GSTATE.difusionModo = modoPrev;
+        navigator.clipboard?.writeText(textoPrueba)
+          .then(() => mostrarAvisoPantallaGestor('✅ Mensaje de Modo Prueba y link copiados — listo para pegar en WhatsApp.', 'ok'))
+          .catch(() => abrirModalDifusionTienda(0));
+        return;
+      }
       const url = obtenerUrlBaseTiendaFallback();
       navigator.clipboard?.writeText(url)
         .then(() => mostrarAvisoPantallaGestor(`✅ Link de tu tienda copiado: ${url}`, 'ok'))
@@ -4854,7 +4899,7 @@
                 ↺ Restablecer texto
               </button>
             </div>
-            <textarea id="difusion-texto-textarea" rows="5"
+            <textarea id="difusion-texto-textarea" rows="${Boolean(GSTATE.nodo?.modo_prueba || nodoModal.modo_prueba) ? 8 : 5}"
               style="width:100%; padding:10px 12px; border:1px solid var(--border); border-radius:10px; font-family:inherit; font-size:0.82rem; line-height:1.45; resize:vertical; background:#fffdfb; color:var(--text);">${esc(textoSugerido)}</textarea>
           </div>
 

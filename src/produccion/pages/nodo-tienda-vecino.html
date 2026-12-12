@@ -5870,10 +5870,67 @@
       return false;
     }
 
+    function construirMensajeCompartirTiendaPublica(urlDestino = '') {
+      const nodo = STATE.nodo || {};
+      const marca = String(nodo.nombre_marca || 'Nuestra tienda').replace(/\blamda\b/gi, 'Tienda').trim();
+      const bajada = String(nodo.bajada_marca || '').replace(/\blamda\b/gi, 'Tienda').trim();
+      const encabezadoMarca = bajada ? `${marca} · ${bajada}` : marca;
+      const slugVal = String(nodo.slug || STATE.slug || '').trim();
+      const urlFinal = String(urlDestino || '').trim() || `${window.location.origin}/tienda/${encodeURIComponent(slugVal)}`;
+
+      if (Boolean(nodo.modo_prueba)) {
+        return [
+          `🧪 *${encabezadoMarca} — Modo Prueba*`,
+          ``,
+          `¡Hola! Antes del lanzamiento oficial estamos probando nuestra tienda *${marca}* y te la comparto en confianza para que nos des una mano probándola 🙌`,
+          ``,
+          `Podés entrar con tu WhatsApp, recorrer el catálogo, armar un carrito y confirmar cualquier pedido de prueba sin ningún problema (incluso probar opciones de entrega o aviso de pago). *Quedate tranqui: es todo 100% simulado ("queda en la nada"), no genera compra real, ni cargos ni compromiso*; nos sirve un montón para verificar que todo funcione bien.`,
+          ``,
+          `👉 Entrá acá a probarla:`,
+          urlFinal,
+          ``,
+          `💬 Cualquier comentario o detalle que notes, avisame por acá. ¡Gracias!`
+        ].join('\n');
+      }
+
+      return `¡Hola! Te comparto *${encabezadoMarca}*, podés ver los productos y hacer tu pedido online desde acá:\n${urlFinal}`;
+    }
+    window.construirMensajeCompartirTiendaPublica = construirMensajeCompartirTiendaPublica;
+
+    async function compartirTiendaPublicaDesdeDrawer(btnEl) {
+      const nodo = STATE.nodo || {};
+      const marca = String(nodo.nombre_marca || 'Nuestra tienda').replace(/\blamda\b/gi, 'Tienda').trim();
+      const mensaje = construirMensajeCompartirTiendaPublica();
+      const origHtml = btnEl ? btnEl.innerHTML : '';
+
+      try {
+        if (navigator.share) {
+          await navigator.share({ title: marca, text: mensaje });
+          return;
+        }
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(mensaje);
+        }
+      } catch (_) {}
+
+      const waUrl = `https://wa.me/?text=${encodeURIComponent(mensaje)}`;
+      window.open(waUrl, '_blank', 'noopener');
+      if (btnEl) {
+        btnEl.innerHTML = '<span>✅ Invitación lista / copiada</span><span style="color:var(--brand-dark); font-weight:900;">✓</span>';
+        setTimeout(() => { if (btnEl.isConnected) btnEl.innerHTML = origHtml; }, 2500);
+      }
+    }
+
     function renderizarBloqueAccesosCuentaDrawer() {
       const tok = obtenerPortalTokenEfectivoTienda();
       const mostrarDirecciones = compradorTieneSesionOLibretaTienda();
       const cantDirs = Array.isArray(STATE.domiciliosLibreta) ? STATE.domiciliosLibreta.length : 0;
+      const esModoPruebaDrawer = Boolean(STATE.nodo?.modo_prueba);
       return `
         ${mostrarDirecciones ? `
           <button type="button" class="drawer-action-btn" id="drawer-btn-mis-direcciones" data-testid="drawer-btn-mis-direcciones"
@@ -5899,6 +5956,11 @@
             <span style="color:var(--brand-dark); font-weight:900;">›</span>
           </button>
         ` : ''}
+        <button type="button" class="drawer-action-btn" id="drawer-btn-compartir-tienda" data-testid="drawer-btn-compartir-tienda"
+          onclick="compartirTiendaPublicaDesdeDrawer(this)">
+          <span>${esModoPruebaDrawer ? '🧪 Compartir tienda (Modo Prueba)' : '📤 Compartir esta tienda'}</span>
+          <span style="color:var(--brand-dark); font-weight:900;">›</span>
+        </button>
       `;
     }
 
@@ -18741,7 +18803,7 @@
       const linkRec = _construirLinkRecomendacionMarcaBlanca(_pvState.slug);
       const esModoPruebaShare = Boolean(STATE.nodo?.modo_prueba);
       const textoWa = esModoPruebaShare
-        ? `🧪 Te paso *${marca}* en *Modo Prueba* (entrenamiento sin compras ni cargos reales) para que pruebes hacer un pedido ficticio y me cuentes qué tal:\n${linkRec}`
+        ? construirMensajeCompartirTiendaPublica(linkRec)
         : `¡Hola! Quería recomendarte *${marca}*, acabo de recibir mi pedido y estuvo buenísimo. Podés ver los productos y pedir desde acá:\n${linkRec}`;
       const hrefWa = `https://wa.me/?text=${encodeURIComponent(textoWa)}`;
 
@@ -18772,25 +18834,27 @@
 
     async function copiarLinkRecomendacionPostventa(btnEl) {
       const url = _construirLinkRecomendacionMarcaBlanca(_pvState.slug);
+      const enModoPrueba = Boolean(STATE.nodo?.modo_prueba);
+      const contenidoCopiar = enModoPrueba ? construirMensajeCompartirTiendaPublica(url) : url;
       try {
         if (navigator.share) {
           const marca = (_pvState.nombreMarca || 'Nuestra tienda').replace(/\blamda\b/gi, 'Tienda');
-          const txtShare = Boolean(STATE.nodo?.modo_prueba)
-            ? `🧪 Probá ${marca} en Modo Prueba (sin compras reales)`
+          const txtShare = enModoPrueba
+            ? construirMensajeCompartirTiendaPublica(url)
             : `Te recomiendo ${marca}`;
-          await navigator.share({ title: marca, text: txtShare, url });
+          await navigator.share(enModoPrueba ? { title: marca, text: txtShare } : { title: marca, text: txtShare, url });
         } else if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(url);
+          await navigator.clipboard.writeText(contenidoCopiar);
         }
       } catch (_) {
-        try { await navigator.clipboard.writeText(url); } catch (__) {}
+        try { await navigator.clipboard.writeText(contenidoCopiar); } catch (__) {}
       }
       if (typeof enviarTelemetriaTienda === 'function') {
         enviarTelemetriaTienda('recomendacion_link_copiado', { detalle: 'postventa_qr' });
       }
       if (btnEl) {
         const prev = btnEl.textContent;
-        btnEl.textContent = '¡Link copiado!';
+        btnEl.textContent = enModoPrueba ? '¡Mensaje copiado!' : '¡Link copiado!';
         setTimeout(() => { if (btnEl.isConnected) btnEl.textContent = prev; }, 2200);
       }
     }

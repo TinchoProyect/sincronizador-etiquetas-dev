@@ -4463,13 +4463,22 @@ function construirPlantillasOmnicanalNodo(nodoDet, qrPayload) {
         ].join('\n')
         : null;
 
-    const bloqueModoPruebaTienda = enModoPrueba
-        ? [
-            ``,
-            `🧪 *Estado actual: MODO PRUEBA (Entrenamiento activo)*`,
-            `Esta tienda está en modo entrenamiento para probar compras sin miedo: no mueve stock ni dinero real.`
-        ].join('\n')
-        : null;
+    const marcaBlancaTienda = String(marca || 'Nuestra tienda').replace(/\blamda\b/gi, 'Tienda').trim();
+    const bajadaBlancaTienda = String(nodoDet.bajada_marca || '').replace(/\blamda\b/gi, 'Tienda').trim();
+    const marcaCompletaBlanca = bajadaBlancaTienda ? `${marcaBlancaTienda} · ${bajadaBlancaTienda}` : marcaBlancaTienda;
+
+    const mensajeSoloTiendaModoPrueba = [
+        `🧪 *${marcaCompletaBlanca} — Modo Prueba*`,
+        ``,
+        `¡Hola! Antes del lanzamiento oficial estamos probando nuestra tienda *${marcaBlancaTienda}* y te la comparto en confianza para que nos des una mano probándola 🙌`,
+        ``,
+        `Podés entrar con tu WhatsApp, recorrer el catálogo, armar un carrito y confirmar cualquier pedido de prueba sin ningún problema (incluso probar opciones de entrega o aviso de pago). *Quedate tranqui: es todo 100% simulado ("queda en la nada"), no genera compra real, ni cargos ni compromiso*; nos sirve un montón para verificar que todo funcione bien.`,
+        ``,
+        `👉 Entrá acá a probarla:`,
+        qrPayload.url_movil_tienda,
+        ``,
+        `💬 Cualquier comentario o detalle que notes, avisame por acá. ¡Gracias!`
+    ].join('\n');
 
     return {
         gestor_y_tienda: {
@@ -4506,14 +4515,15 @@ function construirPlantillasOmnicanalNodo(nodoDet, qrPayload) {
             asunto: enModoPrueba
                 ? `🧪 [MODO PRUEBA] Tienda Online y Código QR — ${marca}`
                 : `🛒 Tienda Online y Código QR — ${marca}`,
-            mensaje_texto: [
-                `🛒 *Tienda Online — ${marcaCompleta}*`,
-                `📍 Retiro / Zona: ${retiro}`,
-                bloqueModoPruebaTienda,
-                ``,
-                `Hacé tu pedido directo desde el celular entrando en este enlace o escaneando el Código QR adjunto:`,
-                qrPayload.url_movil_tienda
-            ].filter(v => v !== null).join('\n')
+            mensaje_texto: enModoPrueba
+                ? mensajeSoloTiendaModoPrueba
+                : [
+                    `🛒 *Tienda Online — ${marcaCompleta}*`,
+                    `📍 Retiro / Zona: ${retiro}`,
+                    ``,
+                    `Hacé tu pedido directo desde el celular entrando en este enlace o escaneando el Código QR adjunto:`,
+                    qrPayload.url_movil_tienda
+                ].join('\n')
         },
         admin_prueba: {
             id: 'admin_prueba',
