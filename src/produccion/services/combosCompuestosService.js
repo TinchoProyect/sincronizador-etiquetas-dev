@@ -975,7 +975,9 @@ async function crearPropuestaComboGestor(payload = {}) {
         err.statusCode = 404;
         throw err;
     }
-    const esSimulacion = Boolean(nodoRes.rows[0].modo_prueba);
+    // Toda solicitud de combo ingresa siempre por el circuito real (es_simulacion = false)
+    // para que, tras aprobación de LAMDA, persista al pasar el nodo de MODO_PRUEBA a ACTIVO.
+    const esSimulacion = false;
 
     const validado = await validarYEnriquecerComponentesCombo(db, payload.items || payload.componentes || []);
 
@@ -2062,7 +2064,8 @@ async function obtenerEstadoCombosPizarra(opciones = {}) {
             SELECT npc.*,
                    nm.nombre_marca AS nodo_solicitante_nombre,
                    nm.slug AS nodo_solicitante_slug,
-                   nm.color_primario AS nodo_color
+                   nm.color_primario AS nodo_color,
+                   COALESCE(nm.modo_prueba, false) AS nodo_modo_prueba
             FROM public.nodos_propuestas_combos npc
             JOIN public.nodos_maestro nm ON nm.id = npc.nodo_solicitante_id
             WHERE COALESCE(npc.estado, '') <> 'ANULADA'

@@ -42,6 +42,7 @@
         componentesSeleccionados: [], // [{ sku, cantidad }]
         previewServidor: null
     };
+    let _inicializandoPromise = null;
 
     function esc(str) {
         return String(str ?? '')
@@ -140,26 +141,37 @@
             renderizarEnContenedor(ESTADO_COMBOS.ultimoTargetId);
             return;
         }
-        if (ESTADO_COMBOS.cargando) return;
-        ESTADO_COMBOS.cargando = true;
-        try {
-            const resp = await fetch('/api/produccion/nodos/combos/estado');
-            const data = await resp.json();
-            if (!resp.ok || !data.ok) {
-                throw new Error(data.error || 'Error cargando estado de Combos');
+        if (_inicializandoPromise) {
+            await _inicializandoPromise;
+            if (!forzar) {
+                sincronizarBadgesPendientesGlobal();
+                renderizarEnContenedor(ESTADO_COMBOS.ultimoTargetId);
+                return;
             }
-            aplicarDatosEstado(data);
-            sincronizarBadgesPendientesGlobal();
-            renderizarEnContenedor(ESTADO_COMBOS.ultimoTargetId);
-        } catch (err) {
-            console.error('❌ [CombosPizarra] Error inicializando:', err);
-            const el = document.getElementById(ESTADO_COMBOS.ultimoTargetId);
-            if (el) {
-                el.innerHTML = `<div style="padding:22px; background:#1e293b; border:1px solid #ef4444; border-radius:10px; color:#fecaca;">⚠️ ${esc(err.message)}</div>`;
-            }
-        } finally {
-            ESTADO_COMBOS.cargando = false;
         }
+        ESTADO_COMBOS.cargando = true;
+        _inicializandoPromise = (async () => {
+            try {
+                const resp = await fetch('/api/produccion/nodos/combos/estado', { cache: 'no-store' });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) {
+                    throw new Error(data.error || 'Error cargando estado de Combos');
+                }
+                aplicarDatosEstado(data);
+                sincronizarBadgesPendientesGlobal();
+                renderizarEnContenedor(ESTADO_COMBOS.ultimoTargetId);
+            } catch (err) {
+                console.error('❌ [CombosPizarra] Error inicializando:', err);
+                const el = document.getElementById(ESTADO_COMBOS.ultimoTargetId);
+                if (el) {
+                    el.innerHTML = `<div style="padding:22px; background:#1e293b; border:1px solid #ef4444; border-radius:10px; color:#fecaca;">⚠️ ${esc(err.message)}</div>`;
+                }
+            } finally {
+                ESTADO_COMBOS.cargando = false;
+                _inicializandoPromise = null;
+            }
+        })();
+        return _inicializandoPromise;
     }
 
     function aplicarDatosEstado(data) {
@@ -324,7 +336,13 @@
         actualizarPanelRadiografiaComboDom();
     }
 
-    function cargarPropuestaComboEnMesa(propId) {
+    async function cargarPropuestaComboEnMesa(propId) {
+        const existeEnMemoria = (ESTADO_COMBOS.propuestas_combos || []).some(p => Number(p.id) === Number(propId));
+        if (!ESTADO_COMBOS.inicializado || !existeEnMemoria) {
+            await inicializar(ESTADO_COMBOS.ultimoTargetId || 'nodos-combos-subtab-mount', ESTADO_COMBOS.inicializado && !existeEnMemoria);
+        } else if (_inicializandoPromise) {
+            await _inicializandoPromise;
+        }
         const pr = ESTADO_COMBOS.propuestas_combos.find(p => Number(p.id) === Number(propId));
         if (!pr) return;
         ESTADO_COMBOS.propuestaActivaId = Number(pr.id);
@@ -340,10 +358,9 @@
         ESTADO_COMBOS.abreviaturaDefinicion = '';
         ESTADO_COMBOS.precioManualOverride = '';
         ESTADO_COMBOS.notasTecnicas = pr.comentario_gestor || '';
-        ESTADO_COMBOS.nodosHabilitadosIds = Array.from(new Set([
-            Number(pr.nodo_solicitante_id),
-            ...ESTADO_COMBOS.nodos_activos.map(n => Number(n.id))
-        ]));
+        ESTADO_COMBOS.nodosHabilitadosIds = pr.nodo_solicitante_id
+            ? [Number(pr.nodo_solicitante_id)]
+            : [];
         renderizarEnContenedor(ESTADO_COMBOS.ultimoTargetId);
     }
 
@@ -708,7 +725,7 @@
                     <div style="display:flex; flex-direction:column; gap:14px;">
                         <div style="background:#1e293b; border:1px solid #334155; border-radius:12px; padding:16px;">
                             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
-                                <div style="font-size:0.95rem; font-weight:800; color:#f8fafc;">
+                                <div data-testid="combos-titulo-modo" style="font-size:0.95rem; font-weight:800; color:#f8fafc;">
                                     ${ESTADO_COMBOS.catalogoEditandoId
                                         ? `✏️ Editando Combo Oficial [${esc(ESTADO_COMBOS.skuEditando)}]`
                                         : ESTADO_COMBOS.propuestaActivaId

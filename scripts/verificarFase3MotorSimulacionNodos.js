@@ -184,6 +184,40 @@ async function run() {
     let propFraccId = null;
     let propComboId = null;
     let propRechazoId = null;
+    let comboSkuCleanup = null;
+    let comboCatCleanupId = null;
+
+    const limpiarComboPruebaFase3 = async () => {
+        if (comboCatCleanupId) {
+            await db.query('DELETE FROM public.nodos_ofertas_gestor WHERE articulo_catalogo_id = $1::int', [comboCatCleanupId]).catch(() => {});
+        }
+        if (propComboId) {
+            await db.query('DELETE FROM public.nodos_propuestas_combos WHERE id = $1::int', [propComboId]).catch(() => {});
+        }
+        if (propFraccId) {
+            await db.query('DELETE FROM public.nodos_propuestas_fracciones WHERE id = $1::int', [propFraccId]).catch(() => {});
+        }
+        if (comboCatCleanupId) {
+            await db.query('DELETE FROM public.nodos_articulos_catalogo WHERE id = $1::int', [comboCatCleanupId]).catch(() => {});
+        }
+        if (comboSkuCleanup) {
+            await db.query('DELETE FROM public.bunker_combos_componentes WHERE combo_articulo_id = $1', [comboSkuCleanup]).catch(() => {});
+            await db.query('DELETE FROM public.bunker_margenes WHERE articulo_id = $1', [comboSkuCleanup]).catch(() => {});
+            await db.query('DELETE FROM public.bunker_lista_articulos WHERE articulo_numero = $1', [comboSkuCleanup]).catch(() => {});
+            await db.query('DELETE FROM public.stock_real_consolidado WHERE articulo_numero = $1', [comboSkuCleanup]).catch(() => {});
+            await db.query('DELETE FROM public.bunker_articulos WHERE articulo_id = $1', [comboSkuCleanup]).catch(() => {});
+            await db.query('DELETE FROM public.articulos WHERE numero = $1', [comboSkuCleanup]).catch(() => {});
+        }
+        await db.query(
+            `DELETE FROM public.bunker_relacion_atributo_principal
+             WHERE termino_id IN (SELECT id FROM public.bunker_diccionario WHERE UPPER(abreviatura) = 'MQTP9' OR termino ILIKE '%Cuatro y Tres QA%')`
+        ).catch(() => {});
+        await db.query(
+            `DELETE FROM public.bunker_diccionario WHERE UPPER(abreviatura) = 'MQTP9' OR termino ILIKE '%Cuatro y Tres QA%'`
+        ).catch(() => {});
+        comboCatCleanupId = null;
+        comboSkuCleanup = null;
+    };
 
     try {
         // =====================================================================
@@ -485,9 +519,10 @@ async function run() {
         console.log('✅ 4. Perfil LOCALES (Ágape): retiro en local + validación QR SIM-NB-*-H1 + cierre SIM-LIQ-* verificados.');
 
         // =====================================================================
-        // BLOQUE 5: Propuestas Simuladas Fracción (SIM-PROP-*) y Combo (SIM-CMB-*) -> APROBADA_SIMULADA
+        // BLOQUE 5: Propuestas Reales en MODO_PRUEBA (PROP-NB-* y PROP-CMB-*)
+        // Descarte sin crear SKU + Aprobación real con habilitación solo al nodo
+        // solicitante + Supervivencia garantizada al pasar a ACTIVO
         // =====================================================================
-        // Elegir un ingrediente habilitado y peso no ocupado
         const ingSugList = await nodosService.obtenerCatalogoIngredientesSolicitablesGestor();
         assert.ok(ingSugList.length > 0, 'Debe existir al menos un ingrediente solicitable');
         let ingIdElegido = Number(ingSugList[0].id);
@@ -512,38 +547,22 @@ async function run() {
             ingrediente_sugerido_id: ingIdElegido,
             kilos_sugeridos: kilosElegido,
             precio_objetivo_vecino: 9900,
-            comentario_gestor: 'Fracción prueba Fase 3',
+            comentario_gestor: 'Fracción ensayo Fase 3',
             tipo_solicitud: 'NUEVA_FRACCION'
         });
         propFraccId = Number(propFracc.id);
-        assert.strictEqual(propFracc.es_simulacion, true);
-        assert.ok(String(propFracc.codigo_propuesta || '').startsWith('SIM-PROP-'));
+        assert.strictEqual(propFracc.es_simulacion, false);
+        assert.ok(String(propFracc.codigo_propuesta || '').startsWith('PROP-NB-'));
 
-        const resPropFracc = await nodosSimulacionService.cotizarYAprobarPropuestaFraccionSimulada(propFraccId, {
-            margen_gestor_pct: 32
-        }, { origen: 'ADMIN' });
-        assert.strictEqual(resPropFracc.propuesta.estado, 'APROBADA_SIMULADA');
-        assert.strictEqual(resPropFracc.propuesta.articulo_catalogo_id, null);
-        assert.ok(resPropFracc.cotizacion_simulada.precio_base_nodo_final > 0);
-        assert.ok(resPropFracc.cotizacion_simulada.precio_sugerido_vecino > resPropFracc.cotizacion_simulada.precio_base_nodo_final);
-        assert.ok(resPropFracc.cotizacion_simulada.ganancia_neta_estimada_unidad > 0);
-
-        // También probar 1 rechazo simulado
-        const propRech = await nodosService.crearPropuestaFraccion({
-            nodo_solicitante_id: NODO_VECINOS.id,
-            ingrediente_sugerido_id: ingIdElegido,
-            kilos_sugeridos: 0.43,
-            comentario_gestor: 'Fracción rechazo simulado',
-            tipo_solicitud: 'NUEVA_FRACCION'
+        // Descartar solicitud de ensayo sin crear SKU en Búnker/Catálogo
+        const resDescFracc = await nodosService.anularODescartarPropuestaFraccion(propFraccId, {
+            origen: 'ADMIN',
+            motivo: 'Peso experimental descartado en Modo Prueba'
         });
-        propRechazoId = Number(propRech.id);
-        const resRech = await nodosSimulacionService.cotizarYAprobarPropuestaFraccionSimulada(propRechazoId, {
-            accion: 'RECHAZAR',
-            motivo: 'Peso experimental descartado'
-        }, { origen: 'ADMIN' });
-        assert.strictEqual(resRech.propuesta.estado, 'RECHAZADA_SIMULADA');
+        assert.strictEqual(resDescFracc.estado, 'DESCARTADA');
+        assert.strictEqual(resDescFracc.articulo_catalogo_id, null);
 
-        // Elegir un par de SKUs para un combo cuya firma no exista todavía
+        // Solicitar un Combo real desde MODO_PRUEBA (PROP-CMB-*)
         const compRes = await db.query(
             `SELECT nac.id AS cat_id, nac.sku_nodo
              FROM public.nodos_articulos_catalogo nac
@@ -560,41 +579,54 @@ async function run() {
         const propCmb = await combosCompuestosService.crearPropuestaComboGestor({
             nodo_solicitante_id: NODO_VECINOS.id,
             items: itemsComboPayload,
-            alias_vidriera_sugerido: 'Combo Practica Fase Tres',
+            alias_vidriera_sugerido: 'Combo Practica Real Persiste',
             precio_objetivo_vecino: 0
         });
         propComboId = Number(propCmb.id);
-        assert.strictEqual(propCmb.es_simulacion, true);
-        assert.ok(String(propCmb.codigo_propuesta || '').startsWith('SIM-CMB-'));
+        assert.strictEqual(propCmb.es_simulacion, false);
+        assert.ok(String(propCmb.codigo_propuesta || '').startsWith('PROP-CMB-'));
 
-        const resPropCmb = await nodosSimulacionService.cotizarYAprobarPropuestaComboSimulada(propComboId, {
-            margen_gestor_pct: 28
-        }, { origen: 'ADMIN' });
-        assert.strictEqual(resPropCmb.propuesta.estado, 'APROBADA_SIMULADA');
-        assert.strictEqual(resPropCmb.propuesta.articulo_catalogo_id, null);
-        assert.strictEqual(resPropCmb.propuesta.combo_sku_creado, null);
-        assert.ok(resPropCmb.cotizacion_simulada.precio_base_nodo_final > 0);
-        assert.ok(resPropCmb.cotizacion_simulada.ganancia_neta_estimada_unidad > 0);
-        assert.strictEqual(resPropCmb.cotizacion_simulada.componentes.length, 2);
+        // Verificar que la solicitud real entra en el contador oficial de pendientes de Pizarra
+        const escPendRes = await require('../src/produccion/services/nodosGobernanzaEscalableService').obtenerSolicitudesNodosEscalable({ estado: 'PENDIENTE_COTIZACION' });
+        assert.ok((escPendRes.propuestas_combos || []).some(c => Number(c.id) === propComboId && c.nodo_modo_prueba === true), 'Combo pedido en MODO_PRUEBA debe entrar al circuito real de Pizarra');
 
-        // Confirmar que portal Gestor expone simulacion_cotizacion_json y la vidriera no inyecta ítems virtuales
+        // Aprobar por circuito real habilitando ÚNICAMENTE al nodo solicitante (Nivel 2) y sin publicar en otros
+        const resCmbReal = await combosCompuestosService.cotizarYAprobarCombo({
+            propuesta_combo_id: propComboId,
+            definicion_combo: 'Mix Cuatro y Tres QA Persiste',
+            abreviatura_definicion: 'MQTP9',
+            margen_lamda_pct: 25,
+            nodos_habilitados_ids: [NODO_VECINOS.id],
+            nodos_publicados_ids: [NODO_VECINOS.id]
+        });
+        const comboSkuAprobado = String(resCmbReal?.sku_oficial || '');
+        const comboCatAprobadoId = Number(resCmbReal?.catalogo?.id || 0);
+        comboSkuCleanup = comboSkuAprobado;
+        comboCatCleanupId = comboCatAprobadoId;
+        assert.ok(comboSkuAprobado && comboCatAprobadoId > 0, 'cotizarYAprobarCombo debe aprobar solicitud real hecha en MODO_PRUEBA');
+
+        const ofCmbRes = await db.query(
+            `SELECT nodo_id, habilitado_lamda, publicado_tienda
+             FROM public.nodos_ofertas_gestor
+             WHERE articulo_catalogo_id = $1::int`,
+            [comboCatAprobadoId]
+        );
+        const ofSol = ofCmbRes.rows.find(r => Number(r.nodo_id) === NODO_VECINOS.id);
+        const ofOtrosPub = ofCmbRes.rows.filter(r => Number(r.nodo_id) !== NODO_VECINOS.id && (r.habilitado_lamda || r.publicado_tienda));
+        assert.ok(ofSol && ofSol.habilitado_lamda === true && ofSol.publicado_tienda === true, 'Combo debe quedar activo/comprable en el nodo solicitante');
+        assert.strictEqual(ofOtrosPub.length, 0, 'Combo aprobado para nodo solicitante NO debe habilitarse/publicarse en otros nodos');
+
+        // Verificar que se ve APROBADA y comprable en el portal del nodo en prueba
         const portalGestor = await nodosService.obtenerDatosPortalNodo(NODO_VECINOS.slug, null, { vista: 'gestor' });
         const fraccEnPortal = (portalGestor.propuestas_nodo || []).find(x => Number(x.id) === propFraccId);
         const cmbEnPortal = (portalGestor.propuestas_combos_nodo || []).find(x => Number(x.id) === propComboId);
-        assert.strictEqual(fraccEnPortal?.estado, 'APROBADA_SIMULADA');
-        assert.ok(fraccEnPortal?.simulacion_cotizacion_json?.precio_base_nodo_final > 0);
-        assert.strictEqual(cmbEnPortal?.estado, 'APROBADA_SIMULADA');
-        assert.ok(cmbEnPortal?.simulacion_cotizacion_json?.precio_base_nodo_final > 0);
-        assert.strictEqual((portalGestor.ofertas_publicadas || []).filter(o => String(o.sku_nodo || '').startsWith('SIM-')).length, 0);
-
-        const postPropMetrics = await capturarBaselineGlobal();
-        for (const k of ['bunker_articulos', 'articulos', 'recetas', 'bunker_combos_componentes', 'nodos_articulos_catalogo', 'nodos_ofertas_gestor', 'bunker_diccionario', 'bunker_relacion_atributo_principal']) {
-            assert.strictEqual(postPropMetrics[k], base[k], `Propuestas simuladas no deben alterar tabla maestra ${k}`);
-        }
-        console.log('✅ 5. Propuestas SIM-PROP-* y SIM-CMB-* aprobadas (APROBADA_SIMULADA) con 0% mutación en Catálogo Maestro/Búnker.');
+        assert.strictEqual(fraccEnPortal?.estado, 'DESCARTADA');
+        assert.strictEqual(cmbEnPortal?.estado, 'APROBADA');
+        assert.strictEqual(cmbEnPortal?.combo_sku_creado, comboSkuAprobado);
+        console.log('✅ 5. Propuestas PROP-NB-* y PROP-CMB-* reales en MODO_PRUEBA (descarte + aprobación exclusiva nodo solicitante) verificadas.');
 
         // =====================================================================
-        // BLOQUE 6: Reset MODO_PRUEBA -> ACTIVO en los 3 Nodos + Paridad Matemática 100%
+        // BLOQUE 6: Reset MODO_PRUEBA -> ACTIVO (SIM-* purgados, propuestas y combo real PERSISTEN)
         // =====================================================================
         for (const n of [NODO_VECINOS, NODO_REDES, NODO_LOCALES]) {
             const resetRes = await nodosService.cambiarModoPruebaNodo(n.id, {
@@ -606,6 +638,22 @@ async function run() {
             assert.strictEqual(resetRes.ok, true);
             assert.strictEqual(resetRes.modo_prueba, false);
         }
+
+        // Confirmar que las propuestas y el combo real aprobado SOBREVIVIERON a la purga MODO_PRUEBA -> ACTIVO
+        const survRes = await db.query(`
+            SELECT
+                (SELECT estado FROM public.nodos_propuestas_fracciones WHERE id = $1::int) AS est_fracc,
+                (SELECT estado FROM public.nodos_propuestas_combos WHERE id = $2::int) AS est_cmb,
+                (SELECT COUNT(*)::int FROM public.nodos_ofertas_gestor WHERE nodo_id = $3::int AND articulo_catalogo_id = $4::int AND publicado_tienda = true) AS of_surv
+        `, [propFraccId, propComboId, NODO_VECINOS.id, comboCatAprobadoId]);
+        assert.strictEqual(survRes.rows[0].est_fracc, 'DESCARTADA');
+        assert.strictEqual(survRes.rows[0].est_cmb, 'APROBADA');
+        assert.strictEqual(survRes.rows[0].of_surv, 1, 'Combo aprobado durante MODO_PRUEBA debe sobrevivir intacto al pasar a ACTIVO');
+
+        // Limpiar SKU de prueba del combo para validar paridad matemática exacta vs baseline
+        await limpiarComboPruebaFase3();
+        propFraccId = null;
+        propComboId = null;
 
         const [
             pedSimRem, canSimRem, liqSimRem, movSimRem, pfSimRem, pcSimRem, otpSimRem
@@ -630,7 +678,7 @@ async function run() {
         for (const [k, v] of Object.entries(base)) {
             assert.strictEqual(postGlobal[k], v, `Delta inesperado en ${k}: esperado ${v}, actual ${postGlobal[k]}`);
         }
-        console.log('✅ 6. Reset MODO_PRUEBA -> ACTIVO en 3 Nodos + 0% delta matemático en LAMDA verificado.');
+        console.log('✅ 6. Reset MODO_PRUEBA -> ACTIVO (SIM-* en 0, propuestas/combos reales persistieron) + 0% delta matemático en LAMDA verificado.');
     } finally {
         await new Promise((r) => server.close(r)).catch(() => {});
         for (const n of [NODO_VECINOS, NODO_REDES, NODO_LOCALES]) {
@@ -646,6 +694,7 @@ async function run() {
             }
             await db.query('UPDATE public.nodos_maestro SET modo_prueba = $2 WHERE id = $1::int', [n.id, origMp]).catch(() => {});
         }
+        await limpiarComboPruebaFase3();
         await db.query('DELETE FROM public.nodos_vecinos WHERE telefono_normalizado = ANY($1::text[])', [TEST_TELS]).catch(() => {});
         await db.query('DELETE FROM public.nodos_propuestas_fracciones WHERE id = ANY($1::int[])', [[propFraccId, propRechazoId].filter(Boolean)]).catch(() => {});
         await db.query('DELETE FROM public.nodos_propuestas_combos WHERE id = ANY($1::int[])', [[propComboId].filter(Boolean)]).catch(() => {});

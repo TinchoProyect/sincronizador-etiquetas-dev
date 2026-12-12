@@ -202,6 +202,8 @@ async function run() {
     let serverProc = null;
     let startedServer = false;
     let browser = null;
+    let propFraccIdCleanup = null;
+    let propComboIdCleanup = null;
 
     try {
         await limpiarQaFixtures();
@@ -331,6 +333,8 @@ async function run() {
             [NODOS.paraiso.id, QA_TELS[1]]
         );
         const { propFraccId, propComboId } = await crearPropuestasSimuladas(NODOS.paraiso.id);
+        propFraccIdCleanup = propFraccId;
+        propComboIdCleanup = propComboId;
         const pedManso = await crearPedidoSimuladoDirecto({
             nodoId: NODOS.manso.id,
             slug: 'manso',
@@ -467,45 +471,95 @@ async function run() {
         attachListeners(pPiz, 'pizarra-nodos');
 
         await pPiz.goto(`${BASE_URL}/pages/pizarra-simulacion.html?tab=nodos&subtab=solicitudes`, { waitUntil: 'networkidle2' });
-        await pPiz.waitForSelector(`[data-testid="badge-pizarra-sim-fraccion-${propFraccId}"]`, { visible: true, timeout: 20000 });
-        await pPiz.waitForSelector(`[data-testid="badge-pizarra-sim-combo-${propComboId}"]`, { visible: true, timeout: 10000 });
+        await pPiz.waitForSelector(`[data-testid="badge-pizarra-prelanzamiento-fraccion-${propFraccId}"]`, { visible: true, timeout: 20000 });
+        await pPiz.waitForSelector(`[data-testid="badge-pizarra-prelanzamiento-combo-${propComboId}"]`, { visible: true, timeout: 10000 });
         await verificarSinOverflow(pPiz, 'pizarra-simulacion solicitudes 1280');
 
-        await pPiz.click(`[data-testid="btn-pizarra-aprobar-sim-fraccion-${propFraccId}"]`);
+        // 3a. Cargar Fracción en Mesa -> verificar que pre-tilda ÚNICAMENTE el nodo solicitante
+        await pPiz.click(`[data-testid="btn-pizarra-cotizar-fraccion-${propFraccId}"]`);
+        await pPiz.waitForFunction(
+            () => document.querySelectorAll('input[onchange*="toggleDestinoEntradaA"]').length >= 4,
+            { timeout: 15000 }
+        );
+        const preSelFracc = await pPiz.evaluate((pidSolicitante) => {
+            const cbsHab = Array.from(document.querySelectorAll('input[onchange*="toggleDestinoEntradaA"]')).filter((cb) =>
+                String(cb.getAttribute('onchange') || '').includes("'hab'")
+            );
+            const checkedIds = cbsHab
+                .filter((cb) => cb.checked)
+                .map((cb) => {
+                    const m = String(cb.getAttribute('onchange') || '').match(/toggleDestinoEntradaA\((\d+)/);
+                    return m ? Number(m[1]) : 0;
+                })
+                .filter((x) => x > 0);
+            const cbsPub = Array.from(document.querySelectorAll('input[onchange*="toggleDestinoEntradaA"]')).filter((cb) =>
+                String(cb.getAttribute('onchange') || '').includes("'pub'")
+            );
+            const pubCheckedCnt = cbsPub.filter((cb) => cb.checked).length;
+            return { checkedIds, pubCheckedCnt, tieneOtrosNodos: cbsHab.length >= 2, expectedId: Number(pidSolicitante) };
+        }, NODOS.paraiso.id);
+        assert.ok(preSelFracc.tieneOtrosNodos, 'Deben existir múltiples nodos visibles en Nivel 2');
+        assert.deepStrictEqual(preSelFracc.checkedIds, [NODOS.paraiso.id], 'Fracción pedida en MODO_PRUEBA debe pre-tildar ÚNICAMENTE al nodo solicitante');
+        assert.strictEqual(preSelFracc.pubCheckedCnt, 0, 'No debe pre-tildar publicación inmediata');
+
+        // 3b. Volver a Solicitudes -> cargar Combo en Mesa -> verificar pre-selección exclusiva del solicitante
+        await pPiz.click('[data-testid="tab-nodos-entrada-b"]');
+        await pPiz.waitForSelector(`[data-testid="btn-pizarra-cotizar-combo-${propComboId}"]`, { visible: true, timeout: 15000 });
+        await pPiz.click(`[data-testid="btn-pizarra-cotizar-combo-${propComboId}"]`);
+        await pPiz.waitForFunction(
+            (cid) => {
+                const t = document.querySelector('[data-testid="combos-titulo-modo"]')?.textContent || '';
+                const cbs = document.querySelectorAll('input[onchange*="CombosPizarra.toggleNodoDestino"]');
+                return t.includes(`Solicitud #${cid}`) && cbs.length >= 2;
+            },
+            { timeout: 15000 },
+            propComboId
+        );
+        const preSelCombo = await pPiz.evaluate(() => {
+            const cbs = Array.from(document.querySelectorAll('input[onchange*="CombosPizarra.toggleNodoDestino"]'));
+            const checkedIds = cbs
+                .filter((cb) => cb.checked)
+                .map((cb) => {
+                    const m = String(cb.getAttribute('onchange') || '').match(/toggleNodoDestino\((\d+)/);
+                    return m ? Number(m[1]) : 0;
+                })
+                .filter((x) => x > 0);
+            return { checkedIds, totalNodos: cbs.length };
+        });
+        assert.ok(preSelCombo.totalNodos >= 2, 'Deben listarse múltiples nodos para habilitar combo');
+        assert.deepStrictEqual(preSelCombo.checkedIds, [NODOS.paraiso.id], 'Combo pedido debe pre-tildar ÚNICAMENTE al nodo solicitante');
+
+        // 3c. Volver a Solicitudes -> Descartar Combo desde botón de tarjeta sin crear SKU en Búnker
+        await pPiz.click('[data-testid="tab-nodos-entrada-b"]');
+        await pPiz.waitForSelector(`[data-testid="btn-pizarra-descartar-combo-${propComboId}"]`, { visible: true, timeout: 15000 });
+        await pPiz.evaluate((cid) => {
+            const b = document.querySelector(`[data-testid="btn-pizarra-descartar-combo-${cid}"]`);
+            if (b) b.scrollIntoView({ block: 'center', behavior: 'instant' });
+        }, propComboId);
+        await pPiz.click(`[data-testid="btn-pizarra-descartar-combo-${propComboId}"]`);
         await pPiz.waitForSelector('.swal2-confirm', { visible: true, timeout: 10000 });
         await pPiz.click('.swal2-confirm');
         await pPiz.waitForFunction(() => !document.querySelector('.swal2-container'), { timeout: 10000 }).catch(() => {});
-        await pPiz.waitForSelector(`[data-testid="desglose-pizarra-sim-fraccion-${propFraccId}"]`, { visible: true, timeout: 15000 });
-
-        await pPiz.evaluate(() => window.NodosPizarra.cambiarFiltroSolicitudes('filtroSolicitudesEstado', 'PENDIENTE_COTIZACION'));
-        await pPiz.waitForSelector(`[data-testid="btn-pizarra-aprobar-sim-combo-${propComboId}"]`, { visible: true, timeout: 15000 });
-        await pPiz.evaluate((cid) => {
-            const b = document.querySelector(`[data-testid="btn-pizarra-aprobar-sim-combo-${cid}"]`);
-            if (b) b.scrollIntoView({ block: 'center', behavior: 'instant' });
-        }, propComboId);
-        await pPiz.click(`[data-testid="btn-pizarra-aprobar-sim-combo-${propComboId}"]`);
-        await pPiz.waitForSelector('.swal2-container #swal-sim-margen', { visible: true, timeout: 10000 });
-        await pPiz.click('.swal2-confirm');
-        await pPiz.waitForFunction(() => !document.querySelector('.swal2-container'), { timeout: 10000 }).catch(() => {});
-        await pPiz.waitForSelector(`[data-testid="desglose-pizarra-sim-combo-${propComboId}"]`, { visible: true, timeout: 15000 }).catch(async (err) => {
-            const diagPiz = await pPiz.evaluate(() => ({
-                swalTitle: document.querySelector('.swal2-title')?.textContent || '',
-                swalHtml: document.querySelector('.swal2-html-container')?.textContent || '',
-                body: (document.body.innerText || '').slice(0, 600)
-            })).catch(() => null);
-            console.error('DIAG Pizarra combo:', JSON.stringify({ diagPiz, httpErrors, consoleErrors, pageErrors }, null, 2));
-            throw err;
-        });
+        await pPiz.waitForFunction(
+            (cid) => !document.querySelector(`[data-testid="card-pizarra-combo-${cid}"]`) || document.querySelector(`[data-testid="card-pizarra-combo-${cid}"]`)?.textContent?.includes('DESCARTADA'),
+            { timeout: 15000 },
+            propComboId
+        );
         await pPiz.close();
 
-        const postPizarraRes = await db.query(`
-            SELECT
-                (SELECT COUNT(*)::int FROM public.bunker_articulos) AS ba,
-                (SELECT COUNT(*)::int FROM public.nodos_articulos_catalogo) AS nac,
-                (SELECT COUNT(*)::int FROM public.bunker_combos_componentes) AS bcc
-        `);
-        assert.deepStrictEqual(postPizarraRes.rows[0], basePiz, 'Aprobación simulada en Pizarra NO debe mutar Búnker ni Catálogo ni Combos');
-        console.log('✅ QA 3 (Pizarra de Nodos): Fracción y combo APROBADA_SIMULADA con 0% mutación en Búnker.');
+        const [postPizarraRes, cmbDescRes] = await Promise.all([
+            db.query(`
+                SELECT
+                    (SELECT COUNT(*)::int FROM public.bunker_articulos) AS ba,
+                    (SELECT COUNT(*)::int FROM public.nodos_articulos_catalogo) AS nac,
+                    (SELECT COUNT(*)::int FROM public.bunker_combos_componentes) AS bcc
+            `),
+            db.query('SELECT estado, es_simulacion FROM public.nodos_propuestas_combos WHERE id = $1::int', [propComboId])
+        ]);
+        assert.deepStrictEqual(postPizarraRes.rows[0], basePiz, 'Descartar/inspeccionar en Pizarra NO debe crear SKUs');
+        assert.strictEqual(cmbDescRes.rows[0]?.estado, 'DESCARTADA');
+        assert.strictEqual(cmbDescRes.rows[0]?.es_simulacion, false);
+        console.log('✅ QA 3 (Pizarra de Nodos): Pre-tildado exclusivo del solicitante + descarte combo sin SKU OK.');
 
         // =====================================================================
         // 4. /centro-nodos Modal "🚀 Pasar a ACTIVO" (1280x800 y 390x844) + Purga BD
@@ -523,9 +577,11 @@ async function run() {
         const infoModal = await pCentro.evaluate(() => ({
             peds: Number(document.querySelector('[data-testid="resumen-purga-pedidos"]')?.textContent || '0'),
             chkChecked: Boolean(document.querySelector('[data-testid="chk-conservar-vecinos-verificados"]')?.checked),
-            listaText: document.querySelector('[data-testid="lista-complices-verificados"]')?.textContent || ''
+            listaText: document.querySelector('[data-testid="lista-complices-verificados"]')?.textContent || '',
+            notaConserva: document.querySelector('[data-testid="nota-conserva-catalogo-lanzamiento"]')?.textContent || ''
         }));
         assert.ok(infoModal.peds >= 1, 'Resumen purga debe contabilizar al menos 1 pedido simulado');
+        assert.ok(infoModal.notaConserva.includes('presentaciones y combos aprobados'), 'Modal debe aclarar que presentaciones y combos aprobados persisten');
         assert.strictEqual(infoModal.chkChecked, true, 'Checkbox conservar amigos cómplices debe venir marcado por defecto');
         assert.ok(infoModal.listaText.includes('Amigo Cómplice Cinco') && infoModal.listaText.includes(QA_TELS[0]), 'Debe listar al amigo cómplice verificado');
 
@@ -543,8 +599,10 @@ async function run() {
                 (SELECT COUNT(*)::int FROM public.nodos_movimientos_cta_cte WHERE nodo_id = $1::int AND es_simulacion = true) AS sim_movs,
                 (SELECT COUNT(*)::int FROM public.nodos_propuestas_fracciones WHERE nodo_solicitante_id = $1::int AND es_simulacion = true) AS sim_props,
                 (SELECT COUNT(*)::int FROM public.nodos_propuestas_combos WHERE nodo_solicitante_id = $1::int AND es_simulacion = true) AS sim_cmbs,
+                (SELECT COUNT(*)::int FROM public.nodos_propuestas_fracciones WHERE id = $2::int) AS prop_real_surv,
+                (SELECT COUNT(*)::int FROM public.nodos_propuestas_combos WHERE id = $3::int) AS cmb_real_surv,
                 (SELECT COUNT(*)::int FROM public.nodos_ofertas_gestor WHERE nodo_id = $1::int) AS ofertas_cnt
-        `, [NODOS.paraiso.id]);
+        `, [NODOS.paraiso.id, propFraccId, propComboId]);
         const rowA = auditDb.rows[0];
         assert.strictEqual(rowA.mp, false);
         assert.strictEqual(rowA.sim_peds, 0);
@@ -553,6 +611,8 @@ async function run() {
         assert.strictEqual(rowA.sim_movs, 0);
         assert.strictEqual(rowA.sim_props, 0);
         assert.strictEqual(rowA.sim_cmbs, 0);
+        assert.strictEqual(rowA.prop_real_surv, 1, 'Propuesta real PROP-NB-* debe sobrevivir al pasar a ACTIVO');
+        assert.strictEqual(rowA.cmb_real_surv, 1, 'Propuesta combo real PROP-CMB-* debe sobrevivir al pasar a ACTIVO');
         assert.strictEqual(rowA.ofertas_cnt, baselineOfertasParaiso, 'Catálogo/ofertas del Nodo deben permanecer 100% intactos');
 
         const vecPost = await db.query(
@@ -574,6 +634,12 @@ async function run() {
         console.log('🎉 QA VISUAL FASE 5 COMPLETADO: 0 errores JS, 0 pageerror, 0 HTTP >= 400 y 0 overflow horizontal.');
     } finally {
         if (browser) await browser.close().catch(() => {});
+        if (propFraccIdCleanup) {
+            await db.query('DELETE FROM public.nodos_propuestas_fracciones WHERE id = $1::int', [propFraccIdCleanup]).catch(() => {});
+        }
+        if (propComboIdCleanup) {
+            await db.query('DELETE FROM public.nodos_propuestas_combos WHERE id = $1::int', [propComboIdCleanup]).catch(() => {});
+        }
         await limpiarQaFixtures().catch((e) => console.error('Cleanup error:', e));
         if (startedServer && serverProc) {
             try { serverProc.kill(); } catch (_) {}

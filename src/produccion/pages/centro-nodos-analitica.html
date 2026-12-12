@@ -5366,13 +5366,13 @@
               <div>• Canastos <code>SIM-CAN-*</code>: <strong>${Number(c.canastos || 0)}</strong></div>
               <div>• Liquidaciones <code>SIM-LIQ-*</code>: <strong>${Number(c.liquidaciones || 0)}</strong></div>
               <div>• Movimientos Cta. Cte.: <strong>${totalMovCc}</strong></div>
-              <div>• Propuestas simuladas: <strong>${totalProps}</strong></div>
+              ${totalProps > 0 ? `<div>• Propuestas simuladas históricas: <strong>${totalProps}</strong></div>` : ''}
               <div>• Archivos/comprobantes sim.: <strong>${totalArch}</strong></div>
               <div>• Telemetría / carritos sim.: <strong>${Number(c.eventos_telemetria || 0)} / ${Number(c.carritos_activos || 0)}</strong></div>
               <div>• Códigos OTP de prueba: <strong>${Number(c.codigos_otp || 0)}</strong></div>
             </div>
-            <div style="margin-top:8px; padding-top:7px; border-top:1px dashed #cbd5e1; color:#047857; font-weight:800;">
-              ✓ El Nodo queda en <strong>$0,00</strong> con su catálogo, precios, márgenes, ventanas y branding 100% intactos.
+            <div data-testid="nota-conserva-catalogo-lanzamiento" style="margin-top:8px; padding-top:7px; border-top:1px dashed #cbd5e1; color:#047857; font-weight:800;">
+              ✓ El Nodo queda en <strong>$0,00</strong> conservando intactos su catálogo, presentaciones y combos aprobados, fotos, precios, márgenes, ventanas y branding.
             </div>
           </div>
 

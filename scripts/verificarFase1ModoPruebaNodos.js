@@ -79,6 +79,7 @@ async function run() {
     const TEL_NO_VERIF = '2219991101';
     const TEL_VERIF = '2219991102';
     let vecinoVerifIdTemp = null;
+    let propRealFraccId = null;
     let pedidoSimId = null;
 
     const base = await capturarBaseline(NODO_ID, SKU, CAT_ID);
@@ -235,24 +236,36 @@ async function run() {
         assert.strictEqual(csvTexto.includes(String(ped.codigo_pedido)), false, 'exportarCsvPreimposicionFulfillment no debe incluir pedidos simulados');
         console.log('✅ 6. Cortafuego Paquetería (Zipnova / Paqar / Andreani / CSV) verificado.');
 
-        // 7. Propuestas simuladas bloqueadas de mutar Catálogo Maestro real
-        const propSim = await nodosService.crearPropuestaFraccion({
+        // 7. Propuestas creadas en MODO_PRUEBA son REALES (PROP-NB-*, es_simulacion = false)
+        // mientras que filas simuladas históricas (es_simulacion = true) siguen bloqueadas de mutar el Catálogo Maestro real.
+        const propReal = await nodosService.crearPropuestaFraccion({
             nodo_solicitante_id: NODO_ID,
             ingrediente_sugerido_id: 150,
             kilos_sugeridos: 0.777,
-            comentario_gestor: 'Prueba E2E'
+            comentario_gestor: 'Prueba Real en Modo Prueba E2E'
         });
-        assert.strictEqual(propSim.es_simulacion, true);
-        assert.ok(String(propSim.codigo_propuesta).startsWith('SIM-PROP-'));
+        propRealFraccId = Number(propReal.id);
+        assert.strictEqual(propReal.es_simulacion, false, 'Propuesta en MODO_PRUEBA debe nacer con es_simulacion = false');
+        assert.ok(String(propReal.codigo_propuesta).startsWith('PROP-NB-'), 'Debe usar numeración real PROP-NB-');
+
+        // Simular fila histórica es_simulacion = true para verificar que el cortafuego legacy permanece blindado
+        const propLegacySimRes = await db.query(
+            `INSERT INTO public.nodos_propuestas_fracciones (
+                codigo_propuesta, nodo_solicitante_id, nombre_sugerido, flujo_sugerido,
+                ingrediente_sugerido_id, kilos_sugeridos, estado, es_simulacion
+             ) VALUES ('SIM-PROP-LEG-999', $1::int, 'Legacy Sandbox Test', 2, 150, 0.778, 'PENDIENTE_COTIZACION', true)
+             RETURNING id`,
+            [NODO_ID]
+        );
         let rechazoPropReal = false;
         try {
-            await nodosService.cotizarYAprobarArticuloNodo({ propuesta_id: propSim.id, sku_nodo: SKU });
+            await nodosService.cotizarYAprobarArticuloNodo({ propuesta_id: propLegacySimRes.rows[0].id, sku_nodo: SKU });
         } catch (e) {
             rechazoPropReal = /Modo Prueba|Sandbox/i.test(e.message);
         }
-        assert.strictEqual(rechazoPropReal, true, 'cotizarYAprobarArticuloNodo debe rechazar propuestas simuladas');
+        assert.strictEqual(rechazoPropReal, true, 'cotizarYAprobarArticuloNodo debe seguir rechazando filas legacy es_simulacion = true');
 
-        // Propuesta de combo simulado rechazada en aprobación real
+        // Propuesta de combo legacy simulado rechazada en aprobación real
         const seqCmb = await db.query(
             `INSERT INTO public.nodos_propuestas_combos (codigo_propuesta, nodo_solicitante_id, firma_composicion, estado, es_simulacion)
              VALUES ('SIM-CMB-TEST-999', $1::int, 'SIM-TEST-FIRMA-999', 'PENDIENTE_COTIZACION', true)
@@ -265,8 +278,8 @@ async function run() {
         } catch (e) {
             rechazoComboReal = /Modo Prueba|Sandbox/i.test(e.message);
         }
-        assert.strictEqual(rechazoComboReal, true, 'cotizarYAprobarCombo debe rechazar propuestas combo simuladas');
-        console.log('✅ 7. Cortafuego de Propuestas y Combos en Catálogo Maestro verificado.');
+        assert.strictEqual(rechazoComboReal, true, 'cotizarYAprobarCombo debe seguir rechazando filas legacy es_simulacion = true');
+        console.log('✅ 7. Propuestas reales en MODO_PRUEBA + cortafuego de filas simuladas legacy verificado.');
 
         // 8. Telemetría / Analítica / B2C exclusión KPIs reales
         await nodosAnaliticaService.registrarEventoTelemetriaTienda(NODO_SLUG, {
@@ -322,6 +335,11 @@ async function run() {
         const vNoVerifPost = await db.query('SELECT id FROM public.nodos_vecinos WHERE nodo_id = $1::int AND telefono_normalizado = $2', [NODO_ID, TEL_NO_VERIF]);
         assert.strictEqual(vNoVerifPost.rowCount, 0);
 
+        // Verificar que la propuesta real creada durante MODO_PRUEBA sobrevivió a la purga
+        const propRealPost = await db.query('SELECT id, codigo_propuesta, es_simulacion FROM public.nodos_propuestas_fracciones WHERE id = $1::int', [propRealFraccId]);
+        assert.strictEqual(propRealPost.rowCount, 1, 'Propuesta real PROP-NB-* creada en MODO_PRUEBA debe sobrevivir al pasar a ACTIVO');
+        assert.strictEqual(propRealPost.rows[0].es_simulacion, false);
+
         const postResumen = await nodosService.obtenerResumenPurgaModoPruebaNodo(NODO_ID);
         for (const [k, cnt] of Object.entries(postResumen.conteos)) {
             assert.strictEqual(cnt, 0, `Debe quedar 0 en conteo post-purga '${k}', quedó ${cnt}`);
@@ -343,6 +361,9 @@ async function run() {
         assert.strictEqual(finalBase.catalogo_cnt, base.catalogo_cnt, 'Delta nodos_articulos_catalogo !== 0 (catálogo debe preservarse intacto)');
         console.log('✅ 9. Reset atómico y paridad matemática 100% verificados (0% fuga hacia LAMDA real).');
     } finally {
+        if (propRealFraccId) {
+            await db.query('DELETE FROM public.nodos_propuestas_fracciones WHERE id = $1::int', [propRealFraccId]).catch(() => {});
+        }
         await db.query(
             'DELETE FROM public.nodos_auth_otp WHERE nodo_id = $1::int AND telefono_normalizado = ANY($2::text[])',
             [NODO_ID, [TEL_NO_VERIF, TEL_VERIF]]

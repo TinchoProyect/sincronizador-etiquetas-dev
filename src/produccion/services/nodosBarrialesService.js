@@ -10080,14 +10080,9 @@ async function crearPropuestaFraccion(payload = {}) {
         }
     }
 
-    let esSimulacionProp = false;
-    if (nodoId) {
-        const nmModoRes = await db.query(
-            'SELECT COALESCE(modo_prueba, false) AS modo_prueba FROM public.nodos_maestro WHERE id = $1::int LIMIT 1',
-            [nodoId]
-        );
-        esSimulacionProp = Boolean(nmModoRes.rows[0]?.modo_prueba);
-    }
+    // Toda solicitud de fracción/presentación ingresa siempre por el circuito real (es_simulacion = false)
+    // para que, tras aprobación de LAMDA, persista en catálogo y tienda incluso al salir de MODO_PRUEBA.
+    const esSimulacionProp = false;
 
     const maxRes = await db.query(
         `SELECT COALESCE(MAX(NULLIF(REGEXP_REPLACE(codigo_propuesta, '[^0-9]', '', 'g'), '')::int), 0) AS max_num

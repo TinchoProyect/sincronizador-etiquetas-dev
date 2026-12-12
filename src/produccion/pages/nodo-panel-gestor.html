@@ -8117,6 +8117,11 @@
 
           <div class="card propuestas-col-historial">
             <h3 style="margin:0 0 12px 0; font-size:1rem;">Mis Solicitudes (${totalSolicitudes})</h3>
+            ${Boolean(GSTATE.nodo?.modo_prueba) ? `
+              <div data-testid="banner-propuestas-reales-modo-prueba" style="margin-bottom:12px; padding:10px 12px; border-radius:10px; background:#ecfdf5; border:1px solid #86efac; font-size:0.79rem; color:#065f46; font-weight:700; line-height:1.4;">
+                ✅ <strong>Estas solicitudes son reales:</strong> las presentaciones y combos que apruebe el equipo quedan cargados en tu catálogo real (con fotos y márgenes) y se conservan intactos cuando lances tu tienda. Solo se borran los pedidos de práctica.
+              </div>
+            ` : ''}
             <div style="display:flex; flex-direction:column; gap:10px;">
               ${totalSolicitudes === 0 ? `
                 <div style="padding:18px; border-radius:12px; border:1px dashed var(--border); color:var(--muted); font-size:0.84rem; text-align:center;">
@@ -8132,7 +8137,6 @@
                 const bBg = esAp ? 'var(--ok-soft)' : esApSim ? '#fef3c7' : esRechSim ? '#fee2e2' : esDesc ? '#f3f4f6' : 'var(--warn-soft)';
                 const bCol = esAp ? 'var(--ok)' : esApSim ? '#92400e' : esRechSim ? '#991b1b' : esDesc ? 'var(--muted)' : 'var(--warn)';
                 const bLbl = esAp ? 'Cotizado' : esApSim ? '🧪 Cotización Simulada' : esRechSim ? '🧪 Rechazada (Sim.)' : esDesc ? 'Descartado' : 'En cotización';
-                const puedeAutoCotizarCmb = Boolean(GSTATE.nodo?.modo_prueba) && Boolean(pc.es_simulacion) && estPcUp === 'PENDIENTE_COTIZACION';
                 return `
                   <div data-testid="card-gestor-solicitud-combo-${pc.id}" style="padding:12px; border-radius:12px; border:1px solid #d8b4fe; background:#fdfaff; min-width:0; max-width:100%; overflow-wrap:anywhere;">
                     <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; min-width:0;">
@@ -8154,13 +8158,6 @@
                     ${pc.comentario_gestor ? `<div style="margin-top:4px; font-size:0.75rem; color:var(--muted);">${esc(pc.comentario_gestor)}</div>` : ''}
                     ${(esApSim || esRechSim) ? renderBloqueCotizacionSimuladaPropuestaHtml(pc, 'combo') : (pc.respuesta_lamda ? `<div style="margin-top:5px; padding:6px 8px; border-radius:8px; background:#f8f7f5; font-size:0.75rem; color:var(--muted);">${esc(pc.respuesta_lamda)}</div>` : '')}
                     <div style="margin-top:8px; display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap;">
-                      ${puedeAutoCotizarCmb ? `
-                        <button type="button" data-testid="btn-autosim-propuesta-combo-${Number(pc.id)}" class="btn-soft"
-                          style="font-size:0.75rem; padding:5px 10px; border-color:#f59e0b; background:#fffbeb; color:#92400e; font-weight:800;"
-                          onclick="ejecutarAutoSimulacionPropuestaGestor(${Number(pc.id)}, 'combo')">
-                          🧪 Simular cotización
-                        </button>
-                      ` : ''}
                       ${esAp ? `
                         <button type="button" class="btn-soft" style="font-size:0.75rem; padding:5px 10px;" onclick="abrirSeccionGestor('ofertas')">
                           Ver en Mi Oferta y Márgenes →
@@ -8189,7 +8186,6 @@
                 const badgeLabel = esAprobada ? 'Cotizada' : esAprobadaSim ? '🧪 Cotización Simulada' : esRechazadaSim ? '🧪 Rechazada (Sim.)' : esDescartada ? 'Descartada' : 'En cotización';
                 const tituloTecnico = p.ingrediente_label_oficial || p.nombre_sugerido;
                 const pesoMostrar = p.peso_sugerido_label || gramosTxt;
-                const puedeAutoCotizarFracc = Boolean(GSTATE.nodo?.modo_prueba) && Boolean(p.es_simulacion) && estPUp === 'PENDIENTE_COTIZACION';
 
                 return `
                   <div data-testid="card-gestor-solicitud-fraccion-${p.id}" style="padding:12px; border-radius:12px; border:1px solid var(--border); background:#fffdfb; min-width:0; max-width:100%; overflow-wrap:anywhere;">
@@ -8208,13 +8204,6 @@
                     ${p.comentario_gestor ? `<div style="margin-top:4px; font-size:0.76rem; color:var(--muted);">${esc(p.comentario_gestor)}</div>` : ''}
                     ${(esAprobadaSim || esRechazadaSim) ? renderBloqueCotizacionSimuladaPropuestaHtml(p, 'fraccion') : (esDescartada && p.respuesta_lamda ? `<div style="margin-top:5px; padding:6px 8px; border-radius:8px; background:#f8f7f5; font-size:0.75rem; color:var(--muted);">${esc(p.respuesta_lamda)}</div>` : '')}
                     <div style="margin-top:8px; display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap;">
-                      ${puedeAutoCotizarFracc ? `
-                        <button type="button" data-testid="btn-autosim-propuesta-fraccion-${Number(p.id)}" class="btn-soft"
-                          style="font-size:0.75rem; padding:5px 10px; border-color:#f59e0b; background:#fffbeb; color:#92400e; font-weight:800;"
-                          onclick="ejecutarAutoSimulacionPropuestaGestor(${Number(p.id)}, 'fraccion')">
-                          🧪 Simular cotización
-                        </button>
-                      ` : ''}
                       ${esAprobada ? `
                         <button type="button" class="btn-soft" style="font-size:0.75rem; padding:5px 10px;" onclick="abrirSeccionGestor('ofertas')">
                           Ver en Mi Oferta y Márgenes →

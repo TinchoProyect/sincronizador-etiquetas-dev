@@ -56,7 +56,8 @@ function isPortListening(port) {
 async function esperarServidor(url, maxMs = 25000) {
     const start = Date.now();
     while (Date.now() - start < maxMs) {
-        try {
+        let propFraccParaisoIdCleanup = null;
+    try {
             const r = await fetch(url);
             if (r.ok) return true;
         } catch (_) {
@@ -207,6 +208,7 @@ async function run() {
     let startedServer = false;
     let browser = null;
 
+    let propFraccParaisoIdCleanup = null;
     try {
         await limpiarQaFixtures();
 
@@ -226,7 +228,8 @@ async function run() {
             serverProc.stdout.on('data', (d) => { serverLogTail = (serverLogTail + d.toString()).slice(-2000); });
             serverProc.stderr.on('data', (d) => { serverLogTail = (serverLogTail + d.toString()).slice(-2000); });
             startedServer = true;
-            try {
+            let propFraccParaisoIdCleanup = null;
+    try {
                 await esperarServidor(`${BASE_URL}/api/produccion/nodos/ping-movil`, 25000);
             } catch (errWait) {
                 throw new Error(`${errWait.message}\n--- SERVER TAIL ---\n${serverLogTail}`);
@@ -521,6 +524,9 @@ async function run() {
             direccion: { calle: 'Av 13', altura: '450' }
         });
         const propFraccParaiso = await crearPropuestaFraccionSimulada(NODOS.paraiso.id);
+        propFraccParaisoIdCleanup = Number(propFraccParaiso.id);
+        assert.strictEqual(propFraccParaiso.es_simulacion, false);
+        assert.ok(String(propFraccParaiso.codigo_propuesta).startsWith('PROP-NB-'));
 
         const pGestorParaiso = await browser.newPage();
         await pGestorParaiso.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
@@ -557,16 +563,19 @@ async function run() {
         await new Promise((r) => setTimeout(r, 300));
         await pGestorParaiso.evaluate(() => cerrarModalReciboGestor());
 
-        // Propuestas: auto-cotizar SIM-PROP-*
+        // Propuestas: aviso real persistente y ausencia de botón auto-simulador en solicitudes
         await pGestorParaiso.evaluate(() => abrirSeccionGestor('propuestas'));
         const propIdP = Number(propFraccParaiso.id);
-        await pGestorParaiso.waitForSelector(`[data-testid="btn-autosim-propuesta-fraccion-${propIdP}"]`, { visible: true, timeout: 10000 });
-        await pGestorParaiso.click(`[data-testid="btn-autosim-propuesta-fraccion-${propIdP}"]`);
-        await pGestorParaiso.waitForSelector(`[data-testid="badge-propuesta-simulada-fraccion-${propIdP}"]`, { visible: true, timeout: 15000 });
-        const desgloseTxt = await pGestorParaiso.$eval(`[data-testid="desglose-propuesta-simulada-fraccion-${propIdP}"]`, (el) => el.textContent);
-        assert.ok(desgloseTxt.includes('Costo base LAMDA') && desgloseTxt.includes('Ganancia neta est.'), 'Debe renderizar desglose completo de propuesta simulada');
+        await pGestorParaiso.waitForSelector('[data-testid="banner-propuestas-reales-modo-prueba"]', { visible: true, timeout: 10000 });
+        await pGestorParaiso.waitForSelector(`[data-testid="card-gestor-solicitud-fraccion-${propIdP}"]`, { visible: true, timeout: 10000 });
+        const sinAutoSimProp = await pGestorParaiso.evaluate((pid) => ({
+            autoBtnCnt: document.querySelectorAll(`[data-testid="btn-autosim-propuesta-fraccion-${pid}"]`).length,
+            bannerTxt: document.querySelector('[data-testid="banner-propuestas-reales-modo-prueba"]')?.textContent || ''
+        }), propIdP);
+        assert.strictEqual(sinAutoSimProp.autoBtnCnt, 0, 'Panel del Gestor NO debe mostrar 🧪 Simular cotización en propuestas reales');
+        assert.ok(sinAutoSimProp.bannerTxt.includes('catálogo real'), 'Debe informar que las propuestas aprobadas por LAMDA quedan en el catálogo real');
         await verificarSinOverflow(pGestorParaiso, 'gestor paraiso 1280 propuestas');
-        console.log('✅ QA 4 (Paraíso VECINOS): Banner, Simulador en vivo, Difusión cómplices, Hitos auto-sim, Recibo y Propuesta simulada OK.');
+        console.log('✅ QA 4 (Paraíso VECINOS): Banner, Simulador en vivo, Difusión cómplices, Hitos auto-sim, Recibo y Propuestas reales OK.');
 
         // =====================================================================
         // 4. PANEL GESTOR MANSO (REDES) — FLUJO POSTAL + SIM-LIQ-*
@@ -689,9 +698,13 @@ async function run() {
         console.log('🎉 QA VISUAL FASE 4 COMPLETADO: 0 errores JS, 0 pageerror, 0 HTTP >= 400 y 0 overflow horizontal.');
     } finally {
         if (browser) await browser.close().catch(() => {});
+        if (propFraccParaisoIdCleanup) {
+            await db.query('DELETE FROM public.nodos_propuestas_fracciones WHERE id = $1::int', [propFraccParaisoIdCleanup]).catch(() => {});
+        }
         await limpiarQaFixtures().catch((e) => console.error('Cleanup error:', e));
         if (startedServer && serverProc) {
-            try { serverProc.kill(); } catch (_) {}
+            let propFraccParaisoIdCleanup = null;
+    try { serverProc.kill(); } catch (_) {}
         }
         await db.end().catch(() => {});
     }
