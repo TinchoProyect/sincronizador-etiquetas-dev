@@ -70,7 +70,7 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="/shared/franja-horaria-helper.js?v=apariencia_v1"></script>
-  <script src="/shared/apariencia-tienda-schema.js?v=apariencia_v1"></script>
+  <script src="/shared/apariencia-tienda-schema.js?v=apariencia_v2"></script>
   <style>
     :root {
       --brand: #a2553b;
@@ -3700,6 +3700,12 @@
 </head>
 <body>
 
+  <!-- Barra exclusiva para Modo Vista Previa de Apariencia (iframe same-origin sin guardar ni telemetría) -->
+  <div id="tienda-preview-apariencia-bar" data-testid="tienda-preview-apariencia-bar"
+    style="display:none; background:#0f172a; color:#f8fafc; font-size:0.74rem; font-weight:800; padding:6px 12px; text-align:center; letter-spacing:0.01em;">
+    Vista previa en vivo (todavía sin guardar en la tienda real)
+  </div>
+
   <!-- Barra exclusiva para Modo Espejo en PC Local (oculta siempre en la tienda real del vecino) -->
   <div id="tienda-espejo-bar" class="lab-bar" style="display:none;">
     <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -4676,6 +4682,7 @@
 
     function enviarTelemetriaTienda(tipoEvento, extra = {}, dedupeMs = 1500, opts = {}) {
       try {
+        if (typeof esModoPreviewAparienciaTienda === 'function' && esModoPreviewAparienciaTienda()) return;
         const slugTarget = String(extra.nodo_slug || STATE.slug || detectarSlugInicial() || '').trim();
         if (!slugTarget) return;
 
@@ -5764,10 +5771,93 @@
       return esLocal && params.get('modo_espejo') === '1';
     }
 
+    function esModoPreviewAparienciaTienda() {
+      try {
+        return new URLSearchParams(window.location.search).get('preview_apariencia') === '1';
+      } catch (_) {
+        return false;
+      }
+    }
+
+    let _pendingPreviewAparienciaPayload = null;
+    function _autoExpandirFamiliasPreviewTienda() {
+      try {
+        if (!Array.isArray(STATE.productos) || STATE.productos.length === 0) return;
+        if (STATE.familiasAbiertas && STATE.familiasAbiertas.size > 0) return;
+        const famsOrden = [];
+        const vistas = new Set();
+        const conteoPorFam = new Map();
+        for (const p of STATE.productos) {
+          const fam = String(p.categoria_familiar || p.jerarquia_b2b?.familia_nombre || 'Almacén Natural').trim();
+          const fKey = `fam_${String(fam).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'familia'}`;
+          conteoPorFam.set(fKey, (conteoPorFam.get(fKey) || 0) + 1);
+          if (!vistas.has(fKey)) {
+            vistas.add(fKey);
+            famsOrden.push({ fKey, fam });
+          }
+        }
+        famsOrden.sort((a, b) => (conteoPorFam.get(b.fKey) || 0) - (conteoPorFam.get(a.fKey) || 0));
+        famsOrden.slice(0, 2).forEach(x => STATE.familiasAbiertas.add(x.fKey));
+      } catch (_) {}
+    }
+
+    function aplicarPayloadPreviewApariencia(payload = {}) {
+      if (!esModoPreviewAparienciaTienda()) return;
+      if (!STATE.nodo) {
+        _pendingPreviewAparienciaPayload = payload;
+        return;
+      }
+      const apDraft = (payload.apariencia && typeof payload.apariencia === 'object') ? payload.apariencia : null;
+      const sch = window.AparienciaTiendaSchema;
+      if (apDraft && sch) {
+        STATE.nodo.tema_visual = {
+          ...(STATE.nodo.tema_visual || {}),
+          apariencia: apDraft
+        };
+        const resuelta = sch.resolverAparienciaTiendaNodo(STATE.nodo);
+        STATE.nodo.apariencia = resuelta;
+        STATE.nodo.modo_vidriera_tienda = sch.mapearLayoutAModoVidrieraLegacy(resuelta.catalogo_layout);
+        STATE.nodo.modulos_activos = {
+          ...(STATE.nodo.modulos_activos || {}),
+          ocultar_franja_info_superior: resuelta.franja_superior === 'EN_MENU'
+        };
+      }
+      if (payload.video_mostrar_en_tienda !== undefined) {
+        const vidAct = STATE.nodo.config_video_bienvenida || {};
+        STATE.nodo.config_video_bienvenida = {
+          ...vidAct,
+          mostrar_en_tienda: Boolean(payload.video_mostrar_en_tienda)
+        };
+      }
+      _autoExpandirFamiliasPreviewTienda();
+      aplicarAparienciaTienda(STATE.nodo);
+      renderSubtituloCatalogoTienda();
+      renderBannerEntrega();
+      renderizarDrawerNodoTienda();
+      renderCategorias();
+      renderCatalogo();
+      renderizarPiePerfilPublicoTienda();
+    }
+
+    window.addEventListener('message', (event) => {
+      if (event.origin !== window.location.origin) return;
+      if (!esModoPreviewAparienciaTienda()) return;
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'LAMDA_PREVIEW_APARIENCIA') {
+        aplicarPayloadPreviewApariencia(msg);
+      }
+    });
+
     async function cargarTienda(fechaSimuladaIso = '') {
+      const enPreview = esModoPreviewAparienciaTienda();
+      const previewBar = document.getElementById('tienda-preview-apariencia-bar');
+      if (previewBar) {
+        previewBar.style.display = enPreview ? 'block' : 'none';
+      }
       const espejoBar = document.getElementById('tienda-espejo-bar');
       if (espejoBar) {
-        espejoBar.style.display = esModoEspejoLocal() ? 'flex' : 'none';
+        espejoBar.style.display = (!enPreview && esModoEspejoLocal()) ? 'flex' : 'none';
       }
       if (!STATE.slug) {
         const ultimoSlug = obtenerUltimoSlugTienda();
@@ -5812,7 +5902,9 @@
       if (sandboxBarEl) {
         sandboxBarEl.style.display = Boolean(STATE.nodo?.modo_prueba) ? 'block' : 'none';
       }
-      guardarUltimoSlugTienda(STATE.slug);
+      if (!enPreview) {
+        guardarUltimoSlugTienda(STATE.slug);
+      }
       STATE.nodosDisponibles = data.nodos_disponibles || [];
       STATE.proximaEntrega = data.proxima_entrega;
       STATE.rutasLocales = data.rutas_locales || null;
@@ -5836,10 +5928,14 @@
       // Aplicar paleta cálida personalizada (tema_visual + fallback color_primario) y AparienciaTienda v1
       aplicarPaletaTienda(STATE.nodo);
       aplicarAparienciaTienda(STATE.nodo);
-      sincronizarManifestPwaTienda(STATE.slug);
-      aplicarFaviconTienda('');
-      renderizarBarraPwaTienda();
-      verificarEstadoRealAccesoDirectoTienda();
+      if (!enPreview) {
+        sincronizarManifestPwaTienda(STATE.slug);
+        aplicarFaviconTienda('');
+        renderizarBarraPwaTienda();
+        verificarEstadoRealAccesoDirectoTienda();
+      } else {
+        aplicarFaviconTienda('');
+      }
       const bajadaEfectiva = STATE.nodo.bajada_marca || STATE.nodo.subtitulo_marca || (
         esSoloRutaLocalTienda(STATE.nodo)
           ? (STATE.nodo.barrio_zona ? `Envíos sin cargo en ${STATE.nodo.barrio_zona}` : 'Envíos locales a domicilio')
@@ -5877,6 +5973,9 @@
       }
 
       sincronizarEnlacesCoordinarGestor();
+      if (enPreview) {
+        _autoExpandirFamiliasPreviewTienda();
+      }
       renderSubtituloCatalogoTienda();
       renderBannerEntrega();
       renderizarDrawerNodoTienda();
@@ -5887,11 +5986,24 @@
       if (VISOR_FOTOS_STATE.abierto) {
         renderizarFichaInferiorVisorProducto();
       }
-      refrescarBannerPedidosRecientes();
-      renderizarBannerDispositivoAdminTienda();
-      cargarLibretaRemotaVecino(STATE.slug).catch(() => {});
+      if (!enPreview) {
+        refrescarBannerPedidosRecientes();
+        renderizarBannerDispositivoAdminTienda();
+        cargarLibretaRemotaVecino(STATE.slug).catch(() => {});
+      } else {
+        if (_pendingPreviewAparienciaPayload) {
+          const pPend = _pendingPreviewAparienciaPayload;
+          _pendingPreviewAparienciaPayload = null;
+          aplicarPayloadPreviewApariencia(pPend);
+        }
+        try {
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage({ type: 'LAMDA_PREVIEW_APARIENCIA_READY', slug: STATE.slug }, window.location.origin);
+          }
+        } catch (_) {}
+      }
 
-      if (!fechaSimuladaIso && _telUltimoSlugVistaEnviada !== STATE.slug) {
+      if (!enPreview && !fechaSimuladaIso && _telUltimoSlugVistaEnviada !== STATE.slug) {
         _telUltimoSlugVistaEnviada = STATE.slug;
         const extraVista = {};
         if (_URL_LAUNCH_PARAMS.modo_admin_param === '1') {
@@ -10091,6 +10203,10 @@
     }
 
     function abrirModalCheckout() {
+      if (esModoPreviewAparienciaTienda()) {
+        mostrarToastTienda('Vista previa activa · Guardá los cambios en el panel antes de probar pedidos reales.');
+        return;
+      }
       const res = calcularResumenCarrito();
       if (res.unidades === 0) return;
       enviarTelemetriaTienda('inicio_checkout', construirSnapshotCarritoTelemetria(), 2000);

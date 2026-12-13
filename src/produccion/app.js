@@ -352,6 +352,8 @@ async function validarYServirVistaNodoPublica(req, res, fileName) {
 
     const html = renderizarHtmlMarcaBlancaConMeta(fileName, nodoRow, req);
     res.set('Cache-Control', 'no-cache, must-revalidate');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
     return res.type('text/html').send(html);
 }
 
@@ -484,6 +486,8 @@ app.get(['/centro-nodos', '/centro-nodos/:nodoSlug'], (req, res) => {
     if (esAccesoExternoNodos(req)) {
         return res.status(403).send('Acceso restringido al entorno interno de LAMDA.');
     }
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
     return res.sendFile(path.join(__dirname, 'pages', 'centro-nodos-analitica.html'));
 });
 app.get(['/clientes-nodos', '/clientes-nodos/:nodoSlug'], (req, res) => {

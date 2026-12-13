@@ -68,6 +68,20 @@ const uploadVideoBienvenidaDisco = multer({
     }
 });
 
+const uploadVideoBienvenidaGestorDisco = multer({
+    storage: multer.diskStorage({
+        destination: (_req, _file, cb) => cb(null, os.tmpdir()),
+        filename: (_req, file, cb) => {
+            const rawExt = path.extname(String(file.originalname || '.mp4')).replace(/[^a-zA-Z0-9.]/g, '').slice(0, 10) || '.mp4';
+            cb(null, `lamda_vid_bienv_g_${Date.now()}_${Math.random().toString(36).slice(2, 10)}${rawExt}`);
+        }
+    }),
+    limits: {
+        fileSize: 70 * 1024 * 1024,
+        files: 1
+    }
+});
+
 const uploadComprobantePagoMemoria = multer({
     storage: multer.memoryStorage(),
     limits: {
@@ -171,6 +185,42 @@ function middlewareSubidaVideoBienvenida(req, res, next) {
                 ok: false,
                 error: esTamano
                     ? 'El video de presentación supera el peso máximo permitido (80 MB).'
+                    : ('Error recibiendo el video de presentación: ' + err.message)
+            });
+        }
+        return next();
+    });
+}
+
+function middlewareSubidaVideoBienvenidaGestor(req, res, next) {
+    if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+        return res.status(403).json({ ok: false, error: 'No autorizado para gestionar el video de otra tienda.' });
+    }
+    let abortado = false;
+    const onAborted = () => {
+        abortado = true;
+        if (req.file && req.file.path && fs.existsSync(req.file.path)) {
+            try { fs.unlinkSync(req.file.path); } catch (_) {}
+        }
+    };
+    req.on('aborted', onAborted);
+    return uploadVideoBienvenidaGestorDisco.single('video')(req, res, (err) => {
+        req.removeListener('aborted', onAborted);
+        if (abortado || req.aborted) {
+            if (req.file && req.file.path && fs.existsSync(req.file.path)) {
+                try { fs.unlinkSync(req.file.path); } catch (_) {}
+            }
+            return;
+        }
+        if (err) {
+            if (req.file && req.file.path && fs.existsSync(req.file.path)) {
+                try { fs.unlinkSync(req.file.path); } catch (_) {}
+            }
+            const esTamano = err.code === 'LIMIT_FILE_SIZE';
+            return res.status(400).json({
+                ok: false,
+                error: esTamano
+                    ? 'El video de presentación supera el peso máximo permitido (70 MB). Grabá un clip más corto.'
                     : ('Error recibiendo el video de presentación: ' + err.message)
             });
         }
@@ -5069,7 +5119,8 @@ router.put('/maestro/:id/video-bienvenida/preferencias', bloquearEnDominioPublic
             activo: body.activo,
             mostrar_en_tienda: body.mostrar_en_tienda,
             habilitar_en_difusion: body.habilitar_en_difusion,
-            etiqueta_boton: body.etiqueta_boton
+            etiqueta_boton: body.etiqueta_boton,
+            permitir_autogestion_video_gestor: body.permitir_autogestion_video_gestor
         });
         res.json({ ok: true, config_video_bienvenida: configVideo });
     } catch (error) {
@@ -5088,6 +5139,65 @@ router.delete('/maestro/:id/video-bienvenida', bloquearEnDominioPublicoTienda, a
     } catch (error) {
         console.error('❌ [NodosRoutes] Error eliminando video de bienvenida:', error);
         res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+// Autogestión Asíncrona de Video de Bienvenida por el Gestor (202 Accepted + Polling + Borrador; sin DELETE)
+router.post('/gestor/:nodoId/video-bienvenida', autenticarGestorSiPublicoOToken, middlewareSubidaVideoBienvenidaGestor, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            if (req.file?.path && fs.existsSync(req.file.path)) {
+                try { fs.unlinkSync(req.file.path); } catch (_) {}
+            }
+            return res.status(403).json({ ok: false, error: 'No autorizado para subir video en otra tienda.' });
+        }
+        if (!req.file || !req.file.path) {
+            return res.status(400).json({ ok: false, error: 'Debés seleccionar un archivo de video MP4, MOV o WebM.' });
+        }
+        await nodosService.asegurarEsquemaNodosBarriales();
+        const job = await nodosFotosService.iniciarSubidaAsincronaVideoBienvenidaGestor({
+            nodoId: Number(req.params.nodoId),
+            tempFilePath: req.file.path
+        });
+        return res.status(202).json({ ok: true, ...job });
+    } catch (error) {
+        if (req.file?.path && fs.existsSync(req.file.path)) {
+            try { fs.unlinkSync(req.file.path); } catch (_) {}
+        }
+        console.error('❌ [NodosRoutes] Error iniciando subida de video bienvenida gestor:', error.message);
+        return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.get('/gestor/:nodoId/video-bienvenida/estado', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({ ok: false, error: 'No autorizado.' });
+        }
+        await nodosService.asegurarEsquemaNodosBarriales();
+        const estado = await nodosFotosService.obtenerEstadoVideoBienvenidaGestor(Number(req.params.nodoId));
+        return res.json({ ok: true, ...estado });
+    } catch (error) {
+        return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.put('/gestor/:nodoId/video-bienvenida/preferencias', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({ ok: false, error: 'No autorizado.' });
+        }
+        await nodosService.asegurarEsquemaNodosBarriales();
+        const body = req.body || {};
+        const configVideo = await nodosFotosService.actualizarPreferenciasVideoBienvenidaNodo({
+            nodoId: Number(req.params.nodoId),
+            esAdmin: false,
+            mostrar_en_tienda: body.mostrar_en_tienda,
+            habilitar_en_difusion: body.habilitar_en_difusion
+        });
+        return res.json({ ok: true, config_video_bienvenida: configVideo });
+    } catch (error) {
+        return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
     }
 });
 

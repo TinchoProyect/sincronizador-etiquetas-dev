@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Centro de Nodos — Sistema LAMDA</title>
   <script src="/lamda-cloud-runtime.js"></script>
-  <script src="/shared/apariencia-tienda-schema.js?v=apariencia_v1"></script>
+  <script src="/shared/apariencia-tienda-schema.js?v=apariencia_v2"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <style>
@@ -495,6 +495,63 @@
       text-align: center;
       box-shadow: 0 20px 50px rgba(15, 23, 42, 0.3);
     }
+
+    /* Tab 6 Apariencia y Video: 2 columnas con Vista Previa en Vivo */
+    #abm-tienda-centro-content.is-tab-apariencia {
+      max-width: 1180px !important;
+    }
+    .abm-ap-split {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+    @media (min-width: 960px) {
+      .abm-ap-split {
+        grid-template-columns: minmax(0, 1fr) 360px;
+      }
+    }
+    .abm-ap-preview-pane {
+      position: sticky;
+      top: 8px;
+      background: #f8fafc;
+      border: 1.5px solid #cbd5e1;
+      border-radius: 12px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .abm-ap-preview-stage {
+      width: 332px;
+      height: 530px;
+      margin: 0 auto;
+      border-radius: 20px;
+      border: 6px solid #0f172a;
+      background: #ffffff;
+      overflow: hidden;
+      box-shadow: 0 12px 26px rgba(15, 23, 42, 0.16);
+    }
+    .abm-ap-preview-stage.is-desktop-mode {
+      height: 360px;
+      border-radius: 10px;
+      border-width: 3px;
+    }
+    .abm-ap-preview-stage iframe {
+      border: 0;
+      width: 390px;
+      height: 624px;
+      transform: scale(0.8205);
+      transform-origin: top left;
+      display: block;
+      background: #ffffff;
+    }
+    .abm-ap-preview-stage.is-desktop-mode iframe {
+      width: 1080px;
+      height: 1150px;
+      transform: scale(0.301);
+      transform-origin: top left;
+    }
   </style>
 </head>
 <body>
@@ -940,7 +997,7 @@
           : (window.AparienciaTiendaSchema?.resolverAparienciaTiendaNodo(n) || {});
         const apBadgeTxt = apCard.resumen_badge
           || (window.AparienciaTiendaSchema?.formatearBadgeResumenApariencia(apCard) || 'Clásico');
-        const badgeApariencia = `<span class="badge-pill" data-testid="badge-apariencia-card-${Number(n.id)}" style="background:#f8fafc; color:#334155; border:1px solid #cbd5e1;" title="Estética de tienda configurada">🎨 ${esc(apBadgeTxt)}</span>`;
+        const badgeApariencia = `<button type="button" class="badge-pill" data-testid="badge-apariencia-card-${Number(n.id)}" onclick="event.stopPropagation(); seleccionarNodoFicha(${Number(n.id)}, false); abrirModalAbmTiendaCentro(${Number(n.id)}, null, { tabInicial: 'apariencia' });" style="background:#f8fafc; color:#334155; border:1px solid #cbd5e1; cursor:pointer; font-family:inherit;" title="Abrir Apariencia y Video de ${esc(n.nombre_marca)}">🎨 ${esc(apBadgeTxt)}</button>`;
         const badgeContable = usaMadre
           ? `<span class="badge-pill" style="background:#ede9fe; color:#5b21b6;">🔗 Madre Unificada (${esc(n.contabilidad.codigo_cuenta_operativa)})</span>`
           : `<span class="badge-pill" style="background:#e0f2fe; color:#0369a1;">🏢 Subcuenta Propia (${esc(n.contabilidad.codigo_cuenta_operativa)})</span>`;
@@ -1193,6 +1250,10 @@
                 <button type="button" id="btn-ficha-config-perfil" class="btn solid-dark" style="flex:1; justify-content:center; padding:8px 10px; font-size:0.78rem;"
                   onclick="abrirModalAbmTiendaCentro(${Number(n.id)}, null)">
                   ⚙️ Configurar Perfil / Módulos
+                </button>
+                <button type="button" id="btn-ficha-apariencia-video" data-testid="btn-ficha-apariencia-video" class="btn" style="justify-content:center; padding:8px 11px; font-size:0.78rem; background:#eff6ff; border-color:#93c5fd; color:#1e3a8a; font-weight:800;"
+                  onclick="abrirModalAbmTiendaCentro(${Number(n.id)}, null, { tabInicial: 'apariencia' })">
+                  🎨 Apariencia y Video
                 </button>
                 <button type="button" id="btn-ficha-clonar-tienda" class="btn" style="flex:1; justify-content:center; padding:8px 10px; font-size:0.78rem; background:#f0fdf4; border-color:#86efac; color:#166534; font-weight:800;"
                   onclick="abrirModalAbmTiendaCentro(null, ${Number(n.id)})">
@@ -2959,6 +3020,7 @@
         ocultar_franja_info_superior: false,
         ruta_local_captura_abierta: false,
         permitir_validacion_pago_manual: false,
+        permitir_autogestion_video_gestor: true,
         abastecimiento_modo: 'retiro_deposito',
         etiqueta_zpl_formato: 'vecinal'
       },
@@ -2978,6 +3040,7 @@
         ocultar_franja_info_superior: false,
         ruta_local_captura_abierta: false,
         permitir_validacion_pago_manual: false,
+        permitir_autogestion_video_gestor: true,
         abastecimiento_modo: 'despacho_correo',
         etiqueta_zpl_formato: 'postal_fulfillment'
       },
@@ -2997,6 +3060,7 @@
         ocultar_franja_info_superior: true,
         ruta_local_captura_abierta: false,
         permitir_validacion_pago_manual: false,
+        permitir_autogestion_video_gestor: true,
         abastecimiento_modo: 'camioneta_lamda',
         etiqueta_zpl_formato: 'mostrador_local'
       }
@@ -3050,9 +3114,65 @@
       return null;
     }
 
+    let _abmPreviewModo = 'MOVIL';
+
+    function sincronizarPreviewAparienciaAbm() {
+      const ifr = document.getElementById('abm-ap-preview-iframe');
+      if (!ifr || !ifr.contentWindow || !ifr.getAttribute('src')) return;
+      const draft = _abmAparienciaDraft || leerAparienciaDesdeDomAbm();
+      const chkVid = document.getElementById('abm-vid-tienda');
+      try {
+        ifr.contentWindow.postMessage({
+          type: 'LAMDA_PREVIEW_APARIENCIA',
+          apariencia: draft,
+          ...(chkVid ? { video_mostrar_en_tienda: Boolean(chkVid.checked) } : {})
+        }, window.location.origin);
+      } catch (_) {}
+    }
+
+    function cambiarModoPreviewAparienciaAbm(modo) {
+      _abmPreviewModo = modo === 'DESKTOP' ? 'DESKTOP' : 'MOVIL';
+      const stage = document.getElementById('abm-ap-preview-stage');
+      if (stage) stage.classList.toggle('is-desktop-mode', _abmPreviewModo === 'DESKTOP');
+      const bMob = document.getElementById('btn-abm-prev-mob');
+      const bDesk = document.getElementById('btn-abm-prev-desk');
+      if (bMob) bMob.style.fontWeight = _abmPreviewModo === 'MOVIL' ? '900' : '700';
+      if (bMob) bMob.style.borderColor = _abmPreviewModo === 'MOVIL' ? '#0f172a' : '#cbd5e1';
+      if (bDesk) bDesk.style.fontWeight = _abmPreviewModo === 'DESKTOP' ? '900' : '700';
+      if (bDesk) bDesk.style.borderColor = _abmPreviewModo === 'DESKTOP' ? '#0f172a' : '#cbd5e1';
+    }
+
+    function recargarPreviewAparienciaAbm() {
+      const ifr = document.getElementById('abm-ap-preview-iframe');
+      const baseSrc = ifr?.getAttribute('data-preview-src');
+      if (ifr && baseSrc) {
+        ifr.setAttribute('src', `${baseSrc}&_t=${Date.now()}`);
+      }
+    }
+
+    window.addEventListener('message', (event) => {
+      if (event.origin !== window.location.origin) return;
+      if (event.data && event.data.type === 'LAMDA_PREVIEW_APARIENCIA_READY') {
+        sincronizarPreviewAparienciaAbm();
+      }
+    });
+
     function cambiarTabAbmCentro(tabId) {
       document.querySelectorAll('.abm-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.abmTab === tabId));
       document.querySelectorAll('.abm-tab-panel').forEach(p => p.classList.toggle('active', p.dataset.abmPanel === tabId));
+      const contentBox = document.getElementById('abm-tienda-centro-content');
+      if (contentBox) {
+        contentBox.classList.toggle('is-tab-apariencia', tabId === 'apariencia');
+      }
+      if (tabId === 'apariencia') {
+        const ifr = document.getElementById('abm-ap-preview-iframe');
+        const lazySrc = ifr?.getAttribute('data-preview-src');
+        if (ifr && lazySrc && !ifr.getAttribute('src')) {
+          ifr.setAttribute('src', lazySrc);
+        } else {
+          sincronizarPreviewAparienciaAbm();
+        }
+      }
       if (tabId === 'ubicacion' && CSTATE.abmDraft?.leafletMap) {
         setTimeout(() => { try { CSTATE.abmDraft.leafletMap.invalidateSize(); } catch (_) {} }, 120);
       }
@@ -3438,9 +3558,10 @@
       }
     }
 
-    async function abrirModalAbmTiendaCentro(editarNodoId = null, clonarOrigenId = null) {
+    async function abrirModalAbmTiendaCentro(editarNodoId = null, clonarOrigenId = null, opciones = {}) {
       const modal = document.getElementById('abm-tienda-centro-modal');
       const box = document.getElementById('abm-tienda-centro-content');
+      if (box) box.classList.remove('is-tab-apariencia');
       modal.style.display = 'flex';
       box.innerHTML = `<div style="padding:26px; text-align:center; font-weight:800; color:var(--muted);">⏳ Cargando padrón Búnker, branding y configuración del Nodo...</div>`;
 
@@ -3559,6 +3680,7 @@
           <button type="button" class="abm-tab-btn" data-abm-tab="operativa" onclick="cambiarTabAbmCentro('operativa')">3. Perfil, Entrega y Horarios</button>
           <button type="button" class="abm-tab-btn" data-abm-tab="recaudacion" onclick="cambiarTabAbmCentro('recaudacion')">4. Banco, Lista y Contacto</button>
           <button type="button" class="abm-tab-btn" data-abm-tab="branding" onclick="cambiarTabAbmCentro('branding')">5. Logo y Etiqueta Zebra ZPL</button>
+          <button type="button" class="abm-tab-btn" data-abm-tab="apariencia" onclick="cambiarTabAbmCentro('apariencia')">6. Apariencia y Video</button>
         </div>
 
         <!-- TAB 1: IDENTIDAD Y CLIENTE MADRE -->
@@ -3943,12 +4065,6 @@
           <div id="abm-perfil-publico-section" style="margin-bottom:12px;">
             ${renderizarHtmlSeccionPerfilPublicoAbm(editNodo)}
           </div>
-          <div id="abm-apariencia-tienda-section" style="margin-bottom:12px;">
-            ${renderizarHtmlSeccionAparienciaAbm(editNodo, baseRef)}
-          </div>
-          <div id="abm-video-bienvenida-section" style="margin-bottom:12px;">
-            ${renderizarHtmlSeccionVideoBienvenidaAbm(editNodo)}
-          </div>
         </div>
 
         <!-- TAB 5: LOGO & ZEBRA ZPL -->
@@ -3996,6 +4112,53 @@
           </div>
         </div>
 
+        <!-- TAB 6: APARIENCIA EN VIVO Y VIDEO DE BIENVENIDA -->
+        <div class="abm-tab-panel" data-abm-panel="apariencia">
+          <div class="abm-ap-split">
+            <div style="min-width:0;">
+              <div id="abm-apariencia-tienda-section" style="margin-bottom:12px;">
+                ${renderizarHtmlSeccionAparienciaAbm(editNodo, baseRef)}
+              </div>
+              <div id="abm-video-bienvenida-section" style="margin-bottom:12px;">
+                ${renderizarHtmlSeccionVideoBienvenidaAbm(editNodo)}
+              </div>
+            </div>
+            ${editNodo?.slug ? `
+              <div class="abm-ap-preview-pane" data-testid="abm-ap-preview-pane">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                  <span style="font-size:0.78rem; font-weight:900; color:#0f172a;">👁️ Vista previa en vivo</span>
+                  <div style="display:flex; gap:4px;">
+                    <button type="button" id="btn-abm-prev-mob" class="btn" onclick="cambiarModoPreviewAparienciaAbm('MOVIL')"
+                      style="padding:4px 8px; font-size:0.71rem; font-weight:${_abmPreviewModo === 'MOVIL' ? '900' : '700'}; border-color:${_abmPreviewModo === 'MOVIL' ? '#0f172a' : '#cbd5e1'};">
+                      📱 Móvil
+                    </button>
+                    <button type="button" id="btn-abm-prev-desk" class="btn" onclick="cambiarModoPreviewAparienciaAbm('DESKTOP')"
+                      style="padding:4px 8px; font-size:0.71rem; font-weight:${_abmPreviewModo === 'DESKTOP' ? '900' : '700'}; border-color:${_abmPreviewModo === 'DESKTOP' ? '#0f172a' : '#cbd5e1'};">
+                      💻 PC
+                    </button>
+                    <button type="button" class="btn" onclick="recargarPreviewAparienciaAbm()" title="Recargar vista previa"
+                      style="padding:4px 8px; font-size:0.71rem;">
+                      🔄
+                    </button>
+                  </div>
+                </div>
+                <div id="abm-ap-preview-stage" class="abm-ap-preview-stage${_abmPreviewModo === 'DESKTOP' ? ' is-desktop-mode' : ''}">
+                  <iframe id="abm-ap-preview-iframe" data-testid="abm-ap-preview-iframe"
+                    data-preview-src="/tienda/${encodeURIComponent(editNodo.slug)}?preview_apariencia=1"
+                    title="Vista previa en vivo de ${esc(editNodo.nombre_marca)}"></iframe>
+                </div>
+                <div style="font-size:0.71rem; color:#475569; text-align:center;">
+                  Probá presets o ejes sin afectar <code>/tienda/${esc(editNodo.slug)}</code> hasta guardar.
+                </div>
+              </div>
+            ` : `
+              <div style="background:#f8fafc; border:1px dashed #cbd5e1; border-radius:12px; padding:16px; font-size:0.78rem; color:#475569; text-align:center;">
+                👁️ Creá la tienda primero para previsualizar el catálogo real en vivo.
+              </div>
+            `}
+          </div>
+        </div>
+
         <div id="abm-centro-feedback" style="display:none; margin-bottom:10px; padding:10px 12px; border-radius:9px; font-size:0.83rem; font-weight:800;"></div>
 
         <div style="display:flex; justify-content:flex-end; gap:10px;">
@@ -4014,6 +4177,9 @@
         cargarSelectInsumosEmpaqueAbmCentro(cfgEmpaqueIni.insumo_id, cfgEmpaqueIni.insumo_propio_id);
         actualizarPreviewEmpaqueAbmCentro();
         sincronizarVisibilidadPanelesAbmCentro();
+        if (opciones && opciones.tabInicial) {
+          cambiarTabAbmCentro(opciones.tabInicial);
+        }
       }, 40);
     }
 
@@ -4716,6 +4882,7 @@
       if (e.fallback_sin_foto) setVal('abm-ap-fallback', e.fallback_sin_foto);
       _abmAparienciaDraft = { ...(_abmAparienciaDraft || {}), ...leerAparienciaDesdeDomAbm() };
       _refrescarUiAparienciaAbm();
+      sincronizarPreviewAparienciaAbm();
     }
 
     function onCambioEjeAparienciaAbm(syncFranjaTab3 = false) {
@@ -4725,6 +4892,7 @@
         if (chkTab3) chkTab3.checked = (_abmAparienciaDraft.franja_superior === 'EN_MENU');
       }
       _refrescarUiAparienciaAbm();
+      sincronizarPreviewAparienciaAbm();
     }
 
     function mostrarFeedbackAparienciaAbm(msg, esError = false) {
@@ -4818,6 +4986,7 @@
       const etqRaw = String(vid.etiqueta_boton || '').trim();
       const esDefaultViejo = /^¿?c[oó]mo funciona\??$/i.test(etqRaw);
       const etiquetaBoton = (etqRaw && !esDefaultViejo) ? etqRaw : 'Ver presentación';
+      const permitirAutogestion = nodo.modulos_activos?.permitir_autogestion_video_gestor !== false;
       const previewUrl = vid.url_web || vid.url_whatsapp || '';
       const posterUrl = vid.poster_url || vid.url_poster || '';
       const estadoBadge = !tieneVideo
@@ -4869,7 +5038,7 @@
                     </span>
                   </label>
                   <label style="display:flex; align-items:flex-start; gap:7px; padding:8px 10px; background:#fff; border:1px solid var(--border); border-radius:9px; cursor:pointer; font-size:0.78rem;">
-                    <input type="checkbox" id="abm-vid-tienda" ${mostrarEnTienda ? 'checked' : ''} style="margin-top:2px; width:15px; height:15px;" />
+                    <input type="checkbox" id="abm-vid-tienda" ${mostrarEnTienda ? 'checked' : ''} onchange="sincronizarPreviewAparienciaAbm()" style="margin-top:2px; width:15px; height:15px;" />
                     <span>
                       <strong>🛍️ En Tienda Pública</strong><br>
                       <span style="font-size:0.71rem; color:var(--muted);">Opción "Ver presentación" dentro del menú ☰ de la tienda (sin ocupar portada).</span>
@@ -4908,7 +5077,7 @@
               Este nodo funciona hoy en <strong>modo clásico sin video</strong> (cero ruido visual en su tienda ni en su panel).
               Si querés habilitarle opcionalmente un video vertical con sonido (MP4 hasta 75 seg / 80 MB), subilo acá:
             </div>
-            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
               <input type="file" id="abm-vid-file" accept="video/mp4,video/quicktime,video/webm"
                 style="font-size:0.78rem; background:#fff; padding:6px 8px; border-radius:8px; border:1px solid #c4b5fd; flex:1; min-width:220px;" />
               <button type="button" id="abm-vid-btn-subir" class="btn solid-green" style="font-size:0.8rem; padding:8px 14px;"
@@ -4917,6 +5086,22 @@
               </button>
             </div>
           `}
+
+          <div style="margin-top:10px; padding-top:9px; border-top:1px dashed #ddd6fe; display:flex; gap:8px; align-items:center; justify-content:space-between; flex-wrap:wrap;">
+            <label style="display:flex; align-items:flex-start; gap:8px; padding:7px 10px; background:#fff; border:1px solid #ddd6fe; border-radius:9px; cursor:pointer; font-size:0.78rem; flex:1; min-width:240px;">
+              <input type="checkbox" id="abm-mod-permitir_autogestion_video_gestor" data-testid="abm-vid-permitir-autogestion" ${permitirAutogestion ? 'checked' : ''} style="margin-top:2px; width:15px; height:15px;" />
+              <span>
+                <strong style="color:#1e1b4b;">Permitir que el Gestor suba o reemplace su propio video</strong><br>
+                <span style="font-size:0.71rem; color:var(--muted);">Habilitado por defecto (sube en borrador ≤60s / 70MB para revisar antes de publicar). Desactivalo si querés reservar la carga solo para Admin.</span>
+              </span>
+            </label>
+            ${!tieneVideo ? `
+              <button type="button" id="abm-vid-btn-guardar-pref" class="btn solid-green" style="padding:8px 12px; font-size:0.78rem;"
+                onclick="guardarPreferenciasVideoBienvenidaAbm(${Number(nodo.id)})">
+                💾 Guardar permiso
+              </button>
+            ` : ''}
+          </div>
 
           <div id="abm-vid-feedback" style="display:none; margin-top:9px; padding:8px 10px; border-radius:8px; font-size:0.78rem; font-weight:800;"></div>
         </div>
@@ -4937,6 +5122,12 @@
       const idx = (CSTATE.nodos || []).findIndex(x => Number(x.id) === Number(nodoId));
       if (idx >= 0) {
         CSTATE.nodos[idx].config_video_bienvenida = nuevaConfigVideo;
+        if (nuevaConfigVideo && nuevaConfigVideo.permitir_autogestion_video_gestor !== undefined) {
+          CSTATE.nodos[idx].modulos_activos = {
+            ...(CSTATE.nodos[idx].modulos_activos || {}),
+            permitir_autogestion_video_gestor: Boolean(nuevaConfigVideo.permitir_autogestion_video_gestor)
+          };
+        }
       }
       const nodoActual = idx >= 0 ? CSTATE.nodos[idx] : null;
       const cont = document.getElementById('abm-video-bienvenida-section');
@@ -4947,11 +5138,18 @@
 
     async function guardarPreferenciasVideoBienvenidaAbm(nodoId) {
       const btn = document.getElementById('abm-vid-btn-guardar-pref');
+      const txtOrigBtn = btn ? btn.textContent : '💾 Guardar preferencias';
+      const elActivo = document.getElementById('abm-vid-activo');
+      const elTienda = document.getElementById('abm-vid-tienda');
+      const elDif = document.getElementById('abm-vid-difusion');
+      const elEtq = document.getElementById('abm-vid-etiqueta');
+      const elAutog = document.getElementById('abm-mod-permitir_autogestion_video_gestor');
       const payload = {
-        activo: Boolean(document.getElementById('abm-vid-activo')?.checked),
-        mostrar_en_tienda: Boolean(document.getElementById('abm-vid-tienda')?.checked),
-        habilitar_en_difusion: Boolean(document.getElementById('abm-vid-difusion')?.checked),
-        etiqueta_boton: (document.getElementById('abm-vid-etiqueta')?.value || '').trim() || 'Ver presentación'
+        ...(elActivo ? { activo: Boolean(elActivo.checked) } : {}),
+        ...(elTienda ? { mostrar_en_tienda: Boolean(elTienda.checked) } : {}),
+        ...(elDif ? { habilitar_en_difusion: Boolean(elDif.checked) } : {}),
+        ...(elEtq ? { etiqueta_boton: (elEtq.value || '').trim() || 'Ver presentación' } : {}),
+        ...(elAutog ? { permitir_autogestion_video_gestor: Boolean(elAutog.checked) } : {})
       };
       if (btn) {
         btn.disabled = true;
@@ -4975,7 +5173,7 @@
         const btnPost = document.getElementById('abm-vid-btn-guardar-pref');
         if (btnPost) {
           btnPost.disabled = false;
-          btnPost.textContent = '💾 Guardar preferencias';
+          btnPost.textContent = txtOrigBtn;
         }
       }
     }

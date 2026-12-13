@@ -70,7 +70,7 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="/vendor/jsQR.js?v=apariencia_v1" defer></script>
-  <script src="/shared/apariencia-tienda-schema.js?v=apariencia_v1"></script>
+  <script src="/shared/apariencia-tienda-schema.js?v=apariencia_v2"></script>
   <style>
     :root {
       --brand: #a2553b;
@@ -2541,6 +2541,142 @@
       box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
       border: 2px solid rgba(255, 255, 255, 0.85);
     }
+
+    /* Previsualización en vivo de Apariencia + Bloque consolidado de Video en /gestor */
+    .gestor-ap-split {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+    .gestor-ap-preview-desktop-only {
+      display: none;
+    }
+    .gestor-ap-preview-mobile-only {
+      display: block;
+      margin-bottom: 12px;
+    }
+    @media (min-width: 960px) {
+      .gestor-ap-split {
+        grid-template-columns: minmax(0, 1fr) 348px;
+      }
+      .gestor-ap-preview-desktop-only {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        position: sticky;
+        top: 12px;
+      }
+      .gestor-ap-preview-mobile-only {
+        display: none;
+      }
+    }
+    .gestor-ap-preview-stage {
+      width: 332px;
+      height: 548px;
+      margin: 0 auto;
+      border-radius: 22px;
+      border: 6px solid #0f172a;
+      background: #ffffff;
+      overflow: hidden;
+      box-shadow: 0 14px 30px rgba(15, 23, 42, 0.16);
+      position: relative;
+    }
+    .gestor-ap-preview-stage.is-desktop-mode {
+      height: 360px;
+      border-radius: 12px;
+      border-width: 3px;
+    }
+    .gestor-ap-preview-stage iframe {
+      border: 0;
+      width: 390px;
+      height: 644px;
+      transform: scale(0.8205);
+      transform-origin: top left;
+      background: #ffffff;
+      display: block;
+    }
+    .gestor-ap-preview-stage.is-desktop-mode iframe {
+      width: 1080px;
+      height: 1150px;
+      transform: scale(0.301);
+      transform-origin: top left;
+    }
+    .gestor-preview-modal {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
+      z-index: 4750;
+      background: #0f172a;
+      display: none;
+      flex-direction: column;
+    }
+    .gestor-preview-modal.open {
+      display: flex;
+    }
+    .gestor-preview-modal-head {
+      padding: max(10px, env(safe-area-inset-top)) 12px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: #0f172a;
+      color: #f8fafc;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+      flex-shrink: 0;
+    }
+    .gestor-preview-modal-frame-wrap {
+      flex: 1 1 auto;
+      min-height: 0;
+      background: #ffffff;
+      position: relative;
+    }
+    .gestor-preview-modal-frame-wrap iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+    }
+    .gestor-preview-modal-bar {
+      background: #ffffff;
+      border-top: 1px solid var(--border);
+      padding: 10px 12px max(12px, env(safe-area-inset-bottom));
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
+      box-shadow: 0 -8px 24px rgba(15, 23, 42, 0.18);
+    }
+    .gestor-preview-chips-row {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+      scrollbar-width: none;
+    }
+    .gestor-preview-chips-row::-webkit-scrollbar {
+      display: none;
+    }
+    .gestor-preview-chip {
+      flex: 0 0 auto;
+      border: 1.5px solid var(--border);
+      background: #ffffff;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.76rem;
+      font-weight: 800;
+      padding: 7px 11px;
+      border-radius: 999px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .gestor-preview-chip.is-active {
+      border-color: var(--brand);
+      background: var(--surface-warm);
+      color: var(--brand-dark);
+    }
   </style>
 </head>
 <body class="is-home-portada">
@@ -2632,6 +2768,32 @@
   <!-- VISOR VERTICAL 9:16 FULLSCREEN DEL VIDEO DE PRESENTACIÓN (PREVISUALIZACIÓN DEL GESTOR) -->
   <div id="modal-video-bienvenida-gestor" data-testid="modal-video-bienvenida-gestor" class="gestor-video-backdrop" role="dialog" aria-modal="true" aria-label="Previsualización de video de presentación" onclick="if(event.target===this) cerrarPreviewVideoBienvenidaGestor(false)">
     <div id="modal-video-bienvenida-gestor-sheet" class="gestor-video-sheet"></div>
+  </div>
+
+  <!-- MODAL FULLSCREEN DE PREVISUALIZACIÓN EN VIVO DE APARIENCIA (MÓVIL) -->
+  <div id="modal-preview-apariencia-gestor" data-testid="modal-preview-apariencia-gestor" class="gestor-preview-modal" role="dialog" aria-modal="true" aria-label="Vista previa en vivo de tu tienda">
+    <div class="gestor-preview-modal-head">
+      <div style="min-width:0;">
+        <div style="font-size:0.84rem; font-weight:900; color:#ffffff;">👁️ Vista previa de tu tienda</div>
+        <div style="font-size:0.7rem; color:#cbd5e1;">Probá los estilos sin afectar tu tienda real</div>
+      </div>
+      <button type="button" class="btn-soft" onclick="cerrarPreviewMovilAparienciaGestor()"
+        style="padding:7px 12px; font-size:0.78rem; background:#1e293b; color:#ffffff; border-color:#334155;">
+        ✕ Seguir editando
+      </button>
+    </div>
+    <div class="gestor-preview-modal-frame-wrap">
+      <iframe id="gestor-ap-preview-movil-iframe" data-testid="gestor-ap-preview-movil-iframe" title="Vista previa móvil de la tienda"></iframe>
+    </div>
+    <div class="gestor-preview-modal-bar">
+      <div id="gestor-preview-movil-chips" class="gestor-preview-chips-row"></div>
+      <div style="display:flex; gap:8px;">
+        <button type="button" id="btn-gestor-preview-movil-guardar" data-testid="btn-gestor-preview-movil-guardar" class="btn-primary" style="flex:1; padding:10px 14px;"
+          onclick="aplicarYGuardarDesdePreviewMovilGestor()">
+          💾 Aplicar y guardar cambios
+        </button>
+      </div>
+    </div>
   </div>
 
   <script>
@@ -3792,6 +3954,17 @@
         <div>
           <div class="gdrawer-group-title">Mi Tienda y Difusión</div>
           <div class="gdrawer-group-list">
+            <button type="button" class="gdrawer-item" data-testid="menu-item-apariencia" onclick="cerrarMenuGestor(); abrirAparienciaGestor();">
+              <div class="gdrawer-item-left">
+                <span class="gdrawer-item-icon">🎨</span>
+                <div style="min-width:0;">
+                  <div class="gdrawer-item-title">Apariencia y Video de mi Tienda</div>
+                  <div class="gdrawer-item-sub">${esc(window.AparienciaTiendaSchema?.formatearBadgeResumenApariencia(obtenerAparienciaGestor()) || 'Estilo y presentación')}</div>
+                </div>
+              </div>
+              <span class="gdrawer-item-chevron">›</span>
+            </button>
+
             <button type="button" class="gdrawer-item" data-testid="menu-item-perfil" onclick="abrirSeccionDesdeMenuGestor('perfil')">
               <div class="gdrawer-item-left">
                 <span class="gdrawer-item-icon">👤</span>
@@ -3871,6 +4044,14 @@
 
     function irAVistaGestor(seccion) {
       abrirSeccionGestor(seccion);
+    }
+
+    function abrirAparienciaGestor() {
+      abrirSeccionGestor('perfil');
+      setTimeout(() => {
+        const card = document.getElementById('card-apariencia-gestor');
+        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 80);
     }
 
     function abrirSeccionGestor(seccion) {
@@ -8765,8 +8946,6 @@
               </label>
             </div>
 
-            ${renderizarBloqueVideoBienvenidaGestor()}
-
             <button type="button" class="btn-primary" id="btn-guardar-config-tienda" style="width:100%; max-width:340px;" onclick="guardarConfigLogisticaGestor()">
               Guardar Configuración
             </button>
@@ -8915,8 +9094,6 @@
               </label>
             </div>
           </div>
-
-          ${renderizarBloqueVideoBienvenidaGestor()}
 
           ${renderizarBloqueMediosPagoGestor()}
 
@@ -9698,11 +9875,405 @@
       };
     }
 
+    let _gestorPreviewModo = 'MOVIL';
+    let _gestorVidJobPollTimer = null;
+
+    function _obtenerDraftVideoTiendaGestor() {
+      const el = document.getElementById('gestor-ap-video-tienda');
+      if (el) return Boolean(el.checked);
+      return Boolean(obtenerVideoBienvenidaGestor().mostrar_en_tienda);
+    }
+
+    function sincronizarPreviewAparienciaGestor() {
+      const draft = _gestorAparienciaDraft || leerAparienciaDesdeDomGestor();
+      const payload = {
+        type: 'LAMDA_PREVIEW_APARIENCIA',
+        apariencia: draft,
+        video_mostrar_en_tienda: _obtenerDraftVideoTiendaGestor()
+      };
+      ['gestor-ap-preview-iframe', 'gestor-ap-preview-movil-iframe'].forEach(fid => {
+        const ifr = document.getElementById(fid);
+        if (ifr && ifr.contentWindow && ifr.getAttribute('src')) {
+          try {
+            ifr.contentWindow.postMessage(payload, window.location.origin);
+          } catch (_) {}
+        }
+      });
+    }
+
+    window.addEventListener('message', (event) => {
+      if (event.origin !== window.location.origin) return;
+      const msg = event.data;
+      if (msg && msg.type === 'LAMDA_PREVIEW_APARIENCIA_READY') {
+        sincronizarPreviewAparienciaGestor();
+      }
+    });
+
+    function _actualizarIndicadorSinGuardarGestor() {
+      const guardada = obtenerAparienciaGestor();
+      const draft = _gestorAparienciaDraft || leerAparienciaDesdeDomGestor();
+      const claves = ['catalogo_layout', 'catalogo_agrupacion', 'tarjeta_proporcion', 'tarjeta_densidad', 'iconografia'];
+      const hayCambios = claves.some(k => String(guardada[k] || '') !== String(draft[k] || ''));
+      const pill = document.getElementById('gestor-ap-unsaved-pill');
+      if (pill) {
+        pill.style.display = hayCambios ? 'inline-flex' : 'none';
+      }
+    }
+
+    function cambiarModoVistaPreviewGestor(modo) {
+      _gestorPreviewModo = modo === 'DESKTOP' ? 'DESKTOP' : 'MOVIL';
+      const stage = document.getElementById('gestor-ap-preview-stage');
+      if (stage) stage.classList.toggle('is-desktop-mode', _gestorPreviewModo === 'DESKTOP');
+      const bMob = document.getElementById('btn-gestor-prev-mob');
+      const bDesk = document.getElementById('btn-gestor-prev-desk');
+      if (bMob) bMob.style.fontWeight = _gestorPreviewModo === 'MOVIL' ? '900' : '700';
+      if (bMob) bMob.style.borderColor = _gestorPreviewModo === 'MOVIL' ? 'var(--brand)' : 'var(--border)';
+      if (bDesk) bDesk.style.fontWeight = _gestorPreviewModo === 'DESKTOP' ? '900' : '700';
+      if (bDesk) bDesk.style.borderColor = _gestorPreviewModo === 'DESKTOP' ? 'var(--brand)' : 'var(--border)';
+    }
+
+    function recargarPreviewAparienciaGestor() {
+      const slug = GSTATE.nodo?.slug;
+      const ifr = document.getElementById('gestor-ap-preview-iframe');
+      if (ifr && slug) {
+        ifr.src = `/tienda/${encodeURIComponent(slug)}?preview_apariencia=1&_t=${Date.now()}`;
+      }
+    }
+
+    function _renderizarChipsModalPreviewMovilGestor() {
+      const box = document.getElementById('gestor-preview-movil-chips');
+      if (!box) return;
+      const sch = window.AparienciaTiendaSchema;
+      const presets = sch?.PRESETS_APARIENCIA_LISTA || [];
+      const draft = _gestorAparienciaDraft || leerAparienciaDesdeDomGestor();
+      const presetAct = sch ? sch.detectarPresetCoincidente(draft) : 'CLASICO_LAMDA';
+      box.innerHTML = presets.map(p => `
+        <button type="button"
+          class="gestor-preview-chip${presetAct === p.codigo ? ' is-active' : ''}"
+          data-testid="gestor-movil-chip-${p.codigo}"
+          onclick="seleccionarPresetDesdePreviewMovilGestor('${p.codigo}')">
+          ${esc(p.nombre)}
+        </button>
+      `).join('');
+    }
+
+    function abrirPreviewMovilAparienciaGestor() {
+      const slug = GSTATE.nodo?.slug;
+      const modal = document.getElementById('modal-preview-apariencia-gestor');
+      const ifr = document.getElementById('gestor-ap-preview-movil-iframe');
+      if (!modal || !ifr || !slug) return;
+      _renderizarChipsModalPreviewMovilGestor();
+      modal.classList.add('open');
+      const urlEsperada = `/tienda/${encodeURIComponent(slug)}?preview_apariencia=1`;
+      if (!ifr.getAttribute('src') || !ifr.getAttribute('src').includes('preview_apariencia=1')) {
+        ifr.setAttribute('src', urlEsperada);
+      } else {
+        sincronizarPreviewAparienciaGestor();
+      }
+    }
+
+    function cerrarPreviewMovilAparienciaGestor() {
+      const modal = document.getElementById('modal-preview-apariencia-gestor');
+      if (modal) modal.classList.remove('open');
+    }
+
+    function seleccionarPresetDesdePreviewMovilGestor(codigoPreset) {
+      seleccionarPresetAparienciaGestor(codigoPreset);
+      _renderizarChipsModalPreviewMovilGestor();
+    }
+
+    async function aplicarYGuardarDesdePreviewMovilGestor() {
+      cerrarPreviewMovilAparienciaGestor();
+      await guardarAparienciaGestor();
+    }
+
+    function renderizarCardVideoBienvenidaPerfilGestor() {
+      const ap = obtenerAparienciaGestor();
+      const mod = obtenerModulosActivosGestor();
+      const vid = obtenerVideoBienvenidaGestor();
+      const job = GSTATE.videoBienvenidaJob || null;
+      const bloqueadoPorAdmin = Boolean(ap.bloquear_edicion_gestor) || (mod.permitir_autogestion_video_gestor === false) || (GSTATE.nodo?.config_video_bienvenida?.activo === false);
+      const tieneVideoActivo = Boolean(vid.tiene_video && vid.activo);
+      const enBorrador = tieneVideoActivo && !vid.mostrar_en_tienda && !vid.habilitar_en_difusion;
+      const enProceso = Boolean(job && job.estado === 'PROCESANDO');
+
+      const badgeHtml = !tieneVideoActivo
+        ? `<span style="font-size:0.73rem; font-weight:800; padding:4px 10px; border-radius:999px; background:#f1f5f9; color:#475569; border:1px solid #cbd5e1;">Sin video cargado</span>`
+        : (enBorrador
+            ? `<span data-testid="badge-video-borrador-gestor" style="font-size:0.73rem; font-weight:900; padding:4px 10px; border-radius:999px; background:#fef3c7; color:#92400e; border:1px solid #fcd34d;">🟡 En borrador (solo vos lo ves)</span>`
+            : `<span style="font-size:0.73rem; font-weight:900; padding:4px 10px; border-radius:999px; background:#dcfce7; color:#166534; border:1px solid #86efac;">🟢 Publicado</span>`);
+
+      return `
+        <div class="card" id="card-video-bienvenida-gestor" data-testid="card-video-bienvenida-gestor" style="margin-top:16px;">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+            <div>
+              <h3 style="margin:0; font-size:1.02rem; font-weight:900; color:var(--text);">🎬 Video de Presentación</h3>
+              <p style="margin:3px 0 0 0; font-size:0.8rem; color:var(--muted); line-height:1.4;">
+                Subí o reemplazá un video vertical con sonido (hasta 60 seg / 70 MB). Queda en borrador hasta que lo revises y actives.
+              </p>
+            </div>
+            <div id="gestor-vid-status-badge">${badgeHtml}</div>
+          </div>
+
+          ${tieneVideoActivo ? `
+            <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:12px; padding:12px; margin-bottom:12px;">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+                <span style="font-size:0.78rem; font-weight:800; color:var(--text);">
+                  ${vid.duration_sec ? `⏱️ ${vid.duration_sec}s · ` : ''}${vid.tiene_audio ? '🔊 Con sonido' : '🔇 Sin sonido'}
+                </span>
+                <button type="button" class="btn-soft" id="btn-gestor-preview-video-perfil" data-testid="btn-gestor-preview-video-perfil"
+                  onclick="abrirPreviewVideoBienvenidaGestor()"
+                  style="font-size:0.78rem; padding:6px 11px; background:#fff;">
+                  ▶ Previsualizar mi video
+                </button>
+              </div>
+              <div style="display:flex; flex-direction:column; gap:8px;">
+                <div class="cfg-switch-card" style="background:#fff; ${bloqueadoPorAdmin ? 'opacity:0.55;' : ''}">
+                  <label class="switch-label">
+                    <input type="checkbox" id="gestor-ap-video-tienda" data-testid="gestor-ap-video-tienda"
+                      ${vid.mostrar_en_tienda ? 'checked' : ''}
+                      ${bloqueadoPorAdmin ? 'disabled' : ''}
+                      onchange="sincronizarPreviewAparienciaGestor(); guardarPreferenciasVideoBienvenidaGestor();" />
+                    <span>
+                      <strong>🛍️ Mostrar en mi tienda (dentro del menú ☰)</strong>
+                      <span style="display:block; font-size:0.73rem; color:var(--muted); font-weight:700; margin-top:2px;">
+                        Si lo apagás, el video sigue guardado en borrador y podés volver a mostrarlo cuando quieras.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+                <div class="cfg-switch-card" style="background:#fff; ${bloqueadoPorAdmin ? 'opacity:0.55;' : ''}">
+                  <label class="switch-label">
+                    <input type="checkbox" id="gestor-vid-difusion" data-testid="gestor-vid-difusion"
+                      ${vid.habilitar_en_difusion ? 'checked' : ''}
+                      ${bloqueadoPorAdmin ? 'disabled' : ''}
+                      onchange="guardarPreferenciasVideoBienvenidaGestor();" />
+                    <span>
+                      <strong>📲 Habilitar opción de video en mi Kit de Difusión</strong>
+                    </span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          ` : ''}
+
+          ${bloqueadoPorAdmin ? `
+            <div data-testid="gestor-vid-bloqueado-aviso" style="background:#fffbeb; border:1px solid #fcd34d; border-radius:10px; padding:10px 12px; font-size:0.8rem; font-weight:800; color:#92400e;">
+              🔒 La carga y configuración de video está gestionada por Administración LAMDA para esta tienda.
+            </div>
+          ` : `
+            <div style="background:#f8fafc; border:1.5px dashed #cbd5e1; border-radius:12px; padding:12px;">
+              <div style="font-size:0.76rem; color:var(--muted); line-height:1.4; margin-bottom:8px;">
+                Formato MP4, MOV o WebM · Máx. <strong>60 segundos</strong> y <strong>70 MB</strong>. Tip: si tu celular lo grabó muy pesado, podés enviártelo por WhatsApp antes de subirlo.
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <input type="file" id="gestor-vid-file" data-testid="input-video-bienvenida-gestor"
+                  accept="video/mp4,video/quicktime,video/webm"
+                  ${enProceso ? 'disabled' : ''}
+                  style="font-size:0.78rem; background:#fff; padding:6px 8px; border-radius:8px; border:1px solid var(--border); flex:1; min-width:210px;" />
+                <button type="button" id="btn-subir-video-gestor" data-testid="btn-subir-video-bienvenida-gestor" class="btn-soft"
+                  ${enProceso ? 'disabled' : ''}
+                  onclick="subirVideoBienvenidaGestor()"
+                  style="padding:9px 14px; font-weight:900; border-color:var(--brand); color:var(--brand-dark); background:var(--surface-warm);">
+                  ${tieneVideoActivo ? '🔄 Reemplazar video' : '⬆️ Subir mi video de presentación'}
+                </button>
+              </div>
+            </div>
+          `}
+
+          <div id="gestor-vid-progress-wrap" style="display:${enProceso ? 'block' : 'none'}; margin-top:10px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:10px; padding:10px 12px;">
+            <div id="gestor-vid-progress-txt" style="font-size:0.8rem; font-weight:800; color:#1e3a8a; margin-bottom:6px;">
+              ${enProceso ? '⚙️ Optimizando video y sonido en el servidor...' : ''}
+            </div>
+            <div style="height:7px; background:#dbeafe; border-radius:999px; overflow:hidden;">
+              <div id="gestor-vid-progress-bar" style="height:100%; width:${enProceso ? '100' : '0'}%; background:#2563eb; transition:width 0.2s;"></div>
+            </div>
+          </div>
+
+          <div id="gestor-vid-feedback" style="display:none; margin-top:10px; padding:9px 11px; border-radius:9px; font-size:0.8rem; font-weight:800;"></div>
+        </div>
+      `;
+    }
+
+    function _mostrarFeedbackVideoGestor(msg, esError = false) {
+      const fb = document.getElementById('gestor-vid-feedback');
+      if (!fb) return;
+      fb.style.display = 'block';
+      fb.style.background = esError ? '#fef2f2' : '#f0fdf4';
+      fb.style.border = esError ? '1px solid #fecaca' : '1px solid #86efac';
+      fb.style.color = esError ? '#991b1b' : '#166534';
+      fb.textContent = msg;
+    }
+
+    async function guardarPreferenciasVideoBienvenidaGestor() {
+      if (!GSTATE.nodo?.id) return;
+      const chkTienda = document.getElementById('gestor-ap-video-tienda');
+      const chkDif = document.getElementById('gestor-vid-difusion');
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/video-bienvenida/preferencias`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mostrar_en_tienda: Boolean(chkTienda?.checked),
+            habilitar_en_difusion: Boolean(chkDif?.checked)
+          })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || `Error HTTP ${resp.status}`);
+        }
+        GSTATE.nodo.config_video_bienvenida = data.config_video_bienvenida;
+        const vid = data.config_video_bienvenida || {};
+        const enBorrador = !vid.mostrar_en_tienda && !vid.habilitar_en_difusion;
+        const badgeBox = document.getElementById('gestor-vid-status-badge');
+        if (badgeBox) {
+          badgeBox.innerHTML = enBorrador
+            ? `<span data-testid="badge-video-borrador-gestor" style="font-size:0.73rem; font-weight:900; padding:4px 10px; border-radius:999px; background:#fef3c7; color:#92400e; border:1px solid #fcd34d;">🟡 En borrador (solo vos lo ves)</span>`
+            : `<span style="font-size:0.73rem; font-weight:900; padding:4px 10px; border-radius:999px; background:#dcfce7; color:#166534; border:1px solid #86efac;">🟢 Publicado</span>`;
+        }
+        _mostrarFeedbackVideoGestor(enBorrador
+          ? 'Guardado en borrador: el video quedó oculto al público.'
+          : '✅ Preferencias de visibilidad del video actualizadas.');
+      } catch (err) {
+        _mostrarFeedbackVideoGestor(err.message || 'No se pudo actualizar la visibilidad del video.', true);
+      }
+    }
+
+    function _leerDuracionLocalVideoArchivo(file) {
+      return new Promise((resolve) => {
+        try {
+          const url = URL.createObjectURL(file);
+          const v = document.createElement('video');
+          v.preload = 'metadata';
+          const timer = setTimeout(() => {
+            try { URL.revokeObjectURL(url); } catch (_) {}
+            resolve(null);
+          }, 4000);
+          v.onloadedmetadata = () => {
+            clearTimeout(timer);
+            const dur = Number.isFinite(v.duration) ? v.duration : null;
+            try { URL.revokeObjectURL(url); } catch (_) {}
+            resolve(dur);
+          };
+          v.onerror = () => {
+            clearTimeout(timer);
+            try { URL.revokeObjectURL(url); } catch (_) {}
+            resolve(null);
+          };
+          v.src = url;
+        } catch (_) {
+          resolve(null);
+        }
+      });
+    }
+
+    function _iniciarPollingVideoBienvenidaGestor() {
+      if (_gestorVidJobPollTimer) {
+        clearInterval(_gestorVidJobPollTimer);
+        _gestorVidJobPollTimer = null;
+      }
+      _gestorVidJobPollTimer = setInterval(async () => {
+        if (!GSTATE.nodo?.id) {
+          clearInterval(_gestorVidJobPollTimer);
+          _gestorVidJobPollTimer = null;
+          return;
+        }
+        try {
+          const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/video-bienvenida/estado`, { cache: 'no-store' });
+          const data = await leerRespuestaJsonSegura(resp);
+          if (!resp.ok || !data.ok) return;
+          if (data.job) GSTATE.videoBienvenidaJob = data.job;
+          if (data.config_video_bienvenida) GSTATE.nodo.config_video_bienvenida = data.config_video_bienvenida;
+          const estado = String(data.job?.estado || '').toUpperCase();
+          if (estado === 'LISTO') {
+            clearInterval(_gestorVidJobPollTimer);
+            _gestorVidJobPollTimer = null;
+            renderVistaGestor();
+            _mostrarFeedbackVideoGestor('✅ ¡Video optimizado y guardado en borrador! Tocá "Previsualizar mi video" y activalo cuando quieras publicarlo.');
+          } else if (estado === 'ERROR') {
+            clearInterval(_gestorVidJobPollTimer);
+            _gestorVidJobPollTimer = null;
+            renderVistaGestor();
+            _mostrarFeedbackVideoGestor(data.job?.error || 'No pudimos procesar el video. Probá con otro archivo MP4 más corto.', true);
+          }
+        } catch (_) {}
+      }, 2200);
+    }
+
+    async function subirVideoBienvenidaGestor() {
+      if (!GSTATE.nodo?.id) return;
+      const inp = document.getElementById('gestor-vid-file');
+      const file = inp?.files?.[0];
+      if (!file) {
+        _mostrarFeedbackVideoGestor('Elegí primero un video desde tu celular o computadora.', true);
+        return;
+      }
+      if (file.size > 70 * 1024 * 1024) {
+        _mostrarFeedbackVideoGestor('El archivo supera 70 MB. Enviátelo por WhatsApp para comprimirlo o grabá un clip de hasta 60 segundos.', true);
+        return;
+      }
+      const durLocal = await _leerDuracionLocalVideoArchivo(file);
+      if (durLocal !== null && durLocal > 60.5) {
+        _mostrarFeedbackVideoGestor(`El video dura ${Math.round(durLocal)} segundos y el máximo es 60 segundos.`, true);
+        return;
+      }
+
+      const btn = document.getElementById('btn-subir-video-gestor');
+      const wrapProg = document.getElementById('gestor-vid-progress-wrap');
+      const txtProg = document.getElementById('gestor-vid-progress-txt');
+      const barProg = document.getElementById('gestor-vid-progress-bar');
+      if (btn) btn.disabled = true;
+      if (inp) inp.disabled = true;
+      if (wrapProg) wrapProg.style.display = 'block';
+      if (txtProg) txtProg.textContent = '⬆️ Subiendo video (0%)...';
+      if (barProg) barProg.style.width = '2%';
+
+      const fd = new FormData();
+      fd.append('video', file, file.name || 'presentacion.mp4');
+      const slug = GSTATE.slug || detectarSlugInicial();
+      const tok = resolverYPersistirTokenGestor(slug);
+
+      try {
+        const resXhr = await new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', `/api/produccion/nodos/gestor/${GSTATE.nodo.id}/video-bienvenida`, true);
+          if (slug) xhr.setRequestHeader('X-Nodo-Context-Slug', slug);
+          if (tok) xhr.setRequestHeader('X-Nodo-Gestor-Token', tok);
+          xhr.upload.onprogress = (ev) => {
+            if (!ev.lengthComputable) return;
+            const pct = Math.min(99, Math.max(1, Math.round((ev.loaded / ev.total) * 100)));
+            if (txtProg) txtProg.textContent = `⬆️ Subiendo video (${pct}%)...`;
+            if (barProg) barProg.style.width = `${pct}%`;
+          };
+          xhr.onload = () => {
+            let data = {};
+            try { data = JSON.parse(xhr.responseText || '{}'); } catch (_) {}
+            resolve({ status: xhr.status, data });
+          };
+          xhr.onerror = () => reject(new Error('Error de red al subir el video.'));
+          xhr.send(fd);
+        });
+
+        if (resXhr.status < 200 || resXhr.status >= 300 || !resXhr.data?.ok) {
+          throw new Error(resXhr.data?.error || `Error HTTP ${resXhr.status}`);
+        }
+
+        GSTATE.videoBienvenidaJob = resXhr.data;
+        if (txtProg) txtProg.textContent = '⚙️ Optimizando video y sonido en el servidor (puede demorar 15-40 s)...';
+        if (barProg) barProg.style.width = '100%';
+        _iniciarPollingVideoBienvenidaGestor();
+      } catch (err) {
+        if (wrapProg) wrapProg.style.display = 'none';
+        if (btn) btn.disabled = false;
+        if (inp) inp.disabled = false;
+        _mostrarFeedbackVideoGestor(err.message || 'No se pudo subir el video.', true);
+      }
+    }
+
     function renderizarBloqueAparienciaGestor() {
       const ap = obtenerAparienciaGestor();
       _gestorAparienciaDraft = { ...ap };
       const vid = obtenerVideoBienvenidaGestor();
-      const tieneVideoActivo = Boolean(vid.tiene_video && vid.activo);
       const sch = window.AparienciaTiendaSchema;
       const presets = sch?.PRESETS_APARIENCIA_LISTA || [];
       const presetAct = sch ? sch.detectarPresetCoincidente(ap) : (ap.preset_detectado || 'CLASICO_LAMDA');
@@ -9710,6 +10281,8 @@
       const bloqueado = Boolean(ap.bloquear_edicion_gestor);
       const esLista = ap.catalogo_layout === 'LISTA_COMPACTA';
       const esGrilla = ap.catalogo_layout === 'GRILLA';
+      const slugTienda = String(GSTATE.nodo?.slug || '').trim();
+      const montarIframeDesk = Boolean(slugTienda && (typeof window === 'undefined' || window.innerWidth >= 960));
 
       return `
         <div class="card" id="card-apariencia-gestor" data-testid="card-apariencia-gestor" style="margin-top:16px;">
@@ -9717,12 +10290,17 @@
             <div>
               <h3 style="margin:0; font-size:1.02rem; font-weight:900; color:var(--text);">🎨 Apariencia de mi Tienda</h3>
               <p style="margin:3px 0 0 0; font-size:0.8rem; color:var(--muted); line-height:1.4;">
-                Elegí cómo ven tus clientes los productos e iconos de tu tienda. Podés volver atrás en 1 clic cuando quieras.
+                Probá los estilos en tiempo real antes de guardar. Podés volver atrás en 1 clic cuando quieras.
               </p>
             </div>
-            <span id="gestor-ap-badge" style="font-size:0.74rem; font-weight:900; padding:4px 10px; border-radius:999px; background:var(--surface-warm); border:1px solid var(--border); color:var(--brand-dark);">
-              ${esc(sch ? sch.formatearBadgeResumenApariencia(ap) : 'Clásico')}${esPersonalizado ? ' · personalizado' : ''}
-            </span>
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <span id="gestor-ap-unsaved-pill" style="display:none; font-size:0.71rem; font-weight:900; padding:3px 9px; border-radius:999px; background:#fef3c7; color:#92400e; border:1px solid #fcd34d;">
+                Vista previa sin guardar
+              </span>
+              <span id="gestor-ap-badge" style="font-size:0.74rem; font-weight:900; padding:4px 10px; border-radius:999px; background:var(--surface-warm); border:1px solid var(--border); color:var(--brand-dark);">
+                ${esc(sch ? sch.formatearBadgeResumenApariencia(ap) : 'Clásico')}${esPersonalizado ? ' · personalizado' : ''}
+              </span>
+            </div>
           </div>
 
           ${bloqueado ? `
@@ -9731,101 +10309,126 @@
             </div>
           ` : ''}
 
-          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-bottom:12px; ${bloqueado ? 'opacity:0.55; pointer-events:none;' : ''}">
-            ${presets.map(p => {
-              const sel = presetAct === p.codigo;
-              return `
-                <button type="button" data-testid="gestor-ap-preset-${p.codigo}"
-                  ${bloqueado ? 'disabled' : ''}
-                  onclick="seleccionarPresetAparienciaGestor('${p.codigo}')"
-                  style="text-align:left; padding:10px 11px; border-radius:11px; cursor:pointer; font-family:inherit; border:${sel ? '2px solid var(--brand)' : '1px solid var(--border)'}; background:${sel ? 'var(--surface-warm)' : '#ffffff'};">
-                  <div style="font-size:0.83rem; font-weight:900; color:var(--text);">${esc(p.nombre)}</div>
-                  <div style="font-size:0.72rem; color:var(--muted); line-height:1.28; margin-top:3px;">${esc(p.subtitulo)}</div>
+          <div class="gestor-ap-split">
+            <div>
+              <div class="gestor-ap-preview-mobile-only">
+                <button type="button" id="btn-gestor-abrir-preview-movil" data-testid="btn-gestor-abrir-preview-movil" class="btn-soft"
+                  onclick="abrirPreviewMovilAparienciaGestor()"
+                  style="width:100%; padding:11px 14px; font-size:0.84rem; font-weight:900; border-color:var(--brand); color:var(--brand-dark); background:var(--surface-warm); justify-content:center;">
+                  👁️ Probar vista previa en vivo (sin guardar)
                 </button>
-              `;
-            }).join('')}
-          </div>
+              </div>
 
-          <details ${esPersonalizado ? 'open' : ''} style="border:1px solid var(--border); border-radius:12px; padding:10px 12px; margin-bottom:12px; background:#fffdfb; ${bloqueado ? 'opacity:0.55; pointer-events:none;' : ''}">
-            <summary style="cursor:pointer; font-size:0.82rem; font-weight:900; color:var(--text);">
-              🎛️ Personalizar detalles (Vista, Agrupación, Proporción, Tamaño e Iconos)
-            </summary>
-            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(185px, 1fr)); gap:10px; margin-top:10px;">
-              <div>
-                <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Disposición del catálogo</label>
-                <select id="gestor-ap-layout" data-testid="gestor-ap-layout" class="input-sm" style="width:100%;" ${bloqueado ? 'disabled' : ''} onchange="onCambioEjeAparienciaGestor()">
-                  <option value="TARJETAS_LATERALES" ${ap.catalogo_layout === 'TARJETAS_LATERALES' ? 'selected' : ''}>Foto lateral (Clásico)</option>
-                  <option value="GRILLA" ${ap.catalogo_layout === 'GRILLA' ? 'selected' : ''}>Grilla de tarjetas</option>
-                  <option value="LISTA_COMPACTA" ${ap.catalogo_layout === 'LISTA_COMPACTA' ? 'selected' : ''}>Lista compacta sin fotos</option>
-                </select>
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-bottom:12px; ${bloqueado ? 'opacity:0.55; pointer-events:none;' : ''}">
+                ${presets.map(p => {
+                  const sel = presetAct === p.codigo;
+                  return `
+                    <button type="button" data-testid="gestor-ap-preset-${p.codigo}"
+                      ${bloqueado ? 'disabled' : ''}
+                      onclick="seleccionarPresetAparienciaGestor('${p.codigo}')"
+                      style="text-align:left; padding:10px 11px; border-radius:11px; cursor:pointer; font-family:inherit; border:${sel ? '2px solid var(--brand)' : '1px solid var(--border)'}; background:${sel ? 'var(--surface-warm)' : '#ffffff'};">
+                      <div style="font-size:0.83rem; font-weight:900; color:var(--text);">${esc(p.nombre)}</div>
+                      <div style="font-size:0.72rem; color:var(--muted); line-height:1.28; margin-top:3px;">${esc(p.subtitulo)}</div>
+                    </button>
+                  `;
+                }).join('')}
               </div>
-              <div id="gestor-ap-wrap-agrupacion" style="${esLista ? 'opacity:0.48;' : ''}">
-                <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Organización dentro de cada categoría</label>
-                <select id="gestor-ap-agrupacion" data-testid="gestor-ap-agrupacion" class="input-sm" style="width:100%;" ${bloqueado || esLista ? 'disabled' : ''} onchange="onCambioEjeAparienciaGestor()">
-                  <option value="POR_SUBRAMAS" ${ap.catalogo_agrupacion === 'POR_SUBRAMAS' ? 'selected' : ''}>Agrupado por subramas</option>
-                  <option value="PLANO_POR_FAMILIA" ${ap.catalogo_agrupacion === 'PLANO_POR_FAMILIA' ? 'selected' : ''}>Grilla plana pareja (todas iguales)</option>
-                  <option value="SEPARADORES_SUTILES" ${ap.catalogo_agrupacion === 'SEPARADORES_SUTILES' ? 'selected' : ''}>Con subtítulos separadores</option>
-                </select>
-              </div>
-              <div id="gestor-ap-wrap-proporcion" style="${!esGrilla ? 'opacity:0.48;' : ''}">
-                <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Forma de la imagen en grilla</label>
-                <select id="gestor-ap-proporcion" data-testid="gestor-ap-proporcion" class="input-sm" style="width:100%;" ${bloqueado || !esGrilla ? 'disabled' : ''} onchange="onCambioEjeAparienciaGestor()">
-                  <option value="1_1" ${ap.tarjeta_proporcion === '1_1' ? 'selected' : ''}>Cuadrada 1:1</option>
-                  <option value="4_3" ${ap.tarjeta_proporcion === '4_3' ? 'selected' : ''}>Rectangular 4:3</option>
-                  <option value="4_5" ${ap.tarjeta_proporcion === '4_5' ? 'selected' : ''}>Vertical 4:5</option>
-                </select>
-              </div>
-              <div id="gestor-ap-wrap-densidad" style="${!esGrilla ? 'opacity:0.48;' : ''}">
-                <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Tamaño de tarjetas</label>
-                <select id="gestor-ap-densidad" data-testid="gestor-ap-densidad" class="input-sm" style="width:100%;" ${bloqueado || !esGrilla ? 'disabled' : ''} onchange="onCambioEjeAparienciaGestor()">
-                  <option value="ESTANDAR" ${ap.tarjeta_densidad === 'ESTANDAR' ? 'selected' : ''}>Estándar (2 por fila en celular)</option>
-                  <option value="AMPLIA" ${ap.tarjeta_densidad === 'AMPLIA' ? 'selected' : ''}>Grandes (1 por fila en celular)</option>
-                  <option value="COMPACTA" ${ap.tarjeta_densidad === 'COMPACTA' ? 'selected' : ''}>Compactas</option>
-                </select>
-              </div>
-              <div>
-                <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Iconos y emojis en interfaz</label>
-                <select id="gestor-ap-iconografia" data-testid="gestor-ap-iconografia" class="input-sm" style="width:100%;" ${bloqueado ? 'disabled' : ''} onchange="onCambioEjeAparienciaGestor()">
-                  <option value="EMOJIS" ${ap.iconografia === 'EMOJIS' ? 'selected' : ''}>Con emojis</option>
-                  <option value="MINIMALISTA_SVG" ${ap.iconografia === 'MINIMALISTA_SVG' ? 'selected' : ''}>Limpia sin emojis (líneas finas)</option>
-                  <option value="SOLO_TEXTO" ${ap.iconografia === 'SOLO_TEXTO' ? 'selected' : ''}>Solo texto (sin iconos)</option>
-                </select>
-              </div>
-            </div>
-          </details>
 
-          ${tieneVideoActivo ? `
-            <div class="cfg-switch-card" style="background:var(--surface-warm); margin-bottom:12px;">
-              <label class="switch-label">
-                <input type="checkbox" id="gestor-ap-video-tienda" data-testid="gestor-ap-video-tienda" ${vid.mostrar_en_tienda ? 'checked' : ''} />
-                <span>
-                  <strong>🎬 Mostrar video de presentación en mi tienda</strong>
-                  <span style="display:block; font-size:0.74rem; color:var(--muted); font-weight:700; margin-top:2px;">
-                    Si lo apagás, el video queda guardado y podés volver a mostrarlo o reemplazarlo cuando quieras.
-                  </span>
-                </span>
-              </label>
-            </div>
-          ` : ''}
+              <details ${esPersonalizado ? 'open' : ''} style="border:1px solid var(--border); border-radius:12px; padding:10px 12px; margin-bottom:12px; background:#fffdfb; ${bloqueado ? 'opacity:0.55; pointer-events:none;' : ''}">
+                <summary style="cursor:pointer; font-size:0.82rem; font-weight:900; color:var(--text);">
+                  🎛️ Personalizar detalles (Vista, Agrupación, Proporción, Tamaño e Iconos)
+                </summary>
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); gap:10px; margin-top:10px;">
+                  <div>
+                    <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Disposición del catálogo</label>
+                    <select id="gestor-ap-layout" data-testid="gestor-ap-layout" class="input-sm" style="width:100%;" ${bloqueado ? 'disabled' : ''} onchange="onCambioEjeAparienciaGestor()">
+                      <option value="TARJETAS_LATERALES" ${ap.catalogo_layout === 'TARJETAS_LATERALES' ? 'selected' : ''}>Foto lateral (Clásico)</option>
+                      <option value="GRILLA" ${ap.catalogo_layout === 'GRILLA' ? 'selected' : ''}>Grilla de tarjetas</option>
+                      <option value="LISTA_COMPACTA" ${ap.catalogo_layout === 'LISTA_COMPACTA' ? 'selected' : ''}>Lista compacta sin fotos</option>
+                    </select>
+                  </div>
+                  <div id="gestor-ap-wrap-agrupacion" style="${esLista ? 'opacity:0.48;' : ''}">
+                    <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Organización dentro de cada categoría</label>
+                    <select id="gestor-ap-agrupacion" data-testid="gestor-ap-agrupacion" class="input-sm" style="width:100%;" ${bloqueado || esLista ? 'disabled' : ''} onchange="onCambioEjeAparienciaGestor()">
+                      <option value="POR_SUBRAMAS" ${ap.catalogo_agrupacion === 'POR_SUBRAMAS' ? 'selected' : ''}>Agrupado por subramas</option>
+                      <option value="PLANO_POR_FAMILIA" ${ap.catalogo_agrupacion === 'PLANO_POR_FAMILIA' ? 'selected' : ''}>Grilla plana pareja (todas iguales)</option>
+                      <option value="SEPARADORES_SUTILES" ${ap.catalogo_agrupacion === 'SEPARADORES_SUTILES' ? 'selected' : ''}>Con subtítulos separadores</option>
+                    </select>
+                  </div>
+                  <div id="gestor-ap-wrap-proporcion" style="${!esGrilla ? 'opacity:0.48;' : ''}">
+                    <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Forma de la imagen en grilla</label>
+                    <select id="gestor-ap-proporcion" data-testid="gestor-ap-proporcion" class="input-sm" style="width:100%;" ${bloqueado || !esGrilla ? 'disabled' : ''} onchange="onCambioEjeAparienciaGestor()">
+                      <option value="1_1" ${ap.tarjeta_proporcion === '1_1' ? 'selected' : ''}>Cuadrada 1:1</option>
+                      <option value="4_3" ${ap.tarjeta_proporcion === '4_3' ? 'selected' : ''}>Rectangular 4:3</option>
+                      <option value="4_5" ${ap.tarjeta_proporcion === '4_5' ? 'selected' : ''}>Vertical 4:5</option>
+                    </select>
+                  </div>
+                  <div id="gestor-ap-wrap-densidad" style="${!esGrilla ? 'opacity:0.48;' : ''}">
+                    <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Tamaño de tarjetas</label>
+                    <select id="gestor-ap-densidad" data-testid="gestor-ap-densidad" class="input-sm" style="width:100%;" ${bloqueado || !esGrilla ? 'disabled' : ''} onchange="onCambioEjeAparienciaGestor()">
+                      <option value="ESTANDAR" ${ap.tarjeta_densidad === 'ESTANDAR' ? 'selected' : ''}>Estándar (2 por fila en celular)</option>
+                      <option value="AMPLIA" ${ap.tarjeta_densidad === 'AMPLIA' ? 'selected' : ''}>Grandes (1 por fila en celular)</option>
+                      <option value="COMPACTA" ${ap.tarjeta_densidad === 'COMPACTA' ? 'selected' : ''}>Compactas</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Iconos y emojis en interfaz</label>
+                    <select id="gestor-ap-iconografia" data-testid="gestor-ap-iconografia" class="input-sm" style="width:100%;" ${bloqueado ? 'disabled' : ''} onchange="onCambioEjeAparienciaGestor()">
+                      <option value="EMOJIS" ${ap.iconografia === 'EMOJIS' ? 'selected' : ''}>Con emojis</option>
+                      <option value="MINIMALISTA_SVG" ${ap.iconografia === 'MINIMALISTA_SVG' ? 'selected' : ''}>Limpia sin emojis (líneas finas)</option>
+                      <option value="SOLO_TEXTO" ${ap.iconografia === 'SOLO_TEXTO' ? 'selected' : ''}>Solo texto (sin iconos)</option>
+                    </select>
+                  </div>
+                </div>
+              </details>
 
-          <div id="gestor-ap-feedback" style="display:none; margin-bottom:10px; padding:9px 11px; border-radius:9px; font-size:0.8rem; font-weight:800;"></div>
+              <div id="gestor-ap-feedback" style="display:none; margin-bottom:10px; padding:9px 11px; border-radius:9px; font-size:0.8rem; font-weight:800;"></div>
 
-          ${!bloqueado || tieneVideoActivo ? `
-            <div style="display:flex; gap:9px; flex-wrap:wrap; align-items:center;">
-              <button type="button" id="btn-guardar-apariencia-gestor" data-testid="btn-guardar-apariencia-gestor" class="btn-primary"
-                style="padding:10px 18px;" onclick="guardarAparienciaGestor()">
-                💾 Guardar Apariencia
-              </button>
               ${!bloqueado ? `
-                <button type="button" id="btn-revertir-apariencia-gestor" data-testid="btn-revertir-apariencia-gestor" class="btn-soft"
-                  ${ap.tiene_historial_anterior ? '' : 'disabled'}
-                  onclick="revertirAparienciaGestor()">
-                  ↩️ Volver al estado anterior
-                </button>
+                <div style="display:flex; gap:9px; flex-wrap:wrap; align-items:center;">
+                  <button type="button" id="btn-guardar-apariencia-gestor" data-testid="btn-guardar-apariencia-gestor" class="btn-primary"
+                    style="padding:10px 18px;" onclick="guardarAparienciaGestor()">
+                    💾 Guardar Apariencia
+                  </button>
+                  <button type="button" id="btn-revertir-apariencia-gestor" data-testid="btn-revertir-apariencia-gestor" class="btn-soft"
+                    ${ap.tiene_historial_anterior ? '' : 'disabled'}
+                    onclick="revertirAparienciaGestor()">
+                    ↩️ Volver al estado anterior
+                  </button>
+                </div>
               ` : ''}
             </div>
-          ` : ''}
+
+            <div class="gestor-ap-preview-desktop-only" data-testid="gestor-ap-preview-desktop">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                <span style="font-size:0.75rem; font-weight:900; color:var(--text);">👁️ Vista previa en vivo</span>
+                <div style="display:flex; gap:4px;">
+                  <button type="button" id="btn-gestor-prev-mob" class="btn-soft" onclick="cambiarModoVistaPreviewGestor('MOVIL')"
+                    style="padding:4px 8px; font-size:0.71rem; font-weight:${_gestorPreviewModo === 'MOVIL' ? '900' : '700'}; border-color:${_gestorPreviewModo === 'MOVIL' ? 'var(--brand)' : 'var(--border)'};">
+                    📱 Móvil
+                  </button>
+                  <button type="button" id="btn-gestor-prev-desk" class="btn-soft" onclick="cambiarModoVistaPreviewGestor('DESKTOP')"
+                    style="padding:4px 8px; font-size:0.71rem; font-weight:${_gestorPreviewModo === 'DESKTOP' ? '900' : '700'}; border-color:${_gestorPreviewModo === 'DESKTOP' ? 'var(--brand)' : 'var(--border)'};">
+                    💻 PC
+                  </button>
+                  <button type="button" class="btn-soft" onclick="recargarPreviewAparienciaGestor()" title="Recargar vista previa"
+                    style="padding:4px 8px; font-size:0.71rem;">
+                    🔄
+                  </button>
+                </div>
+              </div>
+              <div id="gestor-ap-preview-stage" class="gestor-ap-preview-stage${_gestorPreviewModo === 'DESKTOP' ? ' is-desktop-mode' : ''}">
+                <iframe id="gestor-ap-preview-iframe" data-testid="gestor-ap-preview-iframe" title="Vista previa en vivo de la tienda"
+                  ${montarIframeDesk ? `src="/tienda/${encodeURIComponent(slugTienda)}?preview_apariencia=1"` : ''}></iframe>
+              </div>
+              <div style="font-size:0.71rem; color:var(--muted); text-align:center;">
+                Los cambios se ven acá al instante y no afectan tu tienda hasta pulsar <strong>Guardar</strong>.
+              </div>
+            </div>
+          </div>
         </div>
+
+        ${renderizarCardVideoBienvenidaPerfilGestor()}
       `;
     }
 
@@ -9882,11 +10485,15 @@
       setVal('gestor-ap-iconografia', e.iconografia);
       _gestorAparienciaDraft = { ...(_gestorAparienciaDraft || {}), ...leerAparienciaDesdeDomGestor() };
       _refrescarUiAparienciaGestor();
+      _actualizarIndicadorSinGuardarGestor();
+      sincronizarPreviewAparienciaGestor();
     }
 
     function onCambioEjeAparienciaGestor() {
       _gestorAparienciaDraft = { ...(_gestorAparienciaDraft || {}), ...leerAparienciaDesdeDomGestor() };
       _refrescarUiAparienciaGestor();
+      _actualizarIndicadorSinGuardarGestor();
+      sincronizarPreviewAparienciaGestor();
     }
 
     async function guardarAparienciaGestor() {
@@ -14489,37 +15096,31 @@
     }
 
     function renderizarSelectorModoVidrieraGestorHtml() {
-      const actual = obtenerModoVidrieraActualGestor();
       const ap = obtenerAparienciaGestor();
+      const sch = window.AparienciaTiendaSchema;
       const bloqueado = Boolean(ap.bloquear_edicion_gestor);
-      const modos = [
-        { codigo: 'PORTADAS', lbl: '🖼️ Foto lateral', sub: 'Tarjeta con miniatura' },
-        { codigo: 'CUADRICULA', lbl: '⊞ Cuadrícula', sub: '2 columnas grandes' },
-        { codigo: 'LISTA_COMPACTA', lbl: '📋 Sin fotos', sub: 'Lista ágil compacta' }
-      ];
+      const resumenTxt = sch
+        ? sch.formatearBadgeResumenApariencia(ap)
+        : 'Clásico';
       return `
-        <div class="vidriera-modo-box" data-testid="selector-modo-vidriera-gestor">
-          <div class="vidriera-modo-head">
-            <span style="font-size:0.78rem; font-weight:900; color:var(--text);">🎨 Vista principal de tu tienda</span>
-            <span style="display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <div class="vidriera-modo-box" data-testid="banner-apariencia-ofertas-gestor"
+          style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+          <div style="min-width:0;">
+            <div style="font-size:0.78rem; font-weight:900; color:var(--text);">
+              🎨 Estética actual de tu tienda: <span style="color:var(--brand-dark);">${esc(resumenTxt)}</span>
+            </div>
+            <div style="font-size:0.72rem; color:var(--muted); margin-top:2px;">
               ${bloqueado
-                ? `<span style="font-size:0.7rem; font-weight:800; color:#92400e;">🔒 Fijado por LAMDA</span>`
-                : `<button type="button" onclick="abrirSeccionGestor('perfil')" style="border:none; background:transparent; color:var(--brand-dark); font-family:inherit; font-size:0.72rem; font-weight:900; cursor:pointer; padding:0; text-decoration:underline;">Personalizar estética →</button>`}
-            </span>
+                ? 'Estética fijada por Administración LAMDA.'
+                : 'Cambiá el diseño, quitá emojis o probá la vista previa en vivo antes de guardar.'}
+            </div>
           </div>
-          <div class="vidriera-modo-grid" role="radiogroup" aria-label="Diseño de vidriera en tienda" style="${bloqueado ? 'opacity:0.55;' : ''}">
-            ${modos.map(m => `
-              <button type="button"
-                class="vidriera-modo-btn${actual === m.codigo ? ' is-active' : ''}"
-                data-modo-vidriera="${m.codigo}"
-                aria-pressed="${actual === m.codigo ? 'true' : 'false'}"
-                ${bloqueado ? 'disabled' : ''}
-                onclick="cambiarModoVidrieraTiendaGestor('${m.codigo}', this)">
-                <span class="vm-lbl">${m.lbl}</span>
-                <span class="vm-sub">${m.sub}</span>
-              </button>
-            `).join('')}
-          </div>
+          ${bloqueado
+            ? `<span style="font-size:0.72rem; font-weight:800; color:#92400e;">🔒 Fijado por LAMDA</span>`
+            : `<button type="button" data-testid="btn-ofertas-ir-apariencia-gestor" class="btn-soft" onclick="abrirAparienciaGestor()"
+                style="font-size:0.76rem; padding:7px 12px; font-weight:900; border-color:var(--brand); color:var(--brand-dark); background:#fff; white-space:nowrap;">
+                Personalizar y previsualizar →
+              </button>`}
         </div>
       `;
     }

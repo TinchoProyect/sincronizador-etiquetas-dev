@@ -1585,6 +1585,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
                 cobro_efectivo_entrega: false, mostrador_entrega_rapida: false,
                 checkout_omitir_paso_entrega_si_unico: true, mostrar_horarios_comerciales: false,
                 ocultar_franja_info_superior: false,
+                permitir_autogestion_video_gestor: true,
                 abastecimiento_modo: 'despacho_correo', etiqueta_zpl_formato: 'postal_fulfillment'
             }
             : (perfilCanon === 'LOCALES'
@@ -1594,6 +1595,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
                     cobro_efectivo_entrega: false, mostrador_entrega_rapida: true,
                     checkout_omitir_paso_entrega_si_unico: true, mostrar_horarios_comerciales: true,
                     ocultar_franja_info_superior: true,
+                    permitir_autogestion_video_gestor: true,
                     abastecimiento_modo: 'camioneta_lamda', etiqueta_zpl_formato: 'mostrador_local'
                 }
                 : {
@@ -1602,6 +1604,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
                     cobro_efectivo_entrega: true, mostrador_entrega_rapida: false,
                     checkout_omitir_paso_entrega_si_unico: true, mostrar_horarios_comerciales: false,
                     ocultar_franja_info_superior: false,
+                    permitir_autogestion_video_gestor: true,
                     abastecimiento_modo: 'retiro_deposito', etiqueta_zpl_formato: 'vecinal'
                 });
         const modGuard = (r.modulos_activos && typeof r.modulos_activos === 'object' && !Array.isArray(r.modulos_activos)) ? r.modulos_activos : {};

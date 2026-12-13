@@ -19,6 +19,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const sharp = require('sharp');
 const db = require('../config/database');
+const aparienciaSchema = require('../../shared/aparienciaTiendaSchema');
 
 const MAX_FOTOS_POR_OFERTA = 8;
 const MAX_VIDEOS_POR_OFERTA = 2;
@@ -26,6 +27,10 @@ const MAX_VIDEO_DURATION_SEC = 25;
 const MAX_VIDEO_UPLOAD_BYTES = 45 * 1024 * 1024;
 const MAX_WELCOME_VIDEO_DURATION_SEC = 75;
 const MAX_WELCOME_VIDEO_UPLOAD_BYTES = 80 * 1024 * 1024;
+const MAX_GESTOR_WELCOME_VIDEO_DURATION_SEC = 60;
+const MAX_GESTOR_WELCOME_VIDEO_UPLOAD_BYTES = 70 * 1024 * 1024;
+const GESTOR_WELCOME_VIDEO_RATE_MAX = 3;
+const GESTOR_WELCOME_VIDEO_RATE_WINDOW_MS = 60 * 60 * 1000;
 const VIDEO_TRANSCODE_TIMEOUT_MS = 60000;
 const WELCOME_VIDEO_TRANSCODE_TIMEOUT_MS = 120000;
 const MAX_ORIG_DIM = 1600;
@@ -1569,7 +1574,13 @@ async function subirOIngestarVideoBienvenidaNodo({
     activo = null,
     mostrarEnTienda = null,
     habilitarEnDifusion = null,
-    etiquetaBoton = null
+    etiquetaBoton = null,
+    maxBytes = MAX_WELCOME_VIDEO_UPLOAD_BYTES,
+    maxDurationSec = MAX_WELCOME_VIDEO_DURATION_SEC,
+    esGestor = false,
+    usarNiceLinux = false,
+    preProbed = null,
+    onFaseCambio = null
 }) {
     const nId = Number(nodoId);
     if (!Number.isInteger(nId) || nId <= 0) {
@@ -1579,16 +1590,19 @@ async function subirOIngestarVideoBienvenidaNodo({
     }
 
     try {
-        const probeIn = await inspeccionarVideoConFfprobe(tempFilePath, {
-            maxBytes: MAX_WELCOME_VIDEO_UPLOAD_BYTES
+        const probeIn = preProbed || await inspeccionarVideoConFfprobe(tempFilePath, {
+            maxBytes
         });
-        if (probeIn.duration_sec > MAX_WELCOME_VIDEO_DURATION_SEC + 1) {
-            const err = new Error(`El video de presentación dura ${Math.round(probeIn.duration_sec)}s y supera el máximo permitido (${MAX_WELCOME_VIDEO_DURATION_SEC}s).`);
+        if (probeIn.duration_sec > maxDurationSec + 1) {
+            const err = new Error(`El video de presentación dura ${Math.round(probeIn.duration_sec)}s y supera el máximo permitido (${maxDurationSec}s).`);
             err.statusCode = 400;
             throw err;
         }
 
-        return await encolarTareaVideo(async () => {
+        const ejecutarCoreTranscodificacion = async () => {
+            if (typeof onFaseCambio === 'function') {
+                try { onFaseCambio('OPTIMIZANDO'); } catch (_) {}
+            }
             const nodoPre = await db.query(
                 `SELECT id, slug, nombre_marca, COALESCE(config_video_bienvenida, '{}'::jsonb) AS config_video_bienvenida
                  FROM public.nodos_maestro WHERE id = $1 LIMIT 1`,
@@ -1616,6 +1630,12 @@ async function subirOIngestarVideoBienvenidaNodo({
             const posterPath = path.join(dir, posterName);
 
             const { ffmpeg } = resolverBinariosMultimedia();
+            const ejecutarFfmpeg = (ffArgs, tMs = WELCOME_VIDEO_TRANSCODE_TIMEOUT_MS, captureOut = false) => {
+                if (usarNiceLinux && process.platform !== 'win32' && fs.existsSync('/usr/bin/nice')) {
+                    return ejecutarProcesoConTimeout('/usr/bin/nice', ['-n', '10', ffmpeg, ...ffArgs], tMs, captureOut);
+                }
+                return ejecutarProcesoConTimeout(ffmpeg, ffArgs, tMs, captureOut);
+            };
 
             const puedeRemuxDirectoWa = (
                 probeIn.video_codec === 'h264' &&
@@ -1626,13 +1646,15 @@ async function subirOIngestarVideoBienvenidaNodo({
                 (!probeIn.tiene_audio || probeIn.audio_codec === 'aac')
             );
 
+            const waMaxRate = esGestor ? '1800k' : '2400k';
+            const waBufSize = esGestor ? '3600k' : '4800k';
             const ffArgsWa = puedeRemuxDirectoWa
                 ? ['-y', '-i', tempFilePath, '-c:v', 'copy', ...(probeIn.tiene_audio ? ['-c:a', 'copy'] : ['-an']), '-movflags', '+faststart', waTmpPath]
                 : [
                     '-y', '-threads', '1', '-i', tempFilePath,
                     '-vf', "scale='min(1080,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
                     '-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'high', '-pix_fmt', 'yuv420p',
-                    '-crf', '21', '-maxrate', '2400k', '-bufsize', '4800k', '-r', '30',
+                    '-crf', '21', '-maxrate', waMaxRate, '-bufsize', waBufSize, '-r', '30',
                     ...(probeIn.tiene_audio ? ['-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '48000'] : ['-an']),
                     '-movflags', '+faststart', '-threads', '1', waTmpPath
                 ];
@@ -1647,10 +1669,10 @@ async function subirOIngestarVideoBienvenidaNodo({
             ];
 
             try {
-                await ejecutarProcesoConTimeout(ffmpeg, ffArgsWa, WELCOME_VIDEO_TRANSCODE_TIMEOUT_MS, false);
+                await ejecutarFfmpeg(ffArgsWa, WELCOME_VIDEO_TRANSCODE_TIMEOUT_MS, false);
                 fs.renameSync(waTmpPath, waPath);
 
-                await ejecutarProcesoConTimeout(ffmpeg, ffArgsWeb, WELCOME_VIDEO_TRANSCODE_TIMEOUT_MS, false);
+                await ejecutarFfmpeg(ffArgsWeb, WELCOME_VIDEO_TRANSCODE_TIMEOUT_MS, false);
                 fs.renameSync(webTmpPath, webPath);
 
                 const probeWa = await inspeccionarVideoConFfprobe(waPath, { maxBytes: MAX_WELCOME_VIDEO_UPLOAD_BYTES });
@@ -1659,8 +1681,7 @@ async function subirOIngestarVideoBienvenidaNodo({
                 const seekSec = probeWa.duration_sec >= 4.0
                     ? 2.6
                     : Math.max(0.2, Number((probeWa.duration_sec * 0.25).toFixed(2)));
-                const frameRes = await ejecutarProcesoConTimeout(
-                    ffmpeg,
+                const frameRes = await ejecutarFfmpeg(
                     ['-y', '-threads', '1', '-ss', String(seekSec), '-i', waPath, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-'],
                     15000,
                     true
@@ -1675,10 +1696,10 @@ async function subirOIngestarVideoBienvenidaNodo({
                 const activoFinal = activo !== null ? Boolean(activo) : (prevCfg.tiene_video ? prevCfg.activo : true);
                 const mostrarFinal = mostrarEnTienda !== null
                     ? Boolean(mostrarEnTienda)
-                    : (prevCfg.tiene_video ? prevCfg.mostrar_en_tienda : true);
+                    : (esGestor ? false : (prevCfg.tiene_video ? prevCfg.mostrar_en_tienda : true));
                 const difusionFinal = habilitarEnDifusion !== null
                     ? Boolean(habilitarEnDifusion)
-                    : (prevCfg.tiene_video ? prevCfg.habilitar_en_difusion : true);
+                    : (esGestor ? false : (prevCfg.tiene_video ? prevCfg.habilitar_en_difusion : true));
                 const etiquetaFinal = etiquetaBoton !== null && String(etiquetaBoton).trim()
                     ? String(etiquetaBoton).trim().slice(0, 40)
                     : (prevCfg.etiqueta_boton || 'Ver presentación');
@@ -1719,7 +1740,9 @@ async function subirOIngestarVideoBienvenidaNodo({
                 }
                 throw procErr;
             }
-        });
+        };
+
+        return await encolarTareaVideo(ejecutarCoreTranscodificacion);
     } finally {
         if (!preservarArchivoOrigen && tempFilePath && fs.existsSync(tempFilePath)) {
             try { fs.unlinkSync(tempFilePath); } catch (_) {}
@@ -1727,17 +1750,166 @@ async function subirOIngestarVideoBienvenidaNodo({
     }
 }
 
-async function actualizarPreferenciasVideoBienvenidaNodo({
-    nodoId,
-    esAdmin = false,
-    activo,
-    mostrar_en_tienda,
-    habilitar_en_difusion,
-    etiqueta_boton
-}) {
+const _videoBienvenidaJobsPorNodo = new Map();
+const _videoBienvenidaRatePorNodo = new Map();
+
+function validarPermisoAutogestionVideoGestor(nodoRow) {
+    const modRaw = (nodoRow?.modulos_activos && typeof nodoRow.modulos_activos === 'object' && !Array.isArray(nodoRow.modulos_activos))
+        ? nodoRow.modulos_activos
+        : {};
+    if (modRaw.permitir_autogestion_video_gestor === false) {
+        const err = new Error('La carga o edición de video está deshabilitada para esta tienda por Administración LAMDA.');
+        err.statusCode = 403;
+        throw err;
+    }
+    const vidRaw = (nodoRow?.config_video_bienvenida && typeof nodoRow.config_video_bienvenida === 'object' && !Array.isArray(nodoRow.config_video_bienvenida))
+        ? nodoRow.config_video_bienvenida
+        : {};
+    if (vidRaw.activo === false) {
+        const err = new Error('El módulo de video promocional fue desactivado por Administración LAMDA para esta tienda.');
+        err.statusCode = 403;
+        throw err;
+    }
+    const ap = aparienciaSchema.resolverAparienciaTiendaNodo(nodoRow || {});
+    if (ap.bloquear_edicion_gestor) {
+        const err = new Error('La apariencia y presentación de esta tienda están fijadas por Administración LAMDA.');
+        err.statusCode = 403;
+        throw err;
+    }
+}
+
+async function iniciarSubidaAsincronaVideoBienvenidaGestor({ nodoId, tempFilePath }) {
+    const nId = Number(nodoId);
+    let encolado = false;
+    try {
+        if (!Number.isInteger(nId) || nId <= 0) {
+            const err = new Error('Identificador de Nodo inválido.');
+            err.statusCode = 400;
+            throw err;
+        }
+        const resNodo = await db.query(
+            `SELECT id, slug, nombre_marca, activo, modo_vidriera_tienda,
+                    COALESCE(tema_visual, '{}'::jsonb) AS tema_visual,
+                    COALESCE(modulos_activos, '{}'::jsonb) AS modulos_activos,
+                    COALESCE(config_video_bienvenida, '{}'::jsonb) AS config_video_bienvenida
+             FROM public.nodos_maestro WHERE id = $1 LIMIT 1`,
+            [nId]
+        );
+        if (resNodo.rows.length === 0) {
+            const err = new Error('Tienda no encontrada.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const nodoRow = resNodo.rows[0];
+        if (nodoRow.activo === false) {
+            const err = new Error('Esta tienda está archivada.');
+            err.statusCode = 403;
+            throw err;
+        }
+        validarPermisoAutogestionVideoGestor(nodoRow);
+
+        const jobPrev = _videoBienvenidaJobsPorNodo.get(nId);
+        if (jobPrev && jobPrev.estado === 'PROCESANDO') {
+            const err = new Error('Ya hay un video procesándose para tu tienda. Esperá unos segundos.');
+            err.statusCode = 409;
+            throw err;
+        }
+
+        const ahora = Date.now();
+        const historial = (_videoBienvenidaRatePorNodo.get(nId) || [])
+            .filter(ts => (ahora - ts) < GESTOR_WELCOME_VIDEO_RATE_WINDOW_MS);
+        _videoBienvenidaRatePorNodo.set(nId, historial);
+        if (historial.length >= GESTOR_WELCOME_VIDEO_RATE_MAX) {
+            const err = new Error('Alcanzaste el límite de 3 subidas por hora. Intentá más tarde.');
+            err.statusCode = 429;
+            throw err;
+        }
+
+        const probeIn = await inspeccionarVideoConFfprobe(tempFilePath, {
+            maxBytes: MAX_GESTOR_WELCOME_VIDEO_UPLOAD_BYTES
+        });
+        if (probeIn.duration_sec > MAX_GESTOR_WELCOME_VIDEO_DURATION_SEC + 1) {
+            const err = new Error(`El video dura ${Math.round(probeIn.duration_sec)}s y supera el máximo permitido (${MAX_GESTOR_WELCOME_VIDEO_DURATION_SEC}s). Grabá un clip más corto.`);
+            err.statusCode = 400;
+            throw err;
+        }
+
+        historial.push(ahora);
+        _videoBienvenidaRatePorNodo.set(nId, historial);
+
+        const jobId = `vid_${nId}_${ahora.toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+        const jobRecord = {
+            job_id: jobId,
+            nodo_id: nId,
+            estado: 'PROCESANDO',
+            fase: 'EN_COLA',
+            duration_sec: Number(probeIn.duration_sec.toFixed(1)),
+            started_at: new Date(ahora).toISOString(),
+            finished_at: null,
+            error: null,
+            config_video_bienvenida: null
+        };
+        _videoBienvenidaJobsPorNodo.set(nId, jobRecord);
+        encolado = true;
+
+        setImmediate(() => {
+            subirOIngestarVideoBienvenidaNodo({
+                nodoId: nId,
+                tempFilePath,
+                preservarArchivoOrigen: false,
+                activo: true,
+                mostrarEnTienda: false,
+                habilitarEnDifusion: false,
+                maxBytes: MAX_GESTOR_WELCOME_VIDEO_UPLOAD_BYTES,
+                maxDurationSec: MAX_GESTOR_WELCOME_VIDEO_DURATION_SEC,
+                esGestor: true,
+                usarNiceLinux: true,
+                preProbed: probeIn,
+                onFaseCambio: (nuevaFase) => {
+                    const cur = _videoBienvenidaJobsPorNodo.get(nId);
+                    if (cur && cur.job_id === jobId) {
+                        cur.fase = nuevaFase;
+                    }
+                }
+            }).then((nuevaCfg) => {
+                const cur = _videoBienvenidaJobsPorNodo.get(nId);
+                if (cur && cur.job_id === jobId) {
+                    cur.estado = 'LISTO';
+                    cur.fase = 'LISTO';
+                    cur.finished_at = new Date().toISOString();
+                    cur.config_video_bienvenida = nuevaCfg;
+                }
+            }).catch((errAsync) => {
+                const cur = _videoBienvenidaJobsPorNodo.get(nId);
+                if (cur && cur.job_id === jobId) {
+                    cur.estado = 'ERROR';
+                    cur.fase = 'ERROR';
+                    cur.finished_at = new Date().toISOString();
+                    cur.error = errAsync?.message || 'Error procesando el video.';
+                }
+            });
+        });
+
+        return {
+            job_id: jobId,
+            nodo_id: nId,
+            estado: jobRecord.estado,
+            fase: jobRecord.fase,
+            duration_sec: jobRecord.duration_sec
+        };
+    } catch (err) {
+        if (!encolado && tempFilePath && fs.existsSync(tempFilePath)) {
+            try { fs.unlinkSync(tempFilePath); } catch (_) {}
+        }
+        throw err;
+    }
+}
+
+async function obtenerEstadoVideoBienvenidaGestor(nodoId) {
     const nId = Number(nodoId);
     const res = await db.query(
-        `SELECT id, COALESCE(config_video_bienvenida, '{}'::jsonb) AS config_video_bienvenida
+        `SELECT id, COALESCE(config_video_bienvenida, '{}'::jsonb) AS config_video_bienvenida,
+                COALESCE(modulos_activos, '{}'::jsonb) AS modulos_activos
          FROM public.nodos_maestro WHERE id = $1 LIMIT 1`,
         [nId]
     );
@@ -1746,9 +1918,62 @@ async function actualizarPreferenciasVideoBienvenidaNodo({
         err.statusCode = 404;
         throw err;
     }
-    const prev = normalizarConfigVideoBienvenida(res.rows[0].config_video_bienvenida);
+    const row = res.rows[0];
+    const job = _videoBienvenidaJobsPorNodo.get(nId) || null;
+    const cfg = normalizarConfigVideoBienvenida(row.config_video_bienvenida);
+    const permitirAutogestion = row.modulos_activos?.permitir_autogestion_video_gestor !== false;
+    return {
+        job: job ? { ...job } : null,
+        config_video_bienvenida: cfg,
+        permitir_autogestion_video_gestor: permitirAutogestion
+    };
+}
+
+async function actualizarPreferenciasVideoBienvenidaNodo({
+    nodoId,
+    esAdmin = false,
+    activo,
+    mostrar_en_tienda,
+    habilitar_en_difusion,
+    etiqueta_boton,
+    permitir_autogestion_video_gestor
+}) {
+    const nId = Number(nodoId);
+    const res = await db.query(
+        `SELECT id, modo_vidriera_tienda,
+                COALESCE(tema_visual, '{}'::jsonb) AS tema_visual,
+                COALESCE(modulos_activos, '{}'::jsonb) AS modulos_activos,
+                COALESCE(config_video_bienvenida, '{}'::jsonb) AS config_video_bienvenida
+         FROM public.nodos_maestro WHERE id = $1 LIMIT 1`,
+        [nId]
+    );
+    if (res.rows.length === 0) {
+        const err = new Error('Nodo no encontrado.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const row = res.rows[0];
+    if (!esAdmin) {
+        validarPermisoAutogestionVideoGestor(row);
+    }
+
+    const tieneSwitchAutogestionAdmin = esAdmin && permitir_autogestion_video_gestor !== undefined;
+    const autogestionVal = tieneSwitchAutogestionAdmin
+        ? Boolean(permitir_autogestion_video_gestor)
+        : (row.modulos_activos?.permitir_autogestion_video_gestor !== false);
+
+    const prev = normalizarConfigVideoBienvenida(row.config_video_bienvenida);
     if (!prev.tiene_video) {
-        return prev;
+        if (tieneSwitchAutogestionAdmin) {
+            await db.query(
+                `UPDATE public.nodos_maestro
+                 SET modulos_activos = jsonb_set(COALESCE(modulos_activos, '{}'::jsonb), '{permitir_autogestion_video_gestor}', to_jsonb($1::boolean), true),
+                     updated_at = NOW()
+                 WHERE id = $2`,
+                [autogestionVal, nId]
+            );
+        }
+        return { ...prev, permitir_autogestion_video_gestor: autogestionVal };
     }
     const nuevoActivo = esAdmin && activo !== undefined ? Boolean(activo) : prev.activo;
     const nuevoMostrarTienda = mostrar_en_tienda !== undefined ? Boolean(mostrar_en_tienda) : prev.mostrar_en_tienda;
@@ -1769,11 +1994,15 @@ async function actualizarPreferenciasVideoBienvenidaNodo({
     await db.query(
         `UPDATE public.nodos_maestro
          SET config_video_bienvenida = $1::jsonb,
+             modulos_activos = CASE
+                 WHEN $2::boolean THEN jsonb_set(COALESCE(modulos_activos, '{}'::jsonb), '{permitir_autogestion_video_gestor}', to_jsonb($3::boolean), true)
+                 ELSE modulos_activos
+             END,
              updated_at = NOW()
-         WHERE id = $2`,
-        [JSON.stringify(actualizado), nId]
+         WHERE id = $4`,
+        [JSON.stringify(actualizado), tieneSwitchAutogestionAdmin, autogestionVal, nId]
     );
-    return actualizado;
+    return { ...actualizado, permitir_autogestion_video_gestor: autogestionVal };
 }
 
 async function eliminarVideoBienvenidaNodo({ nodoId }) {
@@ -1802,6 +2031,9 @@ module.exports = {
     MAX_VIDEO_UPLOAD_BYTES,
     MAX_WELCOME_VIDEO_DURATION_SEC,
     MAX_WELCOME_VIDEO_UPLOAD_BYTES,
+    MAX_GESTOR_WELCOME_VIDEO_DURATION_SEC,
+    MAX_GESTOR_WELCOME_VIDEO_UPLOAD_BYTES,
+    GESTOR_WELCOME_VIDEO_RATE_MAX,
     esModoLaboratorioFotos,
     obtenerDirectorioMediaNodos,
     esFotoIdSeguro,
@@ -1825,6 +2057,9 @@ module.exports = {
     obtenerCarpetaBienvenidaDisco,
     resolverRutaArchivoVideoBienvenidaDisco,
     subirOIngestarVideoBienvenidaNodo,
+    validarPermisoAutogestionVideoGestor,
+    iniciarSubidaAsincronaVideoBienvenidaGestor,
+    obtenerEstadoVideoBienvenidaGestor,
     actualizarPreferenciasVideoBienvenidaNodo,
     eliminarVideoBienvenidaNodo
 };

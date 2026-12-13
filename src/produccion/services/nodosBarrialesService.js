@@ -177,6 +177,7 @@ function obtenerPresetModulosActivos(perfilRaw = 'VECINOS') {
             ruta_local_captura_abierta: false,
             permitir_validacion_pago_manual: false,
             bloquear_efectivo_gestor: false,
+            permitir_autogestion_video_gestor: true,
             abastecimiento_modo: 'despacho_correo',
             etiqueta_zpl_formato: 'postal_fulfillment'
         };
@@ -198,6 +199,7 @@ function obtenerPresetModulosActivos(perfilRaw = 'VECINOS') {
             ruta_local_captura_abierta: false,
             permitir_validacion_pago_manual: false,
             bloquear_efectivo_gestor: false,
+            permitir_autogestion_video_gestor: true,
             abastecimiento_modo: 'camioneta_lamda',
             etiqueta_zpl_formato: 'mostrador_local'
         };
@@ -218,6 +220,7 @@ function obtenerPresetModulosActivos(perfilRaw = 'VECINOS') {
         ruta_local_captura_abierta: false,
         permitir_validacion_pago_manual: false,
         bloquear_efectivo_gestor: false,
+        permitir_autogestion_video_gestor: true,
         abastecimiento_modo: 'retiro_deposito',
         etiqueta_zpl_formato: 'vecinal'
     };
