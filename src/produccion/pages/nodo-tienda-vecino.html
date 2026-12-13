@@ -3808,6 +3808,9 @@
         </div>
       </div>
 
+      <!-- Franja de Saldo Real a Favor disponible / resguardado del cliente validado -->
+      <div id="tienda-saldo-favor-bar" data-testid="banner-saldo-favor-tienda" style="display:none; margin:0 0 12px 0;"></div>
+
       <!-- Subtítulo de línea comercial por encima de los rubros (opcional por nodo, ej: FRUTOS SECOS) -->
       <div class="catalogo-subtitulo-bar" id="catalogo-subtitulo-bar" data-testid="catalogo-subtitulo-bar"></div>
 
@@ -3977,6 +3980,7 @@
       medioPago: 'TRANSFERENCIA',
       simularDespuesDeCorte: false,
       portalToken: '',
+      saldoCustodiaLamda: 0,
       authChallenge: '',
       authConfig: { otp_requerido_alta: true, ttl_segundos: 300, cooldown_segundos: 60 },
       vistaMiCuentaActiva: false,
@@ -4836,6 +4840,24 @@
 
     function resolverDatosBancariosOficialesTienda(fuente = {}) {
       const n = fuente || STATE.nodo || {};
+      const esSim = Boolean(
+        n.es_cuenta_simulada ||
+        n.modo_prueba ||
+        n.es_simulacion ||
+        STATE.nodo?.modo_prueba ||
+        STATE.nodo?.es_cuenta_simulada
+      );
+      if (esSim) {
+        return {
+          banco: 'Cuenta Simulada (Modo Prueba)',
+          alias: 'MODO.PRUEBA.NO.TRANSFERIR',
+          cbu: '0000000000000000000000',
+          titular: 'SIMULACIÓN — No transferir dinero real',
+          cuil: '00-00000000-0',
+          cuenta: '000000000000',
+          es_cuenta_simulada: true
+        };
+      }
       const aliasRaw = String(n.alias || n.alias_bancario_display || STATE.nodo?.alias_bancario_display || '').trim();
       const alias = (!aliasRaw || aliasRaw === 'pago.canasto') ? 'LAMDA.SER.MARTIN' : aliasRaw;
       const banco = String(n.banco || n.banco_display || STATE.nodo?.banco_display || 'Banco Galicia').trim() || 'Banco Galicia';
@@ -4844,7 +4866,7 @@
       const cbu = (cbuRaw && cbuRaw !== '0000000000000000000000') ? cbuRaw : '0070373230004007844141';
       const cuil = String(n.cuil || n.cuil_display || STATE.nodo?.cuil_display || '23-24892174-9').trim() || '23-24892174-9';
       const cuenta = String(n.numero_cuenta || n.numero_cuenta_display || STATE.nodo?.numero_cuenta_display || '400784413734').trim();
-      return { banco, alias, titular, cbu, cuil, cuenta };
+      return { banco, alias, titular, cbu, cuil, cuenta, es_cuenta_simulada: false };
     }
 
     function copiarDatoBancarioTienda(btnEl, valor, textoConfirmacion = '✅ Copiado') {
@@ -4883,6 +4905,7 @@
       window._cachePedidosPagoTienda[ctxKey] = { ped, fuenteBanco, opciones };
 
       const bancoInfo = resolverDatosBancariosOficialesTienda(fuenteBanco);
+      const esModoSandboxPago = Boolean(bancoInfo.es_cuenta_simulada || ped.es_simulacion || STATE.nodo?.modo_prueba);
       const totalPedido = Math.max(0, Number(ped.total_vecino || 0));
       const acreditado = Math.max(0, Number(ped.monto_acreditado_banco || 0));
       const declarado = Math.max(0, Number(ped.monto_declarado_cliente || 0));
@@ -4922,48 +4945,71 @@
             </div>
           ` : ''}
 
-          <details data-testid="acordeon-datos-transferencia" ${abrirDatos ? 'open' : ''}
-            style="background:var(--surface-warm); border:1px solid var(--border); border-radius:11px; padding:9px 12px;">
-            <summary style="cursor:pointer; list-style:none; display:flex; justify-content:space-between; align-items:center; gap:8px; font-weight:900; font-size:0.86rem; color:var(--text); user-select:none;">
-              <span>🏦 Datos para transferencia · ${fmt(saldoPendAcreditar)}</span>
-              <span style="font-size:0.78rem; color:var(--muted); font-weight:800;">Ver ▾</span>
-            </summary>
-            <div style="margin-top:10px; padding-top:9px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:8px; font-size:0.82rem; color:var(--text);">
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-                <div style="min-width:0;">
-                  <div style="font-size:0.7rem; font-weight:800; color:var(--muted); text-transform:uppercase;">Alias</div>
-                  <div style="font-weight:900; word-break:break-all;" data-testid="alias-oficial-texto">${esc(bancoInfo.alias)}</div>
-                </div>
-                <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(bancoInfo.alias)}', '✓ Copiado')"
-                  style="padding:6px 10px; border-radius:8px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.75rem; font-weight:800; cursor:pointer; flex-shrink:0;">
-                  Copiar
+          ${esModoSandboxPago ? `
+            <div data-testid="bloque-pago-simulado-sandbox"
+              style="background:#fffbeb; border:1.5px solid #f59e0b; border-radius:12px; padding:11px 13px; color:#78350f;">
+              <div style="font-size:0.78rem; font-weight:900; text-transform:uppercase; color:#b45309; margin-bottom:4px;">
+                🧪 Pago por Transferencia · MODO PRUEBA (${fmt(saldoPendAcreditar)})
+              </div>
+              <div style="font-size:0.81rem; font-weight:700; line-height:1.4;">
+                Esta tienda está en <strong>Modo Prueba</strong>: <strong>no transfieras dinero real</strong>. Podés simular el aviso de transferencia para probar el recorrido completo sin cobros reales.
+              </div>
+              ${!yaInformoTodoSinReclamo && saldoPendAcreditar > 0.01 ? `
+                <button type="button" id="btn-simular-pago-transf-${esc(ctxKey)}" data-testid="btn-simular-pago-transferencia"
+                  onclick="simularAvisoPagoSandbox('${esc(ctxKey)}')"
+                  style="margin-top:9px; width:100%; padding:10px 12px; border-radius:9px; border:1.5px solid #d97706; background:#fef3c7; color:#78350f; font-family:inherit; font-weight:900; font-size:0.86rem; cursor:pointer;">
+                  🧪 Simular pago por transferencia (sin dinero real)
                 </button>
-              </div>
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-                <div style="min-width:0;">
-                  <div style="font-size:0.7rem; font-weight:800; color:var(--muted); text-transform:uppercase;">CBU</div>
-                  <div style="font-family:monospace; font-weight:800; font-size:0.81rem; word-break:break-all;">${esc(bancoInfo.cbu)}</div>
+              ` : `
+                <div style="margin-top:8px; padding:7px 10px; border-radius:8px; background:#fef3c7; border:1px solid #fcd34d; font-size:0.78rem; font-weight:800; color:#92400e;">
+                  ✓ Aviso de pago simulado registrado (${fmt(declarado > 0 ? declarado : saldoPendAcreditar)})
                 </div>
-                <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(bancoInfo.cbu)}', '✓ Copiado')"
-                  style="padding:6px 10px; border-radius:8px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.75rem; font-weight:800; cursor:pointer; flex-shrink:0;">
-                  Copiar
-                </button>
-              </div>
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-                <div>
-                  <div style="font-size:0.7rem; font-weight:800; color:var(--muted); text-transform:uppercase;">Importe exacto</div>
-                  <div style="font-weight:900;">${fmt(saldoPendAcreditar)}</div>
-                </div>
-                <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(montoCopiarStr)}', '✓ Copiado')"
-                  style="padding:6px 10px; border-radius:8px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.75rem; font-weight:800; cursor:pointer; flex-shrink:0;">
-                  Copiar
-                </button>
-              </div>
-              <div style="padding-top:6px; border-top:1px dashed var(--border); font-size:0.75rem; color:var(--muted); font-weight:700; line-height:1.4;">
-                ${esc(bancoInfo.titular)} · CUIL ${esc(bancoInfo.cuil)} · ${esc(bancoInfo.banco)}${bancoInfo.cuenta ? ` · Cta ${esc(bancoInfo.cuenta)}` : ''}${ped.fecha_corte_ciclo_label ? ` · Transferir antes de ${esc(ped.fecha_corte_ciclo_label)}` : ''}
-              </div>
+              `}
             </div>
-          </details>
+          ` : `
+            <details data-testid="acordeon-datos-transferencia" ${abrirDatos ? 'open' : ''}
+              style="background:var(--surface-warm); border:1px solid var(--border); border-radius:11px; padding:9px 12px;">
+              <summary style="cursor:pointer; list-style:none; display:flex; justify-content:space-between; align-items:center; gap:8px; font-weight:900; font-size:0.86rem; color:var(--text); user-select:none;">
+                <span>🏦 Datos para transferencia · ${fmt(saldoPendAcreditar)}</span>
+                <span style="font-size:0.78rem; color:var(--muted); font-weight:800;">Ver ▾</span>
+              </summary>
+              <div style="margin-top:10px; padding-top:9px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:8px; font-size:0.82rem; color:var(--text);">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                  <div style="min-width:0;">
+                    <div style="font-size:0.7rem; font-weight:800; color:var(--muted); text-transform:uppercase;">Alias</div>
+                    <div style="font-weight:900; word-break:break-all;" data-testid="alias-oficial-texto">${esc(bancoInfo.alias)}</div>
+                  </div>
+                  <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(bancoInfo.alias)}', '✓ Copiado')"
+                    style="padding:6px 10px; border-radius:8px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.75rem; font-weight:800; cursor:pointer; flex-shrink:0;">
+                    Copiar
+                  </button>
+                </div>
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                  <div style="min-width:0;">
+                    <div style="font-size:0.7rem; font-weight:800; color:var(--muted); text-transform:uppercase;">CBU</div>
+                    <div style="font-family:monospace; font-weight:800; font-size:0.81rem; word-break:break-all;">${esc(bancoInfo.cbu)}</div>
+                  </div>
+                  <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(bancoInfo.cbu)}', '✓ Copiado')"
+                    style="padding:6px 10px; border-radius:8px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.75rem; font-weight:800; cursor:pointer; flex-shrink:0;">
+                    Copiar
+                  </button>
+                </div>
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                  <div>
+                    <div style="font-size:0.7rem; font-weight:800; color:var(--muted); text-transform:uppercase;">Importe exacto</div>
+                    <div style="font-weight:900;">${fmt(saldoPendAcreditar)}</div>
+                  </div>
+                  <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(montoCopiarStr)}', '✓ Copiado')"
+                    style="padding:6px 10px; border-radius:8px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.75rem; font-weight:800; cursor:pointer; flex-shrink:0;">
+                    Copiar
+                  </button>
+                </div>
+                <div style="padding-top:6px; border-top:1px dashed var(--border); font-size:0.75rem; color:var(--muted); font-weight:700; line-height:1.4;">
+                  ${esc(bancoInfo.titular)} · CUIL ${esc(bancoInfo.cuil)} · ${esc(bancoInfo.banco)}${bancoInfo.cuenta ? ` · Cta ${esc(bancoInfo.cuenta)}` : ''}${ped.fecha_corte_ciclo_label ? ` · Transferir antes de ${esc(ped.fecha_corte_ciclo_label)}` : ''}
+                </div>
+              </div>
+            </details>
+          `}
 
           ${acreditado > 0.01 ? `
             <div style="margin-top:9px; background:#f0fdf4; border:1px solid #bbf7d0; border-radius:9px; padding:7px 10px; font-size:0.78rem; color:#166534; font-weight:800;">
@@ -4990,12 +5036,14 @@
           ${yaInformoTodoSinReclamo ? `
             <div style="margin-top:10px; background:#f0fdf4; border:1px solid #bbf7d0; border-radius:10px; padding:9px 11px; color:#166534; font-size:0.8rem; font-weight:700; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
               <span>✓ Aviso recibido por <strong>${fmt(declarado)}</strong>. Inicia preparación al acreditarse.</span>
-              <button type="button" onclick="toggleFormAvisoTransferencia('${esc(ctxKey)}', true)"
-                style="padding:5px 10px; border-radius:8px; border:1px solid #86efac; background:#ffffff; color:#15803d; font-family:inherit; font-size:0.75rem; font-weight:800; cursor:pointer;">
-                Adjuntar / Sumar tramo
-              </button>
+              ${esModoSandboxPago ? '' : `
+                <button type="button" onclick="toggleFormAvisoTransferencia('${esc(ctxKey)}', true)"
+                  style="padding:5px 10px; border-radius:8px; border:1px solid #86efac; background:#ffffff; color:#15803d; font-family:inherit; font-size:0.75rem; font-weight:800; cursor:pointer;">
+                  Adjuntar / Sumar tramo
+                </button>
+              `}
             </div>
-          ` : `
+          ` : (esModoSandboxPago ? '' : `
             <div id="cta-aviso-wrap-${esc(ctxKey)}" style="margin-top:10px; display:${abrirForm ? 'none' : 'block'};">
               <button type="button" data-testid="btn-ya-hice-transferencia"
                 onclick="toggleFormAvisoTransferencia('${esc(ctxKey)}', true)"
@@ -5003,7 +5051,7 @@
                 ${textoBotonPrimario}
               </button>
             </div>
-          `}
+          `)}
 
           <div id="form-aviso-wrap-${esc(ctxKey)}" style="display:${abrirForm ? 'block' : 'none'}; margin-top:10px; background:var(--surface-warm); border:1px solid var(--border); border-radius:11px; padding:11px 12px;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
@@ -5044,6 +5092,81 @@
       const ctaEl = document.getElementById(`cta-aviso-wrap-${ctxKey}`);
       if (formEl) formEl.style.display = abrir ? 'block' : 'none';
       if (ctaEl) ctaEl.style.display = abrir ? 'none' : 'block';
+    }
+
+    async function simularAvisoPagoSandbox(ctxKey) {
+      const cached = window._cachePedidosPagoTienda?.[ctxKey] || {};
+      const ped = cached.ped || {};
+      const opts = cached.opciones || {};
+      const btn = document.getElementById(`btn-simular-pago-transf-${ctxKey}`);
+      const codigoOToken = String(ped.tracking_token || ped.codigo_pedido || '').trim();
+      if (!codigoOToken) return;
+
+      const totalPed = Math.max(0, Number(ped.total_vecino || 0));
+      const acred = Math.max(0, Number(ped.monto_acreditado_banco || 0));
+      const montoSim = ped.saldo_pendiente_acreditar !== undefined
+        ? Math.max(0, Number(ped.saldo_pendiente_acreditar || 0))
+        : Math.max(0, Number((totalPed - acred).toFixed(2)));
+      if (montoSim <= 0.01) return;
+
+      const idLocal = obtenerIdentidadVecinoLocal(STATE.slug) || {};
+      const portalTok = STATE.portalToken || idLocal.portal_token || '';
+      const telAuth = String(opts.telefonoRespaldo || ped.vecino_telefono || idLocal.telefono_normalizado || idLocal.telefono_display || '').trim();
+
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '🧪 Simulando pago...';
+      }
+
+      try {
+        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/pedidos/${encodeURIComponent(codigoOToken)}/aviso-pago`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            monto_informado: montoSim,
+            titular_emisor: 'SIMULACION MODO PRUEBA',
+            nota_cliente: 'Aviso simulado en Modo Prueba (sin dinero real)',
+            tracking_token: ped.tracking_token || undefined,
+            portal_token: portalTok || undefined,
+            telefono: telAuth || undefined
+          })
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || 'No se pudo simular el aviso de transferencia.');
+        }
+
+        const pedMerged = { ...(cached.ped || {}), ...(data.pedido || {}) };
+        if (STATE.ultimoPedidoConfirmado && STATE.ultimoPedidoConfirmado.codigo_pedido === pedMerged.codigo_pedido) {
+          STATE.ultimoPedidoConfirmado = { ...STATE.ultimoPedidoConfirmado, ...pedMerged };
+        }
+        if (STATE.pedidoActivoBannerData?.pedido && STATE.pedidoActivoBannerData.pedido.codigo_pedido === pedMerged.codigo_pedido) {
+          STATE.pedidoActivoBannerData = {
+            ...STATE.pedidoActivoBannerData,
+            pedido: { ...STATE.pedidoActivoBannerData.pedido, ...pedMerged }
+          };
+          renderizarSlotCompactoPagoPedido();
+        }
+        const wrapEl = document.getElementById(`bloque-pago-transf-${ctxKey}`);
+        if (wrapEl) {
+          wrapEl.outerHTML = renderizarTarjetaTransferenciaYAvisoHtml(
+            pedMerged,
+            data.cuenta_bancaria || cached.fuenteBanco || STATE.nodo,
+            ctxKey,
+            { ...opts, abrirFormInicial: false }
+          );
+        }
+        refrescarBannerPedidosRecientes();
+        if (STATE.vistaActiva === 'mi_cuenta' && typeof cargarPortalMiCuenta === 'function') {
+          cargarPortalMiCuenta(false);
+        }
+      } catch (err) {
+        alert(err.message || 'No se pudo simular el aviso de transferencia.');
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '🧪 Simular pago por transferencia (sin dinero real)';
+        }
+      }
     }
 
     async function enviarAvisoTransferenciaTienda(ctxKey, codigoOToken, trackingToken = '', telefonoRespaldo = '') {
@@ -5779,6 +5902,54 @@
       }
     }
 
+    function esModoPruebaTiendaActivo(nodoObj = STATE.nodo) {
+      return Boolean((nodoObj || STATE.nodo)?.modo_prueba);
+    }
+
+    function actualizarIndicadorSaldoFavorTienda() {
+      const bar = document.getElementById('tienda-saldo-favor-bar');
+      if (!bar) return;
+      const monto = Number(STATE.saldoCustodiaLamda || 0);
+      if (esModoPreviewAparienciaTienda() || !Number.isFinite(monto) || monto <= 0.01) {
+        bar.style.display = 'none';
+        bar.innerHTML = '';
+        return;
+      }
+      const minimal = obtenerAparienciaTienda().iconografia !== 'EMOJIS';
+      const modoPrueba = esModoPruebaTiendaActivo();
+      const icoHtml = minimal
+        ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M16 12h4"/><path d="M2 10h20"/></svg>'
+        : (modoPrueba ? '🛡️' : '💰');
+      if (modoPrueba) {
+        bar.innerHTML = `
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:10px 14px; border-radius:13px; background:#fffbeb; border:1.5px solid #f59e0b; color:#78350f; font-size:0.84rem; font-weight:800;">
+            <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+              <span style="flex-shrink:0; display:inline-flex; align-items:center;">${icoHtml}</span>
+              <span>Saldo real a favor resguardado: <strong>${fmt(monto)}</strong> · Se podrá aplicar cuando la tienda abra en modo real (no se gasta en pruebas).</span>
+            </div>
+            <button type="button" onclick="activarVistaMiCuenta()"
+              style="padding:5px 11px; border-radius:999px; border:1px solid #d97706; background:#ffffff; color:#92400e; font-family:inherit; font-size:0.76rem; font-weight:900; cursor:pointer; white-space:nowrap;">
+              Ver en Mi Cuenta
+            </button>
+          </div>
+        `;
+      } else {
+        bar.innerHTML = `
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:10px 14px; border-radius:13px; background:#f0fdf4; border:1.5px solid #86efac; color:#166534; font-size:0.84rem; font-weight:800;">
+            <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+              <span style="flex-shrink:0; display:inline-flex; align-items:center;">${icoHtml}</span>
+              <span>Tenés <strong>${fmt(monto)}</strong> de saldo a favor disponible para descontar en tu próxima compra.</span>
+            </div>
+            <button type="button" onclick="activarVistaMiCuenta()"
+              style="padding:5px 11px; border-radius:999px; border:1px solid #16a34a; background:#ffffff; color:#15803d; font-family:inherit; font-size:0.76rem; font-weight:900; cursor:pointer; white-space:nowrap;">
+              Ver en Mi Cuenta
+            </button>
+          </div>
+        `;
+      }
+      bar.style.display = 'block';
+    }
+
     let _pendingPreviewAparienciaPayload = null;
     function _autoExpandirFamiliasPreviewTienda() {
       try {
@@ -5928,6 +6099,7 @@
       // Aplicar paleta cálida personalizada (tema_visual + fallback color_primario) y AparienciaTienda v1
       aplicarPaletaTienda(STATE.nodo);
       aplicarAparienciaTienda(STATE.nodo);
+      actualizarIndicadorSaldoFavorTienda();
       if (!enPreview) {
         sincronizarManifestPwaTienda(STATE.slug);
         aplicarFaviconTienda('');
@@ -10183,7 +10355,10 @@
         return /^\d{6}$/.test(String(w.otpCodigo || '').replace(/\D+/g, '')) && !w.otpVerificando;
       }
       if (pasoKey === 'pago' || pasoKey === 'pago_confirmar') {
+        const sfVal = calcularDesgloseSaldoFavorCheckout(calcularResumenCarrito().total);
+        if (sfVal.cubiertoTotal) return true;
         const codsHab = obtenerMediosPagoHabilitadosTienda(STATE.nodo).map(m => m.codigo);
+        if (sfVal.cubiertoParcial && w.medioPagoElegido === 'EFECTIVO') return false;
         return Boolean(w.medioPagoElegido) && codsHab.includes(w.medioPagoElegido);
       }
       if (pasoKey === 'revision') {
@@ -10307,7 +10482,11 @@
       STATE.modalidadEntrega = modalidadInicial;
 
       const mediosHabs = obtenerMediosPagoHabilitadosTienda(STATE.nodo);
-      const medioInicial = mediosHabs.length === 1 ? mediosHabs[0].codigo : '';
+      const saldoCustodiaIni = Number(STATE.saldoCustodiaLamda || 0);
+      const usarSaldoFavorIni = !esModoPruebaTiendaActivo() && saldoCustodiaIni > 0.01;
+      const medioInicial = usarSaldoFavorIni && mediosHabs.some(m => m.codigo === 'TRANSFERENCIA')
+        ? 'TRANSFERENCIA'
+        : (mediosHabs.length === 1 ? mediosHabs[0].codigo : '');
       const tieneIdentidadPrevia = Boolean(validarNombreApellidoVecino(nombrePre).ok && normalizarWhatsAppAr(telPre).ok);
 
       STATE.mostrarMapaCheckoutVecino = true;
@@ -10315,6 +10494,7 @@
         pasoActualKey: pasoInicial,
         modalidadElegida: modalidadInicial,
         medioPagoElegido: medioInicial,
+        usarSaldoFavor: usarSaldoFavorIni,
         nombre: nombrePre,
         telefono: telPre,
         teniaDatosGuardados: tieneIdentidadPrevia,
@@ -11443,6 +11623,76 @@
       STATE.checkoutWiz.medioPagoElegido = medio;
       STATE.medioPago = medio;
       renderContenidoModalCheckout();
+    }
+
+    function calcularDesgloseSaldoFavorCheckout(totalPedido) {
+      const total = Math.max(0, Number(Number(totalPedido || 0).toFixed(2)));
+      const saldoReal = Math.max(0, Number(Number(STATE.saldoCustodiaLamda || 0).toFixed(2)));
+      const resguardadoModoPrueba = Boolean(esModoPruebaTiendaActivo() && saldoReal > 0.01);
+      const disponible = (!esModoPruebaTiendaActivo() && saldoReal > 0.01) ? saldoReal : 0;
+      const activo = Boolean(STATE.checkoutWiz?.usarSaldoFavor && disponible > 0.01);
+      const aplicado = activo ? Number(Math.min(disponible, total).toFixed(2)) : 0;
+      const restanteAPagar = activo ? Math.max(0, Number((total - aplicado).toFixed(2))) : total;
+      const remanenteAFavor = activo ? Math.max(0, Number((disponible - aplicado).toFixed(2))) : disponible;
+      return {
+        saldoReal,
+        disponible,
+        resguardadoModoPrueba,
+        activo,
+        aplicado,
+        restanteAPagar,
+        remanenteAFavor,
+        cubiertoTotal: activo && restanteAPagar <= 0.01,
+        cubiertoParcial: activo && aplicado > 0.01 && restanteAPagar > 0.01
+      };
+    }
+
+    function toggleUsarSaldoFavorCheckout(checked) {
+      if (!STATE.checkoutWiz) return;
+      STATE.checkoutWiz.usarSaldoFavor = Boolean(checked);
+      if (checked && STATE.checkoutWiz.medioPagoElegido === 'EFECTIVO') {
+        STATE.checkoutWiz.medioPagoElegido = 'TRANSFERENCIA';
+        STATE.medioPago = 'TRANSFERENCIA';
+      }
+      renderContenidoModalCheckout();
+    }
+
+    function renderBloqueSaldoFavorCheckoutHtml(totalPedido) {
+      const sf = calcularDesgloseSaldoFavorCheckout(totalPedido);
+      const minimal = obtenerAparienciaTienda().iconografia !== 'EMOJIS';
+      if (sf.resguardadoModoPrueba) {
+        return `
+          <div data-testid="chk-saldo-favor-resguardado" style="margin-bottom:14px; padding:12px 14px; border-radius:14px; background:#fffbeb; border:1.5px solid #f59e0b; color:#78350f; font-size:0.83rem;">
+            <div style="font-size:0.74rem; font-weight:900; text-transform:uppercase; color:#b45309;">${minimal ? 'Saldo real resguardado' : '🛡️ Saldo real resguardado'}</div>
+            <div style="margin-top:4px; font-weight:700; line-height:1.4;">
+              Tenés <strong>${fmt(sf.saldoReal)}</strong> acreditados a tu favor. Como la tienda está en <strong>Modo Prueba</strong>, este saldo real queda protegido y <strong>no se consume en pedidos de ensayo</strong>.
+            </div>
+          </div>
+        `;
+      }
+      if (sf.disponible <= 0.01) return '';
+      return `
+        <div data-testid="chk-saldo-favor-card" style="margin-bottom:14px; padding:13px 15px; border-radius:14px; background:${sf.activo ? '#f0fdf4' : '#f8fafc'}; border:1.5px solid ${sf.activo ? '#22c55e' : 'var(--border)'}; color:#0f172a;">
+          <label style="display:flex; align-items:flex-start; gap:10px; cursor:pointer;">
+            <input type="checkbox" id="chk-usar-saldo-favor" data-testid="chk-usar-saldo-favor"
+              ${sf.activo ? 'checked' : ''}
+              onchange="toggleUsarSaldoFavorCheckout(this.checked)"
+              style="width:19px; height:19px; margin-top:2px; accent-color:#15803d; cursor:pointer; flex-shrink:0;">
+            <div style="flex:1; min-width:0;">
+              <div style="font-size:0.9rem; font-weight:900; color:${sf.activo ? '#15803d' : '#0f172a'};">
+                ${minimal ? 'Usar mi saldo a favor' : '💰 Usar mi saldo a favor'} (${fmt(sf.disponible)} disponible)
+              </div>
+              <div style="font-size:0.8rem; color:#475569; font-weight:700; margin-top:3px; line-height:1.4;">
+                ${sf.activo
+                  ? (sf.cubiertoTotal
+                      ? `Cubre el 100% de este pedido (aplicás <strong>${fmt(sf.aplicado)}</strong>${sf.remanenteAFavor > 0.01 ? ` y conservás <strong>${fmt(sf.remanenteAFavor)}</strong> a favor` : ''}). ¡No necesitás transferir nada!`
+                      : `Se descuentan <strong>${fmt(sf.aplicado)}</strong> de tu saldo y abonás únicamente la diferencia de <strong>${fmt(sf.restanteAPagar)}</strong> por transferencia.`)
+                  : 'Marcá esta opción si querés descontar tu saldo a favor en esta compra.'}
+              </div>
+            </div>
+          </label>
+        </div>
+      `;
     }
 
     function seleccionarTipoDomicilioCheckout(tipo) {
@@ -13545,10 +13795,17 @@
         if (w.medioPagoElegido && !mediosHabilitados.some(m => m.codigo === w.medioPagoElegido)) {
           w.medioPagoElegido = '';
         }
-        if (!w.medioPagoElegido && mediosHabilitados.length === 1) {
+        const sfChk = calcularDesgloseSaldoFavorCheckout(res.total);
+        if ((sfChk.cubiertoTotal || sfChk.cubiertoParcial) && mediosHabilitados.some(m => m.codigo === 'TRANSFERENCIA')) {
+          w.medioPagoElegido = 'TRANSFERENCIA';
+          STATE.medioPago = 'TRANSFERENCIA';
+        } else if (!w.medioPagoElegido && mediosHabilitados.length === 1) {
           w.medioPagoElegido = mediosHabilitados[0].codigo;
         }
-        const soloTransf = mediosHabilitados.length === 1 && mediosHabilitados[0].codigo === 'TRANSFERENCIA';
+        const mediosVisiblesChk = sfChk.cubiertoParcial
+          ? mediosHabilitados.filter(m => m.codigo !== 'EFECTIVO')
+          : mediosHabilitados;
+        const soloTransf = mediosVisiblesChk.length === 1 && mediosVisiblesChk[0].codigo === 'TRANSFERENCIA';
         const bcoChk = resolverDatosBancariosOficialesTienda(STATE.nodo);
         const esLocal = esRetiroComercialLocalTienda(STATE.nodo);
         const infoLocal = obtenerInfoRetiroLocalTienda(STATE.nodo);
@@ -13566,35 +13823,48 @@
         const puedeConfirmar = validarPasoCheckoutWizard('pago_confirmar') && !w.enviandoPedido;
 
         stageHtml = `
-          <h2 class="chk-wiz-question">${soloTransf ? 'Confirmá y aboná por Transferencia' : 'Elegí cómo pagás y confirmá'}</h2>
-          <p class="chk-wiz-lead">${soloTransf ? 'Revisá tu resumen antes de confirmar tu pedido.' : 'Seleccioná tu medio de pago y revisá tu compra.'}</p>
+          <h2 class="chk-wiz-question">${sfChk.cubiertoTotal ? 'Confirmá con tu saldo a favor' : (soloTransf ? 'Confirmá y aboná por Transferencia' : 'Elegí cómo pagás y confirmá')}</h2>
+          <p class="chk-wiz-lead">${sfChk.cubiertoTotal ? 'Tu saldo a favor cubre el total de esta compra.' : (soloTransf ? 'Revisá tu resumen antes de confirmar tu pedido.' : 'Seleccioná tu medio de pago y revisá tu compra.')}</p>
 
-          <div class="chk-big-options" style="margin-bottom:14px;">
-            ${mediosHabilitados.map(m => `
-              <button type="button" id="chk-opt-pago-${esc(m.codigo.toLowerCase())}" data-testid="chk-opt-pago-${esc(m.codigo.toLowerCase())}"
-                class="chk-big-card ${w.medioPagoElegido === m.codigo ? 'active' : ''}"
-                onclick="seleccionarPagoCheckoutWizard('${esc(m.codigo)}')">
-                <div>
-                  <div class="chk-big-card-title">${esc(m.titulo)}</div>
-                  <div class="chk-big-card-sub">${esc(m.subtitulo)}</div>
-                </div>
-                <span class="chk-big-radio">✓</span>
-              </button>
-            `).join('')}
-          </div>
+          ${renderBloqueSaldoFavorCheckoutHtml(res.total)}
 
-          ${(w.medioPagoElegido === 'TRANSFERENCIA') ? `
-            <div style="margin-bottom:14px; padding:12px 14px; border-radius:14px; background:#eff6ff; border:1.5px solid #93c5fd; font-size:0.83rem; color:#0f172a;">
-              <div style="font-size:0.73rem; font-weight:900; text-transform:uppercase; color:#1d4ed8;">Cuenta oficial de acreditación</div>
-              <div style="font-size:1.02rem; font-weight:900; margin:3px 0 2px 0;">Alias: <span>${esc(bcoChk.alias)}</span></div>
-              <div style="font-size:0.78rem; color:#334155; font-weight:700;">Titular: <strong>${esc(bcoChk.titular)}</strong> · ${esc(bcoChk.banco)}</div>
-              ${corteLabelTxt ? `
-                <div style="margin-top:6px; padding:6px 9px; border-radius:9px; background:#fffbeb; border:1px solid #fcd34d; color:#92400e; font-size:0.76rem; font-weight:800;">
-                  ⏰ Recordatorio: tu transferencia debe acreditarse antes de <strong>${esc(corteLabelTxt)}</strong> para salir en este ciclo.
-                </div>
-              ` : ''}
+          ${sfChk.cubiertoTotal ? `
+            <div data-testid="chk-cubierto-total-badge" style="margin-bottom:14px; padding:12px 14px; border-radius:14px; background:#ecfdf5; border:1.5px solid #22c55e; font-size:0.84rem; color:#166534; font-weight:800;">
+              ✅ Tu pedido queda <strong>100% pagado</strong> con tu saldo a favor (${fmt(sfChk.aplicado)}). Al confirmar pasa directo a preparación sin transferencias adicionales.
             </div>
-          ` : ''}
+          ` : `
+            <div class="chk-big-options" style="margin-bottom:14px;">
+              ${mediosVisiblesChk.map(m => `
+                <button type="button" id="chk-opt-pago-${esc(m.codigo.toLowerCase())}" data-testid="chk-opt-pago-${esc(m.codigo.toLowerCase())}"
+                  class="chk-big-card ${w.medioPagoElegido === m.codigo ? 'active' : ''}"
+                  onclick="seleccionarPagoCheckoutWizard('${esc(m.codigo)}')">
+                  <div>
+                    <div class="chk-big-card-title">${esc(m.titulo)}</div>
+                    <div class="chk-big-card-sub">${esc(m.subtitulo)}</div>
+                  </div>
+                  <span class="chk-big-radio">✓</span>
+                </button>
+              `).join('')}
+            </div>
+
+            ${(w.medioPagoElegido === 'TRANSFERENCIA') ? (bcoChk.es_cuenta_simulada ? `
+              <div data-testid="bloque-pago-simulado-checkout" style="margin-bottom:14px; padding:12px 14px; border-radius:14px; background:#fffbeb; border:1.5px solid #f59e0b; font-size:0.83rem; color:#78350f;">
+                <div style="font-size:0.73rem; font-weight:900; text-transform:uppercase; color:#b45309;">🧪 Modo Prueba — Sin transferencia real</div>
+                <div style="font-size:0.82rem; font-weight:700; margin-top:4px; line-height:1.4;">Esta tienda se encuentra en entrenamiento. Al confirmar tu pedido vas a poder simular el aviso de pago sin transferir dinero real.</div>
+              </div>
+            ` : `
+              <div style="margin-bottom:14px; padding:12px 14px; border-radius:14px; background:#eff6ff; border:1.5px solid #93c5fd; font-size:0.83rem; color:#0f172a;">
+                <div style="font-size:0.73rem; font-weight:900; text-transform:uppercase; color:#1d4ed8;">Cuenta oficial de acreditación${sfChk.cubiertoParcial ? ` · Diferencia a transferir: ${fmt(sfChk.restanteAPagar)}` : ''}</div>
+                <div style="font-size:1.02rem; font-weight:900; margin:3px 0 2px 0;">Alias: <span>${esc(bcoChk.alias)}</span></div>
+                <div style="font-size:0.78rem; color:#334155; font-weight:700;">Titular: <strong>${esc(bcoChk.titular)}</strong> · ${esc(bcoChk.banco)}</div>
+                ${corteLabelTxt ? `
+                  <div style="margin-top:6px; padding:6px 9px; border-radius:9px; background:#fffbeb; border:1px solid #fcd34d; color:#92400e; font-size:0.76rem; font-weight:800;">
+                    ⏰ Recordatorio: tu transferencia debe acreditarse antes de <strong>${esc(corteLabelTxt)}</strong> para salir en este ciclo.
+                  </div>
+                ` : ''}
+              </div>
+            `) : ''}
+          `}
 
           <div style="background:var(--card); border:1.5px solid var(--border); border-radius:16px; padding:14px 15px; margin-bottom:12px;">
             <div style="font-size:0.76rem; font-weight:900; text-transform:uppercase; color:var(--brand-dark); margin-bottom:6px;">
@@ -13622,10 +13892,21 @@
               <span>${esEnvio ? 'Envío a domicilio' : 'Retiro en punto de entrega'}</span>
               <span>${res.costoEnvio > 0 ? '+' + fmt(res.costoEnvio) : 'Sin cargo'}</span>
             </div>
+            ${sfChk.activo && sfChk.aplicado > 0.01 ? `
+              <div style="display:flex; justify-content:space-between; font-size:0.86rem; color:#86efac; margin-top:4px; font-weight:800;">
+                <span>Saldo a favor aplicado</span>
+                <span>-${fmt(sfChk.aplicado)}</span>
+              </div>
+            ` : ''}
             <div style="display:flex; justify-content:space-between; font-size:1.22rem; font-weight:900; margin-top:8px; padding-top:8px; border-top:1px solid rgba(255,255,255,0.18);">
-              <span>Total a abonar</span>
-              <span style="color:#fcd9bd;">${fmt(res.total)}</span>
+              <span>${sfChk.activo && sfChk.aplicado > 0.01 ? (sfChk.cubiertoTotal ? 'Total a transferir / abonar' : 'Diferencia a abonar') : 'Total a abonar'}</span>
+              <span style="color:${sfChk.cubiertoTotal ? '#86efac' : '#fcd9bd'};">${fmt(sfChk.restanteAPagar)}</span>
             </div>
+            ${sfChk.activo && sfChk.remanenteAFavor > 0.01 ? `
+              <div style="font-size:0.76rem; color:#bbf7d0; font-weight:700; margin-top:4px; text-align:right;">
+                Conservás ${fmt(sfChk.remanenteAFavor)} de saldo a favor para próximas compras
+              </div>
+            ` : ''}
           </div>
         `;
 
@@ -13641,38 +13922,60 @@
         if (w.medioPagoElegido && !mediosHabilitados.some(m => m.codigo === w.medioPagoElegido)) {
           w.medioPagoElegido = '';
         }
+        const sfChk = calcularDesgloseSaldoFavorCheckout(res.total);
+        if ((sfChk.cubiertoTotal || sfChk.cubiertoParcial) && mediosHabilitados.some(m => m.codigo === 'TRANSFERENCIA')) {
+          w.medioPagoElegido = 'TRANSFERENCIA';
+          STATE.medioPago = 'TRANSFERENCIA';
+        }
+        const mediosVisiblesChk = sfChk.cubiertoParcial
+          ? mediosHabilitados.filter(m => m.codigo !== 'EFECTIVO')
+          : mediosHabilitados;
         const pasoValido = validarPasoCheckoutWizard('pago');
-        const soloTransf = mediosHabilitados.length === 1 && mediosHabilitados[0].codigo === 'TRANSFERENCIA';
+        const soloTransf = mediosVisiblesChk.length === 1 && mediosVisiblesChk[0].codigo === 'TRANSFERENCIA';
         const bcoChk = resolverDatosBancariosOficialesTienda(STATE.nodo);
 
         stageHtml = `
-          <h2 class="chk-wiz-question">${soloTransf ? 'Pago por Transferencia Bancaria' : '¿Cómo preferís abonar?'}</h2>
-          <p class="chk-wiz-lead">${soloTransf ? 'Seleccioná Transferencia Bancaria. Al confirmar tu pedido vas a poder copiar el alias e informar tu pago en 1 toque.' : 'Elegí el medio de pago más cómodo para vos.'}</p>
-          <div class="chk-big-options">
-            ${mediosHabilitados.map(m => `
-              <button type="button" id="chk-opt-pago-${esc(m.codigo.toLowerCase())}"
-                class="chk-big-card ${w.medioPagoElegido === m.codigo ? 'active' : ''}"
-                onclick="seleccionarPagoCheckoutWizard('${esc(m.codigo)}')">
-                <div>
-                  <div class="chk-big-card-title">${esc(m.titulo)}</div>
-                  <div class="chk-big-card-sub">${esc(m.subtitulo)}</div>
-                </div>
-                <span class="chk-big-radio">✓</span>
-              </button>
-            `).join('')}
-          </div>
+          <h2 class="chk-wiz-question">${sfChk.cubiertoTotal ? 'Pagás con tu saldo a favor' : (soloTransf ? 'Pago por Transferencia Bancaria' : '¿Cómo preferís abonar?')}</h2>
+          <p class="chk-wiz-lead">${sfChk.cubiertoTotal ? 'Tu saldo a favor cubre el total del pedido.' : (soloTransf ? 'Seleccioná Transferencia Bancaria. Al confirmar tu pedido vas a poder copiar el alias e informar tu pago en 1 toque.' : 'Elegí el medio de pago más cómodo para vos.')}</p>
 
-          ${(w.medioPagoElegido === 'TRANSFERENCIA' || soloTransf) ? `
-            <div style="margin-top:14px; padding:13px 15px; border-radius:14px; background:#eff6ff; border:1.5px solid #93c5fd; font-size:0.84rem; color:#0f172a;">
-              <div style="font-size:0.73rem; font-weight:900; text-transform:uppercase; color:#1d4ed8;">Cuenta oficial de acreditación</div>
-              <div style="font-size:1.08rem; font-weight:900; margin:4px 0 2px 0;">Alias: <span>${esc(bcoChk.alias)}</span></div>
-              <div style="font-size:0.79rem; color:#334155; font-weight:700;">Titular: <strong>${esc(bcoChk.titular)}</strong> · ${esc(bcoChk.banco)}</div>
-              <details style="margin-top:7px; font-size:0.76rem; color:#334155;">
-                <summary style="cursor:pointer; font-weight:800; color:#1d4ed8;">Ver CBU y CUIL de respaldo</summary>
-                <div style="margin-top:4px; font-weight:700;">CBU: <span style="font-family:monospace;">${esc(bcoChk.cbu)}</span> · CUIL: ${esc(bcoChk.cuil)}</div>
-              </details>
+          ${renderBloqueSaldoFavorCheckoutHtml(res.total)}
+
+          ${sfChk.cubiertoTotal ? `
+            <div data-testid="chk-cubierto-total-badge" style="padding:12px 14px; border-radius:14px; background:#ecfdf5; border:1.5px solid #22c55e; font-size:0.84rem; color:#166534; font-weight:800;">
+              ✅ Tu compra queda <strong>100% cubierta</strong> con tu saldo a favor (${fmt(sfChk.aplicado)}). Tocá Continuar para revisar y confirmar.
             </div>
-          ` : ''}
+          ` : `
+            <div class="chk-big-options">
+              ${mediosVisiblesChk.map(m => `
+                <button type="button" id="chk-opt-pago-${esc(m.codigo.toLowerCase())}"
+                  class="chk-big-card ${w.medioPagoElegido === m.codigo ? 'active' : ''}"
+                  onclick="seleccionarPagoCheckoutWizard('${esc(m.codigo)}')">
+                  <div>
+                    <div class="chk-big-card-title">${esc(m.titulo)}</div>
+                    <div class="chk-big-card-sub">${esc(m.subtitulo)}</div>
+                  </div>
+                  <span class="chk-big-radio">✓</span>
+                </button>
+              `).join('')}
+            </div>
+
+            ${(w.medioPagoElegido === 'TRANSFERENCIA' || soloTransf) ? (bcoChk.es_cuenta_simulada ? `
+              <div data-testid="bloque-pago-simulado-checkout" style="margin-top:14px; padding:13px 15px; border-radius:14px; background:#fffbeb; border:1.5px solid #f59e0b; font-size:0.84rem; color:#78350f;">
+                <div style="font-size:0.73rem; font-weight:900; text-transform:uppercase; color:#b45309;">🧪 Modo Prueba — Sin cobros reales</div>
+                <div style="font-size:0.82rem; font-weight:700; margin-top:4px; line-height:1.4;">No transfieras dinero real. Al confirmar el pedido podrás simular el aviso de pago para probar la experiencia completa.</div>
+              </div>
+            ` : `
+              <div style="margin-top:14px; padding:13px 15px; border-radius:14px; background:#eff6ff; border:1.5px solid #93c5fd; font-size:0.84rem; color:#0f172a;">
+                <div style="font-size:0.73rem; font-weight:900; text-transform:uppercase; color:#1d4ed8;">Cuenta oficial de acreditación${sfChk.cubiertoParcial ? ` · Diferencia a transferir: ${fmt(sfChk.restanteAPagar)}` : ''}</div>
+                <div style="font-size:1.08rem; font-weight:900; margin:4px 0 2px 0;">Alias: <span>${esc(bcoChk.alias)}</span></div>
+                <div style="font-size:0.79rem; color:#334155; font-weight:700;">Titular: <strong>${esc(bcoChk.titular)}</strong> · ${esc(bcoChk.banco)}</div>
+                <details style="margin-top:7px; font-size:0.76rem; color:#334155;">
+                  <summary style="cursor:pointer; font-weight:800; color:#1d4ed8;">Ver CBU y CUIL de respaldo</summary>
+                  <div style="margin-top:4px; font-weight:700;">CBU: <span style="font-family:monospace;">${esc(bcoChk.cbu)}</span> · CUIL: ${esc(bcoChk.cuil)}</div>
+                </details>
+              </div>
+            `) : ''}
+          `}
         `;
 
         footerHtml = `
@@ -13705,10 +14008,15 @@
               : (esLocal
                   ? `🏪 Retiro sin cargo en ${infoLocal.nombre_punto} · ${infoLocal.direccion_corta || infoLocal.direccion_completa}`
                   : `🏠 Retiro en punto de entrega — ${STATE.nodo?.direccion_retiro || STATE.nodo?.barrio_zona || ''}`));
-        const aliasMostrar = resolverDatosBancariosOficialesTienda(STATE.nodo).alias;
-        const pagoTexto = w.medioPagoElegido === 'EFECTIVO'
-          ? '💵 Efectivo al recibir / retirar'
-          : `🏦 Transferencia Bancaria (Alias: ${aliasMostrar})`;
+        const bcoRev = resolverDatosBancariosOficialesTienda(STATE.nodo);
+        const sfRev = calcularDesgloseSaldoFavorCheckout(res.total);
+        const pagoTexto = sfRev.cubiertoTotal
+          ? `✅ Saldo a favor acreditado (-${fmt(sfRev.aplicado)} · 100% cubierto)`
+          : (sfRev.cubiertoParcial
+              ? (bcoRev.es_cuenta_simulada ? '🧪 Saldo / Transferencia Simulada' : `💰 Saldo a favor (-${fmt(sfRev.aplicado)}) + Transferencia ${fmt(sfRev.restanteAPagar)} (Alias: ${bcoRev.alias})`)
+              : (w.medioPagoElegido === 'EFECTIVO'
+                  ? '💵 Efectivo al recibir / retirar'
+                  : (bcoRev.es_cuenta_simulada ? '🧪 Transferencia Simulada (Modo Prueba)' : `🏦 Transferencia Bancaria (Alias: ${bcoRev.alias})`)));
         const cfgPaq = obtenerConfigPaqueteriaTienda(STATE.nodo);
         const plazoLocalOpt = esLocalLamdaRev ? (w.opcionEnvioSeleccionada?.plazo_label || res.cotizacionPostal?.plazo_dias || '') : '';
         const plazoTexto = esPostal
@@ -13772,10 +14080,21 @@
               <span>${esc(lineaEnvioResumen)}</span>
               <span>${res.costoEnvio > 0 ? '+' + fmt(res.costoEnvio) : (esPostal ? 'Bonificado ($0)' : (esEnvio ? 'Envío sin cargo en el barrio' : 'Sin cargo'))}</span>
             </div>
+            ${sfRev.activo && sfRev.aplicado > 0.01 ? `
+              <div style="display:flex; justify-content:space-between; font-size:0.88rem; color:#86efac; margin-top:5px; font-weight:800;">
+                <span>Saldo a favor aplicado</span>
+                <span>-${fmt(sfRev.aplicado)}</span>
+              </div>
+            ` : ''}
             <div style="display:flex; justify-content:space-between; font-size:1.28rem; font-weight:900; margin-top:9px; padding-top:9px; border-top:1px solid rgba(255,255,255,0.18);">
-              <span>Total a abonar</span>
-              <span style="color:#fcd9bd;">${fmt(res.total)}</span>
+              <span>${sfRev.activo && sfRev.aplicado > 0.01 ? (sfRev.cubiertoTotal ? 'Total a transferir / abonar' : 'Diferencia a abonar') : 'Total a abonar'}</span>
+              <span style="color:${sfRev.cubiertoTotal ? '#86efac' : '#fcd9bd'};">${fmt(sfRev.restanteAPagar)}</span>
             </div>
+            ${sfRev.activo && sfRev.remanenteAFavor > 0.01 ? `
+              <div style="font-size:0.78rem; color:#bbf7d0; font-weight:700; margin-top:4px; text-align:right;">
+                Conservás ${fmt(sfRev.remanenteAFavor)} de saldo a favor para próximas compras
+              </div>
+            ` : ''}
           </div>
         `;
 
@@ -13953,6 +14272,7 @@
         longitud: tienePinConfirmado ? Number(window._savedVecinoLng) : null,
         gps_origen: tienePinConfirmado ? (window._savedVecinoGpsOrigen || 'VECINO_PIN_MAPA') : null,
         medio_pago: STATE.medioPago,
+        usar_saldo_favor: Boolean(!esModoPruebaTiendaActivo() && w.usarSaldoFavor && Number(STATE.saldoCustodiaLamda || 0) > 0.01),
         fecha_hora_simulada: calcularFechaSimuladaCorte(),
         postal: esPostal ? {
           opcion_id: w.opcionEnvioId || undefined,
@@ -14022,6 +14342,10 @@
           : res.detalle;
 
         STATE.carrito = {};
+        if (ped && ped.saldo_custodia_lamda_restante !== undefined) {
+          STATE.saldoCustodiaLamda = Math.max(0, Number(ped.saldo_custodia_lamda_restante || 0));
+          actualizarIndicadorSaldoFavorTienda();
+        }
         renderCatalogo();
         actualizarBarraCarrito();
 
@@ -14128,16 +14452,33 @@
                 ${Number(ped.cargo_envio_barrial || 0) > 0 ? `
                   <div style="margin-top:5px; font-size:0.83rem; color:#166534;">🚚 <strong>Envío:</strong> +${fmt(ped.cargo_envio_barrial)}</div>
                 ` : (esPedPostal ? `<div style="margin-top:5px; font-size:0.83rem; color:#15803d; font-weight:800;">🎁 <strong>${esPedLocalProg ? 'Envío local bonificado ($0)' : 'Envío nacional bonificado ($0)'}</strong></div>` : '')}
-                <div style="margin-top:6px; padding-top:6px; border-top:1px solid #86efac;">💰 <strong>Total a abonar:</strong> ${fmt(ped.total_vecino)}</div>
+                <div style="margin-top:6px; padding-top:6px; border-top:1px solid #86efac;">💰 <strong>Total del pedido:</strong> ${fmt(ped.total_vecino)}</div>
+                ${Number(ped.saldo_favor_aplicado_lamda || 0) > 0.01 ? `
+                  <div style="margin-top:4px; color:#15803d; font-weight:800;">🎁 <strong>Saldo a favor aplicado:</strong> -${fmt(ped.saldo_favor_aplicado_lamda)}</div>
+                  <div style="margin-top:2px; font-weight:900; color:#0f172a;">💳 <strong>Diferencia pendiente:</strong> ${fmt(ped.saldo_pendiente_acreditar ?? Math.max(0, Number(ped.total_vecino) - Number(ped.saldo_favor_aplicado_lamda)))}</div>
+                ` : ''}
               </div>
 
-              ${ped.medio_pago === 'TRANSFERENCIA' ? `
+              ${(Number(ped.saldo_favor_aplicado_lamda || 0) > 0.01 && ped.pago_confirmado) ? `
+                <div data-testid="card-pedido-cubierto-saldo-favor" style="background:#f0fdf4; border:1.5px solid #22c55e; border-radius:14px; padding:14px 16px; text-align:left; font-size:0.88rem; color:#166534; margin-bottom:14px;">
+                  <div style="font-size:0.75rem; font-weight:900; text-transform:uppercase; color:#15803d;">✅ Pago cubierto con tu Saldo a Favor</div>
+                  <div style="margin-top:4px; font-weight:700; line-height:1.45;">
+                    Se descontaron <strong>${fmt(ped.saldo_favor_aplicado_lamda)}</strong> de tu saldo a favor acreditado. Tu pedido ya quedó <strong>pagado y confirmado ($0 a transferir)</strong>.
+                    ${Number(ped.saldo_custodia_lamda_restante || 0) > 0.01 ? `<div style="margin-top:4px; color:#15803d; font-weight:800;">Remanente disponible en tu cuenta: ${fmt(ped.saldo_custodia_lamda_restante)}</div>` : ''}
+                  </div>
+                </div>
+              ` : (ped.medio_pago === 'TRANSFERENCIA' ? `
+                ${Number(ped.saldo_favor_aplicado_lamda || 0) > 0.01 ? `
+                  <div data-testid="card-pedido-parcial-saldo-favor" style="background:#f0fdf4; border:1.5px solid #86efac; border-radius:12px; padding:11px 14px; text-align:left; font-size:0.83rem; color:#166534; margin-bottom:10px; font-weight:700;">
+                    💰 Aplicaste <strong>${fmt(ped.saldo_favor_aplicado_lamda)}</strong> de saldo a favor. Transferí únicamente la diferencia pendiente de <strong>${fmt(ped.saldo_pendiente_acreditar ?? Math.max(0, Number(ped.total_vecino) - Number(ped.saldo_favor_aplicado_lamda)))}</strong>.
+                  </div>
+                ` : ''}
                 ${renderizarTarjetaTransferenciaYAvisoHtml(ped, pagoInfo, 'postchk_' + ped.codigo_pedido, { abrirFormInicial: false })}
               ` : `
                 <div style="background:#fef3c7; border:1px solid #fcd34d; border-radius:14px; padding:13px; text-align:left; font-size:0.88rem; color:#92400e; margin-bottom:14px;">
                   💵 <strong>Pago en Efectivo:</strong> Abonás <strong>${fmt(ped.total_vecino)}</strong> directamente al momento de recibir o retirar tu pedido.
                 </div>
-              `}
+              `)}
 
               ${ped.tracking_token ? `
                 <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:12px;">
@@ -14217,8 +14558,9 @@
         lineasMsg.push('🛒 *Detalle:*');
         lineasMsg.push(...lineasItems);
       }
+      const esSandboxWa = esModoPruebaTiendaActivo() || String(aliasBancario || '') === 'MODO.PRUEBA.NO.TRANSFERIR';
       lineasMsg.push(
-        `💰 Total: *${fmt(totalVecino)}* (${medioPago === 'EFECTIVO' ? 'Efectivo al recibir' : `Transferencia al alias ${aliasBancario}`})`
+        `💰 Total: *${fmt(totalVecino)}* (${medioPago === 'EFECTIVO' ? 'Efectivo al recibir' : (esSandboxWa ? 'Transferencia simulada (Modo Prueba)' : `Transferencia al alias ${aliasBancario}`)})`
       );
       if (linkSeguimiento) {
         lineasMsg.push(`📍 Seguí tu pedido en vivo acá: ${linkSeguimiento}`);
@@ -14941,26 +15283,33 @@
               style="border:none; background:var(--surface-warm); color:var(--text); width:32px; height:32px; border-radius:999px; font-weight:900; cursor:pointer;">✕</button>
           </div>
 
-          <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:12px; padding:12px 13px; margin-bottom:11px; font-size:0.82rem;">
-            <div style="font-size:0.73rem; font-weight:900; color:var(--text); text-transform:uppercase; margin-bottom:6px;">🏦 Transferencia Bancaria</div>
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:5px;">
-              <span>Alias: <strong data-testid="alias-oficial-texto">${esc(bco.alias)}</strong></span>
-              <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(bco.alias)}', '✓ Copiado')"
-                style="padding:5px 9px; border-radius:7px; border:1px solid var(--border); background:#fff; color:var(--text); font-family:inherit; font-size:0.74rem; font-weight:800; cursor:pointer;">
-                Copiar
-              </button>
+          ${bco.es_cuenta_simulada ? `
+            <div data-testid="bloque-pago-simulado-modal-rapido" style="background:#fffbeb; border:1.5px solid #f59e0b; border-radius:12px; padding:12px 13px; margin-bottom:11px; font-size:0.82rem; color:#78350f;">
+              <div style="font-size:0.74rem; font-weight:900; color:#b45309; text-transform:uppercase; margin-bottom:4px;">🧪 Transferencia Bancaria · MODO PRUEBA</div>
+              <div style="font-weight:700; line-height:1.4;">Esta tienda se encuentra en entrenamiento. No se exhiben datos bancarios ni se realizan transferencias reales mientras dure el Modo Prueba.</div>
             </div>
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:5px;">
-              <span>CBU: <span style="font-family:monospace; font-weight:800;">${esc(bco.cbu)}</span></span>
-              <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(bco.cbu)}', '✓ Copiado')"
-                style="padding:5px 9px; border-radius:7px; border:1px solid var(--border); background:#fff; color:var(--text); font-family:inherit; font-size:0.74rem; font-weight:800; cursor:pointer;">
-                Copiar
-              </button>
+          ` : `
+            <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:12px; padding:12px 13px; margin-bottom:11px; font-size:0.82rem;">
+              <div style="font-size:0.73rem; font-weight:900; color:var(--text); text-transform:uppercase; margin-bottom:6px;">🏦 Transferencia Bancaria</div>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:5px;">
+                <span>Alias: <strong data-testid="alias-oficial-texto">${esc(bco.alias)}</strong></span>
+                <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(bco.alias)}', '✓ Copiado')"
+                  style="padding:5px 9px; border-radius:7px; border:1px solid var(--border); background:#fff; color:var(--text); font-family:inherit; font-size:0.74rem; font-weight:800; cursor:pointer;">
+                  Copiar
+                </button>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:5px;">
+                <span>CBU: <span style="font-family:monospace; font-weight:800;">${esc(bco.cbu)}</span></span>
+                <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(bco.cbu)}', '✓ Copiado')"
+                  style="padding:5px 9px; border-radius:7px; border:1px solid var(--border); background:#fff; color:var(--text); font-family:inherit; font-size:0.74rem; font-weight:800; cursor:pointer;">
+                  Copiar
+                </button>
+              </div>
+              <div style="font-size:0.75rem; color:var(--muted); font-weight:700;">
+                ${esc(bco.titular)} · CUIL ${esc(bco.cuil)} · ${esc(bco.banco)}
+              </div>
             </div>
-            <div style="font-size:0.75rem; color:var(--muted); font-weight:700;">
-              ${esc(bco.titular)} · CUIL ${esc(bco.cuil)} · ${esc(bco.banco)}
-            </div>
-          </div>
+          `}
 
           ${admiteEfvo ? `
             <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:11px; padding:10px 12px; margin-bottom:11px; font-size:0.81rem; font-weight:700; color:var(--text);">
@@ -15019,6 +15368,8 @@
           const data = await resp.json();
           if (resp.ok && data.ok) {
             STATE.miCuentaData = data;
+            STATE.saldoCustodiaLamda = Math.max(0, Number(data.resumen_cuenta?.saldo_custodia_lamda ?? data.vecino?.saldo_custodia_lamda ?? 0));
+            actualizarIndicadorSaldoFavorTienda();
             if (data.vecino) {
               guardarIdentidadVecinoLocal({
                 portal_token: portalTok,
@@ -15086,6 +15437,8 @@
           const dMiCta = await rMiCta.json();
           if (rMiCta.ok && dMiCta.ok) {
             STATE.miCuentaData = dMiCta;
+            STATE.saldoCustodiaLamda = Math.max(0, Number(dMiCta.resumen_cuenta?.saldo_custodia_lamda ?? dMiCta.vecino?.saldo_custodia_lamda ?? 0));
+            actualizarIndicadorSaldoFavorTienda();
             const activosPortal = (dMiCta.historial_pedidos || [])
               .filter(p => !p.anulado && !esPedidoFinalizadoTracking(p.seguimiento))
               .map(p => _convertirPedidoPortalATrackingPayload(p, dMiCta));
@@ -15194,6 +15547,8 @@
           const data = await resp.json();
           if (resp.ok && data.ok) {
             STATE.miCuentaData = data;
+            STATE.saldoCustodiaLamda = Math.max(0, Number(data.resumen_cuenta?.saldo_custodia_lamda ?? data.vecino?.saldo_custodia_lamda ?? 0));
+            actualizarIndicadorSaldoFavorTienda();
             if (data.vecino) {
               const de = data.vecino.domicilio_estructurado || {};
               guardarIdentidadVecinoLocal({
@@ -16854,6 +17209,10 @@
       const alDia = Boolean(res.al_dia);
       const saldoPend = Number(res.saldo_pendiente || 0);
       const saldoFavor = Number(res.saldo_a_favor || 0);
+      const saldoCustodiaMc = Math.max(0, Number(res.saldo_custodia_lamda ?? vec.saldo_custodia_lamda ?? 0));
+      const resguardadoPruebaMc = Boolean(res.saldo_a_favor_resguardado_modo_prueba || (nodo.modo_prueba && saldoCustodiaMc > 0.01));
+      STATE.saldoCustodiaLamda = saldoCustodiaMc;
+      actualizarIndicadorSaldoFavorTienda();
       const pendTransf = Number(res.total_pendiente_transferencia || 0);
       const pendEfvo = Number(res.total_pendiente_efectivo || 0);
 
@@ -16868,27 +17227,36 @@
         const bloques = [];
         if (pendTransf > 0.01) {
           const bcoMc = resolverDatosBancariosOficialesTienda(nodo);
-          bloques.push(`
-            <div style="background:#eff6ff; border:1.5px solid #60a5fa; border-radius:13px; padding:13px 15px; margin-top:12px;">
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-                <div>
-                  <div style="font-size:0.74rem; font-weight:900; color:#1d4ed8; text-transform:uppercase; letter-spacing:0.02em;">
-                    🏦 Datos para abonar por Transferencia (${fmt(pendTransf)})
-                  </div>
-                  <div style="font-size:1.12rem; font-weight:900; color:#0f172a; margin-top:3px;">
-                    Alias: <span>${esc(bcoMc.alias)}</span>
-                  </div>
-                  <div style="font-size:0.8rem; color:#334155; font-weight:700; margin-top:2px;">
-                    Titular: <strong>${esc(bcoMc.titular)}</strong> · ${esc(bcoMc.banco)} · CBU: ${esc(bcoMc.cbu)}
-                  </div>
-                </div>
-                <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(bcoMc.alias)}', '✅ ¡Alias copiado!')"
-                  style="padding:9px 15px; border-radius:10px; border:none; background:#2563eb; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.82rem; cursor:pointer; white-space:nowrap;">
-                  📋 Copiar Alias
-                </button>
+          if (bcoMc.es_cuenta_simulada || nodo.modo_prueba) {
+            bloques.push(`
+              <div data-testid="bloque-pago-simulado-mi-cuenta" style="background:#fffbeb; border:1.5px solid #f59e0b; border-radius:13px; padding:12px 15px; margin-top:12px; color:#78350f;">
+                <div style="font-size:0.74rem; font-weight:900; color:#b45309; text-transform:uppercase;">🧪 Entorno de prueba · Transferencias (${fmt(pendTransf)})</div>
+                <div style="font-size:0.83rem; font-weight:700; margin-top:3px;">Esta tienda está en <strong>Modo Prueba</strong>: no realices transferencias reales. Usá el botón de pago simulado en la tarjeta del pedido.</div>
               </div>
-            </div>
-          `);
+            `);
+          } else {
+            bloques.push(`
+              <div style="background:#eff6ff; border:1.5px solid #60a5fa; border-radius:13px; padding:13px 15px; margin-top:12px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <div>
+                    <div style="font-size:0.74rem; font-weight:900; color:#1d4ed8; text-transform:uppercase; letter-spacing:0.02em;">
+                      🏦 Datos para abonar por Transferencia (${fmt(pendTransf)})
+                    </div>
+                    <div style="font-size:1.12rem; font-weight:900; color:#0f172a; margin-top:3px;">
+                      Alias: <span>${esc(bcoMc.alias)}</span>
+                    </div>
+                    <div style="font-size:0.8rem; color:#334155; font-weight:700; margin-top:2px;">
+                      Titular: <strong>${esc(bcoMc.titular)}</strong> · ${esc(bcoMc.banco)} · CBU: ${esc(bcoMc.cbu)}
+                    </div>
+                  </div>
+                  <button type="button" onclick="copiarDatoBancarioTienda(this, '${esc(bcoMc.alias)}', '✅ ¡Alias copiado!')"
+                    style="padding:9px 15px; border-radius:10px; border:none; background:#2563eb; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.82rem; cursor:pointer; white-space:nowrap;">
+                    📋 Copiar Alias
+                  </button>
+                </div>
+              </div>
+            `);
+          }
         }
         if (pendEfvo > 0.01) {
           bloques.push(`
@@ -16901,12 +17269,28 @@
           `);
         }
         bloqueInstruccionPagoHtml = bloques.join('');
-      } else if (saldoFavor > 0.01) {
+      } else if (saldoFavor > 0.01 && saldoCustodiaMc <= 0.01) {
         bloqueInstruccionPagoHtml = `
           <div style="background:#ffffff; border:1px solid #86efac; border-radius:12px; padding:10px 14px; margin-top:12px; font-size:0.84rem; color:#166534; font-weight:800;">
             🎁 Tenés un saldo a favor de <strong>${fmt(saldoFavor)}</strong> disponible para descontar en tu próximo pedido.
           </div>
         `;
+      }
+      if (saldoCustodiaMc > 0.01) {
+        const tarjetaCustodiaMc = resguardadoPruebaMc ? `
+          <div data-testid="card-saldo-favor-mi-cuenta" style="background:#fffbeb; border:1.5px solid #f59e0b; border-radius:13px; padding:12px 15px; margin-top:12px; color:#78350f;">
+            <div style="font-size:0.75rem; font-weight:900; color:#b45309; text-transform:uppercase;">🛡️ Saldo real a favor resguardado</div>
+            <div style="font-size:1.25rem; font-weight:900; color:#78350f; margin:2px 0;">${fmt(saldoCustodiaMc)}</div>
+            <div style="font-size:0.82rem; font-weight:700; line-height:1.4;">Este dinero ya acreditado a tu nombre está protegido mientras la tienda se encuentra en <strong>Modo Prueba</strong>: no se consume en ensayos y quedará disponible para tu primera compra real.</div>
+          </div>
+        ` : `
+          <div data-testid="card-saldo-favor-mi-cuenta" style="background:#f0fdf4; border:1.5px solid #22c55e; border-radius:13px; padding:12px 15px; margin-top:12px; color:#166534;">
+            <div style="font-size:0.75rem; font-weight:900; color:#15803d; text-transform:uppercase;">💰 Saldo a favor disponible en tu cuenta</div>
+            <div style="font-size:1.25rem; font-weight:900; color:#14532d; margin:2px 0;">${fmt(saldoCustodiaMc)}</div>
+            <div style="font-size:0.82rem; font-weight:700; line-height:1.4;">Podés descontar este saldo directamente en el checkout de tu próximo pedido en <strong>${esc(nodo.nombre_marca)}</strong>.</div>
+          </div>
+        `;
+        bloqueInstruccionPagoHtml = `${tarjetaCustodiaMc}${bloqueInstruccionPagoHtml}`;
       }
 
       // Bloque de Pedido Actual / Último Pedido en Vivo
@@ -20268,6 +20652,17 @@
         _limpiarTimerOtpCheckout();
 
         const vec = data.vecino || {};
+        if (vec.saldo_custodia_lamda !== undefined) {
+          STATE.saldoCustodiaLamda = Math.max(0, Number(vec.saldo_custodia_lamda || 0));
+          if (STATE.checkoutWiz) {
+            STATE.checkoutWiz.usarSaldoFavor = !esModoPruebaTiendaActivo() && STATE.saldoCustodiaLamda > 0.01;
+            if (STATE.checkoutWiz.usarSaldoFavor) {
+              STATE.checkoutWiz.medioPagoElegido = 'TRANSFERENCIA';
+              STATE.medioPago = 'TRANSFERENCIA';
+            }
+          }
+          actualizarIndicadorSaldoFavorTienda();
+        }
         if (vec.nombre_completo && !String(w.nombre || '').trim()) {
           w.nombre = vec.nombre_completo;
         }
@@ -20605,6 +21000,10 @@
     async function _finalizarIngresoVecinoOtp(data) {
       STATE.portalToken = String(data.portal_token || '').trim();
       const vec = data.vecino || {};
+      if (vec.saldo_custodia_lamda !== undefined) {
+        STATE.saldoCustodiaLamda = Math.max(0, Number(vec.saldo_custodia_lamda || 0));
+        actualizarIndicadorSaldoFavorTienda();
+      }
       guardarIdentidadVecinoLocal({
         portal_token: STATE.portalToken,
         telefono_normalizado: vec.telefono_normalizado || _AUTH_OTP_MODAL_STATE.telefonoNorm || '',
@@ -20746,6 +21145,8 @@
     function cerrarSesionCelularTienda() {
       detenerPollingMiCuenta();
       STATE.portalToken = '';
+      STATE.saldoCustodiaLamda = 0;
+      actualizarIndicadorSaldoFavorTienda();
       STATE.miCuentaData = null;
       STATE.miCuentaLastFingerprint = '';
       STATE.domiciliosGuardados = [];

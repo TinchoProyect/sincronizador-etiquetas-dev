@@ -4326,31 +4326,65 @@ function validarDireccionBarrialVecino(rawDir = '', sinNumero = false) {
 async function recalcularSaldoSubcuentaVecino(client, vecinoId) {
     if (!vecinoId) return 0;
     const movsRes = await client.query(
-        `SELECT id, naturaleza, monto
+        `SELECT id, tipo_movimiento, naturaleza, monto,
+                COALESCE(custodia_origen, 'NINGUNA') AS custodia_origen,
+                COALESCE(estado_imputacion, 'APLICADO') AS estado_imputacion,
+                COALESCE(es_simulacion, false) AS es_simulacion
          FROM public.nodos_vecinos_movimientos_cc
          WHERE vecino_id = $1::int
          ORDER BY created_at ASC, id ASC`,
         [Number(vecinoId)]
     );
 
+    const TIPOS_SOLO_CUSTODIA = new Set(['APLICACION_SALDO_FAVOR_LAMDA', 'REVERSION_APLICACION_SALDO_FAVOR_LAMDA']);
+    const TIPOS_CUSTODIA_LAMDA = new Set([
+        'CREDITO_SALDO_FAVOR_BANCO',
+        'APLICACION_SALDO_FAVOR_LAMDA',
+        'REVERSION_APLICACION_SALDO_FAVOR_LAMDA',
+        'DEBITO_REINTEGRO_SALDO_FAVOR_BANCO'
+    ]);
+
     let saldoAcum = 0;
+    let saldoCustodiaAcum = 0;
     for (const m of movsRes.rows) {
-        const monto = Number(m.monto || 0);
-        if (String(m.naturaleza || '').toUpperCase() === 'DEBITO') {
-            saldoAcum += monto;
-        } else {
-            saldoAcum -= monto;
+        const estadoImp = String(m.estado_imputacion || 'APLICADO').toUpperCase();
+        if (estadoImp === 'REVERTIDO') {
+            await client.query(
+                'UPDATE public.nodos_vecinos_movimientos_cc SET saldo_resultante = $1 WHERE id = $2',
+                [saldoAcum, m.id]
+            );
+            continue;
         }
-        saldoAcum = Number(saldoAcum.toFixed(2));
+        const tipo = String(m.tipo_movimiento || '').toUpperCase();
+        const nat = String(m.naturaleza || '').toUpperCase();
+        const custOrig = String(m.custodia_origen || 'NINGUNA').toUpperCase();
+        const monto = Number(m.monto || 0);
+
+        if (!m.es_simulacion && custOrig === 'LAMDA' && TIPOS_CUSTODIA_LAMDA.has(tipo)) {
+            if (nat === 'CREDITO') saldoCustodiaAcum += monto;
+            else saldoCustodiaAcum -= monto;
+            saldoCustodiaAcum = Number(saldoCustodiaAcum.toFixed(2));
+        }
+
+        if (!TIPOS_SOLO_CUSTODIA.has(tipo)) {
+            if (nat === 'DEBITO') {
+                saldoAcum += monto;
+            } else {
+                saldoAcum -= monto;
+            }
+            saldoAcum = Number(saldoAcum.toFixed(2));
+        }
+
         await client.query(
             'UPDATE public.nodos_vecinos_movimientos_cc SET saldo_resultante = $1 WHERE id = $2',
             [saldoAcum, m.id]
         );
     }
 
+    const saldoCustodiaFinal = Math.max(0, Number(saldoCustodiaAcum.toFixed(2)));
     await client.query(
-        'UPDATE public.nodos_vecinos SET saldo_actual = $1, updated_at = NOW() WHERE id = $2::int',
-        [saldoAcum, Number(vecinoId)]
+        'UPDATE public.nodos_vecinos SET saldo_actual = $1, saldo_custodia_lamda = $2, updated_at = NOW() WHERE id = $3::int',
+        [saldoAcum, saldoCustodiaFinal, Number(vecinoId)]
     );
     return saldoAcum;
 }
@@ -13509,12 +13543,25 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
         modulosActivosNodo.cobro_efectivo_entrega = cobroEfectivoNodo;
         const permiteEfectivoNodo = Boolean(!cfgCanalActiva.solo_transferencia_bancaria && cobroEfectivoNodo);
 
-    const bancoEfectivo = nodo.banco_display || cfgCanalActiva.banco_recaudador;
-    const aliasEfectivo = nodo.alias_bancario_display || cfgCanalActiva.alias_recaudador;
-    const cbuEfectivo = nodo.cbu_display || cfgCanalActiva.cbu_recaudador;
-    const titularEfectivo = nodo.titular_display || cfgCanalActiva.titular_recaudador;
-    const cuilEfectivo = nodo.cuil_display || cfgCanalActiva.cuil_recaudador;
-    const nroCuentaEfectivo = nodo.numero_cuenta_display || cfgCanalActiva.numero_cuenta_recaudador;
+    const bcoPublicoPortal = pagosBancariosService.resolverDatosBancariosSegurosTienda(nodo, cfgCanalActiva);
+    const bancoEfectivo = esVistaGestor
+        ? (nodo.banco_display || cfgCanalActiva.banco_recaudador)
+        : bcoPublicoPortal.banco;
+    const aliasEfectivo = esVistaGestor
+        ? (nodo.alias_bancario_display || cfgCanalActiva.alias_recaudador)
+        : bcoPublicoPortal.alias;
+    const cbuEfectivo = esVistaGestor
+        ? (nodo.cbu_display || cfgCanalActiva.cbu_recaudador)
+        : bcoPublicoPortal.cbu;
+    const titularEfectivo = esVistaGestor
+        ? (nodo.titular_display || cfgCanalActiva.titular_recaudador)
+        : bcoPublicoPortal.titular;
+    const cuilEfectivo = esVistaGestor
+        ? (nodo.cuil_display || cfgCanalActiva.cuil_recaudador)
+        : bcoPublicoPortal.cuil;
+    const nroCuentaEfectivo = esVistaGestor
+        ? (nodo.numero_cuenta_display || cfgCanalActiva.numero_cuenta_recaudador)
+        : bcoPublicoPortal.numero_cuenta;
 
     const modoVidrieraNodo = normalizarModoVidrieraTienda(nodo.modo_vidriera_tienda);
     const configVideoBienvenidaNodo = normalizarConfigVideoBienvenida(nodo.config_video_bienvenida);
@@ -13579,6 +13626,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             titular_display: titularEfectivo,
             cuil_display: cuilEfectivo,
             numero_cuenta_display: nroCuentaEfectivo,
+            es_cuenta_simulada: Boolean(bcoPublicoPortal.es_cuenta_simulada),
             solo_transferencia_bancaria: Boolean(cfgCanalActiva.solo_transferencia_bancaria),
             bloquear_efectivo_gestor: Boolean(modulosActivosNodo.bloquear_efectivo_gestor),
             cobro_efectivo_entrega: cobroEfectivoNodo,
@@ -13631,6 +13679,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             titular_display: titularEfectivo,
             cuil_display: cuilEfectivo,
             numero_cuenta_display: nroCuentaEfectivo,
+            es_cuenta_simulada: Boolean(bcoPublicoPortal.es_cuenta_simulada),
             solo_transferencia_bancaria: Boolean(cfgCanalActiva.solo_transferencia_bancaria),
             cobro_efectivo_entrega: cobroEfectivoNodo,
             perfil_operativo: perfilOperativoNodo,
@@ -15415,7 +15464,8 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                     tipo_domicilio, domicilio_tipo_otro, domicilio_calle, domicilio_altura, domicilio_sin_numero,
                     domicilio_piso_depto, domicilio_entrecalles, domicilio_referencia, domicilios_guardados,
                     portal_token, portal_token_emitido_at, ultimo_acceso_at, telefono_verificado_at,
-                    pendiente_verificacion_otp, auth_provider, updated_at, created_at
+                    pendiente_verificacion_otp, auth_provider, updated_at, created_at,
+                    COALESCE(saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda
              FROM public.nodos_vecinos
              WHERE nodo_id = $1::int AND telefono_normalizado = $2
              LIMIT 1
@@ -15451,6 +15501,53 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 errOtpAlta.statusCode = 401;
                 errOtpAlta.code = 'OTP_REQUERIDO_ALTA';
                 throw errOtpAlta;
+            }
+        }
+
+        const deseaUsarSaldoFavor = payload.usar_saldo_favor === true || payload.usar_saldo_favor === 'true';
+        const custodiaDisponible = (!esSimulacion && vecPrevio)
+            ? Math.max(0, Number(Number(vecPrevio.saldo_custodia_lamda || 0).toFixed(2)))
+            : 0;
+        let saldoFavorAplicadoLamda = 0;
+        let medioPagoFinal = medioPago;
+        let estadoPagoFinal = estadoPago;
+        let reservaStockEstadoFinal = reservaStockEstadoInicial;
+        let reservaExpiraAtFinal = reservaExpiraAt;
+        let montoAcreditadoInicial = 0;
+        let impactadoCtaCtePagoInicial = false;
+        let fechaConciliacionPagoInicial = null;
+        let comprobanteReferenciaInicial = null;
+
+        if (deseaUsarSaldoFavor && !esSimulacion && custodiaDisponible > 0.01) {
+            saldoFavorAplicadoLamda = Number(Math.min(custodiaDisponible, totalVecino).toFixed(2));
+            const saldoRestantePed = Math.max(0, Number((totalVecino - saldoFavorAplicadoLamda).toFixed(2)));
+            if (saldoRestantePed <= 0.01) {
+                saldoFavorAplicadoLamda = Number(totalVecino.toFixed(2));
+                medioPagoFinal = 'TRANSFERENCIA';
+                estadoPagoFinal = 'CONCILIADO_BANCO_LAMDA';
+                reservaStockEstadoFinal = 'CONFIRMADA';
+                reservaExpiraAtFinal = null;
+                montoAcreditadoInicial = saldoFavorAplicadoLamda;
+                impactadoCtaCtePagoInicial = true;
+                fechaConciliacionPagoInicial = new Date();
+                comprobanteReferenciaInicial = 'SALDO-FAVOR-LAMDA';
+            } else {
+                if (!transferenciaPermitidaEnPedido) {
+                    const errTrfSf = new Error('Para aplicar tu saldo a favor de forma parcial esta tienda debe tener Transferencia Bancaria habilitada.');
+                    errTrfSf.statusCode = 400;
+                    throw errTrfSf;
+                }
+                if (medioPagoFinal === 'EFECTIVO') {
+                    const errSfParcial = new Error('Para aplicar tu saldo a favor de forma parcial, seleccioná Transferencia Bancaria para abonar la diferencia.');
+                    errSfParcial.statusCode = 400;
+                    throw errSfParcial;
+                }
+                medioPagoFinal = 'TRANSFERENCIA';
+                estadoPagoFinal = 'PAGO_PARCIAL_ACREDITADO';
+                reservaStockEstadoFinal = 'ACTIVA';
+                montoAcreditadoInicial = saldoFavorAplicadoLamda;
+                impactadoCtaCtePagoInicial = false;
+                comprobanteReferenciaInicial = 'SALDO-FAVOR-PARCIAL';
             }
         }
         const normNuevaDir = _normalizarTextoDirCoordenadas(dirVecino);
@@ -15868,7 +15965,9 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 ruta_maestra_id, ruta_maestra_zona_id,
                 domicilio_vecino_id, franja_codigo_cliente, franja_desde_cliente, franja_hasta_cliente, franja_horaria_cliente,
                 domicilio_alternativo_id, entrega_alternativa_json,
-                es_simulacion
+                es_simulacion,
+                saldo_favor_aplicado_lamda, monto_acreditado_banco, impactado_cta_cte_pago,
+                fecha_conciliacion_pago, comprobante_referencia
              ) VALUES (
                 $1,$2,$3,$4,$5,$26,$27,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'CONFIRMADO_VECINO',
                 $33::varchar, $34::timestamptz,
@@ -15879,7 +15978,9 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 $45::int, $46::int,
                 $47::int, $48::varchar, $49::time, $50::time, $51::varchar,
                 $52::int, $53::jsonb,
-                $54::boolean
+                $54::boolean,
+                $55::numeric, $56::numeric, $57::boolean,
+                $58::timestamptz, $59::varchar
              ) RETURNING *`,
             [
                 codigoPedido,
@@ -15897,8 +15998,8 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 fechaEntregaLabelEfectiva,
                 ventanaLabelEfectiva,
                 entrarEnCorteActualEfectivo,
-                medioPago,
-                estadoPago,
+                medioPagoFinal,
+                estadoPagoFinal,
                 trackingToken,
                 subtotalProductosVecino,
                 cargoEnvioBarrial,
@@ -15914,8 +16015,8 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 tramoFiscalPedido.iva_excedente,
                 tramoFiscalPedido.iibb_excedente,
                 tramoFiscalPedido.retencion_fiscal_total,
-                reservaStockEstadoInicial,
-                reservaExpiraAt,
+                reservaStockEstadoFinal,
+                reservaExpiraAtFinal,
                 corteCicloPedido.fecha_corte_ciclo_at,
                 corteCicloPedido.fecha_corte_ciclo_label || null,
                 domEstructurado ? domEstructurado.tipo_domicilio : 'CASA',
@@ -15935,7 +16036,12 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 franjaHorariaLabelPedido,
                 domicilioAlternativoIdPedido,
                 entregaAlternativaSnapshot ? JSON.stringify(entregaAlternativaSnapshot) : null,
-                esSimulacion
+                esSimulacion,
+                saldoFavorAplicadoLamda,
+                montoAcreditadoInicial,
+                impactadoCtaCtePagoInicial,
+                fechaConciliacionPagoInicial,
+                comprobanteReferenciaInicial
             ]
         );
         const pedidoRow = insPed.rows[0];
@@ -16091,13 +16197,72 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 pedidoRow.id,
                 loteCanastoId,
                 totalVecino,
-                medioPago,
+                medioPagoFinal,
                 `Compra Pedido #${codigoPedido} (${itemsValidados.length} art. · ${fechaEntregaLabelEfectiva})`,
                 codigoPedido,
                 esSimulacion
             ]
         );
+
+        if (!esSimulacion && saldoFavorAplicadoLamda > 0.01) {
+            await client.query(
+                `INSERT INTO public.nodos_vecinos_movimientos_cc (
+                    nodo_id, vecino_id, pedido_vecino_id, lote_canasto_id,
+                    tipo_movimiento, naturaleza, monto, saldo_resultante,
+                    medio_pago, custodia_origen, estado_imputacion, concepto, referencia_externa, es_simulacion
+                 ) VALUES ($1, $2, $3, $4, 'APLICACION_SALDO_FAVOR_LAMDA', 'DEBITO', $5, 0, 'TRANSFERENCIA', 'LAMDA', 'APLICADO', $6, $7, false)`,
+                [
+                    nodo.id,
+                    vecinoId,
+                    pedidoRow.id,
+                    loteCanastoId,
+                    saldoFavorAplicadoLamda,
+                    `Aplicación de saldo a favor en custodia LAMDA — Pedido #${codigoPedido}`,
+                    codigoPedido
+                ]
+            );
+            await client.query(
+                `INSERT INTO public.nodos_movimientos_cta_cte (
+                    nodo_id, lote_canasto_id, pedido_vecino_id, tipo_movimiento, signo,
+                    monto, saldo_resultante, concepto, referencia_externa, es_simulacion
+                 ) VALUES ($1, $2, $3, 'APLICACION_SALDO_FAVOR_VECINO', 0, $4, 0, $5, $6, false)`,
+                [
+                    nodo.id,
+                    loteCanastoId,
+                    pedidoRow.id,
+                    saldoFavorAplicadoLamda,
+                    `Aplicación de saldo a favor ya acreditado en banco — Pedido #${codigoPedido} (${vecinoNombre})`,
+                    codigoPedido
+                ]
+            );
+            if (impactadoCtaCtePagoInicial === true) {
+                const modsPedSf = (modulosNodo && typeof modulosNodo === 'object') ? modulosNodo : {};
+                const perfilUpSf = String(nodo.perfil_operativo || 'VECINOS').toUpperCase();
+                const usaCanastoSf = modsPedSf.canasto_consolidado !== undefined
+                    ? Boolean(modsPedSf.canasto_consolidado)
+                    : !['REDES', 'ECOMMERCE_FULFILLMENT'].includes(perfilUpSf);
+                const esFulfillmentSf = !loteCanastoId && (
+                    Boolean(envioPostalRow) ||
+                    ['PAQUETERIA_DOMICILIO', 'PAQUETERIA_SUCURSAL', 'ENCOMIENDA', 'ENVIO_POSTAL'].includes(String(modalidad || '').toUpperCase()) ||
+                    !usaCanastoSf
+                );
+                await registrarTransicionHitoPedidoVecino(client, pedidoRow.id, 2, {
+                    estadoOverride: esFulfillmentSf ? 'EN_PREPARACION' : 'CONFIRMADO_VECINO',
+                    origen: 'SALDO_FAVOR_CUSTODIA_LAMDA',
+                    actor: vecinoNombre,
+                    detalle: `Pedido #${codigoPedido} abonado 100% con saldo a favor en custodia LAMDA ($${saldoFavorAplicadoLamda.toLocaleString('es-AR')})`
+                });
+                pedidoRow.hito_tracking_actual = 2;
+                pedidoRow.estado_operativo = esFulfillmentSf ? 'EN_PREPARACION' : 'CONFIRMADO_VECINO';
+            }
+        }
+
         const saldoVecinoActual = await recalcularSaldoSubcuentaVecino(client, vecinoId);
+        const vecSaldoPostRes = await client.query(
+            'SELECT COALESCE(saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda FROM public.nodos_vecinos WHERE id = $1::int',
+            [vecinoId]
+        );
+        const saldoCustodiaRestante = Math.max(0, Number(vecSaldoPostRes.rows[0]?.saldo_custodia_lamda || 0));
 
         if (payload.visitor_id) {
             await vincularVisitanteConVecino({
@@ -16131,6 +16296,10 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             portal_token: portalTokenVecino,
             telefono_normalizado: telNormVecino,
             saldo_subcuenta_vecino: saldoVecinoActual,
+            saldo_favor_aplicado_lamda: saldoFavorAplicadoLamda,
+            saldo_custodia_lamda_restante: saldoCustodiaRestante,
+            pago_confirmado: Boolean(impactadoCtaCtePagoInicial),
+            saldo_pendiente_acreditar: Math.max(0, Number((totalVecino - montoAcreditadoInicial).toFixed(2))),
             domicilios_guardados: domiciliosGuardadosFinal,
             domicilios_libreta: domiciliosLibretaFinal,
             domicilio_vecino_id: domicilioVecinoIdPedido,
@@ -16165,17 +16334,23 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
         delete pedidoPublicoRet.secuencia_operativa_lamda;
         delete pedidoPublicoRet.estado_delivery_lamda;
 
+        const bcoPedSeguro = pagosBancariosService.resolverDatosBancariosSegurosTienda(
+            { ...nodo, es_simulacion: esSimulacion },
+            cfgCanalPedido
+        );
         return {
             fallback_wa_offline: altaPorFallbackWaOffline,
             pedido: pedidoPublicoRet,
             nodo_pago_info: {
                 nombre_marca: nodo.nombre_marca,
-                banco: nodo.banco_display || cfgCanalPedido.banco_recaudador,
-                alias: nodo.alias_bancario_display || cfgCanalPedido.alias_recaudador,
-                cbu: nodo.cbu_display || cfgCanalPedido.cbu_recaudador,
-                titular: nodo.titular_display || cfgCanalPedido.titular_recaudador,
-                cuil: nodo.cuil_display || cfgCanalPedido.cuil_recaudador,
-                numero_cuenta: nodo.numero_cuenta_display || cfgCanalPedido.numero_cuenta_recaudador,
+                banco: bcoPedSeguro.banco,
+                alias: bcoPedSeguro.alias,
+                cbu: bcoPedSeguro.cbu,
+                titular: bcoPedSeguro.titular,
+                cuil: bcoPedSeguro.cuil,
+                numero_cuenta: bcoPedSeguro.numero_cuenta,
+                es_cuenta_simulada: Boolean(bcoPedSeguro.es_cuenta_simulada),
+                modo_prueba: Boolean(nodo.modo_prueba),
                 gestor_nombre: construirPerfilContactoPublicoTienda(nodo).nombre_contacto_efectivo,
                 gestor_telefono: construirPerfilContactoPublicoTienda(nodo).whatsapp_tienda_efectivo,
                 direccion_retiro: nodo.direccion_retiro
@@ -25039,7 +25214,9 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
 
         const montoVigente = Number(ped.total_vecino || 0);
         const esSimulacionAnul = Boolean(ped.es_simulacion);
+        const saldoFavorAplicado = Math.max(0, Number(ped.saldo_favor_aplicado_lamda || 0));
         const montoAcreditado = Number(ped.monto_acreditado_banco || 0);
+        const montoTransferidoBancoDirecto = Math.max(0, Number((montoAcreditado - saldoFavorAplicado).toFixed(2)));
         const esCortesiaAnul = Boolean(ped.es_cortesia) || String(ped.estado_pago || '').toUpperCase() === 'CORTESIA_BONIFICADA';
         const estabaPagado = Boolean(ped.impactado_cta_cte_pago) ||
             montoAcreditado > 0.01 ||
@@ -25047,14 +25224,17 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
             ['CONCILIADO_BANCO_LAMDA', 'PAGO_PARCIAL_ACREDITADO', 'COBRADO_EFECTIVO_GESTOR', 'CORTESIA_BONIFICADA'].includes(String(ped.estado_pago || '').toUpperCase());
         const eraTransferencia = !esCortesiaAnul && (
             String(ped.medio_pago || '').toUpperCase() === 'TRANSFERENCIA' ||
-            String(ped.estado_pago || '').toUpperCase() === 'CONCILIADO_BANCO_LAMDA'
+            String(ped.estado_pago || '').toUpperCase() === 'CONCILIADO_BANCO_LAMDA' ||
+            saldoFavorAplicado > 0.01
         );
-        const montoReversionBanco = eraTransferencia && montoAcreditado > 0.01
-            ? Number(montoAcreditado.toFixed(2))
-            : (estabaPagado && eraTransferencia ? Number(montoVigente.toFixed(2)) : 0);
+        const montoReversionBanco = eraTransferencia
+            ? (montoAcreditado > 0.01
+                ? montoTransferidoBancoDirecto
+                : (estabaPagado ? Math.max(0, Number((montoVigente - saldoFavorAplicado).toFixed(2))) : 0))
+            : 0;
         const reintegroPendiente = (!payload.reintegro_efectivizado && montoReversionBanco > 0.01) ? montoReversionBanco : 0;
 
-        // 1) Revertir en Subcuenta del Vecino
+        // 1) Revertir en Subcuenta del Vecino (restituyendo también el saldo a favor en custodia LAMDA si había sido aplicado)
         if (vecinoIdRef && montoVigente > 0) {
             await client.query(
                 `INSERT INTO public.nodos_vecinos_movimientos_cc (
@@ -25075,7 +25255,26 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
                 ]
             );
 
-            if (payload.reintegro_efectivizado === true && montoReversionBanco > 0.01) {
+            if (!esSimulacionAnul && saldoFavorAplicado > 0.01 && payload.reintegro_efectivizado !== true) {
+                await client.query(
+                    `INSERT INTO public.nodos_vecinos_movimientos_cc (
+                        nodo_id, vecino_id, pedido_vecino_id, lote_canasto_id,
+                        tipo_movimiento, naturaleza, monto, saldo_resultante,
+                        medio_pago, custodia_origen, estado_imputacion, concepto, referencia_externa, es_simulacion
+                     ) VALUES ($1, $2, $3, $4, 'REVERSION_APLICACION_SALDO_FAVOR_LAMDA', 'CREDITO', $5, 0, 'TRANSFERENCIA', 'LAMDA', 'APLICADO', $6, $7, false)`,
+                    [
+                        ped.nodo_id,
+                        vecinoIdRef,
+                        ped.id,
+                        ped.lote_canasto_id || null,
+                        saldoFavorAplicado,
+                        `Restitución de saldo a favor por anulación de Pedido #${ped.codigo_pedido}`,
+                        ped.codigo_pedido
+                    ]
+                );
+            }
+
+            if (payload.reintegro_efectivizado === true && (montoReversionBanco > 0.01 || saldoFavorAplicado > 0.01)) {
                 await client.query(
                     `INSERT INTO public.nodos_vecinos_movimientos_cc (
                         nodo_id, vecino_id, pedido_vecino_id, lote_canasto_id,
@@ -25087,7 +25286,7 @@ async function anularPedidoVecinoNodo(pedidoId, payload = {}) {
                         vecinoIdRef,
                         ped.id,
                         ped.lote_canasto_id || null,
-                        montoReversionBanco,
+                        Number((montoReversionBanco + saldoFavorAplicado).toFixed(2)),
                         ped.medio_pago || 'TRANSFERENCIA',
                         `Reintegro efectivizado por anulación de Pedido #${ped.codigo_pedido}`,
                         ped.codigo_pedido,
@@ -26405,14 +26604,17 @@ async function obtenerContextoAvisoPagoPedidoNodo(pedidoId) {
     }
     const p = res.rows[0];
     const cfgCanal = await pagosBancariosService.obtenerConfiguracionBancariaCanalNodos();
-    const dflt = pagosBancariosService.CUENTA_OFICIAL_GALICIA_DEFAULT;
+    const bcoSegRec = pagosBancariosService.resolverDatosBancariosSegurosTienda(
+        { ...p, modo_prueba: Boolean(p.nodo_modo_prueba || p.es_simulacion) },
+        cfgCanal
+    );
 
     const totalPendiente = Math.max(0, Number((Number(p.total_vecino || 0) - Number(p.monto_acreditado_banco || 0)).toFixed(2)));
     const marca = String(p.nombre_marca || 'Tu Tienda').trim();
-    const banco = p.banco_display || cfgCanal.banco_display || dflt.banco_display || 'Banco';
-    const alias = p.alias_bancario_display || cfgCanal.alias_bancario_display || dflt.alias_bancario_display || '';
-    const cbu = p.cbu_display || cfgCanal.cbu_display || dflt.cbu_display || '';
-    const titular = p.titular_display || cfgCanal.titular_display || dflt.titular_display || marca;
+    const banco = bcoSegRec.banco;
+    const alias = bcoSegRec.alias;
+    const cbu = bcoSegRec.cbu;
+    const titular = bcoSegRec.titular || marca;
     const corteTxt = p.fecha_corte_ciclo_label || 'el cierre de este ciclo';
     const vencido = Boolean(p.ciclo_vencido_sin_pago) || (p.fecha_corte_ciclo_at && Date.now() > new Date(p.fecha_corte_ciclo_at).getTime());
     const enlaceSeg = p.tracking_token
@@ -27788,6 +27990,10 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
     });
     const soloRutaLocalSeg = Boolean(rutasLocSeg?.solo_ruta_local || (modulosOp.envio_paqueteria && configPaqOp.cobertura_nacional_activa === false));
     const cobNacionalSeg = Boolean(modulosOp.envio_paqueteria && configPaqOp.cobertura_nacional_activa !== false && !soloRutaLocalSeg);
+    const bcoSegTrack = pagosBancariosService.resolverDatosBancariosSegurosTienda(
+        { ...nodoRow, es_simulacion: Boolean(pedidoRow?.es_simulacion) },
+        cfgBancoSeg
+    );
     return {
         nodo: {
             slug: nodoRow.slug,
@@ -27808,12 +28014,13 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
             tema_visual: enriquecerTemaVisualConVersionAssets(nodoRow.tema_visual),
             apariencia: aparienciaSchema.resolverAparienciaTiendaNodo(nodoRow),
             logo_original_base64: nodoRow.logo_original_base64 || null,
-            banco_display: nodoRow.banco_display || cfgBancoSeg.banco_display || dfltGal.banco_display,
-            alias_bancario_display: nodoRow.alias_bancario_display || cfgBancoSeg.alias_bancario_display || dfltGal.alias_bancario_display,
-            cbu_display: nodoRow.cbu_display || cfgBancoSeg.cbu_display || dfltGal.cbu_display,
-            titular_display: nodoRow.titular_display || cfgBancoSeg.titular_display || dfltGal.titular_display,
-            cuil_display: nodoRow.cuil_display || cfgBancoSeg.cuil_display || dfltGal.cuil_display,
-            numero_cuenta_display: nodoRow.numero_cuenta_display || cfgBancoSeg.numero_cuenta_display || dfltGal.numero_cuenta_display,
+            banco_display: bcoSegTrack.banco,
+            alias_bancario_display: bcoSegTrack.alias,
+            cbu_display: bcoSegTrack.cbu,
+            titular_display: bcoSegTrack.titular,
+            cuil_display: bcoSegTrack.cuil,
+            numero_cuenta_display: bcoSegTrack.numero_cuenta,
+            es_cuenta_simulada: Boolean(bcoSegTrack.es_cuenta_simulada),
             solo_transferencia_bancaria: Boolean(cfgBancoSeg.solo_transferencia_bancaria === true),
             permitir_efectivo: Boolean(!cfgBancoSeg.solo_transferencia_bancaria && (nodoRow.cobro_efectivo_entrega ?? modulosOp.cobro_efectivo_entrega)),
             permitir_transferencia: nodoRow.permitir_transferencia !== false,
@@ -28221,6 +28428,10 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
     });
     const soloRutaLocalWa = Boolean(rutasLocWa?.solo_ruta_local || (modulosOpWa.envio_paqueteria && configPaqWa.cobertura_nacional_activa === false));
     const cobNacionalWa = Boolean(modulosOpWa.envio_paqueteria && configPaqWa.cobertura_nacional_activa !== false && !soloRutaLocalWa);
+    const bcoSegWa = pagosBancariosService.resolverDatosBancariosSegurosTienda(
+        { ...primera, es_simulacion: Boolean(primera.es_simulacion) },
+        cfgBancoWa
+    );
     const nodoPublico = {
         slug: primera.nm_slug,
         slug_historico: primera.slug_historico || null,
@@ -28240,12 +28451,14 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
         tema_visual: enriquecerTemaVisualConVersionAssets(primera.tema_visual),
         apariencia: aparienciaSchema.resolverAparienciaTiendaNodo(primera),
         logo_original_base64: primera.logo_original_base64 || null,
-        banco_display: primera.banco_display || cfgBancoWa.banco_display || dfltGalWa.banco_display,
-        alias_bancario_display: primera.alias_bancario_display || cfgBancoWa.alias_bancario_display || dfltGalWa.alias_bancario_display,
-        cbu_display: primera.cbu_display || cfgBancoWa.cbu_display || dfltGalWa.cbu_display,
-        titular_display: primera.titular_display || cfgBancoWa.titular_display || dfltGalWa.titular_display,
-        cuil_display: primera.cuil_display || cfgBancoWa.cuil_display || dfltGalWa.cuil_display,
-        numero_cuenta_display: primera.numero_cuenta_display || cfgBancoWa.numero_cuenta_display || dfltGalWa.numero_cuenta_display,
+        banco_display: bcoSegWa.banco,
+        alias_bancario_display: bcoSegWa.alias,
+        cbu_display: bcoSegWa.cbu,
+        titular_display: bcoSegWa.titular,
+        cuil_display: bcoSegWa.cuil,
+        numero_cuenta_display: bcoSegWa.numero_cuenta,
+        es_cuenta_simulada: Boolean(bcoSegWa.es_cuenta_simulada),
+        modo_prueba: Boolean(primera.modo_prueba),
         solo_transferencia_bancaria: Boolean(cfgBancoWa.solo_transferencia_bancaria === true),
         perfil_operativo: perfilOpWa,
         modulos_activos: modulosOpWa,
@@ -30791,6 +31004,8 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
                 nv.domicilio_sin_numero, nv.domicilio_piso_depto, nv.domicilio_entrecalles, nv.domicilio_referencia,
                 nv.domicilios_guardados, nv.latitud, nv.longitud, nv.gps_origen,
                 nv.saldo_actual,
+                COALESCE(nv.saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda,
+                COALESCE(nv.saldo_custodia_gestor, 0)::numeric(14,2) AS saldo_custodia_gestor,
                 nv.portal_token, nv.portal_token_emitido_at, nv.ultimo_acceso_at,
                 nv.telefono_verificado_at, nv.pendiente_verificacion_otp, nv.auth_provider,
                 nv.created_at, nv.updated_at,
@@ -30860,12 +31075,19 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
         tema_visual: enriquecerTemaVisualConVersionAssets(row.tema_visual),
         apariencia: aparienciaSchema.resolverAparienciaTiendaNodo(row),
         logo_original_base64: row.logo_original_base64 || null,
-        banco_display: row.banco_display || cfgBancoPortal.banco_display || dfltGalPortal.banco_display,
-        alias_bancario_display: row.alias_bancario_display || cfgBancoPortal.alias_bancario_display || dfltGalPortal.alias_bancario_display,
-        cbu_display: row.cbu_display || cfgBancoPortal.cbu_display || dfltGalPortal.cbu_display,
-        titular_display: row.titular_display || cfgBancoPortal.titular_display || dfltGalPortal.titular_display,
-        cuil_display: row.cuil_display || cfgBancoPortal.cuil_display || dfltGalPortal.cuil_display,
-        numero_cuenta_display: row.numero_cuenta_display || cfgBancoPortal.numero_cuenta_display || dfltGalPortal.numero_cuenta_display,
+        ...(() => {
+            const bcoMcSeg = pagosBancariosService.resolverDatosBancariosSegurosTienda(row, cfgBancoPortal);
+            return {
+                banco_display: bcoMcSeg.banco,
+                alias_bancario_display: bcoMcSeg.alias,
+                cbu_display: bcoMcSeg.cbu,
+                titular_display: bcoMcSeg.titular,
+                cuil_display: bcoMcSeg.cuil,
+                numero_cuenta_display: bcoMcSeg.numero_cuenta,
+                es_cuenta_simulada: Boolean(bcoMcSeg.es_cuenta_simulada),
+                modo_prueba: Boolean(row.modo_prueba)
+            };
+        })(),
         solo_transferencia_bancaria: Boolean(cfgBancoPortal.solo_transferencia_bancaria === true),
         permitir_efectivo: Boolean(!cfgBancoPortal.solo_transferencia_bancaria && (row.cobro_efectivo_entrega ?? resolverModulosActivosNodo(row).cobro_efectivo_entrega)),
         permitir_transferencia: row.permitir_transferencia !== false,
@@ -30902,6 +31124,8 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
                     npv.medio_pago, npv.estado_pago, npv.estado_operativo, npv.secuencia_operativa_lamda,
                     npv.hito_tracking_actual, npv.impactado_cta_cte_pago, npv.comprobante_referencia,
                     npv.monto_declarado_cliente, npv.monto_acreditado_banco, npv.cantidad_avisos_pago, npv.ultimo_aviso_pago_at,
+                    COALESCE(npv.saldo_favor_aplicado_lamda, 0)::numeric(14,2) AS saldo_favor_aplicado_lamda,
+                    COALESCE(npv.es_simulacion, false) AS es_simulacion,
                     npv.reclamo_pago_no_recibido, npv.reclamo_pago_motivo, npv.reclamo_pago_fecha,
                     npv.subtotal_productos_vecino, npv.cargo_envio_barrial, npv.monto_ajuste_credito,
                     npv.motivo_anulacion_ajuste, npv.total_vecino, npv.observaciones_vecino,
@@ -31057,6 +31281,12 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
         }
 
         const movPago = pagoMovPorPedido.get(pid) || null;
+        const sfPed = Number(p.saldo_favor_aplicado_lamda || 0);
+        const medioPagoLabelPortal = sfPed >= totalPed - 0.01
+            ? 'Saldo a favor acreditado'
+            : (sfPed > 0.01
+                ? 'Saldo a favor + Transferencia'
+                : (medioPagoNorm === 'EFECTIVO' ? 'Efectivo al entregar' : 'Transferencia bancaria'));
         const comprobanteDigital = pagoConfirmado ? {
             disponible: true,
             numero_recibo: _sanitizarNumeroReciboMarcaBlanca(
@@ -31065,7 +31295,7 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
                 medioPagoNorm
             ),
             fecha_pago: movPago?.created_at || p.fecha_entregado_vecino || p.created_at,
-            medio_pago_label: medioPagoNorm === 'EFECTIVO' ? 'Efectivo al entregar' : 'Transferencia bancaria',
+            medio_pago_label: medioPagoLabelPortal,
             monto_abonado: Number(totalPed.toFixed(2)),
             emitido_por: nodoInfo.nombre_marca,
             concepto: `Pedido #${p.codigo_pedido} (${totalUnidades} ${totalUnidades === 1 ? 'unidad' : 'unidades'})`,
@@ -31119,6 +31349,8 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
             reclamo_pago_fecha: pEnr.reclamo_pago_fecha,
             avisos_pago: pEnr.avisos_pago,
             cobros_banco: pEnr.cobros_banco,
+            saldo_favor_aplicado_lamda: Number(p.saldo_favor_aplicado_lamda || 0),
+            es_simulacion: Boolean(p.es_simulacion),
             anulado: esAnulado,
             subtotal_productos_vecino: Number(p.subtotal_productos_vecino || 0),
             cargo_envio_barrial: Number(p.cargo_envio_barrial || 0),
@@ -31145,9 +31377,15 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
         };
     });
 
+    const saldoCustodiaLamda = Math.max(0, Number(Number(row.saldo_custodia_lamda || 0).toFixed(2)));
+    const saldoCustodiaGestor = Math.max(0, Number(Number(row.saldo_custodia_gestor || 0).toFixed(2)));
+    const nodoEnModoPrueba = Boolean(row.modo_prueba);
     const saldoReal = Number(Number(row.saldo_actual || 0).toFixed(2));
     const saldoPendiente = saldoReal > 0.01 ? saldoReal : 0;
-    const saldoAFavor = saldoReal < -0.01 ? Number(Math.abs(saldoReal).toFixed(2)) : 0;
+    const saldoAFavor = Math.max(
+        saldoCustodiaLamda,
+        saldoReal < -0.01 ? Number(Math.abs(saldoReal).toFixed(2)) : 0
+    );
 
     const pedidoEnCurso = historialPedidos.find(p => !p.anulado && !esSeguimientoFinalizadoNodo(p.seguimiento)) || null;
     const pedidoDestacado = pedidoEnCurso || historialPedidos.find(p => !p.anulado) || historialPedidos[0] || null;
@@ -31165,6 +31403,8 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
             telefono_verificado_at: row.telefono_verificado_at || null,
             pendiente_verificacion_otp: Boolean(row.pendiente_verificacion_otp),
             auth_provider: row.auth_provider || null,
+            saldo_custodia_lamda: saldoCustodiaLamda,
+            saldo_custodia_gestor: saldoCustodiaGestor,
             direccion_calle: row.direccion_calle || '',
             entrecalles_referencia: row.entrecalles_referencia || '',
             domicilio_estructurado: migrarDomicilioLegacyALimpio(row),
@@ -31174,6 +31414,10 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
         resumen_cuenta: {
             saldo_pendiente: saldoPendiente,
             saldo_a_favor: saldoAFavor,
+            saldo_custodia_lamda: saldoCustodiaLamda,
+            saldo_a_favor_real: saldoCustodiaLamda,
+            saldo_a_favor_disponible_checkout: nodoEnModoPrueba ? 0 : saldoCustodiaLamda,
+            saldo_a_favor_resguardado_modo_prueba: nodoEnModoPrueba && saldoCustodiaLamda > 0.01,
             al_dia: saldoPendiente <= 0.01,
             total_pendiente_transferencia: Number(totalPendienteTransferencia.toFixed(2)),
             total_pendiente_efectivo: Number(totalPendienteEfectivo.toFixed(2)),
@@ -31910,7 +32154,17 @@ async function cambiarModoPruebaNodo(nodoId, payload = {}) {
                 [nid]
             ),
             client.query(
-                `SELECT id, (telefono_verificado_at IS NOT NULL) AS verificado
+                `SELECT id,
+                        (telefono_verificado_at IS NOT NULL) AS verificado,
+                        (
+                            COALESCE(saldo_custodia_lamda, 0) > 0.009
+                            OR EXISTS (
+                                SELECT 1 FROM public.nodos_vecinos_movimientos_cc m
+                                WHERE m.vecino_id = public.nodos_vecinos.id
+                                  AND COALESCE(m.es_simulacion, false) = false
+                                  AND COALESCE(m.estado_imputacion, 'APLICADO') = 'APLICADO'
+                            )
+                        ) AS tiene_mov_real
                  FROM public.nodos_vecinos
                  WHERE nodo_id = $1::int AND es_simulacion = true`,
                 [nid]
@@ -31920,12 +32174,14 @@ async function cambiarModoPruebaNodo(nodoId, payload = {}) {
         const simPedIds = simPedsRes.rows.map(r => Number(r.id));
         const simCanIds = simCansRes.rows.map(r => Number(r.id));
         const vecinosRealesAfectadosIds = vecRealesAfRes.rows.map(r => Number(r.vecino_id));
-        const vecinosVerificadosIds = vecSimRes.rows.filter(r => Boolean(r.verificado)).map(r => Number(r.id));
-        const vecinosNoVerificadosIds = vecSimRes.rows.filter(r => !r.verificado).map(r => Number(r.id));
-        const vecinosAConservarIds = conservarVecinosVerificados ? vecinosVerificadosIds : [];
+        const vecinosVerificadosIds = vecSimRes.rows.filter(r => Boolean(r.verificado || r.tiene_mov_real)).map(r => Number(r.id));
+        const vecinosNoVerificadosIds = vecSimRes.rows.filter(r => !r.verificado && !r.tiene_mov_real).map(r => Number(r.id));
+        const vecinosAConservarIds = conservarVecinosVerificados
+            ? vecinosVerificadosIds
+            : vecSimRes.rows.filter(r => Boolean(r.tiene_mov_real)).map(r => Number(r.id));
         const vecinosAPurgarIds = conservarVecinosVerificados
             ? vecinosNoVerificadosIds
-            : vecSimRes.rows.map(r => Number(r.id));
+            : vecSimRes.rows.filter(r => !r.tiene_mov_real).map(r => Number(r.id));
 
         if (simPedIds.length > 0) {
             const [compRes, pvRes] = await Promise.all([
@@ -32019,9 +32275,6 @@ async function cambiarModoPruebaNodo(nodoId, payload = {}) {
             await client.query(
                 `UPDATE public.nodos_vecinos
                  SET es_simulacion = false,
-                     saldo_actual = 0,
-                     saldo_custodia_lamda = 0,
-                     saldo_custodia_gestor = 0,
                      updated_at = NOW()
                  WHERE id = ANY($1::int[])`,
                 [vecinosAConservarIds]
@@ -32058,7 +32311,8 @@ async function cambiarModoPruebaNodo(nodoId, payload = {}) {
             [nid]
         );
 
-        for (const vidReal of vecinosRealesAfectadosIds) {
+        const vecinosARecalcular = Array.from(new Set([...vecinosRealesAfectadosIds, ...vecinosAConservarIds]));
+        for (const vidReal of vecinosARecalcular) {
             await recalcularSaldoSubcuentaVecino(client, vidReal);
         }
 
@@ -32389,6 +32643,40 @@ async function conciliarCreditosBancariosNodos(payload = {}) {
     };
 }
 
+async function conciliarMovimientoBancarioAPedidoNodo(payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    return pagosBancariosService.conciliarCreditosBancariosNodos(
+        payload,
+        _obtenerHelpersContablesParaPagosBancarios()
+    );
+}
+
+async function acreditarSaldoFavorVecinoDesdeBanco(payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    return pagosBancariosService.acreditarSaldoFavorVecinoDesdeBanco(
+        payload,
+        _obtenerHelpersContablesParaPagosBancarios()
+    );
+}
+
+async function desvincularMovimientoBancarioNodo(movimientoBancarioId) {
+    await asegurarEsquemaNodosBarriales();
+    return pagosBancariosService.desvincularMovimientoBancarioNodo(
+        movimientoBancarioId,
+        _obtenerHelpersContablesParaPagosBancarios()
+    );
+}
+
+async function obtenerMapaVinculosYSugerenciasNodosParaMovimientos(movimientos = []) {
+    await asegurarEsquemaNodosBarriales();
+    return pagosBancariosService.obtenerMapaVinculosYSugerenciasNodosParaMovimientos(movimientos);
+}
+
+async function listarOpcionesVinculacionNodosParaBanco() {
+    await asegurarEsquemaNodosBarriales();
+    return pagosBancariosService.listarOpcionesVinculacionNodosParaBanco();
+}
+
 async function marcarPagoNoRecibidoPedidoNodo(pedidoId, payload = {}) {
     await asegurarEsquemaNodosBarriales();
     const resRec = await pagosBancariosService.marcarPagoNoRecibidoYSolicitarComprobante(pedidoId, payload);
@@ -32635,7 +32923,9 @@ async function listarClientesFinalesNodos(filtros = {}) {
     await asegurarEsquemaNodosBarriales();
 
     const incluirSimulacion = filtros.incluir_simulacion === true || String(filtros.incluir_simulacion || '').toLowerCase() === 'true';
-    const whereVecinoSimSql = incluirSimulacion ? '' : 'AND COALESCE(v.es_simulacion, false) = false';
+    const whereVecinoSimSql = incluirSimulacion
+        ? ''
+        : 'AND (COALESCE(v.es_simulacion, false) = false OR v.telefono_verificado_at IS NOT NULL OR COALESCE(v.saldo_custodia_lamda, 0) > 0.009)';
     const wherePedidoSimSql = incluirSimulacion ? '' : 'AND COALESCE(npv.es_simulacion, false) = false';
 
     const modo = String(filtros.modo || 'FICHA_NODO').trim().toUpperCase() === 'PERSONA_360'
@@ -32667,13 +32957,15 @@ async function listarClientesFinalesNodos(filtros = {}) {
     }
 
     if (estadoFin === 'CON_SALDO_FAVOR') {
-        whereClauses.push(`(f.saldo_actual > 0.009 OR f.saldo_custodia_lamda > 0.009 OR f.saldo_custodia_gestor > 0.009)`);
+        whereClauses.push(`(f.saldo_custodia_lamda > 0.009 OR f.saldo_custodia_gestor > 0.009 OR f.saldo_actual_real < -0.009)`);
     } else if (estadoFin === 'CON_DEUDA') {
-        whereClauses.push(`(f.saldo_actual < -0.009 OR f.pedidos_pendientes > 0)`);
+        whereClauses.push(`(f.saldo_actual_real > 0.009 OR f.pedidos_pendientes > 0)`);
     } else if (estadoFin === 'CON_CORTESIAS') {
         whereClauses.push(`f.pedidos_cortesia > 0`);
     } else if (estadoFin === 'MULTI_NODO') {
         whereClauses.push(`f.cantidad_nodos_persona > 1`);
+    } else if (estadoFin === 'EN_MODO_PRUEBA') {
+        whereClauses.push(`(f.nodo_modo_prueba = true OR f.pedidos_simulacion > 0)`);
     }
 
     for (const term of terminosSearch) {
@@ -32698,8 +32990,14 @@ async function listarClientesFinalesNodos(filtros = {}) {
                 COALESCE(v.localidad_habitual, '') AS localidad_habitual,
                 COALESCE(v.provincia_habitual, '') AS provincia_habitual,
                 COALESCE(v.saldo_actual, 0)::numeric(14,2) AS saldo_actual,
+                COALESCE(mov_real.saldo_actual_real, 0)::numeric(14,2) AS saldo_actual_real,
                 COALESCE(v.saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda,
                 COALESCE(v.saldo_custodia_gestor, 0)::numeric(14,2) AS saldo_custodia_gestor,
+                GREATEST(
+                    COALESCE(v.saldo_custodia_lamda, 0),
+                    CASE WHEN COALESCE(mov_real.saldo_actual_real, 0) < -0.009 THEN ABS(COALESCE(mov_real.saldo_actual_real, 0)) ELSE 0 END
+                )::numeric(14,2) AS saldo_a_favor_real,
+                COALESCE(v.es_simulacion, false) AS vecino_es_simulacion,
                 v.telefono_verificado_at,
                 COALESCE(v.pendiente_verificacion_otp, false) AS pendiente_verificacion_otp,
                 v.ultimo_acceso_at,
@@ -32707,6 +33005,7 @@ async function listarClientesFinalesNodos(filtros = {}) {
                 v.updated_at,
                 nm.slug AS nodo_slug,
                 nm.nombre_marca AS nodo_nombre_marca,
+                COALESCE(nm.modo_prueba, false) AS nodo_modo_prueba,
                 COALESCE(nm.color_primario, '#4f46e5') AS nodo_color_primario,
                 COALESCE(
                     NULLIF(RIGHT(REGEXP_REPLACE(COALESCE(NULLIF(v.telefono_normalizado, ''), v.telefono_whatsapp, ''), '[^0-9]', '', 'g'), 10), ''),
@@ -32718,6 +33017,7 @@ async function listarClientesFinalesNodos(filtros = {}) {
                 COALESCE(ped.pedidos_pendientes, 0)::int AS pedidos_pendientes,
                 COALESCE(ped.pedidos_anulados, 0)::int AS pedidos_anulados,
                 COALESCE(ped.total_pedidos_activos, 0)::int AS total_pedidos_activos,
+                COALESCE(ped_sim.pedidos_simulacion, 0)::int AS pedidos_simulacion,
                 COALESCE(ped.volumen_pvp_confirmado, 0)::numeric(14,2) AS volumen_pvp_confirmado,
                 ped.ultimo_pedido_at,
                 ped.ultimo_pedido_codigo,
@@ -32770,6 +33070,29 @@ async function listarClientesFinalesNodos(filtros = {}) {
                   AND npv.vecino_id = v.id
                   ${wherePedidoSimSql}
             ) ped ON true
+            LEFT JOIN LATERAL (
+                SELECT
+                    COUNT(*)::int AS pedidos_simulacion
+                FROM public.nodos_pedidos_vecinos npv_s
+                WHERE npv_s.nodo_id = v.nodo_id
+                  AND npv_s.vecino_id = v.id
+                  AND COALESCE(npv_s.es_simulacion, false) = true
+                  AND COALESCE(npv_s.estado_operativo, '') NOT IN ('ANULADO', 'DEVUELTO_SIN_ENTREGAR')
+            ) ped_sim ON true
+            LEFT JOIN LATERAL (
+                SELECT
+                    COALESCE(SUM(
+                        CASE
+                            WHEN UPPER(COALESCE(m.naturaleza, '')) = 'DEBITO' THEN COALESCE(m.monto, 0)
+                            ELSE -COALESCE(m.monto, 0)
+                        END
+                    ), 0)::numeric(14,2) AS saldo_actual_real
+                FROM public.nodos_vecinos_movimientos_cc m
+                WHERE m.vecino_id = v.id
+                  AND COALESCE(m.es_simulacion, false) = false
+                  AND COALESCE(m.estado_imputacion, 'APLICADO') <> 'REVERTIDO'
+                  AND COALESCE(m.tipo_movimiento, '') NOT IN ('APLICACION_SALDO_FAVOR_LAMDA', 'REVERSION_APLICACION_SALDO_FAVOR_LAMDA')
+            ) mov_real ON true
             LEFT JOIN LATERAL (
                 SELECT
                     COUNT(*)::int AS cantidad_domicilios,
@@ -32834,7 +33157,7 @@ async function listarClientesFinalesNodos(filtros = {}) {
         SELECT
             COUNT(DISTINCT persona_key)::int AS personas_unicas,
             COUNT(*)::int AS fichas_activas,
-            COUNT(*) FILTER (WHERE saldo_actual > 0.009 OR saldo_custodia_lamda > 0.009 OR saldo_custodia_gestor > 0.009)::int AS con_saldo_favor,
+            COUNT(*) FILTER (WHERE saldo_custodia_lamda > 0.009 OR saldo_custodia_gestor > 0.009 OR saldo_actual_real < -0.009)::int AS con_saldo_favor,
             COALESCE(SUM(saldo_custodia_lamda), 0)::numeric(14,2) AS total_saldo_custodia_lamda,
             COALESCE(SUM(saldo_custodia_gestor), 0)::numeric(14,2) AS total_saldo_custodia_gestor,
             COALESCE(SUM(pedidos_pagados), 0)::int AS total_compras_confirmadas,
@@ -32861,7 +33184,7 @@ async function listarClientesFinalesNodos(filtros = {}) {
     if (modo === 'FICHA_NODO') {
         let orderSql = 'f.ultimo_pedido_at DESC NULLS LAST, f.updated_at DESC, f.vecino_id DESC';
         if (sortBy === 'volumen_pvp') orderSql = 'f.volumen_pvp_confirmado DESC, f.vecino_id DESC';
-        else if (sortBy === 'saldo') orderSql = '(f.saldo_custodia_lamda + f.saldo_custodia_gestor) DESC, f.saldo_actual DESC, f.vecino_id DESC';
+        else if (sortBy === 'saldo') orderSql = '(f.saldo_custodia_lamda + f.saldo_custodia_gestor) DESC, f.saldo_actual_real ASC, f.vecino_id DESC';
         else if (sortBy === 'nombre') orderSql = 'LOWER(f.nombre_completo) ASC, f.vecino_id ASC';
 
         rowsQuery = `
@@ -32871,6 +33194,15 @@ async function listarClientesFinalesNodos(filtros = {}) {
             ORDER BY ${orderSql}
             LIMIT ${limitPh} OFFSET ${offsetPh}
         `;
+        if (sortBy === 'ultima_compra') {
+            rowsQuery = `
+                ${baseCteSql}
+                SELECT f.*, COUNT(*) OVER()::int AS total_rows
+                FROM filtrados f
+                ORDER BY COALESCE(f.ultimo_pedido_at, f.telefono_verificado_at, f.updated_at, f.created_at) DESC NULLS LAST, f.vecino_id DESC
+                LIMIT ${limitPh} OFFSET ${offsetPh}
+            `;
+        }
     } else {
         // En PERSONA_360, cuando no se filtra un nodo puntual, incluimos todas las fichas de las personas que coinciden
         // para exponer la visión 360° multi-nodo completa (con saldos estrictamente aislados por Nodo).
@@ -32907,8 +33239,12 @@ async function listarClientesFinalesNodos(filtros = {}) {
                         'nodo_nombre_marca', f.nodo_nombre_marca,
                         'nodo_color_primario', f.nodo_color_primario,
                         'saldo_actual', f.saldo_actual,
+                        'saldo_actual_real', f.saldo_actual_real,
                         'saldo_custodia_lamda', f.saldo_custodia_lamda,
                         'saldo_custodia_gestor', f.saldo_custodia_gestor,
+                        'saldo_a_favor_real', f.saldo_a_favor_real,
+                        'nodo_modo_prueba', f.nodo_modo_prueba,
+                        'pedidos_simulacion', f.pedidos_simulacion,
                         'pedidos_pagados', f.pedidos_pagados,
                         'pedidos_cortesia', f.pedidos_cortesia,
                         'pedidos_pendientes', f.pedidos_pendientes,
@@ -33001,6 +33337,7 @@ async function obtenerFichaClienteFinalNodo(vecinoId) {
                 COALESCE(v.saldo_actual, 0)::numeric(14,2) AS saldo_actual,
                 COALESCE(v.saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda,
                 COALESCE(v.saldo_custodia_gestor, 0)::numeric(14,2) AS saldo_custodia_gestor,
+                COALESCE(v.es_simulacion, false) AS vecino_es_simulacion,
                 COALESCE(v.politica_efectivo, 'HEREDAR_NODO') AS politica_efectivo,
                 v.telefono_verificado_at,
                 COALESCE(v.pendiente_verificacion_otp, false) AS pendiente_verificacion_otp,
@@ -33012,6 +33349,7 @@ async function obtenerFichaClienteFinalNodo(vecinoId) {
                 nm.slug AS nodo_slug,
                 nm.codigo_nodo,
                 nm.nombre_marca AS nodo_nombre_marca,
+                COALESCE(nm.modo_prueba, false) AS nodo_modo_prueba,
                 COALESCE(nm.color_primario, '#4f46e5') AS nodo_color_primario,
                 COALESCE(
                     NULLIF(RIGHT(REGEXP_REPLACE(COALESCE(NULLIF(v.telefono_normalizado, ''), v.telefono_whatsapp, ''), '[^0-9]', '', 'g'), 10), ''),
@@ -33066,7 +33404,7 @@ async function obtenerFichaClienteFinalNodo(vecinoId) {
                     subtotal_productos_vecino, cargo_envio_barrial, monto_ajuste_credito,
                     total_vecino, saldo_favor_aplicado_lamda, saldo_favor_aplicado_gestor,
                     recaudador_efectivo, monto_cobrado_efectivo_real,
-                    impactado_cta_cte_pago, hito_tracking_actual, created_at
+                    impactado_cta_cte_pago, hito_tracking_actual, COALESCE(es_simulacion, false) AS es_simulacion, created_at
              FROM public.nodos_pedidos_vecinos
              WHERE nodo_id = $1::int
                AND vecino_id = $2::int
@@ -33079,6 +33417,7 @@ async function obtenerFichaClienteFinalNodo(vecinoId) {
                     monto, saldo_resultante, medio_pago, concepto, referencia_externa,
                     COALESCE(custodia_origen, 'NINGUNA') AS custodia_origen,
                     COALESCE(estado_imputacion, 'APLICADO') AS estado_imputacion,
+                    COALESCE(es_simulacion, false) AS es_simulacion,
                     created_at
              FROM public.nodos_vecinos_movimientos_cc
              WHERE nodo_id = $1::int
@@ -33825,6 +34164,11 @@ module.exports = {
     obtenerTableroConciliadorGaliciaNodos,
     ingestarExtractoGaliciaParaNodos,
     conciliarCreditosBancariosNodos,
+    conciliarMovimientoBancarioAPedidoNodo,
+    acreditarSaldoFavorVecinoDesdeBanco,
+    desvincularMovimientoBancarioNodo,
+    obtenerMapaVinculosYSugerenciasNodosParaMovimientos,
+    listarOpcionesVinculacionNodosParaBanco,
     marcarPagoNoRecibidoPedidoNodo,
     obtenerEstadoPagoPublicoPedidoTienda,
     registrarAvisoPagoCompradorTienda,

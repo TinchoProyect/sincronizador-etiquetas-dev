@@ -15,6 +15,7 @@ const upload = multer({
 router.get('/', cuentasBancariasController.listarCuentas);
 router.get('/ia-status', cuentasBancariasController.verificarEstadoIA);
 router.get('/bunker-clientes', cuentasBancariasController.listarClientesBunker);
+router.get('/nodos-opciones', cuentasBancariasController.listarOpcionesNodos);
 
 // Rutas de Cheques (deben ir antes de /:id para evitar colisiones)
 router.get('/cheques', cuentasBancariasController.listarCheques);
@@ -24,5 +25,7 @@ router.put('/cheques/:chequeId/desvincular', cuentasBancariasController.desvincu
 router.get('/:id/movimientos', cuentasBancariasController.listarMovimientos);
 router.post('/:id/ingesta', upload.single('archivo'), cuentasBancariasController.ingestaExtracto);
 router.put('/movimientos/:id/vincular-cliente', cuentasBancariasController.vincularCliente);
+router.post('/movimientos/:id/vincular-nodo', cuentasBancariasController.vincularMovimientoANodo);
+router.delete('/movimientos/:id/vincular-nodo', cuentasBancariasController.desvincularMovimientoDeNodo);
 
 module.exports = router;

@@ -6,6 +6,7 @@ let debounceChequeTimer = null;
 let clientesBunker = [];
 let rawMovements = [];
 let rawCheques = [];
+let _cacheOpcionesNodosBanco = null;
 let currentChequesEstado = 'EN_CARTERA';
 let chequesRequestSeq = 0;
 let rawTotalCount = 0;
@@ -267,12 +268,18 @@ function aplicarFiltrosYRenderizar() {
         }
     }
     
-    // 3. Filtrar por Cliente
+    // 3. Filtrar por Cliente o Tienda Nodo
     const filtroCliente = document.getElementById('filtro-cliente')?.value.toLowerCase().trim();
     if (filtroCliente) {
         movimientosFiltrados = movimientosFiltrados.filter(m => {
             const razonSocial = (m.cliente_razon_social || '').toLowerCase();
             const sugRazonSocial = (m.sugerencia_cliente?.razon_social || '').toLowerCase();
+            const nodoVinculoTxt = m.vinculo_nodo
+                ? [m.vinculo_nodo.nodo_marca, m.vinculo_nodo.vecino_nombre, m.vinculo_nodo.codigo_pedido, m.vinculo_nodo.codigo_vecino].filter(Boolean).join(' ').toLowerCase()
+                : '';
+            const nodoSugTxt = m.sugerencia_nodo
+                ? [m.sugerencia_nodo.nodo_marca, m.sugerencia_nodo.vecino_nombre, m.sugerencia_nodo.codigo_pedido].filter(Boolean).join(' ').toLowerCase()
+                : '';
             const cuitExtraido = (m.cuit_extraido || '').replace(/\D/g, '');
             const sugCuit = (m.sugerencia_cliente?.cuit || '').replace(/\D/g, '');
             const searchDigits = filtroCliente.replace(/\D/g, '');
@@ -286,6 +293,8 @@ function aplicarFiltrosYRenderizar() {
             // De lo contrario, buscar por texto
             return razonSocial.includes(filtroCliente) || 
                    sugRazonSocial.includes(filtroCliente) ||
+                   nodoVinculoTxt.includes(filtroCliente) ||
+                   nodoSugTxt.includes(filtroCliente) ||
                    cuitExtraido.includes(filtroCliente) ||
                    sugCuit.includes(filtroCliente);
         });
@@ -379,37 +388,70 @@ function renderMovimientos(movimientos, totalCount) {
         }
         const iaBadgeHtml = `<span class="ia-status-badge ${iaBadgeClass}" title="${iaTitle}">${iaBadgeText}</span>`;
         
-        // Columna de vinculación de cliente (Human-in-the-Loop)
+        // Columna de vinculación de cliente (Human-in-the-Loop) + canal Tiendas Nodos
         let clientHtml = '';
         if (mov.cliente_id) {
-            // Ya está vinculado - Mostrar badge verde, botón de reenvío de Recibo/Políticas y botón de desvinculación
+            // Ya está vinculado B2B - Mostrar badge verde, botón de reenvío de Recibo/Políticas y botón de desvinculación
             const safeRazonLink = (mov.cliente_razon_social || '').replace(/'/g, "\\'");
             clientHtml = `
                 <div style="display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-                    <span class="btn-link-action linked" title="Cliente vinculado"><i class="fa-solid fa-circle-check"></i> ${mov.cliente_razon_social}</span>
+                    <span class="btn-link-action linked" title="Cliente B2B vinculado"><i class="fa-solid fa-circle-check"></i> ${mov.cliente_razon_social}</span>
                     <button class="btn-link-action" onclick="reenviarComprobanteBancario(${mov.id})" title="Enviar o Reenviar Recibo y PDF de Políticas por WhatsApp / Email" style="background: rgba(34, 197, 94, 0.16); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.4); padding: 5px 8px; font-weight: 700;"><i class="fa-brands fa-whatsapp"></i> Recibo</button>
                     <button class="btn-link-action" onclick="desvincularClienteConfirmado(${mov.id}, '${safeRazonLink}')" title="Desvincular Movimiento" style="background: rgba(239, 68, 68, 0.15); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.3); padding: 5px 8px;"><i class="fa-solid fa-unlink"></i> Desvincular</button>
                 </div>
             `;
-        } else if (mov.sugerencia_cliente) {
-            // Sugerencia disponible
-            const sug = mov.sugerencia_cliente;
-            const sugClass = sug.tipo === 'cuit' ? 'sug-cuit' : (sug.tipo === 'aprendido' ? 'sug-aprendido' : 'sug-nombre');
-            const icon = sug.tipo === 'aprendido' ? 'fa-brain' : (sug.tipo === 'cuit' ? 'fa-magic' : 'fa-lightbulb');
-            const displayMotivo = sug.motivo || 'Haga clic para validar y vincular';
-            const displayTitle = `${displayMotivo}. Haga clic para validar y vincular.`;
-            const nombreMostrar = sug.cliente_nombre ? `${sug.razon_social} (${sug.cliente_nombre})` : sug.razon_social;
-            const prefix = sug.tipo === 'aprendido' ? '🧠 Sugerido' : '✨ Sugerido';
-            const safeRazonSocial = (sug.razon_social || '').replace(/'/g, "\\'");
+        } else if (mov.vinculo_nodo) {
+            const vn = mov.vinculo_nodo;
+            const etiquetaDetalle = vn.tipo === 'SALDO_FAVOR'
+                ? `Saldo a favor (${vn.vecino_nombre || ''})`
+                : `#${vn.codigo_pedido || ''} (${vn.vecino_nombre || ''})`;
+            const ctaMadreTxt = vn.cuenta_madre_codigo ? ` → ${vn.cuenta_madre_codigo}` : '';
+            const safeDescNodo = `${vn.nodo_marca} · ${etiquetaDetalle}`.replace(/'/g, "\\'");
             clientHtml = `
-                <button class="btn-link-action sug-badge ${sugClass}" onclick="vincularClienteConfirmado(${mov.id}, ${sug.id}, '${safeRazonSocial}')" title="${displayTitle}">
-                    <i class="fa-solid ${icon}"></i> ${prefix}: ${nombreMostrar}
-                </button>
-                <button class="btn-link-action" onclick="abrirBuscadorClientes(${mov.id})" title="Buscar otro cliente"><i class="fa-solid fa-search"></i></button>
+                <div data-testid="vinculo-nodo-badge-${mov.id}" style="display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                    <span class="btn-link-action linked" style="background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.45);" title="Conciliado con Tienda Nodo${ctaMadreTxt}">
+                        🏪 ${vn.nodo_marca} · ${etiquetaDetalle}${ctaMadreTxt ? ` <small style="opacity:0.85;">(${vn.cuenta_madre_codigo})</small>` : ''}
+                    </span>
+                    <button class="btn-link-action" data-testid="btn-desvincular-nodo-${mov.id}" onclick="desvincularNodoConfirmado(${mov.id}, '${safeDescNodo}')" title="${vn.puede_desvincular === false ? 'No puede desvincularse porque ya fue aplicado o despachado' : 'Desvincular movimiento de Tienda Nodo'}" style="background: rgba(239, 68, 68, 0.15); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.3); padding: 5px 8px;">
+                        <i class="fa-solid fa-unlink"></i> Desvincular
+                    </button>
+                </div>
             `;
+        } else if (mov.sugerencia_cliente || mov.sugerencia_nodo) {
+            const partes = [];
+            if (mov.sugerencia_cliente) {
+                const sug = mov.sugerencia_cliente;
+                const sugClass = sug.tipo === 'cuit' ? 'sug-cuit' : (sug.tipo === 'aprendido' ? 'sug-aprendido' : 'sug-nombre');
+                const icon = sug.tipo === 'aprendido' ? 'fa-brain' : (sug.tipo === 'cuit' ? 'fa-magic' : 'fa-lightbulb');
+                const displayMotivo = sug.motivo || 'Haga clic para validar y vincular';
+                const displayTitle = `${displayMotivo}. Haga clic para validar y vincular.`;
+                const nombreMostrar = sug.cliente_nombre ? `${sug.razon_social} (${sug.cliente_nombre})` : sug.razon_social;
+                const prefix = sug.tipo === 'aprendido' ? '🧠 Sugerido' : '✨ Sugerido';
+                const safeRazonSocial = (sug.razon_social || '').replace(/'/g, "\\'");
+                partes.push(`
+                    <button class="btn-link-action sug-badge ${sugClass}" onclick="vincularClienteConfirmado(${mov.id}, ${sug.id}, '${safeRazonSocial}')" title="${displayTitle}">
+                        <i class="fa-solid ${icon}"></i> ${prefix}: ${nombreMostrar}
+                    </button>
+                `);
+            }
+            if (mov.sugerencia_nodo) {
+                const sn = mov.sugerencia_nodo;
+                const txtNodo = sn.modo === 'SALDO_FAVOR'
+                    ? `Saldo a favor ${sn.vecino_nombre}`
+                    : `#${sn.codigo_pedido} (${sn.vecino_nombre})`;
+                partes.push(`
+                    <button class="btn-link-action sug-badge" data-testid="btn-sug-nodo-${mov.id}" onclick="abrirBuscadorClientes(${mov.id}, 'nodo')"
+                        style="background: rgba(13, 148, 136, 0.22); color: #2dd4bf; border: 1px solid rgba(45, 212, 191, 0.5);"
+                        title="${sn.motivo || 'Coincidencia con Tienda Nodo'}">
+                        🏪 Sugerido Nodo: ${sn.nodo_marca} · ${txtNodo}
+                    </button>
+                `);
+            }
+            partes.push(`<button class="btn-link-action" data-testid="btn-vincular-buscar-${mov.id}" onclick="abrirBuscadorClientes(${mov.id})" title="Buscar cliente B2B o Tienda Nodo"><i class="fa-solid fa-search"></i></button>`);
+            clientHtml = `<div style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;">${partes.join('')}</div>`;
         } else {
             // Sin vinculación ni sugerencia
-            clientHtml = `<button class="btn-link-action" onclick="abrirBuscadorClientes(${mov.id})"><i class="fa-solid fa-link"></i> Vincular Cliente</button>`;
+            clientHtml = `<button class="btn-link-action" data-testid="btn-vincular-${mov.id}" onclick="abrirBuscadorClientes(${mov.id})"><i class="fa-solid fa-link"></i> Vincular Cliente</button>`;
         }
 
         // Importes
@@ -1659,10 +1701,66 @@ async function desvincularClienteConfirmado(movimientoId, razonSocial) {
     }
 }
 
+async function desvincularNodoConfirmado(movimientoId, descripcionNodo) {
+    const result = await Swal.fire({
+        title: '¿Desvincular de Tienda Nodo?',
+        html: `
+            <p style="font-size:13px; color:#cbd5e1;">Se revertirá la acreditación contable en la Cuenta Madre y el vínculo con:</p>
+            <p style="margin-top: 8px; font-weight: 700; color: #2dd4bf; font-size: 15px;">${descripcionNodo}</p>
+            <p style="margin-top: 6px; font-size: 11.5px; color: #94a3b8;">Si es Saldo a Favor ya consumido en compras, el sistema bloqueará la desvinculación.</p>
+        `,
+        icon: 'warning',
+        showCancelButton: true,
+        confirmButtonColor: '#ef4444',
+        cancelButtonColor: '#475569',
+        confirmButtonText: 'Sí, Desvincular de Nodo',
+        cancelButtonText: 'Cancelar'
+    });
+    if (!result.isConfirmed) return;
+    try {
+        mostrarLoading(true, 'Revirtiendo vínculo con Tienda Nodo...');
+        const resp = await fetch(`${API_BASE_URL}/movimientos/${movimientoId}/vincular-nodo`, {
+            method: 'DELETE'
+        });
+        const json = await resp.json();
+        mostrarLoading(false);
+        if (!resp.ok || !json.success) {
+            Swal.fire({
+                icon: 'error',
+                title: resp.status === 409 ? 'Desvinculación Bloqueada' : 'Error',
+                text: json.error || 'No se pudo desvincular el movimiento del Nodo.'
+            });
+            return;
+        }
+        await cargarMovimientos();
+        Swal.fire({
+            icon: 'success',
+            title: 'Desvinculado',
+            text: 'El movimiento quedó disponible nuevamente para conciliar.',
+            timer: 1600,
+            showConfirmButton: false
+        });
+    } catch (err) {
+        mostrarLoading(false);
+        Swal.fire({ icon: 'error', title: 'Error de Red', text: err.message });
+    }
+}
+
+async function cargarOpcionesNodosBanco(force = false) {
+    if (!force && _cacheOpcionesNodosBanco) return _cacheOpcionesNodosBanco;
+    const resp = await fetch(`${API_BASE_URL}/nodos-opciones`);
+    const json = await resp.json();
+    if (!resp.ok || !json.success) {
+        throw new Error(json.error || 'No se pudieron cargar las opciones de Tiendas Nodos.');
+    }
+    _cacheOpcionesNodosBanco = json.data;
+    return _cacheOpcionesNodosBanco;
+}
+
 /**
- * Buscador Universal de Clientes LAMDA (Regla #3) con Visualización de Saldo y Ajuste Automático en Tiempo Real
+ * Buscador Universal de Clientes LAMDA (Regla #3) con Solapa 2 ("Compra de Tienda Nodo") para créditos
  */
-async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0, esDebito = false, fechaCorte = null, onConfirm }) {
+async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0, esDebito = false, fechaCorte = null, movimientoId = null, sugerenciaNodo = null, tabInicial = 'b2b', onConfirm, onConfirmNodo }) {
     if (clientesBunker.length === 0) {
         mostrarLoading(true, 'Cargando listado de clientes y saldos...');
         await cargarClientesBunker();
@@ -1678,28 +1776,92 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
         return;
     }
 
+    const soportaTabNodo = Boolean(!esDebito && movimientoId && typeof onConfirmNodo === 'function');
+    let opcionesNodos = null;
+    if (soportaTabNodo) {
+        try {
+            opcionesNodos = await cargarOpcionesNodosBanco(true);
+        } catch (errOpc) {
+            console.warn('⚠️ [BANCARIO-FRONT] Error cargando opciones Nodos:', errOpc.message);
+            opcionesNodos = { nodos: [], pedidos_pendientes: [], vecinos: [] };
+        }
+    }
+
+    const tabActivoInicial = (soportaTabNodo && (tabInicial === 'nodo' || (!esDebito && sugerenciaNodo && tabInicial !== 'b2b')))
+        ? 'nodo'
+        : 'b2b';
+
     const { value: resObj } = await Swal.fire({
-        title: titulo || (esDebito ? 'Vincular Pago Emitido a Cliente' : 'Vincular Cobro a Cliente'),
+        title: titulo || (esDebito ? 'Vincular Pago Emitido a Cliente' : 'Vincular Cobro Bancario'),
+        width: soportaTabNodo ? 660 : 580,
         html: `
             <div style="text-align: left; margin-bottom: 10px;">
-                ${subtitulo ? `<p style="font-size: 13px; color: #94a3b8; margin-bottom: 12px;">${subtitulo}</p>` : ''}
-                <label for="swal-search-input" style="font-weight: 600; font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.5px;">🔍 Buscador Universal LAMDA (Razón Social / Comercial / CUIT / Cód. Búnker)</label>
-                <input type="text" id="swal-search-input" class="swal2-input" placeholder="Escriba términos separados por espacios..." style="width: 100%; margin: 6px 0 14px 0; background: #0f172a; color: #f8fafc; border: 1px solid #475569; border-radius: 8px; padding: 10px; box-sizing: border-box; font-size: 13px;">
-                
-                <label for="swal-client-select" style="font-weight: 600; font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.5px;">Seleccione el Cliente</label>
-                <select id="swal-client-select" class="swal2-select" style="width: 100%; margin: 6px 0 0 0; background: #1e293b; color: #f8fafc; border: 1px solid #475569; border-radius: 8px; padding: 10px; height: 45px; display: block; box-sizing: border-box; font-size: 13px;">
-                </select>
+                ${subtitulo ? `<p style="font-size: 13px; color: #94a3b8; margin-bottom: 10px;">${subtitulo}</p>` : ''}
+                ${soportaTabNodo ? `
+                  <div style="display:flex; gap:8px; margin-bottom:14px; border-bottom:1px solid #334155; padding-bottom:10px;">
+                    <button type="button" id="tab-vincular-b2b" data-testid="tab-vincular-b2b"
+                      style="flex:1; padding:9px 10px; border-radius:8px; font-weight:700; font-size:12.5px; cursor:pointer; border:1px solid #475569; background:${tabActivoInicial === 'b2b' ? '#7c3aed' : '#1e293b'}; color:#f8fafc;">
+                      🏢 Cliente B2B (Búnker)
+                    </button>
+                    <button type="button" id="tab-vincular-nodo" data-testid="tab-vincular-nodo"
+                      style="flex:1; padding:9px 10px; border-radius:8px; font-weight:700; font-size:12.5px; cursor:pointer; border:1px solid #14b8a6; background:${tabActivoInicial === 'nodo' ? '#0f766e' : '#1e293b'}; color:#f8fafc;">
+                      🏪 Compra de Tienda Nodo
+                    </button>
+                  </div>
+                ` : ''}
 
-                <!-- Panel de Detalles y Saldo de Cuenta Corriente en Tiempo Real -->
-                <div id="swal-client-details-card" style="margin-top: 15px; padding: 12px 16px; background: #0f172a; border: 1px solid #334155; border-radius: 10px; display: none;">
+                <div id="panel-vincular-b2b" style="display:${tabActivoInicial === 'b2b' ? 'block' : 'none'};">
+                  <label for="swal-search-input" style="font-weight: 600; font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.5px;">🔍 Buscador Universal LAMDA (Razón Social / Comercial / CUIT / Cód. Búnker)</label>
+                  <input type="text" id="swal-search-input" class="swal2-input" placeholder="Escriba términos separados por espacios..." style="width: 100%; margin: 6px 0 14px 0; background: #0f172a; color: #f8fafc; border: 1px solid #475569; border-radius: 8px; padding: 10px; box-sizing: border-box; font-size: 13px;">
+                  
+                  <label for="swal-client-select" style="font-weight: 600; font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.5px;">Seleccione el Cliente</label>
+                  <select id="swal-client-select" class="swal2-select" style="width: 100%; margin: 6px 0 0 0; background: #1e293b; color: #f8fafc; border: 1px solid #475569; border-radius: 8px; padding: 10px; height: 45px; display: block; box-sizing: border-box; font-size: 13px;">
+                  </select>
+
+                  <!-- Panel de Detalles y Saldo de Cuenta Corriente en Tiempo Real -->
+                  <div id="swal-client-details-card" style="margin-top: 15px; padding: 12px 16px; background: #0f172a; border: 1px solid #334155; border-radius: 10px; display: none;">
+                  </div>
                 </div>
+
+                ${soportaTabNodo ? `
+                  <div id="panel-vincular-nodo" style="display:${tabActivoInicial === 'nodo' ? 'block' : 'none'};">
+                    <label style="font-weight: 600; font-size: 11px; color: #5eead4; text-transform: uppercase;">1. Tienda Nodo</label>
+                    <select id="sel-nodo-vincular" data-testid="sel-nodo-vincular" class="swal2-select" style="width:100%; margin:6px 0 12px 0; background:#1e293b; color:#f8fafc; border:1px solid #475569; border-radius:8px; padding:9px; height:42px; display:block; font-size:13px;"></select>
+
+                    <label style="font-weight: 600; font-size: 11px; color: #5eead4; text-transform: uppercase;">2. Destino de la Transferencia (${currencyFormatter.format(montoPago)})</label>
+                    <div style="display:flex; gap:8px; margin:6px 0 12px 0;">
+                      <label style="flex:1; display:flex; align-items:center; gap:7px; padding:9px 10px; border-radius:8px; border:1px solid #475569; background:#0f172a; cursor:pointer; font-size:12px; color:#f8fafc;">
+                        <input type="radio" name="swal-nodo-modo" id="radio-nodo-modo-pedido" data-testid="radio-nodo-modo-pedido" value="PEDIDO" ${(sugerenciaNodo?.modo === 'SALDO_FAVOR') ? '' : 'checked'}>
+                        <span>📦 Pedido real (#NB-...)</span>
+                      </label>
+                      <label style="flex:1; display:flex; align-items:center; gap:7px; padding:9px 10px; border-radius:8px; border:1px solid #14b8a6; background:#0f172a; cursor:pointer; font-size:12px; color:#f8fafc;">
+                        <input type="radio" name="swal-nodo-modo" id="radio-nodo-modo-saldo" data-testid="radio-nodo-modo-saldo" value="SALDO_FAVOR" ${(sugerenciaNodo?.modo === 'SALDO_FAVOR') ? 'checked' : ''}>
+                        <span>💰 Saldo Real a Favor</span>
+                      </label>
+                    </div>
+
+                    <div id="wrap-nodo-pedido" style="display:${sugerenciaNodo?.modo === 'SALDO_FAVOR' ? 'none' : 'block'};">
+                      <label style="font-weight: 600; font-size: 11px; color: #94a3b8; text-transform: uppercase;">Seleccione Pedido Real Pendiente</label>
+                      <select id="sel-nodo-pedido" data-testid="sel-nodo-pedido" class="swal2-select" style="width:100%; margin:6px 0 0 0; background:#1e293b; color:#f8fafc; border:1px solid #475569; border-radius:8px; padding:9px; height:42px; display:block; font-size:12.5px;"></select>
+                    </div>
+
+                    <div id="wrap-nodo-saldo" style="display:${sugerenciaNodo?.modo === 'SALDO_FAVOR' ? 'block' : 'none'};">
+                      <label style="font-weight: 600; font-size: 11px; color: #94a3b8; text-transform: uppercase;">🔍 Buscar Cliente Final del Nodo (Nombre, WhatsApp, DNI o Cód.)</label>
+                      <input type="text" id="inp-nodo-vecino-search" data-testid="inp-nodo-vecino-search" class="swal2-input" placeholder="Escriba nombre o teléfono..." style="width:100%; margin:6px 0 10px 0; background:#0f172a; color:#f8fafc; border:1px solid #475569; border-radius:8px; padding:9px; box-sizing:border-box; font-size:13px;">
+                      <select id="sel-nodo-vecino" data-testid="sel-nodo-vecino" class="swal2-select" style="width:100%; margin:0; background:#1e293b; color:#f8fafc; border:1px solid #475569; border-radius:8px; padding:9px; height:42px; display:block; font-size:12.5px;"></select>
+                    </div>
+
+                    <div id="swal-nodo-impact-card" style="margin-top:12px; padding:11px 14px; background:#042f2e; border:1px solid #14b8a6; border-radius:9px; font-size:12px; color:#ccfbf1; line-height:1.45;">
+                    </div>
+                  </div>
+                ` : ''}
             </div>
         `,
         focusConfirm: false,
         showCancelButton: true,
-        confirmButtonColor: '#8b5cf6',
+        confirmButtonColor: tabActivoInicial === 'nodo' ? '#0d9488' : '#8b5cf6',
         cancelButtonColor: '#475569',
-        confirmButtonText: 'Vincular Cliente',
+        confirmButtonText: tabActivoInicial === 'nodo' ? '🏪 Vincular a Tienda Nodo' : 'Vincular Cliente',
         cancelButtonText: 'Cancelar',
         didOpen: () => {
             const searchInput = document.getElementById('swal-search-input');
@@ -2007,8 +2169,162 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
                 
                 populateSelect(filtered);
             });
+
+            window.__activeVincularTab = tabActivoInicial;
+            if (soportaTabNodo && opcionesNodos) {
+                const tabB2bBtn = document.getElementById('tab-vincular-b2b');
+                const tabNodoBtn = document.getElementById('tab-vincular-nodo');
+                const panelB2b = document.getElementById('panel-vincular-b2b');
+                const panelNodo = document.getElementById('panel-vincular-nodo');
+                const selNodo = document.getElementById('sel-nodo-vincular');
+                const radioPed = document.getElementById('radio-nodo-modo-pedido');
+                const radioSal = document.getElementById('radio-nodo-modo-saldo');
+                const wrapPed = document.getElementById('wrap-nodo-pedido');
+                const wrapSal = document.getElementById('wrap-nodo-saldo');
+                const selPed = document.getElementById('sel-nodo-pedido');
+                const inpVecSearch = document.getElementById('inp-nodo-vecino-search');
+                const selVec = document.getElementById('sel-nodo-vecino');
+                const impactCard = document.getElementById('swal-nodo-impact-card');
+                const confirmBtn = Swal.getConfirmButton();
+
+                const switchTab = (tab) => {
+                    window.__activeVincularTab = tab;
+                    if (panelB2b) panelB2b.style.display = tab === 'b2b' ? 'block' : 'none';
+                    if (panelNodo) panelNodo.style.display = tab === 'nodo' ? 'block' : 'none';
+                    if (tabB2bBtn) tabB2bBtn.style.background = tab === 'b2b' ? '#7c3aed' : '#1e293b';
+                    if (tabNodoBtn) tabNodoBtn.style.background = tab === 'nodo' ? '#0f766e' : '#1e293b';
+                    if (confirmBtn) {
+                        confirmBtn.textContent = tab === 'nodo' ? '🏪 Vincular a Tienda Nodo' : 'Vincular Cliente';
+                        confirmBtn.style.backgroundColor = tab === 'nodo' ? '#0d9488' : '#8b5cf6';
+                    }
+                };
+                if (tabB2bBtn) tabB2bBtn.addEventListener('click', () => switchTab('b2b'));
+                if (tabNodoBtn) tabNodoBtn.addEventListener('click', () => switchTab('nodo'));
+
+                const nodosLista = Array.isArray(opcionesNodos.nodos) ? opcionesNodos.nodos : [];
+                const pedidosLista = Array.isArray(opcionesNodos.pedidos_pendientes) ? opcionesNodos.pedidos_pendientes : [];
+                const vecinosLista = Array.isArray(opcionesNodos.vecinos) ? opcionesNodos.vecinos : [];
+
+                const optAll = document.createElement('option');
+                optAll.value = '';
+                optAll.textContent = 'Todos los Nodos activos';
+                selNodo.appendChild(optAll);
+                nodosLista.forEach(n => {
+                    const o = document.createElement('option');
+                    o.value = String(n.id);
+                    o.textContent = `${n.nombre_marca}${n.modo_prueba ? ' [🧪 MODO PRUEBA]' : ''} (${n.cuenta_madre_codigo || n.codigo_bunker_cliente || ''})`;
+                    selNodo.appendChild(o);
+                });
+                if (sugerenciaNodo?.nodo_id) {
+                    selNodo.value = String(sugerenciaNodo.nodo_id);
+                } else if (nodosLista.length > 0 && pedidosLista.length === 0) {
+                    selNodo.value = String(nodosLista[0].id);
+                }
+
+                const actualizarImpactoNodo = () => {
+                    const modoN = radioSal.checked ? 'SALDO_FAVOR' : 'PEDIDO';
+                    if (wrapPed) wrapPed.style.display = modoN === 'PEDIDO' ? 'block' : 'none';
+                    if (wrapSal) wrapSal.style.display = modoN === 'SALDO_FAVOR' ? 'block' : 'none';
+                    if (modoN === 'PEDIDO') {
+                        const pedSel = pedidosLista.find(p => String(p.id) === String(selPed.value));
+                        impactCard.innerHTML = pedSel
+                            ? `<strong>Impacto Contable (Pedido):</strong> Se conciliará el pedido <strong>#${pedSel.codigo_pedido}</strong> de <strong>${pedSel.nodo_marca}</strong> (${pedSel.vecino_nombre}), acreditando <strong>${currencyFormatter.format(Math.min(Number(montoPago || 0), pedSel.saldo_pendiente))}</strong> en la Cuenta Madre <strong>${pedSel.cuenta_madre_codigo || 'del Nodo'}</strong>, habilitando preparación en Depósito y memorizando CUIT/CBU.`
+                            : `Seleccioná un pedido real pendiente o cambiá a <strong>💰 Saldo Real a Favor</strong> si el nodo aún está en Modo Prueba.`;
+                    } else {
+                        const vecSel = vecinosLista.find(v => String(v.vecino_id) === String(selVec.value));
+                        if (vecSel) {
+                            const nuevoSaldoFav = Number(vecSel.saldo_custodia_lamda || 0) + Number(montoPago || 0);
+                            impactCard.innerHTML = `
+                                <strong>Impacto Contable (Saldo Real a Favor):</strong> Se acreditarán <strong>${currencyFormatter.format(montoPago)}</strong> en custodia real a favor de <strong>${vecSel.nombre_completo}</strong> (${vecSel.nodo_marca}, nuevo saldo a favor: <strong>${currencyFormatter.format(nuevoSaldoFav)}</strong>) y en la Cuenta Madre <strong>${vecSel.cuenta_madre_codigo || 'del Nodo'}</strong>.<br>
+                                ${vecSel.nodo_modo_prueba ? '<span style="color:#fde68a;">🛡️ El nodo está en MODO PRUEBA: el saldo quedará protegido sin consumirse en simulaciones y sobrevivirá al pase a ACTIVO.</span>' : '✅ El cliente verá el saldo disponible de inmediato en la tienda para aplicarlo en su próxima compra.'}
+                            `;
+                        } else {
+                            impactCard.innerHTML = 'Seleccioná un cliente final verificado para acreditar su Saldo Real a Favor.';
+                        }
+                    }
+                };
+
+                const poblarPedidosYVecinos = () => {
+                    const nid = selNodo.value ? Number(selNodo.value) : 0;
+                    const pedsFilt = nid ? pedidosLista.filter(p => p.nodo_id === nid) : pedidosLista;
+                    selPed.innerHTML = '';
+                    if (pedsFilt.length === 0) {
+                        const o = document.createElement('option');
+                        o.value = '';
+                        o.textContent = '— Sin pedidos reales pendientes en este Nodo —';
+                        selPed.appendChild(o);
+                    } else {
+                        pedsFilt.forEach(p => {
+                            const o = document.createElement('option');
+                            o.value = String(p.id);
+                            const exacto = Math.abs(p.saldo_pendiente - Number(montoPago || 0)) <= 1 ? '⭐ ' : '';
+                            o.textContent = `${exacto}[${p.nodo_marca}] #${p.codigo_pedido} · ${p.vecino_nombre} · Pend: ${currencyFormatter.format(p.saldo_pendiente)}`;
+                            selPed.appendChild(o);
+                        });
+                        if (sugerenciaNodo?.pedido_id && pedsFilt.some(p => p.id === Number(sugerenciaNodo.pedido_id))) {
+                            selPed.value = String(sugerenciaNodo.pedido_id);
+                        }
+                    }
+
+                    const termsV = String(inpVecSearch.value || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
+                    const vecsFilt = vecinosLista.filter(v => {
+                        if (nid && v.nodo_id !== nid) return false;
+                        if (termsV.length === 0) return true;
+                        const bag = [v.nombre_completo, v.telefono_whatsapp, v.dni_cuil, v.codigo_vecino, v.nodo_marca].filter(Boolean).join(' ').toLowerCase();
+                        return termsV.every(t => bag.includes(t));
+                    });
+                    selVec.innerHTML = '';
+                    if (vecsFilt.length === 0) {
+                        const o = document.createElement('option');
+                        o.value = '';
+                        o.textContent = '— Sin clientes finales coincidentes —';
+                        selVec.appendChild(o);
+                    } else {
+                        vecsFilt.forEach(v => {
+                            const o = document.createElement('option');
+                            o.value = String(v.vecino_id);
+                            const favTxt = v.saldo_custodia_lamda > 0 ? ` · 💰 A favor ${currencyFormatter.format(v.saldo_custodia_lamda)}` : '';
+                            const pruebaTxt = v.nodo_modo_prueba ? ' · 🧪 Prueba' : '';
+                            o.textContent = `${v.nombre_completo} (${v.telefono_whatsapp || v.codigo_vecino}) [${v.nodo_marca}${pruebaTxt}]${favTxt}`;
+                            selVec.appendChild(o);
+                        });
+                        if (sugerenciaNodo?.vecino_id && vecsFilt.some(v => v.vecino_id === Number(sugerenciaNodo.vecino_id))) {
+                            selVec.value = String(sugerenciaNodo.vecino_id);
+                        }
+                    }
+                    actualizarImpactoNodo();
+                };
+
+                selNodo.addEventListener('change', poblarPedidosYVecinos);
+                radioPed.addEventListener('change', actualizarImpactoNodo);
+                radioSal.addEventListener('change', actualizarImpactoNodo);
+                selPed.addEventListener('change', actualizarImpactoNodo);
+                selVec.addEventListener('change', actualizarImpactoNodo);
+                inpVecSearch.addEventListener('input', poblarPedidosYVecinos);
+                poblarPedidosYVecinos();
+            }
         },
         preConfirm: () => {
+            if (soportaTabNodo && window.__activeVincularTab === 'nodo') {
+                const radioSal = document.getElementById('radio-nodo-modo-saldo');
+                const modoN = radioSal && radioSal.checked ? 'SALDO_FAVOR' : 'PEDIDO';
+                if (modoN === 'PEDIDO') {
+                    const pid = document.getElementById('sel-nodo-pedido')?.value;
+                    if (!pid) {
+                        Swal.showValidationMessage('Seleccioná un pedido real pendiente o elegí "Saldo Real a Favor".');
+                        return false;
+                    }
+                    return { __esNodo: true, modo: 'PEDIDO', pedido_id: parseInt(pid, 10) };
+                } else {
+                    const vid = document.getElementById('sel-nodo-vecino')?.value;
+                    if (!vid) {
+                        Swal.showValidationMessage('Seleccioná el cliente final del Nodo a acreditar.');
+                        return false;
+                    }
+                    return { __esNodo: true, modo: 'SALDO_FAVOR', vecino_id: parseInt(vid, 10) };
+                }
+            }
+
             const selectVal = document.getElementById('swal-client-select').value;
             if (!selectVal) {
                 Swal.showValidationMessage('Debe seleccionar un cliente.');
@@ -2057,12 +2373,17 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
         }
     });
 
+    if (resObj && resObj.__esNodo && onConfirmNodo) {
+        await onConfirmNodo(resObj);
+        return;
+    }
+
     if (resObj && resObj.clienteId && onConfirm) {
         onConfirm(parseInt(resObj.clienteId, 10), resObj);
     }
 }
 
-async function abrirBuscadorClientes(movimientoId) {
+async function abrirBuscadorClientes(movimientoId, tabInicial = 'b2b') {
     const movObj = (typeof rawMovements !== 'undefined' && Array.isArray(rawMovements))
         ? rawMovements.find(m => m.id == movimientoId)
         : null;
@@ -2072,15 +2393,51 @@ async function abrirBuscadorClientes(movimientoId) {
     const montoMov = creditoVal > 0 ? creditoVal : debitoVal;
 
     await abrirBuscadorClientesUniversal({
-        titulo: esDebito ? 'Vincular Pago Emitido a Cliente' : 'Vincular Cobro a Cliente',
+        titulo: esDebito ? 'Vincular Pago Emitido a Cliente' : 'Vincular Cobro Bancario',
         subtitulo: esDebito 
             ? 'Seleccione el cliente/colaborador para imputar esta transferencia enviada (débito bancario) en su Cuenta Corriente.'
-            : 'Seleccione el cliente comercial para imputar este cobro bancario en su Cuenta Corriente.',
+            : 'Elegí un cliente B2B de Búnker o vinculá la transferencia a un Pedido / Cliente Final de Tienda Nodo.',
         montoPago: montoMov,
         esDebito: esDebito,
         fechaCorte: (!esDebito && movObj?.fecha_movimiento) ? extraerFechaCorteYmd(movObj.fecha_movimiento) : null,
+        movimientoId: movimientoId,
+        sugerenciaNodo: movObj?.sugerencia_nodo || null,
+        tabInicial: tabInicial,
         onConfirm: (clienteId, opcionesAjuste) => {
             ejecutarVinculacion(movimientoId, clienteId, opcionesAjuste);
+        },
+        onConfirmNodo: async (payloadNodo) => {
+            try {
+                mostrarLoading(true, 'Vinculando movimiento a Tienda Nodo...');
+                const resp = await fetch(`${API_BASE_URL}/movimientos/${movimientoId}/vincular-nodo`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payloadNodo)
+                });
+                const json = await resp.json();
+                mostrarLoading(false);
+                if (!resp.ok || !json.success) {
+                    Swal.fire({
+                        icon: 'error',
+                        title: 'No se pudo vincular',
+                        text: json.error || 'Error al vincular con Tienda Nodo.'
+                    });
+                    return;
+                }
+                await cargarMovimientos();
+                Swal.fire({
+                    icon: 'success',
+                    title: payloadNodo.modo === 'SALDO_FAVOR' ? 'Saldo a Favor Acreditado' : 'Pedido de Nodo Conciliado',
+                    text: payloadNodo.modo === 'SALDO_FAVOR'
+                        ? `Se acreditó el saldo real a favor del cliente y la Cuenta Madre del Nodo.`
+                        : `Se concilió el pedido y se acreditó la Cuenta Madre del Nodo.`,
+                    timer: 1800,
+                    showConfirmButton: false
+                });
+            } catch (err) {
+                mostrarLoading(false);
+                Swal.fire({ icon: 'error', title: 'Error de Red', text: err.message });
+            }
         }
     });
 }
@@ -2774,6 +3131,7 @@ async function abrirModalEnvioComprobanteBancario({ movCC, cliente, saldoActual,
 // Exponer funciones al contexto global de window para eventos inline HTML (onclick)
 window.vincularClienteConfirmado = vincularClienteConfirmado;
 window.desvincularClienteConfirmado = desvincularClienteConfirmado;
+window.desvincularNodoConfirmado = desvincularNodoConfirmado;
 window.abrirBuscadorClientes = abrirBuscadorClientes;
 
 /**
@@ -3260,6 +3618,7 @@ async function desvincularChequeConfirmado(chequeId, numeroCheque, razonSocial) 
 // Exponer funciones al contexto global de window para eventos inline HTML (onclick)
 window.vincularClienteConfirmado = vincularClienteConfirmado;
 window.desvincularClienteConfirmado = desvincularClienteConfirmado;
+window.desvincularNodoConfirmado = desvincularNodoConfirmado;
 window.abrirBuscadorClientes = abrirBuscadorClientes;
 window.vincularChequeConfirmado = vincularChequeConfirmado;
 window.desvincularChequeConfirmado = desvincularChequeConfirmado;

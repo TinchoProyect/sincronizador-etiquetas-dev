@@ -580,6 +580,7 @@ async function verificarCodigoOtpTienda(slug, payload = {}) {
                          telefono_verificado_at = NOW(),
                          auth_provider = 'WHATSAPP_OTP',
                          pendiente_verificacion_otp = false,
+                         es_simulacion = false,
                          activo = true,
                          updated_at = NOW()
                      WHERE id = $1::int
@@ -595,9 +596,9 @@ async function verificarCodigoOtpTienda(slug, payload = {}) {
                         portal_token, portal_token_emitido_at, ultimo_acceso_at,
                         telefono_verificado_at, auth_provider, pendiente_verificacion_otp,
                         activo, es_simulacion
-                     ) VALUES ($1::int, $2, $3, $3, $4, NOW(), NOW(), NOW(), 'WHATSAPP_OTP', false, true, $5::boolean)
+                     ) VALUES ($1::int, $2, $3, $3, $4, NOW(), NOW(), NOW(), 'WHATSAPP_OTP', false, true, false)
                      RETURNING *`,
-                    [nodo.id, valNom.nombreLimpio, valWaReg.local10, tok, esModoPrueba]
+                    [nodo.id, valNom.nombreLimpio, valWaReg.local10, tok]
                 );
                 const insId = Number(ins.rows[0].id);
                 const codVec = formatearCodigoVecinoNodo(nodo.id, insId);
@@ -623,7 +624,8 @@ async function verificarCodigoOtpTienda(slug, payload = {}) {
                     telefono_normalizado: vecRow.telefono_normalizado,
                     telefono_display: valWaReg.display,
                     telefono_verificado_at: vecRow.telefono_verificado_at,
-                    es_simulacion: Boolean(vecRow.es_simulacion)
+                    es_simulacion: Boolean(vecRow.es_simulacion),
+                    saldo_custodia_lamda: Number(vecRow.saldo_custodia_lamda || 0)
                 },
                 domicilios_libreta: domiciliosLibreta
             };
@@ -725,6 +727,7 @@ async function verificarCodigoOtpTienda(slug, payload = {}) {
                      telefono_verificado_at = NOW(),
                      auth_provider = 'WHATSAPP_OTP',
                      pendiente_verificacion_otp = false,
+                     es_simulacion = false,
                      activo = true,
                      updated_at = NOW()
                  WHERE id = $1::int
@@ -747,7 +750,8 @@ async function verificarCodigoOtpTienda(slug, payload = {}) {
                     telefono_normalizado: vecRow.telefono_normalizado,
                     telefono_display: valWa.display,
                     telefono_verificado_at: vecRow.telefono_verificado_at,
-                    es_simulacion: Boolean(vecRow.es_simulacion)
+                    es_simulacion: Boolean(vecRow.es_simulacion),
+                    saldo_custodia_lamda: Number(vecRow.saldo_custodia_lamda || 0)
                 },
                 domicilios_libreta: domiciliosLibreta
             };
@@ -775,9 +779,9 @@ async function verificarCodigoOtpTienda(slug, payload = {}) {
                 portal_token, portal_token_emitido_at, ultimo_acceso_at,
                 telefono_verificado_at, auth_provider, pendiente_verificacion_otp,
                 activo, es_simulacion
-             ) VALUES ($1::int, $2, $3, $3, $4, NOW(), NOW(), NOW(), 'WHATSAPP_OTP', false, true, $5::boolean)
+             ) VALUES ($1::int, $2, $3, $3, $4, NOW(), NOW(), NOW(), 'WHATSAPP_OTP', false, true, false)
              RETURNING *`,
-            [nodo.id, valNom.nombreLimpio, telNorm, tokNuevo, esModoPrueba]
+            [nodo.id, valNom.nombreLimpio, telNorm, tokNuevo]
         );
         const insId = Number(ins.rows[0].id);
         const updCod = await client.query(
@@ -799,7 +803,8 @@ async function verificarCodigoOtpTienda(slug, payload = {}) {
                 telefono_normalizado: vecRow.telefono_normalizado,
                 telefono_display: valWa.display,
                 telefono_verificado_at: vecRow.telefono_verificado_at,
-                es_simulacion: Boolean(vecRow.es_simulacion)
+                es_simulacion: Boolean(vecRow.es_simulacion),
+                saldo_custodia_lamda: Number(vecRow.saldo_custodia_lamda || 0)
             },
             domicilios_libreta: []
         };

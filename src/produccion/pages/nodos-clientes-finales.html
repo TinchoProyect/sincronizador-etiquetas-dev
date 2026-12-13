@@ -330,6 +330,7 @@
             <option value="CON_DEUDA">Con pendiente / saldo deudor</option>
             <option value="CON_CORTESIAS">Con cortesías</option>
             <option value="MULTI_NODO">Multi-Nodo (2+ tiendas)</option>
+            <option value="EN_MODO_PRUEBA">Validados en Modo Prueba</option>
           </select>
         </div>
         <div class="field-grp">
@@ -617,19 +618,24 @@
               <td>
                 ${fichas.map(f => {
                   const col = f.nodo_color_primario || '#4f46e5';
+                  const saldoRealF = Number(f.saldo_actual_real ?? f.saldo_actual ?? 0);
+                  const favorF = Number(f.saldo_custodia_lamda || 0);
+                  const simsF = Number(f.pedidos_simulacion || 0);
                   return `
                     <div class="subficha-card" style="border-left:3px solid ${esc(col)};">
                       <div>
                         <span class="nodo-badge" style="background:${esc(col)}18; color:${esc(col)}; border:1px solid ${esc(col)}40;">
                           🛍️ ${esc(f.nodo_nombre_marca)}
                         </span>
+                        ${f.nodo_modo_prueba || simsF > 0 ? `<span class="pill-stat" style="background:#fef3c7;color:#92400e;margin-left:4px;">🧪 Modo Prueba${simsF > 0 ? ` · ${simsF} ensayo(s)` : ''}</span>` : ''}
+                        ${favorF > 0.009 ? `<span class="pill-stat" style="background:#dcfce7;color:#166534;margin-left:4px;">💰 A favor: ${fmtMoney(favorF)}</span>` : ''}
                         <span style="font-size:0.76rem; color:#475569; margin-left:6px;">
                           ${f.pedidos_pagados} pag. · ${f.pedidos_cortesia} cort. · PVP ${fmtMoney(f.volumen_pvp_confirmado)}
                         </span>
                         <div style="font-size:0.74rem; color:#64748b; margin-top:3px;">
-                          Cust. LAMDA: <strong>${fmtMoney(f.saldo_custodia_lamda)}</strong> ·
+                          Cust. LAMDA: <strong>${fmtMoney(favorF)}</strong> ·
                           Cust. Gestor: <strong>${fmtMoney(f.saldo_custodia_gestor)}</strong> ·
-                          Neto Nodo: <strong>${fmtMoney(f.saldo_actual)}</strong>
+                          Neto Real: <strong>${fmtMoney(saldoRealF)}</strong>
                         </div>
                       </div>
                       <button type="button" class="btn-ficha" onclick="abrirFicha(${Number(f.vecino_id)})">Ver ficha (${esc(f.nodo_nombre_marca)})</button>
@@ -669,11 +675,16 @@
         const col = r.nodo_color_primario || '#4f46e5';
         const otros = Array.isArray(r.otros_nodos) ? r.otros_nodos : [];
         const domTxt = r.dom_pred_direccion || r.direccion_calle || 'Sin domicilio cargado';
+        const saldoReal = Number(r.saldo_actual_real ?? r.saldo_actual ?? 0);
+        const custLamda = Number(r.saldo_custodia_lamda || 0);
+        const cantSim = Number(r.pedidos_simulacion || 0);
+        const enPrueba = Boolean(r.nodo_modo_prueba) || cantSim > 0;
         return `
           <tr>
             <td>
               <div style="font-weight:800; color:#0f172a;">${esc(r.nombre_completo)}</div>
               <div style="font-size:0.75rem; color:#64748b;">${esc(r.codigo_vecino)}</div>
+              ${enPrueba ? `<div style="margin-top:3px;"><span class="pill-stat" style="background:#fef3c7; color:#92400e;">🧪 Modo Prueba${cantSim > 0 ? ` · ${cantSim} ensayo(s)` : ''}</span></div>` : ''}
               ${otros.length > 0 ? `
                 <div class="multi-badge">🔗 También en: ${otros.map(o => esc(o.nombre_marca)).join(', ')}</div>
               ` : ''}
@@ -712,10 +723,11 @@
               </div>
             </td>
             <td style="text-align:right; white-space:nowrap;">
-              <div style="font-weight:800; color:${Number(r.saldo_actual) > 0 ? '#15803d' : (Number(r.saldo_actual) < 0 ? '#b91c1c' : '#475569')};">
-                ${fmtMoney(r.saldo_actual)}
+              ${custLamda > 0.009 ? `<div style="margin-bottom:3px;"><span class="pill-stat" style="background:#dcfce7; color:#166534;">💰 A favor: ${fmtMoney(custLamda)}</span></div>` : ''}
+              <div style="font-weight:800; color:${saldoReal < -0.009 ? '#15803d' : (saldoReal > 0.009 ? '#b91c1c' : '#475569')};">
+                ${fmtMoney(saldoReal)}
               </div>
-              <div style="font-size:0.73rem; color:#64748b;">LAMDA: ${fmtMoney(r.saldo_custodia_lamda)}</div>
+              <div style="font-size:0.73rem; color:#64748b;">LAMDA: ${fmtMoney(custLamda)}</div>
               <div style="font-size:0.73rem; color:#64748b;">Gestor: ${fmtMoney(r.saldo_custodia_gestor)}</div>
             </td>
             <td style="text-align:center;">
@@ -805,11 +817,19 @@
         </div>
 
         <div class="drawer-sec">
-          <h3><span>💳 Saldos en ${esc(c.nodo_nombre_marca)}</span></h3>
+          <h3>
+            <span>💳 Saldos en ${esc(c.nodo_nombre_marca)}</span>
+            ${c.nodo_modo_prueba ? '<span class="pill-stat" style="background:#fef3c7;color:#92400e;">🧪 Nodo en Modo Prueba</span>' : ''}
+          </h3>
+          ${Number(c.saldo_custodia_lamda || 0) > 0.009 ? `
+            <div style="margin-bottom:10px; padding:9px 12px; border-radius:8px; background:#f0fdf4; border:1px solid #86efac; color:#166534; font-size:0.82rem; font-weight:700;">
+              💰 <strong>Saldo Real a Favor en Custodia LAMDA: ${fmtMoney(c.saldo_custodia_lamda)}</strong> — Protegido ante el paso a ACTIVO y disponible para aplicar en Tienda.
+            </div>
+          ` : ''}
           <div class="saldos-3col">
-            <div class="saldo-box">
-              <div class="lbl">Custodia LAMDA</div>
-              <div class="val">${fmtMoney(c.saldo_custodia_lamda)}</div>
+            <div class="saldo-box" style="${Number(c.saldo_custodia_lamda || 0) > 0.009 ? 'background:#f0fdf4; border-color:#86efac;' : ''}">
+              <div class="lbl">Custodia LAMDA (A Favor)</div>
+              <div class="val" style="color:${Number(c.saldo_custodia_lamda || 0) > 0.009 ? '#15803d' : '#0f172a'};">${fmtMoney(c.saldo_custodia_lamda)}</div>
             </div>
             <div class="saldo-box">
               <div class="lbl">Custodia Gestor</div>
@@ -817,7 +837,7 @@
             </div>
             <div class="saldo-box" style="background:#eff6ff; border-color:#bfdbfe;">
               <div class="lbl">Saldo Neto del Nodo</div>
-              <div class="val" style="color:${Number(c.saldo_actual) > 0 ? '#15803d' : (Number(c.saldo_actual) < 0 ? '#b91c1c' : '#0f172a')};">${fmtMoney(c.saldo_actual)}</div>
+              <div class="val" style="color:${Number(c.saldo_actual) < -0.009 ? '#15803d' : (Number(c.saldo_actual) > 0.009 ? '#b91c1c' : '#0f172a')};">${fmtMoney(c.saldo_actual)}</div>
             </div>
           </div>
         </div>
@@ -861,7 +881,7 @@
                     const urlPdfB2c = pid ? resolveModuleUrl(`http://localhost:3003/pages/imprimir-presupuesto.html?id=${pid}&vista=nodo_vecino_b2c`, `/gw/3003/pages/imprimir-presupuesto.html?id=${pid}&vista=nodo_vecino_b2c`) : '';
                     return `
                       <tr>
-                        <td><strong>${esc(p.codigo_pedido)}</strong><div style="font-size:0.72rem;color:#64748b;">${esc(p.modalidad_entrega)}</div></td>
+                        <td><strong>${esc(p.codigo_pedido)}</strong>${p.es_simulacion ? ' <span class="pill-stat" style="background:#fef3c7;color:#92400e;">🧪 SIMULACIÓN</span>' : ''}<div style="font-size:0.72rem;color:#64748b;">${esc(p.modalidad_entrega)}</div></td>
                         <td>${fmtFecha(p.created_at)}</td>
                         <td>${stBadge}<div style="font-size:0.72rem;color:#64748b;">${esc(p.estado_operativo)}</div></td>
                         <td style="text-align:right;font-weight:700;">${fmtMoney(p.total_vecino)}</td>
@@ -889,7 +909,7 @@
                 <tbody>
                   ${movs.map(m => `
                     <tr>
-                      <td>${fmtFecha(m.created_at)}</td>
+                      <td><strong>${fmtFecha(m.created_at)}</strong>${m.es_simulacion ? '<div><span class="pill-stat" style="background:#fef3c7;color:#92400e;">🧪 SIMULACIÓN</span></div>' : ''}</td>
                       <td><strong>${esc(m.tipo_movimiento)}</strong><div style="color:#64748b;">${esc(m.concepto || m.referencia_externa || '')}</div></td>
                       <td><span class="pill-stat" style="background:#f1f5f9;color:#334155;">${esc(m.custodia_origen)}</span></td>
                       <td>${esc(m.estado_imputacion)}</td>

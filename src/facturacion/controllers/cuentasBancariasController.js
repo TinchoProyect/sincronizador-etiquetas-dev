@@ -9,6 +9,10 @@ const {
     obtenerOCrearCuentaPrincipalBunker
 } = require('../../shared/nodosCuentaUnificadaHelper');
 
+function getNodosBarrialesService() {
+    return require('../../produccion/services/nodosBarrialesService');
+}
+
 
 /**
  * Obtiene el listado de todas las cuentas bancarias registradas
@@ -228,6 +232,27 @@ async function listarMovimientos(req, res, next) {
                 }
             }
         }
+
+        // Enriquecer con vínculos y sugerencias del canal Tiendas Nodos (sin perder retrocompatibilidad B2B)
+        try {
+            const nodosSvc = getNodosBarrialesService();
+            const mapaNodos = await nodosSvc.obtenerMapaVinculosYSugerenciasNodosParaMovimientos(resultado.rows);
+            for (const row of resultado.rows) {
+                const mid = Number(row.id);
+                const vincNodo = mapaNodos.vinculos.get(mid) || null;
+                row.vinculo_nodo = vincNodo;
+                row.sugerencia_nodo = vincNodo ? null : (mapaNodos.sugerencias.get(mid) || null);
+                if (vincNodo) {
+                    row.sugerencia_cliente = null;
+                }
+            }
+        } catch (errNodosMov) {
+            console.warn('⚠️ [BANCARIO-CONTROLLER] No se pudo enriquecer vínculos de Nodos:', errNodosMov.message);
+            for (const row of resultado.rows) {
+                row.vinculo_nodo = null;
+                row.sugerencia_nodo = null;
+            }
+        }
         
         // Obtener el total general de movimientos sin filtrar para esta cuenta
         const totalCountRes = await pool.query('SELECT COUNT(*) FROM public.fin_movimientos_bancarios WHERE cuenta_id = $1', [cuentaId]);
@@ -384,6 +409,42 @@ async function vincularCliente(req, res, next) {
         
         const movimiento = checkMov.rows[0];
         const clienteIdAnterior = movimiento.cliente_id;
+
+        // Guardia mutua anti-doble-acreditación con el canal Tiendas Nodos
+        const [chkCobroNodo, chkCustodiaNodo] = await Promise.all([
+            dbClient.query(
+                `SELECT cb.id, npv.codigo_pedido, nm.nombre_marca
+                 FROM public.nodos_pedidos_cobros_banco cb
+                 JOIN public.nodos_pedidos_vecinos npv ON npv.id = cb.pedido_id
+                 JOIN public.nodos_maestro nm ON nm.id = cb.nodo_id
+                 WHERE cb.movimiento_bancario_id = $1::int
+                 LIMIT 1`,
+                [movimientoId]
+            ),
+            dbClient.query(
+                `SELECT nvcc.id, nv.nombre_completo, nm.nombre_marca
+                 FROM public.nodos_vecinos_movimientos_cc nvcc
+                 JOIN public.nodos_vecinos nv ON nv.id = nvcc.vecino_id
+                 JOIN public.nodos_maestro nm ON nm.id = nvcc.nodo_id
+                 WHERE nvcc.referencia_externa = $1
+                   AND nvcc.tipo_movimiento = 'CREDITO_SALDO_FAVOR_BANCO'
+                   AND COALESCE(nvcc.estado_imputacion, 'APLICADO') = 'APLICADO'
+                   AND COALESCE(nvcc.es_simulacion, false) = false
+                 LIMIT 1`,
+                [`GALICIA-MOV-${movimientoId}`]
+            )
+        ]);
+        if (chkCobroNodo.rows.length > 0 || chkCustodiaNodo.rows.length > 0) {
+            await dbClient.query('ROLLBACK');
+            const refDet = chkCobroNodo.rows[0]
+                ? `Pedido #${chkCobroNodo.rows[0].codigo_pedido} (${chkCobroNodo.rows[0].nombre_marca})`
+                : `Saldo a favor de ${chkCustodiaNodo.rows[0].nombre_completo} (${chkCustodiaNodo.rows[0].nombre_marca})`;
+            return res.status(409).json({
+                success: false,
+                code: 'MOVIMIENTO_YA_VINCULADO_NODO',
+                error: `Este movimiento bancario ya fue conciliado en Tienda Nodo (${refDet}). Desvinculalo primero desde su vínculo de Nodo si necesitás reasignarlo.`
+            });
+        }
         
         // 2. Si el movimiento ya estaba vinculado (y se está desvinculando, cambiando de cliente o re-vinculando con modoFinanciacion), deshacer afectación previa
         if (clienteIdAnterior && (clienteIdAnterior !== clienteId || modoFinanciacion)) {
@@ -1526,6 +1587,80 @@ async function verificarEstadoIA(req, res, next) {
     }
 }
 
+async function listarOpcionesNodos(req, res, next) {
+    try {
+        const data = await getNodosBarrialesService().listarOpcionesVinculacionNodosParaBanco();
+        res.json({ success: true, data });
+    } catch (error) {
+        console.error('❌ [BANCARIO-CONTROLLER] Error al listar opciones de Tiendas Nodos:', error.message);
+        next(error);
+    }
+}
+
+async function vincularMovimientoANodo(req, res, next) {
+    try {
+        const movimientoId = parseInt(req.params.id, 10);
+        const body = req.body || {};
+        const modo = String(body.modo || (body.pedido_id ? 'PEDIDO' : 'SALDO_FAVOR')).trim().toUpperCase();
+        const nodosSvc = getNodosBarrialesService();
+
+        if (modo === 'PEDIDO') {
+            const pedidoId = parseInt(body.pedido_id, 10);
+            if (!Number.isInteger(pedidoId) || pedidoId <= 0) {
+                return res.status(400).json({ success: false, error: 'Indicá el pedido real de Tienda Nodo a imputar.' });
+            }
+            const resConc = await nodosSvc.conciliarMovimientoBancarioAPedidoNodo({
+                responsable: body.responsable || 'Cuentas Bancarias LAMDA',
+                imputaciones: [
+                    {
+                        pedido_id: pedidoId,
+                        movimiento_bancario_id: movimientoId,
+                        aviso_pago_id: body.aviso_pago_id || null,
+                        monto_aplicado: body.monto_aplicado
+                    }
+                ]
+            });
+            return res.json({ success: true, data: resConc });
+        }
+
+        const vecinoId = parseInt(body.vecino_id, 10);
+        if (!Number.isInteger(vecinoId) || vecinoId <= 0) {
+            return res.status(400).json({ success: false, error: 'Indicá el cliente final del Nodo a acreditar.' });
+        }
+        const resCust = await nodosSvc.acreditarSaldoFavorVecinoDesdeBanco({
+            movimiento_bancario_id: movimientoId,
+            vecino_id: vecinoId,
+            monto_aplicado: body.monto_aplicado,
+            responsable: body.responsable || 'Cuentas Bancarias LAMDA'
+        });
+        return res.json({ success: true, data: resCust });
+    } catch (error) {
+        const status = error.statusCode || 400;
+        console.error('❌ [BANCARIO-CONTROLLER] Error al vincular movimiento a Nodo:', error.message);
+        return res.status(status).json({
+            success: false,
+            code: error.code || undefined,
+            error: error.message
+        });
+    }
+}
+
+async function desvincularMovimientoDeNodo(req, res, next) {
+    try {
+        const movimientoId = parseInt(req.params.id, 10);
+        const data = await getNodosBarrialesService().desvincularMovimientoBancarioNodo(movimientoId);
+        return res.json({ success: true, data });
+    } catch (error) {
+        const status = error.statusCode || 400;
+        console.error('❌ [BANCARIO-CONTROLLER] Error al desvincular movimiento de Nodo:', error.message);
+        return res.status(status).json({
+            success: false,
+            code: error.code || undefined,
+            error: error.message
+        });
+    }
+}
+
 module.exports = {
     listarCuentas,
     listarMovimientos,
@@ -1535,5 +1670,8 @@ module.exports = {
     listarCheques,
     vincularCheque,
     desvincularCheque,
-    verificarEstadoIA
+    verificarEstadoIA,
+    listarOpcionesNodos,
+    vincularMovimientoANodo,
+    desvincularMovimientoDeNodo
 };
