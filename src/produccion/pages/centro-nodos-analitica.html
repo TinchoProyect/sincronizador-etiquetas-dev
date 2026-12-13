@@ -6,6 +6,9 @@
   <title>Centro de Nodos — Sistema LAMDA</title>
   <script src="/lamda-cloud-runtime.js"></script>
   <script src="/shared/apariencia-tienda-schema.js?v=apariencia_v2"></script>
+  <script src="/shared/geo-poligono-helper.js?v=cobertura_v1"></script>
+  <script src="/shared/cobertura-barrial-helper.js?v=cobertura_v1"></script>
+  <script src="/shared/cobertura-barrial-editor.js?v=cobertura_v1"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <style>
@@ -3270,12 +3273,12 @@
       const canvas = document.getElementById('abm-centro-leaflet-map');
       if (!canvas || !window.L) return;
       if (CSTATE.abmDraft?.leafletMap) {
-        try { CSTATE.abmDraft.leafletMap.remove(); } catch (_) {}
+        try { CSTATE.abmDraft.leafletMap.stop(); CSTATE.abmDraft.leafletMap.off(); CSTATE.abmDraft.leafletMap.remove(); } catch (_) {}
       }
       const hasCoords = Number.isFinite(Number(latIni)) && Number.isFinite(Number(lngIni)) && Number(latIni) !== 0;
       const lat = hasCoords ? Number(latIni) : -34.92145;
       const lng = hasCoords ? Number(lngIni) : -57.95453;
-      const map = L.map(canvas).setView([lat, lng], hasCoords ? 15 : 12);
+      const map = L.map(canvas, { zoomAnimation: false, fadeAnimation: false, markerZoomAnimation: false }).setView([lat, lng], hasCoords ? 15 : 12);
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '© OpenStreetMap',
         maxZoom: 19
@@ -3629,6 +3632,14 @@
         brandingTouched: false,
         logoZplConfig: zplCfgIni,
         temaVisual: brandingCargado?.tema_visual || editNodo?.tema_visual || {},
+        configEnvioBarrial: window.CoberturaBarrialHelper
+          ? window.CoberturaBarrialHelper.normalizarConfigEnvioBarrial(
+              (brandingCargado?.config_envio_barrial && Object.keys(brandingCargado.config_envio_barrial).length > 0)
+                ? brandingCargado.config_envio_barrial
+                : (editNodo?.config_envio_barrial || {}),
+              editNodo || {}
+            )
+          : (brandingCargado?.config_envio_barrial || editNodo?.config_envio_barrial || {}),
         leafletMap: null,
         leafletMarker: null,
         geoResultados: []
@@ -3894,6 +3905,26 @@
           </div>
 
           <div id="abm-centro-barrial-fields" style="display:none;"></div>
+
+          <div id="abm-cobertura-barrial-box" data-testid="abm-cobertura-barrial-box" style="display:${modBase.reparto_zonal ? 'block' : 'none'}; background:#f0fdf4; border:1.5px solid #86efac; border-radius:12px; padding:12px 14px; margin-bottom:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+              <div>
+                <div style="font-size:0.82rem; font-weight:900; color:#166534;">🗺️ Zona de Cobertura de Reparto Barrial (<code>config_envio_barrial</code>)</div>
+                <div id="abm-cob-barrial-resumen" style="font-size:0.78rem; font-weight:700; color:#1e293b; margin-top:3px;">
+                  ${(() => {
+                    const hCob = window.CoberturaBarrialHelper;
+                    const resCob = hCob ? hCob.resumirConfigCoberturaBarrial(CSTATE.abmDraft.configEnvioBarrial, editNodo || {}) : { resumen_corto: 'Sin límite geográfico' };
+                    return esc(resCob.resumen_corto + (resCob.detalle_extendida ? ` · ${resCob.detalle_extendida}` : ''));
+                  })()}
+                </div>
+              </div>
+              <button type="button" class="btn" id="btn-abm-abrir-cobertura" data-testid="btn-abm-abrir-cobertura"
+                style="padding:7px 12px; font-size:0.79rem; background:#15803d; color:#fff; border:none;"
+                onclick="abrirEditorCoberturaAbmCentro()">
+                🗺️ Configurar zona barrial en mapa
+              </button>
+            </div>
+          </div>
 
           <div style="background:#f8fafc; border:1px solid var(--border); border-radius:12px; padding:12px 14px; margin-bottom:12px;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
@@ -5264,9 +5295,11 @@
       const modRep = Boolean(document.getElementById('abm-mod-reparto_zonal')?.checked);
       const modPaq = Boolean(document.getElementById('abm-mod-envio_paqueteria')?.checked);
       const barrialBox = document.getElementById('abm-centro-barrial-fields');
+      const cobBarrialBox = document.getElementById('abm-cobertura-barrial-box');
       const localBox = document.getElementById('abm-centro-retiro-local-box');
       const paqBox = document.getElementById('abm-centro-paqueteria-box');
       if (barrialBox) barrialBox.style.display = (modRet || modRep) ? 'grid' : 'none';
+      if (cobBarrialBox) cobBarrialBox.style.display = modRep ? 'block' : 'none';
       if (localBox) localBox.style.display = modRet ? 'block' : 'none';
       if (paqBox) paqBox.style.display = modPaq ? 'block' : 'none';
       const modBloqEfec = Boolean(document.getElementById('abm-mod-bloquear_efectivo_gestor')?.checked);
@@ -5279,6 +5312,33 @@
           chkEfec.disabled = false;
         }
       }
+    }
+
+    function abrirEditorCoberturaAbmCentro() {
+      if (!window.CoberturaBarrialEditor || !CSTATE.abmDraft) return;
+      const nodoRef = {
+        nombre_marca: document.getElementById('abm-centro-marca')?.value?.trim() || 'Nodo',
+        barrio_zona: document.getElementById('abm-centro-barrio')?.value?.trim() || '',
+        latitud: Number(document.getElementById('abm-centro-latitud')?.value || 0) || -35.002103,
+        longitud: Number(document.getElementById('abm-centro-longitud')?.value || 0) || -58.005906,
+        cargo_envio_barrial: Number(document.getElementById('abm-centro-cargo-barrial')?.value || 0)
+      };
+      window.CoberturaBarrialEditor.openModal({
+        configActual: CSTATE.abmDraft.configEnvioBarrial || {},
+        nodoInfo: nodoRef,
+        modoAdmin: true,
+        bloqueadoGestor: false,
+        geocoderUrl: '/api/produccion/nodos/geocodificar-ar',
+        onSave: (nuevaCfg) => {
+          CSTATE.abmDraft.configEnvioBarrial = nuevaCfg;
+          const lbl = document.getElementById('abm-cob-barrial-resumen');
+          if (lbl && window.CoberturaBarrialHelper) {
+            const res = window.CoberturaBarrialHelper.resumirConfigCoberturaBarrial(nuevaCfg, nodoRef);
+            lbl.textContent = res.resumen_corto + (res.detalle_extendida ? ` · ${res.detalle_extendida}` : '') + (nuevaCfg.bloquear_edicion_gestor ? ' · 🔒 Bloqueado al Gestor' : '');
+          }
+          return true;
+        }
+      });
     }
 
     function onCambioPerfilOperativoCentro(nuevoPerfil) {
@@ -5475,6 +5535,7 @@
         barrio_zona: document.getElementById('abm-centro-barrio')?.value?.trim() || '',
         direccion_retiro: document.getElementById('abm-centro-direccion')?.value?.trim() || '',
         cargo_envio_barrial: Number(document.getElementById('abm-centro-cargo-barrial')?.value || 0),
+        config_envio_barrial: CSTATE.abmDraft?.configEnvioBarrial || undefined,
         margen_gestor_default_pct: Number(document.getElementById('abm-centro-margen')?.value || 28),
         alicuota_iva_margen_pct: Number(document.getElementById('abm-centro-iva-margen')?.value ?? 21),
         alicuota_iibb_margen_pct: Number(document.getElementById('abm-centro-iibb-margen')?.value ?? 4),

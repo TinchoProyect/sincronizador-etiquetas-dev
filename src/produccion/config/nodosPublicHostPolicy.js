@@ -62,7 +62,7 @@ const PUBLIC_NODOS_API_ALLOWLIST = [
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/propuestas(?:-combos)?\/\d+\/anular\/?$/i, scope: 'GESTOR_TOKEN' },
 
     // Configuración, Catálogo, Compradores y Logística del Gestor
-    { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/(?:config-logistica|perfil-contacto|config-empaque|apariencia-tienda)\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/(?:config-logistica|perfil-contacto|config-empaque|apariencia-tienda|cobertura-barrial)\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/apariencia-tienda\/revertir\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/video-bienvenida\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/video-bienvenida\/estado\/?$/i, scope: 'GESTOR_TOKEN' },

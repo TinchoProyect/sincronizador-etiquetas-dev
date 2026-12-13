@@ -78,6 +78,7 @@ const combosCompuestosService = require('./combosCompuestosService');
 const nodosRutasMaestrasService = require('./nodosRutasMaestrasService');
 const FranjaHelper = require('../../shared/franjaHorariaHelper');
 const aparienciaSchema = require('../../shared/aparienciaTiendaSchema');
+const coberturaBarrialHelper = require('../../shared/coberturaBarrialHelper');
 const libretaDomiciliosService = require('./nodosLibretaDomiciliosService');
 const jerarquiaBunkerHelper = require('../../shared/jerarquiaBunkerHelper');
 const { registrarMovimientoIngrediente } = require('../controllers/ingredientesMovimientos');
@@ -6520,7 +6521,8 @@ async function ejecutarMigracionEsquemaNodosBarriales(runner = null, opciones = 
                 ON public.presupuestos_empaques_insumos (ingrediente_id);
 
             ALTER TABLE public.nodos_maestro
-                ADD COLUMN IF NOT EXISTS config_empaque JSONB NOT NULL DEFAULT '{}'::jsonb;
+                ADD COLUMN IF NOT EXISTS config_empaque JSONB NOT NULL DEFAULT '{}'::jsonb,
+                ADD COLUMN IF NOT EXISTS config_envio_barrial JSONB NOT NULL DEFAULT '{}'::jsonb;
 
             ALTER TABLE public.nodos_pedidos_vecinos
                 ADD COLUMN IF NOT EXISTS empaque_modalidad VARCHAR(30),
@@ -8764,7 +8766,7 @@ async function obtenerEstadoCompletoNodos(opciones = {}) {
            nm.alicuota_iva_margen_pct, nm.alicuota_iibb_margen_pct, nm.cobro_efectivo_entrega,
            nm.config_ventanas_corte, nm.mostrar_ingredientes_tienda, nm.color_primario, nm.activo,
            nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local,
-           nm.config_empaque,
+           nm.config_empaque, nm.config_envio_barrial,
            nm.diccionario_textos, nm.plantilla_origen_id, nm.tema_visual, nm.logo_zpl_config,
            (nm.logo_original_base64 IS NOT NULL AND LENGTH(nm.logo_original_base64) > 0) AS tiene_logo_imagen,
            (nm.logo_zpl_gfa IS NOT NULL AND LENGTH(nm.logo_zpl_gfa) > 0) AS tiene_logo_zpl`;
@@ -9383,6 +9385,23 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
             }
         }
 
+        let configEnvioBarrialEfectivo = (existenteRow?.config_envio_barrial && typeof existenteRow.config_envio_barrial === 'object' && !Array.isArray(existenteRow.config_envio_barrial))
+            ? coberturaBarrialHelper.normalizarConfigEnvioBarrial(existenteRow.config_envio_barrial, existenteRow)
+            : {};
+        if (payload.config_envio_barrial !== undefined) {
+            const valCobAdmin = coberturaBarrialHelper.validarConfigEnvioBarrialParaGuardar(payload.config_envio_barrial, {
+                latitud: Number.isFinite(latVal) ? latVal : existenteRow?.latitud,
+                longitud: Number.isFinite(lngVal) ? lngVal : existenteRow?.longitud,
+                barrio_zona: payload.barrio_zona ?? existenteRow?.barrio_zona
+            });
+            if (!valCobAdmin.ok) {
+                const errCobAdm = new Error(valCobAdmin.error || 'La zona de cobertura barrial no es válida.');
+                errCobAdm.statusCode = 400;
+                throw errCobAdm;
+            }
+            configEnvioBarrialEfectivo = valCobAdmin.config;
+        }
+
         let nodoGuardado;
         if (idExistente) {
             const upd = await client.query(
@@ -9439,6 +9458,7 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     cliente_operativo_id = $51,
                     config_empaque = $52::jsonb,
                     modo_vidriera_tienda = $53,
+                    config_envio_barrial = $54::jsonb,
                     updated_at = NOW()
                 WHERE id = $32
                 RETURNING *`,
@@ -9504,7 +9524,8 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     listaPrecioBunkerIdEfectiva,
                     clienteOperativo.cliente_operativo_id,
                     JSON.stringify(configEmpaqueEfectivo),
-                    modoVidrieraEfectivo
+                    modoVidrieraEfectivo,
+                    JSON.stringify(configEnvioBarrialEfectivo || {})
                 ]
             );
             nodoGuardado = upd.rows[0];
@@ -9577,9 +9598,9 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     bajada_marca, slug_historico, tema_visual,
                     perfil_operativo, modulos_activos, config_paqueteria, diccionario_textos, plantilla_origen_id,
                     alicuota_iva_margen_pct, alicuota_iibb_margen_pct, cobro_efectivo_entrega, config_retiro_local,
-                    config_perfil_publico, lista_precio_bunker_id, cliente_operativo_id, config_empaque, modo_vidriera_tienda
+                    config_perfil_publico, lista_precio_bunker_id, cliente_operativo_id, config_empaque, modo_vidriera_tienda, config_envio_barrial
                 ) VALUES (
-                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$38,$14,$15,$16,$17,$18,$19,$32,$33,$34,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$35,$36,$37::jsonb,$39,$40::jsonb,$41::jsonb,$42::jsonb,$43,$44,$45,$46,$47::jsonb,$48::jsonb,$49,$50,$51::jsonb,$52
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$38,$14,$15,$16,$17,$18,$19,$32,$33,$34,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$35,$36,$37::jsonb,$39,$40::jsonb,$41::jsonb,$42::jsonb,$43,$44,$45,$46,$47::jsonb,$48::jsonb,$49,$50,$51::jsonb,$52,$53::jsonb
                 ) RETURNING *`,
                 [
                     codigoNodo,
@@ -9642,7 +9663,8 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     listaPrecioBunkerIdEfectiva,
                     clienteOperativo.cliente_operativo_id,
                     JSON.stringify(configEmpaqueEfectivo),
-                    modoVidrieraEfectivo
+                    modoVidrieraEfectivo,
+                    JSON.stringify(configEnvioBarrialEfectivo || {})
                 ]
             );
             nodoGuardado = ins.rows[0];
@@ -13566,6 +13588,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
     const modoVidrieraNodo = normalizarModoVidrieraTienda(nodo.modo_vidriera_tienda);
     const configVideoBienvenidaNodo = normalizarConfigVideoBienvenida(nodo.config_video_bienvenida);
     const configPerfilGestorNodo = normalizarConfigPerfilPublico(nodo.config_perfil_publico);
+    const configEnvioBarrialNodo = coberturaBarrialHelper.normalizarConfigEnvioBarrial(nodo.config_envio_barrial, nodo);
     const perfilPublicoTienda = construirPerfilContactoPublicoTienda(nodo);
     const aparienciaTiendaNodo = aparienciaSchema.resolverAparienciaTiendaNodo({
         ...nodo,
@@ -13636,6 +13659,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             config_retiro_local: configRetiroLocalNodo,
             config_video_bienvenida: configVideoBienvenidaNodo,
             config_perfil_publico: configPerfilGestorNodo,
+            config_envio_barrial: configEnvioBarrialNodo,
             nombre_contacto_efectivo: perfilPublicoTienda.nombre_contacto_efectivo,
             whatsapp_tienda_efectivo: perfilPublicoTienda.whatsapp_tienda_efectivo,
             diccionario_textos: diccionarioTextosNodo,
@@ -13688,6 +13712,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             config_retiro_local: configRetiroLocalNodo,
             config_video_bienvenida: configVideoBienvenidaPublico,
             config_perfil_publico: perfilPublicoTienda,
+            config_envio_barrial: configEnvioBarrialNodo,
             diccionario_textos: diccionarioTextosNodo,
             permitir_envio_barrial: puedeRepartoPropio,
             permitir_retiro_nodo: puedeRetiroNodo,
@@ -14002,6 +14027,34 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
         });
     }
 
+    const configCobBarrialPrev = coberturaBarrialHelper.normalizarConfigEnvioBarrial(actual.config_envio_barrial, actual);
+    let configCobBarrialNueva = actual.config_envio_barrial || {};
+    if (payload.config_envio_barrial !== undefined) {
+        if (configCobBarrialPrev.bloquear_edicion_gestor) {
+            const errBloqCob = new Error('La zona geográfica del reparto está administrada por LAMDA y no puede editarse desde este panel.');
+            errBloqCob.statusCode = 403;
+            errBloqCob.code = 'COBERTURA_BARRIAL_BLOQUEADA_ADMIN';
+            throw errBloqCob;
+        }
+        const valCobGestor = coberturaBarrialHelper.validarConfigEnvioBarrialParaGuardar(
+            {
+                ...(payload.config_envio_barrial && typeof payload.config_envio_barrial === 'object' ? payload.config_envio_barrial : {}),
+                bloquear_edicion_gestor: false
+            },
+            {
+                latitud: actual.latitud,
+                longitud: actual.longitud,
+                barrio_zona: payload.barrio_zona ?? actual.barrio_zona
+            }
+        );
+        if (!valCobGestor.ok) {
+            const errCob = new Error(valCobGestor.error || 'La configuración de zona de cobertura no es válida.');
+            errCob.statusCode = 400;
+            throw errCob;
+        }
+        configCobBarrialNueva = { ...valCobGestor.config, bloquear_edicion_gestor: false };
+    }
+
     const upd = await db.query(
         `UPDATE public.nodos_maestro SET
             nombre_marca = COALESCE($1, nombre_marca),
@@ -14032,6 +14085,7 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
                 WHEN $26::jsonb IS NOT NULL THEN jsonb_set(COALESCE(tema_visual, '{}'::jsonb), '{apariencia}', $26::jsonb, true)
                 ELSE tema_visual
             END,
+            config_envio_barrial = $27::jsonb,
             updated_at = NOW()
          WHERE id = $13
          RETURNING *`,
@@ -14061,7 +14115,8 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
             JSON.stringify(configVideoNueva),
             permitirTransferencia,
             JSON.stringify(configEmpaqueNueva),
-            aparienciaSyncJson
+            aparienciaSyncJson,
+            JSON.stringify(configCobBarrialNueva || {})
         ]
     );
 
@@ -14070,6 +14125,60 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
     }
 
     return upd.rows[0];
+}
+
+/**
+ * Permite al Gestor actualizar su zona de cobertura geográfica de reparto barrial
+ * (`CoberturaBarrial v1`), respetando el candado `bloquear_edicion_gestor` fijado por LAMDA.
+ */
+async function actualizarCoberturaBarrialGestor(nodoId, payloadCobertura = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const cur = await db.query('SELECT * FROM public.nodos_maestro WHERE id = $1 LIMIT 1', [Number(nodoId)]);
+    if (cur.rows.length === 0) {
+        const err = new Error('Tienda no encontrada.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const actual = cur.rows[0];
+    if (actual.activo === false) {
+        const err = new Error('Esta tienda se encuentra archivada y no puede modificar su zona de cobertura.');
+        err.statusCode = 403;
+        throw err;
+    }
+    const cobPrev = coberturaBarrialHelper.normalizarConfigEnvioBarrial(actual.config_envio_barrial, actual);
+    if (cobPrev.bloquear_edicion_gestor) {
+        const errBloq = new Error('La zona geográfica del reparto está administrada por LAMDA y no puede editarse desde este panel.');
+        errBloq.statusCode = 403;
+        errBloq.code = 'COBERTURA_BARRIAL_BLOQUEADA_ADMIN';
+        throw errBloq;
+    }
+    const rawIn = (payloadCobertura && typeof payloadCobertura.config_envio_barrial === 'object')
+        ? payloadCobertura.config_envio_barrial
+        : payloadCobertura;
+    const val = coberturaBarrialHelper.validarConfigEnvioBarrialParaGuardar(
+        {
+            ...(rawIn && typeof rawIn === 'object' ? rawIn : {}),
+            bloquear_edicion_gestor: false
+        },
+        actual
+    );
+    if (!val.ok) {
+        const errVal = new Error(val.error || 'La zona de cobertura barrial no es válida.');
+        errVal.statusCode = 400;
+        throw errVal;
+    }
+    const cfgFinal = { ...val.config, bloquear_edicion_gestor: false };
+    const upd = await db.query(
+        `UPDATE public.nodos_maestro
+         SET config_envio_barrial = $2::jsonb, updated_at = NOW()
+         WHERE id = $1
+         RETURNING id, config_envio_barrial`,
+        [Number(nodoId), JSON.stringify(cfgFinal)]
+    );
+    return {
+        ok: true,
+        config_envio_barrial: coberturaBarrialHelper.normalizarConfigEnvioBarrial(upd.rows[0]?.config_envio_barrial, actual)
+    };
 }
 
 /**
@@ -15272,11 +15381,65 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
         const embalajePedido = await calcularEmbalajeYVolumenPedido(client, itemsConPesoPedido, postalRaw?.caja_perfil_codigo || null);
         const pesoGramosEstimado = embalajePedido.peso_bruto_gramos;
 
+        // Resolver identidad previa del comprador (bloqueando su fila) ANTES de calcular tarifas/saldos vinculantes
+        const portalTokenReq = String(payload.portal_token || '').trim();
+        const vecPrevRes = await client.query(
+            `SELECT id, direccion_calle, entrecalles_referencia, latitud, longitud, gps_origen, gps_verificado_gestor,
+                    tipo_domicilio, domicilio_tipo_otro, domicilio_calle, domicilio_altura, domicilio_sin_numero,
+                    domicilio_piso_depto, domicilio_entrecalles, domicilio_referencia, domicilios_guardados,
+                    portal_token, portal_token_emitido_at, ultimo_acceso_at, telefono_verificado_at,
+                    pendiente_verificacion_otp, auth_provider, updated_at, created_at,
+                    COALESCE(saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda
+             FROM public.nodos_vecinos
+             WHERE nodo_id = $1::int AND telefono_normalizado = $2
+             LIMIT 1
+             FOR UPDATE`,
+            [nodo.id, telNormVecino]
+        );
+        const vecPrevio = vecPrevRes.rows[0] || null;
+
+        let altaPorFallbackWaOffline = false;
+        if (vecPrevio) {
+            const tokenCoincide = Boolean(
+                portalTokenReq &&
+                vecPrevio.portal_token &&
+                portalTokenReq === String(vecPrevio.portal_token).trim()
+            );
+            const sesionVigente = tokenCoincide && esSesionPortalTokenVigente(vecPrevio);
+            if (!sesionVigente) {
+                const errAuth = new Error(
+                    tokenCoincide
+                        ? 'Tu sesión venció por inactividad. Validá tu WhatsApp con un código de 6 dígitos para continuar.'
+                        : 'Ese WhatsApp ya tiene una cuenta en esta tienda. Ingresá el código de 6 dígitos que enviamos a tu celular para proteger tus datos.'
+                );
+                errAuth.statusCode = 401;
+                errAuth.code = tokenCoincide ? 'SESION_EXPIRADA_OTP_REQUERIDO' : 'OTP_REQUERIDO_CUENTA_EXISTENTE';
+                throw errAuth;
+            }
+        } else if (nodo.otp_requerido_alta !== false) {
+            const dispWa = await nodosAuthOtpService.consultarDisponibilidadWhatsappOtp(payload._otp_test_opts || {});
+            if (dispWa && dispWa.fallback_permitido) {
+                altaPorFallbackWaOffline = true;
+            } else {
+                const errOtpAlta = new Error('Validá tu WhatsApp con el código de 6 dígitos para confirmar tu pedido.');
+                errOtpAlta.statusCode = 401;
+                errOtpAlta.code = 'OTP_REQUERIDO_ALTA';
+                throw errOtpAlta;
+            }
+        }
+
+        let latPedidoFinal = null;
+        let lngPedidoFinal = null;
+        let gpsOrigenPedidoFinal = null;
+        let cambioDireccionEnvio = false;
+
         let cargoEnvioBarrial = 0;
         let costoEnvioCotizadoApi = 0;
         let coberturaFiscalFlete = 0;
         let cotizacionPostalAplicada = null;
         let opcionPostalElegida = null;
+        let evalCobBarrial = null;
+
         if (esPedidoPostal && datosPostalesValidados) {
             cotizacionPostalAplicada = await cotizarEnvioPostalDinamicoInterno(client, nodo, {
                 cp_destino: datosPostalesValidados.cp_destino,
@@ -15348,7 +15511,63 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 coberturaFiscalFlete = guFb.cobertura_fiscal_flete;
             }
         } else if (modalidad === 'ENVIO_BARRIAL') {
-            cargoEnvioBarrial = Number(nodo.cargo_envio_barrial || 0);
+            const coordsBarrialReq = _sanitizarCoordenadasGeo(payload.latitud ?? postalRaw?.latitud, payload.longitud ?? postalRaw?.longitud);
+            const normNuevaDirBarrial = _normalizarTextoDirCoordenadas(direccionBarrialValidada);
+            const normPrevDirBarrial = _normalizarTextoDirCoordenadas(vecPrevio?.direccion_calle || '');
+            const cambioDirBarrial = Boolean(vecPrevio) && (
+                !normNuevaDirBarrial || !normPrevDirBarrial || normNuevaDirBarrial !== normPrevDirBarrial
+            );
+            cambioDireccionEnvio = cambioDirBarrial;
+            if (coordsBarrialReq) {
+                latPedidoFinal = coordsBarrialReq.lat;
+                lngPedidoFinal = coordsBarrialReq.lng;
+                gpsOrigenPedidoFinal = String(payload.gps_origen || postalRaw?.gps_origen || 'VECINO_GPS').trim().slice(0, 30);
+            } else if (!cambioDirBarrial && vecPrevio && vecPrevio.latitud != null && vecPrevio.longitud != null) {
+                const coordsPrev = _sanitizarCoordenadasGeo(vecPrevio.latitud, vecPrevio.longitud);
+                if (coordsPrev) {
+                    latPedidoFinal = coordsPrev.lat;
+                    lngPedidoFinal = coordsPrev.lng;
+                    gpsOrigenPedidoFinal = vecPrevio.gps_verificado_gestor
+                        ? 'GESTOR_VERIFICADO'
+                        : (String(vecPrevio.gps_origen || 'VECINO_PREVIO').slice(0, 30));
+                }
+            }
+            if (latPedidoFinal == null || lngPedidoFinal == null) {
+                const errCoord = new Error('Confirmá la ubicación exacta de tu puerta en el mapa para que el repartidor pueda llegar sin demoras.');
+                errCoord.statusCode = 400;
+                errCoord.code = 'COORDENADAS_ENTREGA_OBLIGATORIAS';
+                throw errCoord;
+            }
+
+            // Validación geográfica vinculante (`CoberturaBarrial v1`) e imposición autoritativa del cargo de envío
+            evalCobBarrial = coberturaBarrialHelper.evaluarCoberturaBarrial(
+                latPedidoFinal,
+                lngPedidoFinal,
+                nodo.config_envio_barrial,
+                {
+                    cargoBase: nodo.cargo_envio_barrial,
+                    subtotalProductos: subtotalProductosVecino,
+                    nodoLat: nodo.latitud,
+                    nodoLng: nodo.longitud,
+                    barrioNombre: nodo.barrio_zona
+                }
+            );
+            if (!evalCobBarrial.permitido || evalCobBarrial.estado === 'FUERA_DE_ZONA') {
+                const msgFuera = evalCobBarrial.mensaje_personalizado ||
+                    `Tu ubicación quedó fuera de la zona de reparto barrial de ${nodo.nombre_marca || 'esta tienda'}. Podés elegir retiro por el punto o ajustar el pin en el mapa.`;
+                const errFueraZonaBarrial = new Error(msgFuera);
+                errFueraZonaBarrial.statusCode = 422;
+                errFueraZonaBarrial.code = 'FUERA_DE_ZONA_BARRIAL';
+                errFueraZonaBarrial.detalle = {
+                    ...evalCobBarrial,
+                    alternativas: {
+                        permitir_retiro_nodo: puedeRetiro,
+                        permitir_encomienda: puedeEncomienda
+                    }
+                };
+                throw errFueraZonaBarrial;
+            }
+            cargoEnvioBarrial = Number(evalCobBarrial.cargo_efectivo || 0);
         }
         const esCapturaAbiertaLocal = Boolean(esPedidoPostal && opcionPostalElegida?.es_captura_abierta);
         const esRutaMaestraLocal = Boolean(esPedidoPostal && opcionPostalElegida?.es_ruta_local_programada && opcionPostalElegida?.ruta_maestra_id);
@@ -15458,52 +15677,6 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
             ? String(payload.gps_origen || postalRaw?.gps_origen || 'VECINO_GPS').trim().slice(0, 30)
             : null;
 
-        const portalTokenReq = String(payload.portal_token || '').trim();
-        const vecPrevRes = await client.query(
-            `SELECT id, direccion_calle, entrecalles_referencia, latitud, longitud, gps_origen, gps_verificado_gestor,
-                    tipo_domicilio, domicilio_tipo_otro, domicilio_calle, domicilio_altura, domicilio_sin_numero,
-                    domicilio_piso_depto, domicilio_entrecalles, domicilio_referencia, domicilios_guardados,
-                    portal_token, portal_token_emitido_at, ultimo_acceso_at, telefono_verificado_at,
-                    pendiente_verificacion_otp, auth_provider, updated_at, created_at,
-                    COALESCE(saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda
-             FROM public.nodos_vecinos
-             WHERE nodo_id = $1::int AND telefono_normalizado = $2
-             LIMIT 1
-             FOR UPDATE`,
-            [nodo.id, telNormVecino]
-        );
-        const vecPrevio = vecPrevRes.rows[0] || null;
-
-        let altaPorFallbackWaOffline = false;
-        if (vecPrevio) {
-            const tokenCoincide = Boolean(
-                portalTokenReq &&
-                vecPrevio.portal_token &&
-                portalTokenReq === String(vecPrevio.portal_token).trim()
-            );
-            const sesionVigente = tokenCoincide && esSesionPortalTokenVigente(vecPrevio);
-            if (!sesionVigente) {
-                const errAuth = new Error(
-                    tokenCoincide
-                        ? 'Tu sesión venció por inactividad. Validá tu WhatsApp con un código de 6 dígitos para continuar.'
-                        : 'Ese WhatsApp ya tiene una cuenta en esta tienda. Ingresá el código de 6 dígitos que enviamos a tu celular para proteger tus datos.'
-                );
-                errAuth.statusCode = 401;
-                errAuth.code = tokenCoincide ? 'SESION_EXPIRADA_OTP_REQUERIDO' : 'OTP_REQUERIDO_CUENTA_EXISTENTE';
-                throw errAuth;
-            }
-        } else if (nodo.otp_requerido_alta !== false) {
-            const dispWa = await nodosAuthOtpService.consultarDisponibilidadWhatsappOtp(payload._otp_test_opts || {});
-            if (dispWa && dispWa.fallback_permitido) {
-                altaPorFallbackWaOffline = true;
-            } else {
-                const errOtpAlta = new Error('Validá tu WhatsApp con el código de 6 dígitos para confirmar tu pedido.');
-                errOtpAlta.statusCode = 401;
-                errOtpAlta.code = 'OTP_REQUERIDO_ALTA';
-                throw errOtpAlta;
-            }
-        }
-
         const deseaUsarSaldoFavor = payload.usar_saldo_favor === true || payload.usar_saldo_favor === 'true';
         const custodiaDisponible = (!esSimulacion && vecPrevio)
             ? Math.max(0, Number(Number(vecPrevio.saldo_custodia_lamda || 0).toFixed(2)))
@@ -15550,30 +15723,11 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 comprobanteReferenciaInicial = 'SALDO-FAVOR-PARCIAL';
             }
         }
-        const normNuevaDir = _normalizarTextoDirCoordenadas(dirVecino);
-        const normPrevDir = _normalizarTextoDirCoordenadas(vecPrevio?.direccion_calle || '');
-        const cambioDireccionEnvio = modalidad === 'ENVIO_BARRIAL' && Boolean(vecPrevio) && (
-            !normNuevaDir || !normPrevDir || normNuevaDir !== normPrevDir
-        );
-
-        let latPedidoFinal = null;
-        let lngPedidoFinal = null;
-        let gpsOrigenPedidoFinal = null;
-
-        if (aceptaPinUbicacion) {
+        if (aceptaPinUbicacion && modalidad !== 'ENVIO_BARRIAL') {
             if (coordsPayload) {
                 latPedidoFinal = coordsPayload.lat;
                 lngPedidoFinal = coordsPayload.lng;
                 gpsOrigenPedidoFinal = gpsOrigenPayload;
-            } else if (modalidad === 'ENVIO_BARRIAL' && !cambioDireccionEnvio && vecPrevio && vecPrevio.latitud != null && vecPrevio.longitud != null) {
-                const coordsPrev = _sanitizarCoordenadasGeo(vecPrevio.latitud, vecPrevio.longitud);
-                if (coordsPrev) {
-                    latPedidoFinal = coordsPrev.lat;
-                    lngPedidoFinal = coordsPrev.lng;
-                    gpsOrigenPedidoFinal = vecPrevio.gps_verificado_gestor
-                        ? 'GESTOR_VERIFICADO'
-                        : (String(vecPrevio.gps_origen || 'VECINO_PREVIO').slice(0, 30));
-                }
             }
             if (latPedidoFinal == null || lngPedidoFinal == null) {
                 const errCoord = new Error('Confirmá la ubicación exacta de tu puerta en el mapa para que el repartidor pueda llegar sin demoras.');
@@ -34724,6 +34878,7 @@ module.exports = {
     normalizarConfigPerfilPublico,
     construirPerfilContactoPublicoTienda,
     actualizarPerfilContactoGestorNodo,
+    actualizarCoberturaBarrialGestor,
     actualizarAparienciaTiendaNodo,
     revertirAparienciaTiendaNodo,
     TEMA_VISUAL_PARAISO_OFICIAL,

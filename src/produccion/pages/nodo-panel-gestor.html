@@ -71,6 +71,9 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="/vendor/jsQR.js?v=apariencia_v1" defer></script>
   <script src="/shared/apariencia-tienda-schema.js?v=apariencia_v2"></script>
+  <script src="/shared/geo-poligono-helper.js?v=cobertura_v1"></script>
+  <script src="/shared/cobertura-barrial-helper.js?v=cobertura_v1"></script>
+  <script src="/shared/cobertura-barrial-editor.js?v=cobertura_v1"></script>
   <style>
     :root {
       --brand: #a2553b;
@@ -9065,6 +9068,32 @@
                 <input type="number" step="100" id="cfg-cargo-envio" class="input-sm" style="width:100%;" value="${Number(GSTATE.nodo.cargo_envio_barrial || 0)}" ${(GSTATE.nodo.permitir_reparto_propio ?? GSTATE.nodo.permitir_envio_barrial) ? '' : 'disabled'} />
                 <div style="font-size:0.86rem; color:var(--ok); font-weight:700; margin-top:5px;">100% acreditado a tu favor cuando activás reparto propio</div>
               </div>
+              <div id="cfg-cobertura-barrial-wrap" data-testid="gestor-cobertura-barrial-card" style="grid-column: 1 / -1; background:var(--surface-warm); border:1.5px solid var(--border); border-radius:12px; padding:12px 14px; ${(GSTATE.nodo.permitir_reparto_propio ?? GSTATE.nodo.permitir_envio_barrial) ? '' : 'opacity:0.48;'}">
+                ${(() => {
+                  const helperCob = window.CoberturaBarrialHelper;
+                  const cfgCob = helperCob ? helperCob.normalizarConfigEnvioBarrial(GSTATE.nodo.config_envio_barrial || {}, GSTATE.nodo) : { activo: false, bloquear_edicion_gestor: false };
+                  const resCob = helperCob ? helperCob.resumirConfigCoberturaBarrial(cfgCob, GSTATE.nodo) : { activa: false, resumen_corto: 'Sin límite geográfico', detalle_extendida: '' };
+                  const bloqueadoCob = Boolean(cfgCob.bloquear_edicion_gestor);
+                  const repartoHab = Boolean(GSTATE.nodo.permitir_reparto_propio ?? GSTATE.nodo.permitir_envio_barrial);
+                  return `
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+                      <div style="min-width:0; flex:1;">
+                        <div style="font-size:0.92rem; font-weight:900; color:var(--text);">🗺️ Zona de cobertura del reparto</div>
+                        <div id="gestor-cob-resumen-txt" style="font-size:0.82rem; font-weight:800; color:${resCob.activa ? 'var(--ok)' : 'var(--muted)'}; margin-top:3px;">
+                          ${esc(resCob.resumen_corto)}
+                        </div>
+                        ${resCob.detalle_extendida ? `<div style="font-size:0.78rem; font-weight:700; color:#92400e; margin-top:2px;">🟡 ${esc(resCob.detalle_extendida)}</div>` : ''}
+                        ${bloqueadoCob ? `<div style="font-size:0.76rem; font-weight:800; color:#b91c1c; margin-top:3px;">🔒 Administrada por LAMDA (solo lectura)</div>` : ''}
+                      </div>
+                      <button type="button" id="btn-gestor-abrir-cobertura" data-testid="btn-gestor-abrir-cobertura" class="btn-soft"
+                        onclick="abrirEditorCoberturaBarrialGestor()"
+                        ${repartoHab ? '' : 'disabled'}>
+                        ${bloqueadoCob ? '👁️ Ver zona en mapa' : '🗺️ Configurar zona en el mapa'}
+                      </button>
+                    </div>
+                  `;
+                })()}
+              </div>
             ` : ''}
           </div>
 
@@ -9179,9 +9208,46 @@
       const chkReparto = document.getElementById('cfg-permitir-reparto');
       const inputCargo = document.getElementById('cfg-cargo-envio');
       const wrapCargo = document.getElementById('cfg-cargo-envio-wrap');
+      const wrapCob = document.getElementById('cfg-cobertura-barrial-wrap');
+      const btnCob = document.getElementById('btn-gestor-abrir-cobertura');
       const activo = Boolean(chkReparto?.checked);
       if (inputCargo) inputCargo.disabled = !activo;
       if (wrapCargo) wrapCargo.style.opacity = activo ? '1' : '0.48';
+      if (wrapCob) wrapCob.style.opacity = activo ? '1' : '0.48';
+      if (btnCob) btnCob.disabled = !activo;
+    }
+
+    function abrirEditorCoberturaBarrialGestor() {
+      if (!window.CoberturaBarrialEditor || !GSTATE.nodo) return;
+      const cargoInput = document.getElementById('cfg-cargo-envio');
+      const nodoSnapshot = {
+        ...GSTATE.nodo,
+        cargo_envio_barrial: cargoInput ? Number(cargoInput.value || 0) : Number(GSTATE.nodo.cargo_envio_barrial || 0)
+      };
+      const cfgAct = nodoSnapshot.config_envio_barrial || {};
+      window.CoberturaBarrialEditor.openModal({
+        configActual: cfgAct,
+        nodoInfo: nodoSnapshot,
+        modoAdmin: false,
+        bloqueadoGestor: Boolean(cfgAct?.bloquear_edicion_gestor),
+        geocoderUrl: `/api/produccion/nodos/gestor/${GSTATE.nodo.id}/geocodificar`,
+        fetchFn: fetchGestor,
+        onSave: async (nuevaCfg) => {
+          const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/cobertura-barrial`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ config_envio_barrial: nuevaCfg })
+          });
+          const data = await leerRespuestaJsonSegura(resp);
+          if (!resp.ok || !data.ok) {
+            throw new Error(data.error || `No se pudo guardar (HTTP ${resp.status})`);
+          }
+          GSTATE.nodo.config_envio_barrial = data.config_envio_barrial;
+          mostrarAvisoPantallaGestor('✅ Zona de cobertura barrial actualizada.', 'ok');
+          await cargarPanelGestor();
+          return true;
+        }
+      });
     }
 
     function actualizarEstadoRetiroGestor() {

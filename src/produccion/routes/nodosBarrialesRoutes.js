@@ -2837,7 +2837,29 @@ router.put('/gestor/:nodoId/config-logistica', autenticarGestorSiPublicoOToken, 
         res.json({ ok: true, nodo });
     } catch (error) {
         console.error('❌ [NodosRoutes] Error en PUT /gestor/:nodoId/config-logistica:', error);
-        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+        res.status(error.statusCode || 400).json({ ok: false, ...(error.code ? { code: error.code } : {}), error: error.message });
+    }
+});
+
+/**
+ * PUT /api/produccion/nodos/gestor/:nodoId/cobertura-barrial
+ * Permite al Gestor configurar la zona geográfica (polígono o radio + 2° anillo opcional)
+ * para ENVIO_BARRIAL cuando no está bloqueada por Administración.
+ */
+router.put('/gestor/:nodoId/cobertura-barrial', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({ ok: false, error: 'No autorizado para configurar cobertura de otra tienda.' });
+        }
+        const resultado = await nodosService.actualizarCoberturaBarrialGestor(req.params.nodoId, req.body || {});
+        res.json(resultado);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en PUT /gestor/:nodoId/cobertura-barrial:', error);
+        res.status(error.statusCode || 400).json({
+            ok: false,
+            ...(error.code ? { code: error.code } : {}),
+            error: error.message
+        });
     }
 });
 
@@ -3322,7 +3344,12 @@ router.post('/tienda/:slug/pedido', limitarPedidosPublicos, async (req, res) => 
         res.json({ ok: true, ...resultado });
     } catch (error) {
         console.error('❌ [NodosRoutes] Error en POST /tienda/:slug/pedido:', error);
-        res.status(error.statusCode || 400).json({ ok: false, ...(error.code ? { code: error.code } : {}), error: error.message });
+        res.status(error.statusCode || 400).json({
+            ok: false,
+            ...(error.code ? { code: error.code } : {}),
+            ...(error.detalle ? { detalle: error.detalle } : {}),
+            error: error.message
+        });
     }
 });
 

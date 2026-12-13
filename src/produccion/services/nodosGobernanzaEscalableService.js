@@ -119,6 +119,7 @@ async function obtenerResumenNodosEscalable(runner = null) {
                 COALESCE(nm.permitir_reparto_propio, nm.permitir_envio_barrial, false) AS permitir_reparto_propio,
                 COALESCE(nm.permitir_encomienda, false) AS permitir_encomienda,
                 COALESCE(nm.cargo_envio_barrial, 0)::numeric(12,2) AS cargo_envio_barrial,
+                COALESCE(nm.config_envio_barrial, '{}'::jsonb) AS config_envio_barrial,
                 COALESCE(nm.mostrar_ingredientes_tienda, true) AS mostrar_ingredientes_tienda,
                 (nm.logo_original_base64 IS NOT NULL AND LENGTH(nm.logo_original_base64) > 0) AS tiene_logo_imagen,
                 (nm.logo_zpl_gfa IS NOT NULL AND LENGTH(nm.logo_zpl_gfa) > 0) AS tiene_logo_zpl,
@@ -1416,7 +1417,7 @@ async function obtenerBrandingNodoPorId(nodoId, runner = null) {
                color_primario, mostrar_ingredientes_tienda,
                latitud, longitud, barrio_zona, direccion_retiro,
                logo_original_base64, logo_mono_preview_base64, logo_zpl_gfa, logo_zpl_config,
-               tema_visual, config_ventanas_corte,
+               tema_visual, config_ventanas_corte, config_envio_barrial,
                usa_cuenta_compartida, cuenta_bancaria_id,
                banco_display, alias_bancario_display, cbu_display, titular_display, cuil_display, numero_cuenta_display,
                lista_precio_bunker_id, cliente_madre_bunker_id, codigo_bunker_cliente_madre,
@@ -1443,6 +1444,7 @@ async function obtenerBrandingNodoPorId(nodoId, runner = null) {
             usa_cuenta_compartida: r.usa_cuenta_compartida !== false,
             tema_visual: r.tema_visual || {},
             logo_zpl_config: r.logo_zpl_config || {},
+            config_envio_barrial: r.config_envio_barrial || {},
             config_ventanas_corte: Array.isArray(r.config_ventanas_corte) ? r.config_ventanas_corte : []
         }
     };
