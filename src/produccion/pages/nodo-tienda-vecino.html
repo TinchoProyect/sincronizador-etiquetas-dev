@@ -69,7 +69,7 @@
   <!-- Leaflet 1.9.4 + OSM (Pin opcional liviano de entrega para el Vecino) -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script src="/shared/franja-horaria-helper.js?v=fase6_radar_otp"></script>
+  <script src="/shared/franja-horaria-helper.js?v=fase7_reloj_cercano"></script>
   <style>
     :root {
       --brand: #a2553b;
@@ -213,6 +213,22 @@
     }
     .cierre-live-pill:active {
       transform: scale(0.97);
+    }
+    .cierre-live-pill.is-post-corte {
+      background: #fffbeb;
+      border-color: #fcd34d;
+      color: #92400e;
+    }
+    .cierre-live-pill.is-post-corte:hover,
+    .cierre-live-pill.is-post-corte:focus-visible {
+      background: #fef3c7;
+      border-color: #f59e0b;
+    }
+    .cierre-live-pill.is-post-corte .cierre-live-dot {
+      background: #d97706;
+    }
+    .cierre-live-pill.is-post-corte .cierre-live-clock {
+      color: #b45309;
     }
     .cierre-live-dot {
       width: 7px;
@@ -411,16 +427,25 @@
         display: none;
       }
       .hero-inner.has-live-cierre .cierre-live-pill {
-        min-height: 32px;
+        min-height: 34px;
         padding: 0 8px;
         font-size: 0.70rem;
         gap: 4px;
       }
     }
+    @media (max-width: 380px) {
+      .hero-inner.has-live-cierre .brand-logo.has-horizontal-logo img {
+        max-width: min(102px, 100%);
+      }
+      .hero-inner.has-live-cierre .cierre-live-pill {
+        padding: 0 7px;
+        font-size: 0.68rem;
+      }
+    }
     @media (max-width: 359px) {
       .hero-inner.has-live-cierre .brand-logo.has-principal-logo img,
       .hero-inner.has-live-cierre .brand-logo.has-horizontal-logo img {
-        max-width: 96px;
+        max-width: 92px;
       }
       .hero-inner.has-live-cierre .cierre-live-clock {
         display: none;
@@ -6278,14 +6303,14 @@
         <!-- 1. Detalle de Próxima Entrega y Punto de Retiro -->
         <div class="drawer-section-card" style="${pasoCorte ? 'background:#fffbeb; border-color:#fcd34d;' : ''}">
           <div style="display:inline-block; font-size:0.7rem; font-weight:900; text-transform:uppercase; letter-spacing:0.03em; padding:3px 9px; border-radius:999px; background:${pasoCorte ? 'var(--sun)' : 'var(--ok-soft)'}; color:${pasoCorte ? '#92400e' : 'var(--ok)'}; border:1px solid ${pasoCorte ? '#fcd34d' : 'var(--ok-border)'}; margin-bottom:7px;">
-            ${pasoCorte ? '⏭️ Horario de corte superado' : '📅 Próxima entrega programada'}
+            ${pasoCorte ? '⏭️ Para la semana que viene' : '📅 Próxima entrega'}
           </div>
           <div style="font-size:0.96rem; font-weight:900; color:var(--text); line-height:1.28;">
-            ${asig ? esc(asig.label_completo) : 'Por confirmar'}
+            ${asig ? esc(formatearResumenEntregaTienda(asig, { prox, incluirHorario: true, capitalizar: true })) : 'Por confirmar'}
           </div>
-          ${prox?.mensaje_vecino ? `
+          ${asig?.cierre_fecha_corta ? `
             <div style="font-size:0.79rem; font-weight:700; color:var(--muted); margin-top:5px; line-height:1.38;">
-              ${esc(prox.mensaje_vecino)}
+              Podés pedir hasta ${esc(formatearCorteHumanoTienda(asig))}.
             </div>
           ` : ''}
           <div style="margin-top:9px; padding-top:9px; border-top:1px dashed var(--border); font-size:0.8rem; line-height:1.42;">
@@ -6630,42 +6655,312 @@
       abierto: false
     };
 
-    function formatearTiempoRestanteCierreTienda(msRestantes) {
+    const DIAS_SEMANA_ARG_TIENDA = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+    const DIAS_CORTO_ARG_TIENDA = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+    const MESES_ARG_TIENDA = [
+      'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+      'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'
+    ];
+
+    function normalizarTextoDiaArgTienda(txt) {
+      return String(txt || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+    }
+
+    function obtenerPartesFechaArgTienda(timestampMs) {
+      const ts = Number(timestampMs);
+      if (!Number.isFinite(ts) || ts <= 0) return null;
+      try {
+        const dtf = new Intl.DateTimeFormat('en-US', {
+          timeZone: 'America/Argentina/Buenos_Aires',
+          year: 'numeric',
+          month: 'numeric',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false
+        });
+        const parts = dtf.formatToParts(new Date(ts));
+        const map = {};
+        for (const p of parts) map[p.type] = p.value;
+        const year = Number(map.year);
+        const month = Number(map.month); // 1..12
+        const day = Number(map.day);
+        const hour = Number(map.hour === '24' ? '0' : map.hour);
+        const minute = Number(map.minute);
+        const utcDayMs = Date.UTC(year, month - 1, day);
+        const dow = new Date(utcDayMs).getUTCDay(); // 0=Dom..6=Sab
+        return {
+          year,
+          month,
+          day,
+          hour,
+          minute,
+          dow,
+          diaNombre: DIAS_SEMANA_ARG_TIENDA[dow],
+          diaCorto: DIAS_CORTO_ARG_TIENDA[dow],
+          mesNombre: MESES_ARG_TIENDA[month - 1],
+          utcDayMs
+        };
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function diffDiasCalendarioArgTienda(desdeMs, hastaMs) {
+      const p1 = obtenerPartesFechaArgTienda(desdeMs);
+      const p2 = obtenerPartesFechaArgTienda(hastaMs);
+      if (!p1 || !p2) return null;
+      return Math.round((p2.utcDayMs - p1.utcDayMs) / 86400000);
+    }
+
+    function indiceSemanaLunesArgTienda(timestampMs) {
+      const p = obtenerPartesFechaArgTienda(timestampMs);
+      if (!p) return null;
+      const offsetLun = (p.dow + 6) % 7; // 0=Lun .. 6=Dom
+      const lunUtcMs = p.utcDayMs - (offsetLun * 86400000);
+      return Math.round(lunUtcMs / (7 * 86400000));
+    }
+
+    function capitalizarInicialTienda(txt) {
+      const s = String(txt || '').trim();
+      return s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
+    }
+
+    function parsearRangoEntregaVentanaTienda(asig) {
+      const fallback = { diaFinNombre: null, detalleExtra: '' };
+      if (!asig) return fallback;
+      const ventanaRaw = String(asig.ventana_retiro || '').trim();
+      if (!ventanaRaw) return fallback;
+      if (/\d{1,2}\/\d{1,2}/.test(ventanaRaw)) {
+        return { diaFinNombre: null, detalleExtra: `Entre ${ventanaRaw}`, esRangoFechaExplicita: true };
+      }
+
+      const diaIniNorm = normalizarTextoDiaArgTienda(asig.dia_entrega_nombre);
+      const mPar = ventanaRaw.match(/^([A-Za-zÁÉÍÓÚáéíóúñÑ]+)\s+y\s+([A-Za-zÁÉÍÓÚáéíóúñÑ]+)(.*)$/i);
+      if (mPar) {
+        const d1Norm = normalizarTextoDiaArgTienda(mPar[1]);
+        const d2Norm = normalizarTextoDiaArgTienda(mPar[2]);
+        const idx1 = DIAS_SEMANA_ARG_TIENDA.findIndex(d => normalizarTextoDiaArgTienda(d) === d1Norm);
+        const idx2 = DIAS_SEMANA_ARG_TIENDA.findIndex(d => normalizarTextoDiaArgTienda(d) === d2Norm);
+        if (idx1 >= 0 && idx2 === (idx1 + 1) % 7 && (!diaIniNorm || d1Norm === diaIniNorm)) {
+          const resto = String(mPar[3] || '').replace(/^[\s·,-]+/, '').trim();
+          return { diaFinNombre: DIAS_SEMANA_ARG_TIENDA[idx2], detalleExtra: resto };
+        }
+      }
+
+      // Evitar repetir "Jueves" si ventana_retiro ya arranca con el nombre del día (ej. "Jueves de 09:00 a 16:00 hs")
+      if (diaIniNorm) {
+        const rePrefix = new RegExp(`^(?:el\\s+)?${diaIniNorm}\\s*(?:de\\s+|·\\s*|-\\s*|,\\s*)?`, 'i');
+        const ventanaNormPref = normalizarTextoDiaArgTienda(ventanaRaw);
+        if (ventanaNormPref.startsWith(diaIniNorm) || ventanaNormPref.startsWith('el ' + diaIniNorm)) {
+          const sinDia = ventanaRaw
+            .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+            .replace(rePrefix, '')
+            .trim();
+          // Reconstruir manteniendo acentos originales tras longitud aproximada
+          const mOrig = ventanaRaw.match(/^(?:el\s+)?[A-Za-zÁÉÍÓÚáéíóúñÑ]+\s*(?:·|-|,)?\s*(.*)$/i);
+          const detalleLimpio = (mOrig && mOrig[1] ? mOrig[1] : sinDia).trim();
+          return { diaFinNombre: null, detalleExtra: sinDia ? (detalleLimpio || sinDia) : '' };
+        }
+      }
+
+      return { diaFinNombre: null, detalleExtra: ventanaRaw };
+    }
+
+    function formatearFechaConMesOpcionalTienda(tsInicio, diaFinNombre) {
+      const p1 = obtenerPartesFechaArgTienda(tsInicio);
+      if (!p1) return { diaInicioNombre: '', fechaCorta: '', fechaCompleta: '' };
+      if (!diaFinNombre) {
+        return {
+          diaInicioNombre: p1.diaNombre,
+          fechaCorta: `${p1.diaNombre} ${p1.day}`,
+          fechaCompleta: `${p1.diaNombre} ${p1.day} de ${p1.mesNombre}`,
+          rangoNumericoConMes: `${p1.day} de ${p1.mesNombre}`
+        };
+      }
+      const tsFin = Number(tsInicio) + 86400000;
+      const p2 = obtenerPartesFechaArgTienda(tsFin);
+      if (!p2) {
+        return {
+          diaInicioNombre: p1.diaNombre,
+          fechaCorta: `${p1.diaNombre} ${p1.day}`,
+          fechaCompleta: `${p1.diaNombre} ${p1.day} de ${p1.mesNombre}`,
+          rangoNumericoConMes: `${p1.day} de ${p1.mesNombre}`
+        };
+      }
+      if (p1.month === p2.month) {
+        return {
+          diaInicioNombre: p1.diaNombre,
+          fechaCorta: `${p1.diaNombre} ${p1.day} y ${p2.diaNombre} ${p2.day}`,
+          fechaCompleta: `${p1.diaNombre} ${p1.day} y ${p2.diaNombre} ${p2.day} de ${p1.mesNombre}`,
+          rangoNumericoConMes: `${p1.day} y ${p2.day} de ${p1.mesNombre}`
+        };
+      }
+      return {
+        diaInicioNombre: p1.diaNombre,
+        fechaCorta: `${p1.diaNombre} ${p1.day} de ${p1.mesNombre} y ${p2.diaNombre} ${p2.day} de ${p2.mesNombre}`,
+        fechaCompleta: `${p1.diaNombre} ${p1.day} de ${p1.mesNombre} y ${p2.diaNombre} ${p2.day} de ${p2.mesNombre}`,
+        rangoNumericoConMes: `${p1.day} de ${p1.mesNombre} y ${p2.day} de ${p2.mesNombre}`
+      };
+    }
+
+    function formatearEntregaHumanaTienda(asig, ahoraMsOverride = null, opts = {}) {
+      if (!asig) return { frase: 'Por confirmar', fraseConHorario: 'Por confirmar', prefijoCorto: 'Próx.', esSemanaQueViene: false, esHoy: false, esManana: false };
+      const ahoraMs = ahoraMsOverride !== null
+        ? Number(ahoraMsOverride)
+        : (Date.now() + CIERRE_VIVO_STATE.offsetMs);
+      const tsEnt = Number(asig.timestamp_entrega || 0);
+      const diffDias = diffDiasCalendarioArgTienda(ahoraMs, tsEnt);
+      const semAhora = indiceSemanaLunesArgTienda(ahoraMs);
+      const semEnt = indiceSemanaLunesArgTienda(tsEnt);
+      const diffSem = (semAhora !== null && semEnt !== null) ? (semEnt - semAhora) : 0;
+      const pEnt = obtenerPartesFechaArgTienda(tsEnt);
+      const parsed = parsearRangoEntregaVentanaTienda(asig);
+      const rango = formatearFechaConMesOpcionalTienda(tsEnt, parsed.diaFinNombre);
+      const pasoCorte = Boolean(opts.pasoCorte);
+
+      if (parsed.esRangoFechaExplicita) {
+        return {
+          frase: parsed.detalleExtra,
+          fraseConHorario: parsed.detalleExtra,
+          prefijoCorto: pEnt ? `${pEnt.diaCorto} ${pEnt.day}` : 'Próx.',
+          esSemanaQueViene: diffDias !== null && diffDias >= 7,
+          esHoy: diffDias === 0,
+          esManana: diffDias === 1
+        };
+      }
+
+      const diaIni = rango.diaInicioNombre || String(asig.dia_entrega_nombre || '').toLowerCase();
+      let frase = '';
+      let prefijoCorto = pEnt ? `Este ${pEnt.diaCorto}` : 'Próx.';
+      let esSemanaQueViene = false;
+
+      if (diffDias === 0) {
+        frase = `hoy ${rango.fechaCompleta}`;
+        prefijoCorto = pEnt ? `Hoy ${pEnt.diaCorto}` : 'Hoy';
+      } else if (diffDias === 1) {
+        frase = `mañana ${rango.fechaCompleta}`;
+        prefijoCorto = pEnt ? `Mañ. ${pEnt.diaCorto}` : 'Mañana';
+      } else if (diffDias !== null && (diffDias >= 7 || (diffDias === 6 && (pasoCorte || diffSem >= 1)))) {
+        frase = `el ${diaIni} de la semana que viene (${rango.rangoNumericoConMes})`;
+        prefijoCorto = pEnt ? `Próx. ${pEnt.diaCorto} ${pEnt.day}` : 'Próx.';
+        esSemanaQueViene = true;
+      } else if (diffDias !== null && diffDias >= 2) {
+        frase = `este ${rango.fechaCompleta}`;
+        prefijoCorto = pEnt ? `Este ${pEnt.diaCorto}` : 'Este';
+      } else {
+        frase = rango.fechaCompleta || [asig.dia_entrega_nombre, asig.fecha_entrega_corta].filter(Boolean).join(' ');
+      }
+
+      const fraseCap = opts.capitalizar === false ? frase : capitalizarInicialTienda(frase);
+      const horarioSufijo = (!parsed.diaFinNombre && parsed.detalleExtra) ? ` · ${parsed.detalleExtra}` : (parsed.diaFinNombre && parsed.detalleExtra ? ` · ${parsed.detalleExtra}` : '');
+      return {
+        frase: fraseCap,
+        fraseConHorario: `${fraseCap}${horarioSufijo}`,
+        horarioDetalle: parsed.detalleExtra || '',
+        prefijoCorto,
+        esSemanaQueViene,
+        esHoy: diffDias === 0,
+        esManana: diffDias === 1,
+        diffDias
+      };
+    }
+    window.formatearEntregaHumanaTienda = formatearEntregaHumanaTienda;
+
+    function formatearCorteHumanoTienda(asig, ahoraMsOverride = null, opts = {}) {
+      if (!asig) return '';
+      const ahoraMs = ahoraMsOverride !== null
+        ? Number(ahoraMsOverride)
+        : (Date.now() + CIERRE_VIVO_STATE.offsetMs);
+      const tsCorte = Number(asig.timestamp_corte || 0);
+      const diffDias = diffDiasCalendarioArgTienda(ahoraMs, tsCorte);
+      const fechaLarga = formatearFechaLargaArgentinaTienda(
+        tsCorte,
+        [asig.cierre_dia_nombre, asig.cierre_fecha_corta].filter(Boolean).join(' ')
+      ).toLowerCase();
+      const horaTxt = asig.cierre_hora ? ` a las ${asig.cierre_hora} hs` : '';
+      let frase = '';
+      if (diffDias === 0) {
+        frase = `hoy ${fechaLarga}${horaTxt}`;
+      } else if (diffDias === 1) {
+        frase = `mañana ${fechaLarga}${horaTxt}`;
+      } else if (diffDias !== null && diffDias >= 7) {
+        frase = `el próximo ${fechaLarga}${horaTxt}`;
+      } else if (diffDias !== null && diffDias >= 2) {
+        frase = `este ${fechaLarga}${horaTxt}`;
+      } else if (diffDias === -1) {
+        frase = `ayer ${fechaLarga}${horaTxt}`;
+      } else {
+        frase = `el ${fechaLarga}${horaTxt}`;
+      }
+      return opts.capitalizar ? capitalizarInicialTienda(frase) : frase;
+    }
+
+    function formatearResumenEntregaTienda(asig, opts = {}) {
+      if (!asig) return 'Por confirmar';
+      const prox = opts.prox || STATE.proximaEntrega || null;
+      const res = formatearEntregaHumanaTienda(asig, opts.ahoraMs ?? null, {
+        pasoCorte: Boolean(opts.pasoCorte ?? prox?.paso_horario_corte),
+        capitalizar: opts.capitalizar !== false
+      });
+      return opts.incluirHorario ? res.fraseConHorario : res.frase;
+    }
+    window.formatearResumenEntregaTienda = formatearResumenEntregaTienda;
+
+    function formatearTiempoRestanteCierreTienda(msRestantes, opts = {}) {
+      const horaCorte = String(opts.horaCorte || '').trim();
+      const esHoy = Boolean(opts.esHoy);
       if (!Number.isFinite(msRestantes) || msRestantes <= 0) {
         return {
           vencido: true,
           tramo: 'vencido',
-          pill: 'Nueva tanda',
-          modal: 'Actualizando próxima tanda…'
+          corto: 'abierto',
+          pill: 'Próximo cierre',
+          modal: 'Actualizando próximo cierre…'
         };
       }
       const totalMin = Math.floor(msRestantes / 60000);
       if (msRestantes >= 24 * 3600 * 1000) {
         const dias = Math.floor(totalMin / 1440);
         const horas = Math.floor((totalMin % 1440) / 60);
+        const corto = `${dias}d ${String(horas).padStart(2, '0')}h`;
         return {
           vencido: false,
           tramo: 'dias',
-          pill: `Cierra ${dias}d ${String(horas).padStart(2, '0')}h`,
+          corto,
+          pill: corto,
           modal: `Faltan ${dias} ${dias === 1 ? 'día' : 'días'}${horas > 0 ? ` y ${horas} ${horas === 1 ? 'hora' : 'horas'}` : ''}`
         };
       }
       if (msRestantes >= 3600 * 1000) {
         const horas = Math.floor(totalMin / 60);
         const mins = totalMin % 60;
+        const corto = `${horas}h ${String(mins).padStart(2, '0')}m`;
+        const quedanTxt = mins > 0 ? `${horas} h ${mins} min` : `${horas} h`;
         return {
           vencido: false,
           tramo: 'horas',
-          pill: `Cierra ${String(horas).padStart(2, '0')}h ${String(mins).padStart(2, '0')}m`,
-          modal: `Faltan ${horas} ${horas === 1 ? 'hora' : 'horas'}${mins > 0 ? ` y ${mins} min` : ''}`
+          corto,
+          pill: corto,
+          modal: esHoy && horaCorte
+            ? `Cierra hoy a las ${horaCorte} hs · quedan ${quedanTxt}`
+            : `Faltan ${horas} ${horas === 1 ? 'hora' : 'horas'}${mins > 0 ? ` y ${mins} min` : ''}`
         };
       }
       const mins = Math.max(1, totalMin);
+      const corto = `${mins}m`;
       return {
         vencido: false,
         tramo: 'minutos',
-        pill: `Cierra en ${mins} min`,
-        modal: `Faltan ${mins} ${mins === 1 ? 'minuto' : 'minutos'}`
+        corto,
+        pill: corto,
+        modal: esHoy && horaCorte
+          ? `Cierra hoy a las ${horaCorte} hs · quedan ${mins} min`
+          : `Faltan ${mins} ${mins === 1 ? 'minuto' : 'minutos'}`
       };
     }
     window.formatearTiempoRestanteCierreTienda = formatearTiempoRestanteCierreTienda;
@@ -6697,7 +6992,12 @@
         ? Number(ahoraMsOverride)
         : (Date.now() + CIERRE_VIVO_STATE.offsetMs);
       const msRest = Number(asig.timestamp_corte || 0) - ahoraMs;
-      const fmtTiempo = formatearTiempoRestanteCierreTienda(msRest);
+      const diffCorteDias = diffDiasCalendarioArgTienda(ahoraMs, asig.timestamp_corte);
+      const esCorteHoy = diffCorteDias === 0 && msRest > 0;
+      const fmtTiempo = formatearTiempoRestanteCierreTienda(msRest, {
+        esHoy: esCorteHoy,
+        horaCorte: asig.cierre_hora
+      });
 
       const esLocal = esRetiroComercialLocalTienda(n);
       const tieneRutasLoc = tieneRutasLocalesActivasTienda(n) || asig.origen === 'RUTA_MAESTRA';
@@ -6708,44 +7008,59 @@
       const cargoEnvio = Number(n.cargo_envio_barrial || 0);
       const nombreMarca = String(n.nombre_marca || 'la tienda').trim();
 
-      let tituloModal = 'Próxima entrega semanal';
+      const pasoCorte = Boolean(prox.paso_horario_corte);
+      const entregaHumana = formatearEntregaHumanaTienda(asig, ahoraMs, { pasoCorte, capitalizar: true });
+      const esPostCorteSemana = Boolean(pasoCorte && entregaHumana.esSemanaQueViene);
+
+      let tituloModal = 'Entregas de la semana';
+      let preguntaEntrega = '¿Cuándo recibís o retirás si pedís ahora?';
+      let verboPostCorte = 'te lo llevamos';
+      let sustantivoPostCorte = 'La entrega';
       if (tieneRutasLoc) {
-        tituloModal = rutasResumen.length > 1
-          ? `Próximas entregas a domicilio`
-          : `Próximo envío a domicilio · ${asig.dia_entrega_nombre || 'Programado'}`;
+        tituloModal = rutasResumen.length > 1 ? 'Cuándo llegan tus pedidos' : 'Cuándo recibís tu envío';
+        preguntaEntrega = '¿Cuándo recibís si pedís ahora?';
+        verboPostCorte = 'te lo llevamos';
+        sustantivoPostCorte = 'El envío';
       } else if (esLocal) {
-        tituloModal = `Próxima tanda en ${nombreMarca}`;
+        tituloModal = `Cuándo retirás en ${nombreMarca}`;
+        preguntaEntrega = '¿Cuándo retirás si pedís ahora?';
+        verboPostCorte = 'lo retirás';
+        sustantivoPostCorte = 'La entrega';
       } else if (permiteEnvio && !permiteRetiro) {
-        tituloModal = 'Próximo reparto en el barrio';
+        tituloModal = 'Cuándo recibís tu pedido';
+        preguntaEntrega = '¿Cuándo recibís si pedís ahora?';
+        verboPostCorte = 'te lo llevamos';
+        sustantivoPostCorte = 'El reparto';
       } else if (!permiteEnvio && permiteRetiro) {
-        tituloModal = 'Próxima entrega en punto de retiro';
+        tituloModal = 'Cuándo retirás tu pedido';
+        preguntaEntrega = '¿Cuándo retirás si pedís ahora?';
+        verboPostCorte = 'lo retirás';
+        sustantivoPostCorte = 'El retiro';
       }
 
-      const fechaCierreLarga = formatearFechaLargaArgentinaTienda(
-        asig.timestamp_corte,
-        [asig.cierre_dia_nombre, asig.cierre_fecha_corta].filter(Boolean).join(' ')
-      );
-      const cierreFechaHora = `${fechaCierreLarga}${asig.cierre_hora ? ` · ${asig.cierre_hora} hs` : ''}`;
+      const cierreFechaHora = formatearCorteHumanoTienda(asig, ahoraMs, { capitalizar: true });
       const esExcepcion = Boolean(asig.es_excepcion);
       const notaExcepcion = esExcepcion
-        ? String(asig.motivo_excepcion || 'Horario especial para esta tanda').trim()
+        ? String(asig.motivo_excepcion || 'Horario especial para esta semana').trim()
         : '';
 
-      const ventanaRaw = String(asig.ventana_retiro || '').trim();
-      const tieneFechaEnVentana = /\d{1,2}\/\d{1,2}/.test(ventanaRaw);
-      const fechaEntregaLarga = formatearFechaLargaArgentinaTienda(
-        asig.timestamp_entrega,
-        [asig.dia_entrega_nombre, asig.fecha_entrega_corta].filter(Boolean).join(' ')
-      );
-      let ventanaEntregaTexto = fechaEntregaLarga;
-      if (tieneFechaEnVentana) {
-        ventanaEntregaTexto = `Entre ${ventanaRaw}`;
-      } else if (ventanaRaw) {
-        const yaIncluyeDia = asig.dia_entrega_nombre &&
-          ventanaRaw.toLowerCase().includes(String(asig.dia_entrega_nombre).toLowerCase());
-        ventanaEntregaTexto = yaIncluyeDia
-          ? `${fechaEntregaLarga} (${ventanaRaw})`
-          : `${fechaEntregaLarga} · ${ventanaRaw}`;
+      let avisoPostCorte = '';
+      if (pasoCorte && prox.entrega_anterior_cerrada) {
+        const ant = prox.entrega_anterior_cerrada;
+        const pAntEnt = obtenerPartesFechaArgTienda(ant.timestamp_entrega);
+        const diffAntEnt = diffDiasCalendarioArgTienda(ahoraMs, ant.timestamp_entrega);
+        const antEntTexto = pAntEnt
+          ? `${diffAntEnt === 0 ? 'hoy ' : (diffAntEnt === 1 ? 'este ' : '')}${pAntEnt.diaNombre} ${pAntEnt.day}`
+          : String(ant.dia_entrega_nombre || '').toLowerCase();
+
+        const pAntCorte = obtenerPartesFechaArgTienda(ant.timestamp_corte);
+        const diffAntCorte = diffDiasCalendarioArgTienda(ahoraMs, ant.timestamp_corte);
+        const momentoCorteAnt = diffAntCorte === 0
+          ? 'hoy'
+          : (diffAntCorte === -1 ? 'ayer' : `el ${pAntCorte ? pAntCorte.diaNombre : String(ant.cierre_dia_nombre || '').toLowerCase()}`);
+        const horaAnt = ant.cierre_hora ? ` a las ${ant.cierre_hora} hs` : '';
+        const promesaMin = formatearEntregaHumanaTienda(asig, ahoraMs, { pasoCorte, capitalizar: false }).frase;
+        avisoPostCorte = `${sustantivoPostCorte} de ${antEntTexto} ya cerró ${momentoCorteAnt}${horaAnt}. Podés hacer tu pedido tranqui ahora y ${verboPostCorte} ${promesaMin}.`;
       }
 
       let modalidadDetalle = '';
@@ -6782,7 +7097,7 @@
         ? rutasResumen.map(r => {
             const proxR = r.calendario?.asignada || r.proxima_entrega?.asignada;
             const dStr = proxR
-              ? `${proxR.dia_entrega_nombre || r.dia_entrega_nombre} ${proxR.fecha_entrega_corta || ''}`.trim()
+              ? formatearResumenEntregaTienda(proxR, { ahoraMs, capitalizar: true })
               : (r.dia_entrega_nombre || '');
             const franjaStr = r.franja_horaria_entrega || r.ventana_horaria_label || '';
             return {
@@ -6793,20 +7108,28 @@
           })
         : [];
 
+      const pillTexto = esPostCorteSemana
+        ? `${entregaHumana.prefijoCorto} · abierto`
+        : `${entregaHumana.prefijoCorto} · ${fmtTiempo.corto}`;
+
       return {
         titulo: tituloModal,
-        subtitulo: tieneRutasLoc ? `Envío programado · ${nombreMarca}` : `Tanda semanal · ${nombreMarca}`,
+        subtitulo: tieneRutasLoc ? `Envíos semanales · ${nombreMarca}` : `Pedidos semanales · ${nombreMarca}`,
+        pregunta_entrega: preguntaEntrega,
+        es_post_corte: pasoCorte,
+        es_post_corte_semana: esPostCorteSemana,
+        aviso_post_corte: avisoPostCorte,
         cierre_fecha_hora: cierreFechaHora,
         es_excepcion: esExcepcion,
         nota_excepcion: notaExcepcion,
         contador_modal: fmtTiempo.modal,
-        contador_pill: fmtTiempo.pill,
-        ventana_entrega: ventanaEntregaTexto,
+        contador_pill: pillTexto,
+        ventana_entrega: entregaHumana.fraseConHorario,
         modalidad_detalle: modalidadDetalle,
         rutas_adicionales: rutasAdicionales,
         mensaje_antipresion: tieneRutasLoc
-          ? 'Trabajamos con recorridos semanales programados para llevarte todo fresco a tu puerta. Si pedís después del corte, tu orden pasa automáticamente a la próxima salida disponible.'
-          : 'Trabajamos por tandas semanales para prepararte todo fresco. Si no llegás a pedir para este cierre, no pasa nada: la tienda queda abierta automáticamente para la entrega de la semana siguiente.'
+          ? 'Tomamos pedidos hasta ese horario para organizar cada recorrido semanal y llevarte todo fresco. Si pedís después del cierre, la tienda sigue abierta y tu pedido pasa a la próxima salida.'
+          : 'Tomamos pedidos hasta ese horario para preparar todo fresco cada semana. Si pedís más tarde, la tienda sigue abierta y tu pedido queda agendado para la semana siguiente.'
       };
     }
     window.construirDatosModalCierreTandaTienda = construirDatosModalCierreTandaTienda;
@@ -6822,6 +7145,7 @@
       const mostrarPorRutas = tieneRutasLocalesActivasTienda(STATE.nodo) && !esModoCapturaAbiertaTienda(STATE.nodo);
       if (esModoCapturaAbiertaTienda(STATE.nodo) || (esPerfilEcommerceTienda(STATE.nodo) && !mostrarPorRutas) || !asig || !asig.timestamp_corte) {
         btn.classList.remove('visible');
+        btn.classList.remove('is-post-corte');
         if (heroInner) heroInner.classList.remove('has-live-cierre');
         return;
       }
@@ -6857,15 +7181,17 @@
         }
       }
 
-      const fmtTiempo = formatearTiempoRestanteCierreTienda(msRestantes);
-      txtEl.textContent = fmtTiempo.pill;
-      btn.setAttribute('aria-label', `${fmtTiempo.pill}. Tocá para ver horarios de entrega semanal.`);
+      const datosCierre = construirDatosModalCierreTandaTienda(STATE.nodo, prox, ahoraMs);
+      const pillFinal = datosCierre?.contador_pill || formatearTiempoRestanteCierreTienda(msRestantes).pill;
+      txtEl.textContent = pillFinal;
+      btn.classList.toggle('is-post-corte', Boolean(datosCierre?.es_post_corte_semana));
+      btn.setAttribute('aria-label', `${pillFinal}. Tocá para ver cuándo recibís tu pedido y hasta qué hora podés pedir.`);
       btn.classList.add('visible');
       if (heroInner) heroInner.classList.add('has-live-cierre');
 
       const modalCdEl = document.getElementById('cierre-tanda-modal-countdown');
-      if (CIERRE_VIVO_STATE.abierto && modalCdEl) {
-        modalCdEl.textContent = fmtTiempo.modal;
+      if (CIERRE_VIVO_STATE.abierto && modalCdEl && datosCierre) {
+        modalCdEl.textContent = datosCierre.contador_modal;
       }
     }
     window.actualizarTickRelojCierreTienda = actualizarTickRelojCierreTienda;
@@ -6905,7 +7231,7 @@
         <div class="cierre-sheet-handle" aria-hidden="true"></div>
         <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:10px; margin-bottom:14px;">
           <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-            <span style="width:38px; height:38px; border-radius:12px; background:var(--brand-light); border:1px solid var(--brand-border); color:var(--brand-dark); display:inline-flex; align-items:center; justify-content:center; flex-shrink:0;">
+            <span style="width:38px; height:38px; border-radius:12px; background:${datos.es_post_corte ? '#fffbeb' : 'var(--brand-light)'}; border:1px solid ${datos.es_post_corte ? '#fcd34d' : 'var(--brand-border)'}; color:${datos.es_post_corte ? '#92400e' : 'var(--brand-dark)'}; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0;">
               <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="9.5"></circle>
                 <polyline points="12 7 12 12 15.5 13.8"></polyline>
@@ -6921,24 +7247,30 @@
         </div>
 
         <div style="display:flex; flex-direction:column; gap:10px; margin-bottom:14px;">
+          ${datos.aviso_post_corte ? `
+            <div data-testid="aviso-cierre-semanal-pasado" style="background:#fffbeb; border:1px solid #fcd34d; border-radius:14px; padding:11px 13px; font-size:0.83rem; font-weight:800; color:#92400e; line-height:1.4;">
+              ⏭️ ${esc(datos.aviso_post_corte)}
+            </div>
+          ` : ''}
+
+          <div style="background:var(--ok-soft); border:1px solid var(--ok-border); border-radius:14px; padding:12px 13px;">
+            <div style="font-size:0.74rem; font-weight:900; color:var(--ok); margin-bottom:4px;">${esc(datos.pregunta_entrega)}</div>
+            <div data-testid="cierre-modal-entrega" style="font-size:0.98rem; font-weight:900; color:var(--text); line-height:1.3;">${esc(datos.ventana_entrega)}</div>
+            ${datos.modalidad_detalle ? `
+              <div style="font-size:0.82rem; font-weight:800; color:var(--ok); margin-top:4px; line-height:1.35;">${esc(datos.modalidad_detalle)}</div>
+            ` : ''}
+          </div>
+
           <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:14px; padding:12px 13px;">
             <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
-              <span style="font-size:0.72rem; font-weight:900; text-transform:uppercase; letter-spacing:0.03em; color:var(--brand-dark);">1 · Cierre de pedidos de esta tanda</span>
+              <span style="font-size:0.74rem; font-weight:900; color:var(--brand-dark);">Tenés tiempo de pedir hasta:</span>
               <span id="cierre-tanda-modal-countdown" style="font-size:0.75rem; font-weight:800; color:var(--text); background:var(--card); border:1px solid var(--border); border-radius:999px; padding:2px 9px;">${esc(datos.contador_modal)}</span>
             </div>
-            <div style="font-size:0.95rem; font-weight:900; color:var(--text); line-height:1.3;">${esc(datos.cierre_fecha_hora)}</div>
+            <div data-testid="cierre-modal-limite" style="font-size:0.95rem; font-weight:900; color:var(--text); line-height:1.3;">${esc(datos.cierre_fecha_hora)}</div>
             ${datos.es_excepcion && datos.nota_excepcion ? `
               <div style="margin-top:7px; padding:6px 10px; border-radius:10px; background:var(--brand-light); border:1px solid var(--brand-border); font-size:0.78rem; font-weight:800; color:var(--brand-dark); line-height:1.35;">
                 ✨ ${esc(datos.nota_excepcion)}
               </div>
-            ` : ''}
-          </div>
-
-          <div style="background:var(--ok-soft); border:1px solid var(--ok-border); border-radius:14px; padding:12px 13px;">
-            <div style="font-size:0.72rem; font-weight:900; text-transform:uppercase; letter-spacing:0.03em; color:var(--ok); margin-bottom:4px;">2 · Cuándo recibís tu pedido</div>
-            <div style="font-size:0.95rem; font-weight:900; color:var(--text); line-height:1.3;">${esc(datos.ventana_entrega)}</div>
-            ${datos.modalidad_detalle ? `
-              <div style="font-size:0.82rem; font-weight:800; color:var(--ok); margin-top:4px; line-height:1.35;">${esc(datos.modalidad_detalle)}</div>
             ` : ''}
           </div>
 
@@ -7129,7 +7461,7 @@
             ${asigLoc ? `
               <div style="background:var(--ok-soft); border:1.5px solid var(--ok-border); border-radius:13px; padding:12px 13px; margin-bottom:12px;">
                 <div style="font-size:0.72rem; font-weight:900; text-transform:uppercase; color:var(--ok); margin-bottom:4px;">📅 Próxima salida disponible</div>
-                <div style="font-size:0.95rem; font-weight:900; color:var(--text);">${esc(asigLoc.label_completo || '')}</div>
+                <div style="font-size:0.95rem; font-weight:900; color:var(--text);">${esc(formatearResumenEntregaTienda(asigLoc, { incluirHorario: true, capitalizar: true }))}</div>
               </div>
             ` : ''}
 
@@ -7308,7 +7640,7 @@
 
             <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:13px; padding:12px 13px; font-size:0.82rem; line-height:1.45; margin-bottom:14px;">
               ${infoLoc.abastecimiento_dias_label ? `<div><strong>📦 Días de llegada de pedidos al local:</strong> ${esc(infoLoc.abastecimiento_dias_label)}</div>` : ''}
-              ${asig ? `<div style="margin-top:4px;"><strong>📅 Próxima tanda disponible:</strong> ${esc(asig.dia_entrega_nombre)} ${esc(asig.fecha_entrega_corta)} (cierre ${esc(asig.label_corte)})</div>` : ''}
+              ${asig ? `<div style="margin-top:4px;"><strong>📅 Próxima entrega disponible:</strong> ${esc(formatearResumenEntregaTienda(asig, { capitalizar: true }))} (podés pedir hasta ${esc(formatearCorteHumanoTienda(asig))})</div>` : ''}
               ${infoLoc.referencias_mostrador ? `<div style="margin-top:4px; color:var(--muted);">${esc(infoLoc.referencias_mostrador)}.</div>` : ''}
               ${nodo.permitir_envio_barrial ? `<div style="margin-top:6px;"><strong>🛵 Envío local a domicilio:</strong> ${cargoEnvio > 0 ? fmt(cargoEnvio) : 'Sin cargo'}</div>` : ''}
               ${(nodo.permitir_encomienda && cobNacModal) ? `<div style="margin-top:6px;"><strong>📦 Envíos a todo el país:</strong> disponibles por correo en el checkout</div>` : ''}
@@ -7339,14 +7671,14 @@
 
           <div style="background:${pasoCorte ? '#fffbeb' : 'var(--ok-soft)'}; border:1.5px solid ${pasoCorte ? '#fcd34d' : 'var(--ok-border)'}; border-radius:13px; padding:12px 13px; margin-bottom:12px;">
             <div style="font-size:0.72rem; font-weight:900; text-transform:uppercase; color:${pasoCorte ? '#92400e' : 'var(--ok)'}; margin-bottom:4px;">
-              ${pasoCorte ? '⏭️ Horario de corte superado' : '📅 Próxima entrega programada'}
+              ${pasoCorte ? '⏭️ Para la semana que viene' : '📅 Próxima entrega'}
             </div>
             <div style="font-size:0.95rem; font-weight:900; color:var(--text); line-height:1.28;">
-              ${asig ? esc(asig.label_completo) : 'Por confirmar'}
+              ${asig ? esc(formatearResumenEntregaTienda(asig, { prox, incluirHorario: true, capitalizar: true })) : 'Por confirmar'}
             </div>
-            ${prox?.mensaje_vecino ? `
+            ${asig?.cierre_fecha_corta ? `
               <div style="font-size:0.79rem; font-weight:700; color:var(--muted); margin-top:4px; line-height:1.36;">
-                ${esc(prox.mensaje_vecino)}
+                Tenés tiempo de pedir hasta ${esc(formatearCorteHumanoTienda(asig))}.
               </div>
             ` : ''}
           </div>
@@ -11890,12 +12222,12 @@
       const prox = STATE.proximaEntrega?.asignada;
       const plazoOptHdr = STATE.checkoutWiz?.opcionEnvioSeleccionada?.plazo_label;
       const proxLabel = esLocalProgHdr
-        ? (plazoOptHdr || (esModoCapturaAbiertaTienda(nodo) ? 'Envío a domicilio · Día a confirmar' : (prox ? prox.label_completo : 'Entrega local programada')))
+        ? (plazoOptHdr || (esModoCapturaAbiertaTienda(nodo) ? 'Envío a domicilio · Día a confirmar' : (prox ? formatearResumenEntregaTienda(prox, { capitalizar: true }) : 'Entrega local programada')))
         : (esPostal
             ? (cfgPaq.sla_despacho_label || 'Envíos a todo el país')
             : (esLocal
                 ? `${infoLocal.direccion_corta || infoLocal.nombre_punto}${infoLocal.horario_resumen ? ' · ' + infoLocal.horario_resumen : ''}`
-                : (prox ? prox.label_completo : 'Próxima ventana')));
+                : (prox ? formatearResumenEntregaTienda(prox, { capitalizar: true }) : 'Próxima ventana')));
       const logoHorizontal = resolverUrlAssetTienda(nodo.tema_visual?.logos?.horizontal || '', nodo);
       const logoIncluyeTexto = Boolean(logoHorizontal && nodo.tema_visual?.logo_incluye_texto);
       const logoFallback = logoHorizontal || nodo.logo_original_base64 || nodo.logo_mono_preview_base64 || obtenerLogoIconoNodo(nodo) || '';
@@ -12324,7 +12656,7 @@
               <div style="font-size:0.88rem; font-weight:800; line-height:1.34;">
                 ${w.modalidadElegida === 'RETIRO_NODO'
                   ? `${esc(infoLocal.nombre_punto)}${infoLocal.direccion_corta ? ` · ${esc(infoLocal.direccion_corta)}` : ''}${horarioRetiroHtml ? ` · ${esc(horarioRetiroHtml)}` : ''}`
-                  : `Reparto en ${esc(STATE.nodo?.barrio_zona || 'tu barrio')}${prox?.asignada?.label_completo ? ` · ${esc(prox.asignada.label_completo)}` : ''}`}
+                  : `Reparto en ${esc(STATE.nodo?.barrio_zona || 'tu barrio')}${prox?.asignada ? ` · ${esc(formatearResumenEntregaTienda(prox.asignada, { prox, capitalizar: false }))}` : ''}`}
               </div>
             </div>
           `}
@@ -12651,8 +12983,8 @@
               : `🏠 Retiro en punto de entrega — ${infoLocal.direccion_corta || STATE.nodo?.direccion_retiro || STATE.nodo?.barrio_zona || ''}`);
         const corteLabelTxt = prox?.label_corte || '';
         const plazoTexto = esLocal
-          ? `${infoLocal.horario_resumen || [infoLocal.dias_atencion, infoLocal.horario_atencion].filter(Boolean).join(' · ') || 'Horario comercial'}${prox ? ` (próxima entrega: ${prox.dia_entrega_nombre} ${prox.fecha_entrega_corta})` : ''}`
-          : (prox ? prox.label_completo : 'Próxima ventana');
+          ? `${infoLocal.horario_resumen || [infoLocal.dias_atencion, infoLocal.horario_atencion].filter(Boolean).join(' · ') || 'Horario comercial'}${prox ? ` (próxima entrega: ${formatearResumenEntregaTienda(prox, { capitalizar: false })})` : ''}`
+          : (prox ? formatearResumenEntregaTienda(prox, { capitalizar: true }) : 'Próxima ventana');
         const puedeConfirmar = validarPasoCheckoutWizard('pago_confirmar') && !w.enviandoPedido;
 
         stageHtml = `
@@ -12806,8 +13138,8 @@
               ? plazoLocalOpt
               : `${cfgPaq.sla_despacho_label}${res.cotizacionPostal?.plazo_dias ? ' · Correo: ' + res.cotizacionPostal.plazo_dias : ''}`)
           : (esLocal
-              ? `${infoLocal.horario_resumen || 'Horario comercial'}${prox ? ` (próxima llegada al local: ${prox.dia_entrega_nombre} ${prox.fecha_entrega_corta})` : ''}`
-              : (prox ? prox.label_completo : 'Próxima ventana'));
+              ? `${infoLocal.horario_resumen || 'Horario comercial'}${prox ? ` (próxima llegada al local: ${formatearResumenEntregaTienda(prox, { capitalizar: false })})` : ''}`
+              : (prox ? formatearResumenEntregaTienda(prox, { capitalizar: true }) : 'Próxima ventana'));
         const lineaEnvioResumen = esPostal
           ? (esLocalLamdaRev ? `${tituloRutaLocalRev}${cpTagRev}` : `Envío postal (${opLbl} · CP ${w.cpPostal})`)
           : (esEnvio ? 'Envío a domicilio' : (esLocal ? `Retiro en ${infoLocal.nombre_punto}` : 'Retiro en punto de entrega'));
