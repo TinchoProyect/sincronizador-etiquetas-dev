@@ -976,6 +976,11 @@
                                         🧪 Bolsa simulada (Zebra física bloqueada)
                                     </span>
                                 `}
+                                <button type="button" class="btn-action" data-testid="btn-dep-sim-preview-etiqueta-${p.id}"
+                                    onclick="verEtiquetaBolsaVecino(${p.id}, true)"
+                                    style="background:rgba(245,158,11,0.16); color:#fde68a; border:1px solid rgba(245,158,11,0.45);">
+                                    👁️ Vista Previa Etiqueta (Simulación)
+                                </button>
                             ` : (!p.bolsa_lista && !yaEntregado ? `
                                 <button type="button" class="btn-action"
                                     onclick="armarBolsaIndividual(${p.id}, false)"
@@ -1026,6 +1031,11 @@
 
                         <div style="display:flex; gap:8px; flex-wrap:wrap;">
                             ${canasto.es_simulacion ? `
+                                <button type="button" class="btn-action" data-testid="btn-dep-sim-preview-qr-canasto-${canasto.id}"
+                                    onclick="verEtiquetaQrMaestroCanasto(${canasto.id}, true)"
+                                    style="background:rgba(245,158,11,0.16); color:#fde68a; border:1px solid rgba(245,158,11,0.5);">
+                                    👁️ Vista Previa QR Maestro (Simulación)
+                                </button>
                                 <button type="button" class="btn-action" data-testid="btn-dep-sim-canasto-PREPARADO_EN_LAMDA-${canasto.id}"
                                     onclick="ejecutarSimulacionCanastoDeposito(${canasto.id}, 'PREPARADO_EN_LAMDA')"
                                     style="background:#d97706; color:#ffffff; border:1px solid #f59e0b;">
@@ -1211,16 +1221,17 @@
             }
         }
 
-        async function verEtiquetaBolsaVecino(pedidoId) {
+        async function verEtiquetaBolsaVecino(pedidoId, esSimulacion = false) {
             try {
                 const res = await fetch(`/api/produccion/nodos/pedidos/${pedidoId}/etiqueta`);
                 const data = await res.json();
                 if (!res.ok || !data.ok) throw new Error(data.error || 'Error generando etiqueta');
-
+                const sim = Boolean(esSimulacion) || String(data.pedido_codigo || '').startsWith('SIM-');
                 mostrarModalEtiquetaZebra(
-                    `🖨️ Etiqueta Térmica Zebra — Pedido #${data.pedido_codigo || pedidoId}`,
+                    `${sim ? '🧪 Vista Previa (Simulación) — ' : '🖨️ '}Etiqueta Térmica Zebra — Pedido #${data.pedido_codigo || pedidoId}`,
                     `Par gemelo en doble columna (Portada con marca del Nodo + Checklist con gramaje protegido)`,
-                    data
+                    data,
+                    { esSimulacion: sim }
                 );
             } catch (err) {
                 Swal.fire({ icon: 'error', title: 'Error', text: err.message, background: '#151e2e', color: '#f8fafc' });
@@ -1266,23 +1277,25 @@
             }
         }
 
-        async function verEtiquetaQrMaestroCanasto(canastoId) {
+        async function verEtiquetaQrMaestroCanasto(canastoId, esSimulacion = false) {
             try {
                 const res = await fetch(`/api/produccion/nodos/deposito/canastos/${canastoId}/etiqueta-qr`);
                 const data = await res.json();
                 if (!res.ok || !data.ok) throw new Error(data.error || 'Error generando QR Maestro del Canasto');
-
+                const sim = Boolean(esSimulacion) || Boolean(data.es_simulacion) || String(data.codigo_canasto || '').startsWith('SIM-');
                 mostrarModalEtiquetaZebra(
-                    `🏷️ Etiqueta de Canasto y QR Maestro (${data.codigo_canasto})`,
+                    `${sim ? '🧪 Vista Previa (Simulación) — ' : '🏷️ '}Etiqueta de Canasto y QR Maestro (${data.codigo_canasto})`,
                     `Código QR Maestro: <code>${esc(data.qr_maestro_payload)}</code> · Se pega en el frente del canasto físico en Estación Nodos.`,
-                    data
+                    data,
+                    { esSimulacion: sim }
                 );
             } catch (err) {
                 Swal.fire({ icon: 'error', title: 'Error', text: err.message, background: '#151e2e', color: '#f8fafc' });
             }
         }
 
-        function mostrarModalEtiquetaZebra(titulo, subtituloHtml, etiquetaData) {
+        function mostrarModalEtiquetaZebra(titulo, subtituloHtml, etiquetaData, opciones = {}) {
+            const sim = Boolean(opciones.esSimulacion) || Boolean(etiquetaData?.es_simulacion) || /\bSIM-(NB|CAN|LIQ)-/i.test(String(etiquetaData?.codigo_canasto || etiquetaData?.zpl || titulo || ''));
             Swal.fire({
                 title: titulo,
                 width: '920px',
@@ -1290,9 +1303,21 @@
                 color: '#f8fafc',
                 html: `
                     <div style="display:flex; flex-direction:column; gap:12px; text-align:left;">
+                        ${sim ? `
+                            <div data-testid="banner-deposito-preview-sim" style="background:rgba(245,158,11,0.18); border:1.5px solid #f59e0b; color:#fde68a; border-radius:8px; padding:8px 12px; font-size:0.8rem; font-weight:800;">
+                                🧪 SIMULACIÓN — Impresión térmica Zebra física bloqueada (vista previa exclusiva de entrenamiento)
+                            </div>
+                        ` : ''}
                         <div style="font-size:0.84rem; color:#cbd5e1;">${subtituloHtml}</div>
-                        <div style="background:#0f172a; border:1px solid #334155; border-radius:10px; padding:12px; text-align:center; overflow:auto;">
+                        <div style="position:relative; background:#0f172a; border:1px solid #334155; border-radius:10px; padding:12px; text-align:center; overflow:auto;">
                             <img src="${etiquetaData.preview_rollo_base64}" alt="Preview Etiqueta Zebra" style="max-width:100%; height:auto; border-radius:6px;">
+                            ${sim ? `
+                                <div style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; pointer-events:none;">
+                                    <span style="transform:rotate(-14deg); background:rgba(217,119,6,0.88); color:#ffffff; border:2px solid #fef3c7; padding:6px 16px; border-radius:8px; font-size:15px; font-weight:900; letter-spacing:0.06em;">
+                                        🧪 SIMULACIÓN · ZEBRA BLOQUEADA
+                                    </span>
+                                </div>
+                            ` : ''}
                         </div>
                         <details style="background:#0b1120; border:1px solid #1e293b; border-radius:8px; padding:8px 12px;">
                             <summary style="cursor:pointer; font-size:0.75rem; color:#64748b; font-weight:700;">
@@ -1302,12 +1327,13 @@
                         </details>
                     </div>
                 `,
-                showCancelButton: true,
-                confirmButtonText: '🖨️ Enviar a Impresora Zebra',
+                showCancelButton: sim ? false : true,
+                showConfirmButton: true,
+                confirmButtonText: sim ? 'Cerrar vista previa' : '🖨️ Enviar a Impresora Zebra',
                 cancelButtonText: 'Cerrar vista previa',
-                confirmButtonColor: '#10b981'
+                confirmButtonColor: sim ? '#d97706' : '#10b981'
             }).then(async (r) => {
-                if (r.isConfirmed && etiquetaData.zpl) {
+                if (!sim && r.isConfirmed && etiquetaData.zpl) {
                     try {
                         const resp = await fetch('/api/produccion/nodos/deposito/imprimir-zpl', {
                             method: 'POST',

@@ -18,6 +18,140 @@
         return '$' + Math.round(Number(val || 0)).toLocaleString('es-AR');
     }
 
+    let panelEnsayosAbierto = false;
+
+    function resolverEtapaCanastoUi(c = {}) {
+        const raw = String(c.secuencia_efectiva_lamda || c.presup_secuencia || '').trim();
+        if (raw) return raw;
+        if (String(c.estado_canasto || '').toUpperCase() === 'ENTREGADO_AL_GESTOR') return 'Entregado';
+        const maxHito = (c.pedidos_vecinos || []).reduce((mx, p) => Math.max(mx, Number(p.hito_tracking_actual || 1)), 1);
+        if (maxHito >= 4) return 'Entregado';
+        if (maxHito >= 3) return c.modulos_activos?.abastecimiento_modo === 'camioneta_lamda' ? 'Pedido_Listo' : 'Retira_Deposito';
+        if (maxHito === 2 || String(c.estado_canasto || '').toUpperCase() === 'ARMANDO') return 'Armar_Pedido';
+        return 'Imprimir';
+    }
+
+    function renderizarCarrilEnsayosNodosLamda() {
+        const contSec = document.getElementById('pedidos-imprimir-section');
+        if (!contSec || !contSec.parentNode) return;
+        const anchorNode = contSec.closest('.pedidos-por-cliente-section') || contSec;
+        const parentHost = anchorNode.parentNode;
+        if (!parentHost) return;
+        const canastosSim = (estadoCircuitoNodos.canastos || []).filter(c => Boolean(c.es_simulacion));
+
+        let hostWrap = document.getElementById('nodos-ensayos-host-wrap');
+        if (canastosSim.length === 0) {
+            if (hostWrap && hostWrap.parentNode) hostWrap.parentNode.removeChild(hostWrap);
+            panelEnsayosAbierto = false;
+            return;
+        }
+        if (!hostWrap) {
+            hostWrap = document.createElement('div');
+            hostWrap.id = 'nodos-ensayos-host-wrap';
+            hostWrap.style.cssText = 'margin: 0 0 14px 0;';
+            parentHost.insertBefore(hostWrap, anchorNode);
+        }
+
+        const etapasDef = [
+            { key: 'Imprimir', titulo: '1. Imprimir Remito', badgeBg: '#fef3c7', badgeColor: '#92400e', match: (s) => s === 'Imprimir' || !s },
+            { key: 'Armar_Pedido', titulo: '2. Armar Pedido', badgeBg: '#dbeafe', badgeColor: '#1e40af', match: (s) => s === 'Armar_Pedido' },
+            { key: 'Pedido_Listo', titulo: '3. Listo / Retira Depósito', badgeBg: '#e0e7ff', badgeColor: '#3730a3', match: (s) => s === 'Pedido_Listo' || s === 'Retira_Deposito' },
+            { key: 'Entregado', titulo: '4. Entregado al Gestor (Hito 4)', badgeBg: '#dcfce7', badgeColor: '#166534', match: (s) => s === 'Entregado' }
+        ];
+
+        const columnasHtml = etapasDef.map(et => {
+            const lista = canastosSim.filter(c => et.match(resolverEtapaCanastoUi(c)));
+            const cardsHtml = lista.map(c => {
+                const etapaCur = resolverEtapaCanastoUi(c);
+                const peds = c.pedidos_vecinos || [];
+                const gpsOk = peds.filter(p => p.latitud != null && p.longitud != null).length;
+                const consHtml = (c.consolidado_mercaderia || []).slice(0, 6).map(m =>
+                    `<div style="font-size:11.5px; color:#334155;">• <strong>${m.bolsas_totales || 0}x</strong> [${m.sku || 'S/C'}] ${m.nombre_oficial || ''}</div>`
+                ).join('') + ((c.consolidado_mercaderia || []).length > 6 ? `<div style="font-size:11px; color:#64748b;">+ ${(c.consolidado_mercaderia || []).length - 6} más...</div>` : '');
+
+                let accionBtn = '';
+                if (etapaCur === 'Imprimir' || !etapaCur) {
+                    accionBtn = `<button type="button" data-testid="btn-sim-etapa-armar-${c.id}" onclick="window.cambiarEtapaCanastoLamda('${c.codigo_canasto}', 'ARMAR_CHEQUEO')" style="background:#2563eb; color:#fff; border:none; border-radius:6px; padding:6px 10px; font-size:11.5px; font-weight:800; cursor:pointer;">▶️ Pasar a Armar</button>`;
+                } else if (etapaCur === 'Armar_Pedido') {
+                    accionBtn = `<button type="button" data-testid="btn-sim-etapa-listo-${c.id}" onclick="window.cambiarEtapaCanastoLamda('${c.codigo_canasto}', 'PEDIDO_LISTO_REPARTO')" style="background:#4f46e5; color:#fff; border:none; border-radius:6px; padding:6px 10px; font-size:11.5px; font-weight:800; cursor:pointer;">📦 Armar Bolsas + Listo</button>`;
+                } else if (etapaCur === 'Pedido_Listo' || etapaCur === 'Retira_Deposito') {
+                    accionBtn = `<button type="button" data-testid="btn-sim-etapa-entregar-${c.id}" onclick="window.cambiarEtapaCanastoLamda('${c.codigo_canasto}', 'ENTREGADO_GESTOR')" style="background:#16a34a; color:#fff; border:none; border-radius:6px; padding:6px 10px; font-size:11.5px; font-weight:800; cursor:pointer;">📲 Entregar al Gestor (Hito 4)</button>`;
+                } else {
+                    accionBtn = `<button type="button" data-testid="btn-sim-etapa-reimprimir-${c.id}" onclick="window.cambiarEtapaCanastoLamda('${c.codigo_canasto}', 'IMPRIMIR_CON_FALTANTES')" style="background:#64748b; color:#fff; border:none; border-radius:6px; padding:6px 10px; font-size:11.5px; font-weight:800; cursor:pointer;">↩️ Volver a Imprimir</button>`;
+                }
+
+                return `
+                    <div data-testid="card-sim-canasto-${c.codigo_canasto}" style="background:#ffffff; border:1.5px solid #f59e0b; border-radius:8px; padding:10px; margin-bottom:8px; box-shadow:0 2px 6px rgba(245,158,11,0.12);">
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:4px;">
+                            <strong style="font-size:12.5px; color:#92400e;">🧪 ${c.codigo_canasto}</strong>
+                            <span style="font-size:10.5px; font-weight:800; padding:2px 6px; border-radius:99px; background:#fef3c7; color:#78350f; border:1px solid #f59e0b;">SIMULACIÓN</span>
+                        </div>
+                        <div style="font-size:12px; font-weight:800; color:#0f172a;">${c.nombre_marca} · ${c.gestor_nombre || '-'}</div>
+                        <div style="font-size:11px; color:#475569; margin:3px 0 6px;">
+                            ${c.total_bolsas || 0} bolsas · ${Number(c.total_kilos_lote || 0)} kg · 📍 GPS ${gpsOk}/${peds.length}
+                        </div>
+                        <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:6px 8px; margin-bottom:8px;">
+                            ${consHtml || '<span style="font-size:11px; color:#64748b;">Sin artículos cargados</span>'}
+                        </div>
+                        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                            ${accionBtn}
+                            <button type="button" data-testid="btn-sim-etiquetas-${c.id}" onclick="window.abrirModalBolsasCanastoLamda('${c.codigo_canasto}')"
+                                style="background:#fffbeb; color:#92400e; border:1px solid #f59e0b; border-radius:6px; padding:5px 9px; font-size:11.5px; font-weight:700; cursor:pointer;">
+                                👁️ Ver Bolsas / Etiquetas
+                            </button>
+                            <button type="button" data-testid="btn-sim-qrmaestro-${c.id}" onclick="window.verQrMaestroCanastoDesdeProduccion(${c.id})"
+                                style="background:#0f172a; color:#fcd34d; border:1px solid #334155; border-radius:6px; padding:5px 9px; font-size:11.5px; font-weight:700; cursor:pointer;">
+                                👁️ QR Maestro (Sim)
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            return `
+                <div style="background:#fffbeb; border:1px dashed #f59e0b; border-radius:10px; padding:10px; min-width:250px; flex:1;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                        <span style="font-size:12.5px; font-weight:900; color:#78350f;">${et.titulo}</span>
+                        <span style="font-size:11px; font-weight:800; padding:2px 7px; border-radius:99px; background:${et.badgeBg}; color:${et.badgeColor};">${lista.length}</span>
+                    </div>
+                    ${cardsHtml || '<div style="font-size:11.5px; color:#92400e; opacity:0.75; text-align:center; padding:12px 4px;">Sin canastos en esta etapa</div>'}
+                </div>
+            `;
+        }).join('');
+
+        hostWrap.innerHTML = `
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; background:#fffbeb; border:1.5px solid #f59e0b; border-radius:10px; padding:8px 12px;">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <button type="button" id="btn-toggle-ensayos-nodos-lamda" data-testid="btn-toggle-ensayos-nodos-lamda"
+                        onclick="window.togglePanelEnsayosNodosLamda()"
+                        style="background:${panelEnsayosAbierto ? '#b45309' : '#fef3c7'}; color:${panelEnsayosAbierto ? '#ffffff' : '#92400e'}; border:1.5px solid #f59e0b; border-radius:8px; padding:6px 12px; font-size:12.5px; font-weight:900; cursor:pointer;">
+                        🧪 Ensayos de Nodos (${canastosSim.length}) ${panelEnsayosAbierto ? '▼' : '▶'}
+                    </button>
+                    <span style="font-size:12px; color:#78350f; font-weight:700;">
+                        Carril aislado de entrenamiento (0% Presupuestos · 0% Stock · 0% AFIP · 0% Zebra física)
+                    </span>
+                </div>
+                <a href="/deposito-nodos" target="_blank" rel="noopener" style="font-size:12px; font-weight:800; color:#92400e; text-decoration:underline;">
+                    Abrir /deposito-nodos →
+                </a>
+            </div>
+            <div id="panel-ensayos-nodos-lamda" data-testid="panel-ensayos-nodos-lamda"
+                style="display:${panelEnsayosAbierto ? 'block' : 'none'}; margin-top:8px; padding:12px; border-radius:12px; border:2px dashed #f59e0b; background:repeating-linear-gradient(135deg, #fffbeb, #fffbeb 14px, #fef3c7 14px, #fef3c7 28px);">
+                <div style="font-size:12.5px; font-weight:900; color:#78350f; margin-bottom:10px;">
+                    🧪 CARRILES DE SIMULACIÓN DE NODOS — Avanzá el lote de prueba sin afectar producción ni stock real
+                </div>
+                <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:stretch;">
+                    ${columnasHtml}
+                </div>
+            </div>
+        `;
+    }
+
+    window.togglePanelEnsayosNodosLamda = function () {
+        panelEnsayosAbierto = !panelEnsayosAbierto;
+        renderizarCarrilEnsayosNodosLamda();
+    };
+
     async function cargarEstadoCircuitoNodos() {
         try {
             // Eliminar cualquier banner superior paralelo residual si existiera en caché DOM
@@ -30,6 +164,7 @@
             const data = await res.json();
             if (data && data.ok) {
                 estadoCircuitoNodos = data;
+                renderizarCarrilEnsayosNodosLamda();
             }
         } catch (err) {
             console.warn('⚠️ [NodosCircuito] No se pudo cargar el estado de Nodos:', err.message);
@@ -95,6 +230,7 @@
             }
 
             estadoCircuitoNodos = data;
+            renderizarCarrilEnsayosNodosLamda();
 
             if (typeof window.cargarPedidosPorCliente === 'function') {
                 await window.cargarPedidosPorCliente();
@@ -133,24 +269,39 @@
         doc.close();
     }
 
-    function mostrarPreviewEtiquetaZebraSwal(titulo, previewDataUrl, zplCode, onBack) {
-        window.__ultimaEtiquetaPreviewNodo = { titulo, previewDataUrl, zplCode };
+    function mostrarPreviewEtiquetaZebraSwal(titulo, previewDataUrl, zplCode, onBack, opciones = {}) {
+        const esSim = Boolean(opciones.esSimulacion) || /\bSIM-(NB|CAN|LIQ)-/i.test(String(titulo || '')) || /\bSIM-(NB|CAN|LIQ)-/i.test(String(zplCode || ''));
+        window.__ultimaEtiquetaPreviewNodo = { titulo, previewDataUrl, zplCode, esSimulacion: esSim };
         Swal.fire({
-            title: `🖨️ ${titulo}`,
+            title: `${esSim ? '🧪 Vista Previa (Simulación) — ' : '🖨️ '}${titulo}`,
             width: '760px',
             html: `
                 <div style="text-align: center;">
-                    <div style="background: #f1f5f9; padding: 12px; border-radius: 8px; border: 1px solid #cbd5e1; margin-bottom: 10px;">
+                    ${esSim ? `
+                        <div data-testid="banner-preview-etiqueta-simulacion" style="background: #fef3c7; border: 1.5px solid #f59e0b; color: #92400e; font-size: 12px; font-weight: 900; padding: 8px 12px; border-radius: 8px; margin-bottom: 10px;">
+                            🧪 SIMULACIÓN — Impresión Zebra física bloqueada (solo vista previa en pantalla)
+                        </div>
+                    ` : ''}
+                    <div style="position: relative; background: #f1f5f9; padding: 12px; border-radius: 8px; border: 1px solid #cbd5e1; margin-bottom: 10px;">
                         <img src="${previewDataUrl}" alt="Preview Etiqueta Zebra" style="max-width: 100%; height: auto; border-radius: 4px; box-shadow: 0 2px 8px rgba(0,0,0,0.12);" />
+                        ${esSim ? `
+                            <div style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; pointer-events:none;">
+                                <span style="transform:rotate(-16deg); background:rgba(217,119,6,0.88); color:#ffffff; border:2px solid #fef3c7; padding:6px 16px; border-radius:8px; font-size:15px; font-weight:900; letter-spacing:0.06em; box-shadow:0 4px 12px rgba(0,0,0,0.2);">
+                                    🧪 SIMULACIÓN · SIN ZEBRA
+                                </span>
+                            </div>
+                        ` : ''}
                     </div>
                     <div style="display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-bottom: 10px;">
-                        <button type="button" onclick="window.__imprimirUltimaEtiquetaPreviewNodo()"
-                            style="background: #0f172a; color: #fff; border: none; border-radius: 6px; padding: 8px 16px; font-size: 13px; font-weight: 700; cursor: pointer;">
-                            🖨️ Imprimir Etiqueta Ahora (Zebra ZPL)
-                        </button>
+                        ${esSim ? '' : `
+                            <button type="button" onclick="window.__imprimirUltimaEtiquetaPreviewNodo()"
+                                style="background: #0f172a; color: #fff; border: none; border-radius: 6px; padding: 8px 16px; font-size: 13px; font-weight: 700; cursor: pointer;">
+                                🖨️ Imprimir Etiqueta Ahora (Zebra ZPL)
+                            </button>
+                        `}
                         <button type="button" onclick="window.__imprimirImagenRespaldoNavegadorNodo()"
                             style="background: #e2e8f0; color: #334155; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 12px; font-size: 12px; font-weight: 700; cursor: pointer;">
-                            🖼️ Imprimir imagen (respaldo navegador)
+                            🖼️ ${esSim ? 'Vista imprimible navegador (Simulación)' : 'Imprimir imagen (respaldo navegador)'}
                         </button>
                     </div>
                     <details style="text-align: left; font-size: 12px; color: #475569;">
@@ -275,12 +426,14 @@
                         <div style="display: flex; gap: 6px; flex-wrap: wrap;">
                             <button type="button" onclick="window.verQrMaestroCanastoDesdeProduccion(${canasto.id})"
                                 style="background: #0f172a; color: #fff; border: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: 700; cursor: pointer;">
-                                🖨️ Etiqueta QR Maestro Canasto
+                                ${canasto.es_simulacion ? '👁️ Vista Previa QR Maestro (Sim)' : '🖨️ Etiqueta QR Maestro Canasto'}
                             </button>
-                            <button type="button" onclick="window.imprimirTodoElCanastoZebraDesdeProduccion(${canasto.id}, '${canasto.codigo_canasto}')"
-                                style="background: #047857; color: #fff; border: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: 700; cursor: pointer;">
-                                🖨️ Imprimir Todo el Canasto en Zebra (1 clic)
-                            </button>
+                            ${canasto.es_simulacion ? '' : `
+                                <button type="button" onclick="window.imprimirTodoElCanastoZebraDesdeProduccion(${canasto.id}, '${canasto.codigo_canasto}')"
+                                    style="background: #047857; color: #fff; border: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: 700; cursor: pointer;">
+                                    🖨️ Imprimir Todo el Canasto en Zebra (1 clic)
+                                </button>
+                            `}
                         </div>
                     </div>
                     <div style="max-height: 350px; overflow-y: auto; padding-right: 4px;">
@@ -315,7 +468,9 @@
                 mostrarPreviewEtiquetaZebraSwal(
                     `QR Maestro Canasto ${codigoCanasto}`,
                     data.etiqueta_canasto.preview_rollo_base64 || data.etiqueta_canasto.preview_data_url,
-                    data.etiqueta_canasto.zpl || data.etiqueta_canasto.zpl_code
+                    data.etiqueta_canasto.zpl || data.etiqueta_canasto.zpl_code,
+                    null,
+                    { esSimulacion: Boolean(data.etiqueta_canasto.es_simulacion) || String(codigoCanasto || '').startsWith('SIM-') }
                 );
             }
         } catch (err) {
@@ -341,7 +496,8 @@
                     `Etiqueta Zebra Par — Pedido #${data.codigo_pedido} (${data.vecino_nombre})`,
                     data.etiqueta.preview_rollo_base64 || data.etiqueta.preview_data_url,
                     data.etiqueta.zpl || data.etiqueta.zpl_code,
-                    volverAlModal ? () => window.abrirModalBolsasCanastoLamda(codigoCanasto) : null
+                    volverAlModal ? () => window.abrirModalBolsasCanastoLamda(codigoCanasto) : null,
+                    { esSimulacion: String(codigoCanasto || '').startsWith('SIM-') || String(data.codigo_pedido || '').startsWith('SIM-') }
                 );
             }
         } catch (err) {
@@ -358,7 +514,9 @@
             mostrarPreviewEtiquetaZebraSwal(
                 `Etiqueta QR Maestro — ${data.codigo_canasto || 'Canasto'}`,
                 data.preview_rollo_base64 || data.preview_data_url,
-                data.zpl || data.zpl_code
+                data.zpl || data.zpl_code,
+                null,
+                { esSimulacion: Boolean(data.es_simulacion) || String(data.codigo_canasto || '').startsWith('SIM-') }
             );
         } catch (err) {
             alert('Error: ' + err.message);
@@ -411,10 +569,12 @@
             width: '620px',
             html: `
                 <div style="text-align: left; font-size: 13.5px;">
-                    <div style="background: #f0fdf4; border: 1px solid #86efac; border-radius: 8px; padding: 12px; margin-bottom: 12px;">
+                    <div style="background: ${canasto.es_simulacion ? '#fffbeb' : '#f0fdf4'}; border: 1px solid ${canasto.es_simulacion ? '#f59e0b' : '#86efac'}; border-radius: 8px; padding: 12px; margin-bottom: 12px;">
                         <div><strong>Nodo:</strong> ${canasto.nombre_marca} (Gestor: <strong>${canasto.gestor_nombre}</strong>)</div>
                         <div style="margin-top: 4px;"><strong>Contenido:</strong> ${canasto.total_bolsas} pedidos vecinales (${Number(canasto.total_kilos_lote || 0)} kg)</div>
-                        <div style="margin-top: 4px; color: #dc2626;"><strong>Impacto automático en Cuenta Corriente:</strong> Débito por Costo Base LAMDA de <strong>-${fmtMoneda(canasto.total_base_lamda)}</strong></div>
+                        ${canasto.es_simulacion
+                            ? `<div style="margin-top: 4px; color: #92400e;"><strong>🧪 SIMULACIÓN:</strong> 0% impacto en Stock físico, Cuenta Corriente real ni Zebra.</div>`
+                            : `<div style="margin-top: 4px; color: #dc2626;"><strong>Impacto automático en Cuenta Corriente:</strong> Débito por Costo Base LAMDA de <strong>-${fmtMoneda(canasto.total_base_lamda)}</strong></div>`}
                     </div>
                     <label style="font-weight: 700; display: block; margin-bottom: 4px;">Código QR Maestro escaneado:</label>
                     <input id="swal-qr-canasto" class="swal2-input" style="margin: 0 0 12px 0; width: 100%; font-family: monospace; font-size: 13px;" value="${canasto.qr_maestro_payload || canasto.codigo_canasto}" />
@@ -447,8 +607,8 @@
 
         let banner = document.getElementById('banner-chequeo-nodo-barrial');
         const idStr = String(presupuestoId || '').trim();
-        const esCanasto = idStr.startsWith('CAN-');
-        const esVecino = idStr.startsWith('NB-');
+        const esCanasto = idStr.startsWith('CAN-') || idStr.startsWith('SIM-CAN-');
+        const esVecino = idStr.startsWith('NB-') || idStr.startsWith('SIM-NB-');
         if (!esCanasto && !esVecino) {
             if (banner) banner.style.display = 'none';
             return;

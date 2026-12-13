@@ -2683,8 +2683,13 @@
 
   <!-- Banner de MODO PRUEBA (visible exclusivamente cuando GSTATE.nodo.modo_prueba === true) -->
   <div id="gestor-modo-prueba-bar" data-testid="banner-modo-prueba-gestor"
-    style="display:none; background:#fef3c7; border-bottom:1.5px solid #f59e0b; color:#78350f; font-size:0.78rem; font-weight:800; padding:7px 12px; text-align:center; line-height:1.3;" role="status">
-    🧪 <strong>MODO PRUEBA ACTIVO</strong> — Entrenamiento seguro sin cargos reales; al lanzar la tienda todo volverá a $0.
+    style="display:none; background:#fef3c7; border-bottom:1.5px solid #f59e0b; color:#78350f; font-size:0.78rem; font-weight:800; padding:7px 12px; text-align:center; line-height:1.35;" role="status">
+    <span>🧪 <strong>MODO PRUEBA ACTIVO</strong> — Entrenamiento seguro sin cargos reales; al lanzar la tienda todo volverá a $0.</span>
+    <button type="button" id="btn-gestor-reiniciar-ensayos" data-testid="btn-gestor-reiniciar-ensayos"
+      onclick="reiniciarEnsayosModoPruebaGestor()"
+      style="margin-left:8px; padding:3px 9px; border-radius:999px; border:1px solid #d97706; background:#ffffff; color:#92400e; font-family:inherit; font-size:0.72rem; font-weight:900; cursor:pointer; vertical-align:middle;">
+      🧹 Reiniciar ensayos
+    </button>
   </div>
 
   <header class="top-bar" data-testid="gestor-header-minimal">
@@ -12386,6 +12391,134 @@
       }
     }
 
+    function abrirModalLinkMagicoGestor(preset = {}) {
+      const box = document.getElementById('modal-recibo-gestor-body');
+      const wrap = document.getElementById('modal-recibo-gestor');
+      if (!box || !wrap || !GSTATE.nodo?.id) return;
+
+      const telPre = String(preset.telefono || '').trim();
+      const nomPre = String(preset.nombre_completo || '').trim();
+      const vecinoIdPre = preset.vecino_id ? Number(preset.vecino_id) : null;
+      GSTATE.linkMagicoGenerado = null;
+
+      box.innerHTML = `
+        <div style="padding:18px 20px;">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:12px;">
+            <div>
+              <div style="font-size:0.72rem; font-weight:900; color:var(--brand-dark); text-transform:uppercase;">Acceso directo Marca Blanca</div>
+              <h3 style="margin:2px 0 0; font-size:1.1rem; font-weight:900; color:var(--text);">🔗 Enviar link de acceso al cliente</h3>
+            </div>
+            <button type="button" onclick="cerrarModalReciboGestor()" style="border:none; background:var(--surface-warm); color:var(--muted); width:32px; height:32px; border-radius:8px; font-size:1.2rem; cursor:pointer;">&times;</button>
+          </div>
+          <p style="margin:0 0 12px; font-size:0.82rem; color:var(--muted); line-height:1.4;">
+            Genera un enlace único de <strong>1 solo ingreso</strong> para que tu cliente entre directo a <strong>${esc(GSTATE.nodo.nombre_marca)}</strong> desde tu propio WhatsApp.
+          </p>
+          <input type="hidden" id="gestor-ml-vecino-id" value="${vecinoIdPre || ''}">
+          <div style="margin-bottom:10px;">
+            <label style="display:block; font-size:0.78rem; font-weight:800; margin-bottom:4px;">WhatsApp del cliente (10 dígitos sin 0 ni 15) *</label>
+            <input type="tel" id="gestor-ml-tel" data-testid="gestor-ml-tel" value="${esc(telPre)}" placeholder="Ej: 221 501 1102"
+              style="width:100%; padding:10px 12px; border-radius:10px; border:1.5px solid var(--border); font-size:0.95rem; font-weight:700;">
+          </div>
+          <div style="margin-bottom:10px;">
+            <label style="display:block; font-size:0.78rem; font-weight:800; margin-bottom:4px;">Nombre y apellido (opcional si ya compró)</label>
+            <input type="text" id="gestor-ml-nombre" data-testid="gestor-ml-nombre" value="${esc(nomPre)}" placeholder="Ej: Sofía Fernández"
+              style="width:100%; padding:10px 12px; border-radius:10px; border:1.5px solid var(--border); font-size:0.9rem; font-weight:700;">
+          </div>
+          <div style="margin-bottom:12px;">
+            <label style="display:block; font-size:0.78rem; font-weight:800; margin-bottom:4px;">Vigencia del enlace</label>
+            <select id="gestor-ml-ttl" data-testid="gestor-ml-ttl" style="width:100%; padding:10px 12px; border-radius:10px; border:1.5px solid var(--border); font-size:0.88rem; font-weight:700;">
+              <option value="60" selected>1 hora (recomendado)</option>
+              <option value="360">6 horas</option>
+              <option value="1440">24 horas</option>
+            </select>
+          </div>
+          <div id="gestor-ml-error" style="display:none; margin-bottom:10px; padding:8px 10px; border-radius:9px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.8rem; font-weight:800;"></div>
+          <button type="button" id="gestor-ml-btn-generar" data-testid="gestor-ml-btn-generar" onclick="generarLinkMagicoDesdeModalGestor()"
+            class="btn-primary" style="width:100%; padding:11px; font-size:0.92rem;">
+            🔗 Generar link único de acceso
+          </button>
+          <div id="gestor-ml-resultado" style="display:none; margin-top:12px; padding:12px; border-radius:12px; background:#f0fdf4; border:1.5px solid #86efac;"></div>
+        </div>
+      `;
+      wrap.style.display = 'flex';
+    }
+
+    async function generarLinkMagicoDesdeModalGestor() {
+      if (!GSTATE.nodo?.id) return;
+      const errEl = document.getElementById('gestor-ml-error');
+      const resEl = document.getElementById('gestor-ml-resultado');
+      const btn = document.getElementById('gestor-ml-btn-generar');
+      const vecinoIdVal = document.getElementById('gestor-ml-vecino-id')?.value || '';
+      const telVal = document.getElementById('gestor-ml-tel')?.value || '';
+      const nomVal = document.getElementById('gestor-ml-nombre')?.value || '';
+      const ttlVal = Number(document.getElementById('gestor-ml-ttl')?.value || 60);
+
+      if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+      if (btn) btn.disabled = true;
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${Number(GSTATE.nodo.id)}/vecinos/link-magico`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...(vecinoIdVal ? { vecino_id: Number(vecinoIdVal) } : {}),
+            telefono: telVal,
+            nombre_completo: nomVal,
+            ttl_minutos: ttlVal,
+            actor: GSTATE.nodo.gestor_nombre || 'Titular del Nodo'
+          })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (btn) btn.disabled = false;
+        if (!resp.ok || !data?.ok) {
+          if (errEl) {
+            errEl.style.display = 'block';
+            errEl.textContent = data?.error || 'Revisá el número de WhatsApp ingresado.';
+          }
+          return;
+        }
+        GSTATE.linkMagicoGenerado = data;
+        if (resEl) {
+          resEl.style.display = 'block';
+          resEl.innerHTML = `
+            <div style="font-size:0.78rem; font-weight:900; color:#15803d; margin-bottom:6px;">
+              ✅ Link generado (${Number(data.ttl_minutos || 60)} min · 1 solo ingreso)
+            </div>
+            <input type="text" id="gestor-ml-url-output" data-testid="gestor-ml-url-output" readonly value="${esc(data.link_acceso)}"
+              style="width:100%; padding:8px 10px; border-radius:8px; border:1px solid #86efac; background:#ffffff; font-size:0.78rem; font-family:monospace; margin-bottom:8px;">
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+              <button type="button" data-testid="gestor-ml-btn-copiar" onclick="copiarLinkMagicoGestor()"
+                class="btn-soft" style="padding:9px; font-size:0.82rem; font-weight:800;">
+                📋 Copiar link
+              </button>
+              <a href="${esc(data.wa_url)}" target="_blank" rel="noopener" data-testid="gestor-ml-btn-wa"
+                class="btn-primary" style="display:inline-flex; align-items:center; justify-content:center; padding:9px; font-size:0.82rem; text-decoration:none;">
+                📲 Enviar por mi WhatsApp
+              </a>
+            </div>
+          `;
+        }
+      } catch (err) {
+        if (btn) btn.disabled = false;
+        if (errEl) {
+          errEl.style.display = 'block';
+          errEl.textContent = err.message || 'Error generando el enlace.';
+        }
+      }
+    }
+
+    async function copiarLinkMagicoGestor() {
+      const link = GSTATE.linkMagicoGenerado?.link_acceso || document.getElementById('gestor-ml-url-output')?.value || '';
+      if (!link) return;
+      try {
+        await navigator.clipboard.writeText(link);
+        mostrarAvisoPantallaGestor('📋 Link único de acceso copiado.', 'ok');
+      } catch (_) {
+        const inp = document.getElementById('gestor-ml-url-output');
+        if (inp) { inp.select(); document.execCommand('copy'); }
+        mostrarAvisoPantallaGestor('📋 Link listo para pegar.', 'ok');
+      }
+    }
+
     function abrirWhatsAppCompradorGestor(vecinoId) {
       const comp = (GSTATE.compradores || []).find(c => Number(c.vecino_id) === Number(vecinoId));
       if (!comp) return;
@@ -12453,6 +12586,11 @@
               </div>
 
               <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button type="button" class="btn-soft" data-testid="btn-gestor-link-magico-${Number(c.vecino_id)}"
+                  style="padding:8px 10px; font-size:0.78rem; font-weight:800;"
+                  onclick="abrirModalLinkMagicoGestor({ vecino_id: ${Number(c.vecino_id)}, nombre_completo: '${esc(c.nombre_completo || '').replace(/'/g, '')}', telefono: '${esc(telDisplay).replace(/'/g, '')}' })" ${telDisplay ? '' : 'disabled'}>
+                  🔗 Link acceso
+                </button>
                 <button type="button" class="btn-primary" style="padding:8px 12px; font-size:0.8rem;"
                   onclick="abrirWhatsAppCompradorGestor(${Number(c.vecino_id)})" ${telDisplay ? '' : 'disabled'}>
                   💬 WhatsApp
@@ -12529,9 +12667,15 @@
             <div style="font-size:0.84rem; color:var(--muted);">
               Clientes registrados en <strong>${esc(GSTATE.nodo?.nombre_marca || 'tu tienda')}</strong> sin carga manual.
             </div>
-            <button type="button" class="btn-soft" onclick="refrescarCompradoresGestor()" style="padding:6px 11px; font-size:0.78rem;">
-              🔄 Actualizar
-            </button>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button type="button" class="btn-primary" data-testid="btn-gestor-abrir-link-magico"
+                onclick="abrirModalLinkMagicoGestor({})" style="padding:7px 12px; font-size:0.78rem;">
+                🔗 Generar link de acceso directo
+              </button>
+              <button type="button" class="btn-soft" onclick="refrescarCompradoresGestor()" style="padding:6px 11px; font-size:0.78rem;">
+                🔄 Actualizar
+              </button>
+            </div>
           </div>
 
           <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap:8px; margin-bottom:12px;">
@@ -12861,6 +13005,12 @@
           </div>
         `).join('')}
 
+        ${(Boolean(GSTATE.nodo?.modo_prueba) || paradas.some(p => Boolean(p.es_simulacion))) ? `
+          <div data-testid="banner-hoja-ruta-simulacion" style="margin-bottom:10px; padding:10px 12px; border-radius:12px; background:linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%); border:1.5px solid #f59e0b; color:#78350f; font-size:0.8rem; font-weight:800; line-height:1.35;">
+            🧪 <strong>HOJA DE RUTA DE SIMULACIÓN</strong> — Ensayo completo con pines GPS reales (0% cobros, movimientos ni mensajes reales).
+          </div>
+        ` : ''}
+
         <!-- CABECERA OPERATIVA PRINCIPAL (ESTILO LOGÍSTICA LAMDA) -->
         <div class="card" style="background:linear-gradient(135deg, #0f172a, #1e293b); color:#f8fafc; border-color:#334155;">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -12988,6 +13138,7 @@
             const enCamino = Number(p.hito_tracking_actual || 1) === 5;
             const esRetiroSumado = String(p.modalidad_entrega || '').toUpperCase() === 'RETIRO_NODO' && Boolean(p.incluido_reparto_manual);
             const esHito3 = Number(p.hito_tracking_actual || 1) === 3;
+            const esSimP = Boolean(p.es_simulacion);
             return `
               <div class="reparto-stop-card ${cantPuerta > 1 ? 'same-door' : ''}">
                 <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:5px; flex-wrap:wrap;">
@@ -12999,6 +13150,7 @@
                       ${esc(p.vecino_nombre)}
                     </span>
                     <span style="font-size:0.78rem; font-weight:800; color:var(--muted); flex-shrink:0;">#${esc(p.codigo_pedido)}</span>
+                    ${esSimP ? `<span style="padding:1px 6px; border-radius:999px; font-size:0.68rem; font-weight:900; background:#fef3c7; color:#92400e; border:1px solid #f59e0b;">🧪 SIM</span>` : ''}
                   </div>
                   <span style="padding:2px 8px; border-radius:999px; font-size:0.75rem; font-weight:900; background:${p.pago_confirmado ? '#dcfce7' : '#fef3c7'}; color:${p.pago_confirmado ? '#15803d' : '#92400e'};">
                     ${p.pago_confirmado ? '🟢 PAGADO' : `🟠 ${fmt(p.total_vecino)}`}
@@ -14795,14 +14947,88 @@
         ? `Hola ${primerNom}! Ya estoy en la puerta de ${dir} con tu pedido #${p.codigo_pedido} de ${marca}.`
         : `Hola ${primerNom}! Soy ${gestor} de ${marca}. En unos 5 minutos llego a ${dir} con tu pedido #${p.codigo_pedido}.`;
 
+      const esSim = Boolean(p?.es_simulacion || GSTATE.nodo?.modo_prueba);
+      const textoConSandbox = esSim
+        ? `[🧪 ENSAYO / SIMULACIÓN · SIN ENTREGA REAL]\n\n${textoReal}`
+        : textoReal;
+
       const waNum = construirNumeroWaArGestor(p.vecino_telefono || '', { respetarModoLab: true });
       if (GSTATE.modoLaboratorio) {
-        const textoLab = `[PRUEBA LAB · Vecino: ${p.vecino_nombre || '-'} ${p.vecino_telefono || '-'}]\n\n${textoReal}`;
+        const textoLab = `[PRUEBA LAB · Vecino: ${p.vecino_nombre || '-'} ${p.vecino_telefono || '-'}]\n\n${textoConSandbox}`;
         return `https://wa.me/${waNum || '5492216615746'}?text=${encodeURIComponent(textoLab)}`;
       }
       return waNum
-        ? `https://wa.me/${waNum}?text=${encodeURIComponent(textoReal)}`
-        : `https://wa.me/?text=${encodeURIComponent(textoReal)}`;
+        ? `https://wa.me/${waNum}?text=${encodeURIComponent(textoConSandbox)}`
+        : `https://wa.me/?text=${encodeURIComponent(textoConSandbox)}`;
+    }
+
+    function abrirWaNocturnoSeguroGestor(pedidoId, tipo) {
+      const paradas = obtenerParadasRepartoActivasGestor();
+      const p = paradas.find(x => Number(x.id) === Number(pedidoId)) || GSTATE.pedidos.find(x => Number(x.id) === Number(pedidoId));
+      if (!p) return false;
+      const esSim = Boolean(p.es_simulacion || GSTATE.nodo?.modo_prueba);
+      const url = armarUrlWhatsAppNocturno(p, tipo);
+      if (esSim) {
+        const ok = window.confirm('🧪 Este pedido pertenece a una SIMULACIÓN.\nEl mensaje llevará el encabezado "[🧪 ENSAYO / SIMULACIÓN · SIN ENTREGA REAL]".\n\n¿Deseás abrir WhatsApp igual?');
+        if (!ok) return false;
+      }
+      window.open(url, '_blank', 'noopener');
+      return false;
+    }
+
+    async function simularAcercamientoGpsNocturnoGestor(pedidoId) {
+      if (!GSTATE.nodo?.id) return;
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/reparto/simular-acercamiento`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pedido_id: Number(pedidoId) })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data?.ok) {
+          mostrarAvisoPantallaGestor(data?.error || 'No se pudo simular el acercamiento GPS.', 'error');
+          return;
+        }
+        GSTATE.radarActivo = true;
+        GSTATE.ultimoRadarSimulado = data;
+        renderOverlayRadarPillNocturno();
+        const badgeEl = document.getElementById('nocturno-sim-radar-status');
+        if (badgeEl) {
+          badgeEl.style.display = 'block';
+          badgeEl.textContent = `📡 Radar simulado paso ${data.paso_actual}/3: a ${data.distancia_metros} m de la puerta (#${data.codigo_pedido})`;
+        }
+        mostrarAvisoPantallaGestor(`📡 Radar simulado actualizado: a ${data.distancia_metros} m del domicilio.`, 'ok');
+      } catch (err) {
+        mostrarAvisoPantallaGestor('Error simulando acercamiento GPS: ' + err.message, 'error');
+      }
+    }
+
+    async function reiniciarEnsayosModoPruebaGestor() {
+      if (!GSTATE.nodo?.id) return;
+      const ok = window.confirm('🧹 ¿Reiniciar todos los ensayos del Modo Prueba?\n\nSe borrarán pedidos, lotes y hoja de ruta simulados para empezar de cero.\nLos clientes verificados y los saldos reales a favor se conservan intactos.');
+      if (!ok) return;
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/simulacion/reiniciar`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            actor: GSTATE.nodo.gestor_nombre || 'Gestor del Nodo',
+            conservar_vecinos_verificados: true
+          })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data?.ok) {
+          mostrarAvisoPantallaGestor(data?.error || 'No se pudieron reiniciar los ensayos.', 'error');
+          return;
+        }
+        GSTATE.radarActivo = false;
+        GSTATE.ultimoRadarSimulado = null;
+        await cargarPanelGestor();
+        const p = data.resumen_purga || {};
+        mostrarAvisoPantallaGestor(`🧹 Ensayos reiniciados (${Number(p.pedidos_purgados || 0)} pedidos sim. limpiados; ${Number(data.vecinos_preservados || 0)} clientes preservados).`, 'ok');
+      } catch (err) {
+        mostrarAvisoPantallaGestor('Error reiniciando ensayos: ' + err.message, 'error');
+      }
     }
 
     function armarUrlGoogleMapsNocturno(p) {
@@ -14990,6 +15216,17 @@
             style="width:100%; min-height:36px; margin-bottom:8px; border-radius:10px; border:1px solid ${GSTATE.radarActivo ? '#34d399' : '#475569'}; background:${GSTATE.radarActivo ? 'rgba(16,185,129,0.25)' : 'rgba(148,163,184,0.14)'}; color:${GSTATE.radarActivo ? '#a7f3d0' : '#cbd5e1'}; font-family:inherit; font-weight:800; font-size:0.84rem; cursor:pointer;">
             ${GSTATE.radarActivo ? '📡 Radar EN VIVO (Tocar p/ pausar)' : '📡 Compartir radar en vivo (OFF)'}
           </button>
+          ${(Boolean(GSTATE.nodo?.modo_prueba) && Boolean(p.es_simulacion)) ? `
+            <button type="button" id="btn-nocturno-simular-gps" data-testid="btn-nocturno-simular-gps"
+              onclick="simularAcercamientoGpsNocturnoGestor(${p.id})"
+              style="width:100%; min-height:36px; margin-bottom:8px; border-radius:10px; border:1px solid #f59e0b; background:rgba(245,158,11,0.2); color:#fde68a; font-family:inherit; font-weight:900; font-size:0.82rem; cursor:pointer;">
+              🧪 Simular acercamiento GPS a esta parada
+            </button>
+            <div id="nocturno-sim-radar-status" data-testid="nocturno-sim-radar-status"
+              style="display:${GSTATE.ultimoRadarSimulado?.pedido_actual_id === Number(p.id) ? 'block' : 'none'}; margin-bottom:8px; padding:6px 10px; border-radius:8px; background:rgba(16,185,129,0.18); border:1px solid #34d399; color:#a7f3d0; font-size:0.78rem; font-weight:800; text-align:center;">
+              ${GSTATE.ultimoRadarSimulado?.pedido_actual_id === Number(p.id) ? `📡 Radar simulado paso ${GSTATE.ultimoRadarSimulado.paso_actual}/3: a ${GSTATE.ultimoRadarSimulado.distancia_metros} m de la puerta (#${esc(p.codigo_pedido)})` : ''}
+            </div>
+          ` : ''}
 
           <!-- Tarjeta de parada compacta y de alto contraste -->
           <div style="background:#111827; border:1.5px solid #334155; border-radius:14px; padding:11px 12px; margin-bottom:10px;">
@@ -15041,14 +15278,14 @@
               🗺️ Ir con Google Maps
             </a>
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-              <a href="${esc(urlWa5Min)}" target="_blank" rel="noopener" class="nocturno-btn"
+              <button type="button" data-testid="btn-nocturno-wa-llegando" onclick="abrirWaNocturnoSeguroGestor(${p.id}, 'llegando')" class="nocturno-btn"
                 style="background:#0f766e; color:#ffffff; font-size:0.84rem; padding:6px 8px;">
                 🚗 Llegando en 5 min
-              </a>
-              <a href="${esc(urlWaPuerta)}" target="_blank" rel="noopener" class="nocturno-btn"
+              </button>
+              <button type="button" data-testid="btn-nocturno-wa-puerta" onclick="abrirWaNocturnoSeguroGestor(${p.id}, 'puerta')" class="nocturno-btn"
                 style="background:#059669; color:#ffffff; font-size:0.84rem; padding:6px 8px;">
                 🔔 Estoy en la puerta
-              </a>
+              </button>
             </div>
             ${(!p.pago_confirmado && String(p.medio_pago || '').toUpperCase() === 'EFECTIVO') ? `
               <button type="button" data-testid="btn-nocturno-cobro-wa-${p.id}" onclick="confirmarEntregaCobroYEnviarReciboWaGestor(${p.id})" class="nocturno-btn"

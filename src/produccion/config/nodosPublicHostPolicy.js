@@ -18,8 +18,10 @@ const PUBLIC_NODOS_API_ALLOWLIST = [
     { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/comprobante-pago\/\d+\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/pedidos\/\d+\/(?:etiqueta|recibo-marca-blanca\.png)\/?$/i, scope: 'PUBLIC_TIENDA' },
 
-    // Tienda Vecino (Compras, Auth OTP WhatsApp, Cotización CP, Seguimiento, Mi Cuenta, Telemetría y Gestión de Pedidos del Vecino)
-    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/auth\/(?:solicitar-codigo|verificar-codigo|solicitar-cambio-telefono)\/?$/i, scope: 'PUBLIC_TIENDA' },
+    // Tienda Vecino (Compras, Auth Multicanal WABA/Email/Link Mágico, Webhook Meta, Cotización CP, Seguimiento, Mi Cuenta)
+    { methods: ['GET', 'POST'], pattern: /^\/api\/produccion\/nodos\/webhooks\/whatsapp-auth\/?$/i, scope: 'WEBHOOK_TOKEN' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/auth\/(?:solicitar-codigo|verificar-codigo|solicitar-cambio-telefono|waba\/iniciar|waba\/verificar-respaldo|email\/solicitar-codigo|email\/verificar-codigo|magic-link\/consumir)\/?$/i, scope: 'PUBLIC_TIENDA' },
+    { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/auth\/waba\/estado\/[^/]+\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/telemetria\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/pedido\/?$/i, scope: 'PUBLIC_TIENDA' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/tienda\/[^/]+\/cotizar-envio\/?$/i, scope: 'PUBLIC_TIENDA' },
@@ -67,6 +69,7 @@ const PUBLIC_NODOS_API_ALLOWLIST = [
     { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/video-bienvenida\/preferencias\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/sumar-catalogo\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/(?:compartir-kit|compradores|geocodificar)\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/vecinos\/link-magico\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/lotes\/\d+\/confirmar-recepcion\/?$/i, scope: 'GESTOR_TOKEN' },
 
     // Gestión de Pedidos, Mostrador QR y Reparto del Gestor
@@ -75,7 +78,7 @@ const PUBLIC_NODOS_API_ALLOWLIST = [
     { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/postventa\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['PATCH'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/postventa\/\d+\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/pedidos\/\d+\/editar\/?$/i, scope: 'GESTOR_TOKEN' },
-    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/reparto\/(?:sugerir-orden|iniciar|radar)\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/reparto\/(?:sugerir-orden|iniciar|radar|simular-acercamiento)\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['PUT'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/reparto\/(?:orden|seleccion|pedidos\/\d+\/coordenadas)\/?$/i, scope: 'GESTOR_TOKEN' },
 
     // Liquidación del Gestor (autenticado por token en backend; conciliación Galicia interna sigue bloqueada)
@@ -83,7 +86,7 @@ const PUBLIC_NODOS_API_ALLOWLIST = [
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/liquidacion\/pedidos\/\d+\/conciliar-pago\/?$/i, scope: 'GESTOR_TOKEN' },
 
     // Auto-Simulación en MODO_PRUEBA del Gestor (servicio valida estrictamente modo_prueba === true -> 403 si ACTIVO)
-    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/simulacion\/(?:pedidos\/\d+\/accion|canastos\/\d+\/accion|liquidar|propuestas(?:-combos)?\/\d+\/resolver)\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/simulacion\/(?:pedidos\/\d+\/accion|canastos\/\d+\/accion|liquidar|reiniciar|propuestas(?:-combos)?\/\d+\/resolver)\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/simulacion\/ganancias\/?$/i, scope: 'GESTOR_TOKEN' }
 ];
 

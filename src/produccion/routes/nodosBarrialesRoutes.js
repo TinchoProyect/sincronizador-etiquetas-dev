@@ -968,6 +968,27 @@ router.post('/simulacion/propuestas-combos/:id/resolver', bloquearEnDominioPubli
     }
 });
 
+/**
+ * POST /api/produccion/nodos/maestro/:id/simulacion/reiniciar
+ * Alias admin: POST /api/produccion/nodos/:nodoId/simulacion/reiniciar
+ * Purga los datos simulados manteniendo el Nodo en MODO_PRUEBA (y preservando vecinos verificados y saldos reales).
+ */
+router.post(['/maestro/:id/simulacion/reiniciar', '/:nodoId(\\d+)/simulacion/reiniciar'], bloquearEnDominioPublicoTienda, bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const nid = req.params.id || req.params.nodoId;
+        const resultado = await nodosService.reiniciarEnsayosModoPruebaNodo(nid, {
+            ...(req.body || {}),
+            actor: req.body?.actor || 'Administración LAMDA'
+        });
+        res.json(resultado);
+    } catch (error) {
+        responderErrorSimulacionNodo(res, 'POST /simulacion/reiniciar', error);
+    }
+});
+
 // --- Rutas de Auto-Simulación del Gestor (estrictamente MODO_PRUEBA = true -> 403 si ACTIVO) ---
 function validarNodoGestorSimulacion(req, res) {
     if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
@@ -1058,6 +1079,20 @@ router.post('/gestor/:nodoId/simulacion/propuestas-combos/:id/resolver', autenti
         res.json(resultado);
     } catch (error) {
         responderErrorSimulacionNodo(res, 'POST /gestor/:nodoId/simulacion/propuestas-combos/:id/resolver', error);
+    }
+});
+
+router.post('/gestor/:nodoId/simulacion/reiniciar', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (!validarNodoGestorSimulacion(req, res)) return;
+        const resultado = await nodosService.reiniciarEnsayosModoPruebaNodo(req.params.nodoId, {
+            ...(req.body || {}),
+            origen: 'GESTOR',
+            actor: req.body?.actor || req.gestorAuthCtx?.nombre_completo || req.nodoAuth?.gestor_nombre || 'Gestor del Nodo'
+        });
+        res.json(resultado);
+    } catch (error) {
+        responderErrorSimulacionNodo(res, 'POST /gestor/:nodoId/simulacion/reiniciar', error);
     }
 });
 
@@ -2013,6 +2048,7 @@ router.get('/portal/:slug', async (req, res, next) => {
                 ttl_segundos: nodosAuthOtpService.OTP_TTL_SEGUNDOS,
                 cooldown_segundos: nodosAuthOtpService.OTP_COOLDOWN_SEGUNDOS
             };
+            data.auth_canales = nodosAuthOtpService.obtenerCapacidadesAuthTienda();
         }
         res.json({ ok: true, ...data });
     } catch (error) {
@@ -2774,6 +2810,20 @@ router.post('/gestor/:nodoId/reparto/radar', autenticarGestorSiPublicoOToken, as
 });
 
 /**
+ * POST /api/produccion/nodos/gestor/:nodoId/reparto/simular-acercamiento
+ * Simula acercamiento GPS progresivo al domicilio del pedido en MODO_PRUEBA.
+ */
+router.post('/gestor/:nodoId/reparto/simular-acercamiento', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (!validarNodoGestorSimulacion(req, res)) return;
+        const resultado = await nodosService.simularAcercamientoRadarRepartoGestor(req.params.nodoId, req.body || {});
+        res.json(resultado);
+    } catch (error) {
+        responderErrorSimulacionNodo(res, 'POST /gestor/:nodoId/reparto/simular-acercamiento', error);
+    }
+});
+
+/**
  * PUT /api/produccion/nodos/gestor/:nodoId/config-logistica
  * Actualiza desde el Panel del Gestor los días de entrega, horarios de corte,
  * ventanas de retiro y costo de envío barrial (100% para el gestor).
@@ -2934,8 +2984,220 @@ router.get('/gestor/:nodoId/compradores', autenticarGestorSiPublicoOToken, async
 });
 
 /**
- * Autenticación pública Marca Blanca por WhatsApp + OTP (solicitar código, verificar código, cambio de número)
+ * POST /api/produccion/nodos/gestor/:nodoId/vecinos/link-magico
+ * Genera un Link Mágico de acceso directo (1 solo uso) para que el titular del Nodo lo envíe desde su propio WhatsApp.
  */
+router.post('/gestor/:nodoId/vecinos/link-magico', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({
+                ok: false,
+                code: 'GESTOR_WRONG_NODE',
+                error: 'No autorizado para generar accesos de otro Nodo.'
+            });
+        }
+        const baseMovil = await obtenerUrlPublicaQrNodos(req);
+        const resultado = await nodosAuthOtpService.generarLinkMagicoAccesoGestor(
+            req.params.nodoId,
+            {
+                ...(req.body || {}),
+                actor: req.body?.actor || req.gestorAuthCtx?.nombre_completo || req.nodoAuth?.gestor_nombre || 'Titular del Nodo'
+            },
+            baseMovil
+        );
+        res.json(resultado);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /gestor/:nodoId/vecinos/link-magico:', error.message);
+        res.status(error.statusCode || 400).json({
+            ok: false,
+            code: error.code || 'ERROR_LINK_MAGICO',
+            error: error.message
+        });
+    }
+});
+
+/**
+ * Webhooks públicos oficiales de Meta WhatsApp Cloud API (WABA Click-to-Verify)
+ */
+router.get('/webhooks/whatsapp-auth', async (req, res) => {
+    try {
+        const challenge = nodosAuthOtpService.verificarWebhookMetaGet(req.query || {});
+        return res.status(200).type('text/plain').send(challenge);
+    } catch (error) {
+        return res.status(error.statusCode || 403).type('text/plain').send(error.message || 'Forbidden');
+    }
+});
+
+router.post('/webhooks/whatsapp-auth', async (req, res) => {
+    try {
+        const out = await nodosAuthOtpService.procesarWebhookMetaWhatsappAuth(
+            req.rawBody,
+            req.headers['x-hub-signature-256'] || '',
+            req.body || {}
+        );
+        return res.status(200).json(out);
+    } catch (error) {
+        console.warn('⚠️ [NodosWabaWebhook] Rechazado:', error.message);
+        return res.status(error.statusCode || 401).json({
+            ok: false,
+            code: error.code || 'WEBHOOK_WABA_ERROR',
+            error: error.message
+        });
+    }
+});
+
+/**
+ * Canal 1 WABA Click-to-Verify + Canal 2 Email OTP + Canal 3 Link Mágico + Canal Legacy (:3004)
+ */
+async function registrarTelemetriaAuthMulticanal(req, data, providerLabel, tipoEvento = 'auth_otp_verificado') {
+    const vid = String(req.body?.visitor_id || req.query?.visitor_id || req.headers['x-visitor-id'] || '').trim();
+    const ipReq = extraerIpClienteNodos(req);
+    const uaReq = req.headers['user-agent'] || '';
+    const sid = (req.body?.session_id || req.query?.session_id) ? String(req.body?.session_id || req.query?.session_id).trim() : undefined;
+    if (vid && data?.vecino?.id) {
+        try {
+            await nodosAnaliticaService.vincularVisitanteConVecino({
+                visitorId: vid,
+                nodoSlug: req.params.slug,
+                vecinoId: data.vecino.id,
+                vecinoNombre: data.vecino.nombre_completo,
+                vecinoTelefono: data.vecino.telefono_display || data.vecino.telefono_whatsapp,
+                telefonoNormalizado: data.vecino.telefono_normalizado || null,
+                identificadoVia: providerLabel,
+                ipOrigen: ipReq,
+                userAgent: uaReq
+            });
+            await nodosAnaliticaService.registrarEventoTelemetriaTienda(
+                req.params.slug,
+                {
+                    tipo_evento: tipoEvento,
+                    visitor_id: vid,
+                    session_id: sid,
+                    portal_token: data.portal_token || undefined,
+                    vecino_nombre: data.vecino.nombre_completo,
+                    vecino_telefono: data.vecino.telefono_display || data.vecino.telefono_whatsapp,
+                    telefono_normalizado: data.vecino.telefono_normalizado || undefined,
+                    detalle: `${data.es_nuevo ? 'Cuenta creada' : 'Ingreso validado'} (${providerLabel})`
+                },
+                { ip: ipReq, userAgent: uaReq }
+            );
+        } catch (errTel) {
+            console.warn('⚠️ [NodosTelemetria] Error vinculando auth multicanal:', errTel.message);
+        }
+    } else if (vid && data?.requiere_nombre && data?.telefono_normalizado) {
+        try {
+            await nodosAnaliticaService.vincularVisitanteConVecino({
+                visitorId: vid,
+                nodoSlug: req.params.slug,
+                vecinoId: null,
+                vecinoNombre: null,
+                vecinoTelefono: data.telefono_display || data.telefono_normalizado,
+                telefonoNormalizado: data.telefono_normalizado,
+                identificadoVia: providerLabel,
+                ipOrigen: ipReq,
+                userAgent: uaReq
+            });
+        } catch (_) {}
+    }
+}
+
+router.post('/tienda/:slug/auth/waba/iniciar', async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const data = await nodosAuthOtpService.iniciarClickToVerifyWabaTienda(req.params.slug, req.body || {}, {
+            ip_origen: extraerIpClienteNodos(req),
+            visitor_id: req.body?.visitor_id || req.headers['x-visitor-id'] || ''
+        });
+        res.json(data);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({
+            ok: false,
+            code: error.code || 'WABA_INIT_ERROR',
+            error: error.message
+        });
+    }
+});
+
+router.get('/tienda/:slug/auth/waba/estado/:challengeId', async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const data = await nodosAuthOtpService.consultarEstadoClickToVerifyWaba(req.params.slug, req.params.challengeId, {
+            visitor_id: req.query?.visitor_id || req.headers['x-visitor-id'] || ''
+        });
+        if (data?.estado === 'VERIFICADO') {
+            await registrarTelemetriaAuthMulticanal(req, data, 'WABA_CLICK_TO_VERIFY');
+        }
+        res.json(data);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({
+            ok: false,
+            code: error.code || 'WABA_STATUS_ERROR',
+            error: error.message
+        });
+    }
+});
+
+router.post('/tienda/:slug/auth/waba/verificar-respaldo', async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const data = await nodosAuthOtpService.verificarCodigoRespaldoWaba(req.params.slug, req.body || {});
+        await registrarTelemetriaAuthMulticanal(req, data, 'WABA_CLICK_TO_VERIFY');
+        res.json(data);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({
+            ok: false,
+            code: error.code || 'WABA_RESPALDO_ERROR',
+            error: error.message
+        });
+    }
+});
+
+router.post('/tienda/:slug/auth/email/solicitar-codigo', async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const data = await nodosAuthOtpService.solicitarCodigoOtpEmailTienda(req.params.slug, req.body || {}, {
+            ip_origen: extraerIpClienteNodos(req),
+            visitor_id: req.body?.visitor_id || req.headers['x-visitor-id'] || ''
+        });
+        res.json(data);
+    } catch (error) {
+        const bodyErr = { ok: false, code: error.code || 'EMAIL_OTP_SOLICITUD_ERROR', error: error.message };
+        if (error.retry_after_sec) bodyErr.retry_after_sec = error.retry_after_sec;
+        res.status(error.statusCode || 400).json(bodyErr);
+    }
+});
+
+router.post('/tienda/:slug/auth/email/verificar-codigo', async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const data = await nodosAuthOtpService.verificarCodigoOtpEmailTienda(req.params.slug, req.body || {});
+        await registrarTelemetriaAuthMulticanal(req, data, 'EMAIL_OTP');
+        res.json(data);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({
+            ok: false,
+            code: error.code || 'EMAIL_OTP_VERIFICAR_ERROR',
+            error: error.message
+        });
+    }
+});
+
+router.post('/tienda/:slug/auth/magic-link/consumir', async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const token = req.body?.token || req.body?.acceso || '';
+        const data = await nodosAuthOtpService.consumirLinkMagicoTienda(req.params.slug, token);
+        await registrarTelemetriaAuthMulticanal(req, data, 'MAGIC_LINK_GESTOR', 'auth_magic_link_consumido');
+        res.json(data);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({
+            ok: false,
+            code: error.code || 'MAGIC_LINK_ERROR',
+            error: error.message
+        });
+    }
+});
+
 router.post('/tienda/:slug/auth/solicitar-codigo', async (req, res) => {
     try {
         res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
@@ -4266,11 +4528,11 @@ router.get('/circuito-lamda/estado', async (req, res) => {
 router.post('/circuito-lamda/canastos/:canastoId/etapa', async (req, res) => {
     try {
         const etapa = req.body?.etapa || 'IMPRIMIR_CON_FALTANTES';
-        const data = await nodosService.cambiarEtapaCircuitoLamdaCanasto(req.params.canastoId, etapa);
+        const data = await nodosService.cambiarEtapaCircuitoLamdaCanasto(req.params.canastoId, etapa, req.body || {});
         res.json({ ok: true, ...data });
     } catch (error) {
         console.error('❌ [NodosRoutes] Error en POST /circuito-lamda/canastos/:canastoId/etapa:', error);
-        res.status(400).json({ ok: false, error: error.message });
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
     }
 });
 

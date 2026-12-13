@@ -1280,11 +1280,18 @@
                   <div style="font-size:0.74rem; color:#78350f; line-height:1.35;">
                     El operador y sus cómplices pueden entrenar sin descontar stock ni impactar Cuenta Corriente o ARCA (${Number(n.pedidos_simulados || 0)} pedidos · ${Number(n.propuestas_simuladas || 0)} propuestas sim.).
                   </div>
-                  <button type="button" class="btn" data-testid="btn-abrir-lanzamiento-activo-${Number(n.id)}"
-                    style="width:100%; justify-content:center; padding:9px 12px; font-size:0.8rem; background:#059669; border-color:#047857; color:#ffffff; font-weight:900;"
-                    onclick="abrirModalLanzamientoActivoCentro(${Number(n.id)})">
-                    🚀 Pasar a ACTIVO (Salir de Modo Prueba)
-                  </button>
+                  <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <button type="button" class="btn" data-testid="btn-centro-reiniciar-ensayos-${Number(n.id)}"
+                      style="flex:1; min-width:140px; justify-content:center; padding:8px 10px; font-size:0.76rem; background:#ffffff; border-color:#d97706; color:#92400e; font-weight:800;"
+                      onclick="reiniciarEnsayosModoPruebaCentro(${Number(n.id)}, '${esc(n.nombre_marca)}')">
+                      🧹 Reiniciar ensayos
+                    </button>
+                    <button type="button" class="btn" data-testid="btn-abrir-lanzamiento-activo-${Number(n.id)}"
+                      style="flex:1.4; min-width:170px; justify-content:center; padding:9px 12px; font-size:0.8rem; background:#059669; border-color:#047857; color:#ffffff; font-weight:900;"
+                      onclick="abrirModalLanzamientoActivoCentro(${Number(n.id)})">
+                      🚀 Pasar a ACTIVO (Salir de Modo Prueba)
+                    </button>
+                  </div>
                 ` : `
                   <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
                     <span style="font-size:0.76rem; font-weight:800; color:#334155;">🧪 Entorno de Entrenamiento (Sandbox)</span>
@@ -5983,6 +5990,42 @@
         alert(err.message || 'No se pudo ejecutar la simulación del canasto.');
       } finally {
         CSTATE.modoPruebaBusy = false;
+      }
+    }
+
+    async function reiniciarEnsayosModoPruebaCentro(nodoId, nombreMarca = '') {
+      const ok = await Swal.fire({
+        icon: 'warning',
+        title: `🧹 Reiniciar ensayos en ${esc(nombreMarca || 'este Nodo')}`,
+        html: `<div style="text-align:left; font-size:0.85rem; line-height:1.45;">
+          Se borrarán todos los pedidos <code>SIM-*</code>, canastos simulados, propuestas simuladas y la ruta de ensayo, manteniendo el Nodo en <strong>MODO PRUEBA</strong>.<br><br>
+          ✅ <strong>Se conservan intactos:</strong> clientes finales verificados por OTP, créditos bancarios reales y saldos reales a favor.
+        </div>`,
+        showCancelButton: true,
+        confirmButtonColor: '#d97706',
+        confirmButtonText: '🧹 Confirmar reinicio de ensayos',
+        cancelButtonText: 'Cancelar'
+      });
+      if (!ok.isConfirmed) return;
+      try {
+        const resp = await fetch(`/api/produccion/nodos/${Number(nodoId)}/simulacion/reiniciar`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ actor: 'Administración LAMDA', conservar_vecinos_verificados: true })
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data?.ok) throw new Error(data?.error || `HTTP ${resp.status}`);
+        const p = data.resumen_purga || {};
+        await Promise.all([cargarNodos(), seleccionarNodoFicha(Number(nodoId))]);
+        Swal.fire({
+          icon: 'success',
+          title: 'Ensayos reiniciados',
+          text: `Se limpiaron ${Number(p.pedidos_purgados || 0)} pedidos y ${Number(p.canastos_purgados || 0)} canastos simulados. Se preservaron ${Number(data.vecinos_preservados || 0)} clientes.`,
+          timer: 2600,
+          showConfirmButton: false
+        });
+      } catch (err) {
+        Swal.fire({ icon: 'error', title: 'Error al reiniciar', text: err.message });
       }
     }
 

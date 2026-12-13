@@ -122,7 +122,14 @@ app.use('/api/logistica', createProxyMiddleware({
 }));
 
 app.use(cors());
-app.use(express.json({ limit: '25mb' }));
+app.use(express.json({
+    limit: '25mb',
+    verify: (req, res, buf) => {
+        if (req.originalUrl && String(req.originalUrl).includes('/webhooks/whatsapp-auth')) {
+            req.rawBody = Buffer.from(buf);
+        }
+    }
+}));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
 // 🛡️ Runtime Cloud 24/7 + Banner Modo Laboratorio + Bandeja Zebra
