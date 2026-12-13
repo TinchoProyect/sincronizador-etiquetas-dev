@@ -69,7 +69,7 @@
   <!-- Leaflet 1.9.4 + OSM (Pin opcional liviano de entrega para el Vecino) -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script src="/shared/franja-horaria-helper.js?v=fase4_sandbox"></script>
+  <script src="/shared/franja-horaria-helper.js?v=fase6_radar_otp"></script>
   <style>
     :root {
       --brand: #a2553b;
@@ -7485,9 +7485,20 @@
     }
 
     function toggleAcordeonFamiliaTienda(famKey) {
-      if (STATE.familiasAbiertas.has(famKey)) STATE.familiasAbiertas.delete(famKey);
+      const estabaAbierta = STATE.familiasAbiertas.has(famKey);
+      if (estabaAbierta) STATE.familiasAbiertas.delete(famKey);
       else STATE.familiasAbiertas.add(famKey);
       renderCatalogo();
+      if (!estabaAbierta) {
+        const prodFam = (STATE.productos || []).find(p => {
+          const famNom = String(p.categoria_familiar || p.jerarquia_b2b?.familia_nombre || 'Almacén Natural').trim();
+          return `fam_${_slugSafeTienda(famNom)}` === famKey;
+        });
+        const famLabel = prodFam
+          ? String(prodFam.categoria_familiar || prodFam.jerarquia_b2b?.familia_nombre || 'Almacén Natural').trim()
+          : famKey;
+        enviarTelemetriaTienda('categoria_seleccionada', { categoria_nombre: famLabel }, 1200);
+      }
     }
 
     function toggleAcordeonSubramaTienda(ramaKey) {
@@ -7497,9 +7508,27 @@
     }
 
     function toggleAcordeonProductoTienda(claveBase) {
-      if (STATE.productosAbiertos.has(claveBase)) STATE.productosAbiertos.delete(claveBase);
+      const estabaAbierto = STATE.productosAbiertos.has(claveBase);
+      if (estabaAbierto) STATE.productosAbiertos.delete(claveBase);
       else STATE.productosAbiertos.add(claveBase);
       renderCatalogo();
+      if (!estabaAbierto) {
+        const presList = (STATE.productos || []).filter(p => claveGrupoProductoTienda(p) === claveBase);
+        if (presList.length > 0) {
+          const ordenadas = presList.slice().sort((a, b) => Number(a.precio_venta_vecino || 0) - Number(b.precio_venta_vecino || 0));
+          const rep = ordenadas[0];
+          const minPrecio = Number(rep.precio_venta_vecino || 0);
+          enviarTelemetriaTienda('vista_producto', {
+            oferta_id: Number(rep.oferta_id),
+            sku_nodo: rep.sku_nodo || '',
+            producto_nombre: rep.nombre_publico || '',
+            categoria_nombre: rep.categoria_familiar || '',
+            detalle: presList.length > 1
+              ? `Desplegó precios (${presList.length} pres. · desde ${fmt(minPrecio)})`
+              : `Desplegó precio (${fmt(minPrecio)})`
+          }, 3000);
+        }
+      }
     }
 
     function _slugSafeTienda(txt, fallback = 'item') {
@@ -10441,7 +10470,7 @@
       const nomAct = String(wAct.nombre || '').trim();
       const telAct = String(wAct.telefono || '').trim();
       const waAct = telAct ? normalizarWhatsAppAr(telAct) : { ok: false };
-      if ((actual === 'datos_personales' || actual === 'destinatario_postal') && (nomAct || telAct)) {
+      if ((actual === 'datos_entrega' || actual === 'datos_personales' || actual === 'destinatario_postal') && (nomAct || telAct)) {
         guardarIdentidadVecinoLocal({
           ...(nomAct ? { nombre_completo: nomAct } : {}),
           ...(waAct.ok ? { telefono_normalizado: waAct.local10, telefono_display: waAct.display || telAct } : (telAct ? { telefono_display: telAct } : {})),
@@ -13057,7 +13086,7 @@
           w.enviandoPedido = false;
           if (resp.status === 401 && ['OTP_REQUERIDO_CUENTA_EXISTENTE', 'OTP_REQUERIDO_ALTA', 'SESION_EXPIRADA_OTP_REQUERIDO'].includes(String(data.code || ''))) {
             STATE.portalToken = '';
-            try { localStorage.removeItem(_storageKeyMiCuentaToken(STATE.slug)); } catch (_) {}
+            limpiarPortalTokenLocalVecino(STATE.slug);
             w.otpVerificadoTel = '';
             w.otpSolicitadoParaTel = '';
             w.otpCodigo = '';
@@ -13823,6 +13852,20 @@
         if (fusion.entrecalles_referencia) window._savedVecinoRef = fusion.entrecalles_referencia;
         actualizarBotonesCabeceraMiCuenta();
         try { renderizarDrawerNodoTienda(); } catch (_) {}
+      } catch (_) {}
+    }
+
+    function limpiarPortalTokenLocalVecino(slug = STATE.slug) {
+      try {
+        localStorage.removeItem(_storageKeyMiCuentaToken(slug));
+        const raw = localStorage.getItem(_storageKeyIdentidadVecino(slug));
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object' && parsed.portal_token) {
+            parsed.portal_token = '';
+            localStorage.setItem(_storageKeyIdentidadVecino(slug), JSON.stringify(parsed));
+          }
+        }
       } catch (_) {}
     }
 
@@ -15799,7 +15842,7 @@
           const sesExpirada = resp.status === 401 || String(data.code || '') === 'SESION_EXPIRADA_OTP_REQUERIDO';
           if (sesExpirada) {
             STATE.portalToken = '';
-            try { localStorage.removeItem(_storageKeyMiCuentaToken(STATE.slug)); } catch (_) {}
+            limpiarPortalTokenLocalVecino(STATE.slug);
             actualizarBotonesCabeceraMiCuenta();
           }
           if (!silencioso && mcView) {
@@ -19296,7 +19339,8 @@
             telefono: waObj.local10,
             codigo: cleanCode,
             nombre_completo: String(w.nombre || '').trim(),
-            visitor_id: obtenerVisitorIdTienda()
+            visitor_id: obtenerVisitorIdTienda(),
+            session_id: obtenerSessionIdTienda()
           })
         });
         const data = await resp.json().catch(() => ({}));
@@ -19686,7 +19730,8 @@
           body: JSON.stringify({
             telefono: s.telefonoNorm || normalizarWhatsAppAr(s.telefonoRaw).local10,
             codigo: clean,
-            visitor_id: obtenerVisitorIdTienda()
+            visitor_id: obtenerVisitorIdTienda(),
+            session_id: obtenerSessionIdTienda()
           })
         });
         const data = await resp.json().catch(() => ({}));
@@ -19734,7 +19779,8 @@
           body: JSON.stringify({
             registro_token: s.registroToken,
             nombre_completo: valNom.nombreLimpio,
-            visitor_id: obtenerVisitorIdTienda()
+            visitor_id: obtenerVisitorIdTienda(),
+            session_id: obtenerSessionIdTienda()
           })
         });
         const data = await resp.json().catch(() => ({}));

@@ -2867,17 +2867,67 @@ router.post('/tienda/:slug/auth/verificar-codigo', async (req, res) => {
         res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
         const data = await nodosAuthOtpService.verificarCodigoOtpTienda(req.params.slug, req.body || {});
         const vid = String(req.body?.visitor_id || req.headers['x-visitor-id'] || '').trim();
+        const ipReq = extraerIpClienteNodos(req);
+        const uaReq = req.headers['user-agent'] || '';
+        const sid = req.body?.session_id ? String(req.body.session_id).trim() : undefined;
         if (vid && data?.vecino?.id) {
-            nodosAnaliticaService.vincularVisitanteConVecino({
-                visitorId: vid,
-                nodoId: null,
-                vecinoId: data.vecino.id,
-                vecinoNombre: data.vecino.nombre_completo,
-                vecinoTelefono: data.vecino.telefono_whatsapp,
-                identificadoVia: 'WHATSAPP_OTP',
-                ipOrigen: extraerIpClienteNodos(req),
-                userAgent: req.headers['user-agent'] || ''
-            }).catch(() => {});
+            try {
+                await nodosAnaliticaService.vincularVisitanteConVecino({
+                    visitorId: vid,
+                    nodoSlug: req.params.slug,
+                    vecinoId: data.vecino.id,
+                    vecinoNombre: data.vecino.nombre_completo,
+                    vecinoTelefono: data.vecino.telefono_display || data.vecino.telefono_whatsapp,
+                    telefonoNormalizado: data.vecino.telefono_normalizado || null,
+                    identificadoVia: 'WHATSAPP_OTP',
+                    ipOrigen: ipReq,
+                    userAgent: uaReq
+                });
+                await nodosAnaliticaService.registrarEventoTelemetriaTienda(
+                    req.params.slug,
+                    {
+                        tipo_evento: 'auth_otp_verificado',
+                        visitor_id: vid,
+                        session_id: sid,
+                        portal_token: data.portal_token || undefined,
+                        vecino_nombre: data.vecino.nombre_completo,
+                        vecino_telefono: data.vecino.telefono_display || data.vecino.telefono_whatsapp,
+                        telefono_normalizado: data.vecino.telefono_normalizado || undefined,
+                        detalle: data.es_nuevo ? 'Cuenta creada y validada por WhatsApp OTP' : 'Ingreso validado por WhatsApp OTP'
+                    },
+                    { ip: ipReq, userAgent: uaReq }
+                );
+            } catch (errTel) {
+                console.warn('⚠️ [NodosTelemetria] Error vinculando OTP verificado:', errTel.message);
+            }
+        } else if (vid && data?.requiere_nombre && data?.telefono_normalizado) {
+            try {
+                await nodosAnaliticaService.vincularVisitanteConVecino({
+                    visitorId: vid,
+                    nodoSlug: req.params.slug,
+                    vecinoId: null,
+                    vecinoNombre: null,
+                    vecinoTelefono: data.telefono_display || data.telefono_normalizado,
+                    telefonoNormalizado: data.telefono_normalizado,
+                    identificadoVia: 'WHATSAPP_OTP',
+                    ipOrigen: ipReq,
+                    userAgent: uaReq
+                });
+                await nodosAnaliticaService.registrarEventoTelemetriaTienda(
+                    req.params.slug,
+                    {
+                        tipo_evento: 'auth_otp_verificado',
+                        visitor_id: vid,
+                        session_id: sid,
+                        vecino_telefono: data.telefono_display || data.telefono_normalizado,
+                        telefono_normalizado: data.telefono_normalizado,
+                        detalle: 'WhatsApp validado por OTP (pendiente nombre)'
+                    },
+                    { ip: ipReq, userAgent: uaReq }
+                );
+            } catch (errTel) {
+                console.warn('⚠️ [NodosTelemetria] Error vinculando OTP parcial:', errTel.message);
+            }
         }
         res.json(data);
     } catch (error) {
@@ -4374,12 +4424,16 @@ router.get('/centro-analitica/nodo/:id/ficha', bloquearEnDominioPublicoTienda, a
 router.get('/centro-analitica/radar', bloquearEnDominioPublicoTienda, async (req, res) => {
     try {
         res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const incluirSimulacion = ['true', '1', 'si', 'yes'].includes(
+            String(req.query.incluir_simulacion || '').trim().toLowerCase()
+        );
         const data = await nodosAnaliticaService.obtenerRadarAnaliticaNodos({
             nodoId: req.query.nodo_id || 'todos',
-            rango: req.query.rango || '7d',
+            rango: req.query.rango || '24h',
             fecha: req.query.fecha || null,
             audiencia: req.query.audiencia || 'clientes',
-            limiteEventos: req.query.limite || 400
+            limiteEventos: req.query.limite || 400,
+            incluirSimulacion
         });
         res.json(data);
     } catch (error) {

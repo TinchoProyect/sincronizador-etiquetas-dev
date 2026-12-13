@@ -574,14 +574,15 @@
         <div class="pill-filter-group">
           <select id="radar-rango-select" onchange="onCambioRangoRadar()"
             style="padding:6px 10px; border-radius:8px; border:1px solid var(--border-strong); font-family:inherit; font-size:0.8rem; font-weight:700; background:#fff;">
-            <option value="hoy" selected>Hoy / Día específico</option>
+            <option value="24h" selected>Últimas 24 h</option>
+            <option value="hoy">Hoy / Día específico</option>
             <option value="7d">Últimos 7 días</option>
             <option value="30d">Últimos 30 días</option>
             <option value="todo">Histórico completo</option>
           </select>
 
           <select id="radar-fecha-select" onchange="cargarRadarAnalitica()"
-            style="padding:6px 10px; border-radius:8px; border:1px solid var(--border-strong); font-family:inherit; font-size:0.8rem; font-weight:700; background:#fff;">
+            style="display:none; padding:6px 10px; border-radius:8px; border:1px solid var(--border-strong); font-family:inherit; font-size:0.8rem; font-weight:700; background:#fff;">
           </select>
 
           <select id="radar-audiencia-select" onchange="cargarRadarAnalitica()"
@@ -590,6 +591,12 @@
             <option value="admin_gestor">Solo Internos / Gestor</option>
             <option value="todos">Todos los ingresos</option>
           </select>
+
+          <label id="lbl-radar-incluir-sim" data-testid="toggle-radar-incluir-simulacion"
+            style="display:inline-flex; align-items:center; gap:5px; font-size:0.77rem; font-weight:800; color:#92400e; background:#fffbeb; border:1px solid #fcd34d; border-radius:8px; padding:5px 9px; cursor:pointer;">
+            <input type="checkbox" id="chk-radar-incluir-sim" onchange="onToggleSimulacionRadar(this.checked)" />
+            🧪 Incluir Modo Prueba
+          </label>
 
           <button type="button" id="btn-modo-vista-radar" class="btn" onclick="alternarModoListadoRadar()">
             Ver cronología plana
@@ -640,18 +647,22 @@
       modoQrTienda: 'directo', // 'directo' | 'afiche'
       solicitudesPendientes: { fracciones: 0, combos: 0, total: 0 },
       fichaActividad: {
-        rango: 'hoy',
+        rango: '24h',
         fecha: '',
         audiencia: 'clientes',
+        incluirSimulacion: false,
+        _simNodoIdAuto: null,
         vistaPlana: false,
         datos: null,
         cargando: false
       },
       radar: {
         nodoFiltro: 'todos',
-        rango: 'hoy',
+        rango: '24h',
         fecha: '',
         audiencia: 'clientes',
+        incluirSimulacion: false,
+        _simOverrideManual: false,
         vistaPlana: false,
         datos: null,
         timer: null
@@ -988,6 +999,11 @@
       box.innerHTML = `<div class="panel-card" style="text-align:center; padding:32px; color:var(--muted); font-weight:700;">⏳ Cargando ficha integral y códigos QR del nodo...</div>`;
 
       try {
+        const nodoPre = CSTATE.nodos.find(x => Number(x.id) === Number(nodoId));
+        if (CSTATE.fichaActividad._simNodoIdAuto !== Number(nodoId)) {
+          CSTATE.fichaActividad._simNodoIdAuto = Number(nodoId);
+          CSTATE.fichaActividad.incluirSimulacion = Boolean(nodoPre?.modo_prueba);
+        }
         const promesas = [
           fetch(`/api/produccion/nodos/centro-analitica/nodo/${Number(nodoId)}/ficha`, { cache: 'no-store' }).then(r => r.json())
         ];
@@ -999,7 +1015,7 @@
 
         const [fichaData, qrData, actData] = await Promise.all([
           ...promesas,
-          fetch(`/api/produccion/nodos/centro-analitica/radar?nodo_id=${Number(nodoId)}&rango=${encodeURIComponent(CSTATE.fichaActividad.rango || 'hoy')}&audiencia=${encodeURIComponent(CSTATE.fichaActividad.audiencia || 'clientes')}`, { cache: 'no-store' })
+          fetch(`/api/produccion/nodos/centro-analitica/radar?nodo_id=${Number(nodoId)}&rango=${encodeURIComponent(CSTATE.fichaActividad.rango || '24h')}&audiencia=${encodeURIComponent(CSTATE.fichaActividad.audiencia || 'clientes')}&incluir_simulacion=${CSTATE.fichaActividad.incluirSimulacion ? 'true' : 'false'}`, { cache: 'no-store' })
             .then(r => r.json())
             .catch(() => null)
         ]);
@@ -1017,6 +1033,11 @@
           CSTATE.fichaActividad.datos = null;
         }
         CSTATE.fichaActual = fichaData;
+        const esModoPruebaReal = Boolean(fichaData.nodo?.modo_prueba);
+        if (esModoPruebaReal && !CSTATE.fichaActividad.incluirSimulacion && !nodoPre) {
+          CSTATE.fichaActividad.incluirSimulacion = true;
+          cargarActividadNodoFicha(true);
+        }
         renderizarFichaIntegral();
       } catch (e) {
         box.innerHTML = `<div class="panel-card" style="color:var(--danger); font-weight:700;">❌ Error de red al cargar el nodo.</div>`;
@@ -1817,21 +1838,64 @@
       const actual = String(CSTATE.radar.nodoFiltro || 'todos');
       const pills = [
         `<button type="button" class="pill-btn ${actual === 'todos' ? 'active' : ''}"
-           onclick="CSTATE.radar.nodoFiltro='todos'; renderizarPillsNodosRadar(); cargarRadarAnalitica();">
+           onclick="seleccionarNodoFiltroRadar('todos');">
            Todos los Nodos
          </button>`
       ];
       for (const n of CSTATE.nodos) {
         const sel = actual === String(n.id) || actual.toLowerCase() === n.slug.toLowerCase();
         pills.push(`
-          <button type="button" class="pill-btn ${sel ? 'active' : ''}"
-            onclick="CSTATE.radar.nodoFiltro='${Number(n.id)}'; renderizarPillsNodosRadar(); cargarRadarAnalitica();">
+          <button type="button" class="pill-btn ${sel ? 'active' : ''}" data-testid="pill-radar-nodo-${esc(n.slug)}"
+            onclick="seleccionarNodoFiltroRadar('${Number(n.id)}');">
             <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${esc(n.color_primario || '#16a34a')}; margin-right:4px;"></span>
-            ${esc(n.nombre_marca.split('·')[0].trim())}
+            ${esc(n.nombre_marca.split('·')[0].trim())}${n.modo_prueba ? ' 🧪' : ''}
           </button>
         `);
       }
       box.innerHTML = pills.join('');
+    }
+
+    function seleccionarNodoFiltroRadar(nodoFiltroVal, opts = {}) {
+      const valStr = String(nodoFiltroVal || 'todos');
+      CSTATE.radar.nodoFiltro = valStr;
+      if (valStr === 'todos') {
+        if (!CSTATE.radar._simOverrideManual) {
+          CSTATE.radar.incluirSimulacion = false;
+        }
+      } else {
+        const nObj = CSTATE.nodos.find(x => String(x.id) === valStr || String(x.slug).toLowerCase() === valStr.toLowerCase());
+        if (nObj?.modo_prueba) {
+          CSTATE.radar.incluirSimulacion = true;
+          CSTATE.radar._simOverrideManual = false;
+        } else if (!CSTATE.radar._simOverrideManual) {
+          CSTATE.radar.incluirSimulacion = false;
+        }
+      }
+      const chkSim = document.getElementById('chk-radar-incluir-sim');
+      if (chkSim) chkSim.checked = Boolean(CSTATE.radar.incluirSimulacion);
+      renderizarPillsNodosRadar();
+      if (!opts.skipFetch) {
+        cargarRadarAnalitica();
+      }
+    }
+
+    function onToggleSimulacionRadar(checked) {
+      CSTATE.radar.incluirSimulacion = Boolean(checked);
+      CSTATE.radar._simOverrideManual = true;
+      cargarRadarAnalitica();
+    }
+
+    function activarSimulacionActividad(contexto, incluir = true) {
+      if (contexto === 'ficha') {
+        CSTATE.fichaActividad.incluirSimulacion = Boolean(incluir);
+        cargarActividadNodoFicha();
+        return;
+      }
+      CSTATE.radar.incluirSimulacion = Boolean(incluir);
+      CSTATE.radar._simOverrideManual = true;
+      const chkSim = document.getElementById('chk-radar-incluir-sim');
+      if (chkSim) chkSim.checked = Boolean(incluir);
+      cargarRadarAnalitica();
     }
 
     function onCambioRangoRadar() {
@@ -1902,7 +1966,9 @@
         case 'video_bienvenida_play':
           return 'Reprodujo video de presentación';
         case 'vista_producto':
-          return `Visualizó producto: ${ev.producto_nombre || ev.sku_nodo || ''}`;
+          return `Visualizó producto: ${ev.producto_nombre || ev.sku_nodo || ''}${ev.detalle ? ' · ' + ev.detalle : ''}`;
+        case 'auth_otp_verificado':
+          return `Validó su WhatsApp por código OTP${ev.detalle ? ' · ' + ev.detalle : ''}`;
         case 'carrito_agregar':
           return `Sumó al carrito: ${ev.producto_nombre || ev.sku_nodo || ''} (carrito: ${ev.carrito_unidades} u. · ${fmtMoneda(ev.carrito_subtotal)})`;
         case 'carrito_quitar':
@@ -1934,6 +2000,26 @@
       if (r === 'NODO_GESTOR') return 'Gestor Nodo';
       if (r === 'BOT') return 'Bot / Preview';
       return 'Cliente';
+    }
+
+    function badgeViaIdentificacionRadar(viaRaw) {
+      const v = String(viaRaw || '').trim().toUpperCase();
+      if (v === 'WHATSAPP_OTP') {
+        return `<span class="badge-pill" data-testid="badge-via-identificacion" style="background:#dcfce7; color:#166534; border:1px solid #86efac;">✓ WhatsApp OTP</span>`;
+      }
+      if (v === 'PEDIDO') {
+        return `<span class="badge-pill" data-testid="badge-via-identificacion" style="background:#dbeafe; color:#1e40af; border:1px solid #93c5fd;">🧾 Pedido</span>`;
+      }
+      if (v === 'MI_CUENTA') {
+        return `<span class="badge-pill" data-testid="badge-via-identificacion" style="background:#ede9fe; color:#5b21b6; border:1px solid #c4b5fd;">👤 Mi Cuenta</span>`;
+      }
+      if (v === 'SEGUIMIENTO_TOKEN' || v === 'WHATSAPP_SEGUIMIENTO' || v === 'BUSQUEDA_PEDIDO') {
+        return `<span class="badge-pill" data-testid="badge-via-identificacion" style="background:#e0f2fe; color:#075985;">📦 Seguimiento</span>`;
+      }
+      if (v === 'DATOS_EN_TIENDA' || v === 'TELEFONO_LOCAL' || v === 'RED_OTRO_NODO') {
+        return `<span class="badge-pill" data-testid="badge-via-identificacion" style="background:#f1f5f9; color:#334155;">📱 Datos en tienda</span>`;
+      }
+      return '';
     }
 
     function cambiarAudienciaYRangoActividad(contexto, nuevaAudiencia, nuevoRango = null) {
@@ -1973,10 +2059,11 @@
       fa.cargando = true;
       const qs = new URLSearchParams({
         nodo_id: String(nodoId),
-        rango: fa.rango || 'hoy',
-        audiencia: fa.audiencia || 'clientes'
+        rango: fa.rango || '24h',
+        audiencia: fa.audiencia || 'clientes',
+        incluir_simulacion: fa.incluirSimulacion ? 'true' : 'false'
       });
-      if ((fa.rango || 'hoy') === 'hoy' && fa.fecha) {
+      if ((fa.rango || '24h') === 'hoy' && fa.fecha) {
         qs.set('fecha', fa.fecha);
       }
       try {
@@ -1994,11 +2081,14 @@
     }
 
     async function cargarRadarAnalitica(silencioso = false) {
-      const rango = document.getElementById('radar-rango-select')?.value || CSTATE.radar.rango || 'hoy';
+      const rango = document.getElementById('radar-rango-select')?.value || CSTATE.radar.rango || '24h';
       const fechaSel = document.getElementById('radar-fecha-select')?.value || CSTATE.radar.fecha || '';
       const audiencia = document.getElementById('radar-audiencia-select')?.value || 'clientes';
+      const chkSim = document.getElementById('chk-radar-incluir-sim');
+      const incluirSim = chkSim ? Boolean(chkSim.checked) : Boolean(CSTATE.radar.incluirSimulacion);
       CSTATE.radar.rango = rango;
       CSTATE.radar.audiencia = audiencia;
+      CSTATE.radar.incluirSimulacion = incluirSim;
 
       const hostUnif = document.getElementById('radar-unificado-host');
       if (hostUnif && !silencioso && !CSTATE.radar.datos) {
@@ -2008,7 +2098,8 @@
       const qs = new URLSearchParams({
         nodo_id: String(CSTATE.radar.nodoFiltro || 'todos'),
         rango,
-        audiencia
+        audiencia,
+        incluir_simulacion: incluirSim ? 'true' : 'false'
       });
       if (rango === 'hoy' && fechaSel) {
         qs.set('fecha', fechaSel);
@@ -2082,6 +2173,7 @@
             <strong style="font-size:0.82rem; color:var(--text);">Actividad en vivo · ${esc(n.nombre_marca)}</strong>
             <select onchange="CSTATE.fichaActividad.rango=this.value; cargarActividadNodoFicha();"
               style="padding:5px 9px; border-radius:8px; border:1px solid var(--border-strong); font-family:inherit; font-size:0.78rem; font-weight:700; background:#fff;">
+              <option value="24h" ${(fa.rango || '24h') === '24h' ? 'selected' : ''}>Últimas 24 h</option>
               <option value="hoy" ${fa.rango === 'hoy' ? 'selected' : ''}>Hoy / Día puntual</option>
               <option value="7d" ${fa.rango === '7d' ? 'selected' : ''}>Últimos 7 días</option>
               <option value="30d" ${fa.rango === '30d' ? 'selected' : ''}>Últimos 30 días</option>
@@ -2099,6 +2191,11 @@
               <option value="admin_gestor" ${fa.audiencia === 'admin_gestor' ? 'selected' : ''}>Solo Internos / Gestor</option>
               <option value="todos" ${fa.audiencia === 'todos' ? 'selected' : ''}>Todos los ingresos</option>
             </select>
+            <label data-testid="toggle-ficha-actividad-incluir-simulacion"
+              style="display:inline-flex; align-items:center; gap:5px; font-size:0.75rem; font-weight:800; color:#92400e; background:#fffbeb; border:1px solid #fcd34d; border-radius:8px; padding:4px 8px; cursor:pointer;">
+              <input type="checkbox" ${fa.incluirSimulacion ? 'checked' : ''} onchange="CSTATE.fichaActividad.incluirSimulacion=Boolean(this.checked); cargarActividadNodoFicha();" />
+              🧪 Incluir Modo Prueba
+            </label>
           </div>
           <div style="display:flex; gap:7px; flex-wrap:wrap; align-items:center;">
             <button type="button" class="btn" style="padding:5px 9px; font-size:0.75rem;"
@@ -2141,12 +2238,16 @@
       const ra = data.resumen_audiencias || {};
       const cg = data.contexto_global || {};
       const aud = data.filtros?.audiencia || 'clientes';
-      const rango = data.filtros?.rango || 'hoy';
+      const rango = data.filtros?.rango || '24h';
+      const incluirSim = Boolean(data.filtros?.incluir_simulacion);
       const evAdmin = Number(ra.eventos_admin_gestor || 0);
       const visAdmin = Number(ra.visitantes_admin_gestor || 0);
       const evCli = Number(ra.eventos_clientes || 0);
       const visCli = Number(ra.visitantes_clientes || 0);
       const hitsBots = Number(ra.hits_bots || 0);
+      const evSim = Number(ra.eventos_simulacion || 0);
+      const visSim = Number(ra.visitantes_simulacion || 0);
+      const cartSim = Number(ra.carritos_simulacion || 0);
       const ultAct = ra.ultima_actividad_periodo_arg || cg.ultima_actividad_arg || null;
       const anonimosCount = Math.max(0, Number(k.visitantes_unicos || 0) - Number(k.visitantes_identificados || 0));
 
@@ -2155,11 +2256,21 @@
         bannerHtml = `
           <div style="margin-bottom:12px; background:#fffbeb; border:1px solid #fcd34d; border-left:4px solid #d97706; border-radius:10px; padding:11px 14px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
             <div style="font-size:0.8rem; color:#78350f; line-height:1.4;">
-              <strong>Sin clientes externos en este filtro</strong> — Se registraron <strong>${evAdmin} eventos internos</strong> de ${visAdmin} dispositivo(s)${Number(ra.carritos_admin || 0) > 0 ? ` (${ra.carritos_admin} carrito(s) de prueba)` : ''}${ultAct ? ` · Última actividad: <strong>${esc(ultAct)} hs</strong>` : ''}.
+              <strong>Sin clientes externos en este filtro</strong> — Hay <strong>${evAdmin} evento(s) interno(s)</strong> ocultos de ${visAdmin} dispositivo(s)${Number(ra.carritos_admin || 0) > 0 ? ` (${ra.carritos_admin} carrito(s) de prueba)` : ''}${ultAct ? ` · Última actividad: <strong>${esc(ultAct)} hs</strong>` : ''}.
             </div>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
               <button type="button" class="btn solid-dark" style="padding:5px 10px; font-size:0.75rem;" onclick="cambiarAudienciaYRangoActividad('${ctxCacheKey}', 'todos')">Ver todos (${Number(ra.eventos_totales || evAdmin)})</button>
               <button type="button" class="btn" style="padding:5px 10px; font-size:0.75rem;" onclick="cambiarAudienciaYRangoActividad('${ctxCacheKey}', 'admin_gestor')">Solo internos (${evAdmin})</button>
+            </div>
+          </div>`;
+      } else if (Number(k.total_eventos || 0) === 0 && evAdmin === 0 && !incluirSim && (evSim > 0 || cartSim > 0)) {
+        bannerHtml = `
+          <div data-testid="banner-actividad-modo-prueba-oculta" style="margin-bottom:12px; background:#fffbeb; border:1px solid #fcd34d; border-left:4px solid #f59e0b; border-radius:10px; padding:11px 14px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+            <div style="font-size:0.8rem; color:#78350f; line-height:1.4;">
+              <strong>🧪 Actividad en Modo Prueba oculta por defecto</strong> — Hay <strong>${evSim} evento(s)</strong> de <strong>${visSim} visitante(s)</strong>${cartSim > 0 ? ` y ${cartSim} carrito(s)` : ''}${ra.ultima_actividad_simulacion_arg ? ` · Última actividad prueba: <strong>${esc(ra.ultima_actividad_simulacion_arg)} hs</strong>` : ''}.
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="btn solid-dark" data-testid="btn-mostrar-modo-prueba-banner" style="padding:5px 10px; font-size:0.75rem;" onclick="activarSimulacionActividad('${ctxCacheKey}', true)">🧪 Ver Modo Prueba (${evSim})</button>
             </div>
           </div>`;
       } else if (Number(k.total_eventos || 0) === 0 && evAdmin === 0 && Number(cg.eventos_historico_total || 0) > 0) {
@@ -2169,7 +2280,7 @@
               <strong>Sin visitas en esta ventana</strong> · Última actividad histórica: <strong>${esc(cg.ultima_actividad_arg || '—')} hs</strong> (${Number(cg.eventos_historico_clientes || 0)} eventos clientes · ${Number(cg.eventos_historico_admin || 0)} internos).
             </div>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
-              ${rango === 'hoy' ? `<button type="button" class="btn solid-blue" style="padding:5px 10px; font-size:0.75rem;" onclick="cambiarAudienciaYRangoActividad('${ctxCacheKey}', '${esc(aud)}', '7d')">Últimos 7 días</button>` : ''}
+              ${(rango === 'hoy' || rango === '24h') ? `<button type="button" class="btn solid-blue" style="padding:5px 10px; font-size:0.75rem;" onclick="cambiarAudienciaYRangoActividad('${ctxCacheKey}', '${esc(aud)}', '7d')">Últimos 7 días</button>` : ''}
               <button type="button" class="btn solid-dark" style="padding:5px 10px; font-size:0.75rem;" onclick="cambiarAudienciaYRangoActividad('${ctxCacheKey}', 'todos', 'todo')">Ver histórico completo</button>
             </div>
           </div>`;
@@ -2196,6 +2307,16 @@
                 : `Mostrando <strong>Todos los ingresos</strong>: <strong>${visCli} cliente(s)</strong> + <strong>${visAdmin} interno(s)</strong>${hitsBots > 0 ? ` + ${hitsBots} bots` : ''}.`}
             </div>
             <button type="button" class="btn" style="padding:4px 9px; font-size:0.73rem; background:#fff;" onclick="cambiarAudienciaYRangoActividad('${ctxCacheKey}', 'clientes')">Volver a Solo Clientes Reales</button>
+          </div>`;
+      }
+
+      if (!incluirSim && (evSim > 0 || cartSim > 0) && !(Number(k.total_eventos || 0) === 0 && evAdmin === 0)) {
+        bannerHtml += `
+          <div data-testid="banner-actividad-modo-prueba-oculta" style="margin-bottom:12px; background:#fffbeb; border:1px solid #fcd34d; border-left:4px solid #f59e0b; border-radius:10px; padding:8px 12px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:0.78rem;">
+            <div style="color:#78350f;">
+              <strong>🧪 Modo Prueba oculto:</strong> ${evSim} evento(s) de ${visSim} visitante(s)${cartSim > 0 ? ` y ${cartSim} carrito(s)` : ''} no incluidos para preservar métricas reales.
+            </div>
+            <button type="button" class="btn" data-testid="btn-mostrar-modo-prueba-banner" style="padding:4px 9px; font-size:0.73rem; background:#fff; border-color:#f59e0b; color:#92400e;" onclick="activarSimulacionActividad('${ctxCacheKey}', true)">🧪 Incluir Modo Prueba (${evSim})</button>
           </div>`;
       }
 
@@ -2238,7 +2359,6 @@
             <div class="kpi-label">Dispositivos</div>
             <div class="kpi-val" style="font-size:1.1rem; margin-top:4px;">${Number(k.dispositivos?.celulares || 0)} cel · ${Number(k.dispositivos?.pcs || 0)} PC</div>
             <div class="kpi-sub">Boca a boca: <strong>${Number(k.recomendacion_wa_clics || 0)} WA</strong> · ${Number(k.recomendacion_copiados || 0)} link · ${Number(k.visitantes_recomendados || 0)} referidos</div>
-          </div>
             <div class="kpi-sub">
               ${(data.origenes_trafico || []).slice(0, 3).map(o => `${esc(o.origen)}: ${o.visitantes}`).join(' · ') || 'Sin tráfico'}
             </div>
@@ -2279,7 +2399,7 @@
                       <td style="text-align:right;">${Number(pn.consultas_stock || 0)}</td>
                       <td style="text-align:right;">
                         <button type="button" class="btn" style="padding:3px 9px; font-size:0.74rem;"
-                          onclick="CSTATE.radar.nodoFiltro='${Number(pn.nodo_id)}'; renderizarPillsNodosRadar(); cargarRadarAnalitica();">
+                          onclick="seleccionarNodoFiltroRadar('${Number(pn.nodo_id)}');">
                           Ver solo este nodo
                         </button>
                       </td>
@@ -2318,12 +2438,15 @@
                       const telRaw = c.vecino_telefono || c.telefono_normalizado || '';
                       const quien = c.es_admin_gestor
                         ? (c.etiqueta_dispositivo || (c.vecino_nombre ? `${c.vecino_nombre} (${etiquetaRolInterno(c.rol_trafico)})` : `Interno ${c.alias_corto}`))
-                        : (c.vecino_nombre || (telRaw ? `WhatsApp ${telRaw}` : `Visitante ${c.alias_corto}`));
+                        : (c.vecino_nombre || (telRaw ? `WhatsApp ${telRaw}` : `Sin login todavía · Visitante ${c.alias_corto}`));
                       const artTxt = c.actualizado_art || fmtFechaHora(c.actualizado_at);
                       return `
                         <tr>
                           <td>
-                            <div style="font-weight:800; color:var(--text);">${esc(quien)}</div>
+                            <div style="font-weight:800; color:var(--text);">
+                              ${esc(quien)}
+                              ${c.es_simulacion ? `<span class="badge-pill" data-testid="badge-radar-simulacion" style="margin-left:5px; background:#fef3c7; color:#92400e; border:1px solid #f59e0b;">🧪 PRUEBA</span>` : ''}
+                            </div>
                             <div style="font-size:0.74rem; color:var(--muted);">
                               ${telRaw ? esc(telRaw) : `ID ${esc(c.alias_corto)}`} · ${esc(c.origen_trafico || 'Directo')}
                             </div>
@@ -2465,13 +2588,16 @@
                     </thead>
                     <tbody>
                       ${flujo.map(ev => {
-                        const nomPl = ev.vecino_nombre_resuelto || ev.vecino_telefono_resuelto || ev.telefono_normalizado_resuelto || (ev.es_admin_gestor ? (ev.etiqueta_dispositivo || etiquetaRolInterno(ev.rol_trafico)) : `Visitante #${String(ev.visitor_id).slice(-4).toUpperCase()}`);
+                        const nomPl = ev.vecino_nombre_resuelto || ev.vecino_telefono_resuelto || ev.telefono_normalizado_resuelto || (ev.es_admin_gestor ? (ev.etiqueta_dispositivo || etiquetaRolInterno(ev.rol_trafico)) : `Sin login todavía · Visitante #${String(ev.visitor_id).slice(-4).toUpperCase()}`);
                         const horaHm = ev.hora_hm || String(ev.hora_arg || '').slice(0, 5);
                         return `
                           <tr>
                             <td style="white-space:nowrap; font-family:monospace;">${esc(ev.fecha_arg)} ${esc(horaHm)} hs</td>
                             ${contexto === 'global' ? `<td><span class="badge-pill" style="background:#f1f5f9;">${esc((ev.nodo_nombre || ev.nodo_slug || '').split('·')[0].trim())}</span></td>` : ''}
-                            <td><strong>${esc(nomPl)}</strong></td>
+                            <td>
+                              <strong>${esc(nomPl)}</strong>
+                              ${ev.es_simulacion ? `<span class="badge-pill" data-testid="badge-radar-simulacion" style="margin-left:5px; background:#fef3c7; color:#92400e; border:1px solid #f59e0b;">🧪 PRUEBA</span>` : ''}
+                            </td>
                             <td style="font-size:0.75rem;">${esc(ev.origen_trafico || 'Directo')} · ${esc(ev.dispositivo_modo || 'Celular')} (${esc(ev.sistema_operativo || '')})</td>
                             <td>${esc(etiquetaLegibleEvento(ev))}</td>
                           </tr>`;
@@ -2498,7 +2624,11 @@
                     ? `${esc(g.etiqueta_dispositivo || (g.vecino_nombre ? `${g.vecino_nombre} (${etiquetaRolInterno(g.rol_trafico)})` : etiquetaRolInterno(g.rol_trafico)))}`
                     : (g.identificado
                         ? `${esc(g.vecino_nombre || 'Vecino identificado')}${g.vecino_telefono ? ` · <span style="font-weight:700; color:#15803d;">${esc(g.vecino_telefono)}</span>` : ''}`
-                        : `Visitante Anónimo ${esc(g.alias_visitante)}`);
+                        : `Sin login todavía · Visitante ${esc(g.alias_visitante)}`);
+                  const badgeVia = g.identificado && !g.es_admin_gestor ? badgeViaIdentificacionRadar(g.identificado_via) : '';
+                  const badgePrueba = g.es_simulacion
+                    ? `<span class="badge-pill" data-testid="badge-radar-simulacion" style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b;">🧪 PRUEBA</span>`
+                    : '';
                   const badgeResultado = g.compro_en_visita
                     ? `<span class="badge-pill" style="background:#dcfce7; color:#166534;">Confirmó ${g.codigos_pedido.length ? '#' + esc(g.codigos_pedido.join(', #')) : ''}</span>`
                     : (g.cancelo_en_visita
@@ -2519,6 +2649,8 @@
                         <div style="flex:1; min-width:250px;">
                           <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
                             <span style="font-size:0.91rem; font-weight:900; color:var(--text);">${tituloQuien}</span>
+                            ${badgeVia}
+                            ${badgePrueba}
                             ${g.es_admin_gestor ? `<span class="badge-pill" style="background:#0f172a; color:#f8fafc;">${esc(etiquetaRolInterno(g.rol_trafico))}</span>` : `
                               <span class="badge-pill" style="background:${g.es_recurrente ? '#e0e7ff' : '#f1f5f9'}; color:${g.es_recurrente ? '#3730a3' : '#475569'};">
                                 ${g.es_recurrente ? `Recurrente (${g.total_sesiones_historicas} vis.)` : 'Nuevo'}
@@ -2733,7 +2865,7 @@
       if (typeof window.abrirModalEnvioOmnicanalNodo === 'function') return;
       await new Promise((resolve, reject) => {
         const sc = document.createElement('script');
-        sc.src = '/api/produccion/nodos/comunicaciones-modal.js?v=fase5_invitacion_sandbox';
+        sc.src = '/api/produccion/nodos/comunicaciones-modal.js?v=fase6_radar_otp';
         sc.onload = resolve;
         sc.onerror = () => reject(new Error('No se pudo cargar el modal interno de envío omnicanal.'));
         document.head.appendChild(sc);
@@ -5047,8 +5179,7 @@
           String(n.id) === nodoQuery ||
           n.codigo_nodo.toLowerCase() === nodoQuery.toLowerCase()
         );
-        CSTATE.radar.nodoFiltro = matchN ? String(matchN.id) : nodoQuery;
-        renderizarPillsNodosRadar();
+        seleccionarNodoFiltroRadar(matchN ? String(matchN.id) : nodoQuery, { skipFetch: true });
       }
       if (tabInicial === 'radar') {
         cambiarTabPrincipal('radar');
@@ -5458,6 +5589,6 @@
       });
     }
   </script>
-  <script src="/api/produccion/nodos/comunicaciones-modal.js?v=fase5_invitacion_sandbox"></script>
+  <script src="/api/produccion/nodos/comunicaciones-modal.js?v=fase6_radar_otp"></script>
 </body>
 </html>
