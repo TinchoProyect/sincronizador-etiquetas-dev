@@ -351,6 +351,12 @@ app.get('/shared/retiros-evidencias-lightbox.js', (_req, res) => {
 app.get('/shared/apariencia-tienda-schema.js', (_req, res) => {
     res.sendFile(path.join(__dirname, '../shared/aparienciaTiendaSchema.js'));
 });
+app.get('/shared/cobertura-barrial-helper.js', (_req, res) => {
+    res.sendFile(path.join(__dirname, '../shared/coberturaBarrialHelper.js'));
+});
+app.get('/shared/cobertura-barrial-editor.js', (_req, res) => {
+    res.sendFile(path.join(__dirname, '../shared/coberturaBarrialEditor.js'));
+});
 app.use(express.static(staticPath));
 app.use('/pages', express.static(path.join(staticPath, 'pages')));
 app.use('/js', express.static(path.join(staticPath, 'js')));

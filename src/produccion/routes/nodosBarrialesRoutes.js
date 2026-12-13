@@ -470,7 +470,10 @@ async function autenticarGestorSiPublicoOToken(req, res, next) {
                 error: 'Iniciá sesión con tu usuario y clave de Gestor o escaneá tu QR.'
             });
         }
-        const ctxAuth = await nodosService.resolverContextoAuthGestorDesdeToken(token, extraerContextoNodoParaAuth(req));
+        const ctxAuth = await nodosService.resolverContextoAuthGestorDesdeToken(token, {
+            ...extraerContextoNodoParaAuth(req),
+            esInternoLamda: !esPublico
+        });
         if (!ctxAuth) {
             return res.status(403).json({
                 ok: false,
@@ -2855,6 +2858,24 @@ router.put('/gestor/:nodoId/cobertura-barrial', autenticarGestorSiPublicoOToken,
         res.json(resultado);
     } catch (error) {
         console.error('❌ [NodosRoutes] Error en PUT /gestor/:nodoId/cobertura-barrial:', error);
+        res.status(error.statusCode || 400).json({
+            ok: false,
+            ...(error.code ? { code: error.code } : {}),
+            error: error.message
+        });
+    }
+});
+
+/**
+ * PUT /api/produccion/nodos/admin/:nodoId/cobertura-barrial
+ * Actualización en caliente de cobertura geográfica barrial desde /centro-nodos (Admin LAMDA).
+ */
+router.put('/admin/:nodoId/cobertura-barrial', bloquearEnDominioPublicoTienda, bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.actualizarCoberturaBarrialAdmin(req.params.nodoId, req.body || {});
+        res.json(resultado);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en PUT /admin/:nodoId/cobertura-barrial:', error);
         res.status(error.statusCode || 400).json({
             ok: false,
             ...(error.code ? { code: error.code } : {}),

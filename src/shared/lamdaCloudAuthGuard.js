@@ -256,7 +256,14 @@ function esRutaPublicaAllowlist(reqOrPath) {
         return true;
     }
 
-    // 3B. Prefijos públicos autorizados de sistema/login
+    // 3B. Prefijos públicos autorizados de sistema/login y manifiestos/íconos PWA de Nodos (sin cookies)
+    if (
+        (reqMethod === 'GET' || reqMethod === 'HEAD') &&
+        /^\/api\/produccion\/nodos\/pwa\/[^/]+\/(?:(?:tienda|gestor)\.webmanifest|icon-(?:tienda|gestor)-(?:180|192|512)\.png)\/?$/i.test(reqPathLower)
+    ) {
+        return true;
+    }
+
     if (
         reqPathLower.startsWith('/api/system/print-queue/agent-ack/') ||
         reqPathLower.startsWith('/api/usuarios/con-permiso/') ||

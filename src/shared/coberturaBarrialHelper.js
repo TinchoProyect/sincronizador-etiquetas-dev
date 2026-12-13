@@ -9,14 +9,22 @@
     'use strict';
 
     /**
-     * Contrato Declarativo y Evaluador Geométrico Isomórfico `CoberturaBarrial v1`.
+     * Contrato Declarativo y Evaluador Geométrico Isomórfico `CoberturaBarrial v2`.
+     * Soporta Zona Base (Polígono/Radio), Corredores / Rutas de paso (hasta 3 polilíneas con buffer),
+     * y 2° Anillo opcional con cargo/bonificación.
      * Compartido bit-a-bit entre Backend Node.js (`:3002`), `/tienda`, `/gestor` y `/centro-nodos`.
      */
-    const VERSION = 1;
+    const VERSION = 2;
     const MIN_VERTICES = 3;
     const MAX_VERTICES = 60;
     const MIN_RADIO_M = 150;
     const MAX_RADIO_M = 50000;
+    const MAX_CORREDORES = 3;
+    const MIN_WAYPOINTS_CORREDOR = 2;
+    const MAX_WAYPOINTS_CORREDOR = 40;
+    const MIN_ANCHO_CORREDOR_M = 100;
+    const MAX_ANCHO_CORREDOR_M = 2500;
+    const DEFAULT_ANCHO_CORREDOR_M = 300;
     const METROS_POR_LAT = 111320;
 
     function clampRadioMetros(raw, fallback = 1200) {
@@ -24,6 +32,60 @@
         const n = Math.round(Number(raw));
         if (!Number.isFinite(n) || n <= 0) return fallback;
         return Math.max(MIN_RADIO_M, Math.min(MAX_RADIO_M, n));
+    }
+
+    function clampAnchoCorredorMetros(raw, fallback = DEFAULT_ANCHO_CORREDOR_M) {
+        if (raw === null || raw === undefined || raw === '') return fallback;
+        const n = Math.round(Number(raw));
+        if (!Number.isFinite(n) || n <= 0) return fallback;
+        return Math.max(MIN_ANCHO_CORREDOR_M, Math.min(MAX_ANCHO_CORREDOR_M, n));
+    }
+
+    function normalizarWaypointsCorredor(raw) {
+        let arr = raw;
+        if (typeof raw === 'string') {
+            try { arr = JSON.parse(raw); } catch (_) { arr = []; }
+        }
+        if (!Array.isArray(arr)) return [];
+        const salida = [];
+        for (const item of arr) {
+            if (salida.length >= MAX_WAYPOINTS_CORREDOR) break;
+            const p = GeoHelper.normalizarPunto(item);
+            if (!p) continue;
+            const prev = salida[salida.length - 1];
+            if (prev && Math.abs(prev.lat - p.lat) < 1e-8 && Math.abs(prev.lng - p.lng) < 1e-8) {
+                continue;
+            }
+            salida.push(p);
+        }
+        return salida;
+    }
+
+    function normalizarPoligonoEditable(raw) {
+        let arr = raw;
+        if (typeof raw === 'string') {
+            try { arr = JSON.parse(raw); } catch (_) { arr = []; }
+        }
+        if (!Array.isArray(arr)) return [];
+        const salida = [];
+        for (const item of arr) {
+            if (salida.length >= MAX_VERTICES) break;
+            const p = GeoHelper.normalizarPunto(item);
+            if (!p) continue;
+            const prev = salida[salida.length - 1];
+            if (prev && Math.abs(prev.lat - p.lat) < 1e-8 && Math.abs(prev.lng - p.lng) < 1e-8) {
+                continue;
+            }
+            salida.push(p);
+        }
+        if (salida.length >= 3) {
+            const primero = salida[0];
+            const ultimo = salida[salida.length - 1];
+            if (Math.abs(primero.lat - ultimo.lat) < 1e-8 && Math.abs(primero.lng - ultimo.lng) < 1e-8) {
+                salida.pop();
+            }
+        }
+        return salida;
     }
 
     function obtenerCentroFallbackNodo(nodoFallback = {}) {
@@ -65,8 +127,7 @@
         if (typeof rawPoligono === 'string') {
             try { rawPoligono = JSON.parse(rawPoligono); } catch (_) { rawPoligono = []; }
         }
-        const recortadoPoligono = Array.isArray(rawPoligono) ? rawPoligono.slice(0, MAX_VERTICES) : [];
-        const poligono = GeoHelper.normalizarPoligono(recortadoPoligono);
+        const poligono = normalizarPoligonoEditable(rawPoligono);
 
         const bboxCalc = poligono.length >= MIN_VERTICES
             ? GeoHelper.calcularBboxYCentroide(poligono)
@@ -127,6 +188,48 @@
         return baseObj;
     }
 
+    function normalizarCorredorRuta(rawCor = {}, idx = 0) {
+        const src = (rawCor && typeof rawCor === 'object' && !Array.isArray(rawCor)) ? rawCor : {};
+        const rawId = String(src.id || `cor_${idx + 1}`).trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+        const id = rawId || `cor_${idx + 1}`;
+        const activa = src.activa !== false;
+        const nombre = String(src.nombre || '').trim().slice(0, 80) || `Ruta de paso ${idx + 1}`;
+        const waypoints = normalizarWaypointsCorredor(src.waypoints);
+        const anchoMetros = clampAnchoCorredorMetros(src.ancho_metros, DEFAULT_ANCHO_CORREDOR_M);
+        const bbox = waypoints.length >= MIN_WAYPOINTS_CORREDOR
+            ? GeoHelper.calcularBboxPolilineaConBuffer(waypoints, anchoMetros)
+            : null;
+        const tarifaModo = String(src.tarifa_modo || 'BASE').trim().toUpperCase() === 'CARGO_PROPIO'
+            ? 'CARGO_PROPIO'
+            : 'BASE';
+        const cargoRaw = Number(src.cargo ?? 0);
+        const cargo = tarifaModo === 'CARGO_PROPIO' && Number.isFinite(cargoRaw) && cargoRaw >= 0
+            ? Number(cargoRaw.toFixed(2))
+            : 0;
+        const bonifRaw = src.bonificado_desde_monto;
+        const bonifNum = (bonifRaw === null || bonifRaw === undefined || bonifRaw === '') ? null : Number(bonifRaw);
+        const bonificadoDesdeMonto = (tarifaModo === 'CARGO_PROPIO' && bonifNum !== null && Number.isFinite(bonifNum) && bonifNum > 0)
+            ? Number(bonifNum.toFixed(2))
+            : null;
+        const colorRaw = String(src.color || '').trim();
+        const color = /^#[0-9a-f]{6}$/i.test(colorRaw) ? colorRaw : '#0284c7';
+        const geometriaValida = waypoints.length >= MIN_WAYPOINTS_CORREDOR;
+
+        return {
+            id,
+            activa,
+            nombre,
+            waypoints,
+            ancho_metros: anchoMetros,
+            bbox,
+            tarifa_modo: tarifaModo,
+            cargo,
+            bonificado_desde_monto: bonificadoDesdeMonto,
+            color,
+            geometria_valida: geometriaValida
+        };
+    }
+
     function normalizarConfigEnvioBarrial(raw = {}, nodoFallback = {}) {
         let src = raw;
         if (typeof raw === 'string') {
@@ -142,6 +245,13 @@
             barrioNombre,
             centroFallback: centroNodo
         });
+        let rawCorredores = src.corredores_ruta;
+        if (typeof rawCorredores === 'string') {
+            try { rawCorredores = JSON.parse(rawCorredores); } catch (_) { rawCorredores = []; }
+        }
+        const corredoresRuta = Array.isArray(rawCorredores)
+            ? rawCorredores.slice(0, MAX_CORREDORES).map((c, idx) => normalizarCorredorRuta(c, idx))
+            : [];
         const zonaExtendida = normalizarZonaGeografica(src.zona_extendida || {}, {
             esExtendida: true,
             barrioNombre,
@@ -149,13 +259,15 @@
         });
 
         const activo = Boolean(src.activo);
-        const coberturaEfectivaActiva = Boolean(activo && zonaBase.geometria_valida);
+        const tieneCorredorActivoValido = corredoresRuta.some(c => c.activa && c.geometria_valida);
+        const coberturaEfectivaActiva = Boolean(activo && (zonaBase.geometria_valida || tieneCorredorActivoValido));
 
         return {
             version: VERSION,
             activo,
             cobertura_efectiva_activa: coberturaEfectivaActiva,
             zona_base: zonaBase,
+            corredores_ruta: corredoresRuta,
             zona_extendida: zonaExtendida,
             mensaje_fuera_zona: String(src.mensaje_fuera_zona || '').trim().slice(0, 240),
             bloquear_edicion_gestor: Boolean(src.bloquear_edicion_gestor),
@@ -165,20 +277,45 @@
 
     function validarConfigEnvioBarrialParaGuardar(raw = {}, nodoFallback = {}) {
         const cfg = normalizarConfigEnvioBarrial(raw, nodoFallback);
-        if (cfg.activo && !cfg.zona_base.geometria_valida) {
+        const tieneCorredorValido = cfg.corredores_ruta.some(c => c.activa && c.geometria_valida);
+        if (cfg.activo && !cfg.zona_base.geometria_valida && !tieneCorredorValido) {
             return {
                 ok: false,
                 error: cfg.zona_base.tipo === 'POLIGONO'
-                    ? 'Marcá al menos 3 vértices en el mapa para definir el área de reparto barrial.'
+                    ? 'Marcá al menos 3 vértices en Zona Base (o una Ruta de paso válida) para activar el límite geográfico.'
                     : 'Configurá un centro y radio válido (mínimo 150 metros) para la zona de reparto.',
                 config: cfg
             };
+        }
+        if (cfg.activo && !cfg.zona_base.geometria_valida && cfg.zona_base.tipo === 'POLIGONO' && cfg.zona_base.poligono.length > 0 && cfg.zona_base.poligono.length < MIN_VERTICES) {
+            return {
+                ok: false,
+                error: 'La Zona Base en modo Polígono requiere al menos 3 vértices (o limpiala si querés usar solo Rutas de paso).',
+                config: cfg
+            };
+        }
+        for (let i = 0; i < cfg.corredores_ruta.length; i++) {
+            const cor = cfg.corredores_ruta[i];
+            if (cor.activa && !cor.geometria_valida) {
+                return {
+                    ok: false,
+                    error: `La ruta de paso "${cor.nombre}" necesita al menos 2 puntos sobre el mapa (o desactivala/eliminala).`,
+                    config: cfg
+                };
+            }
+            if (cor.tarifa_modo === 'CARGO_PROPIO' && (!Number.isFinite(cor.cargo) || cor.cargo < 0)) {
+                return {
+                    ok: false,
+                    error: `El cargo adicional de la ruta "${cor.nombre}" debe ser mayor o igual a $0.`,
+                    config: cfg
+                };
+            }
         }
         if (cfg.zona_extendida.activa) {
             if (!cfg.activo) {
                 return {
                     ok: false,
-                    error: 'Para usar un 2° anillo de alrededores primero activá el límite geográfico de la Zona Base.',
+                    error: 'Para usar un 2° anillo de alrededores primero activá el límite geográfico.',
                     config: cfg
                 };
             }
@@ -224,6 +361,25 @@
         return dist !== null && dist <= Number(zona.radio_metros);
     }
 
+    function estaPuntoEnCorredorRuta(lat, lng, corredor) {
+        if (!corredor || !corredor.activa || !corredor.geometria_valida) {
+            return { dentro: false, distancia_metros: null };
+        }
+        const pt = GeoHelper.normalizarPunto({ lat, lng });
+        if (!pt) return { dentro: false, distancia_metros: null };
+        if (corredor.bbox && !GeoHelper.estaPuntoEnBbox(pt.lat, pt.lng, corredor.bbox)) {
+            return { dentro: false, distancia_metros: null };
+        }
+        const distRes = GeoHelper.distanciaPuntoAPolilineaMetros(pt, corredor.waypoints);
+        if (!distRes || !Number.isFinite(distRes.distancia_metros)) {
+            return { dentro: false, distancia_metros: null };
+        }
+        return {
+            dentro: distRes.distancia_metros <= Number(corredor.ancho_metros || DEFAULT_ANCHO_CORREDOR_M),
+            distancia_metros: distRes.distancia_metros
+        };
+    }
+
     function evaluarCoberturaBarrial(latRaw, lngRaw, rawConfig = {}, opciones = {}) {
         const nodoFallback = {
             latitud: opciones.nodoLat,
@@ -239,7 +395,7 @@
             ? GeoHelper.distanciaMetrosHaversine(punto, centroRef)
             : null;
 
-        if (!cfg.activo || !cfg.zona_base.geometria_valida) {
+        if (!cfg.activo || !cfg.cobertura_efectiva_activa) {
             return {
                 restringido: false,
                 permitido: true,
@@ -271,7 +427,7 @@
             };
         }
 
-        if (estaPuntoEnZona(punto.lat, punto.lng, cfg.zona_base)) {
+        if (cfg.zona_base.geometria_valida && estaPuntoEnZona(punto.lat, punto.lng, cfg.zona_base)) {
             return {
                 restringido: true,
                 permitido: true,
@@ -282,6 +438,56 @@
                 bonificado: cargoBase === 0,
                 bonificado_desde_monto: null,
                 faltante_bonificacion: 0,
+                distancia_centro_metros: distCentro,
+                mensaje_personalizado: ''
+            };
+        }
+
+        // 2. Prioridad de corredores / rutas de paso (siempre a favor del comprador)
+        let mejorCorredor = null;
+        for (const cor of (cfg.corredores_ruta || [])) {
+            const evalCor = estaPuntoEnCorredorRuta(punto.lat, punto.lng, cor);
+            if (!evalCor.dentro) continue;
+            let cargoCor = cargoBase;
+            let cargoCorBase = cargoBase;
+            let bonifCor = cargoBase === 0;
+            let umbralCor = null;
+            let faltanteCor = 0;
+            if (cor.tarifa_modo === 'CARGO_PROPIO') {
+                umbralCor = cor.bonificado_desde_monto;
+                cargoCorBase = Math.max(0, Number(cor.cargo || 0));
+                bonifCor = Boolean(umbralCor && subtotal >= umbralCor);
+                cargoCor = bonifCor ? 0 : cargoCorBase;
+                faltanteCor = (umbralCor && !bonifCor)
+                    ? Math.max(0, Number((umbralCor - subtotal).toFixed(2)))
+                    : 0;
+            }
+            const cand = {
+                corredor_id: cor.id,
+                zona_nombre: cor.nombre,
+                tarifa_modo: cor.tarifa_modo,
+                cargo_efectivo: cargoCor,
+                cargo_corredor_base: cargoCorBase,
+                bonificado: bonifCor,
+                bonificado_desde_monto: umbralCor,
+                faltante_bonificacion: faltanteCor,
+                distancia_corredor_metros: evalCor.distancia_metros
+            };
+            if (
+                !mejorCorredor ||
+                cand.cargo_efectivo < mejorCorredor.cargo_efectivo ||
+                (cand.cargo_efectivo === mejorCorredor.cargo_efectivo && cand.distancia_corredor_metros < mejorCorredor.distancia_corredor_metros)
+            ) {
+                mejorCorredor = cand;
+            }
+        }
+        if (mejorCorredor) {
+            return {
+                restringido: true,
+                permitido: true,
+                estado: 'EN_CORREDOR_RUTA',
+                zona_codigo: 'CORREDOR',
+                ...mejorCorredor,
                 distancia_centro_metros: distCentro,
                 mensaje_personalizado: ''
             };
@@ -316,7 +522,7 @@
             permitido: false,
             estado: 'FUERA_DE_ZONA',
             zona_codigo: 'FUERA',
-            zona_nombre: cfg.zona_base.nombre,
+            zona_nombre: cfg.zona_base.geometria_valida ? cfg.zona_base.nombre : (cfg.corredores_ruta[0]?.nombre || 'la zona de reparto'),
             cargo_efectivo: null,
             bonificado: false,
             bonificado_desde_monto: null,
@@ -335,17 +541,25 @@
 
     function resumirConfigCoberturaBarrial(rawConfig = {}, nodoFallback = {}) {
         const cfg = normalizarConfigEnvioBarrial(rawConfig, nodoFallback);
-        if (!cfg.activo || !cfg.zona_base.geometria_valida) {
+        const corActivos = (cfg.corredores_ruta || []).filter(c => c.activa && c.geometria_valida);
+        if (!cfg.activo || !cfg.cobertura_efectiva_activa) {
             return {
                 activa: false,
+                corredores_activos_count: 0,
                 resumen_corto: 'Sin límite geográfico (entrega barrial abierta)',
                 detalle_base: 'Aplica a cualquier dirección con pin GPS válido',
+                detalle_corredores: '',
                 detalle_extendida: ''
             };
         }
-        const descBase = cfg.zona_base.tipo === 'POLIGONO'
-            ? `Polígono (${cfg.zona_base.poligono.length} vértices)`
-            : `Radio (${formatearDistanciaHumana(cfg.zona_base.radio_metros)})`;
+        const descBase = !cfg.zona_base.geometria_valida
+            ? 'Sin zona base'
+            : (cfg.zona_base.tipo === 'POLIGONO'
+                ? `Polígono (${cfg.zona_base.poligono.length} vértices)`
+                : `Radio (${formatearDistanciaHumana(cfg.zona_base.radio_metros)})`);
+        const descCorredores = corActivos.length > 0
+            ? corActivos.map(c => `${c.nombre} (±${formatearDistanciaHumana(c.ancho_metros)}${c.tarifa_modo === 'CARGO_PROPIO' ? `, +$${Math.round(c.cargo).toLocaleString('es-AR')}` : ''})`).join(' · ')
+            : '';
         let descExt = '';
         if (cfg.zona_extendida.activa && cfg.zona_extendida.geometria_valida) {
             const geomExt = cfg.zona_extendida.tipo === 'POLIGONO'
@@ -356,10 +570,16 @@
                 : '';
             descExt = `${cfg.zona_extendida.nombre}: ${geomExt} · +$${Math.round(cfg.zona_extendida.cargo).toLocaleString('es-AR')}${bonifTxt}`;
         }
+        const partes = [];
+        if (cfg.zona_base.geometria_valida) partes.push(`${cfg.zona_base.nombre} · ${descBase}`);
+        if (corActivos.length > 0) partes.push(`${corActivos.length} ruta${corActivos.length > 1 ? 's' : ''} de paso`);
+        if (descExt) partes.push('2° anillo');
         return {
             activa: true,
-            resumen_corto: `${cfg.zona_base.nombre} · ${descBase}${descExt ? ' + 2° anillo' : ''}`,
+            corredores_activos_count: corActivos.length,
+            resumen_corto: partes.join(' + '),
             detalle_base: `${cfg.zona_base.nombre}: ${descBase}`,
+            detalle_corredores: descCorredores,
             detalle_extendida: descExt
         };
     }
@@ -370,12 +590,21 @@
         MAX_VERTICES,
         MIN_RADIO_M,
         MAX_RADIO_M,
+        MAX_CORREDORES,
+        MIN_WAYPOINTS_CORREDOR,
+        MAX_WAYPOINTS_CORREDOR,
+        MIN_ANCHO_CORREDOR_M,
+        MAX_ANCHO_CORREDOR_M,
+        DEFAULT_ANCHO_CORREDOR_M,
         clampRadioMetros,
+        clampAnchoCorredorMetros,
         crearPoligonoMoldeCircular,
         normalizarZonaGeografica,
+        normalizarCorredorRuta,
         normalizarConfigEnvioBarrial,
         validarConfigEnvioBarrialParaGuardar,
         estaPuntoEnZona,
+        estaPuntoEnCorredorRuta,
         evaluarCoberturaBarrial,
         formatearDistanciaHumana,
         resumirConfigCoberturaBarrial

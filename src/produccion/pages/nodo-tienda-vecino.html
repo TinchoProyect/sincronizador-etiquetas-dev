@@ -71,8 +71,8 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="/shared/franja-horaria-helper.js?v=apariencia_v1"></script>
   <script src="/shared/apariencia-tienda-schema.js?v=apariencia_v2"></script>
-  <script src="/shared/geo-poligono-helper.js?v=cobertura_v1"></script>
-  <script src="/shared/cobertura-barrial-helper.js?v=cobertura_v1"></script>
+  <script src="/shared/geo-poligono-helper.js?v=cobertura_v2"></script>
+  <script src="/shared/cobertura-barrial-helper.js?v=cobertura_v2"></script>
   <style>
     :root {
       --brand: #a2553b;
@@ -8356,6 +8356,7 @@
                 <div style="margin-top:6px;">
                   <strong>${icoTienda('truck', '🛵')} Envío a domicilio barrial:</strong>
                   ${cargoEnvio > 0 ? `<span style="color:var(--brand-dark); font-weight:900;">${fmt(cargoEnvio)}</span>` : `<span style="color:var(--ok); font-weight:900;">Envío sin cargo${cobActivaMod ? ` dentro de ${esc(cfgCobMod.zona_base.nombre)}` : ' en el barrio'}</span>`}
+                  ${resCobMod?.detalle_corredores ? `<div style="font-size:0.78rem; color:#0369a1; font-weight:800; margin-top:3px;">🛣️ ${esc(resCobMod.detalle_corredores)}</div>` : ''}
                   ${resCobMod?.detalle_extendida ? `<div style="font-size:0.78rem; color:#92400e; font-weight:800; margin-top:3px;">${esc(resCobMod.detalle_extendida)}</div>` : ''}
                 </div>
               `;
@@ -12193,7 +12194,7 @@
         btnCont.disabled = !validarPasoCheckoutWizard('mapa');
         if (w.modalidadElegida === 'ENVIO_BARRIAL' && STATE.nodo?.config_envio_barrial?.cobertura_efectiva_activa && pinGuardado) {
           const evBtn = evaluarCoberturaBarrialCheckout();
-          if (evBtn.estado === 'EN_ZONA_EXTENDIDA' && Number(evBtn.cargo_efectivo || 0) > 0) {
+          if ((evBtn.estado === 'EN_ZONA_EXTENDIDA' || evBtn.estado === 'EN_CORREDOR_RUTA') && Number(evBtn.cargo_efectivo || 0) > 0) {
             btnCont.textContent = `Continuar con envío (+${fmt(evBtn.cargo_efectivo)})`;
           } else {
             btnCont.textContent = 'Continuar con esta ubicación';
@@ -12314,6 +12315,31 @@
                 </span>
               </div>
               <div style="font-size:0.8rem; font-weight:700; color:var(--muted); margin-top:4px;">El repartidor irá directo al pin exacto que marcaste.</div>
+            </div>
+          `;
+        }
+        if (ev.estado === 'EN_CORREDOR_RUTA') {
+          const cargoC = Number(ev.cargo_efectivo || 0);
+          return `
+            <div data-testid="chk-barrial-en-corredor" style="margin-top:10px; padding:12px 14px; border-radius:14px; background:#eff6ff; border:1.5px solid #93c5fd; color:#0c4a6e;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                <strong style="font-size:0.9rem; color:#0369a1;">✓ Dentro del recorrido habitual: ${esc(ev.zona_nombre)}</strong>
+                <span style="font-size:0.78rem; font-weight:900; padding:2px 9px; border-radius:999px; background:#ffffff; border:1px solid #93c5fd; color:#0369a1;">
+                  ${cargoC === 0 ? 'Envío sin cargo ($0)' : `+${fmt(cargoC)} envío`}
+                </span>
+              </div>
+              <div style="font-size:0.8rem; font-weight:700; color:#075985; margin-top:4px;">Tu puerta entra dentro del corredor de entrega de paso del nodo.</div>
+              ${Number(ev.faltante_bonificacion || 0) > 0 ? `
+                <div style="font-size:0.78rem; font-weight:800; color:#0369a1; margin-top:5px;">
+                  Sumando ${fmt(ev.faltante_bonificacion)} más en productos esta ruta pasa a ser sin cargo (desde ${fmt(ev.bonificado_desde_monto)}).
+                </div>
+              ` : ''}
+              ${(cargoC > 0 && cap.puedeRetiro) ? `
+                <button type="button" onclick="cambiarModalidadDesdeFueraZonaCheckout('RETIRO_NODO')"
+                  style="margin-top:8px; padding:7px 11px; border-radius:9px; border:1px solid #0284c7; background:#ffffff; color:#0369a1; font-family:inherit; font-size:0.78rem; font-weight:800; cursor:pointer;">
+                  Prefiero Retiro sin cargo ($0)
+                </button>
+              ` : ''}
             </div>
           `;
         }
@@ -13204,6 +13230,34 @@
           fillOpacity: 0.15
         });
         if (lBase) layersCob.push(lBase);
+        (cobBarrialCfg.corredores_ruta || []).forEach((cor) => {
+          if (!cor || !cor.activa || !cor.geometria_valida || !Array.isArray(cor.waypoints) || cor.waypoints.length < 2) return;
+          const colCor = cor.color || '#0284c7';
+          const bufPts = window.GeoPoligonoHelper
+            ? window.GeoPoligonoHelper.generarPoligonoBufferDeCamino(cor.waypoints, cor.ancho_metros)
+            : [];
+          const tipCor = cor.nombre
+            ? `${cor.nombre} (±${window.CoberturaBarrialHelper ? window.CoberturaBarrialHelper.formatearDistanciaHumana(cor.ancho_metros) : `${cor.ancho_metros} m`})`
+            : 'Ruta de paso';
+          if (bufPts.length >= 3) {
+            const lBuf = window.L.polygon(bufPts.map(p => [Number(p.lat), Number(p.lng)]), {
+              color: colCor,
+              weight: 2,
+              opacity: 0.85,
+              fillColor: colCor,
+              fillOpacity: 0.14
+            }).addTo(mapa);
+            lBuf.bindTooltip(esc(tipCor), { sticky: true });
+            layersCob.push(lBuf);
+          }
+          const lLine = window.L.polyline(cor.waypoints.map(p => [Number(p.lat), Number(p.lng)]), {
+            color: '#0369a1',
+            weight: 2.5,
+            dashArray: '6,5',
+            opacity: 0.9
+          }).addTo(mapa);
+          layersCob.push(lLine);
+        });
       }
 
       const poligonosCob = (esLocalLamdaMap && !esModoCapturaAbiertaTienda())
@@ -13990,9 +14044,11 @@
                       const badgeCobHtml = evDomCard
                         ? (evDomCard.estado === 'EN_ZONA_BASE'
                             ? `<span data-testid="chk-addr-cob-${esc(dom.id)}" style="font-size:0.68rem; font-weight:800; padding:2px 7px; border-radius:999px; background:#dcfce7; color:#166534;">✓ En zona</span>`
-                            : (evDomCard.estado === 'EN_ZONA_EXTENDIDA'
-                                ? `<span data-testid="chk-addr-cob-${esc(dom.id)}" style="font-size:0.68rem; font-weight:800; padding:2px 7px; border-radius:999px; background:#fef3c7; color:#92400e;">Alrededores ${Number(evDomCard.cargo_efectivo || 0) > 0 ? `+${fmt(evDomCard.cargo_efectivo)}` : 'bonif.'}</span>`
-                                : `<span data-testid="chk-addr-cob-${esc(dom.id)}" style="font-size:0.68rem; font-weight:800; padding:2px 7px; border-radius:999px; background:#fee2e2; color:#991b1b;">Fuera de zona</span>`))
+                            : (evDomCard.estado === 'EN_CORREDOR_RUTA'
+                                ? `<span data-testid="chk-addr-cob-${esc(dom.id)}" style="font-size:0.68rem; font-weight:800; padding:2px 7px; border-radius:999px; background:#e0f2fe; color:#0369a1;">🛣️ Ruta ${Number(evDomCard.cargo_efectivo || 0) > 0 ? `+${fmt(evDomCard.cargo_efectivo)}` : 'sin cargo'}</span>`
+                                : (evDomCard.estado === 'EN_ZONA_EXTENDIDA'
+                                    ? `<span data-testid="chk-addr-cob-${esc(dom.id)}" style="font-size:0.68rem; font-weight:800; padding:2px 7px; border-radius:999px; background:#fef3c7; color:#92400e;">Alrededores ${Number(evDomCard.cargo_efectivo || 0) > 0 ? `+${fmt(evDomCard.cargo_efectivo)}` : 'bonif.'}</span>`
+                                    : `<span data-testid="chk-addr-cob-${esc(dom.id)}" style="font-size:0.68rem; font-weight:800; padding:2px 7px; border-radius:999px; background:#fee2e2; color:#991b1b;">Fuera de zona</span>`)))
                         : '';
                       return `
                         <div class="chk-addr-card ${seleccionado ? 'active' : ''}" data-testid="chk-addr-card-${esc(dom.id)}"

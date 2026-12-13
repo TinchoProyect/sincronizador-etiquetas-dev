@@ -14182,6 +14182,44 @@ async function actualizarCoberturaBarrialGestor(nodoId, payloadCobertura = {}) {
 }
 
 /**
+ * Permite a Administración LAMDA actualizar en caliente `config_envio_barrial`
+ * (`CoberturaBarrial v2`), incluyendo el candado `bloquear_edicion_gestor`.
+ */
+async function actualizarCoberturaBarrialAdmin(nodoId, payloadCobertura = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const cur = await db.query('SELECT * FROM public.nodos_maestro WHERE id = $1 LIMIT 1', [Number(nodoId)]);
+    if (cur.rows.length === 0) {
+        const err = new Error('Tienda no encontrada.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const actual = cur.rows[0];
+    const rawIn = (payloadCobertura && typeof payloadCobertura.config_envio_barrial === 'object')
+        ? payloadCobertura.config_envio_barrial
+        : payloadCobertura;
+    const val = coberturaBarrialHelper.validarConfigEnvioBarrialParaGuardar(
+        rawIn && typeof rawIn === 'object' ? rawIn : {},
+        actual
+    );
+    if (!val.ok) {
+        const errVal = new Error(val.error || 'La zona de cobertura barrial no es válida.');
+        errVal.statusCode = 400;
+        throw errVal;
+    }
+    const upd = await db.query(
+        `UPDATE public.nodos_maestro
+         SET config_envio_barrial = $2::jsonb, updated_at = NOW()
+         WHERE id = $1
+         RETURNING id, config_envio_barrial`,
+        [Number(nodoId), JSON.stringify(val.config)]
+    );
+    return {
+        ok: true,
+        config_envio_barrial: coberturaBarrialHelper.normalizarConfigEnvioBarrial(upd.rows[0]?.config_envio_barrial, actual)
+    };
+}
+
+/**
  * Autogestión segura de "Mi Perfil y Contacto" desde el Panel del Gestor (100% opcional):
  * - Valida estrictamente WhatsApp comercial de Argentina (`549` + 10 dígitos), Email de marca y usuario de Instagram.
  * - Actualiza EXCLUSIVAMENTE `public.nodos_maestro.config_perfil_publico`.
@@ -18919,9 +18957,14 @@ async function obtenerEstadoCircuitoOperativoLamda() {
         };
     });
 
+    const aguardandoPagoTodos = Array.isArray(tablero.pedidos_vecinales_aguardando_pago)
+        ? tablero.pedidos_vecinales_aguardando_pago
+        : [];
     return {
         canastos,
-        resumen_deposito: tablero.resumen_deposito
+        resumen_deposito: tablero.resumen_deposito,
+        pedidos_aguardando_pago_reales: aguardandoPagoTodos.filter(p => !p.es_simulacion),
+        pedidos_aguardando_pago_simulacion: aguardandoPagoTodos.filter(p => Boolean(p.es_simulacion))
     };
 }
 
@@ -19506,10 +19549,16 @@ async function obtenerTableroMesaArmadoDeposito(filtros = {}) {
                 id: Number(p.id),
                 codigo_pedido: p.codigo_pedido,
                 nodo_id: Number(p.nodo_id),
+                nodo_slug: nRow.slug || '',
                 nombre_marca: nRow.nombre_marca || '',
                 vecino_nombre: p.vecino_nombre,
                 fecha_entrega_label: p.fecha_entrega_label || '',
                 estado_pago: p.estado_pago || 'PENDIENTE_TRANSFERENCIA',
+                medio_pago: p.medio_pago || 'TRANSFERENCIA',
+                modalidad_entrega: p.modalidad_entrega || 'RETIRO_NODO',
+                es_simulacion: Boolean(p.es_simulacion),
+                latitud: p.latitud ?? null,
+                longitud: p.longitud ?? null,
                 permitir_validacion_pago_manual: Boolean(mn?.permitir_validacion_pago_manual),
                 total_vecino: Number(p.total_vecino || 0),
                 monto_declarado_cliente: Number(p.monto_declarado_cliente || 0),
@@ -30787,13 +30836,20 @@ async function resolverContextoAuthGestorDesdeToken(rawToken, contexto = {}) {
                 };
             }
 
-            if (decoded.tipo === 'LAMDA_SUPERADMIN' && Number(decoded.rol_id) === 1 && Number(decoded.user_id) > 0) {
+            const esLamdaAuthAdmin = Boolean(
+                contexto?.esInternoLamda === true &&
+                decoded.origen === 'lamda-auth' &&
+                Number(decoded.rol_id) === 1 &&
+                Number(decoded.id) > 0
+            );
+            if ((decoded.tipo === 'LAMDA_SUPERADMIN' && Number(decoded.rol_id) === 1 && Number(decoded.user_id) > 0) || esLamdaAuthAdmin) {
+                const adminUserId = esLamdaAuthAdmin ? Number(decoded.id) : Number(decoded.user_id);
                 const uRes = await db.query(
                     `SELECT id, usuario, nombre_completo, rol_id
                      FROM public.usuarios
                      WHERE id = $1::int AND COALESCE(activo, true) = true AND rol_id = 1
                      LIMIT 1`,
-                    [Number(decoded.user_id)]
+                    [adminUserId]
                 );
                 const u = uRes.rows[0];
                 if (!u) return null;
@@ -34879,6 +34935,7 @@ module.exports = {
     construirPerfilContactoPublicoTienda,
     actualizarPerfilContactoGestorNodo,
     actualizarCoberturaBarrialGestor,
+    actualizarCoberturaBarrialAdmin,
     actualizarAparienciaTiendaNodo,
     revertirAparienciaTiendaNodo,
     TEMA_VISUAL_PARAISO_OFICIAL,

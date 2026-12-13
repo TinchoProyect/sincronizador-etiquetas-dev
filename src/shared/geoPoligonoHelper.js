@@ -202,12 +202,107 @@
     }
 
     /**
-     * Genera automáticamente una envolvente poligonal alrededor de una secuencia de waypoints
-     * [{lat, lng}, ...] para usarla como corredor inicial editable en el editor PC.
+     * Calcula la distancia mínima en metros entre un punto y un segmento [pA, pB]
+     * usando proyección planar local en metros.
+     */
+    function distanciaPuntoASegmentoMetros(ptRaw, pARaw, pBRaw) {
+        const pt = normalizarPunto(ptRaw);
+        const pA = normalizarPunto(pARaw);
+        const pB = normalizarPunto(pBRaw);
+        if (!pt || !pA || !pB) return null;
+
+        const latMedia = (pA.lat + pB.lat + pt.lat) / 3;
+        const metrosPorLng = Math.max(20000, METROS_POR_LAT * Math.cos((latMedia * Math.PI) / 180));
+
+        const ax = 0;
+        const ay = 0;
+        const bx = (pB.lng - pA.lng) * metrosPorLng;
+        const by = (pB.lat - pA.lat) * METROS_POR_LAT;
+        const px = (pt.lng - pA.lng) * metrosPorLng;
+        const py = (pt.lat - pA.lat) * METROS_POR_LAT;
+
+        const lenCuad = bx * bx + by * by;
+        let t = 0;
+        if (lenCuad > 1e-6) {
+            t = Math.max(0, Math.min(1, ((px - ax) * bx + (py - ay) * by) / lenCuad));
+        }
+        const projX = ax + t * bx;
+        const projY = ay + t * by;
+        return Number(Math.hypot(px - projX, py - projY).toFixed(1));
+    }
+
+    /**
+     * Calcula la distancia mínima exacta en metros entre un punto y una polilínea de waypoints.
+     */
+    function distanciaPuntoAPolilineaMetros(ptRaw, waypointsRaw = []) {
+        const pt = normalizarPunto(ptRaw);
+        if (!pt || !Array.isArray(waypointsRaw) || waypointsRaw.length < 2) return null;
+        const pts = waypointsRaw.map(normalizarPunto).filter(Boolean);
+        if (pts.length < 2) return null;
+
+        let minDist = Infinity;
+        let minIdx = 0;
+        for (let i = 0; i < pts.length - 1; i++) {
+            const d = distanciaPuntoASegmentoMetros(pt, pts[i], pts[i + 1]);
+            if (d !== null && d < minDist) {
+                minDist = d;
+                minIdx = i;
+            }
+        }
+        if (!Number.isFinite(minDist)) return null;
+        return {
+            distancia_metros: minDist,
+            segmento_idx: minIdx
+        };
+    }
+
+    /**
+     * Calcula el BBox de una polilínea expandido por `anchoMetros` (+20m margen) para prefiltro O(1).
+     */
+    function calcularBboxPolilineaConBuffer(waypointsRaw = [], anchoMetros = 300) {
+        const pts = Array.isArray(waypointsRaw) ? waypointsRaw.map(normalizarPunto).filter(Boolean) : [];
+        if (pts.length < 2) return null;
+
+        let minLat = Infinity;
+        let maxLat = -Infinity;
+        let minLng = Infinity;
+        let maxLng = -Infinity;
+        let sumLat = 0;
+        for (const p of pts) {
+            if (p.lat < minLat) minLat = p.lat;
+            if (p.lat > maxLat) maxLat = p.lat;
+            if (p.lng < minLng) minLng = p.lng;
+            if (p.lng > maxLng) maxLng = p.lng;
+            sumLat += p.lat;
+        }
+        const latMedia = sumLat / pts.length;
+        const metrosPorLng = Math.max(20000, METROS_POR_LAT * Math.cos((latMedia * Math.PI) / 180));
+        const radio = Math.max(50, Number(anchoMetros) || 300) + 20;
+        const padLat = radio / METROS_POR_LAT;
+        const padLng = radio / metrosPorLng;
+
+        return {
+            bbox_min_lat: Number((minLat - padLat).toFixed(6)),
+            bbox_max_lat: Number((maxLat + padLat).toFixed(6)),
+            bbox_min_lng: Number((minLng - padLng).toFixed(6)),
+            bbox_max_lng: Number((maxLng + padLng).toFixed(6))
+        };
+    }
+
+    /**
+     * Genera automáticamente una envolvente poligonal suavizada (con remates redondeados y miter acotado)
+     * alrededor de una secuencia de waypoints [{lat, lng}, ...] para visualizar corredores y rutas.
      */
     function generarPoligonoBufferDeCamino(puntosCamino, anchoMetros = 500) {
         if (!Array.isArray(puntosCamino) || puntosCamino.length < 2) return [];
-        const puntosLimpios = puntosCamino.map(normalizarPunto).filter(Boolean);
+        const puntosLimpios = [];
+        for (const raw of puntosCamino) {
+            const p = normalizarPunto(raw);
+            if (!p) continue;
+            const prev = puntosLimpios[puntosLimpios.length - 1];
+            if (prev && Math.abs(prev.lat - p.lat) < 1e-8 && Math.abs(prev.lng - p.lng) < 1e-8) continue;
+            puntosLimpios.push(p);
+        }
         if (puntosLimpios.length < 2) return [];
 
         const latMedia = puntosLimpios.reduce((acc, p) => acc + p.lat, 0) / puntosLimpios.length;
@@ -236,57 +331,73 @@
 
         const ladoIzq = [];
         const ladoDer = [];
+        const nPts = puntosDensos.length;
 
-        for (let i = 0; i < puntosDensos.length; i++) {
+        const dirSeg = (a, b) => {
+            const dx = (b.lng - a.lng) * metrosPorLng;
+            const dy = (b.lat - a.lat) * METROS_POR_LAT;
+            const len = Math.hypot(dx, dy) || 1;
+            return { ux: dx / len, uy: dy / len, nx: -dy / len, ny: dx / len };
+        };
+
+        const toLatLng = (base, oxMetros, oyMetros) => ({
+            lat: Number((base.lat + oyMetros / METROS_POR_LAT).toFixed(6)),
+            lng: Number((base.lng + oxMetros / metrosPorLng).toFixed(6))
+        });
+
+        for (let i = 0; i < nPts; i++) {
             let nx = 0;
             let ny = 0;
+            let miter = 1;
 
-            if (i > 0) {
-                const dx1 = (puntosDensos[i].lng - puntosDensos[i - 1].lng) * metrosPorLng;
-                const dy1 = (puntosDensos[i].lat - puntosDensos[i - 1].lat) * METROS_POR_LAT;
-                const len1 = Math.hypot(dx1, dy1) || 1;
-                nx += -dy1 / len1;
-                ny += dx1 / len1;
-            }
-            if (i < puntosDensos.length - 1) {
-                const dx2 = (puntosDensos[i + 1].lng - puntosDensos[i].lng) * metrosPorLng;
-                const dy2 = (puntosDensos[i + 1].lat - puntosDensos[i].lat) * METROS_POR_LAT;
-                const len2 = Math.hypot(dx2, dy2) || 1;
-                nx += -dy2 / len2;
-                ny += dx2 / len2;
-            }
-
-            const nLen = Math.hypot(nx, ny) || 1;
-            nx = (nx / nLen) * radio;
-            ny = (ny / nLen) * radio;
-
-            let extX = 0;
-            let extY = 0;
             if (i === 0) {
-                const dx0 = (puntosDensos[1].lng - puntosDensos[0].lng) * metrosPorLng;
-                const dy0 = (puntosDensos[1].lat - puntosDensos[0].lat) * METROS_POR_LAT;
-                const l0 = Math.hypot(dx0, dy0) || 1;
-                extX = -(dx0 / l0) * (radio * 0.45);
-                extY = -(dy0 / l0) * (radio * 0.45);
-            } else if (i === puntosDensos.length - 1) {
-                const dxN = (puntosDensos[i].lng - puntosDensos[i - 1].lng) * metrosPorLng;
-                const dyN = (puntosDensos[i].lat - puntosDensos[i - 1].lat) * METROS_POR_LAT;
-                const lN = Math.hypot(dxN, dyN) || 1;
-                extX = (dxN / lN) * (radio * 0.45);
-                extY = (dyN / lN) * (radio * 0.45);
+                const s0 = dirSeg(puntosDensos[0], puntosDensos[1]);
+                nx = s0.nx;
+                ny = s0.ny;
+            } else if (i === nPts - 1) {
+                const sN = dirSeg(puntosDensos[nPts - 2], puntosDensos[nPts - 1]);
+                nx = sN.nx;
+                ny = sN.ny;
+            } else {
+                const s1 = dirSeg(puntosDensos[i - 1], puntosDensos[i]);
+                const s2 = dirSeg(puntosDensos[i], puntosDensos[i + 1]);
+                const sumX = s1.nx + s2.nx;
+                const sumY = s1.ny + s2.ny;
+                const sLen = Math.hypot(sumX, sumY);
+                if (sLen < 0.15) {
+                    nx = s2.nx;
+                    ny = s2.ny;
+                } else {
+                    nx = sumX / sLen;
+                    ny = sumY / sLen;
+                    const dot = nx * s2.nx + ny * s2.ny;
+                    miter = Math.min(1.6, 1 / Math.max(0.625, dot));
+                }
             }
 
-            ladoIzq.push({
-                lat: Number((puntosDensos[i].lat + (ny + extY) / METROS_POR_LAT).toFixed(6)),
-                lng: Number((puntosDensos[i].lng + (nx + extX) / metrosPorLng).toFixed(6))
-            });
-            ladoDer.push({
-                lat: Number((puntosDensos[i].lat + (-ny + extY) / METROS_POR_LAT).toFixed(6)),
-                lng: Number((puntosDensos[i].lng + (-nx + extX) / metrosPorLng).toFixed(6))
-            });
+            ladoIzq.push(toLatLng(puntosDensos[i], nx * radio * miter, ny * radio * miter));
+            ladoDer.push(toLatLng(puntosDensos[i], -nx * radio * miter, -ny * radio * miter));
         }
 
-        return normalizarPoligono([...ladoIzq, ...ladoDer.reverse()]);
+        // Remate semicircular final (ladoIzq[-1] -> frente -> ladoDer[-1])
+        const capFin = [];
+        const sEnd = dirSeg(puntosDensos[nPts - 2], puntosDensos[nPts - 1]);
+        const angEndBase = Math.atan2(sEnd.ny, sEnd.nx);
+        for (let k = 1; k <= 3; k++) {
+            const a = angEndBase - (k * Math.PI) / 4;
+            capFin.push(toLatLng(puntosDensos[nPts - 1], Math.cos(a) * radio, Math.sin(a) * radio));
+        }
+
+        // Remate semicircular inicial (ladoDer[0] -> atrás -> ladoIzq[0])
+        const capIni = [];
+        const sIni = dirSeg(puntosDensos[0], puntosDensos[1]);
+        const angIniBase = Math.atan2(-sIni.ny, -sIni.nx);
+        for (let k = 1; k <= 3; k++) {
+            const a = angIniBase - (k * Math.PI) / 4;
+            capIni.push(toLatLng(puntosDensos[0], Math.cos(a) * radio, Math.sin(a) * radio));
+        }
+
+        return normalizarPoligono([...ladoIzq, ...capFin, ...ladoDer.reverse(), ...capIni]);
     }
 
     function distanciaMetrosHaversine(pARaw, pBRaw) {
@@ -344,6 +455,9 @@
         estaPuntoEnBbox,
         estaPuntoEnSegmento,
         estaPuntoDentroDePoligono,
+        distanciaPuntoASegmentoMetros,
+        distanciaPuntoAPolilineaMetros,
+        calcularBboxPolilineaConBuffer,
         generarPoligonoBufferDeCamino,
         distanciaMetrosHaversine,
         normalizarCodigoPostal,

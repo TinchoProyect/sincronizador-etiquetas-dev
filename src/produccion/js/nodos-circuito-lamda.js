@@ -11,14 +11,103 @@
 (function () {
     let estadoCircuitoNodos = {
         canastos: [],
-        resumen_deposito: null
+        resumen_deposito: null,
+        pedidos_aguardando_pago_reales: [],
+        pedidos_aguardando_pago_simulacion: []
     };
 
     function fmtMoneda(val) {
         return '$' + Math.round(Number(val || 0)).toLocaleString('es-AR');
     }
 
+    function escHtml(v) {
+        return String(v ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    let panelRealesRetenidosAbierto = false;
     let panelEnsayosAbierto = false;
+
+    function renderizarFranjaRealesRetenidosNodosLamda() {
+        const contSec = document.getElementById('pedidos-imprimir-section');
+        if (!contSec || !contSec.parentNode) return;
+        const anchorNode = contSec.closest('.pedidos-por-cliente-section') || contSec;
+        const parentHost = anchorNode.parentNode;
+        if (!parentHost) return;
+        const pedidosReales = Array.isArray(estadoCircuitoNodos.pedidos_aguardando_pago_reales)
+            ? estadoCircuitoNodos.pedidos_aguardando_pago_reales
+            : [];
+
+        let hostWrap = document.getElementById('nodos-reales-retenidos-host-wrap');
+        if (pedidosReales.length === 0) {
+            if (hostWrap && hostWrap.parentNode) hostWrap.parentNode.removeChild(hostWrap);
+            panelRealesRetenidosAbierto = false;
+            return;
+        }
+        if (!hostWrap) {
+            hostWrap = document.createElement('div');
+            hostWrap.id = 'nodos-reales-retenidos-host-wrap';
+            hostWrap.style.cssText = 'margin: 0 0 10px 0;';
+            const ensayosWrap = document.getElementById('nodos-ensayos-host-wrap');
+            parentHost.insertBefore(hostWrap, ensayosWrap || anchorNode);
+        }
+
+        const listaHtml = pedidosReales.map(p => {
+            const itemsTxt = (p.items || []).slice(0, 4).map(it =>
+                `<strong>${Number(it.cantidad || 1)}x</strong> [${escHtml(it.sku_nodo || 'S/C')}] ${escHtml(it.nombre_oficial_lamda || it.nombre_publico || '')}`
+            ).join(' · ');
+            const pagInfo = Number(p.monto_declarado_cliente || 0) > 0
+                ? '<span style="color:#1d4ed8; font-weight:800;">🔔 Transferencia informada</span>'
+                : '<span style="color:#92400e; font-weight:800;">⏳ Pendiente de transferencia</span>';
+            return `
+                <div data-testid="card-real-retenido-${p.id}" style="background:#ffffff; border:1px solid #cbd5e1; border-left:4px solid #7c3aed; border-radius:8px; padding:8px 10px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <div style="min-width:220px; flex:1;">
+                        <div style="font-size:12.5px; font-weight:900; color:#0f172a;">
+                            #${escHtml(p.codigo_pedido)} · ${escHtml(p.nombre_marca)} · 👤 ${escHtml(p.vecino_nombre)} (${fmtMoneda(p.total_vecino)})
+                        </div>
+                        <div style="font-size:11.5px; color:#475569; margin-top:2px;">${pagInfo}${p.fecha_entrega_label ? ` · Ventana: ${escHtml(p.fecha_entrega_label)}` : ''}</div>
+                        ${itemsTxt ? `<div style="font-size:11px; color:#334155; margin-top:3px;">${itemsTxt}</div>` : ''}
+                    </div>
+                    <a href="/liquidacion-nodos" target="_blank" rel="noopener"
+                        style="background:#6d28d9; color:#ffffff; text-decoration:none; border-radius:6px; padding:6px 10px; font-size:11.5px; font-weight:800;">
+                        💳 Conciliar en Liquidación →
+                    </a>
+                </div>
+            `;
+        }).join('');
+
+        hostWrap.innerHTML = `
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; background:#f5f3ff; border:1.5px solid #c4b5fd; border-radius:10px; padding:7px 12px;">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <button type="button" id="btn-toggle-reales-retenidos-nodos" data-testid="btn-toggle-reales-retenidos-nodos"
+                        onclick="window.togglePanelRealesRetenidosNodos()"
+                        style="background:${panelRealesRetenidosAbierto ? '#6d28d9' : '#ede9fe'}; color:${panelRealesRetenidosAbierto ? '#ffffff' : '#5b21b6'}; border:1.5px solid #a78bfa; border-radius:8px; padding:5px 11px; font-size:12px; font-weight:900; cursor:pointer;">
+                        🏪 Nodos: ${pedidosReales.length} pedido(s) esperando acreditación bancaria ${panelRealesRetenidosAbierto ? '▼' : '▶'}
+                    </button>
+                    <span style="font-size:11.5px; color:#5b21b6; font-weight:700;">
+                        Aún no ingresan a Pizarra ni stock hasta conciliarse el pago
+                    </span>
+                </div>
+                <div style="display:flex; gap:10px; align-items:center;">
+                    <a href="/liquidacion-nodos" target="_blank" rel="noopener" style="font-size:11.5px; font-weight:800; color:#5b21b6; text-decoration:underline;">Liquidación →</a>
+                    <a href="/deposito-nodos" target="_blank" rel="noopener" style="font-size:11.5px; font-weight:800; color:#5b21b6; text-decoration:underline;">Mesa de Armado →</a>
+                </div>
+            </div>
+            <div id="panel-reales-retenidos-nodos-lamda" data-testid="panel-reales-retenidos-nodos-lamda"
+                style="display:${panelRealesRetenidosAbierto ? 'flex' : 'none'}; flex-direction:column; gap:7px; margin-top:7px; padding:10px; border-radius:10px; border:1px solid #c4b5fd; background:#faf5ff;">
+                ${listaHtml}
+            </div>
+        `;
+    }
+
+    window.togglePanelRealesRetenidosNodos = function () {
+        panelRealesRetenidosAbierto = !panelRealesRetenidosAbierto;
+        renderizarFranjaRealesRetenidosNodosLamda();
+    };
 
     function resolverEtapaCanastoUi(c = {}) {
         const raw = String(c.secuencia_efectiva_lamda || c.presup_secuencia || '').trim();
@@ -38,9 +127,12 @@
         const parentHost = anchorNode.parentNode;
         if (!parentHost) return;
         const canastosSim = (estadoCircuitoNodos.canastos || []).filter(c => Boolean(c.es_simulacion));
+        const pedidosSimRetenidos = Array.isArray(estadoCircuitoNodos.pedidos_aguardando_pago_simulacion)
+            ? estadoCircuitoNodos.pedidos_aguardando_pago_simulacion
+            : [];
 
         let hostWrap = document.getElementById('nodos-ensayos-host-wrap');
-        if (canastosSim.length === 0) {
+        if (canastosSim.length === 0 && pedidosSimRetenidos.length === 0) {
             if (hostWrap && hostWrap.parentNode) hostWrap.parentNode.removeChild(hostWrap);
             panelEnsayosAbierto = false;
             return;
@@ -51,6 +143,61 @@
             hostWrap.style.cssText = 'margin: 0 0 14px 0;';
             parentHost.insertBefore(hostWrap, anchorNode);
         }
+
+        // Agrupación opcional por nodo para aprobación en lote cuando hay >= 2 retenidos
+        const simPorNodo = new Map();
+        pedidosSimRetenidos.forEach(p => {
+            const nid = Number(p.nodo_id || 0);
+            if (!simPorNodo.has(nid)) simPorNodo.set(nid, { nombre_marca: p.nombre_marca || 'Nodo', ids: [] });
+            simPorNodo.get(nid).ids.push(Number(p.id));
+        });
+        const loteBtnsHtml = Array.from(simPorNodo.entries())
+            .filter(([, g]) => g.ids.length >= 2)
+            .map(([nid, g]) => `
+                <button type="button" data-testid="btn-sim-aprobar-todos-nodo-${nid}"
+                    onclick='window.aprobarPagosSimuladosLoteDesdeProduccion(${JSON.stringify(g.ids)})'
+                    style="background:#b45309; color:#ffffff; border:1px solid #92400e; border-radius:6px; padding:4px 8px; font-size:11px; font-weight:800; cursor:pointer; width:100%; margin-bottom:7px;">
+                    ⚡ Aprobar todos (${g.ids.length}) de ${escHtml(g.nombre_marca)} → Canasto
+                </button>
+            `).join('');
+
+        const col0CardsHtml = pedidosSimRetenidos.map(p => {
+            const gpsTxt = (p.latitud != null && p.longitud != null) ? '📍 GPS OK' : '⚠️ Sin GPS';
+            const estadoPagoTxt = Number(p.monto_declarado_cliente || 0) > 0 ? '🔔 Pago informado' : '⏳ Pendiente de pago';
+            const itemsHtml = (p.items || []).slice(0, 5).map(m =>
+                `<div style="font-size:11.5px; color:#334155;">• <strong>${Number(m.cantidad || 1)}x</strong> [${escHtml(m.sku_nodo || 'S/C')}] ${escHtml(m.nombre_oficial_lamda || m.nombre_publico || '')}</div>`
+            ).join('') + ((p.items || []).length > 5 ? `<div style="font-size:11px; color:#64748b;">+ ${(p.items || []).length - 5} más...</div>` : '');
+            return `
+                <div data-testid="card-sim-retenido-${p.id}" style="background:#ffffff; border:1.5px solid #c084fc; border-radius:8px; padding:9px; margin-bottom:8px; box-shadow:0 2px 6px rgba(147,51,234,0.1);">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:4px;">
+                        <strong style="font-size:12.5px; color:#6b21a8;">🧪 #${escHtml(p.codigo_pedido)}</strong>
+                        <span style="font-size:10.5px; font-weight:800; padding:2px 6px; border-radius:99px; background:#fef3c7; color:#78350f; border:1px solid #f59e0b;">SIMULACIÓN</span>
+                    </div>
+                    <div style="font-size:12px; font-weight:800; color:#0f172a;">${escHtml(p.nombre_marca)} · 👤 ${escHtml(p.vecino_nombre)}</div>
+                    <div style="font-size:11px; color:#475569; margin:3px 0 6px;">
+                        ${fmtMoneda(p.total_vecino)} · ${escHtml(p.modalidad_entrega === 'ENVIO_BARRIAL' ? 'Envío barrial' : 'Retira nodo')} · ${gpsTxt} · ${estadoPagoTxt}
+                    </div>
+                    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:6px 8px; margin-bottom:8px;">
+                        ${itemsHtml || '<span style="font-size:11px; color:#64748b;">Sin ítems cargados</span>'}
+                    </div>
+                    <button type="button" data-testid="btn-sim-aprobar-pago-${p.id}" onclick="window.aprobarPagoSimuladoDesdeProduccion(${Number(p.id)})"
+                        style="background:#7c3aed; color:#ffffff; border:none; border-radius:6px; padding:6px 10px; font-size:11.5px; font-weight:800; cursor:pointer; width:100%;">
+                        🧪 Aprobar pago simulado → Canasto
+                    </button>
+                </div>
+            `;
+        }).join('');
+
+        const col0Html = `
+            <div data-testid="col-sim-etapa-0" style="background:#faf5ff; border:1.5px dashed #a855f7; border-radius:10px; padding:10px; min-width:250px; flex:1;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                    <span style="font-size:12.5px; font-weight:900; color:#581c87;">0. Aguardando Pago Simulado</span>
+                    <span style="font-size:11px; font-weight:800; padding:2px 7px; border-radius:99px; background:#f3e8ff; color:#6b21a8;">${pedidosSimRetenidos.length}</span>
+                </div>
+                ${loteBtnsHtml}
+                ${col0CardsHtml || '<div style="font-size:11.5px; color:#6b21a8; opacity:0.75; text-align:center; padding:12px 4px;">Sin pedidos simulados retenidos</div>'}
+            </div>
+        `;
 
         const etapasDef = [
             { key: 'Imprimir', titulo: '1. Imprimir Remito', badgeBg: '#fef3c7', badgeColor: '#92400e', match: (s) => s === 'Imprimir' || !s },
@@ -119,13 +266,14 @@
             `;
         }).join('');
 
+        const resumenToggleTxt = `🧪 Ensayos de Nodos (${pedidosSimRetenidos.length} por pagar · ${canastosSim.length} canastos) ${panelEnsayosAbierto ? '▼' : '▶'}`;
         hostWrap.innerHTML = `
             <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; background:#fffbeb; border:1.5px solid #f59e0b; border-radius:10px; padding:8px 12px;">
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                     <button type="button" id="btn-toggle-ensayos-nodos-lamda" data-testid="btn-toggle-ensayos-nodos-lamda"
                         onclick="window.togglePanelEnsayosNodosLamda()"
                         style="background:${panelEnsayosAbierto ? '#b45309' : '#fef3c7'}; color:${panelEnsayosAbierto ? '#ffffff' : '#92400e'}; border:1.5px solid #f59e0b; border-radius:8px; padding:6px 12px; font-size:12.5px; font-weight:900; cursor:pointer;">
-                        🧪 Ensayos de Nodos (${canastosSim.length}) ${panelEnsayosAbierto ? '▼' : '▶'}
+                        ${resumenToggleTxt}
                     </button>
                     <span style="font-size:12px; color:#78350f; font-weight:700;">
                         Carril aislado de entrenamiento (0% Presupuestos · 0% Stock · 0% AFIP · 0% Zebra física)
@@ -138,9 +286,10 @@
             <div id="panel-ensayos-nodos-lamda" data-testid="panel-ensayos-nodos-lamda"
                 style="display:${panelEnsayosAbierto ? 'block' : 'none'}; margin-top:8px; padding:12px; border-radius:12px; border:2px dashed #f59e0b; background:repeating-linear-gradient(135deg, #fffbeb, #fffbeb 14px, #fef3c7 14px, #fef3c7 28px);">
                 <div style="font-size:12.5px; font-weight:900; color:#78350f; margin-bottom:10px;">
-                    🧪 CARRILES DE SIMULACIÓN DE NODOS — Avanzá el lote de prueba sin afectar producción ni stock real
+                    🧪 CARRILES DE SIMULACIÓN DE NODOS — Aprobá pagos simulados y avanzá el lote de prueba sin afectar producción ni stock real
                 </div>
                 <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:stretch;">
+                    ${col0Html}
                     ${columnasHtml}
                 </div>
             </div>
@@ -150,6 +299,46 @@
     window.togglePanelEnsayosNodosLamda = function () {
         panelEnsayosAbierto = !panelEnsayosAbierto;
         renderizarCarrilEnsayosNodosLamda();
+    };
+
+    window.aprobarPagoSimuladoDesdeProduccion = async function (pedidoId) {
+        try {
+            const res = await fetch(`/api/produccion/nodos/simulacion/pedidos/${Number(pedidoId)}/accion`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ accion: 'APROBAR_PAGO_SIMULADO', actor: 'Producción LAMDA' })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data?.ok) {
+                throw new Error(data?.error || 'No se pudo aprobar el pago simulado');
+            }
+            panelEnsayosAbierto = true;
+            await cargarEstadoCircuitoNodos();
+        } catch (err) {
+            alert('Error: ' + err.message);
+        }
+    };
+
+    window.aprobarPagosSimuladosLoteDesdeProduccion = async function (pedidoIds = []) {
+        const ids = Array.isArray(pedidoIds) ? pedidoIds.map(Number).filter(n => n > 0) : [];
+        if (ids.length === 0) return;
+        try {
+            for (const pid of ids) {
+                const res = await fetch(`/api/produccion/nodos/simulacion/pedidos/${pid}/accion`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ accion: 'APROBAR_PAGO_SIMULADO', actor: 'Producción LAMDA' })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data?.ok) {
+                    throw new Error(data?.error || `No se pudo aprobar pedido simulado #${pid}`);
+                }
+            }
+            panelEnsayosAbierto = true;
+            await cargarEstadoCircuitoNodos();
+        } catch (err) {
+            alert('Error: ' + err.message);
+        }
     };
 
     async function cargarEstadoCircuitoNodos() {
@@ -164,6 +353,7 @@
             const data = await res.json();
             if (data && data.ok) {
                 estadoCircuitoNodos = data;
+                renderizarFranjaRealesRetenidosNodosLamda();
                 renderizarCarrilEnsayosNodosLamda();
             }
         } catch (err) {
@@ -230,6 +420,7 @@
             }
 
             estadoCircuitoNodos = data;
+            renderizarFranjaRealesRetenidosNodosLamda();
             renderizarCarrilEnsayosNodosLamda();
 
             if (typeof window.cargarPedidosPorCliente === 'function') {

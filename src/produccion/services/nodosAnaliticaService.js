@@ -1,5 +1,6 @@
 const db = require('../config/database');
 const aparienciaSchema = require('../../shared/aparienciaTiendaSchema');
+const coberturaBarrialHelper = require('../../shared/coberturaBarrialHelper');
 
 let _esquemaAnaliticaReady = false;
 
@@ -1387,6 +1388,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             nm.config_ventanas_corte, nm.mostrar_ingredientes_tienda, nm.color_primario, nm.activo,
             nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local,
             nm.config_empaque,
+            COALESCE(nm.config_envio_barrial, '{}'::jsonb) AS config_envio_barrial,
             nm.config_video_bienvenida, nm.config_perfil_publico, nm.diccionario_textos, nm.plantilla_origen_id,
             nm.modo_vidriera_tienda,
             nm.tema_visual,
@@ -1675,6 +1677,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
                 ? r.config_paqueteria
                 : {},
             config_empaque: require('./nodosBarrialesService').normalizarConfigEmpaqueNodo(r.config_empaque, r.slug),
+            config_envio_barrial: coberturaBarrialHelper.normalizarConfigEnvioBarrial(r.config_envio_barrial, r),
             config_retiro_local: (r.config_retiro_local && typeof r.config_retiro_local === 'object' && !Array.isArray(r.config_retiro_local))
                 ? r.config_retiro_local
                 : {},
