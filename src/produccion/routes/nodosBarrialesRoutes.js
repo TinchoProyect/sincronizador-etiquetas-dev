@@ -2778,6 +2778,47 @@ router.put('/gestor/:nodoId/perfil-contacto', autenticarGestorSiPublicoOToken, a
 });
 
 /**
+ * PUT /api/produccion/nodos/gestor/:nodoId/apariencia-tienda
+ * Actualiza preferencias visuales permitidas al Gestor (`AparienciaTienda v1`) y opcionalmente
+ * el espejo de visibilidad en tienda del video de bienvenida.
+ */
+router.put('/gestor/:nodoId/apariencia-tienda', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({ ok: false, error: 'No autorizado para configurar la apariencia de otra tienda.' });
+        }
+        const resultado = await nodosService.actualizarAparienciaTiendaNodo(req.params.nodoId, req.body || {}, {
+            esAdmin: false,
+            actor: 'GESTOR_APARIENCIA'
+        });
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en PUT /gestor/:nodoId/apariencia-tienda:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * POST /api/produccion/nodos/gestor/:nodoId/apariencia-tienda/revertir
+ * Revierte la apariencia de la tienda al estado inmediatamente anterior en 1 clic.
+ */
+router.post('/gestor/:nodoId/apariencia-tienda/revertir', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({ ok: false, error: 'No autorizado para revertir la apariencia de otra tienda.' });
+        }
+        const resultado = await nodosService.revertirAparienciaTiendaNodo(req.params.nodoId, {
+            esAdmin: false,
+            actor: 'GESTOR_REVERT'
+        });
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /gestor/:nodoId/apariencia-tienda/revertir:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * GET /api/produccion/nodos/gestor/:nodoId/compartir-kit
  * Devuelve URL pública oficial Marca Blanca, QR PNG limpio y ofertas publicadas compartibles
  * para difusión directa del Gestor (WhatsApp abierto, redes, descarga QR).
@@ -5046,6 +5087,32 @@ router.delete('/maestro/:id/video-bienvenida', bloquearEnDominioPublicoTienda, a
         res.json({ ok: true, config_video_bienvenida: configVideo });
     } catch (error) {
         console.error('❌ [NodosRoutes] Error eliminando video de bienvenida:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.put('/maestro/:id/apariencia-tienda', bloquearEnDominioPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.actualizarAparienciaTiendaNodo(Number(req.params.id), req.body || {}, {
+            esAdmin: true,
+            actor: 'ADMIN_CENTRO_NODOS'
+        });
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error actualizando apariencia de tienda (Admin):', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.post('/maestro/:id/apariencia-tienda/revertir', bloquearEnDominioPublicoTienda, async (req, res) => {
+    try {
+        const resultado = await nodosService.revertirAparienciaTiendaNodo(Number(req.params.id), {
+            esAdmin: true,
+            actor: 'ADMIN_REVERT'
+        });
+        res.json({ ok: true, ...resultado });
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error revirtiendo apariencia de tienda (Admin):', error);
         res.status(error.statusCode || 400).json({ ok: false, error: error.message });
     }
 });

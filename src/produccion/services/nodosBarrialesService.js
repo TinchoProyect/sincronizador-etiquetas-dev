@@ -77,6 +77,7 @@ const {
 const combosCompuestosService = require('./combosCompuestosService');
 const nodosRutasMaestrasService = require('./nodosRutasMaestrasService');
 const FranjaHelper = require('../../shared/franjaHorariaHelper');
+const aparienciaSchema = require('../../shared/aparienciaTiendaSchema');
 const libretaDomiciliosService = require('./nodosLibretaDomiciliosService');
 const jerarquiaBunkerHelper = require('../../shared/jerarquiaBunkerHelper');
 const { registrarMovimientoIngrediente } = require('../controllers/ingredientesMovimientos');
@@ -9120,15 +9121,49 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
         ? (String(payload.slug_historico || '').trim() || null)
         : (existenteRow?.slug_historico ?? null);
     const temaVisualPrev = (existenteRow?.tema_visual && typeof existenteRow.tema_visual === 'object') ? existenteRow.tema_visual : {};
-    const temaVisualEfectivo = (payload.tema_visual && typeof payload.tema_visual === 'object')
+    let temaVisualEfectivo = (payload.tema_visual && typeof payload.tema_visual === 'object')
         ? {
             ...temaVisualPrev,
             ...payload.tema_visual,
             paleta: { ...(temaVisualPrev.paleta || {}), ...(payload.tema_visual.paleta || {}) },
             tipografia: { ...(temaVisualPrev.tipografia || {}), ...(payload.tema_visual.tipografia || {}) },
-            logos: { ...(temaVisualPrev.logos || {}), ...(payload.tema_visual.logos || {}) }
+            logos: { ...(temaVisualPrev.logos || {}), ...(payload.tema_visual.logos || {}) },
+            ...(temaVisualPrev.apariencia && !payload.tema_visual.apariencia ? { apariencia: temaVisualPrev.apariencia } : {})
         }
-        : temaVisualPrev;
+        : { ...temaVisualPrev };
+
+    let modoVidrieraEfectivo = payload.modo_vidriera_tienda !== undefined
+        ? normalizarModoVidrieraTienda(payload.modo_vidriera_tienda)
+        : normalizarModoVidrieraTienda(existenteRow?.modo_vidriera_tienda);
+
+    if (payload.apariencia_tienda && typeof payload.apariencia_tienda === 'object' && !Array.isArray(payload.apariencia_tienda)) {
+        const resApAbm = aparienciaSchema.aplicarPatchApariencia(
+            {
+                ...(existenteRow || {}),
+                tema_visual: temaVisualEfectivo,
+                modo_vidriera_tienda: modoVidrieraEfectivo,
+                modulos_activos: modulosActivosEfectivos
+            },
+            payload.apariencia_tienda,
+            { esAdmin: true, actor: 'ADMIN_ABM' }
+        );
+        temaVisualEfectivo = {
+            ...temaVisualEfectivo,
+            apariencia: resApAbm.apariencia_guardar
+        };
+        modoVidrieraEfectivo = resApAbm.modo_vidriera_legacy;
+        if (resApAbm.ocultar_franja_superior_sync !== null) {
+            modulosActivosEfectivos.ocultar_franja_info_superior = resApAbm.ocultar_franja_superior_sync;
+        }
+    } else if (temaVisualEfectivo.apariencia && typeof temaVisualEfectivo.apariencia === 'object') {
+        temaVisualEfectivo = {
+            ...temaVisualEfectivo,
+            apariencia: {
+                ...temaVisualEfectivo.apariencia,
+                franja_superior: modulosActivosEfectivos.ocultar_franja_info_superior ? 'EN_MENU' : 'VISIBLE'
+            }
+        };
+    }
 
     const conversionLogo = await convertirLogoAZplGfa({
         imageBase64: logoOriginalEfectivo,
@@ -9366,6 +9401,7 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     lista_precio_bunker_id = $50,
                     cliente_operativo_id = $51,
                     config_empaque = $52::jsonb,
+                    modo_vidriera_tienda = $53,
                     updated_at = NOW()
                 WHERE id = $32
                 RETURNING *`,
@@ -9430,7 +9466,8 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     JSON.stringify(configPerfilPublicoEfectivo),
                     listaPrecioBunkerIdEfectiva,
                     clienteOperativo.cliente_operativo_id,
-                    JSON.stringify(configEmpaqueEfectivo)
+                    JSON.stringify(configEmpaqueEfectivo),
+                    modoVidrieraEfectivo
                 ]
             );
             nodoGuardado = upd.rows[0];
@@ -9503,9 +9540,9 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     bajada_marca, slug_historico, tema_visual,
                     perfil_operativo, modulos_activos, config_paqueteria, diccionario_textos, plantilla_origen_id,
                     alicuota_iva_margen_pct, alicuota_iibb_margen_pct, cobro_efectivo_entrega, config_retiro_local,
-                    config_perfil_publico, lista_precio_bunker_id, cliente_operativo_id, config_empaque
+                    config_perfil_publico, lista_precio_bunker_id, cliente_operativo_id, config_empaque, modo_vidriera_tienda
                 ) VALUES (
-                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$38,$14,$15,$16,$17,$18,$19,$32,$33,$34,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$35,$36,$37::jsonb,$39,$40::jsonb,$41::jsonb,$42::jsonb,$43,$44,$45,$46,$47::jsonb,$48::jsonb,$49,$50,$51::jsonb
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$38,$14,$15,$16,$17,$18,$19,$32,$33,$34,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$35,$36,$37::jsonb,$39,$40::jsonb,$41::jsonb,$42::jsonb,$43,$44,$45,$46,$47::jsonb,$48::jsonb,$49,$50,$51::jsonb,$52
                 ) RETURNING *`,
                 [
                     codigoNodo,
@@ -9567,7 +9604,8 @@ async function guardarNodoMaestro(payload = {}, idExistente = null) {
                     JSON.stringify(configPerfilPublicoEfectivo),
                     listaPrecioBunkerIdEfectiva,
                     clienteOperativo.cliente_operativo_id,
-                    JSON.stringify(configEmpaqueEfectivo)
+                    JSON.stringify(configEmpaqueEfectivo),
+                    modoVidrieraEfectivo
                 ]
             );
             nodoGuardado = ins.rows[0];
@@ -9727,8 +9765,12 @@ async function clonarNodoMaestro(origenId, payload = {}) {
     };
 
     const temaOrigen = (origen.tema_visual && typeof origen.tema_visual === 'object') ? origen.tema_visual : {};
+    const aparienciaClonada = (temaOrigen.apariencia && typeof temaOrigen.apariencia === 'object')
+        ? { ...temaOrigen.apariencia, historial_anterior: null, updated_at: new Date().toISOString() }
+        : null;
     const temaNuevo = {
         ...(temaOrigen.tipografia ? { tipografia: { ...temaOrigen.tipografia } } : {}),
+        ...(aparienciaClonada ? { apariencia: aparienciaClonada } : {}),
         ...((payload.tema_visual && typeof payload.tema_visual === 'object') ? payload.tema_visual : {}),
         logo_incluye_texto: Boolean(payload.tema_visual?.logo_incluye_texto),
         logos: (payload.tema_visual?.logos && typeof payload.tema_visual.logos === 'object')
@@ -9788,6 +9830,8 @@ async function clonarNodoMaestro(origenId, payload = {}) {
             threshold: 150
         },
         tema_visual: temaNuevo,
+        modo_vidriera_tienda: payload.modo_vidriera_tienda || origen.modo_vidriera_tienda || 'PORTADAS',
+        ...(payload.apariencia_tienda ? { apariencia_tienda: payload.apariencia_tienda } : {}),
         perfil_operativo: perfilHeredado,
         modulos_activos: modulosHeredados,
         config_paqueteria: configPaqHeredada,
@@ -13473,6 +13517,12 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
     const configVideoBienvenidaNodo = normalizarConfigVideoBienvenida(nodo.config_video_bienvenida);
     const configPerfilGestorNodo = normalizarConfigPerfilPublico(nodo.config_perfil_publico);
     const perfilPublicoTienda = construirPerfilContactoPublicoTienda(nodo);
+    const aparienciaTiendaNodo = aparienciaSchema.resolverAparienciaTiendaNodo({
+        ...nodo,
+        modo_vidriera_tienda: modoVidrieraNodo,
+        modulos_activos: modulosActivosNodo,
+        config_video_bienvenida: configVideoBienvenidaNodo
+    });
     const configVideoBienvenidaPublico = (configVideoBienvenidaNodo.tiene_video && configVideoBienvenidaNodo.activo && configVideoBienvenidaNodo.mostrar_en_tienda)
         ? {
             tiene_video: true,
@@ -13519,6 +13569,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             total_calificaciones: totalCalificacionesNodo,
             tiene_password_gestor: Boolean(nodo.gestor_password_hash),
             modo_vidriera_tienda: modoVidrieraNodo,
+            apariencia: aparienciaTiendaNodo,
             banco_display: bancoEfectivo,
             alias_bancario_display: aliasEfectivo,
             cbu_display: cbuEfectivo,
@@ -13561,6 +13612,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             bajada_marca: nodo.bajada_marca || null,
             subtitulo_marca: nodo.subtitulo_marca,
             modo_vidriera_tienda: modoVidrieraNodo,
+            apariencia: aparienciaTiendaNodo,
             modo_prueba: Boolean(nodo.modo_prueba),
             modo_prueba_activado_at: nodo.modo_prueba_activado_at || null,
             otp_requerido_alta: nodo.otp_requerido_alta !== false,
@@ -13873,6 +13925,16 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
         ? normalizarModoVidrieraTienda(payload.modo_vidriera_tienda)
         : normalizarModoVidrieraTienda(actual.modo_vidriera_tienda);
 
+    let aparienciaSyncJson = null;
+    if (payload.modo_vidriera_tienda !== undefined) {
+        const resApSync = aparienciaSchema.aplicarPatchApariencia(
+            actual,
+            { catalogo_layout: aparienciaSchema.mapearModoVidrieraLegacyALayout(modoVidrieraTienda) },
+            { esAdmin: false, actor: 'GESTOR_VIDRIERA' }
+        );
+        aparienciaSyncJson = JSON.stringify(resApSync.apariencia_guardar);
+    }
+
     const configVideoPrev = normalizarConfigVideoBienvenida(actual.config_video_bienvenida);
     let configVideoNueva = configVideoPrev;
     if (payload.config_video_bienvenida && typeof payload.config_video_bienvenida === 'object' && configVideoPrev.tiene_video && configVideoPrev.activo) {
@@ -13914,6 +13976,10 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
             config_retiro_local = $22::jsonb,
             config_video_bienvenida = $23::jsonb,
             config_empaque = $25::jsonb,
+            tema_visual = CASE
+                WHEN $26::jsonb IS NOT NULL THEN jsonb_set(COALESCE(tema_visual, '{}'::jsonb), '{apariencia}', $26::jsonb, true)
+                ELSE tema_visual
+            END,
             updated_at = NOW()
          WHERE id = $13
          RETURNING *`,
@@ -13942,7 +14008,8 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
             JSON.stringify(configRetiroNueva),
             JSON.stringify(configVideoNueva),
             permitirTransferencia,
-            JSON.stringify(configEmpaqueNueva)
+            JSON.stringify(configEmpaqueNueva),
+            aparienciaSyncJson
         ]
     );
 
@@ -14028,6 +14095,166 @@ async function actualizarPerfilContactoGestorNodo(nodoId, payload = {}) {
         nodo_id: Number(row.id),
         config_perfil_publico: nuevoPerfil,
         perfil_publico_efectivo: construirPerfilContactoPublicoTienda(row)
+    };
+}
+
+/**
+ * Actualiza de forma atómica `tema_visual.apariencia` (AparienciaTienda v1) y sincroniza
+ * `modo_vidriera_tienda` (y `ocultar_franja_info_superior` si esAdmin).
+ * Opcionalmente actualiza `config_video_bienvenida.mostrar_en_tienda` cuando el nodo ya tiene
+ * un video activo y se envía el espejo desde la tarjeta unificada del Gestor.
+ */
+async function actualizarAparienciaTiendaNodo(nodoId, payload = {}, { esAdmin = false, actor = '' } = {}) {
+    await asegurarEsquemaNodosBarriales();
+
+    const nid = Number(nodoId || 0);
+    if (!Number.isInteger(nid) || nid <= 0) {
+        const err = new Error('Identificador de Nodo inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const resAct = await db.query(
+        `SELECT id, slug, nombre_marca, modo_vidriera_tienda,
+                COALESCE(tema_visual, '{}'::jsonb) AS tema_visual,
+                COALESCE(modulos_activos, '{}'::jsonb) AS modulos_activos,
+                COALESCE(config_video_bienvenida, '{}'::jsonb) AS config_video_bienvenida
+         FROM public.nodos_maestro
+         WHERE id = $1
+         LIMIT 1`,
+        [nid]
+    );
+    if (resAct.rows.length === 0) {
+        const err = new Error('Nodo no encontrado.');
+        err.statusCode = 404;
+        throw err;
+    }
+
+    const actual = resAct.rows[0];
+    const patch = (payload && typeof payload.apariencia === 'object' && payload.apariencia !== null)
+        ? payload.apariencia
+        : (payload || {});
+
+    const resAp = aparienciaSchema.aplicarPatchApariencia(actual, patch, {
+        esAdmin,
+        actor: actor || (esAdmin ? 'ADMIN_ABM' : 'GESTOR_APARIENCIA')
+    });
+
+    let configVideoActualizada = normalizarConfigVideoBienvenida(actual.config_video_bienvenida);
+    let guardarVideo = false;
+    const videoMostrarReq = payload.video_mostrar_en_tienda !== undefined
+        ? payload.video_mostrar_en_tienda
+        : patch.video_mostrar_en_tienda;
+    if (videoMostrarReq !== undefined && configVideoActualizada.tiene_video && configVideoActualizada.activo) {
+        configVideoActualizada = normalizarConfigVideoBienvenida({
+            ...configVideoActualizada,
+            mostrar_en_tienda: Boolean(videoMostrarReq),
+            updated_at: new Date().toISOString()
+        });
+        guardarVideo = true;
+    }
+
+    const modulosSincronizados = resAp.ocultar_franja_superior_sync !== null
+        ? { ...(actual.modulos_activos || {}), ocultar_franja_info_superior: Boolean(resAp.ocultar_franja_superior_sync) }
+        : (actual.modulos_activos || {});
+
+    const upd = await db.query(
+        `UPDATE public.nodos_maestro
+         SET tema_visual = jsonb_set(COALESCE(tema_visual, '{}'::jsonb), '{apariencia}', $1::jsonb, true),
+             modo_vidriera_tienda = $2,
+             modulos_activos = CASE
+                 WHEN $3::boolean IS NOT NULL THEN jsonb_set(COALESCE(modulos_activos, '{}'::jsonb), '{ocultar_franja_info_superior}', to_jsonb($3::boolean), true)
+                 ELSE modulos_activos
+             END,
+             config_video_bienvenida = CASE
+                 WHEN $4::boolean THEN $5::jsonb
+                 ELSE config_video_bienvenida
+             END,
+             updated_at = NOW()
+         WHERE id = $6
+         RETURNING id, slug, modo_vidriera_tienda, tema_visual, modulos_activos, config_video_bienvenida`,
+        [
+            JSON.stringify(resAp.apariencia_guardar),
+            resAp.modo_vidriera_legacy,
+            resAp.ocultar_franja_superior_sync,
+            guardarVideo,
+            JSON.stringify(configVideoActualizada),
+            nid
+        ]
+    );
+
+    const row = upd.rows[0];
+    const aparienciaFinal = aparienciaSchema.resolverAparienciaTiendaNodo(row);
+    return {
+        nodo_id: Number(row.id),
+        apariencia: aparienciaFinal,
+        modo_vidriera_tienda: row.modo_vidriera_tienda,
+        modulos_activos: modulosSincronizados,
+        config_video_bienvenida: normalizarConfigVideoBienvenida(row.config_video_bienvenida)
+    };
+}
+
+/**
+ * Revierte `tema_visual.apariencia` en 1 clic usando `historial_anterior`.
+ */
+async function revertirAparienciaTiendaNodo(nodoId, { esAdmin = false, actor = '' } = {}) {
+    await asegurarEsquemaNodosBarriales();
+
+    const nid = Number(nodoId || 0);
+    if (!Number.isInteger(nid) || nid <= 0) {
+        const err = new Error('Identificador de Nodo inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const resAct = await db.query(
+        `SELECT id, slug, nombre_marca, modo_vidriera_tienda,
+                COALESCE(tema_visual, '{}'::jsonb) AS tema_visual,
+                COALESCE(modulos_activos, '{}'::jsonb) AS modulos_activos,
+                COALESCE(config_video_bienvenida, '{}'::jsonb) AS config_video_bienvenida
+         FROM public.nodos_maestro
+         WHERE id = $1
+         LIMIT 1`,
+        [nid]
+    );
+    if (resAct.rows.length === 0) {
+        const err = new Error('Nodo no encontrado.');
+        err.statusCode = 404;
+        throw err;
+    }
+
+    const actual = resAct.rows[0];
+    const resRev = aparienciaSchema.revertirAparienciaDesdeHistorial(actual, {
+        esAdmin,
+        actor: actor || (esAdmin ? 'ADMIN_REVERT' : 'GESTOR_REVERT')
+    });
+
+    const upd = await db.query(
+        `UPDATE public.nodos_maestro
+         SET tema_visual = jsonb_set(COALESCE(tema_visual, '{}'::jsonb), '{apariencia}', $1::jsonb, true),
+             modo_vidriera_tienda = $2,
+             modulos_activos = CASE
+                 WHEN $3::boolean IS NOT NULL THEN jsonb_set(COALESCE(modulos_activos, '{}'::jsonb), '{ocultar_franja_info_superior}', to_jsonb($3::boolean), true)
+                 ELSE modulos_activos
+             END,
+             updated_at = NOW()
+         WHERE id = $4
+         RETURNING id, slug, modo_vidriera_tienda, tema_visual, modulos_activos, config_video_bienvenida`,
+        [
+            JSON.stringify(resRev.apariencia_guardar),
+            resRev.modo_vidriera_legacy,
+            resRev.ocultar_franja_superior_sync,
+            nid
+        ]
+    );
+
+    const row = upd.rows[0];
+    return {
+        nodo_id: Number(row.id),
+        revertido: true,
+        apariencia: aparienciaSchema.resolverAparienciaTiendaNodo(row),
+        modo_vidriera_tienda: row.modo_vidriera_tienda,
+        modulos_activos: row.modulos_activos || {}
     };
 }
 
@@ -27576,6 +27803,7 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
             direccion_retiro: nodoRow.direccion_retiro,
             color_primario: nodoRow.color_primario || '#a2553b',
             tema_visual: enriquecerTemaVisualConVersionAssets(nodoRow.tema_visual),
+            apariencia: aparienciaSchema.resolverAparienciaTiendaNodo(nodoRow),
             logo_original_base64: nodoRow.logo_original_base64 || null,
             banco_display: nodoRow.banco_display || cfgBancoSeg.banco_display || dfltGal.banco_display,
             alias_bancario_display: nodoRow.alias_bancario_display || cfgBancoSeg.alias_bancario_display || dfltGal.alias_bancario_display,
@@ -27654,6 +27882,7 @@ async function obtenerSeguimientoPublicoPedidoVecino(slug, trackingToken) {
                 nm.cuil_display, nm.numero_cuenta_display,
                 nm.cobro_efectivo_entrega, nm.permitir_transferencia,
                 nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local, nm.diccionario_textos,
+                nm.modo_vidriera_tienda,
                 COALESCE(nm.modo_prueba, false) AS modo_prueba,
                 COALESCE(nm.config_perfil_publico, '{}'::jsonb) AS config_perfil_publico
          FROM public.nodos_pedidos_vecinos npv
@@ -27869,6 +28098,7 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
                 nm.cuil_display, nm.numero_cuenta_display,
                 nm.cobro_efectivo_entrega, nm.permitir_transferencia,
                 nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local, nm.diccionario_textos,
+                nm.modo_vidriera_tienda,
                 COALESCE(nm.modo_prueba, false) AS modo_prueba,
                 COALESCE(nm.config_perfil_publico, '{}'::jsonb) AS config_perfil_publico
          FROM public.nodos_pedidos_vecinos npv
@@ -28005,6 +28235,7 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
         direccion_retiro: primera.direccion_retiro || '',
         color_primario: primera.color_primario || '#a2553b',
         tema_visual: enriquecerTemaVisualConVersionAssets(primera.tema_visual),
+        apariencia: aparienciaSchema.resolverAparienciaTiendaNodo(primera),
         logo_original_base64: primera.logo_original_base64 || null,
         banco_display: primera.banco_display || cfgBancoWa.banco_display || dfltGalWa.banco_display,
         alias_bancario_display: primera.alias_bancario_display || cfgBancoWa.alias_bancario_display || dfltGalWa.alias_bancario_display,
@@ -30568,6 +30799,7 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
                 nm.permitir_envio_barrial, nm.permitir_retiro_nodo, nm.permitir_reparto_propio, nm.permitir_encomienda, nm.cargo_envio_barrial,
                 nm.cobro_efectivo_entrega, nm.permitir_transferencia,
                 nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local, nm.diccionario_textos,
+                nm.modo_vidriera_tienda,
                 COALESCE(nm.modo_prueba, false) AS modo_prueba,
                 COALESCE(nm.config_perfil_publico, '{}'::jsonb) AS config_perfil_publico
          FROM public.nodos_vecinos nv
@@ -30623,6 +30855,7 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
         direccion_retiro: row.direccion_retiro || '',
         color_primario: row.color_primario || '#a2553b',
         tema_visual: enriquecerTemaVisualConVersionAssets(row.tema_visual),
+        apariencia: aparienciaSchema.resolverAparienciaTiendaNodo(row),
         logo_original_base64: row.logo_original_base64 || null,
         banco_display: row.banco_display || cfgBancoPortal.banco_display || dfltGalPortal.banco_display,
         alias_bancario_display: row.alias_bancario_display || cfgBancoPortal.alias_bancario_display || dfltGalPortal.alias_bancario_display,
@@ -33605,6 +33838,8 @@ module.exports = {
     normalizarConfigPerfilPublico,
     construirPerfilContactoPublicoTienda,
     actualizarPerfilContactoGestorNodo,
+    actualizarAparienciaTiendaNodo,
+    revertirAparienciaTiendaNodo,
     TEMA_VISUAL_PARAISO_OFICIAL,
     TEMA_VISUAL_MANSO_OFICIAL,
     LOGO_ZPL_CONFIG_MANSO_OFICIAL,

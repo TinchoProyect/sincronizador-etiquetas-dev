@@ -1,4 +1,5 @@
 const db = require('../config/database');
+const aparienciaSchema = require('../../shared/aparienciaTiendaSchema');
 
 let _esquemaAnaliticaReady = false;
 
@@ -1387,6 +1388,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local,
             nm.config_empaque,
             nm.config_video_bienvenida, nm.config_perfil_publico, nm.diccionario_textos, nm.plantilla_origen_id,
+            nm.modo_vidriera_tienda,
             nm.tema_visual,
             COALESCE(nm.modo_prueba, false) AS modo_prueba,
             nm.modo_prueba_activado_at,
@@ -1608,6 +1610,17 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             modGuard.cobro_efectivo_entrega ??
             presetMod.cobro_efectivo_entrega
         );
+        const modulosResueltos = {
+            ...presetMod,
+            ...modGuard,
+            cobro_efectivo_entrega: cobroEfvoVal
+        };
+        const videoBienvenidaNorm = require('./nodosFotosService').normalizarConfigVideoBienvenida(r.config_video_bienvenida);
+        const aparienciaResuelta = aparienciaSchema.resolverAparienciaTiendaNodo({
+            ...r,
+            modulos_activos: modulosResueltos,
+            config_video_bienvenida: videoBienvenidaNorm
+        });
 
         return {
             id: Number(r.id),
@@ -1652,11 +1665,9 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             propuestas_simuladas: Number(r.propuestas_simuladas || 0),
             perfil_operativo: perfilCanon,
             cobro_efectivo_entrega: cobroEfvoVal,
-            modulos_activos: {
-                ...presetMod,
-                ...modGuard,
-                cobro_efectivo_entrega: cobroEfvoVal
-            },
+            modulos_activos: modulosResueltos,
+            modo_vidriera_tienda: aparienciaSchema.mapearLayoutAModoVidrieraLegacy(aparienciaResuelta.catalogo_layout),
+            apariencia: aparienciaResuelta,
             config_paqueteria: (r.config_paqueteria && typeof r.config_paqueteria === 'object' && !Array.isArray(r.config_paqueteria))
                 ? r.config_paqueteria
                 : {},
@@ -1664,7 +1675,7 @@ async function obtenerResumenCentroNodos({ calcularProximaEntregaFn = null } = {
             config_retiro_local: (r.config_retiro_local && typeof r.config_retiro_local === 'object' && !Array.isArray(r.config_retiro_local))
                 ? r.config_retiro_local
                 : {},
-            config_video_bienvenida: require('./nodosFotosService').normalizarConfigVideoBienvenida(r.config_video_bienvenida),
+            config_video_bienvenida: videoBienvenidaNorm,
             config_perfil_publico: require('./nodosBarrialesService').normalizarConfigPerfilPublico(r.config_perfil_publico),
             diccionario_textos: (r.diccionario_textos && typeof r.diccionario_textos === 'object' && !Array.isArray(r.diccionario_textos))
                 ? r.diccionario_textos

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Centro de Nodos — Sistema LAMDA</title>
   <script src="/lamda-cloud-runtime.js"></script>
+  <script src="/shared/apariencia-tienda-schema.js?v=apariencia_v1"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <style>
@@ -934,6 +935,12 @@
           : (perfilN === 'LOCALES'
               ? `<span class="badge-pill" style="background:#f1f5f9; color:#1e293b; border:1px solid #cbd5e1;">🏪 LOCALES · Pick-up Point</span>`
               : `<span class="badge-pill" style="background:#ecfdf5; color:#047857;">🏡 VECINOS · Barrial</span>`);
+        const apCard = (n.apariencia && typeof n.apariencia === 'object')
+          ? n.apariencia
+          : (window.AparienciaTiendaSchema?.resolverAparienciaTiendaNodo(n) || {});
+        const apBadgeTxt = apCard.resumen_badge
+          || (window.AparienciaTiendaSchema?.formatearBadgeResumenApariencia(apCard) || 'Clásico');
+        const badgeApariencia = `<span class="badge-pill" data-testid="badge-apariencia-card-${Number(n.id)}" style="background:#f8fafc; color:#334155; border:1px solid #cbd5e1;" title="Estética de tienda configurada">🎨 ${esc(apBadgeTxt)}</span>`;
         const badgeContable = usaMadre
           ? `<span class="badge-pill" style="background:#ede9fe; color:#5b21b6;">🔗 Madre Unificada (${esc(n.contabilidad.codigo_cuenta_operativa)})</span>`
           : `<span class="badge-pill" style="background:#e0f2fe; color:#0369a1;">🏢 Subcuenta Propia (${esc(n.contabilidad.codigo_cuenta_operativa)})</span>`;
@@ -961,6 +968,7 @@
                       ? `<span class="badge-pill" style="background:#dcfce7; color:#166534;">ACTIVO</span>`
                       : `<span class="badge-pill" style="background:#f1f5f9; color:#64748b;">ARCHIVADO</span>`)}
                 ${badgePerfil}
+                ${badgeApariencia}
               </div>
             </div>
 
@@ -3722,7 +3730,7 @@
               ${switchesDefs.map(sw => `
                 <label style="display:flex; align-items:flex-start; gap:8px; padding:7px 9px; border-radius:8px; border:1px solid var(--border); background:#f8fafc; cursor:pointer;">
                   <input type="checkbox" id="abm-mod-${sw.key}" data-mod-key="${sw.key}" ${modBase[sw.key] ? 'checked' : ''}
-                    onchange="sincronizarVisibilidadPanelesAbmCentro()" style="margin-top:3px;" />
+                    onchange="sincronizarVisibilidadPanelesAbmCentro(); ${sw.key === 'ocultar_franja_info_superior' ? "const sFr=document.getElementById('abm-ap-franja'); if(sFr) sFr.value = this.checked ? 'EN_MENU' : 'VISIBLE';" : ''}" style="margin-top:3px;" />
                   <div><div style="font-size:0.78rem; font-weight:800;">${sw.label}</div><div style="font-size:0.69rem; color:var(--muted);">${sw.desc}</div></div>
                 </label>
               `).join('')}
@@ -3934,6 +3942,9 @@
 
           <div id="abm-perfil-publico-section" style="margin-bottom:12px;">
             ${renderizarHtmlSeccionPerfilPublicoAbm(editNodo)}
+          </div>
+          <div id="abm-apariencia-tienda-section" style="margin-bottom:12px;">
+            ${renderizarHtmlSeccionAparienciaAbm(editNodo, baseRef)}
           </div>
           <div id="abm-video-bienvenida-section" style="margin-bottom:12px;">
             ${renderizarHtmlSeccionVideoBienvenidaAbm(editNodo)}
@@ -4437,6 +4448,357 @@
       return `${(n / (1024 * 1024)).toFixed(2)} MB`;
     }
 
+    let _abmAparienciaDraft = null;
+
+    function _resolverAparienciaInicialAbm(nodo) {
+      const sch = window.AparienciaTiendaSchema;
+      if (sch && typeof sch.resolverAparienciaTiendaNodo === 'function') {
+        return sch.resolverAparienciaTiendaNodo(nodo || {});
+      }
+      return {
+        preset_base: 'CLASICO_LAMDA',
+        preset_detectado: 'CLASICO_LAMDA',
+        es_personalizado: false,
+        catalogo_layout: 'TARJETAS_LATERALES',
+        catalogo_agrupacion: 'POR_SUBRAMAS',
+        tarjeta_proporcion: '4_3',
+        tarjeta_densidad: 'ESTANDAR',
+        iconografia: 'EMOJIS',
+        franja_superior: 'VISIBLE',
+        fallback_sin_foto: 'SVG_CATEGORIA',
+        bloquear_edicion_gestor: false,
+        overrides_avanzados: {},
+        tiene_historial_anterior: false
+      };
+    }
+
+    function _renderMiniWireframePresetAbm(codigo) {
+      if (codigo === 'EDITORIAL_MINIMALISTA') {
+        return `<div style="display:grid; grid-template-columns:1fr 1fr; gap:3px; padding:4px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; height:32px; margin-bottom:5px;">
+          <div style="background:#cbd5e1; border-radius:3px;"></div><div style="background:#cbd5e1; border-radius:3px;"></div>
+        </div>`;
+      }
+      if (codigo === 'VIDRIERA_VISUAL') {
+        return `<div style="display:grid; grid-template-columns:1fr 1fr; gap:3px; padding:4px; background:#fffbeb; border:1px solid #fde68a; border-radius:6px; height:32px; margin-bottom:5px;">
+          <div style="background:#f59e0b; opacity:0.55; border-radius:3px;"></div><div style="background:#f59e0b; opacity:0.55; border-radius:3px;"></div>
+        </div>`;
+      }
+      if (codigo === 'CATALOGO_AGIL') {
+        return `<div style="display:flex; flex-direction:column; gap:3px; padding:4px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; height:32px; margin-bottom:5px;">
+          <div style="height:6px; background:#cbd5e1; border-radius:2px;"></div>
+          <div style="height:6px; background:#cbd5e1; border-radius:2px;"></div>
+          <div style="height:6px; background:#cbd5e1; border-radius:2px;"></div>
+        </div>`;
+      }
+      return `<div style="display:flex; flex-direction:column; gap:3px; padding:4px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; height:32px; margin-bottom:5px;">
+        <div style="display:flex; gap:3px; align-items:center;"><span style="width:10px;height:10px;background:#94a3b8;border-radius:2px;"></span><span style="flex:1;height:5px;background:#cbd5e1;border-radius:2px;"></span></div>
+        <div style="display:flex; gap:3px; align-items:center;"><span style="width:10px;height:10px;background:#94a3b8;border-radius:2px;"></span><span style="flex:1;height:5px;background:#cbd5e1;border-radius:2px;"></span></div>
+      </div>`;
+    }
+
+    function renderizarHtmlSeccionAparienciaAbm(editNodo, baseRef = null) {
+      const src = editNodo || baseRef || {};
+      const ap = _resolverAparienciaInicialAbm(src);
+      _abmAparienciaDraft = { ...ap, overrides_avanzados: { ...(ap.overrides_avanzados || {}) } };
+
+      const sch = window.AparienciaTiendaSchema;
+      const presets = sch?.PRESETS_APARIENCIA_LISTA || [];
+      const presetAct = sch ? sch.detectarPresetCoincidente(_abmAparienciaDraft) : (ap.preset_detectado || 'CLASICO_LAMDA');
+      const esPersonalizado = presetAct === 'PERSONALIZADO';
+      const esLista = _abmAparienciaDraft.catalogo_layout === 'LISTA_COMPACTA';
+      const esGrilla = _abmAparienciaDraft.catalogo_layout === 'GRILLA';
+      const nodoIdNum = editNodo ? Number(editNodo.id) : 0;
+      const tieneHist = Boolean(editNodo && ap.tiene_historial_anterior);
+
+      return `
+        <div id="abm-apariencia-card" data-testid="abm-apariencia-card"
+          style="background:linear-gradient(135deg, #f8fafc 0%, #ffffff 100%); border:1.5px solid #cbd5e1; border-radius:12px; padding:14px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+            <div>
+              <div style="font-size:0.86rem; font-weight:900; color:#0f172a;">🎨 Estética y Vista de Tienda (Apariencia v1)</div>
+              <div style="font-size:0.74rem; color:#475569; margin-top:2px;">
+                Presets en 1 clic + ejes ortogonales reversibles. No altera precios, SKUs ni el flujo de checkout.
+              </div>
+            </div>
+            <span id="abm-ap-badge-resumen" class="badge-pill" style="background:#e2e8f0; color:#1e293b;">
+              ${esc(sch ? sch.formatearBadgeResumenApariencia(_abmAparienciaDraft) : 'Clásico')}${esPersonalizado ? ' · personalizado' : ''}
+            </span>
+          </div>
+
+          <!-- CAPA 1: PRESETS EN 1 CLIC -->
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-bottom:10px;">
+            ${presets.map(p => {
+              const sel = presetAct === p.codigo;
+              return `
+                <button type="button" data-testid="abm-ap-preset-${p.codigo}"
+                  onclick="seleccionarPresetAparienciaAbm('${p.codigo}')"
+                  style="text-align:left; padding:9px 10px; border-radius:10px; cursor:pointer; font-family:inherit; border:${sel ? '2px solid #0f172a' : '1px solid #cbd5e1'}; background:${sel ? '#f1f5f9' : '#ffffff'};">
+                  ${_renderMiniWireframePresetAbm(p.codigo)}
+                  <div style="font-size:0.78rem; font-weight:900; color:#0f172a;">${esc(p.nombre)}</div>
+                  <div style="font-size:0.69rem; color:#64748b; line-height:1.25; margin-top:2px;">${esc(p.subtitulo)}</div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          <!-- CAPA 2: PERSONALIZAR EJES -->
+          <details ${esPersonalizado ? 'open' : ''} style="background:#fff; border:1px solid #e2e8f0; border-radius:10px; padding:9px 11px; margin-bottom:9px;">
+            <summary style="cursor:pointer; font-size:0.78rem; font-weight:900; color:#1e293b;">
+              🎛️ Personalizar ejes finos (Disposición, Agrupación, Proporción, Tamaño e Iconografía)
+            </summary>
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:8px; margin-top:10px;">
+              <div>
+                <label style="display:block; font-size:0.71rem; font-weight:800; color:#334155; margin-bottom:3px;">Disposición</label>
+                <select id="abm-ap-layout" data-testid="abm-ap-layout" onchange="onCambioEjeAparienciaAbm()"
+                  style="width:100%; padding:6px 8px; border-radius:7px; border:1px solid var(--border-strong); font-size:0.79rem; font-weight:700; background:#fff;">
+                  <option value="TARJETAS_LATERALES" ${_abmAparienciaDraft.catalogo_layout === 'TARJETAS_LATERALES' ? 'selected' : ''}>Foto lateral (Clásico)</option>
+                  <option value="GRILLA" ${_abmAparienciaDraft.catalogo_layout === 'GRILLA' ? 'selected' : ''}>Grilla de tarjetas</option>
+                  <option value="LISTA_COMPACTA" ${_abmAparienciaDraft.catalogo_layout === 'LISTA_COMPACTA' ? 'selected' : ''}>Lista compacta sin fotos</option>
+                </select>
+              </div>
+              <div id="abm-ap-wrap-agrupacion" style="${esLista ? 'opacity:0.5;' : ''}">
+                <label style="display:block; font-size:0.71rem; font-weight:800; color:#334155; margin-bottom:3px;">Agrupación en familias</label>
+                <select id="abm-ap-agrupacion" data-testid="abm-ap-agrupacion" onchange="onCambioEjeAparienciaAbm()" ${esLista ? 'disabled' : ''}
+                  style="width:100%; padding:6px 8px; border-radius:7px; border:1px solid var(--border-strong); font-size:0.79rem; font-weight:700; background:#fff;">
+                  <option value="POR_SUBRAMAS" ${_abmAparienciaDraft.catalogo_agrupacion === 'POR_SUBRAMAS' ? 'selected' : ''}>Agrupado por subramas</option>
+                  <option value="PLANO_POR_FAMILIA" ${_abmAparienciaDraft.catalogo_agrupacion === 'PLANO_POR_FAMILIA' ? 'selected' : ''}>Grilla plana pareja (todas iguales)</option>
+                  <option value="SEPARADORES_SUTILES" ${_abmAparienciaDraft.catalogo_agrupacion === 'SEPARADORES_SUTILES' ? 'selected' : ''}>Separadores sutiles por subrama</option>
+                </select>
+              </div>
+              <div id="abm-ap-wrap-proporcion" style="${!esGrilla ? 'opacity:0.5;' : ''}">
+                <label style="display:block; font-size:0.71rem; font-weight:800; color:#334155; margin-bottom:3px;">Proporción de imagen</label>
+                <select id="abm-ap-proporcion" data-testid="abm-ap-proporcion" onchange="onCambioEjeAparienciaAbm()" ${!esGrilla ? 'disabled' : ''}
+                  style="width:100%; padding:6px 8px; border-radius:7px; border:1px solid var(--border-strong); font-size:0.79rem; font-weight:700; background:#fff;">
+                  <option value="1_1" ${_abmAparienciaDraft.tarjeta_proporcion === '1_1' ? 'selected' : ''}>Cuadrada 1:1</option>
+                  <option value="4_3" ${_abmAparienciaDraft.tarjeta_proporcion === '4_3' ? 'selected' : ''}>Rectangular 4:3</option>
+                  <option value="4_5" ${_abmAparienciaDraft.tarjeta_proporcion === '4_5' ? 'selected' : ''}>Vertical 4:5</option>
+                </select>
+              </div>
+              <div id="abm-ap-wrap-densidad" style="${!esGrilla ? 'opacity:0.5;' : ''}">
+                <label style="display:block; font-size:0.71rem; font-weight:800; color:#334155; margin-bottom:3px;">Tamaño / Densidad</label>
+                <select id="abm-ap-densidad" data-testid="abm-ap-densidad" onchange="onCambioEjeAparienciaAbm()" ${!esGrilla ? 'disabled' : ''}
+                  style="width:100%; padding:6px 8px; border-radius:7px; border:1px solid var(--border-strong); font-size:0.79rem; font-weight:700; background:#fff;">
+                  <option value="ESTANDAR" ${_abmAparienciaDraft.tarjeta_densidad === 'ESTANDAR' ? 'selected' : ''}>Estándar (2 móvil / 4 PC)</option>
+                  <option value="AMPLIA" ${_abmAparienciaDraft.tarjeta_densidad === 'AMPLIA' ? 'selected' : ''}>Tarjetas grandes (1 móvil / 3 PC)</option>
+                  <option value="COMPACTA" ${_abmAparienciaDraft.tarjeta_densidad === 'COMPACTA' ? 'selected' : ''}>Compacta (2 móvil / 5 PC)</option>
+                </select>
+              </div>
+              <div>
+                <label style="display:block; font-size:0.71rem; font-weight:800; color:#334155; margin-bottom:3px;">Iconografía de interfaz</label>
+                <select id="abm-ap-iconografia" data-testid="abm-ap-iconografia" onchange="onCambioEjeAparienciaAbm()"
+                  style="width:100%; padding:6px 8px; border-radius:7px; border:1px solid var(--border-strong); font-size:0.79rem; font-weight:700; background:#fff;">
+                  <option value="EMOJIS" ${_abmAparienciaDraft.iconografia === 'EMOJIS' ? 'selected' : ''}>Con emojis</option>
+                  <option value="MINIMALISTA_SVG" ${_abmAparienciaDraft.iconografia === 'MINIMALISTA_SVG' ? 'selected' : ''}>Minimalista limpio (SVG finos)</option>
+                  <option value="SOLO_TEXTO" ${_abmAparienciaDraft.iconografia === 'SOLO_TEXTO' ? 'selected' : ''}>Solo texto (sin iconos)</option>
+                </select>
+              </div>
+            </div>
+          </details>
+
+          <!-- CAPA 3: AVANZADO SOLO ADMIN -->
+          <details style="background:#fff; border:1px solid #e2e8f0; border-radius:10px; padding:9px 11px; margin-bottom:10px;">
+            <summary style="cursor:pointer; font-size:0.76rem; font-weight:800; color:#475569;">
+              🔒 Avanzado · Gobernanza Solo Admin (Franja superior, Fallback sin foto, Bloqueo Gestor)
+            </summary>
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); gap:8px; margin-top:10px;">
+              <div>
+                <label style="display:block; font-size:0.71rem; font-weight:800; color:#334155; margin-bottom:3px;">Franja superior Envíos/Pagos</label>
+                <select id="abm-ap-franja" data-testid="abm-ap-franja" onchange="onCambioEjeAparienciaAbm(true)"
+                  style="width:100%; padding:6px 8px; border-radius:7px; border:1px solid var(--border-strong); font-size:0.79rem; font-weight:700; background:#fff;">
+                  <option value="VISIBLE" ${_abmAparienciaDraft.franja_superior === 'VISIBLE' ? 'selected' : ''}>Visible arriba del buscador</option>
+                  <option value="EN_MENU" ${_abmAparienciaDraft.franja_superior === 'EN_MENU' ? 'selected' : ''}>Oculta (alojada en menú ☰)</option>
+                </select>
+              </div>
+              <div>
+                <label style="display:block; font-size:0.71rem; font-weight:800; color:#334155; margin-bottom:3px;">Producto sin foto cargada</label>
+                <select id="abm-ap-fallback" data-testid="abm-ap-fallback" onchange="onCambioEjeAparienciaAbm()"
+                  style="width:100%; padding:6px 8px; border-radius:7px; border:1px solid var(--border-strong); font-size:0.79rem; font-weight:700; background:#fff;">
+                  <option value="SVG_CATEGORIA" ${_abmAparienciaDraft.fallback_sin_foto === 'SVG_CATEGORIA' ? 'selected' : ''}>Placeholder SVG por categoría</option>
+                  <option value="ISOTIPO_MARCA" ${_abmAparienciaDraft.fallback_sin_foto === 'ISOTIPO_MARCA' ? 'selected' : ''}>Isotipo sutil de la marca</option>
+                  <option value="OCULTAR" ${_abmAparienciaDraft.fallback_sin_foto === 'OCULTAR' ? 'selected' : ''}>Ocultar placeholder</option>
+                </select>
+              </div>
+              <div>
+                <label style="display:block; font-size:0.71rem; font-weight:800; color:#334155; margin-bottom:3px;">Escala logo en cabecera</label>
+                <select id="abm-ap-logo-escala" data-testid="abm-ap-logo-escala" onchange="onCambioEjeAparienciaAbm()"
+                  style="width:100%; padding:6px 8px; border-radius:7px; border:1px solid var(--border-strong); font-size:0.79rem; font-weight:700; background:#fff;">
+                  <option value="ESTANDAR" ${(_abmAparienciaDraft.overrides_avanzados?.logo_header_escala || 'ESTANDAR') === 'ESTANDAR' ? 'selected' : ''}>Estándar</option>
+                  <option value="COMPACTA" ${_abmAparienciaDraft.overrides_avanzados?.logo_header_escala === 'COMPACTA' ? 'selected' : ''}>Compacta</option>
+                  <option value="AMPLIA" ${_abmAparienciaDraft.overrides_avanzados?.logo_header_escala === 'AMPLIA' ? 'selected' : ''}>Amplia</option>
+                </select>
+              </div>
+            </div>
+            <label style="display:inline-flex; align-items:center; gap:7px; margin-top:9px; font-size:0.76rem; font-weight:800; color:#7c2d12; cursor:pointer;">
+              <input type="checkbox" id="abm-ap-bloquear-gestor" data-testid="abm-ap-bloquear-gestor" ${_abmAparienciaDraft.bloquear_edicion_gestor ? 'checked' : ''} onchange="onCambioEjeAparienciaAbm()" />
+              <span>🔒 Bloquear edición de estética desde Panel Gestor (manual de marca cerrado)</span>
+            </label>
+          </details>
+
+          ${nodoIdNum > 0 ? `
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" id="abm-ap-btn-guardar" data-testid="abm-ap-btn-guardar" class="btn solid-green" style="font-size:0.79rem; padding:7px 13px;"
+                  onclick="guardarAparienciaTiendaAbm(${nodoIdNum})">
+                  💾 Guardar Apariencia
+                </button>
+                <button type="button" id="abm-ap-btn-revertir" data-testid="abm-ap-btn-revertir" class="btn" style="font-size:0.78rem; padding:7px 12px;"
+                  ${tieneHist ? '' : 'disabled'}
+                  onclick="revertirAparienciaTiendaAbm(${nodoIdNum})">
+                  ↩️ Volver al estado anterior
+                </button>
+              </div>
+              <span style="font-size:0.71rem; color:#64748b; font-weight:700;">
+                ${tieneHist ? 'Historial anterior disponible para revertir en 1 clic.' : 'También se guarda con "Guardar Cambios del Nodo".'}
+              </span>
+            </div>
+            <div id="abm-ap-feedback" style="display:none; margin-top:8px; padding:8px 10px; border-radius:8px; font-size:0.78rem; font-weight:800;"></div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    function leerAparienciaDesdeDomAbm() {
+      const logoEsc = document.getElementById('abm-ap-logo-escala')?.value || 'ESTANDAR';
+      return {
+        catalogo_layout: document.getElementById('abm-ap-layout')?.value || _abmAparienciaDraft?.catalogo_layout || 'TARJETAS_LATERALES',
+        catalogo_agrupacion: document.getElementById('abm-ap-agrupacion')?.value || _abmAparienciaDraft?.catalogo_agrupacion || 'POR_SUBRAMAS',
+        tarjeta_proporcion: document.getElementById('abm-ap-proporcion')?.value || _abmAparienciaDraft?.tarjeta_proporcion || '4_3',
+        tarjeta_densidad: document.getElementById('abm-ap-densidad')?.value || _abmAparienciaDraft?.tarjeta_densidad || 'ESTANDAR',
+        iconografia: document.getElementById('abm-ap-iconografia')?.value || _abmAparienciaDraft?.iconografia || 'EMOJIS',
+        franja_superior: document.getElementById('abm-ap-franja')?.value || _abmAparienciaDraft?.franja_superior || 'VISIBLE',
+        fallback_sin_foto: document.getElementById('abm-ap-fallback')?.value || _abmAparienciaDraft?.fallback_sin_foto || 'SVG_CATEGORIA',
+        bloquear_edicion_gestor: Boolean(document.getElementById('abm-ap-bloquear-gestor')?.checked),
+        overrides_avanzados: logoEsc && logoEsc !== 'ESTANDAR' ? { logo_header_escala: logoEsc } : {}
+      };
+    }
+
+    function _refrescarUiAparienciaAbm(editNodoObj = null) {
+      const ap = _abmAparienciaDraft || leerAparienciaDesdeDomAbm();
+      const sch = window.AparienciaTiendaSchema;
+      const presetAct = sch ? sch.detectarPresetCoincidente(ap) : 'PERSONALIZADO';
+      const badge = document.getElementById('abm-ap-badge-resumen');
+      if (badge && sch) {
+        badge.textContent = `${sch.formatearBadgeResumenApariencia(ap)}${presetAct === 'PERSONALIZADO' ? ' · personalizado' : ''}`;
+      }
+      document.querySelectorAll('[data-testid^="abm-ap-preset-"]').forEach(btn => {
+        const cod = btn.getAttribute('data-testid').replace('abm-ap-preset-', '');
+        const sel = cod === presetAct;
+        btn.style.border = sel ? '2px solid #0f172a' : '1px solid #cbd5e1';
+        btn.style.background = sel ? '#f1f5f9' : '#ffffff';
+      });
+      const esLista = ap.catalogo_layout === 'LISTA_COMPACTA';
+      const esGrilla = ap.catalogo_layout === 'GRILLA';
+      const selAgr = document.getElementById('abm-ap-agrupacion');
+      const wrapAgr = document.getElementById('abm-ap-wrap-agrupacion');
+      if (selAgr) selAgr.disabled = esLista;
+      if (wrapAgr) wrapAgr.style.opacity = esLista ? '0.5' : '1';
+      const selProp = document.getElementById('abm-ap-proporcion');
+      const wrapProp = document.getElementById('abm-ap-wrap-proporcion');
+      if (selProp) selProp.disabled = !esGrilla;
+      if (wrapProp) wrapProp.style.opacity = esGrilla ? '1' : '0.5';
+      const selDens = document.getElementById('abm-ap-densidad');
+      const wrapDens = document.getElementById('abm-ap-wrap-densidad');
+      if (selDens) selDens.disabled = !esGrilla;
+      if (wrapDens) wrapDens.style.opacity = esGrilla ? '1' : '0.5';
+    }
+
+    function seleccionarPresetAparienciaAbm(codigoPreset) {
+      const sch = window.AparienciaTiendaSchema;
+      const preset = sch?.PRESETS_APARIENCIA?.[codigoPreset];
+      if (!preset) return;
+      const e = preset.ejes;
+      const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+      setVal('abm-ap-layout', e.catalogo_layout);
+      setVal('abm-ap-agrupacion', e.catalogo_agrupacion);
+      setVal('abm-ap-proporcion', e.tarjeta_proporcion);
+      setVal('abm-ap-densidad', e.tarjeta_densidad);
+      setVal('abm-ap-iconografia', e.iconografia);
+      if (e.fallback_sin_foto) setVal('abm-ap-fallback', e.fallback_sin_foto);
+      _abmAparienciaDraft = { ...(_abmAparienciaDraft || {}), ...leerAparienciaDesdeDomAbm() };
+      _refrescarUiAparienciaAbm();
+    }
+
+    function onCambioEjeAparienciaAbm(syncFranjaTab3 = false) {
+      _abmAparienciaDraft = { ...(_abmAparienciaDraft || {}), ...leerAparienciaDesdeDomAbm() };
+      if (syncFranjaTab3) {
+        const chkTab3 = document.getElementById('abm-mod-ocultar_franja_info_superior');
+        if (chkTab3) chkTab3.checked = (_abmAparienciaDraft.franja_superior === 'EN_MENU');
+      }
+      _refrescarUiAparienciaAbm();
+    }
+
+    function mostrarFeedbackAparienciaAbm(msg, esError = false) {
+      const fb = document.getElementById('abm-ap-feedback');
+      if (!fb) return;
+      fb.style.display = 'block';
+      fb.style.background = esError ? '#fef2f2' : '#f0fdf4';
+      fb.style.border = esError ? '1px solid #fecaca' : '1px solid #86efac';
+      fb.style.color = esError ? '#991b1b' : '#166534';
+      fb.textContent = msg;
+    }
+
+    function actualizarAparienciaNodoEnMemoriaAbm(nodoId, dataRes) {
+      const idx = (CSTATE.nodos || []).findIndex(x => Number(x.id) === Number(nodoId));
+      if (idx >= 0) {
+        CSTATE.nodos[idx].apariencia = dataRes.apariencia;
+        CSTATE.nodos[idx].modo_vidriera_tienda = dataRes.modo_vidriera_tienda;
+        if (dataRes.modulos_activos) CSTATE.nodos[idx].modulos_activos = dataRes.modulos_activos;
+        CSTATE.nodos[idx].tema_visual = {
+          ...(CSTATE.nodos[idx].tema_visual || {}),
+          apariencia: dataRes.apariencia
+        };
+        const cont = document.getElementById('abm-apariencia-tienda-section');
+        if (cont) cont.innerHTML = renderizarHtmlSeccionAparienciaAbm(CSTATE.nodos[idx]);
+        const chkTab3 = document.getElementById('abm-mod-ocultar_franja_info_superior');
+        if (chkTab3 && dataRes.apariencia?.franja_superior) {
+          chkTab3.checked = (dataRes.apariencia.franja_superior === 'EN_MENU');
+        }
+        renderizarTarjetasSelectorNodos();
+      }
+    }
+
+    async function guardarAparienciaTiendaAbm(nodoId) {
+      const btn = document.getElementById('abm-ap-btn-guardar');
+      const payload = { apariencia: leerAparienciaDesdeDomAbm() };
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Guardando...'; }
+      try {
+        const resp = await fetch(`/api/produccion/nodos/maestro/${Number(nodoId)}/apariencia-tienda`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.error || 'No se pudo guardar la apariencia.');
+        actualizarAparienciaNodoEnMemoriaAbm(nodoId, data);
+        mostrarFeedbackAparienciaAbm('✅ Apariencia de tienda guardada correctamente.');
+      } catch (err) {
+        mostrarFeedbackAparienciaAbm(`❌ ${err.message || 'Error guardando apariencia.'}`, true);
+      } finally {
+        const btnPost = document.getElementById('abm-ap-btn-guardar');
+        if (btnPost) { btnPost.disabled = false; btnPost.textContent = '💾 Guardar Apariencia'; }
+      }
+    }
+
+    async function revertirAparienciaTiendaAbm(nodoId) {
+      const btn = document.getElementById('abm-ap-btn-revertir');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Revirtiendo...'; }
+      try {
+        const resp = await fetch(`/api/produccion/nodos/maestro/${Number(nodoId)}/apariencia-tienda/revertir`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' }
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.error || 'No se pudo revertir la apariencia.');
+        actualizarAparienciaNodoEnMemoriaAbm(nodoId, data);
+        mostrarFeedbackAparienciaAbm('↩️ Apariencia restaurada al estado anterior.');
+      } catch (err) {
+        mostrarFeedbackAparienciaAbm(`❌ ${err.message || 'Error al revertir.'}`, true);
+      } finally {
+        const btnPost = document.getElementById('abm-ap-btn-revertir');
+        if (btnPost) btnPost.textContent = '↩️ Volver al estado anterior';
+      }
+    }
+
     function renderizarHtmlSeccionVideoBienvenidaAbm(nodo) {
       if (!nodo) {
         return `
@@ -4917,6 +5279,7 @@
         usar_cuenta_madre_unificada: Boolean(document.getElementById('abm-centro-usar-madre-unificada')?.checked),
         perfil_operativo: perfil,
         modulos_activos: modulos,
+        apariencia_tienda: leerAparienciaDesdeDomAbm(),
         diccionario_textos: {
           ...((nodoPrev?.diccionario_textos && typeof nodoPrev.diccionario_textos === 'object') ? nodoPrev.diccionario_textos : {}),
           subtitulo_catalogo: document.getElementById('abm-centro-subtitulo-catalogo')?.value?.trim() || ''

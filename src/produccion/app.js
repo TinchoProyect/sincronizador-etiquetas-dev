@@ -76,7 +76,7 @@ app.use((req, res, next) => {
         /^\/seguimiento(\/[^/]+)?\/?$/i.test(p) ||
         /^\/sw-nodo-pwa\.js$/i.test(p) ||
         ((req.method === 'GET' || req.method === 'HEAD') && /^\/vendor\/jsqr\.js$/i.test(p)) ||
-        ((req.method === 'GET' || req.method === 'HEAD') && /^\/shared\/(?:franja-horaria-helper|geo-poligono-helper|rutas-maestras-calendario-helper)\.js$/i.test(p)) ||
+        ((req.method === 'GET' || req.method === 'HEAD') && /^\/shared\/(?:franja-horaria-helper|geo-poligono-helper|rutas-maestras-calendario-helper|apariencia-tienda-schema)\.js$/i.test(p)) ||
         /^\/(favicon\.ico|robots\.txt)$/i.test(p);
 
     const esApiNodoPermitida = esApiPublicaNodoPermitida(req.method, p);
@@ -1183,6 +1183,9 @@ app.get('/shared/franja-horaria-helper.js', (_req, res) => {
 });
 app.get('/shared/retiros-evidencias-lightbox.js', (_req, res) => {
     res.sendFile(path.join(__dirname, '../shared/retirosEvidenciasLightbox.js'));
+});
+app.get('/shared/apariencia-tienda-schema.js', (_req, res) => {
+    res.sendFile(path.join(__dirname, '../shared/aparienciaTiendaSchema.js'));
 });
 app.use(express.static(__dirname));
 app.use('/pages', express.static(path.join(__dirname, 'pages')));

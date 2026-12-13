@@ -69,7 +69,8 @@
   <!-- Leaflet 1.9.4 + OSM (Hoja de Ruta y Pin de Casa del Vecino) -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script src="/vendor/jsQR.js?v=fase4_sandbox" defer></script>
+  <script src="/vendor/jsQR.js?v=apariencia_v1" defer></script>
+  <script src="/shared/apariencia-tienda-schema.js?v=apariencia_v1"></script>
   <style>
     :root {
       --brand: #a2553b;
@@ -9672,7 +9673,295 @@
             💾 Guardar Mi Perfil y Contacto
           </button>
         </div>
+
+        ${renderizarBloqueAparienciaGestor()}
       `;
+    }
+
+    let _gestorAparienciaDraft = null;
+
+    function obtenerAparienciaGestor() {
+      const sch = window.AparienciaTiendaSchema;
+      if (sch && typeof sch.resolverAparienciaTiendaNodo === 'function') {
+        return sch.resolverAparienciaTiendaNodo(GSTATE.nodo || {});
+      }
+      return {
+        preset_base: 'CLASICO_LAMDA',
+        preset_detectado: 'CLASICO_LAMDA',
+        catalogo_layout: 'TARJETAS_LATERALES',
+        catalogo_agrupacion: 'POR_SUBRAMAS',
+        tarjeta_proporcion: '4_3',
+        tarjeta_densidad: 'ESTANDAR',
+        iconografia: 'EMOJIS',
+        bloquear_edicion_gestor: false,
+        tiene_historial_anterior: false
+      };
+    }
+
+    function renderizarBloqueAparienciaGestor() {
+      const ap = obtenerAparienciaGestor();
+      _gestorAparienciaDraft = { ...ap };
+      const vid = obtenerVideoBienvenidaGestor();
+      const tieneVideoActivo = Boolean(vid.tiene_video && vid.activo);
+      const sch = window.AparienciaTiendaSchema;
+      const presets = sch?.PRESETS_APARIENCIA_LISTA || [];
+      const presetAct = sch ? sch.detectarPresetCoincidente(ap) : (ap.preset_detectado || 'CLASICO_LAMDA');
+      const esPersonalizado = presetAct === 'PERSONALIZADO';
+      const bloqueado = Boolean(ap.bloquear_edicion_gestor);
+      const esLista = ap.catalogo_layout === 'LISTA_COMPACTA';
+      const esGrilla = ap.catalogo_layout === 'GRILLA';
+
+      return `
+        <div class="card" id="card-apariencia-gestor" data-testid="card-apariencia-gestor" style="margin-top:16px;">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+            <div>
+              <h3 style="margin:0; font-size:1.02rem; font-weight:900; color:var(--text);">🎨 Apariencia de mi Tienda</h3>
+              <p style="margin:3px 0 0 0; font-size:0.8rem; color:var(--muted); line-height:1.4;">
+                Elegí cómo ven tus clientes los productos e iconos de tu tienda. Podés volver atrás en 1 clic cuando quieras.
+              </p>
+            </div>
+            <span id="gestor-ap-badge" style="font-size:0.74rem; font-weight:900; padding:4px 10px; border-radius:999px; background:var(--surface-warm); border:1px solid var(--border); color:var(--brand-dark);">
+              ${esc(sch ? sch.formatearBadgeResumenApariencia(ap) : 'Clásico')}${esPersonalizado ? ' · personalizado' : ''}
+            </span>
+          </div>
+
+          ${bloqueado ? `
+            <div data-testid="gestor-ap-bloqueado-aviso" style="background:#fffbeb; border:1px solid #fcd34d; border-radius:10px; padding:10px 12px; font-size:0.8rem; font-weight:800; color:#92400e; margin-bottom:10px;">
+              🔒 La estética visual de esta marca está fijada por Administración LAMDA.
+            </div>
+          ` : ''}
+
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-bottom:12px; ${bloqueado ? 'opacity:0.55; pointer-events:none;' : ''}">
+            ${presets.map(p => {
+              const sel = presetAct === p.codigo;
+              return `
+                <button type="button" data-testid="gestor-ap-preset-${p.codigo}"
+                  ${bloqueado ? 'disabled' : ''}
+                  onclick="seleccionarPresetAparienciaGestor('${p.codigo}')"
+                  style="text-align:left; padding:10px 11px; border-radius:11px; cursor:pointer; font-family:inherit; border:${sel ? '2px solid var(--brand)' : '1px solid var(--border)'}; background:${sel ? 'var(--surface-warm)' : '#ffffff'};">
+                  <div style="font-size:0.83rem; font-weight:900; color:var(--text);">${esc(p.nombre)}</div>
+                  <div style="font-size:0.72rem; color:var(--muted); line-height:1.28; margin-top:3px;">${esc(p.subtitulo)}</div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          <details ${esPersonalizado ? 'open' : ''} style="border:1px solid var(--border); border-radius:12px; padding:10px 12px; margin-bottom:12px; background:#fffdfb; ${bloqueado ? 'opacity:0.55; pointer-events:none;' : ''}">
+            <summary style="cursor:pointer; font-size:0.82rem; font-weight:900; color:var(--text);">
+              🎛️ Personalizar detalles (Vista, Agrupación, Proporción, Tamaño e Iconos)
+            </summary>
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(185px, 1fr)); gap:10px; margin-top:10px;">
+              <div>
+                <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Disposición del catálogo</label>
+                <select id="gestor-ap-layout" data-testid="gestor-ap-layout" class="input-sm" style="width:100%;" ${bloqueado ? 'disabled' : ''} onchange="onCambioEjeAparienciaGestor()">
+                  <option value="TARJETAS_LATERALES" ${ap.catalogo_layout === 'TARJETAS_LATERALES' ? 'selected' : ''}>Foto lateral (Clásico)</option>
+                  <option value="GRILLA" ${ap.catalogo_layout === 'GRILLA' ? 'selected' : ''}>Grilla de tarjetas</option>
+                  <option value="LISTA_COMPACTA" ${ap.catalogo_layout === 'LISTA_COMPACTA' ? 'selected' : ''}>Lista compacta sin fotos</option>
+                </select>
+              </div>
+              <div id="gestor-ap-wrap-agrupacion" style="${esLista ? 'opacity:0.48;' : ''}">
+                <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Organización dentro de cada categoría</label>
+                <select id="gestor-ap-agrupacion" data-testid="gestor-ap-agrupacion" class="input-sm" style="width:100%;" ${bloqueado || esLista ? 'disabled' : ''} onchange="onCambioEjeAparienciaGestor()">
+                  <option value="POR_SUBRAMAS" ${ap.catalogo_agrupacion === 'POR_SUBRAMAS' ? 'selected' : ''}>Agrupado por subramas</option>
+                  <option value="PLANO_POR_FAMILIA" ${ap.catalogo_agrupacion === 'PLANO_POR_FAMILIA' ? 'selected' : ''}>Grilla plana pareja (todas iguales)</option>
+                  <option value="SEPARADORES_SUTILES" ${ap.catalogo_agrupacion === 'SEPARADORES_SUTILES' ? 'selected' : ''}>Con subtítulos separadores</option>
+                </select>
+              </div>
+              <div id="gestor-ap-wrap-proporcion" style="${!esGrilla ? 'opacity:0.48;' : ''}">
+                <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Forma de la imagen en grilla</label>
+                <select id="gestor-ap-proporcion" data-testid="gestor-ap-proporcion" class="input-sm" style="width:100%;" ${bloqueado || !esGrilla ? 'disabled' : ''} onchange="onCambioEjeAparienciaGestor()">
+                  <option value="1_1" ${ap.tarjeta_proporcion === '1_1' ? 'selected' : ''}>Cuadrada 1:1</option>
+                  <option value="4_3" ${ap.tarjeta_proporcion === '4_3' ? 'selected' : ''}>Rectangular 4:3</option>
+                  <option value="4_5" ${ap.tarjeta_proporcion === '4_5' ? 'selected' : ''}>Vertical 4:5</option>
+                </select>
+              </div>
+              <div id="gestor-ap-wrap-densidad" style="${!esGrilla ? 'opacity:0.48;' : ''}">
+                <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Tamaño de tarjetas</label>
+                <select id="gestor-ap-densidad" data-testid="gestor-ap-densidad" class="input-sm" style="width:100%;" ${bloqueado || !esGrilla ? 'disabled' : ''} onchange="onCambioEjeAparienciaGestor()">
+                  <option value="ESTANDAR" ${ap.tarjeta_densidad === 'ESTANDAR' ? 'selected' : ''}>Estándar (2 por fila en celular)</option>
+                  <option value="AMPLIA" ${ap.tarjeta_densidad === 'AMPLIA' ? 'selected' : ''}>Grandes (1 por fila en celular)</option>
+                  <option value="COMPACTA" ${ap.tarjeta_densidad === 'COMPACTA' ? 'selected' : ''}>Compactas</option>
+                </select>
+              </div>
+              <div>
+                <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Iconos y emojis en interfaz</label>
+                <select id="gestor-ap-iconografia" data-testid="gestor-ap-iconografia" class="input-sm" style="width:100%;" ${bloqueado ? 'disabled' : ''} onchange="onCambioEjeAparienciaGestor()">
+                  <option value="EMOJIS" ${ap.iconografia === 'EMOJIS' ? 'selected' : ''}>Con emojis</option>
+                  <option value="MINIMALISTA_SVG" ${ap.iconografia === 'MINIMALISTA_SVG' ? 'selected' : ''}>Limpia sin emojis (líneas finas)</option>
+                  <option value="SOLO_TEXTO" ${ap.iconografia === 'SOLO_TEXTO' ? 'selected' : ''}>Solo texto (sin iconos)</option>
+                </select>
+              </div>
+            </div>
+          </details>
+
+          ${tieneVideoActivo ? `
+            <div class="cfg-switch-card" style="background:var(--surface-warm); margin-bottom:12px;">
+              <label class="switch-label">
+                <input type="checkbox" id="gestor-ap-video-tienda" data-testid="gestor-ap-video-tienda" ${vid.mostrar_en_tienda ? 'checked' : ''} />
+                <span>
+                  <strong>🎬 Mostrar video de presentación en mi tienda</strong>
+                  <span style="display:block; font-size:0.74rem; color:var(--muted); font-weight:700; margin-top:2px;">
+                    Si lo apagás, el video queda guardado y podés volver a mostrarlo o reemplazarlo cuando quieras.
+                  </span>
+                </span>
+              </label>
+            </div>
+          ` : ''}
+
+          <div id="gestor-ap-feedback" style="display:none; margin-bottom:10px; padding:9px 11px; border-radius:9px; font-size:0.8rem; font-weight:800;"></div>
+
+          ${!bloqueado || tieneVideoActivo ? `
+            <div style="display:flex; gap:9px; flex-wrap:wrap; align-items:center;">
+              <button type="button" id="btn-guardar-apariencia-gestor" data-testid="btn-guardar-apariencia-gestor" class="btn-primary"
+                style="padding:10px 18px;" onclick="guardarAparienciaGestor()">
+                💾 Guardar Apariencia
+              </button>
+              ${!bloqueado ? `
+                <button type="button" id="btn-revertir-apariencia-gestor" data-testid="btn-revertir-apariencia-gestor" class="btn-soft"
+                  ${ap.tiene_historial_anterior ? '' : 'disabled'}
+                  onclick="revertirAparienciaGestor()">
+                  ↩️ Volver al estado anterior
+                </button>
+              ` : ''}
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    function leerAparienciaDesdeDomGestor() {
+      return {
+        catalogo_layout: document.getElementById('gestor-ap-layout')?.value || _gestorAparienciaDraft?.catalogo_layout || 'TARJETAS_LATERALES',
+        catalogo_agrupacion: document.getElementById('gestor-ap-agrupacion')?.value || _gestorAparienciaDraft?.catalogo_agrupacion || 'POR_SUBRAMAS',
+        tarjeta_proporcion: document.getElementById('gestor-ap-proporcion')?.value || _gestorAparienciaDraft?.tarjeta_proporcion || '4_3',
+        tarjeta_densidad: document.getElementById('gestor-ap-densidad')?.value || _gestorAparienciaDraft?.tarjeta_densidad || 'ESTANDAR',
+        iconografia: document.getElementById('gestor-ap-iconografia')?.value || _gestorAparienciaDraft?.iconografia || 'EMOJIS'
+      };
+    }
+
+    function _refrescarUiAparienciaGestor() {
+      const ap = _gestorAparienciaDraft || leerAparienciaDesdeDomGestor();
+      const sch = window.AparienciaTiendaSchema;
+      const presetAct = sch ? sch.detectarPresetCoincidente(ap) : 'PERSONALIZADO';
+      const badge = document.getElementById('gestor-ap-badge');
+      if (badge && sch) {
+        badge.textContent = `${sch.formatearBadgeResumenApariencia(ap)}${presetAct === 'PERSONALIZADO' ? ' · personalizado' : ''}`;
+      }
+      document.querySelectorAll('[data-testid^="gestor-ap-preset-"]').forEach(btn => {
+        const cod = btn.getAttribute('data-testid').replace('gestor-ap-preset-', '');
+        const sel = cod === presetAct;
+        btn.style.border = sel ? '2px solid var(--brand)' : '1px solid var(--border)';
+        btn.style.background = sel ? 'var(--surface-warm)' : '#ffffff';
+      });
+      const esLista = ap.catalogo_layout === 'LISTA_COMPACTA';
+      const esGrilla = ap.catalogo_layout === 'GRILLA';
+      const selAgr = document.getElementById('gestor-ap-agrupacion');
+      const wrapAgr = document.getElementById('gestor-ap-wrap-agrupacion');
+      if (selAgr) selAgr.disabled = esLista;
+      if (wrapAgr) wrapAgr.style.opacity = esLista ? '0.48' : '1';
+      const selProp = document.getElementById('gestor-ap-proporcion');
+      const wrapProp = document.getElementById('gestor-ap-wrap-proporcion');
+      if (selProp) selProp.disabled = !esGrilla;
+      if (wrapProp) wrapProp.style.opacity = esGrilla ? '1' : '0.48';
+      const selDens = document.getElementById('gestor-ap-densidad');
+      const wrapDens = document.getElementById('gestor-ap-wrap-densidad');
+      if (selDens) selDens.disabled = !esGrilla;
+      if (wrapDens) wrapDens.style.opacity = esGrilla ? '1' : '0.48';
+    }
+
+    function seleccionarPresetAparienciaGestor(codigoPreset) {
+      const sch = window.AparienciaTiendaSchema;
+      const preset = sch?.PRESETS_APARIENCIA?.[codigoPreset];
+      if (!preset) return;
+      const e = preset.ejes;
+      const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+      setVal('gestor-ap-layout', e.catalogo_layout);
+      setVal('gestor-ap-agrupacion', e.catalogo_agrupacion);
+      setVal('gestor-ap-proporcion', e.tarjeta_proporcion);
+      setVal('gestor-ap-densidad', e.tarjeta_densidad);
+      setVal('gestor-ap-iconografia', e.iconografia);
+      _gestorAparienciaDraft = { ...(_gestorAparienciaDraft || {}), ...leerAparienciaDesdeDomGestor() };
+      _refrescarUiAparienciaGestor();
+    }
+
+    function onCambioEjeAparienciaGestor() {
+      _gestorAparienciaDraft = { ...(_gestorAparienciaDraft || {}), ...leerAparienciaDesdeDomGestor() };
+      _refrescarUiAparienciaGestor();
+    }
+
+    async function guardarAparienciaGestor() {
+      if (!GSTATE.nodo?.id) return;
+      const ap = obtenerAparienciaGestor();
+      const chkVid = document.getElementById('gestor-ap-video-tienda');
+      const payload = {
+        ...(ap.bloquear_edicion_gestor ? {} : { apariencia: leerAparienciaDesdeDomGestor() }),
+        ...(chkVid ? { video_mostrar_en_tienda: Boolean(chkVid.checked) } : {})
+      };
+      const btn = document.getElementById('btn-guardar-apariencia-gestor');
+      const fb = document.getElementById('gestor-ap-feedback');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Guardando...'; }
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/apariencia-tienda`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || `Error HTTP ${resp.status}`);
+        }
+        GSTATE.nodo.apariencia = data.apariencia;
+        GSTATE.nodo.modo_vidriera_tienda = data.modo_vidriera_tienda;
+        if (data.config_video_bienvenida) GSTATE.nodo.config_video_bienvenida = data.config_video_bienvenida;
+        GSTATE.nodo.tema_visual = { ...(GSTATE.nodo.tema_visual || {}), apariencia: data.apariencia };
+        mostrarAvisoPantallaGestor('✅ Apariencia de tu tienda actualizada.', 'ok');
+        renderVistaGestor();
+        const fbNew = document.getElementById('gestor-ap-feedback');
+        if (fbNew) {
+          fbNew.style.display = 'block';
+          fbNew.style.background = '#f0fdf4';
+          fbNew.style.border = '1px solid #86efac';
+          fbNew.style.color = '#166534';
+          fbNew.textContent = '✅ Cambios de apariencia aplicados en tu tienda.';
+        }
+      } catch (err) {
+        if (fb) {
+          fb.style.display = 'block';
+          fb.style.background = '#fef2f2';
+          fb.style.border = '1px solid #fecaca';
+          fb.style.color = '#991b1b';
+          fb.textContent = err.message || 'No se pudo guardar la apariencia.';
+        }
+      } finally {
+        const btnPost = document.getElementById('btn-guardar-apariencia-gestor');
+        if (btnPost) { btnPost.disabled = false; btnPost.textContent = '💾 Guardar Apariencia'; }
+      }
+    }
+
+    async function revertirAparienciaGestor() {
+      if (!GSTATE.nodo?.id) return;
+      const btn = document.getElementById('btn-revertir-apariencia-gestor');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Revirtiendo...'; }
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/apariencia-tienda/revertir`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' }
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || `Error HTTP ${resp.status}`);
+        }
+        GSTATE.nodo.apariencia = data.apariencia;
+        GSTATE.nodo.modo_vidriera_tienda = data.modo_vidriera_tienda;
+        GSTATE.nodo.tema_visual = { ...(GSTATE.nodo.tema_visual || {}), apariencia: data.apariencia };
+        mostrarAvisoPantallaGestor('↩️ Apariencia restaurada al estado anterior.', 'ok');
+        renderVistaGestor();
+      } catch (err) {
+        mostrarAvisoPantallaGestor(err.message || 'No se pudo revertir la apariencia.', 'error');
+      } finally {
+        const btnPost = document.getElementById('btn-revertir-apariencia-gestor');
+        if (btnPost) btnPost.textContent = '↩️ Volver al estado anterior';
+      }
     }
 
     function actualizarEstadoFormularioPerfilGestor(formatearAlSalir = false) {
@@ -14201,6 +14490,8 @@
 
     function renderizarSelectorModoVidrieraGestorHtml() {
       const actual = obtenerModoVidrieraActualGestor();
+      const ap = obtenerAparienciaGestor();
+      const bloqueado = Boolean(ap.bloquear_edicion_gestor);
       const modos = [
         { codigo: 'PORTADAS', lbl: '🖼️ Foto lateral', sub: 'Tarjeta con miniatura' },
         { codigo: 'CUADRICULA', lbl: '⊞ Cuadrícula', sub: '2 columnas grandes' },
@@ -14210,14 +14501,19 @@
         <div class="vidriera-modo-box" data-testid="selector-modo-vidriera-gestor">
           <div class="vidriera-modo-head">
             <span style="font-size:0.78rem; font-weight:900; color:var(--text);">🎨 Vista principal de tu tienda</span>
-            <span style="font-size:0.7rem; font-weight:700; color:var(--muted);">Cambialo en 1 toque cuando quieras</span>
+            <span style="display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              ${bloqueado
+                ? `<span style="font-size:0.7rem; font-weight:800; color:#92400e;">🔒 Fijado por LAMDA</span>`
+                : `<button type="button" onclick="abrirSeccionGestor('perfil')" style="border:none; background:transparent; color:var(--brand-dark); font-family:inherit; font-size:0.72rem; font-weight:900; cursor:pointer; padding:0; text-decoration:underline;">Personalizar estética →</button>`}
+            </span>
           </div>
-          <div class="vidriera-modo-grid" role="radiogroup" aria-label="Diseño de vidriera en tienda">
+          <div class="vidriera-modo-grid" role="radiogroup" aria-label="Diseño de vidriera en tienda" style="${bloqueado ? 'opacity:0.55;' : ''}">
             ${modos.map(m => `
               <button type="button"
                 class="vidriera-modo-btn${actual === m.codigo ? ' is-active' : ''}"
                 data-modo-vidriera="${m.codigo}"
                 aria-pressed="${actual === m.codigo ? 'true' : 'false'}"
+                ${bloqueado ? 'disabled' : ''}
                 onclick="cambiarModoVidrieraTiendaGestor('${m.codigo}', this)">
                 <span class="vm-lbl">${m.lbl}</span>
                 <span class="vm-sub">${m.sub}</span>
@@ -14230,6 +14526,10 @@
 
     async function cambiarModoVidrieraTiendaGestor(nuevoModo, btnEl) {
       if (!GSTATE.nodo || !GSTATE.nodo.id) return;
+      if (obtenerAparienciaGestor().bloquear_edicion_gestor) {
+        mostrarAvisoPantallaGestor('La estética de esta tienda está fijada por Administración LAMDA.', 'error');
+        return;
+      }
       const modoNorm = ['CUADRICULA', 'PORTADAS', 'LISTA_COMPACTA'].includes(String(nuevoModo || '').toUpperCase())
         ? String(nuevoModo).toUpperCase()
         : 'PORTADAS';
@@ -14248,6 +14548,9 @@
           return;
         }
         GSTATE.nodo.modo_vidriera_tienda = modoNorm;
+        if (window.AparienciaTiendaSchema && GSTATE.nodo.apariencia) {
+          GSTATE.nodo.apariencia.catalogo_layout = window.AparienciaTiendaSchema.mapearModoVidrieraLegacyALayout(modoNorm);
+        }
         document.querySelectorAll('[data-modo-vidriera]').forEach(el => {
           const esActivo = el.getAttribute('data-modo-vidriera') === modoNorm;
           el.classList.toggle('is-active', esActivo);
@@ -15951,7 +16254,7 @@
     document.addEventListener('DOMContentLoaded', () => {
       GSTATE.slug = detectarSlugInicial();
       const hash = (window.location.hash || '').replace(/^#/, '');
-      if (['reparto', 'ofertas', 'propuestas', 'logistica', 'pedidos', 'ctacte', 'liquidacion', 'compradores', 'postventa'].includes(hash)) {
+      if (['reparto', 'ofertas', 'propuestas', 'logistica', 'perfil', 'pedidos', 'ctacte', 'liquidacion', 'compradores', 'postventa'].includes(hash)) {
         GSTATE.vista = hash;
       }
       cargarPanelGestor();
