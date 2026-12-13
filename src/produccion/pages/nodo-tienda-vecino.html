@@ -3964,6 +3964,11 @@
     <div class="modal-card" id="modal-editor-libreta-mc-content" style="max-width:480px; padding:16px; max-height:92dvh; overflow-y:auto;"></div>
   </div>
 
+  <!-- Modal Solicitud / Cancelación de Reintegro Bancario (Mi Cuenta) -->
+  <div class="modal-backdrop" id="modal-reintegro-mc" data-testid="modal-reintegro-mc" style="z-index:306;" onclick="if(event.target===this) cerrarModalReintegroMiCuenta()">
+    <div class="modal-card" id="modal-reintegro-mc-content" style="max-width:480px; padding:18px; max-height:92dvh; overflow-y:auto;"></div>
+  </div>
+
   <script>
     const STATE = {
       slug: '',
@@ -10050,8 +10055,10 @@
         pasos = ['datos_entrega', 'pago_confirmar'];
       }
       if (reqOtp) {
-        const idxDatos = pasos.indexOf('datos_entrega');
-        if (idxDatos >= 0) pasos.splice(idxDatos + 1, 0, 'verificar_whatsapp');
+        const idxAnchor = pasos.includes('mapa')
+          ? pasos.indexOf('mapa')
+          : pasos.indexOf('datos_entrega');
+        if (idxAnchor >= 0) pasos.splice(idxAnchor + 1, 0, 'verificar_whatsapp');
       }
       return pasos;
     }
@@ -11568,7 +11575,7 @@
           ...(wAct.emailPostal ? { email_contacto: wAct.emailPostal } : {})
         });
       }
-      if (actual === 'datos_entrega' && STATE.checkoutWiz.modalidadElegida === 'ENVIO_BARRIAL' && STATE.checkoutWiz.modoDomicilioBarrial !== 'LISTA') {
+      if ((actual === 'datos_entrega' || actual === 'mapa') && STATE.checkoutWiz.modalidadElegida === 'ENVIO_BARRIAL' && STATE.checkoutWiz.modoDomicilioBarrial !== 'LISTA') {
         _guardarDomicilioWizardEnLibreta(false);
       }
       const pasos = obtenerPasosCheckoutWizard();
@@ -11703,19 +11710,6 @@
 
     function toggleEditarDatosCheckoutVecino(editar) {
       STATE.checkoutWiz.editandoDatosPersonales = Boolean(editar);
-      renderContenidoModalCheckout();
-    }
-
-    function continuarSinMapaCheckoutVecino() {
-      STATE.checkoutWiz.estadoMapaPin = 'SIN_CONFIRMAR';
-      window._savedVecinoLat = null;
-      window._savedVecinoLng = null;
-      window._savedVecinoGpsOrigen = null;
-      const pasos = obtenerPasosCheckoutWizard();
-      const idxMapa = pasos.indexOf('mapa');
-      STATE.checkoutWiz.pasoActualKey = (idxMapa >= 0 && idxMapa < pasos.length - 1)
-        ? pasos[idxMapa + 1]
-        : 'pago_confirmar';
       renderContenidoModalCheckout();
     }
 
@@ -12036,9 +12030,16 @@
       if (chipEl) {
         chipEl.className = pinGuardado ? 'chk-map-hint-chip ok' : 'chk-map-hint-chip';
         const resumenGeo = String(window._savedVecinoPinResumenGeo || '').replace(/\blamda\b/gi, '').trim();
-        chipEl.textContent = pinGuardado
-          ? (resumenGeo ? `📍 ${resumenGeo}` : 'Ubicación guardada')
-          : 'Mové el mapa hasta tu puerta';
+        if (pinGuardado) {
+          const inviteDrag = window._savedVecinoGpsOrigen === 'GEOCODER_CONFIRMADO_VECINO'
+            ? ' · Arrastrá si querés afinar tu puerta'
+            : '';
+          chipEl.textContent = resumenGeo
+            ? `📍 ${resumenGeo}${inviteDrag}`
+            : `📍 Ubicación marcada${inviteDrag || ' en tu puerta'}`;
+        } else {
+          chipEl.textContent = 'Mové el mapa hasta tu puerta';
+        }
       }
       if (dotEl) {
         dotEl.className = pinGuardado ? 'chk-map-crosshair-dot' : 'chk-map-crosshair-dot pendiente';
@@ -12840,7 +12841,11 @@
         }
         if (window._chkLeafletMap && Number.isFinite(Number(primero.lat)) && Number.isFinite(Number(primero.lng))) {
           window._chkLeafletMap.setView([Number(primero.lat), Number(primero.lng)], 17);
-          fijarPinCheckoutVecinoDesdeMapa(primero.lat, primero.lng, 'VECINO_PIN_MAPA');
+          fijarPinCheckoutVecinoDesdeMapa(primero.lat, primero.lng, 'GEOCODER_CONFIRMADO_VECINO');
+          if (primero.display_name) {
+            window._savedVecinoPinResumenGeo = String(primero.display_name).trim();
+            actualizarEstadoGpsCheckoutUI();
+          }
         }
         if (lista.length === 1 && resBox) {
           resBox.innerHTML = `<div style="font-size:0.76rem; color:#15803d; font-weight:800;">📍 Centrado en: ${esc(primero.display_name)}. Ajustá el mapa si hace falta.</div>`;
@@ -12876,7 +12881,11 @@
       if (window._chkLeafletMap) {
         window._chkLeafletMap.setView([Number(item.lat), Number(item.lng)], 17);
       }
-      fijarPinCheckoutVecinoDesdeMapa(item.lat, item.lng, 'VECINO_PIN_MAPA');
+      fijarPinCheckoutVecinoDesdeMapa(item.lat, item.lng, 'GEOCODER_CONFIRMADO_VECINO');
+      if (item.display_name) {
+        window._savedVecinoPinResumenGeo = String(item.display_name).trim();
+        actualizarEstadoGpsCheckoutUI();
+      }
       const resBox = document.getElementById('chk-map-search-results');
       if (resBox) {
         resBox.innerHTML = `<div style="font-size:0.76rem; color:#15803d; font-weight:800;">📍 Centrado en: ${esc(item.display_name)}. Mové el mapa para afinar tu puerta.</div>`;
@@ -12971,7 +12980,7 @@
       }
       setTimeout(() => { try { mapa.invalidateSize(); } catch (_) {} }, 160);
 
-      // Auto-centrado silencioso según la calle ingresada en el paso anterior (sin marcar el pin como confirmado)
+      // Auto-centrado y pre-confirmación dinámica según calle y altura ingresadas (el cliente puede ajustar el pin sobre su puerta)
       const calleAuto = esLocalLamdaMap ? (wMap.callePostal || '') : (wMap.domicilioCalle || '');
       const alturaAuto = esLocalLamdaMap
         ? (wMap.sinNumeroPostal ? '' : (wMap.alturaPostal || ''))
@@ -12982,16 +12991,37 @@
       if (!tieneSaved && calleAuto && window._chkAutoCenteredKey !== keyAuto) {
         window._chkAutoCenteredKey = keyAuto;
         const baseQ = `${calleAuto} ${alturaAuto}`.trim();
-        const qAuto = esLocalLamdaMap ? `${baseQ}, ${locAuto}, Buenos Aires` : baseQ;
+        const qAuto = esLocalLamdaMap
+          ? `${baseQ}, ${locAuto}, Buenos Aires`
+          : (/,/.test(baseQ) ? baseQ : `${baseQ}, La Plata, Buenos Aires`);
+        const chipBusq = document.getElementById('chk-map-hint-chip');
+        if (chipBusq && STATE.checkoutWiz?.estadoMapaPin !== 'UBICACION_GUARDADA') {
+          chipBusq.textContent = '🔎 Buscando tu dirección en el mapa...';
+        }
         fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/geocodificar?q=${encodeURIComponent(qAuto)}`)
           .then(r => r.json())
           .then(d => {
             const prim = Array.isArray(d?.resultados) ? d.resultados[0] : null;
             if (prim && Number.isFinite(Number(prim.lat)) && Number.isFinite(Number(prim.lng)) && window._chkLeafletMap === mapa && STATE.checkoutWiz?.estadoMapaPin !== 'UBICACION_GUARDADA') {
-              mapa.setView([Number(prim.lat), Number(prim.lng)], 16);
+              mapa.setView([Number(prim.lat), Number(prim.lng)], 17);
+              fijarPinCheckoutVecinoDesdeMapa(prim.lat, prim.lng, 'GEOCODER_CONFIRMADO_VECINO');
+              window._savedVecinoPinResumenGeo = String(prim.display_name || baseQ).trim();
+              actualizarEstadoGpsCheckoutUI();
+            } else if (window._chkLeafletMap === mapa && STATE.checkoutWiz?.estadoMapaPin !== 'UBICACION_GUARDADA') {
+              const chipNoRes = document.getElementById('chk-map-hint-chip');
+              if (chipNoRes) {
+                chipNoRes.textContent = '⚠️ No ubicamos esa altura exacta. Buscá otra referencia, usá GPS o mové el mapa hasta tu puerta';
+              }
             }
           })
-          .catch(() => {});
+          .catch(() => {
+            if (window._chkLeafletMap === mapa && STATE.checkoutWiz?.estadoMapaPin !== 'UBICACION_GUARDADA') {
+              const chipErr = document.getElementById('chk-map-hint-chip');
+              if (chipErr) {
+                chipErr.textContent = '⚠️ Buscá tu calle arriba, usá GPS o mové el mapa hasta tu puerta';
+              }
+            }
+          });
       }
     }
 
@@ -13592,9 +13622,29 @@
                 ` : ''}
               </div>
 
-              <div class="chk-field-lg">
-                <label for="chk-dom-etiqueta">Nombre de este domicilio (ej. Casa, Trabajo)</label>
-                <input type="text" id="chk-dom-etiqueta" maxlength="40" placeholder="Ej: Casa" value="${esc(w.etiquetaDomicilio || '')}" oninput="onInputDatosCheckoutWizard()">
+              <div style="display:grid; grid-template-columns:1.4fr 1fr; gap:10px; align-items:start; margin-bottom:10px;">
+                <div class="chk-field-lg" style="margin-bottom:0;">
+                  <label for="chk-dom-calle">Calle / Diagonal / Avenida *</label>
+                  <input type="text" id="chk-dom-calle" autocomplete="address-line1" placeholder="Ej: Diag 74 / Calle 19" value="${esc(w.domicilioCalle || '')}" oninput="onInputDatosCheckoutWizard()">
+                </div>
+                <div class="chk-field-lg" style="margin-bottom:0;">
+                  <label for="chk-dom-altura">Número / Altura *</label>
+                  <input type="text" id="chk-dom-altura" placeholder="Ej: 2540" ${w.domicilioSinNumero ? 'disabled value="S/N"' : `value="${esc(w.domicilioAltura || '')}"`} oninput="onInputDatosCheckoutWizard()">
+                  <div id="chk-dom-altura-feedback" class="chk-field-feedback"></div>
+                </div>
+              </div>
+
+              <div class="chk-sn-bar" style="margin-bottom:12px;">
+                <label class="chk-sn-pill" for="chk-dom-sin-numero">
+                  <input type="checkbox" id="chk-dom-sin-numero" ${w.domicilioSinNumero ? 'checked' : ''} onchange="onToggleSinNumeroDomicilio(this.checked)">
+                  <span>Sin número (S/N)</span>
+                </label>
+                ${barrialesLibreta.length > 0 ? `
+                  <label class="chk-sn-pill" for="chk-dom-default">
+                    <input type="checkbox" id="chk-dom-default" ${w.domicilioEsDefault ? 'checked' : ''} onchange="onInputDatosCheckoutWizard()">
+                    <span>Usar como predeterminado</span>
+                  </label>
+                ` : ''}
               </div>
 
               <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px;">
@@ -13614,30 +13664,12 @@
                 </div>
               ` : ''}
 
-              <div style="display:grid; grid-template-columns:1.4fr 1fr; gap:10px; align-items:start; margin-bottom:10px;">
-                <div class="chk-field-lg" style="margin-bottom:0;">
-                  <label for="chk-dom-calle">Calle / Avenida *</label>
-                  <input type="text" id="chk-dom-calle" autocomplete="address-line1" placeholder="Ej: Calle 19 / Diag. 74" value="${esc(w.domicilioCalle || '')}" oninput="onInputDatosCheckoutWizard()">
+              ${barrialesLibreta.length > 0 ? `
+                <div class="chk-field-lg">
+                  <label for="chk-dom-etiqueta">Alias de este domicilio (opcional, ej. Casa, Trabajo)</label>
+                  <input type="text" id="chk-dom-etiqueta" maxlength="40" placeholder="Ej: Casa" value="${esc(w.etiquetaDomicilio || '')}" oninput="onInputDatosCheckoutWizard()">
                 </div>
-                <div class="chk-field-lg" style="margin-bottom:0;">
-                  <label for="chk-dom-altura">Número / Altura *</label>
-                  <input type="text" id="chk-dom-altura" placeholder="Ej: 489" ${w.domicilioSinNumero ? 'disabled value="S/N"' : `value="${esc(w.domicilioAltura || '')}"`} oninput="onInputDatosCheckoutWizard()">
-                  <div id="chk-dom-altura-feedback" class="chk-field-feedback"></div>
-                </div>
-              </div>
-
-              <div class="chk-sn-bar" style="margin-bottom:12px;">
-                <label class="chk-sn-pill" for="chk-dom-sin-numero">
-                  <input type="checkbox" id="chk-dom-sin-numero" ${w.domicilioSinNumero ? 'checked' : ''} onchange="onToggleSinNumeroDomicilio(this.checked)">
-                  <span>Sin número (S/N)</span>
-                </label>
-                ${barrialesLibreta.length > 0 ? `
-                  <label class="chk-sn-pill" for="chk-dom-default">
-                    <input type="checkbox" id="chk-dom-default" ${w.domicilioEsDefault ? 'checked' : ''} onchange="onInputDatosCheckoutWizard()">
-                    <span>Usar como predeterminado</span>
-                  </label>
-                ` : ''}
-              </div>
+              ` : ''}
 
               ${(tipoDom === 'DEPTO' || tipoDom === 'BARRIO_CERRADO' || tipoDom === 'LOCAL') ? `
                 <div class="chk-field-lg">
@@ -13701,24 +13733,26 @@
               ← Volver a mis ubicaciones (${localesGuardadosMapa.length})
             </button>
           ` : ''}
-          <h2 class="chk-wiz-question">${esLocalLamdaMapa ? '¿Dónde entregamos tu pedido?' : 'Ubicación exacta de entrega'}</h2>
-          <p class="chk-wiz-lead">${esc(dirMapaLead)}</p>
+          <h2 class="chk-wiz-question">${esLocalLamdaMapa ? '¿Dónde entregamos tu pedido?' : 'Confirmá tu puerta en el mapa'}</h2>
+          <p class="chk-wiz-lead">${esc(dirMapaLead)}${esLocalLamdaMapa ? '' : ' · El repartidor navegará directo al punto exacto marcado.'}</p>
 
           <div class="chk-map-card">
-            ${esLocalLamdaMapa ? `
-              <div style="display:flex; gap:6px; align-items:center;">
-                <input type="text" id="chk-map-search-input"
-                  placeholder="${esModoCapturaAbiertaTienda() ? 'Buscar calle y altura (ej: Calle 12 850, La Plata)' : 'Buscar calle y altura (ej: Cestino 450, Ensenada)'}"
-                  value="${esc([w.callePostal, w.sinNumeroPostal ? '' : w.alturaPostal, w.localidadPostal].filter(Boolean).join(', '))}"
-                  onkeydown="if(event.key==='Enter'){ event.preventDefault(); buscarCalleEnMapaCheckoutVecino(); }"
-                  style="flex:1; min-width:0; padding:9px 11px; border-radius:10px; border:1.5px solid var(--border); background:#ffffff; font-family:inherit; font-size:0.83rem; font-weight:700;">
-                <button type="button" id="chk-map-search-btn" onclick="buscarCalleEnMapaCheckoutVecino()"
-                  style="padding:9px 12px; border-radius:10px; border:1px solid var(--brand); background:var(--brand-light); color:var(--brand-dark); font-family:inherit; font-weight:800; font-size:0.82rem; cursor:pointer; white-space:nowrap;">
-                  🔎 Ubicar
-                </button>
-              </div>
-              <div id="chk-map-search-results" style="display:none; flex-direction:column; gap:5px;"></div>
-            ` : ''}
+            <div style="display:flex; gap:6px; align-items:center;">
+              <input type="text" id="chk-map-search-input" data-testid="chk-map-search-input"
+                placeholder="${esLocalLamdaMapa
+                  ? (esModoCapturaAbiertaTienda() ? 'Buscar calle y altura (ej: Diag 74 2540, La Plata)' : 'Buscar calle y altura (ej: Cestino 450, Ensenada)')
+                  : 'Buscar o corregir calle y altura (ej: Diag 74 2540 / 70 esq 182 bis)'}"
+                value="${esc(esLocalLamdaMapa
+                  ? [w.callePostal, w.sinNumeroPostal ? '' : w.alturaPostal, w.localidadPostal].filter(Boolean).join(', ')
+                  : [w.domicilioCalle, w.domicilioSinNumero ? '' : w.domicilioAltura].filter(Boolean).join(' '))}"
+                onkeydown="if(event.key==='Enter'){ event.preventDefault(); buscarCalleEnMapaCheckoutVecino(); }"
+                style="flex:1; min-width:0; padding:9px 11px; border-radius:10px; border:1.5px solid var(--border); background:#ffffff; font-family:inherit; font-size:0.83rem; font-weight:700;">
+              <button type="button" id="chk-map-search-btn" data-testid="chk-map-search-btn" onclick="buscarCalleEnMapaCheckoutVecino()"
+                style="padding:9px 12px; border-radius:10px; border:1px solid var(--brand); background:var(--brand-light); color:var(--brand-dark); font-family:inherit; font-weight:800; font-size:0.82rem; cursor:pointer; white-space:nowrap;">
+                🔎 Ubicar
+              </button>
+            </div>
+            <div id="chk-map-search-results" style="display:none; flex-direction:column; gap:5px;"></div>
 
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
               <button type="button" id="chk-btn-gps-actual" onclick="capturarUbicacionActualCheckoutVecino()"
@@ -13781,13 +13815,6 @@
               onclick="avanzarPasoCheckoutWizard()">
               Continuar con esta ubicación
             </button>
-            ${esLocalLamdaMapa ? '' : `
-              <button type="button" id="chk-btn-continuar-sin-mapa" data-testid="chk-btn-continuar-sin-mapa"
-                onclick="continuarSinMapaCheckoutVecino()"
-                style="width:100%; padding:10px; border-radius:12px; border:1px solid var(--border); background:#ffffff; color:var(--muted); font-family:inherit; font-weight:800; font-size:0.84rem; cursor:pointer;">
-                Continuar sin mapa
-              </button>
-            `}
           </div>
         `;
       } else if (w.pasoActualKey === 'pago_confirmar') {
@@ -14789,9 +14816,15 @@
       const pd = data.pedido_destacado || null;
       const hist = Array.isArray(data.historial_pedidos) ? data.historial_pedidos : [];
       const lib = Array.isArray(data.vecino?.domicilios_libreta) ? data.vecino.domicilios_libreta : [];
+      const reintAct = data.reintegro_activo || null;
+      const ultReint = data.ultimo_reintegro || null;
       return JSON.stringify({
         sal: Number(res.saldo_pendiente || 0),
         fav: Number(res.saldo_a_favor || 0),
+        favReal: Number(res.saldo_custodia_lamda || 0),
+        reintTram: Number(res.saldo_reintegro_en_tramite || 0),
+        reintId: reintAct ? `${reintAct.id}:${reintAct.estado}` : '',
+        ultReint: ultReint ? `${ultReint.id}:${ultReint.estado}` : '',
         act: Number(res.cantidad_pedidos_activos || 0),
         abo: Number(res.total_historico_abonado || 0),
         pd: pd ? `${pd.codigo_pedido}:${pd.estado_operativo}:${pd.estado_pago}:${pd.total_vecino}:${pd.seguimiento?.hito_actual}:${pd.anulado}:${(pd.items || []).length}` : '',
@@ -17276,21 +17309,69 @@
           </div>
         `;
       }
+      const reintActivoMc = data.reintegro_activo || null;
+      const ultReintMc = data.ultimo_reintegro || null;
+      const puedeSolicitarReintMc = Boolean(res.puede_solicitar_reintegro && saldoCustodiaMc > 0.01 && !reintActivoMc);
       if (saldoCustodiaMc > 0.01) {
+        const btnReintegroHtml = puedeSolicitarReintMc ? `
+          <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <button type="button" data-testid="btn-solicitar-reintegro-mc" onclick="abrirModalSolicitarReintegroMiCuenta()"
+              style="padding:9px 14px; border-radius:10px; border:1.5px solid #0f766e; background:#ffffff; color:#0f766e; font-family:inherit; font-weight:900; font-size:0.83rem; cursor:pointer;">
+              ↩️ Solicitar reintegro bancario
+            </button>
+          </div>
+        ` : '';
         const tarjetaCustodiaMc = resguardadoPruebaMc ? `
           <div data-testid="card-saldo-favor-mi-cuenta" style="background:#fffbeb; border:1.5px solid #f59e0b; border-radius:13px; padding:12px 15px; margin-top:12px; color:#78350f;">
             <div style="font-size:0.75rem; font-weight:900; color:#b45309; text-transform:uppercase;">🛡️ Saldo real a favor resguardado</div>
             <div style="font-size:1.25rem; font-weight:900; color:#78350f; margin:2px 0;">${fmt(saldoCustodiaMc)}</div>
-            <div style="font-size:0.82rem; font-weight:700; line-height:1.4;">Este dinero ya acreditado a tu nombre está protegido mientras la tienda se encuentra en <strong>Modo Prueba</strong>: no se consume en ensayos y quedará disponible para tu primera compra real.</div>
+            <div style="font-size:0.82rem; font-weight:700; line-height:1.4;">Este dinero ya acreditado a tu nombre está protegido mientras la tienda se encuentra en <strong>Modo Prueba</strong>: no se consume en ensayos y quedará disponible para tu primera compra real (o podés solicitar su reintegro bancario cuando quieras).</div>
+            ${btnReintegroHtml}
           </div>
         ` : `
           <div data-testid="card-saldo-favor-mi-cuenta" style="background:#f0fdf4; border:1.5px solid #22c55e; border-radius:13px; padding:12px 15px; margin-top:12px; color:#166534;">
             <div style="font-size:0.75rem; font-weight:900; color:#15803d; text-transform:uppercase;">💰 Saldo a favor disponible en tu cuenta</div>
             <div style="font-size:1.25rem; font-weight:900; color:#14532d; margin:2px 0;">${fmt(saldoCustodiaMc)}</div>
-            <div style="font-size:0.82rem; font-weight:700; line-height:1.4;">Podés descontar este saldo directamente en el checkout de tu próximo pedido en <strong>${esc(nodo.nombre_marca)}</strong>.</div>
+            <div style="font-size:0.82rem; font-weight:700; line-height:1.4;">Podés descontar este saldo directamente en el checkout de tu próximo pedido en <strong>${esc(nodo.nombre_marca)}</strong>, o solicitar la devolución bancaria.</div>
+            ${btnReintegroHtml}
           </div>
         `;
         bloqueInstruccionPagoHtml = `${tarjetaCustodiaMc}${bloqueInstruccionPagoHtml}`;
+      }
+      if (reintActivoMc) {
+        const destReint = reintActivoMc.cbu_cvu_destino
+          ? `CBU/CVU ${reintActivoMc.cbu_cvu_destino}`
+          : (reintActivoMc.alias_destino ? `Alias ${reintActivoMc.alias_destino}` : '');
+        const tarjetaReintPend = `
+          <div data-testid="card-reintegro-pendiente-mc" style="background:#f0fdfa; border:1.5px solid #0d9488; border-radius:13px; padding:12px 15px; margin-top:12px; color:#134e4a;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+              <div style="font-size:0.75rem; font-weight:900; color:#0f766e; text-transform:uppercase;">⏳ Reintegro bancario en trámite (${esc(reintActivoMc.codigo_solicitud)})</div>
+              <span style="font-size:0.74rem; font-weight:900; background:#ccfbf1; color:#115e59; padding:3px 9px; border-radius:999px;">Reservado</span>
+            </div>
+            <div style="font-size:1.2rem; font-weight:900; color:#0f766e; margin:3px 0;">${fmt(reintActivoMc.monto_solicitado)}</div>
+            <div style="font-size:0.81rem; font-weight:700; line-height:1.4;">
+              Destino: <strong>${esc(reintActivoMc.titular_cuenta_destino)}</strong>${destReint ? ` · ${esc(destReint)}` : ''}.<br>
+              Tu saldo quedó reservado para esta devolución y no se usará en compras mientras siga en trámite.
+            </div>
+            <div style="margin-top:10px;">
+              <button type="button" data-testid="btn-cancelar-reintegro-mc" onclick="cancelarReintegroDesdeMiCuenta(${Number(reintActivoMc.id)})"
+                style="padding:8px 13px; border-radius:9px; border:1px solid #0f766e; background:#ffffff; color:#0f766e; font-family:inherit; font-weight:900; font-size:0.8rem; cursor:pointer;">
+                ✕ Cancelar solicitud de reintegro
+              </button>
+            </div>
+          </div>
+        `;
+        bloqueInstruccionPagoHtml = `${tarjetaReintPend}${bloqueInstruccionPagoHtml}`;
+      } else if (ultReintMc && ['COMPLETADO', 'RECHAZADO'].includes(ultReintMc.estado)) {
+        const esCompR = ultReintMc.estado === 'COMPLETADO';
+        const notaEstadoReint = `
+          <div data-testid="card-ultimo-reintegro-mc" style="background:${esCompR ? '#ecfdf5' : '#fef2f2'}; border:1px solid ${esCompR ? '#86efac' : '#fecaca'}; border-radius:12px; padding:10px 14px; margin-top:12px; font-size:0.82rem; color:${esCompR ? '#166534' : '#991b1b'}; font-weight:700;">
+            ${esCompR
+              ? `✅ Tu reintegro <strong>${esc(ultReintMc.codigo_solicitud)}</strong> por <strong>${fmt(ultReintMc.monto_solicitado)}</strong> fue transferido y conciliado en banco.`
+              : `⚠️ Tu solicitud <strong>${esc(ultReintMc.codigo_solicitud)}</strong> fue rechazada (${esc(ultReintMc.motivo_resolucion || 'revisar datos bancarios')}). El saldo volvió a tu cuenta disponible.`}
+          </div>
+        `;
+        bloqueInstruccionPagoHtml = `${notaEstadoReint}${bloqueInstruccionPagoHtml}`;
       }
 
       // Bloque de Pedido Actual / Último Pedido en Vivo
@@ -17720,6 +17801,137 @@
           `}
         </div>
       `;
+    }
+
+    function cerrarModalReintegroMiCuenta() {
+      const m = document.getElementById('modal-reintegro-mc');
+      if (m) m.style.display = 'none';
+    }
+
+    function abrirModalSolicitarReintegroMiCuenta() {
+      const dataMc = STATE.miCuentaData || {};
+      const vecMc = dataMc.vecino || {};
+      const resMc = dataMc.resumen_cuenta || {};
+      const origMc = vecMc.cuenta_origen_sugerida || {};
+      const montoMc = Math.max(0, Number(resMc.saldo_custodia_lamda ?? vecMc.saldo_custodia_lamda ?? 0));
+      if (montoMc <= 0.01) {
+        mostrarToastTienda('No tenés saldo real disponible para solicitar un reintegro.');
+        return;
+      }
+      const modal = document.getElementById('modal-reintegro-mc');
+      const box = document.getElementById('modal-reintegro-mc-content');
+      if (!modal || !box) return;
+      box.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;">
+          <h3 style="margin:0; font-size:1.05rem; font-weight:900; color:var(--text);">↩️ Solicitar reintegro bancario</h3>
+          <button type="button" onclick="cerrarModalReintegroMiCuenta()" style="border:none; background:#f1f5f9; border-radius:8px; padding:6px 10px; font-weight:800; cursor:pointer;">✕</button>
+        </div>
+        <div style="background:#f0fdfa; border:1px solid #99f6e4; border-radius:11px; padding:10px 12px; margin-bottom:12px;">
+          <div style="font-size:0.73rem; font-weight:900; color:#0f766e; text-transform:uppercase;">Monto total del reintegro (100%)</div>
+          <div style="font-size:1.25rem; font-weight:900; color:#115e59;">${fmt(montoMc)}</div>
+          <div style="font-size:0.78rem; color:#134e4a; margin-top:2px; font-weight:700;">Mientras tramitamos la transferencia, el monto queda reservado y no podrá aplicarse en el checkout.</div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:8px; text-align:left;">
+          <div>
+            <label style="display:block; font-size:0.77rem; font-weight:800; margin-bottom:4px;">CBU / CVU (22 dígitos)</label>
+            <input id="mc-reint-cbu" data-testid="mc-reint-cbu" type="text" maxlength="22" value="${esc(origMc.cbu_origen || '')}" placeholder="Ej: 0140999803200085319519" style="width:100%; padding:10px; border:1.5px solid var(--border); border-radius:9px; box-sizing:border-box; font-family:inherit; font-size:0.86rem;">
+          </div>
+          <div>
+            <label style="display:block; font-size:0.77rem; font-weight:800; margin-bottom:4px;">o Alias bancario</label>
+            <input id="mc-reint-alias" data-testid="mc-reint-alias" type="text" maxlength="40" value="" placeholder="Ej: mi.alias.banco" style="width:100%; padding:10px; border:1.5px solid var(--border); border-radius:9px; box-sizing:border-box; font-family:inherit; font-size:0.86rem;">
+          </div>
+          <div>
+            <label style="display:block; font-size:0.77rem; font-weight:800; margin-bottom:4px;">CUIT / CUIL del titular (11 dígitos)</label>
+            <input id="mc-reint-cuit" data-testid="mc-reint-cuit" type="text" maxlength="13" value="${esc(origMc.cuit_origen || '')}" placeholder="Ej: 20257353983" style="width:100%; padding:10px; border:1.5px solid var(--border); border-radius:9px; box-sizing:border-box; font-family:inherit; font-size:0.86rem;">
+          </div>
+          <div>
+            <label style="display:block; font-size:0.77rem; font-weight:800; margin-bottom:4px;">Titular de la cuenta destino *</label>
+            <input id="mc-reint-titular" data-testid="mc-reint-titular" type="text" maxlength="180" value="${esc(origMc.titular_origen || vecMc.nombre_completo || '')}" placeholder="Nombre y apellido del titular" style="width:100%; padding:10px; border:1.5px solid var(--border); border-radius:9px; box-sizing:border-box; font-family:inherit; font-size:0.86rem;">
+          </div>
+        </div>
+        <div id="mc-reint-error" style="display:none; margin-top:10px; padding:8px 10px; border-radius:9px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.8rem; font-weight:800;"></div>
+        <div style="display:flex; gap:8px; margin-top:14px;">
+          <button type="button" onclick="cerrarModalReintegroMiCuenta()" style="padding:10px 14px; border-radius:10px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-weight:800; cursor:pointer;">Cancelar</button>
+          <button type="button" id="mc-reint-submit" data-testid="mc-reint-submit" onclick="enviarSolicitudReintegroMiCuenta()" style="flex:1; padding:10px 14px; border-radius:10px; border:none; background:#0f766e; color:#ffffff; font-family:inherit; font-weight:900; cursor:pointer;">Confirmar solicitud</button>
+        </div>
+      `;
+      modal.style.display = 'flex';
+    }
+
+    async function enviarSolicitudReintegroMiCuenta() {
+      const cbu = String(document.getElementById('mc-reint-cbu')?.value || '').replace(/\D+/g, '');
+      const alias = String(document.getElementById('mc-reint-alias')?.value || '').trim();
+      const cuit = String(document.getElementById('mc-reint-cuit')?.value || '').replace(/\D+/g, '');
+      const titular = String(document.getElementById('mc-reint-titular')?.value || '').trim();
+      const errEl = document.getElementById('mc-reint-error');
+      const showErr = (m) => { if (errEl) { errEl.style.display = 'block'; errEl.textContent = m; } };
+
+      if (!cbu && !alias) return showErr('Ingresá tu CBU/CVU (22 dígitos) o tu Alias.');
+      if (cbu && cbu.length !== 22) return showErr('El CBU/CVU debe tener exactamente 22 dígitos.');
+      if (cuit && cuit.length !== 11) return showErr('El CUIT/CUIL debe tener exactamente 11 dígitos.');
+      if (titular.length < 3) return showErr('Ingresá el nombre completo del titular.');
+      if (errEl) errEl.style.display = 'none';
+
+      const btn = document.getElementById('mc-reint-submit');
+      if (btn) { btn.disabled = true; btn.textContent = 'Enviando...'; }
+      try {
+        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta/reintegro`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-portal-token': STATE.portalToken },
+          body: JSON.stringify({ cbu_cvu_destino: cbu, alias_destino: alias, cuit_cuil_titular: cuit, titular_cuenta_destino: titular })
+        });
+        const json = await resp.json();
+        if (!resp.ok || !json.ok) throw new Error(json.error || 'No se pudo registrar la solicitud.');
+        cerrarModalReintegroMiCuenta();
+        await cargarPortalMiCuenta(false);
+        mostrarToastTienda(`✅ Solicitud ${json.solicitud?.codigo_solicitud || ''} registrada.`);
+      } catch (err) {
+        showErr(err.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Confirmar solicitud'; }
+      }
+    }
+
+    function cancelarReintegroDesdeMiCuenta(reintegroId) {
+      const modal = document.getElementById('modal-reintegro-mc');
+      const box = document.getElementById('modal-reintegro-mc-content');
+      if (!modal || !box) return;
+      box.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+          <h3 style="margin:0; font-size:1.05rem; font-weight:900; color:var(--text);">¿Cancelar solicitud de reintegro?</h3>
+          <button type="button" onclick="cerrarModalReintegroMiCuenta()" style="border:none; background:#f1f5f9; border-radius:8px; padding:6px 10px; font-weight:800; cursor:pointer;">✕</button>
+        </div>
+        <p style="font-size:0.88rem; color:var(--muted); margin:0 0 14px 0; line-height:1.45;">
+          El saldo reservado volverá de inmediato a estar disponible en tu cuenta para usar en futuras compras.
+        </p>
+        <div id="mc-reint-cancel-err" style="display:none; margin-bottom:10px; padding:8px 10px; border-radius:9px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.8rem; font-weight:800;"></div>
+        <div style="display:flex; gap:8px;">
+          <button type="button" onclick="cerrarModalReintegroMiCuenta()" style="padding:10px 14px; border-radius:10px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-weight:800; cursor:pointer;">Volver</button>
+          <button type="button" id="mc-reint-cancel-confirm" data-testid="mc-reint-cancel-confirm" onclick="confirmarCancelacionReintegroMiCuenta(${Number(reintegroId)})" style="flex:1; padding:10px 14px; border-radius:10px; border:none; background:#0f766e; color:#ffffff; font-family:inherit; font-weight:900; cursor:pointer;">Sí, cancelar y liberar saldo</button>
+        </div>
+      `;
+      modal.style.display = 'flex';
+    }
+
+    async function confirmarCancelacionReintegroMiCuenta(reintegroId) {
+      const btn = document.getElementById('mc-reint-cancel-confirm');
+      const errEl = document.getElementById('mc-reint-cancel-err');
+      if (btn) { btn.disabled = true; btn.textContent = 'Cancelando...'; }
+      try {
+        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-cuenta/reintegro/${reintegroId}/cancelar`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-portal-token': STATE.portalToken }
+        });
+        const json = await resp.json();
+        if (!resp.ok || !json.ok) throw new Error(json.error || 'No se pudo cancelar la solicitud.');
+        cerrarModalReintegroMiCuenta();
+        await cargarPortalMiCuenta(false);
+        mostrarToastTienda(`✅ Tu saldo de ${fmt(json.saldo_custodia_lamda || 0)} volvió a quedar disponible.`);
+      } catch (err) {
+        if (errEl) { errEl.style.display = 'block'; errEl.textContent = err.message; }
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Sí, cancelar y liberar saldo'; }
+      }
     }
 
     function _isModalMisDireccionesAbierto() {
@@ -18506,6 +18718,9 @@
         }
         MC_LIBRETA_EDITOR_STATE.lat = Number(item.lat);
         MC_LIBRETA_EDITOR_STATE.lng = Number(item.lng);
+        MC_LIBRETA_EDITOR_STATE.gpsOrigen = 'GEOCODER_CONFIRMADO_VECINO';
+        const bPin = document.getElementById('mc-ed-pin-badge');
+        if (bPin) bPin.textContent = '✓ Ubicación ubicada (arrastrá si querés afinar)';
         if (item.calle && !document.getElementById('mc-ed-calle')?.value) {
           MC_LIBRETA_EDITOR_STATE.calle = String(item.calle).trim();
           const cEl = document.getElementById('mc-ed-calle');
@@ -18567,8 +18782,8 @@
         }
       };
 
-      if (!Number.isFinite(Number(st.lat)) || !Number.isFinite(Number(st.lng))) {
-        showErr('Marcá primero la ubicación en el mapa.');
+      if (st.lat == null || st.lng == null || !Number.isFinite(Number(st.lat)) || !Number.isFinite(Number(st.lng)) || Number(st.lat) === 0 || Number(st.lng) === 0) {
+        showErr('Marcá primero la ubicación exacta de tu puerta en el mapa.');
         return;
       }
       if (!esCalleValidaUi(st.calle)) {

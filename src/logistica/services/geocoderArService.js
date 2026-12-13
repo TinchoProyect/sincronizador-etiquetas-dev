@@ -90,12 +90,13 @@ function normalizarQueryGeocoderAr(rawQuery = '') {
     let q = normalizarClausulaGranLaPlataYEntreCalles(rawQuery);
     if (!q) return '';
 
-    // La Plata / diagonales / abreviaturas habituales (preservando "Calle <N>" para Nominatim/Photon)
+    // La Plata / diagonales / esquinas / abreviaturas habituales (preservando "Calle <N>" para Nominatim/Photon)
     q = q
         .replace(/\b(?:diag|dg)\.?\s*/gi, 'Diagonal ')
         .replace(/\bav\.?\s+/gi, 'Avenida ')
         .replace(/\bbv\.?\s+/gi, 'Boulevard ')
         .replace(/\bpje\.?\s+/gi, 'Pasaje ')
+        .replace(/\b(?:esq\.?|esquina)\b/gi, ' y ')
         .replace(/\b(?:n[°ºo]|nro\.?)\s*(\d+)/gi, '$1')
         .replace(/\s+,/g, ',')
         .replace(/,\s*/g, ', ')
@@ -119,7 +120,7 @@ function construirQueryConCalleParaOsm(qNorm = '') {
     if (/^\d{1,3}(?:\s+bis)?(?:\s+\d{1,5}|\s+y\s+)/i.test(pp)) {
         pp = `Calle ${pp}`;
     }
-    pp = pp.replace(/\by\s+(\d{1,3})(?:\s+bis)?\b/i, 'y Calle $1');
+    pp = pp.replace(/\by\s+(\d{1,3}(?:\s+bis)?)\b/i, 'y Calle $1');
     partes[0] = pp;
     return partes.join(', ');
 }
@@ -213,7 +214,7 @@ async function geocodificarDireccionArgentina(query, opciones = {}) {
     const partePrincipalGeoref = construirPartePrincipalGeoref(partePrincipal);
     const partesResto = partes.slice(1);
     const partePrincipalNorm = normalizarTokenTextoGeo(partePrincipalGeoref);
-    const esEsquinaNumerada = /^\d{1,3}\s+y\s+\d{1,3}$/i.test(partePrincipalNorm);
+    const esEsquinaNumerada = /^\d{1,3}(?:\s+bis)?\s+y\s+\d{1,3}(?:\s+bis)?$/i.test(partePrincipalNorm);
     const esCalleNumeradaConAltura = /^(?:diagonal\s+|avenida\s+|boulevard\s+)?\d{1,3}(?:\s+bis)?\s+\d{2,5}$/i.test(partePrincipalNorm);
     const tieneAltura = /\b\d{1,5}\b/.test(partePrincipalGeoref) && !/^(diagonal\s+)?\d{1,3}$/i.test(partePrincipalGeoref) && !esEsquinaNumerada;
     const alturaMatch = partePrincipalGeoref.match(/\b(\d{2,5})$/);

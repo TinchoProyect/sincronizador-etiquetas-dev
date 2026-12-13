@@ -491,6 +491,43 @@ async function ejecutarMigracionPagosBancariosNodos(runner = null) {
             CREATE UNIQUE INDEX IF NOT EXISTS unq_nodos_cobro_pedido_mov
                 ON public.nodos_pedidos_cobros_banco(pedido_id, movimiento_bancario_id)
                 WHERE movimiento_bancario_id IS NOT NULL;
+
+            CREATE TABLE IF NOT EXISTS public.nodos_vecinos_reintegros (
+                id SERIAL PRIMARY KEY,
+                codigo_solicitud VARCHAR(32) NOT NULL UNIQUE,
+                nodo_id INTEGER NOT NULL REFERENCES public.nodos_maestro(id) ON DELETE CASCADE,
+                vecino_id INTEGER NOT NULL REFERENCES public.nodos_vecinos(id) ON DELETE CASCADE,
+                monto_solicitado NUMERIC(14,2) NOT NULL CHECK (monto_solicitado > 0),
+                cbu_cvu_destino VARCHAR(40),
+                alias_destino VARCHAR(120),
+                cuit_cuil_titular VARCHAR(24),
+                titular_cuenta_destino VARCHAR(180) NOT NULL,
+                cbu_origen_conocido VARCHAR(40),
+                cuit_origen_conocido VARCHAR(24),
+                titular_origen_conocido VARCHAR(180),
+                coincide_cuenta_origen BOOLEAN NOT NULL DEFAULT false,
+                estado VARCHAR(24) NOT NULL DEFAULT 'PENDIENTE'
+                    CHECK (estado IN ('PENDIENTE', 'COMPLETADO', 'RECHAZADO', 'CANCELADO')),
+                movimiento_vecino_cc_id INTEGER REFERENCES public.nodos_vecinos_movimientos_cc(id) ON DELETE SET NULL,
+                movimiento_bancario_id INTEGER REFERENCES public.fin_movimientos_bancarios(id) ON DELETE SET NULL,
+                movimiento_cc_factura_id BIGINT,
+                motivo_resolucion TEXT,
+                resuelto_por VARCHAR(120),
+                fecha_resolucion TIMESTAMPTZ,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_nodos_vec_reint_estado
+                ON public.nodos_vecinos_reintegros(estado, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_nodos_vec_reint_vecino
+                ON public.nodos_vecinos_reintegros(vecino_id, estado);
+            CREATE INDEX IF NOT EXISTS idx_nodos_vec_reint_mov_banco
+                ON public.nodos_vecinos_reintegros(movimiento_bancario_id)
+                WHERE movimiento_bancario_id IS NOT NULL;
+            CREATE UNIQUE INDEX IF NOT EXISTS unq_nodos_vec_reint_pendiente
+                ON public.nodos_vecinos_reintegros(vecino_id)
+                WHERE estado = 'PENDIENTE';
         `);
 
         // Backfill idempotente: pedidos históricos que ya figuraban conciliados antes de este módulo (solo transferencias reales)
@@ -2803,7 +2840,7 @@ async function desvincularMovimientoBancarioNodo(movimientoBancarioId, helpers =
         }
         const movBanco = movRes.rows[0];
 
-        const [cobrosRes, custRes] = await Promise.all([
+        const [cobrosRes, custRes, reintRes] = await Promise.all([
             client.query(
                 `SELECT cb.*, npv.codigo_pedido, npv.estado_operativo, npv.vecino_id AS ped_vecino_id,
                         npv.total_vecino, COALESCE(npv.saldo_favor_aplicado_lamda, 0)::numeric(14,2) AS saldo_favor_aplicado_lamda,
@@ -2830,10 +2867,22 @@ async function desvincularMovimientoBancarioNodo(movimientoBancarioId, helpers =
                    AND COALESCE(nvcc.es_simulacion, false) = false
                  FOR UPDATE OF nv`,
                 [refBanco]
+            ),
+            client.query(
+                `SELECT r.*, nv.nombre_completo,
+                        nm.nombre_marca, nm.codigo_bunker_cliente, nm.cliente_madre_bunker_id,
+                        nm.codigo_bunker_cliente_madre, COALESCE(nm.usar_cuenta_madre_unificada, false) AS usar_cuenta_madre_unificada
+                 FROM public.nodos_vecinos_reintegros r
+                 JOIN public.nodos_vecinos nv ON nv.id = r.vecino_id
+                 JOIN public.nodos_maestro nm ON nm.id = r.nodo_id
+                 WHERE r.movimiento_bancario_id = $1::int
+                   AND r.estado = 'COMPLETADO'
+                 FOR UPDATE OF r, nv`,
+                [movBancoId]
             )
         ]);
 
-        if (cobrosRes.rows.length === 0 && custRes.rows.length === 0) {
+        if (cobrosRes.rows.length === 0 && custRes.rows.length === 0 && reintRes.rows.length === 0) {
             const err = new Error(`El movimiento bancario #${movBancoId} no tiene vinculaciones activas en Tiendas Nodo.`);
             err.statusCode = 404;
             throw err;
@@ -2987,6 +3036,65 @@ async function desvincularMovimientoBancarioNodo(movimientoBancarioId, helpers =
             }
         }
 
+        // 2b. Revertir conciliación de débito de Reintegro a Saldo a Favor (devuelve solicitud a PENDIENTE / RESERVADO)
+        if (reintRes.rows.length > 0) {
+            for (const rRow of reintRes.rows) {
+                if (rRow.movimiento_cc_factura_id) {
+                    const delCcR = await client.query(
+                        `DELETE FROM public.factura_cuenta_corriente_movimientos
+                         WHERE id = $1::bigint
+                         RETURNING cuenta_corriente_id`,
+                        [rRow.movimiento_cc_factura_id]
+                    );
+                    delCcR.rows.forEach(r => { if (r.cuenta_corriente_id) ccsARecalcular.add(Number(r.cuenta_corriente_id)); });
+                }
+                const delCcRFallback = await client.query(
+                    `DELETE FROM public.factura_cuenta_corriente_movimientos
+                     WHERE tipo_comprobante = 'REINTEGRO_SALDO_FAVOR_VECINO_NODO'
+                       AND metadatos->>'movimiento_bancario_id' = $1::text
+                     RETURNING cuenta_corriente_id`,
+                    [String(movBancoId)]
+                );
+                delCcRFallback.rows.forEach(r => { if (r.cuenta_corriente_id) ccsARecalcular.add(Number(r.cuenta_corriente_id)); });
+
+                await client.query(
+                    `DELETE FROM public.nodos_movimientos_cta_cte
+                     WHERE tipo_movimiento = 'DEBITO_REINTEGRO_SALDO_FAVOR_VECINO'
+                       AND referencia_externa = $1`,
+                    [refBanco]
+                );
+
+                if (rRow.movimiento_vecino_cc_id) {
+                    await client.query(
+                        `UPDATE public.nodos_vecinos_movimientos_cc
+                         SET estado_imputacion = 'RESERVADO',
+                             referencia_externa = $2,
+                             concepto = $3
+                         WHERE id = $1::int`,
+                        [
+                            rRow.movimiento_vecino_cc_id,
+                            `REINTEGRO-SOL-${rRow.id}`,
+                            `Reserva por solicitud de reintegro bancario #${rRow.codigo_solicitud} (en trámite)`
+                        ]
+                    );
+                }
+
+                await client.query(
+                    `UPDATE public.nodos_vecinos_reintegros
+                     SET estado = 'PENDIENTE',
+                         movimiento_bancario_id = NULL,
+                         movimiento_cc_factura_id = NULL,
+                         resuelto_por = NULL,
+                         fecha_resolucion = NULL,
+                         motivo_resolucion = NULL,
+                         updated_at = NOW()
+                     WHERE id = $1::int`,
+                    [rRow.id]
+                );
+                vecinosARecalcular.add(Number(rRow.vecino_id));
+            }
+        }
+
         // 3. Recalcular cuentas corrientes Búnker y subcuentas de vecinos afectadas
         if (helpers.recalcularSaldosCuentaMadreBunker) {
             for (const ccId of ccsARecalcular) {
@@ -3006,6 +3114,7 @@ async function desvincularMovimientoBancarioNodo(movimientoBancarioId, helpers =
         delete metaPrev.canal_nodos;
         delete metaPrev.nodos_pedidos_codigos;
         delete metaPrev.nodos_custodia_vecinos;
+        delete metaPrev.nodos_reintegros_vecinos;
         await client.query(
             `UPDATE public.fin_movimientos_bancarios
              SET metadata_adicional = $2::jsonb
@@ -3047,7 +3156,7 @@ async function obtenerMapaVinculosYSugerenciasNodosParaMovimientos(movimientos =
     }
     const refsCustodia = movIds.map(id => `GALICIA-MOV-${id}`);
 
-    const [cobrosRes, custRes] = await Promise.all([
+    const [cobrosRes, custRes, reintVinRes] = await Promise.all([
         db.query(
             `SELECT cb.id, cb.movimiento_bancario_id, cb.pedido_id, cb.nodo_id, cb.vecino_id, cb.monto_aplicado,
                     npv.codigo_pedido, npv.vecino_nombre, npv.estado_operativo,
@@ -3076,6 +3185,20 @@ async function obtenerMapaVinculosYSugerenciasNodosParaMovimientos(movimientos =
                AND COALESCE(nvcc.es_simulacion, false) = false
              ORDER BY nvcc.id ASC`,
             [refsCustodia]
+        ),
+        db.query(
+            `SELECT r.id AS reintegro_id, r.codigo_solicitud, r.movimiento_bancario_id, r.nodo_id, r.vecino_id,
+                    r.monto_solicitado, r.titular_cuenta_destino,
+                    nv.codigo_vecino, nv.nombre_completo AS vecino_nombre,
+                    nm.slug AS nodo_slug, nm.nombre_marca AS nodo_marca,
+                    COALESCE(NULLIF(TRIM(nm.codigo_bunker_cliente_madre), ''), nm.codigo_bunker_cliente) AS cuenta_madre_codigo
+             FROM public.nodos_vecinos_reintegros r
+             JOIN public.nodos_vecinos nv ON nv.id = r.vecino_id
+             JOIN public.nodos_maestro nm ON nm.id = r.nodo_id
+             WHERE r.movimiento_bancario_id = ANY($1::int[])
+               AND r.estado = 'COMPLETADO'
+             ORDER BY r.id ASC`,
+            [movIds]
         )
     ]);
 
@@ -3129,11 +3252,115 @@ async function obtenerMapaVinculosYSugerenciasNodosParaMovimientos(movimientos =
         });
     }
 
+    for (const rv of reintVinRes.rows) {
+        const mid = Number(rv.movimiento_bancario_id);
+        mapaVinculos.set(mid, {
+            tipo: 'REINTEGRO_VECINO',
+            reintegro_id: Number(rv.reintegro_id),
+            codigo_solicitud: rv.codigo_solicitud,
+            nodo_id: Number(rv.nodo_id),
+            nodo_slug: rv.nodo_slug,
+            nodo_marca: rv.nodo_marca,
+            cuenta_madre_codigo: rv.cuenta_madre_codigo || null,
+            vecino_id: Number(rv.vecino_id),
+            codigo_vecino: rv.codigo_vecino || null,
+            vecino_nombre: rv.vecino_nombre || 'Comprador',
+            titular_cuenta_destino: rv.titular_cuenta_destino || '',
+            monto_aplicado: Number(rv.monto_solicitado || 0),
+            puede_desvincular: true
+        });
+    }
+
     const candidatosSug = movimientos.filter(m =>
         !m.cliente_id &&
         !mapaVinculos.has(Number(m.id)) &&
         Number(m.credito || 0) > 0.01
     );
+    const candidatosSugDebito = movimientos.filter(m =>
+        !m.cliente_id &&
+        !mapaVinculos.has(Number(m.id)) &&
+        Number(m.debito || 0) > 0.01 &&
+        Number(m.credito || 0) <= 0.01
+    );
+    if (candidatosSugDebito.length > 0) {
+        const reintPendRes = await db.query(
+            `SELECT r.*, nm.slug AS nodo_slug, nm.nombre_marca AS nodo_marca,
+                    COALESCE(nm.modo_prueba, false) AS nodo_modo_prueba,
+                    COALESCE(NULLIF(TRIM(nm.codigo_bunker_cliente_madre), ''), nm.codigo_bunker_cliente) AS cuenta_madre_codigo,
+                    nv.codigo_vecino, nv.nombre_completo AS vecino_nombre, nv.dni_cuil
+             FROM public.nodos_vecinos_reintegros r
+             JOIN public.nodos_maestro nm ON nm.id = r.nodo_id
+             JOIN public.nodos_vecinos nv ON nv.id = r.vecino_id
+             WHERE r.estado = 'PENDIENTE'
+               AND COALESCE(nm.activo, true) = true
+             ORDER BY r.created_at ASC`
+        );
+        if (reintPendRes.rows.length > 0) {
+            for (const mov of candidatosSugDebito) {
+                const mid = Number(mov.id);
+                const debito = Number(mov.debito || 0);
+                const ext = cuentasBancariasService.extraerDatosBancariosDeConcepto(mov.concepto, mov.cuit_extraido);
+                const cleanCuit = ext.cuit || (mov.cuit_extraido ? String(mov.cuit_extraido).replace(/\D+/g, '') : '');
+                const cleanCbu = ext.cbu || mov.metadata_adicional?.cbu_detectado || '';
+                const titular = ext.titular || mov.metadata_adicional?.nombre_entidad_ia || '';
+
+                let bestR = null;
+                let bestScore = 0;
+                let bestMotivo = '';
+                for (const r of reintPendRes.rows) {
+                    const montoR = Number(r.monto_solicitado || 0);
+                    if (Math.abs(debito - montoR) > 0.50) continue;
+                    let score = 58;
+                    const motivos = [`Importe exacto reintegro $${montoR.toLocaleString('es-AR')}`];
+                    const cbuDest = String(r.cbu_cvu_destino || '').replace(/\D+/g, '');
+                    const cuitDest = String(r.cuit_cuil_titular || r.cuit_origen_conocido || '').replace(/\D+/g, '');
+                    const dniVec = String(r.dni_cuil || '').replace(/\D+/g, '');
+                    if (cleanCbu && cbuDest && cleanCbu === cbuDest) {
+                        score += 45;
+                        motivos.push('CBU coincide');
+                    }
+                    if (cleanCuit && ((cuitDest && cleanCuit === cuitDest) || (dniVec.length >= 7 && cleanCuit.includes(dniVec)))) {
+                        score += 40;
+                        motivos.push('CUIT/DNI coincide');
+                    }
+                    const sim = Math.max(
+                        calcularSimilitudNombresBancarios(titular, r.titular_cuenta_destino),
+                        calcularSimilitudNombresBancarios(titular, r.vecino_nombre)
+                    );
+                    if (sim >= 0.65) {
+                        score += 30;
+                        motivos.push(`Titular coincide (${titular})`);
+                    }
+                    if (score > bestScore) {
+                        bestR = r;
+                        bestScore = score;
+                        bestMotivo = motivos.join(' · ');
+                    }
+                }
+                if (bestR && bestScore >= 58) {
+                    mapaSugerencias.set(mid, {
+                        modo: 'REINTEGRO_VECINO',
+                        reintegro_id: Number(bestR.id),
+                        codigo_solicitud: bestR.codigo_solicitud,
+                        nodo_id: Number(bestR.nodo_id),
+                        nodo_slug: bestR.nodo_slug,
+                        nodo_marca: bestR.nodo_marca,
+                        nodo_modo_prueba: Boolean(bestR.nodo_modo_prueba),
+                        cuenta_madre_codigo: bestR.cuenta_madre_codigo || null,
+                        vecino_id: Number(bestR.vecino_id),
+                        codigo_vecino: bestR.codigo_vecino || null,
+                        vecino_nombre: bestR.vecino_nombre,
+                        titular_cuenta_destino: bestR.titular_cuenta_destino,
+                        cbu_cvu_destino: bestR.cbu_cvu_destino || null,
+                        alias_destino: bestR.alias_destino || null,
+                        monto_solicitado: Number(bestR.monto_solicitado || 0),
+                        puntaje: bestScore,
+                        motivo: bestMotivo
+                    });
+                }
+            }
+        }
+    }
     if (candidatosSug.length === 0) {
         return { vinculos: mapaVinculos, sugerencias: mapaSugerencias };
     }
@@ -3353,12 +3580,802 @@ async function obtenerMapaVinculosYSugerenciasNodosParaMovimientos(movimientos =
 }
 
 /**
+ * Obtiene la cuenta bancaria origen aprendida más reciente de un vecino dentro de un Nodo
+ * (para prellenar y auditar solicitudes de reintegro de saldo real a favor).
+ */
+async function obtenerCuentaOrigenSugeridaVecinoTx(client, vecinoId, nodoId) {
+    const vid = Number(vecinoId || 0);
+    const nid = Number(nodoId || 0);
+    if (!Number.isInteger(vid) || vid <= 0) {
+        return { cbu_origen: '', cuit_origen: '', titular_origen: '' };
+    }
+
+    const aliasRes = await client.query(
+        `SELECT cuit_cuil_origen, cbu_cvu_origen, titular_normalizado
+         FROM public.nodos_alias_vecinos_aprendidos
+         WHERE vecino_id = $1::int
+           AND ($2::int <= 0 OR nodo_id = $2::int)
+         ORDER BY usos_confirmados DESC, updated_at DESC, id DESC
+         LIMIT 1`,
+        [vid, nid]
+    );
+    let cbuOrigen = String(aliasRes.rows[0]?.cbu_cvu_origen || '').replace(/\D+/g, '');
+    let cuitOrigen = String(aliasRes.rows[0]?.cuit_cuil_origen || '').replace(/\D+/g, '');
+    let titularOrigen = String(aliasRes.rows[0]?.titular_normalizado || '').trim();
+
+    if (!cbuOrigen || !cuitOrigen) {
+        const movCredRes = await client.query(
+            `SELECT referencia_externa
+             FROM public.nodos_vecinos_movimientos_cc
+             WHERE vecino_id = $1::int
+               AND tipo_movimiento = 'CREDITO_SALDO_FAVOR_BANCO'
+               AND COALESCE(estado_imputacion, 'APLICADO') = 'APLICADO'
+               AND COALESCE(es_simulacion, false) = false
+               AND referencia_externa ~ '^GALICIA-MOV-[0-9]+$'
+             ORDER BY id DESC
+             LIMIT 1`,
+            [vid]
+        );
+        const mRef = String(movCredRes.rows[0]?.referencia_externa || '').match(/^GALICIA-MOV-(\d+)$/);
+        if (mRef) {
+            const movBancoRes = await client.query(
+                `SELECT concepto, cuit_extraido, metadata_adicional
+                 FROM public.fin_movimientos_bancarios
+                 WHERE id = $1::int
+                 LIMIT 1`,
+                [Number(mRef[1])]
+            );
+            if (movBancoRes.rows.length > 0) {
+                const mb = movBancoRes.rows[0];
+                const ext = cuentasBancariasService.extraerDatosBancariosDeConcepto(mb.concepto, mb.cuit_extraido);
+                if (!cuitOrigen) {
+                    cuitOrigen = String(ext.cuit || mb.cuit_extraido || '').replace(/\D+/g, '');
+                }
+                if (!cbuOrigen) {
+                    cbuOrigen = String(ext.cbu || mb.metadata_adicional?.cbu_detectado || '').replace(/\D+/g, '');
+                }
+                if (!titularOrigen) {
+                    titularOrigen = normalizarTextoComparacionBancaria(ext.titular || mb.metadata_adicional?.nombre_entidad_ia || '');
+                }
+            }
+        }
+    }
+
+    return {
+        cbu_origen: cbuOrigen || '',
+        cuit_origen: cuitOrigen || '',
+        titular_origen: titularOrigen || ''
+    };
+}
+
+function _evaluarCoincidenciaCuentaOrigenReintegro(dest = {}, orig = {}) {
+    const cbuDest = String(dest.cbu || '').replace(/\D+/g, '');
+    const cuitDest = String(dest.cuit || '').replace(/\D+/g, '');
+    const cbuOrig = String(orig.cbu_origen || '').replace(/\D+/g, '');
+    const cuitOrig = String(orig.cuit_origen || '').replace(/\D+/g, '');
+    if (cbuOrig.length === 22 && cbuDest.length === 22 && cbuOrig === cbuDest) return true;
+    if (cuitOrig.length === 11 && cuitDest.length === 11 && cuitOrig === cuitDest) return true;
+    return false;
+}
+
+/**
+ * Permite al cliente final autenticado solicitar el reintegro bancario del 100% de su Saldo Real a Favor,
+ * reservando de inmediato el monto (`RESERVADO`) para impedir doble gasto en Checkout sin debitar aún Cuenta Madre.
+ */
+async function solicitarReintegroSaldoFavorVecino(payload = {}, helpers = {}) {
+    await asegurarEsquemaPagosBancariosNodos();
+
+    const vecinoId = Number(payload.vecino_id || 0);
+    const nodoId = Number(payload.nodo_id || 0);
+    if (!Number.isInteger(vecinoId) || vecinoId <= 0) {
+        const err = new Error('Identificador de cliente inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const cbuRaw = String(payload.cbu_cvu_destino || '').replace(/\D+/g, '');
+    const aliasRaw = String(payload.alias_destino || '').trim();
+    const cuitRaw = String(payload.cuit_cuil_titular || '').replace(/\D+/g, '');
+    const titularRaw = String(payload.titular_cuenta_destino || '').trim().replace(/\s+/g, ' ').slice(0, 180);
+
+    if (!cbuRaw && !aliasRaw) {
+        const err = new Error('Ingresá tu CBU/CVU (22 dígitos) o tu Alias bancario destino.');
+        err.statusCode = 400;
+        throw err;
+    }
+    if (cbuRaw && cbuRaw.length !== 22) {
+        const err = new Error('El CBU/CVU debe tener exactamente 22 dígitos numéricos.');
+        err.statusCode = 400;
+        throw err;
+    }
+    if (aliasRaw && !/^[a-zA-Z0-9.\-]{6,40}$/.test(aliasRaw)) {
+        const err = new Error('El Alias bancario debe tener entre 6 y 40 caracteres válidos (letras, números, punto o guion).');
+        err.statusCode = 400;
+        throw err;
+    }
+    if (cuitRaw && cuitRaw.length !== 11) {
+        const err = new Error('El CUIT/CUIL debe tener exactamente 11 dígitos numéricos.');
+        err.statusCode = 400;
+        throw err;
+    }
+    if (!titularRaw || titularRaw.length < 3) {
+        const err = new Error('Indicá el nombre completo del titular de la cuenta destino.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+
+        const vecRes = await client.query(
+            `SELECT nv.*, nm.nombre_marca, nm.slug AS nodo_slug, COALESCE(nm.activo, true) AS nodo_activo
+             FROM public.nodos_vecinos nv
+             JOIN public.nodos_maestro nm ON nm.id = nv.nodo_id
+             WHERE nv.id = $1::int
+               AND ($2::int <= 0 OR nv.nodo_id = $2::int)
+             FOR UPDATE OF nv`,
+            [vecinoId, nodoId]
+        );
+        if (vecRes.rows.length === 0) {
+            const err = new Error('Cuenta vecinal no encontrada.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const vec = vecRes.rows[0];
+        if (vec.activo === false || vec.nodo_activo === false) {
+            const err = new Error('La cuenta o la tienda no se encuentra activa.');
+            err.statusCode = 409;
+            throw err;
+        }
+        if (!vec.telefono_verificado_at) {
+            const err = new Error('Validá tu WhatsApp con el código OTP antes de solicitar un reintegro bancario.');
+            err.statusCode = 403;
+            err.code = 'OTP_REQUERIDO';
+            throw err;
+        }
+
+        const pendRes = await client.query(
+            `SELECT id, codigo_solicitud FROM public.nodos_vecinos_reintegros
+             WHERE vecino_id = $1::int AND estado = 'PENDIENTE'
+             LIMIT 1 FOR UPDATE`,
+            [vec.id]
+        );
+        if (pendRes.rows.length > 0) {
+            const err = new Error(`Ya tenés una solicitud de reintegro en trámite (${pendRes.rows[0].codigo_solicitud}).`);
+            err.statusCode = 409;
+            err.code = 'REINTEGRO_YA_PENDIENTE';
+            throw err;
+        }
+
+        if (helpers.recalcularSaldoSubcuentaVecino) {
+            await helpers.recalcularSaldoSubcuentaVecino(client, vec.id);
+        }
+        const vecPostRec = await client.query(
+            'SELECT COALESCE(saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda FROM public.nodos_vecinos WHERE id = $1::int',
+            [vec.id]
+        );
+        const montoReint = Number(vecPostRec.rows[0]?.saldo_custodia_lamda || 0);
+        if (!Number.isFinite(montoReint) || montoReint <= 0.01) {
+            const err = new Error('No tenés saldo real disponible para solicitar un reintegro.');
+            err.statusCode = 400;
+            err.code = 'SIN_SALDO_REINTEGRABLE';
+            throw err;
+        }
+
+        const origSug = await obtenerCuentaOrigenSugeridaVecinoTx(client, vec.id, vec.nodo_id);
+        const coincideOrigen = _evaluarCoincidenciaCuentaOrigenReintegro(
+            { cbu: cbuRaw, cuit: cuitRaw },
+            origSug
+        );
+
+        const insMovVec = await client.query(
+            `INSERT INTO public.nodos_vecinos_movimientos_cc (
+                nodo_id, vecino_id, pedido_vecino_id, lote_canasto_id,
+                tipo_movimiento, naturaleza, monto, saldo_resultante,
+                medio_pago, custodia_origen, estado_imputacion, concepto, referencia_externa, es_simulacion
+             ) VALUES ($1, $2, NULL, NULL, 'DEBITO_REINTEGRO_SALDO_FAVOR_BANCO', 'DEBITO', $3, 0, 'TRANSFERENCIA', 'LAMDA', 'RESERVADO', $4, NULL, false)
+             RETURNING id`,
+            [
+                vec.nodo_id,
+                vec.id,
+                montoReint,
+                `Reserva por solicitud de reintegro bancario (${titularRaw})`
+            ]
+        );
+        const movVecCcId = Number(insMovVec.rows[0].id);
+
+        const codTemp = `REINT-TMP-${vec.id}-${Date.now()}`;
+        const insReint = await client.query(
+            `INSERT INTO public.nodos_vecinos_reintegros (
+                codigo_solicitud, nodo_id, vecino_id, monto_solicitado,
+                cbu_cvu_destino, alias_destino, cuit_cuil_titular, titular_cuenta_destino,
+                cbu_origen_conocido, cuit_origen_conocido, titular_origen_conocido, coincide_cuenta_origen,
+                estado, movimiento_vecino_cc_id
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'PENDIENTE', $13)
+             RETURNING *`,
+            [
+                codTemp,
+                vec.nodo_id,
+                vec.id,
+                montoReint,
+                cbuRaw || null,
+                aliasRaw || null,
+                cuitRaw || null,
+                titularRaw,
+                origSug.cbu_origen || null,
+                origSug.cuit_origen || null,
+                origSug.titular_origen || null,
+                coincideOrigen,
+                movVecCcId
+            ]
+        );
+        const reintId = Number(insReint.rows[0].id);
+        const codigoSolicitud = `REINT-${1000 + reintId}`;
+
+        const reintUpd = await client.query(
+            `UPDATE public.nodos_vecinos_reintegros
+             SET codigo_solicitud = $2, updated_at = NOW()
+             WHERE id = $1::int
+             RETURNING *`,
+            [reintId, codigoSolicitud]
+        );
+        await client.query(
+            `UPDATE public.nodos_vecinos_movimientos_cc
+             SET referencia_externa = $2,
+                 concepto = $3
+             WHERE id = $1::int`,
+            [
+                movVecCcId,
+                `REINTEGRO-SOL-${reintId}`,
+                `Reserva por solicitud de reintegro bancario #${codigoSolicitud}`
+            ]
+        );
+
+        let saldoActualPost = Number(vec.saldo_actual || 0);
+        if (helpers.recalcularSaldoSubcuentaVecino) {
+            saldoActualPost = await helpers.recalcularSaldoSubcuentaVecino(client, vec.id);
+        }
+
+        await client.query('COMMIT');
+        return {
+            ok: true,
+            solicitud: {
+                ...reintUpd.rows[0],
+                id: reintId,
+                nodo_id: Number(vec.nodo_id),
+                vecino_id: Number(vec.id),
+                monto_solicitado: montoReint,
+                coincide_cuenta_origen: coincideOrigen
+            },
+            saldo_custodia_lamda: 0,
+            saldo_actual: Number(saldoActualPost || 0)
+        };
+    } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
+/**
+ * Permite al cliente cancelar su solicitud de reintegro mientras siga PENDIENTE,
+ * liberando de inmediato los fondos reservados hacia `saldo_custodia_lamda`.
+ */
+async function cancelarSolicitudReintegroVecino(reintegroId, vecinoId, helpers = {}) {
+    await asegurarEsquemaPagosBancariosNodos();
+
+    const rid = Number(reintegroId || 0);
+    const vid = Number(vecinoId || 0);
+    if (!Number.isInteger(rid) || rid <= 0 || !Number.isInteger(vid) || vid <= 0) {
+        const err = new Error('Solicitud de reintegro inválida.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+        const reintRes = await client.query(
+            `SELECT * FROM public.nodos_vecinos_reintegros
+             WHERE id = $1::int AND vecino_id = $2::int
+             FOR UPDATE`,
+            [rid, vid]
+        );
+        if (reintRes.rows.length === 0) {
+            const err = new Error('Solicitud de reintegro no encontrada.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const reint = reintRes.rows[0];
+        if (String(reint.estado || '').toUpperCase() !== 'PENDIENTE') {
+            const err = new Error(`No podés cancelar una solicitud en estado ${reint.estado}.`);
+            err.statusCode = 409;
+            err.code = 'REINTEGRO_NO_CANCELABLE';
+            throw err;
+        }
+
+        await client.query(
+            `UPDATE public.nodos_vecinos_reintegros
+             SET estado = 'CANCELADO',
+                 motivo_resolucion = 'Cancelado por el cliente antes de la transferencia',
+                 resuelto_por = 'Cliente Final',
+                 fecha_resolucion = NOW(),
+                 updated_at = NOW()
+             WHERE id = $1::int`,
+            [rid]
+        );
+        if (reint.movimiento_vecino_cc_id) {
+            await client.query(
+                `UPDATE public.nodos_vecinos_movimientos_cc
+                 SET estado_imputacion = 'REVERTIDO'
+                 WHERE id = $1::int`,
+                [reint.movimiento_vecino_cc_id]
+            );
+        }
+
+        if (helpers.recalcularSaldoSubcuentaVecino) {
+            await helpers.recalcularSaldoSubcuentaVecino(client, vid);
+        }
+        const vecRes = await client.query(
+            'SELECT COALESCE(saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda, COALESCE(saldo_actual, 0)::numeric(14,2) AS saldo_actual FROM public.nodos_vecinos WHERE id = $1::int',
+            [vid]
+        );
+        await client.query('COMMIT');
+
+        return {
+            ok: true,
+            reintegro_id: rid,
+            codigo_solicitud: reint.codigo_solicitud,
+            estado: 'CANCELADO',
+            saldo_custodia_lamda: Number(vecRes.rows[0]?.saldo_custodia_lamda || 0),
+            saldo_actual: Number(vecRes.rows[0]?.saldo_actual || 0)
+        };
+    } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
+/**
+ * Listado de solicitudes de reintegro para Administración (`/clientes-nodos`).
+ */
+async function listarSolicitudesReintegroAdmin(filtros = {}) {
+    await asegurarEsquemaPagosBancariosNodos();
+
+    const estadoFiltro = String(filtros.estado || 'PENDIENTE').trim().toUpperCase();
+    const nodoIdFiltro = Number(filtros.nodo_id || 0);
+    const params = [];
+    const conds = ['COALESCE(nm.activo, true) = true'];
+    if (estadoFiltro && estadoFiltro !== 'TODAS' && estadoFiltro !== 'ALL') {
+        params.push(estadoFiltro);
+        conds.push(`r.estado = $${params.length}`);
+    }
+    if (Number.isInteger(nodoIdFiltro) && nodoIdFiltro > 0) {
+        params.push(nodoIdFiltro);
+        conds.push(`r.nodo_id = $${params.length}::int`);
+    }
+
+    const [itemsRes, statsRes] = await Promise.all([
+        db.query(
+            `SELECT r.*,
+                    nm.slug AS nodo_slug, nm.nombre_marca AS nodo_marca,
+                    COALESCE(nm.modo_prueba, false) AS nodo_modo_prueba,
+                    COALESCE(NULLIF(TRIM(nm.codigo_bunker_cliente_madre), ''), nm.codigo_bunker_cliente) AS cuenta_madre_codigo,
+                    nv.codigo_vecino, nv.nombre_completo AS vecino_nombre,
+                    nv.telefono_whatsapp AS vecino_telefono, nv.dni_cuil AS vecino_dni_cuil,
+                    COALESCE(nv.saldo_actual, 0)::numeric(14,2) AS saldo_actual_vecino,
+                    COALESCE(nv.saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda
+             FROM public.nodos_vecinos_reintegros r
+             JOIN public.nodos_maestro nm ON nm.id = r.nodo_id
+             JOIN public.nodos_vecinos nv ON nv.id = r.vecino_id
+             WHERE ${conds.join(' AND ')}
+             ORDER BY CASE WHEN r.estado = 'PENDIENTE' THEN 0 ELSE 1 END, r.created_at ASC, r.id ASC
+             LIMIT 250`,
+            params
+        ),
+        db.query(
+            `SELECT
+                COUNT(*) FILTER (WHERE estado = 'PENDIENTE')::int AS pendientes,
+                COUNT(*) FILTER (WHERE estado = 'COMPLETADO')::int AS completados,
+                COUNT(*) FILTER (WHERE estado = 'RECHAZADO')::int AS rechazados,
+                COUNT(*) FILTER (WHERE estado = 'CANCELADO')::int AS cancelados,
+                COALESCE(SUM(monto_solicitado) FILTER (WHERE estado = 'PENDIENTE'), 0)::numeric(14,2) AS total_monto_pendiente,
+                COUNT(*) FILTER (WHERE estado = 'PENDIENTE' AND coincide_cuenta_origen = false)::int AS alertas_cuenta_distinta
+             FROM public.nodos_vecinos_reintegros`
+        )
+    ]);
+
+    const s = statsRes.rows[0] || {};
+    return {
+        ok: true,
+        items: itemsRes.rows.map(r => ({
+            ...r,
+            id: Number(r.id),
+            nodo_id: Number(r.nodo_id),
+            vecino_id: Number(r.vecino_id),
+            monto_solicitado: Number(r.monto_solicitado || 0),
+            saldo_actual_vecino: Number(r.saldo_actual_vecino || 0),
+            saldo_custodia_lamda: Number(r.saldo_custodia_lamda || 0),
+            nodo_modo_prueba: Boolean(r.nodo_modo_prueba),
+            coincide_cuenta_origen: Boolean(r.coincide_cuenta_origen)
+        })),
+        resumen: {
+            pendientes: Number(s.pendientes || 0),
+            completados: Number(s.completados || 0),
+            rechazados: Number(s.rechazados || 0),
+            cancelados: Number(s.cancelados || 0),
+            total_monto_pendiente: Number(s.total_monto_pendiente || 0),
+            alertas_cuenta_distinta: Number(s.alertas_cuenta_distinta || 0)
+        }
+    };
+}
+
+/**
+ * Rechazo administrativo de una solicitud de reintegro PENDIENTE: revierte la reserva y devuelve el saldo disponible al cliente.
+ */
+async function rechazarSolicitudReintegroAdmin(reintegroId, payload = {}, helpers = {}) {
+    await asegurarEsquemaPagosBancariosNodos();
+
+    const rid = Number(reintegroId || 0);
+    const motivo = String(payload.motivo || payload.motivo_resolucion || '').trim();
+    const responsable = String(payload.responsable || 'Administración LAMDA').trim().slice(0, 120);
+    if (!Number.isInteger(rid) || rid <= 0) {
+        const err = new Error('Solicitud de reintegro inválida.');
+        err.statusCode = 400;
+        throw err;
+    }
+    if (motivo.length < 4) {
+        const err = new Error('Indicá un motivo claro del rechazo (mínimo 4 caracteres).');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+        const reintRes = await client.query(
+            `SELECT * FROM public.nodos_vecinos_reintegros WHERE id = $1::int FOR UPDATE`,
+            [rid]
+        );
+        if (reintRes.rows.length === 0) {
+            const err = new Error('Solicitud de reintegro no encontrada.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const reint = reintRes.rows[0];
+        if (String(reint.estado || '').toUpperCase() !== 'PENDIENTE') {
+            const err = new Error(`La solicitud ${reint.codigo_solicitud} ya se encuentra en estado ${reint.estado}.`);
+            err.statusCode = 409;
+            err.code = 'REINTEGRO_NO_PENDIENTE';
+            throw err;
+        }
+
+        await client.query(
+            `UPDATE public.nodos_vecinos_reintegros
+             SET estado = 'RECHAZADO',
+                 motivo_resolucion = $2,
+                 resuelto_por = $3,
+                 fecha_resolucion = NOW(),
+                 updated_at = NOW()
+             WHERE id = $1::int`,
+            [rid, motivo, responsable]
+        );
+        if (reint.movimiento_vecino_cc_id) {
+            await client.query(
+                `UPDATE public.nodos_vecinos_movimientos_cc
+                 SET estado_imputacion = 'REVERTIDO'
+                 WHERE id = $1::int`,
+                [reint.movimiento_vecino_cc_id]
+            );
+        }
+
+        if (helpers.recalcularSaldoSubcuentaVecino) {
+            await helpers.recalcularSaldoSubcuentaVecino(client, reint.vecino_id);
+        }
+        const vecRes = await client.query(
+            'SELECT COALESCE(saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda, COALESCE(saldo_actual, 0)::numeric(14,2) AS saldo_actual FROM public.nodos_vecinos WHERE id = $1::int',
+            [reint.vecino_id]
+        );
+
+        await client.query('COMMIT');
+        return {
+            ok: true,
+            reintegro_id: rid,
+            codigo_solicitud: reint.codigo_solicitud,
+            estado: 'RECHAZADO',
+            motivo_resolucion: motivo,
+            saldo_custodia_lamda: Number(vecRes.rows[0]?.saldo_custodia_lamda || 0),
+            saldo_actual: Number(vecRes.rows[0]?.saldo_actual || 0)
+        };
+    } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
+/**
+ * Concilia un movimiento bancario de DEBITO / EGRESO (`debito > 0`) contra una solicitud de reintegro PENDIENTE:
+ * impacta DEBITO en Cuenta Madre unificada (neteando el CREDITO original a $0,00), asienta libro de Nodos,
+ * confirma el movimiento de subcuenta del vecino (RESERVADO -> APLICADO) y marca la solicitud COMPLETADO.
+ */
+async function conciliarDebitoBancarioAReintegroVecino(payload = {}, helpers = {}) {
+    await asegurarEsquemaPagosBancariosNodos();
+
+    const movBancoId = Number(payload.movimiento_bancario_id || 0);
+    const reintegroId = Number(payload.reintegro_id || 0);
+    const responsable = String(payload.responsable || 'Cuentas Bancarias LAMDA').trim().slice(0, 120);
+
+    if (!Number.isInteger(movBancoId) || movBancoId <= 0) {
+        const err = new Error('Identificador de movimiento bancario inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+    if (!Number.isInteger(reintegroId) || reintegroId <= 0) {
+        const err = new Error('Indicá la solicitud de reintegro a conciliar.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+
+        const movRes = await client.query(
+            `SELECT * FROM public.fin_movimientos_bancarios WHERE id = $1::int FOR UPDATE`,
+            [movBancoId]
+        );
+        if (movRes.rows.length === 0) {
+            const err = new Error(`Movimiento bancario #${movBancoId} no encontrado.`);
+            err.statusCode = 404;
+            throw err;
+        }
+        const movBanco = movRes.rows[0];
+        const debitoMov = Number(movBanco.debito || 0);
+        const creditoMov = Number(movBanco.credito || 0);
+        if (debitoMov <= 0.01 || creditoMov > 0.01) {
+            const err = new Error('Solo se pueden conciliar egresos/débitos bancarios (`debito > 0`) contra reintegros.');
+            err.statusCode = 400;
+            throw err;
+        }
+        if (movBanco.cliente_id) {
+            const err = new Error(`El movimiento bancario #${movBancoId} ya se encuentra vinculado a un cliente B2B en Cuentas Bancarias.`);
+            err.statusCode = 409;
+            err.code = 'MOVIMIENTO_YA_VINCULADO_B2B';
+            throw err;
+        }
+
+        const yaUsadoReintRes = await client.query(
+            `SELECT id, codigo_solicitud FROM public.nodos_vecinos_reintegros
+             WHERE movimiento_bancario_id = $1::int AND estado = 'COMPLETADO'
+             LIMIT 1`,
+            [movBancoId]
+        );
+        if (yaUsadoReintRes.rows.length > 0) {
+            const err = new Error(`Este débito bancario ya fue vinculado al reintegro ${yaUsadoReintRes.rows[0].codigo_solicitud}.`);
+            err.statusCode = 409;
+            err.code = 'MOVIMIENTO_YA_VINCULADO_NODO';
+            throw err;
+        }
+
+        const reintRes = await client.query(
+            `SELECT r.*,
+                    nm.slug AS nodo_slug, nm.nombre_marca, nm.codigo_bunker_cliente,
+                    nm.cliente_madre_bunker_id, nm.codigo_bunker_cliente_madre,
+                    COALESCE(nm.usar_cuenta_madre_unificada, false) AS usar_cuenta_madre_unificada,
+                    COALESCE(nm.modo_prueba, false) AS nodo_modo_prueba,
+                    nv.codigo_vecino, nv.nombre_completo AS vecino_nombre
+             FROM public.nodos_vecinos_reintegros r
+             JOIN public.nodos_maestro nm ON nm.id = r.nodo_id
+             JOIN public.nodos_vecinos nv ON nv.id = r.vecino_id
+             WHERE r.id = $1::int
+             FOR UPDATE OF r, nv`,
+            [reintegroId]
+        );
+        if (reintRes.rows.length === 0) {
+            const err = new Error('Solicitud de reintegro no encontrada.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const reint = reintRes.rows[0];
+        if (String(reint.estado || '').toUpperCase() !== 'PENDIENTE') {
+            const err = new Error(`La solicitud ${reint.codigo_solicitud} ya fue procesada (${reint.estado}).`);
+            err.statusCode = 409;
+            err.code = 'REINTEGRO_NO_PENDIENTE';
+            throw err;
+        }
+
+        const montoReint = Number(reint.monto_solicitado || 0);
+        if (Math.abs(debitoMov - montoReint) > 0.50) {
+            const err = new Error(
+                `El importe del débito bancario ($${debitoMov.toLocaleString('es-AR')}) no coincide 1:1 con el reintegro solicitado ($${montoReint.toLocaleString('es-AR')}).`
+            );
+            err.statusCode = 400;
+            err.code = 'MONTO_REINTEGRO_NO_COINCIDE';
+            throw err;
+        }
+
+        const codigoVecino = reint.codigo_vecino || `VEC-${String(reint.nodo_id).padStart(2, '0')}-${String(reint.vecino_id).padStart(4, '0')}`;
+        const referenciaBanco = `GALICIA-MOV-${movBancoId}`;
+
+        // 1. Impactar DEBITO en Cuenta Madre Unificada (o subcuenta operativa del Nodo) neteando el CREDITO previo
+        let movCcFacturaId = null;
+        let saldoResultanteCc = 0;
+        let destCc = { ccId: null, usaCuentaMadreUnificada: false, codigoBunkerDestino: reint.codigo_bunker_cliente || null };
+        if (helpers.resolverCuentaContableOperativaNodo && helpers.recalcularSaldosCuentaMadreBunker) {
+            destCc = await helpers.resolverCuentaContableOperativaNodo(client, {
+                nodo_id: reint.nodo_id,
+                nombre_marca: reint.nombre_marca,
+                codigo_bunker_cliente: reint.codigo_bunker_cliente,
+                cliente_madre_bunker_id: reint.cliente_madre_bunker_id,
+                codigo_bunker_cliente_madre: reint.codigo_bunker_cliente_madre,
+                usar_cuenta_madre_unificada: reint.usar_cuenta_madre_unificada
+            });
+            if (destCc.ccId) {
+                const descBase = `Reintegro Saldo a Favor ${reint.codigo_solicitud} a ${reint.vecino_nombre} (${codigoVecino} · Titular: ${reint.titular_cuenta_destino}) [MovBanco #${movBancoId}]`;
+                const descCc = destCc.usaCuentaMadreUnificada
+                    ? agregarReferenciaNodoADescripcion(descBase, reint.nombre_marca)
+                    : descBase;
+                const insMovCc = await client.query(
+                    `INSERT INTO public.factura_cuenta_corriente_movimientos (
+                        cuenta_corriente_id, tipo_movimiento, monto, saldo_resultante,
+                        tipo_comprobante, comprobante_id, descripcion, fecha_movimiento,
+                        creado_en, metadatos
+                     ) VALUES ($1, 'DEBITO', $2, 0, 'REINTEGRO_SALDO_FAVOR_VECINO_NODO', NULL, $3, NOW(), NOW(), $4)
+                     RETURNING id`,
+                    [
+                        destCc.ccId,
+                        montoReint,
+                        descCc,
+                        JSON.stringify({
+                            tipo: 'REINTEGRO_SALDO_FAVOR_VECINO',
+                            reintegro_id: Number(reint.id),
+                            codigo_solicitud: reint.codigo_solicitud,
+                            movimiento_bancario_id: movBancoId,
+                            nodo_id: Number(reint.nodo_id),
+                            nodo_marca: reint.nombre_marca,
+                            vecino_id: Number(reint.vecino_id),
+                            codigo_vecino: codigoVecino,
+                            vecino_nombre: reint.vecino_nombre,
+                            titular_cuenta_destino: reint.titular_cuenta_destino,
+                            cbu_cvu_destino: reint.cbu_cvu_destino || null,
+                            alias_destino: reint.alias_destino || null,
+                            usa_cuenta_madre_unificada: destCc.usaCuentaMadreUnificada,
+                            codigo_bunker_cuenta_impactada: destCc.codigoBunkerDestino,
+                            monto_tramo: montoReint,
+                            referencia: referenciaBanco,
+                            responsable
+                        })
+                    ]
+                );
+                movCcFacturaId = Number(insMovCc.rows[0].id);
+                saldoResultanteCc = await helpers.recalcularSaldosCuentaMadreBunker(client, destCc.ccId);
+            }
+        }
+
+        // 2. Asiento en libro auxiliar de Nodos (DEBITO signo = +1)
+        await client.query(
+            `INSERT INTO public.nodos_movimientos_cta_cte (
+                nodo_id, lote_canasto_id, pedido_vecino_id, tipo_movimiento, signo,
+                monto, saldo_resultante, concepto, referencia_externa, es_simulacion
+             ) VALUES ($1, NULL, NULL, 'DEBITO_REINTEGRO_SALDO_FAVOR_VECINO', 1, $2, $3, $4, $5, false)`,
+            [
+                reint.nodo_id,
+                montoReint,
+                saldoResultanteCc,
+                `Reintegro bancario ${reint.codigo_solicitud} emitido a ${reint.vecino_nombre} (${codigoVecino})`,
+                referenciaBanco
+            ]
+        );
+
+        // 3. Confirmar reserva en subcuenta del vecino (`RESERVADO -> APLICADO`)
+        if (reint.movimiento_vecino_cc_id) {
+            await client.query(
+                `UPDATE public.nodos_vecinos_movimientos_cc
+                 SET estado_imputacion = 'APLICADO',
+                     referencia_externa = $2,
+                     concepto = $3
+                 WHERE id = $1::int`,
+                [
+                    reint.movimiento_vecino_cc_id,
+                    referenciaBanco,
+                    `Reintegro bancario transferido (${reint.codigo_solicitud} · ${reint.titular_cuenta_destino})`
+                ]
+            );
+        } else {
+            await client.query(
+                `INSERT INTO public.nodos_vecinos_movimientos_cc (
+                    nodo_id, vecino_id, pedido_vecino_id, lote_canasto_id,
+                    tipo_movimiento, naturaleza, monto, saldo_resultante,
+                    medio_pago, custodia_origen, estado_imputacion, concepto, referencia_externa, es_simulacion
+                 ) VALUES ($1, $2, NULL, NULL, 'DEBITO_REINTEGRO_SALDO_FAVOR_BANCO', 'DEBITO', $3, 0, 'TRANSFERENCIA', 'LAMDA', 'APLICADO', $4, $5, false)`,
+                [
+                    reint.nodo_id,
+                    reint.vecino_id,
+                    montoReint,
+                    `Reintegro bancario transferido (${reint.codigo_solicitud})`,
+                    referenciaBanco
+                ]
+            );
+        }
+
+        let saldoActualPost = 0;
+        if (helpers.recalcularSaldoSubcuentaVecino) {
+            saldoActualPost = await helpers.recalcularSaldoSubcuentaVecino(client, reint.vecino_id);
+        }
+
+        await client.query(
+            `UPDATE public.nodos_vecinos_reintegros
+             SET estado = 'COMPLETADO',
+                 movimiento_bancario_id = $2,
+                 movimiento_cc_factura_id = $3,
+                 resuelto_por = $4,
+                 motivo_resolucion = COALESCE(motivo_resolucion, 'Transferencia bancaria conciliada desde Cuentas Bancarias'),
+                 fecha_resolucion = NOW(),
+                 updated_at = NOW()
+             WHERE id = $1::int`,
+            [reint.id, movBancoId, movCcFacturaId, responsable]
+        );
+
+        const metaPrev = (movBanco.metadata_adicional && typeof movBanco.metadata_adicional === 'object')
+            ? { ...movBanco.metadata_adicional }
+            : {};
+        metaPrev.canal_nodos = true;
+        const arrReint = Array.isArray(metaPrev.nodos_reintegros_vecinos) ? metaPrev.nodos_reintegros_vecinos : [];
+        arrReint.push({
+            reintegro_id: Number(reint.id),
+            codigo_solicitud: reint.codigo_solicitud,
+            vecino_id: Number(reint.vecino_id),
+            nodo_id: Number(reint.nodo_id),
+            monto: montoReint
+        });
+        metaPrev.nodos_reintegros_vecinos = arrReint;
+
+        await client.query(
+            `UPDATE public.fin_movimientos_bancarios
+             SET metadata_adicional = $2::jsonb
+             WHERE id = $1::int`,
+            [movBancoId, JSON.stringify(metaPrev)]
+        );
+
+        await client.query('COMMIT');
+        return {
+            ok: true,
+            modo: 'REINTEGRO_VECINO',
+            movimiento_bancario_id: movBancoId,
+            reintegro_id: Number(reint.id),
+            codigo_solicitud: reint.codigo_solicitud,
+            vecino_id: Number(reint.vecino_id),
+            codigo_vecino: codigoVecino,
+            vecino_nombre: reint.vecino_nombre,
+            nodo_id: Number(reint.nodo_id),
+            nodo_marca: reint.nombre_marca,
+            cuenta_madre_codigo: destCc.codigoBunkerDestino || reint.codigo_bunker_cliente_madre || reint.codigo_bunker_cliente || null,
+            monto_aplicado: montoReint,
+            movimiento_cc_factura_id: movCcFacturaId,
+            saldo_actual_vecino: Number(saldoActualPost || 0),
+            saldo_custodia_lamda: 0
+        };
+    } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
+/**
  * Opciones vigentes para alimentar la Solapa 2 ("Compra de Tienda Nodo") del modal Vincular en Cuentas Bancarias.
  */
 async function listarOpcionesVinculacionNodosParaBanco() {
     await asegurarEsquemaPagosBancariosNodos();
 
-    const [nodosRes, pedidosRes, vecinosRes] = await Promise.all([
+    const [nodosRes, pedidosRes, vecinosRes, reintegrosPendRes] = await Promise.all([
         db.query(
             `SELECT id, slug, codigo_nodo, nombre_marca, COALESCE(modo_prueba, false) AS modo_prueba,
                     codigo_bunker_cliente, cliente_madre_bunker_id, codigo_bunker_cliente_madre,
@@ -3401,6 +4418,21 @@ async function listarOpcionesVinculacionNodosParaBanco() {
                AND (COALESCE(nv.es_simulacion, false) = false OR nv.telefono_verificado_at IS NOT NULL)
              ORDER BY nv.updated_at DESC, nv.id DESC
              LIMIT 500`
+        ),
+        db.query(
+            `SELECT r.id AS reintegro_id, r.codigo_solicitud, r.nodo_id, r.vecino_id,
+                    r.monto_solicitado, r.cbu_cvu_destino, r.alias_destino, r.cuit_cuil_titular,
+                    r.titular_cuenta_destino, r.coincide_cuenta_origen, r.created_at,
+                    nm.nombre_marca AS nodo_marca, COALESCE(nm.modo_prueba, false) AS nodo_modo_prueba,
+                    COALESCE(NULLIF(TRIM(nm.codigo_bunker_cliente_madre), ''), nm.codigo_bunker_cliente) AS cuenta_madre_codigo,
+                    nv.codigo_vecino, nv.nombre_completo AS vecino_nombre, nv.telefono_whatsapp AS vecino_telefono
+             FROM public.nodos_vecinos_reintegros r
+             JOIN public.nodos_maestro nm ON nm.id = r.nodo_id
+             JOIN public.nodos_vecinos nv ON nv.id = r.vecino_id
+             WHERE r.estado = 'PENDIENTE'
+               AND COALESCE(nm.activo, true) = true
+             ORDER BY r.created_at ASC, r.id ASC
+             LIMIT 250`
         )
     ]);
 
@@ -3440,6 +4472,25 @@ async function listarOpcionesVinculacionNodosParaBanco() {
             nodo_modo_prueba: Boolean(v.nodo_modo_prueba),
             nodo_marca: v.nodo_marca,
             cuenta_madre_codigo: v.cuenta_madre_codigo || null
+        })),
+        reintegros_pendientes: (reintegrosPendRes?.rows || []).map(r => ({
+            reintegro_id: Number(r.reintegro_id),
+            codigo_solicitud: r.codigo_solicitud,
+            nodo_id: Number(r.nodo_id),
+            nodo_marca: r.nodo_marca,
+            nodo_modo_prueba: Boolean(r.nodo_modo_prueba),
+            cuenta_madre_codigo: r.cuenta_madre_codigo || null,
+            vecino_id: Number(r.vecino_id),
+            codigo_vecino: r.codigo_vecino || '',
+            vecino_nombre: r.vecino_nombre || '',
+            vecino_telefono: r.vecino_telefono || '',
+            monto_solicitado: Number(r.monto_solicitado || 0),
+            cbu_cvu_destino: r.cbu_cvu_destino || '',
+            alias_destino: r.alias_destino || '',
+            cuit_cuil_titular: r.cuit_cuil_titular || '',
+            titular_cuenta_destino: r.titular_cuenta_destino || '',
+            coincide_cuenta_origen: Boolean(r.coincide_cuenta_origen),
+            created_at: r.created_at
         }))
     };
 }
@@ -3472,5 +4523,11 @@ module.exports = {
     acreditarSaldoFavorVecinoDesdeBanco,
     desvincularMovimientoBancarioNodo,
     obtenerMapaVinculosYSugerenciasNodosParaMovimientos,
-    listarOpcionesVinculacionNodosParaBanco
+    listarOpcionesVinculacionNodosParaBanco,
+    obtenerCuentaOrigenSugeridaVecinoTx,
+    solicitarReintegroSaldoFavorVecino,
+    cancelarSolicitudReintegroVecino,
+    listarSolicitudesReintegroAdmin,
+    rechazarSolicitudReintegroAdmin,
+    conciliarDebitoBancarioAReintegroVecino
 };

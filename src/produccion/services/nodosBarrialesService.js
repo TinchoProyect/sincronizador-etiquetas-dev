@@ -4366,7 +4366,7 @@ async function recalcularSaldoSubcuentaVecino(client, vecinoId) {
             saldoCustodiaAcum = Number(saldoCustodiaAcum.toFixed(2));
         }
 
-        if (!TIPOS_SOLO_CUSTODIA.has(tipo)) {
+        if (estadoImp !== 'RESERVADO' && !TIPOS_SOLO_CUSTODIA.has(tipo)) {
             if (nat === 'DEBITO') {
                 saldoAcum += monto;
             } else {
@@ -15574,6 +15574,12 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                         ? 'GESTOR_VERIFICADO'
                         : (String(vecPrevio.gps_origen || 'VECINO_PREVIO').slice(0, 30));
                 }
+            }
+            if (latPedidoFinal == null || lngPedidoFinal == null) {
+                const errCoord = new Error('Confirmá la ubicación exacta de tu puerta en el mapa para que el repartidor pueda llegar sin demoras.');
+                errCoord.statusCode = 400;
+                errCoord.code = 'COORDENADAS_ENTREGA_OBLIGATORIAS';
+                throw errCoord;
             }
         }
 
@@ -31112,7 +31118,7 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
         zona_centro_lng: rutasLocMc?.centro_mapa?.lng ?? (row.longitud != null ? Number(row.longitud) : null)
     };
 
-    const [pedsRes, itemsRes, evsRes, pagosMovsRes, postalesPortalRes] = await Promise.all([
+    const [pedsRes, itemsRes, evsRes, pagosMovsRes, postalesPortalRes, reintMiCuentaRes, cuentaOrigenSugMc] = await Promise.all([
         db.query(
             `SELECT npv.id, npv.codigo_pedido, npv.tracking_token, npv.vecino_nombre,
                     npv.modalidad_entrega, npv.direccion_entrega, npv.entrecalles_referencia,
@@ -31190,9 +31196,36 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
              JOIN public.nodos_pedidos_vecinos npv ON npv.id = npep.pedido_id
              WHERE npv.vecino_id = $1::int`,
             [vid]
-        )
+        ),
+        db.query(
+            `SELECT id, codigo_solicitud, monto_solicitado, cbu_cvu_destino, alias_destino,
+                    cuit_cuil_titular, titular_cuenta_destino, coincide_cuenta_origen,
+                    estado, motivo_resolucion, fecha_resolucion, created_at
+             FROM public.nodos_vecinos_reintegros
+             WHERE vecino_id = $1::int
+             ORDER BY id DESC
+             LIMIT 10`,
+            [vid]
+        ),
+        pagosBancariosService.obtenerCuentaOrigenSugeridaVecinoTx(db, vid, row.nodo_id)
     ]);
     const postalesPorPedido = new Map(postalesPortalRes.rows.map(ep => [Number(ep.pedido_id), ep]));
+    const reintegrosHistorialMc = (reintMiCuentaRes?.rows || []).map(r => ({
+        id: Number(r.id),
+        codigo_solicitud: r.codigo_solicitud,
+        monto_solicitado: Number(r.monto_solicitado || 0),
+        cbu_cvu_destino: r.cbu_cvu_destino || '',
+        alias_destino: r.alias_destino || '',
+        cuit_cuil_titular: r.cuit_cuil_titular || '',
+        titular_cuenta_destino: r.titular_cuenta_destino || '',
+        coincide_cuenta_origen: Boolean(r.coincide_cuenta_origen),
+        estado: String(r.estado || 'PENDIENTE').toUpperCase(),
+        motivo_resolucion: r.motivo_resolucion || '',
+        fecha_resolucion: r.fecha_resolucion || null,
+        created_at: r.created_at
+    }));
+    const reintegroActivoMc = reintegrosHistorialMc.find(r => r.estado === 'PENDIENTE') || null;
+    const ultimoReintegroMc = reintegrosHistorialMc[0] || null;
 
     const itemsPorPedido = new Map();
     for (const it of itemsRes.rows) {
@@ -31382,9 +31415,17 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
     const nodoEnModoPrueba = Boolean(row.modo_prueba);
     const saldoReal = Number(Number(row.saldo_actual || 0).toFixed(2));
     const saldoPendiente = saldoReal > 0.01 ? saldoReal : 0;
-    const saldoAFavor = Math.max(
-        saldoCustodiaLamda,
-        saldoReal < -0.01 ? Number(Math.abs(saldoReal).toFixed(2)) : 0
+    const montoReintegroEnTramite = reintegroActivoMc ? Number(reintegroActivoMc.monto_solicitado || 0) : 0;
+    const saldoAFavor = reintegroActivoMc
+        ? saldoCustodiaLamda
+        : Math.max(
+            saldoCustodiaLamda,
+            saldoReal < -0.01 ? Number(Math.abs(saldoReal).toFixed(2)) : 0
+        );
+    const puedeSolicitarReintegro = Boolean(
+        row.telefono_verificado_at &&
+        saldoCustodiaLamda > 0.01 &&
+        !reintegroActivoMc
     );
 
     const pedidoEnCurso = historialPedidos.find(p => !p.anulado && !esSeguimientoFinalizadoNodo(p.seguimiento)) || null;
@@ -31405,6 +31446,7 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
             auth_provider: row.auth_provider || null,
             saldo_custodia_lamda: saldoCustodiaLamda,
             saldo_custodia_gestor: saldoCustodiaGestor,
+            cuenta_origen_sugerida: cuentaOrigenSugMc || { cbu_origen: '', cuit_origen: '', titular_origen: '' },
             direccion_calle: row.direccion_calle || '',
             entrecalles_referencia: row.entrecalles_referencia || '',
             domicilio_estructurado: migrarDomicilioLegacyALimpio(row),
@@ -31418,6 +31460,8 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
             saldo_a_favor_real: saldoCustodiaLamda,
             saldo_a_favor_disponible_checkout: nodoEnModoPrueba ? 0 : saldoCustodiaLamda,
             saldo_a_favor_resguardado_modo_prueba: nodoEnModoPrueba && saldoCustodiaLamda > 0.01,
+            saldo_reintegro_en_tramite: montoReintegroEnTramite,
+            puede_solicitar_reintegro: puedeSolicitarReintegro,
             al_dia: saldoPendiente <= 0.01,
             total_pendiente_transferencia: Number(totalPendienteTransferencia.toFixed(2)),
             total_pendiente_efectivo: Number(totalPendienteEfectivo.toFixed(2)),
@@ -31427,6 +31471,9 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
             cantidad_pedidos_en_curso: cantidadPedidosEnCurso,
             cantidad_pagos_pendientes: cantidadPagosPendientes
         },
+        reintegro_activo: reintegroActivoMc,
+        ultimo_reintegro: ultimoReintegroMc,
+        historial_reintegros: reintegrosHistorialMc,
         pedido_en_curso: pedidoEnCurso,
         pedido_destacado: pedidoDestacado,
         historial_pedidos: historialPedidos
@@ -31998,6 +32045,7 @@ async function obtenerResumenPurgaModoPruebaNodo(nodoId, runner = db) {
  */
 async function cambiarModoPruebaNodo(nodoId, payload = {}) {
     await asegurarEsquemaNodosBarriales();
+    await pagosBancariosService.asegurarEsquemaPagosBancariosNodos();
     const nid = Number(nodoId || 0);
     if (!Number.isInteger(nid) || nid <= 0) {
         const err = new Error('Identificador de Nodo inválido.');
@@ -32162,7 +32210,12 @@ async function cambiarModoPruebaNodo(nodoId, payload = {}) {
                                 SELECT 1 FROM public.nodos_vecinos_movimientos_cc m
                                 WHERE m.vecino_id = public.nodos_vecinos.id
                                   AND COALESCE(m.es_simulacion, false) = false
-                                  AND COALESCE(m.estado_imputacion, 'APLICADO') = 'APLICADO'
+                                  AND COALESCE(m.estado_imputacion, 'APLICADO') IN ('APLICADO', 'RESERVADO')
+                            )
+                            OR EXISTS (
+                                SELECT 1 FROM public.nodos_vecinos_reintegros r
+                                WHERE r.vecino_id = public.nodos_vecinos.id
+                                  AND r.estado IN ('PENDIENTE', 'COMPLETADO')
                             )
                         ) AS tiene_mov_real
                  FROM public.nodos_vecinos
@@ -32677,6 +32730,83 @@ async function listarOpcionesVinculacionNodosParaBanco() {
     return pagosBancariosService.listarOpcionesVinculacionNodosParaBanco();
 }
 
+async function _resolverVecinoAutenticadoPorPortalToken(slug, portalToken) {
+    const cleanSlug = String(slug || '').trim();
+    const cleanToken = String(portalToken || '').trim();
+    if (!cleanToken || cleanToken.length < 16) {
+        const err = new Error('Sesión de cliente inválida. Validá tu WhatsApp para continuar.');
+        err.statusCode = 401;
+        err.code = 'SESION_EXPIRADA_OTP_REQUERIDO';
+        throw err;
+    }
+    const vecRes = await db.query(
+        `SELECT nv.id, nv.nodo_id, nv.portal_token, nv.portal_token_emitido_at, nv.ultimo_acceso_at,
+                nv.telefono_verificado_at, nv.created_at, nv.updated_at, nm.slug AS nm_slug
+         FROM public.nodos_vecinos nv
+         JOIN public.nodos_maestro nm ON nm.id = nv.nodo_id
+         WHERE nv.portal_token = $1
+           AND ($2 = '' OR LOWER(nm.slug) = LOWER($2) OR LOWER(COALESCE(nm.slug_historico, '')) = LOWER($2))
+           AND COALESCE(nv.activo, true) = true
+           AND COALESCE(nm.activo, true) = true
+         LIMIT 1`,
+        [cleanToken, cleanSlug]
+    );
+    if (vecRes.rows.length === 0) {
+        const err = new Error('No encontramos una cuenta vecinal asociada a tu sesión.');
+        err.statusCode = 404;
+        throw err;
+    }
+    const row = vecRes.rows[0];
+    if (!esSesionPortalTokenVigente(row)) {
+        const err = new Error('Tu sesión venció por inactividad. Validá tu WhatsApp para volver a ingresar.');
+        err.statusCode = 401;
+        err.code = 'SESION_EXPIRADA_OTP_REQUERIDO';
+        throw err;
+    }
+    return { vecino_id: Number(row.id), nodo_id: Number(row.nodo_id) };
+}
+
+async function solicitarReintegroMiCuentaTienda(slug, portalToken, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    const auth = await _resolverVecinoAutenticadoPorPortalToken(slug, portalToken);
+    return pagosBancariosService.solicitarReintegroSaldoFavorVecino(
+        { ...payload, vecino_id: auth.vecino_id, nodo_id: auth.nodo_id },
+        _obtenerHelpersContablesParaPagosBancarios()
+    );
+}
+
+async function cancelarReintegroMiCuentaTienda(slug, portalToken, reintegroId) {
+    await asegurarEsquemaNodosBarriales();
+    const auth = await _resolverVecinoAutenticadoPorPortalToken(slug, portalToken);
+    return pagosBancariosService.cancelarSolicitudReintegroVecino(
+        reintegroId,
+        auth.vecino_id,
+        _obtenerHelpersContablesParaPagosBancarios()
+    );
+}
+
+async function listarSolicitudesReintegroAdmin(filtros = {}) {
+    await asegurarEsquemaNodosBarriales();
+    return pagosBancariosService.listarSolicitudesReintegroAdmin(filtros);
+}
+
+async function rechazarSolicitudReintegroAdmin(reintegroId, payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    return pagosBancariosService.rechazarSolicitudReintegroAdmin(
+        reintegroId,
+        payload,
+        _obtenerHelpersContablesParaPagosBancarios()
+    );
+}
+
+async function conciliarDebitoBancarioAReintegroVecino(payload = {}) {
+    await asegurarEsquemaNodosBarriales();
+    return pagosBancariosService.conciliarDebitoBancarioAReintegroVecino(
+        payload,
+        _obtenerHelpersContablesParaPagosBancarios()
+    );
+}
+
 async function marcarPagoNoRecibidoPedidoNodo(pedidoId, payload = {}) {
     await asegurarEsquemaNodosBarriales();
     const resRec = await pagosBancariosService.marcarPagoNoRecibidoYSolicitarComprobante(pedidoId, payload);
@@ -33090,7 +33220,7 @@ async function listarClientesFinalesNodos(filtros = {}) {
                 FROM public.nodos_vecinos_movimientos_cc m
                 WHERE m.vecino_id = v.id
                   AND COALESCE(m.es_simulacion, false) = false
-                  AND COALESCE(m.estado_imputacion, 'APLICADO') <> 'REVERTIDO'
+                  AND COALESCE(m.estado_imputacion, 'APLICADO') NOT IN ('REVERTIDO', 'RESERVADO')
                   AND COALESCE(m.tipo_movimiento, '') NOT IN ('APLICACION_SALDO_FAVOR_LAMDA', 'REVERSION_APLICACION_SALDO_FAVOR_LAMDA')
             ) mov_real ON true
             LEFT JOIN LATERAL (
@@ -34169,6 +34299,11 @@ module.exports = {
     desvincularMovimientoBancarioNodo,
     obtenerMapaVinculosYSugerenciasNodosParaMovimientos,
     listarOpcionesVinculacionNodosParaBanco,
+    solicitarReintegroMiCuentaTienda,
+    cancelarReintegroMiCuentaTienda,
+    listarSolicitudesReintegroAdmin,
+    rechazarSolicitudReintegroAdmin,
+    conciliarDebitoBancarioAReintegroVecino,
     marcarPagoNoRecibidoPedidoNodo,
     obtenerEstadoPagoPublicoPedidoTienda,
     registrarAvisoPagoCompradorTienda,

@@ -451,8 +451,10 @@ function _validarYNormalizarPayloadDomicilio(payload = {}, ambitoDefault = 'LOCA
         : null;
 
     const coords = _sanitizarCoord(payload.latitud, payload.longitud);
-    if (ambito === 'LOCAL' && !coords) {
-        throw crearErrorHttp(400, 'Marcá primero la ubicación exacta en el mapa.');
+    if ((ambito === 'LOCAL' || ambito === 'BARRIAL') && !coords) {
+        const err = crearErrorHttp(400, 'Confirmá la ubicación exacta de tu puerta en el mapa para guardar el domicilio.');
+        err.code = 'COORDENADAS_ENTREGA_OBLIGATORIAS';
+        throw err;
     }
 
     const { icono, alias } = FranjaHelper.normalizarIconoAliasDomicilio(

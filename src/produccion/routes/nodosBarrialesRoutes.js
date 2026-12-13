@@ -3991,6 +3991,36 @@ router.put('/tienda/:slug/mi-cuenta/domicilios', async (req, res) => {
     }
 });
 
+router.post('/tienda/:slug/mi-cuenta/reintegro', async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const portalToken = libretaDomiciliosService.extraerPortalTokenRequest(req);
+        const resultado = await nodosService.solicitarReintegroMiCuentaTienda(
+            req.params.slug,
+            portalToken,
+            req.body || {}
+        );
+        res.json(resultado);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, ...(error.code ? { code: error.code } : {}), error: error.message });
+    }
+});
+
+router.post('/tienda/:slug/mi-cuenta/reintegro/:id/cancelar', async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const portalToken = libretaDomiciliosService.extraerPortalTokenRequest(req);
+        const resultado = await nodosService.cancelarReintegroMiCuentaTienda(
+            req.params.slug,
+            portalToken,
+            req.params.id
+        );
+        res.json(resultado);
+    } catch (error) {
+        res.status(error.statusCode || 400).json({ ok: false, ...(error.code ? { code: error.code } : {}), error: error.message });
+    }
+});
+
 /**
  * GET /api/produccion/nodos/tienda/:slug/mi-cuenta/:portalToken
  * Portal personal 100% Marca Blanca del Vecino ("Mi Cuenta / Mis Pedidos"):
@@ -5582,6 +5612,32 @@ router.post('/clientes-finales/cambios-telefono/:id/descartar', bloquearEnHostPu
     } catch (error) {
         console.error('❌ [NodosRoutes] Error en POST /clientes-finales/cambios-telefono/:id/descartar:', error);
         return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+router.get('/clientes-finales/reintegros', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const data = await nodosService.listarSolicitudesReintegroAdmin(req.query || {});
+        return res.json(data);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en GET /clientes-finales/reintegros:', error);
+        return res.status(error.statusCode || 500).json({ ok: false, error: error.message });
+    }
+});
+
+router.post('/clientes-finales/reintegros/:id/rechazar', bloquearEnHostPublicoTienda, async (req, res) => {
+    try {
+        if (esSolicitudPublicaNodos(req)) {
+            return res.status(403).json({ ok: false, error: 'Operación restringida a administración interna.' });
+        }
+        const data = await nodosService.rechazarSolicitudReintegroAdmin(req.params.id, req.body || {});
+        return res.json(data);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en POST /clientes-finales/reintegros/:id/rechazar:', error);
+        return res.status(error.statusCode || 400).json({ ok: false, ...(error.code ? { code: error.code } : {}), error: error.message });
     }
 });
 

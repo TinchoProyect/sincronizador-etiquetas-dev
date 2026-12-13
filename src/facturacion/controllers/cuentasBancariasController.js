@@ -411,7 +411,8 @@ async function vincularCliente(req, res, next) {
         const clienteIdAnterior = movimiento.cliente_id;
 
         // Guardia mutua anti-doble-acreditación con el canal Tiendas Nodos
-        const [chkCobroNodo, chkCustodiaNodo] = await Promise.all([
+        await require('../../produccion/services/nodosPagosBancariosService').asegurarEsquemaPagosBancariosNodos();
+        const [chkCobroNodo, chkCustodiaNodo, chkReintegroNodo] = await Promise.all([
             dbClient.query(
                 `SELECT cb.id, npv.codigo_pedido, nm.nombre_marca
                  FROM public.nodos_pedidos_cobros_banco cb
@@ -432,13 +433,25 @@ async function vincularCliente(req, res, next) {
                    AND COALESCE(nvcc.es_simulacion, false) = false
                  LIMIT 1`,
                 [`GALICIA-MOV-${movimientoId}`]
+            ),
+            dbClient.query(
+                `SELECT r.id, r.codigo_solicitud, nv.nombre_completo, nm.nombre_marca
+                 FROM public.nodos_vecinos_reintegros r
+                 JOIN public.nodos_vecinos nv ON nv.id = r.vecino_id
+                 JOIN public.nodos_maestro nm ON nm.id = r.nodo_id
+                 WHERE r.movimiento_bancario_id = $1::int
+                   AND r.estado = 'COMPLETADO'
+                 LIMIT 1`,
+                [movimientoId]
             )
         ]);
-        if (chkCobroNodo.rows.length > 0 || chkCustodiaNodo.rows.length > 0) {
+        if (chkCobroNodo.rows.length > 0 || chkCustodiaNodo.rows.length > 0 || chkReintegroNodo.rows.length > 0) {
             await dbClient.query('ROLLBACK');
             const refDet = chkCobroNodo.rows[0]
                 ? `Pedido #${chkCobroNodo.rows[0].codigo_pedido} (${chkCobroNodo.rows[0].nombre_marca})`
-                : `Saldo a favor de ${chkCustodiaNodo.rows[0].nombre_completo} (${chkCustodiaNodo.rows[0].nombre_marca})`;
+                : (chkCustodiaNodo.rows[0]
+                    ? `Saldo a favor de ${chkCustodiaNodo.rows[0].nombre_completo} (${chkCustodiaNodo.rows[0].nombre_marca})`
+                    : `Reintegro ${chkReintegroNodo.rows[0].codigo_solicitud} de ${chkReintegroNodo.rows[0].nombre_completo} (${chkReintegroNodo.rows[0].nombre_marca})`);
             return res.status(409).json({
                 success: false,
                 code: 'MOVIMIENTO_YA_VINCULADO_NODO',
@@ -1601,8 +1614,21 @@ async function vincularMovimientoANodo(req, res, next) {
     try {
         const movimientoId = parseInt(req.params.id, 10);
         const body = req.body || {};
-        const modo = String(body.modo || (body.pedido_id ? 'PEDIDO' : 'SALDO_FAVOR')).trim().toUpperCase();
+        const modo = String(body.modo || (body.reintegro_id ? 'REINTEGRO_VECINO' : (body.pedido_id ? 'PEDIDO' : 'SALDO_FAVOR'))).trim().toUpperCase();
         const nodosSvc = getNodosBarrialesService();
+
+        if (modo === 'REINTEGRO_VECINO') {
+            const reintegroId = parseInt(body.reintegro_id, 10);
+            if (!Number.isInteger(reintegroId) || reintegroId <= 0) {
+                return res.status(400).json({ success: false, error: 'Indicá la solicitud de reintegro pendiente a conciliar.' });
+            }
+            const resReint = await nodosSvc.conciliarDebitoBancarioAReintegroVecino({
+                movimiento_bancario_id: movimientoId,
+                reintegro_id: reintegroId,
+                responsable: body.responsable || 'Cuentas Bancarias LAMDA'
+            });
+            return res.json({ success: true, data: resReint });
+        }
 
         if (modo === 'PEDIDO') {
             const pedidoId = parseInt(body.pedido_id, 10);

@@ -402,9 +402,11 @@ function renderMovimientos(movimientos, totalCount) {
             `;
         } else if (mov.vinculo_nodo) {
             const vn = mov.vinculo_nodo;
-            const etiquetaDetalle = vn.tipo === 'SALDO_FAVOR'
-                ? `Saldo a favor (${vn.vecino_nombre || ''})`
-                : `#${vn.codigo_pedido || ''} (${vn.vecino_nombre || ''})`;
+            const etiquetaDetalle = vn.tipo === 'REINTEGRO_VECINO'
+                ? `Reintegro ${vn.codigo_solicitud || ''} (${vn.vecino_nombre || ''})`
+                : (vn.tipo === 'SALDO_FAVOR'
+                    ? `Saldo a favor (${vn.vecino_nombre || ''})`
+                    : `#${vn.codigo_pedido || ''} (${vn.vecino_nombre || ''})`);
             const ctaMadreTxt = vn.cuenta_madre_codigo ? ` → ${vn.cuenta_madre_codigo}` : '';
             const safeDescNodo = `${vn.nodo_marca} · ${etiquetaDetalle}`.replace(/'/g, "\\'");
             clientHtml = `
@@ -436,9 +438,11 @@ function renderMovimientos(movimientos, totalCount) {
             }
             if (mov.sugerencia_nodo) {
                 const sn = mov.sugerencia_nodo;
-                const txtNodo = sn.modo === 'SALDO_FAVOR'
-                    ? `Saldo a favor ${sn.vecino_nombre}`
-                    : `#${sn.codigo_pedido} (${sn.vecino_nombre})`;
+                const txtNodo = sn.modo === 'REINTEGRO_VECINO'
+                    ? `Reintegro ${sn.codigo_solicitud} (${sn.vecino_nombre})`
+                    : (sn.modo === 'SALDO_FAVOR'
+                        ? `Saldo a favor ${sn.vecino_nombre}`
+                        : `#${sn.codigo_pedido} (${sn.vecino_nombre})`);
                 partes.push(`
                     <button class="btn-link-action sug-badge" data-testid="btn-sug-nodo-${mov.id}" onclick="abrirBuscadorClientes(${mov.id}, 'nodo')"
                         style="background: rgba(13, 148, 136, 0.22); color: #2dd4bf; border: 1px solid rgba(45, 212, 191, 0.5);"
@@ -1776,18 +1780,18 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
         return;
     }
 
-    const soportaTabNodo = Boolean(!esDebito && movimientoId && typeof onConfirmNodo === 'function');
+    const soportaTabNodo = Boolean(movimientoId && typeof onConfirmNodo === 'function');
     let opcionesNodos = null;
     if (soportaTabNodo) {
         try {
             opcionesNodos = await cargarOpcionesNodosBanco(true);
         } catch (errOpc) {
             console.warn('⚠️ [BANCARIO-FRONT] Error cargando opciones Nodos:', errOpc.message);
-            opcionesNodos = { nodos: [], pedidos_pendientes: [], vecinos: [] };
+            opcionesNodos = { nodos: [], pedidos_pendientes: [], vecinos: [], reintegros_pendientes: [] };
         }
     }
 
-    const tabActivoInicial = (soportaTabNodo && (tabInicial === 'nodo' || (!esDebito && sugerenciaNodo && tabInicial !== 'b2b')))
+    const tabActivoInicial = (soportaTabNodo && (tabInicial === 'nodo' || (sugerenciaNodo && tabInicial !== 'b2b')))
         ? 'nodo'
         : 'b2b';
 
@@ -1805,7 +1809,7 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
                     </button>
                     <button type="button" id="tab-vincular-nodo" data-testid="tab-vincular-nodo"
                       style="flex:1; padding:9px 10px; border-radius:8px; font-weight:700; font-size:12.5px; cursor:pointer; border:1px solid #14b8a6; background:${tabActivoInicial === 'nodo' ? '#0f766e' : '#1e293b'}; color:#f8fafc;">
-                      🏪 Compra de Tienda Nodo
+                      ${esDebito ? '↩️ Reintegro Tienda Nodo' : '🏪 Compra de Tienda Nodo'}
                     </button>
                   </div>
                 ` : ''}
@@ -1828,27 +1832,34 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
                     <label style="font-weight: 600; font-size: 11px; color: #5eead4; text-transform: uppercase;">1. Tienda Nodo</label>
                     <select id="sel-nodo-vincular" data-testid="sel-nodo-vincular" class="swal2-select" style="width:100%; margin:6px 0 12px 0; background:#1e293b; color:#f8fafc; border:1px solid #475569; border-radius:8px; padding:9px; height:42px; display:block; font-size:13px;"></select>
 
-                    <label style="font-weight: 600; font-size: 11px; color: #5eead4; text-transform: uppercase;">2. Destino de la Transferencia (${currencyFormatter.format(montoPago)})</label>
-                    <div style="display:flex; gap:8px; margin:6px 0 12px 0;">
-                      <label style="flex:1; display:flex; align-items:center; gap:7px; padding:9px 10px; border-radius:8px; border:1px solid #475569; background:#0f172a; cursor:pointer; font-size:12px; color:#f8fafc;">
-                        <input type="radio" name="swal-nodo-modo" id="radio-nodo-modo-pedido" data-testid="radio-nodo-modo-pedido" value="PEDIDO" ${(sugerenciaNodo?.modo === 'SALDO_FAVOR') ? '' : 'checked'}>
-                        <span>📦 Pedido real (#NB-...)</span>
-                      </label>
-                      <label style="flex:1; display:flex; align-items:center; gap:7px; padding:9px 10px; border-radius:8px; border:1px solid #14b8a6; background:#0f172a; cursor:pointer; font-size:12px; color:#f8fafc;">
-                        <input type="radio" name="swal-nodo-modo" id="radio-nodo-modo-saldo" data-testid="radio-nodo-modo-saldo" value="SALDO_FAVOR" ${(sugerenciaNodo?.modo === 'SALDO_FAVOR') ? 'checked' : ''}>
-                        <span>💰 Saldo Real a Favor</span>
-                      </label>
+                    <div id="wrap-nodo-modos-credito" style="display:${esDebito ? 'none' : 'block'};">
+                      <label style="font-weight: 600; font-size: 11px; color: #5eead4; text-transform: uppercase;">2. Destino de la Transferencia (${currencyFormatter.format(montoPago)})</label>
+                      <div style="display:flex; gap:8px; margin:6px 0 12px 0;">
+                        <label style="flex:1; display:flex; align-items:center; gap:7px; padding:9px 10px; border-radius:8px; border:1px solid #475569; background:#0f172a; cursor:pointer; font-size:12px; color:#f8fafc;">
+                          <input type="radio" name="swal-nodo-modo" id="radio-nodo-modo-pedido" data-testid="radio-nodo-modo-pedido" value="PEDIDO" ${(sugerenciaNodo?.modo === 'SALDO_FAVOR') ? '' : 'checked'}>
+                          <span>📦 Pedido real (#NB-...)</span>
+                        </label>
+                        <label style="flex:1; display:flex; align-items:center; gap:7px; padding:9px 10px; border-radius:8px; border:1px solid #14b8a6; background:#0f172a; cursor:pointer; font-size:12px; color:#f8fafc;">
+                          <input type="radio" name="swal-nodo-modo" id="radio-nodo-modo-saldo" data-testid="radio-nodo-modo-saldo" value="SALDO_FAVOR" ${(sugerenciaNodo?.modo === 'SALDO_FAVOR') ? 'checked' : ''}>
+                          <span>💰 Saldo Real a Favor</span>
+                        </label>
+                      </div>
+
+                      <div id="wrap-nodo-pedido" style="display:${sugerenciaNodo?.modo === 'SALDO_FAVOR' ? 'none' : 'block'};">
+                        <label style="font-weight: 600; font-size: 11px; color: #94a3b8; text-transform: uppercase;">Seleccione Pedido Real Pendiente</label>
+                        <select id="sel-nodo-pedido" data-testid="sel-nodo-pedido" class="swal2-select" style="width:100%; margin:6px 0 0 0; background:#1e293b; color:#f8fafc; border:1px solid #475569; border-radius:8px; padding:9px; height:42px; display:block; font-size:12.5px;"></select>
+                      </div>
+
+                      <div id="wrap-nodo-saldo" style="display:${sugerenciaNodo?.modo === 'SALDO_FAVOR' ? 'block' : 'none'};">
+                        <label style="font-weight: 600; font-size: 11px; color: #94a3b8; text-transform: uppercase;">🔍 Buscar Cliente Final del Nodo (Nombre, WhatsApp, DNI o Cód.)</label>
+                        <input type="text" id="inp-nodo-vecino-search" data-testid="inp-nodo-vecino-search" class="swal2-input" placeholder="Escriba nombre o teléfono..." style="width:100%; margin:6px 0 10px 0; background:#0f172a; color:#f8fafc; border:1px solid #475569; border-radius:8px; padding:9px; box-sizing:border-box; font-size:13px;">
+                        <select id="sel-nodo-vecino" data-testid="sel-nodo-vecino" class="swal2-select" style="width:100%; margin:0; background:#1e293b; color:#f8fafc; border:1px solid #475569; border-radius:8px; padding:9px; height:42px; display:block; font-size:12.5px;"></select>
+                      </div>
                     </div>
 
-                    <div id="wrap-nodo-pedido" style="display:${sugerenciaNodo?.modo === 'SALDO_FAVOR' ? 'none' : 'block'};">
-                      <label style="font-weight: 600; font-size: 11px; color: #94a3b8; text-transform: uppercase;">Seleccione Pedido Real Pendiente</label>
-                      <select id="sel-nodo-pedido" data-testid="sel-nodo-pedido" class="swal2-select" style="width:100%; margin:6px 0 0 0; background:#1e293b; color:#f8fafc; border:1px solid #475569; border-radius:8px; padding:9px; height:42px; display:block; font-size:12.5px;"></select>
-                    </div>
-
-                    <div id="wrap-nodo-saldo" style="display:${sugerenciaNodo?.modo === 'SALDO_FAVOR' ? 'block' : 'none'};">
-                      <label style="font-weight: 600; font-size: 11px; color: #94a3b8; text-transform: uppercase;">🔍 Buscar Cliente Final del Nodo (Nombre, WhatsApp, DNI o Cód.)</label>
-                      <input type="text" id="inp-nodo-vecino-search" data-testid="inp-nodo-vecino-search" class="swal2-input" placeholder="Escriba nombre o teléfono..." style="width:100%; margin:6px 0 10px 0; background:#0f172a; color:#f8fafc; border:1px solid #475569; border-radius:8px; padding:9px; box-sizing:border-box; font-size:13px;">
-                      <select id="sel-nodo-vecino" data-testid="sel-nodo-vecino" class="swal2-select" style="width:100%; margin:0; background:#1e293b; color:#f8fafc; border:1px solid #475569; border-radius:8px; padding:9px; height:42px; display:block; font-size:12.5px;"></select>
+                    <div id="wrap-nodo-reintegro" style="display:${esDebito ? 'block' : 'none'};">
+                      <label style="font-weight: 600; font-size: 11px; color: #5eead4; text-transform: uppercase;">2. Solicitud de Reintegro Pendiente (${currencyFormatter.format(montoPago)})</label>
+                      <select id="sel-nodo-reintegro" data-testid="sel-nodo-reintegro" class="swal2-select" style="width:100%; margin:6px 0 0 0; background:#1e293b; color:#f8fafc; border:1px solid #475569; border-radius:8px; padding:9px; height:42px; display:block; font-size:12.5px;"></select>
                     </div>
 
                     <div id="swal-nodo-impact-card" style="margin-top:12px; padding:11px 14px; background:#042f2e; border:1px solid #14b8a6; border-radius:9px; font-size:12px; color:#ccfbf1; line-height:1.45;">
@@ -2182,6 +2193,7 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
                 const wrapPed = document.getElementById('wrap-nodo-pedido');
                 const wrapSal = document.getElementById('wrap-nodo-saldo');
                 const selPed = document.getElementById('sel-nodo-pedido');
+                const selReint = document.getElementById('sel-nodo-reintegro');
                 const inpVecSearch = document.getElementById('inp-nodo-vecino-search');
                 const selVec = document.getElementById('sel-nodo-vecino');
                 const impactCard = document.getElementById('swal-nodo-impact-card');
@@ -2194,7 +2206,9 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
                     if (tabB2bBtn) tabB2bBtn.style.background = tab === 'b2b' ? '#7c3aed' : '#1e293b';
                     if (tabNodoBtn) tabNodoBtn.style.background = tab === 'nodo' ? '#0f766e' : '#1e293b';
                     if (confirmBtn) {
-                        confirmBtn.textContent = tab === 'nodo' ? '🏪 Vincular a Tienda Nodo' : 'Vincular Cliente';
+                        confirmBtn.textContent = tab === 'nodo'
+                            ? (esDebito ? '↩️ Conciliar Reintegro Nodo' : '🏪 Vincular a Tienda Nodo')
+                            : 'Vincular Cliente';
                         confirmBtn.style.backgroundColor = tab === 'nodo' ? '#0d9488' : '#8b5cf6';
                     }
                 };
@@ -2204,6 +2218,7 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
                 const nodosLista = Array.isArray(opcionesNodos.nodos) ? opcionesNodos.nodos : [];
                 const pedidosLista = Array.isArray(opcionesNodos.pedidos_pendientes) ? opcionesNodos.pedidos_pendientes : [];
                 const vecinosLista = Array.isArray(opcionesNodos.vecinos) ? opcionesNodos.vecinos : [];
+                const reintegrosLista = Array.isArray(opcionesNodos.reintegros_pendientes) ? opcionesNodos.reintegros_pendientes : [];
 
                 const optAll = document.createElement('option');
                 optAll.value = '';
@@ -2217,11 +2232,25 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
                 });
                 if (sugerenciaNodo?.nodo_id) {
                     selNodo.value = String(sugerenciaNodo.nodo_id);
-                } else if (nodosLista.length > 0 && pedidosLista.length === 0) {
+                } else if (!esDebito && nodosLista.length > 0 && pedidosLista.length === 0) {
                     selNodo.value = String(nodosLista[0].id);
                 }
 
                 const actualizarImpactoNodo = () => {
+                    if (esDebito) {
+                        const rSel = reintegrosLista.find(r => String(r.reintegro_id) === String(selReint?.value));
+                        if (rSel) {
+                            const coincideMonto = Math.abs(Number(montoPago || 0) - Number(rSel.monto_solicitado || 0)) <= 0.50;
+                            impactCard.innerHTML = `
+                                <strong>Impacto Contable (Reintegro ${rSel.codigo_solicitud}):</strong> Se debitarán <strong>${currencyFormatter.format(rSel.monto_solicitado)}</strong> en la Cuenta Madre <strong>${rSel.cuenta_madre_codigo || rSel.nodo_marca}</strong> (neteando el crédito original a <strong>$0,00</strong>), confirmando la devolución a <strong>${rSel.vecino_nombre}</strong> (Titular: ${rSel.titular_cuenta_destino}${rSel.cbu_cvu_destino ? ` · CBU ${rSel.cbu_cvu_destino}` : (rSel.alias_destino ? ` · Alias ${rSel.alias_destino}` : '')}).<br>
+                                ${!rSel.coincide_cuenta_origen ? '<span style="color:#fde68a;">⚠️ La cuenta destino declarada difiere o no coincide automáticamente con el CUIT/CBU origen aprendido.</span><br>' : ''}
+                                ${!coincideMonto ? `<span style="color:#fca5a5;">❌ El débito bancario (${currencyFormatter.format(montoPago)}) no coincide 1:1 con el monto solicitado (${currencyFormatter.format(rSel.monto_solicitado)}).</span>` : '✅ Importe exacto 1:1 verificado.'}
+                            `;
+                        } else {
+                            impactCard.innerHTML = 'No hay solicitudes de reintegro pendientes para conciliar con este débito bancario.';
+                        }
+                        return;
+                    }
                     const modoN = radioSal.checked ? 'SALDO_FAVOR' : 'PEDIDO';
                     if (wrapPed) wrapPed.style.display = modoN === 'PEDIDO' ? 'block' : 'none';
                     if (wrapSal) wrapSal.style.display = modoN === 'SALDO_FAVOR' ? 'block' : 'none';
@@ -2246,6 +2275,33 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
 
                 const poblarPedidosYVecinos = () => {
                     const nid = selNodo.value ? Number(selNodo.value) : 0;
+                    if (esDebito && selReint) {
+                        const rFilt = nid ? reintegrosLista.filter(r => r.nodo_id === nid) : reintegrosLista;
+                        selReint.innerHTML = '';
+                        if (rFilt.length === 0) {
+                            const o = document.createElement('option');
+                            o.value = '';
+                            o.textContent = '— Sin solicitudes de reintegro pendientes —';
+                            selReint.appendChild(o);
+                        } else {
+                            rFilt.forEach(r => {
+                                const o = document.createElement('option');
+                                o.value = String(r.reintegro_id);
+                                const exacto = Math.abs(r.monto_solicitado - Number(montoPago || 0)) <= 0.50 ? '⭐ ' : '';
+                                const alertaOrigen = r.coincide_cuenta_origen ? '' : ' ⚠️';
+                                o.textContent = `${exacto}[${r.nodo_marca}] ${r.codigo_solicitud} · ${r.vecino_nombre} · ${currencyFormatter.format(r.monto_solicitado)}${alertaOrigen}`;
+                                selReint.appendChild(o);
+                            });
+                            if (sugerenciaNodo?.reintegro_id && rFilt.some(r => r.reintegro_id === Number(sugerenciaNodo.reintegro_id))) {
+                                selReint.value = String(sugerenciaNodo.reintegro_id);
+                            } else {
+                                const exactR = rFilt.find(r => Math.abs(r.monto_solicitado - Number(montoPago || 0)) <= 0.50);
+                                if (exactR) selReint.value = String(exactR.reintegro_id);
+                            }
+                        }
+                        actualizarImpactoNodo();
+                        return;
+                    }
                     const pedsFilt = nid ? pedidosLista.filter(p => p.nodo_id === nid) : pedidosLista;
                     selPed.innerHTML = '';
                     if (pedsFilt.length === 0) {
@@ -2299,13 +2355,25 @@ async function abrirBuscadorClientesUniversal({ titulo, subtitulo, montoPago = 0
                 radioPed.addEventListener('change', actualizarImpactoNodo);
                 radioSal.addEventListener('change', actualizarImpactoNodo);
                 selPed.addEventListener('change', actualizarImpactoNodo);
+                if (selReint) selReint.addEventListener('change', actualizarImpactoNodo);
                 selVec.addEventListener('change', actualizarImpactoNodo);
                 inpVecSearch.addEventListener('input', poblarPedidosYVecinos);
                 poblarPedidosYVecinos();
+                if (confirmBtn && tabActivoInicial === 'nodo') {
+                    confirmBtn.textContent = esDebito ? '↩️ Conciliar Reintegro Nodo' : '🏪 Vincular a Tienda Nodo';
+                }
             }
         },
         preConfirm: () => {
             if (soportaTabNodo && window.__activeVincularTab === 'nodo') {
+                if (esDebito) {
+                    const rid = document.getElementById('sel-nodo-reintegro')?.value;
+                    if (!rid) {
+                        Swal.showValidationMessage('Seleccioná una solicitud de reintegro pendiente para conciliar este débito.');
+                        return false;
+                    }
+                    return { __esNodo: true, modo: 'REINTEGRO_VECINO', reintegro_id: parseInt(rid, 10) };
+                }
                 const radioSal = document.getElementById('radio-nodo-modo-saldo');
                 const modoN = radioSal && radioSal.checked ? 'SALDO_FAVOR' : 'PEDIDO';
                 if (modoN === 'PEDIDO') {
@@ -2395,7 +2463,7 @@ async function abrirBuscadorClientes(movimientoId, tabInicial = 'b2b') {
     await abrirBuscadorClientesUniversal({
         titulo: esDebito ? 'Vincular Pago Emitido a Cliente' : 'Vincular Cobro Bancario',
         subtitulo: esDebito 
-            ? 'Seleccione el cliente/colaborador para imputar esta transferencia enviada (débito bancario) en su Cuenta Corriente.'
+            ? 'Seleccioná el cliente/colaborador B2B o conciliá este débito contra un Reintegro de Saldo a Favor de Tienda Nodo.'
             : 'Elegí un cliente B2B de Búnker o vinculá la transferencia a un Pedido / Cliente Final de Tienda Nodo.',
         montoPago: montoMov,
         esDebito: esDebito,
@@ -2427,10 +2495,14 @@ async function abrirBuscadorClientes(movimientoId, tabInicial = 'b2b') {
                 await cargarMovimientos();
                 Swal.fire({
                     icon: 'success',
-                    title: payloadNodo.modo === 'SALDO_FAVOR' ? 'Saldo a Favor Acreditado' : 'Pedido de Nodo Conciliado',
-                    text: payloadNodo.modo === 'SALDO_FAVOR'
-                        ? `Se acreditó el saldo real a favor del cliente y la Cuenta Madre del Nodo.`
-                        : `Se concilió el pedido y se acreditó la Cuenta Madre del Nodo.`,
+                    title: payloadNodo.modo === 'REINTEGRO_VECINO'
+                        ? 'Reintegro Bancario Conciliado'
+                        : (payloadNodo.modo === 'SALDO_FAVOR' ? 'Saldo a Favor Acreditado' : 'Pedido de Nodo Conciliado'),
+                    text: payloadNodo.modo === 'REINTEGRO_VECINO'
+                        ? `Se cerró el reintegro pendiente y se neteó la Cuenta Madre del Nodo.`
+                        : (payloadNodo.modo === 'SALDO_FAVOR'
+                            ? `Se acreditó el saldo real a favor del cliente y la Cuenta Madre del Nodo.`
+                            : `Se concilió el pedido y se acreditó la Cuenta Madre del Nodo.`),
                     timer: 1800,
                     showConfirmButton: false
                 });

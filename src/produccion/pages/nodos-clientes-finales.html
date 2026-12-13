@@ -281,6 +281,9 @@
         <button type="button" id="btn-top-cambios-tel" class="btn-top" onclick="abrirModalSolicitudesCambioTelefono()" style="display:none; background:#7c2d12; border-color:#ea580c; color:#ffedd5;">
           📱 Solicitudes cambio tel. (<span id="badge-top-cambios-tel">0</span>)
         </button>
+        <button type="button" id="btn-top-reintegros" class="btn-top" data-testid="btn-top-reintegros" onclick="abrirModalReintegrosPendientes()" style="background:#0f766e; border-color:#14b8a6; color:#f0fdfa;">
+          ↩️ Reintegros (<span id="badge-top-reintegros">0</span>)
+        </button>
         <button type="button" class="btn-top primary" onclick="cargarListado()">🔄 Actualizar</button>
       </div>
     </div>
@@ -297,6 +300,11 @@
         <div class="kpi-lbl">📱 Cambios de teléfono</div>
         <div class="kpi-val" id="kpi-cambios-tel">0</div>
         <div class="kpi-sub" id="kpi-cambios-tel-sub">Sin solicitudes pendientes</div>
+      </div>
+      <div class="kpi-card" id="card-kpi-reintegros" data-testid="card-kpi-reintegros" onclick="abrirModalReintegrosPendientes()" style="cursor:pointer; border-color:#cbd5e1;" title="Ver bandeja de reintegros de saldo a favor">
+        <div class="kpi-lbl">↩️ Reintegros pendientes</div>
+        <div class="kpi-val" id="kpi-reintegros">0</div>
+        <div class="kpi-sub" id="kpi-reintegros-sub">Sin solicitudes pendientes</div>
       </div>
     </section>
 
@@ -519,10 +527,19 @@
         if (state.nodoId) qs.set('nodo_id', state.nodoId);
         if (state.search) qs.set('search', state.search);
 
-        const res = await fetch(`/api/produccion/nodos/clientes-finales?${qs.toString()}`);
+        const [res, resReint] = await Promise.all([
+          fetch(`/api/produccion/nodos/clientes-finales?${qs.toString()}`),
+          fetch('/api/produccion/nodos/clientes-finales/reintegros?estado=PENDIENTE').catch(() => null)
+        ]);
         const json = await res.json();
         if (!res.ok || !json.ok) {
           throw new Error(json.error || 'Error cargando clientes finales');
+        }
+        if (resReint && resReint.ok) {
+          try {
+            const jReint = await resReint.json();
+            actualizarIndicadorReintegrosAdmin(jReint?.resumen || {});
+          } catch (_) {}
         }
 
         if (Array.isArray(json.nodos) && state.nodosCatalogo.length === 0) {
@@ -964,6 +981,181 @@
         await abrirFicha(c.vecino_id);
         cargarListado();
         Swal.fire({ icon: 'success', title: 'Datos actualizados', timer: 1400, showConfirmButton: false });
+      } catch (err) {
+        Swal.fire({ icon: 'error', title: 'Error', text: err.message });
+      }
+    }
+
+    function actualizarIndicadorReintegrosAdmin(resReint = {}) {
+      const pend = Number(resReint.pendientes || 0);
+      const totalMonto = Number(resReint.total_monto_pendiente || 0);
+      const alertas = Number(resReint.alertas_cuenta_distinta || 0);
+      const kpiR = document.getElementById('kpi-reintegros');
+      const kpiRSub = document.getElementById('kpi-reintegros-sub');
+      const cardR = document.getElementById('card-kpi-reintegros');
+      const btnTopR = document.getElementById('btn-top-reintegros');
+      const badgeTopR = document.getElementById('badge-top-reintegros');
+      if (kpiR) kpiR.textContent = String(pend);
+      if (kpiRSub) {
+        kpiRSub.textContent = pend > 0
+          ? `${fmtMoney(totalMonto)}${alertas > 0 ? ` · ⚠️ ${alertas} cta. distinta` : ' · Clic para gestionar →'}`
+          : 'Sin solicitudes pendientes';
+      }
+      if (cardR) {
+        cardR.style.borderColor = pend > 0 ? '#0d9488' : '#e2e8f0';
+        cardR.style.background = pend > 0 ? '#f0fdfa' : '#ffffff';
+      }
+      if (badgeTopR) badgeTopR.textContent = String(pend);
+      if (btnTopR) {
+        btnTopR.style.background = pend > 0 ? '#0f766e' : '#334155';
+        btnTopR.style.borderColor = pend > 0 ? '#14b8a6' : '#475569';
+      }
+    }
+
+    function copiarTextoReintegroAdmin(btnEl, valor, label = 'Dato') {
+      const txt = String(valor || '');
+      if (!txt) return;
+      const onCopied = () => {
+        if (!btnEl) return;
+        const orig = btnEl.getAttribute('data-orig-label') || btnEl.textContent;
+        btnEl.setAttribute('data-orig-label', orig);
+        btnEl.textContent = `✅ ${label} copiado`;
+        setTimeout(() => { btnEl.textContent = orig; }, 1400);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(onCopied).catch(onCopied);
+      } else {
+        onCopied();
+      }
+    }
+
+    async function abrirModalReintegrosPendientes(estadoFiltro = 'PENDIENTE') {
+      try {
+        const res = await fetch(`/api/produccion/nodos/clientes-finales/reintegros?estado=${encodeURIComponent(estadoFiltro)}`);
+        const json = await res.json();
+        if (!res.ok || !json.ok) throw new Error(json.error || 'Error cargando reintegros');
+        if (estadoFiltro === 'PENDIENTE') actualizarIndicadorReintegrosAdmin(json.resumen || {});
+        const items = Array.isArray(json.items) ? json.items : [];
+        const resStats = json.resumen || {};
+
+        const htmlLista = items.length === 0
+          ? `<div style="padding:24px; text-align:center; color:#64748b; font-weight:700;">No hay solicitudes de reintegro ${estadoFiltro === 'PENDIENTE' ? 'pendientes' : 'registradas'}.</div>`
+          : items.map(r => {
+              const esPend = String(r.estado || '').toUpperCase() === 'PENDIENTE';
+              const badgeEstado = r.estado === 'COMPLETADO'
+                ? '<span class="pill-stat" style="background:#dcfce7;color:#15803d;">✅ Transferido / Conciliado</span>'
+                : (r.estado === 'RECHAZADO'
+                    ? '<span class="pill-stat" style="background:#fee2e2;color:#b91c1c;">❌ Rechazado</span>'
+                    : (r.estado === 'CANCELADO'
+                        ? '<span class="pill-stat" style="background:#e2e8f0;color:#475569;">Cancelado por cliente</span>'
+                        : '<span class="pill-stat" style="background:#fef3c7;color:#92400e;">⏳ Pendiente Home Banking</span>'));
+              const badgeCoincide = r.coincide_cuenta_origen
+                ? '<span class="pill-stat" style="background:#dcfce7;color:#166534;">🛡️ Coincide con CUIT/CBU origen</span>'
+                : '<span class="pill-stat" style="background:#fff7ed;color:#9a3412;border:1px solid #fdba74;">⚠️ Cuenta destino distinta o sin validar vs origen</span>';
+              const destPrincipal = r.cbu_cvu_destino || r.alias_destino || '';
+              return `
+                <div data-testid="card-reintegro-admin-${Number(r.id)}" style="border:1.5px solid ${esPend ? '#0d9488' : '#cbd5e1'}; border-radius:10px; padding:12px 14px; margin-bottom:10px; text-align:left; background:${esPend ? '#f0fdfa' : '#f8fafc'};">
+                  <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; align-items:center;">
+                    <div>
+                      <strong style="font-size:0.96rem;">${esc(r.codigo_solicitud)}</strong> · <strong>${esc(r.vecino_nombre)}</strong>
+                      <span style="font-size:0.78rem; color:#475569;">(${esc(r.codigo_vecino || '')} · ${esc(r.vecino_telefono || '')})</span>
+                    </div>
+                    <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                      <span class="pill-stat" style="background:#e2e8f0;color:#0f172a;">🛍️ ${esc(r.nodo_marca)} (${esc(r.cuenta_madre_codigo || 'Sin cta')})</span>
+                      ${badgeEstado}
+                    </div>
+                  </div>
+                  <div style="margin-top:6px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                    <div style="font-size:1.1rem; font-weight:900; color:#0f766e;">Monto 1:1 a transferir: ${fmtMoney(r.monto_solicitado)}</div>
+                    ${badgeCoincide}
+                  </div>
+                  <div style="margin-top:8px; padding:8px 10px; background:#ffffff; border:1px solid #cbd5e1; border-radius:8px; font-size:0.82rem; line-height:1.45;">
+                    <div><strong>Titular destino:</strong> ${esc(r.titular_cuenta_destino)}</div>
+                    ${r.cbu_cvu_destino ? `<div><strong>CBU/CVU:</strong> <code>${esc(r.cbu_cvu_destino)}</code></div>` : ''}
+                    ${r.alias_destino ? `<div><strong>Alias:</strong> <code>${esc(r.alias_destino)}</code></div>` : ''}
+                    ${r.cuit_cuil_titular ? `<div><strong>CUIT/CUIL:</strong> <code>${esc(r.cuit_cuil_titular)}</code></div>` : ''}
+                    ${(r.cbu_origen_conocido || r.cuit_origen_conocido || r.titular_origen_conocido) ? `
+                      <div style="margin-top:4px; padding-top:4px; border-top:1px dashed #e2e8f0; font-size:0.77rem; color:#475569;">
+                        <strong>Origen acreditado en Galicia:</strong> ${esc(r.titular_origen_conocido || '—')}
+                        ${r.cuit_origen_conocido ? ` · CUIT ${esc(r.cuit_origen_conocido)}` : ''}
+                        ${r.cbu_origen_conocido ? ` · CBU ${esc(r.cbu_origen_conocido)}` : ''}
+                      </div>
+                    ` : ''}
+                    ${r.motivo_resolucion ? `<div style="margin-top:4px; font-size:0.78rem; color:#334155;"><strong>Nota:</strong> ${esc(r.motivo_resolucion)}</div>` : ''}
+                  </div>
+                  ${esPend ? `
+                    <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:9px; align-items:center;">
+                      ${r.cbu_cvu_destino ? `<button type="button" class="mini-btn" onclick="copiarTextoReintegroAdmin(this, '${esc(r.cbu_cvu_destino)}', 'CBU')">📋 Copiar CBU</button>` : ''}
+                      ${r.alias_destino ? `<button type="button" class="mini-btn" onclick="copiarTextoReintegroAdmin(this, '${esc(r.alias_destino)}', 'Alias')">📋 Copiar Alias</button>` : ''}
+                      ${r.cuit_cuil_titular ? `<button type="button" class="mini-btn" onclick="copiarTextoReintegroAdmin(this, '${esc(r.cuit_cuil_titular)}', 'CUIT')">📋 Copiar CUIT</button>` : ''}
+                      <button type="button" class="mini-btn" onclick="copiarTextoReintegroAdmin(this, '${Number(r.monto_solicitado || 0).toFixed(2)}', 'Monto')">📋 Copiar ${fmtMoney(r.monto_solicitado)}</button>
+                      <button type="button" class="mini-btn" data-testid="btn-rechazar-reintegro-${Number(r.id)}" style="background:#fee2e2;color:#b91c1c;border-color:#fca5a5;margin-left:auto;" onclick="rechazarReintegroDesdeModal(${Number(r.id)}, '${esc(r.codigo_solicitud)}', '${esc(r.vecino_nombre)}')">❌ Rechazar con motivo</button>
+                    </div>
+                    <div style="margin-top:6px; font-size:0.75rem; color:#0f766e; font-weight:600;">
+                      💡 Tras transferir desde Home Banking, al importar el resumen Galicia conciliá el débito en <strong>Cuentas Bancarias → Solapa 2 (Reintegro Nodo)</strong>.
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('');
+
+        await Swal.fire({
+          title: `↩️ Bandeja de Reintegros de Saldo a Favor (${Number(resStats.pendientes || 0)} pend.)`,
+          width: 780,
+          html: `
+            <div style="text-align:left;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+                <div style="font-size:0.82rem; color:#334155;">
+                  Pendiente total: <strong>${fmtMoney(resStats.total_monto_pendiente || 0)}</strong> ·
+                  Completados: <strong>${Number(resStats.completados || 0)}</strong> ·
+                  Rechazados: <strong>${Number(resStats.rechazados || 0)}</strong>
+                </div>
+                <div style="display:flex; gap:6px;">
+                  <button type="button" class="mini-btn" style="${estadoFiltro === 'PENDIENTE' ? 'background:#0f766e;color:#fff;border-color:#0f766e;' : ''}" onclick="Swal.close(); abrirModalReintegrosPendientes('PENDIENTE')">Pendientes</button>
+                  <button type="button" class="mini-btn" style="${estadoFiltro === 'TODAS' ? 'background:#0f766e;color:#fff;border-color:#0f766e;' : ''}" onclick="Swal.close(); abrirModalReintegrosPendientes('TODAS')">Historial completo</button>
+                </div>
+              </div>
+              <div style="max-height:60vh; overflow-y:auto;">${htmlLista}</div>
+            </div>
+          `,
+          showConfirmButton: true,
+          confirmButtonText: 'Cerrar'
+        });
+      } catch (err) {
+        Swal.fire({ icon: 'error', title: 'Error', text: err.message });
+      }
+    }
+
+    async function rechazarReintegroDesdeModal(reintegroId, codigoSol, nombreVec) {
+      const { value: motivo } = await Swal.fire({
+        title: `Rechazar ${codigoSol}`,
+        text: `Devolvés el monto reservado al saldo disponible de ${nombreVec}. Indicá el motivo:`,
+        input: 'text',
+        inputPlaceholder: 'Ej: CBU incorrecto o cuenta inexistente',
+        showCancelButton: true,
+        confirmButtonText: 'Confirmar rechazo y devolver saldo',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#b91c1c',
+        inputValidator: (v) => (!v || String(v).trim().length < 4 ? 'Ingresá un motivo claro (mínimo 4 caracteres).' : null)
+      });
+      if (!motivo) return;
+      try {
+        const res = await fetch(`/api/produccion/nodos/clientes-finales/reintegros/${reintegroId}/rechazar`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ motivo: String(motivo).trim() })
+        });
+        const json = await res.json();
+        if (!res.ok || !json.ok) throw new Error(json.error || 'No se pudo rechazar la solicitud');
+        cargarListado();
+        await Swal.fire({
+          icon: 'success',
+          title: 'Reintegro rechazado',
+          text: `Se restituyeron ${fmtMoney(json.saldo_custodia_lamda)} al saldo disponible de ${nombreVec}.`,
+          timer: 1800,
+          showConfirmButton: false
+        });
+        abrirModalReintegrosPendientes('PENDIENTE');
       } catch (err) {
         Swal.fire({ icon: 'error', title: 'Error', text: err.message });
       }
