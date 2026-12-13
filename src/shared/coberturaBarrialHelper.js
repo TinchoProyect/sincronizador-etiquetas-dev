@@ -541,27 +541,28 @@
 
     function resumirConfigCoberturaBarrial(rawConfig = {}, nodoFallback = {}) {
         const cfg = normalizarConfigEnvioBarrial(rawConfig, nodoFallback);
-        const corActivos = (cfg.corredores_ruta || []).filter(c => c.activa && c.geometria_valida);
-        if (!cfg.activo || !cfg.cobertura_efectiva_activa) {
-            return {
-                activa: false,
-                corredores_activos_count: 0,
-                resumen_corto: 'Sin límite geográfico (entrega barrial abierta)',
-                detalle_base: 'Aplica a cualquier dirección con pin GPS válido',
-                detalle_corredores: '',
-                detalle_extendida: ''
-            };
-        }
-        const descBase = !cfg.zona_base.geometria_valida
+        const corTodos = cfg.corredores_ruta || [];
+        const corActivos = corTodos.filter(c => c.activa && c.geometria_valida);
+        const corConGeometria = corTodos.filter(c => c.geometria_valida);
+        const tieneGeomBase = Boolean(cfg.zona_base && cfg.zona_base.geometria_valida);
+        const tieneGeomCorredor = corConGeometria.length > 0;
+        const tieneGeomExtendida = Boolean(cfg.zona_extendida && cfg.zona_extendida.activa && cfg.zona_extendida.geometria_valida);
+        const tieneGeometriaGuardada = Boolean(tieneGeomBase || tieneGeomCorredor || tieneGeomExtendida);
+
+        const descBase = !tieneGeomBase
             ? 'Sin zona base'
             : (cfg.zona_base.tipo === 'POLIGONO'
                 ? `Polígono (${cfg.zona_base.poligono.length} vértices)`
                 : `Radio (${formatearDistanciaHumana(cfg.zona_base.radio_metros)})`);
-        const descCorredores = corActivos.length > 0
-            ? corActivos.map(c => `${c.nombre} (±${formatearDistanciaHumana(c.ancho_metros)}${c.tarifa_modo === 'CARGO_PROPIO' ? `, +$${Math.round(c.cargo).toLocaleString('es-AR')}` : ''})`).join(' · ')
+
+        const descCorredoresLista = (cfg.activo && cfg.cobertura_efectiva_activa) ? corActivos : corConGeometria;
+        const descCorredores = descCorredoresLista.length > 0
+            ? descCorredoresLista.map(c => `${c.nombre} (±${formatearDistanciaHumana(c.ancho_metros)}${c.tarifa_modo === 'CARGO_PROPIO' ? `, +$${Math.round(c.cargo).toLocaleString('es-AR')}` : ''})`).join(' · ')
             : '';
+
         let descExt = '';
-        if (cfg.zona_extendida.activa && cfg.zona_extendida.geometria_valida) {
+        const mostrarExt = tieneGeomExtendida && (cfg.zona_extendida.activa || (!cfg.activo && !tieneGeomBase && !tieneGeomCorredor));
+        if (mostrarExt) {
             const geomExt = cfg.zona_extendida.tipo === 'POLIGONO'
                 ? `Polígono (${cfg.zona_extendida.poligono.length} v.)`
                 : `Radio (${formatearDistanciaHumana(cfg.zona_extendida.radio_metros)})`;
@@ -570,12 +571,47 @@
                 : '';
             descExt = `${cfg.zona_extendida.nombre}: ${geomExt} · +$${Math.round(cfg.zona_extendida.cargo).toLocaleString('es-AR')}${bonifTxt}`;
         }
+
+        if (!cfg.activo || !cfg.cobertura_efectiva_activa) {
+            if (tieneGeometriaGuardada) {
+                const partesPausa = [];
+                if (tieneGeomBase) partesPausa.push(`${cfg.zona_base.nombre} · ${descBase}`);
+                if (corConGeometria.length > 0) partesPausa.push(`${corConGeometria.length} ruta${corConGeometria.length > 1 ? 's' : ''} de paso`);
+                if (tieneGeomExtendida && cfg.zona_extendida.activa) partesPausa.push('2° anillo');
+                return {
+                    activa: false,
+                    tiene_geometria_guardada: true,
+                    pausada_con_geometria: true,
+                    estado_visual: 'PAUSADA',
+                    corredores_activos_count: corConGeometria.length,
+                    resumen_corto: `${partesPausa.join(' + ')} — límite desactivado`,
+                    detalle_base: `${cfg.zona_base.nombre}: ${descBase}`,
+                    detalle_corredores: descCorredores,
+                    detalle_extendida: descExt
+                };
+            }
+            return {
+                activa: false,
+                tiene_geometria_guardada: false,
+                pausada_con_geometria: false,
+                estado_visual: 'SIN_CONFIGURAR',
+                corredores_activos_count: 0,
+                resumen_corto: 'Sin límite geográfico (entrega barrial abierta)',
+                detalle_base: 'Aplica a cualquier dirección con pin GPS válido',
+                detalle_corredores: '',
+                detalle_extendida: ''
+            };
+        }
+
         const partes = [];
-        if (cfg.zona_base.geometria_valida) partes.push(`${cfg.zona_base.nombre} · ${descBase}`);
+        if (tieneGeomBase) partes.push(`${cfg.zona_base.nombre} · ${descBase}`);
         if (corActivos.length > 0) partes.push(`${corActivos.length} ruta${corActivos.length > 1 ? 's' : ''} de paso`);
         if (descExt) partes.push('2° anillo');
         return {
             activa: true,
+            tiene_geometria_guardada: true,
+            pausada_con_geometria: false,
+            estado_visual: 'ACTIVA',
             corredores_activos_count: corActivos.length,
             resumen_corto: partes.join(' + '),
             detalle_base: `${cfg.zona_base.nombre}: ${descBase}`,

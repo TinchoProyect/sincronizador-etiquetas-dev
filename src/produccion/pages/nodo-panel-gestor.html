@@ -71,9 +71,9 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="/vendor/jsQR.js?v=apariencia_v1" defer></script>
   <script src="/shared/apariencia-tienda-schema.js?v=apariencia_v2"></script>
-  <script src="/shared/geo-poligono-helper.js?v=cobertura_v2"></script>
-  <script src="/shared/cobertura-barrial-helper.js?v=cobertura_v2"></script>
-  <script src="/shared/cobertura-barrial-editor.js?v=cobertura_v2"></script>
+  <script src="/shared/geo-poligono-helper.js?v=cobertura_v3"></script>
+  <script src="/shared/cobertura-barrial-helper.js?v=cobertura_v3"></script>
+  <script src="/shared/cobertura-barrial-editor.js?v=cobertura_v3"></script>
   <style>
     :root {
       --brand: #a2553b;
@@ -9068,18 +9068,31 @@
                 <input type="number" step="100" id="cfg-cargo-envio" class="input-sm" style="width:100%;" value="${Number(GSTATE.nodo.cargo_envio_barrial || 0)}" ${(GSTATE.nodo.permitir_reparto_propio ?? GSTATE.nodo.permitir_envio_barrial) ? '' : 'disabled'} />
                 <div style="font-size:0.86rem; color:var(--ok); font-weight:700; margin-top:5px;">100% acreditado a tu favor cuando activás reparto propio</div>
               </div>
-              <div id="cfg-cobertura-barrial-wrap" data-testid="gestor-cobertura-barrial-card" style="grid-column: 1 / -1; background:var(--surface-warm); border:1.5px solid var(--border); border-radius:12px; padding:12px 14px; ${(GSTATE.nodo.permitir_reparto_propio ?? GSTATE.nodo.permitir_envio_barrial) ? '' : 'opacity:0.48;'}">
-                ${(() => {
-                  const helperCob = window.CoberturaBarrialHelper;
-                  const cfgCob = helperCob ? helperCob.normalizarConfigEnvioBarrial(GSTATE.nodo.config_envio_barrial || {}, GSTATE.nodo) : { activo: false, bloquear_edicion_gestor: false };
-                  const resCob = helperCob ? helperCob.resumirConfigCoberturaBarrial(cfgCob, GSTATE.nodo) : { activa: false, resumen_corto: 'Sin límite geográfico', detalle_extendida: '' };
-                  const bloqueadoCob = Boolean(cfgCob.bloquear_edicion_gestor);
-                  const repartoHab = Boolean(GSTATE.nodo.permitir_reparto_propio ?? GSTATE.nodo.permitir_envio_barrial);
-                  return `
+              ${(() => {
+                const helperCob = window.CoberturaBarrialHelper;
+                const cfgCob = helperCob ? helperCob.normalizarConfigEnvioBarrial(GSTATE.nodo.config_envio_barrial || {}, GSTATE.nodo) : { activo: false, bloquear_edicion_gestor: false };
+                const resCob = helperCob ? helperCob.resumirConfigCoberturaBarrial(cfgCob, GSTATE.nodo) : { activa: false, pausada_con_geometria: false, estado_visual: 'SIN_CONFIGURAR', resumen_corto: 'Sin límite geográfico', detalle_corredores: '', detalle_extendida: '' };
+                const bloqueadoCob = Boolean(cfgCob.bloquear_edicion_gestor);
+                const repartoHab = Boolean(GSTATE.nodo.permitir_reparto_propio ?? GSTATE.nodo.permitir_envio_barrial);
+                const esActiva = resCob.estado_visual === 'ACTIVA';
+                const esPausada = resCob.estado_visual === 'PAUSADA';
+                const wrapBg = esActiva ? '#f0fdf4' : (esPausada ? '#fffbeb' : 'var(--surface-warm)');
+                const wrapBorder = esActiva ? '#86efac' : (esPausada ? '#fcd34d' : 'var(--border)');
+                const badgeBg = esActiva ? '#dcfce7' : (esPausada ? '#fef3c7' : '#f1f5f9');
+                const badgeColor = esActiva ? '#166534' : (esPausada ? '#92400e' : '#475569');
+                const badgeTxt = esActiva ? '🟢 Zona activa' : (esPausada ? '⏸️ Zona guardada (pausada)' : 'Sin límite geográfico');
+                const btnLabel = bloqueadoCob
+                  ? '👁️ Ver zona en mapa'
+                  : (esActiva ? '✏️ Editar zona / rutas' : (esPausada ? '✏️ Editar / Activar zona' : '🗺️ Configurar zona en el mapa'));
+                return `
+                  <div id="cfg-cobertura-barrial-wrap" data-testid="gestor-cobertura-barrial-card" data-estado-cobertura="${esc(resCob.estado_visual || 'SIN_CONFIGURAR')}" style="grid-column: 1 / -1; background:${wrapBg}; border:1.5px solid ${wrapBorder}; border-radius:12px; padding:12px 14px; ${repartoHab ? '' : 'opacity:0.48;'}">
                     <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
                       <div style="min-width:0; flex:1;">
-                        <div style="font-size:0.92rem; font-weight:900; color:var(--text);">🗺️ Zona de cobertura del reparto</div>
-                        <div id="gestor-cob-resumen-txt" style="font-size:0.82rem; font-weight:800; color:${resCob.activa ? 'var(--ok)' : 'var(--muted)'}; margin-top:3px;">
+                        <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+                          <span style="font-size:0.92rem; font-weight:900; color:var(--text);">🗺️ Zona de cobertura del reparto</span>
+                          <span id="gestor-cob-estado-badge" data-testid="gestor-cob-estado-badge" style="display:inline-flex; align-items:center; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:900; background:${badgeBg}; color:${badgeColor}; border:1px solid ${wrapBorder};">${badgeTxt}</span>
+                        </div>
+                        <div id="gestor-cob-resumen-txt" style="font-size:0.82rem; font-weight:800; color:${esActiva ? 'var(--ok)' : (esPausada ? '#92400e' : 'var(--muted)')}; margin-top:4px;">
                           ${esc(resCob.resumen_corto)}
                         </div>
                         ${resCob.detalle_corredores ? `<div style="font-size:0.78rem; font-weight:700; color:#0369a1; margin-top:2px;">🛣️ ${esc(resCob.detalle_corredores)}</div>` : ''}
@@ -9089,12 +9102,12 @@
                       <button type="button" id="btn-gestor-abrir-cobertura" data-testid="btn-gestor-abrir-cobertura" class="btn-soft"
                         onclick="abrirEditorCoberturaBarrialGestor()"
                         ${repartoHab ? '' : 'disabled'}>
-                        ${bloqueadoCob ? '👁️ Ver zona en mapa' : '🗺️ Configurar zona en el mapa'}
+                        ${btnLabel}
                       </button>
                     </div>
-                  `;
-                })()}
-              </div>
+                  </div>
+                `;
+              })()}
             ` : ''}
           </div>
 
@@ -9244,7 +9257,15 @@
             throw new Error(data.error || `No se pudo guardar (HTTP ${resp.status})`);
           }
           GSTATE.nodo.config_envio_barrial = data.config_envio_barrial;
-          mostrarAvisoPantallaGestor('✅ Zona de cobertura barrial actualizada.', 'ok');
+          const resGuardado = window.CoberturaBarrialHelper
+            ? window.CoberturaBarrialHelper.resumirConfigCoberturaBarrial(data.config_envio_barrial, GSTATE.nodo)
+            : { activa: Boolean(data.config_envio_barrial?.activo), pausada_con_geometria: false };
+          const msgToastCob = resGuardado.activa
+            ? '🟢 Zona de cobertura barrial ACTIVA y guardada.'
+            : (resGuardado.pausada_con_geometria
+              ? '⏸️ Dibujo de zona guardado en pausa (límite desactivado).'
+              : '✅ Zona de cobertura barrial actualizada.');
+          mostrarAvisoPantallaGestor(msgToastCob, 'ok');
           await cargarPanelGestor();
           return true;
         }

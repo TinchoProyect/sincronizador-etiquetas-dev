@@ -239,6 +239,58 @@
                 flex-wrap: wrap;
                 flex-shrink: 0;
             }
+            .cob-ed-foot-status-wrap {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                flex-wrap: wrap;
+                flex: 1;
+                min-width: 220px;
+            }
+            .cob-ed-foot-actions {
+                display: flex;
+                gap: 8px;
+                align-items: center;
+            }
+            .cob-ed-foot-pill {
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                padding: 5px 11px;
+                border-radius: 999px;
+                font-size: 0.75rem;
+                font-weight: 900;
+                cursor: pointer;
+                font-family: inherit;
+                border: 1.5px solid #cbd5e1;
+                background: #f1f5f9;
+                color: #334155;
+                transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+                max-width: 100%;
+                text-align: left;
+            }
+            .cob-ed-foot-pill:hover:not(:disabled) { transform: translateY(-1px); }
+            .cob-ed-foot-pill:disabled { opacity: 0.65; cursor: not-allowed; }
+            .cob-ed-foot-pill.activa {
+                background: #dcfce7;
+                border-color: #22c55e;
+                color: #166534;
+            }
+            .cob-ed-foot-pill.incompleta {
+                background: #fef9c3;
+                border-color: #eab308;
+                color: #854d0e;
+            }
+            .cob-ed-foot-pill.pausa {
+                background: #fef3c7;
+                border-color: #f59e0b;
+                color: #92400e;
+            }
+            .cob-ed-foot-pill.vacio {
+                background: #f1f5f9;
+                border-color: #cbd5e1;
+                color: #475569;
+            }
             .cob-ed-btn-primary {
                 padding: 10px 18px;
                 border-radius: 10px;
@@ -345,8 +397,11 @@
                 #cob-ed-leaflet-map { min-height: 260px; height: 270px; }
                 .cob-ed-side { order: 2; border-right: none; border-top: 1px solid #e2e8f0; overflow-y: visible; }
                 .cob-ed-vertex, .cob-ed-waypoint { width: 26px; height: 26px; font-size: 0.68rem; }
-                .cob-ed-foot { padding: 10px 12px; }
-                .cob-ed-btn-primary { width: 100%; }
+                .cob-ed-foot { padding: 8px 12px; gap: 8px; }
+                .cob-ed-foot-status-wrap { width: 100%; min-width: 0; }
+                .cob-ed-foot-pill { width: 100%; justify-content: center; font-size: 0.74rem; }
+                .cob-ed-foot-actions { width: 100%; }
+                .cob-ed-btn-primary { flex: 1; }
             }
         `;
         document.head.appendChild(st);
@@ -377,6 +432,7 @@
 
         const state = {
             cfg,
+            desactivadoManual: false,
             tab: 'base', // 'base' | 'corredores' | 'extendida'
             corredorIdx: 0,
             selectedIdx: null,
@@ -423,8 +479,11 @@
                 </div>
 
                 <div class="cob-ed-foot">
-                    <div id="cob-ed-status-msg" style="font-size:0.78rem; font-weight:800; color:#475569; flex:1; min-width:180px;"></div>
-                    <div style="display:flex; gap:8px; align-items:center;">
+                    <div class="cob-ed-foot-status-wrap">
+                        <button type="button" class="cob-ed-foot-pill vacio" id="cob-ed-btn-toggle-activo" data-testid="cob-editor-pill-activo" title="Tocar para activar o pausar el límite geográfico" ${bloqueado ? 'disabled' : ''}></button>
+                        <div id="cob-ed-status-msg" style="font-size:0.76rem; font-weight:800; color:#475569; min-width:0;"></div>
+                    </div>
+                    <div class="cob-ed-foot-actions">
                         <button type="button" class="cob-ed-btn-sm" id="cob-ed-btn-cancelar">Cancelar</button>
                         <button type="button" class="cob-ed-btn-primary" id="cob-ed-btn-guardar" data-testid="cob-editor-guardar" ${bloqueado ? 'disabled' : ''}>
                             💾 Guardar zona
@@ -503,6 +562,54 @@
             state.cfg.cobertura_efectiva_activa = Boolean(state.cfg.activo && (state.cfg.zona_base.geometria_valida || tieneCorValido));
             if (state.testPin) {
                 revaluarTestPin();
+            }
+        }
+
+        function autoActivarSiCorresponde() {
+            if (bloqueado || state.desactivadoManual || state.cfg.activo) return false;
+            const tieneCorValido = (state.cfg.corredores_ruta || []).some(c => c.activa && c.geometria_valida);
+            if (state.cfg.zona_base?.geometria_valida || tieneCorValido) {
+                state.cfg.activo = true;
+                recalcularTodo();
+                return true;
+            }
+            return false;
+        }
+
+        function renderFooterStatusPill() {
+            const btn = document.getElementById('cob-ed-btn-toggle-activo');
+            if (!btn) return;
+            const zb = state.cfg.zona_base || {};
+            const nVerts = (zb.poligono || []).length;
+            const corValidos = (state.cfg.corredores_ruta || []).filter(c => c.geometria_valida);
+            const corActivos = corValidos.filter(c => c.activa);
+            let detalle = '';
+            if (zb.geometria_valida) {
+                detalle = zb.tipo === 'POLIGONO'
+                    ? `${nVerts} vértices`
+                    : `Radio ${Helper.formatearDistanciaHumana(zb.radio_metros)}`;
+                if (corActivos.length > 0) detalle += ` + ${corActivos.length} ruta${corActivos.length > 1 ? 's' : ''}`;
+            } else if (corActivos.length > 0) {
+                detalle = `${corActivos.length} ruta${corActivos.length > 1 ? 's' : ''}`;
+            } else if (corValidos.length > 0) {
+                detalle = `${corValidos.length} ruta${corValidos.length > 1 ? 's' : ''}`;
+            }
+
+            btn.classList.remove('activa', 'incompleta', 'pausa', 'vacio');
+            if (state.cfg.activo) {
+                if (state.cfg.cobertura_efectiva_activa) {
+                    btn.classList.add('activa');
+                    btn.textContent = `🟢 Límite ACTIVO (${detalle})`;
+                } else {
+                    btn.classList.add('incompleta');
+                    btn.textContent = `🟡 Límite ACTIVO · Marcá ≥ 3 pts (${nVerts}/3)`;
+                }
+            } else if (detalle) {
+                btn.classList.add('pausa');
+                btn.textContent = `⏸️ En pausa (${detalle}) · Tocar para activar`;
+            } else {
+                btn.classList.add('vacio');
+                btn.textContent = '⚪ Sin límite · Tocá el mapa para dibujar';
             }
         }
 
@@ -1225,12 +1332,26 @@
         function setStatus(txt, tone = 'info') {
             const el = document.getElementById('cob-ed-status-msg');
             if (!el) return;
-            el.style.color = tone === 'error' ? '#b91c1c' : (tone === 'ok' ? '#15803d' : '#475569');
+            el.dataset.tone = tone;
+            if (tone === 'error' && txt) {
+                el.style.color = '#b91c1c';
+                el.style.background = '#fee2e2';
+                el.style.border = '1px solid #fca5a5';
+                el.style.borderRadius = '7px';
+                el.style.padding = '4px 8px';
+            } else {
+                el.style.color = tone === 'ok' ? '#15803d' : '#475569';
+                el.style.background = 'transparent';
+                el.style.border = 'none';
+                el.style.borderRadius = '0';
+                el.style.padding = '0';
+            }
             el.textContent = txt || '';
         }
 
         function renderSideControls() {
             const side = document.getElementById('cob-ed-side-controls');
+            renderFooterStatusPill();
             if (!side) return;
             const disAttr = bloqueado ? 'disabled' : '';
             const isExt = state.tab === 'extendida';
@@ -1444,7 +1565,10 @@
             // Enlazar eventos comunes
             const chkAct = document.getElementById('cob-chk-activo');
             if (chkAct) chkAct.onchange = () => {
-                state.cfg.activo = Boolean(chkAct.checked);
+                const marcado = Boolean(chkAct.checked);
+                state.cfg.activo = marcado;
+                state.desactivadoManual = !marcado;
+                if (document.getElementById('cob-ed-status-msg')?.dataset?.tone === 'error') setStatus('');
                 recalcularTodo();
                 renderSideControls();
             };
@@ -1650,6 +1774,7 @@
                     z.tipo = 'RADIO';
                     if (!z.centro) z.centro = obtenerCentroDefaultNodo();
                     recalcularTodo();
+                    if (!isExt) autoActivarSiCorresponde();
                     renderCapasMapa();
                     encuadrarVistaZona('activa');
                     renderSideControls();
@@ -1661,8 +1786,8 @@
                     const c = (Geo.normalizarPunto(z.centro)) || obtenerCentroDefaultNodo();
                     z.poligono = Helper.crearPoligonoMoldeCircular(c.lat, c.lng, isExt ? 2500 : 1000, 8);
                     state.selectedIdx = null;
-                    if (!isExt) state.cfg.activo = true;
                     recalcularTodo();
+                    if (!isExt) autoActivarSiCorresponde();
                     renderCapasMapa();
                     encuadrarVistaZona('activa');
                     renderMidpoints();
@@ -1689,6 +1814,7 @@
                     };
                     inpRadio.onchange = () => {
                         recalcularTodo();
+                        if (!isExt) autoActivarSiCorresponde();
                         renderCapasMapa();
                         renderSideControls();
                     };
@@ -1701,6 +1827,7 @@
                     z.poligono = Helper.crearPoligonoMoldeCircular(c.lat, c.lng, z.radio_metros || 1200, 10);
                     z.tipo = 'POLIGONO';
                     recalcularTodo();
+                    if (!isExt) autoActivarSiCorresponde();
                     renderCapasMapa();
                     encuadrarVistaZona('activa');
                     renderMidpoints();
@@ -1788,8 +1915,9 @@
                         lng: Number(ev.latlng.lng.toFixed(6))
                     });
                     state.selectedIdx = corAct.waypoints.length - 1;
-                    if (!state.cfg.activo) state.cfg.activo = true;
+                    if (document.getElementById('cob-ed-status-msg')?.dataset?.tone === 'error') setStatus('');
                     recalcularTodo();
+                    autoActivarSiCorresponde();
                     renderCapasMapa();
                     renderSideControls();
                     return;
@@ -1809,7 +1937,9 @@
                         lng: Number(ev.latlng.lng.toFixed(6))
                     });
                     state.selectedIdx = zAct.poligono.length - 1;
+                    if (document.getElementById('cob-ed-status-msg')?.dataset?.tone === 'error') setStatus('');
                     recalcularTodo();
+                    if (state.tab === 'base') autoActivarSiCorresponde();
                     renderCapasMapa();
                     renderSideControls();
                 } else if (zAct.tipo === 'RADIO') {
@@ -1818,7 +1948,9 @@
                         lat: Number(ev.latlng.lat.toFixed(6)),
                         lng: Number(ev.latlng.lng.toFixed(6))
                     };
+                    if (document.getElementById('cob-ed-status-msg')?.dataset?.tone === 'error') setStatus('');
                     recalcularTodo();
+                    if (state.tab === 'base') autoActivarSiCorresponde();
                     renderCapasMapa();
                     renderSideControls();
                 }
@@ -1863,6 +1995,19 @@
 
         document.getElementById('cob-ed-btn-close').onclick = cerrarModal;
         document.getElementById('cob-ed-btn-cancelar').onclick = cerrarModal;
+        const btnTogglePill = document.getElementById('cob-ed-btn-toggle-activo');
+        if (btnTogglePill) {
+            btnTogglePill.onclick = () => {
+                if (bloqueado || state.guardando) return;
+                const nuevoEstado = !state.cfg.activo;
+                state.cfg.activo = nuevoEstado;
+                state.desactivadoManual = !nuevoEstado;
+                if (document.getElementById('cob-ed-status-msg')?.dataset?.tone === 'error') setStatus('');
+                recalcularTodo();
+                renderCapasMapa();
+                renderSideControls();
+            };
+        }
         document.getElementById('cob-ed-btn-guardar').onclick = async () => {
             if (bloqueado || state.guardando) return;
             const val = Helper.validarConfigEnvioBarrialParaGuardar(state.cfg, nodoInfo);
