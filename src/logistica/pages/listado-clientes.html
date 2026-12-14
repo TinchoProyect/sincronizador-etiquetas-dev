@@ -1000,6 +1000,28 @@
                     <span class="form-helper" id="helper-cuit">Opcional para Consumidor Final (&lt; $10.000.000). Acepta DNI (7–8 dígitos) o CUIT/CUIL (11 dígitos).</span>
                 </div>
 
+                <!-- Cambio Asistido de Titularidad Fiscal e Historial ("Cajón" de CUITs anteriores) -->
+                <div id="seccion-titularidad-fiscal" style="display: none; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px; margin-bottom: 14px;">
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                        <div>
+                            <div style="font-size: 0.85em; font-weight: 700; color: #1e293b;">Titularidad Fiscal y Razón Social</div>
+                            <div style="font-size: 0.76em; color: #64748b;">Cambiá de sociedad por CUIT consultando ARCA sin perder el historial ni la Cuenta Corriente.</div>
+                        </div>
+                        <button type="button" id="btn-cambiar-titularidad-fiscal" class="btn-premium" style="background: linear-gradient(135deg, #4f46e5 0%, #6b21a8 100%); color: white; padding: 6px 12px; font-size: 0.8em; font-weight: 700; border-radius: 7px; white-space: nowrap; cursor: pointer;">
+                            🏛️ Cambiar datos de facturación
+                        </button>
+                    </div>
+                    <details id="contenedor-historial-fiscal" style="margin-top: 10px; border-top: 1px dashed #cbd5e1; padding-top: 8px;">
+                        <summary style="cursor: pointer; font-size: 0.82em; font-weight: 700; color: #475569; user-select: none; display: flex; align-items: center; gap: 6px;">
+                            <span>📂 Historial fiscal (CUITs anteriores)</span>
+                            <span id="badge-historial-fiscal-count" style="background: #e2e8f0; color: #334155; border-radius: 999px; padding: 1px 7px; font-size: 0.85em;">0</span>
+                        </summary>
+                        <div id="lista-historial-fiscal" style="margin-top: 8px; display: flex; flex-direction: column; gap: 6px;">
+                            <div style="font-size: 0.78em; color: #64748b;">Sin titularidades anteriores archivadas.</div>
+                        </div>
+                    </details>
+                </div>
+
                 <!-- Condición de IVA (Fase 1 Fiscal) -->
                 <div class="form-group">
                     <label class="form-label" for="sel-condicion-iva">Condición de IVA</label>
@@ -1385,6 +1407,6 @@
     <!-- Parser seguro de respuestas HTTP (tolerante a HTML de proxy) -->
     <script src="/shared/api-safe-parser.js?v=1.0.0"></script>
     <!-- Script de lógica frontend -->
-    <script src="../js/listado-clientes.js?v=1.6.2_cortesia_clientes_nodos"></script>
+    <script src="../js/listado-clientes.js?v=20261214_titularidad_fiscal_v1"></script>
 </body>
 </html>

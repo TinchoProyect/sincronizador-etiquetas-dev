@@ -226,12 +226,27 @@ function construirMensajeEntregaConfirmada({
     return `${prefijo}\nMuchas gracias.`;
 }
 
+function formatearCuitAR(cuit) {
+    const digits = String(cuit || '').replace(/\D/g, '');
+    if (digits.length === 11) {
+        return `${digits.slice(0, 2)}-${digits.slice(2, 10)}-${digits.slice(10)}`;
+    }
+    return String(cuit || '').trim();
+}
+
+function construirMensajeCambioTitularidadFiscal({ razonSocial = '', cuit = '' } = {}) {
+    const rs = String(razonSocial || '').trim();
+    const cuitFmt = formatearCuitAR(cuit);
+    return `Actualizamos sus datos de facturación.\nRazón Social: ${rs} - CUIT: ${cuitFmt}.\nMuchas gracias.`;
+}
+
 module.exports = {
     REGEX_EMOJI,
     REGEX_URL,
     contieneEmoji,
     contieneUrl,
     resolverTipoComprobanteLabel,
+    formatearCuitAR,
     construirMensajeFactura,
     construirMensajeLoteFacturas,
     construirMensajeReciboPago,
@@ -240,5 +255,6 @@ module.exports = {
     construirMensajeResumenCC,
     construirMensajePresupuesto,
     construirMensajeInicioRuta,
-    construirMensajeEntregaConfirmada
+    construirMensajeEntregaConfirmada,
+    construirMensajeCambioTitularidadFiscal
 };

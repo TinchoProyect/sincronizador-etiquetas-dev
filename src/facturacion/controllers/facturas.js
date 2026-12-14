@@ -33,7 +33,7 @@ const crearFactura = async (req, res) => {
     try {
         if (req.body.es_nota_credito && req.body.factura_asociada_id) {
             console.log(`📝 [FACTURACION-CTRL] Autocompletando cliente y tipo_cbte desde factura original ${req.body.factura_asociada_id}`);
-            const checkFacturaOriginal = `SELECT cliente_id, doc_tipo, doc_nro, condicion_iva_id, tipo_cbte, pto_vta, concepto FROM factura_facturas WHERE id = $1`;
+            const checkFacturaOriginal = `SELECT cliente_id, doc_tipo, doc_nro, condicion_iva_id, tipo_cbte, pto_vta, concepto, receptor_snapshot_json FROM factura_facturas WHERE id = $1`;
             const resultOriginal = await pool.query(checkFacturaOriginal, [req.body.factura_asociada_id]);
 
             if (resultOriginal.rows.length > 0) {
@@ -44,6 +44,9 @@ const crearFactura = async (req, res) => {
                     doc_nro: fOrig.doc_nro,
                     condicion_iva_id: fOrig.condicion_iva_id
                 };
+                if (!req.body.receptor_snapshot_json && fOrig.receptor_snapshot_json) {
+                    req.body.receptor_snapshot_json = fOrig.receptor_snapshot_json;
+                }
                 if (!req.body.pto_vta) req.body.pto_vta = fOrig.pto_vta || 32;
                 if (!req.body.concepto) req.body.concepto = fOrig.concepto || 1;
                 if (!req.body.tipo_cbte) {
@@ -330,24 +333,24 @@ const listarFacturas = async (req, res) => {
                 bc.id as bunker_cliente_id,
                 CASE
                     WHEN f.es_venta_nodo_b2c = true THEN COALESCE(NULLIF(TRIM(f.receptor_snapshot_json->>'nombre'), ''), 'Consumidor Final')
-                    ELSE COALESCE(NULLIF(TRIM(bc.razon_social), ''), NULLIF(TRIM(bc.cliente_nombre), ''), NULLIF(TRIM(c.apellido), ''), NULLIF(TRIM(c.nombre), ''))
+                    ELSE COALESCE(NULLIF(TRIM(f.receptor_snapshot_json->>'razon_social'), ''), NULLIF(TRIM(f.receptor_snapshot_json->>'nombre'), ''), NULLIF(TRIM(bc.razon_social), ''), NULLIF(TRIM(bc.cliente_nombre), ''), NULLIF(TRIM(c.apellido), ''), NULLIF(TRIM(c.nombre), ''))
                 END as razon_social,
                 CASE
                     WHEN f.es_venta_nodo_b2c = true THEN NULLIF(TRIM(f.receptor_snapshot_json->>'dni'), '')
-                    ELSE COALESCE(NULLIF(TRIM(bc.dni), ''), NULLIF(NULLIF(TRIM(c.dni), '0'), ''))
+                    ELSE COALESCE(NULLIF(TRIM(f.receptor_snapshot_json->>'dni'), ''), NULLIF(TRIM(bc.dni), ''), NULLIF(NULLIF(TRIM(c.dni), '0'), ''))
                 END as cliente_dni,
                 CASE
                     WHEN f.es_venta_nodo_b2c = true THEN NULLIF(TRIM(f.receptor_snapshot_json->>'dni'), '')
-                    ELSE COALESCE(NULLIF(TRIM(bc.cuit_cuil), ''), NULLIF(TRIM(c.cuit), ''), NULLIF(TRIM(bc.dni), ''), NULLIF(NULLIF(TRIM(c.dni), '0'), ''))
+                    ELSE COALESCE(NULLIF(TRIM(f.receptor_snapshot_json->>'cuit_cuil'), ''), NULLIF(TRIM(bc.cuit_cuil), ''), NULLIF(TRIM(c.cuit), ''), NULLIF(TRIM(bc.dni), ''), NULLIF(NULLIF(TRIM(c.dni), '0'), ''))
                 END as cliente_cuit,
                 CASE
                     WHEN f.es_venta_nodo_b2c = true THEN NULLIF(TRIM(f.receptor_snapshot_json->>'direccion'), '')
-                    ELSE COALESCE(NULLIF(TRIM(bc.domicilio_fiscal), ''), NULLIF(TRIM(c.domicilio), ''))
+                    ELSE COALESCE(NULLIF(TRIM(f.receptor_snapshot_json->>'domicilio_fiscal'), ''), NULLIF(TRIM(f.receptor_snapshot_json->>'direccion'), ''), NULLIF(TRIM(bc.domicilio_fiscal), ''), NULLIF(TRIM(c.domicilio), ''))
                 END as cliente_domicilio,
-                COALESCE(NULLIF(TRIM(bc.provincia), ''), NULLIF(TRIM(c.provincia), '')) as cliente_provincia,
+                COALESCE(NULLIF(TRIM(f.receptor_snapshot_json->>'provincia'), ''), NULLIF(TRIM(bc.provincia), ''), NULLIF(TRIM(c.provincia), '')) as cliente_provincia,
                 CASE
                     WHEN f.es_venta_nodo_b2c = true THEN COALESCE(NULLIF(TRIM(f.receptor_snapshot_json->>'condicion_iva'), ''), 'Consumidor Final')
-                    ELSE COALESCE(NULLIF(TRIM(bc.condicion_iva), ''), NULLIF(TRIM(c.condicion_iva), ''))
+                    ELSE COALESCE(NULLIF(TRIM(f.receptor_snapshot_json->>'condicion_iva'), ''), NULLIF(TRIM(bc.condicion_iva), ''), NULLIF(TRIM(c.condicion_iva), ''))
                 END as cliente_condicion_iva,
                 CASE
                     WHEN f.es_venta_nodo_b2c = true THEN NULLIF(TRIM(f.receptor_snapshot_json->>'telefono'), '')

@@ -156,15 +156,17 @@ async function run() {
         ['Pedido PDF', whatsappMensajesService.construirMensajePresupuesto({ numero: '8234', esPedido: true }), false],
         ['Logística Inicio de Ruta 1 pedido', whatsappMensajesService.construirMensajeInicioRuta({ textoPedidos: 'pedido #8234896' }), false],
         ['Logística Inicio de Ruta multi pedido', whatsappMensajesService.construirMensajeInicioRuta({ textoPedidos: 'pedidos #8234896, #8234901' }), false],
-        ['Logística Entrega QR Confirmada', whatsappMensajesService.construirMensajeEntregaConfirmada({ numeroPedido: 8234896 }), false]
+        ['Logística Entrega QR Confirmada', whatsappMensajesService.construirMensajeEntregaConfirmada({ numeroPedido: 8234896 }), false],
+        ['Cambio Titularidad Fiscal', whatsappMensajesService.construirMensajeCambioTitularidadFiscal({ razonSocial: 'INOVA CORP S.A.', cuit: '30716146061' }), false]
     ];
 
     for (const [nombre, msg, checkFin] of muestrasMensajes) {
         const esResumenCC = nombre.startsWith('Resumen CC');
+        const sinAsteriscos = esResumenCC || nombre === 'Cambio Titularidad Fiscal';
         assertMensajeSobrio(msg, nombre, {
             checkFinanciacionWords: checkFin,
             checkResumenWords: esResumenCC,
-            forbidAsterisks: esResumenCC
+            forbidAsterisks: sinAsteriscos
         });
     }
     console.log(`✅ Test 1 PASS — ${muestrasMensajes.length} plantillas verificadas (0 emojis, 0 URLs, <= 3 líneas, cierre sobrio)`);
@@ -494,6 +496,7 @@ async function run() {
     assert.ok(/cuentas-bancarias\.js\?v=/.test(fs.readFileSync('src/facturacion/pages/cuentas-bancarias.html', 'utf8')));
     assert.ok(/recepcion-efectivo\.js\?v=/.test(fs.readFileSync('src/logistica/pages/recepcion-efectivo.html', 'utf8')));
     assert.ok(fs.readFileSync('src/logistica/pages/cuenta-corriente.html', 'utf8').includes('cuenta-corriente.js?v=20261214_saldo_wa_v1'));
+    assert.ok(fs.readFileSync('src/logistica/pages/listado-clientes.html', 'utf8').includes('listado-clientes.js?v=20261214_titularidad_fiscal_v1'));
     assert.ok(fs.readFileSync('src/logistica/public/mobile/clientes.html', 'utf8').includes('ClientesMobileController.js?v=20261214_saldo_wa_v1'));
     assert.ok(fs.readFileSync('src/logistica/public/mobile/crear-cliente-movil.html', 'utf8').includes('ClientesMobileController.js?v=20261214_saldo_wa_v1'));
 
@@ -512,6 +515,8 @@ async function run() {
         'src/facturacion/pages/ver-factura.html',
         'src/facturacion/pages/cuentas-bancarias.js',
         'src/logistica/js/cuenta-corriente.js',
+        'src/logistica/js/listado-clientes.js',
+        'src/logistica/pages/listado-clientes.html',
         'src/logistica/js/recepcion-efectivo.js',
         'src/presupuestos/js/imprimir-presupuesto.js'
     ]) {

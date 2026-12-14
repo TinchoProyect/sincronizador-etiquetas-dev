@@ -1266,16 +1266,19 @@ document.addEventListener('DOMContentLoaded', () => {
             c.email_portal_nombre,
             c.email_portal_cargo,
             c.domicilios_busqueda,
+            c.historial_fiscal_busqueda,
             listasTxt,
             nodoTxt
         ].join(' '));
 
+        const digitsHistoricos = Array.isArray(c.cuits_historicos) ? c.cuits_historicos : [];
         const digitsBase = [
             c.cuit_cuil,
             c.dni,
             c.lomas_soft_id,
             c.whatsapp_facturas,
-            ni ? ni.gestor_telefono : ''
+            ni ? ni.gestor_telefono : '',
+            ...digitsHistoricos
         ].map(v => String(v || '').replace(/\D+/g, '')).filter(Boolean).join(' ');
 
         const vecinosIndice = (ni && Array.isArray(ni.vecinos_indice))
@@ -3587,6 +3590,13 @@ document.addEventListener('DOMContentLoaded', () => {
         btnGuardarCliente.style.opacity = '';
         btnGuardarCliente.style.cursor = '';
 
+        const secTitularidadNew = document.getElementById('seccion-titularidad-fiscal');
+        if (secTitularidadNew) secTitularidadNew.style.display = 'none';
+        const listaHistNew = document.getElementById('lista-historial-fiscal');
+        if (listaHistNew) listaHistNew.innerHTML = '<div style="font-size: 0.78em; color: #64748b;">Sin titularidades anteriores archivadas.</div>';
+        const badgeHistNew = document.getElementById('badge-historial-fiscal-count');
+        if (badgeHistNew) badgeHistNew.textContent = '0';
+
         abrirDrawer('➕ Registrar Nuevo Cliente');
         domiciliosMemoria = [];
         domiciliosClienteActual = [];
@@ -3644,6 +3654,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Evaluar la validación fiscal en base a lo cargado
         validarYMostrarCuit();
+
+        const secTitularidadEdit = document.getElementById('seccion-titularidad-fiscal');
+        if (secTitularidadEdit) {
+            secTitularidadEdit.style.display = 'block';
+            cargarHistorialFiscalCliente(cliente.id);
+        }
 
         abrirDrawer('✏️ Editar Ficha de Cliente');
     }
@@ -6641,6 +6657,543 @@ document.addEventListener('DOMContentLoaded', () => {
             Swal.fire('Error', err.message, 'error');
         }
     };
+
+    // --- CAMBIO ASISTIDO DE TITULARIDAD FISCAL E HISTORIAL ("CAJÓN" DE CUITS ANTERIORES) ---
+    function formatearCuitVisual(raw) {
+        const d = String(raw || '').replace(/\D/g, '');
+        if (d.length === 11) return `${d.slice(0, 2)}-${d.slice(2, 10)}-${d.slice(10)}`;
+        return String(raw || '').trim() || 'S/D';
+    }
+
+    function resolverTipoCbteLocal(condicionIva) {
+        const clean = String(condicionIva || '').trim().toLowerCase();
+        if (clean.includes('inscripto')) return 'Factura A';
+        return 'Factura B';
+    }
+
+    function construirTextoMensajeTitularidadLocal(razonSocial, cuit) {
+        const rs = String(razonSocial || '').trim();
+        const cuitFmt = formatearCuitVisual(cuit);
+        return `Actualizamos sus datos de facturación.\nRazón Social: ${rs} - CUIT: ${cuitFmt}.\nMuchas gracias.`;
+    }
+
+    function parsearContactosWhatsappClienteLocal(rawWp) {
+        const val = String(rawWp || '').trim();
+        if (!val) return [];
+        let arr = [];
+        if (val.startsWith('[')) {
+            try {
+                const p = JSON.parse(val);
+                if (Array.isArray(p)) arr = p;
+            } catch (_) {}
+        } else {
+            arr = val.split(',').map(n => ({ numero: n.trim(), nombre: '', cargo: '', default_factura: true }));
+        }
+        const seen = new Set();
+        const out = [];
+        for (const c of arr) {
+            if (!c || typeof c !== 'object') continue;
+            let digits = String(c.numero || '').replace(/\D/g, '').trim();
+            if (!digits) continue;
+            if (digits.startsWith('00')) digits = digits.slice(2);
+            if (digits.startsWith('540')) digits = '549' + digits.slice(3);
+            else if (digits.startsWith('54') && !digits.startsWith('549') && digits.length >= 12) digits = '549' + digits.slice(2);
+            else if (!digits.startsWith('549')) {
+                if (digits.startsWith('0') && digits.length > 1) digits = digits.slice(1);
+                if (digits.length === 10) digits = '549' + digits;
+            }
+            if (digits.length < 8 || seen.has(digits)) continue;
+            seen.add(digits);
+            out.push({
+                numero: digits,
+                nombre: String(c.nombre || '').trim(),
+                cargo: String(c.cargo || '').trim(),
+                default_factura: c.default_factura === true
+            });
+        }
+        return out;
+    }
+
+    async function cargarHistorialFiscalCliente(clienteId) {
+        const listaEl = document.getElementById('lista-historial-fiscal');
+        const badgeEl = document.getElementById('badge-historial-fiscal-count');
+        if (!listaEl || !clienteId) return;
+
+        listaEl.innerHTML = '<div style="font-size: 0.78em; color: #64748b;">Cargando historial fiscal...</div>';
+        try {
+            const resp = await fetch(`/api/logistica/bunker/clientes/${clienteId}/historial-fiscal`);
+            const json = await resp.json();
+            if (!resp.ok || !json.success) {
+                throw new Error(json.error || 'No se pudo cargar el historial fiscal.');
+            }
+            const historial = Array.isArray(json.data?.historial) ? json.data.historial : [];
+            if (badgeEl) badgeEl.textContent = String(historial.length);
+
+            if (historial.length === 0) {
+                listaEl.innerHTML = '<div style="font-size: 0.78em; color: #64748b;">Sin titularidades anteriores archivadas.</div>';
+                return;
+            }
+
+            listaEl.innerHTML = historial.map(h => {
+                const fechaHasta = h.vigente_hasta ? new Date(h.vigente_hasta).toLocaleDateString('es-AR') : 'S/D';
+                const fechaDesde = h.vigente_desde ? new Date(h.vigente_desde).toLocaleDateString('es-AR') : null;
+                const rangoTxt = fechaDesde ? `${fechaDesde} → ${fechaHasta}` : `Hasta ${fechaHasta}`;
+                const cuitTxt = formatearCuitVisual(h.cuit_cuil || h.dni);
+                return `
+                    <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 7px; padding: 8px 10px; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;">
+                        <div style="font-size: 0.78em; line-height: 1.35; color: #334155;">
+                            <div style="font-weight: 700; color: #0f172a;">${escHtmlNodo(h.razon_social || 'S/D')}</div>
+                            <div><strong>CUIT:</strong> ${escHtmlNodo(cuitTxt)} · <span>${escHtmlNodo(h.condicion_iva || 'S/D')}</span></div>
+                            <div style="color: #64748b;">${escHtmlNodo(h.domicilio_fiscal || 'Sin domicilio')} · <em>${escHtmlNodo(rangoTxt)}</em></div>
+                        </div>
+                        <button type="button" class="btn-restaurar-historial-fiscal" data-hist-id="${h.id}" style="background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; border-radius: 5px; padding: 4px 8px; font-size: 0.74em; font-weight: 700; cursor: pointer; white-space: nowrap; flex-shrink: 0;">
+                            ↩️ Restaurar
+                        </button>
+                    </div>
+                `;
+            }).join('');
+
+            listaEl.querySelectorAll('.btn-restaurar-historial-fiscal').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const hid = Number(btn.getAttribute('data-hist-id'));
+                    const reg = historial.find(x => Number(x.id) === hid);
+                    const cliActual = todosLosClientes.find(c => Number(c.id) === Number(clienteId));
+                    if (cliActual && reg) {
+                        abrirModalCambioTitularidadFiscal(cliActual, { restaurarRegistro: reg });
+                    }
+                });
+            });
+        } catch (err) {
+            if (badgeEl) badgeEl.textContent = '0';
+            listaEl.innerHTML = `<div style="font-size: 0.78em; color: #dc2626;">${escHtmlNodo(err.message)}</div>`;
+        }
+    }
+
+    async function abrirModalCambioTitularidadFiscal(cliente, { restaurarRegistro = null } = {}) {
+        if (!cliente || !cliente.id) return;
+
+        let borradoresAbiertos = [];
+        try {
+            const respHist = await fetch(`/api/logistica/bunker/clientes/${cliente.id}/historial-fiscal`);
+            const jsonHist = await respHist.json();
+            if (respHist.ok && jsonHist.success) {
+                borradoresAbiertos = Array.isArray(jsonHist.data?.borradores_abiertos) ? jsonHist.data.borradores_abiertos : [];
+            }
+        } catch (_) {}
+
+        const contactosWp = parsearContactosWhatsappClienteLocal(cliente.whatsapp_facturas);
+        const hayDefaultFactura = contactosWp.some(c => c.default_factura);
+        const wpChecksHtml = contactosWp.length > 0
+            ? contactosWp.map((c, idx) => {
+                const preTildado = hayDefaultFactura ? c.default_factura : (contactosWp.length === 1 && idx === 0);
+                const etiq = c.nombre
+                    ? `<strong>${escHtmlNodo(c.nombre)}</strong>${c.cargo ? ` <span style="font-size:10px; background:#e0f2fe; color:#0369a1; padding:1px 5px; border-radius:4px;">${escHtmlNodo(c.cargo)}</span>` : ''}`
+                    : `Contacto #${idx + 1}`;
+                const badgeDef = c.default_factura
+                    ? ` <span style="font-size:10px; background:#dcfce7; color:#166534; padding:1px 5px; border-radius:4px; font-weight:700;">Principal facturación</span>`
+                    : '';
+                return `
+                    <label style="display:flex; align-items:center; gap:8px; padding:6px 8px; border:1px solid #e2e8f0; border-radius:6px; background:#ffffff; cursor:pointer; font-size:12px;">
+                        <input type="checkbox" class="ct-wa-chk" value="${escHtmlNodo(c.numero)}" ${preTildado ? 'checked' : ''} style="width:15px; height:15px; accent-color:#10b981;">
+                        <span style="flex:1;">${etiq}${badgeDef} · <span style="color:#475569;">${escHtmlNodo(formatearTelefonoDisplayAR(c.numero))}</span></span>
+                    </label>
+                `;
+            }).join('')
+            : '<div style="font-size:11.5px; color:#64748b;">Sin teléfonos cargados en la ficha; podés ingresar uno manual abajo.</div>';
+
+        const cuitInicialPaso1 = restaurarRegistro ? (restaurarRegistro.cuit_cuil || '') : '';
+        const esRestauracion = Boolean(restaurarRegistro);
+
+        let datosArcaValidados = esRestauracion
+            ? {
+                cuit: String(restaurarRegistro.cuit_cuil || '').replace(/\D/g, ''),
+                razon_social: restaurarRegistro.razon_social || cliente.cliente_nombre,
+                condicion_iva: restaurarRegistro.condicion_iva || 'Consumidor Final',
+                domicilio_fiscal: restaurarRegistro.domicilio_fiscal || '',
+                provincia: restaurarRegistro.provincia || '',
+                estado_clave: restaurarRegistro.estado_clave || 'ACTIVO',
+                categoria_monotributo: restaurarRegistro.categoria_monotributo || null,
+                actividad_principal: restaurarRegistro.actividad_principal || null,
+                verificado_arca: false,
+                restaurar_historial_id: restaurarRegistro.id
+            }
+            : null;
+
+        const borradoresHtml = borradoresAbiertos.length > 0
+            ? `
+                <div style="margin-top:10px; padding:8px 10px; background:#fffbeb; border:1px solid #fcd34d; border-radius:7px; font-size:12px; color:#92400e;">
+                    <div>⚠️ Hay <strong>${borradoresAbiertos.length}</strong> comprobante(s) abierto(s) en Borrador / Pendiente de facturación para este cliente.</div>
+                    <label style="display:flex; align-items:center; gap:7px; margin-top:6px; cursor:pointer; font-weight:700;">
+                        <input type="checkbox" id="ct-chk-actualizar-borradores" style="width:15px; height:15px; accent-color:#d97706;">
+                        <span>Actualizar también esos borradores al nuevo CUIT</span>
+                    </label>
+                </div>
+            `
+            : '';
+
+        const modalHtml = `
+            <div style="text-align:left; font-family:'Inter','Segoe UI',sans-serif;">
+                <div style="background:#f1f5f9; border:1px solid #cbd5e1; border-radius:8px; padding:9px 12px; margin-bottom:12px; font-size:12px; color:#334155;">
+                    <strong>Cliente operativo que se conserva intacto:</strong> ${escHtmlNodo(cliente.cliente_nombre)} (${escHtmlNodo(cliente.codigo_bunker_cliente)}) · Cuenta Corriente, domicilios, contactos y Portal B2B sin cambios.
+                </div>
+
+                <!-- PASO 1: Consultar nuevo CUIT en ARCA -->
+                <div id="ct-paso-1" style="border:2px solid #6b21a8; border-radius:10px; padding:12px; background:#ffffff; margin-bottom:12px;">
+                    <div style="font-size:12.5px; font-weight:800; color:#5b21b6; margin-bottom:6px;">
+                        1. ${esRestauracion ? 'Titularidad histórica seleccionada para restaurar' : 'Ingresá el nuevo CUIT y consultalo en ARCA'}
+                    </div>
+                    <div style="display:flex; gap:8px; align-items:center;">
+                        <input type="text" id="ct-nuevo-cuit" value="${escHtmlNodo(formatearCuitVisual(cuitInicialPaso1))}" placeholder="Ej: 30-71614606-1" maxlength="14" ${esRestauracion ? 'readonly' : ''} style="flex:1; padding:8px 10px; border:1px solid #cbd5e1; border-radius:7px; font-size:13.5px; font-weight:700;">
+                        ${esRestauracion
+                            ? '<span style="font-size:11.5px; font-weight:700; color:#047857; background:#dcfce7; padding:6px 10px; border-radius:7px;">Desde historial</span>'
+                            : '<button type="button" id="ct-btn-consultar-arca" style="background:#2563eb; color:#fff; border:none; border-radius:7px; padding:8px 14px; font-size:12.5px; font-weight:700; cursor:pointer; white-space:nowrap;" disabled>⚡ Consultar en ARCA</button>'
+                        }
+                    </div>
+                    <div id="ct-paso1-feedback" style="margin-top:6px; font-size:11.5px; color:#64748b;">
+                        ${esRestauracion ? 'Titularidad lista para previsualizar y confirmar.' : 'Ingresá los 11 dígitos del CUIT para habilitar la consulta automática en Padrón A5 de ARCA.'}
+                    </div>
+                </div>
+
+                <!-- PASO 2: Vista previa comparativa + Confirmación WhatsApp (desbloqueo progresivo atenuado) -->
+                <div id="ct-paso-2" style="border:1px solid #cbd5e1; border-radius:10px; padding:12px; background:${esRestauracion ? '#ffffff' : '#f8fafc'}; ${esRestauracion ? '' : 'opacity:0.42; pointer-events:none;'} transition:all 0.2s ease;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                        <div style="font-size:12.5px; font-weight:800; color:#1e293b;">2. Vista previa comparativa y aviso al cliente</div>
+                        <span id="ct-paso2-lock-label" style="font-size:11px; color:#64748b; font-weight:600; ${esRestauracion ? 'display:none;' : ''}">Completá el paso anterior</span>
+                    </div>
+
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                        <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:9px; font-size:11.5px;">
+                            <div style="font-size:10.5px; font-weight:800; color:#64748b; text-transform:uppercase; margin-bottom:4px;">Actual (se archiva en historial)</div>
+                            <div style="font-weight:700; color:#0f172a;">${escHtmlNodo(cliente.razon_social || cliente.cliente_nombre)}</div>
+                            <div><strong>CUIT:</strong> ${escHtmlNodo(formatearCuitVisual(cliente.cuit_cuil || cliente.dni))}</div>
+                            <div><strong>IVA:</strong> ${escHtmlNodo(cliente.condicion_iva || 'Consumidor Final')} (${escHtmlNodo(resolverTipoCbteLocal(cliente.condicion_iva))})</div>
+                            <div style="color:#475569;">${escHtmlNodo(cliente.domicilio_fiscal || 'S/D')}</div>
+                        </div>
+                        <div id="ct-preview-nuevo-box" style="background:#f0fdf4; border:1px solid #86efac; border-radius:8px; padding:9px; font-size:11.5px;">
+                            <div style="font-size:10.5px; font-weight:800; color:#15803d; text-transform:uppercase; margin-bottom:4px;">Nuevo (se aplica ahora)</div>
+                            <div id="ct-new-rs" style="font-weight:700; color:#0f172a;">${esRestauracion ? escHtmlNodo(datosArcaValidados.razon_social) : 'Pendiente de consulta ARCA'}</div>
+                            <div><strong>CUIT:</strong> <span id="ct-new-cuit">${esRestauracion ? escHtmlNodo(formatearCuitVisual(datosArcaValidados.cuit)) : '-'}</span></div>
+                            <div><strong>IVA:</strong> <span id="ct-new-iva">${esRestauracion ? escHtmlNodo(datosArcaValidados.condicion_iva) : '-'}</span> <span id="ct-new-cbte" style="font-weight:700; color:#6b21a8;">${esRestauracion ? `(${escHtmlNodo(resolverTipoCbteLocal(datosArcaValidados.condicion_iva))})` : ''}</span></div>
+                            <div id="ct-new-dom" style="color:#475569;">${esRestauracion ? escHtmlNodo(datosArcaValidados.domicilio_fiscal || 'S/D') : '-'}</div>
+                            <div id="ct-new-estado" style="margin-top:3px; font-size:10.5px; font-weight:700; color:#15803d;">${esRestauracion ? `Estado ARCA: ${escHtmlNodo(datosArcaValidados.estado_clave || 'ACTIVO')}` : ''}</div>
+                        </div>
+                    </div>
+
+                    <div id="ct-alerta-cambio-cbte" style="display:none; margin-top:8px; padding:7px 10px; border-radius:6px; background:#eff6ff; border:1px solid #93c5fd; color:#1e40af; font-size:11.5px; font-weight:600;"></div>
+                    ${borradoresHtml}
+
+                    <div style="margin-top:12px; padding-top:10px; border-top:1px dashed #cbd5e1;">
+                        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12.5px; font-weight:700; color:#0f172a;">
+                            <input type="checkbox" id="ct-chk-enviar-wa" checked ${esRestauracion ? '' : 'disabled'} style="width:16px; height:16px; accent-color:#10b981;">
+                            <span>Enviar confirmación por WhatsApp al cliente</span>
+                        </label>
+                        <div id="ct-wa-panel" style="margin-top:8px; display:flex; flex-direction:column; gap:8px;">
+                            <div style="display:flex; flex-direction:column; gap:5px;">
+                                ${wpChecksHtml}
+                            </div>
+                            <input type="text" id="ct-wa-manual" placeholder="Opcional: otro teléfono WhatsApp (ej: 2215551234)" ${esRestauracion ? '' : 'disabled'} style="padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px; font-size:12px;">
+                            <div>
+                                <div style="font-size:11px; font-weight:700; color:#065f46; margin-bottom:4px;">Mensaje corto sobrio (texto plano editable):</div>
+                                <textarea id="ct-wa-mensaje" rows="3" ${esRestauracion ? '' : 'disabled'} style="width:100%; padding:8px; border:1px solid #cbd5e1; border-radius:6px; font-size:12px; font-family:inherit; box-sizing:border-box;">${esRestauracion ? escHtmlNodo(construirTextoMensajeTitularidadLocal(datosArcaValidados.razon_social, datosArcaValidados.cuit)) : ''}</textarea>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        let payloadConfirmado = null;
+        const modalRes = await Swal.fire({
+            title: esRestauracion ? 'Restaurar titularidad fiscal anterior' : 'Cambiar datos de facturación (CUIT)',
+            html: modalHtml,
+            width: '780px',
+            showCancelButton: true,
+            confirmButtonText: '✅ Confirmar cambio fiscal',
+            cancelButtonText: 'Cancelar',
+            confirmButtonColor: '#6b21a8',
+            cancelButtonColor: '#64748b',
+            didOpen: () => {
+                const inpCuit = document.getElementById('ct-nuevo-cuit');
+                const btnArca = document.getElementById('ct-btn-consultar-arca');
+                const fb1 = document.getElementById('ct-paso1-feedback');
+                const paso1Box = document.getElementById('ct-paso-1');
+                const paso2Box = document.getElementById('ct-paso-2');
+                const lockLbl = document.getElementById('ct-paso2-lock-label');
+                const chkWa = document.getElementById('ct-chk-enviar-wa');
+                const waPanel = document.getElementById('ct-wa-panel');
+                const txtWaManual = document.getElementById('ct-wa-manual');
+                const txtWaMsg = document.getElementById('ct-wa-mensaje');
+                const confirmBtn = Swal.getConfirmButton();
+
+                const setPaso2Enabled = (habilitado) => {
+                    if (paso2Box) {
+                        paso2Box.style.opacity = habilitado ? '1' : '0.42';
+                        paso2Box.style.pointerEvents = habilitado ? 'auto' : 'none';
+                        paso2Box.style.background = habilitado ? '#ffffff' : '#f8fafc';
+                        paso2Box.style.borderColor = habilitado ? '#6b21a8' : '#cbd5e1';
+                    }
+                    if (paso1Box) {
+                        paso1Box.style.borderColor = habilitado ? '#cbd5e1' : '#6b21a8';
+                        paso1Box.style.borderWidth = habilitado ? '1px' : '2px';
+                    }
+                    if (lockLbl) lockLbl.style.display = habilitado ? 'none' : 'inline';
+                    document.querySelectorAll('#ct-paso-2 input, #ct-paso-2 textarea').forEach(el => {
+                        el.disabled = !habilitado;
+                    });
+                    if (confirmBtn) confirmBtn.disabled = !habilitado;
+                };
+
+                setPaso2Enabled(Boolean(datosArcaValidados));
+
+                if (chkWa && waPanel) {
+                    chkWa.addEventListener('change', () => {
+                        waPanel.style.display = chkWa.checked ? 'flex' : 'none';
+                    });
+                }
+
+                if (!esRestauracion && inpCuit && btnArca) {
+                    const evaluarCuitPaso1 = () => {
+                        const limpio = String(inpCuit.value || '').replace(/\D/g, '');
+                        if (datosArcaValidados && datosArcaValidados.cuit !== limpio) {
+                            // Reinicio en cascada al modificar Paso 1
+                            datosArcaValidados = null;
+                            setPaso2Enabled(false);
+                            if (txtWaMsg) txtWaMsg.value = '';
+                        }
+                        const valido = limpio.length === 11 && validarCuit(limpio);
+                        const igualActual = limpio === String(cliente.cuit_cuil || '').replace(/\D/g, '');
+                        btnArca.disabled = !valido || igualActual;
+                        if (igualActual && valido) {
+                            fb1.innerHTML = '<span style="color:#d97706; font-weight:700;">Ese CUIT ya es el titular actual de este cliente.</span>';
+                        } else if (limpio.length === 11 && !valido) {
+                            fb1.innerHTML = '<span style="color:#dc2626; font-weight:700;">El CUIT ingresado no supera la validación Módulo 11.</span>';
+                        } else if (valido) {
+                            fb1.innerHTML = '<span style="color:#047857; font-weight:600;">CUIT válido. Tocá "Consultar en ARCA" para traer los datos oficiales.</span>';
+                        } else {
+                            fb1.innerHTML = 'Ingresá los 11 dígitos del CUIT para habilitar la consulta automática en Padrón A5 de ARCA.';
+                        }
+                    };
+
+                    inpCuit.addEventListener('input', evaluarCuitPaso1);
+
+                    btnArca.addEventListener('click', async () => {
+                        const limpio = String(inpCuit.value || '').replace(/\D/g, '');
+                        if (limpio.length !== 11 || !validarCuit(limpio)) return;
+                        btnArca.disabled = true;
+                        const origText = btnArca.textContent;
+                        btnArca.textContent = 'Consultando ARCA...';
+                        fb1.innerHTML = '<span style="color:#2563eb; font-weight:600;">Consultando Padrón A5 de ARCA en tiempo real...</span>';
+
+                        try {
+                            const respArca = await fetch('/api/logistica/bunker/clientes/consultar-arca', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ cuit_cuil: limpio })
+                            });
+                            const resArca = await respArca.json();
+                            if (!respArca.ok || !resArca.success) {
+                                throw new Error(resArca.error || 'No se pudo consultar en ARCA.');
+                            }
+                            const d = resArca.data || {};
+                            datosArcaValidados = {
+                                cuit: limpio,
+                                razon_social: d.razon_social || cliente.cliente_nombre,
+                                condicion_iva: d.condicion_iva || 'Consumidor Final',
+                                domicilio_fiscal: d.domicilio_fiscal || '',
+                                provincia: d.provincia || '',
+                                estado_clave: d.estado_clave || (d.sin_inscripcion_arca ? 'SIN INSCRIPCIÓN ACTIVA' : 'ACTIVO'),
+                                categoria_monotributo: d.categoria_monotributo || null,
+                                actividad_principal: d.actividad_principal || null,
+                                advertencia_fiscal: d.advertencia_fiscal || null,
+                                verificado_arca: true
+                            };
+
+                            document.getElementById('ct-new-rs').textContent = datosArcaValidados.razon_social;
+                            document.getElementById('ct-new-cuit').textContent = formatearCuitVisual(limpio);
+                            document.getElementById('ct-new-iva').textContent = datosArcaValidados.condicion_iva;
+                            const cbteNuevo = resolverTipoCbteLocal(datosArcaValidados.condicion_iva);
+                            const cbtePrev = resolverTipoCbteLocal(cliente.condicion_iva);
+                            document.getElementById('ct-new-cbte').textContent = `(${cbteNuevo})`;
+                            document.getElementById('ct-new-dom').textContent = [datosArcaValidados.domicilio_fiscal, datosArcaValidados.provincia].filter(Boolean).join(', ') || 'S/D';
+                            const estEl = document.getElementById('ct-new-estado');
+                            const esActivo = String(datosArcaValidados.estado_clave || '').toUpperCase().includes('ACTIVO');
+                            estEl.style.color = esActivo ? '#15803d' : '#b45309';
+                            estEl.textContent = `Estado ARCA: ${datosArcaValidados.estado_clave}`;
+
+                            const alertaCbte = document.getElementById('ct-alerta-cambio-cbte');
+                            if (alertaCbte) {
+                                if (cbteNuevo !== cbtePrev) {
+                                    alertaCbte.style.display = 'block';
+                                    alertaCbte.textContent = `ℹ️ Atención: cambia el tipo de comprobante habitual de ${cbtePrev} a ${cbteNuevo}.`;
+                                } else {
+                                    alertaCbte.style.display = 'none';
+                                }
+                            }
+
+                            if (txtWaMsg) {
+                                txtWaMsg.value = construirTextoMensajeTitularidadLocal(datosArcaValidados.razon_social, limpio);
+                            }
+
+                            fb1.innerHTML = `<span style="color:#15803d; font-weight:700;">✅ Validado en ARCA: ${escHtmlNodo(datosArcaValidados.razon_social)}</span>` +
+                                (datosArcaValidados.advertencia_fiscal ? `<div style="color:#b45309; margin-top:3px;">⚠️ ${escHtmlNodo(datosArcaValidados.advertencia_fiscal)}</div>` : '');
+
+                            setPaso2Enabled(true);
+                            paso2Box?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        } catch (errArca) {
+                            fb1.innerHTML = `<span style="color:#dc2626; font-weight:700;">❌ ${escHtmlNodo(errArca.message)}</span>`;
+                            setPaso2Enabled(false);
+                        } finally {
+                            btnArca.disabled = false;
+                            btnArca.textContent = origText;
+                        }
+                    });
+                }
+            },
+            preConfirm: () => {
+                if (!datosArcaValidados) {
+                    Swal.showValidationMessage('Primero consultá y validá el nuevo CUIT en ARCA (Paso 1).');
+                    return false;
+                }
+                const enviarWa = Boolean(document.getElementById('ct-chk-enviar-wa')?.checked);
+                const destWa = Array.from(document.querySelectorAll('.ct-wa-chk:checked')).map(el => el.value);
+                const manualWa = String(document.getElementById('ct-wa-manual')?.value || '').trim();
+                if (manualWa) {
+                    manualWa.split(',').forEach(n => {
+                        const d = n.replace(/\D/g, '');
+                        if (d.length >= 8 && !destWa.includes(d)) destWa.push(d);
+                    });
+                }
+                if (enviarWa && destWa.length === 0) {
+                    Swal.showValidationMessage('Seleccioná al menos un número de WhatsApp o destildá la opción de enviar confirmación.');
+                    return false;
+                }
+                const msgWa = String(document.getElementById('ct-wa-mensaje')?.value || '').trim();
+                if (enviarWa && !msgWa) {
+                    Swal.showValidationMessage('El mensaje de confirmación por WhatsApp no puede quedar vacío.');
+                    return false;
+                }
+                const actBorr = Boolean(document.getElementById('ct-chk-actualizar-borradores')?.checked);
+
+                payloadConfirmado = {
+                    ...(esRestauracion ? { restaurar_historial_id: restaurarRegistro.id } : {
+                        nuevo_cuit: datosArcaValidados.cuit,
+                        datos_arca: datosArcaValidados
+                    }),
+                    actualizar_borradores: actBorr,
+                    enviar_whatsapp: enviarWa,
+                    destinatarios_whatsapp: destWa,
+                    mensaje_whatsapp: msgWa
+                };
+                return true;
+            }
+        });
+
+        if (!modalRes.isConfirmed || !payloadConfirmado) return;
+
+        const ejecutarCambioApi = async (extraFlags = {}) => {
+            Swal.fire({
+                title: 'Aplicando cambio fiscal...',
+                html: 'Archivando titularidad anterior, sellando comprobantes históricos y actualizando ficha...',
+                allowOutsideClick: false,
+                allowEscapeKey: false,
+                showConfirmButton: false,
+                didOpen: () => Swal.showLoading()
+            });
+
+            const resp = await fetch(`/api/logistica/bunker/clientes/${cliente.id}/cambio-titularidad-fiscal`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ...payloadConfirmado, ...extraFlags })
+            });
+            const resJson = await resp.json();
+            return { resp, resJson };
+        };
+
+        try {
+            let { resp, resJson } = await ejecutarCambioApi();
+
+            if ((resp.status === 409 && resJson.code === 'CUIT_DUPLICADO') || (resp.status === 422 && resJson.code === 'CUIT_NO_ACTIVO_ARCA')) {
+                const conf = await Swal.fire({
+                    icon: 'warning',
+                    title: resJson.code === 'CUIT_DUPLICADO' ? 'CUIT compartido con otro cliente' : 'Estado no activo en ARCA',
+                    text: resJson.error,
+                    showCancelButton: true,
+                    confirmButtonText: 'Sí, continuar igual',
+                    cancelButtonText: 'Cancelar',
+                    confirmButtonColor: '#d97706'
+                });
+                if (!conf.isConfirmed) return;
+                const retryFlags = resJson.code === 'CUIT_DUPLICADO'
+                    ? { confirmar_cuit_duplicado: true }
+                    : { confirmar_cuit_inactivo: true };
+                const retryRes = await ejecutarCambioApi(retryFlags);
+                resp = retryRes.resp;
+                resJson = retryRes.resJson;
+            }
+
+            if (!resp.ok || !resJson.success) {
+                throw new Error(resJson.error || 'No se pudo completar el cambio de titularidad fiscal.');
+            }
+
+            const cliAct = resJson.data || {};
+            txtRazon.value = cliAct.razon_social || '';
+            txtCuit.value = cliAct.cuit_cuil || cliAct.dni || '';
+            if (txtDniOculto) txtDniOculto.value = cliAct.dni || '';
+            selCondicionIva.value = cliAct.condicion_iva || 'Consumidor Final';
+            txtDomicilioFiscal.value = cliAct.domicilio_fiscal || '';
+            txtProvincia.value = cliAct.provincia || '';
+            if (txtEstadoClave) txtEstadoClave.value = cliAct.estado_clave || '';
+            if (txtCategoriaMonotributo) txtCategoriaMonotributo.value = cliAct.categoria_monotributo || '';
+            if (txtActividadPrincipal) txtActividadPrincipal.value = cliAct.actividad_principal || '';
+            validarYMostrarCuit();
+
+            await cargarClientes(buscadorInput?.value?.trim() || '');
+            await cargarHistorialFiscalCliente(cliente.id);
+
+            const waRes = resJson.whatsapp_resultado || {};
+            let waLineaHtml = '<div style="color:#64748b;">📱 Notificación WhatsApp: No solicitada.</div>';
+            if (waRes.solicitado) {
+                if (waRes.enviado) {
+                    waLineaHtml = `<div style="color:#15803d;">📱 WhatsApp enviado${waRes.simulated ? ' (Simulado en Lab)' : ''} a: <strong>${escHtmlNodo(waRes.destinatarios || '')}</strong></div>`;
+                } else {
+                    waLineaHtml = `<div style="color:#b45309;">⚠️ Ficha actualizada, pero falló el envío de WhatsApp: ${escHtmlNodo(waRes.error || 'Error desconocido')}</div>`;
+                }
+            }
+
+            Swal.fire({
+                icon: 'success',
+                title: 'Titularidad fiscal actualizada',
+                html: `
+                    <div style="text-align:left; font-size:13px; line-height:1.5; color:#334155;">
+                        <div><strong>Nueva Razón Social:</strong> ${escHtmlNodo(cliAct.razon_social || '')}</div>
+                        <div><strong>Nuevo CUIT:</strong> ${escHtmlNodo(formatearCuitVisual(cliAct.cuit_cuil || cliAct.dni))} (${escHtmlNodo(cliAct.condicion_iva || '')})</div>
+                        <div><strong>Facturas históricas selladas:</strong> ${Number(resJson.facturas_historicas_selladas || 0)}</div>
+                        ${Number(resJson.borradores_actualizados || 0) > 0 ? `<div><strong>Borradores actualizados:</strong> ${Number(resJson.borradores_actualizados)}</div>` : ''}
+                        <div style="margin-top:8px;">${waLineaHtml}</div>
+                    </div>
+                `,
+                confirmButtonColor: '#6b21a8'
+            });
+        } catch (err) {
+            Swal.fire({
+                icon: 'error',
+                title: 'Error en cambio de titularidad',
+                text: err.message,
+                confirmButtonColor: '#ef4444'
+            });
+        }
+    }
+
+    const btnCambiarTitularidadFiscal = document.getElementById('btn-cambiar-titularidad-fiscal');
+    if (btnCambiarTitularidadFiscal) {
+        btnCambiarTitularidadFiscal.addEventListener('click', () => {
+            const idAct = Number(txtId?.value || 0);
+            const cliActual = todosLosClientes.find(c => Number(c.id) === idAct);
+            if (cliActual) {
+                abrirModalCambioTitularidadFiscal(cliActual);
+            }
+        });
+    }
 
     // --- INICIALIZACIÓN ---
     setupLomasSoftAutocomplete();

@@ -373,7 +373,10 @@ const crearBorrador = async (datos) => {
                 }
             }
 
-            // Insertar cabecera (incluyendo descuento decimal y foto contable completa)
+                // Insertar cabecera (incluyendo descuento decimal, snapshot receptor si viene y foto contable completa)
+            const snapshotInicialJson = (datos.receptor_snapshot_json && typeof datos.receptor_snapshot_json === 'object')
+                ? JSON.stringify(datos.receptor_snapshot_json)
+                : null;
             const queryCabecera = `
                 INSERT INTO factura_facturas (
                     tipo_cbte, pto_vta, cbte_nro, concepto, fecha_emision,
@@ -385,13 +388,15 @@ const crearBorrador = async (datos) => {
                     costo_estimado_total, alicuota_iibb, imp_iibb, imp_dif_iva,
                     costo_mercaderia_total, costo_mano_obra_total, costo_insumos_total,
                     ganancia_sin_iibb_total, ganancia_real_total, foto_capturada,
+                    receptor_snapshot_json,
                     emitida_en, created_at, updated_at
                 ) VALUES (
                     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
                     $11, $12, $13, $14, $15, $16, $17, $18,
                     $19, $20, $21, $22,
                     $23, $24, $25, $26, $27, $28, $29, $30, $31, $32,
-                    $33, $34, $35
+                    $33::jsonb,
+                    $34, $35, $36
                 )
                 RETURNING *
             `;
@@ -429,9 +434,10 @@ const crearBorrador = async (datos) => {
                 totales.ganancia_sin_iibb_total, // $30
                 totales.ganancia_real_total, // $31
                 true, // $32 (foto_capturada)
-                paraBD(), // $33
+                snapshotInicialJson, // $33
                 paraBD(), // $34
-                paraBD() // $35
+                paraBD(), // $35
+                paraBD() // $36
             ]);
 
             const facturaCreada = resultadoCabecera.rows[0];
@@ -573,7 +579,29 @@ const emitirAfip = async (factura) => {
                 console.log(`🔄 [FACTURACION-SERVICE] Contador local sincronizado en ${cbteNroOficial}`);
             }
 
-            // 5. Actualizar factura (sincronizando también doc_tipo, doc_nro y condicion_iva_id efectivos enviados a ARCA)
+            // 5. Actualizar factura (sincronizando también doc_tipo, doc_nro, condicion_iva_id y snapshot fiscal si es aprobada)
+            const estado = resultadoCAE.resultado === 'A' ? 'APROBADA' : 'RECHAZADA';
+            let snapshotEmisionJson = null;
+            if (estado === 'APROBADA' && !factura.es_venta_nodo_b2c) {
+                if (factura.receptor_snapshot_json && typeof factura.receptor_snapshot_json === 'object') {
+                    snapshotEmisionJson = JSON.stringify(factura.receptor_snapshot_json);
+                } else {
+                    const docEf = resultadoCAE.doc_nro_efectivo !== undefined ? String(resultadoCAE.doc_nro_efectivo) : (factura.doc_nro ? String(factura.doc_nro) : null);
+                    snapshotEmisionJson = JSON.stringify({
+                        origen: 'emision_afip',
+                        razon_social: factura.razon_social || null,
+                        nombre: factura.razon_social || null,
+                        cuit_cuil: (docEf && docEf !== '0') ? docEf : (factura.cliente_cuit || null),
+                        dni: factura.cliente_dni || null,
+                        condicion_iva: factura.cliente_condicion_iva || 'Consumidor Final',
+                        domicilio_fiscal: factura.cliente_domicilio || null,
+                        direccion: factura.cliente_domicilio || null,
+                        provincia: factura.cliente_provincia || null,
+                        sellado_en: new Date().toISOString()
+                    });
+                }
+            }
+
             const queryUpdate = `
                 UPDATE factura_facturas
                 SET 
@@ -586,12 +614,11 @@ const emitirAfip = async (factura) => {
                     doc_tipo = COALESCE($6, doc_tipo),
                     doc_nro = COALESCE($7, doc_nro),
                     condicion_iva_id = COALESCE($8, condicion_iva_id),
+                    receptor_snapshot_json = COALESCE(receptor_snapshot_json, $11::jsonb),
                     updated_at = $9
                 WHERE id = $10
                 RETURNING *
             `;
-
-            const estado = resultadoCAE.resultado === 'A' ? 'APROBADA' : 'RECHAZADA';
 
             const resultado = await client.query(queryUpdate, [
                 cbteNroOficial,
@@ -603,7 +630,8 @@ const emitirAfip = async (factura) => {
                 resultadoCAE.doc_nro_efectivo !== undefined ? String(resultadoCAE.doc_nro_efectivo) : null,
                 resultadoCAE.condicion_iva_efectiva !== undefined ? resultadoCAE.condicion_iva_efectiva : null,
                 paraBD(),
-                factura.id
+                factura.id,
+                snapshotEmisionJson
             ]);
 
             console.log(`✅ [FACTURACION-SERVICE] Factura actualizada - Estado: ${estado}`);
@@ -688,14 +716,33 @@ const emitirInterna = async (factura) => {
             const nroInterno = await nextInterno(serie);
             console.log(`🔢 [FACTURACION-SERVICE] Número interno asignado: ${serie}-${nroInterno}`);
 
-            // 2. Actualizar factura
+            // 2. Actualizar factura y sellar snapshot fiscal del receptor
+            const snapshotInternaJson = (!factura.es_venta_nodo_b2c)
+                ? JSON.stringify(
+                    (factura.receptor_snapshot_json && typeof factura.receptor_snapshot_json === 'object')
+                        ? factura.receptor_snapshot_json
+                        : {
+                            origen: 'emision_interna',
+                            razon_social: factura.razon_social || null,
+                            nombre: factura.razon_social || null,
+                            cuit_cuil: factura.cliente_cuit || (factura.doc_nro && String(factura.doc_nro) !== '0' ? String(factura.doc_nro) : null),
+                            dni: factura.cliente_dni || null,
+                            condicion_iva: factura.cliente_condicion_iva || 'Consumidor Final',
+                            domicilio_fiscal: factura.cliente_domicilio || null,
+                            direccion: factura.cliente_domicilio || null,
+                            provincia: factura.cliente_provincia || null,
+                            sellado_en: new Date().toISOString()
+                        }
+                )
+                : null;
             const queryUpdate = `
                 UPDATE factura_facturas
                 SET 
                     nro_interno = $1,
                     estado = $2,
                     updated_at = $3,
-                    serie_interna = $4
+                    serie_interna = $4,
+                    receptor_snapshot_json = COALESCE(receptor_snapshot_json, $6::jsonb)
                 WHERE id = $5
                 RETURNING *
             `;
@@ -705,7 +752,8 @@ const emitirInterna = async (factura) => {
                 'APROBADA_LOCAL',
                 paraBD(),
                 serie,
-                factura.id
+                factura.id,
+                snapshotInternaJson
             ]);
 
             console.log(`✅ [FACTURACION-SERVICE] Factura interna emitida`);
@@ -886,12 +934,12 @@ const obtenerPorId = async (id) => {
             SELECT 
                 f.*,
                 bc.id as bunker_cliente_id,
-                COALESCE(NULLIF(TRIM(bc.razon_social), ''), NULLIF(TRIM(bc.cliente_nombre), ''), NULLIF(TRIM(c.apellido), ''), NULLIF(TRIM(c.nombre), '')) as razon_social,
-                COALESCE(NULLIF(TRIM(bc.dni), ''), NULLIF(NULLIF(TRIM(c.dni), '0'), '')) as cliente_dni,
-                COALESCE(NULLIF(TRIM(bc.cuit_cuil), ''), NULLIF(TRIM(c.cuit), ''), NULLIF(TRIM(bc.dni), ''), NULLIF(NULLIF(TRIM(c.dni), '0'), '')) as cliente_cuit,
-                COALESCE(NULLIF(TRIM(bc.domicilio_fiscal), ''), NULLIF(TRIM(c.domicilio), '')) as cliente_domicilio,
-                COALESCE(NULLIF(TRIM(bc.provincia), ''), NULLIF(TRIM(c.provincia), '')) as cliente_provincia,
-                COALESCE(NULLIF(TRIM(bc.condicion_iva), ''), NULLIF(TRIM(c.condicion_iva), '')) as cliente_condicion_iva,
+                COALESCE(NULLIF(TRIM(f.receptor_snapshot_json->>'razon_social'), ''), NULLIF(TRIM(f.receptor_snapshot_json->>'nombre'), ''), NULLIF(TRIM(bc.razon_social), ''), NULLIF(TRIM(bc.cliente_nombre), ''), NULLIF(TRIM(c.apellido), ''), NULLIF(TRIM(c.nombre), '')) as razon_social,
+                COALESCE(NULLIF(TRIM(f.receptor_snapshot_json->>'dni'), ''), NULLIF(TRIM(bc.dni), ''), NULLIF(NULLIF(TRIM(c.dni), '0'), '')) as cliente_dni,
+                COALESCE(NULLIF(TRIM(f.receptor_snapshot_json->>'cuit_cuil'), ''), NULLIF(TRIM(bc.cuit_cuil), ''), NULLIF(TRIM(c.cuit), ''), NULLIF(TRIM(bc.dni), ''), NULLIF(NULLIF(TRIM(c.dni), '0'), '')) as cliente_cuit,
+                COALESCE(NULLIF(TRIM(f.receptor_snapshot_json->>'domicilio_fiscal'), ''), NULLIF(TRIM(f.receptor_snapshot_json->>'direccion'), ''), NULLIF(TRIM(bc.domicilio_fiscal), ''), NULLIF(TRIM(c.domicilio), '')) as cliente_domicilio,
+                COALESCE(NULLIF(TRIM(f.receptor_snapshot_json->>'provincia'), ''), NULLIF(TRIM(bc.provincia), ''), NULLIF(TRIM(c.provincia), '')) as cliente_provincia,
+                COALESCE(NULLIF(TRIM(f.receptor_snapshot_json->>'condicion_iva'), ''), NULLIF(TRIM(bc.condicion_iva), ''), NULLIF(TRIM(c.condicion_iva), '')) as cliente_condicion_iva,
                 COALESCE(NULLIF(f.descuento, 0), p.descuento, NULLIF(fa_assoc.descuento, 0), p_assoc.descuento, 0) as descuento,
                 COALESCE(NULLIF(TRIM(bc.whatsapp_facturas), ''), NULLIF(TRIM(bc_madre.whatsapp_facturas), ''), c.celular, c.telefono) as whatsapp_facturas,
                 COALESCE(NULLIF(TRIM(bc.email_facturas), ''), NULLIF(TRIM(bc_madre.email_facturas), '')) as email_facturas,

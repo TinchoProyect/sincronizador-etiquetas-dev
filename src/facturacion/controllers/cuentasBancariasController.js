@@ -86,16 +86,17 @@ async function listarMovimientos(req, res, next) {
         
         const resultado = await pool.query(sql, params);
         
-        // Precargar clientes y alias aprendidos en 2 únicas consultas SQL (evita tormenta N+1 de +3.000 queries)
+        // Precargar clientes, historial fiscal y alias aprendidos en consultas únicas SQL (evita tormenta N+1)
         const hayNoVinculados = resultado.rows.some(r => !r.cliente_id);
         const mapaClientesPorCuit = new Map();
+        const mapaClientesPorCuitHistorico = new Map();
         const mapaAliasPorCuit = new Map();
         const mapaAliasPorCbu = new Map();
         let listaAliasTitular = [];
         let listaClientes = [];
 
         if (hayNoVinculados) {
-            const [resClientes, resAliases] = await Promise.all([
+            const [resClientes, resAliases, resHistFiscal] = await Promise.all([
                 pool.query(`
                     SELECT bc.id, bc.razon_social, bc.cliente_nombre, bc.cuit_cuil AS cuit, bc.codigo_bunker_cliente,
                            REPLACE(COALESCE(bc.cuit_cuil, ''), '-', '') AS cuit_limpio
@@ -109,7 +110,18 @@ async function listarMovimientos(req, res, next) {
                     JOIN public.bunker_clientes c ON a.cliente_id = c.id
                     WHERE ${sqlExcluirSubcuentasNodosUnificadas('c')}
                     ORDER BY a.veces_vinculado DESC, a.actualizado_en DESC
-                `)
+                `),
+                pool.query(`
+                    SELECT hf.bunker_cliente_id AS id, hf.cuit_cuil AS cuit_historico,
+                           REPLACE(COALESCE(hf.cuit_cuil, ''), '-', '') AS cuit_limpio,
+                           hf.razon_social AS razon_social_historica,
+                           bc.razon_social, bc.cliente_nombre, bc.cuit_cuil AS cuit, bc.codigo_bunker_cliente
+                    FROM public.bunker_clientes_historial_fiscal hf
+                    JOIN public.bunker_clientes bc ON bc.id = hf.bunker_cliente_id
+                    WHERE hf.cuit_cuil IS NOT NULL AND TRIM(hf.cuit_cuil) <> ''
+                      AND ${sqlExcluirSubcuentasNodosUnificadas('bc')}
+                    ORDER BY hf.vigente_hasta DESC, hf.id DESC
+                `).catch(() => ({ rows: [] }))
             ]);
 
             listaClientes = resClientes.rows.map(c => {
@@ -122,6 +134,12 @@ async function listarMovimientos(req, res, next) {
                     cn_lower: (c.cliente_nombre || '').toLowerCase()
                 };
             });
+
+            for (const h of resHistFiscal.rows) {
+                if (h.cuit_limpio && !mapaClientesPorCuitHistorico.has(h.cuit_limpio)) {
+                    mapaClientesPorCuitHistorico.set(h.cuit_limpio, h);
+                }
+            }
 
             for (const a of resAliases.rows) {
                 if (a.cuit_origen && !mapaAliasPorCuit.has(a.cuit_origen)) {
@@ -159,6 +177,22 @@ async function listarMovimientos(req, res, next) {
                         codigo_bunker: c.codigo_bunker_cliente,
                         tipo: 'cuit',
                         motivo: 'CUIT fiscal registrado en ficha oficial del cliente'
+                    };
+                    continue;
+                }
+
+                // 1b. Reconocimiento automático por CUIT histórico (cambios de titularidad fiscal previos)
+                if (cleanCuit && mapaClientesPorCuitHistorico.has(cleanCuit)) {
+                    const h = mapaClientesPorCuitHistorico.get(cleanCuit);
+                    row.sugerencia_cliente = {
+                        id: h.id,
+                        razon_social: h.razon_social,
+                        cliente_nombre: h.cliente_nombre,
+                        cuit: h.cuit,
+                        cuit_historico: h.cuit_historico,
+                        codigo_bunker: h.codigo_bunker_cliente,
+                        tipo: 'cuit_historico',
+                        motivo: `CUIT histórico del cliente (ex ${h.razon_social_historica || h.cuit_historico})`
                     };
                     continue;
                 }

@@ -191,8 +191,8 @@ async function sincronizarB2BClientesListas() {
         
         const finalEmail = cloudEmail || localEmail || null;
         const finalNombre = (profile.nombre_completo || details.nombre_completo || '').trim();
-        const finalEmpresa = (profile.nombre_empresa || details.nombre_empresa || '').trim();
-        const finalCuit = profile.cuit || (details.cuit ? String(details.cuit).trim() : null);
+        const finalEmpresa = (details.nombre_empresa || profile.nombre_empresa || '').trim();
+        const finalCuit = (details.cuit ? String(details.cuit).trim() : null) || profile.cuit || null;
         
         let permisos = Array.isArray(profile.permisos) ? [...profile.permisos] : ['compras', 'pagos'];
         if (details.ver_stock) {

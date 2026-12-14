@@ -18,8 +18,10 @@ const {
     sanitizarEmailReal,
     normalizarTelefonoCanonicoAR,
     normalizarConfigDestinatariosSaldo,
-    resolverDestinatariosSaldoCliente
+    resolverDestinatariosSaldoCliente,
+    parsearListaWhatsappRaw
 } = require('../services/portalB2BAccesoService');
+const whatsappMensajesService = require('../../shared/whatsappMensajesService');
 
 let _esquemaNodosReadyPromise = null;
 let _esquemaNodosReadyDone = false;
@@ -744,6 +746,8 @@ exports.actualizar = async (req, res) => {
                 // 1. Actualizar tabla clientes_b2b_perfiles
                 if (prof) {
                     const patchData = {
+                        nombre_empresa: clienteActualizado.razon_social || clienteActualizado.cliente_nombre,
+                        cuit: clienteActualizado.cuit_cuil || null,
                         permisos,
                         updated_at: new Date().toISOString()
                     };
@@ -888,7 +892,10 @@ exports.consultarArca = async (req, res) => {
         
         res.json({
             success: true,
-            data: datosFiscales
+            data: {
+                ...datosFiscales,
+                tipo_comprobante_sugerido: resolverTipoComprobanteDesdeIva(datosFiscales?.condicion_iva)
+            }
         });
         
     } catch (error) {
@@ -1433,6 +1440,630 @@ exports.obtenerQrAccesoVecinoNodo = async (req, res) => {
         console.error(`❌ [CLIENTES-BUNKER] Error en obtenerQrAccesoVecinoNodo (${req.params.vecinoId}):`, error.message);
         res.status(400).json({ success: false, ok: false, error: error.message });
     }
+};
+
+function resolverTipoComprobanteDesdeIva(condicionIva) {
+    const clean = String(condicionIva || '').trim().toLowerCase();
+    if (clean.includes('inscripto')) {
+        return { tipo_cbte: 1, label: 'Factura A', doc_tipo: 80, condicion_iva_id: 1 };
+    }
+    if (clean.includes('monotributo')) {
+        return { tipo_cbte: 6, label: 'Factura B', doc_tipo: 80, condicion_iva_id: 6 };
+    }
+    if (clean.includes('exento')) {
+        return { tipo_cbte: 6, label: 'Factura B', doc_tipo: 80, condicion_iva_id: 4 };
+    }
+    return { tipo_cbte: 6, label: 'Factura B', doc_tipo: 99, condicion_iva_id: 5 };
+}
+
+function resolverDocTipoYDocNroParaBorrador(condicionIva, cuitCuil, dni) {
+    const info = resolverTipoComprobanteDesdeIva(condicionIva);
+    const cuitStr = String(cuitCuil || '').replace(/\D/g, '');
+    const dniStr = String(dni || '').replace(/\D/g, '');
+    if (info.condicion_iva_id === 1 || info.condicion_iva_id === 6 || info.condicion_iva_id === 4) {
+        if (/^\d{11}$/.test(cuitStr)) {
+            return { tipo_cbte: info.tipo_cbte, doc_tipo: 80, doc_nro: cuitStr, condicion_iva_id: info.condicion_iva_id };
+        }
+    }
+    if (/^\d{7,8}$/.test(dniStr)) {
+        return { tipo_cbte: info.tipo_cbte, doc_tipo: 96, doc_nro: dniStr, condicion_iva_id: info.condicion_iva_id };
+    }
+    if (/^(20|23|24|27)\d{9}$/.test(cuitStr)) {
+        return { tipo_cbte: info.tipo_cbte, doc_tipo: 86, doc_nro: cuitStr, condicion_iva_id: info.condicion_iva_id };
+    }
+    return { tipo_cbte: info.tipo_cbte, doc_tipo: 99, doc_nro: '0', condicion_iva_id: info.condicion_iva_id };
+}
+
+function parsearLomasSoftIdNumerico(lomasSoftId) {
+    const str = String(lomasSoftId || '').trim();
+    if (!/^\d+$/.test(str) || str.length >= 10) return null;
+    const num = parseInt(str, 10);
+    return Number.isInteger(num) && num > 0 ? num : null;
+}
+
+async function consultarBorradoresAbiertosCliente(lomasSoftId, db = pool) {
+    const lomasNum = parsearLomasSoftIdNumerico(lomasSoftId);
+    if (!lomasNum) return [];
+    const res = await db.query(
+        `SELECT id, estado, tipo_cbte, pto_vta, doc_tipo, doc_nro, imp_total, fecha_emision
+         FROM public.factura_facturas
+         WHERE cliente_id = $1
+           AND COALESCE(es_venta_nodo_b2c, false) = false
+           AND factura_asociada_id IS NULL
+           AND estado IN ('BORRADOR', 'PENDIENTE_FACTURACION', 'RECHAZADA')
+         ORDER BY id DESC`,
+        [lomasNum]
+    );
+    return res.rows;
+}
+
+function resolverDestinatariosDefaultFacturaWhatsapp(clienteObj) {
+    const contactos = parsearListaWhatsappRaw(clienteObj?.whatsapp_facturas);
+    if (contactos.length === 0) return [];
+    const principales = contactos.filter(c => c.default_factura === true).map(c => c.numero);
+    if (principales.length > 0) return principales;
+    if (contactos.length === 1) return [contactos[0].numero];
+    return [];
+}
+
+async function enviarConfirmacionWhatsappCambioTitularidad({ destinatarios, mensajeTexto, fetchImpl = fetch }) {
+    const listaStr = Array.isArray(destinatarios)
+        ? destinatarios.join(', ')
+        : String(destinatarios || '').trim();
+    if (!listaStr) {
+        return {
+            solicitado: true,
+            enviado: false,
+            error: 'No hay teléfonos válidos seleccionados para notificar.'
+        };
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
+    try {
+        const resp = await fetchImpl('http://127.0.0.1:3004/facturacion/whatsapp/enviar-mensaje', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                destinatarios: listaStr,
+                mensajeTexto
+            }),
+            signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+        const raw = await resp.text().catch(() => '');
+        let parsed = null;
+        try { parsed = raw ? JSON.parse(raw) : null; } catch (_) {}
+
+        if (!resp.ok || !parsed?.success) {
+            return {
+                solicitado: true,
+                enviado: false,
+                destinatarios: listaStr,
+                mensajeTexto,
+                error: parsed?.message || parsed?.error || `HTTP ${resp.status}`
+            };
+        }
+
+        const simulated = Boolean(
+            parsed?.simulated ||
+            (Array.isArray(parsed?.data) && parsed.data.some(d => d?.simulated))
+        );
+        return {
+            solicitado: true,
+            enviado: true,
+            simulated,
+            destinatarios: listaStr,
+            mensajeTexto,
+            data: parsed?.data || null
+        };
+    } catch (err) {
+        clearTimeout(timeoutId);
+        return {
+            solicitado: true,
+            enviado: false,
+            destinatarios: listaStr,
+            mensajeTexto,
+            error: err.name === 'AbortError' ? 'Timeout al contactar servicio WhatsApp (:3004)' : err.message
+        };
+    }
+}
+
+async function sincronizarPerfilB2BTitularidad(clienteActualizado) {
+    if (!supabaseAdmin || !clienteActualizado) return false;
+    try {
+        const targetClienteId = clienteActualizado.codigo_bunker_cliente;
+        const lomasSoftId = clienteActualizado.lomas_soft_id;
+        const emailPortal = clienteActualizado.email_portal;
+
+        let prof = null;
+        const { data: profByCodigo } = await supabaseAdmin
+            .from('clientes_b2b_perfiles')
+            .select('id, email')
+            .eq('cliente_id', targetClienteId)
+            .maybeSingle();
+        prof = profByCodigo;
+
+        if (!prof && lomasSoftId) {
+            const { data: profByLomas } = await supabaseAdmin
+                .from('clientes_b2b_perfiles')
+                .select('id, email')
+                .eq('cliente_id', lomasSoftId)
+                .maybeSingle();
+            prof = profByLomas;
+        }
+
+        if (!prof && emailPortal) {
+            const { data: profByEmail } = await supabaseAdmin
+                .from('clientes_b2b_perfiles')
+                .select('id, email')
+                .ilike('email', String(emailPortal).trim())
+                .maybeSingle();
+            prof = profByEmail;
+        }
+
+        if (prof) {
+            await supabaseAdmin
+                .from('clientes_b2b_perfiles')
+                .update({
+                    nombre_empresa: clienteActualizado.razon_social || clienteActualizado.cliente_nombre,
+                    cuit: clienteActualizado.cuit_cuil || null,
+                    updated_at: new Date().toISOString()
+                })
+                .eq('id', prof.id);
+            return true;
+        }
+    } catch (err) {
+        console.warn('⚠️ [CLIENTES-BUNKER] Error sincronizando perfil B2B tras cambio fiscal:', err.message);
+    }
+    return false;
+}
+
+/**
+ * Consultar historial ("cajón") de titularidades fiscales anteriores y borradores abiertos del cliente.
+ * GET /api/logistica/bunker/clientes/:id/historial-fiscal
+ */
+exports.obtenerHistorialFiscal = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const cliente = await ClientesBunkerModel.obtenerPorId(id);
+        if (!cliente) {
+            return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+        }
+
+        const historial = await ClientesBunkerModel.obtenerHistorialFiscal(cliente.id, pool);
+        const borradoresAbiertos = await consultarBorradoresAbiertosCliente(cliente.lomas_soft_id, pool);
+
+        return res.json({
+            success: true,
+            data: {
+                cliente_id: Number(cliente.id),
+                codigo_bunker_cliente: cliente.codigo_bunker_cliente,
+                cliente_nombre: cliente.cliente_nombre,
+                titularidad_actual: {
+                    cuit_cuil: cliente.cuit_cuil || null,
+                    dni: cliente.dni || null,
+                    razon_social: cliente.razon_social || cliente.cliente_nombre,
+                    condicion_iva: cliente.condicion_iva || 'Consumidor Final',
+                    domicilio_fiscal: cliente.domicilio_fiscal || null,
+                    provincia: cliente.provincia || null,
+                    estado_clave: cliente.estado_clave || null,
+                    categoria_monotributo: cliente.categoria_monotributo || null,
+                    actividad_principal: cliente.actividad_principal || null,
+                    tipo_comprobante_sugerido: resolverTipoComprobanteDesdeIva(cliente.condicion_iva)
+                },
+                historial,
+                borradores_abiertos: borradoresAbiertos
+            }
+        });
+    } catch (error) {
+        console.error(`❌ [CLIENTES-BUNKER] Error en obtenerHistorialFiscal (${req.params.id}):`, error);
+        return res.status(500).json({ success: false, error: 'Error consultando el historial fiscal del cliente.' });
+    }
+};
+
+/**
+ * Cambio asistido de titularidad fiscal / razón social por CUIT (o restauración desde historial).
+ * Archiva la titularidad anterior en bunker_clientes_historial_fiscal, sella receptor_snapshot_json
+ * en facturas históricas ya emitidas, actualiza ficha fiscal + public.clientes + B2B y despacha WhatsApp sobrio.
+ * POST /api/logistica/bunker/clientes/:id/cambio-titularidad-fiscal
+ */
+exports.cambiarTitularidadFiscal = async (req, res) => {
+    const client = await pool.connect();
+    let txAbierta = false;
+    try {
+        const clienteIdParam = parseInt(req.params.id, 10);
+        if (!Number.isInteger(clienteIdParam) || clienteIdParam <= 0) {
+            return res.status(400).json({ success: false, error: 'ID de cliente inválido.' });
+        }
+
+        const body = req.body || {};
+        const restaurarHistorialId = body.restaurar_historial_id ? parseInt(body.restaurar_historial_id, 10) : null;
+        const confirmarCuitInactivo = body.confirmar_cuit_inactivo === true || body.confirmar_cuit_inactivo === 'true';
+        const confirmarCuitDuplicado = body.confirmar_cuit_duplicado === true || body.confirmar_cuit_duplicado === 'true';
+        const actualizarBorradores = body.actualizar_borradores === true || body.actualizar_borradores === 'true';
+        const enviarWhatsapp = body.enviar_whatsapp === true || body.enviar_whatsapp === 'true';
+        const usuarioCambio = String(req.user?.usuario || body.usuario_cambio || 'operador').trim().slice(0, 120);
+
+        await ClientesBunkerModel.asegurarTablaHistorialFiscal(pool);
+
+        const clientePrevioPre = await ClientesBunkerModel.obtenerPorId(clienteIdParam);
+        if (!clientePrevioPre) {
+            return res.status(404).json({ success: false, error: 'El cliente no existe.' });
+        }
+
+        let nuevaTitularidad = null;
+        let motivoFinal = String(body.motivo || '').trim();
+
+        if (restaurarHistorialId) {
+            const histRow = await ClientesBunkerModel.obtenerRegistroHistorialFiscalPorId(restaurarHistorialId, clientePrevioPre.id, pool);
+            if (!histRow) {
+                return res.status(404).json({ success: false, error: 'El registro de historial fiscal no pertenece a este cliente o no existe.' });
+            }
+            if (!histRow.cuit_cuil && !histRow.dni) {
+                return res.status(400).json({ success: false, error: 'El registro histórico seleccionado no contiene CUIT ni DNI válido para restaurar.' });
+            }
+            nuevaTitularidad = {
+                cuit_cuil: histRow.cuit_cuil || null,
+                dni: histRow.dni || null,
+                razon_social: histRow.razon_social || clientePrevioPre.cliente_nombre,
+                condicion_iva: histRow.condicion_iva || 'Consumidor Final',
+                domicilio_fiscal: histRow.domicilio_fiscal || null,
+                provincia: histRow.provincia || null,
+                estado_clave: histRow.estado_clave || null,
+                categoria_monotributo: histRow.categoria_monotributo || null,
+                actividad_principal: histRow.actividad_principal || null
+            };
+            if (!motivoFinal) {
+                motivoFinal = `Restauración desde historial fiscal (#${histRow.id})`;
+            }
+        } else {
+            const cuitRaw = String(body.nuevo_cuit || body.cuit_cuil || body.cuit || '').trim();
+            const cuitLimpio = cuitRaw.replace(/[^0-9]/g, '');
+            if (cuitLimpio.length !== 11 || !validarCuit(cuitLimpio)) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'El nuevo CUIT/CUIL debe tener 11 dígitos válidos según Módulo 11.'
+                });
+            }
+
+            if (clientePrevioPre.cuit_cuil && String(clientePrevioPre.cuit_cuil).replace(/\D/g, '') === cuitLimpio) {
+                return res.status(400).json({
+                    success: false,
+                    error: `El cliente ya posee el CUIT ${whatsappMensajesService.formatearCuitAR(cuitLimpio)} como titularidad activa.`
+                });
+            }
+
+            // Verificar unicidad de CUIT contra otros clientes (respetando par Cliente Madre <-> Nodo)
+            if (!confirmarCuitDuplicado) {
+                const coincidenciasCuit = await ClientesBunkerModel.obtenerTodosPorCuit(cuitLimpio);
+                for (const otro of coincidenciasCuit) {
+                    if (Number(otro.id) === Number(clientePrevioPre.id)) continue;
+                    const esParMadreNodo = await ClientesBunkerModel.esParMadreNodoVinculado(otro.id, clientePrevioPre.id);
+                    if (esParMadreNodo) continue;
+                    return res.status(409).json({
+                        success: false,
+                        code: 'CUIT_DUPLICADO',
+                        clienteNombre: otro.cliente_nombre,
+                        codigoBunker: otro.codigo_bunker_cliente,
+                        error: `El CUIT ${whatsappMensajesService.formatearCuitAR(cuitLimpio)} ya está asignado a "${otro.cliente_nombre}" (${otro.codigo_bunker_cliente}).`
+                    });
+                }
+            }
+
+            // Consultar padrón ARCA en backend si no vino una verificación previa del mismo CUIT
+            const datosArcaReq = body.datos_arca && typeof body.datos_arca === 'object' ? body.datos_arca : null;
+            const cuitDatosArca = datosArcaReq?.cuit ? String(datosArcaReq.cuit).replace(/\D/g, '') : '';
+            let datosFiscales = null;
+            if (datosArcaReq && datosArcaReq.verificado_arca === true && cuitDatosArca === cuitLimpio && datosArcaReq.razon_social) {
+                datosFiscales = datosArcaReq;
+            } else {
+                try {
+                    datosFiscales = await arcaService.consultarPadron(cuitLimpio);
+                } catch (arcaErr) {
+                    let statusArca = 502;
+                    let msgArca = arcaErr.message || 'No se pudo consultar el padrón de ARCA.';
+                    if (msgArca.includes('no fue encontrado')) {
+                        statusArca = 404;
+                        msgArca = 'El contribuyente (CUIT) no se encuentra registrado en el padrón de ARCA.';
+                    } else if (msgArca.includes('Fallo de Padrón ARCA')) {
+                        statusArca = 422;
+                    } else if (msgArca.includes('timeout') || arcaErr.code === 'ECONNABORTED') {
+                        statusArca = 504;
+                        msgArca = 'Tiempo de espera agotado al consultar ARCA.';
+                    }
+                    return res.status(statusArca).json({ success: false, error: msgArca });
+                }
+            }
+
+            const estadoClaveNorm = String(datosFiscales.estado_clave || '').trim().toUpperCase();
+            if (estadoClaveNorm && !estadoClaveNorm.includes('ACTIVO') && !confirmarCuitInactivo) {
+                return res.status(422).json({
+                    success: false,
+                    code: 'CUIT_NO_ACTIVO_ARCA',
+                    estado_clave: datosFiscales.estado_clave,
+                    error: `ARCA reporta el estado "${datosFiscales.estado_clave}" para el CUIT ${whatsappMensajesService.formatearCuitAR(cuitLimpio)}. Confirmá explícitamente si igual querés asignarlo.`
+                });
+            }
+
+            const docNorm = normalizarDocumentoFiscal({
+                cuit_cuil: cuitLimpio,
+                dni: datosFiscales.dni || null,
+                condicion_iva: datosFiscales.condicion_iva || 'Consumidor Final'
+            });
+            if (!docNorm.valido) {
+                return res.status(400).json({ success: false, error: docNorm.error });
+            }
+
+            nuevaTitularidad = {
+                cuit_cuil: docNorm.cuit_cuil,
+                dni: docNorm.dni,
+                razon_social: String(datosFiscales.razon_social || '').trim() || clientePrevioPre.cliente_nombre,
+                condicion_iva: String(datosFiscales.condicion_iva || 'Consumidor Final').trim(),
+                domicilio_fiscal: datosFiscales.domicilio_fiscal ? String(datosFiscales.domicilio_fiscal).trim() : null,
+                provincia: datosFiscales.provincia ? String(datosFiscales.provincia).trim() : null,
+                estado_clave: datosFiscales.estado_clave ? String(datosFiscales.estado_clave).trim() : null,
+                categoria_monotributo: datosFiscales.categoria_monotributo ? String(datosFiscales.categoria_monotributo).trim() : null,
+                actividad_principal: datosFiscales.actividad_principal ? String(datosFiscales.actividad_principal).trim() : null
+            };
+            if (!motivoFinal) {
+                motivoFinal = 'Cambio de titularidad fiscal asistido por ARCA';
+            }
+        }
+
+        // Transacción atómica PostgreSQL: historial + sellado de facturas históricas + actualización fiscal
+        await client.query('BEGIN');
+        txAbierta = true;
+
+        const lockRes = await client.query(
+            'SELECT * FROM public.bunker_clientes WHERE id = $1 FOR UPDATE',
+            [clientePrevioPre.id]
+        );
+        const clientePrevio = lockRes.rows[0];
+        if (!clientePrevio) {
+            throw new Error('El cliente fue eliminado durante la operación.');
+        }
+
+        const ultHistRes = await client.query(
+            `SELECT vigente_hasta
+             FROM public.bunker_clientes_historial_fiscal
+             WHERE bunker_cliente_id = $1
+             ORDER BY vigente_hasta DESC, id DESC
+             LIMIT 1`,
+            [clientePrevio.id]
+        );
+        const vigenteDesde = ultHistRes.rows[0]?.vigente_hasta || clientePrevio.created_at || new Date();
+
+        let historialRegistrado = null;
+        if (clientePrevio.cuit_cuil || clientePrevio.dni || clientePrevio.razon_social) {
+            const tipoCompPrevio = resolverTipoComprobanteDesdeIva(clientePrevio.condicion_iva).label;
+            const insHist = await client.query(
+                `INSERT INTO public.bunker_clientes_historial_fiscal (
+                    bunker_cliente_id, codigo_bunker_cliente, cuit_cuil, dni,
+                    razon_social, condicion_iva, domicilio_fiscal, provincia,
+                    estado_clave, categoria_monotributo, actividad_principal,
+                    tipo_comprobante_sugerido, vigente_desde, vigente_hasta,
+                    cuit_reemplazante, motivo, usuario_cambio
+                ) VALUES (
+                    $1, $2, $3, $4,
+                    $5, $6, $7, $8,
+                    $9, $10, $11,
+                    $12, $13, NOW(),
+                    $14, $15, $16
+                )
+                RETURNING *`,
+                [
+                    clientePrevio.id,
+                    clientePrevio.codigo_bunker_cliente,
+                    clientePrevio.cuit_cuil || null,
+                    clientePrevio.dni || null,
+                    clientePrevio.razon_social || clientePrevio.cliente_nombre,
+                    clientePrevio.condicion_iva || 'Consumidor Final',
+                    clientePrevio.domicilio_fiscal || null,
+                    clientePrevio.provincia || null,
+                    clientePrevio.estado_clave || null,
+                    clientePrevio.categoria_monotributo || null,
+                    clientePrevio.actividad_principal || null,
+                    tipoCompPrevio,
+                    vigenteDesde,
+                    nuevaTitularidad.cuit_cuil || nuevaTitularidad.dni || null,
+                    motivoFinal,
+                    usuarioCambio
+                ]
+            );
+            historialRegistrado = insHist.rows[0];
+        }
+
+        // Blindaje #1: Sellar receptor_snapshot_json en todas las facturas ya emitidas del titular anterior
+        const lomasNum = parsearLomasSoftIdNumerico(clientePrevio.lomas_soft_id);
+        let facturasHistoricasSelladas = 0;
+        if (lomasNum && (clientePrevio.cuit_cuil || clientePrevio.razon_social)) {
+            const snapshotPrevio = {
+                origen: 'cambio_titularidad_fiscal',
+                razon_social: clientePrevio.razon_social || clientePrevio.cliente_nombre,
+                nombre: clientePrevio.razon_social || clientePrevio.cliente_nombre,
+                cuit_cuil: clientePrevio.cuit_cuil || null,
+                dni: clientePrevio.dni || null,
+                condicion_iva: clientePrevio.condicion_iva || 'Consumidor Final',
+                domicilio_fiscal: clientePrevio.domicilio_fiscal || null,
+                direccion: clientePrevio.domicilio_fiscal || null,
+                provincia: clientePrevio.provincia || null,
+                sellado_en: new Date().toISOString()
+            };
+            const docPrevio = clientePrevio.cuit_cuil || clientePrevio.dni || null;
+            const sellarRes = await client.query(
+                `UPDATE public.factura_facturas
+                 SET receptor_snapshot_json = $1::jsonb
+                 WHERE COALESCE(es_venta_nodo_b2c, false) = false
+                   AND receptor_snapshot_json IS NULL
+                   AND estado NOT IN ('BORRADOR', 'PENDIENTE_FACTURACION', 'RECHAZADA')
+                   AND cliente_id = $2
+                   AND ($3::text IS NULL OR doc_nro::text = $3::text OR doc_nro IS NULL OR doc_nro::text = '0')`,
+                [JSON.stringify(snapshotPrevio), lomasNum, docPrevio]
+            );
+            facturasHistoricasSelladas = sellarRes.rowCount || 0;
+        }
+
+        // Actualizar únicamente campos fiscales en bunker_clientes (preservar nombre comercial, CC, contactos y Portal B2B)
+        const updRes = await client.query(
+            `UPDATE public.bunker_clientes
+             SET razon_social = $1,
+                 cuit_cuil = $2,
+                 dni = $3,
+                 condicion_iva = $4,
+                 domicilio_fiscal = $5,
+                 provincia = $6,
+                 estado_clave = $7,
+                 categoria_monotributo = $8,
+                 actividad_principal = $9,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = $10
+             RETURNING *`,
+            [
+                nuevaTitularidad.razon_social,
+                nuevaTitularidad.cuit_cuil,
+                nuevaTitularidad.dni,
+                nuevaTitularidad.condicion_iva,
+                nuevaTitularidad.domicilio_fiscal,
+                nuevaTitularidad.provincia,
+                nuevaTitularidad.estado_clave,
+                nuevaTitularidad.categoria_monotributo,
+                nuevaTitularidad.actividad_principal,
+                clientePrevio.id
+            ]
+        );
+        const clienteActualizado = updRes.rows[0];
+
+        // Sincronizar tabla legacy public.clientes (si existe por lomas_soft_id)
+        let clientesLegacyActualizados = 0;
+        if (lomasNum) {
+            const legRes = await client.query(
+                `UPDATE public.clientes
+                 SET cuit = $1,
+                     dni = COALESCE($2, dni),
+                     condicion_iva = $3,
+                     domicilio = COALESCE($4, domicilio),
+                     provincia = COALESCE($5, provincia),
+                     updated_at = NOW()
+                 WHERE cliente_id = $6`,
+                [
+                    nuevaTitularidad.cuit_cuil,
+                    nuevaTitularidad.dni,
+                    nuevaTitularidad.condicion_iva,
+                    nuevaTitularidad.domicilio_fiscal,
+                    nuevaTitularidad.provincia,
+                    lomasNum
+                ]
+            );
+            clientesLegacyActualizados = legRes.rowCount || 0;
+        }
+
+        // Actualizar borradores / pendientes abiertos si el operador lo solicitó explícitamente
+        let borradoresActualizados = 0;
+        if (actualizarBorradores && lomasNum) {
+            const borSpec = resolverDocTipoYDocNroParaBorrador(
+                nuevaTitularidad.condicion_iva,
+                nuevaTitularidad.cuit_cuil,
+                nuevaTitularidad.dni
+            );
+            const updBorrRes = await client.query(
+                `UPDATE public.factura_facturas
+                 SET doc_tipo = $1,
+                     doc_nro = $2,
+                     condicion_iva_id = $3,
+                     tipo_cbte = CASE WHEN tipo_cbte IN (1, 6, 11) THEN $4 ELSE tipo_cbte END,
+                     updated_at = NOW()
+                 WHERE cliente_id = $5
+                   AND COALESCE(es_venta_nodo_b2c, false) = false
+                   AND factura_asociada_id IS NULL
+                   AND estado IN ('BORRADOR', 'PENDIENTE_FACTURACION', 'RECHAZADA')`,
+                [
+                    borSpec.doc_tipo,
+                    borSpec.doc_nro,
+                    borSpec.condicion_iva_id,
+                    borSpec.tipo_cbte,
+                    lomasNum
+                ]
+            );
+            borradoresActualizados = updBorrRes.rowCount || 0;
+        }
+
+        await client.query('COMMIT');
+        txAbierta = false;
+
+        // Post-commit: sincronización B2B (solo Producción), herencia Nodo Madre y WhatsApp sobrio (:3004)
+        const b2bSynced = await sincronizarPerfilB2BTitularidad(clienteActualizado);
+        if (supabaseAdmin) {
+            sincronizarTodoElDirectorioB2B(pool).catch(() => {});
+        }
+        if (typeof nodosBarrialesService.sincronizarHerenciaFiscalDesdeMadrePorId === 'function') {
+            nodosBarrialesService.sincronizarHerenciaFiscalDesdeMadrePorId(Number(clienteActualizado.id)).catch(errHer => {
+                console.warn('⚠️ [CLIENTES-BUNKER] Error propagando herencia fiscal al Nodo:', errHer.message);
+            });
+        }
+
+        let whatsappResultado = { solicitado: false, enviado: false };
+        if (enviarWhatsapp) {
+            let destinatariosLista = [];
+            if (body.destinatarios_whatsapp !== undefined) {
+                const rawArr = Array.isArray(body.destinatarios_whatsapp)
+                    ? body.destinatarios_whatsapp
+                    : String(body.destinatarios_whatsapp || '').split(',');
+                destinatariosLista = Array.from(new Set(rawArr.map(normalizarTelefonoCanonicoAR).filter(Boolean)));
+            } else {
+                destinatariosLista = resolverDestinatariosDefaultFacturaWhatsapp(clienteActualizado);
+            }
+
+            const mensajeTexto = (body.mensaje_whatsapp && String(body.mensaje_whatsapp).trim())
+                ? String(body.mensaje_whatsapp).trim()
+                : whatsappMensajesService.construirMensajeCambioTitularidadFiscal({
+                    razonSocial: clienteActualizado.razon_social,
+                    cuit: clienteActualizado.cuit_cuil || clienteActualizado.dni
+                });
+
+            whatsappResultado = await enviarConfirmacionWhatsappCambioTitularidad({
+                destinatarios: destinatariosLista,
+                mensajeTexto,
+                fetchImpl: req._fetchImpl || fetch
+            });
+        }
+
+        console.log(
+            `🏛️ [CLIENTES-BUNKER] Cambio de titularidad fiscal completado para "${clienteActualizado.cliente_nombre}" (${clienteActualizado.codigo_bunker_cliente}): ` +
+            `${clientePrevio.cuit_cuil || 'S/D'} -> ${clienteActualizado.cuit_cuil || clienteActualizado.dni} | ` +
+            `Facturas selladas: ${facturasHistoricasSelladas} | Borradores act.: ${borradoresActualizados} | WA enviado: ${whatsappResultado.enviado}`
+        );
+
+        return res.json({
+            success: true,
+            data: clienteActualizado,
+            historial_registrado: historialRegistrado,
+            facturas_historicas_selladas: facturasHistoricasSelladas,
+            clientes_legacy_actualizados: clientesLegacyActualizados,
+            borradores_actualizados: borradoresActualizados,
+            b2b_synced: b2bSynced,
+            whatsapp_resultado: whatsappResultado,
+            tipo_comprobante_sugerido: resolverTipoComprobanteDesdeIva(clienteActualizado.condicion_iva),
+            message: 'Datos de facturación actualizados y titularidad anterior archivada en el historial fiscal.'
+        });
+    } catch (error) {
+        if (txAbierta) {
+            try { await client.query('ROLLBACK'); } catch (_) {}
+        }
+        console.error(`❌ [CLIENTES-BUNKER] Error en cambiarTitularidadFiscal (${req.params.id}):`, error);
+        return res.status(500).json({
+            success: false,
+            error: error.message || 'Error interno al cambiar la titularidad fiscal del cliente.'
+        });
+    } finally {
+        client.release();
+    }
+};
+
+exports._testHelpers = {
+    resolverTipoComprobanteDesdeIva,
+    resolverDestinatariosDefaultFacturaWhatsapp,
+    enviarConfirmacionWhatsappCambioTitularidad
 };
 
 

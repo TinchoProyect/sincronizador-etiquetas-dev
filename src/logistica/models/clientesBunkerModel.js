@@ -7,11 +7,43 @@
 const { pool } = require('../config/database');
 const { sqlExcluirSubcuentasNodosUnificadas } = require('../../shared/nodosCuentaUnificadaHelper');
 
+async function asegurarTablaHistorialFiscal(db = pool) {
+    await db.query(`
+        CREATE TABLE IF NOT EXISTS public.bunker_clientes_historial_fiscal (
+            id BIGSERIAL PRIMARY KEY,
+            bunker_cliente_id INTEGER NOT NULL REFERENCES public.bunker_clientes(id) ON DELETE CASCADE,
+            codigo_bunker_cliente VARCHAR(50) NOT NULL,
+            cuit_cuil VARCHAR(20),
+            dni VARCHAR(20),
+            razon_social VARCHAR(255),
+            condicion_iva VARCHAR(100),
+            domicilio_fiscal TEXT,
+            provincia VARCHAR(100),
+            estado_clave VARCHAR(100),
+            categoria_monotributo VARCHAR(100),
+            actividad_principal TEXT,
+            tipo_comprobante_sugerido VARCHAR(30),
+            vigente_desde TIMESTAMPTZ,
+            vigente_hasta TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            cuit_reemplazante VARCHAR(20),
+            motivo TEXT,
+            usuario_cambio VARCHAR(120),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS idx_bchf_cliente_vigencia
+            ON public.bunker_clientes_historial_fiscal (bunker_cliente_id, vigente_hasta DESC);
+        CREATE INDEX IF NOT EXISTS idx_bchf_cuit
+            ON public.bunker_clientes_historial_fiscal (cuit_cuil)
+            WHERE cuit_cuil IS NOT NULL;
+    `);
+}
+
 let _indicesClientesPromise = null;
 function asegurarIndicesClientesBunker() {
     if (!_indicesClientesPromise) {
         _indicesClientesPromise = (async () => {
             try {
+                await asegurarTablaHistorialFiscal(pool);
                 await pool.query(`
                     ALTER TABLE public.bunker_clientes
                         ADD COLUMN IF NOT EXISTS destinatarios_saldo_config JSONB DEFAULT NULL;
@@ -46,6 +78,7 @@ class ClientesBunkerModel {
      * @returns {Promise<Array>} Lista consolidada de clientes
      */
     static async obtenerTodos({ search } = {}) {
+        await asegurarIndicesClientesBunker();
         const cleanSearch = typeof search === 'string' ? search.trim() : '';
         const rawDigits = cleanSearch.replace(/\D+/g, '');
         let normDigits = rawDigits;
@@ -209,19 +242,35 @@ class ClientesBunkerModel {
                 LEFT JOIN vecinos_agg va ON va.nodo_id = nm.id
                 LEFT JOIN efvo_nodos_agg ea ON ea.nodo_id = nm.id
                 WHERE COALESCE(nm.activo, true) = true
+            ),
+            hist_fiscal_agg AS (
+                SELECT
+                    hf.bunker_cliente_id,
+                    COUNT(*)::int AS historial_fiscal_count,
+                    ARRAY_AGG(DISTINCT hf.cuit_cuil) FILTER (WHERE hf.cuit_cuil IS NOT NULL AND TRIM(hf.cuit_cuil) <> '') AS cuits_historicos,
+                    STRING_AGG(
+                        TRIM(CONCAT_WS(' ', COALESCE(hf.cuit_cuil, ''), COALESCE(hf.razon_social, ''))),
+                        ' | '
+                    ) AS historial_fiscal_busqueda
+                FROM public.bunker_clientes_historial_fiscal hf
+                GROUP BY hf.bunker_cliente_id
             )
             SELECT c.id, c.codigo_bunker_cliente, c.cliente_nombre, c.razon_social, c.lomas_soft_id, c.cuit_cuil, c.dni, c.condicion_iva, c.domicilio_fiscal, c.provincia, c.estado_clave, c.categoria_monotributo, c.actividad_principal, c.whatsapp_facturas, c.email_facturas, c.destinatarios_saldo_config, c.canal_envio_preferido, c.email_portal, c.email_portal_nombre, c.email_portal_cargo, c.preferencia_facturacion, COALESCE(c.ver_stock, false) as ver_stock, COALESCE(c.salvavidas_modo, 'HEREDAR_LISTA') as salvavidas_modo, c.created_at, c.updated_at,
                    cc.saldo, cc.cuenta_corriente_id, cc.configuracion_reporte,
                    (ia.cliente_id IS NOT NULL) as onboarding_completado,
                    COALESCE(la.listas_precios, '[]'::json) as listas_precios,
                    TRIM(COALESCE(da_bunker_id.domicilios_texto, '') || ' ' || COALESCE(da_bunker.domicilios_texto, '') || ' ' || COALESCE(da_legacy.domicilios_texto, '')) as domicilios_busqueda,
-                   na.nodo_info
+                   na.nodo_info,
+                   COALESCE(hfa.historial_fiscal_count, 0) AS historial_fiscal_count,
+                   COALESCE(hfa.cuits_historicos, ARRAY[]::varchar[]) AS cuits_historicos,
+                   COALESCE(hfa.historial_fiscal_busqueda, '') AS historial_fiscal_busqueda
             FROM public.bunker_clientes c
             LEFT JOIN cc_principal cc ON cc.codigo_bunker_cliente = c.codigo_bunker_cliente
             LEFT JOIN inv_activas ia ON ia.cliente_id = c.codigo_bunker_cliente
             LEFT JOIN listas_agg la ON la.bunker_cliente_id = c.id
             LEFT JOIN doms_bunker_id_agg da_bunker_id ON da_bunker_id.bunker_cliente_id = c.id
             LEFT JOIN doms_agg da_bunker ON da_bunker.id_cliente = c.id
+            LEFT JOIN hist_fiscal_agg hfa ON hfa.bunker_cliente_id = c.id
             LEFT JOIN doms_agg da_legacy
               ON c.lomas_soft_id ~ '^[0-9]+$'
              AND LENGTH(c.lomas_soft_id) < 10
@@ -270,6 +319,17 @@ class ClientesBunkerModel {
                     OR COALESCE(da_bunker.domicilios_texto, '') ILIKE $1
                     OR COALESCE(da_legacy.domicilios_texto, '') ILIKE $1
                     OR COALESCE(na.nodo_busqueda_texto, '') ILIKE $1
+                    OR COALESCE(hfa.historial_fiscal_busqueda, '') ILIKE $1
+                    OR EXISTS (
+                        SELECT 1
+                        FROM public.bunker_clientes_historial_fiscal hf_q
+                        WHERE hf_q.bunker_cliente_id = c.id
+                          AND (
+                              hf_q.cuit_cuil ILIKE $1
+                              OR COALESCE(hf_q.razon_social, '') ILIKE $1
+                              OR REPLACE(COALESCE(hf_q.cuit_cuil, ''), '-', '') LIKE $2
+                          )
+                    )
                     OR (na.nodo_info IS NOT NULL AND COALESCE((na.nodo_info->>'vecinos_coincidentes')::int, 0) > 0)
                   )
             `;
@@ -885,6 +945,34 @@ class ClientesBunkerModel {
             RETURNING *
         `;
         const result = await pool.query(query, values);
+        return result.rows.length ? result.rows[0] : null;
+    }
+
+    static async asegurarTablaHistorialFiscal(db = pool) {
+        return asegurarTablaHistorialFiscal(db);
+    }
+
+    static async obtenerHistorialFiscal(bunkerClienteId, db = pool) {
+        await asegurarTablaHistorialFiscal(db);
+        const result = await db.query(
+            `SELECT *
+             FROM public.bunker_clientes_historial_fiscal
+             WHERE bunker_cliente_id = $1
+             ORDER BY vigente_hasta DESC, id DESC`,
+            [parseInt(bunkerClienteId, 10)]
+        );
+        return result.rows;
+    }
+
+    static async obtenerRegistroHistorialFiscalPorId(historialId, bunkerClienteId, db = pool) {
+        await asegurarTablaHistorialFiscal(db);
+        const result = await db.query(
+            `SELECT *
+             FROM public.bunker_clientes_historial_fiscal
+             WHERE id = $1 AND bunker_cliente_id = $2
+             LIMIT 1`,
+            [parseInt(historialId, 10), parseInt(bunkerClienteId, 10)]
+        );
         return result.rows.length ? result.rows[0] : null;
     }
 }

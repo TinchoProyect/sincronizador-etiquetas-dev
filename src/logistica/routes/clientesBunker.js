@@ -25,6 +25,10 @@ router.post('/:id/qr-nodo/rotar', clientesBunkerController.rotarQrAccesoNodo);
 // Obtener historial de artículos comprados/facturados por cliente
 router.get('/:id/articulos-comprados', clientesBunkerController.obtenerArticulosComprados);
 
+// Historial ("cajón") y cambio asistido de titularidad fiscal por CUIT
+router.get('/:id/historial-fiscal', clientesBunkerController.obtenerHistorialFiscal);
+router.post('/:id/cambio-titularidad-fiscal', clientesBunkerController.cambiarTitularidadFiscal);
+
 // Obtener un cliente específico por ID
 router.get('/:id', clientesBunkerController.obtenerPorId);
 
