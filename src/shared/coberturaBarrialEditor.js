@@ -565,6 +565,12 @@
             }
         }
 
+        function limpiarErrorSiExiste() {
+            if (document.getElementById('cob-ed-status-msg')?.dataset?.tone === 'error') {
+                setStatus('');
+            }
+        }
+
         function autoActivarSiCorresponde() {
             if (bloqueado || state.desactivadoManual || state.cfg.activo) return false;
             const tieneCorValido = (state.cfg.corredores_ruta || []).some(c => c.activa && c.geometria_valida);
@@ -803,7 +809,9 @@
                         state.isDragging = false;
                         state.lastDragEndAt = Date.now();
                         state.selectedIdx = insertIdx;
+                        limpiarErrorSiExiste();
                         recalcularTodo();
+                        autoActivarSiCorresponde();
                         renderCapasMapa();
                         renderSideControls();
                     });
@@ -815,7 +823,9 @@
                         pushUndo();
                         cAct.waypoints.splice(insertIdx, 0, { lat: midLat, lng: midLng });
                         state.selectedIdx = insertIdx;
+                        limpiarErrorSiExiste();
                         recalcularTodo();
+                        autoActivarSiCorresponde();
                         renderCapasMapa();
                         renderSideControls();
                     });
@@ -879,7 +889,9 @@
                     state.isDragging = false;
                     state.lastDragEndAt = Date.now();
                     state.selectedIdx = insertIdx;
+                    limpiarErrorSiExiste();
                     recalcularTodo();
+                    if (state.tab === 'base') autoActivarSiCorresponde();
                     renderCapasMapa();
                     renderSideControls();
                 });
@@ -891,7 +903,9 @@
                     pushUndo();
                     zLive.poligono.splice(insertIdx, 0, { lat: midLat, lng: midLng });
                     state.selectedIdx = insertIdx;
+                    limpiarErrorSiExiste();
                     recalcularTodo();
+                    if (state.tab === 'base') autoActivarSiCorresponde();
                     renderCapasMapa();
                     renderSideControls();
                 });
@@ -951,7 +965,9 @@
                     if (wasDragging && state.map && state.map.dragging) state.map.dragging.enable();
                     state.isDragging = false;
                     state.lastDragEndAt = Date.now();
+                    limpiarErrorSiExiste();
                     recalcularTodo();
+                    if (state.tab === 'base') autoActivarSiCorresponde();
                     renderCapasMapa();
                     renderSideControls();
                 };
@@ -1119,7 +1135,9 @@
                                 }
                                 state.isDragging = false;
                                 state.lastDragEndAt = Date.now();
+                                limpiarErrorSiExiste();
                                 recalcularTodo();
+                                autoActivarSiCorresponde();
                                 renderCapasMapa();
                                 renderSideControls();
                             });
@@ -1184,7 +1202,9 @@
                                     }
                                     state.isDragging = false;
                                     state.lastDragEndAt = Date.now();
+                                    limpiarErrorSiExiste();
                                     recalcularTodo();
+                                    if (state.tab === 'base') autoActivarSiCorresponde();
                                     renderCapasMapa();
                                     renderSideControls();
                                 });
@@ -1261,7 +1281,9 @@
                                     startHandleLL = null;
                                     state.isDragging = false;
                                     state.lastDragEndAt = Date.now();
+                                    limpiarErrorSiExiste();
                                     recalcularTodo();
+                                    if (state.tab === 'base') autoActivarSiCorresponde();
                                     renderCapasMapa();
                                     renderSideControls();
                                 });
@@ -1298,7 +1320,9 @@
                                 if (zLive) zLive.centro = { lat: Number(ll.lat.toFixed(6)), lng: Number(ll.lng.toFixed(6)) };
                                 state.isDragging = false;
                                 state.lastDragEndAt = Date.now();
+                                limpiarErrorSiExiste();
                                 recalcularTodo();
+                                if (state.tab === 'base') autoActivarSiCorresponde();
                                 renderCapasMapa();
                                 renderSideControls();
                             });
@@ -1672,12 +1696,19 @@
                 const inpCorAncho = document.getElementById('cob-inp-cor-ancho');
                 if (inpCorAncho) {
                     inpCorAncho.oninput = () => aplicarAnchoCorredor(inpCorAncho.value);
-                    inpCorAncho.onchange = () => { recalcularTodo(); renderSideControls(); };
+                    inpCorAncho.onchange = () => {
+                        limpiarErrorSiExiste();
+                        recalcularTodo();
+                        autoActivarSiCorresponde();
+                        renderSideControls();
+                    };
                 }
                 document.querySelectorAll('[data-cor-ancho-preset]').forEach(btn => {
                     btn.onclick = () => {
                         aplicarAnchoCorredor(Number(btn.getAttribute('data-cor-ancho-preset') || 300));
+                        limpiarErrorSiExiste();
                         recalcularTodo();
+                        autoActivarSiCorresponde();
                         renderSideControls();
                     };
                 });
@@ -1761,7 +1792,9 @@
                         const c = z.centro || obtenerCentroDefaultNodo();
                         z.poligono = Helper.crearPoligonoMoldeCircular(c.lat, c.lng, z.radio_metros || (isExt ? 3000 : 1000), 8);
                     }
+                    limpiarErrorSiExiste();
                     recalcularTodo();
+                    if (!isExt) autoActivarSiCorresponde();
                     renderCapasMapa();
                     encuadrarVistaZona('activa');
                     renderMidpoints();

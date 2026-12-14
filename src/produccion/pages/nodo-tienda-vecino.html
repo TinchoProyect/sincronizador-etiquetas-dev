@@ -71,8 +71,8 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="/shared/franja-horaria-helper.js?v=apariencia_v1"></script>
   <script src="/shared/apariencia-tienda-schema.js?v=apariencia_v2"></script>
-  <script src="/shared/geo-poligono-helper.js?v=cobertura_v3"></script>
-  <script src="/shared/cobertura-barrial-helper.js?v=cobertura_v3"></script>
+  <script src="/shared/geo-poligono-helper.js?v=cobertura_v4"></script>
+  <script src="/shared/cobertura-barrial-helper.js?v=cobertura_v4"></script>
   <style>
     :root {
       --brand: #a2553b;
@@ -9872,17 +9872,73 @@
       renderContenidoModalCheckout();
     }
 
+    function calcularBoundsCoberturaBarrialCheckout(cfgOverride = null) {
+      if (!window.L) return null;
+      const n = STATE.nodo || {};
+      const cfg = cfgOverride || (window.CoberturaBarrialHelper
+        ? window.CoberturaBarrialHelper.normalizarConfigEnvioBarrial(n.config_envio_barrial || {}, n)
+        : n.config_envio_barrial);
+      if (!cfg || !cfg.cobertura_efectiva_activa) return null;
+      const bounds = window.L.latLngBounds([]);
+      const agregarZonaABounds = (zObj) => {
+        if (!zObj || !zObj.geometria_valida) return;
+        if (zObj.tipo === 'POLIGONO' && Array.isArray(zObj.poligono)) {
+          zObj.poligono.forEach((p) => {
+            const la = Number(p?.lat);
+            const ln = Number(p?.lng);
+            if (Number.isFinite(la) && Number.isFinite(ln)) bounds.extend([la, ln]);
+          });
+        } else if (zObj.centro && Number.isFinite(Number(zObj.radio_metros))) {
+          try {
+            const cTmp = window.L.circle([Number(zObj.centro.lat), Number(zObj.centro.lng)], { radius: Number(zObj.radio_metros) });
+            if (typeof cTmp.getBounds === 'function') bounds.extend(cTmp.getBounds());
+          } catch (_) {
+            bounds.extend([Number(zObj.centro.lat), Number(zObj.centro.lng)]);
+          }
+        }
+      };
+      agregarZonaABounds(cfg.zona_base);
+      if (cfg.zona_extendida?.activa) agregarZonaABounds(cfg.zona_extendida);
+      (cfg.corredores_ruta || []).forEach((cor) => {
+        if (!cor || !cor.activa || !cor.geometria_valida || !Array.isArray(cor.waypoints)) return;
+        const bufPts = window.GeoPoligonoHelper
+          ? window.GeoPoligonoHelper.generarPoligonoBufferDeCamino(cor.waypoints, cor.ancho_metros)
+          : [];
+        const ptsCor = bufPts.length >= 3 ? bufPts : cor.waypoints;
+        ptsCor.forEach((p) => {
+          const la = Number(p?.lat);
+          const ln = Number(p?.lng);
+          if (Number.isFinite(la) && Number.isFinite(ln)) bounds.extend([la, ln]);
+        });
+      });
+      return bounds.isValid() ? bounds : null;
+    }
+
     function centrarMapaEnZonaBarrialCheckout() {
       const n = STATE.nodo || {};
       const cfg = window.CoberturaBarrialHelper
         ? window.CoberturaBarrialHelper.normalizarConfigEnvioBarrial(n.config_envio_barrial || {}, n)
         : null;
+      const mapa = window._chkLeafletMap;
+      if (!mapa) return;
+      const bounds = (window._chkLeafletCoberturaBounds && typeof window._chkLeafletCoberturaBounds.isValid === 'function' && window._chkLeafletCoberturaBounds.isValid())
+        ? window._chkLeafletCoberturaBounds
+        : calcularBoundsCoberturaBarrialCheckout(cfg);
+      if (bounds && bounds.isValid()) {
+        try { mapa.invalidateSize(); } catch (_) {}
+        mapa.fitBounds(bounds, { padding: [24, 24], maxZoom: 14, animate: false });
+        const cenFit = mapa.getCenter();
+        if (cenFit) {
+          fijarPinCheckoutVecinoDesdeMapa(cenFit.lat, cenFit.lng, 'VECINO_PIN_MAPA');
+        }
+        return;
+      }
       const c = cfg?.zona_base?.centro || {
         lat: Number(n.zona_centro_lat ?? n.latitud) || -35.002103,
         lng: Number(n.zona_centro_lng ?? n.longitud) || -58.005906
       };
-      if (window._chkLeafletMap && c && Number.isFinite(Number(c.lat)) && Number.isFinite(Number(c.lng))) {
-        window._chkLeafletMap.setView([Number(c.lat), Number(c.lng)], 15);
+      if (c && Number.isFinite(Number(c.lat)) && Number.isFinite(Number(c.lng))) {
+        mapa.setView([Number(c.lat), Number(c.lng)], 15);
         fijarPinCheckoutVecinoDesdeMapa(c.lat, c.lng, 'VECINO_PIN_MAPA');
       }
     }
@@ -10736,6 +10792,7 @@
       }
       window._chkLeafletMap = null;
       window._chkLeafletMarker = null;
+      window._chkLeafletCoberturaBounds = null;
     }
 
     function cerrarModalCheckout() {
@@ -13286,15 +13343,28 @@
         layersCob.push(poly);
       }
 
-      if (!tieneSaved && layersCob.length > 0) {
+      window._chkLeafletCoberturaBounds = null;
+      const encuadrarCoberturaInicial = () => {
+        if (tieneSaved || layersCob.length === 0) return false;
+        if (window._chkLeafletMap && window._chkLeafletMap !== mapa) return false;
+        if (STATE.checkoutWiz?.estadoMapaPin === 'UBICACION_GUARDADA') return false;
         try {
-          const grp = window.L.featureGroup(layersCob);
-          const b = grp.getBounds();
+          const b = window._chkLeafletCoberturaBounds || window.L.featureGroup(layersCob).getBounds();
           if (b && b.isValid()) {
-            mapa.fitBounds(b, { padding: [18, 18], maxZoom: 13 });
+            window._chkLeafletCoberturaBounds = b;
+            mapa.fitBounds(b, { padding: [18, 18], maxZoom: esLocalLamdaMap ? 13 : 14, animate: false });
+            return true;
           }
         } catch (_) {}
+        return false;
+      };
+      if (layersCob.length > 0) {
+        try {
+          const bInit = window.L.featureGroup(layersCob).getBounds();
+          if (bInit && bInit.isValid()) window._chkLeafletCoberturaBounds = bInit;
+        } catch (_) {}
       }
+      encuadrarCoberturaInicial();
 
       const crosshair = document.getElementById('chk-map-crosshair');
       mapa.on('dragstart', () => {
@@ -13318,7 +13388,11 @@
       if (tieneSaved && esLocalLamdaMap && !wMap.cotizandoRutaPin && !wMap.cotizacionRutaPinApi) {
         cotizarRutaLocalPorPinCheckout(centerLat, centerLng);
       }
-      setTimeout(() => { try { mapa.invalidateSize(); } catch (_) {} }, 160);
+      setTimeout(() => {
+        if (window._chkLeafletMap !== mapa) return;
+        try { mapa.invalidateSize(); } catch (_) {}
+        encuadrarCoberturaInicial();
+      }, 160);
 
       // Auto-centrado y pre-confirmación dinámica según calle y altura ingresadas (el cliente puede ajustar el pin sobre su puerta)
       const calleAuto = esLocalLamdaMap ? (wMap.callePostal || '') : (wMap.domicilioCalle || '');

@@ -6,9 +6,9 @@
   <title>Centro de Nodos — Sistema LAMDA</title>
   <script src="/lamda-cloud-runtime.js"></script>
   <script src="/shared/apariencia-tienda-schema.js?v=apariencia_v2"></script>
-  <script src="/shared/geo-poligono-helper.js?v=cobertura_v3"></script>
-  <script src="/shared/cobertura-barrial-helper.js?v=cobertura_v3"></script>
-  <script src="/shared/cobertura-barrial-editor.js?v=cobertura_v3"></script>
+  <script src="/shared/geo-poligono-helper.js?v=cobertura_v4"></script>
+  <script src="/shared/cobertura-barrial-helper.js?v=cobertura_v4"></script>
+  <script src="/shared/cobertura-barrial-editor.js?v=cobertura_v4"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <style>
@@ -5433,8 +5433,10 @@
           if (!resp.ok || !data?.ok) {
             throw new Error(data?.error || `No se pudo guardar (HTTP ${resp.status})`);
           }
-          if (nList) nList.config_envio_barrial = data.config_envio_barrial;
-          if (nFicha) nFicha.config_envio_barrial = data.config_envio_barrial;
+          const nListLive = CSTATE.nodos.find(x => Number(x.id) === nid) || null;
+          const nFichaLive = (CSTATE.fichaActual?.nodo && Number(CSTATE.fichaActual.nodo.id) === nid) ? CSTATE.fichaActual.nodo : null;
+          if (nListLive) nListLive.config_envio_barrial = data.config_envio_barrial;
+          if (nFichaLive) nFichaLive.config_envio_barrial = data.config_envio_barrial;
           renderizarTarjetasSelectorNodos();
           if (Number(CSTATE.nodoSeleccionadoId) === nid) {
             renderizarFichaIntegral();
