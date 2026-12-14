@@ -33,6 +33,11 @@ const {
     generarPortalTokenVecinoNodo,
     esSesionPortalTokenVigente
 } = require('../utils/nodosIdentidadHelpers');
+const {
+    obtenerConfigMetaWhatsapp,
+    construirUrlGraphMeta,
+    verificarFirmaXHubSignature256
+} = require('../../shared/metaWhatsappConfig');
 
 const OTP_TTL_SEGUNDOS = 300;
 const OTP_COOLDOWN_SEGUNDOS = 60;
@@ -56,6 +61,11 @@ const _ultimoDespachoLabAuth = {
     waba_reply: null,
     waba_outbound: null
 };
+const _wabaWebhookStatusesRecientes = [];
+
+function obtenerEstadosRecientesWebhookWaba() {
+    return _wabaWebhookStatusesRecientes.slice();
+}
 
 async function asegurarEsquemaOtp() {
     if (_esquemaOtpListo) return;
@@ -260,25 +270,7 @@ function obtenerConfigEmailAuth() {
 }
 
 function obtenerConfigWabaAuth() {
-    const phoneNumberId = String(process.env.META_WA_PHONE_NUMBER_ID || '').trim();
-    const wabaNumber = normalizarNumeroWabaE164SinMas(process.env.META_WA_WABA_NUMBER || '');
-    const accessToken = String(process.env.META_WA_ACCESS_TOKEN || '').trim();
-    const appSecret = String(process.env.META_WA_APP_SECRET || '').trim();
-    const verifyToken = String(process.env.META_WA_VERIFY_TOKEN || '').trim();
-    const allowOutbound = String(process.env.META_WA_ALLOW_OUTBOUND_OTP || '').trim().toLowerCase() === 'true';
-    const templateName = String(process.env.META_WA_AUTH_TEMPLATE_NAME || '').trim();
-
-    const activo = Boolean(phoneNumberId && wabaNumber && accessToken && appSecret);
-    return {
-        activo,
-        phoneNumberId,
-        wabaNumber,
-        accessToken,
-        appSecret,
-        verifyToken,
-        allowOutbound,
-        templateName
-    };
+    return obtenerConfigMetaWhatsapp();
 }
 
 function obtenerCapacidadesAuthTienda() {
@@ -305,6 +297,8 @@ function obtenerCapacidadesAuthTienda() {
         canal_primario: canalPrimario,
         waba_click_to_verify_activo: waba.activo,
         waba_outbound_activo: Boolean(waba.activo && waba.allowOutbound && waba.templateName),
+        waba_credenciales_listas: waba.credencialesCompletas,
+        waba_tiendas_activo: waba.tiendasActivo,
         waba_numero_display: waba.activo ? `+${waba.wabaNumber}` : null,
         email_otp_activo: emailCfg.activo,
         email_transporte: emailCfg.transporte,
@@ -972,24 +966,9 @@ function verificarWebhookMetaGet(query = {}) {
 }
 
 function verificarFirmaMetaWebhook(rawBodyBuf, signatureHeader = '') {
-    const waba = obtenerConfigWabaAuth();
-    if (!waba.appSecret) {
-        throw crearErrorOtp(401, 'META_APP_SECRET_NO_CONFIGURADO', 'META_WA_APP_SECRET no configurado.');
-    }
-    const sigHdr = String(signatureHeader || '').trim();
-    if (!sigHdr.startsWith('sha256=')) {
-        throw crearErrorOtp(401, 'FIRMA_WEBHOOK_INVALIDA', 'Cabecera X-Hub-Signature-256 ausente o inválida.');
-    }
-    const rawBuf = Buffer.isBuffer(rawBodyBuf)
-        ? rawBodyBuf
-        : Buffer.from(typeof rawBodyBuf === 'string' ? rawBodyBuf : JSON.stringify(rawBodyBuf || {}), 'utf8');
-    const expectedHex = crypto
-        .createHmac('sha256', waba.appSecret)
-        .update(rawBuf)
-        .digest('hex');
-    const receivedHex = sigHdr.slice('sha256='.length).trim().toLowerCase();
-    if (!compararHexSeguro(receivedHex, expectedHex)) {
-        throw crearErrorOtp(401, 'FIRMA_WEBHOOK_INVALIDA', 'Firma criptográfica del webhook Meta inválida.');
+    const res = verificarFirmaXHubSignature256(rawBodyBuf, signatureHeader);
+    if (!res.ok) {
+        throw crearErrorOtp(401, res.code, res.message);
     }
     return true;
 }
@@ -1009,7 +988,7 @@ async function despacharRespuestaServicioWaba({ toWa, mensajeTexto, nombreMarca 
     }
 
     try {
-        const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(waba.phoneNumberId)}/messages`;
+        const url = construirUrlGraphMeta(`${encodeURIComponent(waba.phoneNumberId)}/messages`, waba.graphApiVersion);
         const resp = await fetch(url, {
             method: 'POST',
             headers: {
@@ -1043,7 +1022,7 @@ async function despacharPlantillaAuthWaba({ toWa, codigo }) {
         _ultimoDespachoLabAuth.waba_outbound = { to: toWa, template: waba.templateName, codigo, at: new Date().toISOString() };
         return { ok: true, simulated_lab: true };
     }
-    const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(waba.phoneNumberId)}/messages`;
+    const url = `https://graph.facebook.com/${waba.graphApiVersion}/${encodeURIComponent(waba.phoneNumberId)}/messages`;
     const resp = await fetch(url, {
         method: 'POST',
         headers: {
@@ -1141,15 +1120,44 @@ async function procesarWebhookMetaWhatsappAuth(rawBodyBuf, signatureHeader = '',
 
     const entries = Array.isArray(payload.entry) ? payload.entry : [];
     const mensajes = [];
+    const estadosEntrantes = [];
     for (const ent of entries) {
         const changes = Array.isArray(ent?.changes) ? ent.changes : [];
         for (const ch of changes) {
             const val = ch?.value || {};
+            const phoneNumIdMeta = val?.metadata?.phone_number_id ? String(val.metadata.phone_number_id) : null;
             const msgs = Array.isArray(val.messages) ? val.messages : [];
             for (const m of msgs) {
                 mensajes.push(m);
             }
+            const sts = Array.isArray(val.statuses) ? val.statuses : [];
+            for (const st of sts) {
+                estadosEntrantes.push({ st, phone_number_id: phoneNumIdMeta });
+            }
         }
+    }
+
+    const estadosProcesados = [];
+    for (const { st, phone_number_id } of estadosEntrantes) {
+        const regEstado = {
+            message_id: String(st?.id || '').trim() || null,
+            status: String(st?.status || '').trim().toLowerCase() || 'unknown',
+            recipient_id: String(st?.recipient_id || '').trim() || null,
+            timestamp: st?.timestamp ? String(st.timestamp) : null,
+            conversation_id: st?.conversation?.id ? String(st.conversation.id) : null,
+            pricing_category: st?.pricing?.category ? String(st.pricing.category) : null,
+            errors: Array.isArray(st?.errors) && st.errors.length > 0 ? st.errors : null,
+            phone_number_id,
+            received_at: new Date().toISOString()
+        };
+        estadosProcesados.push(regEstado);
+        _wabaWebhookStatusesRecientes.unshift(regEstado);
+        if (_wabaWebhookStatusesRecientes.length > 50) {
+            _wabaWebhookStatusesRecientes.length = 50;
+        }
+        console.log(
+            `📩 [NodosWabaWebhook] Status Meta (${regEstado.status}): msg=${regEstado.message_id || 'N/A'} to=${regEstado.recipient_id || 'N/A'}`
+        );
     }
 
     const procesados = [];
@@ -1293,7 +1301,7 @@ async function procesarWebhookMetaWhatsappAuth(rawBodyBuf, signatureHeader = '',
         }
     }
 
-    return { ok: true, procesados };
+    return { ok: true, procesados, estados_procesados: estadosProcesados };
 }
 
 async function consultarEstadoClickToVerifyWaba(slug, challengeId, ctx = {}) {
@@ -2050,6 +2058,7 @@ module.exports = {
     validarEmailBasico,
     obtenerConfigEmailAuth,
     obtenerConfigWabaAuth,
+    obtenerEstadosRecientesWebhookWaba,
     obtenerCapacidadesAuthTienda,
     obtenerUltimoDespachoLabAuth,
     emitirChallengeAuthTienda,

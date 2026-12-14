@@ -3089,6 +3089,17 @@ router.post('/webhooks/whatsapp-auth', async (req, res) => {
     }
 });
 
+router.get('/webhooks/whatsapp-auth/diagnostico', bloquearEnDominioPublicoTienda, bloquearEnHostPublicoTienda, (req, res) => {
+    const { obtenerConfigMetaWhatsappEnmascarada } = require('../../shared/metaWhatsappConfig');
+    const caps = nodosAuthOtpService.obtenerCapacidadesAuthTienda();
+    return res.json({
+        ok: true,
+        waba_config: obtenerConfigMetaWhatsappEnmascarada(),
+        capacidades_auth: caps,
+        estados_webhook_recientes: nodosAuthOtpService.obtenerEstadosRecientesWebhookWaba()
+    });
+});
+
 /**
  * Canal 1 WABA Click-to-Verify + Canal 2 Email OTP + Canal 3 Link Mágico + Canal Legacy (:3004)
  */
