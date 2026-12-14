@@ -3744,6 +3744,9 @@
             const privBadge = (c.modo_privacidad !== 'ACTIVO' || c.esta_silenciado_temporal)
                 ? `<span title="En Modo Personal / Silenciado en Pizarra" style="font-size:0.75rem;">🔒</span>`
                 : '';
+            const optOutBadge = c.silenciado_automaticos
+                ? `<span title="Línea personal silenciada para envíos automáticos" style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b; border-radius:4px; padding:0px 4px; font-size:0.62rem; font-weight:800; white-space:nowrap;">🔇 Sin automáticos</span>`
+                : '';
             const textoMsg = g.tieneComunicacionReal
                 ? `${c.ultimo_mensaje_from_me ? renderizarIconoAck(c.ultimo_mensaje_ack) + ' ' : ''}${escaparHtml(formatearPreviewUnaLineaWa(c.ultimo_mensaje_texto || ''))}`
                 : `<span style="color:#94a3b8; font-style:italic;">Sin comunicación registrada aún</span>`;
@@ -3758,6 +3761,7 @@
                             </span>
                             ${legacyTag}
                             ${codTag}
+                            ${optOutBadge}
                             ${catBadgeItem}
                         </div>
                         <span style="font-size: 0.7rem; color: ${isWaiting ? '#16a34a' : '#64748b'}; font-weight: ${isWaiting ? '800' : '600'}; flex-shrink: 0;">
@@ -3804,6 +3808,9 @@
             const privBadge = (ct.modo_privacidad !== 'ACTIVO' || ct.esta_silenciado_temporal)
                 ? `<span title="En Modo Personal / Silenciado en Pizarra" style="font-size:0.72rem;">🔒</span>`
                 : '';
+            const optOutBadgeCt = ct.silenciado_automaticos
+                ? `<span title="Línea personal silenciada para envíos automáticos" style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b; border-radius:4px; padding:0px 4px; font-size:0.61rem; font-weight:800; white-space:nowrap;">🔇 Sin autom.</span>`
+                : '';
             const badgeActivoRow = esElContactoActivo
                 ? `<span style="background:#dcfce7; color:#15803d; font-size:0.63rem; font-weight:800; padding:0px 5px; border-radius:4px; border:1px solid #86efac;">Activo</span>`
                 : '';
@@ -3815,7 +3822,7 @@
                 <div class="wa-chat-item wa-client-subcontact ${isSelected ? 'active' : ''} ${isWaiting ? 'waiting' : ''}" data-chat-id="${ct.id}" onclick="window.seleccionarChatConsola(${ct.id}, true)">
                     <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px;">
                         <div style="font-size: 0.79rem; font-weight: ${esElContactoActivo ? '800' : '600'}; color: ${esElContactoActivo ? '#0f172a' : '#475569'}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display:flex; align-items:center; gap:4px;">
-                            ${privBadge} <span>👤 ${nombreCt}${cargoCt}</span> ${badgeActivoRow} <span style="color:#94a3b8; font-weight:500; font-size:0.69rem;">· ${telCorto}</span>
+                            ${privBadge} <span>👤 ${nombreCt}${cargoCt}</span> ${optOutBadgeCt} ${badgeActivoRow} <span style="color:#94a3b8; font-weight:500; font-size:0.69rem;">· ${telCorto}</span>
                         </div>
                         <span style="font-size: 0.69rem; color: ${isWaiting ? '#16a34a' : '#64748b'}; font-weight: ${isWaiting ? '800' : '500'}; flex-shrink: 0;">
                             ${tiempoTxt}
@@ -3880,6 +3887,9 @@
         const privBadge = (c.modo_privacidad !== 'ACTIVO' || c.esta_silenciado_temporal)
             ? `<span title="Silenciado / Personal" style="font-size:0.72rem;">🔒</span>`
             : '';
+        const optOutBadgeGrp = g.contactos.some(ct => ct.silenciado_automaticos) && !g.contactos.every(ct => ct.silenciado_automaticos)
+            ? ''
+            : (c.silenciado_automaticos ? `<span title="Línea personal silenciada para envíos automáticos" style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b; border-radius:4px; padding:0px 4px; font-size:0.62rem; font-weight:800;">🔇</span>` : '');
 
         const tiempoTxt = g.tieneComunicacionReal
             ? formatearTiempoRelativo(c.ultimo_mensaje_at || g.maxFechaRealIso)
@@ -3935,6 +3945,7 @@
                             ${privBadge}${titulo}
                         </span>
                         ${codTag}
+                        ${optOutBadgeGrp}
                         ${catBadgeItem}
                     </div>
                     <span style="font-size: 0.68rem; color: ${isWaiting ? '#16a34a' : '#64748b'}; font-weight: ${isWaiting ? '800' : '600'}; flex-shrink: 0;">
@@ -4045,7 +4056,7 @@
                 subfiltroActual,
                 estadoConsola.busqueda,
                 chatsUnificados.map(c =>
-                    `${c.id}:${c.no_leidos || 0}:${c.esperando_respuesta ? 1 : 0}:${c.ultimo_mensaje_ack || 0}:${c.categoria_contacto || ''}:${c.modo_privacidad || ''}:${c.frente_activo || ''}:${c.nodo_captacion_json?.etapa || ''}:${c.ultimo_mensaje_at || ''}:${Math.round(Number(c.saldo_pendiente || 0))}:${String(c.ultimo_mensaje_texto || '').slice(0, 40)}`
+                    `${c.id}:${c.no_leidos || 0}:${c.esperando_respuesta ? 1 : 0}:${c.ultimo_mensaje_ack || 0}:${c.categoria_contacto || ''}:${c.modo_privacidad || ''}:${c.silenciado_automaticos ? 1 : 0}:${c.frente_activo || ''}:${c.nodo_captacion_json?.etapa || ''}:${c.ultimo_mensaje_at || ''}:${Math.round(Number(c.saldo_pendiente || 0))}:${String(c.ultimo_mensaje_texto || '').slice(0, 40)}`
                 ).join(';')
             ].join('||');
             if (silencioso && firmaListaActual === estadoConsola._firmaListaChats) {
@@ -4320,6 +4331,7 @@
                 data.chat?.esperando_respuesta ? 1 : 0,
                 data.chat?.categoria_contacto || '',
                 data.chat?.modo_privacidad || '',
+                data.chat?.silenciado_automaticos ? 1 : 0,
                 data.chat?.esta_silenciado_temporal ? 1 : 0,
                 data.chat?.etiqueta_crm || '',
                 data.chat?.nota_rapida || '',
@@ -4455,7 +4467,8 @@
                     const rolMetaCt = ct.rol_operativo ? ROLES_OPERATIVOS_UI[ct.rol_operativo] : null;
                     const icRol = rolMetaCt ? rolMetaCt.icon : '👤';
                     const crg = ct.contacto_cargo ? ` (${escaparHtml(ct.contacto_cargo)})` : '';
-                    return `<button type="button" onclick="window.seleccionarChatConsola(${ct.id}, true)" title="${rolMetaCt ? rolMetaCt.label : (esHab ? 'Contacto habitual / más reciente en WhatsApp' : 'Cambiar a este contacto del cliente')}" style="background:${esAct ? '#075e54' : '#ffffff'}; color:${esAct ? '#ffffff' : '#334155'}; border:1px solid ${esAct ? '#075e54' : (esHab ? '#10b981' : '#cbd5e1')}; border-radius:999px; padding:1.5px 7px; font-size:0.7rem; font-weight:${esAct || esHab ? '800' : '600'}; cursor:pointer; white-space:nowrap;">${esHab ? '★ ' : ''}${icRol} ${nom}${crg}</button>`;
+                    const silTag = ct.silenciado_automaticos ? ' 🔇' : '';
+                    return `<button type="button" onclick="window.seleccionarChatConsola(${ct.id}, true)" title="${ct.silenciado_automaticos ? 'Línea silenciada para envíos automáticos — solo respuesta manual' : (rolMetaCt ? rolMetaCt.label : (esHab ? 'Contacto habitual / más reciente en WhatsApp' : 'Cambiar a este contacto del cliente'))}" style="background:${esAct ? '#075e54' : (ct.silenciado_automaticos ? '#fffbeb' : '#ffffff')}; color:${esAct ? '#ffffff' : (ct.silenciado_automaticos ? '#92400e' : '#334155')}; border:1px solid ${esAct ? '#075e54' : (ct.silenciado_automaticos ? '#f59e0b' : (esHab ? '#10b981' : '#cbd5e1'))}; border-radius:999px; padding:1.5px 7px; font-size:0.7rem; font-weight:${esAct || esHab ? '800' : '600'}; cursor:pointer; white-space:nowrap;">${esHab ? '★ ' : ''}${icRol} ${nom}${crg}${silTag}</button>`;
                 }).join('')}
                </div>`
             : '';
@@ -4658,6 +4671,13 @@
                 </div>
                 ${selectorMultiContactosHtml}
             </div>
+
+            ${chat.silenciado_automaticos ? `
+                <div id="wa-hub-optout-banner" style="background: #fef3c7; border-bottom: 1px solid #f59e0b; color: #92400e; padding: 6px 14px; font-size: 0.75rem; font-weight: 800; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; flex-shrink: 0;">
+                    <span>⚠️ Línea personal silenciada para envíos automáticos — solo respuesta manual 1-a-1</span>
+                    ${chat.silenciado_automaticos_motivo ? `<span style="font-weight: 600; font-size: 0.71rem; opacity: 0.9;">${escaparHtml(chat.silenciado_automaticos_motivo)}</span>` : ''}
+                </div>
+            ` : ''}
 
             <!-- Historial de Mensajes (Área protagonista amplia) -->
             <div id="wa-hub-messages-scroll" class="wa-conv-messages">

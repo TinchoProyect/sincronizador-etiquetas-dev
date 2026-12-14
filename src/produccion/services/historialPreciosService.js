@@ -30,10 +30,14 @@ function limpiarTelefono(raw) {
     if (!raw) return 'Sin teléfono';
     if (typeof raw === 'string' && raw.trim().startsWith('[')) {
         try {
-            const arr = JSON.parse(raw);
-            if (Array.isArray(arr) && arr.length > 0) {
-                const def = arr.find(c => c.default || c.default_resumen || c.enviar_alerta) || arr[0];
+            const parsed = JSON.parse(raw);
+            const arr = Array.isArray(parsed) ? parsed.filter(c => c && c.silenciado_global !== true) : [];
+            if (arr.length > 0) {
+                const def = arr.find(c => c.default_informe_precios === true || c.default_presupuesto === true || c.default || c.default_resumen || c.enviar_alerta) || arr[0];
                 return def.numero || def.telefono || 'Sin teléfono';
+            }
+            if (Array.isArray(parsed) && parsed.length > 0) {
+                return 'Sin teléfono';
             }
         } catch (e) {}
     }

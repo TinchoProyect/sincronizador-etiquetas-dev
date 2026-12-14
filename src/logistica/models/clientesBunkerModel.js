@@ -6,6 +6,7 @@
 
 const { pool } = require('../config/database');
 const { sqlExcluirSubcuentasNodosUnificadas } = require('../../shared/nodosCuentaUnificadaHelper');
+const { asegurarTablaBloqueosAutomaticos } = require('../../shared/whatsappPermisosService');
 
 async function asegurarTablaHistorialFiscal(db = pool) {
     await db.query(`
@@ -44,6 +45,7 @@ function asegurarIndicesClientesBunker() {
         _indicesClientesPromise = (async () => {
             try {
                 await asegurarTablaHistorialFiscal(pool);
+                await asegurarTablaBloqueosAutomaticos(pool);
                 await pool.query(`
                     ALTER TABLE public.bunker_clientes
                         ADD COLUMN IF NOT EXISTS destinatarios_saldo_config JSONB DEFAULT NULL;

@@ -9,21 +9,34 @@ const facturaService = require('../services/facturaService');
 const trazabilidadFinanciacionPdfService = require('../services/trazabilidadFinanciacionPdfService');
 const { unirPdfsBuffers, contarPaginasPdf } = require('../../shared/pdfMergeUtil');
 const whatsappMensajesService = require('../../shared/whatsappMensajesService');
+const whatsappPermisosService = require('../../shared/whatsappPermisosService');
 
 /**
  * Devuelve un JSON limpio ante fallo de envío evitando códigos 502/503/504
  * que Cloudflare intercepta y reemplaza por páginas HTML genéricas ("502: Bad gateway").
  */
 function responderFalloEnviosWhatsapp(res, envios) {
-    const detallePrincipal = (Array.isArray(envios) && envios.find(e => !e.success && e.error)?.error)
+    const arr = Array.isArray(envios) ? envios : [];
+    const todosBloqueadosOptOut = arr.length > 0 && arr.every(e => !e.success && e.blockedByOptOut === true);
+    const detallePrincipal = (arr.find(e => !e.success && e.error)?.error)
         || 'Error al enviar por WhatsApp';
+    if (todosBloqueadosOptOut) {
+        return res.status(403).json({
+            success: false,
+            code: 'WHATSAPP_SILENCIADO_GLOBAL',
+            blockedByOptOut: true,
+            error: detallePrincipal,
+            message: detallePrincipal,
+            detalles: arr
+        });
+    }
     const esNumeroSinCuenta = /no tiene una cuenta de WhatsApp activa|No LID for user/i.test(detallePrincipal);
     const httpStatus = esNumeroSinCuenta ? 422 : 500;
     return res.status(httpStatus).json({
         success: false,
         error: detallePrincipal,
         message: detallePrincipal,
-        detalles: envios
+        detalles: arr
     });
 }
 
@@ -146,13 +159,16 @@ const enviarFactura = async (req, res) => {
             // Si el valor está en formato JSON (contactos múltiples estructurados)
             if (whatsappDestinos && whatsappDestinos.trim().startsWith('[')) {
                 try {
-                    const contactos = JSON.parse(whatsappDestinos);
+                    const contactosRaw = JSON.parse(whatsappDestinos);
+                    const contactos = Array.isArray(contactosRaw)
+                        ? contactosRaw.filter(c => c && c.silenciado_global !== true)
+                        : [];
                     
-                    // Filtrar contactos:
+                    // Filtrar contactos activos (nunca silenciado_global):
                     // 1. Aquellos que tengan default_factura === true
                     // 2. Si hay configuración explícita guardada pero todos false, enviar a ninguno
                     // 3. Si ninguno, aquellos que tengan default === true
-                    // 4. Si ninguno, todos
+                    // 4. Si ninguno, todos los no silenciados
                     const hasTypeDefault = contactos.some(c => c.default_factura === true);
                     const hasWpConfig = contactos.some(c => c.default_factura !== undefined);
                     const hasGeneralDefault = !hasTypeDefault && contactos.some(c => c.default === true);
@@ -410,8 +426,13 @@ const enviarMensaje = async (req, res) => {
         }
         
         // Despachar el envío por el servicio
-        console.log(`📱 [WHATSAPP-CTRL] Despachando mensaje de texto a destinatario(s): ${destinatariosStr}`);
-        const envios = await whatsappService.enviarMensajeTexto(destinatariosStr, mensajeTexto);
+        const permitirManualCrm = Boolean(req.body?.permitirManualCrm === true && req.body?.origenEnvio === 'crm_chat_manual');
+        const origenEnvio = String(req.body?.origenEnvio || 'general').trim();
+        console.log(`📱 [WHATSAPP-CTRL] Despachando mensaje de texto a destinatario(s): ${destinatariosStr} (origen: ${origenEnvio})`);
+        const envios = await whatsappService.enviarMensajeTexto(destinatariosStr, mensajeTexto, {
+            permitirManualCrm,
+            origenEnvio
+        });
         
         const fallidos = envios.filter(e => !e.success);
         
@@ -640,6 +661,25 @@ const transcribirAudiosChat = async (req, res) => {
     }
 };
 
+const listarBloqueos = async (req, res) => {
+    try {
+        const data = await whatsappPermisosService.listarBloqueosActivos(pool);
+        res.json({ success: true, data });
+    } catch (error) {
+        console.error('❌ [WHATSAPP-CTRL] Error listando bloqueos automáticos:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+};
+
+const invalidarCacheBloqueos = async (req, res) => {
+    try {
+        whatsappPermisosService.invalidarCacheBloqueos();
+        res.json({ success: true, message: 'Caché de bloqueos automáticos invalidada.' });
+    } catch (error) {
+        res.status(500).json({ success: false, error: error.message });
+    }
+};
+
 module.exports = {
     obtenerEstado,
     cerrarSesion,
@@ -650,5 +690,7 @@ module.exports = {
     enviarVideo,
     conectar,
     sincronizarChats,
-    transcribirAudiosChat
+    transcribirAudiosChat,
+    listarBloqueos,
+    invalidarCacheBloqueos
 };

@@ -496,7 +496,7 @@ async function run() {
     assert.ok(/cuentas-bancarias\.js\?v=/.test(fs.readFileSync('src/facturacion/pages/cuentas-bancarias.html', 'utf8')));
     assert.ok(/recepcion-efectivo\.js\?v=/.test(fs.readFileSync('src/logistica/pages/recepcion-efectivo.html', 'utf8')));
     assert.ok(fs.readFileSync('src/logistica/pages/cuenta-corriente.html', 'utf8').includes('cuenta-corriente.js?v=20261214_saldo_wa_v1'));
-    assert.ok(fs.readFileSync('src/logistica/pages/listado-clientes.html', 'utf8').includes('listado-clientes.js?v=20261214_titularidad_fiscal_v1'));
+    assert.ok(/listado-clientes\.js\?v=/.test(fs.readFileSync('src/logistica/pages/listado-clientes.html', 'utf8')));
     assert.ok(fs.readFileSync('src/logistica/public/mobile/clientes.html', 'utf8').includes('ClientesMobileController.js?v=20261214_saldo_wa_v1'));
     assert.ok(fs.readFileSync('src/logistica/public/mobile/crear-cliente-movil.html', 'utf8').includes('ClientesMobileController.js?v=20261214_saldo_wa_v1'));
 

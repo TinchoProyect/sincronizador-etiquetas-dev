@@ -1775,15 +1775,17 @@
             if (wpContacts.length === 0) {
                 htmlContent += `<div style="font-size: 12px; color: #9ca3af; padding: 10px; text-align: center;">No hay celulares registrados</div>`;
             } else {
-                const hasWpTypeDefault = esNC 
-                    ? wpContacts.some(c => c.default_nc === true) 
-                    : wpContacts.some(c => c.default_factura === true);
-                const hasWpGeneralDefault = !hasWpTypeDefault && wpContacts.some(c => c.default === true);
+                const activosWp = wpContacts.filter(c => c.silenciado_global !== true);
+                const hasWpTypeDefault = esNC
+                    ? activosWp.some(c => c.default_nc === true)
+                    : activosWp.some(c => c.default_factura === true);
+                const hasWpGeneralDefault = !hasWpTypeDefault && activosWp.some(c => c.default === true);
 
                 wpContacts.forEach((c, index) => {
-                    const isChecked = hasWpTypeDefault 
-                        ? (esNC ? c.default_nc === true : c.default_factura === true) 
-                        : (hasWpGeneralDefault ? c.default === true : true);
+                    const silenciado = c.silenciado_global === true;
+                    const isChecked = !silenciado && (hasWpTypeDefault
+                        ? (esNC ? c.default_nc === true : c.default_factura === true)
+                        : (hasWpGeneralDefault ? c.default === true : true));
 
                     const formattedNum = c.numero.replace(/\D/g, '');
                     let displayNum = c.numero;
@@ -1793,15 +1795,18 @@
                         displayNum = `+54 9 (${formattedNum.substring(3,6)}) ${formattedNum.substring(6,9)}-${formattedNum.substring(9,13)}`;
                     }
                     
-                    const labelText = c.nombre 
+                    const labelText = c.nombre
                         ? `<strong>${c.nombre}</strong>${c.cargo ? ` <span style="font-size: 9px; background: #e0f2fe; color: #0369a1; padding: 1px 4px; border-radius: 4px; font-weight: 600; text-transform: uppercase; margin-left: 4px;">${c.cargo}</span>` : ''}`
                         : `Celular #${index + 1}`;
+                    const badgeSil = silenciado
+                        ? ` <span style="font-size: 9px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; padding: 1px 4px; border-radius: 4px; font-weight: 800; margin-left: 4px;">🔇 Sin automáticos</span>`
+                        : '';
 
                     htmlContent += `
-                        <label style="display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-bottom: 1px solid #f3f4f6; cursor: pointer; margin-bottom: 0; background: white;">
-                            <input type="checkbox" class="swal-contact-chk" value="${c.numero}" ${isChecked ? 'checked' : ''} style="margin-top: 3px; cursor: pointer; width: 15px; height: 15px;">
+                        <label style="display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-bottom: 1px solid #f3f4f6; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; opacity: ${silenciado ? '0.68' : '1'}; margin-bottom: 0; background: ${silenciado ? '#fff7ed' : 'white'};">
+                            <input type="checkbox" class="swal-contact-chk" value="${c.numero}" ${isChecked ? 'checked' : ''} ${silenciado ? 'disabled' : ''} style="margin-top: 3px; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; width: 15px; height: 15px;">
                             <div style="flex: 1;">
-                                <div style="font-size: 13px; color: #1f2937;">${labelText}</div>
+                                <div style="font-size: 13px; color: #1f2937;">${labelText}${badgeSil}</div>
                                 <div style="font-size: 11px; color: #6b7280;">📱 ${displayNum}</div>
                             </div>
                         </label>
@@ -1824,25 +1829,30 @@
             if (emailContacts.length === 0) {
                 htmlContent += `<div style="font-size: 12px; color: #9ca3af; padding: 10px; text-align: center;">No hay correos registrados</div>`;
             } else {
-                const hasEmailTypeDefault = esNC 
-                    ? emailContacts.some(e => e.default_nc === true) 
-                    : emailContacts.some(e => e.default_factura === true);
-                const hasEmailGeneralDefault = !hasEmailTypeDefault && emailContacts.some(e => e.default === true);
+                const activosEm = emailContacts.filter(e => e.silenciado_global !== true);
+                const hasEmailTypeDefault = esNC
+                    ? activosEm.some(e => e.default_nc === true)
+                    : activosEm.some(e => e.default_factura === true);
+                const hasEmailGeneralDefault = !hasEmailTypeDefault && activosEm.some(e => e.default === true);
 
                 emailContacts.forEach((e, index) => {
-                    const isChecked = hasEmailTypeDefault 
-                        ? (esNC ? e.default_nc === true : e.default_factura === true) 
-                        : (hasEmailGeneralDefault ? e.default === true : true);
+                    const silenciado = e.silenciado_global === true;
+                    const isChecked = !silenciado && (hasEmailTypeDefault
+                        ? (esNC ? e.default_nc === true : e.default_factura === true)
+                        : (hasEmailGeneralDefault ? e.default === true : true));
 
-                    const labelText = e.nombre 
+                    const labelText = e.nombre
                         ? `<strong>${e.nombre}</strong>${e.cargo ? ` <span style="font-size: 9px; background: #e0f2fe; color: #0369a1; padding: 1px 4px; border-radius: 4px; font-weight: 600; text-transform: uppercase; margin-left: 4px;">${e.cargo}</span>` : ''}`
                         : `Correo #${index + 1}`;
+                    const badgeSil = silenciado
+                        ? ` <span style="font-size: 9px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; padding: 1px 4px; border-radius: 4px; font-weight: 800; margin-left: 4px;">🔇 Sin automáticos</span>`
+                        : '';
 
                     htmlContent += `
-                        <label style="display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-bottom: 1px solid #f3f4f6; cursor: pointer; margin-bottom: 0; background: white;">
-                            <input type="checkbox" class="swal-email-chk" value="${e.email}" ${isChecked ? 'checked' : ''} style="margin-top: 3px; cursor: pointer; width: 15px; height: 15px;">
+                        <label style="display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-bottom: 1px solid #f3f4f6; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; opacity: ${silenciado ? '0.68' : '1'}; margin-bottom: 0; background: ${silenciado ? '#fff7ed' : 'white'};">
+                            <input type="checkbox" class="swal-email-chk" value="${e.email}" ${isChecked ? 'checked' : ''} ${silenciado ? 'disabled' : ''} style="margin-top: 3px; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; width: 15px; height: 15px;">
                             <div style="flex: 1;">
-                                <div style="font-size: 13px; color: #1f2937;">${labelText}</div>
+                                <div style="font-size: 13px; color: #1f2937;">${labelText}${badgeSil}</div>
                                 <div style="font-size: 11px; color: #6b7280;">✉️ ${e.email}</div>
                             </div>
                         </label>

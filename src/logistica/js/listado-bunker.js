@@ -11566,7 +11566,17 @@ window.abrirModalDespachoEnviar = async function() {
         `;
     } else {
         contacts.forEach((c, index) => {
-            const isChecked = (typeof c.default === 'boolean') ? c.default : ((typeof c.default_resumen === 'boolean') ? c.default_resumen : (index === 0));
+            const silenciado = c.silenciado_global === true;
+            const activosCotiz = contacts.filter(x => x.silenciado_global !== true);
+            const isChecked = !silenciado && (
+                (typeof c.default_presupuesto === 'boolean')
+                    ? c.default_presupuesto
+                    : ((typeof c.default_informe_precios === 'boolean')
+                        ? c.default_informe_precios
+                        : ((typeof c.default === 'boolean')
+                            ? c.default
+                            : ((typeof c.default_resumen === 'boolean') ? c.default_resumen : (activosCotiz[0] === c))))
+            );
             const rawNum = String(c.numero || c).trim();
             const formattedNum = rawNum.replace(/\D/g, '');
             
@@ -11582,12 +11592,15 @@ window.abrirModalDespachoEnviar = async function() {
             const labelText = c.nombre 
                 ? `<strong>${c.nombre}</strong>${c.cargo ? ` <span style="font-size: 9px; background: #e0f2fe; color: #0369a1; padding: 1px 4px; border-radius: 3px; font-weight: 600; text-transform: uppercase; margin-left: 4px;">${c.cargo}</span>` : ''}`
                 : `Contacto #${index + 1}`;
+            const badgeSil = silenciado
+                ? ` <span style="font-size: 9px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; padding: 1px 4px; border-radius: 3px; font-weight: 800; margin-left: 4px;">🔇 Sin automáticos</span>`
+                : '';
 
             htmlContent += `
-                <label style="display: flex; align-items: flex-start; gap: 10px; padding: 8px; border: 1px solid #e5e7eb; border-radius: 6px; background: white; cursor: pointer; transition: background 0.2s; margin-bottom: 0;">
-                    <input type="checkbox" class="swal-cotiz-contacto-wp-chk" value="${formattedNum || rawNum}" ${isChecked ? 'checked' : ''} style="margin-top: 2px; cursor: pointer; width: 16px; height: 16px; accent-color: #10b981;">
+                <label style="display: flex; align-items: flex-start; gap: 10px; padding: 8px; border: 1px solid ${silenciado ? '#fed7aa' : '#e5e7eb'}; border-radius: 6px; background: ${silenciado ? '#fff7ed' : 'white'}; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; opacity: ${silenciado ? '0.68' : '1'}; transition: background 0.2s; margin-bottom: 0;">
+                    <input type="checkbox" class="swal-cotiz-contacto-wp-chk" value="${formattedNum || rawNum}" ${isChecked ? 'checked' : ''} ${silenciado ? 'disabled' : ''} style="margin-top: 2px; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; width: 16px; height: 16px; accent-color: #10b981;">
                     <div style="flex: 1;">
-                        <div style="font-size: 12px; color: #1f2937;">${labelText}</div>
+                        <div style="font-size: 12px; color: #1f2937;">${labelText}${badgeSil}</div>
                         <div style="font-size: 11px; color: #6b7280; font-weight: 600;">📱 ${displayNum}</div>
                     </div>
                 </label>
@@ -11619,17 +11632,26 @@ window.abrirModalDespachoEnviar = async function() {
         `;
     } else {
         emails.forEach((e, index) => {
-            const isChecked = (typeof e.default === 'boolean') ? e.default : ((typeof e.default_factura === 'boolean') ? e.default_factura : (index === 0));
+            const silenciado = e.silenciado_global === true;
+            const activosEmCotiz = emails.filter(x => x.silenciado_global !== true);
+            const isChecked = !silenciado && (
+                (typeof e.default_presupuesto === 'boolean')
+                    ? e.default_presupuesto
+                    : ((typeof e.default === 'boolean') ? e.default : ((typeof e.default_factura === 'boolean') ? e.default_factura : (activosEmCotiz[0] === e)))
+            );
             const emailAddr = String(e.email || e).trim();
             const labelText = e.nombre 
                 ? `<strong>${e.nombre}</strong>${e.cargo ? ` <span style="font-size: 9px; background: #f3e8ff; color: #6b21a8; padding: 1px 4px; border-radius: 3px; font-weight: 600; text-transform: uppercase; margin-left: 4px;">${e.cargo}</span>` : ''}`
                 : `Contacto #${index + 1}`;
+            const badgeSil = silenciado
+                ? ` <span style="font-size: 9px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; padding: 1px 4px; border-radius: 3px; font-weight: 800; margin-left: 4px;">🔇 Sin automáticos</span>`
+                : '';
 
             htmlContent += `
-                <label style="display: flex; align-items: flex-start; gap: 10px; padding: 8px; border: 1px solid #e5e7eb; border-radius: 6px; background: white; cursor: pointer; transition: background 0.2s; margin-bottom: 0;">
-                    <input type="checkbox" class="swal-cotiz-contacto-email-chk" value="${emailAddr}" ${isChecked ? 'checked' : ''} style="margin-top: 2px; cursor: pointer; width: 16px; height: 16px; accent-color: #8b5cf6;">
+                <label style="display: flex; align-items: flex-start; gap: 10px; padding: 8px; border: 1px solid ${silenciado ? '#fed7aa' : '#e5e7eb'}; border-radius: 6px; background: ${silenciado ? '#fff7ed' : 'white'}; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; opacity: ${silenciado ? '0.68' : '1'}; transition: background 0.2s; margin-bottom: 0;">
+                    <input type="checkbox" class="swal-cotiz-contacto-email-chk" value="${emailAddr}" ${isChecked ? 'checked' : ''} ${silenciado ? 'disabled' : ''} style="margin-top: 2px; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; width: 16px; height: 16px; accent-color: #8b5cf6;">
                     <div style="flex: 1;">
-                        <div style="font-size: 12px; color: #1f2937;">${labelText}</div>
+                        <div style="font-size: 12px; color: #1f2937;">${labelText}${badgeSil}</div>
                         <div style="font-size: 11px; color: #6b7280; word-break: break-all;">📧 ${emailAddr}</div>
                     </div>
                 </label>

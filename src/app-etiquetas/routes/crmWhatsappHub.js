@@ -18,6 +18,7 @@ const salvavidasService = require('../../logistica/services/salvavidasService');
 const historialPreciosService = require('../../produccion/services/historialPreciosService');
 const PoliticasDescuentoService = require('../../presupuestos/services/politicasDescuentoService');
 const PoliticaComercialTextoHelper = require('../../shared/politicaComercialTextoHelper');
+const whatsappPermisosService = require('../../shared/whatsappPermisosService');
 const {
     parsearContactoWhatsapp,
     sincronizarListasClienteEnNube
@@ -2012,6 +2013,13 @@ router.get('/crm/whatsapp/chats', async (req, res) => {
             }
         }
 
+        const mapaBloqueos = await whatsappPermisosService.obtenerMapaBloqueosActivos(pool).catch(() => null);
+        for (const r of rows) {
+            const bloq = whatsappPermisosService.buscarBloqueoEnMapa(mapaBloqueos, r.telefono_normalizado || r.chat_id);
+            r.silenciado_automaticos = Boolean(bloq);
+            r.silenciado_automaticos_motivo = bloq?.motivo || null;
+        }
+
         res.json({
             success: true,
             data: rows,
@@ -2514,6 +2522,11 @@ router.get('/crm/whatsapp/chats/:id/detalle', async (req, res) => {
             }
         }
 
+        const mapaBloqueosDet = await whatsappPermisosService.obtenerMapaBloqueosActivos(pool).catch(() => null);
+        const bloqDet = whatsappPermisosService.buscarBloqueoEnMapa(mapaBloqueosDet, chat.telefono_normalizado || chat.chat_id);
+        chat.silenciado_automaticos = Boolean(bloqDet);
+        chat.silenciado_automaticos_motivo = bloqDet?.motivo || null;
+
         res.json({
             success: true,
             chat,
@@ -2755,7 +2768,9 @@ router.post('/crm/whatsapp/chats/:id/enviar', async (req, res) => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 destinatarios: destinatarioWa,
-                mensajeTexto: textoLimpio
+                mensajeTexto: textoLimpio,
+                permitirManualCrm: true,
+                origenEnvio: 'crm_chat_manual'
             })
         }, 45000);
 
@@ -2852,7 +2867,9 @@ router.post('/crm/whatsapp/enviar-directo', async (req, res) => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 destinatarios: telLimpio,
-                mensajeTexto: textoFinal
+                mensajeTexto: textoFinal,
+                permitirManualCrm: true,
+                origenEnvio: 'crm_chat_manual'
             })
         }, 45000);
 

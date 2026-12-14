@@ -10,6 +10,7 @@ const QRCode = require('qrcode');
 const { PDFDocument: PDFLibDoc } = require('pdf-lib');
 const { unirPdfsBuffers } = require('../../shared/pdfMergeUtil');
 const whatsappMensajesService = require('../../shared/whatsappMensajesService');
+const whatsappPermisosService = require('../../shared/whatsappPermisosService');
 const PoliticasDescuentoService = require('../../presupuestos/services/politicasDescuentoService');
 const PoliticaComercialTextoHelper = require('../../shared/politicaComercialTextoHelper');
 
@@ -5834,6 +5835,7 @@ exports.previsualizarLoteSaldos = async (req, res) => {
         const byId = new Map(rowsRes.rows.map(r => [Number(r.id), r]));
 
         const detalladoForzado = parseBoolExplicito(req.body?.detallado) === true;
+        const mapaBloqueosWa = await whatsappPermisosService.obtenerMapaBloqueosActivos(pool).catch(() => null);
 
         const items = await Promise.all(ids.map(async (cid) => {
             const cli = byId.get(cid);
@@ -5870,6 +5872,8 @@ exports.previsualizarLoteSaldos = async (req, res) => {
                 detallarBalance
             );
             const destRes = resolverDestinatariosSaldoCliente(cli);
+            const whatsappActivos = (destRes.whatsapp || []).filter(num => !whatsappPermisosService.buscarBloqueoEnMapa(mapaBloqueosWa, num));
+            const requiereDefEfectivo = destRes.requiere_definicion || (destRes.whatsapp.length > 0 && whatsappActivos.length === 0 && (destRes.email || []).length === 0 && !destRes.solo_pdf);
             const portalAcceso = await resolverAccesoPortalCliente(
                 cli,
                 { asegurarInvitacion: false, horasVigencia: 168, horasMinReutilizar: 48 },
@@ -5891,11 +5895,11 @@ exports.previsualizarLoteSaldos = async (req, res) => {
                 destinatarios: {
                     configurado_explicitamente: destRes.configurado_explicitamente,
                     origen: destRes.origen,
-                    requiere_definicion: destRes.requiere_definicion,
+                    requiere_definicion: requiereDefEfectivo,
                     solo_pdf: destRes.solo_pdf,
                     total_contactos_disponibles: destRes.total_contactos_disponibles,
-                    whatsapp: destRes.whatsapp,
-                    whatsapp_detalle: destRes.whatsapp.map(num => ({ numero: num, etiqueta: wpNameMap.get(num) || '' })),
+                    whatsapp: whatsappActivos,
+                    whatsapp_detalle: whatsappActivos.map(num => ({ numero: num, etiqueta: wpNameMap.get(num) || '' })),
                     email: destRes.email,
                     email_detalle: destRes.email.map(em => ({ email: em, etiqueta: emNameMap.get(em) || '' }))
                 },

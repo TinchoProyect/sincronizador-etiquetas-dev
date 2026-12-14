@@ -162,7 +162,10 @@ exports.invitarCliente = async (req, res) => {
                     const val = cliente.whatsapp_facturas.trim();
                     if (val.startsWith('[')) {
                         try {
-                            const contactos = JSON.parse(val);
+                            const contactosRaw = JSON.parse(val);
+                            const contactos = Array.isArray(contactosRaw)
+                                ? contactosRaw.filter(c => c && c.silenciado_global !== true)
+                                : [];
                             const defaultContact = contactos.find(c => c.default_resumen === true) || 
                                                    contactos.find(c => c.default === true) || 
                                                    contactos[0];
@@ -1475,7 +1478,10 @@ async function procesarOtpsPendientesCloud() {
                             let targetNum = rawWp;
                             if (typeof rawWp === 'string' && rawWp.trim().startsWith('[')) {
                                 try {
-                                    const parsedArray = JSON.parse(rawWp);
+                                    const parsedRaw = JSON.parse(rawWp);
+                                    const parsedArray = Array.isArray(parsedRaw)
+                                        ? parsedRaw.filter(c => c && c.silenciado_global !== true)
+                                        : [];
                                     const activeContact = parsedArray.find(c => c.enviar_alerta || c.numero) || parsedArray[0];
                                     if (activeContact && activeContact.numero) {
                                         targetNum = activeContact.numero;

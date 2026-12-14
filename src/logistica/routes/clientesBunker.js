@@ -7,6 +7,9 @@ console.log('🔍 [CLIENTES-BUNKER-ROUTES] Preparando rutas de la entidad...');
 // Obtener todos los clientes (con filtro opcional de búsqueda '?search=...')
 router.get('/', clientesBunkerController.obtenerTodos);
 
+// Directorio unificado de permisos de notificaciones (WhatsApp y Email) y bloqueos automáticos (antes de '/:id')
+router.get('/permisos-notificaciones', clientesBunkerController.obtenerDirectorioPermisosNotificaciones);
+
 // Sugerir un código legacy (Lomasoft ID) único de 3 dígitos disponible
 router.get('/sugerir-legacy', clientesBunkerController.sugerirLegacy);
 
@@ -43,6 +46,9 @@ router.put('/:id', clientesBunkerController.actualizar);
 
 // Actualizar solo contactos de WhatsApp de un cliente (acoplamiento flexible)
 router.patch('/:id/whatsapp-contacts', clientesBunkerController.actualizarContactosWhatsapp);
+
+// Actualizar permisos granulares de un contacto (WhatsApp o Email) y sincronizar bloqueos/saldos
+router.put('/:id/permisos-contacto', clientesBunkerController.actualizarPermisosContacto);
 
 // Guardar permanentemente destinatarios y canales de Reportes de Saldo por cliente
 router.put('/:id/destinatarios-saldo', clientesBunkerController.actualizarDestinatariosSaldo);

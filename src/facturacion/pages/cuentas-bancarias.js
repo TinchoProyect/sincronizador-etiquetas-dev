@@ -2752,12 +2752,21 @@ async function abrirModalEnvioComprobanteBancario({ movCC, cliente, saldoActual,
             default_resumen: true
         })).filter(c => c.numero);
     }
-    contacts = contacts.map(c => ({
-        numero: c.numero ? c.numero.replace(/\D/g, '') : '',
-        nombre: c.nombre || '',
-        cargo: c.cargo || '',
-        default_resumen: c.default_resumen === true || c.default === true
-    })).filter(c => c.numero.length > 0);
+    contacts = contacts.map(c => {
+        const sil = c.silenciado_global === true;
+        const defRecibo = !sil && (c.default_recibo !== undefined
+            ? c.default_recibo === true
+            : (c.default_efectivo !== undefined ? c.default_efectivo === true : (c.default_resumen === true || c.default === true)));
+        return {
+            ...c,
+            numero: c.numero ? c.numero.replace(/\D/g, '') : '',
+            nombre: c.nombre || '',
+            cargo: c.cargo || '',
+            silenciado_global: sil,
+            default_recibo: defRecibo,
+            default_resumen: sil ? false : (c.default_resumen === true || c.default === true)
+        };
+    }).filter(c => c.numero.length > 0);
 
     // Recuperar y parsear contactos de Email
     let emails = [];
@@ -2778,12 +2787,21 @@ async function abrirModalEnvioComprobanteBancario({ movCC, cliente, saldoActual,
             })).filter(e => e.email);
         }
     }
-    emails = emails.map(e => ({
-        email: e.email ? e.email.trim() : '',
-        nombre: e.nombre || '',
-        cargo: e.cargo || '',
-        default_factura: e.default_factura !== false
-    })).filter(e => e.email.length > 0);
+    emails = emails.map(e => {
+        const sil = e.silenciado_global === true;
+        const defRecibo = !sil && (e.default_recibo !== undefined
+            ? e.default_recibo === true
+            : (e.default_efectivo !== undefined ? e.default_efectivo === true : (e.default_factura === true)));
+        return {
+            ...e,
+            email: e.email ? e.email.trim() : '',
+            nombre: e.nombre || '',
+            cargo: e.cargo || '',
+            silenciado_global: sil,
+            default_recibo: defRecibo,
+            default_factura: sil ? false : (e.default_factura !== false)
+        };
+    }).filter(e => e.email.length > 0);
 
     // Saldo consolidado (incluyendo financiación activa si quedara saldo pendiente, alineado con el cuadro del Recibo PDF)
     const currentAccountBalance = compPost?.saldo_actual !== undefined
@@ -2921,11 +2939,14 @@ async function abrirModalEnvioComprobanteBancario({ movCC, cliente, saldoActual,
         `;
 
         contacts.forEach((c, index) => {
+            const silenciado = c.silenciado_global === true;
             let isChecked = false;
-            if (savedConfig && savedConfig.selectedWps) {
-                isChecked = savedConfig.selectedWps.includes(c.numero);
-            } else {
-                isChecked = c.default_resumen === true;
+            if (!silenciado) {
+                if (savedConfig && savedConfig.selectedWps) {
+                    isChecked = savedConfig.selectedWps.includes(c.numero);
+                } else {
+                    isChecked = c.default_recibo === true;
+                }
             }
 
             const formattedNum = c.numero.replace(/\D/g, '');
@@ -2941,12 +2962,15 @@ async function abrirModalEnvioComprobanteBancario({ movCC, cliente, saldoActual,
             const labelText = c.nombre 
                 ? `<strong>${c.nombre}</strong>${c.cargo ? ` <span style="font-size: 9px; background: #e0f2fe; color: #0369a1; padding: 1px 4px; border-radius: 3px; font-weight: 600; text-transform: uppercase; margin-left: 4px;">${c.cargo}</span>` : ''}`
                 : `Contacto #${index + 1}`;
+            const badgeSil = silenciado
+                ? ` <span style="font-size: 9px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; padding: 1px 4px; border-radius: 3px; font-weight: 800; margin-left: 4px;">🔇 Sin automáticos</span>`
+                : '';
 
             htmlContent += `
-                <label style="display: flex; align-items: flex-start; gap: 8px; padding: 6px; border: 1px solid #f1f5f9; border-radius: 4px; background: #fafafa; cursor: pointer; transition: background 0.2s; margin-bottom: 0;">
-                    <input type="checkbox" class="swal-comp-contacto-wp-chk" value="${c.numero}" ${isChecked ? 'checked' : ''} style="margin-top: 2px; cursor: pointer; width: 14px; height: 14px; accent-color: #25d366;">
+                <label style="display: flex; align-items: flex-start; gap: 8px; padding: 6px; border: 1px solid ${silenciado ? '#fed7aa' : '#f1f5f9'}; border-radius: 4px; background: ${silenciado ? '#fff7ed' : '#fafafa'}; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; opacity: ${silenciado ? '0.68' : '1'}; transition: background 0.2s; margin-bottom: 0;">
+                    <input type="checkbox" class="swal-comp-contacto-wp-chk" value="${c.numero}" ${isChecked ? 'checked' : ''} ${silenciado ? 'disabled' : ''} style="margin-top: 2px; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; width: 14px; height: 14px; accent-color: #25d366;">
                     <div style="flex: 1; font-size: 11px;">
-                        <div style="color: #1f2937; margin-bottom: 1px;">${labelText}</div>
+                        <div style="color: #1f2937; margin-bottom: 1px;">${labelText}${badgeSil}</div>
                         <div style="color: #6b7280;">📞 ${displayNum}</div>
                     </div>
                 </label>
@@ -2973,18 +2997,24 @@ async function abrirModalEnvioComprobanteBancario({ movCC, cliente, saldoActual,
                 </h4>
                 <div style="display: flex; flex-direction: column; gap: 6px; max-height: 90px; overflow-y: auto; padding: 2px; border: 1px solid #e2e8f0; border-radius: 6px; margin-bottom: 8px; background: white;">
                     ${emails.map((e, index) => {
+                        const silenciado = e.silenciado_global === true;
                         let isChecked = false;
-                        if (savedConfig && savedConfig.selectedEmails) {
-                            isChecked = savedConfig.selectedEmails.includes(e.email);
-                        } else {
-                            isChecked = false;
+                        if (!silenciado) {
+                            if (savedConfig && savedConfig.selectedEmails) {
+                                isChecked = savedConfig.selectedEmails.includes(e.email);
+                            } else {
+                                isChecked = e.default_recibo === true;
+                            }
                         }
                         const labelText = e.nombre ? `<strong>${e.nombre}</strong>` : `Email #${index + 1}`;
+                        const badgeSil = silenciado
+                            ? ` <span style="font-size: 9px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; padding: 1px 4px; border-radius: 3px; font-weight: 800; margin-left: 4px;">🔇 Sin automáticos</span>`
+                            : '';
                         return `
-                            <label style="display: flex; align-items: flex-start; gap: 8px; padding: 6px; border: 1px solid #f1f5f9; border-radius: 4px; background: #fafafa; cursor: pointer; margin-bottom: 0;">
-                                <input type="checkbox" class="swal-comp-contacto-email-chk" value="${e.email}" ${isChecked ? 'checked' : ''} style="margin-top: 2px; cursor: pointer; width: 14px; height: 14px; accent-color: #2563eb;">
+                            <label style="display: flex; align-items: flex-start; gap: 8px; padding: 6px; border: 1px solid ${silenciado ? '#fed7aa' : '#f1f5f9'}; border-radius: 4px; background: ${silenciado ? '#fff7ed' : '#fafafa'}; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; opacity: ${silenciado ? '0.68' : '1'}; margin-bottom: 0;">
+                                <input type="checkbox" class="swal-comp-contacto-email-chk" value="${e.email}" ${isChecked ? 'checked' : ''} ${silenciado ? 'disabled' : ''} style="margin-top: 2px; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; width: 14px; height: 14px; accent-color: #2563eb;">
                                 <div style="flex: 1; font-size: 11px;">
-                                    <div style="color: #1f2937; margin-bottom: 1px;">${labelText}</div>
+                                    <div style="color: #1f2937; margin-bottom: 1px;">${labelText}${badgeSil}</div>
                                     <div style="color: #6b7280; word-break: break-all;">@ ${e.email}</div>
                                 </div>
                             </label>
@@ -3042,7 +3072,7 @@ async function abrirModalEnvioComprobanteBancario({ movCC, cliente, saldoActual,
 
             const btnSave = document.getElementById('btn-save-cc-config');
             if (btnSave) {
-                btnSave.addEventListener('click', () => {
+                btnSave.addEventListener('click', async () => {
                     const selectedWps = Array.from(document.querySelectorAll('.swal-comp-contacto-wp-chk:checked')).map(el => el.value);
                     const selectedEmails = Array.from(document.querySelectorAll('.swal-comp-contacto-email-chk:checked')).map(el => el.value);
                     const customPhone = document.getElementById('swal-comp-custom-phone').value.trim();
@@ -3054,6 +3084,31 @@ async function abrirModalEnvioComprobanteBancario({ movCC, cliente, saldoActual,
                     };
 
                     localStorage.setItem(configKey, JSON.stringify(config));
+
+                    // Persistir también default_recibo en la ficha Búnker sin pisar default_resumen (Saldos CC)
+                    const bunkerId = cliente.bunker_cliente_id || cliente.id;
+                    if (bunkerId && rawWp.startsWith('[')) {
+                        try {
+                            const updatedWps = contacts.map(c => ({
+                                ...c,
+                                default_recibo: c.silenciado_global === true ? false : selectedWps.includes(c.numero),
+                                default_efectivo: c.silenciado_global === true ? false : selectedWps.includes(c.numero)
+                            }));
+                            const updatedEms = emails.map(e => ({
+                                ...e,
+                                default_recibo: e.silenciado_global === true ? false : selectedEmails.includes(e.email),
+                                default_efectivo: e.silenciado_global === true ? false : selectedEmails.includes(e.email)
+                            }));
+                            await fetch(`${LOGISTICA_API_BASE}/api/logistica/bunker/clientes/${bunkerId}/whatsapp-contacts`, {
+                                method: 'PATCH',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                    whatsapp_facturas: JSON.stringify(updatedWps),
+                                    ...(rawEmail.startsWith('[') ? { email_facturas: JSON.stringify(updatedEms) } : {})
+                                })
+                            });
+                        } catch (_) {}
+                    }
 
                     const originalText = btnSave.innerHTML;
                     btnSave.innerHTML = '✓ ¡Preferencias guardadas!';

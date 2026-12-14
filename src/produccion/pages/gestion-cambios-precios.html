@@ -2818,14 +2818,16 @@
       emails = emails.filter(e => e && e.email && typeof e.email === 'string' && e.email.includes('@') && !e.email.toLowerCase().trim().endsWith('@lamdaclientes.com') && e.email !== '[]' && e.email.trim().length > 0);
 
       // 5. Evaluar destinatarios predeterminados para el tildado inicial
-      const hasWpInformeConfig = contacts.some(c => typeof c.default_informe_precios === 'boolean');
-      const hasEmailInformeConfig = emails.some(e => typeof e.default_informe_precios === 'boolean');
+      const activosWp = contacts.filter(c => c.silenciado_global !== true);
+      const activosEm = emails.filter(e => e.silenciado_global !== true);
+      const hasWpInformeConfig = activosWp.some(c => typeof c.default_informe_precios === 'boolean');
+      const hasEmailInformeConfig = activosEm.some(e => typeof e.default_informe_precios === 'boolean');
 
-      const hasWpPresupuestoConfig = !hasWpInformeConfig && contacts.some(c => typeof c.default_presupuesto === 'boolean');
-      const hasEmailPresupuestoConfig = !hasEmailInformeConfig && emails.some(e => typeof e.default_presupuesto === 'boolean');
+      const hasWpPresupuestoConfig = !hasWpInformeConfig && activosWp.some(c => typeof c.default_presupuesto === 'boolean');
+      const hasEmailPresupuestoConfig = !hasEmailInformeConfig && activosEm.some(e => typeof e.default_presupuesto === 'boolean');
 
-      const hasWpGeneralConfig = !hasWpInformeConfig && !hasWpPresupuestoConfig && contacts.some(c => typeof c.default === 'boolean');
-      const hasEmailGeneralConfig = !hasEmailInformeConfig && !hasEmailPresupuestoConfig && emails.some(e => typeof e.default === 'boolean');
+      const hasWpGeneralConfig = !hasWpInformeConfig && !hasWpPresupuestoConfig && activosWp.some(c => typeof c.default === 'boolean');
+      const hasEmailGeneralConfig = !hasEmailInformeConfig && !hasEmailPresupuestoConfig && activosEm.some(e => typeof e.default === 'boolean');
 
       const canalPreferido = (contactData.canal_envio_preferido || '').toLowerCase();
 
@@ -2847,29 +2849,33 @@
 
       if (contacts.length > 0) {
         contacts.forEach((c, index) => {
+          const silenciado = c.silenciado_global === true;
           let isChecked = false;
-          if (hasWpInformeConfig) {
-            isChecked = c.default_informe_precios === true;
-          } else if (hasWpPresupuestoConfig) {
-            isChecked = c.default_presupuesto === true;
-          } else if (hasWpGeneralConfig) {
-            isChecked = c.default === true;
-          } else if (canalPreferido === 'whatsapp' || canalPreferido === 'ambos') {
-            isChecked = true;
-          } else if (!canalPreferido && index === 0) {
-            isChecked = true;
+          if (!silenciado) {
+            if (hasWpInformeConfig) {
+              isChecked = c.default_informe_precios === true;
+            } else if (hasWpPresupuestoConfig) {
+              isChecked = c.default_presupuesto === true;
+            } else if (hasWpGeneralConfig) {
+              isChecked = c.default === true;
+            } else if (canalPreferido === 'whatsapp' || canalPreferido === 'ambos') {
+              isChecked = true;
+            } else if (!canalPreferido && activosWp[0] && activosWp[0].numero === c.numero) {
+              isChecked = true;
+            }
           }
 
-          const isDefault = c.default_informe_precios === true || (!hasWpInformeConfig && (c.default_presupuesto === true || c.default === true));
+          const isDefault = !silenciado && (c.default_informe_precios === true || (!hasWpInformeConfig && (c.default_presupuesto === true || c.default === true)));
           const displayNum = formatArgentinePhone(cleanInputForFormatting(c.numero)) || c.numero;
           const labelName = c.nombre ? `<strong>${escapeHtmlAttr(c.nombre)}</strong>` : `Contacto #${index + 1}`;
           const cargoTag = c.cargo ? `<span style="font-size: 10px; background: #dcfce7; color: #15803d; padding: 1px 5px; border-radius: 4px; margin-left: 4px;">${escapeHtmlAttr(c.cargo)}</span>` : '';
+          const badgeSil = silenciado ? `<span style="font-size: 9.5px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; padding: 1px 5px; border-radius: 4px; font-weight: 800; margin-left: 4px;">🔇 Sin automáticos</span>` : '';
 
           htmlContent += `
-            <label style="display: flex; align-items: flex-start; gap: 8px; padding: 8px; border: 1px solid ${isChecked ? '#86efac' : '#e5e7eb'}; border-radius: 6px; background: white; cursor: pointer; font-size: 12px; transition: all 0.2s;">
-              <input type="checkbox" class="swal-wp-check" value="${escapeHtmlAttr(c.numero)}" ${isChecked ? 'checked' : ''} style="margin-top: 2px; width: 15px; height: 15px; accent-color: #25D366; cursor: pointer;">
+            <label style="display: flex; align-items: flex-start; gap: 8px; padding: 8px; border: 1px solid ${silenciado ? '#fed7aa' : (isChecked ? '#86efac' : '#e5e7eb')}; border-radius: 6px; background: ${silenciado ? '#fff7ed' : 'white'}; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; opacity: ${silenciado ? '0.68' : '1'}; font-size: 12px; transition: all 0.2s;">
+              <input type="checkbox" class="swal-wp-check" value="${escapeHtmlAttr(c.numero)}" ${isChecked ? 'checked' : ''} ${silenciado ? 'disabled' : ''} style="margin-top: 2px; width: 15px; height: 15px; accent-color: #25D366; cursor: ${silenciado ? 'not-allowed' : 'pointer'};">
               <div style="flex: 1; overflow: hidden;">
-                <div style="color: #1f2937; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${isDefault ? '<span title="Predeterminado">⭐ </span>' : ''}${labelName}${cargoTag}</div>
+                <div style="color: #1f2937; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${isDefault ? '<span title="Predeterminado">⭐ </span>' : ''}${labelName}${cargoTag}${badgeSil}</div>
                 <div style="color: #6b7280; font-size: 11px;">📞 ${escapeHtmlAttr(displayNum)}</div>
               </div>
             </label>
@@ -2901,26 +2907,30 @@
 
       if (emails.length > 0) {
         emails.forEach((e, index) => {
+          const silenciado = e.silenciado_global === true;
           let isChecked = false;
-          if (hasEmailInformeConfig) {
-            isChecked = e.default_informe_precios === true;
-          } else if (hasEmailPresupuestoConfig) {
-            isChecked = e.default_presupuesto === true;
-          } else if (hasEmailGeneralConfig) {
-            isChecked = e.default === true;
-          } else if (canalPreferido === 'email' || canalPreferido === 'ambos') {
-            isChecked = true;
+          if (!silenciado) {
+            if (hasEmailInformeConfig) {
+              isChecked = e.default_informe_precios === true;
+            } else if (hasEmailPresupuestoConfig) {
+              isChecked = e.default_presupuesto === true;
+            } else if (hasEmailGeneralConfig) {
+              isChecked = e.default === true;
+            } else if (canalPreferido === 'email' || canalPreferido === 'ambos') {
+              isChecked = true;
+            }
           }
 
-          const isDefault = e.default_informe_precios === true || (!hasEmailInformeConfig && (e.default_presupuesto === true || e.default === true));
+          const isDefault = !silenciado && (e.default_informe_precios === true || (!hasEmailInformeConfig && (e.default_presupuesto === true || e.default === true)));
           const labelName = e.nombre ? `<strong>${escapeHtmlAttr(e.nombre)}</strong>` : `Correo #${index + 1}`;
           const cargoTag = e.cargo ? `<span style="font-size: 10px; background: #dbeafe; color: #1d4ed8; padding: 1px 5px; border-radius: 4px; margin-left: 4px;">${escapeHtmlAttr(e.cargo)}</span>` : '';
+          const badgeSil = silenciado ? `<span style="font-size: 9.5px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; padding: 1px 5px; border-radius: 4px; font-weight: 800; margin-left: 4px;">🔇 Sin automáticos</span>` : '';
 
           htmlContent += `
-            <label style="display: flex; align-items: flex-start; gap: 8px; padding: 8px; border: 1px solid ${isChecked ? '#93c5fd' : '#e5e7eb'}; border-radius: 6px; background: white; cursor: pointer; font-size: 12px; transition: all 0.2s;">
-              <input type="checkbox" class="swal-email-check" value="${escapeHtmlAttr(e.email)}" ${isChecked ? 'checked' : ''} style="margin-top: 2px; width: 15px; height: 15px; accent-color: #3b82f6; cursor: pointer;">
+            <label style="display: flex; align-items: flex-start; gap: 8px; padding: 8px; border: 1px solid ${silenciado ? '#fed7aa' : (isChecked ? '#93c5fd' : '#e5e7eb')}; border-radius: 6px; background: ${silenciado ? '#fff7ed' : 'white'}; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; opacity: ${silenciado ? '0.68' : '1'}; font-size: 12px; transition: all 0.2s;">
+              <input type="checkbox" class="swal-email-check" value="${escapeHtmlAttr(e.email)}" ${isChecked ? 'checked' : ''} ${silenciado ? 'disabled' : ''} style="margin-top: 2px; width: 15px; height: 15px; accent-color: #3b82f6; cursor: ${silenciado ? 'not-allowed' : 'pointer'};">
               <div style="flex: 1; overflow: hidden;">
-                <div style="color: #1f2937; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${isDefault ? '<span title="Predeterminado">⭐ </span>' : ''}${labelName}${cargoTag}</div>
+                <div style="color: #1f2937; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${isDefault ? '<span title="Predeterminado">⭐ </span>' : ''}${labelName}${cargoTag}${badgeSil}</div>
                 <div style="color: #6b7280; font-size: 11px; word-break: break-all;">✉️ ${escapeHtmlAttr(e.email)}</div>
               </div>
             </label>

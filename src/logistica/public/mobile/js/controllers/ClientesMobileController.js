@@ -449,9 +449,10 @@ const ClientesMobileController = {
             const card = document.createElement('div');
             card.className = 'contact-card-mobile';
 
+            const sil = contacto.silenciado_global === true;
             card.innerHTML = `
                 <div class="contact-card-header">
-                    <span style="font-size:0.8rem; font-weight:800; color:#34d399;">📱 Contacto WhatsApp #${idx + 1}</span>
+                    <span style="font-size:0.8rem; font-weight:800; color:${sil ? '#f59e0b' : '#34d399'};">📱 Contacto WhatsApp #${idx + 1}${sil ? ' · 🔇 Sin automáticos' : ''}</span>
                     ${this.contactosWhatsapp.length > 1 ? `<button type="button" class="btn-remove-card" onclick="ClientesMobileController.eliminarContactoWhatsapp(${idx})">✕</button>` : ''}
                 </div>
                 <div class="contact-card-body">
@@ -462,9 +463,9 @@ const ClientesMobileController = {
                     <div style="margin-top:0.4rem;">
                         <input type="tel" class="wizard-input-mobile wa-phone" placeholder="Teléfono (ej: 221 547-4324)" value="${this.formatArgentinePhone(this.cleanInputForFormatting(contacto.numero || ''))}">
                     </div>
-                    <label class="checkbox-label-mobile" style="margin-top:0.45rem;">
-                        <input type="checkbox" class="wa-alerta" ${contacto.enviar_alerta !== false ? 'checked' : ''}>
-                        <span>Enviar Alerta de Entrega Logística 📦</span>
+                    <label class="checkbox-label-mobile" style="margin-top:0.45rem; ${sil ? 'opacity:0.55;' : ''}">
+                        <input type="checkbox" class="wa-alerta" ${!sil && contacto.enviar_alerta !== false ? 'checked' : ''} ${sil ? 'disabled' : ''}>
+                        <span>${sil ? '🔇 Línea silenciada para envíos automáticos (editar en Búnker)' : 'Enviar Alerta de Entrega Logística 📦'}</span>
                     </label>
                 </div>
             `;
@@ -1205,26 +1206,28 @@ const ClientesMobileController = {
             ? docClasif.dni
             : (docClasif.tipo === 'CUIT' && docClasif.esFisica && esCF ? docClasif.dni : null);
 
-        // Sanitizar contactos de WhatsApp
+        // Sanitizar contactos de WhatsApp preservando flags existentes (permisos y silenciado_global)
         const waFiltrados = this.contactosWhatsapp
             .filter(w => w.numero && w.numero.trim())
             .map(w => ({
+                ...w,
                 id: w.id || `cont_${Date.now()}`,
                 numero: this.serializarTelefonoInternacional(w.numero),
                 nombre: (w.nombre || '').trim(),
                 cargo: (w.cargo || '').trim(),
-                enviar_alerta: w.enviar_alerta !== false
+                enviar_alerta: w.silenciado_global === true ? false : (w.enviar_alerta !== false)
             }));
 
-        // Sanitizar emails
+        // Sanitizar emails preservando flags existentes
         const emailFiltrados = this.contactosEmail
             .filter(m => m.email && m.email.trim())
             .map(m => ({
+                ...m,
                 id: m.id || `mail_${Date.now()}`,
                 email: m.email.trim(),
                 nombre: (m.nombre || '').trim(),
                 cargo: (m.cargo || '').trim(),
-                default_factura: m.default_factura !== false
+                default_factura: m.silenciado_global === true ? false : (m.default_factura !== false)
             }));
 
         const esEdicion = !!this.clienteIdEdicion;

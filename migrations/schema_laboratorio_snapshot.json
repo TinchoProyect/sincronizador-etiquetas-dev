@@ -1,6 +1,6 @@
 {
-  "tableCount": 200,
-  "uniqueIndexCount": 307,
+  "tableCount": 201,
+  "uniqueIndexCount": 309,
   "tables": {
     "abrir_caja_aprendizaje": {
       "codigo_caja": {
@@ -28158,6 +28158,138 @@
         "column_default": null
       }
     },
+    "whatsapp_bloqueos_automaticos": {
+      "id": {
+        "ordinal_position": 1,
+        "data_type": "bigint",
+        "udt_name": "int8",
+        "character_maximum_length": null,
+        "numeric_precision": 64,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "nextval('whatsapp_bloqueos_automaticos_id_seq'::regclass)"
+      },
+      "telefono_canonico": {
+        "ordinal_position": 2,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 25,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "cola10": {
+        "ordinal_position": 3,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 15,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "bunker_cliente_id": {
+        "ordinal_position": 4,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "codigo_bunker_cliente": {
+        "ordinal_position": 5,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 50,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "cliente_nombre": {
+        "ordinal_position": 6,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 255,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "contacto_nombre": {
+        "ordinal_position": 7,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 180,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "motivo": {
+        "ordinal_position": 8,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "'Línea personal / No recibir envíos automáticos'::text"
+      },
+      "activo": {
+        "ordinal_position": 9,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "true"
+      },
+      "permitir_crm_manual": {
+        "ordinal_position": 10,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "true"
+      },
+      "creado_por": {
+        "ordinal_position": 11,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 120,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": "'sistema'::character varying"
+      },
+      "created_at": {
+        "ordinal_position": 12,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      },
+      "updated_at": {
+        "ordinal_position": 13,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "now()"
+      }
+    },
     "zebra_bridge_status": {
       "station_id": {
         "ordinal_position": 1,
@@ -32414,6 +32546,32 @@
       ],
       "has_expression_key": false,
       "sig": "usuarios::(id)[pred=]"
+    },
+    {
+      "table_name": "whatsapp_bloqueos_automaticos",
+      "index_name": "whatsapp_bloqueos_automaticos_pkey",
+      "is_primary": true,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX whatsapp_bloqueos_automaticos_pkey ON public.whatsapp_bloqueos_automaticos USING btree (id)",
+      "index_predicate": "",
+      "key_columns": [
+        "id"
+      ],
+      "has_expression_key": false,
+      "sig": "whatsapp_bloqueos_automaticos::(id)[pred=]"
+    },
+    {
+      "table_name": "whatsapp_bloqueos_automaticos",
+      "index_name": "uq_wa_bloq_auto_tel_canonico",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX uq_wa_bloq_auto_tel_canonico ON public.whatsapp_bloqueos_automaticos USING btree (telefono_canonico)",
+      "index_predicate": "",
+      "key_columns": [
+        "telefono_canonico"
+      ],
+      "has_expression_key": false,
+      "sig": "whatsapp_bloqueos_automaticos::(telefono_canonico)[pred=]"
     },
     {
       "table_name": "zebra_bridge_status",

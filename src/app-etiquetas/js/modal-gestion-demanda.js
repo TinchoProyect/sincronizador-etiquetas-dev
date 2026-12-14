@@ -279,12 +279,14 @@
         }
         emailContacts = (emailContacts || []).filter(e => e && e.email && typeof e.email === 'string' && e.email.includes('@') && e.email !== '[]');
 
-        // 3. Evaluar checks predeterminados iniciales
-        const hasTypeDefaultWp = wpContacts.some(c => c.default_presupuesto === true || c.default_demanda === true);
-        const hasGeneralDefaultWp = !hasTypeDefaultWp && wpContacts.some(c => c.default === true);
+        // 3. Evaluar checks predeterminados iniciales (excluyendo silenciado_global)
+        const activosWpDem = wpContacts.filter(c => c.silenciado_global !== true);
+        const hasTypeDefaultWp = activosWpDem.some(c => c.default_presupuesto === true || c.default_demanda === true);
+        const hasGeneralDefaultWp = !hasTypeDefaultWp && activosWpDem.some(c => c.default === true);
 
-        const hasTypeDefaultEmail = emailContacts.some(e => e.default_presupuesto === true || e.default_demanda === true);
-        const hasGeneralDefaultEmail = !hasTypeDefaultEmail && emailContacts.some(e => e.default === true);
+        const activosEmDem = emailContacts.filter(e => e.silenciado_global !== true);
+        const hasTypeDefaultEmail = activosEmDem.some(e => e.default_presupuesto === true || e.default_demanda === true);
+        const hasGeneralDefaultEmail = !hasTypeDefaultEmail && activosEmDem.some(e => e.default === true);
 
         // 4. Mensaje predeterminado cordial y comercialmente proactivo
         const defaultMensaje = `Hola ${item.cliente_nombre || 'Estimado Cliente'}, te escribimos de LAMDA.
@@ -338,20 +340,24 @@ Te queríamos avisar que ya ingresó stock de ${item.descripcion || item.articul
             `;
         } else {
             wpContacts.forEach((c, index) => {
-                const isChecked = hasTypeDefaultWp 
+                const silenciado = c.silenciado_global === true;
+                const isChecked = !silenciado && (hasTypeDefaultWp 
                     ? (c.default_presupuesto === true || c.default_demanda === true) 
-                    : (hasGeneralDefaultWp ? (c.default === true) : (index === 0));
+                    : (hasGeneralDefaultWp ? (c.default === true) : (activosWpDem[0] === c)));
 
                 const displayNum = formatearTelefonoDisplay(c.numero);
                 const labelText = c.nombre 
                     ? `<strong>${c.nombre}</strong>${c.cargo ? ` <span style="font-size: 9px; background: #e0f2fe; color: #0369a1; padding: 1px 4px; border-radius: 3px; font-weight: 600; text-transform: uppercase; margin-left: 4px;">${c.cargo}</span>` : ''}`
                     : `Celular #${index + 1}`;
+                const badgeSil = silenciado
+                    ? ` <span style="font-size: 9px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; padding: 1px 4px; border-radius: 3px; font-weight: 800; margin-left: 4px;">🔇 Sin automáticos</span>`
+                    : '';
 
                 htmlContent += `
-                    <label style="display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border: 1px solid #e5e7eb; border-radius: 5px; background: #fff; cursor: pointer; margin-bottom: 0;">
-                        <input type="checkbox" class="swal-demanda-wp-chk" value="${c.numero}" ${isChecked ? 'checked' : ''} style="margin-top: 3px; cursor: pointer; width: 15px; height: 15px;">
+                    <label style="display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border: 1px solid ${silenciado ? '#fed7aa' : '#e5e7eb'}; border-radius: 5px; background: ${silenciado ? '#fff7ed' : '#fff'}; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; opacity: ${silenciado ? '0.68' : '1'}; margin-bottom: 0;">
+                        <input type="checkbox" class="swal-demanda-wp-chk" value="${c.numero}" ${isChecked ? 'checked' : ''} ${silenciado ? 'disabled' : ''} style="margin-top: 3px; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; width: 15px; height: 15px;">
                         <div style="flex: 1; min-width: 0;">
-                            <div style="font-size: 12px; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${labelText}</div>
+                            <div style="font-size: 12px; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${labelText}${badgeSil}</div>
                             <div style="font-size: 11px; color: #64748b;">📱 ${displayNum}</div>
                         </div>
                     </label>
@@ -379,19 +385,23 @@ Te queríamos avisar que ya ingresó stock de ${item.descripcion || item.articul
             `;
         } else {
             emailContacts.forEach((e, index) => {
-                const isChecked = hasTypeDefaultEmail 
+                const silenciado = e.silenciado_global === true;
+                const isChecked = !silenciado && (hasTypeDefaultEmail 
                     ? (e.default_presupuesto === true || e.default_demanda === true) 
-                    : (hasGeneralDefaultEmail ? (e.default === true) : false);
+                    : (hasGeneralDefaultEmail ? (e.default === true) : false));
 
                 const labelText = e.nombre 
                     ? `<strong>${e.nombre}</strong>${e.cargo ? ` <span style="font-size: 9px; background: #e0e7ff; color: #4338ca; padding: 1px 4px; border-radius: 3px; font-weight: 600; text-transform: uppercase; margin-left: 4px;">${e.cargo}</span>` : ''}`
                     : `Correo #${index + 1}`;
+                const badgeSil = silenciado
+                    ? ` <span style="font-size: 9px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; padding: 1px 4px; border-radius: 3px; font-weight: 800; margin-left: 4px;">🔇 Sin automáticos</span>`
+                    : '';
 
                 htmlContent += `
-                    <label style="display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border: 1px solid #e5e7eb; border-radius: 5px; background: #fff; cursor: pointer; margin-bottom: 0;">
-                        <input type="checkbox" class="swal-demanda-email-chk" value="${e.email}" ${isChecked ? 'checked' : ''} style="margin-top: 3px; cursor: pointer; width: 15px; height: 15px;">
+                    <label style="display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border: 1px solid ${silenciado ? '#fed7aa' : '#e5e7eb'}; border-radius: 5px; background: ${silenciado ? '#fff7ed' : '#fff'}; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; opacity: ${silenciado ? '0.68' : '1'}; margin-bottom: 0;">
+                        <input type="checkbox" class="swal-demanda-email-chk" value="${e.email}" ${isChecked ? 'checked' : ''} ${silenciado ? 'disabled' : ''} style="margin-top: 3px; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; width: 15px; height: 15px;">
                         <div style="flex: 1; min-width: 0;">
-                            <div style="font-size: 12px; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${labelText}</div>
+                            <div style="font-size: 12px; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${labelText}${badgeSil}</div>
                             <div style="font-size: 11px; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">✉️ ${e.email}</div>
                         </div>
                     </label>

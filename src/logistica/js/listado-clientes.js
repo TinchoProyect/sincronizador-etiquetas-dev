@@ -12,6 +12,25 @@ document.addEventListener('DOMContentLoaded', () => {
     // Elementos del DOM
     const buscadorInput = document.getElementById('buscador-clientes');
     const btnNuevoCliente = document.getElementById('btn-nuevo-cliente');
+    const btnAbrirTableroPermisosWa = document.getElementById('btn-abrir-tablero-permisos-wa');
+    if (btnAbrirTableroPermisosWa) {
+        btnAbrirTableroPermisosWa.addEventListener('click', () => {
+            if (window.PermisosNotificacionesModal) {
+                window.PermisosNotificacionesModal.abrir({
+                    onClienteActualizado: (cliActualizado) => {
+                        const idx = todosLosClientes.findIndex(x => Number(x.id) === Number(cliActualizado.id));
+                        if (idx !== -1) {
+                            todosLosClientes[idx] = { ...todosLosClientes[idx], ...cliActualizado, _searchIndex: null };
+                        }
+                        ordenarYRenderizar();
+                    },
+                    onAbrirFichaCliente: (cid) => {
+                        abrirFichaParaEditar(cid);
+                    }
+                });
+            }
+        });
+    }
     const cuerpoTablaClientes = document.getElementById('cuerpo-tabla-clientes');
     const gridContainerClientes = document.getElementById('grid-container-clientes');
     const tablaClientes = document.getElementById('tabla-clientes');
@@ -465,13 +484,15 @@ document.addEventListener('DOMContentLoaded', () => {
             const numCanon = normalizarTelefonoCanonicoAR(c.numero);
             if (!numCanon || seen.has(numCanon)) continue;
             seen.add(numCanon);
+            const silenciado = c.silenciado_global === true;
             out.push({
                 ...c,
                 numero: numCanon,
                 nombre: (c.nombre || '').trim(),
                 cargo: (c.cargo || '').trim(),
-                default_factura: c.default_factura !== false,
-                default_resumen: c.default_resumen === true
+                silenciado_global: silenciado,
+                default_factura: silenciado ? false : (c.default_factura !== false),
+                default_resumen: silenciado ? false : (c.default_resumen === true)
             });
         }
         return out;
@@ -498,13 +519,15 @@ document.addEventListener('DOMContentLoaded', () => {
             const emClean = sanitizarEmailReal(e.email);
             if (!emClean || seen.has(emClean)) continue;
             seen.add(emClean);
+            const silenciado = e.silenciado_global === true;
             out.push({
                 ...e,
                 email: emClean,
                 nombre: (e.nombre || '').trim(),
                 cargo: (e.cargo || '').trim(),
-                default_factura: e.default_factura !== false,
-                default_resumen: e.default_resumen === true
+                silenciado_global: silenciado,
+                default_factura: silenciado ? false : (e.default_factura !== false),
+                default_resumen: silenciado ? false : (e.default_resumen === true)
             });
         }
 
@@ -534,13 +557,19 @@ document.addEventListener('DOMContentLoaded', () => {
      *  4) Si hay múltiples contactos sin preferencia de resumen -> requiere_definicion = true.
      */
     function resolverDestinatariosSaldoClienteUI(cliente) {
-        const contactosWp = obtenerContactosDeCliente(cliente);
-        const contactosEmail = obtenerEmailsDeCliente(cliente);
+        const contactosWpAll = obtenerContactosDeCliente(cliente);
+        const contactosEmailAll = obtenerEmailsDeCliente(cliente);
+        const silWpSet = new Set(contactosWpAll.filter(c => c.silenciado_global === true).map(c => c.numero));
+        const silEmSet = new Set(contactosEmailAll.filter(e => e.silenciado_global === true).map(e => e.email));
+        const contactosWp = contactosWpAll.filter(c => c.silenciado_global !== true);
+        const contactosEmail = contactosEmailAll.filter(e => e.silenciado_global !== true);
 
         const cfg = cliente?.destinatarios_saldo_config;
         if (cfg && typeof cfg === 'object' && cfg.configurado === true) {
-            const wps = Array.from(new Set((Array.isArray(cfg.whatsapp) ? cfg.whatsapp : []).map(normalizarTelefonoCanonicoAR).filter(Boolean)));
-            const emails = Array.from(new Set((Array.isArray(cfg.email) ? cfg.email : []).map(sanitizarEmailReal).filter(Boolean)));
+            const wps = Array.from(new Set((Array.isArray(cfg.whatsapp) ? cfg.whatsapp : []).map(normalizarTelefonoCanonicoAR).filter(Boolean)))
+                .filter(n => !silWpSet.has(n));
+            const emails = Array.from(new Set((Array.isArray(cfg.email) ? cfg.email : []).map(sanitizarEmailReal).filter(Boolean)))
+                .filter(em => !silEmSet.has(em));
             return {
                 configurado: true,
                 origen: 'guardado_db',
@@ -693,17 +722,22 @@ document.addEventListener('DOMContentLoaded', () => {
             `;
         } else {
             contactosWp.forEach((c, index) => {
-                const isChecked = selectedWps.includes(c.numero) ? 'checked' : '';
+                const silenciado = c.silenciado_global === true;
+                const isChecked = (!silenciado && selectedWps.includes(c.numero)) ? 'checked' : '';
+                const disabledAttr = silenciado ? 'disabled' : '';
                 const displayNum = formatearTelefonoDisplayAR(c.numero);
                 const labelText = c.nombre
                     ? `<strong>${escHtmlNodo(c.nombre)}</strong>${c.cargo ? ` <span style="font-size: 9px; background: #e0f2fe; color: #0369a1; padding: 1px 4px; border-radius: 3px; font-weight: 600; text-transform: uppercase; margin-left: 4px;">${escHtmlNodo(c.cargo)}</span>` : ''}`
                     : `Contacto #${index + 1}`;
+                const badgeSil = silenciado
+                    ? ` <span style="font-size: 9px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; padding: 1px 5px; border-radius: 3px; font-weight: 800; margin-left: 4px;">🔇 Sin automáticos</span>`
+                    : '';
 
                 htmlContent += `
-                    <label style="display: flex; align-items: flex-start; gap: 10px; padding: 8px; border: 1px solid #e5e7eb; border-radius: 6px; background: #f9fafb; cursor: pointer; transition: background 0.2s; margin-bottom: 0;">
-                        <input type="checkbox" class="swal-bulk-contacto-wp-chk" value="${escHtmlNodo(c.numero)}" ${isChecked} style="margin-top: 2px; cursor: pointer; width: 15px; height: 15px; accent-color: #10b981;">
+                    <label style="display: flex; align-items: flex-start; gap: 10px; padding: 8px; border: 1px solid ${silenciado ? '#fed7aa' : '#e5e7eb'}; border-radius: 6px; background: ${silenciado ? '#fff7ed' : '#f9fafb'}; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; opacity: ${silenciado ? '0.68' : '1'}; transition: background 0.2s; margin-bottom: 0;">
+                        <input type="checkbox" class="swal-bulk-contacto-wp-chk" value="${escHtmlNodo(c.numero)}" ${isChecked} ${disabledAttr} style="margin-top: 2px; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; width: 15px; height: 15px; accent-color: #10b981;">
                         <div style="flex: 1;">
-                            <div style="font-size: 12px; color: #1f2937; margin-bottom: 1px;">${labelText}</div>
+                            <div style="font-size: 12px; color: #1f2937; margin-bottom: 1px;">${labelText}${badgeSil}</div>
                             <div style="font-size: 11px; color: #6b7280;">📱 ${escHtmlNodo(displayNum)}</div>
                         </div>
                     </label>
@@ -749,19 +783,24 @@ document.addEventListener('DOMContentLoaded', () => {
             `;
         } else {
             contactosEmail.forEach((e, index) => {
-                const isChecked = selectedEmails.includes(e.email) ? 'checked' : '';
+                const silenciado = e.silenciado_global === true;
+                const isChecked = (!silenciado && selectedEmails.includes(e.email)) ? 'checked' : '';
+                const disabledAttr = silenciado ? 'disabled' : '';
                 const labelText = e.nombre
                     ? `<strong>${escHtmlNodo(e.nombre)}</strong>${e.cargo ? ` <span style="font-size: 9px; background: #f3e8ff; color: #6b21a8; padding: 1px 4px; border-radius: 3px; font-weight: 600; text-transform: uppercase; margin-left: 4px;">${escHtmlNodo(e.cargo)}</span>` : ''}`
                     : `Contacto #${index + 1}`;
                 const badgePortal = e.es_fallback_portal
                     ? ` <span style="font-size: 9px; background: #e0e7ff; color: #4338ca; padding: 1px 4px; border-radius: 3px; font-weight: 700; margin-left: 4px;">PORTAL B2B</span>`
                     : '';
+                const badgeSil = silenciado
+                    ? ` <span style="font-size: 9px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; padding: 1px 5px; border-radius: 3px; font-weight: 800; margin-left: 4px;">🔇 Sin automáticos</span>`
+                    : '';
 
                 htmlContent += `
-                    <label style="display: flex; align-items: flex-start; gap: 10px; padding: 8px; border: 1px solid #e5e7eb; border-radius: 6px; background: #f9fafb; cursor: pointer; transition: background 0.2s; margin-bottom: 0;">
-                        <input type="checkbox" class="swal-bulk-contacto-email-chk" value="${escHtmlNodo(e.email)}" ${isChecked} style="margin-top: 2px; cursor: pointer; width: 15px; height: 15px; accent-color: #8b5cf6;">
+                    <label style="display: flex; align-items: flex-start; gap: 10px; padding: 8px; border: 1px solid ${silenciado ? '#fed7aa' : '#e5e7eb'}; border-radius: 6px; background: ${silenciado ? '#fff7ed' : '#f9fafb'}; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; opacity: ${silenciado ? '0.68' : '1'}; transition: background 0.2s; margin-bottom: 0;">
+                        <input type="checkbox" class="swal-bulk-contacto-email-chk" value="${escHtmlNodo(e.email)}" ${isChecked} ${disabledAttr} style="margin-top: 2px; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; width: 15px; height: 15px; accent-color: #8b5cf6;">
                         <div style="flex: 1;">
-                            <div style="font-size: 12px; color: #1f2937; margin-bottom: 1px;">${labelText}${badgePortal}</div>
+                            <div style="font-size: 12px; color: #1f2937; margin-bottom: 1px;">${labelText}${badgePortal}${badgeSil}</div>
                             <div style="font-size: 11px; color: #6b7280; word-break: break-all;">📧 ${escHtmlNodo(e.email)}</div>
                         </div>
                     </label>
@@ -844,18 +883,18 @@ document.addEventListener('DOMContentLoaded', () => {
             cancelButtonColor: '#64748b',
             showLoaderOnConfirm: true,
             didOpen: (popup) => {
-                // Atajos rápidos de canal
+                // Atajos rápidos de canal (respetan contactos silenciados disabled)
                 popup.querySelector('#btn-quick-solo-wp')?.addEventListener('click', () => {
-                    popup.querySelectorAll('.swal-bulk-contacto-wp-chk').forEach(el => { el.checked = true; });
-                    popup.querySelectorAll('.swal-bulk-contacto-email-chk').forEach(el => { el.checked = false; });
+                    popup.querySelectorAll('.swal-bulk-contacto-wp-chk:not(:disabled)').forEach(el => { el.checked = true; });
+                    popup.querySelectorAll('.swal-bulk-contacto-email-chk:not(:disabled)').forEach(el => { el.checked = false; });
                 });
                 popup.querySelector('#btn-quick-solo-email')?.addEventListener('click', () => {
-                    popup.querySelectorAll('.swal-bulk-contacto-wp-chk').forEach(el => { el.checked = false; });
-                    popup.querySelectorAll('.swal-bulk-contacto-email-chk').forEach(el => { el.checked = true; });
+                    popup.querySelectorAll('.swal-bulk-contacto-wp-chk:not(:disabled)').forEach(el => { el.checked = false; });
+                    popup.querySelectorAll('.swal-bulk-contacto-email-chk:not(:disabled)').forEach(el => { el.checked = true; });
                 });
                 popup.querySelector('#btn-quick-todos')?.addEventListener('click', () => {
-                    popup.querySelectorAll('.swal-bulk-contacto-wp-chk').forEach(el => { el.checked = true; });
-                    popup.querySelectorAll('.swal-bulk-contacto-email-chk').forEach(el => { el.checked = true; });
+                    popup.querySelectorAll('.swal-bulk-contacto-wp-chk:not(:disabled)').forEach(el => { el.checked = true; });
+                    popup.querySelectorAll('.swal-bulk-contacto-email-chk:not(:disabled)').forEach(el => { el.checked = true; });
                 });
                 popup.querySelector('#btn-quick-limpiar')?.addEventListener('click', () => {
                     popup.querySelectorAll('.swal-bulk-contacto-wp-chk').forEach(el => { el.checked = false; });
@@ -1609,17 +1648,199 @@ document.addEventListener('DOMContentLoaded', () => {
         actualizarHiddenWhatsapp();
     }
 
+    function extraerPermisosContactoUI(contacto = {}, tipo = 'whatsapp') {
+        const c = contacto && typeof contacto === 'object' ? contacto : {};
+        const sil = c.silenciado_global === true;
+        if (sil) {
+            return { facturas: false, recibos: false, saldos: false, comercial: false, logistica: false, silenciado_global: true };
+        }
+        const facturas = (c.default_factura !== undefined || c.default_nc !== undefined)
+            ? (c.default_factura === true || c.default_nc === true)
+            : (c.default === true || tipo === 'whatsapp');
+        const recibos = c.default_recibo !== undefined
+            ? c.default_recibo === true
+            : (c.default_efectivo !== undefined ? c.default_efectivo === true : (c.default_resumen === true || c.default === true));
+        const saldos = c.default_resumen === true;
+        const tieneCom = (c.default_informe_precios !== undefined || c.default_presupuesto !== undefined || c.default_difusion !== undefined);
+        const comercial = tieneCom
+            ? (c.default_informe_precios === true || c.default_presupuesto === true || c.default_difusion === true)
+            : (c.default === true || c.default_factura === true);
+        const logistica = c.enviar_alerta !== false;
+        return {
+            facturas: Boolean(facturas),
+            recibos: Boolean(recibos),
+            saldos: Boolean(saldos),
+            comercial: Boolean(comercial),
+            logistica: Boolean(logistica),
+            silenciado_global: false
+        };
+    }
+
+    function crearBloquePermisosContacto({ contacto = {}, tipo = 'whatsapp', card = null, onChange }) {
+        const perms = extraerPermisosContactoUI(contacto, tipo);
+        const wrap = document.createElement('div');
+        wrap.className = 'contacto-permisos-grid';
+        wrap.style.display = 'flex';
+        wrap.style.flexWrap = 'wrap';
+        wrap.style.gap = '5px';
+        wrap.style.marginTop = '4px';
+        wrap.style.paddingTop = '5px';
+        wrap.style.borderTop = '1px dashed #cbd5e1';
+
+        const defs = [
+            { key: 'facturas', label: '🧾 Facturas', cls: 'perm-facturas' },
+            { key: 'recibos', label: '💵 Recibos', cls: 'perm-recibos' },
+            { key: 'saldos', label: '📊 Saldos', cls: 'perm-saldos' },
+            { key: 'comercial', label: '🏷️ Precios', cls: 'perm-comercial' },
+            { key: 'logistica', label: '🚚 Logística', cls: 'whatsapp-contact-alerta' }
+        ];
+
+        const chkMap = {};
+        const lblMap = {};
+
+        const syncVisualSilencio = (silenciado) => {
+            const targetCard = card || wrap.closest('.whatsapp-contact-card, .email-contact-card');
+            if (targetCard) {
+                targetCard.style.backgroundColor = silenciado ? '#fff7ed' : '#f8fafc';
+                targetCard.style.borderColor = silenciado ? '#fed7aa' : '#cbd5e1';
+            }
+            defs.forEach(d => {
+                const chk = chkMap[d.key];
+                const lbl = lblMap[d.key];
+                if (!chk || !lbl) return;
+                if (silenciado) {
+                    chk.checked = false;
+                    chk.disabled = true;
+                    lbl.style.opacity = '0.45';
+                    lbl.style.background = '#f1f5f9';
+                    lbl.style.borderColor = '#e2e8f0';
+                    lbl.style.color = '#94a3b8';
+                } else {
+                    chk.disabled = false;
+                    lbl.style.opacity = '1';
+                    lbl.style.background = chk.checked ? '#dcfce7' : '#ffffff';
+                    lbl.style.borderColor = chk.checked ? '#86efac' : '#cbd5e1';
+                    lbl.style.color = chk.checked ? '#166534' : '#475569';
+                }
+            });
+            const lblSil = lblMap.silenciado_global;
+            if (lblSil) {
+                lblSil.style.background = silenciado ? '#dc2626' : '#ffffff';
+                lblSil.style.borderColor = silenciado ? '#b91c1c' : '#fca5a5';
+                lblSil.style.color = silenciado ? '#ffffff' : '#991b1b';
+            }
+        };
+
+        defs.forEach(d => {
+            const lbl = document.createElement('label');
+            lbl.style.display = 'inline-flex';
+            lbl.style.alignItems = 'center';
+            lbl.style.gap = '4px';
+            lbl.style.padding = '2px 7px';
+            lbl.style.borderRadius = '999px';
+            lbl.style.border = '1px solid #cbd5e1';
+            lbl.style.fontSize = '10.5px';
+            lbl.style.fontWeight = '700';
+            lbl.style.cursor = 'pointer';
+            lbl.style.userSelect = 'none';
+
+            const chk = document.createElement('input');
+            chk.type = 'checkbox';
+            chk.className = d.cls;
+            chk.checked = Boolean(perms[d.key]);
+            chk.style.width = '12px';
+            chk.style.height = '12px';
+            chk.style.accentColor = '#16a34a';
+            chk.addEventListener('change', () => {
+                syncVisualSilencio(chkMap.silenciado_global?.checked === true);
+                if (typeof onChange === 'function') onChange();
+            });
+
+            lbl.appendChild(chk);
+            lbl.appendChild(document.createTextNode(d.label));
+            wrap.appendChild(lbl);
+            chkMap[d.key] = chk;
+            lblMap[d.key] = lbl;
+        });
+
+        // Switch rojo maestro: No enviar automáticos
+        const lblSil = document.createElement('label');
+        lblSil.style.display = 'inline-flex';
+        lblSil.style.alignItems = 'center';
+        lblSil.style.gap = '4px';
+        lblSil.style.padding = '2px 8px';
+        lblSil.style.borderRadius = '999px';
+        lblSil.style.border = '1px solid #fca5a5';
+        lblSil.style.fontSize = '10.5px';
+        lblSil.style.fontWeight = '800';
+        lblSil.style.cursor = 'pointer';
+        lblSil.style.userSelect = 'none';
+        lblSil.style.marginLeft = 'auto';
+
+        const chkSil = document.createElement('input');
+        chkSil.type = 'checkbox';
+        chkSil.className = 'perm-silenciado-global';
+        chkSil.checked = Boolean(perms.silenciado_global);
+        chkSil.style.width = '12px';
+        chkSil.style.height = '12px';
+        chkSil.style.accentColor = '#dc2626';
+        chkSil.addEventListener('change', () => {
+            syncVisualSilencio(chkSil.checked);
+            if (typeof onChange === 'function') onChange();
+        });
+
+        lblSil.appendChild(chkSil);
+        lblSil.appendChild(document.createTextNode('🔇 No automáticos'));
+        wrap.appendChild(lblSil);
+        chkMap.silenciado_global = chkSil;
+        lblMap.silenciado_global = lblSil;
+
+        syncVisualSilencio(Boolean(perms.silenciado_global));
+
+        wrap._leerFlags = () => {
+            const sil = Boolean(chkSil.checked);
+            if (sil) {
+                return {
+                    enviar_alerta: false,
+                    default_factura: false,
+                    default_nc: false,
+                    default_recibo: false,
+                    default_efectivo: false,
+                    default_resumen: false,
+                    default_presupuesto: false,
+                    default_informe_precios: false,
+                    default_difusion: false,
+                    default: false,
+                    silenciado_global: true
+                };
+            }
+            const pFac = Boolean(chkMap.facturas.checked);
+            const pRec = Boolean(chkMap.recibos.checked);
+            const pSal = Boolean(chkMap.saldos.checked);
+            const pCom = Boolean(chkMap.comercial.checked);
+            const pLog = Boolean(chkMap.logistica.checked);
+            return {
+                enviar_alerta: pLog,
+                default_factura: pFac,
+                default_nc: pFac,
+                default_recibo: pRec,
+                default_efectivo: pRec,
+                default_resumen: pSal,
+                default_presupuesto: pCom,
+                default_informe_precios: pCom,
+                default_difusion: pCom,
+                default: Boolean(contacto.default === true && (pFac || pRec || pSal || pCom || pLog)),
+                silenciado_global: false
+            };
+        };
+
+        return wrap;
+    }
+
     function crearFilaWhatsapp(contacto = { numero: '', nombre: '', cargo: '', enviar_alerta: true }) {
         const card = document.createElement('div');
         card.className = 'whatsapp-contact-card';
         card.dataset.contactId = contacto.id || `cont_${Date.now().toString(36)}_${Math.random().toString(36).substr(2, 4)}`;
-        if (contacto.default_factura !== undefined) card.dataset.defaultFactura = contacto.default_factura;
-        if (contacto.default_resumen !== undefined) card.dataset.defaultResumen = contacto.default_resumen;
-        if (contacto.default_difusion !== undefined) card.dataset.defaultDifusion = contacto.default_difusion;
-        if (contacto.default_presupuesto !== undefined) card.dataset.defaultPresupuesto = contacto.default_presupuesto;
-        if (contacto.default_informe_precios !== undefined) card.dataset.defaultInformePrecios = contacto.default_informe_precios;
-        if (contacto.default_nc !== undefined) card.dataset.defaultNc = contacto.default_nc;
-        if (contacto.default !== undefined) card.dataset.default = contacto.default;
         card.style.border = '1px solid #cbd5e1';
         card.style.padding = '8px';
         card.style.borderRadius = '6px';
@@ -1705,36 +1926,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
         row2.appendChild(inputNumber);
 
-        // Fila 3: Alerta de Entrega Logística
-        const row3 = document.createElement('div');
-        row3.style.display = 'flex';
-        row3.style.alignItems = 'center';
-        row3.style.gap = '6px';
-        row3.style.marginTop = '4px';
-
-        const checkboxAlerta = document.createElement('input');
-        checkboxAlerta.type = 'checkbox';
-        checkboxAlerta.className = 'whatsapp-contact-alerta';
-        checkboxAlerta.id = `alert-wa-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
-        checkboxAlerta.checked = contacto.enviar_alerta !== false; // por defecto true
-        checkboxAlerta.addEventListener('change', actualizarHiddenWhatsapp);
-
-        const labelAlerta = document.createElement('label');
-        labelAlerta.htmlFor = checkboxAlerta.id;
-        labelAlerta.textContent = 'Enviar Alerta de Entrega Logística 📦';
-        labelAlerta.style.fontSize = '11px';
-        labelAlerta.style.fontWeight = '500';
-        labelAlerta.style.color = '#475569';
-        labelAlerta.style.cursor = 'pointer';
-        labelAlerta.style.userSelect = 'none';
-
-        row3.appendChild(checkboxAlerta);
-        row3.appendChild(labelAlerta);
+        // Fila 3: Permisos visibles + Switch No automáticos
+        const bloquePerms = crearBloquePermisosContacto({
+            contacto,
+            tipo: 'whatsapp',
+            card,
+            onChange: actualizarHiddenWhatsapp
+        });
 
         card.appendChild(btnDelete);
         card.appendChild(row1);
         card.appendChild(row2);
-        card.appendChild(row3);
+        card.appendChild(bloquePerms);
         whatsappInputsContainer.appendChild(card);
 
         return inputName;
@@ -1775,23 +1978,18 @@ document.addEventListener('DOMContentLoaded', () => {
             const name = card.querySelector('.whatsapp-contact-name').value.trim();
             const role = card.querySelector('.whatsapp-contact-role').value.trim();
             const number = normalizarTelefonoCanonicoAR(card.querySelector('.whatsapp-contact-number').value);
-            const alertaCheckbox = card.querySelector('.whatsapp-contact-alerta');
-            const alerta = alertaCheckbox ? Boolean(alertaCheckbox.checked) : true;
             const contactId = card.dataset.contactId || `cont_${Date.now().toString(36)}_${idx}`;
+            const permsWrap = card.querySelector('.contacto-permisos-grid');
+            const flags = permsWrap && typeof permsWrap._leerFlags === 'function'
+                ? permsWrap._leerFlags()
+                : { enviar_alerta: true, default_factura: true };
 
             return {
                 id: contactId,
                 numero: number,
                 nombre: name,
                 cargo: role,
-                enviar_alerta: alerta,
-                ...(card.dataset.defaultFactura !== undefined ? { default_factura: card.dataset.defaultFactura === 'true' } : { default_factura: true }),
-                ...(card.dataset.defaultResumen !== undefined ? { default_resumen: card.dataset.defaultResumen === 'true' } : {}),
-                ...(card.dataset.defaultDifusion !== undefined ? { default_difusion: card.dataset.defaultDifusion === 'true' } : {}),
-                ...(card.dataset.defaultPresupuesto !== undefined ? { default_presupuesto: card.dataset.defaultPresupuesto === 'true' } : {}),
-                ...(card.dataset.defaultInformePrecios !== undefined ? { default_informe_precios: card.dataset.defaultInformePrecios === 'true' } : {}),
-                ...(card.dataset.defaultNc !== undefined ? { default_nc: card.dataset.defaultNc === 'true' } : {}),
-                ...(card.dataset.default !== undefined ? { default: card.dataset.default === 'true' } : {})
+                ...flags
             };
         }).filter(c => c.numero.length > 0);
 
@@ -1864,13 +2062,6 @@ document.addEventListener('DOMContentLoaded', () => {
         const card = document.createElement('div');
         card.className = 'email-contact-card';
         card.dataset.contactId = contacto.id || `em_${Date.now().toString(36)}_${Math.random().toString(36).substr(2, 4)}`;
-        if (contacto.default_factura !== undefined) card.dataset.defaultFactura = contacto.default_factura;
-        if (contacto.default_resumen !== undefined) card.dataset.defaultResumen = contacto.default_resumen;
-        if (contacto.default_difusion !== undefined) card.dataset.defaultDifusion = contacto.default_difusion;
-        if (contacto.default_presupuesto !== undefined) card.dataset.defaultPresupuesto = contacto.default_presupuesto;
-        if (contacto.default_informe_precios !== undefined) card.dataset.defaultInformePrecios = contacto.default_informe_precios;
-        if (contacto.default_nc !== undefined) card.dataset.defaultNc = contacto.default_nc;
-        if (contacto.default !== undefined) card.dataset.default = contacto.default;
         card.style.border = '1px solid #cbd5e1';
         card.style.padding = '8px';
         card.style.borderRadius = '6px';
@@ -1955,36 +2146,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
         row2.appendChild(inputEmail);
 
-        // Fila 3: Alerta de Entrega Logística
-        const row3 = document.createElement('div');
-        row3.style.display = 'flex';
-        row3.style.alignItems = 'center';
-        row3.style.gap = '6px';
-        row3.style.marginTop = '4px';
-
-        const checkboxAlerta = document.createElement('input');
-        checkboxAlerta.type = 'checkbox';
-        checkboxAlerta.className = 'email-contact-alerta';
-        checkboxAlerta.id = `alert-em-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
-        checkboxAlerta.checked = contacto.enviar_alerta !== false; // por defecto true
-        checkboxAlerta.addEventListener('change', actualizarHiddenEmail);
-
-        const labelAlerta = document.createElement('label');
-        labelAlerta.htmlFor = checkboxAlerta.id;
-        labelAlerta.textContent = 'Enviar Alerta de Entrega Logística 📦';
-        labelAlerta.style.fontSize = '11px';
-        labelAlerta.style.fontWeight = '500';
-        labelAlerta.style.color = '#475569';
-        labelAlerta.style.cursor = 'pointer';
-        labelAlerta.style.userSelect = 'none';
-
-        row3.appendChild(checkboxAlerta);
-        row3.appendChild(labelAlerta);
+        // Fila 3: Permisos visibles + Switch No automáticos
+        const bloquePerms = crearBloquePermisosContacto({
+            contacto,
+            tipo: 'email',
+            card,
+            onChange: actualizarHiddenEmail
+        });
 
         card.appendChild(btnDelete);
         card.appendChild(row1);
         card.appendChild(row2);
-        card.appendChild(row3);
+        card.appendChild(bloquePerms);
         emailInputsContainer.appendChild(card);
 
         return inputName;
@@ -2034,23 +2207,18 @@ document.addEventListener('DOMContentLoaded', () => {
             const name = card.querySelector('.email-contact-name').value.trim();
             const role = card.querySelector('.email-contact-role').value.trim();
             const email = sanitizarEmailReal(card.querySelector('.email-contact-address').value);
-            const alertaCheckbox = card.querySelector('.email-contact-alerta');
-            const alerta = alertaCheckbox ? alertaCheckbox.checked : true;
             const contactId = card.dataset.contactId || `em_${Date.now().toString(36)}_${idx}`;
+            const permsWrap = card.querySelector('.contacto-permisos-grid');
+            const flags = permsWrap && typeof permsWrap._leerFlags === 'function'
+                ? permsWrap._leerFlags()
+                : { enviar_alerta: true };
 
             return {
                 id: contactId,
                 email: email,
                 nombre: name,
                 cargo: role,
-                enviar_alerta: alerta,
-                ...(card.dataset.defaultFactura !== undefined ? { default_factura: card.dataset.defaultFactura === 'true' } : {}),
-                ...(card.dataset.defaultResumen !== undefined ? { default_resumen: card.dataset.defaultResumen === 'true' } : {}),
-                ...(card.dataset.defaultDifusion !== undefined ? { default_difusion: card.dataset.defaultDifusion === 'true' } : {}),
-                ...(card.dataset.defaultPresupuesto !== undefined ? { default_presupuesto: card.dataset.defaultPresupuesto === 'true' } : {}),
-                ...(card.dataset.defaultInformePrecios !== undefined ? { default_informe_precios: card.dataset.defaultInformePrecios === 'true' } : {}),
-                ...(card.dataset.defaultNc !== undefined ? { default_nc: card.dataset.defaultNc === 'true' } : {}),
-                ...(card.dataset.default !== undefined ? { default: card.dataset.default === 'true' } : {})
+                ...flags
             };
         }).filter(c => c.email.length > 0);
 
@@ -6708,7 +6876,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 numero: digits,
                 nombre: String(c.nombre || '').trim(),
                 cargo: String(c.cargo || '').trim(),
-                default_factura: c.default_factura === true
+                silenciado_global: c.silenciado_global === true,
+                default_factura: c.silenciado_global !== true && c.default_factura === true
             });
         }
         return out;
@@ -6782,20 +6951,25 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch (_) {}
 
         const contactosWp = parsearContactosWhatsappClienteLocal(cliente.whatsapp_facturas);
-        const hayDefaultFactura = contactosWp.some(c => c.default_factura);
+        const contactosActivos = contactosWp.filter(c => c.silenciado_global !== true);
+        const hayDefaultFactura = contactosActivos.some(c => c.default_factura);
         const wpChecksHtml = contactosWp.length > 0
             ? contactosWp.map((c, idx) => {
-                const preTildado = hayDefaultFactura ? c.default_factura : (contactosWp.length === 1 && idx === 0);
+                const silenciado = c.silenciado_global === true;
+                const preTildado = !silenciado && (hayDefaultFactura ? c.default_factura : (contactosActivos.length === 1));
                 const etiq = c.nombre
                     ? `<strong>${escHtmlNodo(c.nombre)}</strong>${c.cargo ? ` <span style="font-size:10px; background:#e0f2fe; color:#0369a1; padding:1px 5px; border-radius:4px;">${escHtmlNodo(c.cargo)}</span>` : ''}`
                     : `Contacto #${idx + 1}`;
-                const badgeDef = c.default_factura
+                const badgeDef = (!silenciado && c.default_factura)
                     ? ` <span style="font-size:10px; background:#dcfce7; color:#166534; padding:1px 5px; border-radius:4px; font-weight:700;">Principal facturación</span>`
                     : '';
+                const badgeSil = silenciado
+                    ? ` <span style="font-size:10px; background:#fef3c7; color:#92400e; border:1px solid #f59e0b; padding:1px 5px; border-radius:4px; font-weight:800;">🔇 Sin automáticos</span>`
+                    : '';
                 return `
-                    <label style="display:flex; align-items:center; gap:8px; padding:6px 8px; border:1px solid #e2e8f0; border-radius:6px; background:#ffffff; cursor:pointer; font-size:12px;">
-                        <input type="checkbox" class="ct-wa-chk" value="${escHtmlNodo(c.numero)}" ${preTildado ? 'checked' : ''} style="width:15px; height:15px; accent-color:#10b981;">
-                        <span style="flex:1;">${etiq}${badgeDef} · <span style="color:#475569;">${escHtmlNodo(formatearTelefonoDisplayAR(c.numero))}</span></span>
+                    <label style="display:flex; align-items:center; gap:8px; padding:6px 8px; border:1px solid ${silenciado ? '#fed7aa' : '#e2e8f0'}; border-radius:6px; background:${silenciado ? '#fff7ed' : '#ffffff'}; cursor:${silenciado ? 'not-allowed' : 'pointer'}; opacity:${silenciado ? '0.68' : '1'}; font-size:12px;">
+                        <input type="checkbox" class="ct-wa-chk" value="${escHtmlNodo(c.numero)}" ${preTildado ? 'checked' : ''} ${silenciado ? 'disabled' : ''} style="width:15px; height:15px; accent-color:#10b981;">
+                        <span style="flex:1;">${etiq}${badgeDef}${badgeSil} · <span style="color:#475569;">${escHtmlNodo(formatearTelefonoDisplayAR(c.numero))}</span></span>
                     </label>
                 `;
             }).join('')

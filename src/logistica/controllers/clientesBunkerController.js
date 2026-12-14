@@ -22,6 +22,7 @@ const {
     parsearListaWhatsappRaw
 } = require('../services/portalB2BAccesoService');
 const whatsappMensajesService = require('../../shared/whatsappMensajesService');
+const whatsappPermisosService = require('../../shared/whatsappPermisosService');
 
 let _esquemaNodosReadyPromise = null;
 let _esquemaNodosReadyDone = false;
@@ -538,6 +539,10 @@ exports.crear = async (req, res) => {
         }
 
         console.log(`✅ [CLIENTES-BUNKER] Cliente creado exitosamente: "${nuevoCliente.cliente_nombre}" (ID: ${nuevoCliente.id}, Código: ${nuevoCliente.codigo_bunker_cliente})`);
+        await whatsappPermisosService.sincronizarEstadoContactosCliente(nuevoCliente, pool, {
+            sincronizarSaldosDesdeFlags: true,
+            creadoPor: 'bunker_alta'
+        }).catch(errSync => console.warn('⚠️ [CLIENTES-BUNKER] Error sincronizando bloqueos en alta:', errSync.message));
         if (supabaseAdmin) {
             sincronizarTodoElDirectorioB2B(pool).catch(() => {});
         }
@@ -821,6 +826,10 @@ exports.actualizar = async (req, res) => {
         }
 
         console.log(`✅ [CLIENTES-BUNKER] Cliente actualizado exitosamente: "${clienteActualizado.cliente_nombre}" (ID: ${id})`);
+        await whatsappPermisosService.sincronizarEstadoContactosCliente(clienteActualizado, pool, {
+            sincronizarSaldosDesdeFlags: true,
+            creadoPor: 'bunker_ficha'
+        }).catch(errSync => console.warn('⚠️ [CLIENTES-BUNKER] Error sincronizando bloqueos en actualización:', errSync.message));
         if (supabaseAdmin) {
             sincronizarTodoElDirectorioB2B(pool).catch(() => {});
         }
@@ -1125,9 +1134,14 @@ exports.actualizarContactosWhatsapp = async (req, res) => {
             return res.status(404).json({ success: false, error: 'El cliente que intenta actualizar no existe.' });
         }
 
+        const clienteActualizado = result.rows[0];
+        await whatsappPermisosService.sincronizarEstadoContactosCliente(clienteActualizado, pool, {
+            creadoPor: 'bunker_patch_contacts'
+        }).catch(errSync => console.warn('⚠️ [CLIENTES-BUNKER] Error sincronizando bloqueos en PATCH contactos:', errSync.message));
+
         res.json({
             success: true,
-            data: result.rows[0],
+            data: clienteActualizado,
             message: 'Destinatarios de facturación actualizados exitosamente.'
         });
     } catch (error) {
@@ -1160,8 +1174,16 @@ exports.actualizarDestinatariosSaldo = async (req, res) => {
         const rawWps = Array.isArray(req.body?.whatsapp) ? req.body.whatsapp : [];
         const rawEmails = Array.isArray(req.body?.email) ? req.body.email : [];
 
-        const wpsNorm = Array.from(new Set(rawWps.map(normalizarTelefonoCanonicoAR).filter(Boolean)));
-        const emailsNorm = Array.from(new Set(rawEmails.map(sanitizarEmailReal).filter(Boolean)));
+        const mapaBloqueos = await whatsappPermisosService.obtenerMapaBloqueosActivos(pool);
+        const wpsExistentes = whatsappPermisosService.parsearListaJsonContactos(clienteActual.whatsapp_facturas, 'whatsapp');
+        const emailsExistentes = whatsappPermisosService.parsearListaJsonContactos(clienteActual.email_facturas, 'email');
+        const silWpSet = new Set(wpsExistentes.filter(c => c.silenciado_global === true).map(c => c.numero));
+        const silEmSet = new Set(emailsExistentes.filter(e => e.silenciado_global === true).map(e => e.email));
+
+        const wpsNorm = Array.from(new Set(rawWps.map(normalizarTelefonoCanonicoAR).filter(Boolean)))
+            .filter(n => !silWpSet.has(n) && !whatsappPermisosService.buscarBloqueoEnMapa(mapaBloqueos, n));
+        const emailsNorm = Array.from(new Set(rawEmails.map(sanitizarEmailReal).filter(Boolean)))
+            .filter(em => !silEmSet.has(em));
 
         // Validar si se intentó pasar un correo placeholder interno explícitamente
         const emailsRechazados = rawEmails
@@ -1251,6 +1273,9 @@ exports.actualizarDestinatariosSaldo = async (req, res) => {
             whatsapp_facturas: nextWhatsappFacturas,
             email_facturas: nextEmailFacturas
         });
+        await whatsappPermisosService.sincronizarEstadoContactosCliente(clienteActualizado, pool, {
+            creadoPor: 'bunker_dest_saldo'
+        }).catch(() => {});
 
         console.log(`✅ [CLIENTES-BUNKER] Destinatarios de saldo guardados permanentemente para ${clienteActual.codigo_bunker_cliente}: WA=[${wpsNorm.join(', ')}] | Email=[${emailsNorm.join(', ')}]`);
 
@@ -1498,7 +1523,8 @@ async function consultarBorradoresAbiertosCliente(lomasSoftId, db = pool) {
 }
 
 function resolverDestinatariosDefaultFacturaWhatsapp(clienteObj) {
-    const contactos = parsearListaWhatsappRaw(clienteObj?.whatsapp_facturas);
+    const contactos = parsearListaWhatsappRaw(clienteObj?.whatsapp_facturas)
+        .filter(c => c.silenciado_global !== true);
     if (contactos.length === 0) return [];
     const principales = contactos.filter(c => c.default_factura === true).map(c => c.numero);
     if (principales.length > 0) return principales;
@@ -2057,6 +2083,254 @@ exports.cambiarTitularidadFiscal = async (req, res) => {
         });
     } finally {
         client.release();
+    }
+};
+
+/**
+ * GET /api/logistica/bunker/clientes/permisos-notificaciones
+ * Retorna el directorio unificado de contactos WhatsApp y Email de todos los clientes Búnker
+ * con sus 5 categorías de permisos + estado maestro `silenciado_global`.
+ */
+exports.obtenerDirectorioPermisosNotificaciones = async (req, res) => {
+    try {
+        await whatsappPermisosService.asegurarTablaBloqueosAutomaticos(pool);
+        const [resClientes, mapaBloqueos] = await Promise.all([
+            pool.query(`
+                SELECT id, codigo_bunker_cliente, cliente_nombre, razon_social, lomas_soft_id,
+                       whatsapp_facturas, email_facturas, destinatarios_saldo_config,
+                       updated_at
+                FROM public.bunker_clientes
+                ORDER BY cliente_nombre ASC, id ASC
+            `),
+            whatsappPermisosService.obtenerMapaBloqueosActivos(pool, { forceRefresh: true })
+        ]);
+
+        const filasWhatsapp = [];
+        const filasEmails = [];
+        let clientesMultiWp = 0;
+
+        for (const cli of resClientes.rows) {
+            const wpList = whatsappPermisosService.parsearListaJsonContactos(cli.whatsapp_facturas, 'whatsapp');
+            const emList = whatsappPermisosService.parsearListaJsonContactos(cli.email_facturas, 'email');
+
+            if (wpList.length > 1) clientesMultiWp++;
+
+            const cfgSaldo = cli.destinatarios_saldo_config && typeof cli.destinatarios_saldo_config === 'object'
+                && cli.destinatarios_saldo_config.configurado === true
+                ? cli.destinatarios_saldo_config
+                : null;
+            const saldoWpActivos = cfgSaldo && Array.isArray(cfgSaldo.whatsapp)
+                ? cfgSaldo.whatsapp.map(normalizarTelefonoCanonicoAR).filter(Boolean)
+                : [];
+            const saldoEmActivos = cfgSaldo && Array.isArray(cfgSaldo.email)
+                ? cfgSaldo.email.map(sanitizarEmailReal).filter(Boolean)
+                : [];
+
+            for (const ct of wpList) {
+                const bloqueo = whatsappPermisosService.buscarBloqueoEnMapa(mapaBloqueos, ct.numero);
+                const permisos = whatsappPermisosService.extraerPermisosContacto(ct, 'whatsapp', {
+                    bloqueoActivo: Boolean(bloqueo),
+                    saldoConfigExplicita: Boolean(cfgSaldo),
+                    saldoListaActiva: saldoWpActivos
+                });
+                filasWhatsapp.push({
+                    cliente_id: cli.id,
+                    codigo_bunker_cliente: cli.codigo_bunker_cliente,
+                    cliente_nombre: cli.cliente_nombre,
+                    razon_social: cli.razon_social,
+                    lomas_soft_id: cli.lomas_soft_id,
+                    canal: 'whatsapp',
+                    contact_id: ct.id,
+                    identificador: ct.numero,
+                    nombre: ct.nombre || '',
+                    cargo: ct.cargo || '',
+                    cantidad_contactos_cliente: wpList.length,
+                    permisos,
+                    motivo_bloqueo: bloqueo?.motivo || null,
+                    updated_at: cli.updated_at
+                });
+            }
+
+            for (const em of emList) {
+                const permisos = whatsappPermisosService.extraerPermisosContacto(em, 'email', {
+                    bloqueoActivo: false,
+                    saldoConfigExplicita: Boolean(cfgSaldo),
+                    saldoListaActiva: saldoEmActivos
+                });
+                filasEmails.push({
+                    cliente_id: cli.id,
+                    codigo_bunker_cliente: cli.codigo_bunker_cliente,
+                    cliente_nombre: cli.cliente_nombre,
+                    razon_social: cli.razon_social,
+                    lomas_soft_id: cli.lomas_soft_id,
+                    canal: 'email',
+                    contact_id: em.id,
+                    identificador: em.email,
+                    nombre: em.nombre || '',
+                    cargo: em.cargo || '',
+                    cantidad_contactos_cliente: emList.length,
+                    permisos,
+                    motivo_bloqueo: null,
+                    updated_at: cli.updated_at
+                });
+            }
+        }
+
+        const totalSilenciadosWp = filasWhatsapp.filter(f => f.permisos.silenciado_global).length;
+        const totalSilenciadosEmail = filasEmails.filter(f => f.permisos.silenciado_global).length;
+
+        res.json({
+            success: true,
+            whatsapp: filasWhatsapp,
+            emails: filasEmails,
+            resumen: {
+                total_clientes: resClientes.rows.length,
+                total_wp: filasWhatsapp.length,
+                total_silenciados_wp: totalSilenciadosWp,
+                clientes_multi_wp: clientesMultiWp,
+                total_emails: filasEmails.length,
+                total_silenciados_email: totalSilenciadosEmail
+            }
+        });
+    } catch (error) {
+        console.error('❌ [CLIENTES-BUNKER] Error obteniendo directorio de permisos:', error);
+        res.status(500).json({ success: false, error: 'Error al cargar el directorio de permisos.' });
+    }
+};
+
+/**
+ * PUT /api/logistica/bunker/clientes/:id/permisos-contacto
+ * Actualiza en un paso los 5 permisos + switch maestro (`silenciado_global`) de un contacto
+ * WhatsApp o Email, sincronizando `public.whatsapp_bloqueos_automaticos` y `destinatarios_saldo_config`.
+ */
+exports.actualizarPermisosContacto = async (req, res) => {
+    try {
+        const clienteId = parseInt(req.params.id, 10);
+        if (isNaN(clienteId)) {
+            return res.status(400).json({ success: false, error: 'ID de cliente inválido.' });
+        }
+
+        const canal = String(req.body?.canal || 'whatsapp').trim().toLowerCase();
+        if (!['whatsapp', 'email'].includes(canal)) {
+            return res.status(400).json({ success: false, error: 'Canal inválido (usar whatsapp o email).' });
+        }
+
+        const contactId = req.body?.contact_id ? String(req.body.contact_id).trim() : '';
+        const identificadorRaw = String(req.body?.identificador || '').trim();
+        const permisosReq = req.body?.permisos && typeof req.body.permisos === 'object' ? req.body.permisos : {};
+        const motivoBloqueo = req.body?.motivo_bloqueo ? String(req.body.motivo_bloqueo).trim() : undefined;
+
+        if (!contactId && !identificadorRaw) {
+            return res.status(400).json({ success: false, error: 'Se requiere identificador o contact_id del contacto.' });
+        }
+
+        const clienteActual = await ClientesBunkerModel.obtenerPorId(clienteId);
+        if (!clienteActual) {
+            return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+        }
+
+        const campoCol = canal === 'whatsapp' ? 'whatsapp_facturas' : 'email_facturas';
+        const listaActual = whatsappPermisosService.parsearListaJsonContactos(clienteActual[campoCol], canal);
+        const identNorm = canal === 'whatsapp'
+            ? normalizarTelefonoCanonicoAR(identificadorRaw)
+            : sanitizarEmailReal(identificadorRaw);
+
+        const cfgSaldo = clienteActual.destinatarios_saldo_config && typeof clienteActual.destinatarios_saldo_config === 'object'
+            && clienteActual.destinatarios_saldo_config.configurado === true
+            ? clienteActual.destinatarios_saldo_config
+            : null;
+        const saldoListaActiva = cfgSaldo
+            ? (canal === 'whatsapp'
+                ? (cfgSaldo.whatsapp || []).map(normalizarTelefonoCanonicoAR).filter(Boolean)
+                : (cfgSaldo.email || []).map(sanitizarEmailReal).filter(Boolean))
+            : [];
+
+        const mapaBloqueos = canal === 'whatsapp'
+            ? await whatsappPermisosService.obtenerMapaBloqueosActivos(pool)
+            : null;
+
+        let idxEncontrado = -1;
+        const listaActualizada = listaActual.map((ct, idx) => {
+            const ctIdent = canal === 'whatsapp' ? ct.numero : ct.email;
+            const coincide = (contactId && ct.id === contactId) || (identNorm && ctIdent === identNorm);
+            if (!coincide) {
+                // Asegurar coherencia de default_resumen si destinatarios_saldo_config era explícito y vamos a sincronizar
+                if (cfgSaldo && permisosReq.saldos !== undefined) {
+                    const enSaldo = Boolean(ctIdent && saldoListaActiva.includes(ctIdent));
+                    return { ...ct, default_resumen: enSaldo && ct.silenciado_global !== true };
+                }
+                return ct;
+            }
+            idxEncontrado = idx;
+            const bloqueoPrevio = canal === 'whatsapp' ? Boolean(whatsappPermisosService.buscarBloqueoEnMapa(mapaBloqueos, ct.numero)) : false;
+            const permsPrev = whatsappPermisosService.extraerPermisosContacto(ct, canal, {
+                bloqueoActivo: bloqueoPrevio,
+                saldoConfigExplicita: Boolean(cfgSaldo),
+                saldoListaActiva
+            });
+            const permsMerged = { ...permsPrev, ...permisosReq };
+            if (permisosReq.silenciado_global === true) {
+                permsMerged.silenciado_global = true;
+            }
+            return whatsappPermisosService.aplicarPermisosAContacto(ct, permsMerged, canal);
+        });
+
+        if (idxEncontrado === -1) {
+            return res.status(404).json({ success: false, error: 'Contacto no encontrado dentro de la ficha del cliente.' });
+        }
+
+        const updRes = await pool.query(
+            `UPDATE public.bunker_clientes
+             SET ${campoCol} = $1,
+                 updated_at = NOW()
+             WHERE id = $2
+             RETURNING *`,
+            [JSON.stringify(listaActualizada), clienteId]
+        );
+        const clienteActualizado = updRes.rows[0];
+
+        const debeSincronizarSaldos = permisosReq.saldos !== undefined || permisosReq.silenciado_global !== undefined;
+        await whatsappPermisosService.sincronizarEstadoContactosCliente(clienteActualizado, pool, {
+            sincronizarSaldosDesdeFlags: debeSincronizarSaldos,
+            canalEditado: debeSincronizarSaldos ? canal : undefined,
+            motivoBloqueo,
+            creadoPor: 'bunker_tablero_permisos'
+        });
+
+        const contactoFinal = listaActualizada[idxEncontrado];
+        const cfgPost = clienteActualizado.destinatarios_saldo_config && typeof clienteActualizado.destinatarios_saldo_config === 'object'
+            && clienteActualizado.destinatarios_saldo_config.configurado === true
+            ? clienteActualizado.destinatarios_saldo_config
+            : null;
+        const permsFinal = whatsappPermisosService.extraerPermisosContacto(contactoFinal, canal, {
+            bloqueoActivo: contactoFinal.silenciado_global === true,
+            saldoConfigExplicita: Boolean(cfgPost),
+            saldoListaActiva: cfgPost
+                ? (canal === 'whatsapp'
+                    ? (cfgPost.whatsapp || []).map(normalizarTelefonoCanonicoAR).filter(Boolean)
+                    : (cfgPost.email || []).map(sanitizarEmailReal).filter(Boolean))
+                : []
+        });
+
+        res.json({
+            success: true,
+            cliente: clienteActualizado,
+            item: {
+                cliente_id: clienteActualizado.id,
+                codigo_bunker_cliente: clienteActualizado.codigo_bunker_cliente,
+                cliente_nombre: clienteActualizado.cliente_nombre,
+                canal,
+                contact_id: contactoFinal.id,
+                identificador: canal === 'whatsapp' ? contactoFinal.numero : contactoFinal.email,
+                nombre: contactoFinal.nombre || '',
+                cargo: contactoFinal.cargo || '',
+                permisos: permsFinal
+            },
+            message: 'Permisos de contacto actualizados correctamente.'
+        });
+    } catch (error) {
+        console.error('❌ [CLIENTES-BUNKER] Error actualizando permisos de contacto:', error);
+        res.status(500).json({ success: false, error: 'Error al actualizar permisos del contacto.' });
     }
 };
 

@@ -238,29 +238,44 @@ function normalizarConfigDestinatariosSaldo(rawConfig) {
 
 /**
  * Resuelve de forma determinista qué destinatarios corresponden para un Reporte de Saldo:
- *  1) Si existe destinatarios_saldo_config.configurado === true en BD -> usa exactamente esa selección (soporta Solo Email / Solo WA).
- *  2) Si no existe configuración explícita:
+ *  1) Excluye SIEMPRE cualquier contacto marcado con `silenciado_global === true` (incluso de destinatarios_saldo_config).
+ *  2) Si existe destinatarios_saldo_config.configurado === true en BD -> usa exactamente esa selección (soporta Solo Email / Solo WA).
+ *  3) Si no existe configuración explícita:
  *     - Si hay contactos con default_resumen === true (WA o Email reales) -> usa esos.
- *     - Si no hay marca de resumen y el cliente tiene exactamente 1 contacto real total -> lo sugiere automáticamente.
- *     - Si tiene múltiples contactos reales sin preferencia de resumen -> requiere_definicion = true (evita spammear todos).
- *     - Si no tiene contactos reales -> sin_contactos (requiere_definicion = true).
+ *     - Si no hay marca de resumen y el cliente tiene exactamente 1 contacto real activo -> lo sugiere automáticamente.
+ *     - Si tiene múltiples contactos reales activos sin preferencia de resumen -> requiere_definicion = true (evita spammear todos).
+ *     - Si no tiene contactos reales activos -> sin_contactos (requiere_definicion = true).
  */
 function resolverDestinatariosSaldoCliente(clienteObj) {
-    const contactosWp = parsearListaWhatsappRaw(clienteObj?.whatsapp_facturas);
-    const contactosEmail = parsearListaEmailRaw(clienteObj?.email_facturas, clienteObj);
+    const contactosWpTodos = parsearListaWhatsappRaw(clienteObj?.whatsapp_facturas);
+    const contactosEmailTodos = parsearListaEmailRaw(clienteObj?.email_facturas, clienteObj);
+
+    const silenciadosWpSet = new Set(
+        contactosWpTodos.filter(c => c.silenciado_global === true).map(c => c.numero)
+    );
+    const silenciadosEmailSet = new Set(
+        contactosEmailTodos.filter(e => e.silenciado_global === true).map(e => e.email)
+    );
+
+    const contactosWp = contactosWpTodos.filter(c => c.silenciado_global !== true);
+    const contactosEmail = contactosEmailTodos.filter(e => e.silenciado_global !== true);
 
     const cfgGuardada = normalizarConfigDestinatariosSaldo(clienteObj?.destinatarios_saldo_config);
     if (cfgGuardada) {
+        const wpsActivos = cfgGuardada.whatsapp.filter(n => !silenciadosWpSet.has(n));
+        const emailsActivos = cfgGuardada.email.filter(e => !silenciadosEmailSet.has(e));
         return {
             configurado_explicitamente: true,
             origen: 'guardado_db',
-            whatsapp: cfgGuardada.whatsapp,
-            email: cfgGuardada.email,
+            whatsapp: wpsActivos,
+            email: emailsActivos,
             requiere_definicion: false,
-            solo_pdf: cfgGuardada.whatsapp.length === 0 && cfgGuardada.email.length === 0,
+            solo_pdf: wpsActivos.length === 0 && emailsActivos.length === 0,
             total_contactos_disponibles: contactosWp.length + contactosEmail.length,
             contactos_wp_disponibles: contactosWp,
             contactos_email_disponibles: contactosEmail,
+            contactos_wp_silenciados: Array.from(silenciadosWpSet),
+            contactos_email_silenciados: Array.from(silenciadosEmailSet),
             actualizado_en: cfgGuardada.actualizado_en
         };
     }
@@ -280,6 +295,8 @@ function resolverDestinatariosSaldoCliente(clienteObj) {
             total_contactos_disponibles: contactosWp.length + contactosEmail.length,
             contactos_wp_disponibles: contactosWp,
             contactos_email_disponibles: contactosEmail,
+            contactos_wp_silenciados: Array.from(silenciadosWpSet),
+            contactos_email_silenciados: Array.from(silenciadosEmailSet),
             actualizado_en: null
         };
     }
@@ -296,6 +313,8 @@ function resolverDestinatariosSaldoCliente(clienteObj) {
             total_contactos_disponibles: 1,
             contactos_wp_disponibles: contactosWp,
             contactos_email_disponibles: contactosEmail,
+            contactos_wp_silenciados: Array.from(silenciadosWpSet),
+            contactos_email_silenciados: Array.from(silenciadosEmailSet),
             actualizado_en: null
         };
     }
@@ -311,6 +330,8 @@ function resolverDestinatariosSaldoCliente(clienteObj) {
             total_contactos_disponibles: totalDisponibles,
             contactos_wp_disponibles: contactosWp,
             contactos_email_disponibles: contactosEmail,
+            contactos_wp_silenciados: Array.from(silenciadosWpSet),
+            contactos_email_silenciados: Array.from(silenciadosEmailSet),
             actualizado_en: null
         };
     }
@@ -325,6 +346,8 @@ function resolverDestinatariosSaldoCliente(clienteObj) {
         total_contactos_disponibles: 0,
         contactos_wp_disponibles: [],
         contactos_email_disponibles: [],
+        contactos_wp_silenciados: Array.from(silenciadosWpSet),
+        contactos_email_silenciados: Array.from(silenciadosEmailSet),
         actualizado_en: null
     };
 }

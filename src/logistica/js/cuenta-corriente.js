@@ -2713,14 +2713,18 @@ document.addEventListener('DOMContentLoaded', () => {
                 default_resumen: true
             })).filter(c => c.numero);
         }
-        contacts = contacts.map(c => ({
-            ...c,
-            numero: normTelCC(c.numero),
-            nombre: c.nombre || '',
-            cargo: c.cargo || '',
-            enviar_alerta: c.enviar_alerta !== false,
-            default_resumen: c.default_resumen === true
-        })).filter(c => c.numero.length > 0);
+        contacts = contacts.map(c => {
+            const sil = c.silenciado_global === true;
+            return {
+                ...c,
+                numero: normTelCC(c.numero),
+                nombre: c.nombre || '',
+                cargo: c.cargo || '',
+                silenciado_global: sil,
+                enviar_alerta: sil ? false : (c.enviar_alerta !== false),
+                default_resumen: sil ? false : (c.default_resumen === true)
+            };
+        }).filter(c => c.numero.length > 0);
 
         // Recuperar y parsear contactos de Email reales (descartando placeholders y basura)
         let emails = [];
@@ -2740,13 +2744,17 @@ document.addEventListener('DOMContentLoaded', () => {
                 })).filter(e => e.email);
             }
         }
-        emails = emails.map(e => ({
-            ...e,
-            email: e.email ? e.email.trim().toLowerCase() : '',
-            nombre: e.nombre || '',
-            cargo: e.cargo || '',
-            default_resumen: e.default_resumen === true
-        })).filter(e => e.email.length > 0 && !esEmailInternoCC(e.email));
+        emails = emails.map(e => {
+            const sil = e.silenciado_global === true;
+            return {
+                ...e,
+                email: e.email ? e.email.trim().toLowerCase() : '',
+                nombre: e.nombre || '',
+                cargo: e.cargo || '',
+                silenciado_global: sil,
+                default_resumen: sil ? false : (e.default_resumen === true)
+            };
+        }).filter(e => e.email.length > 0 && !esEmailInternoCC(e.email));
 
         if (emails.length === 0 && cliente.email_portal && !esEmailInternoCC(cliente.email_portal)) {
             emails.push({
@@ -2758,6 +2766,11 @@ document.addEventListener('DOMContentLoaded', () => {
             });
         }
 
+        const silWpSet = new Set(contacts.filter(c => c.silenciado_global === true).map(c => c.numero));
+        const silEmSet = new Set(emails.filter(e => e.silenciado_global === true).map(e => e.email));
+        const activosWpCC = contacts.filter(c => c.silenciado_global !== true);
+        const activosEmCC = emails.filter(e => e.silenciado_global !== true);
+
         // Resolver selección inicial desde configuración permanente de BD (`destinatarios_saldo_config`)
         const cfgSaldoDb = (cliente.destinatarios_saldo_config && cliente.destinatarios_saldo_config.configurado === true)
             ? cliente.destinatarios_saldo_config
@@ -2765,27 +2778,27 @@ document.addEventListener('DOMContentLoaded', () => {
         let preSelWpSet = new Set();
         let preSelEmSet = new Set();
         if (cfgSaldoDb) {
-            (cfgSaldoDb.whatsapp || []).map(normTelCC).filter(Boolean).forEach(n => {
+            (cfgSaldoDb.whatsapp || []).map(normTelCC).filter(Boolean).filter(n => !silWpSet.has(n)).forEach(n => {
                 preSelWpSet.add(n);
                 if (!contacts.some(c => c.numero === n)) {
                     contacts.push({ numero: n, nombre: 'Guardado (extra)', cargo: '', default_resumen: true });
                 }
             });
-            (cfgSaldoDb.email || []).map(e => String(e || '').trim().toLowerCase()).filter(e => !esEmailInternoCC(e)).forEach(em => {
+            (cfgSaldoDb.email || []).map(e => String(e || '').trim().toLowerCase()).filter(e => !esEmailInternoCC(e) && !silEmSet.has(e)).forEach(em => {
                 preSelEmSet.add(em);
                 if (!emails.some(x => x.email === em)) {
                     emails.push({ email: em, nombre: 'Guardado (extra)', cargo: '', default_resumen: true });
                 }
             });
         } else {
-            const wpsRes = contacts.filter(c => c.default_resumen === true).map(c => c.numero);
-            const emsRes = emails.filter(e => e.default_resumen === true).map(e => e.email);
+            const wpsRes = activosWpCC.filter(c => c.default_resumen === true).map(c => c.numero);
+            const emsRes = activosEmCC.filter(e => e.default_resumen === true).map(e => e.email);
             if (wpsRes.length > 0 || emsRes.length > 0) {
                 wpsRes.forEach(n => preSelWpSet.add(n));
                 emsRes.forEach(em => preSelEmSet.add(em));
-            } else if ((contacts.length + emails.length) === 1) {
-                contacts.forEach(c => preSelWpSet.add(c.numero));
-                emails.forEach(e => preSelEmSet.add(e.email));
+            } else if ((activosWpCC.length + activosEmCC.length) === 1) {
+                activosWpCC.forEach(c => preSelWpSet.add(c.numero));
+                activosEmCC.forEach(e => preSelEmSet.add(e.email));
             }
         }
 
@@ -2826,7 +2839,8 @@ document.addEventListener('DOMContentLoaded', () => {
             `;
         } else {
             contacts.forEach((c, index) => {
-                const isChecked = preSelWpSet.has(c.numero);
+                const silenciado = c.silenciado_global === true;
+                const isChecked = !silenciado && preSelWpSet.has(c.numero);
                 const formattedNum = c.numero.replace(/\D/g, '');
                 let displayNum = c.numero;
                 if (formattedNum.length === 10) {
@@ -2840,12 +2854,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 const labelText = c.nombre 
                     ? `<strong>${c.nombre}</strong>${c.cargo ? ` <span style="font-size: 9px; background: #e0f2fe; color: #0369a1; padding: 1px 4px; border-radius: 3px; font-weight: 600; text-transform: uppercase; margin-left: 4px;">${c.cargo}</span>` : ''}`
                     : `Contacto #${index + 1}`;
+                const badgeSil = silenciado
+                    ? ` <span style="font-size: 9px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; padding: 1px 4px; border-radius: 3px; font-weight: 800; margin-left: 4px;">🔇 Sin automáticos</span>`
+                    : '';
 
                 htmlContent += `
-                    <label style="display: flex; align-items: flex-start; gap: 10px; padding: 8px; border: 1px solid #e5e7eb; border-radius: 6px; background: #f9fafb; cursor: pointer; transition: background 0.2s; margin-bottom: 0;">
-                        <input type="checkbox" class="swal-cc-contacto-wp-chk" value="${c.numero}" ${isChecked ? 'checked' : ''} style="margin-top: 2px; cursor: pointer; width: 15px; height: 15px; accent-color: #10b981;">
+                    <label style="display: flex; align-items: flex-start; gap: 10px; padding: 8px; border: 1px solid ${silenciado ? '#fed7aa' : '#e5e7eb'}; border-radius: 6px; background: ${silenciado ? '#fff7ed' : '#f9fafb'}; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; opacity: ${silenciado ? '0.68' : '1'}; transition: background 0.2s; margin-bottom: 0;">
+                        <input type="checkbox" class="swal-cc-contacto-wp-chk" value="${c.numero}" ${isChecked ? 'checked' : ''} ${silenciado ? 'disabled' : ''} style="margin-top: 2px; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; width: 15px; height: 15px; accent-color: #10b981;">
                         <div style="flex: 1;">
-                            <div style="font-size: 12px; color: #1f2937; margin-bottom: 1px;">${labelText}</div>
+                            <div style="font-size: 12px; color: #1f2937; margin-bottom: 1px;">${labelText}${badgeSil}</div>
                             <div style="font-size: 11px; color: #6b7280;">📱 ${displayNum}</div>
                         </div>
                     </label>
@@ -2875,16 +2892,20 @@ document.addEventListener('DOMContentLoaded', () => {
             `;
         } else {
             emails.forEach((e, index) => {
-                const isChecked = preSelEmSet.has(e.email);
+                const silenciado = e.silenciado_global === true;
+                const isChecked = !silenciado && preSelEmSet.has(e.email);
                 const labelText = e.nombre 
                     ? `<strong>${e.nombre}</strong>${e.cargo ? ` <span style="font-size: 9px; background: #f3e8ff; color: #6b21a8; padding: 1px 4px; border-radius: 3px; font-weight: 600; text-transform: uppercase; margin-left: 4px;">${e.cargo}</span>` : ''}`
                     : `Contacto #${index + 1}`;
+                const badgeSil = silenciado
+                    ? ` <span style="font-size: 9px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; padding: 1px 4px; border-radius: 3px; font-weight: 800; margin-left: 4px;">🔇 Sin automáticos</span>`
+                    : '';
 
                 htmlContent += `
-                    <label style="display: flex; align-items: flex-start; gap: 10px; padding: 8px; border: 1px solid #e5e7eb; border-radius: 6px; background: #f9fafb; cursor: pointer; transition: background 0.2s; margin-bottom: 0;">
-                        <input type="checkbox" class="swal-cc-contacto-email-chk" value="${e.email}" ${isChecked ? 'checked' : ''} style="margin-top: 2px; cursor: pointer; width: 15px; height: 15px; accent-color: #8b5cf6;">
+                    <label style="display: flex; align-items: flex-start; gap: 10px; padding: 8px; border: 1px solid ${silenciado ? '#fed7aa' : '#e5e7eb'}; border-radius: 6px; background: ${silenciado ? '#fff7ed' : '#f9fafb'}; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; opacity: ${silenciado ? '0.68' : '1'}; transition: background 0.2s; margin-bottom: 0;">
+                        <input type="checkbox" class="swal-cc-contacto-email-chk" value="${e.email}" ${isChecked ? 'checked' : ''} ${silenciado ? 'disabled' : ''} style="margin-top: 2px; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; width: 15px; height: 15px; accent-color: #8b5cf6;">
                         <div style="flex: 1;">
-                            <div style="font-size: 12px; color: #1f2937; margin-bottom: 1px;">${labelText}</div>
+                            <div style="font-size: 12px; color: #1f2937; margin-bottom: 1px;">${labelText}${badgeSil}</div>
                             <div style="font-size: 11px; color: #6b7280; word-break: break-all;">📧 ${e.email}</div>
                         </div>
                     </label>

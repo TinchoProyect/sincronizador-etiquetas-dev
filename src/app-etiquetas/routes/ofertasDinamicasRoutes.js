@@ -255,9 +255,13 @@ function parseContactosCliente(rawWp, rawEmail, emailPortal, clienteNombre) {
     const hasExplicitDifusionWp = Array.isArray(wpList) && wpList.some(c => c.default_difusion !== undefined);
 
     wpList = (Array.isArray(wpList) ? wpList : []).map((c, idx) => {
+        const silenciado = c.silenciado_global === true;
         let isDefault = false;
         let esPredetExclusivo = false;
-        if (hasExplicitDifusionWp) {
+        if (silenciado) {
+            isDefault = false;
+            esPredetExclusivo = false;
+        } else if (hasExplicitDifusionWp) {
             isDefault = Boolean(c.default_difusion);
             esPredetExclusivo = isDefault;
         } else {
@@ -270,7 +274,8 @@ function parseContactosCliente(rawWp, rawEmail, emailPortal, clienteNombre) {
             nombre: c.nombre || clienteNombre || 'Contacto',
             cargo: c.cargo || 'Responsable',
             default: isDefault,
-            es_predeterminado_difusion: esPredetExclusivo
+            es_predeterminado_difusion: esPredetExclusivo,
+            silenciado_global: silenciado
         };
     }).filter(c => c.numero.length >= 8);
 

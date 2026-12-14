@@ -2500,13 +2500,16 @@ async function enviarPresupuestoOmnicanal() {
         `;
     } else {
         contacts.forEach((c, index) => {
+            const silenciado = c.silenciado_global === true;
             let isChecked = false;
-            if (hasWpPresupuestoConfig) {
-                isChecked = (c.default_presupuesto === true);
-            } else if (hasWpGeneralConfig) {
-                isChecked = (c.default === true);
-            } else {
-                isChecked = (canalPreferido !== 'email');
+            if (!silenciado) {
+                if (hasWpPresupuestoConfig) {
+                    isChecked = (c.default_presupuesto === true);
+                } else if (hasWpGeneralConfig) {
+                    isChecked = (c.default === true);
+                } else {
+                    isChecked = (canalPreferido !== 'email');
+                }
             }
 
             const formattedNum = c.numero.replace(/\D/g, '');
@@ -2520,12 +2523,15 @@ async function enviarPresupuestoOmnicanal() {
             const labelText = c.nombre 
                 ? `<strong>${c.nombre}</strong>${c.cargo ? ` <span style="font-size: 9px; background: #e0f2fe; color: #0369a1; padding: 1px 4px; border-radius: 3px; font-weight: 600; text-transform: uppercase; margin-left: 4px;">${c.cargo}</span>` : ''}`
                 : `Contacto #${index + 1}`;
+            const badgeSil = silenciado
+                ? ` <span style="font-size: 9px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; padding: 1px 4px; border-radius: 3px; font-weight: 800; margin-left: 4px;">🔇 Sin automáticos</span>`
+                : '';
 
             htmlContent += `
-                <label style="display: flex; align-items: flex-start; gap: 8px; padding: 8px; border: 1px solid #e5e7eb; border-radius: 6px; background: #fff; cursor: pointer; margin-bottom: 0; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">
-                    <input type="checkbox" class="swal-contact-wp-chk" value="${c.numero}" ${isChecked ? 'checked' : ''} style="margin-top: 3px; cursor: pointer; width: 15px; height: 15px;">
+                <label style="display: flex; align-items: flex-start; gap: 8px; padding: 8px; border: 1px solid ${silenciado ? '#fed7aa' : '#e5e7eb'}; border-radius: 6px; background: ${silenciado ? '#fff7ed' : '#fff'}; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; opacity: ${silenciado ? '0.68' : '1'}; margin-bottom: 0; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">
+                    <input type="checkbox" class="swal-contact-wp-chk" value="${c.numero}" ${isChecked ? 'checked' : ''} ${silenciado ? 'disabled' : ''} style="margin-top: 3px; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; width: 15px; height: 15px;">
                     <div style="flex: 1; min-width: 0;">
-                        <div style="font-size: 12px; color: #1f2937; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${labelText}</div>
+                        <div style="font-size: 12px; color: #1f2937; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${labelText}${badgeSil}</div>
                         <div style="font-size: 11px; color: #6b7280;">📱 ${displayNum}</div>
                     </div>
                 </label>
@@ -2553,31 +2559,37 @@ async function enviarPresupuestoOmnicanal() {
         `;
     } else {
         emails.forEach((e, index) => {
+            const silenciado = e.silenciado_global === true;
             let isChecked = false;
-            if (hasEmailPresupuestoConfig) {
-                // Se respeta fielmente lo configurado por el usuario (si guardó false, NO se tilda)
-                isChecked = (e.default_presupuesto === true);
-            } else if (hasEmailGeneralConfig) {
-                isChecked = (e.default === true);
-            } else {
-                if (canalPreferido === 'email' || canalPreferido === 'ambos') {
-                    isChecked = true;
-                } else if (canalPreferido === 'whatsapp') {
-                    isChecked = false;
+            if (!silenciado) {
+                if (hasEmailPresupuestoConfig) {
+                    // Se respeta fielmente lo configurado por el usuario (si guardó false, NO se tilda)
+                    isChecked = (e.default_presupuesto === true);
+                } else if (hasEmailGeneralConfig) {
+                    isChecked = (e.default === true);
                 } else {
-                    isChecked = (contacts.length === 0);
+                    if (canalPreferido === 'email' || canalPreferido === 'ambos') {
+                        isChecked = true;
+                    } else if (canalPreferido === 'whatsapp') {
+                        isChecked = false;
+                    } else {
+                        isChecked = (contacts.filter(x => x.silenciado_global !== true).length === 0);
+                    }
                 }
             }
 
             const labelText = e.nombre 
                 ? `<strong>${e.nombre}</strong>${e.cargo ? ` <span style="font-size: 9px; background: #e0e7ff; color: #4338ca; padding: 1px 4px; border-radius: 3px; font-weight: 600; text-transform: uppercase; margin-left: 4px;">${e.cargo}</span>` : ''}`
                 : `Correo #${index + 1}`;
+            const badgeSil = silenciado
+                ? ` <span style="font-size: 9px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; padding: 1px 4px; border-radius: 3px; font-weight: 800; margin-left: 4px;">🔇 Sin automáticos</span>`
+                : '';
 
             htmlContent += `
-                <label style="display: flex; align-items: flex-start; gap: 8px; padding: 8px; border: 1px solid #e5e7eb; border-radius: 6px; background: #fff; cursor: pointer; margin-bottom: 0; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">
-                    <input type="checkbox" class="swal-contact-email-chk" value="${e.email}" ${isChecked ? 'checked' : ''} style="margin-top: 3px; cursor: pointer; width: 15px; height: 15px;">
+                <label style="display: flex; align-items: flex-start; gap: 8px; padding: 8px; border: 1px solid ${silenciado ? '#fed7aa' : '#e5e7eb'}; border-radius: 6px; background: ${silenciado ? '#fff7ed' : '#fff'}; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; opacity: ${silenciado ? '0.68' : '1'}; margin-bottom: 0; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">
+                    <input type="checkbox" class="swal-contact-email-chk" value="${e.email}" ${isChecked ? 'checked' : ''} ${silenciado ? 'disabled' : ''} style="margin-top: 3px; cursor: ${silenciado ? 'not-allowed' : 'pointer'}; width: 15px; height: 15px;">
                     <div style="flex: 1; min-width: 0;">
-                        <div style="font-size: 12px; color: #1f2937; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${labelText}</div>
+                        <div style="font-size: 12px; color: #1f2937; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${labelText}${badgeSil}</div>
                         <div style="font-size: 11px; color: #6b7280; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">📧 ${e.email}</div>
                     </div>
                 </label>

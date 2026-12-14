@@ -11,12 +11,15 @@ const { exec } = require('child_process');
 const crmWhatsappDb = require('../../services/crmWhatsappDbService');
 const whatsappAudioTranscriber = require('../../services/whatsappAudioTranscriberService');
 const { firmarJwtSesion, obtenerUrlNubeTitular } = require('../../shared/lamdaCloudAuthGuard');
+const { pool: poolFacturacion } = require('../config/database');
+const whatsappPermisosService = require('../../shared/whatsappPermisosService');
 
 const _audiosEnTranscripcion = new Set();
 const _audiosYaTranscritos = new Set();
 
-// Asegurar tablas CRM al cargar el servicio
+// Asegurar tablas CRM y bloqueos automáticos al cargar el servicio
 crmWhatsappDb.asegurarTablasCrmWhatsapp().catch(() => {});
+whatsappPermisosService.asegurarTablaBloqueosAutomaticos(poolFacturacion).catch(() => {});
 
 
 function esModoLaboratorioWa() {
@@ -904,34 +907,68 @@ async function enviarMensajeSeguroWWebJS(targetChatId, canonicalChatId, content,
  * @param {string} [nroComprobante] - Número de comprobante formateado (ej: "0032-00000005")
  * @returns {Promise<Array>} Resultados del envío por cada número
  */
+/**
+ * Aplica la guardia central de Opt-Out (`public.whatsapp_bloqueos_automaticos`) ANTES
+ * de cualquier redirección de Laboratorio, simulación o cola Puppeteer.
+ */
+async function validarYFiltrarDestinatariosOptOut(numeros, opciones = {}) {
+    if (!numeros || !String(numeros).trim()) {
+        throw new Error('No se especificaron números telefónicos de destino.');
+    }
+    const listaNumeros = String(numeros).split(',')
+        .map(n => n.replace(/[^0-9]/g, '').trim())
+        .filter(n => n.length > 0);
+    if (listaNumeros.length === 0) {
+        throw new Error('Ninguno de los números telefónicos provistos es válido.');
+    }
+    const { permitidos, bloqueados } = await whatsappPermisosService.filtrarDestinatariosWhatsapp(
+        listaNumeros,
+        opciones,
+        poolFacturacion
+    );
+    if (bloqueados.length > 0) {
+        console.warn(`🔇 [WHATSAPP-OPT-OUT] Bloqueado(s) ${bloqueados.length} destino(s) marcado(s) como "No enviar automáticos": ${bloqueados.map(b => `+${b.numero}`).join(', ')}`);
+    }
+    return {
+        listaPermitidos: permitidos,
+        numerosPermitidosStr: permitidos.join(', '),
+        bloqueados
+    };
+}
+
 const enviarFacturaPdf = async (facturaId, pdfBuffer, numeros, nroComprobante = '', mensajeTextoCustom = null, adjuntosExtra = [], opciones = {}) => {
     const whatsappMensajesService = require('../../shared/whatsappMensajesService');
     const extrasValidos = Array.isArray(adjuntosExtra)
         ? adjuntosExtra.filter(a => a && Buffer.isBuffer(a.buffer) && a.filename)
         : [];
     const filenameOverride = (opciones && opciones.filenameOverride) ? String(opciones.filenameOverride).trim() : '';
-    const detalleSim = extrasValidos.length > 0
-        ? `Factura #${nroComprobante || facturaId} + ${extrasValidos.map(a => a.filename).join(', ')}`
-        : (filenameOverride ? `${filenameOverride} (#${nroComprobante || facturaId})` : `Factura #${nroComprobante || facturaId}`);
-    const simRes = interceptarEnvioEnModoSeguro(numeros, "FACTURA_PDF", detalleSim);
-    if (simRes) {
-        return simRes.map(item => ({
+
+    const { listaPermitidos, numerosPermitidosStr, bloqueados } = await validarYFiltrarDestinatariosOptOut(numeros, {
+        permitirManualCrm: false,
+        origenEnvio: 'factura_pdf'
+    });
+    if (listaPermitidos.length === 0) {
+        return bloqueados.map(item => ({
             ...item,
             adjuntos_extra: extrasValidos.map(a => a.filename)
         }));
     }
 
-    if (!numeros || !numeros.trim()) {
-        throw new Error('No se especificaron números telefónicos de destino.');
+    const detalleSim = extrasValidos.length > 0
+        ? `Factura #${nroComprobante || facturaId} + ${extrasValidos.map(a => a.filename).join(', ')}`
+        : (filenameOverride ? `${filenameOverride} (#${nroComprobante || facturaId})` : `Factura #${nroComprobante || facturaId}`);
+    const simRes = interceptarEnvioEnModoSeguro(numerosPermitidosStr, "FACTURA_PDF", detalleSim);
+    if (simRes) {
+        return [
+            ...simRes.map(item => ({
+                ...item,
+                adjuntos_extra: extrasValidos.map(a => a.filename)
+            })),
+            ...bloqueados
+        ];
     }
 
-    const listaNumeros = numeros.split(',')
-        .map(n => n.replace(/[^0-9]/g, '').trim())
-        .filter(n => n.length > 0);
-
-    if (listaNumeros.length === 0) {
-        throw new Error('Ninguno de los números telefónicos provistos es válido.');
-    }
+    const listaNumeros = listaPermitidos;
 
     return colaEnviosWa.encolar(`FACTURA_PDF:${facturaId}`, async () => {
         await asegurarMotorConectadoParaEnvio();
@@ -1033,7 +1070,7 @@ const enviarFacturaPdf = async (facturaId, pdfBuffer, numeros, nroComprobante = 
             }
         }
 
-        return resultados;
+        return [...resultados, ...bloqueados];
     });
 };
 
@@ -1047,19 +1084,16 @@ const enviarFacturaPdf = async (facturaId, pdfBuffer, numeros, nroComprobante = 
  * @returns {Promise<Array>} Resultados del envío por cada número
  */
 const enviarDocumentoPdf = async (pdfBuffer, numeros, filename, mensajeTexto = 'Te enviamos el documento solicitado. Saludos.') => {
-    if (!numeros || !numeros.trim()) {
-        throw new Error('No se especificaron números telefónicos de destino.');
+    const { listaPermitidos, numerosPermitidosStr, bloqueados } = await validarYFiltrarDestinatariosOptOut(numeros, {
+        permitirManualCrm: false,
+        origenEnvio: 'documento_pdf'
+    });
+    if (listaPermitidos.length === 0) {
+        return bloqueados;
     }
+    const listaNumeros = listaPermitidos;
 
-    const listaNumeros = numeros.split(',')
-        .map(n => n.replace(/[^0-9]/g, '').trim())
-        .filter(n => n.length > 0);
-
-    if (listaNumeros.length === 0) {
-        throw new Error('Ninguno de los números telefónicos provistos es válido.');
-    }
-
-    if (esModoLaboratorioWa() && (!client || !client.pupPage)) {
+    if (esModoLaboratorioWa() && !esModoEspejoWa() && (!client || !client.pupPage)) {
         try {
             const TELEFONO_PRUEBA_EXCLUSIVO = '5492216615746';
             const redirLab = aplicarRedireccionSeguraWhatsApp(listaNumeros, mensajeTexto, `DOCUMENTO PDF (${filename})`);
@@ -1096,14 +1130,17 @@ const enviarDocumentoPdf = async (pdfBuffer, numeros, filename, mensajeTexto = '
                         ack: 1,
                         origenEnvio: 'lamda_laboratorio_real'
                     }).catch(() => {});
-                    return listaNumeros.map(orig => ({
-                        numero: TELEFONO_PRUEBA_EXCLUSIVO,
-                        original: orig,
-                        redirectedTo: TELEFONO_PRUEBA_EXCLUSIVO,
-                        success: true,
-                        simulated: false,
-                        realDelivery: true
-                    }));
+                    return [
+                        ...listaNumeros.map(orig => ({
+                            numero: TELEFONO_PRUEBA_EXCLUSIVO,
+                            original: orig,
+                            redirectedTo: TELEFONO_PRUEBA_EXCLUSIVO,
+                            success: true,
+                            simulated: false,
+                            realDelivery: true
+                        })),
+                        ...bloqueados
+                    ];
                 }
             }
         } catch (errRelayPdf) {
@@ -1111,8 +1148,8 @@ const enviarDocumentoPdf = async (pdfBuffer, numeros, filename, mensajeTexto = '
         }
     }
 
-    const simRes = interceptarEnvioEnModoSeguro(numeros, "DOCUMENTO_PDF", filename);
-    if (simRes) return simRes;
+    const simRes = interceptarEnvioEnModoSeguro(numerosPermitidosStr, "DOCUMENTO_PDF", filename);
+    if (simRes) return [...simRes, ...bloqueados];
 
     return colaEnviosWa.encolar(`DOCUMENTO_PDF:${filename}`, async () => {
         await asegurarMotorConectadoParaEnvio();
@@ -1155,7 +1192,7 @@ const enviarDocumentoPdf = async (pdfBuffer, numeros, filename, mensajeTexto = '
             }
         }
 
-        return resultados;
+        return [...resultados, ...bloqueados];
     });
 };
 
@@ -1164,28 +1201,26 @@ const enviarDocumentoPdf = async (pdfBuffer, numeros, filename, mensajeTexto = '
  * 
  * @param {string} numeros - Números telefónicos separados por comas
  * @param {string} mensajeTexto - Mensaje a enviar
+ * @param {Object} [opciones] - { permitirManualCrm: boolean, origenEnvio: string }
  * @returns {Promise<Array>} Resultados del envío por cada número
  */
-const enviarMensajeTexto = async (numeros, mensajeTexto) => {
-    if (!numeros || !numeros.trim()) {
-        throw new Error('No se especificaron números telefónicos de destino.');
-    }
-
+const enviarMensajeTexto = async (numeros, mensajeTexto, opciones = {}) => {
     if (!mensajeTexto || !mensajeTexto.trim()) {
         throw new Error('El mensaje de texto no puede estar vacío.');
     }
 
-    const listaNumeros = numeros.split(',')
-        .map(n => n.replace(/[^0-9]/g, '').trim())
-        .filter(n => n.length > 0);
-
-    if (listaNumeros.length === 0) {
-        throw new Error('Ninguno de los números telefónicos provistos es válido.');
+    const { listaPermitidos, numerosPermitidosStr, bloqueados } = await validarYFiltrarDestinatariosOptOut(numeros, {
+        permitirManualCrm: Boolean(opciones?.permitirManualCrm && opciones?.origenEnvio === 'crm_chat_manual'),
+        origenEnvio: opciones?.origenEnvio || 'mensaje_texto'
+    });
+    if (listaPermitidos.length === 0) {
+        return bloqueados;
     }
+    const listaNumeros = listaPermitidos;
 
     // En Modo Laboratorio: Redirección estricta al celular de prueba (5492216615746) y despacho real
     // a través de la sesión activa de WhatsApp de LAMDA sin levantar Chromium local ni consumir QR.
-    if (esModoLaboratorioWa() && (!client || !client.pupPage)) {
+    if (esModoLaboratorioWa() && !esModoEspejoWa() && (!client || !client.pupPage)) {
         const TELEFONO_PRUEBA_EXCLUSIVO = '5492216615746';
         const redirLab = aplicarRedireccionSeguraWhatsApp(listaNumeros, mensajeTexto, 'MENSAJE DE TEXTO / LABORATORIO');
         const destinoUnico = String(redirLab.listaFinal?.[0] || '').replace(/[^0-9]/g, '');
@@ -1226,18 +1261,21 @@ const enviarMensajeTexto = async (numeros, mensajeTexto) => {
             origenEnvio: 'lamda_laboratorio_real'
         }).catch(() => {});
 
-        return listaNumeros.map(orig => ({
-            numero: TELEFONO_PRUEBA_EXCLUSIVO,
-            original: orig,
-            redirectedTo: TELEFONO_PRUEBA_EXCLUSIVO,
-            success: true,
-            simulated: false,
-            realDelivery: true
-        }));
+        return [
+            ...listaNumeros.map(orig => ({
+                numero: TELEFONO_PRUEBA_EXCLUSIVO,
+                original: orig,
+                redirectedTo: TELEFONO_PRUEBA_EXCLUSIVO,
+                success: true,
+                simulated: false,
+                realDelivery: true
+            })),
+            ...bloqueados
+        ];
     }
 
-    const simRes = interceptarEnvioEnModoSeguro(numeros, "MENSAJE_TEXTO", String(mensajeTexto || "").slice(0, 60));
-    if (simRes) return simRes;
+    const simRes = interceptarEnvioEnModoSeguro(numerosPermitidosStr, "MENSAJE_TEXTO", String(mensajeTexto || "").slice(0, 60));
+    if (simRes) return [...simRes, ...bloqueados];
 
     return colaEnviosWa.encolar('MENSAJE_TEXTO', async () => {
         await asegurarMotorConectadoParaEnvio();
@@ -1277,7 +1315,7 @@ const enviarMensajeTexto = async (numeros, mensajeTexto) => {
             }
         }
 
-        return resultados;
+        return [...resultados, ...bloqueados];
     });
 };
 
@@ -1292,24 +1330,21 @@ const enviarMensajeTexto = async (numeros, mensajeTexto) => {
  * @returns {Promise<Array>} Resultados del envío por cada número
  */
 const enviarImagenBase64 = async (numeros, base64Data, mimeType, filename, mensajeTexto = '') => {
-    const simRes = interceptarEnvioEnModoSeguro(numeros, "IMAGEN_BASE64", filename);
-    if (simRes) return simRes;
-
-    if (!numeros || !numeros.trim()) {
-        throw new Error('No se especificaron números telefónicos de destino.');
-    }
-
     if (!base64Data) {
         throw new Error('La imagen en Base64 es requerida.');
     }
 
-    const listaNumeros = numeros.split(',')
-        .map(n => n.replace(/[^0-9]/g, '').trim())
-        .filter(n => n.length > 0);
-
-    if (listaNumeros.length === 0) {
-        throw new Error('Ninguno de los números telefónicos provistos es válido.');
+    const { listaPermitidos, numerosPermitidosStr, bloqueados } = await validarYFiltrarDestinatariosOptOut(numeros, {
+        permitirManualCrm: false,
+        origenEnvio: 'imagen_base64'
+    });
+    if (listaPermitidos.length === 0) {
+        return bloqueados;
     }
+    const listaNumeros = listaPermitidos;
+
+    const simRes = interceptarEnvioEnModoSeguro(numerosPermitidosStr, "IMAGEN_BASE64", filename);
+    if (simRes) return [...simRes, ...bloqueados];
 
     return colaEnviosWa.encolar(`IMAGEN_BASE64:${filename}`, async () => {
         await asegurarMotorConectadoParaEnvio();
@@ -1351,7 +1386,7 @@ const enviarImagenBase64 = async (numeros, base64Data, mimeType, filename, mensa
             }
         }
 
-        return resultados;
+        return [...resultados, ...bloqueados];
     });
 };
 
@@ -1363,23 +1398,21 @@ const enviarImagenBase64 = async (numeros, base64Data, mimeType, filename, mensa
  * @param {string} mensajeTexto - Epígrafe opcional del video
  */
 const enviarVideoArchivo = async (numeros, filePath, filename = 'video.mp4', mensajeTexto = '') => {
-    const simRes = interceptarEnvioEnModoSeguro(numeros, "VIDEO_MP4", filename);
-    if (simRes) return simRes;
-
-    if (!numeros || !numeros.trim()) {
-        throw new Error('No se especificaron números telefónicos de destino.');
-    }
     if (!filePath || !fs.existsSync(filePath)) {
         throw new Error('El archivo de video MP4 especificado no existe en disco.');
     }
 
-    const listaNumeros = numeros.split(',')
-        .map(n => n.replace(/[^0-9]/g, '').trim())
-        .filter(n => n.length > 0);
-
-    if (listaNumeros.length === 0) {
-        throw new Error('Ninguno de los números telefónicos provistos es válido.');
+    const { listaPermitidos, numerosPermitidosStr, bloqueados } = await validarYFiltrarDestinatariosOptOut(numeros, {
+        permitirManualCrm: false,
+        origenEnvio: 'video_mp4'
+    });
+    if (listaPermitidos.length === 0) {
+        return bloqueados;
     }
+    const listaNumeros = listaPermitidos;
+
+    const simRes = interceptarEnvioEnModoSeguro(numerosPermitidosStr, "VIDEO_MP4", filename);
+    if (simRes) return [...simRes, ...bloqueados];
 
     return colaEnviosWa.encolar(`VIDEO_MP4:${filename}`, async () => {
         await asegurarMotorConectadoParaEnvio();
@@ -1423,7 +1456,7 @@ const enviarVideoArchivo = async (numeros, filePath, filename = 'video.mp4', men
             }
         }
 
-        return resultados;
+        return [...resultados, ...bloqueados];
     });
 };
 

@@ -22,19 +22,24 @@ function normalizarContacto(contacto, idx = 0) {
         return null;
     }
 
-    // Evaluación booleana estricta de enviar_alerta
-    const enviarAlertaBool = contacto.enviar_alerta !== false && 
+    const silenciadoGlobal = contacto.silenciado_global === true || contacto.silenciado_global === 'true';
+
+    // Evaluación booleana estricta de enviar_alerta (anulada por silenciado_global)
+    const enviarAlertaBool = !silenciadoGlobal &&
+                             contacto.enviar_alerta !== false && 
                              contacto.enviar_alerta !== 'false' && 
                              contacto.enviar_alerta !== 0 && 
                              contacto.enviar_alerta !== '0';
 
-    const defaultFacturaBool = contacto.default_factura === true || 
+    const defaultFacturaBool = !silenciadoGlobal && (
+                               contacto.default_factura === true || 
                                contacto.default_factura === 'true' || 
                                contacto.default === true || 
-                               contacto.default === 'true';
+                               contacto.default === 'true');
 
-    const defaultResumenBool = contacto.default_resumen === true || 
-                               contacto.default_resumen === 'true';
+    const defaultResumenBool = !silenciadoGlobal && (
+                               contacto.default_resumen === true || 
+                               contacto.default_resumen === 'true');
 
     return {
         id: contacto.id || `cont_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).substr(2, 4)}`,
@@ -42,6 +47,7 @@ function normalizarContacto(contacto, idx = 0) {
         email: emailClean,
         nombre: contacto.nombre ? String(contacto.nombre).trim() : '',
         cargo: contacto.cargo ? String(contacto.cargo).trim() : '',
+        silenciado_global: silenciadoGlobal,
         enviar_alerta: enviarAlertaBool,
         default_factura: defaultFacturaBool,
         default_resumen: defaultResumenBool

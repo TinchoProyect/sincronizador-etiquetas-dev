@@ -791,6 +791,9 @@
             <span style="color: #cbd5e1; font-size: 0.82em;">Maestro de filiación comercial local de la distribuidora</span>
         </div>
         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button class="btn-premium" id="btn-abrir-tablero-permisos-wa" style="background: linear-gradient(135deg, #059669 0%, #047857 100%); color:#fff; font-size: 0.86em;" title="Administrar qué notificaciones recibe cada teléfono o correo y silenciar líneas personales">
+                🔕 Permisos WhatsApp / Email
+            </button>
             <button class="btn-premium" style="background:#0f766e; color:#fff; font-size: 0.86em;" onclick="window.open('/clientes-nodos', '_blank')">
                 👥 Clientes Finales de Nodos ↗
             </button>
@@ -1396,17 +1399,80 @@
         </div>
     </div>
 
+    <!-- MODAL TABLERO CENTRAL DE PERMISOS DE NOTIFICACIONES (WHATSAPP Y EMAIL) -->
+    <div id="modal-permisos-notificaciones" class="modal-subcuenta-overlay" style="z-index: 10060;">
+        <div class="modal-subcuenta-box" onclick="event.stopPropagation()" style="max-width: 1280px; width: 97vw; max-height: 92vh;">
+            <div style="padding: 14px 20px; background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%); color: #ffffff; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+                <div>
+                    <h3 style="margin: 0; font-size: 1.08rem; font-weight: 800;">🔕 Permisos de WhatsApp y Correo Electrónico</h3>
+                    <div style="font-size: 12px; color: #cbd5e1; margin-top: 2px;">Configurá qué notificaciones predeterminadas recibe cada contacto o activá <strong>No enviar automáticos</strong> para líneas personales.</div>
+                    <div id="permisos-notif-resumen-pills" style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;"></div>
+                </div>
+                <button type="button" onclick="window.PermisosNotificacionesModal && window.PermisosNotificacionesModal.cerrar()" style="background: rgba(255,255,255,0.16); border: none; color: #fff; width: 34px; height: 34px; border-radius: 8px; font-size: 20px; cursor: pointer; font-weight: 700;">&times;</button>
+            </div>
+
+            <!-- Pestañas + Buscador + Filtros Rápidos -->
+            <div style="background: #f8fafc; border-bottom: 1px solid #cbd5e1; padding: 10px 18px 12px 18px; display: flex; flex-direction: column; gap: 10px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid #e2e8f0;">
+                    <div style="display: flex; gap: 4px;">
+                        <button type="button" id="tab-permisos-wa" style="border: none; padding: 8px 14px; font-size: 13px; font-weight: 800; cursor: pointer; border-radius: 6px 6px 0 0;">📱 WhatsApp</button>
+                        <button type="button" id="tab-permisos-email" style="border: none; padding: 8px 14px; font-size: 13px; font-weight: 800; cursor: pointer; border-radius: 6px 6px 0 0;">📧 Correos Electrónicos</button>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 10px;">
+                        <span id="permisos-notif-toast" style="opacity: 0; transition: opacity 0.25s; font-size: 11.5px; font-weight: 700; padding: 4px 10px; border-radius: 999px; border: 1px solid transparent;"></span>
+                        <span id="permisos-notif-mostrando" style="font-size: 11.5px; color: #64748b; font-weight: 600;"></span>
+                    </div>
+                </div>
+
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+                    <div style="position: relative; flex: 1 1 300px; max-width: 440px;">
+                        <span style="position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: #94a3b8;">🔍</span>
+                        <input type="text" id="txt-buscar-permisos-notif" placeholder="Buscar por teléfono, nombre, cargo, cliente o correo..." autocomplete="off" style="width: 100%; padding: 7px 10px 7px 32px; border: 1px solid #cbd5e1; border-radius: 7px; font-size: 13px; background: #ffffff; box-sizing: border-box;">
+                    </div>
+                    <div id="permisos-notif-filtros-rapidos" style="display: flex; gap: 6px; flex-wrap: wrap;"></div>
+                </div>
+            </div>
+
+            <!-- Tabla Central -->
+            <div style="overflow: auto; flex: 1; background: #ffffff;">
+                <table style="width: 100%; border-collapse: collapse; font-size: 12.5px;">
+                    <thead style="position: sticky; top: 0; z-index: 2; background: #f1f5f9; border-bottom: 2px solid #cbd5e1; color: #334155;">
+                        <tr>
+                            <th style="padding: 9px 10px; text-align: left; font-size: 11px; text-transform: uppercase;">Cliente</th>
+                            <th style="padding: 9px 8px; text-align: left; font-size: 11px; text-transform: uppercase;">Contacto</th>
+                            <th style="padding: 9px 8px; text-align: left; font-size: 11px; text-transform: uppercase;">Destino</th>
+                            <th style="padding: 9px 4px; text-align: center; font-size: 11px; text-transform: uppercase;">🧾 Facturas</th>
+                            <th style="padding: 9px 4px; text-align: center; font-size: 11px; text-transform: uppercase;">💵 Recibos</th>
+                            <th style="padding: 9px 4px; text-align: center; font-size: 11px; text-transform: uppercase;">📊 Saldos CC</th>
+                            <th style="padding: 9px 4px; text-align: center; font-size: 11px; text-transform: uppercase;">🏷️ Precios/Com.</th>
+                            <th style="padding: 9px 4px; text-align: center; font-size: 11px; text-transform: uppercase;">🚚 Logística</th>
+                            <th style="padding: 9px 10px; text-align: center; font-size: 11px; text-transform: uppercase; border-left: 1px dashed #cbd5e1; color: #991b1b;">🔇 No automáticos</th>
+                        </tr>
+                    </thead>
+                    <tbody id="permisos-notif-tbody"></tbody>
+                </table>
+            </div>
+
+            <div style="padding: 10px 20px; border-top: 1px solid #e2e8f0; background: #f8fafc; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+                <span style="font-size: 11.5px; color: #475569;">🔒 Los contactos marcados con <strong>Silenciado</strong> quedan bloqueados en el motor central de WhatsApp para cualquier envío automático (solo se permite respuesta manual 1-a-1 en CRM).</span>
+                <button type="button" onclick="window.PermisosNotificacionesModal && window.PermisosNotificacionesModal.cerrar()" class="btn-premium" style="background: #e2e8f0; color: #334155; padding: 7px 16px;">Cerrar</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Script de configuración de variables globales -->
     <script src="/env-config.js?v=2"></script>
     <!-- Módulo de Mapa Interactivo -->
     <script src="../js/modules/mapaInteractivo.js?v=1.2.0"></script>
     <!-- Modal Omnicanal Solicitud de Domicilio -->
     <script src="../js/modules/solicitudDomicilioModal.js?v=1.0.0"></script>
+    <!-- Tablero Central de Permisos WhatsApp y Email -->
+    <script src="../js/modules/permisosNotificacionesModal.js?v=1.0.0"></script>
     <!-- Modal Omnicanal Interno de Nodos Barriales (:3004 WhatsApp + SMTP Email) -->
     <script src="/api/produccion/nodos/comunicaciones-modal.js?v=1.2.1"></script>
     <!-- Parser seguro de respuestas HTTP (tolerante a HTML de proxy) -->
     <script src="/shared/api-safe-parser.js?v=1.0.0"></script>
     <!-- Script de lógica frontend -->
-    <script src="../js/listado-clientes.js?v=20261214_titularidad_fiscal_v1"></script>
+    <script src="../js/listado-clientes.js?v=20261214_permisos_wa_v1"></script>
 </body>
 </html>
