@@ -263,6 +263,8 @@ function generarHtmlInstitucional(articulos, rubros) {
                 "@type": ["WholesaleStore", "FoodEstablishment", "LocalBusiness"],
                 "@id": `${SITE_URL}/#organization`,
                 "name": "LAMDA — Mayorista y Proveedor de Frutos Secos, Semillas y Alimentos Saludables en La Plata",
+                "legalName": "SERRANO MARTIN IGNACIO",
+                "taxID": "23-24892174-9",
                 "alternateName": ["Distribución LAMDA", "LAMDA Frutos Secos Mayorista La Plata", "Proveedor de Frutos Secos y Semillas La Plata", "LAMDA 批发配送"],
                 "description": "Proveedor y distribuidora mayorista de frutos secos, semillas, cereales, legumbres, especias, harinas y líneas propias en La Plata. Nuestro esfuerzo diario está puesto en acompañar a comercios, dietéticas, heladerías, panaderías y productores cuidando cada detalle del servicio: cuentas claras, entregas previsibles y atención personalizada.",
                 "keywords": "frutos secos La Plata mayorista, frutos secos mayorista semillas proveedor La Plata, proveedor de frutos secos La Plata, semillas por mayor La Plata, distribuidora mayorista dietéticas La Plata, cereales legumbres harinas por mayor La Plata",
@@ -273,8 +275,8 @@ function generarHtmlInstitucional(articulos, rubros) {
                 "knowsLanguage": ["es-AR", "zh-Hans"],
                 "address": {
                     "@type": "PostalAddress",
-                    "streetAddress": "Av. 19 406",
-                    "postalCode": "B1900",
+                    "streetAddress": "19 E 40 Y 41 406",
+                    "postalCode": "1900",
                     "addressLocality": "La Plata",
                     "addressRegion": "Buenos Aires",
                     "addressCountry": "AR"
@@ -1828,6 +1830,9 @@ ${JSON.stringify(jsonLd, null, 2)}
             <a href="/llms.txt" target="_blank">/llms.txt</a> ·
             <a href="/llms-full.txt" target="_blank">/llms-full.txt</a> ·
             <a href="/catalogo-publico.json" target="_blank">/catalogo-publico.json</a>
+        </div>
+        <div style="width:100%;font-size:11px;color:#707174;border-top:1px solid rgba(0,0,0,0.06);padding-top:8px;margin-top:4px;">
+            Titular: <strong>SERRANO MARTIN IGNACIO</strong> · CUIT 23-24892174-9 · Domicilio fiscal: 19 E 40 Y 41 406, La Plata (1900), Buenos Aires · Tel: +54 9 221 661-5746
         </div>
     </footer>
 
