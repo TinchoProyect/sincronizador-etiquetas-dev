@@ -9,8 +9,8 @@
  *   - rubro / sub_rubro / articulo_principal + articulo_principal_abreviatura
  *   - kilos_unidad (ej: 18kg, 18 kg)
  *   - TODOS los atributos de propiedades_dinamicas.posiciones (visibles Y silencioso: true),
- *     incluyendo nombre largo (valor), colapsado sin espacios, flexión de género (o/a),
- *     abreviatura corta y eje, ignorando claves técnicas internas.
+ *     incluyendo nombre largo (valor), colapsado sin espacios, flexión de género (o/a)
+ *     y abreviatura corta, ignorando ejes y claves técnicas internas.
  *   - Matching multi-token AND separado por espacios, insensible a tildes/mayúsculas,
  *     con soporte de número aislado mediante '#' (ej: '1#' / '#1').
  */
@@ -40,7 +40,14 @@
         'fuente_abastecimiento_ldn4',
         'alias_comercial_vecino',
         'presentacion_etiqueta_nodo',
-        'estrategia_busqueda_json'
+        'estrategia_busqueda_json',
+        'sku_nodo',
+        'listas_mayoristas_compartidas',
+        'compartido_mayorista',
+        'canal_nodos_barriales',
+        'abreviatura_principal',
+        'obsoleto',
+        'etiqueta_nodo'
     ]);
 
     function esClaveTecnicaInterna(key) {
@@ -135,18 +142,27 @@
         if (pd.familia_nombre) tokens.push(pd.familia_nombre);
         if (pd.abreviatura_familia) tokens.push(pd.abreviatura_familia);
 
-        const posObj = (pd.posiciones && typeof pd.posiciones === 'object') ? pd.posiciones : pd;
-        if (posObj && typeof posObj === 'object') {
-            const keys = Object.keys(posObj);
+        if (pd.posiciones && typeof pd.posiciones === 'object') {
+            const keys = Object.keys(pd.posiciones);
+            for (let i = 0; i < keys.length; i++) {
+                const item = pd.posiciones[keys[i]];
+                if (item && typeof item === 'object') {
+                    // Incluye atributos silenciosos (silencioso: true) y visibles por igual, sin eje ni claves técnicas
+                    if (item.valor) expandirValorAtributo(item.valor, tokens);
+                    if (item.abreviatura) tokens.push(item.abreviatura);
+                } else if (typeof item === 'string' && item.trim() !== '') {
+                    expandirValorAtributo(item, tokens);
+                }
+            }
+        } else {
+            const keys = Object.keys(pd);
             for (let i = 0; i < keys.length; i++) {
                 const key = keys[i];
                 if (esClaveTecnicaInterna(key)) continue;
-                const item = posObj[key];
-                if (item && typeof item === 'object') {
-                    // Incluye atributos silenciosos (silencioso: true) y visibles por igual
+                const item = pd[key];
+                if (item && typeof item === 'object' && !Array.isArray(item)) {
                     if (item.valor) expandirValorAtributo(item.valor, tokens);
                     if (item.abreviatura) tokens.push(item.abreviatura);
-                    if (item.eje) tokens.push(item.eje);
                 } else if (typeof item === 'string' && item.trim() !== '') {
                     expandirValorAtributo(item, tokens);
                 }
@@ -229,6 +245,7 @@
 
         // 1. Identificadores clave (códigos numéricos largos quedan segregados a longTokens >= 3 chars)
         if (art.articulo_id) pushIdOrCode(art.articulo_id);
+        if (art.numero && art.numero !== art.articulo_id && art.numero !== art.articulo_numero) pushIdOrCode(art.numero);
         if (art.articulo_numero && art.articulo_numero !== art.articulo_id) pushIdOrCode(art.articulo_numero);
         if (art.sku && art.sku !== art.articulo_id) pushIdOrCode(art.sku);
         if (art.sku_nodo && art.sku_nodo !== art.articulo_id) pushIdOrCode(art.sku_nodo);
@@ -244,6 +261,7 @@
         if (art.nomenclatura_bunker && art.nomenclatura_bunker !== art.descripcion_generada) tokens.push(art.nomenclatura_bunker);
         if (art.nombre_publico && art.nombre_publico !== art.descripcion_generada) tokens.push(art.nombre_publico);
         if (art.descripcion_legacy) tokens.push(art.descripcion_legacy);
+        if (art.nombre_legacy && art.nombre_legacy !== art.descripcion_legacy && art.nombre_legacy !== art.descripcion_generada) tokens.push(art.nombre_legacy);
         if (art.nombre_lomasoft && art.nombre_lomasoft !== art.descripcion_legacy) tokens.push(art.nombre_lomasoft);
 
         // 3. Taxonomía de Familia (nombre largo y abreviatura), Rubro y Artículo Principal
@@ -516,8 +534,7 @@
                             TRIM(
                                 COALESCE(kv.value->>'valor', '') || ' ' ||
                                 regexp_replace(COALESCE(kv.value->>'valor', ''), '\\s+', '', 'g') || ' ' ||
-                                COALESCE(kv.value->>'abreviatura', '') || ' ' ||
-                                COALESCE(kv.value->>'eje', '')
+                                COALESCE(kv.value->>'abreviatura', '')
                             ),
                             ' '
                         )

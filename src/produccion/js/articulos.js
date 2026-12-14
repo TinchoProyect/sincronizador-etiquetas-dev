@@ -76,26 +76,55 @@ export function esArticuloLinea3PuenteMix(art) {
 window.esArticuloLinea3PuenteMix = esArticuloLinea3PuenteMix;
 
 // Motor Universal de Búsqueda LAMDA (Single Source of Truth)
-window.obtenerTextoBusquedaArticulo = window.obtenerTextoBusquedaArticulo || function(art) {
+window.obtenerTextoBusquedaArticulo = function(art) {
     if (!art) return '';
-    const estaticos = [
+    if (window.LamdaBusqueda && typeof window.LamdaBusqueda.construirTextoBusquedaArticulo === 'function') {
+        return window.LamdaBusqueda.construirTextoBusquedaArticulo(art);
+    }
+
+    const tokens = [
         art.numero,
+        art.articulo_id,
         art.codigo_barras,
         art.nombre,
+        art.nombre_legacy,
         art.descripcion_generada,
         art.articulo_principal_texto,
         art.subcategoria,
         art.familia_nombre,
+        art.familia_abreviatura,
         art.marca,
         art.unidad_medida
-    ].filter(Boolean).join(' ');
-    let dinamicos = '';
-    if (art.propiedades_dinamicas && typeof art.propiedades_dinamicas === 'object') {
-        dinamicos = Object.values(art.propiedades_dinamicas)
-            .map(v => (typeof v === 'object' && v !== null) ? (v.valor || v.texto || v.nombre || JSON.stringify(v)) : String(v || ''))
-            .join(' ');
+    ].filter(Boolean);
+
+    if (art.kilos_unidad !== null && art.kilos_unidad !== undefined) {
+        const k = parseFloat(art.kilos_unidad);
+        if (!isNaN(k) && k > 0) {
+            tokens.push(`${k}kg`, `${k} kg`, String(k));
+        }
     }
-    return `${estaticos} ${dinamicos}`.toLowerCase();
+
+    let pd = art.propiedades_dinamicas;
+    if (typeof pd === 'string') {
+        try { pd = JSON.parse(pd); } catch (_) { pd = null; }
+    }
+    if (pd && typeof pd === 'object') {
+        if (pd.articulo_principal) tokens.push(pd.articulo_principal);
+        if (pd.familia_nombre) tokens.push(pd.familia_nombre);
+        if (pd.abreviatura_familia) tokens.push(pd.abreviatura_familia);
+        if (pd.posiciones && typeof pd.posiciones === 'object') {
+            Object.values(pd.posiciones).forEach(pos => {
+                if (pos && typeof pos === 'object') {
+                    if (pos.valor) tokens.push(pos.valor);
+                    if (pos.abreviatura) tokens.push(pos.abreviatura);
+                } else if (typeof pos === 'string' && pos.trim() !== '') {
+                    tokens.push(pos);
+                }
+            });
+        }
+    }
+
+    return tokens.join(' ').toLowerCase();
 };
 
 import { mostrarError } from './utils.js';
@@ -753,18 +782,23 @@ export function aplicarFiltros(filtroIndex) {
 
     // Aplicar búsqueda inteligente multi-término (Motor Universal LAMDA)
     if (textoBusqueda) {
-        const textoNormalizado = normalizarTexto(textoBusqueda);
-        const terminos = textoNormalizado.split(/\s+/).filter(t => t.length > 0);
+        if (window.LamdaBusqueda && typeof window.LamdaBusqueda.cumpleBusquedaLamda === 'function') {
+            resultados = resultados.filter(art => window.LamdaBusqueda.cumpleBusquedaLamda(art, textoBusqueda));
+            console.log(`🔍 [BÚSQUEDA INTELIGENTE] Resultados encontrados (LamdaBusqueda): ${resultados.length}`);
+        } else {
+            const textoNormalizado = normalizarTexto(textoBusqueda);
+            const terminos = textoNormalizado.split(/\s+/).filter(t => t.length > 0);
 
-        console.log(`🔍 [BÚSQUEDA INTELIGENTE] Buscando con ${terminos.length} término(s):`, terminos);
+            console.log(`🔍 [BÚSQUEDA INTELIGENTE] Buscando con ${terminos.length} término(s):`, terminos);
 
-        if (terminos.length > 0) {
-            resultados = resultados.filter(art => {
-                const bolsaBusqueda = normalizarTexto(window.obtenerTextoBusquedaArticulo(art));
-                return terminos.every(termino => bolsaBusqueda.includes(termino));
-            });
+            if (terminos.length > 0) {
+                resultados = resultados.filter(art => {
+                    const bolsaBusqueda = normalizarTexto(window.obtenerTextoBusquedaArticulo(art));
+                    return terminos.every(termino => bolsaBusqueda.includes(termino));
+                });
 
-            console.log(`🔍 [BÚSQUEDA INTELIGENTE] Resultados encontrados: ${resultados.length}`);
+                console.log(`🔍 [BÚSQUEDA INTELIGENTE] Resultados encontrados: ${resultados.length}`);
+            }
         }
     }
 

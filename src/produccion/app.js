@@ -1883,6 +1883,16 @@ httpServer.listen(PORT, () => {
             console.warn('⚠️ [STARTUP-MODO-ABASTECIMIENTO] Advertencia al verificar modo_abastecimiento:', errModo.message);
         });
 
+    // Sincronización bidireccional no_producido_por_lambda (fast-path read-only + triggers idempotentes)
+    const { asegurarSyncNoProducidoPorLambda } = require('../shared/syncNoProducidoHelper');
+    asegurarSyncNoProducidoPorLambda(db)
+        .then(resSync => {
+            console.log('✅ [STARTUP-SYNC-NO-PROD] Triggers y alineación verificados:', JSON.stringify(resSync));
+        })
+        .catch(errSync => {
+            console.warn('⚠️ [STARTUP-SYNC-NO-PROD] Advertencia al verificar sincronización no_producido_por_lambda:', errSync.message);
+        });
+
     // Ampliación idempotente del CHECK constraint de Mantenimiento para tipo_movimiento 'DESCARTE'
     // + Tabla de motivos de descarte, columnas de costo snapshot y backfill valorizado
     const { asegurarCheckDescarteMantenimiento } = require('./migrations/asegurarCheckDescarteMantenimiento');

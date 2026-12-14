@@ -1074,11 +1074,15 @@ function normalizarTextoBusqueda(texto) {
         .replace(/[\u0300-\u036f]/g, '');
 }
 
-// Motor de Búsqueda Universal LAMDA (Regla 3: 9 campos estáticos + propiedades_dinamicas)
+// Motor de Búsqueda Universal LAMDA (Regla 3: campos estáticos + propiedades_dinamicas limpias)
 if (typeof window.obtenerTextoBusquedaArticulo !== 'function') {
     window.obtenerTextoBusquedaArticulo = function (art) {
         if (!art) return '';
-        const camposEstaticos = [
+        if (window.LamdaBusqueda && typeof window.LamdaBusqueda.construirTextoBusquedaArticulo === 'function') {
+            return window.LamdaBusqueda.construirTextoBusquedaArticulo(art);
+        }
+
+        const tokens = [
             art.codigo || art.numero || art.articulo_numero,
             art.descripcion || art.nombre || art.nombre_legacy || art.descripcion_generada,
             art.codigo_barras,
@@ -1088,16 +1092,28 @@ if (typeof window.obtenerTextoBusquedaArticulo !== 'function') {
             art.marca,
             art.proveedor,
             art.presentacion
-        ].filter(Boolean).join(' ');
+        ].filter(Boolean);
 
-        let camposDinamicos = '';
-        if (art.propiedades_dinamicas && typeof art.propiedades_dinamicas === 'object') {
-            camposDinamicos = Object.values(art.propiedades_dinamicas)
-                .map(v => (v && typeof v === 'object') ? (v.valor || v.texto || v.nombre || JSON.stringify(v)) : v)
-                .filter(Boolean)
-                .join(' ');
+        let pd = art.propiedades_dinamicas;
+        if (typeof pd === 'string') {
+            try { pd = JSON.parse(pd); } catch (_) { pd = null; }
         }
-        return normalizarTextoBusqueda(`${camposEstaticos} ${camposDinamicos}`);
+        if (pd && typeof pd === 'object') {
+            if (pd.articulo_principal) tokens.push(pd.articulo_principal);
+            if (pd.familia_nombre) tokens.push(pd.familia_nombre);
+            if (pd.abreviatura_familia) tokens.push(pd.abreviatura_familia);
+            if (pd.posiciones && typeof pd.posiciones === 'object') {
+                Object.values(pd.posiciones).forEach(pos => {
+                    if (pos && typeof pos === 'object') {
+                        if (pos.valor) tokens.push(pos.valor);
+                        if (pos.abreviatura) tokens.push(pos.abreviatura);
+                    } else if (typeof pos === 'string' && pos.trim() !== '') {
+                        tokens.push(pos);
+                    }
+                });
+            }
+        }
+        return normalizarTextoBusqueda(tokens.join(' '));
     };
 }
 

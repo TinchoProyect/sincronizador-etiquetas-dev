@@ -8,7 +8,10 @@ if (typeof window.obtenerTextoBusquedaArticulo !== 'function') {
     window.obtenerTextoBusquedaArticulo = function (art) {
         if (!art) return '';
         if (art.busqueda_texto) return String(art.busqueda_texto);
-        const estaticos = [
+        if (window.LamdaBusqueda && typeof window.LamdaBusqueda.construirTextoBusquedaArticulo === 'function') {
+            return window.LamdaBusqueda.construirTextoBusquedaArticulo(art);
+        }
+        const tokens = [
             art.articulo_id,
             art.codigo_visible,
             art.nomenclatura,
@@ -23,16 +26,30 @@ if (typeof window.obtenerTextoBusquedaArticulo !== 'function') {
             art.sub_sub_categoria,
             art.sub_sub_sub_categoria,
             art.ultimo_lote?.lote_id_supabase
-        ]
-            .filter(Boolean)
-            .join(' ');
-        let dinamicos = '';
-        if (art.propiedades_dinamicas && typeof art.propiedades_dinamicas === 'object') {
-            dinamicos = Object.values(art.propiedades_dinamicas)
-                .map(v => (typeof v === 'object' && v !== null ? (v.texto || v.valor || JSON.stringify(v)) : String(v || '')))
-                .join(' ');
+        ].filter(Boolean);
+
+        let pd = art.propiedades_dinamicas;
+        if (typeof pd === 'string') {
+            try { pd = JSON.parse(pd); } catch (_) { pd = null; }
         }
-        return `${estaticos} ${dinamicos}`
+        if (pd && typeof pd === 'object') {
+            if (pd.articulo_principal) tokens.push(pd.articulo_principal);
+            if (pd.familia_nombre) tokens.push(pd.familia_nombre);
+            if (pd.abreviatura_familia) tokens.push(pd.abreviatura_familia);
+            if (pd.posiciones && typeof pd.posiciones === 'object') {
+                Object.values(pd.posiciones).forEach(pos => {
+                    if (pos && typeof pos === 'object') {
+                        if (pos.valor) tokens.push(pos.valor);
+                        if (pos.texto) tokens.push(pos.texto);
+                        if (pos.abreviatura) tokens.push(pos.abreviatura);
+                    } else if (typeof pos === 'string' && pos.trim() !== '') {
+                        tokens.push(pos);
+                    }
+                });
+            }
+        }
+        return tokens
+            .join(' ')
             .toLowerCase()
             .normalize('NFD')
             .replace(/[\u0300-\u036f]/g, '');

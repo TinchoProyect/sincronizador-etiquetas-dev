@@ -35,12 +35,14 @@ async function obtenerArticulos(tipoCarro = null, codigoBarras = null) {
                 a.nombre as nombre_legacy,
                 ba.descripcion_generada,
                 ba.familia_id,
+                bf.nombre as familia_nombre,
+                bf.abreviatura as familia_abreviatura,
                 ba.propiedades_dinamicas,
                 a.codigo_barras,
                 COALESCE(src.stock_consolidado, 0) as stock_consolidado,
                 COALESCE(src.no_producido_por_lambda, false) as no_producido_por_lambda,
                 COALESCE(src.solo_produccion_externa, false) as solo_produccion_externa,
-                src.kilos_unidad,
+                COALESCE(NULLIF(ba.kilos_unidad, 0), src.kilos_unidad) as kilos_unidad,
                 -- Clasificadores deterministas para Línea 3 (Artículos Puente / Mixes a Granel)
                 EXISTS (
                     SELECT 1 FROM public.recetas r2
@@ -80,6 +82,7 @@ async function obtenerArticulos(tipoCarro = null, codigoBarras = null) {
             FROM public.articulos a
             LEFT JOIN public.stock_real_consolidado src ON src.articulo_numero = a.numero
             LEFT JOIN public.bunker_articulos ba ON ba.articulo_id = a.numero
+            LEFT JOIN public.bunker_familias bf ON bf.id = ba.familia_id
             LEFT JOIN LATERAL (
                 SELECT
                     ra.articulo_numero AS articulo_base_codigo,
@@ -167,6 +170,7 @@ async function buscarArticuloPorCodigo(codigoBarras) {
             FROM public.articulos a
             LEFT JOIN public.stock_real_consolidado src ON src.articulo_numero = a.numero
             LEFT JOIN public.bunker_articulos ba ON ba.articulo_id = a.numero
+            LEFT JOIN public.bunker_familias bf ON bf.id = ba.familia_id
             WHERE (a.codigo_barras = $1 OR a.numero = $1)
         `;
         
@@ -191,47 +195,68 @@ async function buscarArticuloPorCodigo(codigoBarras) {
  * @returns {Promise<Object>} Resultado de la actualización
  */
 async function actualizarProduccionLambda(articuloNumero, noProducidoPorLambda) {
+    const client = await pool.connect();
     try {
         console.log('Actualizando producción LAMBDA para artículo:', articuloNumero, 'Valor:', noProducidoPorLambda);
-        
-        // Verificar que el artículo existe
+
+        await client.query('BEGIN');
+
+        // Verificar que el artículo existe (case-insensitive / trimmed)
         const checkQuery = `
             SELECT articulo_numero 
             FROM public.stock_real_consolidado 
-            WHERE articulo_numero = $1
+            WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))
+            LIMIT 1
         `;
-        const checkResult = await pool.query(checkQuery, [articuloNumero]);
-        
+        const checkResult = await client.query(checkQuery, [articuloNumero]);
+
         if (checkResult.rows.length === 0) {
             // Si no existe en stock_real_consolidado, crear el registro
             const insertQuery = `
-                INSERT INTO public.stock_real_consolidado (articulo_numero, no_producido_por_lambda)
-                VALUES ($1, $2)
+                INSERT INTO public.stock_real_consolidado (articulo_numero, no_producido_por_lambda, ultima_actualizacion)
+                VALUES ($1, $2, NOW())
                 ON CONFLICT (articulo_numero) 
-                DO UPDATE SET no_producido_por_lambda = $2
+                DO UPDATE SET no_producido_por_lambda = $2,
+                              ultima_actualizacion = NOW()
             `;
-            await pool.query(insertQuery, [articuloNumero, noProducidoPorLambda]);
+            await client.query(insertQuery, [articuloNumero, noProducidoPorLambda]);
         } else {
             // Actualizar el campo existente
             const updateQuery = `
                 UPDATE public.stock_real_consolidado 
-                SET no_producido_por_lambda = $1
-                WHERE articulo_numero = $2
+                SET no_producido_por_lambda = $1,
+                    ultima_actualizacion = NOW()
+                WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))
             `;
-            await pool.query(updateQuery, [noProducidoPorLambda, articuloNumero]);
+            await client.query(updateQuery, [noProducidoPorLambda, articuloNumero]);
         }
+
+        // Sincronizar explícitamente en bunker_articulos si existe
+        const bunkerRes = await client.query(
+            `UPDATE public.bunker_articulos
+             SET no_producido_por_lambda = $1,
+                 updated_at = NOW()
+             WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($2))`,
+            [noProducidoPorLambda, articuloNumero]
+        );
+
+        await client.query('COMMIT');
 
         console.log('Campo actualizado correctamente');
         return { 
             success: true, 
             message: 'Campo actualizado correctamente',
             articulo_numero: articuloNumero,
-            no_producido_por_lambda: noProducidoPorLambda
+            no_producido_por_lambda: noProducidoPorLambda,
+            sincronizado_bunker: bunkerRes.rowCount > 0
         };
 
     } catch (error) {
+        try { await client.query('ROLLBACK'); } catch (_) {}
         console.error('Error al actualizar campo de producción:', error);
         throw new Error(`Error al actualizar campo de producción: ${error.message}`);
+    } finally {
+        client.release();
     }
 }
 

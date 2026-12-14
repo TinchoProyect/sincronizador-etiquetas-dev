@@ -371,6 +371,9 @@ let timeoutConsolidado = null;
 
 window.obtenerTextoBusquedaArticulo = function(art) {
     if (!art) return '';
+    if (window.LamdaBusqueda && typeof window.LamdaBusqueda.construirTextoBusquedaArticulo === 'function') {
+        return window.LamdaBusqueda.construirTextoBusquedaArticulo(art);
+    }
 
     const tokens = [];
 
@@ -398,7 +401,7 @@ window.obtenerTextoBusquedaArticulo = function(art) {
     if (art.sub_rubro) tokens.push(art.sub_rubro);
     if (art.articulo_principal_nombre) tokens.push(art.articulo_principal_nombre);
 
-    // 4. Atributos descriptivos completos (incluyendo silenciosos, abreviaturas y posiciones)
+    // 4. Atributos descriptivos completos (incluyendo silenciosos, abreviaturas y posiciones, sin ejes)
     let pd = art.propiedades_dinamicas;
     if (typeof pd === 'string') {
         try { pd = JSON.parse(pd); } catch (e) {}
@@ -407,11 +410,11 @@ window.obtenerTextoBusquedaArticulo = function(art) {
     if (pd && typeof pd === 'object') {
         if (pd.articulo_principal) tokens.push(pd.articulo_principal);
         if (pd.familia_nombre) tokens.push(pd.familia_nombre);
+        if (pd.abreviatura_familia) tokens.push(pd.abreviatura_familia);
         if (pd.posiciones && typeof pd.posiciones === 'object') {
             Object.values(pd.posiciones).forEach(pos => {
                 if (pos && pos.valor) tokens.push(pos.valor);
                 if (pos && pos.abreviatura) tokens.push(pos.abreviatura);
-                if (pos && pos.eje) tokens.push(pos.eje);
             });
         }
     }

@@ -836,6 +836,9 @@ const server = app.listen(PORT, '0.0.0.0', () => {
             const { asegurarEsquemaLotesEnvioCC } = require('./services/lotesEnvioSaldoService');
             const resLotes = await asegurarEsquemaLotesEnvioCC(logisticaDbPool);
             console.log('[LOGISTICA] ✅ Esquema Lotes Envío CC verificado:', JSON.stringify(resLotes));
+            const { asegurarSyncNoProducidoPorLambda } = require('../shared/syncNoProducidoHelper');
+            const resSyncNoProd = await asegurarSyncNoProducidoPorLambda(logisticaDbPool);
+            console.log('[LOGISTICA] ✅ Sincronización no_producido_por_lambda verificada:', JSON.stringify(resSyncNoProd));
         } catch (err) {
             console.warn('[LOGISTICA] ⚠️ Aviso asegurando tablas/jerarquía inicial Búnker:', err.message);
         }

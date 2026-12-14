@@ -656,7 +656,7 @@ class BunkerService {
                      pack_hijo_codigo = $7, 
                      pack_unidades = $8, 
                      ultima_actualizacion = NOW()
-                 WHERE articulo_numero = $9`,
+                 WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($9))`,
                 [descLegacy, codigo_barras, noProducidoVal, soloExternaVal, kilosVal, es_pack || false, pack_hijo_codigo || null, parseInt(pack_unidades) || 1, articulo_id]
             );
             
@@ -1352,6 +1352,16 @@ class BunkerService {
                 tarifaColabIdDb
             ]);
 
+            if (no_producido_por_lambda !== undefined && no_producido_por_lambda !== null) {
+                await client.query(
+                    `UPDATE public.stock_real_consolidado
+                     SET no_producido_por_lambda = $2,
+                         ultima_actualizacion = NOW()
+                     WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))`,
+                    [articulo_id, Boolean(no_producido_por_lambda)]
+                );
+            }
+
             // Auto-poblar de forma orgánica el Diccionario Maestro con salvaguarda de SAVEPOINT
             try {
                 await client.query('SAVEPOINT auto_poblado_savepoint');
@@ -1837,9 +1847,10 @@ class BunkerService {
                          codigo_barras = COALESCE(NULLIF(codigo_barras, ''), $3),
                          kilos_unidad = COALESCE(NULLIF(kilos_unidad, 0), $4),
                          es_combo = $5,
+                         no_producido_por_lambda = $6,
                          ultima_actualizacion = NOW()
                      WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))`,
-                    [sku, descripcionGenerada, codigoBarras, kilosUnidad, esCombo]
+                    [sku, descripcionGenerada, codigoBarras, kilosUnidad, esCombo, noProd]
                 );
             }
 
