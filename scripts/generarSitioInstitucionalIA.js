@@ -308,6 +308,7 @@ function generarHtmlInstitucional(articulos, rubros) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="facebook-domain-verification" content="q6l4hs6buyz1jjfrirf264udnv4ahr" />
     <title>LAMDA | Mayorista y Proveedor de Frutos Secos, Semillas y Alimentos Saludables en La Plata</title>
     <meta name="description" content="Proveedor mayorista de frutos secos, semillas, cereales, legumbres, especias, harinas y mezclas propias en La Plata y Gran La Plata. Abastecimiento para dietéticas, comercios, heladerías, panaderías y gastronomía con reparto propio, cuentas claras y entregas previsibles.">
     <meta name="keywords" content="frutos secos La Plata mayorista, frutos secos mayorista semillas proveedor La Plata, proveedor frutos secos La Plata, semillas por mayor La Plata, distribuidora mayorista frutos secos La Plata, proveedor dietéticas La Plata, cereales legumbres por mayor La Plata, LAMDA La Plata">
