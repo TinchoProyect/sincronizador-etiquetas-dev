@@ -150,17 +150,24 @@ function construirMensajeComprobantesMultiCC({
     return 'Adjuntamos los comprobantes de su Cuenta Corriente.\nMuchas gracias.';
 }
 
-function construirMensajeResumenCC({ esChequeReciente = false, incluyePoliticas = false } = {}) {
+function construirMensajeResumenCC({ esChequeReciente = false, incluyePoliticas = false, saldoTexto = '' } = {}) {
+    let opening = 'Resumen actualizado de Cuenta Corriente.';
+    let closing = 'Gracias por elegirnos.';
+
     if (esChequeReciente && incluyePoliticas) {
-        return 'Adjuntamos comprobante de cheque, resumen actualizado de Cuenta Corriente y Políticas de Financiación.\nGracias por elegirnos.';
+        opening = 'Adjuntamos comprobante de cheque, resumen actualizado de Cuenta Corriente y Políticas de Financiación.';
+    } else if (esChequeReciente) {
+        opening = 'Adjuntamos comprobante de cheque y resumen actualizado de Cuenta Corriente.';
+        closing = 'Muchas gracias.';
+    } else if (incluyePoliticas) {
+        opening = 'Resumen actualizado de Cuenta Corriente y Políticas de Financiación.';
     }
-    if (esChequeReciente) {
-        return 'Adjuntamos comprobante de cheque y resumen actualizado de Cuenta Corriente.\nMuchas gracias.';
+
+    const saldoClean = String(saldoTexto || '').trim();
+    if (saldoClean) {
+        return `${opening}\nSaldo total: ${saldoClean}\n${closing}`;
     }
-    if (incluyePoliticas) {
-        return 'Resumen actualizado de Cuenta Corriente y Políticas de Financiación.\nGracias por elegirnos.';
-    }
-    return 'Resumen actualizado de Cuenta Corriente.\nGracias por elegirnos.';
+    return `${opening}\n${closing}`;
 }
 
 function construirMensajePresupuesto({ numero = '', esPedido = false } = {}) {

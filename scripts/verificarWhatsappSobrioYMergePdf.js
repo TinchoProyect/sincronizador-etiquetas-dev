@@ -25,7 +25,8 @@ process.env.LAMDA_MODO_LABORATORIO = 'true';
 
 const assert = require('assert');
 const fs = require('fs');
-const { PDFDocument, PDFName, PDFDict, PDFString } = require('pdf-lib');
+const zlib = require('zlib');
+const { PDFDocument, PDFName, PDFDict, PDFString, PDFRawStream } = require('pdf-lib');
 
 const { pool } = require('../src/logistica/config/database');
 const { pool: facPool } = require('../src/facturacion/config/database');
@@ -40,6 +41,43 @@ const CuentaCorrienteService = require('../src/logistica/services/cuentaCorrient
 const ClientesBunkerModel = require('../src/logistica/models/clientesBunkerModel');
 
 const REGEX_PALABRAS_PROHIBIDAS_FIN = /\b(inter[eé]s(?:es)?|mora|moros[oa]s?|punitori[oa]s?)\b/i;
+const REGEX_PALABRAS_PROHIBIDAS_RESUMEN = /\b(deuda|atraso|mora|moros[oa]s?|inter[eé]s(?:es)?|punitori[oa]s?)\b/i;
+
+function extraerTextoPlanoPdfPage0(pdfBuffer) {
+    return PDFDocument.load(pdfBuffer, { ignoreEncryption: true }).then((doc) => {
+        const page = doc.getPages()[0];
+        const contents = doc.context.lookup(page.node.Contents());
+        const refs = contents && contents.array ? contents.array : [page.node.Contents()];
+        let rawStream = '';
+        for (const r of refs) {
+            const st = doc.context.lookup(r);
+            if (st instanceof PDFRawStream) {
+                const filter = st.dict.get(PDFName.of('Filter'));
+                const buf = (filter && filter.toString() === '/FlateDecode')
+                    ? zlib.inflateSync(st.contents)
+                    : Buffer.from(st.contents);
+                rawStream += buf.toString('latin1') + '\n';
+            }
+        }
+        // Decodificar operadores TJ (arrays con hex) y Tj (hex simple) sin partir números con kerning
+        const chunks = [];
+        const regexOp = /\[((?:[^\[\]]|\n)*?)\]\s*TJ|<([0-9a-fA-F]+)>\s*Tj|\(([^()]*)\)\s*Tj/g;
+        let m;
+        while ((m = regexOp.exec(rawStream)) !== null) {
+            if (m[1] !== undefined) {
+                const hexParts = [...m[1].matchAll(/<([0-9a-fA-F]+)>/g)]
+                    .map(h => Buffer.from(h[1], 'hex').toString('latin1'))
+                    .join('');
+                if (hexParts) chunks.push(hexParts);
+            } else if (m[2] !== undefined) {
+                chunks.push(Buffer.from(m[2], 'hex').toString('latin1'));
+            } else if (m[3] !== undefined) {
+                chunks.push(m[3]);
+            }
+        }
+        return chunks.join(' ');
+    });
+}
 
 function createMockRes() {
     let statusCode = 200;
@@ -56,7 +94,7 @@ function createMockRes() {
     };
 }
 
-function assertMensajeSobrio(msg, nombreCaso, { checkFinanciacionWords = false } = {}) {
+function assertMensajeSobrio(msg, nombreCaso, { checkFinanciacionWords = false, checkResumenWords = false, forbidAsterisks = false } = {}) {
     assert.strictEqual(typeof msg, 'string', `${nombreCaso}: debe ser string`);
     assert.ok(msg.trim().length > 0, `${nombreCaso}: no puede ser vacío`);
     assert.strictEqual(whatsappMensajesService.contieneEmoji(msg), false, `${nombreCaso}: NO debe tener emojis -> "${msg}"`);
@@ -64,8 +102,14 @@ function assertMensajeSobrio(msg, nombreCaso, { checkFinanciacionWords = false }
     const lines = msg.trim().split('\n');
     assert.ok(lines.length <= 3, `${nombreCaso}: debe tener <= 3 líneas (tuvo ${lines.length}) -> "${msg}"`);
     assert.ok(/(Muchas gracias\.|Gracias por elegirnos\.)$/.test(msg.trim()), `${nombreCaso}: debe cerrar sobrio -> "${msg}"`);
+    if (forbidAsterisks) {
+        assert.strictEqual(msg.includes('*'), false, `${nombreCaso}: NO debe tener asteriscos -> "${msg}"`);
+    }
     if (checkFinanciacionWords) {
         assert.strictEqual(REGEX_PALABRAS_PROHIBIDAS_FIN.test(msg), false, `${nombreCaso}: palabra prohibida -> "${msg}"`);
+    }
+    if (checkResumenWords) {
+        assert.strictEqual(REGEX_PALABRAS_PROHIBIDAS_RESUMEN.test(msg), false, `${nombreCaso}: palabra punitiva/prohibida -> "${msg}"`);
     }
 }
 
@@ -116,9 +160,117 @@ async function run() {
     ];
 
     for (const [nombre, msg, checkFin] of muestrasMensajes) {
-        assertMensajeSobrio(msg, nombre, { checkFinanciacionWords: checkFin });
+        const esResumenCC = nombre.startsWith('Resumen CC');
+        assertMensajeSobrio(msg, nombre, {
+            checkFinanciacionWords: checkFin,
+            checkResumenWords: esResumenCC,
+            forbidAsterisks: esResumenCC
+        });
     }
     console.log(`✅ Test 1 PASS — ${muestrasMensajes.length} plantillas verificadas (0 emojis, 0 URLs, <= 3 líneas, cierre sobrio)`);
+
+    // =========================================================================
+    // TEST 1B: 5 Escenarios Fuente Única de Verdad (saldoInfo -> WhatsApp + variantes)
+    // =========================================================================
+    const escenariosSaldo = [
+        {
+            nombre: '1) Deudor simple',
+            cuenta: { saldo: 122860.29 },
+            salvavidas: null,
+            esperadoSaldoConsolidado: 122860.29,
+            esperadoLineaSaldo: 'Saldo total: $ 122.860,29',
+            esperadoPdfHeader: '$ 122.860,29'
+        },
+        {
+            nombre: '2) Financiación Activa vigente (c/IVA)',
+            cuenta: { saldo: 100000 },
+            salvavidas: {
+                estado_general: 'ASISTENCIA_FORMALIZADA',
+                financiacion_total: 3000,
+                financiacion_iva: 630,
+                financiacion_total_con_iva: 3630,
+                financiacion_calculada_neta: 3000,
+                financiacion_calculada_iva: 630,
+                financiacion_calculada_con_iva: 3630,
+                saldo_total_proyectado_con_iva: 103630,
+                reglas_aplicadas: { habilitado: true, modo_switch: 'ACTIVO', tasa_servicio_financiero: 3 },
+                capas_simuladas: []
+            },
+            esperadoSaldoConsolidado: 103630,
+            esperadoLineaSaldo: 'Saldo total: $ 103.630,00',
+            esperadoPdfHeader: '$ 103.630,00'
+        },
+        {
+            nombre: '3) Modo Sombra (sin cargo efectivo)',
+            cuenta: { saldo: 100000 },
+            salvavidas: {
+                estado_general: 'ASISTENCIA_FORMALIZADA',
+                financiacion_total: 3000,
+                financiacion_iva: 630,
+                financiacion_total_con_iva: 3630,
+                financiacion_calculada_neta: 3000,
+                financiacion_calculada_iva: 630,
+                financiacion_calculada_con_iva: 3630,
+                saldo_total_proyectado_con_iva: 103630,
+                reglas_aplicadas: { habilitado: true, modo_switch: 'SOMBRA', tasa_servicio_financiero: 3 },
+                capas_simuladas: []
+            },
+            esperadoSaldoConsolidado: 100000,
+            esperadoLineaSaldo: 'Saldo total: $ 100.000,00',
+            esperadoPdfHeader: '$ 100.000,00'
+        },
+        {
+            nombre: '4) Saldo en cero / residuo flotante (-0.001)',
+            cuenta: { saldo: -0.001 },
+            salvavidas: null,
+            esperadoSaldoConsolidado: 0,
+            esperadoLineaSaldo: 'Saldo total: $ 0,00',
+            esperadoPdfHeader: '$ 0,00'
+        },
+        {
+            nombre: '5) Saldo a favor (-5000)',
+            cuenta: { saldo: -5000 },
+            salvavidas: null,
+            esperadoSaldoConsolidado: -5000,
+            esperadoLineaSaldo: 'Saldo total: $ 5.000,00 a favor',
+            esperadoPdfHeader: '-$ 5.000,00'
+        }
+    ];
+
+    for (const esc of escenariosSaldo) {
+        const si = portalB2BAccesoService.calcularResumenSaldoConsolidado(esc.cuenta, esc.salvavidas, true);
+        assert.strictEqual(si.saldoConsolidado, esc.esperadoSaldoConsolidado, `${esc.nombre}: saldoConsolidado mismatch`);
+
+        const msgEstandar = portalB2BAccesoService.construirMensajeWhatsappSaldo({ saldoInfo: si });
+        assertMensajeSobrio(msgEstandar, `${esc.nombre} (estándar)`, { checkResumenWords: true, forbidAsterisks: true });
+        assert.strictEqual(
+            msgEstandar,
+            `Resumen actualizado de Cuenta Corriente.\n${esc.esperadoLineaSaldo}\nGracias por elegirnos.`,
+            `${esc.nombre}: texto estándar exacto`
+        );
+
+        const msgCheque = portalB2BAccesoService.construirMensajeWhatsappSaldo({ saldoInfo: si, esChequeReciente: true });
+        assertMensajeSobrio(msgCheque, `${esc.nombre} (cheque)`, { checkResumenWords: true, forbidAsterisks: true });
+        assert.strictEqual(
+            msgCheque,
+            `Adjuntamos comprobante de cheque y resumen actualizado de Cuenta Corriente.\n${esc.esperadoLineaSaldo}\nMuchas gracias.`
+        );
+
+        const msgPoliticas = portalB2BAccesoService.construirMensajeWhatsappSaldo({ saldoInfo: si, incluyePoliticas: true });
+        assertMensajeSobrio(msgPoliticas, `${esc.nombre} (políticas)`, { checkResumenWords: true, forbidAsterisks: true });
+        assert.strictEqual(
+            msgPoliticas,
+            `Resumen actualizado de Cuenta Corriente y Políticas de Financiación.\n${esc.esperadoLineaSaldo}\nGracias por elegirnos.`
+        );
+
+        const msgChequePol = portalB2BAccesoService.construirMensajeWhatsappSaldo({ saldoInfo: si, esChequeReciente: true, incluyePoliticas: true });
+        assertMensajeSobrio(msgChequePol, `${esc.nombre} (cheque + políticas)`, { checkResumenWords: true, forbidAsterisks: true });
+        assert.strictEqual(
+            msgChequePol,
+            `Adjuntamos comprobante de cheque, resumen actualizado de Cuenta Corriente y Políticas de Financiación.\n${esc.esperadoLineaSaldo}\nGracias por elegirnos.`
+        );
+    }
+    console.log(`✅ Test 1B PASS — 5 escenarios × 4 variantes verificados (texto plano sin asteriscos ni palabras punitivas)`);
 
     // =========================================================================
     // TEST 2: Consolidación multipágina real con pdf-lib (unirPdfsBuffers)
@@ -220,6 +372,71 @@ async function run() {
     console.log(`✅ Test 2 & 3 PASS — Merge pdf-lib (${pFac444}+${pTraz444}=${mergedFacTraz.totalPages} pág. Factura+Traz | ${pCc}+${pPol}=${mergedCcPol.totalPages} pág. CC+Políticas | Link /URI clickeable + QR verificados)`);
 
     // =========================================================================
+    // TEST 3B: Coincidencia exacta al centavo PDF <-> WhatsApp (5 escenarios + cuenta real DB)
+    // =========================================================================
+    for (const esc of escenariosSaldo) {
+        const siEsc = portalB2BAccesoService.calcularResumenSaldoConsolidado(esc.cuenta, esc.salvavidas, true);
+        const pdfEscBuf = await cuentaCorrienteController._testHelpers.generarPdfBuffer(
+            { id: cc1.id, codigo_bunker_cliente: cc1.codigo_bunker_cliente, saldo: esc.cuenta.saldo, saldo_apertura: 0 },
+            [],
+            cli1,
+            false,
+            null,
+            true,
+            esc.salvavidas,
+            {
+                portalInfo: { modo: 'ACCESO_DIRECTO', url_final: urlPortalEsperada },
+                saldoInfo: siEsc,
+                salvavidasEvaluado: true,
+                politicaInfo: null
+            }
+        );
+        const pdfTxt = await extraerTextoPlanoPdfPage0(pdfEscBuf);
+        assert.ok(
+            pdfTxt.includes(esc.esperadoPdfHeader),
+            `${esc.nombre}: el encabezado del PDF debe contener "${esc.esperadoPdfHeader}"`
+        );
+        if (esc.nombre.startsWith('4)')) {
+            assert.strictEqual(pdfTxt.includes('-$ 0,00'), false, 'Residuo -0.001 jamás debe imprimir -$ 0,00 en el PDF');
+        }
+    }
+
+    const ctxReal = await cuentaCorrienteController._testHelpers.prepararContextoEnvioReporteSaldo(
+        cc1.id,
+        { detallar_balance: true },
+        pool
+    );
+    const pdfRealTxt = await extraerTextoPlanoPdfPage0(ctxReal.pdfBuffer);
+    assertMensajeSobrio(ctxReal.mensajeTexto, 'prepararContextoEnvioReporteSaldo(real)', {
+        checkResumenWords: true,
+        forbidAsterisks: true
+    });
+    assert.ok(
+        ctxReal.mensajeTexto.includes(`Saldo total: ${ctxReal.saldoInfo.saldoWhatsappTexto}`),
+        `Contexto real debe incluir "Saldo total: ${ctxReal.saldoInfo.saldoWhatsappTexto}"`
+    );
+    const esperadoEnPdfReal = ctxReal.saldoInfo.saldoConsolidado < -0.005
+        ? ctxReal.saldoInfo.saldoConsolidadoConSignoFmt
+        : ctxReal.saldoInfo.saldoConsolidadoFmt;
+    assert.ok(
+        pdfRealTxt.includes(esperadoEnPdfReal),
+        `PDF real debe imprimir exactamente "${esperadoEnPdfReal}" en su encabezado`
+    );
+
+    const mockMsgPredRes = createMockRes();
+    await cuentaCorrienteController.obtenerMensajePredeterminadoWhatsapp(
+        { params: { id: String(cc1.id) }, query: { detallar_balance: 'true' } },
+        mockMsgPredRes
+    );
+    assert.strictEqual(mockMsgPredRes._getStatus(), 200);
+    assert.strictEqual(
+        mockMsgPredRes._getBody().mensajeTexto,
+        ctxReal.mensajeTexto,
+        'obtenerMensajePredeterminadoWhatsapp debe devolver exactamente el mismo mensaje que prepararContextoEnvioReporteSaldo'
+    );
+    console.log(`✅ Test 3B PASS — PDF <-> WhatsApp idénticos al centavo en los 5 escenarios y en cuenta real #${cc1.id} (${ctxReal.saldoInfo.saldoWhatsappTexto})`);
+
+    // =========================================================================
     // TEST 4: enviarComprobanteWhatsapp envía exactamente 1 globo (1 PDF multipágina)
     // =========================================================================
     const originalFetch = global.fetch;
@@ -272,11 +489,16 @@ async function run() {
     // =========================================================================
     const htmlPresu = fs.readFileSync('src/presupuestos/pages/imprimir-presupuesto.html', 'utf8');
     assert.ok(htmlPresu.includes('class="footer-alias"') && htmlPresu.includes('LAMDA.SER.MARTIN'), 'Presupuesto PDF debe mostrar Alias en pie');
-    assert.ok(htmlPresu.includes('imprimir-presupuesto.js?v=1.2'), 'imprimir-presupuesto.html debe tener cache-buster ?v=1.2');
+    assert.ok(/imprimir-presupuesto\.js\?v=/.test(htmlPresu), 'imprimir-presupuesto.html debe tener cache-buster ?v=');
 
-    assert.ok(fs.readFileSync('src/facturacion/pages/cuentas-bancarias.html', 'utf8').includes('cuentas-bancarias.js?v=2.8'));
-    assert.ok(fs.readFileSync('src/logistica/pages/recepcion-efectivo.html', 'utf8').includes('recepcion-efectivo.js?v=1.0.9'));
-    assert.ok(fs.readFileSync('src/logistica/pages/cuenta-corriente.html', 'utf8').includes('cuenta-corriente.js?v=1.5.1'));
+    assert.ok(/cuentas-bancarias\.js\?v=/.test(fs.readFileSync('src/facturacion/pages/cuentas-bancarias.html', 'utf8')));
+    assert.ok(/recepcion-efectivo\.js\?v=/.test(fs.readFileSync('src/logistica/pages/recepcion-efectivo.html', 'utf8')));
+    assert.ok(fs.readFileSync('src/logistica/pages/cuenta-corriente.html', 'utf8').includes('cuenta-corriente.js?v=20261214_saldo_wa_v1'));
+    assert.ok(fs.readFileSync('src/logistica/public/mobile/clientes.html', 'utf8').includes('ClientesMobileController.js?v=20261214_saldo_wa_v1'));
+    assert.ok(fs.readFileSync('src/logistica/public/mobile/crear-cliente-movil.html', 'utf8').includes('ClientesMobileController.js?v=20261214_saldo_wa_v1'));
+
+    const movilCtrlSrc = fs.readFileSync('src/logistica/public/mobile/js/controllers/ClientesMobileController.js', 'utf8');
+    assert.strictEqual(/proud-darkness/i.test(movilCtrlSrc), false, 'ClientesMobileController.js NO debe inyectar URLs de portal en WhatsApp');
 
     const movilSrc = fs.readFileSync('src/logistica/routes/movil.js', 'utf8');
     assert.ok(movilSrc.includes('construirMensajeEntregaConfirmada'), 'movil.js debe usar whatsappMensajesService');

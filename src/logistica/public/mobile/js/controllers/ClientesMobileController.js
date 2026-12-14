@@ -2166,15 +2166,13 @@ const ClientesMobileController = {
                 </div>
             `;
 
-            // Mensaje predeterminado base
+            // Mensaje predeterminado base (sobrio, sin emojis ni URLs, alineado al centavo con PDF)
+            const saldoMobNorm = Math.abs(Number(totalConsolidadoReal) || 0) < 0.005 ? 0 : Number(totalConsolidadoReal);
+            const saldoMobFmt = this.formatearMonedaMobile(Math.abs(saldoMobNorm)).replace(/\u00A0/g, ' ');
+            const saldoMobTexto = saldoMobNorm < -0.005 ? `${saldoMobFmt} a favor` : saldoMobFmt;
             let baseWaMsg = (msgRes && msgRes.success && msgRes.mensajeTexto)
-                ? msgRes.mensajeTexto.replace('[SALDO_PLACEHOLDER]', this.formatearMonedaMobile(totalConsolidadoReal))
-                : (
-                    `Hola *${c.cliente_nombre || 'Cliente'}*, te compartimos el resumen actualizado de tu Cuenta Corriente en *LAMDA*:\n\n` +
-                    `💳 *Saldo Total Consolidado: ${this.formatearMonedaMobile(totalConsolidadoReal)}*\n` +
-                    (tieneSalvavidasActivo ? `_(Capital comprobantes: ${this.formatearMonedaMobile(saldoContable)} + Salvavidas 3% + IVA: ${this.formatearMonedaMobile(interesTotalConIva)})_\n` : '') +
-                    `\n🔗 *Portal de Pedidos y Cuenta Corriente:*\nhttps://proud-darkness-ac3d.miserrano75.workers.dev`
-                );
+                ? msgRes.mensajeTexto
+                : `Resumen actualizado de Cuenta Corriente.\nSaldo total: ${saldoMobTexto}\nGracias por elegirnos.`;
 
             const bloquePolFin = this.construirBloquePoliticaFinanciacionWAMobile(salvavidasInfo);
             const bloquePolLista = this.construirBloquePoliticaListaWAMobile(politicaInfo, c);

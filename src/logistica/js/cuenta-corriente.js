@@ -4917,13 +4917,26 @@ document.addEventListener('DOMContentLoaded', () => {
         const txtArea = document.getElementById('swal-mensaje-whatsapp');
         if (!txtArea) return;
         const chkPoliticasPdf = Boolean(document.getElementById('swal-cc-adjuntar-politicas-pdf')?.checked);
-        let baseMsg = decodeURIComponent(txtArea.getAttribute('data-base-msg') || '').trim();
-        if (chkPoliticasPdf) {
-            baseMsg = 'Resumen actualizado de Cuenta Corriente y Políticas de Financiación.\nGracias por elegirnos.';
-        } else if (!baseMsg || /Políticas de Financiación/i.test(baseMsg)) {
-            baseMsg = 'Resumen actualizado de Cuenta Corriente.\nGracias por elegirnos.';
+        const rawBase = decodeURIComponent(txtArea.getAttribute('data-base-msg') || '').trim();
+        const currentVal = String(txtArea.value || '').trim();
+        const fuenteLineas = rawBase || currentVal;
+        const lineaSaldo = fuenteLineas.split('\n').find(l => /^Saldo total:/i.test(l.trim())) || '';
+        const esCheque = /comprobante de cheque/i.test(fuenteLineas);
+
+        let opening = 'Resumen actualizado de Cuenta Corriente.';
+        let closing = 'Gracias por elegirnos.';
+        if (esCheque && chkPoliticasPdf) {
+            opening = 'Adjuntamos comprobante de cheque, resumen actualizado de Cuenta Corriente y Políticas de Financiación.';
+        } else if (esCheque) {
+            opening = 'Adjuntamos comprobante de cheque y resumen actualizado de Cuenta Corriente.';
+            closing = 'Muchas gracias.';
+        } else if (chkPoliticasPdf) {
+            opening = 'Resumen actualizado de Cuenta Corriente y Políticas de Financiación.';
         }
-        txtArea.value = baseMsg;
+
+        txtArea.value = lineaSaldo
+            ? `${opening}\n${lineaSaldo.trim()}\n${closing}`
+            : `${opening}\n${closing}`;
     };
 
     window.enviarPruebaReporteDesdeModalCC = async function (detallado, modoCorte, detallarBalance, desdeMovId = null) {

@@ -632,10 +632,13 @@ exports.generarReportePdf = async (req, res) => {
         
         doc.pipe(res);
         
+        const saldoInfo = calcularResumenSaldoConsolidado(cuentaObj, salvavidasInfo, detallar_balance);
+
         // 6. Construir contenido
         construirDocumentoPdf(doc, cuentaObj, movimientosOrdenados, clienteObj, detallado, composicionInfo, detallar_balance, salvavidasInfo, {
             portalInfo,
-            portalQrBuffer
+            portalQrBuffer,
+            saldoInfo
         });
         
         doc.end();
@@ -724,7 +727,7 @@ async function prepararContextoEnvioReporteSaldo(cuentaCorrienteId, opciones = {
         composicionInfo,
         detallar_balance,
         salvavidasInfo,
-        { portalInfo }
+        { portalInfo, saldoInfo, salvavidasEvaluado: true }
     );
     if (adjuntarPoliticas) {
         const { buffer: polBuffer } = await obtenerPoliticasFinanciacionPdfBuffer({ cuentaId: cuentaObj.id });
@@ -1492,7 +1495,7 @@ exports.enviarReporteEmail = async (req, res) => {
             composicionInfo,
             detallar_balance,
             salvavidasInfo,
-            { portalInfo }
+            { portalInfo, saldoInfo, salvavidasEvaluado: true }
         );
         if (adjuntarPoliticasEmail) {
             const { buffer: polBuffer } = await obtenerPoliticasFinanciacionPdfBuffer({ cuentaId: cuentaObj.id });
@@ -1794,6 +1797,7 @@ async function generarPortalQrBuffer(portalInfo) {
  * Generar el buffer en memoria de un PDF
  */
 const generarPdfBuffer = async (cuentaObj, movimientosOrdenados, clienteObj, detallado = false, composicionInfo = null, detallarBalance = true, salvavidasInfo = null, opcionesPdf = {}) => {
+    const salvavidasYaEvaluado = Boolean(opcionesPdf && (opcionesPdf.salvavidasEvaluado || opcionesPdf.saldoInfo));
     if (detallarBalance && !composicionInfo) {
         try {
             composicionInfo = await composicionSaldoService.calcularComposicionSaldo(cuentaObj.id, pool);
@@ -1801,13 +1805,16 @@ const generarPdfBuffer = async (cuentaObj, movimientosOrdenados, clienteObj, det
             console.warn('⚠️ [CC-CONTROLLER] Error al calcular composicion en generarPdfBuffer:', compErr.message);
         }
     }
-    if (detallarBalance && !salvavidasInfo) {
+    if (detallarBalance && !salvavidasInfo && !salvavidasYaEvaluado) {
         try {
             salvavidasInfo = await salvavidasService.calcularSimulacionCuenta(cuentaObj.id, { persistir_sombra: false }, pool);
         } catch (salvErr) {
             console.warn('⚠️ [CC-CONTROLLER] Error al calcular salvavidas en generarPdfBuffer:', salvErr.message);
         }
     }
+    const saldoInfo = (opcionesPdf && opcionesPdf.saldoInfo)
+        ? opcionesPdf.saldoInfo
+        : calcularResumenSaldoConsolidado(cuentaObj, salvavidasInfo, detallarBalance);
     if ((detallado || detallarBalance) && movimientosOrdenados) {
         try {
             await cargarDetallesMovimientos(movimientosOrdenados);
@@ -1849,7 +1856,8 @@ const generarPdfBuffer = async (cuentaObj, movimientosOrdenados, clienteObj, det
             construirDocumentoPdf(doc, cuentaObj, movimientosOrdenados, clienteObj, detallado, composicionInfo, detallarBalance, salvavidasInfo, {
                 portalInfo,
                 portalQrBuffer,
-                politicaInfo
+                politicaInfo,
+                saldoInfo
             });
             doc.end();
         } catch (e) {
@@ -1941,19 +1949,26 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
     const totalRightHeight = hCuit + 3 + hCodigoHistorico + 3 + hCodigoCliente;
     const hClienteRequerida = 18 + Math.max(totalLeftHeight, totalRightHeight) + 8;
 
-    // Datos de simulación Salvavidas (4 etapas LAMDA)
-    const finalSaldo = parseFloat(cuentaObj.saldo) || 0;
+    // Datos de simulación Salvavidas (4 etapas LAMDA) — Fuente Única de Verdad desde saldoInfo
+    const saldoInfo = (extrasPortal && extrasPortal.saldoInfo)
+        ? extrasPortal.saldoInfo
+        : calcularResumenSaldoConsolidado(cuentaObj, salvavidasInfo, detallarBalance);
+    const finalSaldo = saldoInfo.saldoCapital;
     const capas = (detallarBalance && composicionInfo && composicionInfo.capas) ? composicionInfo.capas : [];
-    const modoSwitch = salvavidasInfo?.reglas_aplicadas?.modo_switch || (salvavidasInfo?.reglas_aplicadas?.habilitado === false ? 'EXCLUIDO' : 'ACTIVO');
-    const esModoSombra = modoSwitch === 'SOMBRA';
-    const tieneSalvavidasHabilitado = Boolean(detallarBalance && salvavidasInfo && salvavidasInfo.reglas_aplicadas && salvavidasInfo.reglas_aplicadas.habilitado && modoSwitch !== 'EXCLUIDO');
-    const capasSim = (tieneSalvavidasHabilitado && Array.isArray(salvavidasInfo.capas_simuladas)) ? salvavidasInfo.capas_simuladas : [];
+    const modoSwitch = saldoInfo.modoSwitch;
+    const esModoSombra = saldoInfo.esModoSombra;
+    const tieneSalvavidasHabilitado = saldoInfo.tieneSalvavidasHabilitado !== undefined
+        ? saldoInfo.tieneSalvavidasHabilitado
+        : Boolean(detallarBalance && salvavidasInfo && salvavidasInfo.reglas_aplicadas && salvavidasInfo.reglas_aplicadas.habilitado && modoSwitch !== 'EXCLUIDO');
+    const capasSim = (tieneSalvavidasHabilitado && Array.isArray(salvavidasInfo?.capas_simuladas)) ? salvavidasInfo.capas_simuladas : [];
     const finCalcNeta = Number(salvavidasInfo?.financiacion_calculada_neta ?? salvavidasInfo?.financiacion_total ?? 0);
     const finCalcIva = Number(salvavidasInfo?.financiacion_calculada_iva ?? salvavidasInfo?.financiacion_iva ?? 0);
-    const finCalcConIva = Number(salvavidasInfo?.financiacion_calculada_con_iva ?? salvavidasInfo?.financiacion_total_con_iva ?? 0);
-    const tieneInteresActivo = Boolean(tieneSalvavidasHabilitado && !esModoSombra && salvavidasInfo.financiacion_total_con_iva > 0);
-    const tieneInteresSombra = Boolean(tieneSalvavidasHabilitado && esModoSombra && finCalcConIva > 0);
-    const saldoTotalConIva = tieneInteresActivo ? parseFloat(salvavidasInfo.saldo_total_proyectado_con_iva) : finalSaldo;
+    const finCalcConIva = saldoInfo.financiacionCalculadaConIva !== undefined
+        ? saldoInfo.financiacionCalculadaConIva
+        : Number(salvavidasInfo?.financiacion_calculada_con_iva ?? salvavidasInfo?.financiacion_total_con_iva ?? 0);
+    const tieneInteresActivo = saldoInfo.tieneFinanciacionActiva;
+    const tieneInteresSombra = saldoInfo.tieneFinanciacionSombra;
+    const saldoTotalConIva = saldoInfo.saldoConsolidado;
     const saldoTotalSimuladoSombra = parseFloat((finalSaldo + finCalcConIva).toFixed(2));
 
     let hBalanceRequerida = 62;
@@ -2042,7 +2057,7 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
         const tasaPct = salvavidasInfo.reglas_aplicadas?.tasa_servicio_financiero || 3;
         // Monto Total con Salvavidas + IVA destacado en rojo arriba
         doc.fontSize(12.5).font('Helvetica-Bold').fillColor('#b91c1c')
-           .text(`TOTAL: ${formatCurrency(saldoTotalConIva)}`, balanceBoxX + 10, yPos + 26);
+           .text(`TOTAL: ${saldoInfo.saldoConsolidadoFmt}`, balanceBoxX + 10, yPos + 26);
 
         // Desglose transparente debajo
         const yBreak = yPos + 42;
@@ -2068,11 +2083,11 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
         doc.fontSize(7).font('Helvetica-Bold').fillColor('#881337')
            .text('Total Real a Pagar Hoy (c/IVA):', balanceBoxX + 13, yBreak + 29);
         doc.fontSize(7).font('Helvetica-Bold').fillColor('#b91c1c')
-           .text(formatCurrency(saldoTotalConIva), balanceBoxX + 145, yBreak + 29, { width: balanceBoxWidth - 158, align: 'right' });
+           .text(saldoInfo.saldoConsolidadoFmt, balanceBoxX + 145, yBreak + 29, { width: balanceBoxWidth - 158, align: 'right' });
     } else if (tieneInteresSombra) {
         const tasaPct = salvavidasInfo.reglas_aplicadas?.tasa_servicio_financiero || 3;
         doc.fontSize(12).font('Helvetica-Bold').fillColor('#0f172a')
-           .text(`SALDO: ${formatCurrency(finalSaldo)}`, balanceBoxX + 10, yPos + 26);
+           .text(`SALDO: ${saldoInfo.saldoConsolidadoFmt}`, balanceBoxX + 10, yPos + 26);
 
         const yBreak = yPos + 42;
         doc.save();
@@ -2099,7 +2114,7 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
     } else {
         doc.fontSize(11).font('Helvetica-Bold').fillColor('#8e4785');
         doc.text('SALDO TOTAL: ', balanceBoxX + 10, yPos + 27, { continued: true });
-        doc.fillColor(labelColor).text(formatCurrency(finalSaldo));
+        doc.fillColor(labelColor).text(saldoInfo.saldoConsolidadoConSignoFmt || formatCurrency(finalSaldo));
 
         if (tieneSalvavidasHabilitado && finalSaldo > 0.005) {
             const estGral = salvavidasInfo.estado_general || 'EN_TERMINO';

@@ -330,13 +330,60 @@ function resolverDestinatariosSaldoCliente(clienteObj) {
 }
 
 /**
- * Formatea un importe en ARS (ej: "$ 1.167.318,34").
+ * Normaliza un importe numérico a 2 decimales y evita residuos flotantes (-0 o -$ 0,00).
+ */
+function normalizarMonto2Dec(val) {
+    const num = Number(val);
+    if (!Number.isFinite(num)) return 0;
+    const rounded = parseFloat(num.toFixed(2));
+    return Math.abs(rounded) < 0.005 ? 0 : rounded;
+}
+
+/**
+ * Formatea un importe absoluto en ARS (ej: "$ 1.167.318,34").
  */
 function formatMontoAR(val) {
-    const num = Math.abs(Number(val) || 0);
+    const num = Math.abs(normalizarMonto2Dec(val));
     const parts = num.toFixed(2).split('.');
     const formattedInt = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
     return `$ ${formattedInt},${parts[1]}`;
+}
+
+/**
+ * Formatea un importe en ARS conservando signo negativo real (ej: "-$ 5.000,00", nunca "-$ 0,00").
+ */
+function formatMontoARConSigno(val) {
+    const norm = normalizarMonto2Dec(val);
+    const absFmt = formatMontoAR(norm);
+    return norm < 0 ? `-${absFmt}` : absFmt;
+}
+
+/**
+ * Formatea el texto de saldo consolidado para el cuerpo sobrio de WhatsApp.
+ */
+function formatearSaldoResumenWhatsapp(saldoInfo) {
+    if (!saldoInfo || typeof saldoInfo !== 'object') return '';
+
+    if (saldoInfo.saldoConsolidado !== undefined && saldoInfo.saldoConsolidado !== null) {
+        const val = normalizarMonto2Dec(saldoInfo.saldoConsolidado);
+        if (val < -0.005 || saldoInfo.estado === 'A_FAVOR') {
+            return `${formatMontoAR(val)} a favor`;
+        }
+        if (val <= 0.005) {
+            return '$ 0,00';
+        }
+        return formatMontoAR(val);
+    }
+
+    if (saldoInfo.estado === 'AL_DIA') {
+        return '$ 0,00';
+    }
+    if (saldoInfo.saldoConsolidadoFmt) {
+        const fmt = String(saldoInfo.saldoConsolidadoFmt).trim();
+        if (!fmt) return '';
+        return saldoInfo.estado === 'A_FAVOR' ? `${fmt} a favor` : fmt;
+    }
+    return '';
 }
 
 /**
@@ -345,7 +392,7 @@ function formatMontoAR(val) {
  *  - Modo SOMBRA / EXCLUIDO / ACTIVO sin interés devengado: saldoCapital exigible hoy (sin inflar por sombra).
  */
 function calcularResumenSaldoConsolidado(cuentaObj, salvavidasInfo = null, detallarBalance = true) {
-    const saldoCapital = parseFloat(Number(cuentaObj?.saldo || 0).toFixed(2));
+    const saldoCapital = normalizarMonto2Dec(cuentaObj?.saldo || 0);
     const modoSwitch = salvavidasInfo?.reglas_aplicadas?.modo_switch
         || (salvavidasInfo?.reglas_aplicadas?.habilitado === false ? 'EXCLUIDO' : 'ACTIVO');
     const esModoSombra = modoSwitch === 'SOMBRA';
@@ -357,36 +404,49 @@ function calcularResumenSaldoConsolidado(cuentaObj, salvavidasInfo = null, detal
         modoSwitch !== 'EXCLUIDO'
     );
 
-    const finCalcConIva = parseFloat(Number(
+    const finCalcConIva = normalizarMonto2Dec(
         salvavidasInfo?.financiacion_calculada_con_iva ?? salvavidasInfo?.financiacion_total_con_iva ?? 0
-    ).toFixed(2));
-    const finActivaConIvaRaw = Number(salvavidasInfo?.financiacion_total_con_iva || 0);
+    );
+    const finActivaConIvaRaw = normalizarMonto2Dec(salvavidasInfo?.financiacion_total_con_iva || 0);
     const tieneFinanciacionActiva = Boolean(tieneSalvavidasHabilitado && !esModoSombra && finActivaConIvaRaw > 0.005);
     const tieneFinanciacionSombra = Boolean(tieneSalvavidasHabilitado && esModoSombra && finCalcConIva > 0.005);
 
     const financiacionActivaConIva = tieneFinanciacionActiva
-        ? parseFloat(finActivaConIvaRaw.toFixed(2))
+        ? finActivaConIvaRaw
         : 0;
+    const saldoProyectadoRaw = salvavidasInfo?.saldo_total_proyectado_con_iva;
     const saldoConsolidado = tieneFinanciacionActiva
-        ? parseFloat(Number(salvavidasInfo?.saldo_total_proyectado_con_iva ?? (saldoCapital + financiacionActivaConIva)).toFixed(2))
+        ? normalizarMonto2Dec(Number.isFinite(Number(saldoProyectadoRaw)) ? saldoProyectadoRaw : (saldoCapital + financiacionActivaConIva))
         : saldoCapital;
 
     let estado = 'AL_DIA';
     if (saldoConsolidado > 0.005) estado = 'DEUDOR';
     else if (saldoConsolidado < -0.005) estado = 'A_FAVOR';
 
+    const saldoConsolidadoFmt = formatMontoAR(saldoConsolidado);
+    const saldoConsolidadoConSignoFmt = formatMontoARConSigno(saldoConsolidado);
+    const saldoWhatsappTexto = formatearSaldoResumenWhatsapp({
+        saldoConsolidado,
+        estado,
+        saldoConsolidadoFmt
+    });
+
     return {
         saldoCapital,
         saldoConsolidado,
         financiacionActivaConIva,
         financiacionSombraConIva: tieneFinanciacionSombra ? finCalcConIva : 0,
+        financiacionCalculadaConIva: finCalcConIva,
+        tieneSalvavidasHabilitado,
         tieneFinanciacionActiva,
         tieneFinanciacionSombra,
         modoSwitch,
         esModoSombra,
         estado,
         saldoCapitalFmt: formatMontoAR(saldoCapital),
-        saldoConsolidadoFmt: formatMontoAR(saldoConsolidado),
+        saldoConsolidadoFmt,
+        saldoConsolidadoConSignoFmt,
+        saldoWhatsappTexto,
         financiacionActivaFmt: formatMontoAR(financiacionActivaConIva)
     };
 }
@@ -711,9 +771,11 @@ async function resolverAccesoPortalCliente(
  *  - Bloque inteligente de Portal B2B (Invitación 7 días si nunca ingresó vs. Link directo si ya ingresó).
  */
 function construirMensajeWhatsappSaldo({ saldoInfo, portalInfo, esChequeReciente = false, incluyePoliticas = false } = {}) {
+    const saldoTexto = formatearSaldoResumenWhatsapp(saldoInfo);
     return whatsappMensajesService.construirMensajeResumenCC({
         esChequeReciente,
-        incluyePoliticas
+        incluyePoliticas,
+        saldoTexto
     });
 }
 
@@ -778,7 +840,10 @@ module.exports = {
     parsearListaEmailRaw,
     normalizarConfigDestinatariosSaldo,
     resolverDestinatariosSaldoCliente,
+    normalizarMonto2Dec,
     formatMontoAR,
+    formatMontoARConSigno,
+    formatearSaldoResumenWhatsapp,
     calcularResumenSaldoConsolidado,
     resolverAccesoPortalCliente,
     construirMensajeWhatsappSaldo,
