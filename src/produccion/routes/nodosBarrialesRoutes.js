@@ -3073,14 +3073,27 @@ router.get('/webhooks/whatsapp-auth', async (req, res) => {
 
 router.post('/webhooks/whatsapp-auth', async (req, res) => {
     try {
+        const reqMeta = {
+            content_type: req.headers['content-type'] ? String(req.headers['content-type']).slice(0, 120) : null,
+            content_encoding: req.headers['content-encoding'] ? String(req.headers['content-encoding']).slice(0, 60) : null,
+            user_agent: req.headers['user-agent'] ? String(req.headers['user-agent']).slice(0, 160) : null,
+            has_cf_ray: Boolean(req.headers['cf-ray']),
+            via: req.headers['via'] ? String(req.headers['via']).slice(0, 120) : null,
+            sha1_header: req.headers['x-hub-signature'] ? String(req.headers['x-hub-signature']) : ''
+        };
         const out = await nodosAuthOtpService.procesarWebhookMetaWhatsappAuth(
             req.rawBody,
             req.headers['x-hub-signature-256'] || '',
-            req.body || {}
+            req.body || {},
+            reqMeta
         );
         return res.status(200).json(out);
     } catch (error) {
-        console.warn('⚠️ [NodosWabaWebhook] Rechazado:', error.message);
+        console.warn(
+            '⚠️ [NodosWabaWebhook] Rechazado:',
+            error.message,
+            error.diagnostico_hmac ? JSON.stringify(error.diagnostico_hmac) : ''
+        );
         return res.status(error.statusCode || 401).json({
             ok: false,
             code: error.code || 'WEBHOOK_WABA_ERROR',
@@ -3096,7 +3109,8 @@ router.get('/webhooks/whatsapp-auth/diagnostico', bloquearEnDominioPublicoTienda
         ok: true,
         waba_config: obtenerConfigMetaWhatsappEnmascarada(),
         capacidades_auth: caps,
-        estados_webhook_recientes: nodosAuthOtpService.obtenerEstadosRecientesWebhookWaba()
+        estados_webhook_recientes: nodosAuthOtpService.obtenerEstadosRecientesWebhookWaba(),
+        rechazos_webhook_recientes: nodosAuthOtpService.obtenerRechazosRecientesWebhookWaba()
     });
 });
 

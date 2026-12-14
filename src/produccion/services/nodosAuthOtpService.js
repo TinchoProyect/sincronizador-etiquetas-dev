@@ -62,9 +62,70 @@ const _ultimoDespachoLabAuth = {
     waba_outbound: null
 };
 const _wabaWebhookStatusesRecientes = [];
+const _wabaWebhookRechazosRecientes = [];
 
 function obtenerEstadosRecientesWebhookWaba() {
     return _wabaWebhookStatusesRecientes.slice();
+}
+
+function obtenerRechazosRecientesWebhookWaba() {
+    return _wabaWebhookRechazosRecientes.slice();
+}
+
+function resumirEstructuraPayloadMetaSinPii(bodyObj = {}) {
+    if (!bodyObj || typeof bodyObj !== 'object') {
+        return { object: null, entry_count: 0, entry_ids: [], phone_number_ids: [], messages_count: 0, statuses_count: 0, status_values: [] };
+    }
+    const entries = Array.isArray(bodyObj.entry) ? bodyObj.entry : [];
+    const entryIds = [];
+    const phoneNumberIds = [];
+    const statusValues = [];
+    let messagesCount = 0;
+    let statusesCount = 0;
+
+    for (const ent of entries) {
+        if (ent && ent.id) entryIds.push(String(ent.id));
+        const changes = Array.isArray(ent?.changes) ? ent.changes : [];
+        for (const ch of changes) {
+            const val = ch?.value || {};
+            if (val?.metadata?.phone_number_id) {
+                const pid = String(val.metadata.phone_number_id);
+                if (!phoneNumberIds.includes(pid)) phoneNumberIds.push(pid);
+            }
+            if (Array.isArray(val.messages)) messagesCount += val.messages.length;
+            if (Array.isArray(val.statuses)) {
+                statusesCount += val.statuses.length;
+                for (const st of val.statuses) {
+                    if (st && st.status) {
+                        const s = String(st.status).toLowerCase();
+                        if (!statusValues.includes(s)) statusValues.push(s);
+                    }
+                }
+            }
+        }
+    }
+
+    return {
+        object: bodyObj.object ? String(bodyObj.object) : null,
+        entry_count: entries.length,
+        entry_ids: entryIds,
+        phone_number_ids: phoneNumberIds,
+        messages_count: messagesCount,
+        statuses_count: statusesCount,
+        status_values: statusValues
+    };
+}
+
+function registrarRechazoWebhookWaba(registro = {}) {
+    const entry = {
+        ...registro,
+        received_at: new Date().toISOString()
+    };
+    _wabaWebhookRechazosRecientes.unshift(entry);
+    if (_wabaWebhookRechazosRecientes.length > 20) {
+        _wabaWebhookRechazosRecientes.length = 20;
+    }
+    return entry;
 }
 
 async function asegurarEsquemaOtp() {
@@ -965,10 +1026,12 @@ function verificarWebhookMetaGet(query = {}) {
     throw crearErrorOtp(403, 'META_WEBHOOK_VERIFY_FAILED', 'Token de verificación inválido.');
 }
 
-function verificarFirmaMetaWebhook(rawBodyBuf, signatureHeader = '') {
-    const res = verificarFirmaXHubSignature256(rawBodyBuf, signatureHeader);
+function verificarFirmaMetaWebhook(rawBodyBuf, signatureHeader = '', opts = {}) {
+    const res = verificarFirmaXHubSignature256(rawBodyBuf, signatureHeader, '', opts);
     if (!res.ok) {
-        throw crearErrorOtp(401, res.code, res.message);
+        const err = crearErrorOtp(401, res.code, res.message);
+        err.diagnostico_hmac = res.diagnostico || null;
+        throw err;
     }
     return true;
 }
@@ -1110,9 +1173,27 @@ async function iniciarClickToVerifyWabaTienda(slug, payload = {}, ctx = {}) {
     };
 }
 
-async function procesarWebhookMetaWhatsappAuth(rawBodyBuf, signatureHeader = '', bodyObj = {}) {
+async function procesarWebhookMetaWhatsappAuth(rawBodyBuf, signatureHeader = '', bodyObj = {}, reqMeta = {}) {
     await asegurarEsquemaOtp();
-    verificarFirmaMetaWebhook(rawBodyBuf, signatureHeader);
+    try {
+        verificarFirmaMetaWebhook(rawBodyBuf, signatureHeader, {
+            bodyObj,
+            sha1Header: reqMeta.sha1_header || ''
+        });
+    } catch (err) {
+        const registroForense = registrarRechazoWebhookWaba({
+            code: err.code || 'FIRMA_WEBHOOK_INVALIDA',
+            content_type: reqMeta.content_type || null,
+            content_encoding: reqMeta.content_encoding || null,
+            user_agent: reqMeta.user_agent || null,
+            has_cf_ray: Boolean(reqMeta.has_cf_ray),
+            via: reqMeta.via || null,
+            ...(err.diagnostico_hmac || {}),
+            payload_resumen: resumirEstructuraPayloadMetaSinPii(bodyObj)
+        });
+        err.diagnostico_hmac = registroForense;
+        throw err;
+    }
 
     const payload = (bodyObj && typeof bodyObj === 'object')
         ? bodyObj
@@ -2059,6 +2140,7 @@ module.exports = {
     obtenerConfigEmailAuth,
     obtenerConfigWabaAuth,
     obtenerEstadosRecientesWebhookWaba,
+    obtenerRechazosRecientesWebhookWaba,
     obtenerCapacidadesAuthTienda,
     obtenerUltimoDespachoLabAuth,
     emitirChallengeAuthTienda,

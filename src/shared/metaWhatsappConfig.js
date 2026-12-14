@@ -110,37 +110,92 @@ function construirUrlGraphMeta(relativePath = '', versionOverride = '') {
     return `https://graph.facebook.com/${ver}/${cleanPath}`;
 }
 
-function verificarFirmaXHubSignature256(rawBodyBuf, signatureHeader = '', secretOverride = '') {
+function calcularSha256Prefijo(buf) {
+    return crypto.createHash('sha256').update(buf).digest('hex').slice(0, 12);
+}
+
+function verificarFirmaXHubSignature256(rawBodyBuf, signatureHeader = '', secretOverride = '', opts = {}) {
     const cfg = obtenerConfigMetaWhatsapp();
     const secret = String(secretOverride || cfg.appSecret || '').trim();
     if (!secret) {
         return {
             ok: false,
             code: 'META_APP_SECRET_NO_CONFIGURADO',
-            message: 'META_APP_SECRET / META_WA_APP_SECRET no configurado.'
+            message: 'META_APP_SECRET / META_WA_APP_SECRET no configurado.',
+            diagnostico: {
+                motivo: 'SECRET_NO_CONFIGURADO',
+                raw_body_is_buffer: Buffer.isBuffer(rawBodyBuf),
+                raw_body_len: Buffer.isBuffer(rawBodyBuf) ? rawBodyBuf.length : 0
+            }
         };
     }
+    const isBuf = Buffer.isBuffer(rawBodyBuf);
+    const rawBuf = isBuf
+        ? rawBodyBuf
+        : Buffer.from(typeof rawBodyBuf === 'string' ? rawBodyBuf : JSON.stringify(rawBodyBuf || {}), 'utf8');
     const sigHdr = String(signatureHeader || '').trim();
     if (!sigHdr.startsWith('sha256=')) {
         return {
             ok: false,
             code: 'FIRMA_WEBHOOK_INVALIDA',
-            message: 'Cabecera X-Hub-Signature-256 ausente o inválida.'
+            message: 'Cabecera X-Hub-Signature-256 ausente o inválida.',
+            diagnostico: {
+                motivo: sigHdr ? 'FORMATO_CABECERA_INVALIDO' : 'CABECERA_AUSENTE',
+                raw_body_is_buffer: isBuf,
+                raw_body_len: rawBuf.length,
+                raw_body_sha256_prefix: calcularSha256Prefijo(rawBuf),
+                sig_header_present: Boolean(sigHdr),
+                sig_header_prefix: sigHdr ? sigHdr.slice(0, 19) : null,
+                expected_prefix: null
+            }
         };
     }
-    const rawBuf = Buffer.isBuffer(rawBodyBuf)
-        ? rawBodyBuf
-        : Buffer.from(typeof rawBodyBuf === 'string' ? rawBodyBuf : JSON.stringify(rawBodyBuf || {}), 'utf8');
     const expectedHex = crypto
         .createHmac('sha256', secret)
         .update(rawBuf)
         .digest('hex');
     const receivedHex = sigHdr.slice('sha256='.length).trim().toLowerCase();
     if (!compararHexTiempoConstante(receivedHex, expectedHex)) {
+        let matchesJsonStringify = null;
+        let matchesJsonStringifyEscapedSlash = null;
+        if (opts && typeof opts.bodyObj === 'object' && opts.bodyObj !== null) {
+            try {
+                const strCompact = JSON.stringify(opts.bodyObj);
+                const hmacCompact = crypto.createHmac('sha256', secret).update(Buffer.from(strCompact, 'utf8')).digest('hex');
+                matchesJsonStringify = compararHexTiempoConstante(receivedHex, hmacCompact);
+
+                const strEscSlash = strCompact.replace(/\//g, '\\/');
+                const hmacEscSlash = crypto.createHmac('sha256', secret).update(Buffer.from(strEscSlash, 'utf8')).digest('hex');
+                matchesJsonStringifyEscapedSlash = compararHexTiempoConstante(receivedHex, hmacEscSlash);
+            } catch (_) {}
+        }
+
+        const sha1Hdr = opts && opts.sha1Header ? String(opts.sha1Header).trim() : '';
+        let sha1HeaderMatches = null;
+        if (sha1Hdr.startsWith('sha1=')) {
+            const receivedSha1 = sha1Hdr.slice('sha1='.length).trim().toLowerCase();
+            const expectedSha1 = crypto.createHmac('sha1', secret).update(rawBuf).digest('hex');
+            sha1HeaderMatches = compararHexTiempoConstante(receivedSha1, expectedSha1);
+        }
+
         return {
             ok: false,
             code: 'FIRMA_WEBHOOK_INVALIDA',
-            message: 'Firma criptográfica del webhook Meta inválida.'
+            message: 'Firma criptográfica del webhook Meta inválida.',
+            diagnostico: {
+                motivo: 'HMAC_MISMATCH',
+                raw_body_is_buffer: isBuf,
+                raw_body_len: rawBuf.length,
+                raw_body_sha256_prefix: calcularSha256Prefijo(rawBuf),
+                sig_header_present: true,
+                sig_header_len: receivedHex.length,
+                sig_header_prefix: receivedHex.slice(0, 12),
+                expected_prefix: expectedHex.slice(0, 12),
+                matches_json_stringify: matchesJsonStringify,
+                matches_json_stringify_escaped_slash: matchesJsonStringifyEscapedSlash,
+                sha1_header_present: Boolean(sha1Hdr),
+                sha1_header_matches: sha1HeaderMatches
+            }
         };
     }
     return { ok: true };
