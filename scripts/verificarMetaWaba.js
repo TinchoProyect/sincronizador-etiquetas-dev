@@ -184,14 +184,14 @@ async function autodescubrirWabaYNumero(cfg, debugInfo = null) {
     };
 }
 
-async function dispararPlantillaHelloWorld(cfg, toDigits) {
+async function dispararPlantilla(cfg, toDigits, templateName = 'hello_world') {
     const url = construirUrlGraphMeta(`${encodeURIComponent(cfg.phoneNumberId)}/messages`, cfg.graphApiVersion);
     const body = {
         messaging_product: 'whatsapp',
         to: toDigits,
         type: 'template',
         template: {
-            name: 'hello_world',
+            name: templateName,
             language: { code: 'en_US' }
         }
     };
@@ -205,10 +205,23 @@ async function dispararPlantillaHelloWorld(cfg, toDigits) {
         signal: AbortSignal.timeout(15000)
     });
     const json = await resp.json().catch(() => ({}));
-    return { status: resp.status, ok: resp.ok, to: toDigits, message_id: json?.messages?.[0]?.id || null, response: json };
+    return { status: resp.status, ok: resp.ok, to: toDigits, template: templateName, message_id: json?.messages?.[0]?.id || null, response: json };
 }
 
-async function enviarMensajePrueba(cfg, destinoRaw) {
+function construirCandidatosDestinoSandboxAr(toPrimary) {
+    const lista = [toPrimary];
+    if (/^549\d{10}$/.test(toPrimary)) {
+        const local10 = toPrimary.slice(3);
+        lista.push(`54${local10}`);
+        // Formato legado argentino con "15" antepuesto al número local (áreas 3, 2 y 4 dígitos)
+        for (const areaLen of [3, 2, 4]) {
+            lista.push(`54${local10.slice(0, areaLen)}15${local10.slice(areaLen)}`);
+        }
+    }
+    return [...new Set(lista)];
+}
+
+async function enviarMensajePrueba(cfg, destinoRaw, templateOverride = '') {
     if (!cfg.phoneNumberId || !cfg.accessToken) {
         throw new Error('Faltan WHATSAPP_PHONE_NUMBER_ID o WHATSAPP_ACCESS_TOKEN para enviar mensaje de prueba.');
     }
@@ -217,26 +230,44 @@ async function enviarMensajePrueba(cfg, destinoRaw) {
         throw new Error(`Número destino inválido: ${destinoRaw}`);
     }
 
+    const destCandidatos = construirCandidatosDestinoSandboxAr(toPrimary);
+    const tplCandidatos = templateOverride
+        ? [templateOverride]
+        : ['hello_world', 'jaspers_market_order_confirmation'];
+
     const intentos = [];
-    const r1 = await dispararPlantillaHelloWorld(cfg, toPrimary);
-    intentos.push({ formato: toPrimary, status: r1.status, ok: r1.ok, message_id: r1.message_id, error: r1.response?.error || null });
-    if (r1.ok && r1.message_id) {
-        return { ...r1, intentos };
-    }
+    let ultimoRes = null;
 
-    // Regla Argentina Meta Sandbox: si 549 + 10 dígitos devuelve 131030 (recipient not in allowed list), probar 54 + 10 dígitos
-    const errCode = Number(r1.response?.error?.code || 0);
-    if (errCode === 131030 && /^549\d{10}$/.test(toPrimary)) {
-        const toSin9 = `54${toPrimary.slice(3)}`;
-        const r2 = await dispararPlantillaHelloWorld(cfg, toSin9);
-        intentos.push({ formato: toSin9, status: r2.status, ok: r2.ok, message_id: r2.message_id, error: r2.response?.error || null });
-        if (r2.ok && r2.message_id) {
-            return { ...r2, intentos };
+    for (const dest of destCandidatos) {
+        for (let tIdx = 0; tIdx < tplCandidatos.length; tIdx++) {
+            const tpl = tplCandidatos[tIdx];
+            const res = await dispararPlantilla(cfg, dest, tpl);
+            intentos.push({
+                formato: dest,
+                template: tpl,
+                status: res.status,
+                ok: res.ok,
+                message_id: res.message_id,
+                error: res.response?.error || null
+            });
+            ultimoRes = res;
+            if (res.ok && res.message_id) {
+                return { ...res, intentos };
+            }
+            const errCode = Number(res.response?.error?.code || 0);
+            const errMsg = String(res.response?.error?.message || '');
+            const esTemplateInexistente = errCode === 132001 || /template name does not exist/i.test(errMsg);
+            if (esTemplateInexistente && tIdx + 1 < tplCandidatos.length) {
+                continue;
+            }
+            if (errCode === 131030) {
+                break; // Pasar al siguiente formato destino
+            }
+            return { ...res, intentos };
         }
-        return { ...r2, intentos };
     }
 
-    return { ...r1, intentos };
+    return { ...(ultimoRes || { status: 400, ok: false, to: toPrimary, message_id: null }), intentos };
 }
 
 async function main() {
@@ -246,6 +277,8 @@ async function main() {
     const doWriteEnv = args.includes('--write-env');
     const sendArg = args.find(a => a.startsWith('--send-test='));
     const sendDestino = sendArg ? sendArg.slice('--send-test='.length).trim() : '';
+    const tplArg = args.find(a => a.startsWith('--template='));
+    const tplOverride = tplArg ? tplArg.slice('--template='.length).trim() : '';
 
     let cfg = obtenerConfigMetaWhatsapp();
     console.log('=== CONFIG WABA ACTUAL (SECRETOS ENMASCARADOS) ===');
@@ -309,7 +342,7 @@ async function main() {
 
     if (sendDestino) {
         console.log(`\n=== ENVÍO SALIENTE DE PRUEBA -> ${sendDestino} ===`);
-        const sendRes = await enviarMensajePrueba(cfg, sendDestino);
+        const sendRes = await enviarMensajePrueba(cfg, sendDestino, tplOverride);
         console.log(JSON.stringify(sendRes, null, 2));
         if (!sendRes.ok || !sendRes.message_id) {
             throw new Error(`Fallo envío de prueba Meta (HTTP ${sendRes.status})`);
