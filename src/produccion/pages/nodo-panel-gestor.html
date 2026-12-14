@@ -2680,6 +2680,376 @@
       background: var(--surface-warm);
       color: var(--brand-dark);
     }
+
+    /* === Centro de Ayuda Exclusivo por Nodo (Paraíso) === */
+    .btn-ayuda-contextual {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-height: 36px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      border: 1.5px solid var(--brand);
+      background: var(--surface-warm);
+      color: var(--brand-dark);
+      font-family: inherit;
+      font-size: 0.8rem;
+      font-weight: 900;
+      cursor: pointer;
+    }
+    .btn-ayuda-contextual:hover {
+      background: var(--brand);
+      color: #ffffff;
+    }
+    .ayuda-hero-card {
+      background: linear-gradient(145deg, #FBF8F3 0%, #F5EFE6 100%);
+      border: 1.5px solid var(--border);
+      border-left: 5px solid var(--brand);
+      border-radius: 15px;
+      padding: 14px 15px;
+      margin-bottom: 12px;
+    }
+    .ayuda-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      margin: 10px 0 12px 0;
+    }
+    @media (min-width: 520px) {
+      .ayuda-kpi-grid { grid-template-columns: repeat(4, 1fr); }
+    }
+    .ayuda-kpi-box {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 7px 8px;
+      text-align: center;
+    }
+    .ayuda-kpi-val {
+      font-size: 1.05rem;
+      font-weight: 900;
+      color: var(--brand-dark);
+      line-height: 1.15;
+    }
+    .ayuda-kpi-lbl {
+      font-size: 0.69rem;
+      font-weight: 700;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .ayuda-pdf-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .ayuda-pdf-btn {
+      flex: 1 1 180px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 42px;
+      padding: 9px 13px;
+      border-radius: 11px;
+      font-family: inherit;
+      font-size: 0.86rem;
+      font-weight: 900;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .ayuda-pdf-btn.primary {
+      background: var(--brand);
+      color: #ffffff;
+      border: 1.5px solid var(--brand);
+    }
+    .ayuda-pdf-btn.secondary {
+      background: #ffffff;
+      color: var(--text);
+      border: 1.5px solid var(--border);
+    }
+    .ayuda-search-wrap {
+      position: relative;
+      margin-bottom: 10px;
+    }
+    .ayuda-search-input {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 38px 10px 14px;
+      border-radius: 12px;
+      border: 1.5px solid var(--border);
+      background: #ffffff;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.92rem;
+      font-weight: 700;
+      outline: none;
+    }
+    .ayuda-search-input:focus {
+      border-color: var(--brand);
+      box-shadow: 0 0 0 3px rgba(211, 99, 68, 0.14);
+    }
+    .ayuda-search-clear {
+      position: absolute;
+      right: 9px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 26px;
+      height: 26px;
+      border-radius: 999px;
+      border: none;
+      background: var(--surface-warm);
+      color: var(--text);
+      font-weight: 900;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .ayuda-filter-chips {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 4px;
+      margin-bottom: 11px;
+      scrollbar-width: none;
+    }
+    .ayuda-filter-chips::-webkit-scrollbar { display: none; }
+    .ayuda-filter-chip {
+      flex: 0 0 auto;
+      padding: 6px 11px;
+      border-radius: 999px;
+      border: 1.5px solid var(--border);
+      background: #ffffff;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.78rem;
+      font-weight: 800;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .ayuda-filter-chip.is-active {
+      border-color: var(--brand);
+      background: var(--brand);
+      color: #ffffff;
+    }
+    .ayuda-quick-hits {
+      background: #fffdfb;
+      border: 1.5px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+    }
+    .ayuda-quick-hit-btn {
+      width: 100%;
+      text-align: left;
+      padding: 7px 9px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.83rem;
+      font-weight: 800;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 6px;
+    }
+    .ayuda-cap-card {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+      margin-bottom: 11px;
+    }
+    .ayuda-cap-head {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      margin-bottom: 8px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--border);
+    }
+    .ayuda-cap-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 24px;
+      height: 24px;
+      padding: 0 6px;
+      border-radius: 8px;
+      background: var(--surface-warm);
+      border: 1px solid var(--border);
+      color: var(--brand-dark);
+      font-size: 0.8rem;
+      font-weight: 900;
+    }
+    .ayuda-art-item {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: #fffdfb;
+      margin-top: 8px;
+      overflow: hidden;
+    }
+    .ayuda-art-item.is-open {
+      border-color: var(--brand);
+      background: #ffffff;
+    }
+    .ayuda-art-trigger {
+      width: 100%;
+      border: none;
+      background: transparent;
+      padding: 10px 12px;
+      text-align: left;
+      font-family: inherit;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ayuda-art-code {
+      display: inline-block;
+      background: var(--brand);
+      color: #ffffff;
+      font-size: 0.72rem;
+      font-weight: 900;
+      padding: 2px 7px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+    .ayuda-art-body {
+      padding: 0 12px 12px 12px;
+      border-top: 1px dashed var(--border);
+    }
+    .ayuda-step-row {
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+      background: var(--surface-warm);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+      margin-top: 7px;
+      font-size: 0.83rem;
+      line-height: 1.4;
+      color: var(--text);
+    }
+    .ayuda-step-num {
+      width: 20px;
+      height: 20px;
+      border-radius: 999px;
+      background: var(--brand);
+      color: #ffffff;
+      font-size: 0.74rem;
+      font-weight: 900;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+    .ayuda-callout {
+      border-radius: 10px;
+      padding: 9px 11px;
+      margin-top: 8px;
+      font-size: 0.82rem;
+      line-height: 1.4;
+    }
+    .ayuda-callout.warn {
+      background: #FFF8EB;
+      border: 1px solid #F2C97D;
+      border-left: 4px solid #DA9A46;
+    }
+    .ayuda-callout.ok {
+      background: #EFF4DF;
+      border: 1px solid #C6D59B;
+      border-left: 4px solid #9DAD5A;
+    }
+    .ayuda-table-wrap {
+      overflow-x: auto;
+      margin-top: 8px;
+    }
+    .ayuda-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.79rem;
+    }
+    .ayuda-table th {
+      background: var(--surface-warm);
+      color: var(--text);
+      font-weight: 900;
+      text-align: left;
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+    }
+    .ayuda-table td {
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+      vertical-align: top;
+      background: #ffffff;
+    }
+    .ayuda-shot-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 9px;
+      margin-top: 10px;
+    }
+    .ayuda-shot-btn {
+      border: 1px solid var(--border);
+      background: #ffffff;
+      border-radius: 11px;
+      padding: 6px;
+      cursor: pointer;
+      text-align: center;
+      font-family: inherit;
+    }
+    .ayuda-shot-btn img {
+      width: 100%;
+      max-height: 220px;
+      object-fit: cover;
+      object-position: top center;
+      border-radius: 8px;
+      display: block;
+      border: 1px solid var(--border);
+    }
+    .ayuda-shot-pie {
+      font-size: 0.72rem;
+      font-weight: 700;
+      color: var(--muted);
+      margin-top: 5px;
+      line-height: 1.3;
+    }
+    .ayuda-lightbox-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.86);
+      z-index: 420;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 14px;
+    }
+    .ayuda-lightbox-card {
+      max-width: 520px;
+      width: 100%;
+      max-height: 92dvh;
+      background: #ffffff;
+      border-radius: 16px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .ayuda-lightbox-card img {
+      width: 100%;
+      max-height: 76dvh;
+      object-fit: contain;
+      border-radius: 10px;
+      background: #f8fafc;
+    }
   </style>
 </head>
 <body class="is-home-portada">
@@ -2877,7 +3247,14 @@
       repartoDistanciaMetros: 0,
       repartoPinPedidoId: null,
       nocturnoAbierto: false,
-      radarActivo: false
+      radarActivo: false,
+      ayudaDatos: null,
+      ayudaCargando: false,
+      ayudaError: '',
+      ayudaBusqueda: '',
+      ayudaFiltroTag: 'Todos',
+      ayudaArticulosAbiertos: { '1-1': true },
+      ayudaArticuloFocoId: ''
     };
 
     function fmt(n) {
@@ -4027,6 +4404,19 @@
               </div>
               <span class="gdrawer-item-chevron">+</span>
             </button>
+
+            ${GSTATE.nodo?.tiene_ayuda_gestor ? `
+              <button type="button" class="gdrawer-item" data-testid="menu-item-ayuda" onclick="abrirSeccionDesdeMenuGestor('ayuda')">
+                <div class="gdrawer-item-left">
+                  <span class="gdrawer-item-icon">❓</span>
+                  <div style="min-width:0;">
+                    <div class="gdrawer-item-title">Centro de Ayuda</div>
+                    <div class="gdrawer-item-sub">Guía interactiva paso a paso y manual PDF</div>
+                  </div>
+                </div>
+                <span class="gdrawer-item-chevron">›</span>
+              </button>
+            ` : ''}
           </div>
         </div>
 
@@ -4067,6 +4457,9 @@
       if (seccion === 'reparto' && (!mod.hoja_de_ruta || esPerfilEcommerceGestor())) {
         seccion = 'inicio';
       }
+      if (seccion === 'ayuda' && !GSTATE.nodo?.tiene_ayuda_gestor) {
+        seccion = 'inicio';
+      }
       if (seccion === 'propuestas' && GSTATE.vista !== 'propuestas') {
         reiniciarFormularioPropuestaGestor();
       }
@@ -4097,7 +4490,9 @@
       const mod = obtenerModulosActivosGestor();
       if (hash === 'reparto' && (!mod.hoja_de_ruta || esPerfilEcommerceGestor())) {
         GSTATE.vista = 'inicio';
-      } else if (['reparto', 'ofertas', 'propuestas', 'logistica', 'perfil', 'pedidos', 'ctacte', 'liquidacion', 'compradores', 'postventa'].includes(hash)) {
+      } else if (hash === 'ayuda' && !GSTATE.nodo?.tiene_ayuda_gestor) {
+        GSTATE.vista = 'inicio';
+      } else if (['reparto', 'ofertas', 'propuestas', 'logistica', 'perfil', 'pedidos', 'ctacte', 'liquidacion', 'compradores', 'postventa', 'ayuda'].includes(hash)) {
         GSTATE.vista = hash;
       } else {
         GSTATE.vista = 'inicio';
@@ -4106,11 +4501,17 @@
     });
 
     function envolverSeccionInterna(tituloSeccion, contenidoHtml) {
+      const mostrarAyudaCtx = Boolean(GSTATE.nodo?.tiene_ayuda_gestor && GSTATE.vista !== 'ayuda' && GSTATE.vista !== 'inicio');
       return `
         <div class="section-nav">
           <button type="button" class="btn-back" data-testid="btn-volver-inicio-gestor" onclick="volverAlTableroGestor()">
             ← Volver al inicio
           </button>
+          ${mostrarAyudaCtx ? `
+            <button type="button" class="btn-ayuda-contextual" data-testid="btn-ayuda-contextual" onclick="abrirAyudaContextualGestor('${esc(GSTATE.vista)}')">
+              ❓ Ayuda
+            </button>
+          ` : ''}
         </div>
         <h2 class="section-heading">${esc(tituloSeccion)}</h2>
         ${contenidoHtml}
@@ -4123,8 +4524,9 @@
       const mod = obtenerModulosActivosGestor();
       const esEc = esPerfilEcommerceGestor();
 
-      const esInicio = !['reparto', 'ofertas', 'propuestas', 'logistica', 'perfil', 'pedidos', 'ctacte', 'liquidacion', 'compradores', 'postventa'].includes(GSTATE.vista) ||
-        (GSTATE.vista === 'reparto' && (!mod.hoja_de_ruta || esEc));
+      const esInicio = !['reparto', 'ofertas', 'propuestas', 'logistica', 'perfil', 'pedidos', 'ctacte', 'liquidacion', 'compradores', 'postventa', 'ayuda'].includes(GSTATE.vista) ||
+        (GSTATE.vista === 'reparto' && (!mod.hoja_de_ruta || esEc)) ||
+        (GSTATE.vista === 'ayuda' && !GSTATE.nodo?.tiene_ayuda_gestor);
       document.body.classList.toggle('is-home-portada', esInicio);
 
       if (GSTATE.vista === 'reparto' && mod.hoja_de_ruta && !esEc) {
@@ -4150,6 +4552,18 @@
         box.innerHTML = envolverSeccionInterna('💬 Opiniones y Reclamos', renderSeccionPostventaGestor());
         if (!GSTATE.postventaCargando && !GSTATE.postventaListaCargada) {
           setTimeout(() => cargarBandejaPostventaGestor(), 0);
+        }
+      } else if (GSTATE.vista === 'ayuda' && GSTATE.nodo?.tiene_ayuda_gestor) {
+        box.innerHTML = envolverSeccionInterna('❓ Centro de Ayuda y Manual', renderSeccionAyudaGestor());
+        if (!GSTATE.ayudaCargando && !GSTATE.ayudaDatos) {
+          setTimeout(() => cargarAyudaGestor(), 0);
+        } else if (GSTATE.ayudaArticuloFocoId) {
+          const focoId = GSTATE.ayudaArticuloFocoId;
+          GSTATE.ayudaArticuloFocoId = '';
+          setTimeout(() => {
+            const el = document.getElementById(`ayuda-art-${focoId}`);
+            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 80);
         }
       } else {
         GSTATE.vista = 'inicio';
@@ -17678,6 +18092,380 @@
         GSTATE.simuladorAccionBusy = '';
         if (!recargado) renderVistaGestor();
       }
+    }
+
+    // =========================================================================
+    // CENTRO DE AYUDA INTERACTIVO + MANUAL PDF DESCARGABLE (EXCLUSIVO PARAÍSO)
+    // =========================================================================
+    function normalizarTextoAyudaGestor(txt) {
+      return String(txt || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+    }
+
+    function construirUrlAssetAyudaGestor(subPath) {
+      if (!GSTATE.nodo?.id) return '#';
+      const tok = resolverYPersistirTokenGestor(GSTATE.slug || detectarSlugInicial());
+      const qs = new URLSearchParams();
+      if (tok) qs.set('t', tok);
+      if (GSTATE.slug) qs.set('slug', GSTATE.slug);
+      return `/api/produccion/nodos/gestor/${Number(GSTATE.nodo.id)}/ayuda/${subPath}?${qs.toString()}`;
+    }
+
+    async function cargarAyudaGestor(forzar = false) {
+      if (!GSTATE.nodo?.id || !GSTATE.nodo?.tiene_ayuda_gestor) return null;
+      if (GSTATE.ayudaDatos && !forzar) return GSTATE.ayudaDatos;
+      GSTATE.ayudaCargando = true;
+      GSTATE.ayudaError = '';
+      if (GSTATE.vista === 'ayuda') renderVistaGestor();
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${Number(GSTATE.nodo.id)}/ayuda`, { cache: 'no-store' });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data?.ok) {
+          throw new Error(data?.error || `No se pudo cargar la ayuda (HTTP ${resp.status}).`);
+        }
+        GSTATE.ayudaDatos = data;
+      } catch (err) {
+        GSTATE.ayudaError = err.message || 'Error cargando el Centro de Ayuda.';
+      } finally {
+        GSTATE.ayudaCargando = false;
+        if (GSTATE.vista === 'ayuda') renderVistaGestor();
+      }
+      return GSTATE.ayudaDatos;
+    }
+
+    async function abrirAyudaContextualGestor(seccionActual) {
+      if (!GSTATE.nodo?.tiene_ayuda_gestor) return;
+      GSTATE.ayudaBusqueda = '';
+      GSTATE.ayudaFiltroTag = 'Todos';
+      const datos = await cargarAyudaGestor(false);
+      const sec = String(seccionActual || '').trim().toLowerCase();
+      let primerMatchId = '';
+      if (datos && Array.isArray(datos.capitulos)) {
+        for (const cap of datos.capitulos) {
+          for (const art of (cap.articulos || [])) {
+            if (Array.isArray(art.secciones_panel) && art.secciones_panel.includes(sec)) {
+              GSTATE.ayudaArticulosAbiertos[art.id] = true;
+              if (!primerMatchId) primerMatchId = art.id;
+            }
+          }
+        }
+      }
+      GSTATE.ayudaArticuloFocoId = primerMatchId;
+      abrirSeccionGestor('ayuda');
+    }
+
+    function obtenerBolsaBusquedaArticuloAyuda(art, cap) {
+      const pasosTxt = (art.pasos || []).map(p => `${p.titulo || ''} ${p.detalle || ''}`).join(' ');
+      const avisosTxt = (art.avisos || []).map(a => `${a.titulo || ''} ${a.texto || ''}`).join(' ');
+      const tablaTxt = art.tabla
+        ? `${(art.tabla.columnas || []).join(' ')} ${(art.tabla.filas || []).map(r => r.join(' ')).join(' ')}`
+        : '';
+      return normalizarTextoAyudaGestor([
+        cap?.numero || '',
+        cap?.titulo || '',
+        cap?.subtitulo || '',
+        art.codigo || '',
+        art.titulo || '',
+        art.tag_filtro || '',
+        art.resumen || '',
+        art.palabras_clave || '',
+        pasosTxt,
+        avisosTxt,
+        tablaTxt
+      ].join(' '));
+    }
+
+    function filtrarCapitulosAyudaGestor() {
+      const datos = GSTATE.ayudaDatos;
+      if (!datos || !Array.isArray(datos.capitulos)) return { capitulos: [], matches: [] };
+      const qNorm = normalizarTextoAyudaGestor(GSTATE.ayudaBusqueda || '');
+      const terminos = qNorm ? qNorm.split(/\s+/).filter(Boolean) : [];
+      const tag = String(GSTATE.ayudaFiltroTag || 'Todos');
+
+      const matches = [];
+      const capitulosOut = [];
+      for (const cap of datos.capitulos) {
+        const artsFiltrados = (cap.articulos || []).filter((art) => {
+          if (tag !== 'Todos' && String(art.tag_filtro || '') !== tag) return false;
+          if (terminos.length === 0) return true;
+          const bolsa = obtenerBolsaBusquedaArticuloAyuda(art, cap);
+          return terminos.every(t => bolsa.includes(t));
+        });
+        if (artsFiltrados.length > 0) {
+          capitulosOut.push({ ...cap, articulos: artsFiltrados });
+          for (const a of artsFiltrados) {
+            matches.push({ id: a.id, codigo: a.codigo, titulo: a.titulo, capTitulo: cap.titulo });
+          }
+        }
+      }
+      return { capitulos: capitulosOut, matches, hayBusqueda: terminos.length > 0 || tag !== 'Todos' };
+    }
+
+    function actualizarBusquedaAyudaGestor(valor) {
+      GSTATE.ayudaBusqueda = String(valor || '');
+      const clr = document.getElementById('ayuda-search-clear');
+      if (clr) clr.style.display = GSTATE.ayudaBusqueda.trim() ? 'inline-flex' : 'none';
+      const dyn = document.getElementById('ayuda-contenido-dinamico');
+      if (dyn) {
+        dyn.innerHTML = renderContenidoDinamicoAyudaGestor();
+      }
+    }
+
+    function limpiarBusquedaAyudaGestor() {
+      GSTATE.ayudaBusqueda = '';
+      const inp = document.getElementById('ayuda-search-input');
+      if (inp) {
+        inp.value = '';
+        inp.focus();
+      }
+      actualizarBusquedaAyudaGestor('');
+    }
+
+    function seleccionarFiltroTagAyudaGestor(tag) {
+      GSTATE.ayudaFiltroTag = String(tag || 'Todos');
+      renderVistaGestor();
+    }
+
+    function toggleArticuloAyudaGestor(artId, forzarAbrir = false) {
+      const id = String(artId || '');
+      if (!id) return;
+      GSTATE.ayudaArticulosAbiertos[id] = forzarAbrir ? true : !Boolean(GSTATE.ayudaArticulosAbiertos[id]);
+      const dyn = document.getElementById('ayuda-contenido-dinamico');
+      if (dyn) {
+        dyn.innerHTML = renderContenidoDinamicoAyudaGestor();
+      }
+      if (forzarAbrir) {
+        setTimeout(() => {
+          const el = document.getElementById(`ayuda-art-${id}`);
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 50);
+      }
+    }
+
+    function abrirLightboxAyudaGestor(srcUrl, pieTexto) {
+      const modal = document.getElementById('ayuda-lightbox-backdrop');
+      const img = document.getElementById('ayuda-lightbox-img');
+      const pie = document.getElementById('ayuda-lightbox-pie');
+      if (!modal || !img || !pie) return;
+      img.src = srcUrl;
+      img.alt = pieTexto || 'Captura de pantalla';
+      pie.textContent = pieTexto || '';
+      modal.style.display = 'flex';
+    }
+
+    function cerrarLightboxAyudaGestor() {
+      const modal = document.getElementById('ayuda-lightbox-backdrop');
+      if (modal) modal.style.display = 'none';
+    }
+
+    function renderContenidoDinamicoAyudaGestor() {
+      const { capitulos, matches, hayBusqueda } = filtrarCapitulosAyudaGestor();
+      const autoExpandir = Boolean(normalizarTextoAyudaGestor(GSTATE.ayudaBusqueda || ''));
+
+      const quickHitsHtml = hayBusqueda && matches.length > 0 ? `
+        <div class="ayuda-quick-hits" data-testid="ayuda-quick-hits">
+          <div style="font-size:0.78rem; font-weight:900; color:var(--brand-dark);">
+            🔎 ${matches.length} ${matches.length === 1 ? 'resultado encontrado' : 'resultados encontrados'} — tocá para ir directo:
+          </div>
+          ${matches.map(m => `
+            <button type="button" class="ayuda-quick-hit-btn" onclick="toggleArticuloAyudaGestor('${esc(m.id)}', true)">
+              <span><strong>${esc(m.codigo)}</strong> · ${esc(m.titulo)}</span>
+              <span style="color:var(--brand); font-weight:900;">↓</span>
+            </button>
+          `).join('')}
+        </div>
+      ` : '';
+
+      if (capitulos.length === 0) {
+        return `
+          <div class="card" style="text-align:center; padding:22px 14px;">
+            <div style="font-size:1rem; font-weight:900;">No encontramos artículos con esa búsqueda</div>
+            <p style="font-size:0.84rem; color:var(--muted); margin:6px 0 12px 0;">
+              Probá con otra palabra clave (ej: <em>empaque</em>, <em>mapa</em>, <em>liquidación</em>, <em>token</em>, <em>reparto</em>).
+            </p>
+            <button type="button" class="btn-soft" onclick="GSTATE.ayudaFiltroTag='Todos'; limpiarBusquedaAyudaGestor(); renderVistaGestor();">
+              Ver todos los capítulos
+            </button>
+          </div>
+        `;
+      }
+
+      return `
+        ${quickHitsHtml}
+        ${capitulos.map(cap => `
+          <div class="ayuda-cap-card" data-testid="ayuda-cap-${esc(cap.id)}">
+            <div class="ayuda-cap-head">
+              <span class="ayuda-cap-num">${esc(cap.numero)}</span>
+              <div style="min-width:0;">
+                <div style="font-size:0.96rem; font-weight:900; color:var(--text);">${esc(cap.titulo)}</div>
+                <div style="font-size:0.75rem; color:var(--muted);">${esc(cap.subtitulo)}</div>
+              </div>
+            </div>
+
+            ${(cap.articulos || []).map(art => {
+              const abierto = autoExpandir || Boolean(GSTATE.ayudaArticulosAbiertos[art.id]);
+              return `
+                <div id="ayuda-art-${esc(art.id)}" data-testid="ayuda-art-${esc(art.id)}" class="ayuda-art-item${abierto ? ' is-open' : ''}">
+                  <button type="button" class="ayuda-art-trigger" onclick="toggleArticuloAyudaGestor('${esc(art.id)}')" aria-expanded="${abierto ? 'true' : 'false'}">
+                    <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+                      <span class="ayuda-art-code">${esc(art.codigo)}</span>
+                      <span style="font-size:0.86rem; font-weight:800; color:var(--text); line-height:1.25;">${esc(art.titulo)}</span>
+                    </div>
+                    <span style="font-size:0.9rem; font-weight:900; color:var(--muted); flex-shrink:0;">${abierto ? '▾' : '▸'}</span>
+                  </button>
+                  ${abierto ? `
+                    <div class="ayuda-art-body">
+                      <p style="margin:8px 0 6px 0; font-size:0.83rem; color:var(--muted); font-weight:700;">
+                        ${esc(art.resumen)}
+                      </p>
+                      ${(art.pasos || []).map((p, idx) => `
+                        <div class="ayuda-step-row">
+                          <span class="ayuda-step-num">${idx + 1}</span>
+                          <div>
+                            <strong>${esc(p.titulo)}:</strong> ${esc(p.detalle)}
+                          </div>
+                        </div>
+                      `).join('')}
+                      ${art.tabla ? `
+                        <div class="ayuda-table-wrap">
+                          <table class="ayuda-table">
+                            <thead>
+                              <tr>${(art.tabla.columnas || []).map(c => `<th>${esc(c)}</th>`).join('')}</tr>
+                            </thead>
+                            <tbody>
+                              ${(art.tabla.filas || []).map(fila => `
+                                <tr>${fila.map((cel, i) => `<td>${i === 0 ? `<strong>${esc(cel)}</strong>` : esc(cel)}</td>`).join('')}</tr>
+                              `).join('')}
+                            </tbody>
+                          </table>
+                        </div>
+                      ` : ''}
+                      ${(art.avisos || []).map(av => `
+                        <div class="ayuda-callout ${av.tipo === 'warn' ? 'warn' : 'ok'}">
+                          <div style="font-weight:900; margin-bottom:2px;">${esc(av.titulo)}</div>
+                          <div>${esc(av.texto)}</div>
+                        </div>
+                      `).join('')}
+                      ${(art.capturas || []).length > 0 ? `
+                        <div class="ayuda-shot-grid">
+                          ${art.capturas.map(capImg => {
+                            const srcUrl = construirUrlAssetAyudaGestor(`capturas/${encodeURIComponent(capImg.archivo)}`);
+                            return `
+                              <button type="button" class="ayuda-shot-btn" onclick="abrirLightboxAyudaGestor('${esc(srcUrl)}', '${esc(capImg.pie)}')">
+                                <img src="${esc(srcUrl)}" alt="${esc(capImg.pie)}" loading="lazy" />
+                                <div class="ayuda-shot-pie">🔍 ${esc(capImg.pie)}</div>
+                              </button>
+                            `;
+                          }).join('')}
+                        </div>
+                      ` : ''}
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `).join('')}
+      `;
+    }
+
+    function renderSeccionAyudaGestor() {
+      if (GSTATE.ayudaCargando && !GSTATE.ayudaDatos) {
+        return `
+          <div class="card" style="text-align:center; padding:28px 16px;">
+            <div style="font-size:1rem; font-weight:900;">Cargando Centro de Ayuda de ${esc(GSTATE.nodo?.nombre_marca || 'tu tienda')}...</div>
+          </div>
+        `;
+      }
+      if (GSTATE.ayudaError && !GSTATE.ayudaDatos) {
+        return `
+          <div class="card" style="text-align:center; padding:24px 16px;">
+            <div style="font-size:0.98rem; font-weight:900; color:#b91c1c;">${esc(GSTATE.ayudaError)}</div>
+            <button type="button" class="btn-primary" style="margin-top:10px;" onclick="cargarAyudaGestor(true)">Reintentar</button>
+          </div>
+        `;
+      }
+      const datos = GSTATE.ayudaDatos;
+      if (!datos) return '';
+
+      const pdfUrlVer = construirUrlAssetAyudaGestor('manual.pdf');
+      const pdfUrlDl = `${pdfUrlVer}&dl=1`;
+      const filtros = Array.isArray(datos.filtros_rapidos) ? datos.filtros_rapidos : ['Todos'];
+      const tieneBusq = Boolean(String(GSTATE.ayudaBusqueda || '').trim());
+
+      return `
+        <div class="ayuda-hero-card">
+          <div style="font-size:0.74rem; font-weight:900; text-transform:uppercase; color:var(--brand-dark); letter-spacing:0.04em;">
+            Manual Interactivo Exclusivo · ${esc(GSTATE.nodo?.nombre_marca || 'Paraíso')}
+          </div>
+          <div style="font-size:1.08rem; font-weight:900; color:var(--text); margin-top:2px;">
+            ${esc(datos.bienvenida?.titulo || '¡Bienvenido!')}
+          </div>
+          <div style="font-size:0.83rem; color:var(--muted); margin-top:4px; line-height:1.4;">
+            ${esc((datos.bienvenida?.parrafos || [])[0] || datos.subtitulo || '')}
+          </div>
+
+          <div class="ayuda-kpi-grid">
+            ${(datos.bienvenida?.kpis || []).map(k => `
+              <div class="ayuda-kpi-box">
+                <div class="ayuda-kpi-val">${esc(k.valor)}</div>
+                <div class="ayuda-kpi-lbl">${esc(k.etiqueta)}</div>
+              </div>
+            `).join('')}
+          </div>
+
+          <div class="ayuda-pdf-actions">
+            <a href="${esc(pdfUrlDl)}" download="${esc(datos.nombre_pdf || 'Manual_Usuario_Tienda_Paraiso.pdf')}"
+               data-testid="btn-ayuda-descargar-pdf" class="ayuda-pdf-btn primary">
+              ⬇️ Descargar Manual (PDF)
+            </a>
+            <a href="${esc(pdfUrlVer)}" target="_blank" rel="noopener"
+               data-testid="btn-ayuda-ver-pdf" class="ayuda-pdf-btn secondary">
+              👁️ Ver PDF online
+            </a>
+          </div>
+        </div>
+
+        <div class="ayuda-search-wrap">
+          <input type="text" id="ayuda-search-input" data-testid="ayuda-search-input"
+            class="ayuda-search-input"
+            value="${esc(GSTATE.ayudaBusqueda || '')}"
+            placeholder="🔍 Buscá un tema: empaque, mapa, liquidación, token, reparto..."
+            oninput="actualizarBusquedaAyudaGestor(this.value)"
+            onkeydown="if(event.key==='Escape') limpiarBusquedaAyudaGestor();" />
+          <button type="button" id="ayuda-search-clear" class="ayuda-search-clear"
+            style="display:${tieneBusq ? 'inline-flex' : 'none'};"
+            aria-label="Limpiar búsqueda" onclick="limpiarBusquedaAyudaGestor()">✕</button>
+        </div>
+
+        <div class="ayuda-filter-chips" role="group" aria-label="Filtrar capítulos">
+          ${filtros.map(f => `
+            <button type="button" data-testid="ayuda-chip-${esc(f)}"
+              class="ayuda-filter-chip${GSTATE.ayudaFiltroTag === f ? ' is-active' : ''}"
+              onclick="seleccionarFiltroTagAyudaGestor('${esc(f)}')">
+              ${esc(f)}
+            </button>
+          `).join('')}
+        </div>
+
+        <div id="ayuda-contenido-dinamico">
+          ${renderContenidoDinamicoAyudaGestor()}
+        </div>
+
+        <div id="ayuda-lightbox-backdrop" class="ayuda-lightbox-backdrop" onclick="if(event.target===this) cerrarLightboxAyudaGestor()">
+          <div class="ayuda-lightbox-card">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <div id="ayuda-lightbox-pie" style="font-size:0.84rem; font-weight:900; color:var(--text);"></div>
+              <button type="button" onclick="cerrarLightboxAyudaGestor()"
+                style="width:32px; height:32px; border-radius:999px; border:1px solid var(--border); background:#fff; font-weight:900; cursor:pointer;">✕</button>
+            </div>
+            <img id="ayuda-lightbox-img" src="" alt="Captura ampliada" />
+          </div>
+        </div>
+      `;
     }
   </script>
 </body>

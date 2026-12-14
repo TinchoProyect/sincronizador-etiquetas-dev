@@ -85,6 +85,11 @@ const PUBLIC_NODOS_API_ALLOWLIST = [
     { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/liquidacion\/tablero\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/liquidacion\/pedidos\/\d+\/conciliar-pago\/?$/i, scope: 'GESTOR_TOKEN' },
 
+    // Centro de Ayuda exclusivo de Nodo (ej. Paraíso)
+    { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/ayuda\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/ayuda\/manual\.pdf\/?$/i, scope: 'GESTOR_TOKEN' },
+    { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/ayuda\/capturas\/[a-z0-9_-]+\.png\/?$/i, scope: 'GESTOR_TOKEN' },
+
     // Auto-Simulación en MODO_PRUEBA del Gestor (servicio valida estrictamente modo_prueba === true -> 403 si ACTIVO)
     { methods: ['POST'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/simulacion\/(?:pedidos\/\d+\/accion|canastos\/\d+\/accion|liquidar|reiniciar|propuestas(?:-combos)?\/\d+\/resolver)\/?$/i, scope: 'GESTOR_TOKEN' },
     { methods: ['GET'], pattern: /^\/api\/produccion\/nodos\/gestor\/\d+\/simulacion\/ganancias\/?$/i, scope: 'GESTOR_TOKEN' }

@@ -16,6 +16,7 @@ const costosGrafoService = require('../services/costosGrafoService');
 const nodosCatalogoBaseSeederService = require('../services/nodosCatalogoBaseSeederService');
 const libretaDomiciliosService = require('../services/nodosLibretaDomiciliosService');
 const nodosAuthOtpService = require('../services/nodosAuthOtpService');
+const nodosAyudaService = require('../services/nodosAyudaService');
 const dbProduccion = require('../config/database');
 
 function extraerIpClienteNodos(req) {
@@ -3002,6 +3003,96 @@ router.get('/gestor/:nodoId/compartir-kit', autenticarGestorSiPublicoOToken, asy
     } catch (error) {
         console.error('❌ [NodosRoutes] Error en GET /gestor/:nodoId/compartir-kit:', error);
         res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * GET /api/produccion/nodos/gestor/:nodoId/ayuda
+ * Devuelve el Centro de Ayuda digital interactivo hidratado con datos vivos del Nodo.
+ * Exclusivo para Nodos con ayuda habilitada (ej. Paraíso).
+ */
+router.get('/gestor/:nodoId/ayuda', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({
+                ok: false,
+                code: 'GESTOR_WRONG_NODE',
+                error: 'No autorizado para acceder a la ayuda de otro Nodo.'
+            });
+        }
+        const data = await nodosAyudaService.obtenerAyudaHydratadaNodo(req.params.nodoId);
+        res.json({ ok: true, ...data });
+    } catch (error) {
+        if (error.code !== 'AYUDA_NO_DISPONIBLE') {
+            console.error('❌ [NodosRoutes] Error en GET /gestor/:nodoId/ayuda:', error);
+        }
+        res.status(error.statusCode || 400).json({
+            ok: false,
+            code: error.code || undefined,
+            error: error.message
+        });
+    }
+});
+
+/**
+ * GET /api/produccion/nodos/gestor/:nodoId/ayuda/manual.pdf
+ * Descarga o visualiza online el Manual Oficial en PDF exclusivo del Nodo autenticado.
+ */
+router.get('/gestor/:nodoId/ayuda/manual.pdf', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({
+                ok: false,
+                code: 'GESTOR_WRONG_NODE',
+                error: 'No autorizado para descargar el manual de otro Nodo.'
+            });
+        }
+        const nodo = await nodosAyudaService.obtenerNodoBasicoPorId(req.params.nodoId);
+        const pdfInfo = nodosAyudaService.resolverRutaPdfAyudaNodo(nodo.slug);
+        if (!pdfInfo || !pdfInfo.exists) {
+            return res.status(404).json({
+                ok: false,
+                code: 'AYUDA_PDF_NO_DISPONIBLE',
+                error: 'El manual PDF no se encuentra disponible para esta tienda.'
+            });
+        }
+        const descargar = String(req.query.dl || '') === '1';
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Cache-Control', 'private, no-cache');
+        res.setHeader(
+            'Content-Disposition',
+            `${descargar ? 'attachment' : 'inline'}; filename="${pdfInfo.fileName}"`
+        );
+        return res.sendFile(pdfInfo.absPath);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en GET /gestor/:nodoId/ayuda/manual.pdf:', error);
+        return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
+ * GET /api/produccion/nodos/gestor/:nodoId/ayuda/capturas/:archivo
+ * Sirve de forma autenticada las capturas PNG del manual interactivo del Nodo.
+ */
+router.get('/gestor/:nodoId/ayuda/capturas/:archivo', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({
+                ok: false,
+                code: 'GESTOR_WRONG_NODE',
+                error: 'No autorizado para acceder a capturas de otro Nodo.'
+            });
+        }
+        const nodo = await nodosAyudaService.obtenerNodoBasicoPorId(req.params.nodoId);
+        const cap = nodosAyudaService.resolverRutaCapturaAyudaNodo(nodo.slug, req.params.archivo);
+        if (!cap) {
+            return res.status(404).json({ ok: false, error: 'Captura no encontrada.' });
+        }
+        res.setHeader('Content-Type', 'image/png');
+        res.setHeader('Cache-Control', 'private, max-age=3600');
+        return res.sendFile(cap.absPath);
+    } catch (error) {
+        return res.status(error.statusCode || 400).json({ ok: false, error: error.message });
     }
 });
 

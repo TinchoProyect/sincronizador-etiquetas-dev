@@ -43,6 +43,7 @@ const {
     registrarEventoTelemetriaTienda
 } = require('./nodosAnaliticaService');
 const nodosStockRespaldoService = require('./nodosStockRespaldoService');
+const nodosAyudaService = require('./nodosAyudaService');
 const nodosPostventaService = require('./nodosPostventaService');
 const nodosAuthOtpService = require('./nodosAuthOtpService');
 const {
@@ -13676,7 +13677,8 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             modo_captura_abierta: capturaAbiertaRutas,
             cobertura_nacional_activa: Boolean(modulosActivosNodo.envio_paqueteria && configPaqueteriaNodo.cobertura_nacional_activa !== false && !rutasLocalesInfo?.solo_ruta_local),
             modo_prueba: Boolean(nodo.modo_prueba),
-            modo_prueba_activado_at: nodo.modo_prueba_activado_at || null
+            modo_prueba_activado_at: nodo.modo_prueba_activado_at || null,
+            tiene_ayuda_gestor: nodosAyudaService.tieneAyudaNodo(nodo.slug)
         }
         : {
             id: nodo.id,
