@@ -348,12 +348,15 @@ function obtenerConfigEmailAuth() {
     const fromRaw = String(process.env.NODOS_AUTH_EMAIL_FROM || '').trim();
     const fromValido = Boolean(fromRaw && !esEmailPersonalBloqueado(fromRaw));
 
-    const resendOk = Boolean(resendKey && fromValido);
-    const smtpOk = Boolean(smtpHost && smtpUser && smtpPass && fromValido);
-    const labMockOk = esModoLaboratorioOtp() && !fromRaw;
+    const esLab = esModoLaboratorioOtp();
+    const permitirRealLab = String(process.env.NODOS_AUTH_EMAIL_PERMITIR_REAL_LAB || '').trim().toLowerCase() === 'true';
+    const forzarMockLab = Boolean(esLab && !permitirRealLab);
+
+    const resendOk = Boolean(!forzarMockLab && resendKey && fromValido);
+    const smtpOk = Boolean(!forzarMockLab && smtpHost && smtpUser && smtpPass && fromValido);
     const fromEfectivo = fromValido
         ? fromRaw
-        : (esModoLaboratorioOtp() && !fromRaw ? EMAIL_REMITENTE_DEFAULT_LAB : '');
+        : (esLab ? EMAIL_REMITENTE_DEFAULT_LAB : '');
 
     return {
         resendKey,
@@ -364,8 +367,8 @@ function obtenerConfigEmailAuth() {
         smtpSecure,
         fromEmail: fromEfectivo,
         fromBloqueadoPorPersonal: Boolean(fromRaw && esEmailPersonalBloqueado(fromRaw)),
-        activo: resendOk || smtpOk || (esModoLaboratorioOtp() && Boolean(fromEfectivo)),
-        transporte: resendOk ? 'RESEND' : (smtpOk ? 'SMTP_DEDICADO' : (esModoLaboratorioOtp() && (labMockOk || fromEfectivo) ? 'MOCK_LAB' : 'NINGUNO'))
+        activo: resendOk || smtpOk || (esLab && Boolean(fromEfectivo)),
+        transporte: resendOk ? 'RESEND' : (smtpOk ? 'SMTP_DEDICADO' : (esLab && Boolean(fromEfectivo) ? 'MOCK_LAB' : 'NINGUNO'))
     };
 }
 
