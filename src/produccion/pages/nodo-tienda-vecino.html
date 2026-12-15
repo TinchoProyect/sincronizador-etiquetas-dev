@@ -1041,6 +1041,117 @@
       cursor: pointer;
     }
 
+    /* Tarjeta prioritaria de acceso directo al ingresar (oculta si ya está instalada) */
+    .pwa-hero-shortcut-card {
+      width: 100%;
+      max-width: 100%;
+      box-sizing: border-box;
+      margin: 0 0 12px 0;
+      padding: 13px 14px;
+      border-radius: 16px;
+      border: 1.5px solid var(--brand);
+      background: linear-gradient(135deg, var(--card) 0%, var(--surface-warm) 100%);
+      box-shadow: 0 6px 18px var(--brand-light);
+    }
+    .pwa-hero-shortcut-inner {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .pwa-hero-shortcut-head {
+      display: flex;
+      align-items: flex-start;
+      gap: 11px;
+      min-width: 0;
+    }
+    .pwa-hero-shortcut-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+      object-fit: cover;
+      background: var(--card);
+    }
+    .pwa-hero-shortcut-copy {
+      min-width: 0;
+      flex: 1;
+    }
+    .pwa-hero-shortcut-badge {
+      display: inline-block;
+      font-size: 0.68rem;
+      font-weight: 900;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+      color: var(--brand-dark);
+      background: var(--brand-light);
+      padding: 2px 8px;
+      border-radius: 999px;
+      margin-bottom: 4px;
+    }
+    .pwa-hero-shortcut-title {
+      font-size: 0.92rem;
+      font-weight: 900;
+      color: var(--text);
+      line-height: 1.24;
+    }
+    .pwa-hero-shortcut-desc {
+      font-size: 0.77rem;
+      font-weight: 700;
+      color: var(--muted);
+      line-height: 1.35;
+      margin-top: 3px;
+    }
+    .pwa-hero-shortcut-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .pwa-hero-btn-primary {
+      flex: 1 1 auto;
+      min-height: 40px;
+      padding: 8px 14px;
+      border-radius: 11px;
+      border: none;
+      background: var(--brand);
+      color: #ffffff;
+      font-family: inherit;
+      font-size: 0.84rem;
+      font-weight: 900;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .pwa-hero-btn-secondary {
+      flex: 0 0 auto;
+      min-height: 40px;
+      padding: 8px 12px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 0.79rem;
+      font-weight: 800;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    @media (min-width: 640px) {
+      .pwa-hero-shortcut-inner {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
+      }
+      .pwa-hero-shortcut-actions {
+        flex-shrink: 0;
+        flex-wrap: nowrap;
+      }
+      .pwa-hero-btn-primary {
+        flex: 0 0 auto;
+      }
+    }
+
     /* Barra de Navegación Inferior Estilo App (Móvil < 768px) */
     .mobile-bottom-nav {
       position: fixed;
@@ -3796,6 +3907,9 @@
 
     <!-- Bloque Catálogo de la Tienda Pública -->
     <div id="catalogo-tienda-wrapper">
+      <!-- Oferta prioritaria de acceso directo (solo visible si el navegador aún no tiene la tienda instalada) -->
+      <div id="pwa-tienda-install-bar" class="pwa-hero-shortcut-card" data-testid="pwa-tienda-install-bar" style="display:none;" role="region" aria-label="Crear acceso directo de la tienda"></div>
+
       <!-- Única franja horizontal compacta bajo la marca: Envíos + Pago/Pedido -->
       <div class="tienda-compact-strip" id="tienda-franja-compacta" data-testid="tienda-franja-compacta">
         <button type="button" class="strip-chip-envios" id="btn-chip-envios" data-testid="btn-chip-envios" onclick="abrirModalEnviosTienda()" title="Ver modalidades de envío y envíos bonificados">
@@ -5494,29 +5608,88 @@
       }
     }
 
+    function esBannerPwaSnoozeadoSesion(slug) {
+      const s = String(slug || '').trim().toLowerCase();
+      if (!s) return false;
+      try {
+        return Boolean(sessionStorage.getItem('pwa_banner_snooze_' + s));
+      } catch (_) {
+        return false;
+      }
+    }
+
     function renderizarBarraPwaTienda() {
       const box = document.getElementById('drawer-pwa-box');
-      if (!box) return;
+      const heroBar = document.getElementById('pwa-tienda-install-bar');
       const slugAct = String(STATE.slug || detectarSlugInicial() || '').trim();
-      if (!slugAct || !STATE.nodo || esModoPwaInstaladaTienda()) {
-        box.style.display = 'none';
-        box.innerHTML = '';
+      const ocultoPorEstado = !slugAct || !STATE.nodo || esModoPwaInstaladaTienda();
+      if (ocultoPorEstado) {
+        if (heroBar) {
+          heroBar.style.display = 'none';
+          heroBar.innerHTML = '';
+        }
+        if (box) {
+          box.style.display = 'none';
+          box.innerHTML = '';
+        }
         return;
       }
       const nombreMarca = String(STATE.nodo.nombre_marca || 'la tienda').trim();
       const vPwa = encodeURIComponent(obtenerVersionPwaTienda());
       const iconUrl = `/api/produccion/nodos/pwa/${encodeURIComponent(slugAct)}/icon-tienda-180.png?v=${vPwa}`;
-      box.innerHTML = `
-        <button type="button" id="btn-instalar-pwa-tienda" class="drawer-pwa-trigger" onclick="cerrarDrawerNodoTienda(); instalarAccesoDirectoTienda();">
-          <img src="${esc(iconUrl)}" alt="${esc(nombreMarca)}" style="width:40px; height:40px; border-radius:10px; border:1px solid var(--border); flex-shrink:0; object-fit:cover;" />
-          <div style="min-width:0; flex:1;">
-            <div style="font-size:0.86rem; font-weight:900; color:var(--brand-dark); line-height:1.22;">📲 Crear acceso directo en mi celular</div>
-            <div style="font-size:0.73rem; font-weight:700; color:var(--muted); margin-top:2px; line-height:1.3;">No instala nada pesado ni ocupa espacio: solo deja el ícono directo en tu pantalla.</div>
-          </div>
-          <span style="flex-shrink:0; background:var(--brand); color:#ffffff; font-size:0.74rem; font-weight:900; padding:6px 11px; border-radius:999px;">Agregar</span>
-        </button>
-      `;
-      box.style.display = 'block';
+      const ua = String(navigator.userAgent || '');
+      const esMovil = /android|iphone|ipad|ipod|mobile/i.test(ua);
+      const tituloHero = esMovil
+        ? '📲 Agregá la tienda a tu celular'
+        : '📲 Creá un acceso directo en tu escritorio';
+      const usaEmojis = typeof obtenerAparienciaTienda === 'function'
+        ? obtenerAparienciaTienda().iconografia === 'EMOJIS'
+        : true;
+
+      if (heroBar) {
+        if (esBannerPwaSnoozeadoSesion(slugAct)) {
+          heroBar.style.display = 'none';
+          heroBar.innerHTML = '';
+        } else {
+          heroBar.innerHTML = `
+            <div class="pwa-hero-shortcut-inner">
+              <div class="pwa-hero-shortcut-head">
+                <img src="${esc(iconUrl)}" alt="${esc(nombreMarca)}" class="pwa-hero-shortcut-icon" />
+                <div class="pwa-hero-shortcut-copy">
+                  <span class="pwa-hero-shortcut-badge">Acceso rápido</span>
+                  <div class="pwa-hero-shortcut-title" data-testid="pwa-hero-title">${esc(tituloHero)}</div>
+                  <div class="pwa-hero-shortcut-desc">No descarga ningún programa ni ocupa espacio: solo deja el ícono en tu pantalla para entrar directo en 1 toque.</div>
+                </div>
+              </div>
+              <div class="pwa-hero-shortcut-actions">
+                <button type="button" id="btn-pwa-hero-agregar" data-testid="btn-pwa-hero-agregar" class="pwa-hero-btn-primary" onclick="instalarAccesoDirectoTienda()">Crear acceso directo</button>
+                <button type="button" id="btn-pwa-hero-luego" data-testid="btn-pwa-hero-luego" class="pwa-hero-btn-secondary" onclick="cerrarBannerPwaTienda()">Ahora no</button>
+              </div>
+            </div>
+          `;
+          if (!usaEmojis && typeof sanitizarEmojisEnNodoDom === 'function') {
+            sanitizarEmojisEnNodoDom(heroBar);
+          }
+          heroBar.style.display = 'block';
+        }
+      }
+
+      if (box) {
+        box.innerHTML = `
+          <button type="button" id="btn-instalar-pwa-tienda" class="drawer-pwa-trigger" onclick="cerrarDrawerNodoTienda(); instalarAccesoDirectoTienda();">
+            <img src="${esc(iconUrl)}" alt="${esc(nombreMarca)}" style="width:40px; height:40px; border-radius:10px; border:1px solid var(--border); flex-shrink:0; object-fit:cover;" />
+            <div style="min-width:0; flex:1;">
+              <div style="font-size:0.86rem; font-weight:900; color:var(--brand-dark); line-height:1.22;">📲 Crear acceso directo en mi celular</div>
+              <div style="font-size:0.73rem; font-weight:700; color:var(--muted); margin-top:2px; line-height:1.3;">No instala nada pesado ni ocupa espacio: solo deja el ícono directo en tu pantalla.</div>
+            </div>
+            <span style="flex-shrink:0; background:var(--brand); color:#ffffff; font-size:0.74rem; font-weight:900; padding:6px 11px; border-radius:999px;">Agregar</span>
+          </button>
+        `;
+        if (!usaEmojis && typeof sanitizarEmojisEnNodoDom === 'function') {
+          sanitizarEmojisEnNodoDom(box);
+        }
+        box.style.display = 'block';
+      }
     }
     window.renderizarBarraPwaTienda = renderizarBarraPwaTienda;
     window.cerrarModalPwaTienda = cerrarModalPwaTienda;
@@ -5607,6 +5780,7 @@
             <button type="button" onclick="cerrarModalPwaTienda()" aria-label="Cerrar"
               style="border:none; background:var(--surface-warm); color:var(--text); width:32px; height:32px; border-radius:999px; font-weight:900; cursor:pointer;">✕</button>
           </div>
+          <div style="font-size:0.8rem; font-weight:800; color:var(--brand-dark); margin-bottom:10px; line-height:1.35;">No descarga ningún programa ni ocupa memoria: es solo un ícono directo en tu pantalla.</div>
           ${cuerpoInstruccionHtml}
           <button type="button" onclick="cerrarModalPwaTienda()"
             style="width:100%; min-height:42px; border:${esWebView && chromeIntentHref ? '1px solid var(--border)' : 'none'}; border-radius:11px; background:${esWebView && chromeIntentHref ? 'var(--card)' : 'var(--brand)'}; color:${esWebView && chromeIntentHref ? 'var(--text)' : '#fff'}; font-family:inherit; font-weight:900; font-size:0.9rem; cursor:pointer;">
@@ -5614,6 +5788,9 @@
           </button>
         </div>
       `;
+      if (typeof obtenerAparienciaTienda === 'function' && obtenerAparienciaTienda().iconografia !== 'EMOJIS' && typeof sanitizarEmojisEnNodoDom === 'function') {
+        sanitizarEmojisEnNodoDom(card);
+      }
       modal.style.display = 'flex';
       modal.classList.add('open');
     }
