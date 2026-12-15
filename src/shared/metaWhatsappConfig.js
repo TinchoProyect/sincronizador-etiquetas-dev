@@ -225,6 +225,54 @@ function verificarFirmaXHubSignature256(rawBodyBuf, signatureHeader = '', secret
             ? compararHexTiempoConstante(receivedHex, crypto.createHmac('sha256', cfg.verifyToken).update(rawBuf).digest('hex'))
             : false;
 
+        const rawSpecialAsciiChars = [...new Set(rawStr.replace(/[a-zA-Z0-9\s]/g, '').split(''))].sort();
+        const rawEqEscapedMatches = compararHexTiempoConstante(
+            receivedHex,
+            hmacSha256DeStr(rawStr.replace(/=/g, '\\u003d'))
+        );
+        const rawPlusEscapedMatches = compararHexTiempoConstante(
+            receivedHex,
+            hmacSha256DeStr(rawStr.replace(/\+/g, '\\u002b'))
+        );
+        const strHtmlHexEscaped = rawStr
+            .replace(/</g, '\\u003c')
+            .replace(/>/g, '\\u003e')
+            .replace(/&/g, '\\u0026')
+            .replace(/'/g, '\\u0027')
+            .replace(/=/g, '\\u003d');
+        const rawHtmlHexEscapedMatches = compararHexTiempoConstante(
+            receivedHex,
+            hmacSha256DeStr(strHtmlHexEscaped)
+        );
+        const rawHtmlHexAndSlashMatches = compararHexTiempoConstante(
+            receivedHex,
+            hmacSha256DeStr(escaparSlashesSinDuplicar(strHtmlHexEscaped))
+        );
+        const rawPlusLfMatches = compararHexTiempoConstante(
+            receivedHex,
+            hmacSha256DeStr(rawStr + '\n')
+        );
+        const rawPlusCrlfMatches = compararHexTiempoConstante(
+            receivedHex,
+            hmacSha256DeStr(rawStr + '\r\n')
+        );
+        const secretHexBytesMatches = /^[0-9a-f]{32}$/i.test(secret)
+            ? compararHexTiempoConstante(
+                receivedHex,
+                crypto.createHmac('sha256', Buffer.from(secret, 'hex')).update(rawBuf).digest('hex')
+            )
+            : false;
+        const secretUpperMatches = compararHexTiempoConstante(
+            receivedHex,
+            crypto.createHmac('sha256', secret.toUpperCase()).update(rawBuf).digest('hex')
+        );
+        const appIdPipeSecretMatches = cfg.appId
+            ? compararHexTiempoConstante(
+                receivedHex,
+                crypto.createHmac('sha256', `${cfg.appId}|${secret}`).update(rawBuf).digest('hex')
+            )
+            : false;
+
         const sha1Hdr = opts && opts.sha1Header ? String(opts.sha1Header).trim() : '';
         let sha1HeaderMatches = null;
         let sha1HeaderPrefix = null;
@@ -250,6 +298,7 @@ function verificarFirmaXHubSignature256(rawBodyBuf, signatureHeader = '', secret
                 raw_has_non_ascii: rawHasNonAscii,
                 raw_has_unicode_escape: rawHasUnicodeEscape,
                 raw_has_escaped_slash: rawHasEscapedSlash,
+                raw_special_ascii_chars: rawSpecialAsciiChars,
                 raw_starts_hex: rawStartsHex,
                 raw_ends_hex: rawEndsHex,
                 raw_equals_json_stringify: rawEqualsJsonStringify,
@@ -264,6 +313,15 @@ function verificarFirmaXHubSignature256(rawBodyBuf, signatureHeader = '', secret
                 raw_unicode_escaped_and_slash_matches: rawUnicodeEscapedAndSlashMatches,
                 raw_unicode_unescaped_matches: rawUnicodeUnescapedMatches,
                 raw_slash_unescaped_matches: rawSlashUnescapedMatches,
+                raw_eq_escaped_matches: rawEqEscapedMatches,
+                raw_plus_escaped_matches: rawPlusEscapedMatches,
+                raw_html_hex_escaped_matches: rawHtmlHexEscapedMatches,
+                raw_html_hex_and_slash_matches: rawHtmlHexAndSlashMatches,
+                raw_plus_lf_matches: rawPlusLfMatches,
+                raw_plus_crlf_matches: rawPlusCrlfMatches,
+                secret_hex_bytes_matches: secretHexBytesMatches,
+                secret_upper_matches: secretUpperMatches,
+                app_id_pipe_secret_matches: appIdPipeSecretMatches,
                 raw_trimmed_matches: rawTrimmedMatches,
                 verify_token_as_secret_matches: verifyTokenAsSecretMatches,
                 sha1_header_present: Boolean(sha1Hdr),

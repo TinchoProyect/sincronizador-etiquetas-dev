@@ -78,6 +78,7 @@ function resumirEstructuraPayloadMetaSinPii(bodyObj = {}) {
             object: null,
             entry_count: 0,
             entry_ids: [],
+            fields: [],
             phone_number_ids: [],
             messages_count: 0,
             message_types: [],
@@ -88,6 +89,7 @@ function resumirEstructuraPayloadMetaSinPii(bodyObj = {}) {
     }
     const entries = Array.isArray(bodyObj.entry) ? bodyObj.entry : [];
     const entryIds = [];
+    const fields = [];
     const phoneNumberIds = [];
     const messageTypes = [];
     const statusValues = [];
@@ -99,6 +101,10 @@ function resumirEstructuraPayloadMetaSinPii(bodyObj = {}) {
         if (ent && ent.id) entryIds.push(String(ent.id));
         const changes = Array.isArray(ent?.changes) ? ent.changes : [];
         for (const ch of changes) {
+            if (ch && ch.field) {
+                const f = String(ch.field).trim();
+                if (f && !fields.includes(f)) fields.push(f);
+            }
             const val = ch?.value || {};
             if (val?.metadata?.phone_number_id) {
                 const pid = String(val.metadata.phone_number_id);
@@ -137,6 +143,7 @@ function resumirEstructuraPayloadMetaSinPii(bodyObj = {}) {
         object: bodyObj.object ? String(bodyObj.object) : null,
         entry_count: entries.length,
         entry_ids: entryIds,
+        fields,
         phone_number_ids: phoneNumberIds,
         messages_count: messagesCount,
         message_types: messageTypes,
@@ -1416,8 +1423,9 @@ async function procesarWebhookMetaWhatsappAuth(rawBodyBuf, signatureHeader = '',
         }
     }
 
+    const resumenOk = resumirEstructuraPayloadMetaSinPii(payload);
     console.log(
-        `✅ [NodosWabaWebhook] Aceptado 200: msgs=${mensajes.length} statuses=${estadosEntrantes.length} procesados=${procesados.length}`
+        `✅ [NodosWabaWebhook] Aceptado 200: fields=${JSON.stringify(resumenOk.fields)} len=${Buffer.isBuffer(rawBodyBuf) ? rawBodyBuf.length : 0} msgs=${mensajes.length} statuses=${estadosEntrantes.length} procesados=${procesados.length}`
     );
     return { ok: true, procesados, estados_procesados: estadosProcesados };
 }
