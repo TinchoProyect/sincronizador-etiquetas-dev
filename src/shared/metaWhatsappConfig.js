@@ -54,7 +54,8 @@ function obtenerConfigMetaWhatsapp() {
     const verifyToken = String(process.env.META_WA_VERIFY_TOKEN || process.env.WHATSAPP_VERIFY_TOKEN || '').trim();
     const graphApiVersion = normalizarVersionGraphMeta(process.env.META_GRAPH_API_VERSION || DEFAULT_GRAPH_API_VERSION);
     const allowOutbound = String(process.env.META_WA_ALLOW_OUTBOUND_OTP || '').trim().toLowerCase() === 'true';
-    const templateName = String(process.env.META_WA_AUTH_TEMPLATE_NAME || '').trim();
+    const templateName = String(process.env.META_WA_AUTH_TEMPLATE_NAME || 'otp_acceso_tienda_v1').trim();
+    const outboundMaxDiaGlobal = Math.max(1, Math.min(5000, Math.round(Number(process.env.META_WA_OUTBOUND_MAX_DIA_GLOBAL || 150) || 150)));
     const tiendasActivo = String(process.env.META_WA_TIENDAS_ACTIVO || '').trim().toLowerCase() === 'true';
 
     const credencialesCompletas = Boolean(phoneNumberId && accessToken && appSecret);
@@ -76,7 +77,8 @@ function obtenerConfigMetaWhatsapp() {
         verifyToken,
         graphApiVersion,
         allowOutbound,
-        templateName
+        templateName,
+        outboundMaxDiaGlobal
     };
 }
 
@@ -97,6 +99,9 @@ function obtenerConfigMetaWhatsappEnmascarada() {
         tiendas_activo: cfg.tiendasActivo,
         credenciales_completas: cfg.credencialesCompletas,
         activo_en_tiendas: cfg.activo,
+        allow_outbound_otp: cfg.allowOutbound,
+        auth_template_name: cfg.templateName || null,
+        outbound_max_dia_global: cfg.outboundMaxDiaGlobal,
         access_token: enmascararSecretoMeta(cfg.accessToken),
         app_secret: enmascararSecretoMeta(cfg.appSecret),
         verify_token: enmascararSecretoMeta(cfg.verifyToken)

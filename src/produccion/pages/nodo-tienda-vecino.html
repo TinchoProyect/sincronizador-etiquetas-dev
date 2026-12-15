@@ -11242,9 +11242,13 @@
       if (pasoKey === 'verificar_whatsapp') {
         if (w.otpFallbackWaOffline) return true;
         const canalesChk = STATE.authCanales || {};
-        const usarEmailChk = Boolean(w.otpCanal === 'EMAIL_OTP' || (!canalesChk.waba_click_to_verify_activo && canalesChk.email_otp_activo));
-        const usarWabaChk = Boolean(!usarEmailChk && canalesChk.waba_click_to_verify_activo);
+        const hayWhatsappChk = Boolean(canalesChk.waba_outbound_activo || canalesChk.waba_click_to_verify_activo);
+        const usarEmailChk = Boolean(w.otpCanal === 'EMAIL_OTP' || (!hayWhatsappChk && canalesChk.email_otp_activo));
+        const usarWabaChk = Boolean(!usarEmailChk && hayWhatsappChk);
         if (usarWabaChk) {
+          if (w.otpCanal === 'WABA_OUTBOUND_OTP' || (canalesChk.waba_outbound_activo && !STATE._forceClickToVerifyFallback && w.otpCanal !== 'WABA_CLICK_TO_VERIFY')) {
+            return Boolean(w.otpSolicitadoParaTel) && /^\d{6}$/.test(String(w.otpCodigo || '').replace(/\D+/g, '')) && !w.otpVerificando;
+          }
           return Boolean(w.otpVerificadoTel) && /^\d{6}$/.test(String(w.otpCodigo || '').replace(/\D+/g, ''));
         }
         return /^\d{6}$/.test(String(w.otpCodigo || '').replace(/\D+/g, '')) && !w.otpVerificando;
@@ -12208,12 +12212,19 @@
         motivo = 'Elegí un medio de pago para continuar.';
       } else if (key === 'verificar_whatsapp') {
         const canalesChk = STATE.authCanales || {};
-        const usarEmailChk = Boolean(w.otpCanal === 'EMAIL_OTP' || (!canalesChk.waba_click_to_verify_activo && canalesChk.email_otp_activo));
-        const usarWabaChk = Boolean(!usarEmailChk && canalesChk.waba_click_to_verify_activo);
+        const hayWhatsappChk = Boolean(canalesChk.waba_outbound_activo || canalesChk.waba_click_to_verify_activo);
+        const usarEmailChk = Boolean(w.otpCanal === 'EMAIL_OTP' || (!hayWhatsappChk && canalesChk.email_otp_activo));
+        const usarWabaChk = Boolean(!usarEmailChk && hayWhatsappChk);
         if (usarWabaChk) {
-          motivo = w.wabaChallengeId
-            ? 'Enviá el mensaje en WhatsApp y aguardá 2 segundos para validar automáticamente.'
-            : 'Tocá "Validar mi WhatsApp (1 toque)" para confirmar tu número.';
+          if (w.otpCanal === 'WABA_OUTBOUND_OTP' || (canalesChk.waba_outbound_activo && !STATE._forceClickToVerifyFallback && w.otpCanal !== 'WABA_CLICK_TO_VERIFY')) {
+            motivo = w.otpSolicitadoParaTel
+              ? 'Ingresá el código de 6 dígitos que enviamos a tu WhatsApp.'
+              : 'Confirmá tu celular y tocá "Enviar código por WhatsApp".';
+          } else {
+            motivo = w.wabaChallengeId
+              ? 'Enviá el mensaje en WhatsApp y aguardá 2 segundos para validar automáticamente.'
+              : 'Tocá "Validar mi WhatsApp (1 toque)" para confirmar tu número.';
+          }
         } else if (usarEmailChk) {
           motivo = w.emailOtpSolicitadoPara
             ? 'Ingresá el código de 6 dígitos que enviamos a tu email.'
@@ -14496,22 +14507,32 @@
         const telDisplayChk = waObjChk.display || w.telefono || '';
         const telLocalChk = waObjChk.local10 || '';
         const canalesChk = STATE.authCanales || {};
+        const canalWaActivoChk = obtenerCanalWhatsappActivoTienda();
+        const hayWhatsappChk = Boolean(canalesChk.waba_outbound_activo || canalesChk.waba_click_to_verify_activo);
         const usarEmailChk = Boolean(
           w.otpCanal === 'EMAIL_OTP' ||
-          (!canalesChk.waba_click_to_verify_activo && canalesChk.email_otp_activo)
+          (!hayWhatsappChk && canalesChk.email_otp_activo)
         );
-        const usarWabaChk = Boolean(!usarEmailChk && canalesChk.waba_click_to_verify_activo);
-        const usarLegacyWaChk = Boolean(!usarWabaChk && !usarEmailChk && canalesChk.wa_local_legacy_permitido);
+        const usarWabaOutboundChk = Boolean(
+          !usarEmailChk &&
+          (w.otpCanal === 'WABA_OUTBOUND_OTP' || (canalesChk.waba_outbound_activo && !STATE._forceClickToVerifyFallback && w.otpCanal !== 'WABA_CLICK_TO_VERIFY'))
+        );
+        const usarWabaClickChk = Boolean(!usarEmailChk && !usarWabaOutboundChk && canalesChk.waba_click_to_verify_activo);
+        const usarLegacyWaChk = Boolean(!usarWabaOutboundChk && !usarWabaClickChk && !usarEmailChk && canalesChk.wa_local_legacy_permitido);
         const pasoValido = validarPasoCheckoutWizard('verificar_whatsapp');
         const esModoPruebaTienda = Boolean(STATE.nodo?.modo_prueba);
-        const ambosCanalesChk = Boolean(canalesChk.waba_click_to_verify_activo && canalesChk.email_otp_activo);
+        const ambosCanalesChk = Boolean(hayWhatsappChk && canalesChk.email_otp_activo);
         const minEmailChk = obtenerMinutosTtlEmailOtpTienda();
-        const selectorDualChk = renderSelectorDualAuthTienda(usarEmailChk ? 'EMAIL_OTP' : 'WABA_CLICK_TO_VERIFY', 'checkout');
+        const selectorDualChk = renderSelectorDualAuthTienda(usarEmailChk ? 'EMAIL_OTP' : (usarWabaOutboundChk ? 'WABA_OUTBOUND_OTP' : canalWaActivoChk), 'checkout');
         const tituloPasoChk = ambosCanalesChk
           ? 'Confirmá tu identidad'
           : (usarEmailChk ? 'Verificá tu Email' : 'Verificá tu WhatsApp');
         let leadPasoChk = '';
-        if (usarWabaChk) {
+        if (usarWabaOutboundChk) {
+          leadPasoChk = w.otpSolicitadoParaTel
+            ? `Te enviamos un código de 6 dígitos por WhatsApp al <strong>${esc(telDisplayChk)}</strong>.`
+            : `Te enviamos un código de 6 dígitos a tu WhatsApp para confirmar tu pedido en <strong>${esc(STATE.nodo?.nombre_marca || 'la tienda')}</strong>.`;
+        } else if (usarWabaClickChk) {
           leadPasoChk = w.wabaEsperando
             ? (esDispositivoEscritorioTienda()
               ? 'Escaneá el QR desde tu celular o enviá el mensaje; esta pantalla se destraba sola.'
@@ -14528,7 +14549,43 @@
         }
 
         let cuerpoCanalChk = selectorDualChk;
-        if (usarWabaChk) {
+        if (usarWabaOutboundChk) {
+          cuerpoCanalChk += `
+            <div class="chk-field-lg" style="margin-bottom:10px;">
+              <label for="chk-waba-out-tel-input">Tu WhatsApp (10 dígitos sin 0 ni 15) *</label>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <input type="tel" inputmode="tel" id="chk-waba-out-tel-input" data-testid="chk-waba-out-tel-input"
+                  placeholder="Ej: 221 501 1102"
+                  value="${esc(w.telefono || '')}"
+                  style="flex:1; min-width:190px;"
+                  oninput="STATE.checkoutWiz.telefono=this.value; STATE.checkoutWiz.otpError=''; STATE.checkoutWiz.colisionTelSwitch=false;">
+                <button type="button" id="chk-waba-out-btn-enviar" data-testid="chk-waba-out-btn-enviar"
+                  ${(w.otpSolicitando || (w.otpCooldownSec > 0 && w.otpSolicitadoParaTel === telLocalChk)) ? 'disabled' : ''}
+                  onclick="solicitarCodigoWabaOutboundCheckout(${Boolean(w.otpSolicitadoParaTel)})"
+                  style="padding:10px 14px; border-radius:11px; border:none; background:#16a34a; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.84rem; cursor:pointer;">
+                  ${w.otpSolicitando ? 'Enviando...' : (w.otpSolicitadoParaTel ? (w.otpCooldownSec > 0 ? `Reenviar (${w.otpCooldownSec}s)` : 'Reenviar') : 'Enviar código por WhatsApp →')}
+                </button>
+              </div>
+            </div>
+            ${w.otpSolicitadoParaTel ? `
+              <div class="chk-field-lg">
+                <label for="chk-otp-codigo">Código de 6 dígitos recibido en WhatsApp *</label>
+                <input type="text" id="chk-otp-codigo" data-testid="chk-otp-codigo"
+                  inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]*"
+                  placeholder="• • • • • •"
+                  style="font-size:1.55rem; font-weight:900; text-align:center; letter-spacing:0.35em;"
+                  value="${esc(w.otpCodigo || '')}"
+                  oninput="onInputOtpCheckoutWizard(this.value)"
+                  onkeydown="if(event.key==='Enter'){ event.preventDefault(); avanzarPasoCheckoutWizard(); }">
+              </div>
+            ` : ''}
+            ${w.otpDebugLab ? `
+              <div data-testid="chk-otp-lab-chip" style="margin:6px 0 10px 0; padding:8px 12px; border-radius:10px; background:#ecfdf5; border:1px dashed #34d399; color:#065f46; font-size:0.82rem; font-weight:900; text-align:center;">
+                🧪 Código de prueba: <span style="letter-spacing:0.15em;">${esc(w.otpDebugLab)}</span>
+              </div>
+            ` : ''}
+          `;
+        } else if (usarWabaClickChk) {
           cuerpoCanalChk += renderBloqueWabaClickToVerifyTienda({
             challengeId: w.wabaChallengeId,
             codigoCorto: w.wabaCodigoCorto,
@@ -14636,6 +14693,15 @@
           ${w.otpError ? `
             <div id="chk-otp-error-box" style="margin:6px 0 10px 0; padding:10px 12px; border-radius:11px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.83rem; font-weight:800;">
               ${esc(w.otpError)}
+              ${w.colisionTelSwitch ? `
+                <div style="margin-top:8px;">
+                  <button type="button" data-testid="chk-btn-colision-whatsapp"
+                    onclick="STATE.checkoutWiz.colisionTelSwitch=false; cambiarCanalAuthCheckout(obtenerCanalWhatsappActivoTienda());"
+                    style="padding:7px 12px; border-radius:9px; border:none; background:#16a34a; color:#ffffff; font-family:inherit; font-size:0.8rem; font-weight:900; cursor:pointer;">
+                    Validar este WhatsApp ahora →
+                  </button>
+                </div>
+              ` : ''}
             </div>
           ` : '<div id="chk-otp-error-box" style="display:none;"></div>'}
         `;
@@ -18874,9 +18940,21 @@
               </h2>
               <div style="font-size:0.82rem; color:#475569; font-weight:700; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                 <span>📱 ${esc(vec.telefono_whatsapp)}${vec.direccion_calle ? ` · 📍 ${esc(vec.direccion_calle)}` : ''}</span>
-                ${vec.telefono_verificado ? '<span style="padding:2px 8px; border-radius:999px; background:#dcfce7; color:#15803d; font-size:0.72rem; font-weight:900;">✓ WhatsApp verificado</span>' : ''}
+                ${vec.telefono_verificado
+                  ? '<span data-testid="mc-badge-wa-verif" style="padding:2px 8px; border-radius:999px; background:#dcfce7; color:#15803d; font-size:0.72rem; font-weight:900;">✓ WhatsApp verificado</span>'
+                  : '<span data-testid="mc-badge-wa-pend" style="padding:2px 8px; border-radius:999px; background:#fef3c7; color:#92400e; font-size:0.72rem; font-weight:900;">WhatsApp sin verificar</span>'}
+                ${vec.email_contacto
+                  ? `<span style="font-size:0.78rem; color:#475569;">✉️ ${esc(vec.email_contacto)}</span>${vec.email_verificado ? '<span data-testid="mc-badge-email-verif" style="padding:2px 8px; border-radius:999px; background:#e0f2fe; color:#0369a1; font-size:0.72rem; font-weight:900;">✓ Email verificado</span>' : ''}`
+                  : ''}
               </div>
-              <div style="margin-top:8px;">
+              <div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">
+                ${!vec.telefono_verificado ? `
+                  <button type="button" id="mc-btn-verificar-whatsapp" data-testid="mc-btn-verificar-whatsapp"
+                    onclick="abrirModalVerificarWhatsappDesdeMiCuenta()"
+                    style="padding:6px 12px; border-radius:9px; border:none; background:#16a34a; color:#ffffff; font-family:inherit; font-size:0.76rem; font-weight:900; cursor:pointer;">
+                    Verificar mi WhatsApp para recibir avisos →
+                  </button>
+                ` : ''}
                 <button type="button" id="mc-btn-cerrar-sesion" data-testid="mc-btn-cerrar-sesion"
                   onclick="cerrarSesionCelularTienda()"
                   style="padding:6px 12px; border-radius:9px; border:1px solid var(--border); background:#ffffff; color:#64748b; font-family:inherit; font-size:0.76rem; font-weight:800; cursor:pointer;">
@@ -22331,9 +22409,17 @@
       }
     }
 
+    function obtenerCanalWhatsappActivoTienda() {
+      const canales = STATE.authCanales || {};
+      if (canales.waba_outbound_activo && !STATE._forceClickToVerifyFallback) return 'WABA_OUTBOUND_OTP';
+      if (canales.waba_click_to_verify_activo) return 'WABA_CLICK_TO_VERIFY';
+      return 'WA_LOCAL_LEGACY';
+    }
+
     function renderSelectorDualAuthTienda(canalActivo, modo = 'modal') {
       const canales = STATE.authCanales || {};
-      if (!(canales.waba_click_to_verify_activo && canales.email_otp_activo)) return '';
+      const hayWa = Boolean(canales.waba_outbound_activo || canales.waba_click_to_verify_activo);
+      if (!(hayWa && canales.email_otp_activo)) return '';
       const esEmail = canalActivo === 'EMAIL_OTP';
       const fnSwitch = modo === 'checkout' ? 'cambiarCanalAuthCheckout' : 'cambiarCanalModalLogin';
       const testIdPrefix = modo === 'checkout' ? 'chk' : 'auth';
@@ -22342,7 +22428,7 @@
           <button type="button" role="tab" aria-selected="${!esEmail}"
             data-testid="${testIdPrefix}-tab-waba"
             class="auth-dual-tab ${!esEmail ? 'active' : ''}"
-            onclick="${fnSwitch}('WABA_CLICK_TO_VERIFY')">
+            onclick="${fnSwitch}(obtenerCanalWhatsappActivoTienda())">
             💬 WhatsApp
           </button>
           <button type="button" role="tab" aria-selected="${esEmail}"
@@ -22465,7 +22551,9 @@
     const _AUTH_OTP_MODAL_STATE = {
       abierto: false,
       paso: 'PASO_TEL', // PASO_TEL | PASO_OTP | PASO_NOMBRE | PASO_CAMBIO_TEL | PASO_CAMBIO_OK
-      canalActivo: 'EMAIL_OTP', // WABA_CLICK_TO_VERIFY | EMAIL_OTP | WA_LOCAL_LEGACY
+      canalActivo: 'EMAIL_OTP', // WABA_OUTBOUND_OTP | WABA_CLICK_TO_VERIFY | EMAIL_OTP | WA_LOCAL_LEGACY
+      vincularCuentaActual: false,
+      colisionTelSwitch: false,
       telefonoRaw: '',
       telefonoNorm: '',
       telefonoDisplay: '',
@@ -22509,8 +22597,10 @@
       _limpiarTimerOtpCheckout();
       w.otpCanal = nuevoCanal;
       w.otpError = '';
+      w.colisionTelSwitch = false;
       w.otpCodigo = '';
       w.otpDebugLab = '';
+      w.otpSolicitadoParaTel = '';
       w.wabaChallengeId = '';
       w.wabaCodigoCorto = '';
       w.wabaWaUrl = '';
@@ -22519,6 +22609,7 @@
       w.wabaEsperando = false;
       w.wabaMostrarRespaldo = false;
       w.emailOtpSolicitadoPara = '';
+      enviarTelemetriaTienda('auth_canal_seleccionado', { detalle: `chk:${nuevoCanal}` }, 0);
       renderContenidoModalCheckout();
     }
 
@@ -22527,6 +22618,8 @@
       if (!w || w.wabaCargando) return;
       w.wabaCargando = true;
       w.otpError = '';
+      w.colisionTelSwitch = false;
+      enviarTelemetriaTienda('auth_intento_iniciado', { detalle: 'chk:WABA_CLICK_TO_VERIFY' }, 0);
       renderContenidoModalCheckout();
       try {
         const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/waba/iniciar`, {
@@ -22534,6 +22627,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             auth_challenge: STATE.authChallenge || '',
+            portal_token: STATE.portalToken || undefined,
             visitor_id: obtenerVisitorIdTienda()
           })
         });
@@ -22541,6 +22635,7 @@
         w.wabaCargando = false;
         if (!resp.ok || !data.ok) {
           w.otpError = data.error || 'No pudimos iniciar la validación por WhatsApp.';
+          enviarTelemetriaTienda('auth_intento_fallido', { detalle: `chk:WABA_CLICK_TO_VERIFY:${data.code || resp.status}` }, 0);
           renderContenidoModalCheckout();
           return;
         }
@@ -22634,6 +22729,8 @@
         const dAlta = await rAlta.json().catch(() => ({}));
         if (!rAlta.ok || !dAlta.ok || !dAlta.portal_token) {
           w.otpError = dAlta.error || 'No se pudo completar la verificación.';
+          w.colisionTelSwitch = (dAlta.code === 'TELEFONO_YA_REGISTRADO_REQUIERE_WHATSAPP');
+          enviarTelemetriaTienda('auth_intento_fallido', { detalle: `chk:alta:${dAlta.code || rAlta.status}` }, 0);
           renderContenidoModalCheckout();
           return false;
         }
@@ -22702,6 +22799,8 @@
       const waObj = normalizarWhatsAppAr(w.telefono || '');
       w.otpSolicitando = true;
       w.otpError = '';
+      w.colisionTelSwitch = false;
+      enviarTelemetriaTienda('auth_intento_iniciado', { detalle: 'chk:EMAIL_OTP' }, 0);
       renderContenidoModalCheckout();
       try {
         const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/email/solicitar-codigo`, {
@@ -22719,6 +22818,7 @@
         if (!resp.ok || !data.ok) {
           w.otpError = data.error || 'No pudimos enviar el código por email.';
           if (data.retry_after_sec) _iniciarCooldownOtpCheckout(Number(data.retry_after_sec));
+          enviarTelemetriaTienda('auth_intento_fallido', { detalle: `chk:EMAIL_OTP:${data.code || resp.status}` }, 0);
           renderContenidoModalCheckout();
           return;
         }
@@ -22843,13 +22943,118 @@
       }
     }
 
+    async function solicitarCodigoWabaOutboundCheckout(esReenvio = false) {
+      const w = STATE.checkoutWiz;
+      if (!w || w.otpSolicitando) return;
+      const waObj = normalizarWhatsAppAr(w.telefono || '');
+      if (!waObj.ok) {
+        w.otpError = waObj.error;
+        renderContenidoModalCheckout();
+        return;
+      }
+      w.otpSolicitando = true;
+      w.otpError = '';
+      w.colisionTelSwitch = false;
+      enviarTelemetriaTienda('auth_intento_iniciado', { detalle: 'chk:WABA_OUTBOUND_OTP' }, 0);
+      renderContenidoModalCheckout();
+      try {
+        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/waba/solicitar-codigo`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            telefono: waObj.local10,
+            auth_challenge: STATE.authChallenge || '',
+            portal_token: STATE.portalToken || undefined,
+            visitor_id: obtenerVisitorIdTienda()
+          })
+        });
+        const data = await resp.json().catch(() => ({}));
+        w.otpSolicitando = false;
+        if (!resp.ok || !data.ok) {
+          enviarTelemetriaTienda('auth_intento_fallido', { detalle: `chk:WABA_OUTBOUND_OTP:${data.code || resp.status}` }, 0);
+          if (data.fallback_canal === 'WABA_CLICK_TO_VERIFY' && STATE.authCanales?.waba_click_to_verify_activo) {
+            STATE._forceClickToVerifyFallback = true;
+            w.otpCanal = 'WABA_CLICK_TO_VERIFY';
+            w.otpSolicitadoParaTel = '';
+            w.otpError = 'El envío directo está demorado momentáneamente. Validá en 1 toque con WhatsApp/QR o con tu Email.';
+            renderContenidoModalCheckout();
+            return;
+          }
+          w.otpError = data.error || 'No pudimos enviar el código por WhatsApp.';
+          if (data.retry_after_sec) _iniciarCooldownOtpCheckout(Number(data.retry_after_sec));
+          renderContenidoModalCheckout();
+          return;
+        }
+        w.otpSolicitadoParaTel = waObj.local10;
+        if (!esReenvio) w.otpCodigo = '';
+        w.otpDebugLab = (data.debug_otp_laboratorio || data.debug_otp_modo_prueba)
+          ? String(data.debug_otp_laboratorio || data.debug_otp_modo_prueba)
+          : '';
+        _iniciarCooldownOtpCheckout(Number(data.cooldown_segundos || 60));
+        renderContenidoModalCheckout();
+        setTimeout(() => {
+          const inp = document.getElementById('chk-otp-codigo');
+          if (inp) inp.focus();
+        }, 40);
+      } catch (_) {
+        w.otpSolicitando = false;
+        w.otpError = 'Error de conexión al enviar el código por WhatsApp.';
+        renderContenidoModalCheckout();
+      }
+    }
+
     async function verificarCodigoOtpCheckout() {
       const w = STATE.checkoutWiz;
       if (!w || w.otpVerificando) return false;
       const canalesChk = STATE.authCanales || {};
-      const usarEmailChk = Boolean(w.otpCanal === 'EMAIL_OTP' || (!canalesChk.waba_click_to_verify_activo && canalesChk.email_otp_activo));
+      const hayWhatsappChk = Boolean(canalesChk.waba_outbound_activo || canalesChk.waba_click_to_verify_activo);
+      const usarEmailChk = Boolean(w.otpCanal === 'EMAIL_OTP' || (!hayWhatsappChk && canalesChk.email_otp_activo));
+      const usarWabaOutboundChk = Boolean(
+        !usarEmailChk &&
+        (w.otpCanal === 'WABA_OUTBOUND_OTP' || (canalesChk.waba_outbound_activo && !STATE._forceClickToVerifyFallback && w.otpCanal !== 'WABA_CLICK_TO_VERIFY'))
+      );
       const waObj = normalizarWhatsAppAr(w.telefono || '');
       const cleanCode = String(w.otpCodigo || '').replace(/\D+/g, '').slice(0, 6);
+      if (usarWabaOutboundChk) {
+        if (!waObj.ok || !/^\d{6}$/.test(cleanCode)) {
+          w.otpError = 'Ingresá tu WhatsApp y los 6 dígitos que recibiste.';
+          renderContenidoModalCheckout();
+          return false;
+        }
+        w.otpVerificando = true;
+        w.otpError = '';
+        w.colisionTelSwitch = false;
+        renderContenidoModalCheckout();
+        try {
+          const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/waba/verificar-codigo`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              telefono: waObj.local10,
+              codigo: cleanCode,
+              nombre_completo: String(w.nombre || '').trim(),
+              portal_token: STATE.portalToken || undefined,
+              visitor_id: obtenerVisitorIdTienda(),
+              session_id: obtenerSessionIdTienda()
+            })
+          });
+          const data = await resp.json().catch(() => ({}));
+          w.otpVerificando = false;
+          if (!resp.ok || !data.ok) {
+            w.otpError = data.error || 'El código no coincide o venció.';
+            enviarTelemetriaTienda('auth_intento_fallido', { detalle: `chk:WABA_OUTBOUND_VERIFY:${data.code || resp.status}` }, 0);
+            renderContenidoModalCheckout();
+            return false;
+          }
+          await _completarSesionDesdeRespuestaAuthCheckout(data);
+          return Boolean(STATE.portalToken);
+        } catch (_) {
+          w.otpVerificando = false;
+          w.otpError = 'Error de conexión al verificar el código de WhatsApp.';
+          renderContenidoModalCheckout();
+          return false;
+        }
+      }
       if (usarEmailChk) {
         const emailRef = String(w.emailOtpSolicitadoPara || w.emailAuthDraft || w.emailPostal || '').trim().toLowerCase();
         if (!emailRef || !/^\d{6}$/.test(cleanCode)) {
@@ -22859,6 +23064,7 @@
         }
         w.otpVerificando = true;
         w.otpError = '';
+        w.colisionTelSwitch = false;
         renderContenidoModalCheckout();
         try {
           const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/email/verificar-codigo`, {
@@ -22877,6 +23083,8 @@
           w.otpVerificando = false;
           if (!resp.ok || !data.ok) {
             w.otpError = data.error || 'El código no coincide o venció.';
+            w.colisionTelSwitch = (data.code === 'TELEFONO_YA_REGISTRADO_REQUIERE_WHATSAPP');
+            enviarTelemetriaTienda('auth_intento_fallido', { detalle: `chk:EMAIL_VERIFY:${data.code || resp.status}` }, 0);
             renderContenidoModalCheckout();
             return false;
           }
@@ -22994,12 +23202,23 @@
       }, 1000);
     }
 
+    function abrirModalVerificarWhatsappDesdeMiCuenta() {
+      const vec = STATE.miCuentaData?.vecino || {};
+      abrirModalLoginWhatsappOtp({
+        canal: obtenerCanalWhatsappActivoTienda(),
+        telefono: vec.telefono_normalizado || vec.telefono_whatsapp || '',
+        vincularCuentaActual: true
+      });
+    }
+
     function abrirModalLoginWhatsappOtp(opciones = {}) {
       _limpiarTimerAuthOtpModal();
       const idLoc = obtenerIdentidadVecinoLocal(STATE.slug) || {};
       const canales = STATE.authCanales || {};
       let canalDefault = String(opciones.canal || canales.canal_primario || 'EMAIL_OTP').toUpperCase();
-      if (canalDefault === 'WABA_CLICK_TO_VERIFY' && !canales.waba_click_to_verify_activo) {
+      if (canalDefault === 'WABA_OUTBOUND_OTP' && (!canales.waba_outbound_activo || STATE._forceClickToVerifyFallback)) {
+        canalDefault = canales.waba_click_to_verify_activo ? 'WABA_CLICK_TO_VERIFY' : (canales.email_otp_activo ? 'EMAIL_OTP' : 'WA_LOCAL_LEGACY');
+      } else if (canalDefault === 'WABA_CLICK_TO_VERIFY' && !canales.waba_click_to_verify_activo) {
         canalDefault = canales.email_otp_activo ? 'EMAIL_OTP' : (canales.wa_local_legacy_permitido ? 'WA_LOCAL_LEGACY' : 'EMAIL_OTP');
       } else if (canalDefault === 'NINGUNO') {
         canalDefault = canales.email_otp_activo ? 'EMAIL_OTP' : 'WABA_CLICK_TO_VERIFY';
@@ -23008,6 +23227,8 @@
       _AUTH_OTP_MODAL_STATE.abierto = true;
       _AUTH_OTP_MODAL_STATE.paso = String(opciones.pasoInicial || 'PASO_TEL');
       _AUTH_OTP_MODAL_STATE.canalActivo = canalDefault;
+      _AUTH_OTP_MODAL_STATE.vincularCuentaActual = Boolean(opciones.vincularCuentaActual);
+      _AUTH_OTP_MODAL_STATE.colisionTelSwitch = false;
       _AUTH_OTP_MODAL_STATE.telefonoRaw = String(opciones.telefono || idLoc.telefono_display || idLoc.telefono_normalizado || '').trim();
       _AUTH_OTP_MODAL_STATE.telefonoNorm = '';
       _AUTH_OTP_MODAL_STATE.telefonoDisplay = '';
@@ -23032,6 +23253,7 @@
       _AUTH_OTP_MODAL_STATE.cambioNombre = '';
       _AUTH_OTP_MODAL_STATE.cambioMotivo = '';
 
+      enviarTelemetriaTienda('auth_modal_abierto', { detalle: `modal:${canalDefault}${_AUTH_OTP_MODAL_STATE.vincularCuentaActual ? ':vincular_wa' : ''}` }, 0);
       const modal = document.getElementById('auth-otp-modal');
       if (modal) modal.style.display = 'flex';
       renderModalLoginWhatsappOtp();
@@ -23046,6 +23268,7 @@
       _AUTH_OTP_MODAL_STATE.canalActivo = nuevoCanal;
       _AUTH_OTP_MODAL_STATE.paso = 'PASO_TEL';
       _AUTH_OTP_MODAL_STATE.error = '';
+      _AUTH_OTP_MODAL_STATE.colisionTelSwitch = false;
       _AUTH_OTP_MODAL_STATE.codigo = '';
       _AUTH_OTP_MODAL_STATE.debugLab = '';
       _AUTH_OTP_MODAL_STATE.wabaChallengeId = '';
@@ -23055,6 +23278,7 @@
       _AUTH_OTP_MODAL_STATE.wabaNumberDisplay = '';
       _AUTH_OTP_MODAL_STATE.wabaEsperando = false;
       _AUTH_OTP_MODAL_STATE.wabaMostrarRespaldo = false;
+      enviarTelemetriaTienda('auth_canal_seleccionado', { detalle: `modal:${nuevoCanal}` }, 0);
       renderModalLoginWhatsappOtp();
     }
 
@@ -23063,6 +23287,8 @@
       if (s.cargando) return;
       s.cargando = true;
       s.error = '';
+      s.colisionTelSwitch = false;
+      enviarTelemetriaTienda('auth_intento_iniciado', { detalle: 'modal:WABA_CLICK_TO_VERIFY' }, 0);
       renderModalLoginWhatsappOtp();
       try {
         const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/waba/iniciar`, {
@@ -23070,6 +23296,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             auth_challenge: STATE.authChallenge || '',
+            portal_token: (s.vincularCuentaActual && STATE.portalToken) ? STATE.portalToken : undefined,
             visitor_id: obtenerVisitorIdTienda()
           })
         });
@@ -23077,6 +23304,7 @@
         s.cargando = false;
         if (!resp.ok || !data.ok) {
           s.error = data.error || 'No pudimos iniciar la validación por WhatsApp.';
+          enviarTelemetriaTienda('auth_intento_fallido', { detalle: `modal:WABA_CLICK_TO_VERIFY:${data.code || resp.status}` }, 0);
           renderModalLoginWhatsappOtp();
           return;
         }
@@ -23151,6 +23379,7 @@
           body: JSON.stringify({
             challenge_id: s.wabaChallengeId,
             codigo: clean,
+            portal_token: (s.vincularCuentaActual && STATE.portalToken) ? STATE.portalToken : undefined,
             visitor_id: obtenerVisitorIdTienda(),
             session_id: obtenerSessionIdTienda()
           })
@@ -23188,6 +23417,8 @@
       }
       s.cargando = true;
       s.error = '';
+      s.colisionTelSwitch = false;
+      enviarTelemetriaTienda('auth_intento_iniciado', { detalle: 'modal:EMAIL_OTP' }, 0);
       renderModalLoginWhatsappOtp();
       try {
         const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/email/solicitar-codigo`, {
@@ -23204,6 +23435,7 @@
         if (!resp.ok || !data.ok) {
           s.error = data.error || 'No pudimos enviar el código al email.';
           if (data.retry_after_sec) _iniciarCooldownAuthOtpModal(Number(data.retry_after_sec));
+          enviarTelemetriaTienda('auth_intento_fallido', { detalle: `modal:EMAIL_OTP:${data.code || resp.status}` }, 0);
           renderModalLoginWhatsappOtp();
           return;
         }
@@ -23260,8 +23492,8 @@
       const waObj = normalizarWhatsAppAr(s.telefonoRaw || '');
       const emValido = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s.emailRaw || '').trim());
 
-      const ambosCanalesModal = Boolean(canales.waba_click_to_verify_activo && canales.email_otp_activo);
-      const selectorDualModal = renderSelectorDualAuthTienda(s.canalActivo, 'modal');
+      const ambosCanalesModal = Boolean((canales.waba_outbound_activo || canales.waba_click_to_verify_activo) && canales.email_otp_activo);
+      const selectorDualModal = s.vincularCuentaActual ? '' : renderSelectorDualAuthTienda(s.canalActivo, 'modal');
       let bodyHtml = '';
       if (s.paso === 'PASO_TEL') {
         if (s.canalActivo === 'WABA_CLICK_TO_VERIFY') {
@@ -23278,10 +23510,10 @@
           });
           bodyHtml = `
             <div style="margin-bottom:12px;">
-              <div style="font-size:0.74rem; font-weight:900; color:var(--brand-dark); text-transform:uppercase;">Acceso rápido</div>
-              <h2 style="margin:3px 0 4px 0; font-size:1.22rem; font-weight:900; color:var(--text);">Ingresá a ${esc(nombreMarca)}</h2>
+              <div style="font-size:0.74rem; font-weight:900; color:var(--brand-dark); text-transform:uppercase;">${s.vincularCuentaActual ? 'Verificación de WhatsApp' : 'Acceso rápido'}</div>
+              <h2 style="margin:3px 0 4px 0; font-size:1.22rem; font-weight:900; color:var(--text);">${s.vincularCuentaActual ? 'Verificá tu WhatsApp' : `Ingresá a ${esc(nombreMarca)}`}</h2>
               <p style="margin:0; font-size:0.84rem; color:var(--muted); font-weight:700; line-height:1.4;">
-                ${ambosCanalesModal ? 'Elegí cómo querés validar tu acceso para ver tus pedidos, domicilios y saldo.' : `Validá con un mensaje desde tu WhatsApp para ver tus pedidos, domicilios y saldo en <strong>${esc(nombreMarca)}</strong>.`}
+                ${ambosCanalesModal && !s.vincularCuentaActual ? 'Elegí cómo querés validar tu acceso para ver tus pedidos, domicilios y saldo.' : `Validá con un mensaje desde tu WhatsApp para ${s.vincularCuentaActual ? 'confirmar tu número y recibir avisos en' : 'ver tus pedidos, domicilios y saldo en'} <strong>${esc(nombreMarca)}</strong>.`}
               </p>
             </div>
             ${selectorDualModal}
@@ -23331,14 +23563,18 @@
             </div>
           `;
         } else {
+          const tituloWaTel = s.vincularCuentaActual
+            ? 'Verificá tu WhatsApp'
+            : (ambosCanalesModal ? `Ingresá a ${esc(nombreMarca)}` : 'Ingresá con tu WhatsApp');
           bodyHtml = `
             <div style="margin-bottom:12px;">
               <div style="font-size:0.74rem; font-weight:900; color:var(--brand-dark); text-transform:uppercase;">Paso 1 de 2</div>
-              <h2 style="margin:3px 0 4px 0; font-size:1.22rem; font-weight:900; color:var(--text);">Ingresá con tu WhatsApp</h2>
+              <h2 style="margin:3px 0 4px 0; font-size:1.22rem; font-weight:900; color:var(--text);">${tituloWaTel}</h2>
               <p style="margin:0; font-size:0.84rem; color:var(--muted); font-weight:700; line-height:1.4;">
-                Te enviamos un código de un solo uso para ver tus pedidos, domicilios y saldo en <strong>${esc(nombreMarca)}</strong>.
+                Te enviamos un código de 6 dígitos directo a tu WhatsApp para ${s.vincularCuentaActual ? 'confirmar tu número en' : 'ver tus pedidos, domicilios y saldo en'} <strong>${esc(nombreMarca)}</strong>.
               </p>
             </div>
+            ${selectorDualModal}
             <div class="form-group" style="margin-bottom:12px;">
               <label for="auth-otp-tel-input">${minSvg ? '' : '📱 '}Tu número de WhatsApp (10 dígitos sin 0 ni 15)</label>
               <input type="tel" inputmode="tel" id="auth-otp-tel-input" data-testid="auth-otp-tel-input"
@@ -23352,7 +23588,7 @@
             <button type="button" id="auth-otp-btn-enviar" data-testid="auth-otp-btn-enviar"
               ${(waObj.ok && !s.cargando) ? '' : 'disabled'}
               onclick="onSubmitTelAuthOtp()"
-              style="width:100%; padding:13px; border-radius:12px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.95rem; cursor:pointer;">
+              style="width:100%; padding:13px; border-radius:12px; border:none; background:#16a34a; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.95rem; cursor:pointer;">
               ${s.cargando ? 'Enviando código...' : 'Enviar código por WhatsApp →'}
             </button>
             <div style="margin-top:14px; text-align:center;">
@@ -23503,7 +23739,6 @@
           </div>
         `;
       }
-
       box.innerHTML = `
         <div style="display:flex; justify-content:flex-end; margin-bottom:2px;">
           <button type="button" onclick="cerrarModalLoginWhatsappOtp()" aria-label="Cerrar"
@@ -23525,23 +23760,39 @@
         renderModalLoginWhatsappOtp();
         return;
       }
+      const esWabaOut = s.canalActivo === 'WABA_OUTBOUND_OTP';
+      const endpointSol = esWabaOut
+        ? `/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/waba/solicitar-codigo`
+        : `/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/solicitar-codigo`;
       s.cargando = true;
       s.error = '';
+      s.colisionTelSwitch = false;
+      enviarTelemetriaTienda('auth_intento_iniciado', { detalle: `modal:${esWabaOut ? 'WABA_OUTBOUND_OTP' : 'WA_LOCAL_LEGACY'}` }, 0);
       renderModalLoginWhatsappOtp();
 
       try {
-        const resp = await fetch(`/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/solicitar-codigo`, {
+        const resp = await fetch(endpointSol, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             telefono: wa.local10,
             auth_challenge: STATE.authChallenge || '',
+            portal_token: (esWabaOut && s.vincularCuentaActual && STATE.portalToken) ? STATE.portalToken : undefined,
             visitor_id: obtenerVisitorIdTienda()
           })
         });
         const data = await resp.json().catch(() => ({}));
         s.cargando = false;
         if (!resp.ok || !data.ok) {
+          enviarTelemetriaTienda('auth_intento_fallido', { detalle: `modal:${s.canalActivo}:${data.code || resp.status}` }, 0);
+          if (esWabaOut && data.fallback_canal === 'WABA_CLICK_TO_VERIFY' && STATE.authCanales?.waba_click_to_verify_activo) {
+            STATE._forceClickToVerifyFallback = true;
+            _AUTH_OTP_MODAL_STATE.canalActivo = 'WABA_CLICK_TO_VERIFY';
+            _AUTH_OTP_MODAL_STATE.paso = 'PASO_TEL';
+            _AUTH_OTP_MODAL_STATE.error = 'El envío directo está demorado momentáneamente. Validá en 1 toque con WhatsApp/QR o con tu Email.';
+            renderModalLoginWhatsappOtp();
+            return;
+          }
           s.error = data.error || 'No pudimos enviar el código por WhatsApp.';
           if (data.retry_after_sec) _iniciarCooldownAuthOtpModal(Number(data.retry_after_sec));
           renderModalLoginWhatsappOtp();
@@ -23555,7 +23806,9 @@
         s.telefonoNorm = wa.local10;
         s.telefonoDisplay = data.telefono_display || wa.display;
         if (!esReenvio) s.codigo = '';
-        s.debugLab = data.debug_otp_laboratorio ? String(data.debug_otp_laboratorio) : '';
+        s.debugLab = (data.debug_otp_laboratorio || data.debug_otp_modo_prueba)
+          ? String(data.debug_otp_laboratorio || data.debug_otp_modo_prueba)
+          : '';
         s.paso = 'PASO_OTP';
         _iniciarCooldownAuthOtpModal(Number(data.cooldown_segundos || 60));
         renderModalLoginWhatsappOtp();
@@ -23596,6 +23849,7 @@
       const s = _AUTH_OTP_MODAL_STATE;
       if (s.cargando) return;
       const esEmailModal = s.canalActivo === 'EMAIL_OTP';
+      const esWabaOutModal = s.canalActivo === 'WABA_OUTBOUND_OTP';
       const clean = String(s.codigo || '').replace(/\D+/g, '').slice(0, 6);
       if (!/^\d{6}$/.test(clean)) {
         s.error = esEmailModal ? 'Ingresá los 6 dígitos que enviamos a tu email.' : 'Ingresá los 6 dígitos que recibiste por WhatsApp.';
@@ -23604,12 +23858,15 @@
       }
       s.cargando = true;
       s.error = '';
+      s.colisionTelSwitch = false;
       renderModalLoginWhatsappOtp();
 
       try {
         const endpoint = esEmailModal
           ? `/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/email/verificar-codigo`
-          : `/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/verificar-codigo`;
+          : (esWabaOutModal
+            ? `/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/waba/verificar-codigo`
+            : `/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/auth/verificar-codigo`);
         const bodyReq = esEmailModal
           ? {
               email: s.emailNorm || String(s.emailRaw || '').trim().toLowerCase(),
@@ -23621,6 +23878,7 @@
           : {
               telefono: s.telefonoNorm || normalizarWhatsAppAr(s.telefonoRaw).local10,
               codigo: clean,
+              portal_token: (esWabaOutModal && s.vincularCuentaActual && STATE.portalToken) ? STATE.portalToken : undefined,
               visitor_id: obtenerVisitorIdTienda(),
               session_id: obtenerSessionIdTienda()
             };
@@ -23633,6 +23891,8 @@
         s.cargando = false;
         if (!resp.ok || !data.ok) {
           s.error = data.error || 'Código incorrecto o expirado.';
+          s.colisionTelSwitch = (data.code === 'TELEFONO_YA_REGISTRADO_REQUIERE_WHATSAPP');
+          enviarTelemetriaTienda('auth_intento_fallido', { detalle: `modal:${s.canalActivo}:${data.code || resp.status}` }, 0);
           renderModalLoginWhatsappOtp();
           return;
         }
@@ -23691,6 +23951,8 @@
         s.cargando = false;
         if (!resp.ok || !data.ok || !data.portal_token) {
           s.error = data.error || 'No se pudo completar tu registro.';
+          s.colisionTelSwitch = (data.code === 'TELEFONO_YA_REGISTRADO_REQUIERE_WHATSAPP');
+          enviarTelemetriaTienda('auth_intento_fallido', { detalle: `modal:nombre:${data.code || resp.status}` }, 0);
           renderModalLoginWhatsappOtp();
           return;
         }

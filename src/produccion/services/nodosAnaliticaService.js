@@ -33,7 +33,12 @@ const TIPOS_EVENTO_TIENDA_PERMITIDOS = new Set([
     'marcar_admin_gestor',
     'recomendacion_wa_clic',
     'recomendacion_link_copiado',
-    'auth_otp_verificado'
+    'auth_otp_verificado',
+    'auth_modal_abierto',
+    'auth_canal_seleccionado',
+    'auth_intento_iniciado',
+    'auth_intento_fallido',
+    'auth_magic_link_consumido'
 ]);
 
 const ROLES_TRAFICO_PERMITIDOS = new Set(['CLIENTE', 'NODO_GESTOR', 'LAMDA_SUPERADMIN', 'BOT']);

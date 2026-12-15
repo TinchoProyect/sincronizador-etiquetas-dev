@@ -1,6 +1,6 @@
 {
   "tableCount": 201,
-  "uniqueIndexCount": 309,
+  "uniqueIndexCount": 310,
   "tables": {
     "abrir_caja_aprendizaje": {
       "codigo_caja": {
@@ -15892,6 +15892,26 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "now()"
+      },
+      "meta_message_id": {
+        "ordinal_position": 24,
+        "data_type": "character varying",
+        "udt_name": "varchar",
+        "character_maximum_length": 128,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "costo_estimado_usd": {
+        "ordinal_position": 25,
+        "data_type": "numeric",
+        "udt_name": "numeric",
+        "character_maximum_length": null,
+        "numeric_precision": 8,
+        "numeric_scale": 4,
+        "is_nullable": "NO",
+        "column_default": "0"
       }
     },
     "nodos_auth_otp": {
@@ -22672,6 +22692,16 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "false"
+      },
+      "email_verificado_at": {
+        "ordinal_position": 48,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
       }
     },
     "nodos_vecinos_cambios_telefono": {
@@ -31875,6 +31905,19 @@
       ],
       "has_expression_key": false,
       "sig": "nodos_vecinos::(nodo_id, google_sub)[pred=(google_sub is not null)]"
+    },
+    {
+      "table_name": "nodos_vecinos",
+      "index_name": "unq_nodos_vecinos_nodo_email_verif",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX unq_nodos_vecinos_nodo_email_verif ON public.nodos_vecinos USING btree (nodo_id, lower(TRIM(BOTH FROM email_contacto))) WHERE ((email_verificado_at IS NOT NULL) AND (email_contacto IS NOT NULL) AND (TRIM(BOTH FROM email_contacto) <> ''::text))",
+      "index_predicate": "((email_verificado_at IS NOT NULL) AND (email_contacto IS NOT NULL) AND (TRIM(BOTH FROM email_contacto) <> ''::text))",
+      "key_columns": [
+        "nodo_id"
+      ],
+      "has_expression_key": true,
+      "sig": "nodos_vecinos::(nodo_id, lower(trim(both from email_contacto)))[pred=((email_verificado_at is not null) and (email_contacto is not null) and (trim(both from email_contacto) <> ''::text))]"
     },
     {
       "table_name": "nodos_vecinos",

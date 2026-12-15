@@ -20,6 +20,7 @@ const QRCode = require('qrcode');
 const db = require('../config/database');
 const { asegurarEsquemaEtapa13Nodos } = require('../migrations/asegurarEsquemaEtapa13Nodos');
 const { asegurarEsquemaEtapa15AuthMulticanal } = require('../migrations/asegurarEsquemaEtapa15AuthMulticanal');
+const { asegurarEsquemaEtapa16IdentidadBlindada } = require('../migrations/asegurarEsquemaEtapa16IdentidadBlindada');
 const libretaDomiciliosService = require('./nodosLibretaDomiciliosService');
 const {
     CANALES_COMUNICACION_NODOS,
@@ -49,6 +50,11 @@ const OTP_CUOTA_TEL_DIA = 6;
 const OTP_CUOTA_IP_15MIN = 5;
 const OTP_CUOTA_IP_DIA = 15;
 const OTP_CUOTA_MODO_PRUEBA_DIA = 30;
+const WABA_OUTBOUND_COSTO_USD = 0.0260;
+const WABA_OUTBOUND_CUOTA_TEL_HORA = 3;
+const WABA_OUTBOUND_CUOTA_TEL_DIA = 5;
+const WABA_OUTBOUND_CUOTA_IP_15M = 5;
+const WABA_OUTBOUND_CUOTA_IP_DIA = 12;
 const CHALLENGE_TTL_MS = 20 * 60 * 1000;
 const REGISTRO_TOKEN_TTL_MS = 15 * 60 * 1000;
 const EMAIL_REMITENTE_DEFAULT_LAB = 'accesos@tienda.lamdaser.com';
@@ -171,7 +177,33 @@ async function asegurarEsquemaOtp() {
     if (_esquemaOtpListo) return;
     await asegurarEsquemaEtapa13Nodos(null, { log: false });
     await asegurarEsquemaEtapa15AuthMulticanal(null, { log: false });
+    await asegurarEsquemaEtapa16IdentidadBlindada(null, { log: false });
     _esquemaOtpListo = true;
+}
+
+function esElegibleNotificacionWhatsappSaliente(vecino) {
+    if (!vecino || vecino.activo === false) return false;
+    const telNorm = String(vecino.telefono_normalizado || '').trim();
+    if (!telNorm) return false;
+    return Boolean(vecino.telefono_verificado_at);
+}
+
+async function resolverVecinoPorPortalTokenActivo(runner, nodoId, portalTokenRaw = '') {
+    const clean = String(portalTokenRaw || '').trim();
+    if (!clean || clean.length < 16 || !nodoId) return null;
+    const res = await runner.query(
+        `SELECT id, nodo_id, email_contacto, email_verificado_at, telefono_normalizado,
+                telefono_verificado_at, portal_token, portal_token_emitido_at, ultimo_acceso_at, created_at
+         FROM public.nodos_vecinos
+         WHERE nodo_id = $1::int
+           AND portal_token = $2
+           AND COALESCE(activo, true) = true
+         LIMIT 1`,
+        [Number(nodoId), clean]
+    );
+    const row = res.rows[0] || null;
+    if (!row || !esSesionPortalTokenVigente(row)) return null;
+    return row;
 }
 
 function obtenerSecretoOtpServidor() {
@@ -391,15 +423,19 @@ function obtenerCapacidadesAuthTienda() {
         waLocalLegacyPermitido = !(waba.activo || emailCfg.activo);
     }
 
+    const wabaOutboundActivo = Boolean(waba.activo && waba.allowOutbound && waba.templateName);
+
     let canalPrimario = 'NINGUNO';
-    if (waba.activo) canalPrimario = 'WABA_CLICK_TO_VERIFY';
+    if (wabaOutboundActivo) canalPrimario = 'WABA_OUTBOUND_OTP';
+    else if (waba.activo) canalPrimario = 'WABA_CLICK_TO_VERIFY';
     else if (emailCfg.activo) canalPrimario = 'EMAIL_OTP';
     else if (waLocalLegacyPermitido) canalPrimario = 'WA_LOCAL_LEGACY';
 
     return {
         canal_primario: canalPrimario,
         waba_click_to_verify_activo: waba.activo,
-        waba_outbound_activo: Boolean(waba.activo && waba.allowOutbound && waba.templateName),
+        waba_outbound_activo: wabaOutboundActivo,
+        waba_outbound_max_dia_global: waba.outboundMaxDiaGlobal,
         waba_credenciales_listas: waba.credencialesCompletas,
         waba_tiendas_activo: waba.tiendasActivo,
         waba_numero_display: waba.activo ? `+${waba.wabaNumber}` : null,
@@ -594,27 +630,240 @@ async function autenticarOActualizarVecinoPorTelefonoTx(client, {
     nombreOpcional = '',
     emailOpcional = '',
     authProvider = 'WHATSAPP_OTP',
-    permitirAltaSinNombreSiNoHayNombre = false
+    permitirAltaSinNombreSiNoHayNombre = false,
+    telefonoVerificado = true,
+    emailVerificado = false,
+    vecinoSesionId = null
 }) {
     const valNomOpt = nombreOpcional ? validarNombreApellidoVecino(nombreOpcional) : { ok: false };
     const emailVal = emailOpcional ? validarEmailBasico(emailOpcional) : { ok: false };
     const emailClean = emailVal.ok ? emailVal.email : '';
+    const formatearRespuestaVecinoTx = async (vecRow, { esNuevo = false, cuentaUnificada = false } = {}) => {
+        const domiciliosLibreta = await libretaDomiciliosService.listarDomiciliosActivosVecinoTx(client, vecRow.id);
+        return {
+            requiere_nombre: false,
+            es_nuevo: esNuevo,
+            ...(cuentaUnificada ? { cuenta_unificada_con_whatsapp: true } : {}),
+            portal_token: vecRow.portal_token,
+            vecino: {
+                id: Number(vecRow.id),
+                codigo_vecino: vecRow.codigo_vecino,
+                nombre_completo: vecRow.nombre_completo,
+                telefono_whatsapp: vecRow.telefono_whatsapp,
+                telefono_normalizado: vecRow.telefono_normalizado,
+                telefono_display: telDisplay || vecRow.telefono_normalizado,
+                email_contacto: vecRow.email_contacto || null,
+                telefono_verificado: Boolean(vecRow.telefono_verificado_at),
+                telefono_verificado_at: vecRow.telefono_verificado_at || null,
+                email_verificado: Boolean(vecRow.email_verificado_at),
+                email_verificado_at: vecRow.email_verificado_at || null,
+                pendiente_verificacion_otp: Boolean(vecRow.pendiente_verificacion_otp),
+                auth_provider: vecRow.auth_provider,
+                es_simulacion: Boolean(vecRow.es_simulacion),
+                saldo_custodia_lamda: Number(vecRow.saldo_custodia_lamda || 0)
+            },
+            domicilios_libreta: domiciliosLibreta
+        };
+    };
 
-    let exRes = await client.query(
+    // Rama A: vinculación posterior de WhatsApp desde una sesión Email vigente (`vecinoSesionId`)
+    if (vecinoSesionId && telefonoVerificado && telNorm) {
+        const sesRes = await client.query(
+            `SELECT * FROM public.nodos_vecinos
+             WHERE id = $1::int AND nodo_id = $2::int
+             LIMIT 1 FOR UPDATE`,
+            [Number(vecinoSesionId), nodo.id]
+        );
+        const vecSes = sesRes.rows[0] || null;
+        if (vecSes) {
+            const telRes = await client.query(
+                `SELECT * FROM public.nodos_vecinos
+                 WHERE nodo_id = $1::int AND telefono_normalizado = $2
+                 LIMIT 1 FOR UPDATE`,
+                [nodo.id, telNorm]
+            );
+            const vecTel = telRes.rows[0] || null;
+
+            if (!vecTel || Number(vecTel.id) === Number(vecSes.id)) {
+                const tok = (vecSes.portal_token && String(vecSes.portal_token).trim().length >= 16 && esSesionPortalTokenVigente(vecSes))
+                    ? String(vecSes.portal_token).trim()
+                    : generarPortalTokenVecinoNodo();
+                const upd = await client.query(
+                    `UPDATE public.nodos_vecinos
+                     SET telefono_whatsapp = $2,
+                         telefono_normalizado = $2,
+                         telefono_verificado_at = NOW(),
+                         pendiente_verificacion_otp = false,
+                         codigo_vecino = COALESCE(NULLIF(TRIM(codigo_vecino), ''), $4),
+                         portal_token = $3,
+                         portal_token_emitido_at = NOW(),
+                         ultimo_acceso_at = NOW(),
+                         auth_provider = $5::varchar,
+                         es_simulacion = false,
+                         activo = true,
+                         updated_at = NOW()
+                     WHERE id = $1::int
+                     RETURNING *`,
+                    [vecSes.id, telNorm, tok, formatearCodigoVecinoNodo(nodo.id, vecSes.id), authProvider]
+                );
+                return formatearRespuestaVecinoTx(upd.rows[0], { esNuevo: false });
+            }
+
+            // El WhatsApp ya tenía cuenta propia verificable: unificamos email verificado sin duplicar filas
+            let emailParaUnificar = '';
+            let emailVerifParaUnificar = null;
+            if (vecSes.email_verificado_at && vecSes.email_contacto && !vecTel.email_verificado_at) {
+                emailParaUnificar = String(vecSes.email_contacto).trim().toLowerCase();
+                emailVerifParaUnificar = vecSes.email_verificado_at;
+                await client.query(
+                    `UPDATE public.nodos_vecinos
+                     SET email_contacto = NULL,
+                         email_verificado_at = NULL,
+                         updated_at = NOW()
+                     WHERE id = $1::int`,
+                    [vecSes.id]
+                );
+            }
+            const tokTel = (vecTel.portal_token && String(vecTel.portal_token).trim().length >= 16 && esSesionPortalTokenVigente(vecTel))
+                ? String(vecTel.portal_token).trim()
+                : generarPortalTokenVecinoNodo();
+            const updTel = await client.query(
+                `UPDATE public.nodos_vecinos
+                 SET email_contacto = CASE WHEN $5::varchar <> '' THEN $5::varchar ELSE email_contacto END,
+                     email_verificado_at = COALESCE(email_verificado_at, $6::timestamptz),
+                     codigo_vecino = COALESCE(NULLIF(TRIM(codigo_vecino), ''), $3),
+                     portal_token = $2,
+                     portal_token_emitido_at = NOW(),
+                     ultimo_acceso_at = NOW(),
+                     telefono_verificado_at = NOW(),
+                     pendiente_verificacion_otp = false,
+                     auth_provider = $4::varchar,
+                     es_simulacion = false,
+                     activo = true,
+                     updated_at = NOW()
+                 WHERE id = $1::int
+                 RETURNING *`,
+                [vecTel.id, tokTel, formatearCodigoVecinoNodo(nodo.id, vecTel.id), authProvider, emailParaUnificar, emailVerifParaUnificar]
+            );
+            return formatearRespuestaVecinoTx(updTel.rows[0], { esNuevo: false, cuentaUnificada: true });
+        }
+    }
+
+    // Rama B: autenticación exclusiva por Email (NUNCA busca ni apropia cuentas por teléfono)
+    if (!telefonoVerificado && emailVerificado) {
+        if (!emailClean) {
+            throw crearErrorOtp(400, 'EMAIL_INVALIDO', 'Ingresá un correo electrónico válido.');
+        }
+        const exEmailRes = await client.query(
+            `SELECT * FROM public.nodos_vecinos
+             WHERE nodo_id = $1::int
+               AND LOWER(TRIM(COALESCE(email_contacto, ''))) = $2
+               AND (email_verificado_at IS NOT NULL OR auth_provider = 'EMAIL_OTP')
+             ORDER BY (email_verificado_at IS NOT NULL) DESC, id ASC
+             LIMIT 1 FOR UPDATE`,
+            [nodo.id, emailClean]
+        );
+        const prev = exEmailRes.rows[0] || null;
+
+        if (prev) {
+            if (telNorm && telNorm !== String(prev.telefono_normalizado || '').trim()) {
+                const colRes = await client.query(
+                    `SELECT id FROM public.nodos_vecinos
+                     WHERE nodo_id = $1::int AND telefono_normalizado = $2 AND id <> $3::int
+                     LIMIT 1 FOR UPDATE`,
+                    [nodo.id, telNorm, prev.id]
+                );
+                if (colRes.rows.length > 0) {
+                    throw crearErrorOtp(
+                        409,
+                        'TELEFONO_YA_REGISTRADO_REQUIERE_WHATSAPP',
+                        'Ese número de WhatsApp ya está registrado en esta tienda. Validá tu WhatsApp para ingresar a tu cuenta o vincular tu email.'
+                    );
+                }
+            }
+            const tok = (prev.portal_token && String(prev.portal_token).trim().length >= 16 && esSesionPortalTokenVigente(prev))
+                ? String(prev.portal_token).trim()
+                : generarPortalTokenVecinoNodo();
+            const upd = await client.query(
+                `UPDATE public.nodos_vecinos
+                 SET nombre_completo = CASE WHEN $2::varchar <> '' THEN $2::varchar ELSE nombre_completo END,
+                     email_contacto = $5::varchar,
+                     email_verificado_at = COALESCE(email_verificado_at, NOW()),
+                     codigo_vecino = COALESCE(NULLIF(TRIM(codigo_vecino), ''), $4),
+                     portal_token = $3,
+                     portal_token_emitido_at = NOW(),
+                     ultimo_acceso_at = NOW(),
+                     auth_provider = $6::varchar,
+                     es_simulacion = false,
+                     activo = true,
+                     updated_at = NOW()
+                 WHERE id = $1::int
+                 RETURNING *`,
+                [prev.id, valNomOpt.ok ? valNomOpt.nombreLimpio : '', tok, formatearCodigoVecinoNodo(nodo.id, prev.id), emailClean, authProvider]
+            );
+            return formatearRespuestaVecinoTx(upd.rows[0], { esNuevo: false });
+        }
+
+        if (telNorm) {
+            const colTelRes = await client.query(
+                `SELECT id FROM public.nodos_vecinos
+                 WHERE nodo_id = $1::int AND telefono_normalizado = $2
+                 LIMIT 1 FOR UPDATE`,
+                [nodo.id, telNorm]
+            );
+            if (colTelRes.rows.length > 0) {
+                throw crearErrorOtp(
+                    409,
+                    'TELEFONO_YA_REGISTRADO_REQUIERE_WHATSAPP',
+                    'Ese número de WhatsApp ya está registrado en esta tienda. Validá tu WhatsApp para ingresar a tu cuenta o vincular tu email.'
+                );
+            }
+        }
+
+        if ((!valNomOpt.ok && !permitirAltaSinNombreSiNoHayNombre) || !telNorm) {
+            return {
+                requiere_nombre: true,
+                es_nuevo: true,
+                requiere_telefono: !telNorm,
+                registro_token: emitirRegistroTokenOtp({
+                    nodoId: nodo.id,
+                    telefonoNormalizado: telNorm || '',
+                    email: emailClean,
+                    authProvider
+                }),
+                telefono_normalizado: telNorm || '',
+                telefono_display: telDisplay || '',
+                email: emailClean
+            };
+        }
+
+        const nombreFinal = valNomOpt.ok ? valNomOpt.nombreLimpio : 'Cliente Verificado';
+        const tokNuevo = generarPortalTokenVecinoNodo();
+        const ins = await client.query(
+            `INSERT INTO public.nodos_vecinos (
+                nodo_id, nombre_completo, telefono_whatsapp, telefono_normalizado,
+                email_contacto, email_verificado_at, portal_token, portal_token_emitido_at, ultimo_acceso_at,
+                telefono_verificado_at, auth_provider, pendiente_verificacion_otp,
+                activo, es_simulacion
+             ) VALUES ($1::int, $2, $3, $3, $4, NOW(), $5, NOW(), NOW(), NULL, $6::varchar, true, true, false)
+             RETURNING *`,
+            [nodo.id, nombreFinal, telNorm, emailClean, tokNuevo, authProvider]
+        );
+        const insId = Number(ins.rows[0].id);
+        const updCod = await client.query(
+            'UPDATE public.nodos_vecinos SET codigo_vecino = $2 WHERE id = $1::int RETURNING *',
+            [insId, formatearCodigoVecinoNodo(nodo.id, insId)]
+        );
+        return formatearRespuestaVecinoTx(updCod.rows[0], { esNuevo: true });
+    }
+
+    // Rama C: autenticación por WhatsApp verificado (WABA / OTP)
+    const exRes = await client.query(
         `SELECT * FROM public.nodos_vecinos
          WHERE nodo_id = $1::int AND telefono_normalizado = $2
          LIMIT 1 FOR UPDATE`,
         [nodo.id, telNorm]
     );
-
-    if (exRes.rows.length === 0 && emailClean) {
-        exRes = await client.query(
-            `SELECT * FROM public.nodos_vecinos
-             WHERE nodo_id = $1::int AND LOWER(COALESCE(email_contacto, '')) = $2
-             LIMIT 1 FOR UPDATE`,
-            [nodo.id, emailClean]
-        );
-    }
 
     if (exRes.rows.length > 0) {
         const prev = exRes.rows[0];
@@ -624,7 +873,10 @@ async function autenticarOActualizarVecinoPorTelefonoTx(client, {
         const upd = await client.query(
             `UPDATE public.nodos_vecinos
              SET nombre_completo = CASE WHEN $2::varchar <> '' THEN $2::varchar ELSE nombre_completo END,
-                 email_contacto = CASE WHEN $5::varchar <> '' THEN $5::varchar ELSE email_contacto END,
+                 email_contacto = CASE
+                     WHEN $5::varchar <> '' AND email_verificado_at IS NULL THEN $5::varchar
+                     ELSE email_contacto
+                 END,
                  codigo_vecino = COALESCE(NULLIF(TRIM(codigo_vecino), ''), $4),
                  portal_token = $3,
                  portal_token_emitido_at = NOW(),
@@ -639,27 +891,7 @@ async function autenticarOActualizarVecinoPorTelefonoTx(client, {
              RETURNING *`,
             [prev.id, valNomOpt.ok ? valNomOpt.nombreLimpio : '', tok, formatearCodigoVecinoNodo(nodo.id, prev.id), emailClean, authProvider]
         );
-        const vecRow = upd.rows[0];
-        const domiciliosLibreta = await libretaDomiciliosService.listarDomiciliosActivosVecinoTx(client, vecRow.id);
-        return {
-            requiere_nombre: false,
-            es_nuevo: false,
-            portal_token: vecRow.portal_token,
-            vecino: {
-                id: Number(vecRow.id),
-                codigo_vecino: vecRow.codigo_vecino,
-                nombre_completo: vecRow.nombre_completo,
-                telefono_whatsapp: vecRow.telefono_whatsapp,
-                telefono_normalizado: vecRow.telefono_normalizado,
-                telefono_display: telDisplay || vecRow.telefono_normalizado,
-                email_contacto: vecRow.email_contacto || null,
-                telefono_verificado_at: vecRow.telefono_verificado_at,
-                auth_provider: vecRow.auth_provider,
-                es_simulacion: Boolean(vecRow.es_simulacion),
-                saldo_custodia_lamda: Number(vecRow.saldo_custodia_lamda || 0)
-            },
-            domicilios_libreta: domiciliosLibreta
-        };
+        return formatearRespuestaVecinoTx(upd.rows[0], { esNuevo: false });
     }
 
     if (!valNomOpt.ok && !permitirAltaSinNombreSiNoHayNombre) {
@@ -695,26 +927,7 @@ async function autenticarOActualizarVecinoPorTelefonoTx(client, {
         'UPDATE public.nodos_vecinos SET codigo_vecino = $2 WHERE id = $1::int RETURNING *',
         [insId, formatearCodigoVecinoNodo(nodo.id, insId)]
     );
-    const vecRow = updCod.rows[0];
-    return {
-        requiere_nombre: false,
-        es_nuevo: true,
-        portal_token: vecRow.portal_token,
-        vecino: {
-            id: Number(vecRow.id),
-            codigo_vecino: vecRow.codigo_vecino,
-            nombre_completo: vecRow.nombre_completo,
-            telefono_whatsapp: vecRow.telefono_whatsapp,
-            telefono_normalizado: vecRow.telefono_normalizado,
-            telefono_display: telDisplay || vecRow.telefono_normalizado,
-            email_contacto: vecRow.email_contacto || null,
-            telefono_verificado_at: vecRow.telefono_verificado_at,
-            auth_provider: vecRow.auth_provider,
-            es_simulacion: Boolean(vecRow.es_simulacion),
-            saldo_custodia_lamda: Number(vecRow.saldo_custodia_lamda || 0)
-        },
-        domicilios_libreta: []
-    };
+    return formatearRespuestaVecinoTx(updCod.rows[0], { esNuevo: true });
 }
 
 // ============================================================================
@@ -926,6 +1139,7 @@ async function verificarCodigoOtpTienda(slug, payload = {}) {
         if (!valWaReg.ok) {
             throw crearErrorOtp(400, 'TELEFONO_INVALIDO', valWaReg.error);
         }
+        const esEmailReg = String(regData.auth_provider || '').toUpperCase() === 'EMAIL_OTP';
 
         const client = await db.connect();
         try {
@@ -935,8 +1149,10 @@ async function verificarCodigoOtpTienda(slug, payload = {}) {
                 telNorm: valWaReg.local10,
                 telDisplay: valWaReg.display,
                 nombreOpcional: valNom.nombreLimpio,
-                emailOpcional: regData.email || payload.email || '',
-                authProvider: regData.auth_provider || 'WHATSAPP_OTP'
+                emailOpcional: esEmailReg ? regData.email : (regData.email || payload.email || ''),
+                authProvider: regData.auth_provider || 'WHATSAPP_OTP',
+                telefonoVerificado: !esEmailReg,
+                emailVerificado: esEmailReg
             });
             await client.query('COMMIT');
             return {
@@ -1120,42 +1336,355 @@ async function despacharRespuestaServicioWaba({ toWa, mensajeTexto, nombreMarca 
     }
 }
 
-async function despacharPlantillaAuthWaba({ toWa, codigo }) {
+async function despacharPlantillaAuthWaba({ toWa, codigo, _testForceMetaError = false } = {}) {
     const waba = obtenerConfigWabaAuth();
     if (!waba.activo || !waba.allowOutbound || !waba.templateName) {
         return { ok: false, code: 'WABA_OUTBOUND_NO_HABILITADO', error: 'Plantilla saliente WABA no habilitada.' };
     }
+    if (_testForceMetaError) {
+        return { ok: false, status: 503, error_code: 131031, error: 'Error simulado Meta API (fallback).' };
+    }
     if (esModoLaboratorioOtp()) {
         _ultimoDespachoLabAuth.waba_outbound = { to: toWa, template: waba.templateName, codigo, at: new Date().toISOString() };
-        return { ok: true, simulated_lab: true };
+        return { ok: true, simulated_lab: true, message_id: `lab_wamid_${Date.now()}` };
     }
-    const url = `https://graph.facebook.com/${waba.graphApiVersion}/${encodeURIComponent(waba.phoneNumberId)}/messages`;
-    const resp = await fetch(url, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${waba.accessToken}`
-        },
-        body: JSON.stringify({
-            messaging_product: 'whatsapp',
-            to: toWa,
-            type: 'template',
-            template: {
-                name: waba.templateName,
-                language: { code: 'es_AR' },
-                components: [
-                    { type: 'body', parameters: [{ type: 'text', text: String(codigo) }] },
-                    { type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: String(codigo) }] }
-                ]
-            }
-        }),
-        signal: AbortSignal.timeout(10000)
+    try {
+        const url = `https://graph.facebook.com/${waba.graphApiVersion}/${encodeURIComponent(waba.phoneNumberId)}/messages`;
+        const resp = await fetch(url, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${waba.accessToken}`
+            },
+            body: JSON.stringify({
+                messaging_product: 'whatsapp',
+                to: toWa,
+                type: 'template',
+                template: {
+                    name: waba.templateName,
+                    language: { code: 'es_AR' },
+                    components: [
+                        { type: 'body', parameters: [{ type: 'text', text: String(codigo) }] },
+                        { type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: String(codigo) }] }
+                    ]
+                }
+            }),
+            signal: AbortSignal.timeout(10000)
+        });
+        const json = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+            return {
+                ok: false,
+                status: resp.status,
+                error_code: json?.error?.code || null,
+                error: json?.error?.message || 'Error enviando plantilla Auth WABA'
+            };
+        }
+        return { ok: true, message_id: json?.messages?.[0]?.id || null };
+    } catch (err) {
+        return { ok: false, status: 503, error: err.message };
+    }
+}
+
+async function solicitarCodigoOtpWabaOutbound(slug, payload = {}, ctx = {}) {
+    await asegurarEsquemaOtp();
+    const waba = obtenerConfigWabaAuth();
+    if (!waba.activo || !waba.allowOutbound || !waba.templateName) {
+        throw crearErrorOtp(
+            503,
+            'WABA_OUTBOUND_NO_HABILITADO',
+            'El envío directo por WhatsApp está en mantenimiento. Podés validar con QR o con tu Email.',
+            { fallback_canal: waba.activo ? 'WABA_CLICK_TO_VERIFY' : 'EMAIL_OTP' }
+        );
+    }
+
+    const nodo = await resolverNodoActivoPorSlug(db, slug);
+    const challengeReq = String(payload.auth_challenge || payload.challenge || '').trim();
+    if (!validarChallengeAuthTienda(challengeReq, { nodoId: nodo.id })) {
+        throw crearErrorOtp(403, 'CHALLENGE_INVALIDO', 'Recargá la tienda para obtener una sesión de verificación válida.');
+    }
+
+    const valWa = validarWhatsappArgentino10(payload.telefono || payload.vecino_telefono || '');
+    if (!valWa.ok) {
+        throw crearErrorOtp(400, 'TELEFONO_INVALIDO', valWa.error);
+    }
+    const telNorm = valWa.local10;
+    const ipOrigen = String(ctx.ip_origen || 'unknown').trim().slice(0, 80) || 'unknown';
+    const visitorId = String(payload.visitor_id || ctx.visitor_id || '').trim().slice(0, 120) || null;
+    const esModoPrueba = Boolean(nodo.modo_prueba);
+    const esLab = esModoLaboratorioOtp();
+    const esSimulacionEfectiva = Boolean(esModoPrueba || esLab);
+
+    const [cuotaTelRes, cuotaIpRes, cuotaSandboxRes, cuotaGlobalRes] = await Promise.all([
+        db.query(
+            `SELECT
+                EXTRACT(EPOCH FROM (NOW() - MAX(created_at))) AS seg_desde_ultimo,
+                COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '1 hour')::int AS cnt_1h,
+                COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '24 hours')::int AS cnt_24h
+             FROM public.nodos_auth_challenges
+             WHERE nodo_id = $1::int
+               AND tipo = 'WABA_OUTBOUND_OTP'
+               AND telefono_normalizado = $2
+               AND estado <> 'FALLIDO'`,
+            [nodo.id, telNorm]
+        ),
+        db.query(
+            `SELECT
+                COUNT(*) FILTER (WHERE ip_origen = $1 AND created_at >= NOW() - INTERVAL '15 minutes')::int AS cnt_ip_15m,
+                COUNT(*) FILTER (WHERE ip_origen = $1 AND created_at >= NOW() - INTERVAL '24 hours')::int AS cnt_ip_24h,
+                COUNT(*) FILTER (WHERE $2::varchar IS NOT NULL AND visitor_id = $2::varchar AND created_at >= NOW() - INTERVAL '15 minutes')::int AS cnt_vis_15m,
+                COUNT(*) FILTER (WHERE $2::varchar IS NOT NULL AND visitor_id = $2::varchar AND created_at >= NOW() - INTERVAL '24 hours')::int AS cnt_vis_24h
+             FROM public.nodos_auth_challenges
+             WHERE tipo = 'WABA_OUTBOUND_OTP'
+               AND estado <> 'FALLIDO'
+               AND created_at >= NOW() - INTERVAL '24 hours'`,
+            [ipOrigen, visitorId]
+        ),
+        esSimulacionEfectiva
+            ? db.query(
+                `SELECT COUNT(*)::int AS cnt_sim_24h
+                 FROM public.nodos_auth_challenges
+                 WHERE nodo_id = $1::int
+                   AND tipo = 'WABA_OUTBOUND_OTP'
+                   AND es_simulacion = true
+                   AND estado <> 'FALLIDO'
+                   AND created_at >= NOW() - INTERVAL '24 hours'`,
+                [nodo.id]
+            )
+            : Promise.resolve({ rows: [{ cnt_sim_24h: 0 }] }),
+        !esSimulacionEfectiva || ctx._testOverrideMaxGlobal != null
+            ? db.query(
+                `SELECT COUNT(*)::int AS cnt_real_24h
+                 FROM public.nodos_auth_challenges
+                 WHERE tipo = 'WABA_OUTBOUND_OTP'
+                   ${!esSimulacionEfectiva ? 'AND es_simulacion = false' : ''}
+                   AND estado <> 'FALLIDO'
+                   AND created_at >= NOW() - INTERVAL '24 hours'`
+            )
+            : Promise.resolve({ rows: [{ cnt_real_24h: 0 }] })
+    ]);
+
+    const qTel = cuotaTelRes.rows[0] || {};
+    const segDesdeUltimo = qTel.seg_desde_ultimo != null ? Number(qTel.seg_desde_ultimo) : null;
+    if (segDesdeUltimo !== null && segDesdeUltimo < OTP_COOLDOWN_SEGUNDOS) {
+        const retryAfter = Math.max(1, Math.ceil(OTP_COOLDOWN_SEGUNDOS - segDesdeUltimo));
+        throw crearErrorOtp(
+            429,
+            'OTP_COOLDOWN',
+            `Esperá ${retryAfter} segundos antes de pedir un nuevo código por WhatsApp.`,
+            { retry_after_sec: retryAfter }
+        );
+    }
+    if (Number(qTel.cnt_1h || 0) >= WABA_OUTBOUND_CUOTA_TEL_HORA || Number(qTel.cnt_24h || 0) >= WABA_OUTBOUND_CUOTA_TEL_DIA) {
+        throw crearErrorOtp(429, 'OTP_RATE_LIMIT_TELEFONO', 'Alcanzaste el máximo temporal de códigos por WhatsApp para este número. Intentá más tarde o validá con tu Email.');
+    }
+
+    const qIp = cuotaIpRes.rows[0] || {};
+    if (
+        Number(qIp.cnt_ip_15m || 0) >= WABA_OUTBOUND_CUOTA_IP_15M ||
+        Number(qIp.cnt_vis_15m || 0) >= WABA_OUTBOUND_CUOTA_IP_15M ||
+        Number(qIp.cnt_ip_24h || 0) >= WABA_OUTBOUND_CUOTA_IP_DIA ||
+        Number(qIp.cnt_vis_24h || 0) >= WABA_OUTBOUND_CUOTA_IP_DIA
+    ) {
+        throw crearErrorOtp(429, 'OTP_RATE_LIMIT_IP', 'Demasiadas solicitudes de verificación desde este dispositivo. Esperá unos minutos o usá tu Email.');
+    }
+
+    if (esSimulacionEfectiva && Number(cuotaSandboxRes.rows[0]?.cnt_sim_24h || 0) >= OTP_CUOTA_MODO_PRUEBA_DIA) {
+        throw crearErrorOtp(429, 'OTP_LIMITE_DIARIO_MODO_PRUEBA', 'Se alcanzó el tope diario de códigos simulados para esta tienda.');
+    }
+
+    const evaluarTopeGlobal = !esSimulacionEfectiva || ctx._testOverrideMaxGlobal != null;
+    const limiteGlobal = Number(ctx._testOverrideMaxGlobal || waba.outboundMaxDiaGlobal || 150);
+    if (evaluarTopeGlobal && Number(cuotaGlobalRes.rows[0]?.cnt_real_24h || 0) >= limiteGlobal) {
+        throw crearErrorOtp(
+            503,
+            'WABA_OUTBOUND_TOPE_DIARIO',
+            'El envío automático está saturado momentáneamente. Validá al instante con tu WhatsApp o por Email.',
+            { fallback_canal: 'WABA_CLICK_TO_VERIFY' }
+        );
+    }
+
+    let vecinoSesionId = null;
+    if (payload.portal_token) {
+        const sesRow = await resolverVecinoPorPortalTokenActivo(db, nodo.id, payload.portal_token);
+        if (sesRow) vecinoSesionId = Number(sesRow.id);
+    }
+
+    const codigo = generarCodigoOtp6();
+    const hash = hashearCodigoOtp(nodo.id, telNorm, codigo);
+    const tokenPublico = 'wout_' + crypto.randomBytes(16).toString('hex');
+    const costoInicialUsd = esSimulacionEfectiva ? 0 : WABA_OUTBOUND_COSTO_USD;
+
+    const insRes = await db.query(
+        `INSERT INTO public.nodos_auth_challenges (
+            nodo_id, tipo, estado, token_publico, secreto_hash,
+            telefono_normalizado, vecino_id, ip_origen, visitor_id,
+            es_simulacion, costo_estimado_usd, expira_at
+         ) VALUES ($1::int, 'WABA_OUTBOUND_OTP', 'PENDIENTE', $2, $3, $4, $5::int, $6, $7, $8::boolean, $9::numeric, NOW() + ($10 || ' seconds')::interval)
+         RETURNING id, expira_at`,
+        [nodo.id, tokenPublico, hash, telNorm, vecinoSesionId, ipOrigen, visitorId, esSimulacionEfectiva, costoInicialUsd, String(OTP_TTL_SEGUNDOS)]
+    );
+    const chDbId = Number(insRes.rows[0].id);
+
+    if (esSimulacionEfectiva && !ctx._testForceMetaError) {
+        _ultimoDespachoLabAuth.waba_outbound = {
+            to: valWa.wa549,
+            template: waba.templateName,
+            codigo,
+            es_modo_prueba: esModoPrueba,
+            at: new Date().toISOString()
+        };
+        return {
+            ok: true,
+            challenge_id: tokenPublico,
+            ttl_segundos: OTP_TTL_SEGUNDOS,
+            cooldown_segundos: OTP_COOLDOWN_SEGUNDOS,
+            expira_at: insRes.rows[0].expira_at,
+            telefono_normalizado: telNorm,
+            telefono_display: valWa.display,
+            canal: 'WABA_OUTBOUND_OTP',
+            simulated_modo_prueba: esModoPrueba,
+            ...(esModoPrueba ? { debug_otp_modo_prueba: codigo } : {}),
+            ...(esLab ? { simulated_lab: true, debug_otp_laboratorio: codigo } : {})
+        };
+    }
+
+    const despacho = await despacharPlantillaAuthWaba({
+        toWa: valWa.wa549,
+        codigo,
+        _testForceMetaError: Boolean(ctx._testForceMetaError)
     });
-    const json = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-        return { ok: false, status: resp.status, error: json?.error?.message || 'Error enviando plantilla Auth WABA' };
+    if (!despacho.ok) {
+        await db.query(
+            `UPDATE public.nodos_auth_challenges
+             SET estado = 'FALLIDO',
+                 costo_estimado_usd = 0
+             WHERE id = $1::int`,
+            [chDbId]
+        ).catch(() => {});
+        throw crearErrorOtp(
+            503,
+            'WABA_OUTBOUND_NO_DISPONIBLE',
+            'No pudimos enviar el código directo en este momento. Podés validar al instante con el QR/WhatsApp o con tu Email.',
+            {
+                fallback_canal: 'WABA_CLICK_TO_VERIFY',
+                meta_error: despacho.error || null
+            }
+        );
     }
-    return { ok: true, message_id: json?.messages?.[0]?.id || null };
+
+    if (despacho.message_id) {
+        await db.query(
+            `UPDATE public.nodos_auth_challenges SET meta_message_id = $2 WHERE id = $1::int`,
+            [chDbId, String(despacho.message_id).slice(0, 128)]
+        ).catch(() => {});
+    }
+
+    return {
+        ok: true,
+        challenge_id: tokenPublico,
+        ttl_segundos: OTP_TTL_SEGUNDOS,
+        cooldown_segundos: OTP_COOLDOWN_SEGUNDOS,
+        expira_at: insRes.rows[0].expira_at,
+        telefono_normalizado: telNorm,
+        telefono_display: valWa.display,
+        canal: 'WABA_OUTBOUND_OTP',
+        meta_message_id: despacho.message_id || null
+    };
+}
+
+async function verificarCodigoOtpWabaOutbound(slug, payload = {}) {
+    await asegurarEsquemaOtp();
+    const nodo = await resolverNodoActivoPorSlug(db, slug);
+
+    const valWa = validarWhatsappArgentino10(payload.telefono || payload.vecino_telefono || '');
+    if (!valWa.ok) {
+        throw crearErrorOtp(400, 'TELEFONO_INVALIDO', valWa.error);
+    }
+    const telNorm = valWa.local10;
+    const codigo = String(payload.codigo || payload.otp || '').replace(/\D+/g, '').trim();
+    if (!/^\d{6}$/.test(codigo)) {
+        throw crearErrorOtp(400, 'OTP_FORMATO_INVALIDO', 'Ingresá el código numérico de 6 dígitos que recibiste en WhatsApp.');
+    }
+
+    let vecinoSesionId = null;
+    if (payload.portal_token) {
+        const sesRow = await resolverVecinoPorPortalTokenActivo(db, nodo.id, payload.portal_token);
+        if (sesRow) vecinoSesionId = Number(sesRow.id);
+    }
+
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+        const chRes = await client.query(
+            `SELECT * FROM public.nodos_auth_challenges
+             WHERE nodo_id = $1::int
+               AND tipo = 'WABA_OUTBOUND_OTP'
+               AND telefono_normalizado = $2
+               AND estado = 'PENDIENTE'
+             ORDER BY id DESC
+             LIMIT 1
+             FOR UPDATE`,
+            [nodo.id, telNorm]
+        );
+        if (chRes.rows.length === 0) {
+            throw crearErrorOtp(400, 'OTP_EXPIRADO_O_INEXISTENTE', 'No hay un código activo para ese WhatsApp. Solicitá uno nuevo.');
+        }
+
+        const chRow = chRes.rows[0];
+        if (new Date(chRow.expira_at).getTime() <= Date.now()) {
+            await client.query(`UPDATE public.nodos_auth_challenges SET estado = 'EXPIRADO' WHERE id = $1::int`, [chRow.id]);
+            await client.query('COMMIT');
+            throw crearErrorOtp(400, 'OTP_EXPIRADO_O_INEXISTENTE', 'Tu código venció (dura 5 minutos). Solicitá uno nuevo.');
+        }
+        if (Number(chRow.intentos || 0) >= OTP_MAX_INTENTOS) {
+            throw crearErrorOtp(429, 'OTP_MAX_INTENTOS', 'Superaste el máximo de 5 intentos. Solicitá un nuevo código.');
+        }
+
+        const hashIngresado = hashearCodigoOtp(nodo.id, telNorm, codigo);
+        if (!compararHexSeguro(chRow.secreto_hash, hashIngresado)) {
+            const ni = Number(chRow.intentos || 0) + 1;
+            await client.query(
+                `UPDATE public.nodos_auth_challenges
+                 SET intentos = $2::smallint,
+                     estado = CASE WHEN $3::boolean THEN 'EXPIRADO' ELSE estado END
+                 WHERE id = $1::int`,
+                [chRow.id, ni, ni >= OTP_MAX_INTENTOS]
+            );
+            await client.query('COMMIT');
+            const rest = Math.max(0, OTP_MAX_INTENTOS - ni);
+            if (rest === 0) {
+                throw crearErrorOtp(429, 'OTP_MAX_INTENTOS', 'Código incorrecto. Agotaste los 5 intentos; solicitá un código nuevo.');
+            }
+            throw crearErrorOtp(401, 'OTP_INCORRECTO', `El código ingresado no coincide. Te quedan ${rest} intento${rest === 1 ? '' : 's'}.`);
+        }
+
+        await client.query(
+            `UPDATE public.nodos_auth_challenges
+             SET estado = 'CONSUMIDO', verificado_at = NOW(), consumido_at = NOW()
+             WHERE nodo_id = $1::int AND tipo = 'WABA_OUTBOUND_OTP' AND telefono_normalizado = $2 AND estado = 'PENDIENTE'`,
+            [nodo.id, telNorm]
+        );
+
+        const sesionIdFinal = vecinoSesionId || (chRow.vecino_id ? Number(chRow.vecino_id) : null);
+        const authRes = await autenticarOActualizarVecinoPorTelefonoTx(client, {
+            nodo,
+            telNorm,
+            telDisplay: valWa.display,
+            nombreOpcional: payload.nombre_completo || payload.vecino_nombre || '',
+            authProvider: 'WABA_OUTBOUND_OTP',
+            telefonoVerificado: true,
+            emailVerificado: false,
+            vecinoSesionId: sesionIdFinal
+        });
+        await client.query('COMMIT');
+        return { ok: true, ...authRes };
+    } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+    } finally {
+        client.release();
+    }
 }
 
 async function iniciarClickToVerifyWabaTienda(slug, payload = {}, ctx = {}) {
@@ -1191,14 +1720,19 @@ async function iniciarClickToVerifyWabaTienda(slug, payload = {}, ctx = {}) {
     const respaldoInicial = generarCodigoOtp6();
     const secretoHash = hashearCodigoOtp(nodo.id, tokenPublico, respaldoInicial);
     const esModoPrueba = Boolean(nodo.modo_prueba);
+    let vecinoSesionId = null;
+    if (payload.portal_token) {
+        const sesRow = await resolverVecinoPorPortalTokenActivo(db, nodo.id, payload.portal_token);
+        if (sesRow) vecinoSesionId = Number(sesRow.id);
+    }
 
     const ins = await db.query(
         `INSERT INTO public.nodos_auth_challenges (
             nodo_id, tipo, estado, token_publico, codigo_corto, secreto_hash,
-            ip_origen, visitor_id, es_simulacion, expira_at
-         ) VALUES ($1::int, 'WABA_CLICK_TO_VERIFY', 'PENDIENTE', $2, $3, $4, $5, $6, $7::boolean, NOW() + ($8 || ' seconds')::interval)
+            vecino_id, ip_origen, visitor_id, es_simulacion, expira_at
+         ) VALUES ($1::int, 'WABA_CLICK_TO_VERIFY', 'PENDIENTE', $2, $3, $4, $5::int, $6, $7, $8::boolean, NOW() + ($9 || ' seconds')::interval)
          RETURNING id, expira_at`,
-        [nodo.id, tokenPublico, codigoCorto, secretoHash, ipOrigen, visitorId, esModoPrueba, String(OTP_TTL_SEGUNDOS)]
+        [nodo.id, tokenPublico, codigoCorto, secretoHash, vecinoSesionId, ipOrigen, visitorId, esModoPrueba, String(OTP_TTL_SEGUNDOS)]
     );
 
     const marcaLimpia = sanitizarNombreMarcaBlanca(nodo.nombre_marca);
@@ -1345,46 +1879,63 @@ async function procesarWebhookMetaWhatsappAuth(rawBodyBuf, signatureHeader = '',
             const codigoRespaldo6 = generarCodigoOtp6();
             const hashRespaldo = hashearCodigoOtp(row.nodo_id, row.token_publico, codigoRespaldo6);
 
-            const vecRes = await client.query(
-                `SELECT * FROM public.nodos_vecinos
-                 WHERE nodo_id = $1::int AND telefono_normalizado = $2
-                 LIMIT 1 FOR UPDATE`,
-                [row.nodo_id, telNorm]
-            );
-
+            const vecinoSesionLinkId = row.vecino_id ? Number(row.vecino_id) : null;
             let portalTokEmit = null;
             let vecIdEmit = null;
             let reqNombre = true;
             let regTokEmit = null;
 
-            if (vecRes.rows.length > 0) {
-                const prev = vecRes.rows[0];
-                portalTokEmit = (prev.portal_token && String(prev.portal_token).trim().length >= 16 && esSesionPortalTokenVigente(prev))
-                    ? String(prev.portal_token).trim()
-                    : generarPortalTokenVecinoNodo();
-                vecIdEmit = Number(prev.id);
-                reqNombre = false;
-                await client.query(
-                    `UPDATE public.nodos_vecinos
-                     SET codigo_vecino = COALESCE(NULLIF(TRIM(codigo_vecino), ''), $3),
-                         portal_token = $2,
-                         portal_token_emitido_at = NOW(),
-                         ultimo_acceso_at = NOW(),
-                         telefono_verificado_at = NOW(),
-                         auth_provider = 'WABA_CLICK_TO_VERIFY',
-                         pendiente_verificacion_otp = false,
-                         es_simulacion = false,
-                         activo = true,
-                         updated_at = NOW()
-                     WHERE id = $1::int`,
-                    [vecIdEmit, portalTokEmit, formatearCodigoVecinoNodo(row.nodo_id, vecIdEmit)]
-                );
-            } else {
-                regTokEmit = emitirRegistroTokenOtp({
-                    nodoId: row.nodo_id,
-                    telefonoNormalizado: telNorm,
-                    authProvider: 'WABA_CLICK_TO_VERIFY'
+            if (vecinoSesionLinkId) {
+                const authLink = await autenticarOActualizarVecinoPorTelefonoTx(client, {
+                    nodo: { id: row.nodo_id },
+                    telNorm,
+                    telDisplay: valWa.display,
+                    authProvider: 'WABA_CLICK_TO_VERIFY',
+                    telefonoVerificado: true,
+                    emailVerificado: false,
+                    vecinoSesionId: vecinoSesionLinkId,
+                    permitirAltaSinNombreSiNoHayNombre: true
                 });
+                portalTokEmit = authLink.portal_token;
+                vecIdEmit = authLink.vecino.id;
+                reqNombre = false;
+            } else {
+                const vecRes = await client.query(
+                    `SELECT * FROM public.nodos_vecinos
+                     WHERE nodo_id = $1::int AND telefono_normalizado = $2
+                     LIMIT 1 FOR UPDATE`,
+                    [row.nodo_id, telNorm]
+                );
+
+                if (vecRes.rows.length > 0) {
+                    const prev = vecRes.rows[0];
+                    portalTokEmit = (prev.portal_token && String(prev.portal_token).trim().length >= 16 && esSesionPortalTokenVigente(prev))
+                        ? String(prev.portal_token).trim()
+                        : generarPortalTokenVecinoNodo();
+                    vecIdEmit = Number(prev.id);
+                    reqNombre = false;
+                    await client.query(
+                        `UPDATE public.nodos_vecinos
+                         SET codigo_vecino = COALESCE(NULLIF(TRIM(codigo_vecino), ''), $3),
+                             portal_token = $2,
+                             portal_token_emitido_at = NOW(),
+                             ultimo_acceso_at = NOW(),
+                             telefono_verificado_at = NOW(),
+                             auth_provider = 'WABA_CLICK_TO_VERIFY',
+                             pendiente_verificacion_otp = false,
+                             es_simulacion = false,
+                             activo = true,
+                             updated_at = NOW()
+                         WHERE id = $1::int`,
+                        [vecIdEmit, portalTokEmit, formatearCodigoVecinoNodo(row.nodo_id, vecIdEmit)]
+                    );
+                } else {
+                    regTokEmit = emitirRegistroTokenOtp({
+                        nodoId: row.nodo_id,
+                        telefonoNormalizado: telNorm,
+                        authProvider: 'WABA_CLICK_TO_VERIFY'
+                    });
+                }
             }
 
             await client.query(
@@ -1529,7 +2080,11 @@ async function consultarEstadoClickToVerifyWaba(slug, challengeId, ctx = {}) {
                         telefono_normalizado: vecRow.telefono_normalizado,
                         telefono_display: telDisplay,
                         email_contacto: vecRow.email_contacto || null,
+                        telefono_verificado: Boolean(vecRow.telefono_verificado_at),
                         telefono_verificado_at: vecRow.telefono_verificado_at,
+                        email_verificado: Boolean(vecRow.email_verificado_at),
+                        email_verificado_at: vecRow.email_verificado_at || null,
+                        pendiente_verificacion_otp: Boolean(vecRow.pendiente_verificacion_otp),
                         auth_provider: vecRow.auth_provider,
                         es_simulacion: Boolean(vecRow.es_simulacion),
                         saldo_custodia_lamda: Number(vecRow.saldo_custodia_lamda || 0)
@@ -1615,12 +2170,20 @@ async function verificarCodigoRespaldoWaba(slug, payload = {}) {
 
         const telNorm = String(row.telefono_normalizado);
         const valWa = validarWhatsappArgentino10(telNorm);
+        let vecinoSesionLinkId = row.vecino_id ? Number(row.vecino_id) : null;
+        if (!vecinoSesionLinkId && payload.portal_token) {
+            const sesRow = await resolverVecinoPorPortalTokenActivo(client, nodo.id, payload.portal_token);
+            if (sesRow) vecinoSesionLinkId = Number(sesRow.id);
+        }
         const authRes = await autenticarOActualizarVecinoPorTelefonoTx(client, {
             nodo,
             telNorm,
             telDisplay: valWa.ok ? valWa.display : telNorm,
             nombreOpcional: payload.nombre_completo || '',
-            authProvider: 'WABA_CLICK_TO_VERIFY'
+            authProvider: 'WABA_CLICK_TO_VERIFY',
+            telefonoVerificado: true,
+            emailVerificado: false,
+            vecinoSesionId: vecinoSesionLinkId
         });
         await client.query('COMMIT');
         return { ok: true, ...authRes };
@@ -1968,34 +2531,47 @@ async function verificarCodigoOtpEmailTienda(slug, payload = {}) {
         const telNormFinal = valWaPayload.ok ? valWaPayload.local10 : String(chRow.telefono_normalizado || '').trim();
         const telDisplayFinal = telNormFinal ? (validarWhatsappArgentino10(telNormFinal).display || telNormFinal) : '';
 
-        // Buscar cuenta existente por email o por teléfono
-        let vecMatch = null;
-        if (telNormFinal) {
-            const r1 = await client.query(
-                `SELECT * FROM public.nodos_vecinos WHERE nodo_id = $1::int AND telefono_normalizado = $2 LIMIT 1 FOR UPDATE`,
-                [nodo.id, telNormFinal]
-            );
-            vecMatch = r1.rows[0] || null;
-        }
-        if (!vecMatch) {
-            const r2 = await client.query(
-                `SELECT * FROM public.nodos_vecinos WHERE nodo_id = $1::int AND LOWER(COALESCE(email_contacto, '')) = $2 LIMIT 1 FOR UPDATE`,
-                [nodo.id, emailNorm]
-            );
-            vecMatch = r2.rows[0] || null;
-        }
+        // Buscar cuenta existente ÚNICAMENTE por email verificado/origen Email (prohibido pre-hijack por email declarado no verificado ni apropiación por teléfono)
+        const rEmail = await client.query(
+            `SELECT * FROM public.nodos_vecinos
+             WHERE nodo_id = $1::int
+               AND LOWER(TRIM(COALESCE(email_contacto, ''))) = $2
+               AND (email_verificado_at IS NOT NULL OR auth_provider = 'EMAIL_OTP')
+             ORDER BY (email_verificado_at IS NOT NULL) DESC, id ASC
+             LIMIT 1 FOR UPDATE`,
+            [nodo.id, emailNorm]
+        );
+        const vecMatch = rEmail.rows[0] || null;
 
         if (vecMatch) {
             const authRes = await autenticarOActualizarVecinoPorTelefonoTx(client, {
                 nodo,
-                telNorm: vecMatch.telefono_normalizado || telNormFinal,
+                telNorm: telNormFinal || vecMatch.telefono_normalizado,
                 telDisplay: telDisplayFinal || vecMatch.telefono_normalizado,
                 nombreOpcional: payload.nombre_completo || payload.vecino_nombre || '',
                 emailOpcional: emailNorm,
-                authProvider: 'EMAIL_OTP'
+                authProvider: 'EMAIL_OTP',
+                telefonoVerificado: false,
+                emailVerificado: true
             });
             await client.query('COMMIT');
             return { ok: true, ...authRes };
+        }
+
+        if (telNormFinal) {
+            const colTelRes = await client.query(
+                `SELECT id FROM public.nodos_vecinos
+                 WHERE nodo_id = $1::int AND telefono_normalizado = $2
+                 LIMIT 1 FOR UPDATE`,
+                [nodo.id, telNormFinal]
+            );
+            if (colTelRes.rows.length > 0) {
+                throw crearErrorOtp(
+                    409,
+                    'TELEFONO_YA_REGISTRADO_REQUIERE_WHATSAPP',
+                    'Ese número de WhatsApp ya está registrado en esta tienda. Validá tu WhatsApp para ingresar a tu cuenta o vincular tu email.'
+                );
+            }
         }
 
         const valNom = validarNombreApellidoVecino(payload.nombre_completo || payload.vecino_nombre || '');
@@ -2024,7 +2600,9 @@ async function verificarCodigoOtpEmailTienda(slug, payload = {}) {
             telDisplay: telDisplayFinal,
             nombreOpcional: valNom.nombreLimpio,
             emailOpcional: emailNorm,
-            authProvider: 'EMAIL_OTP'
+            authProvider: 'EMAIL_OTP',
+            telefonoVerificado: false,
+            emailVerificado: true
         });
         await client.query('COMMIT');
         return { ok: true, ...authRes };
@@ -2254,8 +2832,10 @@ module.exports = {
     OTP_CUOTA_IP_15MIN,
     OTP_CUOTA_IP_DIA,
     OTP_CUOTA_MODO_PRUEBA_DIA,
+    WABA_OUTBOUND_COSTO_USD,
     SESION_PORTAL_DIAS,
     esModoLaboratorioOtp,
+    esElegibleNotificacionWhatsappSaliente,
     esEmailPersonalBloqueado,
     validarEmailBasico,
     obtenerConfigEmailAuth,
@@ -2285,6 +2865,8 @@ module.exports = {
     consultarEstadoClickToVerifyWaba,
     verificarCodigoRespaldoWaba,
     despacharPlantillaAuthWaba,
+    solicitarCodigoOtpWabaOutbound,
+    verificarCodigoOtpWabaOutbound,
     despacharEmailOtpMarcaBlanca,
     solicitarCodigoOtpEmailTienda,
     verificarCodigoOtpEmailTienda,

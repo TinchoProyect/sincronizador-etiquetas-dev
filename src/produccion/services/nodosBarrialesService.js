@@ -15423,11 +15423,29 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
 
         // Resolver identidad previa del comprador (bloqueando su fila) ANTES de calcular tarifas/saldos vinculantes
         const portalTokenReq = String(payload.portal_token || '').trim();
+        const vecTokenRes = portalTokenReq
+            ? await client.query(
+                `SELECT id, direccion_calle, entrecalles_referencia, latitud, longitud, gps_origen, gps_verificado_gestor,
+                        tipo_domicilio, domicilio_tipo_otro, domicilio_calle, domicilio_altura, domicilio_sin_numero,
+                        domicilio_piso_depto, domicilio_entrecalles, domicilio_referencia, domicilios_guardados,
+                        portal_token, portal_token_emitido_at, ultimo_acceso_at, telefono_normalizado, telefono_whatsapp,
+                        telefono_verificado_at, email_contacto, email_verificado_at,
+                        pendiente_verificacion_otp, auth_provider, updated_at, created_at,
+                        COALESCE(saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda
+                 FROM public.nodos_vecinos
+                 WHERE nodo_id = $1::int AND portal_token = $2 AND COALESCE(activo, true) = true
+                 LIMIT 1
+                 FOR UPDATE`,
+                [nodo.id, portalTokenReq]
+            )
+            : { rows: [] };
+        const vecPorToken = vecTokenRes.rows[0] || null;
         const vecPrevRes = await client.query(
             `SELECT id, direccion_calle, entrecalles_referencia, latitud, longitud, gps_origen, gps_verificado_gestor,
                     tipo_domicilio, domicilio_tipo_otro, domicilio_calle, domicilio_altura, domicilio_sin_numero,
                     domicilio_piso_depto, domicilio_entrecalles, domicilio_referencia, domicilios_guardados,
-                    portal_token, portal_token_emitido_at, ultimo_acceso_at, telefono_verificado_at,
+                    portal_token, portal_token_emitido_at, ultimo_acceso_at, telefono_normalizado, telefono_whatsapp,
+                    telefono_verificado_at, email_contacto, email_verificado_at,
                     pendiente_verificacion_otp, auth_provider, updated_at, created_at,
                     COALESCE(saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda
              FROM public.nodos_vecinos
@@ -15436,7 +15454,20 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
              FOR UPDATE`,
             [nodo.id, telNormVecino]
         );
-        const vecPrevio = vecPrevRes.rows[0] || null;
+        const vecPorTel = vecPrevRes.rows[0] || null;
+        const sesionTokenActiva = Boolean(vecPorToken && esSesionPortalTokenVigente(vecPorToken));
+        if (sesionTokenActiva && vecPorTel && Number(vecPorTel.id) !== Number(vecPorToken.id)) {
+            const errCol = new Error(
+                'Ese número de WhatsApp ya está registrado en otra cuenta de esta tienda. Validá tu WhatsApp para usar ese número o ingresá tu número propio.'
+            );
+            errCol.statusCode = 409;
+            errCol.code = 'TELEFONO_YA_REGISTRADO_REQUIERE_WHATSAPP';
+            throw errCol;
+        }
+        const vecPrevio = sesionTokenActiva ? vecPorToken : vecPorTel;
+        const cambioTelefonoVecPrevio = Boolean(
+            vecPrevio && String(vecPrevio.telefono_normalizado || '').trim() !== telNormVecino
+        );
 
         let altaPorFallbackWaOffline = false;
         if (vecPrevio) {
@@ -15843,6 +15874,9 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 `UPDATE public.nodos_vecinos SET
                     nombre_completo = $2,
                     telefono_whatsapp = $3,
+                    telefono_normalizado = $21,
+                    telefono_verificado_at = CASE WHEN $22::boolean THEN NULL ELSE telefono_verificado_at END,
+                    pendiente_verificacion_otp = CASE WHEN $22::boolean THEN true ELSE pendiente_verificacion_otp END,
                     direccion_calle = CASE
                         WHEN $10::boolean THEN COALESCE(NULLIF($4::varchar, ''), direccion_calle)
                         ELSE direccion_calle
@@ -15911,7 +15945,9 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                     domEspejoBarrial ? domEspejoBarrial.domicilio_piso_depto : null,
                     domEspejoBarrial ? domEspejoBarrial.domicilio_entrecalles : null,
                     domEspejoBarrial ? domEspejoBarrial.domicilio_referencia : null,
-                    JSON.stringify(domiciliosGuardadosFinal)
+                    JSON.stringify(domiciliosGuardadosFinal),
+                    telNormVecino,
+                    cambioTelefonoVecPrevio
                 ]
             );
         } else {
@@ -31586,7 +31622,7 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
                 COALESCE(nv.saldo_custodia_lamda, 0)::numeric(14,2) AS saldo_custodia_lamda,
                 COALESCE(nv.saldo_custodia_gestor, 0)::numeric(14,2) AS saldo_custodia_gestor,
                 nv.portal_token, nv.portal_token_emitido_at, nv.ultimo_acceso_at,
-                nv.telefono_verificado_at, nv.pendiente_verificacion_otp, nv.auth_provider,
+                nv.telefono_verificado_at, nv.email_contacto, nv.email_verificado_at, nv.pendiente_verificacion_otp, nv.auth_provider,
                 nv.created_at, nv.updated_at,
                 nm.slug AS nm_slug, nm.slug_historico, nm.nombre_marca, nm.bajada_marca, nm.subtitulo_marca,
                 nm.gestor_nombre, nm.gestor_telefono, nm.barrio_zona, nm.direccion_retiro,
@@ -32015,6 +32051,9 @@ async function obtenerPortalCuentaVecinoMarcaBlanca(slug, portalToken) {
             telefono_normalizado: row.telefono_normalizado || normalizarTelefonoVecinoNodo(row.telefono_whatsapp || ''),
             telefono_verificado: Boolean(row.telefono_verificado_at),
             telefono_verificado_at: row.telefono_verificado_at || null,
+            email_contacto: row.email_contacto || '',
+            email_verificado: Boolean(row.email_verificado_at),
+            email_verificado_at: row.email_verificado_at || null,
             pendiente_verificacion_otp: Boolean(row.pendiente_verificacion_otp),
             auth_provider: row.auth_provider || null,
             saldo_custodia_lamda: saldoCustodiaLamda,

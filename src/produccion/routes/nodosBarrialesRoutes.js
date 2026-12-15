@@ -3265,6 +3265,13 @@ async function registrarTelemetriaAuthMulticanal(req, data, providerLabel, tipoE
     }
 }
 
+function loguearRechazoAuthRuta(req, rutaLabel, error) {
+    const status = Number(error?.statusCode || 400);
+    const code = String(error?.code || 'AUTH_ERROR').trim();
+    const slug = String(req?.params?.slug || '-').trim();
+    console.error(`❌ [NodosAuth] ${status} ${rutaLabel} slug=${slug} code=${code}: ${error?.message || 'Error auth'}`);
+}
+
 router.post('/tienda/:slug/auth/waba/iniciar', async (req, res) => {
     try {
         res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
@@ -3274,6 +3281,7 @@ router.post('/tienda/:slug/auth/waba/iniciar', async (req, res) => {
         });
         res.json(data);
     } catch (error) {
+        loguearRechazoAuthRuta(req, 'POST /auth/waba/iniciar', error);
         res.status(error.statusCode || 400).json({
             ok: false,
             code: error.code || 'WABA_INIT_ERROR',
@@ -3293,6 +3301,7 @@ router.get('/tienda/:slug/auth/waba/estado/:challengeId', async (req, res) => {
         }
         res.json(data);
     } catch (error) {
+        loguearRechazoAuthRuta(req, 'GET /auth/waba/estado', error);
         res.status(error.statusCode || 400).json({
             ok: false,
             code: error.code || 'WABA_STATUS_ERROR',
@@ -3308,11 +3317,51 @@ router.post('/tienda/:slug/auth/waba/verificar-respaldo', async (req, res) => {
         await registrarTelemetriaAuthMulticanal(req, data, 'WABA_CLICK_TO_VERIFY');
         res.json(data);
     } catch (error) {
+        loguearRechazoAuthRuta(req, 'POST /auth/waba/verificar-respaldo', error);
         res.status(error.statusCode || 400).json({
             ok: false,
             code: error.code || 'WABA_RESPALDO_ERROR',
             error: error.message
         });
+    }
+});
+
+router.post('/tienda/:slug/auth/waba/solicitar-codigo', async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const data = await nodosAuthOtpService.solicitarCodigoOtpWabaOutbound(req.params.slug, req.body || {}, {
+            ip_origen: extraerIpClienteNodos(req),
+            visitor_id: req.body?.visitor_id || req.headers['x-visitor-id'] || ''
+        });
+        res.json(data);
+    } catch (error) {
+        loguearRechazoAuthRuta(req, 'POST /auth/waba/solicitar-codigo', error);
+        const bodyErr = {
+            ok: false,
+            code: error.code || 'WABA_OUTBOUND_SOLICITUD_ERROR',
+            error: error.message
+        };
+        if (error.retry_after_sec) bodyErr.retry_after_sec = error.retry_after_sec;
+        if (error.fallback_canal) bodyErr.fallback_canal = error.fallback_canal;
+        res.status(error.statusCode || 400).json(bodyErr);
+    }
+});
+
+router.post('/tienda/:slug/auth/waba/verificar-codigo', async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const data = await nodosAuthOtpService.verificarCodigoOtpWabaOutbound(req.params.slug, req.body || {});
+        await registrarTelemetriaAuthMulticanal(req, data, 'WABA_OUTBOUND_OTP');
+        res.json(data);
+    } catch (error) {
+        loguearRechazoAuthRuta(req, 'POST /auth/waba/verificar-codigo', error);
+        const bodyErr = {
+            ok: false,
+            code: error.code || 'WABA_OUTBOUND_VERIFICAR_ERROR',
+            error: error.message
+        };
+        if (error.intentos_restantes !== undefined) bodyErr.intentos_restantes = error.intentos_restantes;
+        res.status(error.statusCode || 400).json(bodyErr);
     }
 });
 
@@ -3325,6 +3374,7 @@ router.post('/tienda/:slug/auth/email/solicitar-codigo', async (req, res) => {
         });
         res.json(data);
     } catch (error) {
+        loguearRechazoAuthRuta(req, 'POST /auth/email/solicitar-codigo', error);
         const bodyErr = { ok: false, code: error.code || 'EMAIL_OTP_SOLICITUD_ERROR', error: error.message };
         if (error.retry_after_sec) bodyErr.retry_after_sec = error.retry_after_sec;
         res.status(error.statusCode || 400).json(bodyErr);
@@ -3338,6 +3388,7 @@ router.post('/tienda/:slug/auth/email/verificar-codigo', async (req, res) => {
         await registrarTelemetriaAuthMulticanal(req, data, 'EMAIL_OTP');
         res.json(data);
     } catch (error) {
+        loguearRechazoAuthRuta(req, 'POST /auth/email/verificar-codigo', error);
         res.status(error.statusCode || 400).json({
             ok: false,
             code: error.code || 'EMAIL_OTP_VERIFICAR_ERROR',
@@ -3354,6 +3405,7 @@ router.post('/tienda/:slug/auth/magic-link/consumir', async (req, res) => {
         await registrarTelemetriaAuthMulticanal(req, data, 'MAGIC_LINK_GESTOR', 'auth_magic_link_consumido');
         res.json(data);
     } catch (error) {
+        loguearRechazoAuthRuta(req, 'POST /auth/magic-link/consumir', error);
         res.status(error.statusCode || 400).json({
             ok: false,
             code: error.code || 'MAGIC_LINK_ERROR',
@@ -3371,7 +3423,7 @@ router.post('/tienda/:slug/auth/solicitar-codigo', async (req, res) => {
         });
         res.json(data);
     } catch (error) {
-        console.error('❌ [NodosRoutes] Error en POST /tienda/:slug/auth/solicitar-codigo:', error.message);
+        loguearRechazoAuthRuta(req, 'POST /auth/solicitar-codigo', error);
         const bodyErr = { ok: false, error: error.message };
         if (error.code) bodyErr.code = error.code;
         if (error.retry_after_sec) bodyErr.retry_after_sec = error.retry_after_sec;
@@ -3448,7 +3500,7 @@ router.post('/tienda/:slug/auth/verificar-codigo', async (req, res) => {
         }
         res.json(data);
     } catch (error) {
-        console.error('❌ [NodosRoutes] Error en POST /tienda/:slug/auth/verificar-codigo:', error.message);
+        loguearRechazoAuthRuta(req, 'POST /auth/verificar-codigo', error);
         const bodyErr = { ok: false, error: error.message };
         if (error.code) bodyErr.code = error.code;
         if (error.intentos_restantes !== undefined) bodyErr.intentos_restantes = error.intentos_restantes;
@@ -3465,6 +3517,7 @@ router.post('/tienda/:slug/auth/solicitar-cambio-telefono', limitarConsultasPubl
         });
         res.json(data);
     } catch (error) {
+        loguearRechazoAuthRuta(req, 'POST /auth/solicitar-cambio-telefono', error);
         const bodyErr = { ok: false, error: error.message };
         if (error.code) bodyErr.code = error.code;
         res.status(error.statusCode || 400).json(bodyErr);
@@ -4401,6 +4454,7 @@ router.get('/tienda/:slug/mi-cuenta', async (req, res) => {
         }
         res.json({ ok: true, ...data });
     } catch (error) {
+        loguearRechazoAuthRuta(req, 'POST /auth/solicitar-cambio-telefono', error);
         const bodyErr = { ok: false, error: error.message };
         if (error.code) bodyErr.code = error.code;
         res.status(error.statusCode || 400).json(bodyErr);
@@ -4479,6 +4533,7 @@ router.get('/tienda/:slug/mi-cuenta/:portalToken', async (req, res) => {
         }
         res.json({ ok: true, ...data });
     } catch (error) {
+        loguearRechazoAuthRuta(req, 'POST /auth/solicitar-cambio-telefono', error);
         const bodyErr = { ok: false, error: error.message };
         if (error.code) bodyErr.code = error.code;
         res.status(error.statusCode || 400).json(bodyErr);
