@@ -2050,6 +2050,7 @@ router.get('/portal/:slug', async (req, res, next) => {
             data.auth_config = {
                 otp_requerido_alta: data.nodo.otp_requerido_alta !== false,
                 ttl_segundos: nodosAuthOtpService.OTP_TTL_SEGUNDOS,
+                email_ttl_segundos: nodosAuthOtpService.EMAIL_OTP_TTL_SEGUNDOS,
                 cooldown_segundos: nodosAuthOtpService.OTP_COOLDOWN_SEGUNDOS
             };
             data.auth_canales = nodosAuthOtpService.obtenerCapacidadesAuthTienda();

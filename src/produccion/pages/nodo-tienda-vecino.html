@@ -1190,6 +1190,89 @@
       }
     }
 
+    /* Selector dual de primera línea (WhatsApp / Email) + Tarjeta QR para PC */
+    .auth-dual-selector {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .auth-dual-tab {
+      min-height: 44px;
+      padding: 9px 10px;
+      border-radius: 12px;
+      border: 1.5px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.86rem;
+      font-weight: 800;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+    }
+    .auth-dual-tab.active {
+      border-color: var(--brand);
+      background: var(--brand-light);
+      color: var(--brand-dark);
+      font-weight: 900;
+      box-shadow: 0 2px 8px var(--brand-light);
+    }
+    .waba-pc-qr-card {
+      background: #ffffff;
+      border: 1.5px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 12px;
+      text-align: center;
+      margin-bottom: 10px;
+    }
+    .waba-pc-qr-img {
+      width: 176px;
+      height: 176px;
+      max-width: 100%;
+      display: block;
+      margin: 0 auto 10px auto;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: #ffffff;
+      padding: 6px;
+      box-sizing: border-box;
+    }
+    .waba-pc-manual-box {
+      background: var(--surface-warm);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 9px 10px;
+      text-align: left;
+      font-size: 0.8rem;
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .waba-pc-manual-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .waba-copy-btn {
+      padding: 4px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--brand-dark);
+      font-family: inherit;
+      font-size: 0.75rem;
+      font-weight: 900;
+      cursor: pointer;
+    }
+
     /* Barra de Navegación Inferior Estilo App (Móvil < 768px) */
     .mobile-bottom-nav {
       position: fixed;
@@ -14421,15 +14504,22 @@
         const usarLegacyWaChk = Boolean(!usarWabaChk && !usarEmailChk && canalesChk.wa_local_legacy_permitido);
         const pasoValido = validarPasoCheckoutWizard('verificar_whatsapp');
         const esModoPruebaTienda = Boolean(STATE.nodo?.modo_prueba);
-        const tituloPasoChk = usarEmailChk ? 'Verificá tu Email' : 'Verificá tu WhatsApp';
+        const ambosCanalesChk = Boolean(canalesChk.waba_click_to_verify_activo && canalesChk.email_otp_activo);
+        const minEmailChk = obtenerMinutosTtlEmailOtpTienda();
+        const selectorDualChk = renderSelectorDualAuthTienda(usarEmailChk ? 'EMAIL_OTP' : 'WABA_CLICK_TO_VERIFY', 'checkout');
+        const tituloPasoChk = ambosCanalesChk
+          ? 'Confirmá tu identidad'
+          : (usarEmailChk ? 'Verificá tu Email' : 'Verificá tu WhatsApp');
         let leadPasoChk = '';
         if (usarWabaChk) {
           leadPasoChk = w.wabaEsperando
-            ? 'Tocá <strong>Enviar</strong> en tu WhatsApp para validar al instante (sin escribir códigos).'
+            ? (esDispositivoEscritorioTienda()
+              ? 'Escaneá el QR desde tu celular o enviá el mensaje; esta pantalla se destraba sola.'
+              : 'Tocá <strong>Enviar</strong> en tu WhatsApp para validar al instante (sin escribir códigos).')
             : `Validá en 1 toque tu WhatsApp para continuar tu compra en <strong>${esc(STATE.nodo?.nombre_marca || 'la tienda')}</strong>.`;
         } else if (usarEmailChk) {
           leadPasoChk = w.emailOtpSolicitadoPara
-            ? `Te enviamos un código de 6 dígitos a <strong>${esc(w.emailOtpSolicitadoPara)}</strong>.`
+            ? `Te enviamos un código de 6 dígitos a <strong>${esc(w.emailOtpSolicitadoPara)}</strong> (tenés ${minEmailChk} minutos para ingresarlo).`
             : 'Ingresá tu email para enviarte un código de verificación de un solo uso.';
         } else if (w.otpFallbackWaOffline) {
           leadPasoChk = 'Nuestro envío de códigos está demorado momentáneamente. Podés continuar tu compra sin demoras.';
@@ -14437,63 +14527,22 @@
           leadPasoChk = `Te enviamos un código de 6 dígitos por WhatsApp al <strong>${esc(telDisplayChk)}</strong>.`;
         }
 
-        let cuerpoCanalChk = '';
+        let cuerpoCanalChk = selectorDualChk;
         if (usarWabaChk) {
-          cuerpoCanalChk = `
-            <div style="padding:14px; border-radius:14px; background:var(--surface-warm); border:1.5px solid var(--border); margin-bottom:10px;">
-              ${!w.wabaChallengeId ? `
-                <button type="button" id="chk-waba-btn-iniciar" data-testid="chk-waba-btn-iniciar"
-                  ${w.wabaCargando ? 'disabled' : ''}
-                  onclick="iniciarWabaClickToVerifyCheckout()"
-                  style="width:100%; padding:13px 14px; border-radius:12px; border:none; background:#16a34a; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.96rem; cursor:pointer;">
-                  ${w.wabaCargando ? 'Preparando validación...' : 'Validar mi WhatsApp (1 toque) →'}
-                </button>
-              ` : `
-                <div style="text-align:center;">
-                  <div style="font-size:0.8rem; font-weight:800; color:var(--muted);">Tu código de validación:</div>
-                  <div data-testid="chk-waba-codigo-corto" style="font-size:1.25rem; font-weight:900; letter-spacing:0.12em; color:var(--text); margin:4px 0 8px;">${esc(w.wabaCodigoCorto || '')}</div>
-                  <a href="${esc(w.wabaWaUrl || '#')}" target="_blank" rel="noopener" data-testid="chk-waba-link-abrir"
-                    style="display:inline-flex; align-items:center; justify-content:center; width:100%; padding:12px; border-radius:12px; background:#16a34a; color:#ffffff; text-decoration:none; font-weight:900; font-size:0.92rem;">
-                    Abrir WhatsApp y enviar mensaje →
-                  </a>
-                  <div data-testid="chk-waba-estado-espera" style="margin-top:9px; font-size:0.8rem; font-weight:800; color:#15803d;">
-                    ⏳ Esperando tu confirmación desde WhatsApp...
-                  </div>
-                </div>
-                <div style="margin-top:12px; padding-top:10px; border-top:1px dashed var(--border);">
-                  <button type="button" onclick="STATE.checkoutWiz.wabaMostrarRespaldo=!STATE.checkoutWiz.wabaMostrarRespaldo; renderContenidoModalCheckout();"
-                    style="background:none; border:none; padding:0; color:var(--brand-dark); font-family:inherit; font-size:0.78rem; font-weight:800; text-decoration:underline; cursor:pointer;">
-                    ¿Estás en una PC? Ingresar código de respaldo de 6 dígitos
-                  </button>
-                  ${w.wabaMostrarRespaldo ? `
-                    <div style="margin-top:8px; display:flex; gap:8px;">
-                      <input type="text" id="chk-waba-respaldo-input" data-testid="chk-waba-respaldo-input"
-                        inputmode="numeric" maxlength="6" placeholder="6 dígitos"
-                        value="${esc(w.otpCodigo || '')}"
-                        oninput="onInputOtpCheckoutWizard(this.value)"
-                        style="flex:1; padding:10px; border-radius:10px; border:1.5px solid var(--border); font-size:1.05rem; font-weight:900; text-align:center;">
-                      <button type="button" data-testid="chk-waba-respaldo-btn" onclick="verificarRespaldoWabaCheckout()"
-                        style="padding:10px 14px; border-radius:10px; border:none; background:var(--brand); color:#ffffff; font-weight:900; cursor:pointer;">
-                        Validar
-                      </button>
-                    </div>
-                  ` : ''}
-                </div>
-              `}
-            </div>
-            ${canalesChk.email_otp_activo ? `
-              <div style="text-align:center; margin-top:6px;">
-                <button type="button" data-testid="chk-switch-email-otp"
-                  onclick="cambiarCanalAuthCheckout('EMAIL_OTP')"
-                  style="background:none; border:none; color:var(--brand-dark); font-family:inherit; font-size:0.8rem; font-weight:800; text-decoration:underline; cursor:pointer;">
-                  Prefiero validar con mi Email
-                </button>
-              </div>
-            ` : ''}
-          `;
+          cuerpoCanalChk += renderBloqueWabaClickToVerifyTienda({
+            challengeId: w.wabaChallengeId,
+            codigoCorto: w.wabaCodigoCorto,
+            waUrl: w.wabaWaUrl,
+            qrDataUrl: w.wabaQrDataUrl,
+            wabaNumberDisplay: w.wabaNumberDisplay || canalesChk.waba_numero_display || '',
+            cargando: w.wabaCargando,
+            mostrarRespaldo: w.wabaMostrarRespaldo,
+            codigoRespaldo: w.otpCodigo,
+            modo: 'checkout'
+          });
         } else if (usarEmailChk) {
           const emailDraftChk = String(w.emailAuthDraft ?? w.emailPostal ?? (obtenerIdentidadVecinoLocal(STATE.slug)?.email_contacto || '')).trim();
-          cuerpoCanalChk = `
+          cuerpoCanalChk += `
             <div class="chk-field-lg" style="margin-bottom:10px;">
               <label for="chk-email-otp-input">Tu Email *</label>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -14520,20 +14569,14 @@
                   value="${esc(w.otpCodigo || '')}"
                   oninput="onInputOtpCheckoutWizard(this.value)"
                   onkeydown="if(event.key==='Enter'){ event.preventDefault(); avanzarPasoCheckoutWizard(); }">
+                <div style="margin-top:6px; font-size:0.77rem; font-weight:700; color:var(--muted);">
+                  Vence en ${minEmailChk} minutos · Revisá Spam o Promociones si no lo ves enseguida.
+                </div>
               </div>
             ` : ''}
             ${w.otpDebugLab ? `
               <div data-testid="chk-otp-lab-chip" style="margin:6px 0 10px 0; padding:8px 12px; border-radius:10px; background:#ecfdf5; border:1px dashed #34d399; color:#065f46; font-size:0.82rem; font-weight:900; text-align:center;">
                 🧪 Código en Modo Laboratorio: <span style="letter-spacing:0.15em;">${esc(w.otpDebugLab)}</span>
-              </div>
-            ` : ''}
-            ${canalesChk.waba_click_to_verify_activo ? `
-              <div style="text-align:center; margin-top:6px;">
-                <button type="button" data-testid="chk-switch-waba-otp"
-                  onclick="cambiarCanalAuthCheckout('WABA_CLICK_TO_VERIFY')"
-                  style="background:none; border:none; color:var(--brand-dark); font-family:inherit; font-size:0.8rem; font-weight:800; text-decoration:underline; cursor:pointer;">
-                  Volver a validación rápida por WhatsApp
-                </button>
               </div>
             ` : ''}
           `;
@@ -22237,6 +22280,188 @@
     let _authOtpModalTimer = null;
     let _authWabaPollTimer = null;
 
+    function esDispositivoEscritorioTienda() {
+      try {
+        return Boolean(
+          window.innerWidth >= 768 &&
+          !/android|iphone|ipad|ipod|mobile/i.test(String(navigator.userAgent || ''))
+        );
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function obtenerMinutosTtlEmailOtpTienda() {
+      const seg = Number(
+        STATE.authCanales?.email_otp_ttl_segundos ||
+        STATE.authConfig?.email_ttl_segundos ||
+        900
+      );
+      return Math.max(1, Math.round(seg / 60));
+    }
+
+    async function copiarTextoRapidoTienda(texto, btnEl) {
+      const clean = String(texto || '').trim();
+      if (!clean) return;
+      let copiado = false;
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(clean);
+          copiado = true;
+        }
+      } catch (_) {}
+      if (!copiado) {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = clean;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          copiado = true;
+        } catch (_) {}
+      }
+      if (btnEl && copiado) {
+        const orig = btnEl.getAttribute('data-orig-label') || btnEl.textContent;
+        btnEl.setAttribute('data-orig-label', orig);
+        btnEl.textContent = '✓ Copiado';
+        setTimeout(() => { btnEl.textContent = orig; }, 1600);
+      }
+    }
+
+    function renderSelectorDualAuthTienda(canalActivo, modo = 'modal') {
+      const canales = STATE.authCanales || {};
+      if (!(canales.waba_click_to_verify_activo && canales.email_otp_activo)) return '';
+      const esEmail = canalActivo === 'EMAIL_OTP';
+      const fnSwitch = modo === 'checkout' ? 'cambiarCanalAuthCheckout' : 'cambiarCanalModalLogin';
+      const testIdPrefix = modo === 'checkout' ? 'chk' : 'auth';
+      return `
+        <div class="auth-dual-selector" data-testid="auth-dual-selector-${esc(modo)}" role="tablist" aria-label="Método de verificación">
+          <button type="button" role="tab" aria-selected="${!esEmail}"
+            data-testid="${testIdPrefix}-tab-waba"
+            class="auth-dual-tab ${!esEmail ? 'active' : ''}"
+            onclick="${fnSwitch}('WABA_CLICK_TO_VERIFY')">
+            💬 WhatsApp
+          </button>
+          <button type="button" role="tab" aria-selected="${esEmail}"
+            data-testid="${testIdPrefix}-tab-email"
+            class="auth-dual-tab ${esEmail ? 'active' : ''}"
+            onclick="${fnSwitch}('EMAIL_OTP')">
+            ✉️ Email
+          </button>
+        </div>
+      `;
+    }
+
+    function renderBloqueWabaClickToVerifyTienda({
+      challengeId = '',
+      codigoCorto = '',
+      waUrl = '',
+      qrDataUrl = '',
+      wabaNumberDisplay = '',
+      cargando = false,
+      mostrarRespaldo = false,
+      codigoRespaldo = '',
+      modo = 'modal'
+    }) {
+      const esCheckout = modo === 'checkout';
+      const esPc = esDispositivoEscritorioTienda();
+      const numDisplay = String(wabaNumberDisplay || STATE.authCanales?.waba_numero_display || '+54 9 221 536-1147').trim();
+      const btnIniciarId = esCheckout ? 'chk-waba-btn-iniciar' : 'auth-waba-btn-iniciar';
+      const fnIniciar = esCheckout ? 'iniciarWabaClickToVerifyCheckout()' : 'onIniciarWabaModalLogin()';
+      const fnToggleRespaldo = esCheckout
+        ? 'STATE.checkoutWiz.wabaMostrarRespaldo=!STATE.checkoutWiz.wabaMostrarRespaldo; renderContenidoModalCheckout();'
+        : '_AUTH_OTP_MODAL_STATE.wabaMostrarRespaldo=!_AUTH_OTP_MODAL_STATE.wabaMostrarRespaldo; renderModalLoginWhatsappOtp();';
+      const inputId = esCheckout ? 'chk-waba-respaldo-input' : 'auth-waba-respaldo-input';
+      const fnInput = esCheckout ? 'onInputOtpCheckoutWizard(this.value)' : 'onInputAuthOtpCodigoModal(this.value)';
+      const btnRespaldoTestId = esCheckout ? 'chk-waba-respaldo-btn' : 'auth-waba-respaldo-btn';
+      const fnValidarRespaldo = esCheckout ? 'verificarRespaldoWabaCheckout()' : 'onVerificarRespaldoWabaModalLogin()';
+      const codigoTestId = esCheckout ? 'chk-waba-codigo-corto' : 'auth-waba-modal-codigo';
+      const linkTestId = esCheckout ? 'chk-waba-link-abrir' : 'auth-waba-modal-link';
+      const estadoTestId = esCheckout ? 'chk-waba-estado-espera' : 'auth-waba-modal-estado';
+
+      if (!challengeId) {
+        return `
+          <div style="padding:14px; border-radius:14px; background:var(--surface-warm); border:1.5px solid var(--border); margin-bottom:10px;">
+            <button type="button" id="${btnIniciarId}" data-testid="${btnIniciarId}"
+              ${cargando ? 'disabled' : ''}
+              onclick="${fnIniciar}"
+              style="width:100%; padding:13px 14px; border-radius:12px; border:none; background:#16a34a; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.95rem; cursor:pointer;">
+              ${cargando ? 'Preparando validación...' : (esPc ? 'Generar QR / código de WhatsApp →' : 'Validar mi WhatsApp (1 toque) →')}
+            </button>
+          </div>
+        `;
+      }
+
+      const cuerpoActivo = (esPc && qrDataUrl)
+        ? `
+          <div class="waba-pc-qr-card" data-testid="${esCheckout ? 'chk' : 'auth'}-waba-pc-card">
+            <div style="font-size:0.82rem; font-weight:900; color:var(--text); margin-bottom:8px;">
+              Escaneá el QR con la cámara de tu celular y tocá <strong>Enviar</strong>
+            </div>
+            <img src="${esc(qrDataUrl)}" alt="QR para validar por WhatsApp" class="waba-pc-qr-img" data-testid="${esCheckout ? 'chk' : 'auth'}-waba-qr-img" />
+            <div data-testid="${estadoTestId}" style="font-size:0.8rem; font-weight:800; color:#15803d; margin-bottom:8px;">
+              ⏳ Esperando confirmación (esta pantalla se destraba sola)...
+            </div>
+            <div class="waba-pc-manual-box">
+              <div class="waba-pc-manual-row">
+                <span>Número oficial: <strong data-testid="${esCheckout ? 'chk' : 'auth'}-waba-num-visible">${esc(numDisplay)}</strong></span>
+                <button type="button" class="waba-copy-btn" onclick="copiarTextoRapidoTienda('${esc(numDisplay)}', this)">Copiar número</button>
+              </div>
+              <div class="waba-pc-manual-row">
+                <span>Código: <strong data-testid="${codigoTestId}" style="letter-spacing:0.08em;">${esc(codigoCorto)}</strong></span>
+                <button type="button" class="waba-copy-btn" onclick="copiarTextoRapidoTienda('${esc(codigoCorto)}', this)">Copiar código</button>
+              </div>
+            </div>
+            <a href="${esc(waUrl || '#')}" target="_blank" rel="noopener" data-testid="${linkTestId}"
+              style="display:inline-flex; align-items:center; justify-content:center; width:100%; margin-top:10px; padding:10px 12px; border-radius:10px; border:1px solid #16a34a; background:#f0fdf4; color:#15803d; text-decoration:none; font-weight:900; font-size:0.84rem;">
+              Tengo WhatsApp instalado en esta PC →
+            </a>
+          </div>
+        `
+        : `
+          <div style="text-align:center;">
+            <div style="font-size:0.8rem; font-weight:800; color:var(--muted);">Tu código de validación:</div>
+            <div data-testid="${codigoTestId}" style="font-size:1.25rem; font-weight:900; letter-spacing:0.12em; color:var(--text); margin:4px 0 6px;">${esc(codigoCorto)}</div>
+            <div style="font-size:0.75rem; font-weight:700; color:var(--muted); margin-bottom:8px;">Destino: <strong data-testid="${esCheckout ? 'chk' : 'auth'}-waba-num-visible">${esc(numDisplay)}</strong></div>
+            <a href="${esc(waUrl || '#')}" target="_blank" rel="noopener" data-testid="${linkTestId}"
+              style="display:inline-flex; align-items:center; justify-content:center; width:100%; padding:12px; border-radius:12px; background:#16a34a; color:#ffffff; text-decoration:none; font-weight:900; font-size:0.92rem;">
+              Abrir WhatsApp y enviar mensaje →
+            </a>
+            <div data-testid="${estadoTestId}" style="margin-top:9px; font-size:0.8rem; font-weight:800; color:#15803d;">
+              ⏳ Esperando tu confirmación desde WhatsApp...
+            </div>
+          </div>
+        `;
+
+      return `
+        <div style="padding:14px; border-radius:14px; background:var(--surface-warm); border:1.5px solid var(--border); margin-bottom:10px;">
+          ${cuerpoActivo}
+          <div style="margin-top:10px; padding-top:10px; border-top:1px dashed var(--border);">
+            <button type="button" onclick="${fnToggleRespaldo}"
+              style="background:none; border:none; padding:0; color:var(--brand-dark); font-family:inherit; font-size:0.78rem; font-weight:800; text-decoration:underline; cursor:pointer;">
+              ¿Ya enviaste el mensaje y seguís acá? Ingresar código de respaldo de 6 dígitos
+            </button>
+            ${mostrarRespaldo ? `
+              <div style="margin-top:8px; display:flex; gap:8px;">
+                <input type="text" id="${inputId}" data-testid="${inputId}"
+                  inputmode="numeric" maxlength="6" placeholder="6 dígitos"
+                  value="${esc(codigoRespaldo || '')}"
+                  oninput="${fnInput}"
+                  style="flex:1; padding:10px; border-radius:10px; border:1.5px solid var(--border); font-size:1.05rem; font-weight:900; text-align:center;">
+                <button type="button" data-testid="${btnRespaldoTestId}" onclick="${fnValidarRespaldo}"
+                  style="padding:10px 14px; border-radius:10px; border:none; background:var(--brand); color:#ffffff; font-weight:900; cursor:pointer;">
+                  Validar
+                </button>
+              </div>
+            ` : ''}
+          </div>
+        </div>
+      `;
+    }
+
     const _AUTH_OTP_MODAL_STATE = {
       abierto: false,
       paso: 'PASO_TEL', // PASO_TEL | PASO_OTP | PASO_NOMBRE | PASO_CAMBIO_TEL | PASO_CAMBIO_OK
@@ -22249,6 +22474,8 @@
       wabaChallengeId: '',
       wabaCodigoCorto: '',
       wabaWaUrl: '',
+      wabaQrDataUrl: '',
+      wabaNumberDisplay: '',
       wabaEsperando: false,
       wabaMostrarRespaldo: false,
       requiereTelefono: false,
@@ -22287,6 +22514,8 @@
       w.wabaChallengeId = '';
       w.wabaCodigoCorto = '';
       w.wabaWaUrl = '';
+      w.wabaQrDataUrl = '';
+      w.wabaNumberDisplay = '';
       w.wabaEsperando = false;
       w.wabaMostrarRespaldo = false;
       w.emailOtpSolicitadoPara = '';
@@ -22318,9 +22547,11 @@
         w.wabaChallengeId = data.challenge_id;
         w.wabaCodigoCorto = data.codigo_corto;
         w.wabaWaUrl = data.wa_url;
+        w.wabaQrDataUrl = data.qr_data_url || '';
+        w.wabaNumberDisplay = data.waba_number_display || STATE.authCanales?.waba_numero_display || '';
         w.wabaEsperando = true;
         renderContenidoModalCheckout();
-        if (data.wa_url && !navigator.webdriver) {
+        if (data.wa_url && !esDispositivoEscritorioTienda() && !navigator.webdriver) {
           try { window.open(data.wa_url, '_blank', 'noopener'); } catch (_) {}
         }
         if (_chkWabaPollTimer) clearInterval(_chkWabaPollTimer);
@@ -22518,14 +22749,16 @@
           return;
         }
         STATE.checkoutWiz.otpCooldownSec -= 1;
-        const btnRe = document.getElementById('chk-btn-reenviar-otp');
+        const btnRe = document.getElementById('chk-btn-reenviar-otp') || document.getElementById('chk-email-otp-btn-enviar');
         if (btnRe && !STATE.checkoutWiz.otpSolicitando) {
           if (STATE.checkoutWiz.otpCooldownSec > 0) {
             btnRe.disabled = true;
-            btnRe.textContent = `Reenviar código en ${STATE.checkoutWiz.otpCooldownSec}s`;
+            btnRe.textContent = btnRe.id === 'chk-email-otp-btn-enviar'
+              ? `Reenviar (${STATE.checkoutWiz.otpCooldownSec}s)`
+              : `Reenviar código en ${STATE.checkoutWiz.otpCooldownSec}s`;
           } else {
             btnRe.disabled = false;
-            btnRe.textContent = '🔄 Reenviar código';
+            btnRe.textContent = btnRe.id === 'chk-email-otp-btn-enviar' ? 'Reenviar' : '🔄 Reenviar código';
           }
         }
       }, 1000);
@@ -22783,6 +23016,8 @@
       _AUTH_OTP_MODAL_STATE.wabaChallengeId = '';
       _AUTH_OTP_MODAL_STATE.wabaCodigoCorto = '';
       _AUTH_OTP_MODAL_STATE.wabaWaUrl = '';
+      _AUTH_OTP_MODAL_STATE.wabaQrDataUrl = '';
+      _AUTH_OTP_MODAL_STATE.wabaNumberDisplay = '';
       _AUTH_OTP_MODAL_STATE.wabaEsperando = false;
       _AUTH_OTP_MODAL_STATE.wabaMostrarRespaldo = false;
       _AUTH_OTP_MODAL_STATE.requiereTelefono = Boolean(opciones.requiereTelefono);
@@ -22816,6 +23051,8 @@
       _AUTH_OTP_MODAL_STATE.wabaChallengeId = '';
       _AUTH_OTP_MODAL_STATE.wabaCodigoCorto = '';
       _AUTH_OTP_MODAL_STATE.wabaWaUrl = '';
+      _AUTH_OTP_MODAL_STATE.wabaQrDataUrl = '';
+      _AUTH_OTP_MODAL_STATE.wabaNumberDisplay = '';
       _AUTH_OTP_MODAL_STATE.wabaEsperando = false;
       _AUTH_OTP_MODAL_STATE.wabaMostrarRespaldo = false;
       renderModalLoginWhatsappOtp();
@@ -22846,9 +23083,11 @@
         s.wabaChallengeId = data.challenge_id;
         s.wabaCodigoCorto = data.codigo_corto;
         s.wabaWaUrl = data.wa_url;
+        s.wabaQrDataUrl = data.qr_data_url || '';
+        s.wabaNumberDisplay = data.waba_number_display || STATE.authCanales?.waba_numero_display || '';
         s.wabaEsperando = true;
         renderModalLoginWhatsappOtp();
-        if (data.wa_url && !navigator.webdriver) {
+        if (data.wa_url && !esDispositivoEscritorioTienda() && !navigator.webdriver) {
           try { window.open(data.wa_url, '_blank', 'noopener'); } catch (_) {}
         }
         if (_authWabaPollTimer) clearInterval(_authWabaPollTimer);
@@ -23021,67 +23260,34 @@
       const waObj = normalizarWhatsAppAr(s.telefonoRaw || '');
       const emValido = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s.emailRaw || '').trim());
 
+      const ambosCanalesModal = Boolean(canales.waba_click_to_verify_activo && canales.email_otp_activo);
+      const selectorDualModal = renderSelectorDualAuthTienda(s.canalActivo, 'modal');
       let bodyHtml = '';
       if (s.paso === 'PASO_TEL') {
         if (s.canalActivo === 'WABA_CLICK_TO_VERIFY') {
+          const bloqueWabaModal = renderBloqueWabaClickToVerifyTienda({
+            challengeId: s.wabaChallengeId,
+            codigoCorto: s.wabaCodigoCorto,
+            waUrl: s.wabaWaUrl,
+            qrDataUrl: s.wabaQrDataUrl,
+            wabaNumberDisplay: s.wabaNumberDisplay || canales.waba_numero_display || '',
+            cargando: s.cargando,
+            mostrarRespaldo: s.wabaMostrarRespaldo,
+            codigoRespaldo: s.codigo,
+            modo: 'modal'
+          });
           bodyHtml = `
             <div style="margin-bottom:12px;">
               <div style="font-size:0.74rem; font-weight:900; color:var(--brand-dark); text-transform:uppercase;">Acceso rápido</div>
-              <h2 style="margin:3px 0 4px 0; font-size:1.22rem; font-weight:900; color:var(--text);">Validá tu WhatsApp en 1 toque</h2>
+              <h2 style="margin:3px 0 4px 0; font-size:1.22rem; font-weight:900; color:var(--text);">Ingresá a ${esc(nombreMarca)}</h2>
               <p style="margin:0; font-size:0.84rem; color:var(--muted); font-weight:700; line-height:1.4;">
-                Enviá un mensaje automático desde tu WhatsApp para ver tus pedidos, domicilios y saldo en <strong>${esc(nombreMarca)}</strong>.
+                ${ambosCanalesModal ? 'Elegí cómo querés validar tu acceso para ver tus pedidos, domicilios y saldo.' : `Validá con un mensaje desde tu WhatsApp para ver tus pedidos, domicilios y saldo en <strong>${esc(nombreMarca)}</strong>.`}
               </p>
             </div>
-            ${!s.wabaChallengeId ? `
-              ${s.error ? `<div style="margin-bottom:10px; padding:9px 12px; border-radius:10px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.82rem; font-weight:800;">${esc(s.error)}</div>` : ''}
-              <button type="button" id="auth-waba-btn-iniciar" data-testid="auth-waba-btn-iniciar"
-                ${s.cargando ? 'disabled' : ''}
-                onclick="onIniciarWabaModalLogin()"
-                style="width:100%; padding:13px; border-radius:12px; border:none; background:#16a34a; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.95rem; cursor:pointer;">
-                ${s.cargando ? 'Preparando validación...' : 'Validar mi WhatsApp (1 toque) →'}
-              </button>
-            ` : `
-              <div style="padding:13px; border-radius:12px; background:var(--surface-warm); border:1.5px solid var(--border); text-align:center; margin-bottom:10px;">
-                <div style="font-size:0.78rem; font-weight:800; color:var(--muted);">Código de validación:</div>
-                <div data-testid="auth-waba-modal-codigo" style="font-size:1.25rem; font-weight:900; letter-spacing:0.12em; color:var(--text); margin:4px 0 8px;">${esc(s.wabaCodigoCorto || '')}</div>
-                <a href="${esc(s.wabaWaUrl || '#')}" target="_blank" rel="noopener" data-testid="auth-waba-modal-link"
-                  style="display:inline-flex; align-items:center; justify-content:center; width:100%; padding:12px; border-radius:11px; background:#16a34a; color:#ffffff; text-decoration:none; font-weight:900; font-size:0.92rem;">
-                  Abrir WhatsApp y enviar →
-                </a>
-                <div data-testid="auth-waba-modal-estado" style="margin-top:8px; font-size:0.8rem; font-weight:800; color:#15803d;">
-                  Esperando confirmación desde WhatsApp...
-                </div>
-              </div>
-              <div style="margin-bottom:8px;">
-                <button type="button" onclick="_AUTH_OTP_MODAL_STATE.wabaMostrarRespaldo=!_AUTH_OTP_MODAL_STATE.wabaMostrarRespaldo; renderModalLoginWhatsappOtp();"
-                  style="background:none; border:none; color:var(--brand-dark); font-family:inherit; font-size:0.78rem; font-weight:800; text-decoration:underline; cursor:pointer; padding:0;">
-                  ¿Estás en una PC? Ingresar código de respaldo de 6 dígitos
-                </button>
-                ${s.wabaMostrarRespaldo ? `
-                  <div style="margin-top:8px; display:flex; gap:8px;">
-                    <input type="text" id="auth-waba-respaldo-input" data-testid="auth-waba-respaldo-input"
-                      inputmode="numeric" maxlength="6" placeholder="6 dígitos"
-                      value="${esc(s.codigo)}"
-                      oninput="onInputAuthOtpCodigoModal(this.value)"
-                      style="flex:1; padding:10px; border-radius:10px; border:1.5px solid var(--border); font-size:1.05rem; font-weight:900; text-align:center;">
-                    <button type="button" data-testid="auth-waba-respaldo-btn" onclick="onVerificarRespaldoWabaModalLogin()"
-                      style="padding:10px 14px; border-radius:10px; border:none; background:var(--brand); color:#ffffff; font-weight:900; cursor:pointer;">
-                      Ingresar
-                    </button>
-                  </div>
-                ` : ''}
-              </div>
-              ${s.error ? `<div style="margin-bottom:10px; padding:9px 12px; border-radius:10px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.82rem; font-weight:800;">${esc(s.error)}</div>` : ''}
-            `}
-            ${canales.email_otp_activo ? `
-              <div style="margin-top:12px; text-align:center;">
-                <button type="button" data-testid="auth-switch-to-email"
-                  onclick="cambiarCanalModalLogin('EMAIL_OTP')"
-                  style="background:none; border:none; color:var(--brand-dark); font-family:inherit; font-size:0.82rem; font-weight:800; text-decoration:underline; cursor:pointer;">
-                  Prefiero validar con mi Email
-                </button>
-              </div>
-            ` : ''}
+            ${selectorDualModal}
+            ${s.error && !s.wabaChallengeId ? `<div style="margin-bottom:10px; padding:9px 12px; border-radius:10px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.82rem; font-weight:800;">${esc(s.error)}</div>` : ''}
+            ${bloqueWabaModal}
+            ${s.wabaChallengeId && s.error ? `<div style="margin-bottom:10px; padding:9px 12px; border-radius:10px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:0.82rem; font-weight:800;">${esc(s.error)}</div>` : ''}
             <div style="margin-top:10px; text-align:center;">
               <button type="button" id="auth-otp-link-cambio-tel" data-testid="auth-otp-link-cambio-tel"
                 onclick="_AUTH_OTP_MODAL_STATE.paso='PASO_CAMBIO_TEL'; _AUTH_OTP_MODAL_STATE.error=''; renderModalLoginWhatsappOtp();"
@@ -23094,11 +23300,12 @@
           bodyHtml = `
             <div style="margin-bottom:12px;">
               <div style="font-size:0.74rem; font-weight:900; color:var(--brand-dark); text-transform:uppercase;">Paso 1 de 2</div>
-              <h2 style="margin:3px 0 4px 0; font-size:1.22rem; font-weight:900; color:var(--text);">Ingresá con tu Email</h2>
+              <h2 style="margin:3px 0 4px 0; font-size:1.22rem; font-weight:900; color:var(--text);">Ingresá a ${esc(nombreMarca)}</h2>
               <p style="margin:0; font-size:0.84rem; color:var(--muted); font-weight:700; line-height:1.4;">
-                Te enviamos un código de 6 dígitos desde <strong>${esc(nombreMarca)}</strong> para ver tus pedidos, domicilios y saldo.
+                Te enviamos un código de 6 dígitos a tu correo (tenés ${obtenerMinutosTtlEmailOtpTienda()} minutos para usarlo) y entrás a ver tus pedidos y saldo.
               </p>
             </div>
+            ${selectorDualModal}
             <div class="form-group" style="margin-bottom:12px;">
               <label for="auth-email-input">Tu Email</label>
               <input type="email" id="auth-email-input" data-testid="auth-email-input"
@@ -23115,15 +23322,6 @@
               style="width:100%; padding:13px; border-radius:12px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.95rem; cursor:pointer;">
               ${s.cargando ? 'Enviando código...' : 'Enviar código al Email →'}
             </button>
-            ${canales.waba_click_to_verify_activo ? `
-              <div style="margin-top:12px; text-align:center;">
-                <button type="button" data-testid="auth-switch-to-waba"
-                  onclick="cambiarCanalModalLogin('WABA_CLICK_TO_VERIFY')"
-                  style="background:none; border:none; color:var(--brand-dark); font-family:inherit; font-size:0.82rem; font-weight:800; text-decoration:underline; cursor:pointer;">
-                  Validar con mi WhatsApp en 1 toque
-                </button>
-              </div>
-            ` : ''}
             <div style="margin-top:10px; text-align:center;">
               <button type="button" id="auth-otp-link-cambio-tel" data-testid="auth-otp-link-cambio-tel"
                 onclick="_AUTH_OTP_MODAL_STATE.paso='PASO_CAMBIO_TEL'; _AUTH_OTP_MODAL_STATE.error=''; renderModalLoginWhatsappOtp();"
@@ -23174,7 +23372,7 @@
             <div style="font-size:0.74rem; font-weight:900; color:var(--brand-dark); text-transform:uppercase;">Paso 2 de 2</div>
             <h2 style="margin:3px 0 4px 0; font-size:1.22rem; font-weight:900; color:var(--text);">Escribí el código de 6 dígitos</h2>
             <p style="margin:0; font-size:0.84rem; color:var(--muted); font-weight:700; line-height:1.4;">
-              Enviado ${esEmailModal ? 'por Email a' : 'por WhatsApp al'} <strong>${esc(esEmailModal ? (s.emailNorm || s.emailRaw) : (s.telefonoDisplay || s.telefonoNorm))}</strong>. Vence en 5 minutos.
+              Enviado ${esEmailModal ? 'por Email a' : 'por WhatsApp al'} <strong>${esc(esEmailModal ? (s.emailNorm || s.emailRaw) : (s.telefonoDisplay || s.telefonoNorm))}</strong>. Vence en ${esEmailModal ? obtenerMinutosTtlEmailOtpTienda() : 5} minutos.
             </p>
           </div>
           <div class="form-group" style="margin-bottom:10px;">
@@ -23313,6 +23511,9 @@
         </div>
         ${bodyHtml}
       `;
+      if (typeof obtenerAparienciaTienda === 'function' && obtenerAparienciaTienda().iconografia !== 'EMOJIS' && typeof sanitizarEmojisEnNodoDom === 'function') {
+        sanitizarEmojisEnNodoDom(box);
+      }
     }
 
     async function onSubmitTelAuthOtp(esReenvio = false) {

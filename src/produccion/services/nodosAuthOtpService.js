@@ -16,6 +16,7 @@
 
 const crypto = require('crypto');
 const path = require('path');
+const QRCode = require('qrcode');
 const db = require('../config/database');
 const { asegurarEsquemaEtapa13Nodos } = require('../migrations/asegurarEsquemaEtapa13Nodos');
 const { asegurarEsquemaEtapa15AuthMulticanal } = require('../migrations/asegurarEsquemaEtapa15AuthMulticanal');
@@ -40,6 +41,7 @@ const {
 } = require('../../shared/metaWhatsappConfig');
 
 const OTP_TTL_SEGUNDOS = 300;
+const EMAIL_OTP_TTL_SEGUNDOS = 900;
 const OTP_COOLDOWN_SEGUNDOS = 60;
 const OTP_MAX_INTENTOS = 5;
 const OTP_CUOTA_TEL_HORA = 3;
@@ -398,7 +400,9 @@ function obtenerCapacidadesAuthTienda() {
         waba_credenciales_listas: waba.credencialesCompletas,
         waba_tiendas_activo: waba.tiendasActivo,
         waba_numero_display: waba.activo ? `+${waba.wabaNumber}` : null,
+        waba_ttl_segundos: OTP_TTL_SEGUNDOS,
         email_otp_activo: emailCfg.activo,
+        email_otp_ttl_segundos: EMAIL_OTP_TTL_SEGUNDOS,
         email_transporte: emailCfg.transporte,
         email_from_dominio: emailCfg.fromEmail ? emailCfg.fromEmail.split('@')[1] || null : null,
         wa_local_legacy_permitido: waLocalLegacyPermitido,
@@ -560,7 +564,7 @@ async function despacharCodigoOtpWhatsApp({ wa549, mensajeTexto, modoPrueba = fa
 
 async function resolverNodoActivoPorSlug(runner, slug) {
     const res = await runner.query(
-        `SELECT id, slug, nombre_marca, COALESCE(activo, true) AS activo,
+        `SELECT id, slug, nombre_marca, tema_visual, COALESCE(activo, true) AS activo,
                 COALESCE(modo_prueba, false) AS modo_prueba,
                 COALESCE(otp_requerido_alta, true) AS otp_requerido_alta
          FROM public.nodos_maestro
@@ -1197,6 +1201,10 @@ async function iniciarClickToVerifyWabaTienda(slug, payload = {}, ctx = {}) {
     const marcaLimpia = sanitizarNombreMarcaBlanca(nodo.nombre_marca);
     const textoPrearmado = `Hola ${marcaLimpia}! Quiero validar mi acceso (código: ${codigoCorto})`;
     const waUrl = `https://wa.me/${waba.wabaNumber}?text=${encodeURIComponent(textoPrearmado)}`;
+    let qrDataUrl = null;
+    try {
+        qrDataUrl = await QRCode.toDataURL(waUrl, { margin: 2, width: 240, errorCorrectionLevel: 'M' });
+    } catch (_) {}
 
     return {
         ok: true,
@@ -1205,6 +1213,7 @@ async function iniciarClickToVerifyWabaTienda(slug, payload = {}, ctx = {}) {
         ttl_segundos: OTP_TTL_SEGUNDOS,
         expira_at: ins.rows[0].expira_at,
         wa_url: waUrl,
+        qr_data_url: qrDataUrl,
         waba_number_display: `+${waba.wabaNumber}`,
         texto_mensaje: textoPrearmado
     };
@@ -1649,7 +1658,42 @@ function obtenerTransporterSmtpAuth(cfg) {
     return transporter;
 }
 
-async function despacharEmailOtpMarcaBlanca({ toEmail, nombreMarca, codigo, modoPrueba = false }) {
+function escaparHtmlEmail(str = '') {
+    return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function colorHexSeguro(val, fallback) {
+    const s = String(val || '').trim();
+    return /^#[0-9a-fA-F]{3,8}$/.test(s) ? s : fallback;
+}
+
+function resolverLogoPngAbsolutoEmail(slug = '', temaVisual = null) {
+    const base = String(process.env.PUBLIC_TIENDA_BASE_URL || 'https://tienda.lamdaser.com').replace(/\/+$/, '');
+    const logos = (temaVisual && typeof temaVisual === 'object' && temaVisual.logos) ? temaVisual.logos : {};
+    const candidatos = [
+        logos.horizontal_png,
+        logos.principal_png,
+        logos.horizontal,
+        logos.isotipo_png,
+        logos.isotipo,
+        logos.icon_192
+    ];
+    let elegido = candidatos.find((u) => typeof u === 'string' && /\.(png|jpe?g)(\?.*)?$/i.test(u.trim()));
+    if (!elegido && slug) {
+        elegido = `/api/produccion/nodos/pwa/${encodeURIComponent(slug)}/icon-tienda-180.png`;
+    }
+    if (!elegido) return '';
+    const limpio = String(elegido).trim();
+    if (/^https?:\/\//i.test(limpio)) return limpio;
+    return `${base}${limpio.startsWith('/') ? '' : '/'}${limpio}`;
+}
+
+async function despacharEmailOtpMarcaBlanca({ toEmail, nombreMarca, codigo, modoPrueba = false, slug = '', temaVisual = null, ttlSegundos = EMAIL_OTP_TTL_SEGUNDOS }) {
     const cfg = obtenerConfigEmailAuth();
     if (!cfg.activo) {
         throw crearErrorOtp(503, 'EMAIL_OTP_NO_CONFIGURADO', 'El envío de códigos por email aún no está configurado en el servidor.');
@@ -1661,17 +1705,41 @@ async function despacharEmailOtpMarcaBlanca({ toEmail, nombreMarca, codigo, modo
         throw crearErrorOtp(500, 'EMAIL_REMITENTE_PERSONAL_PROHIBIDO', 'Bloqueado: las credenciales SMTP no pueden corresponder a una casilla personal.');
     }
 
+    const ttlMin = Math.max(1, Math.round(Number(ttlSegundos || EMAIL_OTP_TTL_SEGUNDOS) / 60));
     const marcaLimpia = sanitizarNombreMarcaBlanca(nombreMarca);
+    const marcaHtml = escaparHtmlEmail(marcaLimpia);
+    const codigoHtml = escaparHtmlEmail(codigo);
+    const paleta = (temaVisual && typeof temaVisual === 'object' && temaVisual.paleta) ? temaVisual.paleta : {};
+    const accent = colorHexSeguro(paleta.terracota || paleta.primario, '#D36344');
+    const accentDark = colorHexSeguro(paleta.terracota_oscuro || paleta.primario_oscuro, accent);
+    const bgPage = colorHexSeguro(paleta.fondo, '#F8FAFC');
+    const bgWarm = colorHexSeguro(paleta.superficie_calida, '#F1F5F9');
+    const borderColor = colorHexSeguro(paleta.borde, '#E2E8F0');
+    const textColor = colorHexSeguro(paleta.texto, '#0F172A');
+    const mutedColor = colorHexSeguro(paleta.texto_secundario, '#475569');
+    const logoUrl = slug ? resolverLogoPngAbsolutoEmail(slug, temaVisual) : '';
+
     const fromHeader = cfg.fromEmail.includes('<') ? cfg.fromEmail : `"${marcaLimpia.replace(/"/g, '')}" <${cfg.fromEmail}>`;
     const subject = `${modoPrueba ? '[Modo Prueba] ' : ''}Tu código de acceso a ${marcaLimpia}: ${codigo}`;
-    const textBody = `${modoPrueba ? '[MODO PRUEBA] ' : ''}Tu código de verificación para ${marcaLimpia} es: ${codigo}\nVence en 5 minutos. Si no solicitaste este acceso, ignorá este correo.`;
+    const textBody = `${modoPrueba ? '[MODO PRUEBA] ' : ''}Tu código de verificación para ${marcaLimpia} es: ${codigo}\nVence en ${ttlMin} minutos. Si no solicitaste este acceso, ignorá este correo.`;
     const htmlBody = `
-        <div style="font-family:Arial,Helvetica,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:14px;background:#ffffff;color:#0f172a;">
-          ${modoPrueba ? `<div style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;margin-bottom:14px;">🧪 MODO PRUEBA</div>` : ''}
-          <h2 style="margin:0 0 8px 0;font-size:18px;color:#0f172a;">${marcaLimpia}</h2>
-          <p style="margin:0 0 16px 0;font-size:14px;color:#475569;line-height:1.45;">Usá este código para confirmar tu identidad e ingresar a tu cuenta:</p>
-          <div style="font-size:32px;font-weight:900;letter-spacing:6px;text-align:center;padding:14px 16px;background:#f8fafc;border:1.5px solid #cbd5e1;border-radius:12px;color:#0f172a;margin-bottom:16px;">${codigo}</div>
-          <p style="margin:0;font-size:12px;color:#64748b;line-height:1.45;">El código vence en 5 minutos y es de un solo uso. Si no lo pediste, podés ignorar este correo.</p>
+        <div style="margin:0;padding:24px 12px;background:${bgPage};font-family:Arial,Helvetica,sans-serif;color:${textColor};">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:480px;margin:0 auto;background:#ffffff;border:1px solid ${borderColor};border-radius:16px;overflow:hidden;">
+            <tr>
+              <td style="padding:20px 24px 16px 24px;border-bottom:3px solid ${accent};background:${bgWarm};text-align:center;">
+                ${logoUrl ? `<img src="${escaparHtmlEmail(logoUrl)}" alt="${marcaHtml}" style="max-height:48px;max-width:200px;display:block;margin:0 auto 10px auto;border-radius:8px;" />` : ''}
+                <div style="font-size:19px;font-weight:900;color:${textColor};letter-spacing:-0.01em;">${marcaHtml}</div>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:22px 24px 24px 24px;">
+                ${modoPrueba ? `<div style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;margin-bottom:14px;text-align:center;">🧪 MODO PRUEBA</div>` : ''}
+                <p style="margin:0 0 16px 0;font-size:14px;color:${mutedColor};line-height:1.5;text-align:center;">Usá este código para confirmar tu identidad e ingresar a tu cuenta en <strong style="color:${textColor};">${marcaHtml}</strong>:</p>
+                <div style="font-size:32px;font-weight:900;letter-spacing:6px;text-align:center;padding:15px 16px;background:${bgWarm};border:2px solid ${accent};border-radius:12px;color:${accentDark};margin-bottom:16px;">${codigoHtml}</div>
+                <p style="margin:0;font-size:12px;color:${mutedColor};line-height:1.5;text-align:center;">El código vence en <strong>${ttlMin} minutos</strong> y es de un solo uso. Si no lo pediste, podés ignorar este correo.</p>
+              </td>
+            </tr>
+          </table>
         </div>`;
 
     if (cfg.transporte === 'MOCK_LAB') {
@@ -1787,7 +1855,7 @@ async function solicitarCodigoOtpEmailTienda(slug, payload = {}, ctx = {}) {
             destino_email, telefono_normalizado, ip_origen, visitor_id, es_simulacion, expira_at
          ) VALUES ($1::int, 'EMAIL_OTP', 'PENDIENTE', $2, $3, $4, NULLIF($5::varchar, ''), $6, $7, $8::boolean, NOW() + ($9 || ' seconds')::interval)
          RETURNING id, expira_at`,
-        [nodo.id, tokenPublico, hash, emailNorm, telNorm, ipOrigen, visitorId, esModoPrueba, String(OTP_TTL_SEGUNDOS)]
+        [nodo.id, tokenPublico, hash, emailNorm, telNorm, ipOrigen, visitorId, esModoPrueba, String(EMAIL_OTP_TTL_SEGUNDOS)]
     );
     const chDbId = Number(insRes.rows[0].id);
 
@@ -1796,12 +1864,16 @@ async function solicitarCodigoOtpEmailTienda(slug, payload = {}, ctx = {}) {
             toEmail: emailNorm,
             nombreMarca: nodo.nombre_marca,
             codigo,
-            modoPrueba: esModoPrueba
+            modoPrueba: esModoPrueba,
+            slug: nodo.slug,
+            temaVisual: nodo.tema_visual,
+            ttlSegundos: EMAIL_OTP_TTL_SEGUNDOS
         });
         return {
             ok: true,
             email: emailNorm,
-            ttl_segundos: OTP_TTL_SEGUNDOS,
+            ttl_segundos: EMAIL_OTP_TTL_SEGUNDOS,
+            ttl_minutos: Math.round(EMAIL_OTP_TTL_SEGUNDOS / 60),
             cooldown_segundos: OTP_COOLDOWN_SEGUNDOS,
             expira_at: insRes.rows[0].expira_at,
             canal: 'EMAIL_OTP',
@@ -1859,7 +1931,7 @@ async function verificarCodigoOtpEmailTienda(slug, payload = {}) {
         if (new Date(chRow.expira_at).getTime() <= Date.now()) {
             await client.query(`UPDATE public.nodos_auth_challenges SET estado = 'EXPIRADO' WHERE id = $1::int`, [chRow.id]);
             await client.query('COMMIT');
-            throw crearErrorOtp(400, 'OTP_EXPIRADO_O_INEXISTENTE', 'El código venció (dura 5 minutos). Solicitá uno nuevo.');
+            throw crearErrorOtp(400, 'OTP_EXPIRADO_O_INEXISTENTE', 'El código venció (dura 15 minutos). Solicitá uno nuevo.');
         }
         if (Number(chRow.intentos || 0) >= OTP_MAX_INTENTOS) {
             throw crearErrorOtp(429, 'OTP_MAX_INTENTOS', 'Agotaste los 5 intentos. Solicitá un nuevo código.');
@@ -2171,6 +2243,7 @@ async function solicitarCambioTelefonoTienda(slug, payload = {}, ctx = {}) {
 
 module.exports = {
     OTP_TTL_SEGUNDOS,
+    EMAIL_OTP_TTL_SEGUNDOS,
     OTP_COOLDOWN_SEGUNDOS,
     OTP_MAX_INTENTOS,
     OTP_CUOTA_TEL_HORA,
