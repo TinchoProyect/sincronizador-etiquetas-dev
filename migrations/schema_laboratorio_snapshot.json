@@ -950,6 +950,16 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "'AUTO'::character varying"
+      },
+      "recordar_fecha_etiqueta": {
+        "ordinal_position": 28,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "false"
       }
     },
     "bunker_articulos_backup_v510": {
@@ -27815,6 +27825,16 @@
         "numeric_precision": null,
         "numeric_scale": null,
         "is_nullable": "YES",
+        "column_default": "false"
+      },
+      "recordar_fecha_etiqueta": {
+        "ordinal_position": 17,
+        "data_type": "boolean",
+        "udt_name": "bool",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
         "column_default": "false"
       }
     },

@@ -3165,6 +3165,213 @@ function mostrarNotificacion(mensaje, esError = false) {
 window.marcarCarroPreparado = marcarCarroPreparado;
 window.finalizarProduccion = finalizarProduccion;
 
+function escaparHtmlEtiqueta(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function obtenerFechaHoyIsoLocal() {
+    const d = new Date();
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+}
+
+function sumarMesesSeguroIso(isoYyyyMmDd, meses = 8) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoYyyyMmDd || '').trim());
+    if (!match) return obtenerFechaHoyIsoLocal();
+    const anio = parseInt(match[1], 10);
+    const mes = parseInt(match[2], 10);
+    const dia = parseInt(match[3], 10);
+
+    const totalMeses = (anio * 12 + (mes - 1)) + Number(meses || 0);
+    const anioDest = Math.floor(totalMeses / 12);
+    const mesDestIdx = ((totalMeses % 12) + 12) % 12;
+    const ultimoDiaMesDest = new Date(anioDest, mesDestIdx + 1, 0).getDate();
+    const diaDest = Math.min(dia, ultimoDiaMesDest);
+
+    return `${anioDest}-${String(mesDestIdx + 1).padStart(2, '0')}-${String(diaDest).padStart(2, '0')}`;
+}
+
+function formatearIsoADdMmYyyy(isoYyyyMmDd) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoYyyyMmDd || '').trim());
+    if (!match) return '';
+    return `${match[3]}/${match[2]}/${match[1]}`;
+}
+
+function construirFechasDefault8Meses() {
+    const elabIso = obtenerFechaHoyIsoLocal();
+    const vencIso = sumarMesesSeguroIso(elabIso, 8);
+    return {
+        elaboracion: formatearIsoADdMmYyyy(elabIso),
+        vencimiento: formatearIsoADdMmYyyy(vencIso)
+    };
+}
+
+/**
+ * Intercepta la impresión de etiquetas de un carro interno si algún artículo tiene
+ * `recordar_fecha_etiqueta = true` y las fechas aún no están activas.
+ */
+async function resolverFechasAntesDeImprimir(articulos, { conLote = true, fechasYaActivas = false } = {}) {
+    if (fechasYaActivas === true) {
+        return {
+            accion: 'imprimir',
+            modoFechas: 'todos',
+            fechas: construirFechasDefault8Meses()
+        };
+    }
+
+    const listaArticulos = Array.isArray(articulos) ? articulos : [];
+    const articulosConFecha = listaArticulos.filter(a => a && a.recordar_fecha_etiqueta === true);
+
+    if (articulosConFecha.length === 0) {
+        return {
+            accion: 'imprimir',
+            modoFechas: 'ninguno',
+            fechas: null
+        };
+    }
+
+    const esCarroMixto = listaArticulos.length > articulosConFecha.length;
+    const elabIsoDefault = obtenerFechaHoyIsoLocal();
+    const vencIsoDefault = sumarMesesSeguroIso(elabIsoDefault, 8);
+
+    if (typeof Swal === 'undefined') {
+        const confirmar = window.confirm(
+            'Atención: este carro incluye artículos configurados con Fecha de Elaboración y Vencimiento. ¿Desea agregar las fechas (Hoy / +8 meses) antes de imprimir?'
+        );
+        if (!confirmar) {
+            return { accion: 'imprimir', modoFechas: 'ninguno', fechas: null };
+        }
+        return {
+            accion: 'imprimir',
+            modoFechas: esCarroMixto ? 'solo_marcados' : 'todos',
+            fechas: construirFechasDefault8Meses()
+        };
+    }
+
+    const textoIntro = articulosConFecha.length === 1
+        ? 'Atención: este artículo suele llevar Fecha de Elaboración y Vencimiento. ¿Querés agregar la fecha antes de imprimir?'
+        : 'Atención: estos artículos suelen llevar Fecha de Elaboración y Vencimiento. ¿Querés agregar la fecha antes de imprimir?';
+
+    const itemsHtml = articulosConFecha.map(a => {
+        const sku = escaparHtmlEtiqueta(a.articulo_numero || '');
+        const desc = escaparHtmlEtiqueta(a.descripcion || a.articulo_numero || '');
+        const cant = escaparHtmlEtiqueta(a.cantidad ?? '');
+        return `<li style="margin: 3px 0;"><strong>[${sku}]</strong> ${desc} <span style="color:#475569;">(x${cant})</span></li>`;
+    }).join('');
+
+    const selectorMixtoHtml = esCarroMixto ? `
+        <div style="margin-top: 12px; padding: 10px 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px;">
+            <div style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 6px;">Alcance de las fechas en este carro mixto:</div>
+            <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #0f172a; cursor: pointer; margin-bottom: 5px;">
+                <input type="radio" name="swal-etq-alcance" value="solo_marcados" checked style="width: 15px; height: 15px; cursor: pointer;">
+                <span>Solo a los artículos configurados con fecha (<strong>${articulosConFecha.length}</strong> ${articulosConFecha.length === 1 ? 'artículo' : 'artículos'})</span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #0f172a; cursor: pointer;">
+                <input type="radio" name="swal-etq-alcance" value="todos" style="width: 15px; height: 15px; cursor: pointer;">
+                <span>Aplicar a todo el carro (<strong>${listaArticulos.length}</strong> artículos)</span>
+            </label>
+        </div>
+    ` : '';
+
+    const result = await Swal.fire({
+        icon: 'warning',
+        title: '📅 Recordatorio de Fechas en Etiqueta',
+        width: '520px',
+        html: `
+            <div style="text-align: left; font-size: 13.5px; color: #1e293b; line-height: 1.45;">
+                <p style="margin: 0 0 10px 0; font-weight: 600; color: #0f172a;">${textoIntro}</p>
+                <div style="background: #fffbeb; border: 1px solid #fde68a; border-left: 4px solid #f59e0b; border-radius: 6px; padding: 8px 12px; margin-bottom: 12px;">
+                    <ul style="margin: 0; padding-left: 18px; font-size: 13px; color: #78350f;">
+                        ${itemsHtml}
+                    </ul>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                    <div>
+                        <label for="swal-etq-fecha-elab" style="display: block; font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px;">Elaboración</label>
+                        <input type="date" id="swal-etq-fecha-elab" value="${elabIsoDefault}" style="width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1.5px solid #94a3b8; border-radius: 6px; font-size: 13.5px; font-weight: 600;" />
+                    </div>
+                    <div>
+                        <label for="swal-etq-fecha-venc" style="display: block; font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px;">Vencimiento (+8 meses)</label>
+                        <input type="date" id="swal-etq-fecha-venc" value="${vencIsoDefault}" style="width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1.5px solid #94a3b8; border-radius: 6px; font-size: 13.5px; font-weight: 600;" />
+                    </div>
+                </div>
+                ${selectorMixtoHtml}
+            </div>
+        `,
+        showDenyButton: true,
+        showCancelButton: true,
+        confirmButtonText: '📅 Agregar fechas e imprimir',
+        denyButtonText: 'Imprimir igual sin fecha',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#6f42c1',
+        denyButtonColor: '#64748b',
+        cancelButtonColor: '#94a3b8',
+        focusConfirm: true,
+        didOpen: () => {
+            const inpElab = document.getElementById('swal-etq-fecha-elab');
+            const inpVenc = document.getElementById('swal-etq-fecha-venc');
+            if (!inpElab || !inpVenc) return;
+            let vencEditadoManual = false;
+            inpVenc.addEventListener('input', () => {
+                vencEditadoManual = true;
+            });
+            inpElab.addEventListener('change', () => {
+                if (!vencEditadoManual && /^\d{4}-\d{2}-\d{2}$/.test(inpElab.value)) {
+                    inpVenc.value = sumarMesesSeguroIso(inpElab.value, 8);
+                }
+            });
+        },
+        preConfirm: () => {
+            const elabIso = document.getElementById('swal-etq-fecha-elab')?.value?.trim() || '';
+            const vencIso = document.getElementById('swal-etq-fecha-venc')?.value?.trim() || '';
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(elabIso) || !/^\d{4}-\d{2}-\d{2}$/.test(vencIso)) {
+                Swal.showValidationMessage('Completá fechas válidas de Elaboración y Vencimiento.');
+                return false;
+            }
+            if (vencIso < elabIso) {
+                Swal.showValidationMessage('La Fecha de Vencimiento no puede ser anterior a la Elaboración.');
+                return false;
+            }
+            const radioAlcance = document.querySelector('input[name="swal-etq-alcance"]:checked');
+            const alcance = esCarroMixto ? (radioAlcance ? radioAlcance.value : 'solo_marcados') : 'todos';
+            return { elabIso, vencIso, alcance };
+        }
+    });
+
+    if (result.isConfirmed && result.value) {
+        const { elabIso, vencIso, alcance } = result.value;
+        const chkFechasLote = document.getElementById('check-fechas-lote');
+        if (chkFechasLote && conLote && alcance === 'todos') {
+            chkFechasLote.checked = true;
+        }
+        return {
+            accion: 'imprimir',
+            modoFechas: alcance,
+            fechas: {
+                elaboracion: formatearIsoADdMmYyyy(elabIso),
+                vencimiento: formatearIsoADdMmYyyy(vencIso)
+            }
+        };
+    }
+
+    if (result.isDenied) {
+        return {
+            accion: 'imprimir',
+            modoFechas: 'ninguno',
+            fechas: null
+        };
+    }
+
+    return { accion: 'cancelar' };
+}
+
 // Función para imprimir etiquetas del carro
 export async function imprimirEtiquetasCarro(carroIdParam) {
     const carroId = carroIdParam || document.getElementById('workspace-container')?.dataset?.carroId || sessionStorage.getItem('carroActivo');
@@ -3200,8 +3407,18 @@ export async function imprimirEtiquetasCarro(carroIdParam) {
 
         const articulos = await response.json();
 
+        const decisionFechas = await resolverFechasAntesDeImprimir(articulos, {
+            conLote: false,
+            fechasYaActivas: false
+        });
+        if (decisionFechas.accion === 'cancelar') {
+            return;
+        }
+
         // Imprimir etiquetas para cada artículo según su cantidad
         for (const articulo of articulos) {
+            const llevaFecha = decisionFechas.modoFechas === 'todos' ||
+                (decisionFechas.modoFechas === 'solo_marcados' && articulo.recordar_fecha_etiqueta === true);
             const payloadArt = {
                 articulo: {
                     numero: articulo.articulo_numero,
@@ -3210,6 +3427,9 @@ export async function imprimirEtiquetasCarro(carroIdParam) {
                 },
                 cantidad: articulo.cantidad
             };
+            if (llevaFecha && decisionFechas.fechas) {
+                payloadArt.fechas = decisionFechas.fechas;
+            }
             let imprimirResponse = await fetch('/api/produccion/articulos/imprimir-etiqueta', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -3556,32 +3776,23 @@ export async function imprimirEtiquetasCarroConLote(carroIdParam) {
 
         const checkFechasLote = document.getElementById('check-fechas-lote');
         const incluirFechas = checkFechasLote ? checkFechasLote.checked : false;
-        
-        let fechasPayload = null;
-        if (incluirFechas) {
-            // Calcular fechas (Elaboración: hoy, Vencimiento: hoy + 8 meses)
-            const d = new Date();
-            const dia = String(d.getDate()).padStart(2, '0');
-            const mes = String(d.getMonth() + 1).padStart(2, '0');
-            const año = d.getFullYear();
-            const elaboracion = `${dia}/${mes}/${año}`;
-            
-            const v = new Date();
-            v.setMonth(v.getMonth() + 8);
-            const diaV = String(v.getDate()).padStart(2, '0');
-            const mesV = String(v.getMonth() + 1).padStart(2, '0');
-            const añoV = v.getFullYear();
-            const vencimiento = `${diaV}/${mesV}/${añoV}`;
-            
-            fechasPayload = {
-                elaboracion: elaboracion,
-                vencimiento: vencimiento
-            };
-            console.log('📅 Fechas calculadas para impresión con lote:', fechasPayload);
+
+        const decisionFechas = await resolverFechasAntesDeImprimir(articulos, {
+            conLote: true,
+            fechasYaActivas: incluirFechas
+        });
+        if (decisionFechas.accion === 'cancelar') {
+            return;
+        }
+
+        if (decisionFechas.fechas) {
+            console.log('📅 Fechas aplicadas para impresión con lote:', decisionFechas.modoFechas, decisionFechas.fechas);
         }
 
         // Imprimir etiquetas para cada artículo según su cantidad con lote
         for (const articulo of articulos) {
+            const llevaFecha = decisionFechas.modoFechas === 'todos' ||
+                (decisionFechas.modoFechas === 'solo_marcados' && articulo.recordar_fecha_etiqueta === true);
             const payloadLote = {
                 articulo: {
                     numero: articulo.articulo_numero,
@@ -3590,7 +3801,7 @@ export async function imprimirEtiquetasCarroConLote(carroIdParam) {
                 },
                 cantidad: articulo.cantidad,
                 lote: `L-${carroId}`,
-                fechas: fechasPayload
+                fechas: (llevaFecha && decisionFechas.fechas) ? decisionFechas.fechas : null
             };
             let imprimirResponse = await fetch('/api/produccion/articulos/imprimir-etiqueta', {
                 method: 'POST',

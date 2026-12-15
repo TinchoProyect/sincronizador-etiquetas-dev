@@ -2127,6 +2127,8 @@ export async function seleccionarCarro(carroId) {
 
         // Limpiar datos del carro anterior
         limpiarIngresosManualesDelCarro();
+        const chkFechasLoteSel = document.getElementById('check-fechas-lote');
+        if (chkFechasLoteSel) chkFechasLoteSel.checked = false;
 
         // Limpiar y ocultar TODAS las secciones específicas de tipo de carro
         const seccionArticulos = document.getElementById('resumen-articulos');
@@ -2337,8 +2339,10 @@ export async function deseleccionarCarro() {
         topbarTitulo.innerHTML = '🏭 Producción';
     }
 
-    // Purgar botones de impresión de packs anteriores
+    // Purgar botones de impresión de packs anteriores y resetear check de fechas de lote
     document.querySelectorAll('.btn-imprimir-padre').forEach(btn => btn.remove());
+    const chkFechasLoteDesel = document.getElementById('check-fechas-lote');
+    if (chkFechasLoteDesel) chkFechasLoteDesel.checked = false;
 
     await actualizarEstadoCarro();
 

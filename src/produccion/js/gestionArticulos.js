@@ -64,7 +64,7 @@ function actualizarTablaArticulos(articulos) {
     tbody.innerHTML = '';
 
     if (!articulos || articulos.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="8" class="mensaje-info">No hay artículos registrados</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="9" class="mensaje-info">No hay artículos registrados</td></tr>`;
         return;
     }
 
@@ -117,6 +117,14 @@ function actualizarTablaArticulos(articulos) {
                 <label class="switch">
                     <input type="checkbox" ${articulo.solo_produccion_externa ? 'checked' : ''} 
                            onchange="toggleProduccionExterna('${articulo.numero}', this.checked)">
+                    <span class="slider round"></span>
+                </label>
+            </td>
+            <td class="produccion-cell">
+                <label class="switch" title="Recordar Fecha de Elaboración y Vencimiento al imprimir etiquetas en carro interno">
+                    <input type="checkbox" ${articulo.recordar_fecha_etiqueta ? 'checked' : ''}
+                           data-articulo="${String(articulo.numero || '').replace(/"/g, '&quot;')}"
+                           onchange="toggleRecordarFechaEtiqueta(this.dataset.articulo, this.checked, this)">
                     <span class="slider round"></span>
                 </label>
             </td>
@@ -642,6 +650,42 @@ async function toggleProduccionExterna(articuloId, checked) {
         switchElement.checked = previousChecked;
     } finally {
         // Habilitar el switch nuevamente
+        switchElement.disabled = false;
+    }
+}
+
+async function toggleRecordarFechaEtiqueta(articuloId, checked, switchElement) {
+    if (!switchElement) return;
+    switchElement.disabled = true;
+    const previousChecked = !checked;
+
+    try {
+        const response = await fetch(`/api/produccion/articulos/${encodeURIComponent(articuloId)}/toggle-recordar-fecha-etiqueta`, {
+            method: 'PUT',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                recordar_fecha_etiqueta: checked
+            })
+        });
+
+        if (!response.ok) {
+            throw new Error('Error al actualizar el recordatorio de fecha en etiqueta');
+        }
+
+        const articulo = todosLosArticulos.find(a => a.numero === articuloId);
+        if (articulo) {
+            articulo.recordar_fecha_etiqueta = checked;
+        }
+
+        aplicarFiltros();
+        mostrarMensaje(`Recordatorio de fecha en etiqueta actualizado correctamente`, 'info');
+    } catch (error) {
+        console.error('Error:', error);
+        mostrarMensaje('Error al actualizar el recordatorio de fecha en etiqueta');
+        switchElement.checked = previousChecked;
+    } finally {
         switchElement.disabled = false;
     }
 }

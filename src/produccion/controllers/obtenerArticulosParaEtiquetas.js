@@ -28,7 +28,8 @@ async function obtenerArticulosParaEtiquetas(req, res) {
                     NULLIF(TRIM(ba.descripcion), ''),
                     NULLIF(TRIM(ca.descripcion), ''),
                     ca.articulo_numero
-                ) as descripcion
+                ) as descripcion,
+                COALESCE(src.recordar_fecha_etiqueta, ba.recordar_fecha_etiqueta, false) as recordar_fecha_etiqueta
             FROM carros_articulos ca
             LEFT JOIN articulos a ON a.numero = ca.articulo_numero
             LEFT JOIN stock_real_consolidado src ON src.articulo_numero = ca.articulo_numero

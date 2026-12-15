@@ -541,6 +541,12 @@
                                 <span>Mantener Utilidad Financiera</span>
                             </label>
                         </div>
+                        <div class="form-group" style="flex: 1; display: flex; align-items: center; padding-top: 25px;">
+                            <label style="cursor: pointer; display: flex; align-items: center; gap: 8px;" title="Al imprimir etiquetas desde un carro interno sin fechas activas, mostrará un recordatorio para cargar Fecha de Elaboración y Vencimiento">
+                                <input type="checkbox" id="recordar_fecha_etiqueta" style="width: auto;">
+                                <span>📅 Recordar Fecha en Etiqueta</span>
+                            </label>
+                        </div>
                     </div>
 
                     <!-- Panel Dinámico de Receta y Fraccionamiento (Fase Clonación Integral) -->
@@ -715,6 +721,6 @@
     <!-- Scripts -->
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
     <script src="/shared/busqueda-articulo-helper.js?v=20261129_radar_busqueda_quirurgica"></script>
-    <script src="../js/bunker.js?v=20261203_clon_compra_directa"></script>
+    <script src="../js/bunker.js?v=20261214_recordar_fecha_etiqueta"></script>
 </body>
 </html>

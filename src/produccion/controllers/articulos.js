@@ -42,6 +42,7 @@ async function obtenerArticulos(tipoCarro = null, codigoBarras = null) {
                 COALESCE(src.stock_consolidado, 0) as stock_consolidado,
                 COALESCE(src.no_producido_por_lambda, false) as no_producido_por_lambda,
                 COALESCE(src.solo_produccion_externa, false) as solo_produccion_externa,
+                COALESCE(src.recordar_fecha_etiqueta, ba.recordar_fecha_etiqueta, false) as recordar_fecha_etiqueta,
                 COALESCE(NULLIF(ba.kilos_unidad, 0), src.kilos_unidad) as kilos_unidad,
                 -- Clasificadores deterministas para Línea 3 (Artículos Puente / Mixes a Granel)
                 EXISTS (
@@ -312,6 +313,73 @@ async function actualizarProduccionExterna(articuloNumero, soloProduccionExterna
 }
 
 /**
+ * Actualiza el campo recordar_fecha_etiqueta de un artículo en stock_real_consolidado y espejo en bunker_articulos
+ * @param {string} articuloNumero - Número del artículo
+ * @param {boolean} recordarFechaEtiqueta - Nuevo valor del campo
+ * @returns {Promise<Object>} Resultado de la actualización
+ */
+async function actualizarRecordarFechaEtiqueta(articuloNumero, recordarFechaEtiqueta) {
+    const client = await pool.connect();
+    try {
+        const valorBool = Boolean(recordarFechaEtiqueta);
+        console.log('Actualizando recordar_fecha_etiqueta para artículo:', articuloNumero, 'Valor:', valorBool);
+
+        await client.query('BEGIN');
+
+        const checkResult = await client.query(
+            `SELECT articulo_numero
+             FROM public.stock_real_consolidado
+             WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))
+             LIMIT 1`,
+            [articuloNumero]
+        );
+
+        if (checkResult.rows.length === 0) {
+            await client.query(
+                `INSERT INTO public.stock_real_consolidado (articulo_numero, recordar_fecha_etiqueta, ultima_actualizacion)
+                 VALUES ($1, $2, NOW())
+                 ON CONFLICT (articulo_numero)
+                 DO UPDATE SET recordar_fecha_etiqueta = $2,
+                               ultima_actualizacion = NOW()`,
+                [articuloNumero, valorBool]
+            );
+        } else {
+            await client.query(
+                `UPDATE public.stock_real_consolidado
+                 SET recordar_fecha_etiqueta = $1,
+                     ultima_actualizacion = NOW()
+                 WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($2))`,
+                [valorBool, articuloNumero]
+            );
+        }
+
+        const bunkerRes = await client.query(
+            `UPDATE public.bunker_articulos
+             SET recordar_fecha_etiqueta = $1,
+                 updated_at = NOW()
+             WHERE UPPER(BTRIM(articulo_id)) = UPPER(BTRIM($2))`,
+            [valorBool, articuloNumero]
+        );
+
+        await client.query('COMMIT');
+
+        return {
+            success: true,
+            message: 'Recordatorio de fecha en etiqueta actualizado correctamente',
+            articulo_numero: articuloNumero,
+            recordar_fecha_etiqueta: valorBool,
+            sincronizado_bunker: bunkerRes.rowCount > 0
+        };
+    } catch (error) {
+        try { await client.query('ROLLBACK'); } catch (_) {}
+        console.error('Error al actualizar recordar_fecha_etiqueta:', error);
+        throw new Error(`Error al actualizar recordar_fecha_etiqueta: ${error.message}`);
+    } finally {
+        client.release();
+    }
+}
+
+/**
  * Actualiza el campo kilos_unidad de un artículo
  * @param {string} articuloNumero - Número del artículo
  * @param {number} kilosUnidad - Nuevo valor del campo (puede ser null)
@@ -529,6 +597,7 @@ module.exports = {
     buscarArticuloPorCodigo,
     actualizarProduccionLambda,
     actualizarProduccionExterna,
+    actualizarRecordarFechaEtiqueta,
     actualizarKilosUnidad,
     buscarArticulos
 };

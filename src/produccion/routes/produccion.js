@@ -95,7 +95,7 @@ const {
     modificarCantidadDeArticulo,
     obtenerInfoEliminacion
 } = require('../controllers/carro');
-const { obtenerArticulos, obtenerArticulosPuente, buscarArticuloPorCodigo, actualizarProduccionLambda, actualizarProduccionExterna, actualizarKilosUnidad, buscarArticulos } = require('../controllers/articulos');
+const { obtenerArticulos, obtenerArticulosPuente, buscarArticuloPorCodigo, actualizarProduccionLambda, actualizarProduccionExterna, actualizarRecordarFechaEtiqueta, actualizarKilosUnidad, buscarArticulos } = require('../controllers/articulos');
 
 // Controladores para pedidos por cliente
 const { obtenerPedidosPorCliente, obtenerPedidosArticulos, asignarFaltantes, actualizarPackMapping } = require('../controllers/pedidosPorCliente');
@@ -124,6 +124,28 @@ router.put('/articulos/:articuloId/toggle-produccion-externa', async (req, res) 
     } catch (error) {
         console.error('Error en ruta PUT /articulos/:articuloId/toggle-produccion-externa:', error);
         res.status(500).json({ error: 'Error al actualizar el estado de producción externa' });
+    }
+});
+
+// Ruta para alternar estado de recordatorio de fecha en etiqueta (toggle)
+router.put('/articulos/:articuloId/toggle-recordar-fecha-etiqueta', async (req, res) => {
+    try {
+        const { articuloId } = req.params;
+        const { recordar_fecha_etiqueta } = req.body;
+
+        if (!articuloId) {
+            return res.status(400).json({ error: 'ID de artículo requerido' });
+        }
+
+        if (typeof recordar_fecha_etiqueta !== 'boolean') {
+            return res.status(400).json({ error: 'El campo recordar_fecha_etiqueta debe ser un booleano' });
+        }
+
+        const resultado = await actualizarRecordarFechaEtiqueta(articuloId, recordar_fecha_etiqueta);
+        res.json(resultado);
+    } catch (error) {
+        console.error('Error en ruta PUT /articulos/:articuloId/toggle-recordar-fecha-etiqueta:', error);
+        res.status(500).json({ error: 'Error al actualizar el recordatorio de fecha en etiqueta' });
     }
 });
 

@@ -843,6 +843,8 @@ async function cargarDatosBunkerExistentes(data) {
     document.getElementById('kilos_unidad').value = data.kilos_unidad || 0;
     document.getElementById('moneda').value = data.moneda || '($)Pesos';
     document.getElementById('mantener_utilidad').checked = data.mantener_utilidad || false;
+    const chkRecFechaExist = document.getElementById('recordar_fecha_etiqueta');
+    if (chkRecFechaExist) chkRecFechaExist.checked = Boolean(data.recordar_fecha_etiqueta);
     
     if (data.rubro) {
         document.getElementById('rubro').value = data.rubro;
@@ -3553,6 +3555,8 @@ window.hidratarFormularioEdicion = async function(id, options = {}) {
         document.getElementById('pack_hijo_codigo').value = art.pack_hijo_codigo || '';
         document.getElementById('no_producido_por_lambda').checked = art.no_producido_por_lambda || false;
         document.getElementById('mantener_utilidad').checked = art.mantener_utilidad !== false;
+        const chkRecFechaEdit = document.getElementById('recordar_fecha_etiqueta');
+        if (chkRecFechaEdit) chkRecFechaEdit.checked = esModoClon ? false : Boolean(art.recordar_fecha_etiqueta);
         
         // 4. Margins
         // Desmarcar todos los checkboxes de asignación comercial primero y deshabilitar inputs por defecto
@@ -5228,7 +5232,8 @@ async function guardarArticuloBunker(event) {
         no_producido_por_lambda: document.getElementById('no_producido_por_lambda').checked,
         solo_produccion_externa: isWIP,
         articulo_puente_codigo: isWIP && document.getElementById('articulo_puente_codigo') ? document.getElementById('articulo_puente_codigo').value.trim() : null,
-        mantener_utilidad: document.getElementById('mantener_utilidad').checked
+        mantener_utilidad: document.getElementById('mantener_utilidad').checked,
+        recordar_fecha_etiqueta: Boolean(document.getElementById('recordar_fecha_etiqueta')?.checked)
     };
 
     // 🥣 Gestión de Receta de Producción y Mano de Obra (Fase Clonación Integral)

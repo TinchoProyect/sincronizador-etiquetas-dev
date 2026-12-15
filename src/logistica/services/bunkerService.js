@@ -477,7 +477,8 @@ class BunkerService {
                 expresado_en_unidades,
                 crear_local,
                 descripcion_legacy,
-                pack_unidades
+                pack_unidades,
+                recordar_fecha_etiqueta
             } = articuloData;
 
             // 1. Guardar términos nuevos "On-The-Fly" preservando intacto el estado en_revision de términos existentes (v5.72)
@@ -576,15 +577,18 @@ class BunkerService {
             const esCodigoEmb = Boolean(articulo_id && String(articulo_id).toUpperCase().startsWith('EMB-'));
             const codigoBarrasCol = esCodigoEmb ? null : (codigo_barras || null);
 
+            const hasRecordarFecha = recordar_fecha_etiqueta !== undefined && recordar_fecha_etiqueta !== null;
+            const recordarFechaVal = Boolean(recordar_fecha_etiqueta);
+
             const queryBunker = `
                 INSERT INTO public.bunker_articulos (
                     articulo_id, descripcion, descripcion_generada, costo_base, porcentaje_iva, moneda, redondeo, mantener_utilidad,
                     rubro, sub_rubro, no_producido_por_lambda, kilos_unidad, es_pack, pack_hijo_codigo,
                     propiedades_dinamicas, expresado_en_gramos, expresado_en_unidades, pack_unidades, familia_id,
-                    codigo_barras, minutos_mano_obra, tarifa_colaborador_id
+                    codigo_barras, minutos_mano_obra, tarifa_colaborador_id, recordar_fecha_etiqueta
                 ) VALUES (
                     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19,
-                    $20, $21, $22
+                    $20, $21, $22, $23
                 )
                 ON CONFLICT (articulo_id) DO UPDATE SET
                     descripcion = EXCLUDED.descripcion,
@@ -606,8 +610,9 @@ class BunkerService {
                     pack_unidades = EXCLUDED.pack_unidades,
                     familia_id = EXCLUDED.familia_id,
                     codigo_barras = COALESCE(EXCLUDED.codigo_barras, public.bunker_articulos.codigo_barras),
-                    minutos_mano_obra = CASE WHEN $23::boolean THEN 0 ELSE COALESCE(EXCLUDED.minutos_mano_obra, public.bunker_articulos.minutos_mano_obra) END,
-                    tarifa_colaborador_id = CASE WHEN $23::boolean THEN NULL ELSE COALESCE(EXCLUDED.tarifa_colaborador_id, public.bunker_articulos.tarifa_colaborador_id) END
+                    minutos_mano_obra = CASE WHEN $24::boolean THEN 0 ELSE COALESCE(EXCLUDED.minutos_mano_obra, public.bunker_articulos.minutos_mano_obra) END,
+                    tarifa_colaborador_id = CASE WHEN $24::boolean THEN NULL ELSE COALESCE(EXCLUDED.tarifa_colaborador_id, public.bunker_articulos.tarifa_colaborador_id) END,
+                    recordar_fecha_etiqueta = CASE WHEN $25::boolean THEN EXCLUDED.recordar_fecha_etiqueta ELSE public.bunker_articulos.recordar_fecha_etiqueta END
             `;
             await client.query(queryBunker, [
                 articulo_id, descripcion, descFinal, costo_base || 0, porcentaje_iva || 21.00, moneda || '($)Pesos', redondeo || 'Ninguno',
@@ -621,7 +626,9 @@ class BunkerService {
                 codigoBarrasCol,
                 minutosMOVal,
                 tarifaColabIdDb,
-                limpiarManoObraExplicito
+                recordarFechaVal,
+                limpiarManoObraExplicito,
+                hasRecordarFecha
             ]);
 
             // Auto-poblar de forma orgánica el Diccionario Maestro con salvaguarda de SAVEPOINT
@@ -655,9 +662,10 @@ class BunkerService {
                      es_pack = $6, 
                      pack_hijo_codigo = $7, 
                      pack_unidades = $8, 
+                     recordar_fecha_etiqueta = CASE WHEN $10::boolean THEN $9 ELSE recordar_fecha_etiqueta END,
                      ultima_actualizacion = NOW()
-                 WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($9))`,
-                [descLegacy, codigo_barras, noProducidoVal, soloExternaVal, kilosVal, es_pack || false, pack_hijo_codigo || null, parseInt(pack_unidades) || 1, articulo_id]
+                 WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($11))`,
+                [descLegacy, codigo_barras, noProducidoVal, soloExternaVal, kilosVal, es_pack || false, pack_hijo_codigo || null, parseInt(pack_unidades) || 1, recordarFechaVal, hasRecordarFecha, articulo_id]
             );
             
             if (resUpdateSRC.rowCount === 0) {
@@ -665,9 +673,9 @@ class BunkerService {
                     `INSERT INTO public.stock_real_consolidado (
                         articulo_numero, descripcion, codigo_barras, stock_lomasoft, stock_movimientos, 
                         stock_ajustes, stock_consolidado, ultima_actualizacion, no_producido_por_lambda, solo_produccion_externa,
-                        kilos_unidad, es_pack, pack_hijo_codigo, pack_unidades
-                    ) VALUES ($1, $2, $3, 0, 0, 0, 0, NOW(), $4, $5, $6, $7, $8, $9)`,
-                    [articulo_id, descLegacy, codigo_barras, noProducidoVal, soloExternaVal, kilosVal, es_pack || false, pack_hijo_codigo || null, parseInt(pack_unidades) || 1]
+                        kilos_unidad, es_pack, pack_hijo_codigo, pack_unidades, recordar_fecha_etiqueta
+                    ) VALUES ($1, $2, $3, 0, 0, 0, 0, NOW(), $4, $5, $6, $7, $8, $9, $10)`,
+                    [articulo_id, descLegacy, codigo_barras, noProducidoVal, soloExternaVal, kilosVal, es_pack || false, pack_hijo_codigo || null, parseInt(pack_unidades) || 1, recordarFechaVal]
                 );
             }
 
@@ -1257,7 +1265,8 @@ class BunkerService {
                 propiedades_dinamicas,
                 pack_unidades,
                 expresado_en_gramos,
-                expresado_en_unidades
+                expresado_en_unidades,
+                recordar_fecha_etiqueta
             } = articuloData;
 
             let finalProps = propiedades_dinamicas || {};
@@ -1339,7 +1348,8 @@ class BunkerService {
                     expresado_en_unidades = COALESCE($16, expresado_en_unidades),
                     familia_id = COALESCE($17, familia_id),
                     minutos_mano_obra = COALESCE($18, minutos_mano_obra),
-                    tarifa_colaborador_id = COALESCE($19, tarifa_colaborador_id)
+                    tarifa_colaborador_id = COALESCE($19, tarifa_colaborador_id),
+                    recordar_fecha_etiqueta = COALESCE($20, recordar_fecha_etiqueta)
                 WHERE articulo_id = $1
             `;
             await client.query(queryBunker, [
@@ -1349,7 +1359,8 @@ class BunkerService {
                 parseInt(pack_unidades) || 1, expresado_en_gramos || false, expresado_en_unidades || false,
                 parseInt(articuloData.familia_id) || null,
                 minutosMOVal,
-                tarifaColabIdDb
+                tarifaColabIdDb,
+                (recordar_fecha_etiqueta !== undefined && recordar_fecha_etiqueta !== null) ? Boolean(recordar_fecha_etiqueta) : null
             ]);
 
             if (no_producido_por_lambda !== undefined && no_producido_por_lambda !== null) {
@@ -1359,6 +1370,16 @@ class BunkerService {
                          ultima_actualizacion = NOW()
                      WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))`,
                     [articulo_id, Boolean(no_producido_por_lambda)]
+                );
+            }
+
+            if (recordar_fecha_etiqueta !== undefined && recordar_fecha_etiqueta !== null) {
+                await client.query(
+                    `UPDATE public.stock_real_consolidado
+                     SET recordar_fecha_etiqueta = $2,
+                         ultima_actualizacion = NOW()
+                     WHERE UPPER(BTRIM(articulo_numero)) = UPPER(BTRIM($1))`,
+                    [articulo_id, Boolean(recordar_fecha_etiqueta)]
                 );
             }
 
