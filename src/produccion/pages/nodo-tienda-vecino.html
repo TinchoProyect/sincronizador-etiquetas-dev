@@ -1027,6 +1027,12 @@
       padding: 12px 13px;
       box-shadow: 0 4px 14px var(--brand-light);
     }
+    .drawer-pwa-card.is-discreet {
+      background: var(--surface-warm);
+      border: 1px solid var(--border);
+      box-shadow: none;
+      padding: 10px 12px;
+    }
     .drawer-pwa-trigger {
       width: 100%;
       display: flex;
@@ -1039,6 +1045,38 @@
       font-family: inherit;
       color: var(--text);
       cursor: pointer;
+    }
+    .pwa-guide-steps {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      margin-bottom: 14px;
+    }
+    .pwa-guide-step {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      background: var(--surface-warm);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      font-size: 0.85rem;
+      color: var(--text);
+      line-height: 1.4;
+    }
+    .pwa-guide-num {
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      background: var(--brand);
+      color: #ffffff;
+      font-size: 0.78rem;
+      font-weight: 900;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 1px;
     }
 
     /* Tarjeta prioritaria de acceso directo al ingresar (oculta si ya está instalada) */
@@ -2587,6 +2625,49 @@
       border-color: var(--brand);
       background: var(--surface-warm);
     }
+    .chk-addr-card.is-out-of-zone {
+      border-color: #fca5a5;
+      background: #fffafa;
+    }
+    .chk-addr-card.active.is-out-of-zone {
+      border-color: #dc2626;
+      background: #fef2f2;
+    }
+    .dom-cob-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 0.69rem;
+      font-weight: 900;
+      padding: 2px 8px;
+      border-radius: 999px;
+      line-height: 1.3;
+    }
+    .dom-cob-badge.ok {
+      background: #dcfce7;
+      color: #166534;
+      border: 1px solid #86efac;
+    }
+    .dom-cob-badge.ruta {
+      background: #e0f2fe;
+      color: #0369a1;
+      border: 1px solid #7dd3fc;
+    }
+    .dom-cob-badge.ext {
+      background: #fef3c7;
+      color: #92400e;
+      border: 1px solid #fcd34d;
+    }
+    .dom-cob-badge.fuera {
+      background: #fee2e2;
+      color: #991b1b;
+      border: 1px solid #fca5a5;
+    }
+    .dom-cob-badge.sin-pin {
+      background: #fef3c7;
+      color: #92400e;
+      border: 1px solid #fcd34d;
+    }
     .chk-addr-actions {
       display: flex;
       gap: 8px;
@@ -2819,6 +2900,15 @@
       background: #f0fdf4;
       border-color: #86efac;
       color: #15803d;
+    }
+    .chk-map-hint-chip.error {
+      background: #fef2f2;
+      border-color: #fca5a5;
+      color: #991b1b;
+    }
+    .chk-map-crosshair-dot.error {
+      background: rgba(220, 38, 38, 0.28);
+      border-color: #dc2626;
     }
     .free-shipping-strip {
       display: none;
@@ -3772,6 +3862,11 @@
     .mc-libreta-item.is-default {
       border-color: var(--brand);
       background: linear-gradient(135deg, #fffdfb 0%, var(--brand-light) 100%);
+    }
+    .mc-libreta-item.is-out-of-zone,
+    .libreta-dom-card.is-out-of-zone {
+      border-color: #fca5a5;
+      background: #fef2f2;
     }
     .mc-libreta-actions {
       display: flex;
@@ -5552,12 +5647,13 @@
           const slugAct = String(STATE.slug || detectarSlugInicial() || '').trim();
           const slugEnc = encodeURIComponent(slugAct);
           const apps = await navigator.getInstalledRelatedApps();
-          const instalada = Array.isArray(apps) && apps.some(a => {
+          const instalada = Boolean(slugEnc) && Array.isArray(apps) && apps.some(a => {
             if (!a) return false;
-            const u = String(a.url || '');
-            if (!u) return a.platform === 'webapp';
-            if (!slugEnc) return u.includes('/tienda.webmanifest');
-            return u.includes(`/pwa/${slugEnc}/tienda.webmanifest`) || u.includes(`/tienda/${slugEnc}`);
+            const u = String(a.url || '').trim();
+            if (!u) return false;
+            return u.includes(`/pwa/${slugEnc}/tienda.webmanifest`)
+              || u.includes(`/tienda/${slugEnc}?`)
+              || u.endsWith(`/tienda/${slugEnc}`);
           });
           window.__nodoTiendaInstaladoRuntime = instalada;
           if (!instalada && typeof window.limpiarBanderasObsoletasPwaTienda === 'function') {
@@ -5591,10 +5687,15 @@
       });
     } catch (_) {}
 
+    const PWA_SNOOZE_KEY_PREFIX = 'tienda_acceso_directo_snooze_v1_';
+    const PWA_SNOOZE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
     function cerrarBannerPwaTienda() {
-      const slugAct = String(STATE.slug || detectarSlugInicial() || '').trim();
+      const slugAct = String(STATE.slug || detectarSlugInicial() || '').trim().toLowerCase();
       if (slugAct) {
-        try { sessionStorage.setItem('pwa_banner_snooze_' + slugAct.toLowerCase(), String(Date.now())); } catch (_) {}
+        try {
+          localStorage.setItem(PWA_SNOOZE_KEY_PREFIX + slugAct, JSON.stringify({ ts: Date.now() }));
+        } catch (_) {}
       }
       const bar = document.getElementById('pwa-tienda-install-bar');
       if (bar) bar.style.display = 'none';
@@ -5612,7 +5713,18 @@
       const s = String(slug || '').trim().toLowerCase();
       if (!s) return false;
       try {
-        return Boolean(sessionStorage.getItem('pwa_banner_snooze_' + s));
+        sessionStorage.removeItem('pwa_banner_snooze_' + s);
+      } catch (_) {}
+      try {
+        const raw = localStorage.getItem(PWA_SNOOZE_KEY_PREFIX + s);
+        if (!raw) return false;
+        const parsed = JSON.parse(raw);
+        const ts = Number(parsed?.ts || 0);
+        if (!Number.isFinite(ts) || ts <= 0 || (Date.now() - ts) > PWA_SNOOZE_TTL_MS) {
+          localStorage.removeItem(PWA_SNOOZE_KEY_PREFIX + s);
+          return false;
+        }
+        return true;
       } catch (_) {
         return false;
       }
@@ -5620,31 +5732,70 @@
 
     function renderizarBarraPwaTienda() {
       const box = document.getElementById('drawer-pwa-box');
+      const drawerActionSlot = document.getElementById('drawer-pwa-action-slot');
       const heroBar = document.getElementById('pwa-tienda-install-bar');
       const slugAct = String(STATE.slug || detectarSlugInicial() || '').trim();
-      const ocultoPorEstado = !slugAct || !STATE.nodo || esModoPwaInstaladaTienda();
-      if (ocultoPorEstado) {
-        if (heroBar) {
-          heroBar.style.display = 'none';
-          heroBar.innerHTML = '';
-        }
-        if (box) {
-          box.style.display = 'none';
-          box.innerHTML = '';
-        }
+      if (!slugAct || !STATE.nodo) {
+        if (heroBar) { heroBar.style.display = 'none'; heroBar.innerHTML = ''; }
+        if (drawerActionSlot) { drawerActionSlot.style.display = 'none'; drawerActionSlot.innerHTML = ''; }
+        if (box) { box.style.display = 'none'; box.innerHTML = ''; box.classList.remove('is-discreet'); }
         return;
       }
+
+      const esStandalone = esModoStandaloneActivoTienda();
+      const yaCreado = esModoPwaInstaladaTienda();
       const nombreMarca = String(STATE.nodo.nombre_marca || 'la tienda').trim();
       const vPwa = encodeURIComponent(obtenerVersionPwaTienda());
       const iconUrl = `/api/produccion/nodos/pwa/${encodeURIComponent(slugAct)}/icon-tienda-180.png?v=${vPwa}`;
       const ua = String(navigator.userAgent || '');
       const esMovil = /android|iphone|ipad|ipod|mobile/i.test(ua);
-      const tituloHero = esMovil
-        ? '📲 Agregá la tienda a tu celular'
-        : '📲 Creá un acceso directo en tu escritorio';
+      const tituloAcceso = esMovil
+        ? '📌 Crear acceso directo en mi pantalla'
+        : '📌 Guardar acceso directo en mi escritorio';
       const usaEmojis = typeof obtenerAparienciaTienda === 'function'
         ? obtenerAparienciaTienda().iconografia === 'EMOJIS'
         : true;
+
+      if (yaCreado) {
+        if (heroBar) {
+          heroBar.style.display = 'none';
+          heroBar.innerHTML = '';
+        }
+        if (drawerActionSlot) {
+          drawerActionSlot.style.display = 'none';
+          drawerActionSlot.innerHTML = '';
+        }
+        if (box) {
+          box.classList.add('is-discreet');
+          if (esStandalone) {
+            box.innerHTML = `
+              <div data-testid="drawer-pwa-estado-activo" style="display:flex; align-items:center; gap:10px;">
+                <img src="${esc(iconUrl)}" alt="${esc(nombreMarca)}" style="width:32px; height:32px; border-radius:8px; border:1px solid var(--border); flex-shrink:0; object-fit:cover;" />
+                <div style="min-width:0; flex:1;">
+                  <div style="font-size:0.8rem; font-weight:900; color:var(--ok); line-height:1.25;">✓ Ya estás usando el acceso directo de ${esc(nombreMarca)}</div>
+                  <div style="font-size:0.72rem; font-weight:700; color:var(--muted); margin-top:2px; line-height:1.3;">Entrás directo desde el ícono en tu pantalla.</div>
+                </div>
+              </div>
+            `;
+          } else {
+            box.innerHTML = `
+              <button type="button" id="btn-instalar-pwa-tienda" data-testid="drawer-pwa-discreto-reabrir" class="drawer-pwa-trigger" onclick="cerrarDrawerNodoTienda(); instalarAccesoDirectoTienda();">
+                <img src="${esc(iconUrl)}" alt="${esc(nombreMarca)}" style="width:32px; height:32px; border-radius:8px; border:1px solid var(--border); flex-shrink:0; object-fit:cover;" />
+                <div style="min-width:0; flex:1;">
+                  <div style="font-size:0.8rem; font-weight:900; color:var(--text); line-height:1.25;">📌 Acceso directo en tu pantalla</div>
+                  <div style="font-size:0.71rem; font-weight:700; color:var(--muted); margin-top:2px; line-height:1.3;">Ya lo creaste antes. Tocá acá si necesitás volver a crearlo.</div>
+                </div>
+                <span style="color:var(--muted); font-weight:900; font-size:0.85rem;">›</span>
+              </button>
+            `;
+          }
+          if (!usaEmojis && typeof sanitizarEmojisEnNodoDom === 'function') {
+            sanitizarEmojisEnNodoDom(box);
+          }
+          box.style.display = 'block';
+        }
+        return;
+      }
 
       if (heroBar) {
         if (esBannerPwaSnoozeadoSesion(slugAct)) {
@@ -5656,9 +5807,9 @@
               <div class="pwa-hero-shortcut-head">
                 <img src="${esc(iconUrl)}" alt="${esc(nombreMarca)}" class="pwa-hero-shortcut-icon" />
                 <div class="pwa-hero-shortcut-copy">
-                  <span class="pwa-hero-shortcut-badge">Acceso rápido</span>
-                  <div class="pwa-hero-shortcut-title" data-testid="pwa-hero-title">${esc(tituloHero)}</div>
-                  <div class="pwa-hero-shortcut-desc">No descarga ningún programa ni ocupa espacio: solo deja el ícono en tu pantalla para entrar directo en 1 toque.</div>
+                  <span class="pwa-hero-shortcut-badge">Acceso directo</span>
+                  <div class="pwa-hero-shortcut-title" data-testid="pwa-hero-title">${esc(tituloAcceso)}</div>
+                  <div class="pwa-hero-shortcut-desc">No descarga ningún programa ni ocupa espacio: te deja el ícono de ${esc(nombreMarca)} para entrar directo con un toque.</div>
                 </div>
               </div>
               <div class="pwa-hero-shortcut-actions">
@@ -5674,34 +5825,58 @@
         }
       }
 
-      if (box) {
-        box.innerHTML = `
-          <button type="button" id="btn-instalar-pwa-tienda" class="drawer-pwa-trigger" onclick="cerrarDrawerNodoTienda(); instalarAccesoDirectoTienda();">
-            <img src="${esc(iconUrl)}" alt="${esc(nombreMarca)}" style="width:40px; height:40px; border-radius:10px; border:1px solid var(--border); flex-shrink:0; object-fit:cover;" />
-            <div style="min-width:0; flex:1;">
-              <div style="font-size:0.86rem; font-weight:900; color:var(--brand-dark); line-height:1.22;">📲 Crear acceso directo en mi celular</div>
-              <div style="font-size:0.73rem; font-weight:700; color:var(--muted); margin-top:2px; line-height:1.3;">No instala nada pesado ni ocupa espacio: solo deja el ícono directo en tu pantalla.</div>
-            </div>
-            <span style="flex-shrink:0; background:var(--brand); color:#ffffff; font-size:0.74rem; font-weight:900; padding:6px 11px; border-radius:999px;">Agregar</span>
-          </button>
+      if (drawerActionSlot) {
+        drawerActionSlot.innerHTML = `
+          <div class="drawer-pwa-card">
+            <button type="button" id="btn-instalar-pwa-tienda" data-testid="drawer-btn-acceso-directo" class="drawer-pwa-trigger" onclick="cerrarDrawerNodoTienda(); instalarAccesoDirectoTienda();">
+              <img src="${esc(iconUrl)}" alt="${esc(nombreMarca)}" style="width:36px; height:36px; border-radius:10px; border:1px solid var(--border); flex-shrink:0; object-fit:cover;" />
+              <div style="min-width:0; flex:1;">
+                <div style="font-size:0.85rem; font-weight:900; color:var(--brand-dark); line-height:1.22;">${esc(tituloAcceso)}</div>
+                <div style="font-size:0.72rem; font-weight:700; color:var(--muted); margin-top:2px; line-height:1.3;">No descarga ningún programa ni ocupa espacio: te deja el ícono para entrar con un toque.</div>
+              </div>
+              <span style="flex-shrink:0; background:var(--brand); color:#ffffff; font-size:0.73rem; font-weight:900; padding:6px 10px; border-radius:999px;">Agregar</span>
+            </button>
+          </div>
         `;
         if (!usaEmojis && typeof sanitizarEmojisEnNodoDom === 'function') {
-          sanitizarEmojisEnNodoDom(box);
+          sanitizarEmojisEnNodoDom(drawerActionSlot);
         }
-        box.style.display = 'block';
+        drawerActionSlot.style.display = 'block';
+      }
+
+      if (box) {
+        box.classList.remove('is-discreet');
+        box.style.display = 'none';
+        box.innerHTML = '';
       }
     }
     window.renderizarBarraPwaTienda = renderizarBarraPwaTienda;
     window.cerrarModalPwaTienda = cerrarModalPwaTienda;
 
+    function obtenerModoGuiaAccesoDirectoTienda(uaRaw = navigator.userAgent) {
+      const ua = String(uaRaw || '');
+      const esIos = /iphone|ipad|ipod/i.test(ua) || (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && Number(navigator.maxTouchPoints || 0) > 1);
+      const esAndroid = /android/i.test(ua);
+      const esIosChrome = esIos && /CriOS/i.test(ua);
+      const esWebView = /(FBAN|FBAV|Instagram|Line\/|TikTok|BytedanceWebview|WhatsApp|; wv\)|\bwv\b)/i.test(ua);
+      if (esWebView && esIos) return 'ios_webview';
+      if (esWebView && esAndroid) return 'android_webview';
+      if (esWebView) return 'android_webview';
+      if (esIos && esIosChrome) return 'ios_chrome';
+      if (esIos) return 'ios_safari';
+      return 'android_o_desktop';
+    }
+    window.obtenerModoGuiaAccesoDirectoTienda = obtenerModoGuiaAccesoDirectoTienda;
+
     async function instalarAccesoDirectoTienda() {
       const ua = String(navigator.userAgent || '');
-      const esIos = /iphone|ipad|ipod/i.test(ua);
-      const esWebView = esNavegadorEmbebidoWebViewTienda();
+      const modoGuia = obtenerModoGuiaAccesoDirectoTienda(ua);
+      const esIos = modoGuia === 'ios_safari' || modoGuia === 'ios_chrome' || modoGuia === 'ios_webview';
+      const esWebView = modoGuia === 'ios_webview' || modoGuia === 'android_webview';
 
-      if (!esWebView) {
+      if (!esWebView && !esIos) {
         let promptEv = window.__nodoTiendaDeferredPrompt;
-        if (!promptEv && !esIos) {
+        if (!promptEv) {
           promptEv = await esperarDeferredPromptTienda(900);
         }
         if (promptEv && typeof promptEv.prompt === 'function') {
@@ -5742,11 +5917,33 @@
       const chromeIntentHref = esAndroid
         ? `intent://${window.location.host}${window.location.pathname}${window.location.search}#Intent;scheme=https;package=com.android.chrome;end`
         : '';
+      const svgShareIos = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px;color:var(--brand);margin:0 2px;"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path><polyline points="16 6 12 2 8 6"></polyline><line x1="12" y1="2" x2="12" y2="15"></line></svg>';
 
-      const cuerpoInstruccionHtml = esWebView
-        ? `
-          <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:12px; padding:12px 14px; margin-bottom:14px; font-size:0.88rem; color:var(--text); line-height:1.42; font-weight:700;">
-            Abrí este enlace en <strong>Chrome</strong> (menú <strong>⋮ → Abrir en Chrome</strong>) para agregar el acceso directo en 1 toque.
+      let cuerpoInstruccionHtml = '';
+      if (modoGuia === 'ios_webview') {
+        cuerpoInstruccionHtml = `
+          <div class="pwa-guide-steps" data-testid="pwa-guide-steps" data-pwa-modo="ios_webview">
+            <div class="pwa-guide-step">
+              <span class="pwa-guide-num">1</span>
+              <div>Tocá el ícono de <strong>Safari (brújula 🧭 o botón ⋯)</strong> abajo a la derecha y elegí <strong>"Abrir en Safari"</strong>.</div>
+            </div>
+            <div class="pwa-guide-step">
+              <span class="pwa-guide-num">2</span>
+              <div>Ya en Safari, tocá <strong>Compartir</strong> (${svgShareIos} abajo) y elegí <strong>"Agregar a inicio"</strong>.</div>
+            </div>
+          </div>
+        `;
+      } else if (modoGuia === 'android_webview') {
+        cuerpoInstruccionHtml = `
+          <div class="pwa-guide-steps" data-testid="pwa-guide-steps" data-pwa-modo="android_webview">
+            <div class="pwa-guide-step">
+              <span class="pwa-guide-num">1</span>
+              <div>Abrí este enlace en <strong>Chrome</strong> tocando el botón de abajo (o el menú <strong>⋮ → Abrir en Chrome</strong>).</div>
+            </div>
+            <div class="pwa-guide-step">
+              <span class="pwa-guide-num">2</span>
+              <div>Ya en Chrome, tocá <strong>"Crear acceso directo"</strong> para dejar el ícono de <strong>${esc(nombreMarca)}</strong> en tu pantalla.</div>
+            </div>
           </div>
           ${chromeIntentHref ? `
             <a href="${esc(chromeIntentHref)}" onclick="cerrarModalPwaTienda()"
@@ -5754,19 +5951,50 @@
               🌐 Abrir en Chrome ahora
             </a>
           ` : ''}
-        `
-        : (esIos
-          ? `
-            <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:12px; padding:12px 14px; margin-bottom:14px; font-size:0.88rem; color:var(--text); line-height:1.42;">
-              Tocá <strong>Compartir (ícono ⬆️ abajo en Safari)</strong> y elegí <strong>"Agregar a inicio"</strong>.
+        `;
+      } else if (modoGuia === 'ios_safari') {
+        cuerpoInstruccionHtml = `
+          <div class="pwa-guide-steps" data-testid="pwa-guide-steps" data-pwa-modo="ios_safari">
+            <div class="pwa-guide-step">
+              <span class="pwa-guide-num">1</span>
+              <div>Tocá <strong>Compartir</strong> (${svgShareIos} en la barra inferior de Safari).</div>
             </div>
-          `
-          : `
-            <div style="background:var(--surface-warm); border:1px solid var(--border); border-radius:12px; padding:12px 14px; margin-bottom:14px; font-size:0.87rem; color:var(--text); line-height:1.42;">
-              Tocá el menú <strong>⋮</strong> de Chrome y elegí <strong>"Agregar a la pantalla principal"</strong> (si tenías un acceso directo anterior de esta tienda en el teléfono, quitalo primero para actualizar su ícono).
+            <div class="pwa-guide-step">
+              <span class="pwa-guide-num">2</span>
+              <div>Deslizá y elegí <strong>"Agregar a inicio"</strong> → <strong>"Agregar"</strong>.</div>
             </div>
-          `);
+          </div>
+        `;
+      } else if (modoGuia === 'ios_chrome') {
+        cuerpoInstruccionHtml = `
+          <div class="pwa-guide-steps" data-testid="pwa-guide-steps" data-pwa-modo="ios_chrome">
+            <div class="pwa-guide-step">
+              <span class="pwa-guide-num">1</span>
+              <div>Tocá <strong>Compartir</strong> (${svgShareIos} arriba a la derecha en Chrome).</div>
+            </div>
+            <div class="pwa-guide-step">
+              <span class="pwa-guide-num">2</span>
+              <div>Elegí <strong>"Agregar a la pantalla principal"</strong> → <strong>"Agregar"</strong>.</div>
+            </div>
+          </div>
+        `;
+      } else {
+        cuerpoInstruccionHtml = `
+          <div class="pwa-guide-steps" data-testid="pwa-guide-steps" data-pwa-modo="android_o_desktop">
+            <div class="pwa-guide-step">
+              <span class="pwa-guide-num">1</span>
+              <div>Tocá el menú <strong>⋮</strong> arriba a la derecha de tu navegador.</div>
+            </div>
+            <div class="pwa-guide-step">
+              <span class="pwa-guide-num">2</span>
+              <div>Elegí <strong>"Agregar a la pantalla principal"</strong> (o <strong>"Crear acceso directo"</strong>) y confirmá.</div>
+            </div>
+          </div>
+        `;
+      }
 
+      card.setAttribute('data-testid', 'pwa-tienda-modal-guide');
+      card.setAttribute('data-pwa-modo', modoGuia);
       card.innerHTML = `
         <div style="padding:18px;">
           <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px;">
@@ -5774,16 +6002,16 @@
               ${iconUrl ? `<img src="${esc(iconUrl)}" alt="${esc(nombreMarca)}" style="width:44px; height:44px; border-radius:11px; border:1px solid var(--border);" />` : ''}
               <div>
                 <div style="font-weight:900; font-size:1.02rem; color:var(--text);">${esc(nombreMarca)}</div>
-                <div style="font-size:0.78rem; color:var(--brand-dark); font-weight:800;">📲 Agregar acceso directo</div>
+                <div style="font-size:0.78rem; color:var(--brand-dark); font-weight:800;">📌 Crear acceso directo en tu pantalla</div>
               </div>
             </div>
             <button type="button" onclick="cerrarModalPwaTienda()" aria-label="Cerrar"
               style="border:none; background:var(--surface-warm); color:var(--text); width:32px; height:32px; border-radius:999px; font-weight:900; cursor:pointer;">✕</button>
           </div>
-          <div style="font-size:0.8rem; font-weight:800; color:var(--brand-dark); margin-bottom:10px; line-height:1.35;">No descarga ningún programa ni ocupa memoria: es solo un ícono directo en tu pantalla.</div>
+          <div style="font-size:0.8rem; font-weight:800; color:var(--brand-dark); margin-bottom:10px; line-height:1.35;">No descarga ningún programa ni ocupa espacio: es solo un ícono para entrar directo con un toque.</div>
           ${cuerpoInstruccionHtml}
           <button type="button" onclick="cerrarModalPwaTienda()"
-            style="width:100%; min-height:42px; border:${esWebView && chromeIntentHref ? '1px solid var(--border)' : 'none'}; border-radius:11px; background:${esWebView && chromeIntentHref ? 'var(--card)' : 'var(--brand)'}; color:${esWebView && chromeIntentHref ? 'var(--text)' : '#fff'}; font-family:inherit; font-weight:900; font-size:0.9rem; cursor:pointer;">
+            style="width:100%; min-height:42px; border:${modoGuia === 'android_webview' && chromeIntentHref ? '1px solid var(--border)' : 'none'}; border-radius:11px; background:${modoGuia === 'android_webview' && chromeIntentHref ? 'var(--card)' : 'var(--brand)'}; color:${modoGuia === 'android_webview' && chromeIntentHref ? 'var(--text)' : '#fff'}; font-family:inherit; font-weight:900; font-size:0.9rem; cursor:pointer;">
             Entendido
           </button>
         </div>
@@ -6791,6 +7019,7 @@
           <span>${esModoPruebaDrawer ? '🧪 Compartir tienda (Modo Prueba)' : '📤 Compartir esta tienda'}</span>
           <span style="color:var(--brand-dark); font-weight:900;">›</span>
         </button>
+        <div id="drawer-pwa-action-slot" data-testid="drawer-pwa-action-slot" style="display:none;"></div>
       `;
     }
 
@@ -10001,6 +10230,225 @@
       return Number(sub.toFixed(2));
     }
 
+    function obtenerAmbitoLibretaParaNodoActual(nodo = STATE.nodo) {
+      const n = (nodo && typeof nodo === 'object') ? nodo : {};
+      const perfil = String(n.perfil_operativo || '').trim().toUpperCase();
+      const tieneRepartoBarrial = Boolean(n.permitir_reparto_propio || n.permitir_envio_barrial);
+      if (tieneRepartoBarrial && perfil !== 'REDES' && !esSoloRutaLocalTienda(n)) {
+        return 'BARRIAL';
+      }
+      return 'LOCAL';
+    }
+
+    function evaluarCoberturaDomicilioUi(dom = {}, subtotalOverride = null) {
+      const latN = Number(dom?.latitud);
+      const lngN = Number(dom?.longitud);
+      const tienePin = Number.isFinite(latN) && Number.isFinite(lngN) && latN !== 0 && lngN !== 0;
+      const cfgActiva = Boolean(STATE.nodo?.config_envio_barrial?.cobertura_efectiva_activa);
+      if (!tienePin) {
+        return {
+          restringido: cfgActiva,
+          permitido: !cfgActiva,
+          estado: 'SIN_COORDENADAS',
+          zona_codigo: 'SIN_PIN',
+          zona_nombre: STATE.nodo?.config_envio_barrial?.zona_base?.nombre || STATE.nodo?.barrio_zona || 'Tu barrio',
+          cargo_efectivo: null,
+          distancia_centro_metros: null,
+          mensaje_personalizado: '',
+          tienePin: false
+        };
+      }
+      if (window.CoberturaBarrialHelper && STATE.nodo) {
+        const ev = evaluarCoberturaBarrialCheckout(latN, lngN, subtotalOverride);
+        return { ...ev, tienePin: true };
+      }
+      if (dom?.cobertura_barrial && typeof dom.cobertura_barrial === 'object') {
+        return { ...dom.cobertura_barrial, tienePin: true };
+      }
+      return {
+        restringido: false,
+        permitido: true,
+        estado: 'SIN_RESTRICCION',
+        zona_codigo: 'BASE',
+        zona_nombre: STATE.nodo?.barrio_zona || 'Tu barrio',
+        cargo_efectivo: Number(STATE.nodo?.cargo_envio_barrial || 0),
+        distancia_centro_metros: null,
+        mensaje_personalizado: '',
+        tienePin: true
+      };
+    }
+
+    function renderBadgeCoberturaDomicilioHtml(dom = {}, opciones = {}) {
+      const mostrarNotaFuera = Boolean(opciones.mostrarNotaFuera);
+      const testIdPrefix = String(opciones.testIdPrefix || 'dom-cob').trim();
+      const ev = evaluarCoberturaDomicilioUi(dom);
+      const idDom = dom?.id != null ? String(dom.id) : 'tmp';
+      const cfgActiva = Boolean(STATE.nodo?.config_envio_barrial?.cobertura_efectiva_activa);
+      const cap = obtenerCapacidadesEntregaTienda(STATE.nodo || {});
+
+      if (!ev.tienePin) {
+        return `
+          <span class="dom-cob-badge sin-pin" data-testid="${esc(testIdPrefix)}-${esc(idDom)}">📍 Falta ubicar en el mapa</span>
+          ${mostrarNotaFuera ? `<div style="font-size:0.75rem; font-weight:800; color:#92400e; margin-top:4px;">Tocá "Editar" para marcar tu puerta en el mapa${cfgActiva ? ' y validar cobertura' : ''}.</div>` : ''}
+        `;
+      }
+      if (!cfgActiva) return '';
+      if (ev.estado === 'EN_ZONA_BASE') {
+        return `<span class="dom-cob-badge ok" data-testid="${esc(testIdPrefix)}-${esc(idDom)}">✓ En zona de entrega</span>`;
+      }
+      if (ev.estado === 'EN_CORREDOR_RUTA') {
+        const cTxt = Number(ev.cargo_efectivo || 0) > 0 ? ` (+${fmt(ev.cargo_efectivo)})` : '';
+        return `<span class="dom-cob-badge ruta" data-testid="${esc(testIdPrefix)}-${esc(idDom)}">🛣️ En ruta de paso${esc(cTxt)}</span>`;
+      }
+      if (ev.estado === 'EN_ZONA_EXTENDIDA') {
+        const eTxt = Number(ev.cargo_efectivo || 0) > 0 ? ` (+${fmt(ev.cargo_efectivo)})` : '';
+        return `<span class="dom-cob-badge ext" data-testid="${esc(testIdPrefix)}-${esc(idDom)}">🟡 Alrededores${esc(eTxt)}</span>`;
+      }
+      const notaRetiro = cap.puedeRetiro ? ' · Podés usar Retiro en punto ($0).' : '';
+      return `
+        <span class="dom-cob-badge fuera" data-testid="${esc(testIdPrefix)}-${esc(idDom)}">⚠️ Fuera de zona de entrega</span>
+        ${mostrarNotaFuera ? `<div style="font-size:0.75rem; font-weight:800; color:#991b1b; margin-top:4px;">No disponible para envío a domicilio${esc(notaRetiro)}</div>` : ''}
+      `;
+    }
+
+    function dibujarCapasCoberturaBarrialEnMapa(mapa, cfgOverride = null) {
+      if (!mapa || !window.L) return { layers: [], bounds: null };
+      const n = STATE.nodo || {};
+      const cfg = cfgOverride || (window.CoberturaBarrialHelper
+        ? window.CoberturaBarrialHelper.normalizarConfigEnvioBarrial(n.config_envio_barrial || {}, n)
+        : n.config_envio_barrial);
+      if (!cfg || !cfg.cobertura_efectiva_activa) return { layers: [], bounds: null };
+
+      const layers = [];
+      const dibujarCapaZona = (zObj, optsEstilo) => {
+        if (!zObj || !zObj.geometria_valida) return null;
+        let layer = null;
+        if (zObj.tipo === 'POLIGONO' && Array.isArray(zObj.poligono) && zObj.poligono.length >= 3) {
+          const ring = zObj.poligono.map(p => [Number(p.lat), Number(p.lng)]).filter(([la, ln]) => Number.isFinite(la) && Number.isFinite(ln));
+          if (ring.length >= 3) layer = window.L.polygon(ring, optsEstilo).addTo(mapa);
+        } else if (zObj.centro && Number.isFinite(Number(zObj.radio_metros))) {
+          layer = window.L.circle([Number(zObj.centro.lat), Number(zObj.centro.lng)], { radius: Number(zObj.radio_metros), ...optsEstilo }).addTo(mapa);
+        }
+        if (layer && zObj.nombre) layer.bindTooltip(esc(zObj.nombre), { sticky: true });
+        return layer;
+      };
+
+      if (cfg.zona_extendida?.activa) {
+        const lExt = dibujarCapaZona(cfg.zona_extendida, {
+          color: cfg.zona_extendida.color || '#d97706',
+          weight: 2,
+          dashArray: '6,5',
+          opacity: 0.85,
+          fillColor: cfg.zona_extendida.color || '#f59e0b',
+          fillOpacity: 0.1
+        });
+        if (lExt) layers.push(lExt);
+      }
+      const lBase = dibujarCapaZona(cfg.zona_base, {
+        color: cfg.zona_base.color || '#15803d',
+        weight: 2.5,
+        opacity: 0.88,
+        fillColor: cfg.zona_base.color || '#16a34a',
+        fillOpacity: 0.15
+      });
+      if (lBase) layers.push(lBase);
+      (cfg.corredores_ruta || []).forEach((cor) => {
+        if (!cor || !cor.activa || !cor.geometria_valida || !Array.isArray(cor.waypoints) || cor.waypoints.length < 2) return;
+        const colCor = cor.color || '#0284c7';
+        const bufPts = window.GeoPoligonoHelper
+          ? window.GeoPoligonoHelper.generarPoligonoBufferDeCamino(cor.waypoints, cor.ancho_metros)
+          : [];
+        const tipCor = cor.nombre
+          ? `${cor.nombre} (±${window.CoberturaBarrialHelper ? window.CoberturaBarrialHelper.formatearDistanciaHumana(cor.ancho_metros) : `${cor.ancho_metros} m`})`
+          : 'Ruta de paso';
+        if (bufPts.length >= 3) {
+          const lBuf = window.L.polygon(bufPts.map(p => [Number(p.lat), Number(p.lng)]), {
+            color: colCor,
+            weight: 2,
+            opacity: 0.85,
+            fillColor: colCor,
+            fillOpacity: 0.14
+          }).addTo(mapa);
+          lBuf.bindTooltip(esc(tipCor), { sticky: true });
+          layers.push(lBuf);
+        }
+        const lLine = window.L.polyline(cor.waypoints.map(p => [Number(p.lat), Number(p.lng)]), {
+          color: '#0369a1',
+          weight: 2.5,
+          dashArray: '6,5',
+          opacity: 0.9
+        }).addTo(mapa);
+        layers.push(lLine);
+      });
+
+      let bounds = null;
+      if (layers.length > 0) {
+        try {
+          const b = window.L.featureGroup(layers).getBounds();
+          if (b && b.isValid()) bounds = b;
+        } catch (_) {}
+      }
+      return { layers, bounds };
+    }
+
+    function mapearLibretaADomiciliosGuardadosLocal(listaLibreta = [], listaExistente = []) {
+      const ambitoNodo = obtenerAmbitoLibretaParaNodoActual(STATE.nodo);
+      const baseExist = Array.isArray(listaExistente) ? [...listaExistente] : [];
+      const postalesExist = baseExist.filter(d => String(d?.ambito || '').toUpperCase() === 'POSTAL');
+      const convertidos = (Array.isArray(listaLibreta) ? listaLibreta : []).map((d) => {
+        const ambRaw = String(d?.ambito || 'LOCAL').toUpperCase();
+        let ambMap = 'BARRIAL';
+        if (ambRaw === 'POSTAL') ambMap = 'POSTAL';
+        else if (ambRaw === 'LOCAL' && ambitoNodo !== 'BARRIAL') ambMap = 'POSTAL';
+        return {
+          id: String(d?.legacy_uid || (d?.id ? `dom_${d.id}` : '') || '').trim(),
+          domicilio_vecino_id: d?.id ? Number(d.id) : null,
+          ambito: ambMap,
+          etiqueta: d?.alias || 'Casa',
+          es_default: Boolean(d?.es_predeterminado),
+          tipo_domicilio: d?.tipo_domicilio || 'CASA',
+          domicilio_tipo_otro: d?.domicilio_tipo_otro || '',
+          domicilio_calle: d?.calle || '',
+          domicilio_altura: d?.sin_numero ? 'S/N' : (d?.altura || ''),
+          domicilio_sin_numero: Boolean(d?.sin_numero),
+          domicilio_piso_depto: d?.piso_depto || '',
+          domicilio_entrecalles: d?.entrecalles || '',
+          domicilio_referencia: d?.referencia || '',
+          latitud: d?.latitud != null ? Number(d.latitud) : null,
+          longitud: d?.longitud != null ? Number(d.longitud) : null,
+          gps_origen: d?.gps_origen || '',
+          cp_postal: d?.cp || '',
+          provincia_codigo: d?.provincia_codigo || '',
+          provincia_nombre: d?.provincia_nombre || '',
+          localidad_postal: d?.localidad || '',
+          cobertura_barrial: d?.cobertura_barrial || null
+        };
+      });
+      return normalizarDomiciliosGuardadosLocal([...convertidos, ...postalesExist], null);
+    }
+
+    function obtenerDomiciliosBarrialesUnificadosCheckout() {
+      const guardados = Array.isArray(STATE.domiciliosGuardados) ? STATE.domiciliosGuardados : [];
+      const barrialesDirectos = guardados.filter(d => String(d?.ambito || '').toUpperCase() === 'BARRIAL');
+      const ambitoNodo = obtenerAmbitoLibretaParaNodoActual(STATE.nodo);
+      const libreta = Array.isArray(STATE.domiciliosLibreta) ? STATE.domiciliosLibreta : [];
+      if (libreta.length === 0 || ambitoNodo !== 'BARRIAL') {
+        return barrialesDirectos;
+      }
+      const unif = mapearLibretaADomiciliosGuardadosLocal(libreta, guardados).filter(d => d.ambito === 'BARRIAL');
+      if (unif.length === 0) return barrialesDirectos;
+      const merged = [...unif];
+      const vistos = new Set(merged.map(d => `${String(d.domicilio_calle || '').toLowerCase()}|${String(d.domicilio_altura || '').toLowerCase()}`));
+      for (const b of barrialesDirectos) {
+        const k = `${String(b.domicilio_calle || '').toLowerCase()}|${String(b.domicilio_altura || '').toLowerCase()}`;
+        if (!vistos.has(k)) {
+          vistos.add(k);
+          merged.push(b);
+        }
+      }
+      return merged;
+    }
+
     function evaluarCoberturaBarrialCheckout(latOverride = null, lngOverride = null, subtotalOverride = null) {
       const helper = window.CoberturaBarrialHelper;
       const n = STATE.nodo || {};
@@ -10679,7 +11127,7 @@
         if (!modOk || !identOk) return false;
         if (w.modalidadElegida === 'ENVIO_BARRIAL') {
           if (!validarDomicilioEstructuradoWizard(w).ok) return false;
-          const barriales = (STATE.domiciliosGuardados || []).filter(d => d.ambito === 'BARRIAL');
+          const barriales = obtenerDomiciliosBarrialesUnificadosCheckout();
           if (barriales.length > 0 && w.modoDomicilioBarrial === 'LISTA' && STATE.nodo?.config_envio_barrial?.cobertura_efectiva_activa) {
             const domSel = barriales.find(d => d.id === w.domicilioSeleccionadoId) || barriales.find(d => d.es_default) || barriales[0];
             if (domSel && Number.isFinite(Number(domSel.latitud)) && Number.isFinite(Number(domSel.longitud)) && Number(domSel.latitud) !== 0) {
@@ -10756,11 +11204,14 @@
       const telNormObjPre = normalizarWhatsAppAr(telRawPre);
       const telPre = telNormObjPre.ok ? telNormObjPre.inputFormateado : telRawPre;
 
-      const libretaLocal = normalizarDomiciliosGuardadosLocal(idGuardada.domicilios_guardados, idGuardada);
-      STATE.domiciliosGuardados = libretaLocal;
       const libretaRelacional = Array.isArray(idGuardada.domicilios_libreta) ? idGuardada.domicilios_libreta : [];
       STATE.domiciliosLibreta = libretaRelacional;
-      const barrialesGuardados = libretaLocal.filter(d => d.ambito === 'BARRIAL');
+      const libretaLocalBase = normalizarDomiciliosGuardadosLocal(idGuardada.domicilios_guardados, idGuardada);
+      const libretaLocal = libretaRelacional.length > 0
+        ? mapearLibretaADomiciliosGuardadosLocal(libretaRelacional, libretaLocalBase)
+        : libretaLocalBase;
+      STATE.domiciliosGuardados = libretaLocal;
+      const barrialesGuardados = obtenerDomiciliosBarrialesUnificadosCheckout();
       const domBarrialActivo = barrialesGuardados.find(d => d.es_default) || barrialesGuardados[0] || null;
       const localesLibreta = libretaRelacional.filter(d =>
         d.ambito === 'LOCAL' &&
@@ -11658,6 +12109,17 @@
       } else if (key === 'mapa') {
         if (w.cotizandoRutaPin) motivo = 'Verificando zona de entrega...';
         else if (w.estadoMapaPin !== 'UBICACION_GUARDADA') motivo = 'Tocá "Usar mi ubicación actual" o mové el mapa hasta tu puerta.';
+        else if (w.modalidadElegida === 'ENVIO_BARRIAL' && STATE.nodo?.config_envio_barrial?.cobertura_efectiva_activa) {
+          const evMapMot = evaluarCoberturaBarrialCheckout();
+          if (!evMapMot.permitido || evMapMot.estado === 'FUERA_DE_ZONA') {
+            const capMot = obtenerCapacidadesEntregaTienda();
+            motivo = capMot.puedeRetiro
+              ? `Este punto quedó fuera de ${evMapMot.zona_nombre}. Mové el pin dentro del área verde o elegí Retiro ($0).`
+              : `Este punto quedó fuera de ${evMapMot.zona_nombre}. Mové el pin dentro del área verde para continuar.`;
+          } else {
+            motivo = 'Seleccioná tu ubicación o recorrido disponible para continuar.';
+          }
+        }
         else motivo = 'Seleccioná tu ubicación o recorrido disponible para continuar.';
       } else if (key === 'pago' || key === 'pago_confirmar') {
         motivo = 'Elegí un medio de pago para continuar.';
@@ -12151,7 +12613,8 @@
     }
 
     function seleccionarDomicilioBarrialCheckout(id) {
-      const dom = (STATE.domiciliosGuardados || []).find(d => d.id === id);
+      const dom = obtenerDomiciliosBarrialesUnificadosCheckout().find(d => d.id === id)
+        || (STATE.domiciliosGuardados || []).find(d => d.id === id);
       if (!dom) return;
       aplicarDomicilioBarrialAlWizard(dom);
       STATE.checkoutWiz.modoDomicilioBarrial = 'LISTA';
@@ -12159,7 +12622,8 @@
     }
 
     function editarDomicilioBarrialCheckout(id) {
-      const dom = (STATE.domiciliosGuardados || []).find(d => d.id === id);
+      const dom = obtenerDomiciliosBarrialesUnificadosCheckout().find(d => d.id === id)
+        || (STATE.domiciliosGuardados || []).find(d => d.id === id);
       if (!dom) return;
       aplicarDomicilioBarrialAlWizard(dom);
       STATE.checkoutWiz.modoDomicilioBarrial = 'EDITAR';
@@ -12192,7 +12656,7 @@
     }
 
     function volverAListaDomiciliosCheckout() {
-      const barriales = (STATE.domiciliosGuardados || []).filter(d => d.ambito === 'BARRIAL');
+      const barriales = obtenerDomiciliosBarrialesUnificadosCheckout();
       if (barriales.length === 0) return;
       const sel = barriales.find(d => d.id === STATE.checkoutWiz.domicilioSeleccionadoId)
         || barriales.find(d => d.es_default)
@@ -12311,16 +12775,19 @@
           reasonEl.textContent = 'Falta completar el número de altura o marcar "Sin número".';
         } else if (w.modalidadElegida === 'ENVIO_BARRIAL') {
           const val = validarDomicilioEstructuradoWizard(w);
-          const barriales = (STATE.domiciliosGuardados || []).filter(d => d.ambito === 'BARRIAL');
+          const barriales = obtenerDomiciliosBarrialesUnificadosCheckout();
           const domSel = (w.modoDomicilioBarrial === 'LISTA' && barriales.length > 0)
             ? (barriales.find(d => d.id === w.domicilioSeleccionadoId) || barriales.find(d => d.es_default) || barriales[0])
             : null;
           const evSel = (domSel && Number.isFinite(Number(domSel.latitud)) && Number(domSel.latitud) !== 0 && STATE.nodo?.config_envio_barrial?.cobertura_efectiva_activa)
             ? evaluarCoberturaBarrialCheckout(Number(domSel.latitud), Number(domSel.longitud))
             : null;
+          const capReason = obtenerCapacidadesEntregaTienda();
           reasonEl.style.display = 'block';
           reasonEl.textContent = (evSel && evSel.estado === 'FUERA_DE_ZONA')
-            ? 'La dirección elegida quedó fuera de la zona de reparto. Ajustá el pin en el mapa o elegí retiro.'
+            ? (capReason.puedeRetiro
+                ? 'La dirección elegida quedó fuera de la zona de reparto. Ajustá el pin en el mapa o elegí retiro.'
+                : 'La dirección elegida quedó fuera de la zona de reparto. Ajustá el pin dentro del área o cargá otra dirección.')
             : (val.error || 'Completá tu domicilio para continuar.');
         } else {
           reasonEl.style.display = 'none';
@@ -12404,13 +12871,32 @@
         Number.isFinite(Number(window._savedVecinoLng)) &&
         Number(window._savedVecinoLat) !== 0;
 
+      const cobBarrialActiva = w.modalidadElegida === 'ENVIO_BARRIAL' && Boolean(STATE.nodo?.config_envio_barrial?.cobertura_efectiva_activa);
+      const evMapUi = (pinGuardado && cobBarrialActiva) ? evaluarCoberturaBarrialCheckout() : null;
+      const fueraZonaMap = Boolean(evMapUi && (!evMapUi.permitido || evMapUi.estado === 'FUERA_DE_ZONA'));
+
       if (badgeEl) {
         badgeEl.style.display = pinGuardado ? 'inline-flex' : 'none';
+        if (pinGuardado) {
+          if (fueraZonaMap) {
+            badgeEl.style.background = '#fee2e2';
+            badgeEl.style.borderColor = '#ef4444';
+            badgeEl.style.color = '#991b1b';
+            badgeEl.textContent = '⚠️ Fuera de zona de entrega';
+          } else {
+            badgeEl.style.background = '#dcfce7';
+            badgeEl.style.borderColor = '#16a34a';
+            badgeEl.style.color = '#15803d';
+            badgeEl.textContent = 'Ubicación guardada';
+          }
+        }
       }
       if (chipEl) {
-        chipEl.className = pinGuardado ? 'chk-map-hint-chip ok' : 'chk-map-hint-chip';
+        chipEl.className = pinGuardado ? (fueraZonaMap ? 'chk-map-hint-chip error' : 'chk-map-hint-chip ok') : 'chk-map-hint-chip';
         const resumenGeo = String(window._savedVecinoPinResumenGeo || '').replace(/\blamda\b/gi, '').trim();
-        if (pinGuardado) {
+        if (pinGuardado && fueraZonaMap) {
+          chipEl.textContent = `⚠️ Fuera del área de reparto (${evMapUi.zona_nombre})`;
+        } else if (pinGuardado) {
           const inviteDrag = window._savedVecinoGpsOrigen === 'GEOCODER_CONFIRMADO_VECINO'
             ? ' · Arrastrá si querés afinar tu puerta'
             : '';
@@ -12422,18 +12908,20 @@
         }
       }
       if (dotEl) {
-        dotEl.className = pinGuardado ? 'chk-map-crosshair-dot' : 'chk-map-crosshair-dot pendiente';
+        dotEl.className = pinGuardado ? (fueraZonaMap ? 'chk-map-crosshair-dot error' : 'chk-map-crosshair-dot') : 'chk-map-crosshair-dot pendiente';
       }
       if (btnCont && w.pasoActualKey === 'mapa') {
         btnCont.disabled = !validarPasoCheckoutWizard('mapa');
-        if (w.modalidadElegida === 'ENVIO_BARRIAL' && STATE.nodo?.config_envio_barrial?.cobertura_efectiva_activa && pinGuardado) {
-          const evBtn = evaluarCoberturaBarrialCheckout();
-          if ((evBtn.estado === 'EN_ZONA_EXTENDIDA' || evBtn.estado === 'EN_CORREDOR_RUTA') && Number(evBtn.cargo_efectivo || 0) > 0) {
-            btnCont.textContent = `Continuar con envío (+${fmt(evBtn.cargo_efectivo)})`;
+        if (cobBarrialActiva && pinGuardado && evMapUi) {
+          if (fueraZonaMap) {
+            btnCont.textContent = 'Ubicación fuera de zona';
+          } else if ((evMapUi.estado === 'EN_ZONA_EXTENDIDA' || evMapUi.estado === 'EN_CORREDOR_RUTA') && Number(evMapUi.cargo_efectivo || 0) > 0) {
+            btnCont.textContent = `Continuar con envío (+${fmt(evMapUi.cargo_efectivo)})`;
           } else {
             btnCont.textContent = 'Continuar con esta ubicación';
           }
         }
+        actualizarMotivoFooterPasoCheckout('mapa');
       }
     }
 
@@ -12608,8 +13096,8 @@
             <div style="font-weight:900; font-size:0.9rem; margin-bottom:4px;">
               ${icoTienda('alert', '📍')} Ubicación fuera del área de reparto (${esc(ev.zona_nombre)})${distTxt ? ` · a ${esc(distTxt)}` : ''}
             </div>
-            <div style="font-weight:700; color:#991b1b;">
-              ${esc(ev.mensaje_personalizado || 'Esta entrega barrial aplica únicamente dentro de la zona sombreada. Podés reubicar el pin o elegir otra alternativa:')}
+              <div style="font-weight:700; color:#991b1b;">
+              ${esc(ev.mensaje_personalizado || (cap.puedeRetiro || cap.puedeEncomienda ? 'Esta entrega barrial aplica únicamente dentro de la zona sombreada. Podés reubicar el pin o elegir otra alternativa:' : 'Esta entrega aplica únicamente dentro de la zona sombreada. Podés reubicar el pin dentro del área verde o consultarnos por WhatsApp:'))}
             </div>
             <div style="display:flex; flex-wrap:wrap; gap:7px; margin-top:10px;">
               ${cap.puedeRetiro ? `
@@ -13356,14 +13844,26 @@
             actualizarEstadoGpsCheckoutUI();
           }
         }
+        const cobBarrialUi = (w.modalidadElegida === 'ENVIO_BARRIAL' && STATE.nodo?.config_envio_barrial?.cobertura_efectiva_activa)
+          ? evaluarCoberturaBarrialCheckout()
+          : null;
+        const fueraZonaGeo = Boolean(cobBarrialUi && (!cobBarrialUi.permitido || cobBarrialUi.estado === 'FUERA_DE_ZONA'));
         if (lista.length === 1 && resBox) {
-          resBox.innerHTML = `<div style="font-size:0.76rem; color:#15803d; font-weight:800;">📍 Centrado en: ${esc(primero.display_name)}. Ajustá el mapa si hace falta.</div>`;
+          resBox.innerHTML = fueraZonaGeo
+            ? `<div style="font-size:0.76rem; color:#991b1b; font-weight:800;">⚠️ Ubicado en ${esc(primero.display_name)}, pero quedó fuera de la zona de reparto (${esc(cobBarrialUi.zona_nombre)}).</div>`
+            : `<div style="font-size:0.76rem; color:#15803d; font-weight:800;">📍 Centrado en: ${esc(primero.display_name)}. Ajustá el mapa si hace falta.</div>`;
         } else if (resBox) {
           resBox.innerHTML = lista.slice(0, 4).map((item, idx) => `
             <button type="button" class="chk-map-search-opt" onclick="seleccionarResultadoGeoCheckoutVecino(${idx})">
               📍 ${esc(item.display_name || `${item.calle} ${item.altura}`)}
             </button>
           `).join('');
+        }
+        if (fueraZonaGeo) {
+          const slotFuera = document.getElementById('chk-mapa-ruta-slot');
+          if (slotFuera) {
+            try { slotFuera.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (_) {}
+          }
         }
       } catch (_) {
         if (resBox) {
@@ -13397,7 +13897,13 @@
       }
       const resBox = document.getElementById('chk-map-search-results');
       if (resBox) {
-        resBox.innerHTML = `<div style="font-size:0.76rem; color:#15803d; font-weight:800;">📍 Centrado en: ${esc(item.display_name)}. Mové el mapa para afinar tu puerta.</div>`;
+        const cobBarrialSel = (wGeo.modalidadElegida === 'ENVIO_BARRIAL' && STATE.nodo?.config_envio_barrial?.cobertura_efectiva_activa)
+          ? evaluarCoberturaBarrialCheckout()
+          : null;
+        const fueraSel = Boolean(cobBarrialSel && (!cobBarrialSel.permitido || cobBarrialSel.estado === 'FUERA_DE_ZONA'));
+        resBox.innerHTML = fueraSel
+          ? `<div style="font-size:0.76rem; color:#991b1b; font-weight:800;">⚠️ Ubicado en ${esc(item.display_name)}, pero quedó fuera de la zona de reparto (${esc(cobBarrialSel.zona_nombre)}).</div>`
+          : `<div style="font-size:0.76rem; color:#15803d; font-weight:800;">📍 Centrado en: ${esc(item.display_name)}. Mové el mapa para afinar tu puerta.</div>`;
       }
     }
 
@@ -13433,65 +13939,10 @@
         : null;
       const layersCob = [];
       if (cobBarrialCfg) {
-        const dibujarCapaZona = (zObj, optsEstilo) => {
-          if (!zObj || !zObj.geometria_valida) return null;
-          let layer = null;
-          if (zObj.tipo === 'POLIGONO' && Array.isArray(zObj.poligono) && zObj.poligono.length >= 3) {
-            const ring = zObj.poligono.map(p => [Number(p.lat), Number(p.lng)]).filter(([la, ln]) => Number.isFinite(la) && Number.isFinite(ln));
-            if (ring.length >= 3) layer = window.L.polygon(ring, optsEstilo).addTo(mapa);
-          } else if (zObj.centro && Number.isFinite(Number(zObj.radio_metros))) {
-            layer = window.L.circle([Number(zObj.centro.lat), Number(zObj.centro.lng)], { radius: Number(zObj.radio_metros), ...optsEstilo }).addTo(mapa);
-          }
-          if (layer && zObj.nombre) layer.bindTooltip(esc(zObj.nombre), { sticky: true });
-          return layer;
-        };
-        if (cobBarrialCfg.zona_extendida?.activa) {
-          const lExt = dibujarCapaZona(cobBarrialCfg.zona_extendida, {
-            color: cobBarrialCfg.zona_extendida.color || '#d97706',
-            weight: 2,
-            dashArray: '6,5',
-            opacity: 0.85,
-            fillColor: cobBarrialCfg.zona_extendida.color || '#f59e0b',
-            fillOpacity: 0.1
-          });
-          if (lExt) layersCob.push(lExt);
+        const resDib = dibujarCapasCoberturaBarrialEnMapa(mapa, cobBarrialCfg);
+        if (resDib && Array.isArray(resDib.layers) && resDib.layers.length > 0) {
+          layersCob.push(...resDib.layers);
         }
-        const lBase = dibujarCapaZona(cobBarrialCfg.zona_base, {
-          color: cobBarrialCfg.zona_base.color || '#15803d',
-          weight: 2.5,
-          opacity: 0.88,
-          fillColor: cobBarrialCfg.zona_base.color || '#16a34a',
-          fillOpacity: 0.15
-        });
-        if (lBase) layersCob.push(lBase);
-        (cobBarrialCfg.corredores_ruta || []).forEach((cor) => {
-          if (!cor || !cor.activa || !cor.geometria_valida || !Array.isArray(cor.waypoints) || cor.waypoints.length < 2) return;
-          const colCor = cor.color || '#0284c7';
-          const bufPts = window.GeoPoligonoHelper
-            ? window.GeoPoligonoHelper.generarPoligonoBufferDeCamino(cor.waypoints, cor.ancho_metros)
-            : [];
-          const tipCor = cor.nombre
-            ? `${cor.nombre} (±${window.CoberturaBarrialHelper ? window.CoberturaBarrialHelper.formatearDistanciaHumana(cor.ancho_metros) : `${cor.ancho_metros} m`})`
-            : 'Ruta de paso';
-          if (bufPts.length >= 3) {
-            const lBuf = window.L.polygon(bufPts.map(p => [Number(p.lat), Number(p.lng)]), {
-              color: colCor,
-              weight: 2,
-              opacity: 0.85,
-              fillColor: colCor,
-              fillOpacity: 0.14
-            }).addTo(mapa);
-            lBuf.bindTooltip(esc(tipCor), { sticky: true });
-            layersCob.push(lBuf);
-          }
-          const lLine = window.L.polyline(cor.waypoints.map(p => [Number(p.lat), Number(p.lng)]), {
-            color: '#0369a1',
-            weight: 2.5,
-            dashArray: '6,5',
-            opacity: 0.9
-          }).addTo(mapa);
-          layersCob.push(lLine);
-        });
       }
 
       const poligonosCob = (esLocalLamdaMap && !esModoCapturaAbiertaTienda())
@@ -14273,7 +14724,7 @@
           `}
 
           ${w.modalidadElegida === 'ENVIO_BARRIAL' ? (() => {
-            const barrialesLibreta = (STATE.domiciliosGuardados || []).filter(d => d.ambito === 'BARRIAL');
+            const barrialesLibreta = obtenerDomiciliosBarrialesUnificadosCheckout();
             const mostrarListaDom = barrialesLibreta.length > 0 && w.modoDomicilioBarrial === 'LISTA';
             if (mostrarListaDom) {
               return `
@@ -14292,17 +14743,20 @@
                       const evDomCard = (tienePinDom && STATE.nodo?.config_envio_barrial?.cobertura_efectiva_activa)
                         ? evaluarCoberturaBarrialCheckout(Number(dom.latitud), Number(dom.longitud))
                         : null;
-                      const badgeCobHtml = evDomCard
-                        ? (evDomCard.estado === 'EN_ZONA_BASE'
-                            ? `<span data-testid="chk-addr-cob-${esc(dom.id)}" style="font-size:0.68rem; font-weight:800; padding:2px 7px; border-radius:999px; background:#dcfce7; color:#166534;">✓ En zona</span>`
-                            : (evDomCard.estado === 'EN_CORREDOR_RUTA'
-                                ? `<span data-testid="chk-addr-cob-${esc(dom.id)}" style="font-size:0.68rem; font-weight:800; padding:2px 7px; border-radius:999px; background:#e0f2fe; color:#0369a1;">🛣️ Ruta ${Number(evDomCard.cargo_efectivo || 0) > 0 ? `+${fmt(evDomCard.cargo_efectivo)}` : 'sin cargo'}</span>`
-                                : (evDomCard.estado === 'EN_ZONA_EXTENDIDA'
-                                    ? `<span data-testid="chk-addr-cob-${esc(dom.id)}" style="font-size:0.68rem; font-weight:800; padding:2px 7px; border-radius:999px; background:#fef3c7; color:#92400e;">Alrededores ${Number(evDomCard.cargo_efectivo || 0) > 0 ? `+${fmt(evDomCard.cargo_efectivo)}` : 'bonif.'}</span>`
-                                    : `<span data-testid="chk-addr-cob-${esc(dom.id)}" style="font-size:0.68rem; font-weight:800; padding:2px 7px; border-radius:999px; background:#fee2e2; color:#991b1b;">Fuera de zona</span>`)))
-                        : '';
+                      const esFueraDom = Boolean(evDomCard && (!evDomCard.permitido || evDomCard.estado === 'FUERA_DE_ZONA'));
+                      const badgeCobHtml = !tienePinDom
+                        ? `<span class="dom-cob-badge sin-pin" data-testid="chk-addr-cob-${esc(dom.id)}">📍 Falta ubicar en el mapa</span>`
+                        : (evDomCard
+                            ? (evDomCard.estado === 'EN_ZONA_BASE'
+                                ? `<span class="dom-cob-badge ok" data-testid="chk-addr-cob-${esc(dom.id)}">✓ En zona</span>`
+                                : (evDomCard.estado === 'EN_CORREDOR_RUTA'
+                                    ? `<span class="dom-cob-badge ruta" data-testid="chk-addr-cob-${esc(dom.id)}">🛣️ Ruta ${Number(evDomCard.cargo_efectivo || 0) > 0 ? `+${fmt(evDomCard.cargo_efectivo)}` : 'sin cargo'}</span>`
+                                    : (evDomCard.estado === 'EN_ZONA_EXTENDIDA'
+                                        ? `<span class="dom-cob-badge ext" data-testid="chk-addr-cob-${esc(dom.id)}">Alrededores ${Number(evDomCard.cargo_efectivo || 0) > 0 ? `+${fmt(evDomCard.cargo_efectivo)}` : 'bonif.'}</span>`
+                                        : `<span class="dom-cob-badge fuera" data-testid="chk-addr-cob-${esc(dom.id)}">⚠️ Fuera de zona</span>`)))
+                            : '');
                       return `
-                        <div class="chk-addr-card ${seleccionado ? 'active' : ''}" data-testid="chk-addr-card-${esc(dom.id)}"
+                        <div class="chk-addr-card ${seleccionado ? 'active' : ''} ${esFueraDom ? 'is-out-of-zone' : ''}" data-testid="chk-addr-card-${esc(dom.id)}"
                           onclick="seleccionarDomicilioBarrialCheckout('${esc(dom.id)}')" style="cursor:pointer;">
                           <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
                             <div style="min-width:0;">
@@ -14337,24 +14791,57 @@
                   ${(() => {
                     if (!STATE.nodo?.config_envio_barrial?.cobertura_efectiva_activa) return '';
                     const domAct = barrialesLibreta.find(d => d.id === w.domicilioSeleccionadoId) || barrialesLibreta.find(d => d.es_default) || barrialesLibreta[0];
-                    if (!domAct || !Number.isFinite(Number(domAct.latitud)) || Number(domAct.latitud) === 0) return '';
+                    if (!domAct) return '';
+                    const tienePinAct = Number.isFinite(Number(domAct.latitud)) && Number.isFinite(Number(domAct.longitud)) && Number(domAct.latitud) !== 0;
+                    if (!tienePinAct) {
+                      return `
+                        <div data-testid="chk-libreta-sin-pin-alerta" style="margin-top:10px; padding:11px 13px; border-radius:12px; background:#fffbeb; border:1.5px solid #fcd34d; color:#92400e; font-size:0.81rem; line-height:1.4; font-weight:700;">
+                          📍 Esta dirección todavía no tiene punto marcado en el mapa. Tocá <strong>"Continuar"</strong> para ubicar tu puerta y validar la cobertura de entrega.
+                        </div>
+                      `;
+                    }
                     const evAct = evaluarCoberturaBarrialCheckout(Number(domAct.latitud), Number(domAct.longitud));
                     if (evAct.permitido && evAct.estado !== 'FUERA_DE_ZONA') return '';
                     const capLib = obtenerCapacidadesEntregaTienda();
+                    const waGestorLib = String(STATE.nodo?.whatsapp_tienda_efectivo || STATE.nodo?.gestor_telefono || '').replace(/\D+/g, '');
+                    const waLinkLib = waGestorLib
+                      ? `https://wa.me/${waGestorLib.startsWith('54') ? waGestorLib : '549' + waGestorLib}?text=${encodeURIComponent(`Hola! Estoy armando un pedido en ${STATE.nodo?.nombre_marca || 'la tienda'} y mi dirección guardada quedó fuera de la zona de reparto (${evAct.zona_nombre}).`)}`
+                      : '';
+                    const msgExtra = capLib.puedeRetiro
+                      ? 'Ajustá la ubicación en el mapa, cargá otra dirección dentro del área o elegí retiro presencial.'
+                      : (capLib.puedeEncomienda
+                          ? 'Ajustá la ubicación en el mapa, cargá otra dirección dentro del área o elegí envío por correo.'
+                          : 'Este reparto aplica solo dentro de la zona sombreada. Ajustá la ubicación en el mapa o cargá otra dirección.');
                     return `
                       <div data-testid="chk-libreta-fuera-zona-alerta" style="margin-top:10px; padding:12px 13px; border-radius:12px; background:#fef2f2; border:1.5px solid #fca5a5; color:#991b1b; font-size:0.81rem; line-height:1.4;">
-                        <div style="font-weight:900; margin-bottom:4px;">Esta dirección guardada quedó fuera de ${esc(evAct.zona_nombre)}</div>
-                        <div style="font-weight:700;">Ajustá la ubicación en el mapa, agregá otra dirección dentro del área o elegí retiro presencial.</div>
+                        <div style="font-weight:900; margin-bottom:4px;">⚠️ Esta dirección guardada quedó fuera de ${esc(evAct.zona_nombre)}</div>
+                        <div style="font-weight:700;">${esc(evAct.mensaje_personalizado || msgExtra)}</div>
                         <div style="display:flex; flex-wrap:wrap; gap:7px; margin-top:8px;">
-                          <button type="button" onclick="irAMapaAjustarDomicilioBarrialCheckout()"
+                          <button type="button" data-testid="chk-libreta-btn-reubicar" onclick="irAMapaAjustarDomicilioBarrialCheckout()"
                             style="padding:7px 11px; border-radius:9px; border:none; background:#0f172a; color:#ffffff; font-family:inherit; font-weight:800; font-size:0.78rem; cursor:pointer;">
                             Ajustar pin en el mapa
                           </button>
+                          <button type="button" data-testid="chk-libreta-btn-otra-dir" onclick="nuevoDomicilioBarrialCheckout()"
+                            style="padding:7px 11px; border-radius:9px; border:1px solid #fca5a5; background:#ffffff; color:#991b1b; font-family:inherit; font-weight:800; font-size:0.78rem; cursor:pointer;">
+                            + Cargar otra dirección
+                          </button>
                           ${capLib.puedeRetiro ? `
-                            <button type="button" onclick="cambiarModalidadDesdeFueraZonaCheckout('RETIRO_NODO')"
+                            <button type="button" data-testid="chk-libreta-btn-retiro" onclick="cambiarModalidadDesdeFueraZonaCheckout('RETIRO_NODO')"
                               style="padding:7px 11px; border-radius:9px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:800; font-size:0.78rem; cursor:pointer;">
                               Cambiar a Retiro ($0)
                             </button>
+                          ` : ''}
+                          ${capLib.puedeEncomienda ? `
+                            <button type="button" data-testid="chk-libreta-btn-correo" onclick="cambiarModalidadDesdeFueraZonaCheckout('PAQUETERIA_DOMICILIO')"
+                              style="padding:7px 11px; border-radius:9px; border:1px solid #b91c1c; background:#ffffff; color:#991b1b; font-family:inherit; font-weight:800; font-size:0.78rem; cursor:pointer;">
+                              Cambiar a Correo / Logística
+                            </button>
+                          ` : ''}
+                          ${waLinkLib ? `
+                            <a href="${waLinkLib}" target="_blank" rel="noopener"
+                              style="display:inline-flex; align-items:center; padding:7px 11px; border-radius:9px; background:#15803d; color:#ffffff; font-weight:800; font-size:0.78rem; text-decoration:none;">
+                              Consultar por WhatsApp
+                            </a>
                           ` : ''}
                         </div>
                       </div>
@@ -14967,6 +15454,11 @@
       } else {
         if (!validarPasoCheckoutWizard('datos_entrega')) {
           w.pasoActualKey = 'datos_entrega';
+          renderContenidoModalCheckout();
+          return;
+        }
+        if (STATE.modalidadEntrega === 'ENVIO_BARRIAL' && !validarPasoCheckoutWizard('mapa')) {
+          w.pasoActualKey = 'mapa';
           renderContenidoModalCheckout();
           return;
         }
@@ -15625,6 +16117,7 @@
           : 'CASA';
         res.push({
           id,
+          domicilio_vecino_id: d.domicilio_vecino_id ? Number(d.domicilio_vecino_id) : null,
           ambito,
           etiqueta: String(d.etiqueta || (tipoDom === 'DEPTO' ? 'Depto' : (tipoDom === 'LOCAL' ? 'Local' : 'Casa'))).trim().slice(0, 40),
           es_default: Boolean(d.es_default),
@@ -15643,7 +16136,8 @@
           provincia_codigo: ambito === 'POSTAL' ? String(d.provincia_codigo || '').trim() : '',
           provincia_nombre: ambito === 'POSTAL' ? String(d.provincia_nombre || '').trim() : '',
           localidad_postal: ambito === 'POSTAL' ? String(d.localidad_postal || d.localidad_nombre || '').trim() : '',
-          sucursal_postal: ambito === 'POSTAL' ? String(d.sucursal_postal || '').trim() : ''
+          sucursal_postal: ambito === 'POSTAL' ? String(d.sucursal_postal || '').trim() : '',
+          cobertura_barrial: d.cobertura_barrial || null
         });
       }
 
@@ -15730,9 +16224,11 @@
         });
         const data = await resp.json().catch(() => ({}));
         if (resp.ok && data.ok && Array.isArray(data.domicilios)) {
+          const mapeados = mapearLibretaADomiciliosGuardadosLocal(data.domicilios, STATE.domiciliosGuardados);
           guardarIdentidadVecinoLocal({
             portal_token: tok,
-            domicilios_libreta: data.domicilios
+            domicilios_libreta: data.domicilios,
+            domicilios_guardados: mapeados
           }, sClean);
           return data.domicilios;
         }
@@ -18523,14 +19019,18 @@
             <div class="mc-libreta-list">
               ${lista.map(d => {
                 const cardFmt = formatearTarjetaDomicilioLibretaUi(d);
+                const evCobMc = evaluarCoberturaDomicilioUi(d);
+                const esFueraMc = Boolean(evCobMc.tienePin && evCobMc.restringido && (!evCobMc.permitido || evCobMc.estado === 'FUERA_DE_ZONA'));
                 return `
-                  <div class="mc-libreta-item ${d.es_predeterminado ? 'is-default' : ''}" data-testid="mc-libreta-card-${d.id}">
+                  <div class="mc-libreta-item ${d.es_predeterminado ? 'is-default' : ''} ${esFueraMc ? 'is-out-of-zone' : ''}" data-testid="mc-libreta-card-${d.id}">
                     <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
                       <div style="min-width:0; flex:1;">
                         <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
                           <span style="font-size:0.96rem; font-weight:900; color:var(--text);">${esc(cardFmt.tituloCompleto)}</span>
                           ${d.es_predeterminado ? '<span class="libreta-dom-badge-def">⭐ Predeterminada</span>' : ''}
+                          ${renderBadgeCoberturaDomicilioHtml(d, { mostrarNotaFuera: false, testIdPrefix: 'mc-libreta-cob' })}
                         </div>
+                        ${esFueraMc ? `<div style="font-size:0.75rem; font-weight:800; color:#991b1b; margin-top:4px;">No disponible para envío a domicilio${STATE.nodo?.permitir_retiro_nodo ? ' · Podés usar Retiro en punto ($0).' : ''}</div>` : (!evCobMc.tienePin ? `<div style="font-size:0.75rem; font-weight:800; color:#92400e; margin-top:4px;">Tocá "Editar" para marcar tu puerta en el mapa y validar cobertura.</div>` : '')}
                         ${cardFmt.subtitulo ? `
                           <div style="font-size:0.83rem; font-weight:700; color:var(--muted); margin-top:4px; line-height:1.35;">
                             ${esc(cardFmt.subtitulo)}
@@ -18778,14 +19278,18 @@
             <div class="mc-libreta-list" data-testid="modal-libreta-lista">
               ${lista.map(d => {
                 const cardFmt = formatearTarjetaDomicilioLibretaUi(d);
+                const evCobModal = evaluarCoberturaDomicilioUi(d);
+                const esFueraModal = Boolean(evCobModal.tienePin && evCobModal.restringido && (!evCobModal.permitido || evCobModal.estado === 'FUERA_DE_ZONA'));
                 return `
-                  <div class="mc-libreta-item ${d.es_predeterminado ? 'is-default' : ''}" data-testid="modal-libreta-card-${d.id}">
+                  <div class="mc-libreta-item ${d.es_predeterminado ? 'is-default' : ''} ${esFueraModal ? 'is-out-of-zone' : ''}" data-testid="modal-libreta-card-${d.id}">
                     <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
                       <div style="min-width:0; flex:1;">
                         <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
                           <span style="font-size:0.96rem; font-weight:900; color:var(--text);">${esc(cardFmt.tituloCompleto)}</span>
                           ${d.es_predeterminado ? '<span class="libreta-dom-badge-def">⭐ Predeterminada</span>' : ''}
+                          ${renderBadgeCoberturaDomicilioHtml(d, { mostrarNotaFuera: false, testIdPrefix: 'modal-libreta-cob' })}
                         </div>
+                        ${esFueraModal ? `<div style="font-size:0.75rem; font-weight:800; color:#991b1b; margin-top:4px;">No disponible para envío a domicilio${STATE.nodo?.permitir_retiro_nodo ? ' · Podés usar Retiro en punto ($0).' : ''}</div>` : (!evCobModal.tienePin ? `<div style="font-size:0.75rem; font-weight:800; color:#92400e; margin-top:4px;">Tocá "Editar" para marcar tu puerta en el mapa y validar cobertura.</div>` : '')}
                         ${cardFmt.subtitulo ? `
                           <div style="font-size:0.83rem; font-weight:700; color:var(--muted); margin-top:4px; line-height:1.35;">
                             ${esc(cardFmt.subtitulo)}
@@ -18953,6 +19457,11 @@
       const st = CAMBIAR_ENTREGA_STATE;
       const ped = STATE.seguimientoActivoPayload?.pedido || {};
       const lista = Array.isArray(STATE.domiciliosLibreta) ? STATE.domiciliosLibreta : [];
+      const esPedidoBarrial = !ped.envio_postal && String(ped.modalidad_entrega || '').toUpperCase() === 'ENVIO_BARRIAL';
+      const cobActivaPed = esPedidoBarrial && Boolean(STATE.nodo?.config_envio_barrial?.cobertura_efectiva_activa);
+      const domSelCamb = st.domicilioId ? lista.find(d => Number(d.id) === Number(st.domicilioId)) : null;
+      const evSelCamb = (cobActivaPed && domSelCamb) ? evaluarCoberturaDomicilioUi(domSelCamb) : null;
+      const bloqueoCobCamb = Boolean(evSelCamb && (!evSelCamb.tienePin || !evSelCamb.permitido || evSelCamb.estado === 'FUERA_DE_ZONA'));
       const horasOpts = (window.FranjaHorariaHelper && Array.isArray(window.FranjaHorariaHelper.OPCIONES_HORA_30MIN))
         ? window.FranjaHorariaHelper.OPCIONES_HORA_30MIN
         : ['08:00', '08:30', '09:00', '09:30', '10:00', '10:30', '11:00', '11:30', '12:00', '12:30', '13:00', '13:30', '14:00', '14:30', '15:00', '15:30', '16:00', '16:30', '17:00', '17:30', '18:00', '18:30', '19:00', '19:30', '20:00'];
@@ -18994,12 +19503,15 @@
               ${lista.map(d => {
                 const act = Number(d.id) === Number(st.domicilioId);
                 const fmtD = formatearTarjetaDomicilioLibretaUi(d);
+                const evDomCamb = cobActivaPed ? evaluarCoberturaDomicilioUi(d) : null;
+                const fueraCamb = Boolean(evDomCamb && (!evDomCamb.tienePin || !evDomCamb.permitido || evDomCamb.estado === 'FUERA_DE_ZONA'));
                 return `
-                  <div class="libreta-dom-card ${act ? 'active' : ''}" data-testid="modal-cambiar-card-${d.id}"
+                  <div class="libreta-dom-card ${act ? 'active' : ''} ${fueraCamb ? 'is-out-of-zone' : ''}" data-testid="modal-cambiar-card-${d.id}"
                     onclick="seleccionarDomicilioCambiarEntrega(${d.id})">
                     <div class="libreta-dom-title">
                       <span>${esc(fmtD.tituloCompleto)}</span>
                       ${d.es_predeterminado ? '<span class="libreta-dom-badge-def">⭐ Predeterminada</span>' : ''}
+                      ${renderBadgeCoberturaDomicilioHtml(d, { mostrarNotaFuera: false, testIdPrefix: 'modal-cambiar-cob' })}
                     </div>
                     ${fmtD.subtitulo ? `<div style="font-size:0.8rem; color:var(--muted); font-weight:700; margin-top:3px;">${esc(fmtD.subtitulo)}</div>` : ''}
                     ${fmtD.franja ? `<div class="libreta-dom-franja" style="margin-top:5px;">🕒 ${esc(fmtD.franja)}</div>` : ''}
@@ -19009,6 +19521,14 @@
             </div>
           `}
         </div>
+
+        ${bloqueoCobCamb ? `
+          <div data-testid="modal-cambiar-fuera-zona-alerta" style="margin-bottom:10px; padding:10px 12px; border-radius:10px; background:#fef2f2; border:1.5px solid #fca5a5; color:#991b1b; font-size:0.81rem; font-weight:800; line-height:1.4;">
+            ${!evSelCamb.tienePin
+              ? '📍 Esta dirección no tiene punto marcado en el mapa. Editala primero en "Mis direcciones" o agregá una nueva.'
+              : `⚠️ La dirección elegida quedó fuera de la zona de reparto (${esc(evSelCamb.zona_nombre)}). Elegí otra dirección dentro del área o cargá una nueva.`}
+          </div>
+        ` : ''}
 
         <div class="chk-field-lg" style="margin-bottom:12px;">
           <label style="font-size:0.84rem;">Horario de entrega para este pedido</label>
@@ -19051,9 +19571,9 @@
             Cancelar
           </button>
           <button type="button" id="modal-cambiar-btn-guardar" data-testid="modal-cambiar-btn-guardar"
-            ${st.guardando ? 'disabled' : ''}
+            ${(st.guardando || bloqueoCobCamb) ? 'disabled' : ''}
             onclick="guardarCambioEntregaPedidoTienda()"
-            style="flex:1; padding:11px 14px; border-radius:11px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.9rem; cursor:pointer;">
+            style="flex:1; padding:11px 14px; border-radius:11px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-weight:900; font-size:0.9rem; cursor:pointer; ${(st.guardando || bloqueoCobCamb) ? 'opacity:0.5; cursor:not-allowed;' : ''}">
             ${st.guardando ? 'Guardando...' : 'Guardar dirección y horario'}
           </button>
         </div>
@@ -19079,6 +19599,24 @@
         st.errorMsg = 'Seleccioná una dirección de tu libreta o un rango horario.';
         renderContenidoModalCambiarEntregaPedido();
         return;
+      }
+      const pedCamb = STATE.seguimientoActivoPayload?.pedido || {};
+      const esBarrialCamb = !pedCamb.envio_postal && String(pedCamb.modalidad_entrega || '').toUpperCase() === 'ENVIO_BARRIAL';
+      if (st.domicilioId && esBarrialCamb && STATE.nodo?.config_envio_barrial?.cobertura_efectiva_activa) {
+        const domSel = (STATE.domiciliosLibreta || []).find(d => Number(d.id) === Number(st.domicilioId));
+        if (domSel) {
+          const evCamb = evaluarCoberturaDomicilioUi(domSel);
+          if (!evCamb.tienePin) {
+            st.errorMsg = 'Esta dirección no tiene punto marcado en el mapa. Editala primero en "Mis direcciones".';
+            renderContenidoModalCambiarEntregaPedido();
+            return;
+          }
+          if (!evCamb.permitido || evCamb.estado === 'FUERA_DE_ZONA') {
+            st.errorMsg = `La dirección elegida quedó fuera de la zona de reparto (${evCamb.zona_nombre}). Elegí otra dentro del área.`;
+            renderContenidoModalCambiarEntregaPedido();
+            return;
+          }
+        }
       }
 
       st.guardando = true;
@@ -19123,6 +19661,7 @@
 
     const MC_LIBRETA_EDITOR_STATE = {
       domicilioId: null,
+      ambitoOriginal: '',
       icono: 'CASA',
       aliasOtro: '',
       calle: '',
@@ -19146,6 +19685,7 @@
         try { window._mcLibretaLeafletMap.remove(); } catch (_) {}
         window._mcLibretaLeafletMap = null;
       }
+      window._mcLibretaCoberturaBounds = null;
     }
 
     function cerrarEditorDireccionMiCuenta() {
@@ -19165,7 +19705,9 @@
       const dom = domId ? lista.find(d => Number(d.id) === Number(domId)) : null;
 
       if (dom) {
+        const tienePinEd = dom.latitud != null && dom.longitud != null && Number(dom.latitud) !== 0 && Number(dom.longitud) !== 0;
         MC_LIBRETA_EDITOR_STATE.domicilioId = Number(dom.id);
+        MC_LIBRETA_EDITOR_STATE.ambitoOriginal = String(dom.ambito || '').toUpperCase();
         MC_LIBRETA_EDITOR_STATE.icono = dom.icono || 'CASA';
         MC_LIBRETA_EDITOR_STATE.aliasOtro = dom.icono === 'OTRO' ? (dom.alias || '') : '';
         MC_LIBRETA_EDITOR_STATE.calle = dom.calle || '';
@@ -19174,8 +19716,8 @@
         MC_LIBRETA_EDITOR_STATE.localidad = dom.localidad || 'La Plata';
         MC_LIBRETA_EDITOR_STATE.pisoDepto = dom.piso_depto || '';
         MC_LIBRETA_EDITOR_STATE.referencia = dom.referencia || '';
-        MC_LIBRETA_EDITOR_STATE.lat = dom.latitud != null ? Number(dom.latitud) : null;
-        MC_LIBRETA_EDITOR_STATE.lng = dom.longitud != null ? Number(dom.longitud) : null;
+        MC_LIBRETA_EDITOR_STATE.lat = tienePinEd ? Number(dom.latitud) : null;
+        MC_LIBRETA_EDITOR_STATE.lng = tienePinEd ? Number(dom.longitud) : null;
         MC_LIBRETA_EDITOR_STATE.gpsOrigen = dom.gps_origen || 'VECINO_PIN_MAPA';
         MC_LIBRETA_EDITOR_STATE.franjaCodigo = dom.franja_codigo || '';
         MC_LIBRETA_EDITOR_STATE.franjaDesde = dom.franja_desde || '09:00';
@@ -19184,7 +19726,12 @@
       } else {
         const yaCasa = lista.some(d => String(d.icono || '').toUpperCase() === 'CASA');
         const nodoRef = STATE.miCuentaData?.nodo || STATE.nodo || {};
+        const cfgCobRef = window.CoberturaBarrialHelper && nodoRef?.config_envio_barrial
+          ? window.CoberturaBarrialHelper.normalizarConfigEnvioBarrial(nodoRef.config_envio_barrial, nodoRef)
+          : null;
+        const cenZona = cfgCobRef?.zona_base?.centro;
         MC_LIBRETA_EDITOR_STATE.domicilioId = null;
+        MC_LIBRETA_EDITOR_STATE.ambitoOriginal = obtenerAmbitoLibretaParaNodoActual(nodoRef);
         MC_LIBRETA_EDITOR_STATE.icono = yaCasa ? 'TRABAJO' : 'CASA';
         MC_LIBRETA_EDITOR_STATE.aliasOtro = '';
         MC_LIBRETA_EDITOR_STATE.calle = '';
@@ -19193,8 +19740,8 @@
         MC_LIBRETA_EDITOR_STATE.localidad = 'La Plata';
         MC_LIBRETA_EDITOR_STATE.pisoDepto = '';
         MC_LIBRETA_EDITOR_STATE.referencia = '';
-        MC_LIBRETA_EDITOR_STATE.lat = nodoRef.zona_centro_lat != null ? Number(nodoRef.zona_centro_lat) : -34.9205;
-        MC_LIBRETA_EDITOR_STATE.lng = nodoRef.zona_centro_lng != null ? Number(nodoRef.zona_centro_lng) : -57.9536;
+        MC_LIBRETA_EDITOR_STATE.lat = cenZona?.lat != null ? Number(cenZona.lat) : (nodoRef.zona_centro_lat != null ? Number(nodoRef.zona_centro_lat) : -34.9205);
+        MC_LIBRETA_EDITOR_STATE.lng = cenZona?.lng != null ? Number(cenZona.lng) : (nodoRef.zona_centro_lng != null ? Number(nodoRef.zona_centro_lng) : -57.9536);
         MC_LIBRETA_EDITOR_STATE.gpsOrigen = 'VECINO_PIN_MAPA';
         MC_LIBRETA_EDITOR_STATE.franjaCodigo = '';
         MC_LIBRETA_EDITOR_STATE.franjaDesde = '09:00';
@@ -19290,7 +19837,7 @@
           </span>
         </div>
 
-        <div class="mc-editor-map-box" style="margin-bottom:12px;">
+        <div class="mc-editor-map-box" style="margin-bottom:8px;">
           <div id="mc-libreta-leaflet-map"></div>
           <div class="chk-map-crosshair" aria-hidden="true">
             <svg width="30" height="38" viewBox="0 0 34 42" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -19299,6 +19846,7 @@
             </svg>
           </div>
         </div>
+        <div id="mc-ed-cobertura-banner" data-testid="mc-ed-cobertura-banner" style="display:none; margin-bottom:12px;"></div>
 
         <div class="chk-field-lg" style="margin-bottom:10px;">
           <label style="font-size:0.84rem;">¿Cómo se llama este lugar?</label>
@@ -19434,25 +19982,173 @@
     }
     window.seleccionarFranjaEditorLibretaMc = seleccionarFranjaEditorLibretaMc;
 
+    function centrarMapaEnZonaEditorLibretaMc() {
+      const mapa = window._mcLibretaLeafletMap;
+      if (!mapa) return;
+      const bounds = window._mcLibretaCoberturaBounds || calcularBoundsCoberturaBarrialCheckout();
+      if (bounds && bounds.isValid()) {
+        try { mapa.invalidateSize(); } catch (_) {}
+        mapa.fitBounds(bounds, { padding: [22, 22], maxZoom: 15, animate: false });
+        const c = mapa.getCenter();
+        if (c) {
+          MC_LIBRETA_EDITOR_STATE.lat = Number(c.lat.toFixed(7));
+          MC_LIBRETA_EDITOR_STATE.lng = Number(c.lng.toFixed(7));
+          MC_LIBRETA_EDITOR_STATE.gpsOrigen = 'VECINO_PIN_MAPA';
+        }
+        actualizarBannerCoberturaEditorLibretaMc();
+      }
+    }
+    window.centrarMapaEnZonaEditorLibretaMc = centrarMapaEnZonaEditorLibretaMc;
+
+    function actualizarBannerCoberturaEditorLibretaMc() {
+      const st = MC_LIBRETA_EDITOR_STATE;
+      const badgeEl = document.getElementById('mc-ed-pin-badge');
+      const bannerEl = document.getElementById('mc-ed-cobertura-banner');
+      const btnGuardar = document.getElementById('mc-ed-btn-guardar');
+      const cobActiva = Boolean(STATE.nodo?.config_envio_barrial?.cobertura_efectiva_activa);
+      const tienePin = st.lat != null && st.lng != null && Number.isFinite(Number(st.lat)) && Number.isFinite(Number(st.lng)) && Number(st.lat) !== 0;
+
+      if (!cobActiva) {
+        if (badgeEl) {
+          badgeEl.style.color = tienePin ? '#15803d' : '#92400e';
+          badgeEl.textContent = tienePin ? '✓ Ubicación marcada en mapa' : 'Mové el mapa hasta tu puerta';
+        }
+        if (bannerEl) {
+          bannerEl.style.display = 'none';
+          bannerEl.innerHTML = '';
+        }
+        if (btnGuardar && !st.guardando) {
+          btnGuardar.textContent = st.domicilioId ? 'Guardar cambios' : 'Guardar dirección';
+        }
+        return;
+      }
+
+      if (!tienePin) {
+        if (badgeEl) {
+          badgeEl.style.color = '#92400e';
+          badgeEl.textContent = '📍 Falta marcar tu puerta en el mapa';
+        }
+        if (bannerEl) {
+          bannerEl.style.display = 'block';
+          bannerEl.innerHTML = `
+            <div style="padding:10px 12px; border-radius:11px; background:#fffbeb; border:1.5px solid #fcd34d; color:#92400e; font-size:0.8rem; font-weight:700; line-height:1.4;">
+              Mové el mapa o buscá tu calle arriba para marcar la ubicación exacta dentro de la zona de entrega.
+            </div>
+          `;
+        }
+        return;
+      }
+
+      const ev = evaluarCoberturaBarrialCheckout(Number(st.lat), Number(st.lng), 0);
+      const distTxt = (ev.distancia_centro_metros && window.CoberturaBarrialHelper)
+        ? window.CoberturaBarrialHelper.formatearDistanciaHumana(ev.distancia_centro_metros)
+        : '';
+      const nombreMarca = String(STATE.nodo?.nombre_marca || 'la tienda').trim();
+
+      if (!ev.permitido || ev.estado === 'FUERA_DE_ZONA') {
+        if (badgeEl) {
+          badgeEl.style.color = '#991b1b';
+          badgeEl.textContent = '⚠️ Fuera de zona de entrega';
+        }
+        if (bannerEl) {
+          bannerEl.style.display = 'block';
+          const notaRetiro = STATE.nodo?.permitir_retiro_nodo
+            ? ' Podrás elegir retiro en punto sin cargo ($0).'
+            : '';
+          bannerEl.innerHTML = `
+            <div data-testid="mc-ed-fuera-zona-alerta" style="padding:11px 12px; border-radius:12px; background:#fef2f2; border:1.5px solid #fca5a5; color:#991b1b; font-size:0.8rem; line-height:1.42;">
+              <div style="font-weight:900; margin-bottom:3px;">⚠️ Esta ubicación está fuera de la zona de entrega de ${esc(nombreMarca)} (${esc(ev.zona_nombre)})${distTxt ? ` · a ${esc(distTxt)}` : ''}</div>
+              <div style="font-weight:700;">
+                ${esc(ev.mensaje_personalizado || 'Podés guardarla igual en tu libreta, pero no estará disponible para envío a domicilio.')}${esc(notaRetiro)}
+              </div>
+              <button type="button" data-testid="mc-ed-btn-ver-zona" onclick="centrarMapaEnZonaEditorLibretaMc()"
+                style="margin-top:8px; padding:6px 10px; border-radius:8px; border:1px solid #fca5a5; background:#ffffff; color:#991b1b; font-family:inherit; font-size:0.76rem; font-weight:900; cursor:pointer;">
+                🎯 Ver zona de reparto
+              </button>
+            </div>
+          `;
+        }
+        if (btnGuardar && !st.guardando) {
+          btnGuardar.textContent = 'Guardar igual (fuera de zona)';
+        }
+        return;
+      }
+
+      if (badgeEl) {
+        badgeEl.style.color = ev.estado === 'EN_CORREDOR_RUTA' ? '#0369a1' : (ev.estado === 'EN_ZONA_EXTENDIDA' ? '#92400e' : '#15803d');
+        badgeEl.textContent = ev.estado === 'EN_CORREDOR_RUTA'
+          ? '🛣️ En ruta de paso'
+          : (ev.estado === 'EN_ZONA_EXTENDIDA' ? '🟡 Zona alrededores' : '✓ En zona de entrega');
+      }
+      if (bannerEl) {
+        bannerEl.style.display = 'block';
+        if (ev.estado === 'EN_ZONA_BASE') {
+          bannerEl.innerHTML = `
+            <div data-testid="mc-ed-en-zona-alerta" style="padding:10px 12px; border-radius:11px; background:#f0fdf4; border:1.5px solid #86efac; color:#166534; font-size:0.8rem; font-weight:800; line-height:1.38;">
+              ✓ Dentro de la zona de reparto de ${esc(ev.zona_nombre)}.
+            </div>
+          `;
+        } else if (ev.estado === 'EN_CORREDOR_RUTA') {
+          bannerEl.innerHTML = `
+            <div style="padding:10px 12px; border-radius:11px; background:#eff6ff; border:1.5px solid #93c5fd; color:#0369a1; font-size:0.8rem; font-weight:800; line-height:1.38;">
+              🛣️ Dentro de la ruta de paso: ${esc(ev.zona_nombre)}${Number(ev.cargo_efectivo || 0) > 0 ? ` (+${fmt(ev.cargo_efectivo)} envío)` : ' (sin cargo)'}.
+            </div>
+          `;
+        } else {
+          bannerEl.innerHTML = `
+            <div style="padding:10px 12px; border-radius:11px; background:#fffbeb; border:1.5px solid #fcd34d; color:#92400e; font-size:0.8rem; font-weight:800; line-height:1.38;">
+              🟡 Zona alrededores (${esc(ev.zona_nombre)})${Number(ev.cargo_efectivo || 0) > 0 ? ` · +${fmt(ev.cargo_efectivo)} envío` : ''}.
+            </div>
+          `;
+        }
+      }
+      if (btnGuardar && !st.guardando) {
+        btnGuardar.textContent = st.domicilioId ? 'Guardar cambios' : 'Guardar dirección';
+      }
+    }
+
     function inicializarMapaEditorLibretaMc() {
       const canvas = document.getElementById('mc-libreta-leaflet-map');
       if (!canvas || !window.L) return;
       _destruirMapaEditorLibretaMc();
       const st = MC_LIBRETA_EDITOR_STATE;
-      const lat0 = Number.isFinite(Number(st.lat)) ? Number(st.lat) : -34.9205;
-      const lng0 = Number.isFinite(Number(st.lng)) ? Number(st.lng) : -57.9536;
-      const map = window.L.map(canvas, { zoomControl: true, attributionControl: false }).setView([lat0, lng0], 15);
+      const nodoRef = STATE.miCuentaData?.nodo || STATE.nodo || {};
+      const tienePinPrevio = st.lat != null && st.lng != null && Number.isFinite(Number(st.lat)) && Number.isFinite(Number(st.lng)) && Number(st.lat) !== 0;
+      const lat0 = tienePinPrevio ? Number(st.lat) : (Number(nodoRef.zona_centro_lat ?? nodoRef.latitud) || -34.9205);
+      const lng0 = tienePinPrevio ? Number(st.lng) : (Number(nodoRef.zona_centro_lng ?? nodoRef.longitud) || -57.9536);
+      const map = window.L.map(canvas, { zoomControl: true, attributionControl: false }).setView([lat0, lng0], tienePinPrevio && st.domicilioId ? 17 : 15);
       window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+
+      const dibRes = dibujarCapasCoberturaBarrialEnMapa(map);
+      if (dibRes && dibRes.bounds && dibRes.bounds.isValid()) {
+        window._mcLibretaCoberturaBounds = dibRes.bounds;
+        if (!st.domicilioId || !tienePinPrevio) {
+          try {
+            map.fitBounds(dibRes.bounds, { padding: [22, 22], maxZoom: 15, animate: false });
+            if (tienePinPrevio) {
+              const cFit = map.getCenter();
+              if (cFit) {
+                st.lat = Number(cFit.lat.toFixed(7));
+                st.lng = Number(cFit.lng.toFixed(7));
+              }
+            }
+          } catch (_) {}
+        }
+      }
+
       map.on('moveend', () => {
         const c = map.getCenter();
         st.lat = Number(c.lat.toFixed(7));
         st.lng = Number(c.lng.toFixed(7));
         st.gpsOrigen = 'VECINO_PIN_MAPA';
-        const b = document.getElementById('mc-ed-pin-badge');
-        if (b) b.textContent = '✓ Ubicación marcada en mapa';
+        actualizarBannerCoberturaEditorLibretaMc();
       });
       window._mcLibretaLeafletMap = map;
-      setTimeout(() => { try { map.invalidateSize(); } catch (_) {} }, 120);
+      actualizarBannerCoberturaEditorLibretaMc();
+      setTimeout(() => {
+        if (window._mcLibretaLeafletMap !== map) return;
+        try { map.invalidateSize(); } catch (_) {}
+      }, 120);
     }
 
     async function buscarCalleMapaLibretaMc() {
@@ -19502,6 +20198,7 @@
         if (window._mcLibretaLeafletMap) {
           window._mcLibretaLeafletMap.setView([MC_LIBRETA_EDITOR_STATE.lat, MC_LIBRETA_EDITOR_STATE.lng], 17);
         }
+        actualizarBannerCoberturaEditorLibretaMc();
         if (errEl) errEl.style.display = 'none';
       } catch (_) {}
       finally {
@@ -19524,6 +20221,7 @@
           if (window._mcLibretaLeafletMap) {
             window._mcLibretaLeafletMap.setView([MC_LIBRETA_EDITOR_STATE.lat, MC_LIBRETA_EDITOR_STATE.lng], 17);
           }
+          actualizarBannerCoberturaEditorLibretaMc();
           if (errEl) errEl.style.display = 'none';
         },
         () => {
@@ -19586,11 +20284,12 @@
         const url = st.domicilioId
           ? `/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-libreta/${encodeURIComponent(st.domicilioId)}`
           : `/api/produccion/nodos/tienda/${encodeURIComponent(STATE.slug)}/mi-libreta`;
+        const ambitoEnviar = obtenerAmbitoLibretaParaNodoActual(STATE.nodo);
         const resp = await fetch(url, {
           method: st.domicilioId ? 'PUT' : 'POST',
           headers: { 'Content-Type': 'application/json', 'x-portal-token': tok },
           body: JSON.stringify({
-            ambito: 'LOCAL',
+            ambito: ambitoEnviar,
             alias: aliasFinal,
             icono: st.icono,
             calle: String(st.calle).trim(),
@@ -19617,7 +20316,10 @@
         if (STATE.miCuentaData?.vecino) {
           STATE.miCuentaData.vecino.domicilios_libreta = data.domicilios;
         }
-        guardarIdentidadVecinoLocal({ domicilios_libreta: data.domicilios });
+        const guardadosSync = Array.isArray(data.domicilios_guardados)
+          ? data.domicilios_guardados
+          : mapearLibretaADomiciliosGuardadosLocal(data.domicilios, STATE.domiciliosGuardados);
+        guardarIdentidadVecinoLocal({ domicilios_libreta: data.domicilios, domicilios_guardados: guardadosSync });
         if (typeof window._onDomicilioGuardadoLibretaCb === 'function') {
           const cbTmp = window._onDomicilioGuardadoLibretaCb;
           window._onDomicilioGuardadoLibretaCb = null;
@@ -19651,7 +20353,10 @@
           if (STATE.miCuentaData?.vecino) {
             STATE.miCuentaData.vecino.domicilios_libreta = data.domicilios;
           }
-          guardarIdentidadVecinoLocal({ domicilios_libreta: data.domicilios });
+          const guardadosSync = Array.isArray(data.domicilios_guardados)
+            ? data.domicilios_guardados
+            : mapearLibretaADomiciliosGuardadosLocal(data.domicilios, STATE.domiciliosGuardados);
+          guardarIdentidadVecinoLocal({ domicilios_libreta: data.domicilios, domicilios_guardados: guardadosSync });
           _refrescarVistasLibretaAbiertas();
         }
       } catch (_) {}
@@ -19672,7 +20377,10 @@
           if (STATE.miCuentaData?.vecino) {
             STATE.miCuentaData.vecino.domicilios_libreta = data.domicilios;
           }
-          guardarIdentidadVecinoLocal({ domicilios_libreta: data.domicilios });
+          const guardadosSync = Array.isArray(data.domicilios_guardados)
+            ? data.domicilios_guardados
+            : mapearLibretaADomiciliosGuardadosLocal(data.domicilios, STATE.domiciliosGuardados);
+          guardarIdentidadVecinoLocal({ domicilios_libreta: data.domicilios, domicilios_guardados: guardadosSync });
           _refrescarVistasLibretaAbiertas();
         }
       } catch (_) {}

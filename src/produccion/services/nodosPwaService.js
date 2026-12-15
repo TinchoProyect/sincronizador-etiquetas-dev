@@ -34,6 +34,17 @@ function luminanciaRelativaHex(hex) {
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
+function _enriquecerTemaVisualPwa(temaVisual) {
+    if (!temaVisual || typeof temaVisual !== 'object' || Array.isArray(temaVisual)) return temaVisual;
+    try {
+        const { enriquecerTemaVisualConVersionAssets } = require('./nodosBarrialesService');
+        if (typeof enriquecerTemaVisualConVersionAssets === 'function') {
+            return enriquecerTemaVisualConVersionAssets(temaVisual);
+        }
+    } catch (_) {}
+    return temaVisual;
+}
+
 async function obtenerNodoPublicoPwaPorSlug(slugRaw) {
     const slug = String(slugRaw || '').trim();
     if (!slug) return null;
@@ -49,7 +60,11 @@ async function obtenerNodoPublicoPwaPorSlug(slugRaw) {
          LIMIT 1`,
         [slug]
     );
-    return rows[0] || null;
+    const row = rows[0] || null;
+    if (row && row.tema_visual) {
+        row.tema_visual = _enriquecerTemaVisualPwa(row.tema_visual);
+    }
+    return row;
 }
 
 function obtenerMtimeIsotipoSeguro(isotipoRelPath) {
@@ -65,13 +80,17 @@ function obtenerMtimeIsotipoSeguro(isotipoRelPath) {
 }
 
 function calcularVersionPwaNodo(nodo) {
-    const pal = extraerPaletaNodoPwa(nodo);
+    let nodoEval = nodo;
+    if (nodo?.tema_visual?.logos && !nodo?.tema_visual?.assets_version) {
+        nodoEval = { ...nodo, tema_visual: _enriquecerTemaVisualPwa(nodo.tema_visual) };
+    }
+    const pal = extraerPaletaNodoPwa(nodoEval);
     const b64Len = Number(
-        nodo?.logo_b64_len !== undefined
-            ? nodo.logo_b64_len
-            : (nodo?.logo_original_base64 ? String(nodo.logo_original_base64).length : 0)
+        nodoEval?.logo_b64_len !== undefined
+            ? nodoEval.logo_b64_len
+            : (nodoEval?.logo_original_base64 ? String(nodoEval.logo_original_base64).length : 0)
     ) || 0;
-    const assetsVersion = String(nodo?.tema_visual?.assets_version || '').trim();
+    const assetsVersion = String(nodoEval?.tema_visual?.assets_version || '').trim();
     const isoMtime = obtenerMtimeIsotipoSeguro(pal.isotipoRelPath);
     const firma = [
         'v8',

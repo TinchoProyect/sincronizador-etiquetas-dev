@@ -15,6 +15,7 @@ const path = require('path');
 const crypto = require('crypto');
 const db = require('../config/database');
 const FranjaHelper = require('../../shared/franjaHorariaHelper');
+const coberturaBarrialHelper = require('../../shared/coberturaBarrialHelper');
 const { esSesionPortalTokenVigente } = require('../utils/nodosIdentidadHelpers');
 
 const MIGRATION_13_PATH = path.resolve(__dirname, '../../../migrations/13_nodos_vecinos_domicilios.sql');
@@ -44,6 +45,49 @@ function _formatearHoraDb(val) {
     const s = String(val).trim();
     if (/^\d{2}:\d{2}(:\d{2})?$/.test(s)) return s.slice(0, 5);
     return null;
+}
+
+function resolverAmbitoDefaultParaNodo(nodoRow = {}) {
+    const perfil = String(nodoRow?.perfil_operativo || '').trim().toUpperCase();
+    const tieneRepartoBarrial = Boolean(nodoRow?.permitir_reparto_propio || nodoRow?.permitir_envio_barrial);
+    if (tieneRepartoBarrial && perfil !== 'REDES') {
+        return 'BARRIAL';
+    }
+    return 'LOCAL';
+}
+
+function evaluarCoberturaDomicilioParaNodo(domPub = {}, nodoRow = {}) {
+    const latNum = domPub.latitud != null ? Number(domPub.latitud) : null;
+    const lngNum = domPub.longitud != null ? Number(domPub.longitud) : null;
+    const tienePin = Number.isFinite(latNum) && Number.isFinite(lngNum) && latNum !== 0 && lngNum !== 0;
+    const nLat = nodoRow?.nm_latitud ?? nodoRow?.latitud ?? null;
+    const nLng = nodoRow?.nm_longitud ?? nodoRow?.longitud ?? null;
+    const barrio = nodoRow?.nm_barrio_zona ?? nodoRow?.barrio_zona ?? '';
+    const ev = coberturaBarrialHelper.evaluarCoberturaBarrial(
+        tienePin ? latNum : null,
+        tienePin ? lngNum : null,
+        nodoRow?.config_envio_barrial || {},
+        {
+            cargoBase: Number(nodoRow?.cargo_envio_barrial || 0),
+            subtotalProductos: 0,
+            nodoLat: nLat != null ? Number(nLat) : null,
+            nodoLng: nLng != null ? Number(nLng) : null,
+            barrioNombre: barrio
+        }
+    );
+    return {
+        restringido: Boolean(ev.restringido),
+        permitido: Boolean(ev.permitido),
+        estado: ev.estado,
+        zona_codigo: ev.zona_codigo,
+        zona_nombre: ev.zona_nombre,
+        cargo_efectivo: ev.cargo_efectivo != null ? Number(ev.cargo_efectivo) : null,
+        distancia_centro_metros: ev.distancia_centro_metros != null ? Number(ev.distancia_centro_metros) : null,
+        mensaje_personalizado: ev.mensaje_personalizado || '',
+        tiene_pin_gps: tienePin,
+        permitir_retiro_nodo: Boolean(nodoRow?.permitir_retiro_nodo),
+        permitir_encomienda: Boolean(nodoRow?.permitir_encomienda)
+    };
 }
 
 function formatearDomicilioLibretaPublico(row) {
@@ -260,7 +304,10 @@ async function resolverVecinoPorPortalTokenTx(client, slug, portalToken, { forUp
     const res = await client.query(
         `SELECT nv.id, nv.nodo_id, nv.nombre_completo, nv.telefono_whatsapp, nv.telefono_normalizado, nv.portal_token,
                 nv.portal_token_emitido_at, nv.ultimo_acceso_at, nv.updated_at, nv.created_at,
-                nm.slug AS nodo_slug, nm.nombre_marca
+                nm.slug AS nodo_slug, nm.nombre_marca, nm.perfil_operativo,
+                nm.permitir_reparto_propio, nm.permitir_envio_barrial, nm.permitir_retiro_nodo, nm.permitir_encomienda,
+                nm.cargo_envio_barrial, nm.latitud AS nm_latitud, nm.longitud AS nm_longitud,
+                nm.barrio_zona AS nm_barrio_zona, nm.config_envio_barrial
          FROM public.nodos_vecinos nv
          JOIN public.nodos_maestro nm ON nm.id = nv.nodo_id
          WHERE nv.portal_token = $1
@@ -293,33 +340,54 @@ async function listarDomiciliosActivosVecinoTx(client, vecinoId, { ambito = null
         throw crearErrorHttp(400, 'Ámbito de domicilio inválido.');
     }
     const res = await client.query(
-        `SELECT *
-         FROM public.nodos_vecinos_domicilios
-         WHERE vecino_id = $1::int
-           AND activo = true
-           AND ($2::varchar IS NULL OR ambito = $2::varchar)
-         ORDER BY es_predeterminado DESC, ultimo_uso_at DESC NULLS LAST, id DESC`,
+        `SELECT nvd.*,
+                nm.perfil_operativo, nm.permitir_reparto_propio, nm.permitir_envio_barrial,
+                nm.permitir_retiro_nodo, nm.permitir_encomienda, nm.cargo_envio_barrial,
+                nm.latitud AS nm_latitud, nm.longitud AS nm_longitud,
+                nm.barrio_zona AS nm_barrio_zona, nm.config_envio_barrial
+         FROM public.nodos_vecinos_domicilios nvd
+         JOIN public.nodos_maestro nm ON nm.id = nvd.nodo_id
+         WHERE nvd.vecino_id = $1::int
+           AND nvd.activo = true
+           AND ($2::varchar IS NULL OR nvd.ambito = $2::varchar)
+         ORDER BY nvd.es_predeterminado DESC, nvd.ultimo_uso_at DESC NULLS LAST, nvd.id DESC`,
         [Number(vecinoId), amb]
     );
-    return res.rows.map(formatearDomicilioLibretaPublico).filter(Boolean);
+    return res.rows.map(row => {
+        const pub = formatearDomicilioLibretaPublico(row);
+        if (!pub) return null;
+        const cob = evaluarCoberturaDomicilioParaNodo(pub, row);
+        return {
+            ...pub,
+            tiene_pin_gps: cob.tiene_pin_gps,
+            cobertura_barrial: cob
+        };
+    }).filter(Boolean);
 }
 
 async function sincronizarEspejoDomiciliosEnVecinoTx(client, vecinoId) {
     const rows = (await client.query(
-        `SELECT *
-         FROM public.nodos_vecinos_domicilios
-         WHERE vecino_id = $1::int
-           AND activo = true
-         ORDER BY es_predeterminado DESC, ultimo_uso_at DESC NULLS LAST, id DESC`,
+        `SELECT nvd.*, nm.perfil_operativo, nm.permitir_reparto_propio, nm.permitir_envio_barrial
+         FROM public.nodos_vecinos_domicilios nvd
+         JOIN public.nodos_maestro nm ON nm.id = nvd.nodo_id
+         WHERE nvd.vecino_id = $1::int
+           AND nvd.activo = true
+         ORDER BY nvd.es_predeterminado DESC, nvd.ultimo_uso_at DESC NULLS LAST, nvd.id DESC`,
         [Number(vecinoId)]
     )).rows;
 
+    const esNodoBarrial = rows.length > 0 && resolverAmbitoDefaultParaNodo(rows[0]) === 'BARRIAL';
+
     const espejoJson = rows.map(r => {
         const pub = formatearDomicilioLibretaPublico(r);
+        let ambitoEspejo = pub.ambito;
+        if (pub.ambito === 'LOCAL') {
+            ambitoEspejo = esNodoBarrial ? 'BARRIAL' : 'POSTAL';
+        }
         return {
             id: pub.legacy_uid || `dom_${pub.id}`,
             domicilio_vecino_id: pub.id,
-            ambito: pub.ambito === 'LOCAL' ? 'POSTAL' : pub.ambito,
+            ambito: ambitoEspejo,
             ambito_real: pub.ambito,
             etiqueta: pub.alias,
             icono: pub.icono,
@@ -536,7 +604,6 @@ async function listarLibretaVecinoPorPortalToken(slug, portalToken, { ambito = n
 
 async function guardarDomicilioLibretaPorPortalToken(slug, portalToken, payload = {}, domicilioId = null) {
     await asegurarEsquemaLibretaDomicilios();
-    const datos = _validarYNormalizarPayloadDomicilio(payload, 'LOCAL');
     const domIdParam = domicilioId ? Number(domicilioId) : null;
     if (domicilioId && (!Number.isInteger(domIdParam) || domIdParam <= 0)) {
         throw crearErrorHttp(400, 'Identificador de dirección inválido.');
@@ -546,6 +613,12 @@ async function guardarDomicilioLibretaPorPortalToken(slug, portalToken, payload 
     try {
         await client.query('BEGIN');
         const vecino = await resolverVecinoPorPortalTokenTx(client, slug, portalToken, { forUpdate: true });
+        const ambitoNodo = resolverAmbitoDefaultParaNodo(vecino);
+        const ambitoReq = String(payload?.ambito || '').trim().toUpperCase();
+        const ambitoFinal = (ambitoNodo === 'BARRIAL' && (!ambitoReq || ambitoReq === 'LOCAL'))
+            ? 'BARRIAL'
+            : (ambitoReq || ambitoNodo);
+        const datos = _validarYNormalizarPayloadDomicilio({ ...payload, ambito: ambitoFinal }, ambitoNodo);
 
         let targetRow = null;
         if (domIdParam) {
@@ -653,11 +726,11 @@ async function guardarDomicilioLibretaPorPortalToken(slug, portalToken, payload 
             savedId = Number(ins.rows[0].id);
         }
 
-        await sincronizarEspejoDomiciliosEnVecinoTx(client, vecino.id);
+        const espejo = await sincronizarEspejoDomiciliosEnVecinoTx(client, vecino.id);
         const lista = await listarDomiciliosActivosVecinoTx(client, vecino.id);
         const domicilio = lista.find(d => d.id === savedId) || null;
         await client.query('COMMIT');
-        return { ok: true, domicilio, domicilios: lista };
+        return { ok: true, domicilio, domicilios: lista, domicilios_guardados: espejo };
     } catch (err) {
         await client.query('ROLLBACK');
         throw err;
@@ -687,13 +760,14 @@ async function marcarPredeterminadoPorPortalToken(slug, portalToken, domicilioId
             throw crearErrorHttp(404, 'Dirección no encontrada en tu libreta.');
         }
         await _aplicarSwapDefaultTx(client, vecino.id, rowRes.rows[0].ambito, domId);
-        await sincronizarEspejoDomiciliosEnVecinoTx(client, vecino.id);
+        const espejo = await sincronizarEspejoDomiciliosEnVecinoTx(client, vecino.id);
         const domicilios = await listarDomiciliosActivosVecinoTx(client, vecino.id);
         await client.query('COMMIT');
         return {
             ok: true,
             domicilio: domicilios.find(d => d.id === domId) || null,
-            domicilios
+            domicilios,
+            domicilios_guardados: espejo
         };
     } catch (err) {
         await client.query('ROLLBACK');
@@ -746,10 +820,10 @@ async function eliminarDomicilioPorPortalToken(slug, portalToken, domicilioId) {
             }
         }
 
-        await sincronizarEspejoDomiciliosEnVecinoTx(client, vecino.id);
+        const espejo = await sincronizarEspejoDomiciliosEnVecinoTx(client, vecino.id);
         const domicilios = await listarDomiciliosActivosVecinoTx(client, vecino.id);
         await client.query('COMMIT');
-        return { ok: true, eliminado_id: domId, domicilios };
+        return { ok: true, eliminado_id: domId, domicilios, domicilios_guardados: espejo };
     } catch (err) {
         await client.query('ROLLBACK');
         throw err;

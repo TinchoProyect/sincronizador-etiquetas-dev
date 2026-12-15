@@ -15593,8 +15593,13 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 }
             );
             if (!evalCobBarrial.permitido || evalCobBarrial.estado === 'FUERA_DE_ZONA') {
+                const altTexto = puedeRetiro
+                    ? 'Podés elegir retiro por el punto o ajustar el pin en el mapa.'
+                    : (puedeEncomienda
+                        ? 'Podés elegir envío por correo o ajustar el pin en el mapa.'
+                        : 'Podés ajustar el pin dentro de la zona de reparto o consultarnos por WhatsApp.');
                 const msgFuera = evalCobBarrial.mensaje_personalizado ||
-                    `Tu ubicación quedó fuera de la zona de reparto barrial de ${nodo.nombre_marca || 'esta tienda'}. Podés elegir retiro por el punto o ajustar el pin en el mapa.`;
+                    `Tu ubicación quedó fuera de la zona de reparto barrial de ${nodo.nombre_marca || 'esta tienda'}. ${altTexto}`;
                 const errFueraZonaBarrial = new Error(msgFuera);
                 errFueraZonaBarrial.statusCode = 422;
                 errFueraZonaBarrial.code = 'FUERA_DE_ZONA_BARRIAL';
@@ -26555,7 +26560,11 @@ async function cambiarEntregaPedidoPendienteVecino(pedidoId, payload = {}, opts 
 
         const pedRes = await client.query(
             `SELECT npv.*,
-                    nm.slug AS nm_slug, nm.perfil_operativo, nm.modulos_activos, nm.cobro_efectivo_entrega, nm.config_paqueteria,
+                    nm.slug AS nm_slug, nm.nombre_marca, nm.barrio_zona,
+                    nm.latitud AS nm_latitud, nm.longitud AS nm_longitud,
+                    nm.cargo_envio_barrial, nm.config_envio_barrial,
+                    nm.permitir_retiro_nodo, nm.permitir_encomienda,
+                    nm.perfil_operativo, nm.modulos_activos, nm.cobro_efectivo_entrega, nm.config_paqueteria,
                     nle.estado_canasto, nle.debito_cta_cte_registrado, nle.liquidacion_cerrada,
                     pr.secuencia AS pres_secuencia, pr.factura_id AS pres_factura_id,
                     npep.id AS postal_row_id, npep.operador_postal AS postal_operador, npep.modalidad_postal AS postal_modalidad,
@@ -26636,6 +26645,54 @@ async function cambiarEntregaPedidoPendienteVecino(pedidoId, payload = {}, opts 
                 throw errDomNf;
             }
             domRow = domRes.rows[0];
+            if (!ped.postal_row_id && String(ped.modalidad_entrega || '').toUpperCase() === 'ENVIO_BARRIAL') {
+                const latDom = domRow.latitud != null ? Number(domRow.latitud) : null;
+                const lngDom = domRow.longitud != null ? Number(domRow.longitud) : null;
+                const tieneCoordsDom = Number.isFinite(latDom) && Number.isFinite(lngDom) && latDom !== 0 && lngDom !== 0;
+                const cfgBarrialPed = coberturaBarrialHelper.normalizarConfigEnvioBarrial(ped.config_envio_barrial, {
+                    latitud: ped.nm_latitud,
+                    longitud: ped.nm_longitud,
+                    barrio_zona: ped.barrio_zona
+                });
+                if (cfgBarrialPed.cobertura_efectiva_activa && !tieneCoordsDom) {
+                    const errCoord = new Error('Esta dirección todavía no tiene ubicación marcada en el mapa. Editala primero para confirmar tu puerta.');
+                    errCoord.statusCode = 422;
+                    errCoord.code = 'COORDENADAS_ENTREGA_OBLIGATORIAS';
+                    throw errCoord;
+                }
+                if (cfgBarrialPed.cobertura_efectiva_activa && tieneCoordsDom) {
+                    const evalCob = coberturaBarrialHelper.evaluarCoberturaBarrial(
+                        latDom,
+                        lngDom,
+                        ped.config_envio_barrial,
+                        {
+                            cargoBase: Number(ped.cargo_envio_barrial || 0),
+                            subtotalProductos: Number(ped.subtotal_productos || ped.total_vecino || 0),
+                            nodoLat: ped.nm_latitud,
+                            nodoLng: ped.nm_longitud,
+                            barrioNombre: ped.barrio_zona
+                        }
+                    );
+                    if (!evalCob.permitido || evalCob.estado === 'FUERA_DE_ZONA') {
+                        const altTxt = ped.permitir_retiro_nodo
+                            ? 'Podés elegir otra dirección dentro del área o coordinar retiro en el punto.'
+                            : 'Podés elegir otra dirección dentro del área de reparto o consultarnos por WhatsApp.';
+                        const msgFuera = evalCob.mensaje_personalizado ||
+                            `La dirección elegida quedó fuera de la zona de reparto de ${ped.nombre_marca || 'esta tienda'}. ${altTxt}`;
+                        const errFuera = new Error(msgFuera);
+                        errFuera.statusCode = 422;
+                        errFuera.code = 'FUERA_DE_ZONA_BARRIAL';
+                        errFuera.detalle = {
+                            ...evalCob,
+                            alternativas: {
+                                permitir_retiro_nodo: Boolean(ped.permitir_retiro_nodo),
+                                permitir_encomienda: Boolean(ped.permitir_encomienda)
+                            }
+                        };
+                        throw errFuera;
+                    }
+                }
+            }
         }
 
         const esPostalDomicilio = Boolean(ped.postal_row_id);

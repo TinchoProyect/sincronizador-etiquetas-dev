@@ -5926,7 +5926,12 @@ router.put('/tienda/:slug/pedidos/:codigoOToken/editar', limitarPedidosPublicos,
         _dispararTelemetriaAutogestionPedido(req, pedAuth, 'pedido_editado', `Pedido editado #${pedAuth.codigo_pedido}`);
         return res.json(resultado);
     } catch (error) {
-        return res.status(error.statusCode || 400).json({ ok: false, ...(error.code ? { code: error.code } : {}), error: error.message });
+        return res.status(error.statusCode || 400).json({
+            ok: false,
+            ...(error.code ? { code: error.code } : {}),
+            ...(error.detalle ? { detalle: error.detalle } : {}),
+            error: error.message
+        });
     }
 });
 
@@ -5944,7 +5949,12 @@ router.put('/tienda/:slug/pedidos/:codigoOToken/entrega', limitarPedidosPublicos
         _dispararTelemetriaAutogestionPedido(req, pedAuth, 'pedido_editado', `Entrega actualizada #${pedAuth.codigo_pedido}`);
         return res.json(resultado);
     } catch (error) {
-        return res.status(error.statusCode || 400).json({ ok: false, ...(error.code ? { code: error.code } : {}), error: error.message });
+        return res.status(error.statusCode || 400).json({
+            ok: false,
+            ...(error.code ? { code: error.code } : {}),
+            ...(error.detalle ? { detalle: error.detalle } : {}),
+            error: error.message
+        });
     }
 });
 
