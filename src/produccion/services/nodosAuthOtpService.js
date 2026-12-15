@@ -74,12 +74,24 @@ function obtenerRechazosRecientesWebhookWaba() {
 
 function resumirEstructuraPayloadMetaSinPii(bodyObj = {}) {
     if (!bodyObj || typeof bodyObj !== 'object') {
-        return { object: null, entry_count: 0, entry_ids: [], phone_number_ids: [], messages_count: 0, statuses_count: 0, status_values: [] };
+        return {
+            object: null,
+            entry_count: 0,
+            entry_ids: [],
+            phone_number_ids: [],
+            messages_count: 0,
+            message_types: [],
+            statuses_count: 0,
+            status_values: [],
+            status_errors: []
+        };
     }
     const entries = Array.isArray(bodyObj.entry) ? bodyObj.entry : [];
     const entryIds = [];
     const phoneNumberIds = [];
+    const messageTypes = [];
     const statusValues = [];
+    const statusErrors = [];
     let messagesCount = 0;
     let statusesCount = 0;
 
@@ -92,13 +104,29 @@ function resumirEstructuraPayloadMetaSinPii(bodyObj = {}) {
                 const pid = String(val.metadata.phone_number_id);
                 if (!phoneNumberIds.includes(pid)) phoneNumberIds.push(pid);
             }
-            if (Array.isArray(val.messages)) messagesCount += val.messages.length;
+            if (Array.isArray(val.messages)) {
+                messagesCount += val.messages.length;
+                for (const m of val.messages) {
+                    if (m && m.type) {
+                        const t = String(m.type).toLowerCase();
+                        if (!messageTypes.includes(t)) messageTypes.push(t);
+                    }
+                }
+            }
             if (Array.isArray(val.statuses)) {
                 statusesCount += val.statuses.length;
                 for (const st of val.statuses) {
                     if (st && st.status) {
                         const s = String(st.status).toLowerCase();
                         if (!statusValues.includes(s)) statusValues.push(s);
+                    }
+                    if (Array.isArray(st?.errors)) {
+                        for (const e of st.errors) {
+                            statusErrors.push({
+                                code: e?.code ?? null,
+                                title: e?.title ? String(e.title).slice(0, 100) : null
+                            });
+                        }
                     }
                 }
             }
@@ -111,8 +139,10 @@ function resumirEstructuraPayloadMetaSinPii(bodyObj = {}) {
         entry_ids: entryIds,
         phone_number_ids: phoneNumberIds,
         messages_count: messagesCount,
+        message_types: messageTypes,
         statuses_count: statusesCount,
-        status_values: statusValues
+        status_values: statusValues,
+        status_errors: statusErrors
     };
 }
 
@@ -1185,9 +1215,13 @@ async function procesarWebhookMetaWhatsappAuth(rawBodyBuf, signatureHeader = '',
             code: err.code || 'FIRMA_WEBHOOK_INVALIDA',
             content_type: reqMeta.content_type || null,
             content_encoding: reqMeta.content_encoding || null,
+            transfer_encoding: reqMeta.transfer_encoding || null,
+            content_length_hdr: reqMeta.content_length_hdr || null,
+            raw_body_encoding: reqMeta.raw_body_encoding || null,
             user_agent: reqMeta.user_agent || null,
             has_cf_ray: Boolean(reqMeta.has_cf_ray),
             via: reqMeta.via || null,
+            header_names: Array.isArray(reqMeta.header_names) ? reqMeta.header_names : [],
             ...(err.diagnostico_hmac || {}),
             payload_resumen: resumirEstructuraPayloadMetaSinPii(bodyObj)
         });
@@ -1382,6 +1416,9 @@ async function procesarWebhookMetaWhatsappAuth(rawBodyBuf, signatureHeader = '',
         }
     }
 
+    console.log(
+        `✅ [NodosWabaWebhook] Aceptado 200: msgs=${mensajes.length} statuses=${estadosEntrantes.length} procesados=${procesados.length}`
+    );
     return { ok: true, procesados, estados_procesados: estadosProcesados };
 }
 

@@ -124,9 +124,10 @@ app.use('/api/logistica', createProxyMiddleware({
 app.use(cors());
 app.use(express.json({
     limit: '25mb',
-    verify: (req, res, buf) => {
+    verify: (req, res, buf, encoding) => {
         if (req.originalUrl && String(req.originalUrl).includes('/webhooks/whatsapp-auth')) {
             req.rawBody = Buffer.from(buf);
+            req.rawBodyEncoding = encoding || null;
         }
     }
 }));

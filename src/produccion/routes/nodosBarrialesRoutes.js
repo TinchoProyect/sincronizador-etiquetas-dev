@@ -3167,10 +3167,14 @@ router.post('/webhooks/whatsapp-auth', async (req, res) => {
         const reqMeta = {
             content_type: req.headers['content-type'] ? String(req.headers['content-type']).slice(0, 120) : null,
             content_encoding: req.headers['content-encoding'] ? String(req.headers['content-encoding']).slice(0, 60) : null,
+            transfer_encoding: req.headers['transfer-encoding'] ? String(req.headers['transfer-encoding']).slice(0, 60) : null,
+            content_length_hdr: req.headers['content-length'] ? String(req.headers['content-length']).slice(0, 20) : null,
+            raw_body_encoding: req.rawBodyEncoding || null,
             user_agent: req.headers['user-agent'] ? String(req.headers['user-agent']).slice(0, 160) : null,
             has_cf_ray: Boolean(req.headers['cf-ray']),
             via: req.headers['via'] ? String(req.headers['via']).slice(0, 120) : null,
-            sha1_header: req.headers['x-hub-signature'] ? String(req.headers['x-hub-signature']) : ''
+            sha1_header: req.headers['x-hub-signature'] ? String(req.headers['x-hub-signature']) : '',
+            header_names: Object.keys(req.headers || {}).sort()
         };
         const out = await nodosAuthOtpService.procesarWebhookMetaWhatsappAuth(
             req.rawBody,

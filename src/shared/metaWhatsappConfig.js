@@ -114,6 +114,16 @@ function calcularSha256Prefijo(buf) {
     return crypto.createHash('sha256').update(buf).digest('hex').slice(0, 12);
 }
 
+function escaparUnicodeLower(str = '') {
+    return String(str).replace(/[^\x00-\x7f]/g, (ch) => (
+        '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0')
+    ));
+}
+
+function escaparSlashesSinDuplicar(str = '') {
+    return String(str).split('\\/').map((p) => p.replace(/\//g, '\\/')).join('\\/');
+}
+
 function verificarFirmaXHubSignature256(rawBodyBuf, signatureHeader = '', secretOverride = '', opts = {}) {
     const cfg = obtenerConfigMetaWhatsapp();
     const secret = String(secretOverride || cfg.appSecret || '').trim();
@@ -156,26 +166,75 @@ function verificarFirmaXHubSignature256(rawBodyBuf, signatureHeader = '', secret
         .digest('hex');
     const receivedHex = sigHdr.slice('sha256='.length).trim().toLowerCase();
     if (!compararHexTiempoConstante(receivedHex, expectedHex)) {
+        const rawStr = rawBuf.toString('utf8');
+        const hmacSha256DeStr = (s, key = secret) => crypto
+            .createHmac('sha256', key)
+            .update(Buffer.from(s, 'utf8'))
+            .digest('hex');
+
+        const rawHasNonAscii = /[^\x00-\x7f]/.test(rawStr);
+        const rawHasUnicodeEscape = /\\u[0-9a-fA-F]{4}/.test(rawStr);
+        const rawHasEscapedSlash = rawStr.includes('\\/');
+        const rawStartsHex = rawBuf.subarray(0, 12).toString('hex');
+        const rawEndsHex = rawBuf.subarray(Math.max(0, rawBuf.length - 8)).toString('hex');
+
         let matchesJsonStringify = null;
         let matchesJsonStringifyEscapedSlash = null;
+        let rawEqualsJsonStringify = null;
+        let jsonStringifyByteLen = null;
         if (opts && typeof opts.bodyObj === 'object' && opts.bodyObj !== null) {
             try {
                 const strCompact = JSON.stringify(opts.bodyObj);
-                const hmacCompact = crypto.createHmac('sha256', secret).update(Buffer.from(strCompact, 'utf8')).digest('hex');
+                const bufCompact = Buffer.from(strCompact, 'utf8');
+                jsonStringifyByteLen = bufCompact.length;
+                rawEqualsJsonStringify = Buffer.compare(rawBuf, bufCompact) === 0;
+                const hmacCompact = hmacSha256DeStr(strCompact);
                 matchesJsonStringify = compararHexTiempoConstante(receivedHex, hmacCompact);
 
-                const strEscSlash = strCompact.replace(/\//g, '\\/');
-                const hmacEscSlash = crypto.createHmac('sha256', secret).update(Buffer.from(strEscSlash, 'utf8')).digest('hex');
+                const strEscSlash = escaparSlashesSinDuplicar(strCompact);
+                const hmacEscSlash = hmacSha256DeStr(strEscSlash);
                 matchesJsonStringifyEscapedSlash = compararHexTiempoConstante(receivedHex, hmacEscSlash);
             } catch (_) {}
         }
 
+        const strUnicodeEscaped = escaparUnicodeLower(rawStr);
+        const rawUnicodeEscapedMatches = compararHexTiempoConstante(receivedHex, hmacSha256DeStr(strUnicodeEscaped));
+        const rawUnicodeEscapedAndSlashMatches = compararHexTiempoConstante(
+            receivedHex,
+            hmacSha256DeStr(escaparSlashesSinDuplicar(strUnicodeEscaped))
+        );
+
+        let rawUnicodeUnescapedMatches = false;
+        if (rawHasUnicodeEscape) {
+            const unescaped = rawStr.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => (
+                String.fromCharCode(parseInt(hex, 16))
+            ));
+            rawUnicodeUnescapedMatches = compararHexTiempoConstante(receivedHex, hmacSha256DeStr(unescaped));
+        }
+
+        let rawSlashUnescapedMatches = false;
+        if (rawHasEscapedSlash) {
+            rawSlashUnescapedMatches = compararHexTiempoConstante(
+                receivedHex,
+                hmacSha256DeStr(rawStr.replace(/\\\//g, '/'))
+            );
+        }
+
+        const rawTrimmedMatches = compararHexTiempoConstante(receivedHex, hmacSha256DeStr(rawStr.trim()));
+        const verifyTokenAsSecretMatches = cfg.verifyToken
+            ? compararHexTiempoConstante(receivedHex, crypto.createHmac('sha256', cfg.verifyToken).update(rawBuf).digest('hex'))
+            : false;
+
         const sha1Hdr = opts && opts.sha1Header ? String(opts.sha1Header).trim() : '';
         let sha1HeaderMatches = null;
+        let sha1HeaderPrefix = null;
+        let sha1ExpectedPrefix = null;
         if (sha1Hdr.startsWith('sha1=')) {
             const receivedSha1 = sha1Hdr.slice('sha1='.length).trim().toLowerCase();
             const expectedSha1 = crypto.createHmac('sha1', secret).update(rawBuf).digest('hex');
             sha1HeaderMatches = compararHexTiempoConstante(receivedSha1, expectedSha1);
+            sha1HeaderPrefix = receivedSha1.slice(0, 12);
+            sha1ExpectedPrefix = expectedSha1.slice(0, 12);
         }
 
         return {
@@ -184,17 +243,33 @@ function verificarFirmaXHubSignature256(rawBodyBuf, signatureHeader = '', secret
             message: 'Firma criptográfica del webhook Meta inválida.',
             diagnostico: {
                 motivo: 'HMAC_MISMATCH',
+                secret_sha256_prefix: calcularSha256Prefijo(Buffer.from(secret, 'utf8')),
                 raw_body_is_buffer: isBuf,
                 raw_body_len: rawBuf.length,
                 raw_body_sha256_prefix: calcularSha256Prefijo(rawBuf),
+                raw_has_non_ascii: rawHasNonAscii,
+                raw_has_unicode_escape: rawHasUnicodeEscape,
+                raw_has_escaped_slash: rawHasEscapedSlash,
+                raw_starts_hex: rawStartsHex,
+                raw_ends_hex: rawEndsHex,
+                raw_equals_json_stringify: rawEqualsJsonStringify,
+                json_stringify_byte_len: jsonStringifyByteLen,
                 sig_header_present: true,
                 sig_header_len: receivedHex.length,
                 sig_header_prefix: receivedHex.slice(0, 12),
                 expected_prefix: expectedHex.slice(0, 12),
                 matches_json_stringify: matchesJsonStringify,
                 matches_json_stringify_escaped_slash: matchesJsonStringifyEscapedSlash,
+                raw_unicode_escaped_matches: rawUnicodeEscapedMatches,
+                raw_unicode_escaped_and_slash_matches: rawUnicodeEscapedAndSlashMatches,
+                raw_unicode_unescaped_matches: rawUnicodeUnescapedMatches,
+                raw_slash_unescaped_matches: rawSlashUnescapedMatches,
+                raw_trimmed_matches: rawTrimmedMatches,
+                verify_token_as_secret_matches: verifyTokenAsSecretMatches,
                 sha1_header_present: Boolean(sha1Hdr),
-                sha1_header_matches: sha1HeaderMatches
+                sha1_header_matches: sha1HeaderMatches,
+                sha1_header_prefix: sha1HeaderPrefix,
+                sha1_expected_prefix: sha1ExpectedPrefix
             }
         };
     }
