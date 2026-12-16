@@ -2,6 +2,7 @@
 <html lang="es">
 <head>
     <script src="/lamda-cloud-runtime.js"></script>
+    <script src="/env-config.js"></script>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Gestión de Cambios de Precios y Notificaciones a Clientes - Sistema LAMDA</title>
@@ -2721,7 +2722,7 @@
         email: '',
         canal_envio_preferido: '',
         plataforma_b2b_activa: false,
-        portal_url: 'https://proud-darkness-ac3d.miserrano75.workers.dev',
+        portal_url: (typeof window !== 'undefined' && window.B2B_PORTAL_URL) ? window.B2B_PORTAL_URL : 'https://portal.lamdaser.com',
         codigo_activacion: '',
         link_invitacion: ''
       };
@@ -2760,9 +2761,9 @@
 
       const nombreCliente = contactData.nombre_cliente || nombreOpt || `Cliente #${targetClienteId}`;
       const tienePortalActivo = contactData.plataforma_b2b_activa === true;
-      const portalUrl = contactData.portal_url || 'https://proud-darkness-ac3d.miserrano75.workers.dev';
-      const linkInvitacion = contactData.link_invitacion || `${portalUrl}/#/activar`;
-      const codigoActivacion = contactData.codigo_activacion || '';
+      const portalUrl = contactData.portal_url || ((typeof window !== 'undefined' && window.B2B_PORTAL_URL) ? window.B2B_PORTAL_URL : 'https://portal.lamdaser.com');
+      const linkInvitacion = tienePortalActivo ? portalUrl : (contactData.link_invitacion || `${portalUrl}/#/activar`);
+      const codigoActivacion = tienePortalActivo ? '' : (contactData.codigo_activacion || '');
 
       const bloquePortalActivo = `🌐 *Tu Portal Personal LAMDA:*\nEntrá con un clic desde el celu para ver precios al día, ofertas y hacer tus pedidos:\n👉 ${portalUrl}`;
       const bloquePortalInvitacion = codigoActivacion

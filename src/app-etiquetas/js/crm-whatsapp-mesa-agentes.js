@@ -18,7 +18,9 @@
     'use strict';
 
     const STORAGE_KEY_IA_CONFIG = 'lamda_crm_wa_ia_config_v1';
-    const URL_PORTAL_OFICIAL = 'https://proud-darkness-ac3d.miserrano75.workers.dev';
+    const URL_PORTAL_OFICIAL = (typeof window !== 'undefined' && window.B2B_PORTAL_URL)
+        ? String(window.B2B_PORTAL_URL).replace(/\/+$/, '')
+        : 'https://portal.lamdaser.com';
     const DOMINIO_TIENDA_NODOS_OFICIAL = 'https://tienda.lamdaser.com';
     const REFERENCIAS_DEMO_NODOS_FALLBACK = [
         { slug: 'paraiso', nombre_marca: 'Paraíso', perfil_operativo: 'VECINOS', perfil_label: 'Barrio / Vecinos', url_tienda: `${DOMINIO_TIENDA_NODOS_OFICIAL}/tienda/paraiso` },
@@ -469,6 +471,9 @@
         const urlBase = String(st?.urlPortalBase || URL_PORTAL_OFICIAL).replace(/\/+$/, '');
         if (st?.modoLink === 'MAGIC_LINK' && st?.magicLinkDirecto) {
             return st.magicLinkDirecto;
+        }
+        if (tipo === 'TITULAR_ACTIVO' || st?.yaIngresoPortal) {
+            return urlBase;
         }
         const esInv = (tipo === 'TITULAR_INVITACION_INICIAL' || !st?.yaIngresoPortal || st?.modoLink === 'INVITACION_INICIAL' || st?.modoLink === 'ACTIVACION_CORTA')
             && Boolean(st?.linkActivacionCorto || st?.codigoActivacion);

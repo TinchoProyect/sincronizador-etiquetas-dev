@@ -1,16 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { Mail, Lock, Loader2, ArrowLeft, User, Eye, EyeOff } from 'lucide-react';
 import Swal from 'sweetalert2';
-import { supabase } from '../supabaseClient';
+import { supabase, isSupabaseOfflineLab } from '../supabaseClient';
 import {
   sincronizarDirectorioCloud,
   encontrarClienteB2BAsync,
   buscarInvitacionActivaCloud
 } from '../utils/clientesB2B';
-
-const API_BASE_URL = import.meta.env.DEV 
-  ? (import.meta.env.VITE_API_BASE_URL || 'http://localhost:3005') 
-  : '';
+import { API_BASE_URL, esEmailSintetico } from '../utils/portalConfig';
 
 export default function Onboarding({ onNavigate }) {
   const [tokenInput, setTokenInput] = useState(''); // Estado para la clave corta (6 caracteres) o código de cliente
@@ -30,7 +27,9 @@ export default function Onboarding({ onNavigate }) {
 
   // Leer token o código corto (?t=...) de la URL en el montaje
   useEffect(() => {
-    sincronizarDirectorioCloud(supabase).catch(() => {});
+    if (!isSupabaseOfflineLab) {
+      sincronizarDirectorioCloud(supabase).catch(() => {});
+    }
 
     let urlToken = null;
     const params = new URLSearchParams(window.location.search);
@@ -56,17 +55,80 @@ export default function Onboarding({ onNavigate }) {
     }
   }, []);
 
+  const limpiarParametrosTokenDeUrl = () => {
+    try {
+      const sp = new URLSearchParams(window.location.search || '');
+      sp.delete('t');
+      sp.delete('token');
+      const qs = sp.toString();
+      window.history.replaceState({}, document.title, `${window.location.pathname || '/'}${qs ? `?${qs}` : ''}`);
+    } catch {}
+  };
+
+  const consultarEstadoTokenSeguro = async (codigo) => {
+    // 1. Endpoint backend seguro
+    try {
+      const controller = new AbortController();
+      const tid = setTimeout(() => controller.abort(), 3500);
+      const res = await fetch(`${API_BASE_URL}/api/b2b/invitacion-estado/${encodeURIComponent(codigo)}`, {
+        cache: 'no-store',
+        signal: controller.signal
+      });
+      clearTimeout(tid);
+      if (res.ok) {
+        const json = await res.json();
+        if (json && json.estado) return json;
+      }
+    } catch {}
+
+    // 2. Fallback RPC en Supabase Cloud (producción offline de backend local)
+    try {
+      const { data: rpcRows, error: rpcErr } = await supabase.rpc('obtener_estado_invitacion_b2b', {
+        p_codigo: codigo
+      });
+      if (!rpcErr && Array.isArray(rpcRows) && rpcRows.length > 0) {
+        return rpcRows[0];
+      }
+    } catch {}
+
+    return null;
+  };
+
   const validarTokenInvitacion = async (tokenParaValidar) => {
     setValidating(true);
     try {
       const cleanInput = (tokenParaValidar || '').trim();
       console.log(`📡 [Supabase Cloud] Validando código o cliente en Onboarding: ${cleanInput}`);
 
-      // Buscar invitación activa por código corto (6 chars), token completo (64 chars) o Nº de Cliente / Legacy / CUIT
-      let supaData = await buscarInvitacionActivaCloud(cleanInput, supabase);
+      // Fast-path determinista: si parece un token/código corto (?t=...), consultar primero su estado real
+      // para desviar al instante enlaces USADOS o EXPIRADOS sin hacer esperar al usuario ni mostrar error rojo.
+      if (/^[a-f0-9]{6,64}$/i.test(cleanInput)) {
+        const estadoRapido = await consultarEstadoTokenSeguro(cleanInput);
+        if (estadoRapido && (estadoRapido.estado === 'USADO' || estadoRapido.estado === 'EXPIRADO')) {
+          limpiarParametrosTokenDeUrl();
+          if (estadoRapido.cliente_id) {
+            localStorage.setItem('prefilled_identifier', estadoRapido.cliente_id);
+          }
+          const esUsado = estadoRapido.estado === 'USADO';
+          sessionStorage.setItem('b2b_login_notice', JSON.stringify({
+            tipo: esUsado ? 'cuenta_activa' : 'enlace_expirado',
+            cliente_id: estadoRapido.cliente_id || '',
+            nombre_empresa: estadoRapido.nombre_empresa || '',
+            mensaje: esUsado
+              ? `¡Hola${estadoRapido.nombre_empresa ? ` ${estadoRapido.nombre_empresa}` : ''}! Tu cuenta ya está activa. Ingresá directo con tu WhatsApp en un toque.`
+              : `Ese enlace venció${estadoRapido.nombre_empresa ? ` (${estadoRapido.nombre_empresa})` : ''}. Solicitá un acceso nuevo directo por WhatsApp aquí.`
+          }));
+          setValidating(false);
+          onNavigate('#/');
+          return;
+        }
+      }
 
-      if (!supaData) {
-        // Intento directo adicional por prefijo de token
+      // Buscar invitación activa por código corto (6 chars), token completo (64 chars) o Nº de Cliente / Legacy / CUIT
+      let supaData = !isSupabaseOfflineLab ? await buscarInvitacionActivaCloud(cleanInput, supabase) : null;
+
+      if (!supaData && !isSupabaseOfflineLab) {
+        // Intento directo adicional por prefijo de token activo sin usar
         const isShortCode = cleanInput.length === 6;
         let query = supabase
           .from('clientes_b2b_invitaciones')
@@ -90,39 +152,83 @@ export default function Onboarding({ onNavigate }) {
       }
 
       if (!supaData) {
-        // Si ingresó un código de cliente válido (ej: 010 o CB-0059) pero no hay invitación sin usar, ofrecer validación por WhatsApp
-        const clienteMatch = await encontrarClienteB2BAsync(cleanInput, supabase);
-        if (clienteMatch) {
-          setValidating(false);
-          const resSwal = await Swal.fire({
-            title: `Hola, ${clienteMatch.razon_social || clienteMatch.nombre}`,
-            text: 'No encontramos un código de invitación pendiente, pero podemos enviarte un código de 4 números a tu WhatsApp ahora mismo para activar tu cuenta.',
-            icon: 'info',
-            showCancelButton: true,
-            confirmButtonText: 'Activar por WhatsApp',
-            cancelButtonText: 'Probar otro código',
-            confirmButtonColor: 'var(--accent)',
-            background: 'hsl(222, 47%, 11%)',
-            color: 'var(--text-primary)',
-          });
-          if (resSwal.isConfirmed) {
-            localStorage.setItem('prefilled_identifier', clienteMatch.bunker_id);
-            onNavigate('#/activar');
+        // Consultar estado real del código (USADO / EXPIRADO / INEXISTENTE) para evitar carteles rojos en links viejos de WhatsApp
+        const estadoInfo = await consultarEstadoTokenSeguro(cleanInput);
+        if (estadoInfo && (estadoInfo.estado === 'USADO' || estadoInfo.estado === 'EXPIRADO')) {
+          limpiarParametrosTokenDeUrl();
+          if (estadoInfo.cliente_id) {
+            localStorage.setItem('prefilled_identifier', estadoInfo.cliente_id);
           }
+          const esUsado = estadoInfo.estado === 'USADO';
+          sessionStorage.setItem('b2b_login_notice', JSON.stringify({
+            tipo: esUsado ? 'cuenta_activa' : 'enlace_expirado',
+            cliente_id: estadoInfo.cliente_id || '',
+            nombre_empresa: estadoInfo.nombre_empresa || '',
+            mensaje: esUsado
+              ? `¡Hola${estadoInfo.nombre_empresa ? ` ${estadoInfo.nombre_empresa}` : ''}! Tu cuenta ya está activa. Ingresá directo con tu WhatsApp en un toque.`
+              : `Ese enlace venció${estadoInfo.nombre_empresa ? ` (${estadoInfo.nombre_empresa})` : ''}. Solicitá un acceso nuevo directo por WhatsApp aquí.`
+          }));
+          setValidating(false);
+          onNavigate('#/');
           return;
         }
-        throw new Error('El código de activación no es válido, ya fue utilizado o ha expirado.');
+
+        // Si ingresó un código de cliente válido (ej: 010 o CB-0059) pero no hay invitación sin usar, enviarlo al acceso por WhatsApp
+        const clienteMatch = await encontrarClienteB2BAsync(cleanInput, isSupabaseOfflineLab ? null : supabase);
+        if (clienteMatch) {
+          limpiarParametrosTokenDeUrl();
+          localStorage.setItem('prefilled_identifier', clienteMatch.bunker_id);
+          sessionStorage.setItem('b2b_login_notice', JSON.stringify({
+            tipo: 'cuenta_activa',
+            cliente_id: clienteMatch.bunker_id,
+            nombre_empresa: clienteMatch.razon_social || clienteMatch.nombre || '',
+            mensaje: `¡Hola ${clienteMatch.razon_social || clienteMatch.nombre}! Ingresá rápido con tu WhatsApp desde cualquier equipo.`
+          }));
+          setValidating(false);
+          onNavigate('#/');
+          return;
+        }
+
+        setValidating(false);
+        const resNoEncontrado = await Swal.fire({
+          title: 'Enlace no vigente',
+          text: 'Este código ya fue utilizado o no se encuentra vigente. Podés ingresar directamente con tu número de WhatsApp.',
+          icon: 'info',
+          showCancelButton: true,
+          confirmButtonText: 'Ingresar con WhatsApp',
+          cancelButtonText: 'Probar otro código',
+          confirmButtonColor: 'var(--accent)',
+          background: 'hsl(222, 47%, 11%)',
+          color: 'var(--text-primary)',
+        });
+        if (resNoEncontrado.isConfirmed) {
+          limpiarParametrosTokenDeUrl();
+          onNavigate('#/');
+        }
+        return;
       }
 
       if (new Date(supaData.expires_at) < new Date()) {
-        throw new Error('El código de activación ha expirado.');
+        limpiarParametrosTokenDeUrl();
+        if (supaData.cliente_id) {
+          localStorage.setItem('prefilled_identifier', supaData.cliente_id);
+        }
+        sessionStorage.setItem('b2b_login_notice', JSON.stringify({
+          tipo: 'enlace_expirado',
+          cliente_id: supaData.cliente_id || '',
+          nombre_empresa: supaData.razon_social || '',
+          mensaje: 'Ese enlace venció. Solicitá un nuevo acceso directo por WhatsApp.'
+        }));
+        setValidating(false);
+        onNavigate('#/');
+        return;
       }
 
       setClientData(supaData);
       if (supaData.token) {
         setToken(supaData.token);
       }
-      if (supaData.email_portal && !supaData.email_portal.endsWith('@lamdaclientes.com')) {
+      if (supaData.email_portal && !esEmailSintetico(supaData.email_portal)) {
         setEmail(supaData.email_portal.trim());
       }
 

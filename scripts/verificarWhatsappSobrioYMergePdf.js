@@ -306,7 +306,8 @@ async function run() {
     const movs1 = await CuentaCorrienteService.obtenerMovimientos(cc1.id);
     const movs1Ord = [...movs1].sort((a, b) => new Date(b.fecha_movimiento) - new Date(a.fecha_movimiento) || b.id - a.id);
 
-    const urlPortalEsperada = 'https://proud-darkness-ac3d.miserrano75.workers.dev/?activar=TEST-B2B-99';
+    const { getPortalB2BUrl } = require('../src/shared/portalUrlHelper');
+    const urlPortalEsperada = `${getPortalB2BUrl()}/?activar=TEST-B2B-99`;
     const pdfCcBuffer = await cuentaCorrienteController._testHelpers.generarPdfBuffer(
         cc1,
         movs1Ord.slice(0, 10),

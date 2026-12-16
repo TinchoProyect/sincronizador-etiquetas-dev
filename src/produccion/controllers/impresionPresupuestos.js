@@ -8,6 +8,7 @@ const motorCalculadoraFiscal = require('../utils/motorCalculadoraFiscal');
 const inyectorVectorial = require('../utils/inyectorColumnasPDFKit');
 const FranjaHelper = require('../../shared/franjaHorariaHelper');
 const { obtenerArbolCanastosPorCodigos, obtenerMetadataPedidosVecinosPorCodigos } = require('../services/nodosBarrialesService');
+const { getPortalB2BUrl } = require('../../shared/portalUrlHelper');
 
 const _cacheLogosA4Nodos = new Map();
 
@@ -4041,7 +4042,7 @@ async function generarPDF_Rediseñado(res, clienteData, esPendienteCompra = fals
                     }
                     
                     if (supabasePedidoId) {
-                        const portalUrl = process.env.B2B_PORTAL_URL || 'https://proud-darkness-ac3d.miserrano75.workers.dev';
+                        const portalUrl = getPortalB2BUrl();
                         const qrUrl = `${portalUrl}/#/recepcion/${supabasePedidoId}`;
                         const QRCode = require('qrcode');
                         qrBuffer = await QRCode.toBuffer(qrUrl, { margin: 1, width: 85 });
@@ -4315,7 +4316,7 @@ async function generarPDF_TodosLosClientes(res, clientesData, fecha, esContextoP
                         }
                         
                         if (supabasePedidoId) {
-                            const portalUrl = process.env.B2B_PORTAL_URL || 'https://proud-darkness-ac3d.miserrano75.workers.dev';
+                            const portalUrl = getPortalB2BUrl();
                             const qrUrl = `${portalUrl}/#/recepcion/${supabasePedidoId}`;
                             const QRCode = require('qrcode');
                             qrBuffer = await QRCode.toBuffer(qrUrl, { margin: 1, width: 85 });

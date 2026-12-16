@@ -16,6 +16,7 @@ const { generateBarcodeImage } = require('../utils/barcode-image');
 const { obtenerAlicuota, formatearPorcentaje, normalizarCodigo } = require('../utils/iva-helper');
 const { sanitizarTextoServicioFinanciacion } = require('../services/trazabilidadFinanciacionPdfService');
 const { resolverLogoNodoParaFactura } = require('../services/nodoB2cFacturaHelper');
+const { getPortalB2BUrl } = require('../../shared/portalUrlHelper');
 
 const pool = getSharedPool({ defaultMax: 10 });
 
@@ -688,7 +689,7 @@ const construirPDF = async (doc, factura, items) => {
 
     if (!esVentaNodoB2C && factura.cae) {
         try {
-            const portalBaseUrl = process.env.B2B_PORTAL_URL || 'https://proud-darkness-ac3d.miserrano75.workers.dev';
+            const portalBaseUrl = getPortalB2BUrl();
             const b2bUrl = localMovimientoId 
                 ? `${portalBaseUrl}?action=view-doc&doc_id=${localMovimientoId}`
                 : portalBaseUrl;

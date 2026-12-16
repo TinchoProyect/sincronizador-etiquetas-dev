@@ -90,9 +90,13 @@ async function lookupClientDetails(db, clienteId) {
         COALESCE(bc.razon_social, bc.cliente_nombre) as nombre_empresa,
         bc.cuit_cuil as cuit,
         bc.email_portal as email,
+        COALESCE(NULLIF(TRIM(bc.condicion_iva), ''), NULLIF(TRIM(c.condicion_iva), '')) as condicion_iva,
         COALESCE(bc.ver_stock, false) as ver_stock
     FROM public.bunker_clientes bc
-    LEFT JOIN public.clientes c ON c.cliente_id::text = bc.lomas_soft_id
+    LEFT JOIN public.clientes c ON (
+        c.cliente_id::text = bc.lomas_soft_id
+        OR (bc.lomas_soft_id ~ '^[0-9]+$' AND c.cliente_id::text ~ '^[0-9]+$' AND bc.lomas_soft_id::integer = c.cliente_id::integer)
+    )
     WHERE bc.codigo_bunker_cliente = $1 OR bc.lomas_soft_id = $1
     LIMIT 1;
   `;
@@ -107,7 +111,8 @@ async function lookupClientDetails(db, clienteId) {
         nombre as nombre_completo,
         nombre as nombre_empresa,
         cuit,
-        email
+        email,
+        NULLIF(TRIM(condicion_iva), '') as condicion_iva
     FROM public.clientes
     WHERE cliente_id::text = $1
     LIMIT 1;
@@ -147,6 +152,7 @@ async function sincronizarB2BClientesListas() {
     let perfilesActualizados = 0;
     let localEmailsSincronizados = 0;
     let hasVerStockColumn = true;
+    let hasCondicionIvaColumn = true;
     for (const profile of profiles) {
       const details = await lookupClientDetails(localClient, profile.cliente_id);
       
@@ -208,10 +214,12 @@ async function sincronizarB2BClientesListas() {
         const sameEmpresa = (profile.nombre_empresa || '').trim() === finalEmpresa;
         const sameCuit = (profile.cuit || null) === finalCuit;
         const sameEmail = (profile.email || null) === finalEmail;
+        const finalCondicionIva = (details.condicion_iva ? String(details.condicion_iva).trim() : null) || profile.condicion_iva || null;
+        const sameCondicionIva = !hasCondicionIvaColumn || (profile.condicion_iva || null) === finalCondicionIva;
         const samePermisos = JSON.stringify([...(profile.permisos || [])].sort()) === JSON.stringify([...permisos].sort());
         const sameVerStock = !hasVerStockColumn || profile.ver_stock === undefined || Boolean(profile.ver_stock) === Boolean(details.ver_stock);
 
-        if (!sameNombre || !sameEmpresa || !sameCuit || !sameEmail || !samePermisos || !sameVerStock) {
+        if (!sameNombre || !sameEmpresa || !sameCuit || !sameEmail || !samePermisos || !sameVerStock || !sameCondicionIva) {
           const patchPayload = {
             nombre_completo: finalNombre,
             nombre_empresa: finalEmpresa,
@@ -222,6 +230,9 @@ async function sincronizarB2BClientesListas() {
           };
           if (hasVerStockColumn) {
             patchPayload.ver_stock = !!details.ver_stock;
+          }
+          if (hasCondicionIvaColumn) {
+            patchPayload.condicion_iva = finalCondicionIva;
           }
 
           const patchUrl = `${SUPABASE_URL}/rest/v1/clientes_b2b_perfiles?id=eq.${profile.id}`;
@@ -237,9 +248,16 @@ async function sincronizarB2BClientesListas() {
           try {
             await fetchWithRetry(patchUrl, patchOptions);
           } catch (errPatch) {
-            if (errPatch.message && errPatch.message.includes('ver_stock')) {
-              hasVerStockColumn = false;
-              delete patchPayload.ver_stock;
+            const msgPatch = errPatch.message || '';
+            if (msgPatch.includes('ver_stock') || msgPatch.includes('condicion_iva')) {
+              if (msgPatch.includes('ver_stock')) {
+                hasVerStockColumn = false;
+                delete patchPayload.ver_stock;
+              }
+              if (msgPatch.includes('condicion_iva')) {
+                hasCondicionIvaColumn = false;
+                delete patchPayload.condicion_iva;
+              }
               patchOptions.body = JSON.stringify(patchPayload);
               await fetchWithRetry(patchUrl, patchOptions);
             } else {
@@ -261,7 +279,7 @@ async function sincronizarB2BClientesListas() {
     console.log('\n🔍 Auditando clientes locales con usuario Auth para asegurar perfil en Supabase...');
     try {
       const resBunkerClients = await localClient.query(`
-        SELECT bc.id, bc.codigo_bunker_cliente, bc.cliente_nombre, bc.razon_social, bc.cuit_cuil, bc.email_portal, bc.email_portal_nombre, bc.ver_stock, bc.lomas_soft_id
+        SELECT bc.id, bc.codigo_bunker_cliente, bc.cliente_nombre, bc.razon_social, bc.cuit_cuil, bc.condicion_iva, bc.email_portal, bc.email_portal_nombre, bc.ver_stock, bc.lomas_soft_id
         FROM public.bunker_clientes bc
         WHERE bc.email_portal IS NOT NULL AND TRIM(bc.email_portal) <> ''
           AND bc.codigo_bunker_cliente NOT LIKE 'CB-NODO-%'
@@ -288,7 +306,7 @@ async function sincronizarB2BClientesListas() {
             if (bCli.ver_stock) permisos.push('ver_stock');
             if (bCli.codigo_bunker_cliente === 'CB-0006') permisos.push('servicios_colaborador');
 
-            await supabaseAdminSync.from('clientes_b2b_perfiles').upsert({
+            const upsertPayload = {
               id: authUser.id,
               cliente_id: bCli.codigo_bunker_cliente,
               rol: 'Dueno',
@@ -299,7 +317,16 @@ async function sincronizarB2BClientesListas() {
               email: cEmail,
               ver_stock: !!bCli.ver_stock,
               updated_at: syncStart
-            });
+            };
+            if (hasCondicionIvaColumn && bCli.condicion_iva) {
+              upsertPayload.condicion_iva = String(bCli.condicion_iva).trim();
+            }
+            const upRes = await supabaseAdminSync.from('clientes_b2b_perfiles').upsert(upsertPayload);
+            if (upRes.error && String(upRes.error.message || '').includes('condicion_iva')) {
+              hasCondicionIvaColumn = false;
+              delete upsertPayload.condicion_iva;
+              await supabaseAdminSync.from('clientes_b2b_perfiles').upsert(upsertPayload);
+            }
             perfilesCreados++;
             existingProfileClientIds.add(bCli.codigo_bunker_cliente);
             console.log(`✨ [SYNC-PROFILE-CREADO] Perfil creado para cliente ${bCli.codigo_bunker_cliente} (${cEmail})`);
@@ -438,7 +465,7 @@ async function sincronizarB2BClientesListas() {
         for (const u of listUsersData.users) {
           const metaCid = u.app_metadata?.cliente_id || u.user_metadata?.cliente_id || '';
           const clientRes = await localClient.query(`
-            SELECT bc.codigo_bunker_cliente, bc.usuario_id, clp.bunker_lista_precio_id as lista_id, COALESCE(bc.ver_stock, false) as ver_stock
+            SELECT bc.codigo_bunker_cliente, bc.usuario_id, bc.condicion_iva, clp.bunker_lista_precio_id as lista_id, COALESCE(bc.ver_stock, false) as ver_stock
             FROM bunker_clientes bc
             LEFT JOIN bunker_cliente_listas_precios clp ON clp.bunker_cliente_id = bc.id
             WHERE (
@@ -452,6 +479,7 @@ async function sincronizarB2BClientesListas() {
             const cId = clientRes.rows[0].codigo_bunker_cliente;
             const listIds = clientRes.rows.filter(r => r.lista_id).map(r => parseInt(r.lista_id));
             const verStock = !!clientRes.rows[0].ver_stock;
+            const condicionIva = clientRes.rows[0].condicion_iva ? String(clientRes.rows[0].condicion_iva).trim() : null;
             const isColab = !!clientRes.rows[0].usuario_id || cId === 'CB-0006';
             const currentAppMeta = u.app_metadata || {};
 
@@ -467,8 +495,9 @@ async function sincronizarB2BClientesListas() {
             const sameLists = JSON.stringify([...(currentAppMeta.listas_precios || [])].sort()) === JSON.stringify([...listIds].sort());
             const samePerms = JSON.stringify([...(currentAppMeta.permisos || [])].sort()) === JSON.stringify([...permisos].sort());
             const sameVS = Boolean(currentAppMeta.ver_stock) === Boolean(verStock);
+            const sameCondIva = (currentAppMeta.condicion_iva || null) === condicionIva;
 
-            if (!sameCid || !sameLists || !samePerms || !sameVS || !u.email_confirmed_at) {
+            if (!sameCid || !sameLists || !samePerms || !sameVS || !sameCondIva || !u.email_confirmed_at) {
               await supabaseAdmin.auth.admin.updateUserById(u.id, {
                 email_confirm: true,
                 app_metadata: {
@@ -477,7 +506,8 @@ async function sincronizarB2BClientesListas() {
                   rol: currentAppMeta.rol || 'Dueno',
                   listas_precios: listIds.length > 0 ? listIds : [1],
                   permisos: permisos,
-                  ver_stock: verStock
+                  ver_stock: verStock,
+                  condicion_iva: condicionIva
                 }
               });
               authUsersActualizados++;

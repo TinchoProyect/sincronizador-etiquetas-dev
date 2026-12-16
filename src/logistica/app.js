@@ -18,6 +18,7 @@ const {
     renderLoginHtmlPage,
     limpiarCookieSesionCloud
 } = require('../shared/lamdaCloudAuthGuard');
+const { getPortalB2BUrl, ALLOWED_PORTAL_B2B_ORIGINS } = require('../shared/portalUrlHelper');
 
 console.log('[LOGISTICA] Configurando middleware...');
 
@@ -66,7 +67,7 @@ const allowedOrigins = [
     'http://lamdaser.com',
     'https://www.lamdaser.com',
     'http://www.lamdaser.com',
-    'https://proud-darkness-ac3d.miserrano75.workers.dev',
+    ...ALLOWED_PORTAL_B2B_ORIGINS,
     'https://logistica.lamdaser.com',
     'https://nube.lamdaser.com',
     'http://nube.lamdaser.com',
@@ -576,7 +577,10 @@ app.get('/', (req, res) => {
 app.get('/env-config.js', (req, res) => {
     res.type('.js');
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    res.send('window.PUBLIC_BASE_URL = window.location.origin;');
+    res.send(
+        `window.PUBLIC_BASE_URL = window.location.origin;\n` +
+        `window.B2B_PORTAL_URL = ${JSON.stringify(getPortalB2BUrl())};`
+    );
 });
 
 // Rutas API

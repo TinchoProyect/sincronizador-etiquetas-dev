@@ -7,6 +7,7 @@ const {
 } = require('../services/retirosCheckinService');
 const path = require('path');
 const fs = require('fs');
+const { getPortalB2BUrl } = require('../../shared/portalUrlHelper');
 
 
 async function imprimirPDF(req, res) {
@@ -172,7 +173,7 @@ async function imprimirPDF(req, res) {
 
         try {
             const QRCode = require('qrcode');
-            const b2bUrl = process.env.B2B_PORTAL_URL || 'https://proud-darkness-ac3d.miserrano75.workers.dev';
+            const b2bUrl = getPortalB2BUrl();
             const b2bQrBuffer = await QRCode.toBuffer(b2bUrl, {
                 errorCorrectionLevel: 'M',
                 type: 'png',

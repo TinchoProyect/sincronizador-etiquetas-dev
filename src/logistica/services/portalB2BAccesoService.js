@@ -14,8 +14,9 @@ const {
     parsearContactoWhatsapp,
     sincronizarListasClienteEnNube
 } = require('./b2bDirectorySyncService');
+const { getPortalB2BUrl, CANONICAL_PORTAL_B2B_URL } = require('../../shared/portalUrlHelper');
+const URL_PORTAL_B2B_FALLBACK = CANONICAL_PORTAL_B2B_URL;
 
-const URL_PORTAL_B2B_FALLBACK = 'https://proud-darkness-ac3d.miserrano75.workers.dev';
 const PROD_SUPABASE_ID_GUARD = 'zysyxtbcvgswancxtpib';
 
 const EMAIL_PLACEHOLDER_DOMAINS = [
@@ -31,11 +32,7 @@ const _cacheAuthLoginB2B = new Map();
 const CACHE_AUTH_TTL_MS = 5 * 60 * 1000;
 
 function resolverUrlPortalB2BOficial() {
-    const rawPortalEnv = String(process.env.B2B_PORTAL_URL || '').trim().replace(/\/+$/, '');
-    if (!rawPortalEnv || rawPortalEnv.includes('127.0.0.1:59999') || rawPortalEnv.includes('localhost')) {
-        return URL_PORTAL_B2B_FALLBACK;
-    }
-    return rawPortalEnv;
+    return getPortalB2BUrl();
 }
 
 function esModoLaboratorioBloqueadoB2B() {

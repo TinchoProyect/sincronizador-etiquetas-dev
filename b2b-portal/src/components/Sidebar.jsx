@@ -1,9 +1,12 @@
 import React from 'react';
 import { BookOpen, Receipt, ClipboardList, LogOut, User, Layers, Home, Truck, Banknote, Smartphone, Wrench } from 'lucide-react';
 import { supabase } from '../supabaseClient';
+import { esEmailSintetico } from '../utils/portalConfig';
 
-export default function Sidebar({ profile, currentTab, setCurrentTab, totalAlerts = 0, onOpenVincularModal }) {
+export default function Sidebar({ profile, currentTab, setCurrentTab, totalAlerts = 0, onOpenVincularModal, onSignedOut }) {
   const handleLogout = async () => {
+    localStorage.removeItem('b2b_cached_profile');
+    if (onSignedOut) onSignedOut();
     await supabase.auth.signOut();
   };
 
@@ -76,7 +79,7 @@ export default function Sidebar({ profile, currentTab, setCurrentTab, totalAlert
                 {profile.nombre_completo || 'Usuario'}
               </p>
               <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {profile.email}
+                {esEmailSintetico(profile.email) ? `Cuenta ${profile.cliente_id || ''}` : profile.email}
               </p>
             </div>
           </div>

@@ -2898,9 +2898,12 @@ document.addEventListener('DOMContentLoaded', () => {
                          };
 
                          const updateBubblePreview = () => {
+                             const portalPreviewUrl = (typeof window !== 'undefined' && window.B2B_PORTAL_URL)
+                                 ? String(window.B2B_PORTAL_URL).replace(/\/+$/, '')
+                                 : 'https://portal.lamdaser.com';
                              let text = textareaEl.value;
                              text = text.replace(/\[Codigo_Activacion\]/g, '31f315');
-                             text = text.replace(/\[Enlace_Al_Portal\]/g, 'https://proud-darkness-ac3d.miserrano75.workers.dev/?t=31f315');
+                             text = text.replace(/\[Enlace_Al_Portal\]/g, `${portalPreviewUrl}/?t=31f315`);
                              previewEl.textContent = text;
                          };
 

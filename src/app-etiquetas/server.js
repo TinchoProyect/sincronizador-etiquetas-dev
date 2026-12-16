@@ -164,10 +164,19 @@ const staticNoCacheOpts = {
   }
 };
 
-// Servir archivos compartidos (/shared)
+// Servir archivos compartidos (/shared) y configuración dinámica del Portal B2B
+const { getPortalB2BUrl } = require('../shared/portalUrlHelper');
 app.get('/shared/politica-comercial-texto-helper.js', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.sendFile(path.join(__dirname, '../shared/politicaComercialTextoHelper.js'));
+});
+app.get('/env-config.js', (_req, res) => {
+  res.type('.js');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.send(
+    `window.PUBLIC_BASE_URL = window.location.origin;\n` +
+    `window.B2B_PORTAL_URL = ${JSON.stringify(getPortalB2BUrl())};`
+  );
 });
 
 // Servir archivos estáticos desde la raíz del proyecto

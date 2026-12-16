@@ -256,6 +256,18 @@ function esRutaPublicaAllowlist(reqOrPath) {
         return true;
     }
 
+    // 3A-ter. Portal B2B: Login sin clave por WhatsApp multi-contacto, estado seguro de ?t= y vinculación por JWT Supabase
+    if (
+        (reqMethod === 'POST' && (reqPathLower === '/api/b2b/auth-whatsapp/solicitar' || reqPathLower === '/api/logistica/b2b-onboarding/auth-whatsapp/solicitar')) ||
+        (reqMethod === 'POST' && (reqPathLower === '/api/b2b/auth-whatsapp/verificar' || reqPathLower === '/api/logistica/b2b-onboarding/auth-whatsapp/verificar')) ||
+        (reqMethod === 'GET' && /^\/api\/(?:b2b|logistica\/b2b-onboarding)\/invitacion-estado\/[a-f0-9]{6,64}$/i.test(reqPathLower)) ||
+        (reqMethod === 'GET' && (reqPathLower === '/api/b2b/contactos-autorizados' || reqPathLower === '/api/logistica/b2b-onboarding/contactos-autorizados')) ||
+        (reqMethod === 'POST' && (reqPathLower === '/api/b2b/generar-vinculo-dispositivo' || reqPathLower === '/api/logistica/b2b-onboarding/generar-vinculo-dispositivo')) ||
+        (reqMethod === 'POST' && (reqPathLower === '/api/b2b/enviar-acceso-contacto' || reqPathLower === '/api/logistica/b2b-onboarding/enviar-acceso-contacto'))
+    ) {
+        return true;
+    }
+
     // 3B. Prefijos públicos autorizados de sistema/login y manifiestos/íconos PWA de Nodos (sin cookies)
     if (
         (reqMethod === 'GET' || reqMethod === 'HEAD') &&

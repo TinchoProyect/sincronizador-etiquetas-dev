@@ -19,6 +19,7 @@ const historialPreciosService = require('../../produccion/services/historialPrec
 const PoliticasDescuentoService = require('../../presupuestos/services/politicasDescuentoService');
 const PoliticaComercialTextoHelper = require('../../shared/politicaComercialTextoHelper');
 const whatsappPermisosService = require('../../shared/whatsappPermisosService');
+const { getPortalB2BUrl } = require('../../shared/portalUrlHelper');
 const {
     parsearContactoWhatsapp,
     sincronizarListasClienteEnNube
@@ -69,10 +70,7 @@ const _cacheDelegacionesB2B = new Map();
 let _delegacionesLabMemoria = null;
 
 function resolverUrlPortalB2BOficialWa() {
-    const rawPortalEnv = String(process.env.B2B_PORTAL_URL || '').trim().replace(/\/+$/, '');
-    return (!rawPortalEnv || rawPortalEnv.includes('127.0.0.1:59999') || rawPortalEnv.includes('localhost'))
-        ? 'https://proud-darkness-ac3d.miserrano75.workers.dev'
-        : rawPortalEnv;
+    return getPortalB2BUrl();
 }
 
 function normalizarDigitosTelPortalWa(tel) {
@@ -409,6 +407,7 @@ async function resolverEstadoYInvitacionPortalClienteWa(cliRow, { forzarNuevaInv
     }
 
     if (!asegurarTokenSiNoIngreso) {
+        const bloqueadoHistActivo = Boolean(histCli?.ya_ingreso);
         return {
             tipo_acceso_portal: 'TITULAR_INVITACION_INICIAL',
             ya_ingreso: false,
@@ -416,11 +415,11 @@ async function resolverEstadoYInvitacionPortalClienteWa(cliRow, { forzarNuevaInv
             requiere_invitacion_inicial: true,
             ultimo_ingreso: ultimoIngresoIso,
             email_registrado: emailRegistrado,
-            codigo_activacion: histCli?.codigo_activacion || '',
+            codigo_activacion: bloqueadoHistActivo ? '' : (histCli?.codigo_activacion || ''),
             token_invitacion: '',
             expires_at: null,
             link_portal_general: portalUrl,
-            link_invitacion_corto: histCli?.link_activacion_corto || '',
+            link_invitacion_corto: bloqueadoHistActivo ? '' : (histCli?.link_activacion_corto || ''),
             modo_link_recomendado: 'INVITACION_INICIAL'
         };
     }
@@ -464,7 +463,7 @@ async function resolverEstadoYInvitacionPortalClienteWa(cliRow, { forzarNuevaInv
         } catch (_) {}
     }
 
-    if (!tokenActivo && cloudBloqueadoPorLab && !forzarNuevaInvitacion && histCli?.codigo_activacion) {
+    if (!tokenActivo && cloudBloqueadoPorLab && !forzarNuevaInvitacion && !histCli?.ya_ingreso && histCli?.codigo_activacion) {
         codigoActivacionDirecto = String(histCli.codigo_activacion).trim();
     }
 

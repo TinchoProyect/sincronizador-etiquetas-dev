@@ -147,7 +147,8 @@ exports.enviarEmailDerivacion = async (req, res) => {
 
         // Sanitizar URL pública de Cloudflare
         let finalUrlEnsobrado = urlEnsobrado;
-        const activeCloudflareDomain = 'https://proud-darkness-ac3d.miserrano75.workers.dev';
+        const { getPortalB2BUrl } = require('../../shared/portalUrlHelper');
+        const activeCloudflareDomain = getPortalB2BUrl();
         if (finalUrlEnsobrado.includes('localhost') || finalUrlEnsobrado.includes('127.0.0.1') || finalUrlEnsobrado.includes('torch-dresser-79a.workers.dev')) {
             const tokenMatch = finalUrlEnsobrado.match(/ensobrado[\/#]([a-zA-Z0-9_\-]+)/);
             if (tokenMatch && tokenMatch[1]) {

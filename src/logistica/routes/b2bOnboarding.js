@@ -26,6 +26,13 @@ router.post('/cambiar-password', onboardingController.cambiarPassword);
 // Generar enlace y QR de vinculación rápida de dispositivo (PWA / Web)
 router.post('/generar-vinculo-dispositivo', onboardingController.generarVinculoDispositivo);
 
+// Login sin contraseña por WhatsApp multi-contacto + consulta segura de invitación (?t=)
+router.post('/auth-whatsapp/solicitar', onboardingController.solicitarAuthWhatsapp);
+router.post('/auth-whatsapp/verificar', onboardingController.verificarAuthWhatsapp);
+router.get('/invitacion-estado/:token', onboardingController.consultarEstadoInvitacion);
+router.get('/contactos-autorizados', onboardingController.listarContactosAutorizados);
+router.post('/enviar-acceso-contacto', onboardingController.enviarAccesoContactoAutorizado);
+
 // Gestión de Operadores / Colaboradores de Pre-Armado de Pedidos B2B
 router.get('/delegaciones/:clienteId', onboardingController.listarDelegacionesCliente);
 router.post('/habilitar-colaborador', onboardingController.habilitarColaboradorPrepedido);

@@ -2697,10 +2697,11 @@ async function obtenerContactosClienteOmnicanal(cliente_id) {
     }
 
     // 1b. Verificar estado de Portal B2B (igual que Gestión Clientes Búnker) y preparar link / invitación
-    const portalUrl = (process.env.B2B_PORTAL_URL || 'https://proud-darkness-ac3d.miserrano75.workers.dev').replace(/\/+$/, '');
+    const { getPortalB2BUrl } = require('../../shared/portalUrlHelper');
+    const portalUrl = getPortalB2BUrl();
     let plataformaB2bActiva = localOnboardingCompletado;
     let codigoActivacion = '';
-    let linkInvitacion = '';
+    let linkInvitacion = portalUrl;
 
     const supaUrl = process.env.SUPABASE_B2B_URL;
     const supaKey = process.env.SUPABASE_B2B_SERVICE_KEY;
@@ -2726,46 +2727,48 @@ async function obtenerContactosClienteOmnicanal(cliente_id) {
             }
         }
 
-        // Asegurar token de invitación vigente (72hs) tanto en PostgreSQL local como en Supabase Cloud
-        try {
-            let token = tokenInvitacionVigente;
-            const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
-            if (!token) {
-                token = crypto.randomBytes(32).toString('hex');
-                await db.query(
-                    `INSERT INTO public.portal_invitaciones (token, cliente_id, expires_at) VALUES ($1, $2, $3)`,
-                    [token, codBunker, expiresAt]
-                );
-            }
-            codigoActivacion = token.substring(0, 6);
-            linkInvitacion = `${portalUrl}/?t=${codigoActivacion}#/onboarding?token=${token}`;
+        // Si el cliente YA tiene cuenta activa en Portal B2B, NUNCA emitir ni generar tokens ?t=
+        if (!plataformaB2bActiva) {
+            try {
+                let token = tokenInvitacionVigente;
+                const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
+                if (!token) {
+                    token = crypto.randomBytes(32).toString('hex');
+                    await db.query(
+                        `INSERT INTO public.portal_invitaciones (token, cliente_id, expires_at) VALUES ($1, $2, $3)`,
+                        [token, codBunker, expiresAt]
+                    );
+                }
+                codigoActivacion = token.substring(0, 6);
+                linkInvitacion = `${portalUrl}/?t=${codigoActivacion}#/onboarding?token=${token}`;
 
-            if (supaUrl && supaKey) {
-                const cleanPortalMail = (emailPortalRaw && !String(emailPortalRaw).toLowerCase().trim().endsWith('@lamdaclientes.com'))
-                    ? String(emailPortalRaw).trim()
-                    : '';
-                await fetch(`${supaUrl}/rest/v1/clientes_b2b_invitaciones`, {
-                    method: 'POST',
-                    headers: {
-                        'apikey': supaKey,
-                        'Authorization': `Bearer ${supaKey}`,
-                        'Content-Type': 'application/json',
-                        'Prefer': 'resolution=merge-duplicates,return=minimal'
-                    },
-                    body: JSON.stringify({
-                        token,
-                        cliente_id: codBunker,
-                        expires_at: expiresAt.toISOString(),
-                        usado: false,
-                        razon_social: nombreCliente,
-                        email_portal: cleanPortalMail,
-                        email_portal_nombre: emailPortalNombreRaw,
-                        email_portal_cargo: emailPortalCargoRaw
-                    })
-                }).catch(() => {});
+                if (supaUrl && supaKey) {
+                    const cleanPortalMail = (emailPortalRaw && !String(emailPortalRaw).toLowerCase().trim().endsWith('@lamdaclientes.com'))
+                        ? String(emailPortalRaw).trim()
+                        : '';
+                    await fetch(`${supaUrl}/rest/v1/clientes_b2b_invitaciones`, {
+                        method: 'POST',
+                        headers: {
+                            'apikey': supaKey,
+                            'Authorization': `Bearer ${supaKey}`,
+                            'Content-Type': 'application/json',
+                            'Prefer': 'resolution=merge-duplicates,return=minimal'
+                        },
+                        body: JSON.stringify({
+                            token,
+                            cliente_id: codBunker,
+                            expires_at: expiresAt.toISOString(),
+                            usado: false,
+                            razon_social: nombreCliente,
+                            email_portal: cleanPortalMail,
+                            email_portal_nombre: emailPortalNombreRaw,
+                            email_portal_cargo: emailPortalCargoRaw
+                        })
+                    }).catch(() => {});
+                }
+            } catch (eInv) {
+                console.warn('⚠️ [PRECIOS-B2B] Error preparando invitación B2B:', eInv.message);
             }
-        } catch (eInv) {
-            console.warn('⚠️ [PRECIOS-B2B] Error preparando invitación B2B:', eInv.message);
         }
     }
 

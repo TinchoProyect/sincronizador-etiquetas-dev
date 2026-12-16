@@ -7,6 +7,8 @@ const {
     sincronizarTodoElDirectorioB2B,
     sincronizarListasClienteEnNube
 } = require('../services/b2bDirectorySyncService');
+const { getPortalB2BUrl, resolverRedirectOriginB2B } = require('../../shared/portalUrlHelper');
+const b2bWhatsappAuthService = require('../services/b2bWhatsappAuthService');
 
 // Configuración de Supabase B2B (obtenidas del .env)
 const SUPABASE_URL = process.env.SUPABASE_B2B_URL;
@@ -302,7 +304,7 @@ exports.invitarCliente = async (req, res) => {
             console.error('❌ [B2B-ONBOARDING] Falla de red al conectar con Supabase para registrar invitación:', supaErr.message);
         }
         // 5. Enviar mensaje de invitación por el canal seleccionado
-        const portalUrl = process.env.B2B_PORTAL_URL || 'http://localhost:5173';
+        const portalUrl = getPortalB2BUrl();
         // Usamos Hash Routing para evitar el error 404 del servidor/CDN en la carga inicial de subrutas.
         // Agregamos un parámetro de versión/token antes del Hash (?t=...) para evadir el agresivo caché
         // de pre-visualización de enlaces de WhatsApp (de lo contrario, WhatsApp muestra imágenes viejas).
@@ -1091,7 +1093,7 @@ exports.accesoMaestro = async (req, res) => {
         // sus listas en clientes_b2b_perfiles_listas y app_metadata con cliente_id y listas_precios.
         try {
             const resLocalCli = await pool.query(
-                `SELECT bc.id, bc.codigo_bunker_cliente, bc.cliente_nombre, bc.razon_social, bc.cuit_cuil, bc.email_portal, bc.email_portal_nombre, bc.ver_stock, bc.lomas_soft_id
+                `SELECT bc.id, bc.codigo_bunker_cliente, bc.cliente_nombre, bc.razon_social, bc.cuit_cuil, bc.condicion_iva, bc.email_portal, bc.email_portal_nombre, bc.ver_stock, bc.lomas_soft_id
                  FROM public.bunker_clientes bc
                  WHERE bc.codigo_bunker_cliente = $1 
                     OR bc.lomas_soft_id = $1 
@@ -1142,7 +1144,7 @@ exports.accesoMaestro = async (req, res) => {
                     if (localCli.ver_stock) permisos.push('ver_stock');
 
                     // Asegurar perfil en clientes_b2b_perfiles
-                    await supabaseAdmin.from('clientes_b2b_perfiles').upsert({
+                    const upsertMasterProf = {
                         id: matchedUser.id,
                         cliente_id: targetCid,
                         rol: matchedUser.app_metadata?.rol || 'Dueno',
@@ -1153,7 +1155,15 @@ exports.accesoMaestro = async (req, res) => {
                         email: cleanEmail,
                         ver_stock: !!localCli.ver_stock,
                         updated_at: new Date().toISOString()
-                    });
+                    };
+                    if (localCli.condicion_iva) {
+                        upsertMasterProf.condicion_iva = String(localCli.condicion_iva).trim();
+                    }
+                    const upMasterRes = await supabaseAdmin.from('clientes_b2b_perfiles').upsert(upsertMasterProf);
+                    if (upMasterRes.error && String(upMasterRes.error.message || '').includes('condicion_iva')) {
+                        delete upsertMasterProf.condicion_iva;
+                        await supabaseAdmin.from('clientes_b2b_perfiles').upsert(upsertMasterProf);
+                    }
 
                     // Asegurar listas en clientes_b2b_perfiles_listas
                     if (listIds.length > 0) {
@@ -1175,7 +1185,8 @@ exports.accesoMaestro = async (req, res) => {
                             listas_precios: listIds,
                             permisos: permisos,
                             rol: matchedUser.app_metadata?.rol || 'Dueno',
-                            ver_stock: !!localCli.ver_stock
+                            ver_stock: !!localCli.ver_stock,
+                            condicion_iva: localCli.condicion_iva ? String(localCli.condicion_iva).trim() : (matchedUser.app_metadata?.condicion_iva || null)
                         }
                     });
                     console.log(`🛡️ [B2B-ACCESO-MAESTRO] Consistencia garantizada para ${cleanEmail}: cliente_id=${targetCid}, listas=[${listIds.join(',')}]`);
@@ -1186,16 +1197,7 @@ exports.accesoMaestro = async (req, res) => {
         }
 
         // 3. Generar el magiclink con la API de administración de Supabase Auth
-        const activeCloudflareUrl = 'https://proud-darkness-ac3d.miserrano75.workers.dev';
-        let portalUrl = process.env.B2B_PORTAL_URL || activeCloudflareUrl;
-        
-        const ref = req.headers.referer || req.headers.origin || '';
-        if (ref.includes('workers.dev')) {
-            try {
-                const u = new URL(ref);
-                portalUrl = u.origin;
-            } catch(e) {}
-        }
+        const portalUrl = resolverRedirectOriginB2B(req);
 
         const { data: linkData, error: linkErr } = await supabaseAdmin.auth.admin.generateLink({
             type: 'magiclink',
@@ -1336,7 +1338,19 @@ exports.generarVinculoDispositivo = async (req, res) => {
             } catch (e) {}
         }
 
-        // 2. Si no vino por token o es llamada directa, tomar clienteId o email del body
+        // 2. Exigir JWT en modo cloud si no es operador autenticado
+        const isCloudModeStrict =
+            String(process.env.LAMDA_CLOUD_MODE || '').toLowerCase() === 'true' ||
+            String(process.env.LAMDA_ENFORCE_AUTH || '').toLowerCase() === 'true';
+        if (!targetEmail && isCloudModeStrict && !req.lamdaUser) {
+            return res.status(401).json({
+                success: false,
+                error: 'No autorizado',
+                message: 'Se requiere sesión activa para generar un enlace de vinculación de dispositivo.'
+            });
+        }
+
+        // 3. Si no vino por token y está en entorno interno/local, tomar clienteId o email del body
         if (!targetEmail) {
             targetCid = req.body.clienteId || req.body.cliente_id || targetCid;
             targetEmail = req.body.email || null;
@@ -1385,8 +1399,7 @@ exports.generarVinculoDispositivo = async (req, res) => {
         }
 
         // 3. Generar Magic Link con Supabase Auth Admin
-        const activeCloudflareUrl = 'https://proud-darkness-ac3d.miserrano75.workers.dev';
-        const portalUrl = process.env.B2B_PORTAL_URL || activeCloudflareUrl;
+        const portalUrl = resolverRedirectOriginB2B(req);
 
         const { data: linkData, error: linkErr } = await supabaseAdmin.auth.admin.generateLink({
             type: 'magiclink',
@@ -1462,10 +1475,11 @@ async function procesarOtpsPendientesCloud() {
 
         if (pendingOtps && pendingOtps.length > 0) {
             for (const otpItem of pendingOtps) {
-                const match = otpItem.tipo_acceso.match(/(?:OTPWAP|OTP)-(\d{4})-(.+)/);
+                const match = otpItem.tipo_acceso.match(/(?:OTPWAP|OTP)-(\d{4})-(.+?)(?:-(\d{4}))?$/);
                 if (match) {
                     const otpCode = match[1];
                     const clienteId = match[2];
+                    const preferredLast4 = match[3] || '';
 
                     let destinatario = '5492216615746';
                     try {
@@ -1482,7 +1496,10 @@ async function procesarOtpsPendientesCloud() {
                                     const parsedArray = Array.isArray(parsedRaw)
                                         ? parsedRaw.filter(c => c && c.silenciado_global !== true)
                                         : [];
-                                    const activeContact = parsedArray.find(c => c.enviar_alerta || c.numero) || parsedArray[0];
+                                    const preferredContact = preferredLast4
+                                        ? parsedArray.find(c => sanitizarNumero(c.numero).endsWith(preferredLast4))
+                                        : null;
+                                    const activeContact = preferredContact || parsedArray.find(c => c.enviar_alerta || c.numero) || parsedArray[0];
                                     if (activeContact && activeContact.numero) {
                                         targetNum = activeContact.numero;
                                     }
@@ -1804,8 +1821,7 @@ _Este código expira en 5 minutos._`;
                         targetEmail = `${clienteId.toLowerCase()}@lamdaclientes.com`;
                     }
 
-                    const activeCloudflareUrl = 'https://proud-darkness-ac3d.miserrano75.workers.dev';
-                    const portalUrl = process.env.B2B_PORTAL_URL || activeCloudflareUrl;
+                    const portalUrl = getPortalB2BUrl();
 
                     const { data: linkData, error: linkErr } = await supabaseAdmin.auth.admin.generateLink({
                         type: 'magiclink',
@@ -2144,10 +2160,7 @@ exports.listarDelegacionesCliente = async (req, res) => {
         }
 
         const cliente = resCli.rows[0];
-        const activeCloudflareUrl = 'https://proud-darkness-ac3d.miserrano75.workers.dev';
-        const portalUrl = (process.env.B2B_PORTAL_URL && !process.env.B2B_PORTAL_URL.includes('localhost'))
-            ? process.env.B2B_PORTAL_URL
-            : activeCloudflareUrl;
+        const portalUrl = getPortalB2BUrl();
 
         const { data: delegaciones, error } = await supabaseAdmin
             .from('clientes_b2b_delegaciones')
@@ -2228,10 +2241,7 @@ exports.habilitarColaboradorPrepedido = async (req, res) => {
         const targetClienteId = cliente.codigo_bunker_cliente;
         const nombreEmpresa = cliente.cliente_nombre || cliente.razon_social || targetClienteId;
 
-        const activeCloudflareUrl = 'https://proud-darkness-ac3d.miserrano75.workers.dev';
-        const portalUrl = (process.env.B2B_PORTAL_URL && !process.env.B2B_PORTAL_URL.includes('localhost') && !process.env.B2B_PORTAL_URL.includes('127.0.0.1'))
-            ? process.env.B2B_PORTAL_URL
-            : activeCloudflareUrl;
+        const portalUrl = getPortalB2BUrl();
 
         if (esModoLaboratorioOSinCredencialesB2B()) {
             const tokenSim = crypto.randomBytes(16).toString('hex');
@@ -2463,6 +2473,126 @@ exports.revocarDelegacionCliente = async (req, res) => {
     } catch (error) {
         console.error('❌ [B2B-DELEGACIONES] Error al revocar delegación:', error.message);
         res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+/**
+ * 13. Login Sin Clave por WhatsApp Multi-Contacto — Solicitud OTP + Magic Link
+ * POST /api/b2b/auth-whatsapp/solicitar
+ */
+exports.solicitarAuthWhatsapp = async (req, res) => {
+    try {
+        const { identificador, contacto_id, contactoId, cliente_id, clienteId } = req.body || {};
+        const resultado = await b2bWhatsappAuthService.solicitarAccesoWhatsapp({
+            dbPool: pool,
+            supabaseAdmin,
+            identificador,
+            contactoId: contacto_id || contactoId || '',
+            clienteIdExplicito: cliente_id || clienteId || '',
+            ipOrigen: req.ip || req.headers['x-forwarded-for'] || '',
+            req
+        });
+        return res.json(resultado);
+    } catch (error) {
+        const status = error.statusCode || 500;
+        if (error.retryAfterSeconds) {
+            res.setHeader('Retry-After', String(error.retryAfterSeconds));
+        }
+        return res.status(status).json({
+            success: false,
+            message: error.message || 'No pudimos procesar la solicitud de acceso por WhatsApp.'
+        });
+    }
+};
+
+/**
+ * 14. Login Sin Clave por WhatsApp Multi-Contacto — Verificación OTP 4 dígitos
+ * POST /api/b2b/auth-whatsapp/verificar
+ */
+exports.verificarAuthWhatsapp = async (req, res) => {
+    try {
+        const { cliente_id, clienteId, contacto_id, contactoId, identificador, codigo } = req.body || {};
+        const resultado = await b2bWhatsappAuthService.verificarAccesoWhatsapp({
+            dbPool: pool,
+            supabaseAdmin,
+            clienteId: cliente_id || clienteId || '',
+            contactoId: contacto_id || contactoId || '',
+            identificador: identificador || '',
+            codigo,
+            req
+        });
+        return res.json(resultado);
+    } catch (error) {
+        const status = error.statusCode || 500;
+        return res.status(status).json({
+            success: false,
+            message: error.message || 'No pudimos verificar el código de ingreso.'
+        });
+    }
+};
+
+/**
+ * 15. Consulta segura de estado de token de invitación (?t=xxxxxx)
+ * GET /api/b2b/invitacion-estado/:token
+ */
+exports.consultarEstadoInvitacion = async (req, res) => {
+    try {
+        const tokenParam = req.params.token || req.query.token || '';
+        const resultado = await b2bWhatsappAuthService.consultarEstadoInvitacionSegura({
+            dbPool: pool,
+            supabaseAdmin,
+            tokenRaw: tokenParam
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        return res.json(resultado);
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            estado: 'INEXISTENTE',
+            message: error.message || 'No pudimos consultar el estado de la invitación.'
+        });
+    }
+};
+
+/**
+ * 16. Listar contactos autorizados enmascarados para el usuario logueado
+ * GET /api/b2b/contactos-autorizados
+ */
+exports.listarContactosAutorizados = async (req, res) => {
+    try {
+        const resultado = await b2bWhatsappAuthService.listarContactosAutorizadosAutenticado({
+            dbPool: pool,
+            supabaseAdmin,
+            req
+        });
+        return res.json(resultado);
+    } catch (error) {
+        return res.status(error.statusCode || 500).json({
+            success: false,
+            message: error.message || 'No se pudieron obtener los contactos autorizados.'
+        });
+    }
+};
+
+/**
+ * 17. Enviar acceso rápido por WhatsApp a otro contacto autorizado del mismo local
+ * POST /api/b2b/enviar-acceso-contacto
+ */
+exports.enviarAccesoContactoAutorizado = async (req, res) => {
+    try {
+        const { contacto_id, contactoId } = req.body || {};
+        const resultado = await b2bWhatsappAuthService.enviarAccesoAContactoAutorizado({
+            dbPool: pool,
+            supabaseAdmin,
+            req,
+            contactoId: contacto_id || contactoId || ''
+        });
+        return res.json(resultado);
+    } catch (error) {
+        return res.status(error.statusCode || 500).json({
+            success: false,
+            message: error.message || 'No se pudo enviar el acceso al contacto.'
+        });
     }
 };
 

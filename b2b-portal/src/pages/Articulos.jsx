@@ -31,6 +31,10 @@ import {
   normalizarStockComercial,
   construirArbolCatalogoB2B
 } from '../utils/catalogoPresentation';
+import {
+  resolverDefaultSinIvaPorCondicion,
+  getIvaStorageKey
+} from '../utils/portalConfig';
 
 export default function Articulos({ 
   profile, 
@@ -66,17 +70,19 @@ export default function Articulos({
   const [filtroOfertas, setFiltroOfertas] = useState(false);
   const [isOfertasOpen, setIsOfertasOpen] = useState(false);
 
-  // Estados para configuración de Modalidad de IVA condicional por lista
+  // Estados para configuración de Modalidad de IVA condicional por lista y condición fiscal
   const [canToggleIva, setCanToggleIva] = useState(false);
-  // Predeterminado: Sin IVA (Neto) si no se configuró explícitamente otra cosa
   const [mostrarSinIva, setMostrarSinIva] = useState(() => {
-    const saved = localStorage.getItem('b2b_mostrar_sin_iva');
-    if (saved !== null) {
-      return saved === 'true';
-    }
-    return true; // Predeterminado: Sin IVA (Neto)
+    try {
+      const saved = localStorage.getItem(getIvaStorageKey(profile?.cliente_id));
+      if (saved !== null) {
+        return saved === 'true';
+      }
+    } catch {}
+    return resolverDefaultSinIvaPorCondicion(profile?.condicion_iva, true);
   });
   const [showIvaModal, setShowIvaModal] = useState(false);
+  const esModoNetoGlobal = Boolean(canToggleIva && mostrarSinIva);
 
   // Estados de acordeones colapsables para los 5 Niveles Jerárquicos
   const [expandedFamilias, setExpandedFamilias] = useState(() => new Set());
@@ -138,11 +144,31 @@ export default function Articulos({
   }, [openIvaModalTrigger]);
 
   const toggleModalidadIva = (sinIva) => {
-    setMostrarSinIva(sinIva);
-    localStorage.setItem('b2b_mostrar_sin_iva', sinIva ? 'true' : 'false');
+    if (!canToggleIva) return;
+    const nextVal = Boolean(sinIva);
+    setMostrarSinIva(nextVal);
+    try {
+      localStorage.setItem(getIvaStorageKey(profile?.cliente_id), nextVal ? 'true' : 'false');
+    } catch {}
     setShowIvaModal(false);
-    registrarAccesoTelemetria(`⚙️ Cambió vista de precios: ${sinIva ? 'Sin IVA (Neto)' : 'Con IVA (Final)'}`, profile);
+    registrarAccesoTelemetria(`⚙️ Cambió vista de precios: ${nextVal ? 'Sin IVA (Neto)' : 'Con IVA (Final)'}`, profile);
   };
+
+  // Sincronizar modalidad inicial determinista según condicion_iva y permisos reales de la lista
+  useEffect(() => {
+    if (!canToggleIva) {
+      setMostrarSinIva(false);
+      return;
+    }
+    try {
+      const saved = localStorage.getItem(getIvaStorageKey(profile?.cliente_id));
+      if (saved === 'true' || saved === 'false') {
+        setMostrarSinIva(saved === 'true');
+        return;
+      }
+    } catch {}
+    setMostrarSinIva(resolverDefaultSinIvaPorCondicion(profile?.condicion_iva, canToggleIva));
+  }, [profile?.cliente_id, profile?.condicion_iva, canToggleIva]);
 
   const fetchCatalogo = async () => {
     const cacheKey = `catalogo_${profile?.id || 'guest'}`;
@@ -157,13 +183,17 @@ export default function Articulos({
     try {
       const hostActual = typeof window !== 'undefined' ? String(window.location.hostname || '').toLowerCase() : '';
       const esLocalHost = hostActual === 'localhost' || hostActual === '127.0.0.1' || hostActual.startsWith('192.168.') || hostActual.startsWith('10.') || hostActual.startsWith('100.');
-      if (esLocalHost && (profile?.cliente_id === 'LAB-DEMO' || String(window.location.pathname || '').toLowerCase().includes('/catalogo') || String(window.location.search || '').includes('lab=1'))) {
+      if (esLocalHost && (profile?.cliente_id === 'LAB-DEMO' || String(profile?.id || '').startsWith('lab-') || String(window.location.pathname || '').toLowerCase().includes('/catalogo') || String(window.location.search || '').includes('lab=1'))) {
         const respLab = await fetch('/api/produccion/catalogo/b2b-preview-lab', { cache: 'no-store' });
         const jsonLab = await respLab.json();
         if (respLab.ok && jsonLab?.ok && Array.isArray(jsonLab.catalogo)) {
+          const spLab = new URLSearchParams(window.location.search || '');
+          const permiteToggleLab = spLab.get('lab_toggle') === '0'
+            ? false
+            : (profile?.permitir_toggle_iva !== undefined ? Boolean(profile.permitir_toggle_iva) : true);
           setHasNoLists(false);
-          setCanToggleIva(true);
-          if (onCanToggleIvaChanged) onCanToggleIvaChanged(true);
+          setCanToggleIva(permiteToggleLab);
+          if (onCanToggleIvaChanged) onCanToggleIvaChanged(permiteToggleLab);
           setProducts(jsonLab.catalogo);
           setLoading(false);
           return;
@@ -1111,7 +1141,7 @@ export default function Articulos({
           {canToggleIva && (
             <button
               onClick={() => setShowIvaModal(true)}
-              className={`b2b-gear-icon-btn ${mostrarSinIva ? 'active' : ''}`}
+              className={`b2b-gear-icon-btn ${esModoNetoGlobal ? 'active' : ''}`}
               title="Configurar modalidad de precios (Con IVA / Sin IVA)"
               aria-label="Configurar IVA"
             >
@@ -1197,11 +1227,34 @@ export default function Articulos({
               </span>
             </button>
           )}
+
+          {/* Píldora visible de modalidad de precios Con/Sin IVA */}
+          {canToggleIva ? (
+            <button
+              type="button"
+              data-testid="b2b-iva-pill"
+              aria-pressed={esModoNetoGlobal}
+              onClick={() => toggleModalidadIva(!esModoNetoGlobal)}
+              className={`b2b-iva-mode-pill ${esModoNetoGlobal ? 'modo-neto' : 'modo-final'}`}
+              title="Alternar entre Precios Finales (IVA incl.) y Precios Netos (+ IVA)"
+            >
+              <span>{esModoNetoGlobal ? 'Precios Netos (+ IVA)' : 'Precios Finales (IVA incl.)'}</span>
+              <span className="b2b-iva-switch-hint">⇄</span>
+            </button>
+          ) : (
+            <span
+              data-testid="b2b-iva-pill"
+              className="b2b-iva-mode-pill readonly modo-final"
+              title="Modalidad fija de la lista asignada"
+            >
+              Precios Finales (IVA incl.)
+            </span>
+          )}
         </div>
       </div>
 
       {/* Modal de Configuración de IVA */}
-      {showIvaModal && (
+      {showIvaModal && canToggleIva && (
         <div className="b2b-iva-modal-backdrop" onClick={() => setShowIvaModal(false)}>
           <div className="b2b-iva-modal" onClick={(e) => e.stopPropagation()}>
             <div className="b2b-iva-modal-header">
@@ -1218,15 +1271,34 @@ export default function Articulos({
             </div>
 
             <div className="b2b-iva-options-group">
-              {/* Opción 1: Sin IVA (Neto) - Predeterminado */}
+              {/* Opción 1: Con IVA Incluido (Final) */}
               <div 
-                className={`b2b-iva-option-card ${mostrarSinIva ? 'selected' : ''}`}
+                className={`b2b-iva-option-card ${!esModoNetoGlobal ? 'selected' : ''}`}
+                onClick={() => toggleModalidadIva(false)}
+              >
+                <input 
+                  type="radio" 
+                  name="iva_option" 
+                  checked={!esModoNetoGlobal} 
+                  onChange={() => toggleModalidadIva(false)}
+                  className="b2b-iva-radio"
+                />
+                <div style={{ flex: 1 }}>
+                  <div className="b2b-iva-option-title">Precios con IVA Incluido (Final)</div>
+                  <div className="b2b-iva-option-desc">Muestra los valores finales con su tasa impositiva correspondiente incorporada.</div>
+                </div>
+                {!esModoNetoGlobal && <Check size={18} style={{ color: 'var(--accent-light)' }} />}
+              </div>
+
+              {/* Opción 2: Sin IVA (Neto) */}
+              <div 
+                className={`b2b-iva-option-card ${esModoNetoGlobal ? 'selected' : ''}`}
                 onClick={() => toggleModalidadIva(true)}
               >
                 <input 
                   type="radio" 
                   name="iva_option" 
-                  checked={mostrarSinIva} 
+                  checked={esModoNetoGlobal} 
                   onChange={() => toggleModalidadIva(true)}
                   className="b2b-iva-radio"
                 />
@@ -1234,26 +1306,7 @@ export default function Articulos({
                   <div className="b2b-iva-option-title">Precios sin IVA (Neto Gravado)</div>
                   <div className="b2b-iva-option-desc">Muestra los precios base netos y discrimina las alícuotas (21% y 10,5%) por ítem.</div>
                 </div>
-                {mostrarSinIva && <Check size={18} style={{ color: 'var(--accent-light)' }} />}
-              </div>
-
-              {/* Opción 2: Con IVA Incluido (Final) */}
-              <div 
-                className={`b2b-iva-option-card ${!mostrarSinIva ? 'selected' : ''}`}
-                onClick={() => toggleModalidadIva(false)}
-              >
-                <input 
-                  type="radio" 
-                  name="iva_option" 
-                  checked={!mostrarSinIva} 
-                  onChange={() => toggleModalidadIva(false)}
-                  className="b2b-iva-radio"
-                />
-                <div style={{ flex: 1 }}>
-                  <div className="b2b-iva-option-title">Precios con IVA Incluido (Final)</div>
-                  <div className="b2b-iva-option-desc">Muestra los valores con su tasa impositiva correspondiente incorporada.</div>
-                </div>
-                {!mostrarSinIva && <Check size={18} style={{ color: 'var(--accent-light)' }} />}
+                {esModoNetoGlobal && <Check size={18} style={{ color: 'var(--accent-light)' }} />}
               </div>
             </div>
 
@@ -1756,7 +1809,7 @@ export default function Articulos({
                           {item.cantidad} u.
                         </span>
                         <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginLeft: '4px' }}>
-                          x {formatCurrency(mostrarSinIva ? (item.precio_unitario / (1 + ((parseFloat(item.iva_porcentaje) || 21) / 100))) : item.precio_unitario)} <span style={{ fontSize: '0.65rem', opacity: 0.8 }}>{mostrarSinIva ? '(s/IVA)' : '(c/IVA)'}</span>
+                          x {formatCurrency(esModoNetoGlobal ? (item.precio_unitario / (1 + ((parseFloat(item.iva_porcentaje) || 21) / 100))) : item.precio_unitario)} <span style={{ fontSize: '0.65rem', opacity: 0.8 }}>{esModoNetoGlobal ? '(s/IVA)' : '(c/IVA)'}</span>
                         </span>
                       </div>
                     ) : (
@@ -1795,14 +1848,14 @@ export default function Articulos({
                           <Plus size={10} />
                         </button>
                         <span style={{ fontSize: '0.75rem', color: item.es_oferta ? '#10b981' : 'var(--text-muted)', marginLeft: '4px' }}>
-                          x {formatCurrency(mostrarSinIva ? (item.precio_unitario / (1 + ((parseFloat(item.iva_porcentaje) || 21) / 100))) : item.precio_unitario)} <span style={{ fontSize: '0.65rem', opacity: 0.8 }}>{mostrarSinIva ? '(s/IVA)' : '(c/IVA)'}</span>
+                          x {formatCurrency(esModoNetoGlobal ? (item.precio_unitario / (1 + ((parseFloat(item.iva_porcentaje) || 21) / 100))) : item.precio_unitario)} <span style={{ fontSize: '0.65rem', opacity: 0.8 }}>{esModoNetoGlobal ? '(s/IVA)' : '(c/IVA)'}</span>
                         </span>
                       </div>
                     )}
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.25rem' }}>
                     <span style={{ fontSize: '0.9rem', fontWeight: '700', color: 'var(--text-primary)' }}>
-                      {formatCurrency(mostrarSinIva ? ((Math.round((item.precio_unitario / (1 + ((parseFloat(item.iva_porcentaje) || 21) / 100))) * 100) / 100) * item.cantidad) : item.subtotal)}
+                      {formatCurrency(esModoNetoGlobal ? ((Math.round((item.precio_unitario / (1 + ((parseFloat(item.iva_porcentaje) || 21) / 100))) * 100) / 100) * item.cantidad) : item.subtotal)}
                     </span>
                     <button 
                       onClick={() => removeFromCart(item.producto_codigo)}
@@ -1820,7 +1873,7 @@ export default function Articulos({
 
             {/* Banner Dinámico de Política Comercial */}
             {tienePoliticaVolumenActivaB2B(politicaComercial, profile) && (() => {
-              const avPol = formatearAvancePoliticaB2B(politicaEval, { mostrarSinIva });
+              const avPol = formatearAvancePoliticaB2B(politicaEval, { mostrarSinIva: esModoNetoGlobal });
               return (
                 <div style={{
                   borderRadius: '8px',
@@ -1874,7 +1927,7 @@ export default function Articulos({
 
             {/* Total */}
             <div style={{ borderTop: '1px solid var(--border-glass)', paddingTop: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-              {mostrarSinIva ? (
+              {esModoNetoGlobal ? (
                 <>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
                     <span>Subtotal Neto (sin IVA):</span>
@@ -1977,7 +2030,7 @@ export default function Articulos({
 
                 {/* Banner de Política Comercial en Drawer Móvil */}
                 {tienePoliticaVolumenActivaB2B(politicaComercial, profile) && (() => {
-                  const avMob = formatearAvancePoliticaB2B(politicaEval, { mostrarSinIva });
+                  const avMob = formatearAvancePoliticaB2B(politicaEval, { mostrarSinIva: esModoNetoGlobal });
                   return (
                     <div style={{
                       margin: '0.5rem 1rem 0',
@@ -2048,7 +2101,7 @@ export default function Articulos({
                               {item.cantidad} u.
                             </span>
                             <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                              x {formatCurrency(item.precio_unitario)}
+                              x {formatCurrency(esModoNetoGlobal ? (item.precio_unitario / (1 + ((parseFloat(item.iva_porcentaje) || 21) / 100))) : item.precio_unitario)} <span style={{ fontSize: '0.65rem', opacity: 0.8 }}>{esModoNetoGlobal ? '(s/IVA)' : '(c/IVA)'}</span>
                             </span>
                           </div>
                         ) : (
@@ -2091,7 +2144,7 @@ export default function Articulos({
                               </button>
                             </div>
                             <span style={{ fontSize: '0.78rem', color: item.es_oferta ? '#10b981' : 'var(--text-muted)' }}>
-                              x {formatCurrency(mostrarSinIva ? (item.precio_unitario / (1 + ((parseFloat(item.iva_porcentaje) || 21) / 100))) : item.precio_unitario)} <span style={{ fontSize: '0.65rem', opacity: 0.8 }}>{mostrarSinIva ? '(s/IVA)' : ''}</span>
+                              x {formatCurrency(esModoNetoGlobal ? (item.precio_unitario / (1 + ((parseFloat(item.iva_porcentaje) || 21) / 100))) : item.precio_unitario)} <span style={{ fontSize: '0.65rem', opacity: 0.8 }}>{esModoNetoGlobal ? '(s/IVA)' : '(c/IVA)'}</span>
                             </span>
                           </div>
                         )}
@@ -2099,7 +2152,7 @@ export default function Articulos({
 
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.25rem' }}>
                         <span style={{ fontSize: '0.9rem', fontWeight: '700', color: 'var(--text-primary)' }}>
-                          {formatCurrency(mostrarSinIva ? ((Math.round((item.precio_unitario / (1 + ((parseFloat(item.iva_porcentaje) || 21) / 100))) * 100) / 100) * item.cantidad) : item.subtotal)}
+                          {formatCurrency(esModoNetoGlobal ? ((Math.round((item.precio_unitario / (1 + ((parseFloat(item.iva_porcentaje) || 21) / 100))) * 100) / 100) * item.cantidad) : item.subtotal)}
                         </span>
                         <button 
                           onClick={() => removeFromCart(item.producto_codigo)}
@@ -2148,9 +2201,9 @@ export default function Articulos({
                     {showMobileCartSheet ? 'Tocá para cerrar lista' : 'Tocá para ver pedido'}
                   </p>
                   <p style={{ margin: 0, fontSize: '1rem', fontWeight: '800', color: politicaEval.aplica ? '#34d399' : 'var(--text-primary)' }}>
-                    {formatCurrency(mostrarSinIva ? politicaEval.totalEstimadoNeto : politicaEval.totalEstimado)}
+                    {formatCurrency(esModoNetoGlobal ? politicaEval.totalEstimadoNeto : politicaEval.totalEstimado)}
                     <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginLeft: '4px', fontWeight: 500 }}>
-                      ({mostrarSinIva ? 'Neto' : 'c/IVA'})
+                      ({esModoNetoGlobal ? 'Neto' : 'c/IVA'})
                     </span>
                     {politicaEval.aplica && <span style={{ fontSize: '0.68rem', color: '#34d399', marginLeft: '4px' }}>({politicaEval.porcentaje}% OFF)</span>}
                   </p>

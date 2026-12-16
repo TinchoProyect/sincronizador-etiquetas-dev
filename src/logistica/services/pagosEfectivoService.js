@@ -17,6 +17,7 @@ const {
     sincronizarPagosEfectivo,
     esModoLaboratorioOSinCredencialesPagos
 } = require('../../actualizaPrecios/syncB2BPagosEfectivo');
+const { getPortalB2BUrl } = require('../../shared/portalUrlHelper');
 
 const SUPABASE_URL = process.env.SUPABASE_B2B_URL;
 const SUPABASE_KEY = process.env.SUPABASE_B2B_SERVICE_KEY;
@@ -31,7 +32,7 @@ function puedeSincronizarSupabaseEnVivo() {
     return Boolean(supabaseAdmin) && !esModoLaboratorioOSinCredencialesPagos();
 }
 
-const CLOUDFLARE_PORTAL_URL = process.env.B2B_PORTAL_URL || 'https://proud-darkness-ac3d.miserrano75.workers.dev';
+const CLOUDFLARE_PORTAL_URL = getPortalB2BUrl();
 const DENOMINACIONES_OFICIALES_ARS = new Set(['10', '20', '50', '100', '200', '500', '1000', '2000', '10000', '20000']);
 
 function parsearListaContactosJson(rawValue, tipo = 'whatsapp') {

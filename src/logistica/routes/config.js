@@ -5,6 +5,7 @@
 
 const express = require('express');
 const router = express.Router();
+const { getPortalB2BUrl } = require('../../shared/portalUrlHelper');
 
 console.log('🔍 [CONFIG] Configurando rutas de configuración...');
 
@@ -27,7 +28,8 @@ router.get('/', async (req, res) => {
             googleMapsApiKey: process.env.GOOGLE_MAPS_API_KEY || '',
             environment: process.env.NODE_ENV || 'production',
             apiBaseUrl: process.env.API_BASE_URL || 'http://localhost:3005',
-            publicBaseUrl: process.env.PUBLIC_BASE_URL || 'http://localhost:3005'
+            publicBaseUrl: process.env.PUBLIC_BASE_URL || 'http://localhost:3005',
+            portalB2BUrl: getPortalB2BUrl()
         };
         
         // Validar que la API key existe

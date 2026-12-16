@@ -1,6 +1,13 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "proud-darkness-ac3d",
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "portal.lamdaser.com",
+      "custom_domain": true
+    }
+  ],
   "compatibility_date": "2026-08-10",
   "observability": {
     "enabled": true

@@ -15,10 +15,7 @@ import {
   ChevronUp
 } from 'lucide-react';
 import { supabase } from '../supabaseClient';
-
-const API_BASE_URL = import.meta.env.DEV 
-  ? (import.meta.env.VITE_API_BASE_URL || 'http://localhost:3005') 
-  : '';
+import { API_BASE_URL } from '../utils/portalConfig';
 
 export default function VincularDispositivoModal({ isOpen, onClose, profile, session }) {
   const [loading, setLoading] = useState(false);
@@ -29,6 +26,9 @@ export default function VincularDispositivoModal({ isOpen, onClose, profile, ses
   const [copied, setCopied] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
   const [showQrOnMobile, setShowQrOnMobile] = useState(false);
+  const [contactosAutorizados, setContactosAutorizados] = useState([]);
+  const [enviandoContactoId, setEnviandoContactoId] = useState('');
+  const [enviadoContactoMsg, setEnviadoContactoMsg] = useState('');
   
   const timerRef = useRef(null);
 
@@ -157,15 +157,56 @@ export default function VincularDispositivoModal({ isOpen, onClose, profile, ses
     }
   }, [profile, session, isMobile]);
 
-  // Generar enlace al abrir el modal si no hay uno activo
+  // Generar enlace y cargar contactos autorizados del local al abrir
   useEffect(() => {
     if (isOpen) {
       if (!magicLink || timeLeft <= 0) {
         // eslint-disable-next-line react-hooks/set-state-in-effect
         solicitarVinculo();
       }
+      if (profile?.cliente_id && profile.cliente_id !== 'LAB-DEMO') {
+        const token = session?.access_token;
+        const headers = {};
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+        fetch(`${API_BASE_URL}/api/b2b/contactos-autorizados?clienteId=${encodeURIComponent(profile.cliente_id)}`, { headers })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d?.success && Array.isArray(d.contactos)) {
+              setContactosAutorizados(d.contactos);
+            }
+          })
+          .catch(() => {});
+      }
     }
-  }, [isOpen, magicLink, timeLeft, solicitarVinculo]);
+  }, [isOpen, magicLink, timeLeft, solicitarVinculo, profile?.cliente_id, session?.access_token]);
+
+  const handleEnviarAContacto = async (contacto) => {
+    if (!contacto?.contacto_id || enviandoContactoId) return;
+    setEnviandoContactoId(contacto.contacto_id);
+    setEnviadoContactoMsg('');
+    try {
+      const token = session?.access_token;
+      const headers = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const res = await fetch(`${API_BASE_URL}/api/b2b/enviar-acceso-contacto`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          contacto_id: contacto.contacto_id,
+          clienteId: profile?.cliente_id
+        })
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.message || 'No se pudo enviar el acceso.');
+      }
+      setEnviadoContactoMsg(`Acceso enviado por WhatsApp a ${contacto.nombre} (${contacto.mascara})`);
+    } catch (err) {
+      setEnviadoContactoMsg(err.message || 'Error al enviar acceso.');
+    } finally {
+      setEnviandoContactoId('');
+    }
+  };
 
   // Manejo del temporizador de 10 minutos
   const isTimerActive = isOpen && Boolean(magicLink) && timeLeft > 0;
@@ -606,6 +647,55 @@ export default function VincularDispositivoModal({ isOpen, onClose, profile, ses
                         </div>
                       )}
                     </div>
+                  </div>
+                )}
+
+                {/* Envío directo por WhatsApp a contactos autorizados del mismo local */}
+                {contactosAutorizados.length > 0 && (
+                  <div style={{
+                    width: '100%',
+                    marginBottom: '0.9rem',
+                    padding: '0.75rem',
+                    borderRadius: '12px',
+                    background: 'rgba(255, 255, 255, 0.03)',
+                    border: '1px solid rgba(255, 255, 255, 0.08)'
+                  }}>
+                    <p style={{ margin: '0 0 0.5rem 0', fontSize: '0.76rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                      Enviar enlace por WhatsApp a otro celu del local:
+                    </p>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+                      {contactosAutorizados.map((c) => (
+                        <button
+                          key={c.contacto_id}
+                          type="button"
+                          disabled={enviandoContactoId === c.contacto_id}
+                          onClick={() => handleEnviarAContacto(c)}
+                          style={{
+                            flex: '1 1 140px',
+                            padding: '0.45rem 0.65rem',
+                            borderRadius: '9px',
+                            border: '1px solid rgba(37, 211, 102, 0.35)',
+                            background: 'rgba(37, 211, 102, 0.1)',
+                            color: '#86efac',
+                            fontSize: '0.76rem',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '0.35rem'
+                          }}
+                        >
+                          <MessageSquare size={13} />
+                          <span>{enviandoContactoId === c.contacto_id ? 'Enviando...' : `${c.nombre} (${c.mascara})`}</span>
+                        </button>
+                      ))}
+                    </div>
+                    {enviadoContactoMsg && (
+                      <p style={{ margin: '0.45rem 0 0 0', fontSize: '0.73rem', color: '#4ade80' }}>
+                        {enviadoContactoMsg}
+                      </p>
+                    )}
                   </div>
                 )}
 

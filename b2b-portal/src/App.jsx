@@ -38,21 +38,44 @@ function solicitaLoginExplicitoEnUrl() {
   }
 }
 
-const PERFIL_VISTA_LAB_LOCAL = {
-  id: 'lab-preview',
-  cliente_id: 'LAB-DEMO',
-  email: 'laboratorio@lamda.local',
-  nombre_completo: 'Vista Directa Laboratorio',
-  nombre_empresa: 'Catálogo Mayorista B2B (Laboratorio)',
-  rol: 'Dueno',
-  permisos: ['ver_stock'],
-  ver_stock: true
-};
+function obtenerCondicionIvaPreviewLab() {
+  if (typeof window === 'undefined') return 'Monotributo';
+  try {
+    const sp = new URLSearchParams(window.location.search || '');
+    const raw = sp.get('lab_iva');
+    return raw !== null ? raw : 'Monotributo';
+  } catch {
+    return 'Monotributo';
+  }
+}
+
+function crearPerfilVistaLabLocal() {
+  return {
+    id: 'lab-preview',
+    cliente_id: 'LAB-DEMO',
+    email: 'laboratorio@lamda.local',
+    condicion_iva: obtenerCondicionIvaPreviewLab(),
+    nombre_completo: 'Vista Directa Laboratorio',
+    nombre_empresa: 'Catálogo Mayorista B2B (Laboratorio)',
+    rol: 'Dueno',
+    permisos: ['ver_stock'],
+    ver_stock: true
+  };
+}
 
 export default function App() {
   const mountPerfRef = useRef(performance.now());
   const authPerfRef = useRef(0);
   const [session, setSession] = useState(null);
+  const [labSessionProfile, setLabSessionProfile] = useState(() => {
+    try {
+      if (!esEntornoLocalLaboratorio()) return null;
+      const raw = sessionStorage.getItem('b2b_lab_otp_profile');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
   const [metrics, setMetrics] = useState({
     assetsMs: 0,
     authMs: 0,
@@ -120,7 +143,7 @@ export default function App() {
     try {
       const cachedProfRaw = localStorage.getItem('b2b_cached_profile');
       const cachedProf = cachedProfRaw ? JSON.parse(cachedProfRaw) : null;
-      const cid = cachedProf?.cliente_id || (esEntornoLocalLaboratorio() && !solicitaLoginExplicitoEnUrl() ? PERFIL_VISTA_LAB_LOCAL.cliente_id : null);
+      const cid = labSessionProfile?.cliente_id || cachedProf?.cliente_id || (esEntornoLocalLaboratorio() && !solicitaLoginExplicitoEnUrl() ? 'LAB-DEMO' : null);
       if (!cid) return [];
       const rawCart = localStorage.getItem(`b2b_cart_v1_${cid}`);
       const parsed = rawCart ? JSON.parse(rawCart) : [];
@@ -130,7 +153,7 @@ export default function App() {
     }
   });
   const hydratedCartClienteRef = useRef(null);
-  const activeCartClienteId = profile?.cliente_id || ((!session && esEntornoLocalLaboratorio() && !solicitaLoginExplicitoEnUrl()) ? PERFIL_VISTA_LAB_LOCAL.cliente_id : null);
+  const activeCartClienteId = labSessionProfile?.cliente_id || profile?.cliente_id || ((!session && esEntornoLocalLaboratorio() && !solicitaLoginExplicitoEnUrl()) ? 'LAB-DEMO' : null);
 
   useEffect(() => {
     if (!activeCartClienteId) {
@@ -304,8 +327,17 @@ export default function App() {
   }, []);
 
   const navigateTo = (newPath) => {
-    if (!newPath || newPath === '/' || newPath === '/login') {
-      window.history.pushState({}, '', '/');
+    if (!newPath || newPath === '/' || newPath === '#/' || newPath === '/login') {
+      try {
+        const sp = new URLSearchParams(window.location.search || '');
+        sp.delete('t');
+        sp.delete('token');
+        const qs = sp.toString();
+        window.history.pushState({}, '', `${window.location.pathname || '/'}${qs ? `?${qs}` : ''}`);
+      } catch {
+        window.history.pushState({}, '', '/');
+      }
+      if (window.location.hash) window.location.hash = '';
       setPath('/');
       return;
     }
@@ -583,6 +615,7 @@ export default function App() {
           }
           if (dbProf.nombre_completo) prof.nombre_completo = dbProf.nombre_completo;
           if (dbProf.nombre_empresa) prof.nombre_empresa = dbProf.nombre_empresa;
+          prof.condicion_iva = dbProf.condicion_iva || user.app_metadata?.condicion_iva || user.user_metadata?.condicion_iva || null;
           prof.habilitar_kits_produccion = Boolean(dbProf.habilitar_kits_produccion) || 
             (Array.isArray(dbProf.permisos) && dbProf.permisos.includes('habilitar_kits_produccion')) || 
             dbProf.cliente_id === 'CB-0006';
@@ -620,6 +653,7 @@ export default function App() {
         prof = {
           ...dbProfile,
           email: user.email,
+          condicion_iva: dbProfile?.condicion_iva || user.app_metadata?.condicion_iva || user.user_metadata?.condicion_iva || null,
           listas_precios: (dbLists || []).map(l => l.lista_id),
           habilitar_kits_produccion: Boolean(dbProfile?.habilitar_kits_produccion) || 
             (Array.isArray(dbProfile?.permisos) && dbProfile.permisos.includes('habilitar_kits_produccion')) || 
@@ -701,6 +735,48 @@ export default function App() {
     }));
   };
 
+  const handleLabLogin = (perfilLab) => {
+    if (!esEntornoLocalLaboratorio() || !perfilLab) return;
+    try {
+      sessionStorage.setItem('b2b_lab_otp_profile', JSON.stringify(perfilLab));
+      const sp = new URLSearchParams(window.location.search || '');
+      sp.delete('t');
+      sp.delete('token');
+      sp.delete('login');
+      const qs = sp.toString();
+      window.history.replaceState({}, document.title, `${window.location.pathname || '/'}${qs ? `?${qs}` : ''}`);
+    } catch {}
+    setLabSessionProfile(perfilLab);
+    setPath('/');
+    setCurrentTab('articulos');
+  };
+
+  const modoVistaLocalSinLogin = !session && !labSessionProfile && esEntornoLocalLaboratorio() && !solicitaLoginExplicitoEnUrl();
+  const effectiveSession = session || (labSessionProfile
+    ? { user: { id: labSessionProfile.id || 'lab-otp', email: '' }, isLabOtp: true }
+    : (modoVistaLocalSinLogin ? { user: { id: 'lab-preview', email: 'laboratorio@lamda.local' }, isLabPreview: true } : null));
+  const effectiveProfile = session ? profile : (labSessionProfile || (modoVistaLocalSinLogin ? crearPerfilVistaLabLocal() : profile));
+
+  // Blindaje de links históricos /?t=... cuando el usuario ya tiene sesión activa
+  useEffect(() => {
+    if (!effectiveSession) return;
+    try {
+      const sp = new URLSearchParams(window.location.search || '');
+      const hasTokenParam = sp.has('t') || sp.has('token');
+      if (path === '/onboarding' || path.startsWith('/onboarding') || hasTokenParam) {
+        sp.delete('t');
+        sp.delete('token');
+        const qs = sp.toString();
+        window.history.replaceState({}, document.title, `${window.location.pathname || '/'}${qs ? `?${qs}` : ''}`);
+        if (window.location.hash && window.location.hash.includes('onboarding')) {
+          window.location.hash = '';
+        }
+        setPath('/');
+        setCurrentTab('articulos');
+      }
+    } catch {}
+  }, [effectiveSession, path]);
+
   // 🚀 RUTAS PÚBLICAS ULTRA-RÁPIDAS (Sin esperar verificación de sesión)
   const currentHash = window.location.hash || '';
   const currentPathname = window.location.pathname || '';
@@ -771,8 +847,16 @@ export default function App() {
   }
 
   // Lightweight routing logic for Onboarding and Account Activation
-  if (path === '/onboarding' || path.startsWith('/onboarding')) {
-    return <Onboarding onNavigate={navigateTo} />;
+  if (!effectiveSession && (path === '/onboarding' || path.startsWith('/onboarding'))) {
+    return (
+      <Suspense fallback={
+        <div className="spinner-container" style={{ minHeight: '100vh', width: '100vw' }}>
+          <Loader2 className="spinner" />
+        </div>
+      }>
+        <Onboarding onNavigate={navigateTo} />
+      </Suspense>
+    );
   }
 
   if (path === '/activar' || path.startsWith('/activar')) {
@@ -783,12 +867,8 @@ export default function App() {
     return <RecepcionPedido path={path} onNavigate={navigateTo} />;
   }
 
-  const modoVistaLocalSinLogin = !session && esEntornoLocalLaboratorio() && !solicitaLoginExplicitoEnUrl();
-  const effectiveSession = session || (modoVistaLocalSinLogin ? { user: { id: 'lab-preview', email: 'laboratorio@lamda.local' }, isLabPreview: true } : null);
-  const effectiveProfile = session ? profile : (modoVistaLocalSinLogin ? PERFIL_VISTA_LAB_LOCAL : profile);
-
   if (!effectiveSession) {
-    return <Login onNavigate={navigateTo} />;
+    return <Login onNavigate={navigateTo} onLabLogin={handleLabLogin} />;
   }
 
   return (
@@ -932,6 +1012,8 @@ export default function App() {
                   onClick={async () => {
                     setMobileMenuOpen(false);
                     localStorage.removeItem('b2b_cached_profile');
+                    try { sessionStorage.removeItem('b2b_lab_otp_profile'); } catch {}
+                    setLabSessionProfile(null);
                     await supabase.auth.signOut();
                   }} 
                   className="mobile-menu-item"
@@ -952,6 +1034,10 @@ export default function App() {
         setCurrentTab={setCurrentTab} 
         totalAlerts={totalAlerts}
         onOpenVincularModal={() => setShowVincularModal(true)}
+        onSignedOut={() => {
+          try { sessionStorage.removeItem('b2b_lab_otp_profile'); } catch {}
+          setLabSessionProfile(null);
+        }}
       />
       
       <main className="main-content">
@@ -1061,7 +1147,7 @@ export default function App() {
       <VincularDispositivoModal 
         isOpen={showVincularModal}
         onClose={() => setShowVincularModal(false)}
-        profile={profile}
+        profile={effectiveProfile}
         session={session}
       />
     </div>

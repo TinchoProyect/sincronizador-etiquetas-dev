@@ -32,6 +32,7 @@ import {
 import QRCode from 'qrcode';
 import Swal from 'sweetalert2';
 import { supabase } from '../supabaseClient';
+import { CANONICAL_PORTAL_URL } from '../utils/portalConfig';
 import { registrarAccesoTelemetria } from '../utils/telemetria';
 
 // Denominaciones oficiales de billetes en Argentina
@@ -537,7 +538,7 @@ export default function PagosEfectivo({ profile, onNavigateToCC, onNavigateToHom
 
       // Enlace público para el colaborador (bloqueado si tiene monto fijo) o enlace abierto
       const isLocalHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-      const baseAppUrl = isLocalHost ? 'https://proud-darkness-ac3d.miserrano75.workers.dev' : window.location.origin;
+      const baseAppUrl = isLocalHost ? CANONICAL_PORTAL_URL : window.location.origin;
       const urlEnsobrado = tokenColaborador
         ? `${baseAppUrl}/#ensobrado/colab/${tokenColaborador}`
         : `${baseAppUrl}/#ensobrado/${tokenPublico}`;
@@ -651,7 +652,7 @@ export default function PagosEfectivo({ profile, onNavigateToCC, onNavigateToHom
   // Reenviar invitación por Email
   const handleReenviarEmail = async (sobre) => {
     const isLocalHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-    const baseAppUrl = isLocalHost ? 'https://proud-darkness-ac3d.miserrano75.workers.dev' : window.location.origin;
+    const baseAppUrl = isLocalHost ? CANONICAL_PORTAL_URL : window.location.origin;
     const linkPublico = sobre.token_colaborador
       ? `${baseAppUrl}/#ensobrado/colab/${sobre.token_colaborador}`
       : (sobre.token_publico ? `${baseAppUrl}/#ensobrado/${sobre.token_publico}` : '');
@@ -1952,7 +1953,7 @@ export default function PagosEfectivo({ profile, onNavigateToCC, onNavigateToHom
                 }[s.estado] || { bg: 'rgba(255,255,255,0.05)', color: '#ffffff', border: 'none', label: s.estado };
 
                 const isLocalHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-                const baseAppUrl = isLocalHost ? 'https://proud-darkness-ac3d.miserrano75.workers.dev' : window.location.origin;
+                const baseAppUrl = isLocalHost ? CANONICAL_PORTAL_URL : window.location.origin;
                 const linkPublico = s.token_colaborador
                   ? `${baseAppUrl}/#ensobrado/colab/${s.token_colaborador}`
                   : (s.token_publico ? `${baseAppUrl}/#ensobrado/${s.token_publico}` : '');

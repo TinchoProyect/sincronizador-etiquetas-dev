@@ -2552,6 +2552,55 @@ body {
   font-weight: 800;
 }
 
+/* --- Píldora visible de modalidad Con IVA / Sin IVA junto al buscador --- */
+.b2b-iva-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.54rem 0.9rem;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  font-weight: 700;
+  white-space: nowrap;
+  user-select: none;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  border: 1px solid var(--border-glass);
+}
+
+.b2b-iva-mode-pill.modo-final {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.35);
+  color: #6ee7b7;
+}
+
+.b2b-iva-mode-pill.modo-final:hover:not(.readonly) {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: #10b981;
+}
+
+.b2b-iva-mode-pill.modo-neto {
+  background: rgba(142, 71, 133, 0.16);
+  border-color: rgba(142, 71, 133, 0.48);
+  color: #e9d5ff;
+}
+
+.b2b-iva-mode-pill.modo-neto:hover:not(.readonly) {
+  background: rgba(142, 71, 133, 0.26);
+  border-color: var(--accent);
+}
+
+.b2b-iva-mode-pill.readonly {
+  cursor: default;
+  opacity: 0.9;
+}
+
+.b2b-iva-switch-hint {
+  font-size: 0.9rem;
+  opacity: 0.85;
+}
+
 /* --- Cuenta Corriente: Simulador, Acordeón de Diagnóstico y Adaptación Mobile --- */
 .cc-top-cards {
   display: grid;

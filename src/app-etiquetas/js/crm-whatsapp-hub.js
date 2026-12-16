@@ -6207,7 +6207,7 @@
         if (config.chkPdf) {
             burbujas.push(
                 `Te adjunto el resumen actualizado de tu cuenta corriente en PDF.\n` +
-                `Portal de pedidos y precios: https://proud-darkness-ac3d.miserrano75.workers.dev\n` +
+                `Portal de pedidos y precios: ${(typeof window !== 'undefined' && window.B2B_PORTAL_URL) ? window.B2B_PORTAL_URL : 'https://portal.lamdaser.com'}\n` +
                 `Cualquier duda avisame!`
             );
             return burbujas;
@@ -6450,7 +6450,7 @@
             if (chkPdf && contextoPoliticasWaActual.cuentaId) {
                 const captionCorto = usarPrimeraBurbujaComoCaptionPdf
                     ? burbujas[0]
-                    : `Te adjunto el resumen actualizado de tu cuenta corriente en PDF.\nPortal de pedidos y precios: https://proud-darkness-ac3d.miserrano75.workers.dev\nCualquier duda avisame!`;
+                    : `Te adjunto el resumen actualizado de tu cuenta corriente en PDF.\nPortal de pedidos y precios: ${(typeof window !== 'undefined' && window.B2B_PORTAL_URL) ? window.B2B_PORTAL_URL : 'https://portal.lamdaser.com'}\nCualquier duda avisame!`;
                 const respPdf = await fetch(`/api/logistica/bunker/cuentas-corrientes/${contextoPoliticasWaActual.cuentaId}/whatsapp`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -6571,7 +6571,7 @@
             if (chkPdf && contextoPoliticasWaActual.cuentaId) {
                 const captionCorto = usarPrimeraBurbujaComoCaptionPdf
                     ? burbujas[0]
-                    : `Te adjunto el resumen actualizado de tu cuenta corriente en PDF.\nPortal de pedidos y precios: https://proud-darkness-ac3d.miserrano75.workers.dev\nCualquier duda avisame!`;
+                    : `Te adjunto el resumen actualizado de tu cuenta corriente en PDF.\nPortal de pedidos y precios: ${(typeof window !== 'undefined' && window.B2B_PORTAL_URL) ? window.B2B_PORTAL_URL : 'https://portal.lamdaser.com'}\nCualquier duda avisame!`;
                 const respPdf = await fetch(`/api/logistica/bunker/cuentas-corrientes/${contextoPoliticasWaActual.cuentaId}/whatsapp`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -6893,7 +6893,9 @@
     // cálidos y paso a paso pensados para diálogo real de WhatsApp (sin tiras largas).
     // =========================================================================
 
-    const URL_PORTAL_B2B_OFICIAL = 'https://proud-darkness-ac3d.miserrano75.workers.dev';
+    const URL_PORTAL_B2B_OFICIAL = (typeof window !== 'undefined' && window.B2B_PORTAL_URL)
+        ? String(window.B2B_PORTAL_URL).replace(/\/+$/, '')
+        : 'https://portal.lamdaser.com';
     let cacheCatalogoAsistenteWa = null;
     let cacheCatalogoTimestampWa = 0;
     let cacheEstadosPortalB2B = null;
@@ -8561,8 +8563,8 @@
         }
 
         const yaIngreso = tipoAcceso === 'TITULAR_ACTIVO';
-        const codAct = estCli?.codigo_activacion || '';
-        const linkAct = estCli?.link_invitacion_corto || estCli?.link_activacion_corto || (codAct ? `${URL_PORTAL_B2B_OFICIAL}/?t=${codAct}` : '');
+        const codAct = yaIngreso ? '' : (estCli?.codigo_activacion || '');
+        const linkAct = yaIngreso ? '' : (estCli?.link_invitacion_corto || estCli?.link_activacion_corto || (codAct ? `${URL_PORTAL_B2B_OFICIAL}/?t=${codAct}` : ''));
 
         const stTemp = {
             pasoActual: pasoCodigo,
@@ -8971,8 +8973,8 @@
             ? new Date(estadoPortalCli.ultimo_ingreso).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' })
             : '';
         const emailRegistradoPortal = estadoPortalCli?.email_registrado || '';
-        const codigoActivacionCorto = esRolEmpleadoPortal ? '' : (estadoPortalCli?.codigo_activacion || '');
-        const linkActivacionCorto = esRolEmpleadoPortal
+        const codigoActivacionCorto = (esRolEmpleadoPortal || yaIngresoPortal) ? '' : (estadoPortalCli?.codigo_activacion || '');
+        const linkActivacionCorto = (esRolEmpleadoPortal || yaIngresoPortal)
             ? ''
             : (estadoPortalCli?.link_invitacion_corto
                 || estadoPortalCli?.link_activacion_corto
