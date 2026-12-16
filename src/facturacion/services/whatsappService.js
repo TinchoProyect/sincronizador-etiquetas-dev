@@ -1304,7 +1304,7 @@ const enviarMensajeTexto = async (numeros, mensajeTexto, opciones = {}) => {
                     cuerpo: textoFinal,
                     tipoMensaje: 'chat',
                     ack: 1,
-                    origenEnvio: 'lamda_crm'
+                    origenEnvio: opciones?.origenEnvio || 'lamda_crm'
                 }).catch(() => {});
 
                 console.log(`✅ [WHATSAPP-SERVICE] Enviado con éxito a: ${sanitizado}`);
@@ -1329,14 +1329,14 @@ const enviarMensajeTexto = async (numeros, mensajeTexto, opciones = {}) => {
  * @param {string} mensajeTexto - Texto/caption del mensaje
  * @returns {Promise<Array>} Resultados del envío por cada número
  */
-const enviarImagenBase64 = async (numeros, base64Data, mimeType, filename, mensajeTexto = '') => {
+const enviarImagenBase64 = async (numeros, base64Data, mimeType, filename, mensajeTexto = '', opciones = {}) => {
     if (!base64Data) {
         throw new Error('La imagen en Base64 es requerida.');
     }
 
     const { listaPermitidos, numerosPermitidosStr, bloqueados } = await validarYFiltrarDestinatariosOptOut(numeros, {
         permitirManualCrm: false,
-        origenEnvio: 'imagen_base64'
+        origenEnvio: opciones?.origenEnvio || 'imagen_base64'
     });
     if (listaPermitidos.length === 0) {
         return bloqueados;
@@ -1375,7 +1375,7 @@ const enviarImagenBase64 = async (numeros, base64Data, mimeType, filename, mensa
                     mediaFilename: filename,
                     mediaMimetype: mimeType,
                     ack: 1,
-                    origenEnvio: 'lamda_imagen'
+                    origenEnvio: opciones?.origenEnvio || 'lamda_imagen'
                 }).catch(() => {});
 
                 console.log(`✅ [WHATSAPP-SERVICE] Imagen enviada con éxito a: ${sanitizado}`);

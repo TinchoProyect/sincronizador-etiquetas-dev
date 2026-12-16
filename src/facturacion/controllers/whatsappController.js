@@ -467,7 +467,7 @@ const enviarMensaje = async (req, res) => {
 const enviarImagen = async (req, res) => {
     console.log('📱 [WHATSAPP-CTRL] Petición de envío de imagen Base64');
     try {
-        const { destinatarios, base64Data, mimeType, filename, mensajeTexto } = req.body;
+        const { destinatarios, base64Data, mimeType, filename, mensajeTexto, origenEnvio } = req.body;
 
         const destinatariosStr = Array.isArray(destinatarios)
             ? destinatarios.map(n => String(n || '').trim()).filter(Boolean).join(', ')
@@ -495,7 +495,8 @@ const enviarImagen = async (req, res) => {
             cleanBase64,
             mimeType || 'image/jpeg',
             filename || 'imagen.jpg',
-            mensajeTexto || ''
+            mensajeTexto || '',
+            { origenEnvio: String(origenEnvio || 'lamda_imagen').trim() }
         );
         
         const fallidos = envios.filter(e => !e.success);

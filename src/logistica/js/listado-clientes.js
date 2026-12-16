@@ -859,7 +859,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 4px; padding-top: 4px;">
                         <label style="font-size: 11px; color: #475569; display: flex; align-items: center; gap: 5px; cursor: pointer; margin: 0;">
                             <input type="checkbox" id="swal-bulk-nuevo-alerta" checked style="accent-color: #10b981; width: 14px; height: 14px;">
-                            <span>Alerta Logística 🚚</span>
+                            <span>Notificar entregas (Reparto y Depósito) 🚚</span>
                         </label>
                         <button type="button" id="btn-guardar-nuevo-contacto-bulk" style="background: #10b981; color: white; border: none; border-radius: 5px; padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; box-shadow: 0 1px 2px rgba(0,0,0,0.1);">
                             <span>💾</span> Guardar en ficha y tildar
@@ -1692,7 +1692,7 @@ document.addEventListener('DOMContentLoaded', () => {
             { key: 'recibos', label: '💵 Recibos', cls: 'perm-recibos' },
             { key: 'saldos', label: '📊 Saldos', cls: 'perm-saldos' },
             { key: 'comercial', label: '🏷️ Precios', cls: 'perm-comercial' },
-            { key: 'logistica', label: '🚚 Logística', cls: 'whatsapp-contact-alerta' }
+            { key: 'logistica', label: '🚚 Notificar entregas (Reparto y Depósito)', cls: 'whatsapp-contact-alerta', title: 'Pre-selecciona este contacto para avisos de entrega en Reparto y Retiro por Depósito' }
         ];
 
         const chkMap = {};
@@ -1733,6 +1733,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         defs.forEach(d => {
             const lbl = document.createElement('label');
+            if (d.title) lbl.title = d.title;
             lbl.style.display = 'inline-flex';
             lbl.style.alignItems = 'center';
             lbl.style.gap = '4px';

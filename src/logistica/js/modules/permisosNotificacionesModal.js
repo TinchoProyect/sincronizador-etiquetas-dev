@@ -254,7 +254,7 @@
                         ${botonToggleCategoria(item, 'comercial', 'Sí', 'Listas de precios, presupuestos, ofertas y avisos de stock')}
                     </td>
                     <td style="padding:6px 4px; text-align:center; vertical-align:middle;">
-                        ${botonToggleCategoria(item, 'logistica', 'Sí', 'Alertas de reparto en camino y entrega con remito')}
+                        ${botonToggleCategoria(item, 'logistica', 'Sí', 'Notificar entregas (Reparto y Depósito)')}
                     </td>
                     <td style="padding:6px 10px; text-align:center; vertical-align:middle; border-left:1px dashed #e2e8f0;">
                         <button type="button"

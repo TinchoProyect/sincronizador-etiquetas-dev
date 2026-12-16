@@ -1706,11 +1706,20 @@ async function cargarDetallesMovimientos(movimientos) {
                             ee.receptor_vinculo,
                             ee.dni_receptor,
                             ee.fecha_entrega as event_fecha_entrega,
-                            ee.firma_digital
+                            ee.firma_digital,
+                            ee.tipo_evento as event_tipo_evento,
+                            ee.canal_entrega as event_canal_entrega,
+                            ee.usuario_entrega_nombre as event_usuario_entrega_nombre
                         FROM public.presupuestos p
                         LEFT JOIN public.rutas r ON p.id_ruta = r.id
                         LEFT JOIN public.usuarios u ON r.id_chofer = u.id
-                        LEFT JOIN public.entregas_eventos ee ON ee.id_presupuesto = p.id
+                        LEFT JOIN LATERAL (
+                            SELECT receptor_nombre, receptor_vinculo, dni_receptor, fecha_entrega, firma_digital, tipo_evento, canal_entrega, usuario_entrega_nombre
+                            FROM public.entregas_eventos
+                            WHERE id_presupuesto = p.id
+                            ORDER BY fecha_entrega DESC NULLS LAST, id DESC
+                            LIMIT 1
+                        ) ee ON true
                         WHERE p.factura_id = $1 OR p.id = (SELECT presupuesto_id FROM public.factura_facturas WHERE id = $1)
                         LIMIT 1
                     `, [mov.comprobante_id]);
@@ -1755,11 +1764,20 @@ async function cargarDetallesMovimientos(movimientos) {
                             ee.receptor_vinculo,
                             ee.dni_receptor,
                             ee.fecha_entrega as event_fecha_entrega,
-                            ee.firma_digital
+                            ee.firma_digital,
+                            ee.tipo_evento as event_tipo_evento,
+                            ee.canal_entrega as event_canal_entrega,
+                            ee.usuario_entrega_nombre as event_usuario_entrega_nombre
                         FROM public.presupuestos p
                         LEFT JOIN public.rutas r ON p.id_ruta = r.id
                         LEFT JOIN public.usuarios u ON r.id_chofer = u.id
-                        LEFT JOIN public.entregas_eventos ee ON ee.id_presupuesto = p.id
+                        LEFT JOIN LATERAL (
+                            SELECT receptor_nombre, receptor_vinculo, dni_receptor, fecha_entrega, firma_digital, tipo_evento, canal_entrega, usuario_entrega_nombre
+                            FROM public.entregas_eventos
+                            WHERE id_presupuesto = p.id
+                            ORDER BY fecha_entrega DESC NULLS LAST, id DESC
+                            LIMIT 1
+                        ) ee ON true
                         WHERE p.id = $1
                         LIMIT 1
                     `, [mov.presupuesto_id]);
@@ -2784,9 +2802,11 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
                 const colRight = leftColumn + (contentWidth / 2) + 20;
                 let recepcionText = 'Pendiente de entrega';
                 const receptorName = log.receptor_nombre ? String(log.receptor_nombre).trim() : '';
-                if (log.estado_logistico === 'ENTREGADO') {
-                    const receptorVinculo = log.receptor_vinculo ? ` (${String(log.receptor_vinculo).trim()})` : '';
-                    const dniText = log.dni_receptor ? ` - DNI: ${String(log.dni_receptor).trim()}` : '';
+                const receptorVinculo = log.receptor_vinculo ? ` (${String(log.receptor_vinculo).trim()})` : '';
+                const dniText = log.dni_receptor ? ` - DNI: ${String(log.dni_receptor).trim()}` : '';
+                if (log.estado_logistico === 'ENTREGADO_DEPOSITO') {
+                    recepcionText = receptorName ? `Retirado por ${receptorName}${receptorVinculo}${dniText}` : 'Retirado en depósito';
+                } else if (log.estado_logistico === 'ENTREGADO') {
                     recepcionText = receptorName ? `Recibido por ${receptorName}${receptorVinculo}${dniText}` : 'Entregado';
                 } else if (log.estado_logistico === 'RECHAZADO') {
                     recepcionText = `Rechazado en destino`;
@@ -2801,8 +2821,11 @@ const construirDocumentoPdf = (doc, cuentaObj, movimientos, clienteObj, detallad
 
                 const tieneFirma = log.firma_digital !== null && log.firma_digital !== undefined && String(log.firma_digital).trim() !== '';
                 if (tieneFirma) {
+                    const msgFirma = log.estado_logistico === 'ENTREGADO_DEPOSITO'
+                        ? 'Confirmada digitalmente (Firma de retiro)'
+                        : 'Confirmada digitalmente (QR / Firma)';
                     doc.font('Helvetica-Bold').text('Conformidad: ', colRight, boxYPos + 18, { continued: true })
-                       .font('Helvetica').text('Confirmada digitalmente (QR / Firma)');
+                       .font('Helvetica').text(msgFirma);
                 }
             } else {
                 doc.text('No se encontraron registros de logística o despacho asociados en el sistema.', leftColumn + 25, boxYPos);

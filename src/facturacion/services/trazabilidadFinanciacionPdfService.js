@@ -155,6 +155,20 @@ function limpiarNombreComprobante(desc) {
 
 function resolverPuntoCeroConJerarquia({ entregaEvento, presupuesto, facturaOrigen, debitoMov }) {
     if (entregaEvento && entregaEvento.fecha_entrega) {
+        const esDeposito = entregaEvento.tipo_evento === 'RETIRO_DEPOSITO'
+            || entregaEvento.canal_entrega === 'DEPOSITO'
+            || presupuesto?.estado_logistico === 'ENTREGADO_DEPOSITO';
+        if (esDeposito) {
+            const receptor = entregaEvento.receptor_nombre
+                ? `${entregaEvento.receptor_nombre}${entregaEvento.receptor_vinculo ? ` (${entregaEvento.receptor_vinculo})` : ''}`
+                : '';
+            return {
+                fecha: new Date(entregaEvento.fecha_entrega),
+                tipo: 'RETIRO_DEPOSITO',
+                evento: receptor ? `Retiro por Depósito (${receptor})` : 'Retiro por Depósito',
+                tiene_hora_real: true
+            };
+        }
         const receptor = entregaEvento.receptor_nombre
             ? `${entregaEvento.receptor_nombre}${entregaEvento.receptor_vinculo ? ` (${entregaEvento.receptor_vinculo})` : ''}`
             : 'QR Chofer';
@@ -640,10 +654,10 @@ async function obtenerDatosTrazabilidadFinanciacion(facturaId, db = pool) {
                 presOrig = rP.rows[0] || null;
 
                 const rEe = await db.query(
-                    `SELECT fecha_entrega, receptor_nombre, receptor_vinculo
+                    `SELECT fecha_entrega, tipo_evento, canal_entrega, receptor_nombre, receptor_vinculo
                      FROM public.entregas_eventos
                      WHERE id_presupuesto = $1 AND fecha_entrega IS NOT NULL
-                     ORDER BY fecha_entrega DESC NULLS LAST
+                     ORDER BY fecha_entrega DESC NULLS LAST, id DESC
                      LIMIT 1`,
                     [facOrig.presupuesto_id]
                 ).catch(() => ({ rows: [] }));
@@ -1350,6 +1364,7 @@ module.exports = {
     sanitizarTextoServicioFinanciacion,
     construirMensajeDefaultServicioFinanciacion,
     obtenerDatosTrazabilidadFinanciacion,
+    resolverPuntoCeroConJerarquia,
     dibujarTrazabilidadFinanciacionPDF,
     generarTrazabilidadFinanciacionPdfBuffer
 };

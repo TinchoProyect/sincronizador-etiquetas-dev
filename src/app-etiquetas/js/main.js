@@ -867,7 +867,7 @@ window.abrirModalIngresos24hPizarra = async function() {
 /**
  * Consulta las alertas activas en segundo plano e inyecta la información en #pizarra-extra-widgets
  */
-async function actualizarAlertasPizarra() {
+async function actualizarAlertasPizarra({ force = false } = {}) {
   const container = document.getElementById('pizarra-extra-widgets');
   const btnLimpiar = document.getElementById('btn-limpiar-pizarra');
   if (!container) return;
@@ -975,10 +975,11 @@ async function actualizarAlertasPizarra() {
     })();
 
     // Tramo 1: Todas las lecturas locales rápidas en paralelo en un único RTT
+    const resumenUrl = `/api/pizarra/resumen_operativo?modo=rapido${force ? '&force=1' : ''}`;
     const [rProd, rCarpas, rPiz, rWa, rCrm, rMamus] = await Promise.all([
       fetchJsonSafe('/api/pizarra/resumen_faltantes_parciales'),
       fetchJsonSafe('/api/pizarra/mantenimiento_carpas'),
-      fetchJsonSafe('/api/pizarra/resumen_operativo?modo=rapido'),
+      fetchJsonSafe(resumenUrl),
       typeof window.consultarAlertasWhatsappCrm === 'function'
         ? window.consultarAlertasWhatsappCrm().catch((errWa) => { console.warn('Error alertas WA:', errWa); return { alertas: [], contadores: {} }; })
         : Promise.resolve({ alertas: [], contadores: {} }),
@@ -999,6 +1000,7 @@ async function actualizarAlertasPizarra() {
     let pedidosActivos = [];
     let pedidosStandby = [];
     let pedidosArmados12h = [];
+    let retirosDepositoPendientes = [];
     let produccionRealizada12h = [];
     let comprasEnEspera = [];
     let demandaSatisfecha = [];
@@ -1015,6 +1017,7 @@ async function actualizarAlertasPizarra() {
       pedidosActivos = dataPiz.pedidos_activos || [];
       pedidosStandby = dataPiz.pedidos_standby || [];
       pedidosArmados12h = dataPiz.pedidos_armados_12h || [];
+      retirosDepositoPendientes = dataPiz.retiros_deposito_pendientes || [];
       produccionRealizada12h = dataPiz.produccion_realizada_12h || [];
       comprasEnEspera = dataPiz.compras_en_espera || [];
       demandaSatisfecha = dataPiz.demanda_satisfecha || [];
@@ -1168,8 +1171,8 @@ async function actualizarAlertasPizarra() {
       }
     });
 
-    // B) Pedidos armados reales en las últimas 12 horas (filtrando secuencias de armado)
-    pedidosArmados12h.filter(p => p.secuencia === 'Pedido_Listo' || p.secuencia === 'Retira_Deposito').forEach(p => {
+    // B) Pedidos armados reales en las últimas 12 horas (solo Pedido_Listo; Retira_Deposito tiene su bloque dedicado sin recorte de 12hs)
+    pedidosArmados12h.filter(p => p.secuencia === 'Pedido_Listo').forEach(p => {
       const taskId = `pedido-armado-${p.id}`;
       if (dismissedIds.has(taskId)) return;
       const nombreCliente = (p.cliente_nombre || `Cliente ${p.id_cliente}`).trim();
@@ -1911,6 +1914,71 @@ async function actualizarAlertasPizarra() {
     }
     html += `<div id="pizarra-slot-plan-deposito">${planSlotHtml}</div>`;
 
+    // Renderizar bloque compacto de pedidos Listos para Retirar en Depósito (sin recorte de 12 hs)
+    if (retirosDepositoPendientes.length > 0) {
+      let isRetirosExpanded = true;
+      if (typeof window.pizarraRetirosDepositoExpandido === 'boolean') {
+        isRetirosExpanded = window.pizarraRetirosDepositoExpandido;
+      } else {
+        const savedRetPref = localStorage.getItem('pizarra_retiros_acordeon_open');
+        if (savedRetPref !== null) {
+          isRetirosExpanded = (savedRetPref === 'true');
+        }
+        window.pizarraRetirosDepositoExpandido = isRetirosExpanded;
+      }
+
+      html += `
+        <div class="pizarra-seccion-entregas-bloque" id="seccion-retiros-deposito-pendientes">
+          <div class="pizarra-seccion-entregas-header" style="background:#f0fdfa;border:1px solid #99f6e4;cursor:pointer;" onclick="window.toggleAcordeonRetirosDeposito()" title="Hacer clic para ${isRetirosExpanded ? 'contraer' : 'desplegar'} pedidos listos para retirar en depósito">
+            <div class="pizarra-seccion-entregas-titulo-wrap">
+              <span class="pizarra-acordeon-chevron ${isRetirosExpanded ? 'rotado' : ''}" id="retiros-acordeon-chevron">▶</span>
+              <span class="pizarra-alert-title-inline" style="color: #0f766e;">
+                🏪 Listos para Retirar en Depósito (${retirosDepositoPendientes.length})
+              </span>
+            </div>
+            <div class="pizarra-seccion-entregas-badges">
+              <span class="pizarra-globito" style="background:#0f766e;color:#fff;" title="${retirosDepositoPendientes.length} pedido(s) esperando retiro presencial">
+                🏪 ${retirosDepositoPendientes.length}
+              </span>
+            </div>
+          </div>
+
+          <div id="pizarra-retiros-acordeon-contenido" class="pizarra-entregas-acordeon-contenido ${isRetirosExpanded ? 'abierto' : ''}">
+      `;
+
+      retirosDepositoPendientes.forEach(rp => {
+        const cliNom = (rp.cliente_nombre || `Cliente ${rp.id_cliente}`).trim();
+        const codBnk = rp.codigo_bunker_cliente ? ` <span style="font-size:0.76rem;color:#475569;font-weight:600;">(${rp.codigo_bunker_cliente})</span>` : '';
+        const factBadge = (rp.esta_facturado || String(rp.estado || '').toLowerCase() === 'facturado')
+          ? `<span style="background:#dcfce7;color:#166534;border:1px solid #86efac;padding:1px 7px;border-radius:999px;font-size:0.72rem;font-weight:700;margin-left:6px;">🟢 Facturado</span>`
+          : `<span style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:1px 7px;border-radius:999px;font-size:0.72rem;font-weight:700;margin-left:6px;">⚠️ Sin facturar</span>`;
+        const cantItems = Number(rp.cant_items || 0);
+        const totUds = Number(rp.total_unidades || 0);
+        html += `
+          <div class="pizarra-entrega-wrapper" id="retiro-dep-wrapper-${rp.id}">
+            <div class="pizarra-entrega-fila" style="justify-content:space-between;align-items:center;gap:8px;">
+              <div class="pizarra-entrega-info" style="cursor:default;">
+                <span class="pizarra-pedido-bullet" style="color:#0f766e;">•</span>
+                <span class="pizarra-entrega-texto">
+                  <strong>${cliNom}</strong>${codBnk} — Pedido <strong>#${rp.id}</strong>
+                  <span style="color:#64748b;font-size:0.82em;margin-left:4px;">(${cantItems} ${cantItems === 1 ? 'ítem' : 'ítems'} · ${totUds} u.)</span>
+                  ${factBadge}
+                </span>
+              </div>
+              <div class="pizarra-entrega-acciones">
+                <button type="button" class="btn-demanda-action" data-testid="btn-pizarra-registrar-retiro-${rp.id}" style="background:#16a34a;color:#ffffff;border:none;font-weight:700;padding:5px 11px;border-radius:7px;cursor:pointer;" onclick="window.abrirModalRetiroDepositoPizarra(${rp.id}, '${rp.id_cliente}')">✅ Registrar Retiro</button>
+              </div>
+            </div>
+          </div>
+        `;
+      });
+
+      html += `
+          </div>
+        </div>
+      `;
+    }
+
     // Renderizar sección de Presupuestos entregados o sin facturar
     if (totalEntregasSinFacturarCount > 0) {
       const tieneSoloCompletadas = activeEntregasSinFacturar.length === 0;
@@ -2251,6 +2319,38 @@ window.omitirAlertaPresupuestoNoFacturado = async function(taskId, idPresupuesto
   }
 };
 
+window.toggleAcordeonRetirosDeposito = function() {
+  const current = typeof window.pizarraRetirosDepositoExpandido === 'boolean'
+    ? window.pizarraRetirosDepositoExpandido
+    : true;
+  const nuevoEstado = !current;
+  window.pizarraRetirosDepositoExpandido = nuevoEstado;
+  try {
+    localStorage.setItem('pizarra_retiros_acordeon_open', String(nuevoEstado));
+  } catch (e) {}
+  const container = document.getElementById('pizarra-retiros-acordeon-contenido');
+  const chevron = document.getElementById('retiros-acordeon-chevron');
+  if (container) {
+    container.classList.toggle('abierto', nuevoEstado);
+    if (chevron) chevron.classList.toggle('rotado', nuevoEstado);
+  }
+};
+
+window.abrirModalRetiroDepositoPizarra = function(presupuestoId, clienteId) {
+  if (!window.LamdaRetiroDepositoModal || typeof window.LamdaRetiroDepositoModal.abrir !== 'function') {
+    alert('El módulo de Retiro en Depósito todavía se está cargando. Recargá la página e intentá de nuevo.');
+    return;
+  }
+  window.LamdaRetiroDepositoModal.abrir({
+    presupuestoId,
+    clienteId,
+    onConfirmado: async () => {
+      if (window.trazabilidadCache) window.trazabilidadCache.delete(Number(presupuestoId));
+      await actualizarAlertasPizarra({ force: true });
+    }
+  });
+};
+
 /**
  * Alterna el acordeón principal de la sección de Presupuestos Entregados
  */
@@ -2540,17 +2640,37 @@ window.renderizarTrazabilidadHTML = function(data) {
   // Eventos de entrega y confirmación
   let entregaEventosHtml = '';
   if (log.eventos_entrega && log.eventos_entrega.length > 0) {
-    entregaEventosHtml = log.eventos_entrega.map(e => `
+    entregaEventosHtml = log.eventos_entrega.map(e => {
+      const esDep = e.tipo_evento === 'RETIRO_DEPOSITO' || e.canal_entrega === 'DEPOSITO';
+      const tituloEv = esDep ? '🏪 Retirado en Depósito' : '📍 Entrega Confirmada en Destino';
+      const recNombre = e.receptor_nombre || (esDep ? 'Retiro presencial' : 'Chofer');
+      const recVinc = e.receptor_vinculo ? ` (${e.receptor_vinculo})` : '';
+      const dniTxt = e.dni_receptor ? ` · DNI: <strong>${e.dni_receptor}</strong>` : '';
+      const opTxt = e.usuario_entrega_nombre ? `<div>Entregó (Depósito): <strong>${e.usuario_entrega_nombre}</strong></div>` : '';
+      const obsTxt = e.observaciones ? `<div>Observación: <span>${e.observaciones}</span></div>` : '';
+      const notiBadge = e.notificacion_estado
+        ? `<div>Notificación al cliente: <span class="badge-secuencia ${e.notificacion_estado === 'ENVIADA' ? 'badge-verde' : ''}">${e.notificacion_estado}</span></div>`
+        : '';
+      const firmaHtml = e.firma_digital
+        ? `<div style="margin-top:5px;"><div style="font-size:0.75rem;color:#475569;margin-bottom:2px;">✍️ Firma registrada:</div><img src="${e.firma_digital}" alt="Firma de retiro" style="max-width:190px;max-height:70px;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:3px;" /></div>`
+        : '';
+
+      return `
       <div class="trazabilidad-timeline-item">
         <span class="trazabilidad-dot dot-green"></span>
         <div class="trazabilidad-timeline-content">
-          <strong>📍 Entrega Confirmada en Destino</strong>
+          <strong>${tituloEv}</strong>
           <div>Fecha / Hora: <strong>${formatoFechaHora(e.fecha_entrega)}</strong></div>
-          <div>Receptor: <strong>${e.receptor_nombre || 'Chofer'}</strong> (${e.receptor_vinculo || 'Chofer'}) — Tipo: ${e.tipo_evento || 'ENTREGA'}</div>
+          <div>Receptor: <strong>${recNombre}</strong>${recVinc}${dniTxt} — Tipo: ${e.tipo_evento || 'ENTREGA'}</div>
+          ${opTxt}
+          ${obsTxt}
+          ${notiBadge}
+          ${firmaHtml}
           ${e.lat && e.lng ? `<div>Coordenadas GPS: <code>${e.lat}, ${e.lng}</code> <a href="https://www.google.com/maps?q=${e.lat},${e.lng}" target="_blank" class="trazabilidad-link-mapa">🗺️ Ver en Google Maps</a></div>` : ''}
         </div>
       </div>
-    `).join('');
+    `;
+    }).join('');
   } else if (log.fecha_entrega_real) {
     entregaEventosHtml = `
       <div class="trazabilidad-timeline-item">
@@ -2706,7 +2826,9 @@ window.renderizarTrazabilidadHTML = function(data) {
               <div><strong>Salida de Planta:</strong> ${formatoFechaHora(log.fecha_salida_ruta)}</div>
               <div><strong>Destino:</strong> ${d.direccion || c.domicilio || '-'} (${d.alias || 'Local'}) — ${d.localidad || c.localidad || ''}</div>
               <div><strong>Estado Ruta:</strong> <span class="badge-secuencia">${log.estado_ruta || 'En curso'}</span></div>
-            ` : `<div style="color: #64748b;">No fue asignado a ninguna hoja de ruta.</div>`}
+            ` : ((p.estado_logistico === 'ENTREGADO_DEPOSITO' || prod.secuencia_actual === 'Retira_Deposito')
+              ? `<div style="color: #0f766e; font-weight: 600;">🏪 Retiro presencial en Depósito (sin hoja de ruta)</div>`
+              : `<div style="color: #64748b;">No fue asignado a ninguna hoja de ruta.</div>`)}
           </div>
         </div>
 
@@ -2717,7 +2839,7 @@ window.renderizarTrazabilidadHTML = function(data) {
             <strong>📍 Entrega Física</strong>
           </div>
           <div class="trazabilidad-etapa-body">
-            <div><strong>Estado Logístico:</strong> <span class="badge-secuencia ${p.estado_logistico === 'ENTREGADO' ? 'badge-verde' : ''}">${p.estado_logistico || 'PENDIENTE'}</span></div>
+            <div><strong>Estado Logístico:</strong> <span class="badge-secuencia ${(p.estado_logistico === 'ENTREGADO' || p.estado_logistico === 'ENTREGADO_DEPOSITO') ? 'badge-verde' : ''}">${p.estado_logistico || 'PENDIENTE'}</span></div>
             <div style="margin-top: 6px;">${entregaEventosHtml}</div>
           </div>
         </div>

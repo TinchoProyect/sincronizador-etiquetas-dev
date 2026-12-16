@@ -155,7 +155,7 @@ async function cargarPedidosPorCliente() {
     const fechaCorte = document.getElementById('fecha-corte').value;
 
     // Mostrar loading en todos los contenedores
-    const containers = ['pedidos-imprimir', 'pedidos-armar', 'pedidos-listo'];
+    const containers = ['pedidos-imprimir', 'pedidos-armar', 'pedidos-listo', 'pedidos-retira'];
     containers.forEach(id => {
         const container = document.getElementById(id);
         if (container) {
@@ -301,7 +301,14 @@ function actualizarContadoresSecuencia(grupos) {
     if (contadorImprimir) contadorImprimir.textContent = totalImprimir;
     if (contadorArmar) contadorArmar.textContent = totalArmar;
     if (contadorListo) contadorListo.textContent = totalListo;
-    if (contadorRetira) contadorRetira.textContent = totalRetira; // NUEVO
+    if (contadorRetira) {
+        contadorRetira.textContent = totalRetira;
+        contadorRetira.style.backgroundColor = totalRetira > 0 ? '#dcfce7' : '';
+        contadorRetira.style.color = totalRetira > 0 ? '#047857' : '';
+        contadorRetira.style.padding = totalRetira > 0 ? '2px 8px' : '';
+        contadorRetira.style.borderRadius = totalRetira > 0 ? '999px' : '';
+        contadorRetira.style.fontWeight = totalRetira > 0 ? '800' : '';
+    }
 
     console.log('🔢 [CONTADORES] Actualizados:', { totalImprimir, totalArmar, totalListo, totalRetira });
 }
@@ -960,10 +967,12 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
                     botonesPresupuesto.appendChild(btnFacturaLocal);
                 }
 
-                // NUEVO: Botón "Entregado" (solo en acordeón "Retira por Depósito")
+                // Botón "Registrar Retiro" (solo en acordeón "Retira por Depósito")
                 const btnEntregado = document.createElement('button');
-                btnEntregado.textContent = '✅ Entregado';
+                const idPresupRetiro = presupuesto.id_presupuesto_local || presupuesto.presupuesto_id;
+                btnEntregado.textContent = '✅ Registrar Retiro';
                 btnEntregado.className = 'admin-button';
+                btnEntregado.setAttribute('data-testid', `btn-registrar-retiro-${idPresupRetiro}`);
                 btnEntregado.style.padding = '6px 12px';
                 btnEntregado.style.fontSize = '12px';
                 btnEntregado.style.background = '#28a745'; // Verde
@@ -971,9 +980,7 @@ function renderizarGrupoSecuencia(containerId, clientes, titulo) {
                 btnEntregado.style.marginLeft = '8px'; // Separación
                 btnEntregado.addEventListener('click', async (e) => {
                     e.stopPropagation();
-                    // Usar el ID numérico local si está disponible, sino usar el ID regular (fallback)
-                    const idPresupuesto = presupuesto.id_presupuesto_local || presupuesto.presupuesto_id;
-                    await marcarPresupuestoEntregado(idPresupuesto, cliente.cliente_id);
+                    await marcarPresupuestoEntregado(idPresupRetiro, cliente.cliente_id);
                 });
                 botonesPresupuesto.appendChild(btnEntregado);
             }
@@ -3277,6 +3284,18 @@ async function marcarPresupuestoEntregado(presupuestoId, clienteId) {
     if (codigoExt.startsWith('CAN-') && typeof window.abrirModalEntregaQrCanastoLamda === 'function') {
         return window.abrirModalEntregaQrCanastoLamda(codigoExt, clienteId);
     }
+
+    if (window.LamdaRetiroDepositoModal && typeof window.LamdaRetiroDepositoModal.abrir === 'function') {
+        return window.LamdaRetiroDepositoModal.abrir({
+            presupuestoId,
+            clienteId,
+            onConfirmado: async () => {
+                mostrarToast('✅ Retiro en depósito registrado');
+                await cargarPedidosPorCliente();
+            }
+        });
+    }
+
     if (!confirm(`¿Marcar el presupuesto ${presupuestoId} como ENTREGADO?`)) {
         return;
     }

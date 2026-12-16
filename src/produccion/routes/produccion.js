@@ -8051,6 +8051,69 @@ router.post('/etiquetas/comandos-mesa', async (req, res) => {
     }
 });
 
+// =========================================================================
+// RETIRO EN DEPÓSITO PRESENCIAL (Contexto, Confirmación, Trazabilidad y Notificación)
+// =========================================================================
+const retiroDepositoService = require('../services/retiroDepositoService');
+
+router.get('/retiros-deposito/logo-lamda.png', (_req, res) => {
+    try {
+        const buf = retiroDepositoService.obtenerLogoLamdaBuffer();
+        if (!buf) {
+            return res.status(404).end();
+        }
+        res.setHeader('Content-Type', 'image/png');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        return res.send(buf);
+    } catch (err) {
+        return res.status(500).end();
+    }
+});
+
+router.get('/retiros-deposito/:id/contexto', async (req, res) => {
+    try {
+        const data = await retiroDepositoService.obtenerContextoRetiroDeposito(req.db, req.params.id);
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.json({ success: true, data });
+    } catch (err) {
+        const status = err.statusCode || 500;
+        return res.status(status).json({
+            success: false,
+            code: err.code || 'RETIRO_DEPOSITO_CTX_ERROR',
+            error: err.message
+        });
+    }
+});
+
+router.post('/retiros-deposito/:id/confirmar', async (req, res) => {
+    try {
+        const resultado = await retiroDepositoService.confirmarRetiroDeposito(req.db, req.params.id, req.body || {});
+        return res.json(resultado);
+    } catch (err) {
+        const status = err.statusCode || 500;
+        return res.status(status).json({
+            success: false,
+            code: err.code || 'RETIRO_DEPOSITO_CONFIRM_ERROR',
+            error: err.message,
+            evento_existente: err.eventoExistente || null
+        });
+    }
+});
+
+router.post('/retiros-deposito/:id/reenviar-notificacion', async (req, res) => {
+    try {
+        const resultado = await retiroDepositoService.reenviarNotificacionRetiroDeposito(req.db, req.params.id, req.body || {});
+        return res.json(resultado);
+    } catch (err) {
+        const status = err.statusCode || 500;
+        return res.status(status).json({
+            success: false,
+            code: err.code || 'RETIRO_DEPOSITO_REENVIO_ERROR',
+            error: err.message
+        });
+    }
+});
+
 module.exports = router;
 
 

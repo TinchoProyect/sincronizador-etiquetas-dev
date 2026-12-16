@@ -308,7 +308,7 @@ async function resolverPuntoCero(m, db = pool) {
     if (pRes.rows.length > 0) {
       p = pRes.rows[0];
       const eeRes = await db.query(
-        `SELECT fecha_entrega, tipo_evento, receptor_nombre, dni_receptor, receptor_vinculo 
+        `SELECT fecha_entrega, tipo_evento, canal_entrega, receptor_nombre, dni_receptor, receptor_vinculo 
          FROM public.entregas_eventos 
          WHERE id_presupuesto = $1 
          ORDER BY id DESC LIMIT 1`,
@@ -320,6 +320,18 @@ async function resolverPuntoCero(m, db = pool) {
 
   // 3. Evaluar jerarquía determinista de Punto Cero
   if (ee && ee.fecha_entrega) {
+    const esRetiroDep = ee.tipo_evento === 'RETIRO_DEPOSITO' || ee.canal_entrega === 'DEPOSITO' || p?.estado_logistico === 'ENTREGADO_DEPOSITO';
+    if (esRetiroDep) {
+      const receptor = ee.receptor_nombre ? `${ee.receptor_nombre}${ee.receptor_vinculo ? ` (${ee.receptor_vinculo})` : ''}` : '';
+      return {
+        punto_cero: new Date(ee.fecha_entrega),
+        tipo_punto_cero: 'RETIRO_DEPOSITO',
+        canal_logistico: 'Retiro por Depósito',
+        icono: '🏬',
+        detalles: receptor ? `Retirado en depósito (${receptor})` : 'Retirado en depósito central',
+        ...origenFiscal
+      };
+    }
     const receptor = ee.receptor_nombre ? `${ee.receptor_nombre}${ee.receptor_vinculo ? ` (${ee.receptor_vinculo})` : ''}` : 'Chofer QR';
     return {
       punto_cero: new Date(ee.fecha_entrega),

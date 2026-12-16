@@ -170,6 +170,10 @@ app.get('/shared/politica-comercial-texto-helper.js', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.sendFile(path.join(__dirname, '../shared/politicaComercialTextoHelper.js'));
 });
+app.get('/shared/retiro-deposito-modal.js', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.sendFile(path.join(__dirname, '../shared/retiroDepositoModal.js'));
+});
 app.get('/env-config.js', (_req, res) => {
   res.type('.js');
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
@@ -1024,6 +1028,49 @@ async function calcularResumenOperativoPizarra({ incluirPlanYIngresos = true } =
       ORDER BY p.fecha_actualizacion DESC
       LIMIT 15
     `;
+    const retirosDepositoPendientesQuery = `
+      SELECT
+        p.id,
+        p.id_presupuesto_ext,
+        p.id_cliente,
+        COALESCE(
+          NULLIF(TRIM(bc.cliente_nombre), ''),
+          NULLIF(TRIM(c.nombre || ' ' || COALESCE(c.apellido, '')), ''),
+          NULLIF(TRIM(c.nombre), ''),
+          'Cliente ' || p.id_cliente
+        ) AS cliente_nombre,
+        bc.codigo_bunker_cliente,
+        p.fecha,
+        p.fecha_actualizacion,
+        p.estado,
+        p.secuencia,
+        p.estado_logistico,
+        p.nota,
+        EXISTS (
+          SELECT 1 FROM public.factura_facturas f
+          WHERE (f.presupuesto_id = p.id OR f.id = p.factura_id)
+            AND f.estado IN ('APROBADA', 'APROBADA_LOCAL')
+        ) AS esta_facturado,
+        (SELECT COUNT(*)::integer FROM public.presupuestos_detalles pd WHERE pd.id_presupuesto = p.id) AS cant_items,
+        (SELECT COALESCE(SUM(pd.cantidad), 0)::numeric FROM public.presupuestos_detalles pd WHERE pd.id_presupuesto = p.id) AS total_unidades
+      FROM public.presupuestos p
+      LEFT JOIN public.clientes c
+        ON c.cliente_id = NULLIF(regexp_replace(LTRIM(TRIM(p.id_cliente::text), '0'), '[^0-9]', '', 'g'), '')::integer
+      LEFT JOIN LATERAL (
+        SELECT bc_in.id, bc_in.codigo_bunker_cliente, bc_in.cliente_nombre
+        FROM public.bunker_clientes bc_in
+        WHERE bc_in.lomas_soft_id IS NOT NULL
+          AND LTRIM(TRIM(bc_in.lomas_soft_id), '0') = LTRIM(TRIM(p.id_cliente::text), '0')
+        ORDER BY bc_in.id DESC
+        LIMIT 1
+      ) bc ON true
+      WHERE p.activo = true
+        AND COALESCE(p.archivado, false) = false
+        AND COALESCE(p.tipo_comprobante, '') <> 'Orden de Retiro'
+        AND p.secuencia = 'Retira_Deposito'
+        AND COALESCE(p.estado_logistico, 'PENDIENTE') NOT IN ('ENTREGADO', 'ENTREGADO_DEPOSITO', 'OMITIDO')
+      ORDER BY COALESCE(p.fecha_actualizacion, p.fecha::timestamp) DESC, p.id DESC
+    `;
     const esperaQuery = `
       SELECT 
         fpc.articulo_numero,
@@ -1186,9 +1233,13 @@ async function calcularResumenOperativoPizarra({ incluirPlanYIngresos = true } =
       ORDER BY COALESCE(p.fecha_actualizacion, p.fecha::timestamp) DESC, p.id DESC
     `;
 
-    const [activosRes, listosRes, esperaRes, produccionRealizadaRes, demandaSatisfecha, entregadosSinFacturarRes, facturadosRecientesRes, planTrabajoDeposito, standbyRes, ingresosMercaderia6h, ingresosMercaderia24hCount] = await Promise.all([
+    const [activosRes, listosRes, retirosDepositoPendientesRes, esperaRes, produccionRealizadaRes, demandaSatisfecha, entregadosSinFacturarRes, facturadosRecientesRes, planTrabajoDeposito, standbyRes, ingresosMercaderia6h, ingresosMercaderia24hCount] = await Promise.all([
       pool.query(activosQuery),
       pool.query(listosQuery),
+      pool.query(retirosDepositoPendientesQuery).catch(err => {
+        console.warn('⚠️ Error consultando retiros en depósito pendientes:', err.message);
+        return { rows: [] };
+      }),
       pool.query(esperaQuery),
       pool.query(produccionRealizadaQuery),
       obtenerDemandaFaltantes(pool, { soloConStock: true, estado: 'Pendiente' }).catch(err => {
@@ -1409,6 +1460,7 @@ async function calcularResumenOperativoPizarra({ incluirPlanYIngresos = true } =
       pedidos_activos: activosRes.rows,
       pedidos_standby: standbyRes.rows || [],
       pedidos_armados_12h: listosRes.rows,
+      retiros_deposito_pendientes: retirosDepositoPendientesRes.rows || [],
       produccion_realizada_12h: produccionRealizadaRes.rows,
       compras_en_espera: esperaRes.rows.map(r => ({
         articulo_numero: r.articulo_numero,
@@ -1625,16 +1677,32 @@ router.get('/pizarra/presupuestos/:id/trazabilidad', async (req, res) => {
         fecha_entrega,
         receptor_nombre,
         receptor_vinculo,
+        dni_receptor,
+        firma_digital,
         latitud_confirmacion,
         longitud_confirmacion,
         foto_conformidad_url,
         observaciones,
+        usuario_entrega_id,
+        usuario_entrega_nombre,
+        canal_entrega,
+        notificacion_estado,
+        notificacion_detalle,
         created_at
       FROM public.entregas_eventos
       WHERE id_presupuesto = $1
       ORDER BY created_at ASC
     `;
-    const eeRes = await pool.query(eeQuery, [id]);
+    const eeRes = await pool.query(eeQuery, [id]).catch(async () => {
+      return pool.query(`
+        SELECT id, tipo_evento, fecha_entrega, receptor_nombre, receptor_vinculo,
+               dni_receptor, firma_digital, latitud_confirmacion, longitud_confirmacion,
+               foto_conformidad_url, observaciones, created_at
+        FROM public.entregas_eventos
+        WHERE id_presupuesto = $1
+        ORDER BY created_at ASC
+      `, [id]);
+    });
 
     // 4. Snapshots de producción / armado
     const psQuery = `
@@ -1796,6 +1864,14 @@ router.get('/pizarra/presupuestos/:id/trazabilidad', async (req, res) => {
           fecha_entrega: e.fecha_entrega,
           receptor_nombre: e.receptor_nombre,
           receptor_vinculo: e.receptor_vinculo,
+          dni_receptor: e.dni_receptor || null,
+          firma_digital: e.firma_digital || null,
+          observaciones: e.observaciones || null,
+          usuario_entrega_id: e.usuario_entrega_id || null,
+          usuario_entrega_nombre: e.usuario_entrega_nombre || null,
+          canal_entrega: e.canal_entrega || null,
+          notificacion_estado: e.notificacion_estado || null,
+          notificacion_detalle: e.notificacion_detalle || null,
           lat: e.latitud_confirmacion,
           lng: e.longitud_confirmacion
         }))

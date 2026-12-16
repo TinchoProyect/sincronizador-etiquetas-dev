@@ -234,6 +234,51 @@ function formatearCuitAR(cuit) {
     return String(cuit || '').trim();
 }
 
+function construirMensajeRetiroDeposito({
+    clienteNombre = '',
+    numeroPedido = '',
+    horaTexto = '',
+    receptorNombre = '',
+    receptorDni = '',
+    observaciones = ''
+} = {}) {
+    const clienteClean = String(clienteNombre || '').trim();
+    const nro = String(numeroPedido || '').trim();
+    const hora = String(horaTexto || '').trim();
+    const rec = String(receptorNombre || '').trim();
+    const dni = String(receptorDni || '').trim();
+    const obs = String(observaciones || '').trim();
+
+    const saludo = clienteClean ? `Hola ${clienteClean},` : 'Hola,';
+    const horaParte = hora ? ` hoy a las ${hora} hs` : '';
+    const pedParte = nro ? `el pedido #${nro}` : 'tu pedido';
+    const linea1 = `${saludo} te confirmamos que ${pedParte} fue retirado en nuestro depósito${horaParte}.`;
+
+    const partesReceptor = [];
+    if (rec && dni) {
+        partesReceptor.push(`Retiró: ${rec} (DNI ${dni})`);
+    } else if (rec) {
+        partesReceptor.push(`Retiró: ${rec}`);
+    } else if (dni) {
+        partesReceptor.push(`DNI de quien retiró: ${dni}`);
+    }
+
+    if (obs) {
+        if (partesReceptor.length > 0) {
+            partesReceptor[0] = `${partesReceptor[0]} — ${obs}`;
+        } else {
+            partesReceptor.push(`Referencia: ${obs}`);
+        }
+    }
+
+    const lineas = [linea1];
+    if (partesReceptor.length > 0) {
+        lineas.push(`${partesReceptor.join(' ')}.`);
+    }
+    lineas.push('¡Muchas gracias!');
+    return lineas.join('\n');
+}
+
 function construirMensajeCambioTitularidadFiscal({ razonSocial = '', cuit = '' } = {}) {
     const rs = String(razonSocial || '').trim();
     const cuitFmt = formatearCuitAR(cuit);
@@ -256,5 +301,6 @@ module.exports = {
     construirMensajePresupuesto,
     construirMensajeInicioRuta,
     construirMensajeEntregaConfirmada,
+    construirMensajeRetiroDeposito,
     construirMensajeCambioTitularidadFiscal
 };

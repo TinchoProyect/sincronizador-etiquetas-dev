@@ -1208,6 +1208,10 @@ app.get('/shared/cobertura-barrial-helper.js', (_req, res) => {
 app.get('/shared/cobertura-barrial-editor.js', (_req, res) => {
     res.sendFile(path.join(__dirname, '../shared/coberturaBarrialEditor.js'));
 });
+app.get('/shared/retiro-deposito-modal.js', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.sendFile(path.join(__dirname, '../shared/retiroDepositoModal.js'));
+});
 app.use(express.static(__dirname));
 app.use('/pages', express.static(path.join(__dirname, 'pages')));
 app.use('/js', express.static(path.join(__dirname, 'js')));
@@ -1862,6 +1866,16 @@ httpServer.listen(PORT, () => {
         })
         .catch(errSust => {
             console.warn('⚠️ [STARTUP-SUSTITUCION-INGREDIENTES] Advertencia al verificar tabla ingredientes_sustituciones_log:', errSust.message);
+        });
+
+    // Columnas aditivas de Retiro en Depósito en entregas_eventos (fast-path read-only)
+    const { asegurarEsquemaRetirosDeposito } = require('./services/retiroDepositoService');
+    asegurarEsquemaRetirosDeposito(db)
+        .then(resRet => {
+            console.log('✅ [STARTUP-RETIRO-DEPOSITO] Esquema entregas_eventos verificado:', JSON.stringify(resRet));
+        })
+        .catch(errRet => {
+            console.warn('⚠️ [STARTUP-RETIRO-DEPOSITO] Advertencia al verificar entregas_eventos:', errRet.message);
         });
 
     // Columnas Paquete 2 (En Suspenso / Exención consciente en bunker_lista_articulos, fast-path read-only)
