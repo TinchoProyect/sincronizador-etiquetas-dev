@@ -1812,8 +1812,8 @@
     }
   </style>
   <script src="/shared/busqueda-articulo-helper.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
-  <script src="/js/components/accordion-ldn1.js?v=20261212_combos_vivos_antidup1"></script>
-  <script src="/js/components/modalGestionCostos.js?v=20261129_doble_juego_y_ldn2_relacional"></script>
+  <script src="/js/components/accordion-ldn1.js?v=20261216_facturas_reales_hibrido"></script>
+  <script src="/js/components/modalGestionCostos.js?v=20261216_facturas_reales_hibrido"></script>
 </head>
 
 <body>
@@ -1851,6 +1851,9 @@
         <span id="radar-costos-icono">🕸️</span> Radar <span id="radar-costos-badge" style="background: #475569; color: #f8fafc; padding: 1px 6px; border-radius: 10px; font-weight: 800; font-size: 0.70rem;">...</span><span id="radar-suspenso-pill" onclick="event.stopPropagation(); window.abrirConsolaImpactoCascada && window.abrirConsolaImpactoCascada({ tabInicial: 'en_suspenso' })" style="display: none; background: rgba(245, 158, 11, 0.14); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.42); padding: 1px 6px; border-radius: 10px; font-weight: 700; font-size: 0.69rem; cursor: pointer;"></span>
       </button>
       <button class="btn btn-secondary" id="btn-lotes-pendientes-header" style="display: none; padding: 5px 11px; font-size: 0.76rem; height: 34px; border-radius: 6px; font-weight: 700; white-space: nowrap; align-items: center; gap: 6px;" title="Lotes recibidos en depósito pendientes de vincular">
+      </button>
+      <button class="btn btn-secondary" id="btn-filtro-descalces-factura" data-testid="btn-filtro-descalces-factura" onclick="window.toggleFiltroDescalcesFactura && window.toggleFiltroDescalcesFactura()" style="padding: 5px 10px; font-size: 0.76rem; height: 34px; border-radius: 6px; font-weight: 700; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); color: #fde68a;" title="Auditar artículos donde Búnker difiere de las facturas/compras reales en Motorhome (solo diagnóstico visual)">
+        ⚠️ Descalces vs. Factura Real <span id="badge-descalces-factura-count" style="background: rgba(245, 158, 11, 0.25); color: #fef08a; padding: 1px 6px; border-radius: 10px; font-weight: 800; font-size: 0.70rem;">...</span>
       </button>
       <button class="btn btn-secondary btn-icon-header" onclick="window.location.href='/pages/gestion-cambios-precios.html'" title="Gestión de Notificaciones y Variaciones a Clientes">
         🔔
@@ -1909,6 +1912,27 @@
         <span id="ldn-incidence-status-text">🎯 Enfoque Reactivo</span>
         <button onclick="deseleccionarArticulo();" style="background: none; border: none; color: #94a3b8; font-size: 0.85rem; cursor: pointer; padding: 0 3px; line-height: 1; border-radius: 3px; transition: color 0.2s;" onmouseover="this.style.color='#f87171'" onmouseout="this.style.color='#94a3b8'" title="Restablecer vista neutral sin filtro reactivo">✕</button>
       </div>
+    </div>
+  </div>
+
+  <!-- CONTENEDOR AUDITOR DESCALCES VS FACTURA REAL (SOLO DIAGNÓSTICO VISUAL) -->
+  <div id="panel-auditor-descalces-factura" data-testid="panel-auditor-descalces-factura" style="display: none; margin: 10px 20px 0 20px; background: #1e293b; border: 1px solid rgba(245, 158, 11, 0.45); border-radius: 10px; padding: 12px 16px; box-shadow: 0 6px 18px rgba(0,0,0,0.35);">
+    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px;">
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <strong style="color: #fde68a; font-size: 0.92rem;">🧾 Auditoría Visual vs. Facturas Reales (Motorhome — Solo Lectura)</strong>
+        <span style="font-size: 0.75rem; color: #94a3b8;">Cero cambios automáticos: revisá cada caso en Conciliar IA y decidí manualmente.</span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+        <button type="button" class="ldn3-filter-pill active" data-subfiltro-fact="TODOS" onclick="window.cambiarSubfiltroDescalcesFactura('TODOS')">Todos (<span id="subcount-fact-todos">0</span>)</button>
+        <button type="button" class="ldn3-filter-pill" data-subfiltro-fact="IVA" onclick="window.cambiarSubfiltroDescalcesFactura('IVA')">🔴 Descalce IVA (<span id="subcount-fact-iva">0</span>)</button>
+        <button type="button" class="ldn3-filter-pill" data-subfiltro-fact="COSTO" onclick="window.cambiarSubfiltroDescalcesFactura('COSTO')">💰 Desvío Costo ≥10% (<span id="subcount-fact-costo">0</span>)</button>
+        <button type="button" class="ldn3-filter-pill" data-subfiltro-fact="INFORMAL" onclick="window.cambiarSubfiltroDescalcesFactura('INFORMAL')">⚠️ Informal Sin CAE (<span id="subcount-fact-informal">0</span>)</button>
+        <button type="button" onclick="window.reauditarDescalcesFacturaHeader && window.reauditarDescalcesFacturaHeader()" style="background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.4); border-radius: 6px; padding: 4px 10px; font-size: 0.74rem; font-weight: 700; cursor: pointer;">🔄 Reauditar</button>
+        <button type="button" onclick="window.toggleFiltroDescalcesFactura(false)" style="background: #334155; color: #e2e8f0; border: 1px solid #475569; border-radius: 6px; padding: 4px 10px; font-size: 0.74rem; font-weight: 700; cursor: pointer;">✕ Cerrar</button>
+      </div>
+    </div>
+    <div id="panel-auditor-descalces-factura-body" style="max-height: 290px; overflow-y: auto; border-top: 1px solid #334155; padding-top: 8px;">
+      <div style="color: #94a3b8; font-size: 0.82rem; padding: 10px;">Consultando comprobantes en Motorhome...</div>
     </div>
   </div>
 
@@ -2790,6 +2814,7 @@
         });
 
         cargarResumenLotesPendientesHeader();
+        cargarResumenDescalcesFacturaHeader();
         if (silencioso) refrescarRadarSilenciosoPizarra();
         
         if (!silencioso) {
@@ -2862,6 +2887,145 @@
         console.warn('No se pudo consultar resumen de lotes pendientes:', e);
       }
     }
+
+    function escHtmlDescalce(v) {
+      return String(v ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    window.filtroDescalcesFacturaActivo = window.filtroDescalcesFacturaActivo || false;
+    window.subfiltroDescalcesFactura = window.subfiltroDescalcesFactura || 'TODOS';
+    window.pizarraDescalcesFacturaLista = window.pizarraDescalcesFacturaLista || [];
+    window.pizarraDescalcesFacturaMap = window.pizarraDescalcesFacturaMap || new Map();
+
+    async function cargarResumenDescalcesFacturaHeader(forzar = false) {
+      const badge = document.getElementById('badge-descalces-factura-count');
+      const btn = document.getElementById('btn-filtro-descalces-factura');
+      try {
+        const res = await fetch(`/api/produccion/conciliacion/facturas/descalces-resumen${forzar ? '?refresh=true' : ''}`);
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          if (badge) badge.textContent = '!';
+          if (btn) btn.title = data?.mensaje || 'No se pudo consultar facturas reales';
+          return;
+        }
+        const items = Array.isArray(data.items) ? data.items : [];
+        window.pizarraDescalcesFacturaLista = items;
+        const map = new Map();
+        items.forEach(it => map.set(String(it.articulo_id || '').trim().toUpperCase(), it));
+        window.pizarraDescalcesFacturaMap = map;
+
+        if (badge) badge.textContent = String(data.total_descalces ?? items.length);
+        const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = String(val); };
+        setTxt('subcount-fact-todos', items.length);
+        setTxt('subcount-fact-iva', data.contadores?.iva ?? items.filter(x => x.descalce_iva).length);
+        setTxt('subcount-fact-costo', data.contadores?.costo ?? items.filter(x => x.desvio_costo).length);
+        setTxt('subcount-fact-informal', data.contadores?.informal ?? items.filter(x => x.compra_informal).length);
+
+        renderizarTablaAuditorDescalcesFactura();
+        if (typeof window.renderizarArticulosBunkerLDN1 === 'function') {
+          window.renderizarArticulosBunkerLDN1();
+        }
+      } catch (err) {
+        console.warn('Aviso cargando resumen de descalces factura real:', err);
+        if (badge) badge.textContent = '?';
+      }
+    }
+    window.reauditarDescalcesFacturaHeader = () => cargarResumenDescalcesFacturaHeader(true);
+
+    function renderizarTablaAuditorDescalcesFactura() {
+      const body = document.getElementById('panel-auditor-descalces-factura-body');
+      if (!body) return;
+      const items = Array.isArray(window.pizarraDescalcesFacturaLista) ? window.pizarraDescalcesFacturaLista : [];
+      const subF = String(window.subfiltroDescalcesFactura || 'TODOS').toUpperCase();
+      const filtrados = items.filter(it => {
+        if (subF === 'IVA') return Boolean(it.descalce_iva);
+        if (subF === 'COSTO') return Boolean(it.desvio_costo);
+        if (subF === 'INFORMAL') return Boolean(it.compra_informal);
+        return true;
+      });
+
+      if (filtrados.length === 0) {
+        body.innerHTML = `<div style="color: #94a3b8; font-size: 0.82rem; padding: 12px; text-align: center;">No hay artículos con descalce en esta categoría.</div>`;
+        return;
+      }
+
+      const fmtNum = (n) => (n !== null && n !== undefined && Number.isFinite(Number(n)))
+        ? Number(n).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+        : '-';
+
+      body.innerHTML = `
+        <table style="width: 100%; border-collapse: collapse; font-size: 0.78rem; color: #e2e8f0;">
+          <thead>
+            <tr style="text-align: left; color: #94a3b8; border-bottom: 1px solid #334155;">
+              <th style="padding: 6px 8px;">SKU / Artículo</th>
+              <th style="padding: 6px 8px;">IVA Búnker vs. Factura</th>
+              <th style="padding: 6px 8px;">Costo Búnker/kg vs. Neto Factura</th>
+              <th style="padding: 6px 8px;">Último Comprobante (Motorhome)</th>
+              <th style="padding: 6px 8px; text-align: right;">Acción</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filtrados.map(it => {
+              const badges = [];
+              if (it.descalce_iva) badges.push(`<span style="background:rgba(239,68,68,0.2);color:#fca5a5;border:1px solid rgba(239,68,68,0.45);padding:1px 6px;border-radius:5px;font-weight:700;">IVA ${it.iva_bunker}% → ${it.iva_factura}%</span>`);
+              else badges.push(`<span style="color:#94a3b8;">IVA ${it.iva_bunker}% (${it.iva_factura ?? 'N/D'}%)</span>`);
+              if (it.compra_informal) badges.push(`<span style="background:rgba(245,158,11,0.2);color:#fde68a;border:1px solid rgba(245,158,11,0.45);padding:1px 6px;border-radius:5px;font-weight:700;">Informal Sin CAE</span>`);
+              const diffHtml = (it.diff_costo_pct !== null && it.diff_costo_pct !== undefined)
+                ? `<span style="color:${Math.abs(it.diff_costo_pct) >= 10 ? '#fbbf24' : '#94a3b8'}; font-weight:700;">(${it.diff_costo_pct > 0 ? '+' : ''}${it.diff_costo_pct}%)</span>`
+                : '';
+              const skuEsc = escHtmlDescalce(it.articulo_id);
+              return `
+                <tr style="border-bottom: 1px solid rgba(51,65,85,0.6);" data-testid="auditor-descalce-row-${skuEsc}">
+                  <td style="padding: 6px 8px;"><strong style="color:#38bdf8;">[${skuEsc}]</strong> ${escHtmlDescalce(it.descripcion)}</td>
+                  <td style="padding: 6px 8px;"><div style="display:flex;gap:4px;flex-wrap:wrap;">${badges.join('')}</div></td>
+                  <td style="padding: 6px 8px;">$${fmtNum(it.costo_kilo_bunker)} vs. <strong style="color:#34d399;">$${fmtNum(it.costo_neto_factura_kg)}</strong> ${diffHtml}</td>
+                  <td style="padding: 6px 8px; color:#cbd5e1;">${escHtmlDescalce(it.proveedor_nombre)} · ${escHtmlDescalce(it.tipo_comprobante)} ${escHtmlDescalce(it.numero_comprobante_fmt)} <span style="color:#94a3b8;">(${escHtmlDescalce(it.fecha_emision || '-')})</span></td>
+                  <td style="padding: 6px 8px; text-align: right;">
+                    <button type="button" data-testid="btn-revisar-descalce-${skuEsc}" onclick="window.abrirModuloConciliacionIA('${skuEsc}', null, { tab_inicial: 'FACTURAS_REALES' })" style="background: linear-gradient(135deg, #4f46e5, #0284c7); color: #fff; border: none; border-radius: 5px; padding: 4px 9px; font-size: 0.72rem; font-weight: 700; cursor: pointer; white-space: nowrap;">🤖 Revisar en Conciliar IA</button>
+                  </td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      `;
+    }
+
+    window.toggleFiltroDescalcesFactura = function(forceState) {
+      const next = (typeof forceState === 'boolean') ? forceState : !window.filtroDescalcesFacturaActivo;
+      window.filtroDescalcesFacturaActivo = next;
+      const panel = document.getElementById('panel-auditor-descalces-factura');
+      const btn = document.getElementById('btn-filtro-descalces-factura');
+      if (panel) panel.style.display = next ? 'block' : 'none';
+      if (btn) {
+        btn.style.boxShadow = next ? '0 0 0 2px #f59e0b' : '';
+        btn.style.background = next ? 'rgba(245, 158, 11, 0.28)' : 'rgba(245, 158, 11, 0.12)';
+      }
+      if (next && (!Array.isArray(window.pizarraDescalcesFacturaLista) || window.pizarraDescalcesFacturaLista.length === 0)) {
+        cargarResumenDescalcesFacturaHeader(false);
+      } else {
+        renderizarTablaAuditorDescalcesFactura();
+      }
+      if (typeof window.renderizarArticulosBunkerLDN1 === 'function') {
+        window.renderizarArticulosBunkerLDN1();
+      }
+    };
+
+    window.cambiarSubfiltroDescalcesFactura = function(sub) {
+      window.subfiltroDescalcesFactura = sub || 'TODOS';
+      document.querySelectorAll('[data-subfiltro-fact]').forEach(el => {
+        el.classList.toggle('active', el.getAttribute('data-subfiltro-fact') === window.subfiltroDescalcesFactura);
+      });
+      renderizarTablaAuditorDescalcesFactura();
+      if (typeof window.renderizarArticulosBunkerLDN1 === 'function') {
+        window.renderizarArticulosBunkerLDN1();
+      }
+    };
 
     // Helper único: detecta si la receta de un artículo ya incluye empaque (es_insumo o Unidades) para evitar doble conteo con bunker_lista_insumos
     function articuloTieneEmpaqueEnRecetaPizarra(data, recetaIdOrArtSku) {

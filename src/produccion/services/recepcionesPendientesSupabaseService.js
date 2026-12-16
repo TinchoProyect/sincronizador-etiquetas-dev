@@ -257,7 +257,8 @@ async function obtenerRecepcionesPendientesSupabase(pool, options = {}) {
                 pedItem.valor_unitario_ref ??
                 0
             ) || 0;
-            const iva = parseFloat(vw?.iva_aplicado ?? 21) || 21;
+            const ivaRaw = vw?.iva_aplicado ?? it.iva_porcentaje ?? 21;
+            const iva = Number.isFinite(Number(ivaRaw)) ? Number(ivaRaw) : 21;
             const fechaRecepcion = cab.fecha_recepcion || it.created_at || null;
             const proveedorNombre = cab.pedidos_b2b_cabecera?.proveedores?.nombre || 'Proveedor Depósito';
             const numeroRemito = cab.numero_remito || 'S/R';

@@ -1,6 +1,6 @@
 {
-  "tableCount": 202,
-  "uniqueIndexCount": 311,
+  "tableCount": 203,
+  "uniqueIndexCount": 313,
   "tables": {
     "abrir_caja_aprendizaje": {
       "codigo_caja": {
@@ -2230,6 +2230,108 @@
         "numeric_scale": null,
         "is_nullable": "NO",
         "column_default": "false"
+      }
+    },
+    "bunker_factura_sku_equivalencias": {
+      "id": {
+        "ordinal_position": 1,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "NO",
+        "column_default": "nextval('bunker_factura_sku_equivalencias_id_seq'::regclass)"
+      },
+      "proveedor_nombre": {
+        "ordinal_position": 2,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "codigo_factura": {
+        "ordinal_position": 3,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": "''::text"
+      },
+      "descripcion_factura_norm": {
+        "ordinal_position": 4,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "descripcion_factura_original": {
+        "ordinal_position": 5,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "articulo_id": {
+        "ordinal_position": 6,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      "ingrediente_id": {
+        "ordinal_position": 7,
+        "data_type": "integer",
+        "udt_name": "int4",
+        "character_maximum_length": null,
+        "numeric_precision": 32,
+        "numeric_scale": 0,
+        "is_nullable": "YES",
+        "column_default": null
+      },
+      "usuario_id": {
+        "ordinal_position": 8,
+        "data_type": "text",
+        "udt_name": "text",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": "'OPERADOR'::text"
+      },
+      "created_at": {
+        "ordinal_position": 9,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": "now()"
+      },
+      "updated_at": {
+        "ordinal_position": 10,
+        "data_type": "timestamp with time zone",
+        "udt_name": "timestamptz",
+        "character_maximum_length": null,
+        "numeric_precision": null,
+        "numeric_scale": null,
+        "is_nullable": "YES",
+        "column_default": "now()"
       }
     },
     "bunker_familia_categorias": {
@@ -29194,6 +29296,30 @@
       ],
       "has_expression_key": false,
       "sig": "bunker_diccionario::(id)[pred=]"
+    },
+    {
+      "table_name": "bunker_factura_sku_equivalencias",
+      "index_name": "bunker_factura_sku_equivalencias_pkey",
+      "is_primary": true,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX bunker_factura_sku_equivalencias_pkey ON public.bunker_factura_sku_equivalencias USING btree (id)",
+      "index_predicate": "",
+      "key_columns": [
+        "id"
+      ],
+      "has_expression_key": false,
+      "sig": "bunker_factura_sku_equivalencias::(id)[pred=]"
+    },
+    {
+      "table_name": "bunker_factura_sku_equivalencias",
+      "index_name": "uq_bunker_factura_sku_equiv_clave",
+      "is_primary": false,
+      "is_unique": true,
+      "index_def": "CREATE UNIQUE INDEX uq_bunker_factura_sku_equiv_clave ON public.bunker_factura_sku_equivalencias USING btree (lower(btrim(proveedor_nombre)), lower(btrim(codigo_factura)), lower(btrim(descripcion_factura_norm)), upper(btrim(articulo_id)))",
+      "index_predicate": "",
+      "key_columns": [],
+      "has_expression_key": true,
+      "sig": "bunker_factura_sku_equivalencias::(lower(btrim(proveedor_nombre)), lower(btrim(codigo_factura)), lower(btrim(descripcion_factura_norm)), upper(btrim(articulo_id)))[pred=]"
     },
     {
       "table_name": "bunker_familia_categorias",

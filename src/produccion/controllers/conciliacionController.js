@@ -1,6 +1,124 @@
 const pool = require('../config/database');
 const conciliacionArticulosService = require('../services/conciliacionArticulosService');
 const historialPreciosService = require('../services/historialPreciosService');
+const facturasProveedoresSupabaseService = require('../services/facturasProveedoresSupabaseService');
+
+const ALICUOTAS_IVA_VALIDAS = new Set([0, 10.5, 21, 27]);
+
+/**
+ * Helper compartido transaccional: actualiza `porcentaje_iva` en `bunker_articulos`
+ * y recalcula `iva` y `precio_final` en `bunker_lista_articulos` respetando
+ * `canal_comercial = 'NODOS'`, `modo_iva`, `bunker_lista_insumos` y `mano_obra_activa`.
+ */
+async function aplicarIvaTransactionalASku(client, {
+    sku,
+    nuevoIva,
+    usuario = 'OPERADOR',
+    origenCambio = 'ALINEACION_IVA_FACTURA_REAL',
+    articulosNodosActualizados = new Set(),
+    cambiosHistorial = []
+}) {
+    const skuClean = String(sku || '').trim();
+    if (!skuClean) return null;
+
+    const resArt = await client.query(
+        `SELECT articulo_id, costo_base, kilos_unidad, porcentaje_iva
+         FROM public.bunker_articulos
+         WHERE LOWER(TRIM(articulo_id)) = LOWER(TRIM($1))
+         LIMIT 1`,
+        [skuClean]
+    );
+    if (resArt.rows.length === 0) return null;
+
+    const art = resArt.rows[0];
+    const skuOficial = art.articulo_id;
+    const kilosUnidad = parseFloat(art.kilos_unidad) || 1;
+    const costoBase = parseFloat(art.costo_base) || 0;
+    const costoKilo = kilosUnidad > 0 ? Number((costoBase / kilosUnidad).toFixed(4)) : costoBase;
+
+    await client.query(
+        `UPDATE public.bunker_articulos
+         SET porcentaje_iva = $1,
+             updated_at = NOW()
+         WHERE TRIM(articulo_id) = TRIM($2)`,
+        [nuevoIva, skuOficial]
+    );
+
+    const resListas = await client.query(
+        `SELECT la.id, la.lista_id, la.costo_tiempo, COALESCE(la.mano_obra_activa, true) AS mano_obra_activa,
+                la.margen_ganancia, la.iva, COALESCE(la.modo_iva, 'COMPLETO') AS modo_iva,
+                la.precio_final, la.costo_base_sobrescrito, COALESCE(la.disponible, true) AS disponible,
+                COALESCE(blp.canal_comercial, 'MAYORISTA') AS canal_comercial
+         FROM public.bunker_lista_articulos la
+         JOIN public.bunker_listas_precios blp ON blp.id = la.lista_id
+         WHERE LOWER(TRIM(la.articulo_numero)) = LOWER(TRIM($1))
+           AND blp.activa = true`,
+        [skuOficial]
+    );
+
+    let listasModificadas = 0;
+    for (const la of resListas.rows) {
+        const esCanalNodos = String(la.canal_comercial || '').toUpperCase() === 'NODOS';
+        if (esCanalNodos && la.disponible === false) {
+            continue;
+        }
+        if (esCanalNodos) {
+            articulosNodosActualizados.add(String(skuOficial));
+        }
+
+        const resInsLista = await client.query(
+            `SELECT SUM(COALESCE(li.cantidad, 0) * COALESCE(ing.costo_patron, ba.costo_base, li.costo_unitario_capturado, 0)) AS total_insumos
+             FROM public.bunker_lista_insumos li
+             LEFT JOIN public.ingredientes ing ON ing.id::text = li.insumo_articulo_numero
+             LEFT JOIN public.bunker_articulos ba ON ba.articulo_id = li.insumo_articulo_numero
+             WHERE li.lista_articulo_id = $1 AND COALESCE(li.incluido, true) = true`,
+            [la.id]
+        );
+        const costoInsumosLista = parseFloat(resInsLista.rows[0]?.total_insumos) || 0;
+        const costoTiempo = la.mano_obra_activa !== false ? (parseFloat(la.costo_tiempo) || 0) : 0;
+        const margen = parseFloat(la.margen_ganancia) || 0;
+        const baseCostoLista = (la.costo_base_sobrescrito !== null && la.costo_base_sobrescrito !== undefined && parseFloat(la.costo_base_sobrescrito) > 0)
+            ? Number((parseFloat(la.costo_base_sobrescrito) * kilosUnidad).toFixed(2))
+            : costoBase;
+
+        const modoIva = String(la.modo_iva || 'COMPLETO').toUpperCase();
+        let ivaEfectivo = nuevoIva;
+        if (modoIva === 'MEDIO') ivaEfectivo = nuevoIva / 2;
+        else if (modoIva === 'SIN' || modoIva === 'EXENTO') ivaEfectivo = 0;
+
+        const costoTotalConInsumos = baseCostoLista + costoInsumosLista;
+        const precioFinal = Number((((costoTotalConInsumos * (1 + (margen / 100))) + costoTiempo) * (1 + (ivaEfectivo / 100))).toFixed(2));
+
+        cambiosHistorial.push({
+            articulo_numero: skuOficial,
+            lista_id: la.lista_id,
+            costo_anterior: parseFloat(la.costo_base_sobrescrito || costoKilo || 0),
+            costo_nuevo: parseFloat(la.costo_base_sobrescrito || costoKilo || 0),
+            precio_anterior: parseFloat(la.precio_final || 0),
+            precio_nuevo: precioFinal,
+            porcentaje_iva: nuevoIva,
+            origen_cambio: origenCambio,
+            usuario
+        });
+
+        await client.query(
+            `UPDATE public.bunker_lista_articulos
+             SET iva = $1,
+                 precio_final = $2,
+                 updated_at = NOW()
+             WHERE id = $3`,
+            [nuevoIva, precioFinal, la.id]
+        );
+        listasModificadas++;
+    }
+
+    return {
+        articulo_id: skuOficial,
+        iva_anterior: art.porcentaje_iva !== null && art.porcentaje_iva !== undefined ? Number(art.porcentaje_iva) : null,
+        iva_nuevo: nuevoIva,
+        listas_recalculadas: listasModificadas
+    };
+}
 
 /**
  * Controlador de Conciliación con IA y Gestión de Costos de Reposición
@@ -241,7 +359,34 @@ class ConciliacionController {
                     [costoKiloVal, cleanIngId]
                 );
 
-                // NOTA ARQUITECTÓNICA: No se sobrescribe bunker_lotes_destinos.costo_kilo_al_momento
+                // 2.2b. Si el operador tildó explícitamente hermanos para alinear IVA desde Factura Real
+            const skusHermanosIva = Array.isArray(req.body.skus_hermanos_iva)
+                ? req.body.skus_hermanos_iva.map(s => String(s || '').trim()).filter(s => s && s.toLowerCase() !== String(articulo_id).trim().toLowerCase())
+                : [];
+            const nodosIvaActualizados = new Set();
+            const historialHermanosIva = [];
+            if (porcentajeIvaVal !== null && ALICUOTAS_IVA_VALIDAS.has(porcentajeIvaVal) && skusHermanosIva.length > 0) {
+                for (const hSku of skusHermanosIva) {
+                    await aplicarIvaTransactionalASku(client, {
+                        sku: hSku,
+                        nuevoIva: porcentajeIvaVal,
+                        usuario: usuario_id ? String(usuario_id) : 'OPERADOR',
+                        origenCambio: 'ALINEACION_IVA_FACTURA_REAL',
+                        articulosNodosActualizados: nodosIvaActualizados,
+                        cambiosHistorial: historialHermanosIva
+                    });
+                }
+                if (historialHermanosIva.length > 0) {
+                    await historialPreciosService.registrarCambiosLote({
+                        client,
+                        cambios: historialHermanosIva,
+                        origen_cambio: 'ALINEACION_IVA_FACTURA_REAL',
+                        usuario: usuario_id ? String(usuario_id) : 'OPERADOR'
+                    });
+                }
+            }
+
+            // NOTA ARQUITECTÓNICA: No se sobrescribe bunker_lotes_destinos.costo_kilo_al_momento
                 // ya que cada lote histórico en la Mesa de Recepción debe conservar inmutable el precio al que ingresó.
 
                 // 3. Registrar auditoría en bunker_conciliacion_articulos
@@ -328,9 +473,10 @@ class ConciliacionController {
                 });
             }
 
-            const porcentajeIvaVal = req.body.porcentaje_iva !== undefined && req.body.porcentaje_iva !== null
+            const rawIva = req.body.porcentaje_iva !== undefined && req.body.porcentaje_iva !== null
                 ? parseFloat(req.body.porcentaje_iva)
                 : null;
+            const porcentajeIvaVal = (rawIva !== null && Number.isFinite(rawIva)) ? rawIva : null;
 
             // 1. Actualizar el costo_base y porcentaje_iva en public.bunker_articulos
             if (porcentajeIvaVal !== null) {
@@ -478,6 +624,33 @@ class ConciliacionController {
                 }
             }
 
+            // 2.2b. Si el operador tildó explícitamente hermanos para alinear IVA desde Factura Real
+            const skusHermanosIva = Array.isArray(req.body.skus_hermanos_iva)
+                ? req.body.skus_hermanos_iva.map(s => String(s || '').trim()).filter(s => s && s.toLowerCase() !== String(articulo_id).trim().toLowerCase())
+                : [];
+            const nodosIvaActualizados = new Set();
+            const historialHermanosIva = [];
+            if (porcentajeIvaVal !== null && ALICUOTAS_IVA_VALIDAS.has(porcentajeIvaVal) && skusHermanosIva.length > 0) {
+                for (const hSku of skusHermanosIva) {
+                    await aplicarIvaTransactionalASku(client, {
+                        sku: hSku,
+                        nuevoIva: porcentajeIvaVal,
+                        usuario: usuario_id ? String(usuario_id) : 'OPERADOR',
+                        origenCambio: 'ALINEACION_IVA_FACTURA_REAL',
+                        articulosNodosActualizados: nodosIvaActualizados,
+                        cambiosHistorial: historialHermanosIva
+                    });
+                }
+                if (historialHermanosIva.length > 0) {
+                    await historialPreciosService.registrarCambiosLote({
+                        client,
+                        cambios: historialHermanosIva,
+                        origen_cambio: 'ALINEACION_IVA_FACTURA_REAL',
+                        usuario: usuario_id ? String(usuario_id) : 'OPERADOR'
+                    });
+                }
+            }
+
             // NOTA ARQUITECTÓNICA: No se sobrescribe bunker_lotes_destinos.costo_kilo_al_momento
             // para preservar la trazabilidad histórica inmutable de cada lote recepcionado.
 
@@ -538,6 +711,17 @@ class ConciliacionController {
                 }
             } catch (nodoHookErr) {
                 console.warn('⚠️ [CONCILIACION] Aviso no bloqueante en hook Nodos:', nodoHookErr.message);
+            }
+
+            if (nodosIvaActualizados.size > 0) {
+                try {
+                    const nodosBarrialesService = require('../services/nodosBarrialesService');
+                    for (const nodoSku of nodosIvaActualizados) {
+                        await nodosBarrialesService.sincronizarCatalogoNodoDesdeBunker(nodoSku);
+                    }
+                } catch (nodoErr) {
+                    console.warn('⚠️ [CONCILIACION-IVA] Aviso sincronizando Nodos:', nodoErr.message);
+                }
             }
 
             return res.json({
@@ -1407,6 +1591,202 @@ class ConciliacionController {
             try { await client.query('ROLLBACK'); } catch (_) {}
             console.error('❌ Error en propagarIngredienteAFracciones:', err);
             return res.status(500).json({ success: false, message: err.message || 'Error al propagar ingrediente a fracciones.' });
+        } finally {
+            client.release();
+        }
+    }
+
+    /**
+     * GET /api/produccion/conciliacion/facturas/descalces-resumen
+     * Auditoría 100% solo lectura para el filtro/píldora de descalces en Pizarra.
+     */
+    async obtenerDescalcesFacturasReales(req, res) {
+        try {
+            const forzarRefresco = String(req.query.refresh || '').toLowerCase() === 'true' || req.query.refresh === '1';
+            const resumen = await facturasProveedoresSupabaseService.calcularResumenDescalcesPizarra(pool, { forzarRefresco });
+            if (!resumen.ok && resumen.auth_error) {
+                return res.status(502).json(resumen);
+            }
+            return res.json(resumen);
+        } catch (err) {
+            console.error('❌ Error en obtenerDescalcesFacturasReales:', err);
+            return res.status(500).json({
+                ok: false,
+                total_descalces: 0,
+                contadores: { iva: 0, costo: 0, informal: 0 },
+                items: [],
+                mensaje: err.message || 'Error al auditar descalces contra facturas reales.'
+            });
+        }
+    }
+
+    /**
+     * POST /api/produccion/conciliacion/facturas/vincular-equivalencia
+     * Guarda un vínculo manual Factura -> SKU LAMDA en public.bunker_factura_sku_equivalencias.
+     */
+    async vincularEquivalenciaFactura(req, res) {
+        try {
+            const body = req.body || {};
+            const usuarioId = req.user ? (req.user.username || req.user.nombre || 'OPERADOR') : (body.usuario_id || 'OPERADOR');
+            const eq = await facturasProveedoresSupabaseService.guardarEquivalenciaFacturaSku(pool, {
+                ...body,
+                usuario_id: usuarioId
+            });
+            return res.json({
+                success: true,
+                equivalencia: eq,
+                message: `Equivalencia vinculada hacia [${eq.articulo_id}] en LAMDA.`
+            });
+        } catch (err) {
+            console.error('❌ Error en vincularEquivalenciaFactura:', err);
+            return res.status(err.statusCode || 500).json({
+                success: false,
+                message: err.message || 'No se pudo vincular la equivalencia de factura.'
+            });
+        }
+    }
+
+    /**
+     * DELETE /api/produccion/conciliacion/facturas/vincular-equivalencia/:id
+     */
+    async eliminarEquivalenciaFactura(req, res) {
+        try {
+            const deleted = await facturasProveedoresSupabaseService.eliminarEquivalenciaFacturaSku(pool, req.params.id);
+            if (!deleted) {
+                return res.status(404).json({ success: false, message: 'Equivalencia no encontrada.' });
+            }
+            return res.json({ success: true, message: 'Equivalencia eliminada.' });
+        } catch (err) {
+            console.error('❌ Error en eliminarEquivalenciaFactura:', err);
+            return res.status(err.statusCode || 500).json({
+                success: false,
+                message: err.message || 'No se pudo eliminar la equivalencia.'
+            });
+        }
+    }
+
+    /**
+     * POST /api/produccion/conciliacion/facturas/alinear-iva
+     * Alinea explícitamente porcentaje_iva en Búnker y recalcula precio_final en listas
+     * únicamente para el artículo solicitado y los hermanos explícitamente tildados por el usuario.
+     */
+    async alinearIvaDesdeFacturaReal(req, res) {
+        const {
+            articulo_id,
+            nuevo_porcentaje_iva,
+            skus_hermanos,
+            confirmacion_explicita,
+            usuario_id
+        } = req.body || {};
+
+        if (confirmacion_explicita !== true) {
+            return res.status(400).json({
+                success: false,
+                message: 'La alineación de IVA requiere confirmación explícita del operador.'
+            });
+        }
+        if (!articulo_id || nuevo_porcentaje_iva === undefined || nuevo_porcentaje_iva === null) {
+            return res.status(400).json({
+                success: false,
+                message: 'Parámetros articulo_id y nuevo_porcentaje_iva requeridos.'
+            });
+        }
+        const nuevoIvaNum = Number(nuevo_porcentaje_iva);
+        if (!Number.isFinite(nuevoIvaNum) || !ALICUOTAS_IVA_VALIDAS.has(nuevoIvaNum)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Alícuota de IVA inválida. Valores admitidos: 0, 10.5, 21 o 27.'
+            });
+        }
+
+        const skusObjetivo = [];
+        const seen = new Set();
+        const addSku = (s) => {
+            const clean = String(s || '').trim();
+            if (!clean) return;
+            const up = clean.toUpperCase();
+            if (!seen.has(up)) {
+                seen.add(up);
+                skusObjetivo.push(clean);
+            }
+        };
+        addSku(articulo_id);
+        if (Array.isArray(skus_hermanos)) {
+            for (const h of skus_hermanos) addSku(h);
+        }
+
+        const client = await pool.connect();
+        try {
+            await client.query('BEGIN');
+            const articulosNodosActualizados = new Set();
+            const cambiosHistorial = [];
+            const actualizados = [];
+            const usuarioNombre = req.user ? (req.user.username || req.user.nombre || 'OPERADOR') : (usuario_id ? String(usuario_id) : 'OPERADOR');
+
+            for (const skuItem of skusObjetivo) {
+                const resSku = await aplicarIvaTransactionalASku(client, {
+                    sku: skuItem,
+                    nuevoIva: nuevoIvaNum,
+                    usuario: usuarioNombre,
+                    origenCambio: 'ALINEACION_IVA_FACTURA_REAL',
+                    articulosNodosActualizados,
+                    cambiosHistorial
+                });
+                if (resSku) actualizados.push(resSku);
+            }
+
+            if (actualizados.length === 0) {
+                await client.query('ROLLBACK');
+                return res.status(404).json({
+                    success: false,
+                    message: `No se encontró el artículo '${articulo_id}' en bunker_articulos.`
+                });
+            }
+
+            if (cambiosHistorial.length > 0) {
+                await historialPreciosService.registrarCambiosLote({
+                    client,
+                    cambios: cambiosHistorial,
+                    origen_cambio: 'ALINEACION_IVA_FACTURA_REAL',
+                    usuario: usuarioNombre
+                });
+            }
+
+            await client.query('COMMIT');
+
+            try {
+                if (articulosNodosActualizados.size > 0) {
+                    const nodosBarrialesService = require('../services/nodosBarrialesService');
+                    for (const artId of articulosNodosActualizados) {
+                        await nodosBarrialesService.sincronizarCatalogoNodoDesdeBunker(artId);
+                    }
+                }
+            } catch (nodoErr) {
+                console.warn('⚠️ [ALINEAR-IVA] Aviso sincronizando Nodos:', nodoErr.message);
+            }
+
+            try {
+                const combosCompuestosService = require('../services/combosCompuestosService');
+                await combosCompuestosService.recalcularCombosAfectadosPorCambio(pool, {
+                    skusModificados: actualizados.map(a => a.articulo_id)
+                });
+            } catch (comboErr) {
+                console.warn('⚠️ [ALINEAR-IVA] Aviso recalculando combos:', comboErr.message);
+            }
+
+            return res.json({
+                success: true,
+                nuevo_porcentaje_iva: nuevoIvaNum,
+                actualizados,
+                message: `IVA actualizado a ${nuevoIvaNum}% en ${actualizados.length} artículo(s) (${actualizados.map(a => a.articulo_id).join(', ')}).`
+            });
+        } catch (err) {
+            try { await client.query('ROLLBACK'); } catch (_) {}
+            console.error('❌ Error en alinearIvaDesdeFacturaReal:', err);
+            return res.status(500).json({
+                success: false,
+                message: err.message || 'Error al alinear el porcentaje de IVA.'
+            });
         } finally {
             client.release();
         }

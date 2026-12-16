@@ -3,6 +3,7 @@ const { normalizarOfertaProveedor } = require('../utils/unitNormalizer');
 const { supabaseFetch } = require('../utils/supabaseHelper');
 const produccionPropiaCostosService = require('./produccionPropiaCostosService');
 const recepcionesPendientesSupabaseService = require('./recepcionesPendientesSupabaseService');
+const facturasProveedoresSupabaseService = require('./facturasProveedoresSupabaseService');
 let iaMonitor = null;
 try {
     iaMonitor = require('../../services/iaCreditoMonitorService');
@@ -2350,7 +2351,7 @@ class ConciliacionArticulosService {
         const cleanArtId = String(articuloId).trim();
         const resArt = await pool.query(
             `SELECT ba.articulo_id, ba.descripcion, ba.descripcion_generada, ba.rubro, ba.sub_rubro, 
-                    ba.costo_base, ba.kilos_unidad, ba.familia_id, ba.propiedades_dinamicas, ba.estrategia_busqueda_json,
+                    ba.costo_base, ba.kilos_unidad, ba.porcentaje_iva, ba.familia_id, ba.propiedades_dinamicas, ba.estrategia_busqueda_json,
                     bf.nombre as familia_nombre
              FROM public.bunker_articulos ba
              LEFT JOIN public.bunker_familias bf ON bf.id = ba.familia_id
@@ -2545,6 +2546,9 @@ class ConciliacionArticulosService {
             esRutaConsolidadaBD = false;
         }
 
+        if (opcionesAdicionales.forzar_refresco) {
+            facturasProveedoresSupabaseService.invalidarCacheFacturasProveedores();
+        }
         let ofertasRaw = await this.obtenerTablaMaestraSupabase(opcionesAdicionales.forzar_refresco || false);
         const esErrorAuthSupa = Boolean(this.ultimoEstadoSupabase && this.ultimoEstadoSupabase.tipo === 'AUTH_ERROR');
         if (esErrorAuthSupa) {
@@ -2825,6 +2829,40 @@ class ConciliacionArticulosService {
             console.warn('⚠️ [CONCILIACION] Error no bloqueante al consultar recepciones pendientes Supabase:', errPend.message);
         }
 
+        // 1b. Enriquecimiento Fiscal 100% SOLO LECTURA desde Motorhome (`facturas_raw`)
+        let capaFacturasReales = {
+            supabase_estado: { ok: true, authError: false, statusCode: 200, mensaje: null },
+            resumen_fiscal: null,
+            vinculados: [],
+            sugerencias: [],
+            hermanos_mismo_ingrediente: []
+        };
+        try {
+            const datasetFacturas = await facturasProveedoresSupabaseService.obtenerDatasetFacturasMotorhome({
+                forzarRefresco: Boolean(opcionesAdicionales.forzar_refresco)
+            });
+            if (datasetFacturas?.authError && (estadoSupabaseFinal.ok || estadoSupabaseFinal.tipo !== 'AUTH_ERROR')) {
+                estadoSupabaseFinal = {
+                    ok: false,
+                    tipo: 'AUTH_ERROR',
+                    status: datasetFacturas.statusCode || 401,
+                    mensaje: datasetFacturas.mensaje
+                };
+            }
+            if (datasetFacturas?.ok && Array.isArray(lotesDeposito) && lotesDeposito.length > 0) {
+                lotesDeposito = facturasProveedoresSupabaseService.enriquecerLotesConFacturaFiscal(lotesDeposito, datasetFacturas);
+            }
+            capaFacturasReales = await facturasProveedoresSupabaseService.obtenerFacturasRealesParaArticulo(pool, {
+                articuloId: artLamda.articulo_id,
+                artLamda,
+                ingredientesIds,
+                forzarRefresco: Boolean(opcionesAdicionales.forzar_refresco),
+                datasetPrevia: datasetFacturas
+            });
+        } catch (errFact) {
+            console.warn('⚠️ [CONCILIACION] Error no bloqueante al consultar facturas reales Motorhome:', errFact.message);
+        }
+
         const loteReciente = lotesDeposito.length > 0 ? lotesDeposito[0] : null;
         const proveedorHabitualNombre = loteReciente ? (loteReciente.proveedor_nombre || '') : '';
         const proveedorHabitualCodigo = loteReciente ? (loteReciente.producto_codigo || '') : '';
@@ -2949,6 +2987,9 @@ class ConciliacionArticulosService {
                 costo_base_actual: costoBaseActual,
                 costo_kilo_actual: costoKiloActual,
                 kilos_unidad: kilosUnidad,
+                porcentaje_iva: (artLamda.porcentaje_iva !== null && artLamda.porcentaje_iva !== undefined && !isNaN(Number(artLamda.porcentaje_iva)))
+                    ? Number(artLamda.porcentaje_iva)
+                    : 21,
                 posiciones_jerarquicas: posicionesEstructuradas,
                 tags_activos_paso_1: tagsActivosFinales,
                 es_ruta_consolidada_bd: esRutaConsolidadaBD,
@@ -2960,8 +3001,9 @@ class ConciliacionArticulosService {
             paso_1_capturados: paso1Capturados.length,
             proveedores_conteo: proveedoresConteo,
 
-            // === ARQUITECTURA DE 5 CAPAS DETERMINISTAS ===
+            // === ARQUITECTURA DE CAPAS DETERMINISTAS ===
             capa_lotes: lotesDeposito,
+            capa_facturas_reales: capaFacturasReales,
             supabase_estado: estadoSupabaseFinal,
             lotes_pendientes_vincular_count: lotesPendientesCoincidentes.length,
             lotes_pendientes_globales_count: pendRes?.totalPendientes || 0,

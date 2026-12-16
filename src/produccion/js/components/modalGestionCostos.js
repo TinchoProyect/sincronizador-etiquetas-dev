@@ -15,6 +15,36 @@ let opcionesConciliacionActual = {};
 let estadoSimulacionPropiaModal = null;
 let lotesRenderizadosActuales = [];
 
+function escHtmlFact(val) {
+    return String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function fmtArFact(num, dec = 2) {
+    const n = Number(num);
+    if (!Number.isFinite(n)) return '-';
+    return n.toLocaleString('es-AR', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+}
+
+function renderBadgeArcaFiscal(f) {
+    if (!f) return '';
+    const ivaTxt = (f.iva_real !== null && f.iva_real !== undefined) ? `IVA ${f.iva_real}%` : 'IVA Mixta/Rev.';
+    if (f.status_arca === 'RECHAZADO_ARCA') {
+        return `<span style="background: rgba(239, 68, 68, 0.22); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.55); padding: 2px 8px; border-radius: 6px; font-size: 0.72rem; font-weight: 800;">⛔ ${escHtmlFact(f.tipo_comprobante || 'Factura')} · RECHAZADO ARCA · ${ivaTxt}</span>`;
+    }
+    if (f.es_informal || !f.has_cae) {
+        return `<span style="background: rgba(245, 158, 11, 0.22); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.55); padding: 2px 8px; border-radius: 6px; font-size: 0.72rem; font-weight: 800;">⚠️ ${escHtmlFact(f.tipo_comprobante || 'Remito')} Informal · Sin CAE · 0% IVA (Sin CF)</span>`;
+    }
+    if (f.status_arca === 'CONSTATADO_ARCA_OK') {
+        return `<span style="background: rgba(16, 185, 129, 0.20); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.50); padding: 2px 8px; border-radius: 6px; font-size: 0.72rem; font-weight: 800;">✅ ${escHtmlFact(f.tipo_comprobante || 'Factura A')} · ARCA OK · ${ivaTxt}</span>`;
+    }
+    return `<span style="background: rgba(56, 189, 248, 0.18); color: #bae6fd; border: 1px solid rgba(56, 189, 248, 0.45); padding: 2px 8px; border-radius: 6px; font-size: 0.72rem; font-weight: 800;">📄 ${escHtmlFact(f.tipo_comprobante || 'Factura A')} · Con CAE · ${ivaTxt}</span>`;
+}
+
 function inicializarEstadoSimulacionPropia(capaPropia) {
     if (!capaPropia || !capaPropia.habilitada || capaPropia.tipo_ficha !== 'LDN4_TOSTADERO') {
         estadoSimulacionPropiaModal = null;
@@ -909,6 +939,21 @@ function renderizarContenidoConciliacion(data) {
     const capaPropia = (data.capa_produccion_propia && data.capa_produccion_propia.habilitada)
         ? data.capa_produccion_propia
         : null;
+    // 1b. Capa Facturas / Compras Reales (Motorhome — 100% Solo Lectura)
+    const capaFacturas = data.capa_facturas_reales || {
+        supabase_estado: { ok: true },
+        resumen_fiscal: null,
+        vinculados: [],
+        sugerencias: [],
+        hermanos_mismo_ingrediente: []
+    };
+    const facturasVincCount = Array.isArray(capaFacturas.vinculados) ? capaFacturas.vinculados.length : 0;
+    const facturasSugCount = Array.isArray(capaFacturas.sugerencias) ? capaFacturas.sugerencias.length : 0;
+    const tieneDescalceFiscalFactura = Boolean(
+        capaFacturas.resumen_fiscal &&
+        (capaFacturas.resumen_fiscal.descalce_iva || capaFacturas.resumen_fiscal.compra_informal ||
+         (capaFacturas.resumen_fiscal.diff_bunker_vs_factura_pct !== null && Math.abs(capaFacturas.resumen_fiscal.diff_bunker_vs_factura_pct) >= 10))
+    );
     if (capaPropia && capaPropia.tipo_ficha === 'LDN4_TOSTADERO' && (!estadoSimulacionPropiaModal || estadoSimulacionPropiaModal.up_codigo !== capaPropia.up_codigo)) {
         inicializarEstadoSimulacionPropia(capaPropia);
     }
@@ -921,6 +966,7 @@ function renderizarContenidoConciliacion(data) {
     }
     if (!window.tabConciliacionActiva) {
         if (lotesHistoria.length > 0) window.tabConciliacionActiva = 'LOTES';
+        else if (facturasVincCount > 0) window.tabConciliacionActiva = 'FACTURAS_REALES';
         else if (capaHabitual.length > 0) window.tabConciliacionActiva = 'HABITUAL';
         else if (capaOperadorExactos.length > 0) window.tabConciliacionActiva = 'OPERADOR';
         else window.tabConciliacionActiva = 'CHOFER_IA';
@@ -945,10 +991,14 @@ function renderizarContenidoConciliacion(data) {
                 <span style="background: rgba(245, 158, 11, 0.2); color: #fbbf24; padding: 2px 8px; border-radius: 10px; font-size: 0.75rem; font-weight: 700; border: 1px solid rgba(245, 158, 11, 0.4); margin-left: 6px;">🏭 Materia Prima Sin Oferta Directa</span>
             `;
         } else {
+            const ivaBunkerHeader = (art.porcentaje_iva !== null && art.porcentaje_iva !== undefined && !isNaN(Number(art.porcentaje_iva)))
+                ? Number(art.porcentaje_iva)
+                : 21;
             headerInfo.innerHTML = `
                 Artículo: <strong style="color: #38bdf8;">[${art.articulo_id}] ${art.descripcion}</strong> 
                 | Familia: <span style="color: #34d399; font-weight: 700;">${art.familia || 'N/D'}</span>
                 | 💰 Costo Actual Taller: <span style="color: #fbbf24; font-weight: 700; background: #0f172a; padding: 2px 8px; border-radius: 6px; border: 1px solid #334155;">${costoFmt}</span>
+                | 🧾 IVA Búnker: <span style="color: #cbd5e1; font-weight: 800; background: #0f172a; padding: 2px 8px; border-radius: 6px; border: 1px solid #334155;">${ivaBunkerHeader}%</span>
                 ${esConsolidada ? `<span style="background: rgba(16, 185, 129, 0.2); color: #34d399; padding: 2px 8px; border-radius: 10px; font-size: 0.75rem; font-weight: 700; border: 1px solid rgba(16, 185, 129, 0.3);">⭐ Ruta Consolidada en BD</span>` : ''}
             `;
         }
@@ -1007,6 +1057,8 @@ function renderizarContenidoConciliacion(data) {
                 `}
             </div>
         `;
+    } else if (tabActiva === 'FACTURAS_REALES') {
+        tabContentHtml = construirHtmlTabFacturasReales(capaFacturas, art);
     } else if (tabActiva === 'HABITUAL') {
         const hayOfertas = capaHabitual.length > 0;
         const primerOferta = hayOfertas ? capaHabitual[0] : null;
@@ -1451,7 +1503,7 @@ function renderizarContenidoConciliacion(data) {
                 <span>Proveedores en Resultados: <strong style="color: #cbd5e1;">${provsStr || 'Ninguno'}</strong></span>
             </div>
             <div style="font-size: 0.76rem; color: #a78bfa; display: flex; align-items: center; gap: 10px;">
-                <span>⚡ Arquitectura de ${capaPropia ? '5 Capas: Depósito • Habitual • Operador • Chofer IA • Producción Propia' : '4 Capas: Depósito • Habitual • Operador • Chofer IA'}</span>
+                <span>⚡ Arquitectura de ${capaPropia ? '6 Capas: Depósito • Facturas Reales • Habitual • Operador • Chofer IA • Producción Propia' : '5 Capas: Depósito • Facturas Reales • Habitual • Operador • Chofer IA'}</span>
                 <button id="btn-sync-supa" onclick="forzarSincronizacionSupabase(this)" style="background: rgba(56, 189, 248, 0.14); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); padding: 3px 10px; border-radius: 6px; font-size: 0.74rem; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; transition: all 0.2s;" title="Reconsultar inmediatamente Supabase para traer especificaciones y precios recién editados">
                     🔄 Sincronizar Supabase
                 </button>
@@ -1460,21 +1512,24 @@ function renderizarContenidoConciliacion(data) {
 
         <!-- NAVEGACIÓN POR PESTAÑAS (TABS) -->
         <div style="display: flex; gap: 8px; border-bottom: 2px solid #334155; margin-bottom: 18px; overflow-x: auto;">
-            <button class="tab-conciliacion-btn ${tabActiva === 'LOTES' ? 'active' : ''}" onclick="cambiarTabConciliacion('LOTES')">
+            <button class="tab-conciliacion-btn ${tabActiva === 'LOTES' ? 'active' : ''}" data-testid="tab-conciliacion-lotes" onclick="cambiarTabConciliacion('LOTES')">
                 📦 1. Lotes de Depósito <span class="tab-counter-badge">${lotesHistoria.length}</span>${lotesPendientesCount > 0 ? `<span style="background: rgba(245, 158, 11, 0.28); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.55); padding: 1px 7px; border-radius: 10px; font-size: 0.7rem; font-weight: 800;">+${lotesPendientesCount} pend.</span>` : ''}
             </button>
+            <button class="tab-conciliacion-btn ${tabActiva === 'FACTURAS_REALES' ? 'active' : ''}" data-testid="tab-conciliacion-facturas" onclick="cambiarTabConciliacion('FACTURAS_REALES')">
+                🧾 2. Facturas / Compras Reales <span class="tab-counter-badge">${facturasVincCount}</span>${facturasSugCount > 0 ? `<span style="background: rgba(56, 189, 248, 0.22); color: #bae6fd; border: 1px solid rgba(56, 189, 248, 0.45); padding: 1px 7px; border-radius: 10px; font-size: 0.7rem; font-weight: 800;">+${facturasSugCount} sug.</span>` : ''}${tieneDescalceFiscalFactura ? `<span title="Descalce detectado vs. Búnker" style="display:inline-block; width:8px; height:8px; border-radius:999px; background:#f59e0b; box-shadow:0 0 6px #f59e0b;"></span>` : ''}
+            </button>
             <button class="tab-conciliacion-btn ${tabActiva === 'HABITUAL' ? 'active' : ''}" onclick="cambiarTabConciliacion('HABITUAL')">
-                🎯 2. Proveedor Habitual <span class="tab-counter-badge">${capaHabitual.length}</span>
+                🎯 3. Proveedor Habitual <span class="tab-counter-badge">${capaHabitual.length}</span>
             </button>
             <button class="tab-conciliacion-btn ${tabActiva === 'OPERADOR' ? 'active' : ''}" onclick="cambiarTabConciliacion('OPERADOR')">
-                🛠️ 3. Filtros del Operador <span class="tab-counter-badge">${capaOperadorExactos.length + capaOperadorSugerencias.length}</span>
+                🛠️ 4. Filtros del Operador <span class="tab-counter-badge">${capaOperadorExactos.length + capaOperadorSugerencias.length}</span>
             </button>
             <button class="tab-conciliacion-btn ${tabActiva === 'CHOFER_IA' ? 'active' : ''}" onclick="cambiarTabConciliacion('CHOFER_IA')">
-                🤖 4. Chofer IA: Mercado <span class="tab-counter-badge">${capaChoferIA.length}</span>
+                🤖 5. Chofer IA: Mercado <span class="tab-counter-badge">${capaChoferIA.length}</span>
             </button>
             ${capaPropia && valoresPropia ? `
             <button class="tab-conciliacion-btn tab-propia-btn ${tabActiva === 'PRODUCCION_PROPIA' ? 'active-propia' : ''}" onclick="cambiarTabConciliacion('PRODUCCION_PROPIA')">
-                ${capaPropia.etiqueta_pestana || '🏭 5. Producción Propia'}
+                ${capaPropia.etiqueta_pestana || '🏭 6. Producción Propia'}
                 <span class="tab-counter-badge">$${valoresPropia.costoKiloBadge.toLocaleString('es-AR', {minimumFractionDigits: 2})}/kg</span>
             </button>
             ` : ''}
@@ -1766,9 +1821,12 @@ async function confirmarCostoReposicionDesdeIA(
         ? (artLamda?.ingrediente_id || parseInt(String(articuloId).replace(/^ING-?/i, ''), 10))
         : null;
 
-    const porcentajeIvaFinal = porcentajeIvaExplicit !== undefined && porcentajeIvaExplicit !== null
+    const ivaFallbackArt = (artLamda?.porcentaje_iva !== null && artLamda?.porcentaje_iva !== undefined && !isNaN(parseFloat(artLamda.porcentaje_iva)))
+        ? parseFloat(artLamda.porcentaje_iva)
+        : 21;
+    const porcentajeIvaFinal = (porcentajeIvaExplicit !== undefined && porcentajeIvaExplicit !== null && !isNaN(parseFloat(porcentajeIvaExplicit)))
         ? parseFloat(porcentajeIvaExplicit)
-        : (artLamda?.porcentaje_iva || 21);
+        : ivaFallbackArt;
 
     const capaPropiaActiva = (datosEstadoActualConciliacion?.capa_produccion_propia?.habilitada)
         ? datosEstadoActualConciliacion.capa_produccion_propia
@@ -2231,7 +2289,9 @@ function crearTarjetaLote(lote, articuloId, kilosUnidadArt, index) {
     const kilosUnidad = parseFloat(kilosUnidadArt || 1);
     const costoKilo = parseFloat(lote.costo_kilo_al_momento || lote.costo_kilo_calculado || 0);
     const costoBulto = costoKilo * kilosUnidad;
-    const porcentajeIva = parseFloat(lote.impuesto_iva || 21);
+    const ivaRawLote = lote.impuesto_iva;
+    const porcentajeIva = (ivaRawLote !== null && ivaRawLote !== undefined && !isNaN(Number(ivaRawLote))) ? Number(ivaRawLote) : 21;
+    const factFiscal = lote.factura_fiscal || null;
     const fechaRaw = lote.fecha_recepcion || lote.fecha_vinculacion;
     const fechaStr = fechaRaw ? new Date(fechaRaw).toLocaleDateString('es-AR') : 'N/D';
     const esPendiente = Boolean(lote.pendiente_vincular);
@@ -2299,7 +2359,7 @@ function crearTarjetaLote(lote, articuloId, kilosUnidadArt, index) {
 
             <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.74rem;">
                 <span style="background: rgba(245, 158, 11, 0.15); color: #fbbf24; padding: 2px 7px; border-radius: 4px; border: 1px solid rgba(245, 158, 11, 0.3);">
-                    IVA ${porcentajeIva}%
+                    IVA Lote: ${porcentajeIva}%
                 </span>
                 <div style="display: flex; gap: 6px; align-items: center; margin-left: auto;">
                     ${esPendiente ? `
@@ -2316,6 +2376,27 @@ function crearTarjetaLote(lote, articuloId, kilosUnidadArt, index) {
                     </button>
                 </div>
             </div>
+            ${factFiscal ? `
+            <div data-testid="lote-factura-fiscal-box" style="background: rgba(15, 23, 42, 0.82); border: 1px solid ${factFiscal.iva_real !== null && Math.abs(factFiscal.iva_real - porcentajeIva) >= 0.1 ? 'rgba(245, 158, 11, 0.55)' : 'rgba(56, 189, 248, 0.35)'}; border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 5px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap;">
+                    ${renderBadgeArcaFiscal(factFiscal)}
+                    <span style="font-size: 0.71rem; color: #94a3b8;">Cbte: <strong style="color:#e2e8f0;">${escHtmlFact(factFiscal.numero_comprobante_fmt || '-')}</strong></span>
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.73rem; color: #cbd5e1;">
+                    <span>Neto Real Factura: <strong style="color:#34d399;">$${fmtArFact(factFiscal.costo_neto_landed_kg)}/kg</strong>${factFiscal.flete_unitario_kg > 0 ? ` <span style="color:#38bdf8;">(incl. flete $${fmtArFact(factFiscal.flete_unitario_kg)}/kg)</span>` : ''}${factFiscal.diff_vs_lote_kg !== null && Math.abs(factFiscal.diff_vs_lote_kg) > 1 ? ` <span style="color:#fbbf24;">(${factFiscal.diff_vs_lote_kg > 0 ? '+' : ''}$${fmtArFact(factFiscal.diff_vs_lote_kg)}/kg vs lote)</span>` : ''}</span>
+                    <button type="button" onclick="cambiarTabConciliacion('FACTURAS_REALES')" style="background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); padding: 2px 8px; border-radius: 5px; font-size: 0.70rem; font-weight: 700; cursor: pointer;">
+                        Ver en 🧾 Facturas →
+                    </button>
+                </div>
+                ${factFiscal.iva_real !== null && Math.abs(factFiscal.iva_real - porcentajeIva) >= 0.1 ? `
+                <div style="font-size: 0.71rem; color: #fde68a;">⚡ Alícuota real del comprobante (${factFiscal.iva_real}%) difiere del IVA registrado en el lote (${porcentajeIva}%).</div>
+                ` : ''}
+            </div>
+            ` : `
+            <div style="font-size: 0.71rem; color: #94a3b8; background: rgba(15, 23, 42, 0.45); border: 1px dashed #334155; border-radius: 6px; padding: 5px 8px;">
+                ⏳ Sin factura conciliada vinculada en Motorhome para este lote.
+            </div>
+            `}
         </div>
     `;
 }
@@ -2327,7 +2408,8 @@ async function seleccionarCostoLoteTarjeta(index) {
     if (!lote) return;
     const art = datosEstadoActualConciliacion.articulo_lamda;
     const costoKilo = parseFloat(lote.costo_kilo_al_momento || lote.costo_kilo_calculado || 0);
-    const porcentajeIva = parseFloat(lote.impuesto_iva || 21);
+    const ivaRawSel = lote.impuesto_iva;
+    const porcentajeIva = (ivaRawSel !== null && ivaRawSel !== undefined && !isNaN(Number(ivaRawSel))) ? Number(ivaRawSel) : 21;
     await aplicarCostoLoteSimulacion(
         art.articulo_id,
         costoKilo,
@@ -3212,5 +3294,472 @@ window.aplicarMermaTabPropia = aplicarMermaTabPropia;
 window.irAPanelLdnDesdeConciliacion = irAPanelLdnDesdeConciliacion;
 window.confirmarCostoProduccionPropiaModal = confirmarCostoProduccionPropiaModal;
 window.confirmarCostoFraccionadoPropioModal = confirmarCostoFraccionadoPropioModal;
+
+// =========================================================================
+// CAPA 2 HÍBRIDA: FACTURAS / COMPRAS REALES DESDE MOTORHOME (SOLO LECTURA)
+// =========================================================================
+
+function construirHtmlTabFacturasReales(capaFacturas, art) {
+    const vinculados = Array.isArray(capaFacturas?.vinculados) ? capaFacturas.vinculados : [];
+    const sugerencias = Array.isArray(capaFacturas?.sugerencias) ? capaFacturas.sugerencias : [];
+    const resumen = capaFacturas?.resumen_fiscal || {};
+    const supaErr = capaFacturas?.supabase_estado && !capaFacturas.supabase_estado.ok
+        ? capaFacturas.supabase_estado.mensaje
+        : null;
+
+    let bannerResumen = '';
+    if (resumen.tiene_factura_vinculada) {
+        if (resumen.descalce_iva) {
+            bannerResumen = `
+                <div data-testid="banner-descalce-iva-factura" style="background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.55); border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+                    <div style="font-size: 0.84rem; color: #fecaca; line-height: 1.45;">
+                        🔴 <strong>Descalce Fiscal Detectado:</strong> El último comprobante oficial (<strong>${escHtmlFact(resumen.ultima_factura_proveedor)}</strong>, ${escHtmlFact(resumen.ultima_factura_fecha || '-')}) vino facturado al <strong>${resumen.ultima_factura_iva}%</strong>, pero Búnker hoy tiene configurado <strong>IVA ${resumen.iva_bunker_actual}%</strong>.
+                    </div>
+                    ${!art.es_ingrediente && vinculados[0] && vinculados[0].tiene_credito_fiscal && vinculados[0].iva_real !== null ? `
+                    <button type="button" onclick="alinearSoloIvaDesdeFacturaModal(0)" style="background: linear-gradient(135deg, #d97706, #b45309); color: #fff; border: none; padding: 7px 14px; border-radius: 6px; font-size: 0.78rem; font-weight: 800; cursor: pointer; white-space: nowrap;">
+                        ⚖️ Alinear IVA a ${resumen.ultima_factura_iva}%...
+                    </button>
+                    ` : ''}
+                </div>
+            `;
+        } else if (resumen.compra_informal) {
+            bannerResumen = `
+                <div data-testid="banner-compra-informal-factura" style="background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.55); border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; font-size: 0.84rem; color: #fde68a; line-height: 1.45;">
+                    ⚠️ <strong>Compra Informal (Sin CAE / Sin Crédito Fiscal):</strong> El último comprobante vinculado (${escHtmlFact(resumen.ultima_factura_proveedor)}, ${escHtmlFact(resumen.ultima_factura_fecha || '-')}) no tiene IVA discriminado recuperable (<strong>0% IVA</strong>). El 100% del monto pagado ($${fmtArFact(resumen.ultima_factura_costo_neto_kg)}/kg) es costo efectivo.
+                </div>
+            `;
+        } else if (resumen.mixta_revisar) {
+            bannerResumen = `
+                <div style="background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.55); border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; font-size: 0.84rem; color: #fde68a;">
+                    ⚠️ <strong>Factura Mixta a Revisar:</strong> El comprobante combina múltiples alícuotas que no cierran matemáticamente dentro de tolerancia; verificá el PDF original antes de alinear el IVA.
+                </div>
+            `;
+        }
+    }
+
+    const renderTarjetaFactura = (item, idx, esSugerencia) => {
+        const kilosArt = Number(art.kilos_unidad || 1);
+        const equivBulto = Number(item.costo_neto_landed_kg || 0) * kilosArt;
+        const tieneBrutoBonif = Boolean(item.bonificacion_porcentaje > 0 && item.precio_bruto_sin_bonif_kg);
+        const tooltipNeto = tieneBrutoBonif
+            ? `Bruto original sin bonif.: $${fmtArFact(item.precio_bruto_sin_bonif_kg)}/kg | Bonif.: -${item.bonificacion_porcentaje}%`
+            : `Neto unitario calculado (${item.modo_calculo_costo || 'DIRECTO'})`;
+
+        const ivaLabel = item.iva_real === null || item.iva_real === undefined
+            ? 'Mixta — Revisar'
+            : (item.iva_real === 0 && !item.tiene_credito_fiscal ? '0% (Sin IVA - Informal)' : `${item.iva_real}%`);
+
+        const badgeNivel = esSugerencia
+            ? `<span style="background: rgba(56, 189, 248, 0.18); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.45); padding: 2px 8px; border-radius: 6px; font-size: 0.71rem; font-weight: 800;">🔎 Sugerencia por descripción (confirmar vínculo)</span>`
+            : (item.nivel_match === 'NIVEL_1_UUID'
+                ? `<span style="background: rgba(16, 185, 129, 0.18); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.4); padding: 2px 8px; border-radius: 6px; font-size: 0.71rem; font-weight: 800;">${item.propagado_desde_sku ? `🔗 Nivel 1 · UUID desde [${escHtmlFact(item.propagado_desde_sku)}]` : '🔗 Nivel 1 · UUID Recepción'}</span>`
+                : `<span style="background: rgba(168, 85, 247, 0.2); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.45); padding: 2px 8px; border-radius: 6px; font-size: 0.71rem; font-weight: 800;">🏷️ Nivel 2 · Equivalencia</span>`);
+
+        const diffTxt = (item.diff_bunker_vs_factura_pct !== null && item.diff_bunker_vs_factura_pct !== undefined)
+            ? `<span style="font-size: 0.73rem; font-weight: 700; color: ${Math.abs(item.diff_bunker_vs_factura_pct) >= 10 ? '#fbbf24' : '#94a3b8'};">Búnker hoy ${item.diff_bunker_vs_factura_pct > 0 ? '+' : ''}${item.diff_bunker_vs_factura_pct}% vs. esta compra</span>`
+            : '';
+
+        return `
+            <div data-testid="${esSugerencia ? 'factura-real-sugerencia-card' : 'factura-real-vinculada-card'}" style="background: #1e293b; border: 1px solid ${item.descalce_iva_vs_bunker ? 'rgba(239, 68, 68, 0.55)' : (esSugerencia ? 'rgba(56, 189, 248, 0.45)' : 'rgba(52, 211, 153, 0.35)')}; border-radius: 10px; padding: 15px; display: flex; flex-direction: column; justify-content: space-between; gap: 11px; box-shadow: 0 4px 12px rgba(0,0,0,0.22);">
+                <div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px;">
+                        ${renderBadgeArcaFiscal(item)}
+                        <span style="background: rgba(15, 23, 42, 0.75); color: #93c5fd; padding: 2px 8px; border-radius: 6px; font-size: 0.73rem; font-weight: 700; border: 1px solid #334155;">
+                            📅 ${escHtmlFact(item.fecha_emision || 'S/F')}
+                        </span>
+                    </div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px;">
+                        ${badgeNivel}
+                        ${!esSugerencia && item.equivalencia_id ? `
+                        <button type="button" onclick="desvincularEquivalenciaFacturaModal(${Number(item.equivalencia_id)})" style="background: rgba(239, 68, 68, 0.14); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); padding: 2px 7px; border-radius: 5px; font-size: 0.69rem; font-weight: 700; cursor: pointer;" title="Quitar vínculo manual guardado en LAMDA">
+                            ✕ Desvincular
+                        </button>
+                        ` : ''}
+                    </div>
+                    <div style="font-size: 0.94rem; font-weight: 800; color: #f8fafc; margin-bottom: 3px;">
+                        🏢 ${escHtmlFact(item.proveedor_nombre)} <span style="color:#94a3b8; font-weight:600; font-size:0.78rem;">• Cbte ${escHtmlFact(item.numero_comprobante_fmt)}</span>
+                    </div>
+                    <div style="font-size: 0.83rem; font-weight: 600; color: #fde047; margin-bottom: 4px;">
+                        ${item.codigo_factura ? `[${escHtmlFact(item.codigo_factura)}] ` : ''}${escHtmlFact(item.descripcion_factura)}
+                    </div>
+                    <div style="font-size: 0.72rem; color: #94a3b8; line-height: 1.35;">
+                        ${escHtmlFact(item.origen_vinculo || '')}${item.numero_remito ? ` • Remito: ${escHtmlFact(item.numero_remito)}` : ''}
+                    </div>
+                </div>
+
+                <div style="background: #0f172a; padding: 10px 12px; border-radius: 8px; border: 1px solid #334155; display: flex; flex-direction: column; gap: 6px;">
+                    <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap;">
+                        <div title="${escHtmlFact(tooltipNeto)}">
+                            <div style="font-size: 0.70rem; color: #94a3b8;">Neto Real Pagado / kg ${tieneBrutoBonif ? `(-${item.bonificacion_porcentaje}% bonif.)` : ''} ⓘ</div>
+                            <div style="font-size: 1.08rem; font-weight: 800; color: #34d399;">$${fmtArFact(item.costo_neto_kg)} /kg</div>
+                        </div>
+                        <div style="text-align: right;">
+                            <div style="font-size: 0.70rem; color: #94a3b8;">IVA Real Comprobante</div>
+                            <div style="font-size: 0.95rem; font-weight: 800; color: ${item.descalce_iva_vs_bunker ? '#f87171' : '#fbbf24'};">${escHtmlFact(ivaLabel)}</div>
+                        </div>
+                    </div>
+                    ${item.flete_unitario_kg > 0 ? `
+                    <div style="font-size: 0.74rem; color: #38bdf8; display: flex; justify-content: space-between;">
+                        <span>🚚 Flete Landed asignado:</span>
+                        <strong>+$${fmtArFact(item.flete_unitario_kg)} /kg → $${fmtArFact(item.costo_neto_landed_kg)} /kg</strong>
+                    </div>
+                    ` : ''}
+                    <div style="border-top: 1px dashed #334155; padding-top: 5px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.74rem;">
+                        <span style="color: ${item.tiene_credito_fiscal ? '#a7f3d0' : '#fde68a'}; font-weight: 700;">
+                            ${escHtmlFact(item.etiqueta_fiscal_costo)}
+                        </span>
+                        <span style="color: #e2e8f0;">
+                            Reposición: <strong>$${fmtArFact(item.costo_reposicion_efectivo_kg)}/kg</strong> (${kilosArt}kg = $${fmtArFact(equivBulto)})
+                        </span>
+                    </div>
+                    ${diffTxt ? `<div>${diffTxt}</div>` : ''}
+                </div>
+
+                ${item.descalce_iva_vs_bunker ? `
+                <div style="background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45); border-radius: 6px; padding: 6px 9px; font-size: 0.74rem; color: #fecaca;">
+                    ⚠️ <strong>Descalce de IVA:</strong> Comprado al <strong>${item.iva_real}%</strong> en Factura A, pero Búnker vende al <strong>${item.iva_bunker_actual}%</strong>.
+                </div>
+                ` : ''}
+
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    ${esSugerencia ? `
+                    <button type="button" data-testid="btn-vincular-sugerencia-factura" onclick="vincularSugerenciaFacturaModal(${idx})" style="flex: 1; background: linear-gradient(135deg, #0284c7, #2563eb); color: #fff; border: none; padding: 8px 12px; border-radius: 6px; font-size: 0.78rem; font-weight: 800; cursor: pointer;">
+                        🔗 Vincular SKU en LAMDA
+                    </button>
+                    ` : `
+                    <button type="button" data-testid="btn-impactar-factura-real" onclick="impactarDesdeFacturaRealModal('VINC', ${idx})" ${item.es_nota_credito ? 'disabled' : ''} style="flex: 1; background: ${item.es_nota_credito ? '#334155' : 'linear-gradient(135deg, #059669, #0284c7)'}; color: #fff; border: none; padding: 8px 12px; border-radius: 6px; font-size: 0.78rem; font-weight: 800; cursor: ${item.es_nota_credito ? 'not-allowed' : 'pointer'};">
+                        📥 Impactar Costo / IVA Real...
+                    </button>
+                    ${!art.es_ingrediente && item.descalce_iva_vs_bunker && item.tiene_credito_fiscal && item.iva_real !== null && !item.es_nota_credito ? `
+                    <button type="button" data-testid="btn-alinear-iva-factura" onclick="alinearSoloIvaDesdeFacturaModal(${idx})" style="background: rgba(245, 158, 11, 0.22); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.55); padding: 8px 11px; border-radius: 6px; font-size: 0.77rem; font-weight: 800; cursor: pointer;">
+                        ⚖️ Solo Alinear IVA (${item.iva_real}%)
+                    </button>
+                    ` : ''}
+                    `}
+                </div>
+            </div>
+        `;
+    };
+
+    return `
+        <div style="background: rgba(16, 185, 129, 0.03); padding: 18px; border-radius: 12px; border: 1px dashed rgba(52, 211, 153, 0.30);">
+            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; flex-wrap: wrap; gap: 8px;">
+                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                    <h3 style="margin: 0; font-size: 1.08rem; color: #34d399;">
+                        🧾 CAPA 2: Facturas y Compras Reales (Fuente Motorhome — Solo Lectura)
+                    </h3>
+                    <span style="background: rgba(16, 185, 129, 0.20); color: #6ee7b7; padding: 2px 10px; border-radius: 12px; font-size: 0.78rem; font-weight: 700;">
+                        ${vinculados.length} comprobante${vinculados.length !== 1 ? 's' : ''} vinculado${vinculados.length !== 1 ? 's' : ''}
+                    </span>
+                </div>
+                <span style="font-size: 0.76rem; color: #94a3b8;">
+                    🔒 Cero escrituras automáticas • El operador confirma cada impacto en costo o IVA
+                </span>
+            </div>
+
+            ${supaErr ? `<div style="background: rgba(239, 68, 68, 0.14); border: 1px solid #ef4444; color: #fecaca; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 0.82rem;">⚠️ ${escHtmlFact(supaErr)}</div>` : ''}
+            ${bannerResumen}
+
+            ${vinculados.length === 0 ? `
+                <div style="background: #1e293b; border: 1px dashed #475569; padding: 24px; border-radius: 8px; color: #94a3b8; text-align: center; font-size: 0.90rem; margin-bottom: 18px;">
+                    No hay facturas o remitos vinculados deterministamente (Nivel 1 UUID o Nivel 2 Equivalencia) para [${escHtmlFact(art.articulo_id)}].
+                    ${sugerencias.length > 0 ? '<br><span style="color:#7dd3fc;">Revisá las sugerencias por descripción más abajo para confirmar un vínculo manual.</span>' : ''}
+                </div>
+            ` : `
+                <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px; margin-bottom: 22px;">
+                    ${vinculados.map((item, idx) => renderTarjetaFactura(item, idx, false)).join('')}
+                </div>
+            `}
+
+            ${sugerencias.length > 0 ? `
+                <div style="border-top: 1px dashed rgba(56, 189, 248, 0.35); padding-top: 16px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+                        <h4 style="margin: 0; font-size: 0.96rem; color: #7dd3fc;">
+                            🔎 Sugerencias por Descripción — Nivel 3 (${sugerencias.length})
+                        </h4>
+                        <span style="font-size: 0.75rem; color: #94a3b8;">Sin vínculo confirmado: revisá si corresponde y hacé clic en 🔗 Vincular SKU para incorporarla a Nivel 2</span>
+                    </div>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px;">
+                        ${sugerencias.map((item, idx) => renderTarjetaFactura(item, idx, true)).join('')}
+                    </div>
+                </div>
+            ` : ''}
+        </div>
+    `;
+}
+
+function renderHtmlCheckboxesHermanos(hermanos = [], nuevoIva) {
+    if (!Array.isArray(hermanos) || hermanos.length === 0) return '';
+    return `
+        <div style="margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(15, 23, 42, 0.75); border: 1px solid #334155;">
+            <div style="font-size: 0.78rem; color: #7dd3fc; font-weight: 700; margin-bottom: 6px;">
+                Opcional: alinear también el IVA a ${nuevoIva}% en presentaciones hermanas (destildadas por defecto):
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 5px; max-height: 140px; overflow-y: auto;">
+                ${hermanos.map(h => `
+                    <label style="display: flex; align-items: center; gap: 8px; font-size: 0.77rem; color: #cbd5e1; cursor: pointer;">
+                        <input type="checkbox" class="chk-hermano-iva-factura" value="${escHtmlFact(h.articulo_id)}" style="width: 15px; height: 15px; accent-color: #f59e0b; cursor: pointer;">
+                        <span><strong style="color:#f8fafc;">[${escHtmlFact(h.articulo_id)}]</strong> ${escHtmlFact(h.descripcion)} <span style="color:${Math.abs(h.porcentaje_iva - nuevoIva) >= 0.1 ? '#f87171' : '#34d399'};">(IVA hoy: ${h.porcentaje_iva}%)</span></span>
+                    </label>
+                `).join('')}
+            </div>
+        </div>
+    `;
+}
+
+async function impactarDesdeFacturaRealModal(scope, index) {
+    const capa = datosEstadoActualConciliacion?.capa_facturas_reales;
+    const art = datosEstadoActualConciliacion?.articulo_lamda;
+    if (!capa || !art) return;
+    const arr = scope === 'SUG' ? capa.sugerencias : capa.vinculados;
+    const item = arr ? arr[index] : null;
+    if (!item || item.es_nota_credito) return;
+
+    const kilosArt = parseFloat(art.kilos_unidad || 1);
+    const costoKiloNeto = Number(item.costo_neto_landed_kg || item.costo_neto_kg || 0);
+    const nuevoCostoBase = Number((costoKiloNeto * kilosArt).toFixed(2));
+    const ivaActualBunker = (art.porcentaje_iva !== null && art.porcentaje_iva !== undefined && !isNaN(Number(art.porcentaje_iva)))
+        ? Number(art.porcentaje_iva)
+        : 21;
+    const puedeAlinearIva = Boolean(!art.es_ingrediente && item.tiene_credito_fiscal && item.iva_real !== null && item.iva_real !== undefined && Math.abs(item.iva_real - ivaActualBunker) >= 0.1);
+    const hermanos = Array.isArray(capa.hermanos_mismo_ingrediente) ? capa.hermanos_mismo_ingrediente : [];
+
+    const resModal = await Swal.fire({
+        title: '🧾 Confirmar Impacto desde Factura Real',
+        width: '620px',
+        background: '#151e2e',
+        color: '#f3f4f6',
+        showCancelButton: true,
+        confirmButtonText: '✅ Confirmar e Impactar en BD',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#059669',
+        cancelButtonColor: '#475569',
+        html: `
+            <div style="text-align: left; font-size: 0.85rem; color: #cbd5e1; display: flex; flex-direction: column; gap: 10px;">
+                <div style="background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 10px 12px;">
+                    <div><strong>Artículo:</strong> <span style="color:#38bdf8;">[${escHtmlFact(art.articulo_id)}] ${escHtmlFact(art.descripcion)}</span></div>
+                    <div><strong>Comprobante:</strong> ${escHtmlFact(item.proveedor_nombre)} • ${escHtmlFact(item.tipo_comprobante)} ${escHtmlFact(item.numero_comprobante_fmt)} (${escHtmlFact(item.fecha_emision)})</div>
+                    <div style="margin-top:4px;"><strong>Costo Neto Real:</strong> <span style="color:#34d399;">$${fmtArFact(costoKiloNeto)}/kg</span> → <strong>$${fmtArFact(nuevoCostoBase)}</strong> (${kilosArt}kg) • <strong>IVA Comprobante:</strong> ${item.iva_real !== null ? `${item.iva_real}%` : 'Mixta'}</div>
+                </div>
+                <label style="display:flex; align-items:flex-start; gap:9px; padding:9px 11px; border-radius:8px; background:rgba(16,185,129,0.10); border:1px solid rgba(16,185,129,0.35); cursor:pointer;">
+                    <input type="checkbox" id="chk-fact-impactar-costo" checked style="margin-top:2px; width:16px; height:16px; accent-color:#059669;">
+                    <span>Actualizar costo base a <strong>$${fmtArFact(costoKiloNeto)}/kg</strong> ($${fmtArFact(nuevoCostoBase)}/bulto) y recalcular listas.</span>
+                </label>
+                ${puedeAlinearIva ? `
+                <label style="display:flex; align-items:flex-start; gap:9px; padding:9px 11px; border-radius:8px; background:rgba(245,158,11,0.10); border:1px solid rgba(245,158,11,0.40); cursor:pointer;">
+                    <input type="checkbox" id="chk-fact-alinear-iva" style="margin-top:2px; width:16px; height:16px; accent-color:#d97706;">
+                    <span>Alinear <code>porcentaje_iva</code> de [${escHtmlFact(art.articulo_id)}] de <strong>${ivaActualBunker}%</strong> a <strong>${item.iva_real}%</strong> (con recálculo de listas).</span>
+                </label>
+                ${renderHtmlCheckboxesHermanos(hermanos, item.iva_real)}
+                ` : ''}
+            </div>
+        `,
+        preConfirm: () => {
+            const impactarCosto = Boolean(document.getElementById('chk-fact-impactar-costo')?.checked);
+            const alinearIva = Boolean(document.getElementById('chk-fact-alinear-iva')?.checked);
+            const hermanosSel = alinearIva
+                ? Array.from(document.querySelectorAll('.chk-hermano-iva-factura:checked')).map(el => el.value)
+                : [];
+            if (!impactarCosto && !alinearIva) {
+                Swal.showValidationMessage('Seleccioná al menos una acción (actualizar costo o alinear IVA).');
+                return false;
+            }
+            return { impactarCosto, alinearIva, hermanosSel };
+        }
+    });
+
+    if (!resModal.isConfirmed || !resModal.value) return;
+    const { impactarCosto, alinearIva, hermanosSel } = resModal.value;
+
+    try {
+        Swal.fire({ title: 'Guardando cambios...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+
+        if (impactarCosto) {
+            const resp = await fetch('/api/produccion/conciliacion/articulos/confirmar', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    articulo_id: art.articulo_id,
+                    es_ingrediente: Boolean(art.es_ingrediente),
+                    ingrediente_id: art.ingrediente_id || null,
+                    nuevo_costo_base: nuevoCostoBase,
+                    porcentaje_iva: alinearIva ? item.iva_real : ivaActualBunker,
+                    proveedor_id: null,
+                    proveedor_nombre: item.proveedor_nombre,
+                    codigo_proveedor: item.codigo_factura || item.numero_comprobante_fmt,
+                    descripcion_proveedor: item.descripcion_factura,
+                    precio_costo_bulto: nuevoCostoBase,
+                    costo_kilo_calculado: costoKiloNeto,
+                    fecha_actualizacion_oferta: item.fecha_emision || new Date().toISOString(),
+                    antiguedad_dias: 0,
+                    nivel_coincidencia: 'MATCH_EXACTO',
+                    justificacion_determinista: `Factura Real Motorhome ${item.tipo_comprobante} ${item.numero_comprobante_fmt} (${item.status_arca})`,
+                    sincronizar_ingrediente: Boolean(art.es_ingrediente),
+                    ...(alinearIva && hermanosSel.length > 0 ? { skus_hermanos_iva: hermanosSel } : {})
+                })
+            });
+            const d = await resp.json();
+            if (!d.success) throw new Error(d.message || 'Error al impactar costo desde factura real.');
+        } else if (alinearIva) {
+            const resp = await fetch('/api/produccion/conciliacion/facturas/alinear-iva', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    articulo_id: art.articulo_id,
+                    nuevo_porcentaje_iva: item.iva_real,
+                    skus_hermanos: hermanosSel,
+                    confirmacion_explicita: true
+                })
+            });
+            const d = await resp.json();
+            if (!d.success) throw new Error(d.message || 'Error al alinear IVA.');
+        }
+
+        if (typeof window.inicializarPizarra === 'function') {
+            await window.inicializarPizarra(true);
+        }
+        await abrirModuloConciliacionIA(art.articulo_id, tagsActivosMemoria, {
+            ...opcionesConciliacionActual,
+            forzar_refresco: true,
+            tab_inicial: 'FACTURAS_REALES'
+        });
+        Swal.fire({ icon: 'success', title: 'Impacto Confirmado', text: `Se aplicaron los cambios solicitados sobre [${art.articulo_id}].`, timer: 2200, showConfirmButton: false, background: '#151e2e', color: '#f3f4f6' });
+    } catch (err) {
+        Swal.fire({ icon: 'error', title: 'Error', text: err.message, background: '#151e2e', color: '#f3f4f6' });
+    }
+}
+
+async function alinearSoloIvaDesdeFacturaModal(index) {
+    const capa = datosEstadoActualConciliacion?.capa_facturas_reales;
+    const art = datosEstadoActualConciliacion?.articulo_lamda;
+    const item = capa?.vinculados?.[index];
+    if (!art || !item || item.iva_real === null || item.iva_real === undefined) return;
+
+    const ivaActual = (art.porcentaje_iva !== null && art.porcentaje_iva !== undefined && !isNaN(Number(art.porcentaje_iva)))
+        ? Number(art.porcentaje_iva)
+        : 21;
+    const hermanos = Array.isArray(capa.hermanos_mismo_ingrediente) ? capa.hermanos_mismo_ingrediente : [];
+
+    const res = await Swal.fire({
+        title: `⚖️ Alinear IVA de [${art.articulo_id}] a ${item.iva_real}%`,
+        width: '580px',
+        background: '#151e2e',
+        color: '#f3f4f6',
+        showCancelButton: true,
+        confirmButtonText: `Sí, Alinear IVA a ${item.iva_real}%`,
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#d97706',
+        html: `
+            <div style="text-align:left; font-size:0.85rem; color:#cbd5e1; line-height:1.45;">
+                <p>Respaldo fiscal: <strong>${escHtmlFact(item.proveedor_nombre)}</strong> • ${escHtmlFact(item.tipo_comprobante)} ${escHtmlFact(item.numero_comprobante_fmt)} (${escHtmlFact(item.fecha_emision)}).</p>
+                <p>Se cambiará <code>porcentaje_iva</code> de <strong>${ivaActual}%</strong> a <strong>${item.iva_real}%</strong> y se recalculará <code>precio_final</code> en listas activas.</p>
+                ${renderHtmlCheckboxesHermanos(hermanos, item.iva_real)}
+            </div>
+        `,
+        preConfirm: () => Array.from(document.querySelectorAll('.chk-hermano-iva-factura:checked')).map(el => el.value)
+    });
+
+    if (!res.isConfirmed) return;
+    try {
+        Swal.fire({ title: 'Alineando IVA...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+        const resp = await fetch('/api/produccion/conciliacion/facturas/alinear-iva', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                articulo_id: art.articulo_id,
+                nuevo_porcentaje_iva: item.iva_real,
+                skus_hermanos: Array.isArray(res.value) ? res.value : [],
+                confirmacion_explicita: true
+            })
+        });
+        const d = await resp.json();
+        if (!d.success) throw new Error(d.message || 'No se pudo alinear el IVA.');
+
+        if (typeof window.inicializarPizarra === 'function') {
+            await window.inicializarPizarra(true);
+        }
+        await abrirModuloConciliacionIA(art.articulo_id, tagsActivosMemoria, {
+            ...opcionesConciliacionActual,
+            forzar_refresco: true,
+            tab_inicial: 'FACTURAS_REALES'
+        });
+        Swal.fire({ icon: 'success', title: 'IVA Alineado', text: d.message, timer: 2200, showConfirmButton: false, background: '#151e2e', color: '#f3f4f6' });
+    } catch (err) {
+        Swal.fire({ icon: 'error', title: 'Error', text: err.message, background: '#151e2e', color: '#f3f4f6' });
+    }
+}
+
+async function vincularSugerenciaFacturaModal(index) {
+    const capa = datosEstadoActualConciliacion?.capa_facturas_reales;
+    const art = datosEstadoActualConciliacion?.articulo_lamda;
+    const item = capa?.sugerencias?.[index];
+    if (!art || !item) return;
+
+    const res = await Swal.fire({
+        title: '🔗 Confirmar Equivalencia Factura → SKU',
+        background: '#151e2e',
+        color: '#f3f4f6',
+        showCancelButton: true,
+        confirmButtonText: 'Sí, Vincular',
+        cancelButtonText: 'Cancelar',
+        confirmButtonColor: '#0284c7',
+        html: `
+            <div style="text-align:left; font-size:0.85rem; color:#cbd5e1;">
+                <div><strong>Proveedor:</strong> ${escHtmlFact(item.proveedor_nombre)}</div>
+                <div><strong>Descripción factura:</strong> ${escHtmlFact(item.descripcion_factura)}</div>
+                <div style="margin-top:8px;">Se vinculará hacia <strong>[${escHtmlFact(art.articulo_id)}] ${escHtmlFact(art.descripcion)}</strong> en LAMDA (sin escribir en Motorhome ni modificar costos automáticamente).</div>
+            </div>
+        `
+    });
+    if (!res.isConfirmed) return;
+
+    try {
+        const resp = await fetch('/api/produccion/conciliacion/facturas/vincular-equivalencia', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                proveedor_nombre: item.proveedor_nombre,
+                codigo_factura: item.codigo_factura || '',
+                descripcion_factura: item.descripcion_factura,
+                articulo_id: art.articulo_id,
+                ingrediente_id: art.ingrediente_id || null
+            })
+        });
+        const d = await resp.json();
+        if (!d.success) throw new Error(d.message || 'No se pudo guardar la equivalencia.');
+
+        await abrirModuloConciliacionIA(art.articulo_id, tagsActivosMemoria, {
+            ...opcionesConciliacionActual,
+            forzar_refresco: true,
+            tab_inicial: 'FACTURAS_REALES'
+        });
+    } catch (err) {
+        Swal.fire({ icon: 'error', title: 'Error', text: err.message, background: '#151e2e', color: '#f3f4f6' });
+    }
+}
+
+async function desvincularEquivalenciaFacturaModal(eqId) {
+    const art = datosEstadoActualConciliacion?.articulo_lamda;
+    if (!art || !eqId) return;
+    try {
+        const resp = await fetch(`/api/produccion/conciliacion/facturas/vincular-equivalencia/${encodeURIComponent(eqId)}`, {
+            method: 'DELETE'
+        });
+        const d = await resp.json();
+        if (!d.success) throw new Error(d.message || 'No se pudo desvincular.');
+        await abrirModuloConciliacionIA(art.articulo_id, tagsActivosMemoria, {
+            ...opcionesConciliacionActual,
+            forzar_refresco: true,
+            tab_inicial: 'FACTURAS_REALES'
+        });
+    } catch (err) {
+        Swal.fire({ icon: 'error', title: 'Error', text: err.message, background: '#151e2e', color: '#f3f4f6' });
+    }
+}
+
+window.impactarDesdeFacturaRealModal = impactarDesdeFacturaRealModal;
+window.alinearSoloIvaDesdeFacturaModal = alinearSoloIvaDesdeFacturaModal;
+window.vincularSugerenciaFacturaModal = vincularSugerenciaFacturaModal;
+window.desvincularEquivalenciaFacturaModal = desvincularEquivalenciaFacturaModal;
 
 

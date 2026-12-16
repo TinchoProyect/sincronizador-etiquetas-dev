@@ -573,6 +573,16 @@ function renderizarArticulosBunkerLDN1() {
 
         if (!matchQuery) return;
 
+        const descFacturaMap = window.pizarraDescalcesFacturaMap instanceof Map ? window.pizarraDescalcesFacturaMap : null;
+        const infoDescalceFact = descFacturaMap ? descFacturaMap.get(String(art.articulo_id || '').trim().toUpperCase()) : null;
+        if (window.filtroDescalcesFacturaActivo === true) {
+            if (!infoDescalceFact) return;
+            const subF = String(window.subfiltroDescalcesFactura || 'TODOS').toUpperCase();
+            if (subF === 'IVA' && !infoDescalceFact.descalce_iva) return;
+            if (subF === 'COSTO' && !infoDescalceFact.desvio_costo) return;
+            if (subF === 'INFORMAL' && !infoDescalceFact.compra_informal) return;
+        }
+
         directosSinRecetaVisibles.push(art);
         countSin++;
 
@@ -655,6 +665,16 @@ function renderizarArticulosBunkerLDN1() {
         };
 
         const badgeIva = `<span class="art-badge-tipo warning" title="IVA Implícito en Búnker">IVA ${porcentajeIva}%</span>`;
+        const badgeDescalceFacturaHtml = infoDescalceFact ? (() => {
+            const partes = [];
+            if (infoDescalceFact.descalce_iva) partes.push(`IVA Factura ${infoDescalceFact.iva_factura}%`);
+            if (infoDescalceFact.desvio_costo) partes.push(`Costo ${infoDescalceFact.diff_costo_pct > 0 ? '+' : ''}${infoDescalceFact.diff_costo_pct}%`);
+            if (infoDescalceFact.compra_informal) partes.push('Informal 0%');
+            const bgColor = infoDescalceFact.descalce_iva ? 'rgba(239, 68, 68, 0.18)' : 'rgba(245, 158, 11, 0.16)';
+            const bdColor = infoDescalceFact.descalce_iva ? 'rgba(239, 68, 68, 0.45)' : 'rgba(245, 158, 11, 0.45)';
+            const txColor = infoDescalceFact.descalce_iva ? '#fca5a5' : '#fde68a';
+            return `<div style="margin-top: 4px;"><button type="button" onclick="event.stopPropagation(); abrirModuloConciliacionIA('${art.articulo_id}', null, { tab_inicial: 'FACTURAS_REALES' })" style="width: 100%; text-align: left; background: ${bgColor}; border: 1px solid ${bdColor}; color: ${txColor}; border-radius: 4px; padding: 2px 6px; font-size: 0.67rem; font-weight: 700; cursor: pointer;" title="Revisar en Solapa Facturas / Compras Reales (${infoDescalceFact.proveedor_nombre})">🧾 ${partes.join(' · ')} →</button></div>`;
+        })() : '';
         const badgeCompraDirectaHtml = art.receta_dormida === true
             ? `<div style="margin-top: 4px; display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 3px 6px; border-radius: 4px; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.35);">
                  <span style="font-size: 0.67rem; font-weight: 700; color: #fcd34d;" title="Artículo con receta física pausada: se abastece como Compra Directa en LDN 1 (M.O. efectiva $0)">🛒 Compra Directa (Receta pausada)</span>
@@ -690,6 +710,7 @@ function renderizarArticulosBunkerLDN1() {
                 </button>
             </div>
             ${badgeCompraDirectaHtml}
+            ${badgeDescalceFacturaHtml}
             ${finanzas.listasDesfasadasCount > 0 ? `<div style="margin-top: 4px; padding: 3px 6px; border-radius: 4px; background: rgba(239, 68, 68, 0.18); border: 1px solid rgba(239, 68, 68, 0.45); display: flex; justify-content: space-between; align-items: center; font-size: 0.68rem; color: #fca5a5;" title="Hay ${finanzas.listasDesfasadasCount} lista(s) de venta cuyo precio final grabado en BD no refleja este costo de ${costoBaseBulto.toLocaleString('es-AR', {minimumFractionDigits: 2})}/bulto"><span>⚠️ ${finanzas.listasDesfasadasCount} lista(s) s/recalcular</span><button onclick="event.stopPropagation(); abrirEdicionManualCostoIva('${art.articulo_id}')" style="background: #ef4444; color: white; border: none; border-radius: 3px; padding: 1px 6px; font-size: 0.66rem; font-weight: 700; cursor: pointer;">⚡ Impactar</button></div>` : ''}
             <div class="art-footer" style="margin-top: 6px;">
                 <span>${kilosUnidad.toFixed(2)} kg/bulto</span>
