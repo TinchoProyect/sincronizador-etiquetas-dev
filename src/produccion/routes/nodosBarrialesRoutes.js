@@ -2508,6 +2508,7 @@ router.patch('/gestor/:nodoId/postventa/:feedbackId', autenticarGestorSiPublicoO
             nodoId: req.params.nodoId,
             estado: req.body?.estado,
             notaResolucion: req.body?.nota_resolucion,
+            publicadoVidriera: req.body?.publicado_vidriera,
             actor: req.body?.resuelto_por || 'GESTOR_NODO',
             esGestor: true
         });
@@ -5113,6 +5114,7 @@ router.patch('/centro-analitica/postventa/:feedbackId', bloquearEnDominioPublico
             feedbackId: req.params.feedbackId,
             estado: req.body?.estado,
             notaResolucion: req.body?.nota_resolucion,
+            publicadoVidriera: req.body?.publicado_vidriera,
             actor: req.body?.resuelto_por || 'ADMIN_LAMDA',
             esGestor: false
         });

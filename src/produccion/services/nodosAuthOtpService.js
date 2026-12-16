@@ -2259,35 +2259,41 @@ function resolverLogoPngAbsolutoEmail(slug = '', temaVisual = null) {
     return `${base}${limpio.startsWith('/') ? '' : '/'}${limpio}`;
 }
 
-async function despacharEmailOtpMarcaBlanca({ toEmail, nombreMarca, codigo, modoPrueba = false, slug = '', temaVisual = null, ttlSegundos = EMAIL_OTP_TTL_SEGUNDOS }) {
+async function enviarCorreoMarcaBlancaGenerico({
+    toEmail,
+    nombreMarca,
+    subject,
+    htmlInner,
+    textBody,
+    modoPrueba = false,
+    slug = '',
+    temaVisual = null,
+    forzarMock = false,
+    debugExtra = {}
+}) {
     const cfg = obtenerConfigEmailAuth();
-    if (!cfg.activo) {
-        throw crearErrorOtp(503, 'EMAIL_OTP_NO_CONFIGURADO', 'El envío de códigos por email aún no está configurado en el servidor.');
+    if (!cfg.activo && !forzarMock) {
+        throw crearErrorOtp(503, 'EMAIL_OTP_NO_CONFIGURADO', 'El envío de correos aún no está configurado en el servidor.');
     }
-    if (!cfg.fromEmail || esEmailPersonalBloqueado(cfg.fromEmail)) {
+    const fromEfectivo = cfg.fromEmail || (forzarMock ? EMAIL_REMITENTE_DEFAULT_LAB : '');
+    if (!fromEfectivo || esEmailPersonalBloqueado(fromEfectivo)) {
         throw crearErrorOtp(500, 'EMAIL_REMITENTE_PERSONAL_PROHIBIDO', 'Bloqueado: el remitente configurado no cumple la política marca blanca (prohibido usar correos personales).');
     }
-    if (esEmailPersonalBloqueado(cfg.smtpUser) && cfg.transporte === 'SMTP_DEDICADO') {
+    if (!forzarMock && esEmailPersonalBloqueado(cfg.smtpUser) && cfg.transporte === 'SMTP_DEDICADO') {
         throw crearErrorOtp(500, 'EMAIL_REMITENTE_PERSONAL_PROHIBIDO', 'Bloqueado: las credenciales SMTP no pueden corresponder a una casilla personal.');
     }
 
-    const ttlMin = Math.max(1, Math.round(Number(ttlSegundos || EMAIL_OTP_TTL_SEGUNDOS) / 60));
     const marcaLimpia = sanitizarNombreMarcaBlanca(nombreMarca);
     const marcaHtml = escaparHtmlEmail(marcaLimpia);
-    const codigoHtml = escaparHtmlEmail(codigo);
     const paleta = (temaVisual && typeof temaVisual === 'object' && temaVisual.paleta) ? temaVisual.paleta : {};
     const accent = colorHexSeguro(paleta.terracota || paleta.primario, '#D36344');
-    const accentDark = colorHexSeguro(paleta.terracota_oscuro || paleta.primario_oscuro, accent);
     const bgPage = colorHexSeguro(paleta.fondo, '#F8FAFC');
     const bgWarm = colorHexSeguro(paleta.superficie_calida, '#F1F5F9');
     const borderColor = colorHexSeguro(paleta.borde, '#E2E8F0');
     const textColor = colorHexSeguro(paleta.texto, '#0F172A');
-    const mutedColor = colorHexSeguro(paleta.texto_secundario, '#475569');
     const logoUrl = slug ? resolverLogoPngAbsolutoEmail(slug, temaVisual) : '';
 
-    const fromHeader = cfg.fromEmail.includes('<') ? cfg.fromEmail : `"${marcaLimpia.replace(/"/g, '')}" <${cfg.fromEmail}>`;
-    const subject = `${modoPrueba ? '[Modo Prueba] ' : ''}Tu código de acceso a ${marcaLimpia}: ${codigo}`;
-    const textBody = `${modoPrueba ? '[MODO PRUEBA] ' : ''}Tu código de verificación para ${marcaLimpia} es: ${codigo}\nVence en ${ttlMin} minutos. Si no solicitaste este acceso, ignorá este correo.`;
+    const fromHeader = fromEfectivo.includes('<') ? fromEfectivo : `"${marcaLimpia.replace(/"/g, '')}" <${fromEfectivo}>`;
     const htmlBody = `
         <div style="margin:0;padding:24px 12px;background:${bgPage};font-family:Arial,Helvetica,sans-serif;color:${textColor};">
           <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:480px;margin:0 auto;background:#ffffff;border:1px solid ${borderColor};border-radius:16px;overflow:hidden;">
@@ -2300,26 +2306,32 @@ async function despacharEmailOtpMarcaBlanca({ toEmail, nombreMarca, codigo, modo
             <tr>
               <td style="padding:22px 24px 24px 24px;">
                 ${modoPrueba ? `<div style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;margin-bottom:14px;text-align:center;">🧪 MODO PRUEBA</div>` : ''}
-                <p style="margin:0 0 16px 0;font-size:14px;color:${mutedColor};line-height:1.5;text-align:center;">Usá este código para confirmar tu identidad e ingresar a tu cuenta en <strong style="color:${textColor};">${marcaHtml}</strong>:</p>
-                <div style="font-size:32px;font-weight:900;letter-spacing:6px;text-align:center;padding:15px 16px;background:${bgWarm};border:2px solid ${accent};border-radius:12px;color:${accentDark};margin-bottom:16px;">${codigoHtml}</div>
-                <p style="margin:0;font-size:12px;color:${mutedColor};line-height:1.5;text-align:center;">El código vence en <strong>${ttlMin} minutos</strong> y es de un solo uso. Si no lo pediste, podés ignorar este correo.</p>
+                ${htmlInner}
               </td>
             </tr>
           </table>
         </div>`;
 
-    if (cfg.transporte === 'MOCK_LAB') {
-        _ultimoDespachoLabAuth.email = {
+    if (forzarMock || cfg.transporte === 'MOCK_LAB') {
+        const reg = {
             to: toEmail,
             from: fromHeader,
-            from_email: cfg.fromEmail,
+            from_email: fromEfectivo,
             subject,
             text: textBody,
             html: htmlBody,
-            codigo,
+            ...debugExtra,
             at: new Date().toISOString()
         };
-        return { ok: true, simulated_lab: true, transporte: 'MOCK_LAB', from: fromHeader };
+        _ultimoDespachoLabAuth.email = reg;
+        return {
+            ok: true,
+            simulated_lab: esModoLaboratorioOtp(),
+            simulated_modo_prueba: Boolean(modoPrueba && !esModoLaboratorioOtp()),
+            transporte: 'MOCK_LAB',
+            from: fromHeader,
+            preview: reg
+        };
     }
 
     if (cfg.transporte === 'RESEND') {
@@ -2354,6 +2366,38 @@ async function despacharEmailOtpMarcaBlanca({ toEmail, nombreMarca, codigo, modo
         html: htmlBody
     });
     return { ok: true, transporte: 'SMTP_DEDICADO', message_id: info?.messageId || null, from: fromHeader };
+}
+
+async function despacharEmailOtpMarcaBlanca({ toEmail, nombreMarca, codigo, modoPrueba = false, slug = '', temaVisual = null, ttlSegundos = EMAIL_OTP_TTL_SEGUNDOS }) {
+    const ttlMin = Math.max(1, Math.round(Number(ttlSegundos || EMAIL_OTP_TTL_SEGUNDOS) / 60));
+    const marcaLimpia = sanitizarNombreMarcaBlanca(nombreMarca);
+    const marcaHtml = escaparHtmlEmail(marcaLimpia);
+    const codigoHtml = escaparHtmlEmail(codigo);
+    const paleta = (temaVisual && typeof temaVisual === 'object' && temaVisual.paleta) ? temaVisual.paleta : {};
+    const accent = colorHexSeguro(paleta.terracota || paleta.primario, '#D36344');
+    const accentDark = colorHexSeguro(paleta.terracota_oscuro || paleta.primario_oscuro, accent);
+    const bgWarm = colorHexSeguro(paleta.superficie_calida, '#F1F5F9');
+    const textColor = colorHexSeguro(paleta.texto, '#0F172A');
+    const mutedColor = colorHexSeguro(paleta.texto_secundario, '#475569');
+
+    const subject = `${modoPrueba ? '[Modo Prueba] ' : ''}Tu código de acceso a ${marcaLimpia}: ${codigo}`;
+    const textBody = `${modoPrueba ? '[MODO PRUEBA] ' : ''}Tu código de verificación para ${marcaLimpia} es: ${codigo}\nVence en ${ttlMin} minutos. Si no solicitaste este acceso, ignorá este correo.`;
+    const htmlInner = `
+        <p style="margin:0 0 16px 0;font-size:14px;color:${mutedColor};line-height:1.5;text-align:center;">Usá este código para confirmar tu identidad e ingresar a tu cuenta en <strong style="color:${textColor};">${marcaHtml}</strong>:</p>
+        <div style="font-size:32px;font-weight:900;letter-spacing:6px;text-align:center;padding:15px 16px;background:${bgWarm};border:2px solid ${accent};border-radius:12px;color:${accentDark};margin-bottom:16px;">${codigoHtml}</div>
+        <p style="margin:0;font-size:12px;color:${mutedColor};line-height:1.5;text-align:center;">El código vence en <strong>${ttlMin} minutos</strong> y es de un solo uso. Si no lo pediste, podés ignorar este correo.</p>`;
+
+    return enviarCorreoMarcaBlancaGenerico({
+        toEmail,
+        nombreMarca: marcaLimpia,
+        subject,
+        htmlInner,
+        textBody,
+        modoPrueba,
+        slug,
+        temaVisual,
+        debugExtra: { codigo }
+    });
 }
 
 async function solicitarCodigoOtpEmailTienda(slug, payload = {}, ctx = {}) {
@@ -2868,6 +2912,10 @@ module.exports = {
     solicitarCodigoOtpWabaOutbound,
     verificarCodigoOtpWabaOutbound,
     despacharEmailOtpMarcaBlanca,
+    enviarCorreoMarcaBlancaGenerico,
+    escaparHtmlEmail,
+    colorHexSeguro,
+    sanitizarNombreMarcaBlanca,
     solicitarCodigoOtpEmailTienda,
     verificarCodigoOtpEmailTienda,
     generarLinkMagicoAccesoGestor,

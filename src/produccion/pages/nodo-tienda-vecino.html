@@ -3441,6 +3441,43 @@
     .tienda-footer-perfil.visible {
       display: block;
     }
+    .tienda-rating-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--surface, #ffffff);
+      border: 1px solid var(--border, #e2e8f0);
+      font-size: 0.78rem;
+      font-weight: 800;
+      color: var(--text, #0f172a);
+      cursor: pointer;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+      max-width: 100%;
+    }
+    .tienda-social-proof-section {
+      margin: 22px 0 8px 0;
+      padding: 16px 14px;
+      border-radius: 16px;
+      background: var(--surface-warm, #f8fafc);
+      border: 1px solid var(--border, #e2e8f0);
+    }
+    .tienda-social-proof-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .tienda-social-proof-card {
+      background: #ffffff;
+      border: 1px solid var(--border, #e2e8f0);
+      border-radius: 12px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
     .tienda-footer-perfil-links {
       display: flex;
       align-items: center;
@@ -4102,6 +4139,9 @@
         </div>
       </div>
 
+      <!-- Pill discreta de reputación verificada (solo visible cuando >= 3 reseñas aprobadas y promedio >= 4.5★) -->
+      <div id="tienda-rating-pill-wrap" style="display:none; margin:0 0 10px 0;"></div>
+
       <!-- Franja de Saldo Real a Favor disponible / resguardado del cliente validado -->
       <div id="tienda-saldo-favor-bar" data-testid="banner-saldo-favor-tienda" style="display:none; margin:0 0 12px 0;"></div>
 
@@ -4125,6 +4165,9 @@
 
       <!-- Grilla de Productos Publicados por el Gestor -->
       <div class="products-grid" id="products-grid"></div>
+
+      <!-- Prueba Social Marca Blanca (solo visible con >= 3 reseñas verificadas y promedio >= 4.5★) -->
+      <section id="tienda-social-proof-section" class="tienda-social-proof-section" data-testid="tienda-social-proof-section" style="display:none;"></section>
 
       <!-- Pie discreto de canales públicos opcionales (Instagram / Email) — oculto si no aplica -->
       <footer class="tienda-footer-perfil" id="tienda-footer-perfil-social" data-testid="tienda-footer-perfil-social"></footer>
@@ -4282,6 +4325,7 @@
       saldoCustodiaLamda: 0,
       authChallenge: '',
       authConfig: { otp_requerido_alta: true, ttl_segundos: 300, cooldown_segundos: 60 },
+      resenasPublicas: null,
       vistaMiCuentaActiva: false,
       miCuentaData: null,
       ofertaIngredientesModalId: null,
@@ -6578,6 +6622,7 @@
       if (data.auth_challenge) STATE.authChallenge = data.auth_challenge;
       if (data.auth_config) STATE.authConfig = data.auth_config;
       if (data.auth_canales) STATE.authCanales = data.auth_canales;
+      STATE.resenasPublicas = data.resenas_publicas || null;
       depurarCarritoPorDisponibilidadStock();
       asegurarModalidadEntregaValida();
 
@@ -6596,6 +6641,7 @@
       aplicarPaletaTienda(STATE.nodo);
       aplicarAparienciaTienda(STATE.nodo);
       actualizarIndicadorSaldoFavorTienda();
+      renderBloqueResenasPublicasTienda();
       if (!enPreview) {
         sincronizarManifestPwaTienda(STATE.slug);
         aplicarFaviconTienda('');
@@ -21851,14 +21897,70 @@
       token: '',
       slug: '',
       nombreMarca: '',
+      codigoPedido: '',
       tipo: 'COMENTARIO', // 'COMENTARIO' | 'SUGERENCIA' | 'RECLAMO' | 'ELOGIO'
       estrellas: null,
       motivo: '',
       fotoDataUrl: null,
+      autorizaPublicacion: false,
+      ultimoAcuse: null,
+      ultimoFeedbackEnviado: null,
       enviando: false,
       confirmada: false,
       historial: []
     };
+
+    function renderBloqueResenasPublicasTienda() {
+      const wrapPill = document.getElementById('tienda-rating-pill-wrap');
+      const sec = document.getElementById('tienda-social-proof-section');
+      const rp = STATE.resenasPublicas;
+      if (!rp || !rp.visible || !Array.isArray(rp.items) || rp.items.length < (rp.umbral_minimo || 3)) {
+        if (wrapPill) { wrapPill.style.display = 'none'; wrapPill.innerHTML = ''; }
+        if (sec) { sec.style.display = 'none'; sec.innerHTML = ''; }
+        return;
+      }
+      const promTxt = Number(rp.promedio || 5).toFixed(1).replace('.', ',');
+      if (wrapPill) {
+        wrapPill.style.display = 'block';
+        wrapPill.innerHTML = `
+          <button type="button" class="tienda-rating-pill" data-testid="tienda-rating-pill"
+            onclick="document.getElementById('tienda-social-proof-section')?.scrollIntoView({behavior:'smooth', block:'start'})">
+            <span style="color:#d97706;">★ ${esc(promTxt)}</span>
+            <span style="color:var(--muted);">·</span>
+            <span>${Number(rp.total)} opiniones verificadas</span>
+          </button>
+        `;
+      }
+      if (sec) {
+        sec.style.display = 'block';
+        sec.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+            <div>
+              <div style="font-size:0.74rem; font-weight:900; text-transform:uppercase; letter-spacing:0.04em; color:var(--brand-dark, #15803d);">Experiencias reales</div>
+              <h3 style="margin:2px 0 0 0; font-size:1.05rem; font-weight:900; color:var(--text, #0f172a);">Lo que dicen quienes ya compraron</h3>
+            </div>
+            <div style="padding:5px 11px; border-radius:999px; background:#fef3c7; border:1px solid #fcd34d; color:#92400e; font-size:0.8rem; font-weight:900;">
+              ★ ${esc(promTxt)} / 5 · ${Number(rp.total)} reseñas
+            </div>
+          </div>
+          <div class="tienda-social-proof-grid">
+            ${rp.items.map((r) => {
+              const est = Math.max(1, Math.min(5, Number(r.calificacion || 5)));
+              return `
+                <article class="tienda-social-proof-card" data-testid="social-proof-card-${Number(r.id)}">
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                    <span style="color:#d97706; font-size:0.86rem; letter-spacing:1px;">${'★'.repeat(est)}${'☆'.repeat(5 - est)}</span>
+                    <span style="font-size:0.7rem; font-weight:800; color:#15803d; background:#dcfce7; padding:2px 7px; border-radius:999px;">Compra verificada</span>
+                  </div>
+                  <p style="margin:0; font-size:0.83rem; color:var(--text, #1e293b); line-height:1.4;">"${esc(r.comentario || '')}"</p>
+                  <div style="font-size:0.75rem; font-weight:800; color:var(--muted, #64748b);">${esc(r.nombre_display || 'Cliente')}</div>
+                </article>
+              `;
+            }).join('')}
+          </div>
+        `;
+      }
+    }
 
     const _PV_MOTIVOS = [
       { id: 'PRODUCTO_DANADO', label: 'Producto dañado / abierto' },
@@ -22009,6 +22111,7 @@
 
     function seleccionarModoPostventaAvanzado(modo) {
       _pvState.tipo = modo === 'RECLAMO' ? 'RECLAMO' : 'COMENTARIO';
+      if (_pvState.tipo === 'RECLAMO') _pvState.autorizaPublicacion = false;
       _renderContenidoPostventaAvanzado();
     }
 
@@ -22016,6 +22119,7 @@
       _pvState.estrellas = Number(estrellas);
       if (_pvState.estrellas <= 3) {
         _pvState.tipo = 'RECLAMO';
+        _pvState.autorizaPublicacion = false;
       } else if (_pvState.tipo === 'RECLAMO') {
         _pvState.tipo = 'COMENTARIO';
       }
@@ -22164,6 +22268,16 @@
             placeholder="${esReclamo ? 'Contanos qué inconveniente tuviste para poder resolverlo rápido...' : 'Contanos qué te pareció el pedido o dejanos una sugerencia...'}"
             style="width:100%; box-sizing:border-box; padding:9px 10px; border-radius:10px; border:1px solid #cbd5e1; font-family:inherit; font-size:0.84rem; resize:vertical; margin-bottom:8px; background:#ffffff;"></textarea>
 
+          ${!esReclamo ? `
+            <label style="display:flex; align-items:flex-start; gap:8px; margin-bottom:8px; padding:8px 10px; border-radius:9px; background:#f8fafc; border:1px solid #e2e8f0; cursor:pointer; font-size:0.77rem; color:#334155; line-height:1.35;">
+              <input type="checkbox" id="pv-optin-publicar" data-testid="pv-optin-publicar"
+                ${_pvState.autorizaPublicacion ? 'checked' : ''}
+                onchange="_pvState.autorizaPublicacion=this.checked;"
+                style="margin-top:2px;" />
+              <span>Permitir publicar mi opinión en la tienda (se muestra de forma anónima, ej. <strong>«Edit N.»</strong>, nunca tu teléfono ni dirección).</span>
+            </label>
+          ` : ''}
+
           <div id="postventa-feedback-msg" style="font-size:0.78rem; font-weight:700; min-height:16px; margin-bottom:6px;"></div>
 
           <button type="button" id="btn-enviar-postventa" data-testid="btn-enviar-postventa"
@@ -22171,6 +22285,39 @@
             style="width:100%; padding:10px 14px; border-radius:10px; border:none; background:${esReclamo ? '#d97706' : 'var(--brand, #16a34a)'}; color:#ffffff; font-family:inherit; font-weight:900; font-size:0.88rem; cursor:pointer;">
             ${esReclamo ? 'Enviar reclamo a la tienda' : 'Enviar opinión'}
           </button>
+
+          ${(() => {
+            const fbEnv = _pvState.ultimoFeedbackEnviado;
+            if (!fbEnv) return '';
+            const ac = _pvState.ultimoAcuse || {};
+            const acEmailTxt = (ac.canal === 'EMAIL_RESEND' && ac.estado && !['SIN_EMAIL', 'ERROR_ENVIO', 'CANAL_NO_CONFIGURADO'].includes(ac.estado))
+              ? ' También te enviamos un correo de confirmación.'
+              : '';
+            if (fbEnv.tipo === 'RECLAMO' || (fbEnv.calificacion !== null && Number(fbEnv.calificacion) <= 3)) {
+              const gTel = String(STATE.nodo?.gestor_telefono || '').replace(/\D+/g, '');
+              const gWa = gTel ? `https://wa.me/${gTel.startsWith('54') ? gTel : '549' + gTel}?text=${encodeURIComponent(`Hola, acabo de enviar un reporte por mi pedido #${_pvState.codigoPedido || ''}.`)}` : '';
+              return `
+                <div data-testid="pv-acuse-reclamo" style="margin-top:10px; padding:12px; border-radius:11px; background:#fff7ed; border:1px solid #fdba74; color:#9a3412; font-size:0.81rem; line-height:1.4;">
+                  <div style="font-weight:900; margin-bottom:4px;">📌 Reporte registrado · Pedido #${esc(_pvState.codigoPedido || '')}</div>
+                  <div>Lamentamos el inconveniente. Nuestro equipo ya tiene tu reporte con prioridad para resolverlo a la brevedad.${esc(acEmailTxt)}</div>
+                  ${gWa ? `<a href="${esc(gWa)}" target="_blank" rel="noopener" style="display:inline-flex; margin-top:8px; padding:7px 11px; border-radius:8px; background:#ea580c; color:#ffffff; text-decoration:none; font-weight:800; font-size:0.78rem;">Hablar directo con la tienda →</a>` : ''}
+                </div>
+              `;
+            }
+            return `
+              <div data-testid="pv-acuse-positivo" style="margin-top:10px; padding:12px; border-radius:11px; background:#f0fdf4; border:1px solid #86efac; color:#14532d; font-size:0.81rem; line-height:1.4;">
+                <div style="font-weight:900; margin-bottom:3px;">💚 ¡Muchas gracias por tu valoración!</div>
+                <div>Tu opinión nos ayuda a cuidar cada entrega en ${esc(_pvState.nombreMarca || 'la tienda')}.${esc(acEmailTxt)}</div>
+                ${(!fbEnv.autoriza_publicacion && fbEnv.comentario) ? `
+                  <button type="button" id="pv-btn-autorizar-post" data-testid="pv-btn-autorizar-post"
+                    onclick="autorizarPublicacionPostventaPost(${Number(fbEnv.id)})"
+                    style="margin-top:8px; padding:6px 11px; border-radius:8px; border:1px solid #16a34a; background:#ffffff; color:#15803d; font-family:inherit; font-weight:800; font-size:0.77rem; cursor:pointer;">
+                    ✓ Autorizar mostrar mi opinión (anónima) en la tienda
+                  </button>
+                ` : (fbEnv.autoriza_publicacion ? `<div style="margin-top:5px; font-size:0.74rem; font-weight:800; color:#166534;">✓ Autorizaste su publicación anónima en la tienda.</div>` : '')}
+              </div>
+            `;
+          })()}
 
           ${historialHtml}
         </div>
@@ -22226,7 +22373,8 @@
               calificacion: _pvState.estrellas,
               motivo: _pvState.tipo === 'RECLAMO' ? (_pvState.motivo || 'OTRO') : null,
               comentario: comentario || null,
-              foto_data_url: _pvState.fotoDataUrl || null
+              foto_data_url: _pvState.fotoDataUrl || null,
+              autoriza_publicacion: _pvState.tipo !== 'RECLAMO' && Boolean(_pvState.autorizaPublicacion)
             };
 
         const resp = await fetch(url, {
@@ -22243,6 +22391,8 @@
           _pvState.confirmada = true;
         }
         _pvState.historial = Array.isArray(data.postventa?.historial) ? data.postventa.historial : _pvState.historial;
+        _pvState.ultimoAcuse = data.acuse_cliente || null;
+        if (data.feedback) _pvState.ultimoFeedbackEnviado = data.feedback;
         _pvState.fotoDataUrl = null;
         _pvState.motivo = '';
         if (STATE?.seguimientoActivoPayload?.pedido) {
@@ -22268,6 +22418,36 @@
       }
     }
 
+    async function autorizarPublicacionPostventaPost(feedbackId) {
+      if (!_pvState.token || !feedbackId) return;
+      try {
+        const slugUrl = encodeURIComponent(_pvState.slug || '');
+        const tokUrl = encodeURIComponent(_pvState.token);
+        const url = slugUrl
+          ? `/api/produccion/nodos/tienda/${slugUrl}/seguimiento/${tokUrl}/postventa`
+          : `/api/produccion/nodos/seguimiento/${tokUrl}/postventa`;
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            actualizar_autorizacion_feedback_id: Number(feedbackId),
+            autoriza_publicacion: true
+          })
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.error || 'No se pudo autorizar.');
+        if (data.feedback) _pvState.ultimoFeedbackEnviado = data.feedback;
+        if (Array.isArray(data.postventa?.historial)) _pvState.historial = data.postventa.historial;
+        _renderContenidoPostventaAvanzado();
+      } catch (err) {
+        const postMsg = document.getElementById('postventa-feedback-msg');
+        if (postMsg) {
+          postMsg.style.color = '#b91c1c';
+          postMsg.textContent = err.message || 'No pudimos guardar el permiso.';
+        }
+      }
+    }
+
     function inicializarPostventaAvanzadaSeguimiento(ped, nodo) {
       if (!ped || !ped.tracking_token) return;
       const pv = ped.postventa || {};
@@ -22275,6 +22455,7 @@
       _pvState.token = ped.tracking_token;
       _pvState.slug = nodo?.slug || STATE?.nodo?.slug || '';
       _pvState.nombreMarca = nodo?.nombre_marca || STATE?.nodo?.nombre_marca || '';
+      _pvState.codigoPedido = ped.codigo_pedido || '';
       _pvState.confirmada = Boolean(pv.confirmada_por_cliente || ped.cliente_confirmo_recepcion_at);
       _pvState.historial = Array.isArray(pv.historial) ? pv.historial : [];
       if (cambiado) {
@@ -22282,6 +22463,9 @@
         _pvState.tipo = (_pvState.estrellas && _pvState.estrellas <= 3) ? 'RECLAMO' : 'COMENTARIO';
         _pvState.motivo = '';
         _pvState.fotoDataUrl = null;
+        _pvState.autorizaPublicacion = false;
+        _pvState.ultimoAcuse = null;
+        _pvState.ultimoFeedbackEnviado = null;
       }
       _renderContenidoPostventaAvanzado();
     }

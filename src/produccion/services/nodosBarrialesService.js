@@ -13617,7 +13617,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             mostrar_en_tienda: false
         };
 
-    const pedidosCalificados = (pedidosConItems || []).filter(px => px.calificacion_estrellas != null && Number(px.calificacion_estrellas) >= 1);
+    const pedidosCalificados = (pedidosConItems || []).filter(px => !px.es_simulacion && px.calificacion_estrellas != null && Number(px.calificacion_estrellas) >= 1);
     const totalCalificacionesNodo = pedidosCalificados.length;
     const promedioCalificacionNodo = totalCalificacionesNodo > 0
         ? Number((pedidosCalificados.reduce((acc, px) => acc + Number(px.calificacion_estrellas || 0), 0) / totalCalificacionesNodo).toFixed(2))
@@ -13832,6 +13832,7 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
         liquidaciones_nodo: esVistaGestor ? liquidacionesNodo : [],
         radar_reparto: esVistaGestor ? radarReparto : { activo: false },
         postventa_resumen: esVistaGestor ? await nodosPostventaService.obtenerResumenPostventaPorNodo(nodo.id) : null,
+        resenas_publicas: await nodosPostventaService.obtenerResenasPublicasVidriera(nodo.id),
         telefono_whatsapp_pruebas: '5492216615746',
         telefono_whatsapp_pruebas_display: '221 661 5746',
         modo_laboratorio: esModoLaboratorioNodos(),
@@ -28668,13 +28669,16 @@ async function registrarPostventaClientePorToken(slug, trackingToken, payload = 
         `SELECT npv.id, npv.nodo_id, npv.codigo_pedido, npv.estado_operativo,
                 COALESCE(npv.es_simulacion, false) AS es_simulacion,
                 npv.vecino_nombre, npv.vecino_telefono,
+                COALESCE(NULLIF(TRIM(npv.vecino_email), ''), NULLIF(TRIM(nv.email_contacto), '')) AS email_cliente,
                 npv.cliente_confirmo_recepcion_at, npv.calificacion_estrellas,
                 npv.calificacion_comentario, npv.calificacion_at,
                 nm.slug, nm.slug AS nm_slug, nm.nombre_marca,
                 nm.gestor_nombre, nm.gestor_telefono,
+                nm.tema_visual, nm.color_primario,
                 COALESCE(nm.modo_prueba, false) AS nodo_modo_prueba
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
+         LEFT JOIN public.nodos_vecinos nv ON nv.id = npv.vecino_id
          WHERE npv.tracking_token = $1
            AND ($2 = '' OR LOWER(nm.slug) = LOWER($2) OR LOWER(COALESCE(nm.slug_historico, '')) = LOWER($2))
            AND COALESCE(nm.activo, true) = true
@@ -28701,7 +28705,9 @@ async function registrarPostventaClientePorToken(slug, trackingToken, payload = 
             comentario: payload.comentario ?? payload.calificacion_comentario,
             tipo: payload.tipo,
             motivo: payload.motivo,
-            foto_data_url: payload.foto_data_url || payload.foto_base64
+            foto_data_url: payload.foto_data_url || payload.foto_base64,
+            autoriza_publicacion: Boolean(payload.autoriza_publicacion),
+            actualizar_autorizacion_feedback_id: payload.actualizar_autorizacion_feedback_id
         }
     });
 
@@ -28718,6 +28724,7 @@ async function registrarPostventaClientePorToken(slug, trackingToken, payload = 
         nombre_marca: ped.nombre_marca,
         feedback: resPv.feedback,
         alerta_gestor_wa: resPv.alerta_gestor_wa,
+        acuse_cliente: resPv.acuse_cliente || null,
         postventa: {
             confirmada_por_cliente: Boolean(rowUpd.cliente_confirmo_recepcion_at),
             cliente_confirmo_recepcion_at: rowUpd.cliente_confirmo_recepcion_at || null,

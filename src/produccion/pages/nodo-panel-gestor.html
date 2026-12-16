@@ -17657,6 +17657,11 @@
             <div style="font-size:0.72rem; font-weight:800; color:var(--muted);">Promedio estrellas</div>
             <div style="font-size:1.3rem; font-weight:900; color:#d97706;">${r.promedio_calificacion !== null && r.promedio_calificacion !== undefined ? r.promedio_calificacion + ' ★' : '—'}</div>
           </div>
+          <div class="panel-card" style="padding:10px;">
+            <div style="font-size:0.72rem; font-weight:800; color:var(--muted);">En vidriera</div>
+            <div style="font-size:1.3rem; font-weight:900; color:#15803d;">${Number(r.publicadas_vidriera || 0)}</div>
+            <div style="font-size:0.68rem; color:var(--muted);">Visible desde 3 (≥4,5★)</div>
+          </div>
         </div>
 
         <div class="panel-card" style="margin-bottom:12px; padding:10px;">
@@ -17683,6 +17688,8 @@
             ? `<div class="panel-card" style="padding:20px; text-align:center; color:var(--muted);">No hay opiniones ni reclamos en esta vista.</div>`
             : items.map(it => {
                 const esRec = it.tipo === 'RECLAMO' || (it.calificacion !== null && Number(it.calificacion) <= 3);
+                const esElogio = !esRec && it.tipo === 'ELOGIO';
+                const puedePublicar = Boolean(it.autoriza_publicacion && !esRec && (it.calificacion === null || Number(it.calificacion) >= 4) && it.comentario);
                 const telClean = String(it.vecino_telefono || '').replace(/\D/g, '');
                 const waClientHref = telClean ? `https://wa.me/${telClean.startsWith('54') ? telClean : '549' + telClean}?text=${encodeURIComponent(`¡Hola ${it.vecino_nombre}! Te escribimos de ${GSTATE.nodo?.nombre_marca || 'nuestra tienda'} por tu pedido #${it.codigo_pedido}.`)}` : '';
                 return `
@@ -17690,9 +17697,13 @@
                     <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
                       <div>
                         <span style="display:inline-block; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:900; background:${esRec ? '#fee2e2' : '#dcfce7'}; color:${esRec ? '#991b1b' : '#166534'};">
-                          ${esRec ? '⚠️ Inconveniente' : '💬 Opinión'}${it.calificacion ? ` · ${'★'.repeat(Number(it.calificacion))}` : ''}
+                          ${esRec ? '⚠️ Inconveniente' : (esElogio ? '🌟 Elogio' : '💬 Opinión')}${it.calificacion ? ` · ${'★'.repeat(Number(it.calificacion))}` : ''}
                         </span>
                         ${it.motivo_label ? `<span style="display:inline-block; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:800; background:#fef3c7; color:#92400e; margin-left:4px;">${esc(it.motivo_label)}</span>` : ''}
+                        ${(esRec && it.responsable_label) ? `<span style="display:inline-block; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:800; background:#f1f5f9; color:#334155; margin-left:4px;">${esc(it.responsable_label)}</span>` : ''}
+                        ${it.publicado_vidriera
+                          ? `<span style="display:inline-block; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:800; background:#e0f2fe; color:#0369a1; margin-left:4px;">🌐 En vidriera</span>`
+                          : (it.autoriza_publicacion ? `<span style="display:inline-block; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:800; background:#ecfdf5; color:#15803d; margin-left:4px;">✅ Autorizada para vidriera</span>` : '')}
                         <div style="font-weight:900; font-size:0.92rem; margin-top:4px;">#${esc(it.codigo_pedido)} · ${esc(it.vecino_nombre)}</div>
                       </div>
                       <div style="font-size:0.74rem; color:var(--muted);">${new Date(it.creado_en).toLocaleString('es-AR')}</div>
@@ -17719,6 +17730,13 @@
                         onclick="guardarEstadoPostventaGestor(${it.id})">
                         Guardar
                       </button>
+                      ${puedePublicar ? `
+                        <button type="button" class="btn-soft" data-testid="btn-gestor-pub-vidriera-${it.id}"
+                          style="padding:7px 11px; font-size:0.78rem; ${it.publicado_vidriera ? 'background:#e0f2fe; color:#0369a1; border-color:#7dd3fc;' : ''}"
+                          onclick="togglePublicacionVidrieraGestor(${it.id}, ${it.publicado_vidriera ? 'false' : 'true'})">
+                          ${it.publicado_vidriera ? 'Ocultar de vidriera' : '🌐 Publicar en vidriera'}
+                        </button>
+                      ` : ''}
                       ${waClientHref ? `<a href="${esc(waClientHref)}" target="_blank" rel="noopener" class="btn-soft" style="padding:7px 11px; font-size:0.78rem; text-decoration:none;">WhatsApp al cliente</a>` : ''}
                     </div>
                   </div>
@@ -17744,6 +17762,26 @@
         });
         const data = await leerRespuestaJsonSegura(resp);
         if (!resp.ok || !data.ok) throw new Error(data.error || 'No se pudo guardar el estado.');
+        GSTATE.postventaListaCargada = false;
+        await cargarBandejaPostventaGestor();
+      } catch (err) {
+        alert(err.message || 'No se pudo actualizar.');
+      }
+    }
+
+    async function togglePublicacionVidrieraGestor(feedbackId, publicar) {
+      if (!GSTATE.nodo?.id) return;
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${Number(GSTATE.nodo.id)}/postventa/${Number(feedbackId)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            publicado_vidriera: Boolean(publicar),
+            resuelto_por: GSTATE.nodo?.gestor_nombre || 'Equipo de atención'
+          })
+        });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) throw new Error(data.error || 'No se pudo cambiar la visibilidad en vidriera.');
         GSTATE.postventaListaCargada = false;
         await cargarBandejaPostventaGestor();
       } catch (err) {

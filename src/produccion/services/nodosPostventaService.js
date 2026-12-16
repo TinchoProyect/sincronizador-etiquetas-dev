@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const http = require('http');
 const sharp = require('sharp');
 const db = require('../config/database');
+const { asegurarEsquemaEtapa17PostventaOla1 } = require('../migrations/asegurarEsquemaEtapa17PostventaOla1');
 const { obtenerDirectorioMediaNodos } = require('./nodosFotosService');
 const {
     CANALES_COMUNICACION_NODOS,
@@ -21,6 +22,23 @@ const MOTIVOS_FEEDBACK = new Set([
     'ATENCION',
     'OTRO'
 ]);
+const MOTIVOS_TALLER_LAMDA = new Set(['CALIDAD', 'FALTANTE', 'PRODUCTO_DANADO', 'PRESENTACION']);
+const MOTIVOS_GESTOR_NODO = new Set(['DEMORA', 'ATENCION']);
+const UMBRAL_RESENAS_VIDRIERA = 3;
+const UMBRAL_PROMEDIO_VIDRIERA = 4.5;
+
+let _esquemaPostventaOla1Listo = false;
+let _ultimoAcusePostventaLab = null;
+
+async function asegurarEsquemaPostventaOla1() {
+    if (_esquemaPostventaOla1Listo) return;
+    await asegurarEsquemaEtapa17PostventaOla1(null, { log: false });
+    _esquemaPostventaOla1Listo = true;
+}
+
+function obtenerUltimoAcusePostventaLab() {
+    return _ultimoAcusePostventaLab;
+}
 
 const ETIQUETAS_MOTIVO = {
     PRODUCTO_DANADO: 'Producto dañado o abierto',
@@ -191,15 +209,232 @@ function enviarWhatsappViaFacturacion(numero, mensaje) {
 
 function resolverTipoFeedback({ tipoRaw, calificacion, motivo, comentario, fotoUrl }) {
     const tipoUpper = String(tipoRaw || '').trim().toUpperCase();
-    if (TIPOS_FEEDBACK.has(tipoUpper)) return tipoUpper;
+    if (tipoUpper === 'RECLAMO') return 'RECLAMO';
     if (calificacion !== null && calificacion !== undefined && Number(calificacion) <= 3) {
         return 'RECLAMO';
     }
     if (motivo || fotoUrl) return 'RECLAMO';
-    if (calificacion !== null && calificacion !== undefined && Number(calificacion) >= 4 && !comentario) {
+    if (tipoUpper === 'SUGERENCIA') return 'SUGERENCIA';
+    if (calificacion !== null && calificacion !== undefined && Number(calificacion) >= 4) {
         return 'ELOGIO';
     }
+    if (TIPOS_FEEDBACK.has(tipoUpper)) return tipoUpper;
     return 'COMENTARIO';
+}
+
+function resolverResponsablePostventa({ tipo, motivo, calificacion }) {
+    const tUpper = String(tipo || '').trim().toUpperCase();
+    const mUpper = String(motivo || '').trim().toUpperCase();
+    const esReclamo = tUpper === 'RECLAMO' || (calificacion !== null && calificacion !== undefined && Number(calificacion) <= 3);
+    if (!esReclamo) {
+        return {
+            codigo: 'NODO_POSITIVO',
+            etiqueta_lamda: 'Experiencia positiva',
+            etiqueta_gestor: 'Experiencia positiva'
+        };
+    }
+    if (MOTIVOS_TALLER_LAMDA.has(mUpper)) {
+        return {
+            codigo: 'TALLER_LAMDA',
+            etiqueta_lamda: 'Taller / Depósito LAMDA',
+            etiqueta_gestor: 'Calidad / Empaque'
+        };
+    }
+    if (MOTIVOS_GESTOR_NODO.has(mUpper)) {
+        return {
+            codigo: 'GESTOR_NODO',
+            etiqueta_lamda: 'Gestor del Nodo',
+            etiqueta_gestor: 'Entrega / Atención'
+        };
+    }
+    return {
+        codigo: 'COMPARTIDO',
+        etiqueta_lamda: 'Revisión Gestor + LAMDA',
+        etiqueta_gestor: 'Atención al cliente'
+    };
+}
+
+function formatearNombreAnonimizadoResena(nombreRaw = '') {
+    const limpio = normalizarTextoSimple(nombreRaw, 120);
+    if (!limpio) return 'Cliente';
+    const partes = limpio.split(' ').filter(Boolean);
+    if (partes.length === 1) return partes[0];
+    const nombre = partes[0];
+    const inicialApellido = partes[partes.length - 1].charAt(0).toUpperCase();
+    return inicialApellido ? `${nombre} ${inicialApellido}.` : nombre;
+}
+
+function extraerPrimerNombreCliente(nombreRaw = '') {
+    const limpio = normalizarTextoSimple(nombreRaw, 80);
+    if (!limpio) return 'Hola';
+    return limpio.split(' ')[0] || 'Hola';
+}
+
+async function despacharEmailAcusePostventaMarcaBlanca({ pedidoRow, feedback, esReclamo }) {
+    const {
+        validarEmailBasico,
+        obtenerConfigEmailAuth,
+        esModoLaboratorioOtp,
+        enviarCorreoMarcaBlancaGenerico,
+        escaparHtmlEmail,
+        colorHexSeguro,
+        sanitizarNombreMarcaBlanca
+    } = require('./nodosAuthOtpService');
+
+    const emailRaw = String(pedidoRow.email_cliente || pedidoRow.vecino_email || '').trim();
+    const valEm = emailRaw ? validarEmailBasico(emailRaw) : { ok: false };
+    if (!valEm.ok) {
+        await db.query(
+            `UPDATE public.nodos_postventa_feedback
+             SET acuse_cliente_canal = 'NINGUNO',
+                 acuse_cliente_estado = 'SIN_EMAIL',
+                 acuse_cliente_at = NOW()
+             WHERE id = $1::bigint`,
+            [feedback.id]
+        ).catch(() => {});
+        return { canal: 'NINGUNO', estado: 'SIN_EMAIL', email_enviado: false };
+    }
+
+    // Idempotencia: no duplicar acuses de la misma categoría dentro de 10 minutos para el mismo pedido
+    const dupRes = await db.query(
+        `SELECT id FROM public.nodos_postventa_feedback
+         WHERE pedido_vecino_id = $1::bigint
+           AND id <> $2::bigint
+           AND acuse_cliente_canal = 'EMAIL_RESEND'
+           AND acuse_cliente_estado IN ('ENVIADO', 'SIMULADO_LAB', 'SIMULADO_MODO_PRUEBA')
+           AND acuse_cliente_at >= NOW() - INTERVAL '10 minutes'
+           AND (tipo = 'RECLAMO') = $3::boolean
+         LIMIT 1`,
+        [pedidoRow.id, feedback.id, Boolean(esReclamo)]
+    );
+    if (dupRes.rows.length > 0) {
+        await db.query(
+            `UPDATE public.nodos_postventa_feedback
+             SET acuse_cliente_canal = 'EMAIL_RESEND',
+                 acuse_cliente_estado = 'OMITIDO_DUPLICADO',
+                 acuse_cliente_at = NOW()
+             WHERE id = $1::bigint`,
+            [feedback.id]
+        ).catch(() => {});
+        return { canal: 'EMAIL_RESEND', estado: 'OMITIDO_DUPLICADO', email_enviado: false };
+    }
+
+    const emailCfg = obtenerConfigEmailAuth();
+    const esLab = esModoLaboratorioOtp();
+    const esSandbox = Boolean(pedidoRow.nodo_modo_prueba || pedidoRow.es_simulacion);
+    const permitirRealLab = String(process.env.NODOS_AUTH_EMAIL_PERMITIR_REAL_LAB || '').trim().toLowerCase() === 'true';
+    const forzarMock = Boolean(esLab ? !permitirRealLab : esSandbox);
+
+    if (!emailCfg.activo && !forzarMock) {
+        await db.query(
+            `UPDATE public.nodos_postventa_feedback
+             SET acuse_cliente_canal = 'NINGUNO',
+                 acuse_cliente_estado = 'CANAL_NO_CONFIGURADO',
+                 acuse_cliente_at = NOW()
+             WHERE id = $1::bigint`,
+            [feedback.id]
+        ).catch(() => {});
+        return { canal: 'NINGUNO', estado: 'CANAL_NO_CONFIGURADO', email_enviado: false };
+    }
+
+    const marcaLimpia = sanitizarNombreMarcaBlanca(pedidoRow.nombre_marca || 'Tu tienda');
+    const marcaHtml = escaparHtmlEmail(marcaLimpia);
+    const nombreCliente = extraerPrimerNombreCliente(pedidoRow.vecino_nombre || '');
+    const nombreHtml = escaparHtmlEmail(nombreCliente);
+    const codigoPedHtml = escaparHtmlEmail(pedidoRow.codigo_pedido || '');
+    const stars = feedback.calificacion !== null && feedback.calificacion !== undefined ? Number(feedback.calificacion) : null;
+    const temaVisual = pedidoRow.tema_visual || null;
+    const paleta = (temaVisual && typeof temaVisual === 'object' && temaVisual.paleta) ? temaVisual.paleta : {};
+    const accent = colorHexSeguro(paleta.terracota || paleta.primario || pedidoRow.color_primario, '#D36344');
+    const bgWarm = colorHexSeguro(paleta.superficie_calida, '#F8FAFC');
+    const textColor = colorHexSeguro(paleta.texto, '#0F172A');
+    const mutedColor = colorHexSeguro(paleta.texto_secundario, '#475569');
+
+    const prefijoPrueba = esSandbox ? '[Modo Prueba] ' : '';
+    let subject = '';
+    let textBody = '';
+    let htmlInner = '';
+
+    if (esReclamo) {
+        const motivoLbl = feedback.motivo && ETIQUETAS_MOTIVO[feedback.motivo] ? ETIQUETAS_MOTIVO[feedback.motivo] : 'Seguimiento postventa';
+        subject = `${prefijoPrueba}Recibimos tu reporte del pedido #${pedidoRow.codigo_pedido} · ${marcaLimpia}`;
+        textBody = `${prefijoPrueba}Hola ${nombreCliente}, recibimos tu reporte sobre el pedido #${pedidoRow.codigo_pedido} en ${marcaLimpia} (${motivoLbl}). Nuestro equipo ya lo está revisando con prioridad para darte una respuesta a la brevedad.`;
+        htmlInner = `
+            <div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:10px;padding:12px 14px;margin-bottom:14px;">
+              <div style="font-size:13px;font-weight:800;color:#92400e;margin-bottom:4px;">Reporte registrado con prioridad</div>
+              <div style="font-size:14px;font-weight:900;color:${textColor};">Pedido #${codigoPedHtml} · ${escaparHtmlEmail(motivoLbl)}</div>
+            </div>
+            <p style="margin:0 0 12px 0;font-size:14px;color:${textColor};line-height:1.5;">Hola <strong>${nombreHtml}</strong>,</p>
+            <p style="margin:0 0 12px 0;font-size:14px;color:${mutedColor};line-height:1.5;">Queremos confirmarte que recibimos tu mensaje sobre tu entrega en <strong>${marcaHtml}</strong>${stars ? ` (calificación registrada: ${stars}/5★)` : ''}. Ya derivamos el caso a nuestro equipo de atención para revisarlo y contactarte a la brevedad.</p>
+            ${feedback.comentario ? `<div style="padding:10px 12px;border-left:3px solid #d97706;background:${bgWarm};border-radius:8px;font-size:13px;color:${textColor};margin-bottom:12px;">"${escaparHtmlEmail(sanitizarMarcaBlancaPostventa(feedback.comentario))}"</div>` : ''}
+            <p style="margin:0;font-size:12px;color:${mutedColor};line-height:1.5;">Podés seguir el estado de tu gestión desde el enlace de seguimiento de tu pedido.</p>`;
+    } else {
+        const estrellasTexto = stars ? ` (${stars}/5★)` : '';
+        subject = `${prefijoPrueba}¡Gracias por tu opinión${estrellasTexto}! · ${marcaLimpia}`;
+        textBody = `${prefijoPrueba}Hola ${nombreCliente}, ¡muchas gracias por confirmar la recepción de tu pedido #${pedidoRow.codigo_pedido} y dejarnos tu calificación${estrellasTexto} en ${marcaLimpia}!`;
+        htmlInner = `
+            <div style="text-align:center;margin-bottom:14px;">
+              ${stars ? `<div style="font-size:24px;color:#f59e0b;letter-spacing:3px;margin-bottom:6px;">${'★'.repeat(stars)}${'☆'.repeat(Math.max(0, 5 - stars))}</div>` : ''}
+              <h2 style="margin:0;font-size:18px;font-weight:900;color:${textColor};">¡Gracias, ${nombreHtml}!</h2>
+            </div>
+            <p style="margin:0 0 12px 0;font-size:14px;color:${mutedColor};line-height:1.5;text-align:center;">Registramos tu confirmación del pedido <strong style="color:${textColor};">#${codigoPedHtml}</strong> en <strong style="color:${textColor};">${marcaHtml}</strong>. Tu opinión nos ayuda a cuidar la calidad de cada entrega.</p>
+            ${feedback.comentario ? `<div style="padding:10px 12px;border-left:3px solid ${accent};background:${bgWarm};border-radius:8px;font-size:13px;color:${textColor};margin-bottom:12px;text-align:center;">"${escaparHtmlEmail(sanitizarMarcaBlancaPostventa(feedback.comentario))}"</div>` : ''}
+            <p style="margin:0;font-size:12px;color:${mutedColor};line-height:1.5;text-align:center;">¡Te esperamos en la próxima entrega!</p>`;
+    }
+
+    try {
+        const env = await enviarCorreoMarcaBlancaGenerico({
+            toEmail: valEm.email,
+            nombreMarca: marcaLimpia,
+            subject,
+            htmlInner,
+            textBody,
+            modoPrueba: esSandbox,
+            slug: pedidoRow.slug || pedidoRow.nm_slug || '',
+            temaVisual,
+            forzarMock,
+            debugExtra: {
+                canal: 'POSTVENTA_ACUSE',
+                es_reclamo: Boolean(esReclamo),
+                codigo_pedido: pedidoRow.codigo_pedido,
+                calificacion: stars
+            }
+        });
+        const estadoFinal = esLab ? 'SIMULADO_LAB' : (esSandbox ? 'SIMULADO_MODO_PRUEBA' : 'ENVIADO');
+        if (forzarMock || env.transporte === 'MOCK_LAB') {
+            _ultimoAcusePostventaLab = {
+                ...(env.preview || {}),
+                estado: estadoFinal,
+                es_reclamo: Boolean(esReclamo),
+                codigo_pedido: pedidoRow.codigo_pedido
+            };
+        }
+        await db.query(
+            `UPDATE public.nodos_postventa_feedback
+             SET acuse_cliente_canal = 'EMAIL_RESEND',
+                 acuse_cliente_estado = $2,
+                 acuse_cliente_at = NOW()
+             WHERE id = $1::bigint`,
+            [feedback.id, estadoFinal]
+        ).catch(() => {});
+        return {
+            canal: 'EMAIL_RESEND',
+            estado: estadoFinal,
+            email_enviado: estadoFinal === 'ENVIADO',
+            simulado: Boolean(env.simulated_lab || env.simulated_modo_prueba || forzarMock)
+        };
+    } catch (err) {
+        console.error(`❌ [PostventaEmail] Error enviando acuse #${pedidoRow.codigo_pedido}:`, err.message);
+        await db.query(
+            `UPDATE public.nodos_postventa_feedback
+             SET acuse_cliente_canal = 'EMAIL_RESEND',
+                 acuse_cliente_estado = 'ERROR_ENVIO',
+                 acuse_cliente_at = NOW()
+             WHERE id = $1::bigint`,
+            [feedback.id]
+        ).catch(() => {});
+        return { canal: 'EMAIL_RESEND', estado: 'ERROR_ENVIO', email_enviado: false };
+    }
 }
 
 function construirMensajeAlertaGestorMarcaBlanca({ pedido, feedback }) {
@@ -222,6 +457,9 @@ function construirMensajeAlertaGestorMarcaBlanca({ pedido, feedback }) {
     if (feedback.motivo && ETIQUETAS_MOTIVO[feedback.motivo]) {
         lineas.push(`Motivo: ${ETIQUETAS_MOTIVO[feedback.motivo]}`);
     }
+    if (MOTIVOS_TALLER_LAMDA.has(feedback.motivo)) {
+        lineas.push('Ámbito: Calidad / Empaque (también visible en control central)');
+    }
     if (feedback.comentario) {
         lineas.push(`Mensaje: "${sanitizarMarcaBlancaPostventa(feedback.comentario).slice(0, 320)}"`);
     }
@@ -233,6 +471,7 @@ function construirMensajeAlertaGestorMarcaBlanca({ pedido, feedback }) {
 }
 
 async function listarFeedbackPublicoPorPedido(pedidoVecinoId) {
+    await asegurarEsquemaPostventaOla1();
     const { rows } = await db.query(
         `SELECT id,
                 tipo,
@@ -243,6 +482,10 @@ async function listarFeedbackPublicoPorPedido(pedidoVecinoId) {
                 estado,
                 nota_resolucion,
                 resuelto_at,
+                autoriza_publicacion,
+                publicado_vidriera,
+                acuse_cliente_canal,
+                acuse_cliente_estado,
                 creado_en
          FROM public.nodos_postventa_feedback
          WHERE pedido_vecino_id = $1
@@ -261,11 +504,63 @@ async function listarFeedbackPublicoPorPedido(pedidoVecinoId) {
         estado: r.estado,
         nota_resolucion: r.nota_resolucion ? sanitizarMarcaBlancaPostventa(r.nota_resolucion) : null,
         resuelto_at: r.resuelto_at || null,
+        autoriza_publicacion: Boolean(r.autoriza_publicacion),
+        publicado_vidriera: Boolean(r.publicado_vidriera),
+        acuse_cliente_canal: r.acuse_cliente_canal || null,
+        acuse_cliente_estado: r.acuse_cliente_estado || null,
         creado_en: r.creado_en
     }));
 }
 
 async function registrarFeedbackPostventa({ pedidoRow, payload = {} }) {
+    await asegurarEsquemaPostventaOla1();
+
+    const actualizarAuthId = payload.actualizar_autorizacion_feedback_id
+        ? Number(payload.actualizar_autorizacion_feedback_id)
+        : null;
+    if (Number.isFinite(actualizarAuthId) && actualizarAuthId > 0) {
+        const autorizaVal = Boolean(payload.autoriza_publicacion);
+        const updAuth = await db.query(
+            `UPDATE public.nodos_postventa_feedback
+             SET autoriza_publicacion = $3::boolean,
+                 publicado_vidriera = CASE WHEN $3::boolean = false THEN false ELSE publicado_vidriera END,
+                 actualizado_en = NOW()
+             WHERE id = $1::bigint
+               AND pedido_vecino_id = $2::bigint
+               AND tipo <> 'RECLAMO'
+               AND COALESCE(calificacion, 5) >= 4
+             RETURNING *`,
+            [actualizarAuthId, Number(pedidoRow.id), autorizaVal]
+        );
+        if (updAuth.rows.length === 0) {
+            const err = new Error('No pudimos actualizar el permiso de publicación de esa opinión.');
+            err.statusCode = 400;
+            throw err;
+        }
+        const rf = updAuth.rows[0];
+        const historial = await listarFeedbackPublicoPorPedido(pedidoRow.id);
+        return {
+            feedback: {
+                id: Number(rf.id),
+                tipo: rf.tipo,
+                motivo: rf.motivo || null,
+                calificacion: rf.calificacion !== null ? Number(rf.calificacion) : null,
+                comentario: rf.comentario ? sanitizarMarcaBlancaPostventa(rf.comentario) : null,
+                foto_url: rf.foto_url || null,
+                estado: rf.estado,
+                autoriza_publicacion: Boolean(rf.autoriza_publicacion),
+                publicado_vidriera: Boolean(rf.publicado_vidriera),
+                creado_en: rf.creado_en
+            },
+            alerta_gestor_wa: null,
+            acuse_cliente: {
+                canal: rf.acuse_cliente_canal || null,
+                estado: rf.acuse_cliente_estado || null
+            },
+            historial
+        };
+    }
+
     const confirmarRecepcion = payload.confirmar_recepcion !== false;
     const calificacionRaw = payload.calificacion ?? payload.estrellas ?? null;
     let calificacion = null;
@@ -347,12 +642,14 @@ async function registrarFeedbackPostventa({ pedidoRow, payload = {} }) {
         }
 
         if (hayFeedbackNuevo && tipo) {
+            const esReclamoFeedback = tipo === 'RECLAMO' || (calificacion !== null && Number(calificacion) <= 3);
+            const autorizaPub = !esReclamoFeedback && Boolean(payload.autoriza_publicacion);
             const ins = await client.query(
                 `INSERT INTO public.nodos_postventa_feedback
-                    (nodo_id, pedido_vecino_id, tipo, motivo, calificacion, comentario, foto_url, estado)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDIENTE')
+                    (nodo_id, pedido_vecino_id, tipo, motivo, calificacion, comentario, foto_url, estado, autoriza_publicacion)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDIENTE', $8::boolean)
                  RETURNING *`,
-                [pedidoRow.nodo_id, pedidoRow.id, tipo, motivo, calificacion, comentario, fotoUrl]
+                [pedidoRow.nodo_id, pedidoRow.id, tipo, motivo, calificacion, comentario, fotoUrl, autorizaPub]
             );
             feedbackCreado = ins.rows[0];
         }
@@ -366,8 +663,12 @@ async function registrarFeedbackPostventa({ pedidoRow, payload = {} }) {
         client.release();
     }
 
+    const esReclamoPostventa = Boolean(
+        feedbackCreado && (feedbackCreado.tipo === 'RECLAMO' || (feedbackCreado.calificacion !== null && Number(feedbackCreado.calificacion) <= 3))
+    );
+
     // Disparo automático fuera de la transacción para no bloquear la confirmación si :3004 está lento
-    if (feedbackCreado && (feedbackCreado.tipo === 'RECLAMO' || (feedbackCreado.calificacion !== null && Number(feedbackCreado.calificacion) <= 3))) {
+    if (feedbackCreado && esReclamoPostventa) {
         if (debeInterceptarComunicacionSandbox({
             esSimulacion: pedidoRow.es_simulacion,
             modoPruebaNodo: pedidoRow.nodo_modo_prueba,
@@ -421,6 +722,15 @@ async function registrarFeedbackPostventa({ pedidoRow, payload = {} }) {
         }
     }
 
+    let acuseClienteInfo = null;
+    if (feedbackCreado) {
+        acuseClienteInfo = await despacharEmailAcusePostventaMarcaBlanca({
+            pedidoRow,
+            feedback: feedbackCreado,
+            esReclamo: esReclamoPostventa
+        });
+    }
+
     const historial = await listarFeedbackPublicoPorPedido(pedidoRow.id);
     return {
         feedback: feedbackCreado
@@ -432,25 +742,33 @@ async function registrarFeedbackPostventa({ pedidoRow, payload = {} }) {
                 comentario: feedbackCreado.comentario ? sanitizarMarcaBlancaPostventa(feedbackCreado.comentario) : null,
                 foto_url: feedbackCreado.foto_url || null,
                 estado: feedbackCreado.estado,
+                autoriza_publicacion: Boolean(feedbackCreado.autoriza_publicacion),
+                publicado_vidriera: Boolean(feedbackCreado.publicado_vidriera),
                 creado_en: feedbackCreado.creado_en
             }
             : null,
         alerta_gestor_wa: alertaWaInfo,
+        acuse_cliente: acuseClienteInfo,
         historial
     };
 }
 
 async function obtenerResumenPostventaPorNodo(nodoId) {
+    await asegurarEsquemaPostventaOla1();
     const { rows } = await db.query(
         `SELECT
             COUNT(*)::int AS total,
-            COUNT(*) FILTER (WHERE estado <> 'RESUELTO')::int AS pendientes_total,
-            COUNT(*) FILTER (WHERE estado <> 'RESUELTO' AND (tipo = 'RECLAMO' OR (calificacion IS NOT NULL AND calificacion <= 3)))::int AS reclamos_pendientes,
-            COUNT(*) FILTER (WHERE estado = 'PENDIENTE' AND visto_gestor_at IS NULL)::int AS sin_leer_gestor,
-            COUNT(*) FILTER (WHERE tipo = 'RECLAMO')::int AS total_reclamos,
-            ROUND(AVG(calificacion) FILTER (WHERE calificacion IS NOT NULL), 2) AS promedio_calificacion
-         FROM public.nodos_postventa_feedback
-         WHERE nodo_id = $1`,
+            COUNT(*) FILTER (WHERE f.estado <> 'RESUELTO')::int AS pendientes_total,
+            COUNT(*) FILTER (WHERE f.estado <> 'RESUELTO' AND (f.tipo = 'RECLAMO' OR (f.calificacion IS NOT NULL AND f.calificacion <= 3)))::int AS reclamos_pendientes,
+            COUNT(*) FILTER (WHERE f.estado = 'PENDIENTE' AND f.visto_gestor_at IS NULL)::int AS sin_leer_gestor,
+            COUNT(*) FILTER (WHERE f.tipo = 'RECLAMO')::int AS total_reclamos,
+            COUNT(*) FILTER (WHERE f.autoriza_publicacion = true AND f.tipo <> 'RECLAMO' AND (f.calificacion IS NULL OR f.calificacion >= 4))::int AS autorizadas_publicacion,
+            COUNT(*) FILTER (WHERE f.autoriza_publicacion = true AND f.publicado_vidriera = true AND f.tipo <> 'RECLAMO' AND COALESCE(f.calificacion, 0) >= 4)::int AS publicadas_vidriera,
+            ROUND(AVG(f.calificacion) FILTER (WHERE f.calificacion IS NOT NULL), 2) AS promedio_calificacion
+         FROM public.nodos_postventa_feedback f
+         JOIN public.nodos_pedidos_vecinos npv ON npv.id = f.pedido_vecino_id
+         WHERE f.nodo_id = $1
+           AND COALESCE(npv.es_simulacion, false) = false`,
         [Number(nodoId)]
     );
     const r = rows[0] || {};
@@ -460,9 +778,59 @@ async function obtenerResumenPostventaPorNodo(nodoId) {
         reclamos_pendientes: Number(r.reclamos_pendientes || 0),
         sin_leer_gestor: Number(r.sin_leer_gestor || 0),
         total_reclamos: Number(r.total_reclamos || 0),
+        autorizadas_publicacion: Number(r.autorizadas_publicacion || 0),
+        publicadas_vidriera: Number(r.publicadas_vidriera || 0),
         promedio_calificacion: r.promedio_calificacion !== null && r.promedio_calificacion !== undefined
             ? Number(r.promedio_calificacion)
             : null
+    };
+}
+
+async function obtenerResenasPublicasVidriera(nodoId) {
+    await asegurarEsquemaPostventaOla1();
+    const { rows } = await db.query(
+        `SELECT
+            f.id,
+            f.calificacion,
+            f.comentario,
+            f.creado_en,
+            npv.vecino_nombre
+         FROM public.nodos_postventa_feedback f
+         JOIN public.nodos_pedidos_vecinos npv ON npv.id = f.pedido_vecino_id
+         WHERE f.nodo_id = $1::int
+           AND COALESCE(npv.es_simulacion, false) = false
+           AND f.autoriza_publicacion = true
+           AND f.publicado_vidriera = true
+           AND f.tipo <> 'RECLAMO'
+           AND f.calificacion IS NOT NULL
+           AND f.calificacion >= 4
+           AND NULLIF(TRIM(COALESCE(f.comentario, '')), '') IS NOT NULL
+         ORDER BY f.calificacion DESC, f.creado_en DESC, f.id DESC
+         LIMIT 30`,
+        [Number(nodoId)]
+    );
+
+    const total = rows.length;
+    const promedio = total > 0
+        ? Number((rows.reduce((acc, r) => acc + Number(r.calificacion || 0), 0) / total).toFixed(1))
+        : null;
+    const visible = total >= UMBRAL_RESENAS_VIDRIERA && promedio !== null && promedio >= UMBRAL_PROMEDIO_VIDRIERA;
+
+    return {
+        visible,
+        total,
+        promedio,
+        umbral_minimo: UMBRAL_RESENAS_VIDRIERA,
+        umbral_promedio: UMBRAL_PROMEDIO_VIDRIERA,
+        items: visible
+            ? rows.slice(0, 8).map((r) => ({
+                id: Number(r.id),
+                nombre_display: formatearNombreAnonimizadoResena(r.vecino_nombre),
+                calificacion: Number(r.calificacion),
+                comentario: sanitizarMarcaBlancaPostventa(r.comentario),
+                creado_en: r.creado_en
+            }))
+            : []
     };
 }
 
@@ -530,12 +898,13 @@ async function cargarItemsPorPedidos(pedidoIds, modoLamda = false) {
 }
 
 async function listarBandejaPostventaGestor(nodoId, filtros = {}) {
+    await asegurarEsquemaPostventaOla1();
     const estado = String(filtros.estado || '').trim().toUpperCase();
     const tipo = String(filtros.tipo || '').trim().toUpperCase();
     const soloReclamos = filtros.solo_reclamos === true || filtros.solo_reclamos === 'true' || filtros.solo_reclamos === '1';
 
     const params = [Number(nodoId)];
-    const where = ['f.nodo_id = $1'];
+    const where = ['f.nodo_id = $1', 'COALESCE(npv.es_simulacion, false) = false'];
 
     if (ESTADOS_FEEDBACK.has(estado)) {
         params.push(estado);
@@ -570,6 +939,13 @@ async function listarBandejaPostventaGestor(nodoId, filtros = {}) {
             f.visto_gestor_at,
             f.alerta_gestor_wa_enviada,
             f.alerta_gestor_wa_estado,
+            f.autoriza_publicacion,
+            f.publicado_vidriera,
+            f.moderado_por,
+            f.moderado_at,
+            f.acuse_cliente_canal,
+            f.acuse_cliente_estado,
+            f.acuse_cliente_at,
             f.creado_en,
             f.actualizado_en,
             npv.codigo_pedido,
@@ -607,43 +983,60 @@ async function listarBandejaPostventaGestor(nodoId, filtros = {}) {
     const itemsMap = await cargarItemsPorPedidos(pedidoIds, false);
     const resumen = await obtenerResumenPostventaPorNodo(nodoId);
 
-    const items = rows.map((r) => ({
-        id: Number(r.id),
-        pedido_vecino_id: Number(r.pedido_vecino_id),
-        codigo_pedido: r.codigo_pedido,
-        vecino_nombre: r.vecino_nombre || 'Cliente',
-        vecino_telefono: r.vecino_telefono || null,
-        modalidad_entrega: r.modalidad_entrega || null,
-        total_vecino: Number(r.total_vecino || 0),
-        fecha_entregado_vecino: r.fecha_entregado_vecino || null,
-        entregado_a_tercero: Boolean(r.entregado_a_tercero),
-        entrega_tercero: r.entrega_tercero_json || null,
-        tipo: r.tipo,
-        motivo: r.motivo || null,
-        motivo_label: r.motivo ? (ETIQUETAS_MOTIVO[r.motivo] || r.motivo) : null,
-        calificacion: r.calificacion !== null ? Number(r.calificacion) : null,
-        comentario: r.comentario ? sanitizarMarcaBlancaPostventa(r.comentario) : null,
-        foto_url: r.foto_url || null,
-        estado: r.estado,
-        nota_resolucion: r.nota_resolucion ? sanitizarMarcaBlancaPostventa(r.nota_resolucion) : null,
-        resuelto_por: r.resuelto_por ? sanitizarMarcaBlancaPostventa(r.resuelto_por) : null,
-        resuelto_at: r.resuelto_at || null,
-        visto_gestor_at: r.visto_gestor_at || new Date().toISOString(),
-        creado_en: r.creado_en,
-        productos: itemsMap.get(Number(r.pedido_vecino_id)) || []
-    }));
+    const items = rows.map((r) => {
+        const resp = resolverResponsablePostventa({
+            tipo: r.tipo,
+            motivo: r.motivo,
+            calificacion: r.calificacion
+        });
+        return {
+            id: Number(r.id),
+            pedido_vecino_id: Number(r.pedido_vecino_id),
+            codigo_pedido: r.codigo_pedido,
+            vecino_nombre: r.vecino_nombre || 'Cliente',
+            vecino_telefono: r.vecino_telefono || null,
+            modalidad_entrega: r.modalidad_entrega || null,
+            total_vecino: Number(r.total_vecino || 0),
+            fecha_entregado_vecino: r.fecha_entregado_vecino || null,
+            entregado_a_tercero: Boolean(r.entregado_a_tercero),
+            entrega_tercero: r.entrega_tercero_json || null,
+            tipo: r.tipo,
+            motivo: r.motivo || null,
+            motivo_label: r.motivo ? (ETIQUETAS_MOTIVO[r.motivo] || r.motivo) : null,
+            responsable_codigo: resp.codigo,
+            responsable_label: resp.etiqueta_gestor,
+            calificacion: r.calificacion !== null ? Number(r.calificacion) : null,
+            comentario: r.comentario ? sanitizarMarcaBlancaPostventa(r.comentario) : null,
+            foto_url: r.foto_url || null,
+            estado: r.estado,
+            nota_resolucion: r.nota_resolucion ? sanitizarMarcaBlancaPostventa(r.nota_resolucion) : null,
+            resuelto_por: r.resuelto_por ? sanitizarMarcaBlancaPostventa(r.resuelto_por) : null,
+            resuelto_at: r.resuelto_at || null,
+            visto_gestor_at: r.visto_gestor_at || new Date().toISOString(),
+            autoriza_publicacion: Boolean(r.autoriza_publicacion),
+            publicado_vidriera: Boolean(r.publicado_vidriera),
+            moderado_por: r.moderado_por ? sanitizarMarcaBlancaPostventa(r.moderado_por) : null,
+            moderado_at: r.moderado_at || null,
+            acuse_cliente_canal: r.acuse_cliente_canal || null,
+            acuse_cliente_estado: r.acuse_cliente_estado || null,
+            creado_en: r.creado_en,
+            productos: itemsMap.get(Number(r.pedido_vecino_id)) || []
+        };
+    });
 
     return { resumen, items };
 }
 
 async function listarBandejaPostventaAdmin(filtros = {}) {
+    await asegurarEsquemaPostventaOla1();
     const nodoId = filtros.nodo_id ? Number(filtros.nodo_id) : null;
     const estado = String(filtros.estado || '').trim().toUpperCase();
     const tipo = String(filtros.tipo || '').trim().toUpperCase();
     const soloReclamos = filtros.solo_reclamos === true || filtros.solo_reclamos === 'true' || filtros.solo_reclamos === '1';
+    const soloTaller = filtros.solo_taller === true || filtros.solo_taller === 'true' || filtros.solo_taller === '1';
 
     const params = [];
-    const where = ['1=1'];
+    const where = ['COALESCE(npv.es_simulacion, false) = false'];
 
     if (Number.isFinite(nodoId) && nodoId > 0) {
         params.push(nodoId);
@@ -661,6 +1054,9 @@ async function listarBandejaPostventaAdmin(filtros = {}) {
     }
     if (soloReclamos) {
         where.push(`(f.tipo = 'RECLAMO' OR (f.calificacion IS NOT NULL AND f.calificacion <= 3))`);
+    }
+    if (soloTaller) {
+        where.push(`f.motivo = ANY(ARRAY['CALIDAD','FALTANTE','PRODUCTO_DANADO','PRESENTACION'])`);
     }
 
     const { rows } = await db.query(
@@ -713,12 +1109,15 @@ async function listarBandejaPostventaAdmin(filtros = {}) {
     const resumenRes = await db.query(
         `SELECT
             COUNT(*)::int AS total,
-            COUNT(*) FILTER (WHERE estado <> 'RESUELTO')::int AS pendientes_total,
-            COUNT(*) FILTER (WHERE estado <> 'RESUELTO' AND (tipo = 'RECLAMO' OR (calificacion IS NOT NULL AND calificacion <= 3)))::int AS reclamos_pendientes,
-            COUNT(*) FILTER (WHERE estado = 'PENDIENTE' AND visto_lamda_at IS NULL)::int AS sin_leer_lamda,
-            COUNT(*) FILTER (WHERE tipo = 'RECLAMO')::int AS total_reclamos,
-            ROUND(AVG(calificacion) FILTER (WHERE calificacion IS NOT NULL), 2) AS promedio_calificacion
-         FROM public.nodos_postventa_feedback`
+            COUNT(*) FILTER (WHERE f.estado <> 'RESUELTO')::int AS pendientes_total,
+            COUNT(*) FILTER (WHERE f.estado <> 'RESUELTO' AND (f.tipo = 'RECLAMO' OR (f.calificacion IS NOT NULL AND f.calificacion <= 3)))::int AS reclamos_pendientes,
+            COUNT(*) FILTER (WHERE f.estado <> 'RESUELTO' AND f.motivo = ANY(ARRAY['CALIDAD','FALTANTE','PRODUCTO_DANADO','PRESENTACION']))::int AS reclamos_taller_pendientes,
+            COUNT(*) FILTER (WHERE f.estado = 'PENDIENTE' AND f.visto_lamda_at IS NULL)::int AS sin_leer_lamda,
+            COUNT(*) FILTER (WHERE f.tipo = 'RECLAMO')::int AS total_reclamos,
+            ROUND(AVG(f.calificacion) FILTER (WHERE f.calificacion IS NOT NULL), 2) AS promedio_calificacion
+         FROM public.nodos_postventa_feedback f
+         JOIN public.nodos_pedidos_vecinos npv ON npv.id = f.pedido_vecino_id
+         WHERE COALESCE(npv.es_simulacion, false) = false`
     );
 
     const porNodoRes = await db.query(
@@ -729,49 +1128,67 @@ async function listarBandejaPostventaAdmin(filtros = {}) {
             COUNT(*) FILTER (WHERE f.estado <> 'RESUELTO' AND (f.tipo = 'RECLAMO' OR (f.calificacion IS NOT NULL AND f.calificacion <= 3)))::int AS reclamos_pendientes
          FROM public.nodos_postventa_feedback f
          JOIN public.nodos_maestro nm ON nm.id = f.nodo_id
+         JOIN public.nodos_pedidos_vecinos npv ON npv.id = f.pedido_vecino_id
+         WHERE COALESCE(npv.es_simulacion, false) = false
          GROUP BY f.nodo_id, nm.nombre_marca
          ORDER BY pendientes DESC, nm.nombre_marca ASC`
     );
 
-    const items = rows.map((r) => ({
-        id: Number(r.id),
-        nodo_id: Number(r.nodo_id),
-        nodo_nombre: r.nombre_marca,
-        codigo_nodo: r.codigo_nodo,
-        nodo_slug: r.nodo_slug,
-        gestor_nombre: r.gestor_nombre || null,
-        gestor_telefono: r.gestor_telefono || null,
-        bunker_cliente_id: r.bunker_cliente_id ? Number(r.bunker_cliente_id) : null,
-        cliente_madre_bunker_id: r.cliente_madre_bunker_id ? Number(r.cliente_madre_bunker_id) : null,
-        pedido_vecino_id: Number(r.pedido_vecino_id),
-        codigo_pedido: r.codigo_pedido,
-        vecino_nombre: r.vecino_nombre || 'Comprador',
-        vecino_telefono: r.vecino_telefono || null,
-        vecino_email: r.vecino_email || null,
-        modalidad_entrega: r.modalidad_entrega || null,
-        direccion_entrega: r.direccion_entrega || null,
-        total_vecino: Number(r.total_vecino || 0),
-        fecha_entregado_vecino: r.fecha_entregado_vecino || null,
-        entregado_a_tercero: Boolean(r.entregado_a_tercero),
-        entrega_tercero: r.entrega_tercero_json || null,
-        tipo: r.tipo,
-        motivo: r.motivo || null,
-        motivo_label: r.motivo ? (ETIQUETAS_MOTIVO[r.motivo] || r.motivo) : null,
-        calificacion: r.calificacion !== null ? Number(r.calificacion) : null,
-        comentario: r.comentario || null,
-        foto_url: r.foto_url || null,
-        estado: r.estado,
-        nota_resolucion: r.nota_resolucion || null,
-        resuelto_por: r.resuelto_por || null,
-        resuelto_at: r.resuelto_at || null,
-        visto_gestor_at: r.visto_gestor_at || null,
-        visto_lamda_at: r.visto_lamda_at || new Date().toISOString(),
-        alerta_gestor_wa_enviada: Boolean(r.alerta_gestor_wa_enviada),
-        alerta_gestor_wa_estado: r.alerta_gestor_wa_estado || null,
-        alerta_gestor_wa_at: r.alerta_gestor_wa_at || null,
-        creado_en: r.creado_en,
-        productos_lamda: itemsMap.get(Number(r.pedido_vecino_id)) || []
-    }));
+    const items = rows.map((r) => {
+        const resp = resolverResponsablePostventa({
+            tipo: r.tipo,
+            motivo: r.motivo,
+            calificacion: r.calificacion
+        });
+        return {
+            id: Number(r.id),
+            nodo_id: Number(r.nodo_id),
+            nodo_nombre: r.nombre_marca,
+            codigo_nodo: r.codigo_nodo,
+            nodo_slug: r.nodo_slug,
+            gestor_nombre: r.gestor_nombre || null,
+            gestor_telefono: r.gestor_telefono || null,
+            bunker_cliente_id: r.bunker_cliente_id ? Number(r.bunker_cliente_id) : null,
+            cliente_madre_bunker_id: r.cliente_madre_bunker_id ? Number(r.cliente_madre_bunker_id) : null,
+            pedido_vecino_id: Number(r.pedido_vecino_id),
+            codigo_pedido: r.codigo_pedido,
+            vecino_nombre: r.vecino_nombre || 'Comprador',
+            vecino_telefono: r.vecino_telefono || null,
+            vecino_email: r.vecino_email || null,
+            modalidad_entrega: r.modalidad_entrega || null,
+            direccion_entrega: r.direccion_entrega || null,
+            total_vecino: Number(r.total_vecino || 0),
+            fecha_entregado_vecino: r.fecha_entregado_vecino || null,
+            entregado_a_tercero: Boolean(r.entregado_a_tercero),
+            entrega_tercero: r.entrega_tercero_json || null,
+            tipo: r.tipo,
+            motivo: r.motivo || null,
+            motivo_label: r.motivo ? (ETIQUETAS_MOTIVO[r.motivo] || r.motivo) : null,
+            responsable_codigo: resp.codigo,
+            responsable_label: resp.etiqueta_lamda,
+            calificacion: r.calificacion !== null ? Number(r.calificacion) : null,
+            comentario: r.comentario || null,
+            foto_url: r.foto_url || null,
+            estado: r.estado,
+            nota_resolucion: r.nota_resolucion || null,
+            resuelto_por: r.resuelto_por || null,
+            resuelto_at: r.resuelto_at || null,
+            visto_gestor_at: r.visto_gestor_at || null,
+            visto_lamda_at: r.visto_lamda_at || new Date().toISOString(),
+            alerta_gestor_wa_enviada: Boolean(r.alerta_gestor_wa_enviada),
+            alerta_gestor_wa_estado: r.alerta_gestor_wa_estado || null,
+            alerta_gestor_wa_at: r.alerta_gestor_wa_at || null,
+            autoriza_publicacion: Boolean(r.autoriza_publicacion),
+            publicado_vidriera: Boolean(r.publicado_vidriera),
+            moderado_por: r.moderado_por || null,
+            moderado_at: r.moderado_at || null,
+            acuse_cliente_canal: r.acuse_cliente_canal || null,
+            acuse_cliente_estado: r.acuse_cliente_estado || null,
+            acuse_cliente_at: r.acuse_cliente_at || null,
+            creado_en: r.creado_en,
+            productos_lamda: itemsMap.get(Number(r.pedido_vecino_id)) || []
+        };
+    });
 
     const resRow = resumenRes.rows[0] || {};
     return {
@@ -779,6 +1196,7 @@ async function listarBandejaPostventaAdmin(filtros = {}) {
             total: Number(resRow.total || 0),
             pendientes_total: Number(resRow.pendientes_total || 0),
             reclamos_pendientes: Number(resRow.reclamos_pendientes || 0),
+            reclamos_taller_pendientes: Number(resRow.reclamos_taller_pendientes || 0),
             sin_leer_lamda: Number(resRow.sin_leer_lamda || 0),
             total_reclamos: Number(resRow.total_reclamos || 0),
             promedio_calificacion: resRow.promedio_calificacion !== null && resRow.promedio_calificacion !== undefined
@@ -795,7 +1213,8 @@ async function listarBandejaPostventaAdmin(filtros = {}) {
     };
 }
 
-async function actualizarEstadoPostventa({ feedbackId, nodoId = null, estado, notaResolucion, actor = 'ADMIN_LAMDA', esGestor = false }) {
+async function actualizarEstadoPostventa({ feedbackId, nodoId = null, estado = null, notaResolucion, publicadoVidriera, actor = 'ADMIN_LAMDA', esGestor = false }) {
+    await asegurarEsquemaPostventaOla1();
     const idInt = Number(feedbackId);
     if (!Number.isFinite(idInt) || idInt <= 0) {
         const err = new Error('ID de feedback inválido.');
@@ -803,18 +1222,56 @@ async function actualizarEstadoPostventa({ feedbackId, nodoId = null, estado, no
         throw err;
     }
 
-    const estadoUpper = String(estado || '').trim().toUpperCase();
-    if (!ESTADOS_FEEDBACK.has(estadoUpper)) {
-        const err = new Error('Estado inválido. Valores permitidos: PENDIENTE, EN_GESTION, RESUELTO.');
+    const tieneCambioPub = publicadoVidriera !== undefined && publicadoVidriera !== null;
+    let estadoUpper = null;
+    if (estado !== undefined && estado !== null && String(estado).trim() !== '') {
+        estadoUpper = String(estado).trim().toUpperCase();
+        if (!ESTADOS_FEEDBACK.has(estadoUpper)) {
+            const err = new Error('Estado inválido. Valores permitidos: PENDIENTE, EN_GESTION, RESUELTO.');
+            err.statusCode = 400;
+            throw err;
+        }
+    } else if (!tieneCambioPub) {
+        const err = new Error('Indicá un estado o si deseás publicar u ocultar la reseña en vidriera.');
         err.statusCode = 400;
         throw err;
+    }
+
+    if (tieneCambioPub && Boolean(publicadoVidriera) === true) {
+        const chkParams = [idInt];
+        let chkNodo = '';
+        if (nodoId !== null && nodoId !== undefined) {
+            chkParams.push(Number(nodoId));
+            chkNodo = ` AND nodo_id = $2::int`;
+        }
+        const chkRes = await db.query(
+            `SELECT id, tipo, calificacion, autoriza_publicacion
+             FROM public.nodos_postventa_feedback
+             WHERE id = $1::bigint${chkNodo}
+             LIMIT 1`,
+            chkParams
+        );
+        if (chkRes.rows.length === 0) {
+            const err = new Error('No se encontró el comentario o reclamo solicitado.');
+            err.statusCode = 404;
+            throw err;
+        }
+        const fRow = chkRes.rows[0];
+        if (!fRow.autoriza_publicacion || fRow.tipo === 'RECLAMO' || (fRow.calificacion !== null && Number(fRow.calificacion) < 4)) {
+            const err = new Error('Solo se pueden publicar en la vidriera reseñas positivas (4-5★) autorizadas expresamente por el comprador.');
+            err.statusCode = 400;
+            err.code = 'PUBLICACION_NO_AUTORIZADA';
+            throw err;
+        }
     }
 
     const nota = notaResolucion !== undefined && notaResolucion !== null
         ? String(notaResolucion).trim().slice(0, 1200)
         : null;
+    const actorClean = normalizarTextoSimple(actor, 120) || (esGestor ? 'GESTOR_NODO' : 'ADMIN_LAMDA');
+    const pubVal = tieneCambioPub ? Boolean(publicadoVidriera) : null;
 
-    const params = [idInt, estadoUpper, nota, normalizarTextoSimple(actor, 120) || (esGestor ? 'GESTOR_NODO' : 'ADMIN_LAMDA')];
+    const params = [idInt, estadoUpper, nota, actorClean, pubVal];
     let nodoWhere = '';
     if (nodoId !== null && nodoId !== undefined) {
         params.push(Number(nodoId));
@@ -827,10 +1284,30 @@ async function actualizarEstadoPostventa({ feedbackId, nodoId = null, estado, no
 
     const { rows } = await db.query(
         `UPDATE public.nodos_postventa_feedback
-         SET estado = $2::varchar,
+         SET estado = COALESCE($2::varchar, estado),
              nota_resolucion = CASE WHEN $3::text IS NOT NULL THEN $3::text ELSE nota_resolucion END,
-             resuelto_por = CASE WHEN $2::varchar = 'RESUELTO' THEN $4::varchar ELSE NULL END,
-             resuelto_at = CASE WHEN $2::varchar = 'RESUELTO' THEN NOW() ELSE NULL END,
+             resuelto_por = CASE
+                 WHEN $2::varchar = 'RESUELTO' THEN $4::varchar
+                 WHEN $2::varchar IS NOT NULL THEN NULL
+                 ELSE resuelto_por
+             END,
+             resuelto_at = CASE
+                 WHEN $2::varchar = 'RESUELTO' THEN NOW()
+                 WHEN $2::varchar IS NOT NULL THEN NULL
+                 ELSE resuelto_at
+             END,
+             publicado_vidriera = CASE
+                 WHEN $5::boolean IS NOT NULL THEN $5::boolean
+                 ELSE publicado_vidriera
+             END,
+             moderado_por = CASE
+                 WHEN $5::boolean IS NOT NULL THEN $4::varchar
+                 ELSE moderado_por
+             END,
+             moderado_at = CASE
+                 WHEN $5::boolean IS NOT NULL THEN NOW()
+                 ELSE moderado_at
+             END,
              ${marcaVistoSql}
              actualizado_en = NOW()
          WHERE id = $1::bigint${nodoWhere}
@@ -854,17 +1331,31 @@ async function actualizarEstadoPostventa({ feedbackId, nodoId = null, estado, no
         nota_resolucion: esGestor && r.nota_resolucion ? sanitizarMarcaBlancaPostventa(r.nota_resolucion) : (r.nota_resolucion || null),
         resuelto_por: esGestor && r.resuelto_por ? sanitizarMarcaBlancaPostventa(r.resuelto_por) : (r.resuelto_por || null),
         resuelto_at: r.resuelto_at || null,
+        autoriza_publicacion: Boolean(r.autoriza_publicacion),
+        publicado_vidriera: Boolean(r.publicado_vidriera),
+        moderado_por: esGestor && r.moderado_por ? sanitizarMarcaBlancaPostventa(r.moderado_por) : (r.moderado_por || null),
+        moderado_at: r.moderado_at || null,
         actualizado_en: r.actualizado_en
     };
 }
 
 module.exports = {
     ETIQUETAS_MOTIVO,
+    MOTIVOS_TALLER_LAMDA,
+    MOTIVOS_GESTOR_NODO,
+    UMBRAL_RESENAS_VIDRIERA,
+    UMBRAL_PROMEDIO_VIDRIERA,
+    asegurarEsquemaPostventaOla1,
+    obtenerUltimoAcusePostventaLab,
+    resolverTipoFeedback,
+    resolverResponsablePostventa,
+    formatearNombreAnonimizadoResena,
     guardarFotoPostventaNodo,
     eliminarFotoPostventaNodoPorUrl,
     registrarFeedbackPostventa,
     listarFeedbackPublicoPorPedido,
     obtenerResumenPostventaPorNodo,
+    obtenerResenasPublicasVidriera,
     listarBandejaPostventaGestor,
     listarBandejaPostventaAdmin,
     actualizarEstadoPostventa,

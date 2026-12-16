@@ -5953,6 +5953,7 @@
         if (CSTATE.postventa.estado) qs.set('estado', CSTATE.postventa.estado);
         if (CSTATE.postventa.nodoId) qs.set('nodo_id', CSTATE.postventa.nodoId);
         if (CSTATE.postventa.soloReclamos) qs.set('solo_reclamos', 'true');
+        if (CSTATE.postventa.soloTaller) qs.set('solo_taller', 'true');
         const resp = await fetch(`/api/produccion/nodos/centro-analitica/postventa?${qs.toString()}`);
         const data = await resp.json();
         if (!resp.ok || !data.ok) throw new Error(data.error || 'Error al cargar postventa.');
@@ -5975,6 +5976,7 @@
         const qs = new URLSearchParams({ nodo_id: String(nodoId) });
         if (CSTATE.postventa.estado) qs.set('estado', CSTATE.postventa.estado);
         if (CSTATE.postventa.soloReclamos) qs.set('solo_reclamos', 'true');
+        if (CSTATE.postventa.soloTaller) qs.set('solo_taller', 'true');
         const resp = await fetch(`/api/produccion/nodos/centro-analitica/postventa?${qs.toString()}`);
         const data = await resp.json();
         if (!resp.ok || !data.ok) throw new Error(data.error || 'Error cargando postventa.');
@@ -5997,7 +5999,7 @@
           <div class="kpi-box" style="${Number(r.reclamos_pendientes || 0) > 0 ? 'border-color:#fca5a5; background:#fef2f2;' : ''}">
             <div class="kpi-label">Reclamos abiertos</div>
             <div class="kpi-val" style="color:#b91c1c;">${Number(r.reclamos_pendientes || 0)}</div>
-            <div class="kpi-sub">Total reclamos históricos: ${Number(r.total_reclamos || 0)}</div>
+            <div class="kpi-sub">Taller LAMDA: ${Number(r.reclamos_taller_pendientes || 0)} · Hist.: ${Number(r.total_reclamos || 0)}</div>
           </div>
           <div class="kpi-box">
             <div class="kpi-label">Casos pendientes</div>
@@ -6031,6 +6033,10 @@
                 <input type="checkbox" ${CSTATE.postventa.soloReclamos ? 'checked' : ''} onchange="CSTATE.postventa.soloReclamos=this.checked; ${recargarFn};" />
                 Solo reclamos / ≤3★
               </label>
+              <label style="display:inline-flex; align-items:center; gap:5px; font-size:0.8rem; font-weight:700; cursor:pointer;">
+                <input type="checkbox" ${CSTATE.postventa.soloTaller ? 'checked' : ''} onchange="CSTATE.postventa.soloTaller=this.checked; ${recargarFn};" />
+                🏭 Solo Taller LAMDA
+              </label>
             </div>
             <button type="button" class="btn" onclick="${recargarFn}">🔄 Actualizar</button>
           </div>
@@ -6041,6 +6047,8 @@
             ? `<div class="panel-card" style="padding:20px; text-align:center; color:var(--muted);">No hay opiniones ni reclamos para este filtro.</div>`
             : items.map(it => {
                 const esReclamo = it.tipo === 'RECLAMO' || (it.calificacion !== null && Number(it.calificacion) <= 3);
+                const esTaller = it.responsable_codigo === 'TALLER_LAMDA';
+                const esGestorResp = it.responsable_codigo === 'GESTOR_NODO';
                 return `
                   <div class="panel-card" data-testid="admin-postventa-card-${it.id}" style="border-left:4px solid ${esReclamo ? '#dc2626' : '#16a34a'};">
                     <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
@@ -6050,10 +6058,13 @@
                           ${esc(it.tipo)}${it.calificacion ? ` · ${'★'.repeat(Number(it.calificacion))}` : ''}
                         </span>
                         ${it.motivo_label ? `<span class="badge-pill" style="background:#fef3c7; color:#92400e;">${esc(it.motivo_label)}</span>` : ''}
+                        ${esReclamo ? `<span class="badge-pill" style="background:${esTaller ? '#fee2e2' : (esGestorResp ? '#e0f2fe' : '#f1f5f9')}; color:${esTaller ? '#991b1b' : (esGestorResp ? '#0369a1' : '#334155')}; font-weight:800;">${esTaller ? '🏭 Taller / Depósito LAMDA' : (esGestorResp ? '🏘️ Gestor del Nodo' : esc(it.responsable_label || 'Revisión conjunta'))}</span>` : ''}
+                        ${it.publicado_vidriera ? `<span class="badge-pill" style="background:#e0f2fe; color:#0369a1; font-weight:800;">🌐 En vidriera</span>` : ''}
                         <strong style="margin-left:6px;">#${esc(it.codigo_pedido)}</strong> · ${esc(it.vecino_nombre)}${it.vecino_telefono ? ` (${esc(it.vecino_telefono)})` : ''}
                       </div>
                       <div style="font-size:0.75rem; color:var(--muted);">
                         ${fmtFechaHora(it.creado_en)} ·
+                        Acuse: <strong>${esc(it.acuse_cliente_estado || 'N/A')}</strong> ·
                         WA Gestor: <strong>${esc(it.alerta_gestor_wa_estado || (esReclamo ? 'PENDIENTE' : 'N/A'))}</strong> ·
                         Gestor vio: <strong>${it.visto_gestor_at ? 'Sí' : 'No'}</strong>
                       </div>
