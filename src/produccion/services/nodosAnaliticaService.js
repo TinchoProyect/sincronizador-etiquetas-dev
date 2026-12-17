@@ -3134,7 +3134,9 @@ function formatearMontoEnteroAr(n) {
 
 /**
  * Resumen Diario Determinista de Actividad para el Panel del Gestor (`nodo-panel-gestor.html`).
- * Excluye estrictamente tráfico interno (`LAMDA_SUPERADMIN`, `NODO_GESTOR`), bots y simulaciones.
+ * Excluye estrictamente tráfico interno (`LAMDA_SUPERADMIN`, `NODO_GESTOR`), bots (`es_ia_bot = true`, `rol_trafico = 'BOT'`), IPs y user-agents.
+ * Los registros `es_simulacion = true` (y códigos `SIM-NB-...`) se incluyen ÚNICAMENTE cuando `nodo.modo_prueba === true`;
+ * cuando la tienda está en vivo (`modo_prueba = false`), permanecen siempre excluidos.
  * Nunca expone IPs ni user-agents; solo resuelve nombres de `nodos_vecinos` propios del nodo.
  */
 async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
@@ -3165,6 +3167,7 @@ async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
         throw err;
     }
 
+    const incluirSimulacion = Boolean(nodo.modo_prueba);
     const mostrarComoLlegar = Boolean(nodo.permitir_retiro_nodo);
     const diasCalRes = await db.query(
         `SELECT
@@ -3191,8 +3194,9 @@ async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
             `SELECT id, nombre_completo, telefono_normalizado
              FROM public.nodos_vecinos
              WHERE nodo_id = $1::int
-               AND COALESCE(es_simulacion, false) = false`,
-            [nodoId]
+               AND ($2::boolean = true OR COALESCE(es_simulacion, false) = false)
+             ORDER BY COALESCE(es_simulacion, false) ASC, id ASC`,
+            [nodoId, incluirSimulacion]
         ),
         db.query(
             `SELECT
@@ -3225,12 +3229,12 @@ async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
                AND (e.created_at AT TIME ZONE 'America/Argentina/Buenos_Aires')::date >= $2::date
                AND e.es_admin_gestor = false
                AND e.es_ia_bot = false
-               AND COALESCE(e.es_simulacion, false) = false
+               AND ($3::boolean = true OR COALESCE(e.es_simulacion, false) = false)
                AND COALESCE(NULLIF(UPPER(TRIM(e.rol_trafico)), ''), 'CLIENTE') = 'CLIENTE'
                AND COALESCE(v.es_admin_gestor, false) = false
                AND COALESCE(NULLIF(UPPER(TRIM(v.rol_trafico)), ''), 'CLIENTE') = 'CLIENTE'
              ORDER BY e.created_at ASC, e.id ASC`,
-            [nodoId, desdeIso]
+            [nodoId, desdeIso, incluirSimulacion]
         ),
         db.query(
             `SELECT
@@ -3246,12 +3250,12 @@ async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
                 EXTRACT(HOUR FROM p.created_at AT TIME ZONE 'America/Argentina/Buenos_Aires')::int AS hora_num
              FROM public.nodos_pedidos_vecinos p
              WHERE p.nodo_id = $1::int
-               AND COALESCE(p.es_simulacion, false) = false
+               AND ($3::boolean = true OR COALESCE(p.es_simulacion, false) = false)
                AND COALESCE(p.estado_operativo, '') NOT ILIKE '%ANULAD%'
                AND COALESCE(p.estado_operativo, '') NOT ILIKE '%CANCELAD%'
                AND (p.created_at AT TIME ZONE 'America/Argentina/Buenos_Aires')::date >= $2::date
              ORDER BY p.created_at ASC, p.id ASC`,
-            [nodoId, desdeIso]
+            [nodoId, desdeIso, incluirSimulacion]
         ),
         db.query(
             `SELECT
@@ -3270,7 +3274,7 @@ async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
              LEFT JOIN public.nodos_tienda_visitantes v ON v.visitor_id = c.visitor_id
              WHERE c.nodo_id = $1::int
                AND c.es_admin_gestor = false
-               AND COALESCE(c.es_simulacion, false) = false
+               AND ($3::boolean = true OR COALESCE(c.es_simulacion, false) = false)
                AND COALESCE(NULLIF(UPPER(TRIM(c.rol_trafico)), ''), 'CLIENTE') = 'CLIENTE'
                AND COALESCE(v.es_admin_gestor, false) = false
                AND COALESCE(NULLIF(UPPER(TRIM(v.rol_trafico)), ''), 'CLIENTE') = 'CLIENTE'
@@ -3278,7 +3282,7 @@ async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
                AND c.unidades > 0
                AND (c.actualizado_at AT TIME ZONE 'America/Argentina/Buenos_Aires')::date >= $2::date
              ORDER BY c.actualizado_at DESC`,
-            [nodoId, desdeIso]
+            [nodoId, desdeIso, incluirSimulacion]
         ),
         db.query(
             `SELECT
@@ -3303,8 +3307,8 @@ async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
         vecinoById.set(vid, nv);
         const t = normalizarTelefonoSimple(nv.telefono_normalizado);
         if (t) {
-            vecinoByTel.set(t, nv);
-            if (t.length >= 8) vecinoByTel8.set(t.slice(-8), nv);
+            if (!vecinoByTel.has(t)) vecinoByTel.set(t, nv);
+            if (t.length >= 8 && !vecinoByTel8.has(t.slice(-8))) vecinoByTel8.set(t.slice(-8), nv);
         }
     }
 
@@ -3805,6 +3809,7 @@ async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
             slug: nodo.slug,
             nombre_marca: nodo.nombre_marca,
             modo_prueba: Boolean(nodo.modo_prueba),
+            incluye_simulacion: incluirSimulacion,
             permitir_retiro_nodo: Boolean(nodo.permitir_retiro_nodo),
             mostrar_como_llegar: mostrarComoLlegar
         },

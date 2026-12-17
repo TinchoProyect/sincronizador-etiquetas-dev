@@ -20,7 +20,9 @@
  *  4. Nodo con retiro físico (Ágape `id=41`, `permitir_retiro_nodo=true`):
  *     - `📍 Cómo llegar` y `📲 Acceso directo` VISIBLES con incremento exacto (+1 cada uno).
  *  5. Nodo en `modo_prueba = true` (Pulpha `id=23`, restaurado en `finally`):
- *     - Tarjeta en portada visible, banner `[data-testid="act-banner-modo-prueba"]` visible, eventos/pedidos `es_simulacion=true` suman +0.
+ *     - Tarjeta en portada visible con métricas de ensayo, banner `[data-testid="act-banner-modo-prueba"]` con nuevo texto,
+ *       eventos/carritos/pedidos `es_simulacion=true` (incluyendo códigos `SIM-NB-...`) SÍ se contabilizan,
+ *       mientras `LAMDA_SUPERADMIN`, `NODO_GESTOR`, `BOT` y pedidos `CANCELADO` siguen excluidos.
  *  6. 0 console.error, 0 pageerror, 0 HTTP >= 400 locales y 0 overflow horizontal en 390x844 y 1280x800.
  */
 
@@ -148,6 +150,18 @@ async function run() {
     assert.strictEqual(ofertaParaisoRes.rows.length, 1, 'Paraíso debe tener al menos 1 oferta publicada');
     const ofertaParaiso = ofertaParaisoRes.rows[0];
     const origNombreVidriera = ofertaParaiso.nombre_vidriera_personalizado;
+    const ofertaPulphaRes = await db.query(
+        `SELECT nog.id, nac.sku_nodo,
+                COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, nac.nombre_publico) AS nombre_oficial
+         FROM public.nodos_ofertas_gestor nog
+         JOIN public.nodos_articulos_catalogo nac ON nac.id = nog.articulo_catalogo_id
+         LEFT JOIN public.bunker_articulos ba ON UPPER(ba.articulo_id) = UPPER(nac.sku_nodo)
+         WHERE nog.nodo_id = 23
+         ORDER BY nog.publicado_tienda DESC, nog.id ASC
+         LIMIT 1`
+    );
+    assert.strictEqual(ofertaPulphaRes.rows.length, 1, 'Pulpha debe tener al menos 1 oferta para pruebas');
+    const ofertaPulpha = ofertaPulphaRes.rows[0];
     const origPulphaModoPrueba = Boolean(nodoPulpha.modo_prueba);
 
     const baseline = await capturarBaselineTablas();
@@ -242,7 +256,6 @@ async function run() {
         };
         const preParaiso = await fetchActApi(nodoParaiso, 14);
         const preAgape = await fetchActApi(nodoAgape, 7);
-        const prePulpha = await fetchActApi(nodoPulpha, 7);
 
         // =====================================================================
         // CASO 3: Semilla controlada en Paraíso (`id=1`, sin retiro, modo_prueba=false)
@@ -341,19 +354,32 @@ async function run() {
         await insEv({ vid: vidAnon2, sess: 's_pc', disp: 'PC', tipo: 'carrito_agregar', ofertaId: ofertaParaiso.id, sku: ofertaParaiso.sku_nodo, prod: ofertaParaiso.nombre_oficial, offsetSql: "INTERVAL '2 minutes'" });
         await insEv({ vid: vidAnon2, sess: 's_pc', disp: 'PC', tipo: 'mapa_como_llegar_clic', offsetSql: "INTERVAL '1 minute'" });
 
-        // Carrito real sin cerrar + carrito admin excluido
+        // Carrito real sin cerrar + carrito admin excluido + carrito y pedido simulado excluidos en Paraíso (modo_prueba=false)
         await db.query(
             `INSERT INTO public.nodos_tienda_carritos_activos
                (visitor_id, nodo_id, rol_trafico, es_admin_gestor, es_simulacion, estado, unidades, subtotal, ultimo_paso_checkout, items_json, abierto_at, actualizado_at)
              VALUES
-               ($1, 1, 'CLIENTE', false, false, 'ABANDONADO', 1, 19500, 'datos_entrega', $3::jsonb, NOW(), NOW()),
-               ($2, 1, 'LAMDA_SUPERADMIN', true, false, 'EN_TIENDA', 3, 88888, 'pago', $3::jsonb, NOW(), NOW())`,
+               ($1, 1, 'CLIENTE', false, false, 'ABANDONADO', 1, 19500, 'datos_entrega', $4::jsonb, NOW(), NOW()),
+               ($2, 1, 'LAMDA_SUPERADMIN', true, false, 'EN_TIENDA', 3, 88888, 'pago', $4::jsonb, NOW(), NOW()),
+               ($3, 1, 'CLIENTE', false, true, 'ABANDONADO', 2, 55555, 'entrega', $4::jsonb, NOW(), NOW())`,
             [
                 vidAnon2,
                 vidSuper,
+                vidSim,
                 JSON.stringify([{ oferta_id: ofertaParaiso.id, sku: ofertaParaiso.sku_nodo, nombre: ofertaParaiso.nombre_oficial, cantidad: 1, subtotal: 19500 }])
             ]
         );
+
+        const pedSimParaisoIns = await db.query(
+            `INSERT INTO public.nodos_pedidos_vecinos
+               (codigo_pedido, nodo_id, vecino_id, vecino_nombre, vecino_telefono, fecha_entrega_label,
+                modalidad_entrega, medio_pago, estado_pago, estado_operativo, subtotal_productos_vecino, total_vecino, ganancia_total_gestor, es_simulacion, created_at)
+             VALUES ($1, 1, $2, 'Simulado QA Paraiso', '2210000001', 'Jueves QA', 'ENVIO_BARRIAL', 'TRANSFERENCIA',
+                     'PENDIENTE_TRANSFERENCIA', 'CONFIRMADO_VECINO', 77777, 77777, 5000, true, NOW())
+             RETURNING id`,
+            [`SIM-NB-QAP-${tsTag}`, vecId]
+        );
+        pedidoIdsLimpiar.push(Number(pedSimParaisoIns.rows[0].id));
 
         // Ruido que NO debe sumar nada
         await insEv({ vid: vidSuper, admin: true, rol: 'LAMDA_SUPERADMIN', tipo: 'vista_tienda' });
@@ -361,9 +387,11 @@ async function run() {
         await insEv({ vid: vidGestor, admin: true, rol: 'NODO_GESTOR', tipo: 'vista_tienda' });
         await insEv({ vid: vidBot, bot: true, rol: 'BOT', tipo: 'vista_tienda' });
         await insEv({ vid: vidSim, sim: true, rol: 'CLIENTE', tipo: 'vista_tienda' });
-        await insEv({ vid: vidSim, sim: true, rol: 'CLIENTE', tipo: 'pedido_confirmado', codPed: `SIM-${tsTag}` });
+        await insEv({ vid: vidSim, sim: true, rol: 'CLIENTE', tipo: 'pedido_confirmado', codPed: `SIM-NB-QAP-${tsTag}` });
 
         const postParaiso = await fetchActApi(nodoParaiso, 14);
+        assert.strictEqual(postParaiso.nodo.modo_prueba, false, 'Paraíso debe tener modo_prueba=false');
+        assert.strictEqual(postParaiso.nodo.incluye_simulacion, false, 'Paraíso no debe incluir simulaciones');
         assert.strictEqual(postParaiso.nodo.mostrar_como_llegar, false, 'Paraíso no debe exponer mostrar_como_llegar');
         assert.strictEqual(postParaiso.dias.length, 14, 'En 14d debe devolver exactamente 14 días');
         const postParaiso7 = await fetchActApi(nodoParaiso, 7);
@@ -432,27 +460,117 @@ async function run() {
         assert.strictEqual(postAgape.resumen_periodo.como_llegar_clics - preAgape.resumen_periodo.como_llegar_clics, 1);
         assert.strictEqual(postAgape.resumen_periodo.pwa_instaladas - preAgape.resumen_periodo.pwa_instaladas, 1);
 
-        // Pulpha en modo_prueba = true con evento y pedido simulado -> +0
+        // Pulpha en modo_prueba = true: testers invitados (es_simulacion=true) SÍ suman; admin/gestor/bot/cancelados siguen excluidos
         await db.query(`UPDATE public.nodos_maestro SET modo_prueba = true WHERE id = 23`);
-        const vidPul = `qa_act_pul_${tsTag}`;
-        visitorIdsLimpiar.push(vidPul);
+        const prePulphaPrueba = await fetchActApi(nodoPulpha, 7);
+        assert.strictEqual(prePulphaPrueba.nodo.modo_prueba, true);
+        assert.strictEqual(prePulphaPrueba.nodo.incluye_simulacion, true);
+
+        const vidPulReg = `qa_act_pul_reg_${tsTag}`;
+        const vidPulAnon = `qa_act_pul_anon_${tsTag}`;
+        const vidPulSup = `qa_act_pul_sup_${tsTag}`;
+        const vidPulGest = `qa_act_pul_gest_${tsTag}`;
+        const vidPulBot = `qa_act_pul_bot_${tsTag}`;
+        visitorIdsLimpiar.push(vidPulReg, vidPulAnon, vidPulSup, vidPulGest, vidPulBot);
+
+        const vecPulIns = await db.query(
+            `INSERT INTO public.nodos_vecinos (nodo_id, nombre_completo, telefono_whatsapp, telefono_normalizado, activo, es_simulacion)
+             VALUES (23, 'Tester Pulpha Invitado', '5492218887766', '2218887766', true, true)
+             RETURNING id`
+        );
+        const vecPulId = Number(vecPulIns.rows[0].id);
+        vecinoIdsLimpiar.push(vecPulId);
+
+        const codPulOk = `SIM-NB-QA-${tsTag}`;
+        const codPulCancel = `SIM-NB-ANUL-${tsTag}`;
+        const pedPulOkIns = await db.query(
+            `INSERT INTO public.nodos_pedidos_vecinos
+               (codigo_pedido, nodo_id, vecino_id, vecino_nombre, vecino_telefono, fecha_entrega_label,
+                modalidad_entrega, medio_pago, estado_pago, estado_operativo, subtotal_productos_vecino, total_vecino, ganancia_total_gestor, es_simulacion, created_at)
+             VALUES
+               ($1, 23, $3, 'Tester Pulpha Invitado', '2218887766', 'Viernes QA', 'RETIRO_NODO', 'TRANSFERENCIA',
+                'PENDIENTE_TRANSFERENCIA', 'CONFIRMADO_VECINO', 12300, 12300, 2100, true, NOW()),
+               ($2, 23, $3, 'Tester Pulpha Invitado', '2218887766', 'Viernes QA', 'RETIRO_NODO', 'TRANSFERENCIA',
+                'ANULADO', 'CANCELADO', 66000, 66000, 4000, true, NOW())
+             RETURNING id`,
+            [codPulOk, codPulCancel, vecPulId]
+        );
+        pedPulOkIns.rows.forEach(r => pedidoIdsLimpiar.push(Number(r.id)));
+
         await db.query(
-            `INSERT INTO public.nodos_tienda_visitantes (visitor_id, primer_nodo_id, ultimo_nodo_id, es_admin_gestor, rol_trafico, es_simulacion)
-             VALUES ($1, 23, 23, false, 'CLIENTE', true)`,
-            [vidPul]
+            `INSERT INTO public.nodos_tienda_visitantes
+               (visitor_id, primer_nodo_id, ultimo_nodo_id, vecino_id, vecino_nombre, vecino_telefono, telefono_normalizado,
+                es_admin_gestor, rol_trafico, dispositivo_modo, sistema_operativo, es_simulacion)
+             VALUES
+               ($1, 23, 23, $6, 'Tester Pulpha Invitado', '2218887766', '2218887766', false, 'CLIENTE', 'Celular', 'Android', true),
+               ($2, 23, 23, NULL, NULL, NULL, NULL, false, 'CLIENTE', 'Celular', 'Android', true),
+               ($3, 23, 23, NULL, NULL, NULL, NULL, true, 'LAMDA_SUPERADMIN', 'Celular', 'Android', true),
+               ($4, 23, 23, NULL, NULL, NULL, NULL, true, 'NODO_GESTOR', 'Celular', 'Android', true),
+               ($5, 23, 23, NULL, NULL, NULL, NULL, false, 'BOT', 'Bot/IA', 'Bot', true)`,
+            [vidPulReg, vidPulAnon, vidPulSup, vidPulGest, vidPulBot, vecPulId]
         );
-        const evPul = await db.query(
-            `INSERT INTO public.nodos_tienda_eventos (created_at, nodo_id, nodo_slug, visitor_id, tipo_evento, es_admin_gestor, es_ia_bot, es_simulacion, rol_trafico)
-             VALUES (NOW(), 23, 'pulpha', $1, 'vista_tienda', false, false, true, 'CLIENTE') RETURNING id`,
-            [vidPul]
+
+        const insEvPul = async ({ vid, sess = 'sp1', vecinoId = null, tipo, admin = false, rol = 'CLIENTE', bot = false, term = null, ofertaId = null, sku = null, prod = null, codPed = null }) => {
+            const r = await db.query(
+                `INSERT INTO public.nodos_tienda_eventos
+                   (created_at, nodo_id, nodo_slug, visitor_id, session_id, vecino_id, tipo_evento,
+                    es_admin_gestor, es_ia_bot, es_simulacion, rol_trafico, dispositivo_modo,
+                    termino_busqueda, oferta_id, sku_nodo, producto_nombre, codigo_pedido, ip_origen, user_agent)
+                 VALUES (NOW(), 23, 'pulpha', $1, $2, $3, $4, $5, $6, true, $7, 'Celular', $8, $9, $10, $11, $12, '190.0.0.2', 'QA-Pulpha-Agent')
+                 RETURNING id`,
+                [vid, sess, vecinoId, tipo, admin, bot, rol, term, ofertaId, sku, prod, codPed]
+            );
+            eventoIdsLimpiar.push(Number(r.rows[0].id));
+        };
+
+        await insEvPul({ vid: vidPulReg, vecinoId: vecPulId, tipo: 'vista_tienda' });
+        await insEvPul({ vid: vidPulReg, vecinoId: vecPulId, tipo: 'vista_producto', ofertaId: ofertaPulpha.id, sku: ofertaPulpha.sku_nodo, prod: ofertaPulpha.nombre_oficial });
+        await insEvPul({ vid: vidPulReg, vecinoId: vecPulId, tipo: 'busqueda_lupa', term: 'qapulpha' });
+        await insEvPul({ vid: vidPulReg, vecinoId: vecPulId, tipo: 'carrito_agregar', ofertaId: ofertaPulpha.id, sku: ofertaPulpha.sku_nodo, prod: ofertaPulpha.nombre_oficial });
+        await insEvPul({ vid: vidPulReg, vecinoId: vecPulId, tipo: 'pedido_confirmado', codPed: codPulOk });
+
+        await insEvPul({ vid: vidPulAnon, tipo: 'vista_tienda' });
+        await insEvPul({ vid: vidPulAnon, tipo: 'carrito_agregar', ofertaId: ofertaPulpha.id, sku: ofertaPulpha.sku_nodo, prod: ofertaPulpha.nombre_oficial });
+
+        await insEvPul({ vid: vidPulSup, admin: true, rol: 'LAMDA_SUPERADMIN', tipo: 'vista_tienda' });
+        await insEvPul({ vid: vidPulSup, admin: true, rol: 'LAMDA_SUPERADMIN', tipo: 'busqueda_lupa', term: 'ruidopulphaadmin' });
+        await insEvPul({ vid: vidPulGest, admin: true, rol: 'NODO_GESTOR', tipo: 'vista_tienda' });
+        await insEvPul({ vid: vidPulBot, bot: true, rol: 'BOT', tipo: 'vista_tienda' });
+
+        await db.query(
+            `INSERT INTO public.nodos_tienda_carritos_activos
+               (visitor_id, nodo_id, rol_trafico, es_admin_gestor, es_simulacion, estado, unidades, subtotal, ultimo_paso_checkout, items_json, abierto_at, actualizado_at)
+             VALUES
+               ($1, 23, 'CLIENTE', false, true, 'ABANDONADO', 2, 8400, 'pago', $3::jsonb, NOW(), NOW()),
+               ($2, 23, 'LAMDA_SUPERADMIN', true, true, 'EN_TIENDA', 1, 44444, 'pago', $3::jsonb, NOW(), NOW())`,
+            [
+                vidPulAnon,
+                vidPulSup,
+                JSON.stringify([{ oferta_id: ofertaPulpha.id, sku: ofertaPulpha.sku_nodo, nombre: ofertaPulpha.nombre_oficial, cantidad: 2, subtotal: 8400 }])
+            ]
         );
-        evPul.rows.forEach(r => eventoIdsLimpiar.push(Number(r.id)));
 
         const postPulpha = await fetchActApi(nodoPulpha, 7);
         assert.strictEqual(postPulpha.nodo.modo_prueba, true);
-        assert.strictEqual(postPulpha.resumen_periodo.personas_unicas, prePulpha.resumen_periodo.personas_unicas, 'Simulaciones no deben sumar personas');
-        assert.strictEqual(postPulpha.resumen_periodo.pedidos_confirmados, prePulpha.resumen_periodo.pedidos_confirmados, 'Simulaciones no deben sumar pedidos');
-        console.log('✅ Caso 4: Ágape (Cómo llegar + PWA) y Pulpha (modo_prueba=true excluye simulaciones) OK.');
+        assert.strictEqual(postPulpha.nodo.incluye_simulacion, true);
+        assert.strictEqual(postPulpha.resumen_periodo.personas_unicas - prePulphaPrueba.resumen_periodo.personas_unicas, 2, 'En modo_prueba=true deben sumar los 2 testers simulados');
+        assert.strictEqual(postPulpha.resumen_periodo.clientes_registrados_unicos - prePulphaPrueba.resumen_periodo.clientes_registrados_unicos, 1, 'Debe sumar +1 tester registrado');
+        assert.strictEqual(postPulpha.resumen_periodo.publico_general_unico - prePulphaPrueba.resumen_periodo.publico_general_unico, 1, 'Debe sumar +1 tester anónimo');
+        assert.strictEqual(postPulpha.resumen_periodo.vistas_producto - prePulphaPrueba.resumen_periodo.vistas_producto, 1, 'Debe sumar +1 vista de producto de prueba');
+        assert.strictEqual(postPulpha.resumen_periodo.busquedas_reales - prePulphaPrueba.resumen_periodo.busquedas_reales, 1, 'Debe sumar +1 búsqueda real de prueba');
+        assert.strictEqual(postPulpha.resumen_periodo.personas_con_carrito - prePulphaPrueba.resumen_periodo.personas_con_carrito, 2, 'Debe sumar +2 personas con carrito de prueba');
+        assert.strictEqual(postPulpha.resumen_periodo.carritos_sin_cerrar_count - prePulphaPrueba.resumen_periodo.carritos_sin_cerrar_count, 1, 'Debe sumar +1 carrito sin cerrar de prueba (excluyendo admin)');
+        assert.strictEqual(postPulpha.resumen_periodo.carritos_sin_cerrar_monto - prePulphaPrueba.resumen_periodo.carritos_sin_cerrar_monto, 8400, 'Debe sumar +8400 en carritos sin cerrar de prueba');
+        assert.strictEqual(postPulpha.resumen_periodo.pedidos_confirmados - prePulphaPrueba.resumen_periodo.pedidos_confirmados, 1, 'Debe sumar +1 pedido SIM-NB válido (excluye CANCELADO)');
+        assert.strictEqual(postPulpha.resumen_periodo.monto_pedidos - prePulphaPrueba.resumen_periodo.monto_pedidos, 12300, 'Debe sumar +12300 del pedido SIM-NB válido');
+
+        const pulphaHoyBusq = (postPulpha.hoy?.top_busquedas || []).map(b => b.termino);
+        assert.ok(pulphaHoyBusq.includes('qapulpha'), 'Debe aparecer búsqueda qapulpha en modo prueba');
+        const pulphaJsonStr = JSON.stringify(postPulpha);
+        assert.ok(!pulphaJsonStr.includes('ruidopulphaadmin'), 'Admin/gestor sigue excluido aunque modo_prueba=true');
+        assert.ok(!pulphaJsonStr.includes('44444'), 'Carrito admin sigue excluido aunque modo_prueba=true');
+        assert.ok(!pulphaJsonStr.includes(codPulCancel), 'Pedido CANCELADO sigue excluido aunque modo_prueba=true');
+        console.log('✅ Caso 4: Ágape (Cómo llegar + PWA) y Pulpha (modo_prueba=true incluye simulaciones y excluye ruido interno) OK.');
 
         // =====================================================================
         // CASO 5: UI Headless Chromium (`390x844` y `1280x800`) en Panel Gestor
@@ -547,7 +665,7 @@ async function run() {
         await ctxA.close();
         console.log('✅ Caso 5B: UI Panel Gestor Ágape (Cómo llegar + Acceso directo visibles) OK.');
 
-        // 5C. Pulpha (modo_prueba=true -> tarjeta visible en portada + banner Modo Prueba en #actividad)
+        // 5C. Pulpha (modo_prueba=true -> tarjeta en portada con conteos de ensayo + banner actualizado + KPIs en #actividad)
         const ctxM = await browser.createBrowserContext();
         const pageM = await ctxM.newPage();
         conectarListenersPagina(pageM, PROD_URL, consoleErrors, pageErrors, httpErrors);
@@ -555,14 +673,46 @@ async function run() {
         await pageM.setViewport({ width: 390, height: 844 });
         await pageM.goto(`${PROD_URL}/gestor/pulpha?t=${encodeURIComponent(nodoPulpha.gestor_token)}`, { waitUntil: 'networkidle2' });
         await pageM.waitForSelector('[data-testid="gestor-card-actividad"]', { timeout: 15000 });
+        await pageM.waitForFunction(
+            (espBadge) => (document.querySelector('[data-testid="badge-gestor-actividad"]')?.innerText || '').includes(espBadge),
+            { timeout: 10000 },
+            `Hoy: ${postPulpha.hoy.personas_unicas} pers.`
+        );
         await verificarSinOverflow(pageM, 'gestor/pulpha portada modo_prueba 390x844');
+
+        const portadaPulpha = await pageM.evaluate(() => ({
+            cardTxt: document.querySelector('[data-testid="gestor-card-actividad"]')?.innerText || '',
+            badgeTxt: document.querySelector('[data-testid="badge-gestor-actividad"]')?.innerText || ''
+        }));
+        assert.ok(portadaPulpha.badgeTxt.includes(`Hoy: ${postPulpha.hoy.personas_unicas} pers.`), `Badge portada Pulpha inesperado: ${portadaPulpha.badgeTxt}`);
+        assert.ok(portadaPulpha.cardTxt.includes('1 pedido') && portadaPulpha.cardTxt.includes('12.300'), `Portada Pulpha debe mostrar pedidos/monto de prueba: ${portadaPulpha.cardTxt}`);
+        assert.ok(!portadaPulpha.cardTxt.includes('Las simulaciones no se suman'), 'Portada Pulpha no debe mostrar leyenda vieja');
+
         await pageM.click('[data-testid="gestor-card-actividad"]');
         await pageM.waitForSelector('[data-testid="act-banner-modo-prueba"]', { timeout: 10000 });
+        await pageM.waitForSelector('[data-testid="act-kpi-grid"]', { timeout: 10000 });
         await verificarSinOverflow(pageM, 'gestor/pulpha #actividad modo_prueba 390x844');
-        const bannerTxt = await pageM.$eval('[data-testid="act-banner-modo-prueba"]', el => el.innerText || '');
-        assert.ok(bannerTxt.includes('Tienda en Modo Prueba'), 'Debe mostrar el banner de Modo Prueba');
+
+        const pulphaActDom = await pageM.evaluate(() => ({
+            bannerTxt: document.querySelector('[data-testid="act-banner-modo-prueba"]')?.innerText || '',
+            kpiPers: document.querySelector('[data-testid="act-kpi-personas"] .act-kpi-val')?.innerText || '',
+            kpiCarts: document.querySelector('[data-testid="act-kpi-carritos"] .act-kpi-val')?.innerText || '',
+            kpiPeds: document.querySelector('[data-testid="act-kpi-pedidos"] .act-kpi-val')?.innerText || '',
+            bodyTxt: document.body.innerText || ''
+        }));
+        assert.ok(
+            pulphaActDom.bannerTxt.includes('estás viendo en vivo las visitas, carritos y pedidos de ensayo para probar cómo responde tu tablero. Al salir a la venta real, estos datos de prueba se limpian automáticamente.'),
+            `Banner Modo Prueba no coincide: ${pulphaActDom.bannerTxt}`
+        );
+        assert.strictEqual(Number(pulphaActDom.kpiPers), postPulpha.resumen_periodo.personas_unicas);
+        assert.strictEqual(Number(pulphaActDom.kpiCarts), postPulpha.resumen_periodo.personas_con_carrito);
+        assert.strictEqual(Number(pulphaActDom.kpiPeds), postPulpha.resumen_periodo.pedidos_confirmados);
+        assert.ok(pulphaActDom.bodyTxt.includes('Tester Pulpha Invitado'), 'Debe renderizar al tester invitado de prueba');
+        assert.ok(pulphaActDom.bodyTxt.includes(codPulOk), 'Debe renderizar el pedido SIM-NB en el detalle del día');
+        assert.ok(pulphaActDom.bodyTxt.includes('qapulpha'), 'Debe renderizar la búsqueda qapulpha');
+        assert.ok(!pulphaActDom.bodyTxt.includes('ruidopulphaadmin'), 'No debe renderizar búsquedas de admin');
         await ctxM.close();
-        console.log('✅ Caso 5C: UI Panel Gestor Pulpha (Modo Prueba tarjeta + banner) OK.');
+        console.log('✅ Caso 5C: UI Panel Gestor Pulpha (Modo Prueba contabiliza ensayos en portada y #actividad + nuevo banner) OK.');
 
         assert.deepStrictEqual(consoleErrors, [], `console.error inesperados: ${consoleErrors.join(' | ')}`);
         assert.deepStrictEqual(pageErrors, [], `pageerror inesperados: ${pageErrors.join(' | ')}`);

@@ -4650,7 +4650,7 @@
                   <div class="gdrawer-item-title">Actividad de mi tienda</div>
                   <div class="gdrawer-item-sub">${(() => {
                     const actM = GSTATE.actividadDiaria;
-                    if (!actM) return 'Visitas reales, intereses y pedidos por día';
+                    if (!actM) return Boolean(GSTATE.nodo?.modo_prueba) ? 'Visitas, carritos y pedidos de ensayo por día' : 'Visitas reales, intereses y pedidos por día';
                     const hoyM = Number(actM.hoy?.personas_unicas || 0);
                     const resM = Number(actM.resumen_periodo?.personas_unicas || 0);
                     return hoyM > 0 ? `Hoy: ${hoyM} pers. · ${actM.periodo?.dias || 7}d: ${resM} pers.` : `Hoy: 0 · Últimos ${actM.periodo?.dias || 7}d: ${resM} pers.`;
@@ -5277,34 +5277,33 @@
           const resPeds = Number(resPer?.pedidos_confirmados || 0);
           const resMonto = Number(resPer?.monto_pedidos || 0);
 
-          let badgeAct = 'Hoy: 0';
-          let badgeActBg = 'var(--surface-warm)';
-          let badgeActColor = 'var(--muted)';
-          let subAct = 'Hoy: 0 visitas reales · Compartí tu link para ver la repercusión';
+          let badgeAct = enModoPrueba ? 'Modo Prueba' : 'Hoy: 0';
+          let badgeActBg = enModoPrueba ? '#fef3c7' : 'var(--surface-warm)';
+          let badgeActColor = enModoPrueba ? '#92400e' : 'var(--muted)';
+          let subAct = enModoPrueba
+            ? 'Modo Prueba · Hoy: 0 visitas de ensayo · Invitá a probar tu tienda para ver el movimiento'
+            : 'Hoy: 0 visitas reales · Compartí tu link para ver la repercusión';
 
           if (!act) {
             badgeAct = 'Ver resumen';
-            subAct = 'Consultá visitas reales, productos mirados y carritos por día';
-          } else if (enModoPrueba) {
-            badgeAct = hoyPers > 0 ? `Hoy: ${hoyPers} pers.` : 'Modo Prueba';
-            badgeActBg = '#fef3c7';
-            badgeActColor = '#92400e';
-            subAct = 'Modo Prueba activo · Las simulaciones no se suman';
+            subAct = enModoPrueba
+              ? 'Consultá visitas, carritos y pedidos de ensayo por día'
+              : 'Consultá visitas reales, productos mirados y carritos por día';
           } else if (hoyPers > 0) {
             badgeAct = `Hoy: ${hoyPers} pers.`;
-            badgeActBg = '#dcfce7';
-            badgeActColor = '#166534';
+            badgeActBg = enModoPrueba ? '#fef3c7' : '#dcfce7';
+            badgeActColor = enModoPrueba ? '#92400e' : '#166534';
             const partesHoy = [`Hoy: ${hoyPers} ${hoyPers === 1 ? 'persona' : 'personas'}`];
             if (hoyCarts > 0) partesHoy.push(`${hoyCarts} ${hoyCarts === 1 ? 'carrito' : 'carritos'}`);
             if (hoyPeds > 0) partesHoy.push(`${hoyPeds} ${hoyPeds === 1 ? 'pedido' : 'pedidos'} (${fmt(hoyMonto)})`);
-            subAct = partesHoy.join(' · ');
+            subAct = enModoPrueba ? `🧪 Prueba · ${partesHoy.join(' · ')}` : partesHoy.join(' · ');
           } else if (resPers > 0) {
             badgeAct = `7d: ${resPers} pers.`;
-            badgeActBg = 'var(--brand-soft)';
-            badgeActColor = 'var(--brand-dark)';
+            badgeActBg = enModoPrueba ? '#fef3c7' : 'var(--brand-soft)';
+            badgeActColor = enModoPrueba ? '#92400e' : 'var(--brand-dark)';
             const partes7d = ['Hoy: 0', `Últimos ${act.periodo?.dias || 7} días: ${resPers} ${resPers === 1 ? 'persona' : 'personas'}`];
             if (resPeds > 0) partes7d.push(`${resPeds} ${resPeds === 1 ? 'pedido' : 'pedidos'} (${fmt(resMonto)})`);
-            subAct = partes7d.join(' · ');
+            subAct = enModoPrueba ? `🧪 Prueba · ${partes7d.join(' · ')}` : partes7d.join(' · ');
           }
 
           return `
@@ -14220,7 +14219,7 @@
       const enModoPrueba = Boolean(GSTATE.nodo?.modo_prueba);
       const bannerModoPruebaHtml = enModoPrueba ? `
         <div class="act-modo-prueba-banner" data-testid="act-banner-modo-prueba">
-          🧪 Tienda en Modo Prueba: las pruebas y simulaciones no se suman acá. Apenas tu tienda salga en vivo, vas a ver día por día las visitas reales de tus clientes.
+          🧪 Tienda en Modo Prueba: estás viendo en vivo las visitas, carritos y pedidos de ensayo para probar cómo responde tu tablero. Al salir a la venta real, estos datos de prueba se limpian automáticamente.
         </div>
       ` : '';
 
@@ -14228,7 +14227,7 @@
         return `
           ${bannerModoPruebaHtml}
           <div class="card" style="text-align:center; padding:24px 16px; color:var(--muted); font-weight:700;">
-            Cargando actividad real de ${esc(GSTATE.nodo?.nombre_marca || 'tu tienda')}...
+            Cargando actividad ${enModoPrueba ? 'de ensayo' : 'real'} de ${esc(GSTATE.nodo?.nombre_marca || 'tu tienda')}...
           </div>
         `;
       }
@@ -14301,9 +14300,11 @@
         } else {
           listaDiasHtml = `
             <div class="card" data-testid="act-hoy-vacio" style="text-align:center; padding:22px 16px;">
-              <div style="font-size:0.95rem; font-weight:900; color:var(--text);">Hoy todavía no se registraron visitas reales</div>
+              <div style="font-size:0.95rem; font-weight:900; color:var(--text);">Hoy todavía no se registraron visitas ${enModoPrueba ? 'de ensayo' : 'reales'}</div>
               <div style="font-size:0.79rem; color:var(--muted); margin-top:4px; line-height:1.4;">
-                Cuando compartas el enlace en grupos, estados o redes, acá vas a ver quiénes entraron y qué productos miraron.
+                ${enModoPrueba
+                  ? 'Cuando compartas la invitación de prueba, acá vas a ver en vivo las visitas, carritos y pedidos de ensayo.'
+                  : 'Cuando compartas el enlace en grupos, estados o redes, acá vas a ver quiénes entraron y qué productos miraron.'}
               </div>
               <button type="button" class="btn-primary" style="margin-top:12px;" onclick="abrirModalDifusionTienda(0)">
                 📣 Compartir tienda ahora
