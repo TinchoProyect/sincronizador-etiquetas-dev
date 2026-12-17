@@ -9,6 +9,7 @@
   <script src="/shared/geo-poligono-helper.js?v=cobertura_v4"></script>
   <script src="/shared/cobertura-barrial-helper.js?v=cobertura_v4"></script>
   <script src="/shared/cobertura-barrial-editor.js?v=cobertura_v4"></script>
+  <script src="/shared/nodos-retiro-mapa-helper.js?v=retiro_gps_v1"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <style>
@@ -2099,9 +2100,41 @@
           return `Canceló Pedido ${ev.codigo_pedido ? '#' + ev.codigo_pedido : ''}${ev.detalle ? ' (' + ev.detalle + ')' : ''}`;
         case 'marcar_admin_gestor':
           return `Actualizó rol de dispositivo (${ev.detalle || 'Interno'})`;
+        case 'js_error':
+          return `⚠️ Error JS en navegador${ev.entorno_navegador ? ' [' + ev.entorno_navegador + ']' : ''}: ${ev.detalle || ''}`;
+        case 'api_error':
+          return `🔴 Error de API${ev.entorno_navegador ? ' [' + ev.entorno_navegador + ']' : ''}: ${ev.detalle || ''}`;
+        case 'checkout_error':
+          return `🚨 Error en Checkout${ev.entorno_navegador ? ' [' + ev.entorno_navegador + ']' : ''}: ${ev.detalle || ''}`;
+        case 'pwa_install_clic':
+          return `📲 Tocó instalar acceso directo${ev.detalle ? ' (' + ev.detalle + ')' : ''}`;
+        case 'pwa_instalada':
+          return `📌 Instaló acceso directo PWA${ev.entorno_navegador ? ' [' + ev.entorno_navegador + ']' : ''}`;
+        case 'mapa_como_llegar_clic':
+          return `📍 Tocó Cómo llegar (Google Maps)${ev.detalle ? ' · ' + ev.detalle : ''}`;
         default:
           return ev.tipo_evento;
       }
+    }
+
+    function probarComoLlegarAbmCentro() {
+      const ctx = {
+        permitir_retiro_nodo: Boolean(document.getElementById('abm-mod-retiro')?.checked ?? true),
+        direccion_retiro: document.getElementById('abm-local-dir-completa')?.value?.trim() || document.getElementById('abm-centro-direccion')?.value?.trim() || '',
+        latitud: document.getElementById('abm-centro-latitud')?.value,
+        longitud: document.getElementById('abm-centro-longitud')?.value,
+        config_retiro_local: {
+          mostrar_mapa_link: Boolean(document.getElementById('abm-local-mostrar-mapa')?.checked ?? true),
+          google_maps_url: document.getElementById('abm-local-google-maps-url')?.value?.trim() || '',
+          direccion_completa: document.getElementById('abm-local-dir-completa')?.value?.trim() || ''
+        }
+      };
+      const url = window.NodosRetiroMapaHelper?.construirUrlComoLlegarRetiro(ctx) || '';
+      if (!url) {
+        alert('Activá "Mostrar botón Cómo llegar" y cargá latitud/longitud o dirección primero.');
+        return;
+      }
+      window.open(url, '_blank', 'noopener,noreferrer');
     }
 
     function etiquetaRolInterno(rolRaw) {
@@ -2430,7 +2463,46 @@
           </div>`;
       }
 
+      const pulso = data.pulso_vivo_60m || null;
+      const err60m = Number(pulso?.errores_60m || 0);
+      const ultErrs = Array.isArray(pulso?.ultimos_errores) ? pulso.ultimos_errores : [];
+      const ents60m = Array.isArray(pulso?.entornos_60m) ? pulso.entornos_60m : [];
+      const pulsoHtml = pulso ? `
+        <div data-testid="card-pulso-vivo-60m"
+          style="margin-bottom:12px; padding:11px 14px; border-radius:12px; border:1.5px solid ${err60m > 0 ? '#fca5a5' : '#86efac'}; background:${err60m > 0 ? '#fef2f2' : '#f0fdf4'};">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span style="display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px; font-size:0.74rem; font-weight:900; background:${err60m > 0 ? '#dc2626' : '#16a34a'}; color:#ffffff;">
+                ${err60m > 0 ? `🔴 ${err60m} error(es) en 60 min` : '🟢 0 errores en últimos 60 min'}
+              </span>
+              <strong style="font-size:0.83rem; color:var(--text);">Pulso vivo / Errores últimos 60 min</strong>
+            </div>
+            <div style="display:flex; gap:10px; flex-wrap:wrap; font-size:0.78rem; font-weight:800; color:#334155;">
+              <span>👁️ Visitas: <strong>${Number(pulso.visitas_60m || 0)}</strong> (${Number(pulso.visitantes_activos_60m || 0)} act.)</span>
+              <span>🛒 Checkout: <strong>${Number(pulso.checkouts_60m || 0)}</strong></span>
+              <span>✅ Pedidos: <strong>${Number(pulso.pedidos_60m || 0)}</strong></span>
+              <span>📍 Cómo llegar: <strong>${Number(pulso.clics_como_llegar_60m || 0)}</strong></span>
+              <span>📲 PWA: <strong>${Number(pulso.pwa_clics_60m || 0)} clic</strong> / <strong>${Number(pulso.pwa_instaladas_60m || 0)} inst.</strong></span>
+            </div>
+          </div>
+          ${ents60m.length > 0 ? `
+            <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:7px;">
+              ${ents60m.map(en => `<span style="padding:2px 8px; border-radius:999px; background:#ffffff; border:1px solid var(--border); font-size:0.72rem; font-weight:800; color:#334155;">${esc(en.entorno)}: ${Number(en.visitantes || 0)} vis (${Number(en.eventos || 0)})</span>`).join('')}
+            </div>
+          ` : ''}
+          ${ultErrs.length > 0 ? `
+            <details style="margin-top:8px; background:#ffffff; border:1px solid #fecaca; border-radius:8px; padding:6px 10px;" open>
+              <summary style="cursor:pointer; font-size:0.75rem; font-weight:900; color:#b91c1c;">Ver últimos errores (${ultErrs.length})</summary>
+              <div style="margin-top:5px; display:flex; flex-direction:column; gap:3px; font-size:0.74rem; color:#7f1d1d;">
+                ${ultErrs.map(er => `<div><strong>${esc(er.ts_ar)}</strong> · <code>${esc(er.nodo_slug || '-')}</code> · <strong>${esc(er.tipo_evento)}</strong> [${esc(er.entorno_navegador || 'Otro')}]: ${esc(er.detalle || '-')}</div>`).join('')}
+              </div>
+            </details>
+          ` : ''}
+        </div>
+      ` : '';
+
       const kpisHtml = `
+        ${pulsoHtml}
         <div class="kpi-grid-5" style="margin-bottom:12px;">
           <div class="kpi-box">
             <div class="kpi-label">Visitantes</div>
@@ -4000,6 +4072,16 @@
               `;
             })()}
             <input type="text" id="abm-local-referencias" value="${esc(cfgLocalRef.referencias_mostrador || '')}" placeholder="Indicaciones en mostrador para el cliente" style="width:100%; margin-top:8px; padding:7px 9px; border-radius:7px; border:1px solid var(--border-strong); font-size:0.81rem;" />
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-top:9px; padding-top:8px; border-top:1px dashed var(--border-strong);">
+              <label style="display:inline-flex; align-items:center; gap:6px; font-size:0.79rem; font-weight:800; color:var(--text); cursor:pointer;">
+                <input type="checkbox" id="abm-local-mostrar-mapa" data-testid="abm-local-mostrar-mapa" ${cfgLocalRef.mostrar_mapa_link !== false ? 'checked' : ''} />
+                <span>📍 Mostrar botón "Cómo llegar" (navegación GPS)</span>
+              </label>
+              <button type="button" class="btn" id="btn-abm-probar-maps" data-testid="btn-abm-probar-maps" onclick="probarComoLlegarAbmCentro()" style="padding:4px 10px; font-size:0.74rem;">
+                🧪 Probar en Google Maps
+              </button>
+            </div>
+            <input type="url" id="abm-local-google-maps-url" data-testid="abm-local-google-maps-url" value="${esc(cfgLocalRef.google_maps_url || '')}" placeholder="Link personalizado Google Maps (opcional — vacío usa lat/lng exactas)" style="width:100%; margin-top:7px; padding:7px 9px; border-radius:7px; border:1px solid var(--border-strong); font-size:0.8rem;" />
           </div>
 
           <div id="abm-centro-paqueteria-box" style="display:${modBase.envio_paqueteria ? 'block' : 'none'}; background:#fffbeb; border:1px solid #fcd34d; border-radius:12px; padding:12px 14px; margin-bottom:12px;">
@@ -5678,7 +5760,8 @@
             horarios_franjas: franjasArm,
             referencias_mostrador: document.getElementById('abm-local-referencias')?.value?.trim() || '',
             abastecimiento_dias_label: document.getElementById('abm-local-abast-dias')?.value?.trim() || '',
-            mostrar_mapa_link: true
+            mostrar_mapa_link: document.getElementById('abm-local-mostrar-mapa') ? Boolean(document.getElementById('abm-local-mostrar-mapa').checked) : true,
+            google_maps_url: document.getElementById('abm-local-google-maps-url')?.value?.trim() || ''
           };
         })(),
         clonar_ofertas_margenes: Boolean(document.getElementById('abm-centro-clonar-ofertas')?.checked ?? true),

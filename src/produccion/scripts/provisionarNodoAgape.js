@@ -15,15 +15,16 @@ const AGAPE_CLIENTES_LEGACY_PROHIBIDOS = new Set([441, 608, 619, 723]);
 const AGAPE_VENTANAS_CORTE = [
     {
         dia_entrega: 'Jueves',
-        cierre_dia: 'Miércoles',
-        cierre_hora: '09:00',
+        cierre_dia: 'Martes',
+        cierre_hora: '22:00',
         ventana_retiro: 'Desde el Jueves en horario comercial'
     }
 ];
 
 const AGAPE_HORARIOS_FRANJAS = [
     { dias: 'Lunes a Viernes', horario: '09:00 a 13:00 y 17:00 a 20:30 hs' },
-    { dias: 'Sábados', horario: '09:00 a 13:30 hs' }
+    { dias: 'Sábados', horario: '09:00 a 13:30 y 16:00 a 21:00 hs' },
+    { dias: 'Domingos', horario: 'Cerrado' }
 ];
 
 const AGAPE_CONFIG_RETIRO_LOCAL = {
@@ -32,7 +33,7 @@ const AGAPE_CONFIG_RETIRO_LOCAL = {
     direccion_completa: 'Calle Gral. Paz e/ 26 y 27, Berisso, Buenos Aires',
     dias_atencion: 'Lunes a Sábado',
     horario_atencion: '09:00 a 13:00 y 17:00 a 20:30 hs',
-    horario_resumen: 'Lun a Vie 09:00 a 13:00 y 17:00 a 20:30 hs · Sáb 09:00 a 13:30 hs',
+    horario_resumen: 'Lun a Vie 09:00 a 13:00 y 17:00 a 20:30 hs · Sáb 09:00 a 13:30 y 16:00 a 21:00 hs · Dom Cerrado',
     horarios_franjas: AGAPE_HORARIOS_FRANJAS,
     referencias_mostrador: 'Retirá sin cargo en Calle Gral. Paz e/ 26 y 27, Berisso, presentando el código o QR de tu pedido.',
     abastecimiento_dias_label: 'Jueves',
@@ -114,7 +115,7 @@ async function provisionarNodoAgape(opts = {}) {
         mostrador_entrega_rapida: true,
         checkout_omitir_paso_entrega_si_unico: true,
         mostrar_horarios_comerciales: true,
-        ocultar_franja_info_superior: true
+        ocultar_franja_info_superior: false
     };
 
     if (!existente) {

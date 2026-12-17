@@ -45,6 +45,53 @@ function esAccesoExternoNodos(req) {
     return false;
 }
 
+function detectarEntornoNavegadorUaTienda(uaRaw = '') {
+    const ua = String(uaRaw || '');
+    const uaLow = ua.toLowerCase();
+    if (/whatsapp/i.test(uaLow)) return 'WhatsApp_WV';
+    if (/instagram/i.test(uaLow)) return 'Instagram_WV';
+    if (/fban\/|fbav\/|fb_iab/i.test(uaLow)) return 'Facebook_WV';
+    if (/bytedancewebview|musical_ly|tiktok/i.test(uaLow)) return 'TikTok_WV';
+    if (/; wv\)|\bwv\b/i.test(uaLow)) return 'WebView';
+    if (/crios|chrome|chromium/i.test(uaLow)) return 'Chrome';
+    if (/safari/i.test(uaLow) && !/chrome/i.test(uaLow)) return 'Safari';
+    return 'Otro';
+}
+
+function extraerSlugAccessLogTienda(pathStr = '') {
+    const m = String(pathStr || '').match(/^\/(?:tienda|gestor|gestor-nodo|api\/produccion\/nodos\/(?:tienda|portal|pwa|gestor))\/([^/?#]+)/i);
+    return m ? decodeURIComponent(m[1]).slice(0, 60) : null;
+}
+
+// 📊 Access-log estructurado liviano para tráfico público de Tiendas / Nodos (cero query strings para no filtrar tokens)
+app.use((req, res, next) => {
+    const p = String(req.path || '');
+    const esRutaMonitoreada = /^\/(?:tienda|seguimiento)(?:\/|$)|^\/api\/produccion\/nodos\/(?:portal|tienda|seguimiento|pwa)(?:\/|$)/i.test(p);
+    if (!esRutaMonitoreada) return next();
+
+    const startedAt = Date.now();
+    res.on('finish', () => {
+        const status = Number(res.statusCode || 0);
+        const esIconoPwaOk = /^\/api\/produccion\/nodos\/pwa\/[^/]+\/icon-/i.test(p) && status < 400;
+        if (esIconoPwaOk) return;
+        const ms = Date.now() - startedAt;
+        const ua = String(req.headers['user-agent'] || '');
+        const ip = String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+        const logObj = {
+            ts: new Date().toISOString(),
+            method: req.method,
+            path: p.slice(0, 140),
+            slug: extraerSlugAccessLogTienda(p),
+            status,
+            ms,
+            entorno: detectarEntornoNavegadorUaTienda(ua),
+            ip: ip || null
+        };
+        console.log(`[TIENDA-ACCESS] ${JSON.stringify(logObj)}`);
+    });
+    next();
+});
+
 // 🔒 Blindaje de aislamiento para accesos móviles externos (Dominio público HTTPS o túnel trycloudflare):
 // Se ejecuta ANTES de cualquier proxy (/api/presupuestos, /api/logistica) o middleware interno.
 app.use((req, res, next) => {
@@ -76,7 +123,7 @@ app.use((req, res, next) => {
         /^\/seguimiento(\/[^/]+)?\/?$/i.test(p) ||
         /^\/sw-nodo-pwa\.js$/i.test(p) ||
         ((req.method === 'GET' || req.method === 'HEAD') && /^\/vendor\/jsqr\.js$/i.test(p)) ||
-        ((req.method === 'GET' || req.method === 'HEAD') && /^\/shared\/(?:franja-horaria-helper|geo-poligono-helper|cobertura-barrial-helper|cobertura-barrial-editor|rutas-maestras-calendario-helper|apariencia-tienda-schema)\.js$/i.test(p)) ||
+        ((req.method === 'GET' || req.method === 'HEAD') && /^\/shared\/(?:franja-horaria-helper|geo-poligono-helper|cobertura-barrial-helper|cobertura-barrial-editor|rutas-maestras-calendario-helper|apariencia-tienda-schema|nodos-retiro-mapa-helper)\.js$/i.test(p)) ||
         /^\/(favicon\.ico|robots\.txt)$/i.test(p);
 
     const esApiNodoPermitida = esApiPublicaNodoPermitida(req.method, p);
@@ -1211,6 +1258,9 @@ app.get('/shared/cobertura-barrial-editor.js', (_req, res) => {
 app.get('/shared/retiro-deposito-modal.js', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.sendFile(path.join(__dirname, '../shared/retiroDepositoModal.js'));
+});
+app.get('/shared/nodos-retiro-mapa-helper.js', (_req, res) => {
+    res.sendFile(path.join(__dirname, '../shared/nodosRetiroMapaHelper.js'));
 });
 app.use(express.static(__dirname));
 app.use('/pages', express.static(path.join(__dirname, 'pages')));

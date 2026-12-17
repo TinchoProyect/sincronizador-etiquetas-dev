@@ -38,8 +38,67 @@ const TIPOS_EVENTO_TIENDA_PERMITIDOS = new Set([
     'auth_canal_seleccionado',
     'auth_intento_iniciado',
     'auth_intento_fallido',
-    'auth_magic_link_consumido'
+    'auth_magic_link_consumido',
+    'js_error',
+    'api_error',
+    'checkout_error',
+    'pwa_install_clic',
+    'pwa_instalada',
+    'mapa_como_llegar_clic'
 ]);
+
+const TIPOS_EVENTO_ERROR_TIENDA = new Set(['js_error', 'api_error', 'checkout_error']);
+const ENTORNOS_NAVEGADOR_VALIDOS = new Set([
+    'PWA_Standalone',
+    'WhatsApp_CCT',
+    'Instagram_WV',
+    'Facebook_WV',
+    'TikTok_WV',
+    'WhatsApp_WV',
+    'WebView',
+    'Chrome',
+    'Safari',
+    'Otro'
+]);
+const _errorRateLimitMap = new Map();
+
+function excedeRateLimitErroresTienda(visitorId) {
+    const key = String(visitorId || '').trim();
+    if (!key) return false;
+    const ahora = Date.now();
+    const ventanaMs = 5 * 60 * 1000;
+    let timestamps = _errorRateLimitMap.get(key) || [];
+    timestamps = timestamps.filter(ts => (ahora - ts) < ventanaMs);
+    if (timestamps.length >= 15) {
+        _errorRateLimitMap.set(key, timestamps);
+        return true;
+    }
+    timestamps.push(ahora);
+    if (_errorRateLimitMap.size > 1500) {
+        for (const [k, arr] of _errorRateLimitMap.entries()) {
+            const vig = arr.filter(ts => (ahora - ts) < ventanaMs);
+            if (vig.length === 0) _errorRateLimitMap.delete(k);
+        }
+    }
+    _errorRateLimitMap.set(key, timestamps);
+    return false;
+}
+
+function detectarEntornoNavegadorNodo(uaRaw = '', hintCliente = '') {
+    const hint = String(hintCliente || '').trim();
+    if (hint && ENTORNOS_NAVEGADOR_VALIDOS.has(hint)) {
+        return hint;
+    }
+    const ua = String(uaRaw || '');
+    const uaLow = ua.toLowerCase();
+    if (/instagram/i.test(uaLow)) return 'Instagram_WV';
+    if (/fban\/|fbav\/|fb_iab/i.test(uaLow)) return 'Facebook_WV';
+    if (/bytedancewebview|musical_ly|tiktok/i.test(uaLow)) return 'TikTok_WV';
+    if (/whatsapp/i.test(uaLow)) return 'WhatsApp_WV';
+    if (/crios|chrome|chromium/i.test(uaLow)) return 'Chrome';
+    if (/safari/i.test(uaLow) && !/chrome|crios/i.test(uaLow)) return 'Safari';
+    return 'Otro';
+}
 
 const ROLES_TRAFICO_PERMITIDOS = new Set(['CLIENTE', 'NODO_GESTOR', 'LAMDA_SUPERADMIN', 'BOT']);
 
@@ -606,6 +665,15 @@ async function ejecutarMigracionAnaliticaNodos(clientOrDb = null) {
 
         CREATE INDEX IF NOT EXISTS idx_nodos_tienda_eventos_created
             ON public.nodos_tienda_eventos (created_at DESC);
+
+        ALTER TABLE public.nodos_tienda_eventos
+            ADD COLUMN IF NOT EXISTS entorno_navegador VARCHAR(40);
+
+        ALTER TABLE public.nodos_tienda_visitantes
+            ADD COLUMN IF NOT EXISTS ultimo_entorno_navegador VARCHAR(40);
+
+        CREATE INDEX IF NOT EXISTS idx_nodos_tienda_eventos_created_tipo
+            ON public.nodos_tienda_eventos (created_at DESC, tipo_evento);
     `);
 
     if (!clientOrDb) {
@@ -613,7 +681,26 @@ async function ejecutarMigracionAnaliticaNodos(clientOrDb = null) {
     }
 }
 
+let _entornoColsAnaliticaPromise = null;
+async function asegurarColumnasEntornoAnalitica() {
+    if (!_entornoColsAnaliticaPromise) {
+        _entornoColsAnaliticaPromise = db.query(`
+            ALTER TABLE public.nodos_tienda_eventos
+                ADD COLUMN IF NOT EXISTS entorno_navegador VARCHAR(40);
+            ALTER TABLE public.nodos_tienda_visitantes
+                ADD COLUMN IF NOT EXISTS ultimo_entorno_navegador VARCHAR(40);
+            CREATE INDEX IF NOT EXISTS idx_nodos_tienda_eventos_created_tipo
+                ON public.nodos_tienda_eventos (created_at DESC, tipo_evento);
+        `).catch((err) => {
+            _entornoColsAnaliticaPromise = null;
+            throw err;
+        });
+    }
+    return _entornoColsAnaliticaPromise;
+}
+
 async function asegurarEsquemaAnaliticaNodos() {
+    await asegurarColumnasEntornoAnalitica();
     if (_esquemaAnaliticaReady) return;
     const { inicializarEsquemaEtapa1Nodos } = require('../migrations/asegurarEsquemaEtapa1Nodos');
     return inicializarEsquemaEtapa1Nodos({ log: false });
@@ -889,6 +976,10 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
         const seed = `${ipOrigen || 'anon'}-${userAgent.slice(0, 48)}`;
         visitorId = 'anon_' + Buffer.from(seed).toString('hex').slice(0, 24);
     }
+    if (TIPOS_EVENTO_ERROR_TIENDA.has(tipoEvento) && excedeRateLimitErroresTienda(visitorId)) {
+        return { ok: false, omitido: true, motivo: 'rate_limit_error' };
+    }
+    const entornoNavegador = detectarEntornoNavegadorNodo(userAgent, payload.entorno_navegador);
     const sessionId = limpiarTextoCorto(payload.session_id, 80);
 
     const utmSource = limpiarTextoCorto(payload.utm_source, 100);
@@ -1082,7 +1173,8 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
         ipOrigen,
         userAgent || null,
         rolTrafico,
-        nuevaSesion
+        nuevaSesion,
+        entornoNavegador
     ];
 
     const updTelVis = await db.query(
@@ -1135,7 +1227,8 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
             END,
             ultima_visita_at = NOW(),
             ultima_ip = COALESCE($18::varchar, ultima_ip),
-            user_agent = COALESCE($19::text, user_agent)
+            user_agent = COALESCE($19::text, user_agent),
+            ultimo_entorno_navegador = COALESCE($22::varchar, ultimo_entorno_navegador)
          WHERE visitor_id = $1::varchar`,
         paramsTelemetria
     );
@@ -1148,7 +1241,7 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
                 es_admin_gestor, rol_trafico, etiqueta_dispositivo, dispositivo_modo, sistema_operativo, ultimo_origen_trafico,
                 total_sesiones, total_eventos, total_pedidos_confirmados,
                 carrito_actual_json, carrito_actual_unidades, carrito_actual_subtotal, carrito_actual_nodo_id, carrito_actualizado_at,
-                ultimo_pedido_at, ultima_ip, user_agent, es_simulacion
+                ultimo_pedido_at, ultima_ip, user_agent, ultimo_entorno_navegador, es_simulacion
             )
             SELECT
                 $1::varchar, $2::int, $2::int,
@@ -1161,11 +1254,11 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
                 CASE WHEN $17::boolean THEN $2::int ELSE NULL::int END,
                 CASE WHEN $17::boolean THEN NOW() ELSE NULL::timestamptz END,
                 CASE WHEN $13::boolean THEN NOW() ELSE NULL::timestamptz END,
-                $18::varchar, $19::text, $21::boolean
+                $18::varchar, $19::text, $21::varchar, $22::boolean
             WHERE NOT EXISTS (
                 SELECT 1 FROM public.nodos_tienda_visitantes WHERE visitor_id = $1::varchar
             )`,
-            [...paramsTelemetria.slice(0, 20), Boolean(nodo.modo_prueba)]
+            [...paramsTelemetria.slice(0, 20), entornoNavegador, Boolean(nodo.modo_prueba)]
         );
     }
 
@@ -1186,7 +1279,7 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
             categoria_nombre, termino_busqueda,
             oferta_id, sku_nodo, producto_nombre, cantidad,
             carrito_unidades, carrito_subtotal, carrito_snapshot,
-            pedido_id, codigo_pedido, detalle, ip_origen, user_agent, es_simulacion
+            pedido_id, codigo_pedido, detalle, ip_origen, user_agent, entorno_navegador, es_simulacion
         ) VALUES (
             $1, $2, $3, $4, $5,
             $6, $7, $8, $9,
@@ -1195,7 +1288,7 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
             $17, $18,
             $19, $20, $21, $22,
             $23, $24, $25::jsonb,
-            $26, $27, $28, $29, $30, $31
+            $26, $27, $28, $29, $30, $31, $32
         )`,
         [
             nodo.id,
@@ -1228,6 +1321,7 @@ async function registrarEventoTelemetriaTienda(slugOrId, payload = {}, reqMeta =
             limpiarTextoCorto(payload.detalle, 300),
             ipOrigen,
             userAgent || null,
+            entornoNavegador,
             esSimulacionNodo
         ]
     );
@@ -2452,7 +2546,26 @@ async function obtenerRadarAnaliticaNodos({
         cartConds.push(`c.es_admin_gestor = false`);
     }
 
-    const [carritosAbiertosRes, carritosResumenRes] = await Promise.all([
+    const pulsoConds = [
+        `e.created_at >= NOW() - INTERVAL '60 minutes'`,
+        `e.es_ia_bot = false`
+    ];
+    const pulsoParams = [];
+    if (!incluirSimulacionRadar) {
+        pulsoConds.push(`COALESCE(e.es_simulacion, false) = false`);
+    }
+    if (aud === 'admin_gestor') {
+        pulsoConds.push(`e.es_admin_gestor = true`);
+    } else if (aud !== 'todos') {
+        pulsoConds.push(`e.es_admin_gestor = false`);
+    }
+    if (filtroNodoId) {
+        pulsoParams.push(filtroNodoId);
+        pulsoConds.push(`e.nodo_id = $1::int`);
+    }
+    const wherePulsoSql = `WHERE ${pulsoConds.join(' AND ')}`;
+
+    const [carritosAbiertosRes, carritosResumenRes, pulsoResumenRes, pulsoEntornosRes, pulsoErroresRes] = await Promise.all([
         db.query(
             `SELECT
                 c.visitor_id,
@@ -2496,6 +2609,44 @@ async function obtenerRadarAnaliticaNodos({
              FROM public.nodos_tienda_carritos_activos c
              WHERE ${cartBaseConds.join(' AND ')}`,
             cartParams
+        ),
+        db.query(
+            `SELECT
+                COUNT(*) FILTER (WHERE e.tipo_evento IN ('vista_tienda', 'vista_seguimiento', 'vista_mi_cuenta'))::int AS visitas_60m,
+                COUNT(DISTINCT e.visitor_id)::int AS visitantes_activos_60m,
+                COUNT(*) FILTER (WHERE e.tipo_evento = 'inicio_checkout')::int AS checkouts_60m,
+                COUNT(*) FILTER (WHERE e.tipo_evento = 'pedido_confirmado')::int AS pedidos_60m,
+                COUNT(*) FILTER (WHERE e.tipo_evento IN ('js_error', 'api_error', 'checkout_error', 'auth_intento_fallido'))::int AS errores_60m,
+                COUNT(*) FILTER (WHERE e.tipo_evento = 'mapa_como_llegar_clic')::int AS clics_como_llegar_60m,
+                COUNT(*) FILTER (WHERE e.tipo_evento = 'pwa_install_clic')::int AS pwa_clics_60m,
+                COUNT(*) FILTER (WHERE e.tipo_evento = 'pwa_instalada')::int AS pwa_instaladas_60m
+             FROM public.nodos_tienda_eventos e
+             ${wherePulsoSql}`,
+            pulsoParams
+        ),
+        db.query(
+            `SELECT COALESCE(NULLIF(TRIM(e.entorno_navegador), ''), 'Otro') AS entorno,
+                    COUNT(DISTINCT e.visitor_id)::int AS visitantes,
+                    COUNT(*)::int AS eventos
+             FROM public.nodos_tienda_eventos e
+             ${wherePulsoSql}
+             GROUP BY 1
+             ORDER BY visitantes DESC, eventos DESC`,
+            pulsoParams
+        ),
+        db.query(
+            `SELECT e.id,
+                    TO_CHAR(e.created_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'HH24:MI:SS') AS ts_ar,
+                    e.nodo_slug,
+                    e.tipo_evento,
+                    COALESCE(NULLIF(TRIM(e.entorno_navegador), ''), 'Otro') AS entorno_navegador,
+                    e.detalle
+             FROM public.nodos_tienda_eventos e
+             ${wherePulsoSql}
+               AND e.tipo_evento IN ('js_error', 'api_error', 'checkout_error', 'auth_intento_fallido')
+             ORDER BY e.id DESC
+             LIMIT 15`,
+            pulsoParams
         )
     ]);
 
@@ -2807,8 +2958,23 @@ async function obtenerRadarAnaliticaNodos({
         }
     }
 
+    const pulsoRow = pulsoResumenRes.rows[0] || {};
+    const pulsoVivo60m = {
+        visitas_60m: Number(pulsoRow.visitas_60m || 0),
+        visitantes_activos_60m: Number(pulsoRow.visitantes_activos_60m || 0),
+        checkouts_60m: Number(pulsoRow.checkouts_60m || 0),
+        pedidos_60m: Number(pulsoRow.pedidos_60m || 0),
+        errores_60m: Number(pulsoRow.errores_60m || 0),
+        clics_como_llegar_60m: Number(pulsoRow.clics_como_llegar_60m || 0),
+        pwa_clics_60m: Number(pulsoRow.pwa_clics_60m || 0),
+        pwa_instaladas_60m: Number(pulsoRow.pwa_instaladas_60m || 0),
+        entornos_60m: pulsoEntornosRes.rows || [],
+        ultimos_errores: pulsoErroresRes.rows || []
+    };
+
     return {
         ok: true,
+        pulso_vivo_60m: pulsoVivo60m,
         filtros: {
             nodo_id: filtroNodoId || 'todos',
             rango: modoRango,
@@ -2922,6 +3088,7 @@ module.exports = {
     clasificarVisitanteManualDesdeCentro,
     detectarAgenteOSistemaNodo,
     detectarOrigenTraficoNodo,
+    detectarEntornoNavegadorNodo,
     ejecutarMigracionAnaliticaNodos,
     marcarEsquemaAnaliticaListo,
     asegurarEsquemaAnaliticaNodos,

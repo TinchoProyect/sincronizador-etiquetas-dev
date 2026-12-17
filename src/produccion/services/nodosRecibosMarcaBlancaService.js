@@ -22,6 +22,7 @@ const {
     CANALES_COMUNICACION_NODOS,
     debeInterceptarComunicacionSandbox
 } = require('../utils/nodosSandboxPolicy');
+const nodosRetiroMapaHelper = require('../../shared/nodosRetiroMapaHelper');
 
 const _logoImageCache = new Map();
 
@@ -195,6 +196,10 @@ async function obtenerDatosReciboMarcaBlanca(pedidoId, runner = null) {
                 nm.perfil_operativo,
                 nm.modulos_activos,
                 nm.config_retiro_local,
+                nm.direccion_retiro,
+                nm.latitud,
+                nm.longitud,
+                nm.permitir_retiro_nodo,
                 COALESCE(nm.modo_prueba, false) AS nodo_modo_prueba
          FROM public.nodos_pedidos_vecinos npv
          JOIN public.nodos_maestro nm ON nm.id = npv.nodo_id
@@ -261,7 +266,8 @@ async function obtenerDatosReciboMarcaBlanca(pedidoId, runner = null) {
     const cfgLoc = (ped.config_retiro_local && typeof ped.config_retiro_local === 'object') ? ped.config_retiro_local : {};
     let puntoRetiroLabel = '';
     let puntoRetiroHorarioLabel = '';
-    if (!esPostal && modEntUpper !== 'ENVIO_BARRIAL' && (modAct.mostrar_horarios_comerciales || cfgLoc.direccion_corta)) {
+    let mapsComoLlegarUrl = '';
+    if (!esPostal && modEntUpper !== 'ENVIO_BARRIAL' && (modAct.mostrar_horarios_comerciales || cfgLoc.direccion_corta || modAct.retiro_punto)) {
         const nomP = sanitizarTextoMarcaBlancaRecibo(cfgLoc.nombre_punto || nombreMarca);
         const dirC = sanitizarTextoMarcaBlancaRecibo(cfgLoc.direccion_corta || ped.direccion_retiro || '');
         const franjasLoc = Array.isArray(cfgLoc.horarios_franjas)
@@ -274,6 +280,13 @@ async function obtenerDatosReciboMarcaBlanca(pedidoId, runner = null) {
             : [cfgLoc.dias_atencion, cfgLoc.horario_atencion].filter(Boolean).join(' · ');
         puntoRetiroLabel = `Retiro sin cargo: ${nomP}${dirC ? ` · ${dirC}` : ''}`;
         puntoRetiroHorarioLabel = hor ? `Horario de retiro: ${hor}` : '';
+        mapsComoLlegarUrl = nodosRetiroMapaHelper.construirUrlComoLlegarRetiro({
+            permitir_retiro_nodo: ped.permitir_retiro_nodo !== false,
+            direccion_retiro: ped.direccion_retiro,
+            latitud: ped.latitud,
+            longitud: ped.longitud,
+            config_retiro_local: cfgLoc
+        });
     }
 
     return {
@@ -299,6 +312,7 @@ async function obtenerDatosReciboMarcaBlanca(pedidoId, runner = null) {
         cargo_envio_label: esPostal ? 'Envío postal' : 'Envío a domicilio',
         punto_retiro_label: puntoRetiroLabel,
         punto_retiro_horario_label: puntoRetiroHorarioLabel,
+        maps_como_llegar_url: mapsComoLlegarUrl,
         monto_ajuste: Number(ped.monto_ajuste_credito || 0),
         total_cobrado: Number(ped.total_vecino || 0),
         pago_confirmado: Boolean(ped.impactado_cta_cte_pago) ||
@@ -633,6 +647,9 @@ function construirMensajeWhatsAppReciboMarcaBlanca(datos) {
         datos.cargo_envio > 0 ? `• ${datos.cargo_envio_label}: ${formatearMonedaAr(datos.cargo_envio)}` : '',
         datos.monto_ajuste > 0 ? `• Bonificación: -${formatearMonedaAr(datos.monto_ajuste)}` : '',
         `✅ *${datos.etiqueta_total}: ${formatearMonedaAr(datos.total_cobrado)}*`,
+        datos.punto_retiro_label ? `🏪 ${datos.punto_retiro_label}` : '',
+        datos.punto_retiro_horario_label ? `🕒 ${datos.punto_retiro_horario_label}` : '',
+        datos.maps_como_llegar_url ? `📍 Cómo llegar: ${datos.maps_como_llegar_url}` : '',
         linkRecibo ? `📍 Tu pedido y comprobante digital: ${linkRecibo}` : '',
         `¡Muchas gracias por elegir *${datos.marca.nombre}*!`
     ].filter(Boolean).join('\n');

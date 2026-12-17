@@ -40,6 +40,18 @@
       window.addEventListener('appinstalled', function() {
         window.__nodoTiendaDeferredPrompt = null;
         window.__nodoTiendaInstaladoRuntime = true;
+        try {
+          var mSlugPwa = (window.location.pathname || '').match(/\/tienda\/([^/?#]+)/i);
+          var sPwaHead = mSlugPwa
+            ? decodeURIComponent(mSlugPwa[1]).trim().toLowerCase()
+            : String((window.__NODOS_BOOTSTRAP__ && window.__NODOS_BOOTSTRAP__.slug) || '').trim().toLowerCase();
+          if (sPwaHead) {
+            localStorage.setItem('tienda_pwa_instalada_confirmada_v2_' + sPwaHead, JSON.stringify({ ts: Date.now() }));
+          }
+        } catch (_) {}
+        if (typeof window.__onPwaInstaladaConfirmadaTienda === 'function') {
+          window.__onPwaInstaladaConfirmadaTienda();
+        }
         if (typeof window.cerrarModalPwaTienda === 'function') {
           window.cerrarModalPwaTienda();
         }
@@ -73,6 +85,7 @@
   <script src="/shared/apariencia-tienda-schema.js?v=apariencia_v2"></script>
   <script src="/shared/geo-poligono-helper.js?v=cobertura_v4"></script>
   <script src="/shared/cobertura-barrial-helper.js?v=cobertura_v4"></script>
+  <script src="/shared/nodos-retiro-mapa-helper.js?v=retiro_gps_v1"></script>
   <style>
     :root {
       --brand: #a2553b;
@@ -4131,6 +4144,12 @@
           <span id="chip-envios-icon" aria-hidden="true">🚚</span>
           <span id="chip-envios-label">Envíos</span>
         </button>
+        <a id="btn-portada-como-llegar" data-testid="btn-portada-como-llegar" href="#" target="_blank" rel="noopener noreferrer"
+          onclick="registrarClicComoLlegarTienda('portada')"
+          style="display:none; align-items:center; gap:4px; padding:5px 10px; border-radius:999px; border:1px solid var(--brand-border); background:#ffffff; color:var(--brand-dark); font-size:0.75rem; font-weight:900; text-decoration:none; white-space:nowrap; flex-shrink:0;"
+          title="Abrir indicaciones en Google Maps">
+          📍 Cómo llegar
+        </a>
         <div class="strip-slot-pago" id="strip-slot-pago-pedido">
           <button type="button" class="strip-chip-pago" data-testid="btn-chip-pago-pedido" onclick="abrirModalPagoTransferenciaRapido()">
             <span class="strip-chip-pago-text">🏦 Pagos / Transferencia</span>
@@ -4785,10 +4804,11 @@
           utm_medium: (sp.get('utm_medium') || '').trim(),
           utm_campaign: (sp.get('utm_campaign') || '').trim(),
           ref: (sp.get('ref') || sp.get('origen') || '').trim(),
+          instalar: (sp.get('instalar') || '').trim() === '1',
           modo_admin_param: sp.has('modo_admin') ? String(sp.get('modo_admin') || '').trim() : null
         };
       } catch (_) {
-        return { utm_source: '', utm_medium: '', utm_campaign: '', ref: '', modo_admin_param: null };
+        return { utm_source: '', utm_medium: '', utm_campaign: '', ref: '', instalar: false, modo_admin_param: null };
       }
     })();
 
@@ -5063,6 +5083,7 @@
           es_admin_gestor: esAdminEfectivo,
           rol_trafico_hint: extra.rol_trafico_hint || (esAdminEfectivo ? obtenerRolTraficoHintLocal(slugTarget) : 'CLIENTE'),
           etiqueta_dispositivo: etiquetaDisp,
+          entorno_navegador: typeof detectarEntornoNavegadorTienda === 'function' ? detectarEntornoNavegadorTienda() : undefined,
           utm_source: _URL_LAUNCH_PARAMS.utm_source || undefined,
           utm_medium: _URL_LAUNCH_PARAMS.utm_medium || undefined,
           utm_campaign: _URL_LAUNCH_PARAMS.utm_campaign || undefined,
@@ -5094,6 +5115,95 @@
           keepalive: true
         }).catch(() => {});
       } catch (_) {}
+    }
+
+    let _telErroresEnviadosSesion = 0;
+    function reportarErrorLiveTienda(tipoEvento = 'js_error', detalleRaw = '') {
+      try {
+        if (typeof esModoPreviewAparienciaTienda === 'function' && esModoPreviewAparienciaTienda()) return;
+        const det = String(detalleRaw || '').replace(/\s+/g, ' ').trim();
+        if (!det || /\/telemetria/i.test(det)) return;
+        if (_telErroresEnviadosSesion >= 10) return;
+        _telErroresEnviadosSesion += 1;
+        const tipo = ['js_error', 'api_error', 'checkout_error'].includes(tipoEvento) ? tipoEvento : 'js_error';
+        enviarTelemetriaTienda(tipo, { detalle: det.slice(0, 260) }, 1200);
+      } catch (_) {}
+    }
+
+    if (!window.__tiendaErrorListenersInstalled) {
+      window.__tiendaErrorListenersInstalled = true;
+      try {
+        window.addEventListener('error', (ev) => {
+          const msg = ev?.message || ev?.error?.message || '';
+          const loc = ev?.filename ? `${String(ev.filename).split('/').pop()}:${ev.lineno || 0}` : '';
+          const full = [loc, msg].filter(Boolean).join(' · ');
+          if (full) reportarErrorLiveTienda('js_error', full);
+        });
+        window.addEventListener('unhandledrejection', (ev) => {
+          const reason = ev?.reason;
+          const msg = (reason && typeof reason === 'object') ? (reason.message || String(reason)) : String(reason || '');
+          if (msg) reportarErrorLiveTienda('js_error', `Promise: ${msg}`);
+        });
+      } catch (_) {}
+    }
+
+    function obtenerUrlComoLlegarTienda(nodoObj = STATE.nodo) {
+      const n = (nodoObj && typeof nodoObj === 'object') ? nodoObj : {};
+      if (n.permitir_retiro_nodo === false) return '';
+      const cfg = (n.config_retiro_local && typeof n.config_retiro_local === 'object') ? n.config_retiro_local : {};
+      if (cfg.mostrar_mapa_link === false) return '';
+      if (window.NodosRetiroMapaHelper && typeof window.NodosRetiroMapaHelper.construirUrlComoLlegarRetiro === 'function') {
+        const calc = window.NodosRetiroMapaHelper.construirUrlComoLlegarRetiro(n);
+        if (calc) return calc;
+      }
+      return String(n.maps_como_llegar_url || '').trim();
+    }
+
+    function registrarClicComoLlegarTienda(origen = 'tienda') {
+      try {
+        enviarTelemetriaTienda('mapa_como_llegar_clic', { detalle: String(origen || 'tienda').slice(0, 80) }, 800);
+      } catch (_) {}
+    }
+
+    function nodoUsaDomiciliosEntregaTienda(nodoObj = STATE.nodo) {
+      const n = (nodoObj && typeof nodoObj === 'object') ? nodoObj : {};
+      const mod = (n.modulos_activos && typeof n.modulos_activos === 'object') ? n.modulos_activos : {};
+      const usaRutas = typeof tieneRutasLocalesActivasTienda === 'function' && tieneRutasLocalesActivasTienda(n);
+      return Boolean(
+        n.permitir_envio_barrial ||
+        n.permitir_reparto_propio ||
+        n.permitir_encomienda ||
+        n.tiene_rutas_locales ||
+        usaRutas ||
+        mod.reparto_zonal ||
+        mod.envio_paqueteria ||
+        mod.ruta_local_captura_abierta
+      );
+    }
+
+    function copiarDireccionRetiroTienda(dirTxt = '') {
+      const txt = String(dirTxt || '').trim();
+      if (!txt) return;
+      const done = () => {
+        if (typeof mostrarToastTienda === 'function') {
+          mostrarToastTienda('📋 Dirección copiada');
+        }
+      };
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(txt).then(done).catch(() => {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = txt;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+            done();
+          } catch (_) {}
+        });
+      }
     }
 
     function programarTelemetriaBusquedaLupa(valorRaw) {
@@ -5750,20 +5860,147 @@
       return false;
     }
 
+    const PWA_INSTALLED_KEY_PREFIX = 'tienda_pwa_instalada_confirmada_v2_';
+
+    function _normalizarSlugPwaKey(slug) {
+      return String(slug || STATE.slug || detectarSlugInicial() || '').trim().toLowerCase();
+    }
+
+    function marcarPwaInstaladaConfirmadaTienda(slug = '') {
+      const s = _normalizarSlugPwaKey(slug);
+      window.__nodoTiendaInstaladoRuntime = true;
+      if (!s) return;
+      try {
+        localStorage.setItem(PWA_INSTALLED_KEY_PREFIX + s, JSON.stringify({ ts: Date.now() }));
+      } catch (_) {}
+    }
+
+    function estaPwaInstaladaConfirmadaLocal(slug = '') {
+      const s = _normalizarSlugPwaKey(slug);
+      if (!s) return false;
+      try {
+        return Boolean(localStorage.getItem(PWA_INSTALLED_KEY_PREFIX + s));
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function limpiarPwaInstaladaConfirmadaLocal(slug = '') {
+      const s = _normalizarSlugPwaKey(slug);
+      if (!s) return;
+      try {
+        localStorage.removeItem(PWA_INSTALLED_KEY_PREFIX + s);
+      } catch (_) {}
+    }
+
+    function _esChromeCustomTabWhatsAppTienda(uaRaw = navigator.userAgent) {
+      const ua = String(uaRaw || '');
+      const esAndroid = /android/i.test(ua);
+      const esChrome = /chrome|chromium/i.test(ua) && !/; wv\)|\bwv\b|instagram|fban|fbav|fb_iab|tiktok|whatsapp/i.test(ua);
+      if (!esAndroid || !esChrome || esModoStandaloneActivoTienda()) return false;
+      if (window.__nodoTiendaDeferredPrompt) return false;
+      const refStr = `${document.referrer || ''} ${_URL_LAUNCH_PARAMS?.utm_source || ''} ${_URL_LAUNCH_PARAMS?.ref || ''}`.toLowerCase();
+      if (/whatsapp|com\.whatsapp|l\.wl\.co|\bwsp\b|estado/.test(refStr)) return true;
+      return Boolean(window.__nodoTiendaCctProbable);
+    }
+
+    function detectarEntornoNavegadorTienda(uaRaw = navigator.userAgent) {
+      if (esModoStandaloneActivoTienda()) return 'PWA_Standalone';
+      const ua = String(uaRaw || '');
+      if (/instagram/i.test(ua)) return 'Instagram_WV';
+      if (/fban\/|fbav\/|fb_iab/i.test(ua)) return 'Facebook_WV';
+      if (/bytedancewebview|musical_ly|tiktok/i.test(ua)) return 'TikTok_WV';
+      if (/whatsapp/i.test(ua)) return 'WhatsApp_WV';
+      if (_esChromeCustomTabWhatsAppTienda(ua)) return 'WhatsApp_CCT';
+      if (/; wv\)|\bwv\b/i.test(ua)) return 'WebView';
+      if (/crios|chrome|chromium/i.test(ua)) return 'Chrome';
+      if (/safari/i.test(ua) && !/chrome|crios/i.test(ua)) return 'Safari';
+      return 'Otro';
+    }
+
+    function construirUrlChromeIntentTienda() {
+      try {
+        const u = new URL(window.location.href);
+        u.searchParams.set('instalar', '1');
+        const fallbackEnc = encodeURIComponent(u.toString());
+        return `intent://${u.host}${u.pathname}${u.search}#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=${fallbackEnc};end`;
+      } catch (_) {
+        const hostPath = `${window.location.host}${window.location.pathname}`;
+        return `intent://${hostPath}?instalar=1#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(window.location.href)};end`;
+      }
+    }
+
+    function registrarClicPwaTienda(detalle = 'hero') {
+      try {
+        enviarTelemetriaTienda('pwa_install_clic', { detalle: String(detalle || 'hero').slice(0, 80) }, 400);
+      } catch (_) {}
+    }
+
+    function copiarEnlaceTiendaParaNavegador() {
+      let cleanUrl = window.location.href;
+      try {
+        const u = new URL(window.location.href);
+        u.searchParams.set('instalar', '1');
+        cleanUrl = u.toString();
+      } catch (_) {}
+      registrarClicPwaTienda('copiar_enlace_navegador');
+      const ok = () => {
+        if (typeof mostrarToastTienda === 'function') {
+          mostrarToastTienda('📋 Enlace copiado · Pegalo en Safari o Chrome');
+        }
+      };
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(cleanUrl).then(ok).catch(() => {});
+      }
+    }
+
+    window.__onPwaInstaladaConfirmadaTienda = function() {
+      marcarPwaInstaladaConfirmadaTienda();
+      try {
+        enviarTelemetriaTienda('pwa_instalada', { detalle: detectarEntornoNavegadorTienda() }, 2000);
+      } catch (_) {}
+      document.querySelectorAll('[data-testid="postcompra-pwa-recordatorio"]').forEach(el => {
+        el.style.display = 'none';
+      });
+    };
+
+    function renderizarRecordatorioPwaPostcompraHtml(origen = 'postcompra') {
+      if (esModoPwaInstaladaTienda()) return '';
+      const nombreMarca = String(STATE.nodo?.nombre_marca || 'la tienda').trim();
+      return `
+        <div data-testid="postcompra-pwa-recordatorio" style="margin:12px 0; padding:11px 13px; border-radius:12px; background:var(--surface-warm); border:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; text-align:left;">
+          <div style="min-width:0; flex:1;">
+            <div style="font-size:0.82rem; font-weight:900; color:var(--text);">📌 Guardá el acceso directo de ${esc(nombreMarca)}</div>
+            <div style="font-size:0.74rem; font-weight:700; color:var(--muted); margin-top:2px;">Entrá directo a ver tu pedido y próximas compras en 1 toque.</div>
+          </div>
+          <button type="button" data-testid="btn-postcompra-pwa-instalar" onclick="instalarAccesoDirectoTienda('${esc(origen)}')"
+            style="padding:7px 12px; border-radius:9px; border:none; background:var(--brand); color:#ffffff; font-family:inherit; font-size:0.78rem; font-weight:900; cursor:pointer; white-space:nowrap;">
+            Crear acceso directo
+          </button>
+        </div>
+      `;
+    }
+
     function esModoPwaInstaladaTienda() {
       if (esModoStandaloneActivoTienda()) return true;
-      if (window.__nodoTiendaDeferredPrompt) return false;
-      return Boolean(window.__nodoTiendaInstaladoRuntime);
+      const slugAct = _normalizarSlugPwaKey();
+      if (window.__nodoTiendaDeferredPrompt) {
+        limpiarPwaInstaladaConfirmadaLocal(slugAct);
+        return false;
+      }
+      return Boolean(window.__nodoTiendaInstaladoRuntime || estaPwaInstaladaConfirmadaLocal(slugAct));
     }
 
     async function verificarEstadoRealAccesoDirectoTienda() {
       try {
         if (esModoStandaloneActivoTienda()) {
+          marcarPwaInstaladaConfirmadaTienda();
           renderizarBarraPwaTienda();
           return true;
         }
         if (window.__nodoTiendaDeferredPrompt) {
           window.__nodoTiendaInstaladoRuntime = false;
+          limpiarPwaInstaladaConfirmadaLocal();
           if (typeof window.limpiarBanderasObsoletasPwaTienda === 'function') {
             window.limpiarBanderasObsoletasPwaTienda();
           }
@@ -5783,7 +6020,9 @@
               || u.endsWith(`/tienda/${slugEnc}`);
           });
           window.__nodoTiendaInstaladoRuntime = instalada;
-          if (!instalada && typeof window.limpiarBanderasObsoletasPwaTienda === 'function') {
+          if (instalada) {
+            marcarPwaInstaladaConfirmadaTienda(slugAct);
+          } else if (typeof window.limpiarBanderasObsoletasPwaTienda === 'function') {
             window.limpiarBanderasObsoletasPwaTienda();
           }
           renderizarBarraPwaTienda();
@@ -5929,6 +6168,34 @@
           heroBar.style.display = 'none';
           heroBar.innerHTML = '';
         } else {
+          const modoHero = obtenerModoGuiaAccesoDirectoTienda(ua);
+          const esAndroidSalto = (modoHero === 'android_webview' || modoHero === 'android_cct');
+          const esIosWvHero = (modoHero === 'ios_webview');
+          const chromeIntentHero = esAndroidSalto ? construirUrlChromeIntentTienda() : '';
+          const descHero = esAndroidSalto
+            ? `Tocá Abrir en Chrome para agregar ${nombreMarca} a tu pantalla.`
+            : (esIosWvHero
+                ? `Abrí en Safari (⋯ → Abrir en Safari) para agregar ${nombreMarca} a tu inicio.`
+                : `No descarga ningún programa ni ocupa espacio: te deja el ícono de ${nombreMarca} para entrar directo con un toque.`);
+          const accionesHeroHtml = esAndroidSalto
+            ? `
+                <a id="btn-pwa-hero-agregar" data-testid="btn-pwa-hero-agregar" href="${esc(chromeIntentHero)}"
+                  onclick="registrarClicPwaTienda('hero_${esc(modoHero)}')"
+                  class="pwa-hero-btn-primary" style="text-decoration:none; display:inline-flex; align-items:center; justify-content:center;">🌐 Abrir en Chrome</a>
+                <button type="button" class="pwa-hero-btn-secondary" onclick="instalarAccesoDirectoTienda('hero_pasos')">Ver pasos</button>
+                <button type="button" id="btn-pwa-hero-luego" data-testid="btn-pwa-hero-luego" class="pwa-hero-btn-secondary" onclick="cerrarBannerPwaTienda()">Ahora no</button>
+              `
+            : (esIosWvHero
+                ? `
+                    <button type="button" id="btn-pwa-hero-agregar" data-testid="btn-pwa-hero-agregar" class="pwa-hero-btn-primary" onclick="instalarAccesoDirectoTienda('hero')">Cómo agregar</button>
+                    <button type="button" data-testid="btn-pwa-hero-copiar-safari" class="pwa-hero-btn-secondary" onclick="copiarEnlaceTiendaParaNavegador()">📋 Copiar enlace</button>
+                    <button type="button" id="btn-pwa-hero-luego" data-testid="btn-pwa-hero-luego" class="pwa-hero-btn-secondary" onclick="cerrarBannerPwaTienda()">Ahora no</button>
+                  `
+                : `
+                    <button type="button" id="btn-pwa-hero-agregar" data-testid="btn-pwa-hero-agregar" class="pwa-hero-btn-primary" onclick="instalarAccesoDirectoTienda('hero')">Crear acceso directo</button>
+                    <button type="button" id="btn-pwa-hero-luego" data-testid="btn-pwa-hero-luego" class="pwa-hero-btn-secondary" onclick="cerrarBannerPwaTienda()">Ahora no</button>
+                  `);
+
           heroBar.innerHTML = `
             <div class="pwa-hero-shortcut-inner">
               <div class="pwa-hero-shortcut-head">
@@ -5936,12 +6203,11 @@
                 <div class="pwa-hero-shortcut-copy">
                   <span class="pwa-hero-shortcut-badge">Acceso directo</span>
                   <div class="pwa-hero-shortcut-title" data-testid="pwa-hero-title">${esc(tituloAcceso)}</div>
-                  <div class="pwa-hero-shortcut-desc">No descarga ningún programa ni ocupa espacio: te deja el ícono de ${esc(nombreMarca)} para entrar directo con un toque.</div>
+                  <div class="pwa-hero-shortcut-desc">${esc(descHero)}</div>
                 </div>
               </div>
               <div class="pwa-hero-shortcut-actions">
-                <button type="button" id="btn-pwa-hero-agregar" data-testid="btn-pwa-hero-agregar" class="pwa-hero-btn-primary" onclick="instalarAccesoDirectoTienda()">Crear acceso directo</button>
-                <button type="button" id="btn-pwa-hero-luego" data-testid="btn-pwa-hero-luego" class="pwa-hero-btn-secondary" onclick="cerrarBannerPwaTienda()">Ahora no</button>
+                ${accionesHeroHtml}
               </div>
             </div>
           `;
@@ -5985,21 +6251,24 @@
       const esIos = /iphone|ipad|ipod/i.test(ua) || (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && Number(navigator.maxTouchPoints || 0) > 1);
       const esAndroid = /android/i.test(ua);
       const esIosChrome = esIos && /CriOS/i.test(ua);
-      const esWebView = /(FBAN|FBAV|Instagram|Line\/|TikTok|BytedanceWebview|WhatsApp|; wv\)|\bwv\b)/i.test(ua);
+      const esWebView = /(FBAN|FBAV|FB_IAB|Instagram|Line\/|TikTok|BytedanceWebview|WhatsApp|; wv\)|\bwv\b)/i.test(ua);
       if (esWebView && esIos) return 'ios_webview';
       if (esWebView && esAndroid) return 'android_webview';
       if (esWebView) return 'android_webview';
       if (esIos && esIosChrome) return 'ios_chrome';
       if (esIos) return 'ios_safari';
+      if (_esChromeCustomTabWhatsAppTienda(ua)) return 'android_cct';
       return 'android_o_desktop';
     }
     window.obtenerModoGuiaAccesoDirectoTienda = obtenerModoGuiaAccesoDirectoTienda;
 
-    async function instalarAccesoDirectoTienda() {
+    async function instalarAccesoDirectoTienda(origenClic = 'tienda') {
       const ua = String(navigator.userAgent || '');
-      const modoGuia = obtenerModoGuiaAccesoDirectoTienda(ua);
+      let modoGuia = obtenerModoGuiaAccesoDirectoTienda(ua);
+      registrarClicPwaTienda(`${origenClic}:${modoGuia}`);
       const esIos = modoGuia === 'ios_safari' || modoGuia === 'ios_chrome' || modoGuia === 'ios_webview';
       const esWebView = modoGuia === 'ios_webview' || modoGuia === 'android_webview';
+      const esAndroid = /android/i.test(ua);
 
       if (!esWebView && !esIos) {
         let promptEv = window.__nodoTiendaDeferredPrompt;
@@ -6016,7 +6285,11 @@
             if (promptEv.userChoice && typeof promptEv.userChoice.then === 'function') {
               promptEv.userChoice.then((choice) => {
                 if (choice && choice.outcome === 'accepted') {
-                  window.__nodoTiendaInstaladoRuntime = true;
+                  if (typeof window.__onPwaInstaladaConfirmadaTienda === 'function') {
+                    window.__onPwaInstaladaConfirmadaTienda();
+                  } else {
+                    marcarPwaInstaladaConfirmadaTienda();
+                  }
                 }
                 renderizarBarraPwaTienda();
               }).catch(() => {});
@@ -6028,6 +6301,8 @@
             renderizarBarraPwaTienda();
             return;
           }
+        } else if (esAndroid && modoGuia === 'android_o_desktop') {
+          modoGuia = 'android_cct';
         }
       }
 
@@ -6040,10 +6315,7 @@
       const modal = document.getElementById('pwa-tienda-modal');
       if (!card || !modal) return;
 
-      const esAndroid = /android/i.test(ua);
-      const chromeIntentHref = esAndroid
-        ? `intent://${window.location.host}${window.location.pathname}${window.location.search}#Intent;scheme=https;package=com.android.chrome;end`
-        : '';
+      const chromeIntentHref = esAndroid ? construirUrlChromeIntentTienda() : '';
       const svgShareIos = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px;color:var(--brand);margin:0 2px;"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path><polyline points="16 6 12 2 8 6"></polyline><line x1="12" y1="2" x2="12" y2="15"></line></svg>';
 
       let cuerpoInstruccionHtml = '';
@@ -6052,32 +6324,40 @@
           <div class="pwa-guide-steps" data-testid="pwa-guide-steps" data-pwa-modo="ios_webview">
             <div class="pwa-guide-step">
               <span class="pwa-guide-num">1</span>
-              <div>Tocá el ícono de <strong>Safari (brújula 🧭 o botón ⋯)</strong> abajo a la derecha y elegí <strong>"Abrir en Safari"</strong>.</div>
+              <div>Tocá el ícono de <strong>Safari (brújula 🧭 o botón ⋯)</strong> abajo a la derecha y elegí <strong>"Abrir en Safari"</strong> (o copiá el enlace abajo).</div>
             </div>
             <div class="pwa-guide-step">
               <span class="pwa-guide-num">2</span>
-              <div>Ya en Safari, tocá <strong>Compartir</strong> (${svgShareIos} abajo) y elegí <strong>"Agregar a inicio"</strong>.</div>
+              <div>Ya en Safari, tocá <strong>Compartir</strong> (${svgShareIos} abajo) y elegí <strong>"Agregar a pantalla de inicio"</strong>.</div>
             </div>
           </div>
+          <button type="button" data-testid="btn-pwa-copiar-enlace-safari" onclick="copiarEnlaceTiendaParaNavegador()"
+            style="display:flex; align-items:center; justify-content:center; width:100%; min-height:42px; margin-bottom:8px; border-radius:11px; border:1.5px solid var(--brand); background:var(--brand-light); color:var(--brand-dark); font-family:inherit; font-weight:900; font-size:0.86rem; cursor:pointer;">
+            📋 Copiar enlace para abrir en Safari
+          </button>
         `;
-      } else if (modoGuia === 'android_webview') {
+      } else if (modoGuia === 'android_webview' || modoGuia === 'android_cct') {
         cuerpoInstruccionHtml = `
-          <div class="pwa-guide-steps" data-testid="pwa-guide-steps" data-pwa-modo="android_webview">
+          <div class="pwa-guide-steps" data-testid="pwa-guide-steps" data-pwa-modo="${esc(modoGuia)}">
             <div class="pwa-guide-step">
               <span class="pwa-guide-num">1</span>
-              <div>Abrí este enlace en <strong>Chrome</strong> tocando el botón de abajo (o el menú <strong>⋮ → Abrir en Chrome</strong>).</div>
+              <div><strong>Tocá Abrir en Chrome para agregar ${esc(nombreMarca)} a tu pantalla</strong> (si tu teléfono lo bloquea, usá el menú <strong>⋮ → Abrir en Chrome</strong>).</div>
             </div>
             <div class="pwa-guide-step">
               <span class="pwa-guide-num">2</span>
-              <div>Ya en Chrome, tocá <strong>"Crear acceso directo"</strong> para dejar el ícono de <strong>${esc(nombreMarca)}</strong> en tu pantalla.</div>
+              <div>Ya en Chrome, tocá <strong>"Crear acceso directo"</strong> o <strong>⋮ → Agregar a la pantalla principal</strong>.</div>
             </div>
           </div>
           ${chromeIntentHref ? `
-            <a href="${esc(chromeIntentHref)}" onclick="cerrarModalPwaTienda()"
+            <a href="${esc(chromeIntentHref)}" data-testid="btn-pwa-modal-abrir-chrome" onclick="registrarClicPwaTienda('modal_abrir_chrome'); cerrarModalPwaTienda()"
               style="display:flex; align-items:center; justify-content:center; width:100%; min-height:42px; margin-bottom:8px; border-radius:11px; background:var(--brand); color:#fff; text-decoration:none; font-weight:900; font-size:0.9rem;">
-              🌐 Abrir en Chrome ahora
+              🌐 Abrir en Chrome para instalar
             </a>
           ` : ''}
+          <button type="button" data-testid="btn-pwa-copiar-enlace-chrome" onclick="copiarEnlaceTiendaParaNavegador()"
+            style="display:flex; align-items:center; justify-content:center; width:100%; min-height:38px; margin-bottom:8px; border-radius:10px; border:1px solid var(--border); background:var(--surface-warm); color:var(--text); font-family:inherit; font-weight:800; font-size:0.82rem; cursor:pointer;">
+            📋 Copiar enlace para Chrome
+          </button>
         `;
       } else if (modoGuia === 'ios_safari') {
         cuerpoInstruccionHtml = `
@@ -6138,7 +6418,7 @@
           <div style="font-size:0.8rem; font-weight:800; color:var(--brand-dark); margin-bottom:10px; line-height:1.35;">No descarga ningún programa ni ocupa espacio: es solo un ícono para entrar directo con un toque.</div>
           ${cuerpoInstruccionHtml}
           <button type="button" onclick="cerrarModalPwaTienda()"
-            style="width:100%; min-height:42px; border:${modoGuia === 'android_webview' && chromeIntentHref ? '1px solid var(--border)' : 'none'}; border-radius:11px; background:${modoGuia === 'android_webview' && chromeIntentHref ? 'var(--card)' : 'var(--brand)'}; color:${modoGuia === 'android_webview' && chromeIntentHref ? 'var(--text)' : '#fff'}; font-family:inherit; font-weight:900; font-size:0.9rem; cursor:pointer;">
+            style="width:100%; min-height:42px; border:${(modoGuia === 'android_webview' || modoGuia === 'android_cct') && chromeIntentHref ? '1px solid var(--border)' : 'none'}; border-radius:11px; background:${(modoGuia === 'android_webview' || modoGuia === 'android_cct') && chromeIntentHref ? 'var(--card)' : 'var(--brand)'}; color:${(modoGuia === 'android_webview' || modoGuia === 'android_cct') && chromeIntentHref ? 'var(--text)' : '#fff'}; font-family:inherit; font-weight:900; font-size:0.9rem; cursor:pointer;">
             Entendido
           </button>
         </div>
@@ -6589,16 +6869,35 @@
         return;
       }
       const q = fechaSimuladaIso ? `?fecha_simulada=${encodeURIComponent(fechaSimuladaIso)}` : '';
-      const resp = await fetch(`/api/produccion/nodos/portal/${encodeURIComponent(STATE.slug)}${q}`);
-      const data = await resp.json();
-      if (!data.ok) {
+      let resp;
+      let data;
+      try {
+        resp = await fetch(`/api/produccion/nodos/portal/${encodeURIComponent(STATE.slug)}${q}`);
+        data = await resp.json();
+      } catch (errLoad) {
+        reportarErrorLiveTienda('api_error', `portal_fetch: ${errLoad?.message || 'network_error'}`);
+        const grid = document.getElementById('products-grid');
+        if (grid) {
+          grid.innerHTML = `
+            <div style="grid-column: 1/-1; background:var(--card); border:1px solid var(--border); border-radius:16px; padding:32px; text-align:center;">
+              <h3 style="margin:0 0 8px 0;">No pudimos cargar la tienda</h3>
+              <p style="color:var(--muted); font-size:0.9rem; max-width:500px; margin:0 auto;">
+                Verificá tu conexión e intentá recargar la página.
+              </p>
+            </div>
+          `;
+        }
+        return;
+      }
+      if (!resp.ok || !data?.ok) {
+        reportarErrorLiveTienda('api_error', `portal HTTP ${resp.status}: ${data?.error || 'portal_error'}`);
         const grid = document.getElementById('products-grid');
         if (grid) {
           grid.innerHTML = `
             <div style="grid-column: 1/-1; background:var(--card); border:1px solid var(--border); border-radius:16px; padding:32px; text-align:center;">
               <h3 style="margin:0 0 8px 0;">Tienda no disponible</h3>
               <p style="color:var(--muted); font-size:0.9rem; max-width:500px; margin:0 auto;">
-                ${esc(data.error || 'Verificá el enlace compartido por la tienda.')}
+                ${esc(data?.error || 'Verificá el enlace compartido por la tienda.')}
               </p>
             </div>
           `;
@@ -7115,7 +7414,7 @@
 
     function renderizarBloqueAccesosCuentaDrawer() {
       const tok = obtenerPortalTokenEfectivoTienda();
-      const mostrarDirecciones = compradorTieneSesionOLibretaTienda();
+      const mostrarDirecciones = compradorTieneSesionOLibretaTienda() && nodoUsaDomiciliosEntregaTienda(STATE.nodo);
       const cantDirs = Array.isArray(STATE.domiciliosLibreta) ? STATE.domiciliosLibreta.length : 0;
       const esModoPruebaDrawer = Boolean(STATE.nodo?.modo_prueba);
       return `
@@ -7354,9 +7653,8 @@
       const permiteEfvoDrawer = obtenerMediosPagoHabilitadosTienda(nodo).some(m => m.codigo === 'EFECTIVO');
 
       if (esLocal) {
-        const mapsUrl = infoLocal.mostrar_mapa_link && infoLocal.direccion_completa
-          ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(infoLocal.direccion_completa)}`
-          : '';
+        const mapsUrl = obtenerUrlComoLlegarTienda(nodo);
+        const dirCopiarDrawer = infoLocal.direccion_completa || infoLocal.direccion_corta || nodo.direccion_retiro || '';
         bodyEl.innerHTML = `
           <!-- 1. Retiro sin cargo en local comercial -->
           <div class="drawer-section-card">
@@ -7377,11 +7675,22 @@
                 ${asig ? `<div style="margin-top:3px; color:var(--muted);"><strong>Próxima llegada:</strong> ${esc(asig.dia_entrega_nombre)} ${esc(asig.fecha_entrega_corta)}</div>` : ''}
               </div>
             ` : ''}
-            ${mapsUrl ? `
-              <a href="${esc(mapsUrl)}" target="_blank" rel="noopener"
-                style="display:inline-flex; align-items:center; gap:6px; margin-top:9px; font-size:0.79rem; font-weight:800; color:var(--brand); text-decoration:none;">
-                🗺️ Ver ubicación en Google Maps →
-              </a>
+            ${(mapsUrl || dirCopiarDrawer) ? `
+              <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
+                ${mapsUrl ? `
+                  <a href="${esc(mapsUrl)}" target="_blank" rel="noopener noreferrer" data-testid="btn-drawer-como-llegar"
+                    onclick="registrarClicComoLlegarTienda('drawer')"
+                    style="display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:8px 12px; border-radius:10px; background:var(--brand); color:#ffffff; font-size:0.8rem; font-weight:900; text-decoration:none;">
+                    📍 Cómo llegar
+                  </a>
+                ` : ''}
+                ${dirCopiarDrawer ? `
+                  <button type="button" data-testid="btn-drawer-copiar-dir" onclick="copiarDireccionRetiroTienda(STATE.nodo?.config_retiro_local?.direccion_completa || STATE.nodo?.config_retiro_local?.direccion_corta || STATE.nodo?.direccion_retiro || '')"
+                    style="display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:8px 11px; border-radius:10px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.78rem; font-weight:800; cursor:pointer;">
+                    📋 Copiar dirección
+                  </button>
+                ` : ''}
+              </div>
             ` : ''}
             <button type="button" class="drawer-action-btn" id="drawer-btn-retiro-local" data-testid="drawer-btn-retiro-local"
               onclick="cerrarDrawerNodoTienda(); abrirModalEnviosTienda();"
@@ -7589,6 +7898,23 @@
             iconEl.style.display = ico ? 'inline-flex' : 'none';
           }
           if (lblEl) lblEl.textContent = tMarca(STATE.nodo, 'chip_entrega_label') || 'Envíos';
+        }
+      }
+      const btnPortadaComoLlegar = document.getElementById('btn-portada-como-llegar');
+      if (btnPortadaComoLlegar) {
+        const urlMapsPortada = obtenerUrlComoLlegarTienda(STATE.nodo);
+        const mostrarPortadaGps = Boolean(
+          urlMapsPortada &&
+          STATE.nodo?.permitir_retiro_nodo !== false &&
+          (esRetiroComercialLocalTienda(STATE.nodo) || !nodoUsaDomiciliosEntregaTienda(STATE.nodo)) &&
+          !tieneCoberturaNacionalTienda(STATE.nodo)
+        );
+        if (mostrarPortadaGps) {
+          btnPortadaComoLlegar.href = urlMapsPortada;
+          btnPortadaComoLlegar.style.display = 'inline-flex';
+        } else {
+          btnPortadaComoLlegar.style.display = 'none';
+          btnPortadaComoLlegar.setAttribute('href', '#');
         }
       }
       if (document.getElementById('envios-tienda-modal')?.classList.contains('open')) {
@@ -8801,6 +9127,8 @@
 
       if (esLocal) {
         const infoLoc = obtenerInfoRetiroLocalTienda(nodo);
+        const mapsUrlModal = obtenerUrlComoLlegarTienda(nodo);
+        const dirCopiarModal = infoLoc.direccion_completa || infoLoc.direccion_corta || nodo.direccion_retiro || '';
         card.innerHTML = `
           <div style="padding:18px;">
             <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px;">
@@ -8829,6 +9157,23 @@
                 <div style="font-size:0.82rem; font-weight:800; color:var(--text); margin-top:7px;">
                   <div>🕒 Horarios de atención:</div>
                   ${renderizarFranjasHorariasLocalHtml(infoLoc)}
+                </div>
+              ` : ''}
+              ${(mapsUrlModal || dirCopiarModal) ? `
+                <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
+                  ${mapsUrlModal ? `
+                    <a href="${esc(mapsUrlModal)}" target="_blank" rel="noopener noreferrer" data-testid="btn-modal-retiro-como-llegar"
+                      onclick="registrarClicComoLlegarTienda('modal_retiro')"
+                      style="display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:8px 13px; border-radius:10px; background:var(--brand); color:#ffffff; font-size:0.82rem; font-weight:900; text-decoration:none;">
+                      📍 Cómo llegar
+                    </a>
+                  ` : ''}
+                  ${dirCopiarModal ? `
+                    <button type="button" data-testid="btn-modal-retiro-copiar-dir" onclick="copiarDireccionRetiroTienda(STATE.nodo?.config_retiro_local?.direccion_completa || STATE.nodo?.config_retiro_local?.direccion_corta || STATE.nodo?.direccion_retiro || '')"
+                      style="display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:8px 12px; border-radius:10px; border:1px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-size:0.8rem; font-weight:800; cursor:pointer;">
+                      📋 Copiar dirección
+                    </button>
+                  ` : ''}
                 </div>
               ` : ''}
             </div>
@@ -14838,12 +15183,30 @@
                   ? `${esc(infoLocal.nombre_punto)}${infoLocal.direccion_corta ? ` · ${esc(infoLocal.direccion_corta)}` : ''}${horarioRetiroHtml ? ` · ${esc(horarioRetiroHtml)}` : ''}`
                   : `Reparto en ${esc(STATE.nodo?.barrio_zona || 'tu barrio')}${prox?.asignada ? ` · ${esc(formatearResumenEntregaTienda(prox.asignada, { prox, capitalizar: false }))}` : ''}`}
               </div>
+              ${(w.modalidadElegida === 'RETIRO_NODO' && obtenerUrlComoLlegarTienda(STATE.nodo)) ? `
+                <div style="margin-top:8px;">
+                  <a href="${esc(obtenerUrlComoLlegarTienda(STATE.nodo))}" target="_blank" rel="noopener noreferrer" data-testid="btn-checkout-como-llegar"
+                    onclick="registrarClicComoLlegarTienda('checkout_datos')"
+                    style="display:inline-flex; align-items:center; gap:5px; padding:6px 11px; border-radius:9px; background:#ffffff; border:1px solid var(--ok-border); color:var(--ok); font-size:0.78rem; font-weight:900; text-decoration:none;">
+                    📍 Cómo llegar
+                  </a>
+                </div>
+              ` : ''}
             </div>
           `}
 
           ${(w.modalidadElegida === 'RETIRO_NODO' && mostrarSelectorMod && (horarioRetiroHtml || infoLocal.referencias_mostrador)) ? `
             <div style="margin:-6px 0 14px 0; padding:10px 13px; border-radius:12px; background:#f0fdf4; border:1px solid #86efac; color:#166534; font-size:0.82rem; font-weight:700;">
               📍 <strong>${esc(infoLocal.direccion_corta || STATE.nodo?.direccion_retiro || '')}</strong>${horarioRetiroHtml ? ` · Horario: <strong>${esc(horarioRetiroHtml)}</strong>` : ''}${infoLocal.referencias_mostrador ? ` · ${esc(infoLocal.referencias_mostrador)}` : ''}
+              ${obtenerUrlComoLlegarTienda(STATE.nodo) ? `
+                <div style="margin-top:6px;">
+                  <a href="${esc(obtenerUrlComoLlegarTienda(STATE.nodo))}" target="_blank" rel="noopener noreferrer" data-testid="btn-checkout-como-llegar"
+                    onclick="registrarClicComoLlegarTienda('checkout_datos')"
+                    style="display:inline-flex; align-items:center; gap:5px; padding:5px 10px; border-radius:8px; background:#ffffff; border:1px solid #86efac; color:#15803d; font-size:0.76rem; font-weight:900; text-decoration:none;">
+                    📍 Cómo llegar
+                  </a>
+                </div>
+              ` : ''}
             </div>
           ` : ''}
 
@@ -15304,6 +15667,15 @@
               <div><span style="color:var(--muted); font-weight:800;">Entrega:</span> <strong>${esc(entregaTexto)}</strong>${esEnvio && w.estadoMapaPin === 'UBICACION_GUARDADA' ? ' <span style="display:inline-block; padding:1px 7px; border-radius:999px; background:#f0fdf4; border:1px solid #86efac; color:#15803d; font-size:0.74rem; font-weight:800;">✅ Ubicación guardada</span>' : ''}</div>
               <div><span style="color:var(--muted); font-weight:800;">Fecha / Horario:</span> <strong>${esc(plazoTexto)}</strong></div>
               <div><span style="color:var(--muted); font-weight:800;">Contacto:</span> <strong>${esc(w.nombre)} · 📱 ${esc(normalizarWhatsAppAr(w.telefono).display || w.telefono)}</strong></div>
+              ${(!esEnvio && obtenerUrlComoLlegarTienda(STATE.nodo)) ? `
+                <div style="margin-top:4px;">
+                  <a href="${esc(obtenerUrlComoLlegarTienda(STATE.nodo))}" target="_blank" rel="noopener noreferrer" data-testid="btn-checkout-pago-como-llegar"
+                    onclick="registrarClicComoLlegarTienda('checkout_pago')"
+                    style="display:inline-flex; align-items:center; gap:5px; padding:6px 11px; border-radius:9px; background:var(--ok-soft); border:1px solid var(--ok-border); color:var(--ok); font-size:0.78rem; font-weight:900; text-decoration:none;">
+                    📍 Cómo llegar al punto de retiro
+                  </a>
+                </div>
+              ` : ''}
             </div>
           </div>
 
@@ -15763,6 +16135,7 @@
             return;
           }
           alert(data.error || 'No se pudo registrar el pedido.');
+          reportarErrorLiveTienda('checkout_error', `HTTP ${resp.status}: ${data.code || data.error || 'pedido_error'}`);
           if (resp.status === 409) {
             cargarTienda('').catch(() => {});
           }
@@ -15790,6 +16163,7 @@
           STATE.ultimoPedidoConfirmado = {
             codigo_pedido: ped.codigo_pedido,
             tracking_token: ped.tracking_token || '',
+            modalidad_entrega: ped.modalidad_entrega || '',
             items: itemsConfirmados
           };
           const latFinalMem = (ped.latitud != null && Number(ped.latitud) !== 0)
@@ -15889,6 +16263,15 @@
                 ${Number(ped.cargo_envio_barrial || 0) > 0 ? `
                   <div style="margin-top:5px; font-size:0.83rem; color:#166534;">🚚 <strong>Envío:</strong> +${fmt(ped.cargo_envio_barrial)}</div>
                 ` : (esPedPostal ? `<div style="margin-top:5px; font-size:0.83rem; color:#15803d; font-weight:800;">🎁 <strong>${esPedLocalProg ? 'Envío local bonificado ($0)' : 'Envío nacional bonificado ($0)'}</strong></div>` : '')}
+                ${(!esPedPostal && ped.modalidad_entrega !== 'ENVIO_BARRIAL' && (obtenerUrlComoLlegarTienda(STATE.nodo) || pagoInfo?.maps_como_llegar_url)) ? `
+                  <div style="margin-top:8px;">
+                    <a href="${esc(obtenerUrlComoLlegarTienda(STATE.nodo) || pagoInfo.maps_como_llegar_url)}" target="_blank" rel="noopener noreferrer" data-testid="btn-postcompra-como-llegar"
+                      onclick="registrarClicComoLlegarTienda('postcompra')"
+                      style="display:inline-flex; align-items:center; gap:6px; padding:8px 13px; border-radius:10px; background:var(--brand); color:#ffffff; font-size:0.82rem; font-weight:900; text-decoration:none;">
+                      📍 Cómo llegar al punto de retiro
+                    </a>
+                  </div>
+                ` : ''}
                 <div style="margin-top:6px; padding-top:6px; border-top:1px solid #86efac;">💰 <strong>Total del pedido:</strong> ${fmt(ped.total_vecino)}</div>
                 ${Number(ped.saldo_favor_aplicado_lamda || 0) > 0.01 ? `
                   <div style="margin-top:4px; color:#15803d; font-weight:800;">🎁 <strong>Saldo a favor aplicado:</strong> -${fmt(ped.saldo_favor_aplicado_lamda)}</div>
@@ -15923,13 +16306,17 @@
                     style="width:100%; padding:13px 16px; border-radius:12px; border:1.5px solid var(--brand); background:var(--brand-light); color:var(--brand-dark); font-family:inherit; font-weight:900; font-size:0.94rem; cursor:pointer;">
                     📍 Seguir el estado de mi pedido en vivo →
                   </button>
-                  <button type="button" id="postchk-btn-mis-direcciones" data-testid="postchk-btn-mis-direcciones"
-                    onclick="cerrarModalCheckout(); abrirModalMisDireccionesTienda();"
-                    style="width:100%; padding:11px 14px; border-radius:12px; border:1.5px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-weight:800; font-size:0.86rem; cursor:pointer;">
-                    📍 Mis direcciones (agregar Casa, Trabajo u otro horario)
-                  </button>
+                  ${nodoUsaDomiciliosEntregaTienda(STATE.nodo) ? `
+                    <button type="button" id="postchk-btn-mis-direcciones" data-testid="postchk-btn-mis-direcciones"
+                      onclick="cerrarModalCheckout(); abrirModalMisDireccionesTienda();"
+                      style="width:100%; padding:11px 14px; border-radius:12px; border:1.5px solid var(--border); background:#ffffff; color:var(--text); font-family:inherit; font-weight:800; font-size:0.86rem; cursor:pointer;">
+                      📍 Mis direcciones (agregar Casa, Trabajo u otro horario)
+                    </button>
+                  ` : ''}
                 </div>
               ` : ''}
+
+              ${renderizarRecordatorioPwaPostcompraHtml('postcompra')}
 
               <div id="etiqueta-confirmacion-preview" style="margin-bottom:12px;"></div>
 
@@ -15963,6 +16350,7 @@
         `;
       } catch (err) {
         w.enviandoPedido = false;
+        reportarErrorLiveTienda('checkout_error', `confirmarPedido_catch: ${err?.message || 'network_error'}`);
         alert('Error de conexión al registrar tu pedido. Intentá nuevamente.');
         renderContenidoModalCheckout();
       }
@@ -15999,6 +16387,12 @@
       lineasMsg.push(
         `💰 Total: *${fmt(totalVecino)}* (${medioPago === 'EFECTIVO' ? 'Efectivo al recibir' : (esSandboxWa ? 'Transferencia simulada (Modo Prueba)' : `Transferencia al alias ${aliasBancario}`)})`
       );
+      const modPedWa = String(STATE.ultimoPedidoConfirmado?.modalidad_entrega || '').toUpperCase();
+      const esRetiroLocalWa = !esEcWa && (modPedWa === 'RETIRO_NODO' || (!modPedWa && !nodoUsaDomiciliosEntregaTienda(STATE.nodo)));
+      if (esRetiroLocalWa && window.NodosRetiroMapaHelper && typeof window.NodosRetiroMapaHelper.construirLineasWhatsappRetiroLocal === 'function') {
+        const lineasRetWa = window.NodosRetiroMapaHelper.construirLineasWhatsappRetiroLocal(STATE.nodo);
+        if (lineasRetWa.length > 0) lineasMsg.push(...lineasRetWa);
+      }
       if (linkSeguimiento) {
         lineasMsg.push(`📍 Seguí tu pedido en vivo acá: ${linkSeguimiento}`);
       }
@@ -17595,7 +17989,7 @@
 
         <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding-top:10px; border-top:1px solid var(--border);">
           <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
-            ${compradorTieneSesionOLibretaTienda() ? `
+            ${(compradorTieneSesionOLibretaTienda() && nodoUsaDomiciliosEntregaTienda(STATE.nodo)) ? `
               <button type="button" data-testid="mispedidos-btn-mis-direcciones"
                 onclick="cerrarModalSeguimiento(); abrirModalMisDireccionesTienda();"
                 style="padding:7px 11px; border-radius:9px; border:1.5px solid var(--brand); background:var(--brand-light); color:var(--brand-dark); font-family:inherit; font-size:0.8rem; font-weight:900; cursor:pointer;">
@@ -17992,6 +18386,7 @@
           const infoLocQr = obtenerInfoRetiroLocalTienda(nodo);
           const dirQrTxt = infoLocQr.direccion_completa || infoLocQr.direccion_corta || nodo.direccion_retiro || nodo.barrio_zona || '';
           const hitoQrNum = Number(seg.hito_actual || 1);
+          const urlMapsSegQr = obtenerUrlComoLlegarTienda(nodo);
           const tarjetaQrInner = `
             <div style="display:flex; flex-direction:column; align-items:center; text-align:center; gap:8px; padding-top:4px;">
               <div style="background:#ffffff; padding:10px; border-radius:14px; border:1.5px solid var(--border); box-shadow:0 4px 12px rgba(0,0,0,0.06);">
@@ -18002,6 +18397,13 @@
                 ${ped.pago_confirmado ? '✓ Pago acreditado · Presentalo en mostrador' : '⏳ Esperando acreditación de transferencia'}
               </div>
               ${dirQrTxt ? `<div style="font-size:0.78rem; color:var(--muted); font-weight:700;">📍 ${esc(dirQrTxt)}${infoLocQr.horario_resumen ? ` · ${esc(infoLocQr.horario_resumen)}` : ''}</div>` : ''}
+              ${urlMapsSegQr ? `
+                <a href="${esc(urlMapsSegQr)}" target="_blank" rel="noopener noreferrer" data-testid="btn-seguimiento-como-llegar"
+                  onclick="registrarClicComoLlegarTienda('seguimiento_qr')"
+                  style="display:inline-flex; align-items:center; justify-content:center; gap:6px; margin-top:2px; padding:8px 14px; border-radius:10px; background:var(--brand); color:#ffffff; font-size:0.82rem; font-weight:900; text-decoration:none;">
+                  📍 Cómo llegar al punto de retiro
+                </a>
+              ` : ''}
             </div>
           `;
           if (hitoQrNum === 4 || esAusenteRetirar) {
@@ -18221,7 +18623,8 @@
 
         <!-- 3. Pie Austero: acceso directo a Mis direcciones + volver + Más opciones -->
         <div style="display:flex; flex-direction:column; gap:8px;">
-          ${compradorTieneSesionOLibretaTienda() ? `
+          ${renderizarRecordatorioPwaPostcompraHtml('seguimiento')}
+          ${(compradorTieneSesionOLibretaTienda() && nodoUsaDomiciliosEntregaTienda(nodo)) ? `
             <button type="button" id="seg-btn-mis-direcciones" data-testid="seg-btn-mis-direcciones"
               onclick="cerrarModalSeguimiento(); abrirModalMisDireccionesTienda();"
               style="width:100%; padding:10px 12px; border-radius:10px; border:1.5px solid var(--brand); background:var(--brand-light); color:var(--brand-dark); font-family:inherit; font-weight:900; font-size:0.84rem; cursor:pointer; text-align:left; display:flex; justify-content:space-between; align-items:center; gap:8px;">
@@ -19036,17 +19439,19 @@
               <div style="font-size:0.72rem; font-weight:800; color:#64748b; text-transform:uppercase;">Total abonado</div>
               <div style="font-size:1.02rem; font-weight:900; color:#15803d; margin-top:2px;">${fmt(res.total_historico_abonado || 0)}</div>
             </div>
-            <div class="mc-kpi-pill" style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
-              <div>
-                <div style="font-size:0.72rem; font-weight:800; color:#64748b; text-transform:uppercase;">Mis direcciones</div>
-                <div style="font-size:0.9rem; font-weight:900; color:#0f172a; margin-top:2px;">${Array.isArray(vec.domicilios_libreta) ? vec.domicilios_libreta.length : 0} guardada${(Array.isArray(vec.domicilios_libreta) ? vec.domicilios_libreta.length : 0) === 1 ? '' : 's'}</div>
+            ${nodoUsaDomiciliosEntregaTienda(nodo) ? `
+              <div class="mc-kpi-pill" style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                <div>
+                  <div style="font-size:0.72rem; font-weight:800; color:#64748b; text-transform:uppercase;">Mis direcciones</div>
+                  <div style="font-size:0.9rem; font-weight:900; color:#0f172a; margin-top:2px;">${Array.isArray(vec.domicilios_libreta) ? vec.domicilios_libreta.length : 0} guardada${(Array.isArray(vec.domicilios_libreta) ? vec.domicilios_libreta.length : 0) === 1 ? '' : 's'}</div>
+                </div>
+                <button type="button" data-testid="mc-btn-ir-direcciones"
+                  onclick="document.getElementById('mc-mis-direcciones-card')?.scrollIntoView({ behavior:'smooth', block:'start' })"
+                  style="padding:6px 10px; border-radius:8px; border:1px solid var(--brand-border); background:var(--brand-light); color:var(--brand-dark); font-family:inherit; font-size:0.76rem; font-weight:900; cursor:pointer; white-space:nowrap;">
+                  📍 Ver / Agregar
+                </button>
               </div>
-              <button type="button" data-testid="mc-btn-ir-direcciones"
-                onclick="document.getElementById('mc-mis-direcciones-card')?.scrollIntoView({ behavior:'smooth', block:'start' })"
-                style="padding:6px 10px; border-radius:8px; border:1px solid var(--brand-border); background:var(--brand-light); color:var(--brand-dark); font-family:inherit; font-size:0.76rem; font-weight:900; cursor:pointer; white-space:nowrap;">
-                📍 Ver / Agregar
-              </button>
-            </div>
+            ` : ''}
             <div class="mc-kpi-pill" style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
               <div>
                 <div style="font-size:0.72rem; font-weight:800; color:#64748b; text-transform:uppercase;">Coordinación</div>
@@ -19161,6 +19566,7 @@
     }
 
     function renderizarSeccionMisDireccionesMiCuenta(vec = {}) {
+      if (!nodoUsaDomiciliosEntregaTienda(STATE.nodo)) return '';
       const lista = Array.isArray(vec.domicilios_libreta) ? vec.domicilios_libreta : (Array.isArray(STATE.domiciliosLibreta) ? STATE.domiciliosLibreta : []);
       return `
         <div class="mc-card" id="mc-mis-direcciones-card" data-testid="mc-mis-direcciones-card">
@@ -21190,6 +21596,23 @@
         abrirSeguimientoPorToken(tokInicial);
       } else if (params.get('video') === '1' && obtenerVideoBienvenidaTienda(STATE.nodo).disponible) {
         abrirModalVideoBienvenidaTienda('link_directo_video');
+      } else if (params.get('instalar') === '1' && !esModoPwaInstaladaTienda()) {
+        try {
+          const uClean = new URL(window.location.href);
+          uClean.searchParams.delete('instalar');
+          window.history.replaceState({}, '', uClean.pathname + uClean.search + uClean.hash);
+        } catch (_) {}
+        const modoLanding = obtenerModoGuiaAccesoDirectoTienda();
+        if (modoLanding === 'android_o_desktop') {
+          const evLand = await esperarDeferredPromptTienda(1400);
+          if (evLand) {
+            instalarAccesoDirectoTienda('landing_instalar');
+          } else {
+            document.getElementById('pwa-tienda-install-bar')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }
+        } else if (!['android_webview', 'ios_webview'].includes(modoLanding)) {
+          instalarAccesoDirectoTienda('landing_instalar');
+        }
       }
     });
 

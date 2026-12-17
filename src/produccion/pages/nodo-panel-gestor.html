@@ -74,6 +74,7 @@
   <script src="/shared/geo-poligono-helper.js?v=cobertura_v4"></script>
   <script src="/shared/cobertura-barrial-helper.js?v=cobertura_v4"></script>
   <script src="/shared/cobertura-barrial-editor.js?v=cobertura_v4"></script>
+  <script src="/shared/nodos-retiro-mapa-helper.js?v=retiro_gps_v1"></script>
   <style>
     :root {
       --brand: #a2553b;
@@ -4537,6 +4538,7 @@
         box.innerHTML = envolverSeccionInterna('Pedir fracción o armar combo', renderSeccionPropuestas());
       } else if (GSTATE.vista === 'logistica') {
         box.innerHTML = envolverSeccionInterna(tMarca(GSTATE.nodo, 'bloque_3_heading'), renderSeccionLogistica());
+        setTimeout(() => inicializarMiniMapaRetiroGestor(), 40);
       } else if (GSTATE.vista === 'perfil') {
         box.innerHTML = envolverSeccionInterna('👤 Mi Perfil y Contacto', renderSeccionPerfilGestor());
         setTimeout(() => actualizarEstadoFormularioPerfilGestor(false), 0);
@@ -6039,18 +6041,29 @@
       const p = (GSTATE.pedidos || []).find(x => Number(x.id) === Number(pedidoId));
       if (!p || !GSTATE.nodo) return;
       const esEcWa = esPerfilEcommerceGestor(GSTATE.nodo);
+      const modPedWa = String(p.modalidad_entrega || '').toUpperCase();
+      const esRetiroLocalWa = !esEcWa && (modPedWa === 'RETIRO_NODO' || (modPedWa !== 'ENVIO_BARRIAL' && Number(p.cargo_envio_barrial || 0) <= 0));
+      const esListoRetirarWa = esRetiroLocalWa && Number(p.hito_tracking_actual || 1) === 4;
       const itemsTxt = (p.items || []).map(it => `• ${it.cantidad}x ${formatearItemVecinoGestor(it)} (${fmt(it.subtotal_vecino)})`).join('\n');
       const linkSeg = obtenerUrlSeguimientoPedidoGestor(p);
+      const lineasRetiroHelper = (esRetiroLocalWa && window.NodosRetiroMapaHelper && typeof window.NodosRetiroMapaHelper.construirLineasWhatsappRetiroLocal === 'function')
+        ? window.NodosRetiroMapaHelper.construirLineasWhatsappRetiroLocal(GSTATE.nodo)
+        : [];
       const lineaEnvioWa = esEcWa
         ? `🚚 Envío postal: ${Number(p.cargo_envio_barrial) > 0 ? fmt(p.cargo_envio_barrial) : 'Bonificado'} (${p.direccion_entrega || ''})`
-        : (Number(p.cargo_envio_barrial) > 0 ? `🛵 Envío barrial: ${fmt(p.cargo_envio_barrial)}` : `🏠 Retiro: ${GSTATE.nodo.direccion_retiro || ''}`);
+        : (esRetiroLocalWa
+            ? (lineasRetiroHelper.length > 0 ? lineasRetiroHelper.join('\n') : `🏠 Retiro: ${GSTATE.nodo.direccion_retiro || ''}`)
+            : `🛵 Envío barrial: ${Number(p.cargo_envio_barrial) > 0 ? fmt(p.cargo_envio_barrial) : 'Sin cargo'}`);
+      const saludoWa = esListoRetirarWa
+        ? `¡Hola ${p.vecino_nombre}! Tu pedido *#${p.codigo_pedido}* ya está *listo para retirar*:`
+        : `¡Hola ${p.vecino_nombre}! Te compartimos el detalle y estado de tu compra:`;
       const mensaje = [
         `🌿 *${GSTATE.nodo.nombre_marca}* — Pedido #${p.codigo_pedido}`,
-        `¡Hola ${p.vecino_nombre}! Te compartimos el detalle y estado de tu compra:`,
+        saludoWa,
         itemsTxt,
         lineaEnvioWa,
         `💰 *Total:* ${fmt(p.total_vecino)} (${p.medio_pago === 'EFECTIVO' ? 'Efectivo en entrega' : `Transferencia al alias ${GSTATE.nodo.alias_bancario_display || ''}`})`,
-        `📅 *Despacho / Entrega:* ${p.fecha_entrega_label}`,
+        `📅 *${esRetiroLocalWa ? 'Disponible / Entrega' : 'Despacho / Entrega'}:* ${p.fecha_entrega_label}`,
         linkSeg ? `📍 *Seguí tu pedido acá:* ${linkSeg}` : ''
       ].filter(Boolean).join('\n');
 
@@ -9389,18 +9402,24 @@
       const diasSemana = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
 
       const permitirRetiroInit = GSTATE.nodo.permitir_retiro_nodo !== false;
+      const latRetiroInit = (GSTATE.nodo.retiro_lat ?? GSTATE.nodo.latitud ?? '');
+      const lngRetiroInit = (GSTATE.nodo.retiro_lng ?? GSTATE.nodo.longitud ?? '');
       return `
         <div class="card">
           <div id="cfg-retiro-horarios-wrap" style="display:${permitirRetiroInit ? 'block' : 'none'}; background:var(--surface-warm); border:1px solid var(--border); border-radius:12px; padding:14px; margin-bottom:16px;">
-            <div style="font-size:0.94rem; font-weight:900; color:var(--text); margin-bottom:8px;">🏪 Punto de Retiro · Días y Ventana Horaria</div>
+            <div style="font-size:0.94rem; font-weight:900; color:var(--text); margin-bottom:8px;">🏪 Punto de Retiro · Dirección, GPS y Horarios</div>
             <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:10px;">
               <div>
                 <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Nombre del Punto / Local</label>
                 <input type="text" id="cfg-local-nombre" class="input-sm" style="width:100%;" value="${esc(cfgLocal.nombre_punto || GSTATE.nodo.nombre_marca || '')}" />
               </div>
               <div>
-                <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Dirección visible de retiro</label>
+                <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Dirección corta visible</label>
                 <input type="text" id="cfg-local-dir-corta" class="input-sm" style="width:100%;" value="${esc(cfgLocal.direccion_corta || GSTATE.nodo.direccion_retiro || '')}" />
+              </div>
+              <div>
+                <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Dirección completa del punto de retiro</label>
+                <input type="text" id="cfg-direccion-retiro" class="input-sm" style="width:100%;" value="${esc(cfgLocal.direccion_completa || GSTATE.nodo.direccion_retiro || '')}" />
               </div>
               <div>
                 <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Días habilitados de retiro</label>
@@ -9428,6 +9447,35 @@
             <div style="margin-top:8px;">
               <label style="display:block; font-size:0.78rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Indicaciones para retirar</label>
               <input type="text" id="cfg-local-ref" class="input-sm" style="width:100%;" placeholder="Ej: Timbre 2 · Portón gris" value="${esc(cfgLocal.referencias_mostrador || '')}" />
+            </div>
+
+            <div style="margin-top:12px; padding-top:12px; border-top:1px dashed var(--border);">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
+                <label style="display:inline-flex; align-items:center; gap:7px; font-size:0.84rem; font-weight:900; color:var(--text); cursor:pointer;">
+                  <input type="checkbox" id="cfg-local-mostrar-mapa" data-testid="cfg-local-mostrar-mapa" ${cfgLocal.mostrar_mapa_link !== false ? 'checked' : ''} />
+                  <span>📍 Mostrar botón "Cómo llegar" (navegación GPS) en tienda y comprobantes</span>
+                </label>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <button type="button" class="btn-soft" onclick="ubicarPuntoRetiroEnMapaGestor()" style="font-size:0.78rem; padding:5px 10px;">🔎 Ubicar dirección en mapa</button>
+                  <button type="button" class="btn-soft" id="btn-gestor-probar-maps" data-testid="btn-gestor-probar-maps" onclick="probarComoLlegarGestor()" style="font-size:0.78rem; padding:5px 10px; border-color:var(--brand-border); color:var(--brand-dark);">🧪 Probar en Google Maps</button>
+                </div>
+              </div>
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin-bottom:8px;">
+                <div style="grid-column: 1 / -1;">
+                  <label style="display:block; font-size:0.76rem; font-weight:800; color:var(--muted); margin-bottom:3px;">Link personalizado de Google Maps (opcional — vacío usa las coordenadas exactas del pin)</label>
+                  <input type="url" id="cfg-local-google-maps-url" data-testid="cfg-local-google-maps-url" class="input-sm" style="width:100%;" placeholder="https://maps.app.goo.gl/... o https://www.google.com/maps/..." value="${esc(cfgLocal.google_maps_url || '')}" />
+                </div>
+                <div>
+                  <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:2px;">Latitud GPS del pin</label>
+                  <input type="number" step="0.00000001" id="cfg-retiro-lat" class="input-sm" style="width:100%;" value="${latRetiroInit !== '' && latRetiroInit !== null ? esc(latRetiroInit) : ''}" placeholder="-34.88023141" />
+                </div>
+                <div>
+                  <label style="display:block; font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:2px;">Longitud GPS del pin</label>
+                  <input type="number" step="0.00000001" id="cfg-retiro-lng" class="input-sm" style="width:100%;" value="${lngRetiroInit !== '' && lngRetiroInit !== null ? esc(lngRetiroInit) : ''}" placeholder="-57.86859945" />
+                </div>
+              </div>
+              <div id="cfg-retiro-mapa-leaflet" data-testid="cfg-retiro-mapa-leaflet" style="width:100%; height:200px; border-radius:10px; border:1px solid var(--border); background:#e2e8f0; overflow:hidden;"></div>
+              <div id="cfg-retiro-gps-estado" style="font-size:0.76rem; font-weight:700; color:var(--muted); margin-top:5px;">Arrastrá el pin en el mapa para ajustar la ubicación exacta donde retiran tus clientes.</div>
             </div>
           </div>
 
@@ -9471,12 +9519,8 @@
 
           <hr style="border:none; border-top:1px solid var(--border); margin:14px 0;" />
 
+          ${mostrarRepartoControles ? `
           <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap:14px; margin-bottom:18px;">
-            <div>
-              <label style="display:block; font-size:0.94rem; font-weight:800; margin-bottom:6px; color:var(--text);">Domicilio del punto de retiro</label>
-              <input type="text" id="cfg-direccion-retiro" class="input-sm" style="width:100%;" value="${esc(GSTATE.nodo.direccion_retiro || '')}" />
-            </div>
-            ${mostrarRepartoControles ? `
               <div id="cfg-cargo-envio-wrap" style="${(GSTATE.nodo.permitir_reparto_propio ?? GSTATE.nodo.permitir_envio_barrial) ? '' : 'opacity:0.48; transition:opacity 0.15s;'}">
                 <label style="display:block; font-size:0.94rem; font-weight:800; margin-bottom:6px; color:var(--text);">Costo de reparto propio a domicilio ($)</label>
                 <input type="number" step="100" id="cfg-cargo-envio" class="input-sm" style="width:100%;" value="${Number(GSTATE.nodo.cargo_envio_barrial || 0)}" ${(GSTATE.nodo.permitir_reparto_propio ?? GSTATE.nodo.permitir_envio_barrial) ? '' : 'disabled'} />
@@ -9522,8 +9566,8 @@
                   </div>
                 `;
               })()}
-            ` : ''}
           </div>
+          ` : ''}
 
           <div style="display:flex; flex-direction:column; gap:10px; margin-bottom:18px;">
             <div style="font-size:0.94rem; font-weight:900; color:var(--text);">Modalidades de entrega habilitadas en tu tienda</div>
@@ -9686,10 +9730,107 @@
       });
     }
 
+    let _retiroLeafletMap = null;
+    let _retiroLeafletMarker = null;
+
+    function inicializarMiniMapaRetiroGestor() {
+      const el = document.getElementById('cfg-retiro-mapa-leaflet');
+      if (!el || !window.L) return;
+      const latInp = document.getElementById('cfg-retiro-lat');
+      const lngInp = document.getElementById('cfg-retiro-lng');
+      const latIni = Number(latInp?.value || GSTATE.nodo?.retiro_lat || GSTATE.nodo?.latitud || -34.9205);
+      const lngIni = Number(lngInp?.value || GSTATE.nodo?.retiro_lng || GSTATE.nodo?.longitud || -57.9536);
+      const center = (Number.isFinite(latIni) && Number.isFinite(lngIni) && (Math.abs(latIni) > 0.001 || Math.abs(lngIni) > 0.001))
+        ? [latIni, lngIni]
+        : [-34.9205, -57.9536];
+
+      if (_retiroLeafletMap) {
+        try { _retiroLeafletMap.remove(); } catch (_) {}
+        _retiroLeafletMap = null;
+        _retiroLeafletMarker = null;
+      }
+      _retiroLeafletMap = window.L.map(el, { zoomControl: true }).setView(center, 15);
+      window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OSM'
+      }).addTo(_retiroLeafletMap);
+      _retiroLeafletMarker = window.L.marker(center, { draggable: true }).addTo(_retiroLeafletMap);
+      const syncCoords = (ll) => {
+        if (!ll) return;
+        if (latInp) latInp.value = Number(ll.lat).toFixed(8);
+        if (lngInp) lngInp.value = Number(ll.lng).toFixed(8);
+      };
+      _retiroLeafletMarker.on('dragend', () => syncCoords(_retiroLeafletMarker.getLatLng()));
+      _retiroLeafletMap.on('click', (ev) => {
+        if (ev?.latlng && _retiroLeafletMarker) {
+          _retiroLeafletMarker.setLatLng(ev.latlng);
+          syncCoords(ev.latlng);
+        }
+      });
+      setTimeout(() => { try { _retiroLeafletMap?.invalidateSize(); } catch (_) {} }, 120);
+    }
+
+    async function ubicarPuntoRetiroEnMapaGestor() {
+      const q = (document.getElementById('cfg-direccion-retiro')?.value || document.getElementById('cfg-local-dir-corta')?.value || '').trim();
+      const st = document.getElementById('cfg-retiro-gps-estado');
+      if (!q || !GSTATE.nodo?.id) {
+        if (st) st.textContent = 'Ingresá la dirección del punto de retiro para ubicarla en el mapa.';
+        return;
+      }
+      if (st) st.textContent = '🔎 Buscando dirección...';
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${GSTATE.nodo.id}/geocodificar?q=${encodeURIComponent(q)}`);
+        const data = await leerRespuestaJsonSegura(resp);
+        const item = Array.isArray(data?.resultados) ? data.resultados[0] : null;
+        if (!item) {
+          if (st) st.textContent = '⚠️ No encontramos coincidencia automática. Tocá o arrastrá el pin en el mapa.';
+          return;
+        }
+        const lat = Number(item.lat);
+        const lng = Number(item.lng);
+        const latInp = document.getElementById('cfg-retiro-lat');
+        const lngInp = document.getElementById('cfg-retiro-lng');
+        if (latInp) latInp.value = lat.toFixed(8);
+        if (lngInp) lngInp.value = lng.toFixed(8);
+        if (_retiroLeafletMap && _retiroLeafletMarker) {
+          _retiroLeafletMarker.setLatLng([lat, lng]);
+          _retiroLeafletMap.setView([lat, lng], 16);
+        }
+        if (st) st.textContent = `✅ Pin ubicado: ${item.display_name || q} (${lat.toFixed(6)}, ${lng.toFixed(6)})`;
+      } catch (_) {
+        if (st) st.textContent = '❌ No se pudo consultar el geocodificador. Ajustá el pin manualmente.';
+      }
+    }
+
+    function probarComoLlegarGestor() {
+      const ctx = {
+        permitir_retiro_nodo: Boolean(document.getElementById('cfg-permitir-retiro')?.checked ?? true),
+        direccion_retiro: document.getElementById('cfg-direccion-retiro')?.value?.trim() || GSTATE.nodo?.direccion_retiro || '',
+        latitud: document.getElementById('cfg-retiro-lat')?.value || GSTATE.nodo?.latitud,
+        longitud: document.getElementById('cfg-retiro-lng')?.value || GSTATE.nodo?.longitud,
+        config_retiro_local: {
+          mostrar_mapa_link: Boolean(document.getElementById('cfg-local-mostrar-mapa')?.checked ?? true),
+          google_maps_url: document.getElementById('cfg-local-google-maps-url')?.value?.trim() || '',
+          direccion_completa: document.getElementById('cfg-direccion-retiro')?.value?.trim() || ''
+        }
+      };
+      const url = window.NodosRetiroMapaHelper?.construirUrlComoLlegarRetiro(ctx) || '';
+      if (!url) {
+        mostrarAvisoPantallaGestor('Activá "Mostrar botón Cómo llegar" y cargá GPS o dirección primero.', 'error');
+        return;
+      }
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+
     function actualizarEstadoRetiroGestor() {
       const chkRet = document.getElementById('cfg-permitir-retiro');
       const wrapRet = document.getElementById('cfg-retiro-horarios-wrap');
       if (wrapRet) wrapRet.style.display = chkRet?.checked ? 'block' : 'none';
+      if (chkRet?.checked) {
+        setTimeout(() => {
+          if (!_retiroLeafletMap) inicializarMiniMapaRetiroGestor();
+          else try { _retiroLeafletMap.invalidateSize(); } catch (_) {}
+        }, 60);
+      }
     }
 
     async function guardarConfigLogisticaGestor() {
@@ -9786,10 +9927,15 @@
         alert('Debe quedar activa al menos una modalidad de entrega en tu tienda.');
         return;
       }
+      const latRetiroInp = document.getElementById('cfg-retiro-lat')?.value?.trim();
+      const lngRetiroInp = document.getElementById('cfg-retiro-lng')?.value?.trim();
       const cfgLocalPrev = (GSTATE.nodo.config_retiro_local && typeof GSTATE.nodo.config_retiro_local === 'object') ? GSTATE.nodo.config_retiro_local : {};
       const payload = {
         config_ventanas_corte: leerVentanasDesdeDom(),
         direccion_retiro: document.getElementById('cfg-direccion-retiro')?.value?.trim() ?? GSTATE.nodo.direccion_retiro ?? '',
+        ...(latRetiroInp !== '' && lngRetiroInp !== '' && Number.isFinite(Number(latRetiroInp)) && Number.isFinite(Number(lngRetiroInp))
+          ? { latitud: Number(latRetiroInp), longitud: Number(lngRetiroInp) }
+          : {}),
         cargo_envio_barrial: document.getElementById('cfg-cargo-envio') ? Number(document.getElementById('cfg-cargo-envio').value || 0) : Number(GSTATE.nodo.cargo_envio_barrial || 0),
         permitir_retiro_nodo: permitirRetiro,
         permitir_reparto_propio: permitirReparto,
@@ -9811,15 +9957,21 @@
             frSab ? { dias: 'Sábados', horario: frSab } : null,
             frDom ? { dias: 'Domingos', horario: frDom } : null
           ].filter(Boolean);
+          const dirCompletaLocal = document.getElementById('cfg-direccion-retiro')?.value?.trim() || '';
           return {
             config_retiro_local: {
               ...cfgLocalPrev,
               nombre_punto: document.getElementById('cfg-local-nombre')?.value?.trim() || cfgLocalPrev.nombre_punto || GSTATE.nodo.nombre_marca,
               direccion_corta: document.getElementById('cfg-local-dir-corta')?.value?.trim() || cfgLocalPrev.direccion_corta || '',
+              direccion_completa: dirCompletaLocal || cfgLocalPrev.direccion_completa || '',
               dias_atencion: document.getElementById('cfg-local-dias')?.value?.trim() || '',
               horario_atencion: frLv || document.getElementById('cfg-local-horario')?.value?.trim() || '',
               horarios_franjas: franjasArmadas,
-              referencias_mostrador: document.getElementById('cfg-local-ref')?.value?.trim() || ''
+              referencias_mostrador: document.getElementById('cfg-local-ref')?.value?.trim() || '',
+              mostrar_mapa_link: document.getElementById('cfg-local-mostrar-mapa')
+                ? Boolean(document.getElementById('cfg-local-mostrar-mapa').checked)
+                : (cfgLocalPrev.mostrar_mapa_link !== false),
+              google_maps_url: document.getElementById('cfg-local-google-maps-url')?.value?.trim() || ''
             }
           };
         })() : {})

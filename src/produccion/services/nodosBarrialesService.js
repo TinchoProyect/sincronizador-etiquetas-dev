@@ -80,6 +80,7 @@ const nodosRutasMaestrasService = require('./nodosRutasMaestrasService');
 const FranjaHelper = require('../../shared/franjaHorariaHelper');
 const aparienciaSchema = require('../../shared/aparienciaTiendaSchema');
 const coberturaBarrialHelper = require('../../shared/coberturaBarrialHelper');
+const nodosRetiroMapaHelper = require('../../shared/nodosRetiroMapaHelper');
 const libretaDomiciliosService = require('./nodosLibretaDomiciliosService');
 const jerarquiaBunkerHelper = require('../../shared/jerarquiaBunkerHelper');
 const { registrarMovimientoIngrediente } = require('../controllers/ingredientesMovimientos');
@@ -319,6 +320,7 @@ function normalizarConfigRetiroLocal(raw = {}, nodoFallback = {}) {
         horarios_franjas: horariosFranjas,
         referencias_mostrador: String(src.referencias_mostrador || '').trim(),
         mostrar_mapa_link: src.mostrar_mapa_link !== undefined ? Boolean(src.mostrar_mapa_link) : true,
+        google_maps_url: nodosRetiroMapaHelper.normalizarGoogleMapsUrlPersonalizada(src.google_maps_url || ''),
         abastecimiento_dias_label: String(src.abastecimiento_dias_label || '').trim()
     };
     return {
@@ -13550,6 +13552,20 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
     const modulosActivosNodo = resolverModulosActivosNodo(nodo);
     const configPaqueteriaNodo = normalizarConfigPaqueteria(nodo.config_paqueteria);
     const configRetiroLocalNodo = normalizarConfigRetiroLocal(nodo.config_retiro_local, nodo);
+    const puedeRetiroNodoCalc = Boolean(modulosActivosNodo.retiro_punto && nodo.permitir_retiro_nodo !== false);
+    const retiroCoordsPortal = nodosRetiroMapaHelper.resolverCoordenadasRetiroNodo({
+        ...nodo,
+        config_retiro_local: configRetiroLocalNodo
+    });
+    const nodoMapaCtxPortal = {
+        ...nodo,
+        permitir_retiro_nodo: puedeRetiroNodoCalc,
+        config_retiro_local: configRetiroLocalNodo,
+        retiro_lat: retiroCoordsPortal ? retiroCoordsPortal.lat : null,
+        retiro_lng: retiroCoordsPortal ? retiroCoordsPortal.lng : null
+    };
+    const mapsComoLlegarPortalUrl = nodosRetiroMapaHelper.construirUrlComoLlegarRetiro(nodoMapaCtxPortal);
+    const mapsVerUbicacionPortalUrl = nodosRetiroMapaHelper.construirUrlVerMapaRetiro(nodoMapaCtxPortal);
     const diccionarioTextosNodo = {
         ...obtenerPresetDiccionarioTextosNodo(perfilOperativoNodo),
         ...((nodo.diccionario_textos && typeof nodo.diccionario_textos === 'object' && !Array.isArray(nodo.diccionario_textos))
@@ -13658,6 +13674,10 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             modulos_activos: modulosActivosNodo,
             config_paqueteria: configPaqueteriaNodo,
             config_retiro_local: configRetiroLocalNodo,
+            retiro_lat: retiroCoordsPortal ? retiroCoordsPortal.lat : null,
+            retiro_lng: retiroCoordsPortal ? retiroCoordsPortal.lng : null,
+            maps_como_llegar_url: mapsComoLlegarPortalUrl,
+            maps_ver_ubicacion_url: mapsVerUbicacionPortalUrl,
             config_video_bienvenida: configVideoBienvenidaNodo,
             config_perfil_publico: configPerfilGestorNodo,
             config_envio_barrial: configEnvioBarrialNodo,
@@ -13712,6 +13732,10 @@ async function obtenerDatosPortalNodo(slug = '', fechaHoraSimulada = null, opcio
             modulos_activos: modulosActivosNodo,
             config_paqueteria: configPaqueteriaNodo,
             config_retiro_local: configRetiroLocalNodo,
+            retiro_lat: retiroCoordsPortal ? retiroCoordsPortal.lat : null,
+            retiro_lng: retiroCoordsPortal ? retiroCoordsPortal.lng : null,
+            maps_como_llegar_url: mapsComoLlegarPortalUrl,
+            maps_ver_ubicacion_url: mapsVerUbicacionPortalUrl,
             config_video_bienvenida: configVideoBienvenidaPublico,
             config_perfil_publico: perfilPublicoTienda,
             config_envio_barrial: configEnvioBarrialNodo,
@@ -13990,12 +14014,47 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
         }
     }
 
+    const dirRetiroGuardar = payload.direccion_retiro !== undefined
+        ? String(payload.direccion_retiro || '').trim()
+        : String(actual.direccion_retiro || '').trim();
     const configRetiroPrev = (actual.config_retiro_local && typeof actual.config_retiro_local === 'object' && !Array.isArray(actual.config_retiro_local))
         ? actual.config_retiro_local
         : {};
-    const configRetiroNueva = (payload.config_retiro_local && typeof payload.config_retiro_local === 'object' && !Array.isArray(payload.config_retiro_local))
-        ? normalizarConfigRetiroLocal({ ...configRetiroPrev, ...payload.config_retiro_local }, actual)
-        : normalizarConfigRetiroLocal(configRetiroPrev, actual);
+    const configRetiroInput = (payload.config_retiro_local && typeof payload.config_retiro_local === 'object' && !Array.isArray(payload.config_retiro_local))
+        ? { ...configRetiroPrev, ...payload.config_retiro_local }
+        : { ...configRetiroPrev };
+    if (payload.direccion_retiro !== undefined) {
+        if (!payload.config_retiro_local?.direccion_corta) {
+            configRetiroInput.direccion_corta = dirRetiroGuardar;
+        }
+        if (!payload.config_retiro_local?.direccion_completa) {
+            configRetiroInput.direccion_completa = dirRetiroGuardar;
+        }
+    }
+    const configRetiroNueva = normalizarConfigRetiroLocal(configRetiroInput, { ...actual, direccion_retiro: dirRetiroGuardar });
+
+    let latitudGuardar = actual.latitud != null ? Number(actual.latitud) : null;
+    let longitudGuardar = actual.longitud != null ? Number(actual.longitud) : null;
+    if (
+        payload.latitud !== undefined && payload.longitud !== undefined &&
+        payload.latitud !== null && payload.longitud !== null &&
+        payload.latitud !== '' && payload.longitud !== ''
+    ) {
+        const latNum = Number(payload.latitud);
+        const lngNum = Number(payload.longitud);
+        if (
+            Number.isFinite(latNum) && Number.isFinite(lngNum) &&
+            Math.abs(latNum) <= 90 && Math.abs(lngNum) <= 180 &&
+            (Math.abs(latNum) >= 0.0001 || Math.abs(lngNum) >= 0.0001)
+        ) {
+            latitudGuardar = Number(latNum.toFixed(8));
+            longitudGuardar = Number(lngNum.toFixed(8));
+        } else {
+            const errGeo = new Error('Las coordenadas GPS del punto de retiro no son válidas.');
+            errGeo.statusCode = 400;
+            throw errGeo;
+        }
+    }
 
     const ventanas = Array.isArray(payload.config_ventanas_corte)
         ? payload.config_ventanas_corte
@@ -14089,6 +14148,8 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
                 ELSE tema_visual
             END,
             config_envio_barrial = $27::jsonb,
+            latitud = COALESCE($28::numeric, latitud),
+            longitud = COALESCE($29::numeric, longitud),
             updated_at = NOW()
          WHERE id = $13
          RETURNING *`,
@@ -14098,7 +14159,7 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
             actual.gestor_nombre,   // Blindaje: el nombre titular administrativo en LAMDA nunca se sobrescribe desde Panel Gestor
             actual.gestor_telefono, // Blindaje: el teléfono titular/operativo LAMDA nunca se sobrescribe desde Panel Gestor
             payload.barrio_zona ?? actual.barrio_zona,
-            payload.direccion_retiro ?? actual.direccion_retiro,
+            dirRetiroGuardar,
             payload.alias_bancario_display ?? actual.alias_bancario_display,
             permitirReparto,
             payload.cargo_envio_barrial !== undefined ? Number(payload.cargo_envio_barrial) : Number(actual.cargo_envio_barrial),
@@ -14119,7 +14180,9 @@ async function actualizarConfiguracionGestorNodo(nodoId, payload = {}) {
             permitirTransferencia,
             JSON.stringify(configEmpaqueNueva),
             aparienciaSyncJson,
-            JSON.stringify(configCobBarrialNueva || {})
+            JSON.stringify(configCobBarrialNueva || {}),
+            latitudGuardar,
+            longitudGuardar
         ]
     );
 
@@ -16595,7 +16658,8 @@ async function crearPedidoVecinoTienda(slug, payload = {}) {
                 modo_prueba: Boolean(nodo.modo_prueba),
                 gestor_nombre: construirPerfilContactoPublicoTienda(nodo).nombre_contacto_efectivo,
                 gestor_telefono: construirPerfilContactoPublicoTienda(nodo).whatsapp_tienda_efectivo,
-                direccion_retiro: nodo.direccion_retiro
+                direccion_retiro: nodo.direccion_retiro,
+                maps_como_llegar_url: nodosRetiroMapaHelper.construirUrlComoLlegarRetiro(nodo)
             }
         };
     } catch (err) {
@@ -28523,6 +28587,22 @@ async function _armarRespuestaSeguimientoMarcaBlanca(pedidoRow, nodoRow) {
             config_paqueteria: configPaqOp,
             config_retiro_local: configRetiroLocalOp,
             diccionario_textos: dicTextosOp,
+            permitir_retiro_nodo: Boolean(modulosOp.retiro_punto && nodoRow.permitir_retiro_nodo !== false),
+            permitir_envio_barrial: Boolean(modulosOp.reparto_zonal && (nodoRow.permitir_reparto_propio ?? nodoRow.permitir_envio_barrial ?? false)),
+            permitir_reparto_propio: Boolean(modulosOp.reparto_zonal && (nodoRow.permitir_reparto_propio ?? nodoRow.permitir_envio_barrial ?? false)),
+            permitir_encomienda: Boolean(modulosOp.envio_paqueteria || nodoRow.permitir_encomienda),
+            retiro_lat: nodoRow.latitud != null ? Number(nodoRow.latitud) : null,
+            retiro_lng: nodoRow.longitud != null ? Number(nodoRow.longitud) : null,
+            maps_como_llegar_url: nodosRetiroMapaHelper.construirUrlComoLlegarRetiro({
+                ...nodoRow,
+                permitir_retiro_nodo: Boolean(modulosOp.retiro_punto && nodoRow.permitir_retiro_nodo !== false),
+                config_retiro_local: configRetiroLocalOp
+            }),
+            maps_ver_ubicacion_url: nodosRetiroMapaHelper.construirUrlVerMapaRetiro({
+                ...nodoRow,
+                permitir_retiro_nodo: Boolean(modulosOp.retiro_punto && nodoRow.permitir_retiro_nodo !== false),
+                config_retiro_local: configRetiroLocalOp
+            }),
             tiene_rutas_locales: Boolean(rutasLocSeg?.tiene_rutas_locales),
             solo_ruta_local: soloRutaLocalSeg,
             modo_captura_abierta: Boolean(rutasLocSeg?.modo_captura_abierta),
@@ -28585,6 +28665,8 @@ async function obtenerSeguimientoPublicoPedidoVecino(slug, trackingToken) {
                 nm.logo_original_base64, nm.banco_display, nm.alias_bancario_display, nm.cbu_display, nm.titular_display,
                 nm.cuil_display, nm.numero_cuenta_display,
                 nm.cobro_efectivo_entrega, nm.permitir_transferencia,
+                nm.permitir_retiro_nodo, nm.permitir_envio_barrial, nm.permitir_reparto_propio, nm.permitir_encomienda,
+                nm.latitud, nm.longitud,
                 nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local, nm.diccionario_textos,
                 nm.modo_vidriera_tienda,
                 COALESCE(nm.modo_prueba, false) AS modo_prueba,
@@ -28807,6 +28889,8 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
                 nm.logo_original_base64, nm.banco_display, nm.alias_bancario_display, nm.cbu_display, nm.titular_display,
                 nm.cuil_display, nm.numero_cuenta_display,
                 nm.cobro_efectivo_entrega, nm.permitir_transferencia,
+                nm.permitir_retiro_nodo, nm.permitir_envio_barrial, nm.permitir_reparto_propio, nm.permitir_encomienda,
+                nm.latitud, nm.longitud,
                 nm.perfil_operativo, nm.modulos_activos, nm.config_paqueteria, nm.config_retiro_local, nm.diccionario_textos,
                 nm.modo_vidriera_tienda,
                 COALESCE(nm.modo_prueba, false) AS modo_prueba,
@@ -28965,6 +29049,22 @@ async function consultarSeguimientoPublicoPorWhatsapp(slug, payload = {}) {
         config_paqueteria: configPaqWa,
         config_retiro_local: configRetiroLocalWa,
         diccionario_textos: dicTextosWa,
+        permitir_retiro_nodo: Boolean(modulosOpWa.retiro_punto && primera.permitir_retiro_nodo !== false),
+        permitir_envio_barrial: Boolean(modulosOpWa.reparto_zonal && (primera.permitir_reparto_propio ?? primera.permitir_envio_barrial ?? false)),
+        permitir_reparto_propio: Boolean(modulosOpWa.reparto_zonal && (primera.permitir_reparto_propio ?? primera.permitir_envio_barrial ?? false)),
+        permitir_encomienda: Boolean(modulosOpWa.envio_paqueteria || primera.permitir_encomienda),
+        retiro_lat: primera.latitud != null ? Number(primera.latitud) : null,
+        retiro_lng: primera.longitud != null ? Number(primera.longitud) : null,
+        maps_como_llegar_url: nodosRetiroMapaHelper.construirUrlComoLlegarRetiro({
+            ...primera,
+            permitir_retiro_nodo: Boolean(modulosOpWa.retiro_punto && primera.permitir_retiro_nodo !== false),
+            config_retiro_local: configRetiroLocalWa
+        }),
+        maps_ver_ubicacion_url: nodosRetiroMapaHelper.construirUrlVerMapaRetiro({
+            ...primera,
+            permitir_retiro_nodo: Boolean(modulosOpWa.retiro_punto && primera.permitir_retiro_nodo !== false),
+            config_retiro_local: configRetiroLocalWa
+        }),
         tiene_rutas_locales: Boolean(rutasLocWa?.tiene_rutas_locales),
         solo_ruta_local: soloRutaLocalWa,
         modo_captura_abierta: Boolean(rutasLocWa?.modo_captura_abierta),
