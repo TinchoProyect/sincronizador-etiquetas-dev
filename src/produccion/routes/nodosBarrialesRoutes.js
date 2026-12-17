@@ -3120,6 +3120,30 @@ router.get('/gestor/:nodoId/compradores', autenticarGestorSiPublicoOToken, async
 });
 
 /**
+ * GET /api/produccion/nodos/gestor/:nodoId/actividad-diaria?dias=7|14
+ * Resumen diario determinista de visitas reales e interés comercial para el Panel del Gestor.
+ */
+router.get('/gestor/:nodoId/actividad-diaria', autenticarGestorSiPublicoOToken, async (req, res) => {
+    try {
+        if (req.nodoAuth && Number(req.params.nodoId) !== Number(req.nodoAuth.id)) {
+            return res.status(403).json({
+                ok: false,
+                code: 'GESTOR_WRONG_NODE',
+                error: 'No autorizado para consultar la actividad de otro Nodo.'
+            });
+        }
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const diasRaw = Number(req.query?.dias);
+        const dias = diasRaw >= 10 ? 14 : 7;
+        const data = await nodosAnaliticaService.obtenerActividadDiariaGestorNodo(req.params.nodoId, { dias });
+        res.json(data);
+    } catch (error) {
+        console.error('❌ [NodosRoutes] Error en GET /gestor/:nodoId/actividad-diaria:', error);
+        res.status(error.statusCode || 400).json({ ok: false, error: error.message });
+    }
+});
+
+/**
  * POST /api/produccion/nodos/gestor/:nodoId/vecinos/link-magico
  * Genera un Link Mágico de acceso directo (1 solo uso) para que el titular del Nodo lo envíe desde su propio WhatsApp.
  */

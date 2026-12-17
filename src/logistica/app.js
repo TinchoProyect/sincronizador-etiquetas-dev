@@ -362,6 +362,9 @@ app.get('/shared/retiro-deposito-modal.js', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.sendFile(path.join(__dirname, '../shared/retiroDepositoModal.js'));
 });
+app.get('/shared/nodos-retiro-mapa-helper.js', (_req, res) => {
+    res.sendFile(path.join(__dirname, '../shared/nodosRetiroMapaHelper.js'));
+});
 app.use(express.static(staticPath));
 app.use('/pages', express.static(path.join(staticPath, 'pages')));
 app.use('/js', express.static(path.join(staticPath, 'js')));

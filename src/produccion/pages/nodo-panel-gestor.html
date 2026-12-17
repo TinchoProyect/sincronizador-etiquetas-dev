@@ -3051,6 +3051,232 @@
       border-radius: 10px;
       background: #f8fafc;
     }
+
+    /* Tablero / Resumen Diario de Actividad (Gestor) */
+    .act-modo-prueba-banner {
+      background: #fffbeb;
+      border: 1px solid #fcd34d;
+      color: #92400e;
+      border-radius: 12px;
+      padding: 10px 12px;
+      font-size: 0.79rem;
+      font-weight: 700;
+      line-height: 1.4;
+      margin-bottom: 10px;
+    }
+    .act-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .act-period-tabs {
+      display: inline-flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .act-period-tab {
+      padding: 7px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.78rem;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .act-period-tab.is-active {
+      background: var(--brand);
+      border-color: var(--brand);
+      color: #ffffff;
+    }
+    .act-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    @media (min-width: 640px) {
+      .act-kpi-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }
+    }
+    .act-kpi-card {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      padding: 10px 11px;
+      min-width: 0;
+    }
+    .act-kpi-card.is-accent {
+      background: var(--brand-soft);
+      border-color: var(--brand-border);
+    }
+    .act-kpi-card.is-ok {
+      background: var(--ok-soft);
+      border-color: var(--ok-border);
+    }
+    .act-kpi-lbl {
+      font-size: 0.69rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      color: var(--muted);
+      letter-spacing: 0.02em;
+    }
+    .act-kpi-val {
+      font-size: 1.24rem;
+      font-weight: 900;
+      color: var(--text);
+      margin-top: 2px;
+      line-height: 1.15;
+    }
+    .act-kpi-sub {
+      font-size: 0.72rem;
+      font-weight: 700;
+      color: var(--muted);
+      margin-top: 3px;
+      line-height: 1.28;
+      overflow-wrap: anywhere;
+    }
+    .act-badges-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .act-sec-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--surface-warm);
+      border: 1px solid var(--border);
+      font-size: 0.74rem;
+      font-weight: 800;
+      color: var(--text);
+    }
+    .act-days-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .act-day-card {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .act-day-card.is-open {
+      border-color: var(--brand);
+      box-shadow: 0 3px 10px rgba(62, 37, 25, 0.06);
+    }
+    .act-day-zero {
+      background: #faf9f7;
+      border: 1px dashed var(--border);
+      border-radius: 12px;
+      padding: 9px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      color: var(--muted);
+      font-size: 0.78rem;
+      font-weight: 700;
+    }
+    .act-day-header {
+      width: 100%;
+      border: none;
+      background: transparent;
+      padding: 11px 13px;
+      text-align: left;
+      cursor: pointer;
+      font-family: inherit;
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .act-day-header-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+    }
+    .act-day-bar-track {
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--surface-warm);
+      overflow: hidden;
+    }
+    .act-day-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--brand);
+      min-width: 6px;
+    }
+    .act-day-body {
+      padding: 10px 13px 13px;
+      border-top: 1px solid var(--border);
+      background: #fffdfb;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .act-subblock {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 9px 11px;
+      min-width: 0;
+    }
+    .act-subblock-title {
+      font-size: 0.73rem;
+      font-weight: 900;
+      text-transform: uppercase;
+      color: var(--brand-dark);
+      margin-bottom: 6px;
+      letter-spacing: 0.02em;
+    }
+    .act-prod-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 0;
+      border-top: 1px dashed var(--border);
+      font-size: 0.79rem;
+      min-width: 0;
+    }
+    .act-prod-row:first-child {
+      border-top: none;
+      padding-top: 0;
+    }
+    .act-prod-name {
+      min-width: 0;
+      flex: 1;
+      overflow-wrap: anywhere;
+      line-height: 1.3;
+    }
+    .act-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--surface-warm);
+      border: 1px solid var(--border);
+      font-size: 0.74rem;
+      font-weight: 800;
+      color: var(--text);
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
   </style>
 </head>
 <body class="is-home-portada">
@@ -3255,7 +3481,12 @@
       ayudaBusqueda: '',
       ayudaFiltroTag: 'Todos',
       ayudaArticulosAbiertos: { '1-1': true },
-      ayudaArticuloFocoId: ''
+      ayudaArticuloFocoId: '',
+      actividadDiaria: null,
+      actividadCargando: false,
+      actividadError: '',
+      actividadModo: '7d',
+      actividadDiasAbiertos: {}
     };
 
     function fmt(n) {
@@ -4114,19 +4345,43 @@
       GSTATE.familiasBunkerOficiales = Array.isArray(data.familias_bunker_oficiales) ? data.familias_bunker_oficiales : [];
       GSTATE.compartirKit = null;
 
-      try {
-        const respComp = await fetchGestor(`/api/produccion/nodos/gestor/${Number(GSTATE.nodo.id)}/compradores`, { cache: 'no-store' });
-        const dataComp = await leerRespuestaJsonSegura(respComp);
-        if (respComp.ok && dataComp.ok) {
-          GSTATE.compradores = Array.isArray(dataComp.compradores) ? dataComp.compradores : [];
-          GSTATE.compradoresResumen = dataComp.resumen || {
-            total_compradores: GSTATE.compradores.length,
-            con_pedido_activo: GSTATE.compradores.filter(c => c.tiene_pedido_en_curso).length,
-            recurrentes: GSTATE.compradores.filter(c => c.es_recurrente).length
-          };
-          GSTATE.compradoresCargados = true;
-        }
-      } catch (_) {}
+      const [resCompSettled, resActSettled] = await Promise.allSettled([
+        fetchGestor(`/api/produccion/nodos/gestor/${Number(GSTATE.nodo.id)}/compradores`, { cache: 'no-store' }),
+        fetchGestor(`/api/produccion/nodos/gestor/${Number(GSTATE.nodo.id)}/actividad-diaria?dias=7`, { cache: 'no-store' })
+      ]);
+
+      if (resCompSettled.status === 'fulfilled') {
+        try {
+          const respComp = resCompSettled.value;
+          const dataComp = await leerRespuestaJsonSegura(respComp);
+          if (respComp.ok && dataComp.ok) {
+            GSTATE.compradores = Array.isArray(dataComp.compradores) ? dataComp.compradores : [];
+            GSTATE.compradoresResumen = dataComp.resumen || {
+              total_compradores: GSTATE.compradores.length,
+              con_pedido_activo: GSTATE.compradores.filter(c => c.tiene_pedido_en_curso).length,
+              recurrentes: GSTATE.compradores.filter(c => c.es_recurrente).length
+            };
+            GSTATE.compradoresCargados = true;
+          }
+        } catch (_) {}
+      }
+
+      if (resActSettled.status === 'fulfilled') {
+        try {
+          const respAct = resActSettled.value;
+          const dataAct = await leerRespuestaJsonSegura(respAct);
+          if (respAct.ok && dataAct.ok) {
+            GSTATE.actividadDiaria = dataAct;
+            GSTATE.actividadError = '';
+            if (Object.keys(GSTATE.actividadDiasAbiertos || {}).length === 0) {
+              const primeroActivo = (dataAct.dias || []).find(d => d.tiene_actividad);
+              if (primeroActivo) {
+                GSTATE.actividadDiasAbiertos = { [primeroActivo.fecha_iso]: true };
+              }
+            }
+          }
+        } catch (_) {}
+      }
 
       // Precargar kit de difusión público en segundo plano (sin bloquear UI)
       cargarKitCompartirGestor(false).catch(() => {});
@@ -4384,6 +4639,23 @@
               <span class="gdrawer-item-chevron">›</span>
             </button>
 
+            <button type="button" class="gdrawer-item" data-testid="menu-item-actividad" onclick="abrirSeccionDesdeMenuGestor('actividad')">
+              <div class="gdrawer-item-left">
+                <span class="gdrawer-item-icon">📊</span>
+                <div style="min-width:0;">
+                  <div class="gdrawer-item-title">Actividad de mi tienda</div>
+                  <div class="gdrawer-item-sub">${(() => {
+                    const actM = GSTATE.actividadDiaria;
+                    if (!actM) return 'Visitas reales, intereses y pedidos por día';
+                    const hoyM = Number(actM.hoy?.personas_unicas || 0);
+                    const resM = Number(actM.resumen_periodo?.personas_unicas || 0);
+                    return hoyM > 0 ? `Hoy: ${hoyM} pers. · ${actM.periodo?.dias || 7}d: ${resM} pers.` : `Hoy: 0 · Últimos ${actM.periodo?.dias || 7}d: ${resM} pers.`;
+                  })()}</div>
+                </div>
+              </div>
+              <span class="gdrawer-item-chevron">›</span>
+            </button>
+
             <button type="button" class="gdrawer-item" data-testid="menu-item-compartir-link" onclick="cerrarMenuGestor(); copiarLinkTiendaVecinos();">
               <div class="gdrawer-item-left">
                 <span class="gdrawer-item-icon">🔗</span>
@@ -4493,7 +4765,7 @@
         GSTATE.vista = 'inicio';
       } else if (hash === 'ayuda' && !GSTATE.nodo?.tiene_ayuda_gestor) {
         GSTATE.vista = 'inicio';
-      } else if (['reparto', 'ofertas', 'propuestas', 'logistica', 'perfil', 'pedidos', 'ctacte', 'liquidacion', 'compradores', 'postventa', 'ayuda'].includes(hash)) {
+      } else if (['reparto', 'ofertas', 'propuestas', 'logistica', 'perfil', 'pedidos', 'ctacte', 'liquidacion', 'compradores', 'actividad', 'postventa', 'ayuda'].includes(hash)) {
         GSTATE.vista = hash;
       } else {
         GSTATE.vista = 'inicio';
@@ -4525,7 +4797,7 @@
       const mod = obtenerModulosActivosGestor();
       const esEc = esPerfilEcommerceGestor();
 
-      const esInicio = !['reparto', 'ofertas', 'propuestas', 'logistica', 'perfil', 'pedidos', 'ctacte', 'liquidacion', 'compradores', 'postventa', 'ayuda'].includes(GSTATE.vista) ||
+      const esInicio = !['reparto', 'ofertas', 'propuestas', 'logistica', 'perfil', 'pedidos', 'ctacte', 'liquidacion', 'compradores', 'actividad', 'postventa', 'ayuda'].includes(GSTATE.vista) ||
         (GSTATE.vista === 'reparto' && (!mod.hoja_de_ruta || esEc)) ||
         (GSTATE.vista === 'ayuda' && !GSTATE.nodo?.tiene_ayuda_gestor);
       document.body.classList.toggle('is-home-portada', esInicio);
@@ -4550,6 +4822,11 @@
         box.innerHTML = envolverSeccionInterna(tMarca(GSTATE.nodo, 'bloque_6_heading'), renderSeccionLiquidacion());
       } else if (GSTATE.vista === 'compradores') {
         box.innerHTML = envolverSeccionInterna(tMarca(GSTATE.nodo, 'bloque_7_heading'), renderSeccionCompradores());
+      } else if (GSTATE.vista === 'actividad') {
+        box.innerHTML = envolverSeccionInterna('📊 Actividad de mi tienda', renderSeccionActividadGestor());
+        if (!GSTATE.actividadCargando && !GSTATE.actividadDiaria) {
+          setTimeout(() => cargarActividadDiariaGestor(GSTATE.actividadModo === '14d' ? 14 : 7), 0);
+        }
       } else if (GSTATE.vista === 'postventa') {
         box.innerHTML = envolverSeccionInterna('💬 Opiniones y Reclamos', renderSeccionPostventaGestor());
         if (!GSTATE.postventaCargando && !GSTATE.postventaListaCargada) {
@@ -4699,6 +4976,62 @@
           </div>
           <span style="font-size:1.15rem; font-weight:800; flex-shrink:0;" aria-hidden="true">›</span>
         </button>
+        ${(() => {
+          const act = GSTATE.actividadDiaria;
+          const hoy = act?.hoy || null;
+          const resPer = act?.resumen_periodo || null;
+          const hoyPers = Number(hoy?.personas_unicas || 0);
+          const hoyCarts = Number(hoy?.personas_con_carrito || 0);
+          const hoyPeds = Number(hoy?.pedidos_confirmados || 0);
+          const hoyMonto = Number(hoy?.monto_pedidos || 0);
+          const resPers = Number(resPer?.personas_unicas || 0);
+          const resPeds = Number(resPer?.pedidos_confirmados || 0);
+          const resMonto = Number(resPer?.monto_pedidos || 0);
+
+          let badgeAct = 'Hoy: 0';
+          let badgeActBg = 'var(--surface-warm)';
+          let badgeActColor = 'var(--muted)';
+          let subAct = 'Hoy: 0 visitas reales · Compartí tu link para ver la repercusión';
+
+          if (!act) {
+            badgeAct = 'Ver resumen';
+            subAct = 'Consultá visitas reales, productos mirados y carritos por día';
+          } else if (enModoPrueba) {
+            badgeAct = hoyPers > 0 ? `Hoy: ${hoyPers} pers.` : 'Modo Prueba';
+            badgeActBg = '#fef3c7';
+            badgeActColor = '#92400e';
+            subAct = 'Modo Prueba activo · Las simulaciones no se suman';
+          } else if (hoyPers > 0) {
+            badgeAct = `Hoy: ${hoyPers} pers.`;
+            badgeActBg = '#dcfce7';
+            badgeActColor = '#166534';
+            const partesHoy = [`Hoy: ${hoyPers} ${hoyPers === 1 ? 'persona' : 'personas'}`];
+            if (hoyCarts > 0) partesHoy.push(`${hoyCarts} ${hoyCarts === 1 ? 'carrito' : 'carritos'}`);
+            if (hoyPeds > 0) partesHoy.push(`${hoyPeds} ${hoyPeds === 1 ? 'pedido' : 'pedidos'} (${fmt(hoyMonto)})`);
+            subAct = partesHoy.join(' · ');
+          } else if (resPers > 0) {
+            badgeAct = `7d: ${resPers} pers.`;
+            badgeActBg = 'var(--brand-soft)';
+            badgeActColor = 'var(--brand-dark)';
+            const partes7d = ['Hoy: 0', `Últimos ${act.periodo?.dias || 7} días: ${resPers} ${resPers === 1 ? 'persona' : 'personas'}`];
+            if (resPeds > 0) partes7d.push(`${resPeds} ${resPeds === 1 ? 'pedido' : 'pedidos'} (${fmt(resMonto)})`);
+            subAct = partes7d.join(' · ');
+          }
+
+          return `
+            <button type="button" data-testid="gestor-card-actividad" onclick="abrirSeccionGestor('actividad')"
+              style="width:100%; margin-top:10px; padding:12px 16px; border-radius:14px; border:1px solid var(--border); background:#ffffff; color:var(--text); text-align:left; cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:12px; font-family:inherit; box-shadow:0 2px 8px rgba(62,37,25,0.03);">
+              <div style="min-width:0;">
+                <div style="font-size:0.92rem; font-weight:800; line-height:1.2;">📊 Actividad de tu tienda</div>
+                <div style="font-size:0.76rem; color:var(--muted); margin-top:2px; overflow-wrap:anywhere;">${esc(subAct)}</div>
+              </div>
+              <span style="display:inline-flex; align-items:center; gap:6px; flex-shrink:0;">
+                <span data-testid="badge-gestor-actividad" style="padding:4px 9px; border-radius:999px; font-size:0.74rem; font-weight:800; background:${badgeActBg}; color:${badgeActColor}; white-space:nowrap;">${esc(badgeAct)}</span>
+                <span style="font-size:1.1rem; font-weight:800; color:var(--muted);">›</span>
+              </span>
+            </button>
+          `;
+        })()}
         ${(() => {
           const pvRes = GSTATE.postventaResumen || {};
           const recPend = Number(pvRes.reclamos_pendientes || 0);
@@ -13386,6 +13719,416 @@
     }
 
     // =========================================================================
+    // TABLERO / RESUMEN DIARIO DE ACTIVIDAD DEL NODO (100% DETERMINISTA)
+    // =========================================================================
+    async function cargarActividadDiariaGestor(dias = null) {
+      if (!GSTATE.nodo?.id) return;
+      const diasPedir = Number(dias || (GSTATE.actividadModo === '14d' ? 14 : 7)) >= 10 ? 14 : 7;
+      GSTATE.actividadCargando = true;
+      GSTATE.actividadError = '';
+      if (GSTATE.vista === 'actividad') renderVistaGestor();
+
+      try {
+        const resp = await fetchGestor(`/api/produccion/nodos/gestor/${Number(GSTATE.nodo.id)}/actividad-diaria?dias=${diasPedir}`, { cache: 'no-store' });
+        const data = await leerRespuestaJsonSegura(resp);
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || 'No se pudo cargar el resumen de actividad.');
+        }
+        GSTATE.actividadDiaria = data;
+        GSTATE.actividadError = '';
+        if (Object.keys(GSTATE.actividadDiasAbiertos || {}).length === 0) {
+          const primeroActivo = (data.dias || []).find(d => d.tiene_actividad);
+          if (primeroActivo) {
+            GSTATE.actividadDiasAbiertos = { [primeroActivo.fecha_iso]: true };
+          }
+        }
+      } catch (err) {
+        GSTATE.actividadError = err.message || 'Error consultando actividad de la tienda.';
+      } finally {
+        GSTATE.actividadCargando = false;
+        if (GSTATE.vista === 'actividad' || GSTATE.vista === 'inicio') {
+          renderVistaGestor();
+          renderizarMenuGestor();
+        }
+      }
+    }
+
+    function cambiarModoActividadGestor(modo) {
+      const m = ['hoy', '7d', '14d'].includes(modo) ? modo : '7d';
+      GSTATE.actividadModo = m;
+      const diasReq = m === '14d' ? 14 : 7;
+      const diasCargados = Number(GSTATE.actividadDiaria?.periodo?.dias || 0);
+      if (!GSTATE.actividadDiaria || (m === '14d' && diasCargados !== 14) || (m === '7d' && diasCargados !== 7)) {
+        cargarActividadDiariaGestor(diasReq);
+        return;
+      }
+      renderVistaGestor();
+    }
+
+    function toggleDiaActividadGestor(fechaIso) {
+      const k = String(fechaIso || '').trim();
+      if (!k) return;
+      GSTATE.actividadDiasAbiertos = {
+        ...(GSTATE.actividadDiasAbiertos || {}),
+        [k]: !Boolean(GSTATE.actividadDiasAbiertos?.[k])
+      };
+      renderVistaGestor();
+    }
+
+    function renderDetalleDiaActividadGestor(d, mostrarComoLlegar) {
+      const reg = Array.isArray(d.clientes_registrados) ? d.clientes_registrados : [];
+      const pub = d.publico_general || {};
+      const topProds = Array.isArray(d.top_productos) ? d.top_productos : [];
+      const topCats = Array.isArray(d.top_categorias) ? d.top_categorias : [];
+      const topBusq = Array.isArray(d.top_busquedas) ? d.top_busquedas : [];
+      const carritosSin = Array.isArray(d.carritos_sin_cerrar) ? d.carritos_sin_cerrar : [];
+      const origenes = Array.isArray(d.origenes_destacados) ? d.origenes_destacados : [];
+
+      const señalesExtra = [];
+      if (Number(d.pwa_instaladas || 0) > 0) señalesExtra.push(`📲 ${d.pwa_instaladas} acceso${d.pwa_instaladas === 1 ? '' : 's'} directo${d.pwa_instaladas === 1 ? '' : 's'} instalado${d.pwa_instaladas === 1 ? '' : 's'}`);
+      else if (Number(d.pwa_clics || 0) > 0) señalesExtra.push(`📲 ${d.pwa_clics} clic${d.pwa_clics === 1 ? '' : 's'} en acceso directo`);
+      if (mostrarComoLlegar && Number(d.como_llegar_clics || 0) > 0) {
+        señalesExtra.push(`📍 ${d.como_llegar_clics} clic${d.como_llegar_clics === 1 ? '' : 's'} en Cómo llegar`);
+      }
+      if (Number(d.consultas_stock || 0) > 0) señalesExtra.push(`📦 ${d.consultas_stock} consulta${d.consultas_stock === 1 ? '' : 's'} de stock`);
+      if (Number(d.clics_whatsapp || 0) > 0) señalesExtra.push(`💬 ${d.clics_whatsapp} clic${d.clics_whatsapp === 1 ? '' : 's'} a WhatsApp`);
+      if (Number(d.video_bienvenida || 0) > 0) señalesExtra.push(`🎬 ${d.video_bienvenida} vista${d.video_bienvenida === 1 ? '' : 's'} de video`);
+      for (const o of origenes) {
+        señalesExtra.push(`🔗 ${o.origen}: ${o.personas} ${o.personas === 1 ? 'pers.' : 'pers.'}`);
+      }
+
+      const pubPartes = [];
+      if (Number(pub.cantidad || 0) > 0) {
+        const disp = [];
+        if (Number(pub.celulares || 0) > 0) disp.push(`${pub.celulares} celular`);
+        if (Number(pub.pcs || 0) > 0) disp.push(`${pub.pcs} PC`);
+        pubPartes.push(`<strong>${pub.cantidad}</strong> ${pub.cantidad === 1 ? 'persona nueva sin iniciar sesión' : 'personas nuevas sin iniciar sesión'}${disp.length > 0 ? ` (${disp.join(' · ')})` : ''}`);
+        if (pub.pico_horario?.franja) {
+          pubPartes.push(`Pico de visitas: <strong>${esc(pub.pico_horario.franja)}</strong> (${pub.pico_horario.personas} personas)`);
+        }
+        if (Number(pub.recurrentes_en_periodo || 0) > 0) {
+          pubPartes.push(`${pub.recurrentes_en_periodo} ${pub.recurrentes_en_periodo === 1 ? 'volvió en otro día del período' : 'volvieron en otros días del período'}`);
+        }
+      }
+
+      return `
+        <div class="act-subblock">
+          <div class="act-subblock-title">👥 Quiénes entraron</div>
+          ${reg.length > 0 ? `
+            <div style="margin-bottom:${pubPartes.length > 0 ? '8px' : '0'};">
+              <div style="font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:4px;">Clientes registrados (${reg.length})</div>
+              ${reg.map(c => `
+                <div class="act-prod-row">
+                  <div class="act-prod-name">
+                    <strong>${esc(c.nombre)}</strong>
+                    <div style="font-size:0.74rem; color:${c.compro ? 'var(--ok)' : 'var(--muted)'}; font-weight:700;">
+                      ${esc(c.resumen_accion)}
+                    </div>
+                  </div>
+                  <div style="font-size:0.72rem; color:var(--muted); font-weight:700; white-space:nowrap;">
+                    ${esc(c.primera_hora && c.ultima_hora && c.primera_hora !== c.ultima_hora ? `${c.primera_hora}–${c.ultima_hora}` : (c.ultima_hora || ''))}
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          ` : `
+            <div style="font-size:0.76rem; color:var(--muted); margin-bottom:${pubPartes.length > 0 ? '6px' : '0'};">
+              Ningún cliente registrado inició sesión este día.
+            </div>
+          `}
+          ${pubPartes.length > 0 ? `
+            <div style="padding-top:${reg.length > 0 ? '7px' : '0'}; border-top:${reg.length > 0 ? '1px dashed var(--border)' : 'none'}; font-size:0.78rem; line-height:1.45;">
+              <div style="font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:2px;">Público general (anónimo)</div>
+              ${pubPartes.join('<br>')}
+            </div>
+          ` : ''}
+        </div>
+
+        ${(topProds.length > 0 || topCats.length > 0 || topBusq.length > 0 || carritosSin.length > 0 || señalesExtra.length > 0) ? `
+          <div class="act-subblock">
+            <div class="act-subblock-title">🔥 Qué despertó más interés</div>
+
+            ${topProds.length > 0 ? `
+              <div style="margin-bottom:${(topCats.length > 0 || topBusq.length > 0 || carritosSin.length > 0) ? '9px' : '0'};">
+                <div style="font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:5px;">Productos más mirados / agregados</div>
+                ${topProds.map(p => `
+                  <div class="act-prod-row">
+                    <div class="act-prod-name">
+                      <div style="font-weight:800; color:var(--text);">
+                        ${p.sku ? `<code style="font-size:0.71rem; color:var(--brand-dark);">[${esc(p.sku)}]</code> ` : ''}${esc(p.nombre_oficial_lamda)}
+                      </div>
+                      ${p.nombre_vidriera ? `
+                        <div style="font-size:0.72rem; color:var(--muted); font-weight:700; margin-top:1px;">
+                          En tu tienda: ${esc(p.nombre_vidriera)}
+                        </div>
+                      ` : ''}
+                    </div>
+                    <div style="font-size:0.72rem; font-weight:800; color:var(--brand-dark); white-space:nowrap; text-align:right;">
+                      ${p.personas} ${p.personas === 1 ? 'pers.' : 'pers.'}${p.vistas > 0 ? ` · ${p.vistas} ${p.vistas === 1 ? 'vista' : 'vistas'}` : ''}${p.carritos > 0 ? ` · +${p.carritos} carrito` : ''}
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+
+            ${topCats.length > 0 ? `
+              <div style="margin-bottom:${(topBusq.length > 0 || carritosSin.length > 0) ? '9px' : '0'};">
+                <div style="font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:5px;">Categorías más tocadas</div>
+                <div style="display:flex; flex-wrap:wrap; gap:5px;">
+                  ${topCats.map(c => `<span class="act-chip">${esc(c.categoria)} (${c.personas})</span>`).join('')}
+                </div>
+              </div>
+            ` : ''}
+
+            ${topBusq.length > 0 ? `
+              <div style="margin-bottom:${carritosSin.length > 0 ? '9px' : '0'};">
+                <div style="font-size:0.74rem; font-weight:800; color:var(--muted); margin-bottom:5px;">Qué buscaron en la lupa</div>
+                <div style="display:flex; flex-wrap:wrap; gap:5px;">
+                  ${topBusq.map(b => `<span class="act-chip">🔍 "${esc(b.termino)}" (${b.personas})</span>`).join('')}
+                </div>
+              </div>
+            ` : ''}
+
+            ${carritosSin.length > 0 ? `
+              <div>
+                <div style="font-size:0.74rem; font-weight:800; color:#92400e; margin-bottom:5px;">🛒 Carritos sin cerrar (${carritosSin.length})</div>
+                ${carritosSin.map(c => `
+                  <div class="act-prod-row" style="background:#fffbeb; border:1px solid #fde68a; border-radius:9px; padding:7px 9px; margin-bottom:5px;">
+                    <div class="act-prod-name">
+                      <div style="font-weight:800; color:#92400e;">
+                        ${c.es_identificado && c.cliente_nombre ? esc(c.cliente_nombre) : 'Visitante sin identificar'} · ${fmt(c.subtotal)} (${c.unidades} u.)
+                      </div>
+                      ${c.ultimo_paso_checkout ? `<div style="font-size:0.71rem; color:var(--muted); font-weight:700;">Último paso: ${esc(c.ultimo_paso_checkout)}</div>` : ''}
+                      ${(c.items || []).map(it => `
+                        <div style="font-size:0.73rem; color:var(--text); margin-top:2px;">
+                          • ${it.cantidad}x ${it.sku ? `<code>[${esc(it.sku)}]</code> ` : ''}${esc(it.nombre_oficial_lamda)}${it.nombre_vidriera ? ` <span style="color:var(--muted);">(En tu tienda: ${esc(it.nombre_vidriera)})</span>` : ''}
+                        </div>
+                      `).join('')}
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+
+            ${señalesExtra.length > 0 ? `
+              <div style="margin-top:8px; padding-top:7px; border-top:1px dashed var(--border); display:flex; flex-wrap:wrap; gap:5px;">
+                ${señalesExtra.map(s => `<span class="act-chip">${esc(s)}</span>`).join('')}
+              </div>
+            ` : ''}
+          </div>
+        ` : ''}
+      `;
+    }
+
+    function renderSeccionActividadGestor() {
+      const enModoPrueba = Boolean(GSTATE.nodo?.modo_prueba);
+      const bannerModoPruebaHtml = enModoPrueba ? `
+        <div class="act-modo-prueba-banner" data-testid="act-banner-modo-prueba">
+          🧪 Tienda en Modo Prueba: las pruebas y simulaciones no se suman acá. Apenas tu tienda salga en vivo, vas a ver día por día las visitas reales de tus clientes.
+        </div>
+      ` : '';
+
+      if (GSTATE.actividadCargando && !GSTATE.actividadDiaria) {
+        return `
+          ${bannerModoPruebaHtml}
+          <div class="card" style="text-align:center; padding:24px 16px; color:var(--muted); font-weight:700;">
+            Cargando actividad real de ${esc(GSTATE.nodo?.nombre_marca || 'tu tienda')}...
+          </div>
+        `;
+      }
+      if (GSTATE.actividadError && !GSTATE.actividadDiaria) {
+        return `
+          ${bannerModoPruebaHtml}
+          <div class="card" style="text-align:center; padding:20px 16px;">
+            <div style="color:#b91c1c; font-weight:800; margin-bottom:10px;">${esc(GSTATE.actividadError)}</div>
+            <button type="button" class="btn-primary" onclick="cargarActividadDiariaGestor(${GSTATE.actividadModo === '14d' ? 14 : 7})">Reintentar</button>
+          </div>
+        `;
+      }
+
+      const act = GSTATE.actividadDiaria || {};
+      const modo = ['hoy', '7d', '14d'].includes(GSTATE.actividadModo) ? GSTATE.actividadModo : '7d';
+      const dias = Array.isArray(act.dias) ? act.dias : [];
+      const hoy = act.hoy || dias[0] || {};
+      const resPer = act.resumen_periodo || {};
+      const mostrarComoLlegar = Boolean(act.nodo?.mostrar_como_llegar);
+
+      const src = modo === 'hoy' ? hoy : resPer;
+      const personasVal = Number(src.personas_unicas || 0);
+      const regVal = Number(modo === 'hoy' ? (hoy.clientes_registrados_count || 0) : (resPer.clientes_registrados_unicos || 0));
+      const anonVal = Number(modo === 'hoy' ? (hoy.publico_general_count || 0) : (resPer.publico_general_unico || 0));
+      const recPeriodo = Number(resPer.personas_recurrentes_periodo || 0);
+      const vistasVal = Number(src.vistas_producto || 0);
+      const ingresosVal = Number(src.ingresos || 0);
+      const carritosVal = Number(src.personas_con_carrito || 0);
+      const carritosSin = Number(src.carritos_sin_cerrar_count || 0);
+      const carritosSinMonto = Number(src.carritos_sin_cerrar_monto || 0);
+      const pedidosVal = Number(src.pedidos_confirmados || 0);
+      const montoPedidosVal = Number(src.monto_pedidos || 0);
+      const pwaInstVal = Number(src.pwa_instaladas || 0);
+      const pwaClicsVal = Number(src.pwa_clics || 0);
+      const comoLlegarVal = Number(src.como_llegar_clics || 0);
+      const stockVal = Number(src.consultas_stock || 0);
+      const waVal = Number(src.clics_whatsapp || 0);
+      const vidVal = Number(src.video_bienvenida || 0);
+      const maxPersonasDia = Math.max(1, Number(resPer.max_personas_dia || 1));
+
+      const subPersonas = [
+        `${regVal} reg. · ${anonVal} ${anonVal === 1 ? 'nueva' : 'nuevas'}`,
+        (modo !== 'hoy' && recPeriodo > 0) ? `${recPeriodo} ${recPeriodo === 1 ? 'volvió otro día' : 'volvieron otro día'}` : ''
+      ].filter(Boolean).join(' · ');
+
+      const subCarritos = carritosSin > 0
+        ? `${carritosSin} sin cerrar (${fmt(carritosSinMonto)})`
+        : 'Personas que agregaron';
+
+      const subPedidos = pedidosVal > 0
+        ? `${fmt(montoPedidosVal)} confirmados`
+        : 'Sin pedidos aún';
+
+      let listaDiasHtml = '';
+      if (modo === 'hoy') {
+        if (hoy && hoy.tiene_actividad) {
+          listaDiasHtml = `
+            <div class="act-day-card is-open" data-testid="act-dia-hoy-activo">
+              <div style="padding:11px 13px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                <strong>${esc(hoy.etiqueta_dia || 'Hoy')}</strong>
+                <span style="font-size:0.77rem; font-weight:800; color:var(--brand-dark);">
+                  ${hoy.personas_unicas} ${hoy.personas_unicas === 1 ? 'persona' : 'personas'} · ${hoy.pedidos_confirmados} ${hoy.pedidos_confirmados === 1 ? 'pedido' : 'pedidos'}
+                </span>
+              </div>
+              <div class="act-day-body">
+                ${renderDetalleDiaActividadGestor(hoy, mostrarComoLlegar)}
+              </div>
+            </div>
+          `;
+        } else {
+          listaDiasHtml = `
+            <div class="card" data-testid="act-hoy-vacio" style="text-align:center; padding:22px 16px;">
+              <div style="font-size:0.95rem; font-weight:900; color:var(--text);">Hoy todavía no se registraron visitas reales</div>
+              <div style="font-size:0.79rem; color:var(--muted); margin-top:4px; line-height:1.4;">
+                Cuando compartas el enlace en grupos, estados o redes, acá vas a ver quiénes entraron y qué productos miraron.
+              </div>
+              <button type="button" class="btn-primary" style="margin-top:12px;" onclick="abrirModalDifusionTienda(0)">
+                📣 Compartir tienda ahora
+              </button>
+            </div>
+          `;
+        }
+      } else {
+        listaDiasHtml = dias.map(d => {
+          if (!d.tiene_actividad) {
+            return `
+              <div class="act-day-zero" data-testid="act-dia-cero-${esc(d.fecha_iso)}">
+                <span>${esc(d.etiqueta_dia)}</span>
+                <span>0 personas · Sin visitas registradas este día</span>
+              </div>
+            `;
+          }
+          const abierto = Boolean(GSTATE.actividadDiasAbiertos?.[d.fecha_iso]);
+          const pct = Math.max(6, Math.min(100, Math.round((Number(d.personas_unicas || 0) / maxPersonasDia) * 100)));
+          const metaParts = [
+            `${d.personas_unicas} ${d.personas_unicas === 1 ? 'pers.' : 'pers.'}`
+          ];
+          if (Number(d.personas_con_carrito || 0) > 0) metaParts.push(`${d.personas_con_carrito} carrito`);
+          if (Number(d.pedidos_confirmados || 0) > 0) metaParts.push(`${d.pedidos_confirmados} ped. (${fmt(d.monto_pedidos)})`);
+          else if (Number(d.vistas_producto || 0) > 0) metaParts.push(`${d.vistas_producto} vistas`);
+
+          return `
+            <div class="act-day-card${abierto ? ' is-open' : ''}">
+              <button type="button" class="act-day-header" data-testid="act-dia-btn-${esc(d.fecha_iso)}"
+                aria-expanded="${abierto ? 'true' : 'false'}"
+                onclick="toggleDiaActividadGestor('${esc(d.fecha_iso)}')">
+                <div class="act-day-header-top">
+                  <strong style="font-size:0.86rem;">${esc(d.etiqueta_dia)}</strong>
+                  <span style="display:inline-flex; align-items:center; gap:6px; font-size:0.76rem; font-weight:800; color:var(--brand-dark);">
+                    <span>${esc(metaParts.join(' · '))}</span>
+                    <span>${abierto ? '▾' : '▸'}</span>
+                  </span>
+                </div>
+                <div class="act-day-bar-track">
+                  <div class="act-day-bar-fill" style="width:${pct}%;"></div>
+                </div>
+              </button>
+              ${abierto ? `
+                <div class="act-day-body" data-testid="act-dia-body-${esc(d.fecha_iso)}">
+                  ${renderDetalleDiaActividadGestor(d, mostrarComoLlegar)}
+                </div>
+              ` : ''}
+            </div>
+          `;
+        }).join('');
+      }
+
+      return `
+        ${bannerModoPruebaHtml}
+
+        <div class="act-toolbar">
+          <div class="act-period-tabs" role="group" aria-label="Período de actividad">
+            <button type="button" data-testid="act-tab-hoy"
+              class="act-period-tab${modo === 'hoy' ? ' is-active' : ''}"
+              onclick="cambiarModoActividadGestor('hoy')">Hoy</button>
+            <button type="button" data-testid="act-tab-7d"
+              class="act-period-tab${modo === '7d' ? ' is-active' : ''}"
+              onclick="cambiarModoActividadGestor('7d')">7 días</button>
+            <button type="button" data-testid="act-tab-14d"
+              class="act-period-tab${modo === '14d' ? ' is-active' : ''}"
+              onclick="cambiarModoActividadGestor('14d')">14 días</button>
+          </div>
+          <div style="display:inline-flex; align-items:center; gap:8px;">
+            ${act.generado_at_art ? `<span style="font-size:0.71rem; color:var(--muted); font-weight:700;">Act. ${esc(String(act.generado_at_art).slice(-5))}</span>` : ''}
+            <button type="button" data-testid="act-btn-refresh" class="btn-soft"
+              style="padding:6px 11px; font-size:0.76rem;"
+              onclick="cargarActividadDiariaGestor(${modo === '14d' ? 14 : 7})">
+              ${GSTATE.actividadCargando ? '⏳' : '🔄'} Actualizar
+            </button>
+          </div>
+        </div>
+
+        <div class="act-kpi-grid" data-testid="act-kpi-grid">
+          <div class="act-kpi-card is-accent" data-testid="act-kpi-personas">
+            <div class="act-kpi-lbl">Personas únicas</div>
+            <div class="act-kpi-val">${personasVal}</div>
+            <div class="act-kpi-sub">${esc(subPersonas)}</div>
+          </div>
+          <div class="act-kpi-card" data-testid="act-kpi-vistas">
+            <div class="act-kpi-lbl">Miraron productos</div>
+            <div class="act-kpi-val">${vistasVal}</div>
+            <div class="act-kpi-sub">${ingresosVal} ${ingresosVal === 1 ? 'ingreso' : 'ingresos'} a la tienda</div>
+          </div>
+          <div class="act-kpi-card" data-testid="act-kpi-carritos">
+            <div class="act-kpi-lbl">Armaron carrito</div>
+            <div class="act-kpi-val">${carritosVal}</div>
+            <div class="act-kpi-sub">${esc(subCarritos)}</div>
+          </div>
+          <div class="act-kpi-card${pedidosVal > 0 ? ' is-ok' : ''}" data-testid="act-kpi-pedidos">
+            <div class="act-kpi-lbl">Pedidos</div>
+            <div class="act-kpi-val">${pedidosVal}</div>
+            <div class="act-kpi-sub">${esc(subPedidos)}</div>
+          </div>
+        </div>
+
+        <div class="act-badges-row" data-testid="act-badges-row">
+          <span class="act-sec-badge" data-testid="act-badge-pwa">
+            📲 Acceso directo: <strong>${pwaInstVal}</strong> instal.${pwaClicsVal > 0 ? ` · ${pwaClicsVal} clic${pwaClicsVal === 1 ? '' : 's'}` : ''}
+          </span>
+          ${mostrarComoLlegar ? `
+            <span class="act-sec-badge" data-testid="act-badge-como-llegar">
+              📍 Cómo llegar: <strong>${comoLlegarVal}</strong>
+            </span>
+          ` : ''}
+          ${stockVal > 0 ? `<span class="act-sec-badge">📦 Consultas stock: <strong>${stockVal}</strong></span>` : ''}
+          ${waVal > 0 ? `<span class="act-sec-badge">💬 Consultas WA: <strong>${waVal}</strong></span>` : ''}
+          ${vidVal > 0 ? `<span class="act-sec-badge">🎬 Video: <strong>${vidVal}</strong></span>` : ''}
+        </div>
+
+        <div class="act-days-list" data-testid="act-lista-dias">
+          ${listaDiasHtml}
+        </div>
+      `;
+    }
+
+    // =========================================================================
     // ETAPAS B4 + B5: HOJA DE RUTA, PIN DE CASA, AUSENTES Y CONDUCCIÓN NOCTURNA
     // =========================================================================
     let _nocturnoWakeLock = null;
@@ -17746,7 +18489,7 @@
     document.addEventListener('DOMContentLoaded', () => {
       GSTATE.slug = detectarSlugInicial();
       const hash = (window.location.hash || '').replace(/^#/, '');
-      if (['reparto', 'ofertas', 'propuestas', 'logistica', 'perfil', 'pedidos', 'ctacte', 'liquidacion', 'compradores', 'postventa'].includes(hash)) {
+      if (['reparto', 'ofertas', 'propuestas', 'logistica', 'perfil', 'pedidos', 'ctacte', 'liquidacion', 'compradores', 'actividad', 'postventa'].includes(hash)) {
         GSTATE.vista = hash;
       }
       cargarPanelGestor();

@@ -3076,6 +3076,773 @@ async function obtenerRadarAnaliticaNodos({
     };
 }
 
+/**
+ * Colapsa prefijos consecutivos de tipeo en `busqueda_lupa` por (fecha, visitor, session)
+ * dentro de una ventana corta (90s) para contar búsquedas reales y no letras intermedias.
+ */
+function colapsarBusquedasLupaPorVisitante(eventosLupa = [], ventanaMs = 90000) {
+    if (!Array.isArray(eventosLupa) || eventosLupa.length === 0) return [];
+    const ordenados = [...eventosLupa].sort((a, b) => {
+        const ta = new Date(a.created_at || 0).getTime();
+        const tb = new Date(b.created_at || 0).getTime();
+        if (ta !== tb) return ta - tb;
+        return Number(a.id || 0) - Number(b.id || 0);
+    });
+
+    const grupos = new Map();
+    const resultado = [];
+    for (const ev of ordenados) {
+        const termino = String(ev.termino_busqueda || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        if (termino.length < 2) continue;
+        const ts = new Date(ev.created_at || 0).getTime();
+        const fechaIso = String(ev.fecha_iso || '').trim();
+        const personaKey = String(ev.persona_key || ev.visitor_id || '').trim();
+        const grupoKey = `${fechaIso}::${ev.visitor_id || personaKey}::${ev.session_id || ''}`;
+        const ultimo = grupos.get(grupoKey);
+
+        if (ultimo && Number.isFinite(ts) && Number.isFinite(ultimo.ts) && (ts - ultimo.ts) <= ventanaMs) {
+            if (termino === ultimo.termino) {
+                ultimo.ts = ts;
+                continue;
+            }
+            if (termino.startsWith(ultimo.termino)) {
+                ultimo.termino = termino;
+                ultimo.ts = ts;
+                continue;
+            }
+            if (ultimo.termino.startsWith(termino)) {
+                ultimo.ts = ts;
+                continue;
+            }
+        }
+
+        const item = {
+            fecha_iso: fechaIso,
+            termino,
+            persona_key: personaKey,
+            ts
+        };
+        grupos.set(grupoKey, item);
+        resultado.push(item);
+    }
+    return resultado;
+}
+
+function formatearMontoEnteroAr(n) {
+    return '$' + Math.round(Number(n) || 0).toLocaleString('es-AR');
+}
+
+/**
+ * Resumen Diario Determinista de Actividad para el Panel del Gestor (`nodo-panel-gestor.html`).
+ * Excluye estrictamente tráfico interno (`LAMDA_SUPERADMIN`, `NODO_GESTOR`), bots y simulaciones.
+ * Nunca expone IPs ni user-agents; solo resuelve nombres de `nodos_vecinos` propios del nodo.
+ */
+async function obtenerActividadDiariaGestorNodo(nodoIdRaw, { dias = 7 } = {}) {
+    await asegurarEsquemaAnaliticaNodos();
+    const nodoId = Number(nodoIdRaw);
+    if (!Number.isInteger(nodoId) || nodoId <= 0) {
+        const err = new Error('ID de Nodo inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const diasVentana = Number(dias) >= 10 ? 14 : 7;
+    const nodoRes = await db.query(
+        `SELECT id, codigo_nodo, slug, nombre_marca,
+                COALESCE(modo_prueba, false) AS modo_prueba,
+                COALESCE(permitir_retiro_nodo, false) AS permitir_retiro_nodo,
+                perfil_operativo,
+                modulos_activos
+         FROM public.nodos_maestro
+         WHERE id = $1::int
+         LIMIT 1`,
+        [nodoId]
+    );
+    const nodo = nodoRes.rows[0];
+    if (!nodo) {
+        const err = new Error('Nodo no encontrado.');
+        err.statusCode = 404;
+        throw err;
+    }
+
+    const mostrarComoLlegar = Boolean(nodo.permitir_retiro_nodo);
+    const diasCalRes = await db.query(
+        `SELECT
+            TO_CHAR(d::date, 'YYYY-MM-DD') AS fecha_iso,
+            TO_CHAR(d::date, 'DD/MM/YYYY') AS fecha_display,
+            TO_CHAR(d::date, 'DD/MM') AS fecha_corta,
+            EXTRACT(DOW FROM d::date)::int AS dow
+         FROM generate_series(
+            (NOW() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date - ($1::int - 1) * INTERVAL '1 day',
+            (NOW() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date,
+            INTERVAL '1 day'
+         ) AS d
+         ORDER BY d DESC`,
+        [diasVentana]
+    );
+    const diasCal = diasCalRes.rows;
+    const hoyIso = diasCal[0]?.fecha_iso || '';
+    const ayerIso = diasCal[1]?.fecha_iso || '';
+    const desdeIso = diasCal[diasCal.length - 1]?.fecha_iso || hoyIso;
+    const NOMBRES_DIA = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+
+    const [vecinosRes, eventosRes, pedidosRes, carritosRes, catalogoNodoRes] = await Promise.all([
+        db.query(
+            `SELECT id, nombre_completo, telefono_normalizado
+             FROM public.nodos_vecinos
+             WHERE nodo_id = $1::int
+               AND COALESCE(es_simulacion, false) = false`,
+            [nodoId]
+        ),
+        db.query(
+            `SELECT
+                e.id,
+                e.created_at,
+                TO_CHAR(e.created_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') AS fecha_iso,
+                TO_CHAR(e.created_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'HH24:MI') AS hora_art,
+                EXTRACT(HOUR FROM e.created_at AT TIME ZONE 'America/Argentina/Buenos_Aires')::int AS hora_num,
+                e.visitor_id,
+                e.session_id,
+                e.vecino_id,
+                v.vecino_id AS vis_vecino_id,
+                v.telefono_normalizado AS vis_tel_norm,
+                e.tipo_evento,
+                e.dispositivo_modo,
+                e.origen_trafico,
+                e.categoria_nombre,
+                e.termino_busqueda,
+                e.oferta_id,
+                COALESCE(ba.articulo_id, nac.sku_nodo, e.sku_nodo) AS sku_oficial,
+                COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, nac.nombre_publico, e.producto_nombre, e.sku_nodo) AS nombre_oficial_lamda,
+                NULLIF(TRIM(nog.nombre_vidriera_personalizado), '') AS nombre_vidriera_personalizado,
+                e.codigo_pedido
+             FROM public.nodos_tienda_eventos e
+             LEFT JOIN public.nodos_tienda_visitantes v ON v.visitor_id = e.visitor_id
+             LEFT JOIN public.nodos_articulos_catalogo nac ON UPPER(nac.sku_nodo) = UPPER(COALESCE(e.sku_nodo, ''))
+             LEFT JOIN public.bunker_articulos ba ON UPPER(ba.articulo_id) = UPPER(COALESCE(nac.sku_nodo, e.sku_nodo, ''))
+             LEFT JOIN public.nodos_ofertas_gestor nog ON nog.id = e.oferta_id AND nog.nodo_id = $1::int
+             WHERE e.nodo_id = $1::int
+               AND (e.created_at AT TIME ZONE 'America/Argentina/Buenos_Aires')::date >= $2::date
+               AND e.es_admin_gestor = false
+               AND e.es_ia_bot = false
+               AND COALESCE(e.es_simulacion, false) = false
+               AND COALESCE(NULLIF(UPPER(TRIM(e.rol_trafico)), ''), 'CLIENTE') = 'CLIENTE'
+               AND COALESCE(v.es_admin_gestor, false) = false
+               AND COALESCE(NULLIF(UPPER(TRIM(v.rol_trafico)), ''), 'CLIENTE') = 'CLIENTE'
+             ORDER BY e.created_at ASC, e.id ASC`,
+            [nodoId, desdeIso]
+        ),
+        db.query(
+            `SELECT
+                p.id,
+                p.codigo_pedido,
+                p.vecino_id,
+                p.vecino_nombre,
+                p.vecino_telefono,
+                p.total_vecino,
+                p.ganancia_total_gestor,
+                TO_CHAR(p.created_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') AS fecha_iso,
+                TO_CHAR(p.created_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'HH24:MI') AS hora_art,
+                EXTRACT(HOUR FROM p.created_at AT TIME ZONE 'America/Argentina/Buenos_Aires')::int AS hora_num
+             FROM public.nodos_pedidos_vecinos p
+             WHERE p.nodo_id = $1::int
+               AND COALESCE(p.es_simulacion, false) = false
+               AND COALESCE(p.estado_operativo, '') NOT ILIKE '%ANULAD%'
+               AND COALESCE(p.estado_operativo, '') NOT ILIKE '%CANCELAD%'
+               AND (p.created_at AT TIME ZONE 'America/Argentina/Buenos_Aires')::date >= $2::date
+             ORDER BY p.created_at ASC, p.id ASC`,
+            [nodoId, desdeIso]
+        ),
+        db.query(
+            `SELECT
+                c.id,
+                c.visitor_id,
+                c.vecino_id,
+                c.telefono_normalizado,
+                c.estado,
+                c.unidades,
+                c.subtotal,
+                c.ultimo_paso_checkout,
+                c.items_json,
+                TO_CHAR(c.actualizado_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') AS fecha_iso,
+                TO_CHAR(c.actualizado_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'HH24:MI') AS hora_art
+             FROM public.nodos_tienda_carritos_activos c
+             LEFT JOIN public.nodos_tienda_visitantes v ON v.visitor_id = c.visitor_id
+             WHERE c.nodo_id = $1::int
+               AND c.es_admin_gestor = false
+               AND COALESCE(c.es_simulacion, false) = false
+               AND COALESCE(NULLIF(UPPER(TRIM(c.rol_trafico)), ''), 'CLIENTE') = 'CLIENTE'
+               AND COALESCE(v.es_admin_gestor, false) = false
+               AND COALESCE(NULLIF(UPPER(TRIM(v.rol_trafico)), ''), 'CLIENTE') = 'CLIENTE'
+               AND c.estado IN ('EN_TIENDA', 'ABANDONADO')
+               AND c.unidades > 0
+               AND (c.actualizado_at AT TIME ZONE 'America/Argentina/Buenos_Aires')::date >= $2::date
+             ORDER BY c.actualizado_at DESC`,
+            [nodoId, desdeIso]
+        ),
+        db.query(
+            `SELECT
+                nog.id AS oferta_id,
+                UPPER(COALESCE(ba.articulo_id, nac.sku_nodo)) AS sku_upper,
+                COALESCE(ba.articulo_id, nac.sku_nodo) AS sku_oficial,
+                COALESCE(ba.descripcion_generada, nac.nomenclatura_bunker, nac.nombre_publico) AS nombre_oficial_lamda,
+                NULLIF(TRIM(nog.nombre_vidriera_personalizado), '') AS nombre_vidriera_personalizado
+             FROM public.nodos_ofertas_gestor nog
+             JOIN public.nodos_articulos_catalogo nac ON nac.id = nog.articulo_catalogo_id
+             LEFT JOIN public.bunker_articulos ba ON UPPER(ba.articulo_id) = UPPER(nac.sku_nodo)
+             WHERE nog.nodo_id = $1::int`,
+            [nodoId]
+        )
+    ]);
+
+    const vecinoById = new Map();
+    const vecinoByTel = new Map();
+    const vecinoByTel8 = new Map();
+    for (const nv of vecinosRes.rows) {
+        const vid = Number(nv.id);
+        vecinoById.set(vid, nv);
+        const t = normalizarTelefonoSimple(nv.telefono_normalizado);
+        if (t) {
+            vecinoByTel.set(t, nv);
+            if (t.length >= 8) vecinoByTel8.set(t.slice(-8), nv);
+        }
+    }
+
+    const catByOferta = new Map();
+    const catBySku = new Map();
+    for (const row of catalogoNodoRes.rows) {
+        if (row.oferta_id) catByOferta.set(Number(row.oferta_id), row);
+        if (row.sku_upper) catBySku.set(row.sku_upper, row);
+    }
+
+    const resolverPersonaNodo = ({ vecinoId = null, visVecinoId = null, telefono = '', visitorId = '', fallbackId = '' } = {}) => {
+        const vId = Number(vecinoId || visVecinoId || 0);
+        let vec = vId > 0 ? vecinoById.get(vId) : null;
+        if (!vec && telefono) {
+            const t = normalizarTelefonoSimple(telefono);
+            if (t) vec = vecinoByTel.get(t) || (t.length >= 8 ? vecinoByTel8.get(t.slice(-8)) : null);
+        }
+        if (vec) {
+            return {
+                es_identificado: true,
+                persona_key: `vec:${Number(vec.id)}`,
+                vecino_id: Number(vec.id),
+                nombre: String(vec.nombre_completo || '').trim() || 'Cliente registrado'
+            };
+        }
+        const vid = String(visitorId || '').trim();
+        return {
+            es_identificado: false,
+            persona_key: vid ? `vis:${vid}` : `anon:${fallbackId}`,
+            vecino_id: null,
+            nombre: null
+        };
+    };
+
+    const crearEstructuraDia = (cal) => ({
+        fecha_iso: cal.fecha_iso,
+        fecha_display: cal.fecha_display,
+        fecha_corta: cal.fecha_corta,
+        dia_semana: NOMBRES_DIA[Number(cal.dow)] || '',
+        etiqueta_dia: cal.fecha_iso === hoyIso
+            ? `Hoy · ${NOMBRES_DIA[Number(cal.dow)] || ''} ${cal.fecha_corta}`
+            : (cal.fecha_iso === ayerIso
+                ? `Ayer · ${NOMBRES_DIA[Number(cal.dow)] || ''} ${cal.fecha_corta}`
+                : `${NOMBRES_DIA[Number(cal.dow)] || ''} ${cal.fecha_corta}`),
+        es_hoy: cal.fecha_iso === hoyIso,
+        es_ayer: cal.fecha_iso === ayerIso,
+        personasMap: new Map(),
+        personasConCarrito: new Set(),
+        personasPorHora: new Map(),
+        ingresos: 0,
+        vistas_producto: 0,
+        clics_categoria: 0,
+        agregados_carrito: 0,
+        inicios_checkout: 0,
+        abandonos_checkout: 0,
+        consultas_stock: 0,
+        clics_whatsapp: 0,
+        video_bienvenida: 0,
+        pwa_clics: 0,
+        pwa_instaladas: 0,
+        como_llegar_clics: 0,
+        productosMap: new Map(),
+        categoriasMap: new Map(),
+        busquedasMap: new Map(),
+        busquedas_reales: 0,
+        origenesMap: new Map(),
+        pedidos: [],
+        carritos_sin_cerrar: []
+    });
+
+    const diasMap = new Map();
+    for (const cal of diasCal) {
+        diasMap.set(cal.fecha_iso, crearEstructuraDia(cal));
+    }
+
+    const diasPorPersonaPeriodo = new Map();
+    const personasPeriodoMap = new Map();
+    const registrarPersonaEnDia = (dia, persona, { dispositivoModo = null, horaArt = null, horaNum = null } = {}) => {
+        if (!diasPorPersonaPeriodo.has(persona.persona_key)) {
+            diasPorPersonaPeriodo.set(persona.persona_key, new Set());
+        }
+        diasPorPersonaPeriodo.get(persona.persona_key).add(dia.fecha_iso);
+        personasPeriodoMap.set(persona.persona_key, persona);
+
+        if (horaNum !== null && horaNum !== undefined && Number.isInteger(Number(horaNum))) {
+            const h = Number(horaNum);
+            if (!dia.personasPorHora.has(h)) dia.personasPorHora.set(h, new Set());
+            dia.personasPorHora.get(h).add(persona.persona_key);
+        }
+
+        if (!dia.personasMap.has(persona.persona_key)) {
+            dia.personasMap.set(persona.persona_key, {
+                persona_key: persona.persona_key,
+                es_identificado: persona.es_identificado,
+                vecino_id: persona.vecino_id,
+                nombre: persona.nombre,
+                dispositivo_modo: dispositivoModo || 'Celular',
+                primera_hora: horaArt || null,
+                ultima_hora: horaArt || null,
+                vistas_producto: 0,
+                armo_carrito: false,
+                compro: false,
+                pedidos: []
+            });
+        }
+        const entry = dia.personasMap.get(persona.persona_key);
+        if (horaArt) {
+            if (!entry.primera_hora || horaArt < entry.primera_hora) entry.primera_hora = horaArt;
+            if (!entry.ultima_hora || horaArt > entry.ultima_hora) entry.ultima_hora = horaArt;
+        }
+        if (dispositivoModo && entry.dispositivo_modo !== 'PC') {
+            entry.dispositivo_modo = dispositivoModo;
+        }
+        return entry;
+    };
+
+    const eventosLupaRaw = [];
+    for (const ev of eventosRes.rows) {
+        const dia = diasMap.get(ev.fecha_iso);
+        if (!dia) continue;
+
+        const persona = resolverPersonaNodo({
+            vecinoId: ev.vecino_id,
+            visVecinoId: ev.vis_vecino_id,
+            telefono: ev.vis_tel_norm,
+            visitorId: ev.visitor_id,
+            fallbackId: `ev_${ev.id}`
+        });
+        const entry = registrarPersonaEnDia(dia, persona, {
+            dispositivoModo: ev.dispositivo_modo,
+            horaArt: ev.hora_art,
+            horaNum: ev.hora_num
+        });
+
+        const origen = String(ev.origen_trafico || 'Directo').trim() || 'Directo';
+        if (origen !== 'Directo' && origen !== 'Panel Interno') {
+            if (!dia.origenesMap.has(origen)) dia.origenesMap.set(origen, new Set());
+            dia.origenesMap.get(origen).add(persona.persona_key);
+        }
+
+        const t = ev.tipo_evento;
+        if (t === 'vista_tienda' || t === 'vista_seguimiento' || t === 'vista_mi_cuenta') {
+            dia.ingresos += 1;
+        } else if (t === 'vista_producto' || t === 'clic_que_contiene') {
+            dia.vistas_producto += 1;
+            entry.vistas_producto += 1;
+        } else if (t === 'categoria_seleccionada') {
+            const cat = String(ev.categoria_nombre || '').trim();
+            if (cat && cat.toUpperCase() !== 'TODAS') {
+                dia.clics_categoria += 1;
+                if (!dia.categoriasMap.has(cat)) {
+                    dia.categoriasMap.set(cat, { categoria: cat, clics: 0, personas: new Set() });
+                }
+                const cObj = dia.categoriasMap.get(cat);
+                cObj.clics += 1;
+                cObj.personas.add(persona.persona_key);
+            }
+        } else if (t === 'busqueda_lupa') {
+            eventosLupaRaw.push({
+                id: ev.id,
+                created_at: ev.created_at,
+                fecha_iso: ev.fecha_iso,
+                visitor_id: ev.visitor_id,
+                session_id: ev.session_id,
+                termino_busqueda: ev.termino_busqueda,
+                persona_key: persona.persona_key
+            });
+        } else if (t === 'carrito_agregar') {
+            dia.agregados_carrito += 1;
+            dia.personasConCarrito.add(persona.persona_key);
+            entry.armo_carrito = true;
+        } else if (t === 'inicio_checkout') {
+            dia.inicios_checkout += 1;
+        } else if (t === 'checkout_abandono') {
+            dia.abandonos_checkout += 1;
+        } else if (t === 'consulta_stock_producto') {
+            dia.consultas_stock += 1;
+        } else if (t === 'clic_coordinar_gestor') {
+            dia.clics_whatsapp += 1;
+        } else if (t === 'video_bienvenida_apertura' || t === 'video_bienvenida_play') {
+            dia.video_bienvenida += 1;
+        } else if (t === 'pwa_install_clic') {
+            dia.pwa_clics += 1;
+        } else if (t === 'pwa_instalada') {
+            dia.pwa_instaladas += 1;
+        } else if (t === 'mapa_como_llegar_clic' && mostrarComoLlegar) {
+            dia.como_llegar_clics += 1;
+        }
+
+        if (t === 'vista_producto' || t === 'clic_que_contiene' || t === 'carrito_agregar') {
+            const sku = String(ev.sku_oficial || '').trim();
+            const nomOficial = String(ev.nombre_oficial_lamda || sku || '').trim();
+            if (sku || nomOficial) {
+                const pKeyProd = sku ? sku.toUpperCase() : nomOficial.toLowerCase();
+                const nomVidRaw = String(ev.nombre_vidriera_personalizado || '').trim();
+                const nomVid = (nomVidRaw && nomVidRaw.toLowerCase() !== nomOficial.toLowerCase()) ? nomVidRaw : null;
+                if (!dia.productosMap.has(pKeyProd)) {
+                    dia.productosMap.set(pKeyProd, {
+                        sku,
+                        nombre_oficial_lamda: nomOficial || sku,
+                        nombre_vidriera: nomVid,
+                        vistas: 0,
+                        carritos: 0,
+                        personas: new Set()
+                    });
+                }
+                const pObj = dia.productosMap.get(pKeyProd);
+                if (!pObj.nombre_vidriera && nomVid) pObj.nombre_vidriera = nomVid;
+                if (t === 'carrito_agregar') pObj.carritos += 1;
+                else pObj.vistas += 1;
+                pObj.personas.add(persona.persona_key);
+            }
+        }
+    }
+
+    const busquedasColapsadas = colapsarBusquedasLupaPorVisitante(eventosLupaRaw, 90000);
+    for (const b of busquedasColapsadas) {
+        const dia = diasMap.get(b.fecha_iso);
+        if (!dia) continue;
+        dia.busquedas_reales += 1;
+        if (!dia.busquedasMap.has(b.termino)) {
+            dia.busquedasMap.set(b.termino, { termino: b.termino, busquedas: 0, personas: new Set() });
+        }
+        const bObj = dia.busquedasMap.get(b.termino);
+        bObj.busquedas += 1;
+        bObj.personas.add(b.persona_key);
+    }
+
+    for (const ped of pedidosRes.rows) {
+        const dia = diasMap.get(ped.fecha_iso);
+        if (!dia) continue;
+        const persona = resolverPersonaNodo({
+            vecinoId: ped.vecino_id,
+            telefono: ped.vecino_telefono,
+            fallbackId: `ped_${ped.id}`
+        });
+        if (!persona.es_identificado && ped.vecino_nombre) {
+            persona.es_identificado = true;
+            persona.nombre = String(ped.vecino_nombre).trim();
+        }
+        const entry = registrarPersonaEnDia(dia, persona, {
+            horaArt: ped.hora_art,
+            horaNum: ped.hora_num
+        });
+        entry.compro = true;
+        const pedInfo = {
+            id: Number(ped.id),
+            codigo_pedido: ped.codigo_pedido,
+            total_vecino: Number(ped.total_vecino || 0),
+            ganancia_total_gestor: Number(ped.ganancia_total_gestor || 0),
+            hora_art: ped.hora_art
+        };
+        entry.pedidos.push(pedInfo);
+        dia.pedidos.push(pedInfo);
+    }
+
+    for (const cart of carritosRes.rows) {
+        const dia = diasMap.get(cart.fecha_iso);
+        if (!dia) continue;
+        const persona = resolverPersonaNodo({
+            vecinoId: cart.vecino_id,
+            telefono: cart.telefono_normalizado,
+            visitorId: cart.visitor_id,
+            fallbackId: `cart_${cart.id}`
+        });
+        const rawItems = Array.isArray(cart.items_json) ? cart.items_json : [];
+        const itemsResueltos = rawItems.slice(0, 10).map((it) => {
+            const refOf = it?.oferta_id ? catByOferta.get(Number(it.oferta_id)) : null;
+            const rawSku = String(it?.sku || it?.sku_nodo || '').trim();
+            const refSku = rawSku ? catBySku.get(rawSku.toUpperCase()) : null;
+            const ref = refOf || refSku;
+            const sku = ref?.sku_oficial || rawSku || '';
+            const nombreOficial = ref?.nombre_oficial_lamda || String(it?.nombre || 'Producto').trim();
+            const nomVidRaw = ref?.nombre_vidriera_personalizado || '';
+            const nombreVidriera = (nomVidRaw && nomVidRaw.toLowerCase() !== nombreOficial.toLowerCase()) ? nomVidRaw : null;
+            return {
+                sku,
+                nombre_oficial_lamda: nombreOficial,
+                nombre_vidriera: nombreVidriera,
+                cantidad: Number(it?.cantidad || 1),
+                subtotal: Number(it?.subtotal || 0)
+            };
+        });
+        dia.carritos_sin_cerrar.push({
+            estado: cart.estado,
+            es_identificado: persona.es_identificado,
+            cliente_nombre: persona.es_identificado ? persona.nombre : null,
+            unidades: Number(cart.unidades || 0),
+            subtotal: Number(cart.subtotal || 0),
+            ultimo_paso_checkout: cart.ultimo_paso_checkout || null,
+            hora_art: cart.hora_art,
+            items: itemsResueltos
+        });
+    }
+
+    const personasRecurrentesSet = new Set();
+    for (const [pKey, fechasSet] of diasPorPersonaPeriodo.entries()) {
+        if (fechasSet.size >= 2) personasRecurrentesSet.add(pKey);
+    }
+
+    const diasSalida = [];
+    let totalIngresos = 0;
+    let totalVistasProducto = 0;
+    let totalBusquedasReales = 0;
+    let totalAgregadosCarrito = 0;
+    const personasConCarritoPeriodo = new Set();
+    let totalPedidosConfirmados = 0;
+    let totalMontoPedidos = 0;
+    let totalGananciaGestor = 0;
+    let totalCarritosSinCerrar = 0;
+    let totalMontoCarritosSinCerrar = 0;
+    let totalPwaClics = 0;
+    let totalPwaInstaladas = 0;
+    let totalComoLlegar = 0;
+    let totalConsultasStock = 0;
+    let totalClicsWa = 0;
+    let totalVideoBienvenida = 0;
+    let maxPersonasDia = 0;
+
+    for (const cal of diasCal) {
+        const d = diasMap.get(cal.fecha_iso);
+        const personasArr = Array.from(d.personasMap.values());
+        const personasUnicas = personasArr.length;
+        if (personasUnicas > maxPersonasDia) maxPersonasDia = personasUnicas;
+
+        const clientesRegistrados = personasArr
+            .filter(p => p.es_identificado)
+            .sort((a, b) => {
+                if (a.compro !== b.compro) return a.compro ? -1 : 1;
+                if (a.armo_carrito !== b.armo_carrito) return a.armo_carrito ? -1 : 1;
+                return String(b.ultima_hora || '').localeCompare(String(a.ultima_hora || ''));
+            })
+            .map((p) => {
+                let resumenAccion = 'Recorrió la tienda';
+                if (p.pedidos.length === 1) {
+                    resumenAccion = `Confirmó pedido ${p.pedidos[0].codigo_pedido} (${formatearMontoEnteroAr(p.pedidos[0].total_vecino)})`;
+                } else if (p.pedidos.length > 1) {
+                    const tot = p.pedidos.reduce((acc, x) => acc + Number(x.total_vecino || 0), 0);
+                    resumenAccion = `Confirmó ${p.pedidos.length} pedidos (${formatearMontoEnteroAr(tot)})`;
+                } else if (p.armo_carrito) {
+                    resumenAccion = p.vistas_producto > 0
+                        ? `Armó carrito (${p.vistas_producto} ${p.vistas_producto === 1 ? 'producto visto' : 'productos vistos'})`
+                        : 'Armó carrito';
+                } else if (p.vistas_producto > 0) {
+                    resumenAccion = `Miró ${p.vistas_producto} ${p.vistas_producto === 1 ? 'producto' : 'productos'}`;
+                }
+                return {
+                    vecino_id: p.vecino_id,
+                    nombre: p.nombre,
+                    primera_hora: p.primera_hora,
+                    ultima_hora: p.ultima_hora,
+                    vistas_producto: p.vistas_producto,
+                    armo_carrito: p.armo_carrito,
+                    compro: p.compro,
+                    pedidos: p.pedidos,
+                    resumen_accion: resumenAccion
+                };
+            });
+
+        const anonimosArr = personasArr.filter(p => !p.es_identificado);
+        const anonimosPcs = anonimosArr.filter(p => p.dispositivo_modo === 'PC').length;
+        const anonimosCelulares = Math.max(0, anonimosArr.length - anonimosPcs);
+        const anonimosRecurrentes = anonimosArr.filter(p => personasRecurrentesSet.has(p.persona_key)).length;
+
+        let picoHorario = null;
+        if (personasUnicas >= 2 && d.personasPorHora.size > 0) {
+            let bestHora = null;
+            let bestCnt = 0;
+            for (const [h, setP] of d.personasPorHora.entries()) {
+                if (setP.size > bestCnt) {
+                    bestCnt = setP.size;
+                    bestHora = h;
+                }
+            }
+            if (bestHora !== null && bestCnt >= 2) {
+                const hIni = String(bestHora).padStart(2, '0') + ':00';
+                const hFin = String((bestHora + 1) % 24).padStart(2, '0') + ':00';
+                picoHorario = { franja: `${hIni}–${hFin} hs`, personas: bestCnt };
+            }
+        }
+
+        const topProductos = Array.from(d.productosMap.values())
+            .map(p => ({
+                sku: p.sku,
+                nombre_oficial_lamda: p.nombre_oficial_lamda,
+                nombre_vidriera: p.nombre_vidriera,
+                personas: p.personas.size,
+                vistas: p.vistas,
+                carritos: p.carritos
+            }))
+            .sort((a, b) => (b.personas - a.personas) || (b.carritos - a.carritos) || (b.vistas - a.vistas))
+            .slice(0, 6);
+
+        const topCategorias = Array.from(d.categoriasMap.values())
+            .map(c => ({ categoria: c.categoria, personas: c.personas.size, clics: c.clics }))
+            .sort((a, b) => (b.personas - a.personas) || (b.clics - a.clics))
+            .slice(0, 6);
+
+        const topBusquedas = Array.from(d.busquedasMap.values())
+            .map(b => ({ termino: b.termino, personas: b.personas.size, busquedas: b.busquedas }))
+            .sort((a, b) => (b.personas - a.personas) || (b.busquedas - a.busquedas) || a.termino.localeCompare(b.termino))
+            .slice(0, 8);
+
+        const origenesDestacados = Array.from(d.origenesMap.entries())
+            .map(([origen, setP]) => ({ origen, personas: setP.size }))
+            .sort((a, b) => b.personas - a.personas);
+
+        const pedidosDiaCant = d.pedidos.length;
+        const montoPedidosDia = Number(d.pedidos.reduce((acc, x) => acc + Number(x.total_vecino || 0), 0).toFixed(2));
+        const gananciaDia = Number(d.pedidos.reduce((acc, x) => acc + Number(x.ganancia_total_gestor || 0), 0).toFixed(2));
+        const montoCarritosDia = Number(d.carritos_sin_cerrar.reduce((acc, x) => acc + Number(x.subtotal || 0), 0).toFixed(2));
+
+        const tieneActividad = (
+            personasUnicas > 0 ||
+            pedidosDiaCant > 0 ||
+            d.carritos_sin_cerrar.length > 0 ||
+            d.ingresos > 0 ||
+            d.vistas_producto > 0 ||
+            d.pwa_clics > 0 ||
+            d.pwa_instaladas > 0 ||
+            d.como_llegar_clics > 0
+        );
+
+        totalIngresos += d.ingresos;
+        totalVistasProducto += d.vistas_producto;
+        totalBusquedasReales += d.busquedas_reales;
+        totalAgregadosCarrito += d.agregados_carrito;
+        for (const pKey of d.personasConCarrito) personasConCarritoPeriodo.add(pKey);
+        totalPedidosConfirmados += pedidosDiaCant;
+        totalMontoPedidos = Number((totalMontoPedidos + montoPedidosDia).toFixed(2));
+        totalGananciaGestor = Number((totalGananciaGestor + gananciaDia).toFixed(2));
+        totalCarritosSinCerrar += d.carritos_sin_cerrar.length;
+        totalMontoCarritosSinCerrar = Number((totalMontoCarritosSinCerrar + montoCarritosDia).toFixed(2));
+        totalPwaClics += d.pwa_clics;
+        totalPwaInstaladas += d.pwa_instaladas;
+        totalComoLlegar += d.como_llegar_clics;
+        totalConsultasStock += d.consultas_stock;
+        totalClicsWa += d.clics_whatsapp;
+        totalVideoBienvenida += d.video_bienvenida;
+
+        diasSalida.push({
+            fecha_iso: d.fecha_iso,
+            fecha_display: d.fecha_display,
+            fecha_corta: d.fecha_corta,
+            dia_semana: d.dia_semana,
+            etiqueta_dia: d.etiqueta_dia,
+            es_hoy: d.es_hoy,
+            es_ayer: d.es_ayer,
+            tiene_actividad: tieneActividad,
+            personas_unicas: personasUnicas,
+            clientes_registrados_count: clientesRegistrados.length,
+            publico_general_count: anonimosArr.length,
+            ingresos: d.ingresos,
+            vistas_producto: d.vistas_producto,
+            clics_categoria: d.clics_categoria,
+            busquedas_reales: d.busquedas_reales,
+            personas_con_carrito: d.personasConCarrito.size,
+            agregados_carrito: d.agregados_carrito,
+            inicios_checkout: d.inicios_checkout,
+            abandonos_checkout: d.abandonos_checkout,
+            pedidos_confirmados: pedidosDiaCant,
+            monto_pedidos: montoPedidosDia,
+            ganancia_gestor: gananciaDia,
+            carritos_sin_cerrar_count: d.carritos_sin_cerrar.length,
+            carritos_sin_cerrar_monto: montoCarritosDia,
+            pwa_clics: d.pwa_clics,
+            pwa_instaladas: d.pwa_instaladas,
+            como_llegar_clics: d.como_llegar_clics,
+            consultas_stock: d.consultas_stock,
+            clics_whatsapp: d.clics_whatsapp,
+            video_bienvenida: d.video_bienvenida,
+            clientes_registrados: clientesRegistrados,
+            publico_general: {
+                cantidad: anonimosArr.length,
+                celulares: anonimosCelulares,
+                pcs: anonimosPcs,
+                recurrentes_en_periodo: anonimosRecurrentes,
+                pico_horario: picoHorario
+            },
+            top_productos: topProductos,
+            top_categorias: topCategorias,
+            top_busquedas: topBusquedas,
+            carritos_sin_cerrar: d.carritos_sin_cerrar,
+            origenes_destacados: origenesDestacados
+        });
+    }
+
+    const personasPeriodoArr = Array.from(personasPeriodoMap.values());
+    const clientesRegistradosPeriodo = personasPeriodoArr.filter(p => p.es_identificado).length;
+    const publicoGeneralPeriodo = Math.max(0, personasPeriodoArr.length - clientesRegistradosPeriodo);
+
+    return {
+        ok: true,
+        generado_at_art: formatearFechaHoraArt(new Date()),
+        nodo: {
+            id: Number(nodo.id),
+            codigo_nodo: nodo.codigo_nodo,
+            slug: nodo.slug,
+            nombre_marca: nodo.nombre_marca,
+            modo_prueba: Boolean(nodo.modo_prueba),
+            permitir_retiro_nodo: Boolean(nodo.permitir_retiro_nodo),
+            mostrar_como_llegar: mostrarComoLlegar
+        },
+        periodo: {
+            dias: diasVentana,
+            desde_iso: desdeIso,
+            hasta_iso: hoyIso,
+            desde_display: formatearFechaIsoAArtDisplay(desdeIso),
+            hasta_display: formatearFechaIsoAArtDisplay(hoyIso)
+        },
+        resumen_periodo: {
+            personas_unicas: personasPeriodoArr.length,
+            clientes_registrados_unicos: clientesRegistradosPeriodo,
+            publico_general_unico: publicoGeneralPeriodo,
+            personas_recurrentes_periodo: personasRecurrentesSet.size,
+            ingresos: totalIngresos,
+            vistas_producto: totalVistasProducto,
+            busquedas_reales: totalBusquedasReales,
+            personas_con_carrito: personasConCarritoPeriodo.size,
+            agregados_carrito: totalAgregadosCarrito,
+            carritos_sin_cerrar_count: totalCarritosSinCerrar,
+            carritos_sin_cerrar_monto: totalMontoCarritosSinCerrar,
+            pedidos_confirmados: totalPedidosConfirmados,
+            monto_pedidos: totalMontoPedidos,
+            ganancia_gestor: totalGananciaGestor,
+            pwa_clics: totalPwaClics,
+            pwa_instaladas: totalPwaInstaladas,
+            como_llegar_clics: mostrarComoLlegar ? totalComoLlegar : 0,
+            consultas_stock: totalConsultasStock,
+            clics_whatsapp: totalClicsWa,
+            video_bienvenida: totalVideoBienvenida,
+            max_personas_dia: maxPersonasDia
+        },
+        hoy: diasSalida[0] || null,
+        dias: diasSalida
+    };
+}
+
 module.exports = {
     TIPOS_EVENTO_TIENDA_PERMITIDOS,
     ROLES_TRAFICO_PERMITIDOS,
@@ -3089,6 +3856,7 @@ module.exports = {
     detectarAgenteOSistemaNodo,
     detectarOrigenTraficoNodo,
     detectarEntornoNavegadorNodo,
+    colapsarBusquedasLupaPorVisitante,
     ejecutarMigracionAnaliticaNodos,
     marcarEsquemaAnaliticaListo,
     asegurarEsquemaAnaliticaNodos,
@@ -3096,5 +3864,6 @@ module.exports = {
     registrarEventoTelemetriaTienda,
     obtenerResumenCentroNodos,
     obtenerFichaDetalleNodo,
-    obtenerRadarAnaliticaNodos
+    obtenerRadarAnaliticaNodos,
+    obtenerActividadDiariaGestorNodo
 };
